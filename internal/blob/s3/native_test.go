@@ -99,8 +99,8 @@ func TestPrefixReachesEveryCall(t *testing.T) {
 	if !slices.Contains(f.requests(), "DELETE /bkt/p/note.md") {
 		t.Errorf("requests %q lack the delete of /bkt/p/note.md", f.requests())
 	}
-	if !slices.Contains(f.requests(), "PUT /bkt/p/note.md if-none-match *") {
-		t.Errorf("requests %q lack the create-only put of /bkt/p/note.md", f.requests())
+	if !slices.Contains(f.requests(), "PUT /bkt/p/note.md") {
+		t.Errorf("requests %q lack the put of /bkt/p/note.md", f.requests())
 	}
 }
 
@@ -135,7 +135,7 @@ func TestPresignEndpoint(t *testing.T) {
 	if got := public.requests(); len(got) != 0 {
 		t.Errorf("the provider sent %q to the public endpoint", got)
 	}
-	if got := internal.requests(); !slices.Contains(got, "PUT /bkt/a/img.png if-none-match *") ||
+	if got := internal.requests(); !slices.Contains(got, "PUT /bkt/a/img.png") ||
 		!slices.Contains(got, "HEAD /bkt/a/img.png") {
 		t.Errorf("internal endpoint saw %q, want the put and the signed GET's head", got)
 	}
@@ -150,24 +150,16 @@ func TestPresignEndpoint(t *testing.T) {
 	}
 }
 
-// TestCreateOutcome: a create the store refused is ErrExists only when no
-// earlier attempt of the same Put could have written the object. A 409
-// (a conditional write racing another) changed nothing and is retried; a
-// 5xx may have committed, so a 412 after it is an unknown outcome, which
-// the caller resolves by retrying (ErrExists) or by Stat.
-func TestCreateOutcome(t *testing.T) {
-	const conflict, failed, exists = http.StatusConflict, http.StatusInternalServerError, http.StatusPreconditionFailed
+// TestPutOutcome: transient 5xx failures retry and digest refusals map to ErrMismatch.
+func TestPutOutcome(t *testing.T) {
+	const failed = http.StatusInternalServerError
 	tests := []struct {
 		name   string
 		script []scripted
-		want   error // nil: success; errUnknown: an error that is none of the definite ones
+		want   error
 		puts   int
 	}{
-		{"exists", []scripted{{exists, "PreconditionFailed"}}, blob.ErrExists, 1},
-		{"conflict then exists", []scripted{{conflict, "ConditionalRequestConflict"}, {exists, "PreconditionFailed"}}, blob.ErrExists, 2},
-		{"conflict then created", []scripted{{conflict, "ConditionalRequestConflict"}}, nil, 2},
-		{"failure then created", []scripted{{failed, "InternalError"}}, nil, 2},
-		{"failure then exists", []scripted{{failed, "InternalError"}, {exists, "PreconditionFailed"}}, errUnknown, 2},
+		{"failure then written", []scripted{{failed, "InternalError"}}, nil, 2},
 		{"digest refused", []scripted{{http.StatusBadRequest, "BadDigest"}}, blob.ErrMismatch, 1},
 		{"checksum refused", []scripted{{http.StatusBadRequest, "XAmzContentChecksumMismatch"}}, blob.ErrMismatch, 1},
 	}
@@ -181,10 +173,6 @@ func TestCreateOutcome(t *testing.T) {
 			switch {
 			case tt.want == nil && err != nil:
 				t.Fatalf("Put = %v, want nil", err)
-			case tt.want == errUnknown:
-				if err == nil || errors.Is(err, blob.ErrExists) || errors.Is(err, blob.ErrMismatch) {
-					t.Fatalf("Put = %v, want an unknown outcome", err)
-				}
 			case tt.want != nil && !errors.Is(err, tt.want):
 				t.Fatalf("Put = %v, want %v", err, tt.want)
 			}
@@ -195,7 +183,45 @@ func TestCreateOutcome(t *testing.T) {
 	}
 }
 
-var errUnknown = errors.New("test: unknown outcome")
+// TestWritesOmitIfNoneMatch verifies that single Put, multipart Put, and
+// declared presigned PUT never send If-None-Match so stores without
+// conditional writes accept them.
+func TestWritesOmitIfNoneMatch(t *testing.T) {
+	f, endpoint := newFake(t)
+	f.rejectConditional = true
+	s := fakeStore(t, endpoint, "", "")
+	ctx := t.Context()
+
+	small := []byte("hello")
+	put(t, s, "small.txt", small)
+
+	large := bytes.Repeat([]byte("0123456789abcdef"), (multipartThreshold+16)/16)
+	if _, err := s.Put(ctx, "large.bin", bytes.NewReader(large), declare(large, "application/octet-stream")); err != nil {
+		t.Fatalf("multipart Put: %v", err)
+	}
+	if info, err := s.Stat(ctx, "large.bin"); err != nil || info.Size != int64(len(large)) {
+		t.Fatalf("Stat(large.bin) = %+v, %v", info, err)
+	}
+
+	sg, err := s.SignedURL(ctx, "signed.png", blob.SignOpts{
+		Method: http.MethodPut, TTL: time.Minute,
+		ContentType: "image/png", Size: int64(len(small)), SHA256: sha256.Sum256(small),
+	})
+	if err != nil {
+		t.Fatalf("SignedURL PUT: %v", err)
+	}
+	if sg.Headers.Get("If-None-Match") != "" {
+		t.Fatalf("SignedURL PUT included If-None-Match header: %v", sg.Headers)
+	}
+	if status := sendSigned(t, sg, small); status/100 != 2 {
+		t.Fatalf("signed PUT status %d", status)
+	}
+	for _, r := range f.requests() {
+		if strings.Contains(r, "if-none-match") {
+			t.Fatalf("request %q carried If-None-Match", r)
+		}
+	}
+}
 
 // TestMismatchSendsNothing: a body that does not match its declaration is
 // ErrMismatch before any byte leaves, so nothing can be created.

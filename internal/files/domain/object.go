@@ -83,7 +83,12 @@ func (o Object) State() ObjectState    { return o.state }
 
 // Unmeasured is an attachment created without a size or digest: the client
 // uploads to a staging key and the server measures the bytes on first use.
-func (o Object) Unmeasured() bool     { return o.use == UseAttachment && o.decl.Hash.IsZero() }
+func (o Object) Unmeasured() bool { return o.use == UseAttachment && o.decl.Hash.IsZero() }
+
+// StagedUpload reports whether this attachment enters through a staging key
+// before freezing at its final key (both before and after Measure binds its
+// digest).
+func (o Object) StagedUpload() bool   { return o.use == UseAttachment && !o.target.IsRoot() }
 func (o Object) ExpiresAt() time.Time { return o.expiresAt }
 
 // Key is the blob key: ObjectKey for an entry object, NamedKey for a named
@@ -113,12 +118,14 @@ func (o *Object) Commit(obs Observed, now time.Time) error {
 	return o.commit(&obs, now)
 }
 
-// CommitMeasured finalizes a pending attachment created without an upfront
-// size or digest once the uploaded body has been measured by the server.
-func (o *Object) CommitMeasured(obs Observed, md5 MD5Sum, mediaType string, lim Limits, now time.Time) error {
+// Measure binds the size, digests and media type observed from staging onto a
+// pending unmeasured attachment while keeping it pending, so concurrent
+// commits elect one content digest in the database before writing the final
+// blob key.
+func (o *Object) Measure(obs Observed, md5 MD5Sum, mediaType string, lim Limits, now time.Time) error {
 	switch {
 	case !o.Unmeasured():
-		return fmt.Errorf("%w: unmeasured commit of %s object", ErrObjectMisbound, o.use)
+		return fmt.Errorf("%w: measure of %s object", ErrObjectMisbound, o.use)
 	case o.state == Expired, o.state == Pending && !now.Before(o.expiresAt):
 		return ErrObjectExpired
 	case o.state != Pending:
@@ -133,7 +140,6 @@ func (o *Object) CommitMeasured(obs Observed, md5 MD5Sum, mediaType string, lim 
 	o.decl.Hash = obs.Hash
 	o.decl.MD5 = md5
 	o.decl.MediaType = mediaType
-	o.state = Committed
 	return nil
 }
 

@@ -100,6 +100,9 @@ func testSignedPut(t *testing.T, s Subject) {
 		}
 	})
 	t.Run("existing key kept", func(t *testing.T) {
+		if !s.NotApplicable.Has(t, "CreateOnly", s.CreateOnly) {
+			return
+		}
 		mustPut(t, s.Store, "sp/exists", b, "image/png")
 		sg, err := s.Store.SignedURL(context.Background(), "sp/exists", putOpts(other, "image/png"))
 		if err == nil {

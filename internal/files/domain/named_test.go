@@ -177,13 +177,22 @@ func TestUnmeasuredAttachmentLifecycle(t *testing.T) {
 	if err := o.Commit(obs, t0); !errors.Is(err, ErrContentMismatch) {
 		t.Fatalf("unmeasured Commit = %v, want ErrContentMismatch", err)
 	}
-	if err := o.CommitMeasured(Observed{Size: lim.MaxSize(UseAttachment) + 1, Hash: obs.Hash}, MD5Of([]byte("png")), "image/png", lim, t0); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("oversized CommitMeasured = %v, want ErrTooLarge", err)
+	if err := o.Measure(Observed{Size: lim.MaxSize(UseAttachment) + 1, Hash: obs.Hash}, MD5Of([]byte("png")), "image/png", lim, t0); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("oversized Measure = %v, want ErrTooLarge", err)
 	}
-	if err := o.CommitMeasured(obs, MD5Of([]byte("png")), "image/png", lim, t0.Add(lim.PendingTTL())); !errors.Is(err, ErrObjectExpired) {
-		t.Fatalf("expired CommitMeasured = %v, want ErrObjectExpired", err)
+	if err := o.Measure(obs, MD5Of([]byte("png")), "image/png", lim, t0.Add(lim.PendingTTL())); !errors.Is(err, ErrObjectExpired) {
+		t.Fatalf("expired Measure = %v, want ErrObjectExpired", err)
 	}
-	if err := o.CommitMeasured(obs, MD5Of([]byte("png")), "image/png", lim, t0); err != nil {
+	if err := o.Measure(obs, MD5Of([]byte("png")), "image/png", lim, t0); err != nil {
+		t.Fatal(err)
+	}
+	if o.State() != Pending || o.Unmeasured() || !o.StagedUpload() || o.Declared().Size != 3 || o.Declared().Hash != obs.Hash {
+		t.Fatalf("measured state %s unmeasured=%v staged=%v decl %+v", o.State(), o.Unmeasured(), o.StagedUpload(), o.Declared())
+	}
+	if err := o.Commit(Observed{Size: 3, Hash: HashOf([]byte("jpg"))}, t0); !errors.Is(err, ErrContentMismatch) {
+		t.Fatalf("mismatched Commit after Measure = %v, want ErrContentMismatch", err)
+	}
+	if err := o.Commit(obs, t0); err != nil {
 		t.Fatal(err)
 	}
 	if o.State() != Committed || o.Declared().Size != 3 || o.Declared().Hash != obs.Hash {

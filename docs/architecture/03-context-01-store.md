@@ -540,9 +540,8 @@ CI 上必须同时跑 PG 和 SQLite。PG 那一侧被跳过，算失败。
 
 **blob/s3**（`PublicURLReachable=true`）
 
-- Put 用带 `If-None-Match:*` 和 SHA256 校验和的 PutObject 或 CompleteMultipartUpload。
-- 签名 PUT 把 Size、ContentType、SHA256 和 `If-None-Match:*` 都签进请求。
-- 只对 409 ConditionalRequestConflict 做有限次重试。
+- Put 用带 SHA256 校验和（不带 `If-None-Match:*`）的 PutObject 或 CompleteMultipartUpload。
+- 签名 PUT 把 Size、ContentType、SHA256 和 `x-amz-meta-sha256` 都签进请求（不带 `If-None-Match:*`）。
 
 ### 包与允许的 import
 

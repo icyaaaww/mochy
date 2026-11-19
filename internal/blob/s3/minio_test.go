@@ -66,7 +66,8 @@ func TestContract(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newStore: %v", err)
 		}
-		return blobtest.Subject{Store: st, AckLost: lost, Client: plainClient, UnlistedUnderObject: minioNested, NotApplicable: contract.NotApplicable{"OwnHandler": ownHandler}}
+		return blobtest.Subject{Store: st, AckLost: lost, Client: plainClient, UnlistedUnderObject: minioNested,
+			NotApplicable: contract.NotApplicable{"OwnHandler": ownHandler, "CreateOnly": noConditionalCreate}}
 	})
 }
 
@@ -78,6 +79,10 @@ const minioNested = "MinIO lists no key under another object's key"
 
 // ownHandler: the object store serves signed URLs, not this provider.
 const ownHandler = "the object store serves the signed URLs; their headers are its own"
+
+// noConditionalCreate: S3 writes omit If-None-Match for broad S3-compatible
+// store support; callers bind each key to one content digest before Put.
+const noConditionalCreate = "S3 provider omits If-None-Match for broad S3-compatible store support"
 
 // TestContractOnEndpoint runs the contract, with no MinIO exception, on
 // the bucket BLOBTEST_S3_URL names (a blob URL; credentials from the AWS
@@ -118,7 +123,7 @@ func TestContractOnEndpoint(t *testing.T) {
 				}
 			}
 		})
-		return blobtest.Subject{Store: st, AckLost: lost, NotApplicable: contract.NotApplicable{"OwnHandler": ownHandler}}
+		return blobtest.Subject{Store: st, AckLost: lost, NotApplicable: contract.NotApplicable{"OwnHandler": ownHandler, "CreateOnly": noConditionalCreate}}
 	})
 }
 

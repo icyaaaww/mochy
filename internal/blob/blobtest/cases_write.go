@@ -83,7 +83,23 @@ func testNotFound(t *testing.T, s Subject) {
 
 func testCreateOnly(t *testing.T, s Subject) {
 	for _, sz := range sizes {
+		t.Run(sz.name+"/same content retry", func(t *testing.T) {
+			key := "co/same/" + sz.name
+			first := payload(sz.n, 3)
+			mustPut(t, s.Store, key, first, "text/plain")
+			_, err := s.Store.Put(context.Background(), key, bytes.NewReader(first), declare(first, "text/plain"))
+			if err != nil && !errors.Is(err, blob.ErrExists) {
+				t.Fatalf("same-content Put = %v, want nil or ErrExists", err)
+			}
+			wantContent(t, s.Store, key, first, "text/plain")
+		})
+		t.Run(sz.name+"/same content concurrent", func(t *testing.T) {
+			concurrentSamePut(t, s.Store, "co/samepar/"+sz.name, sz.n)
+		})
 		t.Run(sz.name+"/sequential", func(t *testing.T) {
+			if !s.NotApplicable.Has(t, "CreateOnly", s.CreateOnly) {
+				return
+			}
 			key := "co/seq/" + sz.name
 			first := payload(sz.n, 3)
 			mustPut(t, s.Store, key, first, "text/plain")
@@ -93,9 +109,43 @@ func testCreateOnly(t *testing.T, s Subject) {
 			wantContent(t, s.Store, key, first, "text/plain")
 		})
 		t.Run(sz.name+"/concurrent", func(t *testing.T) {
+			if !s.NotApplicable.Has(t, "CreateOnly", s.CreateOnly) {
+				return
+			}
 			concurrentPut(t, s.Store, "co/par/"+sz.name, sz.n)
 		})
 	}
+}
+
+// concurrentSamePut races writers with identical content on one key: at least
+// one succeeds, every writer gets nil or ErrExists, and the key holds the body.
+func concurrentSamePut(t *testing.T, st blob.Store, key string, n int) {
+	const writers = 6
+	body := payload(n, 7)
+	errs := make([]error, writers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range writers {
+		wg.Go(func() {
+			<-start
+			_, errs[i] = st.Put(context.Background(), key, bytes.NewReader(body), declare(body, "text/plain"))
+		})
+	}
+	close(start)
+	wg.Wait()
+	succeeded := 0
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case !errors.Is(err, blob.ErrExists):
+			t.Fatalf("writer %d: %v, want nil or ErrExists", i, err)
+		}
+	}
+	if succeeded == 0 {
+		t.Fatal("no writer succeeded")
+	}
+	wantContent(t, st, key, body, "text/plain")
 }
 
 // concurrentPut races writers with distinct content on one key: exactly one
@@ -149,7 +199,11 @@ func testAckLost(t *testing.T, s Subject) {
 		}
 	}
 	_, err = s.Store.Put(context.Background(), "ack/lost", bytes.NewReader(b), declare(b, "text/plain"))
-	wantErr(t, "retried Put", err, blob.ErrExists)
+	if s.NotApplicable.Has(t, "CreateOnly", s.CreateOnly) {
+		wantErr(t, "retried Put", err, blob.ErrExists)
+	} else if err != nil && !errors.Is(err, blob.ErrExists) {
+		t.Fatalf("retried Put = %v, want nil or ErrExists", err)
+	}
 	wantContent(t, s.Store, "ack/lost", b, "text/plain")
 }
 

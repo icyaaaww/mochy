@@ -69,15 +69,14 @@ func (s *Store) putOne(ctx context.Context, key string, r io.Reader, o blob.PutO
 	if int64(len(b)) != o.Size || blob.SHA256(sha256.Sum256(b)) != o.SHA256 {
 		return fmt.Errorf("%w: %q got %d bytes", blob.ErrMismatch, key, len(b))
 	}
-	var retried bool
 	_, err = s.client.PutObject(ctx, &s3api.PutObjectInput{
 		Bucket: aws.String(s.bucket), Key: s.key(key), Body: bytes.NewReader(b),
 		ContentLength: aws.Int64(o.Size), ContentType: contentType(o.ContentType),
-		IfNoneMatch: aws.String("*"), ChecksumSHA256: checksum(o.SHA256[:]),
-		Metadata: map[string]string{metaSHA256: hex.EncodeToString(o.SHA256[:])},
-	}, s.tracked(&retried))
+		ChecksumSHA256: checksum(o.SHA256[:]),
+		Metadata:       map[string]string{metaSHA256: hex.EncodeToString(o.SHA256[:])},
+	})
 	if err != nil {
-		return createErr(key, err, retried)
+		return putErr(key, err)
 	}
 	return nil
 }
@@ -101,13 +100,12 @@ func (s *Store) putParts(ctx context.Context, key string, r io.Reader, o blob.Pu
 	if err != nil {
 		return err
 	}
-	var retried bool
 	_, err = s.client.CompleteMultipartUpload(ctx, &s3api.CompleteMultipartUploadInput{
-		Bucket: aws.String(s.bucket), Key: s.key(key), UploadId: up.UploadId, IfNoneMatch: aws.String("*"),
+		Bucket: aws.String(s.bucket), Key: s.key(key), UploadId: up.UploadId,
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
-	}, s.tracked(&retried))
+	})
 	if err != nil {
-		return createErr(key, err, retried)
+		return putErr(key, err)
 	}
 	done = true
 	return nil

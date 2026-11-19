@@ -59,11 +59,14 @@ var testMigrations = store.Migrations{Component: "files_app_test",
 // testWork records every reclaim item in the tx and keeps the ctx it was
 // queued with.
 type testWork struct {
+	mu  sync.Mutex
 	got []context.Context
 }
 
 func (w *testWork) EnqueueTx(ctx context.Context, tx store.Tx, req workapp.EnqueueReq) (workdomain.ItemID, bool, error) {
+	w.mu.Lock()
 	w.got = append(w.got, ctx)
+	w.mu.Unlock()
 	_, err := query.Of(tx).Exec(`INSERT INTO app_test_jobs (kind, k, payload, due) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		string(req.Kind), string(req.Key), string(req.Payload), req.Due.Format(time.RFC3339Nano))
 	return "", false, err

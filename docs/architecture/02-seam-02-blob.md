@@ -17,17 +17,17 @@ blob 的方法签名只在本节定义（D-blob-22）。战略层和 store 上�
 
 ### 契约（接口长什么样）
 
-一句话概括：对象写一次就不再变，同名 key 不能覆盖；写入时必须申报大小和哈希，提供方边写边校验。完整接口如下。
+一句话概括：对象写一次就不再变，每个 key 在写入前由调用方绑定到唯一一份内容；写入时必须申报大小和哈希，提供方边写边校验。完整接口如下。
 
 ```go
 package blob
 
 // Store 是对象存储。所有方法并发安全。
-// 对象写入后不可变，没有覆盖，也没有 CAS。
+// 对象写入后不可变，没有 CAS。
 type Store interface {
-	// Put 只创建，不覆盖。Size 和 SHA256 必须申报，提供方边写边校验。
-	// 校验不符时返回 ErrMismatch，对象不被创建。
-	// key 已存在时返回 ErrExists，原内容不变。
+	// Put 边写边校验申报的 Size 和 SHA256；校验不符时返回 ErrMismatch，对象不被创建。
+	// 调用方保证每个 key 写入前只绑定一份确定的内容：相同内容的重复 Put 返回 nil 或 ErrExists，
+	// 原内容不变；支持原子创建的提供方（localfs）对已存在的 key 写入不同内容也会返回 ErrExists。
 	// 返回 nil 表示对象已持久，并且完整可见。
 	// 确定结果只有四种：ErrExists、ErrMismatch、ErrInvalidKey、发送前 ctx 已取消。
 	// 其他错误都表示结果未知：key 要么不存在，要么就是这次写入的完整内容。
@@ -50,7 +50,7 @@ type Store interface {
 
 	// SignedURL 生成限时、限方法的 URL。
 	// GET 的 TTL 上限 7 天。
-	// PUT 的 TTL 上限 15 分钟，只能创建，必须绑定 Size（≤5GiB）、ContentType 和 SHA256。
+	// PUT 的 TTL 上限 15 分钟，必须绑定 Size（≤5GiB）、ContentType 和 SHA256。
 	SignedURL(ctx context.Context, key string, opts SignOpts) (Signed, error)
 
 	// Capabilities 返回构造时确定的能力位，进程生命周期内不变。
@@ -134,33 +134,32 @@ func InlineSafe(contentType string) bool
 
 ### 每个提供方必须守住的保证
 
-1. **不可变，只创建**（D-blob-1）。同一个 key 上并发 Put，恰好一个成功，其余返回 `ErrExists`，已有内容不变。小对象和走分段上传的大对象都是这样。
+1. **不可变，一 key 一内容**（D-blob-1）。每个 key 在写入前就由调用方绑定到唯一确定的内容（新 ULID 或内容哈希），重复写入同一份内容幂等（返回 nil 或 `ErrExists`），已有内容不变。支持原子创建的提供方（`localfs`）还会拒绝向已有 key 写入不同内容并返回 `ErrExists`。小对象和走分段上传的大对象都是这样。
 
-   blob 层不提供 CAS。原因是事实只存在 DB 里：先写一个新 key，再在带 fence 的 Tx（事务）里提交对它的引用。fence 是写数据时附上的租约代号，代号过时数据库就拒写。blob 层再做 CAS，就和 D-fence-1 的围栏、行 version 重复了。
+   blob 层不提供 CAS。原因是事实只存在 DB 里：先写一个新 key（或在 DB 中先锁定内容摘要），再在带 fence 的 Tx（事务）里提交对它的引用。fence 是写数据时附上的租约代号，代号过时数据库就拒写。blob 层再做 CAS，就和 D-fence-1 的围栏、行 version 重复了。
 2. **完整性**（D-blob-19）。每个对象的字节都和写入时申报的 Size、SHA256 一致。Put 和签名 PUT 都适用；对不上时对象不被创建。`Stat` 和 `Get` 返回的 `Info.SHA256` 就是校验过的值，调用方不用把内容读回来自己算哈希。
 3. **原子可见**。读者只会看到两种状态：“不存在”或“完整对象”。`Put` 返回 nil 时，对象已经持久：
    - localfs：先写临时文件并 fsync，校验通过后用 link 原子地创建正式文件，再 fsync 目录。Windows 上依赖 NTFS 元数据日志。
-   - s3：以带 `If-None-Match:*` 的 PutObject 或 CompleteMultipartUpload 成功为准。
+   - s3：以 PutObject 或 CompleteMultipartUpload 成功为准。不发 `If-None-Match:*`，以兼容未实现条件写入的 S3 兼容存储。
 4. **结果未知时怎么办**（D-blob-13）。Put 只有四种结果是确定的：`ErrExists`、`ErrMismatch`、`ErrInvalidKey`、发送前已取消。其他错误都表示结果未知，但对象不会只写一半。
-   - 因为 key 只由一个写者生成，重试时拿到 `ErrExists`，就说明上次已经写成了。
+   - 因为 key 只由一个写者绑定一份内容，重发同一份字节的 `Put` 是幂等的：拿到 `nil` 或 `ErrExists` 都表示对象已就位。
    - 需要确认时，用 `Stat` 比对 SHA256。
    - 哈希校验发生在对象可见之前，所以 `ErrMismatch` 一定表示对象没有创建。
 5. **强一致**。`Put` 返回后，任何进程的 `Get`、`Stat`、`List` 都立即能看到。`Delete` 返回后，`Get` 和 `Stat` 立即返回 `ErrNotFound`。做不到这一点的 S3 兼容后端过不了契约测试，不允许接入。
 6. **读和删可以同时发生**（D-blob-14）。读者打开对象期间，`Delete` 可以成功，已经打开的读者照常读完。Windows 上 localfs 用 `FILE_SHARE_DELETE` 打开读句柄。删除挂起期间名字还被占着，但 key 不复用，所以无害。
 7. **键规则一致**（D-blob-12）。非法 key 在任何 I/O 之前就返回 `ErrInvalidKey`。两种提供方接受和拒绝的 key 完全相同。文件系统是否区分大小写、有哪些保留名、NAME_MAX（单个文件名长度上限）是多少，都不影响结果。
 8. **不带围栏**（D-blob-3）。blob 没有租约（Lease），也不参与 `store.Tx`。正确顺序是先落盘，再在带 fence 的 Tx 里提交引用（先落盘再引用）。这样做唯一的代价是可能留下没人引用的孤儿对象，由 files 的上传意向收尾。
-9. **签名 PUT 只能创建**（D-blob-11）。Size、ContentType、SHA256 和 `If-None-Match:*` 都签进请求。下面任一情况都会被拒，对象不被创建：
+9. **签名 PUT 绑定完整内容**（D-blob-11）。Size、ContentType、SHA256 和 `x-amz-meta-sha256` 都签进请求（`localfs` 额外带 `If-None-Match:*`；`s3` 省略条件写入头以兼容主流 S3 兼容存储）。下面任一情况都会被拒，对象不被创建：
    - 任一签名项和实际请求不符；
    - 请求体哈希和申报值不同；
-   - key 已存在；
    - 签名被篡改、已过期或方法不对。
 
-   这样 URL 即使泄露或被重放，也既不能覆盖已有对象，也不能写进和申报不符的内容。
+   这样 URL 即使泄露或被重放，也只能幂等写回同一份申报字节，无法写入其他内容或篡改元数据。
 10. **签名 GET 不会在应用的源下执行用户内容**（D-blob-18）。`InlineSafe` 以外的类型，一律强制 `Content-Disposition: attachment` 和 `application/octet-stream`，浏览器只会下载。S3 预签名设不了 CSP，所以两种提供方用不同手段达到同一个保证：
     - localfs 的 Handler 额外加 `nosniff` 和 `CSP sandbox`；
     - s3 的端点必须和应用不同源，由 host 启动时校验。
 11. **如实报告有效期**（D-blob-17）。`ExpiresAt` 不晚于请求的 TTL，也不晚于凭据到期时间（STS 临时凭据会让 URL 提前失效）。
-12. **失败有上限**。提供方只做有限次重试（例如 S3 的 409 ConditionalRequestConflict），ctx 取消时及时返回。
+12. **失败有上限**。提供方只做有限次重试（使用 SDK 标准重试策略），ctx 取消时及时返回。
 
 ### 各部署形态的提供方
 
@@ -193,9 +192,9 @@ host 拒绝 `form=cloud` 搭配 `localfs`，原因是多台机器之间不共享
 - **整对象 SHA256 怎么校验、怎么读回**（D-blob-20）：
   - 单次上传带 `x-amz-checksum-sha256`，由 S3 校验，`BadDigest` 映射为 `ErrMismatch`。
   - 分段上传时每段带自己的 checksum，提供方在本地累计整个对象的 SHA256。对不上就 Abort，对上了才 CompleteMultipartUpload。
-  - 两条路径都带 `If-None-Match:*`，并把校验过的值写进 `x-amz-meta-sha256`，`Stat` 读的就是这个值。这样做是因为 S3 分段上传只给按段组合出来的哈希，HeadObject 读不到整个对象的值。
-- **申报签名 PUT**：签进 `Content-Length`、`Content-Type`、`If-None-Match`、`x-amz-checksum-sha256` 和 `x-amz-meta-sha256`。元数据头和 checksum 头签成同一个值，客户端没法单独篡改元数据。
-- **旧客户端直传**：旧前端只发 Content-Type，不提供大小、摘要或其他签名头。`SignOpts.Unmeasured` 只允许上传到 `StagingKey` 的临时命名空间，绑定类型和有效期；S3 临时对象的 `Info.SHA256` 可以为零。files 首次使用时读取内容，检查大小、计算 SHA256/MD5，以普通 `Put` 保存为不可覆盖的附件，再准备对应云空间文件，在同一事务发布附件与条目。临时对象由原 pending 回收任务在签名到期后删除；签名重放只能改变临时对象。三种形态共用这条流程。代价是首次使用时有一次读取和两份不可变对象写入，后续使用直接读取已提交元数据。申报上传保持原校验规则。
+  - 两条路径都省略 `If-None-Match:*`（兼容不支持条件写入的 S3 兼容存储），并把校验过的值写进 `x-amz-meta-sha256`，`Stat` 读的就是这个值。这样做是因为 S3 分段上传只给按段组合出来的哈希，HeadObject 读不到整个对象的值。
+- **申报签名 PUT**：签进 `Content-Length`、`Content-Type`、`x-amz-checksum-sha256` 和 `x-amz-meta-sha256`（不带 `If-None-Match:*`）。元数据头和 checksum 头签成同一个值，客户端没法单独篡改元数据。
+- **旧客户端直传**：旧前端只发 Content-Type，不提供大小、摘要或其他签名头。`SignOpts.Unmeasured` 只允许上传到 `StagingKey` 的临时命名空间，绑定类型和有效期；S3 临时对象的 `Info.SHA256` 可以为零。files 首次使用时读取内容，检查大小、计算 SHA256/MD5，先在 DB 中按版本 CAS 钉死该对象的摘要，再以普通 `Put` 保存到正式键，最后准备对应云空间文件并在同一事务发布附件与条目；这样即使并发提交且临时对象被覆写，也只有一个摘要胜出、不会把不同内容竞态写入正式键。临时对象由原 pending 回收任务在签名到期后删除；签名重放只能改变临时对象。三种形态共用这条流程。代价是首次使用时有一次读取和两份不可变对象写入，后续使用直接读取已提交元数据。申报上传保持原校验规则。
 - **签名 GET**：用 `response-content-type` 和 `response-content-disposition` 处理白名单以外的类型。
 - **有效期**：`ExpiresAt` 不超过 STS 凭据的到期时间。
 
@@ -204,7 +203,7 @@ host 拒绝 `form=cloud` 搭配 `localfs`，原因是多台机器之间不共享
 - 只有一个 aws-sdk-go-v2 原生 client，不用 gocloud（D-mp43-1）。blob URL 带 `prefix=` 时，所有调用（Put、分段上传、Get、Stat、Delete、List、签名 GET 和 PUT）都经同一个 `key()` 拼上前缀，List 返回的 key 去掉前缀（code:platform#55）。
 - 配了 `presign_endpoint` 时，签名用的 client 由主 client 的 Options 克隆，只换 BaseEndpoint；Put、Get、签名 GET 前的 Stat 都走内网端点（commits-1#17）。`PublicURLReachable` 为真当且仅当配了它（D-blob-5）。
 - blob URL 接受的参数和旧 gocloud 的对照见 D-mp43-2，其余参数打开时报错。凭据只走 AWS 默认链。
-- 重试后的 412 报结果未知，不报 `ErrExists`；409 冲突会重试（D-mp43-3）。
+- 写入省略 `If-None-Match:*`，校验不符（`BadDigest` / `XAmzContentChecksumMismatch` / `InvalidDigest`）映射为 `ErrMismatch`，其余交由 SDK 默认重试策略处理。
 - 不超过 20MB 的对象先在内存里校验再发；更大的分段上传，每段 8MiB（D-mp43-4）。
 - 签名 GET 先 Stat 拿类型，用 `blob.Download` 的规则签进 `response-content-*`（D-mp43-5）。
 - 上面第 10 条“s3 的端点必须和应用不同源，由 host 启动时校验”**还没有做**：新系统的 server 只监听 loopback，应用的公网来源（反向代理后的域名）不是可靠的输入；等 cloud 形态配置了公网来源时再加。
@@ -263,11 +262,11 @@ flowchart LR
 - **RoundTrip**：Put 之后，Get 和 Stat 返回相同的字节、Size、ContentType 和 SHA256。0 字节的对象和超过分段阈值（20MB）的对象都要通过。
 - **Integrity**：申报错误的 SHA256 或 Size（偏大、偏小）时返回 `ErrMismatch`。之后 key 不存在，可以再用正确内容创建。小对象和分段对象各跑一遍。
 - **NotFound**：对不存在的 key，Get 和 Stat 返回 `ErrNotFound`，Delete 返回 nil。删除后 Get 立即返回 `ErrNotFound`。
-- **CreateOnly**：第二次 Put 返回 `ErrExists`，原内容不变。N 个 goroutine 并发 Put，恰好一个成功。小对象和分段对象各跑一遍。
+- **CreateOnly**：所有提供方都必须通过同内容的顺序与并发幂等 Put（返回 `nil` 或 `ErrExists`，内容不变）；支持原子创建的提供方（`localfs`、内存实现）额外断言不同内容的第二次 Put 返回 `ErrExists`、并发 Put 恰好一个成功。小对象和分段对象各跑一遍。
 - **AckLost**（写成功但回复丢了）：
   - s3 在 HTTP client 外包一层，已提交的写入返回 2xx 后丢掉响应（效果和丢响应的代理相同，TLS 端点也能用，D-mp43-9）；
   - localfs 在 link 之后注入失败。
-  - 随后重试得到 `ErrExists`，Stat 的 SHA256 和原内容一致。
+  - 随后重试得到 `ErrExists`（`localfs`/内存实现）或 `nil`/`ErrExists`（`s3`），Stat 的 SHA256 和原内容一致。
 - **AtomicVisibility**：写到一半取消，或 reader 报错之后，key 不存在，临时文件也不出现在 List 里。
 - **DeleteWhileReading**：读者打开期间 Delete 成功，读者照样读完全部字节。Windows CI 上同样通过。
 - **Range**：从偏移处读、读到末尾都正确；越界返回 `ErrInvalidRange`。
@@ -279,7 +278,7 @@ flowchart LR
   - 过期、被篡改、方法不对的请求被拒。
   - TTL 超过 7 天时报错。
 - **SignedURL PUT**：
-  - 以下情况都被拒：请求体和申报的 SHA256 不符、Size 或类型不符、缺少已签名的请求头、key 已存在。被拒后 key 要么不存在，要么保持原内容。
+  - 以下情况都被拒：请求体和申报的 SHA256 不符、Size 或类型不符、缺少已签名的请求头（支持 `CreateOnly` 的提供方额外断言覆盖已有 key 被拒）。被拒后 key 要么不存在，要么保持原内容。
   - 全部相符时，Stat 返回申报的 SHA256。
   - TTL 超过 15 分钟或 Size 超过 5GiB 时报错。
   - `ExpiresAt` 不晚于请求的 TTL。
@@ -289,7 +288,7 @@ flowchart LR
 
 - localfs 在 Linux、macOS、Windows 上跑。
 - s3 对 docker 里的 MinIO 兼容实现跑（`blob/blobtest/s3server`，镜像 `pgsty/silo`，D-mp43-9），每个用例一个新前缀，所以整套契约也走了一遍前缀。`MOCHY_REQUIRE_S3=1` 时没有 docker 就失败，CI 设它。
-- 设置 `BLOBTEST_S3_URL`（一个 blob URL，凭据走 AWS 默认链）后，可以在部署前对 staging bucket 跑同一套测试，不带 MinIO 的例外（D-blob-16）。这一步是必要的，因为单节点 MinIO 复现不出 AWS 的 409。
+- 设置 `BLOBTEST_S3_URL`（一个 blob URL，凭据走 AWS 默认链）后，可以在部署前对目标对象存储的 staging bucket 跑同一套测试，不带 MinIO 的例外（D-blob-16），验证真实服务端的校验和、分段上传与预签名行为。
 
 ### 不在契约内的内容
 

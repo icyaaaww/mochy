@@ -22,9 +22,12 @@ type fakeS3 struct {
 	mu   sync.Mutex
 	objs map[string]fakeObject // by "bucket/key"
 	reqs []string              // "METHOD path [if-none-match]"
+	// rejectConditional answers any request carrying If-None-Match with 501.
+	rejectConditional bool
 	// script answers the next PUTs in turn with these statuses and S3 error
 	// codes; 0 passes the PUT through.
 	script []scripted
+	parts  map[string]fakeObject // in-flight multipart uploads by upload ID
 }
 
 type fakeObject struct {
@@ -41,7 +44,7 @@ type scripted struct {
 // newFake serves a fake on a test server and returns its endpoint.
 func newFake(t *testing.T) (*fakeS3, string) {
 	t.Helper()
-	f := &fakeS3{objs: map[string]fakeObject{}}
+	f := &fakeS3{objs: map[string]fakeObject{}, parts: map[string]fakeObject{}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	return f, srv.URL
@@ -62,14 +65,45 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		line += " if-none-match " + v
 	}
 	f.reqs = append(f.reqs, line)
+	if f.rejectConditional && r.Header.Get("If-None-Match") != "" {
+		s3Error(w, http.StatusNotImplemented, "NotImplemented")
+		return
+	}
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
 		f.list(w, bucket, r.URL.Query())
 		return
 	}
 	id := bucket + "/" + key
+	q := r.URL.Query()
 	switch r.Method {
+	case http.MethodPost:
+		if q.Has("uploads") {
+			uid := fmt.Sprintf("u%d", len(f.parts)+1)
+			f.parts[uid] = fakeObject{contentType: r.Header.Get("Content-Type"), sha256: r.Header.Get("X-Amz-Meta-Sha256")}
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult><Bucket>%s</Bucket><Key>%s</Key><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, bucket, key, uid)
+			return
+		}
+		if uid := q.Get("uploadId"); uid != "" {
+			f.objs[id] = f.parts[uid]
+			delete(f.parts, uid)
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><Bucket>%s</Bucket><Key>%s</Key><ETag>"e"</ETag></CompleteMultipartUploadResult>`, bucket, key)
+			return
+		}
+		s3Error(w, http.StatusMethodNotAllowed, "MethodNotAllowed")
 	case http.MethodPut:
+		if uid := q.Get("uploadId"); uid != "" && q.Has("partNumber") {
+			up := f.parts[uid]
+			up.body = append(up.body, body...)
+			f.parts[uid] = up
+			w.Header().Set("ETag", `"p"`)
+			if cs := r.Header.Get("X-Amz-Checksum-Sha256"); cs != "" {
+				w.Header().Set("X-Amz-Checksum-Sha256", cs)
+			}
+			return
+		}
 		if len(f.script) > 0 {
 			s := f.script[0]
 			f.script = f.script[1:]
@@ -77,10 +111,6 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s3Error(w, s.status, s.code)
 				return
 			}
-		}
-		if _, ok := f.objs[id]; ok && r.Header.Get("If-None-Match") == "*" {
-			s3Error(w, http.StatusPreconditionFailed, "PreconditionFailed")
-			return
 		}
 		f.objs[id] = fakeObject{body: body, contentType: r.Header.Get("Content-Type"), sha256: r.Header.Get("X-Amz-Meta-Sha256")}
 		w.Header().Set("ETag", `"e"`)

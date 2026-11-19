@@ -30,7 +30,12 @@ type Subject struct {
 	// non-inline downloads must then also carry nosniff and a CSP sandbox.
 	// A provider that does not names OwnHandler in NotApplicable.
 	OwnHandler bool
-	// NotApplicable says why the provider lacks OwnHandler, if it does.
+	// CreateOnly is set when the provider enforces atomic create-only on a
+	// key even for distinct content (localfs, in-memory). Providers that omit
+	// conditional write headers for broad S3 compatibility name CreateOnly in
+	// NotApplicable; they still verify idempotent same-content retries.
+	CreateOnly bool
+	// NotApplicable says why the provider lacks optional capabilities.
 	NotApplicable contract.NotApplicable
 	// UnlistedUnderObject, when not empty, says why the backend cannot list
 	// a key that continues another object's key past a "/" ("a/b" beside
@@ -55,7 +60,7 @@ func Run(t *testing.T, newSubject func(t *testing.T) Subject) {
 	for _, c := range cases() {
 		t.Run(c.name, func(t *testing.T) {
 			s := newSubject(t)
-			s.NotApplicable.Known(t, "OwnHandler")
+			s.NotApplicable.Known(t, "OwnHandler", "CreateOnly")
 			c.fn(t, s)
 		})
 	}

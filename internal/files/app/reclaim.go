@@ -59,7 +59,7 @@ func (u *ReclaimObject) Do(ctx context.Context, owner kernel.OwnerID, id domain.
 	}
 	// A named attachment may have a staging copy, also after its commit
 	// froze the bytes at the final key: it goes once the signed PUT is spent.
-	if stage == StagePending && o.Use() == domain.UseAttachment && !o.Target().IsRoot() {
+	if stage == StagePending && o.StagedUpload() {
 		cleanup := o.ExpiresAt().Add(u.cfg.policy.UploadGrace)
 		if u.clock.Now().Before(cleanup) {
 			return cleanup, nil

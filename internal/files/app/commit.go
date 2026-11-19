@@ -60,22 +60,11 @@ func NewCommitUpload(t Transactor, bind Binder, b Blobs, c Clock, cfg Config) *C
 // Do commits id. expected is the target entry's token, used for UseEntry
 // only ("" = the path must be empty).
 func (u *CommitUpload) Do(ctx context.Context, a domain.Actor, id domain.ObjectID, expected domain.EntryToken) (Committed, error) {
-	var o domain.Object
-	var v Version
-	var cur slot
-	err := u.tx.do(ctx, func(s Store) (err error) {
-		if o, v, err = s.Object(a.Owner, id); err != nil {
-			return err
-		}
-		if !o.Target().IsRoot() {
-			cur, err = readSlot(s, a.Owner, o.Target())
-		}
-		return err
-	})
+	o, v, cur, err := u.load(ctx, a.Owner, id)
 	if err != nil {
 		return Committed{}, err
 	}
-	if o.State() == domain.Pending && o.Unmeasured() {
+	if o.State() == domain.Pending && o.StagedUpload() {
 		return u.commitMeasured(ctx, o, v, cur)
 	}
 	var obs *domain.Observed
@@ -88,6 +77,23 @@ func (u *CommitUpload) Do(ctx context.Context, a domain.Actor, id domain.ObjectI
 		return u.commitAttachment(ctx, o, v, obs)
 	}
 	return u.commitEntry(ctx, a, o, v, cur, obs, expected)
+}
+
+func (u *CommitUpload) load(ctx context.Context, owner kernel.OwnerID, id domain.ObjectID) (domain.Object, Version, slot, error) {
+	var o domain.Object
+	var v Version
+	var cur slot
+	err := u.tx.do(ctx, func(s Store) (err error) {
+		cur = slot{}
+		if o, v, err = s.Object(owner, id); err != nil {
+			return err
+		}
+		if !o.Target().IsRoot() {
+			cur, err = readSlot(s, owner, o.Target())
+		}
+		return err
+	})
+	return o, v, cur, err
 }
 
 func (u *CommitUpload) commitAttachment(ctx context.Context, o domain.Object, v Version, obs *domain.Observed) (Committed, error) {
@@ -132,39 +138,80 @@ func (u *CommitUpload) commitEntry(ctx context.Context, a domain.Actor, o domain
 }
 
 func (u *CommitUpload) commitMeasured(ctx context.Context, o domain.Object, v Version, cur slot) (Committed, error) {
+	for try := 0; ; try++ {
+		c, retry, err := u.tryCommitMeasured(ctx, o, v, cur)
+		if !retry {
+			return c, err
+		}
+		var loadErr error
+		o, v, cur, loadErr = u.load(ctx, o.Owner(), o.ID())
+		if loadErr != nil {
+			return Committed{}, loadErr
+		}
+		if o.State() == domain.Committed {
+			return Committed{Object: metaOf(o)}, nil
+		}
+		if try == overwriteTries {
+			return Committed{}, err
+		}
+		if o.State() != domain.Pending {
+			return u.commitAttachment(ctx, o, v, nil)
+		}
+	}
+}
+
+// tryCommitMeasured pins the measured digest in the database before writing
+// the final blob key, so concurrent commit attempts never race distinct bytes
+// onto o.Key() even when the object store allows overwrites.
+func (u *CommitUpload) tryCommitMeasured(ctx context.Context, o domain.Object, v Version, cur slot) (Committed, bool, error) {
 	rc, _, err := openInfo(ctx, u.blobs, o.Key(), 0, WholeFile, u.cfg.policy.ReadDeadline)
 	frozen := err == nil
 	if errors.Is(err, domain.ErrNotFound) {
 		rc, _, err = openInfo(ctx, u.blobs, blob.StagingKey(o.Key()), 0, WholeFile, u.cfg.policy.ReadDeadline)
 	}
 	if err != nil {
-		return Committed{}, err
+		return Committed{}, false, err
 	}
 	defer rc.Close()
 	limit := u.cfg.limits.MaxSize(domain.UseAttachment)
 	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
 	if err != nil {
-		return Committed{}, err
+		return Committed{}, false, err
 	}
 	if int64(len(data)) > limit {
-		return Committed{}, fmt.Errorf("%w: more than %d bytes", domain.ErrTooLarge, limit)
+		return Committed{}, false, fmt.Errorf("%w: more than %d bytes", domain.ErrTooLarge, limit)
 	}
 	obs := domain.Observed{Size: int64(len(data)), Hash: domain.HashOf(data)}
-	mediaType := o.Declared().MediaType
-	if mediaType == "" {
-		mediaType = http.DetectContentType(data)
-	}
-	if !frozen {
-		_, err = u.blobs.Put(ctx, o.Key(), bytes.NewReader(data), blob.PutOpts{ContentType: mediaType, Size: obs.Size, SHA256: sum(obs.Hash)})
-		if errors.Is(err, blob.ErrExists) {
-			return u.Do(ctx, userOf(o.Owner()), o.ID(), "")
+	if o.Unmeasured() {
+		mediaType := o.Declared().MediaType
+		if mediaType == "" {
+			mediaType = http.DetectContentType(data)
+		}
+		if err := o.Measure(obs, domain.MD5Of(data), mediaType, u.cfg.limits, u.clock.Now()); err != nil {
+			return Committed{}, false, err
+		}
+		err = u.tx.do(ctx, func(s Store) error {
+			return s.Apply(Changes{Objects: []ObjectWrite{{Obj: o, Expected: v}}})
+		})
+		if errors.Is(err, domain.ErrVersionConflict) {
+			return Committed{}, true, err
 		}
 		if err != nil {
-			return Committed{}, err
+			return Committed{}, false, err
 		}
+		v++
 	}
-	if err := o.CommitMeasured(obs, domain.MD5Of(data), mediaType, u.cfg.limits, u.clock.Now()); err != nil {
-		return Committed{}, err
+	if err := o.Commit(obs, u.clock.Now()); err != nil {
+		return Committed{}, false, err
+	}
+	if !frozen {
+		_, err = u.blobs.Put(ctx, o.Key(), bytes.NewReader(data), blob.PutOpts{ContentType: o.Declared().MediaType, Size: obs.Size, SHA256: sum(obs.Hash)})
+		if errors.Is(err, blob.ErrExists) {
+			return Committed{}, true, err
+		}
+		if err != nil {
+			return Committed{}, false, err
+		}
 	}
 	var entry *PreparedEntry
 	if !o.Target().IsRoot() {
@@ -175,8 +222,11 @@ func (u *CommitUpload) commitMeasured(ctx context.Context, o domain.Object, v Ve
 		entry, err = NewWriteEntry(u.tx.t, u.tx.b, u.blobs, u.clock, u.cfg).Prepare(ctx, WriteRequest{
 			Actor: userOf(o.Owner()), Path: o.Target(), Data: data, MediaType: o.Declared().MediaType, Expected: expected,
 		})
+		if errors.Is(err, domain.ErrVersionConflict) {
+			return Committed{}, true, err
+		}
 		if err != nil {
-			return Committed{}, err
+			return Committed{}, false, err
 		}
 	}
 	err = u.tx.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
@@ -188,8 +238,11 @@ func (u *CommitUpload) commitMeasured(ctx context.Context, o domain.Object, v Ve
 		}
 		return nil
 	})
-	if err != nil {
-		return Committed{}, err
+	if errors.Is(err, domain.ErrVersionConflict) {
+		return Committed{}, true, err
 	}
-	return Committed{Object: metaOf(o)}, nil
+	if err != nil {
+		return Committed{}, false, err
+	}
+	return Committed{Object: metaOf(o)}, false, nil
 }

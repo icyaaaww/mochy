@@ -31,7 +31,7 @@ func serve(t *testing.T, root string) (*localfs.Store, *httptest.Server) {
 func TestContract(t *testing.T) {
 	blobtest.Run(t, func(t *testing.T) blobtest.Subject {
 		s, srv := serve(t, t.TempDir())
-		return blobtest.Subject{Store: s, AckLost: ackLost{s}, Client: srv.Client(), OwnHandler: true}
+		return blobtest.Subject{Store: s, AckLost: ackLost{s}, Client: srv.Client(), OwnHandler: true, CreateOnly: true}
 	})
 }
 

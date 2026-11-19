@@ -1,11 +1,12 @@
-// Package blob defines the object store seam: immutable, create-only objects
-// whose bytes are verified against a declared size and SHA-256.
+// Package blob defines the object store seam: immutable objects whose bytes
+// are verified against a declared size and SHA-256.
 //
 // Providers (blob/localfs, blob/s3) satisfy Store structurally and must pass
 // the contract suite in blob/blobtest. The store has no fence and no part in
 // store.Tx: write the object first, then commit a reference to it in a fenced
-// transaction. Each key is minted by a single writer and never reused, which
-// is what makes a retried Put that returns ErrExists a success.
+// transaction. Each key is minted by a single writer for one content digest
+// and never reused, which makes a retried Put of the same bytes idempotent
+// whether the provider returns nil or ErrExists.
 package blob
 
 import (
@@ -20,15 +21,17 @@ import (
 // Store is an object store. All methods are safe for concurrent use.
 // Objects are immutable once written: there is no overwrite and no CAS.
 type Store interface {
-	// Put only creates, never overwrites. Size and SHA256 must be declared and
-	// the provider verifies them while writing; on a mismatch it returns
-	// ErrMismatch and the object is not created. If the key exists it returns
-	// ErrExists and the existing content is unchanged. A nil error means the
-	// object is durable and completely visible.
+	// Put verifies Size and SHA256 while writing; on a mismatch it returns
+	// ErrMismatch and the object is not created. Callers bind each key to a
+	// single content digest before writing: repeating a Put for the same key
+	// and bytes either succeeds or returns ErrExists with the content unchanged.
+	// Providers with atomic create-only semantics (localfs) also return
+	// ErrExists when a key already exists with other content. A nil error means
+	// the object is durable and completely visible.
 	//
 	// Only four outcomes are definite: ErrExists, ErrMismatch, ErrInvalidKey,
 	// and ctx cancelled before anything was sent. Every other error leaves the
-	// outcome unknown: the key is either absent or holds exactly this write.
+	// outcome unknown: the key is either absent or holds this write.
 	Put(ctx context.Context, key string, r io.Reader, opts PutOpts) (Info, error)
 
 	// Get returns the whole object, or the span selected by opts (Length < 0
@@ -49,9 +52,9 @@ type Store interface {
 	List(ctx context.Context, prefix string) iter.Seq2[ListEntry, error]
 
 	// SignedURL issues a URL limited in time and method. GET allows a TTL up
-	// to MaxGetTTL. PUT allows a TTL up to MaxPutTTL, only creates, and binds
-	// Size (at most MaxPutSize), ContentType and SHA256. Unmeasured PUTs
-	// use a temporary StagingKey and require validation before use.
+	// to MaxGetTTL. PUT allows a TTL up to MaxPutTTL and binds Size (at most
+	// MaxPutSize), ContentType and SHA256. Unmeasured PUTs use a temporary
+	// StagingKey and require validation before use.
 	SignedURL(ctx context.Context, key string, opts SignOpts) (Signed, error)
 
 	// Capabilities returns the capability bits fixed at construction; they

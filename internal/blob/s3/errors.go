@@ -1,7 +1,6 @@
 package s3
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -40,18 +39,9 @@ func digestRefused(err error) bool {
 	return false
 }
 
-// createErr maps the error of a create-only write. A refusal is definite
-// only if no earlier attempt of the call may have written the object:
-// after such a retry, a 412 may be refusing that attempt's own write.
-func createErr(key string, err error, retried bool) error {
-	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return fmt.Errorf("s3: put %q: %w", key, err)
-	case retried && (status(err) == http.StatusPreconditionFailed || digestRefused(err)):
-		return fmt.Errorf("%w: put %q: %v", errUnknownOutcome, key, err)
-	case status(err) == http.StatusPreconditionFailed:
-		return fmt.Errorf("%w: %q", blob.ErrExists, key)
-	case digestRefused(err):
+// putErr maps the error of a write.
+func putErr(key string, err error) error {
+	if digestRefused(err) {
 		return fmt.Errorf("%w: %q refused by the store: %v", blob.ErrMismatch, key, err)
 	}
 	return fmt.Errorf("s3: put %q: %w", key, err)

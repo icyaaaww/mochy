@@ -20,14 +20,15 @@ import (
 // Unmeasured PUTs use temporary staging keys with only Content-Type bound.
 // Declared PUTs follow the immutable-object rules below.
 //
-// A PUT signs Content-Length, Content-Type, If-None-Match: *, the SHA-256
-// checksum and x-amz-meta-sha256 with the same digest, so the store refuses
-// any other body, type or key state, and the metadata Stat reads cannot be
-// set apart from the checksum S3 verified: a leaked or replayed URL can
-// neither overwrite an object nor write other content. Every
-// signed header but Host and Content-Length, which the client sets itself,
-// is in Signed.Headers: the signer never hoists checksum or metadata
-// headers into the query, so the client must send them.
+// A PUT signs Content-Length, Content-Type, the SHA-256 checksum and
+// x-amz-meta-sha256 with the same digest, so the store refuses any other
+// body or type, and the metadata Stat reads cannot be set apart from the
+// checksum S3 verified: a leaked or replayed URL can only write the same
+// declared bytes. If-None-Match is omitted so S3-compatible stores without
+// conditional writes accept signed uploads. Every signed header but Host
+// and Content-Length, which the client sets itself, is in Signed.Headers:
+// the signer never hoists checksum or metadata headers into the query, so
+// the client must send them.
 //
 // A GET first reads the object's type, since S3 cannot decide at serve time:
 // a type outside blob.InlineSafe is overridden to an octet-stream
@@ -52,11 +53,11 @@ func (s *Store) SignedURL(ctx context.Context, key string, o blob.SignOpts) (blo
 	if o.Method == http.MethodPut {
 		in := &s3api.PutObjectInput{
 			Bucket: aws.String(s.bucket), Key: s.key(key), ContentLength: aws.Int64(o.Size),
-			ContentType: aws.String(o.ContentType), IfNoneMatch: aws.String("*"), ChecksumSHA256: checksum(o.SHA256[:]),
+			ContentType: aws.String(o.ContentType), ChecksumSHA256: checksum(o.SHA256[:]),
 			Metadata: map[string]string{metaSHA256: hex.EncodeToString(o.SHA256[:])},
 		}
 		if o.Unmeasured {
-			in.ContentLength, in.ChecksumSHA256, in.IfNoneMatch = nil, nil, nil
+			in.ContentLength, in.ChecksumSHA256 = nil, nil
 			in.Metadata = nil
 		}
 		req, err = s.signer.PresignPutObject(ctx, in, expires, keepContentType(o.ContentType))
