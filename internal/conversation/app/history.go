@@ -1,0 +1,183 @@
+package app
+
+import (
+	"context"
+	"iter"
+
+	"github.com/mochyai/mochy/internal/conversation/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/store"
+)
+
+// History is a branch path folded in one snapshot: Segment is the segment
+// in effect (SegmentOf), nil for none, and View.Head the expected seq of
+// the next append. Its nodes are as stored; a reader that shows them to a
+// model converts them itself.
+type History struct {
+	View    wire.PathView
+	Segment *domain.SegmentView
+}
+
+// Viewer supplies conversation reads in a fresh or an already-open snapshot.
+type Viewer interface {
+	View(ctx context.Context, fn func(context.Context, Reads) error) error
+	ReadBind(store.Snapshot) Reads
+}
+
+// Service is conversation for the contexts above it: Bind joins a Tx the
+// caller opened, View reads one snapshot, and the reads below are its
+// queries outside a Tx.
+type Service struct {
+	bind Binder
+	view Viewer
+}
+
+func NewService(bind Binder, view Viewer) *Service {
+	return &Service{bind: bind, view: view}
+}
+
+// Bind returns conversation's Repos in tx, publishing to facts.
+func (s *Service) Bind(tx store.Tx, facts FactSink) Repos { return s.bind(tx, facts) }
+
+// View runs fn on one read snapshot.
+func (s *Service) View(ctx context.Context, fn func(ctx context.Context, r Reads) error) error {
+	return s.view.View(ctx, fn)
+}
+
+// HistoryAt reads the visible path from the same snapshot as a caller's other facts.
+func (s *Service) HistoryAt(sn store.Snapshot) ReadHistory {
+	return NewReadHistory(s.view.ReadBind(sn).Branches())
+}
+
+// ReadMessages folds b from the root in one read snapshot.
+func (s *Service) ReadMessages(ctx context.Context, b kernel.BranchID) (History, error) {
+	var h History
+	err := s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		h, err = s.history(ctx, r, b)
+		return err
+	})
+	return h, err
+}
+
+// Range yields the nodes of owner's branch b, read in one snapshot that is
+// closed before the first yield. A branch of another owner fails as a
+// missing tree.
+func (s *Service) Range(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) iter.Seq2[wire.Node, error] {
+	return func(yield func(wire.Node, error) bool) {
+		var h History
+		err := s.view.View(ctx, func(ctx context.Context, r Reads) error {
+			v, err := r.Branches().WriteView(ctx, b)
+			if err != nil {
+				return err
+			}
+			if err := v.Authorize(owner); err != nil {
+				return err
+			}
+			h, err = s.history(ctx, r, b)
+			return err
+		})
+		if err != nil {
+			yield(wire.Node{}, err)
+			return
+		}
+		for _, n := range h.View.Nodes {
+			if !yield(n.Node, nil) {
+				return
+			}
+		}
+	}
+}
+
+// Status returns b's owner, tree and deleted mark; a purged branch is
+// ErrBranchDeleted.
+func (s *Service) Status(ctx context.Context, b kernel.BranchID) (st domain.BranchStatus, err error) {
+	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		st, err = BranchStatusOf(ctx, r, b)
+		return err
+	})
+	return st, err
+}
+
+// TreeOwner returns tree's owner; a missing or deleted tree is
+// ErrTreeNotFound.
+func (s *Service) TreeOwner(ctx context.Context, tree kernel.TreeID) (o kernel.OwnerID, err error) {
+	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		o, err = TreeOwnerOf(ctx, r, tree)
+		return err
+	})
+	return o, err
+}
+
+// Tail returns the last visible node of b's path.
+func (s *Service) Tail(ctx context.Context, b kernel.BranchID) (tail domain.Tail, err error) {
+	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		tail, err = TailOf(ctx, r, b)
+		return err
+	})
+	return tail, err
+}
+
+// Leaf returns the last node on b's path.
+func (s *Service) Leaf(ctx context.Context, b kernel.BranchID) (leaf kernel.NodeID, err error) {
+	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		leaf, err = LeafOf(ctx, r, b)
+		return err
+	})
+	return leaf, err
+}
+
+// Dangling returns the positions of run's calls still open on b.
+func (s *Service) Dangling(ctx context.Context, b kernel.BranchID, run kernel.RunID) (ps []kernel.Pos, err error) {
+	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		ps, err = DanglingOf(ctx, r, b, run)
+		return err
+	})
+	return ps, err
+}
+
+// BranchRows is ReadBranchRows on one read snapshot.
+func (s *Service) BranchRows(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) (h domain.History, err error) {
+	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		h, err = NewReadBranchRows(r.Branches()).Do(ctx, owner, b)
+		return err
+	})
+	return h, err
+}
+
+// BranchTreeRows is ReadBranchTreeRows on one read snapshot.
+func (s *Service) BranchTreeRows(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) (rows []domain.Row, err error) {
+	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		rows, err = NewReadBranchTreeRows(r.Branches()).Do(ctx, owner, b)
+		return err
+	})
+	return rows, err
+}
+
+// BranchLeaf is ResolveLeaf on one read snapshot; running is read before
+// it, so a run starting or ending in between only changes which branch
+// opens.
+func (s *Service) BranchLeaf(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, running map[kernel.BranchID]bool) (leaf kernel.BranchID, err error) {
+	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		leaf, err = NewResolveLeaf(r.Branches()).Do(ctx, owner, b, running)
+		return err
+	})
+	return leaf, err
+}
+
+// LastActiveBranch is LastActiveBranchIn on one read snapshot.
+func (s *Service) LastActiveBranch(ctx context.Context, owner kernel.OwnerID, tree kernel.TreeID) (b kernel.BranchID, err error) {
+	err = s.view.View(ctx, func(ctx context.Context, r Reads) (err error) {
+		b, err = LastActiveBranchIn(ctx, r, owner, tree)
+		return err
+	})
+	return b, err
+}
+
+func (s *Service) history(ctx context.Context, r Reads, b kernel.BranchID) (History, error) {
+	v, err := NewFoldBranch(r.Branches()).Do(ctx, b)
+	if err != nil {
+		return History{}, err
+	}
+	return History{View: v, Segment: SegmentOf(v)}, nil
+}

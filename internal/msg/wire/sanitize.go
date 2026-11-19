@@ -1,0 +1,96 @@
+package wire
+
+import (
+	"encoding/json"
+	"maps"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/tool"
+)
+
+// Sanitized is n as it is stored: NUL replaced with U+FFFD in every text
+// it stores. Model and tool output may carry NUL, and a stored node must
+// never fail a write on it: retrying the same output fails the same way.
+// n is left alone; ids and call ids are not touched.
+func Sanitized(n Node) Node {
+	n.Parts = sanitizeParts(n.Parts)
+	n.Extras = sanitizeExtras(n.Extras)
+	n.Notices = sanitizeNotices(n.Notices)
+	n.ClientID = kernel.SanitizeText(n.ClientID)
+	n.FinishReason = kernel.SanitizeText(n.FinishReason)
+	n.Display = sanitizeDisplay(n.Display)
+	return n
+}
+
+func sanitizeParts(in Parts) Parts {
+	if in == nil {
+		return nil
+	}
+	ps := make(Parts, len(in))
+	for i, p := range in {
+		switch x := p.(type) {
+		case Text:
+			x.Text = kernel.SanitizeText(x.Text)
+			p = x
+		case Reasoning:
+			x.Text, x.Signature = kernel.SanitizeText(x.Text), kernel.SanitizeText(x.Signature)
+			p = x
+		case File:
+			x.Name = kernel.SanitizeText(x.Name)
+			p = x
+		case ToolCall:
+			x.Name, x.Args = kernel.SanitizeText(x.Name), kernel.SanitizeText(x.Args)
+			p = x
+		case ToolResult:
+			x.Name, x.Content = kernel.SanitizeText(x.Name), kernel.SanitizeText(x.Content)
+			x.File = sanitizeFile(x.File)
+			p = x
+		}
+		ps[i] = p
+	}
+	return ps
+}
+
+// sanitizeExtras replaces NUL escapes in the encoded provider extras.
+func sanitizeExtras(x Extras) Extras {
+	x.Origin = kernel.SanitizeText(x.Origin)
+	if x.Values == nil {
+		return x
+	}
+	x.Values = maps.Clone(x.Values)
+	for k, v := range x.Values {
+		x.Values[k] = json.RawMessage(kernel.SanitizeJSON(v))
+	}
+	return x
+}
+
+// sanitizeDisplay replaces NUL escapes in the display metadata.
+func sanitizeDisplay(d json.RawMessage) json.RawMessage {
+	if len(d) == 0 {
+		return nil
+	}
+	return json.RawMessage(kernel.SanitizeJSON(d))
+}
+
+func sanitizeFile(f *tool.FileState) *tool.FileState {
+	if f == nil {
+		return nil
+	}
+	c := *f
+	c.World, c.Path = kernel.SanitizeText(c.World), kernel.SanitizeText(c.Path)
+	c.Version, c.Source = kernel.SanitizeText(c.Version), kernel.SanitizeText(c.Source)
+	return &c
+}
+
+func sanitizeNotices(ns []tool.FileNotice) []tool.FileNotice {
+	if len(ns) == 0 {
+		return nil
+	}
+	out := make([]tool.FileNotice, len(ns))
+	for i, n := range ns {
+		out[i] = tool.FileNotice{World: kernel.SanitizeText(n.World), Path: kernel.SanitizeText(n.Path),
+			Baseline: kernel.SanitizeText(n.Baseline), Version: kernel.SanitizeText(n.Version),
+			Text: kernel.SanitizeText(n.Text), Source: kernel.SanitizeText(n.Source)}
+	}
+	return out
+}

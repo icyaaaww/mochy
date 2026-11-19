@@ -1,0 +1,296 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	actdomain "github.com/mochyai/mochy/internal/activity/domain"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/store"
+	workapp "github.com/mochyai/mochy/internal/work/app"
+	workdomain "github.com/mochyai/mochy/internal/work/domain"
+)
+
+// Admit commits plan p in one Tx. A client-keyed request first claims its
+// derived root id (stoppedEarly); a key claimed before is a retry, which
+// replays the run or the receipt committed under it. A plan with no run,
+// or a busy branch when QueueIfBusy, commits only the message, as a
+// pending Turn of the branch inbox; a plan with no run on a new tree opens
+// the tree around it. Otherwise it writes the genesis, the run's input
+// into history, inherits the focus (a root fork from the tree's
+// last active branch), enqueues run.attempt and admits the run: its side
+// row and root execution.
+//
+// It returns store.ErrLeaseLost, domain.ErrSlotBusy, ErrAdmitKeyTaken,
+// ErrUnsupportedContent, domain.ErrRunCancelled or
+// ErrBranchHeld (the branch's writer key is still held, so the run's
+// input cannot be written), and then has written nothing.
+func (s Stores) Admit(ctx context.Context, p AdmissionPlan) (AdmitCommitted, error) {
+	var out AdmitCommitted
+	err := s.inTx(ctx, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
+		var err error
+		out, err = s.admitIn(ctx, l, p)
+		return err
+	})
+	return out, err
+}
+
+func (s Stores) admitIn(ctx context.Context, l *actapp.Listing, p AdmissionPlan) (AdmitCommitted, error) {
+	tx := l.Tx()
+	fresh, err := s.stoppedEarly(ctx, tx, p.Stop)
+	if err != nil {
+		return AdmitCommitted{}, err
+	}
+	conv := s.convDelegating(l, p)
+	if !fresh {
+		if out, done, err := s.replay(ctx, l, conv, p); err != nil || done {
+			return out, err
+		}
+	}
+	if p.Run == nil {
+		return s.queue(ctx, l, conv, p)
+	}
+	if p.QueueIfBusy {
+		active, err := s.BindRuns(tx).Active(ctx, p.Branch)
+		if err != nil {
+			return AdmitCommitted{}, err
+		}
+		if active != nil {
+			return s.queue(ctx, l, conv, p)
+		}
+	}
+	return AdmitCommitted{}, s.startRun(ctx, l, conv, p)
+}
+
+// queue commits only p's message, as a pending Turn of the branch inbox
+// that wakes the branch; a plan with no run on a new tree opens the tree
+// around it.
+func (s Stores) queue(ctx context.Context, l *actapp.Listing, conv convapp.Repos, p AdmissionPlan) (AdmitCommitted, error) {
+	it, inserted, err := s.queueTurn(ctx, l, p)
+	if err != nil {
+		return AdmitCommitted{}, err
+	}
+	if !inserted {
+		return s.existing(ctx, conv, p, it)
+	}
+	if p.Run == nil && p.Target.Kind == domain.TargetNewTree {
+		err = convapp.NewOpenRoot().Do(ctx, conv, p.Owner, p.Tree, p.Branch, s.Clock.Now())
+	}
+	return AdmitCommitted{Queued: true, Item: string(it.ID())}, err
+}
+
+// replay answers a retried request under the key its stop ref claimed:
+// the run admitted under it, else the receipt queued under it (done). A
+// key whose receipt is gone (purged) admits again.
+func (s Stores) replay(ctx context.Context, l *actapp.Listing, conv convapp.Repos, p AdmissionPlan) (AdmitCommitted, bool, error) {
+	owner := p.Stop.Owner
+	r, err := s.BindRuns(l.Tx()).ByAdmitKey(ctx, owner, p.Key)
+	if err != nil {
+		return AdmitCommitted{}, false, err
+	}
+	if r != nil {
+		return AdmitCommitted{}, false, fmt.Errorf("%w: %s", ErrAdmitKeyTaken, p.Key)
+	}
+	if p.Message == nil {
+		return AdmitCommitted{}, false, nil
+	}
+	it, _, err := s.inbox(l).Items.Get(ctx, inboxdomain.ItemIDFor(owner, inboxdomain.IdempotencyKey(p.Key)))
+	switch {
+	case errors.Is(err, inboxapp.ErrNotFound):
+		return AdmitCommitted{}, false, nil
+	case err != nil:
+		return AdmitCommitted{}, false, err
+	}
+	out, err := s.existing(ctx, conv, p, it)
+	return out, true, err
+}
+
+// startRun writes the run p admits: genesis, focus, run.attempt, the
+// run's side row with its root execution, a delegated run's under its
+// parent's, and last its input; then p.First claims run.attempt for this
+// process. A key taken by another admission thus fails on the run row
+// before any node is written.
+func (s Stores) startRun(ctx context.Context, l *actapp.Listing, conv convapp.Repos, p AdmissionPlan) error {
+	tx, r := l.Tx(), *p.Run
+	parentBranch, err := s.genesis(ctx, conv, p)
+	if err != nil {
+		return err
+	}
+	// A sub-agent's branch starts with an environment of its own, empty:
+	// it never takes over the parent's focus or mounted machine.
+	if p.Delegate != nil {
+		parentBranch = ""
+	}
+	if parentBranch, err = s.withEnv(ctx, tx, parentBranch); err != nil {
+		return err
+	}
+	if err := envapp.InheritFocus(ctx, s.Env(tx).Branches, r.Owner, p.Tree, parentBranch, p.Branch); err != nil {
+		return err
+	}
+	if p.Mount != nil {
+		if err := envapp.ApplySendMount(ctx, s.Env(tx).Branches, p.Branch, *p.Mount, s.Clock.Now()); err != nil {
+			return err
+		}
+	}
+	s.recordStarted(l, r)
+	item, err := s.enqueueAttempt(ctx, tx, r)
+	if err != nil {
+		return err
+	}
+	cmd := startCmd(r, item, p.Delegate)
+	if p.Delegate == nil && p.Target.Kind == domain.TargetExisting {
+		origin, err := s.Exec.SubagentOriginIn(ctx, s.Exec.Unit(tx), r.Branch)
+		if err != nil {
+			return err
+		}
+		if origin != nil {
+			cmd.Delivery = execdomain.Background
+			cmd.Label = execdomain.Label{Tool: AgentTool}
+			l.Add(actdomain.TaskChanged{Branch: origin.ParentBranch})
+		}
+	}
+	err = s.Exec.AdmitRunIn(ctx, s.Exec.Unit(tx), rowOf(r), cmd)
+	switch {
+	case errors.Is(err, execapp.ErrRunKeyTaken):
+		return fmt.Errorf("%w: %w", ErrAdmitKeyTaken, err)
+	case errors.Is(err, execapp.ErrSlotTaken):
+		return fmt.Errorf("%w: %w", domain.ErrSlotBusy, err)
+	case err != nil:
+		return err
+	}
+	if err := s.writeInput(ctx, l, p); err != nil {
+		return err
+	}
+	return claimFirst(p.First, tx, r, item)
+}
+
+// stoppedEarly claims the derived root id of a client-keyed admission
+// before anything else, whether it will start the run or only queue the
+// message, so a stop by the key meets the admission on that one row and
+// two requests under one key are ordered on it. A stop recorded first
+// refuses the admission: nothing is written, not even its message. fresh
+// is false when an admission under the key committed before; a
+// server-keyed admission is always fresh. StartIn's own claim later in
+// the Tx is a no-op.
+func (s Stores) stoppedEarly(ctx context.Context, tx store.Tx, ref StopRef) (bool, error) {
+	if ref.Exec == "" {
+		return true, nil
+	}
+	stop, fresh, err := s.Exec.ClaimStartIn(ctx, s.Exec.Unit(tx), ref.Owner, ref.Exec)
+	if err != nil || stop == nil {
+		return fresh, err
+	}
+	return false, fmt.Errorf("%w: exec %s", domain.ErrRunCancelled, ref.Exec)
+}
+
+// queueTurn writes the message as a next_call Turn carrying the config its
+// request resolved; inserted is false when (owner, key) already had an
+// item, which it returns.
+func (s Stores) queueTurn(ctx context.Context, l *actapp.Listing, p AdmissionPlan) (inboxdomain.Item, bool, error) {
+	body, err := content(p.Message)
+	if err != nil {
+		return inboxdomain.Item{}, false, err
+	}
+	body.Peer = p.Peer
+	// Stored even when a run is planned: a branch found busy in this Tx
+	// leaves the turn queued.
+	var config []byte
+	if p.Config.Body != nil {
+		if config, err = domain.EncodeTurnConfig(p.Config, mountIDOf(p.Mount)); err != nil {
+			return inboxdomain.Item{}, false, err
+		}
+	}
+	return s.queueInput(ctx, l, inboxapp.NewItem{
+		Owner: p.Owner, Branch: p.Branch, Kind: inboxdomain.Turn, Mode: inboxdomain.NextCall,
+		Content: body, Key: inboxdomain.IdempotencyKey(p.Key),
+		RequestHash: p.RequestHash, Config: config})
+}
+
+func mountIDOf(m *envapp.SendMount) *kernel.MachineID {
+	if m == nil {
+		return nil
+	}
+	if m.Detach {
+		var none kernel.MachineID
+		return &none
+	}
+	id := m.Info.Machine
+	return &id
+}
+
+// existing answers a request whose key already holds item it: a replay
+// of the receipt, or ErrIdempotencyConflict for another request.
+func (s Stores) existing(ctx context.Context, conv convapp.Repos, p AdmissionPlan, it inboxdomain.Item) (AdmitCommitted, error) {
+	if !it.SameRequest(p.RequestHash) {
+		return AdmitCommitted{}, fmt.Errorf("%w: receipt %s", domain.ErrIdempotencyConflict, it.ID())
+	}
+	out := AdmitCommitted{Queued: true, Replayed: true, Item: string(it.ID())}
+	if it.Branch() != p.Branch {
+		v, err := conv.Branches().WriteView(ctx, it.Branch())
+		if err != nil {
+			return AdmitCommitted{}, err
+		}
+		out.Tree, out.Branch = v.Tree, it.Branch()
+	}
+	return out, nil
+}
+
+// withEnv is b when it has an environment row, else empty, so the new
+// branch starts fresh: an imported branch, or a root opened by a queued
+// message, has none.
+func (s Stores) withEnv(ctx context.Context, tx store.Tx, b kernel.BranchID) (kernel.BranchID, error) {
+	if b == "" {
+		return "", nil
+	}
+	_, _, err := s.Env(tx).Branches.Get(ctx, b)
+	switch {
+	case err == nil:
+		return b, nil
+	case errors.Is(err, store.ErrNotFound):
+		return "", nil
+	}
+	return "", err
+}
+
+// enqueueAttempt enqueues run.attempt under the run's id; its fence key is
+// WriterKey(branch).
+func (s Stores) enqueueAttempt(ctx context.Context, tx store.Tx, r domain.Record) (workdomain.ItemID, error) {
+	payload, err := EncodeAttempt(AttemptPayload{Run: r.ID, Exec: r.Exec(), Branch: r.Branch, Owner: r.Owner})
+	if err != nil {
+		return "", err
+	}
+	id, _, err := s.Work.EnqueueTx(ctx, tx, workapp.EnqueueReq{Kind: KindAttempt,
+		Key: workdomain.DedupeKey(r.ID), Payload: payload})
+	return id, err
+}
+
+// startCmd is the run's root execution; a delegated child's is a run
+// execution under its parent's, the same id as the parent run, labelled
+// with the call that delegated it for the task view, and in the
+// background from its start when the call asked for it.
+func startCmd(r domain.Record, item workdomain.ItemID, d *SubagentPlan) execapp.StartCmd {
+	c := execapp.StartCmd{ID: r.Exec(), Kind: execdomain.KindRun, Delivery: execdomain.Foreground,
+		Work: item, Owner: r.Owner, Branch: r.Branch, RootRun: r.Lineage.Root}
+	if parent := r.Lineage.Parent; parent != nil {
+		c.Parent = kernel.ExecOf(*parent)
+	}
+	if d != nil {
+		c.Label = execdomain.Label{Tool: AgentTool, Call: d.Call}
+		if d.Background {
+			c.Delivery = execdomain.Background
+		}
+	}
+	return c
+}
+
+// AgentTool is the sub-agent tool's name, which the task view shows.
+const AgentTool = "Agent"

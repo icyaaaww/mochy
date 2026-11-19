@@ -1,0 +1,289 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/execenv"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/tools/domain"
+)
+
+// ToolWriteStdin is the name of the tool that writes to a session.
+const ToolWriteStdin = domain.ToolWriteStdin
+
+// outcomeTool is a tool whose run gives the whole Outcome, a read of a
+// command it carries included.
+type outcomeTool struct {
+	info   *schema.ToolInfo
+	traits tool.Traits
+	run    func(ctx context.Context, sc toolrt.Scope, args string) (toolrt.Outcome, error)
+}
+
+func (t outcomeTool) Info(context.Context) (*schema.ToolInfo, error) { return t.info, nil }
+func (t outcomeTool) Traits() tool.Traits                            { return t.traits }
+
+// InvokableRun exists only to satisfy eino's tool interface; Execute runs
+// the tool through run.
+func (t outcomeTool) InvokableRun(context.Context, string, ...einotool.Option) (string, error) {
+	return "", errors.New("tools: this tool runs only through the agent loop")
+}
+
+func execScope(sc toolrt.Scope) execapp.ToolScope {
+	return execapp.ToolScope{Owner: sc.Owner, RunExec: sc.RunExec}
+}
+
+// The old lookup answers (910e189 service/background_stdin.go:18-140).
+var (
+	errNotSession = errors.New("this background task is not an exec_command session and does not take input. " +
+		"Wait for its completion notification, or use TaskStop to stop it")
+	errStdinClosed = errors.New("stdin is closed for this session; rerun exec_command with tty=true to keep stdin open")
+)
+
+type stdinArgs struct {
+	SessionID       string `json:"session_id"`
+	Chars           string `json:"chars,omitempty"`
+	YieldTimeMs     int    `json:"yield_time_ms,omitempty"`
+	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
+}
+
+// writeStdin writes to an exec_command session of the conversation and
+// returns its output since the model last read it. The read commits with
+// the call's result (Outcome.Read); until then the session's end waits
+// for it. A rerun would type the input again, so it is not Idempotent.
+// Like TaskStop it is in every run's set, with or without the shell group
+// (old biz/task_stop.go configureBackgroundTools).
+func writeStdin(s Sessions, worlds Worlds, clock kernel.Clock) toolrt.Tool {
+	st := stdin{s: s, worlds: worlds, clock: clock}
+	return outcomeTool{
+		info: info(ToolWriteStdin, "Writes characters to an existing exec_command session and returns recent output. "+
+			"Prefer automatic completion notifications over routine polling; use write_stdin only when you need intermediate output or must answer a prompt.",
+			map[string]*schema.ParameterInfo{
+				"session_id": str("Session ID returned by exec_command for a process that is still running."),
+				"chars":      str("Bytes to write to stdin. Defaults to empty, which polls without writing."),
+				"yield_time_ms": integer("Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; " +
+					"empty polls wait 5000-300000 ms by default. Timing has some overhead: to wait for the session to finish, " +
+					"set it a little longer than you expect it to keep running."),
+				"max_output_tokens": integer(descMaxOutputTokens),
+			}, "session_id"),
+		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, Group: GroupShell, NoSpill: true, EveryRun: true},
+		run: func(ctx context.Context, sc toolrt.Scope, args string) (toolrt.Outcome, error) {
+			var a stdinArgs
+			if err := decode(args, &a); err != nil {
+				return errorOutcome(err), nil
+			}
+			text, read, err := st.interact(ctx, sc, a)
+			if err != nil {
+				return settle(ctx, err)
+			}
+			return toolrt.Outcome{Result: textResult(text), Read: read}, nil
+		},
+	}
+}
+
+// errAwaiting ends a write_stdin wait that saw the session go quiet on a
+// prompt.
+var errAwaiting = errors.New("tools: session awaits input")
+
+// stdin is what write_stdin reaches sessions through.
+type stdin struct {
+	s      Sessions
+	worlds Worlds
+	clock  kernel.Clock
+}
+
+func (x stdin) interact(ctx context.Context, sc toolrt.Scope, a stdinArgs) (string, *tool.ProcessRead, error) {
+	id := strings.TrimSpace(a.SessionID)
+	sess, err := x.lookup(ctx, sc, id)
+	if err != nil {
+		return "", nil, err
+	}
+	h, err := domain.DecodeHandle(sess.Handle)
+	if err != nil {
+		return "", nil, err
+	}
+	var ea execArgs
+	_ = decode(h.Args, &ea) // exec_command's Start already parsed them
+	w, err := x.worlds.Open(ctx, execenv.Ref{Provider: h.Provider, Handle: h.RefHandle})
+	if err != nil {
+		return "", nil, err
+	}
+	key := execenv.StartKey(h.StartKey)
+	if err := send(ctx, w, key, a.Chars); err != nil {
+		return "", nil, err
+	}
+	start := x.clock.Now()
+	wctx, cancel := clockTimeout(ctx, x.clock, domain.WriteStdinYield(a.Chars, a.YieldTimeMs))
+	defer cancel()
+	if sc.YieldNow != nil || sc.Drain != nil {
+		// Send-now ends the wait early: this call has nothing to move to
+		// the background. So does a drain: the command keeps running, and
+		// the next process reads it on from what this read commits.
+		go func() {
+			select {
+			case <-sc.YieldNow:
+				cancel()
+			case <-sc.Drain:
+				cancel()
+			case <-wctx.Done():
+			}
+		}()
+	}
+	var watch func(*domain.Tail) error
+	if ea.TTY {
+		watch = func(*domain.Tail) error { return errAwaiting }
+	}
+	tl := &domain.Tail{From: sess.Read.Offset}
+	exit, err := follow(wctx, toolrt.Scope{World: w}, key, tl, x.clock, sess.Read.Offset, watch)
+	switch {
+	case err == nil, errors.Is(err, errAwaiting), ctx.Err() == nil && wctx.Err() != nil:
+	default:
+		return "", nil, err
+	}
+	out, end := tl.Unread(sess.Read.Offset, exit != nil)
+	p := domain.Poll{Output: out, Wall: x.clock.Now().Sub(start), Exited: exit != nil}
+	if exit != nil {
+		p.ExitCode = domain.ExitCode(exit.Code, exit.Signal)
+	}
+	saved := saveOutput(ctx, w, id, sess.Read.Offset, out, a.MaxOutputTokens)
+	return domain.FormatPoll(id, p, a.MaxOutputTokens, saved), &tool.ProcessRead{Session: sess.View.ID, Offset: end, Exit: exit != nil}, nil
+}
+
+// lookup marks the read of session id and returns it, or answers why it
+// cannot be read in the old words.
+func (x stdin) lookup(ctx context.Context, sc toolrt.Scope, id string) (execapp.Session, error) {
+	exec, err := kernel.ParseID[kernel.ExecID](id)
+	if err != nil {
+		return execapp.Session{}, x.unknown(ctx, sc, id)
+	}
+	sess, err := x.s.BeginRead(ctx, execScope(sc), exec, sc.Exec)
+	switch {
+	case errors.Is(err, execapp.ErrTaskNotFound):
+		return execapp.Session{}, x.unknown(ctx, sc, id)
+	case err != nil:
+		return execapp.Session{}, fmt.Errorf("look up process %s: %w", id, err)
+	case sess.View.Tool != ToolExecCommand:
+		return execapp.Session{}, errNotSession
+	case sess.Ended:
+		//lint:ignore ST1005 model-facing text, the old words
+		return execapp.Session{}, fmt.Errorf("Session %s is no longer running (status: %s)%s", id, sess.View.Status, x.running(ctx, sc))
+	}
+	return sess, nil
+}
+
+func (x stdin) unknown(ctx context.Context, sc toolrt.Scope, id string) error {
+	return errors.New("Unknown session ID " + id + x.running(ctx, sc))
+}
+
+// running lists the conversation's live sessions so a model that lost
+// track of an ID can find it again; a list that cannot be read says so.
+func (x stdin) running(ctx context.Context, sc toolrt.Scope) string {
+	ss, err := x.s.Running(ctx, execScope(sc), ToolExecCommand)
+	if err != nil {
+		return "\nRunning exec_command sessions could not be listed: " + err.Error()
+	}
+	if len(ss) == 0 {
+		return "\nNo exec_command sessions are running in this conversation."
+	}
+	slices.SortStableFunc(ss, func(a, b execapp.Session) int { return a.View.StartedAt.Compare(b.View.StartedAt) })
+	var b strings.Builder
+	b.WriteString("\nRunning exec_command sessions:")
+	for _, r := range ss {
+		var cmd string
+		if h, err := domain.DecodeHandle(r.Handle); err == nil {
+			var ea execArgs
+			if decode(h.Args, &ea) == nil {
+				cmd = ea.Cmd
+			}
+		}
+		age := max(x.clock.Now().Sub(r.View.StartedAt), 0).Round(time.Second)
+		fmt.Fprintf(&b, "\n- %s (running %s): %s", r.View.ID, age, clip(cmd, 80))
+	}
+	return b.String()
+}
+
+func clip(text string, limit int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	return string([]rune(text)[:limit]) + "…"
+}
+
+// send types chars on the session's terminal. Without one only Ctrl-C is
+// taken, as SIGINT for the command's group.
+func send(ctx context.Context, w execenv.World, key execenv.StartKey, chars string) error {
+	if chars == "" {
+		return nil
+	}
+	err := w.Process().Write(ctx, key, []byte(chars))
+	switch {
+	case errors.Is(err, execenv.ErrStdinClosed) && chars == "\x03":
+		if err := w.Process().Interrupt(ctx, key); err != nil {
+			return fmt.Errorf("interrupt: %w", err)
+		}
+		return nil
+	case errors.Is(err, execenv.ErrStdinClosed):
+		return errStdinClosed
+	case err != nil:
+		return fmt.Errorf("write stdin: %w", err)
+	}
+	return nil
+}
+
+// taskStop stops a background task of the conversation through
+// execution's one stop entry (910e189 biz/task_stop.go, service
+// background_stdin.go stopTask). A running exec_command session answers
+// as write_stdin does, with its exit and the output not yet read; any
+// other task with its task view.
+func taskStop(s Sessions) toolrt.Tool {
+	return outcomeTool{
+		info: info(domain.ToolTaskStop, "Stops a running exec_command session or background task in this conversation. "+
+			"A session's whole process tree is asked to stop and killed if still running after a short grace period "+
+			"(on Windows, killed at once), and the result is its final output and exit code. "+
+			"For another task the returned status is final only after execution has exited. Repeating is safe.",
+			map[string]*schema.ParameterInfo{"task_id": str("Session ID from exec_command, or background task ID from a receipt")}, "task_id"),
+		traits: tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: GroupShell, NoSpill: true, EveryRun: true},
+		run: func(ctx context.Context, sc toolrt.Scope, args string) (toolrt.Outcome, error) {
+			var a struct {
+				TaskID string `json:"task_id"`
+			}
+			if err := decode(args, &a); err != nil {
+				return errorOutcome(err), nil
+			}
+			id, err := kernel.ParseID[kernel.ExecID](strings.TrimSpace(a.TaskID))
+			if err != nil {
+				return errorOutcome(execapp.ErrTaskNotFound), nil
+			}
+			out, err := s.StopTask(ctx, execScope(sc), id)
+			switch {
+			case errors.Is(err, execapp.ErrTaskNotFound):
+				// The old words, without the id the service adds.
+				return errorOutcome(execapp.ErrTaskNotFound), nil
+			case err != nil:
+				return settle(ctx, err)
+			case out.View.Tool == ToolExecCommand && out.Stopped && out.View.Status == execapp.TaskRunning:
+				return errorOutcome(errors.New("could not confirm the process stopped")), nil
+			case out.View.Tool == ToolExecCommand && out.Stopped:
+				return textOutcome(out.Result), nil
+			}
+			view, err := json.Marshal(out.View)
+			if err != nil {
+				return toolrt.Outcome{}, err
+			}
+			return textOutcome(string(view)), nil
+		},
+	}
+}

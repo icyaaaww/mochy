@@ -1,0 +1,226 @@
+import {
+  isAskUserStatus,
+  type AskUserAnswer,
+  type AskUserMeta,
+  type AskUserPrompt,
+  type AskUserPromptOption,
+  type AskUserQuestionOption,
+  type AskUserQuestionSpec,
+  type BackgroundTaskMeta,
+  type SystemReminder,
+  type ToolOutputMeta,
+} from '../types'
+
+export const displayRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+
+export function parseBackgroundTaskMeta(value: unknown): BackgroundTaskMeta | undefined {
+  const meta = displayRecord(value)
+  if (meta?.status !== 'running' || typeof meta.task_id !== 'string' || !meta.task_id)
+    return undefined
+  return { task_id: meta.task_id, status: 'running' }
+}
+
+// An image's img src: its link, or its base64 as a data URL; '' without either.
+export function imageSrc(image: unknown): string {
+  const value = displayRecord(image)
+  if (typeof value?.url === 'string' && value.url) return value.url
+  if (typeof value?.base64data !== 'string' || !value.base64data) return ''
+  const mime =
+    typeof value.mime_type === 'string' && value.mime_type ? value.mime_type : 'image/png'
+  return `data:${mime};base64,${value.base64data}`
+}
+
+// A tool result's images in the live event, shaped like image_content.
+export function parseToolImages(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(imageSrc).filter(Boolean) : []
+}
+
+function parseOutputRef(value: unknown): ToolOutputMeta | undefined {
+  const ref = displayRecord(value)
+  if (
+    !ref ||
+    typeof ref.original_bytes !== 'number' ||
+    typeof ref.saved_bytes !== 'number' ||
+    typeof ref.complete !== 'boolean' ||
+    typeof ref.preview !== 'string'
+  )
+    return undefined
+  return {
+    original_bytes: ref.original_bytes,
+    saved_bytes: ref.saved_bytes,
+    complete: ref.complete,
+    preview: ref.preview,
+    ...(typeof ref.path === 'string' ? { path: ref.path } : {}),
+    ...(typeof ref.environment_id === 'string' ? { environment_id: ref.environment_id } : {}),
+    ...(typeof ref.error === 'string' ? { error: ref.error } : {}),
+  }
+}
+
+export function parseSystemReminder(value: unknown): SystemReminder | undefined {
+  const meta = displayRecord(value)
+  if (meta?.type === 'background_task_input') {
+    if (typeof meta.task_id !== 'string' || !meta.task_id || typeof meta.tail !== 'string')
+      return undefined
+    return { type: 'background_task_input', task_id: meta.task_id, tail: meta.tail }
+  }
+  if (
+    meta?.type !== 'background_task' ||
+    typeof meta.task_id !== 'string' ||
+    !meta.task_id ||
+    typeof meta.output !== 'string'
+  )
+    return undefined
+  const status = meta.status
+  if (
+    status !== 'completed' &&
+    status !== 'failed' &&
+    status !== 'cancelled' &&
+    status !== 'timed_out' &&
+    status !== 'interrupted'
+  )
+    return undefined
+  return {
+    type: 'background_task',
+    task_id: meta.task_id,
+    status,
+    output: meta.output,
+    output_ref: parseOutputRef(meta.output_ref),
+  }
+}
+
+function parseAskUserAnswer(value: unknown): AskUserAnswer | undefined {
+  const answer = displayRecord(value)
+  if (!answer || !Array.isArray(answer.selected)) return undefined
+  const selected = answer.selected.filter((s): s is string => typeof s === 'string')
+  return {
+    selected,
+    ...(typeof answer.other === 'string' && answer.other ? { other: answer.other } : {}),
+  }
+}
+
+function parsePromptOption(value: unknown): AskUserPromptOption | undefined {
+  const opt = displayRecord(value)
+  if (!opt || typeof opt.label !== 'string' || !opt.label) return undefined
+  return {
+    label: opt.label,
+    description: typeof opt.description === 'string' ? opt.description : '',
+  }
+}
+
+// Server-written prompt: one question, two or more options, and a default
+// among them. Anything else is dropped rather than half-rendered.
+export function parseAskUserPrompt(value: unknown): AskUserPrompt | undefined {
+  const prompt = displayRecord(value)
+  if (
+    !prompt ||
+    typeof prompt.kind !== 'string' ||
+    typeof prompt.question !== 'string' ||
+    typeof prompt.default !== 'string'
+  )
+    return undefined
+  const options = (Array.isArray(prompt.options) ? prompt.options : []).map(parsePromptOption)
+  if (options.length < 2 || options.some((o) => !o)) return undefined
+  const valid = options as AskUserPromptOption[]
+  if (!valid.some((o) => o.label === prompt.default)) return undefined
+  return {
+    kind: prompt.kind,
+    question: prompt.question,
+    detail: typeof prompt.detail === 'string' ? prompt.detail : '',
+    header: typeof prompt.header === 'string' ? prompt.header : '',
+    options: valid,
+    default: prompt.default,
+  }
+}
+
+// A model AskUserQuestion's parsed arguments. They stream in as partial JSON, so
+// only the entries that are already usable are kept.
+export function parseAskUserQuestions(args: unknown): AskUserQuestionSpec[] {
+  const raws = displayRecord(args)?.questions
+  const questions: AskUserQuestionSpec[] = []
+  for (const value of Array.isArray(raws) ? raws : []) {
+    const raw = displayRecord(value)
+    if (!raw || typeof raw.question !== 'string') continue
+    const options: AskUserQuestionOption[] = []
+    for (const optValue of Array.isArray(raw.options) ? raw.options : []) {
+      const opt = displayRecord(optValue)
+      if (!opt || typeof opt.label !== 'string' || !opt.label) continue
+      options.push({
+        label: opt.label,
+        description: typeof opt.description === 'string' ? opt.description : '',
+        ...(typeof opt.preview === 'string' && opt.preview ? { preview: opt.preview } : {}),
+      })
+    }
+    questions.push({
+      question: raw.question,
+      header: typeof raw.header === 'string' ? raw.header : '',
+      options,
+      multiSelect: raw.multiSelect === true,
+    })
+  }
+  return questions
+}
+
+// Settled AskUserQuestion state from _display.ask_user_question / tool_result_metadata.
+// Answered carries the submission; the other terminal states carry none.
+export function parseAskUserMeta(value: unknown): AskUserMeta | undefined {
+  const meta = displayRecord(value)
+  const prompt = parseAskUserPrompt(meta?.prompt)
+  const withPrompt = prompt ? { prompt } : {}
+  const status = meta?.status
+  if (status === 'timed_out' || status === 'cancelled' || status === 'superseded')
+    return { status, ...withPrompt }
+  if (status !== 'answered' || !Array.isArray(meta?.answers)) return undefined
+  const answers = meta.answers.map(parseAskUserAnswer)
+  if (answers.some((a) => !a)) return undefined
+  return { status: 'answered', answers: answers as AskUserAnswer[], ...withPrompt }
+}
+
+// One live question state: the ask_user_question event value, also returned by
+// GET /questions. Pending carries the away clock; terminal states carry no answers
+// (those arrive with tool_result_metadata).
+export function parseAskUserEvent(
+  value: unknown,
+  receivedAt = Date.now()
+): { toolCallId: string; meta: AskUserMeta } | undefined {
+  const event = displayRecord(value)
+  if (!event || typeof event.tool_call_id !== 'string' || !isAskUserStatus(event.status))
+    return undefined
+  const prompt = parseAskUserPrompt(event.prompt)
+  const withPrompt = prompt ? { prompt } : {}
+  const status = event.status
+  if (status !== 'pending')
+    return { toolCallId: event.tool_call_id, meta: { status, ...withPrompt } }
+  const expiresIn = event.expires_in_ms
+  const timeout = event.timeout_ms
+  return {
+    toolCallId: event.tool_call_id,
+    meta: {
+      status,
+      ...withPrompt,
+      ...(event.engaged === true ? { engaged: true } : {}),
+      // Present only while the server's away clock is running.
+      ...(typeof expiresIn === 'number' && Number.isFinite(expiresIn)
+        ? {
+            expiresAt: receivedAt + Math.max(0, expiresIn),
+            ...(typeof timeout === 'number' && timeout > 0 ? { timeoutMs: timeout } : {}),
+          }
+        : {}),
+    },
+  }
+}
+
+// Applies a live question state to its tool call. A call that already has its
+// result, or a question whose answers are known, is settled and stays as is.
+export function applyAskUserState(
+  tc: { result?: unknown; meta?: { askUser?: AskUserMeta } },
+  meta: AskUserMeta
+): boolean {
+  const current = tc.meta?.askUser
+  if (tc.result !== undefined) return false
+  if (current?.status === 'answered' && current.answers !== undefined) return false
+  tc.meta = { ...tc.meta, askUser: meta }
+  return true
+}

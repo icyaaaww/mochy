@@ -1,0 +1,223 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/host/wire"
+)
+
+// The deployment config file: the old YAML file and its JSON form give the
+// same eino block; no file is the built-in catalog; the key leaves the
+// file only as a Secret.
+func TestLoadDeploy(t *testing.T) {
+	const key = "sk-file-secret-9090"
+	yamlFile := `
+database: {dsn: ignored}
+eino:
+  default_model: m1
+  channels:
+    - id: official
+      name: Official
+      label: 官方
+      user_id_field: user_id
+      format: openai
+      base_url: https://up.example/v1
+      api_key: ` + key + `
+      models:
+        - id: m1
+        - id: m2
+          api_model_id: m2-up
+          input_price: 2
+          cached_price: 0.5
+          cache_write_price: 3
+          output_price: 8
+      credits: {grant: 8.42}
+  default_models:
+    - {id: m1, name: M1, context_window: 1000}
+`
+	jsonFile := `{"server": {"log_level": "debug"}, "eino": {"default_model": "m1", "channels": [{"id": "official",
+		"name": "Official", "label": "官方", "user_id_field": "user_id", "format": "openai", "base_url": "https://up.example/v1", "api_key": "` + key + `",
+		"models": [{"id": "m1"}, {"id": "m2", "api_model_id": "m2-up", "input_price": 2, "cached_price": 0.5,
+		"cache_write_price": 3, "output_price": 8}], "credits": {"grant": 8.42}}],
+		"default_models": [{"id": "m1", "name": "M1", "context_window": 1000}]}}`
+	dir := t.TempDir()
+	for name, body := range map[string]string{"c.yaml": yamlFile, "c.json": jsonFile} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, skills, err := loadDeploy(path)
+		if err != nil || skills != DefaultSkillsDir {
+			t.Fatalf("%s: %v", name, err)
+		}
+		ch := got.Channels[0]
+		if got.DefaultModel != "m1" || ch.ID != "official" || ch.Label != "官方" || ch.UserIDField != "user_id" || ch.Format != "openai" || ch.Key.Reveal() != key ||
+			len(ch.Models) != 2 || !reflect.DeepEqual(ch.Models[1], wire.DeployBinding{ID: "m2", APIModelID: "m2-up", Input: 2, Cached: 0.5, CacheWrite: 3, Output: 8}) ||
+			ch.Grant == nil || *ch.Grant != 8.42 ||
+			len(got.DefaultModels) != 1 || got.DefaultModels[0] != (wire.DeployModel{ID: "m1", Name: "M1", ContextWindow: 1000}) {
+			t.Fatalf("%s: %+v", name, got)
+		}
+		if s := fmt.Sprintf("%v %+v %#v", got, got, *got); strings.Contains(s, key) {
+			t.Fatalf("%s: the key prints: %s", name, s)
+		}
+	}
+	if got, skills, err := loadDeploy(""); err != nil || got == nil || len(got.Channels) != 0 || got.DefaultModel != "" ||
+		got.Agent.ToolGroups != nil || skills != DefaultSkillsDir {
+		t.Fatalf("no file = %+v %q %v", got, skills, err)
+	}
+	if _, _, err := loadDeploy(filepath.Join(dir, "missing.yaml")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing file err = %v", err)
+	}
+	bad := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(bad, []byte("eino: [not, a, map"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadDeploy(bad); err == nil {
+		t.Fatal("a malformed file loads")
+	}
+}
+
+// eino.default_providers and default_models[].description (old
+// internal/conf/conf.go DefaultProvider, DefaultModel) reach the config.
+func TestLoadDeployCatalogDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	body := `
+eino:
+  default_models:
+    - {id: m1, name: M1, description: Fast model, context_window: 1000}
+  default_providers:
+    - id: p1
+      name: P1
+      base_url: https://p1.example/v1
+      supported_formats: [openai, anthropic]
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := loadDeploy(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.DefaultModels) != 1 || got.DefaultModels[0] != (wire.DeployModel{ID: "m1", Name: "M1", ContextWindow: 1000, Description: "Fast model"}) {
+		t.Errorf("default models %+v", got.DefaultModels)
+	}
+	want := wire.DeployProvider{ID: "p1", Name: "P1", BaseURL: "https://p1.example/v1", SupportedFormats: []string{"openai", "anthropic"}}
+	if len(got.DefaultProviders) != 1 || !reflect.DeepEqual(got.DefaultProviders[0], want) {
+		t.Errorf("default providers %+v, want [%+v]", got.DefaultProviders, want)
+	}
+}
+
+// eino.agent_defaults and skills.dirs (old internal/conf/conf.go
+// AgentDefaults, Skills): unset tools is nil (every group), [] none;
+// thinking null, a switch or a level; skills.dirs joins with commas.
+func TestLoadDeployAgentDefaults(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	got, skills, err := loadDeploy(write("a.yaml", `
+skills:
+  dirs: [/opt/skills, ./more]
+eino:
+  agent_defaults:
+    system_prompt: Be brief.
+    thinking: true
+    tools: [runner, web]
+    skills: [review]
+`))
+	a := got.Agent
+	if err != nil || skills != "/opt/skills,./more" || a.Instructions != "Be brief." || a.Thinking != "high" ||
+		a.ToolGroups == nil || !slices.Equal(*a.ToolGroups, []string{"runner", "web"}) || len(a.Skills) != 1 || a.Skills[0] != "review" {
+		t.Fatalf("agent defaults %+v %q %v", a, skills, err)
+	}
+	for body, want := range map[string]struct {
+		tools    []string
+		unset    bool
+		thinking string
+	}{
+		"eino: {agent_defaults: {tools: []}}":                {tools: []string{}},
+		"eino: {agent_defaults: {thinking: false}}":          {unset: true, thinking: "off"},
+		"eino: {agent_defaults: {thinking: xhigh}}":          {unset: true, thinking: "xhigh"},
+		"eino: {agent_defaults: {thinking: ultra}}":          {unset: true, thinking: "ultra"},
+		"eino: {agent_defaults: {thinking: null, tools: ~}}": {unset: true},
+		"eino: {default_model: m1}":                          {unset: true},
+	} {
+		got, _, err := loadDeploy(write("b.yaml", body))
+		if err != nil || (got.Agent.ToolGroups == nil) != want.unset || string(got.Agent.Thinking) != want.thinking ||
+			(!want.unset && !slices.Equal(*got.Agent.ToolGroups, want.tools)) {
+			t.Fatalf("%s: %+v %v", body, got.Agent, err)
+		}
+	}
+	// Any level word loads, as old thinking.Parse; only a malformed one fails.
+	for _, bad := range []string{"eino: {agent_defaults: {thinking: Ultra}}", "eino: {agent_defaults: {thinking: 3}}"} {
+		if _, _, err := loadDeploy(write("c.yaml", bad)); err == nil {
+			t.Fatalf("%s loads", bad)
+		}
+	}
+}
+
+// api_key_env names the variable holding a channel's key and replaces
+// api_key, read when the config is loaded (old conf.go).
+func TestLoadDeployAPIKeyEnv(t *testing.T) {
+	t.Setenv("MOCHY_TEST_DEPLOY_KEY", "sk-from-env")
+	for _, tc := range []struct{ name, body, want string }{
+		{"env only", "api_key_env: MOCHY_TEST_DEPLOY_KEY", "sk-from-env"},
+		{"env replaces api_key", "api_key: sk-inline\n      api_key_env: MOCHY_TEST_DEPLOY_KEY", "sk-from-env"},
+		{"unset variable is no key", "api_key: sk-inline\n      api_key_env: MOCHY_TEST_DEPLOY_UNSET", ""},
+		{"api_key alone", "api_key: sk-inline", "sk-inline"},
+	} {
+		path := filepath.Join(t.TempDir(), "k.yaml")
+		body := "eino:\n  channels:\n    - id: official\n      format: openai\n      base_url: https://up.example/v1\n      " + tc.body + "\n"
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := loadDeploy(path)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(got.Channels) != 1 || got.Channels[0].Key.Reveal() != tc.want {
+			t.Errorf("%s: channels %d, key %q; want %q", tc.name, len(got.Channels), got.Channels[0].Key.Reveal(), tc.want)
+		}
+	}
+}
+
+// Port of the old conf TestLoadChannelKeyFromEnv: a channel's key comes
+// from the variable it names, which the file's own env section can
+// provide (the process environment wins); otherwise from api_key.
+func TestLoadChannelKeyFromEnv(t *testing.T) {
+	t.Setenv("CHANNEL_KEY_SET", "from-process")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(`database: {dsn: "postgres://x"}
+env:
+  CHANNEL_KEY_SET: from-config-loses
+  CHANNEL_KEY_FROM_CONFIG: from-config
+eino:
+  channels:
+    - {id: a, format: openai, base_url: "https://a.test", api_key: literal, api_key_env: CHANNEL_KEY_SET}
+    - {id: b, format: openai, base_url: "https://b.test", api_key_env: CHANNEL_KEY_FROM_CONFIG}
+    - {id: c, format: openai, base_url: "https://c.test", api_key: literal}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := loadDeploy(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"from-process", "from-config", "literal"} {
+		if got := cfg.Channels[i].Key.Reveal(); got != want {
+			t.Errorf("channel %d key %q, want %q", i, got, want)
+		}
+	}
+}

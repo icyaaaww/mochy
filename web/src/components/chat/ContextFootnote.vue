@@ -1,0 +1,110 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { formatPercent, formatTokens, type ConversationUsage } from '@/features/chat/usage'
+import { Database } from '@/shared/icons'
+
+const props = defineProps<{ usage?: ConversationUsage }>()
+
+// Icons and numbers only on screen; the words go to assistive tech and the tooltip.
+const label = computed(() => {
+  const u = props.usage
+  if (!u) return ''
+  const used = formatTokens(u.context)
+  const context =
+    u.share !== undefined && u.window
+      ? `上下文已用 ${used} / ${formatTokens(u.window)}（${formatPercent(u.share)}）`
+      : `上下文已用 ${used}`
+  return u.cacheRate !== undefined ? `${context}，缓存命中 ${formatPercent(u.cacheRate)}` : context
+})
+const R = 4.75
+const C = 2 * Math.PI * R
+</script>
+
+<template>
+  <!-- Details live in the header's "more" panel. -->
+  <div class="context-footnote" :class="{ 'is-warn': usage?.warn }">
+    <p v-if="usage" class="footnote-line text-glass" data-testid="context-footnote" :title="label">
+      <span class="sr-only">{{ label }}</span>
+      <span class="footnote-item footnote-context" aria-hidden="true">
+        <!-- No window: a dashed ring, since an empty one would read as 0%. -->
+        <svg
+          class="footnote-ring"
+          :class="{ 'is-unknown': usage.share === undefined }"
+          viewBox="0 0 12 12"
+        >
+          <circle class="ring-track" cx="6" cy="6" :r="R" />
+          <circle
+            v-if="usage.share !== undefined"
+            class="ring-arc"
+            cx="6"
+            cy="6"
+            :r="R"
+            :stroke-dasharray="C"
+            :stroke-dashoffset="C * (1 - usage.share)"
+          />
+        </svg>
+        {{ formatTokens(usage.context) }}
+      </span>
+      <span v-if="usage.cacheRate !== undefined" class="footnote-item" aria-hidden="true">
+        <Database :size="12" :stroke-width="1.75" />{{ formatPercent(usage.cacheRate) }}
+      </span>
+    </p>
+  </div>
+</template>
+
+<style scoped>
+.context-footnote {
+  /* ChatCard places it in the timing row above the composer. */
+  display: flex;
+}
+.footnote-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  pointer-events: auto;
+}
+.footnote-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.is-warn .footnote-context {
+  color: var(--warn-ink);
+}
+.footnote-ring {
+  width: 12px;
+  height: 12px;
+  transform: rotate(-90deg);
+}
+.ring-track,
+.ring-arc {
+  fill: none;
+  stroke-width: 1.75;
+}
+.ring-track {
+  stroke: var(--line-strong);
+}
+.footnote-ring.is-unknown .ring-track {
+  stroke: currentColor;
+  stroke-dasharray: 2 2;
+}
+.ring-arc {
+  stroke: currentColor;
+  stroke-linecap: round;
+  transition: stroke-dashoffset var(--motion-layout-duration) var(--motion-layout);
+}
+.is-warn .ring-arc {
+  stroke: var(--warn);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ring-arc {
+    transition: none;
+  }
+}
+</style>

@@ -1,0 +1,330 @@
+import { reactive, ref, watch } from 'vue'
+import { defineStore } from 'pinia'
+import { debounce } from '@/shared/lib/debounce'
+import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
+import { randomUUID } from '@/shared/utils/randomUUID'
+import {
+  fetchProviders,
+  createProvider as apiCreateProvider,
+  updateProvider as apiUpdateProvider,
+  deleteProvider as apiDeleteProvider,
+  reorderProviders,
+  resetProviders,
+  addBinding as apiAddBinding,
+  updateBinding as apiUpdateBinding,
+  deleteBinding as apiDeleteBinding,
+  fetchRequestFormats,
+  fetchProviderPresets,
+  fetchBalance,
+} from '@/features/provider/api/providerApi'
+import { useOfficialChannelStore } from '@/features/provider/stores/officialChannelStore'
+import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
+import { bindingKey, bindingRef, channelIdProblem, formatFor } from '@/features/provider/bindings'
+import type {
+  ChannelBalance,
+  ChannelPreset,
+  Provider,
+  ProviderEndpoints,
+  ProviderExecution,
+  ProviderModelBinding,
+} from '@/features/provider/types'
+
+// The machine is only sent in the machine mode; the server drops it otherwise.
+const executionFields = (execution: ProviderExecution) => ({
+  execution_mode: execution.mode,
+  ...(execution.mode === 'machine' ? { machine_id: execution.machineId } : {}),
+  inline_images: execution.inlineImages,
+})
+
+// Bump when the cached Provider / requestFormats shape changes, so stale-schema
+// entries from older code are discarded instead of seeding partial objects.
+const CACHE_VERSION = 6
+
+// A channel's balance is read again after this long.
+const BALANCE_TTL = 5 * 60_000
+
+/** A channel's balance as last read: when, and whether the read is under way or failed. */
+export interface BalanceEntry {
+  value: ChannelBalance | null
+  at: number
+  loading: boolean
+  failed: boolean
+}
+
+export const useProviderStore = defineStore('provider', () => {
+  // Stale-while-revalidate: seed from the last-known data so the settings UI
+  // renders instantly instead of flashing empty until the network responds.
+  // Safe to cache — Provider only carries `hasApiKey: boolean`, never the key.
+  const providers = ref<Provider[]>(readJsonCache<Provider[]>('providerData', CACHE_VERSION) ?? [])
+  const requestFormats = ref<string[]>(
+    readJsonCache<string[]>('requestFormats', CACHE_VERSION) ?? []
+  )
+  const syncing = ref(false)
+
+  // Mirror changes back to cache in one place (deep + debounced) rather than
+  // scattering writes across every mutation, including nested binding edits.
+  watch(
+    providers,
+    debounce((next: Provider[]) => writeJsonCache('providerData', next, CACHE_VERSION), 300),
+    { deep: true }
+  )
+
+  const loadRequestFormats = async () => {
+    try {
+      requestFormats.value = await fetchRequestFormats()
+      writeJsonCache('requestFormats', requestFormats.value, CACHE_VERSION)
+    } catch (err) {
+      console.warn('Failed to load request formats:', err)
+    }
+  }
+
+  // --- Known channels: the server's list, read once per session ---
+  const presets = ref<ChannelPreset[]>([])
+  const presetsState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+  const loadPresets = async (again = false) => {
+    if (presetsState.value === 'loading' || (presetsState.value === 'ready' && !again)) return
+    presetsState.value = 'loading'
+    try {
+      presets.value = await fetchProviderPresets()
+      presetsState.value = 'ready'
+    } catch (err) {
+      console.warn('Failed to load channel presets:', err)
+      presetsState.value = 'failed'
+    }
+  }
+  const presetOf = (id: string | undefined) =>
+    id ? presets.value.find((x) => x.id === id) : undefined
+
+  // --- Balances: the known channels that report one, kept a few minutes ---
+  const balances = reactive<Record<string, BalanceEntry>>({})
+  /** Whether a channel reports a balance: a known one that does, with its key. */
+  const reportsBalance = (p: Provider) => p.hasApiKey && !!presetOf(p.presetId)?.balance
+  const loadBalance = async (p: Provider, force = false) => {
+    const old = balances[p.id]
+    if (old?.loading) return
+    if (!force && old?.value && Date.now() - old.at < BALANCE_TTL) return
+    balances[p.id] = { value: old?.value ?? null, at: old?.at ?? 0, loading: true, failed: false }
+    // The reactive entry, not the object assigned: its changes must reach the pages.
+    const entry = balances[p.id]!
+    try {
+      entry.value = await fetchBalance(p.id)
+      entry.at = Date.now()
+    } catch {
+      entry.failed = true
+    } finally {
+      entry.loading = false
+    }
+  }
+
+  const loadFromApi = async () => {
+    syncing.value = true
+    try {
+      providers.value = await fetchProviders()
+    } catch (err) {
+      console.warn('Failed to load providers from API:', err)
+    } finally {
+      syncing.value = false
+    }
+  }
+
+  const addProvider = async (
+    name: string,
+    supportedFormats: string[],
+    baseUrl?: string,
+    apiKey?: string,
+    execution: ProviderExecution = { mode: 'server', machineId: '', inlineImages: false },
+    endpoints: ProviderEndpoints = {}
+  ): Promise<Provider> => {
+    const id = randomUUID()
+    const created = await apiCreateProvider({
+      id,
+      name,
+      enabled: true,
+      ...executionFields(execution),
+      base_url: baseUrl || '',
+      api_key: apiKey || undefined,
+      supported_formats: supportedFormats,
+      endpoints,
+    })
+    providers.value.push(created)
+    return created
+  }
+
+  const updateProvider = async (
+    id: string,
+    name: string,
+    supportedFormats: string[],
+    baseUrl?: string,
+    apiKey?: string,
+    execution: ProviderExecution = { mode: 'server', machineId: '', inlineImages: false },
+    endpoints: ProviderEndpoints = {}
+  ) => {
+    const provider = providers.value.find((p) => p.id === id)
+    if (!provider) return
+    const updated = await apiUpdateProvider(id, {
+      name,
+      ...executionFields(execution),
+      base_url: baseUrl || '',
+      api_key: apiKey || undefined,
+      supported_formats: supportedFormats,
+      endpoints,
+    })
+    // Another key, another balance.
+    if (apiKey) delete balances[id]
+    replace(updated)
+  }
+
+  const replace = (updated: Provider) => {
+    const idx = providers.value.findIndex((p) => p.id === updated.id)
+    if (idx !== -1) providers.value[idx] = updated
+  }
+
+  // Errors reach the caller, which says so where the action was taken.
+  const removeProvider = async (id: string) => {
+    await apiDeleteProvider(id)
+    providers.value = providers.value.filter((p) => p.id !== id)
+  }
+
+  const setProviderEnabled = async (id: string, enabled: boolean) => {
+    if (!providers.value.some((p) => p.id === id)) return
+    replace(await apiUpdateProvider(id, { enabled }))
+  }
+
+  const setProviderInlineImages = async (id: string, inlineImages: boolean) => {
+    if (!providers.value.some((p) => p.id === id)) return
+    replace(await apiUpdateProvider(id, { inline_images: inlineImages }))
+  }
+
+  const debouncedReorder = debounce((ids: string[]) => {
+    reorderProviders(ids).catch((err) => console.warn('Failed to reorder providers:', err))
+  }, 300)
+
+  // Save the user's whole channel order: every own provider, plus the official
+  // channels it places. Positions mirror what the server stores (the index in
+  // `ids`), so lists merged by position keep this order before any reload.
+  const saveOrder = (ids: string[]) => {
+    for (const p of providers.value) p.position = ids.indexOf(p.id)
+    providers.value.sort((a, b) => a.position - b.position)
+    debouncedReorder(ids)
+  }
+
+  const addBinding = async (provider: Provider, b: ProviderModelBinding) => {
+    await apiAddBinding(provider.id, {
+      model_id: b.modelId,
+      override_api_id: b.overrideApiId,
+      supported_formats: b.supportedFormats,
+    })
+    provider.bindings.push(b)
+  }
+
+  // The server keys a binding by its model and ID: a new one of either replaces it.
+  // A failed add puts the old one back.
+  const replaceBinding = async (
+    provider: Provider,
+    old: ProviderModelBinding,
+    next: ProviderModelBinding
+  ) => {
+    await apiDeleteBinding(provider.id, old.modelId, old.overrideApiId)
+    try {
+      await apiAddBinding(provider.id, {
+        model_id: next.modelId,
+        override_api_id: next.overrideApiId,
+        supported_formats: next.supportedFormats,
+      })
+    } catch (err) {
+      await apiAddBinding(provider.id, {
+        model_id: old.modelId,
+        override_api_id: old.overrideApiId,
+        supported_formats: old.supportedFormats,
+      }).catch(() => {
+        /* best-effort rollback */
+      })
+      throw err
+    }
+    provider.bindings[provider.bindings.indexOf(old)] = next
+  }
+
+  /**
+   * Puts an ID on a channel, linked to a model ('' none). The model is made sure of first:
+   * one not in the list yet is created under its ID. The binding it replaces — `replaces`
+   * (renamed or relinked), else one the channel holds of that ID unlinked — is replaced;
+   * otherwise the ID is added. A new binding's format is `format`, else the model's native
+   * one where the channel speaks it.
+   */
+  const attach = async (
+    providerId: string,
+    apiId: string,
+    modelId: string,
+    { format, replaces }: { format?: string; replaces?: string } = {}
+  ) => {
+    const provider = providers.value.find((p) => p.id === providerId)
+    if (!provider) throw new Error('渠道不存在')
+    const old = provider.bindings.find((b) =>
+      replaces === undefined ? !b.modelId && bindingKey(b) === apiId : bindingKey(b) === replaces
+    )
+    const problem = channelIdProblem(provider, apiId, old)
+    if (problem) throw new Error(problem)
+    if (modelId) await useModelCatalogStore().adoptModel(modelId)
+    const next: ProviderModelBinding = {
+      ...bindingRef(apiId, modelId),
+      supportedFormats: [format ?? formatFor(provider.supportedFormats, modelId || apiId)],
+    }
+    if (!old) return addBinding(provider, next)
+    if (old.modelId !== modelId || bindingKey(old) !== apiId)
+      return replaceBinding(provider, old, next)
+    // The same binding: only a format asked for changes it.
+    if (format && format !== old.supportedFormats[0])
+      await updateBinding(providerId, apiId, [format])
+  }
+
+  const updateBinding = async (providerId: string, key: string, supportedFormats: string[]) => {
+    const provider = providers.value.find((p) => p.id === providerId)
+    const binding = provider?.bindings.find((b) => bindingKey(b) === key)
+    if (!binding) return
+    await apiUpdateBinding(providerId, binding.modelId, binding.overrideApiId || '', {
+      supported_formats: supportedFormats,
+    })
+    binding.supportedFormats = supportedFormats
+  }
+
+  const removeBinding = async (providerId: string, key: string) => {
+    const provider = providers.value.find((p) => p.id === providerId)
+    if (!provider) return
+    const binding = provider.bindings.find((b) => bindingKey(b) === key)
+    if (!binding) return
+    await apiDeleteBinding(providerId, binding.modelId, binding.overrideApiId)
+    provider.bindings = provider.bindings.filter((b) => bindingKey(b) !== key)
+  }
+
+  // The reset also clears the user's saved official-channel positions: reload them.
+  const resetToDefaults = async () => {
+    providers.value = await resetProviders()
+    for (const id of Object.keys(balances)) delete balances[id]
+    await useOfficialChannelStore().loadFromApi()
+  }
+
+  return {
+    providers,
+    requestFormats,
+    syncing,
+    presets,
+    presetsState,
+    loadPresets,
+    presetOf,
+    balances,
+    reportsBalance,
+    loadBalance,
+    loadFromApi,
+    loadRequestFormats,
+    addProvider,
+    updateProvider,
+    removeProvider,
+    attach,
+    updateBinding,
+    removeBinding,
+    saveOrder,
+    setProviderEnabled,
+    setProviderInlineImages,
+    resetToDefaults,
+  }
+})

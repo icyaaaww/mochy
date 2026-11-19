@@ -1,0 +1,85 @@
+package execenv
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+// The optional capabilities of a sandbox provider, beyond Provisioner: the
+// user's own view of the worlds (their list and details, the file browser
+// and the terminal's exit). A consumer type-asserts the Provisioner
+// (Inventory), an opened World (Browser) or a Terminal (TerminalWaiter);
+// a provider without one is not asked. None of them is part of the
+// contract suite; each provider tests its own.
+
+// Description is one world as the user's environment list shows it.
+type Description struct {
+	Ref   Ref
+	Owner kernel.OwnerID
+	Label Label
+	// Key is the WorldKey Ensure made the world for; empty when the world
+	// was not made by Ensure.
+	Key   WorldKey
+	Image string
+	// State is the provider's raw state word (running, exited, created).
+	State   string
+	Status  string
+	WorkDir string
+	Network string
+	Created time.Time
+}
+
+// Inventory lists and describes the worlds a provider holds. Describe
+// takes a Ref whose Handle may be a unique prefix of the provider's, and
+// returns ErrNotFound as Inspect does; the Description carries the full
+// Ref.
+type Inventory interface {
+	Describe(ctx context.Context, ref Ref) (Description, error)
+	Owned(ctx context.Context, owner kernel.OwnerID) ([]Description, error)
+}
+
+// BrowseEntry is one node the file browser shows: a directory or a regular
+// file, symbolic links resolved.
+type BrowseEntry struct {
+	Name, Path       string
+	IsDir, IsRegular bool
+	Size             int64
+	ModTime          time.Time
+}
+
+// BrowseFile is an open regular file; the caller closes it.
+type BrowseFile struct {
+	io.ReadCloser
+	Entry BrowseEntry
+}
+
+// Browser is the user's file browser on a world, apart from the agent's
+// FS: paths are absolute, the kernel's virtual file systems are refused,
+// and symbolic links are resolved one segment at a time. ListFiles reads
+// at most scanLimit children and reports whether there were more.
+type Browser interface {
+	ListFiles(ctx context.Context, path string, scanLimit int) ([]BrowseEntry, bool, error)
+	OpenFile(ctx context.Context, path string) (BrowseFile, error)
+}
+
+var (
+	// ErrPathRefused: the browser does not show the path (not absolute,
+	// virtual file system, too many links).
+	ErrPathRefused = errors.New("execenv: path refused")
+	// ErrNotRegular: the path is not the kind of node the call needs.
+	ErrNotRegular = errors.New("execenv: unsupported file node")
+	// ErrNoShell: the world has no interactive shell for a terminal; it
+	// matches ErrUnsupported too.
+	ErrNoShell = fmt.Errorf("%w: no interactive shell", ErrUnsupported)
+)
+
+// TerminalWaiter is a Terminal that reports its shell's exit code once Read
+// returned io.EOF.
+type TerminalWaiter interface {
+	Wait(ctx context.Context) (int, error)
+}

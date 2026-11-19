@@ -1,0 +1,160 @@
+# 输入框
+
+本篇管聊天页底部的输入框：打字与发送、iOS 键盘、图片附件、模型药丸与选择记忆、思考档位控件、发送受阻的表达、草稿时的渠道提示、窄屏工具栏。运行中发送进收件箱、停止和"继续"按钮见 [runs.md](runs.md)；设置页里的思考档位梯见 [settings.md](settings.md)；动效数值见 [../motion.md](../motion.md)。
+
+## 依赖的后端行为
+
+- `GET /models/{id}/route` 预览下一次请求会走哪个渠道。它和真实发送用同一份候选列表，所以只能预测"连不上"（电脑离线、浏览器执行器未连）；网关 503 这类只能在发送后由切换提示告知。后端没有这个接口时前端什么都不显示。
+- 图片先上传拿到 `s3Key`，消息里只带它。历史里的图片同时给签名 URL 和 `extra.s3_key`：URL 只用于预览，编辑重发必须带 `s3_key`。
+- 出处：旧后端仓库的前端契约文档第 5 节、第 17 节。
+
+## 1. 打字与发送
+
+### 回车发送，输入法组合中的回车不发送
+
+不按 Shift 的 Enter 发送，Shift+Enter 换行；`isComposing`、`keyCode 229` 或 compositionstart/end 维护的标志任一为真时，Enter 只确认候选词。
+
+- 为什么：中文输入法确认候选词也是 Enter，不挡就会把半截拼音发出去。
+- 代码：`src/components/chat/ChatInput.vue` 的 `handleKeydown`、`handleCompositionStart`
+- 测试：无测试（组合态分支）
+
+### 软键盘的回车键标成"发送"
+
+非编辑态的 textarea 带 `enterkeyhint="send"`；编辑态是 `enter`。不要改成"触屏上回车一律不发送"。
+
+- 为什么：不标的话，iOS 第三方输入法轻点回车和长按换行发出的事件完全一样，长按换行会被当成发送。见 [../knowledge/ios.md](../knowledge/ios.md)「第三方输入法区分"发送"和"换行"要靠 `enterkeyhint="send"`」。
+- 代码：`src/components/chat/ChatInput.vue` 模板里的 `:enterkeyhint`
+- 测试：`src/components/chat/ChatInput.test.ts`「asks the keyboard for a send key」「keeps a long-press newline in the draft instead of sending」
+
+### 草稿按会话保存，刷新不丢
+
+未发送的文字按会话存在 sessionStorage，按账号分键；刷新后恢复，发送后清掉；删会话或登出时清掉。发送被挡住（如配置未就绪）时文字留在框里，恢复后只发一次。撤回的排队消息退回输入框时，排在正在打的字前面。
+
+- 为什么：发送被挡、切会话、刷新都不能让用户丢字。
+- 代码：`src/features/chat/composerDraftStorage.ts` 的 `readComposerDrafts` / `clearComposerDrafts`；`ChatInput.vue` 的 `draft` 事件
+- 测试：`src/components/chat/ChatInput.test.ts`「restores an ordinary draft after a page reload and clears it after sending」「retains text and draft on blocked Enter, then sends once after recovery」「puts withdrawn text ahead of what is being typed and saves the draft」
+
+
+## 2. iOS 键盘
+
+### 点发送按钮不收键盘
+
+发送按钮上拦的是 `mousedown`（`@mousedown.prevent`），输入框不失焦，键盘留着，和键盘上的"发送"键一致。不能改成拦 `pointerdown`。
+
+- 为什么：收键盘会让视口变化、整页重排，正是发送那一下跳动的来源。iOS 的失焦发生在点按之后合成的 mousedown 上，见 [../knowledge/ios.md](../knowledge/ios.md)「点按钮时输入框在合成的 mousedown 上失焦」。
+- 代码：`ChatInput.vue` 发送按钮的 `@mousedown.prevent`
+- 测试：`src/components/chat/ChatInput.test.ts`「keeps the input focused, and so the keyboard open, when the send button is tapped」
+
+### 第一次点进输入框不让页面平移
+
+iOS 上一次轻点（未移动超过 10px、500ms 内）在 `touchend` 里取消原生聚焦，同步 `focus({ preventScroll: true })`，并在这一个任务里把 textarea 设成透明，下一个任务还原。
+
+- 为什么：WebKit 第一次弹键盘时会无视 preventScroll 把固定布局的应用平移，并拍一张"露出输入框"的快照；透明的输入框不进这张快照。聚焦必须留在触摸手势里，否则键盘不弹。
+- 代码：`ChatInput.vue` 的 `handleTouchStart` / `handleTouchEnd` / `restoreVisibility`
+- 测试：`src/components/chat/ChatInput.test.ts`「cancels native tap focus and focuses synchronously without scrolling」「hides the first-focus reveal snapshot and restores the input next task」
+
+### 键盘开合只重排一次，其余靠 transform 跟随
+
+触屏设备上，键盘开合时只改 `#app` 的高度（重排一次），输入框（连同上方的浮动 dock）、贴底的消息和"回到底部"按钮用 transform 从原位置跟到新位置；贴底的读者仍在底部，翻历史的读者停在原来那条消息。会话地图打开时不做。桌面不挂任何监听，交给 CSS。
+
+- 为什么：每帧改整个应用的高度会让长会话每帧重排重绘，手机上掉帧。
+- 代码：`src/shared/composables/useVisualViewport.ts` 的 `initVisualViewportFix`、`animateChatResize`；DOM 标记 `data-keyboard-composer` / `data-keyboard-scroll` / `data-keyboard-content` / `data-keyboard-dock` / `data-keyboard-bottom-button`
+- 测试：`src/shared/composables/useVisualViewport.test.ts`「relayouts once and moves the composer and pinned messages from where they were」「leaves a history reader at the same message position」「moves a floating dock as one piece with its composer」
+
+### 键盘打开时文档不能被拖动
+
+`html` 上 `overscroll-behavior-y: none`。
+
+- 为什么：键盘开着时文档有一段可滚范围，列表到底再上滑会拖动整个文档并回弹，`#app` 的视口修正跟不上，整页抖。见 [../knowledge/ios.md](../knowledge/ios.md)「键盘打开时文档有一段可滚范围」。
+- 代码：`src/assets/styles/base/base.css` 的 `html { overscroll-behavior-y: none }`
+- 测试：无测试（只能在 iOS 模拟器或真机验证）
+- 暂缓：键盘上方的浮动表单辅助条盖住发送按钮下半部分，`visualViewport` 不计入它，尚未处理（见 ios.md 同名条目）。多行消息发送后输入框缩高仍会触发每帧重排，未优化。
+
+## 3. 图片附件
+
+### 打开图片选择器期间冻结布局
+
+点上传图片时先 `holdVisualViewport()` 再 `click()` 文件输入；选择器以 `change` 或 `cancel` 结束时释放，并按最新视口补一次。已满 4 张时不打开也不冻结。不要改成"先失焦、等键盘收完再 click"。
+
+- 为什么：iOS 的来源菜单在弹出时就定好锚点，随后收键盘；跟着收键盘重排，输入框落下去，菜单留在半空。延迟 click 会丢掉用户手势。见 [../knowledge/ios.md](../knowledge/ios.md)「原生文件来源菜单打开时就定好锚点，随后收起键盘」。
+- 代码：`ChatInput.vue` 的 `openImagePicker` / `settleImagePicker`；`useVisualViewport.ts` 的 `holdVisualViewport`
+- 测试：`src/components/chat/ChatInput.test.ts`「holds the layout until the picker ends with %s」「does not hold when no more images fit」；`useVisualViewport.test.ts`「keeps the layout still under a native menu and follows the keyboard once released」
+- 暂缓：菜单打开期间输入框停在键盘开着时的高度，下面空出一截，已接受。
+
+### 附件最多 4 张，原图上传，失败留着可重试
+
+粘贴、拖放、选择都能加图，最多 4 张（`MAX_IMAGE_COUNT`），不压缩。剪贴板同时有文字和图片时，文字粘贴仍走原生。上传失败的图留在框里，显示原始报错，可对同一文件重试；切会话、组件重挂后也还在。编辑历史消息时，只有 URL 的旧图先读回原始字节再走同一条上传路径。
+
+- 为什么：失败时把图丢掉会让用户以为发出去了。Chrome 读不了某些剪贴板文件时也只报 "Network Error"，见 [../knowledge/chrome.md](../knowledge/chrome.md)「上传几毫秒就报 Network Error，其实是读不了文件」。
+- 代码：`ChatInput.vue` 的 `uploadImage`、`canUploadImages`；`src/features/chat/mappers/sessionMappers.ts` 的 `extractUserAttachments`
+- 测试：`src/components/chat/ChatInput.upload.test.ts`「keeps a failed image, shows the original error in ChatNotice, and retries the same file」「retains a failed original and its error across conversation switches and composer remounts」「reads and uploads URL-only history before confirming edits, keeping the original bytes」
+
+## 4. 模型药丸与选择记忆
+
+### 回答者只在输入框的模型药丸里，标题只代表会话
+
+Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`）：药丸本身是滑块，拖动或按左右方向键切形态，点击开菜单。Agent 菜单列预设和当前预设用的模型，Chat 菜单只列模型。不要拆成两颗并排的药丸，也不要放回标题。拖动以最后一次 move 的位置落定，即使 `lostpointercapture` 先于 `pointerup`；药丸里的图片 `@dragstart.prevent`。
+
+- 为什么：产品决定标题只表示"这是哪个会话"。拖动不落地有两个来源：按在图片上触发原生拖图导致 pointercancel；Chrome 拖出捕获元素时捕获先丢，见 [../knowledge/chrome.md](../knowledge/chrome.md)「拖出捕获元素再松手」。
+- 代码：`src/components/chat/agent/ComposerResponder.vue`（`endDrag`）
+- 测试：`src/components/chat/agent/ComposerResponder.test.ts`「a click opens the menu; a drag switches mode without opening it」「a slide whose capture is lost before the release still lands where the pointer was」「a mouse grab on the pill never becomes a native drag of its images」
+
+### 发送受阻的原因叠在药丸上，药丸下面永远不写字
+
+配置加载中：药丸上盖毛玻璃加转圈，打不开也拖不动；加载失败：淡红毛玻璃加重试图标，点它重新加载；没有任何可选模型，或所选模型已不在列表：药丸写 `--`。新增发送受阻的原因时，先找能叠在控件上的图标形态，不加文字行，不加常驻横幅。
+
+- 为什么：产品决定。垫在选择器下面的提示文字和压在消息上的横幅都被否掉过。
+- 代码：`ComposerResponder.vue` 的 `state` prop 与 `.responder-veil`；`src/components/chat/AgentChatCard.vue` 的 `responderState`
+- 测试：`ComposerResponder.test.ts`「loading: a spinner over the pill, which cannot be opened or slid」「failed: a red veil whose retry icon asks to load again」「reads "--" when there is no model to choose at all」
+
+### 选择器的任何改动整份记住，新会话从它开始
+
+用户对选择器的任何改动（形态、预设、临时 Agent 的模型和能力、各预设未保存的修改）都把整份当前选择写进本地存储，新会话和刷新都从这份开始。新建会话、续接已有会话、迟到的默认值、迟到的预设选中都走 `quietly`，不记。存储键沿用 `lastManualChatSelection`，仍能读旧的只记模型的记录。
+
+- 为什么：产品决定"任何对选择器的改动都会继承到新会话"。按字段写会让续接之后的改动只记住一半。
+- 代码：`src/features/agent/rememberedSelection.ts` 的 `readRememberedSelection` / `writeRememberedSelection`；`src/features/agent/composables/useAgentSession.ts` 的 `remember`、`quietly`
+- 测试：`src/features/agent/composables/useAgentSession.test.ts`「starts the next conversation with the last chosen mode, preset and edits」「does not remember what continuing a conversation's last reply set up」「reads the earlier model-only record, by ID or by name」
+
+### 重开已有会话沿用它最后一轮的形态、预设和模型
+
+打开有历史的会话时，按最后一条带 `mode` 的 assistant 消息恢复选择器，每个会话只决定一次；用户在这之前已经动过选择器就不覆盖。"动没动过"由 `resume()` 判断，卡片只管时机（`flush: 'post'`，因为切会话时缓存消息可能和会话同一个 tick 到达）。
+
+- 为什么：标题里的历史和输入框要一致；但不能盖掉用户刚做的选择。
+- 代码：`src/components/chat/AgentChatCard.vue` 的 `restorePending`、`lastRun` watch；`useAgentSession.ts` 的 `resume`
+- 测试：无测试（`resume` 的"已动过不覆盖"分支和卡片时机都没有直接用例）
+
+### 思考档位控件只画当前模型自己的档
+
+灯泡按钮的颜色表示档位（不思考、思考中、模型最高档）。拉杆只画当前模型的档，等距排开，最强在最右；档位名就是实际发出的词。没选过等于 `high`；"恢复默认"回到 `high`，模型没有 `high` 就取最近的；存着的档位模型没有时，静默按最近的档显示，不提示。卡片上的灯泡可切到"自动"（交给模型自己决定），拉杆停在原位变暗；在拉杆上选档即退出自动。不支持档位的模型既不能调也没有自动。
+
+- 为什么：档位跟模型官方走，前端只按后端给的能力描述渲染，不按模型名分支。
+- 代码：`src/components/chat/agent/ThinkingControl.vue`；`src/features/agent/thinking.ts` 的 `readThinking`、`thinkingWithin`、`defaultThinking`、`AUTO`；档位梯来自模型目录，`src/features/provider/composables/useModelThinking.ts` 的 `ladderOf`（模型自定义梯优先，否则官方梯），与渠道无关
+- 测试：`src/components/chat/agent/ThinkingControl.test.ts`「lays the model's own levels evenly end to end, its strongest at the right」「a stored level the model lacks shows as its nearest, with nothing said, and steps from there」「the card’s bulb switches to auto, and back to the level the thumb rests on」
+
+## 5. 草稿时的渠道提示
+
+### 提示只在有草稿时查、只在有草稿时显示
+
+提示放在下一条用户气泡将出现的位置，文案三种：`将使用 X`、`将从 X 切换到 Y`、`X 不可用，当前模型没有可用渠道`，悬停只写跳过的原因。输入框有内容才查，一份草稿只查一次；随"有草稿"淡入，发送或清空时收起，不按"停止打字"显隐。草稿中换模型，旧结果立刻作废，提示保位等新结果（`checking`）；查询失败时不显示，不猜。用户配过自己的渠道而当前模型没配时显示为默认渠道，一个都没配时不显示。
+
+- 为什么：这是回复下方"已从 X 切换到 Y"在用户侧的对应物。按停止打字显隐会在输入法停顿时闪，也会在用户停下来要看时把它收走。
+- 代码：`src/features/provider/composables/useModelRoute.ts` 的 `useModelRoute`；`src/components/chat/AgentChatCard.vue` 的 `hasDraft`、`draftRoute`；`src/components/chat/DraftRouteHint.vue` 的 `describe`
+- 测试：`src/features/provider/composables/useModelRoute.test.ts`「asks nothing until a draft starts, then once with this tab’s executor」「a model change under a draft drops the old channel at once and checks the new model」「a failed check shows nothing rather than a guess」「no channels for this model while the user has their own: named the default channel」；`src/components/chat/DraftRouteHint.test.ts`「the first channel is out: says it will switch, as the reply later says it did」
+
+### 发送时用户气泡从提示上的三点展开
+
+提示上方有一枚用户侧的等待三点。发送那一刻，提示交出它占的高度（`handOff`），新的用户行先占住这块高度再从三点展开，列表总高不变、上沿固定往下长；超出才顶起上面的对话。排队发送（运行中进收件箱）和纯图片发送不从三点展开。
+
+- 为什么：两条不同步的弹簧补位会让上一条气泡先上抬再落下。
+- 代码：`DraftRouteHint.vue` 的 `handOff`；`src/components/chat/useQueuedHandoff.ts` 的 `useDraftHandoff`（`claim` 只认带文字、没有 `inboxId` 的用户轮）；`src/components/chat/ChatCard.vue` 的 `opensFromDots`；`MessageBubble.vue` 的 `holdRoom`
+- 测试：`DraftRouteHint.test.ts`「a send hands over the room the line takes when its dots show: the bubble opens there」；排队和纯图片不展开：无测试
+
+## 6. 窄屏工具栏
+
+### 工具栏永远一行，只让模型药丸截断
+
+工具栏里的控件和电脑挂载按钮都定宽，只有模型药丸可截断（箭头留在药丸内）。按聊天窗宽度（容器查询，容器是 `.chat-window-core`）分三档收起：窄于 738px 藏快捷键提示；窄于 608px 能力/电脑只留图标和状态灯；窄于 360px 去掉两个小 chip 的箭头。新控件必须定宽并进分档。不要给 `.chat-input-integrated` 加 `container-type`。
+
+- 为什么：整行自然宽约 716px，远超手机可用宽，不分档就折行或互相盖住。`container-type` 会改变 fixed 弹层的包含块。
+- 代码：`src/assets/styles/utilities/tool-call.css` 的 `.chat-window-core { container-type }`；`src/components/chat/ChatInput.vue` 的 `@container (max-width: 737px)`；`src/assets/styles/utilities/config-chip.css` 的两档
+- 测试：`e2e/composer-toolbar.spec.ts`「one row without overlap at every width」「the hints step out as the chat window narrows; the model pill keeps its chevron」；`e2e/agent-configuration.spec.ts`「a long model name truncates on narrow screens; the chevron stays inside the pill」

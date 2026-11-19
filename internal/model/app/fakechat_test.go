@@ -1,0 +1,144 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+
+	einomodel "github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/egress"
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+// fakeChats builds clients that speak a toy protocol over the given
+// transport: the response body chunks are the output chunks.
+type fakeChats struct {
+	mu      sync.Mutex
+	configs []ModelConfig
+	inputs  [][]*schema.Message
+	tools   int
+	newErr  error
+	// newFail fails building the client of the channels it names.
+	newFail map[domain.ChannelID]error
+	// frames are the usage reports a stream sends after the body, one
+	// chunk each; Generate reports the last (3 in, 2 out without any).
+	frames []*schema.TokenUsage
+	// fit, when set, is the budget a client names, as OutputTooLong, when
+	// the upstream answers 400 with textFitOutput.
+	fit int
+	// streamErr, when set, ends a stream after its body instead of the end.
+	streamErr error
+}
+
+func (f *fakeChats) New(_ context.Context, _ domain.Format, cfg ModelConfig, rt http.RoundTripper) (einomodel.ToolCallingChatModel, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.newErr != nil {
+		return nil, f.newErr
+	}
+	if err := f.newFail[domain.ChannelID(strings.SplitN(cfg.Origin, "/", 2)[0])]; err != nil {
+		return nil, err
+	}
+	f.configs = append(f.configs, cfg)
+	return &fakeClient{f: f, cfg: cfg, rt: rt}, nil
+}
+
+func (f *fakeChats) Slot(_ domain.Format, loc egress.Location) (egress.AuthSlot, http.Header) {
+	return egress.AuthSlot{Header: "Authorization", Prefix: "Bearer "}, http.Header{"X-Loc": {string(loc)}}
+}
+
+type fakeClient struct {
+	f     *fakeChats
+	cfg   ModelConfig
+	rt    http.RoundTripper
+	tools []*schema.ToolInfo
+}
+
+func (c *fakeClient) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	c.f.mu.Lock()
+	c.f.tools++
+	c.f.mu.Unlock()
+	return &fakeClient{f: c.f, cfg: c.cfg, rt: c.rt, tools: tools}, nil
+}
+
+func (c *fakeClient) do(ctx context.Context, input []*schema.Message) (*http.Response, error) {
+	c.f.mu.Lock()
+	c.f.inputs = append(c.f.inputs, input)
+	c.f.mu.Unlock()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.BaseURL+"/chat", strings.NewReader("{}"))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+egress.PlaceholderKey)
+	resp, err := c.rt.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		err := fmt.Errorf("upstream status %d: %s", resp.StatusCode, b)
+		if c.f.fit > 0 && strings.Contains(string(b), textFitOutput) {
+			return nil, &OutputTooLong{MaxOutput: c.f.fit, Err: err}
+		}
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *fakeClient) Generate(ctx context.Context, input []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
+	resp, err := c.do(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	u := &schema.TokenUsage{PromptTokens: 3, CompletionTokens: 2}
+	if n := len(c.f.frames); n > 0 {
+		u = c.f.frames[n-1]
+	}
+	return &schema.Message{Role: schema.Assistant, Content: string(b), ResponseMeta: &schema.ResponseMeta{Usage: u}}, nil
+}
+
+func (c *fakeClient) Stream(ctx context.Context, input []*schema.Message, _ ...einomodel.Option) (
+	*schema.StreamReader[*schema.Message], error) {
+	resp, err := c.do(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	out, w := schema.Pipe[*schema.Message](0)
+	go func() {
+		defer w.Close()
+		defer resp.Body.Close()
+		buf := make([]byte, 64)
+		for {
+			n, err := resp.Body.Read(buf)
+			if n > 0 && w.Send(&schema.Message{Role: schema.Assistant, Content: string(buf[:n])}, nil) {
+				return
+			}
+			if errors.Is(err, io.EOF) {
+				for _, u := range c.f.frames {
+					w.Send(&schema.Message{Role: schema.Assistant, ResponseMeta: &schema.ResponseMeta{Usage: u}}, nil)
+				}
+				if c.f.streamErr != nil {
+					w.Send(nil, c.f.streamErr)
+				}
+				return
+			}
+			if err != nil {
+				w.Send(nil, err)
+				return
+			}
+		}
+	}()
+	return out, nil
+}

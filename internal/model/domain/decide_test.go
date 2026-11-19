@@ -1,0 +1,166 @@
+package domain
+
+import (
+	"testing"
+
+	egressdomain "github.com/mochyai/mochy/internal/egress/domain"
+)
+
+// spend fails one channel's calls with f until Decide gives it up, and
+// returns how many calls it took and the last decision.
+func spend(t *testing.T, f Failure, ch Chain) (int, Decision) {
+	t.Helper()
+	for n := 1; n <= 20; n++ {
+		ch.Calls = n
+		d := Decide(f, ch)
+		if d.Verdict != Retry {
+			return n, d
+		}
+	}
+	t.Fatal("the channel never gave up")
+	return 0, Decision{}
+}
+
+// Old TestSeriesErrorClasses: what cannot change by retrying moves on at
+// once; what a retry might fix, upstream rejections a relay may pass on
+// included, is retried; a stop, a request that cannot be built and a
+// request too long for the window (old compactsOverflow) end the call.
+func TestDecideErrorClasses(t *testing.T) {
+	auto := Chain{Budget: MaxRetries, Next: true}
+	for _, c := range []struct {
+		name  string
+		f     Failure
+		calls int // until the channel gives up; 0: the call ends at once
+	}{
+		{"overloaded", Failure{Class: FailUnavailable}, 11},
+		{"relayed no balance", Failure{Class: FailQuota}, 11},
+		{"relayed banned", Failure{Class: FailAuth}, 11},
+		{"rate limited", Failure{Class: FailRateLimited}, 11},
+		{"plain 400 (glm tools[0].name is invalid)", Failure{Class: FailBadRequest}, 11},
+		{"image link", Failure{Class: FailBadRequest, LinkRefused: true}, 11},
+		{"content filtered", Failure{Class: FailContentFiltered}, 11},
+		{"interrupted", Failure{Class: FailInterrupted}, 11},
+		{"undecryptable key", Failure{Class: FailUnavailable, Setup: ReasonDecryptFailed}, 1},
+		{"client not built", Failure{Class: FailUnavailable, Setup: ReasonModelCreateFailed}, 1},
+		{"balance used up", Failure{Class: FailUnavailable, Setup: ReasonCreditsExhausted}, 1},
+		{"address on a private network", Failure{Class: FailUnavailable, Setup: ReasonPrivateNetwork}, 1},
+		{"run stopped", Failure{Class: FailCanceled}, 0},
+		{"request not buildable", Failure{Class: FailBadRequest, Local: true}, 0},
+		{"context too long", Failure{Class: FailContextOverflow}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.calls == 0 {
+				if d := Decide(c.f, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != End || d.Blame {
+					t.Fatalf("decision %+v, want End", d)
+				}
+				return
+			}
+			n, d := spend(t, c.f, auto)
+			if n != c.calls || d.Verdict != Switch {
+				t.Fatalf("gave up after %d calls with %+v, want %d and Switch", n, d, c.calls)
+			}
+			want := ReasonRetriesExhausted
+			if c.f.Setup != "" {
+				want = c.f.Setup
+			}
+			if d.Reason != want || !d.Blame {
+				t.Fatalf("decision %+v, want reason %s and blame", d, want)
+			}
+			if r := Decide(c.f, Chain{Calls: 1, Budget: MaxRetries, Next: true}); c.calls > 1 && r.Inline != c.f.LinkRefused {
+				t.Fatalf("retry %+v: inline images %v", r, c.f.LinkRefused)
+			}
+		})
+	}
+}
+
+// This deployment's storage failing before the send (the usage row or the
+// balance cannot be read) is retried like a failed request but is not the
+// channel's failure: once the retries are spent the call ends there, the
+// channel neither given up nor blamed. A switch the user asked for still
+// moves on.
+func TestDecideInfraFailure(t *testing.T) {
+	f := Failure{Class: FailUnavailable, Infra: true}
+	n, d := spend(t, f, Chain{Budget: MaxRetries, Next: true})
+	if n != MaxRetries+1 || d.Verdict != End || d.Blame {
+		t.Fatalf("after %d calls %+v, want End unblamed after %d", n, d, MaxRetries+1)
+	}
+	f.Skipped = true
+	if d := Decide(f, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || d.Reason != ReasonSkipped {
+		t.Fatalf("skipped %+v", d)
+	}
+}
+
+// Old TestSeriesStopKind and TestSeriesSwitchedByHand: a channel given up
+// moves the run on by itself, or, switching by hand, only when the user
+// asked; otherwise the run stops, its channel failed while another is left,
+// every channel failed when none is.
+func TestDecideStop(t *testing.T) {
+	fail := Failure{Class: FailUnavailable}
+	for _, c := range []struct {
+		name  string
+		f     Failure
+		ch    Chain
+		calls int
+		want  Verdict
+		stop  StopKind
+	}{
+		{"auto with a channel left", fail, Chain{Budget: MaxRetries, Next: true}, 11, Switch, ""},
+		{"auto last channel", fail, Chain{Budget: MaxRetries}, 11, Stop, StopAllChannels},
+		{"manual retries spent", fail, Chain{Budget: MaxRetries, Manual: true, Next: true}, 11, Stop, StopChannelFailed},
+		{"manual undecryptable key", Failure{Class: FailUnavailable, Setup: ReasonDecryptFailed},
+			Chain{Budget: MaxRetries, Manual: true, Next: true}, 1, Stop, StopChannelFailed},
+		{"manual with nothing left", fail, Chain{Budget: MaxRetries, Manual: true}, 11, Stop, StopAllChannels},
+		{"manual, the user switched", Failure{Class: FailUnavailable, Skipped: true},
+			Chain{Budget: MaxRetries, Manual: true, Next: true}, 1, Switch, ""},
+		{"a skip with nothing left", Failure{Class: FailUnavailable, Skipped: true},
+			Chain{Budget: MaxRetries, Next: false}, 1, Stop, StopAllChannels},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n, d := spend(t, c.f, c.ch)
+			if n != c.calls || d.Verdict != c.want || d.Stop != c.stop {
+				t.Fatalf("after %d calls: %+v, want %d calls, %v %q", n, d, c.calls, c.want, c.stop)
+			}
+		})
+	}
+}
+
+// A skip leaves on the user's word: it is not the channel's fault, and the
+// switch says so.
+func TestDecideSkip(t *testing.T) {
+	d := Decide(Failure{Class: FailUnavailable, Skipped: true}, Chain{Calls: 1, Budget: MaxRetries, Next: true})
+	if d.Verdict != Switch || d.Blame || d.Reason != ReasonSkipped {
+		t.Fatalf("skip: %+v", d)
+	}
+}
+
+// A failed path, the user's computer, is not the channel's: like any
+// failure it is retried, since the computer may come back; once the
+// retries are spent every channel sent from it goes with it, the reason
+// the path's, and none is blamed. With nothing sent from elsewhere the run
+// stops.
+func TestDecidePathFailure(t *testing.T) {
+	for _, why := range []FallbackReason{ReasonMachineUnavailable, ReasonRetriesExhausted} {
+		f := Failure{Class: FailUnavailable, Path: why}
+		n, d := spend(t, f, Chain{Budget: MaxRetries, Next: true})
+		if n != MaxRetries+1 || d.Verdict != Switch || d.Reason != why || d.Blame || !d.Path {
+			t.Fatalf("%s: after %d calls %+v", why, n, d)
+		}
+		if d := Decide(f, Chain{Calls: MaxRetries + 1, Budget: MaxRetries}); d.Verdict != Stop || d.Stop != StopAllChannels || d.Blame {
+			t.Fatalf("%s, nothing else: %+v", why, d)
+		}
+	}
+	skip := Failure{Class: FailInterrupted, Path: ReasonMachineUnavailable, Skipped: true}
+	if d := Decide(skip, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Path || d.Reason != ReasonSkipped {
+		t.Fatalf("a skip is the user's word, not the path's: %+v", d)
+	}
+}
+
+func TestSentFrom(t *testing.T) {
+	m1 := Location{Kind: egressdomain.LocationMachine, Machine: "m1"}
+	cs := []Candidate{{Channel: "a", Location: m1}, {Channel: "b", Location: Location{Kind: egressdomain.LocationServer}},
+		{Channel: "c", Upstream: "x", Location: m1}, {Channel: "d", Location: Location{Kind: egressdomain.LocationMachine, Machine: "m2"}}}
+	got := SentFrom(cs, m1)
+	if len(got) != 2 || !got[cs[0].HealthKey()] || !got[cs[2].HealthKey()] {
+		t.Fatalf("sent from m1: %v", got)
+	}
+}

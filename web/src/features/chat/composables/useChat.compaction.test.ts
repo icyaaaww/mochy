@@ -1,0 +1,190 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { useChat } from '@/features/chat/composables/useChat'
+import { useChatStore } from '@/features/chat/stores/chatStore'
+import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import type { AgUiEvent, SessionMessage } from '@/shared/types'
+
+vi.mock('@/features/chat/api/chatApi', () => ({
+  streamChatMessage: vi.fn(),
+  streamSessionEvents: vi.fn(),
+  fetchSessions: vi.fn(async () => ({ sessions: [] })),
+  fetchSessionMessages: vi.fn(),
+  queueMessage: vi.fn(),
+  withdrawQueuedMessage: vi.fn(),
+}))
+
+const api = await import('@/features/chat/api/chatApi')
+const streamChat = vi.mocked(api.streamChatMessage)
+const fetchMessages = vi.mocked(api.fetchSessionMessages)
+
+const THREAD = 'session_compaction'
+const SESSION = 'sess_compaction'
+
+const row = (id: number, role: SessionMessage['role'], content: string, uid?: string) =>
+  ({
+    id,
+    role,
+    content,
+    session: SESSION,
+    ...(uid ? { extra: { _message_uid: uid } } : {}),
+  }) as SessionMessage
+
+// user, assistant with a tool call (split into text + tool fragments), tool result, answer.
+const HISTORY: SessionMessage[] = [
+  row(1, 'user', 'q1'),
+  { ...row(2, 'assistant', 'reading', 'msg_read'), tool_calls: [toolCall('tc1')] },
+  { ...row(3, 'tool', 'log'), tool_call_id: 'tc1' },
+  row(4, 'assistant', 'a1', 'msg_a1'),
+  row(5, 'user', 'q2'),
+  row(6, 'assistant', 'a2', 'msg_a2'),
+]
+
+function toolCall(id: string) {
+  return { id, type: 'function', function: { name: 'Read', arguments: '{}' } }
+}
+
+const setup = () => {
+  const chat = useChat()
+  chat.conversations.value.unshift({
+    id: THREAD,
+    sessionId: SESSION,
+    title: 'Compaction',
+    updatedAt: Date.now(),
+    unreadCount: 0,
+  })
+  chat.messages.value[THREAD] = []
+  chat.activeConversationId.value = THREAD
+  return chat
+}
+
+const dividers = (chat: ReturnType<typeof setup>) =>
+  chat.messages.value[THREAD]!.filter((m) => m.compactedAbove).map((m) => m.id)
+
+describe('上下文压缩：历史分隔线', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    fetchMessages.mockReset()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  it('未压缩的会话没有分隔线', async () => {
+    const chat = setup()
+    fetchMessages.mockResolvedValueOnce({ messages: HISTORY })
+    await chat.loadSessionMessages(THREAD, { force: true })
+    expect(dividers(chat)).toEqual([])
+  })
+
+  it('分隔线在起点消息拆出的第一段上方；刷新后随起点移动，只保留一条', async () => {
+    const chat = setup()
+    fetchMessages.mockResolvedValueOnce({
+      messages: HISTORY,
+      context_start: { message_id: 2, message_uid: 'msg_read' },
+    })
+    await chat.loadSessionMessages(THREAD, { force: true })
+    expect(dividers(chat)).toEqual(['msg_read'])
+
+    // A later compaction moves the boundary; the reused message objects drop the old flag.
+    fetchMessages.mockResolvedValueOnce({
+      messages: HISTORY,
+      context_start: { message_id: 6, message_uid: 'msg_a2' },
+    })
+    await chat.loadSessionMessages(THREAD, { force: true })
+    expect(dividers(chat)).toEqual(['msg_a2'])
+  })
+
+  it('没有公开 ID 的旧消息按 DB id 定位', async () => {
+    const chat = setup()
+    fetchMessages.mockResolvedValueOnce({
+      messages: HISTORY,
+      context_start: { message_id: 5 },
+    })
+    await chat.loadSessionMessages(THREAD, { force: true })
+    expect(chat.messages.value[THREAD]!.find((m) => m.compactedAbove)?.dbId).toBe(5)
+  })
+})
+
+describe('上下文压缩：实时', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    streamChat.mockReset()
+    fetchMessages.mockReset()
+    fetchMessages.mockRejectedValue(new Error('db down'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  const STARTED: AgUiEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
+  const step = (type: 'STEP_STARTED' | 'STEP_FINISHED'): AgUiEvent => ({
+    type,
+    stepName: 'context_compaction',
+  })
+  const marker = (uid: string): AgUiEvent => ({
+    type: 'ACTIVITY_SNAPSHOT',
+    messageId: 'context_compaction',
+    activityType: 'context_compaction',
+    content: { message_id: 0, message_uid: uid },
+    replace: true,
+  })
+
+  it('压缩期间工作条进入压缩态；完成后分隔线落在保留的回复上，阶段退出', async () => {
+    const chat = setup()
+    const phases: (string | undefined)[] = []
+    let divided: string[] = []
+    streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
+      const phase = () => phases.push(useChatStore().runTiming(THREAD)?.phase)
+      cbs.onEvent?.(STARTED)
+      cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'msg_keep', role: 'assistant' })
+      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_keep', delta: '先读日志' })
+      cbs.onEvent?.({ type: 'TEXT_MESSAGE_END', messageId: 'msg_keep' })
+      phase()
+      cbs.onEvent?.(step('STEP_STARTED'))
+      phase()
+      cbs.onEvent?.(marker('msg_keep'))
+      cbs.onEvent?.(step('STEP_FINISHED'))
+      phase()
+      divided = dividers(chat)
+      cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'msg_next', role: 'assistant' })
+      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: '继续' })
+      cbs.onEvent?.({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
+      cbs.onDone?.()
+    })
+    await chat.sendMessage('q')
+    expect(phases).toEqual([undefined, 'compacting', undefined])
+    expect(divided).toHaveLength(1)
+    expect(chat.messages.value[THREAD]!.find((m) => m.compactedAbove)?.content).toBe('先读日志')
+  })
+
+  it('压缩失败（只有开始和结束）不留分隔线；运行中断时运行随之结束（压缩态只在运行中显示）', async () => {
+    const chat = setup()
+    streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
+      cbs.onEvent?.(STARTED)
+      cbs.onEvent?.(step('STEP_STARTED'))
+      cbs.onEvent?.({ type: 'RUN_ERROR', message: 'compact context: summary is empty' })
+      cbs.onDone?.()
+    })
+    await chat.sendMessage('q')
+    expect(dividers(chat)).toEqual([])
+    expect(useChatStore().runTiming(THREAD)?.finishedAt).toBeDefined()
+  })
+
+  it('其它步骤不触发压缩态', async () => {
+    const chat = setup()
+    let phase: string | undefined = 'unset'
+    streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
+      cbs.onEvent?.(STARTED)
+      cbs.onEvent?.({ type: 'STEP_STARTED', stepName: 'planning' })
+      phase = useChatStore().runTiming(THREAD)?.phase
+      cbs.onEvent?.({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
+      cbs.onDone?.()
+    })
+    await chat.sendMessage('q')
+    expect(phase).toBeUndefined()
+  })
+})

@@ -1,0 +1,25 @@
+/* A shown image: message images and a Read of an image. It does not rise on hover: it
+   opens nothing; the message it is on sinks with its menu, as text does. */
+.generated-image-frame {
+  display: block;
+  flex-shrink: 0;
+  height: 120px;
+  min-width: 64px;
+  max-width: 220px;
+  width: fit-content;
+  line-height: 0;
+  overflow: hidden;
+  border-radius: 0.5rem;
+  border: 1px solid var(--edge);
+  background: var(--fill-1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.generated-image {
+  display: block;
+  height: 100%;
+  max-width: 220px;
+  min-width: 64px;
+  width: auto;
+  object-fit: cover;
+}

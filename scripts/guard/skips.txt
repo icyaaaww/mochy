@@ -1,0 +1,138 @@
+# The tests allowed to SKIP, and where (docs/verification.md 1.1). make
+# verify-test runs every package through scripts/guard/skipcheck, which fails
+# the run on a SKIP this file does not register for the run's conditions, and
+# on an entry the run should have seen skip but did not (its package passed).
+#
+# Three kinds of line; fields are separated by blanks, the last runs to the
+# end of the line:
+#
+#   condition <name> <what holds when it does>
+#   skip <package> <test> <conditions,...> <reason>
+#
+# A run names the conditions that hold on it (make verify-test SKIP_ENV=..., a
+# comma list; the Makefile adds pg or no-pg by whether TEST_DATABASE_DSN is
+# set). It also has "always" and the GOOS the tests run on (darwin, linux,
+# windows). A machine without Docker or ripgrep says so: SKIP_ENV=no-docker.
+#
+#   contract <package> <test> <reason>
+#
+# is a skip line for every run that takes only the skips
+# contract.NotApplicable makes ("<Name> not applicable: <why>"). The suite
+# declares those absences with their reasons, and fails a declaration the
+# provider has outgrown; the line says the package's suite may skip that way.
+#
+# A skip line: <package> is the directory under the module root; <test> is a
+# regular expression the full test name (Parent/sub/...) must match whole;
+# the entry expects the SKIP in every run that has any of its conditions,
+# and allows it nowhere else. <package> may end in /... for the packages
+# below it; ... alone is every package.
+
+condition pg TEST_DATABASE_DSN is set, so the PG side of the storage matrix runs
+condition no-machine-soak MOCHY_MACHINE_SOAK is not 1; verify-flake sets it for this two-minute workload
+condition no-activity-soak MOCHY_ACTIVITY_SOAK is not 1; verify-flake sets it for this one-minute workload
+condition no-pg TEST_DATABASE_DSN is unset, so the PG side of the storage matrix skips
+condition no-docker no Docker daemon answers, so the cases on real containers skip
+condition no-rg ripgrep is not on the PATH of the test binary, so comparisons against it skip
+
+# Platform: the test is about another OS.
+skip cmd/mochy TestBrowser_NoDisplayOnLinux darwin,windows display detection is for Linux
+skip cmd/mochy TestBrowser_EnvOverride windows the test's browser is a shell script
+skip internal/execenv/docker Test(ReadDirScriptKeepsSymlinks|RunnerScriptSealGrace|RunnerScriptKilledCommandOutputIsOnlyWhatItPrinted) darwin,windows these container scripts require Linux procfs and stat
+
+# Engine: the case proves something only the other engine can get wrong.
+skip internal/conversation/data TestForkDeleteInterleavePG/sqlite always PG only: the two orders need two concurrent transactions, which SQLite's one writer cannot interleave
+skip internal/conversation/data TestForkDeleteAppendStormPG/sqlite always PG only: the storm needs concurrent writers
+skip internal/conversation/data TestCrossingDeletesOfOneTreeDoNotDeadlockPG/sqlite always PG only: the lock cycle needs two concurrent transactions, which SQLite's one writer cannot interleave
+skip internal/conversation/data TestRenameDuringDeleteDoesNotDeadlockPG/sqlite always PG only: the lock cycle needs two concurrent transactions, which SQLite's one writer cannot interleave
+skip internal/activity/data TestEveryLiveFollowerReachesTheFinalSnapshot no-activity-soak the soak runs a minute and only the nightly takes it
+skip internal/activity/data TestEveryLiveFollowerReachesTheFinalSnapshot(/sqlite)?/? always PG only: the soak needs concurrent writers and cross-process NOTIFY; a skipped parent covers the leg
+skip internal/inbox/data TestSameKeyEnqueueRacePG/sqlite always PG only: the race needs concurrent writers, which SQLite's one writer cannot give
+skip internal/inbox/data TestClaimWithdrawDeleteRacePG/sqlite always PG only: the race needs concurrent writers, which SQLite's one writer cannot give
+skip internal/inbox/data TestConcurrentEnqueueAtBoundAndClaimEachItemOncePG/sqlite always PG only: the bound and the claim race need concurrent writers, which SQLite's one writer cannot give
+skip internal/execution/data TestFollowResyncAfterLostHint/sqlite always PG only: SQLite takes one process per state directory
+skip internal/execution/data TestBatchFlushSkipsLockedStream/sqlite always PG only: SQLite's one writer serializes every write Tx by design
+skip internal/execution/data Test(BackgroundToolLifecycle|FollowReadersParkedReadNothing|StopReachesHolderAfterPeerExpiry)/sqlite always PG only: these cases need a second process sharing the store, which one state directory forbids
+skip internal/memory/data TestUserWritesRunOneAtATime/sqlite always SQLite runs one writer at a time by construction
+skip internal/run/app TestDeleteBranchKillsSleepOnPeer/sqlite always SQLite runs one process per state directory
+skip internal/run/app TestParentStopRacesChildEnd/sqlite always PG only: SQLite's one writer cannot deadlock
+skip internal/store/sqlite TestContract/(RetryableClassified|HintResync|FailedAcquireNoLock|LeaseCheckBatchSkipsLocked) always PG-only cases of the store contract: SQLite has no second writer, no second process and no bus connection to lose
+skip internal/store/storetest/matrix TestPGContract/CancelledReadsKeepCommitsVisible pg sqlite only: pins a SQLite driver defect
+skip internal/work/data TestRollingDeploy/sqlite always PG only: a rolling deploy runs two processes on one store
+skip internal/work/data TestItemsContractDegraded/(sqlite|pg)/CandidatesExactOneSnapshot always a degraded index answers inexactly by contract and makes up for it with wakes
+skip internal/activity/data TestConcurrentReceiptMarksAndDeletion/sqlite always receipt races need concurrent PostgreSQL transactions
+skip internal/activity/data TestFeedHearsCommitsMadeWhileItsListenerWasDown/sqlite always PG only: the SQLite bus is in-process and has no listening connection to lose
+skip internal/work/data TestClaimAndVoidLockOrder/sqlite always row-lock order requires PostgreSQL
+
+# Child process: the test is the other half of one that starts it.
+skip internal/store/sqlite TestLockChild always only runs as the child of TestSecondOpenLocked
+
+# Operator check: runs on a real bucket when someone points it at one.
+skip internal/blob/s3 TestContractOnEndpoint always BLOBTEST_S3_URL is not set; the contract runs on MinIO in TestContract
+
+# Not built yet: the preset's address is pinned for when its client lands. A
+# supported format that skips here fails as unregistered.
+skip internal/model/data/einochat TestPresetRequestURLs/[^/]+/openai-response always einochat has no Responses API client yet; the openai-response preset addresses wait for it
+
+# Soak: a long workload that only the nightly flake job runs.
+skip internal/machine/app TestMachineCallsSoak no-machine-soak two-minute PG workload; verify-flake runs it three times
+
+# Docker: the cases run on real containers.
+skip internal/blob/blobtest/s3server TestStart no-docker no Docker, so no MinIO-compatible object store
+skip internal/blob/s3 Test(Contract|PrefixOnMinIO|PresignEndpointOnMinIO) no-docker no Docker, so no MinIO-compatible object store; the fake-S3 cases still run
+skip internal/execenv/docker TestContract no-docker requires a real Docker daemon
+skip internal/execenv/docker TestProcessKillRightAfterStartEndsTree no-docker requires a real Docker daemon
+skip internal/execenv/docker TestProcessKillConfirmsExecEnded no-docker requires a real Docker daemon
+skip internal/execenv/docker TestProcessInterruptReachesWholeTree no-docker requires a real Docker daemon
+skip internal/execenv/docker TestProcessPipeSetsNonInteractiveEnv no-docker requires a real Docker daemon
+skip internal/execenv/docker TestRecoveryCleansOnlyLostProcessTree no-docker requires a real Docker daemon
+skip internal/execenv/docker TestRecoveryIgnoresReusedPID no-docker requires a real Docker daemon
+skip internal/execenv/docker TestRunnerPublishesShimByRename no-docker requires a real Docker daemon
+skip internal/execenv/docker TestProcessTerminalCtrlCInterrupts no-docker requires a real Docker daemon
+skip internal/execenv/docker TestInventory no-docker requires a real Docker daemon
+skip internal/execenv/docker TestEnsureHeals no-docker requires a real Docker daemon
+skip internal/execenv/docker TestBrowser no-docker requires a real Docker daemon
+skip internal/execenv/docker TestTerminalWait no-docker requires a real Docker daemon
+skip internal/execenv/docker TestConcurrentFirstCallsNegotiateOnce no-docker requires a real Docker daemon
+skip internal/execenv/docker TestTrees no-docker requires a real Docker daemon
+skip internal/store/hintbus/redisbus TestRealRedisContract no-docker no Docker, so no real Redis to disconnect; the bus still runs on the in-process Redis
+skip cmd/server TestSmoke(S3SQLite|S3Postgres|DockerSandbox) no-docker no Docker, so no object store or sandbox for the server's smoke tests
+skip internal/e2e TestS41DockerSandboxAutoCreates no-docker the sandbox smoke test needs a Docker daemon
+skip internal/e2e TestCloudForm no-pg,no-docker the cloud form needs the PostgreSQL leg and an S3-compatible container
+
+# ripgrep: the native search is compared with rg, which CI installs.
+skip internal/tools/app TestGrepRgOnly no-rg rg is not on PATH
+skip internal/machine/hostexec TestGrepRgMatchesNative no-rg rg is not on PATH; the native search runs without the comparison
+skip internal/machine/hostexec/fsearch TestGrep_MatchesRg no-rg rg is not on PATH; the native search runs without the comparison
+
+# Contract suites: absences each provider declares in contract.NotApplicable.
+contract internal/agent/app TestFakeStoreContract/.* the in-memory store's declared absence of a hint bus
+contract internal/egress/app TestMachineSenderContract/.* the machine sender's declared absences
+contract internal/egress/direct TestContract/.* the direct sender's declared absences
+contract internal/egress/egresstest TestSuiteAgainstReferenceSender/.* the reference sender's declared absences
+contract internal/execenv/fake TestContract/.* the fake's declared absences
+contract internal/execenv/docker TestContract/.* the Docker environment's declared absences
+contract internal/identity/identitytest Test(RunFake|RunSessionCookie)/.* the fake provider's and the cookie session's declared absences
+contract internal/identity/local TestContract(SharedToken)?/.* the launch-token provider's declared absences
+contract internal/identity/oidc TestContract/.* the OIDC provider's declared absences
+contract internal/machine/execenv TestContract/.* the machine environment's declared absences
+contract internal/model/app/credtest Test(Memory|MemoryThroughCredentials|ZeroShape|EnvShape|SealedShape)/.* the reference credential sources' declared absences
+contract internal/model/data/credenv TestContract(ThroughCredentials)?/.* the env credential source's declared absences
+contract internal/model/data/credsealed TestContract(ThroughCredentials)?/.* the sealed credential source's declared absences
+contract internal/store/sqlite Test(Degraded)?BusContract/.* the SQLite bus's declared absences
+
+# Rollback runs separately with the previous server supplied by rollback-check.sh.
+skip internal/e2e TestRollbackCompat always the previous server is supplied only by the separate rollback gate
+skip internal/e2e TestRollbackIdentityCompat always the ticket-era server is supplied only by the separate rollback gate
+
+# Matrix cases name their PostgreSQL leg pg. The standalone provider and
+# import suites use the same AdminDSN guard before touching PostgreSQL.
+skip ... .*/pg no-pg the matrix PostgreSQL leg needs TEST_DATABASE_DSN
+skip internal/store/pg Test.* no-pg PostgreSQL provider cases need TEST_DATABASE_DSN; parser-only cases still run
+skip internal/store/storetest/matrix TestPGContract/.* no-pg the standalone PostgreSQL contract needs TEST_DATABASE_DSN
+skip internal/legacy/data Test(ReadLatestShape|ReadOlderReleaseShape|OpenRefusesAnotherDatabase|StoreBlobs) no-pg importing the old database needs TEST_DATABASE_DSN
+skip internal/e2e TestS15SameTranscriptOnBothEngines no-pg comparing engines needs TEST_DATABASE_DSN
+skip internal/store/storetest/matrix TestRedosCountsRealConflicts/pg_deadlock no-pg the PostgreSQL deadlock probe needs TEST_DATABASE_DSN
+skip cmd/server TestSmoke(Postgres|S3Postgres|RedisPostgres) no-pg PostgreSQL boot smoke tests need TEST_DATABASE_DSN
+skip cmd/server TestRunHintBusRefused/unreachable no-pg the Redis rejection smoke test uses PostgreSQL
+skip internal/e2e Test(AskAwayClockSurvivesSecondBoot|HintReachesTheComputerAfterItMovedProcess|StopOnHolderAndOnPeer|StopOnHolderAndOnPeerRedisBus|S4KillTakeover|S4StoppedHolderFenced|SchemaAheadStaysReady|FirstAttemptRunsWhereAdmitted|SwitchNowOnPeer|OIDCSessionAcrossInstances|AskAnsweredOnBothInstances|DrainUnderLoad|LongSessionAcrossKillAndPeer|PartitionOneInstanceFromPG|PGOutageMidRun|StopMissedDuringPartitionReachesHolder|ReadsDoNotExpireRunsAndCrashRecovers|TakeoverChainResume|TakeoverResumesSelectedSource|SkipActiveSourceFromPeer) no-pg multi-instance scenarios need TEST_DATABASE_DSN
+skip internal/e2e Test(PlannedRestart(HandsMachineCommandsOver|CommandExitsBeforeTakeover|StopWhileQueuedStopsTheCommand|CommandGoneAfterTheClientStopped|KeepsTheUnconsumedReceipt|DuringStdinPollKeepsTheCommand)|StopWhileOfflineStopsTheCommandOnReconnect|ClientKilledMidCommand|ComputerHeldOnBStoppedOnB|KillAtToolBoundary|S16DeleteOnPeerKills(Background)?Command) no-pg the two-server computer rig needs TEST_DATABASE_DSN

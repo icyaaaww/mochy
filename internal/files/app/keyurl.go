@@ -1,0 +1,125 @@
+package app
+
+import (
+	"context"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/mochyai/mochy/internal/blob"
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+// KeyURLTTL is the life of a signed GET for a key; a URL is reused until
+// 80% of it has passed.
+const KeyURLTTL = 5 * time.Minute
+
+// maxCachedURLs bounds the signed URL cache.
+const maxCachedURLs = 10000
+
+// KeyURL signs a GET for an attachment key, named after its upload name.
+// The cache is keyed by owner and key, and committed attachments never
+// change, so a hit is a key that passed KeyAccess for this owner.
+type KeyURL struct {
+	access *KeyAccess
+	blobs  Blobs
+	clock  Clock
+	cache  *urlCache
+}
+
+func NewKeyURL(t Transactor, bind Binder, b Blobs, c Clock) *KeyURL {
+	return &KeyURL{access: NewKeyAccess(t, bind), blobs: b, clock: c, cache: newURLCache(KeyURLTTL, maxCachedURLs)}
+}
+
+func (u *KeyURL) Do(ctx context.Context, owner kernel.OwnerID, key string) (Signed, error) {
+	now := u.clock.Now()
+	ck := string(owner) + "\x00" + key
+	if s, ok := u.cache.get(ck, now); ok {
+		return s, nil
+	}
+	m, err := u.access.Do(ctx, owner, key)
+	if err != nil {
+		return Signed{}, err
+	}
+	s, err := u.blobs.SignedURL(ctx, key, blob.SignOpts{Method: http.MethodGet, TTL: KeyURLTTL, Filename: m.Name})
+	if err != nil {
+		return Signed{}, err
+	}
+	u.cache.put(ck, s, now)
+	return s, nil
+}
+
+// urlCache keeps signed URLs until 80% of their effective lifetime (bounded
+// by both the requested TTL and the actual credential-capped ExpiresAt) has
+// passed. Over its bound it drops the stale entries, then the oldest down to
+// 80% of it.
+type urlCache struct {
+	mu      sync.Mutex
+	fresh   time.Duration
+	max     int
+	entries map[string]cachedURL
+}
+
+type cachedURL struct {
+	signed  Signed
+	at      time.Time
+	staleAt time.Time
+}
+
+func newURLCache(ttl time.Duration, max int) *urlCache {
+	return &urlCache{fresh: ttl * 4 / 5, max: max, entries: map[string]cachedURL{}}
+}
+
+func (c *urlCache) stale(e cachedURL, now time.Time) bool {
+	return now.After(e.staleAt)
+}
+
+func (c *urlCache) get(k string, now time.Time) (Signed, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[k]
+	if !ok || c.stale(e, now) {
+		return Signed{}, false
+	}
+	return e.signed, true
+}
+
+func (c *urlCache) put(k string, s Signed, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fresh := c.fresh
+	if !s.ExpiresAt.IsZero() {
+		rem := s.ExpiresAt.Sub(now)
+		if rem <= 0 {
+			delete(c.entries, k)
+			return
+		}
+		if rem*4/5 < fresh {
+			fresh = rem * 4 / 5
+		}
+	}
+	c.entries[k] = cachedURL{signed: s, at: now, staleAt: now.Add(fresh)}
+	if len(c.entries) <= c.max {
+		return
+	}
+	for key, e := range c.entries {
+		if c.stale(e, now) {
+			delete(c.entries, key)
+		}
+	}
+	for len(c.entries) > c.max*4/5 {
+		var oldest string
+		for key, e := range c.entries {
+			if key != k && (oldest == "" || e.at.Before(c.entries[oldest].at)) {
+				oldest = key
+			}
+		}
+		delete(c.entries, oldest)
+	}
+}
+
+func (c *urlCache) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}

@@ -1,0 +1,57 @@
+package domain
+
+import (
+	"fmt"
+	"strings"
+)
+
+// OpKind names a primitive as "<capability>.<verb>", e.g. "exec.run" or
+// "httprelay.request". The world kinds need no capability: every daemon
+// keeps world directories.
+type OpKind string
+
+const (
+	OpWorldEnsure  OpKind = "world.ensure"
+	OpWorldDestroy OpKind = "world.destroy"
+)
+
+// Op is one bounded primitive: a kind plus a payload only the daemon reads.
+type Op struct {
+	Kind    OpKind
+	Payload []byte
+}
+
+func (k OpKind) capability() string {
+	c, _, _ := strings.Cut(string(k), ".")
+	return c
+}
+
+// Supports reports ErrCapabilityMissing unless caps can run kind.
+func (c Capabilities) Supports(kind OpKind) error {
+	verb, ok := strings.CutPrefix(string(kind), kind.capability()+".")
+	if !ok || verb == "" {
+		return fmt.Errorf("%w: op kind %q", ErrInvalid, kind)
+	}
+	var have bool
+	switch kind.capability() {
+	case "world":
+		if kind != OpWorldEnsure && kind != OpWorldDestroy {
+			return fmt.Errorf("%w: op kind %q", ErrInvalid, kind)
+		}
+		have = true
+	case "exec":
+		have = c.Exec
+	case "fs":
+		have = c.FS
+	case "process":
+		have = c.Process
+	case "httprelay":
+		have = c.HTTPRelay
+	default:
+		return fmt.Errorf("%w: op kind %q", ErrInvalid, kind)
+	}
+	if !have {
+		return fmt.Errorf("%w: %s", ErrCapabilityMissing, kind)
+	}
+	return nil
+}

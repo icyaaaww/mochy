@@ -1,0 +1,41 @@
+/* A new message surface grows from its tail corner and lands with a small give: one
+ * spring (--motion-flow-pop, src/shared/motion/tokens.ts), overshooting 2% of its growth
+ * and settling, with the opacity on a quicker one so it is there before it lands.
+ * Every entrance class reads --entry-delay: a replayed batch staggers its rows
+ * through it (batchEntrance.ts). */
+.message-surface-enter {
+  animation:
+    message-surface-pop var(--motion-pop-duration) var(--motion-flow-pop) backwards,
+    message-surface-fade var(--motion-fade-duration) var(--motion-flow-fade) backwards;
+  animation-delay: var(--entry-delay, 0ms);
+  transform-origin: bottom right;
+}
+
+/* A user turn's actions sit below its bubble: they scale about the same tail corner,
+ * 4px above and right of them (mt-1, mr-1), so text and actions pop as one. */
+.message-surface-enter--below-tail {
+  transform-origin: calc(100% + 4px) -4px;
+}
+
+/* An assistant bubble's tail is its top-left corner, as on tool cards. */
+.message-surface-enter--assistant {
+  transform-origin: top left;
+}
+
+@keyframes message-surface-pop {
+  from {
+    transform: scale(0.4);
+  }
+}
+
+@keyframes message-surface-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-surface-enter {
+    animation: none;
+  }
+}

@@ -1,0 +1,48 @@
+package archtest
+
+import "testing"
+
+// registrationPoints are the interfaces a lower context declares for a
+// higher one to implement (05-layout 2.2): the lower context
+// tells, the higher one listens, host collects. Each entry says why the
+// call goes up. A new one needs the same kind of reason; an interface that
+// only dodges an import cycle is not one.
+var registrationPoints = map[string]string{
+	"model/app.Notices": "a call tells its caller of each retry and channel switch; the run loop listens to report them, model knows nothing of run",
+}
+
+func TestUpwardOnlyAtRegistrationPoints(t *testing.T) {
+	ty, err := moduleTyped()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, seen := upward(impls(ty), registrationPoints)
+	for _, k := range sortedKeys(registrationPoints) {
+		if !seen[k] {
+			t.Errorf("registrationPoints: %s has no implementation above it any more; remove the entry", k)
+		}
+	}
+	banFound(t, found)
+}
+
+func TestNoDataOnlyPorts(t *testing.T) {
+	banTyped(t, dataOnly)
+}
+
+// banTyped runs one typed rule over the module; every violation fails and
+// there is no list of exceptions (AGENTS.md section 6).
+func banTyped(t *testing.T, rule func([]impl) []string) {
+	t.Helper()
+	ty, err := moduleTyped()
+	if err != nil {
+		t.Fatal(err)
+	}
+	banFound(t, rule(impls(ty)))
+}
+
+func banFound(t *testing.T, found []string) {
+	t.Helper()
+	for _, f := range found {
+		t.Error(f)
+	}
+}

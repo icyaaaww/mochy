@@ -1,0 +1,166 @@
+// Package blobtest is the contract suite every blob.Store provider must pass.
+package blobtest
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/blob"
+	"github.com/mochyai/mochy/internal/testkit/contract"
+)
+
+// Subject is one fresh, empty provider instance under test.
+type Subject struct {
+	// Store is the provider.
+	Store blob.Store
+	// AckLost writes to the same objects as Store, but every Put whose write
+	// commits returns a transport error anyway, as if the acknowledgement was
+	// lost (s3: a proxy dropping the response; localfs: a failure injected
+	// after link).
+	AckLost blob.Store
+	// Client fetches signed URLs; nil means http.DefaultClient.
+	Client *http.Client
+	// OwnHandler is set when the provider serves signed URLs itself (localfs):
+	// non-inline downloads must then also carry nosniff and a CSP sandbox.
+	// A provider that does not names OwnHandler in NotApplicable.
+	OwnHandler bool
+	// NotApplicable says why the provider lacks OwnHandler, if it does.
+	NotApplicable contract.NotApplicable
+	// UnlistedUnderObject, when not empty, says why the backend cannot list
+	// a key that continues another object's key past a "/" ("a/b" beside
+	// "a"): MinIO keeps both objects but lists only the shorter. KeyRules
+	// then checks such keys through Stat and Get only. S3 lists both.
+	UnlistedUnderObject string
+}
+
+func (s Subject) client() *http.Client {
+	if s.Client != nil {
+		return s.Client
+	}
+	return http.DefaultClient
+}
+
+// LargeSize exceeds the 20MB multipart threshold of blob/s3.
+const LargeSize = 21 << 20
+
+// Run runs every contract case, each against a Subject from newSubject.
+func Run(t *testing.T, newSubject func(t *testing.T) Subject) {
+	t.Helper()
+	for _, c := range cases() {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSubject(t)
+			s.NotApplicable.Known(t, "OwnHandler")
+			c.fn(t, s)
+		})
+	}
+}
+
+type testCase struct {
+	name string
+	fn   func(t *testing.T, s Subject)
+}
+
+func cases() []testCase {
+	return []testCase{
+		{"RoundTrip", testRoundTrip},
+		{"Integrity", testIntegrity},
+		{"NotFound", testNotFound},
+		{"CreateOnly", testCreateOnly},
+		{"AckLost", testAckLost},
+		{"AtomicVisibility", testAtomicVisibility},
+		{"DeleteWhileReading", testDeleteWhileReading},
+		{"Range", testRange},
+		{"KeyRules", testKeyRules},
+		{"List", testList},
+		{"SignedURLGet", testSignedGet},
+		{"SignedURLPut", testSignedPut},
+		{"UnmeasuredPut", testUnmeasuredPut},
+		{"UnmeasuredPutEmptyType", testUnmeasuredPutEmptyType},
+		{"Capabilities", testCapabilities},
+	}
+}
+
+// payload returns n deterministic pseudo-random bytes derived from seed.
+func payload(n int, seed byte) []byte {
+	b := make([]byte, n)
+	_, _ = rand.NewChaCha8([32]byte{seed}).Read(b)
+	return b
+}
+
+func digest(b []byte) blob.SHA256 { return sha256.Sum256(b) }
+
+func declare(b []byte, contentType string) blob.PutOpts {
+	return blob.PutOpts{ContentType: contentType, Size: int64(len(b)), SHA256: digest(b)}
+}
+
+func mustPut(t *testing.T, st blob.Store, key string, b []byte, contentType string) blob.Info {
+	t.Helper()
+	info, err := st.Put(context.Background(), key, bytes.NewReader(b), declare(b, contentType))
+	if err != nil {
+		t.Fatalf("Put(%q): %v", key, err)
+	}
+	return info
+}
+
+func mustRead(t *testing.T, st blob.Store, key string, opts blob.GetOpts) ([]byte, blob.Info) {
+	t.Helper()
+	rc, info, err := st.Get(context.Background(), key, opts)
+	if err != nil {
+		t.Fatalf("Get(%q, %+v): %v", key, opts, err)
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read %q: %v", key, err)
+	}
+	return b, info
+}
+
+// wantContent checks that key holds exactly b with the given content type,
+// through both Stat and Get.
+func wantContent(t *testing.T, st blob.Store, key string, b []byte, contentType string) {
+	t.Helper()
+	want := blob.Info{Key: key, Size: int64(len(b)), ContentType: contentType, SHA256: digest(b)}
+	info, err := st.Stat(context.Background(), key)
+	if err != nil {
+		t.Fatalf("Stat(%q): %v", key, err)
+	}
+	if info != want {
+		t.Fatalf("Stat(%q) = %+v, want %+v", key, info, want)
+	}
+	got, ginfo := mustRead(t, st, key, blob.Whole)
+	if ginfo != want {
+		t.Fatalf("Get(%q) info = %+v, want %+v", key, ginfo, want)
+	}
+	if !bytes.Equal(got, b) {
+		t.Fatalf("Get(%q) returned %d bytes differing from the %d written", key, len(got), len(b))
+	}
+}
+
+// wantAbsent checks that key does not exist through Stat and Get.
+func wantAbsent(t *testing.T, st blob.Store, key string) {
+	t.Helper()
+	if _, err := st.Stat(context.Background(), key); !errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("Stat(%q) = %v, want ErrNotFound", key, err)
+	}
+	rc, _, err := st.Get(context.Background(), key, blob.Whole)
+	if err == nil {
+		rc.Close()
+	}
+	if !errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("Get(%q) = %v, want ErrNotFound", key, err)
+	}
+}
+
+func wantErr(t *testing.T, what string, err, target error) {
+	t.Helper()
+	if !errors.Is(err, target) {
+		t.Fatalf("%s = %v, want %v", what, err, target)
+	}
+}

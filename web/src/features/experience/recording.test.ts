@@ -1,0 +1,1087 @@
+import type { InternalAxiosRequestConfig } from 'axios'
+import { IDBFactory } from 'fake-indexeddb'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ChatActions, ShellActions } from '@/features/experience/actions'
+import { decodeBytes, type RecordingEvent } from '@/shared/experience/types'
+
+// Each test gets fresh module state (consent, open turns, seam) and a fresh database.
+type Recorder = typeof import('@/shared/experience/recorder')
+type Seam = typeof import('@/shared/api/transport')
+type Upload = {
+  schema_version: number
+  sent_at: string
+  summary: { title: string; preview: string; model: string }
+  events: RecordingEvent[]
+}
+type Put = { id: string; status: number; body: Upload }
+let recorder: Recorder
+let seam: Seam
+let user = 'alice'
+let uninstall: (() => void) | undefined
+let puts: Put[]
+let putStatuses: number[]
+const decoder = new TextDecoder()
+const encoder = new TextEncoder()
+
+const frame = (event: Record<string, unknown>) =>
+  encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
+const started = (runId: string, extra: Record<string, unknown> = {}) =>
+  frame({ type: 'RUN_STARTED', runId, threadId: 'tree_s1', sessionId: 's1', ...extra })
+const finished = (runId: string) => frame({ type: 'RUN_FINISHED', runId })
+// A response whose body is the given frames.
+const stream = (...frames: Uint8Array[]) =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const bytes of frames) controller.enqueue(bytes)
+        controller.close()
+      },
+    }),
+    { headers: { 'Content-Type': 'text/event-stream' } }
+  )
+// A network stream the test feeds chunk by chunk.
+function liveStream() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) })
+  return {
+    response: new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }),
+    push: (bytes: Uint8Array) => controller.enqueue(bytes),
+    close: () => controller.close(),
+    fail: (error: unknown) => controller.error(error),
+  }
+}
+type Handler = (url: string, init: RequestInit) => Response | Promise<Response>
+// The implementation under the seam: the turn upload, stream stubs and API stubs.
+function network(streams: Record<string, Handler> = {}, api: Record<string, unknown> = {}) {
+  return {
+    fetch: vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input)
+      const turn = url.match(/\/api\/v1\/experience\/turns\/([^/?]+)$/)
+      if (turn?.[1]) {
+        const status = putStatuses.shift() ?? 200
+        if (status === 0) throw new TypeError('Failed to fetch')
+        puts.push({ id: turn[1], status, body: JSON.parse(String(init.body)) as Upload })
+        return new Response('{}', { status })
+      }
+      const key = Object.keys(streams).find((path) => url.includes(path))
+      if (!key) throw new Error('unexpected fetch ' + url)
+      return streams[key]!(url, init)
+    }),
+    adapter: vi.fn(async (config: Parameters<Seam['nativeTransport']['adapter']>[0]) => {
+      const path = new URL(config.url ?? '', 'http://h').pathname
+      // Raw reply text, as the real adapter hands it to axios.
+      return {
+        data: JSON.stringify(api[path] ?? { ok: true }),
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }),
+  }
+}
+async function settle() {
+  for (let i = 0; i < 30; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+async function read(response: Response) {
+  const reader = response.body!.getReader()
+  let text = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return text
+    text += decoder.decode(value, { stream: true })
+  }
+}
+const accepted = () => puts.filter((put) => put.status === 200)
+const kinds = (events: RecordingEvent[]) => events.map((event) => event.kind)
+const text = (event: RecordingEvent) => decoder.decode(decodeBytes(event.body))
+const urls = (events: RecordingEvent[]) =>
+  events
+    .filter((event) => event.kind === 'stream_open' || event.kind === 'api_request')
+    .map((event) => `${String(event.meta?.method ?? 'GET')} ${String(event.meta?.url)}`)
+
+// The chat a turn runs over: a POST that streams the run, then the closing
+// history read, as executeStream does.
+async function chatRun(body: Record<string, unknown>) {
+  const { chatApiClient } = await import('@/shared/api/base')
+  await read(
+    await seam.transportFetch('http://h/api/v1/chat', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  )
+  if (typeof body.sessionId === 'string')
+    await chatApiClient.get(`/api/v1/sessions/${body.sessionId}`)
+}
+const conversation = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  treeId: `tree_${id}`,
+  sessionId: id,
+  title: `Title ${id}`,
+  updatedAt: 0,
+  unreadCount: 0,
+  ...extra,
+})
+let store: ReturnType<(typeof import('@/features/chat/stores/chatStore'))['useChatStore']>
+let pinia: import('pinia').Pinia
+// The shell's actions as a stub whose entries each run one chat.
+function stubShell(source: Partial<ShellActions> = {}): ShellActions {
+  const sessionOf = (id: string) => store.conversations.find((c) => c.id === id)?.sessionId
+  const stub = {
+    sendMessage: vi.fn(async (text: string) => {
+      const id = store.activeConversationId!
+      await chatRun({ sessionId: sessionOf(id), runId: `run-${id}`, text })
+    }),
+    regenerateMessage: vi.fn(async (id: string) => {
+      await chatRun({ sessionId: sessionOf(id), runId: `run-${id}`, regenerate: true })
+    }),
+    continueRun: vi.fn(async (id: string) => {
+      await chatRun({ sessionId: sessionOf(id), runId: `run-${id}`, continue: true })
+    }),
+    editMessage: vi.fn(async (id: string) => {
+      await chatRun({ sessionId: sessionOf(id), runId: `run-${id}` })
+    }),
+    switchMessageBranch: vi.fn(),
+    selectMapTarget: vi.fn(),
+    stopStreaming: vi.fn(),
+    ...source,
+  } as unknown as ShellActions
+  return stub
+}
+// The shell's recorded actions over that stub.
+async function shell(source: Partial<ShellActions> = {}): Promise<ChatActions> {
+  const { createApp } = await import('vue')
+  const actions = await import('@/features/experience/actions')
+  const app = createApp({ render: () => null })
+  app.use(pinia)
+  return app.runWithContext(() => actions.recordChatActions(stubShell(source)))
+}
+// Chat streams answering each run's POST from its body's runId.
+const runs = (
+  respond: (runId: string) => Response = (id) => stream(started(id), finished(id))
+) => ({
+  '/api/v1/chat': (_url: string, init: RequestInit) =>
+    respond(String((JSON.parse(String(init.body)) as { runId: string }).runId)),
+})
+
+beforeEach(async () => {
+  vi.resetModules()
+  vi.stubGlobal('indexedDB', new IDBFactory())
+  localStorage.clear()
+  user = 'alice'
+  puts = []
+  putStatuses = []
+  seam = await import('@/shared/api/transport')
+  recorder = await import('@/shared/experience/recorder')
+  const { createPinia, setActivePinia } = await import('pinia')
+  pinia = createPinia()
+  setActivePinia(pinia)
+  const { useChatStore } = await import('@/features/chat/stores/chatStore')
+  store = useChatStore()
+  store.conversations.push(conversation('s1'), conversation('s2'))
+  store.activeConversationId = 's1'
+  recorder.configureRecording(
+    () => user,
+    (conversationId) => ({
+      path: '/chat',
+      chat: { conversations: store.conversations.filter((c) => c.id === conversationId) },
+    })
+  )
+})
+afterEach(() => {
+  uninstall?.()
+  uninstall = undefined
+  seam.setTransport()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('I/O seam', () => {
+  it('is the only adapter and fetch override in application code', () => {
+    const root = join(process.cwd(), 'src')
+    const files = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory()
+          ? files(join(dir, entry.name))
+          : /\.(ts|vue)$/.test(entry.name) && !/\.test\.ts$/.test(entry.name)
+            ? [join(dir, entry.name)]
+            : []
+      )
+    expect(files(root).length).toBeGreaterThan(100)
+    const offenders = files(root).filter((file) =>
+      /defaults\.adapter\s*=|setTransportFetch/.test(readFileSync(file, 'utf8'))
+    )
+    expect(offenders).toEqual([])
+  })
+
+  it.each(['recording first', 'implementation first'])(
+    'records through the decorator regardless of install order (%s)',
+    async (order) => {
+      const impl = network(runs())
+      if (order === 'recording first') uninstall = recorder.installRecording()
+      seam.setTransport(impl)
+      if (order !== 'recording first') uninstall = recorder.installRecording()
+      recorder.setRecordingConsent(true)
+      await (await shell()).sendMessage('hi')
+      await settle()
+      expect(kinds(accepted()[0]!.body.events)).toEqual(
+        expect.arrayContaining(['stream_open', 'stream_chunk', 'api_request', 'api_response'])
+      )
+      expect(impl.adapter).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('captures original bytes before decoding, keeping split UTF-8, repeats and whitespace', async () => {
+    const bytes = encoder.encode(
+      'data: {"type":"RUN_STARTED","threadId":"tree_s1","runId":"run-s1"}\r\n\r\ndata: {"text":"中文  中文"}\n\ndata: {"text":"中文  中文"}\n\n'
+    )
+    const split = bytes.findIndex((byte) => byte >= 128) + 1
+    const pieces = [bytes.slice(0, split), bytes.slice(split, split + 1), bytes.slice(split + 1)]
+    seam.setTransport(network({ '/api/v1/chat': () => stream(...pieces) }))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const { streamSse } = await import('@/shared/api/sse/sseClient')
+    const messages: string[] = []
+    const actions = await shell({
+      sendMessage: vi.fn(async () => {
+        await streamSse(
+          'http://localhost/api/v1/chat',
+          { method: 'POST', body: '{"sessionId":"s1","runId":"run-s1"}' },
+          { onMessage: (message) => messages.push(message.data) }
+        )
+      }),
+    })
+    await actions.sendMessage('hi')
+    await settle()
+    const events = accepted()[0]!.body.events
+    const chunks = events.filter((event) => event.kind === 'stream_chunk')
+    expect(chunks.map((event) => Array.from(decodeBytes(event.body)))).toEqual(
+      pieces.map((piece) => Array.from(piece))
+    )
+    expect(messages).toHaveLength(3)
+    expect(messages[1]).toEqual(messages[2])
+    expect(events.find((event) => event.kind === 'stream_identity')).toMatchObject({
+      thread_id: 'tree_s1',
+      run_id: 'run-s1',
+    })
+    expect(kinds(events).at(-1)).toBe('stream_end')
+  })
+})
+
+describe('what a turn holds (AI output only)', () => {
+  it('records nothing outside a turn: API calls, health, streams', async () => {
+    const impl = network({
+      '/api/v1/chat': () => stream(started('r0'), finished('r0')),
+      '/api/v1/sessions/s1/events': () => stream(started('r0')),
+    })
+    seam.setTransport(impl)
+    uninstall = recorder.installRecording()
+    const opened = vi.spyOn(indexedDB, 'open')
+    recorder.setRecordingConsent(true)
+    const { chatApiClient } = await import('@/shared/api/base')
+    await chatApiClient.get('/api/health')
+    await chatApiClient.get('/api/v1/sessions/s1')
+    await chatApiClient.post('/api/v1/providers', { name: 'x' })
+    await read(await seam.transportFetch('http://h/api/v1/chat', { method: 'POST', body: '{}' }))
+    await read(await seam.transportFetch('http://h/api/v1/sessions/s1/events?offset=0'))
+    await settle()
+    expect(puts).toEqual([])
+    // A client that never ran a turn never opens the outbox.
+    expect(opened).not.toHaveBeenCalled()
+    expect(localStorage.getItem('experience-outbox-used')).toBeNull()
+  })
+
+  it("keeps only the run's stream and its session's history reads: no other API, no other stream", async () => {
+    const live = liveStream()
+    const impl = network({
+      '/api/v1/chat': () => live.response,
+      '/api/v1/sessions/activity/events': () => stream(frame({ type: 'activity' })),
+      '/api/v1/preferences/events': () => stream(frame({ type: 'preferences' })),
+    })
+    seam.setTransport(impl)
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const { chatApiClient } = await import('@/shared/api/base')
+    const actions = await shell()
+    const turn = actions.sendMessage('hi')
+    live.push(started('run-s1'))
+    await settle()
+    await read(await seam.transportFetch('http://h/api/v1/sessions/activity/events'))
+    await read(await seam.transportFetch('http://h/api/v1/preferences/events'))
+    await chatApiClient.get('/api/health')
+    await chatApiClient.get('/api/v1/sessions/activity')
+    await chatApiClient.get('/api/v1/providers')
+    await chatApiClient.get('/api/v1/sessions/s2')
+    await chatApiClient.post('/api/v1/models', { id: 'm' })
+    // Global state reads and the session's other calls are not the turn's either.
+    for (const path of ['sessions/active', 'models', 'agents', 'preferences'])
+      await chatApiClient.get(`/api/v1/${path}`)
+    await chatApiClient.post('/api/v1/sessions/tree_s1/read')
+    await chatApiClient.get('/api/v1/sessions/s1/inbox')
+    await chatApiClient.get('/api/v1/sessions/s1/tasks')
+    await chatApiClient.post('/api/v1/sessions/s1/questions/call_1/answer', { answers: [] })
+    live.push(finished('run-s1'))
+    live.close()
+    await turn
+    await settle()
+    const events = accepted()[0]!.body.events
+    expect(urls(events)).toEqual(['POST /api/v1/chat', 'GET /api/v1/sessions/s1'])
+    expect(new Set(kinds(events))).toEqual(
+      new Set([
+        'client_snapshot',
+        'ui_action',
+        'stream_open',
+        'stream_response',
+        'stream_chunk',
+        'stream_identity',
+        'stream_end',
+        'api_request',
+        'api_response',
+      ])
+    )
+  })
+
+  it('keeps a branch recordable only by kinds the backend accepts', async () => {
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const actions = await import('@/features/experience/actions')
+    expect('recordNavigations' in actions).toBe(false)
+    await (await shell()).sendMessage('hi')
+    await settle()
+    for (const kind of kinds(accepted()[0]!.body.events))
+      expect(['navigation', 'api_error', 'activity_identity', 'recording_start']).not.toContain(
+        kind
+      )
+  })
+
+  it('masks credentials in the run request, history reads and the snapshot, keeping attachments', async () => {
+    const secret = 'sk-live-should-not-leave'
+    const impl = network(runs(), {
+      '/api/v1/sessions/s1': { messages: [{ api_key: secret, base_url: 'https://x' }] },
+    })
+    seam.setTransport(impl)
+    uninstall = recorder.installRecording()
+    const { chatApiClient } = await import('@/shared/api/base')
+    // Read before consent: the snapshot still carries it.
+    await chatApiClient.get('/api/v1/sessions/s1')
+    recorder.setRecordingConsent(true)
+    const data = 'aGVsbG8='
+    const actions = await shell({
+      sendMessage: vi.fn(async () => {
+        await chatRun({
+          sessionId: 's1',
+          runId: 'run-s1',
+          api_key: secret,
+          messages: [{ content: [{ type: 'binary', mimeType: 'image/png', data }] }],
+        })
+      }),
+    })
+    await actions.sendMessage('hi')
+    await settle()
+    const events = accepted()[0]!.body.events
+    expect(events.map((e) => text(e) + JSON.stringify(e.meta)).join('\n')).not.toContain(secret)
+    const open = JSON.parse(text(events.find((e) => e.kind === 'stream_open')!)) as {
+      api_key: string
+      messages: [{ content: [{ data: string }] }]
+    }
+    expect(open.api_key).toBe('[已脱敏]')
+    expect(open.messages[0].content[0].data).toBe(data)
+    const snapshot = events.find((e) => e.kind === 'client_snapshot')!
+    const held = (snapshot.meta?.api as Array<{ key: string; body: string }>).find(
+      (item) => item.key === 'GET /api/v1/sessions/s1'
+    )
+    expect(JSON.parse(decoder.decode(decodeBytes(held!.body)))).toEqual({
+      messages: [expect.objectContaining({ api_key: '[已脱敏]', base_url: 'https://x' })],
+    })
+  })
+})
+
+describe('a turn: an entry call until it settles', () => {
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+  const settings = { model: 'glm-5' }
+
+  it('opens one turn per entry, starting from its snapshot and the action with its arguments', async () => {
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const actions = await shell()
+    await actions.sendMessage('hi', 'glm-5')
+    await actions.regenerateMessage('s1', 'a1', settings)
+    await actions.continueRun('s1', settings)
+    await actions.editMessage('s1', 'u1', 'again', settings)
+    await settle()
+    expect(accepted().map((put) => put.body.events[1]?.meta)).toEqual([
+      { action: 'sendMessage', args: ['hi', 'glm-5'] },
+      { action: 'regenerateMessage', args: ['s1', 'a1', settings] },
+      { action: 'continueRun', args: ['s1', settings] },
+      { action: 'editMessage', args: ['s1', 'u1', 'again', settings] },
+    ])
+    for (const put of accepted()) {
+      expect(put.id).toMatch(UUID)
+      expect(put.body.schema_version).toBe(1)
+      expect(Date.parse(put.body.sent_at)).not.toBeNaN()
+      expect(put.body.events[0]).toMatchObject({ kind: 'client_snapshot' })
+      expect(put.body.events[0]!.meta).toMatchObject({
+        state: { path: '/chat', chat: { conversations: [expect.objectContaining({ id: 's1' })] } },
+        viewport: expect.any(Object),
+        version: expect.any(String),
+      })
+      expect(put.body.summary).toMatchObject({ title: 'Title s1', model: 'glm-5' })
+      // Every event names the turn, and the tree the server knows it by.
+      for (const event of put.body.events)
+        expect(event).toMatchObject({ recording_id: put.id, thread_id: 'tree_s1' })
+    }
+    expect(new Set(accepted().map((put) => put.id)).size).toBe(4)
+    expect(accepted()[0]!.body.summary.preview).toBe('hi')
+    expect(accepted()[3]!.body.summary.preview).toBe('again')
+  })
+
+  it('drops a turn whose run never started: queued, joined a running branch, 202, failed', async () => {
+    let n = 0
+    seam.setTransport(
+      network({
+        '/api/v1/chat': (_url, init) => {
+          const { mode, runId } = JSON.parse(String(init.body)) as { mode: string; runId: string }
+          if (mode === 'fail') throw new TypeError('Failed to fetch')
+          if (mode === 'busy') return stream(frame({ type: 'RUN_ERROR', code: 'RUN_ACTIVE' }))
+          if (mode === '202') return new Response('{"sessionId":"s1"}', { status: 202 })
+          return stream(started(runId), finished(runId))
+        },
+      })
+    )
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    let mode = 'queue'
+    const actions = await shell({
+      sendMessage: vi.fn(async () => {
+        // A send while the branch runs joins its inbox: no run request at all.
+        if (mode === 'queue') return
+        await chatRun({ sessionId: 's1', runId: `run-${++n}`, mode })
+      }),
+    })
+    await actions.sendMessage('queued')
+    mode = 'busy'
+    await actions.sendMessage('busy')
+    mode = '202'
+    await actions.sendMessage('accepted later')
+    mode = 'fail'
+    await expect(actions.sendMessage('failed')).rejects.toThrow('Failed to fetch')
+    await settle()
+    expect(puts).toEqual([])
+    // Nothing left claimed: the next send binds its own run.
+    mode = 'ok'
+    await actions.sendMessage('ok')
+    await settle()
+    expect(accepted()).toHaveLength(1)
+    expect(accepted()[0]!.body.events[1]?.meta).toEqual({ action: 'sendMessage', args: ['ok'] })
+  })
+
+  it('binds two sessions sending at once each to its own run', async () => {
+    const lives = { 'run-s1': liveStream(), 'run-s2': liveStream() }
+    seam.setTransport(network(runs((id) => lives[id as keyof typeof lives].response)))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const actions = await shell()
+    const first = actions.sendMessage('one')
+    store.activeConversationId = 's2'
+    const second = actions.sendMessage('two')
+    await settle()
+    lives['run-s2'].push(started('run-s2', { threadId: 'tree_s2', sessionId: 's2' }))
+    lives['run-s1'].push(started('run-s1'))
+    for (const [id, live] of Object.entries(lives)) {
+      live.push(finished(id))
+      live.close()
+    }
+    await Promise.all([first, second])
+    await settle()
+    const bySession: Record<string, RecordingEvent[]> = Object.fromEntries(
+      accepted().map((put) => [
+        put.body.events.find((e) => e.kind === 'stream_identity')?.session_id,
+        put.body.events,
+      ])
+    )
+    expect(Object.keys(bySession).sort()).toEqual(['s1', 's2'])
+    for (const [session, events] of Object.entries(bySession)) {
+      const runIds = new Set(events.filter((e) => e.run_id).map((e) => e.run_id))
+      expect(runIds).toEqual(new Set([`run-${session}`]))
+      expect(urls(events)).toContain(`GET /api/v1/sessions/${session}`)
+    }
+  })
+
+  it("joins a resume by its first RUN_STARTED, dropping another run's and a run-less one", async () => {
+    const post = liveStream()
+    seam.setTransport(
+      network({
+        '/api/v1/chat': () => post.response,
+        '/api/v1/sessions/s1/events': (url) => {
+          if (url.includes('offset=1'))
+            return stream(started('run-s1'), frame({ type: 'TEXT' }), finished('run-s1'))
+          if (url.includes('offset=0')) return stream(started('run-wake'), frame({ type: 'X' }))
+          return stream(frame({ type: 'CUSTOM', name: 'replay_end' }))
+        },
+      })
+    )
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const actions = await shell({
+      sendMessage: vi.fn(async () => {
+        const response = await seam.transportFetch('http://h/api/v1/chat', {
+          method: 'POST',
+          body: '{"sessionId":"s1","runId":"run-s1"}',
+        })
+        await read(response).catch(() => undefined)
+        // A dropped stream resumes; a wake run's and an empty one are not this turn's.
+        await read(await seam.transportFetch('http://h/api/v1/sessions/s1/events?offset=0'))
+        await read(await seam.transportFetch('http://h/api/v1/sessions/s1/events?from=round'))
+        await read(await seam.transportFetch('http://h/api/v1/sessions/s1/events?offset=1'))
+      }),
+    })
+    const turn = actions.sendMessage('hi')
+    await settle()
+    post.push(started('run-s1'))
+    await settle()
+    post.fail(new TypeError('network error'))
+    await turn
+    await settle()
+    const events = accepted()[0]!.body.events
+    expect(urls(events)).toEqual(['POST /api/v1/chat', 'GET /api/v1/sessions/s1/events?offset=1'])
+    expect(events.some((e) => e.run_id === 'run-wake')).toBe(false)
+    const resumed = events.filter((e) => e.meta?.url === '/api/v1/sessions/s1/events?offset=1')
+    // Held until RUN_STARTED named the run, then stamped with it.
+    expect(resumed[0]).toMatchObject({ kind: 'stream_open', run_id: 'run-s1', session_id: 's1' })
+    const connections = new Set(
+      events.filter((e) => e.kind.startsWith('stream_')).map((e) => e.connection_id)
+    )
+    expect(connections.size).toBe(2)
+    expect(events.filter((e) => e.kind === 'stream_end').map((e) => e.meta?.error !== '')).toEqual([
+      true,
+      false,
+    ])
+  })
+
+  it('records the closing history read after the stream ends', async () => {
+    seam.setTransport(network(runs(), { '/api/v1/sessions/s1': { messages: ['done'] } }))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    await (await shell()).sendMessage('hi')
+    await settle()
+    const events = accepted()[0]!.body.events
+    expect(kinds(events).slice(-3)).toEqual(['stream_end', 'api_request', 'api_response'])
+    const response = events.at(-1)!
+    expect(response.meta).toMatchObject({ url: '/api/v1/sessions/s1', status: 200 })
+    expect(JSON.parse(text(response))).toEqual({ messages: ['done'] })
+  })
+
+  it("takes a question's answer, given while the run waits, into the turn", async () => {
+    const { mount, flushPromises } = await import('@vue/test-utils')
+    const { computed, defineComponent, h, ref } = await import('vue')
+    const { default: ToolCallAskUserView } =
+      await import('@/components/chat/ToolCallAskUserView.vue')
+    const { recordChatActions } = await import('@/features/experience/actions')
+    const { provideChatActions } = await import('@/features/chat/composables/chatActions')
+    const { provideAskUserQuestion } = await import('@/features/chat/composables/askUserQuestion')
+    const { useAskUserCard } = await import('@/features/chat/composables/useAskUserCard')
+    const live = liveStream()
+    const impl = network({ '/api/v1/chat': () => live.response })
+    seam.setTransport(impl)
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const question = {
+      question: 'Which DB?',
+      header: 'DB',
+      multiSelect: false,
+      options: [
+        { label: 'Postgres', description: '' },
+        { label: 'MySQL', description: '' },
+      ],
+    }
+    const Host = defineComponent({
+      setup() {
+        const card = useAskUserCard({
+          toolCallId: computed(() => 'call_1'),
+          askUser: ref({ status: 'pending', expiresAt: Date.now() + 60000, timeoutMs: 60000 }),
+        })
+        return () =>
+          h(ToolCallAskUserView, {
+            view: { kind: 'ask-user', displayName: '提问', questions: [question] },
+            card,
+          })
+      },
+    })
+    let actions: ChatActions | undefined
+    const Shell = defineComponent({
+      setup() {
+        actions = recordChatActions(stubShell())
+        provideChatActions(actions)
+        provideAskUserQuestion(ref('s1'))
+        return () => h(Host)
+      },
+    })
+    const w = mount(Shell, { global: { plugins: [pinia] }, attachTo: document.body })
+    const turn = actions!.sendMessage('pick one')
+    live.push(started('run-s1'))
+    await settle()
+    const mysql = w.findAll('input').find((input) => input.element.value === 'MySQL')!
+    await mysql.setValue()
+    await w.get('.ask-user-submit').trigger('click')
+    await flushPromises()
+    live.push(finished('run-s1'))
+    live.close()
+    await turn
+    await settle()
+    const events = accepted()[0]!.body.events
+    const answers = [{ selected: ['MySQL'] }]
+    expect(events.filter((e) => e.kind === 'ui_action').map((e) => e.meta)).toEqual([
+      { action: 'sendMessage', args: ['pick one'] },
+      { action: 'answerQuestion', args: ['s1', 'call_1', answers] },
+    ])
+    // The card's own answer POST is not recorded: replay drives the card by the action.
+    expect(urls(events)).not.toContain('POST /api/v1/sessions/s1/questions/call_1/answer')
+    w.unmount()
+  })
+
+  it('records actions on its own conversation only', async () => {
+    const live = liveStream()
+    seam.setTransport(network({ '/api/v1/chat': () => live.response }))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const actions = await shell()
+    const turn = actions.sendMessage('hi')
+    live.push(started('run-s1'))
+    await settle()
+    actions.stopStreaming('s2')
+    actions.selectMapTarget('s2', { sessionId: 's2', messages: [], anchor: 1, branch: true })
+    actions.stopStreaming()
+    live.push(frame({ type: 'RUN_ERROR', code: 'cancelled' }))
+    live.close()
+    await turn
+    await settle()
+    const events = accepted()[0]!.body.events
+    expect(events.filter((e) => e.kind === 'ui_action').map((e) => e.meta?.action)).toEqual([
+      'sendMessage',
+      'stopStreaming',
+    ])
+  })
+})
+
+describe('how a turn ends', () => {
+  // The stream_end of a turn whose run stream got `frames`, or was aborted.
+  async function endOf(frames: Uint8Array[] | 'abort') {
+    const live = liveStream()
+    seam.setTransport(network({ '/api/v1/chat': () => live.response }))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    const actions = await shell({
+      sendMessage: vi.fn(async () => {
+        const response = await seam.transportFetch('http://h/api/v1/chat', {
+          method: 'POST',
+          body: '{"sessionId":"s1","runId":"run-s1"}',
+        })
+        reader = response.body!.getReader()
+        while (!(await reader.read()).done);
+      }),
+    })
+    const turn = actions.sendMessage('hi')
+    live.push(started('run-s1'))
+    await settle()
+    if (frames === 'abort') await reader!.cancel('AbortError')
+    else {
+      for (const bytes of frames) live.push(bytes)
+      live.close()
+    }
+    await turn
+    await settle()
+    return accepted()[0]!.body.events.find((e) => e.kind === 'stream_end')!.meta
+  }
+
+  it("writes a run's error into stream_end", async () => {
+    const meta = await endOf([
+      frame({ type: 'RUN_ERROR', message: '模型不可用', code: 'provider_error' }),
+    ])
+    expect(meta).toEqual({
+      error: '',
+      run_error: { message: '模型不可用', code: 'provider_error' },
+    })
+  })
+
+  it('does not count a stop or an abort as an error of the run', async () => {
+    const stopped = await endOf([
+      frame({ type: 'RUN_ERROR', message: 'stopped', code: 'cancelled' }),
+    ])
+    expect(stopped).toEqual({ error: '' })
+  })
+
+  it('records an abort as the stream ending, not as a run error', async () => {
+    const meta = await endOf('abort')
+    expect(meta?.error).toContain('AbortError')
+    expect(meta?.run_error).toBeUndefined()
+  })
+})
+
+describe('consent', () => {
+  it('opens no turn while consent is off or not yet confirmed for this account', async () => {
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    const actions = await shell()
+    await actions.sendMessage('unknown')
+    recorder.setRecordingConsent(false)
+    await actions.sendMessage('off')
+    recorder.setRecordingConsent(true)
+    user = 'bob'
+    await actions.sendMessage('another account')
+    await settle()
+    expect(puts).toEqual([])
+  })
+
+  it('pauses a turn when consent is turned off in it, and still uploads what it held', async () => {
+    const live = liveStream()
+    seam.setTransport(network({ '/api/v1/chat': () => live.response }))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const actions = await shell()
+    const turn = actions.sendMessage('hi')
+    live.push(started('run-s1'))
+    await settle()
+    recorder.setRecordingConsent(false)
+    live.push(frame({ type: 'TEXT_MESSAGE_CONTENT', delta: 'after' }))
+    live.push(finished('run-s1'))
+    live.close()
+    await turn
+    await settle()
+    const events = accepted()[0]!.body.events
+    expect(kinds(events)).toEqual([
+      'client_snapshot',
+      'ui_action',
+      'stream_open',
+      'stream_response',
+      'stream_chunk',
+      'stream_identity',
+      'recording_paused',
+    ])
+    // Turning it back on does not resume a paused turn.
+    recorder.setRecordingConsent(true)
+    await settle()
+    expect(accepted()).toHaveLength(1)
+  })
+})
+
+describe('size', () => {
+  it('stops keeping bodies past the turn limit and marks the turn truncated', async () => {
+    recorder.RECORDING_LIMITS.turnBytes = 8000
+    const big = frame({ type: 'TEXT_MESSAGE_CONTENT', delta: 'x'.repeat(1000) })
+    seam.setTransport(
+      network(
+        runs((id) => stream(started(id), ...Array.from({ length: 10 }, () => big), finished(id)))
+      )
+    )
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    await (await shell()).sendMessage('hi')
+    await settle()
+    const events = accepted()[0]!.body.events
+    const size = events.reduce((sum, e) => sum + encoder.encode(JSON.stringify(e)).byteLength, 0)
+    expect(size).toBeLessThanOrEqual(8000 + 2048)
+    const bodies = events.filter((e) => e.body !== undefined)
+    expect(
+      bodies.reduce((sum, e) => sum + encoder.encode(JSON.stringify(e)).byteLength, 0)
+    ).toBeLessThanOrEqual(8000)
+    const chunks = events.filter((e) => e.kind === 'stream_chunk').length
+    expect(chunks).toBeGreaterThan(0)
+    expect(chunks).toBeLessThan(12)
+    // The run still ends where it ended; the loss is marked once, last.
+    expect(kinds(events)).toContain('stream_end')
+    expect(events.at(-1)).toMatchObject({
+      kind: 'recording_error',
+      meta: { recording_error: 'truncated' },
+    })
+  })
+
+  it('caps a turn at 16MB by default', () => {
+    expect(recorder.RECORDING_LIMITS.turnBytes).toBe(16 << 20)
+  })
+})
+
+describe('state reads', () => {
+  it("starts a turn from its session's last history read alone, consent or not", async () => {
+    seam.setTransport(
+      network(runs(), {
+        '/api/v1/sessions/s1': { messages: ['s1 before'] },
+        '/api/v1/sessions/s2': { messages: ['s2'] },
+        '/api/v1/models': [{ id: 'm' }],
+      })
+    )
+    uninstall = recorder.installRecording()
+    const { chatApiClient } = await import('@/shared/api/base')
+    await chatApiClient.get('/api/v1/sessions/s1')
+    await chatApiClient.get('/api/v1/sessions/s2')
+    // Global reads and the session's other reads are not where a turn starts.
+    for (const path of ['sessions/active', 'models', 'agents', 'preferences', 'sessions/s1/inbox'])
+      await chatApiClient.get(`/api/v1/${path}`)
+    recorder.setRecordingConsent(true)
+    await (await shell()).sendMessage('hi')
+    await settle()
+    const api = accepted()[0]!.body.events[0]!.meta?.api as Array<{ key: string; body: string }>
+    expect(api.map((item) => item.key)).toEqual(['GET /api/v1/sessions/s1'])
+    const history = api.find((item) => item.key === 'GET /api/v1/sessions/s1')!
+    expect(JSON.parse(decoder.decode(decodeBytes(history.body)))).toEqual({
+      messages: ['s1 before'],
+    })
+  })
+
+  it('a new conversation starts with no history; a branch run with its source session', async () => {
+    store.conversations.push(conversation('local_1', { treeId: undefined, sessionId: undefined }))
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    const { chatApiClient } = await import('@/shared/api/base')
+    await chatApiClient.get('/api/v1/sessions/s1')
+    recorder.setRecordingConsent(true)
+    const actions = await shell({
+      sendMessage: vi.fn(async () => {
+        // A new conversation names no session; the run's POST binds it all the same.
+        await chatRun({ runId: 'run-new' })
+      }),
+    })
+    store.activeConversationId = 'local_1'
+    await actions.sendMessage('first')
+    await actions.editMessage('s1', 'u1', 'branch', {})
+    await settle()
+    const keys = accepted().map((put) =>
+      (put.body.events[0]!.meta?.api as Array<{ key: string }>).map((item) => item.key)
+    )
+    expect(keys).toEqual([[], ['GET /api/v1/sessions/s1']])
+  })
+
+  it('keeps the last history of 20 sessions', async () => {
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    const { chatApiClient } = await import('@/shared/api/base')
+    for (let i = 0; i <= 20; i++) await chatApiClient.get(`/api/v1/sessions/x${i}`)
+    recorder.setRecordingConsent(true)
+    store.conversations.push(conversation('x0'), conversation('x1'))
+    const actions = await shell()
+    // x0, read first, is gone; x1 is the oldest kept.
+    for (const id of ['x1', 'x0']) {
+      store.activeConversationId = id
+      await actions.sendMessage(id)
+    }
+    await settle()
+    const keys = accepted().map((put) =>
+      (put.body.events[0]!.meta?.api as Array<{ key: string }>).map((item) => item.key)
+    )
+    expect(keys).toEqual([['GET /api/v1/sessions/x1'], []])
+  })
+})
+
+describe('upload', () => {
+  // Backoff delays, recorded instead of waited for: only direct triggers retry.
+  let delays: number[]
+  beforeEach(() => {
+    delays = []
+    const real = globalThis.setTimeout
+    vi.stubGlobal('setTimeout', ((run: () => void, ms?: number) => {
+      if ((ms ?? 0) < 1000) return real(run, ms)
+      delays.push(ms!)
+      return 0
+    }) as typeof setTimeout)
+  })
+  async function oneTurn() {
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    await (await shell()).sendMessage('hi')
+    await settle()
+  }
+
+  it('retries 401, 408, 429 and 5xx with a backoff from 1s doubling to a minute', async () => {
+    putStatuses = [503, 401, 429, 408, 500, 502, 503, 504]
+    await oneTurn()
+    expect(delays).toEqual([1000])
+    expect(recorder.recordingError.value).toContain('录制等待重传：HTTP 503')
+    await recorder.flushRecordings()
+    expect(recorder.recordingError.value).toContain('重新登录')
+    for (let i = 0; i < 6; i++) await recorder.flushRecordings()
+    expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000])
+    await recorder.flushRecordings()
+    expect(puts.map((put) => put.status)).toEqual([503, 401, 429, 408, 500, 502, 503, 504, 200])
+    expect(new Set(puts.map((put) => put.id)).size).toBe(1)
+    expect(recorder.recordingError.value).toBe('')
+  })
+
+  it('retries a network failure, and uploads at once when back online or visible', async () => {
+    putStatuses = [0, 503]
+    await oneTurn()
+    expect(recorder.recordingError.value).toContain('Failed to fetch')
+    window.dispatchEvent(new Event('online'))
+    await settle()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    expect(puts.map((put) => put.status)).toEqual([503, 200])
+  })
+
+  it.each([400, 404, 413])('drops a turn the server refuses (%i) and says so', async (status) => {
+    putStatuses = [status]
+    await oneTurn()
+    expect(recorder.recordingError.value).toContain(`HTTP ${status}`)
+    await recorder.flushRecordings()
+    await settle()
+    expect(puts.map((put) => put.status)).toEqual([status])
+    expect(localStorage.getItem('experience-outbox-used')).toBeNull()
+  })
+
+  it('keeps a sealed turn in IndexedDB across a reload', async () => {
+    putStatuses = [503]
+    await oneTurn()
+    const id = puts[0]!.id
+    uninstall?.()
+    vi.resetModules()
+    seam = await import('@/shared/api/transport')
+    recorder = await import('@/shared/experience/recorder')
+    recorder.configureRecording(
+      () => user,
+      () => ({})
+    )
+    seam.setTransport(network())
+    uninstall = recorder.installRecording()
+    await recorder.flushRecordings()
+    await settle()
+    expect(accepted().map((put) => put.id)).toEqual([id])
+    expect(accepted()[0]!.body.events.length).toBeGreaterThan(0)
+  })
+
+  it("uploads only the signed-in account's turns", async () => {
+    putStatuses = [503]
+    await oneTurn()
+    user = 'bob'
+    await recorder.flushRecordings()
+    await settle()
+    expect(puts).toHaveLength(1)
+    user = 'alice'
+    await recorder.flushRecordings()
+    await settle()
+    expect(accepted()).toHaveLength(1)
+  })
+
+  it('starts deleting the old outbox when installed, without waiting for it', async () => {
+    const remove = vi.spyOn(indexedDB, 'deleteDatabase')
+    uninstall = recorder.installRecording()
+    expect(remove).toHaveBeenCalledWith('experience-recordings-v1')
+  })
+})
+
+describe('chat actions and replay', () => {
+  it('hands the same recorded instance to the replay slot, one handler per listed action', async () => {
+    const { createApp, defineComponent, h } = await import('vue')
+    const actions = await import('@/features/experience/actions')
+    const source = stubShell()
+    let wrapped: ChatActions | undefined
+    const app = createApp(
+      defineComponent({
+        setup() {
+          wrapped = actions.recordChatActions(source)
+          return () => h('div')
+        },
+      })
+    )
+    app.use(pinia)
+    const slot = actions.provideChatActionsSlot(app)
+    expect(() => actions.replayChatAction(slot, 'sendMessage', [])).toThrow()
+    app.mount(document.createElement('div'))
+    expect(slot.value).toBe(wrapped)
+    expect(Object.keys(slot.value!).sort()).toEqual([...actions.RECORDED_CHAT_ACTIONS].sort())
+    // Opening an empty conversation starts no turn and drives no replay.
+    expect(actions.RECORDED_CHAT_ACTIONS).not.toContain('createConversation')
+    const target = { sessionId: 's1', messages: [], anchor: 3, branch: true }
+    actions.replayChatAction(slot, 'selectMapTarget', ['t1', target])
+    expect(source.selectMapTarget).toHaveBeenCalledWith('t1', target)
+    expect(() => actions.replayChatAction(slot, 'loadSessionMessages', [])).toThrow()
+    app.unmount()
+  })
+
+  it('keeps no drawn value in a turn, and replays scripted values in order', async () => {
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    let draws = 0
+    const draw = () => `v${++draws}`
+    expect(recorder.recordedValue('id', draw)).toBe('v1')
+    const actions = await shell({
+      sendMessage: vi.fn(async () => {
+        recorder.recordedValue('id', draw)
+        await chatRun({ sessionId: 's1', runId: 'run-s1' })
+      }),
+    })
+    await actions.sendMessage('hi')
+    await settle()
+    const actionsOf = accepted()[0]!.body.events.filter((e) => e.kind === 'ui_action')
+    expect(actionsOf.map((e) => e.meta?.action)).toEqual(['sendMessage'])
+    const replayed = ['r1', 'r2']
+    recorder.setRecordedValueSource((name) => (name === 'id' ? replayed.shift() : undefined))
+    expect([recorder.recordedValue('id', draw), recorder.recordedValue('id', draw)]).toEqual([
+      'r1',
+      'r2',
+    ])
+    // Past the script: draw again rather than stall.
+    expect(recorder.recordedValue('id', draw)).toBe('v3')
+    recorder.setRecordedValueSource()
+  })
+
+  it('plays a recorded turn back leniently: the action, its stream and its closing read', async () => {
+    seam.setTransport(network(runs(), { '/api/v1/sessions/s1': { messages: ['done'] } }))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    await (await shell()).sendMessage('hi')
+    await settle()
+    const { events } = accepted()[0]!.body
+    const { createReplayTransport } = await import('@/features/experience/replayTransport')
+    vi.useFakeTimers({ now: 0 })
+    const errors: string[] = []
+    const unrecorded: string[] = []
+    const turn = createReplayTransport(
+      { schema_version: 1, events },
+      () => Date.now(),
+      (error) => errors.push(error),
+      { lenient: true, unrecorded: (key) => unrecorded.push(key) }
+    )
+    const sent: unknown[] = []
+    let reply: Promise<string> | undefined
+    turn.inputs({
+      action: (name, args) => {
+        sent.push([name, args])
+        reply = turn
+          .fetch('http://localhost/api/v1/chat', {
+            method: 'POST',
+            body: '{"sessionId":"s1","runId":"run-s1","text":"hi"}',
+          })
+          .then(read)
+      },
+    })
+    const history = turn.adapter({
+      method: 'get',
+      url: '/api/v1/sessions/s1',
+      headers: {},
+    } as InternalAxiosRequestConfig)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sent).toEqual([['sendMessage', ['hi']]])
+    await expect(reply).resolves.toBe(
+      decoder.decode(started('run-s1')) + decoder.decode(finished('run-s1'))
+    )
+    await expect(history).resolves.toMatchObject({ status: 200, data: { messages: ['done'] } })
+    expect(errors).toEqual([])
+    expect(unrecorded).toEqual([])
+    turn.dispose()
+  })
+
+  it('records nothing inside a replay', async () => {
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    recorder.disableRecordingForReplay()
+    recorder.setRecordingConsent(true)
+    await (await shell()).sendMessage('hi')
+    await settle()
+    expect(puts).toEqual([])
+  })
+})

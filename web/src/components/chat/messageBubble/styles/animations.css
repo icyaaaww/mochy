@@ -1,0 +1,339 @@
+@import './text-entry.css';
+
+/* AI 气泡基础样式。尺寸与内边距逐帧由弹簧驱动（工具外壳：useToolBubbleWidthMotion 的
+ * shellSpring；正文：交接与正文动效），这里不能再过渡：逐帧写入会让过渡每帧重来，
+ * 还会推迟它们对目标尺寸的测量、在减少动效时继续移动。scale 只来自菜单的下沉
+ * （MessageBubble 的 [data-sunk]，时长曲线同那里），不碰尺寸。 */
+.ai-bubble {
+  transform-origin: top left;
+  transition:
+    border-radius 0.35s ease-out,
+    box-shadow var(--sink-duration, 0.3s) var(--sink-easing, ease-out),
+    opacity 0.3s ease-out,
+    scale var(--sink-duration, var(--motion-layout-duration))
+      var(--sink-easing, var(--motion-layout));
+}
+
+/* Text dimensions are owned by the handoff and full-surface size motion. */
+.ai-bubble.bubble-text {
+  transition:
+    box-shadow var(--sink-duration, 0.3s) var(--sink-easing, ease-out),
+    opacity 0.3s ease-out,
+    scale var(--sink-duration, var(--motion-layout-duration))
+      var(--sink-easing, var(--motion-layout));
+}
+
+/* 等待状态：承载三点波浪指示器的小药丸 —— 比单点呼吸更明确地传达"正在生成"。
+ * 尺寸自适应内部 dots（不再锁死 24×24 方块），圆角沿用气泡的 12/4 左上尾角。
+ * 用户侧的镜像在 bubbleWidth.ts 的 USER_WAITING_PILL_CLASS，内边距两边要一致。 */
+.ai-bubble.waiting-state {
+  width: auto !important;
+  height: auto !important;
+  min-width: 0;
+  min-height: 0;
+  max-width: max-content;
+  max-height: none;
+  padding: 10px 12px !important;
+  overflow: hidden;
+}
+
+/* A user bubble opening from the dots opens down and to the left from where they were
+ * (its top right; its row holds the room below): its text stays where it rests, against
+ * that corner, and the shell uncovers it, as a reply's opens from its top left. Right to
+ * left, the text overflows the narrower shell to the left, laid out at its own width. */
+.user-bubble.is-morphing {
+  direction: rtl;
+}
+.user-bubble.is-morphing > .markdown-content {
+  direction: ltr;
+}
+
+/* 停顿提示：淡入轻放大地出现，和其他气泡同一个弹簧（--motion-flow-pop）；它占的空间由外层
+ * 行（.stall-pill-row）在 layout 弹簧上打开。离场在 MessageBubble 里：新的一行接替时
+ * 立刻让位，同一个气泡继续时收进上面气泡的下沿。 */
+.stall-pill-row {
+  transform-origin: top left;
+}
+.stall-pill-row .stall-pill {
+  animation:
+    stall-pill-pop var(--motion-pop-duration) var(--motion-flow-pop) backwards,
+    message-surface-fade var(--motion-fade-duration) var(--motion-flow-fade) backwards;
+}
+@keyframes stall-pill-pop {
+  from {
+    transform: scale(0.85);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stall-pill-row .stall-pill {
+    animation: none;
+  }
+}
+
+/* 用户消息"送达中"转圈：气泡左侧、淡灰、低调旋转。Phase A 的反馈，挂在用户气泡上
+ * （语义=我的消息在路上），与 AI 侧的三点明灭/打字光标各司其职。 */
+.sending-spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.5px solid hsl(var(--muted-foreground) / 0.2);
+  border-top-color: hsl(var(--muted-foreground) / 0.55);
+  animation: sending-spin 0.75s linear infinite;
+}
+
+@keyframes sending-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* Reduced motion: a still ring; its brighter arc still says "in flight". */
+@media (prefers-reduced-motion: reduce) {
+  .sending-spinner {
+    animation: none;
+  }
+}
+
+/* 思考区域样式 */
+.reasoning-section {
+  max-width: 95%;
+  position: relative;
+}
+
+/* 简洁模式的悬浮收起按钮 */
+.reasoning-collapse-btn {
+  position: absolute;
+  bottom: 4px;
+  left: calc(100% + 6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  color: var(--ink-3);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.2s ease,
+    color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+@media (hover: hover) {
+  .reasoning-section:hover .reasoning-collapse-btn {
+    opacity: 1;
+  }
+}
+
+/* Touch devices: always show the button since there's no hover */
+@media (hover: none) {
+  .reasoning-collapse-btn {
+    opacity: 0.7;
+  }
+}
+
+.reasoning-collapse-btn:hover {
+  color: var(--ink-2);
+  background: var(--fill-1);
+}
+
+@media (min-width: 768px) {
+  .reasoning-section {
+    max-width: 90%;
+  }
+}
+
+/* 流式状态气泡 - 配合 JS 动画 */
+.streaming-bubble {
+  overflow: hidden;
+}
+
+/*
+ * 流式光标：每条流一个绝对定位元素，由 useSmoothStreamPresentation 放到最后一个字
+ * 之后（代码块/表格末尾不放，宁缺勿错位）。移动只写 transform，不触发文字重排；
+ * 各状态只替换墨条的动画。
+ */
+.smooth-stream-text {
+  position: relative;
+}
+.stream-cursor {
+  --cursor-color: hsl(var(--foreground));
+  /* Exit collapses to a dot as wide as the bar; the 8× preview scales both. */
+  --cursor-dot: 2px;
+  --cursor-radius: 1px;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  pointer-events: none;
+  will-change: transform;
+}
+.stream-cursor-muted {
+  --cursor-color: var(--ink-3);
+}
+.stream-cursor-ink {
+  display: block;
+  height: 100%;
+  border-radius: var(--cursor-radius);
+  background: var(--cursor-color);
+  transform-origin: center bottom;
+  animation: cursor-blink 1.06s ease-in-out infinite;
+}
+/* 出字时常亮；停下后闪烁从“亮”重新开始，不会停在暗相。 */
+.stream-cursor.is-typing .stream-cursor-ink {
+  animation: none;
+}
+
+/* 流停滞：上游卡住、打字机已追平。升级为品牌色“呼吸条”+柔光，与正常出字明显区分，
+ * 传达“流仍活着，只是上游在喘气”。 */
+.stream-cursor.is-stalled {
+  --cursor-color: hsl(var(--primary));
+  width: 3px;
+}
+.stream-cursor.is-stalled .stream-cursor-ink {
+  box-shadow: 0 0 6px hsl(var(--primary) / 0.7);
+  animation: cursor-stall-breathe 1.4s ease-in-out infinite;
+}
+/* 暗色：品牌紫蓝明度偏低，单层辉光发闷。提亮光标条，叠近白内晕 + 品牌色外晕。 */
+.dark .stream-cursor.is-stalled {
+  --cursor-color: hsl(245 95% 72%);
+}
+.dark .stream-cursor.is-stalled .stream-cursor-ink {
+  box-shadow:
+    0 0 4px hsl(0 0% 100% / 0.78),
+    0 0 9px hsl(var(--primary) / 0.78);
+}
+
+/* 收尾：下沿固定，上沿下缩成小点，慢呼吸一轮后缩小消失。墨条外框不变，文字不重排。
+ * 时长取自 CURSOR_EXIT_DURATION（模板注入）。 */
+.stream-cursor.is-exiting .stream-cursor-ink {
+  animation: cursor-exit var(--cursor-exit-duration) ease-in-out both;
+}
+/* 交接：下一步（如工具调用）接上时，光标随剩余文字淡入同时淡出，不播"说完了"的收尾。 */
+.stream-cursor.is-handing-off .stream-cursor-ink {
+  animation: cursor-handoff var(--motion-fade-duration) var(--motion-fade) both;
+}
+
+/* A streamed glyph's fade is written inline each frame (useSmoothStreamPresentation):
+   its spans are rebuilt on every render, which a CSS animation does not survive. */
+
+/* 停留后柔和地暗下去再亮回，而不是 step-end 的硬开关。 */
+@keyframes cursor-blink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  60%,
+  85% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes cursor-stall-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scaleY(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+@keyframes cursor-exit {
+  0% {
+    clip-path: inset(0 round var(--cursor-radius));
+    transform: scale(1);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.65, 0, 0.25, 1);
+  }
+  /* 220ms collapse + 396ms breath (264ms × 1.5) + 132ms exit. */
+  29.4118% {
+    clip-path: inset(calc(100% - var(--cursor-dot)) 0 0 round var(--cursor-radius));
+    transform: scale(1);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  55.8824% {
+    clip-path: inset(calc(100% - var(--cursor-dot)) 0 0 round var(--cursor-radius));
+    transform: scale(1.35);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
+  }
+  82.3529% {
+    clip-path: inset(calc(100% - var(--cursor-dot)) 0 0 round var(--cursor-radius));
+    transform: scale(1);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.55, 0, 0.8, 0.3);
+  }
+  100% {
+    clip-path: inset(calc(100% - var(--cursor-dot)) 0 0 round var(--cursor-radius));
+    transform: scale(0);
+    opacity: 0;
+  }
+}
+@keyframes cursor-handoff {
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* A steady cursor; the stalled state still reads through its colour and glow. */
+  .stream-cursor-ink,
+  .stream-cursor.is-stalled .stream-cursor-ink {
+    animation: none;
+  }
+}
+
+/* The agent's name slides in beside its bubble, on the layout spring. */
+.ai-label-animate {
+  animation:
+    label-slide-in var(--motion-layout-duration) var(--motion-flow-layout) backwards,
+    message-surface-fade var(--motion-fade-duration) var(--motion-flow-fade) backwards;
+  animation-delay: var(--entry-delay, 0ms);
+}
+
+@keyframes label-slide-in {
+  from {
+    transform: translateX(-12px);
+  }
+}
+
+/* A tool card or an error grows from its bubble's tail corner like any message
+ * surface (text-entry.css): the same pop, from the top. */
+.ai-bubble-animate {
+  animation:
+    message-surface-pop var(--motion-pop-duration) var(--motion-flow-pop) backwards,
+    message-surface-fade var(--motion-fade-duration) var(--motion-flow-fade) backwards;
+  animation-delay: var(--entry-delay, 0ms);
+  transform-origin: top left;
+}
+
+/* A single assistant surface survives waiting, reasoning and the first token.
+ * Keep its dots visible during reasoning until the first body token arrives. */
+.ai-bubble.bubble-text.waiting-state {
+  max-height: 28px;
+  transition:
+    max-height var(--motion-layout-duration) var(--motion-flow-layout),
+    padding var(--motion-layout-duration) var(--motion-flow-layout),
+    opacity var(--motion-fade-duration) var(--motion-flow-fade);
+}
+.bubble-text .assistant-content-reveal {
+  animation: message-surface-fade var(--motion-fade-duration) var(--motion-flow-fade) backwards;
+  animation-delay: var(--entry-delay, 0ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-bubble.bubble-text.waiting-state {
+    transition: none;
+  }
+  .bubble-text .assistant-content-reveal,
+  .ai-label-animate,
+  .ai-bubble-animate {
+    animation: none;
+  }
+}

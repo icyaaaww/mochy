@@ -1,0 +1,376 @@
+package domain
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestPlanFormAndDSN(t *testing.T) {
+	base := RawConfig{BlobDir: "/var/blob", Listen: "127.0.0.1:8080", Timings: DefaultTimings()}
+	with := func(f Form, dsn string) RawConfig { c := base; c.Form, c.DSN = f, dsn; return c }
+	tests := []struct {
+		name    string
+		bin     Binary
+		cfg     RawConfig
+		wantErr error
+		engine  EngineKind
+		hints   HintTransport
+	}{
+		{"desktop sqlite", BinaryDesktop, with(FormDesktop, "sqlite:///s/db"), nil, EngineSQLite, HintInproc},
+		{"desktop empty form", BinaryDesktop, with("", "sqlite:/s/db"), nil, EngineSQLite, HintInproc},
+		{"desktop pg", BinaryDesktop, with(FormDesktop, "postgres://h/db"), ErrFormEngineMismatch, "", ""},
+		{"single sqlite", BinaryServer, with(FormSingle, "sqlite:///s/db"), nil, EngineSQLite, HintInproc},
+		{"single postgres", BinaryServer, with(FormSingle, "postgres://h/db"), nil, EnginePG, HintPGNotify},
+		{"single postgresql upper", BinaryServer, with(FormSingle, "PostgreSQL://h/db"), nil, EnginePG, HintPGNotify},
+		{"server desktop form", BinaryServer, with(FormDesktop, "sqlite:/s/db"), ErrFormNotInBinary, "", ""},
+		{"desktop single form", BinaryDesktop, with(FormSingle, "sqlite:/s/db"), ErrFormNotInBinary, "", ""},
+		{"server empty form", BinaryServer, with("", "sqlite:/s/db"), ErrFormNotInBinary, "", ""},
+		{"desktop cloud form", BinaryDesktop, with(FormCloud, "postgres://h/db"), ErrFormNotInBinary, "", ""},
+		{"unknown scheme", BinaryServer, with(FormSingle, "mysql://h/db"), ErrUnknownDSNScheme, "", ""},
+		{"no scheme", BinaryServer, with(FormSingle, "/s/db"), ErrUnknownDSNScheme, "", ""},
+		{"empty dsn", BinaryServer, with(FormSingle, ""), ErrMissingConfig, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := Plan(tt.bin, tt.cfg)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Plan err = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr != nil {
+				if p.Built() {
+					t.Fatal("failed Plan returned a built plan")
+				}
+				return
+			}
+			if !p.Built() || p.Engine != tt.engine || p.Hints != tt.hints {
+				t.Fatalf("plan = %+v, want engine %s hints %s", p, tt.engine, tt.hints)
+			}
+			if p.Blob != BlobLocalFS || p.Identity != IdentityLocal || p.Listen != ListenLoopback {
+				t.Fatalf("axes = %+v", p)
+			}
+			if !p.SingleProcess || p.Egress.BlockPrivateNetworks {
+				t.Fatalf("single process %v, egress %+v", p.SingleProcess, p.Egress)
+			}
+			if p.Cfg.DSN != tt.cfg.DSN {
+				t.Fatalf("plan cfg dsn = %q", p.Cfg.DSN)
+			}
+		})
+	}
+}
+
+func TestPlanBlobAndListen(t *testing.T) {
+	tests := []struct {
+		name    string
+		blobDir string
+		listen  string
+		wantErr error
+	}{
+		{"ipv4 loopback", "/b", "127.0.0.1:0", nil},
+		{"ipv6 loopback", "/b", "[::1]:9000", nil},
+		{"localhost", "/b", "localhost:9000", nil},
+		{"any address", "/b", "0.0.0.0:9000", ErrAxisProviderNotAllowed},
+		{"empty host", "/b", ":9000", ErrAxisProviderNotAllowed},
+		{"lan address", "/b", "192.168.1.5:9000", ErrAxisProviderNotAllowed},
+		{"no port", "/b", "127.0.0.1", ErrMissingConfig},
+		{"empty listen", "/b", "", ErrMissingConfig},
+		{"empty blob dir", "", "127.0.0.1:0", ErrMissingConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: tt.blobDir, Listen: tt.listen,
+				Timings: DefaultTimings()}
+			_, err := Plan(BinaryServer, cfg)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Plan err = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseEngine(t *testing.T) {
+	tests := []struct {
+		dsn     string
+		want    EngineKind
+		wantErr error
+	}{
+		{"sqlite:///a/b.db", EngineSQLite, nil},
+		{"sqlite:a.db", EngineSQLite, nil},
+		{"postgres://u@h/d", EnginePG, nil},
+		{"postgresql://u@h/d", EnginePG, nil},
+		{"mysql://h", "", ErrUnknownDSNScheme},
+		{"", "", ErrUnknownDSNScheme},
+	}
+	for _, tt := range tests {
+		got, err := ParseEngine(tt.dsn)
+		if got != tt.want || !errors.Is(err, tt.wantErr) {
+			t.Errorf("ParseEngine(%q) = %q, %v; want %q, %v", tt.dsn, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
+
+// The store gets the configured liveness TTL in its DSN (D-r2-12); a DSN
+// that sets its own keeps it.
+func TestStoreDSN(t *testing.T) {
+	tm := DefaultTimings()
+	tm.LivenessTTL = 3e9
+	tests := []struct{ dsn, want string }{
+		{"sqlite:/s/db", "sqlite:/s/db?liveness_ttl=3s"},
+		{"postgres://u@h/db?sslmode=disable", "postgres://u@h/db?sslmode=disable&liveness_ttl=3s"},
+		{"postgres://u@h/db?liveness_ttl=9s", "postgres://u@h/db?liveness_ttl=9s"},
+	}
+	for _, tt := range tests {
+		p := DeploymentPlan{Cfg: RawConfig{DSN: tt.dsn, Timings: tm}}
+		if got := p.StoreDSN(); got != tt.want {
+			t.Errorf("StoreDSN(%q) = %q, want %q", tt.dsn, got, tt.want)
+		}
+	}
+	if def := DefaultTimings().LivenessTTL; def.String() != "45s" {
+		t.Errorf("default liveness TTL %v, want the old 45s lease", def)
+	}
+}
+
+// TestPlanStreamFlush: a run stream is written only at its cuts where the
+// store admits one process (SQLite's state-directory lock), and every
+// period on PG, where nothing keeps a second process off the same
+// database, so its readers see the text as they do today.
+func TestPlanStreamFlush(t *testing.T) {
+	base := RawConfig{BlobDir: "/var/blob", Listen: "127.0.0.1:8080", Timings: DefaultTimings()}
+	for _, tc := range []struct {
+		bin  Binary
+		form Form
+		dsn  string
+		want StreamFlush
+	}{
+		{BinaryDesktop, FormDesktop, "sqlite:/s/db", FlushAtCut},
+		{BinaryServer, FormSingle, "sqlite:/s/db", FlushAtCut},
+		{BinaryServer, FormSingle, "postgres://h/db", FlushPeriodic},
+	} {
+		c := base
+		c.Form, c.DSN = tc.form, tc.dsn
+		p, err := Plan(tc.bin, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Flush != tc.want {
+			t.Errorf("%s %s: flush %q, want %q", tc.form, tc.dsn, p.Flush, tc.want)
+		}
+	}
+}
+
+// TestPlanBlobProvider: an s3:// blob URL picks blob/s3 on single, which
+// then needs no blob dir and admits more than one process; desktop keeps
+// localfs. The file limits default to the old storage defaults.
+func TestPlanBlobProvider(t *testing.T) {
+	tests := []struct {
+		name    string
+		bin     Binary
+		cfg     RawConfig
+		wantErr error
+		blob    BlobKind
+		single  bool
+	}{
+		{"single localfs", BinaryServer, RawConfig{Form: FormSingle, DSN: "postgres://h/db", BlobDir: "/b"}, nil, BlobLocalFS, true},
+		{"single s3 on pg", BinaryServer, RawConfig{Form: FormSingle, DSN: "postgres://h/db", BlobURL: "s3://bkt?region=r"}, nil, BlobS3, false},
+		{"single s3 on sqlite", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobURL: "s3://bkt"}, nil, BlobS3, true},
+		{"s3 ignores the blob dir", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", BlobURL: "s3://bkt"}, nil, BlobS3, true},
+		{"desktop refuses s3", BinaryDesktop, RawConfig{DSN: "sqlite:/s/db", BlobURL: "s3://bkt"}, ErrAxisProviderNotAllowed, "", false},
+		{"other blob URL scheme", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobURL: "file:///b"}, ErrInvalidConfig, "", false},
+		{"negative file size", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", MaxFileSize: -1}, ErrInvalidConfig, "", false},
+		{"negative presign expiry", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", PresignExpiry: -time.Second}, ErrInvalidConfig, "", false},
+		{"presign expiry past the signing limit", BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", PresignExpiry: 7*24*time.Hour + time.Second}, ErrInvalidConfig, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.cfg.Listen, tt.cfg.Timings = "127.0.0.1:0", DefaultTimings()
+			p, err := Plan(tt.bin, tt.cfg)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Plan err = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr != nil {
+				return
+			}
+			if p.Blob != tt.blob || p.SingleProcess != tt.single {
+				t.Fatalf("blob %s single %v, want %s %v", p.Blob, p.SingleProcess, tt.blob, tt.single)
+			}
+			if p.Cfg.MaxFileSize != DefaultMaxFileSize || p.Cfg.PresignExpiry != DefaultPresignExpiry {
+				t.Fatalf("limits %d %v, want the defaults", p.Cfg.MaxFileSize, p.Cfg.PresignExpiry)
+			}
+		})
+	}
+	p, err := Plan(BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0",
+		Timings: DefaultTimings(), MaxFileSize: 1 << 10, PresignExpiry: time.Minute})
+	if err != nil || p.Cfg.MaxFileSize != 1<<10 || p.Cfg.PresignExpiry != time.Minute {
+		t.Fatalf("configured limits: %+v, %v", p.Cfg, err)
+	}
+}
+
+// TestBlobPublicURL: signed URLs are public only when the store signs at a
+// configured public endpoint (old isPublicPresignEndpoint); localfs never.
+func TestBlobPublicURL(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		cfg  RawConfig
+		want bool
+	}{
+		{"localfs", RawConfig{BlobDir: "/b", PresignEndpoint: "https://ignored"}, false},
+		{"s3 without a presign endpoint", RawConfig{BlobURL: "s3://bkt"}, false},
+		{"s3 with a presign endpoint", RawConfig{BlobURL: "s3://bkt", PresignEndpoint: "https://oss.example.com"}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.cfg.Form, tt.cfg.DSN, tt.cfg.Listen, tt.cfg.Timings = FormSingle, "sqlite:/s/db", "127.0.0.1:0", DefaultTimings()
+			p, err := Plan(BinaryServer, tt.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := DeriveCapabilities(p, Optional{}).BlobPublicURL; got != tt.want {
+				t.Fatalf("BlobPublicURL = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestPlanIdentity: the identity axis is local unless set; single may take
+// oidc (the old auth.enabled), desktop only local.
+func TestPlanIdentity(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		bin     Binary
+		form    Form
+		id      IdentityKind
+		want    IdentityKind
+		wantErr error
+	}{
+		{"single default", BinaryServer, FormSingle, "", IdentityLocal, nil},
+		{"single local", BinaryServer, FormSingle, IdentityLocal, IdentityLocal, nil},
+		{"single oidc", BinaryServer, FormSingle, IdentityOIDC, IdentityOIDC, nil},
+		{"desktop default", BinaryDesktop, FormDesktop, "", IdentityLocal, nil},
+		{"desktop oidc", BinaryDesktop, FormDesktop, IdentityOIDC, "", ErrAxisProviderNotAllowed},
+		{"single unknown", BinaryServer, FormSingle, "ldap", "", ErrAxisProviderNotAllowed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := RawConfig{Form: tt.form, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0",
+				Identity: tt.id, Timings: DefaultTimings()}
+			p, err := Plan(tt.bin, cfg)
+			if !errors.Is(err, tt.wantErr) || err == nil && p.Identity != tt.want {
+				t.Fatalf("Plan = %q, %v; want %q, %v", p.Identity, err, tt.want, tt.wantErr)
+			}
+			if err == nil && DeriveCapabilities(p, Optional{}).Identity != string(tt.want) {
+				t.Fatal("capabilities do not report the plan's identity")
+			}
+		})
+	}
+}
+
+// TestPlanSandbox: single may run its environments in Docker; desktop has
+// no sandbox, and an unknown provider is refused.
+func TestPlanSandbox(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		bin     Binary
+		form    Form
+		sandbox SandboxProviderID
+		wantErr error
+	}{
+		{"single none", BinaryServer, FormSingle, "", nil},
+		{"single docker", BinaryServer, FormSingle, SandboxDocker, nil},
+		{"desktop none", BinaryDesktop, FormDesktop, "", nil},
+		{"desktop docker", BinaryDesktop, FormDesktop, SandboxDocker, ErrAxisProviderNotAllowed},
+		{"single unknown", BinaryServer, FormSingle, "vm", ErrAxisProviderNotAllowed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := RawConfig{Form: tt.form, DSN: "sqlite:/s/db", BlobDir: "/b", Listen: "127.0.0.1:0",
+				Sandbox: tt.sandbox, Timings: DefaultTimings()}
+			p, err := Plan(tt.bin, cfg)
+			if !errors.Is(err, tt.wantErr) || err == nil && p.Sandbox != tt.sandbox {
+				t.Fatalf("Plan = %q, %v; want %q, %v", p.Sandbox, err, tt.sandbox, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestPlanHints: the hint transport is the engine's own unless a hint bus
+// URL names Redis; Redis is allowed only where another process can open
+// the store, single on PG, and never on SQLite or desktop.
+func TestPlanHints(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		bin     Binary
+		form    Form
+		dsn     string
+		url     string
+		want    HintTransport
+		wantErr error
+	}{
+		{"single sqlite default", BinaryServer, FormSingle, "sqlite:/s/db", "", HintInproc, nil},
+		{"single pg default", BinaryServer, FormSingle, "postgres://h/db", "", HintPGNotify, nil},
+		{"desktop default", BinaryDesktop, FormDesktop, "sqlite:/s/db", "", HintInproc, nil},
+		{"single pg redis", BinaryServer, FormSingle, "postgres://h/db", "redis://r:6379/0", HintRedis, nil},
+		{"single pg rediss", BinaryServer, FormSingle, "postgres://h/db", "rediss://u:p@r:6380", HintRedis, nil},
+		{"single pg scheme case", BinaryServer, FormSingle, "postgres://h/db", "REDIS://r", HintRedis, nil},
+		{"single sqlite redis", BinaryServer, FormSingle, "sqlite:/s/db", "redis://r", "", ErrAxisProviderNotAllowed},
+		{"desktop redis", BinaryDesktop, FormDesktop, "sqlite:/s/db", "redis://r", "", ErrAxisProviderNotAllowed},
+		{"other scheme", BinaryServer, FormSingle, "postgres://h/db", "nats://r", "", ErrInvalidConfig},
+		{"no scheme", BinaryServer, FormSingle, "postgres://h/db", "r:6379", "", ErrInvalidConfig},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := RawConfig{Form: tt.form, DSN: tt.dsn, BlobDir: "/b", Listen: "127.0.0.1:0",
+				HintBusURL: tt.url, Timings: DefaultTimings()}
+			p, err := Plan(tt.bin, cfg)
+			if !errors.Is(err, tt.wantErr) || err == nil && p.Hints != tt.want {
+				t.Fatalf("Plan = %q, %v; want %q, %v", p.Hints, err, tt.want, tt.wantErr)
+			}
+			if err == nil && p.Hints.Builtin() != (tt.url == "") {
+				t.Fatalf("%s builtin = %v", p.Hints, p.Hints.Builtin())
+			}
+		})
+	}
+}
+
+// TestPlanCloud: the cloud form is the multi-process server: PostgreSQL,
+// S3 and OIDC only, any listen address, private networks blocked for
+// model requests, and no root key kept in a state dir. Its recordings may
+// stay in a localfs root, whose lock admits one process.
+func TestPlanCloud(t *testing.T) {
+	ok := RawConfig{Form: FormCloud, DSN: "postgres://h/db", BlobURL: "s3://bkt", Identity: IdentityOIDC,
+		Listen: "0.0.0.0:52538", Timings: DefaultTimings()}
+	edit := func(f func(*RawConfig)) RawConfig { c := ok; f(&c); return c }
+	for _, tt := range []struct {
+		name    string
+		cfg     RawConfig
+		wantErr error
+	}{
+		{"pg s3 oidc on any address", ok, nil},
+		{"loopback still allowed", edit(func(c *RawConfig) { c.Listen = "127.0.0.1:0" }), nil},
+		{"docker sandbox", edit(func(c *RawConfig) { c.Sandbox = SandboxDocker }), nil},
+		{"redis hint bus", edit(func(c *RawConfig) { c.HintBusURL = "redis://r:6379" }), nil},
+		{"recordings in a localfs root", edit(func(c *RawConfig) { c.ExperienceBlobDir = "/rec" }), nil},
+		{"recordings in s3", edit(func(c *RawConfig) { c.ExperienceBlobURL = "s3://rec" }), nil},
+		{"sqlite", edit(func(c *RawConfig) { c.DSN = "sqlite:/s/db" }), ErrFormEngineMismatch},
+		{"localfs blobs", edit(func(c *RawConfig) { c.BlobURL, c.BlobDir = "", "/b" }), ErrAxisProviderNotAllowed},
+		{"local identity", edit(func(c *RawConfig) { c.Identity = "" }), ErrAxisProviderNotAllowed},
+		{"no port", edit(func(c *RawConfig) { c.Listen = "0.0.0.0" }), ErrMissingConfig},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := Plan(BinaryServer, tt.cfg)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Plan err = %v, want %v", err, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if p.Engine != EnginePG || p.Blob != BlobS3 || p.Identity != IdentityOIDC || p.Listen != ListenAny {
+				t.Fatalf("axes = %+v", p)
+			}
+			if !p.Egress.BlockPrivateNetworks || p.SingleProcess || p.Flush != FlushPeriodic {
+				t.Fatalf("egress %+v, single process %v, flush %s", p.Egress, p.SingleProcess, p.Flush)
+			}
+			if c := DeriveCapabilities(p, Optional{}); c.Form != FormCloud || c.Identity != string(IdentityOIDC) {
+				t.Fatalf("capabilities %+v", c)
+			}
+		})
+	}
+	if _, err := Plan(BinaryServer, edit(func(c *RawConfig) { c.Form = FormSingle })); !errors.Is(err, ErrAxisProviderNotAllowed) {
+		t.Fatalf("single on 0.0.0.0: %v, want the loopback refusal", err)
+	}
+}

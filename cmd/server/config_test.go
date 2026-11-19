@@ -1,0 +1,292 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+func TestParseConfig(t *testing.T) {
+	dir := t.TempDir()
+	envFile, flagFile := filepath.Join(dir, "e.yaml"), filepath.Join(dir, "f.json")
+	for _, p := range []string{envFile, flagFile} {
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	def := domain.DefaultTimings()
+	short := domain.Timings{LivenessTTL: 3 * time.Second, DrainGrace: 4 * time.Second, DrainProbeDelay: 0}
+	tests := []struct {
+		name    string
+		args    []string
+		env     map[string]string
+		want    config
+		wantErr error
+		anyErr  bool
+	}{
+		{
+			name: "defaults",
+			args: []string{"--state-dir", "/s", "--dsn", "sqlite:/d"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def, DSN: "sqlite:/d",
+				BlobDir: filepath.Join("/s", "blob"), Listen: "127.0.0.1:52538"}},
+		},
+		{
+			name: "env fills every flag",
+			env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_DSN": "postgres://h/db", "MOCHY_BLOB_DIR": "/b",
+				"MOCHY_LISTEN": "127.0.0.1:0", "MOCHY_WEBFETCH_ALLOW_PRIVATE": "true", "MOCHY_FRONTEND_DIR": "/web"},
+			want: config{StateDir: "/s", FrontendDir: "/web", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def, DSN: "postgres://h/db",
+				BlobDir: "/b", Listen: "127.0.0.1:0", WebFetchAllowPrivate: true}},
+		},
+		{
+			name: "flags override env",
+			args: []string{"--state-dir", "/f", "--listen", "[::1]:9", "--webfetch-allow-private=false", "--frontend-dir", "/fw"},
+			env: map[string]string{"MOCHY_STATE_DIR": "/e", "MOCHY_LISTEN": "127.0.0.1:1", "MOCHY_WEBFETCH_ALLOW_PRIVATE": "1",
+				"MOCHY_FRONTEND_DIR": "/ew"},
+			want: config{StateDir: "/f", FrontendDir: "/fw", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def,
+				BlobDir: filepath.Join("/f", "blob"), Listen: "[::1]:9"}},
+		},
+		{name: "explicit single", args: []string{"--form=single", "--state-dir", "/s"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		// The form table, not the flag, decides what cloud admits.
+		{name: "cloud form", env: map[string]string{"MOCHY_FORM": "cloud", "MOCHY_STATE_DIR": "/s", "MOCHY_LISTEN": "0.0.0.0:52538"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormCloud, Timings: def,
+				BlobDir: filepath.Join("/s", "blob"), Listen: "0.0.0.0:52538"}}},
+		{name: "unknown form rejected", args: []string{"--form=selfhost", "--state-dir", "/s"}, wantErr: ErrFormNotAvailable},
+		{name: "desktop rejected", env: map[string]string{"MOCHY_FORM": "desktop", "MOCHY_STATE_DIR": "/s"}, wantErr: ErrFormNotAvailable},
+		{name: "empty search backend", args: []string{"--state-dir", "/s", "--search-backend="},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "search backend flags", args: []string{"--state-dir", "/s", "--search-backend", "brave", "--search-base-url", "https://b.example"},
+			want: config{StateDir: "/s", Search: searchConfig{Backend: "brave", BaseURL: "https://b.example"}, Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "search backend env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_SEARCH_BACKEND": "firecrawl",
+			"MOCHY_SEARCH_BASE_URL": "https://fc.example/v2", "MOCHY_SEARCH_API_KEY": "fc-new", "WEB_API_KEY": "fc-old"},
+			want: config{StateDir: "/s", Search: searchConfig{Backend: "firecrawl", BaseURL: "https://fc.example/v2", APIKey: kernel.NewSecret("fc-new")},
+				Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "timing flags", args: []string{"--state-dir", "/s", "--lease-ttl=3s", "--drain-grace=4s", "--drain-probe-delay=0s"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: short,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "timing env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_LEASE_TTL": "3s",
+			"MOCHY_DRAIN_GRACE": "4s", "MOCHY_DRAIN_PROBE_DELAY": "0s"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: short,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "timing flag overrides env", args: []string{"--state-dir", "/s", "--lease-ttl=3s"},
+			env: map[string]string{"MOCHY_LEASE_TTL": "9s"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: domain.Timings{LivenessTTL: 3 * time.Second, DrainGrace: def.DrainGrace, DrainProbeDelay: def.DrainProbeDelay},
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "ask away flag", args: []string{"--state-dir", "/s", "--ask-away-timeout=150ms"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: domain.Timings{LivenessTTL: def.LivenessTTL, DrainGrace: def.DrainGrace, DrainProbeDelay: def.DrainProbeDelay,
+					AskAway: 150 * time.Millisecond}, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "ask away env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_ASK_AWAY_TIMEOUT": "2m"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: domain.Timings{LivenessTTL: def.LivenessTTL, DrainGrace: def.DrainGrace, DrainProbeDelay: def.DrainProbeDelay,
+					AskAway: 2 * time.Minute}, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "negative ask away", args: []string{"--state-dir", "/s", "--ask-away-timeout=-1s"}, wantErr: domain.ErrInvalidConfig},
+		{name: "pprof loopback", args: []string{"--state-dir", "/s", "--pprof-addr", "127.0.0.1:0"},
+			want: config{StateDir: "/s", PprofAddr: "127.0.0.1:0", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "pprof env localhost", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_PPROF_ADDR": "localhost:6060"},
+			want: config{StateDir: "/s", PprofAddr: "localhost:6060", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "pprof all interfaces rejected", args: []string{"--state-dir", "/s", "--pprof-addr", ":6060"}, wantErr: ErrPprofNotLoopback},
+		{name: "pprof public rejected", args: []string{"--state-dir", "/s", "--pprof-addr", "10.0.0.1:6060"}, wantErr: ErrPprofNotLoopback},
+		{name: "pprof no port", args: []string{"--state-dir", "/s", "--pprof-addr", "127.0.0.1"}, anyErr: true},
+		{name: "bad duration env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_DRAIN_GRACE": "soon"}, anyErr: true},
+		{name: "bad duration flag", args: []string{"--state-dir", "/s", "--lease-ttl=x"}, anyErr: true},
+		{name: "probe delay not below grace", args: []string{"--state-dir", "/s", "--drain-grace=5s", "--drain-probe-delay=5s"},
+			wantErr: domain.ErrInvalidConfig},
+		// Port of TestLoadShutdownBudget: the drain budget must be a positive
+		// duration.
+		{name: "zero drain grace", args: []string{"--state-dir", "/s", "--drain-grace=0s", "--drain-probe-delay=0s"},
+			wantErr: domain.ErrInvalidConfig},
+		{name: "negative drain grace", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_DRAIN_GRACE": "-1s"},
+			wantErr: domain.ErrInvalidConfig},
+		{name: "lease ttl below minimum", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_LEASE_TTL": "10ms"},
+			wantErr: domain.ErrInvalidConfig},
+		{name: "deploy config env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_DEPLOY_CONFIG": envFile},
+			want: config{StateDir: "/s", DeployConfig: envFile, Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "deploy config flag overrides env", args: []string{"--state-dir", "/s", "--deploy-config", flagFile},
+			env: map[string]string{"MOCHY_DEPLOY_CONFIG": envFile},
+			want: config{StateDir: "/s", DeployConfig: flagFile, Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "skills dirs env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "SKILLS_DIRS": "/a,/b"},
+			want: config{StateDir: "/s", SkillsDirs: "/a,/b", Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "skills dirs flag overrides env", args: []string{"--state-dir", "/s", "--skills-dirs", "/c"},
+			env: map[string]string{"SKILLS_DIRS": "/a,/b"},
+			want: config{StateDir: "/s", SkillsDirs: "/c", Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "site url env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_SITE_URL": "https://chat.example.com"},
+			want: config{StateDir: "/s", SiteURL: "https://chat.example.com", Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "site url flag overrides env", args: []string{"--state-dir", "/s", "--site-url", "https://f.example.com"},
+			env: map[string]string{"MOCHY_SITE_URL": "https://e.example.com"},
+			want: config{StateDir: "/s", SiteURL: "https://f.example.com", Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "launch token from env only", env: map[string]string{"MOCHY_STATE_DIR": "/s", LaunchTokenEnv: "tok"},
+			want: config{StateDir: "/s", LaunchToken: "tok", Raw: domain.RawConfig{Form: domain.FormSingle,
+				Timings: def, BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}}},
+		{name: "launch token is no flag", args: []string{"--state-dir", "/s", "--launch-token", "tok"}, anyErr: true},
+		{name: "no state dir", args: []string{"--dsn", "sqlite:/d"}, wantErr: ErrStateDirRequired},
+		{name: "bad bool env", env: map[string]string{"MOCHY_WEBFETCH_ALLOW_PRIVATE": "maybe"}, anyErr: true},
+		{name: "unknown flag", args: []string{"--nope"}, anyErr: true},
+		{name: "positional argument", args: []string{"--state-dir", "/s", "extra"}, anyErr: true},
+		{
+			name: "recordings from the old env names",
+			env:  map[string]string{"MOCHY_STATE_DIR": "/s", "EXPERIENCE_BLOB_URL": "s3://rec?region=r", "EXPERIENCE_RETENTION_DAYS": "7"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def, BlobDir: filepath.Join("/s", "blob"),
+				Listen: DefaultListen, ExperienceBlobURL: "s3://rec?region=r", ExperienceRetention: 7 * 24 * time.Hour}},
+		},
+		{
+			name: "recordings in a file URL",
+			args: []string{"--state-dir", "/s", "--experience-blob-url", "file:///rec"},
+			want: config{StateDir: "/s", Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def, BlobDir: filepath.Join("/s", "blob"),
+				Listen: DefaultListen, ExperienceBlobDir: filepath.FromSlash("/rec")}},
+		},
+		{
+			name: "recordings URL not linked",
+			args: []string{"--state-dir", "/s", "--experience-blob-url", "gs://rec"},
+			want: config{StateDir: "/s", Disabled: []string{"experience-blob-url gs://rec: only s3:// and file:// are linked; recordings stay in " +
+				filepath.Join("/s", "experience-blobs")}, Raw: domain.RawConfig{Form: domain.FormSingle, Timings: def,
+				BlobDir: filepath.Join("/s", "blob"), Listen: DefaultListen}},
+		},
+		{name: "retention not whole days", args: []string{"--state-dir", "/s", "--experience-retention-days", "1.5"}, wantErr: domain.ErrInvalidConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			getenv := func(k string) string { return tt.env[k] }
+			got, err := parseConfig(tt.args, getenv, io.Discard)
+			switch {
+			case tt.wantErr != nil:
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			case tt.anyErr:
+				if err == nil {
+					t.Fatalf("err = nil, want an error (got %+v)", got)
+				}
+				return
+			case err != nil:
+				t.Fatalf("err = %v", err)
+			}
+			// Every case keeps its recordings in the default root and for the
+			// default time unless it says otherwise.
+			if tt.want.Raw.ExperienceBlobDir == "" && tt.want.Raw.ExperienceBlobURL == "" {
+				tt.want.Raw.ExperienceBlobDir = filepath.Join(tt.want.StateDir, "experience-blobs")
+			}
+			if tt.want.Raw.ExperienceRetention == 0 {
+				tt.want.Raw.ExperienceRetention = 30 * 24 * time.Hour
+			}
+			if tt.want.BaseURL == "" {
+				tt.want.BaseURL = DefaultBaseURL
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %+v\nwant %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The resolved public backend address (--base-url, MOCHY_BASE_URL,
+// SERVER_BASE_URL, server.base_url, DefaultBaseURL) supplies OIDC's default
+// callback URL unless auth.redirect_url or OIDC_REDIRECT_URL sets one
+// explicitly; SiteURL never overwrites OIDC's FrontendURL.
+func TestBaseURLReachesDefaultOIDCRedirect(t *testing.T) {
+	baseAuth := writeFile(t, `server: {base_url: "http://localhost:52538"}
+auth:
+  enabled: true
+  provider: "https://idp.example"
+  client_id: "web"
+  frontend_url: "https://login-front.example"
+`)
+	explicitRedirect := writeFile(t, `server: {base_url: "http://localhost:52538"}
+auth:
+  enabled: true
+  provider: "https://idp.example"
+  client_id: "web"
+  redirect_url: "https://explicit.example/custom/cb"
+  frontend_url: "https://login-front.example"
+`)
+	noServerBase := writeFile(t, `auth:
+  enabled: true
+  provider: "https://idp.example"
+  client_id: "web"
+  frontend_url: "https://login-front.example"
+`)
+
+	for _, tt := range []struct {
+		name         string
+		file         string
+		args         []string
+		env          map[string]string
+		wantRedirect string
+		wantFrontend string
+		wantSite     string
+	}{
+		{
+			name:         "default base url when file omits server.base_url",
+			file:         noServerBase,
+			wantRedirect: DefaultBaseURL + "/api/auth/callback",
+			wantFrontend: "https://login-front.example",
+			wantSite:     "https://login-front.example",
+		},
+		{
+			name:         "MOCHY_BASE_URL overrides file and SERVER_BASE_URL",
+			file:         baseAuth,
+			env:          map[string]string{"MOCHY_BASE_URL": "https://env-api.example", "SERVER_BASE_URL": "https://old-env.example"},
+			wantRedirect: "https://env-api.example/api/auth/callback",
+			wantFrontend: "https://login-front.example",
+			wantSite:     "https://login-front.example",
+		},
+		{
+			name:         "flag --base-url overrides env and --site-url leaves FrontendURL intact",
+			file:         baseAuth,
+			args:         []string{"--base-url", "https://flag-api.example", "--site-url", "https://referer-only.example"},
+			env:          map[string]string{"MOCHY_BASE_URL": "https://env-api.example"},
+			wantRedirect: "https://flag-api.example/api/auth/callback",
+			wantFrontend: "https://login-front.example",
+			wantSite:     "https://referer-only.example",
+		},
+		{
+			name:         "explicit auth.redirect_url wins over --base-url and MOCHY_BASE_URL",
+			file:         explicitRedirect,
+			args:         []string{"--base-url", "https://flag-api.example"},
+			env:          map[string]string{"MOCHY_BASE_URL": "https://env-api.example", "MOCHY_SITE_URL": "https://site.example"},
+			wantRedirect: "https://explicit.example/custom/cb",
+			wantFrontend: "https://login-front.example",
+			wantSite:     "https://site.example",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := append([]string{"--state-dir", "/s", "--deploy-config", tt.file}, tt.args...)
+			got, err := parseConfig(args, func(k string) string { return tt.env[k] }, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.OIDC == nil {
+				t.Fatal("OIDC config is nil")
+			}
+			if got.OIDC.RedirectURL != tt.wantRedirect {
+				t.Errorf("RedirectURL = %q, want %q", got.OIDC.RedirectURL, tt.wantRedirect)
+			}
+			if got.OIDC.FrontendURL != tt.wantFrontend {
+				t.Errorf("FrontendURL = %q, want %q", got.OIDC.FrontendURL, tt.wantFrontend)
+			}
+			if got.SiteURL != tt.wantSite {
+				t.Errorf("SiteURL = %q, want %q", got.SiteURL, tt.wantSite)
+			}
+		})
+	}
+}

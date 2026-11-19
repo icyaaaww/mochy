@@ -1,0 +1,157 @@
+package data_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/execution/app"
+	executiondata "github.com/mochyai/mochy/internal/execution/data"
+	"github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
+)
+
+// The task view holds only the executions that went to the background,
+// ended ones included (old TestTaskViewHoldsOnlyWhatWentToTheBackground).
+func TestTaskViewMatrix(t *testing.T) {
+	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
+		t.Run("HoldsOnlyWhatWentToTheBackground", func(t *testing.T) { testTaskView(t, newRunFx(t, db)) })
+		t.Run("Keys", func(t *testing.T) { testTaskViewKeys(t, newRunFx(t, db)) })
+		t.Run("FailureReason", func(t *testing.T) { testTaskFailureReason(t, newRunFx(t, db)) })
+	})
+}
+
+// tool starts a foreground tool execution of run labelled with tool and call.
+func (f *runFx) tool(run app.RunRow, id, tool, call string) kernel.ExecID {
+	f.t.Helper()
+	exec := kernel.ExecID(f.name(id))
+	err := f.db.InTx(f.t.Context(), func(ctx context.Context, tx store.Tx) error {
+		_, _, err := f.svc.StartIn(ctx, f.st.Bind(tx), app.StartCmd{ID: exec, Kind: domain.KindTool, Parent: run.ID,
+			Delivery: domain.Foreground, Owner: run.Owner, Branch: run.Branch, RootRun: kernel.RunOf(run.Root),
+			Label: domain.Label{Tool: tool, Call: call}})
+		return err
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return exec
+}
+
+func testTaskView(t *testing.T, f *runFx) {
+	run := f.admit(f.row("o", "b", "k"))
+	p := kernel.Principal{Owner: run.Owner}
+	fg := f.tool(run, "fg", "WebFetch", "c-fg")
+	f.setRoot(fg, `state = 'ended', outcome_status = 'completed', ended_at = started_at`)
+	started := f.tool(run, "started", "Shell", "c-started")
+	f.setRoot(started, `delivery = 'background', work_item = 'w-started'`)
+	read := f.tool(run, "read", "Shell", "c-read")
+	f.setRoot(read, `delivery = 'background', work_item = 'w-read', state = 'ended', outcome_status = 'completed', ended_at = started_at`)
+	sub := f.row("o", "sub", "k-sub")
+	sub.Parent, sub.Root, sub.Kind = run.ID, run.ID, "delegated"
+	f.admit(sub)
+	other := f.admit(f.row("o2", "b2", "k"))
+	theirs := f.tool(other, "theirs", "Shell", "c-theirs")
+	f.setRoot(theirs, `delivery = 'background', work_item = 'w-theirs'`)
+
+	got, err := f.svc.Tasks(t.Context(), p, run.Tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []kernel.ExecID
+	for _, v := range got {
+		ids = append(ids, v.ID)
+	}
+	slices.Sort(ids)
+	if want := []kernel.ExecID{read, started}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("Tasks = %v; want %v", ids, want)
+	}
+	for _, v := range got {
+		switch v.ID {
+		case started:
+			if v.Status != app.TaskRunning || v.FinishedAt != nil || v.Tool != "Shell" || v.Call != "c-started" ||
+				v.Run != run.ID || v.Session != run.Branch {
+				t.Errorf("running task = %+v", v)
+			}
+		case read:
+			if v.Status != "completed" || v.FinishedAt == nil {
+				t.Errorf("ended task = %+v", v)
+			}
+		}
+	}
+	// What never went to the background is not a task, nor is another
+	// owner's task or one of another tree.
+	for _, id := range []kernel.ExecID{fg, sub.ID, run.ID, theirs, "absent"} {
+		if _, err := f.svc.Task(t.Context(), p, run.Tree, id); !errors.Is(err, app.ErrTaskNotFound) {
+			t.Errorf("Task(%s) = %v; want ErrTaskNotFound", id, err)
+		}
+	}
+	if _, err := f.svc.Task(t.Context(), p, "another-tree", started); !errors.Is(err, app.ErrTaskNotFound) {
+		t.Errorf("Task of another tree = %v", err)
+	}
+	if _, err := f.svc.StopTask(t.Context(), p, run.Tree, fg); !errors.Is(err, app.ErrTaskNotFound) {
+		t.Errorf("StopTask of a foreground call = %v", err)
+	}
+}
+
+// A task's keys are fixed: internal fields never show (old TestTaskViewKeys).
+func testTaskViewKeys(t *testing.T, f *runFx) {
+	run := f.admit(f.row("o", "b", "k"))
+	id := f.tool(run, "t", "Shell", "c")
+	f.setRoot(id, `delivery = 'background', work_item = 'w-t', state = 'ended', outcome_status = 'interrupted', ended_at = started_at`)
+	v, err := f.svc.Task(t.Context(), kernel.Principal{Owner: run.Owner}, run.Tree, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	want := []string{"call_id", "created_at", "finished_at", "id", "run_id", "session_id", "started_at", "status", "tool"}
+	if !reflect.DeepEqual(keys, want) {
+		t.Fatalf("keys = %v; want %v", keys, want)
+	}
+	v.FinishedAt = nil
+	b, _ = json.Marshal(v)
+	running := map[string]any{}
+	if json.Unmarshal(b, &running) != nil || len(running) != len(want)-1 || running["finished_at"] != nil {
+		t.Fatalf("a running task has keys %v", running)
+	}
+}
+
+func testTaskFailureReason(t *testing.T, f *runFx) {
+	run := f.admit(f.row("o", "b", "k"))
+	id := f.tool(run, "failed", "Agent", "c-follow-up")
+	f.setRoot(id, `delivery = 'background', work_item = 'w-failed', state = 'ended', outcome_status = 'failed', outcome_reason = 'branch already has an active run', ended_at = started_at`)
+	got, err := f.svc.Tasks(t.Context(), kernel.Principal{Owner: run.Owner}, run.Tree)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Tasks = %+v, %v", got, err)
+	}
+	if got[0].Status != "failed" || got[0].FailureReason != "branch already has an active run" || got[0].Call != "c-follow-up" {
+		t.Fatalf("failed task = %+v", got[0])
+	}
+	body, err := json.Marshal(got[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire["failure_reason"] != got[0].FailureReason || wire["error"] != nil {
+		t.Fatalf("task response = %s", body)
+	}
+}

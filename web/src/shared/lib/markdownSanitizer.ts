@@ -1,0 +1,93 @@
+import createDOMPurify, { type Config } from 'dompurify'
+import JSON5 from 'json5'
+
+/**
+ * md-editor renders model and user Markdown with raw HTML enabled and an identity
+ * `sanitize`, so `<img onerror>` would run in the app origin. Every MdPreview passes
+ * its output through here. A private instance keeps these hooks off the shared
+ * DOMPurify default that mermaid uses.
+ */
+const purify = createDOMPurify(window)
+
+// md-editor's own code-tab label handler; anything else in an inline handler is dropped.
+const CODE_TAB_ONCLICK =
+  /^this\.getRootNode\(\)\.querySelectorAll\('\.md-editor-codetab-[\w-]+'\)\.forEach\(e => e\.click\(\)\)$/
+
+purify.addHook('uponSanitizeAttribute', (node, data) => {
+  if (data.attrName === 'onclick' && node.nodeName === 'LABEL')
+    data.forceKeepAttr = CODE_TAB_ONCLICK.test(data.attrValue)
+})
+
+const CONFIG: Config & { RETURN_DOM: true } = {
+  // A <style> would restyle the whole app; a <form> could post anywhere.
+  FORBID_TAGS: ['style', 'form'],
+  RETURN_DOM: true,
+}
+
+/**
+ * md-editor evaluates an ```echarts fence with `new Function('return ' + text)`.
+ * Hand it plain JSON instead, so a chart option can describe data but never run code;
+ * a fence that is not a JSON5 object stays as text.
+ */
+function neutralizeCharts(root: HTMLElement) {
+  for (const chart of root.querySelectorAll<HTMLElement>('div.md-editor-echarts')) {
+    // Still streaming: md-editor skips it until the fence closes and renders again.
+    if (chart.dataset.closed === 'false') continue
+    try {
+      const option: unknown = JSON5.parse(chart.textContent ?? '')
+      if (!option || typeof option !== 'object') throw new TypeError('not an option object')
+      chart.textContent = JSON.stringify(option)
+    } catch {
+      chart.setAttribute('data-processed', '')
+    }
+  }
+}
+
+/** Sanitized body for callers that edit the DOM before serializing it once. */
+export function sanitizeMarkdownDom(html: string | Node): HTMLElement {
+  // RETURN_DOM hands back the parsed document's body.
+  const body = purify.sanitize(html, CONFIG) as HTMLElement
+  neutralizeCharts(body)
+  return body
+}
+
+export function sanitizeMarkdownHtml(html: string): string {
+  return sanitizeMarkdownDom(html).innerHTML
+}
+
+/** One sanitized top-level block: its HTML and the text the caller reads from it. */
+export interface SanitizedBlock {
+  html: string
+  text: string
+}
+
+/**
+ * Sanitizer for one document that is re-rendered as it grows. DOMPurify judges a node
+ * by itself and its ancestors, and every top-level block's ancestor is the body, so
+ * blocks can be sanitized one by one: a block unchanged since the previous render
+ * reuses its sanitized HTML and `textOf` result, and a streaming chunk only pays for
+ * the blocks it touched.
+ */
+export function createStreamingSanitizer(textOf: (block: Node) => string) {
+  let cache = new Map<string, SanitizedBlock>()
+  return (html: string): SanitizedBlock[] => {
+    // Parsing into an inert document runs nothing; only the sanitized copy is kept.
+    const blocks = new DOMParser().parseFromString(html, 'text/html').body.childNodes
+    const next = new Map<string, SanitizedBlock>()
+    const result: SanitizedBlock[] = []
+    for (const block of blocks) {
+      const key =
+        block instanceof Element ? block.outerHTML : `${block.nodeType}:${block.textContent}`
+      let clean = next.get(key) ?? cache.get(key)
+      if (!clean) {
+        const body = sanitizeMarkdownDom(block)
+        // Frozen: the entry is shared by every later render that reuses the block.
+        clean = Object.freeze({ html: body.innerHTML, text: textOf(body) })
+      }
+      next.set(key, clean)
+      result.push(clean)
+    }
+    cache = next
+    return result
+  }
+}

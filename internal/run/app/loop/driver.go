@@ -1,0 +1,161 @@
+package loop
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"log/slog"
+	"time"
+
+	"github.com/mochyai/mochy/internal/inject"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
+)
+
+// AttemptConfig is the run's frozen configuration, mapped field by field
+// by the host from the run's ConfigSnapshot; the loop never reads run.
+// Agent is the preset id and Mode the agent mode, stamped with Model on
+// every assistant node.
+type AttemptConfig struct {
+	Agent        string
+	Mode         string
+	Model        string
+	Thinking     kernel.ThinkingLevel
+	Instructions string
+	Selection    tool.Selection
+	// FgWindow is how long a delegated child stays in the foreground.
+	FgWindow time.Duration
+}
+
+// AttemptSpec is one attempt of run Run on Branch under Lease, whose
+// Key is kernel.WriterKey(Branch). Exec is the run's execution (RunExec).
+// RootRun, ParentRun and RootBranch are the run's lineage (ParentRun empty
+// for a root) and AdmitKey the key it was admitted under, which run pushes
+// down so nothing below it reads the run back.
+type AttemptSpec struct {
+	Run       kernel.RunID
+	Exec      kernel.ExecID
+	Owner     kernel.OwnerID
+	Tree      kernel.TreeID
+	Branch    kernel.BranchID
+	RootRun   kernel.RunID
+	ParentRun kernel.RunID
+	// RootBranch is the lineage root's branch; AdmitKey names the run's own
+	// first message in the inbox.
+	RootBranch kernel.BranchID
+	AdmitKey   string
+	Lease      kernel.LeaseRef
+	Canceled   bool
+	Config     AttemptConfig
+	// AutoBackground are the delegated children this attempt moved to the
+	// background because their foreground window ran out; their calls get
+	// the auto-background receipt.
+	AutoBackground []kernel.ExecID
+}
+
+// DriveInput is one Drive call. Drain is closed when the process starts
+// draining; the attempt then yields at its next boundary.
+type DriveInput struct {
+	Spec  AttemptSpec
+	Drain <-chan struct{}
+}
+
+// DriveKind is how Drive returned.
+type DriveKind string
+
+const (
+	// Parked: every open call waits for a settlement; Outcome lists them.
+	Parked DriveKind = "parked"
+	// Ended: the run ended; Outcome says done, length, budget or failed.
+	Ended DriveKind = "ended"
+	// Stopped: the user stopped the run and the attempt closed its calls.
+	Stopped DriveKind = "stopped"
+	// Yielded: the attempt left at a boundary for another process.
+	Yielded DriveKind = "yielded"
+	// LeaseLost: the fence moved; nothing more was written.
+	LeaseLost DriveKind = "lease_lost"
+)
+
+// DriveResult is what run records; the loop writes no run state.
+type DriveResult struct {
+	Kind       DriveKind
+	Outcome    domain.AttemptOutcome
+	Head       kernel.Seq
+	StreamUpTo kernel.Cursor
+}
+
+// Ports are what Drive reads and calls in other contexts; its writes go
+// through the Driver's own Writes.
+type Ports struct {
+	History     HistoryReader
+	Inputs      InputSource
+	Settlements SettlementReader
+	Tools       ToolCatalog
+	Worlds      WorldResolver
+	Execs       ToolExecs
+	Models      ModelBinder
+	Attachments Attachments
+	// Files checks for file changes before each model call; nil skips it.
+	Files FileChanges
+}
+
+// Options tune a Driver; the zero value works.
+type Options struct {
+	// NewNodeID mints assistant node ids; crypto-random when nil.
+	NewNodeID func() kernel.NodeID
+	// Registry decides which provider Extras history keeps.
+	Registry *wire.Registry
+	Log      *slog.Logger
+	// Clock times each round's thinking; the wall clock when nil.
+	Clock kernel.Clock
+	// Batches is the process's send-now registry; a Driver of its own
+	// when nil, which no send-now reaches.
+	Batches *Batches
+	// Instructors give every attempt system instructions after the run's
+	// own, in order.
+	Instructors []inject.Instructor
+}
+
+// Driver runs attempts. Exec is the tool executor.
+type Driver struct {
+	p        Ports
+	w        *Writes
+	contrib  []inject.Contributor
+	exec     toolrt.Exec
+	newNode  func() kernel.NodeID
+	registry *wire.Registry
+	log      *slog.Logger
+	clock    kernel.Clock
+	batches  *Batches
+	instr    []inject.Instructor
+}
+
+func NewDriver(p Ports, s Stores, contrib []inject.Contributor, exec toolrt.Exec, opt Options) *Driver {
+	d := &Driver{p: p, w: NewWrites(s), contrib: contrib, exec: exec, newNode: opt.NewNodeID,
+		registry: opt.Registry, log: opt.Log, clock: opt.Clock, batches: opt.Batches, instr: opt.Instructors}
+	if d.newNode == nil {
+		d.newNode = randomNodeID
+	}
+	if d.registry == nil {
+		d.registry = wire.NewRegistry()
+	}
+	if d.log == nil {
+		d.log = slog.Default()
+	}
+	if d.clock == nil {
+		d.clock = wallclock.Clock{}
+	}
+	if d.batches == nil {
+		d.batches = NewBatches()
+	}
+	return d
+}
+
+func randomNodeID() kernel.NodeID {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return kernel.NodeID("n" + hex.EncodeToString(b[:]))
+}

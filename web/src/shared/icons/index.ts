@@ -1,0 +1,245 @@
+import {
+  Activity01Icon,
+  Add01Icon,
+  AlertCircleIcon,
+  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  ArrowLeft02Icon,
+  ArrowRight01Icon,
+  ArrowRight02Icon,
+  ArrowUp01Icon,
+  ArrowUp02Icon,
+  ArrowUpRight01Icon,
+  BendToolIcon,
+  Bookmark02Icon,
+  BookOpenTextIcon,
+  BubbleChatQuestionIcon,
+  BulbChargingIcon,
+  Camera01Icon,
+  Cancel01Icon,
+  ChartHistogramIcon,
+  CloudDownloadIcon,
+  CloudUploadIcon,
+  Coffee02Icon,
+  ComputerIcon,
+  ComputerTerminal01Icon,
+  Copy01Icon,
+  DatabaseIcon,
+  Delete02Icon,
+  Download01Icon,
+  Download04Icon,
+  DragDropVerticalIcon,
+  File01Icon,
+  File02Icon,
+  FileAddIcon,
+  FileUnknownIcon,
+  FlashIcon,
+  Folder01Icon,
+  FolderAddIcon,
+  FolderOpenIcon,
+  FolderSearchIcon,
+  FolderTreeIcon,
+  FolderUploadIcon,
+  GitBranchIcon,
+  GitCommitHorizontalIcon,
+  GitForkIcon,
+  Globe02Icon,
+  Home03Icon,
+  Image01Icon,
+  ImageAdd01Icon,
+  KeyboardIcon,
+  LaptopIcon,
+  Layers01Icon,
+  Link01Icon,
+  LightbulbOffIcon,
+  LayoutListIcon,
+  ListViewIcon,
+  Loading03Icon,
+  Logout01Icon,
+  MapsLocation01Icon,
+  Menu01Icon,
+  Moon02Icon,
+  MoreVerticalIcon,
+  NotificationSquareIcon,
+  PackageIcon,
+  PaintBoardIcon,
+  PencilEdit01Icon,
+  PencilEdit02Icon,
+  PinIcon,
+  PinOffIcon,
+  PlayIcon,
+  ReloadIcon,
+  Remove01Icon,
+  ScanIcon,
+  SecurityCheckIcon,
+  ShieldQuestionMarkIcon,
+  ShieldXIcon,
+  Search01Icon,
+  Settings04Icon,
+  Share08Icon,
+  SidebarBottomIcon,
+  SidebarLeftIcon,
+  SidebarRightIcon,
+  SlidersHorizontalIcon,
+  SourceCodeIcon,
+  StopIcon,
+  StopWatchIcon,
+  Sun03Icon,
+  Task01Icon,
+  TerminalIcon,
+  TextSelectIcon,
+  TextWrapIcon,
+  Tick02Icon,
+  Unlink01Icon,
+  Upload04Icon,
+  UserIcon,
+  ViewIcon,
+  ViewOffIcon,
+  WifiDisconnected04Icon,
+  WorkflowSquare01Icon,
+} from '@hugeicons/core-free-icons'
+import { createHugeIcon } from './createHugeIcon'
+import {
+  cloudOutline,
+  cloudFilled,
+  serverOutline,
+  serverFilled,
+  settingsOutline,
+  settingsFilled,
+} from './navigationArtwork'
+
+export { default as CheckSquare } from './CheckSquareIcon.vue'
+export { default as MessageCircle, default as MessageSquare } from './ConversationIcon.vue'
+export { default as Send } from './SendIcon.vue'
+
+export const Activity = createHugeIcon('activity', Activity01Icon)
+export const AlertCircle = createHugeIcon('alert-circle', AlertCircleIcon)
+export const ArrowDownToLine = createHugeIcon('arrow-down-to-line', Download01Icon)
+export const ArrowLeft = createHugeIcon('arrow-left', ArrowLeft02Icon)
+export const ArrowRight = createHugeIcon('arrow-right', ArrowRight02Icon)
+export const ArrowUp = createHugeIcon('arrow-up', ArrowUp02Icon)
+export const ArrowUpRight = createHugeIcon('arrow-up-right', ArrowUpRight01Icon)
+export const BarChart3 = createHugeIcon('bar-chart3', ChartHistogramIcon)
+export const BookOpenText = createHugeIcon('book-open-text', BookOpenTextIcon)
+export const Bookmark = createHugeIcon('bookmark', Bookmark02Icon)
+export const Boxes = createHugeIcon('boxes', PackageIcon)
+export const Camera = createHugeIcon('camera', Camera01Icon)
+export const Check = createHugeIcon('check', Tick02Icon)
+export const ChevronDown = createHugeIcon('chevron-down', ArrowDown01Icon)
+export const ChevronLeft = createHugeIcon('chevron-left', ArrowLeft01Icon)
+export const ChevronRight = createHugeIcon('chevron-right', ArrowRight01Icon)
+export const ChevronUp = createHugeIcon('chevron-up', ArrowUp01Icon)
+export const Cloud = createHugeIcon('cloud', cloudOutline, cloudFilled)
+export const CloudDownload = createHugeIcon('cloud-download', CloudDownloadIcon)
+export const CloudUpload = createHugeIcon('cloud-upload', CloudUploadIcon)
+export const Code2 = createHugeIcon('code2', SourceCodeIcon)
+export const Coffee = createHugeIcon('coffee', Coffee02Icon)
+export const Copy = createHugeIcon('copy', Copy01Icon)
+export const Database = createHugeIcon('database', DatabaseIcon)
+export const Download = createHugeIcon('download', Download04Icon)
+export const Eye = createHugeIcon('eye', ViewIcon)
+export const EyeOff = createHugeIcon('eye-off', ViewOffIcon)
+export const File = createHugeIcon('file', File01Icon)
+export const FilePlus2 = createHugeIcon('file-plus2', FileAddIcon)
+export const FileQuestion = createHugeIcon('file-question', FileUnknownIcon)
+export const FileText = createHugeIcon('file-text', File02Icon)
+export const Folder = createHugeIcon('folder', Folder01Icon)
+export const FolderOpen = createHugeIcon('folder-open', FolderOpenIcon)
+export const FolderPlus = createHugeIcon('folder-plus', FolderAddIcon)
+export const FolderSearch = createHugeIcon('folder-search', FolderSearchIcon)
+export const FolderTree = createHugeIcon('folder-tree', FolderTreeIcon)
+export const FolderUp = createHugeIcon('folder-up', FolderUploadIcon)
+export const GitBranch = createHugeIcon('git-branch', GitBranchIcon)
+export const GitCommitHorizontal = createHugeIcon('git-commit-horizontal', GitCommitHorizontalIcon)
+export const GitFork = createHugeIcon('git-fork', GitForkIcon)
+export const Globe = createHugeIcon('globe', Globe02Icon)
+export const Globe2 = createHugeIcon('globe2', Globe02Icon)
+export const GripVertical = createHugeIcon('grip-vertical', DragDropVerticalIcon)
+export const Home = createHugeIcon('home', Home03Icon)
+export const Image = createHugeIcon('image', Image01Icon)
+export const ImagePlus = createHugeIcon('image-plus', ImageAdd01Icon)
+export const Keyboard = createHugeIcon('keyboard', KeyboardIcon)
+export const Laptop = createHugeIcon('laptop', LaptopIcon)
+export const Layers = createHugeIcon('layers', Layers01Icon)
+export const Link = createHugeIcon('link', Link01Icon)
+export const Lightbulb = createHugeIcon('bulb-charging', BulbChargingIcon)
+export const LightbulbOff = createHugeIcon('lightbulb-off', LightbulbOffIcon)
+/**
+ * Auto thinking: the native bulb-charging, full size, with a drawn A in its lower-right
+ * negative space. The A shares the 1.5 stroke, round joins and y=22 baseline; its
+ * crossbar meets both legs and stays clear of the bulb's open neck and base.
+ */
+export const LightbulbAuto = createHugeIcon('bulb-charging-auto', [
+  ...BulbChargingIcon,
+  [
+    'path',
+    {
+      d: 'M17.75 22L20 16.5L22.25 22M18.5682 20H21.4318',
+      stroke: 'currentColor',
+      strokeWidth: '1.5',
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      key: 'auto-a',
+    },
+  ],
+])
+export const ListChecks = createHugeIcon('list-checks', Task01Icon)
+export const LayoutList = createHugeIcon('layout-list', LayoutListIcon)
+export const ListEnd = createHugeIcon('list-end', ListViewIcon)
+export const Loader2 = createHugeIcon('loader2', Loading03Icon)
+export const LogOut = createHugeIcon('log-out', Logout01Icon)
+export const MapPinned = createHugeIcon('map-pinned', MapsLocation01Icon)
+export const Menu = createHugeIcon('menu', Menu01Icon)
+export const Minus = createHugeIcon('minus', Remove01Icon)
+export const Monitor = createHugeIcon('monitor', ComputerIcon)
+export const Moon = createHugeIcon('moon', Moon02Icon)
+export const MoreVertical = createHugeIcon('more-vertical', MoreVerticalIcon)
+export const Palette = createHugeIcon('palette', PaintBoardIcon)
+export const PanelBottom = createHugeIcon('panel-bottom', SidebarBottomIcon)
+export const PanelLeft = createHugeIcon('panel-left', SidebarLeftIcon)
+export const PanelRight = createHugeIcon('panel-right', SidebarRightIcon)
+export const Pencil = createHugeIcon('pencil', PencilEdit02Icon)
+export const PencilLine = createHugeIcon('pencil-line', PencilEdit01Icon)
+export const Pin = createHugeIcon('pin', PinIcon)
+export const PinOff = createHugeIcon('pin-off', PinOffIcon)
+export const Play = createHugeIcon('play', PlayIcon)
+export const Plus = createHugeIcon('plus', Add01Icon)
+export const RefreshCw = createHugeIcon('refresh-cw', ReloadIcon)
+export const RotateCcw = createHugeIcon('rotate-ccw', ReloadIcon)
+export const RotateCw = createHugeIcon('rotate-cw', ReloadIcon)
+export const Scan = createHugeIcon('scan', ScanIcon)
+export const Search = createHugeIcon('search', Search01Icon)
+export const Server = createHugeIcon('server', serverOutline, serverFilled)
+export const Settings = createHugeIcon('settings', settingsOutline, settingsFilled)
+export const Settings2 = createHugeIcon('settings2', Settings04Icon)
+export const Share2 = createHugeIcon('share2', Share08Icon)
+export const ShieldCheck = createHugeIcon('shield-check', SecurityCheckIcon)
+// One shield outline (ShieldCheck's) across states; only the mark inside changes.
+export const ShieldQuestion = createHugeIcon('shield-question', ShieldQuestionMarkIcon)
+export const ShieldX = createHugeIcon('shield-x', [
+  ...SecurityCheckIcon.slice(0, 1),
+  ...ShieldXIcon.slice(1),
+])
+export const SlidersHorizontal = createHugeIcon('sliders-horizontal', SlidersHorizontalIcon)
+export const Spline = createHugeIcon('spline', BendToolIcon)
+export const Square = createHugeIcon('square', StopIcon)
+export const SquareUnread = createHugeIcon('square-unread', [
+  ...NotificationSquareIcon.slice(0, 1),
+  ['circle', { cx: 18, cy: 6, r: 3.5, fill: 'currentColor', stroke: 'none' }],
+])
+export const SquareTerminal = createHugeIcon('square-terminal', ComputerTerminal01Icon)
+export const Sun = createHugeIcon('sun', Sun03Icon)
+export const Terminal = createHugeIcon('terminal', TerminalIcon)
+export const TerminalSquare = createHugeIcon('terminal-square', ComputerTerminal01Icon)
+export const TextSelect = createHugeIcon('text-select', TextSelectIcon)
+export const TextWrap = createHugeIcon('text-wrap', TextWrapIcon)
+export const MessageQuestion = createHugeIcon('message-question', BubbleChatQuestionIcon)
+export const Timer = createHugeIcon('timer', StopWatchIcon)
+export const Trash2 = createHugeIcon('trash2', Delete02Icon)
+export const Unlink = createHugeIcon('unlink', Unlink01Icon)
+export const Upload = createHugeIcon('upload', Upload04Icon)
+export const User = createHugeIcon('user', UserIcon)
+export const WifiOff = createHugeIcon('wifi-off', WifiDisconnected04Icon)
+export const Workflow = createHugeIcon('workflow', WorkflowSquare01Icon)
+export const X = createHugeIcon('x', Cancel01Icon)
+export const Zap = createHugeIcon('zap', FlashIcon)

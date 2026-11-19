@@ -1,0 +1,15 @@
+@import 'tailwindcss';
+
+/* Self-hosted display/body font (offline-safe, no CDN dependency) */
+@import '@fontsource-variable/plus-jakarta-sans';
+
+@variant dark (&:where(.dark, .dark *));
+
+@import './tokens/design-tokens.css';
+@import './utilities/custom-utilities.css';
+@import './base/base.css';
+@import './utilities/workspace-material.css';
+@import './utilities/message-bubble-surface.css';
+@import './utilities/tool-call.css';
+@import './utilities/config-chip.css';
+@import './utilities/switch.css';

@@ -1,0 +1,177 @@
+package loop_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+
+	einomodel "github.com/cloudwego/eino/components/model"
+	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
+)
+
+// turn is one scripted model response. hook runs when the turn is served.
+type turn struct {
+	text  string
+	calls []schema.ToolCall
+	stop  string
+	err   error
+	hook  func()
+	// block streams text, then holds the stream open until ctx ends.
+	block bool
+	// raw, when set, is streamed as is; Generate returns their concat.
+	raw []*schema.Message
+	// streamErr ends the stream with this error after the chunks.
+	streamErr error
+	// pace, when set, runs before raw frame i is delivered (a test clock
+	// moves there); it runs on the reader's goroutine.
+	pace func(i int)
+}
+
+func call(id, name, args string) schema.ToolCall {
+	return schema.ToolCall{ID: id, Type: "function", Function: schema.FunctionCall{Name: name, Arguments: args}}
+}
+
+var errScriptDone = errors.New("fake model: script exhausted")
+
+// fakeModel is a hand-written eino ToolCallingChatModel serving turns in
+// order. It records the messages of every request.
+type fakeModel struct {
+	mu     sync.Mutex
+	turns  []turn
+	inputs [][]*schema.Message
+}
+
+func (m *fakeModel) next(in []*schema.Message) (turn, error) {
+	m.mu.Lock()
+	m.inputs = append(m.inputs, append([]*schema.Message(nil), in...))
+	if len(m.turns) == 0 {
+		m.mu.Unlock()
+		return turn{}, errScriptDone
+	}
+	t := m.turns[0]
+	m.turns = m.turns[1:]
+	m.mu.Unlock()
+	if t.hook != nil {
+		t.hook()
+	}
+	return t, t.err
+}
+
+func (m *fakeModel) calls() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.inputs)
+}
+
+func (m *fakeModel) input(i int) []*schema.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.inputs[i]
+}
+
+func (m *fakeModel) Generate(_ context.Context, in []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
+	t, err := m.next(in)
+	if err != nil {
+		return nil, err
+	}
+	if t.raw != nil {
+		return schema.ConcatMessages(t.raw)
+	}
+	out := schema.AssistantMessage(t.text, t.calls)
+	out.ResponseMeta = &schema.ResponseMeta{FinishReason: t.stop}
+	return out, nil
+}
+
+// Stream sends the text in two chunks, then one chunk per call, then the
+// finish reason.
+func (m *fakeModel) Stream(ctx context.Context, in []*schema.Message, _ ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	t, err := m.next(in)
+	if err != nil {
+		return nil, err
+	}
+	if t.raw != nil && t.streamErr == nil {
+		return paced(schema.StreamReaderFromArray(t.raw), t.pace), nil
+	}
+	if t.block {
+		r, w := schema.Pipe[*schema.Message](1)
+		go func() {
+			defer w.Close()
+			w.Send(schema.AssistantMessage(t.text, nil), nil)
+			<-ctx.Done()
+			w.Send(nil, ctx.Err())
+		}()
+		return r, nil
+	}
+	chunks := slices.Clone(t.raw)
+	if t.text != "" {
+		h := len(t.text) / 2
+		chunks = append(chunks, schema.AssistantMessage(t.text[:h], nil), schema.AssistantMessage(t.text[h:], nil))
+	}
+	for i, c := range t.calls {
+		c.Index = &i
+		chunks = append(chunks, schema.AssistantMessage("", []schema.ToolCall{c}))
+	}
+	if t.streamErr != nil {
+		r, w := schema.Pipe[*schema.Message](len(chunks) + 1)
+		go func() {
+			defer w.Close()
+			for _, c := range chunks {
+				w.Send(c, nil)
+			}
+			w.Send(nil, t.streamErr)
+		}()
+		return paced(r, t.pace), nil
+	}
+	last := schema.AssistantMessage("", nil)
+	last.ResponseMeta = &schema.ResponseMeta{FinishReason: t.stop, Usage: &schema.TokenUsage{PromptTokens: 10}}
+	return schema.StreamReaderFromArray(append(chunks, last)), nil
+}
+
+// paced runs pace before each frame reaches the reader.
+func paced(sr *schema.StreamReader[*schema.Message], pace func(int)) *schema.StreamReader[*schema.Message] {
+	if pace == nil {
+		return sr
+	}
+	i := 0
+	return schema.StreamReaderWithConvert(sr, func(c *schema.Message) (*schema.Message, error) {
+		pace(i)
+		i++
+		return c, nil
+	})
+}
+
+func (m *fakeModel) WithTools([]*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+// fakeTool is a registered tool; the loop never runs it through eino, only
+// through Exec.
+type fakeTool struct {
+	name   string
+	traits tool.Traits
+}
+
+func (f fakeTool) Info(context.Context) (*schema.ToolInfo, error) {
+	return &schema.ToolInfo{Name: f.name, Desc: f.name}, nil
+}
+
+func (f fakeTool) InvokableRun(context.Context, string, ...einotool.Option) (string, error) {
+	return "", errors.New("fake tool: run through Exec only")
+}
+
+func (f fakeTool) Traits() tool.Traits { return f.traits }
+
+var _ toolrt.Tool = fakeTool{}
+
+// modelFailure is a final model error.
+type modelFailure struct{ kind agui.FailureKind }
+
+func (e modelFailure) Error() string                 { return "model failed: " + string(e.kind) }
+func (e modelFailure) FailureKind() agui.FailureKind { return e.kind }
+func (e modelFailure) Retryable() bool               { return false }

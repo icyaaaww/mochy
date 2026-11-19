@@ -1,0 +1,255 @@
+/* One material in three tiers: plate (working regions), raised (composer), popover
+ * (menus, dialogs, the floating mobile tab bar). Plate and popover are glass; raised is a
+ * near-opaque fill without blur, because a backdrop-filter would make it the backdrop root
+ * of the popovers it hosts, which could then blur only the composer and let the messages
+ * show through sharp. A plate whose own content carries glass (the chat frame: its
+ * connection banner) adds workspace-material-under: the same blur, on a layer beneath it. Colors come from the palette; the window light lives on the body
+ * only, so every pane shows the same lit scene through its glass. */
+:root {
+  --glass-filter: blur(18px) saturate(1.4);
+  /* The chat title bar's glass. Resolved here, so a pane that turns its own glass
+     off (the mobile sheet, for its slide) keeps the bar's. */
+  --header-glass: var(--glass-filter);
+  --workspace-plate: var(--plate);
+  --workspace-solid: var(--plate-solid);
+  --workspace-popup: var(--raised);
+  --workspace-shadow: inset 0 0 0 2px var(--rim-in), var(--elev-1);
+  --workspace-popup-shadow: inset 0 0 0 2px var(--rim-in), var(--elev-2);
+}
+.workspace-material,
+.workspace-raised,
+.workspace-popover {
+  background-color: var(--workspace-plate);
+  /* Faint dither hides gradient quantization through the glass. */
+  background-image: url('../../textures/material-dither.svg');
+  background-size: 128px 128px;
+  /* The rim and inset highlight must share the same outer box. A native border
+     shifts the rim inward and exposes a second contour in rounded app panels. */
+  border: 0 solid transparent;
+  box-shadow: var(--workspace-shadow);
+}
+.workspace-material,
+.workspace-popover {
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+/* Same picture (blurred scene, then the plate and its content), but the plate is no
+   backdrop root: glass inside it blurs what lies behind, not only tints it. */
+.workspace-material.workspace-material-under {
+  isolation: isolate;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.workspace-material-under::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+/* A line of text over scrolling messages: glass right under it, feathered out on every
+   side, so the rest of its row still shows what passes beneath. To fade it, set
+   --text-glass-opacity (and --text-glass-fade) rather than opacity: opacity on the host
+   would make it the backdrop root of its own glass, which would then pop, not fade. */
+.text-glass {
+  position: relative;
+  isolation: isolate;
+}
+.text-glass > *,
+.text-glass::before {
+  opacity: var(--text-glass-opacity, 1);
+  transition: opacity var(--text-glass-fade, 0s);
+}
+.text-glass::before {
+  /* The feather eases in, and runs longer than the blur, so the glass has no edge. */
+  --ramp-x: linear-gradient(
+    to right,
+    transparent,
+    rgb(0 0 0 / 0.08) 6px,
+    rgb(0 0 0 / 0.35) 12px,
+    rgb(0 0 0 / 0.8) 20px,
+    #000 28px,
+    #000 calc(100% - 28px),
+    rgb(0 0 0 / 0.8) calc(100% - 20px),
+    rgb(0 0 0 / 0.35) calc(100% - 12px),
+    rgb(0 0 0 / 0.08) calc(100% - 6px),
+    transparent
+  );
+  --ramp-y: linear-gradient(
+    transparent,
+    rgb(0 0 0 / 0.08) 5px,
+    rgb(0 0 0 / 0.35) 10px,
+    rgb(0 0 0 / 0.8) 17px,
+    #000 24px,
+    #000 calc(100% - 24px),
+    rgb(0 0 0 / 0.8) calc(100% - 17px),
+    rgb(0 0 0 / 0.35) calc(100% - 10px),
+    rgb(0 0 0 / 0.08) calc(100% - 5px),
+    transparent
+  );
+  content: '';
+  position: absolute;
+  inset: -16px -24px;
+  z-index: -1;
+  pointer-events: none;
+  /* Blur only: a tint would show as a patch on the plate when nothing is behind. */
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  -webkit-mask: var(--ramp-x), var(--ramp-y);
+  -webkit-mask-composite: source-in;
+  mask: var(--ramp-x), var(--ramp-y);
+  mask-composite: intersect;
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .text-glass::before {
+    background: hsl(var(--background));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+.workspace-raised {
+  background-color: var(--raised);
+}
+.workspace-popover {
+  background-color: var(--workspace-popup);
+  box-shadow: var(--workspace-popup-shadow);
+}
+/* One continuous 1px rim lit at 135°, rather than four differently colored borders.
+   Light: the far corner lets light through at half strength. It covers the outer pixel
+   of the 2px inset highlight, leaving a 1px inner line. material-rim lends the same
+   highlight and chamfer to a small control resting on a surface, not a tier itself. */
+.material-rim {
+  box-shadow:
+    inset 0 0 0 2px var(--rim-in),
+    var(--elev-contact);
+}
+.workspace-material::after,
+.workspace-raised::after,
+.workspace-popover::after,
+.material-rim::after {
+  content: '';
+  box-sizing: border-box;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    135deg,
+    var(--rim-light),
+    color-mix(in oklab, var(--rim-light), var(--rim-shade)),
+    var(--rim-far)
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+.workspace-material-flat::after,
+.chat-frame--immersive::after {
+  content: none;
+}
+.agent-popover-enter-active,
+.agent-popover-leave-active {
+  transition: opacity var(--motion-fade-duration) var(--motion-fade);
+}
+.agent-popover-enter-from,
+.agent-popover-leave-to {
+  opacity: 0;
+}
+@keyframes agent-popover-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-popover-enter-active,
+  .agent-popover-leave-active {
+    transition: none;
+  }
+}
+.workspace-material-flat {
+  border-color: transparent;
+  box-shadow: none;
+}
+@media (max-width: 767px) {
+  .workspace-material-mobile-flat::after {
+    content: none;
+  }
+  .workspace-material-mobile-flat {
+    border-color: transparent;
+    box-shadow: none;
+  }
+}
+/* A workspace list (conversations, Cloud Space, Containers) sits straight on the canvas on
+   desktop; on mobile it keeps its plate, since it slides over the conversation. The doubled class outranks the
+   reduced-transparency and no-backdrop fallbacks, which would otherwise paint it solid. */
+@media (min-width: 768px) {
+  .workspace-material.workspace-material-desktop-bare::after {
+    content: none;
+  }
+  .workspace-material.workspace-material-desktop-bare {
+    background: none !important;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  /* Its list runs edge to edge, flush with the search field, as in the prototype. A
+     classic (always-shown) scrollbar would take its own gutter out of the right edge, so
+     the list scrolls without one; wheel, trackpad and keyboard scrolling are unaffected. */
+  .workspace-material-desktop-bare .sidebar-list-bare {
+    scrollbar-width: none;
+  }
+  .workspace-material-desktop-bare .sidebar-list-bare::-webkit-scrollbar {
+    display: none;
+  }
+}
+html.no-shadow :is(.workspace-material, .workspace-raised, .workspace-popover) {
+  box-shadow: none !important;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .workspace-material,
+  .workspace-raised,
+  .workspace-popover {
+    background: var(--workspace-solid) !important;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .workspace-material-under::before {
+    content: none;
+  }
+}
+@supports not ((backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px))) {
+  .workspace-material,
+  .workspace-popover {
+    background: var(--workspace-solid);
+  }
+}
+@media (forced-colors: active) {
+  .workspace-material-under::before,
+  .workspace-material::after,
+  .workspace-raised::after,
+  .workspace-popover::after {
+    content: none;
+  }
+  .workspace-material,
+  .workspace-raised,
+  .workspace-popover {
+    background: Canvas !important;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

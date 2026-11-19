@@ -1,0 +1,503 @@
+/* md-editor 背景透明 */
+.markdown-content {
+  --md-bk-color: transparent !important;
+}
+
+/* 思考内容的 markdown 样式 */
+.reasoning-markdown-content {
+  --md-bk-color: transparent !important;
+}
+
+.reasoning-markdown-content :deep(.md-editor),
+.reasoning-markdown-content :deep(.md-editor-dark),
+.reasoning-markdown-content :deep(.md-editor-preview-wrapper),
+.reasoning-markdown-content :deep(.md-editor-preview) {
+  background: transparent !important;
+}
+
+.reasoning-markdown-content :deep(.md-editor-preview) {
+  word-break: break-word;
+  /* 接入品牌字体，覆盖 md-editor-v3 内置的系统字体栈；code/pre 自带 monospace 不受影响 */
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  line-height: 1.25rem;
+  &,
+  & :is(p, li, h1, h2, h3, h4, h5, h6) {
+    color: var(--ink-3);
+  }
+}
+
+/* Everything inside a thought sits on its 12 base. md-editor fixes code blocks at 14,
+   grows headings by em and gives inline code and quotes their own line heights;
+   here headings step one size above the base and the rest keeps the base. */
+.reasoning-markdown-content :deep(.md-editor-preview :is(p, li, blockquote, code)) {
+  line-height: inherit;
+}
+.reasoning-markdown-content :deep(.md-editor-preview :is(h1, h2, h3, h4, h5, h6)) {
+  margin: 0.75rem 0 0.25rem;
+  font-size: var(--text-xs);
+  line-height: 1.25rem;
+  font-weight: 600;
+}
+.reasoning-markdown-content :deep(.md-editor-preview :is(h1, h2, h3)) {
+  font-size: var(--text-sm);
+}
+.reasoning-markdown-content :deep(.md-editor-preview .md-editor-code pre code) {
+  font-size: var(--text-xs);
+  line-height: 1.25rem;
+}
+
+.markdown-content :deep(.md-editor),
+.markdown-content :deep(.md-editor-dark),
+.markdown-content :deep(.md-editor-preview-wrapper),
+.markdown-content :deep(.md-editor-preview) {
+  background: transparent !important;
+}
+
+/* MdPreview 默认 width: 100%。气泡本身又按内容收缩时会形成循环宽度，
+   短消息可能被压到最小内容宽度；这里让预览按内容取宽，再交给气泡上限截断。 */
+.markdown-content :deep(.md-editor) {
+  width: max-content;
+  max-width: 100%;
+}
+
+.markdown-content :deep(.md-editor-preview) {
+  word-break: break-word;
+  /* 接入品牌字体，覆盖 md-editor-v3 内置的系统字体栈；code/pre 自带 monospace 不受影响 */
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+
+/* 标题、段落、强调都落在设计系统的字号阶梯上：h1=display、h2=title、h3=heading、其余=body 加粗。
+   md-editor 默认按 em 放大标题却继承正文的 22px 绝对行高，换行会上下重叠；
+   p/li 被主题的 1.6 覆盖（正文成了 22.4px），改回继承容器行高。 */
+.markdown-content :deep(.md-editor-preview :is(p, li)) {
+  line-height: inherit;
+}
+
+.markdown-content :deep(.md-editor-preview :is(h1, h2, h3, h4, h5, h6)) {
+  margin: 1rem 0 0.5rem;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: 600;
+}
+
+.markdown-content :deep(.md-editor-preview h1) {
+  font-size: var(--text-2xl);
+  line-height: var(--text-2xl--line-height);
+}
+
+.markdown-content :deep(.md-editor-preview h2) {
+  font-size: var(--text-xl);
+  line-height: var(--text-xl--line-height);
+}
+
+.markdown-content :deep(.md-editor-preview h3) {
+  font-size: var(--text-base);
+  line-height: var(--text-base--line-height);
+}
+
+.markdown-content :deep(.md-editor-preview :is(strong, b)) {
+  font-weight: 600;
+}
+
+.markdown-content :deep(.md-editor-preview > :first-child) {
+  margin-top: 0 !important;
+}
+
+.markdown-content :deep(.md-editor-preview > :last-child) {
+  margin-bottom: 0 !important;
+}
+
+/* 用户消息 - 跟随主题（中性 muted 底，与 AI 消息一致）*/
+.user-content :deep(.md-editor-preview) {
+  &,
+  & :is(p, li, h1, h2, h3, h4, h5, h6, strong, em, blockquote, a) {
+    color: var(--ink) !important;
+  }
+}
+
+.user-content :deep(.md-editor-preview code) {
+  background: var(--fill-1) !important;
+  color: var(--ink) !important;
+}
+
+.user-content :deep(.md-editor-preview blockquote) {
+  border-color: hsl(var(--border)) !important;
+  color: var(--ink-2) !important;
+}
+
+/* AI 消息 - 跟随主题 */
+.assistant-content :deep(.md-editor-preview) {
+  &,
+  & :is(p, li, h1, h2, h3, h4, h5, h6) {
+    color: var(--ink);
+  }
+}
+
+.assistant-content :deep(.md-editor-preview blockquote) {
+  border-color: hsl(var(--border));
+  color: var(--ink-2);
+}
+
+/* 列表样式 */
+.markdown-content :deep(.md-editor-preview ul) {
+  list-style-type: disc !important;
+  padding-left: 1.5em !important;
+}
+
+.markdown-content :deep(.md-editor-preview ol) {
+  list-style-type: decimal !important;
+  padding-left: 1.5em !important;
+}
+
+.markdown-content :deep(.md-editor-preview ul ul) {
+  list-style-type: circle !important;
+}
+.markdown-content :deep(.md-editor-preview ul ul ul) {
+  list-style-type: square !important;
+}
+.markdown-content :deep(.md-editor-preview li) {
+  display: list-item !important;
+}
+
+/* 任务列表 */
+.markdown-content :deep(.md-editor-preview ul.contains-task-list),
+.markdown-content :deep(.md-editor-preview li.task-list-item) {
+  list-style-type: none !important;
+}
+
+.markdown-content :deep(.task-list-item-checkbox) {
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  width: 14px !important;
+  height: 14px !important;
+  border: 1.5px solid hsl(var(--muted-foreground) / 0.4) !important;
+  border-radius: 2px !important;
+  margin-right: 8px !important;
+  vertical-align: middle !important;
+  cursor: pointer !important;
+  position: relative !important;
+  background: transparent !important;
+}
+
+.markdown-content :deep(.task-list-item-checkbox:checked) {
+  border-color: hsl(var(--foreground) / 0.5) !important;
+}
+
+.markdown-content :deep(.task-list-item-checkbox:checked)::after {
+  content: '' !important;
+  position: absolute !important;
+  left: 3.5px !important;
+  top: 0.5px !important;
+  width: 4px !important;
+  height: 8px !important;
+  border: solid hsl(var(--foreground) / 0.7) !important;
+  border-width: 0 1.5px 1.5px 0 !important;
+  transform: rotate(45deg) !important;
+}
+
+/* 代码块 */
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview .code-block) {
+  border-radius: 0.5rem !important;
+  overflow: hidden !important;
+  margin: 0.75rem 0 !important;
+}
+
+/* 代码块：去掉独立 header，融入代码块内部（回答与思考同一套） */
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview .md-editor-code) {
+  position: relative !important;
+}
+
+/* 禁用 details 折叠功能 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview details.md-editor-code) {
+  pointer-events: none !important;
+}
+
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview details.md-editor-code > *) {
+  pointer-events: auto !important;
+}
+
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code .md-editor-code-head) {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  height: auto !important;
+  padding: 8px 12px !important;
+  background: transparent !important;
+  border-radius: 0 !important;
+  z-index: 10 !important;
+  display: flex !important;
+  justify-content: flex-end !important;
+  align-items: center !important;
+  cursor: default !important;
+  pointer-events: none !important;
+}
+
+/* 隐藏装饰性的三个彩色圆点 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code-head .md-editor-code-flag > span) {
+  display: none !important;
+}
+
+/* 隐藏折叠按钮 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code-head .md-editor-collapse-tips) {
+  display: none !important;
+}
+
+/* 语言标识样式 - 绝对定位到左侧 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code-head .md-editor-code-lang) {
+  position: absolute !important;
+  left: 1em !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  font-size: 11px !important;
+  color: var(--ink-2) !important;
+  line-height: 1 !important;
+  text-transform: uppercase !important;
+  font-weight: 400 !important;
+  letter-spacing: 0.5px !important;
+}
+
+/* 复制按钮容器 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code-head .md-editor-code-action) {
+  margin-right: 0 !important;
+  pointer-events: auto !important;
+}
+
+/* 复制按钮：图标模式（customIcon 注入 Hugeicons），提示文字在 data-tips 里 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code .md-editor-code-head .md-editor-copy-button) {
+  display: grid !important;
+  place-items: center !important;
+  min-width: 24px !important;
+  height: 24px !important;
+  border-radius: 4px !important;
+  transition:
+    opacity var(--motion-fade-duration) var(--motion-fade),
+    background-color var(--motion-fade-duration) var(--motion-fade),
+    transform var(--motion-fade-duration) var(--motion-fade) !important;
+  opacity: 0.4 !important;
+  color: var(--ink-2) !important;
+  user-select: none !important;
+  pointer-events: auto !important;
+  cursor: pointer !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(
+    .md-editor-preview .md-editor-code .md-editor-code-head .md-editor-copy-button .md-editor-icon
+  ) {
+  width: 14px !important;
+  height: 14px !important;
+}
+
+/* 不要 md-editor 自带的悬浮气泡 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code .md-editor-code-head .md-editor-copy-button::before),
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code .md-editor-code-head .md-editor-copy-button::after) {
+  display: none !important;
+}
+
+/* 只在悬浮按钮本身时才亮起 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code .md-editor-code-head .md-editor-copy-button:hover) {
+  background-color: var(--fill-1) !important;
+  opacity: 1 !important;
+}
+
+/* 点击时的视觉反馈 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code .md-editor-code-head .md-editor-copy-button:active) {
+  transform: scale(0.9) !important;
+  opacity: 0.8 !important;
+}
+
+/* 复制成功后图标换成文字 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(
+    .md-editor-preview
+      .md-editor-code
+      .md-editor-code-head
+      .md-editor-copy-button[data-tips='已复制！']
+  ) {
+  padding: 0 8px !important;
+  opacity: 1 !important;
+}
+
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(
+    .md-editor-preview
+      .md-editor-code
+      .md-editor-code-head
+      .md-editor-copy-button[data-tips='已复制！']
+      .md-editor-icon
+  ) {
+  display: none !important;
+}
+
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(
+    .md-editor-preview
+      .md-editor-code
+      .md-editor-code-head
+      .md-editor-copy-button[data-tips='已复制！']::before
+  ) {
+  content: attr(data-tips) !important;
+  display: block !important;
+  position: static !important;
+  visibility: visible !important;
+  transform: none !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+  background: none !important;
+  font-size: 11px !important;
+  line-height: 24px !important;
+  color: var(--ink-2) !important;
+}
+
+/* 代码块 body 增加顶部 padding 给 header 留空间 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code pre code) {
+  padding-top: 2.5em !important;
+  border-radius: 0.5rem !important;
+}
+
+/* 行号位置也相应下移，跳过 header 区域 */
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview .md-editor-code pre code span[rn-wrapper]) {
+  top: 2.5em !important;
+}
+
+/* 代码块整体圆角 */
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview .md-editor-code pre) {
+  border-radius: 0.5rem !important;
+  margin: 0 !important;
+}
+
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview .code-block > *),
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview .code-block pre) {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview pre) {
+  border-radius: 0 !important;
+  margin: 0 !important;
+}
+
+/* 表格 */
+.markdown-content :deep(.md-editor-preview table th),
+.markdown-content :deep(.md-editor-preview table td) {
+  border-color: hsl(var(--border));
+}
+
+/* 链接 — 接入品牌色，覆盖 md-editor 写死的蓝/绿（蓝本 §2.2 Accent Link = primary）*/
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview a) {
+  color: hsl(var(--primary)) !important;
+  font-weight: 500 !important;
+  /* md-editor sets links inline-flex at line-height 1: a wrapped title packs into one
+     box, its lines tighter than the text around it. A link is text: it wraps as text. */
+  display: inline;
+  line-height: inherit;
+}
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview a:hover) {
+  color: hsl(var(--primary)) !important;
+  text-decoration: underline !important;
+}
+
+/* 行内 code — assistant 侧补齐（user 侧已在上方覆盖），统一中性玻璃底 */
+.assistant-content :deep(.md-editor-preview code) {
+  background: var(--fill-1) !important;
+  color: var(--ink) !important;
+}
+
+/* 表格 — 表头轻 surface 底 + 加粗，斑马纹/hover 跟随 token，去掉写死色 */
+.markdown-content :deep(.md-editor-preview table th) {
+  background: var(--fill-1) !important;
+  font-weight: 600 !important;
+  text-align: left !important;
+}
+.markdown-content :deep(.md-editor-preview table tr) {
+  background-color: transparent !important;
+}
+.markdown-content :deep(.md-editor-preview table tr:nth-child(2n)) {
+  background-color: var(--fill-1) !important;
+}
+.markdown-content :deep(.md-editor-preview table tbody tr:hover) {
+  background-color: var(--fill-2) !important;
+}
+
+/* 标题底边线 — 轻量化为 token hairline（默认色在玻璃上偏重）*/
+.markdown-content :deep(.md-editor-preview h1),
+.markdown-content :deep(.md-editor-preview h2) {
+  border-bottom-color: var(--edge) !important;
+}
+
+/* 图片 */
+.markdown-content :deep(.md-editor-preview img) {
+  border-radius: 0.5rem;
+  max-width: min(320px, 100%);
+  max-height: 240px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+/* 水平线 */
+.markdown-content :deep(.md-editor-preview hr) {
+  border-color: hsl(var(--border));
+}
+
+/* 图片展示。宽度贴着图片：它是消息菜单的表面，菜单的 ⋯ 挂在它的边上。 */
+.images-container {
+  width: fit-content;
+  /* Its side margins reach 4px past the row's each way. */
+  max-width: calc(100% + 8px);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 6px 6px 8px;
+  margin: -4px -4px -2px;
+}
+
+.image-strip-animate {
+  animation:
+    image-strip-rise var(--motion-layout-duration) var(--motion-flow-layout) backwards,
+    message-surface-fade var(--motion-fade-duration) var(--motion-flow-fade) backwards;
+  animation-delay: var(--entry-delay, 0ms);
+}
+
+@keyframes image-strip-rise {
+  from {
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-strip-animate {
+    animation: none;
+  }
+}
+
+/* First-line reveal hides whole glyphs without slicing their antialiased ink. */
+:global(::highlight(first-text-pending)) {
+  color: transparent;
+  text-shadow: none;
+  text-decoration-color: transparent;
+}
+
+/* The cursor must not precede the suffix hidden by the first-text guard. */
+[data-first-text-pending] .stream-cursor {
+  visibility: hidden;
+}

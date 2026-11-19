@@ -1,0 +1,476 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"math"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/cloudwego/eino/adk"
+	einomodel "github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/egress"
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+// failoverAttempts bounds eino's failover far above any call's retries and
+// switches: a user may switch back to a spent channel, so no count of the
+// channels bounds a chain; Decide ends it when no channel is left. Retries
+// and switches both go through GetFailoverModel: the same candidate again
+// is a retry, another one a switch.
+const failoverAttempts = math.MaxInt
+
+// stateWrite bounds a health or route write, which outlives the call.
+const stateWrite = 5 * time.Second
+
+var (
+	errNoNextCandidate = errors.New("model: no next candidate")
+	// errSkipped is a retry wait or a call the user cut short to switch.
+	errSkipped = errors.New("channel skipped by the user")
+)
+
+// call is the channel chain of one Bound: every wrapper and the failover
+// config share it. ADK calls the wrapper to start a round and again after
+// GetFailoverModel for each retry and switch; pending tells them apart.
+type call struct {
+	r     *Router
+	spec  CallSpec
+	model domain.ModelID
+	skip  *skip
+
+	mu sync.Mutex
+	domain.RouteCursor
+	lastErr           error
+	logicalID         string
+	sequence          int
+	inner             *domain.RouteCursor
+	innerPending      bool
+	innerDecision     domain.Decision
+	fresh             bool
+	pending           bool
+	verdict           domain.Decision
+	dest              int
+	destUser          bool // dest is the provider a switch named
+	claimed           bool // the branch's row holds this run's chain
+	machineRetry      bool // a computer path failed and the next retry announces its reconnect phases
+	machineRecovering bool
+	tools             []*schema.ToolInfo
+
+	media mediaState // has its own lock: media I/O runs outside mu
+}
+
+// Bind resolves the route and starts the chain once (domain.StartChain),
+// and returns the current candidate's wrapper with a failover config
+// sharing the chain; Release forgets the call for SwitchNow. Besides store
+// errors it returns a CallError: of kind no_model_channel when nothing can
+// be called, unknown_channel or no_other_channel when a continue's switch
+// cannot start, unavailable when the branch's channel is gone with nothing
+// else to call.
+func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
+	route, in, model, err := r.resolve(ctx, spec.Owner, spec.Model, spec.Branch, spec.Thinking, true)
+	if err != nil && !errors.Is(err, domain.ErrNoCandidate) && !errors.Is(err, domain.ErrNoReadyCandidate) {
+		return Bound{}, err
+	}
+	c := &call{r: r, spec: spec, model: model, skip: newSkip(), fresh: true, RouteCursor: domain.RouteCursor{Candidates: route.Candidates, Manual: in.Manual, Failures: in.Failures, Policy: r.opts.policy}}
+	gone, serr := c.place(in.Route)
+	var goneErr *domain.ChannelGoneError
+	switch {
+	case errors.As(serr, &goneErr) || serr != nil && err == nil:
+		return Bound{}, startError(serr)
+	case err != nil:
+		return Bound{}, noChannel(err)
+	}
+	if st := in.Route; st != nil && sameChannel(st.Channel, c.Candidates[c.At]) {
+		c.claimed = st.Run == spec.Run && st.Admit == spec.Admit && !st.Switch
+	}
+	c.enter(c.r.opts.clock.Now())
+	if err := c.restoreInner(in.Route); err != nil {
+		return Bound{}, err
+	}
+	if gone != nil {
+		c.notifySwitch(Fallback{From: *gone, To: c.Candidates[c.At].Ref(), Reason: domain.ReasonChannelUnavailable,
+			Attempt: c.At, Err: &domain.ChannelGoneError{Channel: *gone}})
+	}
+	return Bound{Model: &candidateModel{c: c}, Release: r.live.add(spec, c),
+		Failover: &adk.ModelFailoverConfig[*schema.Message]{MaxRetries: failoverAttempts,
+			ShouldFailover: c.shouldFailover, GetFailoverModel: c.failoverModel}}, nil
+}
+
+func sameChannel(r domain.ChannelRef, c domain.Candidate) bool {
+	return c.Matches(r)
+}
+
+// place starts the chain on the candidates from state s: Bind's recorded
+// one, or a later round's own chain. It returns the recorded channel when
+// it is gone. Caller holds mu, or owns the call alone.
+func (c *call) place(s *domain.RouteState) (*domain.ChannelRef, error) {
+	st, err := domain.StartChain(c.Candidates, s, domain.Caller{Run: c.spec.Run, Admit: c.spec.Admit, Model: c.model,
+		Manual: c.Manual})
+	if err != nil {
+		return nil, err
+	}
+	c.At, c.Spent, c.Chosen = st.At, st.Failed, st.Chosen
+	if c.Failures == nil {
+		c.Failures = map[string]time.Time{}
+	}
+	return st.Gone, nil
+}
+
+// Entering a new public candidate also clears its last user-facing error.
+func (c *call) enter(now time.Time) {
+	c.RouteCursor.Enter(now)
+	c.lastErr = nil
+}
+
+// next is the candidate of this attempt: the same one after a retry, which
+// waits out its backoff first; the one a switch moved to; or, for a round
+// after the first, the current one again unless it can no longer serve.
+func (c *call) nextOuter(ctx context.Context) (domain.Candidate, error) {
+	c.mu.Lock()
+	if c.pending {
+		c.pending = false
+		cand, wait := c.Candidates[c.At], c.Calls > 0
+		c.mu.Unlock()
+		if wait {
+			return cand, c.before(ctx, cand)
+		}
+		return cand, nil
+	}
+	fresh := c.fresh
+	c.fresh = false
+	c.mu.Unlock()
+	if !fresh {
+		if err := c.reload(ctx); err != nil {
+			return domain.Candidate{}, err
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Candidates[c.At], nil
+}
+
+// reload resolves the route again for a round after the first, so a
+// channel disabled meanwhile applies at once (D-model-app-28), and places
+// the round on the chain.
+func (c *call) reload(ctx context.Context) error {
+	route, in, _, err := c.r.resolve(ctx, c.spec.Owner, c.model, "", c.spec.Thinking, true)
+	if errors.Is(err, domain.ErrNoCandidate) || errors.Is(err, domain.ErrNoReadyCandidate) {
+		return noChannel(err)
+	}
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	prev := c.Candidates[c.At]
+	st := c.routeState()
+	c.Candidates, c.Manual, c.Failures = route.Candidates, in.Manual, in.Failures
+	gone, err := c.place(&st)
+	if err != nil {
+		c.mu.Unlock()
+		return startError(err)
+	}
+	var fb *Fallback
+	if !sameChannel(prev.Ref(), c.Candidates[c.At]) {
+		c.claimed = false
+		if gone != nil {
+			fb = &Fallback{From: *gone, To: c.Candidates[c.At].Ref(), Reason: domain.ReasonChannelUnavailable,
+				Attempt: c.At, Err: &domain.ChannelGoneError{Channel: *gone}}
+		}
+	}
+	c.enter(c.r.opts.clock.Now())
+	err = c.restoreInner(&st)
+	c.mu.Unlock()
+	if fb != nil {
+		c.notifySwitch(*fb)
+	}
+	return err
+}
+
+// before announces a retry on cand and waits out its backoff; a switch the
+// user asks for from this channel during the wait ends it with errSkipped.
+func (c *call) before(ctx context.Context, cand domain.Candidate) error {
+	c.mu.Lock()
+	phase := ""
+	reason := RetryRequestFailed
+	delay := c.delay(c.Policy, c.Calls)
+	if c.machineRetry {
+		reason = RetryMachineDisconnected
+		phase = "waiting"
+		delay = 0
+		c.machineRetry = false
+		c.machineRecovering = true
+	}
+	r := Retry{Reason: reason, Phase: phase, Attempt: c.Calls, MaxRetries: c.Budget, Channel: cand.Ref(),
+		Switchable: c.switchableLocked(), Err: c.lastErr, Delay: delay}
+	c.mu.Unlock()
+	c.notifyRetry(r)
+	if phase != "" {
+		c.notifyRetry(Retry{Reason: RetryMachineDisconnected, Phase: "retrying", Attempt: r.Attempt,
+			MaxRetries: r.MaxRetries, Channel: r.Channel, Switchable: r.Switchable, Err: r.Err})
+		return nil
+	}
+	return c.wait(ctx, cand.Key, r.Delay)
+}
+
+func (c *call) wait(ctx context.Context, key string, delay time.Duration) error {
+	left, cause := c.remaining()
+	if cause != nil && left <= delay {
+		delay = left
+	} else {
+		cause = nil
+	}
+	t := c.r.opts.clock.NewTimer(delay)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C():
+			return cause
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-c.skip.ch:
+			if c.skip.applies(key) {
+				return errSkipped
+			}
+		}
+	}
+}
+
+// switchableLocked: the user may switch now, a call on a branch with
+// another channel left.
+func (c *call) switchableLocked() bool {
+	return c.spec.Branch != "" && domain.NextFrom(c.Candidates, c.At, c.Spent) >= 0
+}
+
+// destLocked is where giving the current channel up moves the call: the
+// provider a switch named, else the next channel from the top not spent
+// nor in gone; -1 when none is left. Caller holds mu.
+func (c *call) destLocked(skipped bool, gone map[string]bool) (int, bool) {
+	if skipped {
+		if to := c.skip.target(); to != "" {
+			i := slices.IndexFunc(c.Candidates, func(cd domain.Candidate) bool { return cd.Key == to })
+			if i >= 0 && i != c.At {
+				return i, true
+			}
+		}
+	}
+	spent := c.Spent
+	if len(gone) > 0 {
+		spent = maps.Clone(c.Spent)
+		maps.Copy(spent, gone)
+	}
+	return domain.NextFrom(c.Candidates, c.At, spent), false
+}
+
+// failed judges a failed attempt on cand once (domain.Decide) and keeps
+// the decision for ShouldFailover and GetFailoverModel, which never judge
+// it apart. err is the attempt's error; it returns the one the call ends
+// with when it ends: a skip ends with the channel's own last failure, and
+// a stop carries how the run stopped.
+func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failure, err error) error {
+	now := c.r.opts.clock.Now()
+	c.mu.Lock()
+	var transportErr *egress.Error
+	if errors.As(err, &transportErr) && transportErr.Reason == egress.ReasonExecutorLost {
+		c.machineRetry = true
+	}
+	public := c.Candidates[c.At]
+	if left, cause := c.remaining(); cause != nil && left <= 0 && ctx.Err() == nil {
+		if cause == errRouteTimeout {
+			c.verdict = domain.Decision{}
+			c.mu.Unlock()
+			return &CallError{Class: domain.FailUnavailable, Err: cause}
+		}
+		err = publicFailure(&CallError{Class: domain.FailUnavailable, Err: cause}, domain.FailUnavailable)
+		cand = public
+		c.inner = nil
+		c.claimed = false
+		f = domain.Failure{Class: domain.FailUnavailable}
+	}
+	f.Skipped = f.Skipped || c.skip.take(public.Key)
+	if c.inner != nil {
+		if !f.Skipped && f.Setup != domain.ReasonCreditsExhausted {
+			slog.WarnContext(ctx, "model source failed", "source", cand.Channel, "upstream", cand.Upstream, "err", err)
+			d, state := c.judgeSource(cand, f, now)
+			if d.Blame {
+				defer c.markFailed(ctx, cand, now)
+			}
+			if d.Verdict != domain.Stop {
+				c.mu.Unlock()
+				if state != nil {
+					c.saveRoute(ctx, *state)
+				}
+				return publicFailure(err, f.Class)
+			}
+			if !f.Infra && !f.Local && f.Class != domain.FailContextOverflow {
+				f = domain.Failure{Class: domain.FailUnavailable}
+			}
+		}
+		err = publicFailure(err, f.Class)
+		cand = public
+		c.inner = nil
+		c.claimed = false
+	}
+
+	switch {
+	case f.Skipped && c.lastErr != nil:
+		err = c.lastErr
+	case !f.Skipped:
+		c.lastErr = err
+		slog.WarnContext(ctx, "model call failed", "channel", cand.Channel, "upstream", cand.Upstream, "err", err)
+	}
+	// A failed path takes every channel sent from it along: the next one
+	// is sent from elsewhere.
+	var path map[string]bool
+	if f.Path != "" && !f.Skipped {
+		path = domain.SentFrom(c.Candidates, cand.Location)
+	}
+	dest, user := c.destLocked(f.Skipped, path)
+	d := c.Judge(f, dest, now)
+	if d.Verdict != domain.Retry {
+		c.machineRetry = false
+		c.machineRecovering = false
+	}
+	c.verdict, c.dest, c.destUser = d, dest, user
+	if d.Inline {
+		c.media.refuse(cand.Channel)
+	}
+	giveUp := d.Verdict == domain.Switch || d.Verdict == domain.Stop
+	if d.Path {
+		maps.Copy(c.Spent, path)
+	}
+	var save *domain.RouteState
+	if d.Verdict == domain.Stop {
+		// With no channel left the channel joins the spent, and continuing
+		// starts over from the top; stopped by hand with channels left it
+		// does not, and continuing stays on it.
+		s := c.stateLocked()
+		if d.Stop == domain.StopChannelFailed {
+			s.Failed = slices.DeleteFunc(s.Failed, func(k string) bool { return k == cand.HealthKey() })
+		}
+		save = &s
+	}
+	c.mu.Unlock()
+	if giveUp && d.Blame {
+		c.markFailed(ctx, cand, now)
+	}
+	if save != nil {
+		c.saveRoute(ctx, *save)
+	}
+	var ce *CallError
+	if d.Verdict == domain.Stop && errors.As(err, &ce) {
+		cp := *ce
+		cp.Stop = &CallStop{Kind: d.Stop, Channel: cand.Ref(), At: now}
+		err = &cp
+	}
+	return err
+}
+
+// shouldFailover follows the failed attempt's decision.
+func (c *call) shouldFailover(ctx context.Context, _ *schema.Message, _ error) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := c.verdict.Verdict
+	if c.innerPending {
+		v = c.innerDecision.Verdict
+	}
+	return ctx.Err() == nil && (v == domain.Retry || v == domain.Switch)
+}
+
+// failoverModel is the same candidate again for a retry, the next one for a
+// switch (announced and recorded). It takes the decision: it is for the
+// failure that produced it, not for a later error.
+func (c *call) failoverModel(ctx context.Context, _ *adk.FailoverContext[*schema.Message]) (
+	einomodel.BaseChatModel, []*schema.Message, error) {
+	c.mu.Lock()
+	if c.innerPending {
+		tools := c.tools
+		c.mu.Unlock()
+		return &candidateModel{c: c, tools: tools}, nil, nil
+	}
+	d := c.verdict
+	if d.Verdict != domain.Retry && d.Verdict != domain.Switch {
+		c.mu.Unlock()
+		return nil, nil, errNoNextCandidate
+	}
+	c.verdict = domain.Decision{}
+	var fb *Fallback
+	var save domain.RouteState
+	if d.Verdict == domain.Switch {
+		f := c.advanceLocked(d)
+		fb, save = &f, c.stateLocked()
+	}
+	c.pending = true
+	tools := c.tools
+	c.mu.Unlock()
+	if fb != nil {
+		c.notifySwitch(*fb)
+		c.saveRoute(ctx, save)
+	}
+	return &candidateModel{c: c, tools: tools}, nil, nil
+}
+
+// advanceLocked moves the call to its destination after giving a channel
+// up with d and returns the move's announcement. A provider the user named
+// is their choice, spent or not. Caller holds mu.
+func (c *call) advanceLocked(d domain.Decision) Fallback {
+	fb := Fallback{From: c.Candidates[c.At].Ref(), To: c.Candidates[c.dest].Ref(), Reason: d.Reason, Attempt: c.dest}
+	if d.Reason != domain.ReasonSkipped {
+		fb.Err = c.lastErr
+	}
+	if c.destUser {
+		delete(c.Spent, c.Candidates[c.dest].HealthKey())
+	}
+	c.At, c.Chosen = c.dest, c.destUser
+	c.enter(c.r.opts.clock.Now())
+	return fb
+}
+
+// served ends the chain's failures with a call cand served: the spent set
+// clears and a suspect channel is forgotten. The branch records the chain
+// when it changed, or to claim it for this run, so a takeover resumes it.
+func (c *call) served(ctx context.Context, cand domain.Candidate) {
+	c.mu.Lock()
+	var innerMark time.Time
+	leaf := cand
+	if in := c.inner; in != nil {
+		var changed bool
+		innerMark, changed = in.Served()
+		if changed {
+			c.claimed = false
+		}
+		cand = c.Candidates[c.At]
+	}
+	mark, cleared := c.RouteCursor.Served()
+	c.lastErr = nil
+	c.skip.take("")
+	recovered := c.machineRecovering
+	c.machineRecovering = false
+	write := cleared || !c.claimed
+	var s domain.RouteState
+	if write {
+		s = c.stateLocked()
+	}
+	c.mu.Unlock()
+	if !innerMark.IsZero() {
+		c.markServed(ctx, leaf, innerMark)
+	}
+	if recovered {
+		c.notifyRetry(Retry{Reason: RetryMachineDisconnected, Phase: "recovered", Attempt: 1, Channel: cand.Ref()})
+	}
+	if write {
+		c.saveRoute(ctx, s)
+	}
+	if !mark.IsZero() {
+		c.markServed(ctx, cand, mark)
+	}
+}
+
+func hasOutput(m *schema.Message) bool {
+	return m != nil && (m.Content != "" || m.ReasoningContent != "" || len(m.ToolCalls) > 0 ||
+		len(m.AssistantGenMultiContent) > 0)
+}

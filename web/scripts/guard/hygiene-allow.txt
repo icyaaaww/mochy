@@ -1,0 +1,4 @@
+# <rule> <path regex> [<line regex>]: the rule does not apply there. Paths are relative to the
+# repository root. Every entry needs a reason; secrets are gitleaks' (see gitleaks.toml).
+# Made-up home directories in path-handling tests.
+home-path (\.test|\.spec)\.ts$ (/|C:/)Users/(me|you|alice|bob|user|test|example)/

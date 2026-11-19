@@ -1,0 +1,151 @@
+package execenv
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"path"
+	"time"
+
+	"github.com/mochyai/mochy/internal/execenv"
+)
+
+// world is an opened machine world. It holds only the handle, so it keeps
+// working across holder moves and provider restarts.
+type world struct {
+	p    *Provider
+	h    handle
+	caps execenv.Capabilities
+}
+
+func (w *world) Capabilities() execenv.Capabilities { return w.caps }
+func (w *world) Ref() execenv.Ref                   { return w.h.ref() }
+
+func (w *world) FS() execenv.FS {
+	if !w.caps.FS {
+		return unsupportedFS{}
+	}
+	return fsys{w}
+}
+
+func (w *world) Process() execenv.Process {
+	if !w.caps.Process {
+		return unsupportedProcess{}
+	}
+	return process{w}
+}
+
+func (w *world) call(ctx context.Context, kind string, req, out any, wait time.Duration) error {
+	return w.p.call(ctx, w.h, kind, req, out, wait)
+}
+
+type fsys struct{ w *world }
+
+// Resolve asks the machine, which follows the root's symlinks. Target.Path
+// is the root-relative slash path the machine resolves again on every op.
+func (f fsys) Resolve(ctx context.Context, p string) (execenv.Target, error) {
+	var res resolveRes
+	if err := f.w.call(ctx, opFSResolve, pathReq{World: f.w.h.world(), Path: p}, &res, 0); err != nil {
+		return execenv.Target{}, err
+	}
+	return execenv.Target{Path: res.Path, DisplayPath: path.Clean(res.Path)}, nil
+}
+
+func infoOf(i info) execenv.Info {
+	return execenv.Info{Name: i.Name, Size: i.Size, Mode: fs.FileMode(i.Mode), ModTime: time.Unix(0, i.ModUnix),
+		IsDir: i.IsDir, Version: execenv.Version(i.Version)}
+}
+
+func (f fsys) Stat(ctx context.Context, t execenv.Target) (execenv.Info, error) {
+	var res info
+	if err := f.w.call(ctx, opFSStat, pathReq{World: f.w.h.world(), Path: t.Path}, &res, 0); err != nil {
+		return execenv.Info{}, err
+	}
+	return infoOf(res), nil
+}
+
+func (f fsys) Read(ctx context.Context, t execenv.Target, off, max int64) ([]byte, execenv.Version, error) {
+	if off < 0 || max <= 0 {
+		return nil, "", fmt.Errorf("machine: read off %d max %d", off, max)
+	}
+	var res fsReadRes
+	if err := f.w.call(ctx, opFSRead, fsReadReq{World: f.w.h.world(), Path: t.Path, Off: off, Max: max}, &res, 0); err != nil {
+		return nil, "", err
+	}
+	return res.Data, execenv.Version(res.Version), nil
+}
+
+// guardOf restates g for the wire; the far side runs the check.
+func guardOf(g execenv.Guard) guard {
+	if v, ok := g.Version(); ok {
+		return guard{Kind: "version", Version: string(v)}
+	}
+	if g == execenv.CreateIfAbsent() {
+		return guard{Kind: "absent"}
+	}
+	return guard{}
+}
+
+func (f fsys) Write(ctx context.Context, t execenv.Target, data []byte, g execenv.Guard) (execenv.Version, error) {
+	var res fsWriteRes
+	req := fsWriteReq{World: f.w.h.world(), Path: t.Path, Data: data, Guard: guardOf(g)}
+	if err := f.w.call(ctx, opFSWrite, req, &res, 0); err != nil {
+		return "", err
+	}
+	return execenv.Version(res.Version), nil
+}
+
+func (f fsys) Remove(ctx context.Context, t execenv.Target, g execenv.Guard) error {
+	return f.w.call(ctx, opFSRemove, fsRemoveReq{World: f.w.h.world(), Path: t.Path, Guard: guardOf(g)}, nil, 0)
+}
+
+func (f fsys) ReadDir(ctx context.Context, t execenv.Target) ([]execenv.Info, error) {
+	var res readDirRes
+	if err := f.w.call(ctx, opFSReadDir, pathReq{World: f.w.h.world(), Path: t.Path}, &res, 0); err != nil {
+		return nil, err
+	}
+	out := make([]execenv.Info, len(res.Entries))
+	for i, e := range res.Entries {
+		out[i] = infoOf(e)
+	}
+	return out, nil
+}
+
+// grepWait is how long one search may run on the machine; a search the
+// caller leaves is cancelled there.
+const grepWait = 10 * time.Minute
+
+var _ execenv.Searcher = fsys{}
+
+// Grep searches on the machine itself, never through its shell.
+func (f fsys) Grep(ctx context.Context, q execenv.GrepQuery) (execenv.GrepResult, error) {
+	req := grepReq{World: f.w.h.world(), Path: q.Path, Pattern: q.Pattern, Globs: q.Globs, Type: q.Type,
+		Mode: string(q.Mode), IgnoreCase: q.IgnoreCase, Multiline: q.Multiline, LineNumbers: q.LineNumbers,
+		Before: q.Before, After: q.After}
+	var res grepRes
+	if err := f.w.call(ctx, opFSGrep, req, &res, grepWait); err != nil {
+		return execenv.GrepResult{}, err
+	}
+	return execenv.GrepResult{Output: string(res.Output), Truncated: res.Truncated}, nil
+}
+
+type unsupportedFS struct{}
+
+func (unsupportedFS) Resolve(context.Context, string) (execenv.Target, error) {
+	return execenv.Target{}, execenv.ErrUnsupported
+}
+func (unsupportedFS) Stat(context.Context, execenv.Target) (execenv.Info, error) {
+	return execenv.Info{}, execenv.ErrUnsupported
+}
+func (unsupportedFS) Read(context.Context, execenv.Target, int64, int64) ([]byte, execenv.Version, error) {
+	return nil, "", execenv.ErrUnsupported
+}
+func (unsupportedFS) Write(context.Context, execenv.Target, []byte, execenv.Guard) (execenv.Version, error) {
+	return "", execenv.ErrUnsupported
+}
+func (unsupportedFS) Remove(context.Context, execenv.Target, execenv.Guard) error {
+	return execenv.ErrUnsupported
+}
+func (unsupportedFS) ReadDir(context.Context, execenv.Target) ([]execenv.Info, error) {
+	return nil, execenv.ErrUnsupported
+}

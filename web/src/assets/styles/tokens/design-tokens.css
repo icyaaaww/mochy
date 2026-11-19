@@ -1,0 +1,260 @@
+/* ============================================================================
+ * Design Tokens
+ *
+ * Colors come from one rule (src/shared/theme/palette.ts): a preset hue in, every
+ * color token out. The default preset ships as palette-default.css; the others are
+ * injected at runtime. This file holds what does not depend on the hue: the Tailwind
+ * aliases, status lamps and paints, geometry, type.
+ *
+ * shadcn roles (--background, --primary, ...) stay HSL triplets consumed as
+ * hsl(var(--x)); they are the new materials composited to opaque colors.
+ * ========================================================================== */
+
+@import './palette-default.css';
+@import './motion.css';
+
+@theme {
+  /* Motion: the springs of src/shared/motion/tokens.ts as Tailwind easings
+   * (ease-pop / ease-layout / ease-fade), paired with their durations, e.g.
+   * `transition-[grid-template-rows] ease-layout duration-(--motion-layout-duration)`. */
+  --ease-pop: var(--motion-pop);
+  --ease-layout: var(--motion-layout);
+  --ease-fade: var(--motion-fade);
+
+  /* A neutral scrim keeps the light media foreground clear over bright images. */
+  --color-media-scrim: rgb(0 0 0 / 70%);
+
+  /* Typography — Plus Jakarta Sans (self-hosted), CJK falls back to system */
+  --font-sans:
+    'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont,
+    'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  /* One system monospace stack for Tailwind, code blocks and terminals; no web font. */
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* Each block has a base: 14 (panes, pages, settings, lists, sheets) or 12 (anchored
+   * popovers, and blocks inside the reply such as tool cards and reasoning).
+   *   base 14 — block title 16/500, content 14/400·500, auxiliary 12/400
+   *   base 12 — block title 14/500, content 12/400·500, auxiliary 11/400
+   * The title that names a whole surface (a settings page, popover, dialog, sheet, drawer,
+   * panel or pane) is one role whatever the base: 16/24/500. It sits apart from the body,
+   * so it does not shrink with it. Display figures (20, 24) are their own role.
+   * Content labels say who, when and which conversation: sender and model names, times,
+   * the chat header and the share export header. They sit beside the content, so they are
+   * never larger than its 14 body. To separate two labels, step the quieter one back
+   * (lighter ink or one size down); never enlarge the main one.
+   * Neutral text has four inks, by what the text is for:
+   *   text-ink       content and titles, the chat header included
+   *   text-ink-soft  content set beside the main content it serves: the reply's sender
+   *                  name, the selected responder, what a tool card shows
+   *   text-ink-2     secondary text that is read: descriptions, row subtitles, dialog body
+   *   text-ink-3     text that is glanced at: model ids, times, counts, line numbers, hints
+   * ink-3 holds 3:1 on the card and popover. No alpha on a neutral ink and no opacity to
+   * quiet one; opacity is left to disabled and not-yet-chosen states. A state change
+   * (hover, open) steps one ink up. Semantic inks (danger, warn, ok, primary, thinking)
+   * are their own. */
+  --text-xs: 0.75rem; /* caption 12/16 */
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.875rem; /* body 14/22 */
+  --text-sm--line-height: 1.375rem;
+  --text-base: 1rem; /* heading 16/24 */
+  --text-base--line-height: 1.5rem;
+  --text-xl: 1.25rem; /* title 20/28 */
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.5rem; /* display 24/32 */
+  --text-2xl--line-height: 2rem;
+  --text-code: 0.8125rem; /* code 13/20: a mono identifier set beside 14px body,
+                             one optical step down so both read the same size */
+  --text-code--line-height: 1.25rem;
+  --text-meta: 0.6875rem; /* 11/16: base-12 auxiliary, and meta digits */
+  --text-meta--line-height: 1rem;
+  --text-label-sm: 0.625rem; /* 10/16: a short tag beside an icon or heading, and a popover
+                                row's status or hint line under its 12 name */
+  --text-label-sm--line-height: 1rem;
+
+  /* Radius: 4px grid, one class one value; nested radius = outer − inset. */
+  --radius: 0.5rem; /* bare `rounded` = 8 */
+  --radius-sm: 0.25rem; /* 4  — tag, checkbox, code chip */
+  --radius-md: 0.5rem; /* 8  — button, input, menu item, list row */
+  --radius-lg: 0.75rem; /* 12 — card, tool card, bubble, popover */
+  --radius-xl: 1rem; /* 16 — panel, composer, dialog */
+  --radius-2xl: 1.25rem; /* 20 — workspace plate */
+  /* full (999) is only for switches, avatars and status dots */
+
+  /* Mobile floating bottom-nav geometry. Content scroll regions reserve this much
+   * bottom space (on top of the safe-area inset) so the last item clears the bar;
+   * fixed bottom footers (pagination, version) reserve the smaller value since they
+   * sit flush, not scrolling past. Change here if the bar's height changes. */
+  --mobile-nav-clearance: 5.75rem; /* scroll-region bottom padding */
+  --mobile-nav-footer-clearance: 4.75rem; /* flush footer bottom margin */
+}
+
+/* Aliases that read other variables resolve where they are used, so a scoped theme
+ * (share export) or a runtime preset needs no second declaration. */
+@theme inline {
+  /* Color roles (HSL channel form, consumed as hsl(var(--x))) */
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+
+  /* Shadows: hairline lift, panel, overlay — tinted with the preset hue. */
+  --shadow-0: var(--elev-0);
+  --shadow-1: var(--elev-1);
+  --shadow-2: var(--elev-2);
+  /* Bubbles: between the live contact shadow and a raised layer, tinted with the hue. */
+  --shadow-bubble: var(--elev-bubble);
+
+  --color-canvas: var(--canvas);
+  --color-plate: var(--plate);
+  --color-raised: var(--raised);
+  --color-field: var(--field);
+  --color-fill-1: var(--fill-1);
+  --color-fill-2: var(--fill-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-edge: var(--edge);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-tag: var(--tag-bg);
+  --color-on-tag: var(--tag-fg);
+  --color-accent-color: var(--accent-color);
+  --color-accent-hover: var(--accent-hover);
+  --color-on-accent: var(--on-accent);
+  --color-mark: var(--mark);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-fill-1: var(--accent-fill-1);
+  --color-accent-fill-2: var(--accent-fill-2);
+  --color-tint-nav: var(--tint-nav);
+
+  --color-lamp-ok: var(--lamp-ok);
+  --color-lamp-run: var(--lamp-run);
+  --color-lamp-warn: var(--lamp-warn);
+  --color-lamp-err: var(--lamp-err);
+  --color-ok: var(--ok);
+  --color-ok-ink: var(--ok-ink);
+  --color-ok-hover: var(--ok-hover);
+  --color-on-ok: var(--on-ok);
+  --color-run: var(--run);
+  --color-run-ink: var(--run-ink);
+  --color-warn: var(--warn);
+  --color-warn-ink: var(--warn-ink);
+  --color-on-warn: var(--on-warn);
+  --color-danger: var(--danger);
+  --color-danger-hover: var(--danger-hover);
+  --color-danger-ink: var(--danger-ink);
+  --color-danger-soft: var(--danger-soft);
+  --color-on-danger: var(--on-danger);
+}
+
+:root,
+.chat-share-theme-light {
+  /* Status lamps are emissive: full saturation, the same in both schemes. */
+  --lamp-ok: oklch(0.7 0.193 150);
+  --lamp-run: oklch(0.65 0.164 245); /* the "system is working" lamp */
+  --lamp-warn: oklch(0.78 0.169 70);
+  --lamp-err: oklch(0.62 0.253 27);
+
+  /* Status paints: surfaces and text, tuned per scheme. */
+  --ok: oklch(0.6 0.12 155);
+  --ok-ink: oklch(0.52 0.12 155);
+  --ok-hover: oklch(0.54 0.12 155);
+  --ok-soft: oklch(0.6 0.12 155 / 0.12);
+  --on-ok: oklch(0.99 0 0);
+  --run: oklch(0.6 0.14 245);
+  --run-ink: oklch(0.53 0.13 245);
+  --warn: oklch(0.7 0.14 70);
+  --warn-ink: oklch(0.54 0.12 65);
+  --on-warn: oklch(0.23 0 0);
+  /* danger is both the error paint and destructive actions */
+  --danger: oklch(0.56 0.19 25);
+  --danger-ink: oklch(0.55 0.19 25);
+  --danger-hover: oklch(0.5 0.19 25);
+  --danger-soft: oklch(0.56 0.19 25 / 0.1);
+  --on-danger: oklch(0.99 0 0);
+
+  /* Dialog scrim — faint in light so the pale canvas shows through. */
+  --dialog-backdrop: 232 6% 30%;
+  --dialog-backdrop-op: 0.22;
+
+  --mermaid-node-fill: var(--secondary);
+  --mermaid-node-stroke: var(--muted-foreground);
+  --mermaid-text: var(--foreground);
+  --mermaid-line: var(--muted-foreground);
+  --mermaid-label-bg: var(--secondary);
+  --mermaid-label-text: var(--foreground);
+}
+
+@media (color-gamut: p3) {
+  :root {
+    --lamp-ok: oklch(0.7 0.269 150);
+    --lamp-run: oklch(0.65 0.213 245);
+    --lamp-warn: oklch(0.78 0.194 70);
+    --lamp-err: oklch(0.62 0.285 27);
+  }
+}
+
+/* App shell: a pane's distance to the window edge, and the seam between two panes.
+   Mobile keeps one 12px inset; desktop pulls the panes to 8px off the window. The
+   rail, list and sheet headers line up on one centre (32px from the top on desktop). */
+:root {
+  --shell-edge: 0.75rem;
+  --shell-seam: 0.75rem;
+}
+@media (min-width: 768px) {
+  :root {
+    --shell-edge: 0.5rem;
+  }
+}
+
+.dark,
+.chat-share-theme-dark {
+  --ok: oklch(0.72 0.12 155);
+  --ok-ink: var(--ok);
+  --ok-hover: oklch(0.78 0.11 155);
+  --ok-soft: oklch(0.72 0.12 155 / 0.16);
+  --on-ok: oklch(0.2 0.03 155);
+  --run: oklch(0.72 0.12 245);
+  --run-ink: var(--run);
+  --warn: oklch(0.78 0.13 75);
+  --warn-ink: var(--warn);
+  --on-warn: oklch(0.23 0 0);
+  --danger: oklch(0.68 0.17 25);
+  --danger-ink: var(--danger);
+  --danger-hover: oklch(0.74 0.15 25);
+  --danger-soft: oklch(0.68 0.17 25 / 0.14);
+  --on-danger: oklch(0.2 0.03 25);
+
+  --dialog-backdrop: 0 0% 0%;
+  --dialog-backdrop-op: 0.45;
+
+  --mermaid-node-fill: 220 13% 26%;
+  --mermaid-node-stroke: 220 9% 46%;
+  --mermaid-text: 220 14% 96%;
+  --mermaid-line: 218 11% 65%;
+  --mermaid-label-bg: 220 13% 91%;
+  --mermaid-label-text: 221 39% 11%;
+}

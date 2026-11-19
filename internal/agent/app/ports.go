@@ -1,0 +1,107 @@
+// Package app holds the agent use cases and the ports they call.
+package app
+
+import (
+	"context"
+
+	"github.com/mochyai/mochy/internal/agent/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/store"
+)
+
+// Presets stores user presets keyed by (owner, id) with (owner, name)
+// unique. Create returns the existing row for the same id and Spec,
+// ErrConflict for the same id with another Spec, ErrNameTaken on a name
+// clash. A failed version CAS is ErrConflict; a missing row ErrPresetNotFound.
+type Presets interface {
+	Get(ctx context.Context, owner kernel.OwnerID, id domain.PresetID) (domain.Preset, error)
+	List(ctx context.Context, owner kernel.OwnerID) ([]domain.Preset, error)
+	Create(ctx context.Context, p domain.Preset) (domain.Preset, error)
+	Save(ctx context.Context, p domain.Preset, expectedVersion int64) error
+	Delete(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64) error
+}
+
+// PresetOrder sets the list order of an owner's presets in one transaction:
+// order must name each of them once (domain.CheckOrder), checked against
+// the rows inside that transaction, or nothing changes. Positions are not
+// versioned content, so no preset's version moves.
+type PresetOrder interface {
+	Reorder(ctx context.Context, owner kernel.OwnerID, order []domain.PresetID) error
+}
+
+// Repos is bound to one store.Tx and lives no longer than it; only
+// agent/data/sql.Bind constructs it.
+type Repos struct{ Drafts Drafts }
+
+// Transactor opens a use case's own short transaction; store.DB is one. It
+// fails with store.ErrNestedTx on a ctx that already carries one (D-r3-3).
+type Transactor interface {
+	InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx) error, opts ...store.TxOption) error
+}
+
+// Binder returns the Repos bound to tx; agent/data/sql's Store.Bind is one.
+type Binder func(tx store.Tx) Repos
+
+// txRepos runs fn in one Tx of t with the Repos b binds to it.
+type txRepos struct {
+	t Transactor
+	b Binder
+}
+
+func (a txRepos) do(ctx context.Context, fn func(r Repos) error) error {
+	return a.t.InTx(ctx, func(_ context.Context, tx store.Tx) error { return fn(a.b(tx)) })
+}
+
+// Drafts works on the bound transaction. Get returns nil when there is no
+// draft. Save with expectedVersion 0 creates only if absent; a concurrent
+// first edit gets ErrConflict. DeleteTree is idempotent.
+type Drafts interface {
+	Get(owner kernel.OwnerID, tree kernel.TreeID) (*domain.Draft, error)
+	Save(d domain.Draft, expectedVersion int64) error
+	Delete(owner kernel.OwnerID, tree kernel.TreeID, expectedVersion int64) error
+	DeleteTree(tree kernel.TreeID) error
+}
+
+// Promotions writes a preset and deletes the draft in one transaction; any
+// failed CAS rolls both back with ErrConflict.
+type Promotions interface {
+	Promote(ctx context.Context, updated domain.Preset, baseVersion int64, owner kernel.OwnerID, tree kernel.TreeID, draftVersion int64) error
+	SaveAs(ctx context.Context, created domain.Preset, owner kernel.OwnerID, tree kernel.TreeID, draftVersion int64) (domain.Preset, error)
+}
+
+// SkillFile is one skill's SKILL.md content under the name its front
+// matter declares (its directory's name when it declares none). BasePath is
+// where the skill's directory lives for the model to resolve relative paths
+// against, and Resources its files under scripts/, references/ and assets/
+// relative to it; both are empty when the source has no such directory.
+type SkillFile struct {
+	Name      domain.SkillName
+	Content   []byte
+	BasePath  string
+	Resources []string
+}
+
+// GlobalSkills is scanned once at startup and immutable afterwards.
+type GlobalSkills interface {
+	List() []SkillFile
+}
+
+// UserSkills lists the current content of the owner's skills/ files; of
+// two declaring one name, the later in the listing is the skill.
+type UserSkills interface {
+	List(ctx context.Context, owner kernel.OwnerID) ([]SkillFile, error)
+}
+
+// ModelCatalog is model's Catalog: the capabilities of a model visible to
+// owner. An invisible model is model's error, passed through.
+type ModelCatalog interface {
+	Capabilities(ctx context.Context, owner kernel.OwnerID, m modeldomain.ModelID) (modelapp.Capabilities, error)
+}
+
+// ToolGroups checks group names against the tools registry; an unknown
+// group is the registry's ErrUnknownToolGroup, passed through.
+type ToolGroups interface {
+	KnownGroups(groups []string) error
+}

@@ -1,0 +1,67 @@
+# Old backend test -> the surviving test that owns its guarantee.
+# Columns (tab separated): old file#Test, owning context, new file#Test (";" between several, "-" when the
+# behavior was removed on purpose), reason. archtest's TestLegacyTestsHaveOwners checks that every
+# replacement is a top-level Test function that exists.
+#
+# This table lists the old tests of conversation, inbox, activity, agent and msg that a surviving test
+# ports under the same name or names as its source in its own comment. It is not the full migration
+# list: the rest of the old suite has no row yet, and no row says "removed" without a decision to cite.
+internal/api/runtime_agent_test.go#TestRuntimeAgentAcceptsExplicitEmptyTools	agent	internal/agent/app/defaults_test.go#TestResolveInlineIsTheWholeConfig	ported; the new test names it as its source
+internal/application/experience_wire_test.go#TestWireRoundTrip	msg	internal/msg/property_test.go#TestWireRoundTrip	ported; the new test names it as its source
+internal/biz/agent_e2e_test.go#TestChatWithoutAgent_UsesDefault	agent	internal/agent/app/defaults_test.go#TestResolveNoSelectionIsChat	ported; the new test names it as its source
+internal/biz/agent_prompt_test.go#TestAgentOnlySendsConfiguredSystemPrompt	agent	internal/agent/app/defaults_test.go#TestResolveInlineIsTheWholeConfig	ported; the new test names it as its source
+internal/biz/agent_usecase_test.go#TestAgentDefaultsOnlyIncludeAvailableToolsAndAreIndependent	agent	internal/agent/domain/defaults_test.go#TestDefaultSpec	ported; the new test names it as its source
+internal/biz/agent_usecase_test.go#TestAgentToolsDefaultToAllAvailableUnlessExplicitlyConfigured	agent	internal/agent/domain/defaults_test.go#TestDefaultSpec	ported; the new test names it as its source
+internal/biz/ask_user_test.go#TestFormatAskTimeout	inbox	internal/inbox/tool/result_test.go#TestDuration	ported; the new test names it as its source
+internal/biz/ask_user_test.go#TestFormatAskUserResult	inbox	internal/inbox/tool/result_test.go#TestResultText	ported; the new test names it as its source
+internal/biz/ask_user_test.go#TestQuestionResultMessage	inbox	internal/inbox/tool/result_test.go#TestResultText	ported; the new test names it as its source
+internal/biz/ask_user_test.go#TestShowQuestionKeepsTheToolsDisplay	inbox	internal/inbox/tool/result_test.go#TestDisplayKeepsTheToolsKeys	ported; the new test names it as its source
+internal/biz/ask_user_test.go#TestValidateAnswers	inbox	internal/inbox/domain/prompt_test.go#TestValidateAnswers	ported; the new test names it as its source
+internal/biz/ask_user_test.go#TestValidateAskUserInput	inbox	internal/inbox/domain/prompt_test.go#TestValidatePrompts;internal/inbox/tool/tool_test.go#TestIntentRuneLimit	ported; the new test names it as its source
+internal/biz/branch_group_test.go#TestGroupBranchesABranchIsLongWhenAnyPathInItIs	activity	internal/activity/domain/group_test.go#TestGroupBranchesABranchIsLongWhenAnyPathInItIs	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesAgentEntriesKeepNoLine	activity	internal/activity/domain/group_more_test.go#TestGroupBranchesAgentEntriesKeepNoLine	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesAsidesBeforeAForkListUnderItsFirstLongBranch	activity	internal/activity/domain/group_test.go#TestGroupBranchesAsidesBeforeAForkListUnderItsFirstLongBranch	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesBtwStaysUnderTheMainLine	activity	internal/activity/domain/group_test.go#TestGroupBranchesBtwStaysUnderTheMainLine	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesEmptyBranchListsAtTheRoot	activity	internal/activity/domain/group_test.go#TestGroupBranchesEmptyBranchListsAtTheRoot	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesEntryWithAGrownTailIsAFork	activity	internal/activity/domain/group_more_test.go#TestGroupBranchesEntryWithAGrownTailIsAFork	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesHiddenMessagesAreNotTurns	activity	internal/activity/domain/group_more_test.go#TestGroupBranchesHiddenMessagesAreNotTurns	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesKeyHoldsAsTheLineGrows	activity	internal/activity/domain/group_more_test.go#TestGroupBranchesKeyHoldsAsTheLineGrows	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesNewWorkListsAtItsThirdTurn	activity	internal/activity/domain/group_test.go#TestGroupBranchesNewWorkListsAtItsThirdTurn	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesOlderBranchGrowingLongLaterListsOnItsOwn	activity	internal/activity/domain/group_test.go#TestGroupBranchesOlderBranchGrowingLongLaterListsOnItsOwn	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesPinnedEntryIsAlwaysARow	activity	internal/activity/domain/group_more_test.go#TestGroupBranchesPinnedEntryIsAlwaysARow	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesRetryThenGoOnFoldsTheOldAnswers	activity	internal/activity/domain/group_test.go#TestGroupBranchesRetryThenGoOnFoldsTheOldAnswers	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesRootRetriesShareOneLine	activity	internal/activity/domain/group_more_test.go#TestGroupBranchesRootRetriesShareOneLine	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesShallowForkShowsTheLongerThenTheNewest	activity	internal/activity/domain/group_test.go#TestGroupBranchesShallowForkShowsTheLongerThenTheNewest	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesSingleLine	activity	internal/activity/domain/group_test.go#TestGroupBranchesSingleLine	ported under the same name
+internal/biz/branch_group_test.go#TestGroupBranchesTwoDeepLinesKeepTheFirstAsTheTreeLine	activity	internal/activity/domain/group_test.go#TestGroupBranchesTwoDeepLinesKeepTheFirstAsTheTreeLine	ported under the same name
+internal/biz/conversation_import_test.go#TestConversationImportHashIsCanonicalAndContentSensitive	conversation	internal/conversation/domain/import_test.go#TestImportKeyHash	ported; the new test names it as its source
+internal/biz/conversation_import_test.go#TestConversationImportUsecaseContinuesAfterPerConversationFailure	conversation	internal/conversation/app/import_test.go#TestImportItemFailsAlone	ported; the new test names it as its source
+internal/biz/file_context_test.go#TestFileStatePersistsWithoutDisplayPayload	msg	internal/msg/filestate_test.go#TestFileStatePersistsWithoutDisplayPayload	ported; the new test names it as its source
+internal/biz/inbox_test.go#TestTaskNotificationTextAndDisplaySurvivePayloadRoundTrip	inbox	internal/inbox/domain/notice_test.go#TestTaskNoticeTextSurvivesRoundTrip	ported; the new test names it as its source
+internal/data/activity_feed_integration_test.go#TestConversationMutationsInvalidateSharedActivityFeed	activity	internal/activity/data/feed_test.go#TestConversationMutationsInvalidateSharedActivityFeed	ported; the new test names it as its source
+internal/data/activity_read_test.go#TestActivityManualReadState	activity	internal/activity/app/read_test.go#TestActivityManualReadState;internal/activity/data/read_test.go#TestActivityReadState	ported; the new test names it as its source
+internal/data/activity_repo_test.go#TestActivityLifecycleCrossClientAndReceipts	activity	internal/activity/data/read_test.go#TestActivityReadState	ported; the new test names it as its source
+internal/data/activity_repo_test.go#TestActivityPublishesOnlyCommittedMutations	activity	internal/activity/data/feed_test.go#TestActivityPublishesOnlyCommittedMutations	ported; the new test names it as its source
+internal/data/branch_repo_test.go#TestBranchEntriesAreLeaves	conversation	internal/conversation/domain/treemap_test.go#TestTreeMapLeavesFollowTheLeafRule;internal/activity/domain/entry_test.go#TestBranchEntriesAreLeaves	ported; the new test names it as its source
+internal/data/branch_repo_test.go#TestBranchEntriesAroundTails	activity	internal/activity/domain/entry_test.go#TestBranchEntriesAroundTails	ported; the new test names it as its source
+internal/data/branch_repo_test.go#TestBranchEntriesReportPathEnd	activity	internal/activity/domain/entry_test.go#TestBranchEntriesReportPathEnd	ported; the new test names it as its source
+internal/data/branch_repo_test.go#TestBranchRespondersFollowThePath	activity	internal/activity/domain/responder_test.go#TestBranchRespondersFollowThePath	ported; the new test names it as its source
+internal/data/branch_repo_test.go#TestBranchRunStateIsPerBranch	activity	internal/activity/domain/run_test.go#TestBranchRunStateIsPerBranch	ported; the new test names it as its source
+internal/data/branch_repo_test.go#TestRespondersKeepTheLatestDistinct	activity	internal/activity/domain/responder_test.go#TestRespondersKeepTheLatestDistinct	ported; the new test names it as its source
+internal/data/compaction_test.go#TestCompactionBranchKeepsOwnPath	conversation	internal/conversation/app/append_test.go#TestForkBranch;internal/conversation/domain/fork_test.go#TestForkKeepsNoSegment	ported; the new test names it as its source
+internal/data/conversation_import_repo_test.go#TestImportCreatedAtPreservesProvidedAndOrdersGeneratedValues	conversation	internal/conversation/domain/import_test.go#TestImportTimes	ported; the new test names it as its source
+internal/data/inbox_repo_test.go#TestInboxCapacityAndBoundedClaim	inbox	internal/inbox/domain/queue_test.go#TestSelectClaimableBounded;internal/inbox/domain/delivery_test.go#TestCheckCapacity	ported; the new test names it as its source
+internal/data/inbox_repo_test.go#TestInboxPendingPayloadBudget	inbox	internal/inbox/domain/delivery_test.go#TestCheckCapacity	ported; the new test names it as its source
+internal/data/repo_test.go#TestRepos_EmptyRetryBranchBacktracksFromParentMessage	conversation	internal/conversation/domain/rows_test.go#TestRetryGivesTheAnswersOptions	ported; the new test names it as its source
+internal/data/repo_test.go#TestRepos_RootEditBranchProducesUserBranchOptions	conversation	internal/conversation/domain/rows_test.go#TestRootEditGivesBothRootUsersOptions	ported; the new test names it as its source
+internal/service/ask_user_durable_test.go#TestQuestionRegistry_RestartKeepsEngagedWindow	inbox	internal/inbox/domain/presence_test.go#TestRestartGivesFullWindow	ported; the new test names it as its source
+internal/service/ask_user_test.go#TestQuestionRegistry_EngagedUsesLongWindowAndHidesCountdown	inbox	internal/inbox/domain/presence_test.go#TestEngagedUsesLongWindowAndHidesCountdown	ported; the new test names it as its source
+internal/service/ask_user_test.go#TestQuestionRegistry_PresenceSeqOrdering	inbox	internal/inbox/domain/presence_test.go#TestPresenceSeqOrdering	ported; the new test names it as its source
+internal/service/ask_user_test.go#TestQuestionRegistry_PresenceValidation	inbox	internal/inbox/domain/presence_test.go#TestPresenceValidation	ported; the new test names it as its source
+internal/service/branch_test.go#TestBranchLeafOpensTheNewestEntryBelow	conversation	internal/conversation/domain/treemap_test.go#TestResolveLeaf	ported; the new test names it as its source
+internal/service/conversation_import_test.go#TestConversationImportServiceRateLimitsPerUser	conversation	internal/conversation/app/import_test.go#TestImportRateLimit	ported; the new test names it as its source
+internal/service/inbox_test.go#TestInboxDeleteSessionDropsPending	inbox	internal/inbox/app/withdraw_test.go#TestWithdrawBranchIn	ported; the new test names it as its source
+internal/service/question_events_test.go#TestQuestionRegistryReconnectRestartsAwayWindow	inbox	internal/inbox/domain/presence_test.go#TestRestartGivesFullWindow	ported; the new test names it as its source
+internal/service/subagent_tool_test.go#TestAgentToolDescriptionListsDescribedPresets	agent	internal/agent/app/catalog_test.go#TestResolveFreezesTheDelegationCatalog	ported; the new test names it as its source
+internal/userlimit/limiter_test.go#TestLimiterIsPerUserAndResetsAfterWindow	conversation	internal/conversation/app/import_test.go#TestImportRateLimit	ported; the new test names it as its source
+internal/data/branch_origin_test.go#TestActivitySnapshotCarriesBranchOrigin	activity	internal/activity/data/entries_test.go#TestActivitySnapshotCarriesBranchOrigin	ported under the same name

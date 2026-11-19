@@ -1,0 +1,72 @@
+package loop_test
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/agui"
+	app "github.com/mochyai/mochy/internal/run/app/loop"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
+)
+
+var (
+	idem   = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No}
+	unsafe = tool.Traits{Idempotent: tool.No, Yieldable: tool.No}
+)
+
+func TestCommittedBeforeVisible(t *testing.T) {
+	t.Parallel()
+	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		h := newHarness(t, turn{calls: []schema.ToolCall{call("c1", "read", "{}")}, stop: "tool_calls"}, turn{text: "done", stop: "stop"})
+		h.tool("read", idem, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+			ns := h.mem.Nodes()
+			if len(ns) != 2 || len(ns[1].Msg.ToolCalls) != 1 || ns[1].Msg.ToolCalls[0].ID != "c1" {
+				t.Errorf("tool ran before its round was committed: %d nodes", len(ns))
+			}
+			if inv.Exec != domain.ExecOf("r1", domain.CallKey{Node: ns[1].ID}) || inv.Lease == nil {
+				t.Errorf("scope exec %s lease %v", inv.Exec, inv.Lease)
+			}
+			return reply("file")(ctx, inv)
+		})
+		res := h.mustDrive(app.Ended)
+		if res.Outcome.Kind != domain.OutcomeDone {
+			t.Fatalf("outcome = %+v", res.Outcome)
+		}
+		want := []string{"user:hello", "assistant:", "tool:file", "assistant:done"}
+		if got := h.roles(); !slices.Equal(got, want) {
+			t.Fatalf("history = %v, want %v", got, want)
+		}
+		committed := h.mem.Nodes()
+		second := h.model.input(1)
+		if len(second) != 3 {
+			t.Fatalf("second request has %d messages, want the 3 committed", len(second))
+		}
+		for i, m := range second {
+			if m != committed[i].Msg && m.Content != committed[i].Msg.Content {
+				t.Fatalf("request message %d is not the committed node", i)
+			}
+		}
+		var text []string
+		results := 0
+		for _, c := range h.mem.Chunks() {
+			if c.Event.Type == agui.TextMessageContent {
+				text = append(text, c.Event.Delta)
+			}
+			if c.Event.Type == agui.ToolCallResult {
+				results++
+			}
+		}
+		if !slices.Equal(text, []string{"do", "ne"}) || results != 1 {
+			t.Fatalf("stream text %v, %d results", text, results)
+		}
+		// Three entries after the seeded history.
+		if want := h.mem.seeded + 3; res.Head != want || res.Outcome.HeadSeq != want {
+			t.Fatalf("head = %d / %d, want %d", res.Head, res.Outcome.HeadSeq, want)
+		}
+	})
+}

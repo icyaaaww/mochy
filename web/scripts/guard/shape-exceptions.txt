@@ -1,0 +1,19 @@
+# <path or dir:<path>> <ceiling>. A ceiling may only go down; delete the line once the
+# file fits the normal limit. Generate candidates with: scripts/guard/shape.sh --baseline
+# Recorded 2026-11-07 from origin/main 8c9a1d88.
+dir:src/components/chat 121
+src/components/chat/ChatCard.vue 2441
+src/components/chat/ChatInput.vue 1024
+src/components/chat/ChatSidebar.vue 1073
+src/components/chat/ConversationMap.vue 2193
+src/components/chat/MessageBubble.layout.test.ts 2788
+src/components/chat/MessageBubble.vue 1684
+src/components/chat/messageBubble/useStickToBottom.test.ts 1535
+src/components/chat/toolCallFriendly.ts 2106
+src/features/chat/composables/agUiStreamHandler.test.ts 3351
+src/features/chat/composables/agUiStreamHandler.ts 1124
+src/features/chat/composables/useChat.test.ts 3675
+src/features/chat/composables/useChat.ts 2378
+src/layout/ChatLayout.vue 1280
+src/pages/DevStreamDebug.vue 1365
+src/pages/ScreenshotLab.vue 1444

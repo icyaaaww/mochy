@@ -1,0 +1,595 @@
+<template>
+  <!-- A known channel opened by a link before the list is in, or one the server no longer lists. -->
+  <div v-if="presetId && !preset" class="ms-body">
+    <p class="px-3 py-8 text-center text-sm text-ink-3">
+      <template v-if="presetsLoading">正在加载…</template>
+      <template v-else>
+        找不到这个渠道。
+        <button type="button" class="ms-link" @click="nav.up()">选择其他渠道</button>
+      </template>
+    </p>
+  </div>
+  <div v-else class="ms-body">
+    <!-- Two steps of one form, either open at any time: the channel is created at the end. -->
+    <nav ref="stepsEl" class="ms-steps" aria-label="添加渠道的步骤">
+      <ol>
+        <li v-for="(label, i) in steps" :key="label">
+          <button
+            type="button"
+            class="ms-step"
+            :data-state="stateOf(i) || undefined"
+            :aria-current="step === i ? 'step' : undefined"
+            @click="step = i"
+          >
+            <!-- The step open shows its number; the other one, done or what blocks it. -->
+            <span class="ms-step-dot" aria-hidden="true">
+              <Check v-if="step !== i && stateOf(i) === 'done'" :size="12" />
+              <AlertCircle v-else-if="step !== i && stateOf(i) === 'problem'" :size="13" />
+              <template v-else>{{ i + 1 }}</template>
+            </span>
+            <span
+              ><span class="sr-only">第 {{ i + 1 }} 步：</span>{{ label
+              }}<span v-if="stateOf(i)" class="sr-only"
+                >（{{ stateLabel[stateOf(i)] }}）</span
+              ></span
+            >
+          </button>
+        </li>
+      </ol>
+    </nav>
+
+    <template v-if="step === 0">
+      <div v-if="preset" class="ms-hero">
+        <ChannelAvatar :name="preset.name" :preset-id="preset.id" class="!w-10 !h-10 !rounded-lg" />
+        <div class="min-w-0 flex-1">
+          <div class="ms-row-title !text-base !font-medium">
+            <span>{{ preset.name }}</span>
+          </div>
+          <p class="ms-hint truncate">{{ hostName(preset.baseUrl) }}</p>
+        </div>
+        <button type="button" class="ms-btn ms-btn-quiet shrink-0" @click="nav.up()">换一个</button>
+      </div>
+      <p v-else class="ms-lead">填写渠道地址与 Key；下一步将读取其模型列表，供选择要使用的模型。</p>
+      <ChannelForm
+        v-model="draft"
+        :has-key="false"
+        :preset="preset"
+        :suggest="!preset"
+        @switch-preset="switchPreset"
+      >
+        <template #key>
+          <!-- What checking the key found, and what checking it put in step 2. -->
+          <p v-if="line" class="ms-probe" :data-tone="line.tone" role="status" aria-live="polite">
+            <Loader2 v-if="line.tone === 'busy'" :size="12" class="shrink-0 animate-spin" />
+            <Check v-else-if="line.tone === 'ok'" :size="12" class="shrink-0" />
+            <AlertCircle v-else :size="12" class="shrink-0" />
+            <span class="min-w-0">{{ line.text }}</span>
+            <button v-if="line.action === 'retry'" type="button" class="ms-link" @click="readNow">
+              重试
+            </button>
+            <button
+              v-else-if="line.action === 'machine'"
+              type="button"
+              class="ms-link"
+              @click="sendFromMachine"
+            >
+              改为从我的电脑发送
+            </button>
+          </p>
+          <button
+            v-if="summary"
+            type="button"
+            class="ms-picked"
+            @click="summary.own ? pickOwn() : (step = 1)"
+          >
+            <span class="min-w-0 flex-1 truncate">{{ summary.text }}</span>
+            <span class="ms-link shrink-0">{{ summary.action }}</span>
+          </button>
+        </template>
+      </ChannelForm>
+    </template>
+    <template v-else>
+      <p class="ms-lead">勾选要通过此渠道使用的模型，添加渠道时一并保存。</p>
+      <ChannelModelList
+        ref="listEl"
+        :channel="{ name: channelName(draft, '此渠道'), bindings }"
+        :base-url="draft.baseUrl"
+        :list="listState"
+        :lists-none="listsNone"
+        :add="checkByHand"
+        :remove="uncheckByHand"
+        @reload="readNow"
+      >
+        <!-- What the list needs is filled in step 1. -->
+        <template #unread>
+          <button type="button" class="ms-btn ms-btn-quiet" @click="step = 0">回到第 1 步</button>
+        </template>
+      </ChannelModelList>
+    </template>
+
+    <SaveBar
+      shown
+      label="添加渠道"
+      :message="message"
+      :error="error"
+      :save-label="direct ? '添加' : '下一步'"
+      cancel-label="取消"
+      :disabled="disabled"
+      @save="direct ? create() : (step = 1)"
+      @cancel="cancel"
+    >
+      <!-- Blocked by a field of step 1: the way back to it, next to the reason. -->
+      <template v-if="step === 1 && blocker && !error" #message>
+        <!-- Padded so the message box, which clips, holds the link's whole hit area. -->
+        <span class="flex min-w-0 items-center gap-2 py-1.5">
+          <span class="truncate">{{ blocker }}</span>
+          <button type="button" class="ms-link shrink-0" @click="step = 0">回到第 1 步</button>
+        </span>
+      </template>
+    </SaveBar>
+  </div>
+</template>
+
+<script lang="ts">
+// A key typed for one known channel that looks like another's goes with the user to that
+// channel's page, kept in memory only, never in the address.
+let handedKey = ''
+</script>
+
+<script setup lang="ts">
+import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
+import { debounce } from '@/shared/lib/debounce'
+import { useRouter } from 'vue-router'
+import { AlertCircle, Check, Loader2 } from '@/shared/icons'
+import {
+  bindingKey,
+  bindingRef,
+  useModelCatalogStore,
+  useProviderStore,
+  useRemoteModels,
+  type BindingRef,
+  type ChannelPreset,
+  type ProbeTarget,
+  type Provider,
+} from '@/features/provider'
+import { modelRequestState, useMachineStore } from '@/features/machines'
+import { settingsLocation } from '@/shared/composables/useDestinationNav'
+import ChannelAvatar from '../ui/ChannelAvatar.vue'
+import SaveBar from '../ui/SaveBar.vue'
+import { markAdded, markCreated } from '../ui/useJustCreated'
+import { useSettingsNav } from '../useSettingsNav'
+import { useUnsavedGuard } from '../useUnsavedGuard'
+import { errorText } from '../errorText'
+import ChannelForm from './ChannelForm.vue'
+import ChannelModelList from './ChannelModelList.vue'
+import {
+  autoSelect,
+  channelName,
+  draftOf,
+  draftProblem,
+  hostName,
+  keptEndpoints,
+  named,
+  preferredMachine,
+  presetChannelName,
+  probeLine,
+  urlHost,
+  type Attachment,
+  type ChannelDraft,
+} from '@/features/settings/channels/channelRules'
+
+/** presetId: a known channel's page; none: 其他服务, every field typed. */
+const props = defineProps<{ presetId?: string }>()
+
+const nav = useSettingsNav()
+const router = useRouter()
+const store = useProviderStore()
+const catalog = useModelCatalogStore()
+const machineStore = useMachineStore()
+
+void store.loadPresets()
+const preset = computed(() => store.presetOf(props.presetId))
+const presetsLoading = computed(() => ['idle', 'loading'].includes(store.presetsState))
+
+const steps = ['填写连接', '选择模型']
+const step = ref(0)
+const stepsEl = ref<HTMLElement | null>(null)
+watch(step, () => nextTick(() => stepsEl.value?.scrollIntoView({ block: 'nearest' })))
+
+const blank = (): ChannelDraft => ({
+  name: '',
+  baseUrl: '',
+  apiKey: '',
+  formats: [store.requestFormats[0] ?? 'openai'],
+  endpoints: {},
+  executionMode: 'server',
+  machineId: '',
+})
+const draft = ref<ChannelDraft>(blank())
+// The models checked: kept here, saved with the channel. An ID checked again (an unlinked
+// one added by hand) takes its new model.
+const bindings = ref<BindingRef[]>([])
+const addDraftBinding = ({ apiId, modelId }: Attachment) => {
+  removeDraftBinding(apiId)
+  bindings.value.push(bindingRef(apiId, modelId))
+}
+const removeDraftBinding = (key: string) => {
+  bindings.value = bindings.value.filter((b) => bindingKey(b) !== key)
+}
+
+// Anything typed or checked is lost by leaving without adding; ask first. A key brought
+// from another channel's page counts as typed.
+const snapshot = () => JSON.stringify([draft.value, bindings.value])
+let initial = snapshot()
+// A known channel's page starts from its settings, named after it (numbered when the name
+// is taken), once it is known.
+const start = (p: ChannelPreset) => {
+  const taken = store.providers.map((x) => x.name)
+  draft.value = draftOf(p, presetChannelName(p, taken))
+  initial = snapshot()
+  draft.value.apiKey = handedKey
+  handedKey = ''
+}
+if (preset.value) start(preset.value)
+else if (props.presetId) {
+  const stop = watch(preset, (p) => {
+    if (!p) return
+    stop()
+    start(p)
+  })
+}
+const done = ref(false)
+useUnsavedGuard(() => !done.value && snapshot() !== initial)
+// 取消 on a new item is the choice to leave: nothing is asked.
+const cancel = () => {
+  done.value = true
+  nav.up()
+}
+// The key looks like another known channel's: its page, the key along, in this one's place.
+const switchPreset = (p: ChannelPreset) => {
+  handedKey = draft.value.apiKey
+  done.value = true
+  void router.replace(settingsLocation('channels', 'new', p.id))
+}
+
+// --- Reading the channel through the server: its key, its models, its balance ---
+const probe = useRemoteModels()
+const target = computed<ProbeTarget>(() => ({
+  baseUrl: draft.value.baseUrl,
+  formats: draft.value.formats,
+  endpoints: keptEndpoints(draft.value.formats, draft.value.endpoints),
+  apiKey: draft.value.apiKey,
+  executionMode: draft.value.executionMode,
+  machineId: draft.value.machineId,
+}))
+const signature = computed(() => JSON.stringify(target.value))
+// The computer it sends from is not online: nothing can be read until it is.
+const machineOffline = computed(() => {
+  if (draft.value.executionMode !== 'machine' || !machineStore.loaded) return false
+  const m = machineStore.machines.find((x) => x.id === draft.value.machineId)
+  return !m || modelRequestState(m) !== 'ready'
+})
+const listsNone = computed(() => preset.value?.modelList === 'none')
+// A known channel is read once its key is in; any other once its address is.
+const canRead = computed(
+  () =>
+    !!hostName(draft.value.baseUrl) &&
+    !machineOffline.value &&
+    (!preset.value || !!draft.value.apiKey)
+)
+const readSig = ref('')
+const readNow = () => {
+  pause.cancel()
+  if (!canRead.value) return
+  readSig.value = signature.value
+  void probe.fetchModels(target.value)
+}
+const pause = debounce(readNow, 600)
+// A known channel's key is checked as it is typed, 600ms after the last change; a read
+// for an older value is dropped. Any other channel is read on its models step.
+watch([signature, canRead], () => {
+  probe.clear()
+  readSig.value = ''
+  pause.cancel()
+  if (!canRead.value) return
+  if (preset.value) pause()
+  else if (step.value === 1) readNow()
+})
+watch(step, (s) => {
+  if (s === 1 && !preset.value && readSig.value !== signature.value) readNow()
+})
+// A key brought along, or the page reopened with one, is checked at once.
+if (preset.value && draft.value.apiKey) readNow()
+onScopeDispose(() => pause.cancel())
+
+// The list step's read: still waiting for the key's pause counts as reading.
+const listState = computed(() => {
+  const waiting = canRead.value && readSig.value !== signature.value && !!preset.value
+  let error = probe.error.value
+  if (machineOffline.value) error = '你的电脑不在线，连上后会自动读取'
+  else if (preset.value && !draft.value.apiKey) error = '填写 API Key 后可读取此渠道的模型'
+  return {
+    models: probe.remoteModels.value,
+    loading: probe.isLoading.value || waiting,
+    error,
+  }
+})
+
+// The models the user has that the list surely names start checked, and follow each new
+// read (another key may be another account) until the user checks or unchecks one; from
+// then on the checks are theirs. A rejected key checks nothing: a public list still comes
+// with it, and checks beside "rejected" would contradict it.
+const touched = ref(false)
+const checkByHand = (a: Attachment) => {
+  touched.value = true
+  addDraftBinding(a)
+}
+const uncheckByHand = (key: string) => {
+  touched.value = true
+  removeDraftBinding(key)
+}
+const keyRejected = computed(() => probe.result.value?.auth === 'invalid')
+watch(probe.remoteModels, (models) => {
+  if (touched.value) return
+  bindings.value = []
+  if (keyRejected.value) return
+  for (const a of autoSelect(
+    catalog.models,
+    models.map((m) => m.id)
+  ))
+    addDraftBinding(a)
+})
+
+// --- What step 1 says of the check, and of step 2 ---
+const line = computed(() => {
+  if (!preset.value) return null
+  return probeLine({
+    preset: preset.value,
+    host: urlHost(draft.value.baseUrl),
+    hasKey: !!draft.value.apiKey,
+    executionMode: draft.value.executionMode,
+    machineOffline: machineOffline.value,
+    canUseMachine: machineStore.machines.length > 0,
+    loading: listState.value.loading,
+    result: probe.result.value,
+    failed: probe.failed.value,
+  })
+})
+// Sends from the user's computer instead (a ready one first); the change reads it again.
+const sendFromMachine = () => {
+  draft.value.executionMode = 'machine'
+  if (!draft.value.machineId) draft.value.machineId = preferredMachine(machineStore.machines)
+}
+
+// Said once the list is read; not for a rejected key, which the check line already says.
+const summary = computed(() => {
+  if (!preset.value || !draft.value.apiKey || listState.value.loading || keyRejected.value)
+    return null
+  const picked = bindings.value
+  if (picked.length) {
+    const names = picked.map((b) => (b.modelId ? catalog.modelName(b.modelId) : bindingKey(b)))
+    return {
+      text: `已勾选你模型里的 ${picked.length} 个：${names.join('、')}`,
+      action: '调整',
+      own: false,
+    }
+  }
+  if (probe.remoteModels.value.length)
+    return {
+      text: `渠道有 ${probe.remoteModels.value.length} 个模型，你的模型里还没有`,
+      action: '去选择',
+      own: false,
+    }
+  if (probe.loaded.value || listsNone.value)
+    return { text: '读不到模型列表', action: '从我的模型中选择', own: true }
+  return null
+})
+// The user's own models, picked on the models step's sheet.
+const listEl = ref<InstanceType<typeof ChannelModelList> | null>(null)
+const pickOwn = async () => {
+  step.value = 1
+  await nextTick()
+  listEl.value?.pickOwn()
+}
+
+// What keeps it from being created, said where the disabled button is.
+const blocker = computed(() => {
+  const problem = draftProblem(draft.value)
+  if (!problem) return ''
+  return problem === '填写 Base URL 或名称' ? '填写 Base URL 或名称后可添加' : problem
+})
+// A known channel needs its key, and is added from step 1 at once: the button never changes
+// under the user as the check comes back; step 2 is reached by the summary line.
+const needsKey = computed(() => !!preset.value && !draft.value.apiKey)
+const direct = computed(() => step.value === 1 || !!preset.value)
+const saving = ref(false)
+const disabled = computed(() => saving.value || needsKey.value || (direct.value && !!blocker.value))
+// No models is allowed (they can be checked later), so it is only said, never blocks.
+const message = computed(() => {
+  if (needsKey.value) return '粘贴 API Key 后可添加'
+  if (blocker.value) return blocker.value
+  return direct.value && !bindings.value.length && !listState.value.loading
+    ? '未选择模型，可添加后再选'
+    : ''
+})
+
+// A step is done when nothing in it needs fixing; step 1 has a problem while it blocks adding.
+type StepState = 'done' | 'problem' | ''
+const stateLabel: Record<StepState, string> = { done: '已完成', problem: '待完善', '': '' }
+const stateOf = (i: number): StepState => {
+  if (i === 0) return blocker.value || needsKey.value ? 'problem' : 'done'
+  return bindings.value.length ? 'done' : ''
+}
+
+// The channel once created: a retry after a model failed to save adds the rest to it
+// instead of creating it again.
+const created = ref<Provider | null>(null)
+const error = ref('')
+watch([draft, bindings], () => (error.value = ''), { deep: true })
+
+const create = async () => {
+  const d = draft.value
+  error.value = ''
+  saving.value = true
+  try {
+    created.value ??= await store.addProvider(
+      channelName(d),
+      d.formats,
+      d.baseUrl,
+      d.apiKey,
+      { mode: d.executionMode, machineId: d.machineId, inlineImages: false },
+      keptEndpoints(d.formats, d.endpoints)
+    )
+  } catch (err) {
+    saving.value = false
+    return (error.value = errorText('未能添加渠道', err))
+  }
+  const id = created.value.id
+  // A retry skips the ones already saved.
+  const saved = created.value.bindings
+  const failed: string[] = []
+  for (const b of bindings.value) {
+    const apiId = bindingKey(b)
+    if (saved.some((x) => bindingKey(x) === apiId)) continue
+    try {
+      await store.attach(id, apiId, b.modelId)
+    } catch {
+      failed.push(apiId)
+    }
+  }
+  saving.value = false
+  if (failed.length) {
+    error.value = `渠道已添加，${failed.length} 个模型未能保存，可重试`
+    return
+  }
+  done.value = true
+  markCreated(id)
+  const linked = bindings.value.filter((b) => b.modelId).length
+  markAdded(
+    id,
+    linked
+      ? named(`{name}已添加，${linked} 个模型现在可以在对话里用了`, created.value.name)
+      : named('{name}已添加', created.value.name)
+  )
+  // The channel's page in this one's place: going back from it reaches the list.
+  void router.replace(settingsLocation('channels', id))
+}
+</script>
+
+<style scoped>
+.ms-steps ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0 4px 16px;
+}
+.ms-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ms-steps li + li::before {
+  content: '';
+  width: 24px;
+  height: 1px;
+  background: var(--line-strong);
+}
+.ms-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px 0 4px;
+  border-radius: 999px;
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+.ms-step:hover {
+  background: var(--fill-1);
+  color: var(--ink-2);
+}
+.ms-step[aria-current='step'] {
+  font-weight: 500;
+  color: var(--ink);
+}
+.ms-step:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 2px;
+}
+.ms-step-dot {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--fill-2);
+  color: var(--ink-2);
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+.ms-step[aria-current='step'] .ms-step-dot {
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+.ms-step[data-state='done']:not([aria-current]) .ms-step-dot {
+  background: var(--accent-fill-1);
+  color: hsl(var(--primary));
+}
+.ms-step[data-state='problem']:not([aria-current]) .ms-step-dot {
+  background: color-mix(in oklch, var(--warn) 14%, transparent);
+  color: var(--warn-ink);
+}
+/* The key's check: a line in the hint's size, its tone in the icon and the words. */
+.ms-probe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-2);
+}
+.ms-probe[data-tone='ok'] > svg {
+  color: var(--lamp-ok);
+}
+.ms-probe[data-tone='warn'] {
+  color: var(--warn-ink);
+}
+/* What step 2 holds, one line that opens it. */
+.ms-picked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: var(--text-sm);
+  text-align: left;
+  color: var(--ink-2);
+  background: var(--fill-1);
+  transition: background-color 150ms;
+}
+.ms-picked:hover {
+  background: var(--fill-2);
+}
+.ms-picked:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .ms-step {
+    min-height: 44px;
+  }
+  .ms-picked {
+    min-height: 44px;
+  }
+}
+</style>

@@ -1,0 +1,183 @@
+<script setup lang="ts">
+import ToolCallPreviewTransition from './ToolCallPreviewTransition.vue'
+import ToolCallFileLines from './ToolCallFileLines.vue'
+import { computed } from 'vue'
+import { FileText } from '@/shared/icons'
+import type { FriendlyWriteView } from './toolCallFriendly'
+import ToolCallFlipCount from './ToolCallFlipCount.vue'
+import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
+import { displayFilePath } from './toolFilePath'
+
+const props = withDefaults(
+  defineProps<{
+    write: FriendlyWriteView
+    isRunning?: boolean
+    variant?: 'inline' | 'row'
+    // The content is open in place: hovering the file must not repeat it.
+    previewDisabled?: boolean
+  }>(),
+  {
+    variant: 'inline',
+  }
+)
+
+const {
+  previewOpen,
+  setPreviewTriggerRef,
+  setPreviewBodyRef,
+  previewStyle,
+  previewBodyMaxHeight,
+  previewCanScroll,
+  showPreview: showFloatingPreview,
+  hidePreview,
+} = useToolCallFloatingPreview({
+  maxWidthPx: props.variant === 'row' ? 704 : 544,
+  disabled: () => props.previewDisabled,
+})
+
+const displayFileName = computed(() => {
+  const path = props.write.filePath.trim()
+  if (!path) return '正在写入文件路径...'
+  const parts = path.split(/[\\/]+/).filter(Boolean)
+  return parts.at(-1) || path
+})
+
+const displayPath = computed(() => {
+  const path = props.write.filePath.trim()
+  if (!path) return '正在写入文件路径...'
+
+  return displayFilePath(path)
+})
+
+const previewLabel = computed(() => `${props.write.filePath || '写入内容'} 预览`)
+
+function showPreview() {
+  if (!props.write.hasContent) return
+  void showFloatingPreview()
+}
+</script>
+
+<template>
+  <div v-if="variant === 'row'" class="relative mt-1 text-xs">
+    <div
+      :ref="setPreviewTriggerRef"
+      :role="write.hasContent ? 'button' : undefined"
+      :tabindex="write.hasContent ? 0 : undefined"
+      :aria-label="write.hasContent ? previewLabel : undefined"
+      class="flex min-w-0 items-center gap-3 rounded-sm px-0.5 py-0 transition-colors"
+      :class="write.hasContent ? 'cursor-default hover:bg-fill-1' : ''"
+      @mouseenter="showPreview"
+      @mouseleave="hidePreview"
+      @focus="showPreview"
+      @blur="hidePreview"
+    >
+      <span class="flex min-w-0 flex-1 items-center gap-1.5">
+        <FileText class="h-3 w-3 shrink-0 text-ink-3" aria-hidden="true" />
+        <span class="min-w-0 truncate font-mono text-xs leading-4 text-ink-soft">
+          {{ displayPath }}
+        </span>
+      </span>
+      <ToolCallFlipCount
+        class="shrink-0 text-xs leading-4"
+        sign="+"
+        tone="added"
+        :value="write.lineCount"
+        :animate="isRunning"
+      />
+    </div>
+
+    <Teleport to="body">
+      <ToolCallPreviewTransition>
+        <div
+          v-if="previewOpen && write.hasContent"
+          :class="[
+            'fixed z-50 overflow-hidden rounded-md border border-edge bg-popover text-ink shadow-2',
+            previewCanScroll ? 'pointer-events-auto' : 'pointer-events-none',
+          ]"
+          :style="previewStyle"
+          @mouseenter="showPreview"
+          @mouseleave="hidePreview"
+        >
+          <div class="truncate px-2.5 pb-1 pt-1.5 font-mono text-xs text-ink-2">
+            {{ displayPath }}
+          </div>
+          <div
+            :ref="setPreviewBodyRef"
+            class="overflow-auto rounded-sm bg-background/80 py-1"
+            :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
+          >
+            <ToolCallFileLines :lines="write.lines" />
+            <span
+              v-if="write.lines.length === 0"
+              class="block px-2 py-1 font-mono text-meta text-ink-3"
+            >
+              空文件
+            </span>
+          </div>
+        </div>
+      </ToolCallPreviewTransition>
+    </Teleport>
+  </div>
+
+  <span
+    v-else
+    :ref="setPreviewTriggerRef"
+    :role="write.hasContent ? 'button' : undefined"
+    :tabindex="write.hasContent ? 0 : undefined"
+    :aria-label="write.hasContent ? previewLabel : undefined"
+    class="relative inline-flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-ink-2 outline-none"
+    :class="
+      write.hasContent ? 'cursor-default rounded-sm transition-colors hover:text-ink-soft' : ''
+    "
+    @mouseenter="showPreview"
+    @mouseleave="hidePreview"
+    @focus="showPreview"
+    @blur="hidePreview"
+  >
+    <span
+      class="min-w-0 max-w-36 truncate font-mono text-ink-2"
+      :title="write.filePath || undefined"
+    >
+      {{ displayFileName }}
+    </span>
+    <ToolCallFlipCount
+      class="shrink-0 text-xs leading-tight"
+      sign="+"
+      tone="added"
+      :value="write.lineCount"
+      :animate="isRunning"
+    />
+
+    <Teleport to="body">
+      <ToolCallPreviewTransition>
+        <span
+          v-if="previewOpen && write.hasContent"
+          :class="[
+            'fixed z-50 block overflow-hidden rounded-md border border-edge bg-popover text-left text-ink shadow-2',
+            previewCanScroll ? 'pointer-events-auto' : 'pointer-events-none',
+          ]"
+          :style="previewStyle"
+          @mouseenter="showPreview"
+          @mouseleave="hidePreview"
+        >
+          <span class="block truncate px-2.5 pb-1 pt-1.5 font-mono text-meta text-ink-2">
+            {{ write.filePath || '写入内容' }}
+          </span>
+          <span
+            :ref="setPreviewBodyRef"
+            class="block overflow-auto rounded-sm bg-background/80 py-1"
+            :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
+          >
+            <ToolCallFileLines :lines="write.lines" />
+            <span
+              v-if="write.lines.length === 0"
+              class="block px-2 py-1 font-mono text-meta text-ink-3"
+            >
+              空文件
+            </span>
+          </span>
+        </span>
+      </ToolCallPreviewTransition>
+    </Teleport>
+  </span>
+</template>

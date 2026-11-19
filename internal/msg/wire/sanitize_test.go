@@ -1,0 +1,50 @@
+package wire
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/tool"
+)
+
+func nulNode() Node {
+	const nul = "a\x00b"
+	return Node{ID: "n", Role: RoleTool, ClientID: nul, FinishReason: nul,
+		Parts: Parts{ToolResult{CallID: "c1", Name: nul, Content: nul, File: &tool.FileState{Path: nul}},
+			Text{Text: nul}, Reasoning{Text: nul, Signature: nul}, File{Key: "k", Name: nul},
+			ToolCall{CallID: "c2", Name: nul, Args: nul}},
+		Extras:  Extras{Origin: nul, Values: map[string]json.RawMessage{"k": json.RawMessage(`"a\u0000b"`)}},
+		Notices: []tool.FileNotice{{Path: nul, Text: nul}},
+		Display: json.RawMessage(`{"x":"a\u0000b"}`)}
+}
+
+// A stored node holds no NUL, raw or escaped, in any text it stores.
+func TestSanitizedStoresNoNUL(t *testing.T) {
+	b, err := json.Marshal(Sanitized(nulNode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `\u0000`) || strings.IndexByte(string(b), 0) >= 0 {
+		t.Fatalf("sanitized node holds NUL: %s", b)
+	}
+}
+
+// The caller keeps its node: a writer that still shows the raw text sees
+// it unchanged after storing the sanitized copy.
+func TestSanitizedLeavesItsInputAlone(t *testing.T) {
+	n := nulNode()
+	Sanitized(n)
+	if !reflect.DeepEqual(n, nulNode()) {
+		t.Fatalf("Sanitized changed its input: %#v", n)
+	}
+}
+
+// A node with nothing to replace is stored as it is.
+func TestSanitizedKeepsCleanNode(t *testing.T) {
+	n := Node{ID: "u", Role: RoleUser, Parts: Parts{Text{Text: "hi"}, Image{Key: "k", Mime: "image/png"}}}
+	if got := Sanitized(n); !reflect.DeepEqual(got, n) {
+		t.Fatalf("Sanitized = %#v, want %#v", got, n)
+	}
+}

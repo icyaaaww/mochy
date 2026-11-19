@@ -1,0 +1,232 @@
+// Command server runs the server binary in the single or the cloud form.
+// single: local identity, or OIDC logins when the deploy file enables
+// auth, on a loopback listener, sqlite or PostgreSQL by DSN scheme, the
+// engine's own wake-up transport or, on PostgreSQL, Redis by
+// --hint-bus-url, localfs blobs or S3 by --blob-url, Firecrawl web search
+// and fetch by --search-backend, and the Docker sandbox by --sandbox.
+// cloud (--form=cloud) is the same binary on PostgreSQL, S3 and OIDC only,
+// on any listen address, with model requests kept off private networks.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+
+	"github.com/mochyai/mochy/internal/blob/localfs"
+	"github.com/mochyai/mochy/internal/blob/s3"
+	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/host/app"
+	hostdata "github.com/mochyai/mochy/internal/host/data"
+	"github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/host/signal"
+	"github.com/mochyai/mochy/internal/host/wire"
+	"github.com/mochyai/mochy/internal/identity"
+	"github.com/mochyai/mochy/internal/identity/local"
+	"github.com/mochyai/mochy/internal/identity/oidc"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/hintbus"
+	"github.com/mochyai/mochy/internal/store/hintbus/redisbus"
+	"github.com/mochyai/mochy/internal/store/pg"
+	"github.com/mochyai/mochy/internal/store/sqlite"
+)
+
+// version is the build version GET /api/health reports, set with
+// -ldflags "-X main.version=<commit>".
+var version = "dev"
+
+func main() {
+	os.Exit(run(context.Background(), os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+}
+
+// announcement is the one line written to stdout once the server serves;
+// the launch token is the bearer every request must carry, empty when
+// users log in through OIDC.
+type announcement struct {
+	Addr        string `json:"addr"`
+	LaunchToken string `json:"launch_token"`
+}
+
+// run boots the server and blocks until the first SIGTERM or SIGINT has
+// drained it. It returns the process exit code: 2 for a configuration
+// error, 1 for a failure past it.
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "import-v0" {
+		return importV0(ctx, args[1:], getenv, stdout, stderr)
+	}
+	cfg, err := parseConfig(args, getenv, stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	// The file's env section reaches the process as the old loader put it
+	// there: only names the process left unset.
+	for k, v := range cfg.Env {
+		if os.Getenv(k) == "" {
+			_ = os.Setenv(k, v)
+		}
+	}
+	logger, logFile, closeLog, err := openLog(cfg.Log, stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, "server: log:", err)
+		return 1
+	}
+	defer closeLog()
+	prev := slog.Default()
+	slog.SetDefault(logger)
+	defer slog.SetDefault(prev)
+	for _, w := range cfg.Warnings {
+		logger.Warn("server: config", "warning", w)
+	}
+	search, fetch, off := cfg.Search.backend()
+	if off != "" {
+		cfg.Disabled = append(cfg.Disabled, off)
+	}
+	for _, d := range cfg.Disabled {
+		logger.Warn("server: part disabled", "part", d)
+	}
+	if cfg.PprofAddr != "" {
+		addr, stop, err := startPprof(cfg.PprofAddr)
+		if err != nil {
+			logger.Error("server: pprof", "err", err)
+			return 1
+		}
+		defer stop()
+		logger.Info("server: pprof", "addr", addr)
+	}
+	sd, err := hostdata.Open(cfg.StateDir)
+	if err != nil {
+		logger.Error("server: state dir", "err", err)
+		return 1
+	}
+	deploy, skills, err := loadDeploy(cfg.DeployConfig)
+	if err != nil {
+		logger.Error("server: deploy config", "err", err)
+		return 2
+	}
+	if cfg.SkillsDirs != "" {
+		skills = cfg.SkillsDirs
+	}
+	memory, err := loadMemory(cfg.DeployConfig)
+	if err != nil {
+		logger.Error("server: deploy config", "err", err)
+		return 2
+	}
+	idp := local.New()
+	if cfg.LaunchToken != "" {
+		if idp, err = local.WithToken(cfg.LaunchToken); err != nil {
+			logger.Error("server: "+LaunchTokenEnv, "err", err)
+			return 2
+		}
+	}
+	clk := wallclock.Clock{}
+	cat := catalog(app.IdentityProvider{Provider: idp}, oidcProvider(cfg, clk, logger))
+	if cfg.Raw.Sandbox == domain.SandboxDocker {
+		cat.Exec = map[domain.SandboxProviderID]func(domain.RawConfig) (execenv.Provisioner, error){
+			domain.SandboxDocker: dockerSandbox(cfg.Sandbox, logger)}
+	}
+	opt := wire.Options{Version: version, Deploy: deploy, SkillsDirs: skills, SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, Search: search, Fetch: fetch,
+		Memory: memory, Machines: cfg.Machines}
+	if cfg.FrontendDir != "" {
+		opt.Frontend = os.DirFS(cfg.FrontendDir)
+	}
+	asm := wire.New(cat, sd, sd, opt)
+	boot := app.NewBoot(cat, asm, clk)
+	drain := app.NewDrain(boot.Process(), clk)
+
+	running, err := signal.Serve(ctx, boot, drain, app.BootInput{Bin: domain.BinaryServer, Cfg: cfg.Raw,
+		Opt: domain.Optional{WebSearch: search != nil}}, func(r *app.Running) {
+		plan := r.Proc.Plan()
+		logger.Info("server: serving", "addr", r.RT.Addr(), "version", version, "form", plan.Form,
+			"engine", plan.Engine, "hints", plan.Hints, "blob", plan.Blob, "blob_public_url", r.Caps.BlobPublicURL,
+			"identity", r.Caps.Identity, "sandbox", plan.Sandbox, "web_search", r.Caps.WebSearch,
+			"default_model", deploy.DefaultModel, "deploy_channels", len(deploy.Channels), "skills_dirs", skills,
+			"frontend", cfg.FrontendDir, "log_file", logFile.Path, "pprof", cfg.PprofAddr)
+		a := announcement{Addr: r.RT.Addr()}
+		if cfg.OIDC == nil {
+			a.LaunchToken = idp.LaunchToken().Reveal()
+		}
+		line, _ := json.Marshal(a)
+		fmt.Fprintln(stdout, string(line))
+	})
+	if running == nil {
+		logger.Error("server: boot", "err", err)
+		return 1
+	}
+	// Past the drain deadline the process exits at once with 1, as a crash
+	// would: the release may still run, and the leases hand what it left to
+	// the next process. Close is never deferred here, so no second wait
+	// follows.
+	if err != nil && !errors.Is(err, signal.ErrPastDeadline) {
+		logger.Error("server: drain", "err", err)
+	}
+	logger.Info("server: stopped: " + string(running.Proc.Reason()))
+	if err != nil {
+		return 1
+	}
+	return 0
+}
+
+// oidcProvider builds the OIDC identity over the store's sessions and login
+// states once the store opens; nil when the config serves the local identity.
+func oidcProvider(cfg config, clk kernel.Clock, log *slog.Logger) func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error) {
+	if cfg.OIDC == nil {
+		return nil
+	}
+	return func(_ domain.RawConfig, d identity.BuiltinDeps) (app.IdentityProvider, error) {
+		p, err := oidc.New(*cfg.OIDC, oidc.Deps{Sessions: d.Sessions, States: d.LoginStates, Clock: clk, Log: log})
+		if err != nil {
+			return app.IdentityProvider{}, err
+		}
+		return app.IdentityProvider{Provider: p, Admins: cfg.Admins}, nil
+	}
+}
+
+// catalog registers the providers this binary links: both store engines,
+// the Redis hint bus, localfs, s3, the prebuilt local identity and, when
+// configured, OIDC; run adds the Docker sandbox when it is configured.
+func catalog(idp app.IdentityProvider, oidcp func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error)) app.ProviderCatalog {
+	cat := app.ProviderCatalog{
+		Store: map[domain.EngineKind]func(hintbus.New) func(context.Context, string, []store.Migrations) (store.DB, error){
+			domain.EngineSQLite: sqlite.OpenWith,
+			domain.EnginePG:     pg.OpenWith,
+		},
+		// Redis carries the Hints only when the config names it; without a
+		// hint bus URL the store keeps the engine's own transport.
+		Bus: map[domain.HintTransport]func(domain.RawConfig) (hintbus.New, error){
+			domain.HintRedis: func(cfg domain.RawConfig) (hintbus.New, error) { return redisbus.New(cfg.HintBusURL) },
+		},
+		Blob: map[domain.BlobKind]func(domain.RawConfig) (app.BlobProvider, error){
+			domain.BlobLocalFS: func(cfg domain.RawConfig) (app.BlobProvider, error) {
+				s, err := localfs.New(localfs.Config{Root: cfg.BlobDir, BaseURL: app.BlobPath})
+				if err != nil {
+					return app.BlobProvider{}, err
+				}
+				return app.BlobProvider{Store: s, Handler: s.Handler(), Closer: s}, nil
+			},
+			// The store's signed URLs name S3 itself, so there is no handler.
+			domain.BlobS3: func(cfg domain.RawConfig) (app.BlobProvider, error) {
+				s, err := s3.New(context.Background(), s3.Config{URL: cfg.BlobURL, PresignEndpoint: cfg.PresignEndpoint})
+				if err != nil {
+					return app.BlobProvider{}, err
+				}
+				return app.BlobProvider{Store: s}, nil
+			},
+		},
+		Identity: map[domain.IdentityKind]func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error){
+			domain.IdentityLocal: func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error) {
+				return idp, nil
+			},
+		},
+	}
+	if oidcp != nil {
+		cat.Identity[domain.IdentityOIDC] = oidcp
+	}
+	return cat
+}

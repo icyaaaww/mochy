@@ -1,0 +1,92 @@
+package app
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/inbox/domain"
+)
+
+// StreamEntry is item it as the stream's inbox_delivered value and
+// inbox_withdrawn element; the delivered message carries the id the input
+// node's ClientID holds.
+func StreamEntry(it domain.Item) agui.InboxEntry {
+	return StreamEntryContinues(it, false)
+}
+
+// StreamEntryContinues is StreamEntry with the legacy continuation marker.
+func StreamEntryContinues(it domain.Item, continues bool) agui.InboxEntry {
+	kind := agui.InboxUserMessage
+	if it.Kind() == domain.TaskNotice {
+		kind = agui.InboxTaskNotification
+	}
+	id := StreamMessageID(it)
+	c := it.Content()
+	extra := map[string]any{}
+	if display := NoticeDisplay(it); len(display) != 0 {
+		extra["_display"] = display
+	}
+	if continues {
+		extra["_continues_run"] = true
+	}
+	m, _ := json.Marshal(struct { // strings only, always marshals
+		ID      string         `json:"id"`
+		Role    string         `json:"role"`
+		Content string         `json:"content"`
+		Extra   map[string]any `json:"extra,omitempty"`
+	}{id, "user", c.Text, extra})
+	return agui.InboxEntry{Item: string(it.ID()), Seq: int64(it.Seq()), Kind: kind, Key: string(it.Key()),
+		MessageID: id, Message: m, Files: slices.Clone(c.Files)}
+}
+
+// StreamMessageID is the client's id of a delivered item, the old
+// "inbox_<id>".
+func StreamMessageID(it domain.Item) string { return fmt.Sprintf("inbox_%d", it.Seq()) }
+
+// NoticeDisplay identifies a peer message or task notification in the client.
+func NoticeDisplay(it domain.Item) json.RawMessage {
+	if p := it.Content().Peer; p != nil {
+		b, _ := json.Marshal(map[string]any{"session_message": map[string]any{"from_session_id": p.Session, "from_run_id": p.Run, "item_id": it.ID(), "sent_at": it.QueuedAt(), "message": it.Content().Text}})
+		return b
+	}
+	if it.Kind() != domain.TaskNotice {
+		return nil
+	}
+	n := it.Content().Notice
+	if n.TaskID == "" {
+		// Items written before the typed task id was added keep the compact
+		// marker; new background notices always carry TaskID.
+		b, _ := json.Marshal(struct {
+			SystemReminder bool   `json:"system_reminder"`
+			Source         string `json:"source"`
+			Status         string `json:"status"`
+		}{true, n.Source, n.Status})
+		return b
+	}
+	if n.Tail != "" {
+		b, _ := json.Marshal(map[string]any{"system_reminder": map[string]any{
+			"type": "background_task_input", "task_id": n.TaskID, "tail": n.Tail,
+		}})
+		return b
+	}
+	display := map[string]any{
+		"type": "background_task", "task_id": n.TaskID, "status": n.Status,
+		"output": it.Content().Text,
+	}
+	if n.OutputRef != nil {
+		display["output_ref"] = n.OutputRef
+	}
+	b, _ := json.Marshal(map[string]any{"system_reminder": display})
+	return b
+}
+
+// StreamEvent is the CUSTOM event name carrying value, as stream bytes.
+func StreamEvent(name string, value any) ([]byte, error) {
+	ev, err := agui.NewCustom(name, value)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(ev)
+}

@@ -1,0 +1,79 @@
+package loop
+
+import "github.com/mochyai/mochy/internal/agui"
+
+// Fixed failure texts, as main 0fe2cfe internal/biz/run_stop.go errorText
+// shows them (M42). They say what happened, to the user and to a parent
+// agent alike, and never which button to press.
+const (
+	TextMachineUnavailable       = "绑定的电脑离线或客户端过旧，无法发送模型请求"
+	TextMachineDisconnected      = "电脑连接中断"
+	TextThinkingSignatureInvalid = "模型服务拒绝了历史思考内容的签名"
+	TextCreditsExhausted         = "该渠道余额已用完"
+	TextNoModelChannel           = "没有可用的模型渠道，请先在设置中添加"
+	TextNoOtherChannel           = "没有其他可切换的渠道"
+	TextUnknownChannel           = "该渠道不能提供当前模型"
+	TextSubagentCapacity         = "too many sub-agents running in this conversation tree; wait for some to finish or do the task yourself"
+	TextOutputTruncated          = "输出达到上限被截断"
+	TextWindowTruncated          = "上下文窗口已满，输出被截断"
+	TextInternal                 = "服务端内部错误"
+)
+
+// budgetCause is the text of eino's adk.ErrExceedMaxIterations, the cause
+// the old system showed for a run out of rounds.
+const budgetCause = "exceeds max iterations"
+
+var fixedTexts = map[FailureKind]string{
+	agui.FailureMachineUnavailable:       TextMachineUnavailable,
+	agui.FailureMachineDisconnected:      TextMachineDisconnected,
+	agui.FailureThinkingSignatureInvalid: TextThinkingSignatureInvalid,
+	agui.FailureCreditsExhausted:         TextCreditsExhausted,
+	agui.FailureNoModelChannel:           TextNoModelChannel,
+	agui.FailureNoOtherChannel:           TextNoOtherChannel,
+	agui.FailureUnknownChannel:           TextUnknownChannel,
+	agui.FailureSubagentCapacity:         TextSubagentCapacity,
+}
+
+// FailureText is the one text a run's failure shows: live, on reconnect,
+// and to a parent agent. finish is the provider's finish reason of a round
+// cut short; cause is the failure's text without the layers the run put
+// around it.
+func FailureText(kind FailureKind, finish, cause string) string {
+	if t, ok := fixedTexts[kind]; ok {
+		return t
+	}
+	switch kind {
+	case agui.FailureOutputTruncated:
+		if ClassifyFinish(finish) == FinishWindow {
+			return TextWindowTruncated
+		}
+		return TextOutputTruncated
+	case agui.FailureContentFiltered:
+		if finish != "" {
+			return "输出被提前终止（" + finish + "）"
+		}
+		return upstreamText(cause)
+	case agui.FailureAuth, agui.FailureRateLimited, agui.FailureQuota, agui.FailureUnavailable,
+		agui.FailureBadRequest, agui.FailureContextOverflow, agui.FailureInterrupted:
+		return upstreamText(cause)
+	case agui.FailureBudgetExhausted:
+		return internalText(budgetCause)
+	}
+	return internalText(cause)
+}
+
+// upstreamText keeps an upstream's text as it is; with none it is an
+// internal failure.
+func upstreamText(cause string) string {
+	if cause == "" {
+		return TextInternal
+	}
+	return cause
+}
+
+func internalText(cause string) string {
+	if cause == "" {
+		return TextInternal
+	}
+	return TextInternal + "：" + cause
+}

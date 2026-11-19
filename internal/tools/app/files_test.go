@@ -1,0 +1,69 @@
+//go:build darwin || linux
+
+package app_test
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/tools/app"
+	"github.com/mochyai/mochy/internal/tools/domain"
+)
+
+func jsonArgs(v map[string]any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestFileTools(t *testing.T) {
+	files := fakeFiles{string(owner) + "/notes.txt": "cloud line\n"}
+	e := newEnv(t, generalTools(app.GeneralDeps{Files: files}))
+	var seen []tool.FileResult
+	steps := []struct {
+		name     string
+		tool     string
+		args     map[string]any
+		noWorld  bool
+		isError  bool
+		contains string
+	}{
+		{"write", app.ToolWriteFile, map[string]any{"file_path": "src/a.go", "content": "one\ntwo\ntwo\nthree\n"}, false, false, "File created successfully at: src/a.go"},
+		{"read numbered", app.ToolReadFile, map[string]any{"file_path": "src/a.go"}, false, false, "1\tone\n2\ttwo\n"},
+		{"read window", app.ToolReadFile, map[string]any{"file_path": "src/a.go", "offset": 2, "limit": 1}, false, false, "2\ttwo"},
+		{"read past end", app.ToolReadFile, map[string]any{"file_path": "src/a.go", "offset": 9}, false, false, "The file has 4 lines."},
+		{"read missing", app.ToolReadFile, map[string]any{"file_path": "nope.txt"}, false, true, "File does not exist."},
+		{"edit ambiguous", app.ToolEditFile, map[string]any{"file_path": "src/a.go", "old_string": "two", "new_string": "2"}, false, true, "Not executed: Found 2 matches of the string to replace"},
+		{"edit no match", app.ToolEditFile, map[string]any{"file_path": "src/a.go", "old_string": "four", "new_string": "4"}, false, true, "Not executed: String to replace not found in file."},
+		{"edit noop", app.ToolEditFile, map[string]any{"file_path": "src/a.go", "old_string": "one", "new_string": "one"}, false, true, "the same"},
+		{"edit once", app.ToolEditFile, map[string]any{"file_path": "src/a.go", "old_string": "one", "new_string": "1"}, false, false, "The file src/a.go has been updated successfully."},
+		{"edit all", app.ToolEditFile, map[string]any{"file_path": "src/a.go", "old_string": "two", "new_string": "2", "replace_all": true}, false, false, "All occurrences were successfully replaced."},
+		{"read edited", app.ToolReadFile, map[string]any{"file_path": "src/a.go"}, false, false, "1\t1\n2\t2\n3\t2\n"},
+		{"search", app.ToolGrep, map[string]any{"pattern": "^th", "glob": "*.go", "output_mode": "content"}, false, false, "a.go:4:three"},
+		{"search in dir", app.ToolGrep, map[string]any{"pattern": "three", "path": "src", "output_mode": "content"}, false, false, "src/a.go:4:three"},
+		{"search none", app.ToolGrep, map[string]any{"pattern": "zzz"}, false, false, "No files found"},
+		{"search bad regex", app.ToolGrep, map[string]any{"pattern": "("}, false, true, `{"error":"search failed: `},
+		{"read cloud", app.ToolReadFile, map[string]any{"file_path": "files://notes.txt"}, true, false, "1\tcloud line"},
+		{"read world without world", app.ToolReadFile, map[string]any{"file_path": "src/a.go"}, true, true, domain.ErrNeedsWorld.Error()},
+		{"write cloud refused", app.ToolWriteFile, map[string]any{"file_path": "files://x", "content": "y"}, false, true, "read-only"},
+		{"outside root", app.ToolWriteFile, map[string]any{"file_path": "../escape", "content": "y"}, false, false, "File created successfully"},
+	}
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			inv := e.inv(s.tool, jsonArgs(s.args))
+			if s.noWorld {
+				inv.World = nil
+			}
+			inv.Files = tool.Collect(seen)
+			o := e.exec(t, inv)
+			seen = append(seen, tool.FileResult{CallID: string(inv.Exec), State: o.File})
+			wantText(t, o, s.isError, s.contains)
+		})
+	}
+}
+
+// Files left nil refuses cloud paths but keeps world paths.
+func TestReadFileWithoutCloud(t *testing.T) {
+	e := generalEnv(t)
+	wantText(t, e.exec(t, e.inv(app.ToolReadFile, `{"file_path":"files://x"}`)), true, "cloud space is not available")
+}

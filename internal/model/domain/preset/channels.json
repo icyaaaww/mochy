@@ -1,0 +1,174 @@
+[
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "group": "relay",
+    "match": ["openrouter.ai"],
+    "base_url": "https://openrouter.ai/api/v1",
+    "formats": ["openrouter"],
+    "model_list": "openrouter",
+    "balance": "openrouter_key",
+    "key_prefixes": ["sk-or-v1-"],
+    "links": {
+      "api_key": "https://openrouter.ai/settings/keys",
+      "docs": "https://openrouter.ai/docs",
+      "models": "https://openrouter.ai/models"
+    },
+    "headers": {"HTTP-Referer": "{site_url}", "X-OpenRouter-Title": "Mochy"},
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "aihubmix",
+    "name": "AiHubMix",
+    "group": "relay",
+    "match": ["aihubmix.com", "api.aihubmix.com", "api.inferera.com"],
+    "base_url": "https://aihubmix.com/v1",
+    "formats": ["openai", "openai-response", "anthropic", "google"],
+    "endpoints": {
+      "anthropic": {"mode": "base", "url": "https://aihubmix.com"},
+      "google": {"mode": "base", "url": "https://aihubmix.com/gemini"}
+    },
+    "model_list": "aihubmix",
+    "check": "/dashboard/billing/subscription",
+    "links": {"console": "https://aihubmix.com", "docs": "https://docs.aihubmix.com"},
+    "headers": {"APP-Code": ""},
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "siliconflow-cn",
+    "name": "硅基流动",
+    "group": "relay",
+    "match": ["api.siliconflow.cn"],
+    "base_url": "https://api.siliconflow.cn/v1",
+    "formats": ["openai"],
+    "model_list": "openai",
+    "links": {
+      "api_key": "https://cloud.siliconflow.cn/account/ak",
+      "models": "https://cloud.siliconflow.cn/models"
+    },
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "group": "cn",
+    "match": ["api.deepseek.com"],
+    "base_url": "https://api.deepseek.com",
+    "formats": ["openai"],
+    "model_list": "openai",
+    "balance": "deepseek",
+    "links": {
+      "console": "https://platform.deepseek.com",
+      "docs": "https://api-docs.deepseek.com",
+      "models": "https://api-docs.deepseek.com/quick_start/pricing"
+    },
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "moonshotai-cn",
+    "name": "Kimi",
+    "group": "cn",
+    "match": ["api.moonshot.cn"],
+    "base_url": "https://api.moonshot.cn/v1",
+    "formats": ["openai"],
+    "model_list": "openai",
+    "balance": "moonshot",
+    "currency": "CNY",
+    "links": {"console": "https://platform.kimi.com"},
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "zhipuai",
+    "name": "智谱",
+    "group": "cn",
+    "match": ["open.bigmodel.cn"],
+    "base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "formats": ["openai"],
+    "model_list": "none",
+    "links": {"console": "https://open.bigmodel.cn"},
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "alibaba-cn",
+    "name": "阿里云百炼",
+    "group": "cn",
+    "match": ["dashscope.aliyuncs.com"],
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "formats": ["openai"],
+    "model_list": "openai",
+    "key_prefixes": ["sk-sp-"],
+    "key_hints": [
+      {
+        "prefix": "sk-sp-",
+        "level": "warn",
+        "text": "这是百炼 Coding Plan 的 Key。阿里云条款只允许在编程工具里使用，用在这里有被停用的风险。按量付费的 Key 以 sk- 开头。"
+      }
+    ],
+    "links": {"console": "https://bailian.console.aliyun.com"},
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "minimax-cn",
+    "name": "MiniMax",
+    "group": "cn",
+    "match": ["api.minimax.cn", "api.minimaxi.com"],
+    "base_url": "https://api.minimax.cn/v1",
+    "formats": ["openai"],
+    "model_list": "openai",
+    "key_prefixes": ["sk-api-", "sk-cp-"],
+    "key_hints": [{"prefix": "sk-cp-", "level": "info", "text": "这是 M Plan 订阅 Key，用量计入套餐额度。"}],
+    "links": {"api_key": "https://platform.minimax.cn/console/keys"},
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "group": "intl",
+    "match": ["api.openai.com"],
+    "base_url": "https://api.openai.com/v1",
+    "formats": ["openai-response", "openai"],
+    "model_list": "openai",
+    "links": {
+      "api_key": "https://platform.openai.com/api-keys",
+      "docs": "https://developers.openai.com/api/docs/overview",
+      "billing": "https://platform.openai.com/settings/organization/billing"
+    },
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "group": "intl",
+    "match": ["api.anthropic.com"],
+    "base_url": "https://api.anthropic.com",
+    "formats": ["anthropic"],
+    "model_list": "anthropic",
+    "key_prefixes": ["sk-ant-"],
+    "links": {"api_key": "https://platform.claude.com/settings/keys", "docs": "https://platform.claude.com/docs"},
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "google",
+    "name": "Google Gemini",
+    "group": "intl",
+    "match": ["generativelanguage.googleapis.com"],
+    "base_url": "https://generativelanguage.googleapis.com",
+    "formats": ["google"],
+    "model_list": "gemini",
+    "key_prefixes": ["AIza", "AQ."],
+    "links": {"api_key": "https://aistudio.google.com/api-keys", "docs": "https://aistudio.google.com/docs"},
+    "verified_at": "2026-11-03"
+  },
+  {
+    "id": "xai",
+    "name": "xAI",
+    "group": "intl",
+    "match": ["api.x.ai", "us.api.x.ai"],
+    "base_url": "https://api.x.ai/v1",
+    "formats": ["openai-response", "openai"],
+    "model_list": "openai",
+    "key_prefixes": ["xai-"],
+    "links": {"api_key": "https://console.x.ai/team/default/api-keys", "docs": "https://docs.x.ai/developers/models"},
+    "verified_at": "2026-11-03"
+  }
+]

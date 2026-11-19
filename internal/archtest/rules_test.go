@@ -1,0 +1,298 @@
+package archtest
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/mochyai/mochy/internal/testkit/layers"
+)
+
+// The five rules of arch-round2 3.2 and the host/wire rule. Each returns
+// one line per violation.
+
+// formProviders are the providers chosen per deployment form: only cmd
+// picks them (rule 4).
+var formProviders = []string{
+	"store/pg", "store/sqlite", redisBus, "blob/s3",
+	"identity/local", "identity/builtin", "identity/oidc", "execenv/docker",
+}
+
+// desktopBanned are the server-only providers cmd/desktop never links, and
+// desktopBannedExt their drivers. desktop does link the AWS SDK's core and
+// config, through the Bedrock client of eino-ext's Claude model, but never
+// the S3 service client.
+var (
+	desktopBanned    = []string{"store/pg", redisBus, "blob/s3", "identity/oidc", "execenv/docker"}
+	desktopBannedExt = []string{"github.com/jackc/pgx/v5", goRedis, "github.com/aws/aws-sdk-go-v2/service/s3", goJose, dockerSDK}
+)
+
+// dockerSDK is the Docker client the sandbox provider runs on; only
+// cmd/server links it.
+const dockerSDK = "github.com/docker/docker"
+
+// redisBus is the Redis hint bus provider and goRedis its client. Only
+// cmd/server links them; it uses them only when configured.
+const redisBus, goRedis = "store/hintbus/redisbus", "github.com/redis/go-redis/v9"
+
+// miniredis is the in-process Redis tests run the bus on.
+const miniredis = "github.com/alicebob/miniredis/v2"
+
+// goJose verifies the oidc provider's tokens; only server-side packages
+// link it.
+const goJose = "github.com/go-jose/go-jose/v4"
+
+func formProvider(p string) bool {
+	return slices.ContainsFunc(formProviders, func(f string) bool { return hasPrefixPath(p, f) })
+}
+
+// rule1 is the layering: across contexts an import goes only to a lower
+// layer, and only to that context's app or domain; an L0 package imports
+// only L0 outside its own directory; inside a context, app
+// and domain never import its data or entry packages. store/query, the
+// SQL surface of a store handle, is for data layers only. store/hintbus is
+// for the store's providers and the composition root: its Publish would
+// let a context send a Hint outside the Tx that commits it.
+func rule1(m *module) []string {
+	var out []string
+	for p, pk := range m.pkgs {
+		for im := range pk.prod {
+			if !im.internal || im.path == p {
+				continue
+			}
+			if why := edge(p, im.path); why != "" {
+				out = append(out, fmt.Sprintf("rule 1: %s -> %s: %s", show(p), show(im.path), why))
+			}
+		}
+	}
+	return out
+}
+
+func edge(from, to string) string {
+	switch {
+	case strings.HasPrefix(to, "cmd/") || to == "archtest" || to == "":
+		return "binaries, archtest and the root are never imported"
+	case hasPrefixPath(to, "store/hintbus") && unit(from) != "store" && !composition(from) && !testOnly(from):
+		return "only store providers and the composition root reach the hint bus; contexts use store.Hints"
+	case !layered(from) || !layered(to):
+		return ""
+	case to == "store/query" && role(from) != "data" && unit(from) != "store":
+		return "only a data layer runs SQL"
+	case composition(from):
+		return ""
+	case unit(from) == unit(to):
+		if (role(from) == "app" || role(from) == "domain") && (role(to) == "data" || role(to) == "entry") {
+			return role(from) + " imports its own " + role(to)
+		}
+		if role(from) == "domain" && role(to) == "app" {
+			return "domain imports its own app"
+		}
+		return ""
+	case layerOf(from) == 0 && layerOf(to) != 0, layerOf(to) >= layerOf(from) && layerOf(from) != 0:
+		return fmt.Sprintf("L%d imports L%d", layerOf(from), layerOf(to))
+	case !exported(to):
+		return "only another context's app and domain are imported"
+	}
+	return ""
+}
+
+// rule2: domain packages and the pure language packages reach no eino and
+// no third-party package, transitively.
+func rule2(m *module) []string {
+	var out []string
+	for p := range m.pkgs {
+		if role(p) != "domain" && !pureLanguage(p) || testOnly(p) {
+			continue
+		}
+		for _, e := range reach(m, p).ext {
+			out = append(out, fmt.Sprintf("rule 2: %s reaches %s", show(p), e))
+		}
+	}
+	return out
+}
+
+// pureLanguage are the L0 packages written in plain Go.
+func pureLanguage(p string) bool {
+	return slices.Contains([]string{"kernel", "agui", "tool", "msg/wire"}, p)
+}
+
+// einoPkgs are the packages that import eino in production code (rule 3):
+// the language that is written over eino, model's calls, run's loop on
+// the ADK runner, and the tools implemented as eino tools. The module root pins
+// planned eino-ext components. memory's tools and model calls are eino's
+// too.
+var einoPkgs = []string{
+	"", "msg", "toolrt", "model/app", "model/data/einochat", "run/app/loop",
+	"tools/app", "inbox/tool", "agent/skilltool", "memory/tool", "memory/data/llm", "run/delegatetool",
+}
+
+// thirdParty are the other third-party packages production code imports,
+// and where (rule 3).
+var thirdParty = map[string][]string{
+	"host/wire":    {"golang.org/x/net/http/httpproxy"},
+	"agent/app":    {"gopkg.in/yaml.v3"},
+	"store/pg":     {"github.com/jackc/pgx/v5"},
+	"store/sqlite": {"modernc.org/sqlite"},
+	"cmd/server":   {"gopkg.in/yaml.v3"},
+	// The S3 provider is written on the SDK's client and signer.
+	"blob/s3": {"github.com/aws/aws-sdk-go-v2", "github.com/aws/smithy-go"},
+	// WebFetch reads HTML with the x/net tokenizer; the cloud transfers
+	// bound their requests and memory with x/sync's group and weighted
+	// semaphore.
+	"tools/app": {"golang.org/x/image/webp", "golang.org/x/net/html", "golang.org/x/sync"},
+	// The Gemini client is built over the genai client it takes, and takes
+	// a reply schema as eino's JSON schema type, as eino's tool parameters
+	// do.
+	"model/data/einochat": {"google.golang.org/genai", "github.com/eino-contrib/jsonschema"},
+	// Tool parameters close their objects on eino's JSON Schema type, as
+	// memory's tools' do.
+	"toolrt":      {"github.com/eino-contrib/jsonschema"},
+	"memory/tool": {"github.com/eino-contrib/jsonschema"},
+	// The Redis hint bus is written on go-redis.
+	redisBus: {goRedis},
+	// The OIDC provider and its fake issuer sign and verify JWTs; the
+	// provider runs the code and refresh grants with oauth2.
+	"identity/oidc":          {goJose, "golang.org/x/oauth2"},
+	"identity/oidc/oidctest": {goJose},
+	// The Docker sandbox is written on the Docker client and its API types.
+	"execenv/docker": {dockerSDK, "github.com/opencontainers/image-spec", "github.com/containerd/errdefs"},
+	// The old terminal WebSocket is served with gorilla's.
+	"host/compat/containers": {"github.com/gorilla/websocket"},
+	// The daemon WebSocket and the user-machine client that dials it; the
+	// client locks its config dir and checks elevation through x/sys on
+	// Windows, and on a terminal logs through tint after asking x/term.
+	"machine/ws": {"github.com/gorilla/websocket"},
+	"cmd/mochy": {"github.com/gorilla/websocket", "golang.org/x/sys/windows",
+		"github.com/lmittmann/tint", "golang.org/x/term"},
+	// The executor's job objects, pseudoconsoles and named pipes on Windows.
+	"machine/hostexec": {"golang.org/x/sys/windows"},
+}
+
+// testThirdParty are the third-party packages a package's tests import
+// beyond its production ones: the in-process Redis the bus runs on in its
+// own tests, the server's smoke test and the two-server e2e; getsid for
+// hostexec's session test, which syscall has on darwin only.
+var testThirdParty = map[string][]string{redisBus: {miniredis}, "cmd/server": {miniredis}, "e2e": {miniredis},
+	"machine/hostexec": {"golang.org/x/sys/unix"}}
+
+const eino = "github.com/cloudwego/eino"
+
+func isEino(p string) bool { return hasPrefixPath(p, eino) || strings.HasPrefix(p, eino+"-ext/") }
+
+// rule3: eino only in einoPkgs, other third-party code only where
+// thirdParty names it. Tests may also use eino and the drivers their
+// package uses; no assertion or mocking library.
+func rule3(m *module) []string {
+	var out []string
+	for p, pk := range m.pkgs {
+		for im := range pk.prod {
+			if !im.internal && !isStdlib(im.path) && !thirdPartyOK(p, im.path) {
+				out = append(out, fmt.Sprintf("rule 3: %s imports %s", show(p), im.path))
+			}
+		}
+		for im := range pk.test {
+			if !im.internal && !isStdlib(im.path) && !isEino(im.path) && !thirdPartyOK(p, im.path) &&
+				!slices.ContainsFunc(testThirdParty[p], func(x string) bool { return hasPrefixPath(im.path, x) }) {
+				out = append(out, fmt.Sprintf("rule 3: %s (test) imports %s", show(p), im.path))
+			}
+		}
+	}
+	return out
+}
+
+func thirdPartyOK(p, ext string) bool {
+	if isEino(ext) {
+		return slices.Contains(einoPkgs, p) || testOnly(p)
+	}
+	ok := func(prefix string) bool { return hasPrefixPath(ext, prefix) }
+	if slices.ContainsFunc(thirdParty[p], ok) {
+		return true
+	}
+	// store/storetest/matrix opens the PG test server with the driver.
+	return p == "store/storetest/matrix" && ok("github.com/jackc/pgx/v5")
+}
+
+// rule4: the providers chosen per deployment form are imported only by
+// cmd, and cmd/desktop links none of the server-only ones (nor pgx,
+// go-redis, the S3 client or the JOSE library they bring).
+func rule4(m *module) []string {
+	var out []string
+	for p, pk := range m.pkgs {
+		for im := range pk.prod {
+			if im.internal && formProvider(im.path) && top(p) != "cmd" && unit(p) != unit(im.path) {
+				out = append(out, fmt.Sprintf("rule 4: %s imports %s; only cmd picks a provider", show(p), im.path))
+			}
+		}
+	}
+	if _, ok := m.pkgs["cmd/desktop"]; ok {
+		r := reach(m, "cmd/desktop")
+		for _, p := range r.pkgs {
+			if slices.Contains(desktopBanned, p) {
+				out = append(out, "rule 4: cmd/desktop links "+p)
+			}
+		}
+		for _, e := range r.ext {
+			if slices.ContainsFunc(desktopBannedExt, func(b string) bool { return hasPrefixPath(e, b) }) {
+				out = append(out, "rule 4: cmd/desktop links "+e)
+			}
+		}
+	}
+	return out
+}
+
+// rule5: a test-only package is imported only by tests and by other
+// test-only packages.
+func rule5(m *module) []string {
+	var out []string
+	for p, pk := range m.pkgs {
+		if testOnly(p) {
+			continue
+		}
+		for im := range pk.prod {
+			if im.internal && testOnly(im.path) {
+				out = append(out, fmt.Sprintf("rule 5: %s imports test-only %s", show(p), im.path))
+			}
+		}
+	}
+	return out
+}
+
+// unlayered are the top-level directories outside the layer table, each
+// with why. Everything in them is test-only, so no production code can
+// hide from the layer rule there.
+var unlayered = map[string]string{
+	"archtest": "these checks; _test.go files only",
+	"e2e":      "the binaries' end-to-end tests",
+	"testkit":  "test kits: fakes, the fake upstream, this layer table",
+}
+
+// ruleLayers: every top-level directory has a layer or is in unlayered.
+// One that has neither would escape rule 1, its cycles and the clock rule.
+func ruleLayers(m *module) []string {
+	tops := map[string]bool{}
+	for p := range m.pkgs {
+		if p != "" && !layers.Known(p) {
+			tops[top(p)] = true
+		}
+	}
+	var out []string
+	for _, d := range sortedKeys(tops) {
+		if _, ok := unlayered[d]; !ok {
+			out = append(out, fmt.Sprintf("layers: %s has no layer; add it to testkit/layers (or, for test-only code, to unlayered)", d))
+		}
+	}
+	return out
+}
+
+// check is every rule's violations, sorted.
+func check(m *module) []string {
+	out := append(rule1(m), unitCycles(m)...)
+	out = append(out, ruleLayers(m)...)
+	out = append(out, rule2(m)...)
+	out = append(out, rule3(m)...)
+	out = append(out, rule4(m)...)
+	out = append(out, rule5(m)...)
+	sort.Strings(out)
+	return out
+}

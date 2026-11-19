@@ -1,0 +1,148 @@
+<script setup lang="ts">
+// One message row's content in the conversation. The list re-renders whenever the
+// virtualizer moves or measures a row (several times a send); as its own component, a
+// row whose props are unchanged is skipped then instead of rebuilt and diffed. Props
+// are plain values ChatCard derives for this row, so they change only when its content
+// does; everything it does to the card goes out as an event.
+//
+// The list item around it (measured, entering, chosen for a share) stays in ChatCard:
+// EnterGroup gives each item transition hooks, and Vue always updates a component that
+// carries them, so the item must be an element for the row inside it to be skipped.
+import { useTemplateRef, watch } from 'vue'
+import { ChevronDown, ChevronUp } from '@/shared/icons'
+import type { ImageAttachment, Message, MessageBranchInfo } from '@/features/chat'
+import ChatInput from './ChatInput.vue'
+import CompactionDivider from './CompactionDivider.vue'
+import MessageBubble from './MessageBubble.vue'
+import MessageTimeSeparator from './MessageTimeSeparator.vue'
+import { USER_BUBBLE_WIDTH_CLASS } from './messageBubble/bubbleWidth'
+
+const props = defineProps<{
+  message: Message
+  rowKey: string
+  /**
+   * The share preview: the row is shown as it will be exported, in `shareTheme`, without
+   * its controls, and dimmed until `chosen`.
+   */
+  sharing?: boolean
+  chosen?: boolean
+  shareTheme?: 'light' | 'dark'
+  showTimeSeparator?: boolean
+  /** This row starts a run of superseded output: it carries the run's toggle. */
+  headsSuperseded?: boolean
+  folded?: boolean
+  /** The message is being edited: the composer opens in its place, holding it. */
+  editing?: boolean
+  sendDisabled?: boolean
+  // The bubble's own, as ChatCard derives them for this row.
+  isNew?: boolean
+  autoExpandedToolIds?: ReadonlySet<string>
+  hideLabel?: boolean
+  followedByTool?: boolean
+  branchInfo?: MessageBranchInfo
+  stalled?: boolean
+  stallHandedOff?: boolean
+  fromPill?: boolean
+  holdRoom?: number
+  hideRetries?: boolean
+}>()
+
+const emit = defineEmits<{
+  'toggle-superseded': [messageId: string]
+  /** The compaction line opens like a new row: ChatCard's row entry, in its hooks. */
+  'divider-before-enter': [el: Element]
+  'divider-enter': [el: Element]
+  /** The composer open in this row's place, for what is dropped on the card (null once closed). */
+  editor: [messageId: string, composer: InstanceType<typeof ChatInput> | null]
+  'confirm-edit': [payload: { text: string; attachments?: ImageAttachment[] }]
+  'cancel-edit': []
+  'render-state': [state: { units: string[]; pending: boolean }]
+  branch: [sessionId: string]
+}>()
+
+// The composer opens holding the message, once it is mounted (a ref is set before the
+// child's own mounted hooks, which would write its empty render over the text). It is
+// handed back when it closes or the row goes.
+const composer = useTemplateRef<InstanceType<typeof ChatInput>>('composer-input')
+watch(composer, (opened, _, onCleanup) => {
+  if (!opened) return
+  const { id, inputText, content, attachments } = props.message
+  opened.setText(inputText ?? content, attachments ?? [])
+  opened.focus()
+  emit('editor', id, opened)
+  onCleanup(() => emit('editor', id, null))
+})
+
+// Constant style object used in place of v-show so MessageBubble's VNode carries no
+// dirs (v-show forces shouldUpdateComponent to bail out never). Display:none has the
+// same DOM effect as v-show=false.
+const FOLDED_STYLE = { display: 'none' } as const
+</script>
+
+<template>
+  <div class="flow-root" :class="sharing && !chosen ? 'opacity-45' : ''">
+    <!-- Opens like a new row (pushing earlier content up); no entrance on history load. -->
+    <Transition
+      :css="false"
+      @before-enter="emit('divider-before-enter', $event)"
+      @enter="emit('divider-enter', $event)"
+    >
+      <CompactionDivider v-if="message.compactedAbove" :class="{ hidden: sharing }" />
+    </Transition>
+    <MessageTimeSeparator v-if="showTimeSeparator" :timestamp="message.timestamp" />
+    <RouterLink
+      v-if="message.fromSessionId && !folded"
+      :to="{ name: 'conversation', params: { id: message.fromSessionId } }"
+      class="block text-right text-xs text-primary"
+      @click.stop
+      >来自会话 {{ message.fromSessionId }}</RouterLink
+    >
+    <button
+      v-if="headsSuperseded"
+      type="button"
+      class="mb-2 flex items-center gap-0.5 text-xs text-ink-3 select-none"
+      :aria-expanded="!folded"
+      data-testid="superseded-toggle"
+      @click="emit('toggle-superseded', message.id)"
+    >
+      <ChevronDown v-if="folded" class="w-3 h-3" />
+      <ChevronUp v-else class="w-3 h-3" />
+      <span>{{ folded ? '已中断的输出' : '收起' }}</span>
+    </button>
+    <div v-if="editing && !sharing" class="flex w-full justify-end">
+      <ChatInput
+        ref="composer-input"
+        editing
+        integrated
+        show-upload-button
+        resize-immediately
+        :class="['min-w-0 w-full', USER_BUBBLE_WIDTH_CLASS]"
+        :send-disabled="sendDisabled"
+        :enable-drop-zone="false"
+        @send="emit('confirm-edit', $event)"
+        @cancel="emit('cancel-edit')"
+      />
+    </div>
+
+    <MessageBubble
+      v-else
+      :style="folded ? FOLDED_STYLE : undefined"
+      :message="message"
+      :retain-key="rowKey"
+      :is-new="isNew"
+      :auto-expanded-tool-ids="sharing ? undefined : autoExpandedToolIds"
+      :hide-label="hideLabel"
+      :followed-by-tool="followedByTool"
+      :branch-info="sharing ? undefined : branchInfo"
+      :hide-actions="sharing"
+      :theme-override="sharing ? shareTheme : undefined"
+      :stalled="stalled"
+      :stall-handed-off="stallHandedOff"
+      :from-pill="fromPill"
+      :hold-room="holdRoom"
+      :hide-retries="hideRetries"
+      @render-state="emit('render-state', $event)"
+      @branch="emit('branch', $event)"
+    />
+  </div>
+</template>

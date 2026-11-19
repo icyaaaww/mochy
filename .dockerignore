@@ -1,0 +1,21 @@
+# Only what the build needs: the module's sources. Deployment files, docs and
+# local state stay out of the context (and so out of the image), and so do the
+# frontend (its own image, web/Dockerfile) and the test harness modules.
+.git
+.github
+web/
+difftest/
+e2e-frontend/
+.githooks
+.deploy/
+.env
+.env.*
+configs/
+logs/
+docs/
+docker-compose*.yml
+/server
+/desktop
+# The user-machine client and its release build (scripts/client/build.sh).
+/mochy
+/dist/

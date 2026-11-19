@@ -1,0 +1,96 @@
+package loop
+
+import (
+	"context"
+
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/store"
+	workapp "github.com/mochyai/mochy/internal/work/app"
+)
+
+// Stores are what the attempt's writes go through (D-r4-17): one store Tx
+// each, calling the lower contexts' in-Tx writes directly.
+type Stores struct {
+	Tx Transactor
+	// Leases checks, in a writer Tx, that an adopted call's lease still
+	// holds.
+	Leases store.Leases
+	Clock  kernel.Clock
+	// Away is frozen into every question RecordResults asks. The RunConfig
+	// carries no away policy here, so one policy holds for every run.
+	Away inboxdomain.AwayPolicy
+
+	Conversation *convapp.Service
+	Exec         *execapp.Service
+	Inbox        *inboxapp.Service
+	// Questions asks a result's question in the round commit.
+	Questions *inboxapp.Questions
+	Work      *workapp.Queue
+	// Claim claims, in the moving Tx, the item of a call that went to the
+	// background running in this process's memory.
+	Claim workapp.ClaimLocal
+	// Activity is the list every writer Tx folds its changes into last.
+	Activity actapp.Binder
+}
+
+// Transactor opens the attempt's writer Txs; store.DB is one.
+type Transactor interface {
+	InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx) error, opts ...store.TxOption) error
+}
+
+// InTx runs fn in one Tx of s.Tx with the Tx's Listing, its list changes
+// folded last (D-r3-14).
+func (s Stores) InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx, l *actapp.Listing) error, opts ...store.TxOption) error {
+	return s.Tx.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		l := s.Activity.Begin(tx)
+		if err := fn(ctx, tx, l); err != nil {
+			return err
+		}
+		return l.Flush(ctx)
+	}, opts...)
+}
+
+// CutTx runs fn, which cuts the stream of lease's attempt, in one Tx of
+// s.Tx Fenced by lease, under execution's CutTx: a lost stream CAS reruns
+// it, and the chunks its tries held settle when it fails for good.
+func (s Stores) CutTx(ctx context.Context, lease kernel.LeaseRef, fn func(ctx context.Context, tx store.Tx, l *actapp.Listing) error) error {
+	return s.Exec.CutTx(ctx, lease, func() error { return s.InTx(ctx, fn, store.Fenced(lease)) })
+}
+
+// conv is conversation's Repos of l's Tx, its facts going to l.
+func (s Stores) conv(l *actapp.Listing) convapp.Repos {
+	return s.Conversation.Bind(l.Tx(), convapp.Listed{List: l, Clock: s.Clock})
+}
+
+// inbox is inbox's Repos of l's Tx, its facts going to l.
+func (s Stores) inbox(l *actapp.Listing) inboxapp.Repos {
+	return s.Inbox.Bind(l.Tx(), inboxapp.Listed{List: l})
+}
+
+// AppendAtHead appends nodes to b at its head under lease, which the
+// caller acquired in l's Tx, so no other writer moves the head meanwhile.
+func (s Stores) AppendAtHead(ctx context.Context, l *actapp.Listing, b kernel.BranchID, lease kernel.LeaseRef, nodes []wire.Node) (kernel.Seq, error) {
+	v, err := s.conv(l).Branches().WriteView(ctx, b)
+	if err != nil {
+		return 0, err
+	}
+	return s.AppendMessages(ctx, l, b, v.Head, &lease, nodes)
+}
+
+// AppendMessages appends nodes to b after expected through the listed
+// Repos of l's Tx: the MessageCommitted goes to the listing too. Each is
+// stored sanitized (wire.Sanitized); the caller's nodes are left alone.
+func (s Stores) AppendMessages(ctx context.Context, l *actapp.Listing, b kernel.BranchID, expected kernel.Seq, lease *kernel.LeaseRef, nodes []wire.Node) (kernel.Seq, error) {
+	entries := make([]wire.Entry, len(nodes))
+	for i, n := range nodes {
+		entries[i] = wire.Sanitized(n)
+	}
+	_, head, err := convapp.NewAppendEntries().Do(ctx, s.conv(l), b, expected, lease, entries)
+	return head, err
+}

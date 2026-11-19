@@ -1,0 +1,110 @@
+//go:build darwin || linux
+
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"math/rand/v2"
+	"sync"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/tools/app"
+)
+
+// imageFiles is the cloud space with stored images.
+type imageFiles struct {
+	fakeFiles
+	mu     sync.Mutex
+	stored map[string][]byte // key → bytes
+	mimes  map[string]string
+}
+
+func (f *imageFiles) PutImage(_ context.Context, o kernel.OwnerID, mime string, r io.Reader) (string, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := "u/" + string(o) + "/images/" + string(rune('a'+len(f.stored)))
+	f.stored[key], f.mimes[key] = b, mime
+	return key, nil
+}
+
+func newImageSession(t *testing.T) (*session, *imageFiles) {
+	t.Helper()
+	files := &imageFiles{fakeFiles: fakeFiles{}, stored: map[string][]byte{}, mimes: map[string]string{}}
+	e := newEnv(t, generalTools(app.GeneralDeps{Files: files}))
+	return &session{e: e, world: e.world}, files
+}
+
+func encodePNG(t *testing.T, img image.Image) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func solid(w, h int) image.Image {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := range img.Pix {
+		img.Pix[i] = 0x80
+	}
+	return img
+}
+
+func noise(w, h int) image.Image {
+	r := rand.New(rand.NewPCG(1, 2))
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.Set(x, y, color.RGBA{uint8(r.IntN(256)), uint8(r.IntN(256)), uint8(r.IntN(256)), 255})
+		}
+	}
+	return img
+}
+
+// streamed is the image a Read streams: its stored key and mime, and the
+// stored bytes decoded.
+type streamed struct {
+	key, mime string
+	data      []byte
+	w, h      int
+}
+
+func readImage(t *testing.T, s *session, files *imageFiles, name string) (toolrt.Outcome, streamed) {
+	t.Helper()
+	o := s.call(t, app.ToolReadFile, args("file_path", name))
+	if o.IsError {
+		t.Fatalf("Read %s: %s", name, text(o))
+	}
+	if len(o.Result.Parts) != 2 || o.Result.Parts[1].Image == nil || o.Result.Parts[1].Image.URL == nil {
+		t.Fatalf("Read %s gave no image: %+v", name, o.Result.Parts)
+	}
+	img := o.Result.Parts[1].Image
+	key, ok := msg.BlobKey(*img.URL)
+	if !ok || img.Base64Data != nil {
+		t.Fatalf("image part is not a stored reference: %+v", img.MessagePartCommon)
+	}
+	files.mu.Lock()
+	data, mime := files.stored[key], files.mimes[key]
+	files.mu.Unlock()
+	if data == nil || mime != img.MIMEType {
+		t.Fatalf("stored %q as %q, streamed as %q", key, mime, img.MIMEType)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("stored image does not decode: %v", err)
+	}
+	return o, streamed{key: key, mime: mime, data: data, w: cfg.Width, h: cfg.Height}
+}

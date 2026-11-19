@@ -1,0 +1,272 @@
+package s3
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/blob"
+)
+
+func declare(b []byte, contentType string) blob.PutOpts {
+	return blob.PutOpts{ContentType: contentType, Size: int64(len(b)), SHA256: sha256.Sum256(b)}
+}
+
+func put(t *testing.T, s *Store, key string, b []byte) {
+	t.Helper()
+	if _, err := s.Put(t.Context(), key, bytes.NewReader(b), declare(b, "text/markdown")); err != nil {
+		t.Fatalf("Put(%q): %v", key, err)
+	}
+}
+
+func signedPath(t *testing.T, s *Store, key string, o blob.SignOpts) *url.URL {
+	t.Helper()
+	sg, err := s.SignedURL(t.Context(), key, o)
+	if err != nil {
+		t.Fatalf("SignedURL %s %q: %v", o.Method, key, err)
+	}
+	u, err := url.Parse(sg.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// TestPrefixReachesEveryCall: with prefix= in the blob URL, every request the provider sends names the key under the prefix,
+// including the delete and both signed URLs, and List hands keys back
+// without it. Before, a prefixed bucket handed out the base client, so the
+// conditional delete and the presigned URLs used the bare key: a memory
+// delete removed another object or nothing.
+func TestPrefixReachesEveryCall(t *testing.T) {
+	f, endpoint := newFake(t)
+	s := fakeStore(t, endpoint, "p/", "")
+	ctx := t.Context()
+	body := []byte("note")
+	put(t, s, "note.md", body)
+	if _, err := s.Stat(ctx, "note.md"); err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	rc, _, err := s.Get(ctx, "note.md", blob.GetOpts{Offset: 1, Length: 2})
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(got) != "ot" {
+		t.Fatalf("Get range = %q, want %q", got, "ot")
+	}
+	var listed []string
+	for e, err := range s.List(ctx, "no") {
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		listed = append(listed, e.Key)
+	}
+	if !slices.Equal(listed, []string{"note.md"}) {
+		t.Fatalf("List = %v, want [note.md]: keys come back without the prefix", listed)
+	}
+	get := signedPath(t, s, "note.md", blob.SignOpts{Method: http.MethodGet, TTL: time.Minute})
+	putURL := signedPath(t, s, "new.md", blob.SignOpts{Method: http.MethodPut, TTL: time.Minute,
+		ContentType: "text/markdown", Size: 4, SHA256: sha256.Sum256(body)})
+	if err := s.Delete(ctx, "note.md"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	for name, u := range map[string]*url.URL{"signed GET": get, "signed PUT": putURL} {
+		want := map[string]string{"signed GET": "/bkt/p/note.md", "signed PUT": "/bkt/p/new.md"}[name]
+		if u.Path != want {
+			t.Errorf("%s path %q, want %q", name, u.Path, want)
+		}
+	}
+	for _, r := range f.requests() {
+		method, rest, _ := strings.Cut(r, " ")
+		path, _, _ := strings.Cut(rest, " ")
+		if method == http.MethodGet && path == "/bkt" {
+			continue // the listing names the prefix in its query, checked by List's result
+		}
+		if !strings.HasPrefix(path, "/bkt/p/") {
+			t.Errorf("request %q names a key outside the prefix", r)
+		}
+	}
+	if !slices.Contains(f.requests(), "DELETE /bkt/p/note.md") {
+		t.Errorf("requests %q lack the delete of /bkt/p/note.md", f.requests())
+	}
+	if !slices.Contains(f.requests(), "PUT /bkt/p/note.md if-none-match *") {
+		t.Errorf("requests %q lack the create-only put of /bkt/p/note.md", f.requests())
+	}
+}
+
+// TestPresignEndpoint: with a presign endpoint, signed URLs name the public
+// host while every call of the provider's own goes to the internal
+// endpoint. The presign client is a clone of the main client's options, so
+// it signs with the same credentials and region. Before, presigned URLs
+// carried the Docker-internal address that neither browsers nor model
+// vendors can open.
+func TestPresignEndpoint(t *testing.T) {
+	internal, internalURL := newFake(t)
+	public, publicURL := newFake(t)
+	s := fakeStore(t, internalURL, "", publicURL)
+	if !s.Capabilities().PublicURLReachable {
+		t.Fatal("PublicURLReachable = false with a presign endpoint")
+	}
+	body := []byte("img")
+	put(t, s, "a/img.png", body)
+	pub, _ := url.Parse(publicURL)
+	for _, o := range []blob.SignOpts{
+		{Method: http.MethodGet, TTL: time.Minute},
+		{Method: http.MethodPut, TTL: time.Minute, ContentType: "image/png", Size: 3, SHA256: sha256.Sum256(body)},
+	} {
+		u := signedPath(t, s, "a/img.png", o)
+		if u.Host != pub.Host || u.Path != "/bkt/a/img.png" {
+			t.Errorf("signed %s URL %s, want host %s path /bkt/a/img.png", o.Method, u, pub.Host)
+		}
+		if !strings.Contains(u.Query().Get("X-Amz-Credential"), "/us-east-1/s3/") {
+			t.Errorf("signed %s URL credential scope %q, want the main client's region", o.Method, u.Query().Get("X-Amz-Credential"))
+		}
+	}
+	if got := public.requests(); len(got) != 0 {
+		t.Errorf("the provider sent %q to the public endpoint", got)
+	}
+	if got := internal.requests(); !slices.Contains(got, "PUT /bkt/a/img.png if-none-match *") ||
+		!slices.Contains(got, "HEAD /bkt/a/img.png") {
+		t.Errorf("internal endpoint saw %q, want the put and the signed GET's head", got)
+	}
+
+	plain := fakeStore(t, internalURL, "", "")
+	if plain.Capabilities().PublicURLReachable {
+		t.Fatal("PublicURLReachable = true without a presign endpoint")
+	}
+	in, _ := url.Parse(internalURL)
+	if u := signedPath(t, plain, "a/img.png", blob.SignOpts{Method: http.MethodGet, TTL: time.Minute}); u.Host != in.Host {
+		t.Errorf("signed URL without a presign endpoint names %s, want the blob URL's %s", u.Host, in.Host)
+	}
+}
+
+// TestCreateOutcome: a create the store refused is ErrExists only when no
+// earlier attempt of the same Put could have written the object. A 409
+// (a conditional write racing another) changed nothing and is retried; a
+// 5xx may have committed, so a 412 after it is an unknown outcome, which
+// the caller resolves by retrying (ErrExists) or by Stat.
+func TestCreateOutcome(t *testing.T) {
+	const conflict, failed, exists = http.StatusConflict, http.StatusInternalServerError, http.StatusPreconditionFailed
+	tests := []struct {
+		name   string
+		script []scripted
+		want   error // nil: success; errUnknown: an error that is none of the definite ones
+		puts   int
+	}{
+		{"exists", []scripted{{exists, "PreconditionFailed"}}, blob.ErrExists, 1},
+		{"conflict then exists", []scripted{{conflict, "ConditionalRequestConflict"}, {exists, "PreconditionFailed"}}, blob.ErrExists, 2},
+		{"conflict then created", []scripted{{conflict, "ConditionalRequestConflict"}}, nil, 2},
+		{"failure then created", []scripted{{failed, "InternalError"}}, nil, 2},
+		{"failure then exists", []scripted{{failed, "InternalError"}, {exists, "PreconditionFailed"}}, errUnknown, 2},
+		{"digest refused", []scripted{{http.StatusBadRequest, "BadDigest"}}, blob.ErrMismatch, 1},
+		{"checksum refused", []scripted{{http.StatusBadRequest, "XAmzContentChecksumMismatch"}}, blob.ErrMismatch, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, endpoint := newFake(t)
+			f.script = tt.script
+			s := fakeStore(t, endpoint, "", "")
+			b := []byte("body")
+			_, err := s.Put(t.Context(), "k", bytes.NewReader(b), declare(b, "text/plain"))
+			switch {
+			case tt.want == nil && err != nil:
+				t.Fatalf("Put = %v, want nil", err)
+			case tt.want == errUnknown:
+				if err == nil || errors.Is(err, blob.ErrExists) || errors.Is(err, blob.ErrMismatch) {
+					t.Fatalf("Put = %v, want an unknown outcome", err)
+				}
+			case tt.want != nil && !errors.Is(err, tt.want):
+				t.Fatalf("Put = %v, want %v", err, tt.want)
+			}
+			if n := len(f.requests()); n != tt.puts {
+				t.Fatalf("sent %d requests %q, want %d", n, f.requests(), tt.puts)
+			}
+		})
+	}
+}
+
+var errUnknown = errors.New("test: unknown outcome")
+
+// TestMismatchSendsNothing: a body that does not match its declaration is
+// ErrMismatch before any byte leaves, so nothing can be created.
+func TestMismatchSendsNothing(t *testing.T) {
+	f, endpoint := newFake(t)
+	s := fakeStore(t, endpoint, "", "")
+	b := []byte("body")
+	for name, o := range map[string]blob.PutOpts{
+		"sha256":  {ContentType: "text/plain", Size: 4},
+		"longer":  declare(b[:3], "text/plain"),
+		"shorter": {ContentType: "text/plain", Size: 5, SHA256: sha256.Sum256(b)},
+	} {
+		if _, err := s.Put(t.Context(), "k", bytes.NewReader(b), o); !errors.Is(err, blob.ErrMismatch) {
+			t.Errorf("%s: Put = %v, want ErrMismatch", name, err)
+		}
+	}
+	if _, err := s.Put(t.Context(), "k", bytes.NewReader(b), blob.PutOpts{Size: -1}); !errors.Is(err, blob.ErrMismatch) {
+		t.Errorf("negative size: Put = %v, want ErrMismatch", err)
+	}
+	if got := f.requests(); len(got) != 0 {
+		t.Fatalf("mismatched puts sent %q", got)
+	}
+}
+
+// TestNewChecksPresignEndpoint: a presign endpoint the SDK cannot use fails
+// at open, not at the first signature.
+func TestNewChecksPresignEndpoint(t *testing.T) {
+	_, err := New(context.Background(), Config{URL: "s3://bkt?region=us-east-1", PresignEndpoint: "oss.example.com"})
+	if err == nil || !strings.Contains(err.Error(), "presign endpoint") {
+		t.Fatalf("New = %v, want a presign endpoint error", err)
+	}
+}
+
+// TestListPagesPastTheFirstThousand (old TestBlobStoreList_NoTruncationAndMD5):
+// the service answers a listing 1000 keys at a time. List follows the
+// continuation token to the end, so every key under the prefix comes back
+// once, in order, with its size; keys outside the prefix, even ones that
+// sort among them, do not.
+func TestListPagesPastTheFirstThousand(t *testing.T) {
+	f, endpoint := newFake(t)
+	s := fakeStore(t, endpoint, "", "")
+	const n = 2*listPage + 500
+	f.mu.Lock()
+	for i := range n {
+		f.objs[fmt.Sprintf("bkt/in/%05d", i)] = fakeObject{body: make([]byte, i%7)}
+	}
+	f.objs["bkt/in"] = fakeObject{body: []byte("x")}       // sorts before the prefix's keys, not under "in/"
+	f.objs["bkt/io/00000"] = fakeObject{body: []byte("y")} // sorts after them
+	f.mu.Unlock()
+	var got []blob.ListEntry
+	for e, err := range s.List(t.Context(), "in/") {
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		got = append(got, e)
+	}
+	if len(got) != n {
+		t.Fatalf("List returned %d keys, want %d: it stopped at a page", len(got), n)
+	}
+	for i, e := range got {
+		if want := fmt.Sprintf("in/%05d", i); e.Key != want || e.Size != int64(i%7) {
+			t.Fatalf("entry %d is %+v, want %s with size %d", i, e, want, i%7)
+		}
+	}
+	lists := 0
+	for _, r := range f.requests() {
+		if strings.HasPrefix(r, "GET /bkt") {
+			lists++
+		}
+	}
+	if lists != 3 {
+		t.Fatalf("%d list requests for %d keys, want 3 pages", lists, n)
+	}
+}

@@ -1,0 +1,48 @@
+package data
+
+import (
+	"context"
+
+	"github.com/mochyai/mochy/internal/execution/app"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store/query"
+)
+
+// taskSelect uses the current caller for delegated tasks and the original
+// parent tree for independently resumed sub-agents.
+var taskSelect = `SELECT ` + prefixed("x.", readCols) + `, COALESCE(r.tree, pr.tree) FROM execution_executions x
+ LEFT JOIN execution_runs r ON r.id = x.parent
+ LEFT JOIN execution_executions d ON x.parent IS NULL AND x.kind = 'run'
+ AND d.id = (` + firstDelegation("x.branch") + `)
+ LEFT JOIN execution_runs pr ON pr.id = d.parent`
+
+func (r runRepo) Tasks(_ context.Context, o kernel.OwnerID, tree kernel.TreeID) ([]app.Task, error) {
+	rows, err := query.Of(r.u.tx).Query(taskSelect+` WHERE x.owner = ? AND COALESCE(r.tree, pr.tree) = ? AND x.delivery = 'background'
+		ORDER BY x.started_at, x.id`, string(o), string(tree))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []app.Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (r runRepo) Task(_ context.Context, id kernel.ExecID) (app.Task, error) {
+	return scanTask(query.Of(r.u.tx).QueryRow(taskSelect+` WHERE x.id = ? AND COALESCE(r.tree, pr.tree) IS NOT NULL`, string(id)))
+}
+
+func scanTask(s scanner) (app.Task, error) {
+	var tree string
+	e, err := scanExec(s, &tree)
+	if err != nil {
+		return app.Task{}, err
+	}
+	return app.Task{Exec: e, Tree: kernel.TreeID(tree)}, nil
+}

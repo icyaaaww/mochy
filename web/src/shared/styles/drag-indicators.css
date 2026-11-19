@@ -1,0 +1,14 @@
+/* Rows reordered with useDragReorder (imported by it). The rows it passes slide aside,
+   so the gap they open is where it lands. */
+[data-drag-item] {
+  position: relative;
+}
+/* The dragged row, lifted off the list; it follows the pointer by an inline transform.
+   Specific enough to beat a row's own hover and press fills. */
+[data-drag-item].drag-lifted,
+[data-drag-item].drag-lifted:is(:hover, :active) {
+  z-index: 20;
+  background: var(--raised-solid);
+  box-shadow: var(--elev-2);
+  cursor: grabbing;
+}

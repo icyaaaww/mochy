@@ -1,0 +1,94 @@
+package app_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/blob"
+	"github.com/mochyai/mochy/internal/files/app"
+	"github.com/mochyai/mochy/internal/files/domain"
+)
+
+// Platform row 20, second half: within 80% of the 5 minute TTL one key
+// keeps its URL; past it the URL is signed again.
+func TestKeyURLCache(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		m, err := f.upload(user, app.UploadImage, "hello world.png", "image/png", pngBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := app.NewKeyURL(f.db, f.bind, f.blobs, f.clock)
+		first, err := u.Do(f.ctx, user.Owner, m.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := f.blobs.signCount()
+		signs := f.blobs.signs()
+		o := signs[before-1]
+		if o.Method != http.MethodGet || o.TTL != app.KeyURLTTL || o.Filename != "hello_world.png" || app.KeyURLTTL != 5*time.Minute {
+			t.Fatalf("sign opts %+v", o)
+		}
+		f.clock.advance(4 * time.Minute)
+		second, err := u.Do(f.ctx, user.Owner, m.Key)
+		if err != nil || second.URL != first.URL || !second.ExpiresAt.Equal(first.ExpiresAt) || f.blobs.signCount() != before {
+			t.Fatalf("within 4 min: %+v, %v, signs %d->%d; want the cached URL", second, err, before, f.blobs.signCount())
+		}
+		f.clock.advance(time.Second)
+		if _, err := u.Do(f.ctx, user.Owner, m.Key); err != nil || f.blobs.signCount() != before+1 {
+			t.Fatalf("past 80%%: %v, signs %d; want a fresh signature", err, f.blobs.signCount())
+		}
+		if _, err := u.Do(f.ctx, other.Owner, m.Key); !errors.Is(err, domain.ErrForbiddenKey) {
+			t.Fatalf("other owner with a cached key = %v, want ErrForbiddenKey", err)
+		}
+	})
+}
+
+type shortCredBlobs struct {
+	*testBlobs
+	credTTL time.Duration
+	calls   int
+}
+
+func (s *shortCredBlobs) SignedURL(ctx context.Context, key string, o blob.SignOpts) (blob.Signed, error) {
+	sg, err := s.testBlobs.SignedURL(ctx, key, o)
+	if err != nil {
+		return blob.Signed{}, err
+	}
+	s.calls++
+	sg.URL = sg.URL + "?n=" + fmt.Sprint(s.calls)
+	if exp := s.Now().Add(s.credTTL); exp.Before(sg.ExpiresAt) {
+		sg.ExpiresAt = exp
+	}
+	return sg, nil
+}
+
+// A 1-minute credential cap triggers a fresh signature at 2 minutes
+// instead of serving a dead cached link.
+func TestKeyURLResignsBeforeCredentialExpiry(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		m, err := f.upload(user, app.UploadImage, "pic.png", "image/png", pngBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb := &shortCredBlobs{testBlobs: f.blobs, credTTL: time.Minute}
+		u := app.NewKeyURL(f.db, f.bind, sb, f.clock)
+		first, err := u.Do(f.ctx, user.Owner, m.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.clock.advance(30 * time.Second)
+		hit, err := u.Do(f.ctx, user.Owner, m.Key)
+		if err != nil || hit.URL != first.URL || sb.calls != 1 {
+			t.Fatalf("at 30s = %+v, %v (calls %d), want cached URL", hit, err, sb.calls)
+		}
+		f.clock.advance(90 * time.Second) // t0 + 2m, past the 1m credential expiry
+		fresh, err := u.Do(f.ctx, user.Owner, m.Key)
+		if err != nil || fresh.URL == first.URL || !fresh.ExpiresAt.After(f.clock.Now()) || sb.calls != 2 {
+			t.Fatalf("at 2m = %+v, %v (calls %d), want re-signed URL", fresh, err, sb.calls)
+		}
+	})
+}

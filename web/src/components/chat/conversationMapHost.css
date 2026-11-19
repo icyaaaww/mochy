@@ -1,0 +1,60 @@
+/* The host around a ChatCard with a ConversationMap overlay: the composer slides out
+   under the map and back. Shared by AgentChatCard and the map's demo page. */
+.conversation-map-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.conversation-map-host > :deep(.chat-card) {
+  height: 100%;
+}
+.conversation-map-host :deep(.chat-main-content) {
+  /* Let the composer slide above the map overlay in the same card. */
+  z-index: auto;
+}
+/* Keep the original title/actions above the full-bleed canvas. The shell stays
+   pointer-transparent; only the existing controls intercept map gestures. */
+.conversation-map-host.has-map :deep(.chat-header-shell) {
+  z-index: 45;
+}
+.conversation-map-host.has-map :deep(.chat-main-content > :first-child) {
+  opacity: 0;
+  pointer-events: none;
+}
+.conversation-map-host :deep(.chat-input-integrated) {
+  position: relative;
+  z-index: 40;
+  /* Keep its flex space and draft mounted. Only the painted surface moves. */
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform var(--motion-layout-duration) var(--motion-layout),
+    box-shadow 180ms ease;
+}
+.conversation-map-host.composer-hidden :deep(.chat-input-integrated) {
+  transform: translate3d(0, calc(100% + max(12px, env(safe-area-inset-bottom)) + 8px), 0);
+  transition:
+    transform 220ms cubic-bezier(0.4, 0, 1, 1),
+    box-shadow 180ms ease;
+  pointer-events: none;
+}
+/* The usage line above the composer leaves with it (faded through its glass). */
+.conversation-map-host :deep(.footnote-line) {
+  /* Back in step with the composer it sits on. */
+  --text-glass-fade: var(--motion-layout-duration) var(--motion-layout);
+}
+.conversation-map-host.composer-hidden :deep(.footnote-line) {
+  --text-glass-opacity: 0;
+  --text-glass-fade: var(--motion-fade-duration) var(--motion-fade);
+}
+.conversation-map-host.composer-hidden :deep(.footnote-line) {
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .conversation-map-host :deep(.chat-input-integrated) {
+    transition: none;
+  }
+  .conversation-map-host :deep(.footnote-line) {
+    --text-glass-fade: 0s;
+  }
+}

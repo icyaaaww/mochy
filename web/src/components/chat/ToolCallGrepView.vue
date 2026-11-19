@@ -1,0 +1,247 @@
+<script setup lang="ts">
+import ToolCallPreviewTransition from './ToolCallPreviewTransition.vue'
+import { computed, ref } from 'vue'
+import { FileText } from '@/shared/icons'
+import type { FriendlyGrepContentMatch, FriendlyGrepView } from './toolCallFriendly'
+import ToolCallFileListTransition from './ToolCallFileListTransition.vue'
+import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
+import { useToolCallFileListAnimation } from './useToolCallFileListAnimation'
+
+const props = defineProps<{
+  grep: FriendlyGrepView
+  isRunning?: boolean
+  animateInitialFileList?: boolean
+}>()
+
+const activePreviewId = ref<string | null>(null)
+const {
+  previewOpen,
+  previewTriggerRef,
+  setPreviewBodyRef,
+  previewStyle,
+  previewBodyMaxHeight,
+  showPreview: showFloatingPreview,
+  hidePreview: hideFloatingPreview,
+} = useToolCallFloatingPreview({ maxWidthPx: 544, closeDelayMs: 0 })
+
+const modeLabel = computed(() => {
+  switch (props.grep.mode) {
+    case 'content':
+      return ''
+    case 'count':
+      return '计数'
+    default:
+      return '文件'
+  }
+})
+
+const searchTarget = computed(() => props.grep.path || '当前工作目录')
+
+const filters = computed(() => {
+  const items: string[] = []
+  if (props.grep.glob) items.push(props.grep.glob)
+  if (props.grep.type) items.push(`type:${props.grep.type}`)
+  if (props.grep.caseInsensitive) items.push('忽略大小写')
+  if (props.grep.multiline) items.push('跨行')
+  if (props.grep.headLimit) items.push(`limit:${props.grep.headLimit}`)
+  if (props.grep.offset) items.push(`offset:${props.grep.offset}`)
+  return items
+})
+
+const resultSummary = computed(() => {
+  if (props.isRunning && !props.grep.pattern) return '正在读取搜索条件...'
+  if (
+    props.isRunning &&
+    props.grep.numFiles === 0 &&
+    props.grep.contentMatches.length === 0 &&
+    props.grep.countEntries.length === 0 &&
+    props.grep.filenames.length === 0
+  ) {
+    return '正在搜索...'
+  }
+  if (props.grep.noMatches) return '没有找到匹配'
+  if (props.grep.mode === 'content') {
+    return `${props.grep.numFiles} 个文件中找到 ${props.grep.contentMatches.length} 处匹配项`
+  }
+  if (props.grep.mode === 'count') {
+    return `找到 ${props.grep.numFiles} 个文件，${props.grep.numMatches} 次匹配`
+  }
+  return `找到 ${props.grep.numFiles} 个文件`
+})
+
+const contentGroups = computed(() => {
+  const groups = new Map<string, FriendlyGrepContentMatch[]>()
+  for (const match of props.grep.contentMatches) {
+    const key = match.file || '匹配内容'
+    const list = groups.get(key) ?? []
+    list.push(match)
+    groups.set(key, list)
+  }
+  return Array.from(groups.entries()).map(([file, matches]) => ({ file, matches }))
+})
+const fileListItemCount = computed(() => {
+  if (props.grep.mode === 'content') return contentGroups.value.length
+  if (props.grep.mode === 'count') return props.grep.countEntries.length
+  return props.grep.filenames.length
+})
+const fileListAnimation = useToolCallFileListAnimation({
+  itemCount: fileListItemCount,
+  isRunning: computed(() => props.isRunning),
+  appear: computed(() => props.animateInitialFileList),
+})
+
+function showPreview(id: string, event: MouseEvent | FocusEvent) {
+  previewTriggerRef.value = event.currentTarget as HTMLElement
+  activePreviewId.value = id
+  void showFloatingPreview()
+}
+
+function hidePreview(id: string) {
+  if (activePreviewId.value !== id) return
+  activePreviewId.value = null
+  hideFloatingPreview()
+}
+
+function lineLabel(match: FriendlyGrepContentMatch) {
+  return match.lineNumber ? `L${match.lineNumber}` : '行号未知'
+}
+</script>
+
+<template>
+  <div class="mt-2 space-y-0.5 text-xs">
+    <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ink-2">
+      <span class="font-mono text-ink-soft [overflow-wrap:anywhere]">
+        {{ grep.pattern || '正在读取 pattern...' }}
+      </span>
+      <span class="text-ink-3">in</span>
+      <span class="font-mono text-ink-2 [overflow-wrap:anywhere]">
+        {{ searchTarget }}
+      </span>
+      <span v-if="filters.length" class="inline-flex flex-wrap items-center gap-1">
+        <span
+          v-for="filter in filters"
+          :key="filter"
+          class="rounded-full bg-fill-1 px-1.5 py-0.5 font-mono text-meta text-ink-3 [overflow-wrap:anywhere]"
+        >
+          {{ filter }}
+        </span>
+      </span>
+    </div>
+
+    <div class="flex min-w-0 items-center gap-1 text-meta text-ink-3">
+      <span>{{ resultSummary }}</span>
+      <template v-if="modeLabel">
+        <span class="text-ink-3">·</span>
+        <span>{{ modeLabel }}</span>
+      </template>
+    </div>
+
+    <div v-if="grep.noMatches" class="py-1 text-meta text-ink-3">没有匹配的文件或内容。</div>
+
+    <ToolCallFileListTransition
+      v-else-if="grep.mode === 'content'"
+      class="space-y-0"
+      :is-running="isRunning"
+      :animate="fileListAnimation.shouldAnimate.value"
+      :appear="fileListAnimation.shouldAppear.value"
+      @settled="fileListAnimation.settled"
+    >
+      <div
+        v-for="group in contentGroups"
+        :key="group.file"
+        class="relative mt-1 flex min-w-0 items-center gap-3 rounded-sm px-0.5 py-0 transition-colors hover:bg-fill-1"
+      >
+        <FileText class="h-3 w-3 shrink-0 text-ink-3" />
+        <span class="min-w-0 flex-1 truncate font-mono text-xs leading-4 text-ink-soft">
+          {{ group.file || '匹配内容' }}
+        </span>
+        <span class="flex shrink-0 flex-wrap justify-end gap-1">
+          <span
+            v-for="match in group.matches"
+            :key="match.id"
+            role="button"
+            tabindex="0"
+            class="relative inline-flex h-4 cursor-default items-center rounded-sm bg-fill-1 px-1.5 font-mono text-meta leading-none text-ink-soft outline-none transition-colors hover:bg-accent-fill-1 hover:text-primary"
+            :aria-label="`${group.file || '匹配内容'} ${lineLabel(match)} 预览`"
+            @mouseenter="showPreview(match.id, $event)"
+            @mouseleave="hidePreview(match.id)"
+            @focus="showPreview(match.id, $event)"
+            @blur="hidePreview(match.id)"
+          >
+            {{ lineLabel(match) }}
+          </span>
+        </span>
+        <template v-for="match in group.matches" :key="`${match.id}-preview`">
+          <Teleport to="body">
+            <ToolCallPreviewTransition>
+              <span
+                v-if="previewOpen && activePreviewId === match.id"
+                class="pointer-events-none fixed z-50 block rounded-md border border-edge bg-popover p-2 text-left text-ink shadow-2"
+                :style="previewStyle"
+              >
+                <span class="mb-1 block truncate font-mono text-meta text-ink-2">
+                  {{ match.file || group.file || '匹配内容' }}
+                </span>
+                <span
+                  :ref="setPreviewBodyRef"
+                  class="block overflow-auto rounded-sm bg-background/80 py-1"
+                  :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
+                >
+                  <span
+                    v-for="line in match.previewLines"
+                    :key="line.id"
+                    class="grid grid-cols-[2.75rem_minmax(0,1fr)] gap-2 px-2 py-0.5 font-mono text-xs leading-relaxed"
+                    :class="line.isMatch ? 'bg-accent-fill-1 text-ink' : 'text-ink-2'"
+                  >
+                    <span class="text-right text-ink-3">
+                      {{ line.lineNumber || '-' }}
+                    </span>
+                    <span class="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {{ line.text || ' ' }}
+                    </span>
+                  </span>
+                </span>
+              </span>
+            </ToolCallPreviewTransition>
+          </Teleport>
+        </template>
+      </div>
+    </ToolCallFileListTransition>
+
+    <ToolCallFileListTransition
+      v-else-if="grep.mode === 'count'"
+      class="space-y-0"
+      :is-running="isRunning"
+      :animate="fileListAnimation.shouldAnimate.value"
+      :appear="fileListAnimation.shouldAppear.value"
+      @settled="fileListAnimation.settled"
+    >
+      <div
+        v-for="entry in grep.countEntries"
+        :key="entry.id"
+        class="mt-1 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-sm px-0.5 py-0 font-mono text-xs leading-4 transition-colors hover:bg-fill-1"
+      >
+        <span class="truncate text-ink-soft">{{ entry.file }}</span>
+        <span class="text-ink-2">{{ entry.count }}</span>
+      </div>
+    </ToolCallFileListTransition>
+
+    <ToolCallFileListTransition
+      v-else
+      class="space-y-0"
+      :is-running="isRunning"
+      :animate="fileListAnimation.shouldAnimate.value"
+      :appear="fileListAnimation.shouldAppear.value"
+      @settled="fileListAnimation.settled"
+    >
+      <div
+        v-for="file in grep.filenames"
+        :key="file"
+        class="mt-1 flex min-w-0 items-center gap-1.5 rounded-sm px-0.5 py-0 font-mono text-xs leading-4 text-ink-soft transition-colors hover:bg-fill-1"
+      >
+        <FileText class="h-3 w-3 shrink-0 text-ink-3" />
+        <span class="truncate">{{ file }}</span>
+      </div>
+    </ToolCallFileListTransition>
+  </div>
+</template>

@@ -1,0 +1,138 @@
+// Package httpapi serves the old frontend's signed-in account routes on
+// the deployment's own profile: /auth/userinfo, and the avatar upload,
+// delete and read the old server proxied to the IdP. host mounts them,
+// behind the identity middleware, for a deployment with an interactive
+// login.
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+
+	"github.com/mochyai/mochy/internal/identity"
+	"github.com/mochyai/mochy/internal/identity/app"
+	"github.com/mochyai/mochy/internal/identity/domain"
+)
+
+// avatarID is the subject the old avatar read takes.
+var avatarID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+// Account implements identity.AccountRoutes.
+type Account struct{ profiles *app.Profiles }
+
+var _ identity.AccountRoutes = Account{}
+
+func New(p *app.Profiles) Account { return Account{profiles: p} }
+
+// AccountRoutes are the routes and the patterns host mounts them at.
+func (a Account) AccountRoutes() ([]string, http.Handler) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /auth/userinfo", a.userinfo)
+	mux.HandleFunc("POST /v1/user/avatar", a.uploadAvatar)
+	mux.HandleFunc("DELETE /v1/user/avatar", a.deleteAvatar)
+	mux.HandleFunc("GET /v1/user/{id}/avatar", a.getAvatar)
+	return []string{"/auth/userinfo", "/v1/user/"}, mux
+}
+
+// userinfoBody is the old /auth/userinfo body. The name is the
+// deployment's; email is what the IdP reported at login; is_admin is the
+// server's allowlist verdict. picture stays empty: the frontend reads the
+// avatar by sub.
+type userinfoBody struct {
+	Sub               string `json:"sub"`
+	Email             string `json:"email"`
+	EmailVerified     bool   `json:"email_verified"`
+	Name              string `json:"name"`
+	PreferredUsername string `json:"preferred_username"`
+	Picture           string `json:"picture"`
+	IsAdmin           bool   `json:"is_admin"`
+}
+
+func (a Account) userinfo(w http.ResponseWriter, r *http.Request) {
+	pr, ok := identity.PrincipalFrom(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not authenticated"})
+		return
+	}
+	ext, _ := identity.ExternalFrom(r.Context())
+	writeJSON(w, http.StatusOK, userinfoBody{Sub: pr.Subject, Email: ext.Profile.Email,
+		EmailVerified: ext.Profile.EmailVerified, Name: pr.DisplayName, IsAdmin: pr.Admin})
+}
+
+// uploadAvatar takes the old multipart "file" field. Its type is sniffed
+// from the bytes, so only a real image is kept.
+func (a Account) uploadAvatar(w http.ResponseWriter, r *http.Request) {
+	pr, ok := identity.PrincipalFrom(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not authenticated"})
+		return
+	}
+	limit := domain.DefaultAvatarPolicy.MaxBytes
+	r.Body = http.MaxBytesReader(w, r.Body, limit+64<<10)
+	f, _, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing avatar file"})
+		return
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read avatar"})
+		return
+	}
+	switch err := a.profiles.SetAvatar(r.Context(), pr, http.DetectContentType(data), data); {
+	case errors.Is(err, domain.ErrAvatarRejected):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "avatar must be a png, jpeg, gif or webp image up to 5 MB"})
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to store avatar"})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{})
+	}
+}
+
+func (a Account) deleteAvatar(w http.ResponseWriter, r *http.Request) {
+	pr, ok := identity.PrincipalFrom(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not authenticated"})
+		return
+	}
+	if err := a.profiles.ClearAvatar(r.Context(), pr); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete avatar"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// getAvatar reads the avatar of the deployment's subject id, as the old
+// route read any user's from the IdP.
+func (a Account) getAvatar(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ext, ok := identity.ExternalFrom(r.Context())
+	if !avatarID.MatchString(id) || !ok {
+		http.NotFound(w, r)
+		return
+	}
+	rc, ct, err := a.profiles.Avatar(r.Context(), domain.SubjectRef{Issuer: domain.IssuerID(ext.Issuer), Subject: id})
+	switch {
+	case errors.Is(err, app.ErrNotFound):
+		http.NotFound(w, r)
+		return
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to read avatar"})
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	_, _ = io.Copy(w, rc)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}

@@ -1,0 +1,171 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	einotool "github.com/cloudwego/eino/components/tool"
+
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
+)
+
+// Port of TestDescribeEnvError_MachineOutcomes and
+// TestAgentManager_UseEnvironmentReturnsActionableRefusal: each environment
+// outcome reads as what the model can do about it, and any other error
+// passes unchanged.
+func TestEnvErrorText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{"offline", &envapp.ErrMachineOffline{Machine: "m-1", Name: "Alice Mac"}, []string{`"Alice Mac"`, "offline", "mochy run"}},
+		{"unmounted by the user", fmt.Errorf("x: %w", &envdomain.ErrMachineUnmounted{Machine: "m-1"}),
+			[]string{"m-1", "unmounted", "use_environment"}},
+		{"unknown", fmt.Errorf("%w: m-9", envapp.ErrUnknownEnvironment), []string{"not found", "query_environments"}},
+		{"refused", envapp.ErrMountRefused, []string{"did not allow"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := errorOutcome(tc.err)
+			var env map[string]string
+			if err := json.Unmarshal([]byte(resultText(o.Result)), &env); err != nil || len(env) != 1 {
+				t.Fatalf("result %q is not the error envelope: %v", resultText(o.Result), err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(env["error"], w) {
+					t.Fatalf("%q lacks %q", env["error"], w)
+				}
+			}
+			if !errors.Is(o.Err, tc.err) {
+				t.Fatalf("Err %v lost %v", o.Err, tc.err)
+			}
+		})
+	}
+	offline := errorOutcome(&envapp.ErrMachineOffline{Machine: "m-1", Name: "Alice Mac"})
+	if got := resultText(offline.Result); got != `{"error":"user machine \"Alice Mac\" (m-1) is offline: ask the user to start `+
+		"`mochy run`"+` on it, or switch to a container"}` {
+		t.Fatalf("offline = %s", got)
+	}
+	if got := resultText(errorOutcome(errors.New("docker down")).Result); got != `{"error":"docker down"}` {
+		t.Fatalf("plain error = %q", got)
+	}
+}
+
+// Port of TestAgentManager_QueryEnvironmentsExplainsMountAccess and
+// TestMachine_MetaMountedAndMountFields: a machine is a user_machine with
+// typed meta.mounted and meta.mount, and one not mounted says how to get it.
+func TestMachineInfo(t *testing.T) {
+	on := machinedomain.StatusView{ID: "m-on", Name: "Mac", Presence: machinedomain.PresenceOnline,
+		Meta: machinedomain.Metadata{Hostname: "mbp"}, Capabilities: machinedomain.Capabilities{OS: "darwin", Arch: "arm64"}}
+	mounted := machineInfo(envapp.MachineView{Status: on, Mounted: true})
+	if mounted.Kind != "user_machine" || mounted.Meta["mounted"] != "true" || mounted.Meta["mount"] != "prompt" ||
+		mounted.Meta["status"] != "online" || mounted.Meta["os"] != "darwin" || mounted.Meta["hostname"] != "mbp" {
+		t.Fatalf("mounted = %+v", mounted)
+	}
+	if _, ok := mounted.Meta["access"]; ok {
+		t.Fatalf("a mounted machine has no access note: %+v", mounted.Meta)
+	}
+	off := machineInfo(envapp.MachineView{Status: machinedomain.StatusView{ID: "m-off"}})
+	if off.Meta["mounted"] != "false" || off.Meta["status"] != "offline" ||
+		off.Meta["access"] != "not mounted: use_environment asks the user first" {
+		t.Fatalf("unmounted = %+v", off)
+	}
+	b, err := json.Marshal(off)
+	if err != nil || !strings.Contains(string(b), `"Kind":"user_machine"`) {
+		t.Fatalf("wire = %s %v", b, err)
+	}
+}
+
+// Port of 9fe5a2d Manager.Switch and machine/backend.go detail: the
+// machine use_environment switched to is its platform and, while online,
+// the work dir and shell its client reported, without the listing's
+// status and mount fields; query_environments lists both.
+func TestMachineDetail(t *testing.T) {
+	meta := machinedomain.Metadata{Hostname: "mbp", WorkDir: "/Users/me", Shell: "/bin/zsh"}
+	caps := machinedomain.Capabilities{OS: "darwin", Arch: "arm64"}
+	on := envapp.MachineView{Status: machinedomain.StatusView{ID: "m-on", Name: "Mac", Presence: machinedomain.PresenceOnline,
+		Meta: meta, Capabilities: caps}, Mounted: true}
+	out, err := useResult(envapp.UseOutcome{Focused: on})
+	want := `{"environment_id":"m-on","info":{"ID":"m-on","Kind":"user_machine","WorkDir":"/Users/me",` +
+		`"Meta":{"arch":"arm64","hostname":"mbp","name":"Mac","os":"darwin","shell":"/bin/zsh"}}}`
+	if err != nil || out.text != want {
+		t.Fatalf("use_environment = %s, %v\nwant %s", out.text, err, want)
+	}
+	listed := machineInfo(on)
+	if listed.WorkDir != "/Users/me" || listed.Meta["shell"] != "/bin/zsh" || listed.Meta["status"] != "online" || listed.Meta["mounted"] != "true" {
+		t.Fatalf("listed = %+v", listed)
+	}
+	off := on
+	off.Status.Presence = machinedomain.PresenceOffline
+	if d := machineDetail(off); d.WorkDir != "" || d.Meta["shell"] != "" || d.Meta["os"] != "darwin" {
+		t.Fatalf("offline detail = %+v; the work dir and shell are the connected client's", d)
+	}
+}
+
+// use_environment without an ID asks for a new container, which this server
+// does not run; query_environments rejects an unknown scope.
+func TestEnvToolArguments(t *testing.T) {
+	ctx := context.Background()
+	if _, err := useEnvironment(nil, nil).run(ctx, toolrt.Scope{}, `{}`); !errors.Is(err, envapp.ErrNoSandbox) {
+		t.Fatalf("no id = %v", err)
+	}
+	_, err := queryEnvironments(nil, nil).run(ctx, toolrt.Scope{}, `{"scope":"tree"}`)
+	if err == nil || err.Error() != `invalid scope: "tree" (use 'session' or 'all')` {
+		t.Fatalf("bad scope = %v", err)
+	}
+	for _, bad := range []string{`{"scope":1}`, `{`} {
+		if _, err := queryEnvironments(nil, nil).run(ctx, toolrt.Scope{}, bad); err == nil || !strings.Contains(err.Error(), "invalid arguments") {
+			t.Fatalf("malformed %s = %v", bad, err)
+		}
+		if _, err := useEnvironment(nil, nil).run(ctx, toolrt.Scope{}, bad); err == nil {
+			t.Fatalf("use_environment malformed %s succeeded", bad)
+		}
+	}
+}
+
+// eino's tool node takes only invokable tools: an environment tool that is
+// not one fails the agent's assembly before any model call.
+func TestEnvToolsAreInvokable(t *testing.T) {
+	for _, tl := range EnvTools(EnvDeps{}) {
+		if _, ok := tl.(einotool.InvokableTool); !ok {
+			info, _ := tl.Info(context.Background())
+			t.Fatalf("%s is not an InvokableTool", info.Name)
+		}
+	}
+	if _, err := (envTool{}).InvokableRun(context.Background(), "{}"); !errors.Is(err, errNoScope) {
+		t.Fatalf("InvokableRun without a scope = %v", err)
+	}
+}
+
+// Port of the stream half of TestMountApproverRun_AllowAndPersist: only a
+// switch this call's approval mounted carries machine_mount {machine_id}.
+func TestUseResultMachineMount(t *testing.T) {
+	v := envapp.MachineView{Status: machinedomain.StatusView{ID: "m-1"}, Mounted: true}
+	out, err := useResult(envapp.UseOutcome{Focused: v, Mounted: true})
+	if err != nil || len(out.events) != 1 || out.events[0].Name != "machine_mount" ||
+		string(out.events[0].Value) != `{"machine_id":"m-1"}` {
+		t.Fatalf("mounted = %+v, %v", out, err)
+	}
+	if out, err := useResult(envapp.UseOutcome{Focused: v}); err != nil || len(out.events) != 0 {
+		t.Fatalf("switch = %+v, %v; want no event", out, err)
+	}
+}
+
+// Omitting environment_id creates a fresh sandbox container on each call, so
+// use_environment is not replay-idempotent while query_environments is.
+func TestEnvToolsIdempotencyTraits(t *testing.T) {
+	if tr := useEnvironment(nil, nil).Traits(); tr.Idempotent != tool.No || tr.Yieldable != tool.No || tr.Defers != tool.DeferQuestion {
+		t.Fatalf("use_environment traits = %+v", tr)
+	}
+	if tr := queryEnvironments(nil, nil).Traits(); tr.Idempotent != tool.Yes || tr.Yieldable != tool.No {
+		t.Fatalf("query_environments traits = %+v", tr)
+	}
+}

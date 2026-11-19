@@ -1,0 +1,203 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/egress"
+	"github.com/mochyai/mochy/internal/kernel"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+// readerFunc is a ChannelReader that sees what it is asked to read.
+type readerFunc func(ctx context.Context, c ProbeChannel) domain.ProbeResult
+
+func (f readerFunc) Probe(ctx context.Context, c ProbeChannel) domain.ProbeResult { return f(ctx, c) }
+
+func (f readerFunc) Balance(ctx context.Context, c ProbeChannel) (*domain.ChannelBalance, error) {
+	f(ctx, c)
+	return &domain.ChannelBalance{Kind: domain.BalanceAccount, Amount: "1", Currency: "CNY"}, nil
+}
+
+// ownedMachines: every machine in it is the owner's.
+type ownedMachines map[kernel.MachineID]bool
+
+func (m ownedMachines) GetStatus(_ context.Context, o kernel.OwnerID, id kernel.MachineID) (machinedomain.StatusView, error) {
+	if !m[id] {
+		return machinedomain.StatusView{}, machinedomain.ErrNotOwner
+	}
+	return machinedomain.StatusView{ID: id, Owner: o, Presence: machinedomain.PresenceOnline}, nil
+}
+
+// seedAt saves a channel of alice at base, with key (none when "").
+func seedAt(t *testing.T, repo *fakeChannels, id domain.ChannelID, base, key string, loc domain.Location) {
+	t.Helper()
+	cred := domain.NoCredential()
+	if key != "" {
+		cred = domain.Credential{Ref: domain.CredentialRef{Kind: domain.RefSealed, KeyID: "k1", Payload: []byte(key)}}
+	}
+	c, err := domain.NewChannel(id, domain.OwnerScope(owner), "n", base, domain.FormatOpenAI, loc, cred, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var serverLoc = domain.Location{Kind: egress.LocationServer}
+
+// Port of TestProviderProbeTarget: a saved channel is read with its stored
+// key unless one is given, disabled or not; a draft as it is sent; one not
+// there, or not the caller's, is not found. Every read is bounded by
+// ProbeTimeout. Without a key there is no balance to read.
+func TestProviderProbeTarget(t *testing.T) {
+	repo := newFakeChannels()
+	seedAt(t, repo, "ds", "https://api.deepseek.com", "sk-stored", serverLoc)
+	seedAt(t, repo, "nokey", "https://api.deepseek.com", "", serverLoc)
+	var got ProbeChannel
+	var deadline time.Time
+	asked := 0
+	reader := readerFunc(func(ctx context.Context, c ProbeChannel) domain.ProbeResult {
+		got, asked = c, asked+1
+		deadline, _ = ctx.Deadline()
+		return domain.ProbeResult{Auth: domain.AuthUnknown}
+	})
+	p := NewProbe(repo, keyring{"k1": true}, reader, ownedMachines{})
+	ctx := context.Background()
+	alice := domain.OwnerScope(owner)
+
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "ds"}); err != nil ||
+		got.Key.Reveal() != "sk-stored" || !got.HasPreset || got.Preset.ID != "deepseek" {
+		t.Fatalf("saved: %v key %q preset %+v", err, got.Key.Reveal(), got.Preset)
+	}
+	if left := time.Until(deadline); left > ProbeTimeout || left < ProbeTimeout-time.Second {
+		t.Fatalf("read bounded by %v", left)
+	}
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "ds", Key: kernel.NewSecret("sk-new")}); err != nil ||
+		got.Key.Reveal() != "sk-new" {
+		t.Fatalf("saved, new key: %v %q", err, got.Key.Reveal())
+	}
+	draft := &ProbeDraft{BaseURL: "https://relay.example.com/v1", Formats: []domain.Format{domain.FormatOpenAI},
+		Location: serverLoc, Key: kernel.NewSecret("sk-draft")}
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Draft: draft}); err != nil ||
+		got.Channel.BaseURL() != "https://relay.example.com/v1" || got.HasPreset || got.Key.Reveal() != "sk-draft" {
+		t.Fatalf("draft: %v %+v", err, got)
+	}
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "gone"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("nothing: %v", err)
+	}
+	if _, err := p.Probe(ctx, "bob", ProbeTarget{Scope: domain.OwnerScope("bob"), Channel: "ds"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another owner's: %v", err)
+	}
+	// A disabled channel is read all the same (old browser transport read
+	// disabled channels; only chat resolution skips them).
+	c, _ := repo.Get(ctx, alice, "ds")
+	if err := c.Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Save(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Channel: "ds"}); err != nil || got.Key.Reveal() != "sk-stored" {
+		t.Fatalf("disabled: %v", err)
+	}
+	asked = 0
+	if _, err := p.Balance(ctx, owner, ProbeTarget{Scope: alice, Channel: "nokey"}); !errors.Is(err, domain.ErrNoBalance) || asked != 0 {
+		t.Fatalf("keyless balance: %v, reader asked %d", err, asked)
+	}
+	if b, err := p.Balance(ctx, owner, ProbeTarget{Scope: alice, Channel: "ds"}); err != nil || b == nil || asked != 1 {
+		t.Fatalf("balance: %v", err)
+	}
+}
+
+// Port of TestProviderProbeClient: the read is sent from where the
+// channel's chat requests are (browser or machine, for the caller), with
+// the known channel's headers; a draft is checked as creating it would be.
+func TestProviderProbeClient(t *testing.T) {
+	var c ProbeChannel
+	reader := readerFunc(func(_ context.Context, got ProbeChannel) domain.ProbeResult { c = got; return domain.ProbeResult{} })
+	p := NewProbe(newFakeChannels(), keyring{}, reader, ownedMachines{"mbp": true},
+		WithSiteURL("https://chat.example.com"))
+	ctx := context.Background()
+	alice := domain.OwnerScope(owner)
+	browser := domain.Location{Kind: egress.LocationBrowser}
+	or := &ProbeDraft{BaseURL: "https://openrouter.ai/api/v1", Formats: []domain.Format{domain.FormatOpenRouter}, Location: browser}
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Draft: or}); err != nil {
+		t.Fatal(err)
+	}
+	if c.Target != (egress.Target{Location: egress.LocationBrowser, Owner: owner}) {
+		t.Fatalf("browser target %+v", c.Target)
+	}
+	if c.Header.Get("HTTP-Referer") != "https://chat.example.com" || c.Header.Get("X-OpenRouter-Title") != "Mochy" {
+		t.Fatalf("headers %v", c.Header)
+	}
+	m := &ProbeDraft{BaseURL: "https://api.deepseek.com", Location: domain.Location{Kind: egress.LocationMachine, Machine: "mbp"}}
+	if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Draft: m}); err != nil {
+		t.Fatal(err)
+	}
+	if c.Target != (egress.Target{Location: egress.LocationMachine, Owner: owner, Machine: "mbp"}) || len(c.Header) != 0 {
+		t.Fatalf("machine target %+v headers %v", c.Target, c.Header)
+	}
+	if got := c.Channel.Formats(); len(got) != 1 || got[0] != domain.FormatOpenAI {
+		t.Fatalf("a draft without formats lists openai: %v", got)
+	}
+	for _, bad := range []struct {
+		name  string
+		draft ProbeDraft
+		want  error
+	}{
+		{"not the caller's machine", ProbeDraft{BaseURL: "https://a.test/v1", Location: domain.Location{Kind: egress.LocationMachine, Machine: "other"}}, ErrNotFound},
+		{"bad scheme", ProbeDraft{BaseURL: "file:///etc/passwd", Location: serverLoc}, domain.ErrInvalidBaseURL},
+		{"endpoint of another format", ProbeDraft{BaseURL: "https://a.test/v1", Formats: []domain.Format{domain.FormatOpenAI}, Location: serverLoc,
+			Endpoints: domain.Endpoints{domain.FormatAnthropic: {Mode: domain.EndpointBase, URL: "https://a.test"}}}, domain.ErrInvalidEndpoints},
+	} {
+		if _, err := p.Probe(ctx, owner, ProbeTarget{Scope: alice, Draft: &bad.draft}); !errors.Is(err, bad.want) {
+			t.Errorf("%s: %v, want %v", bad.name, err, bad.want)
+		}
+	}
+}
+
+// Port of TestProviderProbeServerSender: the server's own reads go from
+// the server with the channel's headers; without a site address the
+// Referer is left out and the title still sent.
+func TestProviderProbeServerSender(t *testing.T) {
+	repo := newFakeChannels()
+	seedAt(t, repo, "or", "https://openrouter.ai/api/v1", "sk-or", serverLoc)
+	var c ProbeChannel
+	reader := readerFunc(func(_ context.Context, got ProbeChannel) domain.ProbeResult { c = got; return domain.ProbeResult{} })
+	p := NewProbe(repo, keyring{"k1": true}, reader, ownedMachines{})
+	if _, err := p.Probe(context.Background(), owner, ProbeTarget{Scope: domain.OwnerScope(owner), Channel: "or"}); err != nil {
+		t.Fatal(err)
+	}
+	if c.Target != (egress.Target{Location: egress.LocationServer, Owner: owner}) {
+		t.Fatalf("server target %+v", c.Target)
+	}
+	if _, has := c.Header["Http-Referer"]; has || c.Header.Get("X-OpenRouter-Title") != "Mochy" {
+		t.Fatalf("headers %v", c.Header)
+	}
+}
+
+// The native remote-models list is the probe's model list; a list that could
+// not be read is its ProbeError.
+func TestProbeModels(t *testing.T) {
+	repo := newFakeChannels()
+	seedAt(t, repo, "a", "https://a.example", "sk-a", serverLoc)
+	res := domain.ProbeResult{Models: []domain.ChannelModel{{ID: "gpt-1"}}}
+	p := NewProbe(repo, keyring{"k1": true}, readerFunc(func(context.Context, ProbeChannel) domain.ProbeResult { return res }), ownedMachines{})
+	alice := domain.OwnerScope(owner)
+	if ms, err := p.Models(context.Background(), owner, alice, "a"); err != nil || len(ms) != 1 || ms[0].ID != "gpt-1" {
+		t.Fatalf("models %v %v", ms, err)
+	}
+	res = domain.ProbeResult{Models: []domain.ChannelModel{}, ModelsError: &domain.ProbeError{Kind: domain.ProbeAuth, Status: 401}}
+	var pe *domain.ProbeError
+	if _, err := p.Models(context.Background(), owner, alice, "a"); !errors.As(err, &pe) || pe.Kind != domain.ProbeAuth {
+		t.Fatalf("refused: %v", err)
+	}
+}

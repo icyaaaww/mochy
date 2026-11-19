@@ -1,0 +1,11 @@
+# gitleaks configuration for scripts/guard/hygiene.sh: the default rules, minus test fixtures
+# that carry made-up keys on purpose.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "test fixtures"
+paths = [
+  '''(\.test|\.spec)\.ts$''',
+  '''(^|/)e2e/''',
+]

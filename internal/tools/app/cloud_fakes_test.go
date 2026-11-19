@@ -1,0 +1,433 @@
+//go:build darwin || linux
+
+package app_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/execenv"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/tools/app"
+)
+
+// memWorld is a world whose FS is in memory. With trees it moves whole
+// trees as tar streams as a container does (execenv.Trees); without, it
+// moves files one at a time as a user machine does.
+type memWorld struct{ fs *memFS }
+
+func (w memWorld) Capabilities() execenv.Capabilities {
+	return execenv.Capabilities{FS: true, Process: true}
+}
+func (w memWorld) FS() execenv.FS {
+	if w.fs.trees {
+		return treesFS{w.fs}
+	}
+	return w.fs
+}
+func (w memWorld) Process() execenv.Process { return nil }
+func (w memWorld) Ref() execenv.Ref         { return execenv.Ref{Provider: "mem", Handle: "w"} }
+
+type memFS struct {
+	trees bool
+	mu    sync.Mutex
+	files map[string][]byte // absolute path → content
+	links map[string]string // symbolic links: absolute path → target
+	// rawArchive, when set, is what Archive returns.
+	rawArchive []byte
+	archiveErr error
+	extractErr error
+	writeErr   error
+	reads      atomic.Int32 // files read from the start
+	writes     atomic.Int32
+	walks      atomic.Int32
+	extracts   atomic.Int32
+}
+
+func newMemFS(trees bool, files map[string]string) *memFS {
+	f := &memFS{trees: trees, files: map[string][]byte{}, links: map[string]string{}}
+	for p, c := range files {
+		f.files[p] = []byte(c)
+	}
+	return f
+}
+
+func (f *memFS) file(p string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.files[p]
+	return string(b), ok
+}
+
+func (f *memFS) Resolve(_ context.Context, p string) (execenv.Target, error) {
+	full := path.Clean(p)
+	if !path.IsAbs(p) {
+		full = path.Join("/root", p)
+	}
+	return execenv.Target{Path: full, DisplayPath: full}, nil
+}
+
+func (f *memFS) isDir(p string) bool {
+	for q := range f.files {
+		if strings.HasPrefix(q, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *memFS) Stat(_ context.Context, t execenv.Target) (execenv.Info, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if b, ok := f.files[t.Path]; ok {
+		return execenv.Info{Name: path.Base(t.Path), Size: int64(len(b)), Mode: 0o644}, nil
+	}
+	if f.isDir(t.Path) {
+		return execenv.Info{Name: path.Base(t.Path), Mode: fs.ModeDir | 0o755, IsDir: true}, nil
+	}
+	return execenv.Info{}, fmt.Errorf("%s: %w", t.Path, fs.ErrNotExist)
+}
+
+func (f *memFS) Read(_ context.Context, t execenv.Target, off, max int64) ([]byte, execenv.Version, error) {
+	if off == 0 {
+		f.reads.Add(1) // one per file read, however many chunks
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.files[t.Path]
+	if !ok {
+		return nil, "", fmt.Errorf("%s: %w", t.Path, fs.ErrNotExist)
+	}
+	if off >= int64(len(b)) {
+		return nil, "v", nil
+	}
+	return b[off:min(int64(len(b)), off+max)], "v", nil
+}
+
+func (f *memFS) Write(_ context.Context, t execenv.Target, data []byte, _ execenv.Guard) (execenv.Version, error) {
+	f.writes.Add(1)
+	if f.writeErr != nil {
+		return "", f.writeErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files[t.Path] = bytes.Clone(data)
+	return "v", nil
+}
+
+func (f *memFS) Remove(context.Context, execenv.Target, execenv.Guard) error {
+	return execenv.ErrUnsupported
+}
+
+func (f *memFS) ReadDir(_ context.Context, t execenv.Target) ([]execenv.Info, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.isDir(t.Path) {
+		return nil, fmt.Errorf("%s: %w", t.Path, fs.ErrNotExist)
+	}
+	seen := map[string]execenv.Info{}
+	for q, b := range f.files {
+		rest, ok := strings.CutPrefix(q, t.Path+"/")
+		if !ok {
+			continue
+		}
+		name, deeper, _ := strings.Cut(rest, "/")
+		if deeper != "" {
+			seen[name] = execenv.Info{Name: name, Mode: fs.ModeDir | 0o755, IsDir: true}
+		} else {
+			seen[name] = execenv.Info{Name: name, Size: int64(len(b)), Mode: 0o644}
+		}
+	}
+	for q := range f.links {
+		if rest, ok := strings.CutPrefix(q, t.Path+"/"); ok && !strings.Contains(rest, "/") {
+			seen[rest] = execenv.Info{Name: rest, Mode: fs.ModeSymlink | 0o777}
+		}
+	}
+	var out []execenv.Info
+	for _, n := range slices.Sorted(func(yield func(string) bool) {
+		for k := range seen {
+			if !yield(k) {
+				return
+			}
+		}
+	}) {
+		out = append(out, seen[n])
+	}
+	return out, nil
+}
+
+// treesFS adds execenv.Trees to a memFS.
+type treesFS struct{ *memFS }
+
+var _ execenv.Trees = treesFS{}
+
+func (f treesFS) Archive(_ context.Context, t execenv.Target) (io.ReadCloser, error) {
+	if f.archiveErr != nil {
+		return nil, f.archiveErr
+	}
+	if f.rawArchive != nil {
+		return io.NopCloser(bytes.NewReader(f.rawArchive)), nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	base := path.Base(t.Path)
+	if data, ok := f.files[t.Path]; ok {
+		writeEntry(tw, base, data)
+	} else {
+		_ = tw.WriteHeader(&tar.Header{Name: base + "/", Typeflag: tar.TypeDir, Mode: 0o755})
+		var keys []string
+		for p := range f.files {
+			if strings.HasPrefix(p, t.Path+"/") {
+				keys = append(keys, p)
+			}
+		}
+		slices.Sort(keys)
+		for _, p := range keys {
+			writeEntry(tw, base+"/"+strings.TrimPrefix(p, t.Path+"/"), f.files[p])
+		}
+		for p, target := range f.links {
+			if strings.HasPrefix(p, t.Path+"/") {
+				_ = tw.WriteHeader(&tar.Header{Name: base + "/" + strings.TrimPrefix(p, t.Path+"/"), Typeflag: tar.TypeSymlink, Linkname: target})
+			}
+		}
+	}
+	_ = tw.Close()
+	return io.NopCloser(&buf), nil
+}
+
+func (f treesFS) Extract(_ context.Context, t execenv.Target, r io.Reader) error {
+	f.extracts.Add(1)
+	if f.extractErr != nil {
+		return f.extractErr
+	}
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return err
+		}
+		f.mu.Lock()
+		f.files[path.Join(t.Path, hdr.Name)] = data
+		f.mu.Unlock()
+	}
+}
+
+func (f treesFS) Walk(_ context.Context, t execenv.Target) ([]execenv.TreeFile, error) {
+	f.walks.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []execenv.TreeFile
+	for p, b := range f.files {
+		if rel, ok := strings.CutPrefix(p, t.Path+"/"); ok {
+			sum := sha256.Sum256(b)
+			out = append(out, execenv.TreeFile{Rel: rel, Size: int64(len(b)), SHA256: sum[:]})
+		}
+	}
+	return out, nil
+}
+
+func writeEntry(tw *tar.Writer, name string, data []byte) {
+	_ = tw.WriteHeader(&tar.Header{Name: name, Size: int64(len(data)), Mode: 0o644, Typeflag: tar.TypeReg})
+	_, _ = tw.Write(data)
+}
+
+// memSpace is an owner's cloud space in memory: Path → bytes. getErr fails
+// reads of a path, putErr every write.
+type memSpace struct {
+	mu     sync.Mutex
+	data   map[string][]byte
+	getErr map[string]error
+	putErr error
+	gets   atomic.Int32
+	puts   atomic.Int32
+	// read, when set, answers every read instead (a store that blocks).
+	read func(ctx context.Context) error
+}
+
+func newMemSpace() *memSpace { return &memSpace{data: map[string][]byte{}, getErr: map[string]error{}} }
+
+func (s *memSpace) seed(p, content string) { s.data[p] = []byte(content) }
+
+func (s *memSpace) view(p string) filesdomain.EntryView {
+	b := s.data[p]
+	fp, _ := filesdomain.ParsePath(p)
+	return filesdomain.EntryView{Owner: owner, Path: fp, Token: filesdomain.EntryToken("t-" + p), Size: int64(len(b)),
+		Hash: filesdomain.HashOf(b), MediaType: "text/plain", Modified: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+func (s *memSpace) Walk(_ context.Context, o kernel.OwnerID, p filesdomain.Path, fn func(filesdomain.EntryView) error) error {
+	if o != owner {
+		return nil
+	}
+	s.mu.Lock()
+	var vs []filesdomain.EntryView
+	for k := range s.data {
+		fp, err := filesdomain.ParsePath(k)
+		if err == nil && fp.Within(p) {
+			vs = append(vs, s.view(k))
+		}
+	}
+	s.mu.Unlock()
+	slices.SortFunc(vs, func(a, b filesdomain.EntryView) int { return strings.Compare(a.Path.String(), b.Path.String()) })
+	for _, v := range vs {
+		if err := fn(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *memSpace) Read(ctx context.Context, _ kernel.OwnerID, p filesdomain.Path, _, _ int64) (filesdomain.EntryView, io.ReadCloser, error) {
+	s.gets.Add(1)
+	if s.read != nil {
+		return filesdomain.EntryView{}, nil, s.read(ctx)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.getErr[p.String()]; err != nil {
+		return filesdomain.EntryView{}, nil, err
+	}
+	b, ok := s.data[p.String()]
+	if !ok {
+		return filesdomain.EntryView{}, nil, filesdomain.ErrNotFound
+	}
+	return s.view(p.String()), io.NopCloser(bytes.NewReader(b)), nil
+}
+
+func (s *memSpace) Stat(_ context.Context, _ kernel.OwnerID, p filesdomain.Path) (filesdomain.EntryView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data[p.String()]; !ok {
+		return filesdomain.EntryView{}, filesdomain.ErrNotFound
+	}
+	return s.view(p.String()), nil
+}
+
+func (s *memSpace) Put(_ context.Context, _ kernel.OwnerID, p filesdomain.Path, data []byte, _ string) (filesdomain.EntryView, error) {
+	s.puts.Add(1)
+	if s.putErr != nil {
+		return filesdomain.EntryView{}, s.putErr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[p.String()] = bytes.Clone(data)
+	return s.view(p.String()), nil
+}
+
+func (s *memSpace) Delete(_ context.Context, _ kernel.OwnerID, p filesdomain.Path) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data[p.String()]; !ok {
+		return filesdomain.ErrNotFound
+	}
+	delete(s.data, p.String())
+	return nil
+}
+
+func (s *memSpace) URL(_ context.Context, _ kernel.OwnerID, p filesdomain.Path) (filesapp.Signed, filesdomain.EntryView, error) {
+	v, err := s.Stat(context.Background(), owner, p)
+	if err != nil {
+		return filesapp.Signed{}, v, err
+	}
+	return filesapp.Signed{URL: "https://signed.url/" + p.String(), ExpiresAt: fixedNow.Add(time.Hour)}, v, nil
+}
+
+var fixedNow = time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+
+type fixedClock struct{}
+
+func (fixedClock) Now() time.Time                        { return fixedNow }
+func (fixedClock) NewTimer(d time.Duration) kernel.Timer { return wallTimer{time.NewTimer(d)} }
+
+// cloudCatalog registers the cloud tools on space with a 1 MiB file limit.
+func cloudCatalog(t *testing.T, space *memSpace, maxFile int64, del bool) *app.Catalog {
+	t.Helper()
+	cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}},
+		app.CloudTools(app.CloudDeps{Space: space, Clock: wallClock{}, MaxFileSize: maxFile, Delete: del}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cat
+}
+
+var cloudRound atomic.Int32
+
+// cloudCall is a call of name in a round with world w; emit records its
+// progress, yieldNow lets it move.
+func cloudCall(name, args string, w execenv.World, emit toolrt.Emitter, yieldNow <-chan struct{}) toolrt.Invocation {
+	pos := tool.Pos{Path: "c", Round: int(cloudRound.Add(1))}
+	exec := kernel.DeriveExecID("run-cloud", pos)
+	return toolrt.Invocation{
+		Scope: toolrt.Scope{Owner: owner, Run: "run", RunExec: "run-cloud", Branch: "b", Exec: exec, Pos: pos,
+			Lease:     &kernel.LeaseRef{Key: kernel.ExecFenceKey(exec), Gen: 1},
+			Selection: tool.Selection{Mode: "agent", Groups: []string{"runner", "s3"}}, World: w, Emit: emit, YieldNow: yieldNow},
+		Name: name, Args: args,
+	}
+}
+
+// progressLog keeps every progress report.
+type progressLog struct {
+	mu   sync.Mutex
+	got  []tool.Progress
+	fail error
+}
+
+func (p *progressLog) Progress(_ kernel.ExecID, v tool.Progress) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.got = append(p.got, v)
+	return p.fail
+}
+
+func (p *progressLog) Output(kernel.ExecID, []byte) error { return nil }
+
+func (p *progressLog) last(t *testing.T) tool.Progress {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.got) == 0 {
+		t.Fatal("no progress reported")
+	}
+	return p.got[len(p.got)-1]
+}
+
+func (p *progressLog) monotonic(t *testing.T) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := 1; i < len(p.got); i++ {
+		if p.got[i].Done < p.got[i-1].Done || p.got[i].Bytes < p.got[i-1].Bytes {
+			t.Fatalf("progress went back: %+v then %+v", p.got[i-1], p.got[i])
+		}
+	}
+}
+
+var errUnavailable = errors.New("503")
+
+type toolProgress = tool.Progress

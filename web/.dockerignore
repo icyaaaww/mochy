@@ -1,0 +1,61 @@
+# 依赖
+node_modules
+node_modules.nosync
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+bun-debug.log*
+
+# 构建产物
+dist
+dist-ssr
+*.local
+
+# Git
+.git
+.gitignore
+.gitattributes
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+*~
+.DS_Store
+
+# 测试
+coverage
+.nyc_output
+
+# 环境变量 (构建时通过 ARG 传入)
+.env
+.env.*
+!.env.example
+
+# 文档
+*.md
+!README.md
+
+# CI/CD
+.github
+.gitlab-ci.yml
+.travis.yml
+
+# Docker
+Dockerfile
+.dockerignore
+docker-compose*.yml
+
+# 其他
+.editorconfig
+.prettierrc
+.prettierignore
+eslint.config.js
+*.tsbuildinfo
+# 仅用 Bun：保留 bun.lock 供镜像内 bun install --frozen-lockfile 使用
+pnpm-lock.yaml
+yarn.lock
+package-lock.json
+bunfig.toml

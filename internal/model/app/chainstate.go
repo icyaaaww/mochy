@@ -1,0 +1,72 @@
+package app
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+// The chain's writes and its notices: what the branch records, channel
+// health, and what the caller hears.
+
+// stateLocked is the chain as the branch records it; recording it claims
+// the row for this run. Caller holds mu.
+func (c *call) stateLocked() domain.RouteState {
+	c.claimed = true
+	return c.routeState()
+}
+
+func (c *call) routeState() domain.RouteState {
+	var inner *domain.InnerRoute
+	if c.inner != nil {
+		inner = &domain.InnerRoute{Model: c.Candidates[c.At].Group.Model, Channel: c.inner.Candidates[c.inner.At].Ref(), Failed: domain.SortedKeys(c.inner.Spent)}
+	}
+	return domain.RouteState{Inner: inner, Model: c.model, Run: c.spec.Run, Admit: c.spec.Admit, Channel: c.Candidates[c.At].Ref(),
+		Failed: domain.SortedKeys(c.Spent), Chosen: c.Chosen}
+}
+
+// saveRoute records the chain for the branch under the call's lease; a
+// call outside a run's branch keeps it in memory only. A failed write is
+// logged: the chain goes on, and a takeover starts from the row as it was.
+// So is one the fence refused: the row is a newer attempt's.
+func (c *call) saveRoute(ctx context.Context, s domain.RouteState) {
+	if c.spec.Branch == "" || c.spec.Run == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stateWrite)
+	defer cancel()
+	lease := c.spec.Lease
+	if err := c.r.states.SaveRoute(ctx, c.spec.Owner, c.spec.Branch, s, &lease); err != nil {
+		slog.WarnContext(ctx, "model: save route", "branch", c.spec.Branch, "err", err)
+	}
+}
+
+func (c *call) markFailed(ctx context.Context, cand domain.Candidate, at time.Time) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stateWrite)
+	defer cancel()
+	if err := c.r.states.MarkFailed(ctx, c.spec.Owner, cand.HealthKey(), at); err != nil {
+		slog.WarnContext(ctx, "model: record channel health", "channel", cand.Channel, "err", err)
+	}
+}
+
+func (c *call) markServed(ctx context.Context, cand domain.Candidate, at time.Time) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stateWrite)
+	defer cancel()
+	if err := c.r.states.MarkServed(ctx, c.spec.Owner, cand.HealthKey(), at); err != nil {
+		slog.WarnContext(ctx, "model: record channel health", "channel", cand.Channel, "err", err)
+	}
+}
+
+func (c *call) notifyRetry(r Retry) {
+	if c.spec.Notices != nil {
+		c.spec.Notices.Retried(r)
+	}
+}
+
+func (c *call) notifySwitch(f Fallback) {
+	if c.spec.Notices != nil {
+		c.spec.Notices.Switched(f)
+	}
+}

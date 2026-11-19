@@ -1,0 +1,170 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/egress"
+	"github.com/mochyai/mochy/internal/egress/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	machineapp "github.com/mochyai/mochy/internal/machine/app"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+)
+
+// fakeMachines answers Relay with err, or with a 200 whose body is body.
+type fakeMachines struct {
+	err  error
+	body []error
+	got  *machineapp.RelayCall
+}
+
+func (f *fakeMachines) GetStatus(context.Context, kernel.OwnerID, kernel.MachineID) (machinedomain.StatusView, error) {
+	return machinedomain.StatusView{Presence: machinedomain.PresenceOnline, Capabilities: machinedomain.Capabilities{HTTPRelay: true}}, nil
+}
+
+func (f *fakeMachines) Relay(_ context.Context, c machineapp.RelayCall) (*machineapp.Relayed, error) {
+	f.got = &c
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &machineapp.Relayed{Status: 200, Header: http.Header{"Connection": {"close"}, "X-Up": {"1"}},
+		Body: func(yield func([]byte, error) bool) {
+			if !yield([]byte("ok"), nil) {
+				return
+			}
+			for _, err := range f.body {
+				yield(nil, err)
+				return
+			}
+		}}, nil
+}
+
+type fixedClock struct{ now time.Time }
+
+func (c fixedClock) Now() time.Time                    { return c.now }
+func (fixedClock) NewTimer(time.Duration) kernel.Timer { return nil }
+
+var machineGuard = domain.Guard{AnyHTTP: true, MaxRequestBytes: 1 << 20, MaxHeaderBytes: 64 << 10}
+
+func machineTarget() egress.Target {
+	return egress.Target{Location: egress.LocationMachine, Owner: "alice", Machine: "m1",
+		Caller: &kernel.LeaseRef{Key: "run/r1", Gen: 3}}
+}
+
+func machineRequest() egress.Request {
+	return egress.Request{ID: "req1", Method: http.MethodPost, URL: "http://192.168.1.20:11434/v1/chat/completions",
+		Bound: "http://192.168.1.20:11434/v1", Header: http.Header{"Content-Type": {"application/json"}, "Connection": {"keep-alive"}},
+		Body: []byte("{}"), Auth: egress.Auth{Header: "Authorization", Prefix: "Bearer ", Value: kernel.NewSecret("sk-m")}}
+}
+
+// The relay gets the request with the credential applied and the
+// hop-by-hop headers dropped, the caller's lease, and a deadline when ctx
+// sets none; the response comes back without hop-by-hop headers.
+func TestMachineSendRelaysTheRequest(t *testing.T) {
+	f := &fakeMachines{}
+	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	s := NewMachineSender(f, machineGuard, fixedClock{now})
+	resp, err := s.Send(context.Background(), machineTarget(), machineRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := f.got
+	if c.Owner != "alice" || c.Machine != "m1" || c.Caller != (kernel.LeaseRef{Key: "run/r1", Gen: 3}) ||
+		c.Request.URL != machineRequest().URL || string(c.Request.Body) != "{}" ||
+		c.Header.Get("Authorization") != "Bearer sk-m" || c.Header.Get("Connection") != "" ||
+		!c.Deadline.Equal(now.Add(machinedomain.RelayMaxDuration)) {
+		t.Fatalf("relayed %+v", c)
+	}
+	if resp.Header.Get("Connection") != "" || resp.Header.Get("X-Up") != "1" {
+		t.Fatalf("response header %v", resp.Header)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), now.Add(time.Minute))
+	defer cancel()
+	if _, err := s.Send(ctx, machineTarget(), machineRequest()); err != nil || !f.got.Deadline.Equal(now.Add(time.Minute)) {
+		t.Fatalf("deadline %v %v", f.got.Deadline, err)
+	}
+}
+
+// Nothing is relayed for a request the guard refuses or a target without
+// a principal.
+func TestMachineSendRefusesBeforeRelaying(t *testing.T) {
+	outside := machineRequest()
+	outside.URL = "http://192.168.1.20:11435/v1/chat/completions"
+	unbound := machineRequest()
+	unbound.Bound = ""
+	noOwner := machineTarget()
+	noOwner.Owner = ""
+	for name, tc := range map[string]struct {
+		t      egress.Target
+		r      egress.Request
+		reason egress.Reason
+	}{
+		"another port": {machineTarget(), outside, egress.ReasonInvalidRequest},
+		"no bound":     {machineTarget(), unbound, egress.ReasonInvalidRequest},
+		"no principal": {noOwner, machineRequest(), egress.ReasonMachineRevoked},
+	} {
+		f := &fakeMachines{}
+		_, err := NewMachineSender(f, machineGuard, fixedClock{}).Send(context.Background(), tc.t, tc.r)
+		var e *egress.Error
+		if !errors.As(err, &e) || e.Reason != tc.reason || e.MaybeSent || f.got != nil {
+			t.Errorf("%s: err %v relayed %v", name, err, f.got != nil)
+		}
+	}
+}
+
+// How a relay failure reads: what proves nothing left is not sent; the
+// machine's own failures are the path's (Reason.Path), the upstream's are
+// not.
+func TestMachineSendClassifiesFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		kind      egress.Kind
+		reason    egress.Reason
+		maybeSent bool
+	}{
+		{"not owner", machinedomain.ErrNotOwner, egress.KindNotReady, egress.ReasonMachineRevoked, false},
+		{"revoked", machinedomain.ErrMachineRevoked, egress.KindNotReady, egress.ReasonMachineRevoked, false},
+		{"offline", fmt.Errorf("x: %w", machinedomain.ErrMachineOffline), egress.KindNotReady, egress.ReasonMachineOffline, false},
+		{"no relay", machinedomain.ErrCapabilityMissing, egress.KindNotReady, egress.ReasonMachineNoRelay, false},
+		{"busy", &machinedomain.RelayError{Path: true, Busy: true}, egress.KindNotReady, egress.ReasonMachineBusy, false},
+		{"offline before dispatch", &machinedomain.RelayError{Path: true}, egress.KindNotReady, egress.ReasonMachineOffline, false},
+		{"lost", &machinedomain.RelayError{Path: true, Sent: true}, egress.KindInterrupted, egress.ReasonExecutorLost, true},
+		{"caller lost", &machinedomain.RelayError{Path: true, Sent: true, CallerLost: true}, egress.KindInterrupted, egress.ReasonCallerLost, true},
+		{"upstream unreachable", &machinedomain.RelayError{Detail: "dial tcp: refused"}, egress.KindUnreachable, "", false},
+		{"upstream dropped", &machinedomain.RelayError{Sent: true}, egress.KindInterrupted, "", true},
+		{"store error", errors.New("db down"), egress.KindInterrupted, "", true},
+	} {
+		_, err := NewMachineSender(&fakeMachines{err: tc.err}, machineGuard, fixedClock{}).Send(context.Background(), machineTarget(), machineRequest())
+		var e *egress.Error
+		if !errors.As(err, &e) || e.Kind != tc.kind || e.Reason != tc.reason || e.MaybeSent != tc.maybeSent {
+			t.Errorf("%s: %+v", tc.name, e)
+		}
+		if tc.reason.Path() != (tc.reason != "" && tc.reason != egress.ReasonStreamBroken) {
+			t.Errorf("%s: reason %q path %v", tc.name, tc.reason, tc.reason.Path())
+		}
+	}
+	// A body that breaks off is classified the same way, after its bytes.
+	f := &fakeMachines{body: []error{&machinedomain.RelayError{Path: true, Sent: true}}}
+	resp, err := NewMachineSender(f, machineGuard, fixedClock{}).Send(context.Background(), machineTarget(), machineRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	var last error
+	for chunk, err := range resp.Body {
+		if err != nil {
+			last = err
+			break
+		}
+		got = append(got, string(chunk))
+	}
+	var e *egress.Error
+	if len(got) != 1 || !errors.As(last, &e) || e.Reason != egress.ReasonExecutorLost {
+		t.Fatalf("body %q end %v", got, last)
+	}
+}

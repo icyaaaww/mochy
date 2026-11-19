@@ -1,0 +1,157 @@
+package probe
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+// DeepSeek, as recorded with a real key: its list carries names, context
+// windows and output limits; its balance judges the key too.
+func TestProbeDeepSeek(t *testing.T) {
+	u := newUpstream(t, map[string]reply{
+		"/v1/models":       {200, fixture(t, "ds_models.json")},
+		"/v1/user/balance": {200, fixture(t, "ds_balance.json")},
+	})
+	got := newReader(&sender{}).Probe(t.Context(), channel(t, u, "deepseek", "sk-test"))
+	if got.Auth != domain.AuthOK || got.Error != nil || got.ModelsError != nil {
+		t.Fatalf("auth %s error %+v models_error %+v", got.Auth, got.Error, got.ModelsError)
+	}
+	if ids(got.Models) != "deepseek-flash,deepseek-v4-pro" {
+		t.Fatalf("models %s", ids(got.Models))
+	}
+	m := got.Models[0]
+	if m.Name != "DeepSeek-V4.1-Flash" || m.ContextWindow != 1048576 || m.MaxOutput != 393216 || m.PriceIn != nil {
+		t.Fatalf("model %+v", m)
+	}
+	if b := got.Balance; b == nil || b.Kind != domain.BalanceAccount || b.Amount != "79.37" || b.Currency != "CNY" || b.Low {
+		t.Fatalf("balance %+v", got.Balance)
+	}
+	if h, _ := u.got("/v1/models"); h.Get("Authorization") != "Bearer sk-test" {
+		t.Fatalf("list sent without the key")
+	}
+}
+
+// A refused key: DeepSeek's real 401 on both its list and its balance.
+func TestProbeRefusedKey(t *testing.T) {
+	bad := fixture(t, "ds_bad.json")
+	u := newUpstream(t, map[string]reply{"/v1/models": {401, bad}, "/v1/user/balance": {401, bad}})
+	got := newReader(&sender{}).Probe(t.Context(), channel(t, u, "deepseek", "sk-bad"))
+	refused := &domain.ProbeError{Kind: domain.ProbeAuth, Status: 401}
+	want := domain.ProbeResult{Auth: domain.AuthInvalid, Error: refused, Models: []domain.ChannelModel{}, ModelsError: refused}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}
+
+// OpenRouter's list is public: read without the key (it judges nothing),
+// prices per million tokens, free when both are 0, a negative price dropped.
+func TestProbeOpenRouterList(t *testing.T) {
+	u := newUpstream(t, map[string]reply{"/v1/models": {200, fixture(t, "openrouter_models.json")}})
+	got := newReader(&sender{}).Probe(t.Context(), channel(t, u, "openrouter", ""))
+	if got.Auth != domain.AuthUnknown || got.Error != nil || len(got.Models) != 3 {
+		t.Fatalf("auth %s error %+v models %s", got.Auth, got.Error, ids(got.Models))
+	}
+	by := map[string]domain.ChannelModel{}
+	for _, m := range got.Models {
+		by[m.ID] = m
+	}
+	paid := by["anthropic/claude-haiku-5.5"]
+	if paid.PriceIn == nil || *paid.PriceIn != 0.1 || *paid.PriceOut != 0.5 || paid.PriceCurrency != "USD" || paid.Free || paid.ContextWindow == 0 || paid.Name == "" {
+		t.Fatalf("priced model %+v", paid)
+	}
+	free := 0
+	for id, m := range by {
+		switch {
+		case strings.HasPrefix(id, "typesafe/"):
+			if m.PriceIn != nil || m.Free {
+				t.Fatalf("negative price kept: %+v", m)
+			}
+		case m.Free:
+			free++
+			if *m.PriceIn != 0 || *m.PriceOut != 0 {
+				t.Fatalf("free model priced: %+v", m)
+			}
+		}
+	}
+	if free != 1 {
+		t.Fatalf("%d free models, want 1", free)
+	}
+	if h, _ := u.got("/v1/models"); h.Get("Authorization") != "" {
+		t.Fatal("the public list was sent the key")
+	}
+}
+
+// AiHubMix answers its list for any key, so the check judges the key: the
+// real 401 for a bad one, 200 for a good one. The key's own list is filled
+// in from the public catalog; non-LLMs it names are left out.
+func TestProbeAiHubMix(t *testing.T) {
+	for _, tt := range []struct {
+		name, check string
+		status      int
+		auth        domain.ProbeAuthResult
+	}{
+		{"good key", fixture(t, "ahm_sub.json"), 200, domain.AuthOK},
+		{"bad key", fixture(t, "ahm_sub_bad.json"), 401, domain.AuthInvalid},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			u := newUpstream(t, map[string]reply{
+				"/v1/models":                         {200, fixture(t, "aihubmix_key_models.json")},
+				"/api/v1/models":                     {200, fixture(t, "aihubmix_catalog.json")},
+				"/v1/dashboard/billing/subscription": {tt.status, tt.check},
+			})
+			got := newReader(&sender{}).Probe(t.Context(), channel(t, u, "aihubmix", "sk-test"))
+			if got.Auth != tt.auth || got.Balance != nil || got.ModelsError != nil {
+				t.Fatalf("auth %s balance %+v models_error %+v", got.Auth, got.Balance, got.ModelsError)
+			}
+			if ids(got.Models) != "auto,crouton-alpha-free,gemini-2.5-pro-search,gpt-6.1-terra" {
+				t.Fatalf("models %s", ids(got.Models))
+			}
+			terra := got.Models[3]
+			if terra.Name != "GPT 6.1 Terra" || terra.ContextWindow != 1050000 || terra.MaxOutput != 128000 || *terra.PriceIn != 1 || *terra.PriceOut != 5 {
+				t.Fatalf("enriched %+v", terra)
+			}
+			if unknown := got.Models[1]; unknown.Name != "" || unknown.PriceIn != nil {
+				t.Fatalf("a model the catalog lacks was changed: %+v", unknown)
+			}
+			if h, _ := u.got("/api/v1/models"); h.Get("Authorization") != "" {
+				t.Fatal("the public catalog was sent the key")
+			}
+		})
+	}
+}
+
+// The public catalog is read once for every reader's probes for ten
+// minutes, on the reader's clock.
+func TestAiHubMixCatalogCached(t *testing.T) {
+	u := newUpstream(t, map[string]reply{
+		"/v1/models":     {200, fixture(t, "aihubmix_key_models.json")},
+		"/api/v1/models": {200, fixture(t, "aihubmix_catalog.json")},
+	})
+	r := newReader(&sender{})
+	c := channel(t, u, "aihubmix", "sk-test")
+	catalogHits := func() int {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		n := 0
+		for _, h := range u.hits {
+			if h.path == "/api/v1/models" {
+				n++
+			}
+		}
+		return n
+	}
+	r.Probe(t.Context(), c)
+	r.Probe(t.Context(), c)
+	if n := catalogHits(); n != 1 {
+		t.Fatalf("catalog read %d times within its ttl", n)
+	}
+	r.clock.(interface{ AdvanceTo(time.Time) }).AdvanceTo(r.clock.Now().Add(catalogTTL))
+	r.Probe(t.Context(), c)
+	if n := catalogHits(); n != 2 {
+		t.Fatalf("catalog read %d times after its ttl", n)
+	}
+}

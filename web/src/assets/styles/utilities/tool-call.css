@@ -1,0 +1,283 @@
+/* Compact tool headers: a single status tick, stable identity, then time/actions. */
+:root {
+  --tool-status-done: var(--ok);
+  --tool-status-running: var(--lamp-run);
+  --tool-status-running-glow: oklch(from var(--lamp-run) l c h / 0.55);
+}
+/* Keep the header anchored while tool details expand or collapse. */
+.tool-bubble {
+  padding-block: 1px;
+}
+/* Prevent child margins from escaping when animation starts clipping content. */
+.tool-details {
+  display: flow-root;
+}
+/* The bubble's 1px block padding leaves the header's 24px row as the top inset;
+ * open details end on a text line, so give them a matching inset below. */
+.tool-bubble .tool-details:not(:empty) {
+  padding-bottom: 4px;
+}
+/* An open gate ends on its buttons: give them the 8px any other bubble has below. */
+.tool-bubble .gate-body-pane {
+  padding-bottom: 7px;
+}
+.tool-header {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+}
+.tool-header-main {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-left: 4px;
+}
+.tool-status-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 0;
+  min-width: 0;
+  width: 0;
+  height: 24px;
+  overflow: visible;
+}
+.tool-status-slot--background {
+  color: var(--tool-status-running);
+}
+.tool-background-icon {
+  position: absolute;
+  left: -16px;
+  top: 5px;
+  color: inherit;
+}
+.tool-header[data-status='done'] .tool-background-icon {
+  color: var(--tool-status-done);
+  filter: none;
+}
+.tool-header[data-status='error'] .tool-background-icon {
+  color: var(--lamp-err);
+  filter: none;
+}
+/* Foreground tick and background icon swap: the icon pops from its slot as the
+ * other fades. */
+.tool-status-mode-enter-active,
+.tool-status-mode-leave-active {
+  transition:
+    opacity var(--motion-fade-duration) var(--motion-fade),
+    transform var(--motion-pop-duration) var(--motion-pop);
+}
+.tool-status-mode-enter-from {
+  opacity: 0;
+  transform: translateY(-3px) scale(0.8);
+}
+.tool-status-mode-leave-to {
+  opacity: 0;
+  transform: translateY(3px) scale(0.8);
+}
+.tool-status-tick {
+  position: absolute;
+  left: -10px;
+  top: 8px;
+  width: 2px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--tool-status-done);
+  transition: background-color var(--motion-fade-duration) var(--motion-fade);
+}
+/* The running glow, on its own layer: only its opacity breathes, nothing repaints. */
+.tool-status-running {
+  position: relative;
+}
+.tool-status-running::after,
+.tool-status-tick::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 4.5px var(--tool-status-running-glow);
+  opacity: 0;
+  pointer-events: none;
+}
+.tool-status-running::after,
+.tool-header[data-status='running'] .tool-status-tick::after {
+  animation: tool-tick-glow 1.8s ease-in-out infinite;
+}
+.tool-header[data-status='running'] .tool-status-tick {
+  background: var(--tool-status-running);
+}
+.tool-header[data-status='running'] .tool-status-tick,
+.tool-status-running {
+  transform-origin: center;
+  animation: tool-tick-breathe 1.8s ease-in-out infinite;
+}
+.tool-header[data-status='error'] .tool-status-tick {
+  background: var(--lamp-err);
+}
+.tool-header[data-status='aborted'] .tool-status-tick {
+  background: var(--ink-3);
+  opacity: 0.6;
+}
+/* Held on the user, not working: steady, so it does not read as progress. */
+.tool-header[data-status='waiting'] .tool-status-tick {
+  background: hsl(var(--primary));
+}
+.tool-header .tool-status-tick.tool-status-mode-enter-active,
+.tool-header .tool-status-tick.tool-status-mode-leave-active,
+.tool-header .tool-status-tick.tool-status-mode-enter-active::after,
+.tool-header .tool-status-tick.tool-status-mode-leave-active::after {
+  animation: none;
+}
+.tool-header-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding-left: 4px;
+  overflow: hidden;
+}
+.tool-header-summary > .relative.inline-flex {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.tool-header-summary > .relative.inline-flex > .inline-flex {
+  min-width: 0;
+  flex-shrink: 1;
+}
+.tool-header-summary > .relative.inline-flex [class*='truncate'] {
+  min-width: 0;
+}
+.tool-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.tool-header-time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+}
+.tool-header-action {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  padding: 0;
+}
+.tool-header-action:hover,
+.tool-header-action[aria-pressed='true'] {
+  background: var(--fill-2);
+  color: var(--ink);
+}
+.tool-disclosure-slot {
+  display: block;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.tool-raw-content {
+  padding-top: 8px;
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+}
+/* The chat viewport has a definite flex width. Do not contain the shrink-to-fit
+ * bubble itself, which would erase its intrinsic width. Full args stay in code. */
+.chat-window-core {
+  container-type: inline-size;
+}
+@container (max-width: 420px) {
+  .tool-header-summary > .relative.inline-flex > span.inline-flex {
+    display: none;
+  }
+}
+@keyframes tool-tick-breathe {
+  0%,
+  100% {
+    transform: scale(0.85);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scale(1.3);
+    opacity: 1;
+  }
+}
+@keyframes tool-tick-glow {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-status-mode-enter-active,
+  .tool-status-mode-leave-active {
+    transition: none;
+  }
+  .tool-status-tick,
+  .tool-status-tick::after,
+  .tool-status-running,
+  .tool-status-running::after,
+  .tool-header-action svg {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Outgoing tools no longer participate in list spacing. */
+.tool-call-list > :not([data-flow-leaving]) ~ :not([data-flow-leaving]) {
+  margin-top: 4px;
+}
+/* The last tool fading out of a bubble with no text: the shell closes to nothing,
+ * padding and border included. The resize spring moves it there (its inline frame
+ * wins over these), and the outgoing card is clipped by it. */
+.tool-bubble-leaving {
+  padding: 0;
+  border-width: 0;
+  overflow: clip;
+}
+
+/* Tool text keeps the live 20px leading; the 22px body leading is for prose.
+   Assistant text arriving or leaving changes the list's trailing spacing. */
+.tool-call-list {
+  line-height: 1.25rem;
+  transition: margin-bottom var(--motion-layout-duration) var(--motion-layout);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-call-list {
+    transition: none;
+  }
+}
+
+/* Text appended to an open tool card (a command streaming in, its output, file lines)
+   fades in where it grows, as streamed reply text does (useAppendedFade). */
+.tool-append-fade {
+  animation: tool-append-fade 180ms cubic-bezier(0.22, 0.8, 0.2, 1) both;
+}
+@keyframes tool-append-fade {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-append-fade {
+    animation: none;
+  }
+}

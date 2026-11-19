@@ -1,0 +1,237 @@
+package loop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/cloudwego/eino/adk"
+	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/agui"
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+)
+
+// PurposeCompaction is the usage purpose of a summary request.
+const PurposeCompaction = "compaction"
+
+// ContextCompaction names both the step a compaction runs as and the
+// activity that marks where the model's context starts (old
+// contextCompaction): one activity per conversation, replaced each time.
+const ContextCompaction = "context_compaction"
+
+// ContextStart is the content of the context_compaction activity: the
+// first message the model still sees raw (old biz.ContextStart).
+type ContextStart struct {
+	MessageID int64  `json:"message_id"`
+	UID       string `json:"message_uid,omitempty"`
+}
+
+// compactionFailure ends the run with Kind when a compaction cannot be
+// made; nothing of it was written. Kind is context_overflow, which the old
+// client shows as an upstream error with the text bare, as the old system
+// ended it; a summary cut short by Finish ends as that cut round would.
+type compactionFailure struct {
+	Kind   agui.FailureKind
+	Cause  string
+	Finish string
+}
+
+func (e *compactionFailure) Error() string { return domain.CompactFailure(e.Cause) }
+
+// overflowed records a request refused as too long before any output,
+// which is no round: the open round is dropped unshown, and the next
+// boundary compacts the path or ends the run (domain.PlanOverflow).
+func (a *attempt) overflowed(err error) bool {
+	var ce *modelapp.CallError
+	if !errors.As(err, &ce) || ce.Class != modeldomain.FailContextOverflow || ce.MidStream {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.closeStream()
+	a.round, a.partial, a.got = nil, "", nil
+	path := a.path(len(a.nodes))
+	o := domain.PlanOverflow(path, domain.SegmentAt(path, a.segment), causeText(err))
+	a.overflow = &o
+	return true
+}
+
+// compact summarizes the path before node keep into a segment, so the
+// next request shows the summary and the path from keep raw (old
+// sessionCompactor.Compact). A summary request that itself overflows
+// backs off one completed request at a time, committing a segment of that
+// earlier prefix, until the summary of everything before keep fits. A
+// failure writes nothing beyond the segments already committed; the
+// client sees the step end either way.
+func (a *attempt) compact(ctx context.Context, keep int) error {
+	a.mu.Lock()
+	a.emit(agui.NewStepStarted(ContextCompaction))
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.emit(agui.NewStepFinished(ContextCompaction))
+		a.mu.Unlock()
+	}()
+	for cut := keep; ; {
+		a.mu.Lock()
+		w := a.write()
+		a.mu.Unlock()
+		summary, err := a.summarize(ctx, cut)
+		if f, ok := overflowFailure(err); ok {
+			a.mu.Lock()
+			path := a.path(len(a.nodes))
+			cut = domain.PrevCut(path, domain.SegmentAt(path, a.segment), cut)
+			a.mu.Unlock()
+			if cut < 0 {
+				return &compactionFailure{Kind: agui.FailureContextOverflow, Cause: domain.SummaryOverflow(f)}
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := a.commitSegment(ctx, w, cut, summary, cut == keep); err != nil {
+			return err
+		}
+		if cut == keep {
+			a.mu.Lock()
+			a.overflow = nil
+			a.mu.Unlock()
+			return nil
+		}
+		cut = keep
+	}
+}
+
+// overflowFailure is the cause of a summary request refused as too long.
+func overflowFailure(err error) (string, bool) {
+	var ce *modelapp.CallError
+	if errors.As(err, &ce) && ce.Class == modeldomain.FailContextOverflow {
+		return causeText(err), true
+	}
+	return "", false
+}
+
+// summarize is one summary request over the path before cut: the request
+// the run would send up to there, with its own instructions and tools so
+// the upstream can reuse the cached prefix, then the compaction prompt
+// (old summarizer). It is an internal call (direct): its own Purpose on
+// the run's model, lease and round budget, no round, nothing streamed;
+// the tools are visible, not callable.
+func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
+	b, err := a.d.p.Models.Bind(ctx, a.callSpec(PurposeCompaction))
+	if err != nil {
+		return "", fmt.Errorf("bind model: %w", err)
+	}
+	if b.Release != nil {
+		defer b.Release()
+	}
+	a.mu.Lock()
+	msgs := append(a.messagesUpTo(cut), schema.UserMessage(domain.CompactionPrompt))
+	budget := a.view.Budget()
+	a.mu.Unlock()
+	cfg := &adk.ChatModelAgentConfig{Name: ContextCompaction, Description: "summarize the context", Model: b.Model,
+		ModelFailoverConfig: b.Failover, MaxIterations: max(budget, 1), Handlers: []adk.ChatModelAgentMiddleware{direct{}}}
+	cfg.ToolsConfig.Tools = a.einoTools()
+	ag, err := adk.NewChatModelAgent(ctx, cfg)
+	if err != nil {
+		return "", fmt.Errorf("build summary agent: %w", err)
+	}
+	var reply *schema.Message
+	it := adk.NewRunner(ctx, adk.RunnerConfig{Agent: ag, EnableStreaming: true}).Run(ctx, msgs)
+	for {
+		ev, ok := it.Next()
+		if !ok {
+			break
+		}
+		if ev.Err != nil {
+			return "", ev.Err
+		}
+		if ev.Output == nil || ev.Output.MessageOutput == nil {
+			continue
+		}
+		m, err := ev.Output.MessageOutput.GetMessage()
+		var again *adk.WillRetryError
+		if errors.As(err, &again) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		reply = m
+	}
+	return summaryOf(reply)
+}
+
+// summaryOf is the handoff a summary reply holds; a reply cut short by its
+// finish reason fails as such a round would.
+func summaryOf(reply *schema.Message) (string, error) {
+	if reply == nil {
+		return "", &compactionFailure{Kind: agui.FailureContextOverflow, Cause: "summary is empty"}
+	}
+	switch domain.ClassifyFinish(finishOf(reply)).Stop() {
+	case domain.StopLength:
+		return "", &compactionFailure{Kind: agui.FailureOutputTruncated, Cause: "summary cut short", Finish: finishOf(reply)}
+	case domain.StopFiltered:
+		return "", &compactionFailure{Kind: agui.FailureContentFiltered, Cause: "summary cut short", Finish: finishOf(reply)}
+	}
+	s := domain.SummaryText(reply.Content)
+	if s == "" {
+		return "", &compactionFailure{Kind: agui.FailureContextOverflow, Cause: "summary is empty"}
+	}
+	return s, nil
+}
+
+// direct is the handler of an internal model call: tools are visible, not
+// callable, so a reply that calls one fails before any call runs.
+type direct struct {
+	*adk.BaseChatModelAgentMiddleware
+}
+
+func (direct) AfterModelRewriteState(ctx context.Context, st *adk.ChatModelAgentState, _ *adk.ModelContext) (context.Context, *adk.ChatModelAgentState, error) {
+	if m := st.Messages[len(st.Messages)-1]; m != nil && len(m.ToolCalls) > 0 {
+		return ctx, st, &compactionFailure{Kind: agui.FailureContextOverflow, Cause: "summary request called a tool"}
+	}
+	return ctx, st, nil
+}
+
+// commitSegment commits summary in place of the path before cut, appended
+// after w's head, the one the summary was planned at, and once the last
+// segment of a compaction commits (final) shows where the context now
+// starts. cut starts a reply, so nodes are on both sides of it.
+func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary string, final bool) error {
+	a.mu.Lock()
+	s := SegmentWrite{UpTo: a.nodes[cut-1].ID, Keep: a.nodes[cut].ID, Summary: summary}
+	a.mu.Unlock()
+	head, no, err := a.d.w.CommitSegment(ctx, w, s)
+	if err != nil {
+		return fmt.Errorf("commit segment: %w", err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.head = head
+	a.segment = &convdomain.SegmentView{ID: fmt.Sprintf("%s:%d", a.spec.Branch, head), UpTo: s.UpTo, Summary: summary}
+	if !final {
+		return nil
+	}
+	ev, err := agui.NewActivitySnapshot(ContextCompaction, ContextCompaction, ContextStart{MessageID: no, UID: string(s.Keep)})
+	if err != nil {
+		return err
+	}
+	a.emit(ev)
+	return nil
+}
+
+// einoTools is the attempt's toolbox as eino takes it.
+func (a *attempt) einoTools() []einotool.BaseTool {
+	tools := make([]einotool.BaseTool, len(a.box.Tools))
+	for i, t := range a.box.Tools {
+		tools[i] = t
+	}
+	return tools
+}

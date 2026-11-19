@@ -1,0 +1,185 @@
+<script setup lang="ts">
+import ToolCallPreviewTransition from './ToolCallPreviewTransition.vue'
+import ToolCallFileLines from './ToolCallFileLines.vue'
+import { computed } from 'vue'
+import { FileText } from '@/shared/icons'
+import type { FriendlyReadView } from './toolCallFriendly'
+import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
+import { displayFilePath } from './toolFilePath'
+
+const props = withDefaults(
+  defineProps<{
+    read: FriendlyReadView
+    isRunning?: boolean
+    variant?: 'inline' | 'row'
+    // The content is open in place: hovering the file must not repeat it.
+    previewDisabled?: boolean
+    // Images the result shows (a Read of an image); the preview shows them.
+    images?: string[]
+  }>(),
+  {
+    variant: 'inline',
+  }
+)
+
+const {
+  previewOpen,
+  setPreviewTriggerRef,
+  setPreviewBodyRef,
+  previewStyle,
+  previewBodyMaxHeight,
+  showPreview: showFloatingPreview,
+  hidePreview,
+} = useToolCallFloatingPreview({
+  maxWidthPx: 544,
+  closeDelayMs: 0,
+  disabled: () => props.previewDisabled,
+})
+
+const filters = computed(() => {
+  const items: string[] = []
+  if (props.read.offset) items.push(`offset:${props.read.offset}`)
+  if (props.read.limit) items.push(`limit:${props.read.limit}`)
+  return items
+})
+
+const displayFileName = computed(() => {
+  const path = props.read.filePath.trim()
+  if (!path) return '正在读取文件路径...'
+  const parts = path.split(/[\\/]+/).filter(Boolean)
+  return parts.at(-1) || path
+})
+
+const displayPath = computed(() => {
+  const path = props.read.filePath.trim()
+  if (!path) return '正在读取文件路径...'
+
+  return displayFilePath(path)
+})
+
+const previewLabel = computed(() => `${props.read.filePath || '读取内容'} 预览`)
+
+// A Read of an image shows its image in the card; its text only names the file.
+const previewable = computed(() => !!props.read.content && !props.images?.length)
+
+function showPreview() {
+  void showFloatingPreview()
+}
+</script>
+
+<template>
+  <div v-if="variant === 'row'" class="relative mt-1 text-xs">
+    <div
+      :ref="setPreviewTriggerRef"
+      :role="previewable ? 'button' : undefined"
+      :tabindex="previewable ? 0 : undefined"
+      :aria-label="previewable ? previewLabel : undefined"
+      class="flex min-w-0 items-center gap-3 rounded-sm px-0.5 py-0 transition-colors"
+      :class="previewable ? 'cursor-default hover:bg-fill-1' : ''"
+      @mouseenter="showPreview"
+      @mouseleave="hidePreview"
+      @focus="showPreview"
+      @blur="hidePreview"
+    >
+      <span class="flex min-w-0 flex-1 items-center gap-1.5">
+        <FileText class="h-3 w-3 shrink-0 text-ink-3" aria-hidden="true" />
+        <span class="min-w-0 truncate font-mono text-xs leading-4 text-ink-soft">
+          {{ displayPath }}
+        </span>
+      </span>
+      <span v-if="filters.length" class="inline-flex shrink-0 items-center gap-1">
+        <span
+          v-for="filter in filters"
+          :key="filter"
+          class="rounded-full bg-fill-1 px-1.5 py-0.5 font-mono text-meta leading-tight text-ink-3"
+        >
+          {{ filter }}
+        </span>
+      </span>
+    </div>
+
+    <Teleport to="body">
+      <ToolCallPreviewTransition>
+        <span
+          v-if="previewOpen && previewable"
+          class="pointer-events-none fixed z-50 block rounded-md border border-edge bg-popover p-2 text-left text-ink shadow-2"
+          :style="previewStyle"
+        >
+          <span class="mb-1 block truncate font-mono text-meta text-ink-2">
+            {{ read.filePath || '读取内容' }}
+          </span>
+          <span
+            :ref="setPreviewBodyRef"
+            class="block overflow-auto rounded-sm bg-background/80 py-1"
+            :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
+          >
+            <ToolCallFileLines :lines="read.lines" />
+            <span
+              v-if="read.lines.length === 0"
+              class="block whitespace-pre-wrap px-2 py-1 font-mono text-xs leading-4 text-ink-soft [overflow-wrap:anywhere]"
+            >
+              {{ read.content }}
+            </span>
+          </span>
+        </span>
+      </ToolCallPreviewTransition>
+    </Teleport>
+  </div>
+
+  <span
+    v-else
+    :ref="setPreviewTriggerRef"
+    :role="previewable ? 'button' : undefined"
+    :tabindex="previewable ? 0 : undefined"
+    :aria-label="previewable ? previewLabel : undefined"
+    class="relative inline-flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-ink-2 outline-none"
+    :class="previewable ? 'cursor-default rounded-sm transition-colors hover:text-ink-soft' : ''"
+    @mouseenter="showPreview"
+    @mouseleave="hidePreview"
+    @focus="showPreview"
+    @blur="hidePreview"
+  >
+    <span
+      class="min-w-0 max-w-36 truncate font-mono text-ink-2"
+      :title="read.filePath || undefined"
+    >
+      {{ displayFileName }}
+    </span>
+    <span v-if="filters.length" class="inline-flex shrink-0 items-center gap-1">
+      <span
+        v-for="filter in filters"
+        :key="filter"
+        class="rounded-full bg-fill-1 px-1.5 py-0.5 font-mono text-meta text-ink-3"
+      >
+        {{ filter }}
+      </span>
+    </span>
+
+    <Teleport to="body">
+      <ToolCallPreviewTransition>
+        <span
+          v-if="previewOpen && previewable"
+          class="pointer-events-none fixed z-50 block rounded-md border border-edge bg-popover p-2 text-left text-ink shadow-2"
+          :style="previewStyle"
+        >
+          <span class="mb-1 block truncate font-mono text-meta text-ink-2">
+            {{ read.filePath || '读取内容' }}
+          </span>
+          <span
+            :ref="setPreviewBodyRef"
+            class="block overflow-auto rounded-sm bg-background/80 py-1"
+            :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
+          >
+            <ToolCallFileLines :lines="read.lines" />
+            <span
+              v-if="read.lines.length === 0"
+              class="block whitespace-pre-wrap px-2 py-1 font-mono text-xs leading-4 text-ink-soft [overflow-wrap:anywhere]"
+            >
+              {{ read.content }}
+            </span>
+          </span>
+        </span>
+      </ToolCallPreviewTransition>
+    </Teleport>
+  </span>
+</template>

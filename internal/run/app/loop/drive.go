@@ -1,0 +1,206 @@
+package loop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/cloudwego/eino/adk"
+
+	"github.com/mochyai/mochy/internal/agui"
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+)
+
+// Drive runs one attempt (D-int-65): read history once, open the stream,
+// settle the calls an earlier gen left open, then run fresh agents over
+// the committed history until the attempt parks, ends or is stopped. The
+// ctx is cancelled with cause execdomain.ErrStopped or ErrYield, or with a cause of its
+// own that Drive returns without writing.
+func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) {
+	tools, traits := d.p.Tools.Describe(in.Spec.Config.Selection)
+	a := d.newAttempt(in, Toolbox{Tools: tools, Traits: traits})
+	defer a.endBatch()
+	if err := a.load(ctx); err != nil {
+		return DriveResult{}, err
+	}
+	a.system = a.instructions(ctx)
+	w := a.write()
+	w.Ref = domain.AttemptRef{Run: in.Spec.Run, Lease: in.Spec.Lease}
+	ref, err := d.w.OpenStream(ctx, w, a.view.Committed+1, Resume{After: a.lastRound, By: a.origin()})
+	if errors.Is(err, ErrFenced) {
+		return a.result(LeaseLost, domain.AttemptOutcome{}), nil
+	}
+	if err != nil {
+		return DriveResult{}, fmt.Errorf("open stream: %w", err)
+	}
+	a.ref, a.head = ref.Ref, ref.Head
+	if ref.Recovered != nil {
+		if err := a.apply(*ref.Recovered, nil); err != nil {
+			return DriveResult{}, err
+		}
+	}
+	if err := a.announceAdmitted(ctx); err != nil {
+		return DriveResult{}, err
+	}
+	if in.Spec.Canceled {
+		return a.stop(ctx)
+	}
+	if err := a.takeover(ctx); err != nil {
+		return a.end(ctx, err)
+	}
+	for {
+		s, err := a.boundary(ctx)
+		if err != nil {
+			return a.end(ctx, err)
+		}
+		switch s.Kind {
+		case domain.StepPark:
+			return a.handOff(ctx, Parked, s.Outcome)
+		case domain.StepFinish:
+			return a.finish(s.Outcome), nil
+		case domain.StepCompact:
+			if err := a.compact(ctx, s.Keep); err != nil {
+				return a.end(ctx, err)
+			}
+			continue
+		}
+		// A parked or finished agent returns to the boundary, which
+		// computes the outcome; a finished turn with new input calls again
+		// over the in-memory history, and a request refused as too long
+		// compacts the path first.
+		err = a.runAgent(ctx)
+		if err != nil && !errors.Is(err, ErrPark) && !errors.Is(err, errFinished) && !a.overflowed(err) {
+			return a.end(ctx, err)
+		}
+	}
+}
+
+// end maps what stopped the agent (D-alapp-12): a lost fence stops at
+// once, a final model failure ends the run, infrastructure errors return.
+// A deleted branch ends it cancelled with no writes, which the branch no
+// longer takes, and no retry. Only a user stop (execdomain.ErrStopped) closes the
+// attempt with writes. Any other end
+// of ctx (drain past its budget, a lost lease, a timeout) returns its cause
+// and writes nothing: the process has given the attempt up, and the next
+// one rebuilds it from what was committed.
+func (a *attempt) end(ctx context.Context, err error) (DriveResult, error) {
+	cause := context.Cause(ctx)
+	switch {
+	case errors.Is(err, ErrFenced):
+		return a.result(LeaseLost, domain.AttemptOutcome{}), nil
+	case errors.Is(err, ErrBranchDeleted):
+		return a.deleted(), nil
+	case errors.Is(err, ErrYield) || errors.Is(cause, ErrYield):
+		return a.handOff(ctx, Yielded, domain.AttemptOutcome{})
+	case errors.Is(err, execdomain.ErrStopped) || errors.Is(cause, execdomain.ErrStopped):
+		return a.stop(ctx)
+	case ctx.Err() != nil:
+		return DriveResult{}, fmt.Errorf("loop: attempt given up: %w", cause)
+	case errors.Is(err, adk.ErrExceedMaxIterations):
+		return a.finish(domain.BudgetExhausted(a.view)), nil
+	case errors.Is(err, errBadOutput):
+		return a.failRound(ctx, agui.FailureInternal, "", err)
+	}
+	var cf *compactionFailure
+	if errors.As(err, &cf) {
+		return a.failRound(ctx, cf.Kind, cf.Finish, err)
+	}
+	if mf, ok := isModelFailure(err); ok {
+		return a.failRound(ctx, mf.FailureKind(), "", err)
+	}
+	return DriveResult{}, err
+}
+
+// failRound ends the run with failure f, caused by err (finish the
+// provider's finish reason when a reply was cut short), after committing
+// what the open round showed, incomplete. A run that stopped on its
+// channels says how with run_stopped once the round's streams are closed,
+// just before its RUN_ERROR, which shows the same text.
+func (a *attempt) failRound(ctx context.Context, f agui.FailureKind, finish string, err error) (DriveResult, error) {
+	cause, stop := causeText(err), channelStop(err)
+	a.mu.Lock()
+	cerr := a.commitPartial(ctx, domain.StopFailed)
+	if cerr == nil && stop != nil {
+		stop.Error = domain.FailureText(f, "", cause)
+		a.emitStop(*stop)
+	}
+	a.mu.Unlock()
+	err = cerr
+	switch {
+	case errors.Is(err, ErrFenced):
+		return a.result(LeaseLost, domain.AttemptOutcome{}), nil
+	case errors.Is(err, ErrBranchDeleted):
+		return a.deleted(), nil
+	case errors.Is(err, execdomain.ErrStopped):
+		return a.stop(ctx)
+	case err != nil:
+		return DriveResult{}, err
+	}
+	o := domain.Failed(a.view, f, cause)
+	if finish != "" {
+		o.Finish, o.Reason = finish, domain.FailureText(f, finish, cause)
+	}
+	o.ChannelStop = stop
+	return a.finish(o), nil
+}
+
+// channelStop is how a model failure stopped the run on its channels, the
+// error text left for the caller; nil for any other failure.
+func channelStop(err error) *wire.RunStop {
+	var ce *modelapp.CallError
+	if !errors.As(err, &ce) || ce.Stop == nil {
+		return nil
+	}
+	s := ce.Stop
+	return &wire.RunStop{Kind: string(s.Kind), Channel: s.Channel.Name, ProviderID: s.Channel.Key, At: s.At}
+}
+
+// emitStop sends run_stopped. Caller holds mu.
+func (a *attempt) emitStop(s wire.RunStop) {
+	ev, err := agui.NewCustom(RunStoppedName, s)
+	if err != nil {
+		a.d.log.Warn("run_stopped not encodable; not sent", "run", a.spec.Run, "err", err)
+		return
+	}
+	a.emit(ev)
+}
+
+func (a *attempt) finish(o domain.AttemptOutcome) DriveResult { return a.result(Ended, o) }
+
+// deleted is the cancelled end of an attempt whose branch was deleted.
+func (a *attempt) deleted() DriveResult {
+	return a.result(Stopped, domain.AttemptOutcome{Kind: domain.OutcomeCancelled, Stop: domain.StopCancelled})
+}
+
+// handOff returns k with the run unfinished. No run end Tx follows to
+// flush the stream (D-alapp-18), and a result shown after its commit may
+// still be queued; the next gen would write over it unseen, so it is made
+// durable here, while the attempt still holds the fence.
+func (a *attempt) handOff(ctx context.Context, k DriveKind, o domain.AttemptOutcome) (DriveResult, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	defer cancel()
+	a.mu.Lock()
+	w := a.write()
+	a.mu.Unlock()
+	err := a.d.w.FlushStream(ctx, w)
+	switch {
+	case errors.Is(err, ErrFenced):
+		return a.result(LeaseLost, domain.AttemptOutcome{}), nil
+	case err != nil:
+		return DriveResult{}, fmt.Errorf("flush stream: %w", err)
+	}
+	return a.result(k, o), nil
+}
+
+func (a *attempt) result(k DriveKind, o domain.AttemptOutcome) DriveResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	o.HeadSeq = a.head
+	if k == Parked {
+		o.Delegations = a.delegs
+	}
+	return DriveResult{Kind: k, Outcome: o, Head: a.head, StreamUpTo: a.cursor}
+}

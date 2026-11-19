@@ -1,0 +1,133 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+func (c *call) delay(p domain.RetryPolicy, n int) time.Duration {
+	if c.r.opts.backoff != nil {
+		return c.r.opts.backoff(n)
+	}
+	return p.Delay(n)
+}
+
+func (c *call) restoreInner(saved *domain.RouteState) error {
+	pub := c.Candidates[c.At]
+	if pub.Group == nil {
+		c.inner = nil
+		return nil
+	}
+	in := &domain.RouteCursor{Candidates: pub.Group.Candidates, Failures: c.Failures, Policy: c.r.opts.system.entry(pub.Channel).group.policy}
+	var state *domain.RouteState
+	if saved != nil && !saved.Switch && pub.Matches(saved.Channel) && saved.Inner != nil && saved.Inner.Model == pub.Group.Model {
+		state = &domain.RouteState{Model: saved.Model, Run: saved.Run, Admit: saved.Admit, Channel: saved.Inner.Channel, Failed: saved.Inner.Failed}
+	}
+	start, err := domain.StartChain(pub.Group.Candidates, state, domain.Caller{Model: c.model, Run: c.spec.Run, Admit: c.spec.Admit})
+	if err != nil {
+		return err
+	}
+	in.At, in.Spent = start.At, start.Failed
+	if state == nil || !in.Candidates[in.At].Matches(state.Channel) {
+		c.claimed = false
+	}
+	in.Started = c.r.opts.clock.Now()
+	in.Enter(in.Started)
+	c.logicalID = ""
+	c.inner = in
+	return nil
+}
+
+func (c *call) next(ctx context.Context) (domain.Candidate, error) {
+	c.mu.Lock()
+	if !c.pending && !c.innerPending {
+		c.Started = c.r.opts.clock.Now()
+		if c.inner != nil {
+			c.logicalID = ""
+			c.inner.Started = c.Started
+		}
+	}
+	if c.innerPending {
+		c.innerPending = false
+		in := c.inner
+		leaf := in.Candidates[in.At]
+		pub := c.Candidates[c.At]
+		d := c.innerDecision
+		n := in.Calls
+		c.mu.Unlock()
+		if d.Verdict == domain.Retry {
+			return leaf, c.wait(ctx, pub.Key, c.delay(in.Policy, n))
+		}
+		return leaf, nil
+	}
+	c.mu.Unlock()
+	pub, err := c.nextOuter(ctx)
+	if err != nil || pub.Group == nil {
+		return pub, err
+	}
+	c.mu.Lock()
+	if c.inner == nil {
+		if err := c.restoreInner(nil); err != nil {
+			c.mu.Unlock()
+			return domain.Candidate{}, err
+		}
+	}
+	leaf := c.inner.Candidates[c.inner.At]
+	if !c.claimed {
+		state := c.stateLocked()
+		c.mu.Unlock()
+		c.saveRoute(ctx, state)
+		return leaf, nil
+	}
+	c.mu.Unlock()
+	return leaf, nil
+}
+
+// judgeSource updates only the active source chain. The caller publishes the
+// health and route writes after releasing the call lock.
+func (c *call) judgeSource(leaf domain.Candidate, f domain.Failure, now time.Time) (domain.Decision, *domain.RouteState) {
+	in := c.inner
+	next := domain.NextFrom(in.Candidates, in.At, in.Spent)
+	d := in.Judge(f, next, now)
+	if d.Inline {
+		c.media.refuse(leaf.Channel)
+	}
+	if d.Verdict == domain.End {
+		c.verdict = d
+		return d, nil
+	}
+	c.innerPending = d.Verdict == domain.Retry || d.Verdict == domain.Switch
+	c.innerDecision = d
+	if d.Verdict == domain.Switch {
+		in.At = next
+		in.Enter(now)
+		state := c.stateLocked()
+		return d, &state
+	}
+	return d, nil
+}
+
+func publicFailure(err error, class domain.FailureClass) error {
+	if ce, ok := errors.AsType[*CallError](err); ok {
+		cp := *ce
+		cp.Status = 0
+		cp.Err = errors.New("deployment channel request failed")
+		if class != "" {
+			cp.Class = class
+		}
+		return &cp
+	}
+	return err
+}
+
+func (c *call) publicCandidate(leaf domain.Candidate) domain.Candidate {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inner != nil {
+		return c.Candidates[c.At]
+	}
+	return leaf
+}

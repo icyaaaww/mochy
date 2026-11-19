@@ -1,0 +1,208 @@
+export interface ProviderPriorityEntry {
+  providerId: string
+  apiModelId: string
+}
+
+export interface CatalogModel {
+  id: string
+  name: string
+  description: string
+  providerPriorityEnabled: boolean
+  providerPriority?: ProviderPriorityEntry[]
+  /** Context window in tokens, for display only; unset when unknown. */
+  contextWindow?: number
+  /** The user's thinking ladder, least first; null follows the official one. */
+  thinkingLevels: string[] | null
+  /** The family's official ladder, read-only; null for a family the server does not know. */
+  officialThinkingLevels: string[] | null
+  position: number
+  createdAt: string
+  updatedAt: string
+}
+
+/** A model the server knows out of the box; it joins the model list when a channel uses it. */
+export interface ModelPreset {
+  id: string
+  name: string
+  description: string
+  contextWindow?: number
+  officialThinkingLevels: string[] | null
+}
+
+export interface ProviderModelBinding {
+  modelId: string
+  overrideApiId?: string
+  supportedFormats: string[]
+}
+
+// Where a provider's requests are sent from: the server, the current browser,
+// or one of the user's paired computers (machineId, '' outside that mode).
+export type ProviderExecutionMode = 'server' | 'client' | 'machine'
+
+export const executionModeLabel: Record<ProviderExecutionMode, string> = {
+  server: '服务端',
+  client: '当前浏览器',
+  machine: '我的电脑',
+}
+
+// How a provider's requests are sent: from where, and whether stored images
+// go as base64 instead of links (for gateways that drop image links).
+export interface ProviderExecution {
+  mode: ProviderExecutionMode
+  machineId: string
+  inlineImages: boolean
+}
+
+/**
+ * Where one request format's calls go when not at the channel's Base URL plus the
+ * format's own path. base: a Base URL of its own, the path still appended; full: the
+ * whole address (Gemini's with {model} and {method}).
+ */
+export interface ProviderEndpoint {
+  mode: 'base' | 'full'
+  url: string
+}
+export type ProviderEndpoints = Partial<Record<string, ProviderEndpoint>>
+
+export interface Provider {
+  id: string
+  name: string
+  enabled: boolean
+  executionMode: ProviderExecutionMode
+  machineId: string
+  inlineImages: boolean
+  baseUrl: string
+  hasApiKey: boolean
+  supportedFormats: string[]
+  /** Per-format request addresses; a format not named goes to the Base URL. */
+  endpoints: ProviderEndpoints
+  bindings: ProviderModelBinding[]
+  position: number
+  createdAt: string
+  updatedAt: string
+  /** The known channel its address is, worked out by the server; unset for any other. */
+  presetId?: string
+}
+
+// A channel the deployment runs with its own key (`managed:` + config id). The user
+// cannot edit, delete or disable it, only move it among their own providers.
+export interface OfficialChannel {
+  id: string
+  name: string
+  /** Badge text next to the name (e.g. 官方); empty = no badge. */
+  label: string
+  /** Catalog model ids it opens. */
+  models: string[]
+  /** This user's balance on it in credits, shown as ¥; null when it has no credits. */
+  balance: number | null
+  /** Shares the providers' position space; null = after all of the user's own. */
+  position: number | null
+}
+
+export const officialChannelExhausted = (ch: OfficialChannel): boolean =>
+  ch.balance !== null && ch.balance <= 0
+
+// Why a channel cannot carry the next request right now.
+export type RouteHopReason = 'machine_unavailable' | 'client_executor_unavailable'
+
+export const routeHopReasonLabel: Record<RouteHopReason, string> = {
+  machine_unavailable: '电脑离线或客户端过旧',
+  client_executor_unavailable: '当前浏览器未连接',
+}
+
+/** One channel the next request for a model would try, in order. */
+export interface RouteHop {
+  providerId: string
+  providerName: string
+  executionMode: ProviderExecutionMode
+  available: boolean
+  reason?: RouteHopReason
+}
+
+// --- Known channels: GET /providers/presets, POST /providers/probe ------------------
+
+export type ChannelPresetGroup = 'relay' | 'cn' | 'intl'
+
+/** Something said of one kind of key: what it is, or a risk of using it here. */
+export interface KeyHintRule {
+  prefix: string
+  level: 'info' | 'warn'
+  text: string
+}
+
+/**
+ * A channel the server knows: where it is, the formats its models need, and what it
+ * offers beyond that. Its address, formats and endpoints are copied into a new channel.
+ */
+export interface ChannelPreset {
+  id: string
+  name: string
+  group: ChannelPresetGroup
+  /** The hosts its channels are known by, matched whole. */
+  match: string[]
+  baseUrl: string
+  /** The first is the default. */
+  formats: string[]
+  endpoints: ProviderEndpoints
+  /** 'none': it lists no models a key can read. */
+  modelList: string
+  /** Which balance it reports; unset for none. */
+  balance?: string
+  keyPrefixes: string[]
+  keyHints: KeyHintRule[]
+  links: { apiKey?: string; console?: string; docs?: string; models?: string; billing?: string }
+}
+
+/** Why a read of a channel failed. */
+export interface ProbeError {
+  kind: 'auth' | 'network' | 'region' | 'quota' | 'http'
+  status?: number
+}
+
+/** One model a channel lists, with what it says of it. Prices are per million tokens. */
+export interface ChannelModel {
+  id: string
+  name?: string
+  contextWindow?: number
+  maxOutput?: number
+  priceIn?: number
+  priceOut?: number
+  priceCurrency?: string
+  free?: boolean
+}
+
+/**
+ * What a channel's balance endpoint says. account: the account's balance; key_remaining:
+ * what is left of the key's limit; month_used: the key has no limit, this month's spend.
+ * The amount is text, shown as it is: DeepSeek's as it gives it, any other's to two places.
+ */
+export interface ChannelBalance {
+  kind: 'account' | 'key_remaining' | 'month_used'
+  amount: string
+  currency: string
+  limit?: number
+  usedMonth?: number
+  freeRequestsLeft?: number
+  low?: boolean
+}
+
+/** One read of a channel: whether its key works, its models, and its balance. */
+export interface ProbeResult {
+  auth: 'ok' | 'invalid' | 'unknown'
+  error?: ProbeError
+  models: ChannelModel[]
+  modelsError?: ProbeError
+  balance?: ChannelBalance
+}
+
+/** What is read: a saved channel (with its stored key unless one is given), or a draft. */
+export type ProbeTarget =
+  | { providerId: string; apiKey?: string }
+  | {
+      baseUrl: string
+      formats: string[]
+      endpoints: ProviderEndpoints
+      apiKey?: string
+      executionMode: ProviderExecutionMode
+      machineId?: string
+    }

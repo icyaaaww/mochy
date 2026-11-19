@@ -1,0 +1,198 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/cloudwego/eino/adk"
+	einomodel "github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/egress"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+// Credential failures. Providers return only these or ctx.Err().
+var (
+	ErrCredentialNotFound      = errors.New("model: credential not found")
+	ErrCredentialUndecryptable = errors.New("model: credential undecryptable")
+	ErrUnsupportedRef          = errors.New("model: unsupported credential reference")
+	ErrKeyringMismatch         = errors.New("model: keyring does not cover stored credentials")
+)
+
+// CredentialSource resolves a channel key once per operation (one model
+// call attempt or one Probe). The Binding is the AEAD
+// associated data; a mismatch fails to decrypt. Providers are stateless,
+// safe for concurrent use and never cache plaintext. An unknown ref.Kind is
+// ErrUnsupportedRef.
+type CredentialSource interface {
+	Resolve(ctx context.Context, b domain.Binding, ref domain.CredentialRef) (kernel.Secret, error)
+}
+
+// CredentialSealer returns a sealed ref carrying its KeyID, sealed with the
+// HKDF-SHA256 channel-cred subkey.
+type CredentialSealer interface {
+	Seal(ctx context.Context, b domain.Binding, plaintext kernel.Secret) (domain.CredentialRef, error)
+}
+
+// ChatModels adapts eino-ext (model/data/einochat). New builds a fresh
+// client per call with SDK retries off, egress.PlaceholderKey as the key
+// and rt as the transport; it strips input Extra whose origin is not
+// cfg.Origin and records cfg.Origin on outputs. The returned client owns
+// its eino callbacks. Slot is a pure table.
+// Model lists are read by Probe through ChannelReader, not here. Stateless
+// and safe for concurrent use.
+type ChatModels interface {
+	New(ctx context.Context, f domain.Format, cfg ModelConfig, rt http.RoundTripper) (einomodel.ToolCallingChatModel, error)
+	Slot(f domain.Format, loc egress.Location) (egress.AuthSlot, http.Header)
+}
+
+// ModelConfig is one attempt's client. Family and CustomThinking are the
+// candidate's: adapters encode Thinking by the catalog model's family.
+// Endpoint, when set, is the full request address replacing the URL the
+// SDK builds from BaseURL (domain.EndpointFull). MaxOutput, when set, is
+// the output budget an OutputTooLong named; zero is the format's own.
+type ModelConfig struct {
+	BaseURL, Upstream string
+	Endpoint          string
+	Params            domain.DialectParams
+	Thinking          kernel.ThinkingLevel
+	Family            domain.Family
+	CustomThinking    bool
+	Origin            string
+	MaxOutput         int
+	// Effort, when set, is sent as the format's own effort, over Thinking;
+	// Output, when set, constrains the reply to one strict JSON schema.
+	Effort string
+	Output *OutputSchema
+}
+
+// OutputSchema is a strict reply schema. Formats that label the schema on
+// the wire send Name; Schema is the JSON schema itself.
+type OutputSchema struct {
+	Name   string
+	Schema json.RawMessage
+}
+
+// OutputTooLong is a client's refusal of a request whose input fits the
+// model's window but not with the output budget asked for: the call sends
+// it once more asking for MaxOutput (old claudeAdapter.fitOutput). A
+// format whose window leaves too little room returns the upstream's
+// rejection itself, which classifies as context overflow.
+type OutputTooLong struct {
+	MaxOutput int
+	Err       error
+}
+
+func (e *OutputTooLong) Error() string {
+	return fmt.Sprintf("output budget exceeds the window, %d fits: %v", e.MaxOutput, e.Err)
+}
+
+func (e *OutputTooLong) Unwrap() error { return e.Err }
+
+type Failure struct {
+	Class   domain.FailureClass
+	Status  int
+	Message string
+}
+
+// Images is files' port. A key the owner does not own is ErrNotFound. A
+// signed URL's TTL must cover one request.
+type Images interface {
+	Read(ctx context.Context, owner kernel.OwnerID, key string) (data []byte, mime string, err error)
+	SignedURL(ctx context.Context, owner kernel.OwnerID, key string, ttl time.Duration) (string, error)
+}
+
+// CallSpec is one model call request. Lease must be non-zero; usage's
+// Begin fence rejects a zero one (D-model-app-25). Admit is the key the run
+// was admitted under, which a continue's switch is recorded for (Continue).
+type CallSpec struct {
+	Owner             kernel.OwnerID
+	Tree              kernel.TreeID
+	Branch            kernel.BranchID
+	Run, Root, Parent kernel.RunID
+	RunExec           kernel.ExecID
+	Lease             kernel.LeaseRef
+	Admit             string
+	Purpose           string
+	Model             domain.ModelID
+	Thinking          kernel.ThinkingLevel
+	// Effort and Output are the internal call's request parameters
+	// (ModelConfig); a run's calls leave them unset.
+	Effort string
+	Output *OutputSchema
+	// Notices, when set, hears each retry of a call on its channel and
+	// each move to another channel, on the calling goroutine.
+	Notices Notices
+}
+
+// Notices is told of retries and channel moves; an interface keeps
+// CallSpec comparable.
+type Notices interface {
+	Retried(Retry)
+	Switched(Fallback)
+}
+
+// RetryRequestFailed is the reason of a retry after a failed request (old
+// RetryInfo.Reason "request_failed").
+const RetryRequestFailed = "request_failed"
+
+// RetryMachineDisconnected identifies the one retry whose transport lost the
+// user's computer and waited for its reconnect.
+const RetryMachineDisconnected = "machine_disconnected"
+
+// Retry announces one more request on the same channel. Attempt counts the
+// channel's retries, from 1, of MaxRetries; Switchable says the user may
+// switch now. Err is the failed request's error, as the call would end
+// with it; Delay the wait before the retry.
+type Retry struct {
+	Reason     string
+	Phase      string
+	Attempt    int
+	MaxRetries int
+	Switchable bool
+	Channel    domain.ChannelRef
+	Err        error
+	Delay      time.Duration
+}
+
+// Fallback announces a move from one channel to another. Attempt indexes
+// To among the candidates; Err is what made the call leave From, nil when
+// the user switched (it went out with the retry before).
+type Fallback struct {
+	From, To domain.ChannelRef
+	Reason   domain.FallbackReason
+	Attempt  int
+	Err      error
+}
+
+// CallStop is how a call stopped on its channels: the channel it stopped
+// on and when.
+type CallStop struct {
+	Kind    domain.StopKind
+	Channel domain.ChannelRef
+	At      time.Time
+}
+
+// Bound is used sequentially by one attempt's ChatModelAgent. Release,
+// when set, is called once the agent is done with it: the call stops
+// taking SwitchNow.
+type Bound struct {
+	Model    einomodel.ToolCallingChatModel
+	Failover *adk.ModelFailoverConfig[*schema.Message]
+	Release  func()
+}
+
+type Capabilities struct {
+	In, Out                  []domain.Modality
+	ContextWindow, MaxOutput int
+	Thinking                 struct {
+		Levels  []kernel.ThinkingLevel
+		Default kernel.ThinkingLevel
+	}
+}

@@ -1,0 +1,275 @@
+import { mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import AgentChatCard from './AgentChatCard.vue'
+import type { Conversation } from '@/features/chat/types'
+import type { SessionMessagesResponse, TreeActivity } from '@/shared/types'
+import { useChatStore } from '@/features/chat/stores/chatStore'
+import { fetchConversationTree } from '@/features/chat/api/chatApi'
+
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('@/features/chat', () => ({
+  useModelManagement: () => ({ models: ref([]) }),
+}))
+vi.mock('@/features/chat/api/chatApi', () => ({ fetchConversationTree: vi.fn() }))
+vi.mock('@/features/agent/composables/useAgentSession', () => ({
+  useAgentSession: () => ({
+    ready: ref(true),
+    loading: ref(false),
+    loadError: ref(''),
+    mode: ref('agent'),
+    draft: ref({ model: '', tools: [], skills: [], thinking: 'high', instruction: '' }),
+    activeId: ref(''),
+    activeSaved: ref(null),
+    currentName: ref(''),
+    modified: ref(false),
+    instances: ref([]),
+    tools: ref([]),
+    skills: ref([]),
+    select: vi.fn(),
+    save: vi.fn(),
+    resetCurrent: vi.fn(),
+    newSession: vi.fn(),
+    settings: () => ({}),
+    load: vi.fn(),
+  }),
+}))
+
+const fetchTree = vi.mocked(fetchConversationTree)
+const conversation: Conversation = { id: 'child', title: 'Explore', updatedAt: 1, unreadCount: 0 }
+const persisted = (count: number): SessionMessagesResponse => ({
+  messages: Array.from({ length: count }, (_, i) => ({
+    id: i + 1,
+    parent_id: i ? i : undefined,
+    role: i % 2 ? 'assistant' : 'user',
+    content: `消息 ${i + 1}`,
+    session: 'child',
+    created_at: `2026-10-21T00:00:0${i}Z`,
+  })),
+})
+const activity = (version: number, running: boolean): TreeActivity => {
+  const run = {
+    run_id: 'run-1',
+    session_id: 'child',
+    status: running ? ('running' as const) : ('succeeded' as const),
+    final_message_id: running ? 0 : 2,
+  }
+  return {
+    version,
+    branches: [
+      {
+        session_id: 'child',
+        tree_id: 'child',
+        title: 'Explore',
+        last_message: '',
+        pinned: false,
+        updated_at: '2026-10-21T00:00:00Z',
+        running,
+        has_unread: false,
+        unread_runs: [],
+        active_run: running ? run : undefined,
+        latest_run: run,
+      },
+    ],
+  }
+}
+const deferred = () => {
+  let resolve!: (value: SessionMessagesResponse) => void
+  const promise = new Promise<SessionMessagesResponse>((done) => (resolve = done))
+  return { promise, resolve }
+}
+
+const open = vi.fn()
+const MapStub = defineComponent({
+  props: {
+    nodes: { type: Array, default: () => [] },
+    activeMessageId: { type: String, default: '' },
+    liveText: { type: Function, default: undefined },
+  },
+  emits: ['visibility'],
+  setup(_, { emit, expose }) {
+    expose({
+      open: async () => {
+        open()
+        emit('visibility', true)
+      },
+      toggle: () => emit('visibility', false),
+      close: vi.fn(),
+    })
+    return () => h('div')
+  },
+})
+
+// Switching conversations closes the save dialog through its exposed API.
+const SaveDialogStub = defineComponent({
+  setup(_, { expose }) {
+    expose({ open: vi.fn(), close: vi.fn() })
+    return () => null
+  },
+})
+
+function setup(props: Record<string, unknown> = {}) {
+  return mount(AgentChatCard, {
+    props: {
+      messages: [
+        {
+          id: 'm-1',
+          conversationId: 'child',
+          role: 'user',
+          content: '继续',
+          timestamp: 1,
+          status: 'sent',
+        },
+      ],
+      conversationId: 'child',
+      conversation,
+      ...props,
+    },
+    global: {
+      stubs: {
+        ChatCard: {
+          methods: { canShare: () => false, startShare: () => {} },
+          template: '<div><slot name="header-actions" /><slot name="overlay" /></div>',
+        },
+        ConversationMap: MapStub,
+        SaveAgentDialog: SaveDialogStub,
+      },
+    },
+  })
+}
+const toggle = (w: VueWrapper) => w.get('[data-map-toggle]')
+const nodeIds = (w: VueWrapper) =>
+  (w.findComponent(MapStub).props('nodes') as Array<{ id: string }>).map((node) => node.id)
+const flush = async (ms = 0) => {
+  await vi.advanceTimersByTimeAsync(ms)
+  await nextTick()
+}
+
+describe('AgentChatCard conversation map sync', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    setActivePinia(createPinia())
+    fetchTree.mockReset()
+    open.mockClear()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps the map button available while the branch is running', () => {
+    const button = toggle(setup({ isRunning: true }))
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(button.attributes('title')).toBe('会话地图')
+  })
+
+  it('opens while running and shows the run on the map', async () => {
+    useChatStore().applyActivities({ child: activity(1, true) })
+    fetchTree.mockResolvedValue(persisted(1))
+    const w = setup({ isRunning: true })
+    await toggle(w).trigger('click')
+    await flush()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(nodeIds(w)).toEqual(['child-1', 'live:child:run-1'])
+  })
+
+  it('refreshes an open map on an activity update, and does not poll an idle one', async () => {
+    fetchTree.mockResolvedValue(persisted(1))
+    const w = setup()
+    await toggle(w).trigger('click')
+    await flush(5000)
+    expect(fetchTree).toHaveBeenCalledTimes(1)
+    fetchTree.mockResolvedValue(persisted(2))
+    useChatStore().applyActivities({ child: activity(2, false) })
+    await flush(100)
+    expect(fetchTree).toHaveBeenCalledTimes(2)
+    expect(nodeIds(w)).toEqual(['child-1', 'child-2'])
+  })
+
+  it('polls each second while a branch runs, and stops once the map closes', async () => {
+    useChatStore().applyActivities({ child: activity(1, true) })
+    fetchTree.mockResolvedValue(persisted(1))
+    const w = setup({ isRunning: true })
+    await toggle(w).trigger('click')
+    await flush()
+    const opened = fetchTree.mock.calls.length
+    await flush(3000)
+    expect(fetchTree.mock.calls.length).toBeGreaterThanOrEqual(opened + 2)
+    w.findComponent(MapStub).vm.$emit('visibility', false)
+    await flush()
+    const closed = fetchTree.mock.calls.length
+    await flush(5000)
+    expect(fetchTree).toHaveBeenCalledTimes(closed)
+  })
+
+  it('keeps the shown map when a refresh fails, and retries', async () => {
+    fetchTree.mockResolvedValue(persisted(1))
+    const w = setup()
+    await toggle(w).trigger('click')
+    await flush()
+    fetchTree.mockRejectedValueOnce(new Error('offline'))
+    useChatStore().applyActivities({ child: activity(2, false) })
+    await flush(100)
+    expect(nodeIds(w)).toEqual(['child-1'])
+    expect(toggle(w).attributes('title')).toBe('地图同步失败，将自动重试')
+    fetchTree.mockResolvedValue(persisted(2))
+    await flush(1000)
+    expect(nodeIds(w)).toEqual(['child-1', 'child-2'])
+    expect(toggle(w).attributes('title')).toBe('会话地图')
+  })
+
+  it('offers a click to retry when the first load fails, without retrying on its own', async () => {
+    fetchTree.mockRejectedValue(new Error('offline'))
+    const w = setup()
+    await toggle(w).trigger('click')
+    await flush(5000)
+    expect(open).not.toHaveBeenCalled()
+    expect(fetchTree).toHaveBeenCalledTimes(1)
+    expect(toggle(w).attributes('title')).toBe('地图加载失败，点击重试')
+  })
+
+  it('drops a response for a conversation that is no longer shown', async () => {
+    const stale = deferred()
+    fetchTree.mockReturnValueOnce(stale.promise)
+    const w = setup()
+    await toggle(w).trigger('click')
+    await w.setProps({ conversationId: 'other', conversation: { ...conversation, id: 'other' } })
+    stale.resolve(persisted(2))
+    await flush()
+    expect(open).not.toHaveBeenCalled()
+    expect(nodeIds(w)).toEqual([])
+  })
+
+  it('hands the map the reply this client streams, and points at its placeholder', async () => {
+    const store = useChatStore()
+    store.applyActivities({ child: activity(1, true) })
+    store.setConversations([{ ...conversation, sessionId: 'child' }])
+    const streaming = {
+      id: 'local-reply',
+      conversationId: 'child',
+      role: 'assistant' as const,
+      content: '正在写的回复',
+      timestamp: 2,
+      status: 'streaming' as const,
+    }
+    const user = {
+      id: 'child-1',
+      conversationId: 'child',
+      role: 'user' as const,
+      content: '继续',
+      timestamp: 1,
+      status: 'sent' as const,
+    }
+    store.messages.child = [user, streaming]
+    fetchTree.mockResolvedValue(persisted(1))
+    const w = setup({ isRunning: true, messages: [user, streaming] })
+    await toggle(w).trigger('click')
+    await flush()
+    const map = w.findComponent(MapStub)
+    const liveText = map.props('liveText') as (session: string) => string | undefined
+    expect(liveText('child')).toBe('正在写的回复')
+    expect(liveText('elsewhere')).toBeUndefined()
+    // The streaming bubble has no map node yet: its live placeholder stands in.
+    expect(map.props('activeMessageId')).toBe('live:child:run-1')
+    store.messages.child = [user, { ...streaming, status: 'sent' }]
+    expect(liveText('child')).toBeUndefined()
+  })
+})

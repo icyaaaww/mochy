@@ -1,0 +1,94 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	machineapp "github.com/mochyai/mochy/internal/machine/app"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+// ErrInvalid: a request the old compat contract answers with 400 (missing
+// id or name, a reorder that is not the owner's exact set). Domain
+// validation errors wrap it where app reports them.
+var ErrInvalid = errors.New("model: invalid request")
+
+// Option configures Catalog, Channels, Router and Settings; every option
+// is additive and the zero configuration is the default behaviour.
+type Option func(*options)
+
+type options struct {
+	defaults *Defaults
+	system   *SystemChannels
+	site     string
+	clock    kernel.Clock
+	policy   domain.RetryPolicy
+	backoff  func(attempt int) time.Duration
+}
+
+func collect(opts []Option) options {
+	o := options{clock: wallclock.Clock{}, policy: domain.DefaultRetryPolicy(), system: &SystemChannels{}}
+	for _, f := range opts {
+		f(&o)
+	}
+	return o
+}
+
+// WithClock is the clock the Router waits out retries and judges channel
+// health and cache warmth by; the wall clock by default.
+func WithClock(c kernel.Clock) Option { return func(o *options) { o.clock = c } }
+
+// WithBackoff replaces the wait before each retry of a model call
+// (domain.Backoff); a test harness uses it to retry at once.
+func WithBackoff(f func(attempt int) time.Duration) Option { return func(o *options) { o.backoff = f } }
+
+// WithDefaults materialises the deployment defaults for an owner on the
+// owner's first catalog or channel read and resolves an empty model to the
+// deployment default model.
+func WithDefaults(d *Defaults) Option { return func(o *options) { o.defaults = d } }
+
+// WithSystem serves the deployment's channels to every owner: routing
+// merges them into each model they list, and the channel order places
+// them; without it there are none.
+func WithSystem(s *SystemChannels) Option { return func(o *options) { o.system = s } }
+
+// Machines is machine's service (MP-44): a machine the owner does not own
+// is its ErrNotOwner, an unknown one its ErrNotFound.
+type Machines interface {
+	GetStatus(ctx context.Context, owner kernel.OwnerID, id kernel.MachineID) (machinedomain.StatusView, error)
+}
+
+// machineOnline reports whether the owner's machine id is online; a
+// machine that is not the owner's, or is revoked, is ErrNotFound.
+func machineOnline(ctx context.Context, m Machines, owner kernel.OwnerID, id kernel.MachineID) (bool, error) {
+	v, err := m.GetStatus(ctx, owner, id)
+	if errors.Is(err, machinedomain.ErrNotOwner) || errors.Is(err, machineapp.ErrNotFound) ||
+		(err == nil && v.Presence == machinedomain.PresenceRevoked) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	return v.Presence == machinedomain.PresenceOnline, nil
+}
+
+// WithSiteURL is this deployment's site address, which a known channel's
+// headers may carry (OpenRouter's HTTP-Referer, main #161); without it
+// such a header is not sent.
+func WithSiteURL(u string) Option { return func(o *options) { o.site = u } }
+
+// ensure materialises the owner's defaults; it is a no-op without
+// defaults or for the System scope.
+func (o options) ensure(ctx context.Context, owner kernel.OwnerID) error {
+	if o.defaults == nil || owner == "" {
+		return nil
+	}
+	return o.defaults.Ensure(ctx, owner)
+}
+
+func WithRetryPolicy(p domain.RetryPolicy) Option { return func(o *options) { o.policy = p } }

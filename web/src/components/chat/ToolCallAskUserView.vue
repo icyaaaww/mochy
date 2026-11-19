@@ -1,0 +1,473 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, useId, watch } from 'vue'
+import {
+  ASK_USER_WARN_SECONDS,
+  type AskUserCard,
+  type AskUserLifecycle,
+} from '@/features/chat/composables/useAskUserCard'
+import type { FriendlyAskUserView } from './toolCallFriendly'
+import AskUserCountdown from './AskUserCountdown.vue'
+import ToolCallDetailsTransition from './ToolCallDetailsTransition.vue'
+
+// Renders the model's AskUserQuestion card; the protocol lives in useAskUserCard.
+// A server-written prompt is a different thing (a decision) and renders in
+// ToolCallGateView instead; ToolCallBubble never routes one here.
+// The protocol (`card`) is owned by the tool call, so it outlives this view.
+const props = defineProps<{ view: FriendlyAskUserView; card: AskUserCard }>()
+
+const groupId = useId()
+const statusEl = ref<HTMLElement>()
+
+const {
+  status,
+  lifecycle,
+  expired,
+  engaged,
+  pending,
+  failed,
+  engage,
+  interactive,
+  drafts,
+  submit: send,
+  answered,
+  seconds,
+  progress,
+  counting,
+  warning,
+  settled,
+} = props.card
+
+const questions = computed(() => props.view.questions)
+const closed = computed(() => status.value === 'cancelled' || status.value === 'superseded')
+
+watch(
+  () => questions.value.length,
+  (n) => {
+    while (drafts.length < n) drafts.push({ selected: [], otherChosen: false, other: '' })
+  },
+  { immediate: true }
+)
+
+const showCountdown = counting
+// Announce only at the warning threshold and on expiry, not every second.
+const announcement = computed(() => {
+  if (!pending.value || engaged.value) return ''
+  if (expired.value) return '无人作答，问题已跳过'
+  return warning.value ? `${ASK_USER_WARN_SECONDS} 秒内无人查看将跳过此问题` : ''
+})
+
+const payload = () =>
+  drafts.slice(0, questions.value.length).map((d) => {
+    const other = d.otherChosen ? d.other.trim() : ''
+    return { selected: [...d.selected], ...(other ? { other } : {}) }
+  })
+
+const complete = computed(() =>
+  questions.value.every((_, i) => {
+    const d = drafts[i]
+    return !!d && (d.selected.length > 0 || (d.otherChosen && d.other.trim() !== ''))
+  })
+)
+
+const submit = () => {
+  if (complete.value) void send(payload())
+}
+// Once an answer (clicked or replayed) lands the options are disabled; move focus
+// to the line announcing the result. It sits where the user just clicked;
+// scrolling it into view would move the conversation under them and break
+// following the bottom.
+watch(answered, async () => {
+  await nextTick()
+  statusEl.value?.focus({ preventScroll: true })
+})
+
+// Selection only; submitting is the submit button (or Enter).
+const choose = (qi: number, label: string) => {
+  const q = questions.value[qi]
+  const d = drafts[qi]
+  if (!q || !d || !interactive.value) return
+  if (q.multiSelect) {
+    d.selected = d.selected.includes(label)
+      ? d.selected.filter((l) => l !== label)
+      : [...d.selected, label]
+  } else {
+    d.selected = [label]
+    d.otherChosen = false
+  }
+  engage()
+}
+
+// Enter on an option: pick it (radios) and submit once every question has an answer.
+const onOptionEnter = (qi: number, label: string, multiSelect: boolean) => {
+  if (!multiSelect) choose(qi, label)
+  submit()
+}
+
+// Picking "其他" (its mark, or typing a free answer) replaces a single-select pick.
+const setOther = (qi: number, on: boolean) => {
+  const q = questions.value[qi]
+  const d = drafts[qi]
+  if (!q || !d || !interactive.value) return
+  d.otherChosen = on
+  if (on && !q.multiSelect) d.selected = []
+  engage()
+}
+
+// Settled view reads from the server's answers; live view from the local draft.
+const isSelected = (qi: number, label: string) =>
+  settled.value
+    ? !!settled.value[qi]?.selected.includes(label)
+    : !!drafts[qi]?.selected.includes(label)
+const otherSelected = (qi: number) =>
+  settled.value ? !!settled.value[qi]?.other : !!drafts[qi]?.otherChosen
+
+const previewFor = (qi: number) => {
+  const q = questions.value[qi]
+  if (!q || q.multiSelect) return undefined
+  const picked = settled.value ? settled.value[qi]?.selected[0] : drafts[qi]?.selected[0]
+  return q.options.find((o) => o.label === picked)?.preview
+}
+
+const STATUS_TEXT: Record<AskUserLifecycle, string> = {
+  open: '',
+  expiring: '无人作答，正在跳过…',
+  awaiting: '正在提交…',
+  answered: '已回答',
+  timed_out: '无人作答，模型已自行判断继续',
+  cancelled: '已取消',
+  superseded: '你发送了新消息，此问题已关闭',
+  unknown: '',
+}
+const statusText = computed(() => STATUS_TEXT[lifecycle.value])
+</script>
+
+<template>
+  <div
+    class="ask-user"
+    :class="{ 'ask-user--readonly': !interactive, 'ask-user--closed': closed }"
+    :data-status="status"
+    data-testid="ask-user"
+  >
+    <!-- The countdown and status lines open and fold on the pane's layout spring. -->
+    <div class="ask-user-reveals">
+      <ToolCallDetailsTransition flow>
+        <div v-if="showCountdown" class="ask-user-reveal">
+          <AskUserCountdown :seconds="seconds" :progress="progress" :warning="warning">
+            无人查看，到时将不作答继续
+          </AskUserCountdown>
+        </div>
+      </ToolCallDetailsTransition>
+      <ToolCallDetailsTransition flow>
+        <div v-if="statusText && !showCountdown" class="ask-user-reveal">
+          <p
+            ref="statusEl"
+            class="ask-user-status"
+            role="status"
+            tabindex="-1"
+            data-testid="ask-user-status"
+          >
+            {{ statusText }}
+          </p>
+        </div>
+      </ToolCallDetailsTransition>
+    </div>
+    <p class="sr-only" aria-live="polite">{{ announcement }}</p>
+
+    <fieldset
+      v-for="(q, qi) in questions"
+      :key="qi"
+      class="ask-user-question"
+      :disabled="!interactive"
+    >
+      <legend class="ask-user-legend">
+        <span v-if="q.header" class="ask-user-chip">{{ q.header }}</span>
+        <span class="ask-user-text">{{ q.question }}</span>
+        <span v-if="q.multiSelect" class="ask-user-hint">可多选</span>
+      </legend>
+      <div class="ask-user-options">
+        <label
+          v-for="opt in q.options"
+          :key="opt.label"
+          class="ask-user-option"
+          :class="{ 'is-selected': isSelected(qi, opt.label) }"
+        >
+          <input
+            class="sr-only"
+            :type="q.multiSelect ? 'checkbox' : 'radio'"
+            :name="`${groupId}-${qi}`"
+            :value="opt.label"
+            :checked="isSelected(qi, opt.label)"
+            @change="choose(qi, opt.label)"
+            @keydown.enter.prevent="onOptionEnter(qi, opt.label, q.multiSelect)"
+          />
+          <span
+            class="ask-user-mark"
+            :class="q.multiSelect ? 'is-box' : 'is-dot'"
+            aria-hidden="true"
+          />
+          <span class="min-w-0 flex-1">
+            <span class="ask-user-label">
+              {{ opt.label }}
+            </span>
+            <span v-if="opt.description" class="ask-user-desc">{{ opt.description }}</span>
+          </span>
+        </label>
+        <label
+          v-if="interactive || otherSelected(qi)"
+          class="ask-user-option"
+          :class="{ 'is-selected': otherSelected(qi), 'ask-user-option--field': interactive }"
+        >
+          <input
+            class="sr-only"
+            :type="q.multiSelect ? 'checkbox' : 'radio'"
+            :name="`${groupId}-${qi}`"
+            value="__other__"
+            :checked="otherSelected(qi)"
+            aria-label="其他"
+            @change="setOther(qi, ($event.target as HTMLInputElement).checked)"
+            @keydown.enter.prevent="submit"
+          />
+          <span
+            class="ask-user-mark"
+            :class="q.multiSelect ? 'is-box' : 'is-dot'"
+            aria-hidden="true"
+          />
+          <!-- Open, the row is the text field itself; clicking into it does not toggle the mark. -->
+          <input
+            v-if="interactive"
+            v-model="drafts[qi]!.other"
+            class="ask-user-input"
+            type="text"
+            maxlength="2000"
+            :aria-label="`${q.question} 的其他回答`"
+            placeholder="其他，输入你的回答"
+            @input="setOther(qi, true)"
+            @keydown.enter.prevent="submit"
+          />
+          <span v-else class="min-w-0 flex-1">
+            <span class="ask-user-label">其他</span>
+            <span v-if="settled" class="ask-user-desc">{{ settled[qi]?.other }}</span>
+          </span>
+        </label>
+      </div>
+      <pre v-if="previewFor(qi)" class="ask-user-preview">{{ previewFor(qi) }}</pre>
+    </fieldset>
+
+    <div v-if="interactive" class="ask-user-actions">
+      <button type="button" class="ask-user-submit" :disabled="!complete" @click="submit">
+        提交
+      </button>
+    </div>
+    <p v-if="failed" role="alert" class="ask-user-error">提交失败，请重试</p>
+  </div>
+</template>
+
+<style scoped>
+.ask-user {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+}
+/* The countdown/status lines sit in one flex item, so the parent's 12px gap
+   applies once and a folded line takes no space. Each line's own 12px below is
+   its padding, which the pane spring folds with it. */
+.ask-user-reveals {
+  display: flow-root;
+  margin-bottom: -12px;
+}
+.ask-user-reveal {
+  display: flow-root;
+  padding-bottom: 12px;
+}
+/* The line fades with the height it opens or folds on. */
+.ask-user-reveal[data-tool-details-motion='enter'] {
+  animation: ask-user-reveal-in var(--motion-fade-duration) var(--motion-fade);
+}
+.ask-user-reveal[data-tool-details-motion='leave'] {
+  animation: ask-user-reveal-out var(--motion-fade-duration) var(--motion-fade) forwards;
+}
+@keyframes ask-user-reveal-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ask-user-reveal-out {
+  to {
+    opacity: 0;
+  }
+}
+.ask-user-status {
+  outline: none;
+  font-size: var(--text-meta);
+  color: var(--ink-2);
+  line-height: var(--text-meta--line-height);
+}
+.ask-user-question {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.ask-user-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 8px;
+  padding: 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+.ask-user-chip {
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+  font-size: var(--text-meta);
+  font-weight: 400;
+  line-height: 1;
+  background: var(--accent-fill-1);
+  color: hsl(var(--primary));
+}
+.ask-user-text {
+  font-weight: 500;
+  color: var(--ink);
+}
+.ask-user-hint {
+  font-size: var(--text-meta);
+  color: var(--ink-3);
+  line-height: var(--text-meta--line-height);
+}
+.ask-user-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ask-user-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border-radius: var(--radius-md);
+  padding: 8px;
+  background: var(--fill-1);
+  cursor: pointer;
+  transition: background-color var(--motion-fade-duration) var(--motion-fade);
+}
+.ask-user-option:hover {
+  background: var(--fill-2);
+}
+.ask-user-option.is-selected {
+  background: var(--accent-fill-1);
+  box-shadow: inset 0 0 0 1px hsl(var(--primary) / 0.45);
+}
+.ask-user:not(.ask-user--readonly) .ask-user-option.is-selected:hover {
+  background: var(--accent-fill-2);
+}
+.ask-user-option:has(input.sr-only:focus-visible) {
+  outline: 2px solid var(--mark);
+  outline-offset: 2px;
+}
+.ask-user--readonly .ask-user-option {
+  cursor: default;
+}
+.ask-user--readonly .ask-user-option:not(.is-selected) {
+  opacity: 0.6;
+}
+.ask-user--readonly .ask-user-option:hover:not(.is-selected) {
+  background: var(--fill-1);
+}
+.ask-user--closed {
+  opacity: 0.7;
+}
+.ask-user-mark {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+  border: 1.5px solid hsl(var(--muted-foreground) / 0.5);
+  background: transparent;
+}
+.ask-user-mark.is-dot {
+  border-radius: 999px;
+}
+.ask-user-mark.is-box {
+  border-radius: 3px;
+}
+.is-selected .ask-user-mark {
+  border-color: hsl(var(--primary));
+  background: hsl(var(--primary));
+  box-shadow: inset 0 0 0 2px hsl(var(--background));
+}
+.ask-user-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.ask-user-desc {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--text-meta);
+  line-height: 1.25rem;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+.ask-user-option--field {
+  align-items: center;
+  padding-block: 4px;
+}
+.ask-user-option--field .ask-user-mark {
+  margin-top: 0;
+}
+.ask-user-input {
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.ask-user-input:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 1px;
+}
+.ask-user-preview {
+  margin-top: 8px;
+  max-height: 240px;
+  overflow: auto;
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  padding: 8px;
+  font-size: var(--text-xs);
+  line-height: 1.25rem;
+  white-space: pre;
+}
+.ask-user-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.ask-user-submit {
+  border-radius: var(--radius-md);
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+.ask-user-submit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ask-user-error {
+  font-size: 12px;
+  color: hsl(var(--destructive));
+}
+@media (prefers-reduced-motion: reduce) {
+  .ask-user-option {
+    transition: none;
+  }
+}
+</style>

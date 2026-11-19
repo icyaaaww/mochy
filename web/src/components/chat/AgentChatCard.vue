@@ -1,0 +1,713 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
+import { MessageSquare, ImagePlus, MapPinned, Loader2 } from '@/shared/icons'
+import SubagentParentLink from './SubagentParentLink.vue'
+import ChatCard from './ChatCard.vue'
+import ConversationMap from './ConversationMap.vue'
+import { fetchConversationTree } from '@/features/chat/api/chatApi'
+import {
+  addLiveRunPlaceholders,
+  liveRun,
+  loadConversationTree,
+  type ConversationTree,
+  type ConversationTreeTarget,
+} from '@/features/chat/utils/conversationTree'
+import { conversationMapOwner } from '@/features/chat/utils/collapseConversationTools'
+import {
+  isLivePlaceholder,
+  type ConversationMapNode,
+} from '@/features/chat/utils/conversationMapLayout'
+import type { ConversationMapAction } from '@/features/chat/utils/conversationMapActions'
+import { conversationDisplayMessages } from '@/features/chat/utils/conversationDisplayMessages'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { summarizeUsage } from '@/features/chat/usage'
+import { useChatStore } from '@/features/chat/stores/chatStore'
+
+import AgentSymbol from './AgentSymbol.vue'
+import ComposerResponder from './agent/ComposerResponder.vue'
+import ThinkingControl from './agent/ThinkingControl.vue'
+import SaveAgentDialog from './agent/SaveAgentDialog.vue'
+import SessionCapsule from './sessionPanel/SessionCapsule.vue'
+import SessionPanel from './sessionPanel/SessionPanel.vue'
+import { useSessionResources } from './sessionPanel/useSessionResources'
+import type { SessionResource } from './sessionPanel/sessionResources'
+import { useAgentSession } from '@/features/agent/composables/useAgentSession'
+import { useModelManagement } from '@/features/chat'
+import { useModelWorld } from '@/features/settings/models/useModelWorld'
+import { firstUsableModel } from '@/features/settings/models/modelRules'
+import { settingsEntry } from '@/features/settings/settingsEntry'
+import {
+  useModelCatalogStore,
+  useModelRoute,
+  useModelThinking,
+  useProviderStore,
+} from '@/features/provider'
+import type { Message, ImageAttachment, Conversation, ContinueOptions } from '@/features/chat/types'
+import type { ChatRunSettings } from '@/features/agent/types'
+import type { SettingsSection } from '@/shared/composables/useDestinationNav'
+
+defineOptions({ inheritAttrs: false })
+const props = withDefaults(
+  defineProps<{
+    messages: Message[]
+    loading?: boolean
+    historyLoading?: boolean
+    conversationTitle?: string
+    isStreaming?: boolean
+    isRunning?: boolean
+    conversationId?: string | null
+    conversation?: Conversation
+    fullBleed?: boolean
+    immersive?: boolean
+    configurationActive?: boolean
+    /** Whether the server is reachable, as the account feed last saw it. */
+    connected?: boolean
+  }>(),
+  { configurationActive: true, connected: true }
+)
+const emit = defineEmits<{
+  'map-target': [target: ConversationTreeTarget]
+  'switch-branch': [sessionId: string]
+  stop: []
+  back: []
+  'open-settings': [section: SettingsSection, ...sub: string[]]
+  send: [payload: ChatRunSettings & { text: string; attachments?: ImageAttachment[] }]
+  regenerate: [payload: ChatRunSettings & { messageId: string }]
+  continue: [payload: ChatRunSettings & ContinueOptions]
+  'edit-message': [
+    payload: ChatRunSettings & { messageId: string; text: string; attachments?: ImageAttachment[] },
+  ]
+}>()
+const card = ref<InstanceType<typeof ChatCard>>()
+const surface = ref<HTMLElement>()
+const map = ref<InstanceType<typeof ConversationMap>>()
+const preferences = usePreferenceStore()
+const tree = shallowRef<ConversationTree>({ nodes: [], targets: {} })
+const mapOpen = ref(false),
+  mapTarget = ref(false),
+  composerVisible = ref(true)
+const mapLoading = ref(false),
+  mapError = ref('')
+const mapVersion = ref(0)
+let loadVersion = 0
+let mapLoadController: AbortController | undefined
+// The persisted tree as last loaded; the map shows it with the runs projected on.
+let persistedTree: ConversationTree | undefined
+let mapSync: Promise<void> | undefined
+let mapSyncQueued = false
+let mapSyncTimer: ReturnType<typeof setTimeout> | undefined
+onBeforeUnmount(stopMapSync)
+let pendingRetry: string | undefined
+// The newest message on screen; while its reply streams it has no map node yet,
+// and the branch's live placeholder stands in for it.
+const mapActiveMessageId = computed(() => {
+  const id = conversationDisplayMessages(props.messages, preferences.mergeToolCalls).at(-1)?.id
+  if (!id || tree.value.targets[id]) return id ?? ''
+  const session = props.conversation?.sessionId || props.conversationId
+  return (
+    tree.value.nodes.find((node) => node.live?.sessionId === session && isLivePlaceholder(node.id))
+      ?.id ?? id
+  )
+})
+const mapActiveId = computed(() => conversationMapOwner(tree.value.nodes, mapActiveMessageId.value))
+const chatStore = useChatStore()
+// Messages the map already has as nodes, by the id the stream gave them.
+const mapPersistedMessages = computed(() => {
+  const ids = new Set<string>()
+  const visit = (node: ConversationMapNode) => {
+    if (node.message.sourceMessageId) ids.add(node.message.sourceMessageId)
+    for (const member of [...(node.stack ?? []), ...(node.work?.nodes ?? [])]) visit(member)
+  }
+  for (const node of tree.value.nodes) visit(node)
+  return ids
+})
+/** A branch's reply as it streams, where this client runs or follows it: the
+ * message still being written, once those before it have their own map nodes. */
+function mapLiveText(sessionId: string) {
+  const entry = chatStore.conversations.find(
+    (conversation) => (conversation.sessionId || conversation.id) === sessionId
+  )
+  const list = entry && chatStore.messages[entry.id]
+  if (!list) return undefined
+  const turn = list.slice(list.findLastIndex((message) => message.role === 'user') + 1)
+  if (!turn.some((message) => message.status === 'streaming')) return undefined
+  const saved = mapPersistedMessages.value
+  return turn
+    .filter((message) => message.role === 'assistant' && message.content)
+    .filter((message) => !message.sourceMessageId || !saved.has(message.sourceMessageId))
+    .at(-1)?.content
+}
+const mapTreeId = computed(() => props.conversation?.treeId || props.conversationId || '')
+const mapBranches = computed(() => chatStore.treeActivities[mapTreeId.value]?.branches ?? [])
+// A finished run keeps its state on the map briefly, but only a run this map saw
+// running: every branch reports its last run, however long ago it ended.
+const LIVE_END_HOLD_MS = 3000
+const seenRunning = new Set<string>()
+const runEndedAt = new Map<string, number>()
+function projectMapTree() {
+  if (!persistedTree) return
+  const now = Date.now()
+  const shown = mapBranches.value.filter((branch) => {
+    const run = liveRun(branch)
+    if (!run) return false
+    if (run.status === 'running') {
+      seenRunning.add(run.run_id)
+      return true
+    }
+    if (!seenRunning.has(run.run_id)) return false
+    const ended = runEndedAt.get(run.run_id) ?? now
+    runEndedAt.set(run.run_id, ended)
+    return now - ended < LIVE_END_HOLD_MS
+  })
+  tree.value = addLiveRunPlaceholders(persistedTree, shown, props.conversationId || '')
+}
+// While a run is on the map, poll too: an activity event may be late or lost.
+// A held end state also needs the next refresh to let it go.
+const mapLive = () =>
+  props.isRunning ||
+  props.isStreaming ||
+  mapBranches.value.some((branch) => branch.running) ||
+  [...runEndedAt.values()].some((ended) => Date.now() - ended < LIVE_END_HOLD_MS)
+
+/** One tree request at a time; a refresh asked for meanwhile runs once after it. */
+function syncMap(): Promise<void> {
+  clearTimeout(mapSyncTimer)
+  mapSyncTimer = undefined
+  if (mapSync) {
+    mapSyncQueued = true
+    return mapSync
+  }
+  if (!props.conversationId) return Promise.resolve()
+  const version = ++loadVersion
+  const sync = loadMapTree(props.conversationId, version).then(() => {
+    if (mapSync === sync) mapSync = undefined
+    if (version !== loadVersion) return
+    if (mapSyncQueued) scheduleMapSync(80)
+    else if (mapLive()) scheduleMapSync(1000)
+  })
+  mapSync = sync
+  return sync
+}
+async function loadMapTree(conversationId: string, version: number) {
+  const controller = (mapLoadController = new AbortController())
+  try {
+    const loaded = await loadConversationTree(
+      conversationId,
+      props.conversation?.sessionId || conversationId,
+      (id) => fetchConversationTree(id, controller.signal),
+      { mergeTools: preferences.mergeToolCalls }
+    )
+    if (version !== loadVersion) return
+    persistedTree = loaded
+    projectMapTree()
+    mapError.value = ''
+  } catch (error) {
+    if (version !== loadVersion || (error instanceof DOMException && error.name === 'AbortError'))
+      return
+    // An open map keeps what it shows and retries; a first load waits for a click.
+    mapError.value = mapOpen.value ? '地图同步失败，将自动重试' : '地图加载失败，点击重试'
+    if (mapOpen.value) scheduleMapSync(1000)
+  }
+}
+function scheduleMapSync(delay: number) {
+  if (!mapOpen.value) return
+  mapSyncQueued = false
+  clearTimeout(mapSyncTimer)
+  mapSyncTimer = setTimeout(() => void syncMap(), delay)
+}
+function stopMapSync() {
+  clearTimeout(mapSyncTimer)
+  mapSyncTimer = undefined
+  mapSyncQueued = false
+  mapSync = undefined
+  loadVersion++
+  mapLoadController?.abort()
+}
+
+watch(
+  () => chatStore.treeActivities[mapTreeId.value]?.version,
+  () => {
+    if (!mapOpen.value) return
+    projectMapTree()
+    scheduleMapSync(80)
+  }
+)
+watch(
+  () => props.isRunning || props.isStreaming,
+  () => scheduleMapSync(0)
+)
+watch(mapOpen, (open) => {
+  if (!open) stopMapSync()
+})
+
+watch(
+  () => props.conversationId,
+  () => {
+    stopMapSync()
+    mapVersion.value++
+    mapOpen.value = mapTarget.value = mapLoading.value = false
+    composerVisible.value = true
+    tree.value = { nodes: [], targets: {} }
+    persistedTree = undefined
+    seenRunning.clear()
+    runEndedAt.clear()
+    pendingRetry = undefined
+    mapError.value = ''
+  }
+)
+async function toggleMap() {
+  if (!surface.value) return
+  if (mapOpen.value) {
+    map.value?.toggle(surface.value)
+    return
+  }
+  if (mapLoading.value || !props.conversationId) return
+  const conversationId = props.conversationId
+  mapLoading.value = true
+  mapError.value = ''
+  persistedTree = undefined
+  await syncMap()
+  if (conversationId !== props.conversationId) return
+  mapLoading.value = false
+  if (!persistedTree) return
+  await nextTick()
+  if (surface.value) await map.value?.open(surface.value)
+  // Open now: keep following the runs it shows.
+  if (mapLive()) scheduleMapSync(1000)
+}
+function prepareMap(id: string, action?: ConversationMapAction) {
+  pendingRetry = action?.type === 'retry' ? action.nodeId : undefined
+  const source = action && tree.value.targets[action.nodeId]
+  const target = tree.value.targets[id]
+  // A node at a branch's tail opens that branch's entry; any other node, and a
+  // retry or fork from any node, shows the node's path here, and the next run
+  // continues from it as a new branch.
+  if (action?.type === 'fork' && source) {
+    const { messages: sourceMessages, ...sourceTarget } = source
+    const original = sourceMessages.at(-1)
+    if (!original) return
+    emit('map-target', {
+      ...sourceTarget,
+      messages: sourceMessages.slice(0, -1),
+      anchor: original.parentDbId,
+      branch: true,
+    })
+    card.value?.setComposerText(action.text, original.attachments ?? [])
+  } else if (target && !action && !target.branch) {
+    emit('switch-branch', target.sessionId)
+  } else if (target) {
+    emit('map-target', target)
+    if (action) card.value?.setComposerText('', [])
+  }
+}
+function setMapTarget(open: boolean) {
+  mapTarget.value = open
+  if (open) pendingRetry = undefined
+}
+function mapClosed() {
+  const id = pendingRetry
+  pendingRetry = undefined
+  const target = id && tree.value.targets[id]
+  if (id && target && canSend()) {
+    const { messages: targetMessages, ...sourceTarget } = target
+    emit('map-target', { ...sourceTarget, messages: targetMessages })
+    // A placeholder has no reply to replace: generate one after its persisted prefix.
+    if (isLivePlaceholder(id)) return continueRun()
+    // Restore the source bubble only for the existing retry handler; it removes it
+    // synchronously and uses the same run settings as the conversation retry action.
+    const messageId = targetMessages.find((m) => m.id === id)?.id ?? targetMessages.at(-1)?.id
+    if (messageId) regenerate({ messageId })
+  }
+}
+const { models } = useModelManagement()
+const catalog = useModelCatalogStore()
+const modelWorld = useModelWorld()
+const {
+  ready,
+  loading: configurationLoading,
+  loadError,
+  mode,
+  draft,
+  activeId,
+  activeSaved,
+  currentName,
+  modified,
+  instances,
+  tools,
+  skills,
+  select,
+  save,
+  resetCurrent,
+  newSession,
+  resume,
+  settings,
+  load,
+} = useAgentSession(models, () => firstUsableModel(modelWorld.value))
+const saveDialog = ref<InstanceType<typeof SaveAgentDialog>>()
+const saving = ref(false)
+const saveError = ref('')
+// Where what is being written would go. The default channel is named only once the
+// user has channels of their own (enabled, keyed and bound, as a request resolves them).
+const composerDraft = ref({ conversationId: props.conversationId, present: false })
+const hasDraft = computed(
+  () => composerDraft.value.conversationId === props.conversationId && composerDraft.value.present
+)
+const handleDraft = (present: boolean) => {
+  composerDraft.value = { conversationId: props.conversationId, present }
+}
+const providers = useProviderStore()
+const { route, checking } = useModelRoute(
+  () => draft.value.model,
+  () => hasDraft.value,
+  () => providers.providers.some((p) => p.enabled && p.hasApiKey && p.bindings.length > 0)
+)
+const draftRoute = computed(() => (hasDraft.value ? route.value : null))
+const supportedThinking = useModelThinking(() => draft.value.model)
+const routeChecking = computed(() => hasDraft.value && checking.value)
+// What the responder pill shows over itself. A cached model list stands in while the
+// catalog refreshes or fails to, so only an empty one holds the pill.
+const responderState = computed(() => {
+  const noCatalog = !models.value.length
+  if (configurationLoading.value || (noCatalog && catalog.syncing)) return 'loading'
+  if (loadError.value || (noCatalog && catalog.loadFailed)) return 'failed'
+  return undefined
+})
+// Sending waits for the configuration and for a model still in the catalog.
+const blocked = computed(
+  () => !ready.value || !models.value.some((m) => m.id === draft.value.model)
+)
+function retryConfiguration() {
+  if (loadError.value) load()
+  if (!models.value.length && catalog.loadFailed) catalog.loadFromApi()
+}
+// What failed while the server was unreachable loads again once it is back.
+watch(
+  () => props.connected,
+  (connected) => connected && retryConfiguration()
+)
+// The window of the model the next request goes to: how much room is left for it.
+const contextWindow = computed(
+  () => models.value.find((m) => m.id === draft.value.model)?.contextWindow
+)
+onMounted(load)
+// Reopening a conversation continues with what it last used, so the title's history and the
+// composer agree. Decided once per conversation, and never over a choice the user already made.
+let restorePending = true
+function startSession() {
+  newSession()
+  restorePending = true
+  saveDialog.value?.close()
+}
+watch(
+  () => props.configurationActive,
+  (active) => {
+    if (active === false) startSession()
+  }
+)
+watch(
+  // The shell retains the same object when the server replaces a local ID.
+  () => props.conversation ?? props.conversationId,
+  startSession
+)
+const lastRun = computed(() =>
+  props.messages.findLast((m) => m.role === 'assistant' && m.mode && !m.hidden)
+)
+watch(
+  () => [ready.value, props.configurationActive, lastRun.value] as const,
+  ([isReady, active, last]) => {
+    if (!isReady || !active || !last || !restorePending) return
+    restorePending = false
+    resume({ mode: last.mode!, agent: last.agent, model: last.model })
+  },
+  // After startSession: a switch can deliver the conversation and its cached messages together.
+  { immediate: true, flush: 'post' }
+)
+// Before the first reply there is no history to show; in Agent mode the title already names the
+// form the conversation is about to take.
+const pendingAvatars = computed(() =>
+  mode.value === 'agent' ? [{ type: 'agent' as const, id: 'agent' }] : []
+)
+function canSend() {
+  return !blocked.value
+}
+function run<T extends object>(payload: T) {
+  restorePending = false
+  return { ...payload, ...settings() }
+}
+function send(payload: { text: string; attachments?: ImageAttachment[] }) {
+  if (canSend()) emit('send', run(payload))
+}
+function regenerate(payload: { messageId: string }) {
+  if (canSend()) emit('regenerate', run({ messageId: payload.messageId }))
+}
+function continueRun(options: ContinueOptions = {}) {
+  if (canSend()) emit('continue', run(options))
+}
+function edit(payload: { messageId: string; text: string; attachments?: ImageAttachment[] }) {
+  if (canSend()) emit('edit-message', run(payload))
+}
+function openSave() {
+  saveError.value = ''
+  saveDialog.value?.open()
+}
+async function saveCurrent(name: string, update: boolean) {
+  saving.value = true
+  saveError.value = ''
+  try {
+    await save(name, update)
+    saving.value = false
+    saveDialog.value?.close()
+  } catch (e) {
+    saveError.value = e instanceof Error ? e.message : '保存失败，请重试。'
+  } finally {
+    saving.value = false
+  }
+}
+const panelOpen = ref(false)
+const thinkingOpen = ref(false)
+watch(mode, () => (thinkingOpen.value = false))
+const usage = computed(() => summarizeUsage(props.messages, contextWindow.value))
+// The branch's background tasks and sub-agents; the tool cards below read the same list.
+const resources = useSessionResources({
+  conversationId: toRef(props, 'conversationId'),
+  conversation: toRef(props, 'conversation'),
+  messages: toRef(props, 'messages'),
+})
+// ChatCard knows what it would share (hidden turns are not).
+const canShare = computed(() => !!card.value?.canShare())
+function shareFromPanel() {
+  panelOpen.value = false
+  card.value?.startShare()
+}
+function saveFromPanel() {
+  panelOpen.value = false
+  openSave()
+}
+function openFromPanel(item: SessionResource) {
+  panelOpen.value = false
+  resources.open(item)
+}
+// The menu's settings entry and the panel's 管理 open the page of what is in use.
+const entry = computed(() =>
+  settingsEntry({
+    mode: mode.value,
+    agent: activeSaved.value,
+    model: draft.value.model,
+    models: models.value,
+  })
+)
+const openSettings = () => emit('open-settings', entry.value.section, ...entry.value.sub)
+function manageFromPanel() {
+  panelOpen.value = false
+  openSettings()
+}
+</script>
+<template>
+  <div class="session-host">
+    <div
+      ref="surface"
+      class="conversation-map-host"
+      :class="{ 'has-map': mapOpen, 'composer-hidden': !composerVisible }"
+    >
+      <ChatCard
+        ref="card"
+        :interaction-blocked="mapOpen"
+        :session-id="props.conversation?.sessionId"
+        v-bind="{
+          ...props,
+          conversation: undefined,
+          configurationActive: undefined,
+          connected: undefined,
+          ...$attrs,
+        }"
+        :send-disabled="blocked"
+        :conversation-title="conversationTitle || '新对话'"
+        :pending-avatars="pendingAvatars"
+        :context-window="contextWindow"
+        :route="draftRoute"
+        :route-checking="routeChecking"
+        @draft="handleDraft"
+        @send="send"
+        @regenerate="regenerate"
+        @continue="continueRun"
+        @open-settings="emit('open-settings', $event)"
+        @edit-message="edit"
+        @switch-branch="emit('switch-branch', $event)"
+        @stop="emit('stop')"
+        @back="emit('back')"
+      >
+        <template #header-actions>
+          <SubagentParentLink :conversation="conversation" />
+          <button
+            v-if="messages.length || tree.nodes.length"
+            data-map-toggle
+            class="header-chip conversation-map-toggle"
+            :disabled="mapLoading"
+            :aria-expanded="mapTarget"
+            :aria-label="mapTarget ? '返回对话' : '会话地图'"
+            :title="mapError || '会话地图'"
+            @click="toggleMap"
+          >
+            <Loader2 v-if="mapLoading" class="h-4 w-4 animate-spin" /><MapPinned
+              v-else
+              class="h-4 w-4"
+            />
+            <!-- Icon only, like the buttons beside it; words only for the way back. -->
+            <span v-if="mapTarget || mapError">{{ mapError || '返回对话' }}</span>
+          </button>
+          <SessionCapsule
+            :conversation-id="conversationId"
+            :running="resources.running.value.length"
+            :open="panelOpen"
+            @click.stop="panelOpen = !panelOpen"
+          />
+        </template>
+        <template #overlay>
+          <ConversationMap
+            :key="mapVersion"
+            ref="map"
+            :nodes="tree.nodes"
+            :retry-disabled="!canSend()"
+            :active-id="mapActiveId"
+            :active-message-id="mapActiveMessageId"
+            :live-text="mapLiveText"
+            @visibility="mapOpen = $event"
+            @target="setMapTarget"
+            @composer="composerVisible = $event"
+            @prepare="prepareMap"
+            @closed="mapClosed"
+          />
+        </template>
+        <template #empty-state>
+          <div class="flex flex-col items-center">
+            <component
+              :is="mode === 'agent' ? AgentSymbol : MessageSquare"
+              :size="23"
+              class="mb-3 text-ink-3"
+            />
+            <p>{{ mode === 'agent' ? '有什么想完成的？' : '和当前模型聊聊' }}</p>
+            <p class="text-sm mt-1">
+              {{ mode === 'agent' ? '直接开始，需要时再调整能力。' : '只对话，不调用工具。' }}
+            </p>
+          </div>
+        </template>
+        <template #composer-toolbar="{ upload }">
+          <div class="flex items-center min-w-0 gap-1">
+            <!-- One gap across the row, as when the model pill sat inside the controls. -->
+            <div class="flex items-center min-w-0 gap-[5px] max-md:gap-[3px]">
+              <!-- Outside the disabled fieldset: the veil's retry must stay clickable. -->
+              <ComposerResponder
+                v-model:model="draft.model"
+                :active-id="activeId"
+                :current-name="currentName"
+                :mode="mode"
+                :modified="modified"
+                :models="models"
+                :instances="instances"
+                :state="responderState"
+                :settings-label="entry.label"
+                @mode-change="mode = $event"
+                @select="select"
+                @save="openSave"
+                @reset="resetCurrent"
+                @open-settings="openSettings"
+                @retry="retryConfiguration"
+              />
+              <fieldset class="contents" :disabled="!ready">
+                <ThinkingControl
+                  v-model="draft.thinking"
+                  v-model:open="thinkingOpen"
+                  :supported="supportedThinking"
+                  :model-name="models.find((m) => m.id === draft.model)?.name"
+                />
+              </fieldset>
+            </div>
+            <button
+              class="p-1.5 rounded-md text-ink-2 hover:text-ink disabled:opacity-40"
+              aria-label="上传图片"
+              :disabled="isRunning || isStreaming"
+              @click="upload"
+            >
+              <ImagePlus :size="16" />
+            </button>
+          </div>
+        </template>
+      </ChatCard>
+    </div>
+    <SessionPanel
+      v-model="draft"
+      :layout="preferences.sessionPanelLayout"
+      :usage="usage"
+      :running="resources.running.value"
+      :ended="resources.ended.value"
+      :can-share="canShare"
+      :open="panelOpen"
+      :conversation-id="conversationId"
+      :mode="mode"
+      :tools="tools"
+      :skills="skills"
+      :manage-label="entry.short"
+      @close="panelOpen = false"
+      @share="shareFromPanel"
+      @save="saveFromPanel"
+      @manage="manageFromPanel"
+      @stop="resources.stop"
+      @open="openFromPanel"
+    />
+  </div>
+  <SaveAgentDialog
+    ref="saveDialog"
+    :config="draft"
+    :current-name="currentName"
+    :is-saved="!!activeSaved"
+    :modified="modified"
+    :models="models"
+    :tools="tools"
+    :saving="saving"
+    :error="saveError"
+    @save="saveCurrent"
+  />
+</template>
+
+<style scoped src="./conversationMapHost.css"></style>
+
+<style scoped>
+.session-host {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.session-host > .conversation-map-host {
+  flex: 1;
+  min-width: 0;
+}
+.conversation-map-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 22px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.conversation-map-toggle:hover {
+  color: hsl(var(--primary));
+  background: var(--accent-fill-1);
+}
+
+.conversation-map-toggle:disabled {
+  opacity: 0.45;
+}
+@media (max-width: 600px) {
+  .conversation-map-toggle {
+    padding: 0 8px;
+  }
+  .conversation-map-toggle span {
+    display: none;
+  }
+}
+</style>

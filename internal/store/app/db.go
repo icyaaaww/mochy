@@ -1,0 +1,265 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/domain"
+)
+
+// DB implements store.DB except Isolate, which the provider adds by
+// embedding *DB.
+type DB struct {
+	engine Engine
+	bus    HintBus
+	leases LeaseRepo
+	logs   LogRepo
+	cfg    Config
+	proc   *process
+	ahead  []store.SchemaAhead
+}
+
+// redoBase is the first redo backoff, as the old Finish loop had it
+// (910e189 internal/biz/task/core.go).
+const redoBase = 20 * time.Millisecond
+
+var errAlreadyCommitted = errors.New("store: previous attempt already committed")
+
+// InTx runs fn in one engine transaction bounded by the earlier of the ctx
+// deadline and MaxTxDuration, and redoes it by the store.DB rule: always
+// after a failure known not to have committed, after ErrCommitUnknown only
+// under Fenced. A commit whose outcome was unknown may have landed without
+// its Hints: every exit after ErrCommitUnknown sends every process a Resync.
+func (d *DB) InTx(ctx context.Context, fn func(ctx context.Context, tx store.Tx) error, opts ...store.TxOption) error {
+	if marked(ctx) {
+		return store.ErrNestedTx
+	}
+	fences := store.FencesOf(opts)
+	fenced := len(fences) > 0
+	start, backoff := time.Now(), redoBase
+	budget, ceil := d.cfg.LivenessTTL*2/3, max(d.cfg.LivenessTTL/6, redoBase)
+	unknown, halt := false, d.proc.halt()
+	var prev *tx
+	defer func() {
+		if prev != nil {
+			close(prev.done)
+		}
+		if unknown {
+			d.resyncAll()
+		}
+	}()
+	for {
+		err, redo := d.attempt(ctx, fn, fences, &prev)
+		if errors.Is(err, store.ErrCommitUnknown) {
+			unknown = true
+			if !fenced {
+				return err
+			}
+		}
+		if err == nil || !redo {
+			return err
+		}
+		if time.Since(start)+backoff > budget {
+			return err
+		}
+		slog.Warn("store: redoing transaction", "err", err, "backoff", backoff)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-halt:
+			return err
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, ceil)
+	}
+}
+
+// attempt runs fn once. redo reports an error the redo rule may repeat:
+// ErrRetryable from the store itself, or ErrCommitUnknown from COMMIT. An
+// error fn made up itself, or the Tx deadline, is never redone. prev holds
+// a fenced Tx whose COMMIT returned ErrCommitUnknown: once openFences
+// verifies every declared Gen unchanged, alreadyCommitted checks whether
+// prev's fenced append landed and, if so, finishes prev instead of running fn.
+func (d *DB) attempt(ctx context.Context, fn func(context.Context, store.Tx) error, fences []kernel.LeaseRef, prev **tx) (err error, redo bool) {
+	tctx, cancel := context.WithTimeout(ctx, d.cfg.MaxTxDuration)
+	defer cancel()
+	tctx = context.WithValue(tctx, txMark{}, true)
+	etx, err := d.engine.Begin(tctx)
+	if err != nil {
+		return err, errors.Is(err, store.ErrRetryable) && ctx.Err() == nil
+	}
+	t := &tx{ctx: tctx, etx: etx, done: make(chan struct{})}
+	keepOpen := false
+	defer func() {
+		if !keepOpen {
+			close(t.done)
+		}
+	}()
+	if err := runTx(tctx, t, func(c context.Context, st store.Tx) error {
+		if err := d.openFences(t, fences); err != nil {
+			return err
+		}
+		ok, err := d.alreadyCommitted(t, *prev)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return errAlreadyCommitted
+		}
+		if *prev != nil {
+			close((*prev).done)
+			*prev = nil
+		}
+		return fn(c, st)
+	}); errors.Is(err, errAlreadyCommitted) {
+		p := *prev
+		*prev = nil
+		d.afterCommit(p)
+		close(p.done)
+		return nil, false
+	} else if err != nil {
+		return err, t.retryable() && ctx.Err() == nil
+	}
+	if err := etx.Commit(); err != nil {
+		redo = (errors.Is(err, store.ErrRetryable) || errors.Is(err, store.ErrCommitUnknown)) && ctx.Err() == nil
+		if redo && len(fences) > 0 && errors.Is(err, store.ErrCommitUnknown) {
+			*prev = t
+			keepOpen = true
+		}
+		return err, redo
+	}
+	d.afterCommit(t)
+	return nil, false
+}
+
+// alreadyCommitted checks, after openFences verified every declared Gen
+// unchanged, whether prev's fenced append landed. Within one Gen a fenced
+// stream has one writer, so an advanced head is prev's commit.
+func (d *DB) alreadyCommitted(t *tx, prev *tx) (bool, error) {
+	if prev == nil || prev.fencedWrite == nil {
+		return false, nil
+	}
+	w := prev.fencedWrite
+	heads, err := d.logs.Heads(t, w.table, []string{w.key})
+	if err != nil {
+		return false, err
+	}
+	return heads[w.key].Head > w.from, nil
+}
+
+// openFences reads the declared keys' rows FOR SHARE in one statement and
+// puts them into the fence set; a moved Gen is ErrLeaseLost before fn
+// runs. A released key of the same Gen passes here: fn's Check or append
+// judges it, so a redo of a Tx that released the key finds its own result.
+func (d *DB) openFences(t *tx, refs []kernel.LeaseRef) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	t.declared = make(map[string]bool, len(refs))
+	keys := make([]string, 0, len(refs))
+	for _, r := range refs {
+		if !t.declared[r.Key] {
+			keys = append(keys, r.Key)
+		}
+		t.declared[r.Key] = true
+	}
+	slices.Sort(keys)
+	rows, err := d.leases.Share(t, keys)
+	if err != nil {
+		return err
+	}
+	for _, r := range refs {
+		if s, ok := rows[r.Key]; !ok || s.Gen != r.Gen {
+			return store.ErrLeaseLost
+		}
+	}
+	for _, s := range rows {
+		t.join(s, true)
+	}
+	return nil
+}
+
+// runTx runs fn and rolls back on an error, an aborted Tx, an ended ctx or
+// a panic, which it re-raises.
+func runTx(ctx context.Context, t *tx, fn func(context.Context, store.Tx) error) error {
+	defer func() {
+		if p := recover(); p != nil {
+			_ = t.etx.Rollback()
+			panic(p)
+		}
+	}()
+	err := fn(ctx, t)
+	if err == nil {
+		err = t.ready()
+	}
+	if err != nil {
+		_ = t.etx.Rollback()
+	}
+	return err
+}
+
+// afterCommit publishes the coalesced Hints and runs the callbacks in
+// registration order. A panicking callback is logged and skipped: the
+// commit already stands.
+// resyncAll sends a Resync to every subscriber of every process: the Hints
+// of a commit that may have landed unseen are lost, which is the lost-Hint
+// case a Resync repairs (D-r2-8).
+func (d *DB) resyncAll() { d.bus.Publish([]store.Hint{{Topic: store.ResyncTopic}}) }
+
+func (d *DB) afterCommit(t *tx) {
+	// Publish checked every payload, so coalescing cannot fail here.
+	if hs, _ := domain.CoalesceHints(t.hints); len(hs) > 0 {
+		d.bus.Publish(hs)
+	}
+	for _, fn := range t.onCommit {
+		runCallback(fn)
+	}
+}
+
+func runCallback(fn func()) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("store: OnCommit callback panicked", "panic", p)
+		}
+	}()
+	fn()
+}
+
+// Read gives fn one read-only snapshot bounded like InTx by the earlier
+// of the ctx deadline and MaxTxDuration, always rolled back afterwards.
+// The bound covers the wait for a pooled connection too, so a read that
+// cannot get one ends instead of waiting for ever.
+func (d *DB) Read(ctx context.Context, fn func(ctx context.Context, s store.Snapshot) error) error {
+	if marked(ctx) {
+		return store.ErrNestedTx
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.cfg.MaxTxDuration)
+	defer cancel()
+	ctx = context.WithValue(ctx, txMark{}, true)
+	etx, err := d.engine.BeginRead(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = etx.Rollback() }()
+	return fn(ctx, &tx{ctx: ctx, etx: etx})
+}
+
+func (d *DB) Engine() store.Engine   { return d.engine.Engine() }
+func (d *DB) Leases() store.Leases   { return leases{d.leases, d.proc} }
+func (d *DB) Process() store.Process { return d.proc }
+func (d *DB) Logs() store.Logs       { return logs{d.logs} }
+func (d *DB) Hints() store.Hints     { return hints{d.bus} }
+
+func (d *DB) SchemaAhead() []store.SchemaAhead { return d.ahead }
+
+// Close stops the renewal timer, then the Hint bus, then the engine they
+// may send through. The liveness row is left to expire, as after a crash.
+func (d *DB) Close() error {
+	d.proc.close()
+	return errors.Join(d.bus.Close(), d.engine.Close())
+}

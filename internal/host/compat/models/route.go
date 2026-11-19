@@ -1,0 +1,101 @@
+package models
+
+import (
+	"errors"
+	"net/http"
+
+	egressdomain "github.com/mochyai/mochy/internal/egress/domain"
+	"github.com/mochyai/mochy/internal/host/compat/kit"
+	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+type hopOut struct {
+	ProviderID    string `json:"provider_id"`
+	ProviderName  string `json:"provider_name"`
+	ExecutionMode string `json:"execution_mode"`
+	Available     bool   `json:"available"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+// modeOf is the old execution_mode of a location.
+func modeOf(k egressdomain.Location) string {
+	if k == egressdomain.LocationBrowser {
+		return modeClient
+	}
+	return string(k)
+}
+
+// shown reports whether the old preview listed a hop: it listed the usable
+// channels and those skipped only because their executor is away; a
+// disabled, keyless or unservable channel was never a candidate.
+func shown(h modelapp.PreviewHop) bool {
+	return h.Available || h.Reason == domain.SkipMachineUnavailable || h.Reason == domain.SkipClientUnavailable
+}
+
+// route is GET /v1/models/{id}/route: the channels the next request would
+// try, in order; {hops: []} (never null) reads as the default channel. The
+// executor ids are accepted and unused until the browser executor (MP-45)
+// lets a tab's executor be judged.
+func (d *deps) route(w http.ResponseWriter, r *http.Request) {
+	owner, ok := d.owner(w, r)
+	if !ok {
+		return
+	}
+	hops := []hopOut{}
+	v, err := d.settings.ModelByKey(r.Context(), owner, r.PathValue("id"))
+	if errors.Is(err, modelapp.ErrNotFound) {
+		kit.JSON(w, http.StatusOK, map[string][]hopOut{"hops": hops})
+		return
+	}
+	if err != nil {
+		d.internal(w, r, err)
+		return
+	}
+	p, err := d.router.Preview(r.Context(), owner, v.ID, "")
+	if err != nil && !errors.Is(err, domain.ErrNoCandidate) {
+		d.internal(w, r, err)
+		return
+	}
+	for _, h := range p.Hops {
+		if shown(h) {
+			hops = append(hops, hopOut{ProviderID: h.Key, ProviderName: h.Name, ExecutionMode: modeOf(h.Location.Kind),
+				Available: h.Available, Reason: string(h.Reason)})
+		}
+	}
+	kit.JSON(w, http.StatusOK, map[string][]hopOut{"hops": hops})
+}
+
+// thinking is GET /v1/models/{id}/thinking (old route_preview.go
+// ThinkingLevels): the levels the next request can choose from, least
+// first: the user's ladder when set, else the family's on the first
+// candidate's protocol, else none; {levels: []}, never null.
+func (d *deps) thinking(w http.ResponseWriter, r *http.Request) {
+	owner, ok := d.owner(w, r)
+	if !ok {
+		return
+	}
+	levels := []kernel.ThinkingLevel{}
+	key := r.PathValue("id")
+	v, err := d.settings.ModelByKey(r.Context(), owner, key)
+	switch {
+	case errors.Is(err, modelapp.ErrNotFound) || (err == nil && d.officialModel[key]):
+	case err != nil:
+		d.internal(w, r, err)
+		return
+	case !v.Caps.Thinking.FollowsFamily():
+		levels = append(levels, v.Caps.Thinking.Levels...)
+	default:
+		p, err := d.router.Preview(r.Context(), owner, v.ID, "")
+		if err != nil && !errors.Is(err, domain.ErrNoCandidate) {
+			d.internal(w, r, err)
+			return
+		}
+		if len(p.Candidates) > 0 {
+			family, _ := domain.FamilyOf(v.Key)
+			levels = append(levels, family.Levels(p.Candidates[0].Format)...)
+		}
+	}
+	kit.JSON(w, http.StatusOK, map[string][]kernel.ThinkingLevel{"levels": levels})
+}

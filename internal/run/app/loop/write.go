@@ -1,0 +1,109 @@
+package loop
+
+import (
+	"encoding/json"
+	"github.com/mochyai/mochy/internal/agui"
+
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/tool"
+)
+
+// Write is the fence, position and run of one write. Expected is the
+// branch head the write appends after; StreamUpTo is the stream cursor the
+// written facts were shown up to, which the Tx flushes first. Model is the
+// run's model, which a delivered input records as the old delivery did.
+// Exec is the run's root execution, RootRun and RootBranch its lineage and
+// AdmitKey the key the run was admitted under: the attempt pushes them down
+// from its spec so no write reads the run back.
+type Write struct {
+	Ref        domain.AttemptRef
+	Owner      kernel.OwnerID
+	Tree       kernel.TreeID
+	Branch     kernel.BranchID
+	Exec       kernel.ExecID
+	RootRun    kernel.RunID
+	RootBranch kernel.BranchID
+	AdmitKey   string
+	Expected   kernel.Seq
+	StreamUpTo kernel.Cursor
+	Model      string
+}
+
+// Claimed is what ClaimInputs appended: the input nodes made from the
+// claimed items followed by the contributed nodes.
+type Claimed struct {
+	Head  kernel.Seq
+	Nodes []wire.Node
+}
+
+// RoundWrite is one RoundCommitted: the facts and the assistant node
+// trimmed to them.
+type RoundWrite struct {
+	Round int
+	Facts domain.RoundFacts
+	Node  wire.Node
+}
+
+// ExecStart is an ordinary call whose execution the attempt takes.
+type ExecStart struct {
+	Key  domain.CallKey
+	Exec kernel.ExecID
+	Name string
+	// Call is the model's id of the call, which the task view shows.
+	Call string
+}
+
+// Effect is what RecordResults does besides appending the result node.
+type Effect int
+
+const (
+	// EffectNone appends the node only.
+	EffectNone Effect = iota
+	// EffectEnd ends the execution and releases its lease.
+	EffectEnd
+	// EffectBackground enqueues the tools.await continuation, sets the
+	// delivery, then releases the lease; the node is the yielded receipt.
+	EffectBackground
+	// EffectAsk records the question in the inbox and starts its question
+	// execution; no node is appended.
+	EffectAsk
+	// EffectSettleCancelled concludes an asked question as abandoned by the
+	// user's stop; the node closes its call and claims its result.
+	EffectSettleCancelled
+)
+
+// ResultWrite is one ToolResultRecorded. Node is nil for EffectAsk.
+// ExecLease is the lease AdoptExecs returned, for EffectEnd and
+// EffectBackground. An EffectAsk carries the question's Deferred, or for a
+// mount approval the Approval subject instead. Cancelled marks the close a
+// stop writes for a call it cut; it is the only result a stopped run
+// accepts, and its execution ends cancelled. End, for EffectEnd, is how
+// the call's execution ends otherwise; zero is completed, or failed for an
+// error node.
+//
+// WireID is the model's id of the call. Status is an ask_user_question
+// value shown right before the result (a settled or closed question), and
+// Events the tool's own events, shown after it.
+// Delivers is the question execution whose result the node settles: its
+// delivery to the parent is claimed in the same Tx, once.
+type ResultWrite struct {
+	Key       domain.CallKey
+	Exec      kernel.ExecID
+	WireID    string
+	ExecLease kernel.LeaseRef
+	Effect    Effect
+	Node      *wire.Node
+	Deferred  *tool.Deferred
+	Approval  string
+	Cancelled bool
+	End       execdomain.Outcome
+	Status    json.RawMessage
+	Events    []agui.Event
+	Delivers  kernel.ExecID
+	// Read is how far the call read a command's output, committed with
+	// its result.
+	Read *tool.ProcessRead
+}

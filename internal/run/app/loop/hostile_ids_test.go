@@ -1,0 +1,51 @@
+package loop_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/agui"
+	app "github.com/mochyai/mochy/internal/run/app/loop"
+)
+
+func TestHostileToolCallIDs(t *testing.T) {
+	t.Parallel()
+	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		h := newHarness(t,
+			turn{raw: []*schema.Message{callChunk(0, "duplicate", "read", "{}"), callChunk(1, "duplicate", "read", "{}"), callChunk(2, "", "read", "{}"), finish("tool_calls")}},
+			turn{raw: []*schema.Message{callChunk(0, "duplicate", "read", ""), finish("tool_calls")}},
+			turn{text: "done"})
+		h.tool("read", idem, reply("file"))
+		h.mustDrive(app.Ended)
+		var committed []string
+		calls, results := map[string]bool{}, map[string]int{}
+		check := func() {
+			for id := range calls {
+				if results[id] != 1 {
+					t.Fatalf("call %s has %d results", id, results[id])
+				}
+			}
+		}
+		for _, n := range h.mem.Nodes() {
+			if n.Msg.Role == schema.Assistant {
+				check()
+				calls, results = map[string]bool{}, map[string]int{}
+				for _, c := range n.Msg.ToolCalls {
+					if c.ID == "" || calls[c.ID] {
+						t.Fatalf("non-unique call ID %q in %s", c.ID, n.ID)
+					}
+					calls[c.ID] = true
+					committed = append(committed, c.ID)
+				}
+			} else if n.Msg.Role == schema.Tool {
+				results[n.Msg.ToolCallID]++
+			}
+		}
+		check()
+		if !slices.Equal(idsOf(h, agui.ToolCallStart), committed) || len(committed) != 4 || h.execCount("read") != 4 {
+			t.Fatalf("stream IDs %v, committed %v, tool calls %d", idsOf(h, agui.ToolCallStart), committed, h.execCount("read"))
+		}
+	})
+}

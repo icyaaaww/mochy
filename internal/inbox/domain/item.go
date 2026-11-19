@@ -1,0 +1,209 @@
+package domain
+
+import (
+	"bytes"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+type ItemKind string
+
+const (
+	Turn       ItemKind = "turn"
+	TaskNotice ItemKind = "task_notice"
+)
+
+// Mode is when a Turn reaches the model: NextCall (the default) and
+// SendNow at the next round boundary of the current run, Queued (deliver
+// run_end) as a new run after it. SendNow is a NextCall the client asked to
+// take over the conversation with: only it supersedes a pending question.
+type Mode string
+
+const (
+	Queued   Mode = "queued"
+	NextCall Mode = "next_call"
+	SendNow  Mode = "send_now"
+)
+
+type ItemState string
+
+const (
+	StatePending   ItemState = "pending"
+	StateClaimed   ItemState = "claimed"
+	StateWithdrawn ItemState = "withdrawn"
+)
+
+// PeerSource identifies the run that sent an ordinary cross-session input.
+type PeerSource struct {
+	Session kernel.BranchID `json:"from_session_id"`
+	Run     kernel.RunID    `json:"from_run_id"`
+}
+
+// Content holds text and images: Files are stored images "<mime>;<key>",
+// and an image whose store failed is its bytes inline (InlineImage). A
+// TaskNotice carries the outcome of its execution as Text and which task
+// ended how as Notice.
+type Content struct {
+	Peer   *PeerSource `json:"peer,omitempty"`
+	Text   string      `json:"text,omitempty"`
+	Files  []string    `json:"files,omitempty"`
+	Notice Notice      `json:"notice,omitzero"`
+}
+
+// InlineImage is the Files entry of an image whose store failed: a base64
+// data URL, which no stored entry starts like.
+func InlineImage(mime, b64 string) string { return "data:" + mime + ";base64," + b64 }
+
+// ParseFile reads a Files entry: a stored image's MIME and key, or an
+// inline one's MIME and base64 data; ok is false for neither shape.
+func ParseFile(f string) (mime, key, data string, ok bool) {
+	if rest, inline := strings.CutPrefix(f, "data:"); inline {
+		mime, data, ok = strings.Cut(rest, ";base64,")
+		return mime, "", data, ok && data != ""
+	}
+	mime, key, ok = strings.Cut(f, ";")
+	return mime, key, "", ok
+}
+
+// Notice names a TaskNotice's task (Source, "background_task:<exec>") and
+// its end (Status: completed, failed or cancelled).
+type Notice struct {
+	Source    string     `json:"source"`
+	Status    string     `json:"status"`
+	TaskID    string     `json:"task_id,omitempty"`
+	Tail      string     `json:"tail,omitempty"`
+	OutputRef *OutputRef `json:"output_ref,omitempty"`
+}
+
+// OutputRef points at the full output when the notice only carries a preview.
+// Path is the execution result reference; the remaining fields preserve the
+// old display shape for producers that have them.
+type OutputRef struct {
+	Path          string `json:"path,omitempty"`
+	EnvironmentID string `json:"environment_id,omitempty"`
+	OriginalBytes int    `json:"original_bytes,omitzero"`
+	SavedBytes    int    `json:"saved_bytes,omitzero"`
+	Complete      bool   `json:"complete,omitzero"`
+	Preview       string `json:"preview,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+// IdempotencyKey dedupes within an Owner: a client key for a Turn, the
+// ExecID for a TaskNotice (D-inbox-11).
+type IdempotencyKey string
+
+// Seq orders claims within a branch; the data layer assigns it.
+type Seq int64
+
+// Item is one queued turn or task notice.
+type Item struct {
+	id        ItemID
+	owner     kernel.OwnerID
+	branch    kernel.BranchID
+	kind      ItemKind
+	mode      Mode
+	content   Content
+	key       IdempotencyKey
+	seq       Seq
+	state     ItemState
+	claimedBy kernel.RunID
+	queuedAt  time.Time
+	// requestHash is the hash of the client request that queued a Turn;
+	// a retry under the same key must carry the same one.
+	requestHash []byte
+	// config is the run config the request resolved, opaque to inbox; a
+	// wake run starts with the earliest pending Turn's.
+	config []byte
+}
+
+// ItemSnapshot is the persisted form of an Item.
+type ItemSnapshot struct {
+	ID          ItemID
+	Owner       kernel.OwnerID
+	Branch      kernel.BranchID
+	Kind        ItemKind
+	Mode        Mode
+	Content     Content
+	Key         IdempotencyKey
+	Seq         Seq
+	State       ItemState
+	ClaimedBy   kernel.RunID
+	QueuedAt    time.Time
+	RequestHash []byte
+	Config      []byte
+}
+
+// NewItem builds a Pending Item with Seq 0, which the data layer assigns.
+func NewItem(id ItemID, b kernel.BranchID, o kernel.OwnerID, k ItemKind, m Mode,
+	c Content, key IdempotencyKey, now time.Time) (Item, ItemQueued, error) {
+	it := Item{id: id, owner: o, branch: b, kind: k, mode: m, content: c, key: key,
+		state: StatePending, queuedAt: now.UTC()}
+	if err := it.validate(); err != nil {
+		return Item{}, ItemQueued{}, err
+	}
+	return it, it.Queued(), nil
+}
+
+// RestoreItem rebuilds an Item, rejecting shapes no command produces.
+func RestoreItem(s ItemSnapshot) (Item, error) {
+	it := Item{id: s.ID, owner: s.Owner, branch: s.Branch, kind: s.Kind, mode: s.Mode,
+		content: s.Content, key: s.Key, seq: s.Seq, state: s.State,
+		claimedBy: s.ClaimedBy, queuedAt: s.QueuedAt.UTC(), requestHash: cloneHash(s.RequestHash),
+		config: cloneHash(s.Config)}
+	if err := it.validate(); err != nil {
+		return Item{}, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
+	}
+	switch {
+	case s.State == StateClaimed && s.ClaimedBy != "":
+	case (s.State == StatePending || s.State == StateWithdrawn) && s.ClaimedBy == "":
+	default:
+		return Item{}, fmt.Errorf("%w: state %q claimed by %q", ErrInvalidSnapshot, s.State, s.ClaimedBy)
+	}
+	return it, nil
+}
+
+// WithRequest is it carrying the hash of the request that queues it.
+func (it Item) WithRequest(hash []byte) Item {
+	it.requestHash = cloneHash(hash)
+	return it
+}
+
+// WithConfig is it carrying the run config its request resolved.
+func (it Item) WithConfig(config []byte) Item {
+	it.config = cloneHash(config)
+	return it
+}
+
+// cloneHash copies hash; no hash is nil, however the store reads it back.
+func cloneHash(hash []byte) []byte {
+	if len(hash) == 0 {
+		return nil
+	}
+	return slices.Clone(hash)
+}
+
+// SameRequest reports whether a retry carrying hash is the request that
+// queued it.
+func (it Item) SameRequest(hash []byte) bool { return bytes.Equal(it.requestHash, hash) }
+
+func (it Item) validate() error {
+	switch {
+	case it.owner == "":
+		return ErrNoOwner
+	case it.id == "" || it.branch == "" || it.key == "":
+		return fmt.Errorf("%w: id, branch and key are required", ErrInvalidItem)
+	case it.kind != Turn && it.kind != TaskNotice:
+		return fmt.Errorf("%w: kind %q", ErrInvalidItem, it.kind)
+	case it.mode != Queued && it.mode != NextCall && it.mode != SendNow:
+		return fmt.Errorf("%w: mode %q", ErrInvalidItem, it.mode)
+	case it.kind == TaskNotice && strings.TrimSpace(it.content.Text) == "":
+		return ErrEmptyContent
+	case it.kind == TaskNotice && (it.content.Notice.Source == "" || it.content.Notice.Status == ""):
+		return fmt.Errorf("%w: task notice needs source and status", ErrInvalidItem)
+	}
+	return nil
+}

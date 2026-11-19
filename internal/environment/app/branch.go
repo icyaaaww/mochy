@@ -1,0 +1,222 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
+)
+
+// ownBranch reads b for p. A branch of another owner is ErrForeignOwner,
+// which entry points report like a missing branch.
+func ownBranch(ctx context.Context, r BranchEnvRepo, p kernel.Principal, b kernel.BranchID) (*domain.BranchEnv, int64, error) {
+	e, v, err := r.Get(ctx, b)
+	if err != nil {
+		return nil, 0, err
+	}
+	if e.Owner() != p.Owner {
+		return nil, 0, domain.ErrForeignOwner
+	}
+	return e, v, nil
+}
+
+// changeBranch applies fn to p's branch b and saves it when fn reports a
+// change, redoing both on a version conflict.
+func changeBranch(ctx context.Context, r BranchEnvRepo, p kernel.Principal, b kernel.BranchID, fn func(e *domain.BranchEnv) (bool, error)) error {
+	return retryCAS(func() error {
+		e, v, err := ownBranch(ctx, r, p, b)
+		if err != nil {
+			return err
+		}
+		changed, err := fn(e)
+		if err != nil || !changed {
+			return err
+		}
+		_, err = r.Save(ctx, e, v)
+		return err
+	})
+}
+
+// GetBranchEnv returns p's view of branch b.
+type GetBranchEnv struct{ branches BranchEnvRepo }
+
+func NewGetBranchEnv(r Repos) *GetBranchEnv { return &GetBranchEnv{branches: r.Branches} }
+
+func (u *GetBranchEnv) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID) (domain.BranchEnvSnapshot, error) {
+	e, _, err := ownBranch(ctx, u.branches, p, b)
+	if err != nil {
+		return domain.BranchEnvSnapshot{}, err
+	}
+	return e.Snapshot(), nil
+}
+
+// SetFocus sets branch b's focus: a mounted machine, or None.
+type SetFocus struct{ branches BranchEnvRepo }
+
+func NewSetFocus(r Repos) *SetFocus { return &SetFocus{branches: r.Branches} }
+
+func (u *SetFocus) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, f domain.Focus) error {
+	return changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+		if e.Focus() == f {
+			return false, nil
+		}
+		if f.None() {
+			e.ClearFocus()
+			return true, nil
+		}
+		return true, e.FocusMachine(f.Machine)
+	})
+}
+
+// MountMachine is the owner mounting a machine by hand, which is consent
+// itself, so no approval is asked. It leaves the focus unchanged.
+type MountMachine struct {
+	branches BranchEnvRepo
+	machines Machines
+	clock    kernel.Clock
+}
+
+func NewMountMachine(r Repos, m Machines, c kernel.Clock) *MountMachine {
+	return &MountMachine{branches: r.Branches, machines: m, clock: c}
+}
+
+func (u *MountMachine) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) error {
+	if _, _, err := ownBranch(ctx, u.branches, p, b); err != nil {
+		return err
+	}
+	info, err := machineInfo(ctx, u.machines, m)
+	if err != nil {
+		return err
+	}
+	return changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+		return e.AttachApproved(info, u.clock.Now())
+	})
+}
+
+// DetachMount unmounts a machine from branch b; a focus on it becomes None.
+type DetachMount struct{ branches BranchEnvRepo }
+
+func NewDetachMount(r Repos) *DetachMount { return &DetachMount{branches: r.Branches} }
+
+func (u *DetachMount) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) error {
+	return changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+		return true, e.Detach(m)
+	})
+}
+
+// SessionMachine is the old per-conversation machine slot: the one machine
+// branch b mounts. Mounting replaces the mounted one and unmounting ("")
+// keeps the focus; neither moves it nor tells the agent, whose next call
+// reads the change. A branch or machine the caller does not own, an unknown
+// or revoked machine included, is ErrForeignOwner.
+type SessionMachine struct {
+	branches BranchEnvRepo
+	machines Machines
+	clock    kernel.Clock
+}
+
+func NewSessionMachine(r Repos, m Machines, c kernel.Clock) *SessionMachine {
+	return &SessionMachine{branches: r.Branches, machines: m, clock: c}
+}
+
+// Get is the machine b mounts, "" when none or when it was revoked or
+// changed owner since.
+func (u *SessionMachine) Get(ctx context.Context, p kernel.Principal, b kernel.BranchID) (kernel.MachineID, error) {
+	e, _, err := ownBranch(ctx, u.branches, p, b)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", domain.ErrForeignOwner
+	}
+	if err != nil {
+		return "", err
+	}
+	ms := e.Mounts()
+	if len(ms) == 0 {
+		return "", nil
+	}
+	if _, err := u.owned(ctx, p, ms[0].Machine); errors.Is(err, domain.ErrForeignOwner) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return ms[0].Machine, nil
+}
+
+// Set mounts m on b, or unmounts what b mounts when m is "".
+func (u *SessionMachine) Set(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) error {
+	var info domain.MachineInfo
+	if m != "" {
+		var err error
+		if info, err = u.owned(ctx, p, m); err != nil {
+			return err
+		}
+	}
+	err := changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+		if m != "" {
+			return e.AttachApproved(info, u.clock.Now())
+		}
+		ms := e.Mounts()
+		if len(ms) == 0 {
+			return false, nil
+		}
+		return true, e.Detach(ms[0].Machine)
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return domain.ErrForeignOwner
+	}
+	return err
+}
+
+// owned is p's machine m; any other is ErrForeignOwner.
+func (u *SessionMachine) owned(ctx context.Context, p kernel.Principal, m kernel.MachineID) (domain.MachineInfo, error) {
+	info, err := machineInfo(ctx, u.machines, m)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return info, domain.ErrForeignOwner
+	case err != nil:
+		return info, err
+	case info.Owner == "" || info.Owner != p.Owner || info.Revoked:
+		return info, domain.ErrForeignOwner
+	}
+	return info, nil
+}
+
+// SendMount is a mount change a message carries, applied in the
+// admission's Tx: Detach unmounts, otherwise Info is mounted. Prepare it
+// with SessionMachine.Prepare before the Tx.
+type SendMount struct {
+	Detach bool
+	Info   domain.MachineInfo
+}
+
+// Prepare checks the mount a message asks for before anything is written:
+// m mounts it, "" unmounts. A machine p cannot use is ErrForeignOwner.
+func (u *SessionMachine) Prepare(ctx context.Context, p kernel.Principal, m kernel.MachineID) (SendMount, error) {
+	if m == "" {
+		return SendMount{Detach: true}, nil
+	}
+	info, err := u.owned(ctx, p, m)
+	return SendMount{Info: info}, err
+}
+
+// ApplySendMount applies s to child's row in the admission Tx r is bound
+// to: mounting replaces the mounted machine, unmounting keeps the focus.
+func ApplySendMount(ctx context.Context, r BranchEnvRepo, child kernel.BranchID, s SendMount, at time.Time) error {
+	e, v, err := r.Get(ctx, child)
+	if err != nil {
+		return err
+	}
+	changed := false
+	if !s.Detach {
+		changed, err = e.AttachApproved(s.Info, at)
+	} else if ms := e.Mounts(); len(ms) > 0 {
+		changed, err = true, e.Detach(ms[0].Machine)
+	}
+	if err != nil || !changed {
+		return err
+	}
+	_, err = r.Save(ctx, e, v)
+	return err
+}

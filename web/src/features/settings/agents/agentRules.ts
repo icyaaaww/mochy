@@ -1,0 +1,93 @@
+// The rules the Agent pages follow, kept apart from them so they can be tested: what a
+// new agent starts from, what its row says, what keeps it from being saved.
+import type { Agent, AgentConfiguration, CreateAgentRequest } from '@/features/agent'
+import { readThinking, thinkingSummary, thinkingWithin } from '@/features/agent/thinking'
+import { ladderOf } from '@/features/provider'
+import { firstUsableModel, sendProblem, type ModelWorld } from '../models/modelRules'
+
+/** An agent as its page edits it: every field the server keeps, the model always named. */
+export interface AgentDraft {
+  name: string
+  description: string
+  system_prompt: string
+  model: string
+  thinking: string
+  tools: string[]
+  skills: string[]
+}
+
+/**
+ * The form for an agent, or for a new one: the server's default configuration on the
+ * first model that can send now. There is no default model: an agent names its own, and
+ * one saved without (before models were required) shows none until one is chosen.
+ */
+export const draftOf = (
+  world: ModelWorld,
+  agent: Agent | undefined,
+  defaults: AgentConfiguration | null
+): AgentDraft => ({
+  name: agent?.name ?? '',
+  description: agent?.description ?? '',
+  system_prompt: agent ? agent.system_prompt : (defaults?.system_prompt ?? ''),
+  model: agent ? (agent.model ?? '') : firstUsableModel(world),
+  thinking: readThinking(agent ? agent.thinking : defaults?.thinking),
+  tools: [...((agent ? agent.tools : defaults?.tools) ?? [])],
+  skills: [...((agent ? agent.skills : defaults?.skills) ?? [])],
+})
+
+/** What the server is sent: the draft, its name trimmed. */
+export const requestOf = (d: AgentDraft): CreateAgentRequest => ({
+  ...d,
+  name: d.name.trim(),
+  tools: [...d.tools],
+  skills: [...d.skills],
+})
+
+/** Why the name cannot be saved; '' when it can. Names are unique among the user's agents. */
+export const nameProblem = (name: string, agents: Pick<Agent, 'id' | 'name'>[], self?: string) => {
+  const n = name.trim()
+  if (!n) return '请填写名称'
+  return agents.some((a) => a.id !== self && a.name.trim() === n) ? '已有同名 Agent' : ''
+}
+
+/** The model's name, or its ID while the list does not have it. */
+export const modelNameOf = (world: ModelWorld, id: string) =>
+  world.catalog.find((m) => m.id === id)?.name ?? id
+
+/**
+ * The level an agent thinks at on its model, by the word that is sent: its choice, moved
+ * to the model's nearest as the backend moves it. '' for a model with no levels.
+ */
+export const thinkingOn = (world: ModelWorld, model: string, thinking: unknown) => {
+  const m = world.catalog.find((x) => x.id === model)
+  const ladder = m ? ladderOf(m) : []
+  return ladder.length ? thinkingWithin(readThinking(thinking), ladder) : ''
+}
+
+/**
+ * An agent's row, after its name: the model, how hard it thinks, how many tools —
+ * "Claude Opus 5.5 · 思考 auto · 3 个工具". The avatar shows the model; this names it.
+ */
+export const agentSummary = (
+  world: ModelWorld,
+  a: { model: string; thinking?: unknown; tools: string[] }
+) => {
+  const parts = [modelNameOf(world, a.model)]
+  const level = thinkingOn(world, a.model, a.thinking)
+  if (level) parts.push(thinkingSummary(level))
+  if (a.tools.length) parts.push(`${a.tools.length} 个工具`)
+  return parts.join(' · ')
+}
+
+/**
+ * What keeps the agent's model from sending, as the model list says it; while the model
+ * is still listed, after its name. '' when it can send.
+ */
+export const agentWarning = (world: ModelWorld, model: string) => {
+  if (!model) return '未选择模型，请选择'
+  const problem = sendProblem(world, model)
+  if (!problem) return ''
+  return world.catalog.some((m) => m.id === model)
+    ? `${modelNameOf(world, model)} · ${problem}`
+    : problem
+}

@@ -1,0 +1,203 @@
+import { describe, expect, it } from 'vitest'
+import { createAgUiStreamHandler } from './agUiStreamHandler'
+import { mapSessionMessages } from '../mappers/sessionMappers'
+import { conversationLabels } from '../utils/conversationLabels'
+import { conversationDisplayMessages } from '../utils/conversationDisplayMessages'
+import type { Message } from '../types'
+import type { AgUiEvent, SessionMessage } from '@/shared/types'
+
+const base = new Date('2026-11-16T10:00:00').getTime()
+const minute = 60_000
+const run = { type: 'RUN_STARTED', threadId: 'c', runId: 'r', model: 'model' } as const
+const live = (events: AgUiEvent[]) => {
+  const messagesMap = { value: {} as Record<string, Message[]> }
+  const handler = createAgUiStreamHandler({
+    getConversationId: () => 'c',
+    messagesMap,
+    onRunComplete: () => {},
+  })
+  handler.handleEvent(run)
+  for (const event of events) handler.handleEvent(event)
+  return { rows: messagesMap.value.c!, handler }
+}
+const view = (rows: Message[]) => {
+  const grouped = conversationDisplayMessages(rows, false)
+  return grouped.map((m, i) => ({
+    text: m.content,
+    time: m.timestamp,
+    end: m.contentEnd,
+    ...conversationLabels(grouped)[i],
+  }))
+}
+
+describe('live, replay and history label parity', () => {
+  it('keeps tool waits out of content time and matches durable history', () => {
+    const events: AgUiEvent[] = [
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'checking', contentAt: base },
+      {
+        type: 'TOOL_CALL_START',
+        parentMessageId: 'a',
+        toolCallId: 'call',
+        toolCallName: 'read',
+        contentAt: base + minute,
+        previousContentAt: base,
+      },
+      { type: 'TOOL_CALL_ARGS', toolCallId: 'call', delta: '{}', contentAt: base + 10 * minute },
+      {
+        type: 'TOOL_CALL_RESULT',
+        toolCallId: 'call',
+        content: 'done',
+        contentAt: base + 20 * minute,
+      },
+      {
+        type: 'TEXT_MESSAGE_CONTENT',
+        messageId: 'b',
+        delta: 'finished',
+        contentAt: base + 20 * minute,
+        previousContentAt: base + minute,
+      },
+    ]
+    const history: SessionMessage[] = [
+      {
+        role: 'assistant',
+        content: 'checking',
+        model: 'model',
+        tool_calls: [{ id: 'call', function: { name: 'read', arguments: '{}' } }],
+        extra: {
+          _message_uid: 'a',
+          _reply_run: 'r',
+          _content_timing: {
+            body: { start: base, end: base },
+            tools: { call: { start: base + minute, end: base + minute, previous: base } },
+          },
+        },
+      },
+      { role: 'tool', tool_call_id: 'call', content: 'done' },
+      {
+        role: 'assistant',
+        content: 'finished',
+        model: 'model',
+        extra: {
+          _message_uid: 'b',
+          _reply_run: 'r',
+          _content_timing: {
+            body: { start: base + 20 * minute, end: base + 20 * minute, previous: base + minute },
+          },
+        },
+      },
+    ]
+    const first = live(events)
+    expect(view(first.rows)).toEqual(view(mapSessionMessages(history, 'c')))
+    expect(view(live(events).rows)).toEqual(view(first.rows))
+    expect(conversationLabels(first.rows).at(-1)).toEqual({ showTime: true, hideLabel: true })
+  })
+
+  it('keeps a long thinking-to-tool gap before and after body content arrives', () => {
+    const events: AgUiEvent[] = [
+      { type: 'REASONING_START', messageId: 'a' },
+      {
+        type: 'REASONING_MESSAGE_CONTENT',
+        messageId: 'a:reasoning',
+        delta: 'thinking',
+        contentAt: base,
+      },
+      {
+        type: 'TOOL_CALL_START',
+        parentMessageId: 'a',
+        toolCallId: 'call',
+        toolCallName: 'read',
+        contentAt: base + 20 * minute,
+        previousContentAt: base,
+      },
+    ]
+    const stored = (content: string, end: number): SessionMessage[] => [
+      {
+        role: 'assistant',
+        content,
+        reasoning_content: 'thinking',
+        model: 'model',
+        tool_calls: [{ id: 'call', function: { name: 'read', arguments: '' } }],
+        extra: {
+          _message_uid: 'a',
+          _reply_run: 'r',
+          _content_timing: {
+            body: { start: base, end },
+            tools: { call: { start: base + 20 * minute, end: base + 20 * minute, previous: base } },
+          },
+        },
+      },
+    ]
+    const first = live(events)
+    expect(first.rows).toHaveLength(2)
+    expect(view(first.rows)).toEqual(view(mapSessionMessages(stored('', base), 'c')))
+    expect(conversationLabels(first.rows).map((l) => l.showTime)).toEqual([true, true])
+    const text: AgUiEvent = {
+      type: 'TEXT_MESSAGE_CONTENT',
+      messageId: 'a',
+      delta: 'answer',
+      contentAt: base + 21 * minute,
+    }
+    first.handler.handleEvent(text)
+    expect(view(first.rows)).toEqual(
+      view(mapSessionMessages(stored('answer', base + 21 * minute), 'c'))
+    )
+    expect(view(live([...events, text]).rows)).toEqual(view(first.rows))
+    expect(conversationLabels(first.rows).map((l) => l.showTime)).toEqual([true, true])
+  })
+
+  it('does not timestamp a waiting placeholder or divide continuous streaming', () => {
+    const { rows, handler } = live([])
+    expect(conversationLabels(rows)[0]?.showTime).toBe(false)
+    handler.handleEvent({
+      type: 'TEXT_MESSAGE_CONTENT',
+      messageId: 'a',
+      delta: 'one',
+      contentAt: base,
+    })
+    handler.handleEvent({
+      type: 'TEXT_MESSAGE_CONTENT',
+      messageId: 'a',
+      delta: 'two',
+      contentAt: base + 8 * minute,
+    })
+    handler.handleEvent({
+      type: 'TEXT_MESSAGE_CONTENT',
+      messageId: 'b',
+      delta: 'three',
+      contentAt: base + 8 * minute + 1,
+    })
+    expect(conversationLabels(rows).map((l) => l.showTime)).toEqual([true, false])
+  })
+
+  it('keeps notice delivery time on replay and renews the sender only on wake', () => {
+    for (const continues of [true, false]) {
+      const { rows } = live([
+        { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'checking', contentAt: base },
+        {
+          type: 'CUSTOM',
+          name: 'inbox_delivered',
+          value: {
+            inbox_id: 1,
+            kind: 'task_notification',
+            message_id: 'notice',
+            content_at: base + 20 * minute,
+            message: {
+              role: 'user',
+              content: 'done',
+              extra: { _continues_run: continues, _display: { system_reminder: true } },
+            },
+          },
+        },
+        {
+          type: 'TEXT_MESSAGE_CONTENT',
+          messageId: 'b',
+          delta: 'finished',
+          contentAt: base + 20 * minute + 1,
+          previousContentAt: base,
+        },
+      ])
+      expect(conversationLabels(rows).map((l) => l.showTime)).toEqual([true, true, false])
+      expect(conversationLabels(rows).at(-1)?.hideLabel).toBe(continues)
+    }
+  })
+})

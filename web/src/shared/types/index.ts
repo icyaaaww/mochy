@@ -1,0 +1,485 @@
+// JSON 可序列化值（用于收敛 unknown 过宽字段）
+export type JsonPrimitive = string | number | boolean | null
+// 注意：这里刻意不做递归定义（Record<string, JsonValue>）以避免在 Vue/Pinia 的深层类型展开中触发 TS2589。
+// 运行时如果需要校验 SSE payload，请使用 shared/api/sse/guards.ts 里的 parseAgUiEventPayload。
+export type JsonObject = Record<string, unknown>
+export type JsonArray = unknown[]
+export type JsonValue = JsonPrimitive | JsonObject | JsonArray
+
+// Theme 类型
+export type ThemeMode = 'light' | 'dark' | 'system'
+
+// Chat 相关类型
+export type ChatMessageRole = 'user' | 'system' | 'assistant' | 'tool'
+
+export interface RunAgentInputContentPart {
+  type: 'text' | 'binary' | 's3_key'
+  text?: string
+  data?: string
+  mimeType?: string
+  s3Key?: string
+}
+
+export interface RunAgentInputMessage {
+  id?: string
+  role: ChatMessageRole
+  content: string | RunAgentInputContentPart[]
+  name?: string
+  toolCallId?: string
+}
+
+export interface RunAgentInput {
+  threadId?: string
+  sessionId?: string
+  runId?: string
+  clientExecutorId?: string
+  clientInstanceId?: string
+  // User-machine mount: omitted = keep current, "" = unmount, "m-…" = mount.
+  machineId?: string
+  state?: Record<string, JsonValue>
+  messages: RunAgentInputMessage[]
+  tools?: JsonValue[]
+  context?: JsonValue[]
+  forwardedProps?: Record<string, JsonValue>
+  branchParentMessageId?: number
+  branchFromRoot?: boolean
+  // 重新生成：后端不再追加用户消息，截断到最后一条用户消息后重跑 LLM。
+  regenerate?: boolean
+  // 继续：不追加用户轮，从当前分支历史直接发起下一次模型调用。
+  continue?: boolean
+  // 与 continue 同用：换一个渠道继续，不再调用上一次运行的渠道。
+  switchChannel?: boolean
+  // 与 switchChannel 同用：换到用户指定的渠道（provider id），不填为下一个。
+  channel?: string
+}
+
+export interface ChatMessageRequest {
+  // 兼容旧命名，当前等价于 AG-UI RunAgentInput
+  threadId?: string
+  role: 'user' | 'system' | 'assistant' | 'tool'
+  content: string
+  model?: string
+  thinking?: boolean
+  name?: string
+  toolCallId?: string
+}
+
+export interface ToolCall {
+  id: string
+  type: string
+  function: {
+    name: string
+    arguments: string
+  }
+}
+
+export interface TokenUsage {
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+}
+
+export interface ResponseMeta {
+  finish_reason: string
+  usage?: TokenUsage
+}
+
+export interface ChatMessageResponse {
+  role: 'assistant'
+  content: string
+  tool_calls?: ToolCall[]
+  reasoning_content?: string
+  response_meta?: ResponseMeta
+}
+
+// --- Event interfaces ---
+// Hand-written to stay compatible with our backend's optional fields (SDK types
+// are stricter, e.g. RunStartedEvent.runId is required in SDK but optional here).
+
+export interface AgUiRunStartedEvent {
+  type: 'RUN_STARTED'
+  threadId: string
+  sessionId?: string
+  runId?: string
+  agentId?: string
+  mode?: 'agent' | 'chat'
+  agentName?: string
+  model?: string
+  /** Original run start time (RFC 3339), unchanged on resume. */
+  startedAt?: string
+  /** Resume streams only: the stream offset the server actually resumes from. */
+  resumeOffset?: number
+  /** Resume streams only: the stream head when the resume began. Its presence promises a
+   * CUSTOM replay_end once the backlog is written; that marker, not this number, ends
+   * the backlog (a chunk may encode to no event, so ids cannot tell). */
+  liveOffset?: number
+  /** Round resumes only: the message of the round the run ended last. History without
+   * it was read before that round ended, so the streamed round does not follow it. */
+  roundAfter?: string
+}
+
+export interface AgUiRunFinishedEvent {
+  type: 'RUN_FINISHED'
+  threadId?: string
+  runId?: string
+}
+
+export interface AgUiRunErrorEvent {
+  type: 'RUN_ERROR'
+  message: string
+  code?: string
+}
+
+export interface AgUiTextMessageStartEvent {
+  type: 'TEXT_MESSAGE_START'
+  messageId: string
+  role: ChatMessageRole
+  parentMessageId?: string
+}
+
+export interface AgUiTextMessageContentEvent {
+  type: 'TEXT_MESSAGE_CONTENT'
+  messageId: string
+  delta: string
+}
+
+export interface AgUiTextMessageEndEvent {
+  type: 'TEXT_MESSAGE_END'
+  messageId: string
+}
+
+export interface AgUiReasoningStartEvent {
+  type: 'REASONING_START'
+  messageId: string
+}
+
+export interface AgUiReasoningMessageStartEvent {
+  type: 'REASONING_MESSAGE_START'
+  messageId: string
+  role?: string
+}
+
+export interface AgUiReasoningMessageContentEvent {
+  type: 'REASONING_MESSAGE_CONTENT'
+  messageId: string
+  delta: string
+}
+
+export interface AgUiReasoningMessageEndEvent {
+  type: 'REASONING_MESSAGE_END'
+  messageId: string
+}
+
+export interface AgUiReasoningEndEvent {
+  type: 'REASONING_END'
+  messageId: string
+}
+
+export interface AgUiToolCallStartEvent {
+  type: 'TOOL_CALL_START'
+  toolCallId: string
+  toolCallName?: string
+  parentMessageId?: string
+}
+
+export interface AgUiToolCallArgsEvent {
+  type: 'TOOL_CALL_ARGS'
+  toolCallId: string
+  delta: string
+}
+
+export interface AgUiToolCallEndEvent {
+  type: 'TOOL_CALL_END'
+  toolCallId: string
+}
+
+export interface AgUiToolCallResultEvent {
+  type: 'TOOL_CALL_RESULT'
+  toolCallId: string
+  content: string
+}
+
+export interface ProviderFallbackInfo {
+  from_provider_id?: string
+  from_provider_name?: string
+  from_model?: string
+  to_provider_id?: string
+  to_provider_name?: string
+  to_model?: string
+  reason?: string
+  attempt?: number
+  /** The error that made the run leave the from channel. */
+  error?: string
+}
+
+export interface AgUiCustomEvent {
+  type: 'CUSTOM'
+  name: string
+  value?: unknown
+}
+
+export interface AgUiStepEvent {
+  type: 'STEP_STARTED' | 'STEP_FINISHED'
+  stepName: string
+}
+
+export interface AgUiActivitySnapshotEvent {
+  type: 'ACTIVITY_SNAPSHOT'
+  messageId: string
+  activityType: string
+  content: unknown
+  replace?: boolean
+}
+
+/** The first message the model still sees raw; earlier ones reach it only as a summary. */
+export interface ContextStart {
+  message_id: number
+  message_uid?: string
+}
+
+export type AgUiEvent = { contentAt?: number; previousContentAt?: number } & (
+  | AgUiRunStartedEvent
+  | AgUiRunFinishedEvent
+  | AgUiRunErrorEvent
+  | AgUiTextMessageStartEvent
+  | AgUiTextMessageContentEvent
+  | AgUiTextMessageEndEvent
+  | AgUiReasoningStartEvent
+  | AgUiReasoningMessageStartEvent
+  | AgUiReasoningMessageContentEvent
+  | AgUiReasoningMessageEndEvent
+  | AgUiReasoningEndEvent
+  | AgUiToolCallStartEvent
+  | AgUiToolCallArgsEvent
+  | AgUiToolCallEndEvent
+  | AgUiToolCallResultEvent
+  | AgUiCustomEvent
+  | AgUiStepEvent
+  | AgUiActivitySnapshotEvent
+)
+
+/**
+ * How a run stopped on its model's channels. channel_failed: switching is manual,
+ * the run's channel is spent and another is left (the run waits for the user).
+ * all_channels_failed: no channel is left. Any other failure has none.
+ */
+export type RunStopKind = 'channel_failed' | 'all_channels_failed'
+/** The run_stopped event's value, and a failed run's stop in the activity feed. */
+export interface RunStop {
+  kind: RunStopKind
+  /** The channel the run stopped on: its display name and provider id. */
+  channel: string
+  provider_id: string
+  /** The stopping error's text, as the run's RUN_ERROR carries it. */
+  error: string
+  /** RFC3339: when the run stopped. */
+  at: string
+}
+
+// 会话活动：按树带出条目与 run 状态
+export interface ActivityRun {
+  run_id: string
+  session_id: string
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
+  final_message_id: number
+  /** A failed run that stopped on its channels. */
+  stop?: RunStop
+}
+/** A branch's run state. */
+export interface RunState {
+  marked_unread?: boolean
+  running: boolean
+  has_unread: boolean
+  active_run?: ActivityRun
+  latest_run?: ActivityRun
+  unread_runs: ActivityRun[]
+}
+/** Who wrote a reply: a model, or in agent mode an agent (agent_id, absent for an
+ * unsaved one) running a model. */
+export interface Responder {
+  mode?: string
+  model?: string
+  agent_id?: string
+}
+
+// Who started a branch. An agent-started one (a sub-agent) names the branch whose
+// run started it: the first branch of a new tree, or a fork in the parent's tree.
+export interface SessionOrigin {
+  kind: 'user' | 'agent' | (string & {})
+  parent_tree_id?: string
+  parent_session_id?: string
+  root_tree_id?: string
+  depth?: number
+  spawned_by_tool_call_id?: string
+  spawned_by_agent_id?: string
+  spawned_by_agent_name?: string
+  task?: string
+}
+
+/** One list entry: a leaf branch, or a branch a run is still writing. */
+export interface BranchActivity extends RunState {
+  session_id: string
+  tree_id: string
+  title: string
+  last_message: string
+  pinned: boolean
+  updated_at: string
+  /** The latest distinct responders on the branch's path, oldest first. */
+  responders?: Responder[]
+  origin?: SessionOrigin
+  /** The line the entry lists under within its tree; absent: a line of its own. */
+  group?: string
+  /** The line's own row. */
+  primary?: boolean
+  /** The last message on the branch's path: its own tail, or, before it has a
+   * message of its own (a retry), the one it grows from. Absent: none yet. */
+  path_end?: number
+}
+/** A tree's activity: the version ordering its updates, and its entries,
+ * which replace the client's entries for the tree wholesale. */
+export interface TreeActivity {
+  deleted?: boolean
+  version: number
+  branches: BranchActivity[]
+}
+/** An entry's run state, at the version of its tree. */
+export interface ConversationActivity extends RunState {
+  version: number
+}
+
+export interface SessionToolCall {
+  id: string
+  type?: string
+  function: { name: string; arguments: string }
+}
+
+export interface SessionMessage {
+  id?: number
+  role: 'user' | 'assistant' | 'system' | 'tool'
+  content: string
+  parent_id?: number
+  reasoning_content?: string
+  model?: string // 仅助手消息有值
+  mode?: 'agent' | 'chat'
+  agent_id?: string // 生成此消息的 agent ID
+  agent_name?: string // agent 名称（LEFT JOIN 解析）
+  session?: string
+  starts_branch?: boolean
+  branch?: SessionMessageBranchInfo
+  tool_calls?: SessionToolCall[]
+  tool_call_id?: string
+  user_input_multi_content?: SessionMessageInputPart[]
+  assistant_output_multi_content?: SessionMessageOutputPart[]
+  created_at?: string // 消息创建时间
+  extra?: Record<string, unknown>
+  response_meta?: { finish_reason?: string; usage?: unknown }
+}
+
+export interface SessionMessageImagePart {
+  base64data?: string
+  url?: string
+  mime_type?: string
+  extra?: { s3_key?: string }
+}
+
+export interface SessionMessageInputPart {
+  type: string
+  text?: string
+  image?: SessionMessageImagePart
+}
+
+export interface SessionMessageOutputPart {
+  text?: string
+  type: string
+  image?: SessionMessageImagePart
+}
+
+export interface SessionMessageBranchOption {
+  message_id: number
+  session_id: string
+}
+
+export interface SessionMessageBranchInfo {
+  current: number
+  total: number
+  options: SessionMessageBranchOption[]
+}
+
+export interface SessionMessagesResponse {
+  messages: SessionMessage[]
+  /** Absent until the conversation was compacted. */
+  context_start?: ContextStart
+}
+
+export interface ActiveRunInfo {
+  threadId: string
+  runId: string
+  agentId?: string
+  mode?: 'agent' | 'chat'
+  agentName?: string
+  userId?: string
+  startedAt: string
+}
+
+export interface ActiveRunListResponse {
+  runs: ActiveRunInfo[]
+}
+
+export interface CancelRunResponse {
+  status: 'cancelled'
+}
+
+// Session inbox: a turn queued while the conversation runs, delivered at the
+// next model-call boundary (POST/DELETE /sessions/{id}/inbox).
+export interface QueuedMessageResponse {
+  id: number
+  message: SessionMessage
+  deliver?: InboxDelivery
+  submission_id?: string
+  status?: 'pending' | 'delivered' | 'withdrawn'
+  message_id?: string
+}
+
+export interface InboxSnapshotResponse {
+  items: QueuedMessageResponse[]
+}
+
+// When a queued turn is delivered: at the next model call (default) or after
+// the run ends. "now" is a request only: next call, with the running tool
+// calls moved to the background so that call happens at once.
+export type InboxDelivery = 'next_call' | 'run_end'
+export type InboxDeliveryRequest = InboxDelivery | 'now'
+
+// Live view of a delivered or withdrawn inbox item (CUSTOM inbox_delivered /
+// inbox_withdrawn).
+export interface InboxEntry {
+  content_at?: number
+  inbox_id: number
+  submission_id?: string
+  kind: 'user_message' | 'task_notification'
+  message_id?: string
+  message?: SessionMessage
+}
+
+// 认证类型
+export interface UserInfo {
+  sub: string // OIDC 用户 ID
+  email?: string
+  name?: string
+  preferred_username?: string
+  is_admin?: boolean // 后端 /userinfo 注入；非 OIDC claim
+  // OIDC claims/扩展字段可能非常自由；这里保持 unknown，避免与 Vue 的深层类型展开产生冲突。
+  [key: string]: unknown
+}
+
+export interface AuthState {
+  isAuthenticated: boolean
+  isLoading: boolean
+  user: UserInfo | null
+  error: string | null
+}
+
+export interface QueuedTurnResponse extends QueuedMessageResponse {
+  threadId: string
+  sessionId: string
+}

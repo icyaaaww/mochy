@@ -1,0 +1,73 @@
+package app_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	runapp "github.com/mochyai/mochy/internal/run/app"
+	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/store"
+)
+
+// The run end Tx calls every registered "run ended" reaction once, in
+// order, with the run's identities and the model its config ran, in that
+// Tx. A failing reaction rolls the whole end back; a replayed end calls
+// none.
+func TestRunEndedReactions(t *testing.T) {
+	t.Parallel()
+	both(t, func(t *testing.T, d fx) {
+		w, in := claimed(t, d, "1", time.Minute)
+		var calls []string
+		var got []rundomain.RunEnded
+		var fail error
+		record := func(name string) runapp.OnRunEnded {
+			return func(_ context.Context, tx store.Tx, e rundomain.RunEnded) error {
+				if tx == nil {
+					t.Error("reaction without the run end Tx")
+				}
+				calls, got = append(calls, name), append(got, e)
+				return fail
+			}
+		}
+		d.RunEnded = []runapp.OnRunEnded{record("a"), record("b")}
+
+		fail = errors.New("boom")
+		err := d.EndRun(ctx, endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Completed()))
+		if !errors.Is(err, fail) {
+			t.Fatalf("Commit with a failing reaction = %v, want it", err)
+		}
+		if r, _ := d.Runs.Get(ctx, w.Ref.Run); r.Ended() {
+			t.Fatal("a failing reaction left the run ended")
+		}
+
+		fail, calls, got = nil, nil, nil
+		p := endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Completed())
+		body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Model: "m1", Mode: agentdomain.ModeAgent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Run.Config.Body = body
+		if err := d.EndRun(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 2 || calls[0] != "a" || calls[1] != "b" {
+			t.Fatalf("reactions ran %v, want a then b", calls)
+		}
+		want := rundomain.RunEnded{Run: w.Ref.Run, Owner: owner, Branch: w.Branch, Kind: rundomain.KindUser, Model: "m1"}
+		if got[0] != want {
+			t.Fatalf("reaction got %+v, want %+v", got[0], want)
+		}
+
+		calls = nil
+		if err := d.EndRun(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("a replayed end ran %v", calls)
+		}
+	})
+}

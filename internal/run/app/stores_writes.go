@@ -1,0 +1,113 @@
+package app
+
+import (
+	"context"
+
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	actdomain "github.com/mochyai/mochy/internal/activity/domain"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/store"
+	workapp "github.com/mochyai/mochy/internal/work/app"
+	workdomain "github.com/mochyai/mochy/internal/work/domain"
+)
+
+// recordStarted lists r's start.
+func (s Stores) recordStarted(l *actapp.Listing, r domain.Record) {
+	l.Add(startedFact(r, s.Clock.Now()))
+}
+
+// recordEnded lists r's end with outcome o and wakes its branch in the
+// Tx: inbox items may still wait there.
+func (s Stores) recordEnded(ctx context.Context, l *actapp.Listing, r domain.Record, o execdomain.Outcome, stop *wire.RunStop) error {
+	l.Add(endedFact(r, o, stop))
+	return s.enqueueWake(ctx, l.Tx(), WakeJob{Kind: WakeBranch, Owner: r.Owner, Branch: r.Branch})
+}
+
+// conv is conversation's Repos of l's Tx, its facts going to l.
+func (s Stores) conv(l *actapp.Listing) convapp.Repos {
+	return s.Conversation.Bind(l.Tx(), convapp.Listed{List: l, Clock: s.Clock})
+}
+
+// convDelegating is conv for the admission that forks the branch of p's
+// delegated run: its fork is listed with where it came from.
+func (s Stores) convDelegating(l *actapp.Listing, p AdmissionPlan) convapp.Repos {
+	if p.Run == nil || p.Run.Lineage.Parent == nil {
+		return s.conv(l)
+	}
+	parent, call := *p.Run.Lineage.Parent, p.ToolCall
+	spawn := func(ctx context.Context) (*actdomain.Spawn, error) {
+		sp, err := Spawn(ctx, s.BindRuns(l.Tx()), parent, call)
+		if sp != nil && p.Delegate != nil {
+			// The card finds its sub-agent by the call's model id.
+			sp.ToolCall, sp.AgentID, sp.Task = p.Delegate.Call, p.Delegate.Agent, p.Delegate.Title
+		}
+		return sp, err
+	}
+	return s.Conversation.Bind(l.Tx(), convapp.Listed{List: l, Clock: s.Clock, Spawn: spawn})
+}
+
+// inbox is inbox's Repos of l's Tx, its facts going to l.
+func (s Stores) inbox(l *actapp.Listing) inboxapp.Repos {
+	return s.Inbox.Bind(l.Tx(), inboxapp.Listed{List: l})
+}
+
+// queueInput puts in into the branch inbox in l's Tx and, when it inserted
+// a new item, enqueues run.wake for the branch in the same Tx, under the
+// wake job's dedupe key. A new SendNow Turn
+// supersedes the questions it replaces; their roots
+// are locked before the item is written. A Turn is checked against the
+// branch's pending items under the branch row's lock, so concurrent
+// writers cannot all fit the last slot (the old session lock).
+func (s Stores) queueInput(ctx context.Context, l *actapp.Listing, in inboxapp.NewItem) (inboxdomain.Item, bool, error) {
+	qs := s.Questions()
+	var pending []inboxapp.Asked
+	if inboxdomain.Superseding(in.Kind, in.Mode) {
+		var err error
+		if pending, err = qs.LockBranchPendingIn(ctx, l, in.Branch); err != nil {
+			return inboxdomain.Item{}, false, err
+		}
+	}
+	if in.Kind == inboxdomain.Turn {
+		if err := s.conv(l).Branches().LockBranch(ctx, in.Branch); err != nil {
+			return inboxdomain.Item{}, false, err
+		}
+	}
+	it, inserted, err := inboxapp.EnqueueIn(ctx, s.inbox(l), s.Clock.Now(), in)
+	if err != nil || !inserted {
+		return it, inserted, err
+	}
+	if err := qs.SupersededByIn(ctx, l, it, pending); err != nil {
+		return it, inserted, err
+	}
+	return it, inserted, s.wakeBranch(ctx, l.Tx(), in.Owner, in.Branch)
+}
+
+// wakeBranch enqueues the run.wake of branch b in tx.
+func (s Stores) wakeBranch(ctx context.Context, tx store.Tx, owner kernel.OwnerID, b kernel.BranchID) error {
+	return s.enqueueWake(ctx, tx, WakeJob{Kind: WakeBranch, Owner: owner, Branch: b})
+}
+
+// enqueueWake enqueues run.wake j in tx under its dedupe key; a live item
+// under the key is woken instead.
+func (s Stores) enqueueWake(ctx context.Context, tx store.Tx, j WakeJob) error {
+	payload, err := EncodeWake(j)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.Work.EnqueueTx(ctx, tx, workapp.EnqueueReq{Kind: KindWake,
+		Key: workdomain.DedupeKey(j.DedupeKey()), Payload: payload})
+	return err
+}
+
+// wake wakes the work item that drives e, in its own Tx; idempotent.
+func (s Stores) wake(ctx context.Context, e kernel.ExecID) error {
+	return s.inTx(ctx, func(ctx context.Context, tx store.Tx, _ *actapp.Listing) error {
+		return s.Exec.WakeIn(ctx, s.Exec.Unit(tx), e)
+	})
+}

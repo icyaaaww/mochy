@@ -1,0 +1,427 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/store"
+)
+
+// Admission holds the admission use cases: Send, AdmitRun, ContinueRun.
+type Admission struct {
+	runs     RunStore
+	branches BranchReader
+	config   ConfigResolver
+	stores   Stores
+	clock    kernel.Clock
+	keys     ImageKeys
+	models   ImageModels
+	first    FirstAttempt
+	mounts   *envapp.SessionMachine
+}
+
+// NewAdmission admits on s's stores; runs and branches are the reads
+// outside a Tx; keys and models check a message's images.
+func NewAdmission(runs RunStore, branches BranchReader, config ConfigResolver, s Stores, keys ImageKeys, models ImageModels, opts ...Option) *Admission {
+	a := &Admission{runs: runs, branches: branches, config: config, stores: s, clock: s.Clock, keys: keys, models: models}
+	for _, o := range opts {
+		o(a)
+	}
+	return a
+}
+
+// Option configures an Admission beyond its required ports.
+type Option func(*Admission)
+
+// AdmitOutput reports the admitted (or replayed) run. Queued means the
+// message went to the inbox of a busy branch as receipt Item and no run was
+// admitted; Run and Exec are then empty. Replayed means an earlier request
+// under the same key admitted the run or queued the receipt.
+type AdmitOutput struct {
+	Run      kernel.RunID
+	Exec     kernel.ExecID
+	Tree     kernel.TreeID
+	Branch   kernel.BranchID
+	Item     string
+	Queued   bool
+	Replayed bool
+}
+
+// SendInput posts a user message to an existing branch. ClientID is the
+// client's id of the message, stored with it. Queue stores the message as
+// a pending turn even on an idle branch, for a wake run to deliver: the
+// old inbox route, and a send while the process drains.
+type SendInput struct {
+	Branch   kernel.BranchID
+	Key      domain.AdmitKey
+	Message  *msg.Message
+	ClientID string
+	Agent    *AgentSelection
+	Queue    bool
+	// Mount is the machine the message mounts: nil keeps the mount, "" unmounts.
+	Mount *kernel.MachineID
+}
+
+// Send admits a run on an idle branch or queues the message for the run
+// already writing it.
+func (a *Admission) Send(ctx context.Context, p kernel.Principal, in SendInput) (AdmitOutput, error) {
+	return a.admit(ctx, sendAdmission(p, in))
+}
+
+// sendAdmission is the admission of a Send; SendNow hashes the same input,
+// so a key retried across the two is the same request.
+func sendAdmission(p kernel.Principal, in SendInput) admission {
+	return admission{owner: p.Owner, target: domain.ExistingBranch(in.Branch), kind: domain.KindUser,
+		key: in.Key, message: in.Message, clientID: in.ClientID, agent: in.Agent, queueIfBusy: true, queue: in.Queue,
+		mount: in.Mount}
+}
+
+// AdmitRunInput starts a run on a new tree or on a fork; ClientID is that
+// of SendInput. Queue, on a new tree only, opens the tree with the message
+// as a pending turn and admits no run, as SendInput's Queue.
+type AdmitRunInput struct {
+	Target   domain.AdmitTarget
+	Key      domain.AdmitKey
+	Message  *msg.Message
+	ClientID string
+	Agent    *AgentSelection
+	Queue    bool
+	// Mount is the machine the message mounts: nil keeps the mount, "" unmounts.
+	Mount *kernel.MachineID
+}
+
+func (a *Admission) AdmitRun(ctx context.Context, p kernel.Principal, in AdmitRunInput) (AdmitOutput, error) {
+	if in.Target.Kind != domain.TargetFork && in.Target.Kind != domain.TargetNewTree ||
+		in.Queue && in.Target.Kind != domain.TargetNewTree {
+		return AdmitOutput{}, fmt.Errorf("%w: AdmitRun target %q", domain.ErrInvalidRun, in.Target.Kind)
+	}
+	return a.admit(ctx, admission{owner: p.Owner, target: in.Target, kind: domain.KindUser,
+		key: in.Key, message: in.Message, clientID: in.ClientID, agent: in.Agent, queue: in.Queue, mount: in.Mount})
+}
+
+// RegenerateInput reruns Branch on a new branch of its tree, appending no
+// message: forked at the user node numbered AtNo, or at Branch's last
+// visible user node when AtNo is 0. A non-empty Tree must be Branch's
+// (domain.ErrForbidden). A nil Agent reuses the config of Branch's last run.
+type RegenerateInput struct {
+	Branch kernel.BranchID
+	Tree   kernel.TreeID
+	AtNo   int64
+	Key    domain.AdmitKey
+	Agent  *AgentSelection
+	Mount  *kernel.MachineID
+}
+
+// Regenerate admits the run of a regeneration. With no anchor, a branch
+// without a visible user node is domain.ErrNoUserMessage.
+func (a *Admission) Regenerate(ctx context.Context, p kernel.Principal, in RegenerateInput) (AdmitOutput, error) {
+	if in.Branch == "" {
+		return AdmitOutput{}, domain.ErrRegenerateNeedsBranch
+	}
+	return a.admit(ctx, admission{owner: p.Owner, target: domain.Regenerate(in.Branch, in.Tree, in.AtNo),
+		kind: domain.KindRegenerate, key: in.Key, agent: in.Agent, mount: in.Mount})
+}
+
+// ContinueInput continues a branch. A nil Agent reuses the config of the
+// branch's last run; a selection is resolved as for a send.
+type ContinueInput struct {
+	Branch kernel.BranchID
+	Key    domain.AdmitKey
+	Agent  *AgentSelection
+	Mount  *kernel.MachineID
+}
+
+// ContinueWith starts a run with no new message on a branch whose last run
+// was stopped, failed or ran out of budget.
+func (a *Admission) ContinueWith(ctx context.Context, p kernel.Principal, in ContinueInput) (AdmitOutput, error) {
+	return a.admit(ctx, admission{owner: p.Owner, target: domain.ExistingBranch(in.Branch), kind: domain.KindContinue,
+		key: in.Key, agent: in.Agent, mount: in.Mount})
+}
+
+// ContinueRun is ContinueWith reusing the last run's config.
+func (a *Admission) ContinueRun(ctx context.Context, p kernel.Principal, b kernel.BranchID, key domain.AdmitKey) (AdmitOutput, error) {
+	return a.ContinueWith(ctx, p, ContinueInput{Branch: b, Key: key})
+}
+
+type admission struct {
+	owner       kernel.OwnerID
+	target      domain.AdmitTarget
+	kind        domain.RunKind
+	key         domain.AdmitKey
+	message     *msg.Message
+	clientID    string
+	agent       *AgentSelection
+	queueIfBusy bool
+	// queue stores the message as a pending turn and admits no run.
+	queue bool
+	// config, when set, is the run's config as is (a wake chose it).
+	config *domain.ConfigSnapshot
+	// wokenFor is the newest pending inbox Seq a wake admits for.
+	wokenFor int64
+	// mount is the machine the request mounts on the run's branch: nil
+	// keeps the mount, "" unmounts. sendMount, when set, is a mount change
+	// already prepared when the turn was queued.
+	mount     *kernel.MachineID
+	sendMount *envapp.SendMount
+}
+
+// admit retries once, in every mode, when a concurrent admission won the
+// key or the slot: the second pass replays the winner, queues behind it,
+// or, when another run holds the slot, reports it busy. A waiting item the
+// admission claimed but another Tx changed meanwhile retries too.
+func (a *Admission) admit(ctx context.Context, in admission) (AdmitOutput, error) {
+	hash, err := requestHash(in)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	out, err := a.admitOnce(ctx, in, hash)
+	if errors.Is(err, ErrAdmitKeyTaken) || errors.Is(err, domain.ErrSlotBusy) || errors.Is(err, store.ErrVersionConflict) {
+		out, err = a.admitOnce(ctx, in, hash)
+	}
+	return out, err
+}
+
+func (a *Admission) admitOnce(ctx context.Context, in admission, hash []byte) (AdmitOutput, error) {
+	hasImage, err := a.checkImages(ctx, in.owner, in.message)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	req := domain.AdmitRequest{Owner: in.owner, Target: in.target, AdmitKey: in.key, RequestHash: hash, Kind: in.kind,
+		WokenFor: in.wokenFor}
+	existing, err := a.runs.ByAdmitKey(ctx, in.owner, in.key)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	if r, err := domain.MatchAdmitKey(existing, req); err != nil || r != nil {
+		return replayed(r), err
+	}
+	at, active, status, err := a.place(ctx, in.owner, in.target)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	plan := AdmissionPlan{Owner: in.owner, Branch: at.Branch, Tree: at.Tree, Key: in.key, RequestHash: hash,
+		Target: in.target, Message: in.message, ClientID: in.clientID, QueueIfBusy: in.queueIfBusy, First: a.first}
+	if in.sendMount != nil {
+		plan.Mount = in.sendMount
+	} else if plan.Mount, err = a.prepareMount(ctx, in); err != nil {
+		return AdmitOutput{}, err
+	}
+	if domain.ClientKeyed(in.kind) {
+		at.Exec = domain.UserRootExec(in.owner, in.key)
+		plan.Stop = StopRef{Owner: in.owner, Exec: at.Exec}
+	}
+	d := domain.SendAdmit
+	if in.queueIfBusy {
+		if d, err = domain.DecideSend(active, status); err != nil {
+			return AdmitOutput{}, err
+		}
+	}
+	// A message queued on a busy branch keeps the config its request
+	// resolved, for the wake run that may deliver it (commits-5#23).
+	if req.Config, err = a.configOf(ctx, in, configBranch(in.target, at.Branch), active); err != nil {
+		return AdmitOutput{}, err
+	}
+	if hasImage {
+		if err := a.checkModel(ctx, in.owner, req.Config); err != nil {
+			return AdmitOutput{}, err
+		}
+	}
+	plan.Config = req.Config
+	if d == domain.SendEnqueue || in.queue {
+		return a.commitQueued(ctx, plan)
+	}
+	r, err := domain.Admit(req, at, active, status, a.clock.Now())
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	plan.Run, plan.WorkItemID, plan.RootBranch = &r, mintID("w"), r.Lineage.RootBranch
+	c, err := a.stores.Admit(ctx, plan)
+	if errors.Is(err, ErrBranchHeld) && plan.Message != nil {
+		// The branch's writer key is held with no run active: the message
+		// waits in the inbox for the wake its queuing enqueues.
+		plan.Run = nil
+		return a.commitQueued(ctx, plan)
+	}
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	if c.Queued {
+		return receipt(plan, c), nil
+	}
+	return AdmitOutput{Run: r.ID, Exec: r.Exec(), Tree: r.Tree, Branch: r.Branch}, nil
+}
+
+// configOf is the run's config: a continue checks the branch tail can
+// continue, before it takes the slot, and with no selection reuses its last
+// run's; anything else resolves the selection.
+func (a *Admission) configOf(ctx context.Context, in admission, b kernel.BranchID, active *domain.Record) (domain.ConfigSnapshot, error) {
+	if in.config != nil {
+		return *in.config, nil
+	}
+	if in.kind == domain.KindContinue {
+		last, err := a.runs.Last(ctx, b)
+		if err != nil {
+			return domain.ConfigSnapshot{}, err
+		}
+		// A last run that has not ended holds the slot, even when active
+		// was read before it was admitted.
+		if active == nil && last != nil && !last.Ended() {
+			active = last
+		}
+		tail, err := a.branches.Tail(ctx, b)
+		if err != nil {
+			return domain.ConfigSnapshot{}, err
+		}
+		if err := domain.CanContinue(tail, active); err != nil {
+			return domain.ConfigSnapshot{}, err
+		}
+		if in.agent == nil && last != nil {
+			return last.Config, nil
+		}
+	}
+	return a.config.Resolve(ctx, in.owner, b, in.agent)
+}
+
+func (a *Admission) commitQueued(ctx context.Context, plan AdmissionPlan) (AdmitOutput, error) {
+	c, err := a.stores.Admit(ctx, plan)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	return receipt(plan, c), nil
+}
+
+// receipt is a queued admission. On an existing branch the request hash
+// names it, so a replay's is the plan's; a new tree is minted again on
+// each try, so the Tx reports the replayed item's.
+func receipt(plan AdmissionPlan, c AdmitCommitted) AdmitOutput {
+	out := AdmitOutput{Tree: plan.Tree, Branch: plan.Branch, Item: c.Item, Queued: true, Replayed: c.Replayed}
+	if c.Branch != "" {
+		out.Tree, out.Branch = c.Tree, c.Branch
+	}
+	return out
+}
+
+// place mints the run's identity and reads the branch it will write. The
+// branch a request names, or the tree it forks, must be owner's
+// (domain.CheckOwner), checked before anything else is read for it. Fork
+// and NewTree write a branch that does not exist yet.
+func (a *Admission) place(ctx context.Context, owner kernel.OwnerID, t domain.AdmitTarget) (domain.Placement, *domain.Record, convdomain.BranchStatus, error) {
+	at := domain.Placement{Exec: kernel.ExecID(mintID("x"))}
+	switch t.Kind {
+	case domain.TargetExisting:
+		st, err := branchStatus(ctx, a.branches, owner, t.Branch)
+		if err != nil {
+			return at, nil, st, err
+		}
+		active, err := a.runs.Active(ctx, t.Branch)
+		at.Tree, at.Branch = st.Tree, t.Branch
+		return at, active, st, err
+	case domain.TargetRegenerate:
+		st, err := branchStatus(ctx, a.branches, owner, t.Branch)
+		if err != nil {
+			return at, nil, st, err
+		}
+		if st.Deleted {
+			return at, nil, st, wire.ErrBranchDeleted
+		}
+		if t.Tree != "" && t.Tree != st.Tree {
+			return at, nil, st, fmt.Errorf("%w: tree %s is not branch %s's", domain.ErrForbidden, t.Tree, t.Branch)
+		}
+		at.Tree, at.Branch = st.Tree, kernel.BranchID(mintID("b"))
+	case domain.TargetFork:
+		o, err := a.branches.TreeOwner(ctx, t.Tree)
+		if err == nil {
+			err = domain.CheckOwner(owner, o)
+		}
+		if err != nil {
+			return at, nil, convdomain.BranchStatus{}, fmt.Errorf("tree %s: %w", t.Tree, err)
+		}
+		at.Tree, at.Branch = t.Tree, kernel.BranchID(mintID("b"))
+	case domain.TargetNewTree:
+		at.Tree, at.Branch = kernel.TreeID(mintID("t")), kernel.BranchID(mintID("b"))
+	default:
+		return at, nil, convdomain.BranchStatus{}, fmt.Errorf("%w: target %q", domain.ErrInvalidRun, t.Kind)
+	}
+	return at, nil, convdomain.BranchStatus{Tree: at.Tree}, nil
+}
+
+// configBranch is the branch whose last run a nil selection reuses: a
+// regeneration's source branch, else the branch the run writes.
+func configBranch(t domain.AdmitTarget, b kernel.BranchID) kernel.BranchID {
+	if t.Kind == domain.TargetRegenerate {
+		return t.Branch
+	}
+	return b
+}
+
+func replayed(r *domain.Record) AdmitOutput {
+	if r == nil {
+		return AdmitOutput{}
+	}
+	return AdmitOutput{Run: r.ID, Exec: r.Exec(), Tree: r.Tree, Branch: r.Branch, Replayed: true}
+}
+
+// requestHash covers the client input only, never the resolved snapshot.
+func requestHash(in admission) ([]byte, error) {
+	b, err := json.Marshal(struct {
+		Kind     domain.RunKind
+		Target   domain.AdmitTarget
+		Message  *msg.Message
+		ClientID string `json:",omitempty"`
+		Agent    *AgentSelection
+	}{in.kind, in.target, in.message, in.clientID, in.agent})
+	if err != nil {
+		return nil, fmt.Errorf("run: hash request: %w", err)
+	}
+	h := sha256.Sum256(b)
+	return h[:], nil
+}
+
+// mintID returns a random ID with a one-letter kind prefix.
+func mintID(prefix string) string {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
+	return prefix + hex.EncodeToString(b[:])
+}
+
+// branchStatus is b's status; a branch owner does not own is
+// domain.ErrForbidden, deleted or not.
+func branchStatus(ctx context.Context, r BranchReader, owner kernel.OwnerID, b kernel.BranchID) (convdomain.BranchStatus, error) {
+	st, err := r.Status(ctx, b)
+	if err != nil {
+		return convdomain.BranchStatus{}, err
+	}
+	if err := domain.CheckOwner(owner, st.Owner); err != nil {
+		return convdomain.BranchStatus{}, fmt.Errorf("%w: branch %s", err, b)
+	}
+	return st, nil
+}
+
+// WithMounts lets a request mount or unmount a machine with the run it
+// admits; without it such a request is refused as a foreign machine.
+func WithMounts(m *envapp.SessionMachine) Option { return func(a *Admission) { a.mounts = m } }
+
+// prepareMount checks the mount in asks for before anything is written, so
+// a refused one changes nothing.
+func (a *Admission) prepareMount(ctx context.Context, in admission) (*envapp.SendMount, error) {
+	if in.mount == nil {
+		return nil, nil
+	}
+	if a.mounts == nil {
+		return nil, envdomain.ErrForeignOwner
+	}
+	m, err := a.mounts.Prepare(ctx, kernel.Principal{Owner: in.owner}, *in.mount)
+	return &m, err
+}

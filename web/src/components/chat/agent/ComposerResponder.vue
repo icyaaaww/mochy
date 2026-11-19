@@ -1,0 +1,891 @@
+<script setup lang="ts">
+// Who answers the next turn: one pill names it, sliding it switches Agent/Chat, and its
+// menu shows the containment: Agent presets, then the model the current preset uses.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  Bookmark,
+  MessageSquare,
+  Check,
+  ChevronUp,
+  Loader2,
+  RotateCcw,
+  Settings,
+} from '@/shared/icons'
+import AgentSymbol from '../AgentSymbol.vue'
+import ModelAvatar from '../ModelAvatar.vue'
+import { TEMPORARY_ID } from '@/features/agent/composables/useAgentSession'
+import type { WorkMode } from '@/features/agent/sessionTypes'
+import { responderAvatars } from '@/features/chat/utils/responders'
+import { layoutSize, sharedSpring, type SpringOwner } from '@/shared/motion/sharedSpring'
+const model = defineModel<string>('model', { required: true })
+const props = defineProps<{
+  activeId: string
+  currentName: string
+  mode: WorkMode
+  modified: boolean
+  models: { id: string; name: string }[]
+  instances: { id: string; name: string; status: string; model: string }[]
+  /** Why the pill can't be used now; a frosted veil over it says so in place of text. */
+  state?: 'loading' | 'failed'
+  /** The settings entry's text: it names what it opens. */
+  settingsLabel: string
+}>()
+const emit = defineEmits<{
+  retry: []
+  select: [id: string]
+  save: []
+  reset: []
+  'mode-change': [mode: WorkMode]
+  'open-settings': []
+}>()
+const open = ref(false)
+const root = ref<HTMLElement>()
+const thumb = ref<HTMLButtonElement>()
+const chosen = computed(() => props.models.find((m) => m.id === model.value))
+// The pill's avatar is the next reply's sender, by the message sender's rule. With no model
+// chosen there is no sender yet: an empty slot with the mode's icon in gray, like the label.
+const avatars = computed(() =>
+  responderAvatars([{ mode: props.mode, model: model.value, agent_id: props.activeId }])
+)
+// A saved preset is named by the preset; the temporary agent is just this model with
+// default abilities, so the model name says more than "临时 Agent".
+const label = computed(() => {
+  if (!chosen.value) return ''
+  return props.mode === 'agent' && props.activeId !== TEMPORARY_ID
+    ? props.currentName
+    : chosen.value.name
+})
+// Nothing chosen yet invites a choice; a model that is gone, or none to pick, reads "--".
+const emptyLabel = computed(() => (props.models.length && !model.value ? '选择模型' : '--'))
+const spokenLabel = computed(() => {
+  if (label.value) return label.value
+  if (!props.models.length) return '无可用模型'
+  return model.value ? '所选模型不可用' : '未选择模型'
+})
+let pointerStart: number | null = null
+let pointerX = 0
+let dragged = false
+const dragOffset = ref(0)
+const slideDistance = 22
+const dragProgress = computed(() => Math.abs(dragOffset.value) / slideDistance)
+const dragPeekMode = computed<WorkMode>(() => (props.mode === 'agent' ? 'chat' : 'agent'))
+const glass = ref<HTMLElement>()
+const modeEffect = ref<{ mode: WorkMode; progress: number } | null>(null)
+let effectTimer: ReturnType<typeof setTimeout> | undefined
+function revealMode(mode: WorkMode, progress = 0) {
+  clearTimeout(effectTimer)
+  modeEffect.value = { mode, progress }
+  // Repeated switches restart the effect without replacing the glass or its icon.
+  nextTick(() =>
+    glass.value?.getAnimations?.({ subtree: true }).forEach((effect) => {
+      effect.currentTime = 0
+    })
+  )
+  effectTimer = setTimeout(() => {
+    modeEffect.value = null
+  }, 650)
+}
+watch(
+  () => props.mode,
+  (mode) => {
+    open.value = false
+    if (modeEffect.value?.mode !== mode) revealMode(mode)
+    dragOffset.value = 0
+  }
+)
+// The pill eases to its label's width whenever what it shows changes (a pick, the mode, a
+// rename on save, the unsaved-changes dot), on the layout spring: from the width on screen
+// and its speed, so a change mid-motion bends it instead of restarting it. At rest the width
+// is the natural one again.
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+const widthOwner: SpringOwner = {
+  onRest: () => {
+    if (thumb.value) thumb.value.style.width = ''
+  },
+}
+// The width last laid out, read before a content change lays the pill out anew.
+let paintedWidth: number | undefined
+let sizes: ResizeObserver | undefined
+let contents: MutationObserver | undefined
+function followWidth(button: HTMLElement) {
+  if (paintedWidth === undefined || reduceMotion.matches) return
+  const moving = button.style.width
+  button.style.width = ''
+  const to = layoutSize(button).width
+  button.style.width = moving || `${paintedWidth}px`
+  sharedSpring(button, 'width').to({ width: to }, widthOwner, { width: paintedWidth })
+}
+onMounted(() => {
+  const button = thumb.value
+  if (!button) return
+  sizes = new ResizeObserver(() => {
+    paintedWidth = layoutSize(button).width
+  })
+  sizes.observe(button)
+  contents = new MutationObserver(() => followWidth(button))
+  contents.observe(button, { childList: true, characterData: true, subtree: true })
+})
+function changeMode(mode: WorkMode) {
+  open.value = false
+  if (mode !== props.mode) emit('mode-change', mode)
+}
+function startDrag(event: PointerEvent) {
+  if (event.button !== 0) return
+  clearTimeout(effectTimer)
+  modeEffect.value = null
+  pointerStart = pointerX = event.clientX
+  dragged = false
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+function moveDrag(event: PointerEvent) {
+  if (pointerStart === null) return
+  pointerX = event.clientX
+  const delta = pointerX - pointerStart
+  if (Math.abs(delta) > 5) dragged = true
+  dragOffset.value =
+    props.mode === 'agent'
+      ? Math.max(0, Math.min(slideDistance, delta))
+      : Math.max(-slideDistance, Math.min(0, delta))
+}
+// Chrome can drop the capture before the release and hand pointerup to whatever lies under
+// the pointer, so losing the capture ends the slide too, where the pointer last moved to.
+function endDrag() {
+  if (pointerStart === null) return
+  const delta = pointerX - pointerStart
+  pointerStart = null
+  if (Math.abs(dragOffset.value) > 14) {
+    const mode = delta > 0 ? 'chat' : 'agent'
+    revealMode(mode, dragProgress.value)
+    changeMode(mode)
+  }
+  dragOffset.value = 0
+}
+function cancelDrag() {
+  pointerStart = null
+  dragOffset.value = 0
+  dragged = false
+}
+// Clicking the pill never changes mode; it opens the menu, as the model pill does. Only a
+// pointer's click follows a slide; Enter or Space (detail 0) always opens it.
+function clickThumb(event: MouseEvent) {
+  if (event.detail === 0 || !dragged) open.value = !open.value
+  dragged = false
+}
+function select(id: string) {
+  open.value = false
+  emit('select', id)
+}
+function chooseModel(id: string) {
+  open.value = false
+  model.value = id
+}
+function save() {
+  open.value = false
+  emit('save')
+}
+function reset() {
+  open.value = false
+  emit('reset')
+}
+function openSettings() {
+  open.value = false
+  emit('open-settings')
+}
+function outside(e: MouseEvent) {
+  if (!root.value?.contains(e.target as Node)) open.value = false
+}
+function escape(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !open.value) return
+  // Consumed: closing this is not the first press of the double-Esc stop.
+  e.preventDefault()
+  open.value = false
+}
+document.addEventListener('click', outside)
+document.addEventListener('keydown', escape)
+onBeforeUnmount(() => {
+  sizes?.disconnect()
+  contents?.disconnect()
+  clearTimeout(effectTimer)
+  document.removeEventListener('click', outside)
+  document.removeEventListener('keydown', escape)
+})
+</script>
+<template>
+  <div ref="root" class="composer-responder">
+    <div
+      class="responder-track"
+      :class="{ 'is-chat': mode === 'chat', 'is-dragging': dragOffset !== 0 }"
+    >
+      <!-- Under a veil the pill itself is out of reach, keyboard included. -->
+      <fieldset class="contents" :disabled="!!state">
+        <button
+          class="track-icon track-agent"
+          aria-label="切换为 Agent"
+          title="切换为 Agent"
+          :tabindex="mode === 'chat' ? 0 : -1"
+          @click="changeMode('agent')"
+        >
+          <AgentSymbol :size="14" />
+        </button>
+        <button
+          class="track-icon track-chat"
+          aria-label="切换为 Chat"
+          title="切换为 Chat"
+          :tabindex="mode === 'agent' ? 0 : -1"
+          @click="changeMode('chat')"
+        >
+          <MessageSquare :size="13" />
+        </button>
+        <div
+          class="responder-thumb-wrap material-rim"
+          :style="{
+            transform: `translateX(${(mode === 'chat' ? slideDistance : 0) + dragOffset}px)`,
+          }"
+        >
+          <!-- A mouse grab on the vendor image would start a native image drag, which cancels
+               the pointer and leaves the slide unfinished. -->
+          <button
+            ref="thumb"
+            data-testid="responder"
+            class="responder-thumb"
+            :aria-expanded="open"
+            aria-haspopup="listbox"
+            :aria-label="`${mode === 'agent' ? 'Agent' : 'Chat'}：${spokenLabel}，选择回答者`"
+            :title="
+              mode === 'agent'
+                ? '选择 Agent 或模型；左右滑动切换 Chat'
+                : '选择模型；向左滑动切回 Agent'
+            "
+            @dragstart.prevent
+            @click="clickThumb"
+            @pointerdown="startDrag"
+            @pointermove="moveDrag"
+            @pointerup="endDrag"
+            @lostpointercapture="endDrag"
+            @pointercancel="cancelDrag"
+            @keydown.left.prevent="changeMode('agent')"
+            @keydown.right.prevent="changeMode('chat')"
+          >
+            <ModelAvatar
+              v-if="chosen"
+              :avatars="avatars"
+              size="message"
+              class="thumb-avatar shrink-0"
+            />
+            <span v-else class="thumb-avatar thumb-empty" data-testid="responder-empty">
+              <component
+                :is="mode === 'agent' ? AgentSymbol : MessageSquare"
+                :size="mode === 'agent' ? 15 : 14"
+              />
+            </span>
+            <span
+              data-testid="responder-label"
+              class="responder-label truncate"
+              :class="{ 'is-empty': !label }"
+              >{{ label || emptyLabel }}</span
+            >
+            <span
+              v-if="mode === 'agent' && modified"
+              class="modified-dot"
+              aria-label="有未保存修改"
+            ></span>
+            <ChevronUp :size="14" class="chevron shrink-0" :class="{ 'rotate-180': !open }" />
+          </button>
+          <!-- One glass and icon carry the drag straight into the release animation. -->
+          <span
+            ref="glass"
+            class="mode-transition-glass"
+            :class="{
+              'is-switching': !!modeEffect,
+              'is-releasing': !!modeEffect?.progress,
+            }"
+            :style="{
+              opacity: modeEffect ? undefined : dragProgress,
+              '--mode-start-opacity': modeEffect?.progress ?? 0,
+            }"
+            :data-mode="modeEffect?.mode ?? dragPeekMode"
+            aria-hidden="true"
+            @animationend.self="modeEffect = null"
+          >
+            <span class="mode-transition-icon">
+              <component
+                :is="(modeEffect?.mode ?? dragPeekMode) === 'agent' ? AgentSymbol : MessageSquare"
+                :size="16"
+                class="mode-icon-sharp"
+              />
+              <component
+                :is="(modeEffect?.mode ?? dragPeekMode) === 'agent' ? AgentSymbol : MessageSquare"
+                :size="16"
+                class="mode-icon-soft"
+              />
+            </span>
+          </span>
+        </div>
+      </fieldset>
+      <Transition name="responder-veil">
+        <span
+          v-if="state === 'loading'"
+          class="responder-veil"
+          role="status"
+          aria-label="正在加载配置"
+        >
+          <Loader2 :size="14" class="motion-safe:animate-spin" />
+        </span>
+        <button
+          v-else-if="state === 'failed'"
+          type="button"
+          class="responder-veil is-failed"
+          aria-label="重试加载配置"
+          title="配置加载失败，点击重试"
+          @click="emit('retry')"
+        >
+          <RotateCcw :size="14" />
+        </button>
+      </Transition>
+    </div>
+    <!-- Geometry, rows and footer follow the composer model list it replaces. -->
+    <Transition name="agent-popover">
+      <div
+        v-if="open"
+        class="absolute bottom-full left-0 mb-3 w-64 workspace-popover rounded-xl overflow-hidden origin-bottom-left z-[120]"
+      >
+        <!-- Agent mode carries the Agent menu's content too, so it takes that menu's height cap. -->
+        <div class="flex flex-col" :class="mode === 'agent' ? 'max-h-[65dvh]' : 'max-h-[48vh]'">
+          <div class="min-h-0 overflow-y-auto p-1 space-y-0.5">
+            <template v-if="mode === 'agent'">
+              <div class="menu-section">Agent</div>
+              <div role="listbox" aria-label="Agent 实例" class="space-y-0.5">
+                <button
+                  v-for="instance in instances"
+                  :key="instance.id"
+                  class="w-full px-3 py-1.5 text-left rounded-lg transition-all duration-200 group"
+                  :class="
+                    instance.id === activeId
+                      ? 'bg-accent-fill-1 hover:bg-accent-fill-2'
+                      : 'hover:bg-fill-1'
+                  "
+                  role="option"
+                  :aria-selected="instance.id === activeId"
+                  :data-instance="instance.id"
+                  @click="select(instance.id)"
+                >
+                  <div class="flex items-center gap-2.5">
+                    <ModelAvatar
+                      :avatars="[{ type: 'agent', id: instance.id, modelId: instance.model }]"
+                      size="message"
+                      class="shrink-0 group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div class="flex-1 min-w-0">
+                      <div class="flex items-center justify-between">
+                        <span
+                          class="text-xs font-medium truncate"
+                          :class="instance.id === activeId ? 'text-primary' : 'text-ink'"
+                          >{{ instance.name }}</span
+                        >
+                        <Check v-if="instance.id === activeId" class="w-3 h-3 text-primary" />
+                      </div>
+                      <div class="text-label-sm text-ink-3 truncate">
+                        {{ instance.status }}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              </div>
+              <p v-if="instances.length === 1" class="menu-hint">
+                还没有保存的 Agent。先用，合适了再保存。
+              </p>
+              <div class="menu-section menu-section-divided">
+                模型<span>{{ currentName }} 使用</span>
+              </div>
+            </template>
+            <div role="listbox" aria-label="模型" class="space-y-0.5">
+              <button
+                v-for="item in models"
+                :key="item.id"
+                class="w-full px-3 py-1.5 text-left rounded-lg transition-all duration-200 group"
+                :class="
+                  item.id === model ? 'bg-accent-fill-1 hover:bg-accent-fill-2' : 'hover:bg-fill-1'
+                "
+                role="option"
+                :aria-selected="item.id === model"
+                :data-model="item.id"
+                @click="chooseModel(item.id)"
+              >
+                <div class="flex items-center gap-2.5">
+                  <ModelAvatar
+                    :avatars="[{ type: 'model', id: item.id }]"
+                    size="message"
+                    class="shrink-0 group-hover:scale-105 transition-transform duration-300"
+                  />
+                  <div class="flex-1 min-w-0">
+                    <div class="flex items-center justify-between">
+                      <span
+                        class="text-xs font-medium truncate"
+                        :class="item.id === model ? 'text-primary' : 'text-ink'"
+                        >{{ item.name }}</span
+                      >
+                      <Check v-if="item.id === model" class="w-3 h-3 text-primary" />
+                    </div>
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+          <div class="shrink-0 mx-2 border-t border-edge py-1.5">
+            <template v-if="mode === 'agent'">
+              <button
+                data-testid="save-agent-menu"
+                class="footer-action w-full px-3 py-2 rounded-lg hover:bg-fill-1 text-xs font-medium flex items-center justify-center gap-2 transition-colors duration-200"
+                @click="save"
+              >
+                <Bookmark class="w-3.5 h-3.5" />{{
+                  activeId === TEMPORARY_ID
+                    ? '保存为具名 Agent'
+                    : modified
+                      ? '保存当前修改'
+                      : '另存为新 Agent'
+                }}
+              </button>
+              <button
+                v-if="modified || activeId === TEMPORARY_ID"
+                data-testid="reset-agent-menu"
+                class="footer-action w-full px-3 py-2 rounded-lg hover:bg-fill-1 text-xs font-medium flex items-center justify-center gap-2 transition-colors duration-200 text-ink-2"
+                @click="reset"
+              >
+                <RotateCcw class="w-3.5 h-3.5" />{{
+                  activeId === TEMPORARY_ID ? '恢复默认配置' : '恢复已保存配置'
+                }}
+              </button>
+            </template>
+            <button
+              data-testid="settings-entry"
+              class="footer-action w-full px-3 py-2 rounded-lg hover:bg-fill-1 text-xs font-medium flex items-center justify-center gap-2 transition-colors duration-200"
+              @click="openSettings"
+            >
+              <Settings class="w-3.5 h-3.5 shrink-0" /><span class="truncate">{{
+                settingsLabel
+              }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </div>
+</template>
+<style scoped>
+.composer-responder {
+  position: relative;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.responder-track {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  padding: 2px 24px 2px 2px;
+  border-radius: 999px;
+  background: var(--track);
+  box-shadow: var(--elev-well);
+}
+/* Frosted over the whole pill: its shape shows through, its label does not. */
+.responder-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  background: hsl(var(--background) / 0.45);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  color: var(--ink-2);
+}
+.responder-veil-enter-active,
+.responder-veil-leave-active {
+  transition: opacity var(--motion-fade-duration) var(--motion-fade);
+}
+.responder-veil-enter-from,
+.responder-veil-leave-to {
+  opacity: 0;
+}
+.responder-veil.is-failed {
+  background:
+    linear-gradient(var(--danger-soft), var(--danger-soft)), hsl(var(--background) / 0.45);
+  color: var(--danger-ink);
+}
+button.responder-veil {
+  cursor: pointer;
+}
+button.responder-veil:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 1px;
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .responder-veil {
+    background: hsl(var(--background) / 0.9);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .responder-veil.is-failed {
+    background:
+      linear-gradient(var(--danger-soft), var(--danger-soft)), hsl(var(--background) / 0.9);
+  }
+}
+.track-icon {
+  position: absolute;
+  top: 2px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 28px;
+  border-radius: 999px;
+  color: var(--ink-3);
+  transition: opacity 180ms ease;
+  cursor: pointer;
+}
+.track-agent {
+  left: 2px;
+  opacity: 0;
+  pointer-events: none;
+}
+.track-chat {
+  right: 2px;
+}
+.is-chat .track-agent {
+  opacity: 1;
+  pointer-events: auto;
+}
+.is-chat .track-chat {
+  opacity: 0;
+  pointer-events: none;
+}
+/* Flex, so the thumb shrinks with the pill and truncates its label instead of keeping
+   its nowrap min-content width and pushing the chevron past the pill's edge.
+   Glass lit from the top left, with a chamfered rim, where the groove sinks with a shaded
+   top: level with the composer, it lets the groove through (the palette's --thumb). */
+.responder-thumb-wrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  border-radius: 999px;
+  background: var(--thumb);
+  transition:
+    transform var(--motion-layout-duration) var(--motion-layout),
+    background-color 500ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.is-dragging .responder-thumb-wrap {
+  transition: none;
+}
+.responder-thumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  min-width: 0;
+  max-width: 220px;
+  padding: 0 6px 0 4px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.025em;
+  color: var(--ink-soft);
+  cursor: pointer;
+  touch-action: pan-y;
+  user-select: none;
+}
+.responder-label.is-empty {
+  color: var(--ink-2);
+}
+/* The whole pill opens the menu, so hover lights the whole pill. */
+.thumb-avatar {
+  transition: transform 300ms;
+}
+/* No sender yet: the avatar's 20px circle and its fallback symbol sizes, in the label's gray. */
+.thumb-empty {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--fill-1);
+  color: var(--ink-3);
+}
+@media (hover: hover) {
+  .responder-thumb-wrap:hover {
+    background: var(--thumb-hover);
+  }
+  .responder-thumb:hover,
+  .responder-thumb:hover > .responder-label {
+    color: var(--ink);
+  }
+  .responder-thumb:hover > .thumb-avatar {
+    transform: scale(1.05);
+  }
+  .responder-thumb:hover .chevron {
+    color: hsl(var(--primary) / 0.8);
+  }
+}
+.modified-dot {
+  width: 5px;
+  height: 5px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: hsl(var(--primary));
+}
+/* Tailwind's rotate-180 sets the rotate property, not transform. */
+.chevron {
+  color: var(--ink-3);
+  transition: rotate var(--motion-fade-duration) var(--motion-fade);
+}
+/* Keep the backdrop and sharp icon mounted: dragging changes only opacity;
+   release starts at that opacity and grows the icon already on screen. */
+.mode-transition-glass {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  background: hsl(var(--background) / 0.12);
+  -webkit-backdrop-filter: blur(3px) saturate(1.15);
+  backdrop-filter: blur(3px) saturate(1.15);
+  transition: opacity 200ms ease;
+}
+.is-dragging .mode-transition-glass,
+.mode-transition-glass.is-switching {
+  transition: none;
+}
+.mode-transition-glass.is-switching {
+  animation: mode-glass-reveal 400ms ease both;
+}
+/* Keep blur radii constant; crossfade two cached icon layers while scaling. */
+.mode-transition-icon {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  will-change: transform, opacity;
+  color: var(--ink-3);
+}
+/* One stroke in four stages: grow in to full size and opacity (22%), swell slowly to 1.2
+   (48%), then burst to 3.8 as it fades. Each easing samples one monotone cubic spline through
+   those stops, so the speed carries across them instead of stopping at each. */
+.is-switching .mode-transition-icon {
+  animation:
+    mode-icon-scale 400ms
+      linear(
+        0,
+        0.0197 5.75%,
+        0.0764 17%,
+        0.0951 21.5%,
+        0.1115 27.5%,
+        0.1399 41.25%,
+        0.1613 48%,
+        0.1744 50.75%,
+        0.1918 53.5%,
+        0.2134 56.25%,
+        0.2389 59%,
+        0.2921 63.75%,
+        0.356 68.5%,
+        0.43 73.25%,
+        0.5179 78.25%,
+        0.6205 83.5%,
+        0.7325 88.75%,
+        0.859 94.25%,
+        1
+      )
+      both,
+    mode-icon-fade 400ms
+      linear(
+        0,
+        0.0267 1%,
+        0.0705 2.25%,
+        0.1241 3.5%,
+        0.1861 4.75%,
+        0.2547 6%,
+        0.3283 7.25%,
+        0.5936 11.5%,
+        0.6989 13.25%,
+        0.7822 14.75%,
+        0.856 16.25%,
+        0.9175 17.75%,
+        0.9428 18.5%,
+        0.9639 19.25%,
+        0.9805 20%,
+        0.9922 20.75%,
+        1 22%,
+        1 48%,
+        0.997 50.5%,
+        0.9855 53.5%,
+        0.9658 56.5%,
+        0.9384 59.5%,
+        0.9036 62.5%,
+        0.8462 66.5%,
+        0.7727 70.75%,
+        0.6818 75.25%,
+        0.5788 79.75%,
+        0.4584 84.5%,
+        0.3274 89.25%,
+        0.1722 94.5%,
+        0
+      )
+      both;
+}
+.is-releasing .mode-transition-icon {
+  animation: mode-icon-release 400ms cubic-bezier(0.4, 0, 0.8, 0.4) both;
+}
+.mode-icon-sharp,
+.mode-icon-soft {
+  position: absolute;
+  inset: 0;
+  will-change: opacity;
+}
+.is-switching .mode-icon-sharp {
+  animation: mode-sharp-fade 400ms linear both;
+}
+.mode-icon-soft {
+  opacity: 0;
+  filter: blur(0.8px);
+}
+.is-switching .mode-icon-soft {
+  animation: mode-soft-fade 400ms linear both;
+}
+@keyframes mode-sharp-fade {
+  0%,
+  35% {
+    opacity: 1;
+  }
+  88%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes mode-soft-fade {
+  0%,
+  22% {
+    opacity: 0;
+  }
+  48% {
+    opacity: 0.15;
+  }
+  88%,
+  100% {
+    opacity: 1;
+  }
+}
+@keyframes mode-glass-reveal {
+  0% {
+    opacity: var(--mode-start-opacity);
+  }
+  16%,
+  55% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes mode-icon-release {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(3.8);
+  }
+}
+@keyframes mode-icon-scale {
+  from {
+    transform: scale(0.7);
+  }
+  to {
+    transform: scale(3.8);
+  }
+}
+/* Its easing goes 0 → 1 → 0: in, held, out. */
+@keyframes mode-icon-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.menu-section {
+  padding: 8px 12px 4px;
+  font-size: var(--text-meta);
+  font-weight: 500;
+  color: var(--ink-2);
+  line-height: var(--text-meta--line-height);
+}
+.menu-section-divided {
+  display: flex;
+  justify-content: space-between;
+  margin: 4px 4px 0;
+  padding: 8px 8px 4px;
+  border-top: 1px solid var(--edge);
+}
+.menu-section-divided > span {
+  font-size: var(--text-label-sm);
+  font-weight: 400;
+  color: var(--ink-3);
+  line-height: var(--text-label-sm--line-height);
+}
+.menu-hint {
+  padding: 8px 12px;
+  font-size: var(--text-label-sm);
+  line-height: 1.25rem;
+  color: var(--ink-3);
+}
+/* Several actions read as a list: left-align them on the row avatar column. */
+.footer-action:not(:only-child) {
+  justify-content: flex-start;
+  padding-inline: 8px;
+}
+button:focus-visible {
+  outline: 2px solid hsl(var(--primary) / 0.45);
+  outline-offset: 2px;
+}
+@media (max-width: 480px) {
+  .responder-thumb {
+    max-width: 150px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mode-transition-glass:not(.is-switching) {
+    display: none;
+  }
+  .mode-transition-glass.is-switching {
+    animation: mode-reduced-reveal 160ms ease both;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .is-switching .mode-transition-icon,
+  .is-switching .mode-icon-sharp,
+  .is-switching .mode-icon-soft {
+    animation: none;
+    will-change: auto;
+  }
+  .mode-icon-soft {
+    display: none;
+  }
+  @keyframes mode-reduced-reveal {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+  .responder-thumb-wrap,
+  .track-icon,
+  .chevron,
+  .responder-veil-enter-active,
+  .responder-veil-leave-active {
+    transition: none;
+  }
+}
+</style>

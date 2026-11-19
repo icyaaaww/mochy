@@ -1,0 +1,88 @@
+# Mochy 前端：给接手开发的人和 agent
+
+本文件是入口。先读完这一页，再按第 5 节的路由表读对应文档。规则以本仓库的文档和代码为准；个人记忆、会话历史、外部笔记都不是依据。
+
+## 1. 这是什么
+
+Mochy 是一个自己部署的 AI 聊天加 agent 应用。本目录（`web/`）是它的前端：Vue 3 + Vite + Tailwind v4 + Pinia，Bun 是唯一的包管理器，Vitest 和 Playwright 测试。它同时是 PWA，iPhone 主屏 standalone 是一等公民。后端在同一个仓库的根目录。
+
+后端是仓库根目录的 Go 模块 `github.com/mochyai/mochy`，2026-11-14 起线上跑的就是它；旧后端已停用，代码在已归档的旧仓库里。前端调用的 `/api/v1/` 接口由后端的兼容层 `internal/host/compat` 提供，HTTP 最终迁到后端各上下文自己的接口上。
+
+## 2. 红线
+
+违反任何一条的改动不能合并。后面括号是检查手段；写着“评审”的没有机械检查。
+
+1. **对话区按真人 IM 呈现。** 像微信、iMessage，不改造成 IDE 或时间线面板。工具卡、思考过程、气泡、消息里的模型与用量的现有结构默认不动。（评审）
+2. **视觉只改被点名的项。** 顺手配套的改动先提议再做。图标不比同行文字小。（评审）
+3. **动效优化只改实现。** 已定的编排意图（谁先动、怎么衔接、何时出现）要改，先问。（评审，见 `docs/motion.md`）
+4. **视觉值只来自 token。** 颜色、字号、圆角、间距（4 的倍数）走 token；图标只用 hugeicons。（`scripts/guard/ratchet.sh` 的 tokens 规则，存量只降不升）
+5. **依赖单向。** `shared` 不依赖 `features`，`features` 不依赖 `components`/`layout`/`pages`；feature 之间新增依赖要先说明，现有的只许减少。（`src/test/architecture.test.ts`）
+6. **不擅自改变已有行为。** 新的限制、默认值、拒绝分支，先查现在怎么做、需求里有没有。删掉的线上效果逐条列出。（评审）
+7. **只适配最新一代模型，不写渠道特判。** 前端按后端给的能力描述渲染，不按模型名或渠道名分支。（评审）
+8. **用户看过的原型就是交互基线。** 正式实现与原型的任何差异都要逐条告知。（评审）
+9. **提交卫生。** 不提交密钥、本机路径、内网地址、主机名、会话标识、构建产物、超过 1 MiB 的文件。（`scripts/guard/hygiene.sh`）
+
+## 3. 怎么干活
+
+1. **开工。** 不在主检出上读写；从 `origin/main` 开 worktree，然后 `bun install --frozen-lockfile`，再执行一次 `git config core.hooksPath .githooks` 打开提交前检查。
+2. **读。** 按第 5 节读相关文档和代码。
+3. **定方案。** 视觉或交互改动先给对比：单项局部静态图加闪切，不用整页截图。偶发问题本地起服务加探针复现，不靠猜。
+4. **实现。** 守红线。最简：方向错了就回到需求重做那一段，不叠补丁。必要：不为想象中的场景加防御和抽象。忠实：需求里每个明确要点都落实，偏离要说明理由。
+5. **验证。** 推送前跑第 4 节的检查。新写或改过的测试在推送前单独跑一遍（大多数 CI 失败是新测试第一次运行就挂）。交付时分三栏写清：实现了什么 / 有什么检查 / 这次真跑过什么。
+6. **审查。** 准备合并前，起两个独立只读审查者（需求、设计），只给它们需求原文和 diff 的查看方式，不给实现理由。质量（正确性、性能、兼容、时序、异常）由自己审。
+7. **合并。** 只推分支、走 PR，不直推 main。分支上的提交和推送不用先问；开 PR 和合并之前要先得到项目负责人确认。PR 和 main 冲突时 CI 不会触发，先合 main。
+
+## 4. 命令
+
+```sh
+bun install --frozen-lockfile
+bun run format:check && bun run lint && bun run type-check   # 每次推送前
+bun run build                                                # 改了构建配置或依赖时再加；超出包体预算会失败
+bun run guard                                                # 文件行数、目录形状、只降不升的存量计数
+bun run guard:hygiene                                        # 提交前，检查暂存区（要装 gitleaks）
+bunx vitest run <改过的测试文件>                               # 单独验证新增或修改的测试
+```
+
+各层测试查什么、怎样算过、性能与差分规则，见 `docs/verification.md`。
+
+## 5. 改什么，先读什么
+
+| 要做的事 | 先读 |
+|---|---|
+| 改某个功能的行为（流式、滚动、输入框、导航、会话树、工具卡、运行与停止、会话列表、设置） | `docs/behavior/README.md` 里对应的一篇：已定的行为、为什么、代码在哪、哪些测试守着 |
+| 任何视觉改动、新组件 | `docs/design-system.md` |
+| 动效、过渡、流式呈现 | `docs/motion.md` |
+| 放在哪个目录、能依赖什么 | `docs/conventions/COMPONENT_CONVENTIONS.md`、`src/test/architecture.test.ts` |
+| 测试、门禁、性能、差分 | `docs/verification.md` |
+| iOS、WebKit、Chrome、跨引擎 CSS/DOM、测试工具与第三方库的怪癖 | `docs/knowledge/README.md` |
+| 后端接口与流式协议 | 根目录的 `AGENTS.md`、`docs/` 和兼容层 `internal/host/compat`；不要从前端代码反推 |
+| CI | 根目录的 `.github/workflows/web.yml`；开发机、验证机和部署的资料不在本仓库 |
+
+`docs/` 下其他文件（`refactor/`、`validation/`、`testing/PHASE*`、根目录的 `*_DESIGN.md`、`*_TRACKER.md` 等）是过程记录，不代表现状；和代码冲突时以代码为准。
+
+## 6. 组件方案
+
+token 和视觉完全由我们定义。交互原语（焦点管理、键盘导航、浮层定位、点外部关闭、读屏语义）按需取自 shadcn-vue：组件源码复制进仓库归我们所有，底下是 Reka UI 的无样式原语。
+
+- 新原语一律从 shadcn-vue 起步，再按我们的 token 和材质重写样式。
+- 已有手写组件（对话框、各种 Sheet、消息菜单、开关、roving 焦点）只在被改到、并且 Reka 能补上缺失能力时迁移，不整体重写。
+- 为 iOS 专门调过的交互（长按菜单）保持现状。
+- 进出场用 `forceMount` 交给我们的 spring 动效，不用 Reka 的 `data-state` CSS 动画。
+
+## 7. 例外和债务
+
+存量问题统一用一个机制：登记现状，只许变少，新增即失败，删到 0 后转为硬禁止。
+
+- `scripts/guard/shape-exceptions.txt`：超过 1000 行的文件、超过 60 个文件的目录。
+- `scripts/guard/ratchet/*.txt`：按文件记录的存量计数，规则在 `scripts/guard/ratchet.conf`：散落的颜色、px 字号和非 hugeicons 图标（tokens），测试里按 CSS 类名定位元素（test_class_selectors），注释里的工单或 PR 编号（process_refs，今天为 0，即硬禁止）。
+- `vite.config.ts` 的 `BUNDLE_BUDGET_KIB`：启动下载和全部 JS/CSS 的 gzip 字节上限，构建超出即失败；应用变小时把上限调低。
+- `src/test/architecture.test.ts` 的 feature 依赖表。
+- `scripts/guard/hygiene-allow.txt`：卫生规则豁免，每条要能说出理由。
+
+改到一个文件时让它的计数变小是好事；让名单变长需要在 PR 里单独说明为什么不能不加。
+
+## 8. 写作
+
+- 文档用中文，说人话。提交信息用英文，格式 `type(scope): summary`。
+- 注释写非显然的理由和平台约束（比如为什么这里要等两帧），不写内部过程编号。
+- 测试不用快照、不用类名定位元素（`ratchet.sh`，存量只降不升）、不留测试后门；时序用事件或计数等待，不用固定 sleep。

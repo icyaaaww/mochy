@@ -1,0 +1,147 @@
+package wire
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/mochyai/mochy/internal/tool"
+)
+
+// Part is one piece of a node's content: Text, Reasoning, Image, File,
+// ToolCall or ToolResult. Images and files are blob keys; only an image
+// whose store failed keeps its bytes inline.
+type Part interface{ part() }
+
+type Text struct{ Text string }
+
+// Reasoning is model thinking; Signature is the provider's proof that lets
+// the thinking be sent back.
+type Reasoning struct{ Text, Signature string }
+
+// Image is a stored image by Key, or, when storing it failed, its bytes
+// inline as standard base64 Data and no Key (old ImageURLConverter kept
+// the base64 then).
+type Image struct{ Key, Mime, Data string }
+
+type File struct{ Key, Name, Mime string }
+
+// ToolCall is a call the model made. Args is the raw JSON argument text.
+// Index is the place the provider's stream gave the call, nil when it gave
+// none (a reply that was not streamed). It is kept as the provider sent it,
+// not derived from the call's place in Parts, so a history shows what the
+// provider said and never a number nobody sent.
+type ToolCall struct {
+	CallID, Name, Args string
+	Index              *int
+}
+
+// ToolResult settles the call CallID. Name is the called tool, which some
+// providers require on the result. File is the file state the call
+// observed: persisted metadata a later run restores its read witness from,
+// never display content.
+type ToolResult struct {
+	CallID  string
+	Name    string
+	Status  ToolStatus
+	Content string
+	Spill   *tool.SpillRef
+	File    *tool.FileState
+}
+
+func (Text) part()       {}
+func (Reasoning) part()  {}
+func (Image) part()      {}
+func (File) part()       {}
+func (ToolCall) part()   {}
+func (ToolResult) part() {}
+
+// partJSON is the stored shape of every part, tagged by T.
+type partJSON struct {
+	T         string          `json:"t"`
+	Text      string          `json:"text,omitempty"`
+	Signature string          `json:"sig,omitempty"`
+	Key       string          `json:"key,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Mime      string          `json:"mime,omitempty"`
+	Data      string          `json:"data,omitempty"`
+	CallID    string          `json:"call,omitempty"`
+	Args      string          `json:"args,omitempty"`
+	Index     *int            `json:"idx,omitempty"`
+	Status    ToolStatus      `json:"status,omitempty"`
+	Spill     *tool.SpillRef  `json:"spill,omitempty"`
+	File      *tool.FileState `json:"file,omitzero"`
+}
+
+func encodePart(p Part) (partJSON, error) {
+	switch v := p.(type) {
+	case Text:
+		return partJSON{T: "text", Text: v.Text}, nil
+	case Reasoning:
+		return partJSON{T: "reasoning", Text: v.Text, Signature: v.Signature}, nil
+	case Image:
+		return partJSON{T: "image", Key: v.Key, Mime: v.Mime, Data: v.Data}, nil
+	case File:
+		return partJSON{T: "file", Key: v.Key, Name: v.Name, Mime: v.Mime}, nil
+	case ToolCall:
+		return partJSON{T: "tool_call", CallID: v.CallID, Name: v.Name, Args: v.Args, Index: v.Index}, nil
+	case ToolResult:
+		return partJSON{T: "tool_result", CallID: v.CallID, Name: v.Name, Status: v.Status,
+			Text: v.Content, Spill: v.Spill, File: v.File}, nil
+	}
+	return partJSON{}, fmt.Errorf("wire: unknown part %T", p)
+}
+
+func decodePart(j partJSON) (Part, error) {
+	switch j.T {
+	case "text":
+		return Text{Text: j.Text}, nil
+	case "reasoning":
+		return Reasoning{Text: j.Text, Signature: j.Signature}, nil
+	case "image":
+		return Image{Key: j.Key, Mime: j.Mime, Data: j.Data}, nil
+	case "file":
+		return File{Key: j.Key, Name: j.Name, Mime: j.Mime}, nil
+	case "tool_call":
+		return ToolCall{CallID: j.CallID, Name: j.Name, Args: j.Args, Index: j.Index}, nil
+	case "tool_result":
+		return ToolResult{CallID: j.CallID, Name: j.Name, Status: j.Status, Content: j.Text, Spill: j.Spill, File: j.File}, nil
+	}
+	return nil, fmt.Errorf("%w: part type %q", ErrMalformedEntry, j.T)
+}
+
+// Parts is a node's content in order. It encodes as a JSON array of tagged
+// parts.
+type Parts []Part
+
+func (ps Parts) MarshalJSON() ([]byte, error) {
+	out := make([]partJSON, len(ps))
+	for i, p := range ps {
+		j, err := encodePart(p)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = j
+	}
+	return json.Marshal(out)
+}
+
+func (ps *Parts) UnmarshalJSON(b []byte) error {
+	var in []partJSON
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
+	if len(in) == 0 {
+		*ps = nil
+		return nil
+	}
+	out := make(Parts, len(in))
+	for i, j := range in {
+		p, err := decodePart(j)
+		if err != nil {
+			return err
+		}
+		out[i] = p
+	}
+	*ps = out
+	return nil
+}

@@ -1,0 +1,116 @@
+package app_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/files/app"
+	"github.com/mochyai/mochy/internal/files/domain"
+)
+
+func TestReclaimPendingUpload(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		d := declOf("abandoned")
+		up, err := f.begin(user, domain.UseAttachment, d, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := f.key(user.Owner, up.ID)
+		if err := f.put(key, []byte("abandoned"), putOpts(d)); err != nil {
+			t.Fatal(err)
+		}
+		at, err := f.reclaimRun("u1", up.ID, app.StagePending)
+		if err != nil || !at.Equal(t0.Add(pendingTTL+testPolicy.UploadGrace)) {
+			t.Fatalf("early run = %v, %v; want retry at ExpiresAt+UploadGrace", at, err)
+		}
+		f.clock.advance(pendingTTL + testPolicy.UploadGrace)
+		if at, err := f.reclaimRun("u1", up.ID, app.StagePending); err != nil || !at.IsZero() {
+			t.Fatalf("due run = %v, %v", at, err)
+		}
+		if _, _, ok := f.object(user.Owner, up.ID); ok || f.has(key) {
+			t.Fatal("row or blob survived reclaim")
+		}
+		if _, err := f.commit(user, up.ID, ""); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("commit after reclaim = %v, want ErrNotFound", err)
+		}
+		if at, err := f.reclaimRun("u1", up.ID, app.StagePending); err != nil || !at.IsZero() {
+			t.Fatalf("rerun = %v, %v; want done", at, err)
+		}
+	})
+}
+
+// A crash after the Expired CAS or after the blob delete is finished by
+// the next run.
+func TestReclaimIsReentrant(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		up, err := f.begin(user, domain.UseAttachment, declOf("x"), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.clock.advance(pendingTTL)
+		base := f.ctx
+		f.ctx = f.fault.At(base, 2, errors.New("drop lost"), false, nil)
+		if _, err := f.reclaimRun("u1", up.ID, app.StagePending); err == nil {
+			t.Fatal("injected failure not returned")
+		}
+		f.ctx = base
+		if obj, ver, _ := f.object(user.Owner, up.ID); obj.State() != domain.Expired || ver != 2 {
+			t.Fatalf("after crash: %+v v%d", obj.Snapshot(), ver)
+		}
+		if _, err := f.commit(user, up.ID, ""); err == nil {
+			t.Fatal("commit of an expired object succeeded")
+		}
+		if _, err := f.reclaimRun("u1", up.ID, app.StagePending); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok := f.object(user.Owner, up.ID); ok {
+			t.Fatal("row survived")
+		}
+	})
+}
+
+func TestReclaimKeepsLiveAndWaitsForReleased(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		att, err := f.attach(user, "k", "keep")
+		if err != nil {
+			t.Fatal(err)
+		}
+		v1 := f.mustWrite(user, "a", "v1", "")
+		f.mustWrite(user, "a", "v2", v1.Token)
+		old := domain.ObjectID(v1.Token)
+		f.clock.advance(pendingTTL + testPolicy.UploadGrace)
+
+		tests := []struct {
+			name  string
+			id    domain.ObjectID
+			stage app.Stage
+			gone  bool
+		}{
+			{"committed attachment kept", att, app.StagePending, false},
+			{"released left to its released item", old, app.StagePending, false},
+			{"released item deletes", old, app.StageReleased, true},
+		}
+		for _, tt := range tests {
+			key := f.key(user.Owner, tt.id)
+			if _, err := f.reclaimRun("u1", tt.id, tt.stage); err != nil {
+				t.Fatalf("%s: %v", tt.name, err)
+			}
+			_, _, ok := f.object(user.Owner, tt.id)
+			if ok == tt.gone || f.has(key) == tt.gone {
+				t.Errorf("%s: row present %v, want gone=%v", tt.name, ok, tt.gone)
+			}
+		}
+	})
+}
+
+func TestReclaimOtherOwnerIsNoop(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		v := f.mustWrite(user, "a", "x", "")
+		if at, err := f.reclaimRun("u2", domain.ObjectID(v.Token), app.StageReleased); err != nil || !at.IsZero() {
+			t.Fatalf("= %v, %v", at, err)
+		}
+		if _, _, ok := f.object(user.Owner, domain.ObjectID(v.Token)); !ok {
+			t.Fatal("other owner's reclaim deleted the row")
+		}
+	})
+}

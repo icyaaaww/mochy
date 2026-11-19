@@ -1,0 +1,176 @@
+import { test, expect, type Page } from './fixtures/cdp'
+import { installAgentApi } from './fixtures/agent-api'
+
+// A message's menu (#141): a right click opens a list at the cursor; a long press on a
+// phone opens a grid standing off the bubble. The bubble's own text stays selectable.
+
+const bubble = (p: Page, kind: 'user' | 'assistant') =>
+  p.locator(`[data-message-surface="${kind}"]`).first()
+const menu = (p: Page) => p.getByRole('menu', { name: '消息操作' })
+const items = (p: Page) => menu(p).getByRole('menuitem').allTextContents()
+
+async function open(page: Page) {
+  await installAgentApi(page)
+  await page.goto('/chat/c/tree-a')
+  await expect(bubble(page, 'assistant')).toBeVisible()
+}
+
+test.describe('on a desktop', () => {
+  test('a right click opens the list at the cursor; copy copies the message', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await open(page)
+    const box = (await bubble(page, 'assistant').boundingBox())!
+    const at = { x: box.x + 20, y: box.y + box.height / 2 }
+    await page.mouse.click(at.x, at.y, { button: 'right' })
+    await expect(menu(page)).toBeVisible()
+    expect(await items(page)).toEqual(['复制', '重试', '多选'])
+    const panel = (await menu(page).boundingBox())!
+    expect(Math.abs(panel.x - at.x)).toBeLessThan(1)
+    expect(Math.abs(panel.y - at.y)).toBeLessThan(1)
+    await menu(page).getByRole('menuitem', { name: '复制' }).click()
+    await expect(menu(page)).toBeHidden()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Answer tree-a')
+  })
+
+  test('the text still selects by dragging, and copy copies that selection', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await open(page)
+    const text = bubble(page, 'user').locator('[data-message-text]')
+    const box = (await text.boundingBox())!
+    await page.mouse.move(box.x + 1, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 8 })
+    await page.mouse.up()
+    expect(await page.evaluate(() => document.getSelection()!.toString())).toBe('Question tree-a')
+    await text.click({ button: 'right' })
+    await menu(page).getByRole('menuitem', { name: '复制' }).click()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Question tree-a')
+  })
+
+  test('the keyboard reaches it: Tab to a bubble, the menu key, arrows, Escape', async ({
+    page,
+  }) => {
+    await open(page)
+    await bubble(page, 'user').focus()
+    await page.keyboard.press('Shift+F10')
+    await expect(menu(page)).toBeVisible()
+    await expect(menu(page).getByRole('menuitem', { name: '复制' })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(menu(page).getByRole('menuitem', { name: '编辑' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu(page)).toBeHidden()
+    await expect(bubble(page, 'user')).toBeFocused()
+  })
+})
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true })
+
+  async function longPress(page: Page, x: number, y: number) {
+    const cdp = await page.context().newCDPSession(page)
+    const point = [{ x, y }]
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point })
+    await page.waitForTimeout(700)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+
+  test('a long press opens the grid above the point pressed; select text selects it in place', async ({
+    page,
+  }) => {
+    await open(page)
+    const target = bubble(page, 'user')
+    const box = (await target.boundingBox())!
+    const pressed = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    await longPress(page, pressed.x, pressed.y)
+    await expect(menu(page)).toBeVisible()
+    expect(await items(page)).toEqual(['复制', '选择文本', '编辑', '多选'])
+    // Measured at rest: its pop overshoots its size on the way.
+    await menu(page).evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+    const panel = (await menu(page).boundingBox())!
+    expect(panel.y + panel.height).toBeLessThan(pressed.y)
+    expect(panel.x).toBeGreaterThanOrEqual(16)
+    expect(panel.x + panel.width).toBeLessThanOrEqual(390 - 16)
+    await menu(page).getByRole('menuitem', { name: '选择文本' }).tap()
+    await expect(menu(page)).toBeHidden()
+    // One line: the word under the finger, not the whole message (copy already has that).
+    const selected = await page.evaluate(() => document.getSelection()!.toString())
+    expect(['Question', 'tree', 'a']).toContain(selected)
+    await expect(target).toHaveAttribute('data-selecting', '')
+  })
+
+  test('a one-line message with whitespace the layout folds still selects a word', async ({
+    page,
+  }) => {
+    await open(page)
+    await page.getByRole('textbox', { name: '消息', exact: true }).fill('short    folded   spaces')
+    await page.getByRole('button', { name: '发送消息', exact: true }).click()
+    const target = page.locator('[data-message-surface="user"]').last()
+    await expect(target).toContainText('spaces')
+    await page.waitForTimeout(800)
+    const box = (await target.boundingBox())!
+    expect(box.height).toBeLessThan(48) // laid out on one line
+    // Its text keeps the spaces the layout folds: the line selected is not equal to it.
+    expect(await target.locator('[data-message-text]').evaluate((el) => el.textContent)).toContain(
+      '    '
+    )
+    await longPress(page, box.x + box.width / 2, box.y + box.height / 2)
+    await menu(page).getByRole('menuitem', { name: '选择文本' }).tap()
+    const selected = await page.evaluate(() => document.getSelection()!.toString())
+    expect(['short', 'folded', 'spaces']).toContain(selected)
+  })
+
+  test('in a message of several lines, select text starts at the line under the finger', async ({
+    page,
+  }) => {
+    await open(page)
+    const long = '这是一条在手机上会换好几行的长消息，用来确认选择文本只选手指下面那一行。'.repeat(
+      3
+    )
+    await page.getByRole('textbox', { name: '消息', exact: true }).fill(long)
+    await page.getByRole('button', { name: '发送消息', exact: true }).click()
+    const text = page.locator('[data-message-surface="user"] [data-message-text]').last()
+    await expect(text).toContainText('只选手指下面那一行')
+    await page.waitForTimeout(800)
+    // The middle line of the bubble, as laid out.
+    const lines = await text.evaluate((el) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const tops = [...new Set([...range.getClientRects()].map((r) => Math.round(r.top)))]
+      const box = el.getBoundingClientRect()
+      return { tops, x: box.left + box.width / 2 }
+    })
+    expect(lines.tops.length).toBeGreaterThanOrEqual(3)
+    const middle = lines.tops[Math.floor(lines.tops.length / 2)]!
+    await longPress(page, lines.x, middle + 8)
+    await menu(page).getByRole('menuitem', { name: '选择文本' }).tap()
+    const selection = await page.evaluate(() => {
+      const s = document.getSelection()!
+      const rects = [...s.getRangeAt(0).getClientRects()].filter((r) => r.width > 0)
+      return { text: s.toString(), tops: [...new Set(rects.map((r) => Math.round(r.top)))] }
+    })
+    expect(selection.text.length).toBeGreaterThan(0)
+    expect(selection.text.length).toBeLessThan(long.length)
+    // One line, the pressed one (a text box's top sits a few px off its line's).
+    expect(selection.tops).toHaveLength(1)
+    expect(Math.abs(selection.tops[0]! - middle)).toBeLessThan(6)
+  })
+
+  test('a tap outside closes the grid and reaches nothing below it', async ({ page }) => {
+    await open(page)
+    const box = (await bubble(page, 'assistant').boundingBox())!
+    await longPress(page, box.x + 20, box.y + box.height / 2)
+    await expect(menu(page)).toBeVisible()
+    // On the composer: had the tap gone through, it would take focus.
+    const composer = page.getByRole('textbox', { name: '消息', exact: true })
+    const field = (await composer.boundingBox())!
+    await page.touchscreen.tap(field.x + field.width / 2, field.y + field.height / 2)
+    await expect(menu(page)).toBeHidden()
+    await expect(composer).not.toBeFocused()
+  })
+})

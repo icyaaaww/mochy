@@ -1,0 +1,153 @@
+# Verification gates for this module. `make verify` is the whole gate; the
+# three parts run on their own too. See docs/verification.md section 8.
+#
+#   make verify                       static checks, unit and contract tests, e2e
+#   make verify TEST_DATABASE_DSN=... the same with the PG side (it must run, not skip)
+#   make verify P=1                   test packages in parallel (default 4)
+#   make verify MOCHY_REQUIRE_REDIS=1 the Redis hint bus's real-Redis case must run
+#   make verify MOCHY_REQUIRE_S3=1    blob/s3's MinIO cases must run
+#   make verify MOCHY_REQUIRE_DOCKER=1 the Docker sandbox's real-container cases must run
+#
+# Four switches turn a skipped external side into a failure, so a run that must
+# prove it cannot report the skip as passing (docs/verification.md 2.2, 2.3):
+#   MOCHY_REQUIRE_PG=1     a PG test without TEST_DATABASE_DSN fails; set here
+#                          whenever the DSN is given
+#   MOCHY_REQUIRE_REDIS=1  the real-Redis case fails when docker cannot run a
+#                          container; without it that case skips and the bus
+#                          still runs on the in-process Redis
+#   MOCHY_REQUIRE_S3=1     blob/s3's contract on a MinIO-compatible container and
+#                          the server's S3 smoke test fail when docker cannot run
+#                          one; without it they skip, and blob/s3's fake-S3 cases
+#                          still run
+#   MOCHY_REQUIRE_DOCKER=1 execenv/docker's contract and process cases fail when
+#                          no Docker daemon answers; without it they skip, and its
+#                          unit cases on a fake client still run
+
+export GOWORK := off
+
+# staticcheck 2026.2.2. Releases before it (2025.1.1, 2026.1) cannot read the
+# export data of go1.27 and fail on every package.
+STATICCHECK_PACKAGE := honnef.co/go/tools/cmd/staticcheck@v0.8.2
+
+# Parallel test packages. The pure-Go SQLite driver is slow under -race with
+# many packages at once; the limit keeps execution-environment contract cases
+# inside their per-case budget.
+P ?= 4
+
+# With a DSN the PG side has to run: a test that skips for a missing DSN fails
+# instead. Without one, MOCHY_REQUIRE_PG is left as the caller set it.
+ifneq ($(TEST_DATABASE_DSN),)
+export TEST_DATABASE_DSN
+export MOCHY_REQUIRE_PG := 1
+endif
+
+.PHONY: verify verify-static verify-test verify-e2e verify-flake verify-fuzz
+
+verify: verify-static verify-test verify-e2e
+
+# third_party is vendored upstream code, kept as its authors wrote it.
+# scripts/guard/singleimpl holds the counters of the single_impl and
+# intx_capture ratchets (singleimpl and singleimpl/intx), a nested module so
+# this one does not depend on golang.org/x/tools.
+SINGLEIMPL := go -C scripts/guard/singleimpl
+SKIPCHECKMOD := go -C scripts/guard/skipcheck
+
+# Each OS has production files hidden from the host build.
+CHECK_GOOS := linux darwin windows
+
+verify-static:
+	@out=$$(gofmt -l . | grep -v '^third_party/'); \
+	if [ -n "$$out" ]; then echo "gofmt: unformatted files:"; echo "$$out"; exit 1; fi
+	go mod tidy -diff
+	$(SINGLEIMPL) mod tidy -diff
+	$(SKIPCHECKMOD) mod tidy -diff
+	$(SINGLEIMPL) vet ./...
+	$(SKIPCHECKMOD) vet ./...
+	@tool=$$(mktemp -d); trap 'rm -rf "$$tool"' EXIT; \
+	GOBIN=$$tool go install $(STATICCHECK_PACKAGE) || exit $$?; \
+	for target in $(CHECK_GOOS); do \
+		GOOS=$$target go vet ./... && GOOS=$$target "$$tool/staticcheck" ./... || exit $$?; \
+	done; \
+	go vet -tags "e2e race" ./internal/e2e/... && \
+	"$$tool/staticcheck" -tags "e2e race" ./internal/e2e/...
+
+# The conditions of this run, named in scripts/guard/skips.txt: pg or no-pg by
+# whether the PG side runs, no-machine-soak unless the soak runs, and SKIP_ENV,
+# a comma list for what this machine lacks (SKIP_ENV=no-docker,no-rg).
+SKIP_RUN_ENV := $(if $(TEST_DATABASE_DSN),pg,no-pg)
+ifneq ($(SKIP_ENV),)
+SKIP_RUN_ENV := $(SKIP_RUN_ENV),$(SKIP_ENV)
+endif
+
+SOAK_SKIP_ENV := $(SKIP_RUN_ENV)
+ifneq ($(MOCHY_MACHINE_SOAK),1)
+SKIP_RUN_ENV := $(SKIP_RUN_ENV),no-machine-soak
+endif
+ifneq ($(MOCHY_ACTIVITY_SOAK),1)
+SKIP_RUN_ENV := $(SKIP_RUN_ENV),no-activity-soak
+endif
+
+# scripts/guard/skipcheck runs go test with -json and fails the run on a SKIP
+# the ledger does not register for SKIP_RUN_ENV, or on an entry it should
+# have seen that did not skip. A nested module, like singleimpl.
+SKIPCHECK := $(SKIPCHECKMOD) run . -root ../../.. -env $(SKIP_RUN_ENV)
+
+# TestGuard runs alone, before the race run: its deadcode pass holds about
+# 2.5 GB, which next to P race binaries and the test containers ran an 8 GB
+# CI runner out of memory. Plain go test ./... still runs it. TestArchitecture
+# runs with it and is skipped in the race run, which would only repeat it. Both
+# patterns are anchored on the same two names: an unanchored -run would also
+# take TestGuardScripts, which the race run runs, and it would run twice.
+# A hung test fails after 15 minutes, inside CI's 30-minute job, and
+# GOTRACEBACK=all prints every goroutine's stack, not only the test's.
+verify-test: export GOTRACEBACK := all
+verify-test:
+	go test -count=1 -timeout 15m -run '^(TestArchitecture|TestGuard)$$' ./internal/archtest
+	$(SINGLEIMPL) test -count=1 ./...
+	$(SKIPCHECKMOD) test -count=1 ./...
+	$(SKIPCHECK) go test -race -count=1 -timeout 15m -p $(P) -skip '^(TestGuard|TestArchitecture)$$' ./...
+
+verify-e2e: export GOTRACEBACK := all
+verify-e2e:
+	$(SKIPCHECK) go test -race -count=1 -timeout 25m -p $(P) -tags e2e ./internal/e2e/...
+
+# Repetition is a check, not a retry: the first failure fails the command.
+FLAKE_PKGS := ./internal/tools/app ./internal/execenv/fake ./internal/execenv/docker \
+	./internal/run/app ./internal/run/app/loop ./internal/host/wire \
+	./internal/work/app ./internal/machine/app ./internal/machine/execenv \
+	./internal/execution/data ./internal/activity/data ./internal/conversation/data \
+	./internal/capture/app ./internal/identity/app ./internal/memory/data \
+	./internal/model/data/einochat ./internal/egress/egresstest \
+	./internal/store/storetest/... ./cmd/server
+# Every Fuzz target runs for FUZZ_TIME. The plain test run only replays the
+# seeds; this searches past them. go test fuzzes one target of one package per
+# run, so the targets are found in the sources. go test prints only the path of
+# a failing input, which a CI runner does not keep, so the new input files are
+# printed here; saved under testdata/fuzz/<target>/ they replay as a seed.
+FUZZ_TIME ?= 20s
+verify-fuzz:
+	@git grep -l -E '^func Fuzz[A-Za-z0-9_]+\(f \*testing\.F\)' -- '*_test.go' | while read -r file; do \
+		pkg=./$$(dirname "$$file"); \
+		for target in $$(grep -oE '^func Fuzz[A-Za-z0-9_]+' "$$file" | sed 's/^func //'); do \
+			echo "fuzz $$pkg $$target $(FUZZ_TIME)"; \
+			go test -run '^$$' -fuzz "^$$target\$$" -fuzztime $(FUZZ_TIME) "$$pkg" && continue; \
+			git ls-files --others --exclude-standard -- "$$pkg/testdata/fuzz/$$target" | while read -r input; do \
+				echo "failing input $$input:"; cat "$$input"; \
+			done; \
+			exit 1; \
+		done; \
+	done
+
+# The flake gate, run by hand from the workflow: the fuzz targets, the history
+# packages repeated, the real-binary e2e twice, then every package shuffled
+# with the two long measurements switched on. The
+# machine soak (MOCHY_MACHINE_SOAK) is skipped everywhere else and registered
+# for that in scripts/guard/skips.txt; the idle test (cmd/server) measures a
+# short window by default and IDLE_WINDOW here, which has to outlast several
+# renewals of the store's liveness row (the TTL is 45s, renewed every 15s).
+IDLE_WINDOW ?= 60s
+verify-flake: export GOTRACEBACK := all
+verify-flake: verify-fuzz
+	$(SKIPCHECK) go test -race -count=20 -timeout 60m -p $(P) $(FLAKE_PKGS)
+	$(SKIPCHECK) go test -race -count=2 -timeout 25m -p $(P) -tags e2e ./internal/e2e/...
+	MOCHY_MACHINE_SOAK=1 MOCHY_ACTIVITY_SOAK=1 MOCHY_IDLE_WINDOW=$(IDLE_WINDOW) $(SKIPCHECKMOD) run . -root ../../.. -env $(SOAK_SKIP_ENV) go test -race -count=3 -shuffle=on -timeout 60m -p $(P) -skip '^(TestGuard|TestArchitecture)$$' ./...

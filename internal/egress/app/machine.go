@@ -1,0 +1,151 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"iter"
+	"time"
+
+	"github.com/mochyai/mochy/internal/egress"
+	"github.com/mochyai/mochy/internal/egress/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	machineapp "github.com/mochyai/mochy/internal/machine/app"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+)
+
+// Machines is the machine context's service: an owner's machine and the
+// relay of a model request from it.
+type Machines interface {
+	GetStatus(ctx context.Context, owner kernel.OwnerID, id kernel.MachineID) (machinedomain.StatusView, error)
+	Relay(ctx context.Context, c machineapp.RelayCall) (*machineapp.Relayed, error)
+}
+
+// MachineSender is the machine location's egress.Sender: the request
+// leaves from the owner's paired computer. Plain http goes anywhere, the
+// computer's own LAN included; everything else is bounded by g.
+type MachineSender struct {
+	machines Machines
+	guard    domain.Guard
+	clock    kernel.Clock
+}
+
+// NewMachineSender builds the machine Sender. g bounds every request;
+// host sets its limits from the frame budget of the daemon connection.
+func NewMachineSender(m Machines, g domain.Guard, clock kernel.Clock) *MachineSender {
+	return &MachineSender{machines: m, guard: g, clock: clock}
+}
+
+// Ready reads the machine's stored state: someone else's, unknown or
+// revoked is MachineRevoked, not connected now MachineOffline, a client
+// too old to relay MachineNoRelay. A target without an owner is refused.
+func (s *MachineSender) Ready(ctx context.Context, t egress.Target) egress.Readiness {
+	if err := domain.ValidateTarget(t); err != nil || t.Location != domain.LocationMachine {
+		return domain.NotReady(domain.ReasonLocationInvalid, string(t.Location))
+	}
+	if t.Owner == "" {
+		return domain.NotReady(domain.ReasonMachineRevoked, "no principal")
+	}
+	v, err := s.machines.GetStatus(ctx, t.Owner, t.Machine)
+	switch {
+	case errors.Is(err, machinedomain.ErrNotOwner):
+		return domain.NotReady(domain.ReasonMachineRevoked, "")
+	case err != nil:
+		return domain.NotReady(domain.ReasonMachineOffline, err.Error())
+	}
+	return domain.MachineReadiness(domain.MachineStatus{Online: v.Presence == machinedomain.PresenceOnline,
+		Revoked: v.Presence == machinedomain.PresenceRevoked, HasHttpRelay: v.Capabilities.HTTPRelay})
+}
+
+// Send checks r against the guard and relays it once. The machine's
+// ownership is checked again by the relay itself; a target without an
+// owner never reaches it. A machine reconnecting within its grace is
+// waited for; one offline is NotReady.
+func (s *MachineSender) Send(ctx context.Context, t egress.Target, r egress.Request) (*egress.Response, error) {
+	if t.Location != domain.LocationMachine {
+		return nil, domain.Refuse(domain.ReasonLocationInvalid, string(t.Location))
+	}
+	if err := domain.ValidateTarget(t); err != nil {
+		return nil, err
+	}
+	if t.Owner == "" {
+		return nil, domain.Refuse(domain.ReasonMachineRevoked, "no principal")
+	}
+	if err := domain.ValidateRequest(r); err != nil {
+		return nil, err
+	}
+	if err := s.guard.Check(r); err != nil {
+		return nil, err
+	}
+	h := domain.CleanHeader(r.Header)
+	r.Auth.Apply(h)
+	c := machineapp.RelayCall{Owner: t.Owner, Machine: t.Machine, Header: h, Deadline: s.deadline(ctx),
+		Request: machinedomain.RelayRequest{Method: r.Method, URL: r.URL, Body: r.Body}}
+	if t.Caller != nil {
+		c.Caller = *t.Caller
+	}
+	res, err := s.machines.Relay(ctx, c)
+	if err != nil {
+		return nil, machineFailure(ctx, err)
+	}
+	return &egress.Response{Status: res.Status, Header: domain.CleanHeader(res.Header), Body: relayBody(ctx, res.Body)}, nil
+}
+
+// deadline is ctx's, or the longest a relayed exchange may run.
+func (s *MachineSender) deadline(ctx context.Context) time.Time {
+	if d, ok := ctx.Deadline(); ok {
+		return d
+	}
+	return s.clock.Now().Add(machinedomain.RelayMaxDuration)
+}
+
+// machineFailure classifies a relay failure. Only a refusal before the
+// call was made, or the daemon's word that no connection was made,
+// proves nothing was sent.
+func machineFailure(ctx context.Context, err error) error {
+	var re *machinedomain.RelayError
+	switch {
+	case ctx.Err() != nil:
+		return &domain.Error{Kind: domain.KindInterrupted, MaybeSent: true, Err: err}
+	case errors.Is(err, machinedomain.ErrNotOwner), errors.Is(err, machinedomain.ErrMachineRevoked):
+		return domain.Refuse(domain.ReasonMachineRevoked, "")
+	case errors.Is(err, machinedomain.ErrMachineOffline):
+		return domain.Refuse(domain.ReasonMachineOffline, "")
+	case errors.Is(err, machinedomain.ErrCapabilityMissing):
+		return domain.Refuse(domain.ReasonMachineNoRelay, "")
+	case !errors.As(err, &re):
+		return &domain.Error{Kind: domain.KindInterrupted, MaybeSent: true, Err: err}
+	case re.Busy:
+		return domain.Refuse(domain.ReasonMachineBusy, re.Detail)
+	case re.CallerLost:
+		return wrap(domain.Refuse(domain.ReasonCallerLost, ""), err)
+	case re.Path && re.Sent:
+		return wrap(domain.Refuse(domain.ReasonExecutorLost, ""), err)
+	case re.Path:
+		return domain.Refuse(domain.ReasonMachineOffline, re.Detail)
+	case !re.Sent:
+		return &domain.Error{Kind: domain.KindUnreachable, Err: err}
+	}
+	return &domain.Error{Kind: domain.KindInterrupted, MaybeSent: true, Err: err}
+}
+
+// wrap keeps cause reachable from the classified e.
+func wrap(e *domain.Error, cause error) *domain.Error {
+	e.Err = errors.Join(e.Err, cause)
+	return e
+}
+
+// relayBody classifies a body that broke off: the head arrived, so the
+// request reached the machine and may have reached the upstream.
+func relayBody(ctx context.Context, body iter.Seq2[[]byte, error]) iter.Seq2[[]byte, error] {
+	return func(yield func([]byte, error) bool) {
+		for chunk, err := range body {
+			if err != nil {
+				yield(nil, machineFailure(ctx, err))
+				return
+			}
+			if !yield(chunk, nil) {
+				return
+			}
+		}
+	}
+}

@@ -1,0 +1,297 @@
+# 模型协议与上游差异
+
+各家模型 API 的线格式、思考参数、流式细节，以及经网关和中转转发时的通用规律。路径相对仓库根目录。
+
+先说清楚两点：
+
+- 模型行为变得很快。下面带日期的条目都是当时的观察，用之前要重新确认。
+- “网关”指一切夹在我们和模型厂商之间的服务：聚合网关、中转站、云厂商托管的第三方模型。它们的行为各不相同，同一家网关也会换上游。下面只写成“部分上游会……”，括号里注明观察到的协议家族。我们不按渠道写特判。
+
+当前代码（`model/data/einochat/`）注册了 Chat Completions 系的格式（openai、deepseek、ollama、newapi）和 OpenRouter；Anthropic、Gemini 原生格式和 OpenAI Responses 还没接，`deps_pin.go` 为它们预留了依赖。下文提到这几种协议的处理时，写的是旧系统做法。
+
+## 通用规律
+
+### SDK 没有“完整端点”配置，只能在 transport 里改 URL
+
+- 事实：各家 Go SDK（OpenAI、Anthropic、genai）都只能配 base URL，不能配完整端点；但都接受注入的 `HTTPClient`（OpenAI 和 Anthropic 另有 middleware）。Gemini 的模型名在 URL 路径里，流式请求是 `…/models/{model}:streamGenerateContent?alt=sse`。
+- 后果：要接路径不标准的网关，只靠 base URL 拼不出来。
+- 我们的处理：`model/data/einochat/endpoint.go` 的 `withEndpoint` 在这次请求的 transport 上把 SDK 拼出的 URL 换成配置的完整端点，`{model}` 和 `{method}`（冒号后面那段，比如 `streamGenerateContent`）按请求填入，SDK 加的查询参数（如 `alt=sse`）保留。只包这一次请求的 transport，不碰全局（见 [go-runtime.md](go-runtime.md) 的 DefaultTransport 一条）。
+- 适用：2026-11 各 SDK 版本。
+
+### 中途断流和空响应要先重测再定性
+
+- 事实：部分上游会偶发中途断开（`response broke off: unexpected EOF`）或者返回空响应，重测多次又全部通过。
+- 后果：单次失败就下结论，会把网关抖动当成协议或代码问题去修。
+- 我们的处理：失败先按类别分类（`model/domain/failure.go`），可切换的类别换下一个候选。已经输出过内容的流中途失败时不切换，否则用户会看到重复或拼接的输出（同文件 `Switchable`）。排查时单次失败一律重测。
+- 适用：2026-10 观察，多家网关都有。
+
+### 大的工具参数输出会被部分上游断开
+
+- 事实：部分上游在模型输出很大的工具参数时会断开连接：强制 tool_choice 输出大 JSON，或者大的 Write/Edit 调用，客户端一直收不到 `input_json_delta`，113–168 秒后断开。同一个上游上，纯文本流和长思考流（462 秒、3.1 万 token）都能完整跑完（Anthropic 协议，用 curl 对照实验确认）。
+- 后果：长时间没有任何增量，最后断开，看起来像模型卡住了。
+- 我们的处理：没有代码层面的处理。让模型分多次写大文件，不要一次输出超大的工具参数。
+- 适用：2026-10 观察。
+
+### 同一参数，不同网关的校验不一样
+
+- 事实：同一个上游参数，有的网关直接透传给上游并报错，有的网关自己过滤掉或者放进白名单不报错（Gemini 协议的 `responseModalities` 含 AUDIO 时观察到）。会切换上游的聚合网关，同一个测试前后结果也不同（同一测试 48/48 和 5/6）。
+- 后果：换一家网关复现不出来，就误以为问题不存在；A/B 对比结果互相矛盾。
+- 我们的处理：复现上游报错时，用出问题的那一家；做对比时记下响应里的 `model` 字段，区分实际落到了哪个上游。
+- 适用：2026-10 观察。
+
+### 带工具的请求偶发 400 说工具名非法
+
+- 事实：部分上游对带 tools 的请求会随机返回 400，说 `tools[0].….name is invalid`。同一个请求发 8 次，大约一半失败。
+- 后果：容易误以为是我们生成的工具 schema 有问题。
+- 我们的处理：没有专门处理，重试可以过。判断是不是我们的 schema 问题，先把同一请求重发几次。
+- 适用：2026-10 观察（GLM 模型，Chat Completions）。
+
+### 流式“成段到达”多半来自上游
+
+- 事实：线上抓包核实过：后端写出每个 SSE 事件，比收到上游对应的包只晚 p50 1ms、p90 22ms。用户看到的一段一段到达，来自上游本身。部分上游的 https 入口还会按字节攒批，事件少的流（比如 Gemini）会憋到最后一次全出，同一网关的 http 入口则逐事件到达。
+- 后果：看到流式卡顿就去查后端，方向错了。
+- 我们的处理：归因时看 SSE 事件自带的后端时间戳，区分上游段和网络段。判断一个渠道是不是真流式，http 和 https 分别测。
+- 适用：2026-10 观察。
+
+### 浏览器直连执行要求上游开 CORS
+
+- 事实：有的上游不返回 CORS 头。
+- 后果：在浏览器里直接请求上游的执行方式用不了这类上游。
+- 我们的处理：这类渠道走服务端或用户电脑执行。
+- 适用：通用。
+
+### 上下文超长只能靠错误文本识别
+
+- 事实：各家对“输入超出上下文窗口”的报错没有统一错误码，只能认错误文本，比如 `context_length_exceeded`、`exceeds the context window`、`maximum context length is`、`prompt is too long`、`input_too_large`、`input token count exceeds the maximum`。网关还会改写成自己的文案（`context window is full`、`input token limit is`、`range of input length should be`）。
+- 后果：认不出的超长错误会当成普通失败，不会触发上下文压缩，还可能被换渠道重试。
+- 我们的处理：`model/domain/failure.go` 里的小写短语表归到 `FailContextOverflow`，这一类不切换渠道。遇到认不出的，往表里加新短语。
+- 适用：2026-11 的短语表。
+
+### 一条“看不到图”的回复会污染后续轮次
+
+- 事实：历史里只要有一条助手回复说“看不到图片”，后续的模型会顺着说看不到，换模型、重试都去不掉。
+- 后果：排查看图问题时，会被历史误导成“这个模型也不支持图片”。
+- 我们的处理：没有代码处理。排查看图问题先看历史里有没有这种回复；用户侧从带图的消息分叉、编辑，或者新开会话。
+- 适用：通用。
+
+### 部分上游静默丢掉 URL 形式的图片
+
+- 事实：部分上游收到 URL 形式的图片（Anthropic 协议的 `source.type=url`）会直接丢掉，不报错；另一些上游会正常去取 URL。
+- 后果：因为不报错，“取图失败就改 base64 重试”的逻辑不会触发，模型只会说没看到图。
+- 我们的处理：渠道上有 `inline_images` 开关，开了就把图片转成 base64 内联发送；一次调用里某个渠道拒绝过链接，之后就改为内联（`model/app/media.go`）。
+- 适用：2026-10 观察。
+
+### Chat Completions 的工具消息只能带文字
+
+- 事实：Chat Completions 协议里 role=tool 的消息只收文本，不能带图片。
+- 后果：工具结果里的截图、读取的图片发不过去。
+- 我们的处理：`model/data/einochat/toolimages.go` 的 `hoistModel`：工具结果保留文字，图片移到紧跟在这组工具结果后面的一条 user 消息里，这样工具结果仍然紧挨着它的调用。
+- 适用：Chat Completions 协议。
+
+### 厂商私有字段不能跨端点带
+
+- 事实：思考签名、`thought_signature` 这类字段由产生它的端点签发，换一个端点或模型就可能验不过。
+- 后果：带着别的端点的私有字段去请求，可能直接 400，且之后这个会话每次都挂。
+- 我们的处理：`model/data/einochat/origin.go` 的 `originModel` 给每条输出记下产生它的端点；发请求时，来自别的端点的消息去掉私有字段。
+- 适用：通用。
+
+### 回复里正文总在工具调用之前
+
+- 事实：在 448 次录制里，同一次回复从没出现过“先工具调用、后正文”。DeepSeek 的工具调用开头有时会插在一句话最后几个字之前到达，语义上仍是先说后调。
+- 后果：按到达位置把提示挂在工具卡上方，会挂错位置。
+- 我们的处理：按“先正文、后工具”的语义排列，不按到达位置。
+- 适用：2026-10 观察。
+
+## 思考参数
+
+### 各家的思考档位（2026-11 官方文档）
+
+- 事实：
+  - Claude 5.x：adaptive 思考加 `output_config.effort` low..max。只有 Haiku 能关，关要显式发 `thinking: {type: "disabled"}`；Opus、Sonnet 拒绝 disabled。Haiku 5.5 只收 adaptive，拒绝 budget；Haiku 4.5 反过来只收 budget。
+  - OpenAI：多数推理模型 none..max。GPT-6 Astra、GPT-6.1 Sol 是 low..max，不能关（Sol 收 none 但照样推理）。GPT-6 Luna 在 Responses 上 none..max，在 Chat Completions 上只到 xhigh，拒绝 max。
+  - Gemini 3.8 Flash 和 4 Argon：`thinking_level` low/medium/high，不能关，发 MINIMAL 返回 400。
+  - DeepSeek V4：`thinking.type` enabled/disabled，加 `reasoning_effort` low/high/max。
+  - GLM 5.3：一直思考，effort low/high/max，不发时默认 max。
+  - Kimi K3：一直思考，effort low/high/max，默认 max。
+  - Grok 4.6+：不能关，effort low..xhigh。
+  - MiniMax-M3：`thinking.type` adaptive/disabled，没有 effort。
+  - Qwen 3.8 Max/Flash：`enable_thinking` 开关，加 `thinking_budget` 上限，没有 effort（effort 只给 Omni）。
+  - 豆包 Seed 2.x：`thinking.type` enabled/disabled，effort minimal..high，xhigh 和 max 按 high 处理。
+  - MiMo V2.6：`thinking.type` enabled/disabled，没有 effort。
+- 后果：按模型名猜参数会发错，轻则静默无效，重则 400。
+- 我们的处理：家族和官方档位表在 `model/domain/family.go`，`Family.Levels(format)` 给出协议可发送的档位，接口和请求编码共用；自定义阶梯优先。Chat Completions 的字段编码在 `model/data/einochat/chatthinking.go`（`chatFamilies`）。显式 `auto` 保留到编码层，有自动模式的家族发送对应参数；未设置仍按模型配置的默认值处理。只按最新一代写，不为旧代际按名字留分支。
+- 适用：2026-11-01 查的官方文档。新模型发布后要重查。
+
+### 档位用词不统一
+
+- 事实：除了 none..max 这一串，只有 DeepSeek 官方多一个 `ultra`，它是 max 的别名；部分网关收到 `ultra` 直接 400。方舟豆包的 `minimal` 等于关思考，`none` 被当成 minimal，同一个词意思不同。`thinking.type`、`enable_thinking`、`thinking_budget`、`reasoning.mode` 是模式开关，不是档位。
+- 后果：把 ultra 当成独立档位发出去会 400；把豆包的 minimal 当成“最低档思考”会把思考关掉。
+- 我们的处理：内部只用 none..max 这一串档位，界面上的 “Ultra” 只是 max 的显示名，发出去的是 max。
+- 适用：2026-11 官方文档。
+
+### 走非原生协议时思考参数会有损转换
+
+- 事实：同一个模型经网关走非原生协议时，思考参数会被有损转换（2026-11 探针实测一家聚合网关）：Gemini 走 Chat Completions 分档保留；Claude 走 Chat Completions 被压成开/关两档；GPT 走 Anthropic Messages 时所有思考参数都无效。部分网关收任何 none..max 的值，超出模型官方档位的多数静默就近处理，直接透传给上游的会被上游拒；Claude 走 Chat Completions 时连乱写的值都返回 200。
+- 后果：界面上给了五档，实际只有两档起作用，用户看不出来。
+- 我们的处理：档位表按“家族 × 协议”给出，没有官方依据的协议上不给档位。旧系统做法：claude 家族只在 anthropic 格式上有档位，gemini 家族只在 google 格式上有档位。按家族不看渠道、跨协议补齐档位，目前是代码缺口。
+- 适用：2026-11 观察。
+
+### 有的模型标“可关”其实关不了
+
+- 事实：Kimi K3 一直思考，部分聚合平台把它标成可关是错的。部分托管 Kimi 的平台上，关思考会报 temperature 相关的错误。
+- 后果：发了关思考，要么无效，要么报一个看起来和思考无关的错。
+- 我们的处理：以厂商官方文档为准，Kimi 家族在档位表里没有 off。
+- 适用：2026-11 观察。
+
+### OpenRouter 用一个统一的 reasoning 字段
+
+- 事实：OpenRouter 对所有模型统一用 `reasoning: {effort | max_tokens | enabled | exclude}`，`GET /api/v1/models` 公开每个模型的 `reasoning.supported_efforts`、`mandatory`、`default_effort`；模型不支持的档位它自己就近映射。Claude 的 effort 它按 max_tokens 的比例换算成 budget（max/xhigh 0.95、high 0.8、medium 0.5、low 0.2、minimal 0.1）。它公开的档位和我们的家族表基本一致。
+- 后果：给 OpenRouter 再按别的协议发一套思考字段是多余的。
+- 我们的处理：`model/data/einochat/openrouter.go` 的 `openRouterReasoning`：档位先落到家族官方档位，off 发 `enabled: false`，没有 effort 词的家族只发 `enabled`。
+- 适用：2026-11 文档。
+
+## Anthropic（Claude）
+
+### 不发 thinking 字段不等于关思考
+
+- 事实：当前 Claude 模型不发 thinking 字段时仍会思考。Opus、Sonnet 收到 `thinking: {type: "disabled"}` 返回 400，只有 Haiku 收。另外，不发 thinking 时，部分上游会把模型的思考当成 `text_delta` 混进正文流（Anthropic 协议流式，官方链路没有这个问题）。
+- 后果：以为“不发就是关”，结果模型照样思考；遇到会漏思考的上游，思考内容直接出现在回复正文里。
+- 我们的处理：旧系统做法：关思考且是 Haiku 时显式发 disabled；其他情况（包括未设置）一律发 adaptive。Opus/Sonnet 的档位表里没有 off，选“关”会落到 low。即使这样，部分上游在关档时仍会漏，只能等上游修。
+- 适用：Claude 5.x，2026-11。早先的观察记录写过“关思考就是不发 thinking 字段”，和官方文档、旧系统代码都对不上，以代码为准。
+
+### adaptive 的 display 默认不给思考文本
+
+- 事实：Claude 5 系列 adaptive 模式的 `display` 默认是 omitted：回复里有签名，但思考文本是空的。
+- 后果：思考过程存不下来。曾经线上一天 79 条回复都有签名，没有一条有思考文本。
+- 我们的处理：旧系统做法：adaptive 时显式发 `display: "summarized"`。
+- 适用：Claude 5.x，2026-10。
+
+### 思考签名：只验签名，伪造会毒死会话
+
+- 事实：上游只验思考签名，不验思考文本；签名跨模型、跨网关都能通过。伪造的签名在官方链路上返回 400，而且这个会话之后每次请求都会挂。部分上游根本不验签名，部分上游在流式时不返回签名（观察到的是 Haiku）。
+- 后果：不能自己编签名或者改写带签名的思考块；在不验签的上游上测通，不代表官方链路能过。
+- 我们的处理：私有字段按端点隔离（见上文“厂商私有字段不能跨端点带”），不构造签名。
+- 适用：2026-10 观察。
+
+### max_tokens 必填，加上输入不能超过窗口
+
+- 事实：Messages API 要求必须发 `max_tokens`，并且输入长度加 `max_tokens` 不能超过上下文窗口，否则返回 400：``input length and `max_tokens` exceed context limit: A + B > C``。
+- 后果：长对话后期，固定的 max_tokens 会让请求直接失败。
+- 我们的处理：旧系统做法：从这条错误里解析出数字，把 max_tokens 缩到窗口剩下的空间再重试一次，剩余太少就放弃。当前代码还没接 Anthropic 格式。
+- 适用：Anthropic Messages API。
+
+### 流式用量以 message_delta 为准
+
+- 事实：Anthropic 流式在 `message_start` 里给输入用量，在 `message_delta` 里给最终的输出用量。部分网关在 `message_start` 里的输入数是估算值，`message_delta` 才给真实数和缓存读写的拆分。部分 SDK 版本的 TotalTokens 停在 `message_start` 时的旧值。
+- 后果：按 `message_start` 记用量和缓存命中率，数字是错的。
+- 我们的处理：旧系统做法：以 `message_delta` 为准，总数由最终的输入和输出计数推出来，不用 SDK 给的 Total。
+- 适用：2026-10 观察。
+
+### eino-ext claude v0.1.26 的数据竞争
+
+- 见 [eino.md](eino.md)。
+
+## OpenAI
+
+### GPT-6 Luna 的 Chat Completions 有两个限制
+
+- 事实：GPT-6 Luna 走 Chat Completions 时不收 `reasoning_effort=max`（Responses 收）；而且在 Chat Completions 上只有 `reasoning_effort=none` 时才能调用函数。
+- 后果：统一给 max，Chat Completions 请求会被拒；思考开着时工具调用不可用。
+- 我们的处理：`model/domain/family.go` 的 `Family.Levels` 在 Chat Completions 上给出到 xhigh 为止的档位，档位接口按第一候选渠道的协议返回，请求编码使用同一规则。思考开着就不能调工具这一点，当前没有处理，线上 GPT 都走 Responses 所以暂时没碰到。
+- 适用：2026-11 官方文档。
+
+### 缓存命中数有两种字段名
+
+- 事实：OpenAI 协议的缓存命中在 `usage.prompt_tokens_details.cached_tokens`；DeepSeek 官方用的是 `prompt_cache_hit_tokens`。部分网关只返回前者。旧版 eino-ext deepseek 客户端（v0.1.2）只读后者。
+- 后果：用只读一种字段的客户端统计，缓存命中率会显示为 0。
+- 我们的处理：DeepSeek 走 OpenAI 客户端（见下文），读 `cached_tokens`。用旧客户端统计的历史数据不能用来评估缓存命中率。
+- 适用：2026-10 观察。
+
+### 网关不一定实现了 Responses 协议
+
+- 事实：部分网关只对一部分模型实现了 `/responses`，其他模型走它返回 500 `convert_request_failed`。
+- 后果：同一个网关，换个模型 Responses 协议就不通。
+- 我们的处理：测 Responses 协议时用确认支持的模型。
+- 适用：2026-10 观察。
+
+## Gemini
+
+### Hydrogen 的思考档位
+
+- `gemini-4-hydrogen` 支持 low、medium、high、xhigh；Google 原生请求通过 `thinkingConfig.thinkingLevel` 传递，模型名不变。其他 Gemini 的已有档位保持不变。
+- 依据：[官方模型说明](https://aistudio.google.com/docs/models/gemini-4-hydrogen)，2026-11-17 核对。默认目录的 `qwen3.8-max` 同时更新为 `qwen4-max`；桌面、单机和多实例使用同一份目录，已有个人目录按原规则独立保存。
+
+### 必须走原生协议
+
+- 事实：Gemini 的工具调用往返要把 `thought_signature` 原样传回。通用的 OpenAI 兼容客户端会丢掉这个字段，下一轮返回 400。部分上游返回的 `thoughtSignature` 不是合法的 base64，genai SDK 解码时报错。
+- 后果：走网关的 OpenAI 兼容路径时，带工具的多轮对话第二轮就失败。
+- 我们的处理：旧系统做法：Gemini 只走原生格式（genai SDK），签名存在消息的 Extra 里传回。当前代码还没接 Gemini 原生格式。
+- 适用：2026-10 观察。
+
+### 不要下发 responseModalities
+
+- 事实：Google 从 2026-06-16 起收紧入参校验：纯文本模型的请求里 `responseModalities` 含 IMAGE 或 AUDIO 直接 400；出图模型不填也默认出图。
+- 后果：图省事“全开”所有模态，纯文本模型全部报错。
+- 我们的处理：旧系统做法：Gemini 请求一律不发 `responseModalities`，跟随默认。
+- 适用：2026-06 之后。
+
+### 关思考要发 low
+
+- 事实：Gemini 3 及以上的文本模型不能关思考，只有 low/medium/high，发 MINIMAL 返回 400。
+- 后果：用户选“关”时如果发 MINIMAL，请求失败。
+- 我们的处理：gemini 家族的档位表是 low..high（`model/domain/family.go`），选“关”落到 low。
+- 适用：2026-11。
+
+### 出图模型的几个坑
+
+- 事实：
+  - 出图模型（如 Nano Banana 2.1）先返回一张 `thought: true` 的草稿图，再返回成品图。eino-ext gemini（至 v0.1.37 仍如此）不看 Thought 标记，一条回复里出现两张图。
+  - eino-ext gemini 对带图的回复，文字会写两份：一份在 Content，一份在 AssistantGenMultiContent 的 text part。
+  - 出图模型不支持流式，要走非流式再模拟流式。
+  - 测出图时别用“画一个红色的圆”这类常见提示词，会被 `IMAGE_RECITATION` 拒绝，返回空回复，看起来像协议坏了。
+- 后果：重复的图、重复的文字、空回复。
+- 我们的处理：旧系统做法：给 genai 的 http client 包一层 transport，在 JSON 响应转换之前删掉 thought 图（只处理 application/json，不碰 SSE）；合并时文字只取一份；能力表登记哪些模型必须非流式。
+- 适用：eino-ext gemini ≤ v0.1.37，2026-11 核对了 v0.1.37 的响应转换。
+
+### eino-ext gemini v0.1.25 的并行同名工具调用
+
+- 见 [eino.md](eino.md)。
+
+### 部分上游上的 Gemini 4 Argon 没有思考摘要
+
+- 事实：经部分上游调用 gemini-4-argon 时，即使 `includeThoughts: true` 也没有任何 thought part，首个 token 要等 23–54 秒（关思考也要 39 秒），流式本身逐块正常。gemini-3.8-flash 首 token 约 7 秒，有 thought part。
+- 后果：用户看到长时间没有任何输出，也没有思考过程。
+- 我们的处理：没有处理。待核实：没有 Google 直连 key 对照，分不清是网关剥离了思考，还是模型本身就这样。
+- 适用：2026-10 观察。
+
+## DeepSeek
+
+### 思考模式下不能强制 tool_choice
+
+- 事实：DeepSeek 官方 API 在思考模式下收到强制 `tool_choice` 返回 400。
+- 后果：需要“必须调某个工具”的场景（比如结构化输出），思考开着就失败。
+- 我们的处理：当前代码没有发强制 tool_choice 的路径。需要时先关思考。
+- 适用：2026-10 观察。
+
+### 部分部署会裁掉工具参数字符串首尾的空白
+
+- 事实：部分第三方 DeepSeek 部署会把工具参数里字符串的首尾空白裁掉；官方 `api.deepseek.com` 不裁。同一个聚合网关上，响应 `model` 字段不同的两个部署，一个裁一个不裁。原始 SSE 和我们存下来的内容逐字节一致，不是我们的代码裁的。
+- 后果：Edit/Write 工具丢缩进和末尾换行，代码文件被改坏。
+- 我们的处理：不写渠道特判。遇到这类问题，先看响应里的 `model` 是哪个部署，换用官方或验证过的渠道。
+- 适用：2026-10 观察。
+
+### 不是每个 DeepSeek 模型都能看图
+
+- 事实：deepseek-v4.1-flash（OpenAI 格式）能看图；deepseek-v4-pro 收到图片不报错，但静默丢掉。
+- 后果：用户发了图，模型回答“看不到图”，接着污染后续轮次（见上文）。
+- 我们的处理：模型目录登记能不能收图片（`model/app/catalog_compat.go` 的 `AcceptsImages`），不收图片的模型在准入时就拒绝带图请求（`run/app/images.go`）。
+- 适用：2026-10 观察。
+
+### 用 OpenAI 客户端，不用 eino-ext deepseek 客户端
+
+- 事实：eino-ext deepseek 客户端（v0.1.7）遇到 UserInputMultiContent 里的非文本部分（比如图片）直接返回错误。
+- 后果：图片一旦落进历史，这个会话之后每一轮都失败。
+- 我们的处理：deepseek 格式和 openai 格式共用同一个 Chat Completions 客户端（`model/data/einochat/einochat.go` 的 `chatCompletions`）。
+- 适用：eino-ext deepseek v0.1.7。
+
+聚合渠道中，每个来源各自解析协议、endpoint 和上游模型名。公开模型的消息仍按实际来源隔离 provider Extras，避免把一个来源签发的思考签名回传到另一个来源。详见[聚合渠道配置示例](../aggregate-channel-plan.md#9-部署配置示例)。

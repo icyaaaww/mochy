@@ -1,0 +1,234 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/mochyai/mochy/internal/agui"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	loop "github.com/mochyai/mochy/internal/run/domain/loop"
+)
+
+func previewField(m map[string]any, k, text string, maxChars int) {
+	length := utf8.RuneCountInString(text)
+	m[k+"Length"] = length
+	m[k+"Truncated"] = length > maxChars
+	if length > maxChars {
+		text = string([]rune(text)[:maxChars])
+	}
+	m[k] = text
+}
+
+func nodeItems(node wire.Node, outputs bool, n int) []map[string]any {
+	if item := noticeItem(node, outputs, n); item != nil {
+		return []map[string]any{item}
+	}
+	ordinal := 0
+	var items []map[string]any
+	for _, part := range node.Parts {
+		m := map[string]any{"id": string(node.ID)}
+		switch v := part.(type) {
+		case wire.Text:
+			m["type"] = string(node.Role) + "_message"
+			m["text"] = v.Text
+		case wire.ToolCall:
+			m["type"], m["call_id"], m["name"] = "tool_call", v.CallID, v.Name
+			if node.Origin.Run != "" {
+				m["execution_id"] = loop.ExecOf(node.Origin.Run, loop.CallKey{Node: node.ID, Ordinal: ordinal})
+			}
+			ordinal++
+			previewField(m, "arguments", v.Args, n)
+		case wire.ToolResult:
+			m["type"], m["call_id"], m["name"], m["status"] = "tool_result", v.CallID, v.Name, v.Status
+			if outputs {
+				previewField(m, "output", v.Content, n)
+				if v.Spill != nil {
+					m["output_ref"] = v.Spill
+				}
+			}
+		case wire.Image:
+			m["type"], m["mime"] = "image", v.Mime
+		case wire.File:
+			m["type"], m["name"] = "file", v.Name
+		default:
+			continue
+		}
+		items = append(items, m)
+	}
+	return items
+}
+
+func appendProgress(items []map[string]any, cs []execdomain.Chunk, outputs bool, n int) ([]map[string]any, error) {
+	if len(cs) == 0 {
+		return items, nil
+	}
+	type itemKey struct{ kind, node, call string }
+	seen := map[itemKey]bool{}
+	for _, m := range items {
+		kind, _ := m["type"].(string)
+		node, _ := m["id"].(string)
+		call, _ := m["call_id"].(string)
+		seen[itemKey{kind, node, call}] = true
+	}
+	parents := map[string]string{}
+	base := len(items)
+	indices := map[itemKey]int{}
+	texts := map[int]*strings.Builder{}
+	for _, c := range cs {
+		if c.Kind != execdomain.ChunkData {
+			continue
+		}
+		var e agui.Event
+		if err := json.Unmarshal(c.Payload, &e); err != nil {
+			return nil, err
+		}
+		if round, reset := agui.ResetRound(e); reset && c.Round >= round {
+			items = items[:base]
+			clear(indices)
+			clear(parents)
+			clear(texts)
+			continue
+		}
+		var kind, node, call, field, value string
+		switch e.Type {
+		case agui.TextMessageContent:
+			kind, node, field, value = "assistant_message", e.MessageID, "text", e.Delta
+		case agui.ToolCallStart, agui.ToolCallArgs:
+			if e.Type == agui.ToolCallStart {
+				parents[e.ToolCallID] = e.ParentID
+			}
+			kind, node, call, field, value = "tool_call", parents[e.ToolCallID], e.ToolCallID, "arguments", e.Delta
+		case agui.ToolCallResult:
+			kind, node, call = "tool_result", e.MessageID, e.ToolCallID
+			if outputs {
+				field, value = "output", e.Content
+			}
+		default:
+			continue
+		}
+		key := itemKey{kind, node, call}
+		if seen[key] {
+			continue
+		}
+		idx, ok := indices[key]
+		if !ok {
+			idx = len(items)
+			indices[key] = idx
+			m := map[string]any{"type": kind, "id": node, "generation": c.Gen, "round": c.Round}
+			if e.ToolCallID != "" {
+				m["call_id"] = call
+			}
+			if e.ToolName != "" {
+				m["name"] = e.ToolName
+			}
+			items = append(items, m)
+		}
+		if field != "" {
+			if texts[idx] == nil {
+				texts[idx] = new(strings.Builder)
+			}
+			texts[idx].WriteString(value)
+			items[idx][field] = texts[idx].String()
+		}
+	}
+	for _, i := range indices {
+		for _, k := range []string{"arguments", "output"} {
+			if v, ok := items[i][k].(string); ok {
+				previewField(items[i], k, v, n)
+			}
+		}
+	}
+	return items, nil
+}
+
+// A delivered task report is a user-role message to the model. Its display metadata
+// identifies it without matching or classifying arbitrary user text.
+func noticeItem(node wire.Node, outputs bool, n int) map[string]any {
+	if len(node.Display) == 0 {
+		return nil
+	}
+	var d struct {
+		Peer           json.RawMessage `json:"session_message"`
+		Reminder       json.RawMessage `json:"system_reminder"`
+		Source, Status string
+	}
+	if json.Unmarshal(node.Display, &d) != nil {
+		return nil
+	}
+	if d.Peer != nil {
+		return map[string]any{"type": "session_message", "id": node.ID, "source": d.Peer}
+	}
+	var notice struct {
+		Type, Status, Output, Tail string
+		TaskID                     string                 `json:"task_id"`
+		Ref                        *inboxdomain.OutputRef `json:"output_ref"`
+	}
+	out := map[string]any{"type": "task_notification", "id": node.ID}
+	if bytes.Equal(d.Reminder, []byte("true")) {
+		// Old items carried the source and status alongside the boolean marker.
+		out["source"], notice.Status = d.Source, d.Status
+		if id, ok := strings.CutPrefix(d.Source, "background_task:"); ok {
+			notice.TaskID = id
+		}
+		if outputs && len(node.Parts) > 0 {
+			if text, ok := node.Parts[0].(wire.Text); ok {
+				notice.Output = inboxdomain.NoticeBody(text.Text)
+			}
+		}
+	} else {
+		if json.Unmarshal(d.Reminder, &notice) != nil {
+			return nil
+		}
+		switch notice.Type {
+		case "background_task":
+		case "background_task_input":
+			notice.Status, notice.Output = "running", notice.Tail
+		default:
+			return nil
+		}
+	}
+	out["task_id"], out["status"] = notice.TaskID, notice.Status
+	if outputs {
+		previewField(out, "output", notice.Output, n)
+		if notice.Ref != nil {
+			notice.Ref.Preview = ""
+			out["output_ref"] = notice.Ref
+		}
+	}
+	return out
+}
+
+// Tool executions start only after their assistant node has committed. The
+// deterministic execution ID distinguishes repeated provider call IDs across rounds.
+func attachTools(items []map[string]any, tools []execapp.SessionTool, outputs bool) {
+	if len(tools) == 0 {
+		return
+	}
+	byID := make(map[kernel.ExecID]execapp.SessionTool, len(tools))
+	for _, t := range tools {
+		byID[t.ID] = t
+	}
+	for _, m := range items {
+		id, ok := m["execution_id"].(kernel.ExecID)
+		if !ok {
+			continue
+		}
+		t, ok := byID[id]
+		if !ok {
+			continue
+		}
+		m["status"] = t.State
+		if outputs {
+			m["output"], m["outputTruncated"] = t.Output, t.Truncated
+			if t.Length != nil {
+				m["outputLength"] = *t.Length
+			}
+		}
+	}
+}

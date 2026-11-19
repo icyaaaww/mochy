@@ -1,0 +1,143 @@
+package loop
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
+)
+
+// CUSTOM event names the loop sends besides those agui names.
+const (
+	// ImageContentName carries one image of a model reply (old
+	// internal/api/chat.go image_content).
+	ImageContentName = "image_content"
+	// RunRetryName announces a retry of a model request (old run_retry),
+	// ProviderFallbackName a move to another channel (old
+	// provider_fallback), RunStoppedName how the run stopped on its
+	// channels, just before its RUN_ERROR (old run_stopped).
+	RunRetryName         = "run_retry"
+	ProviderFallbackName = "provider_fallback"
+	RunStoppedName       = "run_stopped"
+)
+
+// ImageContent is the value of image_content. URL is the stored image's
+// blob reference; compat signs it.
+type ImageContent struct {
+	MessageID string `json:"messageId"`
+	MIMEType  string `json:"mime_type"`
+	URL       string `json:"url"`
+}
+
+// shownImage is one image of tool_result_metadata.images (old
+// toolResultImagePayload).
+type shownImage struct {
+	MIMEType string `json:"mime_type"`
+	URL      string `json:"url"`
+}
+
+// resultMedia stores the images of a tool result by key and returns them
+// as the result node's parts, in order. An image the tool already stored
+// keeps its key; inline bytes go through Attachments, idempotent per exec
+// and part. An image that is neither is dropped: history holds keys only.
+func (a *attempt) resultMedia(ctx context.Context, exec string, r *schema.ToolResult) (wire.Parts, error) {
+	if r == nil {
+		return nil, nil
+	}
+	var out wire.Parts
+	for i, p := range r.Parts {
+		if p.Type != schema.ToolPartTypeImage || p.Image == nil {
+			continue
+		}
+		img := p.Image.MessagePartCommon
+		var key string
+		switch {
+		case img.URL != nil && isBlob(*img.URL):
+			key, _ = msg.BlobKey(*img.URL)
+		case img.Base64Data != nil:
+			k, err := a.putBase64(ctx, fmt.Sprintf("%s/%d", exec, i), img.MIMEType, *img.Base64Data)
+			if err != nil {
+				return nil, fmt.Errorf("store tool image: %w", err)
+			}
+			key = k
+		default:
+			a.d.log.Warn("tool image is not stored; dropped", "run", a.spec.Run, "exec", exec)
+			continue
+		}
+		out = append(out, wire.Image{Key: key, Mime: img.MIMEType})
+	}
+	return out, nil
+}
+
+func isBlob(u string) bool {
+	_, ok := msg.BlobKey(u)
+	return ok
+}
+
+// shownImages lists a result node's images for its metadata.
+func shownImages(n wire.Node) []shownImage {
+	var out []shownImage
+	for _, p := range n.Parts {
+		if img, ok := p.(wire.Image); ok {
+			out = append(out, shownImage{MIMEType: img.Mime, URL: msg.BlobURL(img.Key)})
+		}
+	}
+	return out
+}
+
+// withImages adds images to a tool_result_metadata value.
+func withImages(m agui.ToolResultMetadata, images []shownImage) any {
+	if len(images) == 0 {
+		return m
+	}
+	return struct {
+		agui.ToolResultMetadata
+		Images []shownImage `json:"images"`
+	}{m, images}
+}
+
+// emitImages sends one image_content per image of the committed reply m,
+// whose images are stored by now. Caller holds mu.
+func (a *attempt) emitImages(id string, m *schema.Message) {
+	for _, p := range m.AssistantGenMultiContent {
+		if p.Image == nil || p.Image.URL == nil {
+			continue
+		}
+		ev, err := agui.NewCustom(ImageContentName, ImageContent{MessageID: id, MIMEType: p.Image.MIMEType, URL: *p.Image.URL})
+		if err != nil {
+			a.d.log.Warn("image_content not encodable; not sent", "run", a.spec.Run, "err", err)
+			continue
+		}
+		a.emit(ev)
+	}
+}
+
+// oneBody gives a reply with output parts one body: a provider that sends
+// the text both as Content and as a text part sends it once, as the part;
+// Content without a text part becomes the first part (model row 62).
+func oneBody(m *schema.Message) {
+	if len(m.AssistantGenMultiContent) == 0 || m.Content == "" {
+		return
+	}
+	if partText(m) == "" {
+		m.AssistantGenMultiContent = append([]schema.MessageOutputPart{
+			{Type: schema.ChatMessagePartTypeText, Text: m.Content}}, m.AssistantGenMultiContent...)
+	}
+	m.Content = ""
+}
+
+// partText joins the text parts of a reply.
+func partText(m *schema.Message) string {
+	var b strings.Builder
+	for _, p := range m.AssistantGenMultiContent {
+		if p.Type == schema.ChatMessagePartTypeText {
+			b.WriteString(p.Text)
+		}
+	}
+	return b.String()
+}

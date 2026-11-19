@@ -1,0 +1,224 @@
+import { ref, watch } from 'vue'
+import { defineStore } from 'pinia'
+import { debounce } from '@/shared/lib/debounce'
+import {
+  fetchModels,
+  createModel,
+  updateModel as apiUpdateModel,
+  deleteModel as apiDeleteModel,
+  reorderModels,
+  resetModels,
+  fetchModelPresets,
+} from '@/features/provider/api/modelApi'
+import type { CatalogModel, ModelPreset, ProviderPriorityEntry } from '@/features/provider/types'
+import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
+
+// Bump when the cached CatalogModel shape changes, so stale-schema entries written
+// by older code are discarded instead of seeding partial objects into the UI.
+export const MODEL_CATALOG_CACHE_VERSION = 2
+
+export const useModelCatalogStore = defineStore('modelCatalog', () => {
+  // Stale-while-revalidate: seed from last-known catalog so the UI renders
+  // instantly on load instead of flashing empty until the network responds.
+  const models = ref<CatalogModel[]>(
+    readJsonCache<CatalogModel[]>('modelCatalog', MODEL_CATALOG_CACHE_VERSION) ?? []
+  )
+  const syncing = ref(false)
+  // The last load failed; with a warm cache the old list still stands in.
+  const loadFailed = ref(false)
+
+  // Mirror every catalog change back to the cache so the next load starts warm.
+  // A deep, debounced watch covers all mutations (incl. nested edits) in one place
+  // instead of scattering persist() calls across each action.
+  watch(
+    models,
+    debounce(
+      (next: CatalogModel[]) => writeJsonCache('modelCatalog', next, MODEL_CATALOG_CACHE_VERSION),
+      300
+    ),
+    { deep: true }
+  )
+
+  const loadFromApi = async () => {
+    syncing.value = true
+    try {
+      models.value = await fetchModels()
+      loadFailed.value = false
+    } catch (err) {
+      loadFailed.value = true
+      console.warn('Failed to load models from API:', err)
+    } finally {
+      syncing.value = false
+    }
+  }
+
+  /** A model's own fields as a page edits them; thinkingLevels null follows the official ladder. */
+  type ModelFields = {
+    name: string
+    description: string
+    contextWindow?: number
+    thinkingLevels?: string[] | null
+  }
+
+  // Errors reach the caller, which says so where the action was taken.
+  const addModel = async (id: string, fields: ModelFields): Promise<CatalogModel> => {
+    if (models.value.some((m) => m.id === id)) throw new Error('该模型 ID 已存在')
+    const created = await createModel({
+      id,
+      name: fields.name,
+      description: fields.description,
+      context_window: fields.contextWindow,
+      thinking_levels: fields.thinkingLevels ?? undefined,
+    })
+    models.value.push(created)
+    return created
+  }
+
+  const updateModel = async (
+    id: string,
+    updates: {
+      name?: string
+      description?: string
+      providerPriorityEnabled?: boolean
+      providerPriority?: ProviderPriorityEntry[]
+      /** 0 clears it. */
+      contextWindow?: number
+      /** null goes back to the official ladder. */
+      thinkingLevels?: string[] | null
+    }
+  ): Promise<CatalogModel> => {
+    if (!models.value.some((m) => m.id === id)) throw new Error('模型不存在')
+    const updated = await apiUpdateModel(id, {
+      name: updates.name,
+      description: updates.description,
+      provider_priority_enabled: updates.providerPriorityEnabled,
+      provider_priority: updates.providerPriority,
+      context_window: updates.contextWindow,
+      thinking_levels: updates.thinkingLevels,
+    })
+    const idx = models.value.findIndex((m) => m.id === id)
+    if (idx !== -1) models.value[idx] = updated
+    return updated
+  }
+
+  // A model's own channel order applies at once, as a drag does; its writes go one after
+  // another, so the last one stands. A failed one reads the list again and passes on.
+  const orderWrites = new Map<string, Promise<unknown>>()
+  /** null follows the channel list again; `enabled` keeps a list that is not in use. */
+  const setChannelOrder = (
+    id: string,
+    priority: ProviderPriorityEntry[] | null,
+    enabled = !!priority
+  ) => {
+    const model = models.value.find((m) => m.id === id)
+    if (!model) return Promise.reject(new Error('模型不存在'))
+    model.providerPriorityEnabled = enabled
+    model.providerPriority = priority ?? undefined
+    // The server's copy is not written back: a later drag may already stand locally.
+    const fields = { providerPriorityEnabled: enabled, providerPriority: priority ?? [] }
+    const write = (orderWrites.get(id) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() =>
+        apiUpdateModel(id, {
+          provider_priority_enabled: fields.providerPriorityEnabled,
+          provider_priority: fields.providerPriority,
+        })
+      )
+    orderWrites.set(id, write)
+    return write.then(
+      () => {
+        if (orderWrites.get(id) === write) orderWrites.delete(id)
+      },
+      async (err) => {
+        if (orderWrites.get(id) === write) orderWrites.delete(id)
+        await loadFromApi()
+        throw err
+      }
+    )
+  }
+
+  // The server keeps the model's channel IDs, unlinked: the caller reads the channels again.
+  const removeModel = async (id: string) => {
+    await apiDeleteModel(id)
+    models.value = models.value.filter((m) => m.id !== id)
+  }
+
+  // --- The server's built-in catalog: matched after the user's own list ---
+  const presets = ref<ModelPreset[]>([])
+  let presetsLoad: Promise<void> | null = null
+  /** Read once; a failed read leaves only the user's list until it is tried again. */
+  const loadPresets = () =>
+    (presetsLoad ??= fetchModelPresets().then(
+      (list) => void (presets.value = list),
+      () => void (presetsLoad = null)
+    ))
+  /** A model's name: the user's, else the built-in one's, else its ID. */
+  const modelName = (id: string) =>
+    models.value.find((m) => m.id === id)?.name ??
+    presets.value.find((m) => m.id === id)?.name ??
+    id
+  /**
+   * Makes sure a model a channel ID is linked to is in the list. One the site knows joins
+   * with its own fields, following its official thinking ladder; any other is named by its ID.
+   */
+  const adoptModel = async (id: string) => {
+    if (models.value.some((m) => m.id === id)) return
+    const preset = presets.value.find((m) => m.id === id)
+    await addModel(
+      id,
+      preset
+        ? {
+            name: preset.name,
+            description: preset.description,
+            contextWindow: preset.contextWindow,
+          }
+        : { name: id, description: '' }
+    )
+  }
+
+  const getModelById = (id: string) => {
+    return models.value.find((m) => m.id === id)
+  }
+
+  const debouncedReorder = debounce((ids: string[]) => {
+    reorderModels(ids).catch((err) => console.warn('Failed to reorder models:', err))
+  }, 300)
+
+  const reorderModel = (fromIndex: number, toIndex: number): boolean => {
+    if (
+      fromIndex < 0 ||
+      fromIndex >= models.value.length ||
+      toIndex < 0 ||
+      toIndex >= models.value.length ||
+      fromIndex === toIndex
+    )
+      return false
+    const [item] = models.value.splice(fromIndex, 1)
+    if (!item) return false
+    models.value.splice(toIndex, 0, item)
+    debouncedReorder(models.value.map((m) => m.id))
+    return true
+  }
+
+  const resetToDefaults = async () => {
+    models.value = await resetModels()
+  }
+
+  return {
+    models,
+    syncing,
+    loadFailed,
+    loadFromApi,
+    addModel,
+    updateModel,
+    removeModel,
+    setChannelOrder,
+    presets,
+    loadPresets,
+    modelName,
+    adoptModel,
+    getModelById,
+    reorderModel,
+    resetToDefaults,
+  }
+})

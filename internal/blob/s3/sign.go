@@ -1,0 +1,123 @@
+package s3
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	s3api "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"github.com/mochyai/mochy/internal/blob"
+)
+
+// SignedURL presigns a GetObject or a PutObject on the presign client.
+// Unmeasured PUTs use temporary staging keys with only Content-Type bound.
+// Declared PUTs follow the immutable-object rules below.
+//
+// A PUT signs Content-Length, Content-Type, If-None-Match: *, the SHA-256
+// checksum and x-amz-meta-sha256 with the same digest, so the store refuses
+// any other body, type or key state, and the metadata Stat reads cannot be
+// set apart from the checksum S3 verified: a leaked or replayed URL can
+// neither overwrite an object nor write other content. Every
+// signed header but Host and Content-Length, which the client sets itself,
+// is in Signed.Headers: the signer never hoists checksum or metadata
+// headers into the query, so the client must send them.
+//
+// A GET first reads the object's type, since S3 cannot decide at serve time:
+// a type outside blob.InlineSafe is overridden to an octet-stream
+// attachment through the signed response-content-* parameters, so user
+// content never renders as a page.
+func (s *Store) SignedURL(ctx context.Context, key string, o blob.SignOpts) (blob.Signed, error) {
+	if err := blob.ValidKey(key); err != nil {
+		return blob.Signed{}, err
+	}
+	if o.Unmeasured && !blob.IsStagingKey(key) {
+		return blob.Signed{}, fmt.Errorf("blob: unmeasured upload needs a staging key")
+	}
+	if err := blob.CheckSignOpts(o); err != nil {
+		return blob.Signed{}, err
+	}
+	// The signer stamps X-Amz-Date in whole seconds after this instant, so
+	// the URL lives at least until now, truncated, plus the TTL.
+	now := time.Now()
+	expires := s3api.WithPresignExpires(o.TTL)
+	var req *v4.PresignedHTTPRequest
+	var err error
+	if o.Method == http.MethodPut {
+		in := &s3api.PutObjectInput{
+			Bucket: aws.String(s.bucket), Key: s.key(key), ContentLength: aws.Int64(o.Size),
+			ContentType: aws.String(o.ContentType), IfNoneMatch: aws.String("*"), ChecksumSHA256: checksum(o.SHA256[:]),
+			Metadata: map[string]string{metaSHA256: hex.EncodeToString(o.SHA256[:])},
+		}
+		if o.Unmeasured {
+			in.ContentLength, in.ChecksumSHA256, in.IfNoneMatch = nil, nil, nil
+			in.Metadata = nil
+		}
+		req, err = s.signer.PresignPutObject(ctx, in, expires, keepContentType(o.ContentType))
+	} else {
+		var info blob.Info
+		if info, err = s.Stat(ctx, key); err != nil {
+			return blob.Signed{}, err
+		}
+		ct, disp := blob.Download(info.ContentType, o.Filename)
+		req, err = s.signer.PresignGetObject(ctx, &s3api.GetObjectInput{
+			Bucket: aws.String(s.bucket), Key: s.key(key),
+			ResponseContentType: aws.String(ct), ResponseContentDisposition: aws.String(disp),
+		}, expires)
+	}
+	if err != nil {
+		return blob.Signed{}, fmt.Errorf("s3: sign %s %q: %w", o.Method, key, err)
+	}
+	sg := blob.Signed{URL: req.URL, Method: o.Method, Headers: http.Header{}, ExpiresAt: now.Truncate(time.Second).Add(o.TTL)}
+	for k, vs := range req.SignedHeader {
+		if k != "Host" && k != "Content-Length" {
+			sg.Headers[k] = vs
+		}
+	}
+	if exp, err := s.credentialExpiry(ctx); err != nil {
+		return blob.Signed{}, err
+	} else if !exp.IsZero() && exp.Before(sg.ExpiresAt) {
+		sg.ExpiresAt = exp
+	}
+	return sg, nil
+}
+
+// keepContentType signs Content-Type on a zero-length PUT too: the SDK's
+// presign drops the header when Content-Length is 0
+// (awshttp.RemoveContentTypeHeader), which would leave an empty upload's
+// type up to the client.
+func keepContentType(ct string) func(*s3api.PresignOptions) {
+	set := middleware.BuildMiddlewareFunc("KeepContentType", func(ctx context.Context, in middleware.BuildInput,
+		next middleware.BuildHandler) (middleware.BuildOutput, middleware.Metadata, error) {
+		if req, ok := in.Request.(*smithyhttp.Request); ok {
+			req.Header.Set("Content-Type", ct)
+		}
+		return next.HandleBuild(ctx, in)
+	})
+	return func(o *s3api.PresignOptions) {
+		o.ClientOptions = append(o.ClientOptions, func(co *s3api.Options) {
+			co.APIOptions = append(co.APIOptions, func(st *middleware.Stack) error {
+				return st.Build.Insert(set, "RemoveContentTypeHeader", middleware.After)
+			})
+		})
+	}
+}
+
+// credentialExpiry is when the signing credentials expire, zero when they
+// do not: a URL signed with STS credentials stops working then.
+func (s *Store) credentialExpiry(ctx context.Context) (time.Time, error) {
+	creds, err := s.client.Options().Credentials.Retrieve(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("s3: credentials: %w", err)
+	}
+	if !creds.CanExpire {
+		return time.Time{}, nil
+	}
+	return creds.Expires, nil
+}

@@ -1,0 +1,214 @@
+package wire
+
+import (
+	"context"
+	memoryapp "github.com/mochyai/mochy/internal/memory/app"
+	"io"
+	"log/slog"
+	"sync"
+
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	activitydata "github.com/mochyai/mochy/internal/activity/data"
+	agentsql "github.com/mochyai/mochy/internal/agent/data/sql"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	conversationdata "github.com/mochyai/mochy/internal/conversation/data"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	environmentdata "github.com/mochyai/mochy/internal/environment/data"
+	"github.com/mochyai/mochy/internal/execenv"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
+	executiondata "github.com/mochyai/mochy/internal/execution/data"
+	execworker "github.com/mochyai/mochy/internal/execution/worker"
+	"github.com/mochyai/mochy/internal/host/app"
+	hostdomain "github.com/mochyai/mochy/internal/host/domain"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdata "github.com/mochyai/mochy/internal/inbox/data"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/model/data/einochat"
+	msgwire "github.com/mochyai/mochy/internal/msg/wire"
+	runapp "github.com/mochyai/mochy/internal/run/app"
+	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/store"
+	toolsapp "github.com/mochyai/mochy/internal/tools/app"
+	usageworker "github.com/mochyai/mochy/internal/usage/worker"
+	workapp "github.com/mochyai/mochy/internal/work/app"
+	workdata "github.com/mochyai/mochy/internal/work/data"
+	workdomain "github.com/mochyai/mochy/internal/work/domain"
+)
+
+// stack is every native store and use case of one process, built on one DB.
+type stack struct {
+	DB    store.DB
+	Clock kernel.Clock
+	// Registry is the one msg/wire Extras registry (D-int-63).
+	Registry *msgwire.Registry
+	// Kinds is the work kind table storesql reads; Assemble fills it with
+	// RegisterKinds before the worker starts.
+	Kinds *workapp.Registry
+	// Batches is the process's send-now registry of tool batches.
+	Batches *loopapp.Batches
+	Work    *workdata.Store
+	// Queue is work's in-Tx commands every other context queues, wakes,
+	// voids and ends items with.
+	Queue *workapp.Queue
+	// WorkProc is work's in-process state: the worker's claim loop and
+	// admission's local first-attempt claim share its slots.
+	WorkProc *workapp.Process
+	Jobs     Jobs
+
+	Conversation *conversationdata.Store
+	// Conv is conversation's Service on that store, what other contexts
+	// bind and read conversation through.
+	Conv      *convapp.Service
+	Runs      *runapp.Runs
+	ExecStore *executiondata.Store
+	Exec      *execapp.Service
+	Inbox     *inboxdata.Store
+	// InboxSvc is inbox's Service on that store, what other contexts bind
+	// and read inbox through.
+	InboxSvc *inboxapp.Service
+	// convTx and inboxTx are what conversation's and inbox's standalone
+	// commands open their own Tx with: each Tx folds its list changes last.
+	convTx   convapp.Deps
+	inboxTx  inboxapp.Deps
+	Env      envapp.Repos
+	Agents   *agentsql.Store
+	AgentCfg agentStack
+	Model    *modelStack
+	Machine  *machineStack
+	Worlds   execenv.Registry
+	Tools    *toolsapp.Catalog
+	// Activity is the list projection; Feed its one account stream, shared
+	// by the native and the old route.
+	Activity *activitydata.Store
+	Feed     *actapp.FollowFeed
+	Files    *filesStack
+	Capture  *captureStack
+	// Memory is nil where the deployment has memory off.
+	Memory *memoryapp.Service
+
+	Admission *runapp.Admission
+	// Imports is conversation's import, at the deployment's limit.
+	Imports   *convapp.Import
+	SendNow   *runapp.SendNow
+	Queries   *runapp.Queries
+	Questions *inboxapp.Questions
+	// Environments are the user's paths onto their environments; upload
+	// bounds one upload into one, and origins are the terminal's.
+	Environments *envapp.UserEnvironments
+	upload       int64
+	origins      []string
+
+	// deleteBranch is the old and native branch delete.
+	deleteBranch BranchDelete
+	drain        chan struct{}
+	drainOnce    sync.Once
+}
+
+// StartDrain makes running attempts yield at their next boundary.
+func (s *stack) StartDrain() { s.drainOnce.Do(func() { close(s.drain) }) }
+
+// RunBatcher runs execution's stream batcher until ctx ends.
+func (s *stack) RunBatcher(ctx context.Context) { s.ExecStore.Batcher().Run(ctx) }
+
+// buildStack constructs the stores and use cases in dependency order.
+// Work's Terminal map is filled last: its consumers are
+// built on the work store, and work reads the maps only once it runs.
+func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.DeploymentPlan, cat app.ProviderCatalog, opt Options) (*stack, error) {
+	s := &stack{DB: db, Clock: wallclock.Clock{},
+		Registry: msgwire.NewRegistry(), Kinds: workapp.NewRegistry(), Batches: loopapp.NewBatches(),
+		drain: make(chan struct{})}
+	if err := einochat.RegisterExtras(s.Registry); err != nil {
+		return nil, err
+	}
+	s.Registry.OnWriteDrop(logWriteDrop(slog.Default()))
+	es, err := executiondata.New(db, executiondata.BatchOptions{RunsAtCut: plan.Flush == hostdomain.FlushAtCut})
+	if err != nil {
+		return nil, err
+	}
+	s.ExecStore = es
+	terminal := map[workdomain.KindName]workapp.TerminalHook{}
+	// The attempt-end hooks in list order: execution first, then usage.
+	// run.attempt ends its own attempts (D-r1-5) with the same chain.
+	ends := []workapp.AttemptEndHook{execworker.AttemptEnd(func() *execapp.Service { return s.Exec }, es),
+		usageworker.AttemptEnd}
+	s.Work = workdata.New(db, workdata.Options{Kinds: s.Kinds.Spec, Terminal: terminal,
+		Hooks: append(ends, execworker.PurgeChain(func() *workapp.Queue { return s.Queue })),
+		Own:   map[workdomain.KindName]workapp.AttemptEndHook{runapp.KindAttempt: workapp.Chain(ends...)}})
+	s.Queue = workapp.NewQueue(s.Work, s.Clock)
+	s.WorkProc = workapp.NewProcess(db.Process(), workOptions())
+	if s.Exec, err = execapp.New(execapp.Deps{Tx: db, Bind: es.Bind, Leases: db.Leases(), Holds: db.Process(), Batcher: es.Batcher(), Tail: es, Hints: db.Hints(),
+		Work: s.Queue, Clock: s.Clock, Runs: es.Runs()}); err != nil {
+		return nil, err
+	}
+	s.Conversation = conversationdata.New(db, s.Registry)
+	s.Conv = convapp.NewService(s.Conversation.Bind, s.Conversation)
+	s.Runs = runapp.NewRuns(s.Exec)
+	s.Inbox = inboxdata.New(db)
+	s.InboxSvc = inboxapp.NewService(s.Inbox.Bind, s.Inbox)
+	s.Env = environmentdata.New(db)
+	s.Agents = agentsql.New(db, s.Clock)
+	s.Activity = activitydata.New(db)
+	s.Feed = actapp.NewFollowFeed(s.Activity, s.Activity, s.Clock, actapp.DefaultCoalesce)
+	fs, err := buildFiles(db, plan, cat, s.Queue, s.Clock, keys.FilesPut)
+	if err != nil {
+		return nil, err
+	}
+	s.Files = fs
+	s.Capture = buildCapture(db, plan, cat, s.Clock, s.Conv)
+	defer func() {
+		if err != nil {
+			s.releaseBlob()
+		}
+	}()
+	s.AgentCfg = agentStack{Global: openSkills(opt.SkillsDirs), User: s.Files.userSkills(), deploy: opt.Deploy}
+	if s.Machine, err = buildMachine(db, keys, s.Clock, opt.Machines, opt.SiteURL); err != nil {
+		return nil, err
+	}
+	if s.Model, err = buildModel(db, keys, plan, s.Clock, opt.Deploy, opt.SiteURL, s.Machine.Service, s.Machine.sender(s.Clock),
+		s.Files.Keys, s.Files.Blob.Store.Capabilities().PublicURLReachable, opt.RetryBackoff, s.Capture.Record); err != nil {
+		return nil, err
+	}
+	if s.Worlds, err = newExecRegistry(s.Machine.Provider, cat, plan); err != nil {
+		return nil, err
+	}
+	s.buildMemory(opt.Memory, terminal)
+	tx := runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: s.Clock,
+		Away: askPolicy(plan.Timings()), Conversation: s.Conv,
+		Runs: s.Runs, BindRuns: s.Runs.Bind, Exec: s.Exec, Inbox: s.InboxSvc, Work: s.Queue, Claim: s.localClaim(), Env: environmentdata.Bind,
+		Activity: s.Activity.Bind}
+	if s.Memory != nil {
+		tx.RunEnded = append(tx.RunEnded, s.Memory.OnRunEnded)
+	}
+	s.convTx, s.inboxTx = tx.ConvDeps(), tx.InboxDeps()
+	if err = s.buildUseCases(ctx, tx, plan, opt, terminal); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// releaseBlob closes what a stack that will not run opened.
+func (s *stack) releaseBlob() {
+	for _, c := range s.closers() {
+		c.Close() // the build already failed; that error is the one returned
+	}
+}
+
+// closers are what the stack releases, in order: the recorder writes its
+// last calls before the blob providers it writes to close.
+func (s *stack) closers() []io.Closer {
+	out := []io.Closer{s.Capture.Recorder}
+	if c := s.Files.Blob.Closer; c != nil {
+		out = append(out, c)
+	}
+	if c := s.Capture.closer; c != nil {
+		out = append(out, c)
+	}
+	return out
+}
+
+// askPolicy is the away policy questions are asked with.
+func askPolicy(t hostdomain.Timings) inboxdomain.AwayPolicy {
+	return inboxdomain.AwayPolicy{AwayTimeout: t.AskAwayOrDefault(), EngagedTimeout: t.AskEngaged}
+}

@@ -1,0 +1,432 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	identitydata "github.com/mochyai/mochy/internal/identity/data"
+	"github.com/mochyai/mochy/internal/identity/oidc/oidctest"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/pg"
+	"github.com/mochyai/mochy/internal/store/query"
+	"github.com/mochyai/mochy/internal/testkit/fakeoai"
+)
+
+// startOIDCServer runs the server on dsn with the old auth block pointed
+// at idp; admin is the only sub of admin_subs. It returns the process and
+// its address.
+func startOIDCServer(t *testing.T, name, dsn string, idp *oidctest.IdP, admin string) (*proc, string) {
+	t.Helper()
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "config.yaml")
+	body := "auth:\n  enabled: true\n  provider: " + idp.URL() + "\n  client_id: " + oidctest.ClientID +
+		"\n  frontend_url: https://app.example\n  admin_subs: [" + admin + "]\n"
+	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := startServer(t, name, dsn, filepath.Join(dir, "state"), "-conf", conf)
+	return p, strings.TrimPrefix(p.client.base, "http://")
+}
+
+// noRedirect is a client that hands back each redirect, as the tests
+// follow the login's hops themselves.
+var noRedirect = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Timeout: time.Minute}
+
+func get(t *testing.T, target string, cookies []*http.Cookie) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := noRedirect.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp
+}
+
+// login runs the old frontend's login as a browser does: /api/auth/login
+// on start, the IdP's approval of sub, and the callback on finish (the
+// IdP sends the browser to whichever process the proxy picks), carrying
+// the state cookie the login set. It returns the session cookie.
+func login(t *testing.T, idp *oidctest.IdP, start, finish, sub string) *http.Cookie {
+	t.Helper()
+	l := get(t, "http://"+start+"/api/auth/login?return_to=/chat", nil)
+	if l.StatusCode != http.StatusFound || !strings.HasPrefix(l.Header.Get("Location"), idp.URL()) {
+		t.Fatalf("login = %d to %q", l.StatusCode, l.Header.Get("Location"))
+	}
+	back, err := url.Parse(idp.Approve(l.Header.Get("Location"), sub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := get(t, "http://"+finish+back.Path+"?"+back.RawQuery, l.Cookies())
+	for _, c := range cb.Cookies() {
+		if c.Name == "mochy_session" && c.MaxAge > 0 {
+			if cb.StatusCode != http.StatusFound || cb.Header.Get("Location") != "https://app.example/chat" {
+				t.Fatalf("callback = %d to %q", cb.StatusCode, cb.Header.Get("Location"))
+			}
+			return c
+		}
+	}
+	t.Fatalf("callback = %d with cookies %v; want the session cookie", cb.StatusCode, cb.Cookies())
+	return nil
+}
+
+// signedIn is a client of addr carrying sub's session token as a bearer,
+// as a non-browser client does.
+func signedIn(t *testing.T, idp *oidctest.IdP, addr, sub string) *client {
+	t.Helper()
+	return newClient(t, addr, login(t, idp, addr, addr, sub).Value)
+}
+
+// browser sends c's requests with the session cookie instead of a bearer,
+// and the given request headers.
+func browser(c *client, session *http.Cookie, h map[string]string) func(method, path string) (int, []byte) {
+	return func(method, path string) (int, []byte) {
+		c.t.Helper()
+		req := c.request(method, path, nil)
+		req.Header.Del("Authorization")
+		req.AddCookie(session)
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+}
+
+// TestOIDCAdminCannotReadAnotherOwner: o1 is an admin (admin_subs) and o2
+// is not. o1 reading o2's run, history, execution, stream and usage gets
+// 404, as for something that does not exist, on the native routes and the old
+// frontend's; o1 cannot stop o2's run, which ends as o2 sent it. Being
+// admin opens the site usage summary, where o2's usage shows, and o2 is
+// refused it.
+func TestOIDCAdminCannotReadAnotherOwner(t *testing.T) {
+	idp := oidctest.New(t, time.Now)
+	_, addr := startOIDCServer(t, "server", sqliteEngine.dsn(t), idp, "o1-sub")
+	o1 := signedIn(t, idp, addr, "o1-sub")
+	o2 := signedIn(t, idp, addr, "o2-sub")
+
+	gate := fakeoai.NewGate()
+	up := fakeoai.New(t, fakeoai.Reply{Content: []string{"mine"}, Hold: gate, HoldBefore: 0,
+		Usage: &fakeoai.Usage{PromptTokens: 3, CompletionTokens: 1, TotalTokens: 4}})
+	start := time.Now().UTC().Add(-time.Minute)
+	msg := message(o2.configure(up), "hi")
+	var a admission
+	o2.call(http.MethodPost, "/trees", msg, http.StatusAccepted, &a)
+	<-gate.Reached()
+
+	foreign := []struct{ method, path string }{
+		{http.MethodGet, "/runs/" + a.Run},
+		{http.MethodGet, "/branches/" + a.Branch + "/history"},
+		{http.MethodGet, "/v1/executions/" + a.Exec},
+		{http.MethodGet, "/v1/executions/" + a.Exec + "/events"},
+		{http.MethodGet, "/api/usage/runs/" + a.Run},
+		{http.MethodGet, "/api/usage/trees/" + a.Tree},
+		{http.MethodGet, "/api/v1/sessions/" + a.Branch + "/events"},
+		{http.MethodPost, "/v1/executions/" + a.Exec + "/cancel"},
+		{http.MethodPost, "/api/v1/sessions/" + a.Branch + "/cancel"},
+	}
+	for _, f := range foreign {
+		if code, body := o1.do(f.method, f.path, nil); code != http.StatusNotFound {
+			t.Errorf("admin o1 %s %s = %d %s; want 404", f.method, f.path, code, body)
+		}
+	}
+	// The old routes keep their answers: a foreign session is 403, and a
+	// stop by the client's run id looks only among the caller's own ids,
+	// so o2's id stops nothing of o2's.
+	if code, body := o1.do(http.MethodGet, "/api/v1/sessions/"+a.Branch, nil); code != http.StatusForbidden {
+		t.Errorf("admin o1 reading o2's old session = %d %s; want the old 403", code, body)
+	}
+	o1.do(http.MethodPost, "/api/v1/runs/"+msg["key"].(string)+"/cancel", nil)
+	gate.Release()
+	if end := o2.follow(a.Exec, "").toEnd(t); end[len(end)-1].Type != "RUN_FINISHED" || text(end) != "mine" {
+		t.Fatalf("o2's run after o1's stops: %s %q; want it to finish as sent", end[len(end)-1].Raw, text(end))
+	}
+	o2.waitUsage(a.Tree, start, 1)
+	for _, f := range foreign[:7] {
+		if code, body := o1.do(f.method, f.path, nil); code != http.StatusNotFound {
+			t.Errorf("admin o1 %s %s after the run = %d %s; want 404", f.method, f.path, code, body)
+		}
+	}
+	if code, _ := o2.do(http.MethodGet, "/api/usage/runs/"+a.Run, nil); code != http.StatusOK {
+		t.Fatalf("o2 reading its own run usage = %d; want 200", code)
+	}
+
+	hour := time.Now().UTC().Truncate(time.Hour)
+	site := "/api/usage/site?" + url.Values{"from": {hour.Add(-time.Hour).Format(time.RFC3339)},
+		"to": {hour.Add(time.Hour).Format(time.RFC3339)}}.Encode()
+	var rows struct {
+		Rows []struct {
+			Owner string `json:"owner"`
+		} `json:"rows"`
+	}
+	o1.call(http.MethodGet, site, nil, http.StatusOK, &rows)
+	if len(rows.Rows) != 1 {
+		t.Fatalf("site summary rows %+v; want o2's", rows.Rows)
+	}
+	var cells []struct {
+		UserID string `json:"user_id"`
+		Calls  int64  `json:"calls"`
+	}
+	o1.call(http.MethodGet, "/api/v1/usage/summary", nil, http.StatusOK, &cells)
+	if len(cells) != 1 || cells[0].UserID != "o2-sub" || cells[0].Calls != 1 {
+		t.Fatalf("old summary %+v; want o2-sub's one call", cells)
+	}
+	for _, path := range []string{site, "/api/v1/usage/summary"} {
+		if code, _ := o2.do(http.MethodGet, path, nil); code != http.StatusForbidden {
+			t.Errorf("non-admin o2 %s = %d; want 403", path, code)
+		}
+	}
+}
+
+// TestOIDCLoginRoundTrip: the old frontend's login against the real
+// binary. /api/auth/login redirects to the IdP and sets the state cookie;
+// a callback without it is refused; with it the callback sets the one
+// session cookie (HttpOnly, Strict) and deletes the old server's token
+// cookies. /api/auth/userinfo answers the user (sub, the name and email
+// userinfo gave at login, is_admin) on a same-origin request and is 401
+// without the session, cross-site, or with an ID token of the IdP. The
+// picture the IdP published is the avatar; an upload replaces it. Logout
+// ends the session.
+func TestOIDCLoginRoundTrip(t *testing.T) {
+	idp := oidctest.New(t, time.Now)
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRidp")
+	idp.SetAvatar("u-admin", png)
+	idp.SetUser("u-admin", oidctest.User{Name: "Ann", Email: "ann@example.com", Picture: idp.AvatarURL("u-admin")})
+	_, addr := startOIDCServer(t, "server", sqliteEngine.dsn(t), idp, "u-admin")
+	base := "http://" + addr
+
+	l := get(t, base+"/api/auth/login?return_to=/chat", nil)
+	back, _ := url.Parse(idp.Approve(l.Header.Get("Location"), "u-admin"))
+	if r := get(t, base+back.Path+"?"+back.RawQuery, nil); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("callback without the login's state cookie = %d; want 400", r.StatusCode)
+	}
+	cb := get(t, base+back.Path+"?"+back.RawQuery, l.Cookies())
+	var session *http.Cookie
+	deleted := map[string]bool{}
+	for _, c := range cb.Cookies() {
+		if c.Name == "mochy_session" {
+			session = c
+		} else if c.MaxAge < 0 {
+			deleted[c.Name] = true
+		}
+	}
+	if cb.StatusCode != http.StatusFound || session == nil || !session.HttpOnly || session.SameSite != http.SameSiteStrictMode ||
+		session.Path != "/" || !deleted["id_token"] || !deleted["access_token"] || !deleted["refresh_token"] {
+		t.Fatalf("callback with the state cookie = %d, cookies %v; want the session cookie and the old ones deleted",
+			cb.StatusCode, cb.Cookies())
+	}
+	if r := get(t, base+back.Path+"?"+back.RawQuery, l.Cookies()); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("the state used again = %d; want 400 (a state is taken once)", r.StatusCode)
+	}
+
+	c := newClient(t, addr, "")
+	same := browser(c, session, nil)
+	code, body := same(http.MethodGet, "/api/auth/userinfo")
+	var info struct {
+		Sub, Name, Email string
+		IsAdmin          bool `json:"is_admin"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil || code != http.StatusOK {
+		t.Fatalf("userinfo with the session cookie = %d %s", code, body)
+	}
+	if info.Sub != "u-admin" || info.Name != "Ann" || info.Email != "ann@example.com" || !info.IsAdmin {
+		t.Fatalf("userinfo = %+v", info)
+	}
+	if code, _ := browser(c, session, map[string]string{"Origin": "https://app.example", "Sec-Fetch-Site": "same-origin"})(
+		http.MethodGet, "/api/auth/userinfo"); code != http.StatusOK {
+		t.Fatalf("userinfo from the frontend's origin = %d; want 200", code)
+	}
+	if code, _ := browser(c, session, map[string]string{"Origin": "https://evil.example"})(http.MethodGet, "/api/auth/userinfo"); code != http.StatusUnauthorized {
+		t.Fatalf("userinfo from another origin = %d; want 401", code)
+	}
+	if code, _ := newClient(t, addr, idp.IDToken("u-admin")).do(http.MethodGet, "/api/auth/userinfo", nil); code != http.StatusUnauthorized {
+		t.Fatalf("userinfo with the IdP's ID token = %d; want 401", code)
+	}
+	if code, _ := newClient(t, addr, session.Value).do(http.MethodGet, "/api/auth/userinfo", nil); code != http.StatusOK {
+		t.Fatalf("userinfo with the session token as a bearer = %d; want 200", code)
+	}
+
+	if code, got := same(http.MethodGet, "/api/v1/user/u-admin/avatar"); code != http.StatusOK || string(got) != string(png) {
+		t.Fatalf("avatar after the first login = %d %q; want the IdP's picture", code, got)
+	}
+	newer := []byte("GIF89a-mine")
+	uploadAvatar(t, c, session, newer)
+	if code, got := same(http.MethodGet, "/api/v1/user/u-admin/avatar"); code != http.StatusOK || string(got) != string(newer) {
+		t.Fatalf("avatar after the upload = %d %q", code, got)
+	}
+	if code, body := same(http.MethodGet, "/api/auth/userinfo"); code != http.StatusOK ||
+		!strings.Contains(string(body), `"name":"Ann"`) || !strings.Contains(string(body), `"email":"ann@example.com"`) {
+		t.Fatalf("userinfo after the upload = %d %s", code, body)
+	}
+	idp.SetUser("u-admin", oidctest.User{Name: "Renamed at the IdP", Email: "ann@example.com", Picture: idp.AvatarURL("u-admin")})
+	again := login(t, idp, addr, addr, "u-admin")
+	if code, body := browser(c, again, nil)(http.MethodGet, "/api/auth/userinfo"); code != http.StatusOK ||
+		!strings.Contains(string(body), `"name":"Ann"`) || !strings.Contains(string(body), `"email":"ann@example.com"`) {
+		t.Fatalf("a later login changed the deployment's profile: %d %s", code, body)
+	}
+	if code, got := same(http.MethodGet, "/api/v1/user/u-admin/avatar"); string(got) != string(newer) {
+		t.Fatalf("a later login replaced the uploaded avatar: %d %q", code, got)
+	}
+
+	// The user removes the uploaded avatar; the profile it belongs to is
+	// unchanged, before and after.
+	if code, _ := browser(c, again, nil)(http.MethodDelete, "/api/v1/user/avatar"); code != http.StatusOK {
+		t.Fatalf("avatar delete = %d", code)
+	}
+	if code, _ := same(http.MethodGet, "/api/v1/user/u-admin/avatar"); code != http.StatusNotFound {
+		t.Fatalf("avatar after the delete = %d; want 404", code)
+	}
+	if code, body := browser(c, again, nil)(http.MethodGet, "/api/auth/userinfo"); code != http.StatusOK ||
+		!strings.Contains(string(body), `"name":"Ann"`) || !strings.Contains(string(body), `"email":"ann@example.com"`) {
+		t.Fatalf("userinfo after the avatar delete = %d %s", code, body)
+	}
+
+	if code, _ := same(http.MethodPost, "/api/auth/logout"); code != http.StatusOK {
+		t.Fatalf("logout = %d", code)
+	}
+	if code, _ := same(http.MethodGet, "/api/auth/userinfo"); code != http.StatusUnauthorized {
+		t.Fatalf("userinfo after logout = %d; want 401", code)
+	}
+	if code, _ := browser(c, again, nil)(http.MethodGet, "/api/auth/userinfo"); code != http.StatusOK {
+		t.Fatalf("the other tab's session after this one logged out = %d; want 200", code)
+	}
+}
+
+// uploadAvatar posts data as the old frontend's multipart avatar upload.
+func uploadAvatar(t *testing.T, c *client, session *http.Cookie, data []byte) {
+	t.Helper()
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	fw, _ := mw.CreateFormFile("file", "a.gif")
+	_, _ = fw.Write(data)
+	_ = mw.Close()
+	req, err := http.NewRequest(http.MethodPost, c.base+"/api/v1/user/avatar", &b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.AddCookie(session)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("avatar upload = %d", resp.StatusCode)
+	}
+}
+
+// TestOIDCSessionAcrossInstances: two processes on one database. A login
+// started on A finishes on B; the session works on both, a browser
+// follows a run's stream on A with only its cookie (no ticket), and the
+// same-origin rule holds for the stream. Logout on B ends that stream on
+// A and refuses the session on both; an operator deleting a session row
+// refuses the next request too.
+func TestOIDCSessionAcrossInstances(t *testing.T) {
+	dsn := pgEngine.dsn(t)
+	idp := oidctest.New(t, time.Now)
+	_, addrA := startOIDCServer(t, "A", dsn, idp, "")
+	_, addrB := startOIDCServer(t, "B", dsn, idp, "")
+	session := login(t, idp, addrA, addrB, "u1")
+	a, b := newClient(t, addrA, session.Value), newClient(t, addrB, session.Value)
+	for _, c := range []*client{a, b} {
+		if code, _ := c.do(http.MethodGet, "/api/auth/userinfo", nil); code != http.StatusOK {
+			t.Fatalf("session on %s = %d", c.base, code)
+		}
+	}
+
+	gate := fakeoai.NewGate()
+	up := fakeoai.New(t, fakeoai.Reply{Content: []string{"held"}, Hold: gate, HoldBefore: 0})
+	var adm admission
+	a.call(http.MethodPost, "/trees", message(a.configure(up), "hi"), http.StatusAccepted, &adm)
+	<-gate.Reached()
+	cookieOnly := newClient(t, addrA, "")
+	streamReq := func(h map[string]string) *http.Request {
+		req := cookieOnly.request(http.MethodGet, "/v1/executions/"+adm.Exec+"/events", nil)
+		req.Header.Del("Authorization")
+		req.AddCookie(session)
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+		return req
+	}
+	resp, err := noRedirect.Do(streamReq(map[string]string{"Origin": "https://evil.example"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("cross-site stream with the cookie = %d; want 401", resp.StatusCode)
+	}
+	resp, err = (&http.Client{}).Do(streamReq(map[string]string{"Origin": "https://app.example"}))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("same-origin stream with the cookie = %v %v", resp, err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}()
+
+	if code, _ := b.do(http.MethodPost, "/api/auth/logout", nil); code != http.StatusOK {
+		t.Fatalf("logout on B = %d", code)
+	}
+	select {
+	case <-ended:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stream on A outlived the logout on B")
+	}
+	gate.Release()
+	for _, c := range []*client{a, b} {
+		if code, _ := c.do(http.MethodGet, "/api/auth/userinfo", nil); code != http.StatusUnauthorized {
+			t.Fatalf("session on %s after logout = %d; want 401", c.base, code)
+		}
+	}
+
+	other := login(t, idp, addrB, addrB, "u2")
+	if code, _ := newClient(t, addrA, other.Value).do(http.MethodGet, "/api/auth/userinfo", nil); code != http.StatusOK {
+		t.Fatalf("u2 before the row is deleted = %d", code)
+	}
+	db, err := pg.Open(t.Context(), dsn, []store.Migrations{identitydata.Migrations()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
+		_, err := query.Of(tx).Exec(`DELETE FROM identity_sessions WHERE subject = 'u2'`)
+		return err
+	})
+	if cerr := db.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := newClient(t, addrA, other.Value).do(http.MethodGet, "/api/auth/userinfo", nil); code != http.StatusUnauthorized {
+		t.Fatalf("u2 after an operator deleted its session row = %d; want 401", code)
+	}
+}

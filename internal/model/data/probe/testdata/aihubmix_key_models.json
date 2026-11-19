@@ -1,0 +1,35 @@
+{
+ "data": [
+  {
+   "id": "auto",
+   "object": "model",
+   "created": 1626777600,
+   "owned_by": "OpenAI"
+  },
+  {
+   "id": "gpt-6.1-terra",
+   "object": "model",
+   "created": 1626777600,
+   "owned_by": "OpenAI"
+  },
+  {
+   "id": "crouton-alpha-free",
+   "object": "model",
+   "created": 1626777600,
+   "owned_by": "Stealth"
+  },
+  {
+   "id": "embed-v-4-0",
+   "object": "model",
+   "created": 1626777600,
+   "owned_by": "x"
+  },
+  {
+   "id": "gemini-2.5-pro-search",
+   "object": "model",
+   "created": 1626777600,
+   "owned_by": "x"
+  }
+ ],
+ "object": "list"
+}

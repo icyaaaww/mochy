@@ -1,0 +1,79 @@
+package app
+
+import (
+	"context"
+
+	"github.com/mochyai/mochy/internal/agent/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+// RunSelection is a client's agent choice for a run. Inline is a
+// request-carried agent spec that is the run's whole config, run as
+// PresetID when both are given (a saved agent edited on screen);
+// SystemPrompt the request's system prompt. An empty Model resolves to the
+// deployment default.
+type RunSelection struct {
+	PresetID     string                `json:"preset_id,omitempty"`
+	UseDraft     kernel.TreeID         `json:"use_draft,omitempty"`
+	Model        string                `json:"model,omitempty"`
+	Thinking     *kernel.ThinkingLevel `json:"thinking,omitempty"`
+	Inline       *InlineAgent          `json:"inline,omitempty"`
+	SystemPrompt string                `json:"system_prompt,omitempty"`
+	// Chat runs the chosen preset or draft as a chat (domain.RunOverrides).
+	Chat bool `json:"chat,omitempty"`
+}
+
+// InlineAgent is an agent spec a request carries (the old agent_config).
+// Tools and Skills are as given: an empty list is no tools or skills, never
+// a fallback.
+type InlineAgent struct {
+	Instructions string   `json:"instructions"`
+	Tools        []string `json:"tools"`
+	Skills       []string `json:"skills"`
+}
+
+// RunConfig is the frozen config of one run: the RunConfig bytes and its
+// mode.
+type RunConfig struct {
+	Body []byte
+	Mode domain.Mode
+}
+
+// ForRun freezes the agent sel chooses for one of owner's runs.
+func (u *ResolveRunConfig) ForRun(ctx context.Context, owner kernel.OwnerID, sel RunSelection) (RunConfig, error) {
+	ov := domain.RunOverrides{Thinking: sel.Thinking, Chat: sel.Chat}
+	if sel.Model != "" {
+		m := domain.CatalogModelID(sel.Model)
+		ov.Model = &m
+	}
+	res, err := u.Do(ctx, owner, choiceOf(sel), ov)
+	if err != nil {
+		return RunConfig{}, err
+	}
+	cfg, err := DecodeRunConfig(res.Snapshot)
+	if err != nil {
+		return RunConfig{}, err
+	}
+	return RunConfig{Body: res.Snapshot, Mode: cfg.Mode}, nil
+}
+
+// choiceOf maps a selection to an agent choice. Inline is an agent-mode
+// Spec, run as PresetID when one is given. A SystemPrompt with no preset or draft is a chat
+// Spec standing alone, the old chat request; beside a preset or draft it
+// is ignored, as the old system kept a saved agent's prompt.
+func choiceOf(sel RunSelection) domain.AgentChoice {
+	c := domain.AgentChoice{PresetID: domain.PresetID(sel.PresetID), UseDraft: sel.UseDraft}
+	switch {
+	case sel.Inline != nil:
+		s := domain.Spec{Instructions: sel.Inline.Instructions, Mode: domain.ModeAgent,
+			ToolGroups: append([]string{}, sel.Inline.Tools...), Skills: []domain.SkillName{}}
+		for _, k := range sel.Inline.Skills {
+			s.Skills = append(s.Skills, domain.SkillName(k))
+		}
+		c.Inline = &s
+	case sel.SystemPrompt != "" && c.PresetID == "" && c.UseDraft == "":
+		c.Inline = &domain.Spec{Instructions: sel.SystemPrompt, Mode: domain.ModeChat,
+			ToolGroups: []string{}, Skills: []domain.SkillName{}}
+	}
+	return c
+}

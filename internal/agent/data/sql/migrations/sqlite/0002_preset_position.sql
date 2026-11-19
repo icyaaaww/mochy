@@ -1,0 +1,1 @@
+ALTER TABLE agent_presets ADD COLUMN position INTEGER NOT NULL DEFAULT 0;

@@ -1,0 +1,132 @@
+import type { Message } from '../types'
+
+export type LiveRunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
+export interface LiveRun {
+  sessionId: string
+  runId: string
+  status: LiveRunStatus
+}
+export const liveStatusLabel: Record<LiveRunStatus, string> = {
+  running: '进行中',
+  succeeded: '已完成',
+  failed: '失败',
+  cancelled: '已终止',
+  interrupted: '已终止',
+}
+/** A run's stable display-only node, until its reply is persisted. */
+export const liveNodeId = (run: Pick<LiveRun, 'sessionId' | 'runId'>) =>
+  `live:${run.sessionId}:${run.runId}`
+export const isLivePlaceholder = (id: string) => id.startsWith('live:')
+
+export interface ConversationMapNode {
+  id: string
+  parentId: string | null
+  summary: string
+  sourceIds?: string[]
+  parentSourceId?: string | null
+  stack?: ConversationMapNode[]
+  orderTimestamp?: number
+  branchName?: string
+  message: Message
+  live?: LiveRun
+  work?: {
+    nodes: ConversationMapNode[]
+    entryId: string | null
+    finalId: string
+    messageCount: number
+    toolCount: number
+    branchCount: number
+    status: 'running' | 'error' | 'done'
+  }
+}
+
+export interface MapPosition {
+  x: number
+  y: number
+}
+
+export function conversationPath(nodes: ConversationMapNode[], endId: string): string[] {
+  const lookup = new Map(nodes.map((node) => [node.id, node]))
+  const seen = new Set<string>()
+  const result: string[] = []
+  let node = lookup.get(endId)
+  while (node && !seen.has(node.id)) {
+    seen.add(node.id)
+    result.push(node.id)
+    node = node.parentId ? lookup.get(node.parentId) : undefined
+  }
+  return result.reverse()
+}
+
+/** Keep sibling subtrees in creation order, with disjoint, stable leaf lanes.
+ * Straighten the active ancestors inside their own subtree bounds; never move
+ * a sibling across the active path just to balance the map.
+ */
+export function layoutConversationMap(nodes: ConversationMapNode[], activeId: string) {
+  const path = conversationPath(nodes, activeId)
+  const children = new Map<string | null, ConversationMapNode[]>()
+  for (const node of nodes) {
+    const list = children.get(node.parentId) ?? []
+    list.push(node)
+    children.set(node.parentId, list)
+  }
+  // Stable sort preserves arrival order when creation timestamps are equal.
+  for (const list of children.values()) {
+    list.sort(
+      (a, b) =>
+        (a.orderTimestamp ?? a.message.timestamp) - (b.orderTimestamp ?? b.message.timestamp)
+    )
+  }
+  const positions = new Map<string, MapPosition>()
+  const laneWidth = nodes.some((node) => node.work) ? 290 : 238
+  let lane = 0
+  // Iterative post-order keeps deep conversations off the JS call stack.
+  const pending = [...(children.get(null) ?? [])]
+    .reverse()
+    .map((node) => ({ node, depth: 0, visited: false }))
+  while (pending.length) {
+    const item = pending.pop()!
+    const descendants = children.get(item.node.id) ?? []
+    if (!item.visited && descendants.length) {
+      pending.push({ ...item, visited: true })
+      for (let i = descendants.length - 1; i >= 0; i--)
+        pending.push({ node: descendants[i]!, depth: item.depth + 1, visited: false })
+      continue
+    }
+    const first = descendants[0],
+      last = descendants.at(-1)
+    const x =
+      first && last
+        ? (positions.get(first.id)!.x + positions.get(last.id)!.x) / 2
+        : lane++ * laneWidth
+    positions.set(item.node.id, { x, y: item.depth * 104 })
+  }
+  // Leave space below stacks even at the minimum zoom, where card heights clamp.
+  const extraByDepth = new Map<number, number>()
+  for (const node of nodes) {
+    const point = positions.get(node.id)
+    if (!point) continue
+    if (node.work) {
+      extraByDepth.set(point.y / 104 + 1, Math.max(extraByDepth.get(point.y / 104 + 1) ?? 0, 144))
+      continue
+    }
+    if (!node.stack?.length) continue
+    const layers = Math.min(3, Math.max(1, node.stack.length - 1))
+    extraByDepth.set(
+      point.y / 104 + 1,
+      Math.max(extraByDepth.get(point.y / 104 + 1) ?? 0, layers * 5)
+    )
+  }
+  const maxDepth = Math.max(0, ...[...positions.values()].map((point) => point.y / 104))
+  const rows = [0]
+  for (let depth = 1; depth <= maxDepth; depth++)
+    rows[depth] = (rows[depth - 1] ?? 0) + 104 + (extraByDepth.get(depth) ?? 0)
+  for (const point of positions.values()) point.y = rows[point.y / 104] ?? point.y
+  const focusX = positions.get(activeId)?.x ?? 0
+  for (const id of path) {
+    const point = positions.get(id)
+    if (point) point.x = focusX
+  }
+  for (const point of positions.values()) point.x -= focusX
+  return positions
+}

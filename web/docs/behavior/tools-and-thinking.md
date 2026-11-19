@@ -1,0 +1,131 @@
+# 工具卡与思考过程
+
+本篇管：工具卡怎么判断状态和失败、什么时候展开收起、怎么读工具结果、子 Agent 卡和后台任务卡、思考过程的标题、系统注入消息的提示药丸。工具卡在一条流里何时出现、何时收尾由排队器决定，见 [streaming.md](streaming.md)；停止时的"已中止"见 [../design/run-stop.md](../design/run-stop.md)；动效编排（运行灯呼吸、+N/−N 翻牌、壳宽度）见 [../motion.md](../motion.md)。
+
+## 依赖的后端行为
+
+出处是旧后端仓库的前端契约文档（第 7.4、7.5、10.1、14 节）。
+
+- `TOOL_CALL_END` 只表示参数流完，执行完看 `TOOL_CALL_RESULT`。
+- 工具失败是 `TOOL_CALL_RESULT` 带 `{"error":"..."}` 结果，不是 `error` 状态；被停止打断的调用没有结果。
+- 直播的 `CUSTOM tool_result_metadata` 和历史里工具结果消息的 `extra._display` 子键相同，前端两边用同一套解析。
+- `CUSTOM tool_progress` 只在直播里有；`round` 是子 Agent 正在跑的第几轮。
+- 命令类工具（`exec_command`、`write_stdin`、会话的 `TaskStop`）结果的头几行格式是契约，前端逐字匹配。
+- `CUSTOM reasoning_duration` 与历史的 `extra._reasoning_ms` 是同一个值；测不出时长时两边都没有。
+- 后台任务列表 `GET /sessions/{id}/tasks` 只在这棵树的 activity `version` 变化等事件后才重读；子 Agent 的步数也靠父树 `version` 推进。
+
+## 1. 状态与失败
+
+### 判断工具失败用 `getToolCallFailure`，不只看 `status === 'error'`
+
+先看调用自身的 `error`，否则解析 `{error}` 结果。失败文字放在卡片折叠区之外，收起时也看得见，展开时只出现一次。命令卡也显示这个错误框，不把它当成 stderr 豁免掉。表头状态灯仍按调用的 `status`。
+
+- 为什么：生产里流处理和历史映射都把收到结果的调用置为 `done`，只认 `error` 状态的失败展示永远不会触发。
+- 代码：`src/components/chat/toolCallFriendly.ts` 的 `getToolCallFailure`；`src/components/chat/ToolCallBubble.vue` 的 `failureText`
+- 测试：`src/components/chat/ToolCallGroupBubble.error.test.ts`「shows a failure the backend reported as an {error} result while collapsed」；`src/components/chat/ToolCallBubble.cloudTree.test.ts`「shows a command error once, in the error box」
+
+### 参数流完、结果没到时显示运行中；没有结果且整棵树上没有运行在跑时显示"已中止"
+
+`TOOL_CALL_END` 后调用标记 `awaitingResult`，显示状态仍是运行中；结果先于 END 到达也各自独立完成。有待答提问时状态灯显示"等待你回应"，行为（光标、输出放出）仍按显示状态走。"已中止"看的是这棵会话树上有没有活跃运行，另一条分支在跑也算在跑；已经失败的调用不再叠加"已中止"。
+
+- 为什么：停止是用户操作，被打断的调用要中性地说明"做了一半"，规则见 [../design/run-stop.md](../design/run-stop.md)。
+- 代码：`src/features/chat/utils/toolCallDisplayStatus.ts` 的 `toolCallDisplayStatus`；`src/components/chat/useToolAborted.ts` 的 `useToolAborted`
+- 测试：`src/features/chat/composables/agUiStreamHandler.test.ts`「keeps waiting tools running visually and completes each result independently, including result-before-END」；`src/components/chat/ChatCard.continue.test.ts`「另一个分支在跑时仍算运行中，不显示“已中止”」
+
+## 2. 展开与收起
+
+### 自动展开只管正在流的末尾；读者手动重开后，自动逻辑不再改它；历史卡片的操作放在头部
+
+自动展开中的卡片不响应切换；自动收起之后读者可以重开，重开的状态在行被虚拟化卸载再挂载后仍保留。卡片入场动画落定前不自动展开。打开历史时所有行直接出现、全部收起，所以需要在历史里点的操作（如"打开子会话"，`data-open-subagent`）放在卡片头部，不放进详情。
+
+- 为什么：同一表面上入场和展开两个动作叠加会冲突；读者的选择优先于自动编排；收起时详情不可达。
+- 代码：`src/components/chat/useToolAutoDisclosure.ts` 的 `useToolAutoDisclosure`；`ToolCallBubble.vue` 的 `openAgentChild`
+- 测试：`src/components/chat/ChatCard.autoTools.test.ts`「keeps a reader-reopened tool open through later automatic folds」「shows opened history at once: every row, nothing open」
+
+### 文件工具的展开面板和悬停浮框是同一套组件；面板开着时不弹浮框
+
+Edit 显示红绿 diff，Read/Write 显示带行号的行。两处都用 `ToolCallEditDiff.vue` 和 `ToolCallFileLines.vue`，改展示就改这两个组件。面板开着（自动展开或读者重开）时浮框禁用，收起后恢复；历史里悬停照常有浮框。
+
+- 代码：`ToolCallBubble.vue` 的 `fileDetailsOpen`（传给 `:preview-disabled`）；`src/components/chat/useToolCallFloatingPreview.ts` 的 `disabled` 选项
+- 测试：`src/components/chat/ToolCallFilePreviewGate.test.ts`「shows no preview for a file streaming open, and shows it once the file folds」「shows no preview while the reader has the folded group reopened」
+
+### 工具还在排队时，等待三点一直撑到第一个工具出现，由同一个壳形变过去
+
+`isWaitingForFirstToken` 把"工具调用比已显示的多"（`toolsQueued`）也算作在等，三点不提前卸载。
+
+- 为什么：并行工具在轮末一起结束、却还排在思考打字机后面时，三点壳先被卸载，新壳挂载后形变不拥有它的宽度弹簧，宽度被钉成三点的窄宽、永久残留。壳宽度的 owner 规则见 [../motion.md](../motion.md) 第 3 节 `sharedSpring.ts`。
+- 代码：`src/components/chat/MessageBubble.vue` 的 `toolsQueued`、`isWaitingForFirstToken`；`src/components/chat/messageBubble/useAssistantHandoff.ts`（`takeOver`）
+- 测试：`src/components/chat/MessageBubble.layout.test.ts`「a waiting reply whose first output is a tool card keeps its surface: the dots become the card」
+
+## 3. 读工具结果
+
+### 按工具名挑卡片：名字去空白、转小写后查表；认不出的走原始视图
+
+环境 id 以 `m-` 开头的是用户电脑，否则是容器；结果没回来时就靠这个前缀区分。`tool_progress` 只更新还没结果的调用，转到后台后此前的传输进度不再显示。读图片的 Read 在卡片里显示缩略图（收起时也显示），没有悬停行预览。
+
+- 代码：`toolCallFriendly.ts` 的 `normalizeToolName`、`MACHINE_ID_PREFIX`；`agUiStreamHandler.ts`（`tool_progress` 分支）
+- 测试：`src/components/chat/toolCallFriendly.environment.test.ts`「tells a machine target from its id while the switch is pending」；`agUiStreamHandler.test.ts`「ignores progress that arrives after the result」
+
+### 会话工具用紧凑列表、角色图标和消息摘要展示详情
+
+`ListSessions` 的会话名左对齐，置顶图钉静态显示在行右侧。`ReadSession` 的助手和用户摘录分别用 Agent、用户图标加冒号标记。`SendMessage` 的目标前加 `@`；没有摘要（含纯空白）时隐藏摘要行、直接显示正文，有摘要时正文默认折叠，可手动展开。摘要和正文原文不截断。
+
+- 代码：`src/components/chat/sessionTools/ToolCallSessionDetails.vue`、`sessionToolView.ts`
+- 测试：`src/components/chat/sessionTools/ToolCallSessionDetails.test.ts`、`ToolCallSessionView.test.ts`
+
+### 命令结果按固定头部逐字解析，不符合格式的整段当输出显示
+
+头部是：可选的说明行，`Wall time`，退出码行或"仍在运行"行，可选的 `Original token count`，可选的"全文已保存到某路径"或"全文没能保存"，然后 `Output:`。只认结果开头的那一段，输出里长得像的行不算。这几句英文是和后端的文本契约，两边要一起改。
+
+- 代码：`toolCallFriendly.ts` 的 `EXEC_RESULT_HEADER`、`parseExecResult`、`resultAsExec`
+- 测试：`toolCallFriendly.exec.test.ts`「takes the header from the result, not from look-alike lines in the output」「shows an error text that is not in the layout as plain output」
+
+## 4. 子 Agent 与后台任务
+
+### 子 Agent 卡区分启动与发消息，只在同一棵树里找子会话；表头显示"第 N+1 步"
+
+`Agent` 调用有非空 `session_id` 时显示“发消息”，否则显示“子 Agent”；对应的输入折叠项分别是“消息内容”和“任务说明”。状态和失败原因属于这次调用，不代表目标子会话所有运行的结果。先看调用续接的子会话；否则在列表里找 `origin.spawned_by_tool_call_id` 等于这个调用、且 `origin.parent_tree_id` 等于当前树的条目。子会话还没出现时不给"打开"。子会话页顶部的父链接只认父分支，不指向同树兄弟。运行中表头写"第 N+1 步"：前台时 N 是 `tool_progress.round`，转到后台后是任务的 `rounds`；结束后只有非正常结束（步数上限、已取消、出错）写结尾标签。"轮"指一次 run，"步"指一次模型调用。
+
+- 为什么：模型给的调用 id 只在一次回复内唯一；从子枝反查，转到后台时子枝还没建好的调用之后也能找到它。
+- 代码：`src/components/chat/conversationListDisplay.ts` 的 `subagentBranchId`；`ToolCallBubble.vue` 的 `agentChild`、`headerAgentRound`
+- 测试：`src/components/chat/conversationListDisplay.test.ts`「matches the call only within the conversation it was made in」；`src/components/chat/ToolCallBubble.background.test.ts`「counts a backgrounded sub-agent's steps from its task as the list refreshes」
+
+### 后台任务卡读任务的真实状态，不看完成通知有没有送达
+
+任务 id 优先取工具结果的 `background_task` 元信息，旧数据才解析回执里的 JSON。拿到 id 后去会话的任务列表里找状态；列表里还没有时当作仍在运行。失败任务的 `failure_reason` 随列表返回，卡片直接显示这次任务的失败原因；切到原始视图仍保留原因，启动回执只表示受理。旧记录没有原因时不猜测。任务列表读失败 3 秒后重试。卡片保留工具自己的视图和输入，不显示任务 id 和回执；停止按钮在表头，停止请求发出后显示"停止中"、不给第二次。
+
+- 为什么：完成通知要等下一次模型调用前才送达，比真实完成晚几秒，以它为准卡片和对话会互相矛盾。
+- 代码：`src/features/chat/composables/backgroundTasks.ts` 的 `backgroundTaskId`、`useBackgroundTask`、`useBackgroundTasks`；`ToolCallBubble.vue` 的 `headerStatus`
+- 测试：`src/features/chat/composables/backgroundTasks.test.ts`「associates plain-text receipts through metadata and prioritizes it over legacy text」；`ToolCallBubble.background.test.ts`「shows a requested stop as stopping, with no second stop」
+
+## 5. 思考过程
+
+### 思考折叠行写"思考 N 秒"，没有记录写"思考过程"；时长跟着思考所在的行走
+
+不足 60 秒写"思考 N 秒"（四舍五入，不足 1 秒按 1 秒），否则"思考 M 分 S 秒"；没有时长（旧消息、测不出时长的思考）写"思考过程"。默认样式下思考进行中没有这一行；打开"带标题"偏好时进行中写"思考中"、不跳秒。读者在思考结束前展开过的，结束后不自动折叠。一轮先出工具、后出正文时，思考从第一个工具行挪到正文行，`reasoningMs` 一起挪；`reasoning_duration` 只落到带思考内容的那条消息上。
+
+- 代码：`src/components/chat/messageBubble/reasoningLabel.ts` 的 `reasoningLabel`；`agUiStreamHandler.ts`（`reasoning_duration` 分支）
+- 测试：`src/components/chat/MessageBubble.retained.test.ts`「shows the recorded time once folded, and 思考过程 without one」；`agUiStreamHandler.test.ts`「moves with the thought when the round's text arrives after its tool call」
+
+### 一轮以工具开头时贴近上一行，以思考开头时用正常间距
+
+工具紧接工具才用窄间距；下一轮先显示思考的，和正文后接的一样用正常间距。判定与 `MessageBubble` 是否显示思考一致（`reasoning_content` 非空）。间距数值见 [../design-system.md](../design-system.md)。
+
+- 代码：`ChatCard.vue` 的 `followedByTool`
+- 测试：`src/components/chat/ChatCard.rowSkip.test.ts`「only a round opening on its tools sits close under the row above, not one that thinks first」
+
+## 6. 系统注入消息
+
+### 被一个标签整体包住的隐藏消息显示成居中提示药丸，纯文本回退原文；通知不打断回复分组
+
+只对 `hidden` 的消息生效。能认出的显示具体文案（后台任务完成/失败、后台命令可能在等输入、已提醒更新待办、已载入记忆、已附上委派说明），其他被单个标签包住的统一写"系统提示"，没有标签的纯文本照原文显示。药丸末尾的 `</>` 图标展开原文，展开状态在行重挂后保留；折叠时原文 `inert`（写成 `cond || undefined`，见 [../knowledge/libraries.md](../knowledge/libraries.md)「`:inert="false"` 在 jsdom 里会留下属性」）。一条通知插在两轮之间开启新 run 时，上一条回复的重试和新标题都保留，从历史恢复时分组与直播时相同。
+
+- 为什么：居中表示"系统发生的事"，这是 IM 的位置约定；它们是给模型的上下文，不是对话。
+- 代码：`src/features/chat/utils/systemNotice.ts` 的 `systemNoticeLabel`；`src/components/chat/SystemNoticePill.vue`
+- 测试：`src/features/chat/utils/systemNotice.test.ts`「leaves ordinary messages alone, even when they look like context」；`src/components/chat/ChatCard.hiddenTurn.test.ts`「restores the same reply grouping from saved notices」；展开原文无测试
+
+### 子代理后续运行
+
+前台返回的结果保留原样。结果元数据的 `background_work_pending` 表示本轮结束时仍有后台工作，卡片显示对应提示。子会话 activity 或父树任务列表出现后续运行时，卡片显示“子代理继续运行中”。历史提示与当前运行状态分开；刷新后从历史元数据和任务接口恢复。
+
+`session_id` 连接同一个子代理；后续运行使用新的 task_id，call_id 留空。任务列表沿用实际任务的停止入口，不修改旧调用的结果或状态。覆盖：`toolCallFriendly.agent.test.ts`、`ToolCallBubble.background.test.ts`。

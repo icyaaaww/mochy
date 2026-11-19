@@ -1,0 +1,111 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { MessageSquare, Cloud, Server, Settings } from '@/shared/icons'
+
+const props = withDefaults(
+  defineProps<{
+    activeView: 'conversations' | 'cloud-space' | 'containers'
+    settingsActive?: boolean
+    orientation?: 'vertical' | 'horizontal'
+  }>(),
+  { orientation: 'vertical' }
+)
+
+const emit = defineEmits<{
+  (e: 'navigate', view: 'conversations' | 'cloud-space' | 'containers'): void
+  (e: 'settings'): void
+}>()
+
+const items = [
+  { view: 'conversations' as const, icon: MessageSquare, label: '消息' },
+  { view: 'cloud-space' as const, icon: Cloud, label: '云空间' },
+  { view: 'containers' as const, icon: Server, label: '容器' },
+]
+
+const activeIndex = computed(() => items.findIndex((i) => i.view === props.activeView))
+// Item offset = h-10(40px) + gap-1(4px) = 44px
+const itemOffset = 44
+
+// Mobile bottom tab bar: section switches + settings as a single 4-item row.
+const tabs = [...items, { view: 'settings' as const, icon: Settings, label: '设置' }]
+const isTabActive = (view: string) =>
+  view === 'settings' ? !!props.settingsActive : !props.settingsActive && props.activeView === view
+</script>
+
+<template>
+  <!-- Mobile: horizontal liquid-glass bottom tab bar -->
+  <nav
+    v-if="orientation === 'horizontal'"
+    class="mobile-bottom-nav workspace-popover relative border flex items-stretch gap-1 rounded-xl p-1"
+  >
+    <button
+      v-for="tab in tabs"
+      :key="tab.view"
+      class="relative z-[1] flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg py-1 transition-colors duration-200"
+      :class="isTabActive(tab.view) ? 'text-accent-ink' : 'text-ink-2 active:bg-fill-1'"
+      :aria-current="isTabActive(tab.view) ? 'page' : undefined"
+      @click="tab.view === 'settings' ? emit('settings') : emit('navigate', tab.view)"
+    >
+      <component :is="tab.icon" :filled="isTabActive(tab.view)" class="h-6 w-6" />
+      <span class="text-label-sm font-medium">{{ tab.label }}</span>
+    </button>
+  </nav>
+
+  <!-- Desktop: vertical icon rail -->
+  <nav v-else class="flex flex-col items-center py-1 gap-1 h-full relative">
+    <!-- Sliding highlight background -->
+    <div
+      class="absolute left-0 w-10 h-10 rounded-xl bg-tint-nav nav-slide"
+      :class="{ 'is-away': settingsActive }"
+      :style="{ top: '4px', transform: `translateY(${activeIndex * itemOffset}px)` }"
+    />
+
+    <button
+      v-for="item in items"
+      :key="item.view"
+      class="relative z-[1] w-10 h-10 flex items-center justify-center rounded-xl transition-colors duration-200"
+      :class="[
+        !settingsActive && activeView === item.view
+          ? 'text-accent-ink'
+          : 'text-ink-2 hover:text-ink hover:bg-fill-1',
+      ]"
+      :title="item.label"
+      :aria-current="!settingsActive && activeView === item.view ? 'page' : undefined"
+      @click="emit('navigate', item.view)"
+    >
+      <component :is="item.icon" :filled="isTabActive(item.view)" class="w-5 h-5" />
+    </button>
+
+    <!-- Settings at bottom -->
+    <button
+      class="mt-auto w-10 h-10 flex items-center justify-center rounded-xl transition-colors duration-200"
+      :class="
+        settingsActive ? 'text-accent-ink bg-tint-nav' : 'text-ink-2 hover:text-ink hover:bg-fill-1'
+      "
+      title="设置"
+      :aria-current="settingsActive ? 'page' : undefined"
+      @click="emit('settings')"
+    >
+      <Settings :filled="settingsActive" class="w-5 h-5" />
+    </button>
+  </nav>
+</template>
+
+<style scoped>
+/* Slides between sections; fades out as the settings button takes the tint (its
+   200ms colour fade) and back in on leaving it. */
+.nav-slide {
+  transition:
+    transform var(--motion-pop-duration) var(--motion-pop),
+    opacity 200ms var(--motion-fade);
+}
+.nav-slide.is-away {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-bottom-nav > button,
+  .nav-slide {
+    transition: none;
+  }
+}
+</style>

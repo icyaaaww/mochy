@@ -1,0 +1,145 @@
+import { reloadWhenIdle } from '@/shared/services/serviceWorkerUpdate'
+import { activeExecutorRequests } from '@/shared/services/clientExecutor'
+import { configureRecording, installRecording } from '@/shared/experience/recorder'
+import { startPreferencesSync } from '@/features/experience/preferencesSync'
+import { useAuth } from '@/features/auth/composables/useAuth'
+import './assets/styles/index.css'
+
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import { config } from 'md-editor-v3'
+import { useApiConfigStore } from '@/shared/stores/apiConfigStore'
+import { initVisualViewportFix } from '@/shared/composables/useVisualViewport'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { isClientExecutorEnabled, startClientExecutor } from '@/shared/services/clientExecutor'
+import { installStaleBuildRecovery } from '@/shared/lib/staleBuildRecovery'
+import { installSystemNotifications } from '@/shared/services/systemNotification'
+import { useChatStore } from '@/features/chat/stores/chatStore'
+import { watchRunEnds } from '@/features/chat/attentionNotification'
+import { registerMachineMountHooks } from '@/features/chat/composables/machineMountHooks'
+import { createMachineMountHooks } from '@/features/machines/stores/machineStore'
+import { createLazyMermaid, whenIdle } from '@/shared/lib/mermaidLoader'
+import { createLazyECharts } from '@/shared/lib/echartsLoader'
+import { createFenceCachePlugin } from '@/shared/lib/fenceCachePlugin'
+import { preloadMarkdownAssets } from '@/shared/lib/markdownAssets'
+import App from './App.vue'
+import router from './router'
+import { restoreLastConversation } from './router/restoreLastConversation'
+
+// mermaid (~600KB) 不进入口 chunk：md-editor 拿到的是同步可用的代理实例（不会回退去 CDN 注入），
+// 真实库在首屏可交互后的空闲时间预加载；预加载完成前出现的图表由 render 等待加载后再渲染。
+// 使用 default 主题，通过 CSS 控制暗黑模式样式
+const mermaid = createLazyMermaid()
+mermaid.initialize({
+  startOnLoad: false,
+  theme: 'default',
+})
+
+config({
+  editorExtensions: {
+    mermaid: {
+      instance: mermaid,
+    },
+    // 按需加载：只有消息里真的出现 ```echarts 图表时才拉 CDN，否则每次打开会话都会多占 ~1.4MB 内存。
+    echarts: {
+      instance: createLazyECharts(),
+    },
+  },
+  // Closed code fences keep their highlighted HTML while a reply streams.
+  markdownItPlugins: (plugins) => [...plugins, createFenceCachePlugin()],
+})
+
+const app = createApp(App)
+const pinia = createPinia()
+
+// 启动阶段先初始化 API 配置，避免首次请求前 baseURL 仍是默认值。
+useApiConfigStore(pinia)
+// Theme must be initialized once at app bootstrap. Otherwise some navigation flows can render
+// without the `dark` class applied, causing the whole page to look "white".
+const prefStore = usePreferenceStore(pinia)
+prefStore.initTheme()
+
+app.use(pinia)
+// Runs carry and learn the conversation's machine mount through these hooks.
+registerMachineMountHooks(createMachineMountHooks())
+installStaleBuildRecovery(router)
+// A notification click opens its conversation in this page; any listed run's end notifies.
+installSystemNotifications((path) => void router.push(path))
+watchRunEnds()
+
+const auth = useAuth()
+// A turn starts from its own conversation only; history comes from the state reads.
+configureRecording(
+  () => auth.user.value?.sub ?? '',
+  (conversationId) => ({
+    path: router.currentRoute.value.fullPath,
+    preferences: prefStore.$state,
+    chat: {
+      conversations: useChatStore(pinia).conversations.filter((c) => c.id === conversationId),
+      messages: {},
+    },
+  })
+)
+installRecording()
+// Before app.use(router): the initial navigation reads the rewritten history.
+restoreLastConversation(router.options.history)
+app.use(router)
+app.mount('#app')
+// 在 mount 之后初始化，直接更新应用容器的可视高度
+initVisualViewportFix()
+void router.isReady().then(() => startPreferencesSync())
+
+// Start only after the initial auth guard has completed. The WebSocket then uses the
+// same authenticated runtime origin as REST and SSE requests.
+if (isClientExecutorEnabled) {
+  void router.isReady().then(() => startClientExecutor())
+}
+
+void router.isReady().then(() =>
+  whenIdle(() => {
+    mermaid.preload().catch(() => {
+      // Offline or stale chunk: the next diagram render retries the load.
+    })
+    // md-editor would fetch these on the first preview anyway; ahead of it, every
+    // preview mounts with them and renders once.
+    preloadMarkdownAssets().catch(() => {
+      // Offline: md-editor injects the same tags on the next mount and retries.
+    })
+  })
+)
+
+// Register the precache service worker (production only). In autoUpdate mode the
+// new SW self-activates (skipWaiting + clientsClaim); onNeedReload fires once it has
+// taken control, letting us own the reload so we NEVER refresh mid-stream and cut off
+// a reply the user is reading.
+//
+// onNeedReload fires exactly once. The earlier code reloaded only if not streaming and
+// otherwise DROPPED the update — if that single event landed mid-stream, the tab stayed
+// on the stale build forever (no later trigger), which is why an update appeared "stuck"
+// until a manual hard-reload happened to coincide with the new assets being in place.
+// Instead we DEFER while this tab is busy, then reload once on the next idle moment, so
+// the pending update always lands as soon as it is safe. Busy is a stream on screen OR a
+// model request this tab's browser executor is still serving: that request may belong to
+// a run in another tab or device, and a reload would abort it.
+//
+// The update helper and stores are imported statically on purpose: by the time this fires the new
+// SW has activated and purged this (old) build's precache, so a lazy import() here
+// requested an old hash that origin no longer serves -> 404 -> the reload never ran.
+if (import.meta.env.PROD) {
+  import('virtual:pwa-register')
+    .then(({ registerSW }) => {
+      registerSW({
+        immediate: true,
+        onNeedReload() {
+          const chat = useChatStore()
+          reloadWhenIdle(
+            () => chat.isStreaming || activeExecutorRequests.value > 0,
+            () => window.location.reload()
+          )
+        },
+      })
+    })
+    .catch(() => {
+      // SW is a progressive enhancement; ignore registration failures.
+    })
+}

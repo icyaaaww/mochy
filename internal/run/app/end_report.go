@@ -1,0 +1,52 @@
+package app
+
+import (
+	"context"
+	"strings"
+
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/run/domain"
+	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
+)
+
+// subagentReport is what the call that delegated r reads once r ended
+// with o, in the foreground and as a background notice alike (old
+// formatSubagentResult): how it ended, its branch, tree and environment,
+// and its last non-blank answer.
+func (s Stores) subagentReport(ctx context.Context, l *actapp.Listing, r domain.Record, o execdomain.Outcome) (string, error) {
+	v, err := convapp.NewFoldBranch(s.conv(l).Branches()).Do(ctx, r.Branch)
+	if err != nil {
+		return "", err
+	}
+	res := ldomain.SubagentResult{Status: ldomain.SubagentStatus(string(o.Status), o.FailureKind),
+		Run: r.ID, Branch: r.Branch, Tree: r.Tree, Error: o.Reason}
+	for i := len(v.Nodes) - 1; i >= 0 && res.Text == ""; i-- {
+		if n := v.Nodes[i].Node; n.Origin.Run == r.ID {
+			res.Text = answerText(n)
+		}
+	}
+	if res.Env, err = s.focusOf(ctx, l.Tx(), r.Branch); err != nil {
+		return "", err
+	}
+	if res.BackgroundWorkPending, err = s.subagentPending(ctx, l, r, o); err != nil {
+		return "", err
+	}
+	return res.String(), nil
+}
+
+// answerText joins the text parts of an assistant node.
+func answerText(n wire.Node) string {
+	if n.Role != wire.RoleAssistant || n.Superseded {
+		return ""
+	}
+	var texts []string
+	for _, p := range n.Parts {
+		if t, ok := p.(wire.Text); ok && strings.TrimSpace(t.Text) != "" {
+			texts = append(texts, t.Text)
+		}
+	}
+	return strings.Join(texts, "\n\n")
+}

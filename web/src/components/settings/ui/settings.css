@@ -1,0 +1,651 @@
+/* The settings pages of 渠道 / 模型 / Agent (ms-: model settings), in the settings list's own idiom: flat rows on the panel
+   material, told apart by spacing and a hover fill, no boxes and no divider lines.
+   Groups are a quiet caption plus spacing. Fields are surface-input wells; single
+   choices are PillToggle; the one action that commits text edits is a floating
+   save bar. Brand color only marks state (badge, active, focus). */
+
+.ms-body {
+  container-type: inline-size;
+  margin: 0 auto;
+  width: 100%;
+  max-width: 42rem;
+  padding: 4px 16px 32px;
+}
+@media (max-width: 767px) {
+  .ms-body {
+    padding-bottom: calc(32px + env(safe-area-inset-bottom));
+  }
+}
+
+.ms-lead {
+  margin: 0 8px 20px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-2);
+}
+
+/* --- Groups ---------------------------------------------------------------- */
+.ms-group + .ms-group {
+  margin-top: 28px;
+}
+.ms-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+  margin: 0 8px 4px;
+}
+.ms-group-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+.ms-group-note {
+  margin: 4px 8px 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-2);
+}
+/* A group's rows: a plain stack. */
+.ms-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* --- Rows ------------------------------------------------------------------ */
+.ms-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--ink);
+  transition:
+    background-color 150ms,
+    opacity var(--motion-fade-duration) var(--motion-fade);
+}
+.ms-row-link {
+  cursor: pointer;
+}
+.ms-row-link:hover,
+button.ms-row:hover {
+  background: var(--fill-1);
+}
+.ms-row-link:active,
+button.ms-row:active {
+  background: var(--fill-2);
+}
+.ms-row:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: -2px;
+}
+/* The row's main tap target when it also holds a switch or a handle. Its hit area is the
+   whole row, chevron and gaps included; the row's own controls sit above it. */
+.ms-row-hit {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  align-self: stretch;
+  text-align: left;
+  outline: none;
+}
+.ms-row-hit::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+}
+.ms-row-hit:focus-visible::before {
+  outline: 2px solid var(--mark);
+  outline-offset: -2px;
+}
+/* The name alone as the row's link (its controls then sit beside the text, above it). */
+.ms-row-hit.ms-title-link {
+  display: inline;
+}
+.ms-row-link > .ui-switch,
+.ms-row-link > .ms-handle {
+  z-index: 1;
+}
+.ms-row-main {
+  flex: 1;
+  min-width: 0;
+}
+.ms-row-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ink);
+}
+.ms-row-title > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ms-row-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-2);
+}
+.ms-row-sub > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ms-row-value {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.ms-chevron {
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+.ms-row-dim .ms-row-title,
+.ms-row-dim .ms-avatar,
+.ms-row-dim > .agent-avatar {
+  opacity: 0.5;
+}
+/* A row shown but not to be chosen (an ID another model holds, a model already added):
+   no hover or press, and a box it is checked in dims. */
+.ms-row[data-unavailable] {
+  cursor: default;
+}
+.ms-row[data-unavailable]:hover,
+.ms-row[data-unavailable]:active {
+  background: transparent;
+}
+.ms-row[data-unavailable] > .ms-check {
+  opacity: 0.45;
+}
+/* The row just added, back on its list: a brand tint held while the page comes in, then
+   faded out. Without motion it holds as long and goes at once. */
+.ms-row[data-just-created='true'] {
+  animation: ms-just-created 1.5s var(--motion-fade);
+}
+@keyframes ms-just-created {
+  0%,
+  40% {
+    background-color: color-mix(in oklch, var(--mark) 14%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ms-row[data-just-created='true'] {
+    animation-timing-function: step-end;
+  }
+}
+
+/* Status: a lamp before the subtitle, and its words in the warn ink when it stops a request. */
+.ms-lamp {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+}
+.ms-lamp-ok {
+  background: var(--lamp-ok);
+}
+.ms-lamp-off {
+  box-shadow: inset 0 0 0 1px var(--ink-3);
+}
+.ms-lamp-warn {
+  background: var(--lamp-warn);
+}
+.ms-warn {
+  color: var(--warn-ink);
+}
+
+/* A list's place when a channel cannot list its models: why, and what to do. */
+.ms-unread {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 32px 16px 28px;
+  text-align: center;
+}
+.ms-unread-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 8px;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--warn) 12%, transparent);
+  color: var(--warn-ink);
+}
+
+/* A placeholder while something is read, in the shape of what will stand there: it
+   breathes, and holds still without motion. */
+.ms-skeleton {
+  display: block;
+  background: var(--fill-2);
+  animation: ms-skeleton 1.2s ease-in-out infinite alternate;
+}
+@keyframes ms-skeleton {
+  to {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ms-skeleton {
+    animation: none;
+  }
+}
+
+.ms-badge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: var(--text-meta);
+  font-weight: 400;
+  line-height: 18px;
+  background: var(--accent-fill-1);
+  color: hsl(var(--primary));
+}
+.ms-chip {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: var(--text-meta);
+  line-height: 18px;
+  background: var(--fill-1);
+  color: var(--ink-2);
+}
+
+/* --- Avatars: a brand mark when one is known, else a neutral monogram -------- */
+.ms-avatar {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--fill-1);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.ms-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ms-avatar-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+/* A detail page's head: the 32px avatar drawn at 48px. A model or Agent stays the
+   chat's circle (AgentAvatar); a channel keeps its rounded square. */
+.ms-body .ms-avatar-hero.agent-avatar {
+  width: 48px;
+  height: 48px;
+}
+.ms-body .ms-avatar-hero .agent-mark {
+  right: -2px;
+  bottom: -1px;
+  width: 18px;
+  height: 18px;
+}
+.ms-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 8px 4px;
+}
+.ms-hero + .ms-group {
+  margin-top: 24px;
+}
+
+/* --- Reorder handle: visible on touch, on hover elsewhere --------------------- */
+.ms-handle {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 36px;
+  margin: 0 -4px 0 -4px;
+  border-radius: 6px;
+  color: var(--ink-2);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  opacity: 0.45;
+  transition:
+    opacity 150ms,
+    background-color 150ms;
+}
+.ms-row:hover .ms-handle,
+.ms-handle:focus-visible {
+  opacity: 1;
+}
+.ms-handle:hover {
+  background: var(--fill-2);
+}
+.ms-handle:focus-visible {
+  outline: 2px solid var(--mark);
+}
+.ms-handle:active {
+  cursor: grabbing;
+}
+
+/* --- Fields: label above in a narrow pane, label beside from 520px ------------- */
+.ms-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 8px;
+}
+.ms-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.ms-label {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-2);
+}
+@container (min-width: 520px) {
+  .ms-field {
+    grid-template-columns: 128px minmax(0, 1fr);
+    column-gap: 16px;
+    align-items: start;
+  }
+  .ms-field > .ms-label {
+    padding-top: 10px;
+  }
+  .ms-field > :not(.ms-label) {
+    grid-column: 2;
+  }
+}
+.ms-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ink);
+  transition:
+    background-color 150ms,
+    box-shadow 150ms;
+}
+.ms-input::placeholder {
+  color: var(--ink-3);
+}
+.ms-input[readonly] {
+  color: var(--ink-2);
+  cursor: default;
+}
+.ms-input[readonly]:focus-visible {
+  background-color: var(--fill-1);
+  box-shadow: none;
+}
+.ms-input[aria-invalid='true'] {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+textarea.ms-input {
+  resize: vertical;
+  line-height: 22px;
+}
+.ms-hint {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-3);
+}
+.ms-error {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--danger-ink);
+}
+
+.ms-check {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--line-strong);
+  color: hsl(var(--primary-foreground));
+  transition:
+    background-color 150ms,
+    box-shadow 150ms;
+}
+.ms-check[data-on='true'] {
+  background: hsl(var(--primary));
+  box-shadow: none;
+}
+.ms-check > svg {
+  animation: ms-check-pop var(--motion-pop-duration) var(--motion-pop);
+}
+@keyframes ms-check-pop {
+  from {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+}
+
+/* --- Buttons ----------------------------------------------------------------- */
+.ms-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 150ms,
+    opacity 150ms;
+}
+.ms-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+/* A primary that cannot act yet goes quiet instead of a faded slab of ink. */
+.ms-btn-primary:disabled {
+  opacity: 1;
+  background: var(--fill-2);
+  color: var(--ink-3);
+}
+.ms-btn:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 2px;
+}
+.ms-btn-primary {
+  background: hsl(var(--foreground));
+  color: hsl(var(--background));
+}
+.ms-btn-primary:not(:disabled):hover {
+  opacity: 0.85;
+}
+/* The header's add action, like 添加设备: neutral, not a filled CTA. */
+.ms-btn-quiet {
+  color: var(--ink);
+  background: var(--fill-1);
+}
+.ms-btn-quiet:not(:disabled):hover {
+  background: var(--fill-2);
+}
+.ms-btn-ghost {
+  color: var(--ink-2);
+}
+.ms-btn-ghost:hover {
+  color: var(--ink);
+  background: var(--fill-1);
+}
+.ms-btn-danger {
+  color: var(--danger-ink);
+  background: var(--danger-soft);
+}
+.ms-btn-danger:not(:disabled):hover {
+  background: color-mix(in oklch, var(--danger) 18%, transparent);
+}
+.ms-link {
+  position: relative;
+  font-size: 12px;
+  font-weight: 500;
+  color: hsl(var(--primary));
+}
+/* The text stays its size; the hit area grows round it to 28px tall, past the layout. */
+.ms-link::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -4px;
+  right: -4px;
+  height: 100%;
+  min-height: 28px;
+  translate: 0 -50%;
+}
+.ms-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ms-link:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* A row that is one action: an add row (brand text) or a danger row. */
+.ms-action {
+  min-height: 44px;
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: 14px;
+}
+.ms-action-add {
+  color: hsl(var(--primary));
+}
+.ms-action-danger {
+  color: var(--danger-ink);
+}
+button.ms-action-danger:hover {
+  background: var(--danger-soft);
+}
+
+@media (pointer: coarse) {
+  .ms-row {
+    min-height: 56px;
+  }
+  .ms-handle {
+    width: 36px;
+    height: 44px;
+    opacity: 0.7;
+  }
+  .ms-btn {
+    min-height: 40px;
+  }
+}
+
+/* --- Pages: a section's own pages, pushed and popped -------------------------- */
+.settings-page {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Phone: the page coming in slides the full width on the layout spring with the peek
+   shadow, as the conversation sheet does; the page under it drifts a quarter and dims.
+   Pages are solid there, so the one beneath does not show through mid-slide. */
+.settings-pages-mobile .settings-page {
+  background-color: hsl(var(--background));
+}
+.settings-push-in-enter-active,
+.settings-push-in-leave-active,
+.settings-push-out-enter-active,
+.settings-push-out-leave-active {
+  transition:
+    transform var(--motion-layout-duration) var(--motion-layout),
+    opacity var(--motion-layout-duration) var(--motion-layout);
+}
+.settings-push-in-enter-active,
+.settings-push-out-leave-active {
+  z-index: 2;
+  box-shadow: var(--elev-peek);
+}
+.settings-push-in-enter-from,
+.settings-push-out-leave-to {
+  transform: translate3d(100%, 0, 0);
+}
+.settings-push-in-leave-to,
+.settings-push-out-enter-from {
+  transform: translate3d(-25%, 0, 0);
+  opacity: 0.6;
+}
+/* Desktop: the pane's content cross-fades with a short drift in the push's direction. */
+.settings-pane-in-enter-active,
+.settings-pane-out-enter-active {
+  transition:
+    transform var(--motion-layout-duration) var(--motion-layout),
+    opacity var(--motion-fade-duration) var(--motion-fade);
+}
+.settings-pane-in-leave-active,
+.settings-pane-out-leave-active {
+  transition: opacity 120ms ease-out;
+}
+.settings-pane-in-enter-from {
+  transform: translate3d(24px, 0, 0);
+  opacity: 0;
+}
+.settings-pane-out-enter-from {
+  transform: translate3d(-24px, 0, 0);
+  opacity: 0;
+}
+.settings-pane-in-leave-to,
+.settings-pane-out-leave-to {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-push-in-enter-active,
+  .settings-push-in-leave-active,
+  .settings-push-out-enter-active,
+  .settings-push-out-leave-active,
+  .settings-pane-in-enter-active,
+  .settings-pane-out-enter-active {
+    transition: opacity var(--motion-fade-duration) var(--motion-fade);
+  }
+  .settings-push-in-enter-from,
+  .settings-push-out-leave-to,
+  .settings-push-in-leave-to,
+  .settings-push-out-enter-from,
+  .settings-pane-in-enter-from,
+  .settings-pane-out-enter-from {
+    transform: none;
+  }
+}

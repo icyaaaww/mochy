@@ -1,0 +1,156 @@
+package app
+
+import (
+	"context"
+	"errors"
+
+	"github.com/mochyai/mochy/internal/blob"
+	"github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+// Upload is a pending object and the signed PUT that fills it.
+// Signed.ExpiresAt is the upload deadline.
+type Upload struct {
+	ID     domain.ObjectID
+	Signed Signed
+}
+
+// BeginRequest declares one client upload. Target is required for
+// UseEntry and must be the root for UseAttachment.
+type BeginRequest struct {
+	Actor    domain.Actor
+	Use      domain.Use
+	Declared domain.Declared
+	Target   domain.Path
+}
+
+// BeginUpload creates a pending object and signs its PUT.
+type BeginUpload struct {
+	tx    txRepos
+	blobs Blobs
+	clock Clock
+	cfg   Config
+}
+
+func NewBeginUpload(t Transactor, bind Binder, b Blobs, c Clock, cfg Config) *BeginUpload {
+	return &BeginUpload{tx: txRepos{t, bind}, blobs: b, clock: c, cfg: cfg}
+}
+
+func (u *BeginUpload) Do(ctx context.Context, r BeginRequest) (Upload, error) {
+	now := u.clock.Now()
+	if r.Use == domain.UseEntry && !r.Target.IsRoot() {
+		if err := u.cfg.grants.CanWrite(r.Actor, r.Actor.Owner, r.Target); err != nil {
+			return Upload{}, err
+		}
+	}
+	o, err := domain.NewPending(r.Actor.Owner, r.Use, r.Declared, r.Target, now, u.cfg.limits)
+	if err != nil {
+		return Upload{}, err
+	}
+	if err := u.tx.do(ctx, func(s Store) error { return u.cfg.newPending(s, o, "") }); err != nil {
+		return Upload{}, err
+	}
+	signed, err := signPut(ctx, u.blobs, o, u.cfg.policy.SignTTL, now)
+	if err != nil {
+		return Upload{}, err
+	}
+	return Upload{ID: o.ID(), Signed: signed}, nil
+}
+
+// PlanResult is the decision for one manifest item; Upload is set when
+// the verdict is domain.Upload.
+type PlanResult struct {
+	Item   domain.PlanItem
+	Upload *Upload
+}
+
+// PlanUpload decides a manifest against the present entries and begins an
+// upload for every item that needs one. An entry changed after planning
+// is caught by the token CAS at commit.
+type PlanUpload struct {
+	tx    txRepos
+	blobs Blobs
+	clock Clock
+	cfg   Config
+}
+
+func NewPlanUpload(t Transactor, bind Binder, b Blobs, c Clock, cfg Config) *PlanUpload {
+	return &PlanUpload{tx: txRepos{t, bind}, blobs: b, clock: c, cfg: cfg}
+}
+
+func (u *PlanUpload) Do(ctx context.Context, a domain.Actor, items []domain.ManifestItem) ([]PlanResult, error) {
+	var paths []domain.Path
+	for _, it := range items {
+		if p, err := domain.ParsePath(it.Path); err == nil {
+			paths = append(paths, p)
+		}
+	}
+	var current map[domain.Path]domain.EntryView
+	err := u.tx.do(ctx, func(s Store) (err error) {
+		current, err = s.Entries(a.Owner, paths)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	now := u.clock.Now()
+	out := make([]PlanResult, len(items))
+	var pending []domain.Object
+	var ch Changes
+	for i, pi := range domain.PlanUpload(a, items, current, u.cfg.grants, u.cfg.limits) {
+		out[i].Item = pi
+		if pi.Verdict != domain.Upload {
+			continue
+		}
+		o, err := domain.NewPending(a.Owner, domain.UseEntry, pi.Declared, pi.Target, now, u.cfg.limits)
+		if err != nil {
+			return nil, err
+		}
+		pending = append(pending, o)
+		ch.Objects = append(ch.Objects, ObjectWrite{Obj: o})
+		ch.Reclaim = append(ch.Reclaim, u.cfg.pendingReclaim(o))
+		out[i].Upload = &Upload{ID: o.ID()}
+	}
+	if len(pending) == 0 {
+		return out, nil
+	}
+	if err := u.tx.do(ctx, func(s Store) error { return s.Apply(ch) }); err != nil {
+		return nil, err
+	}
+	j := 0
+	for i := range out {
+		if out[i].Upload == nil {
+			continue
+		}
+		if out[i].Upload.Signed, err = signPut(ctx, u.blobs, pending[j], u.cfg.policy.SignTTL, now); err != nil {
+			return nil, err
+		}
+		j++
+	}
+	return out, nil
+}
+
+// Named begins the old client's upload without a size or digest declaration.
+func (u *BeginUpload) Named(ctx context.Context, owner kernel.OwnerID, dir, name, mediaType string) (Presigned, error) {
+	now := u.clock.Now()
+	o, err := domain.NewUnmeasuredAttachment(owner, dir, name, mediaType, now, u.cfg.limits)
+	if err != nil {
+		return Presigned{}, err
+	}
+	if _, err := u.blobs.Stat(ctx, o.Key()); err == nil {
+		o.StepAside()
+	} else if !errors.Is(err, blob.ErrNotFound) {
+		return Presigned{}, err
+	}
+	err = u.tx.do(ctx, func(s Store) error { return u.cfg.newPending(s, o, "") })
+	if errors.Is(err, domain.ErrVersionConflict) {
+		o.StepAside()
+		err = u.tx.do(ctx, func(s Store) error { return u.cfg.newPending(s, o, "") })
+	}
+	if err != nil {
+		return Presigned{}, err
+	}
+	signed, err := signPut(ctx, u.blobs, o, u.cfg.policy.SignTTL, now)
+	return Presigned{Key: o.Key(), Signed: signed}, err
+}

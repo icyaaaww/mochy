@@ -1,0 +1,251 @@
+<template>
+  <!-- Settings master list: account card on top, one-tap section rows below,
+       version footer at the bottom. Mobile renders this embedded in the sidebar
+       (no back button — leave via the bottom nav); desktop renders it as the left
+       column of the master-detail shell with the active section highlighted. -->
+  <div
+    class="settings-list h-full min-h-0 flex flex-col overflow-hidden relative"
+    :class="embedded || fullBleed ? '' : 'workspace-material rounded-xl border'"
+  >
+    <!-- Header: back button only when standalone (mobile sidebar leaves via nav). -->
+    <div
+      class="shrink-0"
+      :style="fullBleed || embedded ? { paddingTop: 'env(safe-area-inset-top)' } : undefined"
+    >
+      <div class="flex items-center gap-1 px-2 md:px-3 h-[52px]">
+        <button
+          v-if="!embedded"
+          class="header-chip grid place-items-center w-11 h-11 rounded-full text-ink-2 hover:text-ink hover:bg-fill-1 transition-colors duration-150 shrink-0"
+          aria-label="返回"
+          @click="emit('close')"
+        >
+          <ChevronLeft class="w-5 h-5" />
+        </button>
+        <h1 class="text-base font-medium text-ink px-2">设置</h1>
+      </div>
+    </div>
+
+    <!-- Scrollable list. Flat rows separated by spacing + hover — the same idiom
+         as the conversation / cloud-space / container sidebars (no boxed groups,
+         no divider lines). -->
+    <div class="flex-1 min-h-0 overflow-y-auto">
+      <div class="mx-auto w-full max-w-2xl px-2 md:px-3 py-2 space-y-2">
+        <!-- Account row (avatar + identity, like a conversation row) -->
+        <button
+          v-if="isAuthEnabled"
+          class="settings-navigation-row w-full rounded-md flex items-center gap-3 p-3 transition-colors duration-150 text-left"
+          :class="activeSection === 'account' ? 'bg-fill-2 shadow-1' : 'hover:bg-fill-1'"
+          :aria-current="activeSection === 'account' ? 'page' : undefined"
+          @click="emit('select', 'account')"
+        >
+          <div class="shrink-0">
+            <img
+              v-if="avatarUrl && !avatarFailed"
+              :src="avatarUrl"
+              :alt="userDisplayName"
+              class="w-10 h-10 rounded-full object-cover border border-edge"
+              @error="avatarFailed = true"
+            />
+            <div
+              v-else
+              class="w-10 h-10 rounded-full bg-accent-fill-1 flex items-center justify-center text-primary text-base font-semibold"
+            >
+              {{ userInitials }}
+            </div>
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-medium text-ink truncate">
+              {{ user ? userDisplayName : '未登录' }}
+            </div>
+            <div v-if="user?.email" class="text-xs text-ink-2 truncate">
+              {{ user.email }}
+            </div>
+            <div v-else-if="!user" class="text-xs text-ink-2">点击登录</div>
+          </div>
+          <ChevronRight class="w-4 h-4 text-ink-3 shrink-0" />
+        </button>
+
+        <!-- Local-user row (auth disabled) — not actionable. -->
+        <div v-else class="w-full flex items-center gap-3 p-3 rounded-xl">
+          <div
+            class="w-10 h-10 rounded-full bg-fill-1 flex items-center justify-center text-ink-3 shrink-0"
+          >
+            <User :size="20" />
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-medium text-ink">本地用户</div>
+            <div class="text-xs text-ink-2">多用户认证未启用</div>
+          </div>
+        </div>
+
+        <!-- Section rows -->
+        <button
+          v-for="item in sectionItems"
+          :key="item.section"
+          class="settings-navigation-row w-full rounded-md flex items-center gap-3 p-3 transition-colors duration-150 text-left"
+          :class="activeSection === item.section ? 'bg-fill-2 shadow-1' : 'hover:bg-fill-1'"
+          :aria-current="activeSection === item.section ? 'page' : undefined"
+          @click="emit('select', item.section)"
+        >
+          <component :is="item.icon" :size="20" class="w-5 h-5 text-ink-3 shrink-0" />
+          <span class="flex-1 text-sm text-ink">{{ item.label }}</span>
+          <span v-if="item.note" class="text-xs text-warn-ink">{{ item.note }}</span>
+          <ChevronRight class="w-4 h-4 text-ink-3 shrink-0" />
+        </button>
+      </div>
+    </div>
+
+    <!-- Version footer -->
+    <div
+      class="shrink-0 px-4 py-2 md:px-5 border-t border-edge flex items-center justify-center gap-1.5"
+      :class="
+        embedded
+          ? 'pb-[calc(env(safe-area-inset-bottom)+var(--mobile-nav-footer-clearance))] md:pb-2'
+          : ''
+      "
+    >
+      <GitCommitHorizontal :size="10" class="text-ink-2" />
+      <span class="text-xs font-mono text-ink-2 tracking-wide">
+        {{ commitHash }}
+      </span>
+      <span class="text-xs text-ink-3">&middot;</span>
+      <Server :size="10" class="text-ink-2" />
+      <span class="text-xs font-mono text-ink-2 tracking-wide">
+        <Loader2 v-if="backendLoading" :size="10" class="animate-spin" />
+        <template v-else>{{ backendHash }}</template>
+      </span>
+      <!-- Force-refresh: unregister SWs + purge caches + reload. Lives next to the
+           version so users who notice a stale build can pull the newest frontend on
+           demand — the safety net for when autoUpdate has not landed yet (mobile/PWA). -->
+      <button
+        class="ml-1.5 grid place-items-center w-6 h-6 rounded-full text-ink-2 hover:text-ink hover:bg-fill-1 transition-colors duration-150 disabled:opacity-50"
+        :disabled="refreshing"
+        aria-label="强制刷新到最新版本"
+        title="强制刷新到最新版本"
+        @click="forceRefresh"
+      >
+        <Loader2 v-if="refreshing" :size="12" class="animate-spin" />
+        <RotateCw v-else :size="12" />
+      </button>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted, type Component } from 'vue'
+import {
+  ChevronLeft,
+  ChevronRight,
+  GitCommitHorizontal,
+  Server,
+  Loader2,
+  User,
+  SlidersHorizontal,
+  Palette,
+  Boxes,
+  BarChart3,
+  Laptop,
+  RotateCw,
+} from '@/shared/icons'
+import { fetchBackendVersion } from '@/shared/api/systemApi'
+import { officialChannelExhausted, useOfficialChannelStore } from '@/features/provider'
+import AgentSymbol from './AgentSymbol.vue'
+import { useAuth } from '@/features/auth/composables/useAuth'
+import { useUserProfile } from '@/features/auth/composables/useUserProfile'
+import type { SettingsSection } from '@/shared/composables/useDestinationNav'
+
+withDefaults(
+  defineProps<{
+    activeSection?: SettingsSection | ''
+    embedded?: boolean
+    fullBleed?: boolean
+  }>(),
+  { activeSection: '', embedded: false, fullBleed: false }
+)
+
+const emit = defineEmits<{
+  (e: 'select', section: SettingsSection): void
+  (e: 'close'): void
+}>()
+
+const commitHash = __COMMIT_HASH__
+const backendHash = ref('')
+const backendLoading = ref(false)
+const refreshing = ref(false)
+
+// Force the freshest frontend build. A plain reload is not enough: the precache
+// service worker would still serve the old cached shell/assets. So we tear down every
+// SW + Cache Storage entry first, guaranteeing the reload goes to the network.
+async function forceRefresh() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations()
+      await Promise.all(regs.map((r) => r.unregister()))
+    }
+    if ('caches' in window) {
+      const keys = await caches.keys()
+      await Promise.all(keys.map((k) => caches.delete(k)))
+    }
+  } catch {
+    // Even if teardown partially fails, fall through to a reload — best effort.
+  }
+  // SW + caches are gone, so this navigation goes to the network for a fresh shell.
+  window.location.reload()
+}
+
+const { isAuthEnabled, isAdmin } = useAuth()
+const { user, userDisplayName, userInitials, avatarUrl } = useUserProfile()
+const avatarFailed = ref(false)
+
+interface SectionItem {
+  section: SettingsSection
+  label: string
+  icon: Component
+  /** A warning beside the label: something in the section stops requests. */
+  note?: string
+}
+
+// An official channel out of balance skips requests: said on 渠道 before it is opened.
+const officialChannels = useOfficialChannelStore()
+const channelsNote = computed(() =>
+  officialChannels.channels.some(officialChannelExhausted) ? '余额用尽' : ''
+)
+
+const sectionItems = computed<SectionItem[]>(() => {
+  const items: SectionItem[] = [
+    { section: 'features', label: '功能', icon: SlidersHorizontal },
+    { section: 'display', label: '显示', icon: Palette },
+    { section: 'channels', label: '渠道', icon: Server, note: channelsNote.value },
+    { section: 'models', label: '模型', icon: Boxes },
+    { section: 'agents', label: 'Agent', icon: AgentSymbol },
+    { section: 'devices', label: '我的设备', icon: Laptop },
+  ]
+  // Usage statistics is admin-only (backend enforces 403; this just hides the entry).
+  if (isAdmin.value) {
+    items.push({ section: 'usage', label: '用量统计', icon: BarChart3 })
+  }
+  return items
+})
+
+onMounted(() => {
+  avatarFailed.value = false
+  backendLoading.value = true
+  backendHash.value = ''
+  fetchBackendVersion()
+    .then((v) => {
+      backendHash.value = v
+    })
+    .finally(() => {
+      backendLoading.value = false
+    })
+})
+</script>
+
+<style scoped>
+.settings-navigation-row:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: -2px;
+}
+</style>

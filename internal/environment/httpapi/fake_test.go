@@ -1,0 +1,85 @@
+package httpapi_test
+
+import (
+	"context"
+	"errors"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+	"sync"
+	"time"
+
+	"github.com/mochyai/mochy/internal/environment/app"
+	"github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+// errNotFound stands in for store.ErrNotFound, which host passes as
+// UseCases.NotFound.
+var errNotFound = errors.New("fake: not found")
+
+var errConflict = errors.New("fake: version conflict")
+
+type row struct {
+	s   domain.BranchEnvSnapshot
+	ver int64
+}
+
+// branches is an in-memory app.BranchEnvRepo with version CAS.
+type branches struct {
+	mu   sync.Mutex
+	rows map[kernel.BranchID]row
+}
+
+func (r *branches) Get(_ context.Context, b kernel.BranchID) (*domain.BranchEnv, int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	x, ok := r.rows[b]
+	if !ok {
+		return nil, 0, errNotFound
+	}
+	return domain.RestoreBranchEnv(x.s), x.ver, nil
+}
+
+func (r *branches) Save(_ context.Context, e *domain.BranchEnv, expected int64) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rows[e.Branch()].ver != expected {
+		return 0, errConflict
+	}
+	r.rows[e.Branch()] = row{s: e.Snapshot(), ver: expected + 1}
+	return expected + 1, nil
+}
+
+func (r *branches) ApplyApproval(ctx context.Context, e *domain.BranchEnv, expected int64, _ domain.ApprovalRef) (int64, error) {
+	return r.Save(ctx, e, expected)
+}
+
+type machines map[kernel.MachineID]domain.MachineInfo
+
+func (m machines) Machine(_ context.Context, id kernel.MachineID) (*machinedomain.Machine, error) {
+	i, ok := m[id]
+	if !ok {
+		return nil, errNotFound
+	}
+	return machineOf(i), nil
+}
+
+func (m machines) OwnedMachines(_ context.Context, o kernel.OwnerID) ([]*machinedomain.Machine, error) {
+	return nil, nil
+}
+
+// machineOf is machine's aggregate for i; a revoked one was revoked at
+// some instant.
+func machineOf(i domain.MachineInfo) *machinedomain.Machine {
+	s := machinedomain.MachineSnapshot{ID: i.Machine, Owner: i.Owner}
+	if i.Revoked {
+		s.RevokedAt = time.Unix(1, 0)
+	}
+	return machinedomain.RestoreMachine(s)
+}
+
+var t0 = time.Date(2026, 10, 30, 9, 0, 0, 0, time.UTC)
+
+func newRepos() (*branches, app.Repos) {
+	b := &branches{rows: map[kernel.BranchID]row{}}
+	return b, app.Repos{Branches: b}
+}

@@ -1,0 +1,68 @@
+package domain
+
+import "strings"
+
+// FailureClass is why one model call attempt failed.
+type FailureClass string
+
+const (
+	FailAuth            FailureClass = "auth"
+	FailRateLimited     FailureClass = "rate_limited"
+	FailQuota           FailureClass = "quota"
+	FailUnavailable     FailureClass = "unavailable"
+	FailBadRequest      FailureClass = "bad_request"
+	FailContextOverflow FailureClass = "context_overflow"
+	FailContentFiltered FailureClass = "content_filtered"
+	FailCanceled        FailureClass = "canceled"
+	FailInterrupted     FailureClass = "interrupted"
+)
+
+// Body error codes and messages, checked before the status. Earlier rows win.
+var bodyRules = []struct {
+	class FailureClass
+	marks []string
+}{
+	{FailContextOverflow, []string{"context_length_exceeded", "context window is full", "exceeds the context window",
+		"maximum context length is", "input token limit is", "range of input length should be",
+		"prompt is too long", "input_too_large", "input token count exceeds the maximum", "exceeds the maximum number of tokens allowed",
+		"exceed context limit"}},
+	{FailContentFiltered, []string{"content_filter", "content_policy_violation", "data_inspection_failed"}},
+	{FailQuota, []string{"insufficient_quota", "insufficient balance", "billing_hard_limit_reached",
+		"credit balance is too low"}},
+	{FailAuth, []string{"invalid_api_key", "authentication_error", "permission_error", "api_key_invalid",
+		"permission_denied"}},
+	{FailRateLimited, []string{"rate_limit_exceeded", "rate_limit_error", "resource_exhausted"}},
+	{FailUnavailable, []string{"overloaded_error", "server_error", "\"unavailable\""}},
+}
+
+// ClassifyHTTP classifies a failed attempt from what the transport saw.
+// body is the error body, or for a 2xx head the error its stream broke
+// with. notSent or status 0 (no response head) is Interrupted. Otherwise
+// body codes win over the status: 401/403 Auth, 429 RateLimited, 5xx and 529
+// Unavailable, other statuses BadRequest. retryAfter does not change the
+// class: a 429 is RateLimited with or without it.
+func ClassifyHTTP(status int, retryAfter string, body []byte, notSent bool) FailureClass {
+	if notSent || status == 0 {
+		return FailInterrupted
+	}
+	b := strings.ToLower(string(body))
+	for _, r := range bodyRules {
+		for _, m := range r.marks {
+			if strings.Contains(b, m) {
+				return r.class
+			}
+		}
+	}
+	switch {
+	case status == 401 || status == 403:
+		return FailAuth
+	case status == 429:
+		return FailRateLimited
+	case status >= 500:
+		return FailUnavailable
+	case status >= 200 && status < 300:
+		// The head was 2xx and the stream then broke.
+		return FailInterrupted
+	}
+	return FailBadRequest
+}

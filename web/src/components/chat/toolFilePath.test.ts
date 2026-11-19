@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest'
+
+import { displayFilePath } from './toolFilePath'
+
+describe('displayFilePath', () => {
+  it('shows a sandbox file relative to the workspace', () => {
+    expect(displayFilePath('/workspace/src/app.ts')).toBe('src/app.ts')
+  })
+
+  it('keeps every directory of a file outside the workspace, whatever the repository is called', () => {
+    expect(displayFilePath('/Users/me/code/eino-flow-ui/src/app.ts')).toBe(
+      'Users/me/code/eino-flow-ui/src/app.ts'
+    )
+    expect(displayFilePath('/home/me/other-repo/main.go')).toBe('home/me/other-repo/main.go')
+  })
+
+  it('keeps a relative path and a Windows path as given', () => {
+    expect(displayFilePath('src/app.ts')).toBe('src/app.ts')
+    expect(displayFilePath('C:\\Users\\me\\app.ts')).toBe('C:\\Users\\me\\app.ts')
+  })
+
+  it('keeps a path made only of slashes rather than showing nothing', () => {
+    expect(displayFilePath('/')).toBe('/')
+  })
+})

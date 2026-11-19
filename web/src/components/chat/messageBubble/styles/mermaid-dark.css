@@ -1,0 +1,152 @@
+/* Mermaid 暗黑模式修复 */
+
+/* 时序图 - 背景和边框 */
+.markdown-content :deep(.md-editor-dark .actor-top),
+.markdown-content :deep(.md-editor-dark .actor-bottom) {
+  fill: hsl(var(--mermaid-node-fill)) !important;
+  stroke: hsl(var(--mermaid-node-stroke)) !important;
+}
+
+/* 时序图 - 文字（包括 box 内的文字） */
+.markdown-content :deep(.md-editor-dark [aria-roledescription='sequence'] text),
+.markdown-content :deep(.md-editor-dark [aria-roledescription='sequence'] tspan),
+.markdown-content :deep(.md-editor-dark .actor text),
+.markdown-content :deep(.md-editor-dark .actor tspan),
+.markdown-content :deep(.md-editor-dark .labelBox text),
+.markdown-content :deep(.md-editor-dark .labelBox tspan) {
+  fill: hsl(var(--mermaid-text)) !important;
+}
+
+/* 时序图 - 连接线 */
+.markdown-content :deep(.md-editor-dark .messageLine0),
+.markdown-content :deep(.md-editor-dark .messageLine1) {
+  stroke: hsl(var(--mermaid-line)) !important;
+}
+
+/* 流程图 - 节点背景和边框 */
+.markdown-content :deep(.md-editor-dark .node rect),
+.markdown-content :deep(.md-editor-dark .node circle),
+.markdown-content :deep(.md-editor-dark .node ellipse),
+.markdown-content :deep(.md-editor-dark .node polygon),
+.markdown-content :deep(.md-editor-dark .node path) {
+  fill: hsl(var(--mermaid-node-fill)) !important;
+  stroke: hsl(var(--mermaid-node-stroke)) !important;
+}
+
+/* 流程图 - 节点文字 */
+.markdown-content :deep(.md-editor-dark .nodeLabel),
+.markdown-content :deep(.md-editor-dark .node text) {
+  fill: hsl(var(--mermaid-text)) !important;
+  color: hsl(var(--mermaid-text)) !important;
+}
+
+/* 流程图 - 连接线 */
+.markdown-content :deep(.md-editor-dark .edgePath .path),
+.markdown-content :deep(.md-editor-dark .flowchart-link) {
+  stroke: hsl(var(--mermaid-line)) !important;
+}
+
+/* 流程图和状态图 - 连接线标签（浅色背景 + 深色文字） */
+.markdown-content :deep(.md-editor-dark .edgeLabel rect) {
+  fill: hsl(var(--mermaid-label-bg)) !important;
+  stroke: hsl(var(--mermaid-node-stroke)) !important;
+}
+
+.markdown-content :deep(.md-editor-dark .labelBkg) {
+  background-color: hsl(var(--mermaid-label-bg)) !important;
+  color: hsl(var(--mermaid-label-text)) !important;
+}
+
+.markdown-content :deep(.md-editor-dark .labelBkg p) {
+  color: hsl(var(--mermaid-label-text)) !important;
+}
+
+/* 箭头标记 */
+.markdown-content :deep(.md-editor-dark marker path) {
+  fill: hsl(var(--mermaid-line)) !important;
+  stroke: hsl(var(--mermaid-line)) !important;
+}
+
+/* 类图 */
+.markdown-content :deep(.md-editor-dark .classGroup rect),
+.markdown-content :deep(.md-editor-dark .classGroup line) {
+  stroke: hsl(var(--mermaid-node-stroke)) !important;
+  fill: hsl(var(--mermaid-node-fill)) !important;
+}
+
+.markdown-content :deep(.md-editor-dark .classLabel .box) {
+  fill: hsl(var(--mermaid-node-fill)) !important;
+  stroke: hsl(var(--mermaid-node-stroke)) !important;
+}
+
+.markdown-content :deep(.md-editor-dark .classLabel .label),
+.markdown-content :deep(.md-editor-dark .classGroup text) {
+  fill: hsl(var(--mermaid-text)) !important;
+}
+
+/* 状态图 - 起止节点 */
+.markdown-content :deep(.md-editor-dark .state-start circle),
+.markdown-content :deep(.md-editor-dark .state-end circle) {
+  fill: hsl(var(--mermaid-node-stroke)) !important;
+  stroke: hsl(var(--mermaid-line)) !important;
+}
+
+/* 状态图 - 状态节点 */
+.markdown-content :deep(.md-editor-dark .stateGroup rect) {
+  fill: hsl(var(--mermaid-node-fill)) !important;
+  stroke: hsl(var(--mermaid-node-stroke)) !important;
+}
+
+.markdown-content :deep(.md-editor-dark .stateLabel text) {
+  fill: hsl(var(--mermaid-text)) !important;
+}
+
+/* 状态图 - 连接线文字 */
+.markdown-content :deep(.md-editor-dark .transition text),
+.markdown-content :deep(.md-editor-dark .transition tspan) {
+  fill: hsl(var(--mermaid-label-text)) !important;
+}
+
+/* 甘特图 - 网格 */
+.markdown-content :deep(.md-editor-dark .grid .tick line) {
+  stroke: hsl(var(--mermaid-line)) !important;
+}
+
+.markdown-content :deep(.md-editor-dark .grid .tick text) {
+  fill: hsl(var(--mermaid-line)) !important;
+}
+
+/* 甘特图 - 文字 */
+.markdown-content :deep(.md-editor-dark .taskText),
+.markdown-content :deep(.md-editor-dark .titleText),
+.markdown-content :deep(.md-editor-dark .sectionTitle),
+.markdown-content :deep(.md-editor-dark .taskTextOutsideRight),
+.markdown-content :deep(.md-editor-dark .taskTextOutsideLeft) {
+  fill: hsl(var(--mermaid-text)) !important;
+}
+
+/* ER 图 */
+.markdown-content :deep(.md-editor-dark .er .entityBox) {
+  fill: hsl(var(--mermaid-node-fill)) !important;
+  stroke: hsl(var(--mermaid-node-stroke)) !important;
+}
+
+.markdown-content :deep(.md-editor-dark .er .entityLabel) {
+  fill: hsl(var(--mermaid-text)) !important;
+}
+
+.markdown-content :deep(.md-editor-dark .er .relationshipLine) {
+  stroke: hsl(var(--mermaid-line)) !important;
+}
+
+/* 饼图 */
+.markdown-content :deep(.md-editor-dark .pieCircle) {
+  stroke: hsl(var(--mermaid-node-fill)) !important;
+}
+
+.markdown-content :deep(.md-editor-dark .pieTitleText),
+.markdown-content :deep(.md-editor-dark .legend text),
+.markdown-content :deep(.md-editor-dark .slice text),
+.markdown-content :deep(.md-editor-dark .pieLabel) {
+  fill: hsl(var(--mermaid-text)) !important;
+}

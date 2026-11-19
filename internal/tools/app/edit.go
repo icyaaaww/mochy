@@ -1,0 +1,152 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/tools/domain"
+)
+
+// editDesc is 910e189 tools.go:154-160 verbatim.
+const editDesc = `Perform exact string replacements in a file inside the active environment.
+- For an existing file, a Read, Edit or Write of it must remain in the current context. A partial Read is sufficient; replacements are not restricted to its range.
+- If the file changed on disk since then, the edit still applies when old_string matches, and the result shows the external changes.
+- When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + tab. Everything after that is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.
+- The edit will FAIL if old_string is not unique in the file. Either provide a larger string with more surrounding context to make it unique or use replace_all to change every instance of old_string.
+- Use replace_all for renaming variables or replacing all occurrences of a string.`
+
+type editArgs struct {
+	FilePath   string `json:"file_path"`
+	OldString  string `json:"old_string"`
+	NewString  string `json:"new_string"`
+	ReplaceAll bool   `json:"replace_all"`
+}
+
+// editFile replaces text in a file the model has a baseline of. The write
+// holds only if the file is still the version the edit was computed from; a
+// replay after a write whose commit was lost would apply the replacement a
+// second time whenever new_string still contains old_string, so it is not
+// idempotent.
+func editFile() toolrt.Tool {
+	return fileTool{
+		info: info(ToolEditFile, editDesc, map[string]*schema.ParameterInfo{
+			"file_path":   str("The absolute path to the file inside the environment to modify"),
+			"old_string":  str("The text to replace"),
+			"new_string":  str("The replacement text (must differ from old_string)"),
+			"replace_all": boolean("Replace all occurrences (default false)"),
+		}, "file_path", "old_string", "new_string"),
+		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, Group: GroupFS, Needs: tool.Needs{World: true}},
+		run: textOnly(func(ctx context.Context, sc toolrt.Scope, args string) (string, *tool.FileState, error) {
+			var a editArgs
+			if err := decode(args, &a); err != nil {
+				return "", nil, err
+			}
+			if a.FilePath != "" && a.OldString == a.NewString {
+				return "", nil, domain.ErrEditNoop
+			}
+			f, info, exists, unlock, err := openWritable(ctx, sc, a.FilePath)
+			if err != nil {
+				return "", nil, err
+			}
+			defer unlock()
+			switch {
+			case !exists && a.OldString != "":
+				return "", nil, f.notExist(ctx)
+			case !exists:
+				return f.create(ctx, a)
+			case info.Size > domain.MaxFileBytes:
+				return "", nil, domain.EditTooLargeError(info.Size)
+			}
+			return f.edit(ctx, sc, a)
+		}),
+	}
+}
+
+// create writes new_string to a missing file.
+func (f worldFile) create(ctx context.Context, a editArgs) (string, *tool.FileState, error) {
+	s, err := f.put(ctx, []byte(a.NewString), execenv.CreateIfAbsent(), true)
+	if conflict(err) {
+		return "", nil, errModified
+	}
+	return editedText(f.t.DisplayPath, false, ""), s, err
+}
+
+// edit applies a to the file's current content when the model has a
+// baseline of it. A file that moved past the baseline is still edited
+// where old_string matches, and the result says it changed and how, when
+// the baseline's text is known (910e189 edit_file.go:132-170,
+// file_cache.go:127-146). The write is guarded by the version read here, so
+// a change during the edit is refused. The file keeps its CRLF; an empty
+// old_string fills a blank file.
+func (f worldFile) edit(ctx context.Context, sc toolrt.Scope, a editArgs) (string, *tool.FileState, error) {
+	raw, v, exists, err := f.readRaw(ctx)
+	switch {
+	case err != nil:
+		return "", nil, err
+	case !exists:
+		return "", nil, f.notExist(ctx)
+	case domain.IsUTF16(raw):
+		return "", nil, domain.EditUTF16Error(f.t.DisplayPath)
+	case domain.IsBinary(raw):
+		return "", nil, domain.EditBinaryError(f.t.DisplayPath)
+	}
+	content := domain.NormalizeText(string(raw))
+	if a.OldString == "" && strings.TrimSpace(content) != "" {
+		return "", nil, domain.ErrFileExists
+	}
+	w, err := f.writeBase(sc)
+	if err != nil {
+		return "", nil, err
+	}
+	notice := ""
+	if w.Version != string(v) {
+		notice = domain.ChangedNotice(f.seenAt(w.Version), content)
+	}
+	out := a.NewString
+	if a.OldString != "" {
+		req := domain.EditRequest{Path: f.t.DisplayPath, Old: a.OldString, New: a.NewString, All: a.ReplaceAll}
+		if out, err = domain.Replace(content, req); err != nil {
+			var ee *domain.EditError
+			if errors.As(err, &ee) {
+				ee.Notice = notice
+			}
+			return "", nil, err
+		}
+		if out == content {
+			return withNotice(domain.NoChangesText(f.t.DisplayPath), notice), nil, nil
+		}
+		out = domain.WithLineEndings(string(raw), out)
+	}
+	s, err := f.put(ctx, []byte(out), execenv.IfVersion(v), false)
+	f.wrote(w, s, err)
+	if conflict(err) {
+		return "", nil, errModified
+	}
+	return editedText(f.t.DisplayPath, a.ReplaceAll, notice), s, err
+}
+
+func withNotice(text, notice string) string {
+	if notice == "" {
+		return text
+	}
+	return text + "\n" + notice
+}
+
+// editedText is the success text; a notice of an external change replaces
+// the reminder that the model's state is current.
+func editedText(path string, all bool, notice string) string {
+	text := "The file " + path + " has been updated successfully."
+	if all {
+		text = "The file " + path + " has been updated. All occurrences were successfully replaced."
+	}
+	if notice != "" {
+		return withNotice(text, notice)
+	}
+	return text + domain.FileStateCurrent
+}

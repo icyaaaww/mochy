@@ -1,0 +1,92 @@
+// Package httpmw is the only authentication entry host mounts: Middleware
+// for REST and StreamMiddleware for SSE and WS. Both read the credential
+// the same way (identity.Authenticator); a browser's same-origin SSE and
+// WS carry its session cookie like any other request. Authentication
+// fails closed.
+package httpmw
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/mochyai/mochy/internal/identity"
+	"github.com/mochyai/mochy/internal/identity/app"
+)
+
+// retryAfter is the Retry-After seconds of an undetermined authentication.
+const retryAfter = "5"
+
+// failure is the old auth middleware's 401 body shape, kept for every
+// failed authentication.
+type failure struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+// fail answers a failed authentication: 401 for identity.ErrRejected and
+// 503 with Retry-After for anything else, since an unclassified error must
+// not be read as a verdict on the credential. Error text never reaches the
+// client, so no credential leaks through it.
+func fail(w http.ResponseWriter, err error) {
+	code, body := http.StatusUnauthorized, failure{"unauthorized", "invalid or expired token"}
+	if !errors.Is(err, identity.ErrRejected) {
+		w.Header().Set("Retry-After", retryAfter)
+		code, body = http.StatusServiceUnavailable, failure{"unavailable", "authentication unavailable"}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// authenticate runs the provider and Resolve; the returned ctx carries the
+// Principal and the External.
+func authenticate(p identity.Provider, s *app.Service, r *http.Request) (context.Context, identity.External, error) {
+	ext, err := p.Authenticate(r.Context(), r)
+	if err != nil {
+		return nil, identity.External{}, err
+	}
+	pr, err := s.Resolve(r.Context(), ext)
+	if err != nil {
+		return nil, identity.External{}, err
+	}
+	return identity.WithExternal(identity.WithPrincipal(r.Context(), pr), ext), ext, nil
+}
+
+// Middleware authenticates REST requests.
+func Middleware(p identity.Provider, s *app.Service) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, _, err := authenticate(p, s, r)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// StreamMiddleware authenticates SSE and WS handshakes as Middleware does.
+// The connection's ctx is cancelled at the session's stream deadline or
+// when its session is revoked (logout, or its row deleted).
+func StreamMiddleware(p identity.Provider, s *app.Service) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, ext, err := authenticate(p, s, r)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			done := s.WatchSession(ctx, ext.SessionID, ext.Expires)
+			go func() {
+				<-done
+				cancel()
+			}()
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}

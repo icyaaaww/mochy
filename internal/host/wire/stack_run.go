@@ -1,0 +1,103 @@
+package wire
+
+import (
+	"context"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
+	"net/url"
+	"strings"
+
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	conversationdata "github.com/mochyai/mochy/internal/conversation/data"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
+	environmentdata "github.com/mochyai/mochy/internal/environment/data"
+	hostdomain "github.com/mochyai/mochy/internal/host/domain"
+	runapp "github.com/mochyai/mochy/internal/run/app"
+	runworker "github.com/mochyai/mochy/internal/run/worker"
+	"github.com/mochyai/mochy/internal/store"
+	toolsapp "github.com/mochyai/mochy/internal/tools/app"
+	workapp "github.com/mochyai/mochy/internal/work/app"
+	workdomain "github.com/mochyai/mochy/internal/work/domain"
+)
+
+// buildUseCases builds environment, tools, the loop, run and the job use
+// cases on the stores, and adds run's give-up hook to terminal.
+func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdomain.DeploymentPlan, opt Options,
+	terminal map[workdomain.KindName]workapp.TerminalHook) error {
+	machines := s.Machine.Service
+	apply := envapp.NewApplyMountApproval(s.Machine.Service, machines, s.DB, environmentdata.Bind, s.Clock)
+	s.Questions = tx.Questions()
+	sandbox := envapp.SandboxPlan{Provider: string(plan.Sandbox), Auth: plan.Authenticates()}
+	world, err := envapp.NewResolveWorld(s.Env, envapp.Worlds(s.Worlds), sandbox, machines,
+		s.Machine.Service, s.Questions, apply)
+	if err != nil {
+		return err
+	}
+	sandboxes := envapp.NewSandboxes(sandbox, envapp.Worlds(s.Worlds), s.Env)
+	s.Environments = envapp.NewUserEnvironments(sandboxes, s.Machine.Service)
+	s.upload, s.origins = plan.Cfg.MaxFileSize, terminalOrigins(opt.SiteURL, opt.BaseURL)
+	env := toolsapp.EnvDeps{Use: envapp.NewUseMachine(s.Machine.Service, s.Env, s.Questions, apply),
+		List: envapp.NewListMachines(s.Machine.Service, s.Env), Sandboxes: sandboxes}
+	if err := s.buildTools(ctx, plan, opt, env); err != nil {
+		return err
+	}
+	s.AgentCfg.opts = s.agentOptions()
+	resolve := agentapp.NewResolveRunConfig(s.Agents, s.DB, s.Agents.Bind, s.Model.Models,
+		s.Tools, s.AgentCfg.Global, s.AgentCfg.User, s.AgentCfg.opts...)
+	branches := s.Conv
+	cfg := runapp.Configs{Agents: resolve, Runs: s.Runs, FgWindow: opt.FgWindow}
+	s.Admission = runapp.NewAdmission(s.Runs, branches, cfg, tx, s.Files.Keys, s.Model.Models,
+		runapp.WithFirstAttempt(s.localClaim()), runapp.WithMounts(envapp.NewSessionMachine(s.Env, machines, s.Clock)))
+	attempts := runapp.NewAttempts(runapp.AttemptsDeps{Runs: s.Runs, Branches: branches, Config: cfg,
+		Drive: s.buildDriver(tx, world).Drive, Drain: s.drain,
+		Stores: tx, BranchesIn: branchesIn(s.Conversation), Stops: s.Exec, Clock: s.Clock})
+	awaits := runapp.NewAwaits(toolsapp.NewAwaitBackground(execapp.NewToolExecs(s.Exec), s.Tools.AwaitCall, s.Exec), tx)
+	s.SendNow = runapp.NewSendNow(s.Admission)
+	s.Imports = convapp.NewImport(s.convTx, s.DB.Process(), plan.Cfg.ImportsPerMinute)
+	s.Queries = runapp.NewQueries(s.Runs)
+	s.Jobs = Jobs{
+		Attempts:  attempts,
+		Wakes:     runapp.NewWakes(s.Admission, s.InboxSvc),
+		Await:     awaits,
+		Questions: s.Questions,
+		Purger:    s.Exec,
+		Items:     s.Work,
+		Reclaim:   s.Files.reclaim,
+		Sweep:     s.Capture.Retention,
+		Purge:     runapp.NewPurgeDeleted(tx.DeleteDeps()),
+		Clock:     s.Clock,
+		Memory:    s.Memory,
+		Machine:   s.Machine.kinds(s.Clock),
+	}
+	s.deleteBranch = BranchDelete{Tx: runapp.NewDeleteBranch(tx.DeleteDeps())}
+	s.fillWork(attempts, awaits, terminal)
+	return nil
+}
+
+// fillWork adds the run.attempt and both tools.await give-up hooks to the map
+// the work store was built with.
+func (s *stack) fillWork(attempts *runapp.Attempts, awaits *runapp.Awaits, terminal map[workdomain.KindName]workapp.TerminalHook) {
+	terminal[runapp.KindAttempt] = runworker.GiveUpTerminal(attempts, attempts.ScopeIn)
+	terminal[toolsapp.KindAwait] = runworker.AwaitGivenUpTerminal(awaits, s.Tools.ReleaseCancelled)
+	terminal[toolsapp.KindAwaitLocal] = runworker.AwaitGivenUpTerminal(awaits, nil)
+}
+
+// branchesIn reads the conversation in a Tx another context opened.
+func branchesIn(c *conversationdata.Store) func(store.Tx) runapp.BranchReader {
+	return func(t store.Tx) runapp.BranchReader { return convapp.BranchReads{R: c.ReadBind(t)} }
+}
+
+// terminalOrigins are the origins of the site and base addresses, which
+// the terminal WebSocket accepts besides the request's own (the old
+// frontend_url and server.base_url); an empty or unparsable one adds none.
+func terminalOrigins(addrs ...string) []string {
+	var out []string
+	for _, a := range addrs {
+		u, err := url.Parse(strings.TrimSpace(a))
+		if a == "" || err != nil || u.Scheme == "" || u.Host == "" {
+			continue
+		}
+		out = append(out, u.Scheme+"://"+u.Host)
+	}
+	return out
+}

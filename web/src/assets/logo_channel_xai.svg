@@ -1,0 +1,10 @@
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+<!-- xAI mark from docs.x.ai's header SVG, black on white, framed as its favicon is (running off the right edge). -->
+<rect width="48" height="48" rx="8" fill="white"/>
+<clipPath id="xai-tile"><rect width="48" height="48" rx="8"/></clipPath>
+<g clip-path="url(#xai-tile)">
+<g transform="translate(2.719 -12.966) scale(2.91652)">
+<path d="M24 7.417C8.882 8.287 1.89 14.75.321 16.28L0 16.583h2.797C10.356 9.005 21.222 7.663 24 7.417zm-17.046 6.35c-.472.321-.945.68-1.398 1.02l2.457 1.796h2.778zM2.948 10.8H.189l3.25 2.381c.473-.321 1.02-.661 1.512-.945Z" fill="black"/>
+</g>
+</g>
+</svg>

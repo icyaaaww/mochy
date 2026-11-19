@@ -1,0 +1,94 @@
+package data
+
+import (
+	"context"
+	"strings"
+
+	"github.com/mochyai/mochy/internal/inbox/app"
+	"github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
+)
+
+// The methods below read one snapshot with no owner filter: their callers
+// hold the branch fence. They are app.Snapshot, not app.Reader, which
+// serves display.
+
+var _ app.Snapshot = (*Store)(nil)
+
+// Pending returns b's Pending Items in Seq order.
+func (s *Store) Pending(ctx context.Context, b kernel.BranchID) ([]domain.Item, error) {
+	var out []domain.Item
+	err := s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
+		vs, err := pendingItems(query.Of(rh), b)
+		for _, v := range vs {
+			out = append(out, v.Item)
+		}
+		return err
+	})
+	return out, err
+}
+
+// Claimed returns the items run claimed, in Seq order.
+func (s *Store) Claimed(ctx context.Context, run kernel.RunID) ([]domain.Item, error) {
+	var out []domain.Item
+	err := s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
+		rows, err := query.Of(rh).Query(`SELECT `+itemCols+` FROM inbox_items WHERE claimed_by = ? ORDER BY seq`, string(run))
+		vs, err := collect(rows, err, scanItem)
+		for _, v := range vs {
+			out = append(out, v.Item)
+		}
+		return err
+	})
+	return out, err
+}
+
+// ClaimedMax is the highest Seq run claimed, 0 when it claimed nothing.
+func (s *Store) ClaimedMax(ctx context.Context, run kernel.RunID) (domain.Seq, error) {
+	var seq int64
+	err := s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
+		q := query.Of(rh)
+
+		return q.QueryRow(`SELECT coalesce(max(seq), 0) FROM inbox_items WHERE claimed_by = ?`, string(run)).Scan(&seq)
+	})
+	return domain.Seq(seq), err
+}
+
+// Question returns app.ErrNotFound when id is unknown.
+func (s *Store) Question(ctx context.Context, id domain.QuestionID) (domain.Question, error) {
+	var out domain.Question
+	err := s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
+		q := query.Of(rh)
+
+		var err error
+		out, _, err = oneQuestion(q, "id = ?", string(id))
+		return err
+	})
+	return out, err
+}
+
+// CallQuestions returns the questions run asked from toolCalls; calls that
+// asked nothing are omitted.
+func (s *Store) CallQuestions(ctx context.Context, run kernel.RunID, toolCalls []string) ([]domain.Question, error) {
+	if len(toolCalls) == 0 {
+		return nil, nil
+	}
+	args := []any{string(run)}
+	for _, c := range toolCalls {
+		args = append(args, c)
+	}
+	var out []domain.Question
+	err := s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
+		q := query.Of(rh)
+
+		rows, err := q.Query(`SELECT `+questionCols+` FROM inbox_questions WHERE run_id = ? AND tool_call_id IN (?`+
+			strings.Repeat(", ?", len(toolCalls)-1)+`) ORDER BY asked_at, id`, args...)
+		vs, err := collect(rows, err, scanQuestion)
+		for _, v := range vs {
+			out = append(out, v.Question)
+		}
+		return err
+	})
+	return out, err
+}

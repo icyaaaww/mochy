@@ -1,0 +1,450 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	capturedomain "github.com/mochyai/mochy/internal/capture/domain"
+	"github.com/mochyai/mochy/internal/execenv/docker"
+	hostdata "github.com/mochyai/mochy/internal/host/data"
+	"github.com/mochyai/mochy/internal/host/data/logfile"
+	"github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/host/wire"
+	identitydomain "github.com/mochyai/mochy/internal/identity/domain"
+	"github.com/mochyai/mochy/internal/identity/oidc"
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+// ErrFormNotAvailable: this binary serves --form=single and --form=cloud.
+var ErrFormNotAvailable = errors.New("server: form not available in this binary")
+
+// ErrStateDirRequired: no --state-dir or MOCHY_STATE_DIR was given.
+var ErrStateDirRequired = errors.New("server: state dir required")
+
+// LaunchTokenEnv names the shared launch token variable.
+const LaunchTokenEnv = "MOCHY_LAUNCH_TOKEN"
+
+// DefaultListen is the old server's port, on loopback (decision M40); the
+// cloud form may be given any address.
+const DefaultListen = "127.0.0.1:52538"
+
+// DefaultBaseURL is the old server.base_url default.
+const DefaultBaseURL = "http://localhost:52538"
+
+// DefaultConf is the old -conf default (cmd/server/main.go:83). Unlike a
+// path given, it may be missing: the built-in catalog then serves.
+const DefaultConf = "configs/config.yaml"
+
+// config is the parsed command line.
+type config struct {
+	Raw      domain.RawConfig
+	StateDir string
+	// FrontendDir holds the built frontend host serves; empty serves none.
+	FrontendDir string
+	// DeployConfig is the deployment config file; empty is the built-in
+	// catalog with no deployment channel.
+	DeployConfig string
+	// SkillsDirs replaces the file's skills.dirs when set (the old
+	// SKILLS_DIRS, comma separated).
+	SkillsDirs string
+	// LaunchToken is MOCHY_LAUNCH_TOKEN: the local identity token every
+	// process of one deployment shares; empty generates one per process.
+	// It is read from the environment only, so it stays out of argv.
+	LaunchToken string
+	// PprofAddr is the loopback address of the opt-in pprof listener;
+	// empty (the default) serves none.
+	PprofAddr string
+	// SiteURL is this deployment's site address, which OpenRouter requests
+	// carry as HTTP-Referer (main #161); empty sends none.
+	SiteURL string
+	// BaseURL is the backend's public address (the old server.base_url),
+	// whose origin the terminal WebSocket accepts besides the request's
+	// own and the site address's.
+	BaseURL string
+	Log     logConfig
+	// Env is the file's env section, which run puts in the process
+	// environment for the names the process left unset.
+	Env map[string]string
+	// OIDC is the OIDC provider's config when the file's auth block is
+	// enabled; nil serves the local identity. Admins is its allowlist.
+	OIDC   *oidc.Config
+	Admins []identitydomain.SubjectRef
+	// Search is the web search backend's settings; run builds it.
+	Search searchConfig
+	// Sandbox is the Docker sandbox's settings, used when Raw.Sandbox
+	// names it.
+	Sandbox docker.Config
+	// Machines is the old machines section when it is on; nil serves no
+	// user machines.
+	Machines *wire.Machines
+	// Disabled lists the configured parts this server does not link; run warns of
+	// each and starts without it.
+	Disabled []string
+	// Warnings are values the old loader ignored, which run logs.
+	Warnings []string
+}
+
+// logConfig is the log level, format and optional file. Zero values take
+// the defaults: info, text, no file; a file's zero limits take
+// logfile.Config.WithDefaults.
+type logConfig struct {
+	Level  string
+	Format string
+	File   logfile.Config
+}
+
+// setting is one flag resolved, when the command line does not set it,
+// from the first of env that is set, then from the file. file returns ""
+// for unset. A lenient setting skips a value that does not parse, with a
+// warning, as the old loader ignored it.
+type setting struct {
+	flag    string
+	env     []string
+	file    func(*deployFile) string
+	lenient bool
+}
+
+// settings is the one table of old and new names: MOCHY_* first,
+// then the old name, then the old file's field.
+var settings = []setting{
+	{flag: "form", env: []string{"MOCHY_FORM"}},
+	{flag: sandboxSetting, env: []string{"MOCHY_SANDBOX"}},
+	{"dsn", []string{"MOCHY_DSN", "DATABASE_DSN"}, func(f *deployFile) string { return f.Database.DSN }, false},
+	{flag: "state-dir", env: []string{"MOCHY_STATE_DIR"}},
+	{flag: "blob-dir", env: []string{"MOCHY_BLOB_DIR"}},
+	{"blob-url", []string{"MOCHY_BLOB_URL"}, func(f *deployFile) string { return f.Storage.BlobURL }, false},
+	// New in this server; the old one had no hint bus.
+	{flag: "hint-bus-url", env: []string{"MOCHY_HINT_BUS_URL"}},
+	{"presign-endpoint", []string{"MOCHY_PRESIGN_ENDPOINT", "STORAGE_PRESIGN_ENDPOINT"},
+		func(f *deployFile) string { return f.Storage.PresignEndpoint }, false},
+	// Old bytes and seconds; 0 or less is the default.
+	{"max-file-size", []string{"MOCHY_MAX_FILE_SIZE"}, func(f *deployFile) string {
+		return intOrEmpty(int(max(f.Storage.MaxFileSize, 0)))
+	}, false},
+	{"presign-expiry", []string{"MOCHY_PRESIGN_EXPIRY"}, func(f *deployFile) string {
+		return seconds(f.Storage.PresignExpiry)
+	}, false},
+	// The recordings' own blob store and retention, the old env names.
+	{flag: "experience-blob-url", env: []string{"MOCHY_EXPERIENCE_BLOB_URL", "EXPERIENCE_BLOB_URL"}},
+	{flag: "experience-retention-days", env: []string{"MOCHY_EXPERIENCE_RETENTION_DAYS", "EXPERIENCE_RETENTION_DAYS"}},
+	{flag: "listen", env: []string{"MOCHY_LISTEN"}},
+	{flag: "frontend-dir", env: []string{"MOCHY_FRONTEND_DIR"}},
+	{flag: "skills-dirs", env: []string{"SKILLS_DIRS"}},
+	{flag: "pprof-addr", env: []string{"MOCHY_PPROF_ADDR"}},
+	{"site-url", []string{"MOCHY_SITE_URL", "OIDC_FRONTEND_URL"}, func(f *deployFile) string { return f.Auth.FrontendURL }, false},
+	{"base-url", []string{"MOCHY_BASE_URL", "SERVER_BASE_URL"}, func(f *deployFile) string { return f.Server.BaseURL }, false},
+	{"search-backend", []string{"MOCHY_SEARCH_BACKEND", "WEB_PROVIDER"}, func(f *deployFile) string { return f.Web.Provider }, false},
+	{"search-base-url", []string{"MOCHY_SEARCH_BASE_URL", "WEB_BASE_URL"}, func(f *deployFile) string { return f.Web.BaseURL }, false},
+	{flag: "webfetch-allow-private", env: []string{"MOCHY_WEBFETCH_ALLOW_PRIVATE"}},
+	{flag: "lease-ttl", env: []string{"MOCHY_LEASE_TTL"}},
+	// A non-positive old budget is passed on for Validate to refuse, as
+	// the old loader refused it.
+	{"drain-grace", []string{"MOCHY_DRAIN_GRACE", "SERVER_SHUTDOWN_BUDGET"}, func(f *deployFile) string {
+		return durationOrEmpty(f.Server.ShutdownBudget)
+	}, false},
+	{flag: "drain-probe-delay", env: []string{"MOCHY_DRAIN_PROBE_DELAY"}},
+	// Old seconds; 0 or less is the default.
+	{"ask-away-timeout", []string{"MOCHY_ASK_AWAY_TIMEOUT"}, func(f *deployFile) string {
+		return seconds(f.AskUser.TimeoutSeconds)
+	}, false},
+	{"ask-engaged-timeout", []string{"MOCHY_ASK_ENGAGED_TIMEOUT"}, func(f *deployFile) string {
+		return seconds(f.AskUser.EngagedTimeoutSeconds)
+	}, false},
+	{"log-level", []string{"MOCHY_LOG_LEVEL", "LOG_LEVEL"}, func(f *deployFile) string { return f.Server.LogLevel }, false},
+	{"log-format", []string{"MOCHY_LOG_FORMAT"}, func(f *deployFile) string { return f.Server.LogFormat }, false},
+	{"log-file", []string{"MOCHY_LOG_FILE", "LOG_FILE"}, func(f *deployFile) string { return f.Server.Log.File }, false},
+	// The old loader ignored a LOG_MAX_* it could not parse (conf.go:472-486).
+	{"log-max-size", []string{"MOCHY_LOG_MAX_SIZE", "LOG_MAX_SIZE"}, func(f *deployFile) string {
+		return intOrEmpty(f.Server.Log.MaxSize)
+	}, true},
+	{"log-max-backups", []string{"MOCHY_LOG_MAX_BACKUPS", "LOG_MAX_BACKUPS"}, func(f *deployFile) string {
+		return intOrEmpty(f.Server.Log.MaxBackups)
+	}, true},
+	{"log-max-age", []string{"MOCHY_LOG_MAX_AGE", "LOG_MAX_AGE"}, func(f *deployFile) string {
+		return intOrEmpty(f.Server.Log.MaxAge)
+	}, true},
+}
+
+func durationOrEmpty(d time.Duration) string {
+	if d == 0 {
+		return ""
+	}
+	return d.String()
+}
+
+func seconds(s int) string {
+	if s <= 0 {
+		return ""
+	}
+	return (time.Duration(s) * time.Second).String()
+}
+
+func intOrEmpty(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
+// parseConfig reads the flags; a flag not given takes its value from the
+// settings table. The deploy file is -conf or --deploy-config, else
+// MOCHY_DEPLOY_CONFIG, else DefaultConf when it exists; its env section
+// fills the names the process left unset. The root key is not read here: statedir
+// reads MOCHY_ROOT_KEY itself before falling back to the stored key.
+func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (config, error) {
+	set := flag.NewFlagSet("server", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	def := domain.DefaultTimings()
+	var (
+		c                       config
+		form, dsn, blobDir      string
+		sandbox                 string
+		blobURL, presign        string
+		hintBusURL              string
+		expBlob, expRetention   string
+		listen                  string
+		allowPrivate            bool
+		t                       = def
+		logMax, logBack, logAge int
+		maxFile                 int64
+		presignExpiry           time.Duration
+	)
+	set.StringVar(&form, "form", string(domain.FormSingle), "deployment form: single (one server on loopback) or cloud (PostgreSQL, S3 and OIDC; any listen address)")
+	set.StringVar(&dsn, "dsn", "", "store DSN: sqlite:<dir> or postgres://...")
+	set.StringVar(&sandbox, sandboxSetting, "", "where agents run commands: docker (containers, the old runner.enabled) or none; empty is the deploy config's runner.enabled")
+	set.StringVar(&c.StateDir, "state-dir", "", "host state directory (install id, root key)")
+	set.StringVar(&blobDir, "blob-dir", "", "localfs blob root; default <state-dir>/blob")
+	set.StringVar(&blobURL, "blob-url", "", "s3:// blob URL (the old storage.blob_url); set, blobs go to S3 instead of --blob-dir")
+	set.StringVar(&hintBusURL, "hint-bus-url", "", "redis:// or rediss:// URL: Hints between the processes on one PostgreSQL go over Redis instead of NOTIFY; empty keeps the engine's own")
+	set.StringVar(&presign, "presign-endpoint", "", "public endpoint S3 signed URLs name; set, they are given to model vendors")
+	set.Int64Var(&maxFile, "max-file-size", 0, "largest file in bytes; 0 is 100MB")
+	set.DurationVar(&presignExpiry, "presign-expiry", 0, "life of a signed download; 0 is 1h (a signed upload lives at most 15m)")
+	set.StringVar(&expBlob, "experience-blob-url", "", "where recordings keep their bytes: file://<dir> or s3://...; default <state-dir>/experience-blobs")
+	set.StringVar(&expRetention, "experience-retention-days", "", "days a recording is kept; empty is 30")
+	set.StringVar(&listen, "listen", DefaultListen, "listen address; loopback unless --form=cloud")
+	set.StringVar(&c.FrontendDir, "frontend-dir", "", "built frontend to serve outside /api/")
+	set.StringVar(&c.DeployConfig, "deploy-config", "", "deployment config file (YAML or JSON), the old config file")
+	set.StringVar(&c.DeployConfig, "conf", "", "the old name of --deploy-config (default "+DefaultConf+" when it exists)")
+	set.StringVar(&c.SkillsDirs, "skills-dirs", "", "comma-separated global skill directories; replaces the deploy config's skills.dirs")
+	set.StringVar(&c.PprofAddr, "pprof-addr", "", "loopback address of a net/http/pprof listener; empty serves none")
+	set.StringVar(&c.SiteURL, "site-url", "", "this deployment's site address, sent to OpenRouter as HTTP-Referer; empty sends none")
+	set.StringVar(&c.BaseURL, "base-url", DefaultBaseURL, "the backend's public address (the old server.base_url); the terminal accepts its origin")
+	set.StringVar(&c.Search.Backend, "search-backend", "", "web search backend: firecrawl (its key from web.api_key or MOCHY_SEARCH_API_KEY); empty is none")
+	set.StringVar(&c.Search.BaseURL, "search-base-url", "", "the search backend's API base URL; empty is its default")
+	set.BoolVar(&allowPrivate, "webfetch-allow-private", false, "let WebFetch reach private networks")
+	set.DurationVar(&t.LivenessTTL, "lease-ttl", def.LivenessTTL, "TTL of this process's liveness row: a crash is taken over once it lapses; renewed every TTL/3")
+	set.DurationVar(&t.DrainGrace, "drain-grace", def.DrainGrace, "how long a drain may take before it stops at the deadline")
+	set.DurationVar(&t.DrainProbeDelay, "drain-probe-delay", def.DrainProbeDelay, "not-ready wait at the start of the drain grace")
+	set.DurationVar(&t.AskAway, "ask-away-timeout", def.AskAway, "how long a question waits while nobody watches it, before the user starts answering")
+	set.DurationVar(&t.AskEngaged, "ask-engaged-timeout", def.AskEngaged, "how long a question waits while nobody watches it, after the user starts answering")
+	set.StringVar(&c.Log.Level, "log-level", "", "debug, info (the default), warn or error")
+	set.StringVar(&c.Log.Format, "log-format", "", "text (the default) or json")
+	set.StringVar(&c.Log.File.Path, "log-file", "", "also write the log to this file, rotated; empty writes stderr only")
+	set.IntVar(&logMax, "log-max-size", 0, "log file size in MB before rotation; 0 is 100")
+	set.IntVar(&logBack, "log-max-backups", 0, "rotated log files kept; 0 is 3")
+	set.IntVar(&logAge, "log-max-age", 0, "days a rotated log file is kept; 0 is 28")
+	if err := set.Parse(args); err != nil {
+		return config{}, err
+	}
+	if set.NArg() > 0 {
+		return config{}, fmt.Errorf("server: unexpected arguments %q", set.Args())
+	}
+	given := map[string]bool{}
+	set.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if !given["deploy-config"] && !given["conf"] {
+		c.DeployConfig = defaultConf(getenv)
+	}
+	var file *deployFile
+	if c.DeployConfig != "" {
+		file = &deployFile{}
+		if err := readDeploy(c.DeployConfig, file); err != nil {
+			return config{}, err
+		}
+		getenv = layered(getenv, file.Env)
+		c.Env = file.Env
+	}
+	warnings, err := resolve(set, given, getenv, file)
+	if err != nil {
+		return config{}, err
+	}
+	c.Warnings = warnings
+	if _, err := parseLevel(c.Log.Level); err != nil {
+		// The old server ran at info on a level it did not know.
+		c.Warnings = append(c.Warnings, fmt.Sprintf("unknown log level %q; logging at info", c.Log.Level))
+		c.Log.Level = ""
+	}
+	if f := domain.Form(form); f != domain.FormSingle && f != domain.FormCloud {
+		return config{}, fmt.Errorf("%w: %q (%q or %q)", ErrFormNotAvailable, form, domain.FormSingle, domain.FormCloud)
+	}
+	if err := checkPprofAddr(c.PprofAddr); err != nil {
+		return config{}, err
+	}
+	if c.StateDir == "" {
+		return config{}, ErrStateDirRequired
+	}
+	if blobDir == "" {
+		blobDir = filepath.Join(c.StateDir, "blob")
+	}
+	probeSet := false
+	set.Visit(func(f *flag.Flag) { probeSet = probeSet || f.Name == "drain-probe-delay" })
+	t = t.FitProbeDelay(probeSet)
+	if err := t.Validate(); err != nil {
+		return config{}, err
+	}
+	c.Log.File.MaxSizeMB, c.Log.File.MaxBackups, c.Log.File.MaxAgeDays = logMax, logBack, logAge
+	if err := c.Log.validate(); err != nil {
+		return config{}, err
+	}
+	if file != nil {
+		if err := applyOldSections(file, c.BaseURL, getenv); err != nil {
+			return config{}, err
+		}
+		c.Disabled = disabled(file)
+		c.Machines = machinesOf(file)
+		var err error
+		if dsn, err = poolDSN(dsn, file.Database); err != nil {
+			return config{}, err
+		}
+		if file.Auth.Enabled {
+			if c.OIDC, c.Admins, err = oidcConfig(file); err != nil {
+				return config{}, err
+			}
+		}
+	}
+	c.Search.APIKey = searchAPIKey(getenv, file)
+	if blobURL != "" && !strings.HasPrefix(blobURL, "s3://") {
+		c.Disabled = append(c.Disabled, disabledBlobURL)
+		blobURL = ""
+	}
+	retention, err := capturedomain.ParseRetention(expRetention)
+	if err != nil {
+		return config{}, fmt.Errorf("%w: %w", domain.ErrInvalidConfig, err)
+	}
+	expDir, expURL, expOff := experienceBlobs(expBlob, c.StateDir)
+	if expOff != "" {
+		c.Disabled = append(c.Disabled, expOff)
+	}
+	c.LaunchToken = getenv(LaunchTokenEnv)
+	var identity domain.IdentityKind
+	if c.OIDC != nil {
+		identity = domain.IdentityOIDC
+	}
+	sb, err := planSandbox(sandbox, file)
+	if err != nil {
+		return config{}, err
+	}
+	if sb != "" {
+		c.Sandbox = sandboxConfig(file, getenv)
+		if err := c.Sandbox.Validate(); err != nil {
+			return config{}, fmt.Errorf("%w: %w", domain.ErrInvalidConfig, err)
+		}
+	}
+	c.Raw = domain.RawConfig{
+		Form:                 domain.Form(form),
+		Identity:             identity,
+		Sandbox:              sb,
+		DSN:                  dsn,
+		BlobDir:              blobDir,
+		BlobURL:              blobURL,
+		HintBusURL:           hintBusURL,
+		PresignEndpoint:      presign,
+		MaxFileSize:          maxFile,
+		PresignExpiry:        presignExpiry,
+		ExperienceBlobDir:    expDir,
+		ExperienceBlobURL:    expURL,
+		ExperienceRetention:  retention,
+		ImportsPerMinute:     importsPerMinute(file),
+		Listen:               listen,
+		WebFetchAllowPrivate: allowPrivate,
+		Timings:              t,
+	}
+	// A form with more than one process (s3 on PG) keeps no root key in a
+	// state dir: every process must be given the same key.
+	if k := getenv(hostdata.RootKeyEnv); k != "" {
+		c.Raw.RootKey = kernel.NewSecret(k)
+	}
+	return c, nil
+}
+
+// experienceBlobs reads the recordings' blob URL: s3:// is blob/s3,
+// file:// a localfs root, empty <state-dir>/experience-blobs. Another
+// scheme is not linked; it is reported (off) and the default root serves.
+func experienceBlobs(raw, stateDir string) (dir, s3URL, off string) {
+	def := filepath.Join(stateDir, "experience-blobs")
+	switch {
+	case raw == "":
+		return def, "", ""
+	case strings.HasPrefix(raw, "s3://"):
+		return "", raw, ""
+	case strings.HasPrefix(raw, "file://"):
+		if u, err := url.Parse(raw); err == nil && u.Path != "" {
+			return filepath.FromSlash(u.Path), "", ""
+		}
+	}
+	return def, "", "experience-blob-url " + raw + ": only s3:// and file:// are linked; recordings stay in " + def
+}
+
+// defaultConf is MOCHY_DEPLOY_CONFIG, else DefaultConf when it exists.
+func defaultConf(getenv func(string) string) string {
+	if v := getenv("MOCHY_DEPLOY_CONFIG"); v != "" {
+		return v
+	}
+	if _, err := os.Stat(DefaultConf); errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return DefaultConf
+}
+
+// resolve sets each flag the command line left alone from the first source
+// in the table that is set. A value that does not parse names where it
+// came from; on a lenient setting it is skipped with a warning and the
+// next source is tried.
+func resolve(set *flag.FlagSet, given map[string]bool, getenv func(string) string, file *deployFile) (warnings []string, err error) {
+	for _, s := range settings {
+		if given[s.flag] {
+			continue
+		}
+		type source struct{ v, from string }
+		var srcs []source
+		for _, k := range s.env {
+			srcs = append(srcs, source{getenv(k), k})
+		}
+		if s.file != nil && file != nil {
+			srcs = append(srcs, source{s.file(file), "the deploy config's " + s.flag})
+		}
+		for _, src := range srcs {
+			if src.v == "" {
+				continue
+			}
+			err := set.Set(s.flag, src.v)
+			if err == nil {
+				break
+			}
+			if !s.lenient {
+				return nil, fmt.Errorf("%w: %s: %w", domain.ErrInvalidConfig, src.from, err)
+			}
+			warnings = append(warnings, fmt.Sprintf("%s=%q does not parse; ignored", src.from, src.v))
+		}
+	}
+	return warnings, nil
+}
+
+// validate refuses an unknown format; an unknown level was already warned
+// of and cleared, and negative file limits mean no limit (logfile).
+func (l logConfig) validate() error {
+	switch strings.ToLower(l.Format) {
+	case "", "text", "json":
+	default:
+		return fmt.Errorf("%w: log format %q (text or json)", domain.ErrInvalidConfig, l.Format)
+	}
+	return nil
+}

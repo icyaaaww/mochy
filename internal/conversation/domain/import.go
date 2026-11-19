@@ -1,0 +1,215 @@
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+)
+
+// An owner makes at most DefaultImportsPerMinute import requests per
+// ImportWindow unless the deployment sets another limit; a request counts
+// once however many conversations it carries.
+const (
+	DefaultImportsPerMinute = 10
+	ImportWindow            = time.Minute
+)
+
+// ImportKey names one import: the client's source and idempotency key and
+// the server's hash of the content they named. One owner's (source, key)
+// is one import.
+type ImportKey struct {
+	source, key, hash string
+}
+
+// RestoreImportKey rebuilds a stored key.
+func RestoreImportKey(source, key, contentHash string) ImportKey {
+	return ImportKey{source: source, key: key, hash: contentHash}
+}
+
+func (k ImportKey) Source() string      { return k.source }
+func (k ImportKey) Key() string         { return k.key }
+func (k ImportKey) ContentHash() string { return k.hash }
+
+// ImportContent is what one import writes: Raw onto Target's tail, or as a
+// new tree titled Title when Target is empty. At is each entry's time as
+// the client gave it, zero where it gave none; nil gives none.
+type ImportContent struct {
+	Target kernel.BranchID
+	Title  string
+	Raw    []wire.RawEntry
+	At     []time.Time
+}
+
+// NewImportKey upcasts c.Raw and hashes the canonical encoding of all of c;
+// a client hash is never trusted. It returns the upcast entries for the
+// next steps.
+func NewImportKey(source, key string, c ImportContent) (ImportKey, []wire.Entry, error) {
+	if source == "" || key == "" || len(c.Raw) == 0 || (c.At != nil && len(c.At) != len(c.Raw)) {
+		return ImportKey{}, nil, ErrImportMalformed
+	}
+	entries := make([]wire.Entry, len(c.Raw))
+	canon := struct {
+		Target  kernel.BranchID `json:"target,omitempty"`
+		Title   string          `json:"title,omitempty"`
+		Entries []wire.RawEntry `json:"entries"`
+		At      []string        `json:"at,omitempty"`
+	}{Target: c.Target, Title: c.Title, Entries: make([]wire.RawEntry, len(c.Raw))}
+	for i, r := range c.Raw {
+		e, err := wire.Upcast(r)
+		if err != nil {
+			return ImportKey{}, nil, fmt.Errorf("%w: entry %d: %w", ErrImportMalformed, i, err)
+		}
+		enc, err := wire.Encode(e)
+		if err != nil {
+			return ImportKey{}, nil, fmt.Errorf("%w: entry %d: %w", ErrImportMalformed, i, err)
+		}
+		entries[i], canon.Entries[i] = e, enc
+	}
+	if slices.ContainsFunc(c.At, func(at time.Time) bool { return !at.IsZero() }) {
+		for _, at := range c.At {
+			s := ""
+			if !at.IsZero() {
+				s = at.UTC().Format(time.RFC3339Nano)
+			}
+			canon.At = append(canon.At, s)
+		}
+	}
+	b, err := json.Marshal(canon)
+	if err != nil {
+		return ImportKey{}, nil, fmt.Errorf("%w: %w", ErrImportMalformed, err)
+	}
+	sum := sha256.Sum256(b)
+	return ImportKey{source: source, key: key, hash: hex.EncodeToString(sum[:])}, entries, nil
+}
+
+// ImportReceipt records a finished import: the tree and branch it wrote
+// and the message numbers of its nodes in order, which a repeat returns.
+type ImportReceipt struct {
+	Key    ImportKey
+	Owner  kernel.OwnerID
+	Tree   kernel.TreeID
+	Branch kernel.BranchID
+	Nos    []int64
+}
+
+// Match returns nil when k names the content r was written for, a repeat
+// of the same import, and ErrImportKeyConflict otherwise.
+func (r ImportReceipt) Match(k ImportKey) error {
+	if r.Key != k {
+		return ErrImportKeyConflict
+	}
+	return nil
+}
+
+// RekeyImport moves the content of a single exported branch onto branch b
+// after head: entry i lands at seq head+1+i. A source branch numbers its
+// entries from seq 2 (seq 1 is its genesis), so a segment's end moves by
+// head-1 and takes b as branch. Every node gets newID(i) and Failure.OnNode
+// follows. What only the server may write is cleared or refused: an
+// injection node is malformed; Origin.Run, which names a run of another
+// history, Extras and every reasoning signature, which only the provider
+// that produced them may receive back, are cleared. Annotations are kept.
+func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID func(i int) kernel.NodeID) ([]wire.Entry, error) {
+	ids := map[kernel.NodeID]kernel.NodeID{}
+	out := make([]wire.Entry, len(entries))
+	for i, e := range entries {
+		switch e := e.(type) {
+		case wire.Node:
+			if e.Role == wire.RoleInjection {
+				return nil, fmt.Errorf("%w: injection node %q", ErrImportMalformed, e.ID)
+			}
+			if _, dup := ids[e.ID]; dup {
+				return nil, fmt.Errorf("%w: node id %q repeated", ErrImportMalformed, e.ID)
+			}
+			id := newID(i)
+			ids[e.ID] = id
+			e.ID, e.Origin.Run, e.Extras, e.Parts = id, "", wire.Extras{}, unsigned(e.Parts)
+			out[i] = e
+		case wire.Failure:
+			if e.OnNode != "" {
+				id, ok := ids[e.OnNode]
+				if !ok {
+					return nil, fmt.Errorf("%w: failure on unknown node %q", ErrImportMalformed, e.OnNode)
+				}
+				e.OnNode = id
+			}
+			out[i] = e
+		case wire.Segment:
+			e.UpTo = wire.NodeRef{Branch: b, Seq: e.UpTo.Seq + head - 1}
+			out[i] = e
+		default:
+			return nil, fmt.Errorf("%w: %s entry in import", ErrImportMalformed, e.Type().Kind)
+		}
+	}
+	return out, nil
+}
+
+// unsigned is ps with every reasoning signature cleared; ps is not changed.
+func unsigned(ps wire.Parts) wire.Parts {
+	if !slices.ContainsFunc(ps, func(p wire.Part) bool { r, ok := p.(wire.Reasoning); return ok && r.Signature != "" }) {
+		return ps
+	}
+	out := slices.Clone(ps)
+	for i, p := range out {
+		if r, ok := p.(wire.Reasoning); ok {
+			out[i] = wire.Reasoning{Text: r.Text}
+		}
+	}
+	return out
+}
+
+// ValidateImport checks rekeyed content against the branch log rules, as
+// if appended to a fresh root, and requires every tool call settled.
+func ValidateImport(root kernel.BranchID, entries []wire.Entry) error {
+	_, v := NewRootLog("", "", root)
+	next, _, _, err := v.Append(v.Head, &kernel.LeaseRef{Key: kernel.WriterKey(root)}, entries, nil)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrImportMalformed, err)
+	}
+	if len(next.OpenCalls) > 0 {
+		return fmt.Errorf("%w: %w", ErrImportMalformed, ErrToolCallOpen)
+	}
+	return nil
+}
+
+// ImportTimes are the times n imported entries record: the client's where
+// it gave one, else base plus i microseconds for entry i, so generated
+// times keep the entries' order.
+func ImportTimes(given []time.Time, n int, base time.Time) []time.Time {
+	out := make([]time.Time, n)
+	for i := range out {
+		if i < len(given) && !given[i].IsZero() {
+			out[i] = given[i]
+		} else {
+			out[i] = base.Add(time.Duration(i) * time.Microsecond)
+		}
+	}
+	return out
+}
+
+// TemporaryAgent is the agent id of a run on an unsaved agent; an imported
+// message names it, and it is stored as no agent.
+const TemporaryAgent = "temporary"
+
+// ImportedOrigin is the Origin of an imported message of role that names
+// model and agent: the temporary agent is no agent, and an assistant reply
+// is in agent mode when it names an agent, chat mode otherwise.
+func ImportedOrigin(role wire.Role, model, agent string) wire.Origin {
+	if agent == TemporaryAgent {
+		agent = ""
+	}
+	o := wire.Origin{Model: model, Agent: agent}
+	if role == wire.RoleAssistant {
+		o.Mode = wire.ModeChat
+		if agent != "" {
+			o.Mode = wire.ModeAgent
+		}
+	}
+	return o
+}

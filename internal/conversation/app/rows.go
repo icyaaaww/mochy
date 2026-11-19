@@ -1,0 +1,146 @@
+package app
+
+import (
+	"context"
+	"errors"
+
+	"github.com/mochyai/mochy/internal/conversation/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+// ResolveLeaf is the branch-open entry: the branch to open for b by the
+// msg/wire leaf rule (domain.TreeMap.ResolveLeaf). A tree id, an unknown
+// or deleted branch is ErrBranchNotFound; another owner's branch is
+// ErrTreeNotFound.
+type ResolveLeaf struct{ branches BranchRepo }
+
+func NewResolveLeaf(b BranchRepo) ResolveLeaf { return ResolveLeaf{branches: b} }
+
+// Do resolves b with running the branches a run is writing (nil: none).
+// The caller reads running before the snapshot b's map is read in; a
+// branch outside b's tree in it changes nothing.
+func (u ResolveLeaf) Do(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, running map[kernel.BranchID]bool) (kernel.BranchID, error) {
+	m, err := ownedMap(ctx, u.branches, owner, b)
+	if errors.Is(err, domain.ErrBranchDeleted) {
+		return "", domain.ErrBranchNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return m.ResolveLeaf(b, func(x kernel.BranchID) bool { return running[x] })
+}
+
+// ReadBranchRows reads one branch's whole visible path with sibling
+// options and context start (domain.BranchHistory): the bodies of the
+// path's prefixes and the tree's node index, never a sibling's body (old
+// GetSessionMessages over the chain, GetMessageBranches without bodies). A
+// deleted or unknown branch is ErrBranchDeleted.
+type ReadBranchRows struct{ branches BranchRepo }
+
+func NewReadBranchRows(b BranchRepo) ReadBranchRows { return ReadBranchRows{branches: b} }
+
+func (u ReadBranchRows) Do(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) (domain.History, error) {
+	m, err := ownedMap(ctx, u.branches, owner, b)
+	if err != nil {
+		return domain.History{}, err
+	}
+	p, err := m.Path(b)
+	if err != nil {
+		return domain.History{}, err
+	}
+	logs := make(map[kernel.BranchID][]domain.LogEntry, len(p))
+	for _, pr := range p {
+		if logs[pr.Branch], err = u.branches.ReadLog(ctx, pr.Branch, 1, pr.UpTo); err != nil {
+			return domain.History{}, err
+		}
+	}
+	idx, err := u.branches.NodeIndex(ctx, m.Tree)
+	if err != nil {
+		return domain.History{}, err
+	}
+	return domain.BranchHistory(m, logs, idx, b)
+}
+
+// ReadTreeRows reads every live branch's visible messages of an owner's
+// tree in one call (domain.TreeRows).
+type ReadTreeRows struct {
+	trees    TreeRepo
+	branches BranchRepo
+}
+
+func NewReadTreeRows(t TreeRepo, b BranchRepo) ReadTreeRows {
+	return ReadTreeRows{trees: t, branches: b}
+}
+
+func (u ReadTreeRows) Do(ctx context.Context, owner kernel.OwnerID, tree kernel.TreeID) ([]domain.Row, error) {
+	t, err := u.trees.Get(ctx, tree)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.Authorize(owner); err != nil {
+		return nil, err
+	}
+	if t.Deleted() {
+		return nil, domain.ErrTreeDeleted
+	}
+	m, _, err := u.branches.Map(ctx, tree)
+	if err != nil {
+		return nil, err
+	}
+	return treeRows(ctx, u.branches, m)
+}
+
+// ReadBranchTreeRows is ReadTreeRows of the tree owner's branch b is in,
+// the old route addressing a tree by one of its branches. Owner is
+// authorized on b alone: deleting a tree tombstones every branch of it
+// first. A deleted or unknown branch is ErrBranchDeleted, another owner's
+// ErrTreeNotFound.
+type ReadBranchTreeRows struct{ branches BranchRepo }
+
+func NewReadBranchTreeRows(b BranchRepo) ReadBranchTreeRows { return ReadBranchTreeRows{branches: b} }
+
+func (u ReadBranchTreeRows) Do(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) ([]domain.Row, error) {
+	m, err := ownedMap(ctx, u.branches, owner, b)
+	if err != nil {
+		return nil, err
+	}
+	return treeRows(ctx, u.branches, m)
+}
+
+func treeRows(ctx context.Context, br BranchRepo, m domain.TreeMap) ([]domain.Row, error) {
+	logs, err := treeLogs(ctx, br, m)
+	if err != nil {
+		return nil, err
+	}
+	return domain.TreeRows(m, logs)
+}
+
+// ownedMap reads the map of b's tree after authorizing owner on b.
+func ownedMap(ctx context.Context, br BranchRepo, owner kernel.OwnerID, b kernel.BranchID) (domain.TreeMap, error) {
+	v, err := br.WriteView(ctx, b)
+	if err != nil {
+		return domain.TreeMap{}, err
+	}
+	if err := v.Authorize(owner); err != nil {
+		return domain.TreeMap{}, err
+	}
+	if v.Deleted {
+		return domain.TreeMap{}, domain.ErrBranchDeleted
+	}
+	m, _, err := br.Map(ctx, v.Tree)
+	return m, err
+}
+
+// treeLogs reads every branch log of m to its head; the domain decodes
+// only what live paths read. Only the whole-tree read needs every body.
+func treeLogs(ctx context.Context, br BranchRepo, m domain.TreeMap) (map[kernel.BranchID][]domain.LogEntry, error) {
+	out := make(map[kernel.BranchID][]domain.LogEntry, len(m.Rows))
+	for b, r := range m.Rows {
+		es, err := br.ReadLog(ctx, b, 1, r.Head)
+		if err != nil {
+			return nil, err
+		}
+		out[b] = es
+	}
+	return out, nil
+}

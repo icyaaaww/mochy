@@ -1,0 +1,21 @@
+Mochy
+Copyright 2025-2026 Vickko (https://github.com/Vickko)
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed by CloudWeGo Authors:
+  third_party/eino-claude, derived from
+  github.com/cloudwego/eino-ext/components/model/claude (Apache License 2.0;
+  its license is kept in third_party/eino-claude/LICENSE and the local change
+  is described in third_party/eino-claude/PATCH.md).
+  third_party/eino-openai-acl, derived from github.com/cloudwego/eino-ext/libs/acl/openai
+  (Apache License 2.0; see its LICENSE and PATCH.md for the local change).
+
+This product includes software derived from OpenAI Codex
+(https://github.com/openai/codex, Apache License 2.0):
+  internal/memories, whose templates are copied from and whose queries and
+  behavior are ported from openai/codex@6ae8b8aa7c608730d4315d59c5c081897ae02780
+  (see internal/memories/UPSTREAM.md; its license is kept in
+  internal/memories/LICENSE.codex).
+  OpenAI Codex
+  Copyright 2025 OpenAI

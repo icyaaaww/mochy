@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest'
+import type { Message } from '../types'
+import { systemNoticeLabel } from './systemNotice'
+
+const message = (overrides: Partial<Message>): Message => ({
+  id: 'm',
+  conversationId: 'c',
+  role: 'user',
+  content: '',
+  timestamp: 0,
+  status: 'sent',
+  hidden: true,
+  ...overrides,
+})
+const notice = (content: string, overrides: Partial<Message> = {}) =>
+  message({ notice: true, content, ...overrides })
+
+describe('systemNoticeLabel', () => {
+  it.each([
+    ['completed', '后台任务已完成'],
+    ['failed', '后台任务失败'],
+    ['cancelled', '后台任务已取消'],
+    ['timed_out', '后台任务已超时'],
+    ['interrupted', '后台任务已中断'],
+  ] as const)('labels a %s task notification by its display projection', (status, label) => {
+    const systemReminder = { type: 'background_task', task_id: 't', status, output: '' } as const
+    expect(systemNoticeLabel(notice('anything', { systemReminder }))).toBe(label)
+  })
+
+  it('labels a command that may be waiting for input', () => {
+    const systemReminder = { type: 'background_task_input', task_id: 't', tail: '' } as const
+    expect(systemNoticeLabel(notice('anything', { systemReminder }))).toBe('后台命令可能在等待输入')
+  })
+
+  it.each([
+    [
+      '<system-reminder kind="task_notification" status="failed">\nx\n</system-reminder>',
+      '后台任务失败',
+    ],
+    ['  <system-reminder status="timed_out">x</system-reminder>', '后台任务已超时'],
+    // Still running (an awaiting-input notice saved without its projection), unknown, or absent.
+    ['<system-reminder status="running">x</system-reminder>', '后台任务通知'],
+    ['<system-reminder status="exploded">x</system-reminder>', '后台任务通知'],
+    ['<system-reminder kind="task_notification">x</system-reminder>', '后台任务通知'],
+  ])('reads an older notification from its wrapper: %s', (content, label) => {
+    expect(systemNoticeLabel(notice(content))).toBe(label)
+  })
+
+  it('takes the status from the wrapper, not from the task output inside it', () => {
+    const content =
+      '<system-reminder kind="task_notification">\nstatus="failed"\n</system-reminder>'
+    expect(systemNoticeLabel(notice(content))).toBe('后台任务通知')
+  })
+
+  it('shows a notification without the wrapper as raw text', () => {
+    expect(systemNoticeLabel(notice('original notice'))).toBeUndefined()
+  })
+
+  it.each([
+    ['<todo_reminder>\nuse TodoWrite\n</todo_reminder>', '已提醒 Agent 更新待办'],
+    ['根据用户云空间记忆文件 /memory/MEMORY.md 自动注入\n\n# Memory', '已载入记忆'],
+    ['<subagent-context>\nAnother agent started you\n</subagent-context>', '已附上委派说明'],
+    ['<environment_hint>\nchanged\n</environment_hint>', '系统提示'],
+    ['<hint mode="x">a</hint>\n', '系统提示'],
+  ])('labels injected context: %s', (content, label) => {
+    expect(systemNoticeLabel(message({ content }))).toBe(label)
+  })
+
+  it.each([
+    ['plain text', 'Focused environment changed to sandbox-2.'],
+    ['an unclosed tag', '<hint>\nno end'],
+    ['mismatched tags', '<a>x</b>'],
+    ['text after the tag', '<a>x</a> trailing'],
+    ['empty', ''],
+  ])('falls back to raw text for %s', (_, content) => {
+    expect(systemNoticeLabel(message({ content }))).toBeUndefined()
+  })
+
+  it('leaves ordinary messages alone, even when they look like context', () => {
+    expect(
+      systemNoticeLabel(message({ hidden: false, content: '<todo_reminder>x</todo_reminder>' }))
+    ).toBeUndefined()
+    expect(
+      systemNoticeLabel(
+        message({
+          hidden: false,
+          systemReminder: { type: 'background_task', task_id: 't', status: 'failed', output: '' },
+        })
+      )
+    ).toBeUndefined()
+  })
+})

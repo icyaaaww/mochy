@@ -1,0 +1,132 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"path"
+
+	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/tools/domain"
+)
+
+// Names of the file tools, as Claude Code names them.
+const (
+	ToolReadFile  = "Read"
+	ToolWriteFile = "Write"
+	ToolEditFile  = "Edit"
+)
+
+func worldFS(sc toolrt.Scope) (execenv.FS, error) {
+	if sc.World == nil {
+		return nil, domain.ErrNeedsWorld
+	}
+	return sc.World.FS(), nil
+}
+
+// worldFile is a resolved path of the call's World and the world's key.
+type worldFile struct {
+	fs    execenv.FS
+	t     execenv.Target
+	world string
+	run   kernel.RunID
+	op    *fileOp
+}
+
+// openWorldFile resolves path and takes its operation lock; the caller
+// calls unlock. The key is read after Resolve, which opens a lazy world.
+func openWorldFile(ctx context.Context, sc toolrt.Scope, path string) (worldFile, func(), error) {
+	fsys, err := worldFS(sc)
+	if err != nil {
+		return worldFile{}, nil, err
+	}
+	t, err := fsys.Resolve(ctx, path)
+	if err != nil {
+		return worldFile{}, nil, err
+	}
+	f := worldFile{fs: fsys, t: t, world: worldKey(sc.World), run: sc.Run}
+	op, unlock := lockFile(f.world, t.Path)
+	f.op = op
+	return f, unlock, nil
+}
+
+// state is a FileState of the file at version v.
+func (f worldFile) state(v execenv.Version) *tool.FileState {
+	return &tool.FileState{World: f.world, Path: domain.CleanPath(f.t.Path), Version: string(v)}
+}
+
+// witness is the baseline the model can see for the file.
+func (f worldFile) witness(sc toolrt.Scope) (tool.FileState, error) {
+	return domain.Witness(sc.Files, f.world, f.t.Path)
+}
+
+// writeBase is the version a Write or Edit must find: the witness's, or,
+// when a sibling call of the same run already wrote the file from that
+// version under this lock, the version that sibling wrote.
+func (f worldFile) writeBase(sc toolrt.Scope) (tool.FileState, error) {
+	w, err := f.witness(sc)
+	if err == nil && f.op.last.run == f.run && f.op.last.from == w.Version {
+		w.Version = f.op.last.to
+	}
+	return w, err
+}
+
+// wrote records a write from base under the lock; a failed one clears the
+// record, since what the file holds is no longer known.
+func (f worldFile) wrote(base tool.FileState, s *tool.FileState, err error) {
+	prev := f.op.last
+	f.op.last = fileWrite{}
+	if err != nil || s == nil || s.Invalid {
+		return
+	}
+	from := base.Version
+	if prev.run == f.run && prev.to == from {
+		from = prev.from // the chain still starts at the siblings' witness
+	}
+	f.op.last = fileWrite{run: f.run, from: from, to: s.Version}
+}
+
+// stat describes the file; exists is false for a missing one.
+func (f worldFile) stat(ctx context.Context) (info execenv.Info, exists bool, err error) {
+	info, err = f.fs.Stat(ctx, f.t)
+	if errors.Is(err, fs.ErrNotExist) {
+		return execenv.Info{}, false, nil
+	}
+	return info, err == nil, err
+}
+
+// readRaw reads the whole file, up to MaxFileBytes+1 bytes, and its
+// version; exists is false for a missing file.
+func (f worldFile) readRaw(ctx context.Context) (b []byte, v execenv.Version, exists bool, err error) {
+	b, v, err = execenv.ReadFile(ctx, f.fs, f.t, domain.MaxFileBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, "", false, nil
+	}
+	return b, v, err == nil, err
+}
+
+// notExist is the missing-file error: the working directory and a
+// similarly named file of the same directory, when there is one.
+func (f worldFile) notExist(ctx context.Context) error {
+	cwd := "."
+	if t, err := f.fs.Resolve(ctx, "."); err == nil {
+		cwd = t.Path
+	}
+	dir := path.Dir(f.t.DisplayPath)
+	suggestion := ""
+	if t, err := f.fs.Resolve(ctx, dir); err == nil {
+		if ents, err := f.fs.ReadDir(ctx, t); err == nil {
+			names := make([]string, 0, len(ents))
+			for _, e := range ents {
+				names = append(names, e.Name)
+			}
+			if n := domain.SimilarName(path.Base(f.t.DisplayPath), names); n != "" {
+				suggestion = path.Join(dir, n)
+			}
+		}
+	}
+	return domain.FileNotExistError(cwd, suggestion)
+}

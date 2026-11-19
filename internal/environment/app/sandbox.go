@@ -1,0 +1,167 @@
+package app
+
+import (
+	"context"
+	"errors"
+
+	"github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+// SandboxPlan is the deployment's sandbox: the Worlds key of its provider,
+// empty for none, and whether the deployment authenticates its users (the
+// old auth.enabled), which the access rule reads.
+type SandboxPlan struct {
+	Provider string
+	Auth     bool
+}
+
+// Created is the sandbox world a tool call's first operation made, which
+// the call's result notes (the old "Environment auto-created"): its short
+// ID, work dir and image.
+type Created struct {
+	ID, WorkDir, Image string
+}
+
+// shortIDLen is how much of a sandbox handle the user and the model see,
+// the old runner's container IDs.
+const shortIDLen = 12
+
+// ShortID is the ID the user and the model see of a sandbox handle.
+func ShortID(h string) string { return h[:min(len(h), shortIDLen)] }
+
+// defaultSandbox is the world a branch with no focus works in: one per
+// branch, so the branches forked from it share it through the inherited
+// focus. Its key is deterministic, so concurrent first operations make one.
+func defaultSandbox(b kernel.BranchID) domain.SandboxFocus {
+	return domain.SandboxFocus{Key: "branch/" + string(b)}
+}
+
+// sandboxSpec is the Ensure spec of a sandbox world: the owner and, as its
+// Label, the tree (the old runner's tree_id label).
+func sandboxSpec(e *domain.BranchEnv) execenv.Spec {
+	return execenv.Spec{Owner: e.Owner(), Label: execenv.Label(e.Tree())}
+}
+
+// openSandbox ensures and opens branch e's sandbox world: the focused one,
+// or the default. A focused world that is gone, or no longer the owner's,
+// is replaced by the default one, as the old runner made a new container
+// for a focus it could not use. When the world opened is not the one the
+// branch last used, the focus moves to it, and the caller whose move
+// landed gets the Created note.
+func (u *ResolveWorld) openSandbox(ctx context.Context, e *domain.BranchEnv) (execenv.World, *Created, error) {
+	from := e.Focus().Sandbox
+	f := from
+	if f == (domain.SandboxFocus{}) {
+		f = defaultSandbox(e.Branch())
+	}
+	w, err := u.openFocus(ctx, e, f)
+	if errors.Is(err, execenv.ErrNotFound) && f.Key != defaultSandbox(e.Branch()).Key {
+		f = defaultSandbox(e.Branch())
+		w, err = u.openFocus(ctx, e, f)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	to := domain.SandboxFocus{Key: f.Key, Handle: w.Ref().Handle}
+	if to == from {
+		return w, nil, nil
+	}
+	moved, err := u.refocus(ctx, e.Branch(), from, to)
+	if err != nil || !moved {
+		return w, nil, err
+	}
+	c, err := describeCreated(ctx, u.sandbox, w)
+	if err != nil {
+		return nil, nil, err
+	}
+	return w, &c, nil
+}
+
+// openFocus opens f: by key it is ensured (made, started or replaced), and
+// a world the provider did not make by key is only opened.
+func (u *ResolveWorld) openFocus(ctx context.Context, e *domain.BranchEnv, f domain.SandboxFocus) (execenv.World, error) {
+	ref := execenv.Ref{Provider: u.plan.Provider, Handle: f.Handle}
+	if f.Key != "" {
+		var err error
+		if ref, err = u.sandbox.Ensure(ctx, execenv.WorldKey(f.Key), sandboxSpec(e)); err != nil {
+			return nil, err
+		}
+	}
+	return u.sandbox.Open(ctx, ref)
+}
+
+// refocus moves branch b's sandbox focus from to to, unless the focus
+// changed meanwhile (another call moved it, or the agent switched); it
+// reports whether this call moved it.
+func (u *ResolveWorld) refocus(ctx context.Context, b kernel.BranchID, from, to domain.SandboxFocus) (bool, error) {
+	moved := false
+	err := retryCAS(func() error {
+		moved = false
+		e, v, err := u.branches.Get(ctx, b)
+		if err != nil {
+			return err
+		}
+		if f := e.Focus(); f.Machine != "" || f.Sandbox != from {
+			return nil
+		}
+		e.FocusSandbox(to)
+		if _, err := u.branches.Save(ctx, e, v); err != nil {
+			return err
+		}
+		moved = true
+		return nil
+	})
+	return moved, err
+}
+
+// describeCreated is w as the Created note shows it: the work dir is the
+// root its paths resolve against, the image the provider's description.
+func describeCreated(ctx context.Context, p Provisioner, w execenv.World) (Created, error) {
+	root, err := w.FS().Resolve(ctx, ".")
+	if err != nil {
+		return Created{}, err
+	}
+	c := Created{ID: ShortID(w.Ref().Handle), WorkDir: root.Path}
+	if inv, ok := p.(execenv.Inventory); ok {
+		d, err := inv.Describe(ctx, w.Ref())
+		if err != nil {
+			return Created{}, err
+		}
+		c.Image = d.Image
+	}
+	return c, nil
+}
+
+// EnvironmentID is the id the user and the model know the world the
+// call's first operation opened by: the machine's id, or the sandbox
+// world's short id (the one query_environments lists). It is "" before
+// that operation, or when w is not a call's world (CallWorld).
+func (w *lazyWorld) EnvironmentID() string {
+	c, ok := w.o.(*callOpener)
+	if !ok {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case c.world == nil:
+		return ""
+	case c.machine != "":
+		return string(c.machine)
+	}
+	return ShortID(c.world.Ref().Handle)
+}
+
+// Created is the sandbox world the call's first operation made, nil when
+// it made none or w is not a call's world (CallWorld).
+func (w *lazyWorld) Created() *Created {
+	c, ok := w.o.(*callOpener)
+	if !ok {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.created
+}

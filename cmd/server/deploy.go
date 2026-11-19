@@ -1,0 +1,250 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/mochyai/mochy/internal/host/compat/kit"
+	"github.com/mochyai/mochy/internal/host/wire"
+	"github.com/mochyai/mochy/internal/kernel"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+)
+
+// deployFile is the old config file (internal/conf Config), which the
+// server accepts as it is: -conf or --deploy-config, YAML or JSON. Its
+// eino and skills blocks feed the catalog, the server, database and
+// ask_user blocks the settings table (config.go), and the blocks of parts
+// this server does not link are validated and reported off (oldconf.go).
+type deployFile struct {
+	// Env fills the variables the process left unset (old conf.go: the
+	// existing environment wins).
+	Env      map[string]string `yaml:"env"`
+	Server   serverSection     `yaml:"server"`
+	Database databaseSection   `yaml:"database"`
+	Skills   struct {
+		Dirs []string `yaml:"dirs"`
+	} `yaml:"skills"`
+	Eino struct {
+		AgentDefaults struct {
+			SystemPrompt string    `yaml:"system_prompt"`
+			Thinking     any       `yaml:"thinking"`
+			Tools        *[]string `yaml:"tools"`
+			Skills       []string  `yaml:"skills"`
+		} `yaml:"agent_defaults"`
+		DefaultModel  string        `yaml:"default_model"`
+		Retry         *policyFile   `yaml:"retry"`
+		Channels      []channelFile `yaml:"channels"`
+		DefaultModels []struct {
+			ID            string `yaml:"id"`
+			Name          string `yaml:"name"`
+			Description   string `yaml:"description"`
+			ContextWindow int    `yaml:"context_window"`
+		} `yaml:"default_models"`
+		DefaultProviders []struct {
+			ID               string   `yaml:"id"`
+			Name             string   `yaml:"name"`
+			BaseURL          string   `yaml:"base_url"`
+			SupportedFormats []string `yaml:"supported_formats"`
+		} `yaml:"default_providers"`
+	} `yaml:"eino"`
+	AskUser struct {
+		TimeoutSeconds        int `yaml:"timeout_seconds"`
+		EngagedTimeoutSeconds int `yaml:"engaged_timeout_seconds"`
+	} `yaml:"ask_user"`
+	Auth               authSection           `yaml:"auth"`
+	Storage            storageSection        `yaml:"storage"`
+	Runner             runnerSection         `yaml:"runner"`
+	Web                webSection            `yaml:"web"`
+	ClientExecutor     clientExecutorSection `yaml:"client_executor"`
+	ConversationImport importSection         `yaml:"conversation_import"`
+	Machines           machinesSection       `yaml:"machines"`
+	Executions         executionsSection     `yaml:"executions"`
+}
+
+type channelFile struct {
+	Formats      []modeldomain.Format      `yaml:"formats"`
+	Endpoints    modeldomain.Endpoints     `yaml:"endpoints"`
+	Params       modeldomain.DialectParams `yaml:"params"`
+	Disabled     bool                      `yaml:"disabled"`
+	InlineImages bool                      `yaml:"inline_images"`
+
+	ID   string `yaml:"id"`
+	Name string `yaml:"name"`
+	// Label is a short tag shown beside the name; empty for none.
+	Label   string `yaml:"label"`
+	Format  string `yaml:"format"`
+	BaseURL string `yaml:"base_url"`
+	APIKey  string `yaml:"api_key"`
+	// APIKeyEnv names the variable holding the key; when set, its
+	// value replaces api_key (old conf.go).
+	APIKeyEnv string `yaml:"api_key_env"`
+	// UserIDField names the request body field that carries a
+	// stable hash of the user; empty sends none.
+	UserIDField string `yaml:"user_id_field"`
+	// Models' prices are credits per million tokens.
+	Models []struct {
+		ID              string               `yaml:"id"`
+		APIModelID      string               `yaml:"api_model_id"`
+		SourceOrder     sourceOrderFile      `yaml:"source_order"`
+		Formats         []modeldomain.Format `yaml:"formats"`
+		InputPrice      float64              `yaml:"input_price"`
+		CachedPrice     float64              `yaml:"cached_price"`
+		CacheWritePrice float64              `yaml:"cache_write_price"`
+		OutputPrice     float64              `yaml:"output_price"`
+	} `yaml:"models"`
+	// Credits gives each user a balance on the channel; none
+	// without it.
+	Credits *struct {
+		Grant float64 `yaml:"grant"`
+	} `yaml:"credits"`
+
+	Sources []channelFile `yaml:"sources"`
+	Retry   *policyFile   `yaml:"retry"`
+}
+
+type sourceOrderFile []modeldomain.BindingRef
+
+func (o *sourceOrderFile) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.SequenceNode {
+		return fmt.Errorf("source_order must be a list")
+	}
+	for _, item := range node.Content {
+		var ref struct {
+			ID       modeldomain.ChannelID `yaml:"source"`
+			Upstream string                `yaml:"api_model_id"`
+		}
+		if item.Kind == yaml.ScalarNode {
+			if err := item.Decode(&ref.ID); err != nil {
+				return err
+			}
+		} else if err := item.Decode(&ref); err != nil {
+			return err
+		}
+		*o = append(*o, modeldomain.BindingRef{Channel: ref.ID, Upstream: ref.Upstream})
+	}
+	return nil
+}
+
+type policyFile modeldomain.RetryPolicy
+
+func (p *policyFile) UnmarshalYAML(n *yaml.Node) error {
+	type plain policyFile
+	v := plain(modeldomain.DefaultRetryPolicy())
+	if err := n.Decode(&v); err != nil {
+		return err
+	}
+	*p = policyFile(v)
+	return modeldomain.RetryPolicy(v).Validate()
+}
+
+// layered is getenv with the file's env section below it.
+func layered(getenv func(string) string, section map[string]string) func(string) string {
+	return func(k string) string {
+		if v := getenv(k); v != "" {
+			return v
+		}
+		return section[k]
+	}
+}
+
+// readDeploy decodes the deployment config at path into out.
+func readDeploy(path string, out any) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("server: deploy config: %w", err)
+	}
+	if err := yaml.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("server: deploy config %s: %w", path, err)
+	}
+	return nil
+}
+
+// DefaultSkillsDir is the old skills.dirs default, relative to the
+// working directory.
+const DefaultSkillsDir = ".agents/skills"
+
+// loadDeploy reads the deployment config at path; "" is the built-in
+// catalog with no deployment channel. skills is its skills.dirs, comma
+// separated, DefaultSkillsDir when it names none. A key leaves the file
+// only as a kernel.Secret, so neither an error nor a log line can carry
+// it.
+func loadDeploy(path string) (cfg *wire.DeployConfig, skills string, err error) {
+	out := &wire.DeployConfig{}
+	if path == "" {
+		return out, DefaultSkillsDir, nil
+	}
+	var f deployFile
+	if err := readDeploy(path, &f); err != nil {
+		return nil, "", err
+	}
+	getenv := layered(os.Getenv, f.Env)
+	e := f.Eino
+	out.DefaultModel = e.DefaultModel
+	skills = strings.Join(f.Skills.Dirs, ",")
+	if skills == "" {
+		skills = DefaultSkillsDir
+	}
+	ad := e.AgentDefaults
+	level, err := kit.ThinkingOf(ad.Thinking)
+	if err != nil {
+		return nil, "", fmt.Errorf("server: deploy config %s: eino.agent_defaults.thinking: %w", path, err)
+	}
+	out.Agent = wire.DeployAgent{ToolGroups: ad.Tools, Instructions: ad.SystemPrompt, Thinking: level, Skills: ad.Skills}
+	out.Channels, err = deployChannels(e.Channels, getenv)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := out.ValidateChannels(); err != nil {
+		return nil, "", fmt.Errorf("server: deploy config %s: eino.channels: %w", path, err)
+	}
+	out.Retry = (*modeldomain.RetryPolicy)(e.Retry)
+	for _, m := range e.DefaultModels {
+		out.DefaultModels = append(out.DefaultModels,
+			wire.DeployModel{ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow, Description: m.Description})
+	}
+	for _, p := range e.DefaultProviders {
+		out.DefaultProviders = append(out.DefaultProviders,
+			wire.DeployProvider{ID: p.ID, Name: p.Name, BaseURL: p.BaseURL, SupportedFormats: p.SupportedFormats})
+	}
+	return out, skills, nil
+}
+
+func deployChannels(cs []channelFile, getenv func(string) string) ([]wire.DeployChannel, error) {
+	if cs == nil {
+		return nil, nil
+	}
+	out := make([]wire.DeployChannel, 0, len(cs))
+	for _, c := range cs {
+		if c.Sources == nil && c.BaseURL == "" {
+			return nil, fmt.Errorf("eino.channels: base_url is required for %q", c.ID)
+		}
+		if c.APIKeyEnv != "" {
+			c.APIKey = getenv(c.APIKeyEnv)
+		}
+		ch := wire.DeployChannel{Formats: c.Formats, Endpoints: c.Endpoints, Params: c.Params, Disabled: c.Disabled, InlineImages: c.InlineImages, ID: c.ID, Name: c.Name, Label: c.Label, Format: c.Format, BaseURL: c.BaseURL,
+			Key: kernel.NewSecret(c.APIKey), UserIDField: c.UserIDField}
+		for _, m := range c.Models {
+			ch.Models = append(ch.Models, wire.DeployBinding{SourceOrder: m.SourceOrder, Formats: m.Formats, ID: m.ID, APIModelID: m.APIModelID, Input: m.InputPrice,
+				Cached: m.CachedPrice, CacheWrite: m.CacheWritePrice, Output: m.OutputPrice})
+		}
+		if c.Credits != nil {
+			ch.Grant = &c.Credits.Grant
+		}
+		if c.Sources != nil {
+			if c.APIKeyEnv != "" {
+				return nil, fmt.Errorf("eino.channels: api_key_env belongs on a source of %q", c.ID)
+			}
+			var err error
+			ch.Sources, err = deployChannels(c.Sources, getenv)
+			if err != nil {
+				return nil, err
+			}
+		}
+		ch.Retry = (*modeldomain.RetryPolicy)(c.Retry)
+		out = append(out, ch)
+	}
+	return out, nil
+}

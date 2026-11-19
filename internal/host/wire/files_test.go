@@ -1,0 +1,174 @@
+package wire
+
+import (
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	hostdomain "github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
+)
+
+// filesOn is the stack's files on db, its work kinds registered.
+func filesOn(t *testing.T, db store.DB) *filesStack {
+	t.Helper()
+	plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
+	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{})
+	if err != nil {
+		t.Fatalf("buildStack: %v", err)
+	}
+	if err := RegisterKinds(s.Kinds, s.Jobs, nil); err != nil {
+		t.Fatal(err)
+	}
+	return s.Files
+}
+
+func write(t *testing.T, x *filesStack, owner kernel.OwnerID, path, data string) {
+	t.Helper()
+	p, err := filesdomain.ParsePath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = filesapp.NewWriteEntry(x.DB, x.Bind, x.Blob.Store, x.Clock, x.Config).Do(t.Context(),
+		filesapp.WriteRequest{Actor: filesdomain.Actor{Owner: owner}, Path: p, Data: []byte(data), MediaType: "text/markdown"})
+	if err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// User skills are u/<owner>/.agents/skills/<dir>/SKILL.md (old
+// UserSkillsPrefix, DiscoverSkillsFromBlob): one per directory, named as
+// its SKILL.md declares (the directory when it declares none), with the
+// files under scripts/, references/ and assets/ as resources; a deeper
+// SKILL.md, another owner's skill and a directory without one are not
+// skills, and of two declaring one name the later directory is kept.
+func TestUserSkills(t *testing.T) {
+	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+		x := filesOn(t, db)
+		write(t, x, "o1", ".agents/skills/pdf/SKILL.md", "---\nname: pdf\n---\nbody")
+		write(t, x, "o1", ".agents/skills/pdf/scripts/run.sh", "echo")
+		write(t, x, "o1", ".agents/skills/pdf/notes.txt", "x")
+		write(t, x, "o1", ".agents/skills/empty/scripts/a.sh", "x")
+		write(t, x, "o1", ".agents/skills/deep/x/SKILL.md", "x")
+		write(t, x, "o1", ".agents/skills/docs/SKILL.md", "---\nname: Docs Helper\n---\nfirst")
+		write(t, x, "o1", ".agents/skills/docs2/SKILL.md", "---\nname: Docs Helper\n---\nsecond")
+		write(t, x, "o1", ".agents/skills/plain/SKILL.md", "no front matter")
+		write(t, x, "o2", ".agents/skills/other/SKILL.md", "x")
+		fs, err := x.userSkills().List(t.Context(), "o1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName := map[agentdomain.SkillName]agentapp.SkillFile{}
+		for _, f := range fs {
+			byName[f.Name] = f
+		}
+		pdf := byName["pdf"]
+		if len(fs) != 3 || string(pdf.Content) != "---\nname: pdf\n---\nbody" ||
+			pdf.BasePath != toolsdomain.FilesScheme+".agents/skills/pdf" || !slices.Equal(pdf.Resources, []string{"scripts/run.sh"}) {
+			t.Fatalf("List = %+v", fs)
+		}
+		if d := byName["Docs Helper"]; !strings.HasSuffix(string(d.Content), "second") || d.BasePath != toolsdomain.FilesScheme+".agents/skills/docs2" {
+			t.Fatalf("declared name = %+v", d)
+		}
+		if p, ok := byName["plain"]; !ok || string(p.Content) != "no front matter" {
+			t.Fatalf("undeclared name = %+v", fs)
+		}
+	})
+}
+
+// files' Keys as model, tools and the loop use them: the same bytes or
+// idemKey are one key; Read inlines a stored image and refuses another
+// owner's key as ErrForbiddenKey; Open opens an attachment key or a cloud
+// path.
+func TestFilePorts(t *testing.T) {
+	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+		ctx := t.Context()
+		fs := filesOn(t, db)
+		x := fs.Keys
+		png := []byte("\x89PNG\r\n\x1a\nfake")
+		k1, err := x.PutImage(ctx, "o1", "image/png", strings.NewReader(string(png)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if k2, err := x.PutImage(ctx, "o1", "image/png", strings.NewReader(string(png))); err != nil || k2 != k1 {
+			t.Fatalf("PutImage again = %q, %v; want %q", k2, err, k1)
+		}
+		if !strings.HasPrefix(k1, "u/o1/images/uploaded/") {
+			t.Fatalf("image key %q", k1)
+		}
+		a1, err := x.Put(ctx, "o1", "run/0", "image/webp", strings.NewReader("w"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a2, err := x.Put(ctx, "o1", "run/0", "image/webp", strings.NewReader("w")); err != nil || a2 != a1 {
+			t.Fatalf("Put again = %q, %v; want %q", a2, err, a1)
+		}
+
+		data, mime, err := x.Read(ctx, "o1", k1)
+		if err != nil || string(data) != string(png) || mime != "image/png" {
+			t.Fatalf("Images.Read = %q %q %v", data, mime, err)
+		}
+		if b, err := x.HistoryBytes(ctx, "o1", k1); err != nil || string(b) != string(png) {
+			t.Fatalf("HistoryBytes on a private store = %q, %v", b, err)
+		}
+		if _, err := x.HistoryBytes(ctx, "o2", k1); !errors.Is(err, filesdomain.ErrForbiddenKey) {
+			t.Fatalf("another owner's HistoryBytes = %v, want ErrForbiddenKey", err)
+		}
+		if _, _, err := x.Read(ctx, "o2", k1); !errors.Is(err, filesdomain.ErrForbiddenKey) {
+			t.Fatalf("another owner's Read = %v, want ErrForbiddenKey", err)
+		}
+		if _, err := x.SignedURL(ctx, "o2", k1, 0); !errors.Is(err, filesdomain.ErrForbiddenKey) {
+			t.Fatalf("another owner's SignedURL = %v, want ErrForbiddenKey", err)
+		}
+		if ok, err := x.Allowed(ctx, "o2", k1); err != nil || ok {
+			t.Fatalf("Allowed(o2) = %v, %v", ok, err)
+		}
+
+		write(t, fs, "o1", "docs/a.md", "# a")
+		for _, c := range []struct{ key, want, mime string }{{k1, string(png), "image/png"}, {"docs/a.md", "# a", "text/markdown"}} {
+			rc, m, err := x.Open(ctx, "o1", c.key)
+			if err != nil {
+				t.Fatalf("Open(%s): %v", c.key, err)
+			}
+			b, _ := io.ReadAll(rc)
+			rc.Close()
+			if string(b) != c.want || m.MediaType != c.mime || m.Size != int64(len(c.want)) {
+				t.Errorf("Open(%s) = %q %+v", c.key, b, m)
+			}
+		}
+		if _, _, err := x.Open(ctx, "o2", "docs/a.md"); !errors.Is(err, filesdomain.ErrNotFound) {
+			t.Errorf("another owner's path = %v", err)
+		}
+	})
+}
+
+// TestFilesLimitApplied: the plan's file limit reaches files.
+func TestFilesLimitApplied(t *testing.T) {
+	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+		plan, err := hostdomain.Plan(hostdomain.BinaryServer, hostdomain.RawConfig{Form: hostdomain.FormSingle,
+			DSN: "sqlite:unused", BlobDir: t.TempDir(), Listen: "127.0.0.1:0", RootKey: kernel.NewSecret("r"),
+			Timings: hostdomain.DefaultTimings(), MaxFileSize: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := filesdomain.ParsePath("big.md")
+		_, err = filesapp.NewWriteEntry(s.Files.DB, s.Files.Bind, s.Files.Blob.Store, s.Files.Clock, s.Files.Config).Do(t.Context(),
+			filesapp.WriteRequest{Actor: filesdomain.Actor{Owner: "u1"}, Path: p, Data: []byte("12345"), MediaType: "text/markdown"})
+		if !errors.Is(err, filesdomain.ErrTooLarge) {
+			t.Fatalf("write of 5 bytes under a 4-byte limit = %v, want ErrTooLarge", err)
+		}
+	})
+}

@@ -1,0 +1,200 @@
+package loop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	actdomain "github.com/mochyai/mochy/internal/activity/domain"
+	"github.com/mochyai/mochy/internal/agui"
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/store"
+)
+
+// commit runs fn in one CutTx Fenced by w's lease; a moved history head is
+// not retried. Its first statement after the fence check locks the tree's
+// root; with stop it also reads whether the run's root execution is
+// stopping (roundTx.stopping).
+func (c *Writes) commit(ctx context.Context, w Write, stop bool, fn func(ctx context.Context, r *roundTx) error) error {
+	err := c.s.CutTx(ctx, w.Ref.Lease, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
+		r := &roundTx{c: c, tx: tx, l: l, w: w}
+		if err := r.lockRoot(ctx, stop); err != nil {
+			return err
+		}
+		return fn(ctx, r)
+	})
+	return fenced(err)
+}
+
+// lockRoot locks the lineage root of the run's root execution and, with
+// stop, reads whether that execution is stopping: the one cancel
+// mark, read under the lock every stop takes first, so no stop commits
+// between the read and this Tx's commit. A top-level run's execution is
+// its lineage root, so one locking read does both.
+func (r *roundTx) lockRoot(ctx context.Context, stop bool) error {
+	exec, u := r.c.s.Exec, r.c.s.Exec.Unit(r.tx)
+	top := r.w.Exec == kernel.ExecOf(r.w.RootRun)
+	if !stop || !top {
+		if err := exec.LockRoots(ctx, u, r.w.Exec); err != nil || !stop {
+			return err
+		}
+	}
+	read := exec.GetIn
+	if top {
+		read = exec.LockIn
+	}
+	e, err := read(ctx, u, r.w.Exec)
+	if err != nil {
+		return err
+	}
+	r.stopping, r.exec = e.State() == execdomain.StateStopping, e
+	return nil
+}
+
+// taskChanged moves the task view of the parent of a sub-agent run in the
+// background: each of its rounds changes the rounds the view shows, which
+// its readers read again on the parent tree's version (old TouchTaskView).
+// It needs the execution lockRoot read.
+func (r *roundTx) taskChanged(ctx context.Context) error {
+	e := r.exec
+	if e.Delivery() != execdomain.Background || e.Parent() == "" {
+		return nil
+	}
+	parent, err := r.c.s.Exec.GetIn(ctx, r.c.s.Exec.Unit(r.tx), e.Parent())
+	if err != nil {
+		return err
+	}
+	r.l.Add(actdomain.TaskChanged{Branch: parent.Placement().Branch})
+	return nil
+}
+
+// appendNodes appends nodes after w.Expected under w's lease; a moved head
+// is ErrSeqConflict.
+func (c *Writes) appendNodes(ctx context.Context, l *actapp.Listing, w Write, nodes []wire.Node) (kernel.Seq, error) {
+	if len(nodes) == 0 {
+		return w.Expected, nil
+	}
+	lease := w.Ref.Lease
+	head, err := c.s.AppendMessages(ctx, l, w.Branch, w.Expected, &lease, nodes)
+	if errors.Is(err, wire.ErrSeqConflict) {
+		return 0, fmt.Errorf("%w: %w", ErrSeqConflict, err)
+	}
+	return head, err
+}
+
+// ClaimInputs claims the items p planned at a round boundary, appends one
+// user node per item then contrib, and flushes the stream up to the
+// claim. The run's own message is not among them: admission wrote it
+// into history. Any difference
+// between the claimable batch and p, an item withdrawn or already claimed,
+// is ErrInputsChanged.
+func (c *Writes) ClaimInputs(ctx context.Context, w Write, p domain.ClaimPlan, contrib []wire.Node) (Claimed, error) {
+	var out Claimed
+	err := c.commit(ctx, w, false, func(ctx context.Context, r *roundTx) error {
+		items, err := inboxapp.ClaimIn(ctx, c.s.inbox(r.l), w.Branch, w.Ref.Run, inboxdomain.RoundBoundary)
+		if errors.Is(err, store.ErrVersionConflict) {
+			return fmt.Errorf("%w: %w", ErrInputsChanged, err)
+		}
+		if err != nil {
+			return err
+		}
+		if !sameItems(items, p.Items) {
+			return fmt.Errorf("%w: branch %s", ErrInputsChanged, w.Branch)
+		}
+		nodes, err := DeliveredNodes(w.Ref.Run, w.Model, items)
+		if err != nil {
+			return err
+		}
+		at := c.s.Clock.Now().UnixMilli()
+		for i := range nodes {
+			nodes[i].Timing.Body = wire.ContentSpan{Start: at, End: at}
+		}
+		nodes = append(nodes, contrib...)
+		// After the tool results the stream already holds, and cut with
+		// them in this Tx.
+		markContinuesRun(nodes)
+		if err := r.emitDelivered(items, true, at); err != nil {
+			return err
+		}
+		if err := r.cut(ctx); err != nil {
+			return err
+		}
+		out.Nodes = nodes
+		out.Head, err = c.appendNodes(ctx, r.l, w, nodes)
+		return err
+	})
+	if err != nil {
+		return Claimed{}, err
+	}
+	return out, nil
+}
+
+func sameItems(got []inboxdomain.Item, want []domain.InputItem) bool {
+	return slices.EqualFunc(got, want, func(g inboxdomain.Item, w domain.InputItem) bool {
+		return string(g.ID()) == w.ID
+	})
+}
+
+// emitDelivered writes one inbox_delivered per claimed item to the root
+// attempt's stream.
+func (r *roundTx) emitDelivered(items []inboxdomain.Item, continues bool, at int64) error {
+	for _, it := range items {
+		entry := inboxapp.StreamEntryContinues(it, continues)
+		entry.ContentAt = at
+		b, err := inboxapp.StreamEvent(agui.InboxDeliveredName, entry)
+		if err != nil {
+			return err
+		}
+		if err := r.emit(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CommitRound flushes the round's chunks and appends its assistant node;
+// it returns the new head. When the root execution is stopping the round
+// still commits (the output up to the stop stands) and the head comes with
+// execdomain.ErrStopped, so none of its calls is dispatched.
+func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (kernel.Seq, error) {
+	var head kernel.Seq
+	var stop bool
+	err := c.commit(ctx, w, true, func(ctx context.Context, t *roundTx) error {
+		if r.Node.Superseded {
+			b, err := json.Marshal(agui.PreservedRound(r.Round, string(r.Node.ID)))
+			if err != nil {
+				return err
+			}
+			if err := t.emit(b); err != nil {
+				return err
+			}
+		}
+		if err := t.cut(ctx); err != nil {
+			return err
+		}
+		var err error
+		if head, err = c.appendNodes(ctx, t.l, w, []wire.Node{r.Node}); err != nil {
+			return err
+		}
+		stop = t.stopping
+		return t.taskChanged(ctx)
+	})
+	if err == nil && stop {
+		err = fmt.Errorf("%w: run %s", execdomain.ErrStopped, w.Ref.Run)
+	}
+	return head, err
+}
+
+// FlushStream makes the stream durable up to w.StreamUpTo and writes no
+// fact; Expected is not checked.
+func (c *Writes) FlushStream(ctx context.Context, w Write) error {
+	return c.commit(ctx, w, false, func(ctx context.Context, t *roundTx) error { return t.cut(ctx) })
+}

@@ -1,0 +1,155 @@
+<template>
+  <div class="ms-body">
+    <p class="ms-lead">
+      聊天中的模型菜单按此顺序排列。每行显示当前可发送的渠道；没有时模型无法发送。
+    </p>
+    <p v-if="error" role="alert" class="ms-error mx-2 -mt-2 mb-4">{{ error }}</p>
+
+    <div v-if="searchable" class="relative mb-3 px-2">
+      <Search
+        :size="14"
+        class="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 text-ink-3"
+      />
+      <input
+        v-model="query"
+        class="ms-input surface-input !pl-9"
+        type="search"
+        placeholder="搜索模型"
+        aria-label="搜索模型"
+      />
+    </div>
+
+    <!-- Dragging is off while filtered: positions would be of the filtered list. -->
+    <MotionList class="ms-rows" data-reorder-list>
+      <div
+        v-for="(model, index) in shown"
+        :key="model.id"
+        :data-just-created="model.id === fresh || undefined"
+        data-drag-item
+        class="ms-row ms-row-link"
+        :class="!q && reorder.itemClass(index)"
+      >
+        <button
+          v-if="!q"
+          type="button"
+          class="ms-handle"
+          data-reorder-handle
+          :aria-label="`调整 ${model.name} 的顺序，当前第 ${index + 1} 位`"
+          @pointerdown="reorder.onPointerDown($event, index)"
+          @keydown="reorder.onHandleKey($event, index)"
+        >
+          <GripVertical :size="14" />
+        </button>
+        <button type="button" class="ms-row-hit" @click="nav.open([model.id])">
+          <AgentAvatar :model-id="model.id" size="lg" :mark="false" />
+          <span class="ms-row-main">
+            <span class="ms-row-title"
+              ><span>{{ model.name }}</span></span
+            >
+            <span v-if="problemOf(model.id)" class="ms-row-sub ms-warn">
+              <AlertCircle :size="12" class="shrink-0" /><span>{{ problemOf(model.id) }}</span>
+            </span>
+            <span v-else class="ms-row-sub">
+              <span>{{ viaLabel(sendableRoutes(world, model.id)) }}</span>
+            </span>
+          </span>
+          <span v-if="model.contextWindow" class="ms-chip tabular-nums">{{
+            tokensLabel(model.contextWindow)
+          }}</span>
+          <ChevronRight :size="16" class="ms-chevron" aria-hidden="true" />
+        </button>
+      </div>
+    </MotionList>
+    <p v-if="!shown.length" class="px-3 py-8 text-center text-xs text-ink-3">
+      {{ q ? '没有匹配的模型' : '还没有模型。' }}
+    </p>
+
+    <section class="ms-group">
+      <div class="ms-rows">
+        <button type="button" class="ms-row ms-action ms-action-danger" @click="restore">
+          <RotateCcw :size="16" />重置模型列表
+        </button>
+      </div>
+      <p class="ms-group-note">
+        恢复本站提供的初始模型及其名称、描述、上下文窗口、思考档位与顺序；你添加且未配置渠道的模型将被删除，已配置渠道的保留在末尾。
+      </p>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { storeToRefs } from 'pinia'
+import { AlertCircle, ChevronRight, GripVertical, RotateCcw, Search } from '@/shared/icons'
+import MotionList from '@/shared/ui/MotionList.vue'
+import AgentAvatar from '@/components/chat/agent/AgentAvatar.vue'
+import { useModelCatalogStore, useProviderStore } from '@/features/provider'
+import {
+  sendProblem,
+  sendableRoutes,
+  tokensLabel,
+  viaLabel,
+} from '@/features/settings/models/modelRules'
+import { useReorder } from '../ui/useReorder'
+import { useJustCreated } from '../ui/useJustCreated'
+import { confirmAction } from '../ui/confirm'
+import { useSettingsNav } from '../useSettingsNav'
+import { errorText } from '../errorText'
+import { useFreshModelWorld } from './useFreshModelWorld'
+
+const nav = useSettingsNav()
+const catalog = useModelCatalogStore()
+const { models } = storeToRefs(catalog)
+const providerStore = useProviderStore()
+const world = useFreshModelWorld()
+// The defaults a reset brings back, to say what it drops.
+onMounted(() => void catalog.loadPresets())
+
+const problemOf = (id: string) => sendProblem(world.value, id)
+
+// Searchable past 8 models, as the channel list.
+const searchable = computed(() => models.value.length > 8)
+const query = ref('')
+const q = computed(() => (searchable.value ? query.value.trim().toLowerCase() : ''))
+const shown = computed(() =>
+  models.value.filter(
+    (m) => !q.value || [m.id, m.name, m.description].some((t) => t.toLowerCase().includes(q.value))
+  )
+)
+
+const fresh = useJustCreated()
+
+const reorder = useReorder(
+  (from, to) => catalog.reorderModel(from, to),
+  () => models.value.length
+)
+
+const error = ref('')
+
+// As the server resets: the built-in models come back as shipped, in their order; any
+// other model survives after them only while it is routed (bound to a channel, or with an
+// order of its own).
+const routed = (id: string) =>
+  providerStore.providers.some((p) => p.bindings.some((b) => b.modelId === id)) ||
+  !!catalog.getModelById(id)?.providerPriority?.length ||
+  !!catalog.getModelById(id)?.providerPriorityEnabled
+const restore = async () => {
+  const builtIn = new Set(catalog.presets.map((p) => p.id))
+  const dropped = models.value.filter((m) => !builtIn.has(m.id) && !routed(m.id))
+  const ok = await confirmAction({
+    title: '重置模型列表？',
+    body: dropped.length
+      ? `将删除 ${dropped.length} 个你添加且未配置渠道的模型（${dropped.map((m) => m.name).join('、')}）；其余模型恢复初始的名称、描述、上下文窗口、思考档位与顺序。`
+      : '模型将恢复初始的名称、描述、上下文窗口、思考档位与顺序，不会删除模型。',
+    confirm: dropped.length ? `重置并删除 ${dropped.length} 个` : '重置',
+    danger: dropped.length > 0,
+  })
+  if (!ok) return
+  error.value = ''
+  try {
+    await catalog.resetToDefaults()
+  } catch (err) {
+    error.value = errorText('未能重置模型列表', err)
+  }
+}
+</script>

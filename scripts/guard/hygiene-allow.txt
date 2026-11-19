@@ -1,0 +1,8 @@
+# <rule> <path regex> [<line regex>]: the rule does not apply there. Paths are relative to the
+# module root. Every entry needs a reason; secrets are gitleaks' (see gitleaks.toml).
+# Made-up home directories in path-handling tests.
+home-path _test\.go$ (/|C:/)Users/(me|you|alice|bob|user|test|example)/
+# The decisions table is one hand-written file every lane appends to; it outgrew 1 MiB while
+# five lanes were adding rows at once. Splitting it per context (like 02-seam-*/03-context-*)
+# is queued for when they have landed; until then it is exempt from the size rule only.
+size ^docs/architecture/06-decisions[.]md$

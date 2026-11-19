@@ -1,0 +1,136 @@
+package wiretest
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/host/wire"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
+	"github.com/mochyai/mochy/internal/testkit/fakeoai"
+	"github.com/mochyai/mochy/internal/tool"
+)
+
+// A run with the old frontend's tool groups and a skill is shown the
+// registered tools in the old system's order: the runner group's (the
+// cloud transfer tools last, as with an object store), the s3 group's,
+// the web group's, activate_skill, the background tools, AskUserQuestion. The
+// order the groups are named in does not change it. Web without runner
+// still brings Read and Grep, after its own tools. TaskStop, write_stdin
+// and AskUserQuestion are in every run, without the shell or interaction
+// group and in chat mode, which has no other tool and no skill (old
+// biz/chat_usecase.go buildAgent: configureBackgroundTools and
+// configureAskUser after the selected tools, whatever the mode).
+func TestRunToolOrder(t *testing.T) {
+	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
+		p, up := toolOrderRig(t, db, 10)
+		full := []string{"exec_command", "use_environment", "query_environments",
+			"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree", "WebFetch",
+			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}
+		withS3 := slices.Insert(slices.Clone(full), slices.Index(full, "WebFetch"), "get_download_url", "get_object_info")
+		every := []string{"TaskStop", "write_stdin", "AskUserQuestion"}
+		pdf := map[string]string{"pdf": "h"}
+		for i, tc := range []struct {
+			sel  tool.Selection
+			want []string
+		}{
+			{tool.Selection{Mode: "agent", Groups: []string{"runner", "web", "interaction"}, SkillPins: pdf}, full},
+			{tool.Selection{Mode: "agent", Groups: []string{"interaction", "web", "runner"}, SkillPins: pdf}, full},
+			{tool.Selection{Mode: "agent", Groups: []string{"runner", "web"}, SkillPins: pdf}, full},
+			{tool.Selection{Mode: "agent", Groups: []string{"web", "s3", "runner"}, SkillPins: pdf}, withS3},
+			{tool.Selection{Mode: "agent", Groups: []string{"s3"}},
+				[]string{"get_download_url", "get_object_info", "TaskStop", "write_stdin", "AskUserQuestion"}},
+			{tool.Selection{Mode: "agent", Groups: []string{"web"}, SkillPins: pdf},
+				[]string{"WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}},
+			{tool.Selection{Mode: "agent", Groups: []string{"shell"}},
+				[]string{"exec_command", "use_environment", "query_environments", "TaskStop", "write_stdin", "AskUserQuestion"}},
+			{tool.Selection{Mode: "agent", Groups: []string{"fs", "todo"}},
+				[]string{"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree",
+					"TaskStop", "write_stdin", "AskUserQuestion"}},
+			{tool.Selection{Mode: "agent", Groups: []string{}}, every},
+			{tool.Selection{Mode: "chat", Groups: []string{}}, every},
+		} {
+			p.send(toolSelectionChat(fmt.Sprintf("tools-%d", i), tc.sel))
+			var got []string
+			for _, tool := range upRequests(t, up)[i].Tools {
+				got = append(got, tool.Function.Name)
+			}
+
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("%+v: got %v, want %v", tc.sel, got, tc.want)
+			}
+		}
+	})
+}
+
+// Every registered tool's parameter schema is closed at every object level,
+// as the old system's reflected schemas were: a strict model rejects an
+// argument the tool does not declare.
+func TestToolSchemasAreClosed(t *testing.T) {
+	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
+		p, up := toolOrderRig(t, db, 1)
+		var registry struct {
+			Tools []string `json:"tools"`
+		}
+		p.call(http.MethodGet, "/api/v1/registry/tools", nil, http.StatusOK, &registry)
+		p.send(toolSelectionChat("schemas", tool.Selection{Mode: "agent", Groups: registry.Tools, SkillPins: map[string]string{"pdf": "h"}}))
+		tools := upRequests(t, up)[0].Tools
+		if len(tools) == 0 {
+			t.Fatal("no tools registered")
+		}
+		for _, tl := range tools {
+			if schema := tl.Function.Parameters; schema == nil || len(openObjects(schema, "$")) > 0 {
+				t.Errorf("%s: open schema %v", tl.Function.Name, schema)
+			}
+		}
+	})
+}
+
+func toolOrderRig(t *testing.T, db store.DB, n int) (*compatProc, *fakeoai.Server) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "pdf"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pdf", "SKILL.md"), []byte("---\nname: pdf\ndescription: Read PDFs.\n---\nPDF instructions\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	up := fakeoai.New(t, fakeoai.Times(n, fakeoai.Text("done"))...)
+	p := newCompatProcWith(t, db, wire.Options{Deploy: upDeploy(up), SkillsDirs: dir})
+	p.start()
+	return p, up
+}
+
+func toolSelectionChat(key string, sel tool.Selection) map[string]any {
+	skills := []string{}
+	for name := range sel.SkillPins {
+		skills = append(skills, name)
+	}
+	body := agentChat(key, "", "show tools")
+	body["forwardedProps"] = map[string]any{"mode": sel.Mode, "agent_config": map[string]any{"system_prompt": "test", "tools": sel.Groups, "skills": skills}}
+	return body
+}
+
+// openObjects lists the paths of the objects in a JSON schema that do not
+// set additionalProperties false.
+func openObjects(v any, path string) []string {
+	var out []string
+	switch v := v.(type) {
+	case map[string]any:
+		if v["type"] == "object" && v["additionalProperties"] != false {
+			out = append(out, path)
+		}
+		for k, c := range v {
+			out = append(out, openObjects(c, path+"."+k)...)
+		}
+	case []any:
+		for i, c := range v {
+			out = append(out, openObjects(c, fmt.Sprintf("%s[%d]", path, i))...)
+		}
+	}
+	return out
+}

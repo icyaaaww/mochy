@@ -1,0 +1,316 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/tool"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
+)
+
+// admitChildren admits the child runs of the delegation calls a parked
+// attempt of parent deferred, all in one Tx fenced by the attempt's lease
+// with the parent's tree root locked first. A child's id
+// is its call's Deferred.Exec, derived from (parent, call), so its run row
+// is the one edge per call and a takeover that redoes the park
+// admits only the calls it has not. It returns how many it admitted. A
+// concurrent park of the same calls (ErrAdmitKeyTaken) is retried once,
+// which then finds them admitted.
+func (u *Attempts) admitChildren(ctx context.Context, parent domain.Record, lease kernel.LeaseRef, calls []DelegationCall) (int, error) {
+	n, err := u.admitChildrenOnce(ctx, parent, lease, calls)
+	if errors.Is(err, ErrAdmitKeyTaken) {
+		n, err = u.admitChildrenOnce(ctx, parent, lease, calls)
+	}
+	return n, err
+}
+
+// childRefusal is step idx's admission refused inside the park Tx: the Tx
+// rolls back and the step is settled as a tool error on the next pass.
+type childRefusal struct {
+	idx   int
+	cause error
+	queue bool
+}
+
+func (e *childRefusal) Error() string { return "run: child admission refused: " + e.cause.Error() }
+
+var childRefusals = []error{
+	ErrBadIntent,
+	ErrUnsupportedContent,
+	agentdomain.ErrPresetNotFound,
+	agentdomain.ErrDraftNotFound,
+	agentdomain.ErrUnknownSkill,
+	agentdomain.ErrSkillManifest,
+	agentdomain.ErrSkillChanged,
+	agentdomain.ErrInvalidSpec,
+	agentdomain.ErrModeConflict,
+	agentdomain.ErrModelRequired,
+	agentdomain.ErrReservedID,
+	modelapp.ErrNotFound,
+	modeldomain.ErrNoCandidate,
+	modeldomain.ErrNoReadyCandidate,
+	modeldomain.ErrChannelDeleted,
+	modeldomain.ErrInvalidUpstream,
+	modeldomain.ErrInvalidFormat,
+	modeldomain.ErrUnsupportedFormat,
+	toolsdomain.ErrUnknownToolGroup,
+	domain.ErrSlotBusy,
+	domain.ErrForbidden,
+	domain.ErrInvalidRun,
+	domain.ErrRunCancelled,
+	domain.ErrIdempotencyConflict,
+	convdomain.ErrTreeNotFound,
+	convdomain.ErrTreeDeleted,
+	convdomain.ErrBranchNotFound,
+	convdomain.ErrBranchDeleted,
+	convdomain.ErrForbidden,
+	convdomain.ErrForkPointInvalid,
+	convdomain.ErrToolCallOpen,
+	inboxdomain.ErrInboxFull,
+	inboxdomain.ErrItemTooLarge,
+}
+
+func isChildRefusal(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, store.ErrLeaseLost) || errors.Is(err, execdomain.ErrParentEnded) ||
+		errors.Is(err, ErrAdmitKeyTaken) || errors.Is(err, ErrBranchHeld) {
+		return false
+	}
+	for _, target := range childRefusals {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
+}
+
+type childStep struct {
+	call DelegationCall
+	plan AdmissionPlan
+	err  error
+}
+
+func (u *Attempts) admitChildrenOnce(ctx context.Context, parent domain.Record, lease kernel.LeaseRef, calls []DelegationCall) (int, error) {
+	steps, err := u.childPlans(ctx, parent, calls)
+	if err != nil || len(steps) == 0 {
+		return 0, err
+	}
+	for {
+		admitted := 0
+		err = u.stores.inTx(ctx, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
+			admitted = 0
+			es := u.stores.Exec.Unit(tx)
+			root, err := u.stores.lockRun(ctx, es, parent)
+			if err != nil {
+				return err
+			}
+			stopping := ctx.Err() != nil || root.State() == execdomain.StateStopping || root.IsEnded()
+			if err := u.lockMessageBranches(ctx, l, parent, steps); err != nil {
+				return err
+			}
+			sent, err := u.stores.sendNowWaits(ctx, l, parent.Branch)
+			if err != nil {
+				return err
+			}
+			wake := false
+			for i, st := range steps {
+				if st.err != nil {
+					if stopping {
+						return st.err
+					}
+					if err := u.rejectChildIn(ctx, es, parent, st.call, st.err); err != nil {
+						return err
+					}
+					wake = true
+					continue
+				}
+				out, err := u.commitStep(ctx, l, st.plan)
+				if err != nil {
+					if st.plan.QueueIfBusy && (errors.Is(err, domain.ErrSlotBusy) || errors.Is(err, ErrBranchHeld)) {
+						return &childRefusal{idx: i, cause: err, queue: true}
+					}
+					if !stopping && isChildRefusal(err) {
+						return &childRefusal{idx: i, cause: err}
+					}
+					return err
+				}
+				if out.Queued {
+					if err := u.queueReceiptIn(ctx, es, parent, st, out.Item); err != nil {
+						return err
+					}
+					wake = true
+				}
+				admitted++
+				wake = wake || (st.plan.Delegate != nil && st.plan.Delegate.Background)
+			}
+			if sent {
+				moved, _, err := u.stores.backgroundForeground(ctx, es, root.ID(), everyChild)
+				if err != nil {
+					return err
+				}
+				wake = wake || len(moved) > 0
+			}
+			if !wake {
+				return nil
+			}
+			return u.stores.Exec.WakeIn(ctx, es, root.ID())
+		}, store.Fenced(lease))
+		if refused, ok := errors.AsType[*childRefusal](err); ok {
+			if refused.queue {
+				steps[refused.idx].plan.Run = nil
+			} else {
+				steps[refused.idx] = childStep{call: steps[refused.idx].call, err: refused.cause}
+			}
+			continue
+		}
+		return admitted, err
+	}
+}
+
+func (u *Attempts) rejectChildIn(ctx context.Context, es execapp.Unit, parent domain.Record, call DelegationCall, cause error) error {
+	name, callID := call.label()
+
+	_, toolLease, err := u.stores.Exec.StartIn(ctx, es, execapp.StartCmd{
+		ID:       call.Deferred.Exec,
+		Kind:     execdomain.KindTool,
+		Parent:   kernel.ExecOf(parent.ID),
+		Delivery: execdomain.Foreground,
+		Owner:    parent.Owner,
+		Branch:   parent.Branch,
+		RootRun:  parent.Lineage.Root,
+		Label:    execdomain.Label{Tool: name, Call: callID},
+	})
+	if err != nil {
+		return err
+	}
+	return u.stores.Exec.EndTree(ctx, es, call.Deferred.Exec, *toolLease,
+		execdomain.Outcome{Status: execdomain.Failed, Reason: cause.Error()},
+		execdomain.ResultRef{Inline: call.failure(cause)},
+	)
+}
+
+// sendNowWaits reports whether a send-now Turn waits on b: one the user
+// sent while the round that delegates still ran, before this park (old
+// pending_move_outcome). Its children then go to the background as they
+// are admitted and the parent goes on with the receipts at once, instead
+// of waiting out the foreground window; the Turn is spent once the
+// parent's next boundary claims it.
+func (s Stores) sendNowWaits(ctx context.Context, l *actapp.Listing, b kernel.BranchID) (bool, error) {
+	items, err := s.inbox(l).Items.PendingTurns(ctx, b)
+	if err != nil {
+		return false, err
+	}
+	for _, it := range items {
+		if it.Item.Mode() == inboxdomain.SendNow {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// childPlans prepares the admissions or refusal settlements of the calls
+// whose execution does not exist yet.
+func (u *Attempts) childPlans(ctx context.Context, parent domain.Record, calls []DelegationCall) ([]childStep, error) {
+	var steps []childStep
+	for _, call := range calls {
+		if (call.Deferred.Kind != tool.DeferDelegation && call.Deferred.Kind != tool.DeferSessionMessage) || call.Deferred.Exec == "" {
+			return nil, fmt.Errorf("%w: deferred %q without exec", ErrBadIntent, call.Deferred.Kind)
+		}
+		switch _, err := u.stores.Exec.ReadResult(ctx, call.Deferred.Exec); {
+		case err == nil:
+			continue
+		case !errors.Is(err, execapp.ErrNotFound):
+			return nil, err
+		}
+		p, err := u.childPlan(ctx, parent, call)
+		if err != nil {
+			if ctx.Err() == nil && isChildRefusal(err) {
+				steps = append(steps, childStep{call: call, err: err})
+				continue
+			}
+			return nil, err
+		}
+		steps = append(steps, childStep{call: call, plan: p})
+	}
+	return steps, nil
+}
+
+// childPlan is the admission of call's sub-agent (old prepareSubagent): by
+// default a new tree of its own that sees only its prompt; a fork, a new
+// branch of the parent's tree grown from the point before the delegating
+// turn; a follow-up, another run of an earlier sub-agent's
+// branch with the config it ran with. A new sub-agent runs as the saved
+// agent it names, else with the parent's config. Its branch starts with no
+// environment of its own: it does not inherit the parent's focus or
+// mounts.
+func (u *Attempts) childPlan(ctx context.Context, parent domain.Record, call DelegationCall) (AdmissionPlan, error) {
+	if call.Deferred.Kind == tool.DeferSessionMessage {
+		return u.messagePlan(ctx, parent, call)
+	}
+	in, err := DecodeIntent(call.Deferred.Intent)
+	if err != nil {
+		return AdmissionPlan{}, err
+	}
+	at := domain.Placement{Exec: call.Deferred.Exec, Tree: kernel.TreeID(mintID("t")), Branch: kernel.BranchID(mintID("b"))}
+	target := domain.NewTree()
+	sub := &SubagentPlan{Title: in.Title, Call: in.Call, Context: true, ParentTree: parent.Tree, ParentBranch: parent.Branch,
+		Fork: in.Fork, Background: in.Background}
+	switch {
+	case in.Session != "":
+		at.Branch, target, sub = in.Session, domain.ExistingBranch(in.Session), &SubagentPlan{Call: in.Call, Background: in.Background}
+		st, err := u.branches.Status(ctx, in.Session)
+		if err != nil {
+			return AdmissionPlan{}, err
+		}
+		at.Tree = st.Tree
+	case in.Fork:
+		at.Tree, target = parent.Tree, domain.AdmitTarget{Kind: domain.TargetFork, Tree: parent.Tree, Branch: parent.Branch}
+	}
+	req := domain.AdmitRequest{Owner: parent.Owner, Target: target,
+		AdmitKey:    domain.AdmitKey("delegate:" + string(parent.ID) + ":" + string(call.ToolCall)),
+		RequestHash: hashBytes(call.Deferred.Intent), Kind: domain.KindDelegated, Lineage: domain.ChildLineage(parent)}
+	if req.Config, err = u.childConfig(ctx, parent, at.Branch, in); err != nil {
+		return AdmissionPlan{}, err
+	}
+	if cfg, err := agentapp.DecodeRunConfig(parent.Config.Body); err == nil {
+		sub.Agent = string(cfg.Source.ID)
+	}
+	child, err := domain.Admit(req, at, nil, convdomain.BranchStatus{Tree: at.Tree}, u.clock.Now())
+	if err != nil {
+		return AdmissionPlan{}, err
+	}
+	return AdmissionPlan{Owner: child.Owner, Run: &child, WorkItemID: mintID("w"), Branch: at.Branch, Tree: at.Tree,
+		RootBranch: child.Lineage.RootBranch, Key: req.AdmitKey, RequestHash: req.RequestHash,
+		Config: req.Config, QueueIfBusy: in.Session != "",
+		Target: target, Message: &msg.Message{Role: "user", Content: in.Task}, ToolCall: call.ToolCall, Delegate: sub}, nil
+}
+
+// childConfig is the config call's sub-agent runs with: a follow-up's is
+// its branch's last run's (Resolve with no selection), a saved agent's its
+// own, and otherwise the parent's (old subagentRequest).
+func (u *Attempts) childConfig(ctx context.Context, parent domain.Record, b kernel.BranchID, in DelegationIntent) (domain.ConfigSnapshot, error) {
+	if in.Session == "" && in.Agent == nil {
+		return parent.Config, nil
+	}
+	return u.config.Resolve(ctx, parent.Owner, b, in.Agent)
+}
+
+func hashBytes(b []byte) []byte {
+	h := sha256.Sum256(b)
+	return h[:]
+}

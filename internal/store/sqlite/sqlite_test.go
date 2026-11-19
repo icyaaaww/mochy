@@ -1,0 +1,192 @@
+package sqlite
+
+import (
+	"context"
+	stdsql "database/sql"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/app"
+	"github.com/mochyai/mochy/internal/store/query"
+	"github.com/mochyai/mochy/internal/store/storetest"
+)
+
+// testDSN gives the suite its liveness TTL; the Tx bound follows from it.
+func testDSN(dir string) string {
+	return "sqlite:" + dir + "?liveness_ttl=" + storetest.LivenessTTL.String()
+}
+
+func openT(t *testing.T, dsn string) store.DB {
+	t.Helper()
+	db, err := Open(t.Context(), dsn, []store.Migrations{storetest.Migrations()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestContract(t *testing.T) {
+	var mu sync.Mutex
+	dirs := map[*testing.T]string{}
+	storetest.Run(t, func(t *testing.T, ttl time.Duration) store.DB {
+		mu.Lock()
+		dir, ok := dirs[t]
+		if !ok {
+			dir = t.TempDir()
+			dirs[t] = dir
+		}
+		mu.Unlock()
+		dsn := "sqlite:" + dir
+		if ttl != 0 {
+			dsn += "?liveness_ttl=" + ttl.String()
+		}
+		return openT(t, dsn)
+	})
+}
+
+func TestSecondOpenLocked(t *testing.T) {
+	dir := t.TempDir()
+	db := openT(t, testDSN(dir))
+	if _, err := Open(t.Context(), testDSN(dir), nil); !errors.Is(err, store.ErrLocked) {
+		t.Fatalf("second Open in process: err = %v, want ErrLocked", err)
+	}
+	if err := openInChild(t, dir); err == nil || !errors.Is(err, errChildLocked) {
+		t.Fatalf("second process: %v, want it to report ErrLocked", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	openT(t, testDSN(dir))
+}
+
+var errChildLocked = errors.New("child reported ErrLocked")
+
+const childEnv = "MOCHY_SQLITE_LOCK_CHILD"
+
+// openInChild runs TestLockChild in a new process against dir.
+func openInChild(t *testing.T, dir string) error {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLockChild$", "-test.count=1")
+	cmd.Env = append(os.Environ(), childEnv+"="+dir)
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 3 {
+		return errChildLocked
+	}
+	if err != nil {
+		return errors.New(err.Error() + ": " + string(out))
+	}
+	return errors.New("child opened the locked directory")
+}
+
+func TestLockChild(t *testing.T) {
+	dir := os.Getenv(childEnv)
+	if dir == "" {
+		t.Skip("only runs as the child of TestSecondOpenLocked")
+	}
+	db, err := Open(context.Background(), testDSN(dir), nil)
+	if errors.Is(err, store.ErrLocked) {
+		os.Exit(3)
+	}
+	if err == nil {
+		_ = db.Close()
+	}
+	os.Exit(4)
+}
+
+// TestBusyRetryable: a write lock held by another connection past
+// busy_timeout surfaces as ErrRetryable.
+func TestBusyRetryable(t *testing.T) {
+	dir := t.TempDir()
+	db := openT(t, "sqlite:"+dir+"?busy_timeout=100ms")
+	raw, err := stdsql.Open("sqlite", filepath.Join(dir, "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	conn, err := raw.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	err = db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
+		_, err := query.Of(tx).Exec("INSERT INTO store_leases (key, holder, gen, expires_at, released) VALUES ('k', 'h', 1, 0, 0)")
+		return err
+	})
+	if !errors.Is(err, store.ErrRetryable) {
+		t.Fatalf("err = %v, want ErrRetryable", err)
+	}
+}
+
+func TestIsolateCleanupRemovesFiles(t *testing.T) {
+	dir := t.TempDir()
+	db := openT(t, testDSN(dir))
+	iso, cleanup, err := db.Isolate(t.Context(), "replay-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := iso.InTx(t.Context(), func(context.Context, store.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	for _, s := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(filepath.Join(dir, "isolates", "replay-1.db"+s)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("replay-1.db%s left behind: %v", s, err)
+		}
+	}
+	if _, _, err := db.Isolate(t.Context(), "Bad/ID"); !errors.Is(err, store.ErrInvalidName) {
+		t.Errorf("invalid id: err = %v", err)
+	}
+}
+
+func TestParseDSN(t *testing.T) {
+	tests := []struct {
+		dsn, dir string
+		maxTx    time.Duration
+		bad      bool
+	}{
+		{"sqlite:/var/lib/mochy", "/var/lib/mochy", app.DefaultLivenessTTL / 4, false},
+		{"sqlite:///var/lib/mochy/", "/var/lib/mochy", app.DefaultLivenessTTL / 4, false},
+		{"sqlite:/d?liveness_ttl=6s", "/d", 1500 * time.Millisecond, false},
+		{"file:rel/state?max_tx=3s", "rel/state", 3 * time.Second, false},
+		{"sqlite:", "", 0, true},
+		{"postgres://x", "", 0, true},
+		{"sqlite:/d?max_tx=soon", "", 0, true},
+		{"sqlite:/d?busy_timeout=x", "", 0, true},
+	}
+	for _, tt := range tests {
+		dir, c, err := parseDSN(tt.dsn)
+		if tt.bad {
+			if err == nil {
+				t.Errorf("%q: accepted", tt.dsn)
+			}
+			continue
+		}
+		if err != nil || dir != tt.dir || c.app.MaxTxDuration != tt.maxTx {
+			t.Errorf("%q: dir %q max_tx %v err %v", tt.dsn, dir, c.app.MaxTxDuration, err)
+		}
+	}
+}
+
+// TestRedoContract runs the InTx redo cases with a COMMIT fault on the
+// SQLite engine.
+func TestRedoContract(t *testing.T) {
+	storetest.RunRedo(t, func(t *testing.T, f *storetest.CommitFault) store.DB {
+		db, err := open(t.Context(), testDSN(t.TempDir()), []store.Migrations{storetest.Migrations()}, nil, f.Wrap)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	})
+}

@@ -1,0 +1,218 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"time"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/work/domain"
+)
+
+// TopicReady is work's Hint topic; it carries the due time of the item a
+// commit made claimable (EncodeReady).
+const TopicReady = "work.ready"
+
+// EncodeReady is the ready Hint's payload: due as RFC 3339 in UTC, at the
+// store's microsecond precision. A woken loop's round re-reads NextDue and
+// arms its timer, so a Hint due later is enough to claim the item on time.
+func EncodeReady(due time.Time) []byte {
+	return []byte(due.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano))
+}
+
+// DecodeReady reads a ready Hint's due time.
+func DecodeReady(b []byte) (time.Time, error) { return time.Parse(time.RFC3339Nano, string(b)) }
+
+// ClaimLoop claims due items of every registered kind while this process
+// has free slots, and runs each through RunAttempt. Each claim Holds the
+// FenceKey before its Tx and calls done once the attempt returned. It
+// waits on a ready Hint, a freed slot or a Clock timer to the next future
+// Due the round read, and re-judges with Now() on waking; nothing polls:
+// a lost Hint comes back as a Resync, whose round also takes over this
+// identity's orphans and the items of holders that died. The one wake-up
+// no Hint brings is the retry of a round whose read or Acquire failed: the
+// loop arms a Clock timer for it, kernel.ReadRetryDelay after the
+// failure, and stops retrying at the first round that succeeds. It stops
+// claiming when Drain begins and returns after every attempt it started
+// has returned.
+type ClaimLoop struct {
+	Items   Items
+	Hints   Hints
+	Clock   kernel.Clock
+	Kinds   *Registry
+	Process *Process
+	Attempt RunAttempt
+}
+
+func (u ClaimLoop) Run(ctx context.Context) {
+	ready := u.Hints.Subscribe(ctx, TopicReady)
+	u.Process.start(ctx, u.Kinds)
+	defer u.Process.close()
+	// orphans stays set from a Resync until a round has read this
+	// identity's orphans and found a slot for each of them; failures
+	// counts the rounds in a row that failed.
+	orphans, failures := false, 0
+	for ctx.Err() == nil && !u.Process.Draining() {
+		r := u.round(ctx, orphans)
+		orphans = r.orphans
+		if r.failed {
+			failures++
+		} else {
+			failures = 0
+		}
+		if r.more {
+			continue
+		}
+		next := r.next
+		if r.failed {
+			retry := u.Clock.Now().Add(kernel.ReadRetryDelay(failures))
+			if next.IsZero() || retry.Before(next) {
+				next = retry
+			}
+		}
+		var resync bool
+		ready, resync = u.wait(ctx, ready, next)
+		orphans = orphans || resync
+	}
+}
+
+// roundResult is what one claim round found: more is a full batch claimed,
+// so another round should start at once; orphans, that this identity's
+// orphans are still to be taken over; next, the first future Due of the
+// kinds with a free slot (zero for none); failed, that a read or an
+// Acquire failed, so the round has to be tried again.
+type roundResult struct {
+	more, orphans, failed bool
+	next                  time.Time
+}
+
+// round claims one batch, with this identity's orphans first when orphans
+// is set. A kind with no free slot waits for a freed slot, not for a time.
+// Each candidate is checked and marked under the Process lock first, so an
+// item ClaimLocal is claiming, or that runs here, is skipped unread. An
+// Acquire that a live holder's key refuses is not a failure: that key's
+// commit hints ready when it frees.
+func (u ClaimLoop) round(ctx context.Context, orphans bool) roundResult {
+	kinds, slots := u.Process.hasFree()
+	if len(kinds) == 0 {
+		return roundResult{orphans: orphans}
+	}
+	limit := min(slots, u.Process.opts.ClaimBatch)
+	r, err := u.Items.Candidates(ctx, kinds, u.Clock.Now(), limit)
+	if err != nil {
+		u.Process.opts.Logger.Warn("work: candidates failed", "err", err)
+		return roundResult{orphans: orphans, failed: true}
+	}
+	res := roundResult{orphans: orphans}
+	if r.HasNext {
+		res.next = r.NextDue
+	}
+	views := append(r.Takeovers, r.Due...)
+	rand.Shuffle(len(views), func(i, j int) { views[i], views[j] = views[j], views[i] })
+	var own []domain.ClaimableView
+	if orphans {
+		own, res.failed = u.orphans(ctx)
+		res.orphans = res.failed
+		views = append(own, views...)
+	}
+	claimed := 0
+	for i, v := range views {
+		reg, err := u.Kinds.Lookup(v.Kind)
+		if err != nil {
+			continue
+		}
+		run, ok := u.Process.take(v.Kind, v.ID)
+		if !ok {
+			if i < len(own) {
+				res.orphans = true
+			}
+			continue
+		}
+		switch err := u.claim(run, v.ID, v.FenceKey, reg); {
+		case err == nil:
+			claimed++
+		case !skippable(err):
+			res.failed = true
+			res.orphans = res.orphans || i < len(own)
+		}
+	}
+	res.more = claimed > 0 && len(views)-len(own) == limit
+	return res
+}
+
+// claim Holds fenceKey on the run ctx, Acquires id and runs its attempt
+// in the background, for a take that marked id; a failed claim gives the
+// take back and returns why.
+func (u ClaimLoop) claim(run context.Context, id domain.ItemID, fenceKey string, reg KindReg) error {
+	held, done := u.Process.live.Hold(run, fenceKey)
+	in, err := u.Items.Acquire(held, id, u.Clock.Now(), reg.Spec)
+	if err != nil {
+		done()
+		u.Process.giveBack(reg.Name, id, false)
+		if !skippable(err) {
+			u.Process.opts.Logger.Warn("work: acquire failed", "item", id, "err", err)
+		}
+		return err
+	}
+	go func() {
+		defer u.Process.untake(reg.Name, id)
+		defer done()
+		u.Attempt.Do(held, in, reg)
+	}()
+	return nil
+}
+
+// orphans are the Running items this identity holds that no local attempt
+// runs: an end Tx whose redo ran out, a claim whose commit outcome was
+// unknown. Their keys are let go by the store's reconciliation. It reads
+// every kind, a busy one included, and reports whether the read failed.
+func (u ClaimLoop) orphans(ctx context.Context) (views []domain.ClaimableView, failed bool) {
+	views, err := u.Items.Orphans(ctx, u.Kinds.Names())
+	if err != nil {
+		u.Process.opts.Logger.Warn("work: orphans failed", "err", err)
+		return nil, true
+	}
+	running := u.Process.running()
+	out := views[:0]
+	for _, v := range views {
+		if _, ok := running[v.ID]; !ok {
+			out = append(out, v)
+		}
+	}
+	return out, false
+}
+
+// wait blocks until something may be claimable and reports a Resync. A
+// non-zero next, the round's first Due after its now, arms a Clock timer.
+// An item already due that the round left is waiting for its FenceKey:
+// the commit that frees the key hints ready, and a holder that dies brings
+// a Resync.
+func (u ClaimLoop) wait(ctx context.Context, ready <-chan store.Hint, next time.Time) (<-chan store.Hint, bool) {
+	var due <-chan time.Time
+	if !next.IsZero() {
+		t := u.Clock.NewTimer(next.Sub(u.Clock.Now()))
+		defer t.Stop()
+		due = t.C()
+	}
+	select {
+	case <-ctx.Done():
+	case <-u.Process.yield:
+	case <-due:
+	case <-u.Process.released:
+	case h, ok := <-ready:
+		if !ok {
+			return nil, false
+		}
+		return ready, h.IsResync()
+	}
+	return ready, false
+}
+
+func skippable(err error) bool {
+	return errors.Is(err, domain.ErrNotClaimable) || errors.Is(err, domain.ErrStaleAttempt) ||
+		errors.Is(err, store.ErrLeaseHeld) || errors.Is(err, domain.ErrNotDue) ||
+		errors.Is(err, domain.ErrTerminal) || errors.Is(err, ErrNotFound) ||
+		errors.Is(err, store.ErrProcessStopped)
+}

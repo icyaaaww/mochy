@@ -1,0 +1,195 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/mochyai/mochy/internal/blob"
+	"github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
+)
+
+// slot is the present state of a path: its entry and that entry's object,
+// both nil when the path is empty.
+type slot struct {
+	entry   *domain.SpaceEntry
+	obj     *domain.Object
+	version Version
+}
+
+func readSlot(s Store, owner kernel.OwnerID, p domain.Path) (slot, error) {
+	e, err := s.Entry(owner, p)
+	if errors.Is(err, domain.ErrNotFound) {
+		return slot{}, nil
+	}
+	if err != nil {
+		return slot{}, err
+	}
+	o, v, err := s.Object(owner, e.Object())
+	if err != nil {
+		return slot{}, err
+	}
+	return slot{entry: &e, obj: &o, version: v}, nil
+}
+
+// Committed is the outcome of CommitUpload. Entry is set for UseEntry.
+type Committed struct {
+	Object ObjectMeta
+	Entry  *domain.EntryView
+}
+
+// CommitUpload checks a finished client upload against its declaration and
+// commits it; an entry object is bound to its target in the same write.
+// A retry after success returns the same result.
+type CommitUpload struct {
+	tx    txRepos
+	blobs Blobs
+	clock Clock
+	cfg   Config
+}
+
+func NewCommitUpload(t Transactor, bind Binder, b Blobs, c Clock, cfg Config) *CommitUpload {
+	return &CommitUpload{tx: txRepos{t, bind}, blobs: b, clock: c, cfg: cfg}
+}
+
+// Do commits id. expected is the target entry's token, used for UseEntry
+// only ("" = the path must be empty).
+func (u *CommitUpload) Do(ctx context.Context, a domain.Actor, id domain.ObjectID, expected domain.EntryToken) (Committed, error) {
+	var o domain.Object
+	var v Version
+	var cur slot
+	err := u.tx.do(ctx, func(s Store) (err error) {
+		if o, v, err = s.Object(a.Owner, id); err != nil {
+			return err
+		}
+		if !o.Target().IsRoot() {
+			cur, err = readSlot(s, a.Owner, o.Target())
+		}
+		return err
+	})
+	if err != nil {
+		return Committed{}, err
+	}
+	if o.State() == domain.Pending && o.Unmeasured() {
+		return u.commitMeasured(ctx, o, v, cur)
+	}
+	var obs *domain.Observed
+	if o.NeedsObservation() {
+		if obs, err = observe(ctx, u.blobs, o.Key()); err != nil {
+			return Committed{}, err
+		}
+	}
+	if o.Use() == domain.UseAttachment {
+		return u.commitAttachment(ctx, o, v, obs)
+	}
+	return u.commitEntry(ctx, a, o, v, cur, obs, expected)
+}
+
+func (u *CommitUpload) commitAttachment(ctx context.Context, o domain.Object, v Version, obs *domain.Observed) (Committed, error) {
+	if o.State() == domain.Committed {
+		return Committed{Object: metaOf(o)}, nil
+	}
+	if obs == nil {
+		obs = &domain.Observed{}
+	}
+	if err := o.Commit(*obs, u.clock.Now()); err != nil {
+		return Committed{}, err
+	}
+	err := u.tx.do(ctx, func(s Store) error {
+		return s.Apply(Changes{Objects: []ObjectWrite{{Obj: o, Expected: v}}})
+	})
+	if err != nil {
+		return Committed{}, err
+	}
+	return Committed{Object: metaOf(o)}, nil
+}
+
+func (u *CommitUpload) commitEntry(ctx context.Context, a domain.Actor, o domain.Object, v Version,
+	cur slot, obs *domain.Observed, expected domain.EntryToken) (Committed, error) {
+	now := u.clock.Now()
+	pl, err := domain.PlaceEntry(a, o.Target(), cur.entry, cur.obj, o, obs, expected, u.cfg.grants, now)
+	if err != nil {
+		return Committed{}, err
+	}
+	view := pl.Entry.View()
+	if pl.Noop {
+		return Committed{Object: metaOf(o), Entry: &view}, nil
+	}
+	versions := map[domain.ObjectID]Version{o.ID(): v}
+	if cur.obj != nil {
+		versions[cur.obj.ID()] = cur.version
+	}
+	ch := u.cfg.placementChanges(pl, versions, now)
+	if err := u.tx.do(ctx, func(s Store) error { return s.Apply(ch) }); err != nil {
+		return Committed{}, err
+	}
+	return Committed{Object: metaOf(pl.Objects[0]), Entry: &view}, nil
+}
+
+func (u *CommitUpload) commitMeasured(ctx context.Context, o domain.Object, v Version, cur slot) (Committed, error) {
+	rc, _, err := openInfo(ctx, u.blobs, o.Key(), 0, WholeFile, u.cfg.policy.ReadDeadline)
+	frozen := err == nil
+	if errors.Is(err, domain.ErrNotFound) {
+		rc, _, err = openInfo(ctx, u.blobs, blob.StagingKey(o.Key()), 0, WholeFile, u.cfg.policy.ReadDeadline)
+	}
+	if err != nil {
+		return Committed{}, err
+	}
+	defer rc.Close()
+	limit := u.cfg.limits.MaxSize(domain.UseAttachment)
+	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return Committed{}, err
+	}
+	if int64(len(data)) > limit {
+		return Committed{}, fmt.Errorf("%w: more than %d bytes", domain.ErrTooLarge, limit)
+	}
+	obs := domain.Observed{Size: int64(len(data)), Hash: domain.HashOf(data)}
+	mediaType := o.Declared().MediaType
+	if mediaType == "" {
+		mediaType = http.DetectContentType(data)
+	}
+	if !frozen {
+		_, err = u.blobs.Put(ctx, o.Key(), bytes.NewReader(data), blob.PutOpts{ContentType: mediaType, Size: obs.Size, SHA256: sum(obs.Hash)})
+		if errors.Is(err, blob.ErrExists) {
+			return u.Do(ctx, userOf(o.Owner()), o.ID(), "")
+		}
+		if err != nil {
+			return Committed{}, err
+		}
+	}
+	if err := o.CommitMeasured(obs, domain.MD5Of(data), mediaType, u.cfg.limits, u.clock.Now()); err != nil {
+		return Committed{}, err
+	}
+	var entry *PreparedEntry
+	if !o.Target().IsRoot() {
+		var expected domain.EntryToken
+		if cur.entry != nil {
+			expected = cur.entry.Token()
+		}
+		entry, err = NewWriteEntry(u.tx.t, u.tx.b, u.blobs, u.clock, u.cfg).Prepare(ctx, WriteRequest{
+			Actor: userOf(o.Owner()), Path: o.Target(), Data: data, MediaType: o.Declared().MediaType, Expected: expected,
+		})
+		if err != nil {
+			return Committed{}, err
+		}
+	}
+	err = u.tx.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		if err := u.tx.b.Bind(ctx, tx).Apply(Changes{Objects: []ObjectWrite{{Obj: o, Expected: v}}}); err != nil {
+			return err
+		}
+		if entry != nil {
+			return entry.ApplyIn(ctx, tx)
+		}
+		return nil
+	})
+	if err != nil {
+		return Committed{}, err
+	}
+	return Committed{Object: metaOf(o)}, nil
+}

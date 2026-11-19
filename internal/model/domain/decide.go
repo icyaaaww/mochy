@@ -1,0 +1,164 @@
+package domain
+
+// Verdict is what one failed model call leads to.
+type Verdict int
+
+const (
+	// End ends the call with its error: nothing a retry or another channel
+	// can change (a stop, a request that cannot be built, a request too
+	// long for the window).
+	End Verdict = iota
+	// Retry calls the same channel again after a backoff.
+	Retry
+	// Switch gives the channel up and moves the call to the next one.
+	Switch
+	// Stop gives the channel up and ends the run on it: switching by hand
+	// without the user's word, or no channel left.
+	Stop
+)
+
+// FallbackReason is why a call left a channel, as provider_fallback names it.
+type FallbackReason string
+
+const (
+	ReasonRetriesExhausted  FallbackReason = "retries_exhausted"
+	ReasonSkipped           FallbackReason = "skipped"
+	ReasonDecryptFailed     FallbackReason = "decrypt_failed"
+	ReasonModelCreateFailed FallbackReason = "model_create_failed"
+	// ReasonChannelUnavailable: the channel the branch recorded can no
+	// longer serve (deleted, disabled, unbound).
+	ReasonChannelUnavailable FallbackReason = "channel_unavailable"
+	// ReasonCreditsExhausted: the owner's balance on the channel is used
+	// up; no retry adds to it.
+	ReasonCreditsExhausted FallbackReason = "credits_exhausted"
+	// ReasonPrivateNetwork: the deployment refuses to dial the channel's
+	// address (a private network in the cloud form) on every attempt.
+	ReasonPrivateNetwork FallbackReason = "private_network"
+	// ReasonMachineUnavailable: the user's computer the channel sends from
+	// could not send on any retry (offline, revoked, a client too old, at
+	// its limit).
+	ReasonMachineUnavailable FallbackReason = "machine_unavailable"
+)
+
+// StopKind is how a run stopped on its channels, as run_stopped names it.
+type StopKind string
+
+const (
+	// StopChannelFailed: switching by hand, the channel is spent and another
+	// is left; the run waits for the user to switch.
+	StopChannelFailed StopKind = "channel_failed"
+	// StopAllChannels: no channel is left after the ones the call tried.
+	StopAllChannels StopKind = "all_channels_failed"
+)
+
+// Failure is what one failed call says about itself.
+type Failure struct {
+	Class FailureClass
+	// Setup is a channel that cannot serve for a cause no retry changes:
+	// a key that does not decrypt, a client that cannot be built.
+	Setup FallbackReason
+	// Local is a request that failed before any round trip, in a way no
+	// channel changes (an image that cannot be read, a request the SDK
+	// cannot build).
+	Local bool
+	// LinkRefused is an upstream that could not fetch a signed image link.
+	LinkRefused bool
+	// Skipped is the user's switch away from the channel, during the wait
+	// before a retry or the call itself.
+	Skipped bool
+	// Infra is this deployment's own storage failing before the request
+	// was sent (the usage row or the balance could not be read): the
+	// channel is not at fault, so it is retried but never given up or
+	// blamed.
+	Infra bool
+	// Path is a failure of where the request is sent from, not of the
+	// channel, and why the call leaves once its retries are spent: the
+	// user's computer could not send (ReasonMachineUnavailable) or lost
+	// the exchange (ReasonRetriesExhausted). Every channel sent from there
+	// fails with it, and none is blamed.
+	Path FallbackReason
+}
+
+// Chain is the call's place on its channels when it failed.
+type Chain struct {
+	// Calls is how many calls the channel failed in a row, this one
+	// included; Budget its retries (RetryBudget).
+	Calls, Budget int
+	// Manual: the user switches channels by hand.
+	Manual bool
+	// Next: there is a channel to move to (the one a switch names, or the
+	// next from the top not spent).
+	Next bool
+}
+
+// Decision is the one answer to a failed model call.
+type Decision struct {
+	Verdict Verdict
+	// Inline: the retry sends the call's images inline, the upstream could
+	// not fetch their links.
+	Inline bool
+	// Blame: the channel's retries were spent on its own failures, which
+	// makes it suspect for SuspectWindow. A skip is the user's word; a
+	// failed path is not the channel's.
+	Blame bool
+	// Path: giving the channel up gives up every channel sent from the
+	// same place with it (SentFrom).
+	Path   bool
+	Reason FallbackReason
+	Stop   StopKind
+}
+
+// Decide is the decision after a failed model call, the only place that
+// judges one. Every failure a retry might fix is retried: a relay passes on
+// an upstream's "no balance" or "banned" that another upstream may not
+// have, and some upstreams fail a request at random (glm's "tools[0].name
+// is invalid"). Only a stop, a request that cannot be built, a request
+// too long for the window and storage that stays down end the call, and
+// only a key or client that cannot work, or a balance used up, gives the
+// channel up at once. An overflow is the run's to answer by compacting its
+// context, not the channel's failure: it is not retried, counted or
+// blamed. A failed path (the user's computer) is retried like any failure
+// (it may come back), then gives up every channel sent from it, blaming
+// none; Next must then name a channel sent from elsewhere.
+// A channel given up moves the call on by itself, or by hand on the user's
+// word; otherwise the run stops on it.
+func Decide(f Failure, c Chain) Decision {
+	if f.Class == FailCanceled || f.Class == FailContextOverflow || f.Local {
+		return Decision{Verdict: End}
+	}
+	if !f.Skipped && f.Setup == "" && c.Calls <= c.Budget {
+		return Decision{Verdict: Retry, Inline: f.LinkRefused}
+	}
+	if f.Infra && !f.Skipped {
+		return Decision{Verdict: End}
+	}
+	path := f.Path != "" && !f.Skipped
+	d := Decision{Verdict: Switch, Blame: !f.Skipped && !path, Path: path, Reason: ReasonRetriesExhausted}
+	switch {
+	case f.Skipped:
+		d.Reason = ReasonSkipped
+	case f.Setup != "":
+		d.Reason = f.Setup
+	case path:
+		d.Reason = f.Path
+	}
+	switch {
+	case !c.Next:
+		d.Verdict, d.Stop = Stop, StopAllChannels
+	case c.Manual && !f.Skipped:
+		d.Verdict, d.Stop = Stop, StopChannelFailed
+	}
+	return d
+}
+
+// SentFrom is the HealthKeys of the candidates sent from loc, the ones a
+// failed path gives up together.
+func SentFrom(cs []Candidate, loc Location) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range cs {
+		if c.Location == loc {
+			out[c.HealthKey()] = true
+		}
+	}
+	return out
+}

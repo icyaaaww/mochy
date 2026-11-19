@@ -1,0 +1,254 @@
+import { test, expect, type Page } from './fixtures/cdp'
+import { installAgentApi } from './fixtures/agent-api'
+
+// With 停顿提示 on, waiting dots trail the reply only while the connected stream
+// shows nothing new and something is still to come: never while text types out or
+// a round is still open, never once the final reply is out, gone the moment output
+// resumes. Events follow the backend: TEXT_MESSAGE_END closes a round after its
+// tool calls.
+
+type Step = { wait: number; event: Record<string, unknown> }
+const text = (delta: string) => ({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta })
+const run = { threadId: 'tree_tree-a', runId: 'run-stall' }
+const call = (id: string, parent: string, cmd: string): Step[] => [
+  {
+    wait: 0,
+    event: {
+      type: 'TOOL_CALL_START',
+      toolCallId: id,
+      toolCallName: 'exec_command',
+      parentMessageId: parent,
+    },
+  },
+  { wait: 30, event: { type: 'TOOL_CALL_ARGS', toolCallId: id, delta: JSON.stringify({ cmd }) } },
+  { wait: 30, event: { type: 'TOOL_CALL_END', toolCallId: id } },
+]
+const result = (id: string, content: string): Step => ({
+  wait: 300,
+  event: { type: 'TOOL_CALL_RESULT', toolCallId: id, messageId: `r-${id}`, content },
+})
+const script: Step[] = [
+  { wait: 0, event: { type: 'RUN_STARTED', ...run, sessionId: 'tree-a', mode: 'agent' } },
+  { wait: 50, event: { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' } },
+  ...Array.from({ length: 30 }, (_, i) => ({ wait: 60, event: text(`token${i} `) })),
+  // The model thinks before its tool call: the round is still open, its cursor speaks.
+  { wait: 2500, event: { type: '__MARK', name: 'pauseOver' } },
+  ...call('c1', 'm1', 'pwd'),
+  { wait: 0, event: { type: 'TEXT_MESSAGE_END', messageId: 'm1' } },
+  result('c1', '/workspace'),
+  // Gap 1: the next round is slow. It opens with a tool.
+  { wait: 2500, event: { type: '__MARK', name: 'round2' } },
+  ...call('c2', 'm2', 'ls'),
+  result('c2', 'README.md'),
+  // Gap 2: the next round is slow again. It is the final reply.
+  { wait: 2500, event: { type: 'TEXT_MESSAGE_START', messageId: 'm3', role: 'assistant' } },
+  { wait: 0, event: { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm3', delta: 'Done.' } },
+  { wait: 0, event: { type: 'TEXT_MESSAGE_END', messageId: 'm3' } },
+  // The run's bookkeeping after its last round: no dots for it.
+  { wait: 2200, event: { type: 'RUN_FINISHED', ...run } },
+]
+
+const ts = '2026-09-24T00:00:00Z'
+const agent = { model: 'model-a', mode: 'agent', created_at: ts }
+const before = [
+  { id: 10, role: 'user', content: 'Question tree-a', created_at: ts },
+  { id: 11, role: 'assistant', content: 'Answer tree-a', ...agent },
+]
+const fn = (id: string, cmd: string) => ({
+  id,
+  type: 'function',
+  function: { name: 'exec_command', arguments: JSON.stringify({ cmd }) },
+})
+// What the session holds once the run is over: the page reloads it then.
+const after = [
+  ...before,
+  { id: 12, role: 'user', content: 'go', created_at: ts },
+  {
+    id: 13,
+    role: 'assistant',
+    content: Array.from({ length: 30 }, (_, i) => `token${i} `).join(''),
+    ...agent,
+    extra: { _message_uid: 'm1' },
+    tool_calls: [fn('c1', 'pwd')],
+  },
+  { id: 14, role: 'tool', tool_call_id: 'c1', content: '/workspace', created_at: ts },
+  {
+    id: 15,
+    role: 'assistant',
+    content: '',
+    ...agent,
+    extra: { _message_uid: 'm2' },
+    tool_calls: [fn('c2', 'ls')],
+  },
+  { id: 16, role: 'tool', tool_call_id: 'c2', content: 'README.md', created_at: ts },
+  { id: 17, role: 'assistant', content: 'Done.', ...agent, extra: { _message_uid: 'm3' } },
+]
+
+async function open(page: Page) {
+  await installAgentApi(page)
+  let over = false
+  await page.exposeFunction('__runOver', () => (over = true))
+  await page.route('**/api/v1/sessions/tree-a', (route) =>
+    route.fulfill({ json: { messages: over ? after : before } })
+  )
+  await page.addInitScript((steps: Step[]) => {
+    localStorage.setItem('eino_flow_ui:v1:stall_indicator', 'true')
+    // Per frame: is the pill on screen, has the tool's row appeared, and the
+    // geometry of the pill and of each next reply's bubble once it mounts.
+    type Box = { x: number; y: number; w: number; h: number }
+    const log: { at: number; shown: boolean }[] = []
+    const w = window as unknown as {
+      __pill: typeof log
+      __toolShownAt?: number
+      __lastPill?: Box
+      __opened: Record<string, { pill: Box; frames: Box[] }>
+    }
+    w.__pill = log
+    w.__opened = {}
+    const box = (el: Element): Box => {
+      const r = el.getBoundingClientRect()
+      return { x: r.left, y: r.top, w: r.width, h: r.height }
+    }
+    const bubbleOf = (selector: string) =>
+      document.querySelector(selector)?.closest('.ai-bubble') ?? null
+    const watched: Record<string, string> = {
+      tool: '[data-tool-ids="c2"]',
+      text: '[data-message-id="m3"]',
+    }
+    const sample = () => {
+      const now = performance.now()
+      const pill = document.querySelector('[data-stall-indicator]')
+      const shown = !!pill
+      if (log.at(-1)?.shown !== shown) log.push({ at: now, shown })
+      if (w.__toolShownAt === undefined && document.querySelector(watched.tool!))
+        w.__toolShownAt = now
+      for (const [name, selector] of Object.entries(watched)) {
+        const bubble =
+          name === 'text'
+            ? document.querySelector(selector)?.querySelector('.ai-bubble')
+            : bubbleOf(selector)
+        if (!bubble) continue
+        w.__opened[name] ??= { pill: w.__lastPill!, frames: [] }
+        if (w.__opened[name]!.frames.length < 40) w.__opened[name]!.frames.push(box(bubble))
+      }
+      if (pill) w.__lastPill = box(pill)
+    }
+    // Read each frame after it painted (rAF runs before layout and ResizeObserver
+    // corrections; a task queued from it runs after the frame).
+    const channel = new MessageChannel()
+    channel.port1.onmessage = sample
+    const tick = () => {
+      channel.port2.postMessage(0)
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+    const realFetch = window.fetch.bind(window)
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (!new URL(url, location.href).pathname.endsWith('/api/v1/chat'))
+        return realFetch(input, init)
+      const encoder = new TextEncoder()
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          for (const step of steps) {
+            await new Promise((resolve) => setTimeout(resolve, step.wait))
+            if (step.event.type === '__MARK') {
+              ;(window as unknown as Record<string, number>)[`__${step.event.name}`] =
+                performance.now()
+              continue
+            }
+            if (step.event.type === 'RUN_FINISHED')
+              await (window as unknown as { __runOver: () => Promise<void> }).__runOver()
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(step.event)}\n\n`))
+          }
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+          controller.close()
+        },
+      })
+      return Promise.resolve(
+        new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+      )
+    }
+  }, script)
+  await page.goto('/chat/c/tree-a')
+  await expect(page.getByTestId('responder')).toBeVisible()
+}
+
+type Box = { x: number; y: number; w: number; h: number }
+const pillLog = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as {
+      __pill: { at: number; shown: boolean }[]
+      __pauseOver: number
+      __round2: number
+      __toolShownAt: number
+      __opened: Record<string, { pill: Box; frames: Box[] }>
+    }
+    return {
+      log: w.__pill,
+      pauseOver: w.__pauseOver,
+      round2: w.__round2,
+      toolShownAt: w.__toolShownAt,
+      opened: w.__opened,
+    }
+  })
+
+test('dots fill the silent gaps of a connected run and nothing else', async ({ page }) => {
+  await open(page)
+  await page.getByRole('textbox', { name: '消息', exact: true }).fill('go')
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+
+  const pill = page.locator('[data-stall-indicator]')
+  // Gap 1 (after the first tool's result) and gap 2 (after the second's).
+  await expect(pill).toHaveCount(1, { timeout: 9000 })
+  await expect(pill.locator('[role="status"]')).toHaveAttribute('aria-label', '正在生成')
+  // The pill shows its three dots, not an empty bubble.
+  const dots = await pill.locator('[role="status"] span').evaluateAll((spans) =>
+    spans.map((span) => {
+      const { width, height } = span.getBoundingClientRect()
+      return { width, height }
+    })
+  )
+  expect(dots).toHaveLength(3)
+  for (const dot of dots) {
+    expect(dot.width).toBeGreaterThan(0)
+    expect(dot.height).toBeGreaterThan(0)
+  }
+  await expect(pill).toHaveCount(0, { timeout: 4000 })
+  await expect(pill).toHaveCount(1, { timeout: 4000 })
+  await expect(page.locator('[data-message-id] [data-stall-indicator]')).toHaveCount(1)
+  // The final reply arrives; the run is still closing for 2s, and no dots follow it.
+  await expect(
+    page.locator('[data-keyboard-content]').getByText('Done.', { exact: true })
+  ).toBeVisible({ timeout: 6000 })
+  await page.waitForTimeout(1500)
+  await expect(pill).toHaveCount(0)
+
+  const { log, pauseOver, round2, toolShownAt, opened } = await pillLog(page)
+  const shownAt = log.filter((entry) => entry.shown).map((entry) => entry.at)
+  // Exactly the two gaps: not while the first round's text paused before its tool,
+  // not while the final reply's run closed.
+  expect(shownAt).toHaveLength(2)
+  expect(shownAt[0]!).toBeGreaterThan(pauseOver)
+  expect(shownAt[0]!).toBeLessThan(round2)
+  // It gave way in the frame the next round's tool row appeared (same frames sampled).
+  const hiddenAt = log.filter((entry) => !entry.shown).map((entry) => entry.at)
+  expect(hiddenAt.find((at) => at > shownAt[0]!)).toBe(toolShownAt)
+
+  // Each next reply opens from the dots: its first frame is the pill, then it grows
+  // to its own size over several frames instead of appearing at it.
+  for (const name of ['tool', 'text']) {
+    const { pill, frames } = opened[name]!
+    const first = frames[0]!
+    const widest = Math.max(...frames.map((f) => f.w))
+    expect(Math.abs(first.x - pill.x), `${name} x`).toBeLessThanOrEqual(1)
+    expect(Math.abs(first.y - pill.y), `${name} y`).toBeLessThanOrEqual(1)
+    expect(Math.abs(first.w - pill.w), `${name} w`).toBeLessThanOrEqual(1)
+    expect(Math.abs(first.h - pill.h), `${name} h`).toBeLessThanOrEqual(1)
+    expect(widest, `${name} grows`).toBeGreaterThan(pill.w + 20)
+    const growing = frames.filter((f) => f.w > pill.w + 1 && f.w < widest - 1)
+    // A frame between the dots and full size: it grew, it did not jump (a loaded
+    // machine drops frames from the 220ms morph, so one is all a run can promise).
+    expect(growing.length, `${name} in-between frames`).toBeGreaterThanOrEqual(1)
+  }
+})

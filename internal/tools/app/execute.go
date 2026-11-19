@@ -1,0 +1,98 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/tools/domain"
+)
+
+var errNotInvokable = errors.New("tools: tool has no way to run")
+
+// Execute is the base toolrt.Exec. It admits the call against the round's
+// tools (reassembled from the Scope's Selection and World), checks the
+// tool's needs, runs it by shape and fits the result for the model. A
+// yieldable call that runs in this process may go to the background
+// (detach).
+func (c *Catalog) Execute(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+	if err := context.Cause(ctx); err != nil {
+		return toolrt.Outcome{}, err
+	}
+	inv.Args = domain.CallArgs(inv.Args)
+	e, err := domain.Admit(domain.Select(c.reg, inv.Selection), inv.Name, inv.Args)
+	if err != nil {
+		return callError(e.Traits, err), nil
+	}
+	if err := domain.RequireNeeds(e.Traits, c.caps(inv.World)); err != nil {
+		return errorOutcome(err), nil
+	}
+	t := c.tools[e.Name]
+	run := func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		o, err := c.run(ctx, t, e.Traits, inv)
+		if err != nil {
+			return o, err
+		}
+		if !e.Traits.NoSpill {
+			o = shape(ctx, e.Name, inv.World, inv.Exec, o)
+		}
+		return noteCreated(e.Name, inv.World, o), nil
+	}
+	if detachable(t, e.Traits, inv) {
+		return c.detach(ctx, inv, run)
+	}
+	return run(ctx, inv)
+}
+
+func (c *Catalog) run(ctx context.Context, t toolrt.Tool, tr tool.Traits, inv toolrt.Invocation) (toolrt.Outcome, error) {
+	switch t := t.(type) {
+	case toolrt.Intent:
+		return intent(ctx, t, inv)
+	case toolrt.Resumable:
+		return c.resume(ctx, t, tr, inv)
+	case fileTool:
+		return t.execute(ctx, inv.Scope, inv.Args)
+	case envTool:
+		return t.execute(ctx, inv.Scope, inv.Args)
+	case webTool:
+		return t.execute(ctx, inv.Scope, inv.Args)
+	case outcomeTool:
+		return t.run(ctx, inv.Scope, inv.Args)
+	case einotool.InvokableTool:
+		out, err := t.InvokableRun(ctx, inv.Args, toolrt.WithScope(inv.Scope))
+		if err != nil {
+			return settle(ctx, err)
+		}
+		if err := context.Cause(ctx); err != nil && !stopped(ctx) {
+			return toolrt.Outcome{}, err
+		}
+		return textOutcome(out), nil
+	}
+	return errorOutcome(errNotInvokable), nil
+}
+
+func callError(tr tool.Traits, err error) toolrt.Outcome {
+	o := errorOutcome(err)
+	if tr.Defers == tool.DeferSessionMessage {
+		o.Result.Parts[0].Text = toolrt.MessageFailure(err)
+	}
+	return o
+}
+
+// intent only encodes; it accepts nothing but a question or a delegation.
+func intent(ctx context.Context, t toolrt.Intent, inv toolrt.Invocation) (toolrt.Outcome, error) {
+	d, err := t.Intent(ctx, inv.Scope, inv.Args)
+	if err != nil {
+		if ctx.Err() == nil && t.Traits().Defers == tool.DeferSessionMessage {
+			return callError(t.Traits(), err), nil
+		}
+		return settle(ctx, err)
+	}
+	if d.Kind != tool.DeferQuestion && d.Kind != tool.DeferDelegation && d.Kind != tool.DeferSessionMessage {
+		return errorOutcome(fmt.Errorf("tools: intent returned a %q deferral", d.Kind)), nil
+	}
+	return toolrt.Outcome{Deferred: &d}, nil
+}

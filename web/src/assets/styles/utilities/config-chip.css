@@ -1,0 +1,54 @@
+/* Composer config chips (model, capabilities, machine mount): one 24px r8 shape on
+ * the neutral fill, so the row reads as one control strip. */
+.config-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--fill-1);
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.config-chip:hover,
+.config-chip[aria-expanded='true'] {
+  background: var(--fill-2);
+  color: var(--ink);
+}
+.config-chip > svg:last-child {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+@media (max-width: 767px) {
+  .config-chip {
+    gap: 4px;
+    padding: 0 6px;
+  }
+}
+/* Below a 608px chat window (the container) the full chips leave the model pill too
+ * little room, so each chip keeps only its value: a count, or a lamp for a mounted computer. */
+.config-chip-lamp {
+  display: none;
+}
+@container (max-width: 607px) {
+  .config-chip-text {
+    display: none;
+  }
+  .config-chip-lamp {
+    display: block;
+  }
+}
+/* 320pt (iPhone SE with display zoom): the chevrons go too, or the model pill can't
+ * keep its own avatar and chevron inside. The chip fill still marks them as menus. */
+@container (max-width: 359px) {
+  .config-chip > svg:last-child {
+    display: none;
+  }
+}

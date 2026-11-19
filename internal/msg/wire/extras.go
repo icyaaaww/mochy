@@ -1,0 +1,154 @@
+package wire
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+// PrivateOriginPrefix marks provider state that only the model runtime may replay.
+const PrivateOriginPrefix = "private:"
+
+// Public removes private provider data from the client copy of a message.
+func (n Node) Public() Node {
+	if strings.HasPrefix(n.Extras.Origin, PrivateOriginPrefix) {
+		n.Extras = Extras{}
+	}
+	return n
+}
+
+// Extras are provider-specific values a model returned with a message,
+// stored by key as the codec registered for that key encoded them. Origin
+// names the model endpoint that produced them; they are only sent back to
+// the same origin. Domains keep Extras without reading them.
+type Extras struct {
+	Origin string                     `json:"origin,omitempty"`
+	Values map[string]json.RawMessage `json:"values,omitempty"`
+}
+
+// Codec stores one Extra key. Encode turns the in-memory value into JSON;
+// Decode turns it back into the value the provider adapter expects.
+type Codec struct {
+	Encode func(v any) (json.RawMessage, error)
+	Decode func(b json.RawMessage) (any, error)
+}
+
+// JSONCodec stores values of type T with encoding/json.
+func JSONCodec[T any]() Codec {
+	return Codec{
+		Encode: func(v any) (json.RawMessage, error) {
+			t, ok := v.(T)
+			if !ok {
+				return nil, fmt.Errorf("wire: extra value is %T, want %T", v, *new(T))
+			}
+			return json.Marshal(t)
+		},
+		Decode: func(b json.RawMessage) (any, error) {
+			var t T
+			err := json.Unmarshal(b, &t)
+			return t, err
+		},
+	}
+}
+
+var ErrDuplicateExtra = errors.New("wire: extra key already registered")
+
+// Registry is the one table of Extra codecs, filled at startup by the model
+// adapters and shared by everything that converts history. Keys nobody
+// registered are dropped and counted, never stored blind; a key dropped on
+// write is lost for good, so it also goes to the OnWriteDrop hook. Safe for
+// concurrent use.
+type Registry struct {
+	mu        sync.RWMutex
+	codecs    map[string]Codec
+	writeDrop func(origin, key string)
+	dropped   atomic.Int64
+}
+
+func NewRegistry() *Registry { return &Registry{codecs: map[string]Codec{}} }
+
+func (r *Registry) Register(key string, c Codec) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.codecs[key]; ok {
+		return fmt.Errorf("%w: %q", ErrDuplicateExtra, key)
+	}
+	r.codecs[key] = c
+	return nil
+}
+
+// OnWriteDrop sets f to receive each key dropped on write, with the origin
+// of the message it came with. host/wire sets it to a warning log.
+func (r *Registry) OnWriteDrop(f func(origin, key string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.writeDrop = f
+}
+
+// Dropped is how many unregistered keys were discarded so far.
+func (r *Registry) Dropped() int64 { return r.dropped.Load() }
+
+// DropWritten counts key, of a message from origin, discarded on write
+// because no codec covers it, and reports it to the OnWriteDrop hook.
+func (r *Registry) DropWritten(origin, key string) {
+	r.dropped.Add(1)
+	r.mu.RLock()
+	f := r.writeDrop
+	r.mu.RUnlock()
+	if f != nil {
+		f(origin, key)
+	}
+}
+
+func (r *Registry) codec(key string) (Codec, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	c, ok := r.codecs[key]
+	return c, ok
+}
+
+// Encode stores the registered keys of values; the others are dropped.
+func (r *Registry) Encode(origin string, values map[string]any) (Extras, error) {
+	x := Extras{Origin: origin}
+	for k, v := range values {
+		c, ok := r.codec(k)
+		if !ok {
+			r.DropWritten(origin, k)
+			continue
+		}
+		b, err := c.Encode(v)
+		if err != nil {
+			return Extras{}, fmt.Errorf("wire: encode extra %q: %w", k, err)
+		}
+		if x.Values == nil {
+			x.Values = map[string]json.RawMessage{}
+		}
+		x.Values[k] = b
+	}
+	return x, nil
+}
+
+// Decode restores the values of x whose key is registered; a key that is no
+// longer registered is dropped and counted, its bytes still stored.
+func (r *Registry) Decode(x Extras) (map[string]any, error) {
+	var out map[string]any
+	for k, b := range x.Values {
+		c, ok := r.codec(k)
+		if !ok {
+			r.dropped.Add(1)
+			continue
+		}
+		v, err := c.Decode(b)
+		if err != nil {
+			return nil, fmt.Errorf("wire: decode extra %q: %w", k, err)
+		}
+		if out == nil {
+			out = map[string]any{}
+		}
+		out[k] = v
+	}
+	return out, nil
+}

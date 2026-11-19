@@ -1,0 +1,268 @@
+{
+ "data": [
+  {
+   "model_id": "auto",
+   "model_name": "Auto",
+   "developer_id": 12,
+   "desc": "AIHubMix Smart Router: Fill in the model name as auto, and the gateway will automatically select the optimal model based on the request content;\n\nThe auto without a suffix uses the default strategy cost_optimized. You can explicitly specify the focus using auto:<strategy>, such as auto (= auto:cost_optimized) cost priority: choose the cheapest as long as the capability meets the standard; auto:balanced balanced: considers capability / cost / latency\n\nauto:quality_first quality priority: prioritize selecting the strongest capability for complex reasoning and critical outputs\n\nauto:latency_critical low latency priority: prioritize selecting the fastest response",
+   "pricing": {
+    "input": 2,
+    "output": 2
+   },
+   "pricing_source": "legacy_ratio",
+   "has_zdr_provider": false,
+   "types": "llm",
+   "features": "thinking,web,deepsearch,tools,function_calling,structured_outputs,long_context",
+   "input_modalities": "text,audio,image,video",
+   "endpoints": "",
+   "max_output": 0,
+   "context_length": 1000000,
+   "release_date": "2024-01-01",
+   "last_updated": "2024-01-01",
+   "output_modalities": "text",
+   "reasoning": true,
+   "tool_call": true,
+   "schema_checked": false,
+   "retire_stage": "active"
+  },
+  {
+   "model_id": "gpt-6.1-terra",
+   "model_name": "GPT 6.1 Terra",
+   "developer_id": 12,
+   "desc": "GPT-6.1 Terra is OpenAI’s multimodal reasoning model, supporting text and image inputs for tasks such as product photo matching, technical drawing interpretation, application interface interaction, and text drafting and revision. It combines speed and efficiency with visual reasoning, precise computer use, and clear, natural writing.",
+   "pricing": {
+    "cache_read": 0.05,
+    "input": 1,
+    "output": 5
+   },
+   "pricing_source": "legacy_ratio",
+   "has_zdr_provider": false,
+   "types": "llm",
+   "features": "",
+   "input_modalities": "text,image",
+   "endpoints": "",
+   "max_output": 128000,
+   "context_length": 1050000,
+   "release_date": "2026-10-26",
+   "last_updated": "2026-10-26",
+   "output_modalities": "text",
+   "reasoning": true,
+   "reasoning_options": [
+    {
+     "type": "effort",
+     "values": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "default": "medium"
+    }
+   ],
+   "vendor": "openai",
+   "schema_checked": false,
+   "retire_stage": "active"
+  },
+  {
+   "model_id": "embed-v-4-0",
+   "model_name": "Embed V 4.0",
+   "developer_id": 6,
+   "desc": "Cohere’s Embed 4 is a multilingual multimodal embedding model. It is capable of transforming different modalities such as images, texts, and interleaved images and texts into a single vector representation. Embed 4 offers state-of-the-art performance across all modalities (texts, images, interleaved texts and image) and in both English and multilingual settings. Embed 4 supports a 128k context length and an images can have a maximum of 2MM pixels.",
+   "pricing": {
+    "input": 0.12,
+    "output": 0
+   },
+   "pricing_source": "billing_config",
+   "pricing_lines": [
+    {
+     "billable": "completion_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 0,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "input_image_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 0.4704,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "prompt_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 0.12,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": -1
+     }
+    }
+   ],
+   "has_zdr_provider": false,
+   "types": "embedding",
+   "features": "",
+   "input_modalities": "text,image",
+   "endpoints": "",
+   "max_output": 0,
+   "context_length": 128000,
+   "schema_checked": false,
+   "retire_stage": "active"
+  },
+  {
+   "model_id": "gemini-2.5-pro-search",
+   "model_name": "Gemini 2.5 Pro Search",
+   "developer_id": 8,
+   "desc": "gemini-2.5-pro-search integrates Google's official search functionality; the search feature will have an additional separate fee log directly incorporated into the scoring, with detailed logs not displayed; this will be fixed and displayed later; only supports OpenAI-compatible formats for invocation, does not support Gemini SDK; for Gemini's native SDK, please set parameters directly using the official search parameters.",
+   "pricing": {
+    "cache_read": 0.125,
+    "input": 1.25,
+    "output": 10,
+    "tiers": [
+     {
+      "cache_read": 0.25,
+      "input": 2.5,
+      "output": 15,
+      "tier": {
+       "size": 200000,
+       "type": "context"
+      }
+     }
+    ]
+   },
+   "pricing_source": "billing_config",
+   "pricing_lines": [
+    {
+     "billable": "cache_storage_hours",
+     "unit": "million_tokens_hour",
+     "cost_usd": 4.5,
+     "source": "billing_config"
+    },
+    {
+     "billable": "cached_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 0.125,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": 200000
+     }
+    },
+    {
+     "billable": "cached_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 0.25,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier2",
+      "min_tokens": 200001,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "completion_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 10,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": 200000
+     }
+    },
+    {
+     "billable": "completion_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 15,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier2",
+      "min_tokens": 200001,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "prompt_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 1.25,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": 200000
+     }
+    },
+    {
+     "billable": "prompt_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 2.5,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier2",
+      "min_tokens": 200001,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "web_search_requests",
+     "unit": "request",
+     "cost_usd": 0.035,
+     "source": "billing_config"
+    }
+   ],
+   "has_zdr_provider": false,
+   "types": "llm,search",
+   "features": "thinking,web,tools,function_calling,structured_outputs,long_context",
+   "input_modalities": "text,image,video,audio,pdf",
+   "endpoints": "",
+   "max_output": 65536,
+   "context_length": 1048576,
+   "release_date": "2025-06-17",
+   "last_updated": "2025-06-17",
+   "output_modalities": "text",
+   "reasoning": true,
+   "tool_call": true,
+   "reasoning_options": [
+    {
+     "type": "effort",
+     "values": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+     ],
+     "default": "medium"
+    },
+    {
+     "type": "budget_tokens"
+    }
+   ],
+   "vendor": "google",
+   "variant_of": "gemini-2.5-pro",
+   "variant_kind": "mode-preset",
+   "open_weights": false,
+   "schema_checked": false,
+   "retire_stage": "active"
+  }
+ ],
+ "message": "",
+ "success": true
+}

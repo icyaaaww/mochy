@@ -1,0 +1,38 @@
+@plugin "@tailwindcss/typography";
+
+/* ============================================================================
+ * Custom Utilities
+ * ========================================================================== */
+
+@utility h-app {
+  height: 100%;
+}
+
+/* --- Input field ---------------------------------------------------------- *
+ * At rest a quiet fill, no outline; focused it lifts to the field color with a
+ * 1px mark edge and a soft 3px halo.                                          */
+@utility surface-input {
+  background-color: var(--fill-1);
+  border: 1px solid transparent;
+  &:focus-visible {
+    outline: none;
+    background-color: var(--field);
+    box-shadow:
+      inset 0 0 0 1px var(--mark),
+      0 0 0 3px var(--fill-1);
+  }
+}
+
+/* --- Header controls draw no backing of their own: the chat title bar's one strip
+ * (.chat-header-backdrop) is the only layer behind them. */
+@utility header-chip {
+  position: relative;
+}
+
+/* --- no-shadow accessibility/preference escape hatch (kept as-is) --------- */
+html.no-shadow :is(.shadow-0, .shadow-1, .shadow-2, .shadow-bubble) {
+  box-shadow: none !important;
+}
+html.no-shadow :is(.hover\:shadow-0, .hover\:shadow-1):hover {
+  box-shadow: none !important;
+}

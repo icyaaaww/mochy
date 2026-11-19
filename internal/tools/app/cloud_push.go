@@ -1,0 +1,279 @@
+package app
+
+import (
+	"archive/tar"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
+
+	"github.com/mochyai/mochy/internal/execenv"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/tools/domain"
+)
+
+// push copies the world's file or folder at src to the cloud at dest
+// (default: src with /cloud/ taken off), skipping files already there.
+func (x *transfer) push(src, dest string) (PushOutput, error) {
+	if !domain.SafeCloudPath(src) {
+		return PushOutput{}, domain.UnsafePathError(src)
+	}
+	cloudDest := domain.PushDest(src, dest)
+	if err := x.worldFS(); err != nil {
+		return PushOutput{}, err
+	}
+	t, err := x.fs.Resolve(x.ctx, src)
+	if err != nil {
+		return PushOutput{}, err
+	}
+	st, err := x.fs.Stat(x.ctx, t)
+	if err != nil {
+		return PushOutput{}, fmt.Errorf("stat %s: %w", src, err)
+	}
+	destDir, err := cloudPrefix(cloudDest)
+	if err != nil {
+		return PushOutput{}, err
+	}
+	if !st.IsDir && destDir.IsRoot() {
+		return PushOutput{}, fmt.Errorf("%w: a file needs a cloud path", filesdomain.ErrInvalidPath)
+	}
+	remotes := map[string]filesdomain.EntryView{}
+	err = x.d.Space.Walk(x.ctx, x.sc.Owner, destDir, func(e filesdomain.EntryView) error {
+		if st.IsDir != (e.Path == destDir) {
+			remotes[e.Path.String()] = e
+		}
+		return nil
+	})
+	if err != nil {
+		return PushOutput{}, fmt.Errorf("list cloud files: %w", err)
+	}
+	tr, streams := x.fs.(execenv.Trees)
+	if streams {
+		err = x.streamPush(tr, t, st, cloudDest, remotes)
+	}
+	if !streams || errors.Is(err, execenv.ErrUnsupported) {
+		err = x.batchPush(t, st, cloudDest, remotes)
+	}
+	if err != nil {
+		return PushOutput{}, err
+	}
+	s := &x.stats
+	return PushOutput{CloudPath: cloudDest, New: s.added, Updated: s.updated, Unchanged: s.unchanged,
+		Details: domain.TransferDetails(s.details, len(s.details))}, nil
+}
+
+// cloudPath is the cloud path of rel below dest.
+func cloudPath(dest, rel string) (filesdomain.Path, error) {
+	return filesdomain.ParsePath(domain.JoinCloud(dest, rel))
+}
+
+// put uploads data to the cloud path p, recording it.
+func (x *transfer) put(ctx context.Context, p filesdomain.Path, name string, data []byte, update bool) error {
+	if _, err := x.d.Space.Put(ctx, x.sc.Owner, p, data, domain.UploadMediaType(name, data)); err != nil {
+		return fmt.Errorf("upload %s: %w", p, err)
+	}
+	x.stats.record(update, p.String())
+	x.progress.add(1, int64(len(data)))
+	return nil
+}
+
+// pushProgress sizes a push up front: the archive reveals its entries only
+// as they come, so a folder takes one listing more.
+func (x *transfer) pushProgress(t execenv.Target, st execenv.Info) {
+	if !st.IsDir {
+		x.progress = newProgress(x.sc, x.d.Clock, 1, st.Size)
+		return
+	}
+	locals, _, err := x.listed(t)
+	if err != nil {
+		x.progress = newProgress(x.sc, x.d.Clock, 0, 0)
+		return
+	}
+	var bytes int64
+	for _, l := range locals {
+		bytes += l.size
+	}
+	x.progress = newProgress(x.sc, x.d.Clock, len(locals), bytes)
+}
+
+// streamPush reads src as one tar archive and uploads the files whose
+// content differs from the cloud. Symbolic links, devices and entries
+// that leave the root are skipped; a hard link is uploaded as a copy of
+// its target.
+func (x *transfer) streamPush(tr execenv.Trees, t execenv.Target, st execenv.Info, dest string,
+	remotes map[string]filesdomain.EntryView) error {
+	rc, err := tr.Archive(x.ctx, t)
+	if errors.Is(err, execenv.ErrUnsupported) {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("copy from environment: %w", err)
+	}
+	defer rc.Close()
+	x.pushProgress(t, st)
+	defer x.progress.finish()
+	type seenFile struct {
+		path filesdomain.Path
+		size int64
+		sum  [sha256.Size]byte
+	}
+	seen := map[string]seenFile{}
+	var links []struct {
+		path   filesdomain.Path
+		target string
+	}
+	sem := semaphore.NewWeighted(domain.BulkMemory)
+	g, gctx := errgroup.WithContext(x.ctx)
+	g.SetLimit(domain.BulkConcurrency)
+	readErr := func() error {
+		r := tar.NewReader(rc)
+		for {
+			hdr, err := r.Next()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("read archive: %w", err)
+			}
+			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeLink {
+				continue // directories, symbolic links, devices
+			}
+			rel, ok := domain.ArchiveRel(hdr.Name, st.IsDir)
+			if !ok {
+				continue
+			}
+			p, err := cloudPath(dest, rel)
+			if err != nil {
+				return fmt.Errorf("upload %s: %w", domain.JoinCloud(dest, rel), err)
+			}
+			if hdr.Typeflag == tar.TypeLink {
+				links = append(links, struct {
+					path   filesdomain.Path
+					target string
+				}{p, hdr.Linkname})
+				continue
+			}
+			if x.tooLarge(hdr.Size) {
+				return domain.FileTooLargeTransfer(hdr.Name, hdr.Size, x.d.MaxFileSize)
+			}
+			w := domain.MemWeight(hdr.Size)
+			if sem.Acquire(gctx, w) != nil {
+				return nil // an upload failed; Wait reports it
+			}
+			data := make([]byte, hdr.Size)
+			if _, err := io.ReadFull(r, data); err != nil {
+				sem.Release(w)
+				return fmt.Errorf("read %s: %w", hdr.Name, err)
+			}
+			sum := sha256.Sum256(data)
+			seen[hdr.Name] = seenFile{path: p, size: hdr.Size, sum: sum}
+			remote, exists := remotes[p.String()]
+			if exists && remote.Size == hdr.Size && remote.Hash == filesdomain.ContentHash(sum) {
+				sem.Release(w)
+				x.stats.same()
+				x.progress.add(1, hdr.Size)
+			} else {
+				name := hdr.Name
+				g.Go(func() error {
+					defer sem.Release(w)
+					return x.put(gctx, p, path.Base(name), data, exists)
+				})
+			}
+			if !st.IsDir {
+				return nil
+			}
+		}
+	}()
+	uploadErr := g.Wait()
+	if readErr != nil {
+		return readErr
+	}
+	if uploadErr != nil {
+		return uploadErr
+	}
+	lg, lctx := errgroup.WithContext(x.ctx)
+	lg.SetLimit(domain.BulkConcurrency)
+	for _, l := range links {
+		src, ok := seen[l.target]
+		if !ok {
+			continue // the target is outside the archive or was skipped
+		}
+		remote, exists := remotes[l.path.String()]
+		if exists && remote.Size == src.size && remote.Hash == filesdomain.ContentHash(src.sum) {
+			x.stats.same()
+			x.progress.add(1, src.size)
+			continue
+		}
+		lg.Go(func() error {
+			data, err := x.readRemote(lctx, src.path)
+			if err != nil {
+				return fmt.Errorf("read link target %s: %w", src.path, err)
+			}
+			return x.put(lctx, l.path, path.Base(l.path.String()), data, exists)
+		})
+	}
+	return lg.Wait()
+}
+
+// uploadItem is a file of the world to upload to path.
+type uploadItem struct {
+	local localFile
+	path  filesdomain.Path
+}
+
+func uploadSize(it uploadItem) int64 { return it.local.size }
+
+// batchPush reads the world's files a batch at a time and uploads those
+// whose content differs. A file over the size limit, or any failure, fails
+// the push.
+func (x *transfer) batchPush(t execenv.Target, st execenv.Info, dest string, remotes map[string]filesdomain.EntryView) error {
+	locals := map[string]localFile{"": {t: t, size: st.Size}}
+	if st.IsDir {
+		var err error
+		if locals, err = x.walkDirs(t); err != nil {
+			return err
+		}
+	}
+	var items []uploadItem
+	var total int64
+	for _, rel := range sortedRels(locals) {
+		l := locals[rel]
+		if x.tooLarge(l.size) {
+			return domain.FileTooLargeTransfer(l.t.DisplayPath, l.size, x.d.MaxFileSize)
+		}
+		p, err := cloudPath(dest, rel)
+		if err != nil {
+			return fmt.Errorf("upload %s: %w", domain.JoinCloud(dest, rel), err)
+		}
+		items = append(items, uploadItem{local: l, path: p})
+		total += l.size
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	x.progress = newProgress(x.sc, x.d.Clock, len(items), total)
+	defer x.progress.finish()
+	return runBatches(x.ctx, domain.SplitBatches(items, uploadSize), uploadSize, func(ctx context.Context, batch []uploadItem) error {
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(domain.BulkConcurrency / domain.BatchConcurrency)
+		for _, it := range batch {
+			data, err := x.readLocal(it.local.t)
+			if err != nil {
+				return err
+			}
+			remote, exists := remotes[it.path.String()]
+			if exists && remote.Size == int64(len(data)) && remote.Hash == filesdomain.HashOf(data) {
+				x.stats.same()
+				x.progress.add(1, int64(len(data)))
+				continue
+			}
+			g.Go(func() error { return x.put(gctx, it.path, path.Base(it.local.t.Path), data, exists) })
+		}
+		return g.Wait()
+	})
+}

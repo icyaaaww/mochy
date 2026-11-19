@@ -1,0 +1,225 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/mochyai/mochy/internal/environment/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+	"github.com/mochyai/mochy/internal/tool"
+)
+
+// Errors of the agent's environment use cases. The tool boundary words
+// them for the model.
+var (
+	// ErrUnknownEnvironment: no machine of the caller has the ID. Someone
+	// else's, a revoked one and an unknown one read the same.
+	ErrUnknownEnvironment = errors.New("environment: no such environment")
+	// ErrMountRefused: the call's approval was refused or went unanswered.
+	ErrMountRefused = errors.New("environment: mount not approved")
+)
+
+// ErrMachineOffline reports a machine that is not connected; Name is its
+// stored label.
+type ErrMachineOffline struct {
+	Machine kernel.MachineID
+	Name    string
+}
+
+func (e *ErrMachineOffline) Error() string {
+	return fmt.Sprintf("environment: machine %s is offline", e.Machine)
+}
+
+// MachineStatus reads machines with their connection, fail-closed: a
+// machine of another owner, an unknown one and any machine for an empty
+// owner are machinedomain.ErrNotOwner. machine's Service is one.
+type MachineStatus interface {
+	GetStatus(ctx context.Context, owner kernel.OwnerID, id kernel.MachineID) (machinedomain.StatusView, error)
+	ListMachines(ctx context.Context, p kernel.Principal) ([]machinedomain.StatusView, error)
+}
+
+// CallApprovals reads the mount approval the tool call at pos of run asked
+// (shared or its own): (zero, ApprovalNone, nil) when it asked none.
+// inbox's Questions is one.
+type CallApprovals interface {
+	CallApproval(ctx context.Context, run kernel.RunID, pos tool.Pos) (inboxdomain.ApprovalRef, inboxdomain.ApprovalState, error)
+}
+
+// MachineView is one of the caller's machines as the agent sees it.
+type MachineView struct {
+	Status  machinedomain.StatusView
+	Mounted bool
+}
+
+// Online reports whether the machine is connected now.
+func (v MachineView) Online() bool { return v.Status.Presence == machinedomain.PresenceOnline }
+
+// Label is how the user knows the machine.
+func (v MachineView) Label() string { return machineLabel(v.Status) }
+
+// ListMachines lists every machine the caller owns, revoked ones left out,
+// each marked with whether branch b mounts it.
+type ListMachines struct {
+	status   MachineStatus
+	branches BranchEnvRepo
+}
+
+func NewListMachines(s MachineStatus, r Repos) *ListMachines {
+	return &ListMachines{status: s, branches: r.Branches}
+}
+
+func (u *ListMachines) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID) ([]MachineView, error) {
+	e, _, err := ownBranch(ctx, u.branches, p, b)
+	if err != nil {
+		return nil, err
+	}
+	all, err := u.status.ListMachines(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MachineView, 0, len(all))
+	for _, m := range all {
+		if m.Presence != machinedomain.PresenceRevoked {
+			out = append(out, MachineView{Status: m, Mounted: e.Mounted(m.ID)})
+		}
+	}
+	return out, nil
+}
+
+// Get is the caller's machine m, ErrUnknownEnvironment when it has none.
+func (u *ListMachines) Get(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) (MachineView, error) {
+	e, _, err := ownBranch(ctx, u.branches, p, b)
+	if err != nil {
+		return MachineView{}, err
+	}
+	st, err := ownedStatus(ctx, u.status, p.Owner, m)
+	if err != nil {
+		return MachineView{}, err
+	}
+	return MachineView{Status: st, Mounted: e.Mounted(m)}, nil
+}
+
+// ownedStatus is o's machine m, ErrUnknownEnvironment for one o does not
+// own or that was revoked.
+func ownedStatus(ctx context.Context, s MachineStatus, o kernel.OwnerID, m kernel.MachineID) (machinedomain.StatusView, error) {
+	st, err := s.GetStatus(ctx, o, m)
+	switch {
+	case errors.Is(err, machinedomain.ErrNotOwner):
+		return st, fmt.Errorf("%w: %s", ErrUnknownEnvironment, m)
+	case err != nil:
+		return st, err
+	case st.Presence == machinedomain.PresenceRevoked:
+		return st, fmt.Errorf("%w: %s", ErrUnknownEnvironment, m)
+	}
+	return st, nil
+}
+
+// UseCall is the agent's use_environment call naming machine m.
+type UseCall struct {
+	Principal kernel.Principal
+	Branch    kernel.BranchID
+	Run       kernel.RunID
+	Pos       tool.Pos
+	Machine   kernel.MachineID
+}
+
+// UseOutcome is the machine now focused, or the approval to ask. Mounted
+// reports that this call's approval mounted it, which the run tells the
+// client; switching to a mounted machine does not.
+type UseOutcome struct {
+	Focused MachineView
+	Mounted bool
+	Ask     *inboxdomain.AskIntent
+}
+
+// UseMachine switches branch b to machine m for the agent, in order:
+// ownership; an offline machine fails without asking; an unmounted one is
+// asked for (the call parks on the approval); only an explicit allow mounts
+// it, in place of the mounted one, and focuses it.
+type UseMachine struct {
+	status    MachineStatus
+	branches  BranchEnvRepo
+	approvals CallApprovals
+	apply     *ApplyMountApproval
+}
+
+func NewUseMachine(s MachineStatus, r Repos, a CallApprovals, apply *ApplyMountApproval) *UseMachine {
+	return &UseMachine{status: s, branches: r.Branches, approvals: a, apply: apply}
+}
+
+func (u *UseMachine) Do(ctx context.Context, c UseCall) (UseOutcome, error) {
+	st, err := ownedStatus(ctx, u.status, c.Principal.Owner, c.Machine)
+	if err != nil {
+		return UseOutcome{}, err
+	}
+	view := MachineView{Status: st}
+	e, _, err := ownBranch(ctx, u.branches, c.Principal, c.Branch)
+	if err != nil {
+		return UseOutcome{}, err
+	}
+	if !view.Online() {
+		return UseOutcome{}, &ErrMachineOffline{Machine: c.Machine, Name: view.Label()}
+	}
+	ref, state, err := u.approvals.CallApproval(ctx, c.Run, c.Pos)
+	if err != nil {
+		return UseOutcome{}, err
+	}
+	switch {
+	case state.Status == inboxdomain.ApprovalApproved:
+		// The read repair may have applied it first; either way this
+		// call's approval mounted the machine.
+		err := u.apply.Do(ctx, MountSettle{Ref: domain.ApprovalRef{Run: ref.Run, ToolCallID: ref.ToolCallID},
+			Owner: c.Principal.Owner, Branch: c.Branch, Machine: c.Machine})
+		if err != nil {
+			return UseOutcome{}, err
+		}
+		out, err := u.focus(ctx, c, view)
+		out.Mounted = err == nil
+		return out, err
+	case e.Mounted(c.Machine):
+		return u.focus(ctx, c, view)
+	case state.Status == inboxdomain.ApprovalNone, state.Status == inboxdomain.ApprovalPending:
+		return UseOutcome{Ask: approvalIntent(ctx, u.status, c.Principal.Owner, e, view)}, nil
+	}
+	return UseOutcome{}, fmt.Errorf("%w: %s", ErrMountRefused, state.Status)
+}
+
+// focus focuses c's machine. One the user unmounted again after the
+// approval is *ErrMachineUnmounted.
+func (u *UseMachine) focus(ctx context.Context, c UseCall, view MachineView) (UseOutcome, error) {
+	err := changeBranch(ctx, u.branches, c.Principal, c.Branch, func(e *domain.BranchEnv) (bool, error) {
+		if !e.Mounted(c.Machine) {
+			return false, &domain.ErrMachineUnmounted{Machine: c.Machine}
+		}
+		if e.Focus().Machine == c.Machine {
+			return false, nil
+		}
+		return true, e.FocusMachine(c.Machine)
+	})
+	if err != nil {
+		return UseOutcome{}, err
+	}
+	view.Mounted = true
+	return UseOutcome{Focused: view}, nil
+}
+
+// approvalIntent is the approval of view's machine for branch e, its card
+// naming the mounted machine it would replace.
+func approvalIntent(ctx context.Context, status MachineStatus, o kernel.OwnerID, e *domain.BranchEnv, view MachineView) *inboxdomain.AskIntent {
+	var current *machinedomain.StatusView
+	if ms := e.Mounts(); len(ms) > 0 {
+		cur, err := status.GetStatus(ctx, o, ms[0].Machine)
+		if err != nil {
+			// A mounted machine the caller cannot load still shows by its ID.
+			cur = machinedomain.StatusView{ID: ms[0].Machine}
+		}
+		current = &cur
+	}
+	p := mountPrompt(view.Status, current)
+	return &inboxdomain.AskIntent{Kind: inboxdomain.KindApproval, Approval: &p,
+		Subject: &inboxdomain.ApprovalSubject{Kind: inboxdomain.MountMachine, Target: string(view.Status.ID),
+			Scope: inboxdomain.ScopeSession, Label: view.Label()}}
+}

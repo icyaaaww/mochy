@@ -1,0 +1,118 @@
+import { mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { describe, expect, it } from 'vitest'
+import ToolCallBubble from './ToolCallBubble.vue'
+import ToolCallEnvironmentListView from './ToolCallEnvironmentListView.vue'
+import type { FriendlyEnvironmentInfo, FriendlyEnvironmentListView } from './toolCallFriendly'
+
+function env(overrides: Partial<FriendlyEnvironmentInfo> = {}): FriendlyEnvironmentInfo {
+  return {
+    id: 'm-1',
+    isMachine: true,
+    name: 'MacBook Pro',
+    platform: 'darwin/arm64',
+    workDir: '/Users/me',
+    state: 'mounted',
+    ...overrides,
+  }
+}
+
+function view(overrides: Partial<FriendlyEnvironmentListView> = {}): FriendlyEnvironmentListView {
+  return {
+    kind: 'environment-list',
+    displayName: '查看环境',
+    environmentId: '',
+    allSessions: false,
+    environments: [env()],
+    hasResult: true,
+    ...overrides,
+  }
+}
+
+const mountView = (list: FriendlyEnvironmentListView) =>
+  mount(ToolCallEnvironmentListView, { props: { list } })
+
+describe('ToolCallEnvironmentListView', () => {
+  it('shows each environment with its platform and state', () => {
+    const wrapper = mountView(
+      view({
+        environments: [
+          env(),
+          env({ id: 'm-2', name: 'Desktop', platform: 'windows/amd64', state: 'offline' }),
+          env({ id: 'c-1', isMachine: false, name: '', platform: 'alpine:3.20', state: '' }),
+        ],
+      })
+    )
+    const rows = wrapper.findAll('li')
+    expect(rows.map((row) => row.findAll('span').map((part) => part.text()))).toEqual([
+      ['MacBook Pro', 'darwin/arm64', '已挂载'],
+      ['Desktop', 'windows/amd64', '离线'],
+      ['c-1', 'alpine:3.20'],
+    ])
+    expect(rows[0]?.find('[data-icon="laptop"]').exists()).toBe(true)
+    expect(rows[2]?.find('[data-icon="server"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('共 3 个')
+  })
+
+  it('caps the rows and counts the rest', () => {
+    const environments = Array.from({ length: 10 }, (_, i) => env({ id: `m-${i}`, name: `pc${i}` }))
+    const wrapper = mountView(view({ environments }))
+    expect(wrapper.findAll('li')).toHaveLength(8)
+    expect(wrapper.text()).toContain('...+2，共 10 个')
+  })
+
+  it('says when the session or the account has no environment', () => {
+    expect(mountView(view({ environments: [] })).text()).toBe('这个会话还没有环境')
+    expect(mountView(view({ environments: [], allSessions: true })).text()).toBe('还没有任何环境')
+  })
+})
+
+describe('ToolCallBubble query_environments', () => {
+  const mountBubble = (args: Record<string, unknown>, result?: unknown) =>
+    mount(ToolCallBubble, {
+      props: {
+        toolCall: {
+          id: 'q1',
+          name: 'query_environments',
+          args,
+          status: result === undefined ? 'running' : 'done',
+          ...(result === undefined ? {} : { result: JSON.stringify(result) }),
+        },
+        expandDetails: true,
+      },
+      global: { plugins: [createPinia()] },
+    })
+
+  it('names the scope in the header and keeps a pending query on one line', () => {
+    const wrapper = mountBubble({ scope: 'all' })
+    expect(wrapper.get('.tool-header').text()).toContain('查看环境')
+    expect(wrapper.get('.tool-header').text()).toContain('全部会话')
+    expect(wrapper.get('.tool-header').find('[data-icon="layers"]').exists()).toBe(true)
+    expect(wrapper.find('.tool-friendly--single-line').exists()).toBe(true)
+    expect(wrapper.get('.tool-details').text()).toBe('')
+  })
+
+  it('shows a failed query as its error, not as an empty list', () => {
+    const wrapper = mountBubble({ scope: 'all' }, { error: 'db down' })
+    expect(wrapper.get('.tool-details').text()).toBe('')
+    expect(wrapper.get('.bg-destructive\\/10').text()).toBe('db down')
+  })
+
+  it('lists the environments in the details', () => {
+    const wrapper = mountBubble(
+      {},
+      {
+        count: 1,
+        environments: [
+          {
+            ID: 'm-1',
+            Kind: 'user_machine',
+            Meta: { name: 'MacBook Pro', os: 'darwin', arch: 'arm64', mounted: 'false' },
+          },
+        ],
+      }
+    )
+    expect(wrapper.get('.tool-details').text()).toContain('MacBook Pro')
+    expect(wrapper.get('.tool-details').text()).toContain('未挂载')
+  })
+})

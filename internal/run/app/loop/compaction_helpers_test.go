@@ -1,0 +1,241 @@
+package loop_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/cloudwego/eino/adk"
+	einomodel "github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	app "github.com/mochyai/mochy/internal/run/app/loop"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+)
+
+// overflowText is a real relay's rejection of an over-long request, in
+// the Anthropic format.
+const overflowText = `400 {"type":"error","error":{"type":"invalid_request_error","message":"Context window is full. Reduce conversation history, system prompt, or tools."}}`
+
+// overflow is how the model context ends a call refused as too long.
+func overflow() error {
+	return &modelapp.CallError{Class: modeldomain.FailContextOverflow, Status: 400, Err: errors.New(overflowText)}
+}
+
+// windowModel refuses a request whose content, the compaction prompt
+// left out, exceeds window characters, and answers a summary request with
+// summarize when set, else summaries in turn ("goal: big task" when none
+// is left). An ordinary request that fits is answered with replies in turn
+// ("done" when none is left); fail, when set, fails it instead.
+type windowModel struct {
+	window    int
+	replies   []turn
+	summaries []turn
+	summarize func(n int, in []*schema.Message) turn
+	fail      error
+	summaried int
+
+	mu     sync.Mutex
+	inputs [][]*schema.Message
+}
+
+func isSummary(in []*schema.Message) bool {
+	return len(in) > 0 && in[len(in)-1].Content == domain.CompactionPrompt
+}
+
+// size is the content a request carries besides the compaction prompt.
+func size(in []*schema.Message) int {
+	n := 0
+	for _, m := range in {
+		if m.Content != domain.CompactionPrompt {
+			n += len(m.Content)
+		}
+	}
+	return n
+}
+
+func (m *windowModel) next(in []*schema.Message) (turn, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.inputs = append(m.inputs, in)
+	if size(in) > m.window {
+		return turn{}, overflow()
+	}
+	q := &m.replies
+	if isSummary(in) && m.summarize != nil {
+		m.summaried++
+		t := m.summarize(m.summaried, in)
+		return t, t.err
+	}
+	if isSummary(in) {
+		q = &m.summaries
+		if len(*q) == 0 {
+			return turn{text: "<analysis>a</analysis><summary>goal: big task</summary>", stop: "stop"}, nil
+		}
+	} else if m.fail != nil {
+		return turn{}, m.fail
+	}
+	if len(*q) == 0 {
+		return turn{text: "done", stop: "stop"}, nil
+	}
+	t := (*q)[0]
+	*q = (*q)[1:]
+	if t.hook != nil {
+		t.hook()
+	}
+	return t, t.err
+}
+
+func (m *windowModel) Generate(_ context.Context, in []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
+	t, err := m.next(in)
+	if err != nil {
+		return nil, err
+	}
+	out := schema.AssistantMessage(t.text, t.calls)
+	out.ResponseMeta = &schema.ResponseMeta{FinishReason: t.stop}
+	return out, nil
+}
+
+func (m *windowModel) Stream(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	out, err := m.Generate(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{out}), nil
+}
+
+func (m *windowModel) WithTools([]*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *windowModel) requests() [][]*schema.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([][]*schema.Message(nil), m.inputs...)
+}
+
+// summaryRequests are the summary requests m was sent, in order.
+func (m *windowModel) summaryRequests() [][]*schema.Message {
+	var out [][]*schema.Message
+	for _, in := range m.requests() {
+		if isSummary(in) {
+			out = append(out, in)
+		}
+	}
+	return out
+}
+
+// windowed binds m as the model context would: every call of either
+// purpose recorded in purposes, a failure other than a CallError retried
+// on next (m when nil), a CallError ending the call.
+func windowed(h *harness, m, next *windowModel, purposes *[]string) {
+	if next == nil {
+		next = m
+	}
+	h.ports = func(p *app.Ports) {
+		p.Models = binderFunc(func(_ context.Context, s modelapp.CallSpec) (modelapp.Bound, error) {
+			*purposes = append(*purposes, s.Purpose)
+			again := func(_ context.Context, _ *schema.Message, err error) bool {
+				var ce *modelapp.CallError
+				return !errors.As(err, &ce)
+			}
+			move := func(context.Context, *adk.FailoverContext[*schema.Message]) (einomodel.BaseChatModel, []*schema.Message, error) {
+				return next, nil, nil
+			}
+			return modelapp.Bound{Model: m, Failover: &adk.ModelFailoverConfig[*schema.Message]{
+				MaxRetries: 4, ShouldFailover: again, GetFailoverModel: move}}, nil
+		})
+	}
+}
+
+// seedPath replaces the harness's history with nodes of the given
+// "role:text" pairs, assistants of an earlier run; "a:+c1+c2" is an
+// assistant calling c1 and c2, "t:c1:text" the result of c1.
+func seedPath(h *harness, spec ...string) {
+	h.mem = newMemOf(h.t, h.mem.d.DB.Engine())
+	var ns []msg.Node
+	for i, s := range spec {
+		role, text, _ := strings.Cut(s, ":")
+		id := kernel.NodeID(fmt.Sprint("s", i))
+		switch role {
+		case "u":
+			ns = append(ns, msg.Node{ID: id, Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage(text)})
+		case "a":
+			var calls []schema.ToolCall
+			if rest, ok := strings.CutPrefix(text, "+"); ok {
+				for _, c := range strings.Split(rest, "+") {
+					calls = append(calls, call(c, "bulk", `{}`))
+				}
+				text = ""
+			}
+			ns = append(ns, msg.Node{ID: id, Meta: msg.NodeMeta{Kind: wire.RoleAssistant, Origin: wire.Origin{Run: "r0"}},
+				Msg: schema.AssistantMessage(text, calls)})
+		case "t":
+			c, body, _ := strings.Cut(text, ":")
+			ns = append(ns, msg.Node{ID: id, Msg: schema.ToolMessage(body, c, schema.WithToolName("bulk"))})
+		}
+	}
+	h.mem.Seed(ns...)
+}
+
+// steps is the compaction trace of the stream: start, the context start
+// it marked, done; with tool results and texts between.
+func steps(h *harness) string {
+	var out []string
+	for _, c := range h.mem.Chunks() {
+		e := c.Event
+		switch {
+		case e.Type == agui.StepStarted && e.StepName == app.ContextCompaction:
+			out = append(out, "start")
+		case e.Type == agui.StepFinished && e.StepName == app.ContextCompaction:
+			out = append(out, "done")
+		case e.Type == agui.ActivitySnapshot:
+			out = append(out, "start@"+string(e.Value))
+		case e.Type == agui.ToolCallResult:
+			out = append(out, "result")
+		case e.Type == agui.TextMessageStart:
+			out = append(out, "text")
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// contents are the texts of in, the system message and the compaction
+// prompt left out.
+func contents(in []*schema.Message) []string {
+	var out []string
+	for _, m := range in {
+		if m.Role != schema.System && m.Content != domain.CompactionPrompt {
+			out = append(out, m.Content)
+		}
+	}
+	return out
+}
+
+// short is a request as role:text tokens, each text cut to 40 bytes.
+func short(in []*schema.Message) []string {
+	out := render(in)
+	for i, s := range out {
+		if len(s) > 40 {
+			out[i] = s[:40] + "…"
+		}
+	}
+	return out
+}
+
+func hasContent(in []*schema.Message, sub string) bool {
+	for _, m := range in {
+		if strings.Contains(m.Content, sub) {
+			return true
+		}
+	}
+	return false
+}

@@ -1,0 +1,14 @@
+# Build output: `go build ./cmd/server` and `./cmd/desktop` in the module root.
+/server
+/desktop
+/mochy
+# Deployment state on the host (docker-compose.yml, scripts/deploy.sh): secrets,
+# the production config, logs, the release pin and proxy snapshots.
+.env
+docker-compose.override.yml
+/configs/
+/logs/
+/.deploy/
+# The client build (scripts/client/build.sh).
+/dist/
+

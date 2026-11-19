@@ -1,0 +1,132 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+)
+
+// Space is the owner's cloud space as the agent's cloud tools and the old
+// frontend's cloud space pages reach it: every call acts as the owner's
+// user, as the old cloud space did on the owner's whole prefix.
+type Space struct {
+	list   *ListSpace
+	browse *BrowseSpace
+	read   *ReadEntry
+	stat   *StatEntry
+	put    *PutEntry
+	del    *DeleteEntry
+	tree   *DeleteTree
+	folder *MakeFolder
+	url    *EntryURL
+	grants *PutGrants
+	attach *UploadAttachment
+	begin  *BeginUpload
+}
+
+// NewSpace builds Space; grantKey signs the put grants of a server upload
+// plan, which live grantTTL.
+func NewSpace(t Transactor, bind Binder, b Blobs, c Clock, cfg Config, grantKey []byte, grantTTL time.Duration) *Space {
+	return &Space{list: NewListSpace(t, bind, cfg), browse: NewBrowseSpace(t, bind, cfg),
+		read: NewReadEntry(t, bind, b, cfg), stat: NewStatEntry(t, bind, cfg), put: NewPutEntry(t, bind, b, c, cfg),
+		del: NewDeleteEntry(t, bind, c, cfg), tree: NewDeleteTree(t, bind, c, cfg), folder: NewMakeFolder(t, bind, cfg),
+		url: NewEntryURL(t, bind, b, cfg), grants: NewPutGrants(grantKey, grantTTL, t, bind, b, c, cfg),
+		attach: NewUploadAttachment(t, bind, b, c, cfg), begin: NewBeginUpload(t, bind, b, c, cfg)}
+}
+
+func userOf(owner kernel.OwnerID) domain.Actor { return domain.Actor{Owner: owner} }
+
+// Walk calls fn for every entry at p or below it, in path order.
+func (s *Space) Walk(ctx context.Context, owner kernel.OwnerID, p domain.Path, fn func(domain.EntryView) error) error {
+	return s.list.Walk(ctx, userOf(owner), p, fn)
+}
+
+// Browse is one directory, or the files below it whose name holds q.
+func (s *Space) Browse(ctx context.Context, owner kernel.OwnerID, dir domain.Path, q string) (domain.Browsed, error) {
+	return s.browse.Do(ctx, userOf(owner), dir, q)
+}
+
+// Read streams length bytes of p from offset (length < 0: to the end).
+func (s *Space) Read(ctx context.Context, owner kernel.OwnerID, p domain.Path, offset, length int64) (domain.EntryView, io.ReadCloser, error) {
+	return s.read.Do(ctx, userOf(owner), p, offset, length)
+}
+
+// Stat is p's entry.
+func (s *Space) Stat(ctx context.Context, owner kernel.OwnerID, p domain.Path) (domain.EntryView, error) {
+	return s.stat.Do(ctx, userOf(owner), p)
+}
+
+// Put writes data to p over whatever it holds.
+func (s *Space) Put(ctx context.Context, owner kernel.OwnerID, p domain.Path, data []byte, mediaType string) (domain.EntryView, error) {
+	return s.put.Do(ctx, WriteRequest{Actor: userOf(owner), Path: p, Data: data, MediaType: mediaType})
+}
+
+// Delete removes the entry at p whatever it holds; a missing entry is
+// domain.ErrNotFound.
+func (s *Space) Delete(ctx context.Context, owner kernel.OwnerID, p domain.Path) error {
+	for try := 1; ; try++ {
+		cur, err := s.stat.Do(ctx, userOf(owner), p)
+		if err != nil {
+			return err
+		}
+		err = s.del.Do(ctx, userOf(owner), p, cur.Token)
+		if !errors.Is(err, domain.ErrVersionConflict) || try == overwriteTries {
+			return err
+		}
+	}
+}
+
+// DeleteTree removes everything below dir.
+func (s *Space) DeleteTree(ctx context.Context, owner kernel.OwnerID, dir domain.Path) error {
+	return s.tree.Do(ctx, userOf(owner), dir)
+}
+
+// MakeFolder records an empty folder at p.
+func (s *Space) MakeFolder(ctx context.Context, owner kernel.OwnerID, p domain.Path) error {
+	return s.folder.Do(ctx, userOf(owner), p)
+}
+
+// URL signs a download of p.
+func (s *Space) URL(ctx context.Context, owner kernel.OwnerID, p domain.Path) (Signed, domain.EntryView, error) {
+	return s.url.Do(ctx, userOf(owner), p)
+}
+
+// PlanServerUpload decides an MD5 manifest and grants each upload.
+func (s *Space) PlanServerUpload(ctx context.Context, owner kernel.OwnerID, items []domain.ManifestItem) ([]ServerPlan, error) {
+	return s.grants.PlanServerUpload(ctx, userOf(owner), items)
+}
+
+// PutGranted writes the body a put grant allows.
+func (s *Space) PutGranted(ctx context.Context, token, mediaType string, body io.Reader) (domain.EntryView, error) {
+	return s.grants.Put(ctx, token, mediaType, body)
+}
+
+// Presign reserves a named attachment for the old frontend's presign upload
+// (which carries no size or SHA-256). The blob is committed on first use.
+func (s *Space) Presign(ctx context.Context, owner kernel.OwnerID, dir, name, mediaType string) (Presigned, error) {
+	return s.begin.Named(ctx, owner, dir, name, mediaType)
+}
+
+// Upload stores an upload the old frontend sent through the server, for a
+// chat or for the space alike: the attachment its key names, which a
+// message may cite, and the same bytes at that key's path of the space
+// (domain.NamedPath), over whatever the path held, where the old system
+// kept every upload. The attachment comes first: a retry of a failed
+// space write finds it already there.
+func (s *Space) Upload(ctx context.Context, r UploadRequest) (ObjectMeta, error) {
+	m, err := s.attach.Do(ctx, r)
+	if err != nil {
+		return m, err
+	}
+	if p, perr := domain.ParsePath(domain.NamedPath(r.Dir, r.Filename)); perr == nil {
+		_, err = s.put.Do(ctx, WriteRequest{Actor: r.Actor, Path: p, Data: r.Data, MediaType: m.MediaType})
+	}
+	return m, err
+}
+
+// GrantTTL is how long a put grant lives.
+func (s *Space) GrantTTL() time.Duration { return s.grants.TTL() }

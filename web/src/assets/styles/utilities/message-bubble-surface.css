@@ -1,0 +1,28 @@
+/* Bubble edges share one perceptual step; the theme only flips its direction. */
+:root {
+  --bubble-edge-step: 0.006;
+  --bubble-edge-direction: 1;
+}
+.dark {
+  --bubble-edge-direction: -1;
+}
+/* Shared by full message bubbles and their compact conversation-map nodes. */
+.message-bubble-surface--assistant {
+  --bubble-fill: var(--fill-1);
+}
+.message-bubble-surface--user {
+  /* the accent tint at the neutral fill's lightness, solved for the chat plate */
+  --bubble-fill: var(--tint-bubble);
+}
+.message-bubble-surface {
+  background-color: var(--bubble-fill);
+  /* Composite border and fill once over the same workspace material. */
+  background-clip: padding-box;
+  border-color: var(--bubble-fill);
+  /* Preserve the same perceptual edge strength for neutral and tinted fills. */
+  --bubble-outline: oklch(
+    from var(--bubble-fill) calc(l + var(--bubble-edge-direction) * var(--bubble-edge-step) / alpha)
+      c h / alpha
+  );
+  border-color: var(--bubble-outline);
+}

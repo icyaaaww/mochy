@@ -1,0 +1,36 @@
+import type { Message } from '../types'
+import { backgroundTaskLabels } from '../composables/backgroundTasks'
+
+// System-injected turns (task notifications, reminders, injected context) are
+// context for the model, not conversation. A recognized one reads as one short
+// line; anything else keeps showing its raw text.
+
+const taskLabel = (status: string | undefined): string =>
+  status && status in backgroundTaskLabels && status !== 'running'
+    ? `后台任务${backgroundTaskLabels[status as keyof typeof backgroundTaskLabels]}`
+    : '后台任务通知'
+
+// Hidden context the backend injects, by the opening it writes.
+const contextLabels: [prefix: string, label: string][] = [
+  ['<todo_reminder>', '已提醒 Agent 更新待办'],
+  ['根据用户云空间记忆文件', '已载入记忆'],
+  ['<subagent-context>', '已附上委派说明'],
+]
+
+/** The one-line label of a system-injected message, or undefined to show its raw text. */
+export function systemNoticeLabel(message: Message): string | undefined {
+  if (!message.hidden) return undefined
+  const reminder = message.systemReminder
+  if (reminder?.type === 'background_task_input') return '后台命令可能在等待输入'
+  if (reminder?.type === 'background_task') return taskLabel(reminder.status)
+  const content = message.content.trimStart()
+  if (message.notice) {
+    // Notifications saved before the display projection carry the status on the wrapper.
+    if (!content.startsWith('<system-reminder')) return undefined
+    return taskLabel(/^<system-reminder\b[^>]*\bstatus="([a-z_]+)"/.exec(content)?.[1])
+  }
+  const known = contextLabels.find(([prefix]) => content.startsWith(prefix))?.[1]
+  if (known) return known
+  // Any other context wrapped in one tag is still system context; plain text falls back.
+  return /^<([a-z][\w-]*)\b[^>]*>[\s\S]*<\/\1>\s*$/i.test(content) ? '系统提示' : undefined
+}

@@ -1,0 +1,310 @@
+package httpapi
+
+import (
+	"context"
+	"iter"
+	"sync"
+
+	"github.com/mochyai/mochy/internal/egress"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+// call records one outbound port call reached by a real model/app use case.
+type call struct {
+	method string
+	scope  domain.Scope
+	owner  kernel.OwnerID
+	arg    any
+}
+
+type recorder struct {
+	mu    sync.Mutex
+	calls []call
+	err   error
+}
+
+func (r *recorder) saw(c call) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, c)
+	return r.err
+}
+
+func (r *recorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.calls)
+}
+
+func (r *recorder) last() call {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls[len(r.calls)-1]
+}
+
+// memChannels is an in-memory version-CAS ChannelRepo.
+type memChannels struct {
+	recorder
+	rows map[domain.ChannelID]domain.ChannelSnapshot
+}
+
+func newMemChannels() *memChannels {
+	return &memChannels{rows: map[domain.ChannelID]domain.ChannelSnapshot{}}
+}
+
+func (m *memChannels) seed(s domain.ChannelSnapshot) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rows[s.ID] = s
+}
+
+func (m *memChannels) Get(_ context.Context, scope domain.Scope, id domain.ChannelID) (*domain.Channel, error) {
+	if err := m.saw(call{method: "Get", scope: scope, arg: id}); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.rows[id]
+	if !ok || s.Scope != scope {
+		return nil, app.ErrNotFound
+	}
+	return domain.RestoreChannel(s), nil
+}
+
+func (m *memChannels) GetVisible(_ context.Context, owner kernel.OwnerID, id domain.ChannelID) (*domain.Channel, error) {
+	if err := m.saw(call{method: "GetVisible", owner: owner, arg: id}); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.rows[id]
+	if !ok || !s.Scope.VisibleTo(owner) {
+		return nil, app.ErrNotFound
+	}
+	return domain.RestoreChannel(s), nil
+}
+
+func (m *memChannels) List(_ context.Context, scope domain.Scope) ([]*domain.Channel, error) {
+	if err := m.saw(call{method: "List", scope: scope}); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*domain.Channel
+	for _, s := range m.rows {
+		if s.Scope == scope {
+			out = append(out, domain.RestoreChannel(s))
+		}
+	}
+	return out, nil
+}
+
+func (m *memChannels) SealedKeys(context.Context) iter.Seq2[app.SealedKey, error] {
+	return func(yield func(app.SealedKey, error) bool) {
+		err := m.saw(call{method: "SealedKeys"})
+		m.mu.Lock()
+		var keys []app.SealedKey
+		for _, s := range m.rows {
+			if s.Cred.Ref.Kind == domain.RefSealed {
+				c := domain.RestoreChannel(s)
+				keys = append(keys, app.SealedKey{Binding: c.CredBinding(), Ref: s.Cred.Ref})
+			}
+		}
+		m.mu.Unlock()
+		if err != nil {
+			yield(app.SealedKey{}, err)
+			return
+		}
+		for _, k := range keys {
+			if !yield(k, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (m *memChannels) Save(_ context.Context, c *domain.Channel) error {
+	s := c.Snapshot()
+	if err := m.saw(call{method: "Save", scope: s.Scope, arg: [2]any{s.ID, s.Version}}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.rows[s.ID]
+	if (s.Version == 0 && ok) || (s.Version != 0 && (!ok || cur.Version != s.Version)) {
+		return app.ErrConflict
+	}
+	if s.State == domain.StateDeleted {
+		delete(m.rows, s.ID)
+	} else {
+		s.Version++
+		m.rows[s.ID] = s
+	}
+	c.MarkSaved()
+	return nil
+}
+
+// memCatalog is an in-memory version-CAS CatalogRepo and ListingQuery.
+type memCatalog struct {
+	recorder
+	rows map[domain.ModelID]domain.CatalogModelSnapshot
+}
+
+func newMemCatalog() *memCatalog {
+	return &memCatalog{rows: map[domain.ModelID]domain.CatalogModelSnapshot{}}
+}
+
+func (m *memCatalog) seed(s domain.CatalogModelSnapshot) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rows[s.ID] = s
+}
+
+func (m *memCatalog) Get(_ context.Context, scope domain.Scope, id domain.ModelID) (*domain.CatalogModel, error) {
+	if err := m.saw(call{method: "Get", scope: scope, arg: id}); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.rows[id]
+	if !ok || s.Scope != scope {
+		return nil, app.ErrNotFound
+	}
+	return domain.RestoreCatalogModel(s), nil
+}
+
+func (m *memCatalog) GetVisible(_ context.Context, owner kernel.OwnerID, id domain.ModelID) (*domain.CatalogModel, error) {
+	if err := m.saw(call{method: "GetVisible", owner: owner, arg: id}); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.rows[id]
+	if !ok || !s.Scope.VisibleTo(owner) {
+		return nil, app.ErrNotFound
+	}
+	return domain.RestoreCatalogModel(s), nil
+}
+
+func (m *memCatalog) Save(_ context.Context, mdl *domain.CatalogModel) error {
+	s := mdl.Snapshot()
+	if err := m.saw(call{method: "Save", scope: s.Scope, arg: s.ID}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.rows[s.ID]
+	if (s.Version == 0 && ok) || (s.Version != 0 && (!ok || cur.Version != s.Version)) {
+		return app.ErrConflict
+	}
+	s.Version++
+	m.rows[s.ID] = s
+	mdl.MarkSaved()
+	return nil
+}
+
+func (m *memCatalog) Delete(_ context.Context, scope domain.Scope, id domain.ModelID, version int) error {
+	if err := m.saw(call{method: "Delete", scope: scope, arg: [2]any{id, version}}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.rows[id]
+	if !ok || s.Scope != scope {
+		return nil
+	}
+	if s.Version != version {
+		return app.ErrConflict
+	}
+	delete(m.rows, id)
+	return nil
+}
+
+func (m *memCatalog) Models(_ context.Context, owner kernel.OwnerID) ([]app.ModelEntry, error) {
+	if err := m.saw(call{method: "Models", owner: owner}); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []app.ModelEntry
+	for _, s := range m.rows {
+		if s.Scope.VisibleTo(owner) {
+			out = append(out, app.ModelEntry{ID: s.ID, Key: s.ClientKey, Scope: s.Scope, Name: s.Name, Caps: s.Caps})
+		}
+	}
+	return out, nil
+}
+
+func (m *memCatalog) Keys(_ context.Context, ids []domain.ModelID) (map[domain.ModelID]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[domain.ModelID]string{}
+	for _, id := range ids {
+		if s, ok := m.rows[id]; ok {
+			out[id] = s.ClientKey
+		}
+	}
+	return out, nil
+}
+
+// memRoutes implements app.RouteSource over memChannels and memCatalog.
+type memRoutes struct {
+	recorder
+	channels *memChannels
+	catalog  *memCatalog
+}
+
+func (r *memRoutes) Load(_ context.Context, owner kernel.OwnerID, model domain.ModelID, branch kernel.BranchID) (app.RouteInputs, error) {
+	if err := r.saw(call{method: "Load", owner: owner, arg: [2]any{model, branch}}); err != nil {
+		return app.RouteInputs{}, err
+	}
+	r.catalog.mu.Lock()
+	ms, ok := r.catalog.rows[model]
+	r.catalog.mu.Unlock()
+	if !ok || !ms.Scope.VisibleTo(owner) {
+		return app.RouteInputs{}, app.ErrNotFound
+	}
+	r.channels.mu.Lock()
+	chans := map[domain.ChannelID]*domain.Channel{}
+	for id, cs := range r.channels.rows {
+		if cs.Scope.VisibleTo(owner) {
+			chans[id] = domain.RestoreChannel(cs)
+		}
+	}
+	r.channels.mu.Unlock()
+	return app.RouteInputs{Model: domain.RestoreCatalogModel(ms), Channels: chans}, nil
+}
+
+type readySender struct{}
+
+func (readySender) Ready(context.Context, egress.Target) egress.Readiness {
+	return egress.Readiness{OK: true}
+}
+
+func (readySender) Send(context.Context, egress.Target, egress.Request) (*egress.Response, error) {
+	return nil, nil
+}
+
+// memReader implements app.ChannelReader for Probe tests.
+type memReader struct {
+	recorder
+	models []domain.ChannelModel
+}
+
+func (r *memReader) Probe(_ context.Context, c app.ProbeChannel) domain.ProbeResult {
+	_ = r.saw(call{method: "Probe", scope: c.Channel.Scope(), arg: c.Channel.ID()})
+	return domain.ProbeResult{Models: r.models}
+}
+
+func (r *memReader) Balance(_ context.Context, _ app.ProbeChannel) (*domain.ChannelBalance, error) {
+	return nil, domain.ErrNoBalance
+}
+
+// envCreds resolves RefEnv credentials in tests.
+type envCreds struct{}
+
+func (envCreds) Resolve(_ context.Context, _ domain.Binding, ref domain.CredentialRef) (kernel.Secret, error) {
+	return kernel.NewSecret("env-" + string(ref.Payload)), nil
+}

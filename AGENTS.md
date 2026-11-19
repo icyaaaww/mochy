@@ -1,0 +1,103 @@
+# Mochy 后端：给接手开发的人和 agent
+
+本文件是入口。先读完这一页，再按第 5 节的路由表读对应文档。规则以本仓库的文档和代码为准；个人记忆、会话历史、外部笔记都不是依据。
+
+## 1. 这是什么
+
+Mochy 是一个自己部署的 AI 聊天加 agent 应用：在网页或手机上和模型对话；agent 能读写文件、跑命令、上网；对话是一棵树，任意消息都能分叉并行；可以把自己的电脑接进来执行工具；一个模型可以挂多个渠道，失败自动切换。
+
+本目录是后端 Go 模块 `github.com/mochyai/mochy`，建在 eino 上。一份代码支持三种部署形态：桌面应用、单机服务器、多实例云端。
+
+除了 `cmd/`（两个二进制），所有包都在本目录的 `internal/` 下：模块要公开，只有二进制是它的对外部分。文档和 archtest 写包路径时省掉这个前缀，`run/app` 指 `internal/run/app`。
+
+- 前端（Vue 3）在 `web/`，入口是 `web/AGENTS.md`。
+- 2026-11-14 起线上跑的是本模块。提交历史和早期文档里的“v1”是重构期的代号，指本模块这一代后端，不是版本号。发布版本号接着旧客户端往下排，从 v0.7.0 起。旧后端（模块 `devops-backend`）已停，代码在已归档的旧仓库里，作参照和回退；它的行为约定仍是新代码要守住的基线。合进 main 的提交会自动发布到线上。
+- 重构正在进行，过程文档是 `docs/architecture/`；它服务于重构，其中的长期内容逐步沉淀进本目录的 `docs/principles.md`、`docs/decisions.md`、`docs/verification.md`、`docs/knowledge/`。
+
+## 2. 红线
+
+违反下面任何一条的改动不能合并。每条后面的括号写今天靠什么挡：写了检查名的是机械检查，都在 `make verify` 或 CI 的 `mochy` 工作流里；“评审”表示没有机械检查，评审时逐条对照；“规划中”的检查还不存在。理由和展开见 `docs/principles.md`，各检查的现状见 `docs/verification.md`。
+
+1. **一份代码三种形态。** 形态差异只在按轴划分的适配层和配置里，不许按形态分叉代码路径。新功能的方案要写清它在三种形态下的行为。（archtest 规则 4：只有 `cmd/` 选实现，桌面不链接 PG；其余靠评审）
+2. **一种形态一个存储引擎。** 桌面和单机用 SQLite，多实例用 PostgreSQL；换引擎只改适配层。SQL 方言、驱动错误码只出现在 `store/` 和各上下文的 `data/` 里。（archtest 规则 1、3：只有 data 层跑 SQL，驱动只在 `store/pg`、`store/sqlite`）
+3. **正确性不依赖 SQLite 单写者。** 先读后写一律用 CAS、`ON CONFLICT` 或行锁。存储矩阵是顺序执行的，两个引擎都绿不代表 PG 上没有竞态。（评审；PG 一侧的并发用例：inbox/data 的 `TestSameKeyEnqueueRacePG`、conversation/data 的 `TestForkDeleteInterleavePG` 等）
+4. **依赖方向等于调用方向。** 层号表覆盖每个顶层目录；回调、函数类型注入、登记点同样算依赖边，只能出现在登记点名单里。不许为了绕开 import 环而声明接口。L0 定义包（如 `inject`、`store`、`execenv`）里的接口是接缝：契约写在定义包、由契约测试守，谁实现都不算向上的边，不进登记点名单。（archtest 规则 1 管 import 方向；`ruleLayers`：不在层号表、也不在 `unlayered` 名单里的顶层目录判失败；`TestUpwardOnlyAtRegistrationPoints`：实现了低层上下文声明的接口，只许出现在 `registrationPoints` 名单里；函数类型注入和回调靠评审）
+5. **跨上下文只经对方导出的 app 用例或 domain 类型。** 不许用结构类型去接别的上下文的 `data` 实现。（archtest 规则 1 管 import；`TestNoDataOnlyPorts`：一个接口在本上下文以外只由别人的 `data` 类型实现，判失败）
+6. **组合根只组装。** `host/`、`cmd/` 里不写业务规则、错误映射、默认值规则。（archtest 的 `TestWireHoldsNoAdapters`：`host/`、`cmd/` 里的类型，导出的和未导出的都算，实现了某个上下文声明的接口，或者实现 `host/compat` 声明的接口、字段却持有别的上下文 data 包里的类型，就判失败；业务规则、错误映射、默认值靠评审）
+7. **每条业务规则只有一个主人。** 兼容层 `host/compat/` 只做协议翻译，不重抄规则；HTTP 的长期接口是各上下文的 `httpapi`，兼容层是临时的。（评审；兼容层与 `httpapi` 的对拍测试规划中）
+8. **错误不静默。** 不许 `_ =` 丢弃错误，不许把所有错误当成写冲突吞掉，不许 `x, _ := Parse*`。最佳努力的写入也要记日志。（`bare_discard` 棘轮；错误处理语义靠评审）
+9. **不可信代码不拖垮进程。** 自己开的 goroutine 里执行工具、handler 等外部代码，必须 recover 并转成失败结果。（评审；`toolrttest` 的 `ToolPanicIsResult` 守工具这一处）
+10. **事务内状态跟着事务走。** 句柄、计数、缓存挂在 `Tx.OnCommit/Done` 上；InTx 闭包会被重做，不许捕获并修改外层变量。（`intx_capture` 棘轮；闭包外写入由 AST 检查）
+11. **不擅自改变已有业务行为。** 新的拒绝、上限、默认值，先查旧系统有没有、需求里有没有；旧系统兜住的边界（panic、坏数据、空参数、取消竞态）迁移时逐条核对。（评审；`docs/legacy-tests.tsv` 由 archtest 的 `TestLegacyTestsHaveOwners` 核对）
+12. **通用底座。** 不写渠道特判、应用特判；provider 适配只对齐最新一代模型；注释、测试名、提交信息只描述规则，不写渠道名。（archtest 的 `TestModelRules` 查生产代码里按渠道名分支，`TestTestNamesNameNoChannel` 查测试函数名；注释和提交信息靠评审）
+13. **迁移能回滚。** 上一版还在读写的列和默认值，本版只停用不删除，下一版再收缩。（`scripts/rollback-check.sh`：CI `mochy` 工作流的 delivery 任务用上一版的 server 在本版迁移后的库上读写一遍）
+14. **提交卫生。** 提交里不出现密钥、本机路径、内网地址、主机名、会话标识，不提交编译产物和超过 1 MiB 的文件。（`scripts/guard/hygiene.sh`：本地 pre-commit 钩子查暂存区，CI `mochy` 工作流的 Commit hygiene 步骤查这次推送或 PR 新增的提交）
+
+## 3. 怎么干活
+
+1. **开工。** 不在主检出上读写。从最新的目标分支开 worktree，执行一次 `git config core.hooksPath .githooks` 打开提交前检查：钩子查本模块，再调用 `web/.githooks/pre-commit` 查前端。这项配置在所有 worktree 之间共用。手跑 go 命令一律加 `GOWORK=off`（Makefile 和 CI 已经设好）。
+2. **读。** 按第 5 节读相关文档和代码。改的是旧系统已有的功能，先读它的行为约定和旧代码。
+3. **定方案。** 非平凡改动先写方案：三种形态下的行为、改变了哪些已有行为、怎么证明它对、代价（语句数、往返数）。会改变用户可见行为的，先确认再做。
+4. **实现。** 守红线，过三问自检（最简、必要、忠实，见 `docs/principles.md` 3.1–3.3）。
+5. **验证。** 跑第 4 节的命令。交付时分三栏写清：实现了什么 / 有什么检查 / 这次真跑过什么。没跑的写没跑，不写“应该能过”。
+6. **审查。** 准备合并前做隔离审查：需求、设计各一个独立只读审查者，质量由自己审。做法和快照命令见 `docs/principles.md` 3.6。
+7. **合并。** 只推分支、走 PR，不直推主线。分支上的提交和推送不用先问；开 PR 和合并之前要先得到项目负责人确认。同步更新受影响的文档和例外清单。
+
+## 4. 命令
+
+在本目录（模块根）下：
+
+```sh
+make verify                                          # 整道门：verify-static、verify-test、verify-e2e
+make verify TEST_DATABASE_DSN=postgres://...         # 同上，PG 一侧必须真跑（缺 DSN 的 PG 测试判失败）
+make verify-static                                   # gofmt、go mod tidy -diff、vet、staticcheck（含 e2e 标签）
+make verify-test P=1                                 # archtest，再 -race 跑全部包；P 是并行包数，默认 4
+make verify-e2e                                      # 真二进制 e2e，带 race 跑一遍
+make verify-fuzz                                     # 每个 Fuzz 目标跑 FUZZ_TIME（默认 20s）
+make verify-flake                                    # 手动触发：verify-fuzz，偶发历史包 20 遍，e2e 2 遍，全包 shuffle 3 遍（带机器浸泡和 60s 空闲窗口）
+GOWORK=off go test -count=1 ./internal/archtest               # 依赖规则加防腐脚本；只看规则加 -run 'TestArch|TestUpward|TestNoData|TestWire'，一两秒
+scripts/guard/shape.sh                               # 文件行数、目录文件数（archtest 的 TestGuard 也跑它）
+scripts/guard/ratchet.sh                             # 只降不升的存量计数（注释里的过程编号；同上）
+scripts/guard/hygiene.sh --staged                    # 提交前（要装 gitleaks）；--range BASE..HEAD 查一段提交
+make -C difftest diff                                # 新旧逐帧对照
+make -C e2e-frontend old run multi                   # 旧前端跑新后端
+make -C difftest load                                # 压测与每轮往返数
+make -C difftest budget                              # 每轮语句数、事务数、往返数对 difftest/load/budget.json，超预算失败
+TEST_DATABASE_DSN=postgres://... scripts/rollback-check.sh <上一版提交>  # 上一版 server 在本版迁移后的库上读写
+```
+
+PG 测试没设 `TEST_DATABASE_DSN` 时跳过；设了 `MOCHY_REQUIRE_PG=1` 时改为失败。`make verify` 带 DSN 时自动设它，CI 一律设它，所以那两种跑法里“PG 没跑”不会被报成通过。不经 `make` 手跑时，跳过照旧，要自己确认。怎样才算过、每层查什么、已知缺口，见 `docs/verification.md`。
+
+## 5. 改什么，先读什么
+
+| 要做的事 | 先读 |
+|---|---|
+| 任何设计决策 | `docs/principles.md`、`docs/decisions.md` |
+| 加包、改依赖、跨上下文调用 | `docs/architecture/05-layout.md`、`archtest/` |
+| 某个上下文的功能 | `docs/architecture/03-context-*.md`，以及旧系统对应功能的行为约定 |
+| 存储、事务、迁移 | `docs/knowledge/postgres.md`、`docs/knowledge/sqlite.md`、`store/storetest/` |
+| 模型、渠道、协议、思考参数 | `docs/knowledge/model-protocols.md`、`docs/knowledge/eino.md` |
+| 工具、执行环境、Docker | `docs/knowledge/docker-and-exec.md`、`docs/knowledge/agent-tools-reference.md`（对齐 Claude Code / Codex 原版语义） |
+| 测试、门禁、性能、差分 | `docs/verification.md` |
+| CI | `.github/workflows/`、`docs/verification.md` 第 8 节；开发机、验证机和官方部署的资料不在本仓库 |
+| Go 运行时、PG、SQLite 的已知怪癖 | `docs/knowledge/README.md` |
+
+`docs/architecture/` 是重构期的设计文档，写的是目标结构；代码和它不一致时以代码为准，并把出入记下来。
+
+## 6. 例外和债务
+
+所有存量问题用同一个机制管：登记现状，只许变少，新增即失败，删到 0 后规则转为硬禁止。
+
+- `scripts/guard/ratchet/*.txt`：按文件记录的存量计数，规则在 `scripts/guard/ratchet.conf`。包括过程编号、未说明理由的错误丢弃、测试 Sleep、不可达函数、单实现接口和事务闭包外写入。
+- `scripts/guard/skips.txt`：SKIP 的适用条件和理由；名单外的 SKIP 和已失效的条目都失败。
+- archtest 里的登记点名单（`registrationPoints`）、时钟存量（`clockDebt`）和自建 context 的名单（`backgroundRoots`）。类型级规则的残留名单和文件行数的例外清单已经删到 0，转成了硬禁止。
+- `scripts/guard/hygiene-allow.txt`：卫生规则的豁免，每条要能说出理由。
+
+改代码时让这些名单变短是好事；让它们变长需要在 PR 里单独说明为什么不能不加。
+
+## 7. 写作
+
+- 文档用中文，说人话，先写意思再写出处。提交信息用英文，格式 `type(scope): summary`（type 取 feat、fix、perf、refactor、test、docs、chore；scope 是上下文名），写这次改动带来的行为，不写过程编号。
+- 注释写不变量和非显然的理由，给下一个读代码的人。不写内部过程编号（会话、轮次、编号），理由直接写出来。（`scripts/guard/ratchet.sh`，存量只降不升）
+- 测试名和注释只描述规则，不写渠道名或某次事故。
+- 指本模块不写“v1”，免得和版本号混淆。和旧系统对照时，中文写“新系统”。英文注释一般写 the server，和旧接口、旧名字对照时（主要在兼容层 `host/compat`）写 native；`difftest`、`e2e-frontend` 里，和 old 相对写 new。协议、存储格式、接口路径里的 v1 是真版本号，照旧；重构手册里的差距跟踪表目录 `v1-gaps` 是已有文档名，引用时照旧。

@@ -1,0 +1,365 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/mochyai/mochy/internal/work/domain"
+)
+
+// runLoop runs p's claim loop. Inside a synctest bubble a goroutine left
+// behind fails the test, so the loop is stopped and awaited at cleanup;
+// stop and done let a test do that earlier.
+func runLoop(t *testing.T, e *env, p *Process) (stop func(), done <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	d := make(chan struct{})
+	go func() { defer close(d); e.loop(p).Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-d })
+	return cancel, d
+}
+
+func TestClaimLoopRunsDueItems(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, noop, 2)
+		ids := []domain.ItemID{e.enqueue(t, ""), e.enqueue(t, ""), e.enqueue(t, "")}
+		runLoop(t, e, e.process("h1"))
+		synctest.Wait()
+		for _, id := range ids {
+			if s := e.items.item(id); s.State != domain.Succeeded {
+				t.Fatalf("item %s is %v, want Succeeded", id, s.State)
+			}
+		}
+	})
+}
+
+// TestClaimLoopWaitsForDue: an item due later is not claimed, and costs
+// no read, before its Due; the first moment the clock reaches it, it runs.
+func TestClaimLoopWaitsForDue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, noop, 1)
+		due := testStart.Add(time.Minute)
+		id, _, _ := e.queue().EnqueueTx(context.Background(), nil, EnqueueReq{Kind: "k", Payload: []byte("p"), Due: due})
+		runLoop(t, e, e.process("h1"))
+		synctest.Wait()
+		first := e.reads()
+		e.idle(time.Minute - time.Nanosecond)
+		if s := e.items.item(id); s.State != domain.Scheduled || e.reads() != first {
+			t.Fatalf("a nanosecond before Due: state %v, %d reads after %d", s.State, e.reads(), first)
+		}
+		e.clock.AdvanceTo(due)
+		synctest.Wait()
+		if s := e.items.item(id); s.State != domain.Succeeded {
+			t.Fatalf("at Due: state %v, want Succeeded", s.State)
+		}
+	})
+}
+
+// A holder whose process died is taken over: gen moves on by one, the old
+// attempt is recorded Abandoned, and the old holder's End fails.
+func TestTakeOverMovesGen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, noop, 1)
+		id := e.enqueue(t, "")
+		old := e.claimAs(t, "crashed", id)
+		e.items.kill("crashed")
+		runLoop(t, e, e.process("h2"))
+		synctest.Wait()
+		if s := e.items.item(id); s.State != domain.Succeeded {
+			t.Fatalf("state %v, want Succeeded after the takeover", s.State)
+		}
+		_, recs, _ := e.items.Get(context.Background(), RefID(id))
+		if len(recs) != 2 || recs[0].Outcome.Kind != domain.OutcomeAbandoned || recs[0].LeaseGen != old.Lease.Gen {
+			t.Fatalf("records %+v", recs)
+		}
+		if recs[1].LeaseGen != old.Lease.Gen+1 || recs[1].Holder != "h2" || recs[1].No != 2 {
+			t.Fatalf("new attempt %+v", recs[1])
+		}
+		_, err := e.items.End(context.Background(), old.No, old.Lease, domain.Outcome{Kind: domain.OutcomeSucceeded}, e.clock.Now(), testKindSpec())
+		if !errors.Is(err, ErrLeaseLost) {
+			t.Fatalf("zombie End: %v, want ErrLeaseLost as the store's fenced End", err)
+		}
+	})
+}
+
+// Drain closes Yield; a handler yielding in time is ended Yielded by
+// itself, and no item is claimed afterwards.
+func TestDrainStopsClaiming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan domain.ItemID, 4)
+		e := newEnv(t, handlerFunc(func(_ context.Context, in AttemptInput) domain.Outcome {
+			started <- in.ItemID
+			<-in.Yield
+			return domain.Outcome{Kind: domain.OutcomeYielded}
+		}), 1)
+		p := e.process("h1")
+		first := e.enqueue(t, "")
+		_, done := runLoop(t, e, p)
+		<-started
+		second := e.enqueue(t, "")
+		if forced := (Drain{Process: p}).Do(context.Background(), time.Second); forced != 0 {
+			t.Fatalf("forced %d", forced)
+		}
+		<-done
+		if s := e.items.item(first); s.State != domain.Scheduled || s.Failures != 0 {
+			t.Fatalf("first: %v failures %d", s.State, s.Failures)
+		}
+		if s := e.items.item(second); s.No != 0 {
+			t.Fatalf("second claimed after drain: No %d", s.No)
+		}
+		if !p.Draining() {
+			t.Fatal("not draining")
+		}
+	})
+}
+
+// TestAbandonCancelsInFlightCommit: a handler ignoring Yield is abandoned
+// when grace runs out: cancelled with ErrDraining, End is never called and
+// the item stays Running; once the host Retires the process, the next
+// claim takes it over and counts a retry as after a crash.
+func TestAbandonCancelsInFlightCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, cause := make(chan struct{}), make(chan error, 1)
+		h := handlerFunc(func(ctx context.Context, in AttemptInput) domain.Outcome {
+			close(started)
+			<-ctx.Done()
+			cause <- context.Cause(ctx)
+			return domain.Outcome{Kind: domain.OutcomeYielded}
+		})
+		e := newEnv(t, h, 1)
+		p := e.process("h1")
+		id := e.enqueue(t, "")
+		in, done := e.start(t, p, id)
+		<-started
+		if forced := (Drain{Process: p}).Do(context.Background(), 10*time.Millisecond); forced != 1 {
+			t.Fatalf("forced %d", forced)
+		}
+		if got := <-cause; !errors.Is(got, ErrDraining) {
+			t.Fatalf("cause %v, want ErrDraining", got)
+		}
+		<-done
+		if ends := e.items.endCalls(); len(ends) != 0 {
+			t.Fatalf("End calls %+v, want none on a forced drain", ends)
+		}
+		s := e.items.item(id)
+		if s.State != domain.Running {
+			t.Fatalf("state %v, want Running until the process is retired", s.State)
+		}
+		e.items.kill("h1")
+		next := e.claimAs(t, "h2", id)
+		if s := e.items.item(id); s.Failures != 1 || next.No != in.No+1 {
+			t.Fatalf("takeover: failures %d no %d; want a counted retry of attempt %d", s.Failures, next.No, in.No)
+		}
+	})
+}
+
+// An attempt that yields within grace (docs-3#44) ends Yielded under its
+// own lease: the item is rescheduled with no retry counted, and the next
+// claim takes attempt No+1 without a takeover.
+func TestDrainInBudgetCountsNoRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := handlerFunc(func(_ context.Context, in AttemptInput) domain.Outcome {
+			<-in.Yield
+			return domain.Outcome{Kind: domain.OutcomeYielded}
+		})
+		e := newEnv(t, h, 1)
+		p := e.process("h1")
+		id := e.enqueue(t, "")
+		_, done := e.start(t, p, id)
+		if forced := (Drain{Process: p}).Do(context.Background(), time.Second); forced != 0 {
+			t.Fatalf("forced %d, want the attempt to yield in budget", forced)
+		}
+		<-done
+		if s := e.items.item(id); s.State != domain.Scheduled || s.Failures != 0 {
+			t.Fatalf("state %v failures %d; want Scheduled with no retry", s.State, s.Failures)
+		}
+	})
+}
+
+// orphan makes id a Running item of "h1" that no attempt runs and whose
+// key the store has let go, as after an end whose redo ran out.
+func (e *env) orphan(t *testing.T, id domain.ItemID) {
+	t.Helper()
+	old := e.claimAs(t, "h1", id)
+	e.items.mu.Lock()
+	e.items.leases[old.Lease.Key].held = false
+	e.items.orphanOf = "h1"
+	e.items.mu.Unlock()
+}
+
+// TestResyncTakesOverOrphans: on a Resync the claim round takes over a
+// Running item of this identity that no local attempt runs (an end whose
+// redo ran out, its key since let go by the store).
+func TestResyncTakesOverOrphans(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, noop, 1)
+		p := e.process("h1")
+		id := e.enqueue(t, "")
+		e.orphan(t, id)
+		runLoop(t, e, p)
+		synctest.Wait()
+		if s := e.items.item(id); s.State != domain.Running {
+			t.Fatalf("state %v before any Resync; an orphan is read only on one", s.State)
+		}
+		e.hints.resync()
+		synctest.Wait()
+		if s := e.items.item(id); s.State != domain.Succeeded {
+			t.Fatalf("orphan state %v after the Resync, want Succeeded", s.State)
+		}
+		_, recs, _ := e.items.Get(context.Background(), RefID(id))
+		if len(recs) != 2 || recs[0].Outcome.Kind != domain.OutcomeAbandoned {
+			t.Fatalf("records %+v; want the orphaned attempt Abandoned, then a new one", recs)
+		}
+	})
+}
+
+// TestIdleLoopReadsNothing: with nothing due and no Hint, a waiting loop
+// reads nothing at all, however long it waits: nothing polls.
+func TestIdleLoopReadsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, noop, 1)
+		runLoop(t, e, e.process("h1"))
+		synctest.Wait()
+		before := e.reads()
+		e.idle(24 * time.Hour)
+		if got := e.reads(); got != before {
+			t.Fatalf("an idle loop read %d times in a day", got-before)
+		}
+	})
+}
+
+// TestWakeReadsOnce: a wake that finds nothing to claim costs one read,
+// the round's: its NextDue arms the timer, so the wait reads nothing.
+func TestWakeReadsOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, noop, 1)
+		due := testStart.Add(time.Minute)
+		id, _, _ := e.queue().EnqueueTx(context.Background(), nil, EnqueueReq{Kind: "k", Payload: []byte("p"), Due: due})
+		runLoop(t, e, e.process("h1"))
+		synctest.Wait()
+		before := e.reads()
+		e.hints.ready(due)
+		synctest.Wait()
+		e.idle(30 * time.Second)
+		if got := e.reads() - before; got != 1 {
+			t.Fatalf("a wake with nothing due read %d times, want 1", got)
+		}
+		e.clock.AdvanceTo(due)
+		synctest.Wait()
+		if s := e.items.item(id); s.State != domain.Succeeded {
+			t.Fatalf("state %v, want the timer armed by the round's NextDue to claim it", s.State)
+		}
+	})
+}
+
+// TestLostReadyHintCaughtByResync: an item whose ready Hint was lost stays
+// unclaimed (nothing polls) until the Resync the store sends for a lost
+// Hint, whose round claims it.
+func TestLostReadyHintCaughtByResync(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, noop, 1)
+		runLoop(t, e, e.process("h1"))
+		synctest.Wait()
+		id := e.enqueue(t, "") // the fake publishes no Hint: it is lost
+		e.idle(time.Hour)
+		if s := e.items.item(id).State; s != domain.Scheduled {
+			t.Fatalf("claimed without a Hint or Resync: %v", s)
+		}
+		e.hints.resync()
+		synctest.Wait()
+		if s := e.items.item(id).State; s != domain.Succeeded {
+			t.Fatalf("state %v after the Resync, want Succeeded", s)
+		}
+	})
+}
+
+// TestResyncWhileBusyKeepsOrphans: a Resync that arrives while every slot
+// is busy is kept until a slot frees, and that round takes the orphan over.
+func TestResyncWhileBusyKeepsOrphans(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		var blocker domain.ItemID
+		e := newEnv(t, handlerFunc(func(_ context.Context, in AttemptInput) domain.Outcome {
+			if in.ItemID == blocker {
+				<-gate
+			}
+			return domain.Outcome{Kind: domain.OutcomeSucceeded}
+		}), 1)
+		orphan := e.enqueue(t, "")
+		e.orphan(t, orphan)
+		blocker = e.enqueue(t, "")
+		runLoop(t, e, e.process("h1"))
+		synctest.Wait()
+		if s := e.items.item(blocker).State; s != domain.Running {
+			t.Fatalf("blocker state %v, want Running", s)
+		}
+		e.hints.resync()
+		e.idle(time.Minute)
+		if s := e.items.item(orphan).State; s != domain.Running {
+			t.Fatalf("orphan state %v while every slot is busy; want Running", s)
+		}
+		close(gate)
+		synctest.Wait()
+		if s := e.items.item(orphan).State; s != domain.Succeeded {
+			t.Fatalf("orphan state %v once the slot freed, want Succeeded", s)
+		}
+	})
+}
+
+// TestBlockedClaimDoesNotSpin: returning a slot after a failed Acquire does
+// not self-wake ClaimLoop into re-reading the same blocked candidate; a
+// key held by a live peer is that peer's to free, with a Hint.
+func TestBlockedClaimDoesNotSpin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, noop, 1)
+		id := e.enqueue(t, "")
+		e.items.leases[e.items.fence(id)] = &fakeLease{holder: "peer", gen: 1, held: true}
+		runLoop(t, e, e.process("self"))
+		synctest.Wait()
+		before := e.reads()
+		if before == 0 {
+			t.Fatal("the loop never read its candidates")
+		}
+		e.idle(time.Minute)
+		if got := e.reads() - before; got != 0 {
+			t.Fatalf("blocked on a live peer's key: %d extra candidate reads without a Hint", got)
+		}
+		if s := e.items.item(id).State; s != domain.Scheduled {
+			t.Fatalf("state %v, want Scheduled behind the peer's key", s)
+		}
+	})
+}
+
+// TestFullBatchClaimsAgainAtOnce: a backlog larger than one claim batch is
+// claimed in full on one wake, the round that filled a batch starting the
+// next without waiting for a Hint (old system: TestFullBatchClaimsAgainAtOnce).
+// The handlers hold their slots, so no freed slot wakes the loop either.
+func TestFullBatchClaimsAgainAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		defer close(gate)
+		e := newEnv(t, handlerFunc(func(context.Context, AttemptInput) domain.Outcome {
+			<-gate
+			return domain.Outcome{Kind: domain.OutcomeSucceeded}
+		}), 10)
+		opts := testOpts()
+		opts.ClaimBatch = 2
+		p := NewProcess(newFakeLive("h1"), opts)
+		runLoop(t, e, p)
+		synctest.Wait()
+		var ids []domain.ItemID
+		for range 5 {
+			ids = append(ids, e.enqueue(t, ""))
+		}
+		e.hints.ready(testStart)
+		synctest.Wait()
+		for _, id := range ids {
+			if s := e.items.item(id).State; s != domain.Running {
+				t.Fatalf("item %s is %v after one wake for a backlog of %d with batches of %d; want every one claimed", id, s, len(ids), opts.ClaimBatch)
+			}
+		}
+	})
+}

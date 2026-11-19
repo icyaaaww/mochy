@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Commit-msg guard for this module. Run by the repository's .githooks/commit-msg; a commit that
+# touches nothing in this module is not checked.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+bash "$root/scripts/guard/commitmsg.sh" --hook "$1"

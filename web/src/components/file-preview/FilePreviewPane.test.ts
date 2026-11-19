@@ -1,0 +1,96 @@
+import { describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import FilePreviewPane from './FilePreviewPane.vue'
+import { useFilePreviewStore } from '@/features/file-preview'
+
+const setFile = (kind: 'text' | 'markdown' | 'pdf' | 'unsupported') => {
+  const store = useFilePreviewStore()
+  store.currentFile = {
+    source: 'cloud-space',
+    id: 'file-1',
+    name:
+      kind === 'unsupported'
+        ? 'report.docx'
+        : kind === 'pdf'
+          ? 'report.pdf'
+          : `source.${kind === 'markdown' ? 'md' : 'html'}`,
+    path: 'folder/source',
+    size: 20,
+    contentType: kind === 'text' ? 'text/html' : kind === 'pdf' ? 'application/pdf' : 'text/plain',
+    previewKind: kind,
+    previewable: kind !== 'unsupported',
+  }
+  return store
+}
+
+describe('FilePreviewPane', () => {
+  it('shows executable-looking HTML as numbered source text', () => {
+    const store = setFile('text')
+    store.text = '<script>alert(1)</script>\n<img src=x>'
+    const wrapper = mount(FilePreviewPane)
+
+    expect(wrapper.find('script').exists()).toBe(false)
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.text()).toContain('<script>alert(1)</script>')
+    expect(wrapper.text()).toContain('1')
+    expect(wrapper.text()).toContain('2')
+    expect(wrapper.get('[aria-label="File preview"]').classes()).toEqual(
+      expect.arrayContaining(['workspace-material', 'border'])
+    )
+  })
+
+  it('renders Markdown without creating external resource elements', () => {
+    const store = setFile('markdown')
+    store.text = '![remote](https://tracker.invalid/a.png)\n<a href="https://tracker.invalid">x</a>'
+    const wrapper = mount(FilePreviewPane)
+
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.find('a').exists()).toBe(false)
+    expect(wrapper.text()).toContain('[image: remote]')
+  })
+
+  it('offers download-only fallback for Office files', async () => {
+    const store = setFile('unsupported')
+    const download = vi.spyOn(store, 'download').mockResolvedValue()
+    const wrapper = mount(FilePreviewPane)
+
+    expect(wrapper.text()).toContain('Preview is not supported')
+    const downloadButtons = wrapper
+      .findAll('button')
+      .filter((button) => button.text() === 'Download')
+    await downloadButtons[0]?.trigger('click')
+    expect(download).toHaveBeenCalledOnce()
+  })
+
+  it('embeds a verified PDF without sandboxing the browser PDF viewer', () => {
+    const store = setFile('pdf')
+    store.contentUrl = '/api/v1/cloud-space/files/file-1/content'
+    const wrapper = mount(FilePreviewPane)
+
+    const iframe = wrapper.get('iframe[title="PDF preview: report.pdf"]')
+    expect(iframe.attributes('src')).toBe('/api/v1/cloud-space/files/file-1/content')
+    expect(iframe.attributes()).not.toHaveProperty('sandbox')
+    expect(wrapper.find('button[aria-label="Download file"]').exists()).toBe(true)
+  })
+
+  it('requests a layout-managed close without clearing the preview immediately', async () => {
+    const store = setFile('text')
+    const wrapper = mount(FilePreviewPane)
+
+    await wrapper.get('button[aria-label="Close file preview"]').trigger('click')
+
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(store.currentFile?.name).toBe('source.html')
+    expect(wrapper.get('[aria-label="File preview"]').text()).toContain('source.html')
+  })
+
+  it('makes the preview inert while the close animation is running', () => {
+    setFile('text')
+    const wrapper = mount(FilePreviewPane, { props: { closing: true } })
+
+    const pane = wrapper.get('[aria-label="File preview"]')
+    expect(pane.classes()).toContain('is-closing')
+    expect(pane.attributes('aria-hidden')).toBe('true')
+    expect(pane.attributes()).toHaveProperty('inert')
+  })
+})
