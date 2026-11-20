@@ -2,6 +2,9 @@ module github.com/mochyai/mochy
 
 go 1.26.0
 
+// The frontend is a separate build; keep go ./... out of web/node_modules.
+ignore ./web
+
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
 	github.com/aws/aws-sdk-go-v2 v1.47.4
