@@ -1,9 +1,10 @@
 name: web
 
-# The frontend in web/ (Vue 3, Vite, Bun). Pushes to main publish its image,
+# The frontend in web/ (Vue 3, Vite, Bun). Pushes and manual runs on main publish its image,
 # ghcr.io/<repository>-web.
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -134,7 +135,7 @@ jobs:
       - name: Unit tests with coverage thresholds
         run: bun run test:coverage
 
-  # Builds alongside the checks. Pull requests only verify the build; pushes
+  # Builds alongside the checks. Runs outside main only verify the build; main runs
   # publish the commit tag, and `promote` moves the deployed tags once the
   # checks pass.
   build-and-push:
@@ -181,7 +182,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: web
-          push: ${{ github.event_name == 'push' }}
+          push: ${{ github.ref == 'refs/heads/main' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
@@ -195,7 +196,7 @@ jobs:
     # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
     needs: [guard, lint, test, build-and-push]
-    if: github.event_name == 'push'
+    if: github.ref == 'refs/heads/main'
     timeout-minutes: 5
     permissions:
       packages: write
@@ -235,7 +236,7 @@ jobs:
     # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
     needs: build-and-push
-    if: github.event_name == 'push'
+    if: github.ref == 'refs/heads/main'
     permissions:
       packages: read
     timeout-minutes: 15

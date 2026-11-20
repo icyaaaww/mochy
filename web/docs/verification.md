@@ -302,7 +302,7 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 | 构建期断言 | `bun run build`（CI 在 Docker 里） | 【已强制】 |
 | 计数类性能断言（挂载行数、高亮次数、录制体积） | 随 vitest | 【已强制】 |
 | 单元级差分测试 | 随 vitest | 【已强制】只有固定切点 |
-| Trivy 镜像扫描 | CI security scan job | 只在 push 时跑，不挡发布 |
+| Trivy 镜像扫描 | CI security scan job | 推送到 main 触发前端工作流或在 main 手动补发时运行，不挡发布 |
 | 改过的测试推送前先跑 | `bunx vitest run <文件>` | 约定，不在 CI |
 | Playwright 默认配置 | `bun run e2e` | 【已有·不在 CI】，手动验收用，不算门禁 |
 | Playwright agent 矩阵 | `bunx playwright test --config=playwright.agent.config.ts` | 【已有·不在 CI】 |
