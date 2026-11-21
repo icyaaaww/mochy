@@ -193,6 +193,10 @@
 
 ## OpenAI
 
+### GPT-6.2 Astra 和 Sol
+
+两者的上下文窗口均为 1,050,000 tokens，支持 low、medium、high、xhigh、max 五档思考。使用工具调用时走 Responses API。[OpenAI 模型目录](https://developers.openai.com/api/docs/models) · [迁移指南](https://developers.openai.com/api/docs/guides/latest-model)
+
 ### GPT-6 Luna 的 Chat Completions 有两个限制
 
 - 事实：GPT-6 Luna 走 Chat Completions 时不收 `reasoning_effort=max`（Responses 收）；而且在 Chat Completions 上只有 `reasoning_effort=none` 时才能调用函数。
@@ -215,6 +219,10 @@
 - 适用：2026-10 观察。
 
 ## Gemini
+
+### Neon 的上下文与思考档位
+
+Neon 的输入与输出共用 1,048,576 tokens，支持 low、medium、high、xhigh。省略思考档位时，上游默认使用 high。[Google 模型说明](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-neon)
 
 ### Hydrogen 的思考档位
 

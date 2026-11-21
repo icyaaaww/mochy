@@ -98,7 +98,7 @@ func TestDefaultCatalogDescriptions(t *testing.T) {
 		first, see string
 		n          int
 	}{
-		{"builtin", nil, "deepseek-v4-pro", "Advanced reasoning model", 28},
+		{"builtin", nil, "deepseek-v4-pro", "Advanced reasoning model", len(app.DefaultCatalog(nil)) + 2},
 		{"configured", []app.DefaultModel{{ID: "own", Name: "Own", Description: "mine"}}, "own", "mine", 3},
 	}
 	for _, c := range cases {
@@ -162,6 +162,25 @@ func TestPresets(t *testing.T) {
 	without := app.NewCatalog(nil, nil, nil)
 	if got := without.Presets(); len(got) != len(builtin) || got[0].ID != builtin[0].ID {
 		t.Fatalf("presets without defaults: %v", got)
+	}
+}
+
+func TestBuiltinModelPresets(t *testing.T) {
+	presets := app.NewCatalog(nil, nil, nil).Presets()
+	for id, window := range map[string]int{
+		"gpt-6.2-astra": 1_050_000,
+		"gpt-6.2-sol":   1_050_000,
+		"gemini-4-neon": 1_048_576,
+	} {
+		i := slices.IndexFunc(presets, func(m app.DefaultModel) bool { return m.ID == id })
+		if i < 0 || presets[i].ContextWindow != window {
+			t.Errorf("want preset %s with context window %d", id, window)
+		}
+	}
+	for _, m := range presets {
+		if m.ID == "gpt-6-astra" || m.ID == "gpt-6.1-sol" {
+			t.Errorf("superseded preset %s still listed", m.ID)
+		}
 	}
 }
 

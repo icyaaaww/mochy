@@ -54,11 +54,14 @@ func TestFamilyLadders(t *testing.T) {
 		official []kernel.ThinkingLevel
 	}{
 		{"deepseek-v4-pro", l(off, low, high, max)},
+		{"gpt-6.2-astra", l(low, med, high, xhigh, max)},
+		{"gpt-6.2-sol", l(low, med, high, xhigh, max)},
 		{"gpt-6-astra", l(low, med, high, xhigh, max)},
 		{"gpt-6-luna", l(off, low, med, high, xhigh, max)},
 		{"claude-haiku-5-5", l(off, low, med, high, xhigh, max)},
 		{"claude-opus-5-5", l(low, med, high, xhigh, max)},
 		{"gemini-4-argon", l(low, med, high)},
+		{"gemini-4-neon", l(low, med, high, xhigh)},
 		{"gemini-4-hydrogen", l(low, med, high, xhigh)},
 		{"grok-4.7", l(low, med, high, xhigh)},
 		{"qwen3.8-max", l(off, high)},
