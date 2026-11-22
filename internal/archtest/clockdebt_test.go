@@ -33,7 +33,6 @@ var clockDebt = []string{
 	"host/compat/stream/sse.go time.Now",
 	"host/httpapi/api.go time.Now",
 	"host/wire/runtime.go time.Until",
-	"machine/app/invoke.go context.WithTimeout",
 	"machine/hostexec/calls.go time.Now",
 	"machine/hostexec/calls.go time.Since",
 	"machine/hostexec/exec.go time.After",

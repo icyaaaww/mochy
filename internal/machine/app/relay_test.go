@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/machine/hostexec"
 	"github.com/mochyai/mochy/internal/machine/proto"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/testkit"
 )
 
@@ -538,4 +540,517 @@ func TestRelayCancelBeforeTheHeadStopsTheRequest(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the request kept running on the machine")
 	}
+}
+
+type hookTx struct {
+	procAtomic
+	count atomic.Int32
+	once  atomic.Bool
+	hook  func()
+}
+
+func (h *hookTx) InTx(ctx context.Context, fn func(context.Context, store.Tx) error, opts ...store.TxOption) error {
+	h.count.Add(1)
+	if h.once.CompareAndSwap(true, false) {
+		h.hook()
+	}
+	return h.procAtomic.InTx(ctx, fn, opts...)
+}
+
+// Cancelling a relay before response headers classifies reconnect-grace calls
+// that were never dispatched as a non-sent path RelayError with one cancel
+// transaction, while preserving the caller's cancellation error for online
+// local/remote machines, dispatched calls, pre-creation cancels, and missing
+// call rows.
+func TestRelayCancelQueuedVsDispatchedClassification(t *testing.T) {
+	t.Run("queued in reconnect grace returns path not sent", func(t *testing.T) {
+		onEngines(t, func(t *testing.T, w *world) {
+			a := w.process("pa")
+			id := w.local(a)
+			c := dialDaemon(t, w, a, newExecutor(t), id, allCaps)
+			holdRelayCaller(w)
+			c.stop()
+			if err := a.Disconnect(context.Background(), id, c.epoch); err != nil {
+				t.Fatal(err)
+			}
+
+			sentinel := errors.New("first-frame timeout")
+			ctx, cancel := context.WithCancelCause(context.Background())
+			got := make(chan error, 1)
+			go func() {
+				_, err := a.Relay(ctx, relayTo(id, http.MethodGet, "http://127.0.0.1:1/v1", ""))
+				got <- err
+			}()
+
+			var queuedID domain.CallID
+			testkit.Eventually(t, "queued relay call", testkit.Patience, func() bool {
+				calls, err := w.reader().ListCalls(t.Context(), app.CallFilter{Machine: id, States: []domain.CallState{domain.CallQueuedState}})
+				if err != nil || len(calls) != 1 {
+					return false
+				}
+				queuedID = calls[0].ID()
+				return true
+			})
+
+			cancel(sentinel)
+			err := <-got
+			var re *domain.RelayError
+			if !errors.As(err, &re) || !re.Path || re.Sent {
+				t.Fatalf("err = %v (%+v), want *RelayError{Path:true, Sent:false}", err, re)
+			}
+			call := w.call(queuedID)
+			if call.State() != domain.CallEndedState || call.WasDispatched() {
+				t.Fatalf("call state=%v dispatched=%v, want Ended and not dispatched", call.State(), call.WasDispatched())
+			}
+		})
+	})
+
+	t.Run("queued in reconnect grace runs a single cancel transaction", func(t *testing.T) {
+		w := newWorld(t)
+		tx := &hookTx{procAtomic: procAtomic{s: w.store, proc: "pa"}}
+		svc := w.service("pa", func(cfg *app.Config) { cfg.Tx, cfg.Bind = tx, tx.bind })
+		id := w.local(svc)
+		c := dialDaemon(t, w, svc, newExecutor(t), id, allCaps)
+		holdRelayCaller(w)
+		c.stop()
+		if err := svc.Disconnect(context.Background(), id, c.epoch); err != nil {
+			t.Fatal(err)
+		}
+
+		sentinel := errors.New("first-frame timeout")
+		ctx, cancel := context.WithCancelCause(context.Background())
+		got := make(chan error, 1)
+		go func() {
+			_, err := svc.Relay(ctx, relayTo(id, http.MethodGet, "http://127.0.0.1:1/v1", ""))
+			got <- err
+		}()
+
+		testkit.Eventually(t, "queued relay call", testkit.Patience, func() bool {
+			calls, err := w.reader().ListCalls(t.Context(), app.CallFilter{Machine: id, States: []domain.CallState{domain.CallQueuedState}})
+			return err == nil && len(calls) == 1
+		})
+
+		tx.count.Store(0)
+		cancel(sentinel)
+		err := <-got
+		var re *domain.RelayError
+		if !errors.As(err, &re) || !re.Path || re.Sent {
+			t.Fatalf("err = %v (%+v), want *RelayError{Path:true, Sent:false}", err, re)
+		}
+		if gotTx := tx.count.Load(); gotTx != 1 {
+			t.Fatalf("cancel transactions = %d, want 1", gotTx)
+		}
+	})
+
+	t.Run("queued call already ended before cancelCall still reports path not sent", func(t *testing.T) {
+		w := newWorld(t)
+		var (
+			svc      *app.Service
+			queuedID domain.CallID
+		)
+		tx := &hookTx{procAtomic: procAtomic{s: w.store, proc: "pa"}}
+		tx.hook = func() {
+			if err := svc.CancelCall(context.Background(), queuedID); err != nil {
+				t.Errorf("preemptive CancelCall: %v", err)
+			}
+		}
+		svc = w.service("pa", func(cfg *app.Config) { cfg.Tx, cfg.Bind = tx, tx.bind })
+		id := w.local(svc)
+		c := dialDaemon(t, w, svc, newExecutor(t), id, allCaps)
+		holdRelayCaller(w)
+		c.stop()
+		if err := svc.Disconnect(context.Background(), id, c.epoch); err != nil {
+			t.Fatal(err)
+		}
+
+		sentinel := errors.New("first-frame timeout")
+		ctx, cancel := context.WithCancelCause(context.Background())
+		got := make(chan error, 1)
+		go func() {
+			_, err := svc.Relay(ctx, relayTo(id, http.MethodGet, "http://127.0.0.1:1/v1", ""))
+			got <- err
+		}()
+
+		testkit.Eventually(t, "queued relay call", testkit.Patience, func() bool {
+			calls, err := w.reader().ListCalls(t.Context(), app.CallFilter{Machine: id, States: []domain.CallState{domain.CallQueuedState}})
+			if err != nil || len(calls) != 1 {
+				return false
+			}
+			queuedID = calls[0].ID()
+			return true
+		})
+
+		// Force Relay's cancel transaction to observe CallEndedState (as when
+		// another caller or sweep ends the queued grace call first).
+		tx.once.Store(true)
+		cancel(sentinel)
+		err := <-got
+		var re *domain.RelayError
+		if !errors.As(err, &re) || !re.Path || re.Sent {
+			t.Fatalf("err = %v (%+v), want *RelayError{Path:true, Sent:false}", err, re)
+		}
+		if st := w.call(queuedID); st.State() != domain.CallEndedState || st.WasDispatched() {
+			t.Fatalf("call state=%v dispatched=%v", st.State(), st.WasDispatched())
+		}
+	})
+
+	t.Run("reconnecting machine dispatched before cancel preserves caller cause", func(t *testing.T) {
+		reached, stopped := make(chan struct{}), make(chan struct{})
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(reached)
+			<-r.Context().Done()
+			close(stopped)
+		}))
+		t.Cleanup(up.Close)
+		w := newWorld(t)
+		a := w.process("pa")
+		id := w.local(a)
+		c := dialDaemon(t, w, a, newExecutor(t), id, allCaps)
+		holdRelayCaller(w)
+		c.stop()
+		if err := a.Disconnect(context.Background(), id, c.epoch); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		got := make(chan error, 1)
+		go func() {
+			_, err := a.Relay(ctx, relayTo(id, http.MethodGet, up.URL+"/v1", ""))
+			got <- err
+		}()
+
+		testkit.Eventually(t, "queued relay call", testkit.Patience, func() bool {
+			calls, err := w.reader().ListCalls(t.Context(), app.CallFilter{Machine: id, States: []domain.CallState{domain.CallQueuedState}})
+			return err == nil && len(calls) == 1
+		})
+
+		// Reconnect the daemon so the queued grace call is dispatched before cancel.
+		dialDaemon(t, w, a, newExecutor(t), id, allCaps)
+		<-reached
+		cancel()
+		err := <-got
+		var re *domain.RelayError
+		if errors.As(err, &re) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v (%+v), want context.Canceled without RelayError", err, re)
+		}
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the request kept running on the machine")
+		}
+	})
+
+	t.Run("online local machine canceled before head preserves caller cause", func(t *testing.T) {
+		reached, stopped := make(chan struct{}), make(chan struct{})
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(reached)
+			<-r.Context().Done()
+			close(stopped)
+		}))
+		t.Cleanup(up.Close)
+		w := newWorld(t)
+		a := w.process("pa")
+		id := w.local(a)
+		dialDaemon(t, w, a, newExecutor(t), id, allCaps)
+		holdRelayCaller(w)
+		sentinel := errors.New("first-frame timeout")
+		ctx, cancel := context.WithCancelCause(context.Background())
+		got := make(chan error, 1)
+		go func() {
+			_, err := a.Relay(ctx, relayTo(id, http.MethodGet, up.URL+"/v1", ""))
+			got <- err
+		}()
+		<-reached
+		cancel(sentinel)
+		err := <-got
+		var re *domain.RelayError
+		if errors.As(err, &re) || !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v (%+v), want sentinel without RelayError", err, re)
+		}
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the request kept running on the machine")
+		}
+	})
+
+	t.Run("remote-held online machine canceled before dispatch returns context.Canceled", func(t *testing.T) {
+		onEngines(t, func(t *testing.T, w *world) {
+			a, b := w.process("pa"), w.process("pb")
+			id := w.local(a)
+			// Connect on pa without running OnMachineHint so the machine is online
+			// remotely and pb's relay call stays queued until canceled.
+			w.connect(a, id, &conn{})
+			holdRelayCaller(w)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			got := make(chan error, 1)
+			go func() {
+				_, err := b.Relay(ctx, relayTo(id, http.MethodGet, "http://127.0.0.1:1/v1", ""))
+				got <- err
+			}()
+
+			var queuedID domain.CallID
+			testkit.Eventually(t, "queued remote online call", testkit.Patience, func() bool {
+				calls, err := w.reader().ListCalls(t.Context(), app.CallFilter{Machine: id, States: []domain.CallState{domain.CallQueuedState}})
+				if err != nil || len(calls) != 1 {
+					return false
+				}
+				queuedID = calls[0].ID()
+				return true
+			})
+
+			cancel()
+			err := <-got
+			var re *domain.RelayError
+			if errors.As(err, &re) || !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v (%+v), want context.Canceled without RelayError", err, re)
+			}
+			testkit.Eventually(t, "remote online call canceled asynchronously", testkit.Patience, func() bool {
+				call := w.call(queuedID)
+				return call.State() == domain.CallEndedState && !call.WasDispatched()
+			})
+		})
+	})
+
+	t.Run("online local machine cancel before head does not block on CancelCall", func(t *testing.T) {
+		reached, stopped := make(chan struct{}), make(chan struct{})
+		cancelEntered, releaseCancel := make(chan struct{}), make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseCancel) }) }
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(reached)
+			<-r.Context().Done()
+			close(stopped)
+		}))
+		t.Cleanup(up.Close)
+		t.Cleanup(release)
+
+		w := newWorld(t)
+		tx := &hookTx{procAtomic: procAtomic{s: w.store, proc: "pa"}}
+		tx.hook = func() {
+			close(cancelEntered)
+			<-releaseCancel
+		}
+		svc := w.service("pa", func(cfg *app.Config) { cfg.Tx, cfg.Bind = tx, tx.bind })
+		id := w.local(svc)
+		dialDaemon(t, w, svc, newExecutor(t), id, allCaps)
+		holdRelayCaller(w)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		got := make(chan error, 1)
+		go func() {
+			_, err := svc.Relay(ctx, relayTo(id, http.MethodGet, up.URL+"/v1", ""))
+			got <- err
+		}()
+		<-reached
+
+		// Block the next InTx (CancelCall) until after Relay has returned.
+		tx.once.Store(true)
+		cancel()
+
+		select {
+		case err := <-got:
+			var re *domain.RelayError
+			if errors.As(err, &re) || !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v (%+v), want context.Canceled without RelayError", err, re)
+			}
+		case <-time.After(testkit.Patience):
+			t.Fatal("Relay blocked synchronously on CancelCall for an online machine")
+		}
+
+		// Detached cancel must still run and stop the request on the daemon once unblocked.
+		select {
+		case <-cancelEntered:
+		case <-time.After(testkit.Patience):
+			t.Fatal("detached cancel never ran")
+		}
+		release()
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the request kept running on the machine")
+		}
+	})
+
+	t.Run("canceled before call row creation returns context.Canceled", func(t *testing.T) {
+		onEngines(t, func(t *testing.T, w *world) {
+			a := w.process("pa")
+			id := w.local(a)
+			c := dialDaemon(t, w, a, newExecutor(t), id, allCaps)
+			holdRelayCaller(w)
+			c.stop()
+			if err := a.Disconnect(context.Background(), id, c.epoch); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			_, err := a.Relay(ctx, relayTo(id, http.MethodGet, "http://127.0.0.1:1/v1", ""))
+			var re *domain.RelayError
+			if errors.As(err, &re) || !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v (%+v), want context.Canceled without RelayError", err, re)
+			}
+			calls, listErr := w.reader().ListCalls(t.Context(), app.CallFilter{Machine: id})
+			if listErr != nil || len(calls) != 0 {
+				t.Fatalf("calls = %d, err = %v; want 0 created call rows", len(calls), listErr)
+			}
+		})
+	})
+
+	t.Run("missing call row on cancelCall returns context.Canceled", func(t *testing.T) {
+		w := newWorld(t)
+		var queuedID domain.CallID
+		tx := &hookTx{procAtomic: procAtomic{s: w.store, proc: "pa"}}
+		tx.hook = func() {
+			w.store.mu.Lock()
+			delete(w.store.st.calls, queuedID)
+			w.store.mu.Unlock()
+		}
+		svc := w.service("pa", func(cfg *app.Config) { cfg.Tx, cfg.Bind = tx, tx.bind })
+		id := w.local(svc)
+		c := dialDaemon(t, w, svc, newExecutor(t), id, allCaps)
+		holdRelayCaller(w)
+		c.stop()
+		if err := svc.Disconnect(context.Background(), id, c.epoch); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		got := make(chan error, 1)
+		go func() {
+			_, err := svc.Relay(ctx, relayTo(id, http.MethodGet, "http://127.0.0.1:1/v1", ""))
+			got <- err
+		}()
+
+		testkit.Eventually(t, "queued relay call", testkit.Patience, func() bool {
+			calls, err := w.reader().ListCalls(t.Context(), app.CallFilter{Machine: id, States: []domain.CallState{domain.CallQueuedState}})
+			if err != nil || len(calls) != 1 {
+				return false
+			}
+			queuedID = calls[0].ID()
+			return true
+		})
+
+		tx.once.Store(true)
+		cancel()
+		err := <-got
+		var re *domain.RelayError
+		if errors.As(err, &re) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v (%+v), want context.Canceled without RelayError", err, re)
+		}
+	})
+
+	t.Run("reconnecting machine dispatched before cancel does not block on SendCancel", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.process("pa")
+		id := w.local(a)
+		ep := w.connect(a, id, &conn{})
+		holdRelayCaller(w)
+		if err := a.Disconnect(context.Background(), id, ep); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		got := make(chan error, 1)
+		go func() {
+			_, err := a.Relay(ctx, relayTo(id, http.MethodGet, "http://127.0.0.1:1/v1", ""))
+			got <- err
+		}()
+
+		var queuedID domain.CallID
+		testkit.Eventually(t, "queued grace call", testkit.Patience, func() bool {
+			calls, err := w.reader().ListCalls(t.Context(), app.CallFilter{Machine: id, States: []domain.CallState{domain.CallQueuedState}})
+			if err != nil || len(calls) != 1 {
+				return false
+			}
+			queuedID = calls[0].ID()
+			return true
+		})
+
+		// Reconnect with a connection whose SendCancel blocks indefinitely.
+		reconn := &conn{cancelGate: make(chan struct{}), cancelled: make(chan domain.CallID, 1)}
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(reconn.cancelGate) }) }
+		t.Cleanup(release)
+		w.connect(a, id, reconn)
+		testkit.Eventually(t, "grace call dispatched after reconnect", testkit.Patience, func() bool {
+			return w.call(queuedID).WasDispatched()
+		})
+
+		cancel()
+		select {
+		case err := <-got:
+			var re *domain.RelayError
+			if errors.As(err, &re) || !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v (%+v), want context.Canceled without RelayError", err, re)
+			}
+		case <-time.After(testkit.Patience):
+			t.Fatal("Relay blocked synchronously on SendCancel after reconnect dispatch")
+		}
+
+		select {
+		case gotID := <-reconn.cancelled:
+			if gotID != queuedID {
+				t.Fatalf("SendCancel call_id = %q, want %q", gotID, queuedID)
+			}
+		case <-time.After(testkit.Patience):
+			t.Fatal("detached SendCancel never fired")
+		}
+		release()
+	})
+
+	t.Run("online machine cancel before head does not block when SendCall blocks", func(t *testing.T) {
+		w := newWorld(t)
+		a := w.process("pa")
+		id := w.local(a)
+		c := &conn{
+			sendGate:  make(chan struct{}),
+			sent:      make(chan domain.CallID, 1),
+			cancelled: make(chan domain.CallID, 1),
+		}
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(c.sendGate) }) }
+		t.Cleanup(release)
+		w.connect(a, id, c)
+		holdRelayCaller(w)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		got := make(chan error, 1)
+		go func() {
+			_, err := a.Relay(ctx, relayTo(id, http.MethodGet, "http://127.0.0.1:1/v1", ""))
+			got <- err
+		}()
+
+		var callID domain.CallID
+		select {
+		case callID = <-c.sent:
+		case <-time.After(testkit.Patience):
+			t.Fatal("startLocal never entered SendCall")
+		}
+
+		// Cancel while startLocal is blocked in SendCall; Relay must return
+		// immediately without waiting for pumpDone.
+		cancel()
+		select {
+		case err := <-got:
+			var re *domain.RelayError
+			if errors.As(err, &re) || !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v (%+v), want context.Canceled without RelayError", err, re)
+			}
+		case <-time.After(testkit.Patience):
+			t.Fatal("Relay blocked on pumpDone while SendCall was blocked")
+		}
+
+		// Once SendCall unblocks, pumpRelay unwinds and cancels asynchronously.
+		release()
+		select {
+		case gotID := <-c.cancelled:
+			if gotID != callID {
+				t.Fatalf("SendCancel call_id = %q, want %q", gotID, callID)
+			}
+		case <-time.After(testkit.Patience):
+			t.Fatal("detached cancel never fired after SendCall unblocked")
+		}
+	})
 }

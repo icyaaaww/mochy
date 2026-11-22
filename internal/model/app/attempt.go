@@ -68,19 +68,28 @@ type attempt struct {
 	linked bool // a signed image link was sent
 	// maxOutput is the output budget an OutputTooLong named; zero is the
 	// format's own.
-	maxOutput int
-	startedAt time.Time
-	end       func() bool
+	maxOutput    int
+	startedAt    time.Time
+	slowSwitched bool
+	end          func() bool
 }
 
 // open runs the per-attempt steps up to the model call: the candidate (a
 // retry waits out its backoff), request id, credential, slot, usage Begin,
 // media, transport and client. A failure before Begin is judged without a
 // usage row, and so is Begin's own (beginFailed).
-func (m *candidateModel) open(ctx context.Context, input []*schema.Message) (*attempt, error) {
-	cand, err := m.c.next(ctx)
+func (m *candidateModel) open(ctx context.Context, input []*schema.Message, streaming bool) (*attempt, error) {
+	cand, err := m.c.next(ctx, streaming)
 	if err == errRouteTimeout || err == errSourceTimeout {
 		return nil, m.c.failed(ctx, cand, domain.Failure{Class: domain.FailUnavailable}, err)
+	}
+	if errors.Is(err, errFirstFrameTimeout) {
+		return nil, m.c.failed(ctx, cand, domain.Failure{Class: domain.FailUnavailable, HardTimeout: true},
+			&CallError{Class: domain.FailUnavailable, Err: err})
+	}
+	if errors.Is(err, errSlowTTFT) {
+		return nil, m.c.failed(ctx, cand, domain.Failure{Class: domain.FailUnavailable, SlowTTFT: true},
+			&CallError{Class: domain.FailUnavailable, Err: err})
 	}
 	if errors.Is(err, errSkipped) {
 		return nil, m.c.failed(ctx, cand, domain.Failure{Class: domain.FailUnavailable, Skipped: true},
@@ -153,10 +162,10 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 	}
 	slot, header := r.models.Slot(cand.Format, t.Location)
 	if err := a.beginUsage(a.watched); err != nil {
-		return nil, a.beginFailed(ctx, a.responseError(err))
+		return nil, a.beginFailed(ctx, a.responseError(ctx, err))
 	}
 	if a.input, a.linked, err = c.prepare(a.watched, cand, input); err != nil {
-		return nil, a.fail(ctx, a.responseError(err), false)
+		return nil, a.fail(ctx, a.responseError(ctx, err), false)
 	}
 	rt := egress.RoundTripper(r.sender, t, egress.RequestTemplate{ID: a.id, BaseURL: egress.RedactURL(cand.BaseURL), Bound: cand.Bound(), Attempt: a.egressAttempt(),
 		Auth: egress.Auth{Header: slot.Header, Prefix: slot.Prefix, Value: key}, Slot: slot, Header: header}, a.obs)
@@ -170,7 +179,7 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 	}
 	if len(m.tools) > 0 {
 		if a.client, err = a.client.WithTools(m.tools); err != nil {
-			return nil, a.fail(ctx, a.responseError(err), false)
+			return nil, a.fail(ctx, a.responseError(ctx, err), false)
 		}
 	}
 	return a, nil
@@ -267,13 +276,17 @@ func (a *attempt) failWithUsage(ctx context.Context, err error, midStream bool, 
 	err = a.redact(err)
 	f := a.failure(ctx, err)
 	var df domain.Failure
-	if f.Class != domain.FailCanceled && privateNetwork(err) {
-		f.Class, df.Setup = domain.FailUnavailable, domain.ReasonPrivateNetwork
-	}
-	if e := pathFailure(err, a.obs.Err()); f.Class != domain.FailCanceled && e != nil {
-		df.Path = domain.ReasonRetriesExhausted
-		if e.Kind == egress.KindNotReady {
-			f.Class, df.Path = domain.FailUnavailable, domain.ReasonMachineUnavailable
+	if f.Class != domain.FailCanceled {
+		df.SlowTTFT = errors.Is(err, errSlowTTFT)
+		df.HardTimeout = errors.Is(err, errFirstFrameTimeout)
+		if privateNetwork(err) {
+			f.Class, df.Setup = domain.FailUnavailable, domain.ReasonPrivateNetwork
+		}
+		if e := pathFailure(err, a.obs.Err()); e != nil {
+			df.Path = domain.ReasonRetriesExhausted
+			if e.Kind == egress.KindNotReady {
+				f.Class, df.Path = domain.FailUnavailable, domain.ReasonMachineUnavailable
+			}
 		}
 	}
 	return a.failAs(ctx, err, f, df, midStream, u)
@@ -325,7 +338,7 @@ func (a *attempt) failAs(ctx context.Context, err error, f Failure, df domain.Fa
 		return err
 	}
 	df.Class = f.Class
-	df.Local = df.Local || !errors.Is(err, errResponseTimeout) && df.Setup == "" && !df.Skipped && !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0
+	df.Local = df.Local || !isAttemptTimeout(err) && df.Setup == "" && !df.Skipped && !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0
 	df.LinkRefused = a.linkRefused(err)
 	return a.c.failed(ctx, a.cand, df, &CallError{Class: f.Class, Kind: pathKind(df), Status: f.Status, MidStream: midStream, Err: err})
 }
@@ -365,7 +378,7 @@ func (a *attempt) failure(ctx context.Context, err error) Failure {
 			body = []byte(err.Error())
 		}
 		class = domain.ClassifyHTTP(a.obs.Status, a.obs.RetryAfter, body, !a.obs.Sent)
-		if errors.Is(err, errResponseTimeout) {
+		if isAttemptTimeout(err) {
 			class = domain.FailUnavailable
 		} else if !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0 {
 			// Failed before any round trip (media, SDK request building):
@@ -385,19 +398,19 @@ func (a *attempt) finish(ctx context.Context, u usagedomain.TokenUsage) {
 }
 
 func (m *candidateModel) Generate(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
-	a, err := m.open(ctx, input)
+	a, err := m.open(ctx, input, false)
 	if err != nil {
 		return nil, err
 	}
-	out, err := a.generate(opts)
+	out, err := a.generate(ctx, opts)
 	if fit := fitOutput(a, err); fit > 0 {
 		if a, err = m.reopenFitted(ctx, a, err, input, fit); err != nil {
 			return nil, err
 		}
-		out, err = a.generate(opts)
+		out, err = a.generate(ctx, opts)
 	}
 	if err != nil {
-		return nil, a.fail(ctx, a.responseError(err), false)
+		return nil, a.fail(ctx, a.responseError(ctx, err), false)
 	}
 	a.ended()
 	a.c.served(ctx, a.cand, a.startedAt)
@@ -413,10 +426,10 @@ func usageOf(m *schema.Message) usagedomain.TokenUsage {
 	return usageFrom(m.ResponseMeta.Usage)
 }
 
-func (a *attempt) generate(opts []einomodel.Option) (*schema.Message, error) {
+func (a *attempt) generate(ctx context.Context, opts []einomodel.Option) (*schema.Message, error) {
 	a.startedAt = a.c.r.opts.clock.Now()
 	stop := a.responseTimer(false)
 	out, err := a.client.Generate(a.watched, a.input, opts...)
 	stop()
-	return out, a.responseError(err)
+	return out, a.responseError(ctx, err)
 }

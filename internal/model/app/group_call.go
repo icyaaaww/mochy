@@ -37,14 +37,16 @@ func (c *call) restoreInner(saved *domain.RouteState) error {
 	in.Started = c.r.opts.clock.Now()
 	in.Enter(in.Started)
 	c.logicalID = ""
+	c.slowNotified = false
 	c.inner = in
 	return nil
 }
 
-func (c *call) next(ctx context.Context) (domain.Candidate, error) {
+func (c *call) next(ctx context.Context, streaming bool) (domain.Candidate, error) {
 	c.mu.Lock()
 	if !c.pending && !c.innerPending {
 		c.Started = c.r.opts.clock.Now()
+		c.slowNotified = false
 		if c.inner != nil {
 			c.logicalID = ""
 			c.inner.Started = c.Started
@@ -58,8 +60,15 @@ func (c *call) next(ctx context.Context) (domain.Candidate, error) {
 		d := c.innerDecision
 		n := in.Calls
 		c.mu.Unlock()
+		var delay time.Duration
 		if d.Verdict == domain.Retry {
-			return leaf, c.wait(ctx, pub.Key, c.delay(in.Policy, n))
+			delay = c.delay(in.Policy, n)
+		}
+		if streaming {
+			return leaf, c.waitInnerStreaming(ctx, pub, in, delay)
+		}
+		if d.Verdict == domain.Retry {
+			return leaf, c.wait(ctx, pub.Key, delay)
 		}
 		return leaf, nil
 	}

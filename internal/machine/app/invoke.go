@@ -26,18 +26,31 @@ type InvokeRequest struct {
 	Deadline time.Time
 }
 
+type invokeOpt struct {
+	onRoute  func(waitGrace bool)
+	onStart  func()
+	onCancel func()
+}
+
 // Invoke runs a call and streams its body. Chunks carry daemon seqs; the
 // last one carries End. When this process holds the connection the call is
 // sent directly; otherwise its row is queued and the machine's holder is
 // hinted.
 func (s *Service) Invoke(ctx context.Context, req InvokeRequest) iter.Seq2[domain.BodyChunk, error] {
+	return s.invoke(ctx, req, invokeOpt{})
+}
+
+func (s *Service) invoke(ctx context.Context, req InvokeRequest, opt invokeOpt) iter.Seq2[domain.BodyChunk, error] {
 	return func(yield func(domain.BodyChunk, error) bool) {
 		wake, unsubscribe := s.wake.Subscribe(ctx, CallTopic(req.CallID))
 		defer unsubscribe()
-		w, err := s.start(ctx, req)
+		w, err := s.start(ctx, req, opt.onRoute)
 		if err != nil {
 			yield(domain.BodyChunk{}, err)
 			return
+		}
+		if opt.onStart != nil {
+			opt.onStart()
 		}
 		// A call the consumer leaves before its End, its ctx ended or it
 		// stopped reading, is cancelled on the machine whatever its op, so a
@@ -46,9 +59,14 @@ func (s *Service) Invoke(ctx context.Context, req InvokeRequest) iter.Seq2[domai
 		// connection it may block up to its own timeout.
 		ended := false
 		defer func() {
-			if !ended {
-				go s.cancelDetached(context.WithoutCancel(ctx), req.CallID)
+			if ended {
+				return
 			}
+			if opt.onCancel != nil {
+				opt.onCancel()
+				return
+			}
+			go s.cancelDetached(context.WithoutCancel(ctx), req.CallID)
 		}()
 		st := &stream{s: s, id: req.CallID, wake: wake, yield: yield, until: req.Deadline}
 		defer st.stop()
@@ -96,10 +114,32 @@ const cancelTimeout = 5 * time.Second
 // cancelTimeout; it runs on its own goroutine, so a failure is logged, and
 // the machine settles the call (it reaches its deadline or its holder's end).
 func (s *Service) cancelDetached(ctx context.Context, id domain.CallID) {
-	c, cancel := context.WithTimeout(ctx, cancelTimeout)
-	defer cancel()
+	c, done := s.cancelContext(ctx, cancelTimeout)
+	defer done()
 	if err := s.CancelCall(c, id); err != nil {
 		slog.WarnContext(ctx, "machine: cancel of an abandoned call", "call_id", id, "err", err)
+	}
+}
+
+// cancelContext detaches from an already-cancelled ctx and bounds the
+// follow-up cancel transaction with s.clock.
+func (s *Service) cancelContext(ctx context.Context, d time.Duration) (context.Context, func()) {
+	c, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	t := s.clock.NewTimer(d)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-stop:
+		case <-t.C():
+			cancel()
+		}
+	}()
+	return c, func() {
+		close(stop)
+		t.Stop()
+		<-done
+		cancel()
 	}
 }
 
@@ -107,14 +147,16 @@ func (s *Service) cancelDetached(ctx context.Context, id domain.CallID) {
 var errAttach = errors.New("machine: attach to existing call")
 
 // start creates the call and, for a Local route, sends it. It returns the
-// memory waiter of a Local call, else nil.
-func (s *Service) start(ctx context.Context, req InvokeRequest) (*waiter, error) {
+// memory waiter of a Local call (else nil). When onRoute is non-nil it is
+// called with route.Wait before startRemote writes a queued call row and with
+// false after startLocal finishes sending.
+func (s *Service) start(ctx context.Context, req InvokeRequest, onRoute func(waitGrace bool)) (*waiter, error) {
 	var err error
 	for range 2 { // one retry when the holder changes under us
 		var w *waiter
-		w, err = s.startOnce(ctx, req)
+		w, err = s.startOnce(ctx, req, onRoute)
 		if errors.Is(err, domain.ErrMachineOffline) && s.awaitStartup(ctx, req) {
-			w, err = s.startOnce(ctx, req)
+			w, err = s.startOnce(ctx, req, onRoute)
 		}
 		if errors.Is(err, errAttach) {
 			return nil, nil
@@ -165,7 +207,10 @@ func (s *Service) awaitStartup(ctx context.Context, req InvokeRequest) bool {
 // and the wall clock counts awake time only.
 const startupPoll = time.Second
 
-func (s *Service) startOnce(ctx context.Context, req InvokeRequest) (*waiter, error) {
+func (s *Service) startOnce(ctx context.Context, req InvokeRequest, onRoute func(waitGrace bool)) (*waiter, error) {
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
 	var (
 		m  *domain.Machine
 		hv domain.HolderView
@@ -190,7 +235,14 @@ func (s *Service) startOnce(ctx context.Context, req InvokeRequest) (*waiter, er
 		return nil, err
 	}
 	if route.Kind == domain.RouteLocal {
-		return s.startLocal(ctx, req, m, conn, route)
+		w, err := s.startLocal(ctx, req, m, conn, route)
+		if err == nil && onRoute != nil {
+			onRoute(false)
+		}
+		return w, err
+	}
+	if onRoute != nil {
+		onRoute(route.Wait)
 	}
 	// Held elsewhere, in Grace, or taken here but not in the table yet: the
 	// row is queued, and the holder dispatches it on the hint.

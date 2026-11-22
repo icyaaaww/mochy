@@ -109,6 +109,8 @@ func (s *MachineSender) deadline(ctx context.Context) time.Time {
 func machineFailure(ctx context.Context, err error) error {
 	var re *machinedomain.RelayError
 	switch {
+	case errors.As(err, &re) && re.Path && !re.Sent && !re.Busy && !re.CallerLost:
+		return domain.Refuse(domain.ReasonMachineOffline, re.Detail)
 	case ctx.Err() != nil:
 		return &domain.Error{Kind: domain.KindInterrupted, MaybeSent: true, Err: err}
 	case errors.Is(err, machinedomain.ErrNotOwner), errors.Is(err, machinedomain.ErrMachineRevoked):
@@ -125,8 +127,6 @@ func machineFailure(ctx context.Context, err error) error {
 		return wrap(domain.Refuse(domain.ReasonCallerLost, ""), err)
 	case re.Path && re.Sent:
 		return wrap(domain.Refuse(domain.ReasonExecutorLost, ""), err)
-	case re.Path:
-		return domain.Refuse(domain.ReasonMachineOffline, re.Detail)
 	case !re.Sent:
 		return &domain.Error{Kind: domain.KindUnreachable, Err: err}
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -126,30 +127,60 @@ func (s *Service) OnMachineHint(ctx context.Context, id kernel.MachineID, epoch 
 // waits for the daemon's report after the cancel frame reaches the
 // machine's holder, hinted on its topic.
 func (s *Service) CancelCall(ctx context.Context, id domain.CallID) error {
-	var send bool
-	var machine kernel.MachineID
-	err := s.do(ctx, func(tx Tx) error {
+	_, send, machine, err := s.cancelCallRecord(ctx, id)
+	if err != nil || !send {
+		return err
+	}
+	return s.sendCancel(ctx, machine, id)
+}
+
+// cancelCallRecord transitions id to its canceled state in storage without
+// performing network I/O. It reports whether the call was never dispatched to
+// a daemon (!c.WasDispatched()) and whether a cancel frame should be sent to
+// machine. Because WasDispatched is monotonic, notDispatched stays true even
+// if another cancel path already transitioned a queued call to CallEndedState.
+func (s *Service) cancelCallRecord(ctx context.Context, id domain.CallID) (notDispatched, send bool, machine kernel.MachineID, err error) {
+	err = s.do(ctx, func(tx Tx) error {
+		notDispatched, send, machine = false, false, ""
 		c, ver, err := tx.GetCall(ctx, id)
 		if err != nil {
 			return err
 		}
 		before := c.State()
-		if _, send = c.Cancel(s.clock.Now()); c.State() == before {
+		_, wantSend := c.Cancel(s.clock.Now())
+		notDispatched = !c.WasDispatched()
+		if c.State() == before {
 			return nil
 		}
-		machine = c.MachineID()
+		send, machine = wantSend, c.MachineID()
 		tx.Emit(CallTopic(id))
 		if send {
 			tx.Emit(MachineTopic(machine)) // whoever holds it sends it
 		}
 		return tx.SaveCall(c, ver)
 	})
-	if err != nil || !send {
-		return err
+	if err != nil {
+		return false, false, "", err
 	}
-	// Held here: send it at once, not after the hint; the daemon dedupes.
+	return notDispatched, send, machine, nil
+}
+
+// sendCancel delivers a cancel frame immediately when this process holds
+// machine's connection; the daemon dedupes against any follow-up hint.
+func (s *Service) sendCancel(ctx context.Context, machine kernel.MachineID, id domain.CallID) error {
 	if c, _, ok := s.conns.Get(machine); ok {
 		return c.SendCancel(ctx, id)
 	}
 	return nil
+}
+
+// sendCancelDetached delivers a cancel frame to a locally held connection
+// asynchronously within cancelTimeout; on failure it logs and lets the machine
+// topic hint or settlement finish the call.
+func (s *Service) sendCancelDetached(ctx context.Context, machine kernel.MachineID, id domain.CallID) {
+	c, done := s.cancelContext(ctx, cancelTimeout)
+	defer done()
+	if err := s.sendCancel(c, machine, id); err != nil {
+		slog.WarnContext(ctx, "machine: send cancel of an abandoned call", "call_id", id, "err", err)
+	}
 }

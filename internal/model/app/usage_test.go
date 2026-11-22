@@ -272,9 +272,10 @@ func TestStreamFailureAndCancelSettleReportedUsage(t *testing.T) {
 		in, iw := schema.Pipe[*schema.Message](1)
 		out, ow := schema.Pipe[*schema.Message](1)
 		defer out.Close()
+		firstUsage := tokens(350, 300, 40, 12)
 		first := &schema.Message{Role: schema.Assistant, Content: "partial",
-			ResponseMeta: &schema.ResponseMeta{Usage: tokens(350, 300, 40, 12)}}
-		go a.pump(ctx, in, head{msg: first}, ow)
+			ResponseMeta: &schema.ResponseMeta{Usage: firstUsage}}
+		go a.pump(ctx, in, head{msg: first, usage: *firstUsage, reported: true}, ow)
 		if _, err := out.Recv(); err != nil {
 			t.Fatal(err)
 		}
@@ -306,21 +307,24 @@ func TestStreamFailureAndCancelSettleReportedUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer b.Release()
+		switched := make(chan error, 1)
+		go func() {
+			<-chats.ready
+			switched <- e.router.SwitchNow(t.Context(), owner, e.spec.Branch, e.spec.Model, "", "")
+		}()
 		sr, err := b.Model.Stream(t.Context(), []*schema.Message{schema.UserMessage("hi")})
-		if err != nil {
-			t.Fatal(err)
+		if serr := <-switched; serr != nil {
+			t.Fatal(serr)
 		}
-		defer sr.Close()
-		<-chats.ready
-		if err := e.router.SwitchNow(t.Context(), owner, e.spec.Branch, e.spec.Model, "", ""); err != nil {
-			t.Fatal(err)
-		}
-		for {
-			if _, err := sr.Recv(); err != nil {
-				if errors.Is(err, io.EOF) {
-					t.Fatal("expected interrupted stream on switch")
+		if err == nil {
+			defer sr.Close()
+			for {
+				if _, err = sr.Recv(); err != nil {
+					if errors.Is(err, io.EOF) {
+						t.Fatal("expected interrupted stream on switch")
+					}
+					break
 				}
-				break
 			}
 		}
 		if len(u.finishes) != 1 || u.finishes[0].Failure == nil || u.finishes[0].Failure.Cancelled {

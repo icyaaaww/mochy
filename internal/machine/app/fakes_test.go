@@ -97,6 +97,10 @@ type conn struct {
 	acks    []ack
 	closed  app.CloseReason
 	onCall  func(sentCall)
+	// sendGate, when set, holds every SendCall until it is closed; sent is told
+	// of each call first.
+	sendGate chan struct{}
+	sent     chan domain.CallID
 	// cancelGate, when set, holds every SendCancel until it is closed, as
 	// a silent connection would; cancelled is told of each one first.
 	cancelGate chan struct{}
@@ -133,8 +137,14 @@ func (c *conn) SendCall(_ context.Context, id domain.CallID, op domain.Op, h htt
 	}
 	sc := sentCall{ID: id, Op: op, Headers: h, Epoch: e, Timeout: timeout}
 	c.calls = append(c.calls, sc)
-	on := c.onCall
+	on, gate, told := c.onCall, c.sendGate, c.sent
 	c.mu.Unlock()
+	if told != nil {
+		told <- id
+	}
+	if gate != nil {
+		<-gate
+	}
 	if on != nil {
 		go on(sc)
 	}

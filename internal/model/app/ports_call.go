@@ -127,7 +127,10 @@ type CallSpec struct {
 	Effort string
 	Output *OutputSchema
 	// Notices, when set, hears each retry of a call on its channel and
-	// each move to another channel, on the calling goroutine.
+	// each move to another channel. RetrySlowTTFT may fire from the
+	// first-frame timer goroutine while Stream waits for the first output
+	// token (synchronized before Stream returns); implementations must be
+	// safe for concurrent use.
 	Notices Notices
 }
 
@@ -146,10 +149,16 @@ const RetryRequestFailed = "request_failed"
 // user's computer and waited for its reconnect.
 const RetryMachineDisconnected = "machine_disconnected"
 
-// Retry announces one more request on the same channel. Attempt counts the
-// channel's retries, from 1, of MaxRetries; Switchable says the user may
-// switch now. Err is the failed request's error, as the call would end
-// with it; Delay the wait before the retry.
+// RetrySlowTTFT notifies the caller that a streaming attempt waited past the
+// slow-TTFT threshold without producing its first output token.
+const RetrySlowTTFT = "slow_ttft"
+
+// Retry announces one more request on the same channel, or a slow-TTFT wait
+// notice on the current attempt (RetrySlowTTFT, where Delay carries the
+// configured slow-TTFT threshold). Attempt counts the channel's retries, from
+// 1, of MaxRetries; Switchable says the user may switch now. Err is the failed
+// request's error, as the call would end with it; Delay the wait before the
+// retry (or threshold for RetrySlowTTFT).
 type Retry struct {
 	Reason     string
 	Phase      string

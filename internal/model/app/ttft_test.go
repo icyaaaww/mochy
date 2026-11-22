@@ -1,0 +1,1226 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	einomodel "github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/egress"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/model/domain"
+	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
+)
+
+// waitVirtual blocks for d or until ctx ends, using a timer so synctest
+// advances virtual time cleanly without time.Sleep.
+func waitVirtual(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
+// customSender wraps fakeSender so specific channels can script virtual delays
+// or custom cancellation errors (such as queued machine reconnect-grace timeouts).
+type customSender struct {
+	*fakeSender
+	mu       sync.Mutex
+	handlers map[string]func(ctx context.Context, r egress.Request) (*egress.Response, error)
+}
+
+func newCustomSender(base *fakeSender) *customSender {
+	return &customSender{fakeSender: base, handlers: map[string]func(context.Context, egress.Request) (*egress.Response, error){}}
+}
+
+func (s *customSender) Send(ctx context.Context, t egress.Target, r egress.Request) (*egress.Response, error) {
+	s.mu.Lock()
+	fn := s.handlers[r.Attempt.ChannelID]
+	s.mu.Unlock()
+	if fn != nil {
+		s.fakeSender.mu.Lock()
+		s.fakeSender.sent = append(s.fakeSender.sent, r)
+		s.fakeSender.mu.Unlock()
+		return fn(ctx, r)
+	}
+	return s.fakeSender.Send(ctx, t, r)
+}
+
+type streamStep struct {
+	after time.Duration
+	msg   *schema.Message
+	err   error
+}
+
+// scriptedStreamChats opens an HTTP 200 via rt (populating Observation as a
+// real SSE stream does) and then emits scripted frames on virtual timers.
+type scriptedStreamChats struct {
+	fakeChats
+	mu      sync.Mutex
+	scripts map[string][]streamStep
+	genWait map[string]time.Duration
+}
+
+func newScriptedStreamChats() *scriptedStreamChats {
+	return &scriptedStreamChats{
+		scripts: map[string][]streamStep{},
+		genWait: map[string]time.Duration{},
+	}
+}
+
+func (s *scriptedStreamChats) New(ctx context.Context, f domain.Format, cfg ModelConfig, rt http.RoundTripper) (
+	einomodel.ToolCallingChatModel, error) {
+	base, err := s.fakeChats.New(ctx, f, cfg, rt)
+	if err != nil {
+		return nil, err
+	}
+	ch := strings.SplitN(cfg.Origin, "/", 2)[0]
+	s.mu.Lock()
+	_, byOrigin := s.scripts[ch]
+	_, byBase := s.scripts[cfg.BaseURL]
+	s.mu.Unlock()
+	if !byOrigin && byBase {
+		ch = cfg.BaseURL
+	}
+	return &scriptedStreamClient{base: base.(*fakeClient), s: s, ch: ch}, nil
+}
+
+type scriptedStreamClient struct {
+	base *fakeClient
+	s    *scriptedStreamChats
+	ch   string
+}
+
+func (c *scriptedStreamClient) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	next, err := c.base.WithTools(tools)
+	if err != nil {
+		return nil, err
+	}
+	return &scriptedStreamClient{base: next.(*fakeClient), s: c.s, ch: c.ch}, nil
+}
+
+func (c *scriptedStreamClient) Generate(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (
+	*schema.Message, error) {
+	c.s.mu.Lock()
+	d := c.s.genWait[c.ch]
+	c.s.mu.Unlock()
+	if err := waitVirtual(ctx, d); err != nil {
+		return nil, err
+	}
+	return c.base.Generate(ctx, input, opts...)
+}
+
+func (c *scriptedStreamClient) Stream(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (
+	*schema.StreamReader[*schema.Message], error) {
+	c.s.mu.Lock()
+	steps, ok := c.s.scripts[c.ch]
+	c.s.mu.Unlock()
+	if !ok {
+		return c.base.Stream(ctx, input, opts...)
+	}
+	resp, err := c.base.do(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	out, w := schema.Pipe[*schema.Message](1)
+	go func() {
+		defer w.Close()
+		defer resp.Body.Close()
+		for _, st := range steps {
+			if err := waitVirtual(ctx, st.after); err != nil {
+				w.Send(nil, err)
+				return
+			}
+			if st.err != nil {
+				w.Send(nil, st.err)
+				return
+			}
+			if w.Send(st.msg, nil) {
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
+func (e *bindEnv) setPolicy(p domain.RoutingPolicy) {
+	e.routes.mu.Lock()
+	e.routes.policy = &p
+	e.routes.mu.Unlock()
+}
+
+// runFailover drives Bound directly through Stream/Generate and its Failover
+// hooks without adk.Runner's SetAutomaticClose finalizers (which would close
+// synctest channels from runtime.runFinalizers outside the bubble).
+func runFailover(t *testing.T, e *bindEnv, notices Notices, stream bool) (string, error) {
+	t.Helper()
+	e.spec.Notices = notices
+	ctx := t.Context()
+	b, err := e.router.Bind(ctx, e.spec)
+	if err != nil {
+		return "", err
+	}
+	defer b.Release()
+	in := []*schema.Message{schema.UserMessage("hi")}
+	var cur einomodel.BaseChatModel = b.Model
+	for {
+		if !stream {
+			m, err := cur.Generate(ctx, in)
+			if err == nil {
+				return m.Content, nil
+			}
+			if !b.Failover.ShouldFailover(ctx, nil, err) {
+				return "", err
+			}
+			next, _, ferr := b.Failover.GetFailoverModel(ctx, nil)
+			if ferr != nil {
+				return "", ferr
+			}
+			cur = next
+			continue
+		}
+		sr, err := cur.Stream(ctx, in)
+		if err == nil {
+			var content strings.Builder
+			for {
+				m, rerr := sr.Recv()
+				if errors.Is(rerr, io.EOF) {
+					sr.Close()
+					return content.String(), nil
+				}
+				if rerr != nil {
+					sr.Close()
+					err = rerr
+					break
+				}
+				if m != nil {
+					content.WriteString(m.Content)
+				}
+			}
+		}
+		if !b.Failover.ShouldFailover(ctx, nil, err) {
+			return "", err
+		}
+		next, _, ferr := b.Failover.GetFailoverModel(ctx, nil)
+		if ferr != nil {
+			return "", ferr
+		}
+		cur = next
+	}
+}
+
+// Manual slow-TTFT emits RetrySlowTTFT once when the threshold elapses without
+// cancelling the attempt; when the first output token arrives later, the same
+// channel completes cleanly with no fallback and no health mark.
+func TestSlowTTFTManualNoticeAndFirstTokenRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newBindEnv(t, "a", "b")
+		e.setPolicy(domain.RoutingPolicy{
+			SlowTTFT:          20 * time.Second,
+			SlowTTFTAuto:      false,
+			FirstFrameTimeout: 120 * time.Second,
+		})
+		chats := newScriptedStreamChats()
+		chats.scripts["a"] = []streamStep{
+			{after: 30 * time.Second, msg: &schema.Message{Role: schema.Assistant, Content: "late-hello"}},
+		}
+		e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, e.usage.log(), true, noBackoff)
+
+		start := time.Now()
+		var noticeAt time.Duration
+		log := &noticeLog{onRetry: func(r Retry) {
+			if r.Reason == RetrySlowTTFT {
+				noticeAt = time.Since(start)
+			}
+		}}
+		got, err := runFailover(t, e, log, true)
+		elapsed := time.Since(start)
+		retries, fallbacks := log.snapshot()
+		if err != nil || got != "late-hello" {
+			t.Fatalf("reply=%q err=%v", got, err)
+		}
+		if noticeAt != 20*time.Second || elapsed != 30*time.Second {
+			t.Fatalf("noticeAt=%v elapsed=%v, want 20s / 30s", noticeAt, elapsed)
+		}
+		if len(retries) != 1 || retries[0].Reason != RetrySlowTTFT || !retries[0].Switchable ||
+			retries[0].Channel != ref("a") || retries[0].Delay != 20*time.Second {
+			t.Fatalf("retries = %+v", retries)
+		}
+		if len(fallbacks) != 0 || len(e.states.markLog()) != 0 || !slices.Equal(e.sender.channels(), []string{"a"}) {
+			t.Fatalf("fallbacks=%+v marks=%v sends=%v", fallbacks, e.states.markLog(), e.sender.channels())
+		}
+	})
+}
+
+// Clicking switch-now after a manual slow-TTFT notice cancels the slow attempt
+// and moves to the next channel with ReasonSkipped and no health blame.
+func TestSlowTTFTManualNoticeUserSwitchNoBlame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newBindEnv(t, "a", "b")
+		e.setPolicy(domain.RoutingPolicy{
+			SlowTTFT:          20 * time.Second,
+			SlowTTFTAuto:      false,
+			FirstFrameTimeout: 120 * time.Second,
+		})
+		e.sender.script["a"] = []reply{{hang: true}}
+		log := &noticeLog{onRetry: func(r Retry) {
+			if r.Reason == RetrySlowTTFT {
+				if err := e.router.SwitchNow(t.Context(), owner, e.spec.Branch, e.spec.Model, r.Channel.Key, ""); err != nil {
+					t.Errorf("SwitchNow: %v", err)
+				}
+			}
+		}}
+		got, err := runFailover(t, e, log, true)
+		retries, fallbacks := log.snapshot()
+		if err != nil || got != "ok" || !slices.Equal(e.sender.channels(), []string{"a", "b"}) {
+			t.Fatalf("reply=%q err=%v sends=%v", got, err, e.sender.channels())
+		}
+		if len(retries) != 1 || retries[0].Reason != RetrySlowTTFT || !retries[0].Switchable {
+			t.Fatalf("retries = %+v", retries)
+		}
+		if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") ||
+			fallbacks[0].Reason != domain.ReasonSkipped || fallbacks[0].Err != nil {
+			t.Fatalf("fallbacks = %+v", fallbacks)
+		}
+		if marks := e.states.markLog(); len(marks) != 0 {
+			t.Fatalf("marks = %v, want unblamed", marks)
+		}
+	})
+}
+
+// Auto slow-TTFT cancels the hanging attempt at the threshold, switches to the
+// next channel with ReasonSlowTTFT without retrying or blaming the slow channel,
+// and works even for calls outside a branch.
+func TestSlowTTFTAutoSwitchNoBlameAndWithoutBranch(t *testing.T) {
+	for _, branch := range []kernel.BranchID{"b1", ""} {
+		name := "with branch"
+		if branch == "" {
+			name = "without branch"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newBindEnv(t, "a", "b")
+				e.spec.Branch = branch
+				e.setPolicy(domain.RoutingPolicy{
+					SlowTTFT:          20 * time.Second,
+					SlowTTFTAuto:      true,
+					FirstFrameTimeout: 120 * time.Second,
+				})
+				e.sender.script["a"] = []reply{{hang: true}}
+				start := time.Now()
+				var log noticeLog
+				got, err := runFailover(t, e, &log, true)
+				elapsed := time.Since(start)
+				retries, fallbacks := log.snapshot()
+				if err != nil || got != "ok" || elapsed != 20*time.Second {
+					t.Fatalf("reply=%q err=%v elapsed=%v", got, err, elapsed)
+				}
+				if !slices.Equal(e.sender.channels(), []string{"a", "b"}) {
+					t.Fatalf("sends = %v", e.sender.channels())
+				}
+				if len(retries) != 0 {
+					t.Fatalf("retries = %+v, want none on auto-switch", retries)
+				}
+				if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") ||
+					fallbacks[0].Reason != domain.ReasonSlowTTFT || !errors.Is(fallbacks[0].Err, errSlowTTFT) {
+					t.Fatalf("fallbacks = %+v", fallbacks)
+				}
+				if marks := e.states.markLog(); len(marks) != 0 {
+					t.Fatalf("marks = %v, want unblamed", marks)
+				}
+			})
+		})
+	}
+}
+
+// Auto slow-TTFT degrades to a non-cancelling RetrySlowTTFT notice when global
+// manual switching is enabled or no alternative candidate remains.
+func TestSlowTTFTAutoDegradesToNoticeWhenManualOrLastChannel(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		chans          []domain.ChannelID
+		manual         bool
+		wantSwitchable bool
+	}{
+		{"global manual mode", []domain.ChannelID{"a", "b"}, true, true},
+		{"single channel", []domain.ChannelID{"a"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newBindEnv(t, tc.chans...)
+				if tc.manual {
+					e.manual()
+				}
+				e.setPolicy(domain.RoutingPolicy{
+					SlowTTFT:          20 * time.Second,
+					SlowTTFTAuto:      true,
+					FirstFrameTimeout: 120 * time.Second,
+				})
+				chats := newScriptedStreamChats()
+				chats.scripts["a"] = []streamStep{
+					{after: 30 * time.Second, msg: &schema.Message{Role: schema.Assistant, Content: "eventually"}},
+				}
+				e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, e.usage.log(), true, noBackoff)
+
+				var log noticeLog
+				got, err := runFailover(t, e, &log, true)
+				retries, fallbacks := log.snapshot()
+				if err != nil || got != "eventually" || !slices.Equal(e.sender.channels(), []string{"a"}) {
+					t.Fatalf("reply=%q err=%v sends=%v", got, err, e.sender.channels())
+				}
+				if len(retries) != 1 || retries[0].Reason != RetrySlowTTFT || retries[0].Switchable != tc.wantSwitchable {
+					t.Fatalf("retries = %+v, want single RetrySlowTTFT switchable=%v", retries, tc.wantSwitchable)
+				}
+				if len(fallbacks) != 0 || len(e.states.markLog()) != 0 {
+					t.Fatalf("fallbacks=%+v marks=%v", fallbacks, e.states.markLog())
+				}
+			})
+		})
+	}
+}
+
+// Leading empty heartbeats, usage frames, and metadata-only frames do not
+// satisfy or reset the first-token timers; leading Extra/FinishReason frames
+// replay before the first real output chunk, and leading usage is preserved
+// both on success and when begin fails on timeout.
+func TestLeadingHeartbeatsDoNotResetTTFTAndPreserveUsageAndMeta(t *testing.T) {
+	t.Run("heartbeats and leading meta replay before first output", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          20 * time.Second,
+				SlowTTFTAuto:      false,
+				FirstFrameTimeout: 120 * time.Second,
+			})
+			u := &usageInputs{}
+			chats := newScriptedStreamChats()
+			chats.scripts["a"] = []streamStep{
+				{after: 5 * time.Second, msg: &schema.Message{Role: schema.Assistant}},
+				{after: 5 * time.Second, msg: &schema.Message{Role: schema.Assistant,
+					ResponseMeta: &schema.ResponseMeta{Usage: tokens(100, 60, 10, 0)}}},
+				{after: 5 * time.Second, msg: &schema.Message{Role: schema.Assistant,
+					Extra:        map[string]any{"lead_key": "keep"},
+					ResponseMeta: &schema.ResponseMeta{Usage: tokens(100, 60, 10, 0)}}},
+				{after: 5 * time.Second, msg: &schema.Message{Role: schema.Assistant}},
+				{after: 5 * time.Second, msg: &schema.Message{Role: schema.Assistant, Content: "hello"}},
+				{after: time.Second, msg: &schema.Message{Role: schema.Assistant,
+					ResponseMeta: &schema.ResponseMeta{Usage: tokens(100, 60, 10, 8)}}},
+			}
+			e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, u.log(), true, noBackoff)
+
+			var log noticeLog
+			e.spec.Notices = &log
+			b, err := e.router.Bind(t.Context(), e.spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Release()
+			sr, err := b.Model.Stream(t.Context(), []*schema.Message{schema.UserMessage("hi")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sr.Close()
+
+			var frames []*schema.Message
+			for {
+				m, err := sr.Recv()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				frames = append(frames, m)
+			}
+			retries, fallbacks := log.snapshot()
+			if len(retries) != 1 || retries[0].Reason != RetrySlowTTFT || len(fallbacks) != 0 {
+				t.Fatalf("retries=%+v fallbacks=%+v, want slow_ttft firing despite heartbeats", retries, fallbacks)
+			}
+			// Expect: leading Extra frame (without usage), content frame "hello",
+			// trailing metadata frame (usage stripped), and final merged usage frame.
+			if len(frames) != 4 {
+				t.Fatalf("frames = %d (%+v), want 4", len(frames), frames)
+			}
+			if frames[0].Extra["lead_key"] != "keep" || (frames[0].ResponseMeta != nil && frames[0].ResponseMeta.Usage != nil) {
+				t.Fatalf("lead frame = %+v", frames[0])
+			}
+			if frames[1].Content != "hello" {
+				t.Fatalf("content frame = %+v", frames[1])
+			}
+			last := frames[len(frames)-1]
+			if last.ResponseMeta == nil || last.ResponseMeta.Usage == nil ||
+				last.ResponseMeta.Usage.PromptTokens != 100 || last.ResponseMeta.Usage.CompletionTokens != 8 {
+				t.Fatalf("usage frame = %+v", last)
+			}
+			wantUsage := usagedomain.TokenUsage{Known: true, Input: 100, CachedInput: 60, CacheWrite: 10, Output: 8}
+			if len(u.finishes) != 1 || u.finishes[0].Failure != nil || u.finishes[0].Usage != wantUsage {
+				t.Fatalf("finishes = %+v, want %+v", u.finishes, wantUsage)
+			}
+		})
+	})
+
+	t.Run("heartbeats past redline preserve leading usage on failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          10 * time.Second,
+				SlowTTFTAuto:      false,
+				FirstFrameTimeout: 30 * time.Second,
+			})
+			u := &usageInputs{}
+			chats := newScriptedStreamChats()
+			steps := []streamStep{
+				{after: time.Second, msg: &schema.Message{Role: schema.Assistant,
+					ResponseMeta: &schema.ResponseMeta{Usage: tokens(250, 100, 20, 0)}}},
+			}
+			for range 10 {
+				steps = append(steps, streamStep{after: 5 * time.Second, msg: &schema.Message{Role: schema.Assistant}})
+			}
+			chats.scripts["a"] = steps
+			e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, u.log(), true, noBackoff)
+
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "ok" {
+				t.Fatalf("reply=%q err=%v", got, err)
+			}
+			if len(retries) != 1 || retries[0].Reason != RetrySlowTTFT {
+				t.Fatalf("retries = %+v", retries)
+			}
+			if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonFirstFrameTimeout {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			wantPartial := usagedomain.TokenUsage{Known: true, Input: 250, CachedInput: 100, CacheWrite: 20}
+			if len(u.finishes) != 2 || u.finishes[0].Failure == nil || u.finishes[0].Usage != wantPartial {
+				t.Fatalf("finishes = %+v, want first failure with partial usage %+v", u.finishes, wantPartial)
+			}
+		})
+	})
+
+	t.Run("metadata-only EOF stream replays FinishReason and usage", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a")
+			chats := newScriptedStreamChats()
+			chats.scripts["a"] = []streamStep{
+				{after: time.Second, msg: &schema.Message{Role: schema.Assistant,
+					ResponseMeta: &schema.ResponseMeta{FinishReason: "content_filter", Usage: tokens(40, 0, 0, 0)}}},
+			}
+			e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, e.usage.log(), true, noBackoff)
+			b, err := e.router.Bind(t.Context(), e.spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Release()
+			sr, err := b.Model.Stream(t.Context(), []*schema.Message{schema.UserMessage("hi")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sr.Close()
+			var gotFinish string
+			var gotUsage *schema.TokenUsage
+			for {
+				m, err := sr.Recv()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if m.ResponseMeta != nil && m.ResponseMeta.FinishReason != "" {
+					gotFinish = m.ResponseMeta.FinishReason
+				}
+				if m.ResponseMeta != nil && m.ResponseMeta.Usage != nil {
+					gotUsage = m.ResponseMeta.Usage
+				}
+			}
+			if gotFinish != "content_filter" || gotUsage == nil || gotUsage.PromptTokens != 40 {
+				t.Fatalf("finish=%q usage=%+v", gotFinish, gotUsage)
+			}
+		})
+	})
+}
+
+// First-frame timeout redline skips retries and blames the hanging channel in
+// both automatic mode (switching to the next channel) and manual mode (stopping
+// with StopChannelFailed), or stops with StopAllChannels when no channel is left.
+func TestFirstFrameTimeoutRedlineBlamesChannel(t *testing.T) {
+	t.Run("automatic switches and blames", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          20 * time.Second,
+				SlowTTFTAuto:      false,
+				FirstFrameTimeout: 120 * time.Second,
+			})
+			e.sender.script["a"] = []reply{{hang: true}}
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			elapsed := time.Since(start)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || elapsed != 120*time.Second {
+				t.Fatalf("reply=%q err=%v elapsed=%v", got, err, elapsed)
+			}
+			if !slices.Equal(e.sender.channels(), []string{"a", "b"}) {
+				t.Fatalf("sends = %v, want single attempt on a then b", e.sender.channels())
+			}
+			if len(retries) != 1 || retries[0].Reason != RetrySlowTTFT {
+				t.Fatalf("retries = %+v", retries)
+			}
+			if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") ||
+				fallbacks[0].Reason != domain.ReasonFirstFrameTimeout || !errors.Is(fallbacks[0].Err, errFirstFrameTimeout) {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed a|up-a"}) {
+				t.Fatalf("marks = %v, want blame on a", marks)
+			}
+		})
+	})
+
+	t.Run("manual stops with StopChannelFailed and blames", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.manual()
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          20 * time.Second,
+				SlowTTFTAuto:      true,
+				FirstFrameTimeout: 120 * time.Second,
+			})
+			e.sender.script["a"] = []reply{{hang: true}}
+			var log noticeLog
+			_, err := runFailover(t, e, &log, true)
+			var ce *CallError
+			if !errors.As(err, &ce) || !errors.Is(err, errFirstFrameTimeout) || ce.Stop == nil ||
+				ce.Stop.Kind != domain.StopChannelFailed || ce.Stop.Channel != ref("a") {
+				t.Fatalf("err = %v (%+v)", err, ce)
+			}
+			if !slices.Equal(e.sender.channels(), []string{"a"}) {
+				t.Fatalf("sends = %v", e.sender.channels())
+			}
+			if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed a|up-a"}) {
+				t.Fatalf("marks = %v, want blame on a", marks)
+			}
+		})
+	})
+
+	t.Run("last channel stops with StopAllChannels and blames", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          0,
+				FirstFrameTimeout: 60 * time.Second,
+			})
+			e.sender.script["a"] = []reply{{hang: true}}
+			_, err := runFailover(t, e, nil, true)
+			var ce *CallError
+			if !errors.As(err, &ce) || !errors.Is(err, errFirstFrameTimeout) || ce.Stop == nil ||
+				ce.Stop.Kind != domain.StopAllChannels {
+				t.Fatalf("err = %v (%+v)", err, ce)
+			}
+			if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed a|up-a"}) {
+				t.Fatalf("marks = %v", marks)
+			}
+		})
+	})
+}
+
+// A hard first-frame timeout while a computer is still in reconnect grace
+// (never dispatched: egress returns KindNotReady ReasonMachineOffline) gives up
+// immediately without blaming the channel and skips sibling channels on the
+// same computer. By contrast, a dispatched upstream hang through that computer
+// blames the channel and tries the sibling next.
+func TestReconnectGraceHardTimeoutVsDispatchedUpstreamHang(t *testing.T) {
+	t.Run("queued reconnect grace timeout is path failure unblamed with SentFrom", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "a2", "b")
+			e.onMachine("m1", "a", "a2")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          20 * time.Second,
+				SlowTTFTAuto:      false,
+				FirstFrameTimeout: 60 * time.Second,
+			})
+			sender := newCustomSender(e.sender)
+			sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				<-ctx.Done()
+				return nil, &egress.Error{Kind: egress.KindNotReady, MaybeSent: false, Reason: egress.ReasonMachineOffline}
+			}
+			e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, noBackoff)
+
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			_, fallbacks := log.snapshot()
+			if err != nil || got != "ok" {
+				t.Fatalf("reply=%q err=%v", got, err)
+			}
+			// Single try on a, skipped sibling a2 on m1, served by server channel b.
+			if !slices.Equal(e.sender.channels(), []string{"a", "b"}) {
+				t.Fatalf("sends = %v, want [a b]", e.sender.channels())
+			}
+			if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") ||
+				fallbacks[0].Reason != domain.ReasonMachineUnavailable {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			if marks := e.states.markLog(); len(marks) != 0 {
+				t.Fatalf("marks = %v, want no blame for reconnect-grace timeout", marks)
+			}
+		})
+	})
+
+	t.Run("dispatched upstream hang blames channel and tries sibling", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "a2", "b")
+			e.onMachine("m1", "a", "a2")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          20 * time.Second,
+				SlowTTFTAuto:      false,
+				FirstFrameTimeout: 60 * time.Second,
+			})
+			e.sender.script["a"] = []reply{{hang: true}}
+
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			_, fallbacks := log.snapshot()
+			if err != nil || got != "ok" {
+				t.Fatalf("reply=%q err=%v", got, err)
+			}
+			if !slices.Equal(e.sender.channels(), []string{"a", "a2"}) {
+				t.Fatalf("sends = %v, want [a a2]", e.sender.channels())
+			}
+			if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("a2") ||
+				fallbacks[0].Reason != domain.ReasonFirstFrameTimeout {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed a|up-a"}) {
+				t.Fatalf("marks = %v, want blame on a", marks)
+			}
+		})
+	})
+}
+
+// A real user stop (parent ctx cancel) is never masked as slow_ttft,
+// first_frame_timeout, or a machine path failure.
+func TestUserCancelNotMaskedByTTFTOrRedline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newBindEnv(t, "a", "b")
+		e.onMachine("m1", "a")
+		e.setPolicy(domain.RoutingPolicy{
+			SlowTTFT:          20 * time.Second,
+			SlowTTFTAuto:      true,
+			FirstFrameTimeout: 60 * time.Second,
+		})
+		sender := newCustomSender(e.sender)
+		sender.handlers["a"] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+			<-ctx.Done()
+			// Even if the relay reports Path=true/Sent=false on cancel, parent ctx wins.
+			return nil, &egress.Error{Kind: egress.KindNotReady, MaybeSent: false, Reason: egress.ReasonMachineOffline}
+		}
+		e.router = NewRouter(e.routes, e.states, sender, e.chats, e.creds, e.images, e.usage.log(), true, noBackoff)
+
+		var log noticeLog
+		e.spec.Notices = &log
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		b, err := e.router.Bind(ctx, e.spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Release()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := b.Model.Stream(ctx, []*schema.Message{schema.UserMessage("hi")})
+			done <- err
+		}()
+		if err := waitVirtual(t.Context(), 10*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		err = <-done
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if _, ok := errors.AsType[*CallError](err); ok {
+			t.Fatalf("cancel surfaced as CallError: %v", err)
+		}
+		if b.Failover.ShouldFailover(ctx, nil, err) {
+			t.Fatal("cancelled call must not failover")
+		}
+		if marks := e.states.markLog(); len(marks) != 0 {
+			t.Fatalf("marks = %v", marks)
+		}
+	})
+}
+
+// Non-streaming Generate waits for a full response and does not attach
+// slow-TTFT notices or the user first-frame timeout redline.
+func TestGenerateDoesNotAttachSlowTTFTOrUserRedline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newBindEnv(t, "a", "b")
+		e.setPolicy(domain.RoutingPolicy{
+			SlowTTFT:          5 * time.Second,
+			SlowTTFTAuto:      true,
+			FirstFrameTimeout: 10 * time.Second,
+		})
+		chats := newScriptedStreamChats()
+		chats.genWait["a"] = 30 * time.Second
+		e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, e.usage.log(), true, noBackoff)
+
+		var log noticeLog
+		got, err := runFailover(t, e, &log, false)
+		retries, fallbacks := log.snapshot()
+		if err != nil || got != "ok" || !slices.Equal(e.sender.channels(), []string{"a"}) {
+			t.Fatalf("reply=%q err=%v sends=%v", got, err, e.sender.channels())
+		}
+		if len(retries) != 0 || len(fallbacks) != 0 || len(e.states.markLog()) != 0 {
+			t.Fatalf("retries=%+v fallbacks=%+v marks=%v", retries, fallbacks, e.states.markLog())
+		}
+	})
+}
+
+// Aggregate channels anchor outer slow-TTFT and hard-timeout timers to
+// c.inner.Started (fresh per pass, never route-wide c.Started), fire slow-TTFT
+// at most once across inner sources, and exit c.inner when the outer policy
+// fires.
+func TestAggregateChannelTTFTAnchoredToInnerStarted(t *testing.T) {
+	newGroupEnv := func(t *testing.T, innerPolicy domain.RetryPolicy, order []domain.ChannelID, chans ...domain.ChannelID) (*bindEnv, []string) {
+		t.Helper()
+		e := newBindEnv(t, chans...)
+		list := []SystemListing{{Model: "m1"}}
+		s, err := NewSystemChannels([]SystemChannel{{
+			ID:     "public",
+			Models: list,
+			Retry:  &innerPolicy,
+			Sources: []SystemChannel{
+				{ID: "s1", Format: domain.FormatOpenAI, BaseURL: "https://one.example", Key: kernel.NewSecret("one"), Models: list},
+				{ID: "s2", Format: domain.FormatOpenAI, BaseURL: "https://two.example", Key: kernel.NewSecret("two"), Models: list},
+			},
+		}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, e.usage.log(), true, WithSystem(s), noBackoff)
+		e.routes.order = order
+		return e, s.entries[0].group.sources.Keys()
+	}
+
+	t.Run("fallback into aggregate channel starts with fresh pass budget", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e, _ := newGroupEnv(t, domain.RetryPolicy{}, []domain.ChannelID{"a", "managed:public"}, "a")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          20 * time.Second,
+				SlowTTFTAuto:      false,
+				FirstFrameTimeout: 30 * time.Second,
+			})
+			// Channel a spends 30s and times out; then managed:public must still get its own 20s/30s budget.
+			e.sender.script["a"] = []reply{{hang: true}}
+			chats := newScriptedStreamChats()
+			chats.scripts["https://one.example"] = []streamStep{
+				{after: 25 * time.Second, msg: &schema.Message{Role: schema.Assistant, Content: "from-group"}},
+			}
+			e.router.models = chats
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			elapsed := time.Since(start)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "from-group" || elapsed != 55*time.Second {
+				t.Fatalf("reply=%q err=%v elapsed=%v, want from-group at 55s", got, err, elapsed)
+			}
+			// One slow_ttft on a (at 20s) and one slow_ttft on managed:public (at 50s).
+			if len(retries) != 2 || retries[0].Channel != ref("a") || retries[1].Channel.ID != "managed:public" {
+				t.Fatalf("retries = %+v", retries)
+			}
+			if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonFirstFrameTimeout {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+		})
+	})
+
+	t.Run("outer slow notice fires once and outer redline caps total inner sources", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			inner := domain.RetryPolicy{
+				AttemptLimits: domain.AttemptLimits{FirstFrameTimeout: 15 * time.Second},
+				MaxRetries:    0,
+			}
+			e, keys := newGroupEnv(t, inner, []domain.ChannelID{"managed:public", "own"}, "own")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          20 * time.Second,
+				SlowTTFTAuto:      false,
+				FirstFrameTimeout: 25 * time.Second,
+			})
+			e.sender.script[keys[0]] = []reply{{hang: true}}
+			e.sender.script[keys[1]] = []reply{{hang: true}}
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			elapsed := time.Since(start)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || elapsed != 25*time.Second {
+				t.Fatalf("reply=%q err=%v elapsed=%v, want ok at 25s", got, err, elapsed)
+			}
+			// s1 hit inner 15s timeout -> s2 hit outer 20s slow notice then outer 25s redline -> own served.
+			if !slices.Equal(e.sender.channels(), []string{keys[0], keys[1], "own"}) {
+				t.Fatalf("sends = %v", e.sender.channels())
+			}
+			if len(retries) != 1 || retries[0].Reason != RetrySlowTTFT || retries[0].Channel.ID != "managed:public" {
+				t.Fatalf("retries = %+v", retries)
+			}
+			if len(fallbacks) != 1 || fallbacks[0].From.ID != "managed:public" || fallbacks[0].To != ref("own") ||
+				fallbacks[0].Reason != domain.ReasonFirstFrameTimeout || !errors.Is(fallbacks[0].Err, errFirstFrameTimeout) {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			// s1 was blamed by its inner timeout; outer redline blamed managed:public (not s2).
+			if marks := e.states.markLog(); !slices.Contains(marks, "failed managed:public|m1") || slices.Contains(marks, "failed "+keys[1]+"|m1") {
+				t.Fatalf("marks = %v", marks)
+			}
+		})
+	})
+
+	t.Run("outer auto slow-TTFT exits inner chain without blaming", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e, keys := newGroupEnv(t, domain.RetryPolicy{}, []domain.ChannelID{"managed:public", "own"}, "own")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          20 * time.Second,
+				SlowTTFTAuto:      true,
+				FirstFrameTimeout: 120 * time.Second,
+			})
+			e.sender.script[keys[0]] = []reply{{hang: true}}
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			elapsed := time.Since(start)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || elapsed != 20*time.Second {
+				t.Fatalf("reply=%q err=%v elapsed=%v", got, err, elapsed)
+			}
+			if !slices.Equal(e.sender.channels(), []string{keys[0], "own"}) {
+				t.Fatalf("sends = %v", e.sender.channels())
+			}
+			if len(retries) != 0 || len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonSlowTTFT {
+				t.Fatalf("retries=%+v fallbacks=%+v", retries, fallbacks)
+			}
+			if marks := e.states.markLog(); len(marks) != 0 {
+				t.Fatalf("marks = %v, want no blame", marks)
+			}
+		})
+	})
+
+	t.Run("inner retry backoff capped by outer redline and emits slow notice once", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			inner := domain.RetryPolicy{MaxRetries: 2}
+			e, keys := newGroupEnv(t, inner, []domain.ChannelID{"managed:public", "own"}, "own")
+			e.router.opts.backoff = func(int) time.Duration { return 60 * time.Second }
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          15 * time.Second,
+				SlowTTFTAuto:      false,
+				FirstFrameTimeout: 25 * time.Second,
+			})
+			e.sender.script[keys[0]] = failing(2, 503, overloaded)
+
+			start := time.Now()
+			var noticeAt time.Duration
+			log := &noticeLog{onRetry: func(r Retry) {
+				if r.Reason == RetrySlowTTFT {
+					noticeAt = time.Since(start)
+				}
+			}}
+			got, err := runFailover(t, e, log, true)
+			elapsed := time.Since(start)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || elapsed != 25*time.Second || noticeAt != 15*time.Second {
+				t.Fatalf("reply=%q err=%v elapsed=%v noticeAt=%v, want ok at 25s (notice 15s)", got, err, elapsed, noticeAt)
+			}
+			// Inner backoff never finished to send a second request to s1.
+			if !slices.Equal(e.sender.channels(), []string{keys[0], "own"}) {
+				t.Fatalf("sends = %v, want [%s own]", e.sender.channels(), keys[0])
+			}
+			if len(retries) != 1 || retries[0].Reason != RetrySlowTTFT || retries[0].Channel.ID != "managed:public" {
+				t.Fatalf("retries = %+v", retries)
+			}
+			if len(fallbacks) != 1 || fallbacks[0].From.ID != "managed:public" || fallbacks[0].To != ref("own") ||
+				fallbacks[0].Reason != domain.ReasonFirstFrameTimeout || !errors.Is(fallbacks[0].Err, errFirstFrameTimeout) {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed managed:public|m1"}) {
+				t.Fatalf("marks = %v, want blame on managed:public only", marks)
+			}
+		})
+	})
+
+	t.Run("outer auto slow-TTFT cancels inner retry backoff without blame", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			inner := domain.RetryPolicy{MaxRetries: 2}
+			e, keys := newGroupEnv(t, inner, []domain.ChannelID{"managed:public", "own"}, "own")
+			e.router.opts.backoff = func(int) time.Duration { return 60 * time.Second }
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          15 * time.Second,
+				SlowTTFTAuto:      true,
+				FirstFrameTimeout: 60 * time.Second,
+			})
+			e.sender.script[keys[0]] = failing(2, 503, overloaded)
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			elapsed := time.Since(start)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || elapsed != 15*time.Second {
+				t.Fatalf("reply=%q err=%v elapsed=%v, want ok at 15s", got, err, elapsed)
+			}
+			if !slices.Equal(e.sender.channels(), []string{keys[0], "own"}) {
+				t.Fatalf("sends = %v, want [%s own]", e.sender.channels(), keys[0])
+			}
+			if len(retries) != 0 || len(fallbacks) != 1 || fallbacks[0].From.ID != "managed:public" ||
+				fallbacks[0].To != ref("own") || fallbacks[0].Reason != domain.ReasonSlowTTFT ||
+				!errors.Is(fallbacks[0].Err, errSlowTTFT) {
+				t.Fatalf("retries=%+v fallbacks=%+v", retries, fallbacks)
+			}
+			if marks := e.states.markLog(); len(marks) != 0 {
+				t.Fatalf("marks = %v, want no blame", marks)
+			}
+		})
+	})
+
+	t.Run("inner retry backoff remaining redline accounts for prior inner attempt time", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			inner := domain.RetryPolicy{MaxRetries: 2}
+			e, keys := newGroupEnv(t, inner, []domain.ChannelID{"managed:public", "own"}, "own")
+			e.router.opts.backoff = func(int) time.Duration { return 20 * time.Second }
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          0,
+				FirstFrameTimeout: 25 * time.Second,
+			})
+			sender := newCustomSender(e.sender)
+			sender.handlers[keys[0]] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				if err := waitVirtual(ctx, 20*time.Second); err != nil {
+					return nil, err
+				}
+				return &egress.Response{Status: 503, Body: func(yield func([]byte, error) bool) {
+					yield([]byte(overloaded), nil)
+				}}, nil
+			}
+			e.router.sender = sender
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			elapsed := time.Since(start)
+			_, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || elapsed != 25*time.Second {
+				t.Fatalf("reply=%q err=%v elapsed=%v, want ok at 25s", got, err, elapsed)
+			}
+			if !slices.Equal(e.sender.channels(), []string{keys[0], "own"}) {
+				t.Fatalf("sends = %v, want [%s own]", e.sender.channels(), keys[0])
+			}
+			if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonFirstFrameTimeout || !errors.Is(fallbacks[0].Err, errFirstFrameTimeout) {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed managed:public|m1"}) {
+				t.Fatalf("marks = %v, want blame on managed:public only", marks)
+			}
+		})
+	})
+
+	t.Run("simultaneous MaxElapsed and FirstFrameTimeout switches immediately without outer retry", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			hang bool
+		}{
+			{"during inner retry backoff", false},
+			{"during active stream begin", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					inner := domain.RetryPolicy{MaxRetries: 2, MaxElapsed: 25 * time.Second}
+					e, keys := newGroupEnv(t, inner, []domain.ChannelID{"managed:public", "own"}, "own")
+					e.router.opts.policy = domain.RetryPolicy{MaxRetries: 2}
+					e.router.opts.backoff = func(int) time.Duration { return 60 * time.Second }
+					e.setPolicy(domain.RoutingPolicy{
+						SlowTTFT:          0,
+						FirstFrameTimeout: 25 * time.Second,
+					})
+					if tc.hang {
+						e.sender.script[keys[0]] = []reply{{hang: true}}
+					} else {
+						e.sender.script[keys[0]] = failing(2, 503, overloaded)
+					}
+
+					start := time.Now()
+					var log noticeLog
+					got, err := runFailover(t, e, &log, true)
+					elapsed := time.Since(start)
+					retries, fallbacks := log.snapshot()
+					if err != nil || got != "ok" || elapsed != 25*time.Second {
+						t.Fatalf("reply=%q err=%v elapsed=%v, want ok at 25s", got, err, elapsed)
+					}
+					if !slices.Equal(e.sender.channels(), []string{keys[0], "own"}) {
+						t.Fatalf("sends = %v, want [%s own] (no outer retry)", e.sender.channels(), keys[0])
+					}
+					if len(retries) != 0 {
+						t.Fatalf("retries = %+v, want none (no outer retry)", retries)
+					}
+					if len(fallbacks) != 1 || fallbacks[0].From.ID != "managed:public" || fallbacks[0].To != ref("own") ||
+						fallbacks[0].Reason != domain.ReasonFirstFrameTimeout || !errors.Is(fallbacks[0].Err, errFirstFrameTimeout) {
+						t.Fatalf("fallbacks = %+v", fallbacks)
+					}
+					if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed managed:public|m1"}) {
+						t.Fatalf("marks = %v, want blame on managed:public only", marks)
+					}
+				})
+			})
+		}
+	})
+
+	t.Run("simultaneous MaxElapsed and auto SlowTTFT switches immediately without outer retry or blame", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			hang bool
+		}{
+			{"during inner retry backoff", false},
+			{"during active stream begin", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					inner := domain.RetryPolicy{MaxRetries: 2, MaxElapsed: 15 * time.Second}
+					e, keys := newGroupEnv(t, inner, []domain.ChannelID{"managed:public", "own"}, "own")
+					e.router.opts.policy = domain.RetryPolicy{MaxRetries: 2}
+					e.router.opts.backoff = func(int) time.Duration { return 60 * time.Second }
+					e.setPolicy(domain.RoutingPolicy{
+						SlowTTFT:          15 * time.Second,
+						SlowTTFTAuto:      true,
+						FirstFrameTimeout: 60 * time.Second,
+					})
+					if tc.hang {
+						e.sender.script[keys[0]] = []reply{{hang: true}}
+					} else {
+						e.sender.script[keys[0]] = failing(2, 503, overloaded)
+					}
+
+					start := time.Now()
+					var log noticeLog
+					got, err := runFailover(t, e, &log, true)
+					elapsed := time.Since(start)
+					retries, fallbacks := log.snapshot()
+					if err != nil || got != "ok" || elapsed != 15*time.Second {
+						t.Fatalf("reply=%q err=%v elapsed=%v, want ok at 15s", got, err, elapsed)
+					}
+					if !slices.Equal(e.sender.channels(), []string{keys[0], "own"}) {
+						t.Fatalf("sends = %v, want [%s own] (no outer retry)", e.sender.channels(), keys[0])
+					}
+					if len(retries) != 0 {
+						t.Fatalf("retries = %+v, want none (no outer retry)", retries)
+					}
+					if len(fallbacks) != 1 || fallbacks[0].From.ID != "managed:public" || fallbacks[0].To != ref("own") ||
+						fallbacks[0].Reason != domain.ReasonSlowTTFT || !errors.Is(fallbacks[0].Err, errSlowTTFT) {
+						t.Fatalf("fallbacks = %+v", fallbacks)
+					}
+					if marks := e.states.markLog(); len(marks) != 0 {
+						t.Fatalf("marks = %v, want no blame", marks)
+					}
+				})
+			})
+		}
+	})
+}
+
+// After receiving a leading metadata or heartbeat frame in begin(), subsequent
+// reads before the first substantial output token remain protected by
+// IdleTimeout even when FirstFrameTimeout is disabled or longer.
+func TestBeginLeadingMetadataStallTriggersIdleTimeout(t *testing.T) {
+	t.Run("FirstFrameTimeout disabled still enforces IdleTimeout after leading metadata", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          0,
+				FirstFrameTimeout: 0,
+			})
+			u := &usageInputs{}
+			chats := newScriptedStreamChats()
+			chats.scripts["a"] = []streamStep{
+				{after: time.Second, msg: &schema.Message{Role: schema.Assistant,
+					ResponseMeta: &schema.ResponseMeta{Usage: tokens(120, 40, 0, 0)}}},
+				{after: 5 * time.Minute, msg: &schema.Message{Role: schema.Assistant, Content: "too-late"}},
+			}
+			rp := domain.RetryPolicy{
+				AttemptLimits: domain.AttemptLimits{IdleTimeout: 10 * time.Second},
+				MaxRetries:    0,
+			}
+			e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, u.log(), true, WithRetryPolicy(rp), noBackoff)
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			elapsed := time.Since(start)
+			_, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || elapsed != 11*time.Second {
+				t.Fatalf("reply=%q err=%v elapsed=%v, want ok at 11s", got, err, elapsed)
+			}
+			if !slices.Equal(e.sender.channels(), []string{"a", "b"}) {
+				t.Fatalf("sends = %v, want [a b]", e.sender.channels())
+			}
+			if len(fallbacks) != 1 || !errors.Is(fallbacks[0].Err, errResponseTimeout) {
+				t.Fatalf("fallbacks = %+v, want errResponseTimeout", fallbacks)
+			}
+			wantPartial := usagedomain.TokenUsage{Known: true, Input: 120, CachedInput: 40}
+			if len(u.finishes) != 2 || u.finishes[0].Failure == nil || u.finishes[0].Usage != wantPartial {
+				t.Fatalf("finishes = %+v, want first failure with partial usage %+v", u.finishes, wantPartial)
+			}
+		})
+	})
+
+	t.Run("IdleTimeout shorter than FirstFrameTimeout aborts idle stall after leading heartbeat", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			e.setPolicy(domain.RoutingPolicy{
+				SlowTTFT:          30 * time.Second,
+				SlowTTFTAuto:      false,
+				FirstFrameTimeout: 120 * time.Second,
+			})
+			chats := newScriptedStreamChats()
+			chats.scripts["a"] = []streamStep{
+				{after: 2 * time.Second, msg: &schema.Message{Role: schema.Assistant}},
+				{after: 2 * time.Minute, msg: &schema.Message{Role: schema.Assistant, Content: "too-late"}},
+			}
+			rp := domain.RetryPolicy{
+				AttemptLimits: domain.AttemptLimits{IdleTimeout: 10 * time.Second},
+				MaxRetries:    0,
+			}
+			e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, e.usage.log(), true, WithRetryPolicy(rp), noBackoff)
+
+			start := time.Now()
+			var log noticeLog
+			got, err := runFailover(t, e, &log, true)
+			elapsed := time.Since(start)
+			retries, fallbacks := log.snapshot()
+			if err != nil || got != "ok" || elapsed != 12*time.Second {
+				t.Fatalf("reply=%q err=%v elapsed=%v, want ok at 12s", got, err, elapsed)
+			}
+			if len(retries) != 0 {
+				t.Fatalf("retries = %+v, want none before SlowTTFT", retries)
+			}
+			if len(fallbacks) != 1 || !errors.Is(fallbacks[0].Err, errResponseTimeout) {
+				t.Fatalf("fallbacks = %+v, want errResponseTimeout", fallbacks)
+			}
+		})
+	})
+}

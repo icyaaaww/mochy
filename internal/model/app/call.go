@@ -61,6 +61,7 @@ type call struct {
 	higherHopSkipped  bool // a bound machine or client hop ahead of Candidates[0] was skipped
 	servedAt          time.Time
 	savedServedAt     time.Time
+	slowNotified      bool // slow-TTFT notice already emitted for the current aggregate pass
 	machineRetry      bool // a computer path failed and the next retry announces its reconnect phases
 	machineRecovering bool
 	tools             []*schema.ToolInfo
@@ -139,6 +140,7 @@ func (c *call) enter(now time.Time) {
 	c.RouteCursor.Enter(now)
 	c.lastErr = nil
 	c.lastPath = ""
+	c.slowNotified = false
 }
 
 // next is the candidate of this attempt: the same one after a retry, which
@@ -296,21 +298,23 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 		c.machineRetry = true
 	}
 	public := c.Candidates[c.At]
+	f.Skipped = f.Skipped || c.skip.take(public.Key)
 	if left, cause := c.remaining(); cause != nil && left <= 0 && ctx.Err() == nil {
 		if cause == errRouteTimeout {
 			c.verdict = domain.Decision{}
 			c.mu.Unlock()
 			return &CallError{Class: domain.FailUnavailable, Err: cause}
 		}
-		err = publicFailure(&CallError{Class: domain.FailUnavailable, Err: cause}, domain.FailUnavailable)
-		cand = public
-		c.inner = nil
-		c.claimed = false
-		f = domain.Failure{Class: domain.FailUnavailable}
+		if !f.Skipped && !f.SlowTTFT && !f.HardTimeout {
+			err = publicFailure(&CallError{Class: domain.FailUnavailable, Err: cause}, domain.FailUnavailable)
+			cand = public
+			c.inner = nil
+			c.claimed = false
+			f = domain.Failure{Class: domain.FailUnavailable}
+		}
 	}
-	f.Skipped = f.Skipped || c.skip.take(public.Key)
 	if c.inner != nil {
-		if !f.Skipped && f.Setup != domain.ReasonCreditsExhausted {
+		if !f.Skipped && !f.SlowTTFT && !f.HardTimeout && f.Setup != domain.ReasonCreditsExhausted {
 			slog.WarnContext(ctx, "model source failed", "source", cand.Channel, "upstream", cand.Upstream, "err", err)
 			d, state := c.judgeSource(cand, f, now)
 			if d.Blame {
@@ -327,7 +331,15 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 				f = domain.Failure{Class: domain.FailUnavailable}
 			}
 		}
-		err = publicFailure(err, f.Class)
+		if f.SlowTTFT || f.HardTimeout {
+			if ce, ok := errors.AsType[*CallError](err); ok {
+				cp := *ce
+				cp.Status = 0
+				err = &cp
+			}
+		} else {
+			err = publicFailure(err, f.Class)
+		}
 		cand = public
 		c.inner = nil
 		c.claimed = false

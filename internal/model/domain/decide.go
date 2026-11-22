@@ -38,6 +38,12 @@ const (
 	// could not send on any retry (offline, revoked, a client too old, at
 	// its limit).
 	ReasonMachineUnavailable FallbackReason = "machine_unavailable"
+	// ReasonSlowTTFT: the channel took too long before producing its first
+	// output token and was automatically switched away from.
+	ReasonSlowTTFT FallbackReason = "slow_ttft"
+	// ReasonFirstFrameTimeout: the channel produced no output token before
+	// the configured first-frame timeout redline expired.
+	ReasonFirstFrameTimeout FallbackReason = "first_frame_timeout"
 )
 
 // StopKind is how a run stopped on its channels, as run_stopped names it.
@@ -77,6 +83,12 @@ type Failure struct {
 	// the exchange (ReasonRetriesExhausted). Every channel sent from there
 	// fails with it, and none is blamed.
 	Path FallbackReason
+	// SlowTTFT is an automatic switch away from a channel whose first output
+	// token exceeded the slow-TTFT threshold; it is neither retried nor blamed.
+	SlowTTFT bool
+	// HardTimeout is a first-frame timeout redline expiry; the channel is
+	// given up without retrying and blamed unless a path failure explains it.
+	HardTimeout bool
 }
 
 // Chain is the call's place on its channels when it failed.
@@ -126,14 +138,14 @@ func Decide(f Failure, c Chain) Decision {
 	if f.Class == FailCanceled || f.Class == FailContextOverflow || f.Local {
 		return Decision{Verdict: End}
 	}
-	if !f.Skipped && f.Setup == "" && c.Calls <= c.Budget {
+	if !f.Skipped && f.Setup == "" && !f.SlowTTFT && !f.HardTimeout && c.Calls <= c.Budget {
 		return Decision{Verdict: Retry, Inline: f.LinkRefused}
 	}
 	if f.Infra && !f.Skipped {
 		return Decision{Verdict: End}
 	}
 	path := f.Path != ""
-	d := Decision{Verdict: Switch, Blame: !f.Skipped && !path, Path: path, Reason: ReasonRetriesExhausted}
+	d := Decision{Verdict: Switch, Blame: !f.Skipped && !path && !f.SlowTTFT, Path: path, Reason: ReasonRetriesExhausted}
 	switch {
 	case f.Skipped:
 		d.Reason = ReasonSkipped
@@ -141,6 +153,10 @@ func Decide(f Failure, c Chain) Decision {
 		d.Reason = f.Setup
 	case path:
 		d.Reason = f.Path
+	case f.SlowTTFT:
+		d.Reason = ReasonSlowTTFT
+	case f.HardTimeout:
+		d.Reason = ReasonFirstFrameTimeout
 	}
 	switch {
 	case !c.Next:

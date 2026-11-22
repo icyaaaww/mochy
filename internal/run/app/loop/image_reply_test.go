@@ -93,13 +93,16 @@ func TestModelNoticesShown(t *testing.T) {
 		}
 		h.mustDrive(app.Ended)
 		evs := customs(h, app.RunRetryName)
-		want := `{"reason":"request_failed","attempt":2,"max_retries":10,"switchable":true,"channel":"渠道 A","provider_id":"ka","error":"503 upstream overloaded","delay_ms":1000}`
-		if len(evs) != 1 || string(evs[0]) != want {
+		wantRetry := `{"reason":"request_failed","attempt":2,"max_retries":10,"switchable":true,"channel":"渠道 A","provider_id":"ka","error":"503 upstream overloaded","delay_ms":1000}`
+		wantSlow := `{"reason":"slow_ttft","attempt":0,"switchable":true,"channel":"渠道 A","provider_id":"ka","delay_ms":20000}`
+		if len(evs) != 2 || string(evs[0]) != wantRetry || string(evs[1]) != wantSlow {
 			t.Fatalf("run_retry = %s", evs)
 		}
 		evs = customs(h, app.ProviderFallbackName)
-		want = `{"from_provider_id":"ka","from_provider_name":"渠道 A","from_model":"up-a","to_provider_id":"kb","to_provider_name":"渠道 B","to_model":"up-b","reason":"retries_exhausted","attempt":1,"error":"503 upstream overloaded"}`
-		if len(evs) != 2 || string(evs[0]) != want {
+		want := `{"from_provider_id":"ka","from_provider_name":"渠道 A","from_model":"up-a","to_provider_id":"kb","to_provider_name":"渠道 B","to_model":"up-b","reason":"retries_exhausted","attempt":1,"error":"503 upstream overloaded"}`
+		wantSlowFB := `{"from_provider_id":"ka","from_provider_name":"渠道 A","from_model":"up-a","to_provider_id":"kb","to_provider_name":"渠道 B","to_model":"up-b","reason":"slow_ttft","attempt":1,"error":"model first token was slow"}`
+		wantTimeoutFB := `{"from_provider_id":"ka","from_provider_name":"渠道 A","from_model":"up-a","to_provider_id":"kb","to_provider_name":"渠道 B","to_model":"up-b","reason":"first_frame_timeout","attempt":1,"error":"model first token timed out"}`
+		if len(evs) != 4 || string(evs[0]) != want || string(evs[2]) != wantSlowFB || string(evs[3]) != wantTimeoutFB {
 			t.Fatalf("provider_fallback = %s", evs)
 		}
 		// A skip carries no error: the one before it went out with its retry.
@@ -132,7 +135,12 @@ func (m *retryingModel) Stream(ctx context.Context, in []*schema.Message, opts .
 	cause := &modelapp.CallError{Class: domain.FailUnavailable, Status: 503, Err: errors.New("503 upstream overloaded")}
 	m.spec.Notices.Retried(modelapp.Retry{Reason: modelapp.RetryRequestFailed, Attempt: 2, MaxRetries: 10, Switchable: true,
 		Channel: a, Err: cause, Delay: time.Second})
+	m.spec.Notices.Retried(modelapp.Retry{Reason: modelapp.RetrySlowTTFT, Switchable: true, Channel: a, Delay: 20 * time.Second})
 	m.spec.Notices.Switched(modelapp.Fallback{From: a, To: b, Reason: domain.ReasonRetriesExhausted, Attempt: 1, Err: cause})
 	m.spec.Notices.Switched(modelapp.Fallback{From: b, To: a, Reason: domain.ReasonSkipped})
+	m.spec.Notices.Switched(modelapp.Fallback{From: a, To: b, Reason: domain.ReasonSlowTTFT, Attempt: 1,
+		Err: &modelapp.CallError{Class: domain.FailUnavailable, Err: errors.New("model first token was slow")}})
+	m.spec.Notices.Switched(modelapp.Fallback{From: a, To: b, Reason: domain.ReasonFirstFrameTimeout, Attempt: 1,
+		Err: &modelapp.CallError{Class: domain.FailUnavailable, Err: errors.New("model first token timed out")}})
 	return m.fakeModel.Stream(ctx, in, opts...)
 }

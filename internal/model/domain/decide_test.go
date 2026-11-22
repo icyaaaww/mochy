@@ -168,3 +168,53 @@ func TestSentFrom(t *testing.T) {
 		t.Fatalf("sent from m1: %v", got)
 	}
 }
+
+// Slow-TTFT automatic switches leave the channel at once without retrying or
+// blaming it; a path failure or user skip still takes precedence.
+func TestDecideSlowTTFT(t *testing.T) {
+	slow := Failure{Class: FailUnavailable, SlowTTFT: true}
+	if d := Decide(slow, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || d.Path || d.Reason != ReasonSlowTTFT {
+		t.Fatalf("auto next: %+v", d)
+	}
+	if d := Decide(slow, Chain{Calls: 1, Budget: MaxRetries, Next: false}); d.Verdict != Stop || d.Stop != StopAllChannels || d.Blame || d.Reason != ReasonSlowTTFT {
+		t.Fatalf("no next: %+v", d)
+	}
+	if d := Decide(slow, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Stop || d.Stop != StopChannelFailed || d.Blame || d.Reason != ReasonSlowTTFT {
+		t.Fatalf("manual: %+v", d)
+	}
+	pathSlow := Failure{Class: FailUnavailable, SlowTTFT: true, Path: ReasonMachineUnavailable}
+	if d := Decide(pathSlow, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || !d.Path || d.Reason != ReasonMachineUnavailable {
+		t.Fatalf("path wins over slow_ttft: %+v", d)
+	}
+	skipSlow := Failure{Class: FailInterrupted, SlowTTFT: true, Skipped: true}
+	if d := Decide(skipSlow, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Switch || d.Blame || d.Path || d.Reason != ReasonSkipped {
+		t.Fatalf("skip wins over slow_ttft: %+v", d)
+	}
+}
+
+// First-frame timeout redline skips retries and blames the channel unless a
+// path failure (such as a computer still in reconnect grace) or user skip
+// explains the expiry.
+func TestDecideFirstFrameTimeout(t *testing.T) {
+	hard := Failure{Class: FailUnavailable, HardTimeout: true}
+	if d := Decide(hard, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || !d.Blame || d.Path || d.Reason != ReasonFirstFrameTimeout {
+		t.Fatalf("auto next: %+v", d)
+	}
+	if d := Decide(hard, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Stop || d.Stop != StopChannelFailed || !d.Blame || d.Reason != ReasonFirstFrameTimeout {
+		t.Fatalf("manual: %+v", d)
+	}
+	if d := Decide(hard, Chain{Calls: 1, Budget: MaxRetries, Next: false}); d.Verdict != Stop || d.Stop != StopAllChannels || !d.Blame || d.Reason != ReasonFirstFrameTimeout {
+		t.Fatalf("no next: %+v", d)
+	}
+	pathHard := Failure{Class: FailUnavailable, HardTimeout: true, Path: ReasonMachineUnavailable}
+	if d := Decide(pathHard, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Switch || d.Blame || !d.Path || d.Reason != ReasonMachineUnavailable {
+		t.Fatalf("path wins over hard_timeout: %+v", d)
+	}
+	if d := Decide(pathHard, Chain{Calls: 1, Budget: MaxRetries, Next: false}); d.Verdict != Stop || d.Stop != StopAllChannels || d.Blame || !d.Path || d.Reason != ReasonMachineUnavailable {
+		t.Fatalf("path hard_timeout no next: %+v", d)
+	}
+	skipHard := Failure{Class: FailInterrupted, HardTimeout: true, Skipped: true}
+	if d := Decide(skipHard, Chain{Calls: 1, Budget: MaxRetries, Manual: true, Next: true}); d.Verdict != Switch || d.Blame || d.Path || d.Reason != ReasonSkipped {
+		t.Fatalf("skip wins over hard_timeout: %+v", d)
+	}
+}

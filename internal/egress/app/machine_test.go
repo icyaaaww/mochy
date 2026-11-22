@@ -232,3 +232,31 @@ func TestMachineReady(t *testing.T) {
 		})
 	}
 }
+
+// When ctx cancels before response headers, a never-dispatched machine relay
+// error (Path=true, Sent=false) still classifies as a non-sent machine path
+// refusal rather than an interrupted upstream send; a dispatched cancellation
+// stays KindInterrupted with MaybeSent=true.
+func TestMachineSendCanceledCtxClassifiesNotSentPathBeforeCancel(t *testing.T) {
+	sentinel := errors.New("first-frame redline")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(sentinel)
+
+	t.Run("queued in reconnect grace before cancel", func(t *testing.T) {
+		f := &fakeMachines{err: &machinedomain.RelayError{Path: true, Sent: false, Detail: "machine did not reconnect before deadline"}}
+		_, err := NewMachineSender(f, machineGuard, fixedClock{}).Send(ctx, machineTarget(), machineRequest())
+		var e *egress.Error
+		if !errors.As(err, &e) || e.Kind != egress.KindNotReady || e.Reason != egress.ReasonMachineOffline || e.MaybeSent {
+			t.Fatalf("err = %v (%+v), want KindNotReady ReasonMachineOffline MaybeSent=false", err, e)
+		}
+	})
+
+	t.Run("dispatched request canceled before head", func(t *testing.T) {
+		f := &fakeMachines{err: sentinel}
+		_, err := NewMachineSender(f, machineGuard, fixedClock{}).Send(ctx, machineTarget(), machineRequest())
+		var e *egress.Error
+		if !errors.As(err, &e) || e.Kind != egress.KindInterrupted || e.Reason != "" || !e.MaybeSent || !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v (%+v), want KindInterrupted MaybeSent=true wrapping sentinel", err, e)
+		}
+	})
+}

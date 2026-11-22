@@ -5,9 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -35,6 +38,12 @@ type Relayed struct {
 	Body   iter.Seq2[[]byte, error]
 }
 
+const (
+	relayPhaseStarting int32 = iota // start has not entered a remote route yet, or is inside startLocal
+	relayPhaseOnline                // online local or remote call: cancel always detaches asynchronously
+	relayPhaseGrace                 // reconnect-grace call (route.Wait): pre-head cancel checks WasDispatched in DB
+)
+
 // Relay sends c from the machine and returns once the response head
 // arrives. Before a call is made it fails with the machine's errors
 // (domain.ErrNotOwner, ErrMachineRevoked, ErrMachineOffline,
@@ -45,17 +54,68 @@ func (s *Service) Relay(ctx context.Context, c RelayCall) (*Relayed, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, stop := context.WithCancel(ctx)
+	callID := relayCallID()
+	var (
+		phase         atomic.Int32
+		headReceived  atomic.Bool
+		notDispatched atomic.Bool
+	)
+	rctx, stop := context.WithCancel(ctx)
 	chunks := make(chan relayChunk)
-	go s.pumpRelay(ctx, InvokeRequest{Owner: c.Owner, Machine: c.Machine, CallID: relayCallID(),
-		Op: domain.Op{Kind: domain.OpHTTPRelay, Payload: payload}, Headers: c.Header, Caller: c.Caller,
-		Deadline: c.Deadline}, chunks)
-	head, err := relayHead(ctx, chunks)
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		var started, canceled bool
+		cancelCall := func() {
+			canceled = true
+			if phase.Load() == relayPhaseGrace && !headReceived.Load() && ctx.Err() != nil {
+				dctx, done := s.cancelContext(ctx, cancelTimeout)
+				nd, send, machine, cerr := s.cancelCallRecord(dctx, callID)
+				done()
+				if cerr != nil {
+					slog.WarnContext(ctx, "machine: cancel relay before head", "call_id", callID, "err", cerr)
+					return
+				}
+				if nd {
+					notDispatched.Store(true)
+				}
+				if send {
+					go s.sendCancelDetached(context.WithoutCancel(ctx), machine, callID)
+				}
+				return
+			}
+			go s.cancelDetached(context.WithoutCancel(ctx), callID)
+		}
+		deliveredEnd := s.pumpRelay(rctx, InvokeRequest{Owner: c.Owner, Machine: c.Machine, CallID: callID,
+			Op: domain.Op{Kind: domain.OpHTTPRelay, Payload: payload}, Headers: c.Header, Caller: c.Caller,
+			Deadline: c.Deadline}, chunks, invokeOpt{
+			onRoute: func(waitGrace bool) {
+				if waitGrace {
+					phase.Store(relayPhaseGrace)
+				} else {
+					phase.Store(relayPhaseOnline)
+				}
+			},
+			onStart:  func() { started = true },
+			onCancel: cancelCall,
+		})
+		if !canceled && !deliveredEnd && started && phase.Load() == relayPhaseGrace && !headReceived.Load() && ctx.Err() != nil {
+			cancelCall()
+		}
+	}()
+	head, err := relayHead(rctx, chunks, &headReceived)
 	if err != nil {
 		stop()
+		ctxCanceled := ctx.Err() != nil && (err == context.Cause(ctx) || errors.Is(err, ctx.Err()))
+		if ctxCanceled && phase.Load() == relayPhaseGrace {
+			<-pumpDone
+			if notDispatched.Load() {
+				return nil, &domain.RelayError{Path: true, Sent: false, Detail: "machine did not reconnect before deadline"}
+			}
+		}
 		return nil, err
 	}
-	return &Relayed{Status: head.Status, Header: head.Header, Body: relayBody(ctx, stop, chunks)}, nil
+	return &Relayed{Status: head.Status, Header: head.Header, Body: relayBody(rctx, stop, chunks)}, nil
 }
 
 // relayChunk is one item of the call's stream; ok is false once it ended.
@@ -66,23 +126,27 @@ type relayChunk struct {
 
 // pumpRelay runs the call on its own goroutine, so a reader that stops
 // reading, or whose ctx ends, never strands it: ctx ending stops the
-// pump, and Invoke then cancels the call on the machine.
-func (s *Service) pumpRelay(ctx context.Context, req InvokeRequest, out chan<- relayChunk) {
+// pump, and invoke owns cancelling the call if it leaves before End.
+func (s *Service) pumpRelay(ctx context.Context, req InvokeRequest, out chan<- relayChunk, opt invokeOpt) (deliveredEnd bool) {
 	defer close(out)
-	for ch, err := range s.Invoke(ctx, req) {
+	for ch, err := range s.invoke(ctx, req, opt) {
 		select {
 		case out <- relayChunk{ch, err}:
+			if ch.End != nil {
+				deliveredEnd = true
+			}
 		case <-ctx.Done():
-			return
+			return false
 		}
 		if err != nil || ch.End != nil {
-			return
+			return deliveredEnd
 		}
 	}
+	return deliveredEnd
 }
 
 // relayHead reads chunks until the head: the first one with data.
-func relayHead(ctx context.Context, chunks <-chan relayChunk) (domain.RelayHead, error) {
+func relayHead(ctx context.Context, chunks <-chan relayChunk, headReceived *atomic.Bool) (domain.RelayHead, error) {
 	for {
 		var c relayChunk
 		var ok bool
@@ -95,8 +159,12 @@ func relayHead(ctx context.Context, chunks <-chan relayChunk) (domain.RelayHead,
 		case !ok:
 			return domain.RelayHead{}, unfinished(ctx)
 		case c.err != nil:
+			if ctx.Err() != nil && errors.Is(c.err, ctx.Err()) {
+				return domain.RelayHead{}, context.Cause(ctx)
+			}
 			return domain.RelayHead{}, c.err
 		case len(c.ch.Data) > 0:
+			headReceived.Store(true)
 			return parseHead(c.ch.Data)
 		case c.ch.End != nil:
 			return domain.RelayHead{}, domain.RelayFailure(*c.ch.End, false)
