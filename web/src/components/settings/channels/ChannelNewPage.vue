@@ -169,6 +169,7 @@ import {
   draftProblem,
   hostName,
   keptEndpoints,
+  keptRoutingPolicy,
   named,
   preferredMachine,
   presetChannelName,
@@ -188,6 +189,7 @@ const catalog = useModelCatalogStore()
 const machineStore = useMachineStore()
 
 void store.loadPresets()
+void store.fetchRoutingPolicy()
 const preset = computed(() => store.presetOf(props.presetId))
 const presetsLoading = computed(() => ['idle', 'loading'].includes(store.presetsState))
 
@@ -204,6 +206,7 @@ const blank = (): ChannelDraft => ({
   endpoints: {},
   executionMode: 'server',
   machineId: '',
+  routingPolicy: {},
 })
 const draft = ref<ChannelDraft>(blank())
 // The models checked: kept here, saved with the channel. An ID checked again (an unlinked
@@ -438,7 +441,8 @@ const create = async () => {
       d.baseUrl,
       d.apiKey,
       { mode: d.executionMode, machineId: d.machineId, inlineImages: false },
-      keptEndpoints(d.formats, d.endpoints)
+      keptEndpoints(d.formats, d.endpoints),
+      keptRoutingPolicy(d.routingPolicy)
     )
   } catch (err) {
     saving.value = false

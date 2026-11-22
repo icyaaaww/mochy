@@ -4,6 +4,16 @@ import { expect, it, vi } from 'vitest'
 import SettingsPanel from './SettingsPanel.vue'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
+vi.mock('@/features/provider/api/providerApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/provider/api/providerApi')>()),
+  getRoutingPolicy: async () => ({
+    stickyTtlSec: 300,
+    slowTtftSec: 20,
+    slowTtftAuto: false,
+    firstFrameTimeoutSec: 120,
+  }),
+}))
+
 it('refreshes grouped display toggles on entry and re-entry without runtime errors', async () => {
   const errorHandler = vi.fn()
   const wrapper = mount(SettingsPanel, {

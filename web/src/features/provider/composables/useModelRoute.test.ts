@@ -87,7 +87,10 @@ describe('useModelRoute: checked when there is something to send', () => {
       )
     )!
   })
-  afterEach(() => scope.stop())
+  afterEach(() => {
+    scope.stop()
+    vi.useRealTimers()
+  })
 
   it('asks nothing until a draft starts, then once with this tab’s executor', async () => {
     await flush()
@@ -218,5 +221,146 @@ describe('useModelRoute: checked when there is something to send', () => {
     window.dispatchEvent(new Event('focus'))
     await flush()
     expect(fetchModelRoute).not.toHaveBeenCalled()
+  })
+})
+
+describe('useModelRoute: branch-aware sessionId and refresh', () => {
+  const model = ref('opus')
+  const drafting = ref(false)
+  const own = ref(true)
+  const sessionId = ref<string | undefined>('sess-1')
+  let scope: ReturnType<typeof effectScope>
+  let result: ReturnType<typeof useModelRoute>
+
+  beforeEach(() => {
+    fetchModelRoute.mockReset()
+    fetchModelRoute.mockResolvedValue([hop('fallback', true, { sticky: true })])
+    model.value = 'opus'
+    drafting.value = false
+    own.value = true
+    sessionId.value = 'sess-1'
+    scope = effectScope()
+    result = scope.run(() =>
+      useModelRoute(
+        () => model.value,
+        () => drafting.value,
+        () => own.value,
+        () => sessionId.value
+      )
+    )!
+  })
+  afterEach(() => {
+    scope.stop()
+    vi.useRealTimers()
+  })
+
+  it('passes sessionId to fetchModelRoute and rechecks when switching branch under a draft', async () => {
+    drafting.value = true
+    await flush()
+    expect(fetchModelRoute).toHaveBeenLastCalledWith(
+      'opus',
+      { clientInstanceId: 'tab-1', clientExecutorId: 'exec-1' },
+      'sess-1'
+    )
+    expect(result.route.value?.via?.sticky).toBe(true)
+
+    fetchModelRoute.mockResolvedValueOnce([hop('primary', true)])
+    sessionId.value = 'sess-2'
+    await flush()
+    expect(fetchModelRoute).toHaveBeenLastCalledWith(
+      'opus',
+      { clientInstanceId: 'tab-1', clientExecutorId: 'exec-1' },
+      'sess-2'
+    )
+    expect(result.route.value?.via?.providerName).toBe('primary')
+    expect(result.route.value?.via?.sticky).toBeUndefined()
+  })
+
+  it('clears the cached route on branch change without drafting, and refreshes on demand while drafting', async () => {
+    drafting.value = true
+    await flush()
+    drafting.value = false
+    await flush()
+    sessionId.value = 'sess-2'
+    await flush()
+    expect(result.route.value).toBeNull()
+    expect(fetchModelRoute).toHaveBeenCalledTimes(1)
+
+    drafting.value = true
+    await flush()
+    expect(fetchModelRoute).toHaveBeenCalledTimes(2)
+    fetchModelRoute.mockResolvedValueOnce([hop('sticky-b', true, { sticky: true })])
+    await result.refresh()
+    expect(fetchModelRoute).toHaveBeenCalledTimes(3)
+    expect(result.route.value?.via).toMatchObject({ providerName: 'sticky-b', sticky: true })
+  })
+
+  it('automatically refreshes an open draft once after stickyExpiresInMs elapses and flips back to primary', async () => {
+    vi.useFakeTimers()
+    fetchModelRoute.mockResolvedValueOnce([
+      hop('fallback', true, { sticky: true, stickyExpiresInMs: 10_000 }),
+    ])
+    drafting.value = true
+    await flush()
+
+    expect(fetchModelRoute).toHaveBeenCalledTimes(1)
+    expect(result.route.value?.via).toMatchObject({
+      providerName: 'fallback',
+      sticky: true,
+      stickyExpiresInMs: 10_000,
+    })
+
+    fetchModelRoute.mockResolvedValueOnce([hop('primary', true)])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(fetchModelRoute).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(250)
+    await flush()
+    expect(fetchModelRoute).toHaveBeenCalledTimes(2)
+    expect(result.route.value?.via?.providerName).toBe('primary')
+    expect(result.route.value?.via?.sticky).toBeUndefined()
+
+    // No further polling once the primary channel is active.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchModelRoute).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears a pending sticky expiry timer when drafting ends, branch switches, or scope disposes', async () => {
+    vi.useFakeTimers()
+    fetchModelRoute.mockResolvedValueOnce([
+      hop('fallback', true, { sticky: true, stickyExpiresInMs: 5_000 }),
+    ])
+    drafting.value = true
+    await flush()
+    expect(fetchModelRoute).toHaveBeenCalledTimes(1)
+
+    drafting.value = false
+    await flush()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(fetchModelRoute).toHaveBeenCalledTimes(1)
+
+    fetchModelRoute.mockResolvedValueOnce([
+      hop('fallback', true, { sticky: true, stickyExpiresInMs: 5_000 }),
+    ])
+    drafting.value = true
+    await flush()
+    expect(fetchModelRoute).toHaveBeenCalledTimes(2)
+
+    fetchModelRoute.mockResolvedValueOnce([hop('primary', true)])
+    sessionId.value = 'sess-2'
+    await flush()
+    expect(fetchModelRoute).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(fetchModelRoute).toHaveBeenCalledTimes(3)
+
+    fetchModelRoute.mockResolvedValueOnce([
+      hop('fallback-2', true, { sticky: true, stickyExpiresInMs: 5_000 }),
+    ])
+    sessionId.value = 'sess-3'
+    await flush()
+    expect(fetchModelRoute).toHaveBeenCalledTimes(4)
+    scope.stop()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(fetchModelRoute).toHaveBeenCalledTimes(4)
   })
 })

@@ -379,6 +379,10 @@ export interface RunTrouble {
   /** The run waited for the user's computer, not on a failed call: waiting for it
    *  to come back, or back and the request sent again. Kept once it recovered. */
   machine?: 'waiting' | 'reconnected'
+  /** retrying: waiting longer than this many seconds for the first meaningful output. */
+  slowTtftSec?: number
+  /** switched: why the run moved off the previous channel when distinct from normal retry exhaustion. */
+  switchReason?: 'slow_ttft' | 'first_frame_timeout'
   /** stopped: how the run stopped on its channels, as the server said (none for any other failure). */
   stop?: RunStopKind
   /** It came before anything its row shows: it heads the row, and what follows comes below it. */

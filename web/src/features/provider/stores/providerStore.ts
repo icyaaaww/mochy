@@ -16,17 +16,23 @@ import {
   fetchRequestFormats,
   fetchProviderPresets,
   fetchBalance,
+  getRoutingPolicy,
+  updateRoutingPolicy,
 } from '@/features/provider/api/providerApi'
 import { useOfficialChannelStore } from '@/features/provider/stores/officialChannelStore'
 import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
 import { bindingKey, bindingRef, channelIdProblem, formatFor } from '@/features/provider/bindings'
-import type {
-  ChannelBalance,
-  ChannelPreset,
-  Provider,
-  ProviderEndpoints,
-  ProviderExecution,
-  ProviderModelBinding,
+import { hasRoutingOverrides, routingOverrideToApi } from '@/features/provider/routingPolicy'
+import {
+  DEFAULT_ROUTING_POLICY,
+  type ChannelBalance,
+  type ChannelPreset,
+  type Provider,
+  type ProviderEndpoints,
+  type ProviderExecution,
+  type ProviderModelBinding,
+  type RoutingPolicy,
+  type RoutingPolicyOverride,
 } from '@/features/provider/types'
 
 // The machine is only sent in the machine mode; the server drops it otherwise.
@@ -38,7 +44,7 @@ const executionFields = (execution: ProviderExecution) => ({
 
 // Bump when the cached Provider / requestFormats shape changes, so stale-schema
 // entries from older code are discarded instead of seeding partial objects.
-const CACHE_VERSION = 6
+const CACHE_VERSION = 7
 
 // A channel's balance is read again after this long.
 const BALANCE_TTL = 5 * 60_000
@@ -116,6 +122,42 @@ export const useProviderStore = defineStore('provider', () => {
     }
   }
 
+  const routingPolicy = ref<RoutingPolicy>({ ...DEFAULT_ROUTING_POLICY })
+  const routingPolicyLoaded = ref(false)
+  let routingPolicyPromise: Promise<void> | null = null
+  // Monotonic write counter so an older in-flight fetch or save never overwrites a newer save.
+  let routingPolicyVersion = 0
+
+  const fetchRoutingPolicy = async (force = false) => {
+    if (routingPolicyLoaded.value && !force) return
+    if (routingPolicyPromise) return routingPolicyPromise
+    const version = routingPolicyVersion
+    routingPolicyPromise = (async () => {
+      try {
+        const data = await getRoutingPolicy()
+        if (version === routingPolicyVersion) {
+          routingPolicy.value = data
+          routingPolicyLoaded.value = true
+        }
+      } catch (err) {
+        console.warn('Failed to load routing policy:', err)
+      } finally {
+        routingPolicyPromise = null
+      }
+    })()
+    return routingPolicyPromise
+  }
+
+  const saveRoutingPolicy = async (patch: RoutingPolicyOverride): Promise<RoutingPolicy> => {
+    const version = ++routingPolicyVersion
+    const updated = await updateRoutingPolicy(patch)
+    if (version === routingPolicyVersion) {
+      routingPolicy.value = updated
+      routingPolicyLoaded.value = true
+    }
+    return updated
+  }
+
   const loadFromApi = async () => {
     syncing.value = true
     try {
@@ -133,7 +175,8 @@ export const useProviderStore = defineStore('provider', () => {
     baseUrl?: string,
     apiKey?: string,
     execution: ProviderExecution = { mode: 'server', machineId: '', inlineImages: false },
-    endpoints: ProviderEndpoints = {}
+    endpoints: ProviderEndpoints = {},
+    routingPolicyOverride?: RoutingPolicyOverride
   ): Promise<Provider> => {
     const id = randomUUID()
     const created = await apiCreateProvider({
@@ -145,6 +188,9 @@ export const useProviderStore = defineStore('provider', () => {
       api_key: apiKey || undefined,
       supported_formats: supportedFormats,
       endpoints,
+      ...(routingPolicyOverride && hasRoutingOverrides(routingPolicyOverride)
+        ? { routing_policy: routingOverrideToApi(routingPolicyOverride) }
+        : {}),
     })
     providers.value.push(created)
     return created
@@ -157,7 +203,8 @@ export const useProviderStore = defineStore('provider', () => {
     baseUrl?: string,
     apiKey?: string,
     execution: ProviderExecution = { mode: 'server', machineId: '', inlineImages: false },
-    endpoints: ProviderEndpoints = {}
+    endpoints: ProviderEndpoints = {},
+    routingPolicyOverride?: RoutingPolicyOverride
   ) => {
     const provider = providers.value.find((p) => p.id === id)
     if (!provider) return
@@ -168,6 +215,9 @@ export const useProviderStore = defineStore('provider', () => {
       api_key: apiKey || undefined,
       supported_formats: supportedFormats,
       endpoints,
+      ...(routingPolicyOverride !== undefined
+        ? { routing_policy: routingOverrideToApi(routingPolicyOverride) }
+        : {}),
     })
     // Another key, another balance.
     if (apiKey) delete balances[id]
@@ -307,6 +357,10 @@ export const useProviderStore = defineStore('provider', () => {
     providers,
     requestFormats,
     syncing,
+    routingPolicy,
+    routingPolicyLoaded,
+    fetchRoutingPolicy,
+    saveRoutingPolicy,
     presets,
     presetsState,
     loadPresets,

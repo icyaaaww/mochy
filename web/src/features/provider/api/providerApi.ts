@@ -8,7 +8,16 @@ import type {
   ProviderEndpoints,
   ProviderExecutionMode,
   ProviderModelBinding,
+  RoutingPolicy,
+  RoutingPolicyOverride,
 } from '@/features/provider/types'
+import {
+  routingOverrideFromApi,
+  routingOverrideToApi,
+  routingPolicyFromApi,
+  type ApiRoutingPolicy,
+  type ApiRoutingPolicyOverride,
+} from '@/features/provider/routingPolicy'
 import { chatApiClient } from '@/shared/api/base'
 import { getClientExecutorContext } from '@/shared/services/clientExecutor'
 
@@ -36,6 +45,7 @@ interface ApiProvider {
   created_at: string
   updated_at: string
   preset_id?: string
+  routing_policy?: ApiRoutingPolicyOverride
 }
 
 const bindingFromApi = (b: ApiBinding): ProviderModelBinding => ({
@@ -44,23 +54,27 @@ const bindingFromApi = (b: ApiBinding): ProviderModelBinding => ({
   supportedFormats: b.supported_formats,
 })
 
-const fromApi = (p: ApiProvider): Provider => ({
-  id: p.id,
-  name: p.name,
-  enabled: p.enabled,
-  executionMode: p.execution_mode ?? 'server',
-  machineId: p.machine_id ?? '',
-  inlineImages: p.inline_images ?? false,
-  baseUrl: p.base_url,
-  hasApiKey: p.has_api_key,
-  supportedFormats: p.supported_formats,
-  endpoints: p.endpoints,
-  bindings: (p.bindings ?? []).map(bindingFromApi),
-  position: p.position,
-  createdAt: p.created_at,
-  updatedAt: p.updated_at,
-  ...(p.preset_id ? { presetId: p.preset_id } : {}),
-})
+const fromApi = (p: ApiProvider): Provider => {
+  const routingPolicy = routingOverrideFromApi(p.routing_policy)
+  return {
+    id: p.id,
+    name: p.name,
+    enabled: p.enabled,
+    executionMode: p.execution_mode ?? 'server',
+    machineId: p.machine_id ?? '',
+    inlineImages: p.inline_images ?? false,
+    baseUrl: p.base_url,
+    hasApiKey: p.has_api_key,
+    supportedFormats: p.supported_formats,
+    endpoints: p.endpoints,
+    bindings: (p.bindings ?? []).map(bindingFromApi),
+    position: p.position,
+    createdAt: p.created_at,
+    updatedAt: p.updated_at,
+    ...(p.preset_id ? { presetId: p.preset_id } : {}),
+    ...(routingPolicy ? { routingPolicy } : {}),
+  }
+}
 
 // --- API functions ---
 
@@ -80,6 +94,7 @@ export const createProvider = async (req: {
   api_key?: string
   supported_formats: string[]
   endpoints?: ProviderEndpoints
+  routing_policy?: ApiRoutingPolicyOverride
 }): Promise<Provider> => {
   const { data } = await chatApiClient.post<ApiProvider>('/api/v1/providers', req)
   return fromApi(data)
@@ -97,6 +112,7 @@ export const updateProvider = async (
     api_key?: string
     supported_formats?: string[]
     endpoints?: ProviderEndpoints
+    routing_policy?: ApiRoutingPolicyOverride
   }
 ): Promise<Provider> => {
   const { data } = await chatApiClient.put<ApiProvider>(
@@ -104,6 +120,19 @@ export const updateProvider = async (
     req
   )
   return fromApi(data)
+}
+
+export const getRoutingPolicy = async (): Promise<RoutingPolicy> => {
+  const { data } = await chatApiClient.get<ApiRoutingPolicy>('/api/v1/routing-policy')
+  return routingPolicyFromApi(data)
+}
+
+export const updateRoutingPolicy = async (patch: RoutingPolicyOverride): Promise<RoutingPolicy> => {
+  const { data } = await chatApiClient.put<ApiRoutingPolicy>(
+    '/api/v1/routing-policy',
+    routingOverrideToApi(patch)
+  )
+  return routingPolicyFromApi(data)
 }
 
 export const deleteProvider = async (id: string): Promise<void> => {

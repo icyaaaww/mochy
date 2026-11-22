@@ -3,7 +3,9 @@
   <div
     ref="rootRef"
     role="radiogroup"
+    :aria-disabled="disabled || undefined"
     class="relative flex bg-fill-1 rounded-md p-0.5"
+    :class="disabled && 'opacity-50 cursor-not-allowed'"
     @keydown="onKey"
   >
     <!-- A tight contact shadow: a long drop shadow makes the thumb read as sitting low. -->
@@ -17,13 +19,18 @@
       :ref="(el) => setRef(String(option.value), el as HTMLElement | null)"
       :class="[
         'relative z-10 px-2.5 py-1 text-xs font-medium rounded-[6px] transition-colors duration-150',
-        modelValue === option.value ? 'text-ink' : 'text-ink-2 hover:text-ink',
+        modelValue === option.value
+          ? 'text-ink'
+          : disabled
+            ? 'text-ink-2'
+            : 'text-ink-2 hover:text-ink',
       ]"
       type="button"
       role="radio"
+      :disabled="disabled"
       :aria-checked="modelValue === option.value"
-      :tabindex="isStop(option.value) ? 0 : -1"
-      @click="emit('update:modelValue', option.value)"
+      :tabindex="disabled ? -1 : isStop(option.value) ? 0 : -1"
+      @click="!disabled && emit('update:modelValue', option.value)"
     >
       <slot name="option" :option="option">
         {{ option.label }}
@@ -45,6 +52,7 @@ export interface PillOption {
 const props = defineProps<{
   modelValue: PillValue
   options: PillOption[]
+  disabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -76,6 +84,7 @@ const isStop = (value: PillValue) =>
     ? value === props.modelValue
     : value === props.options[0]?.value
 const onKey = (e: KeyboardEvent) => {
+  if (props.disabled) return
   const n = props.options.length
   const from = props.options.findIndex((o) => o.value === props.modelValue)
   const step: Record<string, number> = {

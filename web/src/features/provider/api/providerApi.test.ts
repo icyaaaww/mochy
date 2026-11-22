@@ -27,6 +27,8 @@ import {
   deleteBinding,
   fetchRequestFormats,
   fetchOfficialChannels,
+  getRoutingPolicy,
+  updateRoutingPolicy,
 } from './providerApi'
 
 // Factory for a raw snake_case API binding
@@ -170,6 +172,35 @@ describe('providerApi', () => {
 
       expect(result[0]!.bindings).toEqual([])
     })
+
+    it('maps per-channel routing_policy overrides and omits when empty or absent', async () => {
+      mockGet.mockResolvedValue({
+        data: [
+          apiProvider({
+            id: 'with-policy',
+            routing_policy: {
+              sticky_ttl_sec: 1800,
+              slow_ttft_sec: 30,
+              slow_ttft_auto: true,
+              first_frame_timeout_sec: 180,
+            },
+          }),
+          apiProvider({ id: 'empty-policy', routing_policy: {} }),
+          apiProvider({ id: 'no-policy' }),
+        ],
+      })
+
+      const [withPolicy, emptyPolicy, noPolicy] = await fetchProviders()
+
+      expect(withPolicy!.routingPolicy).toEqual({
+        stickyTtlSec: 1800,
+        slowTtftSec: 30,
+        slowTtftAuto: true,
+        firstFrameTimeoutSec: 180,
+      })
+      expect(emptyPolicy).not.toHaveProperty('routingPolicy')
+      expect(noPolicy).not.toHaveProperty('routingPolicy')
+    })
   })
 
   describe('createProvider', () => {
@@ -234,6 +265,55 @@ describe('providerApi', () => {
 
       expect(mockPut).toHaveBeenCalledWith('/api/v1/providers/prov-1', { enabled: false })
       expect(result.enabled).toBe(false)
+    })
+
+    it('forwards routing_policy overrides including empty object to clear', async () => {
+      mockPut.mockResolvedValue({ data: apiProvider({ routing_policy: undefined }) })
+
+      await updateProvider('prov-1', { routing_policy: {} })
+
+      expect(mockPut).toHaveBeenCalledWith('/api/v1/providers/prov-1', { routing_policy: {} })
+    })
+  })
+
+  describe('routing policy API', () => {
+    it('fetches and maps user default routing policy', async () => {
+      mockGet.mockResolvedValue({
+        data: {
+          sticky_ttl_sec: 900,
+          slow_ttft_sec: 30,
+          slow_ttft_auto: true,
+          first_frame_timeout_sec: 180,
+        },
+      })
+
+      const policy = await getRoutingPolicy()
+
+      expect(mockGet).toHaveBeenCalledWith('/api/v1/routing-policy')
+      expect(policy).toEqual({
+        stickyTtlSec: 900,
+        slowTtftSec: 30,
+        slowTtftAuto: true,
+        firstFrameTimeoutSec: 180,
+      })
+    })
+
+    it('updates routing policy with snake_case partial patch', async () => {
+      mockPut.mockResolvedValue({
+        data: {
+          sticky_ttl_sec: 0,
+          slow_ttft_sec: 20,
+          slow_ttft_auto: false,
+          first_frame_timeout_sec: 120,
+        },
+      })
+
+      const policy = await updateRoutingPolicy({ stickyTtlSec: 0 })
+
+      expect(mockPut).toHaveBeenCalledWith('/api/v1/routing-policy', {
+        sticky_ttl_sec: 0,
+      })
+      expect(policy.stickyTtlSec).toBe(0)
     })
   })
 

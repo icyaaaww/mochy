@@ -57,36 +57,35 @@
 
           <!-- Features -->
           <div v-else-if="section === 'features'" class="py-5 md:py-6 space-y-4">
-            <div
-              v-for="item in featureItems"
-              :key="item.key"
-              class="flex items-center justify-between"
-            >
-              <div class="min-w-0 pr-4">
-                <span class="text-sm text-ink">{{ item.label }}</span>
-                <p v-if="item.description" class="text-xs text-ink-2 mt-1 max-w-md">
-                  {{ item.description }}
-                </p>
+            <template v-for="item in featureItems" :key="item.key">
+              <div class="flex items-center justify-between">
+                <div class="min-w-0 pr-4">
+                  <span class="text-sm text-ink">{{ item.label }}</span>
+                  <p v-if="item.description" class="text-xs text-ink-2 mt-1 max-w-md">
+                    {{ item.description }}
+                  </p>
+                </div>
+                <button
+                  v-if="!item.options"
+                  type="button"
+                  role="switch"
+                  class="ui-switch"
+                  :aria-checked="item.value.value"
+                  :aria-label="item.label"
+                  @click="item.setter(!item.value.value)"
+                />
+                <PillToggle
+                  v-else
+                  :ref="(el) => setPillToggleRef(item.key, el)"
+                  class="settings-toggle"
+                  :aria-label="item.label"
+                  :model-value="item.value.value"
+                  :options="item.options"
+                  @update:model-value="item.setter($event as boolean)"
+                />
               </div>
-              <button
-                v-if="!item.options"
-                type="button"
-                role="switch"
-                class="ui-switch"
-                :aria-checked="item.value.value"
-                :aria-label="item.label"
-                @click="item.setter(!item.value.value)"
-              />
-              <PillToggle
-                v-else
-                :ref="(el) => setPillToggleRef(item.key, el)"
-                class="settings-toggle"
-                :aria-label="item.label"
-                :model-value="item.value.value"
-                :options="item.options"
-                @update:model-value="item.setter($event as boolean)"
-              />
-            </div>
+              <RoutingPolicySection v-if="item.key === 'channelSwitch'" />
+            </template>
             <p v-if="featureError" role="alert" class="text-sm text-destructive">
               {{ featureError }}
             </p>
@@ -316,6 +315,7 @@ import type { SettingsSection } from '@/shared/composables/useDestinationNav'
 import PillToggle from './PillToggle.vue'
 import type { PillOption } from './PillToggle.vue'
 import SettingsPages from '@/components/settings/SettingsPages.vue'
+import RoutingPolicySection from '@/components/settings/RoutingPolicySection.vue'
 import StoreSyncOverlay from './StoreSyncOverlay.vue'
 import UsageStatsView from './UsageStatsView.vue'
 import DevicesView from '@/features/machines/components/DevicesView.vue'

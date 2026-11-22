@@ -230,9 +230,9 @@
     <SaveBar
       :shown="dirty"
       label="未保存的修改"
-      message="连接与发送位置有未保存的修改"
-      :error="saveError"
-      :disabled="saving"
+      message="连接、发送位置或路由策略有未保存的修改"
+      :error="saveError || routingProblem"
+      :disabled="saving || !!routingProblem"
       @save="save"
       @cancel="reset"
     />
@@ -251,6 +251,8 @@ import AgentAvatar from '@/components/chat/agent/AgentAvatar.vue'
 import {
   bindingKey,
   officialChannelExhausted,
+  routingPolicyProblem,
+  sameRoutingOverride,
   useModelCatalogStore,
   useOfficialChannelStore,
   useProviderStore,
@@ -281,6 +283,7 @@ import {
   executionLabel,
   formatLabel,
   keptEndpoints,
+  keptRoutingPolicy,
   money,
   named,
   presetLinks,
@@ -320,6 +323,7 @@ const heroStatus = computed(() => {
 
 // --- What a known channel adds: its links, its balance, its recommended settings ---
 void store.loadPresets()
+void store.fetchRoutingPolicy()
 const preset = computed(() => store.presetOf(provider.value?.presetId))
 const links = computed(() => (preset.value ? presetLinks(preset.value) : []))
 const added = useJustAdded(props.id)
@@ -384,6 +388,10 @@ const closeBinding = () => {
 // --- The form: its fields wait for the save bar ---
 const draft = ref<ChannelDraft>(provider.value ? draftOf(provider.value) : ({} as ChannelDraft))
 const saved = ref(JSON.stringify(draft.value))
+const saveError = ref('')
+const routingProblem = computed(() =>
+  draft.value.routingPolicy ? routingPolicyProblem(draft.value.routingPolicy) : ''
+)
 const reset = () => {
   if (!provider.value) return
   draft.value = draftOf(provider.value)
@@ -399,7 +407,6 @@ const gone = ref(false)
 useUnsavedGuard(() => !gone.value && dirty.value)
 
 const saving = ref(false)
-const saveError = ref('')
 watch(draft, () => (saveError.value = ''), { deep: true })
 
 const save = async () => {
@@ -409,6 +416,8 @@ const save = async () => {
   if (problem) return (saveError.value = problem)
   saving.value = true
   try {
+    const nextRouting = keptRoutingPolicy(d.routingPolicy)
+    const routingChanged = !sameRoutingOverride(p.routingPolicy, nextRouting)
     await store.updateProvider(
       p.id,
       channelName(d, p.name),
@@ -416,7 +425,8 @@ const save = async () => {
       d.baseUrl,
       d.apiKey,
       { mode: d.executionMode, machineId: d.machineId, inlineImages: p.inlineImages },
-      keptEndpoints(d.formats, d.endpoints)
+      keptEndpoints(d.formats, d.endpoints),
+      routingChanged ? nextRouting : undefined
     )
     // The server moves a model off a format the channel no longer speaks; the channel
     // comes back with its bindings as stored.

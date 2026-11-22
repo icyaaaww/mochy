@@ -17,8 +17,9 @@ const props = defineProps<{
 const describe = (route: NextRoute) => {
   const first = route.skipped[0]?.providerName
   if (!route.via) return `${first} 不可用，当前模型没有可用渠道`
-  return first
-    ? `将从 ${first} 切换到 ${route.via.providerName}`
+  if (first) return `将从 ${first} 切换到 ${route.via.providerName}`
+  return route.via.sticky
+    ? `将沿用 ${route.via.providerName}（缓存期内）`
     : `将使用 ${route.via.providerName}`
 }
 const text = computed(() => (props.route ? describe(props.route) : ''))

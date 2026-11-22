@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useProviderStore } from './providerStore'
 import { useOfficialChannelStore } from './officialChannelStore'
 import { useModelCatalogStore } from './modelCatalogStore'
-import type { CatalogModel, OfficialChannel, Provider } from '../types'
+import type { CatalogModel, OfficialChannel, Provider, RoutingPolicy } from '../types'
 
 // Mock the provider API so tests don't hit a real backend
 const mockFetchProviders = vi.fn()
@@ -16,6 +16,8 @@ const mockAddBinding = vi.fn()
 const mockUpdateBinding = vi.fn()
 const mockDeleteBinding = vi.fn()
 const mockFetchOfficialChannels = vi.fn()
+const mockGetRoutingPolicy = vi.fn()
+const mockUpdateRoutingPolicy = vi.fn()
 
 vi.mock('@/features/provider/api/providerApi', () => ({
   fetchProviders: () => mockFetchProviders(),
@@ -30,6 +32,8 @@ vi.mock('@/features/provider/api/providerApi', () => ({
   deleteBinding: (pid: unknown, mid: unknown, overrideApiId?: unknown) =>
     mockDeleteBinding(pid, mid, overrideApiId),
   fetchOfficialChannels: () => mockFetchOfficialChannels(),
+  getRoutingPolicy: () => mockGetRoutingPolicy(),
+  updateRoutingPolicy: (patch: unknown) => mockUpdateRoutingPolicy(patch),
 }))
 
 const mockCreateModel = vi.fn()
@@ -93,6 +97,19 @@ describe('useProviderStore', () => {
     mockUpdateBinding.mockResolvedValue(undefined)
     mockDeleteBinding.mockResolvedValue(undefined)
     mockFetchOfficialChannels.mockResolvedValue([])
+    mockGetRoutingPolicy.mockResolvedValue({
+      stickyTtlSec: 300,
+      slowTtftSec: 20,
+      slowTtftAuto: false,
+      firstFrameTimeoutSec: 120,
+    })
+    mockUpdateRoutingPolicy.mockImplementation(async (patch: Record<string, unknown>) => ({
+      stickyTtlSec: 300,
+      slowTtftSec: 20,
+      slowTtftAuto: false,
+      firstFrameTimeoutSec: 120,
+      ...patch,
+    }))
     mockCreateModel.mockImplementation(
       async (req: { id: string; name: string }) => ({ id: req.id, name: req.name }) as CatalogModel
     )
@@ -649,6 +666,167 @@ describe('useProviderStore', () => {
 
       expect(mockReorderProviders).toHaveBeenCalledTimes(1)
       expect(mockReorderProviders).toHaveBeenCalledWith(['a', 'b'])
+    })
+  })
+
+  // --- Routing policy ---
+
+  describe('routing policy', () => {
+    it('lazy-fetches user default policy once unless forced', async () => {
+      mockGetRoutingPolicy.mockResolvedValue({
+        stickyTtlSec: 900,
+        slowTtftSec: 30,
+        slowTtftAuto: true,
+        firstFrameTimeoutSec: 180,
+      })
+      const store = useProviderStore()
+
+      await store.fetchRoutingPolicy()
+      await store.fetchRoutingPolicy()
+      expect(mockGetRoutingPolicy).toHaveBeenCalledTimes(1)
+      expect(store.routingPolicy).toEqual({
+        stickyTtlSec: 900,
+        slowTtftSec: 30,
+        slowTtftAuto: true,
+        firstFrameTimeoutSec: 180,
+      })
+
+      await store.fetchRoutingPolicy(true)
+      expect(mockGetRoutingPolicy).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps defaults without throwing when fetching routing policy fails', async () => {
+      mockGetRoutingPolicy.mockRejectedValue(new Error('offline'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const store = useProviderStore()
+
+      await expect(store.fetchRoutingPolicy()).resolves.toBeUndefined()
+      expect(store.routingPolicyLoaded).toBe(false)
+      expect(store.routingPolicy.stickyTtlSec).toBe(300)
+      warn.mockRestore()
+    })
+
+    it('saves routing policy patches and updates store state', async () => {
+      const store = useProviderStore()
+      await store.saveRoutingPolicy({ stickyTtlSec: 1800, slowTtftAuto: true })
+
+      expect(mockUpdateRoutingPolicy).toHaveBeenCalledWith({
+        stickyTtlSec: 1800,
+        slowTtftAuto: true,
+      })
+      expect(store.routingPolicy.stickyTtlSec).toBe(1800)
+      expect(store.routingPolicy.slowTtftAuto).toBe(true)
+    })
+
+    it('ignores a stale fetchRoutingPolicy response that resolves after saveRoutingPolicy', async () => {
+      let resolveFetch!: (value: RoutingPolicy) => void
+      mockGetRoutingPolicy.mockReturnValueOnce(
+        new Promise<RoutingPolicy>((resolve) => {
+          resolveFetch = resolve
+        })
+      )
+      const store = useProviderStore()
+
+      const pendingFetch = store.fetchRoutingPolicy()
+      await store.saveRoutingPolicy({ stickyTtlSec: 1800, slowTtftAuto: true })
+      expect(store.routingPolicy.stickyTtlSec).toBe(1800)
+      expect(store.routingPolicy.slowTtftAuto).toBe(true)
+
+      resolveFetch({
+        stickyTtlSec: 300,
+        slowTtftSec: 20,
+        slowTtftAuto: false,
+        firstFrameTimeoutSec: 120,
+      })
+      await pendingFetch
+
+      expect(store.routingPolicy.stickyTtlSec).toBe(1800)
+      expect(store.routingPolicy.slowTtftAuto).toBe(true)
+      expect(store.routingPolicyLoaded).toBe(true)
+    })
+
+    it('preserves the newer write when overlapping saveRoutingPolicy calls settle out of order', async () => {
+      let resolveFirst!: (value: RoutingPolicy) => void
+      let resolveSecond!: (value: RoutingPolicy) => void
+      mockUpdateRoutingPolicy
+        .mockReturnValueOnce(
+          new Promise<RoutingPolicy>((resolve) => {
+            resolveFirst = resolve
+          })
+        )
+        .mockReturnValueOnce(
+          new Promise<RoutingPolicy>((resolve) => {
+            resolveSecond = resolve
+          })
+        )
+      const store = useProviderStore()
+
+      const firstSave = store.saveRoutingPolicy({ stickyTtlSec: 600 })
+      const secondSave = store.saveRoutingPolicy({ stickyTtlSec: 1800, slowTtftAuto: true })
+
+      resolveSecond({
+        stickyTtlSec: 1800,
+        slowTtftSec: 20,
+        slowTtftAuto: true,
+        firstFrameTimeoutSec: 120,
+      })
+      await secondSave
+      expect(store.routingPolicy.stickyTtlSec).toBe(1800)
+      expect(store.routingPolicy.slowTtftAuto).toBe(true)
+
+      resolveFirst({
+        stickyTtlSec: 600,
+        slowTtftSec: 20,
+        slowTtftAuto: false,
+        firstFrameTimeoutSec: 120,
+      })
+      await firstSave
+      expect(store.routingPolicy.stickyTtlSec).toBe(1800)
+      expect(store.routingPolicy.slowTtftAuto).toBe(true)
+    })
+
+    it('distinguishes omitted routingPolicy vs explicit empty object on updateProvider', async () => {
+      const store = useProviderStore()
+      const p = await store.addProvider(
+        'P',
+        ['openai'],
+        'https://x.com',
+        '',
+        undefined,
+        {},
+        {
+          stickyTtlSec: 900,
+        }
+      )
+      expect(mockCreateProvider.mock.lastCall![0]).toMatchObject({
+        routing_policy: { sticky_ttl_sec: 900 },
+      })
+
+      // Omitted (undefined): routing_policy is not included in the PUT body.
+      await store.updateProvider(p.id, 'P2', ['openai'])
+      expect(mockUpdateProvider.mock.lastCall![1]).not.toHaveProperty('routing_policy')
+
+      // Explicit empty object ({}): sends routing_policy: {} to clear overrides on server.
+      await store.updateProvider(p.id, 'P2', ['openai'], '', '', undefined, {}, {})
+      expect(mockUpdateProvider.mock.lastCall![1]).toMatchObject({ routing_policy: {} })
+
+      // Non-empty override: maps camelCase to snake_case.
+      await store.updateProvider(
+        p.id,
+        'P2',
+        ['openai'],
+        '',
+        '',
+        undefined,
+        {},
+        {
+          slowTtftSec: 30,
+          firstFrameTimeoutSec: 180,
+        }
+      )
+      expect(mockUpdateProvider.mock.lastCall![1]).toMatchObject({
+        routing_policy: { slow_ttft_sec: 30, first_frame_timeout_sec: 180 },
+      })
     })
   })
 })

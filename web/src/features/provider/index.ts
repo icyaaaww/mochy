@@ -1,5 +1,6 @@
 export * from '@/features/provider/types'
 export * from '@/features/provider/bindings'
+export * from '@/features/provider/routingPolicy'
 export * from '@/features/provider/stores/providerStore'
 export * from '@/features/provider/stores/modelCatalogStore'
 export * from '@/features/provider/stores/officialChannelStore'

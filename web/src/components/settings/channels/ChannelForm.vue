@@ -59,6 +59,7 @@
   </section>
 
   <ChannelWhere v-if="!preset" v-model="draft" />
+  <ChannelRoutingSection v-model="draft.routingPolicy" />
 </template>
 
 <script setup lang="ts">
@@ -67,6 +68,7 @@ import Collapse from '@/shared/ui/Collapse.vue'
 import { useProviderStore, type ChannelPreset } from '@/features/provider'
 import ChannelConnFields from './ChannelConnFields.vue'
 import ChannelKeyField from './ChannelKeyField.vue'
+import ChannelRoutingSection from './ChannelRoutingSection.vue'
 import ChannelWhere from './ChannelWhere.vue'
 import {
   differsFromPreset,

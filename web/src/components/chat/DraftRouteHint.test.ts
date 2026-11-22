@@ -168,4 +168,21 @@ describe('DraftRouteHint: where the draft will go, at its bubble’s place', () 
     expect(isOpen(w)).toBe(false)
     expect(root(w).classes('is-handed-off')).toBe(true)
   })
+
+  it('sticky fallback channel with no skipped hop says it will stay within the cache window', () => {
+    const w = setup({
+      via: hop('AiHubMix', true, { executionMode: 'server', sticky: true }),
+      skipped: [],
+    })
+    expect(words(w)).toBe('将沿用 AiHubMix（缓存期内）')
+    expect(status(w).text()).toBe('将沿用 AiHubMix（缓存期内）')
+  })
+
+  it('skipped hop ahead of a sticky channel still describes the switch', () => {
+    const w = setup({
+      via: hop('AiHubMix', true, { executionMode: 'server', sticky: true }),
+      skipped: [hop('work · 百炼', false, { reason: 'machine_unavailable' })],
+    })
+    expect(words(w)).toBe('将从 work · 百炼 切换到 AiHubMix')
+  })
 })

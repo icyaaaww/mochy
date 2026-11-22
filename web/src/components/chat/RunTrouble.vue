@@ -53,9 +53,16 @@ const title = computed(() => {
   switch (t.state) {
     case 'retrying':
       if (t.machine === 'waiting') return '电脑连接中断，等待重连'
+      if (t.slowTtftSec !== undefined)
+        return t.slowTtftSec > 0
+          ? `等待首字响应较慢（已超过 ${t.slowTtftSec}s）`
+          : '等待首字响应较慢'
       if (t.machine === 'reconnected') return '电脑已重连，正在重试'
       return `请求失败，重试中 ${t.retry}/${t.maxRetries}`
     case 'switched':
+      if (t.switchReason === 'slow_ttft') return `已从 ${t.from} 切换到 ${t.channel}（首字较慢）`
+      if (t.switchReason === 'first_frame_timeout')
+        return `已从 ${t.from} 切换到 ${t.channel}（首字超时）`
       return `已从 ${t.from} 切换到 ${t.channel}`
     case 'recovered':
       return t.machine && !count.value ? '电脑连接中断后已恢复' : `${count.value} 次重试后恢复`

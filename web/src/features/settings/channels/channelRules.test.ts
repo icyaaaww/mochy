@@ -13,6 +13,7 @@ import {
   hasModel,
   hostName,
   keptEndpoints,
+  keptRoutingPolicy,
   matchCatalogModel,
   requestUrls,
   unreadReason,
@@ -28,6 +29,7 @@ const draft = (over: Partial<ChannelDraft> = {}): ChannelDraft => ({
   endpoints: {},
   executionMode: 'server',
   machineId: '',
+  routingPolicy: {},
   ...over,
 })
 const machine = (over: Partial<UserMachine>): UserMachine =>
@@ -186,7 +188,25 @@ describe('the channel form', () => {
       endpoints: {},
       executionMode: 'machine',
       machineId: 'm1',
+      routingPolicy: {},
     })
+  })
+
+  it('deep-copies per-channel routing policy overrides into the draft', () => {
+    const p = {
+      name: 'P',
+      baseUrl: 'https://x.com',
+      supportedFormats: ['openai'],
+      executionMode: 'server',
+      machineId: '',
+      hasApiKey: true,
+      endpoints: {},
+      routingPolicy: { stickyTtlSec: 1800, slowTtftAuto: true },
+    } as unknown as Provider
+    const d = draftOf(p)
+    expect(d.routingPolicy).toEqual({ stickyTtlSec: 1800, slowTtftAuto: true })
+    d.routingPolicy.stickyTtlSec = 600
+    expect(p.routingPolicy?.stickyTtlSec).toBe(1800)
   })
 
   it('names a channel left unnamed after its host', () => {
@@ -208,6 +228,60 @@ describe('the channel form', () => {
     const d = draft({ endpoints: { openai: { mode: 'full', url: '' } } })
     expect(draftProblem(d)).toMatch('OpenAI 兼容 的请求地址')
     expect(draftProblem({ ...d, formats: ['anthropic'] })).toBe('')
+  })
+
+  it('validates per-channel routing policy overrides and raw custom drafts', () => {
+    expect(draftProblem(draft({ routingPolicy: { stickyTtlSec: 10 } }))).toMatch('缓存粘性窗口')
+    expect(draftProblem(draft({ routingPolicy: { slowTtftSec: 3 } }))).toMatch('慢首字响应阈值')
+    expect(draftProblem(draft({ routingPolicy: { firstFrameTimeoutSec: 5 } }))).toMatch(
+      '首字超时红线'
+    )
+    expect(
+      draftProblem(draft({ routingPolicy: { slowTtftSec: 60, firstFrameTimeoutSec: 60 } }))
+    ).toBe('首字超时红线须大于慢首字响应阈值')
+    expect(
+      draftProblem(draft({ routingPolicy: { slowTtftSec: 30, firstFrameTimeoutSec: 120 } }))
+    ).toBe('')
+
+    // Raw unparsed/out-of-range custom drafts stay in ChannelDraft (JSON-serializable across step switches)
+    // and keep draftProblem blocking submission until fixed.
+    const invalidMinuteDraft = draft({
+      routingPolicy: { stickyTtlSec: { raw: '9999', unit: 'min' } },
+    })
+    const serialized = JSON.parse(JSON.stringify(invalidMinuteDraft)) as ChannelDraft
+    expect(serialized.routingPolicy.stickyTtlSec).toEqual({ raw: '9999', unit: 'min' })
+    expect(draftProblem(serialized)).toMatch('缓存粘性窗口')
+    expect(draftProblem(draft({ routingPolicy: { stickyTtlSec: { raw: '', unit: 'sec' } } }))).toBe(
+      '请输入有效的整数时长'
+    )
+    expect(draftProblem(draft({ routingPolicy: { slowTtftSec: { raw: '12.5' } } }))).toBe(
+      '请输入有效的整数秒数'
+    )
+    expect(draftProblem(draft({ routingPolicy: { firstFrameTimeoutSec: { raw: '5' } } }))).toMatch(
+      '首字超时红线'
+    )
+  })
+
+  it('extracts valid routing overrides from a channel draft via keptRoutingPolicy', () => {
+    expect(
+      keptRoutingPolicy({
+        stickyTtlSec: 1800,
+        slowTtftSec: 0,
+        slowTtftAuto: false,
+        firstFrameTimeoutSec: 120,
+      })
+    ).toEqual({
+      stickyTtlSec: 1800,
+      slowTtftSec: 0,
+      slowTtftAuto: false,
+      firstFrameTimeoutSec: 120,
+    })
+    expect(
+      keptRoutingPolicy({
+        stickyTtlSec: { raw: '9999', unit: 'min' },
+        slowTtftSec: 30,
+      })
+    ).toEqual({ slowTtftSec: 30 })
   })
 })
 

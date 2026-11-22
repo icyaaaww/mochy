@@ -14,6 +14,12 @@ import {
   type ProviderEndpoints,
   type ProviderExecutionMode,
 } from '@/features/provider/types'
+import {
+  cloneRoutingOverride,
+  keptRoutingPolicy,
+  routingPolicyProblem,
+  type RoutingPolicyDraft,
+} from '@/features/provider/routingPolicy'
 import type { BindingRef } from '@/features/provider/bindings'
 import type { UserMachine } from '@/features/machines/types'
 import { modelRequestState } from '@/features/machines/utils/modelRequests'
@@ -203,6 +209,8 @@ export const keptEndpoints = (formats: string[], endpoints: ProviderEndpoints) =
     Object.entries(endpoints).filter(([f, ep]) => ep && formats.includes(f))
   ) as ProviderEndpoints
 
+export { keptRoutingPolicy }
+
 // --- The channel form ------------------------------------------------------------
 
 /** A channel's own fields as the connection form edits them. */
@@ -214,6 +222,7 @@ export interface ChannelDraft {
   endpoints: ProviderEndpoints
   executionMode: ProviderExecutionMode
   machineId: string
+  routingPolicy: RoutingPolicyDraft
 }
 
 const copyEndpoints = (e: ProviderEndpoints): ProviderEndpoints =>
@@ -230,6 +239,7 @@ export const draftOf = (p: Provider | ChannelPreset, name = p.name): ChannelDraf
         endpoints: copyEndpoints(p.endpoints),
         executionMode: p.executionMode,
         machineId: p.machineId,
+        routingPolicy: cloneRoutingOverride(p.routingPolicy),
       }
     : {
         name,
@@ -239,6 +249,7 @@ export const draftOf = (p: Provider | ChannelPreset, name = p.name): ChannelDraf
         endpoints: copyEndpoints(p.endpoints),
         executionMode: 'server',
         machineId: '',
+        routingPolicy: {},
       }
 
 /** The name a channel is saved with: as typed, else its address's host. */
@@ -254,6 +265,8 @@ export const draftProblem = (d: ChannelDraft): string => {
   const bad = d.formats.find((f) => endpointCheck(d.baseUrl, f, d.endpoints[f]).error)
   if (bad)
     return `${formatLabel(bad)} 的请求地址：${endpointCheck(d.baseUrl, bad, d.endpoints[bad]).error}`
+  const policyProblem = routingPolicyProblem(d.routingPolicy)
+  if (policyProblem) return policyProblem
   return ''
 }
 

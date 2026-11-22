@@ -11,7 +11,7 @@ src/components/chat/MessageBubble.vue 1684
 src/components/chat/messageBubble/useStickToBottom.test.ts 1535
 src/components/chat/toolCallFriendly.ts 2106
 src/features/chat/composables/agUiStreamHandler.test.ts 3351
-src/features/chat/composables/agUiStreamHandler.ts 1124
+src/features/chat/composables/agUiStreamHandler.ts 1048
 src/features/chat/composables/useChat.test.ts 3675
 src/features/chat/composables/useChat.ts 2378
 src/layout/ChatLayout.vue 1280

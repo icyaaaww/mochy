@@ -22,6 +22,7 @@ import {
   deleteModel,
   reorderModels,
   resetModels,
+  fetchModelRoute,
 } from './modelApi'
 
 // Factory for a raw snake_case API response
@@ -249,6 +250,86 @@ describe('modelApi', () => {
       const result = await resetModels()
 
       expect(result).toEqual([])
+    })
+  })
+
+  describe('fetchModelRoute', () => {
+    it('omits session_id when not provided and maps hops without sticky', async () => {
+      mockGet.mockResolvedValue({
+        data: {
+          hops: [
+            {
+              provider_id: 'p1',
+              provider_name: 'Primary',
+              execution_mode: 'server',
+              available: true,
+            },
+          ],
+        },
+      })
+
+      const hops = await fetchModelRoute('claude', {
+        clientExecutorId: 'exec-1',
+        clientInstanceId: 'tab-1',
+      })
+
+      expect(mockGet).toHaveBeenCalledWith('/api/v1/models/claude/route', {
+        params: {
+          client_executor_id: 'exec-1',
+          client_instance_id: 'tab-1',
+        },
+      })
+      expect(hops).toEqual([
+        {
+          providerId: 'p1',
+          providerName: 'Primary',
+          executionMode: 'server',
+          available: true,
+          reason: undefined,
+        },
+      ])
+      expect(hops[0]).not.toHaveProperty('sticky')
+      expect(hops[0]).not.toHaveProperty('stickyExpiresInMs')
+    })
+
+    it('sends session_id query param and maps sticky flag and positive sticky_expires_in_ms', async () => {
+      mockGet.mockResolvedValue({
+        data: {
+          hops: [
+            {
+              provider_id: 'p2',
+              provider_name: 'Fallback',
+              execution_mode: 'server',
+              available: true,
+              sticky: true,
+              sticky_expires_in_ms: 45_000,
+            },
+            {
+              provider_id: 'p1',
+              provider_name: 'Primary',
+              execution_mode: 'server',
+              available: true,
+              sticky_expires_in_ms: 0,
+            },
+          ],
+        },
+      })
+
+      const hops = await fetchModelRoute(
+        'claude',
+        { clientExecutorId: 'exec-1', clientInstanceId: 'tab-1' },
+        'sess-42'
+      )
+
+      expect(mockGet).toHaveBeenCalledWith('/api/v1/models/claude/route', {
+        params: {
+          client_executor_id: 'exec-1',
+          client_instance_id: 'tab-1',
+          session_id: 'sess-42',
+        },
+      })
+      expect(hops[0]).toMatchObject({ providerId: 'p2', sticky: true, stickyExpiresInMs: 45_000 })
+      expect(hops[1]).not.toHaveProperty('stickyExpiresInMs')
     })
   })
 })

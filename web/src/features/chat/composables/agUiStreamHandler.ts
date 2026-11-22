@@ -14,7 +14,6 @@ import type {
   AgUiRunStartedEvent,
   ContextStart,
   InboxEntry,
-  ProviderFallbackInfo,
   RunStop,
 } from '@/shared/types'
 import type {
@@ -36,6 +35,16 @@ import {
 } from '@/features/chat/mappers/sessionMappers'
 import { parseTokenUsage } from '../usage'
 import { forgetSettledQuestion } from '../questionRecoveryStorage'
+import {
+  formatRetryHint,
+  isProviderFallbackInfo,
+  isPureSlowTtft,
+  nextFallbackTrouble,
+  nextRetryTrouble,
+  recoveredTrouble,
+  stoppedTroubleOf,
+  type RetryInfo,
+} from './runTroubleState'
 
 export interface StreamHandlerConfig {
   /** Reactive getter — may change mid-stream for ephemeral sessions */
@@ -122,48 +131,8 @@ const isContextStart = (value: unknown): value is ContextStart =>
 const isInboxEntry = (value: unknown): value is InboxEntry =>
   isRecord(value) && typeof value.inbox_id === 'number' && typeof value.kind === 'string'
 
-const isProviderFallbackInfo = (value: unknown): value is ProviderFallbackInfo => {
-  if (!isRecord(value)) return false
-  const maybeString = (field: string) =>
-    value[field] === undefined || typeof value[field] === 'string'
-  return (
-    maybeString('from_provider_id') &&
-    maybeString('from_provider_name') &&
-    maybeString('from_model') &&
-    maybeString('to_provider_id') &&
-    maybeString('to_provider_name') &&
-    maybeString('to_model') &&
-    maybeString('reason') &&
-    maybeString('error') &&
-    (value.attempt === undefined || typeof value.attempt === 'number')
-  )
-}
-
-const fallbackLabel = (name?: string, id?: string, model?: string, fallback = '默认渠道') =>
-  name || id || model || fallback
-
-interface RetryInfo {
-  reason?: string
-  attempt?: number
-  max_retries?: number
-  switchable?: boolean
-  phase?: string
-  /** The call's channel and its provider id (request_failed and machine_disconnected);
-   *  request_failed: the failed call's error and the wait before the retry. */
-  channel?: string
-  provider_id?: string
-  error?: string
-  delay_ms?: number
-}
-
 const clearRetry = (message: Message) => {
   message.retryHint = undefined
-}
-
-const formatRetryHint = (info: RetryInfo): string => {
-  if (info.reason === 'machine_disconnected') return '连接中断，正在重试'
-  const count = info.attempt && info.max_retries ? `（${info.attempt}/${info.max_retries}）` : ''
-  return `请求失败，正在重试${count}...`
 }
 
 export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHandler {
@@ -589,9 +558,14 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
   }
   const showsAnything = (m: Message) =>
     hasMessageBody(m.content, m.images) || !!m.tool_calls?.length || !!m.reasoning_content
-  const recovered = (t: RunTrouble): RunTrouble => ({ ...t, state: 'recovered', nextAt: undefined })
   // The row the line is on, while it is still in the list.
   const lineRow = () => (troubleRow && getList()?.includes(troubleRow) ? troubleRow : undefined)
+  const clearTroubleLine = (row?: Message) => {
+    const target = row ?? lineRow()
+    if (target && toRaw(target.trouble) === toRaw(trouble)) target.trouble = undefined
+    trouble = undefined
+    troubleRow = undefined
+  }
   // A run_retry put its hint on some row: the dock says the run retries.
   let retryShown = false
   const clearRetries = () => {
@@ -599,34 +573,36 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     for (const m of getList() ?? []) clearRetry(m)
   }
   // The run puts out something again: the dock no longer says it retries, and
-  // retries that were under way served. The line stays on its row; only a row
-  // gone from the list (an empty placeholder output replaced) hands it on.
+  // retries that were under way served. A pure slow-TTFT notice clears instead
+  // of turning into "0 次重试后恢复".
   const outputAgain = (msg: Message) => {
     if (retryShown) clearRetries()
     if (!trouble) return
     const row = lineRow() ?? msg
-    if (trouble.state === 'retrying') showTrouble(recovered(trouble), row)
+    if (isPureSlowTtft(trouble)) {
+      clearTroubleLine(row)
+      return
+    }
+    if (trouble.state === 'retrying') showTrouble(recoveredTrouble(trouble), row)
     else if (row !== troubleRow) showTrouble(trouble, row)
   }
-  // The run ended: a line still retrying becomes what the run came to. Finished
-  // cleanly, its retries served (recovered; with none, there is nothing to show);
-  // else it stopped there. Only the run's own record: a row that holds another
-  // run's line now (a newer stream took over) is left alone.
+  // The run ended: a line still retrying becomes what the run came to. Pure
+  // slow-TTFT clears on both finish and cancel so stopping leaves no error bubble.
   const settleTrouble = (finished: boolean) => {
     if (trouble?.state !== 'retrying') return
     const row = lineRow()
     const own = !!row && toRaw(row.trouble) === toRaw(trouble)
     if (row && !own) {
       trouble = undefined
+      troubleRow = undefined
+      return
+    }
+    if (isPureSlowTtft(trouble) || (finished && !trouble.attempts.length && !trouble.machine)) {
+      clearTroubleLine(row)
       return
     }
     const home = row ?? (finished ? troubleHome() : undefined)
-    if (finished && !trouble.attempts.length && !trouble.machine) {
-      trouble = undefined
-      if (row) row.trouble = undefined
-      return
-    }
-    const next = finished ? recovered(trouble) : stoppedTrouble()
+    const next = finished ? recoveredTrouble(trouble) : stoppedTroubleOf(trouble, runStop)
     if (home) showTrouble(next, home)
     else trouble = next
   }
@@ -872,57 +848,18 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           if (v.phase === 'recovered') {
             // The computer came back and its request went through.
             if (trouble?.state === 'retrying' && trouble.machine)
-              showTrouble(recovered(trouble), lineRow())
+              showTrouble(recoveredTrouble(trouble), lineRow())
             break
           }
           // The dock's run row says it retries; the reply's line says the rest.
           const row = activeMsg || ensureSegment('text')
           if (row) row.retryHint = formatRetryHint(v)
           retryShown = !!row
-          if (v.reason === 'machine_disconnected') {
-            // Waiting for the user's computer: the same line, its words for the wait.
-            showTrouble({
-              state: 'retrying',
-              channel: v.channel ?? trouble?.channel ?? '',
-              ...(v.provider_id ? { channelId: v.provider_id } : {}),
-              machine: v.phase === 'retrying' ? 'reconnected' : 'waiting',
-              switchable: v.switchable === true,
-              attempts: [...(trouble?.attempts ?? [])],
-            })
-            break
-          }
-          if (v.reason === 'request_failed') {
-            const attempts = [...(trouble?.attempts ?? [])]
-            if (v.error) attempts.push({ at: Date.now(), channel: v.channel ?? '', error: v.error })
-            showTrouble({
-              state: 'retrying',
-              channel: v.channel ?? '',
-              ...(v.provider_id ? { channelId: v.provider_id } : {}),
-              retry: v.attempt,
-              maxRetries: v.max_retries,
-              nextAt: v.delay_ms ? Date.now() + v.delay_ms : undefined,
-              switchable: v.switchable === true,
-              attempts,
-            })
-          }
+          const next = nextRetryTrouble(v, trouble, Date.now())
+          if (next) showTrouble(next)
         } else if (event.name === 'provider_fallback' && isProviderFallbackInfo(event.value)) {
           clearRetries()
-          const info = event.value
-          const attempts = [...(trouble?.attempts ?? [])]
-          const from = fallbackLabel(
-            info.from_provider_name,
-            info.from_provider_id,
-            info.from_model,
-            '原渠道'
-          )
-          if (info.error) attempts.push({ at: Date.now(), channel: from, error: info.error })
-          showTrouble({
-            state: 'switched',
-            channel: fallbackLabel(info.to_provider_name, info.to_provider_id, info.to_model),
-            ...(info.to_provider_id ? { channelId: info.to_provider_id } : {}),
-            from,
-            attempts,
-          })
+          showTrouble(nextFallbackTrouble(event.value, trouble, Date.now()))
         } else if (event.name === 'run_stopped') {
           // How the run stopped on its channels; its RUN_ERROR follows.
           runStop = parseRunStop(event.value)
@@ -1055,7 +992,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           errored.errorText = event.message
           // A run that ends in error shows it as its trouble's last attempt, on the
           // row the error is on; how it stopped is what run_stopped said, if anything.
-          const last = stoppedTrouble()
+          const last = stoppedTroubleOf(trouble, runStop)
           showTrouble(
             {
               ...last,
@@ -1074,19 +1011,6 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         config.onRunComplete()
         break
       }
-    }
-  }
-
-  // The run's trouble as it stopped: the channel it stopped on and its errors,
-  // nothing under way; with the stop the server named, if it named one.
-  function stoppedTrouble(): RunTrouble {
-    const channelId = runStop ? runStop.provider_id : trouble?.channelId
-    return {
-      state: 'stopped',
-      ...(runStop ? { stop: runStop.kind } : {}),
-      channel: runStop?.channel || trouble?.channel || '',
-      ...(channelId ? { channelId } : {}),
-      attempts: trouble?.attempts ?? [],
     }
   }
 

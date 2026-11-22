@@ -1,4 +1,12 @@
-import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import {
+  computed,
+  onScopeDispose,
+  ref,
+  shallowRef,
+  toValue,
+  watch,
+  type MaybeRefOrGetter,
+} from 'vue'
 import { fetchModelRoute } from '@/features/provider/api/modelApi'
 import { routeHopReasonLabel, type RouteHop } from '@/features/provider/types'
 import { getClientExecutorContext } from '@/shared/services/clientExecutor'
@@ -35,47 +43,91 @@ export const describeSkipped = (hops: RouteHop[]): string =>
     .map((h) => `${h.providerName} ${h.reason ? routeHopReasonLabel[h.reason] : '不可用'}`)
     .join('，')
 
+// Small buffer past server expiry so the follow-up preview observes the expired stickiness.
+const STICKY_REFRESH_BUFFER_MS = 250
+
 /**
  * The route of the latest check for the chosen model. Checked when a draft starts, when
- * the model changes under a draft, and when the page comes back to the front (a computer
- * may have come online meanwhile).
+ * the model changes under a draft, when sticky cache TTL expires on an open draft, and
+ * when the page comes back to the front (a computer may have come online meanwhile).
  */
 export function useModelRoute(
   model: () => string,
   hasDraft: () => boolean,
-  ownChannels: () => boolean
+  ownChannels: () => boolean,
+  sessionId?: MaybeRefOrGetter<string | undefined | null>
 ) {
   const hops = shallowRef<RouteHop[] | null>(null)
   const route = computed(() => (hops.value ? deriveRoute(hops.value, ownChannels()) : null))
   /** A check for the current model is on its way. */
   const checking = ref(false)
   let seq = 0
+  let disposed = false
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined
+
+  const getSessionId = () => toValue(sessionId) || undefined
+
+  const clearExpiryTimer = () => {
+    if (expiryTimer !== undefined) {
+      clearTimeout(expiryTimer)
+      expiryTimer = undefined
+    }
+  }
+
+  const syncExpiryTimer = () => {
+    clearExpiryTimer()
+    if (disposed || !hasDraft()) return
+    const via = route.value?.via
+    const expiresIn = via?.sticky ? via.stickyExpiresInMs : undefined
+    if (typeof expiresIn === 'number' && Number.isFinite(expiresIn) && expiresIn > 0) {
+      expiryTimer = setTimeout(() => {
+        expiryTimer = undefined
+        if (disposed || !hasDraft()) return
+        void refresh()
+      }, expiresIn + STICKY_REFRESH_BUFFER_MS)
+    }
+  }
 
   const refresh = async () => {
     const id = model()
-    if (!id || !hasDraft()) return
+    if (disposed || !id || !hasDraft()) return
+    clearExpiryTimer()
     const current = ++seq
     checking.value = true
     try {
-      const result = await fetchModelRoute(id, getClientExecutorContext())
-      if (current === seq) hops.value = result
+      const sid = getSessionId()
+      const result = sid
+        ? await fetchModelRoute(id, getClientExecutorContext(), sid)
+        : await fetchModelRoute(id, getClientExecutorContext())
+      if (current === seq && !disposed) {
+        hops.value = result
+        syncExpiryTimer()
+      }
     } catch {
-      if (current === seq) hops.value = null
+      if (current === seq && !disposed) {
+        hops.value = null
+        clearExpiryTimer()
+      }
     } finally {
       if (current === seq) checking.value = false
     }
   }
 
   watch(
-    [model, hasDraft],
-    ([id, drafting], [prevId, wasDrafting]) => {
-      // Another model's channel must never show under this one.
-      if (id !== prevId) {
+    [model, hasDraft, getSessionId],
+    ([id, drafting, sid], [prevId, wasDrafting, prevSid]) => {
+      // Another model's or branch's channel must never show under this one.
+      if (id !== prevId || sid !== prevSid) {
         seq++
         hops.value = null
         checking.value = false
+        clearExpiryTimer()
       }
-      if (drafting && (!wasDrafting || id !== prevId)) void refresh()
+      if (!drafting) {
+        clearExpiryTimer()
+        return
+      }
+      if (!wasDrafting || id !== prevId || sid !== prevSid) void refresh()
     },
     { immediate: true }
   )
@@ -86,9 +138,12 @@ export function useModelRoute(
   window.addEventListener('focus', onVisible)
   document.addEventListener('visibilitychange', onVisible)
   onScopeDispose(() => {
+    disposed = true
+    seq++
+    clearExpiryTimer()
     window.removeEventListener('focus', onVisible)
     document.removeEventListener('visibilitychange', onVisible)
   })
 
-  return { route, checking }
+  return { route, checking, refresh }
 }

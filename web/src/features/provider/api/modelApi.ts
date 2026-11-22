@@ -124,6 +124,8 @@ interface ApiRouteHop {
   execution_mode: ProviderExecutionMode
   available: boolean
   reason?: RouteHopReason
+  sticky?: boolean
+  sticky_expires_in_ms?: number
 }
 
 /**
@@ -132,7 +134,8 @@ interface ApiRouteHop {
  */
 export const fetchModelRoute = async (
   modelId: string,
-  executor: { clientExecutorId?: string; clientInstanceId?: string }
+  executor: { clientExecutorId?: string; clientInstanceId?: string },
+  sessionId?: string
 ): Promise<RouteHop[]> => {
   const { data } = await chatApiClient.get<{ hops: ApiRouteHop[] }>(
     `/api/v1/models/${encodeURIComponent(modelId)}/route`,
@@ -140,6 +143,7 @@ export const fetchModelRoute = async (
       params: {
         client_executor_id: executor.clientExecutorId,
         client_instance_id: executor.clientInstanceId,
+        ...(sessionId ? { session_id: sessionId } : {}),
       },
     }
   )
@@ -149,6 +153,12 @@ export const fetchModelRoute = async (
     executionMode: h.execution_mode,
     available: h.available,
     reason: h.reason,
+    ...(h.sticky ? { sticky: true } : {}),
+    ...(typeof h.sticky_expires_in_ms === 'number' &&
+    Number.isFinite(h.sticky_expires_in_ms) &&
+    h.sticky_expires_in_ms > 0
+      ? { stickyExpiresInMs: h.sticky_expires_in_ms }
+      : {}),
   }))
 }
 

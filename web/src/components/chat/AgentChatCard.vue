@@ -356,10 +356,21 @@ const handleDraft = (present: boolean) => {
   composerDraft.value = { conversationId: props.conversationId, present }
 }
 const providers = useProviderStore()
-const { route, checking } = useModelRoute(
+const {
+  route,
+  checking,
+  refresh: refreshRoute,
+} = useModelRoute(
   () => draft.value.model,
   () => hasDraft.value,
-  () => providers.providers.some((p) => p.enabled && p.hasApiKey && p.bindings.length > 0)
+  () => providers.providers.some((p) => p.enabled && p.hasApiKey && p.bindings.length > 0),
+  () => props.conversation?.sessionId || props.conversationId || undefined
+)
+watch(
+  () => props.isRunning || props.isStreaming,
+  (busy, wasBusy) => {
+    if (wasBusy && !busy && hasDraft.value) void refreshRoute()
+  }
 )
 const draftRoute = computed(() => (hasDraft.value ? route.value : null))
 const supportedThinking = useModelThinking(() => draft.value.model)

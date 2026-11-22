@@ -64,6 +64,29 @@ export interface ProviderEndpoint {
 }
 export type ProviderEndpoints = Partial<Record<string, ProviderEndpoint>>
 
+/** Effective routing policy; duration fields of 0 mean explicitly disabled. */
+export interface RoutingPolicy {
+  stickyTtlSec: number
+  slowTtftSec: number
+  slowTtftAuto: boolean
+  firstFrameTimeoutSec: number
+}
+
+/** Partial routing policy override; omitted fields inherit from the lower layer. */
+export interface RoutingPolicyOverride {
+  stickyTtlSec?: number
+  slowTtftSec?: number
+  slowTtftAuto?: boolean
+  firstFrameTimeoutSec?: number
+}
+
+export const DEFAULT_ROUTING_POLICY: RoutingPolicy = {
+  stickyTtlSec: 300,
+  slowTtftSec: 20,
+  slowTtftAuto: false,
+  firstFrameTimeoutSec: 120,
+}
+
 export interface Provider {
   id: string
   name: string
@@ -82,6 +105,8 @@ export interface Provider {
   updatedAt: string
   /** The known channel its address is, worked out by the server; unset for any other. */
   presetId?: string
+  /** Per-channel routing policy overrides; absent when inheriting user defaults. */
+  routingPolicy?: RoutingPolicyOverride
 }
 
 // A channel the deployment runs with its own key (`managed:` + config id). The user
@@ -117,6 +142,10 @@ export interface RouteHop {
   executionMode: ProviderExecutionMode
   available: boolean
   reason?: RouteHopReason
+  /** True when the branch stays on a recently served fallback channel within its cache TTL. */
+  sticky?: boolean
+  /** Remaining milliseconds before stickiness expires and routing reverts to primary order. */
+  stickyExpiresInMs?: number
 }
 
 // --- Known channels: GET /providers/presets, POST /providers/probe ------------------
