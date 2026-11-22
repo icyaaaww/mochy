@@ -36,6 +36,9 @@ type SettingsRepo interface {
 	ManualSwitch(ctx context.Context, owner kernel.OwnerID) (bool, error)
 	SetManualSwitch(ctx context.Context, owner kernel.OwnerID, on bool) error
 	SetManualSwitchIn(tx store.Tx, owner kernel.OwnerID, on bool) error
+	RoutingPolicy(ctx context.Context, owner kernel.OwnerID) (domain.RoutingOverrides, error)
+	UpdateRoutingPolicy(ctx context.Context, owner kernel.OwnerID,
+		update func(cur domain.RoutingOverrides) (domain.RoutingOverrides, error)) (domain.RoutingOverrides, error)
 }
 
 // ChannelModelBinding binds the catalog model with client key Model to a
@@ -189,4 +192,28 @@ func (s *Settings) SetManualSwitch(ctx context.Context, owner kernel.OwnerID, on
 // switch commits with the caller's other writes.
 func (s *Settings) SetManualSwitchIn(tx store.Tx, owner kernel.OwnerID, on bool) error {
 	return s.repo.SetManualSwitchIn(tx, owner, on)
+}
+
+// RoutingPolicy returns the owner's effective default routing policy.
+func (s *Settings) RoutingPolicy(ctx context.Context, owner kernel.OwnerID) (domain.RoutingPolicy, error) {
+	ov, err := s.repo.RoutingPolicy(ctx, owner)
+	if err != nil {
+		return domain.RoutingPolicy{}, err
+	}
+	return domain.ApplyRoutingOverrides(domain.DefaultRoutingPolicy(), ov), nil
+}
+
+// UpdateRoutingPolicy applies a non-empty partial patch to the owner's default
+// routing policy and returns the new effective policy.
+func (s *Settings) UpdateRoutingPolicy(ctx context.Context, owner kernel.OwnerID, patch domain.RoutingOverrides) (domain.RoutingPolicy, error) {
+	if err := domain.ValidateUserRoutingPatch(patch); err != nil {
+		return domain.RoutingPolicy{}, err
+	}
+	next, err := s.repo.UpdateRoutingPolicy(ctx, owner, func(cur domain.RoutingOverrides) (domain.RoutingOverrides, error) {
+		return domain.MergeUserRoutingOverrides(cur, patch)
+	})
+	if err != nil {
+		return domain.RoutingPolicy{}, err
+	}
+	return domain.ApplyRoutingOverrides(domain.DefaultRoutingPolicy(), next), nil
 }

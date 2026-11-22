@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"unicode/utf8"
 
 	egressdomain "github.com/mochyai/mochy/internal/egress/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -16,11 +17,16 @@ import (
 // channel's row is deleted by version with its bindings, unlinked ids and
 // order row. When the channel's formats were set, its model bindings'
 // formats are narrowed to them in the same transaction (old
-// cascadeBindingFormats).
+// cascadeBindingFormats). When the channel's key was rotated or cleared,
+// its failure observation rows are removed in the same transaction.
 func (r *Channels) Save(ctx context.Context, c *domain.Channel) error {
 	s := c.Snapshot()
 	formatsSet := slices.ContainsFunc(c.Events(), func(e domain.Event) bool {
 		_, ok := e.(domain.FormatsSet)
+		return ok
+	})
+	keyRotated := slices.ContainsFunc(c.Events(), func(e domain.Event) bool {
+		_, ok := e.(domain.ChannelKeyRotated)
 		return ok
 	})
 	err := write(ctx, r.db, func(tx store.Tx) error {
@@ -40,7 +46,7 @@ func (r *Channels) Save(ctx context.Context, c *domain.Channel) error {
 		}
 		res, err := query.Of(tx).Exec(`UPDATE model_channels SET owner = ?, name = ?, base_url = ?, format = ?,
 			params = ?, loc_kind = ?, machine_id = ?, key_kind = ?, key_id = ?, key_payload = ?,
-			key_hint = ?, state = ?, client_key = ?, formats = ?, inline_images = ?, endpoints = ?, version = ?
+			key_hint = ?, state = ?, client_key = ?, formats = ?, inline_images = ?, endpoints = ?, routing_policy = ?, version = ?
 			WHERE id = ? AND version = ?`,
 			append(vals, s.Version+1, string(s.ID), s.Version)...)
 		if err := cas(res, err, "channel", s.ID); err != nil {
@@ -50,7 +56,14 @@ func (r *Channels) Save(ctx context.Context, c *domain.Channel) error {
 			return err
 		}
 		if formatsSet {
-			return narrowBindings(tx, s.ID, s.Formats)
+			if err := narrowBindings(tx, s.ID, s.Formats); err != nil {
+				return err
+			}
+		}
+		if keyRotated {
+			if err := clearChannelFailures(tx, s.Scope, s.ID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -59,6 +72,21 @@ func (r *Channels) Save(ctx context.Context, c *domain.Channel) error {
 	}
 	c.MarkSaved()
 	return nil
+}
+
+// clearChannelFailures forgets recorded failures for id so a channel whose key
+// was rotated or cleared starts fresh instead of staying suspect. substr avoids
+// locale-dependent range comparisons across SQLite and PostgreSQL collations.
+func clearChannelFailures(tx store.Tx, scope domain.Scope, id domain.ChannelID) error {
+	prefix := string(id) + "|"
+	n := int64(utf8.RuneCountInString(prefix))
+	if scope.IsSystem() {
+		_, err := query.Of(tx).Exec(`DELETE FROM model_channel_failures WHERE substr(channel, 1, ?) = ?`, n, prefix)
+		return err
+	}
+	_, err := query.Of(tx).Exec(`DELETE FROM model_channel_failures WHERE owner = ? AND substr(channel, 1, ?) = ?`,
+		ownerCol(scope), n, prefix)
+	return err
 }
 
 // dropChannelRefs removes the bindings and order rows of the channels
@@ -83,7 +111,7 @@ func insertChannel(tx store.Tx, s domain.ChannelSnapshot, version int) error {
 		return err
 	}
 	res, err := query.Of(tx).Exec(`INSERT INTO model_channels (`+channelCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		append(append([]any{string(s.ID)}, vals...), version)...)
 	if err := cas(res, err, "channel", s.ID); err != nil {
 		return err
@@ -91,7 +119,7 @@ func insertChannel(tx store.Tx, s domain.ChannelSnapshot, version int) error {
 	return writeUnlinked(tx, s)
 }
 
-// channelValues are the columns from owner through endpoints, in
+// channelValues are the columns from owner through routing_policy, in
 // channelCols order without id and version.
 func channelValues(s domain.ChannelSnapshot) ([]any, error) {
 	params, err := json.Marshal(s.Params)
@@ -106,13 +134,17 @@ func channelValues(s domain.ChannelSnapshot) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	routingPolicy, err := encodeRoutingOverrides(s.Routing)
+	if err != nil {
+		return nil, err
+	}
 	key := s.ClientKey
 	if key == "" {
 		key = string(s.ID)
 	}
 	return []any{ownerCol(s.Scope), s.Name, s.BaseURL, string(s.Format), string(params),
 		string(s.Location.Kind), string(s.Location.Machine), string(s.Cred.Ref.Kind), s.Cred.Ref.KeyID,
-		s.Cred.Ref.Payload, s.Cred.Hint, string(s.State), key, string(formats), boolInt(s.InlineImages), endpoints}, nil
+		s.Cred.Ref.Payload, s.Cred.Hint, string(s.State), key, string(formats), boolInt(s.InlineImages), endpoints, routingPolicy}, nil
 }
 
 func boolInt(b bool) int64 {
@@ -126,18 +158,21 @@ type scanner interface{ Scan(dest ...any) error }
 
 func scanChannel(sc scanner) (domain.ChannelSnapshot, error) {
 	var (
-		s                                        domain.ChannelSnapshot
-		id, owner, format, params, locKind, mach string
-		keyKind, state, formats, endpoints       string
-		version, inline                          int64
+		s                                              domain.ChannelSnapshot
+		id, owner, format, params, locKind, mach       string
+		keyKind, state, formats, endpoints, routingRaw string
+		version, inline                                int64
 	)
 	err := sc.Scan(&id, &owner, &s.Name, &s.BaseURL, &format, &params, &locKind, &mach,
 		&keyKind, &s.Cred.Ref.KeyID, &s.Cred.Ref.Payload, &s.Cred.Hint, &state,
-		&s.ClientKey, &formats, &inline, &endpoints, &version)
+		&s.ClientKey, &formats, &inline, &endpoints, &routingRaw, &version)
 	if err != nil {
 		return s, err
 	}
 	if s.Endpoints, err = decodeEndpoints(endpoints); err != nil {
+		return s, err
+	}
+	if s.Routing, err = decodeRoutingOverrides(routingRaw); err != nil {
 		return s, err
 	}
 	if err := json.Unmarshal([]byte(params), &s.Params); err != nil {

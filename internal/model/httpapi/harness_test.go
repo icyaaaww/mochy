@@ -20,6 +20,7 @@ type testEnv struct {
 	channels *memChannels
 	catalog  *memCatalog
 	routes   *memRoutes
+	settings *memSettings
 	reader   *memReader
 	sealed   *credtest.Memory
 	creds    *app.Credentials
@@ -29,6 +30,7 @@ type testEnv struct {
 func newFakes() *testEnv {
 	channels := newMemChannels()
 	catalog := newMemCatalog()
+	settings := newMemSettings()
 	sealed := credtest.NewMemory()
 	creds := app.NewCredentials(sealed, envCreds{}, nil, sealed)
 	routes := &memRoutes{channels: channels, catalog: catalog}
@@ -37,6 +39,7 @@ func newFakes() *testEnv {
 		channels: channels,
 		catalog:  catalog,
 		routes:   routes,
+		settings: settings,
 		reader:   reader,
 		sealed:   sealed,
 		creds:    creds,
@@ -46,6 +49,7 @@ func newFakes() *testEnv {
 			Router:   app.NewRouter(routes, nil, readySender{}, nil, creds, nil, app.UsageLog{}, true),
 			Remote:   app.NewProbe(channels, creds, reader, nil),
 			Keyring:  app.NewKeyringCheck(channels, creds),
+			Settings: app.NewSettings(settings),
 		},
 	}
 }

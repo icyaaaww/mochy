@@ -49,6 +49,8 @@ type settings interface {
 	ReorderModels(ctx context.Context, owner kernel.OwnerID, keys []string) error
 	ResetCatalog(ctx context.Context, owner kernel.OwnerID) error
 	ResetChannels(ctx context.Context, owner kernel.OwnerID) error
+	RoutingPolicy(ctx context.Context, owner kernel.OwnerID) (domain.RoutingPolicy, error)
+	UpdateRoutingPolicy(ctx context.Context, owner kernel.OwnerID, patch domain.RoutingOverrides) (domain.RoutingPolicy, error)
 }
 
 type router interface {
@@ -131,6 +133,8 @@ func (d *deps) register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/providers/{providerId}/bindings/{$}", d.updateUnlinked)
 	mux.HandleFunc("DELETE /v1/providers/{providerId}/bindings/{$}", d.deleteUnlinked)
 	mux.HandleFunc("GET /v1/request-formats", d.listFormats)
+	mux.HandleFunc("GET /v1/routing-policy", d.getRoutingPolicy)
+	mux.HandleFunc("PUT /v1/routing-policy", d.updateRoutingPolicy)
 
 	mux.HandleFunc("GET /v1/providers/presets", d.listChannelPresets)
 	if d.probe != nil {

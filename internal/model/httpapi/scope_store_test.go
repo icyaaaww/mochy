@@ -46,6 +46,7 @@ func TestAdminOnUserRoutesIsAnotherOwner(t *testing.T) {
 			Router:   app.NewRouter(routes, routes, readySender{}, nil, creds, nil, app.UsageLog{}, true),
 			Remote:   app.NewProbe(chans, creds, reader, nil),
 			Keyring:  app.NewKeyringCheck(chans, creds),
+			Settings: app.NewSettings(modelsql.NewSettings(db)),
 		})
 		bob := &kernel.Principal{Owner: "own_bob", Subject: "bob"}
 

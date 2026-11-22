@@ -90,6 +90,7 @@ func (s *stack) modelEntry() http.Handler {
 		Router:   m.Router,
 		Remote:   m.Probe,
 		Keyring:  m.Keyring,
+		Settings: m.Settings,
 	})
 }
 

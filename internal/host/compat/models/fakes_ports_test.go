@@ -44,6 +44,11 @@ func (c storeChannels) Update(_ context.Context, in modelapp.UpdateChannelInput)
 				return err
 			}
 		}
+		if in.RoutingOverrides != nil {
+			if err := ch.SetRoutingOverrides(*in.RoutingOverrides); err != nil {
+				return err
+			}
+		}
 		if in.InlineImages != nil {
 			if err := ch.SetInlineImages(*in.InlineImages); err != nil {
 				return err
@@ -170,4 +175,17 @@ func (c storeSettings) ChannelByKey(_ context.Context, _ kernel.OwnerID, key str
 
 func (c storeSettings) ChannelOrder(context.Context, kernel.OwnerID) ([]string, error) {
 	return []string{c.s.ch.ClientKey()}, nil
+}
+
+func (c storeSettings) RoutingPolicy(context.Context, kernel.OwnerID) (domain.RoutingPolicy, error) {
+	return domain.ApplyRoutingOverrides(domain.DefaultRoutingPolicy(), c.s.routingPolicy), nil
+}
+
+func (c storeSettings) UpdateRoutingPolicy(_ context.Context, _ kernel.OwnerID, patch domain.RoutingOverrides) (domain.RoutingPolicy, error) {
+	next, err := domain.MergeUserRoutingOverrides(c.s.routingPolicy, patch)
+	if err != nil {
+		return domain.RoutingPolicy{}, err
+	}
+	c.s.routingPolicy = next
+	return domain.ApplyRoutingOverrides(domain.DefaultRoutingPolicy(), next), nil
 }

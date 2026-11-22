@@ -28,10 +28,13 @@ type writes struct {
 }
 
 func (w *writes) Create(_ context.Context, in modelapp.CreateChannelInput) (modelapp.ChannelView, error) {
+	if err := domain.ValidateRoutingOverrides(in.RoutingOverrides); err != nil {
+		return modelapp.ChannelView{}, err
+	}
 	w.created = append(w.created, in)
 	w.view = modelapp.ChannelView{ID: "ch_new", Key: in.ClientKey, Scope: in.Scope, Name: in.Name,
 		BaseURL: in.BaseURL, Format: in.Format, Formats: in.Formats, Location: in.Location,
-		State: domain.StateEnabled, Endpoints: domain.Endpoints{}}
+		State: domain.StateEnabled, Endpoints: domain.Endpoints{}, RoutingOverrides: in.RoutingOverrides}
 	return w.view, nil
 }
 

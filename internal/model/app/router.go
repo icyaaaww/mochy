@@ -71,7 +71,7 @@ func (r *Router) resolve(ctx context.Context, owner kernel.OwnerID, model domain
 		}
 	}
 	groups := r.opts.system.resolveGroups(in.Model, system, ready, owner, want)
-	route, err := domain.ResolveWithGroups(in.Model, in.Channels, in.Order, system, ready, owner, want, groups)
+	route, err := domain.ResolveWithGroups(in.Model, in.Channels, in.Order, system, ready, owner, want, groups, in.RoutingPolicy)
 	return route, in, model, err
 }
 

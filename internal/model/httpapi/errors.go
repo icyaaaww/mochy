@@ -51,6 +51,7 @@ var statusOf = []struct {
 	{domain.ErrInvalidClientKey, http.StatusBadRequest, "invalid_id"},
 	{domain.ErrInvalidFormats, http.StatusBadRequest, "invalid_formats"},
 	{domain.ErrBindingFormatsNotSubset, http.StatusBadRequest, "invalid_binding_formats"},
+	{domain.ErrInvalidRoutingPolicy, http.StatusBadRequest, "invalid_routing_policy"},
 	{app.ErrInvalid, http.StatusBadRequest, "invalid"},
 }
 

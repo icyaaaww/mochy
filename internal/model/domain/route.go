@@ -38,6 +38,7 @@ type Candidate struct {
 	Family         Family
 	CustomThinking bool
 	InlineImages   bool
+	Policy         RoutingPolicy
 }
 
 // SkipReason is why a bound channel is not a candidate.
@@ -107,12 +108,13 @@ func ResolveCandidates(m *CatalogModel, chans map[ChannelID]*Channel, ready map[
 // share this function (D-model-4).
 func ResolveOrdered(m *CatalogModel, chans map[ChannelID]*Channel, order []ChannelID, system []ModelBinding,
 	ready map[Location]Readiness, owner kernel.OwnerID, want kernel.ThinkingLevel) (Route, error) {
-	return ResolveWithGroups(m, chans, order, system, ready, owner, want, nil)
+	return ResolveWithGroups(m, chans, order, system, ready, owner, want, nil, DefaultRoutingPolicy())
 }
 
 // ResolveWithGroups treats each published group as one candidate in the caller's order.
 func ResolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []ChannelID, system []ModelBinding,
-	ready map[Location]Readiness, owner kernel.OwnerID, want kernel.ThinkingLevel, groups map[BindingRef]*SourceRoute) (Route, error) {
+	ready map[Location]Readiness, owner kernel.OwnerID, want kernel.ThinkingLevel,
+	groups map[BindingRef]*SourceRoute, userPolicy RoutingPolicy) (Route, error) {
 	thinking := ResolveThinking(want, m.Thinking())
 	if len(m.bindings)+len(system) == 0 {
 		return Route{}, ErrNoCandidate
@@ -124,14 +126,15 @@ func ResolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []Ch
 		var c Candidate
 		var reason SkipReason
 		if group := groups[b.Ref()]; group != nil {
-			c = Candidate{Channel: b.Channel, Key: string(b.Channel), Name: group.Name, ModelKey: m.clientKey, Upstream: m.clientKey, Location: group.Location, Group: group}
+			c = Candidate{Channel: b.Channel, Key: string(b.Channel), Name: group.Name, ModelKey: m.clientKey,
+				Upstream: m.clientKey, Location: group.Location, Group: group, Policy: userPolicy}
 			reason = SkipNotReady
 			if len(group.Candidates) > 0 {
 				reason = ""
 			}
 			b.Upstream = c.Upstream
 		} else {
-			c, reason = candidateOf(m, b, chans[b.Channel], ready, owner)
+			c, reason = candidateOf(m, b, chans[b.Channel], ready, owner, userPolicy)
 		}
 		r.Hops = append(r.Hops, Hop{Key: c.Key, Name: c.Name, Channel: b.Channel, Upstream: b.Upstream, Location: c.Location, Format: c.Format,
 			Available: reason == "", Reason: reason})
@@ -149,7 +152,7 @@ func ResolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []Ch
 }
 
 func candidateOf(m *CatalogModel, b ModelBinding, c *Channel, ready map[Location]Readiness,
-	owner kernel.OwnerID) (Candidate, SkipReason) {
+	owner kernel.OwnerID, userPolicy RoutingPolicy) (Candidate, SkipReason) {
 	if c == nil {
 		return Candidate{}, SkipMissing
 	}
@@ -157,7 +160,7 @@ func candidateOf(m *CatalogModel, b ModelBinding, c *Channel, ready map[Location
 	base, full := c.Address(f)
 	cand := Candidate{Channel: c.id, Upstream: b.Upstream, Key: c.ClientKey(), Name: c.Name(), ModelKey: m.clientKey, BaseURL: base, Endpoint: full, ChannelBaseURL: c.baseURL, Format: f,
 		Params: c.params.clone(), Location: c.loc, Cred: c.cred.Ref, Binding: c.CredBinding(),
-		InlineImages: c.inline}
+		InlineImages: c.inline, Policy: ApplyRoutingOverrides(userPolicy, c.routing)}
 	// A system channel serves every owner's model it is bound to: only the
 	// deployment binds one, by configuration, never a stored binding.
 	switch {

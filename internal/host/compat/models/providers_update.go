@@ -24,6 +24,8 @@ type updateProviderBody struct {
 	// Endpoints absent or null keeps them, {} clears, a map replaces; with
 	// formats changed alone, those of formats no longer listed go.
 	Endpoints json.RawMessage `json:"endpoints"`
+	// RoutingPolicy absent or null keeps overrides, {} clears, an object replaces.
+	RoutingPolicy json.RawMessage `json:"routing_policy"`
 }
 
 // updateProvider changes only the fields the body names; "api_key": ""
@@ -43,6 +45,10 @@ func (d *deps) updateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	endpoints, ok := endpointsField(w, b.Endpoints)
+	if !ok {
+		return
+	}
+	rp, ok := routingPolicyField(w, b.RoutingPolicy)
 	if !ok {
 		return
 	}
@@ -70,7 +76,7 @@ func (d *deps) updateProvider(w http.ResponseWriter, r *http.Request) {
 	now := d.channelNow(r.Context(), owner, c.Key)
 	err := lastWins(c, now, func(c modelapp.ChannelView) error {
 		in := modelapp.UpdateChannelInput{Scope: c.Scope, ID: c.ID, Version: c.Version, Name: b.Name,
-			InlineImages: b.InlineImages, Endpoints: endpoints, Location: loc, Enabled: b.Enabled}
+			InlineImages: b.InlineImages, Endpoints: endpoints, RoutingOverrides: rp, Location: loc, Enabled: b.Enabled}
 		in.Formats, in.Endpoints = formatsUpdate(b.SupportedFormats, endpoints)
 		if b.BaseURL != nil {
 			in.Endpoint = &modelapp.Endpoint{BaseURL: *b.BaseURL, Format: c.Format, Params: c.Params}

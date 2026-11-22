@@ -76,6 +76,8 @@ func TestRouteTable(t *testing.T) {
 		{"PUT", "/trees/t1/agent-draft", "agent", "rest"},
 		{"POST", "/trees/t1/agent-draft/promote", "agent", "rest"},
 		{"POST", "/channels", "model", "rest"},
+		{"GET", "/routing-policy", "model", "rest"},
+		{"PUT", "/routing-policy", "model", "rest"},
 		{"PUT", "/admin/failover-policy", "model", "rest"},
 		{"GET", "/models/m1/capabilities", "model", "rest"},
 		{"GET", "/api/usage/runs/r1", "usage", "rest"},

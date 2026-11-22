@@ -23,6 +23,8 @@ func TestSettingsRaces(t *testing.T) {
 		{"ConcurrentChannelOrder", concurrentChannelOrder},
 		{"ConcurrentResetChannels", concurrentResetChannels},
 		{"ConcurrentModelCreate", concurrentModelCreate},
+		{"ConcurrentRoutingPolicy", concurrentRoutingPolicy},
+		{"ConcurrentRoutingPolicyAndManualSwitch", concurrentRoutingPolicyAndManualSwitch},
 	})
 }
 
@@ -147,5 +149,65 @@ func concurrentModelCreate(t *testing.T, db store.DB) {
 	}
 	if len(pos) != racers || len(slices.Compact(slices.Clone(pos))) != racers {
 		t.Fatalf("positions %v, want %d distinct", pos, racers)
+	}
+}
+
+// Concurrent partial routing policy patches on a fresh owner neither lose
+// updates nor fail on the NOT NULL manual_channel_switch column.
+func concurrentRoutingPolicy(t *testing.T, db store.DB) {
+	o, s := owner(), NewSettings(db)
+	sticky, slow, auto, hard := 900, 30, true, 240
+	patches := []domain.RoutingOverrides{
+		{StickyTTLSec: &sticky},
+		{SlowTTFTSec: &slow},
+		{SlowTTFTAuto: &auto},
+		{FirstFrameTimeoutSec: &hard},
+	}
+	race(t, func(i int) error {
+		p := patches[i%len(patches)]
+		_, err := s.UpdateRoutingPolicy(t.Context(), o, func(cur domain.RoutingOverrides) (domain.RoutingOverrides, error) {
+			return domain.MergeUserRoutingOverrides(cur, p)
+		})
+		return err
+	})
+	got, err := s.RoutingPolicy(t.Context(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.StickyTTLSec == nil || *got.StickyTTLSec != sticky ||
+		got.SlowTTFTSec == nil || *got.SlowTTFTSec != slow ||
+		got.SlowTTFTAuto == nil || *got.SlowTTFTAuto != auto ||
+		got.FirstFrameTimeoutSec == nil || *got.FirstFrameTimeoutSec != hard {
+		t.Fatalf("after concurrent patches: got %+v, want all 4 fields preserved", got)
+	}
+	if on, err := s.ManualSwitch(t.Context(), o); err != nil || on {
+		t.Fatalf("manual switch = %v, %v; want false", on, err)
+	}
+}
+
+// Concurrent UpdateRoutingPolicy and SetManualSwitch on a fresh owner preserve
+// both columns without lost updates or constraint errors.
+func concurrentRoutingPolicyAndManualSwitch(t *testing.T, db store.DB) {
+	o, s := owner(), NewSettings(db)
+	sticky := 1800
+	race(t, func(i int) error {
+		if i%2 == 0 {
+			return s.SetManualSwitch(t.Context(), o, true)
+		}
+		_, err := s.UpdateRoutingPolicy(t.Context(), o, func(cur domain.RoutingOverrides) (domain.RoutingOverrides, error) {
+			return domain.MergeUserRoutingOverrides(cur, domain.RoutingOverrides{StickyTTLSec: &sticky})
+		})
+		return err
+	})
+	on, err := s.ManualSwitch(t.Context(), o)
+	if err != nil || !on {
+		t.Fatalf("manual switch = %v, %v; want true", on, err)
+	}
+	got, err := s.RoutingPolicy(t.Context(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.StickyTTLSec == nil || *got.StickyTTLSec != sticky {
+		t.Fatalf("routing policy = %+v, want sticky_ttl_sec=%d", got, sticky)
 	}
 }

@@ -2,6 +2,7 @@ package sql
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -164,4 +165,74 @@ func (r *Settings) SetManualSwitchIn(tx store.Tx, owner kernel.OwnerID, on bool)
 		return fmt.Errorf("model: publish pref hint: %w", err)
 	}
 	return nil
+}
+
+func encodeRoutingOverrides(ov domain.RoutingOverrides) (string, error) {
+	if ov.Empty() {
+		return "", nil
+	}
+	b, err := json.Marshal(ov)
+	return string(b), err
+}
+
+func decodeRoutingOverrides(raw string) (domain.RoutingOverrides, error) {
+	if raw == "" {
+		return domain.RoutingOverrides{}, nil
+	}
+	var ov domain.RoutingOverrides
+	if err := json.Unmarshal([]byte(raw), &ov); err != nil {
+		return domain.RoutingOverrides{}, fmt.Errorf("model: routing policy: %w", err)
+	}
+	return ov, nil
+}
+
+func (r *Settings) RoutingPolicy(ctx context.Context, owner kernel.OwnerID) (domain.RoutingOverrides, error) {
+	var raw string
+	err := read(ctx, r.db, func(q query.Q) error {
+		raw = ""
+		err := q.QueryRow(`SELECT routing_policy FROM model_settings WHERE owner = ?`, string(owner)).Scan(&raw)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return domain.RoutingOverrides{}, err
+	}
+	return decodeRoutingOverrides(raw)
+}
+
+func (r *Settings) UpdateRoutingPolicy(ctx context.Context, owner kernel.OwnerID,
+	update func(cur domain.RoutingOverrides) (domain.RoutingOverrides, error)) (domain.RoutingOverrides, error) {
+	var out domain.RoutingOverrides
+	err := write(ctx, r.db, func(tx store.Tx) error {
+		if err := lockOwner(tx, r.db.Engine(), string(owner)); err != nil {
+			return err
+		}
+		var raw string
+		err := query.Of(tx).QueryRow(`SELECT routing_policy FROM model_settings WHERE owner = ?`, string(owner)).Scan(&raw)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		cur, err := decodeRoutingOverrides(raw)
+		if err != nil {
+			return err
+		}
+		next, err := update(cur)
+		if err != nil {
+			return err
+		}
+		encoded, err := encodeRoutingOverrides(next)
+		if err != nil {
+			return err
+		}
+		if _, err := query.Of(tx).Exec(`INSERT INTO model_settings (owner, manual_channel_switch, routing_policy) VALUES (?, 0, ?)
+			ON CONFLICT (owner) DO UPDATE SET routing_policy = excluded.routing_policy`,
+			string(owner), encoded); err != nil {
+			return err
+		}
+		tx.OnCommit(func() { out = next })
+		return nil
+	})
+	return out, err
 }

@@ -15,7 +15,7 @@ import (
 const sealedBatch = 200
 
 const channelCols = `id, owner, name, base_url, format, params, loc_kind, machine_id,
-	key_kind, key_id, key_payload, key_hint, state, client_key, formats, inline_images, endpoints, version`
+	key_kind, key_id, key_payload, key_hint, state, client_key, formats, inline_images, endpoints, routing_policy, version`
 
 // Channels implements app.ChannelRepo.
 type Channels struct{ db store.DB }

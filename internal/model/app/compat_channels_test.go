@@ -226,3 +226,65 @@ func TestManualSwitch(t *testing.T) {
 		}
 	})
 }
+
+func TestRoutingPolicySettingsAndChannels(t *testing.T) {
+	runCompat(t, noDefaults(), func(t *testing.T, e *compatEnv) {
+		ctx, o := t.Context(), newOwner()
+		scope := domain.OwnerScope(o)
+
+		// Default policy before any write.
+		got, err := e.settings.RoutingPolicy(ctx, o)
+		if err != nil || got != domain.DefaultRoutingPolicy() {
+			t.Fatalf("default RoutingPolicy = %+v, %v", got, err)
+		}
+
+		// Partial update merges with defaults and persists across owners cleanly.
+		sticky, auto := 1800, true
+		updated, err := e.settings.UpdateRoutingPolicy(ctx, o, domain.RoutingOverrides{StickyTTLSec: &sticky, SlowTTFTAuto: &auto})
+		if err != nil {
+			t.Fatalf("UpdateRoutingPolicy: %v", err)
+		}
+		if updated.StickyTTL != 30*time.Minute || !updated.SlowTTFTAuto || updated.SlowTTFT != 20*time.Second || updated.FirstFrameTimeout != 120*time.Second {
+			t.Fatalf("updated policy = %+v", updated)
+		}
+		if other, err := e.settings.RoutingPolicy(ctx, newOwner()); err != nil || other != domain.DefaultRoutingPolicy() {
+			t.Fatalf("other owner policy = %+v, %v", other, err)
+		}
+
+		// Channel create, preserve on omit, replace, and clear overrides.
+		chTTL := 900
+		ch, err := e.channels.Create(ctx, app.CreateChannelInput{
+			Scope:            scope,
+			Name:             "primary",
+			BaseURL:          "https://api.example.com/v1",
+			Format:           domain.FormatOpenAI,
+			Location:         domain.Location{Kind: egressdomain.LocationServer},
+			NoKey:            true,
+			RoutingOverrides: domain.RoutingOverrides{StickyTTLSec: &chTTL},
+		})
+		if err != nil {
+			t.Fatalf("Create channel: %v", err)
+		}
+		if ch.RoutingOverrides.StickyTTLSec == nil || *ch.RoutingOverrides.StickyTTLSec != 900 {
+			t.Fatalf("created overrides = %+v", ch.RoutingOverrides)
+		}
+
+		name := "renamed"
+		ch, err = e.channels.Update(ctx, app.UpdateChannelInput{Scope: scope, ID: ch.ID, Version: ch.Version, Name: &name})
+		if err != nil {
+			t.Fatalf("Update preserve: %v", err)
+		}
+		if ch.RoutingOverrides.StickyTTLSec == nil || *ch.RoutingOverrides.StickyTTLSec != 900 {
+			t.Fatalf("omit dropped overrides = %+v", ch.RoutingOverrides)
+		}
+
+		clearOv := domain.RoutingOverrides{}
+		ch, err = e.channels.Update(ctx, app.UpdateChannelInput{Scope: scope, ID: ch.ID, Version: ch.Version, RoutingOverrides: &clearOv})
+		if err != nil {
+			t.Fatalf("Update clear: %v", err)
+		}
+		if !ch.RoutingOverrides.Empty() {
+			t.Fatalf("clear kept overrides = %+v", ch.RoutingOverrides)
+		}
+	})
+}

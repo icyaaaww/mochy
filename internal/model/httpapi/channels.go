@@ -73,12 +73,13 @@ func (h channelRoutes) list(r *http.Request, c caller) (int, any, error) {
 }
 
 type createChannelJSON struct {
-	Name     string               `json:"name"`
-	BaseURL  string               `json:"base_url"`
-	Format   domain.Format        `json:"format"`
-	Params   domain.DialectParams `json:"params"`
-	Location locationJSON         `json:"location"`
-	Key      keyJSON              `json:"key"`
+	Name          string                   `json:"name"`
+	BaseURL       string                   `json:"base_url"`
+	Format        domain.Format            `json:"format"`
+	Params        domain.DialectParams     `json:"params"`
+	Location      locationJSON             `json:"location"`
+	Key           keyJSON                  `json:"key"`
+	RoutingPolicy *domain.RoutingOverrides `json:"routing_policy,omitempty"`
 }
 
 func (h channelRoutes) create(r *http.Request, c caller) (int, any, error) {
@@ -86,8 +87,12 @@ func (h channelRoutes) create(r *http.Request, c caller) (int, any, error) {
 	if err := decode(r, &in); err != nil {
 		return 0, nil, err
 	}
-	v, err := h.svc.Create(r.Context(), app.CreateChannelInput{Scope: c.scope, Name: in.Name, BaseURL: in.BaseURL,
-		Format: in.Format, Params: in.Params, Location: in.Location.domain(), Key: in.Key.app()})
+	cmd := app.CreateChannelInput{Scope: c.scope, Name: in.Name, BaseURL: in.BaseURL,
+		Format: in.Format, Params: in.Params, Location: in.Location.domain(), Key: in.Key.app()}
+	if in.RoutingPolicy != nil {
+		cmd.RoutingOverrides = *in.RoutingPolicy
+	}
+	v, err := h.svc.Create(r.Context(), cmd)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -101,9 +106,10 @@ type endpointJSON struct {
 }
 
 type updateChannelJSON struct {
-	Version  int           `json:"version"`
-	Endpoint *endpointJSON `json:"endpoint"`
-	Location *locationJSON `json:"location"`
+	Version       int                      `json:"version"`
+	Endpoint      *endpointJSON            `json:"endpoint"`
+	Location      *locationJSON            `json:"location"`
+	RoutingPolicy *domain.RoutingOverrides `json:"routing_policy,omitempty"`
 }
 
 func (h channelRoutes) update(r *http.Request, c caller) (int, any, error) {
@@ -111,7 +117,7 @@ func (h channelRoutes) update(r *http.Request, c caller) (int, any, error) {
 	if err := decode(r, &in); err != nil {
 		return 0, nil, err
 	}
-	u := app.UpdateChannelInput{Scope: c.scope, ID: channelID(r), Version: in.Version}
+	u := app.UpdateChannelInput{Scope: c.scope, ID: channelID(r), Version: in.Version, RoutingOverrides: in.RoutingPolicy}
 	if e := in.Endpoint; e != nil {
 		u.Endpoint = &app.Endpoint{BaseURL: e.BaseURL, Format: e.Format, Params: e.Params}
 	}

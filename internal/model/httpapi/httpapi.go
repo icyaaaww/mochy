@@ -23,6 +23,7 @@ type Services struct {
 	Router   *app.Router
 	Remote   *app.Probe
 	Keyring  *app.KeyringCheck
+	Settings *app.Settings
 }
 
 // caller is the authenticated principal and the scope a route acts on.
@@ -68,6 +69,10 @@ func Handler(s Services) http.Handler {
 	}
 	models := modelRoutes{catalog: s.Catalog, router: s.Router}
 	models.register(mux)
+	if s.Settings != nil {
+		rp := routingPolicyRoutes{svc: s.Settings}
+		rp.register(mux)
+	}
 	admin := adminRoutes{keyring: s.Keyring}
 	admin.register(mux)
 	return mux

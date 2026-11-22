@@ -62,14 +62,16 @@ type RouteSource interface {
 }
 
 // RouteInputs: Order is the owner's global channel order, Manual the
-// owner's manual_channel_switch.
+// owner's manual_channel_switch, and RoutingPolicy the owner's effective
+// default routing policy.
 type RouteInputs struct {
-	Model    *domain.CatalogModel
-	Order    []domain.ChannelID
-	Channels map[domain.ChannelID]*domain.Channel
-	Route    *domain.RouteState
-	Manual   bool
-	Failures map[string]time.Time
+	Model         *domain.CatalogModel
+	Order         []domain.ChannelID
+	Channels      map[domain.ChannelID]*domain.Channel
+	Route         *domain.RouteState
+	Manual        bool
+	RoutingPolicy domain.RoutingPolicy
+	Failures      map[string]time.Time
 }
 
 // RouteRepo stores the branch chains and channel health. Route reads a

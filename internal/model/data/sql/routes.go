@@ -28,6 +28,7 @@ func NewRoutes(db store.DB) *Routes { return &Routes{db: db} }
 func (r *Routes) Load(ctx context.Context, owner kernel.OwnerID, model domain.ModelID, branch kernel.BranchID) (app.RouteInputs, error) {
 	var in app.RouteInputs
 	err := read(ctx, r.db, func(q query.Q) error {
+		in = app.RouteInputs{RoutingPolicy: domain.DefaultRoutingPolicy()}
 		s, err := loadModel(q, model, "id = ? AND owner IN (?, '')", string(model), string(owner))
 		if err != nil {
 			return err
@@ -42,13 +43,14 @@ func (r *Routes) Load(ctx context.Context, owner kernel.OwnerID, model domain.Mo
 }
 
 // loadRouteState reads the owner's channel order, the branch's chain (none
-// for a zero branch, which matches no row), the manual switch and the
-// owner's channel failures in one statement; tag says which row is which.
+// for a zero branch, which matches no row), the manual switch, the owner's
+// routing policy and the owner's channel failures in one statement; tag says
+// which row is which.
 func loadRouteState(q query.Q, in *app.RouteInputs, owner kernel.OwnerID, branch kernel.BranchID) error {
 	o := string(owner)
 	rows, err := q.Query(`SELECT 0 AS tag, pos AS n, channel_id AS s FROM model_channel_order WHERE owner = ?
 		UNION ALL SELECT 1, 0, state FROM model_routes WHERE owner = ? AND branch_id = ?
-		UNION ALL SELECT 2, manual_channel_switch, '' FROM model_settings WHERE owner = ?
+		UNION ALL SELECT 2, manual_channel_switch, routing_policy FROM model_settings WHERE owner = ?
 		UNION ALL SELECT 3, failed_at, channel FROM model_channel_failures WHERE owner = ?
 		ORDER BY tag, n`, o, o, string(branch), o, o)
 	if err != nil {
@@ -70,6 +72,11 @@ func loadRouteState(q query.Q, in *app.RouteInputs, owner kernel.OwnerID, branch
 			}
 		case 2:
 			in.Manual = n != 0
+			ov, err := decodeRoutingOverrides(s)
+			if err != nil {
+				return err
+			}
+			in.RoutingPolicy = domain.ApplyRoutingOverrides(domain.DefaultRoutingPolicy(), ov)
 		case 3:
 			if in.Failures == nil {
 				in.Failures = map[string]time.Time{}

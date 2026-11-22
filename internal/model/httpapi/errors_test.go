@@ -37,6 +37,7 @@ func TestErrorMapping(t *testing.T) {
 		{domain.ErrInvalidUpstream, http.StatusBadRequest, "invalid_upstream"},
 		{domain.ErrInvalidCapabilities, http.StatusBadRequest, "invalid_capabilities"},
 		{domain.ErrBindingFormatsNotSubset, http.StatusBadRequest, "invalid_binding_formats"},
+		{domain.ErrInvalidRoutingPolicy, http.StatusBadRequest, "invalid_routing_policy"},
 		{&domain.ProbeError{Kind: domain.ProbeAuth, Status: 401}, http.StatusBadGateway, "upstream_auth"},
 		{&domain.ProbeError{Kind: domain.ProbeNetwork}, http.StatusBadGateway, "upstream_network"},
 		{errors.New("pg: connection refused at 10.0.0.1"), http.StatusInternalServerError, "internal"},

@@ -30,6 +30,11 @@ func applyCompat(c *domain.Channel, in CreateChannelInput) error {
 			return err
 		}
 	}
+	if !in.RoutingOverrides.Empty() {
+		if err := c.SetRoutingOverrides(in.RoutingOverrides); err != nil {
+			return err
+		}
+	}
 	if in.Disabled {
 		return c.Disable()
 	}
@@ -53,7 +58,14 @@ func updateCompat(c *domain.Channel, in UpdateChannelInput) error {
 		}
 	}
 	if in.InlineImages != nil {
-		return c.SetInlineImages(*in.InlineImages)
+		if err := c.SetInlineImages(*in.InlineImages); err != nil {
+			return err
+		}
+	}
+	if in.RoutingOverrides != nil {
+		if err := c.SetRoutingOverrides(*in.RoutingOverrides); err != nil {
+			return err
+		}
 	}
 	return nil
 }

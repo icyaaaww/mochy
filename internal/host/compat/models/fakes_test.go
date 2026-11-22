@@ -13,9 +13,10 @@ import (
 // ports the provider and binding routes call; the domain aggregates keep
 // the rules, the store only holds them.
 type store struct {
-	ch     *domain.Channel
-	models map[string]*domain.CatalogModel
-	keys   []string // model keys in catalog order
+	ch            *domain.Channel
+	models        map[string]*domain.CatalogModel
+	keys          []string // model keys in catalog order
+	routingPolicy domain.RoutingOverrides
 	// conflicts is how many writes lose their CAS to a concurrent writer
 	// before one goes through; onConflict runs when a write loses its CAS.
 	conflicts  int
@@ -68,7 +69,7 @@ func (s *store) view() modelapp.ChannelView {
 	return modelapp.ChannelView{ID: c.ID(), Key: c.ClientKey(), Scope: c.Scope(), Name: c.Name(), BaseURL: c.BaseURL(),
 		Format: c.Format(), Formats: c.Formats(), InlineImages: c.InlineImages(), HasKey: c.HasKey(),
 		Location: c.Location(), KeyKind: c.Ref().Kind, KeyHint: c.KeyHint(), State: c.State(),
-		Endpoints: c.Endpoints(), Unlinked: c.Unlinked(), Version: c.Version()}
+		Endpoints: c.Endpoints(), RoutingOverrides: c.RoutingOverrides(), Unlinked: c.Unlinked(), Version: c.Version()}
 }
 
 func modelView(m *domain.CatalogModel) modelapp.ModelView {

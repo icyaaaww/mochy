@@ -39,11 +39,12 @@ type providerOut struct {
 	HasAPIKey        bool     `json:"has_api_key"`
 	SupportedFormats []string `json:"supported_formats"`
 	// Endpoints is never null (old endpointsOf).
-	Endpoints map[string]endpointJSON `json:"endpoints"`
-	Bindings  []bindingOut            `json:"bindings"`
-	Position  int                     `json:"position"`
-	CreatedAt string                  `json:"created_at"`
-	UpdatedAt string                  `json:"updated_at"`
+	Endpoints     map[string]endpointJSON  `json:"endpoints"`
+	RoutingPolicy *domain.RoutingOverrides `json:"routing_policy,omitempty"`
+	Bindings      []bindingOut             `json:"bindings"`
+	Position      int                      `json:"position"`
+	CreatedAt     string                   `json:"created_at"`
+	UpdatedAt     string                   `json:"updated_at"`
 }
 
 func unlinkedOut(u domain.UnlinkedBinding) bindingOut {
@@ -63,10 +64,15 @@ func providerOutOf(c modelapp.ChannelView, pos int, bs []bindingOut) providerOut
 		all = append(all, unlinkedOut(u))
 	}
 	bs = append(all, bs...)
+	var rp *domain.RoutingOverrides
+	if !c.RoutingOverrides.Empty() {
+		ov := c.RoutingOverrides
+		rp = &ov
+	}
 	return providerOut{ID: c.Key, PresetID: presetID(c.BaseURL), Name: c.Name, Enabled: c.State == domain.StateEnabled,
 		ExecutionMode: modeOf(c.Location.Kind), MachineID: string(c.Location.Machine), InlineImages: c.InlineImages,
 		BaseURL: c.BaseURL, HasAPIKey: c.HasKey, SupportedFormats: oldFormats(c.Formats),
-		Endpoints: endpointsOut(c.Endpoints), Bindings: bs,
+		Endpoints: endpointsOut(c.Endpoints), RoutingPolicy: rp, Bindings: bs,
 		Position: pos, CreatedAt: noTime, UpdatedAt: noTime}
 }
 

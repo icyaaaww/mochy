@@ -28,6 +28,7 @@ type fakeRoutes struct {
 	order  []domain.ChannelID
 	states *fakeStates
 	manual bool
+	policy *domain.RoutingPolicy
 	loads  int
 }
 
@@ -38,8 +39,12 @@ func (f *fakeRoutes) Load(_ context.Context, owner kernel.OwnerID, id domain.Mod
 	if f.model.ID != id || !f.model.Scope.VisibleTo(owner) {
 		return RouteInputs{}, ErrNotFound
 	}
+	policy := domain.DefaultRoutingPolicy()
+	if f.policy != nil {
+		policy = *f.policy
+	}
 	in := RouteInputs{Model: domain.RestoreCatalogModel(f.model), Channels: map[domain.ChannelID]*domain.Channel{},
-		Order: slices.Clone(f.order), Manual: f.manual}
+		Order: slices.Clone(f.order), Manual: f.manual, RoutingPolicy: policy}
 	for id, s := range f.chans {
 		in.Channels[id] = domain.RestoreChannel(s)
 	}

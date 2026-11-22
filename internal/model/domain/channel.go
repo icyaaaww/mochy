@@ -30,6 +30,7 @@ type Channel struct {
 	inline    bool
 	params    DialectParams
 	endpoints Endpoints
+	routing   RoutingOverrides
 	unlinked  []UnlinkedBinding
 	loc       Location
 	cred      Credential
@@ -185,6 +186,21 @@ func (c *Channel) SetInlineImages(on bool) error {
 		return err
 	}
 	c.inline = on
+	c.record(func(e ChannelEvent) Event { return ChannelUpdated{e} })
+	return nil
+}
+
+// SetRoutingOverrides replaces the channel's per-channel routing policy
+// overrides. An empty value clears all overrides so the channel inherits the
+// owner's defaults. On error nothing changes.
+func (c *Channel) SetRoutingOverrides(ov RoutingOverrides) error {
+	if err := c.live(); err != nil {
+		return err
+	}
+	if err := ValidateRoutingOverrides(ov); err != nil {
+		return err
+	}
+	c.routing = ov.clone()
 	c.record(func(e ChannelEvent) Event { return ChannelUpdated{e} })
 	return nil
 }

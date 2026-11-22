@@ -43,6 +43,7 @@ GET /v1/providers/{id}/balance | frontend:src/features/provider/api/providerApi.
 GET /v1/registry/skills | compat-only:agents/agents.go
 GET /v1/registry/tools | frontend:src/features/agent/api/agentApi.ts
 GET /v1/request-formats | frontend:src/features/experience/lab/scenarioBundle.ts
+GET /v1/routing-policy | frontend:src/features/provider/api/providerApi.ts
 GET /v1/sessions/active | frontend:src/features/experience/lab/scenarioBundle.ts
 GET /v1/sessions/activity | frontend:src/features/chat/api/activityApi.ts
 GET /v1/sessions/activity/events | frontend:src/features/chat/api/activityApi.ts
@@ -95,5 +96,6 @@ PUT /v1/preferences | frontend:src/features/experience/lab/scenarioBundle.ts
 PUT /v1/providers/{id} | frontend:src/features/provider/api/providerApi.ts
 PUT /v1/providers/{providerId}/bindings/{$} | compat-only:models/models.go
 PUT /v1/providers/{providerId}/bindings/{modelId} | frontend:src/features/provider/api/providerApi.ts
+PUT /v1/routing-policy | frontend:src/features/provider/api/providerApi.ts
 PUT /v1/sessions/{id}/machine | frontend:src/features/machines/api/machineApi.ts
 PUT /v1/sessions/{id}/read | frontend:src/features/chat/api/activityApi.ts

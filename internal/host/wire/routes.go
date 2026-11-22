@@ -50,7 +50,7 @@ func (e Entries) routes() []route {
 			"DELETE /branches/{id}/environment/mounts/{machine}"}},
 		{e.Agent, false, []string{"/agents", "/agents/{id}", "/trees/{id}/agent-draft",
 			"/trees/{id}/agent-draft/{action}", "GET /skills"}},
-		{e.Model, false, []string{"/channels", "/channels/", "/catalog", "/catalog/",
+		{e.Model, false, []string{"/channels", "/channels/", "/routing-policy", "/catalog", "/catalog/",
 			"/models", "/models/", "/admin/"}},
 		{e.Usage, false, []string{"/api/usage/"}},
 		{e.Tools, false, []string{"GET /tools"}},

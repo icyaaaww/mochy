@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -23,7 +24,8 @@ type createProviderBody struct {
 	APIKey           *string  `json:"api_key"`
 	SupportedFormats []string `json:"supported_formats"`
 	// Endpoints are stored as given (main #157).
-	Endpoints map[string]endpointJSON `json:"endpoints"`
+	Endpoints     map[string]endpointJSON `json:"endpoints"`
+	RoutingPolicy json.RawMessage         `json:"routing_policy"`
 }
 
 // location validates an old execution mode and machine into a channel
@@ -81,6 +83,7 @@ func (d *deps) channelErr(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, domain.ErrInvalidBaseURL), errors.Is(err, domain.ErrInvalidFormat),
 		errors.Is(err, domain.ErrUnsupportedFormat), errors.Is(err, domain.ErrInvalidFormats),
 		errors.Is(err, domain.ErrInvalidClientKey), errors.Is(err, domain.ErrInvalidCredential),
+		errors.Is(err, domain.ErrInvalidRoutingPolicy),
 		errors.Is(err, modelapp.ErrInvalid), errors.Is(err, domain.ErrDeployAddress):
 		fail(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, modelapp.ErrConflict):
@@ -114,11 +117,18 @@ func (d *deps) createProvider(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	rp, ok := routingPolicyField(w, b.RoutingPolicy)
+	if !ok {
+		return
+	}
 	fs := providerFormats(b.SupportedFormats)
 	in := modelapp.CreateChannelInput{Scope: domain.OwnerScope(owner), Name: b.Name, BaseURL: b.BaseURL,
 		Format: primary(fs), Location: loc, ClientKey: b.ID, Formats: fs, InlineImages: b.InlineImages,
 		Disabled: b.Enabled != nil && !*b.Enabled, NoKey: b.APIKey == nil || *b.APIKey == "",
 		Endpoints: endpointsIn(b.Endpoints)}
+	if rp != nil {
+		in.RoutingOverrides = *rp
+	}
 	if !in.NoKey {
 		in.Key = modelapp.Key{Plain: kernel.NewSecret(*b.APIKey)}
 	}

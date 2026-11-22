@@ -9,6 +9,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // call records one outbound port call reached by a real model/app use case.
@@ -274,7 +275,66 @@ func (r *memRoutes) Load(_ context.Context, owner kernel.OwnerID, model domain.M
 		}
 	}
 	r.channels.mu.Unlock()
-	return app.RouteInputs{Model: domain.RestoreCatalogModel(ms), Channels: chans}, nil
+	return app.RouteInputs{Model: domain.RestoreCatalogModel(ms), Channels: chans, RoutingPolicy: domain.DefaultRoutingPolicy()}, nil
+}
+
+// memSettings is an in-memory SettingsRepo for routing policy tests.
+type memSettings struct {
+	recorder
+	policies map[kernel.OwnerID]domain.RoutingOverrides
+}
+
+func newMemSettings() *memSettings {
+	return &memSettings{policies: map[kernel.OwnerID]domain.RoutingOverrides{}}
+}
+
+func (m *memSettings) ChannelByKey(context.Context, domain.Scope, string) (*domain.Channel, error) {
+	return nil, app.ErrNotFound
+}
+func (m *memSettings) ModelByKey(context.Context, domain.Scope, string) (*domain.CatalogModel, error) {
+	return nil, app.ErrNotFound
+}
+func (m *memSettings) ChannelOrder(context.Context, kernel.OwnerID, []string) ([]string, error) {
+	return nil, nil
+}
+func (m *memSettings) SetChannelOrder(context.Context, kernel.OwnerID, []string, []string) error {
+	return nil
+}
+func (m *memSettings) ReorderModels(context.Context, kernel.OwnerID, []string) error { return nil }
+func (m *memSettings) ResetCatalog(context.Context, kernel.OwnerID,
+	func([]*domain.CatalogModel) ([]*domain.CatalogModel, []*domain.CatalogModel, error)) error {
+	return nil
+}
+func (m *memSettings) ResetChannels(context.Context, kernel.OwnerID, []*domain.Channel, []domain.ChannelID,
+	[]app.ChannelModelBinding) error {
+	return nil
+}
+func (m *memSettings) ManualSwitch(context.Context, kernel.OwnerID) (bool, error)  { return false, nil }
+func (m *memSettings) SetManualSwitch(context.Context, kernel.OwnerID, bool) error { return nil }
+func (m *memSettings) SetManualSwitchIn(store.Tx, kernel.OwnerID, bool) error      { return nil }
+
+func (m *memSettings) RoutingPolicy(_ context.Context, owner kernel.OwnerID) (domain.RoutingOverrides, error) {
+	if err := m.saw(call{method: "RoutingPolicy", owner: owner}); err != nil {
+		return domain.RoutingOverrides{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.policies[owner], nil
+}
+
+func (m *memSettings) UpdateRoutingPolicy(_ context.Context, owner kernel.OwnerID,
+	update func(cur domain.RoutingOverrides) (domain.RoutingOverrides, error)) (domain.RoutingOverrides, error) {
+	if err := m.saw(call{method: "UpdateRoutingPolicy", owner: owner}); err != nil {
+		return domain.RoutingOverrides{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next, err := update(m.policies[owner])
+	if err != nil {
+		return domain.RoutingOverrides{}, err
+	}
+	m.policies[owner] = next
+	return next, nil
 }
 
 type readySender struct{}

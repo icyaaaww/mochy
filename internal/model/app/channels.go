@@ -27,15 +27,16 @@ type ChannelView struct {
 	KeyHint      string
 	State        domain.ChannelState
 	// Endpoints is never nil; Unlinked is sorted by upstream.
-	Endpoints domain.Endpoints
-	Unlinked  []domain.UnlinkedBinding
-	Version   int
+	Endpoints        domain.Endpoints
+	RoutingOverrides domain.RoutingOverrides
+	Unlinked         []domain.UnlinkedBinding
+	Version          int
 }
 
 func viewOf(c *domain.Channel) ChannelView {
 	return ChannelView{ID: c.ID(), Key: c.ClientKey(), Scope: c.Scope(), Name: c.Name(), BaseURL: c.BaseURL(),
 		Format: c.Format(), Formats: c.Formats(), InlineImages: c.InlineImages(), HasKey: c.HasKey(), Params: c.Params(), Location: c.Location(), KeyKind: c.Ref().Kind, KeyHint: c.KeyHint(),
-		State: c.State(), Endpoints: c.Endpoints(), Unlinked: c.Unlinked(), Version: c.Version()}
+		State: c.State(), Endpoints: c.Endpoints(), RoutingOverrides: c.RoutingOverrides(), Unlinked: c.Unlinked(), Version: c.Version()}
 }
 
 // Key is a new channel key: a plaintext to seal, or the name of an
@@ -69,12 +70,13 @@ type CreateChannelInput struct {
 	Key      Key
 	// The compat fields: ClientKey "" is the id; Formats nil is [Format];
 	// NoKey creates the channel without a key.
-	ClientKey    string
-	Formats      []domain.Format
-	InlineImages bool
-	NoKey        bool
-	Disabled     bool
-	Endpoints    domain.Endpoints
+	ClientKey        string
+	Formats          []domain.Format
+	InlineImages     bool
+	NoKey            bool
+	Disabled         bool
+	Endpoints        domain.Endpoints
+	RoutingOverrides domain.RoutingOverrides
 }
 
 // Create mints the id first so the key is sealed against its final Binding
@@ -169,7 +171,9 @@ type UpdateChannelInput struct {
 	// update; changed formats alone drop the endpoints of formats no
 	// longer listed.
 	Endpoints *domain.Endpoints
-	Enabled   *bool
+	// RoutingOverrides nil keeps them; empty clears them; non-empty replaces them.
+	RoutingOverrides *domain.RoutingOverrides
+	Enabled          *bool
 	// Key sets or rotates the channel's key; ClearKey removes it.
 	Key      *Key
 	ClearKey bool

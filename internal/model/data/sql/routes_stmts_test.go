@@ -82,6 +82,12 @@ func routesLoadStatements(t *testing.T, db store.DB) {
 	if err := r.MarkFailed(t.Context(), alice, "ch|up", time.UnixMilli(1000)); err != nil {
 		t.Fatal(err)
 	}
+	sticky := 900
+	if _, err := NewSettings(db).UpdateRoutingPolicy(t.Context(), alice, func(cur domain.RoutingOverrides) (domain.RoutingOverrides, error) {
+		return domain.MergeUserRoutingOverrides(cur, domain.RoutingOverrides{StickyTTLSec: &sticky})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	c := &countingDB{DB: db}
 	in, err := NewRoutes(c).Load(t.Context(), alice, m.ID(), branch)
@@ -90,6 +96,9 @@ func routesLoadStatements(t *testing.T, db store.DB) {
 	}
 	if n := c.n.Load(); n > 3 {
 		t.Errorf("Load ran %d statements, want at most 3", n)
+	}
+	if in.RoutingPolicy.StickyTTL != 15*time.Minute || in.RoutingPolicy.SlowTTFT != 20*time.Second || in.RoutingPolicy.FirstFrameTimeout != 120*time.Second {
+		t.Errorf("routing policy %+v", in.RoutingPolicy)
 	}
 	bs := in.Model.Bindings()
 	if len(bs) != 2 || bs[0].Channel != b.ID() || bs[1].Channel != a.ID() || bs[0].Upstream != "up" {
