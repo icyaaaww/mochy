@@ -150,8 +150,12 @@ func TestDecidePathFailure(t *testing.T) {
 		}
 	}
 	skip := Failure{Class: FailInterrupted, Path: ReasonMachineUnavailable, Skipped: true}
-	if d := Decide(skip, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Path || d.Reason != ReasonSkipped {
-		t.Fatalf("a skip is the user's word, not the path's: %+v", d)
+	if d := Decide(skip, Chain{Calls: 1, Budget: MaxRetries, Next: true}); !d.Path || d.Blame || d.Reason != ReasonSkipped {
+		t.Fatalf("skip during path failure keeps path sibling skip with ReasonSkipped: %+v", d)
+	}
+	explicitSkip := Failure{Class: FailInterrupted, Skipped: true}
+	if d := Decide(explicitSkip, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Path || d.Blame || d.Reason != ReasonSkipped {
+		t.Fatalf("skip without path: %+v", d)
 	}
 }
 

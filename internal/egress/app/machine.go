@@ -36,8 +36,9 @@ func NewMachineSender(m Machines, g domain.Guard, clock kernel.Clock) *MachineSe
 }
 
 // Ready reads the machine's stored state: someone else's, unknown or
-// revoked is MachineRevoked, not connected now MachineOffline, a client
-// too old to relay MachineNoRelay. A target without an owner is refused.
+// revoked is MachineRevoked, neither online nor reconnecting within grace is
+// MachineOffline, a client too old to relay MachineNoRelay. A target without
+// an owner is refused.
 func (s *MachineSender) Ready(ctx context.Context, t egress.Target) egress.Readiness {
 	if err := domain.ValidateTarget(t); err != nil || t.Location != domain.LocationMachine {
 		return domain.NotReady(domain.ReasonLocationInvalid, string(t.Location))
@@ -52,8 +53,12 @@ func (s *MachineSender) Ready(ctx context.Context, t egress.Target) egress.Readi
 	case err != nil:
 		return domain.NotReady(domain.ReasonMachineOffline, err.Error())
 	}
-	return domain.MachineReadiness(domain.MachineStatus{Online: v.Presence == machinedomain.PresenceOnline,
-		Revoked: v.Presence == machinedomain.PresenceRevoked, HasHttpRelay: v.Capabilities.HTTPRelay})
+	return domain.MachineReadiness(domain.MachineStatus{
+		Online:       v.Presence == machinedomain.PresenceOnline,
+		Reconnecting: v.Presence == machinedomain.PresenceReconnecting,
+		Revoked:      v.Presence == machinedomain.PresenceRevoked,
+		HasHttpRelay: v.Capabilities.HTTPRelay,
+	})
 }
 
 // Send checks r against the guard and relays it once. The machine's

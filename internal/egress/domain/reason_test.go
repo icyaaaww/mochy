@@ -125,10 +125,13 @@ func TestMachineReadiness(t *testing.T) {
 		want Reason
 	}{
 		{"ready", MachineStatus{Online: true, HasHttpRelay: true}, ReasonReady},
+		{"reconnecting", MachineStatus{Reconnecting: true, HasHttpRelay: true}, ReasonReady},
 		{"revoked wins over offline", MachineStatus{Revoked: true}, ReasonMachineRevoked},
 		{"revoked while online", MachineStatus{Revoked: true, Online: true, HasHttpRelay: true}, ReasonMachineRevoked},
+		{"revoked while reconnecting", MachineStatus{Revoked: true, Reconnecting: true, HasHttpRelay: true}, ReasonMachineRevoked},
 		{"offline", MachineStatus{HasHttpRelay: true}, ReasonMachineOffline},
 		{"no relay", MachineStatus{Online: true}, ReasonMachineNoRelay},
+		{"reconnecting without relay", MachineStatus{Reconnecting: true}, ReasonMachineNoRelay},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

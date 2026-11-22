@@ -132,7 +132,7 @@ func Decide(f Failure, c Chain) Decision {
 	if f.Infra && !f.Skipped {
 		return Decision{Verdict: End}
 	}
-	path := f.Path != "" && !f.Skipped
+	path := f.Path != ""
 	d := Decision{Verdict: Switch, Blame: !f.Skipped && !path, Path: path, Reason: ReasonRetriesExhausted}
 	switch {
 	case f.Skipped:

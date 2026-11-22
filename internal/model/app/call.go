@@ -46,6 +46,7 @@ type call struct {
 	mu sync.Mutex
 	domain.RouteCursor
 	lastErr           error
+	lastPath          domain.FallbackReason // the current candidate's last non-skipped path failure reason
 	logicalID         string
 	sequence          int
 	inner             *domain.RouteCursor
@@ -72,7 +73,7 @@ type call struct {
 // cannot start, unavailable when the branch's channel is gone with nothing
 // else to call.
 func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
-	route, in, model, err := r.resolve(ctx, spec.Owner, spec.Model, spec.Branch, spec.Thinking, true)
+	route, in, model, err := r.resolve(ctx, spec.Owner, spec.Model, spec.Branch, spec.Thinking)
 	if err != nil && !errors.Is(err, domain.ErrNoCandidate) && !errors.Is(err, domain.ErrNoReadyCandidate) {
 		return Bound{}, err
 	}
@@ -121,10 +122,12 @@ func (c *call) place(s *domain.RouteState) (*domain.ChannelRef, error) {
 	return st.Gone, nil
 }
 
-// Entering a new public candidate also clears its last user-facing error.
+// Entering a new public candidate also clears its last user-facing error and
+// path-failure memory.
 func (c *call) enter(now time.Time) {
 	c.RouteCursor.Enter(now)
 	c.lastErr = nil
+	c.lastPath = ""
 }
 
 // next is the candidate of this attempt: the same one after a retry, which
@@ -158,7 +161,7 @@ func (c *call) nextOuter(ctx context.Context) (domain.Candidate, error) {
 // channel disabled meanwhile applies at once (D-model-app-28), and places
 // the round on the chain.
 func (c *call) reload(ctx context.Context) error {
-	route, in, _, err := c.r.resolve(ctx, c.spec.Owner, c.model, "", c.spec.Thinking, true)
+	route, in, _, err := c.r.resolve(ctx, c.spec.Owner, c.model, "", c.spec.Thinking)
 	if errors.Is(err, domain.ErrNoCandidate) || errors.Is(err, domain.ErrNoReadyCandidate) {
 		return noChannel(err)
 	}
@@ -317,16 +320,24 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 	}
 
 	switch {
-	case f.Skipped && c.lastErr != nil:
-		err = c.lastErr
-	case !f.Skipped:
+	case f.Skipped:
+		if c.lastErr != nil {
+			err = c.lastErr
+		}
+		if c.skip.target() != "" {
+			f.Path = ""
+		} else if f.Path == "" {
+			f.Path = c.lastPath
+		}
+	default:
 		c.lastErr = err
+		c.lastPath = f.Path
 		slog.WarnContext(ctx, "model call failed", "channel", cand.Channel, "upstream", cand.Upstream, "err", err)
 	}
 	// A failed path takes every channel sent from it along: the next one
 	// is sent from elsewhere.
 	var path map[string]bool
-	if f.Path != "" && !f.Skipped {
+	if f.Path != "" {
 		path = domain.SentFrom(c.Candidates, cand.Location)
 	}
 	dest, user := c.destLocked(f.Skipped, path)
@@ -447,6 +458,7 @@ func (c *call) served(ctx context.Context, cand domain.Candidate) {
 	}
 	mark, cleared := c.RouteCursor.Served()
 	c.lastErr = nil
+	c.lastPath = ""
 	c.skip.take("")
 	recovered := c.machineRecovering
 	c.machineRecovering = false

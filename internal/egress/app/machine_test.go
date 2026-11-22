@@ -17,12 +17,20 @@ import (
 
 // fakeMachines answers Relay with err, or with a 200 whose body is body.
 type fakeMachines struct {
-	err  error
-	body []error
-	got  *machineapp.RelayCall
+	status    machinedomain.StatusView
+	statusErr error
+	err       error
+	body      []error
+	got       *machineapp.RelayCall
 }
 
 func (f *fakeMachines) GetStatus(context.Context, kernel.OwnerID, kernel.MachineID) (machinedomain.StatusView, error) {
+	if f.statusErr != nil {
+		return machinedomain.StatusView{}, f.statusErr
+	}
+	if f.status.Presence != 0 {
+		return f.status, nil
+	}
 	return machinedomain.StatusView{Presence: machinedomain.PresenceOnline, Capabilities: machinedomain.Capabilities{HTTPRelay: true}}, nil
 }
 
@@ -166,5 +174,61 @@ func TestMachineSendClassifiesFailures(t *testing.T) {
 	var e *egress.Error
 	if len(got) != 1 || !errors.As(last, &e) || e.Reason != egress.ReasonExecutorLost {
 		t.Fatalf("body %q end %v", got, last)
+	}
+}
+
+// Ready treats an online or reconnecting (in-grace) computer with HTTP relay as
+// ready, and refuses offline, revoked, unowned, or relay-less computers.
+func TestMachineReady(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    machinedomain.StatusView
+		statusErr error
+		wantOK    bool
+		want      egress.Reason
+	}{
+		{
+			name:   "online with relay",
+			status: machinedomain.StatusView{Presence: machinedomain.PresenceOnline, Capabilities: machinedomain.Capabilities{HTTPRelay: true}},
+			wantOK: true, want: egress.ReasonReady,
+		},
+		{
+			name:   "reconnecting with relay",
+			status: machinedomain.StatusView{Presence: machinedomain.PresenceReconnecting, Capabilities: machinedomain.Capabilities{HTTPRelay: true}},
+			wantOK: true, want: egress.ReasonReady,
+		},
+		{
+			name:   "reconnecting without relay",
+			status: machinedomain.StatusView{Presence: machinedomain.PresenceReconnecting},
+			wantOK: false, want: egress.ReasonMachineNoRelay,
+		},
+		{
+			name:   "offline",
+			status: machinedomain.StatusView{Presence: machinedomain.PresenceOffline, Capabilities: machinedomain.Capabilities{HTTPRelay: true}},
+			wantOK: false, want: egress.ReasonMachineOffline,
+		},
+		{
+			name:   "revoked",
+			status: machinedomain.StatusView{Presence: machinedomain.PresenceRevoked, Capabilities: machinedomain.Capabilities{HTTPRelay: true}},
+			wantOK: false, want: egress.ReasonMachineRevoked,
+		},
+		{
+			name:      "not owner",
+			statusErr: machinedomain.ErrNotOwner,
+			wantOK:    false, want: egress.ReasonMachineRevoked,
+		},
+		{
+			name:      "lookup error",
+			statusErr: errors.New("store down"),
+			wantOK:    false, want: egress.ReasonMachineOffline,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewMachineSender(&fakeMachines{status: tc.status, statusErr: tc.statusErr}, machineGuard, fixedClock{})
+			got := s.Ready(context.Background(), machineTarget())
+			if got.OK != tc.wantOK || got.Reason != tc.want {
+				t.Fatalf("Ready = %+v, want OK=%v Reason=%q", got, tc.wantOK, tc.want)
+			}
+		})
 	}
 }

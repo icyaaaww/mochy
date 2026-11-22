@@ -99,15 +99,17 @@ func DirectReadiness() Readiness { return Ready() }
 
 // MachineStatus is the machine context's snapshot; egress does not own it.
 type MachineStatus struct {
-	Online, Revoked, HasHttpRelay bool
+	Online, Reconnecting, Revoked, HasHttpRelay bool
 }
 
-// MachineReadiness checks Revoked, then Online, then HasHttpRelay.
+// MachineReadiness checks Revoked, then Online or Reconnecting, then HasHttpRelay.
+// A reconnecting machine is within its reconnect grace window, which the relay
+// waits out before giving up.
 func MachineReadiness(m MachineStatus) Readiness {
 	switch {
 	case m.Revoked:
 		return NotReady(ReasonMachineRevoked, "")
-	case !m.Online:
+	case !m.Online && !m.Reconnecting:
 		return NotReady(ReasonMachineOffline, "")
 	case !m.HasHttpRelay:
 		return NotReady(ReasonMachineNoRelay, "")

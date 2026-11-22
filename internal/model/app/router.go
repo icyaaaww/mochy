@@ -34,12 +34,10 @@ func NewRouter(routes RouteSource, states RouteRepo, sender egress.Sender, model
 }
 
 // resolve loads the route inputs, asks Ready once per distinct location
-// (D-model-app-3) and resolves the candidates. An empty model is the
-// deployment default model when defaults are configured; the model
-// resolved is returned. call says the route is for a call rather than a
-// preview (readiness).
+// and resolves the candidates. An empty model is the deployment default model
+// when defaults are configured; the model resolved is returned.
 func (r *Router) resolve(ctx context.Context, owner kernel.OwnerID, model domain.ModelID, branch kernel.BranchID,
-	want kernel.ThinkingLevel, call bool) (domain.Route, RouteInputs, domain.ModelID, error) {
+	want kernel.ThinkingLevel) (domain.Route, RouteInputs, domain.ModelID, error) {
 	if model == "" && r.opts.defaults != nil {
 		var err error
 		if model, err = r.opts.defaults.DefaultModel(ctx, owner); err != nil {
@@ -68,7 +66,7 @@ func (r *Router) resolve(ctx context.Context, owner kernel.OwnerID, model domain
 		if _, done := ready[loc]; done {
 			continue
 		}
-		if ready[loc], err = r.readiness(ctx, owner, loc, call); err != nil {
+		if ready[loc], err = r.readiness(ctx, owner, loc); err != nil {
 			return domain.Route{}, in, model, err
 		}
 	}
@@ -77,24 +75,23 @@ func (r *Router) resolve(ctx context.Context, owner kernel.OwnerID, model domain
 	return route, in, model, err
 }
 
-// readiness is the location's verdict. A client (browser) channel is
-// never ready: no browser executor sends from this server, so the channel
-// is skipped and the next one serves, its stored mode kept; so is a
-// machine channel with no computer chosen. A call tries a machine channel
-// whatever its computer's state now: the send waits for a computer
-// reconnecting or starting up, and a computer that cannot send moves the
-// call on with a fallback the user sees. A preview shows what the
-// computer can do now.
-func (r *Router) readiness(ctx context.Context, owner kernel.OwnerID, loc domain.Location, call bool) (domain.Readiness, error) {
+// readiness is the location's verdict for both previews and calls. A client
+// (browser) channel is never ready: no browser executor sends from this server,
+// so the channel is skipped and the next one serves, its stored mode kept; so
+// is a machine channel with no computer chosen. Bound machine channels ask
+// sender.Ready: online computers and reconnecting computers still within grace
+// are ready, while offline, revoked, or relay-less ones are skipped.
+func (r *Router) readiness(ctx context.Context, owner kernel.OwnerID, loc domain.Location) (domain.Readiness, error) {
 	switch {
 	case loc.Kind == egress.LocationBrowser:
 		return domain.Readiness{Skip: domain.SkipClientUnavailable}, nil
 	case loc.Unbound():
 		return domain.Readiness{Skip: domain.SkipMachineUnavailable}, nil
-	case loc.Kind == egress.LocationMachine && call:
-		return domain.Readiness{Ready: true}, nil
 	}
 	v := r.sender.Ready(ctx, targetOf(loc, owner, nil))
+	if ctx.Err() != nil {
+		return domain.Readiness{}, context.Cause(ctx)
+	}
 	switch {
 	case v.OK:
 		return domain.Readiness{Ready: true}, nil
@@ -145,7 +142,7 @@ func hopsOf(hs []domain.Hop) []PreviewHop {
 // ErrNoReadyCandidate.
 func (r *Router) Preview(ctx context.Context, owner kernel.OwnerID, model domain.ModelID,
 	thinking kernel.ThinkingLevel) (Preview, error) {
-	route, in, _, err := r.resolve(ctx, owner, model, "", thinking, false)
+	route, in, _, err := r.resolve(ctx, owner, model, "", thinking)
 	var nr *domain.NoReadyError
 	if errors.As(err, &nr) {
 		t := domain.ResolveThinking(thinking, in.Model.Thinking())

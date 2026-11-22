@@ -22,9 +22,25 @@ type CallError struct {
 	Err       error
 }
 
-// noChannel is a route with no channel to call, bound or ready.
+// noChannel is a route with no channel to call, bound or ready. When at least
+// one bound computer channel was skipped as unavailable (and nothing else is
+// ready), it reports machine_unavailable; only unbound machine channels or
+// other skip reasons stay no_model_channel.
 func noChannel(err error) *CallError {
+	var nr *domain.NoReadyError
+	if errors.As(err, &nr) && hasBoundMachineUnavailable(nr.Hops) {
+		return &CallError{Kind: agui.FailureMachineUnavailable, Err: err}
+	}
 	return &CallError{Kind: agui.FailureNoModelChannel, Err: err}
+}
+
+func hasBoundMachineUnavailable(hops []domain.Hop) bool {
+	for _, h := range hops {
+		if !h.Location.Unbound() && h.Reason == domain.SkipMachineUnavailable {
+			return true
+		}
+	}
+	return false
 }
 
 // startError is a chain that cannot start: a switch to a provider with no
