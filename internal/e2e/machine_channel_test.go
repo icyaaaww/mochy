@@ -65,10 +65,11 @@ func configureMachineThenServer(c *client, upMachine *fakeoai.Server, machine st
 // The branch's first channel sends from the user's computer and the second
 // from the server. The computer drops in the middle of a streamed model
 // call: that path is given up, its channel is not blamed, and the next
-// channel serves the run. Once the computer is back the next run starts on
-// the first channel again and is served there. The first channel was
-// already suspect, so the call spends its short budget and gives the path
-// up without the full retry curve.
+// channel serves the run. Once the computer is back, a new run within the
+// default cache stickiness window stays on the server channel, and with
+// stickiness disabled it starts on the first channel again. The first
+// channel was already suspect, so the call spends its short budget and
+// gives the path up without the full retry curve.
 func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 	if !supported() {
 		t.Skip("the mochy client runs commands on darwin and linux only")
@@ -129,6 +130,9 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 		t.Fatal("the mark run did not blame the machine channel")
 	}
 
+	// Turn off stickiness for the mid-run disconnect probe so this run starts
+	// on the machine channel despite the earlier fallback to the server.
+	s.call(http.MethodPut, "/routing-policy", map[string]any{"sticky_ttl_sec": 0}, http.StatusOK, nil)
 	gate := fakeoai.NewGate()
 	t.Cleanup(gate.Release)
 	upHome.Enqueue(fakeoai.Reply{Content: []string{"never sent"}, Hold: gate, HoldBefore: 0})
@@ -153,10 +157,27 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 		t.Fatalf("the failed path blamed the machine channel at %d; the mark run's record was %d", got, blamed)
 	}
 
-	// Back, the computer is usable again; a new run starts from the top of
-	// the chain, on its channel: the failed path blamed no channel.
+	// Back, the computer is usable again. With default stickiness enabled, a
+	// follow-up within the cache TTL stays on the server channel.
 	pc.proxy.online(s.addr())
 	eventually(t, "the computer online again", func() bool { return s.online(pc.id) })
+	s.call(http.MethodPut, "/routing-policy", map[string]any{"sticky_ttl_sec": 300}, http.StatusOK, nil)
+	upServer.Enqueue(fakeoai.Text("sticky server"))
+	sticky := s.send(mark.Branch, preset, "sticky")
+	stickyGot := s.follow(sticky.Exec, "").toEndBy(t, time.Now().Add(2*time.Minute))
+	if end := stickyGot[len(stickyGot)-1]; end.Type != "RUN_FINISHED" || text(stickyGot) != "sticky server" {
+		t.Fatalf("the sticky run ended with %s, text %q", end.Raw, text(stickyGot))
+	}
+	if n := len(upHome.ChatRequests()); n != 1 {
+		t.Fatalf("the machine channel was called %d times during sticky window, want once", n)
+	}
+	if n := len(upServer.ChatRequests()); n != 3 {
+		t.Fatalf("the server channel was called %d times, want three times", n)
+	}
+
+	// With stickiness disabled, the next run starts from the top of the chain,
+	// on the computer's channel: the failed path blamed no channel.
+	s.call(http.MethodPut, "/routing-policy", map[string]any{"sticky_ttl_sec": 0}, http.StatusOK, nil)
 	upHome.Enqueue(fakeoai.Text("machine again"))
 	again := s.send(mark.Branch, preset, "again")
 	got := s.follow(again.Exec, "").toEndBy(t, time.Now().Add(2*time.Minute))
@@ -166,10 +187,10 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 	if n := len(upHome.ChatRequests()); n != 2 {
 		t.Fatalf("the machine channel was called %d times, want twice", n)
 	}
-	if n := len(upServer.ChatRequests()); n != 2 {
-		t.Fatalf("the server channel was called %d times, want twice", n)
+	if n := len(upServer.ChatRequests()); n != 3 {
+		t.Fatalf("the server channel was called %d times, want three times", n)
 	}
-	if got := texts(s.history(mark.Branch)); got != "mark|marked|go|server reply|again|machine again" {
+	if got := texts(s.history(mark.Branch)); got != "mark|marked|go|server reply|sticky|sticky server|again|machine again" {
 		t.Fatalf("history = %q", got)
 	}
 }

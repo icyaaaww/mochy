@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	egressdomain "github.com/mochyai/mochy/internal/egress/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -61,6 +63,51 @@ func TestPreviewQuery(t *testing.T) {
 	}
 	if p.Thinking != kernel.ThinkingHigh || len(p.Skipped) != 1 || p.Skipped[0].Channel != "ch_1" {
 		t.Fatalf("preview = %+v", p)
+	}
+}
+
+func TestPreviewBranchQuerySticky(t *testing.T) {
+	f := newFakes()
+	scope := domain.OwnerScope("own_alice")
+	f.seedChannel(t, scope, "ch_1", 1, domain.StateEnabled)
+	f.seedChannel(t, scope, "ch_2", 1, domain.StateEnabled)
+	f.seedModel("mdl_1", scope, 1,
+		domain.ModelBinding{Channel: "ch_1", Upstream: "u1"},
+		domain.ModelBinding{Channel: "ch_2", Upstream: "u2"})
+	f.routes.routes = map[kernel.BranchID]*domain.RouteState{
+		"br_1": {
+			Model:    "mdl_1",
+			Run:      "run_prev",
+			Channel:  domain.ChannelRef{ID: "ch_2", Upstream: "u2"},
+			ServedAt: time.Now(),
+		},
+	}
+
+	// Without branch: original order, sticky and sticky_expires_in_ms omitted.
+	w := do(t, f.handler(), alice, "GET", "/models/mdl_1/route-preview", "")
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"sticky"`) || strings.Contains(w.Body.String(), `"sticky_expires_in_ms"`) {
+		t.Fatalf("without branch: %d %s", w.Code, w.Body.String())
+	}
+	var plain previewJSON
+	if err := json.Unmarshal(w.Body.Bytes(), &plain); err != nil || len(plain.Hops) != 2 || plain.Hops[0].Channel != "ch_1" {
+		t.Fatalf("without branch parsed = %+v, err = %v", plain, err)
+	}
+
+	// With branch: sticky fallback channel promoted to front with sticky=true and positive sticky_expires_in_ms.
+	w = do(t, f.handler(), alice, "GET", "/models/mdl_1/route-preview?branch=br_1", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("with branch: %d %s", w.Code, w.Body.String())
+	}
+	c := f.routes.last()
+	if c.arg != [2]any{domain.ModelID("mdl_1"), kernel.BranchID("br_1")} {
+		t.Fatalf("load arg = %+v", c.arg)
+	}
+	var sticky previewJSON
+	if err := json.Unmarshal(w.Body.Bytes(), &sticky); err != nil || len(sticky.Hops) != 2 ||
+		sticky.Hops[0].Channel != "ch_2" || !sticky.Hops[0].Sticky ||
+		sticky.Hops[0].StickyExpiresInMs <= 0 || sticky.Hops[0].StickyExpiresInMs > 300000 ||
+		sticky.Hops[1].Channel != "ch_1" || sticky.Hops[1].Sticky || sticky.Hops[1].StickyExpiresInMs != 0 {
+		t.Fatalf("with branch parsed = %+v, body = %s", sticky, w.Body.String())
 	}
 }
 

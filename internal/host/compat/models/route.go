@@ -12,11 +12,13 @@ import (
 )
 
 type hopOut struct {
-	ProviderID    string `json:"provider_id"`
-	ProviderName  string `json:"provider_name"`
-	ExecutionMode string `json:"execution_mode"`
-	Available     bool   `json:"available"`
-	Reason        string `json:"reason,omitempty"`
+	ProviderID        string `json:"provider_id"`
+	ProviderName      string `json:"provider_name"`
+	ExecutionMode     string `json:"execution_mode"`
+	Available         bool   `json:"available"`
+	Reason            string `json:"reason,omitempty"`
+	Sticky            bool   `json:"sticky,omitempty"`
+	StickyExpiresInMs int64  `json:"sticky_expires_in_ms,omitempty"`
 }
 
 // modeOf is the old execution_mode of a location.
@@ -53,7 +55,13 @@ func (d *deps) route(w http.ResponseWriter, r *http.Request) {
 		d.internal(w, r, err)
 		return
 	}
-	p, err := d.router.Preview(r.Context(), owner, v.ID, "")
+	var branch kernel.BranchID
+	if sid := r.URL.Query().Get("session_id"); sid != "" {
+		if b, parseErr := kit.Session(sid); parseErr == nil {
+			branch = b
+		}
+	}
+	p, err := d.router.Preview(r.Context(), owner, v.ID, branch, "")
 	if err != nil && !errors.Is(err, domain.ErrNoCandidate) {
 		d.internal(w, r, err)
 		return
@@ -61,7 +69,7 @@ func (d *deps) route(w http.ResponseWriter, r *http.Request) {
 	for _, h := range p.Hops {
 		if shown(h) {
 			hops = append(hops, hopOut{ProviderID: h.Key, ProviderName: h.Name, ExecutionMode: modeOf(h.Location.Kind),
-				Available: h.Available, Reason: string(h.Reason)})
+				Available: h.Available, Reason: string(h.Reason), Sticky: h.Sticky, StickyExpiresInMs: h.StickyExpiresInMs})
 		}
 	}
 	kit.JSON(w, http.StatusOK, map[string][]hopOut{"hops": hops})
@@ -87,7 +95,7 @@ func (d *deps) thinking(w http.ResponseWriter, r *http.Request) {
 	case !v.Caps.Thinking.FollowsFamily():
 		levels = append(levels, v.Caps.Thinking.Levels...)
 	default:
-		p, err := d.router.Preview(r.Context(), owner, v.ID, "")
+		p, err := d.router.Preview(r.Context(), owner, v.ID, "", "")
 		if err != nil && !errors.Is(err, domain.ErrNoCandidate) {
 			d.internal(w, r, err)
 			return

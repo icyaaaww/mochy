@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -112,13 +113,15 @@ type PreviewCandidate struct {
 // PreviewHop is one binding in try order with its channel's name and
 // client key, usable or with the reason it is not.
 type PreviewHop struct {
-	Channel   domain.ChannelID
-	Key       string
-	Name      string
-	Upstream  string
-	Location  domain.Location
-	Available bool
-	Reason    domain.SkipReason
+	Channel           domain.ChannelID
+	Key               string
+	Name              string
+	Upstream          string
+	Location          domain.Location
+	Available         bool
+	Reason            domain.SkipReason
+	Sticky            bool
+	StickyExpiresInMs int64
 }
 
 type Preview struct {
@@ -137,12 +140,53 @@ func hopsOf(hs []domain.Hop) []PreviewHop {
 	return out
 }
 
+func stickyExpiresInMs(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	return int64((d + time.Millisecond - 1) / time.Millisecond)
+}
+
+// promotePreview moves the at-th available hop (and candidate[at]) to the
+// front of the preview and marks whether it was selected by cache stickiness.
+func promotePreview(p *Preview, at int, sticky bool, stickyRemaining time.Duration) {
+	avail := -1
+	hopIdx := -1
+	for i := range p.Hops {
+		if !p.Hops[i].Available {
+			continue
+		}
+		avail++
+		if avail == at {
+			hopIdx = i
+			break
+		}
+	}
+	if hopIdx < 0 {
+		return
+	}
+	p.Hops[hopIdx].Sticky = sticky
+	if sticky {
+		p.Hops[hopIdx].StickyExpiresInMs = stickyExpiresInMs(stickyRemaining)
+	}
+	chosenHop := p.Hops[hopIdx]
+	copy(p.Hops[1:hopIdx+1], p.Hops[0:hopIdx])
+	p.Hops[0] = chosenHop
+
+	if at < len(p.Candidates) {
+		chosenCand := p.Candidates[at]
+		copy(p.Candidates[1:at+1], p.Candidates[0:at])
+		p.Candidates[0] = chosenCand
+	}
+}
+
 // Preview shows the candidates from the top, where a call's chain starts.
-// When every channel is skipped it returns the skipped list, not
-// ErrNoReadyCandidate.
+// When branch is non-empty, it reflects that branch's active cache stickiness
+// or manual channel selection. When every channel is skipped it returns the
+// skipped list, not ErrNoReadyCandidate.
 func (r *Router) Preview(ctx context.Context, owner kernel.OwnerID, model domain.ModelID,
-	thinking kernel.ThinkingLevel) (Preview, error) {
-	route, in, _, err := r.resolve(ctx, owner, model, "", thinking)
+	branch kernel.BranchID, thinking kernel.ThinkingLevel) (Preview, error) {
+	route, in, resolvedModel, err := r.resolve(ctx, owner, model, branch, thinking)
 	var nr *domain.NoReadyError
 	if errors.As(err, &nr) {
 		t := domain.ResolveThinking(thinking, in.Model.Thinking())
@@ -155,6 +199,16 @@ func (r *Router) Preview(ctx context.Context, owner kernel.OwnerID, model domain
 	for _, c := range route.Candidates {
 		p.Candidates = append(p.Candidates, PreviewCandidate{Channel: c.Channel, Upstream: c.Upstream,
 			Format: c.Format, Location: c.Location})
+	}
+	if branch != "" && len(route.Candidates) > 0 && in.Route != nil {
+		st, serr := domain.StartChain(route.Candidates, in.Route, domain.Caller{
+			Model:  resolvedModel,
+			Manual: in.Manual,
+			Now:    r.opts.clock.Now(),
+		})
+		if serr == nil && st.At > 0 {
+			promotePreview(&p, st.At, st.Sticky, st.StickyRemaining)
+		}
 	}
 	return p, nil
 }

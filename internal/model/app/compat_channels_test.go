@@ -132,7 +132,7 @@ func TestPreviewMatchesResolution(t *testing.T) {
 		m = bind(t, e, o, m, sc.ID, "gpt-4")
 		m = bind(t, e, o, m, disabled.ID, "gpt-4")
 
-		p, err := e.router.Preview(ctx, o, m.ID, "")
+		p, err := e.router.Preview(ctx, o, m.ID, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +167,7 @@ func TestPreviewMatchesResolution(t *testing.T) {
 
 		// Online, the machine channel is the first again.
 		e.machines.online = map[kernel.MachineID]bool{"mach-1": true}
-		if p, _ := e.router.Preview(ctx, o, m.ID, ""); !p.Hops[0].Available {
+		if p, _ := e.router.Preview(ctx, o, m.ID, "", ""); !p.Hops[0].Available {
 			t.Fatalf("online machine: %+v", p.Hops)
 		}
 		e.machines.online = nil
@@ -178,10 +178,10 @@ func TestPreviewMatchesResolution(t *testing.T) {
 		if _, err = e.channels.SetEnabled(ctx, scope, sc.ID, sc.Version, false); err != nil {
 			t.Fatal(err)
 		}
-		if p, err := e.router.Preview(ctx, o, m.ID, ""); err != nil || len(p.Candidates) != 0 || len(p.Skipped) != 3 {
+		if p, err := e.router.Preview(ctx, o, m.ID, "", ""); err != nil || len(p.Candidates) != 0 || len(p.Skipped) != 3 {
 			t.Fatalf("all skipped: %+v %v", p, err)
 		}
-		if _, err := e.router.Preview(ctx, newOwner(), m.ID, ""); !errors.Is(err, app.ErrNotFound) {
+		if _, err := e.router.Preview(ctx, newOwner(), m.ID, "", ""); !errors.Is(err, app.ErrNotFound) {
 			t.Fatalf("foreign preview: %v", err)
 		}
 

@@ -43,6 +43,7 @@ type head struct {
 // io.EOF itself: an error that wraps one is a failure (a dropped
 // connection, as the Gemini client reports it).
 func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.StreamReader[*schema.Message], head, error) {
+	a.startedAt = a.c.r.opts.clock.Now()
 	stop := a.responseTimer(false)
 	in, err := a.client.Stream(ctx, a.input, opts...)
 	if err != nil {
@@ -92,7 +93,7 @@ func (a *attempt) pump(ctx context.Context, in *schema.StreamReader[*schema.Mess
 		}
 		if err == io.EOF {
 			a.ended()
-			a.c.served(ctx, a.cand)
+			a.c.served(ctx, a.cand, a.startedAt)
 			u = billable(u)
 			a.finish(ctx, usageFrom(&u))
 			if reported {

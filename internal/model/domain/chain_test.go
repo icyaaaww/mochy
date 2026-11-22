@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 )
 
 func abc() []Candidate {
@@ -164,5 +165,152 @@ func TestSwitched(t *testing.T) {
 	}
 	if again := got.Switched("k3", ""); !slices.Equal(again.Failed, healthKeys(cs, 0, 1)) {
 		t.Fatalf("switched twice: %v", again.Failed)
+	}
+}
+
+func TestStartChainSticky(t *testing.T) {
+	t0 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	withTTL := func(ttls ...time.Duration) []Candidate {
+		cs := abc()
+		for i, ttl := range ttls {
+			cs[i].Policy.StickyTTL = ttl
+		}
+		return cs
+	}
+
+	defaultCS := withTTL(5*time.Minute, 5*time.Minute, 30*time.Minute)
+
+	for _, tc := range []struct {
+		name   string
+		cs     []Candidate
+		state  *RouteState
+		caller Caller
+		at     int
+		sticky bool
+		rem    time.Duration
+		gone   bool
+		err    error
+	}{
+		{
+			name:   "within TTL sticks to non-primary channel",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1]), ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(4*time.Minute + 59*time.Second)},
+			at:     1,
+			sticky: true,
+			rem:    time.Second,
+		},
+		{
+			name:   "at exact TTL boundary falls back to top",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1]), ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(5 * time.Minute)},
+			at:     0,
+		},
+		{
+			name:   "past TTL falls back to top",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1]), ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(10 * time.Minute)},
+			at:     0,
+		},
+		{
+			name:   "per-channel longer TTL honored",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[2]), ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(20 * time.Minute)},
+			at:     2,
+			sticky: true,
+			rem:    10 * time.Minute,
+		},
+		{
+			name:   "zero StickyTTL disables stickiness",
+			cs:     withTTL(5*time.Minute, 0, 5*time.Minute),
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1]), ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(time.Second)},
+			at:     0,
+		},
+		{
+			name:   "zero ServedAt falls back to top",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1])},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(time.Second)},
+			at:     0,
+		},
+		{
+			name:   "failed run state never sticks",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1]), Failed: healthKeys(defaultCS, 0), ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(time.Second)},
+			at:     0,
+		},
+		{
+			name:   "unavailable sticky channel falls back silently without Gone",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: ChannelRef{ID: "X", Key: "kX"}, ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(time.Second)},
+			at:     0,
+			gone:   false,
+		},
+		{
+			name:   "unavailable sticky channel with no candidates returns ErrNoReadyCandidate",
+			cs:     nil,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: ChannelRef{ID: "X", Key: "kX"}, ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(time.Second)},
+			err:    ErrNoReadyCandidate,
+		},
+		{
+			name:   "different model does not stick",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "other", Run: "r1", Channel: refOf(defaultCS[1]), ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(time.Second)},
+			at:     0,
+		},
+		{
+			name:   "clock rollback does not stick",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1]), ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(-time.Second)},
+			at:     0,
+		},
+		{
+			name:   "same run takeover keeps own behavior without Sticky flag",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1]), ServedAt: t0},
+			caller: Caller{Run: "r1", Model: "m", Now: t0.Add(time.Second)},
+			at:     1,
+			sticky: false,
+		},
+		{
+			name:   "manual mode keeps manual behavior without Sticky flag",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1]), ServedAt: t0},
+			caller: Caller{Run: "r2", Model: "m", Manual: true, Now: t0.Add(time.Hour)},
+			at:     1,
+			sticky: false,
+		},
+		{
+			name:   "stale switch recorded for another continue does not stick",
+			cs:     defaultCS,
+			state:  &RouteState{Model: "m", Run: "r1", Admit: "k1", Channel: refOf(defaultCS[1]), Switch: true, Target: "kC"},
+			caller: Caller{Run: "r2", Admit: "k2", Model: "m", Now: t0.Add(time.Second)},
+			at:     0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := StartChain(tc.cs, tc.state, tc.caller)
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("err = %v, want %v", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.At != tc.at || st.Sticky != tc.sticky || st.StickyRemaining != tc.rem || (st.Gone != nil) != tc.gone || st.Chosen || len(st.Failed) != 0 {
+				t.Fatalf("start = %+v, want at=%d sticky=%v rem=%v gone=%v", st, tc.at, tc.sticky, tc.rem, tc.gone)
+			}
+		})
 	}
 }

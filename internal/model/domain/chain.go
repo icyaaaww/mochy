@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -56,6 +57,10 @@ type RouteState struct {
 	// Channel and Failed, or on Target, a client key.
 	Switch bool
 	Target string
+	// ServedAt is when a non-primary channel last started serving a
+	// successful call on this branch; zero when the primary channel served
+	// or the last run failed without serving.
+	ServedAt time.Time
 }
 
 // Switched is where a continue with a switch away from s starts, admitted
@@ -72,23 +77,28 @@ func (s RouteState) Switched(admit, target string) *RouteState {
 }
 
 // Caller is who starts a chain: the call's run, the admit key it was
-// admitted under, its catalog model, and whether its owner switches
-// channels by hand.
+// admitted under, its catalog model, whether its owner switches channels by
+// hand, and the current time for evaluating cache stickiness.
 type Caller struct {
 	Run    kernel.RunID
 	Admit  string
 	Model  ModelID
 	Manual bool
+	Now    time.Time
 }
 
 // Start is where a call starts: At indexes the candidates; Failed are the
 // spent HealthKeys it carries; Gone is the recorded channel when it can
-// no longer serve.
+// no longer serve; Sticky reports that a new automatic run stayed on a
+// non-primary channel within its cache TTL, with StickyRemaining giving the
+// time left before that window expires.
 type Start struct {
-	At     int
-	Failed map[string]bool
-	Chosen bool
-	Gone   *ChannelRef
+	At              int
+	Failed          map[string]bool
+	Chosen          bool
+	Gone            *ChannelRef
+	Sticky          bool
+	StickyRemaining time.Duration
 }
 
 // ChannelGoneError: the channel the branch recorded can no longer serve
@@ -116,13 +126,15 @@ func IndexOf(cs []Candidate, ref ChannelRef) int {
 }
 
 // StartChain is where a call of c starts on cs, the candidates from the
-// top, given the branch's recorded state s (nil for none). A new run
-// switching by itself starts from the top. Its own run (taken over, or the
-// continue the state was recorded for) starts on the recorded channel and
-// carries the spent ones; a manual run stays on the recorded channel. A
-// switch starts past the spent channels or on its target, which the user
-// chose. A recorded channel that can no longer serve is Gone, and the call
-// starts from the top; with every channel spent the chain starts over.
+// top, given the branch's recorded state s (nil for none). A new automatic
+// run stays on a recently served non-primary channel while its cache TTL
+// holds (Sticky=true), and otherwise starts silently from the top. Its own
+// run (taken over, or the continue the state was recorded for) starts on the
+// recorded channel and carries the spent ones; a manual run stays on the
+// recorded channel. A switch starts past the spent channels or on its
+// target, which the user chose. A recorded channel that can no longer serve
+// is Gone, and the call starts from the top; with every channel spent the
+// chain starts over.
 func StartChain(cs []Candidate, s *RouteState, c Caller) (Start, error) {
 	own := s != nil && (s.Run != "" && s.Run == c.Run || s.Admit != "" && s.Admit == c.Admit)
 	if s != nil && s.Switch && !own {
@@ -132,7 +144,16 @@ func StartChain(cs []Candidate, s *RouteState, c Caller) (Start, error) {
 		s = &cp
 	}
 	if s != nil && !s.Switch && (s.Model != c.Model || !own && !c.Manual) {
-		// Another model's chain, or a new run that switches by itself.
+		// Another model's chain, or a new automatic run. Within the recorded
+		// channel's cache TTL, keep serving on it; otherwise silently fall
+		// back to the top without reporting Gone.
+		if s.Model == c.Model && !own && !c.Manual && len(s.Failed) == 0 && !s.ServedAt.IsZero() {
+			if at := IndexOf(cs, s.Channel); at >= 0 {
+				if ttl := cs[at].Policy.StickyTTL; ttl > 0 && !c.Now.Before(s.ServedAt) && c.Now.Sub(s.ServedAt) < ttl {
+					return Start{At: at, Failed: map[string]bool{}, Sticky: true, StickyRemaining: ttl - c.Now.Sub(s.ServedAt)}, nil
+				}
+			}
+		}
 		s = nil
 	}
 	st := Start{At: -1, Failed: map[string]bool{}}

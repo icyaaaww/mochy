@@ -148,7 +148,7 @@ func TestConcurrentCallsShareHealth(t *testing.T) {
 			t.Fatalf("served requests=%d", len(b.Requests()))
 		}
 		healthy.Store(true)
-		clock.AdvanceTo(at.Add(time.Second))
+		clock.AdvanceTo(at.Add(domain.DefaultRoutingPolicy().StickyTTL))
 		spec := specs[0]
 		spec.Run = "healing"
 		spec.Root = spec.Run

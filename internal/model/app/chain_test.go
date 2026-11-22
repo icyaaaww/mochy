@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
@@ -412,4 +414,418 @@ func wantNoChannel(t *testing.T, err error) {
 	if !errors.As(err, &ce) || ce.FailureKind() != agui.FailureNoModelChannel || ce.Retryable() {
 		t.Fatalf("err = %#v, want a CallError of kind no_model_channel", err)
 	}
+}
+
+func TestStickyFallbackWithinTTLSlidingAndExpiry(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	clock := logicalclock.New(t0)
+	e := newBindEnv(t, "a", "b")
+	e.router.opts.clock = clock
+	e.sender.script["a"] = failing(11, 503, overloaded)
+
+	// Run 1 falls back from a to b and records ServedAt = t0.
+	if _, err := e.run(t, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.states.route("b1"); s == nil || s.Channel.ID != "b" || !s.ServedAt.Equal(t0) {
+		t.Fatalf("after fallback run 1: route = %+v, want b at %v", s, t0)
+	}
+
+	// Run 2 at t0+4m (< 5m TTL): sticks to b without calling a, refreshes ServedAt.
+	t1 := t0.Add(4 * time.Minute)
+	clock.AdvanceTo(t1)
+	e.spec.Run, e.spec.Admit = "run-2", "k2"
+	beforeA := e.sender.count("a")
+	if _, err := e.run(t, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.sender.count("a") != beforeA || e.sender.count("b") != 2 {
+		t.Fatalf("run 2 counts a=%d (before %d) b=%d", e.sender.count("a"), beforeA, e.sender.count("b"))
+	}
+	if s := e.states.route("b1"); s == nil || s.Channel.ID != "b" || !s.ServedAt.Equal(t1) {
+		t.Fatalf("after sticky run 2: route = %+v, want b at %v", s, t1)
+	}
+
+	// Run 3 at t0+8m (4m after Run 2): sliding window keeps b sticky.
+	t2 := t0.Add(8 * time.Minute)
+	clock.AdvanceTo(t2)
+	e.spec.Run, e.spec.Admit = "run-3", "k3"
+	if _, err := e.run(t, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if e.sender.count("a") != beforeA || e.sender.count("b") != 3 {
+		t.Fatalf("run 3 counts a=%d (before %d) b=%d", e.sender.count("a"), beforeA, e.sender.count("b"))
+	}
+
+	// Run 4 at t2+5m (expired): returns to primary a and clears ServedAt.
+	clock.AdvanceTo(t2.Add(5 * time.Minute))
+	e.spec.Run, e.spec.Admit = "run-4", "k4"
+	if _, err := e.run(t, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.sender.count("a") != beforeA+1 {
+		t.Fatalf("expired run 4 did not return to a: count=%d", e.sender.count("a"))
+	}
+	if s := e.states.route("b1"); s == nil || s.Channel.ID != "a" || !s.ServedAt.IsZero() {
+		t.Fatalf("after primary run 4: route = %+v, want a with zero ServedAt", s)
+	}
+}
+
+func TestStickyPrimaryZeroExtraWritesAndRespectsReorder(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	clock := logicalclock.New(t0)
+	e := newBindEnv(t, "a", "b")
+	e.router.opts.clock = clock
+
+	// Multi-round run on healthy primary writes SaveRoute once on round 1 and 0 times later.
+	b, err := e.router.Bind(context.Background(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if e.states.saves != 1 {
+		t.Fatalf("round 1 saves = %d, want 1", e.states.saves)
+	}
+	if s := e.states.route("b1"); s == nil || !s.ServedAt.IsZero() {
+		t.Fatalf("primary route must have zero ServedAt: %+v", s)
+	}
+	clock.AdvanceTo(t0.Add(time.Minute))
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	if e.states.saves != 1 {
+		t.Fatalf("round 2 on primary added writes: saves = %d, want 1", e.states.saves)
+	}
+
+	// Reordering to [b, a] immediately routes the next run to b.
+	e.routes.order = []domain.ChannelID{"b", "a"}
+	e.spec.Run, e.spec.Admit = "run-2", "k2"
+	if _, err := e.run(t, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.sender.count("b") != 1 {
+		t.Fatalf("after reorder b count = %d, want 1", e.sender.count("b"))
+	}
+
+	// Promoting a previously-sticky channel to #1 clears its stale ServedAt on serve.
+	e.states.routes["b1"] = domain.RouteState{Model: "m1", Run: "run-2", Channel: ref("b"), ServedAt: t0.Add(time.Minute)}
+	clock.AdvanceTo(t0.Add(2 * time.Minute))
+	e.spec.Run, e.spec.Admit = "run-3", "k3"
+	if _, err := e.run(t, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.states.route("b1"); s == nil || s.Channel.ID != "b" || !s.ServedAt.IsZero() {
+		t.Fatalf("promoted primary must clear ServedAt: %+v", s)
+	}
+	e.routes.order = []domain.ChannelID{"a", "b"}
+	e.spec.Run, e.spec.Admit = "run-4", "k4"
+	if _, err := e.run(t, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.sender.channels(); got[len(got)-1] != "a" {
+		t.Fatalf("after demoting b back, last channel = %s, want a", got[len(got)-1])
+	}
+}
+
+func TestStickyOfflineMachineSkipRefreshesEveryRound(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	clock := logicalclock.New(t0)
+	e := newBindEnv(t, "pc", "srv")
+	e.router.opts.clock = clock
+	e.routes.policy = &domain.RoutingPolicy{StickyTTL: 30 * time.Second}
+	e.onMachine("m-1", "pc")
+	e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
+
+	b, err := e.router.Bind(context.Background(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Round 1 at t0: pc skipped (higherHopSkipped), srv at At=0 writes ServedAt=t0.
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.states.route("b1"); s == nil || s.Channel.ID != "srv" || !s.ServedAt.Equal(t0) || e.states.saves != 1 {
+		t.Fatalf("round 1: route=%+v saves=%d", s, e.states.saves)
+	}
+
+	// Round 2 at t0+10s: refreshes ServedAt immediately (no premature expiry with a 30s TTL).
+	t2 := t0.Add(10 * time.Second)
+	clock.AdvanceTo(t2)
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if e.states.saves != 2 || !e.states.route("b1").ServedAt.Equal(t2) {
+		t.Fatalf("round 2 should refresh immediately: route=%+v saves=%d", e.states.route("b1"), e.states.saves)
+	}
+
+	// Round 3 at t0+25s: slides ServedAt forward to t0+25s.
+	t3 := t0.Add(25 * time.Second)
+	clock.AdvanceTo(t3)
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	if e.states.saves != 3 || !e.states.route("b1").ServedAt.Equal(t3) {
+		t.Fatalf("round 3 should refresh: route=%+v saves=%d", e.states.route("b1"), e.states.saves)
+	}
+
+	// Machine returns online; Run 2 at t0+40s (15s after Round 3, >30s after Round 1) sticks to srv.
+	e.sender.notOK[egress.LocationMachine] = false
+	clock.AdvanceTo(t0.Add(40 * time.Second))
+	e.spec.Run, e.spec.Admit = "run-2", "k2"
+	if _, err := e.run(t, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.sender.count("pc") != 0 || e.sender.count("srv") != 4 {
+		t.Fatalf("run 2 after machine online: pc=%d srv=%d, want 0 and 4", e.sender.count("pc"), e.sender.count("srv"))
+	}
+}
+
+func TestStickyFallbackMultiRoundRefreshesShortTTL(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	clock := logicalclock.New(t0)
+	e := newBindEnv(t, "a", "b")
+	e.router.opts.clock = clock
+	e.routes.policy = &domain.RoutingPolicy{StickyTTL: 30 * time.Second}
+	e.sender.script["a"] = failing(11, 503, overloaded)
+
+	b, err := e.router.Bind(context.Background(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Round 1 at t0 falls back from a to b and records ServedAt=t0.
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	savesAfterR1 := e.states.saves
+	if s := e.states.route("b1"); s == nil || s.Channel.ID != "b" || !s.ServedAt.Equal(t0) {
+		t.Fatalf("round 1: route=%+v", s)
+	}
+
+	// Round 2 at t0+10s on fallback channel b immediately refreshes ServedAt to t0+10s.
+	t2 := t0.Add(10 * time.Second)
+	clock.AdvanceTo(t2)
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	if e.states.saves != savesAfterR1+1 || !e.states.route("b1").ServedAt.Equal(t2) {
+		t.Fatalf("round 2: route=%+v saves=%d (after R1 %d)", e.states.route("b1"), e.states.saves, savesAfterR1)
+	}
+
+	// Run 2 at t0+35s (25s after Round 2, past t0+30s) still sticks to b without calling a.
+	clock.AdvanceTo(t0.Add(35 * time.Second))
+	e.spec.Run, e.spec.Admit = "run-2", "k2"
+	beforeA := e.sender.count("a")
+	if _, err := e.run(t, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.sender.count("a") != beforeA || e.sender.count("b") != 3 {
+		t.Fatalf("run 2: a=%d (before %d) b=%d", e.sender.count("a"), beforeA, e.sender.count("b"))
+	}
+}
+
+func TestStickyUnboundMachineDoesNotMakeNextNonPrimary(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	clock := logicalclock.New(t0)
+	e := newBindEnv(t, "pc", "srv")
+	e.router.opts.clock = clock
+	e.onMachine("", "pc") // permanently unbound machine channel
+
+	b, err := e.router.Bind(context.Background(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Release()
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.states.route("b1"); s == nil || s.Channel.ID != "srv" || !s.ServedAt.IsZero() || e.states.saves != 1 {
+		t.Fatalf("unbound machine must not make srv non-primary: route=%+v saves=%d", s, e.states.saves)
+	}
+	clock.AdvanceTo(t0.Add(time.Minute))
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if e.states.saves != 1 {
+		t.Fatalf("round 2 after unbound machine wrote again: saves=%d", e.states.saves)
+	}
+}
+
+func TestStickyFailureStopClearsStickiness(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	clock := logicalclock.New(t0)
+	e := newBindEnv(t, "a", "b")
+	e.router.opts.clock = clock
+	e.sender.script["a"] = failing(11, 503, overloaded)
+	e.sender.script["b"] = append([]reply{{status: 200, body: []string{"ok"}}}, failing(11, 503, overloaded)...)
+
+	b, err := e.router.Bind(context.Background(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := turn(t, b); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.states.route("b1"); s == nil || s.ServedAt.IsZero() {
+		t.Fatalf("round 1 route = %+v, want non-zero ServedAt", s)
+	}
+	// Round 2: b fails, a is also failing -> StopAllChannels clears ServedAt.
+	e.sender.script["a"] = failing(11, 503, overloaded)
+	if _, err := turn(t, b); err == nil {
+		t.Fatal("round 2 expected failure")
+	}
+	b.Release()
+	if s := e.states.route("b1"); s == nil || !s.ServedAt.IsZero() {
+		t.Fatalf("after stop on failure, route = %+v, want zero ServedAt", s)
+	}
+
+	// Next automatic run starts from a (not stuck on b).
+	clock.AdvanceTo(t0.Add(time.Second))
+	e.sender.script["a"] = nil
+	e.sender.script["b"] = nil
+	e.spec.Run, e.spec.Admit = "run-2", "k2"
+	beforeA, beforeB := e.sender.count("a"), e.sender.count("b")
+	if _, err := e.run(t, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.sender.count("a") != beforeA+1 || e.sender.count("b") != beforeB {
+		t.Fatalf("run 2 went to a=%d b=%d (before a=%d b=%d)", e.sender.count("a"), e.sender.count("b"), beforeA, beforeB)
+	}
+}
+
+func TestStickyUnavailableSilentlyFallsBackAndFailureReturnsToTop(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+
+	t.Run("disabled sticky channel falls back silently without channel_unavailable", func(t *testing.T) {
+		e := newBindEnv(t, "a", "b")
+		e.router.opts.clock = logicalclock.New(t0.Add(time.Minute))
+		e.routes.setState("b", domain.StateDisabled)
+		e.states.routes["b1"] = domain.RouteState{Model: "m1", Run: "run-0", Channel: ref("b"), ServedAt: t0}
+		var log noticeLog
+		if _, err := e.run(t, &log, true); err != nil {
+			t.Fatal(err)
+		}
+		_, fallbacks := log.snapshot()
+		if len(fallbacks) != 0 || !slices.Equal(e.sender.channels(), []string{"a"}) {
+			t.Fatalf("fallbacks=%+v sent=%v, want silent fallback to a", fallbacks, e.sender.channels())
+		}
+	})
+
+	t.Run("sticky channel failing returns to top candidate first", func(t *testing.T) {
+		e := newBindEnv(t, "a", "b", "c")
+		e.router.opts.clock = logicalclock.New(t0.Add(time.Minute))
+		e.states.routes["b1"] = domain.RouteState{Model: "m1", Run: "run-0", Channel: ref("b"), ServedAt: t0}
+		e.sender.script["b"] = failing(11, 503, overloaded)
+		if _, err := e.run(t, nil, true); err != nil {
+			t.Fatal(err)
+		}
+		if e.sender.count("b") != 11 || e.sender.count("a") != 1 || e.sender.count("c") != 0 {
+			t.Fatalf("counts a=%d b=%d c=%d, want 1/11/0", e.sender.count("a"), e.sender.count("b"), e.sender.count("c"))
+		}
+	})
+}
+
+func TestStickyAggregatePreClaimAndReloadPreserveServedAt(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	newGroupEnv := func(t *testing.T, clock *logicalclock.Clock) (*bindEnv, []string) {
+		t.Helper()
+		e := newBindEnv(t, "own")
+		list := []SystemListing{{Model: "m1"}}
+		ch := SystemChannel{ID: "public", Models: list, Retry: &domain.RetryPolicy{MaxRetries: 0}}
+		for _, id := range []string{"s1", "s2"} {
+			ch.Sources = append(ch.Sources, SystemChannel{ID: id, Format: domain.FormatOpenAI,
+				BaseURL: "https://" + id + ".example", Key: kernel.NewSecret(id), Models: list})
+		}
+		sys, err := NewSystemChannels([]SystemChannel{ch}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, e.usage.log(), true,
+			WithSystem(sys), WithClock(clock), noBackoff)
+		e.routes.order = []domain.ChannelID{"own", "managed:public"}
+		return e, sys.entries[0].group.sources.Keys()
+	}
+
+	t.Run("aborted aggregate sticky run preserves ServedAt after pre-claim", func(t *testing.T) {
+		clock := logicalclock.New(t0)
+		e, keys := newGroupEnv(t, clock)
+		e.sender.script["own"] = failing(11, 503, overloaded)
+		if _, err := e.run(t, nil, true); err != nil {
+			t.Fatal(err)
+		}
+		if s := e.states.route("b1"); s == nil || s.Channel.ID != "managed:public" || !s.ServedAt.Equal(t0) {
+			t.Fatalf("after run 1: route=%+v", s)
+		}
+
+		// Run 2 sticks to managed:public, pre-claims in next(), then cancels before serving.
+		clock.AdvanceTo(t0.Add(10 * time.Second))
+		e.spec.Run, e.spec.Admit = "run-2", "k2"
+		e.sender.hung = make(chan string, 1)
+		e.sender.script[keys[0]] = []reply{{hang: true}}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			b, err := e.router.Bind(ctx, e.spec)
+			if err != nil {
+				done <- err
+				return
+			}
+			defer b.Release()
+			_, err = b.Model.Stream(ctx, nil)
+			done <- err
+		}()
+		<-e.sender.hung
+		cancel()
+		<-done
+		if s := e.states.route("b1"); s == nil || s.Channel.ID != "managed:public" || !s.ServedAt.Equal(t0) {
+			t.Fatalf("aborted pre-claim wiped ServedAt: route=%+v, want %v", s, t0)
+		}
+	})
+
+	t.Run("reload on same aggregate channel keeps ServedAt across inner switch and offline-machine first round", func(t *testing.T) {
+		clock := logicalclock.New(t0)
+		e, keys := newGroupEnv(t, clock)
+		e.onMachine("m-1", "own")
+		e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
+
+		b, err := e.router.Bind(context.Background(), e.spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Release()
+		// Round 1 at At=0 with higherHopSkipped=true: pre-claim writes ServedAt=0, served() still persists t0.
+		if _, err := turn(t, b); err != nil {
+			t.Fatal(err)
+		}
+		if s := e.states.route("b1"); s == nil || s.Channel.ID != "managed:public" || !s.ServedAt.Equal(t0) {
+			t.Fatalf("offline-skip aggregate round 1 route=%+v, want ServedAt=%v", s, t0)
+		}
+
+		// Round 2 at t0+40s: reload stays on managed:public, s1 fails -> inner switch saves route (must keep t0),
+		// then s2 serves -> updates ServedAt to t0+40s.
+		t2 := t0.Add(40 * time.Second)
+		clock.AdvanceTo(t2)
+		e.sender.script[keys[0]] = failing(1, 503, overloaded)
+		var sawDuringSwitch time.Time
+		e.sender.onSend = func() {
+			if e.sender.count(keys[1]) == 1 && sawDuringSwitch.IsZero() {
+				if s := e.states.route("b1"); s != nil {
+					sawDuringSwitch = s.ServedAt
+				}
+			}
+		}
+		if _, err := turn(t, b); err != nil {
+			t.Fatal(err)
+		}
+		if !sawDuringSwitch.Equal(t0) {
+			t.Fatalf("inner source switch wiped ServedAt: got %v, want %v", sawDuringSwitch, t0)
+		}
+		if s := e.states.route("b1"); s == nil || !s.ServedAt.Equal(t2) {
+			t.Fatalf("after round 2 served: route=%+v, want ServedAt=%v", s, t2)
+		}
+	})
 }

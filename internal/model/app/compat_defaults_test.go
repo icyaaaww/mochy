@@ -93,20 +93,20 @@ func TestLazyDefaultsOnce(t *testing.T) {
 func TestDeploymentDefaultModel(t *testing.T) {
 	runCompat(t, defaultsCfg(), func(t *testing.T, e *compatEnv) {
 		o := newOwner()
-		p, err := e.router.Preview(t.Context(), o, "", "")
+		p, err := e.router.Preview(t.Context(), o, "", "", "")
 		if err != nil || len(p.Hops) != 1 || p.Hops[0].Upstream != "gpt-4" || p.Hops[0].Name != "AiHubMix" ||
 			p.Hops[0].Key != "managed:aihubmix" {
 			t.Fatalf("preview of empty model = %+v %v", p, err)
 		}
 		sonnet, _ := e.settings.ModelByKey(t.Context(), o, "claude/sonnet")
-		if p, err := e.router.Preview(t.Context(), o, sonnet.ID, ""); err != nil || len(p.Hops) != 1 || p.Hops[0].Upstream != "claude-sonnet" {
+		if p, err := e.router.Preview(t.Context(), o, sonnet.ID, "", ""); err != nil || len(p.Hops) != 1 || p.Hops[0].Upstream != "claude-sonnet" {
 			t.Fatalf("preview of a listed model = %+v %v", p, err)
 		}
 		gpt, _ := e.settings.ModelByKey(t.Context(), o, "gpt-4")
 		if err := e.catalog.Delete(t.Context(), domain.OwnerScope(o), gpt.ID, gpt.Version); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.router.Preview(t.Context(), o, "", ""); !errors.Is(err, app.ErrNotFound) {
+		if _, err := e.router.Preview(t.Context(), o, "", "", ""); !errors.Is(err, app.ErrNotFound) {
 			t.Fatalf("deleted default model: %v", err)
 		}
 	})

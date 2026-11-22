@@ -37,7 +37,7 @@ func TestGroupIsOnePublicAttempt(t *testing.T) {
 			ledger := newFakeLedger()
 			e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, ledger.log(), true, WithSystem(s), WithRetryPolicy(p), noBackoff)
 			e.routes.order = []domain.ChannelID{"managed:public", "own"}
-			view, err := e.router.Preview(t.Context(), owner, "m1", "")
+			view, err := e.router.Preview(t.Context(), owner, "m1", "", "")
 			if err != nil || len(view.Hops) != 2 || view.Hops[0].Key != "managed:public" || view.Hops[0].Upstream != "m1" || len(view.Candidates) != 2 || view.Candidates[0].Format != "" {
 				t.Fatalf("preview %+v %v", view, err)
 			}

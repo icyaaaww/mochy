@@ -119,7 +119,7 @@ func TestGlobalOrderResolves(t *testing.T) {
 		if err := e.settings.ReorderChannels(ctx, o, []string{"c", "a", "b"}); err != nil {
 			t.Fatal(err)
 		}
-		p, err := e.router.Preview(ctx, o, m.ID, "")
+		p, err := e.router.Preview(ctx, o, m.ID, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}

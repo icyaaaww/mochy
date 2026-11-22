@@ -3,6 +3,7 @@ package sql
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,7 +106,7 @@ func saveRoute(t *testing.T, db store.DB) {
 	}
 	want := domain.RouteState{Model: "m", Run: "r1", Admit: "k1",
 		Channel: domain.ChannelRef{ID: "ch", Upstream: "up", Key: "key", Name: "名"}, Failed: []string{"x|y"},
-		Chosen: true, Switch: true, Target: "t"}
+		Chosen: true, Switch: true, Target: "t", ServedAt: time.UnixMilli(1760000123456).UTC()}
 	if err := r.SaveRoute(ctx, u, b, domain.RouteState{Model: "old"}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -118,11 +119,37 @@ func saveRoute(t *testing.T, db store.DB) {
 	s, manual, err := r.Route(ctx, u, b)
 	if err != nil || s == nil || !manual || s.Model != want.Model || s.Run != want.Run || s.Admit != want.Admit ||
 		s.Channel != want.Channel || !slices.Equal(s.Failed, want.Failed) || !s.Chosen || !s.Switch ||
-		s.Target != want.Target {
+		s.Target != want.Target || !s.ServedAt.Equal(want.ServedAt) {
 		t.Fatalf("read back %+v manual %v %v", s, manual, err)
 	}
 	if s, _, _ := r.Route(ctx, owner(), b); s != nil {
 		t.Fatalf("another owner sees %+v", s)
+	}
+}
+
+func TestEncodeRouteServedAtCompatibility(t *testing.T) {
+	raw, err := encodeRoute(domain.RouteState{Model: "m", Run: "r1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw, "served_at") {
+		t.Fatalf("zero ServedAt must omit served_at for rollback compatibility: %s", raw)
+	}
+	decoded, err := decodeRoute(raw)
+	if err != nil || !decoded.ServedAt.IsZero() {
+		t.Fatalf("decoded = %+v, err = %v", decoded, err)
+	}
+	at := time.UnixMilli(1760000999123).UTC()
+	withAt, err := encodeRoute(domain.RouteState{Model: "m", Run: "r1", ServedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(withAt, `"served_at":1760000999123`) {
+		t.Fatalf("encoded = %s, want served_at unix millis", withAt)
+	}
+	decoded, err = decodeRoute(withAt)
+	if err != nil || !decoded.ServedAt.Equal(at) {
+		t.Fatalf("decoded = %+v, err = %v, want ServedAt %v", decoded, err, at)
 	}
 }
 

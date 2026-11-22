@@ -255,6 +255,7 @@ type memRoutes struct {
 	recorder
 	channels *memChannels
 	catalog  *memCatalog
+	routes   map[kernel.BranchID]*domain.RouteState
 }
 
 func (r *memRoutes) Load(_ context.Context, owner kernel.OwnerID, model domain.ModelID, branch kernel.BranchID) (app.RouteInputs, error) {
@@ -275,7 +276,11 @@ func (r *memRoutes) Load(_ context.Context, owner kernel.OwnerID, model domain.M
 		}
 	}
 	r.channels.mu.Unlock()
-	return app.RouteInputs{Model: domain.RestoreCatalogModel(ms), Channels: chans, RoutingPolicy: domain.DefaultRoutingPolicy()}, nil
+	in := app.RouteInputs{Model: domain.RestoreCatalogModel(ms), Channels: chans, RoutingPolicy: domain.DefaultRoutingPolicy()}
+	if branch != "" && r.routes != nil {
+		in.Route = r.routes[branch]
+	}
+	return in, nil
 }
 
 // memSettings is an in-memory SettingsRepo for routing policy tests.

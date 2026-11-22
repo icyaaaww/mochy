@@ -31,12 +31,17 @@ type routeRow struct {
 	Chosen   bool               `json:"chosen,omitempty"`
 	Switch   bool               `json:"switch,omitempty"`
 	Target   string             `json:"target,omitempty"`
+	ServedAt int64              `json:"served_at,omitempty"`
 }
 
 func encodeRoute(s domain.RouteState) (string, error) {
+	var servedAt int64
+	if !s.ServedAt.IsZero() {
+		servedAt = s.ServedAt.UnixMilli()
+	}
 	r := routeRow{Inner: s.Inner, Model: string(s.Model), Run: string(s.Run), Admit: s.Admit, Channel: string(s.Channel.ID),
 		Upstream: s.Channel.Upstream, Key: s.Channel.Key, Name: s.Channel.Name, Failed: s.Failed, Chosen: s.Chosen,
-		Switch: s.Switch, Target: s.Target}
+		Switch: s.Switch, Target: s.Target, ServedAt: servedAt}
 	b, err := json.Marshal(r)
 	return string(b), err
 }
@@ -46,9 +51,13 @@ func decodeRoute(raw string) (*domain.RouteState, error) {
 	if err := json.Unmarshal([]byte(raw), &r); err != nil {
 		return nil, fmt.Errorf("model: route state: %w", err)
 	}
+	var servedAt time.Time
+	if r.ServedAt != 0 {
+		servedAt = time.UnixMilli(r.ServedAt).UTC()
+	}
 	s := &domain.RouteState{Inner: r.Inner, Model: domain.ModelID(r.Model), Run: kernel.RunID(r.Run), Admit: r.Admit,
 		Channel: domain.ChannelRef{ID: domain.ChannelID(r.Channel), Upstream: r.Upstream, Key: r.Key, Name: r.Name},
-		Failed:  r.Failed, Chosen: r.Chosen, Switch: r.Switch, Target: r.Target}
+		Failed:  r.Failed, Chosen: r.Chosen, Switch: r.Switch, Target: r.Target, ServedAt: servedAt}
 	return s, nil
 }
 

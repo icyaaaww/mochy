@@ -63,13 +63,15 @@ type skippedJSON struct {
 }
 
 type hopJSON struct {
-	Channel   domain.ChannelID  `json:"channel"`
-	Key       string            `json:"key"`
-	Name      string            `json:"name"`
-	Upstream  string            `json:"upstream"`
-	Location  locationJSON      `json:"location"`
-	Available bool              `json:"available"`
-	Reason    domain.SkipReason `json:"reason,omitempty"`
+	Channel           domain.ChannelID  `json:"channel"`
+	Key               string            `json:"key"`
+	Name              string            `json:"name"`
+	Upstream          string            `json:"upstream"`
+	Location          locationJSON      `json:"location"`
+	Available         bool              `json:"available"`
+	Reason            domain.SkipReason `json:"reason,omitempty"`
+	Sticky            bool              `json:"sticky,omitempty"`
+	StickyExpiresInMs int64             `json:"sticky_expires_in_ms,omitempty"`
 }
 
 type previewJSON struct {
@@ -79,10 +81,10 @@ type previewJSON struct {
 	Thinking   kernel.ThinkingLevel `json:"thinking"`
 }
 
-// preview takes ?thinking= (empty: the model default).
+// preview takes optional ?branch= and ?thinking= (empty: the model default).
 func (h modelRoutes) preview(r *http.Request, c caller) (int, any, error) {
 	q := r.URL.Query()
-	p, err := h.router.Preview(r.Context(), c.owner, modelID(r), kernel.ThinkingLevel(q.Get("thinking")))
+	p, err := h.router.Preview(r.Context(), c.owner, modelID(r), kernel.BranchID(q.Get("branch")), kernel.ThinkingLevel(q.Get("thinking")))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -90,7 +92,7 @@ func (h modelRoutes) preview(r *http.Request, c caller) (int, any, error) {
 	for _, hp := range p.Hops {
 		out.Hops = append(out.Hops, hopJSON{Channel: hp.Channel, Key: hp.Key, Name: hp.Name, Upstream: hp.Upstream,
 			Location: locationJSON{Kind: hp.Location.Kind, Machine: hp.Location.Machine}, Available: hp.Available,
-			Reason: hp.Reason})
+			Reason: hp.Reason, Sticky: hp.Sticky, StickyExpiresInMs: hp.StickyExpiresInMs})
 	}
 	for _, cd := range p.Candidates {
 		out.Candidates = append(out.Candidates, candidateJSON{Channel: cd.Channel, Upstream: cd.Upstream,

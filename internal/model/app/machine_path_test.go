@@ -30,7 +30,7 @@ func TestMachineUnavailableFallsToNextCandidate(t *testing.T) {
 	e := newBindEnv(t, "a", "b")
 	e.onMachine("m1", "a")
 	e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
-	preview, err := e.router.Preview(t.Context(), owner, "m1", "")
+	preview, err := e.router.Preview(t.Context(), owner, "m1", "", "")
 	if err != nil || len(preview.Candidates) != 1 || preview.Candidates[0].Channel != "b" ||
 		len(preview.Hops) != 2 || preview.Hops[0].Available || preview.Hops[0].Reason != domain.SkipMachineUnavailable {
 		t.Fatalf("preview = %+v, err = %v", preview, err)

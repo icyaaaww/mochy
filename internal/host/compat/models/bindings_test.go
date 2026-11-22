@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	egressdomain "github.com/mochyai/mochy/internal/egress/domain"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
@@ -140,18 +141,71 @@ func TestBindUnknownModel(t *testing.T) {
 	a.expect(t, http.MethodPost, "/v1/providers/p/bindings", map[string]any{"model_id": "later-model"}, http.StatusConflict)
 }
 
-// previewRouter answers Preview with candidates, or none.
-type previewRouter struct{ formats []domain.Format }
+// previewRouter answers Preview with candidates, hops, or none, and records
+// the branch argument passed by the handler.
+type previewRouter struct {
+	formats    []domain.Format
+	hops       []modelapp.PreviewHop
+	lastBranch *kernel.BranchID
+}
 
-func (p previewRouter) Preview(context.Context, kernel.OwnerID, domain.ModelID, kernel.ThinkingLevel) (modelapp.Preview, error) {
-	if len(p.formats) == 0 {
+func (p previewRouter) Preview(_ context.Context, _ kernel.OwnerID, _ domain.ModelID, branch kernel.BranchID, _ kernel.ThinkingLevel) (modelapp.Preview, error) {
+	if p.lastBranch != nil {
+		*p.lastBranch = branch
+	}
+	if len(p.formats) == 0 && len(p.hops) == 0 {
 		return modelapp.Preview{}, domain.ErrNoCandidate
 	}
-	var out modelapp.Preview
+	out := modelapp.Preview{Hops: p.hops}
 	for _, f := range p.formats {
 		out.Candidates = append(out.Candidates, modelapp.PreviewCandidate{Format: f})
 	}
 	return out, nil
+}
+
+func TestModelRouteSessionIDAndSticky(t *testing.T) {
+	a := newAPI(t)
+	var gotBranch kernel.BranchID
+	a.d.router = previewRouter{
+		lastBranch: &gotBranch,
+		hops: []modelapp.PreviewHop{
+			{Key: "b", Name: "Backup", Location: domain.Location{Kind: egressdomain.LocationServer}, Available: true, Sticky: true, StickyExpiresInMs: 120000},
+			{Key: "a", Name: "Primary", Location: domain.Location{Kind: egressdomain.LocationServer}, Available: true},
+		},
+	}
+
+	raw := a.expect(t, http.MethodGet, "/v1/models/m/route?session_id=br_123", nil, http.StatusOK)
+	if gotBranch != "br_123" {
+		t.Fatalf("branch = %q, want br_123", gotBranch)
+	}
+	want := `{"hops":[{"provider_id":"b","provider_name":"Backup","execution_mode":"server","available":true,"sticky":true,"sticky_expires_in_ms":120000},` +
+		`{"provider_id":"a","provider_name":"Primary","execution_mode":"server","available":true}]}`
+	if raw != want {
+		t.Fatalf("route with session_id = %s\nwant %s", raw, want)
+	}
+
+	// Invalid/temporary session_id degrades silently to empty branch without error.
+	gotBranch = "sentinel"
+	a.expect(t, http.MethodGet, "/v1/models/m/route?session_id=bad%20id!", nil, http.StatusOK)
+	if gotBranch != "" {
+		t.Fatalf("invalid session_id passed branch %q, want empty", gotBranch)
+	}
+
+	// Omitting session_id passes empty branch and omits sticky and sticky_expires_in_ms when false.
+	a.d.router = previewRouter{
+		lastBranch: &gotBranch,
+		hops: []modelapp.PreviewHop{
+			{Key: "a", Name: "Primary", Location: domain.Location{Kind: egressdomain.LocationServer}, Available: true},
+		},
+	}
+	gotBranch = "sentinel"
+	raw = a.expect(t, http.MethodGet, "/v1/models/m/route", nil, http.StatusOK)
+	if gotBranch != "" {
+		t.Fatalf("omitted session_id passed branch %q, want empty", gotBranch)
+	}
+	if strings.Contains(raw, `"sticky"`) || strings.Contains(raw, `"sticky_expires_in_ms"`) {
+		t.Fatalf("non-sticky route must omit sticky fields: %s", raw)
+	}
 }
 
 // Old route_preview.go ThinkingLevels: the user's ladder when set, else
@@ -176,7 +230,7 @@ func TestModelThinking(t *testing.T) {
 		{"plain", []domain.Format{domain.FormatOpenAI}, `{"levels":[]}`},
 		{"nope", []domain.Format{domain.FormatOpenAI}, `{"levels":[]}`},
 	} {
-		a.d.router = previewRouter{c.formats}
+		a.d.router = previewRouter{formats: c.formats}
 		if got := a.expect(t, http.MethodGet, "/v1/models/"+c.key+"/thinking", nil, http.StatusOK); got != c.want {
 			t.Errorf("%s with %v = %s, want %s", c.key, c.formats, got, c.want)
 		}

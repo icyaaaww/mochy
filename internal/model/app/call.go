@@ -58,6 +58,9 @@ type call struct {
 	dest              int
 	destUser          bool // dest is the provider a switch named
 	claimed           bool // the branch's row holds this run's chain
+	higherHopSkipped  bool // a bound machine or client hop ahead of Candidates[0] was skipped
+	servedAt          time.Time
+	savedServedAt     time.Time
 	machineRetry      bool // a computer path failed and the next retry announces its reconnect phases
 	machineRecovering bool
 	tools             []*schema.ToolInfo
@@ -77,8 +80,9 @@ func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
 	if err != nil && !errors.Is(err, domain.ErrNoCandidate) && !errors.Is(err, domain.ErrNoReadyCandidate) {
 		return Bound{}, err
 	}
-	c := &call{r: r, spec: spec, model: model, skip: newSkip(), fresh: true, RouteCursor: domain.RouteCursor{Candidates: route.Candidates, Manual: in.Manual, Failures: in.Failures, Policy: r.opts.policy}}
-	gone, serr := c.place(in.Route)
+	c := &call{r: r, spec: spec, model: model, skip: newSkip(), fresh: true, higherHopSkipped: higherHopSkipped(route.Hops),
+		RouteCursor: domain.RouteCursor{Candidates: route.Candidates, Manual: in.Manual, Failures: in.Failures, Policy: r.opts.policy}}
+	st, serr := c.place(in.Route)
 	var goneErr *domain.ChannelGoneError
 	switch {
 	case errors.As(serr, &goneErr) || serr != nil && err == nil:
@@ -86,16 +90,20 @@ func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
 	case err != nil:
 		return Bound{}, noChannel(err)
 	}
-	if st := in.Route; st != nil && sameChannel(st.Channel, c.Candidates[c.At]) {
-		c.claimed = st.Run == spec.Run && st.Admit == spec.Admit && !st.Switch
+	if prev := in.Route; prev != nil && sameChannel(prev.Channel, c.Candidates[c.At]) {
+		c.claimed = prev.Run == spec.Run && prev.Admit == spec.Admit && !prev.Switch
+		if !prev.Switch && prev.Model == c.model && !prev.ServedAt.IsZero() && (st.Sticky || c.claimed || c.Manual) {
+			c.servedAt = prev.ServedAt
+			c.savedServedAt = prev.ServedAt
+		}
 	}
 	c.enter(c.r.opts.clock.Now())
 	if err := c.restoreInner(in.Route); err != nil {
 		return Bound{}, err
 	}
-	if gone != nil {
-		c.notifySwitch(Fallback{From: *gone, To: c.Candidates[c.At].Ref(), Reason: domain.ReasonChannelUnavailable,
-			Attempt: c.At, Err: &domain.ChannelGoneError{Channel: *gone}})
+	if st.Gone != nil {
+		c.notifySwitch(Fallback{From: *st.Gone, To: c.Candidates[c.At].Ref(), Reason: domain.ReasonChannelUnavailable,
+			Attempt: c.At, Err: &domain.ChannelGoneError{Channel: *st.Gone}})
 	}
 	return Bound{Model: &candidateModel{c: c}, Release: r.live.add(spec, c),
 		Failover: &adk.ModelFailoverConfig[*schema.Message]{MaxRetries: failoverAttempts,
@@ -106,20 +114,23 @@ func sameChannel(r domain.ChannelRef, c domain.Candidate) bool {
 	return c.Matches(r)
 }
 
+func (c *call) isNonPrimaryLocked() bool {
+	return c.At > 0 || c.higherHopSkipped
+}
+
 // place starts the chain on the candidates from state s: Bind's recorded
-// one, or a later round's own chain. It returns the recorded channel when
-// it is gone. Caller holds mu, or owns the call alone.
-func (c *call) place(s *domain.RouteState) (*domain.ChannelRef, error) {
+// one, or a later round's own chain. Caller holds mu, or owns the call alone.
+func (c *call) place(s *domain.RouteState) (domain.Start, error) {
 	st, err := domain.StartChain(c.Candidates, s, domain.Caller{Run: c.spec.Run, Admit: c.spec.Admit, Model: c.model,
-		Manual: c.Manual})
+		Manual: c.Manual, Now: c.r.opts.clock.Now()})
 	if err != nil {
-		return nil, err
+		return domain.Start{}, err
 	}
 	c.At, c.Spent, c.Chosen = st.At, st.Failed, st.Chosen
 	if c.Failures == nil {
 		c.Failures = map[string]time.Time{}
 	}
-	return st.Gone, nil
+	return st, nil
 }
 
 // Entering a new public candidate also clears its last user-facing error and
@@ -172,7 +183,8 @@ func (c *call) reload(ctx context.Context) error {
 	prev := c.Candidates[c.At]
 	st := c.routeState()
 	c.Candidates, c.Manual, c.Failures = route.Candidates, in.Manual, in.Failures
-	gone, err := c.place(&st)
+	c.higherHopSkipped = higherHopSkipped(route.Hops)
+	placed, err := c.place(&st)
 	if err != nil {
 		c.mu.Unlock()
 		return startError(err)
@@ -180,9 +192,11 @@ func (c *call) reload(ctx context.Context) error {
 	var fb *Fallback
 	if !sameChannel(prev.Ref(), c.Candidates[c.At]) {
 		c.claimed = false
-		if gone != nil {
-			fb = &Fallback{From: *gone, To: c.Candidates[c.At].Ref(), Reason: domain.ReasonChannelUnavailable,
-				Attempt: c.At, Err: &domain.ChannelGoneError{Channel: *gone}}
+		c.servedAt = time.Time{}
+		c.savedServedAt = time.Time{}
+		if placed.Gone != nil {
+			fb = &Fallback{From: *placed.Gone, To: c.Candidates[c.At].Ref(), Reason: domain.ReasonChannelUnavailable,
+				Attempt: c.At, Err: &domain.ChannelGoneError{Channel: *placed.Gone}}
 		}
 	}
 	c.enter(c.r.opts.clock.Now())
@@ -356,9 +370,12 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 	}
 	var save *domain.RouteState
 	if d.Verdict == domain.Stop {
-		// With no channel left the channel joins the spent, and continuing
-		// starts over from the top; stopped by hand with channels left it
-		// does not, and continuing stays on it.
+		// A run that stops on failure must not stay sticky to the failed
+		// channel on the next automatic run. With no channel left the channel
+		// joins the spent, and continuing starts over from the top; stopped
+		// by hand with channels left it does not, and continuing stays on it.
+		c.servedAt = time.Time{}
+		c.savedServedAt = time.Time{}
 		s := c.stateLocked()
 		if d.Stop == domain.StopChannelFailed {
 			s.Failed = slices.DeleteFunc(s.Failed, func(k string) bool { return k == cand.HealthKey() })
@@ -437,14 +454,18 @@ func (c *call) advanceLocked(d domain.Decision) Fallback {
 		delete(c.Spent, c.Candidates[c.dest].HealthKey())
 	}
 	c.At, c.Chosen = c.dest, c.destUser
+	c.servedAt = time.Time{}
+	c.savedServedAt = time.Time{}
 	c.enter(c.r.opts.clock.Now())
 	return fb
 }
 
 // served ends the chain's failures with a call cand served: the spent set
 // clears and a suspect channel is forgotten. The branch records the chain
-// when it changed, or to claim it for this run, so a takeover resumes it.
-func (c *call) served(ctx context.Context, cand domain.Candidate) {
+// when it changed, to claim it for this run, or to keep a non-primary
+// channel's cache-stickiness timestamp fresh (and clear a stale one upon
+// returning to a healthy primary channel).
+func (c *call) served(ctx context.Context, cand domain.Candidate, attemptStart time.Time) {
 	c.mu.Lock()
 	var innerMark time.Time
 	leaf := cand
@@ -462,7 +483,15 @@ func (c *call) served(ctx context.Context, cand domain.Candidate) {
 	c.skip.take("")
 	recovered := c.machineRecovering
 	c.machineRecovering = false
-	write := cleared || !c.claimed
+	nonPrimary := c.isNonPrimaryLocked()
+	if nonPrimary {
+		c.servedAt = attemptStart
+	} else {
+		c.servedAt = time.Time{}
+	}
+	write := cleared || !c.claimed ||
+		(nonPrimary && (c.savedServedAt.IsZero() || !attemptStart.Equal(c.savedServedAt))) ||
+		(!nonPrimary && !c.savedServedAt.IsZero())
 	var s domain.RouteState
 	if write {
 		s = c.stateLocked()
@@ -474,8 +503,12 @@ func (c *call) served(ctx context.Context, cand domain.Candidate) {
 	if recovered {
 		c.notifyRetry(Retry{Reason: RetryMachineDisconnected, Phase: "recovered", Attempt: 1, Channel: cand.Ref()})
 	}
-	if write {
-		c.saveRoute(ctx, s)
+	if write && c.saveRoute(ctx, s) {
+		c.mu.Lock()
+		if sameChannel(s.Channel, c.Candidates[c.At]) {
+			c.savedServedAt = s.ServedAt
+		}
+		c.mu.Unlock()
 	}
 	if !mark.IsZero() {
 		c.markServed(ctx, cand, mark)

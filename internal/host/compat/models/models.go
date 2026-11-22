@@ -54,7 +54,7 @@ type settings interface {
 }
 
 type router interface {
-	Preview(ctx context.Context, owner kernel.OwnerID, model domain.ModelID, thinking kernel.ThinkingLevel) (modelapp.Preview, error)
+	Preview(ctx context.Context, owner kernel.OwnerID, model domain.ModelID, branch kernel.BranchID, thinking kernel.ThinkingLevel) (modelapp.Preview, error)
 }
 
 // balances reads an owner's balance in micro-credits on a deployment

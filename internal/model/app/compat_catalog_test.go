@@ -159,7 +159,7 @@ func TestPriorityOverride(t *testing.T) {
 		m = bind(t, e, o, m, ch.ID, "api-1")
 		m = bind(t, e, o, m, ch.ID, "api-2")
 		first := func() string {
-			p, err := e.router.Preview(ctx, o, m.ID, "")
+			p, err := e.router.Preview(ctx, o, m.ID, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}

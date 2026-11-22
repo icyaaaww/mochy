@@ -215,8 +215,10 @@ func TestManualStopContinueOverHTTP(t *testing.T) {
 		t.Fatalf("the first channel was called %d times while switched away", n)
 	}
 
-	// Switching by hand off again, the next run starts from the top, which
-	// serves once its key is the deployment's again.
+	// Switching by hand off again, default stickiness keeps the branch on the
+	// recently served non-primary channel within its cache TTL; turning
+	// stickiness off makes the next run start from the top once its key is
+	// restored.
 	if err := db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
 		_, err := query.Of(tx).Exec(`UPDATE model_channels SET key_payload = ? WHERE id = ?`, original, firstKey)
 		return err
@@ -224,6 +226,22 @@ func TestManualStopContinueOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	via.call(http.MethodPut, "/api/v1/preferences", map[string]any{"manual_channel_switch": false}, http.StatusOK, nil)
+	second.Enqueue(fakeoai.Text("sticky second"))
+	sticky := via.oldChat(map[string]any{"runId": key(), "threadId": tree, "sessionId": branch,
+		"messages": []any{map[string]any{"role": "user",
+			"content": []any{map[string]any{"type": "text", "text": "sticky"}}}},
+		"forwardedProps": map[string]any{"agent": preset, "mode": "chat"}})
+	if end := sticky[len(sticky)-1]; end.Type != "RUN_FINISHED" || sticky.text() != "sticky second" {
+		t.Fatalf("the sticky automatic run ended with %s, text %q", end.Type, sticky.text())
+	}
+	if n := len(second.ChatRequests()); n != 3 {
+		t.Fatalf("the second channel was called %d times, want three times", n)
+	}
+	if n := len(first.ChatRequests()); n != 0 {
+		t.Fatalf("the first channel was called %d times during sticky window, want none", n)
+	}
+
+	via.call(http.MethodPut, "/api/v1/routing-policy", map[string]any{"sticky_ttl_sec": 0}, http.StatusOK, nil)
 	first.Enqueue(fakeoai.Text("from the top"))
 	auto := via.oldChat(map[string]any{"runId": key(), "threadId": tree, "sessionId": branch,
 		"messages": []any{map[string]any{"role": "user",

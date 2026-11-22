@@ -43,11 +43,11 @@ func TestUnlinkedBindingsDoNotRoute(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, key := range []string{"gone", "same-id"} {
-			if _, err := e.router.Preview(ctx, o, models[key].ID, ""); err == nil {
+			if _, err := e.router.Preview(ctx, o, models[key].ID, "", ""); err == nil {
 				t.Errorf("%s resolved through an unlinked id", key)
 			}
 		}
-		if p, err := e.router.Preview(ctx, o, models["kept"].ID, ""); err != nil || len(p.Hops) != 1 || p.Hops[0].Upstream != "kept-api" {
+		if p, err := e.router.Preview(ctx, o, models["kept"].ID, "", ""); err != nil || len(p.Hops) != 1 || p.Hops[0].Upstream != "kept-api" {
 			t.Fatalf("kept preview %+v %v", p, err)
 		}
 	})

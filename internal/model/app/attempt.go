@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -68,6 +69,7 @@ type attempt struct {
 	// maxOutput is the output budget an OutputTooLong named; zero is the
 	// format's own.
 	maxOutput int
+	startedAt time.Time
 	end       func() bool
 }
 
@@ -398,7 +400,7 @@ func (m *candidateModel) Generate(ctx context.Context, input []*schema.Message, 
 		return nil, a.fail(ctx, a.responseError(err), false)
 	}
 	a.ended()
-	a.c.served(ctx, a.cand)
+	a.c.served(ctx, a.cand, a.startedAt)
 	out = billed(out)
 	a.finish(ctx, usageOf(out))
 	return out, nil
@@ -412,6 +414,7 @@ func usageOf(m *schema.Message) usagedomain.TokenUsage {
 }
 
 func (a *attempt) generate(opts []einomodel.Option) (*schema.Message, error) {
+	a.startedAt = a.c.r.opts.clock.Now()
 	stop := a.responseTimer(false)
 	out, err := a.client.Generate(a.watched, a.input, opts...)
 	stop()
