@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/mochyai/mochy/internal/msg/wire"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
 const maxPage = 500
@@ -26,31 +26,47 @@ type entryJSON struct {
 }
 
 type historyJSON struct {
-	Entries []entryJSON `json:"entries"`
-	Next    string      `json:"next,omitempty"`
+	Entries          []entryJSON `json:"entries"`
+	Next             string      `json:"next,omitempty"`
+	InstructionsHash string      `json:"instructions_hash,omitempty"`
 }
 
 // history serves GET /branches/{id}/history?before=<branch>:<seq>&limit=n,
 // the raw path history newest page first; next is the before of the
-// following older page.
-func (h *Handler) history(w http.ResponseWriter, r *http.Request) {
+// following older page. On page 1 (empty before), instructions_hash reports
+// the active Epoch/Delta instructions digest when an Epoch exists on the path.
+func (h *handler) history(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
 	if !ok {
 		return
 	}
 	b, err := kernel.ParseID[kernel.BranchID](r.PathValue("id"))
 	if err != nil {
-		writeError(w, r, err)
+		h.writeError(w, r, err)
 		return
 	}
 	before, limit, err := pageParams(r)
 	if err != nil {
-		writeError(w, r, err)
+		h.writeError(w, r, err)
 		return
 	}
 	var out historyJSON
 	err = h.reads.View(r.Context(), func(ctx context.Context, rd app.Reads) error {
-		entries, next, err := app.NewReadHistory(rd.Branches()).Do(ctx, o, b, before, limit)
+		rh := app.NewReadHistory(rd.Branches())
+		var (
+			entries []wire.PathEntry
+			next    *wire.NodeRef
+			cursor  *app.HistoryCursor
+		)
+		if before == (domain.NodeRef{}) {
+			cursor, err = rh.From(ctx, o, b, wire.NodeRef{})
+			if err != nil {
+				return err
+			}
+			entries, next, err = cursor.Read(ctx, limit)
+		} else {
+			entries, next, err = rh.Do(ctx, o, b, before, limit)
+		}
 		if err != nil {
 			return err
 		}
@@ -65,10 +81,17 @@ func (h *Handler) history(w http.ResponseWriter, r *http.Request) {
 		if next != nil {
 			out.Next = fmt.Sprintf("%s:%d", next.Branch, next.Seq)
 		}
+		if cursor != nil {
+			hash, err := cursor.InstructionsHash(ctx, entries, next != nil)
+			if err != nil {
+				return err
+			}
+			out.InstructionsHash = hash
+		}
 		return nil
 	})
 	if err != nil {
-		writeError(w, r, err)
+		h.writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -104,40 +127,40 @@ type patchJSON struct {
 }
 
 // patchBranch serves PATCH /branches/{id}: a title set here is the user's.
-func (h *Handler) patchBranch(w http.ResponseWriter, r *http.Request) {
+func (h *handler) patchBranch(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
 	if !ok {
 		return
 	}
 	b, err := kernel.ParseID[kernel.BranchID](r.PathValue("id"))
 	if err != nil {
-		writeError(w, r, err)
+		h.writeError(w, r, err)
 		return
 	}
 	var p patchJSON
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
-		writeError(w, r, fmt.Errorf("%w: %v", errBadRequest, err))
+		h.writeError(w, r, fmt.Errorf("%w: %v", errBadRequest, err))
 		return
 	}
 	if p.Title == nil && p.Pinned == nil {
-		writeError(w, r, fmt.Errorf("%w: nothing to change", errBadRequest))
+		h.writeError(w, r, fmt.Errorf("%w: nothing to change", errBadRequest))
 		return
 	}
 	if p.Title != nil && strings.TrimSpace(*p.Title) == "" {
-		writeError(w, r, fmt.Errorf("%w: empty title", errBadRequest))
+		h.writeError(w, r, fmt.Errorf("%w: empty title", errBadRequest))
 		return
 	}
 	if p.Title != nil {
 		if err := h.setTitle.Do(r.Context(), o, b, domain.Title{Text: *p.Title, Source: titleUser}); err != nil {
-			writeError(w, r, err)
+			h.writeError(w, r, err)
 			return
 		}
 	}
 	if p.Pinned != nil {
 		if err := h.setPinned.Do(r.Context(), o, b, *p.Pinned); err != nil {
-			writeError(w, r, err)
+			h.writeError(w, r, err)
 			return
 		}
 	}

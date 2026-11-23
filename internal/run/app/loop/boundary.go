@@ -8,53 +8,240 @@ import (
 	"slices"
 	"sync"
 
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/store"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // boundary runs the steps that need no model call (Dispatch, Claim) and
-// returns the first step that does, or one that ends the agent.
-func (a *attempt) boundary(ctx context.Context) (domain.Step, error) {
+// returns the first step that does (with its pure CompiledPlan ready), or
+// one that ends the agent.
+func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPlan, error) {
 	for {
 		if ctx.Err() != nil {
-			return domain.Step{}, context.Cause(ctx)
+			return domain.Step{}, nil, context.Cause(ctx)
 		}
-		select {
-		case <-a.in.Drain:
-			return domain.Step{}, ErrYield
-		default:
+		if draining(a.in.Drain) {
+			return domain.Step{}, nil, ErrYield
 		}
-		pending, err := a.pending(ctx)
+		desiredSnaps, activeTraits := a.selectTools()
+		a.mu.Lock()
+		a.activeTraits = activeTraits
+		a.mu.Unlock()
+
+		pending, presets, err := a.readBoundary(ctx, desiredSnaps)
 		if err != nil {
-			return domain.Step{}, fmt.Errorf("pending inputs: %w", err)
+			return domain.Step{}, nil, err
 		}
 		a.mu.Lock()
-		s := domain.NextStep(a.view, domain.StepInput{Pending: pending, Dispatched: a.dispatched,
-			LastStop: a.lastStop, LastFinish: a.lastFinish, EmptyTurn: a.emptyTurn, Injected: a.injected && len(a.lead) == 0,
-			Overflow: a.overflow})
+		s := domain.NextStep(a.view, domain.StepInput{
+			Pending:    pending,
+			Dispatched: a.dispatched,
+			LastStop:   a.lastStop,
+			LastFinish: a.lastFinish,
+			EmptyTurn:  a.emptyTurn,
+			Overflow:   a.overflow,
+		})
 		if s.Kind == domain.StepDispatch {
 			err = a.prepare(ctx, s.Calls)
 		}
 		a.mu.Unlock()
 		switch {
 		case err != nil:
-			return domain.Step{}, err
+			return domain.Step{}, nil, err
 		case s.Kind == domain.StepDispatch:
 			err = a.runAll(ctx, s.Calls)
 		case s.Kind == domain.StepClaim:
 			err = a.claim(ctx, s.Claim)
 		case s.Kind == domain.StepCall:
-			if err = a.noticeFiles(ctx); err == nil {
-				return s, nil
+			plan, rerr := a.prepareCall(ctx, desiredSnaps, presets)
+			if rerr == nil {
+				return s, &plan, nil
 			}
+			err = rerr
 		default:
-			return s, nil
+			return s, nil, nil
 		}
 		if err != nil && !errors.Is(err, ErrInputsChanged) {
-			return domain.Step{}, err
+			return domain.Step{}, nil, err
 		}
 	}
+}
+
+func draining(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// readBoundary reads claimable inbox items and, on the same read-only DB
+// snapshot when pending is empty, NextStep is StepCall, and the Agent tool is
+// active, live saved-agent presets (zero extra transactions).
+func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnapshot) ([]domain.InputItem, []wire.PresetSummary, error) {
+	needPresets := a.d.p.Catalog != nil && hasToolSnapshot(desiredSnaps, domain.ToolAgent)
+	if a.d.p.DB == nil {
+		pending, err := a.pending(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("pending inputs: %w", err)
+		}
+		return pending, nil, nil
+	}
+	var (
+		pending []domain.InputItem
+		presets []wire.PresetSummary
+	)
+	err := a.d.p.DB.Read(ctx, func(ctx context.Context, sn store.Snapshot) error {
+		pending, presets = nil, nil
+		items, err := a.d.p.Inputs.ClaimableAt(sn, a.spec.Branch, inboxdomain.RoundBoundary)
+		if err != nil {
+			return fmt.Errorf("pending inputs: %w", err)
+		}
+		pending = inputItemsOf(items)
+		if len(pending) > 0 || !needPresets {
+			return nil
+		}
+		a.mu.Lock()
+		step := domain.NextStep(a.view, domain.StepInput{
+			Pending:    pending,
+			Dispatched: a.dispatched,
+			LastStop:   a.lastStop,
+			LastFinish: a.lastFinish,
+			EmptyTurn:  a.emptyTurn,
+			Overflow:   a.overflow,
+		})
+		a.mu.Unlock()
+		if step.Kind != domain.StepCall {
+			return nil
+		}
+		list, err := a.d.p.Catalog.ListPresetsAt(sn, a.spec.Owner)
+		if err != nil {
+			return fmt.Errorf("list presets: %w", err)
+		}
+		presets = list
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return pending, presets, nil
+}
+
+// prepareCall runs the Reconciler against live runtime state, batches any
+// Epoch/Delta, FileNotice, and run-start contributor (TodoReminder) nodes plus
+// new CAS tool snapshots into one fenced boundary Tx, then compiles the pure
+// model request plan from committed history alone.
+func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnapshot, presets []wire.PresetSummary) (domain.CompiledPlan, error) {
+	var skills []wire.SkillSummary
+	if hasToolSnapshot(desiredSnaps, toolsdomain.ToolActivateSkill) {
+		var err error
+		skills, err = a.liveSkills(ctx)
+		if err != nil {
+			return domain.CompiledPlan{}, err
+		}
+	}
+	var cloudSpace wire.CloudSpaceState
+	if domain.HasActiveCloudSurface(desiredSnaps) {
+		var err error
+		cloudSpace, err = a.liveCloudSpace(ctx)
+		if err != nil {
+			return domain.CompiledPlan{}, err
+		}
+	}
+	webMonth := a.d.clock.Now().UTC().Format("January 2006")
+
+	a.mu.Lock()
+	wireNodes := a.wireNodes()
+	seg := a.segment
+	snaps := maps.Clone(a.snapshots)
+	a.mu.Unlock()
+
+	folded := domain.FoldContext(wireNodes)
+	recIn := domain.ReconcileInput{
+		Nodes:        wireNodes,
+		Segment:      seg,
+		Snapshots:    snaps,
+		DesiredTools: desiredSnaps,
+		Instructions: a.spec.Config.Instructions,
+		Env: wire.EnvState{
+			Skills:      skills,
+			SavedAgents: presets,
+			CloudSpace:  cloudSpace,
+			WebMonth:    webMonth,
+		},
+		Policy: a.d.rebake,
+		Run:    a.spec.Run,
+	}
+	var res domain.ReconcileResult
+	if reason, open := domain.NeedsEpoch(folded, recIn); open {
+		recIn.MemoryFragments = a.epochFragments(ctx, a.d.p.CloudSpace != nil)
+		if a.d.p.Tools != nil {
+			recIn.LookupFallback = a.d.p.Tools.Snapshot
+		}
+		if reason == wire.EpochReasonCompaction && hasToolSnapshot(desiredSnaps, toolsdomain.ToolActivateSkill) {
+			recIn.CompactedSkills = a.loadCompactedSkills(ctx, wireNodes, seg)
+		}
+		res = domain.OpenEpoch(folded, reason, recIn)
+	} else {
+		res = domain.PlanDelta(folded, recIn)
+	}
+
+	var extra []wire.Node
+	if res.Kind != domain.ReconcileNoop && res.Node != nil {
+		n := *res.Node
+		n.ID = a.d.newNode()
+		extra = append(extra, n)
+	}
+	if noticeNode, ok := a.checkFileNotices(ctx); ok {
+		extra = append(extra, noticeNode)
+	}
+	contribNodes := a.firstBoundaryContrib(ctx, res.Folded.ActiveTools(), wireNodes)
+	extra = append(extra, contribNodes...)
+
+	if len(extra) > 0 || len(res.NewSnapshots) > 0 {
+		a.mu.Lock()
+		w := a.write()
+		a.mu.Unlock()
+		got, err := a.d.w.CommitBoundary(ctx, w, domain.ClaimPlan{}, extra, res.NewSnapshots)
+		if err != nil {
+			return domain.CompiledPlan{}, fmt.Errorf("commit boundary: %w", err)
+		}
+		a.mu.Lock()
+		a.head = got.Head
+		a.pendingContrib = nil
+		a.mergeSnapshots(res.NewSnapshots)
+		for _, n := range got.Nodes {
+			if err := a.apply(n, nil); err != nil {
+				a.mu.Unlock()
+				return domain.CompiledPlan{}, err
+			}
+		}
+		if res.Kind == domain.ReconcileEpoch ||
+			(res.Kind == domain.ReconcileDelta && res.Node != nil && res.Node.ContextDelta != nil && res.Node.ContextDelta.SetInstructions != nil) {
+			a.emitContextState(res.Folded.InstructionsHash)
+		}
+		a.mu.Unlock()
+	}
+
+	a.mu.Lock()
+	plan, err := domain.CompileContext(domain.CompileInput{
+		Nodes:     a.wireNodes(),
+		Segment:   a.segment,
+		Snapshots: a.snapshots,
+	})
+	a.mu.Unlock()
+	if err != nil {
+		return domain.CompiledPlan{}, fmt.Errorf("compile context: %w", err)
+	}
+	return plan, nil
 }
 
 // runAll dispatches calls in parallel, as eino does a round's; results
@@ -71,28 +258,18 @@ func (a *attempt) runAll(ctx context.Context, keys []domain.CallKey) error {
 	return errors.Join(errs...)
 }
 
-// claim appends the pending inputs and the run's lead in one Tx; with
-// neither there is nothing to write. The injectors are consulted once, at
-// the run's first boundary: a claim retried after ErrInputsChanged reuses
-// their nodes, and boundary keeps claiming until the lead is committed. A
-// lead only ever opens the run, so once the run has started it is dropped.
+// claim appends the pending inputs in one fenced Tx.
 func (a *attempt) claim(ctx context.Context, p domain.ClaimPlan) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if p.First && !a.injected {
-		a.lead, a.injected = a.contribute(ctx), true
-	}
-	if !p.First {
-		a.lead = nil
-	}
-	if len(p.Items) == 0 && len(a.lead) == 0 {
+	if len(p.Items) == 0 {
 		return nil
 	}
-	got, err := a.d.w.ClaimInputs(ctx, a.write(), p, a.lead)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	got, err := a.d.w.ClaimInputs(ctx, a.write(), p, nil)
 	if err != nil {
 		return fmt.Errorf("claim inputs: %w", err)
 	}
-	a.head, a.lead = got.Head, nil
+	a.head = got.Head
 	for _, n := range got.Nodes {
 		if err := a.apply(n, nil); err != nil {
 			return err
@@ -101,7 +278,8 @@ func (a *attempt) claim(ctx context.Context, p domain.ClaimPlan) error {
 	return nil
 }
 
-// wireNodes is the attempt's committed path as contributors read it.
+// wireNodes is the attempt's committed path as domain functions and
+// contributors read it. Caller holds mu (or owns a alone).
 func (a *attempt) wireNodes() []wire.Node {
 	out := make([]wire.Node, len(a.nodes))
 	for i := range a.nodes {
@@ -110,29 +288,37 @@ func (a *attempt) wireNodes() []wire.Node {
 	return out
 }
 
-// instructions asks every instructor for the attempt's system text. One
-// that fails is skipped; the attempt runs without its text.
-func (a *attempt) instructions(ctx context.Context) []string {
-	req := inject.Req{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch, Run: a.spec.Run, RunExec: a.spec.Exec,
-		FirstOfRun: a.view.Committed == 0, Tools: slices.Sorted(maps.Keys(a.box.Traits))}
-	var out []string
-	for _, in := range a.d.instr {
-		s, err := in.Instructions(ctx, req)
-		if err != nil {
-			a.d.log.WarnContext(ctx, "instructor failed; skipped", "run", a.spec.Run, "err", err)
-			continue
-		}
-		out = append(out, s...)
+// firstBoundaryContrib evaluates run-start contributors (such as TodoReminder)
+// at most once per run, caching un-committed nodes across ErrInputsChanged
+// retries so contributors are never invoked twice for the same run.
+func (a *attempt) firstBoundaryContrib(ctx context.Context, activeTools []wire.ToolRef, wireNodes []wire.Node) []wire.Node {
+	if len(a.d.contrib) == 0 {
+		return nil
 	}
-	return out
+	a.mu.Lock()
+	first := a.view.First()
+	checked := a.todoChecked
+	cached := slices.Clone(a.pendingContrib)
+	a.mu.Unlock()
+	if !first {
+		return nil
+	}
+	if checked {
+		return cached
+	}
+	nodes := a.contribute(ctx, activeToolNames(activeTools), wireNodes)
+	a.mu.Lock()
+	a.todoChecked = true
+	a.pendingContrib = nodes
+	a.mu.Unlock()
+	return nodes
 }
 
-// contribute asks every injector for the run's lead. A contributor that
-// fails is skipped; the claim must not wait on it. A contribution belongs
-// to the run, which alone is shown it. Caller holds mu.
-func (a *attempt) contribute(ctx context.Context) []wire.Node {
+// contribute asks every injector for in-place boundary nodes. A contributor
+// that fails is logged and skipped.
+func (a *attempt) contribute(ctx context.Context, toolNames []string, wireNodes []wire.Node) []wire.Node {
 	req := inject.Req{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch, Run: a.spec.Run, RunExec: a.spec.Exec,
-		FirstOfRun: true, Tools: slices.Sorted(maps.Keys(a.box.Traits)), Nodes: a.wireNodes()}
+		FirstOfRun: true, Tools: toolNames, Nodes: wireNodes}
 	var contrib []wire.Node
 	for _, c := range a.d.contrib {
 		ns, err := c.Contribute(ctx, req)

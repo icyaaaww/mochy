@@ -1,7 +1,6 @@
 package firecrawl
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,10 +9,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/tools/web"
+	"github.com/mochyai/mochy/internal/tools/web/hosted"
 	"github.com/mochyai/mochy/internal/tools/web/webtest"
 )
 
@@ -105,7 +104,7 @@ func TestSearchFailures(t *testing.T) {
 		{"unsuccessful", `{"success":false,"error":"quota"}`, "firecrawl search failed: quota", 200},
 		{"unsuccessful without error", `{"success":false}`, "firecrawl search failed: unknown error", 200},
 		{"http status", `{"error":"bad key"}`, `firecrawl returned HTTP 401: {"error":"bad key"}`, 401},
-		{"too large", `{"success":true,"data":{"web":[{"title":"` + strings.Repeat("x", maxResponseBytes) + `"}]}}`,
+		{"too large", `{"success":true,"data":{"web":[{"title":"` + strings.Repeat("x", hosted.MaxResponseBytes) + `"}]}}`,
 			"decode response", 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -134,6 +133,9 @@ func TestNew(t *testing.T) {
 	tr := s.client.Transport.(*http.Transport)
 	if reflect.ValueOf(tr.Proxy).Pointer() != reflect.ValueOf(http.ProxyFromEnvironment).Pointer() {
 		t.Error("the configured endpoint is not reached through the proxy environment")
+	}
+	if newBackend(t, "").client.Transport != s.client.Transport {
+		t.Error("backends built per call do not share one connection pool")
 	}
 }
 
@@ -194,9 +196,8 @@ func TestFetchResponseEdges(t *testing.T) {
 	}
 }
 
-// An unsuccessful scrape, a page error in its metadata, an HTTP failure or
-// a body that does not decode is an upstream error naming it; a bad
-// request sends nothing.
+// An unsuccessful scrape, a page error in its metadata or an HTTP failure
+// is an upstream error naming it.
 func TestFetchFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want string
@@ -205,7 +206,6 @@ func TestFetchFailures(t *testing.T) {
 		{"unsuccessful", `{"success":false,"error":"blocked site"}`, "firecrawl scrape failed: blocked site", 200},
 		{"page error", `{"success":true,"data":{"metadata":{"error":"timeout"}}}`, "firecrawl scrape error for https://e.x/: timeout", 200},
 		{"http status", `{"error":"payment required"}`, `firecrawl returned HTTP 402: {"error":"payment required"}`, 402},
-		{"malformed", `{"success":true,"data":`, "decode response", 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := scrapeServer(t, tc.status, tc.body, nil)
@@ -216,44 +216,17 @@ func TestFetchFailures(t *testing.T) {
 			}
 		})
 	}
-	var calls int
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
-	defer srv.Close()
-	b := newBackend(t, srv.URL)
-	for _, r := range []web.FetchRequest{{URL: "ftp://e.x/", MaxBytes: 1}, {URL: "https://e.x/", MaxBytes: 0}} {
-		var we *web.Error
-		if _, err := b.Fetch(t.Context(), r); !errors.As(err, &we) || we.Kind != web.KindInvalid {
-			t.Fatalf("%+v: err %v", r, err)
-		}
-	}
-	if calls != 0 {
-		t.Fatalf("%d requests for invalid fetches", calls)
-	}
 }
 
-// A cancelled fetch returns the bare context error promptly.
-func TestFetchCancel(t *testing.T) {
-	received := make(chan struct{}, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		received <- struct{}{}
-		<-r.Context().Done()
-	}))
-	t.Cleanup(srv.Close)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		_, err := newBackend(t, srv.URL).Fetch(ctx, web.FetchRequest{URL: "https://e.x/", MaxBytes: 1})
-		done <- err
-	}()
-	<-received
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no return after cancel")
-	}
+func TestFetchContract(t *testing.T) {
+	webtest.RunHostedFetcher(t, func(t *testing.T, base string) web.Fetcher { return newBackend(t, base) }, fetchFixture{})
+}
+
+// fetchFixture writes /scrape answers.
+type fetchFixture struct{}
+
+func (fetchFixture) Page(finalURL, title, body string) (int, string, []byte) {
+	b, _ := json.Marshal(map[string]any{"success": true, "data": map[string]any{"markdown": body,
+		"metadata": map[string]string{"sourceURL": finalURL, "title": title}}})
+	return http.StatusOK, "application/json", b
 }

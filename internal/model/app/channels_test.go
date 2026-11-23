@@ -188,4 +188,18 @@ func TestChannelAtomicUpdate(t *testing.T) {
 	if v.Version != 3 || v.HasKey || v.State != domain.StateEnabled || v.BaseURL != "https://cleared.example/v1" {
 		t.Fatalf("clear key update view = %+v", v)
 	}
+
+	// Omitting Format in Endpoint preserves the channel's existing format.
+	v, err = uc.Update(ctx, UpdateChannelInput{
+		Scope:    alice,
+		ID:       v.ID,
+		Version:  v.Version,
+		Endpoint: &Endpoint{BaseURL: "https://preserved.example/v1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Version != 4 || v.BaseURL != "https://preserved.example/v1" || v.Format != domain.FormatOpenAI {
+		t.Fatalf("format-preserving update view = %+v", v)
+	}
 }

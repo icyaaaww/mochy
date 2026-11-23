@@ -4,13 +4,20 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/host/app"
-	"github.com/mochyai/mochy/internal/host/domain"
+	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/host/httpapi"
 	"github.com/mochyai/mochy/internal/identity"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/sqlite"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 )
+
+const wantJSONNotFound = `{"code":"NOT_FOUND","error":"not found"}`
 
 type noIdentity struct{}
 
@@ -20,12 +27,8 @@ func (noIdentity) Authenticate(context.Context, *http.Request) (identity.Externa
 func (noIdentity) ID() string           { return "local" }
 func (noIdentity) Routes() http.Handler { return nil }
 
-// owner answers with its name, so a request shows who served it.
-func owner(name string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Owner", name) })
-}
-
-// tag marks a request with the middleware it went through.
+// tag marks a request with the middleware it went through without setting a
+// Principal, so real context handlers return immediately without blocking.
 func tag(name string) func(http.Handler) http.Handler {
 	return func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,75 +38,276 @@ func tag(name string) func(http.Handler) http.Handler {
 	}
 }
 
-func entries() Entries {
-	return Entries{Run: owner("run"), Conversation: owner("conversation"), Execution: owner("execution"),
-		ExecutionEvents: owner("events"), Inbox: owner("inbox"), Environment: owner("environment"),
-		Agent: owner("agent"), Model: owner("model"), Usage: owner("usage"), Tools: owner("tools"),
-		Activity: owner("activity"), ActivityEvents: owner("activity-events")}
+func buildFullStack(t *testing.T) *stack {
+	t.Helper()
+	db, err := sqlite.Open(t.Context(), matrix.Storage(t, store.EngineSQLite, Migrations()), Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cat := catalogWith(map[hostdomain.SandboxProviderID]func(hostdomain.RawConfig) (execenv.Provisioner, error){
+		hostdomain.SandboxDocker: func(hostdomain.RawConfig) (execenv.Provisioner, error) {
+			return sandbox{opened: new(execenv.Ref)}, nil
+		},
+	})
+	plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
+	plan.Sandbox = hostdomain.SandboxDocker
+	opt := memoryOn()
+	opt.Machines = &Machines{}
+	s, err := buildStack(t.Context(), db, testKeys(t), plan, cat, opt)
+	if err != nil {
+		t.Fatalf("buildStack: %v", err)
+	}
+	t.Cleanup(s.releaseBlob)
+	return s
 }
 
-// TestRouteTable sends the requests of the native key paths (S1 send and
-// stream, S4/S12 reconnect, S6 fork, S10 mount and approval, S15 history)
-// through host/httpapi and checks the owner and the middleware.
-func TestRouteTable(t *testing.T) {
-	h := httpapi.New(httpapi.Config{Ready: func() app.Readiness { return app.Readiness{Ready: true} },
-		Caps: func() domain.Capabilities { return domain.Capabilities{} }, Identity: noIdentity{},
-		Rest: tag("rest"), Stream: tag("stream"), Mounts: entries().Mounts()})
+func wrapNativeMuxes(rest, stream *http.ServeMux) http.Handler {
+	return httpapi.New(httpapi.Config{
+		Ready:        func() app.Readiness { return app.Readiness{Ready: true} },
+		Caps:         func() hostdomain.Capabilities { return hostdomain.Capabilities{} },
+		Identity:     noIdentity{},
+		Rest:         tag("rest"),
+		Stream:       tag("stream"),
+		NativeRest:   rest,
+		NativeStream: stream,
+	})
+}
+
+func isJSONNotFound(rec *httptest.ResponseRecorder) bool {
+	return rec.Code == http.StatusNotFound && strings.TrimSpace(rec.Body.String()) == wantJSONNotFound
+}
+
+// TestNativeMuxRouting builds the real native REST and stream muxes from a
+// full stack (proving zero ServeMux pattern conflicts across all 19 contexts)
+// and verifies middleware selection for every native route.
+func TestNativeMuxRouting(t *testing.T) {
+	s := buildFullStack(t)
+	h := wrapNativeMuxes(s.nativeMuxes())
+
 	for _, c := range []struct {
-		method, path, owner, mw string
+		method, path, mw string
 	}{
-		{"POST", "/trees", "run", "rest"},
-		{"POST", "/branches/b1/messages", "run", "rest"},
-		{"POST", "/branches/b1/send-now", "run", "rest"},
-		{"POST", "/branches/b1/continue", "run", "rest"},
-		{"POST", "/branches/b1/regenerate", "run", "rest"},
-		{"POST", "/trees/t1/fork", "run", "rest"},
-		{"GET", "/runs/active", "run", "rest"},
-		{"GET", "/runs/r1", "run", "rest"},
-		{"GET", "/v1/executions/x1/events", "events", "stream"},
-		{"GET", "/v1/executions/x1", "execution", "rest"},
-		{"POST", "/v1/executions/x1/cancel", "execution", "rest"},
-		{"GET", "/branches/b1/history", "conversation", "rest"},
-		{"GET", "/trees/t1/map", "conversation", "rest"},
-		{"DELETE", "/branches/b1", "run", "rest"},
-		{"GET", "/runs/r1/questions", "inbox", "rest"},
-		{"POST", "/questions/q1/answer", "inbox", "rest"},
-		{"POST", "/questions/q1/presence", "inbox", "rest"},
-		{"GET", "/branches/b1/inbox", "inbox", "rest"},
-		{"POST", "/branches/b1/environment/mounts", "environment", "rest"},
-		{"PUT", "/branches/b1/environment/focus", "environment", "rest"},
-		{"GET", "/agents", "agent", "rest"},
-		{"PUT", "/trees/t1/agent-draft", "agent", "rest"},
-		{"POST", "/trees/t1/agent-draft/promote", "agent", "rest"},
-		{"POST", "/channels", "model", "rest"},
-		{"GET", "/routing-policy", "model", "rest"},
-		{"PUT", "/routing-policy", "model", "rest"},
-		{"PUT", "/admin/failover-policy", "model", "rest"},
-		{"GET", "/models/m1/capabilities", "model", "rest"},
-		{"GET", "/api/usage/runs/r1", "usage", "rest"},
-		{"GET", "/api/usage/site", "usage", "rest"},
-		{"GET", "/tools", "tools", "rest"},
-		{"GET", "/activity/list", "activity", "rest"},
-		{"POST", "/activity/branches/b1/read", "activity", "rest"},
-		{"POST", "/activity/trees/t1/ack", "activity", "rest"},
-		{"GET", "/activity/stream", "activity-events", "stream"},
+		{"POST", "/api/trees", "rest"},
+		{"POST", "/api/branches/b1/messages", "rest"},
+		{"POST", "/api/branches/b1/send-now", "rest"},
+		{"POST", "/api/branches/b1/continue", "rest"},
+		{"POST", "/api/branches/b1/regenerate", "rest"},
+		{"POST", "/api/branches/b1/cancel", "rest"},
+		{"POST", "/api/branches/b1/switch-channel", "rest"},
+		{"GET", "/api/branches/b1/leaf", "rest"},
+		{"DELETE", "/api/branches/b1", "rest"},
+		{"POST", "/api/trees/t1/fork", "rest"},
+		{"GET", "/api/runs/active", "rest"},
+		{"GET", "/api/runs/r1", "rest"},
+		{"POST", "/api/runs/stop", "rest"},
+		{"PATCH", "/api/inbox/i1/delivery", "rest"},
+		{"GET", "/api/branches/b1/events", "stream"},
+		{"GET", "/api/executions/x1/events", "stream"},
+		{"GET", "/api/executions/x1", "rest"},
+		{"GET", "/api/executions/x1/lineage", "rest"},
+		{"POST", "/api/executions/x1/cancel", "rest"},
+		{"GET", "/api/trees/t1/tasks", "rest"},
+		{"POST", "/api/trees/t1/tasks/k1/cancel", "rest"},
+		{"GET", "/api/branches/b1/history", "rest"},
+		{"GET", "/api/branches/b1/messages", "rest"},
+		{"GET", "/api/trees/t1/map", "rest"},
+		{"GET", "/api/trees/t1/messages", "rest"},
+		{"PATCH", "/api/branches/b1", "rest"},
+		{"POST", "/api/conversation-imports", "rest"},
+		{"DELETE", "/api/inbox/i1", "rest"},
+		{"GET", "/api/branches/b1/inbox", "rest"},
+		{"GET", "/api/branches/b1/questions", "rest"},
+		{"GET", "/api/runs/r1/questions", "rest"},
+		{"POST", "/api/questions/q1/answer", "rest"},
+		{"POST", "/api/questions/q1/presence", "rest"},
+		{"GET", "/api/branches/b1/environment", "rest"},
+		{"PUT", "/api/branches/b1/environment/focus", "rest"},
+		{"POST", "/api/branches/b1/environment/mounts", "rest"},
+		{"DELETE", "/api/branches/b1/environment/mounts", "rest"},
+		{"DELETE", "/api/branches/b1/environment/mounts/m1", "rest"},
+		{"GET", "/api/environment/default", "rest"},
+		{"PUT", "/api/environment/default", "rest"},
+		{"GET", "/api/environments", "rest"},
+		{"GET", "/api/environments/e1", "rest"},
+		{"GET", "/api/environments/e1/files", "rest"},
+		{"GET", "/api/environments/e1/files/content", "rest"},
+		{"POST", "/api/environments/e1/files", "rest"},
+		{"GET", "/api/environments/e1/terminal", "stream"},
+		{"GET", "/api/machines", "rest"},
+		{"GET", "/api/machines/host", "rest"},
+		{"GET", "/api/machines/install", "rest"},
+		{"GET", "/api/machines/pair", "rest"},
+		{"GET", "/api/machines/pair/ABCD-1234", "rest"},
+		{"POST", "/api/machines/pair/confirm", "rest"},
+		{"PATCH", "/api/machines/m1", "rest"},
+		{"DELETE", "/api/machines/m1", "rest"},
+		{"POST", "/api/files/presign-upload", "rest"},
+		{"POST", "/api/files/upload", "rest"},
+		{"GET", "/api/files/download-url", "rest"},
+		{"GET", "/api/cloud-space/files", "rest"},
+		{"POST", "/api/cloud-space/files", "rest"},
+		{"DELETE", "/api/cloud-space/files/f1", "rest"},
+		{"GET", "/api/cloud-space/files/f1/download-url", "rest"},
+		{"GET", "/api/cloud-space/files/f1/content", "rest"},
+		{"POST", "/api/cloud-space/upload-plan", "rest"},
+		{"POST", "/api/cloud-space/folders", "rest"},
+		{"DELETE", "/api/cloud-space/folders/d1", "rest"},
+		{"GET", "/api/host-ui", "rest"},
+		{"POST", "/api/host-ui/open", "rest"},
+		{"POST", "/api/host-ui/downloads", "rest"},
+		{"POST", "/api/host-ui/notifications", "rest"},
+		{"POST", "/api/host-ui/notifications/access", "rest"},
+		{"POST", "/api/host-ui/reveal", "rest"},
+		{"POST", "/api/host-ui/open-path", "rest"},
+		{"GET", "/api/experience/consent", "rest"},
+		{"PUT", "/api/experience/consent", "rest"},
+		{"PUT", "/api/experience/turns/t1", "rest"},
+		{"GET", "/api/experience/recordings", "rest"},
+		{"GET", "/api/experience/recordings/r1/bundle", "rest"},
+		{"PATCH", "/api/experience/recordings/r1", "rest"},
+		{"GET", "/api/memory/settings", "rest"},
+		{"PUT", "/api/memory/settings", "rest"},
+		{"GET", "/api/memory/readiness", "rest"},
+		{"DELETE", "/api/memory", "rest"},
+		{"GET", "/api/agents", "rest"},
+		{"POST", "/api/agents", "rest"},
+		{"GET", "/api/agents/a1", "rest"},
+		{"PUT", "/api/agents/a1", "rest"},
+		{"DELETE", "/api/agents/a1", "rest"},
+		{"POST", "/api/agents/reorder", "rest"},
+		{"GET", "/api/trees/t1/agent-draft", "rest"},
+		{"PUT", "/api/trees/t1/agent-draft", "rest"},
+		{"DELETE", "/api/trees/t1/agent-draft", "rest"},
+		{"POST", "/api/trees/t1/agent-draft/promote", "rest"},
+		{"POST", "/api/trees/t1/agent-draft/save-as", "rest"},
+		{"GET", "/api/skills", "rest"},
+		{"GET", "/api/skills/review", "rest"},
+		{"GET", "/api/channels", "rest"},
+		{"POST", "/api/channels", "rest"},
+		{"PATCH", "/api/channels/c1", "rest"},
+		{"DELETE", "/api/channels/c1", "rest"},
+		{"GET", "/api/channels/official", "rest"},
+		{"GET", "/api/channels/presets", "rest"},
+		{"POST", "/api/channels/reorder", "rest"},
+		{"POST", "/api/channels/reset", "rest"},
+		{"POST", "/api/channels/probe", "rest"},
+		{"GET", "/api/channels/c1/balance", "rest"},
+		{"GET", "/api/channels/c1/remote-models", "rest"},
+		{"POST", "/api/channels/c1/unlinked", "rest"},
+		{"PUT", "/api/channels/c1/unlinked", "rest"},
+		{"DELETE", "/api/channels/c1/unlinked", "rest"},
+		{"GET", "/api/routing-policy", "rest"},
+		{"PUT", "/api/routing-policy", "rest"},
+		{"POST", "/api/catalog", "rest"},
+		{"POST", "/api/catalog/reorder", "rest"},
+		{"POST", "/api/catalog/reset", "rest"},
+		{"PATCH", "/api/catalog/m1", "rest"},
+		{"PUT", "/api/catalog/m1/bindings", "rest"},
+		{"GET", "/api/models", "rest"},
+		{"GET", "/api/models/presets", "rest"},
+		{"GET", "/api/models/m1/route-preview", "rest"},
+		{"GET", "/api/models/m1/capabilities", "rest"},
+		{"GET", "/api/request-formats", "rest"},
+		{"GET", "/api/model/settings", "rest"},
+		{"PUT", "/api/model/settings", "rest"},
+		{"POST", "/api/admin/keyring-check", "rest"},
+		{"GET", "/api/admin/channels", "rest"},
+		{"POST", "/api/admin/catalog", "rest"},
+		{"GET", "/api/admin/usage/summary", "rest"},
+		{"GET", "/api/usage/stats", "rest"},
+		{"GET", "/api/usage/trees/t1", "rest"},
+		{"GET", "/api/usage/runs/r1", "rest"},
+		{"GET", "/api/usage/requests", "rest"},
+		{"GET", "/api/usage/site", "rest"},
+		{"GET", "/api/tools", "rest"},
+		{"GET", "/api/tools/web-settings", "rest"},
+		{"PUT", "/api/tools/web-settings", "rest"},
+		{"GET", "/api/activity/list", "rest"},
+		{"GET", "/api/activity/search", "rest"},
+		{"POST", "/api/activity/branches/b1/read", "rest"},
+		{"POST", "/api/activity/branches/b1/unread", "rest"},
+		{"POST", "/api/activity/trees/t1/ack", "rest"},
+		{"GET", "/api/activity/stream", "stream"},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
-		if got := rec.Header().Get("Owner"); got != c.owner || rec.Header().Get("Middleware") != c.mw {
-			t.Errorf("%s %s: owner %q via %q (code %d), want %q via %q", c.method, c.path, got,
-				rec.Header().Get("Middleware"), rec.Code, c.owner, c.mw)
+		if got := rec.Header().Get("Middleware"); got != c.mw {
+			t.Errorf("%s %s: middleware %q (code %d body %q), want %q", c.method, c.path, got, rec.Code, rec.Body.String(), c.mw)
+		}
+		if isJSONNotFound(rec) || rec.Code == http.StatusMethodNotAllowed {
+			t.Errorf("%s %s: unrouted (%d %q), want matched handler", c.method, c.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Wrong method on a stream route stays on rest middleware with 405.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/branches/b1/events", nil))
+	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Middleware") != "rest" {
+		t.Fatalf("POST /api/branches/b1/events = %d mw=%q, want 405 via rest", rec.Code, rec.Header().Get("Middleware"))
+	}
+	// Unregistered sub-paths under context prefixes fall through to JSON 404.
+	for _, p := range []string{"/api/admin/nonexistent", "/api/channels/nonexistent/unknown", "/api/usage/unknown"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if !isJSONNotFound(rec) || rec.Header().Get("Middleware") != "rest" {
+			t.Errorf("GET %s = %d mw=%q body=%q, want JSON 404 via rest", p, rec.Code, rec.Header().Get("Middleware"), rec.Body.String())
 		}
 	}
 }
 
-func TestMountsSkipsAbsentOwners(t *testing.T) {
-	for _, m := range (Entries{Run: owner("run")}).Mounts() {
-		if m.Handler == nil {
-			t.Fatalf("%s mounted with a nil handler", m.Pattern)
+// TestDisabledOptionalSlicesReturnJSONNotFound verifies that turning off any
+// optional context slice omits only its sub-routes and sends them to
+// host/httpapi's JSON 404 rather than a plain-text 404.
+func TestDisabledOptionalSlicesReturnJSONNotFound(t *testing.T) {
+	s := buildFullStack(t)
+	s.Memory = nil
+	s.Capture.Upload = nil
+	s.Environments = nil
+	s.Machine.Daemon = nil
+	s.ownHost = true
+	s.Files.Space = nil
+	s.Imports = nil
+
+	h := wrapNativeMuxes(s.nativeMuxes())
+
+	for _, c := range []struct {
+		method, path string
+		disabled     bool
+	}{
+		{"GET", "/api/memory/settings", false},
+		{"GET", "/api/memory/readiness", true},
+		{"DELETE", "/api/memory", true},
+		{"GET", "/api/experience/consent", false},
+		{"PUT", "/api/experience/turns/t1", true},
+		{"GET", "/api/experience/recordings", true},
+		{"GET", "/api/machines", false},
+		{"GET", "/api/machines/host", false},
+		{"GET", "/api/machines/install", true},
+		{"POST", "/api/machines/pair/confirm", true},
+		{"PATCH", "/api/machines/m1", true},
+		{"GET", "/api/environment/default", false},
+		{"GET", "/api/environments", true},
+		{"GET", "/api/environments/e1", true},
+		{"GET", "/api/environments/e1/terminal", true},
+		{"POST", "/api/files/presign-upload", false},
+		{"GET", "/api/cloud-space/files", true},
+		{"POST", "/api/cloud-space/upload-plan", true},
+		{"GET", "/api/branches/b1/history", false},
+		{"POST", "/api/conversation-imports", true},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
+		if c.disabled {
+			if !isJSONNotFound(rec) || rec.Header().Get("Content-Type") != "application/json" || rec.Header().Get("Middleware") != "rest" {
+				t.Errorf("disabled %s %s = %d ct=%q mw=%q body=%q, want JSON 404 via rest",
+					c.method, c.path, rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Middleware"), rec.Body.String())
+			}
+			continue
 		}
-	}
-	if n := len((Entries{}).Mounts()); n != 0 {
-		t.Fatalf("empty entries mount %d routes", n)
+		if isJSONNotFound(rec) || rec.Code == http.StatusMethodNotAllowed || rec.Header().Get("Middleware") != "rest" {
+			t.Errorf("active %s %s = %d mw=%q body=%q, want matched handler via rest",
+				c.method, c.path, rec.Code, rec.Header().Get("Middleware"), rec.Body.String())
+		}
 	}
 }

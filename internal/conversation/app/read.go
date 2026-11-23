@@ -133,6 +133,35 @@ func (c *HistoryCursor) Read(ctx context.Context, limit int) ([]wire.PathEntry, 
 	return out, &next, nil
 }
 
+// InstructionsHash resolves the active Epoch/Delta instructions digest starting
+// from the already-read newest page and continuing backwards through c only
+// when newestPage holds no ContextEpoch.
+func (c *HistoryCursor) InstructionsHash(ctx context.Context, newestPage []wire.PathEntry, hasMore bool) (string, error) {
+	var scan domain.InstructionsHashScan
+	scanPage := func(entries []wire.PathEntry) bool {
+		for i := len(entries) - 1; i >= 0; i-- {
+			if n, ok := entries[i].Entry.(wire.Node); ok && scan.Step(n) {
+				return true
+			}
+		}
+		return false
+	}
+	if scanPage(newestPage) {
+		return scan.Hash(), nil
+	}
+	for hasMore {
+		page, next, err := c.Read(ctx, defaultPage)
+		if err != nil {
+			return "", err
+		}
+		if scanPage(page) {
+			return scan.Hash(), nil
+		}
+		hasMore = next != nil
+	}
+	return scan.Hash(), nil
+}
+
 // FoldBranch folds a branch path for trusted in-process callers (run's loop
 // at attempt start, memory at extraction); there is no owner check.
 type FoldBranch struct{ branches BranchRepo }

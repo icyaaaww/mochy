@@ -22,7 +22,7 @@ func configureMachineOnly(c *client, up *fakeoai.Server, machine string) (string
 		ID      string `json:"id"`
 		Version int    `json:"version"`
 	}
-	c.call(http.MethodPost, "/catalog", map[string]any{
+	c.call(http.MethodPost, "/api/catalog", map[string]any{
 		"name": "Fake", "capabilities": map[string]any{
 			"in": []string{"text"}, "out": []string{"text"}, "context_window": 128000, "max_output": 8192,
 		},
@@ -30,17 +30,17 @@ func configureMachineOnly(c *client, up *fakeoai.Server, machine string) (string
 	var ch struct {
 		ID string `json:"id"`
 	}
-	c.call(http.MethodPost, "/channels", map[string]any{
+	c.call(http.MethodPost, "/api/channels", map[string]any{
 		"name": "home", "base_url": up.URL(), "format": "openai",
 		"location": map[string]any{"kind": "machine", "machine_id": machine}, "key": map[string]any{"plain": "sk-home"},
 	}, http.StatusCreated, &ch)
-	c.call(http.MethodPost, "/catalog/"+m.ID+"/bind", map[string]any{
+	c.call(http.MethodPost, "/api/catalog/"+m.ID+"/bind", map[string]any{
 		"version": m.Version, "channel": ch.ID, "upstream": upstreamModel,
 	}, http.StatusOK, nil)
 	var p struct {
 		ID string `json:"id"`
 	}
-	c.call(http.MethodPost, "/agents", map[string]any{"id": "e2e",
+	c.call(http.MethodPost, "/api/agents", map[string]any{"id": "e2e",
 		"spec": map[string]any{"name": "e2e", "instructions": "You are a test agent.", "model": m.ID,
 			"mode": "agent", "tool_groups": []string{"shell"}, "skills": []string{}},
 	}, http.StatusCreated, &p)
@@ -90,7 +90,6 @@ while [ ! -e go ]; do sleep 0.05; done; echo end-$((40+2))`
 		Arguments: jsonArgs(map[string]any{"cmd": fg, "shell": "/bin/sh", "yield_time_ms": 600000})}}}, fakeoai.Text("ran it"))
 	exec := s.newTree(preset, "run it")
 	et := s.follow(exec.Exec, "")
-	s.approveMount(t, exec.Run)
 	testkit.Eventually(t, "the foreground command running", testkit.Patience, func() bool { return pc.alive("fg.pid") })
 
 	// Every connection drops and new ones are let through at once: the

@@ -36,10 +36,10 @@ func TestNextStep(t *testing.T) {
 		{"empty turn leaves pending input to the wake run", afterUser, StepInput{EmptyTurn: true, Pending: pending}, StepFinish, OutcomeDone, nil},
 		{"own cut round fails before dispatch", cut, StepInput{LastStop: StopLength, Pending: pending}, StepFinish, OutcomeFailed, nil},
 		{"own empty cut turn fails", afterUser, StepInput{EmptyTurn: true, LastStop: StopFiltered, Pending: pending}, StepFinish, OutcomeFailed, nil},
-		{"another run's cut round is continued", AttemptView{Run: "r2", CutRun: "r", LastRole: wire.RoleAssistant, LastRun: "r"}, StepInput{Injected: true}, StepCall, "", nil},
+		{"another run's cut round is continued", AttemptView{Run: "r2", CutRun: "r", LastRole: wire.RoleAssistant, LastRun: "r"}, StepInput{}, StepCall, "", nil},
 		{"after user input call", afterUser, StepInput{}, StepCall, "", nil},
-		{"run's first boundary claims", fresh, StepInput{}, StepClaim, "", nil},
-		{"another run's answer is continued", fresh, StepInput{Injected: true}, StepCall, "", nil},
+		{"fresh boundary without pending calls directly", fresh, StepInput{}, StepCall, "", nil},
+		{"fresh boundary with pending claims", fresh, StepInput{Pending: pending}, StepClaim, "", nil},
 		{"budget exhausted", AttemptView{Run: "r", Committed: MaxRounds, LastRole: wire.RoleTool}, StepInput{Pending: pending}, StepFinish, OutcomeBudgetExhausted, nil},
 	}
 	for _, tc := range tests {
@@ -78,9 +78,8 @@ func TestPlanClaimOrdersBySeq(t *testing.T) {
 	}
 }
 
-// The run's first boundary claims with First set, items or not; a later
-// boundary claims only items, without it.
-func TestClaimAtFirstBoundary(t *testing.T) {
+// StepClaim triggers only when pending inputs are waiting and budget remains.
+func TestClaimOnlyWhenPending(t *testing.T) {
 	fresh := AttemptView{Run: "r", LastRole: wire.RoleUser, LastNode: "u"}
 	started := fresh
 	started.Started = true
@@ -90,20 +89,18 @@ func TestClaimAtFirstBoundary(t *testing.T) {
 		v         AttemptView
 		in        StepInput
 		want      StepKind
-		wantFirst bool
 		wantItems int
 	}{
-		{"first, nothing pending", fresh, StepInput{}, StepClaim, true, 0},
-		{"first, pending", fresh, StepInput{Pending: pending}, StepClaim, true, 1},
-		{"first after injection, pending", fresh, StepInput{Pending: pending, Injected: true}, StepClaim, true, 1},
-		{"first after injection, nothing pending", fresh, StepInput{Injected: true}, StepCall, false, 0},
-		{"started, pending", started, StepInput{Pending: pending}, StepClaim, false, 1},
+		{"fresh, nothing pending", fresh, StepInput{}, StepCall, 0},
+		{"fresh, pending", fresh, StepInput{Pending: pending}, StepClaim, 1},
+		{"started, nothing pending", started, StepInput{}, StepCall, 0},
+		{"started, pending", started, StepInput{Pending: pending}, StepClaim, 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := NextStep(tc.v, tc.in)
-			if s.Kind != tc.want || s.Claim.First != tc.wantFirst || len(s.Claim.Items) != tc.wantItems {
-				t.Fatalf("step = %+v, want kind %v first %v items %d", s, tc.want, tc.wantFirst, tc.wantItems)
+			if s.Kind != tc.want || len(s.Claim.Items) != tc.wantItems {
+				t.Fatalf("step = %+v, want kind %v items %d", s, tc.want, tc.wantItems)
 			}
 		})
 	}

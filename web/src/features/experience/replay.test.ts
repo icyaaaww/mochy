@@ -124,15 +124,17 @@ describe('constructed scenarios are client recordings', () => {
     }
   })
 
-  it('the snapshot carries the first-screen reads, providers included', () => {
+  it('the snapshot carries the first-screen reads, channels and split preferences included', () => {
     const { bundle } = scenarios.buildScenario('text')
     const keys = (bundle.events[0]!.meta!.api as Array<{ key: string }>).map((item) => item.key)
     for (const key of [
-      'GET /api/v1/sessions/activity',
-      'GET /api/v1/models',
-      'GET /api/v1/providers',
-      'GET /api/v1/agents',
-      'GET /api/v1/preferences',
+      'GET /api/activity/list',
+      'GET /api/models',
+      'GET /api/channels',
+      'GET /api/agents',
+      'GET /api/memory/settings',
+      'GET /api/experience/consent',
+      'GET /api/model/settings',
     ])
       expect(keys).toContain(key)
   })
@@ -172,20 +174,25 @@ describe('constructed scenarios are client recordings', () => {
 })
 
 describe('replaying a constructed scenario', () => {
-  it('serves first-screen reads and the chat stream from the bundle', async () => {
+  it('serves first-screen reads and the 2-step native chat run from the bundle', async () => {
     const { bundle } = scenarios.buildScenario('text')
     start(bundle)
     const client = await chat()
-    const models = await settled(client.get('/api/v1/models'))
+    const models = await settled(client.get('/api/models'))
     expect('value' in models && models.value.data).toEqual([
       expect.objectContaining({ id: 'deepseek-v4.1-flash' }),
     ])
-    const send = () => seam.transportFetch('http://localhost/api/v1/chat', { method: 'POST' })
+    const send = async () => {
+      const { data } = await client.post<{ run: string }>('/api/branches/tree_motion_lab/messages')
+      return seam.transportFetch(
+        `http://localhost/api/branches/tree_motion_lab/events?run=${encodeURIComponent(data.run)}`
+      )
+    }
     const first = await drain(send(), 4000)
     expect(first).toContain('RUN_STARTED')
     expect(first).toContain('消息与工具处理完')
     expect(first).toContain('RUN_FINISHED')
-    // Each send consumes the next recorded chat stream, in order.
+    // Each send consumes the next recorded admission & branch event stream, in order.
     const second = await drain(send(), endOf(bundle))
     expect(second).toContain('这里是第二轮回复')
     expect(errors).toEqual([])
@@ -212,14 +219,14 @@ describe('a request the recording lacks', () => {
     start(bundle).inputs({ action: (name) => void calls.push(name) })
     const client = await chat()
     for (let i = 0; i < 2; i++) {
-      const miss = await settled(client.get('/api/v1/not-recorded'))
+      const miss = await settled(client.get('/api/not-recorded'))
       expect('error' in miss && miss.error).toMatchObject({ response: { status: 404 } })
     }
-    expect(unrecorded).toEqual(['GET /api/v1/not-recorded'])
+    expect(unrecorded).toEqual(['GET /api/not-recorded'])
     expect(errors).toEqual([])
     expect(transport!.halted).toBe(false)
     // Recorded reads and inputs still play.
-    const models = await settled(client.get('/api/v1/models'))
+    const models = await settled(client.get('/api/models'))
     expect('value' in models && models.value.status).toBe(200)
     await vi.advanceTimersByTimeAsync(endOf(bundle))
     expect(calls.filter((name) => name === 'sendMessage')).toHaveLength(
@@ -232,14 +239,14 @@ describe('a request the recording lacks', () => {
     const calls: string[] = []
     start(bundle).inputs({ action: (name) => void calls.push(name) })
     const client = await chat()
-    const miss = await settled(client.post('/api/v1/not-recorded'))
+    const miss = await settled(client.post('/api/not-recorded'))
     expect('error' in miss && String(miss.error)).toContain(
-      '回放与录制不一致：POST /api/v1/not-recorded（录制里没有这个请求）'
+      '回放与录制不一致：POST /api/not-recorded（录制里没有这个请求）'
     )
-    expect(errors).toEqual(['回放与录制不一致：POST /api/v1/not-recorded（录制里没有这个请求）'])
+    expect(errors).toEqual(['回放与录制不一致：POST /api/not-recorded（录制里没有这个请求）'])
     expect(transport!.halted).toBe(true)
     // Nothing after the difference plays: recorded requests and inputs stop too.
-    const after = await settled(client.get('/api/v1/models'))
+    const after = await settled(client.get('/api/models'))
     expect('error' in after && String(after.error)).toContain('回放已停止')
     await vi.advanceTimersByTimeAsync(endOf(bundle))
     expect(calls).toEqual([])
@@ -249,22 +256,28 @@ describe('a request the recording lacks', () => {
   it('a mutation never falls back to another recorded path or a standing read', async () => {
     start(scenarios.buildScenario('text').bundle)
     const client = await chat()
-    const miss = await settled(client.post('/api/v1/sessions/tree_motion_lab/cancel'))
+    const miss = await settled(client.post('/api/branches/tree_motion_lab/cancel'))
     expect('error' in miss).toBe(true)
-    expect(errors[0]).toMatch(
-      /^回放与录制不一致：POST \/api\/v1\/sessions\/tree_motion_lab\/cancel/
-    )
+    expect(errors[0]).toMatch(/^回放与录制不一致：POST \/api\/branches\/tree_motion_lab\/cancel/)
   })
 
   it('a recorded request used up is a difference, not a repeat', async () => {
     const { bundle } = scenarios.buildScenario('text')
     start(bundle)
-    const send = () => seam.transportFetch('http://localhost/api/v1/chat', { method: 'POST' })
+    const client = await chat()
+    const send = async () => {
+      const { data } = await client.post<{ run: string }>('/api/branches/tree_motion_lab/messages')
+      return seam.transportFetch(
+        `http://localhost/api/branches/tree_motion_lab/events?run=${encodeURIComponent(data.run)}`
+      )
+    }
     await drain(send(), 4000)
     await drain(send(), endOf(bundle))
-    const third = await settled(send())
+    const third = await settled(client.post('/api/branches/tree_motion_lab/messages'))
     expect('error' in third).toBe(true)
-    expect(errors).toEqual(['回放与录制不一致：POST /api/v1/chat（录制里只有 2 次，已用完）'])
+    expect(errors).toEqual([
+      '回放与录制不一致：POST /api/branches/tree_motion_lab/messages（录制里只有 2 次，已用完）',
+    ])
   })
 
   it('a missing interface element stops playback', async () => {
@@ -279,7 +292,7 @@ describe('AskUserQuestion scenarios replay end to end', () => {
   // The card as the person sees it: its inputs and submit call the production API.
   async function mountCard(
     questions: Array<{ multi: boolean; labels: string[] }>,
-    call: () => string
+    questionId: () => string
   ) {
     const { answerQuestion, reportQuestionPresence } = await import('@/shared/api/chatApi')
     const card = document.createElement('div')
@@ -287,8 +300,7 @@ describe('AskUserQuestion scenarios replay end to end', () => {
     const picked = questions.map(() => [] as string[])
     const submit = () =>
       answerQuestion(
-        'tree_motion_lab',
-        call(),
+        questionId(),
         picked.map((selected) => ({ selected }))
       )
     questions.forEach((question, index) => {
@@ -298,7 +310,7 @@ describe('AskUserQuestion scenarios replay end to end', () => {
         input.value = label
         input.addEventListener('click', () => {
           picked[index] = question.multi ? [...picked[index]!, label] : [label]
-          void reportQuestionPresence('tree_motion_lab', call(), {
+          void reportQuestionPresence(questionId(), {
             client: 'c',
             seq: 1,
             watching: true,
@@ -314,14 +326,19 @@ describe('AskUserQuestion scenarios replay end to end', () => {
     card.append(button)
     document.body.append(card)
   }
-  // Play a whole scenario: send through the recorded chat stream, run the inputs.
+  // Play a whole scenario: send through the recorded 2-step chat flow, run the inputs.
   async function play(id: string, card?: Array<{ multi: boolean; labels: string[] }>) {
     const { bundle } = scenarios.buildScenario(id)
     const ask = bundle.events.find(
       (e) => e.kind === 'stream_chunk' && bodyText(e).includes('"toolCallName":"AskUserQuestion"')
     )
     const call = () => /"toolCallId":"([^"]+)"/.exec(ask ? bodyText(ask) : '')?.[1] ?? ''
-    if (card) await mountCard(card, call)
+    const questionEvent = bundle.events.find(
+      (e) => e.kind === 'stream_chunk' && bodyText(e).includes('"name":"ask_user_question"')
+    )
+    const questionId = () =>
+      /"question_id":"([^"]+)"/.exec(questionEvent ? bodyText(questionEvent) : '')?.[1] ?? call()
+    if (card) await mountCard(card, questionId)
     const replayed = start(bundle)
     const answers: unknown[] = []
     const inner = replayed.adapter
@@ -340,8 +357,15 @@ describe('AskUserQuestion scenarios replay end to end', () => {
     replayed.inputs({
       action: (name) => {
         if (name === 'sendMessage')
-          stream = seam
-            .transportFetch('http://localhost/api/v1/chat', { method: 'POST' })
+          stream = chat()
+            .then((client) =>
+              client.post<{ run: string }>('/api/branches/tree_motion_lab/messages')
+            )
+            .then(({ data }) =>
+              seam.transportFetch(
+                `http://localhost/api/branches/tree_motion_lab/events?run=${encodeURIComponent(data.run)}`
+              )
+            )
             .then(read)
       },
     })
@@ -358,7 +382,7 @@ describe('AskUserQuestion scenarios replay end to end', () => {
     const run = await play('ask_answer', [{ multi: false, labels: ['预发 (Recommended)', '生产'] }])
     expect(errors).toEqual([])
     expect(run.focus).toEqual([false, true])
-    expect(run.answers).toEqual([{ answers: [{ selected: ['预发 (Recommended)'] }] }])
+    expect(run.answers).toEqual([{ selections: [{ labels: ['预发 (Recommended)'] }] }])
     expect(statuses(run.text, run.call).at(-1)).toBe('answered')
     expect(run.text).toContain('User has answered your questions')
     expect(run.text).toContain('RUN_FINISHED')
@@ -381,7 +405,7 @@ describe('AskUserQuestion scenarios replay end to end', () => {
     expect(errors).toEqual([])
     expect(run.focus).toEqual([false, true])
     expect(run.answers).toEqual([
-      { answers: [{ selected: ['Postgres (Recommended)'] }, { selected: ['登录'] }] },
+      { selections: [{ labels: ['Postgres (Recommended)'] }, { labels: ['登录'] }] },
     ])
     const seen = statuses(run.text, run.call)
     // Once engaged, leaving publishes no countdown.

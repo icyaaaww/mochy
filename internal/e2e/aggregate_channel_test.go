@@ -57,7 +57,7 @@ func TestDeploymentChannelSwitchesSourcesPrivately(t *testing.T) {
 	var history struct {
 		Entries []struct{ Body json.RawMessage }
 	}
-	s.call(http.MethodGet, "/branches/"+adm.Branch+"/history", nil, http.StatusOK, &history)
+	s.call(http.MethodGet, "/api/branches/"+adm.Branch+"/history", nil, http.StatusOK, &history)
 	if len(history.Entries) == 0 {
 		t.Fatal("missing history")
 	}
@@ -112,7 +112,7 @@ func newAggregateRun(s *proc) admission {
 
 func newAggregateAgent(s *proc) string {
 	var agent struct{ ID string }
-	s.call(http.MethodPost, "/agents", map[string]any{"id": "group-test", "spec": map[string]any{"name": "Test", "mode": "chat", "instructions": "Reply briefly."}}, http.StatusCreated, &agent)
+	s.call(http.MethodPost, "/api/agents", map[string]any{"id": "group-test", "spec": map[string]any{"name": "Test", "mode": "chat", "instructions": "Reply briefly."}}, http.StatusCreated, &agent)
 	return agent.ID
 }
 
@@ -175,7 +175,7 @@ func TestPartialSourceToolCallIsNeverExecuted(t *testing.T) {
 	second := fakeoai.New(t, fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "complete-call", Name: "TodoWrite", Arguments: todoArgs}}}, fakeoai.Text("done"))
 	s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", aggregateDeploy(t, t.TempDir(), first, second))
 	var agent struct{ ID string }
-	s.call(http.MethodPost, "/agents", map[string]any{"id": "with-todo", "spec": map[string]any{"name": "With todo", "mode": "agent", "tool_groups": []string{"todo"}}}, http.StatusCreated, &agent)
+	s.call(http.MethodPost, "/api/agents", map[string]any{"id": "with-todo", "spec": map[string]any{"name": "With todo", "mode": "agent", "tool_groups": []string{"todo"}}}, http.StatusCreated, &agent)
 	adm := s.newTree(agent.ID, "plan it")
 	events := s.follow(adm.Exec, "").toEnd(t)
 	if events[len(events)-1].Type != "RUN_FINISHED" || len(modelNotices(t, events)) != 0 || chatCalls(first) != 1 || chatCalls(second) != 2 {

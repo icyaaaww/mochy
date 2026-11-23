@@ -65,61 +65,15 @@ func contextJSON(c []string) (any, error) {
 }
 
 func (r state) AddThread(t app.Thread) (app.Thread, error) {
-	c, err := contextJSON(t.Context)
-	if err != nil {
-		return t, err
-	}
-	if _, err := r.q().Exec(`INSERT INTO memory_threads (`+threadCols+`) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-		string(t.Owner), string(t.Branch), newSource(), t.Mode, t.Delegate, c); err != nil {
+	if _, err := r.q().Exec(`INSERT INTO memory_threads (owner, branch, source, mode, delegate) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		string(t.Owner), string(t.Branch), newSource(), t.Mode, t.Delegate); err != nil {
 		return t, wrap("add thread", err)
 	}
 	got, _, err := r.Thread(t.Owner, t.Branch)
 	return got, err
 }
 
-// PinContext fixes the context unless one is pinned: the first writer
-// wins.
-func (r state) PinContext(o kernel.OwnerID, b kernel.BranchID, fragments []string) (app.Thread, error) {
-	if fragments == nil {
-		fragments = []string{}
-	}
-	c, err := contextJSON(fragments)
-	if err != nil {
-		return app.Thread{}, err
-	}
-	if _, err := r.q().Exec(`UPDATE memory_threads SET context = COALESCE(context, ?) WHERE owner = ? AND branch = ?`, c, string(o), string(b)); err != nil {
-		return app.Thread{}, wrap("pin context", err)
-	}
-	got, _, err := r.Thread(o, b)
-	return got, err
-}
-
 func (r state) Pollute(o kernel.OwnerID, b kernel.BranchID) error {
 	_, err := r.q().Exec(`UPDATE memory_threads SET mode = ? WHERE owner = ? AND branch = ?`, app.ModePolluted, string(o), string(b))
 	return wrap("pollute thread", err)
-}
-
-func (r state) SaveRun(run kernel.RunID, o kernel.OwnerID, u app.RunUse) (app.RunUse, error) {
-	b, err := json.Marshal(u)
-	if err != nil {
-		return u, err
-	}
-	if _, err := r.q().Exec(`INSERT INTO memory_runs (run, owner, use_json) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, string(run), string(o), string(b)); err != nil {
-		return u, wrap("save run", err)
-	}
-	got, _, err := r.Run(run)
-	return got, err
-}
-
-func (r state) Run(run kernel.RunID) (app.RunUse, bool, error) {
-	var raw string
-	err := r.q().QueryRow(`SELECT use_json FROM memory_runs WHERE run = ?`, string(run)).Scan(&raw)
-	if errors.Is(err, store.ErrNotFound) {
-		return app.RunUse{}, false, nil
-	}
-	if err != nil {
-		return app.RunUse{}, false, wrap("read run", err)
-	}
-	var u app.RunUse
-	return u, true, wrap("decode run", json.Unmarshal([]byte(raw), &u))
 }

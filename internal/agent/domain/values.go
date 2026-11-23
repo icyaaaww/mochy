@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/tool"
 )
 
 // Mode is chat (no tools, skills or environment) or agent (all three).
@@ -134,14 +133,11 @@ type Skill struct {
 	Body string
 }
 
-// SkillPin is a skill frozen into a RunConfig. Prompt assembly reads only
-// its Description; activation serves its Body, so a run keeps the skill it
-// started with (old injectSkills).
-type SkillPin Skill
-
 // RunConfig is the snapshot frozen at admission; execution reads only this.
 // Name is the display name of the chosen preset or draft when Source names
 // one, empty for an inline config and for snapshots written before it existed.
+// SkillNames holds the selected skill allowlist; live skill catalogs and saved
+// agent presets are reconciled at round boundaries rather than frozen here.
 type RunConfig struct {
 	Source       PresetRef
 	Name         string
@@ -150,8 +146,5 @@ type RunConfig struct {
 	Thinking     kernel.ThinkingLevel
 	Mode         Mode
 	ToolGroups   []string
-	Skills       []SkillPin
-	// Presets is the owner's described agents, frozen for a run that may
-	// delegate: the sub-agent tool lists them.
-	Presets []tool.Preset
+	SkillNames   []SkillName
 }

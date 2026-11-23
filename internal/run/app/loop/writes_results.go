@@ -270,7 +270,9 @@ func (c *Writes) ask(ctx context.Context, t *roundTx, r ResultWrite) error {
 	if err != nil || !shown {
 		return err
 	}
-	b, err := inboxapp.StreamEvent(agui.AskUserQuestionName, inboxapp.QuestionStatusEvent(w.Question, r.WireID, w.Presence, now))
+	ev := inboxapp.QuestionStatusEvent(w.Question, r.WireID, w.Presence, now)
+	ev.QuestionID = string(w.Question.ID())
+	b, err := inboxapp.StreamEvent(agui.AskUserQuestionName, ev)
 	if err != nil {
 		return err
 	}

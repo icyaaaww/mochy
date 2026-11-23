@@ -7,16 +7,17 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/domain"
 	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
 )
 
-// subagentReport is what the call that delegated r reads once r ended
-// with o, in the foreground and as a background notice alike (old
-// formatSubagentResult): how it ended, its branch, tree and environment,
-// and its last non-blank answer.
-func (s Stores) subagentReport(ctx context.Context, l *actapp.Listing, r domain.Record, o execdomain.Outcome) (string, error) {
+// subagentReport is what parentBranch reads once r ended with o, in the
+// foreground and as a background notice alike (old formatSubagentResult):
+// how it ended, its branch, tree and environment, the environment
+// parentBranch works in, and its last non-blank answer.
+func (s Stores) subagentReport(ctx context.Context, l *actapp.Listing, r domain.Record, parentBranch kernel.BranchID, o execdomain.Outcome) (string, error) {
 	v, err := convapp.NewFoldBranch(s.conv(l).Branches()).Do(ctx, r.Branch)
 	if err != nil {
 		return "", err
@@ -30,6 +31,11 @@ func (s Stores) subagentReport(ctx context.Context, l *actapp.Listing, r domain.
 	}
 	if res.Env, err = s.focusOf(ctx, l.Tx(), r.Branch); err != nil {
 		return "", err
+	}
+	if res.Env != "" && parentBranch != "" {
+		if res.ParentEnv, err = s.focusOf(ctx, l.Tx(), parentBranch); err != nil {
+			return "", err
+		}
 	}
 	if res.BackgroundWorkPending, err = s.subagentPending(ctx, l, r, o); err != nil {
 		return "", err

@@ -75,6 +75,6 @@ func (c *client) branches(tree string) int {
 	var m struct {
 		Branches []json.RawMessage `json:"branches"`
 	}
-	c.call(http.MethodGet, "/trees/"+tree+"/map", nil, http.StatusOK, &m)
+	c.call(http.MethodGet, "/api/trees/"+tree+"/map", nil, http.StatusOK, &m)
 	return len(m.Branches)
 }

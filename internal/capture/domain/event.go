@@ -69,21 +69,43 @@ func SortEvents(events []Event) {
 	})
 }
 
-var sessionHistoryPath = regexp.MustCompile(`^/api/v1/sessions/([^/]+)$`)
+var (
+	legacyHistoryPath = regexp.MustCompile(`^/api/v1/sessions/([^/]+)$`)
+	nativeHistoryPath = regexp.MustCompile(`^/api/branches/([^/]+)/(?:messages|history)$`)
+	nativeForkPath    = regexp.MustCompile(`^/api/trees/([^/]+)/fork$`)
+	nativeBranchAdmit = regexp.MustCompile(`^/api/branches/([^/]+)/(?:messages|send-now|continue|regenerate)$`)
+)
 
-// SessionHistoryRead is the session whose history a call reads: a GET of
-// /api/v1/sessions/{id} (any query, no subpath). It is the only API call a
-// client turn records.
+// SessionHistoryRead reports whether a client API call is an allowlisted turn
+// exchange (legacy session history read, native branch history/messages read,
+// or native run admission POST) and returns the tree or branch id that must
+// belong to the turn. POST /api/trees creates a new tree and carries no id in
+// its path, so it returns ("", true).
 func SessionHistoryRead(method, raw string) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || method != http.MethodGet {
+	if err != nil {
 		return "", false
 	}
-	m := sessionHistoryPath.FindStringSubmatch(u.Path)
-	if m == nil {
-		return "", false
+	switch method {
+	case http.MethodGet:
+		if m := legacyHistoryPath.FindStringSubmatch(u.Path); m != nil {
+			return m[1], true
+		}
+		if m := nativeHistoryPath.FindStringSubmatch(u.Path); m != nil {
+			return m[1], true
+		}
+	case http.MethodPost:
+		if u.Path == "/api/trees" {
+			return "", true
+		}
+		if m := nativeForkPath.FindStringSubmatch(u.Path); m != nil {
+			return m[1], true
+		}
+		if m := nativeBranchAdmit.FindStringSubmatch(u.Path); m != nil {
+			return m[1], true
+		}
 	}
-	return m[1], true
+	return "", false
 }
 
 // ErrBadTurnID is a turn id that is not a UUID.

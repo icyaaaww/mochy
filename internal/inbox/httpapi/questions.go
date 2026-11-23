@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"time"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/inbox/domain"
@@ -19,28 +21,37 @@ import (
 const maxBody = 1 << 20
 
 // registerQuestions serves the question routes: the pending questions of a
-// root run, an answer and a presence report.
-func registerQuestions(mux *http.ServeMux, q *app.Questions) {
-	h := questionRoutes{q: q}
+// root run or branch, an answer and a presence report.
+func registerQuestions(mux *http.ServeMux, q *app.Questions, clock kernel.Clock, branches *actapp.BranchAccess) {
+	h := questionRoutes{q: q, clock: clock, branches: branches}
 	mux.HandleFunc("GET /runs/{id}/questions", h.pending)
+	mux.HandleFunc("GET /branches/{id}/questions", h.pendingOnBranch)
 	mux.HandleFunc("POST /questions/{id}/answer", h.answer)
 	mux.HandleFunc("POST /questions/{id}/presence", h.presence)
 }
 
-type questionRoutes struct{ q *app.Questions }
+type questionRoutes struct {
+	q        *app.Questions
+	clock    kernel.Clock
+	branches *actapp.BranchAccess
+}
 
 type questionJSON struct {
-	ID         domain.QuestionID       `json:"id"`
-	Branch     string                  `json:"branch"`
-	RootBranch string                  `json:"root_branch"`
-	Run        string                  `json:"run"`
-	RootRun    string                  `json:"root_run"`
-	ToolCallID string                  `json:"tool_call_id"`
-	Kind       domain.QuestionKind     `json:"kind"`
-	Prompts    []domain.Prompt         `json:"prompts,omitempty"`
-	Subject    *domain.ApprovalSubject `json:"subject,omitempty"`
-	AskedAt    time.Time               `json:"asked_at"`
-	Engaged    bool                    `json:"engaged,omitempty"`
+	ID          domain.QuestionID       `json:"id"`
+	Branch      string                  `json:"branch"`
+	RootBranch  string                  `json:"root_branch"`
+	Run         string                  `json:"run"`
+	RootRun     string                  `json:"root_run"`
+	ToolCallID  string                  `json:"tool_call_id"`
+	Kind        domain.QuestionKind     `json:"kind"`
+	Status      string                  `json:"status"`
+	Prompts     []domain.Prompt         `json:"prompts,omitempty"`
+	Prompt      json.RawMessage         `json:"prompt,omitempty"`
+	Subject     *domain.ApprovalSubject `json:"subject,omitempty"`
+	AskedAt     time.Time               `json:"asked_at"`
+	Engaged     bool                    `json:"engaged,omitempty"`
+	ExpiresInMS *int64                  `json:"expires_in_ms,omitempty"`
+	TimeoutMS   int64                   `json:"timeout_ms,omitempty"`
 }
 
 // presenceJSON is one client's report on a question.
@@ -49,6 +60,53 @@ type presenceJSON struct {
 	Watching bool   `json:"watching"`
 	Engaged  bool   `json:"engaged,omitempty"`
 	Seq      int64  `json:"seq,omitempty"`
+}
+
+func (h questionRoutes) view(w app.Watched) questionJSON {
+	q := w.Question
+	in := q.Intent()
+	v := questionJSON{
+		ID:         q.ID(),
+		Branch:     string(q.Branch()),
+		RootBranch: string(q.RootBranch()),
+		Run:        string(q.Run()),
+		RootRun:    string(q.RootRun()),
+		ToolCallID: q.WireCall(),
+		Kind:       q.Kind(),
+		Status:     agui.QuestionPending,
+		Prompts:    in.Prompts,
+		Prompt:     app.ApprovalCard(q),
+		Subject:    in.Subject,
+		AskedAt:    q.AskedAt(),
+		Engaged:    q.Engaged(),
+	}
+	if h.clock != nil {
+		ev := app.QuestionStatusEvent(q, q.WireCall(), w.Presence, h.clock.Now())
+		v.ExpiresInMS, v.TimeoutMS = ev.ExpiresInMS, ev.TimeoutMS
+	}
+	return v
+}
+
+func (h questionRoutes) pendingOnBranch(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	b, err := kernel.ParseID[kernel.BranchID](r.PathValue("id"))
+	if err != nil {
+		writeQuestionError(w, r, err)
+		return
+	}
+	if err := checkBranch(r.Context(), h.branches, p.Owner, b); err != nil {
+		writeQuestionError(w, r, questionErr(err))
+		return
+	}
+	ws, err := h.q.PendingOnBranch(r.Context(), p, b)
+	if err != nil {
+		writeQuestionError(w, r, err)
+		return
+	}
+	h.writeQuestions(w, ws)
 }
 
 func (h questionRoutes) pending(w http.ResponseWriter, r *http.Request) {
@@ -61,17 +119,18 @@ func (h questionRoutes) pending(w http.ResponseWriter, r *http.Request) {
 		writeQuestionError(w, r, err)
 		return
 	}
-	qs, err := h.q.PendingUnder(r.Context(), p, root)
+	ws, err := h.q.PendingUnder(r.Context(), p, root)
 	if err != nil {
 		writeQuestionError(w, r, err)
 		return
 	}
-	out := make([]questionJSON, 0, len(qs))
-	for _, q := range qs {
-		in := q.Intent()
-		out = append(out, questionJSON{ID: q.ID(), Branch: string(q.Branch()), RootBranch: string(q.RootBranch()),
-			Run: string(q.Run()), RootRun: string(q.RootRun()), ToolCallID: q.ToolCallID(), Kind: q.Kind(),
-			Prompts: in.Prompts, Subject: in.Subject, AskedAt: q.AskedAt(), Engaged: q.Engaged()})
+	h.writeQuestions(w, ws)
+}
+
+func (h questionRoutes) writeQuestions(w http.ResponseWriter, ws []app.Watched) {
+	out := make([]questionJSON, 0, len(ws))
+	for _, x := range ws {
+		out = append(out, h.view(x))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"questions": out})
 }

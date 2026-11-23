@@ -192,6 +192,10 @@ type Services struct {
 type Machines struct {
 	Service     *machineapp.Service
 	DownloadURL string
+	// HostOnly: the server's own host is its only machine and no other
+	// computer can reach it to pair, as on the desktop; only the lists are
+	// served.
+	HostOnly bool
 }
 
 // Log returns Logger, or slog's default when it is unset.

@@ -34,7 +34,7 @@ func (c *client) activity() map[string]listed {
 			Branches []listed `json:"branches"`
 		} `json:"trees"`
 	}
-	c.call(http.MethodGet, "/activity/list", nil, http.StatusOK, &out)
+	c.call(http.MethodGet, "/api/activity/list", nil, http.StatusOK, &out)
 	m := map[string]listed{}
 	for _, t := range out.Trees {
 		for _, b := range t.Branches {

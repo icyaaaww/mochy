@@ -12,19 +12,18 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// readDesc is 0fe2cfe result_readers.go:14-19 with the files:// sentence
-// of this system.
+// readDesc is 0fe2cfe result_readers.go:14-19, form-neutral without cloud
+// space specifics (which are injected via environment context when enabled).
 const readDesc = `Read a file from the active environment. Returns content using cat -n format, with line numbers starting at 1.
 - The file_path must be an absolute path inside the environment.
 - Reads the whole file by default, cut short at 120KB with a next-page hint. With limit, or offset past line 1, a range over 120KB is an error. Without limit, a file over 256KB is an error.
 - Use offset and limit to paginate through large files.
-- A file_path starting with files:// reads the user's cloud space.
 - Reads images (PNG, JPG, GIF, WebP) and presents them visually; offset and limit do not apply to images.
 - Cannot read other binary files or directories.`
 
 // readFile is Read. It bounds its own result, so it is never saved to a
 // file: reading a saved result cannot save it again.
-func readFile(files Files) toolrt.Tool {
+func readFile(images ImageStore, cloud CloudReader) toolrt.Tool {
 	traits := pure(GroupFS, tool.Needs{})
 	traits.NoSpill = true
 	return fileTool{
@@ -44,14 +43,14 @@ func readFile(files Files) toolrt.Tool {
 				return fileOutput{}, nil, err
 			}
 			if ref := domain.ResolveRef(a.FilePath); ref.Cloud {
-				text, err := readCloud(ctx, files, sc, a.FilePath, ref.Key, limit)
+				text, err := readCloud(ctx, cloud, sc, a.FilePath, ref.Key, limit)
 				if err != nil {
 					return fileOutput{}, nil, err
 				}
 				p, err := domain.RenderPage(a.FilePath, text, offset, limit)
 				return fileOutput{text: p.Text}, nil, err
 			}
-			return readWorldFile(ctx, files, sc, domain.ResolveRef(a.FilePath).Path, offset, limit)
+			return readWorldFile(ctx, images, sc, domain.ResolveRef(a.FilePath).Path, offset, limit)
 		},
 	}
 }
@@ -73,7 +72,7 @@ func readable(display string, b []byte, limit int) (string, error) {
 // readWorldFile reads a World file and records what the model saw. A
 // repeat of the visible Read of an unchanged file points back to it. An
 // image is read whole, whatever offset and limit say.
-func readWorldFile(ctx context.Context, files Files, sc toolrt.Scope, path string, offset, limit int) (
+func readWorldFile(ctx context.Context, images ImageStore, sc toolrt.Scope, path string, offset, limit int) (
 	fileOutput, *tool.FileState, error) {
 	f, unlock, err := openWorldFile(ctx, sc, path)
 	if err != nil {
@@ -99,7 +98,7 @@ func readWorldFile(ctx context.Context, files Files, sc toolrt.Scope, path strin
 		return fileOutput{}, nil, f.notExist(ctx)
 	}
 	if isImagePath(path, b) {
-		return readWorldImage(ctx, files, sc, f, b, v)
+		return readWorldImage(ctx, images, sc, f, b, v)
 	}
 	text, err := readable(f.t.DisplayPath, b, limit)
 	if err != nil {
@@ -118,11 +117,11 @@ func readWorldFile(ctx context.Context, files Files, sc toolrt.Scope, path strin
 	return fileOutput{text: p.Text}, s, nil
 }
 
-func readCloud(ctx context.Context, files Files, sc toolrt.Scope, path, key string, limit int) (string, error) {
-	if files == nil {
+func readCloud(ctx context.Context, cloud CloudReader, sc toolrt.Scope, path, key string, limit int) (string, error) {
+	if cloud == nil {
 		return "", errors.New("the cloud space is not available")
 	}
-	rc, _, err := files.Open(ctx, sc.Owner, key)
+	rc, _, err := cloud.Open(ctx, sc.Owner, key)
 	if err != nil {
 		return "", err
 	}

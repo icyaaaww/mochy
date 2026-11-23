@@ -63,9 +63,10 @@ func validID(s string) bool {
 	return true
 }
 
-// SessionReads is the connections of a turn whose request reads the
-// history of one of the turn's own sessions (a thread or session some event
-// names). An exchange's request and response share its connection.
+// SessionReads is the connections of a turn whose request is an allowlisted
+// turn exchange: a history read or run admission for one of the turn's own
+// threads or sessions, or a new-tree admission (POST /api/trees, which carries
+// no id in its path). An exchange's request and response share its connection.
 func SessionReads(events []Event) map[string]bool {
 	own := map[string]bool{}
 	for _, e := range events {
@@ -81,7 +82,7 @@ func SessionReads(events []Event) map[string]bool {
 		if json.Unmarshal(e.Meta, &call) != nil {
 			continue
 		}
-		if id, ok := SessionHistoryRead(call.Method, call.URL); ok && own[id] {
+		if id, ok := SessionHistoryRead(call.Method, call.URL); ok && (id == "" || own[id]) {
 			reads[e.ConnectionID] = true
 		}
 	}

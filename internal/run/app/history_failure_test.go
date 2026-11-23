@@ -9,13 +9,13 @@ import (
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/tool"
-	"github.com/mochyai/mochy/internal/toolrt"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -28,8 +28,11 @@ func (h *brokenHistory) ReadMessages(context.Context, kernel.BranchID) (convapp.
 
 type noTools struct{}
 
-func (noTools) Describe(tool.Selection) ([]toolrt.Tool, map[string]tool.Traits) { return nil, nil }
-func (noTools) AbortDetached(kernel.ExecID)                                     {}
+func (noTools) Select(kernel.OwnerID, tool.Selection) ([]wire.ToolSnapshot, map[string]tool.Traits) {
+	return nil, nil
+}
+func (noTools) Snapshot(string) (wire.ToolSnapshot, bool) { return wire.ToolSnapshot{}, false }
+func (noTools) AbortDetached(kernel.ExecID)               {}
 
 func TestHistoryReadKeepsFailing(t *testing.T) {
 	t.Parallel()

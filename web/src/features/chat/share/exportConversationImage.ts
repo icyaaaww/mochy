@@ -1,11 +1,30 @@
+import { hostUi } from '@/shared/services/hostUi'
+import { saveOnHost } from '@/shared/api/hostUiApi'
+
 export type ConversationImageExportError =
   | 'empty-selection'
   | 'render-failed'
   | 'clipboard-unsupported'
   | 'clipboard-write-failed'
 
-export type ConversationImageDownloadError = 'file-share-unsupported' | 'file-share-failed'
+export type ConversationImageDownloadError =
+  | 'file-share-unsupported'
+  | 'file-share-failed'
+  | 'download-failed'
 export type ConversationImageDownloadMethod = 'download' | 'file-share'
+
+// What the person is told when downloading the image failed.
+export const downloadErrorMessage = (error: ConversationImageDownloadError): string => {
+  switch (error) {
+    case 'file-share-unsupported':
+      return '当前环境不支持直接下载，请使用复制或在浏览器中打开后保存'
+    case 'download-failed':
+      return '保存到下载文件夹失败，请使用复制'
+    case 'file-share-failed':
+    default:
+      return '保存面板打开失败，请使用复制或在浏览器中打开后保存'
+  }
+}
 
 export type ConversationImageExportResult =
   | { ok: true; blob?: Blob }
@@ -420,10 +439,20 @@ async function shareImageFile(
   }
 }
 
+// Where the server's own host has a screen, the server keeps the image in
+// its downloads folder: the page's window cannot save a file itself.
 export async function downloadConversationImage(
   blob: Blob,
   filename: string
 ): Promise<ConversationImageDownloadResult> {
+  if (hostUi.available) {
+    try {
+      await saveOnHost(filename, blob)
+      return { ok: true, method: 'download' }
+    } catch {
+      return { ok: false, error: 'download-failed' }
+    }
+  }
   if (shouldUseFileShareForDownload()) {
     return shareImageFile(blob, filename)
   }

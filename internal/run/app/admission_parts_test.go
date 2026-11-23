@@ -103,7 +103,7 @@ func TestAdmitStoredImages(t *testing.T) {
 			t.Fatalf("Commit = %+v, %v", c, err)
 		}
 		open(t, d, w)
-		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary), First: true}, nil)
+		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil)
 		if err != nil || len(got.Nodes) != 1 {
 			t.Fatalf("Claimed %+v, %v", got, err)
 		}
@@ -153,7 +153,7 @@ func TestAdmitInlineImageKeepsBase64(t *testing.T) {
 			t.Fatalf("Commit = %+v, %v", c, err)
 		}
 		open(t, d, w)
-		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary), First: true}, nil)
+		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil)
 		if err != nil || len(got.Nodes) != 1 {
 			t.Fatalf("Claimed %+v, %v", got, err)
 		}

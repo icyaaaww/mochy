@@ -3,7 +3,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
-import type { AgUiEvent, SessionMessage } from '@/shared/types'
+import type { AgUiEvent, NativeMessageRow } from '@/shared/types'
+import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({
   streamChatMessage: vi.fn(),
@@ -21,28 +22,24 @@ const fetchMessages = vi.mocked(api.fetchSessionMessages)
 const THREAD = 'session_compaction'
 const SESSION = 'sess_compaction'
 
-const row = (id: number, role: SessionMessage['role'], content: string, uid?: string) =>
-  ({
-    id,
-    role,
-    content,
-    session: SESSION,
-    ...(uid ? { extra: { _message_uid: uid } } : {}),
-  }) as SessionMessage
-
 // user, assistant with a tool call (split into text + tool fragments), tool result, answer.
-const HISTORY: SessionMessage[] = [
-  row(1, 'user', 'q1'),
-  { ...row(2, 'assistant', 'reading', 'msg_read'), tool_calls: [toolCall('tc1')] },
-  { ...row(3, 'tool', 'log'), tool_call_id: 'tc1' },
-  row(4, 'assistant', 'a1', 'msg_a1'),
-  row(5, 'user', 'q2'),
-  row(6, 'assistant', 'a2', 'msg_a2'),
+const HISTORY: NativeMessageRow[] = [
+  nativeRow({ no: 1, branch_id: SESSION, role: 'user', text: 'q1' }),
+  nativeRow({
+    no: 2,
+    branch_id: SESSION,
+    id: 'msg_read',
+    role: 'assistant',
+    parts: [
+      { t: 'text', text: 'reading' },
+      { t: 'tool_call', call: 'tc1', name: 'Read', args: '{}' },
+    ],
+  }),
+  nativeToolResultRow('tc1', 'log', { no: 3, branch_id: SESSION }),
+  nativeRow({ no: 4, branch_id: SESSION, id: 'msg_a1', role: 'assistant', text: 'a1' }),
+  nativeRow({ no: 5, branch_id: SESSION, role: 'user', text: 'q2' }),
+  nativeRow({ no: 6, branch_id: SESSION, id: 'msg_a2', role: 'assistant', text: 'a2' }),
 ]
-
-function toolCall(id: string) {
-  return { id, type: 'function', function: { name: 'Read', arguments: '{}' } }
-}
 
 const setup = () => {
   const chat = useChat()
@@ -82,7 +79,7 @@ describe('上下文压缩：历史分隔线', () => {
     const chat = setup()
     fetchMessages.mockResolvedValueOnce({
       messages: HISTORY,
-      context_start: { message_id: 2, message_uid: 'msg_read' },
+      context_start: { no: 2, uid: 'msg_read' },
     })
     await chat.loadSessionMessages(THREAD, { force: true })
     expect(dividers(chat)).toEqual(['msg_read'])
@@ -90,7 +87,7 @@ describe('上下文压缩：历史分隔线', () => {
     // A later compaction moves the boundary; the reused message objects drop the old flag.
     fetchMessages.mockResolvedValueOnce({
       messages: HISTORY,
-      context_start: { message_id: 6, message_uid: 'msg_a2' },
+      context_start: { no: 6, uid: 'msg_a2' },
     })
     await chat.loadSessionMessages(THREAD, { force: true })
     expect(dividers(chat)).toEqual(['msg_a2'])
@@ -100,7 +97,7 @@ describe('上下文压缩：历史分隔线', () => {
     const chat = setup()
     fetchMessages.mockResolvedValueOnce({
       messages: HISTORY,
-      context_start: { message_id: 5 },
+      context_start: { no: 5 },
     })
     await chat.loadSessionMessages(THREAD, { force: true })
     expect(chat.messages.value[THREAD]!.find((m) => m.compactedAbove)?.dbId).toBe(5)

@@ -92,7 +92,7 @@ func TestResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Source != (PresetRef{RefDraft, "p1", 1}) || cfg.Name != "Helper" || cfg.Model != "m1" || cfg.Instructions != "draft" ||
-		len(cfg.Skills) != 1 || cfg.Skills[0] != SkillPin(catalog[0]) {
+		len(cfg.SkillNames) != 1 || cfg.SkillNames[0] != "pdf" {
 		t.Fatalf("Resolve = %+v", cfg)
 	}
 	inlineCfg, err := Resolve(InlineView(Spec{Model: "m1"}), nil, RunOverrides{}, caps, nil)
@@ -125,7 +125,7 @@ func TestResolveChatOverride(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Mode != ModeChat || len(cfg.ToolGroups) != 0 || len(cfg.Skills) != 0 || cfg.Source != (PresetRef{Kind: RefInline}) ||
+			if cfg.Mode != ModeChat || len(cfg.ToolGroups) != 0 || len(cfg.SkillNames) != 0 || cfg.Source != (PresetRef{Kind: RefInline}) ||
 				cfg.Name != "" || cfg.Model != c.model || cfg.Thinking != c.thinking || cfg.Instructions != c.instructs {
 				t.Fatalf("Resolve = %+v", cfg)
 			}
@@ -161,28 +161,5 @@ func TestResolveThinkingPrecedence(t *testing.T) {
 				t.Fatalf("Thinking = %q, want %q", cfg.Thinking, c.want)
 			}
 		})
-	}
-}
-
-func TestCheckActivation(t *testing.T) {
-	cfg := RunConfig{Skills: []SkillPin{{Name: "pdf", Description: "d", Source: SourceUser, Hash: "h1"}}}
-	cases := []struct {
-		name    string
-		skill   SkillName
-		current Skill
-		want    error
-	}{
-		{"match", "pdf", Skill{Name: "pdf", Description: "new desc", Source: SourceUser, Hash: "h1"}, nil},
-		{"changed", "pdf", Skill{Name: "pdf", Source: SourceUser, Hash: "h2"}, ErrSkillChanged},
-		{"not pinned", "doc", Skill{Name: "doc", Hash: "h1"}, ErrUnknownSkill},
-	}
-	for _, c := range cases {
-		pin, err := CheckActivation(cfg, c.skill, c.current)
-		if !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {
-			t.Fatalf("%s: CheckActivation = %v, want %v", c.name, err, c.want)
-		}
-		if err == nil && pin.Description != "d" {
-			t.Fatalf("%s: pin = %+v", c.name, pin)
-		}
 	}
 }

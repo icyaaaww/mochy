@@ -5,6 +5,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ACTIVITY_SILENCE_MS, useConversationActivity } from './useConversationActivity'
 import { useChatStore } from '../stores/chatStore'
 import { fetchActivity, streamActivity, type ActivityUpdate } from '../api/activityApi'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import type { PreferenceTopic } from '@/shared/api/preferencesApi'
 vi.mock('../api/activityApi', () => ({ fetchActivity: vi.fn(), streamActivity: vi.fn() }))
 vi.mock('@/shared/api/base', () => ({ onRuntimeApiOriginChange: vi.fn(() => () => {}) }))
 beforeEach(() => {
@@ -74,6 +76,7 @@ describe('feed state, silence and manual sync', () => {
     signal: AbortSignal
     apply: (value: ActivityUpdate) => void
     alive: () => void
+    prefChanged: (topic: PreferenceTopic) => void
     finish: () => void
     fail: (error: Error) => void
   }
@@ -82,9 +85,16 @@ describe('feed state, silence and manual sync', () => {
   const mountFeed = () => {
     connections = []
     vi.mocked(streamActivity).mockImplementation(
-      (signal, apply, alive) =>
+      (signal, apply, alive, onPrefChanged) =>
         new Promise<void>((finish, fail) => {
-          connections.push({ signal, apply, alive: alive ?? (() => {}), finish, fail })
+          connections.push({
+            signal,
+            apply,
+            alive: alive ?? (() => {}),
+            prefChanged: onPrefChanged ?? (() => {}),
+            finish,
+            fail,
+          })
           signal.addEventListener('abort', () => finish())
         })
     )
@@ -224,5 +234,27 @@ describe('feed state, silence and manual sync', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(connections).toHaveLength(2)
     wrapper.unmount()
+  })
+
+  it('reloads preference topics only from the active connection and drops stale/unmounted ones', async () => {
+    const prefs = usePreferenceStore()
+    const reload = vi.spyOn(prefs, 'reloadPreferenceTopic').mockResolvedValue(true)
+    const wrapper = mountFeed()
+
+    connections[0]!.prefChanged('memory')
+    expect(reload).toHaveBeenCalledExactlyOnceWith('memory')
+
+    // Reconnecting supersedes connection 0: late events from the old stream are dropped.
+    void feed.sync()
+    connections[0]!.prefChanged('capture')
+    expect(reload).toHaveBeenCalledTimes(1)
+
+    // Active connection 1 dispatches, then unmounting blocks subsequent events.
+    connections[1]!.prefChanged('model')
+    expect(reload).toHaveBeenCalledTimes(2)
+    expect(reload).toHaveBeenLastCalledWith('model')
+    wrapper.unmount()
+    connections[1]!.prefChanged('memory')
+    expect(reload).toHaveBeenCalledTimes(2)
   })
 })

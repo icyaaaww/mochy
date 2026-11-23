@@ -33,6 +33,8 @@ type Cloud struct {
 
 var _ app.Cloud = Cloud{}
 
+func (Cloud) LocalRoot() string { return "" }
+
 func actor(o kernel.OwnerID) filesdomain.Actor { return filesdomain.Actor{Owner: o} }
 
 func entryPath(p string) (filesdomain.Path, error) {
@@ -208,7 +210,18 @@ func nodeSize(n wire.Node) int {
 func (s Sources) Lineage(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, b kernel.BranchID) (app.Lineage, error) {
 	var m convdomain.TreeMap
 	err := s.View(ctx, func(ctx context.Context, r convapp.Reads) (err error) {
-		m, err = convapp.NewGetTreeMap(r.Trees(), r.Branches()).Do(ctx, o, tree)
+		t := tree
+		if t == "" {
+			v, err := r.Branches().WriteView(ctx, b)
+			if err != nil {
+				return err
+			}
+			if err := v.Authorize(o); err != nil {
+				return err
+			}
+			t = v.Tree
+		}
+		m, err = convapp.NewGetTreeMap(r.Trees(), r.Branches()).Do(ctx, o, t)
 		return err
 	})
 	if err != nil {
@@ -218,7 +231,21 @@ func (s Sources) Lineage(ctx context.Context, o kernel.OwnerID, tree kernel.Tree
 	if !ok {
 		return app.Lineage{}, app.ErrSourceGone
 	}
-	return app.Lineage{Delegate: row.Kind == wire.BranchDelegate, Parent: row.Parent}, nil
+	if row.Kind == wire.BranchDelegate {
+		return app.Lineage{Delegate: true}, nil
+	}
+	var ancestors []kernel.BranchID
+	seen := map[kernel.BranchID]bool{b: true}
+	for cur := row.Parent; cur != "" && !seen[cur]; {
+		seen[cur] = true
+		ar, ok := m.Rows[cur]
+		if !ok || ar.Kind == wire.BranchDelegate {
+			break
+		}
+		ancestors = append(ancestors, cur)
+		cur = ar.Parent
+	}
+	return app.Lineage{Ancestors: ancestors}, nil
 }
 
 func (s Sources) Alive(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) (bool, error) {

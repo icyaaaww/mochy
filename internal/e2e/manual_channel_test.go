@@ -172,7 +172,7 @@ func TestManualStopContinueOverHTTP(t *testing.T) {
 			Branches []listed `json:"branches"`
 		} `json:"trees"`
 	}
-	holder.call(http.MethodGet, "/activity/list", nil, http.StatusOK, &list)
+	holder.call(http.MethodGet, "/api/activity/list", nil, http.StatusOK, &list)
 	var branch, tree string
 	for id, tr := range list.Trees {
 		for _, b := range tr.Branches {

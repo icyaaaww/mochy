@@ -9,22 +9,20 @@ import {
   parseToolImages,
 } from '../mappers/displayMetadata'
 import { toRaw } from 'vue'
-import type {
-  AgUiEvent,
-  AgUiRunStartedEvent,
-  ContextStart,
-  InboxEntry,
-  RunStop,
-} from '@/shared/types'
+import type { AgUiEvent, AgUiRunStartedEvent, InboxEntry, RunStop } from '@/shared/types'
 import type {
   Message,
   RunTrouble,
   SubagentMeta,
   ToolCallState,
   ToolOutputMeta,
-  ToolProgressMeta,
   WebFetchMeta,
 } from '@/features/chat/types'
+import {
+  isToolProgressEvent,
+  parseContextCompaction,
+  parseContextStateHash,
+} from './agUiCustomGuards'
 import { hasMessageBody, toolMessageId } from '@/features/chat/messageIdentity'
 import { isInterrupted, supersedeMessage } from '@/features/chat/utils/runContinuation'
 import { parseRunStop } from '@/features/chat/utils/runStop'
@@ -33,6 +31,7 @@ import {
   markContextStart,
   sessionMessageToMessage,
 } from '@/features/chat/mappers/sessionMappers'
+import { isInboxEntry, normalizeInboxEntry } from '@/features/chat/mappers/inboxEntry'
 import { parseTokenUsage } from '../usage'
 import { forgetSettledQuestion } from '../questionRecoveryStorage'
 import {
@@ -69,6 +68,8 @@ export interface StreamHandlerConfig {
   onInboxWithdrawn?: (entries: InboxEntry[]) => void
   /** The conversation's mounted machine changed during the run ('' = unmounted). */
   onMachineMount?: (machineId: string) => void
+  /** The active epoch/delta instructions hash updated during the run. */
+  onContextState?: (instructionsHash: string) => void
   /** The run entered (true) or left a non-generating step, e.g. context compaction. */
   onStep?: (stepName: string, active: boolean) => void
 }
@@ -113,24 +114,6 @@ export const ROUND_DISCARD_EVENT = 'round_discard'
 // Segment types that the state machine tracks
 type SegmentKind = 'idle' | 'reasoning' | 'text' | 'tool_call'
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
-const isToolProgressEvent = (
-  value: unknown
-): value is ToolProgressMeta & { tool_call_id: string } => {
-  if (!isRecord(value) || typeof value.tool_call_id !== 'string') return false
-  return ['done', 'total', 'bytes', 'total_bytes'].every((key) => Number.isFinite(value[key]))
-}
-
-const isContextStart = (value: unknown): value is ContextStart =>
-  isRecord(value) &&
-  typeof value.message_id === 'number' &&
-  (value.message_uid === undefined || typeof value.message_uid === 'string')
-
-const isInboxEntry = (value: unknown): value is InboxEntry =>
-  isRecord(value) && typeof value.inbox_id === 'number' && typeof value.kind === 'string'
-
 const clearRetry = (message: Message) => {
   message.retryHint = undefined
 }
@@ -145,10 +128,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     streamMode: config.mode,
   }
 
-  // ---------------------------------------------------------------------------
-  // Internal segment state — replaces the old assistantMsgId-based tracking
-  // ---------------------------------------------------------------------------
-
+  // Internal segment state
   let activeMsg: Message | null = null
   let activeKind: SegmentKind = 'idle'
   let reasoningOwnerId: string | undefined
@@ -164,10 +144,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     state.assistantMsgId = activeMsg?.id || ''
   }
 
-  // ---------------------------------------------------------------------------
   // List helpers
-  // ---------------------------------------------------------------------------
-
   const getList = (): Message[] | undefined => config.messagesMap.value[config.getConversationId()]
 
   const ensureList = (): Message[] => {
@@ -183,10 +160,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     if (idx >= 0) list.splice(idx, 1)
   }
 
-  // ---------------------------------------------------------------------------
   // Message helpers
-  // ---------------------------------------------------------------------------
-
   let replyRun: string | undefined
   let streamConnected = false
   const setStreamConnected = (connected: boolean) => {
@@ -407,10 +381,14 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           if (tc.status === 'running') tc.status = 'done'
           // A question still open when the stream closes can no longer be answered here.
           if (tc.meta?.askUser?.status === 'pending' && tc.result === undefined) {
-            const { prompt } = tc.meta.askUser
+            const { kind, prompt } = tc.meta.askUser
             tc.meta = {
               ...tc.meta,
-              askUser: { status: 'cancelled', ...(prompt ? { prompt } : {}) },
+              askUser: {
+                status: 'cancelled',
+                ...(kind ? { kind } : {}),
+                ...(prompt ? { prompt } : {}),
+              },
             }
           }
         }
@@ -504,7 +482,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     }
     msg.timestamp = entry.content_at ?? msg.timestamp
     msg.contentEnd = msg.timestamp
-    msg.inboxId = entry.inbox_id
+    msg.inboxId = entry.seq
     // The next round waits below the delivered turn, even before its first event.
     let placeholder: Message | undefined
     if (
@@ -521,7 +499,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     const inserted = list[list.length - 1]!
     activeMsg = null
     activeKind = 'idle'
-    list.push(placeholder ?? makeAssistantMsg(`stream-inbox-${entry.inbox_id}`))
+    list.push(placeholder ?? makeAssistantMsg(`stream-inbox-${entry.seq}`))
     activeMsg = list[list.length - 1]!
     syncAssistantMsgId()
     return inserted
@@ -882,9 +860,10 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           const found = parsed && findTC(parsed.toolCallId)
           if (found) applyAskUserState(found.tc, parsed.meta)
         } else if (event.name === 'inbox_delivered' && isInboxEntry(event.value)) {
+          const entry = normalizeInboxEntry(event.value)
           // Insert first: an optional call would skip evaluating its arguments.
-          const inserted = deliverInbox(event.value)
-          config.onInboxDelivered?.(event.value, inserted)
+          const inserted = deliverInbox(entry)
+          config.onInboxDelivered?.(entry, inserted)
         } else if (event.name === 'message_usage' && event.value) {
           // A round's tokens, sent as it ends; history carries the same value.
           const v = event.value as { message_id?: unknown; usage?: unknown }
@@ -907,8 +886,11 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         } else if (event.name === 'machine_mount') {
           const machineId = (event.value as { machine_id?: unknown } | null)?.machine_id
           if (typeof machineId === 'string') config.onMachineMount?.(machineId)
+        } else if (event.name === 'context_state') {
+          const instructionsHash = parseContextStateHash(event.value)
+          if (instructionsHash) config.onContextState?.(instructionsHash)
         } else if (event.name === 'inbox_withdrawn' && Array.isArray(event.value)) {
-          const entries = event.value.filter(isInboxEntry)
+          const entries = event.value.filter(isInboxEntry).map(normalizeInboxEntry)
           if (entries.length > 0) config.onInboxWithdrawn?.(entries)
         } else if (event.name === 'tool_result_metadata' && event.value) {
           // Display metadata uses the same contract in live events and persisted messages.
@@ -957,9 +939,11 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
 
       case 'ACTIVITY_SNAPSHOT': {
         const list = getList()
-        if (event.activityType === 'context_compaction' && list && isContextStart(event.content)) {
-          markContextStart(list, event.content)
-        }
+        const start =
+          event.activityType === 'context_compaction'
+            ? parseContextCompaction(event.content)
+            : undefined
+        if (list && start) markContextStart(list, start)
         break
       }
 

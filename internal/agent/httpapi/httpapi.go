@@ -15,6 +15,7 @@ import (
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 )
 
 // UseCases are the use cases the routes call.
@@ -32,13 +33,21 @@ type UseCases struct {
 	ListSkills   *app.ListSkills
 	// ReorderPresets serves POST /agents/reorder; nil leaves the route out.
 	ReorderPresets *app.ReorderPresets
+	// DefaultConfig populates default_config on GET /agents when wired.
+	DefaultConfig *app.DefaultConfig
+	// DefaultModel is the fallback client model key on default_config.
+	DefaultModel string
+	// Models translates between catalog model IDs and client keys on agent specs.
+	Models *modelapp.Catalog
+	// ClientGroups are tool groups every run receives automatically, omitted
+	// from switchable tool lists in agent specs and default_config.
+	ClientGroups []string
 }
 
-// Handler serves the agent routes. The request ctx must carry the
+// Register adds the agent routes to mux. The request ctx must carry the
 // Principal identity's middleware put there.
-func Handler(u UseCases) http.Handler {
+func Register(mux *http.ServeMux, u UseCases) {
 	h := handler{u}
-	mux := http.NewServeMux()
 	mux.HandleFunc("GET /agents", h.listAgents)
 	mux.HandleFunc("POST /agents", h.createPreset)
 	mux.HandleFunc("GET /agents/{id}", h.getAgent)
@@ -50,16 +59,16 @@ func Handler(u UseCases) http.Handler {
 	mux.HandleFunc("POST /trees/{tree}/agent-draft/promote", h.promoteDraft)
 	mux.HandleFunc("POST /trees/{tree}/agent-draft/save-as", h.saveDraftAs)
 	mux.HandleFunc("GET /skills", h.listSkills)
+	mux.HandleFunc("GET /skills/{name}", h.getSkill)
 	if u.ReorderPresets != nil {
 		mux.HandleFunc("POST /agents/reorder", h.reorderPresets)
 	}
-	return mux
 }
 
 type handler struct{ u UseCases }
 
-// maxBody bounds a request body; a Spec with instructions fits easily.
-const maxBody = 1 << 20
+// maxBody bounds a request body so large agent prompts fit cleanly.
+const maxBody = 16 << 20
 
 // errBadRequest is a malformed path, query or body.
 var errBadRequest = errors.New("agent: bad request")
@@ -117,6 +126,7 @@ var errorCodes = []struct {
 	code   string
 }{
 	{errBadRequest, http.StatusBadRequest, "bad_request"},
+	{domain.ErrInvalidOrder, http.StatusBadRequest, "invalid_order"},
 	{domain.ErrInvalidSpec, http.StatusBadRequest, "invalid_spec"},
 	{domain.ErrModeConflict, http.StatusBadRequest, "mode_conflict"},
 	{domain.ErrReservedID, http.StatusBadRequest, "reserved_id"},

@@ -9,6 +9,7 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	activitydata "github.com/mochyai/mochy/internal/activity/data"
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentsql "github.com/mochyai/mochy/internal/agent/data/sql"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	conversationdata "github.com/mochyai/mochy/internal/conversation/data"
@@ -20,6 +21,7 @@ import (
 	execworker "github.com/mochyai/mochy/internal/execution/worker"
 	"github.com/mochyai/mochy/internal/host/app"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/hostui"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdata "github.com/mochyai/mochy/internal/inbox/data"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -31,6 +33,7 @@ import (
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/store"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
+	toolsdata "github.com/mochyai/mochy/internal/tools/data"
 	usageworker "github.com/mochyai/mochy/internal/usage/worker"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdata "github.com/mochyai/mochy/internal/work/data"
@@ -79,6 +82,10 @@ type stack struct {
 	Machine  *machineStack
 	Worlds   execenv.Registry
 	Tools    *toolsapp.Catalog
+	// Web is the web settings use cases and each call's resolution of who
+	// searches and fetches; web stores the settings it reads.
+	Web *toolsapp.Web
+	web *toolsdata.Web
 	// Activity is the list projection; Feed its one account stream, shared
 	// by the native and the old route.
 	Activity *activitydata.Store
@@ -99,6 +106,17 @@ type stack struct {
 	Environments *envapp.UserEnvironments
 	upload       int64
 	origins      []string
+	// screen is the server's own host's screen; nil where pages are shown
+	// on other devices.
+	screen *hostui.Screen
+	// ownHost: this server's own host is one of its machines (desktop).
+	ownHost bool
+	// sandbox is the deployment's sandbox plan; its Provider is "" without
+	// one.
+	sandbox envapp.SandboxPlan
+	// disableCloudSpace turns off cloud space tools, routes, user skills, and
+	// cloud space identity for this process.
+	disableCloudSpace bool
 
 	// deleteBranch is the old and native branch delete.
 	deleteBranch BranchDelete
@@ -162,7 +180,12 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 			s.releaseBlob()
 		}
 	}()
-	s.AgentCfg = agentStack{Global: openSkills(opt.SkillsDirs), User: s.Files.userSkills(), deploy: opt.Deploy}
+	s.disableCloudSpace = opt.DisableCloudSpace
+	var userSkills agentapp.UserSkills
+	if !opt.DisableCloudSpace {
+		userSkills = s.Files.userSkills()
+	}
+	s.AgentCfg = agentStack{Global: openSkills(opt.SkillsDirs), User: userSkills, deploy: opt.Deploy}
 	if s.Machine, err = buildMachine(db, keys, s.Clock, opt.Machines, opt.SiteURL); err != nil {
 		return nil, err
 	}
@@ -173,7 +196,12 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	if s.Worlds, err = newExecRegistry(s.Machine.Provider, cat, plan); err != nil {
 		return nil, err
 	}
-	s.buildMemory(opt.Memory, terminal)
+	if s.web, err = toolsdata.New(db, keys.KeyID, keys.WebCred); err != nil {
+		return nil, err
+	}
+	if err = s.buildMemory(plan, opt.Memory, opt.MemoryDir, terminal); err != nil {
+		return nil, err
+	}
 	tx := runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: s.Clock,
 		Away: askPolicy(plan.Timings()), Conversation: s.Conv,
 		Runs: s.Runs, BindRuns: s.Runs.Bind, Exec: s.Exec, Inbox: s.InboxSvc, Work: s.Queue, Claim: s.localClaim(), Env: environmentdata.Bind,

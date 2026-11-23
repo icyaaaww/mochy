@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -31,8 +32,9 @@ func NewListSkills(g GlobalSkills, u UserSkills) *ListSkills {
 // Do never fails on the user listing: when it does, the global catalog is
 // returned with the failure as a problem of the user source.
 func (u *ListSkills) Do(ctx context.Context, p kernel.Principal) ([]domain.Skill, []SkillProblem, error) {
-	global, problems := parseAll(u.global.List(), domain.SourceGlobal)
-	files, err := u.user.List(ctx, p.Owner)
+	r := skillReader{global: u.global, user: u.user}
+	global, problems := parseAll(r.globalFiles(), domain.SourceGlobal)
+	files, err := r.userFiles(ctx, p.Owner)
 	if err != nil {
 		slog.WarnContext(ctx, "agent: list user skills", "owner", p.Owner, "err", err)
 		return domain.MergeCatalog(global, nil), append(problems, SkillProblem{Source: domain.SourceUser, Err: err}), nil
@@ -41,11 +43,18 @@ func (u *ListSkills) Do(ctx context.Context, p kernel.Principal) ([]domain.Skill
 	return domain.MergeCatalog(global, user), append(problems, up...), nil
 }
 
+func parseSkillFile(src domain.SkillSource, f SkillFile) (domain.Skill, error) {
+	if f.Parsed != nil && f.Parsed.Source == src {
+		return *f.Parsed, nil
+	}
+	return ParseSkill(src, f.Content)
+}
+
 func parseAll(files []SkillFile, src domain.SkillSource) ([]domain.Skill, []SkillProblem) {
 	var ok []domain.Skill
 	var bad []SkillProblem
 	for _, f := range files {
-		s, err := ParseSkill(src, f.Content)
+		s, err := parseSkillFile(src, f)
 		if err != nil {
 			bad = append(bad, SkillProblem{Name: f.Name, Source: src, Err: err})
 			continue
@@ -55,18 +64,32 @@ func parseAll(files []SkillFile, src domain.SkillSource) ([]domain.Skill, []Skil
 	return ok, bad
 }
 
-// skillReader reads skills from either source.
+// skillReader reads skills from either source, treating nil sources as empty.
 type skillReader struct {
 	global GlobalSkills
 	user   UserSkills
 }
 
+func (r skillReader) globalFiles() []SkillFile {
+	if r.global == nil {
+		return nil
+	}
+	return r.global.List()
+}
+
+func (r skillReader) userFiles(ctx context.Context, owner kernel.OwnerID) ([]SkillFile, error) {
+	if r.user == nil {
+		return nil, nil
+	}
+	return r.user.List(ctx, owner)
+}
+
 // files is src's listing for owner.
 func (r skillReader) files(ctx context.Context, owner kernel.OwnerID, src domain.SkillSource) ([]SkillFile, error) {
 	if src == domain.SourceGlobal {
-		return r.global.List(), nil
+		return r.globalFiles(), nil
 	}
-	return r.user.List(ctx, owner)
+	return r.userFiles(ctx, owner)
 }
 
 // find is the file of the skill named name in files, its declared name.
@@ -93,14 +116,25 @@ func (r skillReader) file(ctx context.Context, owner kernel.OwnerID, src domain.
 // one, from one listing of each source. A failing user listing falls back to
 // global skills and surfaces only when a requested skill is absent from both.
 func (r skillReader) catalogOf(ctx context.Context, owner kernel.OwnerID, names []domain.SkillName) ([]domain.Skill, error) {
+	return r.readSelected(ctx, owner, names, false)
+}
+
+// liveCatalogOf is catalogOf for round-boundary live reconciliation: a
+// temporarily broken manifest in a skill file is logged and omitted rather
+// than aborting the active run.
+func (r skillReader) liveCatalogOf(ctx context.Context, owner kernel.OwnerID, names []domain.SkillName) ([]domain.Skill, error) {
+	return r.readSelected(ctx, owner, names, true)
+}
+
+func (r skillReader) readSelected(ctx context.Context, owner kernel.OwnerID, names []domain.SkillName, skipBroken bool) ([]domain.Skill, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
-	user, userErr := r.user.List(ctx, owner)
+	user, userErr := r.userFiles(ctx, owner)
 	if userErr != nil {
 		slog.WarnContext(ctx, "agent: list user skills", "owner", owner, "err", userErr)
 	}
-	global := r.global.List()
+	global := r.globalFiles()
 	var out []domain.Skill
 	for _, n := range names {
 		f, ok := find(user, n)
@@ -115,8 +149,12 @@ func (r skillReader) catalogOf(ctx context.Context, owner kernel.OwnerID, names 
 			}
 			continue
 		}
-		s, err := ParseSkill(src, f.Content)
+		s, err := parseSkillFile(src, f)
 		if err != nil {
+			if skipBroken {
+				slog.WarnContext(ctx, "agent: skip invalid skill", "owner", owner, "skill", n, "source", src, "err", err)
+				continue
+			}
 			return nil, err
 		}
 		out = append(out, s)
@@ -133,10 +171,33 @@ type Activation struct {
 	Resources []string
 }
 
-// ActivateSkill returns the body of a skill pinned in sel as it was at
-// admission: the run keeps the skill it started with (old injectSkills and
-// skill_tool.go). A pin written before bodies were frozen has none; its
-// current content is served while it still has the pinned hash.
+// FormatSkillContent wraps an activated skill for the model. A literal closing
+// tag in the body is escaped so the body cannot end the block early.
+func FormatSkillContent(a Activation) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "<skill_content name=%q>\n", string(a.Name))
+	b.WriteString(strings.ReplaceAll(a.Body, "</skill_content>", "&lt;/skill_content&gt;"))
+	if a.BasePath != "" {
+		b.WriteString("\n\nSkill directory: " + a.BasePath)
+		b.WriteString("\nRelative paths in this skill are relative to the skill directory.")
+	}
+	if len(a.Resources) > 0 {
+		b.WriteString("\n\n<skill_resources>\n")
+		for _, r := range a.Resources {
+			b.WriteString("  <file>" + xmlEscape(r) + "</file>\n")
+		}
+		b.WriteString("</skill_resources>")
+	}
+	b.WriteString("\n</skill_content>")
+	return b.String()
+}
+
+func xmlEscape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+}
+
+// ActivateSkill loads the live instructions and resources of a skill in the
+// run's selected allowlist (sel.Skills).
 type ActivateSkill struct{ skills skillReader }
 
 func NewActivateSkill(g GlobalSkills, u UserSkills) *ActivateSkill {
@@ -148,48 +209,44 @@ func (u *ActivateSkill) Do(ctx context.Context, owner kernel.OwnerID, sel tool.S
 	return a.Body, err
 }
 
-// Load is Do with the skill's location: its directory and resource files
-// as its source lists them now.
+// Load validates name is in sel.Skills and reads its live body, directory,
+// and resource files (user shadowing global).
 func (u *ActivateSkill) Load(ctx context.Context, owner kernel.OwnerID, sel tool.Selection, name domain.SkillName) (Activation, error) {
-	raw, ok := sel.SkillPins[string(name)]
-	if !ok {
-		return Activation{}, fmt.Errorf("%w: %q is not pinned", domain.ErrUnknownSkill, name)
+	if !slices.Contains(sel.Skills, string(name)) {
+		return Activation{}, fmt.Errorf("%w: %q is not selected", domain.ErrUnknownSkill, name)
 	}
-	pin, err := decodePin(name, raw)
-	if err != nil {
-		return Activation{}, err
-	}
-	body := pin.Body
-	if body == "" {
-		if body, err = u.current(ctx, owner, pin); err != nil {
+	var userErr error
+	for _, src := range []domain.SkillSource{domain.SourceUser, domain.SourceGlobal} {
+		f, ok, err := u.skills.file(ctx, owner, src, name)
+		if err != nil {
+			if src == domain.SourceUser {
+				slog.WarnContext(ctx, "agent: list user skills", "owner", owner, "err", err)
+				userErr = err
+				continue
+			}
 			return Activation{}, err
 		}
+		if !ok {
+			continue
+		}
+		s, err := parseSkillFile(src, f)
+		if err != nil {
+			return Activation{}, err
+		}
+		return Activation{
+			Name:      name,
+			Body:      s.Body,
+			BasePath:  f.BasePath,
+			Resources: f.ResolveResources(),
+		}, nil
 	}
-	f, _, err := u.skills.file(ctx, owner, pin.Source, name)
-	return Activation{Name: name, Body: body, BasePath: f.BasePath, Resources: slices.Clone(f.Resources)}, err
+	if userErr != nil {
+		return Activation{}, userErr
+	}
+	return Activation{}, fmt.Errorf("%w: %q", domain.ErrUnknownSkill, name)
 }
 
-// current is the body of pin's skill as it is now, provided it still has
-// the pinned hash.
-func (u *ActivateSkill) current(ctx context.Context, owner kernel.OwnerID, pin domain.SkillPin) (string, error) {
-	f, ok, err := u.skills.file(ctx, owner, pin.Source, pin.Name)
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", fmt.Errorf("%w: %q", domain.ErrSkillChanged, pin.Name)
-	}
-	cur, err := ParseSkill(pin.Source, f.Content)
-	if err != nil {
-		return "", err
-	}
-	if _, err := domain.CheckActivation(domain.RunConfig{Skills: []domain.SkillPin{pin}}, pin.Name, cur); err != nil {
-		return "", err
-	}
-	return cur.Body, nil
-}
-
-// SkillDetail is the old Tier 2 skill detail.
+// SkillDetail is the Tier 2 skill detail returned for inspection.
 type SkillDetail struct {
 	Name          domain.SkillName
 	Description   string
@@ -203,7 +260,7 @@ type SkillDetail struct {
 }
 
 // Get is the detail of the skill name the owner sees, user shadowing
-// global (old skill_handler.go getSkill); ErrUnknownSkill when none is.
+// global; ErrUnknownSkill when none is found.
 func (u *ListSkills) Get(ctx context.Context, p kernel.Principal, name domain.SkillName) (SkillDetail, error) {
 	r := skillReader{u.global, u.user}
 	var userErr error
@@ -220,7 +277,7 @@ func (u *ListSkills) Get(ctx context.Context, p kernel.Principal, name domain.Sk
 		if !ok {
 			continue
 		}
-		s, err := ParseSkill(src, f.Content)
+		s, err := parseSkillFile(src, f)
 		if err != nil {
 			return SkillDetail{}, err
 		}
@@ -230,7 +287,7 @@ func (u *ListSkills) Get(ctx context.Context, p kernel.Principal, name domain.Sk
 		}
 		return SkillDetail{Name: name, Description: s.Description, Instruction: s.Body, BasePath: f.BasePath,
 			License: m.License, Compatibility: m.Compatibility, Metadata: m.Metadata,
-			AllowedTools: domain.ParseAllowedTools(s.AllowedTools), Resources: slices.Clone(f.Resources)}, nil
+			AllowedTools: domain.ParseAllowedTools(s.AllowedTools), Resources: f.ResolveResources()}, nil
 	}
 	if userErr != nil {
 		return SkillDetail{}, userErr

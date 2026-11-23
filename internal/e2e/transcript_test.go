@@ -139,19 +139,25 @@ func (e entry) text() string {
 	return b.String()
 }
 
-// history reads the committed history of branch.
+// history reads the visible committed history of branch, skipping hidden
+// RoleInjection context entries (Epoch, Delta, reminders).
 func (c *client) history(branch string) []entry {
 	c.t.Helper()
 	var out struct {
 		Entries []json.RawMessage `json:"entries"`
 	}
-	c.call(http.MethodGet, "/branches/"+branch+"/history", nil, http.StatusOK, &out)
-	es := make([]entry, len(out.Entries))
-	for i, raw := range out.Entries {
-		if err := json.Unmarshal(raw, &es[i]); err != nil {
+	c.call(http.MethodGet, "/api/branches/"+branch+"/history", nil, http.StatusOK, &out)
+	es := make([]entry, 0, len(out.Entries))
+	for _, raw := range out.Entries {
+		var e entry
+		if err := json.Unmarshal(raw, &e); err != nil {
 			c.t.Fatalf("history entry %s: %v", raw, err)
 		}
-		es[i].Raw = raw
+		if e.Kind == "node" && e.Body.Role == "injection" {
+			continue
+		}
+		e.Raw = raw
+		es = append(es, e)
 	}
 	return es
 }

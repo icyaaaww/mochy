@@ -23,7 +23,7 @@ func TestRegenerateRoute(t *testing.T) {
 		var out struct {
 			Tree, Branch string
 		}
-		p.call(http.MethodPost, "/branches/"+a.session+"/regenerate", map[string]any{"key": "g1"}, http.StatusAccepted, &out)
+		p.call(http.MethodPost, "/api/branches/"+a.session+"/regenerate", map[string]any{"key": "g1"}, http.StatusAccepted, &out)
 		if out.Tree != a.thread || out.Branch == "" || out.Branch == a.session {
 			t.Fatalf("regenerate = %+v, want a new branch of tree %s", out, a.thread)
 		}

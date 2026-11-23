@@ -23,7 +23,7 @@ var errNoImageStore = errors.New("images cannot be read here: the cloud space is
 // same compressed copy (memory-1#82). The result is the summary text and
 // the image as a blob reference; the file state lets a later Write
 // overwrite it.
-func readWorldImage(ctx context.Context, files Files, sc toolrt.Scope, f worldFile, b []byte, v execenv.Version) (
+func readWorldImage(ctx context.Context, images ImageStore, sc toolrt.Scope, f worldFile, b []byte, v execenv.Version) (
 	fileOutput, *tool.FileState, error) {
 	if err := checkImage(f.t.DisplayPath, b); err != nil {
 		return fileOutput{}, nil, err
@@ -32,10 +32,10 @@ func readWorldImage(ctx context.Context, files Files, sc toolrt.Scope, f worldFi
 	if err != nil {
 		return fileOutput{}, nil, err
 	}
-	if files == nil {
+	if images == nil {
 		return fileOutput{}, nil, errNoImageStore
 	}
-	key, err := files.PutImage(ctx, sc.Owner, img.mime, bytes.NewReader(img.data))
+	key, err := images.PutImage(ctx, sc.Owner, img.mime, bytes.NewReader(img.data))
 	if err != nil {
 		return fileOutput{}, nil, fmt.Errorf("store image: %w", err)
 	}

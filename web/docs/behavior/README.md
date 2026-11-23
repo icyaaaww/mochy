@@ -13,7 +13,7 @@
 | [tools-and-thinking.md](tools-and-thinking.md) | 工具卡的状态、失败、展开收起和结果解读，子 Agent 与后台任务卡，思考标题，系统提示药丸。 |
 | [runs.md](runs.md) | 一轮运行的生命周期：运行状态、停止、报错保留与继续、断线、Agent 符号、提问卡、运行中发送、体验录制、系统通知。 |
 | [sessions.md](sessions.md) | 会话列表的数据、缓存与推送流，未读与"刚结束"，侧栏三态与手机底部导航，会话面板。 |
-| [settings.md](settings.md) | 设置页：分区下钻、保存与离开、渠道、模型、Agent 与思考档位梯、设备。 |
+| [settings.md](settings.md) | 设置页：分区下钻、保存与离开、渠道、模型、Agent 与思考档位梯、网页搜索、设备。 |
 
 ## 相邻文档
 

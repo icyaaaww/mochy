@@ -101,18 +101,19 @@ export interface AgUiRunStartedEvent {
   threadId: string
   sessionId?: string
   runId?: string
+  execId?: string
   agentId?: string
   mode?: 'agent' | 'chat'
   agentName?: string
   model?: string
+  protocolVersion?: string
   /** Original run start time (RFC 3339), unchanged on resume. */
   startedAt?: string
-  /** Resume streams only: the stream offset the server actually resumes from. */
-  resumeOffset?: number
-  /** Resume streams only: the stream head when the resume began. Its presence promises a
-   * CUSTOM replay_end once the backlog is written; that marker, not this number, ends
-   * the backlog (a chunk may encode to no event, so ids cannot tell). */
-  liveOffset?: number
+  /** Native resume streams: opaque cursor ("gen.offset") the server actually resumes from. */
+  resumeCursor?: string
+  /** Native resume streams: opaque cursor ("gen.offset") at the stream head when resume began.
+   * Present when the cursor was retained; its presence promises a CUSTOM replay_end marker. */
+  liveCursor?: string
   /** Round resumes only: the message of the round the run ended last. History without
    * it was read before that round ended, so the streamed round does not follow it. */
   roundAfter?: string
@@ -233,8 +234,8 @@ export interface AgUiActivitySnapshotEvent {
 
 /** The first message the model still sees raw; earlier ones reach it only as a summary. */
 export interface ContextStart {
-  message_id: number
-  message_uid?: string
+  no: number
+  uid?: string
 }
 
 export type AgUiEvent = { contentAt?: number; previousContentAt?: number } & (
@@ -288,6 +289,7 @@ export interface ActivityRun {
 /** A branch's run state. */
 export interface RunState {
   marked_unread?: boolean
+  read_up_to?: number
   running: boolean
   has_unread: boolean
   active_run?: ActivityRun
@@ -299,6 +301,7 @@ export interface RunState {
 export interface Responder {
   mode?: string
   model?: string
+  upstream?: string
   agent_id?: string
 }
 
@@ -323,6 +326,7 @@ export interface BranchActivity extends RunState {
   title: string
   last_message: string
   pinned: boolean
+  created_at?: string
   updated_at: string
   /** The latest distinct responders on the branch's path, oldest first. */
   responders?: Responder[]
@@ -405,10 +409,128 @@ export interface SessionMessageBranchInfo {
   options: SessionMessageBranchOption[]
 }
 
+export interface NativeInlineAgent {
+  instructions: string
+  tools: string[]
+  skills: string[]
+}
+
+export interface NativeAgentSelection {
+  preset_id?: string
+  use_draft?: string
+  model?: string
+  thinking?: string
+  inline?: NativeInlineAgent
+  system_prompt?: string
+  chat?: boolean
+}
+
+export interface NativeMessagePart {
+  t: 'text' | 'reasoning' | 'image' | 'file' | 'tool_call' | 'tool_result' | (string & {})
+  text?: string
+  sig?: string
+  key?: string
+  url?: string
+  name?: string
+  mime?: string
+  data?: string
+  call?: string
+  args?: string
+  idx?: number
+  status?: string
+  spill?: unknown
+  file?: unknown
+}
+
+export interface NativeMessageOrigin {
+  run?: string
+  mode?: 'agent' | 'chat' | (string & {})
+  agent?: string
+  agent_id?: string
+  agent_name?: string
+  model?: string
+  upstream?: string
+  provider_id?: string
+  channel?: string
+}
+
+export interface NativeMessageTiming {
+  body?: { start?: number; end?: number; previous?: number }
+  tools?: Record<string, { start?: number; end?: number; previous?: number }>
+}
+
+export interface NativeTokenUsage {
+  input?: number
+  cache_read?: number
+  cache_write?: number
+  output?: number
+  reasoning?: number
+  total?: number
+}
+
+export interface NativeMessageExtras {
+  origin?: string
+  values?: Record<string, unknown>
+}
+
+export interface NativeMessageNode {
+  id?: string
+  role: 'user' | 'assistant' | 'system' | 'tool' | 'injection'
+  parts?: NativeMessagePart[]
+  origin?: NativeMessageOrigin
+  annotations?: Record<string, unknown>
+  extras?: NativeMessageExtras
+  notices?: unknown[]
+  incomplete?: boolean
+  superseded?: boolean
+  client_id?: string
+  continues_run?: boolean
+  usage?: NativeTokenUsage
+  finish_reason?: string
+  reasoning_ms?: number
+  timing?: NativeMessageTiming
+  display?: Record<string, unknown>
+}
+
+export interface NativeSiblingOption {
+  no: number
+  branch_id: string
+}
+
+export interface NativeSiblings {
+  current: number
+  total: number
+  options: NativeSiblingOption[]
+}
+
+export interface NativeMessageRow {
+  no: number
+  parent_no: number
+  branch_id: string
+  created_at: string
+  starts_branch: boolean
+  siblings?: NativeSiblings
+  node: NativeMessageNode
+}
+
+export interface NativeTreeBranchMessages {
+  branch_id: string
+  messages: NativeMessageRow[]
+}
+
+export interface NativeTreeMessagesResponse {
+  tree_id: string
+  branches: NativeTreeBranchMessages[]
+}
+
 export interface SessionMessagesResponse {
-  messages: SessionMessage[]
+  branch_id?: string
+  tree_id?: string
+  messages: NativeMessageRow[]
   /** Absent until the conversation was compacted. */
-  context_start?: ContextStart
+  context_start?: ContextStart | null
+  /** Active epoch/delta instructions SHA-256 hex digest; absent until an epoch is written. */
+  instructions_hash?: string
 }
 
 export interface ActiveRunInfo {
@@ -430,13 +552,15 @@ export interface CancelRunResponse {
 }
 
 // Session inbox: a turn queued while the conversation runs, delivered at the
-// next model-call boundary (POST/DELETE /sessions/{id}/inbox).
+// next model-call boundary (POST /api/branches/{id}/messages { queue: true },
+// GET /api/branches/{id}/inbox, DELETE /api/inbox/{item}, PATCH /api/inbox/{item}/delivery).
 export interface QueuedMessageResponse {
   id: number
+  item?: string
   message: SessionMessage
   deliver?: InboxDelivery
   submission_id?: string
-  status?: 'pending' | 'delivered' | 'withdrawn'
+  status?: 'pending' | 'queued' | 'delivered' | 'withdrawn'
   message_id?: string
 }
 
@@ -450,15 +574,16 @@ export interface InboxSnapshotResponse {
 export type InboxDelivery = 'next_call' | 'run_end'
 export type InboxDeliveryRequest = InboxDelivery | 'now'
 
-// Live view of a delivered or withdrawn inbox item (CUSTOM inbox_delivered /
-// inbox_withdrawn).
+// Live view of a delivered or withdrawn inbox item (CUSTOM inbox_delivered / inbox_withdrawn).
 export interface InboxEntry {
   content_at?: number
-  inbox_id: number
-  submission_id?: string
+  item?: string
+  seq: number
+  key?: string
   kind: 'user_message' | 'task_notification'
   message_id?: string
   message?: SessionMessage
+  files?: string[]
 }
 
 // 认证类型

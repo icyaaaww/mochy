@@ -15,26 +15,22 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-// S10: desktop registers this host as the owner's only machine. An
-// exec_command call on a branch with no focus asks to mount it; once the
-// present user approves, the command runs on this host and its output
-// reaches the model.
-func TestS10DesktopShellAfterApproval(t *testing.T) {
+// S10: desktop registers this host as the owner's machine, and a new
+// conversation starts on it, mounted and focused: an exec_command call runs
+// on this host without asking for a mount, and its output reaches the
+// model.
+func TestS10DesktopShellOnTheHost(t *testing.T) {
 	if !supported() {
 		t.Skip("desktop is built for darwin and linux only")
 	}
-	gate := fakeoai.NewGate()
 	up := fakeoai.New(t,
 		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_sh", Name: "exec_command",
-			Arguments: `{"cmd":"echo e2e-$((6*7))"}`}}, Hold: gate},
+			Arguments: `{"cmd":"echo e2e-$((6*7))"}`}}},
 		fakeoai.Text("ran it"))
 	d := startDesktop(t, filepath.Join(t.TempDir(), "state"))
 	preset := d.configure(up, "shell")
 	adm := d.newTree(preset, "run the command")
 	st := d.follow(adm.Exec, "")
-	<-gate.Reached()
-	gate.Release()
-	machine := d.approveMount(t, adm.Run)
 
 	es := st.toEnd(t)
 	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
@@ -56,37 +52,17 @@ func TestS10DesktopShellAfterApproval(t *testing.T) {
 			Machine string `json:"machine_id"`
 		} `json:"focus"`
 	}
-	d.call(http.MethodGet, "/branches/"+adm.Branch+"/environment", nil, http.StatusOK, &env)
-	if env.Focus.Kind != "machine" || env.Focus.Machine != machine {
-		t.Fatalf("branch focus = %+v, want the approved machine %s", env.Focus, machine)
+	d.call(http.MethodGet, "/api/branches/"+adm.Branch+"/environment", nil, http.StatusOK, &env)
+	if env.Focus.Kind != "machine" || env.Focus.Machine == "" {
+		t.Fatalf("branch focus = %+v, want this host", env.Focus)
 	}
-}
-
-// approveMount answers run's mount approval as the present user and
-// returns the machine it names.
-func (c *client) approveMount(t *testing.T, run string) string {
-	t.Helper()
 	var q struct {
-		Questions []struct {
-			ID      string `json:"id"`
-			Subject *struct {
-				Machine string `json:"target"`
-			} `json:"subject"`
-		} `json:"questions"`
+		Questions []json.RawMessage `json:"questions"`
 	}
-	eventually(t, "the mount approval", func() bool {
-		c.call(http.MethodGet, "/runs/"+run+"/questions", nil, http.StatusOK, &q)
-		return len(q.Questions) > 0
-	})
-	if len(q.Questions) != 1 || q.Questions[0].Subject == nil {
-		t.Fatalf("questions = %+v, want one approval", q.Questions)
+	d.call(http.MethodGet, "/api/runs/"+adm.Run+"/questions", nil, http.StatusOK, &q)
+	if len(q.Questions) != 0 {
+		t.Fatalf("questions = %s, want no mount approval", q.Questions)
 	}
-	// The present user's tab reports on the question it shows.
-	c.call(http.MethodPost, "/questions/"+q.Questions[0].ID+"/presence",
-		map[string]any{"client": "e2e-tab", "watching": true, "seq": 1}, http.StatusNoContent, nil)
-	c.call(http.MethodPost, "/questions/"+q.Questions[0].ID+"/answer",
-		map[string]any{"verdict": map[string]any{"approve": true, "scope": "session"}}, http.StatusOK, nil)
-	return q.Questions[0].Subject.Machine
 }
 
 // task is a row of the old client's task list.
@@ -109,8 +85,8 @@ func (c *client) tasks(branch string) map[string]task {
 }
 
 // S10 restart (docs-3#81): background commands on the desktop's own
-// machine outlive a drain and a restart. A first round mounts the machine;
-// the second starts both commands. The new process's tools.await
+// machine outlive a drain and a restart. A first round runs on the
+// machine; the second starts both commands. The new process's tools.await
 // takes each over without starting it again: the one still counting ends
 // with all its output in order and its own exit code, delivered to the
 // model; the one still sleeping is stopped through the task list and its
@@ -139,7 +115,6 @@ func TestS10BackgroundCommandSurvivesRestart(t *testing.T) {
 	st := d.follow(adm.Exec, "")
 	<-gate.Reached()
 	gate.Release()
-	d.approveMount(t, adm.Run)
 	if es := st.toEnd(t); text(es) != "started" {
 		t.Fatalf("first turn = %q after %s", text(es), types(es))
 	}

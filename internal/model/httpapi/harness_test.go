@@ -54,8 +54,14 @@ func newFakes() *testEnv {
 	}
 }
 
+func newTestMux(s Services) http.Handler {
+	mux := http.NewServeMux()
+	Register(mux, s)
+	return mux
+}
+
 func (e *testEnv) handler() http.Handler {
-	return Handler(e.services)
+	return newTestMux(e.services)
 }
 
 func (e *testEnv) seedChannel(t *testing.T, scope domain.Scope, id domain.ChannelID, version int, state domain.ChannelState) {

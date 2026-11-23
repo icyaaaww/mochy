@@ -10,6 +10,7 @@ import type {
 } from '@/features/chat/types'
 
 import type { ConversationActivity, TreeActivity } from '@/shared/types'
+import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { branchToActivity, branchToConversation } from '../mappers/sessionMappers'
 import { clearInboxRecovery, readInboxRecovery, writeInboxRecovery } from '../inboxRecoveryStorage'
 import { clearQuestionRecovery } from '../questionRecoveryStorage'
@@ -22,10 +23,25 @@ import {
 export const useChatStore = defineStore('chat', () => {
   const conversations = ref<Conversation[]>([])
   const deletedConversationIds = new Set<string>()
+  // An entry nothing on the server backs: a new chat or the demo.
+  const isUnbacked = (id: string) =>
+    isEphemeralConversationId(id) && !conversations.value.find((c) => c.id === id)?.sessionId
   // Activity arrives per tree; each tree's `branches` are its list entries.
   // `activities` is per entry, the shape every consumer reads.
   const treeActivities = ref<Record<string, TreeActivity>>({})
   const activities = ref<Record<string, ConversationActivity>>({})
+  // Maps branch/conversation id -> tree id learned from history or activity before conv rows exist.
+  const branchTreeIds = ref<Record<string, string>>({})
+  const recordBranchTree = (branchId: string, treeId: string | undefined): void => {
+    if (branchId && treeId) branchTreeIds.value[branchId] = treeId
+  }
+  const treeIdOf = (conversationId: string | null | undefined): string | undefined => {
+    if (!conversationId) return undefined
+    return (
+      conversations.value.find((c) => c.id === conversationId)?.treeId ||
+      branchTreeIds.value[conversationId]
+    )
+  }
   // The last run each entry's own stream saw end. The feed reports the same end a
   // moment later; until then an entry naming that run as active is not running.
   const endedRuns = new Map<string, string>()
@@ -84,6 +100,7 @@ export const useChatStore = defineStore('chat', () => {
     const listed = new Set(branches.map((branch) => branch.session_id))
     for (const branch of branches) {
       if (deletedConversationIds.has(branch.session_id)) continue
+      recordBranchTree(branch.session_id, treeId)
       const mapped = branchToConversation(branch)
       activities.value[mapped.id] = settleEnded(
         mapped.id,
@@ -113,6 +130,13 @@ export const useChatStore = defineStore('chat', () => {
         conversations.value = conversations.value.filter((c) => c !== conversation)
       }
     }
+  }
+  const setEntryRead = (id: string, read: boolean) => {
+    const current = activities.value[id]
+    if (!current) return
+    activities.value[id] = read
+      ? { ...current, has_unread: false, marked_unread: false, unread_runs: [] }
+      : { ...current, has_unread: true, marked_unread: true }
   }
   // Changed trees: newer versions only.
   const applyActivities = (delta: Record<string, TreeActivity>) => {
@@ -146,6 +170,16 @@ export const useChatStore = defineStore('chat', () => {
     )
   }
   const messages = ref<Record<string, Message[]>>({})
+  // Active epoch/delta instructions SHA-256 hex digest per conversation (absent if unknown).
+  const instructionsHashes = ref<Record<string, string>>({})
+  const setInstructionsHash = (conversationId: string, hash: string | undefined): void => {
+    if (hash) {
+      instructionsHashes.value = { ...instructionsHashes.value, [conversationId]: hash }
+    } else if (conversationId in instructionsHashes.value) {
+      const { [conversationId]: _, ...rest } = instructionsHashes.value
+      instructionsHashes.value = rest
+    }
+  }
   const activeConversationId = ref<string | null>(null)
   const isLoadingSessions = ref(false)
   const isLoadingMessages = ref(false)
@@ -399,7 +433,9 @@ export const useChatStore = defineStore('chat', () => {
     runs.delete(id)
     conversations.value = conversations.value.filter((conversation) => conversation.id !== id)
     delete messages.value[id]
+    setInstructionsHash(id, undefined)
     delete activities.value[id]
+    delete branchTreeIds.value[id]
     endedRuns.delete(id)
     stoppedRuns.delete(id)
     continuationAnchors.value.delete(id)
@@ -569,8 +605,14 @@ export const useChatStore = defineStore('chat', () => {
   // An ephemeral entry (local_*) promoted to its server id mid-stream keeps its
   // whole run record, so the stop button stays attached.
   const renameStreamingConversation = (fromId: string, toId: string): void => {
+    if (fromId === toId) return
+    if (fromId in instructionsHashes.value) {
+      const hash = instructionsHashes.value[fromId]
+      setInstructionsHash(fromId, undefined)
+      if (hash && !(toId in instructionsHashes.value)) setInstructionsHash(toId, hash)
+    }
     const run = runs.get(fromId)
-    if (fromId === toId || !run) return
+    if (!run) return
     runs.delete(fromId)
     run.version++
     if (run.timing) run.timing.conversationId = toId
@@ -620,11 +662,13 @@ export const useChatStore = defineStore('chat', () => {
     runs.clear()
     conversations.value = []
     activities.value = {}
+    branchTreeIds.value = {}
     endedRuns.clear()
     stoppedRuns.clear()
     treeActivities.value = {}
     deletedConversationIds.clear()
     messages.value = {}
+    instructionsHashes.value = {}
     activeConversationId.value = null
     isLoadingSessions.value = false
     isLoadingMessages.value = false
@@ -650,16 +694,23 @@ export const useChatStore = defineStore('chat', () => {
   return {
     activities,
     treeActivities,
+    branchTreeIds,
+    recordBranchTree,
+    treeIdOf,
     deletedConversationIds,
+    isUnbacked,
     removeConversation,
     applyActivities,
     applySnapshot,
+    setEntryRead,
     endRun,
     treeVersions,
     forgetActivity,
     pinEntry,
     conversations,
     messages,
+    instructionsHashes,
+    setInstructionsHash,
     activeConversationId,
     isLoadingSessions,
     isLoadingMessages,

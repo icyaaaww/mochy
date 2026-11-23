@@ -12,7 +12,9 @@ import (
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/domain"
@@ -30,6 +32,7 @@ type Admission struct {
 	models   ImageModels
 	first    FirstAttempt
 	mounts   *envapp.SessionMachine
+	router   *modelapp.Router
 }
 
 // NewAdmission admits on s's stores; runs and branches are the reads
@@ -61,15 +64,19 @@ type AdmitOutput struct {
 
 // SendInput posts a user message to an existing branch. ClientID is the
 // client's id of the message, stored with it. Queue stores the message as
-// a pending turn even on an idle branch, for a wake run to deliver: the
-// old inbox route, and a send while the process drains.
+// a pending turn even on an idle branch, for a wake run to deliver.
+// RejectBusy refuses a busy branch with domain.ErrSlotBusy instead of
+// queueing into the inbox; Deliver picks when a queued turn reaches the
+// model (default next_call).
 type SendInput struct {
-	Branch   kernel.BranchID
-	Key      domain.AdmitKey
-	Message  *msg.Message
-	ClientID string
-	Agent    *AgentSelection
-	Queue    bool
+	Branch     kernel.BranchID
+	Key        domain.AdmitKey
+	Message    *msg.Message
+	ClientID   string
+	Agent      *AgentSelection
+	Queue      bool
+	RejectBusy bool
+	Deliver    inboxdomain.Delivery
 	// Mount is the machine the message mounts: nil keeps the mount, "" unmounts.
 	Mount *kernel.MachineID
 }
@@ -84,8 +91,8 @@ func (a *Admission) Send(ctx context.Context, p kernel.Principal, in SendInput) 
 // so a key retried across the two is the same request.
 func sendAdmission(p kernel.Principal, in SendInput) admission {
 	return admission{owner: p.Owner, target: domain.ExistingBranch(in.Branch), kind: domain.KindUser,
-		key: in.Key, message: in.Message, clientID: in.ClientID, agent: in.Agent, queueIfBusy: true, queue: in.Queue,
-		mount: in.Mount}
+		key: in.Key, message: in.Message, clientID: in.ClientID, agent: in.Agent, queueIfBusy: !in.RejectBusy,
+		queue: in.Queue, deliver: in.Deliver, mount: in.Mount}
 }
 
 // AdmitRunInput starts a run on a new tree or on a fork; ClientID is that
@@ -135,19 +142,22 @@ func (a *Admission) Regenerate(ctx context.Context, p kernel.Principal, in Regen
 }
 
 // ContinueInput continues a branch. A nil Agent reuses the config of the
-// branch's last run; a selection is resolved as for a send.
+// branch's last run; a selection is resolved as for a send. SwitchChannel
+// and Channel record where a continue starts on the branch's route chain.
 type ContinueInput struct {
-	Branch kernel.BranchID
-	Key    domain.AdmitKey
-	Agent  *AgentSelection
-	Mount  *kernel.MachineID
+	Branch        kernel.BranchID
+	Key           domain.AdmitKey
+	Agent         *AgentSelection
+	Mount         *kernel.MachineID
+	SwitchChannel bool
+	Channel       string
 }
 
 // ContinueWith starts a run with no new message on a branch whose last run
 // was stopped, failed or ran out of budget.
 func (a *Admission) ContinueWith(ctx context.Context, p kernel.Principal, in ContinueInput) (AdmitOutput, error) {
 	return a.admit(ctx, admission{owner: p.Owner, target: domain.ExistingBranch(in.Branch), kind: domain.KindContinue,
-		key: in.Key, agent: in.Agent, mount: in.Mount})
+		key: in.Key, agent: in.Agent, mount: in.Mount, switchChannel: in.SwitchChannel, channel: in.Channel})
 }
 
 // ContinueRun is ContinueWith reusing the last run's config.
@@ -166,6 +176,8 @@ type admission struct {
 	queueIfBusy bool
 	// queue stores the message as a pending turn and admits no run.
 	queue bool
+	// deliver picks the inbox mode when the message is queued.
+	deliver inboxdomain.Delivery
 	// config, when set, is the run's config as is (a wake chose it).
 	config *domain.ConfigSnapshot
 	// wokenFor is the newest pending inbox Seq a wake admits for.
@@ -173,8 +185,10 @@ type admission struct {
 	// mount is the machine the request mounts on the run's branch: nil
 	// keeps the mount, "" unmounts. sendMount, when set, is a mount change
 	// already prepared when the turn was queued.
-	mount     *kernel.MachineID
-	sendMount *envapp.SendMount
+	mount         *kernel.MachineID
+	sendMount     *envapp.SendMount
+	switchChannel bool
+	channel       string
 }
 
 // admit retries once, in every mode, when a concurrent admission won the
@@ -213,6 +227,11 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash []byte) (A
 	}
 	plan := AdmissionPlan{Owner: in.owner, Branch: at.Branch, Tree: at.Tree, Key: in.key, RequestHash: hash,
 		Target: in.target, Message: in.message, ClientID: in.clientID, QueueIfBusy: in.queueIfBusy, First: a.first}
+	if in.deliver != "" {
+		if plan.Mode, err = inboxdomain.ModeOf(in.deliver); err != nil {
+			return AdmitOutput{}, err
+		}
+	}
 	if in.sendMount != nil {
 		plan.Mount = in.sendMount
 	} else if plan.Mount, err = a.prepareMount(ctx, in); err != nil {
@@ -246,9 +265,17 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash []byte) (A
 	if err != nil {
 		return AdmitOutput{}, err
 	}
+	if in.kind == domain.KindContinue && a.router != nil {
+		if err := a.router.Continue(ctx, in.owner, at.Branch, string(in.key), in.switchChannel, in.channel); err != nil {
+			return AdmitOutput{}, err
+		}
+	}
 	plan.Run, plan.WorkItemID, plan.RootBranch = &r, mintID("w"), r.Lineage.RootBranch
 	c, err := a.stores.Admit(ctx, plan)
 	if errors.Is(err, ErrBranchHeld) && plan.Message != nil {
+		if !plan.QueueIfBusy {
+			return AdmitOutput{}, fmt.Errorf("%w: %w", domain.ErrSlotBusy, err)
+		}
 		// The branch's writer key is held with no run active: the message
 		// waits in the inbox for the wake its queuing enqueues.
 		plan.Run = nil
@@ -376,12 +403,14 @@ func replayed(r *domain.Record) AdmitOutput {
 // requestHash covers the client input only, never the resolved snapshot.
 func requestHash(in admission) ([]byte, error) {
 	b, err := json.Marshal(struct {
-		Kind     domain.RunKind
-		Target   domain.AdmitTarget
-		Message  *msg.Message
-		ClientID string `json:",omitempty"`
-		Agent    *AgentSelection
-	}{in.kind, in.target, in.message, in.clientID, in.agent})
+		Kind          domain.RunKind
+		Target        domain.AdmitTarget
+		Message       *msg.Message
+		ClientID      string `json:",omitempty"`
+		Agent         *AgentSelection
+		SwitchChannel bool   `json:",omitempty"`
+		Channel       string `json:",omitempty"`
+	}{in.kind, in.target, in.message, in.clientID, in.agent, in.switchChannel, in.channel})
 	if err != nil {
 		return nil, fmt.Errorf("run: hash request: %w", err)
 	}
@@ -412,6 +441,10 @@ func branchStatus(ctx context.Context, r BranchReader, owner kernel.OwnerID, b k
 // WithMounts lets a request mount or unmount a machine with the run it
 // admits; without it such a request is refused as a foreign machine.
 func WithMounts(m *envapp.SessionMachine) Option { return func(a *Admission) { a.mounts = m } }
+
+// WithRouter records channel-switch directives for validated continues before
+// the admitted run starts its first attempt.
+func WithRouter(r *modelapp.Router) Option { return func(a *Admission) { a.router = r } }
 
 // prepareMount checks the mount in asks for before anything is written, so
 // a refused one changes nothing.

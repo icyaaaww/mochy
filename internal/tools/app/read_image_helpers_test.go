@@ -19,13 +19,14 @@ import (
 	"github.com/mochyai/mochy/internal/tools/app"
 )
 
-// imageFiles is the cloud space with stored images.
+// imageFiles stores images in memory for ImageStore without providing CloudReader.
 type imageFiles struct {
-	fakeFiles
 	mu     sync.Mutex
 	stored map[string][]byte // key → bytes
 	mimes  map[string]string
 }
+
+var _ app.ImageStore = (*imageFiles)(nil)
 
 func (f *imageFiles) PutImage(_ context.Context, o kernel.OwnerID, mime string, r io.Reader) (string, error) {
 	b, err := io.ReadAll(r)
@@ -41,8 +42,8 @@ func (f *imageFiles) PutImage(_ context.Context, o kernel.OwnerID, mime string, 
 
 func newImageSession(t *testing.T) (*session, *imageFiles) {
 	t.Helper()
-	files := &imageFiles{fakeFiles: fakeFiles{}, stored: map[string][]byte{}, mimes: map[string]string{}}
-	e := newEnv(t, generalTools(app.GeneralDeps{Files: files}))
+	files := &imageFiles{stored: map[string][]byte{}, mimes: map[string]string{}}
+	e := newEnv(t, generalTools(app.GeneralDeps{Images: files}))
 	return &session{e: e, world: e.world}, files
 }
 

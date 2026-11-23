@@ -31,14 +31,13 @@ func TestComputerHeldOnBStoppedOnB(t *testing.T) {
 		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_fg", Name: "exec_command", Arguments: cmd}}})
 	body := message(r.preset, "go")
 	var adm admission
-	r.a.call(http.MethodPost, "/trees", body, http.StatusAccepted, &adm)
+	r.a.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
 	sa, sb := r.a.follow(adm.Exec, ""), r.b.follow(adm.Exec, "")
 	reached(t, gate)
 	gate.Release()
-	r.a.approveMount(t, adm.Run)
 	testkit.Eventually(t, "the foreground command running", testkit.Patience, func() bool { return r.pc.alive("fg.pid") })
 
-	r.b.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
+	r.b.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 
 	testkit.Eventually(t, "the command to die", testkit.Patience, func() bool { return !r.pc.alive("fg.pid") })
 	deadline := time.Now().Add(testkit.Patience)
@@ -53,7 +52,7 @@ func TestComputerHeldOnBStoppedOnB(t *testing.T) {
 			Kind string `json:"kind"`
 		} `json:"outcome"`
 	}
-	r.a.call(http.MethodGet, "/runs/"+adm.Run, nil, http.StatusOK, &run)
+	r.a.call(http.MethodGet, "/api/runs/"+adm.Run, nil, http.StatusOK, &run)
 	if run.Outcome.Kind != "stopped" {
 		t.Fatalf("run outcome %q, want stopped", run.Outcome.Kind)
 	}

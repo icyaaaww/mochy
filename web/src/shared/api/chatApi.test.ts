@@ -11,13 +11,6 @@ vi.mock('@/shared/api/base', () => ({
   notifyUnauthorized: vi.fn(),
 }))
 
-vi.mock('@/shared/services/clientExecutor', () => ({
-  getClientExecutorContext: () => ({
-    clientInstanceId: 'instance-1',
-    clientExecutorId: 'executor-1',
-  }),
-}))
-
 vi.mock('@/shared/api/errors', () => ({
   normalizeApiError: vi.fn((e: unknown) => e),
 }))
@@ -39,76 +32,251 @@ vi.mock('@/shared/api/sse', () => ({
 
 import {
   answerQuestion,
+  cancelRun,
+  deleteSession,
+  fetchBranchLeaf,
+  fetchConversationTree,
   fetchPendingQuestions,
-  reportQuestionPresence,
+  fetchSessionInbox,
+  fetchSessionMessages,
   queueMessage,
+  reportQuestionPresence,
+  setQueuedDelivery,
+  setSessionPinned,
   streamChatMessage,
   streamSessionEvents,
+  switchChannel,
   withdrawQueuedMessage,
-  setQueuedDelivery,
-  fetchSessionInbox,
 } from '@/shared/api/chatApi'
 import { requestWithPolicy } from '@/shared/api/request'
 import { chatApiClient } from '@/shared/api/base'
 
 describe('streamSessionEvents', () => {
-  it('includes offset query parameter in URL', async () => {
-    await streamSessionEvents('thread-abc', {}, undefined, 42)
+  it('sends opaque cursor via Last-Event-ID header', async () => {
+    mockStreamSse.mockClear()
+    await streamSessionEvents('branch-abc', {}, undefined, '1.42')
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/v1/sessions/thread-abc/events?offset=42',
-      expect.anything(),
+      'http://test-api/api/branches/branch-abc/events',
+      expect.objectContaining({
+        method: 'GET',
+        headers: { 'Last-Event-ID': '1.42' },
+      }),
       expect.anything()
     )
   })
 
-  it('defaults offset to 0 when not provided', async () => {
+  it('opens without Last-Event-ID when no cursor is provided', async () => {
     mockStreamSse.mockClear()
-    await streamSessionEvents('thread-xyz', {})
+    await streamSessionEvents('branch-xyz', {})
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/v1/sessions/thread-xyz/events?offset=0',
-      expect.anything(),
+      'http://test-api/api/branches/branch-xyz/events',
+      { method: 'GET' },
       expect.anything()
     )
   })
 
-  it('uses from=round (no offset) when resuming from the in-progress round', async () => {
+  it('uses from=round when resuming from the in-progress round', async () => {
     mockStreamSse.mockClear()
-    await streamSessionEvents('thread-abc', {}, undefined, 'round')
+    await streamSessionEvents('branch-abc', {}, undefined, 'round')
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/v1/sessions/thread-abc/events?from=round',
-      expect.anything(),
+      'http://test-api/api/branches/branch-abc/events?from=round',
+      { method: 'GET' },
       expect.anything()
     )
   })
 
-  it('encodes threadId in URL path', async () => {
+  it('encodes branchId in URL path', async () => {
     mockStreamSse.mockClear()
-    await streamSessionEvents('thread/with spaces', {})
+    await streamSessionEvents('branch/with spaces', {})
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/v1/sessions/thread%2Fwith%20spaces/events?offset=0',
-      expect.anything(),
+      'http://test-api/api/branches/branch%2Fwith%20spaces/events',
+      { method: 'GET' },
       expect.anything()
     )
   })
 })
 
 describe('streamChatMessage', () => {
-  it('keeps AG-UI SSE and attaches the current executor context to every run input', async () => {
+  it('admits a new tree via POST /api/trees then streams GET /api/branches/{branch}/events?run={run}', async () => {
     mockStreamSse.mockClear()
-
-    await streamChatMessage({ messages: [{ role: 'user', content: 'hello' }] }, {})
-
-    const [, init] = mockStreamSse.mock.calls[0] as unknown as [string, RequestInit, unknown]
-    expect(init).toMatchObject({ method: 'POST' })
-    expect(JSON.parse(init.body as string)).toEqual({
-      messages: [{ role: 'user', content: 'hello' }],
-      clientInstanceId: 'instance-1',
-      clientExecutorId: 'executor-1',
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce({
+      data: { tree: 't1', branch: 'b1', run: 'r1', queued: false, replayed: false },
     })
+
+    await streamChatMessage(
+      {
+        runId: 'run-1',
+        messages: [{ id: 'm1', role: 'user', content: 'hello' }],
+        forwardedProps: { mode: 'chat', model: 'gpt-4o', thinking: 'high' },
+      },
+      {}
+    )
+
+    expect(chatApiClient.post).toHaveBeenCalledWith(
+      '/api/trees',
+      {
+        key: 'run-1',
+        message: { content: 'hello' },
+        client_id: 'm1',
+        agent: { preset_id: 'builtin:chat', model: 'gpt-4o', thinking: 'high' },
+      },
+      expect.anything()
+    )
+    expect(mockStreamSse).toHaveBeenCalledWith(
+      'http://test-api/api/branches/b1/events?run=r1',
+      { method: 'GET' },
+      expect.anything()
+    )
+  })
+
+  it.each([
+    ['RUN_ACTIVE', { code: 'RUN_ACTIVE', message: '该会话正在运行，请等待完成或停止后再发送' }],
+    ['not_continuable', { code: 'nothing_to_continue', message: '没有可继续的内容' }],
+    ['run_cancelled', { code: 'cancelled', message: 'run was cancelled' }],
+  ] as const)(
+    'translates 409 %s admission conflict to canonical RUN_ERROR + onDone',
+    async (serverCode, expected) => {
+      mockStreamSse.mockClear()
+      const conflict = Object.assign(new Error('Conflict'), {
+        status: 409,
+        cause: { error: 'Conflict', code: serverCode },
+      })
+      vi.mocked(chatApiClient.post).mockRejectedValueOnce(conflict)
+      const onEvent = vi.fn()
+      const onDone = vi.fn()
+
+      await streamChatMessage(
+        {
+          runId: `run-${serverCode}`,
+          threadId: 't1',
+          sessionId: 'b1',
+          messages: [{ id: 'm2', role: 'user', content: 'hi' }],
+        },
+        { onEvent, onDone }
+      )
+
+      expect(chatApiClient.post).toHaveBeenCalledWith(
+        '/api/branches/b1/messages',
+        expect.objectContaining({ key: `run-${serverCode}`, reject_busy: true }),
+        expect.anything()
+      )
+      expect(onEvent).toHaveBeenCalledWith({ type: 'RUN_ERROR', ...expected })
+      expect(onDone).toHaveBeenCalledOnce()
+      expect(mockStreamSse).not.toHaveBeenCalled()
+    }
+  )
+
+  it('sends empty content alongside user_input_multi_content when images are present', async () => {
+    mockStreamSse.mockClear()
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce({
+      data: { tree: 't1', branch: 'b1', run: 'r1', queued: false, replayed: false },
+    })
+
+    await streamChatMessage(
+      {
+        runId: 'run-img',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'look' },
+              { type: 's3_key', s3Key: 'k1', mimeType: 'image/png' },
+              { type: 'binary', data: 'QUJD', mimeType: 'image/jpeg' },
+            ],
+          },
+        ],
+      },
+      {}
+    )
+
+    expect(chatApiClient.post).toHaveBeenLastCalledWith(
+      '/api/trees',
+      expect.objectContaining({
+        message: {
+          content: '',
+          user_input_multi_content: [
+            { type: 'text', text: 'look' },
+            { type: 'image_url', image: { url: 'blob:k1', mime_type: 'image/png' } },
+            { type: 'image_url', image: { base64data: 'QUJD', mime_type: 'image/jpeg' } },
+          ],
+        },
+      }),
+      expect.anything()
+    )
+  })
+})
+
+describe('native branch ops', () => {
+  it('calls native routes for leaf, messages, tree, cancel, switch-channel, pin and delete', async () => {
+    vi.mocked(chatApiClient.get).mockResolvedValueOnce({ data: { branch_id: 'leaf-1' } })
+    await expect(fetchBranchLeaf('b/1')).resolves.toBe('leaf-1')
+    expect(chatApiClient.get).toHaveBeenLastCalledWith(
+      '/api/branches/b%2F1/leaf',
+      expect.anything()
+    )
+
+    vi.mocked(chatApiClient.get).mockResolvedValueOnce({ data: { branch_id: 'b1', messages: [] } })
+    await fetchSessionMessages('b/1')
+    expect(chatApiClient.get).toHaveBeenLastCalledWith(
+      '/api/branches/b%2F1/messages',
+      expect.anything()
+    )
+
+    vi.mocked(chatApiClient.get).mockResolvedValueOnce({
+      data: {
+        tree_id: 't1',
+        branches: [
+          {
+            branch_id: 'b1',
+            messages: [{ no: 1, parent_no: 0, branch_id: 'b1', node: { role: 'user' } }],
+          },
+          {
+            branch_id: 'b2',
+            messages: [
+              { no: 1, parent_no: 0, branch_id: 'b1', node: { role: 'user' } },
+              { no: 2, parent_no: 1, branch_id: 'b2', node: { role: 'assistant' } },
+            ],
+          },
+        ],
+      },
+    })
+    const tree = await fetchConversationTree('t/1')
+    expect(chatApiClient.get).toHaveBeenLastCalledWith(
+      '/api/trees/t%2F1/messages',
+      expect.anything()
+    )
+    expect(tree.messages).toHaveLength(2)
+
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce({ data: undefined })
+    await cancelRun('b/1')
+    expect(chatApiClient.post).toHaveBeenLastCalledWith(
+      '/api/branches/b%2F1/cancel',
+      undefined,
+      expect.anything()
+    )
+
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce({ data: { channel: 'p2' } })
+    await switchChannel('b/1', { to: 'p2', from: 'p1' })
+    expect(chatApiClient.post).toHaveBeenLastCalledWith('/api/branches/b%2F1/switch-channel', {
+      to: 'p2',
+      from: 'p1',
+    })
+
+    vi.mocked(chatApiClient.patch).mockResolvedValueOnce({ data: undefined })
+    await setSessionPinned('b/1', true)
+    expect(chatApiClient.patch).toHaveBeenLastCalledWith(
+      '/api/branches/b%2F1',
+      { pinned: true },
+      expect.anything()
+    )
+
+    vi.mocked(chatApiClient.delete).mockResolvedValueOnce({ data: undefined })
+    await deleteSession('b/1')
+    expect(chatApiClient.delete).toHaveBeenLastCalledWith('/api/branches/b%2F1', expect.anything())
   })
 })
 
@@ -119,49 +287,132 @@ describe('session inbox', () => {
     request.mockImplementation(async (op) => op(new AbortController().signal))
     return request
   }
-  const reply = { data: { id: 3, message: { role: 'user', content: 'hi' } } }
 
-  it('queries a submission snapshot without changing its identity', async () => {
+  it('queries native branch inbox with key param and normalizes canonical message.images', async () => {
     runOperation()
-    vi.mocked(chatApiClient.get).mockResolvedValueOnce({ data: { items: [reply.data] } })
-    await expect(fetchSessionInbox('tree/1', 'submission-1')).resolves.toEqual({
-      items: [reply.data],
+    vi.mocked(chatApiClient.get).mockResolvedValueOnce({
+      data: {
+        items: [
+          {
+            item: 'item-3',
+            branch: 'branch/1',
+            seq: 3,
+            deliver: 'next_call',
+            status: 'queued',
+            key: 'submission-1',
+            message: {
+              text: 'hi',
+              images: [
+                { key: 'k1', url: 'https://signed', mime_type: 'image/png' },
+                { data: 'QUJD', mime_type: 'image/jpeg' },
+              ],
+            },
+            queued_at: '2026-11-22T00:00:00Z',
+          },
+        ],
+      },
+    })
+    await expect(fetchSessionInbox('branch/1', 'submission-1')).resolves.toEqual({
+      items: [
+        {
+          id: 3,
+          item: 'item-3',
+          deliver: 'next_call',
+          status: 'pending',
+          submission_id: 'submission-1',
+          message: {
+            role: 'user',
+            content: '',
+            user_input_multi_content: [
+              { type: 'text', text: 'hi' },
+              {
+                type: 'image_url',
+                image: { url: 'https://signed', mime_type: 'image/png', extra: { s3_key: 'k1' } },
+              },
+              {
+                type: 'image_url',
+                image: { base64data: 'QUJD', mime_type: 'image/jpeg' },
+              },
+            ],
+          },
+        },
+      ],
     })
     expect(chatApiClient.get).toHaveBeenCalledWith(
-      '/api/v1/sessions/tree%2F1/inbox',
-      expect.objectContaining({ params: { submission_id: 'submission-1' } })
+      '/api/branches/branch%2F1/inbox',
+      expect.objectContaining({ params: { key: 'submission-1' } })
     )
   })
 
-  it('queues a turn on the encoded session without retrying', async () => {
+  it('queues a turn via POST /api/branches/{id}/messages with queue: true without retrying', async () => {
     const request = runOperation()
-    vi.mocked(chatApiClient.post).mockResolvedValueOnce(reply)
-    const message = { role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }] }
-    await expect(queueMessage('tree/1', message)).resolves.toEqual(reply.data)
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce({
+      data: {
+        tree: 't1',
+        branch: 'branch/1',
+        item: 'item-3',
+        queued: true,
+        seq: 3,
+        deliver: 'next_call',
+        status: 'queued',
+        key: 'sub-1',
+        message: { text: 'hi' },
+      },
+    })
+    const message = {
+      role: 'user' as const,
+      content: [{ type: 'text' as const, text: 'hi' }],
+      submission_id: 'sub-1',
+    }
+    await expect(queueMessage('branch/1', message)).resolves.toEqual({
+      id: 3,
+      item: 'item-3',
+      deliver: 'next_call',
+      status: 'pending',
+      submission_id: 'sub-1',
+      message: { role: 'user', content: 'hi' },
+    })
     expect(chatApiClient.post).toHaveBeenCalledWith(
-      '/api/v1/sessions/tree%2F1/inbox',
-      message,
+      '/api/branches/branch%2F1/messages',
+      {
+        key: 'sub-1',
+        queue: true,
+        deliver: 'next_call',
+        message: { content: 'hi' },
+      },
       expect.anything()
     )
     expect(request.mock.calls[0]?.[1]).toMatchObject({ retryCount: 0 })
   })
 
-  it('withdraws by inbox id', async () => {
+  it('withdraws by opaque item id (204)', async () => {
     runOperation()
-    vi.mocked(chatApiClient.delete).mockResolvedValueOnce(reply)
-    await expect(withdrawQueuedMessage('tree/1', 3)).resolves.toEqual(reply.data)
-    expect(chatApiClient.delete).toHaveBeenCalledWith(
-      '/api/v1/sessions/tree%2F1/inbox/3',
-      expect.anything()
-    )
+    vi.mocked(chatApiClient.delete).mockResolvedValueOnce({ data: undefined })
+    await expect(withdrawQueuedMessage('item/3')).resolves.toBeUndefined()
+    expect(chatApiClient.delete).toHaveBeenCalledWith('/api/inbox/item%2F3', expect.anything())
   })
 
-  it('changes delivery by inbox id without retrying', async () => {
+  it('changes delivery by opaque item id without retrying', async () => {
     const request = runOperation()
-    vi.mocked(chatApiClient.patch).mockResolvedValueOnce(reply)
-    await expect(setQueuedDelivery('tree/1', 3, 'now')).resolves.toEqual(reply.data)
+    vi.mocked(chatApiClient.patch).mockResolvedValueOnce({
+      data: {
+        item: 'item/3',
+        branch: 'b1',
+        seq: 3,
+        deliver: 'next_call',
+        status: 'queued',
+        message: { text: 'hi' },
+      },
+    })
+    await expect(setQueuedDelivery('item/3', 'now')).resolves.toEqual({
+      id: 3,
+      item: 'item/3',
+      deliver: 'next_call',
+      status: 'pending',
+      message: { role: 'user', content: 'hi' },
+    })
     expect(chatApiClient.patch).toHaveBeenCalledWith(
-      '/api/v1/sessions/tree%2F1/inbox/3',
+      '/api/inbox/item%2F3/delivery',
       { deliver: 'now' },
       expect.anything()
     )
@@ -180,13 +431,13 @@ describe('AskUserQuestion', () => {
   const httpError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status })
 
   describe('answerQuestion', () => {
-    it('posts on the encoded session and call with durable-answer retries', async () => {
+    it('posts native selections on /api/questions/{id}/answer with durable-answer retries', async () => {
       const request = runOperation()
       vi.mocked(chatApiClient.post).mockResolvedValueOnce({ data: {} })
-      await expect(answerQuestion('tree/1', 'call/1', answers)).resolves.toBe('accepted')
+      await expect(answerQuestion('q/1', answers)).resolves.toBe('accepted')
       expect(chatApiClient.post).toHaveBeenCalledWith(
-        '/api/v1/sessions/tree%2F1/questions/call%2F1/answer',
-        { answers },
+        '/api/questions/q%2F1/answer',
+        { selections: [{ labels: ['MySQL'] }, { labels: [], other: 'SQLite' }] },
         expect.anything()
       )
       expect(request).toHaveBeenCalledWith(
@@ -195,33 +446,61 @@ describe('AskUserQuestion', () => {
       )
     })
 
-    it('reports settled when the question is no longer pending (409)', async () => {
+    it('posts verdict only when kind is explicitly approval, never by option count', async () => {
       runOperation()
-      vi.mocked(chatApiClient.post).mockRejectedValueOnce(httpError(409))
-      await expect(answerQuestion('tree', 'call', answers)).resolves.toBe('settled')
+      const prompt = { options: [{ label: '允许' }, { label: '拒绝' }] }
+      vi.mocked(chatApiClient.post).mockResolvedValue({ data: {} })
+      await answerQuestion('q-approve', [{ selected: ['允许'] }], { kind: 'approval', prompt })
+      expect(chatApiClient.post).toHaveBeenLastCalledWith(
+        '/api/questions/q-approve/answer',
+        { verdict: { approve: true, scope: 'session' } },
+        expect.anything()
+      )
+      await answerQuestion('q-deny', [{ selected: ['拒绝'] }], { kind: 'approval', prompt })
+      expect(chatApiClient.post).toHaveBeenLastCalledWith(
+        '/api/questions/q-deny/answer',
+        { verdict: { approve: false } },
+        expect.anything()
+      )
+      // A two-option question with kind !== 'approval' still submits selections.
+      await answerQuestion('q-regular', [{ selected: ['允许'] }], { kind: 'question', prompt })
+      expect(chatApiClient.post).toHaveBeenLastCalledWith(
+        '/api/questions/q-regular/answer',
+        { selections: [{ labels: ['允许'] }] },
+        expect.anything()
+      )
     })
+
+    it.each([404, 409])(
+      'reports settled when the question is no longer pending (%i)',
+      async (code) => {
+        runOperation()
+        vi.mocked(chatApiClient.post).mockRejectedValueOnce(httpError(code))
+        await expect(answerQuestion('q-1', answers)).resolves.toBe('settled')
+      }
+    )
 
     it.each([400, 403, 500])('surfaces a %i to the caller', async (status) => {
       runOperation()
       vi.mocked(chatApiClient.post).mockRejectedValueOnce(httpError(status))
-      await expect(answerQuestion('tree', 'call', answers)).rejects.toThrow(`HTTP ${status}`)
+      await expect(answerQuestion('q-1', answers)).rejects.toThrow(`HTTP ${status}`)
     })
 
     it('surfaces a network failure to the caller', async () => {
       runOperation()
       vi.mocked(chatApiClient.post).mockRejectedValueOnce(new Error('network'))
-      await expect(answerQuestion('tree', 'call', answers)).rejects.toThrow('network')
+      await expect(answerQuestion('q-1', answers)).rejects.toThrow('network')
     })
   })
 
   describe('reportQuestionPresence', () => {
-    it('posts client, seq and state on the encoded path without retrying', async () => {
+    it('posts client, seq and state on /api/questions/{id}/presence without retrying', async () => {
       const request = runOperation()
       const presence = { client: 'tab', seq: 7, watching: true, engaged: false }
       vi.mocked(chatApiClient.post).mockResolvedValueOnce({ data: {} })
-      await expect(reportQuestionPresence('tree/1', 'call/1', presence)).resolves.toBeUndefined()
+      await expect(reportQuestionPresence('q/1', presence)).resolves.toBeUndefined()
       expect(chatApiClient.post).toHaveBeenCalledWith(
-        '/api/v1/sessions/tree%2F1/questions/call%2F1/presence',
+        '/api/questions/q%2F1/presence',
         presence,
         expect.anything()
       )
@@ -233,14 +512,19 @@ describe('AskUserQuestion', () => {
   })
 
   describe('fetchPendingQuestions', () => {
-    const question = { tool_call_id: 'call_1', status: 'pending', expires_in_ms: 5000 }
+    const question = {
+      id: 'q-1',
+      tool_call_id: 'call_1',
+      status: 'pending',
+      expires_in_ms: 5000,
+    }
 
-    it('returns the pending questions of the encoded session', async () => {
+    it('returns the pending questions of the encoded branch', async () => {
       runOperation()
       vi.mocked(chatApiClient.get).mockResolvedValueOnce({ data: { questions: [question] } })
-      await expect(fetchPendingQuestions('tree/1')).resolves.toEqual([question])
+      await expect(fetchPendingQuestions('branch/1')).resolves.toEqual([question])
       expect(chatApiClient.get).toHaveBeenCalledWith(
-        '/api/v1/sessions/tree%2F1/questions',
+        '/api/branches/branch%2F1/questions',
         expect.anything()
       )
     })
@@ -253,7 +537,7 @@ describe('AskUserQuestion', () => {
     ])('treats %s as none pending', async (_, data) => {
       runOperation()
       vi.mocked(chatApiClient.get).mockResolvedValueOnce({ data })
-      await expect(fetchPendingQuestions('tree')).resolves.toEqual([])
+      await expect(fetchPendingQuestions('branch')).resolves.toEqual([])
     })
 
     it.each([404, 405, 503])(
@@ -261,16 +545,16 @@ describe('AskUserQuestion', () => {
       async (status) => {
         runOperation()
         vi.mocked(chatApiClient.get).mockRejectedValueOnce(httpError(status))
-        await expect(fetchPendingQuestions('tree')).resolves.toEqual([])
+        await expect(fetchPendingQuestions('branch')).resolves.toEqual([])
       }
     )
 
     it('surfaces other failures', async () => {
       runOperation()
       vi.mocked(chatApiClient.get).mockRejectedValueOnce(httpError(500))
-      await expect(fetchPendingQuestions('tree')).rejects.toThrow('HTTP 500')
+      await expect(fetchPendingQuestions('branch')).rejects.toThrow('HTTP 500')
       vi.mocked(chatApiClient.get).mockRejectedValueOnce(httpError(403))
-      await expect(fetchPendingQuestions('tree')).rejects.toThrow('HTTP 403')
+      await expect(fetchPendingQuestions('branch')).rejects.toThrow('HTTP 403')
     })
   })
 })

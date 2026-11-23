@@ -6,7 +6,6 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	"github.com/mochyai/mochy/internal/agent/data/skilldir"
-	userskills "github.com/mochyai/mochy/internal/agent/data/userskills"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/agent/skilltool"
 	inboxtool "github.com/mochyai/mochy/internal/inbox/tool"
@@ -17,7 +16,7 @@ import (
 // directories, the user skills and the deployment-wide options.
 type agentStack struct {
 	Global *skilldir.Dir
-	User   *userskills.Skills
+	User   agentapp.UserSkills
 	deploy *DeployConfig
 	opts   []agentapp.Option
 }

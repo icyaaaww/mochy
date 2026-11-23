@@ -37,6 +37,7 @@ func TestRepository(t *testing.T) {
 		{"ForgetBranches", testForgetBranches},
 		{"Purge", testPurge},
 		{"ClaimableSnapshot", testClaimableSnapshot},
+		{"ClaimableAtSharedSnapshot", testClaimableAtSharedSnapshot},
 		{"WakeableSnapshot", testWakeableSnapshot},
 		{"QuestionSnapshot", testQuestionSnapshot},
 		{"CallQuestionsSnapshot", testCallQuestionsSnapshot},

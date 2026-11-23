@@ -1,0 +1,393 @@
+package httpapi_test
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/conversation/httpapi"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/store"
+)
+
+type testPart struct {
+	T      string `json:"t"`
+	Text   string `json:"text"`
+	Key    string `json:"key"`
+	URL    string `json:"url"`
+	Mime   string `json:"mime"`
+	Data   string `json:"data"`
+	CallID string `json:"call"`
+	Name   string `json:"name"`
+	Args   string `json:"args"`
+	Index  *int   `json:"idx"`
+}
+
+type testNode struct {
+	ID           string             `json:"id"`
+	Role         string             `json:"role"`
+	Parts        []testPart         `json:"parts"`
+	Origin       wire.Origin        `json:"origin"`
+	Extras       wire.Extras        `json:"extras"`
+	ClientID     string             `json:"client_id"`
+	Usage        *wire.TokenUsage   `json:"usage"`
+	FinishReason string             `json:"finish_reason"`
+	ReasoningMs  int64              `json:"reasoning_ms"`
+	Timing       wire.ContentTiming `json:"timing"`
+	Display      json.RawMessage    `json:"display"`
+}
+
+type testSiblingOption struct {
+	No       int64  `json:"no"`
+	BranchID string `json:"branch_id"`
+}
+
+type testSiblings struct {
+	Current int                 `json:"current"`
+	Total   int                 `json:"total"`
+	Options []testSiblingOption `json:"options"`
+}
+
+type testRow struct {
+	No           int64         `json:"no"`
+	ParentNo     int64         `json:"parent_no"`
+	BranchID     string        `json:"branch_id"`
+	CreatedAt    string        `json:"created_at"`
+	StartsBranch bool          `json:"starts_branch"`
+	Siblings     *testSiblings `json:"siblings"`
+	Node         testNode      `json:"node"`
+}
+
+type testBranchMessages struct {
+	BranchID     string            `json:"branch_id"`
+	TreeID       string            `json:"tree_id"`
+	Messages     []testRow         `json:"messages"`
+	ContextStart *testContextStart `json:"context_start"`
+}
+
+type testContextStart struct {
+	No  int64  `json:"no"`
+	UID string `json:"uid"`
+}
+
+type testTreeBranch struct {
+	BranchID string    `json:"branch_id"`
+	Messages []testRow `json:"messages"`
+}
+
+type testTreeMessages struct {
+	TreeID   string           `json:"tree_id"`
+	Branches []testTreeBranch `json:"branches"`
+}
+
+func TestMessagesStatusDistinction(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		f := newConvFixture(t, db, true, 100)
+		f.openTree("o1", "t1", "b1")
+		f.openTree("o1", "t-del", "b-del")
+		f.deleteBranch("o1", "b-del")
+
+		cases := []struct {
+			name   string
+			owner  kernel.OwnerID
+			path   string
+			status int
+			errMsg string
+		}{
+			{"branch unauthenticated", "", "/branches/b1/messages", http.StatusUnauthorized, "Unauthorized"},
+			{"branch ok", "o1", "/branches/b1/messages", http.StatusOK, ""},
+			{"branch foreign returns 403", "o2", "/branches/b1/messages", http.StatusForbidden, "Forbidden"},
+			{"branch missing returns 404", "o1", "/branches/missing/messages", http.StatusNotFound, "Not Found"},
+			{"branch deleted returns 404", "o1", "/branches/b-del/messages", http.StatusNotFound, "Not Found"},
+			{"branch deleted foreign returns 404", "o2", "/branches/b-del/messages", http.StatusNotFound, "Not Found"},
+			{"branch malformed returns 404", "o1", "/branches/a:b/messages", http.StatusNotFound, "Not Found"},
+			{"branch given tree id returns 404", "o1", "/branches/t1/messages", http.StatusNotFound, "Not Found"},
+
+			{"tree unauthenticated", "", "/trees/t1/messages", http.StatusUnauthorized, "Unauthorized"},
+			{"tree by tree id ok", "o1", "/trees/t1/messages", http.StatusOK, ""},
+			{"tree by branch id ok", "o1", "/trees/b1/messages", http.StatusOK, ""},
+			{"tree foreign by tree id returns 403", "o2", "/trees/t1/messages", http.StatusForbidden, "Forbidden"},
+			{"tree foreign by branch id returns 403", "o2", "/trees/b1/messages", http.StatusForbidden, "Forbidden"},
+			{"tree missing returns 404", "o1", "/trees/missing/messages", http.StatusNotFound, "Not Found"},
+			{"tree deleted by tree id returns 404", "o1", "/trees/t-del/messages", http.StatusNotFound, "Not Found"},
+			{"tree deleted by branch id returns 404", "o1", "/trees/b-del/messages", http.StatusNotFound, "Not Found"},
+			{"tree malformed returns 404", "o1", "/trees/a:b/messages", http.StatusNotFound, "Not Found"},
+
+			// Existing routes retain their original 404/400 behavior.
+			{"legacy history foreign stays 404", "o2", "/branches/b1/history", http.StatusNotFound, "Not Found"},
+			{"legacy map foreign stays 404", "o2", "/trees/t1/map", http.StatusNotFound, "Not Found"},
+			{"legacy map malformed stays 400", "o1", "/trees/a:b/map", http.StatusBadRequest, ""},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := f.do(tc.owner, http.MethodGet, tc.path, "")
+				if rec.Code != tc.status {
+					t.Fatalf("GET %s as %q = %d %s, want %d", tc.path, tc.owner, rec.Code, rec.Body, tc.status)
+				}
+				if tc.errMsg != "" {
+					body := decodeBody[map[string]string](t, rec)
+					if body["error"] != tc.errMsg {
+						t.Fatalf("error = %q, want %q", body["error"], tc.errMsg)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestBranchMessagesShapeSiblingsAndContextStart(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		f := newConvFixture(t, db, true, 100)
+		f.openTree("o1", "t1", "b1")
+
+		// Empty branch returns empty messages array and explicit null context_start.
+		emptyRec := f.do("o1", http.MethodGet, "/branches/b1/messages", "")
+		if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"context_start":null`) ||
+			!strings.Contains(emptyRec.Body.String(), `"messages":[]`) {
+			t.Fatalf("empty branch = %d %s", emptyRec.Code, emptyRec.Body)
+		}
+
+		idx0 := 0
+		c1 := f.appendEntries("b1",
+			wire.Node{ID: "u1", Role: wire.RoleUser, ClientID: "client-u1", Parts: wire.Parts{wire.Text{Text: "hello"}}},
+			wire.Node{
+				ID:           "a1",
+				Role:         wire.RoleAssistant,
+				Origin:       wire.Origin{Run: "r1", Agent: "ag1", Mode: wire.ModeAgent, Model: "m1", Upstream: "gpt-5"},
+				Extras:       wire.Extras{Origin: wire.PrivateOriginPrefix + "secret", Values: map[string]json.RawMessage{"sig": json.RawMessage(`"x"`)}},
+				Usage:        &wire.TokenUsage{Input: 10, CacheRead: 2, Output: 5, Total: 15},
+				FinishReason: "tool_calls",
+				ReasoningMs:  1200,
+				Timing:       wire.ContentTiming{Body: wire.ContentSpan{Start: 100, End: 200}},
+				Display:      json.RawMessage(`{"tag":"ok"}`),
+				Parts: wire.Parts{
+					wire.Text{Text: "checking"},
+					wire.ToolCall{CallID: "call1", Name: "read", Args: `{}`, Index: &idx0},
+				},
+			},
+			wire.Node{
+				ID:    "tr1",
+				Role:  wire.RoleTool,
+				Parts: wire.Parts{wire.ToolResult{CallID: "call1", Name: "read", Status: wire.ToolOK, Content: "done"}},
+			},
+		)
+		// Fork sibling reply after u1, then compact b1 up to u1 (a closed node).
+		f.fork("o1", "b1", "u1", "b2", wire.BranchUser)
+		c2 := f.appendEntries("b2",
+			wire.Node{ID: "a2", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "alt"}}},
+		)
+		f.appendEntries("b1",
+			wire.Segment{UpTo: c1[0].Ref, Summary: "compacted"},
+			wire.Node{ID: msg.UnnamedReply(99), Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "after"}}},
+		)
+
+		rec := f.do("o1", http.MethodGet, "/branches/b1/messages", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body)
+		}
+		got := decodeBody[testBranchMessages](t, rec)
+		if got.BranchID != "b1" || got.TreeID != "t1" || len(got.Messages) != 4 {
+			t.Fatalf("got = %+v", got)
+		}
+		u, a := got.Messages[0], got.Messages[1]
+		if u.No != c1[0].No || u.ParentNo != 0 || u.BranchID != "b1" || u.StartsBranch || u.Siblings != nil || u.Node.ClientID != "client-u1" {
+			t.Fatalf("user row = %+v", u)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, u.CreatedAt); err != nil {
+			t.Fatalf("created_at %q invalid RFC3339: %v", u.CreatedAt, err)
+		}
+		if a.ParentNo != u.No || !a.StartsBranch || a.Siblings == nil || a.Siblings.Current != 1 || a.Siblings.Total != 2 {
+			t.Fatalf("assistant row = %+v", a)
+		}
+		if len(a.Siblings.Options) != 2 || a.Siblings.Options[0] != (testSiblingOption{No: c1[1].No, BranchID: "b1"}) ||
+			a.Siblings.Options[1] != (testSiblingOption{No: c2[0].No, BranchID: "b2"}) {
+			t.Fatalf("siblings = %+v", a.Siblings)
+		}
+		if a.Node.Extras.Origin != "" || len(a.Node.Extras.Values) != 0 {
+			t.Fatalf("private extras leaked: %+v", a.Node.Extras)
+		}
+		if a.Node.Usage == nil || a.Node.Usage.Total != 15 || a.Node.FinishReason != "tool_calls" || a.Node.ReasoningMs != 1200 {
+			t.Fatalf("assistant metadata = %+v", a.Node)
+		}
+		if len(a.Node.Parts) != 2 || a.Node.Parts[1].Index == nil || *a.Node.Parts[1].Index != 0 {
+			t.Fatalf("assistant parts = %+v", a.Node.Parts)
+		}
+		// Segment ended at u1, so context_start is named assistant reply a1 (uid == "a1").
+		if got.ContextStart == nil || got.ContextStart.No != c1[1].No || got.ContextStart.UID != "a1" {
+			t.Fatalf("context_start = %+v, want no=%d uid='a1'", got.ContextStart, c1[1].No)
+		}
+
+		// Segment ending at tr1 (closed) points context_start at the unnamed assistant reply (uid empty).
+		f.appendEntries("b1", wire.Segment{UpTo: c1[2].Ref, Summary: "compacted-2"})
+		rec = f.do("o1", http.MethodGet, "/branches/b1/messages", "")
+		got = decodeBody[testBranchMessages](t, rec)
+		if got.ContextStart == nil || got.ContextStart.No != got.Messages[3].No || got.ContextStart.UID != "" {
+			t.Fatalf("unnamed reply context_start = %+v", got.ContextStart)
+		}
+
+		// Segment ending at a2 on b2 (strictly before u2) points context_start to user ClientID.
+		c2u := f.appendEntries("b2",
+			wire.Node{ID: "u2", Role: wire.RoleUser, ClientID: "client-u2", Parts: wire.Parts{wire.Text{Text: "follow-up"}}},
+			wire.Segment{UpTo: c2[0].Ref, Summary: "compacted-b2"},
+		)
+		rec = f.do("o1", http.MethodGet, "/branches/b2/messages", "")
+		got = decodeBody[testBranchMessages](t, rec)
+		if got.ContextStart == nil || got.ContextStart.No != c2u[0].No || got.ContextStart.UID != "client-u2" {
+			t.Fatalf("user context_start = %+v, want no=%d uid='client-u2'", got.ContextStart, c2u[0].No)
+		}
+	})
+}
+
+func TestMessagesImageSigningAndInlineFallback(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		t.Run("public signs blob URLs", func(t *testing.T) {
+			f := newConvFixture(t, db, true, 100)
+			f.openTree("o1", "t-pub", "b-pub")
+			goodKey := f.putImage("o1", "image/png", []byte("png-bytes"))
+			badKey := f.putImage("o1", "image/jpeg", []byte("bad-sign"))
+			f.blobs.failSign[badKey] = errors.New("sign failed")
+			toolKey := f.putImage("o1", "image/webp", []byte("tool-img"))
+
+			f.appendEntries("b-pub",
+				wire.Node{
+					ID:   "u1",
+					Role: wire.RoleUser,
+					Parts: wire.Parts{
+						wire.Text{Text: "look"},
+						wire.Image{Key: goodKey, Mime: "image/png"},
+						wire.Image{Key: badKey, Mime: "image/jpeg"},
+						wire.Image{Mime: "image/gif", Data: "R0lGOD=="},
+					},
+				},
+				wire.Node{
+					ID:   "a1",
+					Role: wire.RoleAssistant,
+					Parts: wire.Parts{
+						wire.ToolCall{CallID: "c1", Name: "view", Args: `{}`},
+					},
+				},
+				wire.Node{
+					ID:   "tr1",
+					Role: wire.RoleTool,
+					Parts: wire.Parts{
+						wire.ToolResult{CallID: "c1", Name: "view", Status: wire.ToolOK, Content: "ok"},
+						wire.Image{Key: toolKey, Mime: "image/webp"},
+					},
+				},
+			)
+
+			rec := f.do("o1", http.MethodGet, "/branches/b-pub/messages", "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+			got := decodeBody[testBranchMessages](t, rec)
+			uParts := got.Messages[0].Node.Parts
+			if uParts[1].Key != goodKey || !strings.HasPrefix(uParts[1].URL, "/api/blob/") || uParts[1].Data != "" {
+				t.Fatalf("good image = %+v", uParts[1])
+			}
+			if uParts[2].Key != badKey || uParts[2].URL != "" || uParts[2].Data != "" {
+				t.Fatalf("unsignable image = %+v", uParts[2])
+			}
+			if uParts[3].Key != "" || uParts[3].Data != "R0lGOD==" || uParts[3].URL != "" {
+				t.Fatalf("inline fallback image = %+v", uParts[3])
+			}
+			tParts := got.Messages[2].Node.Parts
+			if len(tParts) != 2 || tParts[1].Key != toolKey || !strings.HasPrefix(tParts[1].URL, "/api/blob/") {
+				t.Fatalf("tool image = %+v", tParts)
+			}
+		})
+
+		t.Run("non-public inlines bytes and falls back to signed URL", func(t *testing.T) {
+			f := newConvFixture(t, db, false, 100)
+			f.openTree("o1", "t-inl", "b-inl")
+			inlineKey := f.putImage("o1", "image/png", []byte("pixel!"))
+			unreadableKey := f.putImage("o1", "image/png", []byte("gone!"))
+			f.blobs.failGet[unreadableKey] = errors.New("read failed")
+
+			f.appendEntries("b-inl", wire.Node{
+				ID:   "u-inl-1",
+				Role: wire.RoleUser,
+				Parts: wire.Parts{
+					wire.Image{Key: inlineKey, Mime: "image/png"},
+					wire.Image{Key: unreadableKey, Mime: "image/png"},
+				},
+			})
+
+			rec := f.do("o1", http.MethodGet, "/branches/b-inl/messages", "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+			got := decodeBody[testBranchMessages](t, rec)
+			ps := got.Messages[0].Node.Parts
+			wantB64 := base64.StdEncoding.EncodeToString([]byte("pixel!"))
+			if ps[0].Key != inlineKey || ps[0].Data != wantB64 || ps[0].URL != "" {
+				t.Fatalf("inlined image = %+v, want data=%q no url", ps[0], wantB64)
+			}
+			if ps[1].Key != unreadableKey || ps[1].Data != "" || !strings.HasPrefix(ps[1].URL, "/api/blob/") {
+				t.Fatalf("fallback signed image = %+v", ps[1])
+			}
+
+			// Nil files handler degrades cleanly without panicking.
+			noFiles := http.NewServeMux()
+			httpapi.Register(noFiles, f.svc, f.deps, httpapi.Config{})
+			req := httptest.NewRequest(http.MethodGet, "/branches/b-inl/messages", nil)
+			req = req.WithContext(withPrincipal(req.Context(), "o1"))
+			nfRec := httptest.NewRecorder()
+			noFiles.ServeHTTP(nfRec, req)
+			if nfRec.Code != http.StatusOK {
+				t.Fatalf("nil files status %d: %s", nfRec.Code, nfRec.Body)
+			}
+		})
+	})
+}
+
+func TestTreeMessagesByTreeOrBranchID(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		f := newConvFixture(t, db, true, 100)
+		f.openTree("o1", "t-empty", "b-empty")
+		emptyRec := f.do("o1", http.MethodGet, "/trees/t-empty/messages", "")
+		if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"branches":[]`) {
+			t.Fatalf("empty tree = %d %s", emptyRec.Code, emptyRec.Body)
+		}
+
+		f.openTree("o1", "t1", "b1")
+		imgKey := f.putImage("o1", "image/png", []byte("tree-img"))
+		f.appendEntries("b1",
+			wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "root"}, wire.Image{Key: imgKey, Mime: "image/png"}}},
+			wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "ans-1"}}},
+		)
+		f.fork("o1", "b1", "u1", "b2", wire.BranchUser)
+		f.appendEntries("b2",
+			wire.Node{ID: "a2", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "ans-2"}}},
+		)
+
+		byTree := f.do("o1", http.MethodGet, "/trees/t1/messages", "")
+		byBranch := f.do("o1", http.MethodGet, "/trees/b2/messages", "")
+		if byTree.Code != http.StatusOK || byBranch.Code != http.StatusOK {
+			t.Fatalf("byTree=%d byBranch=%d", byTree.Code, byBranch.Code)
+		}
+		gt := decodeBody[testTreeMessages](t, byTree)
+		gb := decodeBody[testTreeMessages](t, byBranch)
+		if gt.TreeID != "t1" || gb.TreeID != "t1" || len(gt.Branches) != 2 || len(gb.Branches) != 2 {
+			t.Fatalf("tree=%+v branch=%+v", gt, gb)
+		}
+		if gt.Branches[0].BranchID != "b1" || len(gt.Branches[0].Messages) != 2 ||
+			gt.Branches[1].BranchID != "b2" || len(gt.Branches[1].Messages) != 1 {
+			t.Fatalf("branches = %+v", gt.Branches)
+		}
+		// Shared root image is signed via the same encoder.
+		if u := gt.Branches[0].Messages[0].Node.Parts[1].URL; !strings.HasPrefix(u, "/api/blob/") {
+			t.Fatalf("tree root image url = %q", u)
+		}
+		if byTree.Body.String() != byBranch.Body.String() {
+			t.Fatalf("tree vs branch response differed:\ntree:   %s\nbranch: %s", byTree.Body, byBranch.Body)
+		}
+	})
+}

@@ -40,13 +40,16 @@ func fixture(t *testing.T) (*branches, http.Handler) {
 		"m-old": {Machine: "m-old", Owner: me, Revoked: true}, "m-x": {Machine: "m-x", Owner: other},
 	}
 	clk := logicalclock.New(t0)
-	return b, httpapi.Handler(httpapi.UseCases{
-		GetBranchEnv: app.NewGetBranchEnv(repos),
+	mux := http.NewServeMux()
+	httpapi.Register(mux, httpapi.UseCases{
+		GetBranchEnv: app.NewGetBranchEnv(repos, ms),
 		SetFocus:     app.NewSetFocus(repos),
 		MountMachine: app.NewMountMachine(repos, ms, clk),
 		DetachMount:  app.NewDetachMount(repos),
+		Default:      app.NewOwnerDefault(repos, ms, app.SandboxPlan{}, clk),
 		NotFound:     errNotFound,
 	})
+	return b, mux
 }
 
 func call(h http.Handler, method, path, body string, signedIn bool) *httptest.ResponseRecorder {
@@ -94,6 +97,15 @@ func TestStatusCodes(t *testing.T) {
 		{"focus none with machine", "PUT", "/branches/b-1/environment/focus", `{"kind":"none","machine_id":"m-1"}`, false, 400, "bad_request"},
 		{"detach unmounted", "DELETE", "/branches/b-1/environment/mounts/m-2", "", false, 409, "mount_not_active"},
 		{"detach foreign branch", "DELETE", "/branches/b-2/environment/mounts/m-1", "", false, 404, "not_found"},
+		{"clear mounts foreign branch", "DELETE", "/branches/b-2/environment/mounts", "", false, 404, "not_found"},
+		{"clear mounts missing branch", "DELETE", "/branches/b-9/environment/mounts", "", false, 404, "not_found"},
+		{"clear mounts signed out", "DELETE", "/branches/b-1/environment/mounts", "", true, 401, "unauthorized"},
+		{"default signed out", "GET", "/environment/default", "", true, 401, "unauthorized"},
+		{"set default missing field", "PUT", "/environment/default", `{}`, false, 400, "bad_request"},
+		{"set default unknown field", "PUT", "/environment/default", `{"machine_id":"m-2","extra":1}`, false, 400, "bad_request"},
+		{"set default bad id", "PUT", "/environment/default", `{"machine_id":"bad id"}`, false, 400, "bad_request"},
+		{"set default foreign machine", "PUT", "/environment/default", `{"machine_id":"m-x"}`, false, 404, "not_found"},
+		{"set default revoked machine", "PUT", "/environment/default", `{"machine_id":"m-old"}`, false, 404, "not_found"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, h := fixture(t)
@@ -148,4 +160,69 @@ func TestCommands(t *testing.T) {
 // mountsOnly reports whether m is the branch's one mount.
 func mountsOnly(s domain.BranchEnvSnapshot, m kernel.MachineID) bool {
 	return len(s.Mounts) == 1 && s.Mounts[0].Machine == m
+}
+
+func TestDefaultMachine(t *testing.T) {
+	_, h := fixture(t)
+	check := func(want string) {
+		t.Helper()
+		w := call(h, "GET", "/environment/default", "", true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET default: %d %s", w.Code, w.Body)
+		}
+		var got struct {
+			Machine string `json:"machine_id"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Machine != want {
+			t.Fatalf("GET default = %q (%v); want %q", got.Machine, err, want)
+		}
+	}
+	check("")
+	if w := call(h, "PUT", "/environment/default", `{"machine_id":"  m-2  "}`, true); w.Code != http.StatusNoContent {
+		t.Fatalf("PUT trimmed m-2: %d %s", w.Code, w.Body)
+	}
+	check("m-2")
+	if w := call(h, "PUT", "/environment/default", `{"machine_id":"   "}`, true); w.Code != http.StatusNoContent {
+		t.Fatalf("PUT whitespace empty: %d %s", w.Code, w.Body)
+	}
+	check("")
+}
+
+func TestClearMountsIdempotent(t *testing.T) {
+	b, h := fixture(t)
+	if w := call(h, "DELETE", "/branches/b-1/environment/mounts", "", true); w.Code != http.StatusNoContent {
+		t.Fatalf("first clear: %d %s", w.Code, w.Body)
+	}
+	if s := b.rows["b-1"].s; len(s.Mounts) != 0 || s.Focus.Machine != "m-1" {
+		t.Fatalf("after clear = %+v; want empty mounts and focus kept", s)
+	}
+	ver := b.rows["b-1"].ver
+	if w := call(h, "DELETE", "/branches/b-1/environment/mounts", "", true); w.Code != http.StatusNoContent {
+		t.Fatalf("second clear: %d %s", w.Code, w.Body)
+	}
+	if b.rows["b-1"].ver != ver {
+		t.Fatalf("idempotent clear wrote row: %d -> %d", ver, b.rows["b-1"].ver)
+	}
+}
+
+func TestGetBranchEnvHidesRevokedMount(t *testing.T) {
+	b, repos := newRepos()
+	mine := domain.NewBranchEnv("b-1", me, "t-1")
+	if _, err := mine.AttachApproved(domain.MachineInfo{Machine: "m-1", Owner: me}, t0); err != nil {
+		t.Fatal(err)
+	}
+	b.rows["b-1"] = row{s: mine.Snapshot(), ver: 1}
+	ms := machines{"m-1": {Machine: "m-1", Owner: me, Revoked: true}}
+	h := http.NewServeMux()
+	httpapi.Register(h, httpapi.UseCases{
+		GetBranchEnv: app.NewGetBranchEnv(repos, ms),
+		NotFound:     errNotFound,
+	})
+	w := call(h, "GET", "/branches/b-1/environment", "", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if !strings.Contains(w.Body.String(), `"mounts":[]`) {
+		t.Fatalf("revoked mount leaked: %s", w.Body)
+	}
 }

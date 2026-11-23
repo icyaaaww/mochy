@@ -27,6 +27,9 @@ var (
 type ErrMachineOffline struct {
 	Machine kernel.MachineID
 	Name    string
+	// Local: the machine is this server's own host, which only connects
+	// in process.
+	Local bool
 }
 
 func (e *ErrMachineOffline) Error() string {
@@ -56,6 +59,15 @@ type MachineView struct {
 
 // Online reports whether the machine is connected now.
 func (v MachineView) Online() bool { return v.Status.Presence == machinedomain.PresenceOnline }
+
+// offline is nil while the machine m this view shows is online, else
+// *ErrMachineOffline: a machine is used only while it is online.
+func (v MachineView) offline(m kernel.MachineID) error {
+	if v.Online() {
+		return nil
+	}
+	return &ErrMachineOffline{Machine: m, Name: v.Label(), Local: v.Status.Origin == machinedomain.OriginLocal}
+}
 
 // Label is how the user knows the machine.
 func (v MachineView) Label() string { return machineLabel(v.Status) }
@@ -117,6 +129,15 @@ func ownedStatus(ctx context.Context, s MachineStatus, o kernel.OwnerID, m kerne
 	return st, nil
 }
 
+// requireOnline is o's machine m's offline check (MachineView.offline).
+func requireOnline(ctx context.Context, s MachineStatus, o kernel.OwnerID, m kernel.MachineID) error {
+	st, err := ownedStatus(ctx, s, o, m)
+	if err != nil {
+		return err
+	}
+	return MachineView{Status: st}.offline(m)
+}
+
 // UseCall is the agent's use_environment call naming machine m.
 type UseCall struct {
 	Principal kernel.Principal
@@ -137,17 +158,23 @@ type UseOutcome struct {
 
 // UseMachine switches branch b to machine m for the agent, in order:
 // ownership; an offline machine fails without asking; an unmounted one is
-// asked for (the call parks on the approval); only an explicit allow mounts
-// it, in place of the mounted one, and focuses it.
+// asked for (the call parks on the approval), unless it is the owner's
+// default machine, which needs none; only an explicit allow, or the
+// default, mounts it, in place of the mounted one, and focuses it.
 type UseMachine struct {
 	status    MachineStatus
 	branches  BranchEnvRepo
+	defaults  DefaultsRepo
+	machines  Machines
+	sandbox   bool
 	approvals CallApprovals
 	apply     *ApplyMountApproval
+	clock     kernel.Clock
 }
 
-func NewUseMachine(s MachineStatus, r Repos, a CallApprovals, apply *ApplyMountApproval) *UseMachine {
-	return &UseMachine{status: s, branches: r.Branches, approvals: a, apply: apply}
+func NewUseMachine(s MachineStatus, r Repos, m Machines, sb SandboxPlan, a CallApprovals, apply *ApplyMountApproval, c kernel.Clock) *UseMachine {
+	return &UseMachine{status: s, branches: r.Branches, defaults: r.Defaults, machines: m, sandbox: sb.Runs(),
+		approvals: a, apply: apply, clock: c}
 }
 
 func (u *UseMachine) Do(ctx context.Context, c UseCall) (UseOutcome, error) {
@@ -160,8 +187,8 @@ func (u *UseMachine) Do(ctx context.Context, c UseCall) (UseOutcome, error) {
 	if err != nil {
 		return UseOutcome{}, err
 	}
-	if !view.Online() {
-		return UseOutcome{}, &ErrMachineOffline{Machine: c.Machine, Name: view.Label()}
+	if err := view.offline(c.Machine); err != nil {
+		return UseOutcome{}, err
 	}
 	ref, state, err := u.approvals.CallApproval(ctx, c.Run, c.Pos)
 	if err != nil {
@@ -182,9 +209,30 @@ func (u *UseMachine) Do(ctx context.Context, c UseCall) (UseOutcome, error) {
 	case e.Mounted(c.Machine):
 		return u.focus(ctx, c, view)
 	case state.Status == inboxdomain.ApprovalNone, state.Status == inboxdomain.ApprovalPending:
-		return UseOutcome{Ask: approvalIntent(ctx, u.status, c.Principal.Owner, e, view)}, nil
+		return u.defaultOrAsk(ctx, c, e, view)
 	}
 	return UseOutcome{}, fmt.Errorf("%w: %s", ErrMountRefused, state.Status)
+}
+
+// defaultOrAsk mounts and focuses c's machine when it is the owner's
+// default, and asks for it otherwise.
+func (u *UseMachine) defaultOrAsk(ctx context.Context, c UseCall, e *domain.BranchEnv, view MachineView) (UseOutcome, error) {
+	owned, err := paired(ctx, u.machines, c.Principal.Owner)
+	if err != nil {
+		return UseOutcome{}, err
+	}
+	def, ok, err := ownerDefault(ctx, u.defaults, c.Principal.Owner, owned, u.sandbox)
+	if err != nil {
+		return UseOutcome{}, err
+	}
+	if !ok || def.Machine != c.Machine {
+		return UseOutcome{Ask: approvalIntent(ctx, u.status, c.Principal.Owner, e, view)}, nil
+	}
+	if err := mountDefault(ctx, u.status, u.branches, c.Principal, c.Branch, def, u.clock.Now()); err != nil {
+		return UseOutcome{}, err
+	}
+	view.Mounted = true
+	return UseOutcome{Focused: view, Mounted: true}, nil
 }
 
 // focus focuses c's machine. One the user unmounted again after the

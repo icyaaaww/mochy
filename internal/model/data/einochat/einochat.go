@@ -12,6 +12,7 @@ import (
 	"net/http"
 
 	einomodel "github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/model/app"
@@ -25,6 +26,9 @@ type format struct {
 	// toolImages: tool messages carry images; without it they move to a
 	// user message (hoistModel).
 	toolImages bool
+	// found reads what a reply's search found, for a format with a
+	// built-in search (domain.FormatTraits.Search); nil for one without.
+	found func(*schema.Message) app.SearchFound
 }
 
 // chatCompletions is the row of every format that speaks Chat Completions
@@ -56,11 +60,16 @@ var _ app.ChatModels = Models{}
 // SDK does not retry. The client
 // is wrapped to keep foreign Extras out of the request and record
 // cfg.Origin on its output, and, for a format whose tool messages carry
-// only text, to move tool result images into a user message.
+// only text, to move tool result images into a user message. With
+// cfg.Search the format's search goes on every request and each reply
+// reports what it found (searchModel); a format without one refuses.
 func (Models) New(ctx context.Context, f domain.Format, cfg app.ModelConfig, rt http.RoundTripper) (einomodel.ToolCallingChatModel, error) {
 	row, err := lookup(f)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Search != nil && row.found == nil {
+		return nil, fmt.Errorf("einochat: format %q has no built-in search", f)
 	}
 	hc := &http.Client{
 		Transport:     withEndpoint(rt, cfg.Endpoint, cfg.Upstream),
@@ -69,6 +78,9 @@ func (Models) New(ctx context.Context, f domain.Format, cfg app.ModelConfig, rt 
 	inner, err := row.newClient(ctx, cfg, hc)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Search != nil {
+		inner = &searchModel{inner: inner, found: row.found}
 	}
 	if !row.toolImages {
 		inner = &hoistModel{inner: inner}

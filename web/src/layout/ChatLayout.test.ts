@@ -56,14 +56,26 @@ const setupMocks = (
   const createConversation = vi.fn(() => {
     activeConversationId.value = 'local-new'
   })
+  const sidebarView = ref<'conversations' | 'cloud-space' | 'containers'>('conversations')
+  const setSidebarView = vi.fn((view: 'conversations' | 'cloud-space' | 'containers') => {
+    sidebarView.value = view
+  })
+  const cloudSpace = ref(false)
+  const sandboxes = ref<string[]>([])
   const state = {
     activeConversationId,
     showChatSidebar: ref(true),
+    sidebarView,
+    setSidebarView,
+    cloudSpace,
+    sandboxes,
+    loadCapabilities: vi.fn(async () => {}),
     conversations,
     messages,
     isLoadingMessages,
     isSettings,
     isDestination,
+    leaveDestination: vi.fn<() => Promise<unknown>>(async () => undefined),
     settingsSection: ref(''),
     nativeTraversal: ref(false),
     openConversation,
@@ -81,6 +93,18 @@ const setupMocks = (
     idle: [] as Array<() => void>,
     historyLayers: {} as Record<string, { open: Readonly<Ref<boolean>>; close: () => void }>,
   }
+
+  vi.doMock('@/shared/stores/capabilitiesStore', () => ({
+    useCapabilitiesStore: () => ({
+      get cloudSpace() {
+        return state.cloudSpace.value
+      },
+      get sandboxes() {
+        return state.sandboxes.value
+      },
+      load: state.loadCapabilities,
+    }),
+  }))
 
   vi.doMock('@/features/provider', () => ({
     useModelCatalogStore: () => ({
@@ -103,7 +127,7 @@ const setupMocks = (
       isDestination: state.isDestination,
       settingsSection: state.settingsSection,
       settingsSub: ref([]),
-      leaveDestination: vi.fn(),
+      leaveDestination: state.leaveDestination,
       toggleSettings: vi.fn(),
       goToSettings: vi.fn(),
       leaveSettingsSection: vi.fn(),
@@ -141,8 +165,8 @@ const setupMocks = (
       isConversationRunning: vi.fn(() => false),
       stopStreaming: vi.fn(),
       showChatSidebar: state.showChatSidebar,
-      sidebarView: ref<'conversations' | 'cloud-space' | 'containers'>('conversations'),
-      setSidebarView: vi.fn(),
+      sidebarView: state.sidebarView,
+      setSidebarView: state.setSidebarView,
       activityFeed: { state: ref('live'), sync: vi.fn(async () => {}) },
     }),
     useSidebarResize: () => ({
@@ -1104,5 +1128,141 @@ describe('ChatLayout', () => {
     } finally {
       for (const path of Object.values(panes)) vi.doUnmock(path)
     }
+  })
+
+  describe('deployment capability gating for cloud space and containers', () => {
+    it('hides cloud space and containers until capabilities enable them, and loads capabilities on mount', async () => {
+      const state = setupMocks()
+      const ChatLayout = (await import('./ChatLayout.vue')).default
+      const wrapper = mount(ChatLayout, {
+        global: {
+          stubs: {
+            ChatCard: ChatCardStub,
+            ChatSidebar: makeStub('ChatSidebar'),
+            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
+            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
+            SettingsList: makeStub('SettingsList'),
+            SettingsView: makeStub('SettingsView'),
+          },
+        },
+      })
+      await flushPromises()
+
+      expect(state.loadCapabilities).toHaveBeenCalledTimes(1)
+
+      const desktopNav = wrapper.get('nav[aria-label="主导航"]')
+      expect(desktopNav.findAll('button').map((b) => b.attributes('title'))).toEqual([
+        '消息',
+        '设置',
+      ])
+      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(false)
+
+      // Enable cloud space only (e.g., single server without Docker sandbox).
+      state.cloudSpace.value = true
+      state.sandboxes.value = []
+      await flushPromises()
+      expect(desktopNav.findAll('button').map((b) => b.attributes('title'))).toEqual([
+        '消息',
+        '云空间',
+        '设置',
+      ])
+
+      await desktopNav.get('button[title="云空间"]').trigger('click')
+      await flushPromises()
+      expect(state.sidebarView.value).toBe('cloud-space')
+      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(true)
+      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(false)
+
+      // Enable containers too via deployment sandboxes.
+      state.sandboxes.value = ['docker']
+      await flushPromises()
+      expect(desktopNav.findAll('button').map((b) => b.attributes('title'))).toEqual([
+        '消息',
+        '云空间',
+        '容器',
+        '设置',
+      ])
+      await desktopNav.get('button[title="容器"]').trigger('click')
+      await flushPromises()
+      expect(state.sidebarView.value).toBe('containers')
+      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(true)
+      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(false)
+
+      wrapper.unmount()
+    })
+
+    it('falls back to conversations and unmounts sidebars when an active optional view becomes unavailable', async () => {
+      const state = setupMocks()
+      state.cloudSpace.value = true
+      state.sandboxes.value = ['docker']
+      state.sidebarView.value = 'cloud-space'
+
+      const ChatLayout = (await import('./ChatLayout.vue')).default
+      const wrapper = mount(ChatLayout, {
+        global: {
+          stubs: {
+            ChatCard: ChatCardStub,
+            ChatSidebar: makeStub('ChatSidebar'),
+            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
+            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
+            SettingsList: makeStub('SettingsList'),
+            SettingsView: makeStub('SettingsView'),
+          },
+        },
+      })
+      await flushPromises()
+      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(true)
+
+      // Disabling cloud space falls back immediately to conversations.
+      state.cloudSpace.value = false
+      await flushPromises()
+      expect(state.sidebarView.value).toBe('conversations')
+      expect(wrapper.findComponent({ name: 'CloudSpaceSidebar' }).exists()).toBe(false)
+
+      // Switch to containers, then empty sandboxes -> falls back to conversations.
+      state.sidebarView.value = 'containers'
+      await flushPromises()
+      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(true)
+
+      state.sandboxes.value = []
+      await flushPromises()
+      expect(state.sidebarView.value).toBe('conversations')
+      expect(wrapper.findComponent({ name: 'ContainerInspectorSidebar' }).exists()).toBe(false)
+
+      wrapper.unmount()
+    })
+
+    it('keeps the previous sidebar view when leaving a destination is cancelled', async () => {
+      const state = setupMocks()
+      state.cloudSpace.value = true
+      state.sandboxes.value = ['docker']
+      state.isDestination.value = true
+      state.isSettings.value = true
+      state.sidebarView.value = 'cloud-space'
+      state.leaveDestination.mockResolvedValueOnce(true)
+
+      const ChatLayout = (await import('./ChatLayout.vue')).default
+      const wrapper = mount(ChatLayout, {
+        global: {
+          stubs: {
+            ChatCard: ChatCardStub,
+            ChatSidebar: makeStub('ChatSidebar'),
+            CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
+            ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
+            SettingsList: makeStub('SettingsList'),
+            SettingsView: makeStub('SettingsView'),
+          },
+        },
+      })
+      await flushPromises()
+
+      await wrapper.get('nav[aria-label="主导航"] button[title="容器"]').trigger('click')
+      await flushPromises()
+
+      expect(state.leaveDestination).toHaveBeenCalledTimes(1)
+      expect(state.sidebarView.value).toBe('cloud-space')
+      wrapper.unmount()
+    })
   })
 })

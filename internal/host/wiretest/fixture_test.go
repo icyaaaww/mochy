@@ -39,6 +39,11 @@ func (bearerIdentity) Authenticate(_ context.Context, r *http.Request) (identity
 
 func TestMain(m *testing.M) { os.Exit(matrix.Main(m)) }
 
+// fixedInstall is a desktop's install id.
+type fixedInstall string
+
+func (i fixedInstall) InstallID() (string, error) { return string(i), nil }
+
 func sqliteDB(t *testing.T) store.DB {
 	t.Helper()
 	db, err := sqlite.Open(t.Context(), matrix.Storage(t, store.EngineSQLite, wire.Migrations()), wire.Migrations())
@@ -59,7 +64,8 @@ func assemble(t *testing.T, db store.DB, tune ...func(*domain.RawConfig)) app.Ru
 	return assembleWith(t, db, wire.Options{Memory: memory, Machines: &wire.Machines{}}, tune...)
 }
 
-// assembleWith assembles the stack; tune edits the raw configuration first.
+// assembleWith assembles the stack; tune edits the raw configuration first,
+// and the desktop form is assembled as the desktop binary does.
 func assembleWith(t *testing.T, db store.DB, opt wire.Options, tune ...func(*domain.RawConfig)) app.Runtime {
 	t.Helper()
 	blobs, err := localfs.New(localfs.Config{Root: t.TempDir(), BaseURL: app.BlobPath})
@@ -71,14 +77,6 @@ func assembleWith(t *testing.T, db store.DB, opt wire.Options, tune ...func(*dom
 			t.Error(err)
 		}
 	})
-	cat := app.ProviderCatalog{
-		Blob: map[domain.BlobKind]func(domain.RawConfig) (app.BlobProvider, error){domain.BlobLocalFS: func(domain.RawConfig) (app.BlobProvider, error) {
-			return app.BlobProvider{Store: blobs, Handler: blobs.Handler()}, nil
-		}},
-		Identity: map[domain.IdentityKind]func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error){domain.IdentityLocal: func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error) {
-			return app.IdentityProvider{Provider: bearerIdentity{}}, nil
-		}},
-	}
 	dsn := "sqlite:unused"
 	if db.Engine() == store.EnginePG {
 		dsn = "postgres://unused"
@@ -87,11 +85,25 @@ func assembleWith(t *testing.T, db store.DB, opt wire.Options, tune ...func(*dom
 	for _, f := range tune {
 		f(&raw)
 	}
-	plan, err := domain.Plan(domain.BinaryServer, raw)
+	// The desktop's one user is the local subject, the token's owner.
+	bin, local := domain.BinaryServer, (*identity.External)(nil)
+	var inst app.InstallIDSource
+	if raw.Form == domain.FormDesktop {
+		bin, local, inst = domain.BinaryDesktop, &identity.External{Issuer: "test", Subject: "owner"}, fixedInstall("desktop-test")
+	}
+	cat := app.ProviderCatalog{
+		Blob: map[domain.BlobKind]func(domain.RawConfig) (app.BlobProvider, error){domain.BlobLocalFS: func(domain.RawConfig) (app.BlobProvider, error) {
+			return app.BlobProvider{Store: blobs, Handler: blobs.Handler()}, nil
+		}},
+		Identity: map[domain.IdentityKind]func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error){domain.IdentityLocal: func(domain.RawConfig, identity.BuiltinDeps) (app.IdentityProvider, error) {
+			return app.IdentityProvider{Provider: bearerIdentity{}, Local: local}, nil
+		}},
+	}
+	plan, err := domain.Plan(bin, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := wire.New(cat, nil, nil, opt).Assemble(t.Context(), plan, db, func() app.Readiness { return app.Readiness{Ready: true, State: string(domain.StateServing)} })
+	rt, err := wire.New(cat, inst, nil, opt).Assemble(t.Context(), plan, db, func() app.Readiness { return app.Readiness{Ready: true, State: string(domain.StateServing)} })
 	if err != nil {
 		t.Fatal(err)
 	}

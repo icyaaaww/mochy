@@ -17,6 +17,7 @@ import (
 var formProviders = []string{
 	"store/pg", "store/sqlite", redisBus, "blob/s3",
 	"identity/local", "identity/builtin", "identity/oidc", "execenv/docker",
+	"hostui/wails",
 }
 
 // desktopBanned are the server-only providers cmd/desktop never links, and
@@ -157,6 +158,8 @@ var thirdParty = map[string][]string{
 	"identity/oidc/oidctest": {goJose},
 	// The Docker sandbox is written on the Docker client and its API types.
 	"execenv/docker": {dockerSDK, "github.com/opencontainers/image-spec", "github.com/containerd/errdefs"},
+	// The container terminal WebSocket is served with gorilla's.
+	"environment/wsterm": {"github.com/gorilla/websocket"},
 	// The old terminal WebSocket is served with gorilla's.
 	"host/compat/containers": {"github.com/gorilla/websocket"},
 	// The daemon WebSocket and the user-machine client that dials it; the
@@ -167,6 +170,11 @@ var thirdParty = map[string][]string{
 		"github.com/lmittmann/tint", "golang.org/x/term"},
 	// The executor's job objects, pseudoconsoles and named pipes on Windows.
 	"machine/hostexec": {"golang.org/x/sys/windows"},
+	// The desktop's windows, tray and quit run on Wails, and so does its host
+	// screen provider; keeping the system awake and remembering the window's
+	// frame are Objective-C calls without cgo.
+	"cmd/desktop":  {"github.com/wailsapp/wails/v3", "github.com/ebitengine/purego"},
+	"hostui/wails": {"github.com/wailsapp/wails/v3"},
 }
 
 // testThirdParty are the third-party packages a package's tests import

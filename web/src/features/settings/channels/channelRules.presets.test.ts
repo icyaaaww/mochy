@@ -62,7 +62,7 @@ const aihubmix = preset({
   group: 'relay',
   match: ['aihubmix.com', 'api.aihubmix.com', 'api.inferera.com'],
   baseUrl: 'https://aihubmix.com/v1',
-  formats: ['openai', 'openai-response', 'anthropic', 'google'],
+  formats: ['openai', 'openairesponses', 'anthropic', 'google'],
   endpoints: {
     anthropic: { mode: 'base', url: 'https://aihubmix.com' },
     google: { mode: 'base', url: 'https://aihubmix.com/gemini' },
@@ -230,7 +230,7 @@ describe('a known channel’s settings on a channel', () => {
       name: 'AiHubMix 2',
       baseUrl: 'https://aihubmix.com/v1',
       apiKey: '',
-      formats: ['openai', 'openai-response', 'anthropic', 'google'],
+      formats: ['openai', 'openairesponses', 'anthropic', 'google'],
       executionMode: 'server',
       machineId: '',
     })

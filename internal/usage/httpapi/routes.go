@@ -8,7 +8,7 @@ import (
 	"github.com/mochyai/mochy/internal/usage/domain"
 )
 
-// stats serves GET /api/usage/stats?from=&to=, UTC hours.
+// stats serves GET /usage/stats?from=&to=, UTC hours.
 func (h handler) stats(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
 	if !ok {
@@ -31,7 +31,7 @@ func (h handler) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]hourJSON{"hours": out})
 }
 
-// tree serves GET /api/usage/trees/{tree}, per catalog model.
+// tree serves GET /usage/trees/{tree}, per catalog model.
 func (h handler) tree(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
 	if !ok {
@@ -54,7 +54,7 @@ func (h handler) tree(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]treeJSON{"models": out})
 }
 
-// run serves GET /api/usage/runs/{run}?scope=self|lineage|subtree; the
+// run serves GET /usage/runs/{run}?scope=self|lineage|subtree; the
 // scope defaults to self.
 func (h handler) run(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
@@ -78,7 +78,7 @@ func (h handler) run(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, totalsJSON{s, countsOut(t.Counts), tokensOut(t.Tokens)})
 }
 
-// requests serves GET /api/usage/requests?from=&to=[&purpose=][&tree=]
+// requests serves GET /usage/requests?from=&to=[&purpose=][&tree=]
 // [&run=][&cursor=][&limit=].
 func (h handler) requests(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
@@ -122,7 +122,7 @@ func requestsQuery(r *http.Request) (app.Filter, app.Cursor, int, error) {
 	return f, c, limit, err
 }
 
-// site serves GET /api/usage/site?from=&to=, every owner's usage per
+// site serves GET /usage/site?from=&to=, every owner's usage per
 // catalog model; admin only.
 func (h handler) site(w http.ResponseWriter, r *http.Request) {
 	from, to, err := timeRange(r)

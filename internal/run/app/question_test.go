@@ -66,8 +66,8 @@ func TestRecordAskShowsPending(t *testing.T) {
 			t.Fatalf("question %+v, %v", q.Snapshot(), ok)
 		}
 		evs := askEvents(t, chunks(t, d, w))
-		if len(evs) != 1 || evs[0].ToolCallID != rs[1].WireID || evs[0].Status != agui.QuestionPending ||
-			evs[0].ExpiresInMS == nil || evs[0].TimeoutMS != 30000 {
+		if len(evs) != 1 || evs[0].QuestionID != string(q.ID()) || evs[0].ToolCallID != rs[1].WireID ||
+			evs[0].Status != agui.QuestionPending || evs[0].ExpiresInMS == nil || evs[0].TimeoutMS != 30000 {
 			t.Fatalf("events %+v", evs)
 		}
 	})
@@ -125,7 +125,8 @@ func TestRunEndSettlesQuestionTruthfully(t *testing.T) {
 				}
 				cs := chunks(t, a, w)
 				evs := askEvents(t, cs)
-				if len(evs) != 2 || evs[1].Status != agui.QuestionCancelled || evs[1].ToolCallID != rs[1].WireID {
+				if len(evs) != 2 || evs[0].QuestionID != string(q.ID()) || evs[1].QuestionID != string(q.ID()) ||
+					evs[1].Status != agui.QuestionCancelled || evs[1].ToolCallID != rs[1].WireID {
 					t.Fatalf("events %+v, want pending then cancelled", evs)
 				}
 				if got := tail(t, cs, 3); got != "CUSTOM ask_user_question,TOOL_CALL_RESULT ,CUSTOM tool_result_metadata" {

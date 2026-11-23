@@ -1,14 +1,16 @@
 import type {
-  ActiveRunListResponse,
   AgUiEvent,
-  CancelRunResponse,
-  ChatMessageResponse,
+  InboxDelivery,
   InboxDeliveryRequest,
   InboxSnapshotResponse,
+  NativeAgentSelection,
+  NativeTreeMessagesResponse,
   QueuedMessageResponse,
   QueuedTurnResponse,
-  RunAgentInputMessage,
   RunAgentInput,
+  RunAgentInputMessage,
+  SessionMessage,
+  SessionMessageInputPart,
   SessionMessagesResponse,
 } from '@/shared/types'
 import {
@@ -24,7 +26,7 @@ import {
   NON_RECOVERABLE_CHAT_STREAM_MESSAGE,
   streamSse,
 } from '@/shared/api/sse'
-import { getClientExecutorContext } from '@/shared/services/clientExecutor'
+import { randomUUID } from '@/shared/utils/randomUUID'
 
 // The service is restarting or out of reach; a request it never took can be sent again.
 const isServiceRecovering = (error: ApiClientError): boolean =>
@@ -34,9 +36,327 @@ const isServiceRecovering = (error: ApiClientError): boolean =>
   error.status === 503 ||
   error.status === 504
 
-// Chat API - SSE 流式接口
+const errorCodeOf = (error: ApiClientError): string | undefined => {
+  if (typeof error.code === 'string' && error.code) return error.code
+  if (error.cause && typeof error.cause === 'object') {
+    const code = (error.cause as { code?: unknown }).code
+    if (typeof code === 'string' && code) return code
+  }
+  return undefined
+}
+
+interface NativeUserMessage {
+  content: string
+  user_input_multi_content?: Array<
+    | { type: 'text'; text: string }
+    | {
+        type: 'image_url'
+        image: { url?: string; base64data?: string; mime_type?: string }
+      }
+  >
+}
+
+const toNativeMessage = (msg: RunAgentInputMessage): NativeUserMessage => {
+  if (typeof msg.content === 'string') return { content: msg.content }
+  const hasImages = msg.content.some(
+    (part) => (part.type === 's3_key' && !!part.s3Key) || (part.type === 'binary' && !!part.data)
+  )
+  if (!hasImages) {
+    const text = msg.content
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text ?? '')
+      .join('')
+    return { content: text }
+  }
+  const parts: NonNullable<NativeUserMessage['user_input_multi_content']> = []
+  for (const part of msg.content) {
+    if (part.type === 'text' && part.text) {
+      parts.push({ type: 'text', text: part.text })
+    } else if (part.type === 's3_key' && part.s3Key) {
+      parts.push({
+        type: 'image_url',
+        image: {
+          url: `blob:${part.s3Key}`,
+          ...(part.mimeType ? { mime_type: part.mimeType } : {}),
+        },
+      })
+    } else if (part.type === 'binary' && part.data) {
+      parts.push({
+        type: 'image_url',
+        image: {
+          base64data: part.data,
+          ...(part.mimeType ? { mime_type: part.mimeType } : {}),
+        },
+      })
+    }
+  }
+  // msg.ToWire rejects content != "" together with non-empty user_input_multi_content.
+  return { content: '', user_input_multi_content: parts }
+}
+
+const toNativeAgentSelection = (
+  forwardedProps: Record<string, unknown> | undefined,
+  forContinue: boolean
+): NativeAgentSelection | undefined => {
+  const props = forwardedProps ?? {}
+  const mode = typeof props.mode === 'string' ? props.mode : ''
+  const model = typeof props.model === 'string' ? props.model.trim() : ''
+  const agent = typeof props.agent === 'string' ? props.agent.trim() : ''
+  const systemPrompt = typeof props.system_prompt === 'string' ? props.system_prompt : ''
+  const rawThinking = props.thinking
+  const thinking =
+    typeof rawThinking === 'string' && rawThinking.trim()
+      ? rawThinking.trim()
+      : typeof rawThinking === 'boolean'
+        ? rawThinking
+          ? 'high'
+          : 'off'
+        : undefined
+  const rawConfig =
+    props.agent_config &&
+    typeof props.agent_config === 'object' &&
+    !Array.isArray(props.agent_config)
+      ? (props.agent_config as {
+          system_prompt?: unknown
+          tools?: unknown
+          skills?: unknown
+        })
+      : undefined
+  const agentConfig = rawConfig
+    ? {
+        system_prompt: typeof rawConfig.system_prompt === 'string' ? rawConfig.system_prompt : '',
+        tools: Array.isArray(rawConfig.tools)
+          ? rawConfig.tools.filter((t): t is string => typeof t === 'string')
+          : [],
+        skills: Array.isArray(rawConfig.skills)
+          ? rawConfig.skills.filter((s): s is string => typeof s === 'string')
+          : [],
+      }
+    : undefined
+
+  if (forContinue && !mode && !model && !agent && !systemPrompt && !thinking && !agentConfig) {
+    return undefined
+  }
+
+  const sel: NativeAgentSelection = {}
+  const isChat = mode === 'chat'
+  if (agentConfig && isChat) {
+    if (agentConfig.system_prompt) sel.system_prompt = agentConfig.system_prompt
+  } else if (agentConfig) {
+    if (agent) sel.preset_id = agent
+    sel.inline = {
+      instructions: agentConfig.system_prompt,
+      tools: [...agentConfig.tools],
+      skills: [...agentConfig.skills],
+    }
+  } else if (agent) {
+    sel.preset_id = agent
+    if (isChat) sel.chat = true
+  } else if (mode === 'agent') {
+    sel.inline = {
+      instructions: systemPrompt,
+      tools: [],
+      skills: [],
+    }
+  } else if (systemPrompt) {
+    sel.system_prompt = systemPrompt
+  }
+
+  if (!sel.inline && !sel.preset_id && !sel.system_prompt) {
+    sel.preset_id = 'builtin:chat'
+  }
+  if (model) sel.model = model
+  if (thinking) sel.thinking = thinking
+  return sel
+}
+
+const ADMISSION_CONFLICT_ERRORS: Record<string, { code: string; message: string }> = {
+  RUN_ACTIVE: {
+    code: 'RUN_ACTIVE',
+    message: '该会话正在运行，请等待完成或停止后再发送',
+  },
+  not_continuable: {
+    code: 'nothing_to_continue',
+    message: '没有可继续的内容',
+  },
+  run_cancelled: {
+    code: 'cancelled',
+    message: 'run was cancelled',
+  },
+}
+
+interface NativeInboxImage {
+  key?: string
+  url?: string
+  data?: string
+  mime_type?: string
+}
+
+interface NativeInboxMessage {
+  text: string
+  images?: NativeInboxImage[]
+}
+
+interface NativeInboxItemResponse {
+  item: string
+  branch?: string
+  seq: number
+  deliver: InboxDelivery
+  status: 'queued' | 'delivered' | 'withdrawn'
+  key?: string
+  message_id?: string
+  message?: NativeInboxMessage
+  queued_at?: string
+}
+
+interface NativeAdmitResponse extends Partial<NativeInboxItemResponse> {
+  tree?: string
+  run?: string
+  exec?: string
+  queued?: boolean
+  replayed?: boolean
+}
+
+const normalizeInboxStatus = (
+  status?: string
+): 'pending' | 'delivered' | 'withdrawn' | undefined => {
+  if (status === 'queued') return 'pending'
+  if (status === 'delivered' || status === 'withdrawn') return status
+  return undefined
+}
+
+const normalizeInboxDelivery = (deliver?: string): InboxDelivery | undefined =>
+  deliver === 'next_call' || deliver === 'run_end' ? deliver : undefined
+
+const buildInboxSessionMessage = (message?: NativeInboxMessage): SessionMessage => {
+  const text = message?.text ?? ''
+  const images = message?.images ?? []
+  if (images.length === 0) {
+    return { role: 'user', content: text }
+  }
+  const parts: SessionMessageInputPart[] = []
+  if (text) parts.push({ type: 'text', text })
+  for (const img of images) {
+    parts.push({
+      type: 'image_url',
+      image: {
+        ...(img.url ? { url: img.url } : {}),
+        ...(img.data ? { base64data: img.data } : {}),
+        ...(img.mime_type ? { mime_type: img.mime_type } : {}),
+        ...(img.key ? { extra: { s3_key: img.key } } : {}),
+      },
+    })
+  }
+  return { role: 'user', content: '', user_input_multi_content: parts }
+}
+
+const normalizeInboxItem = (raw: Partial<NativeInboxItemResponse>): QueuedMessageResponse => {
+  const status = normalizeInboxStatus(raw.status)
+  const deliver = normalizeInboxDelivery(raw.deliver)
+  return {
+    id: typeof raw.seq === 'number' ? raw.seq : 0,
+    ...(raw.item ? { item: raw.item } : {}),
+    message: buildInboxSessionMessage(raw.message),
+    ...(deliver ? { deliver } : {}),
+    ...(raw.key ? { submission_id: raw.key } : {}),
+    ...(status ? { status } : {}),
+    ...(raw.message_id ? { message_id: raw.message_id } : {}),
+  }
+}
+
+const buildAdmitRequest = (
+  request: RunAgentInput
+): { url: string; key: string; body: Record<string, unknown> } => {
+  const key = request.runId || `run_${randomUUID()}`
+  const mount = request.machineId !== undefined ? { mount: request.machineId } : {}
+  const lastMsg = request.messages.at(-1)
+  const clientId = lastMsg?.id ? { client_id: lastMsg.id } : {}
+
+  if (request.regenerate) {
+    const branchId = request.sessionId || request.threadId || ''
+    const agent = toNativeAgentSelection(request.forwardedProps, false)
+    return {
+      url: `/api/branches/${encodeURIComponent(branchId)}/regenerate`,
+      key,
+      body: {
+        key,
+        ...(request.threadId ? { tree: request.threadId } : {}),
+        ...(request.branchParentMessageId ? { at_no: request.branchParentMessageId } : {}),
+        ...(agent ? { agent } : {}),
+        ...mount,
+      },
+    }
+  }
+
+  if (request.continue) {
+    const branchId = request.sessionId || request.threadId || ''
+    const agent = toNativeAgentSelection(request.forwardedProps, true)
+    return {
+      url: `/api/branches/${encodeURIComponent(branchId)}/continue`,
+      key,
+      body: {
+        key,
+        ...(agent ? { agent } : {}),
+        ...mount,
+        ...(request.switchChannel ? { switch_channel: true } : {}),
+        ...(request.switchChannel && request.channel ? { channel: request.channel } : {}),
+      },
+    }
+  }
+
+  const message = toNativeMessage(lastMsg ?? { role: 'user', content: '' })
+  const agent = toNativeAgentSelection(request.forwardedProps, false)
+
+  if (request.branchFromRoot || request.branchParentMessageId !== undefined) {
+    const treeId = request.threadId || request.sessionId || ''
+    return {
+      url: `/api/trees/${encodeURIComponent(treeId)}/fork`,
+      key,
+      body: {
+        key,
+        message,
+        ...clientId,
+        ...(agent ? { agent } : {}),
+        ...mount,
+        ...(request.branchFromRoot
+          ? { from_root: true }
+          : { from_no: request.branchParentMessageId }),
+      },
+    }
+  }
+
+  if (request.sessionId || request.threadId) {
+    const branchId = request.sessionId || request.threadId || ''
+    return {
+      url: `/api/branches/${encodeURIComponent(branchId)}/messages`,
+      key,
+      body: {
+        key,
+        message,
+        ...clientId,
+        ...(agent ? { agent } : {}),
+        ...mount,
+        reject_busy: true,
+      },
+    }
+  }
+
+  return {
+    url: '/api/trees',
+    key,
+    body: {
+      key,
+      message,
+      ...clientId,
+      ...(agent ? { agent } : {}),
+      ...mount,
+    },
+  }
+}
+
+// Chat API - 2-step native run admission + SSE stream
 export interface StreamChatCallbacks {
-  onEvent?: (event: AgUiEvent, id?: string) => void // 接收到 AG-UI 事件；id 为 SSE 事件 id（流 offset）
+  onEvent?: (event: AgUiEvent, id?: string) => void // 接收到 AG-UI 事件；id 为 SSE 事件 id（游标）
   onDone?: () => void // 收到 RUN_FINISHED / RUN_ERROR / [DONE]
   onError?: (error: string) => void // 发生错误
   onOpen?: () => void // SSE 连接建立成功（HTTP 200 响应头已收到）
@@ -49,15 +369,62 @@ export const streamChatMessage = async (
   callbacks: StreamChatCallbacks,
   abortSignal?: AbortSignal
 ): Promise<void> => {
-  // Freeze the whole operation, including executor context, before the first attempt.
-  const body = JSON.stringify({ ...request, ...getClientExecutorContext() })
+  // Freeze the native admission payload before the first attempt so retries resend the exact body.
+  const admit = buildAdmitRequest(request)
+  const frozenBody = JSON.parse(JSON.stringify(admit.body)) as Record<string, unknown>
   const retryAdmission = !!request.runId
-  let started = false
 
   try {
+    let accepted: NativeAdmitResponse
+    try {
+      accepted = await requestWithPolicy(
+        async (signal) => {
+          const response = await chatApiClient.post<NativeAdmitResponse>(admit.url, frozenBody, {
+            signal,
+          })
+          return response.data
+        },
+        {
+          retryCount: retryAdmission ? Infinity : 0,
+          retryDelayMs: 1000,
+          retryMaxDelayMs: 5000,
+          timeoutMs: 0,
+          shouldRetry: isServiceRecovering,
+          onRetry: callbacks.onRetry,
+        },
+        abortSignal
+      )
+    } catch (error) {
+      const apiError = normalizeApiError(error, NON_RECOVERABLE_CHAT_STREAM_MESSAGE)
+      const conflict =
+        apiError.status === 409 ? ADMISSION_CONFLICT_ERRORS[errorCodeOf(apiError) ?? ''] : undefined
+      if (conflict) {
+        callbacks.onEvent?.({ type: 'RUN_ERROR', ...conflict })
+        callbacks.onDone?.()
+        return
+      }
+      throw apiError
+    }
+
+    if (accepted?.queued) {
+      const normalized = normalizeInboxItem(accepted)
+      callbacks.onQueued?.({
+        ...normalized,
+        threadId: accepted.tree || request.threadId || '',
+        sessionId: accepted.branch || request.sessionId || '',
+      })
+      return
+    }
+
+    const branchId = accepted?.branch || request.sessionId || request.threadId || ''
+    const runQuery = accepted?.run ? `?run=${encodeURIComponent(accepted.run)}` : ''
+    const eventsUrl = getRuntimeApiUrl(
+      `/api/branches/${encodeURIComponent(branchId)}/events${runQuery}`
+    )
+    let started = false
+
     await requestWithPolicy(
       async (signal) => {
-        let queued = false
         const adapter = createAgUiStreamAdapter({
           onEvent: (event, id) => {
             if (event.type === 'RUN_STARTED') started = true
@@ -69,11 +436,9 @@ export const streamChatMessage = async (
           },
         })
         await streamSse(
-          getRuntimeApiUrl('/api/v1/chat'),
+          eventsUrl,
           {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body,
+            method: 'GET',
             ...(isAuthEnabled && { credentials: 'include' }),
           },
           {
@@ -82,23 +447,17 @@ export const streamChatMessage = async (
             timeoutMs: 0,
             onUnauthorized: notifyUnauthorized,
             onMessage: adapter.handleMessage,
-            onResponse: async (response) => {
-              if (response.status !== 202) return false
-              const turn = (await response.json()) as QueuedTurnResponse
-              queued = started = true
-              callbacks.onQueued?.(turn)
-              return true
-            },
+            onOpen: callbacks.onOpen,
           }
         )
-        if (!queued) adapter.ensureCompleted()
+        adapter.ensureCompleted()
       },
       {
         retryCount: retryAdmission ? Infinity : 0,
         retryDelayMs: 1000,
         retryMaxDelayMs: 5000,
         timeoutMs: 0,
-        // After acceptance the caller resumes the durable event stream; never POST again.
+        // After RUN_STARTED the caller resumes the durable event stream; never re-POST Step 1.
         shouldRetry: (error) =>
           !started &&
           (isServiceRecovering(error) || error.message === NON_RECOVERABLE_CHAT_STREAM_MESSAGE),
@@ -114,16 +473,22 @@ export const streamChatMessage = async (
   }
 }
 
-// SSE 重连端点 - 基于 threadId 续接事件流
+// SSE 重连端点 - 基于 branchId 续接原生事件流（Last-Event-ID 游标或 ?from=round）
 export const streamSessionEvents = async (
-  threadId: string,
+  branchId: string,
   callbacks: StreamChatCallbacks,
   abortSignal?: AbortSignal,
-  // number: resume at that stream offset (inclusive); 'round': from the start of
-  // the in-progress round — everything earlier is already persisted.
-  offset: number | 'round' = 0
+  // string: opaque server cursor ("gen.offset") via Last-Event-ID (exclusive);
+  // 'round': from the start of the in-progress round (?from=round);
+  // undefined / '': start from the beginning of the active run.
+  cursor?: string | 'round'
 ): Promise<void> => {
-  const query = offset === 'round' ? 'from=round' : `offset=${offset}`
+  const isRound = cursor === 'round'
+  const lastEventId = !isRound && cursor ? cursor : undefined
+  const path = `/api/branches/${encodeURIComponent(branchId)}/events${isRound ? '?from=round' : ''}`
+  const headers: Record<string, string> = {}
+  if (lastEventId) headers['Last-Event-ID'] = lastEventId
+
   const adapter = createAgUiStreamAdapter({
     onEvent: callbacks.onEvent,
     onDone: callbacks.onDone,
@@ -131,9 +496,10 @@ export const streamSessionEvents = async (
 
   try {
     await streamSse(
-      getRuntimeApiUrl(`/api/v1/sessions/${encodeURIComponent(threadId)}/events?${query}`),
+      getRuntimeApiUrl(path),
       {
         method: 'GET',
+        ...(lastEventId ? { headers } : {}),
         ...(isAuthEnabled && { credentials: 'include' }),
       },
       {
@@ -153,62 +519,27 @@ export const streamSessionEvents = async (
   }
 }
 
-// 保留原有的非流式 API（用于兼容）
-export const sendChatMessage = async (request: RunAgentInput): Promise<ChatMessageResponse> => {
-  let content = ''
-  let reasoningContent = ''
-  let runErrorMessage = ''
-
-  await streamChatMessage(request, {
-    onEvent: (event) => {
-      switch (event.type) {
-        case 'TEXT_MESSAGE_CONTENT':
-          content += event.delta
-          break
-        case 'REASONING_MESSAGE_CONTENT':
-          reasoningContent += event.delta
-          break
-        case 'RUN_ERROR':
-          runErrorMessage = event.message
-          break
-      }
-    },
-  })
-
-  if (runErrorMessage) {
-    throw new Error(runErrorMessage)
-  }
-
-  return {
-    role: 'assistant',
-    content,
-    reasoning_content: reasoningContent || undefined,
-  }
-}
-
 // The entry to open for a branch: itself when it is an entry, else the newest
 // entry continuing from its tail.
 export const fetchBranchLeaf = async (id: string): Promise<string> =>
   requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.get<{ session_id: string }>(
-        `/api/v1/sessions/${encodeURIComponent(id)}/leaf`,
+      const response = await chatApiClient.get<{ branch_id: string }>(
+        `/api/branches/${encodeURIComponent(id)}/leaf`,
         { signal }
       )
-      return response.data.session_id
+      return response.data.branch_id
     },
     { retryCount: 1, timeoutMs: 10000 }
   )
 
-// Session API - 获取会话消息列表
-export const fetchSessionMessages = async (sessionId: string): Promise<SessionMessagesResponse> => {
+// Branch messages API - 获取分支可见消息历史
+export const fetchSessionMessages = async (branchId: string): Promise<SessionMessagesResponse> => {
   return requestWithPolicy(
     async (signal) => {
       const response = await chatApiClient.get<SessionMessagesResponse>(
-        `/api/v1/sessions/${sessionId}`,
-        {
-          signal,
-        }
+        `/api/branches/${encodeURIComponent(branchId)}/messages`,
+        { signal }
       )
       return response.data
     },
@@ -221,45 +552,37 @@ export const fetchSessionMessages = async (sessionId: string): Promise<SessionMe
 
 // Flat tree snapshot: one request regardless of the number of branches.
 export const fetchConversationTree = async (
-  treeId: string,
+  treeOrBranchId: string,
   signal?: AbortSignal
 ): Promise<SessionMessagesResponse> =>
   requestWithPolicy(
     async (requestSignal) => {
-      const response = await chatApiClient.get<SessionMessagesResponse>(
-        `/api/v1/sessions/${encodeURIComponent(treeId)}/tree`,
+      const response = await chatApiClient.get<NativeTreeMessagesResponse>(
+        `/api/trees/${encodeURIComponent(treeOrBranchId)}/messages`,
         { signal: requestSignal }
       )
-      return response.data
+      const data = response.data
+      const seen = new Set<number>()
+      const messages = []
+      for (const branch of data.branches ?? []) {
+        for (const row of branch.messages ?? []) {
+          if (seen.has(row.no)) continue
+          seen.add(row.no)
+          messages.push(row)
+        }
+      }
+      return { tree_id: data.tree_id, messages }
     },
     { retryCount: 1, timeoutMs: 10000 },
     signal
   )
-
-// Session API - 获取活跃运行列表
-export const fetchActiveRuns = async (): Promise<ActiveRunListResponse> => {
-  return requestWithPolicy(
-    async (signal) => {
-      const response = await chatApiClient.get<ActiveRunListResponse>('/api/v1/sessions/active', {
-        signal,
-      })
-      return response.data
-    },
-    {
-      retryCount: 1,
-      timeoutMs: 10000,
-    }
-  )
-}
 
 // A cancellation receipt also fences a still-in-flight admission for this exact run.
 // onRetry: the receipt is held up by an outage and is being retried.
 export const cancelRunAdmission = async (runId: string, onRetry?: () => void): Promise<void> => {
   await requestWithPolicy(
     async (signal) => {
-      await chatApiClient.post('/api/v1/runs/' + encodeURIComponent(runId) + '/cancel', undefined, {
-        signal,
-      })
+      await chatApiClient.post('/api/runs/stop', { key: runId }, { signal })
     },
     {
       retryCount: Infinity,
@@ -272,16 +595,13 @@ export const cancelRunAdmission = async (runId: string, onRetry?: () => void): P
   )
 }
 
-// Session API - 取消运行
-export const cancelRun = async (threadId: string): Promise<CancelRunResponse> => {
-  return requestWithPolicy(
+// Branch API - 取消运行（204 No Content）
+export const cancelRun = async (branchId: string): Promise<void> => {
+  await requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.post<CancelRunResponse>(
-        `/api/v1/sessions/${encodeURIComponent(threadId)}/cancel`,
-        undefined,
-        { signal }
-      )
-      return response.data
+      await chatApiClient.post(`/api/branches/${encodeURIComponent(branchId)}/cancel`, undefined, {
+        signal,
+      })
     },
     {
       retryCount: 0,
@@ -294,18 +614,25 @@ export const cancelRun = async (threadId: string): Promise<CancelRunResponse> =>
 // given (to, a provider id), or else to the next one. from: the provider the
 // user saw the run on; the run drops the request once it is on another.
 export const switchChannel = async (
-  sessionId: string,
+  branchId: string,
   { to, from }: { to?: string; from?: string } = {}
 ): Promise<void> => {
-  await chatApiClient.post(`/api/v1/sessions/${encodeURIComponent(sessionId)}/switch-channel`, {
-    ...(to ? { provider_id: to } : {}),
-    ...(from ? { from_provider_id: from } : {}),
+  await chatApiClient.post(`/api/branches/${encodeURIComponent(branchId)}/switch-channel`, {
+    ...(to ? { to } : {}),
+    ...(from ? { from } : {}),
   })
 }
 
 export interface AskUserAnswerPayload {
   selected: string[]
   other?: string
+}
+
+export interface AskUserAnswerOptions {
+  kind?: 'question' | 'approval'
+  prompt?: {
+    options: readonly { label: string }[]
+  }
 }
 
 // One client's report on a pending question; watching renews a short server lease.
@@ -318,40 +645,56 @@ export interface AskUserPresencePayload {
   engaged: boolean
 }
 
-// Same shape as the ask_user_question stream event value.
+// Native question payload (GET /api/branches/{id}/questions and live ask_user_question events).
 export interface AskUserQuestionPayload {
+  id?: string
+  question_id?: string
   tool_call_id: string
+  kind?: 'question' | 'approval' | (string & {})
   status: string
   engaged?: boolean
   expires_in_ms?: number
   timeout_ms?: number
+  prompts?: unknown
   prompt?: unknown
+  subject?: unknown
 }
 
 // accepted: the server took this submission. settled: the question was already
 // answered, timed out or closed; the stream/history carries the outcome.
 export type AskUserAnswerResult = 'accepted' | 'settled'
 
-const questionsPath = (threadId: string) =>
-  `/api/v1/sessions/${encodeURIComponent(threadId)}/questions`
+const buildQuestionAnswerBody = (
+  answers: AskUserAnswerPayload[],
+  options?: AskUserAnswerOptions
+): Record<string, unknown> => {
+  if (options?.kind === 'approval') {
+    const picked = answers[0]?.selected[0]
+    const approveLabel = options.prompt?.options[0]?.label
+    const approve = approveLabel !== undefined && picked === approveLabel
+    return { verdict: approve ? { approve: true, scope: 'session' } : { approve: false } }
+  }
+  return {
+    selections: answers.map((answer) => ({
+      labels: answer.selected,
+      ...(answer.other ? { other: answer.other } : {}),
+    })),
+  }
+}
 
-const questionPath = (threadId: string, toolCallId: string, action: 'answer' | 'presence') =>
-  `${questionsPath(threadId)}/${encodeURIComponent(toolCallId)}/${action}`
-
-// AskUserQuestion - 提交回答；已作答/已超时/已关闭返回 409 QUESTION_NOT_PENDING，以流里的结果为准
+// AskUserQuestion - 提交回答；已作答/已超时/已关闭返回 404 或 409，以流里的结果为准
 export const answerQuestion = async (
-  threadId: string,
-  toolCallId: string,
-  answers: AskUserAnswerPayload[]
+  questionId: string,
+  answers: AskUserAnswerPayload[],
+  options?: AskUserAnswerOptions
 ): Promise<AskUserAnswerResult> => {
+  const body = buildQuestionAnswerBody(answers, options)
   try {
     await requestWithPolicy(
       async (signal) => {
-        await chatApiClient.post(
-          questionPath(threadId, toolCallId, 'answer'),
-          { answers },
-          { signal }
-        )
+        await chatApiClient.post(`/api/questions/${encodeURIComponent(questionId)}/answer`, body, {
+          signal,
+        })
       },
       // The answer is idempotent. Keep the submitted payload until accepted or
       // explicitly settled, including a server replacement or a lost response.
@@ -359,7 +702,8 @@ export const answerQuestion = async (
     )
     return 'accepted'
   } catch (error) {
-    if (normalizeApiError(error).status === 409) return 'settled'
+    const status = normalizeApiError(error).status
+    if (status === 404 || status === 409) return 'settled'
     throw error
   }
 }
@@ -367,15 +711,16 @@ export const answerQuestion = async (
 // AskUserQuestion - 上报本页是否在看(可见+聚焦+近期有操作)及是否已开始作答；
 // 没人在看才计时，超时不带答案，模型自行判断
 export const reportQuestionPresence = async (
-  threadId: string,
-  toolCallId: string,
+  questionId: string,
   presence: AskUserPresencePayload
 ): Promise<void> =>
   requestWithPolicy(
     async (signal) => {
-      await chatApiClient.post(questionPath(threadId, toolCallId, 'presence'), presence, {
-        signal,
-      })
+      await chatApiClient.post(
+        `/api/questions/${encodeURIComponent(questionId)}/presence`,
+        presence,
+        { signal }
+      )
     },
     // Heartbeats repeat on their own; a retry would only report stale state.
     { retryCount: 0, timeoutMs: 10000 }
@@ -383,14 +728,15 @@ export const reportQuestionPresence = async (
 
 // AskUserQuestion - 打开/续接会话时取回仍在等待的问题；会话不存在(404)、旧后端无此接口(405)或不支持(503)都视为没有
 export const fetchPendingQuestions = async (
-  threadId: string
+  branchId: string
 ): Promise<AskUserQuestionPayload[]> => {
   try {
     return await requestWithPolicy(
       async (signal) => {
-        const response = await chatApiClient.get<{ questions?: unknown }>(questionsPath(threadId), {
-          signal,
-        })
+        const response = await chatApiClient.get<{ questions?: unknown }>(
+          `/api/branches/${encodeURIComponent(branchId)}/questions`,
+          { signal }
+        )
         const questions = response.data?.questions
         return Array.isArray(questions) ? (questions as AskUserQuestionPayload[]) : []
       },
@@ -405,50 +751,51 @@ export const fetchPendingQuestions = async (
 
 // Session inbox - 运行中排队一条用户消息，下一个模型调用边界送达（空闲时直接唤醒）
 export const queueMessage = async (
-  threadId: string,
-  message: RunAgentInputMessage & { submission_id?: string }
+  branchId: string,
+  message: RunAgentInputMessage & { submission_id?: string; deliver?: InboxDelivery }
 ): Promise<QueuedMessageResponse> => {
+  const key = message.submission_id || `inbox_${randomUUID()}`
   return requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.post<QueuedMessageResponse>(
-        `/api/v1/sessions/${encodeURIComponent(threadId)}/inbox`,
-        message,
+      const response = await chatApiClient.post<NativeAdmitResponse>(
+        `/api/branches/${encodeURIComponent(branchId)}/messages`,
+        {
+          key,
+          queue: true,
+          deliver: message.deliver ?? 'next_call',
+          message: toNativeMessage(message),
+        },
         { signal }
       )
-      return response.data
+      return normalizeInboxItem({ ...response.data, key: response.data.key || key })
     },
-    // Not idempotent: a retry after a lost response would queue the turn twice.
+    // Not idempotent when submission_id is missing; caller drives retries with the same key.
     { retryCount: 0, timeoutMs: 30000 }
   )
 }
 
 export const fetchSessionInbox = async (
-  threadId: string,
+  branchId: string,
   submissionId?: string
 ): Promise<InboxSnapshotResponse> =>
   requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.get<InboxSnapshotResponse>(
-        `/api/v1/sessions/${encodeURIComponent(threadId)}/inbox`,
-        { signal, params: submissionId ? { submission_id: submissionId } : undefined }
+      const response = await chatApiClient.get<{ items?: NativeInboxItemResponse[] }>(
+        `/api/branches/${encodeURIComponent(branchId)}/inbox`,
+        { signal, params: submissionId ? { key: submissionId } : undefined }
       )
-      return response.data
+      return {
+        items: (response.data?.items ?? []).map(normalizeInboxItem),
+      }
     },
     { retryCount: 0, timeoutMs: 10000 }
   )
 
-// Session inbox - 送达前撤回；已送达返回 409
-export const withdrawQueuedMessage = async (
-  threadId: string,
-  inboxId: number
-): Promise<QueuedMessageResponse> => {
-  return requestWithPolicy(
+// Session inbox - 送达前撤回（204 No Content）；已送达返回 409
+export const withdrawQueuedMessage = async (itemId: string): Promise<void> => {
+  await requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.delete<QueuedMessageResponse>(
-        `/api/v1/sessions/${encodeURIComponent(threadId)}/inbox/${inboxId}`,
-        { signal }
-      )
-      return response.data
+      await chatApiClient.delete(`/api/inbox/${encodeURIComponent(itemId)}`, { signal })
     },
     { retryCount: 0, timeoutMs: 10000 }
   )
@@ -456,29 +803,28 @@ export const withdrawQueuedMessage = async (
 
 // Session inbox - 改送达时机：now 立即（运行中的工具转后台）/ next_call / run_end；已送达返回 409
 export const setQueuedDelivery = async (
-  threadId: string,
-  inboxId: number,
+  itemId: string,
   deliver: InboxDeliveryRequest
 ): Promise<QueuedMessageResponse> => {
   return requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.patch<QueuedMessageResponse>(
-        `/api/v1/sessions/${encodeURIComponent(threadId)}/inbox/${inboxId}`,
+      const response = await chatApiClient.patch<NativeInboxItemResponse>(
+        `/api/inbox/${encodeURIComponent(itemId)}/delivery`,
         { deliver },
         { signal }
       )
-      return response.data
+      return normalizeInboxItem(response.data)
     },
     { retryCount: 0, timeoutMs: 10000 }
   )
 }
 
 // Pin and delete act on one entry (branch).
-export const setSessionPinned = async (sessionId: string, pinned: boolean): Promise<void> => {
+export const setSessionPinned = async (branchId: string, pinned: boolean): Promise<void> => {
   await requestWithPolicy(
     async (signal) => {
       await chatApiClient.patch(
-        `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+        `/api/branches/${encodeURIComponent(branchId)}`,
         { pinned },
         { signal }
       )
@@ -487,10 +833,10 @@ export const setSessionPinned = async (sessionId: string, pinned: boolean): Prom
   )
 }
 
-export const deleteSession = async (sessionId: string): Promise<void> => {
+export const deleteSession = async (branchId: string): Promise<void> => {
   await requestWithPolicy(
     async (signal) => {
-      await chatApiClient.delete(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { signal })
+      await chatApiClient.delete(`/api/branches/${encodeURIComponent(branchId)}`, { signal })
     },
     { retryCount: 0, timeoutMs: 10000 }
   )

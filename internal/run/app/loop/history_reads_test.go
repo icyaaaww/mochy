@@ -73,7 +73,7 @@ func TestAttemptReadsHistoryOnce(t *testing.T) {
 			if err != nil || len(qs) != 1 {
 				t.Fatalf("pending questions %v: %v", qs, err)
 			}
-			if _, err := h.mem.d.Stores.Questions().Answer(t.Context(), principal, qs[0].ID(), inboxdomain.Answer{Selections: []inboxdomain.Selection{{Labels: []string{"a"}}}}); err != nil {
+			if _, err := h.mem.d.Stores.Questions().Answer(t.Context(), principal, qs[0].Question.ID(), inboxdomain.Answer{Selections: []inboxdomain.Selection{{Labels: []string{"a"}}}}); err != nil {
 				t.Fatal(err)
 			}
 			h.mustDrive(app.Ended)

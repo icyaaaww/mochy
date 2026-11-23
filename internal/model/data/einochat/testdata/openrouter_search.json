@@ -1,0 +1,1 @@
+{"messages":[{"content":"Search the web for the user's query with your web search tool and answer in one brief sentence.","role":"system"},{"content":"eino releases","role":"user"}],"model":"openai/gpt-6-luna","plugins":[{"id":"web"}],"reasoning":{"enabled":false}}

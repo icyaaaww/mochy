@@ -9,7 +9,6 @@ const hooks = (): MachineMountHooks => ({
   pendingMount: vi.fn(),
   markSynced: vi.fn(),
   applyServerMount: vi.fn(),
-  moveMount: vi.fn(),
 })
 
 describe('machineMountHooks', () => {

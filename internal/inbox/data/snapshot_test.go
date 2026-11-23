@@ -2,6 +2,7 @@ package data_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -9,12 +10,24 @@ import (
 	"github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 func itemIDs(its []domain.Item) []domain.ItemID {
 	out := []domain.ItemID{}
 	for _, it := range its {
 		out = append(out, it.ID())
+	}
+	return out
+}
+
+func itemSnapshots(its []domain.Item) []domain.ItemSnapshot {
+	if len(its) == 0 {
+		return nil
+	}
+	out := make([]domain.ItemSnapshot, len(its))
+	for i, it := range its {
+		out[i] = it.Snapshot()
 	}
 	return out
 }
@@ -29,6 +42,24 @@ func testClaimableSnapshot(t *testing.T, h *harness) {
 	must(t, "promote", h.tx(func(r app.Repos) error { return app.PromoteIn(ctx, r, now.ID()) }))
 	must(t, "withdraw", app.NewWithdrawItem(h.atomic()).Do(ctx, principal("o1"), gone.ID()))
 
+	checkParity := func(b kernel.BranchID, at domain.Boundary, want []domain.ItemID) {
+		t.Helper()
+		got, err := h.svc.Claimable(ctx, b, at)
+		must(t, "claimable", err)
+		if !slices.Equal(itemIDs(got), want) {
+			t.Fatalf("Claimable(%s, %s) = %v, want %v", b, at, itemIDs(got), want)
+		}
+		var gotAt []domain.Item
+		must(t, "read snapshot", h.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+			var err error
+			gotAt, err = h.svc.ClaimableAt(sn, b, at)
+			return err
+		}))
+		if !reflect.DeepEqual(itemSnapshots(gotAt), itemSnapshots(got)) {
+			t.Fatalf("ClaimableAt(%s, %s) = %+v, want parity with Claimable %+v", b, at, itemSnapshots(gotAt), itemSnapshots(got))
+		}
+	}
+
 	for _, c := range []struct {
 		b    string
 		at   domain.Boundary
@@ -40,22 +71,78 @@ func testClaimableSnapshot(t *testing.T, h *harness) {
 		{"b2", domain.RoundBoundary, []domain.ItemID{}},
 		{"b9", domain.Admission, []domain.ItemID{}},
 	} {
-		got, err := h.svc.Claimable(ctx, kernel.BranchID(c.b), c.at)
-		must(t, "claimable", err)
-		if !slices.Equal(itemIDs(got), c.want) {
-			t.Fatalf("Claimable(%s, %s) = %v, want %v", c.b, c.at, itemIDs(got), c.want)
-		}
+		checkParity(kernel.BranchID(c.b), c.at, c.want)
 	}
 
 	must(t, "claim", h.tx(func(r app.Repos) error {
 		_, err := app.ClaimIn(ctx, r, "b1", "run-1", domain.RoundBoundary)
 		return err
 	}))
-	got, err := h.svc.Claimable(ctx, "b1", domain.Admission)
-	must(t, "claimable after claim", err)
-	if !slices.Equal(itemIDs(got), []domain.ItemID{queued.ID()}) {
-		t.Fatalf("Claimable after claim = %v, want only %s", itemIDs(got), queued.ID())
+	checkParity("b1", domain.Admission, []domain.ItemID{queued.ID()})
+	checkParity("b1", domain.RoundBoundary, []domain.ItemID{})
+}
+
+// testClaimableAtSharedSnapshot checks that ClaimableAt and PendingAt reuse a
+// caller-supplied store.Snapshot alongside NoticeStatesAt, honor ClaimBatch
+// ordering identically to Claimable, and see in-flight writes when passed a Tx.
+func testClaimableAtSharedSnapshot(t *testing.T, h *harness) {
+	ctx := context.Background()
+	var wantBatch []domain.ItemID
+	for i := range domain.ClaimBatch + 3 {
+		it, _ := h.enqueue(taskNotice("o1", "b1", fmt.Sprintf("exec-%02d", i)))
+		if i < domain.ClaimBatch {
+			wantBatch = append(wantBatch, it.ID())
+		}
 	}
+
+	// Shared db.Read snapshot serves PendingAt, ClaimableAt, and NoticeStatesAt together.
+	var (
+		pendingAt   []domain.Item
+		claimableAt []domain.Item
+		notices     []app.NoticeState
+	)
+	must(t, "shared read", h.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+		var err error
+		if pendingAt, err = h.st.PendingAt(sn, "b1"); err != nil {
+			return err
+		}
+		if claimableAt, err = h.svc.ClaimableAt(sn, "b1", domain.RoundBoundary); err != nil {
+			return err
+		}
+		notices, err = h.svc.NoticeStatesAt(sn, "o1", []kernel.BranchID{"b1"}, nil)
+		return err
+	}))
+
+	pending, err := h.st.Pending(ctx, "b1")
+	must(t, "pending", err)
+	if !reflect.DeepEqual(itemSnapshots(pendingAt), itemSnapshots(pending)) {
+		t.Fatalf("PendingAt != Pending: %d vs %d", len(pendingAt), len(pending))
+	}
+	claimable, err := h.svc.Claimable(ctx, "b1", domain.RoundBoundary)
+	must(t, "claimable", err)
+	if !slices.Equal(itemIDs(claimableAt), wantBatch) || !reflect.DeepEqual(itemSnapshots(claimableAt), itemSnapshots(claimable)) {
+		t.Fatalf("ClaimableAt = %v, want %v (parity with Claimable %v)", itemIDs(claimableAt), wantBatch, itemIDs(claimable))
+	}
+	if len(notices) != 1 || notices[0].Branch != "b1" || !notices[0].Pending {
+		t.Fatalf("NoticeStatesAt on shared snapshot = %+v", notices)
+	}
+
+	// A store.Tx embeds store.Snapshot, so ClaimableAt observes writes made in that Tx.
+	must(t, "tx snapshot", h.db.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		r := h.st.Bind(tx, &txFacts{})
+		it, _, err := app.EnqueueIn(ctx, r, h.clock.now, taskNotice("o1", "b-tx", "exec-tx"))
+		if err != nil {
+			return err
+		}
+		inTx, err := h.svc.ClaimableAt(tx, "b-tx", domain.RoundBoundary)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(itemIDs(inTx), []domain.ItemID{it.ID()}) {
+			return fmt.Errorf("ClaimableAt(tx) = %v, want [%s]", itemIDs(inTx), it.ID())
+		}
+		return nil
+	}))
 }
 
 // wakeable is what a wake asks: whether b has a pending item.

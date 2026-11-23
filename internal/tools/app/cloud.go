@@ -57,7 +57,7 @@ func CloudTools(d CloudDeps) []toolrt.Tool {
 // files again), and a slow one goes to the background, where it runs on
 // in this process, or starts there when asked (old tools/background.go).
 func cloudTraits() tool.Traits {
-	t := pure(GroupFS, tool.Needs{World: true, Files: true})
+	t := pure(GroupFS, tool.Needs{World: true})
 	t.Yieldable = tool.Yes
 	return t
 }
@@ -175,7 +175,7 @@ func cloudPrefix(p string) (filesdomain.Path, error) {
 }
 
 func cloudTree(d CloudDeps) fn {
-	t := pure(GroupFS, tool.Needs{Files: true})
+	t := pure(GroupFS, tool.Needs{})
 	t.NoSpill = true // the tree bounds itself, as the old tool's did
 	return fn{
 		info: info(domain.ToolCloudTree, cloudTreeDesc, map[string]*schema.ParameterInfo{
@@ -209,10 +209,10 @@ func cloudTree(d CloudDeps) fn {
 	}
 }
 
-// objectTraits are an object tool's: in the s3 group, needing only the
-// cloud space; results are small, never saved to the environment.
+// objectTraits are an object tool's: in the s3 group, needing no execution
+// world; results are small, never saved to the environment.
 func objectTraits() tool.Traits {
-	t := pure(domain.GroupS3, tool.Needs{Files: true})
+	t := pure(domain.GroupS3, tool.Needs{})
 	t.NoSpill = true
 	return t
 }

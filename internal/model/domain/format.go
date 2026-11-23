@@ -57,6 +57,9 @@ func Servable(f Format) bool {
 	return ok
 }
 
+// Searchable reports whether f has a built-in web search.
+func Searchable(f Format) bool { return traits[f].Search }
+
 // FormatSet is a subset of the storable formats; the zero set means all of
 // a channel's formats.
 type FormatSet uint16
@@ -105,17 +108,22 @@ type FormatTraits struct {
 	ImageURL bool
 	// Chat: the format speaks Chat Completions.
 	Chat bool
+	// Search: one request can ask the provider to search the web with its
+	// own search tool and report the results in structured form. Chat
+	// Completions has none; OpenAI's latest models search only through
+	// the Responses API, which is not callable.
+	Search bool
 }
 
 var traits = map[Format]FormatTraits{
 	FormatOpenAI:    {ImageURL: true, Chat: true},
 	FormatDeepSeek:  {ImageURL: false, Chat: true},
-	FormatAnthropic: {ImageURL: true},
-	FormatGoogle:    {ImageURL: false},
+	FormatAnthropic: {ImageURL: true, Search: true},
+	FormatGoogle:    {ImageURL: false, Search: true},
 	FormatOllama:    {ImageURL: false, Chat: true},
 	FormatNewAPI:    {ImageURL: true, Chat: true},
 	// OpenRouter fetches image URLs for the models it routes, as OpenAI does.
-	FormatOpenRouter: {ImageURL: true},
+	FormatOpenRouter: {ImageURL: true, Search: true},
 }
 
 // ParseFormat reads a Format name.
@@ -130,10 +138,10 @@ func ParseFormat(s string) (Format, error) {
 	return "", fmt.Errorf("%w: %q", ErrInvalidFormat, s)
 }
 
-// effectiveFormat is the format a binding calls through: the first
-// servable channel format in the binding's subset, or in all channel
-// formats when the subset shares none with the channel.
-func effectiveFormat(channel []Format, subset FormatSet) (Format, bool) {
+// effectiveFormat is the format a binding calls through: the first format
+// in the binding's subset (or in all channel formats when the subset shares
+// none with the channel) that accept admits.
+func effectiveFormat(channel []Format, subset FormatSet, accept func(Format) bool) (Format, bool) {
 	pick := channel
 	if subset != 0 {
 		var in []Format
@@ -147,7 +155,7 @@ func effectiveFormat(channel []Format, subset FormatSet) (Format, bool) {
 		}
 	}
 	for _, f := range pick {
-		if Servable(f) {
+		if accept(f) {
 			return f, true
 		}
 	}

@@ -102,13 +102,12 @@ func checkTools(t *testing.T, tools []toolsapp.ToolEntry) {
 	for _, e := range tools {
 		names[e.Name] = true
 	}
-	for _, n := range []string{inboxtool.Name, toolsapp.ToolWebFetch} {
+	// WebSearch is registered with no search backend: who searches is
+	// resolved per call.
+	for _, n := range []string{inboxtool.Name, toolsapp.ToolWebFetch, toolsapp.ToolWebSearch} {
 		if !names[n] {
 			t.Errorf("tool %q not registered", n)
 		}
-	}
-	if names[toolsapp.ToolWebSearch] {
-		t.Errorf("%s registered without a search backend", toolsapp.ToolWebSearch)
 	}
 }
 

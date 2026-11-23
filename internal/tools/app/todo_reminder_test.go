@@ -138,3 +138,51 @@ func TestTodoReminderRepeats(t *testing.T) {
 		}
 	}
 }
+
+// A reminder committed in-place at the tail of Body resets TurnsSinceReminder
+// to zero on fold, so a retry or crash takeover before any assistant turn
+// commits (FirstOfRun still true) emits no duplicate reminder. ContextEpoch
+// and ContextDelta RoleInjection nodes never falsely reset the counter.
+func TestTodoReminderTakeoverIdempotency(t *testing.T) {
+	n := domain.TodoReminderTurnTrigger
+	rem := app.NewTodoReminder()
+	req := inject.Req{Owner: owner, Branch: "b", Run: "r1", FirstOfRun: true, Tools: []string{domain.ToolTodoWrite}}
+
+	// ContextEpoch / ContextDelta nodes in Body do not suppress a due reminder,
+	// even if their rendered text were to start with <todo_reminder>\n.
+	h := append(branch(runTestsArgs, n, n),
+		wire.Node{
+			Role:         wire.RoleInjection,
+			Origin:       wire.Origin{Run: "r1"},
+			ContextEpoch: &wire.ContextEpoch{Reason: wire.EpochReasonInitial},
+			Parts:        wire.Parts{wire.Text{Text: "<todo_reminder>\nnot a todo reminder\n</todo_reminder>"}},
+		},
+		wire.Node{
+			Role:         wire.RoleInjection,
+			Origin:       wire.Origin{Run: "r1"},
+			ContextDelta: &wire.ContextDelta{},
+			Parts:        wire.Parts{wire.Text{Text: "<todo_reminder>\ndelta text\n</todo_reminder>"}},
+		},
+	)
+	req.Nodes = h
+	nodes, err := rem.Contribute(testCtx(t), req)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("initial boundary: err=%v nodes=%d, want 1", err, len(nodes))
+	}
+	checkReminder(t, nodes[0])
+
+	// Commit the emitted reminder in-place in Body with Origin.Run set, then
+	// simulate crash takeover with FirstOfRun still true (0 assistant turns
+	// committed since).
+	committed := nodes[0]
+	committed.Origin = wire.Origin{Run: "r1"}
+	req.Nodes = append(h, committed)
+	req.Run = "r1"
+	again, err := rem.Contribute(testCtx(t), req)
+	if err != nil {
+		t.Fatalf("takeover Contribute: %v", err)
+	}
+	if len(again) != 0 {
+		t.Fatalf("takeover emitted %d duplicate reminder(s), want 0", len(again))
+	}
+}

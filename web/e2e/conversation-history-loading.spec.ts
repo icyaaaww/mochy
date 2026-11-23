@@ -1,5 +1,13 @@
 import { expect, test } from './fixtures/cdp'
-import { activitySnapshot } from './fixtures/entries'
+import {
+  activitySnapshot,
+  activityStreamBody,
+  baseApiResponses,
+  branchMessages,
+  isApiRequest,
+  nativeAssistantRow,
+  nativeUserRow,
+} from './fixtures/entries'
 
 test('shows a spinner until uncached conversation history is rendered', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
@@ -12,37 +20,39 @@ test('shows a spinner until uncached conversation history is rendered', async ({
     markHistoryRequested = resolve
   })
 
-  await page.route('**/api/v1/**', async (route) => {
+  const snapshot = activitySnapshot({
+    id: 'tree-e2e-history',
+    title: 'E2E history conversation',
+    last_message: 'E2E history answer',
+    created_at: '2026-08-04T00:00:00Z',
+    updated_at: '2026-08-04T00:00:01Z',
+  })
+
+  await page.route(isApiRequest, async (route) => {
     const { pathname } = new URL(route.request().url())
     // Background tasks of the open conversation: none.
     if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
 
-    if (pathname === '/api/v1/sessions/tree-e2e-history') {
+    if (pathname === '/api/branches/tree-e2e-history/messages') {
       markHistoryRequested()
       await historyReleased
       await route.fulfill({
-        json: {
-          messages: [
-            {
-              id: 1,
-              role: 'user',
-              content: 'E2E history question',
-              created_at: '2026-08-04T00:00:00Z',
-            },
-            {
-              id: 2,
-              role: 'assistant',
-              content: 'E2E history answer',
-              model: 'e2e-model',
-              created_at: '2026-08-04T00:00:01Z',
-            },
-          ],
-        },
+        json: branchMessages('tree-e2e-history', 'tree_tree-e2e-history', [
+          nativeUserRow('tree-e2e-history', 1, 'E2E history question', {
+            parentNo: 0,
+            createdAt: '2026-08-04T00:00:00Z',
+          }),
+          nativeAssistantRow('tree-e2e-history', 2, 'E2E history answer', {
+            parentNo: 1,
+            model: 'e2e-model',
+            createdAt: '2026-08-04T00:00:01Z',
+          }),
+        ]),
       })
       return
     }
 
-    if (pathname === '/api/v1/sessions/tree-e2e-history/events') {
+    if (pathname === '/api/branches/tree-e2e-history/events') {
       await route.fulfill({
         contentType: 'text/event-stream',
         body: 'data: [DONE]\n\n',
@@ -50,18 +60,17 @@ test('shows a spinner until uncached conversation history is rendered', async ({
       return
     }
 
+    if (pathname === '/api/activity/stream') {
+      await route.fulfill({
+        contentType: 'text/event-stream',
+        body: activityStreamBody(snapshot),
+      })
+      return
+    }
+
     const responses: Record<string, unknown> = {
-      '/api/v1/sessions/activity': activitySnapshot({
-        id: 'tree-e2e-history',
-        title: 'E2E history conversation',
-        last_message: 'E2E history answer',
-        created_at: '2026-08-04T00:00:00Z',
-        updated_at: '2026-08-04T00:00:01Z',
-      }),
-      '/api/v1/models': [],
-      '/api/v1/providers': [],
-      '/api/v1/request-formats': { formats: [] },
-      '/api/v1/preferences': {},
+      ...baseApiResponses,
+      '/api/activity/list': snapshot,
     }
 
     await route.fulfill({ json: responses[pathname] ?? {} })
@@ -102,50 +111,45 @@ test('opens an uncached conversation with a finished run without bubble entrance
     created_at: '2026-08-04T00:00:00Z',
     updated_at: '2026-08-04T00:00:01Z',
     activity: {
-      version: 1,
       running: false,
       has_unread: false,
       unread_runs: [],
-      latest_run: { run_id: `run-${id}`, session_id: id, status: 'succeeded', final_message_id: 2 },
+      latest_run: { run_id: `run-${id}`, status: 'succeeded', final_message_id: 2 },
     },
   })
-  await page.route('**/api/v1/**', async (route) => {
+  const snapshot = activitySnapshot(session('tree-a'), session('tree-b'))
+  await page.route(isApiRequest, async (route) => {
     const { pathname } = new URL(route.request().url())
     // Background tasks of the open conversation: none.
     if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
-    const tree = pathname.match(/^\/api\/v1\/sessions\/(tree-[ab])$/)?.[1]
+    const tree = pathname.match(/^\/api\/branches\/(tree-[ab])\/messages$/)?.[1]
     if (tree) {
       await new Promise((resolve) => setTimeout(resolve, 200))
       await route.fulfill({
-        json: {
-          messages: [
-            {
-              id: 1,
-              role: 'user',
-              content: `${tree} question`,
-              created_at: '2026-08-04T00:00:00Z',
-            },
-            {
-              id: 2,
-              role: 'assistant',
-              content: `${tree} answer`,
-              model: 'e2e-model',
-              created_at: '2026-08-04T00:00:01Z',
-            },
-          ],
-        },
+        json: branchMessages(tree, `tree_${tree}`, [
+          nativeUserRow(tree, 1, `${tree} question`, {
+            parentNo: 0,
+            createdAt: '2026-08-04T00:00:00Z',
+          }),
+          nativeAssistantRow(tree, 2, `${tree} answer`, {
+            parentNo: 1,
+            model: 'e2e-model',
+            createdAt: '2026-08-04T00:00:01Z',
+          }),
+        ]),
       })
       return
     }
-    if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
     if (pathname.endsWith('/events'))
       return route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
+    if (pathname === '/api/activity/stream')
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: activityStreamBody(snapshot),
+      })
     const responses: Record<string, unknown> = {
-      '/api/v1/sessions/activity': activitySnapshot(session('tree-a'), session('tree-b')),
-      '/api/v1/models': [],
-      '/api/v1/providers': [],
-      '/api/v1/request-formats': { formats: [] },
-      '/api/v1/preferences': {},
+      ...baseApiResponses,
+      '/api/activity/list': snapshot,
     }
     await route.fulfill({ json: responses[pathname] ?? {} })
   })

@@ -145,7 +145,7 @@ func TestPGRestartMidRun(t *testing.T) {
 		} `json:"outcome"`
 	}
 	eventually(t, "B to read the run after the restart", func() bool {
-		code, body := b.do(http.MethodGet, "/runs/"+adm.Run, nil)
+		code, body := b.do(http.MethodGet, "/api/runs/"+adm.Run, nil)
 		return code == http.StatusOK && json.Unmarshal(body, &run) == nil
 	})
 	switch end.Type {
@@ -175,17 +175,17 @@ func TestPGRestartMidRun(t *testing.T) {
 	body := message(preset2, "stop me")
 	b.signal(syscall.SIGSTOP) // so that A claims the run
 	var second admission
-	a.call(http.MethodPost, "/branches/"+adm.Branch+"/messages", body, http.StatusAccepted, &second)
+	a.call(http.MethodPost, "/api/branches/"+adm.Branch+"/messages", body, http.StatusAccepted, &second)
 	reached(t, gate2)
 	b.signal(syscall.SIGCONT)
 	sn := a.follow(second.Exec, "")
 	sn.until(t, content)
-	b.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
+	b.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 	got := sn.toEndBy(t, time.Now().Add(testkit.Patience))
 	if end := got[len(got)-1]; end.Type != "RUN_FINISHED" {
 		t.Fatalf("the stop made on B ended A's run with %s", end.Raw)
 	}
-	b.call(http.MethodGet, "/runs/"+second.Run, nil, http.StatusOK, &run)
+	b.call(http.MethodGet, "/api/runs/"+second.Run, nil, http.StatusOK, &run)
 	if run.Outcome.Kind != "stopped" {
 		t.Fatalf("the stopped run's outcome is %q", run.Outcome.Kind)
 	}

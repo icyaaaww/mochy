@@ -29,7 +29,7 @@ describe('image upload transport', () => {
     setTransport({
       ...nativeTransport,
       adapter: async (config) => {
-        if (config.url?.includes('presign-upload')) {
+        if (config.url === '/api/files/presign-upload') {
           expect(config.headers.get('Authorization')).toBe('Bearer test-api-only')
           return reply(config, presign)
         }
@@ -61,12 +61,12 @@ describe('image upload transport', () => {
     setTransport({
       ...nativeTransport,
       adapter: async (config) => {
-        if (config.url?.includes('presign-upload')) return reply(config, presign)
+        if (config.url === '/api/files/presign-upload') return reply(config, presign)
         if (config.url === presign.upload_url) {
           progress(config, 75, 100)
           throw new Error('CORS failure')
         }
-        expect(config.url).toBe('/api/v1/files/upload-to-s3')
+        expect(config.url).toBe('/api/files/upload')
         progress(config, 30)
         progress(config, 50, 100)
         return reply(config, { s3_key: 'proxy.jpg' })
@@ -88,7 +88,7 @@ describe('image upload transport', () => {
       ...nativeTransport,
       adapter: async (config) => {
         urls.push(config.url!)
-        if (config.url?.includes('presign-upload')) return reply(config, presign)
+        if (config.url === '/api/files/presign-upload') return reply(config, presign)
         return new Promise((_resolve, reject) => {
           config.signal?.addEventListener?.('abort', () => reject(new axios.CanceledError()))
         })
@@ -99,7 +99,7 @@ describe('image upload transport', () => {
     await vi.waitFor(() => expect(urls).toContain(presign.upload_url))
     controller.abort()
     await rejected
-    expect(urls.some((url) => url.includes('upload-to-s3'))).toBe(false)
+    expect(urls.some((url) => url.includes('/api/files/upload'))).toBe(false)
   })
 
   it('preserves the backend rejection reason after both upload routes fail', async () => {
@@ -107,7 +107,7 @@ describe('image upload transport', () => {
     setTransport({
       ...nativeTransport,
       adapter: async (config) => {
-        if (config.url?.includes('presign-upload')) return reply(config, presign)
+        if (config.url === '/api/files/presign-upload') return reply(config, presign)
         if (config.url === presign.upload_url) throw new Error('Network failure')
         throw new AxiosError(
           'Request failed with status code 413',

@@ -1,29 +1,39 @@
 // Package httpapi serves the model REST API: channels, the catalog, the
-// model listing, route preview and capabilities for users, and the same
-// channel and catalog routes plus the keyring check for
-// admins under /admin. User routes act on Owner(principal); admin routes
-// pass identity.RequireAdmin and act on System. Authentication is
-// identity/httpmw's job; host mounts the handler behind it.
+// model listing, route preview, capabilities, model settings, channel probe
+// and balance for users, and the same channel and catalog routes plus the
+// keyring check and site-wide usage summary for admins under /admin. User
+// routes act on Owner(principal); admin routes pass identity.RequireAdmin
+// and act on System. Authentication is identity/httpmw's job; host mounts
+// the handler behind it.
 package httpapi
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 
 	"github.com/mochyai/mochy/internal/identity"
+	identityapp "github.com/mochyai/mochy/internal/identity/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
+	usageapp "github.com/mochyai/mochy/internal/usage/app"
 )
 
 // Services are the use cases the handlers call.
 type Services struct {
-	Channels *app.Channels
-	Catalog  *app.Catalog
-	Router   *app.Router
-	Remote   *app.Probe
-	Keyring  *app.KeyringCheck
-	Settings *app.Settings
+	Channels       *app.Channels
+	Catalog        *app.Catalog
+	Router         *app.Router
+	Remote         *app.Probe
+	Keyring        *app.KeyringCheck
+	Settings       *app.Settings
+	Balance        *usageapp.Balance
+	OfficialModels []string
+	SiteStats      *usageapp.SiteStats
+	Directory      *identityapp.Directory
+	Clock          kernel.Clock
+	Log            *slog.Logger
 }
 
 // caller is the authenticated principal and the scope a route acts on.
@@ -54,26 +64,79 @@ func adminScope(ctx context.Context) (caller, error) {
 	return caller{owner: p.Owner, scope: domain.SystemScope()}, nil
 }
 
-// Handler returns the model routes. It registers nothing globally; host
-// mounts it.
-func Handler(s Services) http.Handler {
-	mux := http.NewServeMux()
+func officialModelSet(keys []string) map[string]bool {
+	out := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out
+}
+
+// Register adds the model routes to mux.
+func Register(mux *http.ServeMux, s Services) {
+	log := s.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	official := officialModelSet(s.OfficialModels)
 	for _, g := range []struct {
 		prefix string
 		scope  scopeFunc
-	}{{"", userScope}, {"/admin", adminScope}} {
-		ch := channelRoutes{svc: s.Channels, remote: s.Remote, scope: g.scope}
+		user   bool
+	}{{"", userScope, true}, {"/admin", adminScope, false}} {
+		ch := channelRoutes{
+			svc:      s.Channels,
+			catalog:  s.Catalog,
+			settings: s.Settings,
+			balance:  s.Balance,
+			remote:   s.Remote,
+			scope:    g.scope,
+			user:     g.user,
+			log:      log,
+		}
 		ch.register(mux, g.prefix+"/channels")
-		cat := catalogRoutes{svc: s.Catalog, scope: g.scope}
+		cat := catalogRoutes{
+			svc:      s.Catalog,
+			channels: s.Channels,
+			settings: s.Settings,
+			official: official,
+			scope:    g.scope,
+			user:     g.user,
+			log:      log,
+		}
 		cat.register(mux, g.prefix+"/catalog")
 	}
-	models := modelRoutes{catalog: s.Catalog, router: s.Router}
-	models.register(mux)
-	if s.Settings != nil {
-		rp := routingPolicyRoutes{svc: s.Settings}
-		rp.register(mux)
+	models := modelRoutes{
+		catalog:  s.Catalog,
+		channels: s.Channels,
+		settings: s.Settings,
+		router:   s.Router,
+		official: official,
+		log:      log,
 	}
-	admin := adminRoutes{keyring: s.Keyring}
+	models.register(mux)
+	if s.Remote != nil {
+		probe := probeRoutes{
+			remote:   s.Remote,
+			channels: s.Channels,
+			settings: s.Settings,
+			log:      log,
+		}
+		probe.register(mux)
+	}
+	if s.Settings != nil {
+		settingsRoutes{settings: s.Settings, log: log}.register(mux)
+		routingPolicyRoutes{svc: s.Settings, log: log}.register(mux)
+	}
+	admin := adminRoutes{keyring: s.Keyring, log: log}
 	admin.register(mux)
-	return mux
+	if s.SiteStats != nil {
+		usageRoutes{
+			stats:     s.SiteStats,
+			directory: s.Directory,
+			catalog:   s.Catalog,
+			clock:     s.Clock,
+			log:       log,
+		}.register(mux)
+	}
 }

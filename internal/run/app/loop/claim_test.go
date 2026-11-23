@@ -11,11 +11,12 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/store"
 )
 
-// boundaryRecorder records the boundary of each Claimable call, and of
-// those that found items. The claim itself is the loop's own write: it
-// claims at the boundary its Claimable read.
+// boundaryRecorder records the boundary of each Claimable / ClaimableAt call,
+// and of those that found items. The claim itself is the loop's own write: it
+// claims at the boundary its read saw.
 type boundaryRecorder struct {
 	app.InputSource
 	mu    sync.Mutex
@@ -23,14 +24,24 @@ type boundaryRecorder struct {
 	found []inboxdomain.Boundary
 }
 
-func (r *boundaryRecorder) Claimable(ctx context.Context, b kernel.BranchID, at inboxdomain.Boundary) ([]inboxdomain.Item, error) {
-	items, err := r.InputSource.Claimable(ctx, b, at)
+func (r *boundaryRecorder) record(at inboxdomain.Boundary, items []inboxdomain.Item) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.read = append(r.read, at)
 	if len(items) > 0 {
 		r.found = append(r.found, at)
 	}
+}
+
+func (r *boundaryRecorder) Claimable(ctx context.Context, b kernel.BranchID, at inboxdomain.Boundary) ([]inboxdomain.Item, error) {
+	items, err := r.InputSource.Claimable(ctx, b, at)
+	r.record(at, items)
+	return items, err
+}
+
+func (r *boundaryRecorder) ClaimableAt(sn store.Snapshot, b kernel.BranchID, at inboxdomain.Boundary) ([]inboxdomain.Item, error) {
+	items, err := r.InputSource.ClaimableAt(sn, b, at)
+	r.record(at, items)
 	return items, err
 }
 

@@ -112,8 +112,24 @@ func (s Stores) endIn(ctx context.Context, l *actapp.Listing, p RunEndPlan) erro
 	if err != nil {
 		return err
 	}
+	deliveredTo := kernel.BranchID("")
+	if origin != nil && root.Parent() == origin.Parent {
+		deliveredTo = origin.ParentBranch
+	} else if r.Lineage.Parent != nil {
+		parent, err := s.Exec.GetIn(ctx, es, root.Parent())
+		if err != nil {
+			return err
+		}
+		deliveredTo = parent.Placement().Branch
+	}
+	// The report is written for the branch that reads it: the delegating
+	// call's, else the origin's.
+	reader := deliveredTo
+	if reader == "" && origin != nil {
+		reader = origin.ParentBranch
+	}
 	if r.Lineage.Parent != nil || origin != nil {
-		if report, err = s.subagentReport(ctx, l, r, o); err != nil {
+		if report, err = s.subagentReport(ctx, l, r, reader, o); err != nil {
 			return err
 		}
 		result = execdomain.ResultRef{Inline: []byte(report), Ref: string(last)}
@@ -129,22 +145,14 @@ func (s Stores) endIn(ctx context.Context, l *actapp.Listing, p RunEndPlan) erro
 			return err
 		}
 	}
-	if origin != nil {
-		deliveredTo := kernel.BranchID("")
-		if root.Parent() == origin.Parent {
-			deliveredTo = origin.ParentBranch
-		} else if r.Lineage.Parent != nil {
-			parent, err := s.Exec.GetIn(ctx, es, root.Parent())
-			if err != nil {
-				return err
-			}
-			deliveredTo = parent.Placement().Branch
+	if origin != nil && deliveredTo != origin.ParentBranch {
+		key := inboxdomain.IdempotencyKey(string(r.ID) + ":" + string(origin.ParentBranch))
+		text := func() (string, error) { return report, nil }
+		if reader != origin.ParentBranch {
+			text = func() (string, error) { return s.subagentReport(ctx, l, r, origin.ParentBranch, o) }
 		}
-		if deliveredTo != origin.ParentBranch {
-			key := inboxdomain.IdempotencyKey(string(r.ID) + ":" + string(origin.ParentBranch))
-			if err := s.queueBackgroundReport(ctx, l, root, origin.ParentBranch, o, key, func() (string, error) { return report, nil }); err != nil {
-				return err
-			}
+		if err := s.queueBackgroundReport(ctx, l, root, origin.ParentBranch, o, key, text); err != nil {
+			return err
 		}
 	}
 	ev := domain.RunEnded{Run: r.ID, Owner: r.Owner, Branch: r.Branch, Kind: r.Kind}

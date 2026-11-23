@@ -52,7 +52,7 @@ func TestForegroundChildrenJoinAfterOneCompletesAndOneStops(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		p.call(http.MethodPost, "/v1/executions/"+pending+"/cancel", nil, http.StatusOK, nil)
+		p.call(http.MethodPost, "/api/executions/"+pending+"/cancel", nil, http.StatusOK, nil)
 		ended := awaitFrame(t, stream, "parent completion", func(f frame) bool { return f.typ() == "RUN_FINISHED" })
 		counts := map[string]int{}
 		for _, f := range ended {

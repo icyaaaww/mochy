@@ -20,17 +20,15 @@ type UseCases struct {
 	AckRuns    *app.AckRuns
 }
 
-// Handler serves the activity routes. The request ctx must carry the
+// Register adds the activity routes to mux. The request ctx must carry the
 // Principal identity's middleware put there.
-func Handler(u UseCases) http.Handler {
+func Register(mux *http.ServeMux, u UseCases) {
 	h := handler{u}
-	mux := http.NewServeMux()
 	mux.HandleFunc("GET /activity/list", h.list)
 	mux.HandleFunc("GET /activity/search", h.search)
 	mux.HandleFunc("POST /activity/branches/{id}/read", h.read)
 	mux.HandleFunc("POST /activity/branches/{id}/unread", h.unread)
 	mux.HandleFunc("POST /activity/trees/{id}/ack", h.ack)
-	return mux
 }
 
 type handler struct{ u UseCases }

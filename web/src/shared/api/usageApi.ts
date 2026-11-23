@@ -24,7 +24,7 @@ export interface UsageSummaryParams {
 // Fetch admin-only per-(user, model) usage cells. Backend returns 403 for
 // non-admins. The caller rolls these up by user or by model for display.
 export const getUsageSummary = async (params: UsageSummaryParams = {}): Promise<UsageCell[]> => {
-  const response = await chatApiClient.get<UsageCell[]>('/api/v1/usage/summary', {
+  const response = await chatApiClient.get<UsageCell[]>('/api/admin/usage/summary', {
     params: {
       ...(params.from ? { from: params.from } : {}),
       ...(params.to ? { to: params.to } : {}),

@@ -273,3 +273,31 @@ func TestOffMountsNothing(t *testing.T) {
 		t.Fatalf("off = %d", w.Code)
 	}
 }
+
+// On a server that is its own only machine (the desktop) nothing can pair:
+// the paired list is empty and the pairing, rename and revoke routes are absent.
+func TestHostOnlyServer(t *testing.T) {
+	f := newFixture(t, app.PairingConfig{})
+	mux := http.NewServeMux()
+	machines.Register(mux, kit.Services{Machines: kit.Machines{Service: f.svc, HostOnly: true}})
+	f.h = mux
+	id, err := f.svc.RegisterLocal(t.Context(), "alice", "install1", domain.Metadata{Hostname: "mac", OS: "darwin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct{ Machines []view }
+	if code := f.do(t, http.MethodGet, "/v1/machines", "alice", nil, &list); code != http.StatusOK || len(list.Machines) != 0 {
+		t.Fatalf("paired list = %d %+v; want empty", code, list)
+	}
+	for _, r := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/machines/install"},
+		{http.MethodGet, "/v1/machines/pair/ABCD-EFGH"},
+		{http.MethodPost, "/v1/machines/pair/confirm"},
+		{http.MethodPatch, "/v1/machines/" + string(id)},
+		{http.MethodDelete, "/v1/machines/" + string(id)},
+	} {
+		if code := f.do(t, r.method, r.path, "alice", map[string]string{"name": "x"}, nil); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s %s = %d; want it absent", r.method, r.path, code)
+		}
+	}
+}

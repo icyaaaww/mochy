@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -207,25 +206,4 @@ func rejection(err error) string {
 		return "access denied"
 	}
 	return "invalid path"
-}
-
-// putGranted stores the body of an upload the plan granted, over whatever
-// the path held.
-func (d *deps) putGranted(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, d.maxSize)
-	_, err := d.space.PutGranted(r.Context(), r.PathValue("grant"), r.Header.Get("Content-Type"), r.Body)
-	switch {
-	case errors.Is(err, filesapp.ErrBadGrant):
-		http.Error(w, "invalid or expired upload URL", http.StatusForbidden)
-	case errors.Is(err, filesdomain.ErrTooLarge), errors.As(err, new(*http.MaxBytesError)):
-		http.Error(w, fmt.Sprintf("file too large: max %d bytes", d.maxSize), http.StatusRequestEntityTooLarge)
-	case errors.Is(err, io.ErrUnexpectedEOF):
-		// The client went away mid-body: nothing was stored, and it is not a fault here.
-		http.Error(w, "incomplete upload", http.StatusBadRequest)
-	case err != nil:
-		d.log.ErrorContext(r.Context(), "compat/cloudspace: granted upload", "err", err)
-		http.Error(w, "upload failed", http.StatusInternalServerError)
-	default:
-		w.WriteHeader(http.StatusOK)
-	}
 }

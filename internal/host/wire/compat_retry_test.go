@@ -80,6 +80,22 @@ func TestCompatRetriesOnTheChannel(t *testing.T) {
 	})
 }
 
+// untilCustom reads frames until the first CUSTOM frame with the given name.
+func untilCustom(s *oldStream, name string) []frame {
+	s.t.Helper()
+	var fs []frame
+	for {
+		f, ok := s.next()
+		if !ok {
+			s.t.Fatalf("stream ended before CUSTOM %s: %v", name, types(fs))
+		}
+		fs = append(fs, f)
+		if f.typ() == "CUSTOM" && f.ev["name"] == name {
+			return fs
+		}
+	}
+}
+
 // Old TestSwitchChannelDuringRetries over the real services: a
 // switch-now while the run waits to retry its channel moves it to the next
 // at once; the old provider_fallback says the user switched, without the
@@ -93,7 +109,7 @@ func TestCompatSwitchNowCutsTheWait(t *testing.T) {
 		p.configure(a)
 		p.addChannel(b, "second")
 		live := p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-switch", "", "go")))
-		seen := live.until("CUSTOM")
+		seen := untilCustom(live, "run_retry")
 		retry := customsOf(seen, "run_retry")
 		if len(retry) != 1 || retry[0]["switchable"] != true {
 			t.Fatalf("frames %v", types(seen))
@@ -134,7 +150,7 @@ func TestCompatSwitchNowReachesAnotherProcess(t *testing.T) {
 		holder.configure(a)
 		holder.addChannel(b, "second")
 		live := holder.open(holder.request(http.MethodPost, "/api/v1/chat", holder.chat("run-peer", "", "go")))
-		seen := live.until("CUSTOM")
+		seen := untilCustom(live, "run_retry")
 		retry := customsOf(seen, "run_retry")
 		if len(retry) != 1 {
 			t.Fatalf("frames %v", types(seen))

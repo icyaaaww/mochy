@@ -7,8 +7,10 @@ const props = withDefaults(
     activeView: 'conversations' | 'cloud-space' | 'containers'
     settingsActive?: boolean
     orientation?: 'vertical' | 'horizontal'
+    showCloudSpace?: boolean
+    showContainers?: boolean
   }>(),
-  { orientation: 'vertical' }
+  { orientation: 'vertical', showCloudSpace: true, showContainers: true }
 )
 
 const emit = defineEmits<{
@@ -16,18 +18,32 @@ const emit = defineEmits<{
   (e: 'settings'): void
 }>()
 
-const items = [
+const allItems = [
   { view: 'conversations' as const, icon: MessageSquare, label: '消息' },
   { view: 'cloud-space' as const, icon: Cloud, label: '云空间' },
   { view: 'containers' as const, icon: Server, label: '容器' },
 ]
 
-const activeIndex = computed(() => items.findIndex((i) => i.view === props.activeView))
+const items = computed(() =>
+  allItems.filter((item) => {
+    if (item.view === 'cloud-space') return props.showCloudSpace
+    if (item.view === 'containers') return props.showContainers
+    return true
+  })
+)
+
+const activeIndex = computed(() => {
+  const index = items.value.findIndex((i) => i.view === props.activeView)
+  return index >= 0 ? index : 0
+})
 // Item offset = h-10(40px) + gap-1(4px) = 44px
 const itemOffset = 44
 
-// Mobile bottom tab bar: section switches + settings as a single 4-item row.
-const tabs = [...items, { view: 'settings' as const, icon: Settings, label: '设置' }]
+// Mobile bottom tab bar: visible section switches + settings in one row.
+const tabs = computed(() => [
+  ...items.value,
+  { view: 'settings' as const, icon: Settings, label: '设置' },
+])
 const isTabActive = (view: string) =>
   view === 'settings' ? !!props.settingsActive : !props.settingsActive && props.activeView === view
 </script>
@@ -55,6 +71,7 @@ const isTabActive = (view: string) =>
   <nav v-else class="flex flex-col items-center py-1 gap-1 h-full relative">
     <!-- Sliding highlight background -->
     <div
+      data-testid="nav-slide"
       class="absolute left-0 w-10 h-10 rounded-xl bg-tint-nav nav-slide"
       :class="{ 'is-away': settingsActive }"
       :style="{ top: '4px', transform: `translateY(${activeIndex * itemOffset}px)` }"

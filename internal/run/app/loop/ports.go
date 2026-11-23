@@ -2,14 +2,17 @@ package loop
 
 import (
 	"context"
-	modelapp "github.com/mochyai/mochy/internal/model/app"
-	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"io"
 
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -20,12 +23,12 @@ type HistoryReader interface {
 	ReadMessages(ctx context.Context, b kernel.BranchID) (convapp.History, error)
 }
 
-// InputSource is inbox's store: Claimable returns b's unclaimed items
-// claimable at a boundary, in Seq order, outside a Tx; ClaimInputs checks
-// them again inside one. Claimed returns the items run claimed, in Seq
-// order.
+// InputSource is inbox's store: Claimable and ClaimableAt return b's unclaimed
+// items claimable at a boundary, in Seq order; ClaimInputs checks them again
+// inside a writer Tx. Claimed returns the items run claimed, in Seq order.
 type InputSource interface {
 	Claimable(ctx context.Context, b kernel.BranchID, at inboxdomain.Boundary) ([]inboxdomain.Item, error)
+	ClaimableAt(sn store.Snapshot, b kernel.BranchID, at inboxdomain.Boundary) ([]inboxdomain.Item, error)
 	Claimed(ctx context.Context, run kernel.RunID) ([]inboxdomain.Item, error)
 }
 
@@ -37,24 +40,33 @@ type SettlementReader interface {
 	ReadResult(ctx context.Context, exec kernel.ExecID, kind tool.DeferKind) (domain.Settlement, error)
 }
 
-// Toolbox is the tools a selection resolves to.
-type Toolbox struct {
-	Tools  []toolrt.Tool
-	Traits map[string]tool.Traits
+// ToolCatalog queries the in-process registry for content-addressed tool
+// snapshots and traits, and aborts local background calls whose handover did
+// not commit; satisfied by tools' Catalog.
+type ToolCatalog interface {
+	Select(owner kernel.OwnerID, sel tool.Selection) ([]wire.ToolSnapshot, map[string]tool.Traits)
+	Snapshot(name string) (wire.ToolSnapshot, bool)
+	AbortDetached(exec kernel.ExecID)
 }
 
-// ToolCatalog queries the in-process registry and aborts local background
-// calls whose handover did not commit, satisfied by tools' Catalog; one
-// Selection gives the same tools in every process.
-type ToolCatalog interface {
-	Describe(sel tool.Selection) ([]toolrt.Tool, map[string]tool.Traits)
-	AbortDetached(exec kernel.ExecID)
+// LiveCatalog reads live saved-agent presets (on a shared read snapshot or
+// writer Tx) and live skill catalogs/bodies for the Reconciler. Satisfied by
+// agent/app.LiveCatalog.
+type LiveCatalog interface {
+	ListPresetsAt(sn store.Snapshot, owner kernel.OwnerID) ([]wire.PresetSummary, error)
+	ListSkills(ctx context.Context, owner kernel.OwnerID, allowlist []string) ([]wire.SkillSummary, error)
+	LoadSkills(ctx context.Context, owner kernel.OwnerID, allowlist, names []string) ([]agentapp.LoadedSkill, error)
+}
+
+// CloudSpace returns the persistent cloud-space UUID for owner when cloud
+// space is enabled on this deployment. Satisfied by files/app.Space.
+type CloudSpace interface {
+	SpaceID(ctx context.Context, owner kernel.OwnerID) (string, error)
 }
 
 // WorldResolver is environment's ResolveWorld, called once per round that
 // has ordinary calls, after CommitRound. Its ErrNoFocus means the branch
-// has no world, and its *ErrAwaitingApproval that the mount awaits the
-// user's approval of the machine.
+// has no world.
 type WorldResolver interface {
 	Do(ctx context.Context, b kernel.BranchID) (execenv.World, error)
 }

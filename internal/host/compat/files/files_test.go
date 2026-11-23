@@ -23,8 +23,11 @@ var now = time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
 
 // fakeStore records the declaration or upload it was given.
 type fakeStore struct {
-	got filesdomain.Declared
-	up  filesapp.UploadRequest
+	got       filesdomain.Declared
+	namedDir  string
+	namedName string
+	namedType string
+	up        filesapp.UploadRequest
 }
 
 func (f *fakeStore) Presign(_ context.Context, o kernel.OwnerID, d filesdomain.Declared) (filesapp.Presigned, error) {
@@ -37,6 +40,16 @@ func (f *fakeStore) Presign(_ context.Context, o kernel.OwnerID, d filesdomain.D
 	h.Set("X-Blob-Sha256", d.Hash.String())
 	return filesapp.Presigned{Key: "u/" + string(o) + "/images/uploaded/x.png",
 		Signed: filesapp.Signed{URL: "/api/blob/k?sig=s", Headers: h, ExpiresAt: now.Add(15 * time.Minute)}}, nil
+}
+
+func (f *fakeStore) PresignNamed(_ context.Context, o kernel.OwnerID, dir, name, mediaType string) (filesapp.Presigned, error) {
+	f.namedDir, f.namedName, f.namedType = dir, name, mediaType
+	h := http.Header{}
+	if mediaType != "" {
+		h.Set("Content-Type", mediaType)
+	}
+	return filesapp.Presigned{Key: filesdomain.NamedKey(o, dir, name),
+		Signed: filesapp.Signed{URL: "/api/blob/named?sig=s", Headers: h, ExpiresAt: now.Add(15 * time.Minute)}}, nil
 }
 
 func (f *fakeStore) Upload(_ context.Context, r filesapp.UploadRequest) (filesapp.ObjectMeta, error) {
@@ -99,5 +112,16 @@ func TestPresign(t *testing.T) {
 	}
 	if f.got.Name != "my_pic.png" || f.got.Size != 3 || f.got.MediaType != "application/octet-stream" {
 		t.Fatalf("declared %+v", f.got)
+	}
+
+	// Unmeasured presign (no size or sha256) succeeds even with space == nil
+	// (desktop with DisableCloudSpace).
+	fn := &fakeStore{}
+	code, out = presign(t, fn, `{"filename":"../pic.png","content_type":"image/png"}`)
+	if code != http.StatusOK || out["upload_url"] != "/api/blob/named?sig=s" || out["s3_key"] != "u/u1/pic.png" {
+		t.Fatalf("unmeasured presign = %d %v", code, out)
+	}
+	if fn.namedName != "pic.png" || fn.namedType != "image/png" {
+		t.Fatalf("named presign args = (%q, %q, %q)", fn.namedDir, fn.namedName, fn.namedType)
 	}
 }

@@ -53,6 +53,7 @@ func TestRollbackCompat(t *testing.T) {
 	machines := machinesConfig(t, 120)
 
 	old := startServerBin(t, prev, "previous", dsn, filepath.Join(dir, "previous"), machines...)
+	old.preAPI = isPreAPI(old)
 	preset := old.configure(up)
 	first := old.newTree(preset, "hi")
 	old.follow(first.Exec, "").toEnd(t)
@@ -71,6 +72,7 @@ func TestRollbackCompat(t *testing.T) {
 	cur.terminate()
 
 	back := startServerBin(t, prev, "rolled back", dsn, filepath.Join(dir, "back"), machines...)
+	back.preAPI = isPreAPI(back)
 	if got := texts(back.history(first.Branch)); got != "hi|one|again|two" {
 		t.Fatalf("after the rollback the history reads %q", got)
 	}
@@ -232,6 +234,13 @@ func redeemTicket(t *testing.T, addr, ticket string) int {
 	}
 	resp.Body.Close()
 	return resp.StatusCode
+}
+
+// isPreAPI reports whether p predates the unified /api/ mount of native routes
+// (which also added /api/capabilities).
+func isPreAPI(p *proc) bool {
+	code, _ := p.do(http.MethodGet, "/api/capabilities", nil)
+	return code == http.StatusNotFound
 }
 
 // machineIDs lists the ids of the user's machines.

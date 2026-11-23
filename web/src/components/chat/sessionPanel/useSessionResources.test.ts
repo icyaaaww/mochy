@@ -59,7 +59,7 @@ describe('useSessionResources', () => {
   it("lists the branch's running tasks and sub-agents from the live task list", async () => {
     render()
     await flushPromises()
-    expect(get).toHaveBeenCalledWith('/api/v1/sessions/thread-1/tasks')
+    expect(get).toHaveBeenCalledWith('/api/trees/tree-1/tasks')
     expect(state.running.value.map((r) => r.title)).toEqual(['查日志', 'bun run build'])
     expect(state.ended.value).toEqual([])
   })
@@ -89,7 +89,7 @@ describe('useSessionResources', () => {
     const item = state.running.value.find((r) => r.kind === 'task')!
     void state.stop(item)
     await flushPromises()
-    expect(post).toHaveBeenCalledWith('/api/v1/sessions/thread-1/tasks/t1/cancel')
+    expect(post).toHaveBeenCalledWith('/api/trees/tree-1/tasks/t1/cancel')
     expect(state.running.value.find((r) => r.key === item.key)?.stopping).toBe(true)
     get.mockResolvedValue({ data: { tasks: [task({ id: 't1', status: 'cancelled' })] } })
     finish({ data: task({ id: 't1', status: 'cancelled' }) })

@@ -5,11 +5,14 @@ import (
 	"net/http"
 
 	"github.com/cloudwego/eino-ext/components/model/openrouter"
+	openaiacl "github.com/cloudwego/eino-ext/libs/acl/openai"
 	einomodel "github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/domain"
 )
 
 // openRouter is the OpenRouter row (old formatFactories "openrouter"): its
@@ -17,8 +20,11 @@ import (
 var openRouter = format{
 	newClient: newOpenRouter,
 	slot:      egress.AuthSlot{Header: "Authorization", Prefix: "Bearer "},
+	found:     openRouterFound,
 }
 
+// newOpenRouter builds an OpenRouter client; a search request carries the
+// web plugin, whatever the params say.
 func newOpenRouter(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
 	c := &openrouter.Config{
 		APIKey:     egress.PlaceholderKey,
@@ -39,10 +45,25 @@ func newOpenRouter(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (e
 	for k, v := range cfg.Params {
 		extra[k] = v
 	}
+	if cfg.Search != nil {
+		extra["plugins"] = []any{map[string]any{"id": "web"}}
+	}
 	if len(extra) > 0 {
 		c.ExtraFields = extra
 	}
 	return openrouter.NewChatModel(ctx, c)
+}
+
+// openRouterFound is what a reply's web search found: the pages its
+// url_citation annotations cite, the cited text as the snippet.
+func openRouterFound(m *schema.Message) app.SearchFound {
+	var found app.SearchFound
+	for _, a := range openaiacl.GetAnnotations(m) {
+		if c := a.URLCitation; a.Type == "url_citation" && c != nil && c.URL != "" {
+			found.Hits = append(found.Hits, domain.SearchHit{Title: c.Title, URL: c.URL, Snippet: c.Content})
+		}
+	}
+	return found
 }
 
 // openRouterReasoning is the reasoning field for cfg (old openRouterAdapter):

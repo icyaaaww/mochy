@@ -62,6 +62,6 @@ internal/service/branch_test.go#TestBranchLeafOpensTheNewestEntryBelow	conversat
 internal/service/conversation_import_test.go#TestConversationImportServiceRateLimitsPerUser	conversation	internal/conversation/app/import_test.go#TestImportRateLimit	ported; the new test names it as its source
 internal/service/inbox_test.go#TestInboxDeleteSessionDropsPending	inbox	internal/inbox/app/withdraw_test.go#TestWithdrawBranchIn	ported; the new test names it as its source
 internal/service/question_events_test.go#TestQuestionRegistryReconnectRestartsAwayWindow	inbox	internal/inbox/domain/presence_test.go#TestRestartGivesFullWindow	ported; the new test names it as its source
-internal/service/subagent_tool_test.go#TestAgentToolDescriptionListsDescribedPresets	agent	internal/agent/app/catalog_test.go#TestResolveFreezesTheDelegationCatalog	ported; the new test names it as its source
+internal/service/subagent_tool_test.go#TestAgentToolDescriptionListsDescribedPresets	agent	internal/agent/app/live_catalog_test.go#TestLiveCatalogListPresetsAt	ported; saved-agent catalog moved from admission freeze to live Epoch/Delta context
 internal/userlimit/limiter_test.go#TestLimiterIsPerUserAndResetsAfterWindow	conversation	internal/conversation/app/import_test.go#TestImportRateLimit	ported; the new test names it as its source
 internal/data/branch_origin_test.go#TestActivitySnapshotCarriesBranchOrigin	activity	internal/activity/data/entries_test.go#TestActivitySnapshotCarriesBranchOrigin	ported under the same name

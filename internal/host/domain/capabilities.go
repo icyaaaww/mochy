@@ -2,7 +2,8 @@ package domain
 
 // Optional says which optional backends are configured.
 type Optional struct {
-	WebSearch bool
+	WebSearch  bool
+	CloudSpace bool
 }
 
 // Capabilities are the deployment-level facts the frontend reads. They are
@@ -13,6 +14,7 @@ type Capabilities struct {
 	Sandboxes     []SandboxProviderID
 	WebSearch     bool
 	BlobPublicURL bool // blob signed URLs reachable from the public internet
+	CloudSpace    bool
 }
 
 // DeriveCapabilities is pure; the sandboxes are the plan's.
@@ -27,5 +29,6 @@ func DeriveCapabilities(plan DeploymentPlan, opt Optional) Capabilities {
 		Sandboxes:     sb,
 		WebSearch:     opt.WebSearch,
 		BlobPublicURL: plan.Blob == BlobS3 && plan.Cfg.PresignEndpoint != "",
+		CloudSpace:    opt.CloudSpace,
 	}
 }

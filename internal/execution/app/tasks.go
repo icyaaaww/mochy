@@ -33,6 +33,8 @@ type TaskView struct {
 	// CancelRequestedAt is when a stop was recorded: a task still running
 	// shows as stopping.
 	CancelRequestedAt *time.Time `json:"cancel_requested_at,omitempty"`
+	// Rounds is a sub-agent task's model rounds ended so far.
+	Rounds int `json:"rounds,omitempty"`
 }
 
 // TaskRunning is the status of a task that has not ended.
@@ -68,11 +70,18 @@ func (t Task) View() TaskView {
 func (s *Service) Tasks(ctx context.Context, p kernel.Principal, tree kernel.TreeID) (out []TaskView, err error) {
 	err = s.do(ctx, func(u Unit) error {
 		ts, err := u.Runs().Tasks(ctx, p.Owner, tree)
+		if err != nil {
+			return err
+		}
 		out = out[:0]
 		for _, t := range ts {
-			out = append(out, t.View())
+			v, err := s.viewOf(ctx, u, t)
+			if err != nil {
+				return err
+			}
+			out = append(out, v)
 		}
-		return err
+		return nil
 	})
 	return out, err
 }
@@ -80,11 +89,8 @@ func (s *Service) Tasks(ctx context.Context, p kernel.Principal, tree kernel.Tre
 // Task is one task of tree for p; anything else, a foreground execution
 // included, is ErrTaskNotFound.
 func (s *Service) Task(ctx context.Context, p kernel.Principal, tree kernel.TreeID, id kernel.ExecID) (TaskView, error) {
-	t, err := s.task(ctx, id, func(t Task) bool { return t.listed(p.Owner, tree) })
-	if err != nil {
-		return TaskView{}, err
-	}
-	return t.View(), nil
+	_, v, err := s.taskView(ctx, id, func(t Task) bool { return t.listed(p.Owner, tree) })
+	return v, err
 }
 
 func (t Task) listed(o kernel.OwnerID, tree kernel.TreeID) bool {
@@ -99,38 +105,36 @@ const taskStopWait = 5 * time.Second
 // then: still running when it has not ended. A repeated stop returns the
 // state it finds. The stop is recorded even when the wait runs out.
 func (s *Service) StopTask(ctx context.Context, p kernel.Principal, tree kernel.TreeID, id kernel.ExecID) (TaskView, error) {
-	t, err := s.stopTask(ctx, p.Owner, id, domain.UserStop, func(t Task) bool { return t.listed(p.Owner, tree) })
-	if err != nil {
-		return TaskView{}, err
-	}
-	return t.View(), nil
+	_, v, err := s.stopTask(ctx, p.Owner, id, domain.UserStop, func(t Task) bool { return t.listed(p.Owner, tree) })
+	return v, err
 }
 
 // stopTask cancels id for r when listed accepts its task and waits for its
-// end; the task it returns is the last one read.
-func (s *Service) stopTask(ctx context.Context, o kernel.OwnerID, id kernel.ExecID, r domain.CancelReason, listed func(Task) bool) (Task, error) {
+// end; the task and view it returns are read together in one final transaction.
+func (s *Service) stopTask(ctx context.Context, o kernel.OwnerID, id kernel.ExecID, r domain.CancelReason, listed func(Task) bool) (Task, TaskView, error) {
 	wake, cancel := s.d.Tail.Subscribe(ctx, ExecTopic(id))
 	defer cancel()
 	t, err := s.task(ctx, id, listed)
 	if err != nil {
-		return Task{}, err
+		return Task{}, TaskView{}, err
 	}
 	if _, err := s.Cancel(ctx, CancelCmd{Owner: o, ID: id, Reason: r}); err != nil {
-		return Task{}, err
+		return Task{}, TaskView{}, err
 	}
 	wctx, done := context.WithTimeout(ctx, taskStopWait)
 	defer done()
 	for !t.Exec.IsEnded() && s.sleep(wctx, wake) {
 		if t, err = s.task(ctx, id, listed); err != nil {
-			return Task{}, err
+			return Task{}, TaskView{}, err
 		}
 	}
-	return s.task(ctx, id, listed)
+	return s.taskView(ctx, id, listed)
 }
 
 // task reads id's task, ErrTaskNotFound unless listed accepts it.
 func (s *Service) task(ctx context.Context, id kernel.ExecID, listed func(Task) bool) (t Task, err error) {
 	err = s.do(ctx, func(u Unit) error {
+		t = Task{}
 		t, err = u.Runs().Task(ctx, id)
 		if errors.Is(err, ErrNotFound) || err == nil && !listed(t) {
 			return fmt.Errorf("%w: %s", ErrTaskNotFound, id)
@@ -138,4 +142,91 @@ func (s *Service) task(ctx context.Context, id kernel.ExecID, listed func(Task) 
 		return err
 	})
 	return t, err
+}
+
+// taskView reads id's task and its view (including completed rounds for
+// sub-agent runs) in one transaction.
+func (s *Service) taskView(ctx context.Context, id kernel.ExecID, listed func(Task) bool) (t Task, v TaskView, err error) {
+	err = s.do(ctx, func(u Unit) error {
+		t, v = Task{}, TaskView{}
+		t, err = u.Runs().Task(ctx, id)
+		if errors.Is(err, ErrNotFound) || err == nil && !listed(t) {
+			return fmt.Errorf("%w: %s", ErrTaskNotFound, id)
+		}
+		if err != nil {
+			return err
+		}
+		v, err = s.viewOf(ctx, u, t)
+		return err
+	})
+	return t, v, err
+}
+
+// viewOf builds the TaskView of t, populating completed model rounds for
+// background sub-agent runs from persisted chunks (plus any unflushed
+// in-process chunks) without subscribing or waiting.
+func (s *Service) viewOf(ctx context.Context, u Unit, t Task) (TaskView, error) {
+	v := t.View()
+	if t.Exec.Kind() != domain.KindRun || u.Stream() == nil {
+		return v, nil
+	}
+	n, err := s.streamRounds(ctx, u.Stream(), t.Exec.ID())
+	if err != nil {
+		return TaskView{}, err
+	}
+	v.Rounds = n
+	return v, nil
+}
+
+// streamRounds counts completed model rounds on stream id up to its current
+// tail directly from the store (and any unflushed in-process chunks in the
+// LiveHub) without subscribing or blocking. A purged/missing stream has 0.
+func (s *Service) streamRounds(ctx context.Context, log StreamLog, id kernel.ExecID) (int, error) {
+	dh, err := log.Head(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	live := s.hub.After(id, kernel.Cursor{Gen: dh.Gen, Offset: dh.Tail})
+	h := dh.Advance(live)
+	if h.Tail == 0 {
+		return 0, nil
+	}
+	from := h.RoundStart(h.Tail + 1)
+	n := 0
+	for cur := from; cur <= dh.Tail; {
+		cs, err := log.ReadRange(ctx, id, cur, s.d.ReadBatch)
+		if errors.Is(err, ErrNotFound) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		if len(cs) == 0 {
+			break
+		}
+		advanced := false
+		for _, c := range cs {
+			if c.Seq > dh.Tail {
+				break
+			}
+			if c.Seq < cur {
+				continue
+			}
+			n = domain.AdvanceRounds(n, c)
+			cur = c.Seq + 1
+			advanced = true
+		}
+		if !advanced {
+			break
+		}
+	}
+	for _, c := range live {
+		if c.Seq >= from {
+			n = domain.AdvanceRounds(n, c)
+		}
+	}
+	return n, nil
 }

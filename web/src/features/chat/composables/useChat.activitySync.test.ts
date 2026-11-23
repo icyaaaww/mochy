@@ -5,8 +5,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useConversationSync } from '@/features/chat/composables/useConversationSync'
 import { useChatStore } from '@/features/chat/stores/chatStore'
-import type { SessionMessage } from '@/shared/types'
+import type { NativeMessageRow } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({
   streamChatMessage: vi.fn(),
@@ -27,23 +28,26 @@ const streamChat = vi.mocked(api.streamChatMessage)
 const fetchHistory = vi.mocked(api.fetchSessionMessages)
 
 // An edit of the first message: session_2 is the new sibling of session_1.
-const firstRow = (session: string, content: string, total: number): SessionMessage => ({
-  id: session === 'session_1' ? 1 : 3,
-  session,
-  role: 'user',
-  content,
-  created_at: '2026-11-07T00:00:00Z',
-  ...(total > 1 && {
-    branch: {
-      current: session === 'session_1' ? 1 : 2,
-      total,
-      options: [
-        { message_id: 1, session_id: 'session_1' },
-        { message_id: 3, session_id: 'session_2' },
-      ],
-    },
-  }),
-})
+const firstRow = (session: string, content: string, total: number): NativeMessageRow =>
+  nativeRow({
+    no: session === 'session_1' ? 1 : 3,
+    branch_id: session,
+    role: 'user',
+    text: content,
+    created_at: '2026-11-07T00:00:00Z',
+    ...(total > 1
+      ? {
+          siblings: {
+            current: session === 'session_1' ? 1 : 2,
+            total,
+            options: [
+              { no: 1, branch_id: 'session_1' },
+              { no: 3, branch_id: 'session_2' },
+            ],
+          },
+        }
+      : {}),
+  })
 
 describe('catching up after a run on a sibling branch', () => {
   beforeEach(() => {

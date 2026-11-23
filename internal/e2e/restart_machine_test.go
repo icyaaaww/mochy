@@ -74,7 +74,6 @@ func (r *machineRig) startOnA(later []fakeoai.Reply, cmds ...string) (string, []
 	st := r.a.follow(adm.Exec, "")
 	<-gate.Reached()
 	gate.Release()
-	r.a.approveMount(t, adm.Run)
 	if es := st.toEnd(t); text(es) != "started" {
 		t.Fatalf("first turn = %q after %s", text(es), types(es))
 	}
@@ -313,7 +312,6 @@ while [ ! -e go ]; do sleep 0.05; done; echo out-$((40+2))`
 	adm := r.a.newTree(r.preset, "go")
 	<-gate.Reached()
 	gate.Release()
-	r.a.approveMount(t, adm.Run)
 	eventually(t, "the foreground command running", func() bool { return r.pc.alive("fg.pid") })
 	if _, listed := r.a.tasks(adm.Branch)["call_fg"]; listed {
 		t.Fatal("the call left the foreground before the restart")

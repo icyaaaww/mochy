@@ -3,10 +3,10 @@ import {
   fetchCloudFiles,
   uploadCloudFile,
   deleteCloudFile,
-  getCloudFileDownloadUrl,
   createCloudFolder,
   deleteCloudFolder,
 } from '../api/cloudSpaceApi'
+import { downloadCloudFile } from '../lib/download'
 import { uploadFileToS3 } from '@/shared/composables/useFileUpload'
 
 export function useCloudSpace() {
@@ -76,13 +76,7 @@ export function useCloudSpace() {
 
   const download = async (id: string) => {
     const file = store.files.find((f) => f.id === id)
-    const res = await getCloudFileDownloadUrl(id)
-    const a = document.createElement('a')
-    a.href = res.url
-    a.setAttribute('download', file?.name ?? '')
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
+    await downloadCloudFile(id, file?.name ?? '')
   }
 
   return {

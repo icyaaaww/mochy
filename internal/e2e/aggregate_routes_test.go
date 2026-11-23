@@ -163,17 +163,17 @@ func TestStopActiveAggregateSource(t *testing.T) {
 			body := message(newAggregateAgent(s), "stop this run")
 			var adm admission
 			from := time.Now().UTC().Add(-time.Minute)
-			s.call(http.MethodPost, "/trees", body, http.StatusAccepted, &adm)
+			s.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
 			st := s.follow(adm.Exec, "")
 			if phase == "stream" {
 				st.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 			} else if rows := s.waitUsage(adm.Tree, from, 1); rows[0].Status != "failed" {
 				t.Fatalf("expected the first source to have failed: %+v", rows)
 			}
-			s.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
+			s.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 			es := st.toEndBy(t, time.Now().Add(15*time.Second))
 			var run struct{ Outcome struct{ Kind string } }
-			s.call(http.MethodGet, "/runs/"+adm.Run, nil, http.StatusOK, &run)
+			s.call(http.MethodGet, "/api/runs/"+adm.Run, nil, http.StatusOK, &run)
 			if run.Outcome.Kind != "stopped" || es[len(es)-1].Type != "RUN_FINISHED" || len(modelNotices(t, es)) != 0 {
 				t.Fatalf("outcome %s, events %s", run.Outcome.Kind, types(es))
 			}
@@ -219,14 +219,14 @@ func TestPublishedModelsChooseTheirOwnSourceProtocol(t *testing.T) {
 	}
 	s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", path)
 	var catalog []struct{ ID, Name string }
-	s.call(http.MethodGet, "/models", nil, http.StatusOK, &catalog)
+	s.call(http.MethodGet, "/api/models", nil, http.StatusOK, &catalog)
 	for i, name := range []string{"First", "Second"} {
 		at := slices.IndexFunc(catalog, func(m struct{ ID, Name string }) bool { return m.Name == name })
 		if at < 0 {
 			t.Fatalf("missing %s from catalog %v", name, catalog)
 		}
 		var agent struct{ ID string }
-		s.call(http.MethodPost, "/agents", map[string]any{"id": strings.ToLower(name), "spec": map[string]any{"name": name, "mode": "chat", "model": catalog[at].ID}}, http.StatusCreated, &agent)
+		s.call(http.MethodPost, "/api/agents", map[string]any{"id": strings.ToLower(name), "spec": map[string]any{"name": name, "mode": "chat", "model": catalog[at].ID}}, http.StatusCreated, &agent)
 		adm := s.newTree(agent.ID, "hello")
 		events := s.follow(adm.Exec, "").toEnd(t)
 		if got := text(events); got != strings.ToLower(name) || calls.Load() != int32(i) || len(modelNotices(t, events)) != 0 {

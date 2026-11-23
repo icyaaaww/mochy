@@ -485,3 +485,26 @@ func TestHistoryShowsACallUnderItsStoredStreamIndex(t *testing.T) {
 		t.Errorf("call indexes = %+v, want 0, 3 and none", calls)
 	}
 }
+
+func TestHistoryIncludesInstructionsHash(t *testing.T) {
+	w := newWorld(t)
+	w.history = convdomain.History{
+		Rows:             []convdomain.Row{{No: 1, Branch: "b1", At: at, Node: node("n1", wire.RoleUser, "hi")}},
+		InstructionsHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+	}
+	var got map[string]any
+	if code := w.do(http.MethodGet, "/v1/sessions/b1", "", &got); code != http.StatusOK {
+		t.Fatalf("GET = %d %v", code, got)
+	}
+	if got["instructions_hash"] != w.history.InstructionsHash {
+		t.Fatalf("instructions_hash = %v, want %q", got["instructions_hash"], w.history.InstructionsHash)
+	}
+	w.history.InstructionsHash = ""
+	var omitted map[string]any
+	if code := w.do(http.MethodGet, "/v1/sessions/b1", "", &omitted); code != http.StatusOK {
+		t.Fatalf("GET without hash = %d %v", code, omitted)
+	}
+	if _, present := omitted["instructions_hash"]; present {
+		t.Fatalf("empty instructions_hash should be omitted, got %v", omitted)
+	}
+}

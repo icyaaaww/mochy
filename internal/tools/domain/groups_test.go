@@ -60,3 +60,17 @@ func TestSelectThroughAliases(t *testing.T) {
 		t.Fatalf("Groups = %v", got)
 	}
 }
+
+func TestSwitchableGroups(t *testing.T) {
+	got := SwitchableGroups(
+		[]string{"delegation", "fs", "interaction", "s3", "shell", "skills", "todo", "web"},
+		[]string{"interaction"},
+	)
+	want := []string{"agent", "runner", "s3", "web"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("SwitchableGroups = %v, want %v", got, want)
+	}
+	if got := SwitchableGroups(nil, nil); got == nil || len(got) != 0 {
+		t.Fatalf("empty SwitchableGroups = %#v, want non-nil empty slice", got)
+	}
+}

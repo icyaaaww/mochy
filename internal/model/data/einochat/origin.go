@@ -86,12 +86,14 @@ func (m *originModel) strip(input []*schema.Message) []*schema.Message {
 }
 
 // redundantExtras are Extra keys a client sets beside a message field that
-// already carries the same value. History keeps the field, so they are
-// dropped here, on every reply; a key history does not know is otherwise
-// reported when the reply is written.
+// already carries the same value, or that only a search reads (searchModel,
+// inside this wrapper). History keeps the field and no citations, so they
+// are dropped here, on every reply; a key history does not know is
+// otherwise reported when the reply is written.
 var redundantExtras = []string{
 	"reasoning-content",                        // eino-ext libs/acl/openai keyOfReasoningContent: Message.ReasoningContent
 	"_eino_claude_cache_creation_input_tokens", // eino-ext claude: Usage.PromptTokenDetails.CacheWriteTokens
+	"openai-annotations",                       // eino-ext libs/acl/openai keyOfAnnotations: a reply's citations
 }
 
 func dropRedundant(m *schema.Message) {

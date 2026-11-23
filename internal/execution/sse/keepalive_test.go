@@ -79,7 +79,7 @@ func keepalives(frames []string) int {
 func handle(ctx context.Context, f sse.Follower, w http.ResponseWriter) {
 	mux := http.NewServeMux()
 	sse.Register(mux, f)
-	req := httptest.NewRequestWithContext(ctx, "GET", "/v1/executions/t1/events", nil)
+	req := httptest.NewRequestWithContext(ctx, "GET", "/executions/t1/events", nil)
 	req = req.WithContext(identity.WithPrincipal(req.Context(), kernel.Principal{Owner: "o1"}))
 	mux.ServeHTTP(w, req)
 }

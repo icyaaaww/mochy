@@ -84,10 +84,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	for _, w := range cfg.Warnings {
 		logger.Warn("server: config", "warning", w)
 	}
-	search, fetch, off := cfg.Search.backend()
-	if off != "" {
-		cfg.Disabled = append(cfg.Disabled, off)
-	}
+	webDefault, off := webBackends(cfg.Search, cfg.Fetch)
+	cfg.Disabled = append(cfg.Disabled, off...)
 	for _, d := range cfg.Disabled {
 		logger.Warn("server: part disabled", "part", d)
 	}
@@ -131,7 +129,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		cat.Exec = map[domain.SandboxProviderID]func(domain.RawConfig) (execenv.Provisioner, error){
 			domain.SandboxDocker: dockerSandbox(cfg.Sandbox, logger)}
 	}
-	opt := wire.Options{Version: version, Deploy: deploy, SkillsDirs: skills, SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, Search: search, Fetch: fetch,
+	opt := wire.Options{Version: version, Deploy: deploy, SkillsDirs: skills, SiteURL: cfg.SiteURL, BaseURL: cfg.BaseURL, Web: webDefault,
 		Memory: memory, Machines: cfg.Machines}
 	if cfg.FrontendDir != "" {
 		opt.Frontend = os.DirFS(cfg.FrontendDir)
@@ -140,8 +138,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	boot := app.NewBoot(cat, asm, clk)
 	drain := app.NewDrain(boot.Process(), clk)
 
-	running, err := signal.Serve(ctx, boot, drain, app.BootInput{Bin: domain.BinaryServer, Cfg: cfg.Raw,
-		Opt: domain.Optional{WebSearch: search != nil}}, func(r *app.Running) {
+	running, err := signal.Serve(ctx, boot, drain, app.BootInput{Bin: domain.BinaryServer, Cfg: cfg.Raw}, func(r *app.Running) {
 		plan := r.Proc.Plan()
 		logger.Info("server: serving", "addr", r.RT.Addr(), "version", version, "form", plan.Form,
 			"engine", plan.Engine, "hints", plan.Hints, "blob", plan.Blob, "blob_public_url", r.Caps.BlobPublicURL,

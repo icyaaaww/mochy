@@ -35,22 +35,31 @@ func (s *Store) Get(ctx context.Context, owner kernel.OwnerID, id domain.PresetI
 
 func (s *Store) List(ctx context.Context, owner kernel.OwnerID) ([]domain.Preset, error) {
 	var out []domain.Preset
-	err := s.read(ctx, func(q query.Q) error {
-		rows, err := q.Query(`SELECT `+presetCols+` FROM agent_presets WHERE owner = ? ORDER BY position, name, id`, string(owner))
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			p, err := scanPreset(rows, owner)
-			if err != nil {
-				return err
-			}
-			out = append(out, p)
-		}
-		return rows.Err()
+	err := s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
+		var err error
+		out, err = s.ListAt(rh, owner)
+		return err
 	})
 	return out, err
+}
+
+// ListAt lists owner's presets in list order on the caller's snapshot
+// without opening a new transaction.
+func (s *Store) ListAt(sn store.Snapshot, owner kernel.OwnerID) ([]domain.Preset, error) {
+	rows, err := query.Of(sn).Query(`SELECT `+presetCols+` FROM agent_presets WHERE owner = ? ORDER BY position, name, id`, string(owner))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Preset
+	for rows.Next() {
+		p, err := scanPreset(rows, owner)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) Create(ctx context.Context, p domain.Preset) (domain.Preset, error) {
@@ -63,8 +72,15 @@ func (s *Store) Create(ctx context.Context, p domain.Preset) (domain.Preset, err
 	return stored, err
 }
 
-func (s *Store) Save(ctx context.Context, p domain.Preset, expectedVersion int64) error {
-	return s.write(ctx, func(tx store.Tx) error { return s.replacePreset(tx, p, expectedVersion) })
+func (s *Store) Save(ctx context.Context, p domain.Preset, expectedVersion int64) (domain.Preset, error) {
+	var stored domain.Preset
+	err := s.write(ctx, func(tx store.Tx) error {
+		stored = domain.Preset{}
+		var err error
+		stored, err = s.replacePreset(tx, p, expectedVersion)
+		return err
+	})
+	return stored, err
 }
 
 func (s *Store) Delete(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64) error {
@@ -192,19 +208,20 @@ func millis(t time.Time) int64 {
 // engine-specific unique-violation error; the caller's Tx then rolls back.
 // The row keeps its stored position and creation time, whatever p carries,
 // and is stamped updated now.
-func (s *Store) replacePreset(tx store.Tx, p domain.Preset, expectedVersion int64) error {
+func (s *Store) replacePreset(tx store.Tx, p domain.Preset, expectedVersion int64) (domain.Preset, error) {
 	pos, created, err := deletePreset(tx, p.Owner(), p.ID(), expectedVersion)
 	if err != nil {
-		return err
+		return domain.Preset{}, err
 	}
-	n, err := insertPresetRow(tx, p.AtPosition(pos).Stamped(unixMilli(created), s.now()))
+	stored := p.AtPosition(pos).Stamped(unixMilli(created), s.now())
+	n, err := insertPresetRow(tx, stored)
 	if err != nil {
-		return err
+		return domain.Preset{}, err
 	}
 	if n != 1 {
-		return domain.ErrNameTaken
+		return domain.Preset{}, domain.ErrNameTaken
 	}
-	return publish(s.db.Hints(), tx, actdomain.PrefHint{Owner: p.Owner(), Topic: topicPresets})
+	return stored, publish(s.db.Hints(), tx, actdomain.PrefHint{Owner: p.Owner(), Topic: topicPresets})
 }
 
 // deletePreset removes the row at expectedVersion and returns its

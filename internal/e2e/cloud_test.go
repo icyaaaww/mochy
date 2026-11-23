@@ -67,11 +67,11 @@ func TestCloudForm(t *testing.T) {
 	var ch struct {
 		ID string `json:"id"`
 	}
-	o.call(http.MethodPost, "/channels", map[string]any{
+	o.call(http.MethodPost, "/api/channels", map[string]any{
 		"name": "loopback", "base_url": up.URL(), "format": "openai",
 		"location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "sk-e2e"},
 	}, http.StatusCreated, &ch)
-	if code, b := o.do(http.MethodGet, "/channels/"+ch.ID+"/remote-models", nil); code == http.StatusOK {
+	if code, b := o.do(http.MethodGet, "/api/channels/"+ch.ID+"/remote-models", nil); code == http.StatusOK {
 		t.Fatalf("models of a loopback channel = %d %s, want a refusal", code, b)
 	}
 	// A run on it ends at once: the refusal is the same on every retry.

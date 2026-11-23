@@ -34,6 +34,10 @@ type fakeChats struct {
 	fit int
 	// streamErr, when set, ends a stream after its body instead of the end.
 	streamErr error
+	// found, when set, is what a client asked to search reports on its
+	// Generate reply. foundFor, when set, overrides found per attempt.
+	found    *SearchFound
+	foundFor func(ModelConfig) *SearchFound
 }
 
 func (f *fakeChats) New(_ context.Context, _ domain.Format, cfg ModelConfig, rt http.RoundTripper) (einomodel.ToolCallingChatModel, error) {
@@ -106,7 +110,17 @@ func (c *fakeClient) Generate(ctx context.Context, input []*schema.Message, _ ..
 	if n := len(c.f.frames); n > 0 {
 		u = c.f.frames[n-1]
 	}
-	return &schema.Message{Role: schema.Assistant, Content: string(b), ResponseMeta: &schema.ResponseMeta{Usage: u}}, nil
+	out := &schema.Message{Role: schema.Assistant, Content: string(b), ResponseMeta: &schema.ResponseMeta{Usage: u}}
+	if c.cfg.Search != nil {
+		f := c.f.found
+		if c.f.foundFor != nil {
+			f = c.f.foundFor(c.cfg)
+		}
+		if f != nil {
+			out.Extra = map[string]any{SearchFoundExtra: *f}
+		}
+	}
+	return out, nil
 }
 
 func (c *fakeClient) Stream(ctx context.Context, input []*schema.Message, _ ...einomodel.Option) (

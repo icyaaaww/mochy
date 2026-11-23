@@ -64,11 +64,11 @@ describe('FilePreviewPane', () => {
 
   it('embeds a verified PDF without sandboxing the browser PDF viewer', () => {
     const store = setFile('pdf')
-    store.contentUrl = '/api/v1/cloud-space/files/file-1/content'
+    store.contentUrl = '/api/cloud-space/files/file-1/content'
     const wrapper = mount(FilePreviewPane)
 
     const iframe = wrapper.get('iframe[title="PDF preview: report.pdf"]')
-    expect(iframe.attributes('src')).toBe('/api/v1/cloud-space/files/file-1/content')
+    expect(iframe.attributes('src')).toBe('/api/cloud-space/files/file-1/content')
     expect(iframe.attributes()).not.toHaveProperty('sandbox')
     expect(wrapper.find('button[aria-label="Download file"]').exists()).toBe(true)
   })

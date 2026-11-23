@@ -11,12 +11,14 @@ import (
 )
 
 // History is a branch path folded in one snapshot: Segment is the segment
-// in effect (SegmentOf), nil for none, and View.Head the expected seq of
-// the next append. Its nodes are as stored; a reader that shows them to a
-// model converts them itself.
+// in effect (SegmentOf), nil for none, View.Head the expected seq of
+// the next append, and Snapshots holds every content-addressed ToolSnapshot
+// referenced by any ContextEpoch or ContextDelta node on the path. Its nodes
+// are as stored; a reader that shows them to a model converts them itself.
 type History struct {
-	View    wire.PathView
-	Segment *domain.SegmentView
+	View      wire.PathView
+	Segment   *domain.SegmentView
+	Snapshots map[string]wire.ToolSnapshot
 }
 
 // Viewer supplies conversation reads in a fresh or an already-open snapshot.
@@ -65,7 +67,7 @@ func (s *Service) ReadMessages(ctx context.Context, b kernel.BranchID) (History,
 // missing tree.
 func (s *Service) Range(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) iter.Seq2[wire.Node, error] {
 	return func(yield func(wire.Node, error) bool) {
-		var h History
+		var view wire.PathView
 		err := s.view.View(ctx, func(ctx context.Context, r Reads) error {
 			v, err := r.Branches().WriteView(ctx, b)
 			if err != nil {
@@ -74,14 +76,14 @@ func (s *Service) Range(ctx context.Context, owner kernel.OwnerID, b kernel.Bran
 			if err := v.Authorize(owner); err != nil {
 				return err
 			}
-			h, err = s.history(ctx, r, b)
+			view, err = NewFoldBranch(r.Branches()).Do(ctx, b)
 			return err
 		})
 		if err != nil {
 			yield(wire.Node{}, err)
 			return
 		}
-		for _, n := range h.View.Nodes {
+		for _, n := range view.Nodes {
 			if !yield(n.Node, nil) {
 				return
 			}
@@ -179,5 +181,12 @@ func (s *Service) history(ctx context.Context, r Reads, b kernel.BranchID) (Hist
 	if err != nil {
 		return History{}, err
 	}
-	return History{View: v, Segment: SegmentOf(v)}, nil
+	var snaps map[string]wire.ToolSnapshot
+	if hashes := collectSnapshotHashes(v.Nodes); len(hashes) > 0 {
+		snaps, err = r.Snapshots().Get(ctx, hashes)
+		if err != nil {
+			return History{}, err
+		}
+	}
+	return History{View: v, Segment: SegmentOf(v), Snapshots: snaps}, nil
 }

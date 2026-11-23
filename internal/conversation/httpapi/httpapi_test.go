@@ -8,14 +8,17 @@ import (
 	"testing"
 
 	"github.com/mochyai/mochy/internal/conversation/app"
+	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
+	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
 func serve(f *fake, as kernel.OwnerID, method, target, body string) *httptest.ResponseRecorder {
 	d := f.deps(logicalclock.New(t0))
-	h := New(app.NewService(d.Bind, f), d)
+	h := http.NewServeMux()
+	Register(h, app.NewService(d.Bind, f), d, Config{})
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	if as != "" {
 		req = req.WithContext(identity.WithPrincipal(req.Context(), kernel.Principal{Owner: as}))
@@ -89,5 +92,80 @@ func TestHistoryBodyAtGenesis(t *testing.T) {
 	rec := serve(newFake(), "o", "GET", "/branches/c/history", "")
 	if body := strings.TrimSpace(rec.Body.String()); body != `{"entries":[]}` {
 		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestHistoryIncludesInstructionsHash(t *testing.T) {
+	f := newFake()
+	encode := func(e wire.Entry) wire.RawEntry {
+		t.Helper()
+		raw, err := wire.Encode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	f.logs = map[kernel.BranchID][]wire.RawEntry{
+		"r": {
+			encode(wire.Root{}),
+			encode(wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "hi"}}}),
+			encode(wire.Node{
+				ID:   "e1",
+				Role: wire.RoleInjection,
+				ContextEpoch: &wire.ContextEpoch{
+					Instructions:     "be helpful",
+					InstructionsHash: "hash-epoch-1",
+					Reason:           wire.EpochReasonInitial,
+				},
+			}),
+			encode(wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "hello"}}}),
+			encode(wire.Node{ID: "u2", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "more"}}}),
+		},
+	}
+	rv := f.views["r"]
+	rv.Head = 5
+	rv.Path = domain.Path{{Branch: "r", UpTo: 5}}
+	f.views["r"] = rv
+
+	// Even with limit=1 (so page 1 only contains u2), history walks backwards to find e1's instructions_hash.
+	rec := serve(f, "o", "GET", "/branches/r/history?limit=1", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var got historyJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.InstructionsHash != "hash-epoch-1" {
+		t.Fatalf("instructions_hash = %q, want %q", got.InstructionsHash, "hash-epoch-1")
+	}
+	if len(got.Entries) != 1 || got.Next != "r:5" {
+		t.Fatalf("page = (%d entries, next=%q), want (1 entry, next=r:5)", len(got.Entries), got.Next)
+	}
+
+	// An orphan delta without any preceding ContextEpoch yields empty instructions_hash.
+	orphan := "orphan"
+	f.logs["c"] = []wire.RawEntry{
+		encode(wire.Root{}),
+		encode(wire.Node{
+			ID:           "d_orphan",
+			Role:         wire.RoleInjection,
+			ContextDelta: &wire.ContextDelta{SetInstructions: &orphan, InstructionsHash: wire.InstructionsHash(orphan)},
+		}),
+	}
+	cv := f.views["c"]
+	cv.Head = 2
+	cv.Path = domain.Path{{Branch: "c", UpTo: 2}}
+	f.views["c"] = cv
+	recOrphan := serve(f, "o", "GET", "/branches/c/history", "")
+	if recOrphan.Code != http.StatusOK {
+		t.Fatalf("orphan status = %d", recOrphan.Code)
+	}
+	var gotOrphan historyJSON
+	if err := json.Unmarshal(recOrphan.Body.Bytes(), &gotOrphan); err != nil {
+		t.Fatal(err)
+	}
+	if gotOrphan.InstructionsHash != "" {
+		t.Fatalf("orphan delta InstructionsHash = %q, want empty", gotOrphan.InstructionsHash)
 	}
 }

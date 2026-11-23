@@ -1,13 +1,27 @@
 import { expect, test, type Page } from './fixtures/cdp'
-import { activitySnapshot } from './fixtures/entries'
+import {
+  activitySnapshot,
+  activityStreamBody,
+  baseApiResponses,
+  branchMessages,
+  isApiRequest,
+  nativeAssistantRow,
+} from './fixtures/entries'
 
 const installTerminalApiMocks = async (page: Page) => {
-  await page.route('**/api/v1/**', async (route) => {
+  const snapshot = activitySnapshot({
+    id: 'e2e-terminal',
+    title: 'Terminal conversation',
+    last_message: 'Chat remains visible beside terminal',
+    created_at: '2026-08-05T00:00:00Z',
+    updated_at: '2026-08-05T00:00:00Z',
+  })
+  await page.route(isApiRequest, async (route) => {
     const request = route.request()
     const { pathname } = new URL(request.url())
     // Background tasks of the open conversation: none.
     if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
-    if (pathname === '/api/v1/containers') {
+    if (pathname === '/api/environments') {
       await route.fulfill({
         json: [
           {
@@ -32,7 +46,7 @@ const installTerminalApiMocks = async (page: Page) => {
       })
       return
     }
-    if (pathname === '/api/v1/containers/terminal-container') {
+    if (pathname === '/api/environments/terminal-container') {
       await route.fulfill({
         json: {
           id: 'terminal-container',
@@ -46,7 +60,7 @@ const installTerminalApiMocks = async (page: Page) => {
       })
       return
     }
-    if (pathname === '/api/v1/containers/terminal-container/files') {
+    if (pathname === '/api/environments/terminal-container/files') {
       await route.fulfill({
         json: {
           current_path: '/',
@@ -69,7 +83,7 @@ const installTerminalApiMocks = async (page: Page) => {
       })
       return
     }
-    if (pathname === '/api/v1/containers/terminal-container/files/content') {
+    if (pathname === '/api/environments/terminal-container/files/content') {
       await route.fulfill({
         status: 206,
         headers: {
@@ -81,39 +95,37 @@ const installTerminalApiMocks = async (page: Page) => {
       })
       return
     }
-    if (pathname === '/api/v1/sessions/e2e-terminal') {
+    if (pathname === '/api/branches/e2e-terminal/messages') {
       await route.fulfill({
-        json: {
-          messages: [
-            {
-              id: 1,
-              role: 'assistant',
-              content: 'Chat remains visible beside terminal',
-              model: 'e2e-model',
-              created_at: '2026-08-05T00:00:00Z',
-            },
-          ],
-        },
+        json: branchMessages('e2e-terminal', 'tree_e2e-terminal', [
+          nativeAssistantRow('e2e-terminal', 1, 'Chat remains visible beside terminal', {
+            parentNo: 0,
+            model: 'e2e-model',
+            createdAt: '2026-08-05T00:00:00Z',
+          }),
+        ]),
+      })
+      return
+    }
+    if (pathname === '/api/branches/e2e-terminal/events') {
+      await route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
+      return
+    }
+    if (pathname === '/api/activity/stream') {
+      await route.fulfill({
+        contentType: 'text/event-stream',
+        body: activityStreamBody(snapshot),
       })
       return
     }
     const responses: Record<string, unknown> = {
-      '/api/v1/sessions/activity': activitySnapshot({
-        id: 'e2e-terminal',
-        title: 'Terminal conversation',
-        last_message: 'Chat remains visible beside terminal',
-        created_at: '2026-08-05T00:00:00Z',
-        updated_at: '2026-08-05T00:00:00Z',
-      }),
-      '/api/v1/models': [],
-      '/api/v1/providers': [],
-      '/api/v1/request-formats': { formats: [] },
-      '/api/v1/preferences': {},
+      ...baseApiResponses,
+      '/api/activity/list': snapshot,
     }
     await route.fulfill({ json: responses[pathname] ?? {} })
   })
 
-  await page.routeWebSocket(/\/api\/v1\/containers\/terminal-container\/terminal/, (ws) => {
+  await page.routeWebSocket(/\/api\/environments\/terminal-container\/terminal/, (ws) => {
     let inputBuffer = ''
     ws.send(JSON.stringify({ type: 'ready' }))
     ws.send(Buffer.from('\u001b[32mterminal-ready\u001b[0m\r\n$ '))

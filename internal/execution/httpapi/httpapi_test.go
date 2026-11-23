@@ -139,20 +139,20 @@ func TestRoutes(t *testing.T) {
 		code                      int
 		body                      string
 	}{
-		{"status", "o1", "GET", "/v1/executions/t1", 200,
+		{"status", "o1", "GET", "/executions/t1", 200,
 			`{"id":"t1","kind":"tool","root":"t1","branch":"b1","root_run":"r1","delivery":"foreground","state":"live"}`},
-		{"another owner", "o2", "GET", "/v1/executions/t1", 404, `{"error":"execution: not found"}`},
-		{"no principal", "", "GET", "/v1/executions/t1", 401, `{"error":"unauthenticated"}`},
-		{"bad id", "o1", "GET", "/v1/executions/a%20b", 400, ""},
-		{"internal error", "o1", "GET", "/v1/executions/broken", 500, `{"error":"Internal Server Error"}`},
-		{"lineage", "o1", "GET", "/v1/executions/t1/lineage", 200,
+		{"another owner", "o2", "GET", "/executions/t1", 404, `{"error":"execution: not found"}`},
+		{"no principal", "", "GET", "/executions/t1", 401, `{"error":"unauthenticated"}`},
+		{"bad id", "o1", "GET", "/executions/a%20b", 400, ""},
+		{"internal error", "o1", "GET", "/executions/broken", 500, `{"error":"Internal Server Error"}`},
+		{"lineage", "o1", "GET", "/executions/t1/lineage", 200,
 			`{"root":"t1","edges":[{"child":"t1","branch":"b1","root_run":"r1","delivery":"foreground","state":"live","has_work":false},` +
 				`{"parent":"t1","child":"t2","branch":"b1","root_run":"r1","delivery":"background","state":"live","has_work":true}]}`},
-		{"lineage of another owner", "o2", "GET", "/v1/executions/t1/lineage", 404, ""},
-		{"cancel", "o1", "POST", "/v1/executions/t1/cancel", 200, `{"early":false,"state":"stopping"}`},
-		{"cancel of another owner", "o2", "POST", "/v1/executions/t1/cancel", 404, ""},
-		{"early cancel", "o1", "POST", "/v1/executions/later/cancel", 200, `{"early":true}`},
-		{"cancel by GET", "o1", "GET", "/v1/executions/t1/cancel", 405, ""},
+		{"lineage of another owner", "o2", "GET", "/executions/t1/lineage", 404, ""},
+		{"cancel", "o1", "POST", "/executions/t1/cancel", 200, `{"early":false,"state":"stopping"}`},
+		{"cancel of another owner", "o2", "POST", "/executions/t1/cancel", 404, ""},
+		{"early cancel", "o1", "POST", "/executions/later/cancel", 200, `{"early":true}`},
+		{"cancel by GET", "o1", "GET", "/executions/t1/cancel", 405, ""},
 	}
 	for _, c := range cases {
 		if c.code == 405 {
@@ -180,13 +180,13 @@ func TestRoutes(t *testing.T) {
 	sn.Outcome = domain.Outcome{Status: domain.Cancelled, Reason: "user_stop"}
 	sn.EndedAt = t0
 	f.execs["t1"] = sn
-	_, body := call(t, mux, "o1", "GET", "/v1/executions/t1")
+	_, body := call(t, mux, "o1", "GET", "/executions/t1")
 	want := `{"id":"t1","kind":"tool","root":"t1","branch":"b1","root_run":"r1","delivery":"foreground","state":"delivered",` +
 		`"outcome":{"status":"cancelled","reason":"user_stop"},"ended_at":"2026-10-30T12:00:00Z"}` + "\n"
 	if body != want {
 		t.Errorf("ended status %s, want %s", body, want)
 	}
-	_, body = call(t, mux, "o1", "POST", "/v1/executions/t1/cancel")
+	_, body = call(t, mux, "o1", "POST", "/executions/t1/cancel")
 	if body != `{"early":false,"state":"delivered","outcome":{"status":"cancelled","reason":"user_stop"}}`+"\n" {
 		t.Errorf("cancel after end %s", body)
 	}

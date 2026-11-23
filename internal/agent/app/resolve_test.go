@@ -21,7 +21,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		{
 			Source: domain.PresetRef{Kind: domain.RefDraft, ID: "p1", Version: 3}, Name: "Reviewer", Instructions: "be brief\n\"quoted\"",
 			Model: "m1", Thinking: kernel.ThinkingHigh, Mode: domain.ModeAgent, ToolGroups: []string{"fs", "web"},
-			Skills: []domain.SkillPin{{Name: "pdf", Description: "d", Source: domain.SourceUser, Hash: "abc", AllowedTools: "Read Bash"}},
+			SkillNames: []domain.SkillName{"pdf"},
 		},
 	}
 	for i, c := range cases {
@@ -75,15 +75,14 @@ func TestResolveRunConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantPin := domain.SkillPin{Name: "pdf", Description: "my pdf", Source: domain.SourceUser}
-	if len(cfg.Skills) != 1 || cfg.Skills[0].Description != wantPin.Description || cfg.Skills[0].Source != wantPin.Source {
-		t.Fatalf("user skill did not shadow global: %+v", cfg.Skills)
+	if len(cfg.SkillNames) != 1 || cfg.SkillNames[0] != "pdf" {
+		t.Fatalf("SkillNames = %+v, want [pdf]", cfg.SkillNames)
 	}
 	if cfg.Model != "m1" || cfg.Thinking != "high" || cfg.Name != "A" ||
 		cfg.Source != (domain.PresetRef{Kind: domain.RefUser, ID: "p1", Version: 1}) {
 		t.Fatalf("cfg = %+v", cfg)
 	}
-	wantSel := tool.Selection{Mode: "agent", Groups: []string{"fs"}, SkillPins: map[string]string{"pdf": encodePin(cfg.Skills[0])}}
+	wantSel := tool.Selection{Mode: "agent", Groups: []string{"fs"}, Skills: []string{"pdf"}}
 	if !reflect.DeepEqual(r.Selection, wantSel) {
 		t.Fatalf("Selection = %+v, want %+v", r.Selection, wantSel)
 	}

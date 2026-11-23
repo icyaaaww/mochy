@@ -12,6 +12,7 @@ import (
 
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/host/app"
 	"github.com/mochyai/mochy/internal/host/compat"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
@@ -43,6 +44,10 @@ func (s *stack) stopByKey() *runapp.StopByKey {
 // compatServices are the native services the old frontend's routes call;
 // draining reports the process's stop signal.
 func (s *stack) compatServices(draining func() bool) kit.Services {
+	var space *filesapp.Space
+	if !s.disableCloudSpace {
+		space = s.Files.Space
+	}
 	return kit.Services{
 		Admission: s.Admission,
 		SendNow:   s.SendNow,
@@ -79,7 +84,7 @@ func (s *stack) compatServices(draining func() bool) kit.Services {
 			Pin: convapp.NewSetPinned(s.convTx), Delete: s.deleteBranch,
 			Machine: envapp.NewSessionMachine(s.Env, s.Machine.Service, s.Clock)},
 		Files:    s.Files.Keys,
-		Space:    s.Files.Space,
+		Space:    space,
 		Imports:  s.Imports,
 		Registry: s.Registry,
 
@@ -90,13 +95,17 @@ func (s *stack) compatServices(draining func() bool) kit.Services {
 	}
 }
 
-// compatMachines are the device routes' use cases, none without user
-// machines.
+// compatMachines are the device routes' use cases: with user machines all
+// of them; on a server that is its own only machine, the lists; otherwise
+// none.
 func (s *stack) compatMachines() kit.Machines {
-	if s.Machine.Daemon == nil {
-		return kit.Machines{}
+	switch {
+	case s.Machine.Daemon != nil:
+		return kit.Machines{Service: s.Machine.Service, DownloadURL: s.Machine.downloadURL()}
+	case s.ownHost:
+		return kit.Machines{Service: s.Machine.Service, HostOnly: true}
 	}
-	return kit.Machines{Service: s.Machine.Service, DownloadURL: s.Machine.downloadURL()}
+	return kit.Machines{}
 }
 
 // compatAgents are the agent use cases the old /agents and /skills routes
@@ -138,11 +147,6 @@ func (s Streams) Head(ctx context.Context, p kernel.Principal, id kernel.ExecID)
 
 // compatAPI is the old frontend's API host/httpapi serves under /api/,
 // with the old usage summary over usage's site-wide summary in front of it.
-// compatSigned is the old frontend's routes that carry a signed grant.
-func (s *stack) compatSigned(draining func() bool) http.Handler {
-	return compat.Signed(s.compatServices(draining))
-}
-
 func (s *stack) compatAPI(draining func() bool) http.Handler {
 	mux := http.NewServeMux()
 	models.RegisterUsage(mux, models.Usage{Stats: usageapp.NewSiteStats(s.Model.Usage),

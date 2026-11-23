@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"cmp"
+
 	"github.com/mochyai/mochy/internal/kernel"
 )
 
@@ -9,6 +11,8 @@ type SourceRoute struct {
 	Name, Model string
 	Location    Location
 	Candidates  []Candidate
+	// Skip is why Candidates is empty when known (zero is SkipNotReady).
+	Skip SkipReason
 }
 
 // Candidate is one channel to try for a call, in try order.
@@ -115,6 +119,16 @@ func ResolveOrdered(m *CatalogModel, chans map[ChannelID]*Channel, order []Chann
 func ResolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []ChannelID, system []ModelBinding,
 	ready map[Location]Readiness, owner kernel.OwnerID, want kernel.ThinkingLevel,
 	groups map[BindingRef]*SourceRoute, userPolicy RoutingPolicy) (Route, error) {
+	return resolveWithGroups(m, chans, order, system, ready, owner, want, groups, userPolicy, false)
+}
+
+func resolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []ChannelID, system []ModelBinding,
+	ready map[Location]Readiness, owner kernel.OwnerID, want kernel.ThinkingLevel,
+	groups map[BindingRef]*SourceRoute, userPolicy RoutingPolicy, search bool) (Route, error) {
+	accept := Servable
+	if search {
+		accept = Searchable
+	}
 	thinking := ResolveThinking(want, m.Thinking())
 	if len(m.bindings)+len(system) == 0 {
 		return Route{}, ErrNoCandidate
@@ -122,19 +136,26 @@ func ResolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []Ch
 	r := Route{Thinking: thinking}
 	fam, _ := FamilyOf(m.clientKey)
 	custom := !m.caps.Thinking.FollowsFamily()
+	hasSearchable := false
 	for _, b := range WithSystem(m.TryOrder(order), system, order) {
 		var c Candidate
 		var reason SkipReason
 		if group := groups[b.Ref()]; group != nil {
 			c = Candidate{Channel: b.Channel, Key: string(b.Channel), Name: group.Name, ModelKey: m.clientKey,
 				Upstream: m.clientKey, Location: group.Location, Group: group, Policy: userPolicy}
-			reason = SkipNotReady
+			reason = cmp.Or(group.Skip, SkipNotReady)
 			if len(group.Candidates) > 0 {
 				reason = ""
 			}
+			if search && reason != SkipFormat {
+				hasSearchable = true
+			}
 			b.Upstream = c.Upstream
 		} else {
-			c, reason = candidateOf(m, b, chans[b.Channel], ready, owner, userPolicy)
+			c, reason = candidateOf(m, b, chans[b.Channel], ready, owner, userPolicy, accept)
+			if search && c.Format != "" && reason != SkipDeleted && reason != SkipMissing && reason != SkipScope {
+				hasSearchable = true
+			}
 		}
 		r.Hops = append(r.Hops, Hop{Key: c.Key, Name: c.Name, Channel: b.Channel, Upstream: b.Upstream, Location: c.Location, Format: c.Format,
 			Available: reason == "", Reason: reason})
@@ -146,17 +167,20 @@ func ResolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []Ch
 		r.Candidates = append(r.Candidates, c)
 	}
 	if len(r.Candidates) == 0 {
+		if search && !hasSearchable {
+			return Route{}, ErrNoSearchCandidate
+		}
 		return Route{}, &NoReadyError{Skipped: r.Skipped, Hops: r.Hops}
 	}
 	return r, nil
 }
 
 func candidateOf(m *CatalogModel, b ModelBinding, c *Channel, ready map[Location]Readiness,
-	owner kernel.OwnerID, userPolicy RoutingPolicy) (Candidate, SkipReason) {
+	owner kernel.OwnerID, userPolicy RoutingPolicy, accept func(Format) bool) (Candidate, SkipReason) {
 	if c == nil {
 		return Candidate{}, SkipMissing
 	}
-	f, servable := effectiveFormat(c.formats, b.Formats)
+	f, servable := effectiveFormat(c.formats, b.Formats, accept)
 	base, full := c.Address(f)
 	cand := Candidate{Channel: c.id, Upstream: b.Upstream, Key: c.ClientKey(), Name: c.Name(), ModelKey: m.clientKey, BaseURL: base, Endpoint: full, ChannelBaseURL: c.baseURL, Format: f,
 		Params: c.params.clone(), Location: c.loc, Cred: c.cred.Ref, Binding: c.CredBinding(),

@@ -4,7 +4,8 @@
 // serves, in the cookie Grant set (decision M40). The token lives in memory
 // only, so a restart invalidates every earlier one, unless the operator
 // supplies one token to every process of a deployment (WithToken,
-// decision D-id-38); rotating that token is then the operator's job.
+// decision D-id-38); rotating that token is then the operator's job. With
+// RequireTickets, a page gets the cookie only through a single-use ticket.
 package local
 
 import (
@@ -39,6 +40,7 @@ type Provider struct {
 	token  kernel.Secret
 	digest [sha256.Size]byte
 	ext    identity.External
+	ticketState
 }
 
 // MinTokenLen is the shortest token WithToken accepts: rand.Text's 26

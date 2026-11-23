@@ -1,6 +1,7 @@
 // Package userskills is agent's UserSkills on the owner's cloud space in
-// files: one directory per skill holding SKILL.md (old
-// biz.UserSkillsPrefix).
+// files: one directory per skill holding SKILL.md. Manifest reads are cached
+// in-process by immutable EntryView.Token so unchanged skills perform zero
+// blob reads across rounds.
 package userskills
 
 import (
@@ -9,6 +10,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
@@ -21,32 +23,73 @@ import (
 // userSkillsDir is where an owner's skills live in the cloud space.
 const userSkillsDir = ".agents/skills"
 
+// defaultCacheCap bounds the per-instance manifest cache.
+const defaultCacheCap = 1024
+
 // skillResourceDirs are the resource directories listed with a skill.
 var skillResourceDirs = []string{"scripts", "references", "assets"}
 
-// Skills lists the owner's skills. A skill's name is the one its SKILL.md
-// declares, else its directory's (old DiscoverSkillsFromBlob); BasePath is
-// its directory's files:// path, so the model reads a resource with Read.
-type Skills struct {
-	list *filesapp.ListSpace
-	read *filesapp.ReadEntry
+type cacheKey struct {
+	owner kernel.OwnerID
+	token filesdomain.EntryToken
 }
 
+type cachedManifest struct {
+	content []byte
+	name    agentdomain.SkillName
+	parsed  *agentdomain.Skill
+}
+
+// Skills lists the owner's skills. A skill's name is the one its SKILL.md
+// declares, else its directory's; BasePath is its directory's files:// path,
+// so the model reads a resource with Read.
+type Skills struct {
+	listFn func(ctx context.Context, a filesdomain.Actor, dir filesdomain.Path, cursor string, limit int) (filesapp.Listing, error)
+	readFn func(ctx context.Context, a filesdomain.Actor, p filesdomain.Path, offset, length int64) (filesdomain.EntryView, io.ReadCloser, error)
+
+	mu       sync.RWMutex
+	cache    map[cacheKey]cachedManifest
+	ring     []cacheKey
+	head     int
+	cacheCap int
+}
+
+var _ agentapp.UserSkills = (*Skills)(nil)
+
 func New(list *filesapp.ListSpace, read *filesapp.ReadEntry) *Skills {
-	return &Skills{list: list, read: read}
+	s := &Skills{
+		cache:    make(map[cacheKey]cachedManifest),
+		cacheCap: defaultCacheCap,
+	}
+	if list != nil {
+		s.listFn = list.Do
+	}
+	if read != nil {
+		s.readFn = read.Do
+	}
+	return s
+}
+
+type dirEntry struct {
+	file        *agentapp.SkillFile
+	token       filesdomain.EntryToken
+	hasManifest bool
 }
 
 // List reads every skill directory's SKILL.md; of two declaring one name
 // the later directory is kept.
 func (u *Skills) List(ctx context.Context, owner kernel.OwnerID) ([]agentapp.SkillFile, error) {
+	if u.listFn == nil {
+		return nil, nil
+	}
 	root, err := filesdomain.ParseDir(userSkillsDir)
 	if err != nil {
 		return nil, err
 	}
-	byDir := map[string]*agentapp.SkillFile{}
+	byDir := map[string]*dirEntry{}
 	var dirs []string
 	for cursor := ""; ; {
-		l, err := u.list.Do(ctx, filesdomain.Actor{Owner: owner}, root, cursor, filesapp.MaxListLimit)
+		l, err := u.listFn(ctx, filesdomain.Actor{Owner: owner}, root, cursor, filesapp.MaxListLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -55,14 +98,21 @@ func (u *Skills) List(ctx context.Context, owner kernel.OwnerID) ([]agentapp.Ski
 			if !ok {
 				continue
 			}
-			f := byDir[dir]
-			if f == nil {
-				f = &agentapp.SkillFile{BasePath: toolsdomain.FilesScheme + userSkillsDir + "/" + dir}
-				byDir[dir] = f
+			d := byDir[dir]
+			if d == nil {
+				d = &dirEntry{
+					file: &agentapp.SkillFile{BasePath: toolsdomain.FilesScheme + userSkillsDir + "/" + dir},
+				}
+				byDir[dir] = d
 				dirs = append(dirs, dir)
 			}
+			if rest == "SKILL.md" {
+				d.hasManifest = true
+				d.token = e.Token
+				continue
+			}
 			if res, _, deeper := strings.Cut(rest, "/"); deeper && slices.Contains(skillResourceDirs, res) {
-				f.Resources = append(f.Resources, rest)
+				d.file.Resources = append(d.file.Resources, rest)
 			}
 		}
 		if cursor = l.Next; cursor == "" {
@@ -71,38 +121,101 @@ func (u *Skills) List(ctx context.Context, owner kernel.OwnerID) ([]agentapp.Ski
 	}
 	var out []agentapp.SkillFile
 	for _, dir := range dirs {
-		b, ok, err := u.manifest(ctx, owner, dir)
+		d := byDir[dir]
+		if !d.hasManifest {
+			continue
+		}
+		m, ok, err := u.manifest(ctx, owner, dir, d.token)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
 			continue
 		}
-		f := byDir[dir]
-		f.Content = b
-		if f.Name = agentapp.SkillManifestName(b); f.Name == "" {
+		f := *d.file
+		f.Content = m.content
+		if m.name != "" {
+			f.Name = m.name
+		} else {
 			f.Name = agentdomain.SkillName(dir)
 		}
+		if m.parsed != nil {
+			parsed := *m.parsed
+			f.Parsed = &parsed
+		}
 		out = slices.DeleteFunc(out, func(x agentapp.SkillFile) bool { return x.Name == f.Name })
-		out = append(out, *f)
+		out = append(out, f)
 	}
 	return out, nil
 }
 
-// manifest is the SKILL.md of the owner's skill directory dir.
-func (u *Skills) manifest(ctx context.Context, owner kernel.OwnerID, dir string) ([]byte, bool, error) {
+// manifest returns the SKILL.md of the owner's skill directory dir, serving
+// from the immutable EntryView.Token cache when available.
+func (u *Skills) manifest(ctx context.Context, owner kernel.OwnerID, dir string, tok filesdomain.EntryToken) (cachedManifest, bool, error) {
+	if tok != "" {
+		if m, ok := u.getCached(cacheKey{owner: owner, token: tok}); ok {
+			return m, true, nil
+		}
+	}
+	if u.readFn == nil {
+		return cachedManifest{}, false, nil
+	}
 	p, err := filesdomain.ParsePath(userSkillsDir + "/" + dir + "/SKILL.md")
 	if err != nil {
-		return nil, false, nil
+		return cachedManifest{}, false, nil
 	}
-	_, rc, err := u.read.Do(ctx, filesdomain.Actor{Owner: owner}, p, 0, filesapp.WholeFile)
+	ev, rc, err := u.readFn(ctx, filesdomain.Actor{Owner: owner}, p, 0, filesapp.WholeFile)
 	if errors.Is(err, filesdomain.ErrNotFound) {
-		return nil, false, nil
+		return cachedManifest{}, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return cachedManifest{}, false, err
 	}
 	defer rc.Close()
 	b, err := io.ReadAll(rc)
-	return b, err == nil, err
+	if err != nil {
+		return cachedManifest{}, false, err
+	}
+	m := cachedManifest{content: b}
+	if s, err := agentapp.ParseSkill(agentdomain.SourceUser, b); err == nil {
+		m.name = s.Name
+		m.parsed = &s
+	} else {
+		m.name = agentapp.SkillManifestName(b)
+	}
+	keyTok := ev.Token
+	if keyTok == "" {
+		keyTok = tok
+	}
+	u.putCached(cacheKey{owner: owner, token: keyTok}, m)
+	return m, true, nil
+}
+
+func (u *Skills) getCached(k cacheKey) (cachedManifest, bool) {
+	u.mu.RLock()
+	m, ok := u.cache[k]
+	u.mu.RUnlock()
+	return m, ok
+}
+
+func (u *Skills) putCached(k cacheKey, v cachedManifest) {
+	if u.cacheCap <= 0 || k.token == "" {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.cache == nil {
+		u.cache = make(map[cacheKey]cachedManifest)
+	}
+	if _, exists := u.cache[k]; exists {
+		return
+	}
+	if len(u.ring) < u.cacheCap {
+		u.ring = append(u.ring, k)
+	} else {
+		delete(u.cache, u.ring[u.head])
+		u.ring[u.head] = k
+		u.head = (u.head + 1) % u.cacheCap
+	}
+	u.cache[k] = v
 }

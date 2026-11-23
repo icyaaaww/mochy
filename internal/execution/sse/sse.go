@@ -1,5 +1,5 @@
 // Package sse is the AG-UI stream entry of an execution:
-// GET /v1/executions/{id}/events. Every frame that moves the cursor
+// GET /executions/{id}/events. Every frame that moves the cursor
 // carries id "gen.offset", which a reconnecting client sends back as
 // Last-Event-ID. The first frame declares the protocol version; a new gen
 // renders as round_reset(round) and an unknown cursor replays from zero
@@ -45,7 +45,7 @@ type Follower interface {
 
 // Register adds the events route to mux.
 func Register(mux *http.ServeMux, f Follower) {
-	mux.HandleFunc("GET /v1/executions/{id}/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /executions/{id}/events", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, f)
 	})
 }

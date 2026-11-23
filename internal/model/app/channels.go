@@ -187,7 +187,14 @@ func (s *Channels) Update(ctx context.Context, in UpdateChannelInput) (ChannelVi
 	}
 	return s.apply(ctx, in.Scope, in.ID, in.Version, func(c *domain.Channel) error {
 		if e := in.Endpoint; e != nil {
-			if err := c.SetEndpoint(e.BaseURL, e.Format, e.Params); err != nil {
+			format, params := e.Format, e.Params
+			if format == "" {
+				format = c.Format()
+				if params == nil {
+					params = c.Params()
+				}
+			}
+			if err := c.SetEndpoint(e.BaseURL, format, params); err != nil {
 				return err
 			}
 		}

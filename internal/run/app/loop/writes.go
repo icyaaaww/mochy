@@ -54,8 +54,8 @@ type Resume struct {
 	By    wire.Origin
 }
 
-// OpenStream preserves durable partial output and opens the new generation
-// in one fenced transaction. A crash can leave both facts or neither.
+// OpenStream preserves durable partial output and opens the new generation in
+// one fenced transaction. A crash can leave both facts or neither.
 func (c *Writes) OpenStream(ctx context.Context, w Write, round int, r Resume) (StreamStart, error) {
 	var out StreamStart
 	err := c.s.InTx(ctx, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {

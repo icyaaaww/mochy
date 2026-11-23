@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import {
   Check,
   ChevronDown,
@@ -14,6 +14,7 @@ import AgentSymbol from '../AgentSymbol.vue'
 import UsageDetails from '../UsageDetails.vue'
 import Collapse from '@/shared/ui/Collapse.vue'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
+import { useConversationMount } from './conversationMount'
 import type { DraftConfig, ToolOption } from '@/features/agent/sessionTypes'
 import type { ConversationUsage } from '@/features/chat/usage'
 import type { SessionResource } from './sessionResources'
@@ -33,15 +34,18 @@ const props = defineProps<{
 const emit = defineEmits<{ stop: [item: SessionResource]; open: [item: SessionResource] }>()
 
 const machines = useMachineStore()
-const mounted = computed(() => machines.mountOf(props.conversationId))
-const mountError = computed(() => machines.mountError(props.conversationId))
+const {
+  isNew,
+  mountedId: mounted,
+  error: mountError,
+  choose,
+} = useConversationMount(() => props.conversationId)
 const mounting = ref(false)
 async function mount(id: string) {
-  const conversation = props.conversationId
-  if (!conversation || mounting.value) return
+  if (mounting.value) return
   mounting.value = true
   try {
-    await machines.chooseMount(conversation, id)
+    await choose(id)
   } finally {
     mounting.value = false
   }
@@ -72,7 +76,9 @@ const showEnded = ref(false)
     aria-label="挂载的电脑"
     :aria-busy="mounting"
   >
+    <!-- No machine is somewhere to work only where a sandbox runs. -->
     <button
+      v-if="machines.sandbox"
       type="button"
       role="menuitemradio"
       class="row"
@@ -81,6 +87,21 @@ const showEnded = ref(false)
     >
       <span class="row-main"><strong>不使用电脑</strong></span>
       <Check v-if="!mounted" :size="14" class="row-check" />
+    </button>
+    <button
+      v-if="machines.hostId"
+      type="button"
+      role="menuitemradio"
+      class="row"
+      :aria-checked="mounted === machines.hostId"
+      @click="mount(machines.hostId)"
+    >
+      <span class="h-2 w-2 shrink-0 rounded-full bg-lamp-ok" />
+      <span class="row-main"
+        ><strong>{{ machines.machineView(machines.hostId)?.name }}</strong
+        ><small>运行 Mochy 的这台电脑</small></span
+      >
+      <Check v-if="mounted === machines.hostId" :size="14" class="row-check" />
     </button>
     <button
       v-for="m in machines.machines"
@@ -103,7 +124,13 @@ const showEnded = ref(false)
       <Check v-if="mounted === m.id" :size="14" class="row-check" />
     </button>
     <p v-if="mountError" role="alert" class="note is-error">{{ mountError }}</p>
-    <p class="note">挂载后 Agent 可在这台电脑上读写文件、运行命令，仅当前会话。</p>
+    <p class="note">
+      {{
+        isNew
+          ? '新会话的选择会保存为默认电脑，以后的新会话也会挂上它。'
+          : '挂载后 Agent 可在这台电脑上读写文件、运行命令，仅当前会话。'
+      }}
+    </p>
   </div>
 
   <!-- Capabilities -->

@@ -88,16 +88,22 @@ func presetSave(t *testing.T, p Ports) {
 	create(t, p, newPreset(t, owner, "p2", agentSpec("Two")))
 	v2, _, err := v1.Update(chatSpec("Renamed"))
 	must(t, "Update", err)
-	must(t, "Save", p.Presets.Save(ctx, v2, 1))
+	saved, err := p.Presets.Save(ctx, v2, 1)
+	must(t, "Save", err)
+	if !reflect.DeepEqual(saved.Snapshot(), v2.Snapshot()) {
+		t.Fatalf("Save returned %+v, want %+v", saved.Snapshot(), v2.Snapshot())
+	}
 	got, err := p.Presets.Get(ctx, owner, "p1")
 	must(t, "Get", err)
 	if !reflect.DeepEqual(got.Snapshot(), v2.Snapshot()) {
 		t.Fatalf("after Save = %+v, want %+v", got.Snapshot(), v2.Snapshot())
 	}
-	wantErr(t, "stale Save", p.Presets.Save(ctx, v2, 1), domain.ErrConflict)
+	_, err = p.Presets.Save(ctx, v2, 1)
+	wantErr(t, "stale Save", err, domain.ErrConflict)
 	clash, _, err := v2.Update(agentSpec("Two"))
 	must(t, "Update", err)
-	wantErr(t, "Save to a taken name", p.Presets.Save(ctx, clash, 2), domain.ErrNameTaken)
+	_, err = p.Presets.Save(ctx, clash, 2)
+	wantErr(t, "Save to a taken name", err, domain.ErrNameTaken)
 	got, err = p.Presets.Get(ctx, owner, "p1")
 	must(t, "Get", err)
 	if got.Version() != 2 || got.Spec().Name != "Renamed" {
@@ -106,7 +112,8 @@ func presetSave(t *testing.T, p Ports) {
 	// The freed old name is usable again.
 	create(t, p, newPreset(t, owner, "p3", agentSpec("One")))
 	ghost := newPreset(t, owner, "ghost", chatSpec("Ghost"))
-	wantErr(t, "Save of a missing row", p.Presets.Save(ctx, ghost, 1), domain.ErrPresetNotFound)
+	_, err = p.Presets.Save(ctx, ghost, 1)
+	wantErr(t, "Save of a missing row", err, domain.ErrPresetNotFound)
 }
 
 // presetDelete: a version CAS on a hard delete.
@@ -132,7 +139,8 @@ func presetHint(t *testing.T, p Ports) {
 	expectHint(t, p, ch, string(owner))
 	v2, _, err := v1.Update(agentSpec("Two"))
 	must(t, "Update", err)
-	must(t, "Save", p.Presets.Save(ctx, v2, 1))
+	_, err = p.Presets.Save(ctx, v2, 1)
+	must(t, "Save", err)
 	expectHint(t, p, ch, string(owner))
 	must(t, "Delete", p.Presets.Delete(ctx, owner, "p1", 2))
 	expectHint(t, p, ch, string(owner))

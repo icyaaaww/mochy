@@ -30,7 +30,7 @@ const { remoteModels, isLoading, error, fetchModels } = useRemoteModels()
 const listsNone = computed(() => store.presetOf(provider.value?.presetId)?.modelList === 'none')
 const load = () => {
   if (provider.value && hostName(provider.value.baseUrl) && !listsNone.value)
-    void fetchModels({ providerId: provider.value.id })
+    void fetchModels({ providerId: provider.value.id, channelId: provider.value.channelId })
 }
 // Read once the channel is in (a link opens the page before the channels load). One that
 // lists none reads as empty, and says so once the known channels are in.

@@ -42,7 +42,6 @@ func TestSubagentCommandWakeReportsToParent(t *testing.T) {
 				branch := branchByToolCall(snap, adm.Branch, "child")
 
 				mount.Release()
-				s.approveMount(t, adm.Run)
 				eventually(t, "initial result delivered", func() bool {
 					requests := parent.ChatRequests()
 					return len(requests) >= 2 && strings.Contains(string(requests[len(requests)-1].Body), "interim-child-result") && !s.activity()[adm.Branch].Running

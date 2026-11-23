@@ -35,23 +35,13 @@ type Deferred struct {
 	Intent []byte        `json:"intent,omitempty"`
 }
 
-// Selection is the tool choice frozen into a run at admission. SkillPins
-// maps a skill name to its pin string (source and content hash). Presets
-// are the owner's described agents a delegating run may run as, in list
-// order, frozen with the run so every attempt shows the model the same
-// catalog.
+// Selection is the tool choice of a run: Mode, enabled Groups, and the
+// explicit Skills allowlist. Live skill catalogs and saved agent presets are
+// reconciled at round boundaries rather than frozen here.
 type Selection struct {
-	Mode      string            `json:"mode,omitempty"`
-	Groups    []string          `json:"groups,omitempty"`
-	SkillPins map[string]string `json:"skill_pins,omitempty"`
-	Presets   []Preset          `json:"presets,omitempty"`
-}
-
-// Preset is one saved agent of a run's catalog.
-type Preset struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Mode   string   `json:"mode,omitempty"`
+	Groups []string `json:"groups,omitempty"`
+	Skills []string `json:"skills,omitempty"`
 }
 
 // Progress is a running tool's transfer progress. A zero Total or

@@ -6,8 +6,26 @@ import { useChat } from '@/features/chat/composables/useChat'
 import { useConversationSync } from '@/features/chat/composables/useConversationSync'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { ApiClientError } from '@/shared/api/errors'
-import type { AgUiEvent, RunAgentInput } from '@/shared/types'
+import type { AgUiEvent, NativeMessageRow, RunAgentInput } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
+
+const HIST_TS = '2026-10-02T00:00:00Z'
+const histRow = (
+  no: number,
+  role: 'user' | 'assistant',
+  text: string,
+  id?: string,
+  branch_id?: string
+) =>
+  nativeRow({
+    no,
+    role,
+    text,
+    ...(branch_id ? { branch_id } : {}),
+    ...(id ? (role === 'user' ? { client_id: id } : { id }) : {}),
+    created_at: HIST_TS,
+  })
 
 interface PendingStream {
   request: RunAgentInput
@@ -71,7 +89,7 @@ vi.mock('@/features/chat/api/chatApi', () => {
     cancelRunAdmission: vi.fn(async () => {}),
     queueMessage: vi.fn(async () => ({ id: 1, message: { role: 'user', content: '' } })),
     fetchSessionInbox: vi.fn(async () => ({ items: [] })),
-    withdrawQueuedMessage: vi.fn(async () => ({ id: 1, message: { role: 'user', content: '' } })),
+    withdrawQueuedMessage: vi.fn(async () => undefined),
   }
 })
 
@@ -516,17 +534,14 @@ describe('useChat', () => {
 
     mockedFetchSessionMessages.mockResolvedValueOnce({
       messages: [
-        {
-          role: 'user',
-          content: '你好',
-          created_at: '2025-01-01T00:00:00Z',
-        },
-        {
+        nativeRow({ no: 1, role: 'user', text: '你好', created_at: '2025-01-01T00:00:00Z' }),
+        nativeRow({
+          no: 2,
           role: 'assistant',
-          content: '你好！有什么可以帮助你的？',
-          model: 'gpt-4',
+          text: '你好！有什么可以帮助你的？',
+          origin: { model: 'gpt-4' },
           created_at: '2025-01-01T00:00:01Z',
-        },
+        }),
       ],
     })
     mockedStreamSessionEvents.mockResolvedValueOnce()
@@ -637,14 +652,14 @@ describe('useChat', () => {
     // DB 里已落库完整回答
     vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
       messages: [
-        { id: 1, role: 'user', content: '问题', created_at: '2025-01-01T00:00:00Z' },
-        {
-          id: 2,
+        nativeRow({ no: 1, role: 'user', text: '问题', created_at: '2025-01-01T00:00:00Z' }),
+        nativeRow({
+          no: 2,
           role: 'assistant',
-          content: '这是完整回答',
-          model: 'gpt-4',
+          text: '这是完整回答',
+          origin: { model: 'gpt-4' },
           created_at: '2025-01-01T00:00:01Z',
-        },
+        }),
       ],
     })
 
@@ -681,13 +696,13 @@ describe('useChat', () => {
     const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
     vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
       messages: [
-        {
-          id: 42,
-          session: 'session_parent',
+        nativeRow({
+          no: 42,
+          branch_id: 'session_parent',
           role: 'assistant',
-          content: '完成',
+          text: '完成',
           created_at: '2026-09-28T00:00:00Z',
-        },
+        }),
       ],
     })
     const chat = useChat()
@@ -708,14 +723,14 @@ describe('useChat', () => {
     const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
     vi.mocked(fetchSessionMessages).mockResolvedValue({
       messages: [
-        { id: 1, role: 'user', content: '问题', created_at: '2025-01-01T00:00:00Z' },
-        {
-          id: 2,
+        nativeRow({ no: 1, role: 'user', text: '问题', created_at: '2025-01-01T00:00:00Z' }),
+        nativeRow({
+          no: 2,
           role: 'assistant',
-          content: '回答',
-          model: 'gpt-4',
+          text: '回答',
+          origin: { model: 'gpt-4' },
           created_at: '2025-01-01T00:00:01Z',
-        },
+        }),
       ],
     })
 
@@ -743,26 +758,20 @@ describe('useChat', () => {
 
   it('搜索后的 RUN_ERROR 在历史刷新后仍保留，直到历史出现新的回复', async () => {
     const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
-    const history = [
-      {
-        id: 1,
-        session: 'session_search_error',
-        role: 'assistant' as const,
-        content: '',
+    const history: NativeMessageRow[] = [
+      nativeRow({
+        no: 1,
+        branch_id: 'session_search_error',
+        id: 'search_message',
+        role: 'assistant',
         created_at: '2026-10-02T00:00:00Z',
-        extra: { _message_uid: 'search_message' },
-        tool_calls: [
-          { id: 'search_call', type: 'function', function: { name: 'WebSearch', arguments: '{}' } },
-        ],
-      },
-      {
-        id: 2,
-        session: 'session_search_error',
-        role: 'tool' as const,
-        content: '搜索结果',
-        tool_call_id: 'search_call',
+        parts: [{ t: 'tool_call', call: 'search_call', name: 'WebSearch', args: '{}' }],
+      }),
+      nativeToolResultRow('search_call', '搜索结果', {
+        no: 2,
+        branch_id: 'session_search_error',
         created_at: '2026-10-02T00:00:01Z',
-      },
+      }),
     ]
     vi.mocked(fetchSessionMessages).mockResolvedValue({ messages: history })
     const chat = useChat()
@@ -806,12 +815,12 @@ describe('useChat', () => {
     vi.mocked(fetchSessionMessages).mockResolvedValue({
       messages: [
         ...history,
-        {
-          id: 3,
+        nativeRow({
+          no: 3,
           role: 'assistant',
-          content: '新的完整回答',
+          text: '新的完整回答',
           created_at: '2026-10-02T00:00:02Z',
-        },
+        }),
       ],
     })
     await chat.loadSessionMessages('session_search_error', { force: true })
@@ -893,14 +902,14 @@ describe('useChat', () => {
     const userId = stream.request.messages[0]?.id
     // The run failed before any reply, so only the user turn is persisted, under
     // the id the client sent.
-    const userTurn = {
-      id: 21,
-      session: 'session_first_send',
-      role: 'user' as const,
-      content: '你好',
-      extra: { _message_uid: userId },
+    const userTurn = nativeRow({
+      no: 21,
+      branch_id: 'session_first_send',
+      client_id: userId,
+      role: 'user',
+      text: '你好',
       created_at: '2026-10-08T00:00:00Z',
-    }
+    })
     vi.mocked(fetchSessionMessages).mockResolvedValue({ messages: [userTurn] })
     emitEvent(stream, {
       type: 'RUN_STARTED',
@@ -938,7 +947,12 @@ describe('useChat', () => {
     vi.mocked(fetchSessionMessages).mockResolvedValue({
       messages: [
         userTurn,
-        { id: 22, role: 'assistant', content: '新的回答', created_at: '2026-10-08T00:00:01Z' },
+        nativeRow({
+          no: 22,
+          role: 'assistant',
+          text: '新的回答',
+          created_at: '2026-10-08T00:00:01Z',
+        }),
       ],
     })
     await chat.loadSessionMessages('session_first_send', { force: true })
@@ -968,15 +982,7 @@ describe('useChat', () => {
       },
     ]
     vi.mocked(fetchSessionMessages).mockResolvedValue({
-      messages: [
-        {
-          id: 4,
-          role: 'assistant',
-          content: '半截回答',
-          extra: { _message_uid: 'partial_message' },
-          created_at: '2026-10-02T00:00:00Z',
-        },
-      ],
+      messages: [histRow(4, 'assistant', '半截回答', 'partial_message')],
     })
     await chat.loadSessionMessages('session_partial_error', { force: true })
     expect(chat.messages.value.session_partial_error).toHaveLength(1)
@@ -987,9 +993,7 @@ describe('useChat', () => {
     })
 
     vi.mocked(fetchSessionMessages).mockResolvedValue({
-      messages: [
-        { id: 5, role: 'assistant', content: '其他分支', created_at: '2026-10-02T00:00:00Z' },
-      ],
+      messages: [histRow(5, 'assistant', '其他分支')],
     })
     await chat.loadSessionMessages('session_partial_error', {
       force: true,
@@ -1025,15 +1029,7 @@ describe('useChat', () => {
       },
     ]
     vi.mocked(fetchSessionMessages).mockResolvedValue({
-      messages: [
-        {
-          id: 8,
-          role: 'assistant',
-          content: '完整回答',
-          extra: { _message_uid: 'answer_message' },
-          created_at: '2026-10-02T00:00:00Z',
-        },
-      ],
+      messages: [histRow(8, 'assistant', '完整回答', 'answer_message')],
     })
     await chat.loadSessionMessages('session_recovered', { force: true })
     expect(chat.messages.value.session_recovered).toHaveLength(1)
@@ -1077,15 +1073,7 @@ describe('useChat', () => {
       },
     ]
     vi.mocked(fetchSessionMessages).mockResolvedValue({
-      messages: [
-        {
-          id: 9,
-          role: 'user',
-          content: '问题',
-          extra: { _message_uid: 'shared_user' },
-          created_at: '2026-10-02T00:00:00Z',
-        },
-      ],
+      messages: [histRow(9, 'user', '问题', 'shared_user')],
     })
     await chat.switchMessageBranch('session_sibling', 'session_b')
     expect(fetchBranchLeaf).toHaveBeenCalledWith('session_b')
@@ -1123,14 +1111,13 @@ describe('useChat', () => {
     ]
     vi.mocked(fetchSessionMessages).mockResolvedValue({
       messages: [
-        {
-          id: 6,
+        nativeRow({
+          no: 6,
+          id: 'thinking_message',
           role: 'assistant',
-          content: '',
-          reasoning_content: '先想一想',
-          extra: { _message_uid: 'thinking_message' },
+          reasoning: '先想一想',
           created_at: '2026-10-02T00:00:00Z',
-        },
+        }),
       ],
     })
     await chat.loadSessionMessages('session_thinking_error', { force: true })
@@ -1182,15 +1169,7 @@ describe('useChat', () => {
       },
     ]
     vi.mocked(fetchSessionMessages).mockResolvedValue({
-      messages: [
-        {
-          id: 7,
-          role: 'user',
-          content: '查一下',
-          extra: { _message_uid: 'user_message' },
-          created_at: '2026-10-02T00:00:00Z',
-        },
-      ],
+      messages: [histRow(7, 'user', '查一下', 'user_message')],
     })
     await chat.loadSessionMessages('session_unpersisted_error', { force: true })
     const list = chat.messages.value.session_unpersisted_error || []
@@ -1220,15 +1199,7 @@ describe('useChat', () => {
       },
     ]
     vi.mocked(fetchSessionMessages).mockResolvedValue({
-      messages: [
-        {
-          id: 10,
-          role: 'assistant',
-          content: '半截回答\n',
-          extra: { _message_uid: 'drift_message' },
-          created_at: '2026-10-02T00:00:00Z',
-        },
-      ],
+      messages: [histRow(10, 'assistant', '半截回答\n', 'drift_message')],
     })
     await chat.loadSessionMessages('session_settled_drift', { force: true })
     // The error is kept; the answer itself is the persisted one.
@@ -1338,15 +1309,7 @@ describe('useChat', () => {
     })
 
     vi.mocked(fetchSessionMessages).mockResolvedValue({
-      messages: [
-        {
-          id: 11,
-          role: 'user',
-          content: '你好',
-          extra: { _message_uid: userId },
-          created_at: '2026-10-02T00:00:00Z',
-        },
-      ],
+      messages: [histRow(11, 'user', '你好', userId)],
     })
     await chat.loadSessionMessages('session_rejected', { force: true })
     expect(list()).toHaveLength(2)
@@ -1355,20 +1318,8 @@ describe('useChat', () => {
     const errorId = list().at(-1)?.id
     vi.mocked(fetchSessionMessages).mockResolvedValue({
       messages: [
-        {
-          id: 11,
-          role: 'user',
-          content: '你好',
-          extra: { _message_uid: userId },
-          created_at: '2026-10-02T00:00:00Z',
-        },
-        {
-          id: 12,
-          role: 'assistant',
-          content: '你好，有什么可以帮你',
-          extra: { _message_uid: errorId },
-          created_at: '2026-10-02T00:00:01Z',
-        },
+        histRow(11, 'user', '你好', userId),
+        histRow(12, 'assistant', '你好，有什么可以帮你', errorId),
       ],
     })
     await chat.loadSessionMessages('session_rejected', { force: true })
@@ -1409,16 +1360,7 @@ describe('useChat', () => {
     ]
     // Only the parent's prefix is persisted; the entry is still its own branch.
     vi.mocked(fetchSessionMessages).mockResolvedValue({
-      messages: [
-        {
-          id: 13,
-          session: 'session_parent',
-          role: 'user',
-          content: '问题',
-          extra: { _message_uid: 'parent_user' },
-          created_at: '2026-10-02T00:00:00Z',
-        },
-      ],
+      messages: [histRow(13, 'user', '问题', 'parent_user', 'session_parent')],
     })
     await chat.loadSessionMessages('session_unsaved_child', { force: true })
     const conv = chat.conversations.value.find((c) => c.id === 'session_unsaved_child')
@@ -1498,7 +1440,7 @@ describe('useChat', () => {
       loadSessionMessages(id, { force: true }),
       loadSessionMessages(id, { force: true }),
     ]
-    const history = { messages: [{ id: 1, role: 'user', content: '历史问题' }] }
+    const history = { messages: [nativeRow({ no: 1, role: 'user', text: '历史问题' })] }
 
     resolvers[order[0]!]!(history)
     await loads[order[0]!]
@@ -1635,25 +1577,25 @@ describe('useChat', () => {
   it('resume 续接进行中轮次的新内容，完成后以 DB 版本就地收敛（不重复）', async () => {
     const { fetchSessionMessages, streamSessionEvents } =
       await import('@/features/chat/api/chatApi')
-    const user = {
-      id: 1,
-      role: 'user' as const,
-      content: '新问题',
+    const user = nativeRow({
+      no: 1,
+      role: 'user',
+      text: '新问题',
       created_at: '2025-01-01T00:00:00Z',
-    }
+    })
     // 首次加载：只有 user（assistant 仍在流式中，未落库）；完成后重载：assistant 已落库
     vi.mocked(fetchSessionMessages)
       .mockResolvedValueOnce({ messages: [user] })
       .mockResolvedValueOnce({
         messages: [
           user,
-          {
-            id: 2,
+          nativeRow({
+            no: 2,
             role: 'assistant',
-            content: '这是新的回复',
-            model: 'gpt-4',
+            text: '这是新的回复',
+            origin: { model: 'gpt-4' },
             created_at: '2025-01-01T00:00:01Z',
-          },
+          }),
         ],
       })
 
@@ -1778,7 +1720,7 @@ describe('useChat', () => {
       type: 'CUSTOM',
       name: 'inbox_delivered',
       value: {
-        inbox_id: 42,
+        seq: 42,
         kind: 'user_message',
         message_id: 'msg_q',
         message: { role: 'user', content: 'also B' },
@@ -2143,22 +2085,20 @@ describe('useChat', () => {
         const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
         vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
           messages: [
-            {
-              id: 101,
+            nativeRow({
+              no: 101,
+              branch_id: 'session_old',
               role: 'user',
-              content: '原始问题',
-              session: 'session_old',
-              user_input_multi_content: [
+              parts: [
+                { t: 'text', text: '原始问题' },
                 {
-                  type: 'image_url',
-                  image: {
-                    mime_type: 'image/jpeg',
-                    url: 'https://s3.example.com/photo.jpg?expired=1',
-                    extra: { s3_key: 'u/user/images/photo.jpg' },
-                  },
+                  t: 'image',
+                  mime: 'image/jpeg',
+                  url: 'https://s3.example.com/photo.jpg?expired=1',
+                  key: 'u/user/images/photo.jpg',
                 },
               ],
-            },
+            }),
           ],
         })
         const chat = useChat()
@@ -2451,19 +2391,19 @@ describe('useChat', () => {
       const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
       vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
         messages: [
-          {
-            id: 101,
+          nativeRow({
+            no: 101,
             role: 'user',
-            content: 'original question',
+            text: 'original question',
             created_at: '2026-09-24T00:00:01Z',
-          },
-          {
-            id: 102,
-            parent_id: 101,
+          }),
+          nativeRow({
+            no: 102,
+            parent_no: 101,
             role: 'assistant',
-            content: 'later answer',
+            text: 'later answer',
             created_at: '2026-09-24T00:00:02Z',
-          },
+          }),
         ],
       })
       await chat.loadSessionMessages(id, { force: true })
@@ -2901,15 +2841,15 @@ describe('useChat', () => {
       const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
       vi.mocked(fetchSessionMessages).mockResolvedValue({
         messages: [
-          { id: 101, session: 'session_old', role: 'user', content: '原始问题' },
-          {
-            id: 103,
-            parent_id: 101,
-            session: 'session_old',
+          nativeRow({ no: 101, branch_id: 'session_old', role: 'user', text: '原始问题' }),
+          nativeRow({
+            no: 103,
+            parent_no: 101,
+            branch_id: 'session_old',
             role: 'assistant',
-            content: '写到一半',
-            extra: { _incomplete: true },
-          },
+            text: '写到一半',
+            incomplete: true,
+          }),
         ],
       })
       const chat = useChat()
@@ -2944,15 +2884,15 @@ describe('useChat', () => {
       const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
       vi.mocked(fetchSessionMessages).mockResolvedValue({
         messages: [
-          { id: 101, session: 'session_old', role: 'user', content: '原始问题' },
-          {
-            id: 103,
-            parent_id: 101,
-            session: 'session_old',
+          nativeRow({ no: 101, branch_id: 'session_old', role: 'user', text: '原始问题' }),
+          nativeRow({
+            no: 103,
+            parent_no: 101,
+            branch_id: 'session_old',
             role: 'assistant',
-            content: '写到一半',
-            extra: { _incomplete: true },
-          },
+            text: '写到一半',
+            incomplete: true,
+          }),
         ],
       })
       const chat = useChat()
@@ -2985,13 +2925,13 @@ describe('useChat', () => {
     const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
     vi.mocked(fetchSessionMessages).mockResolvedValue({
       messages: [
-        {
-          id: 1,
-          session: 'session_live',
+        nativeRow({
+          no: 1,
+          branch_id: 'session_live',
           role: 'user',
-          content: 'question',
+          text: 'question',
           created_at: '2026-09-28T00:00:00Z',
-        },
+        }),
       ],
     })
     const chat = useChat()
@@ -3050,13 +2990,13 @@ describe('useChat', () => {
     )
     vi.mocked(fetchSessionMessages).mockResolvedValue({
       messages: [
-        {
-          id: 2,
-          session: 'session_race',
+        nativeRow({
+          no: 2,
+          branch_id: 'session_race',
           role: 'assistant',
-          content: 'Final remote answer',
+          text: 'Final remote answer',
           created_at: '2026-09-28T00:00:00Z',
-        },
+        }),
       ],
     })
     const chat = useChat()
@@ -3095,13 +3035,13 @@ describe('useChat', () => {
     const coalesced = chat.syncActiveActivity()
     resolveHistory({
       messages: [
-        {
-          id: 1,
-          session: 'session_race',
+        nativeRow({
+          no: 1,
+          branch_id: 'session_race',
           role: 'user',
-          content: 'question',
+          text: 'question',
           created_at: '2026-09-28T00:00:00Z',
-        },
+        }),
       ],
     })
     await expect(running).resolves.toBe(false)
@@ -3455,16 +3395,32 @@ describe('a stopped run read back from history', () => {
     error: '该渠道余额已用完',
     at: '2026-10-02T00:00:05Z',
   }
-  const userRow = { id: 1, role: 'user', content: '你好', extra: { _message_uid: 'u1' } }
-  const toolRow = {
-    id: 2,
+  const ts = '2026-10-02T00:00:00Z'
+  const userRow = nativeRow({
+    no: 1,
+    branch_id: ID,
+    client_id: 'u1',
+    role: 'user',
+    text: '你好',
+    created_at: ts,
+  })
+  const toolRow = nativeRow({
+    no: 2,
+    branch_id: ID,
+    id: 'a1',
     role: 'assistant',
-    content: '',
-    model: 'gpt-x',
-    extra: { _message_uid: 'a1' },
-    tool_calls: [{ id: 'c1', type: 'function', function: { name: 'Bash', arguments: '{}' } }],
-  }
-  const doneRow = { id: 3, role: 'assistant', content: '完整回答', extra: { _message_uid: 'a2' } }
+    origin: { model: 'gpt-x' },
+    created_at: ts,
+    parts: [{ t: 'tool_call', call: 'c1', name: 'Bash', args: '{}' }],
+  })
+  const doneRow = nativeRow({
+    no: 3,
+    branch_id: ID,
+    id: 'a2',
+    role: 'assistant',
+    text: '完整回答',
+    created_at: ts,
+  })
 
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -3476,14 +3432,12 @@ describe('a stopped run read back from history', () => {
   })
 
   const load = async (
-    rows: Record<string, unknown>[],
+    rows: NativeMessageRow[],
     run: Record<string, unknown>,
     shown?: (chat: ReturnType<typeof useChat>) => void
   ) => {
     const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
-    vi.mocked(fetchSessionMessages).mockResolvedValue({
-      messages: rows.map((r) => ({ created_at: '2026-10-02T00:00:00Z', session: ID, ...r })),
-    } as never)
+    vi.mocked(fetchSessionMessages).mockResolvedValue({ messages: rows })
     const chat = useChat()
     chat.conversations.value.push({
       id: ID,

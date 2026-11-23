@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
   fetchMachines: vi.fn(),
   fetchSessionMachine: vi.fn(),
   putSessionMachine: vi.fn(),
+  fetchDefaultMachine: vi.fn(),
 }))
 vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/machines/api/machineApi')>()),
@@ -28,6 +29,8 @@ describe('SessionCapsule: the header says what the session holds', () => {
     vi.clearAllMocks()
     api.fetchMachines.mockResolvedValue([machine()])
     api.fetchSessionMachine.mockResolvedValue('m-1')
+    // A server with a sandbox: a computer is a choice, so its mount shows.
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: true })
   })
 
   it('shows a mounted, online computer and how many things run', async () => {
@@ -64,6 +67,38 @@ describe('SessionCapsule: the header says what the session holds', () => {
   it('does not ask the server about a conversation it does not know yet', async () => {
     await render('local_123')
     expect(api.fetchSessionMachine).not.toHaveBeenCalled()
+  })
+
+  it('shows the owner’s default machine on a new conversation, offline or the host', async () => {
+    api.fetchMachines.mockResolvedValue([machine({ online: false })])
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: 'm-1', hostId: 'm-host' })
+    const w = await render('local_123', 0)
+    expect(capsule(w).attributes('aria-label')).toBe('会话面板，已挂载 MacBook Pro（离线）')
+
+    setActivePinia(createPinia())
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: 'm-host', hostId: 'm-host' })
+    const host = await render('local_456', 0)
+    expect(capsule(host).attributes('aria-label')).toBe('会话面板，已挂载 本机')
+  })
+
+  it('shows the host mounted on a saved conversation', async () => {
+    api.fetchSessionMachine.mockResolvedValue('m-host')
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: 'm-host', hostId: 'm-host' })
+    const w = await render('thread-1', 0)
+    expect(capsule(w).attributes('aria-label')).toBe('会话面板，已挂载 本机')
+  })
+
+  it('shows no computer where this server’s own host is the only place to work', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    api.fetchSessionMachine.mockResolvedValue('m-host')
+    api.fetchDefaultMachine.mockResolvedValue({
+      machineId: 'm-host',
+      hostId: 'm-host',
+      sandbox: false,
+    })
+    const w = await render('thread-1', 0)
+    expect(capsule(w).classes()).toContain('is-bare')
+    expect(capsule(w).attributes('aria-label')).toBe('会话面板')
   })
 
   it('says it is open', async () => {

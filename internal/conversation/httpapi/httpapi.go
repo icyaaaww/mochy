@@ -1,5 +1,6 @@
 // Package httpapi is the REST entry of conversation: the tree map, the
-// history of a branch path, and the branch title and pin commands.
+// history and visible messages of a branch or tree, the branch title and pin
+// commands, and batch conversation imports.
 // Forking a branch from a message and deleting a branch are not here: both
 // go through run, which admits the fork and stops the deleted branch's
 // runs.
@@ -13,42 +14,80 @@ import (
 
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
-// Handler serves the conversation routes. Every request must carry the
-// Principal identity's middleware put in its ctx.
-type Handler struct {
+// Config supplies optional collaborators for message image signing and
+// batch conversation imports.
+type Config struct {
+	Files    *filesapp.Keys
+	Imports  *app.Import
+	Registry *wire.Registry
+	Clock    kernel.Clock
+	Log      *slog.Logger
+}
+
+type handler struct {
 	reads     *app.Service
 	setTitle  app.SetTitle
 	setPinned app.SetPinned
-	mux       *http.ServeMux
+	files     *filesapp.Keys
+	imports   *app.Import
+	registry  *wire.Registry
+	log       *slog.Logger
 }
 
-// New serves reads from reads; the commands open their Tx through d.
-func New(reads *app.Service, d app.Deps) *Handler {
-	h := &Handler{reads: reads, setTitle: app.NewSetTitle(d),
-		setPinned: app.NewSetPinned(d), mux: http.NewServeMux()}
-	h.mux.HandleFunc("GET /trees/{id}/map", h.treeMap)
-	h.mux.HandleFunc("GET /branches/{id}/history", h.history)
-	h.mux.HandleFunc("PATCH /branches/{id}", h.patchBranch)
-	return h
+// Register adds the conversation routes to mux. Reads come from reads; the
+// commands open their Tx through d. Config wires image signing/inlining,
+// conversation imports, clock, and logger.
+func Register(mux *http.ServeMux, reads *app.Service, d app.Deps, cfg Config) {
+	if d.Clock == nil && cfg.Clock != nil {
+		d.Clock = cfg.Clock
+	}
+	log := cfg.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	reg := cfg.Registry
+	if reg == nil {
+		reg = wire.NewRegistry()
+	}
+	h := &handler{
+		reads:     reads,
+		setTitle:  app.NewSetTitle(d),
+		setPinned: app.NewSetPinned(d),
+		files:     cfg.Files,
+		imports:   cfg.Imports,
+		registry:  reg,
+		log:       log,
+	}
+	mux.HandleFunc("GET /trees/{id}/map", h.treeMap)
+	mux.HandleFunc("GET /trees/{id}/messages", h.treeMessages)
+	mux.HandleFunc("GET /branches/{id}/history", h.history)
+	mux.HandleFunc("GET /branches/{id}/messages", h.branchMessages)
+	mux.HandleFunc("PATCH /branches/{id}", h.patchBranch)
+	if h.imports != nil {
+		mux.HandleFunc("POST /conversation-imports", h.importConversations)
+	}
 }
-
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
 
 // errBadRequest marks a request that does not parse.
 var errBadRequest = errors.New("bad request")
 
-// status maps a use-case error to its HTTP status. A missing, deleted or
-// foreign tree or branch is 404; a race that outlived its retries is 409.
+// status maps a use-case error to its HTTP status. A missing or deleted tree
+// or branch is 404, a foreign message read is 403, and a race that outlived
+// its retries is 409.
 func status(err error) int {
 	switch {
 	case errors.Is(err, errBadRequest), errors.Is(err, kernel.ErrInvalidID), errors.Is(err, app.ErrBadCursor):
 		return http.StatusBadRequest
-	case errors.Is(err, domain.ErrTreeNotFound), errors.Is(err, domain.ErrBranchDeleted),
-		errors.Is(err, domain.ErrTreeDeleted):
+	case errors.Is(err, domain.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, domain.ErrTreeNotFound), errors.Is(err, domain.ErrBranchNotFound),
+		errors.Is(err, domain.ErrBranchDeleted), errors.Is(err, domain.ErrTreeDeleted):
 		return http.StatusNotFound
 	case errors.Is(err, app.ErrForkRace), errors.Is(err, domain.ErrMetaVersionConflict):
 		return http.StatusConflict
@@ -56,11 +95,11 @@ func status(err error) int {
 	return http.StatusInternalServerError
 }
 
-func writeError(w http.ResponseWriter, r *http.Request, err error) {
+func (h *handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	code := status(err)
 	msg := http.StatusText(code)
 	if code == http.StatusInternalServerError {
-		slog.ErrorContext(r.Context(), "conversation/httpapi", "path", r.URL.Path, "err", err)
+		h.log.ErrorContext(r.Context(), "conversation/httpapi", "path", r.URL.Path, "err", err)
 	} else if code == http.StatusBadRequest {
 		msg = err.Error()
 	}
@@ -73,13 +112,20 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// owner returns the caller's Owner; a request without a Principal is
+// principal returns the caller's Principal; a request without one is
 // refused, never served as anyone.
-func owner(w http.ResponseWriter, r *http.Request) (kernel.OwnerID, bool) {
+func principal(w http.ResponseWriter, r *http.Request) (kernel.Principal, bool) {
 	p, ok := identity.PrincipalFrom(r.Context())
 	if !ok || p.Owner == "" {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": http.StatusText(http.StatusUnauthorized)})
-		return "", false
+		return kernel.Principal{}, false
 	}
-	return p.Owner, true
+	return p, true
+}
+
+// owner returns the caller's Owner; a request without a Principal is
+// refused, never served as anyone.
+func owner(w http.ResponseWriter, r *http.Request) (kernel.OwnerID, bool) {
+	p, ok := principal(w, r)
+	return p.Owner, ok
 }

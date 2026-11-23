@@ -3,6 +3,8 @@ package loop_test
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +24,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/tool"
@@ -32,26 +35,33 @@ type toolFunc func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, 
 
 // harness is one branch on a real store (mem) with fake tools and model.
 type harness struct {
-	t      *testing.T
-	mem    *mem
-	model  *fakeModel
-	tools  []toolrt.Tool
-	traits map[string]tool.Traits
-	run    map[string]toolFunc
-	ids    atomic.Int64
+	t        *testing.T
+	mem      *mem
+	model    *fakeModel
+	snaps    []wire.ToolSnapshot
+	allSnaps map[string]wire.ToolSnapshot
+	traits   map[string]tool.Traits
+	run      map[string]toolFunc
+	ids      atomic.Int64
 
-	mu       sync.Mutex
-	execs    []string
-	aborted  []kernel.ExecID
-	worldErr error
-	ports    func(*app.Ports)
+	mu         sync.Mutex
+	execs      []string
+	aborted    []kernel.ExecID
+	worldCalls int
+	worldErr   error
+	selectFn   func(kernel.OwnerID, tool.Selection) ([]wire.ToolSnapshot, map[string]tool.Traits)
+	ports      func(*app.Ports)
 	// db wraps the store the loop writes through, to fail or observe its
 	// Txs.
-	db      func(app.Transactor) app.Transactor
-	contrib []inject.Contributor
-	instr   []inject.Instructor
-	system  string
-	clock   kernel.Clock
+	db            func(app.Transactor) app.Transactor
+	contrib       []inject.Contributor
+	epochContrib  []inject.EpochContributor
+	rebake        domain.RebakePolicy
+	onPrefixDrift func(app.PrefixDrift)
+	catalog       app.LiveCatalog
+	cloudSpace    app.CloudSpace
+	system        string
+	clock         kernel.Clock
 	// spec, when set, adjusts each attempt's spec.
 	spec func(*app.AttemptSpec)
 	// batches is the send-now registry the driver reads; its own when nil.
@@ -86,15 +96,39 @@ func newHarnessOn(t *testing.T, db store.DB, turns ...turn) *harness {
 // time tests set a clock of their own.
 func harnessOnMem(t *testing.T, m *mem, turns ...turn) *harness {
 	h := &harness{t: t, mem: m, model: &fakeModel{turns: turns},
-		traits: map[string]tool.Traits{}, run: map[string]toolFunc{}, clock: logicalclock.New(time.Unix(1000, 0))}
+		allSnaps: map[string]wire.ToolSnapshot{},
+		traits:   map[string]tool.Traits{}, run: map[string]toolFunc{}, clock: logicalclock.New(time.Unix(1000, 0))}
 	h.mem.Seed(msg.Node{ID: "u0", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("hello")})
 	return h
 }
 
 func (h *harness) tool(name string, tr tool.Traits, fn toolFunc) {
-	h.tools = append(h.tools, fakeTool{name: name, traits: tr})
+	h.toolWithDesc(name, name, tr, fn)
+}
+
+func (h *harness) toolWithDesc(name, desc string, tr tool.Traits, fn toolFunc) {
+	h.t.Helper()
+	snap, err := toolrt.SnapshotOf(&schema.ToolInfo{Name: name, Desc: desc}, tr.CompatVersion)
+	if err != nil {
+		h.t.Fatalf("SnapshotOf(%s): %v", name, err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if idx := slices.IndexFunc(h.snaps, func(s wire.ToolSnapshot) bool { return s.Name == name }); idx >= 0 {
+		h.snaps[idx] = snap
+	} else {
+		h.snaps = append(h.snaps, snap)
+	}
+	h.allSnaps[name] = snap
 	h.traits[name] = tr
 	h.run[name] = fn
+}
+
+func (h *harness) removeTool(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.snaps = slices.DeleteFunc(h.snaps, func(s wire.ToolSnapshot) bool { return s.Name == name })
+	delete(h.traits, name)
 }
 
 func reply(text string) toolFunc {
@@ -123,8 +157,24 @@ func (h *harness) execCount(name string) int {
 	return n
 }
 
-func (h *harness) Describe(tool.Selection) ([]toolrt.Tool, map[string]tool.Traits) {
-	return h.tools, h.traits
+func (h *harness) Select(owner kernel.OwnerID, sel tool.Selection) ([]wire.ToolSnapshot, map[string]tool.Traits) {
+	h.mu.Lock()
+	fn := h.selectFn
+	if fn == nil {
+		snaps := slices.Clone(h.snaps)
+		traits := maps.Clone(h.traits)
+		h.mu.Unlock()
+		return snaps, traits
+	}
+	h.mu.Unlock()
+	return fn(owner, sel)
+}
+
+func (h *harness) Snapshot(name string) (wire.ToolSnapshot, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	snap, ok := h.allSnaps[name]
+	return snap, ok
 }
 
 func (h *harness) AbortDetached(exec kernel.ExecID) {
@@ -142,7 +192,14 @@ func (h *harness) abortedExecs() []kernel.ExecID {
 func (h *harness) Do(context.Context, kernel.BranchID) (execenv.World, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.worldCalls++
 	return nil, h.worldErr
+}
+
+func (h *harness) worldResolves() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.worldCalls
 }
 
 func (h *harness) Bind(context.Context, modelapp.CallSpec) (modelapp.Bound, error) {
@@ -160,13 +217,20 @@ func (h *harness) stores() app.Stores {
 
 func (h *harness) driver() *app.Driver {
 	p := app.Ports{History: h.mem.d.Stores.Conversation, Inputs: h.mem.d.Stores.Inbox, Settlements: h.mem, Tools: h, Worlds: h,
-		Execs: execapp.NewToolExecs(h.mem.d.Exec), Models: h, Attachments: h.mem}
+		Execs: execapp.NewToolExecs(h.mem.d.Exec), Models: h, Attachments: h.mem, DB: h.mem.d.DB,
+		Catalog: h.catalog, CloudSpace: h.cloudSpace}
 	if h.ports != nil {
 		h.ports(&p)
 	}
+	onDrift := h.onPrefixDrift
+	if onDrift == nil {
+		onDrift = func(pd app.PrefixDrift) {
+			h.t.Errorf("unexpected Layer-1 prefix drift in run %s: %+v", pd.Run, pd.Check)
+		}
+	}
 	next := func() kernel.NodeID { return kernel.NodeID(fmt.Sprintf("n%d", h.ids.Add(1))) }
 	return app.NewDriver(p, h.stores(), h.contrib, h.exec, app.Options{NewNodeID: next, Clock: h.clock, Registry: h.mem.d.Registry,
-		Batches: h.batches, Instructors: h.instr})
+		Batches: h.batches, EpochContributors: h.epochContrib, RebakePolicy: h.rebake, OnPrefixDrift: onDrift})
 }
 
 // drive runs one attempt under a new gen of the branch lease.

@@ -5,6 +5,7 @@ package app_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/tool"
@@ -12,10 +13,10 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// Describe ignores the world: tools needing one are described too, and
-// repeated calls give the same order. The background tools are in every
-// set, whatever the groups.
-func TestDescribe(t *testing.T) {
+// Select ignores the world: tools needing one are included too, and repeated
+// calls give the same order and snapshot hashes. The background tools are in
+// every set, whatever the groups.
+func TestSelect(t *testing.T) {
 	e := newEnv(t, allTools(fakeSearcher{}))
 	want := []string{"exec_command", "Read", "Edit", "Write", "Glob", "Grep",
 		"TodoWrite", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
@@ -32,24 +33,36 @@ func TestDescribe(t *testing.T) {
 		{"chat", tool.Selection{Mode: "chat"}, background},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var prevHashes []string
 			for range 3 {
-				tools, traits := e.cat.Describe(tc.sel)
-				got := toolNames(t, tools)
+				snaps, traits := e.cat.Select(owner, tc.sel)
+				got := snapNames(snaps)
 				if !slices.Equal(got, tc.want) {
-					t.Fatalf("Describe = %v, want %v", got, tc.want)
+					t.Fatalf("Select = %v, want %v", got, tc.want)
 				}
 				if len(traits) != len(got) {
 					t.Fatalf("traits for %d tools, want %d", len(traits), len(got))
 				}
-				for _, n := range got {
-					if _, ok := traits[n]; !ok {
-						t.Fatalf("no traits for %s", n)
+				hashes := make([]string, len(snaps))
+				for i, s := range snaps {
+					if _, ok := traits[s.Name]; !ok {
+						t.Fatalf("no traits for %s", s.Name)
 					}
+					hashes[i] = s.Hash
 				}
+				if prevHashes != nil && !slices.Equal(hashes, prevHashes) {
+					t.Fatalf("snapshot hashes drifted across calls: %v vs %v", hashes, prevHashes)
+				}
+				prevHashes = hashes
 			}
 		})
 	}
-	_, traits := e.cat.Describe(allGroups)
+	snaps, traits := e.cat.Select(owner, allGroups)
+	for _, s := range snaps {
+		if s.Name == app.ToolReadFile && strings.Contains(s.Desc, "files://") {
+			t.Fatalf("Read description must stay form-neutral (no files://): %q", s.Desc)
+		}
+	}
 	if s := traits[app.ToolExecCommand]; !s.Needs.World || s.Group != app.GroupShell || !s.NoSpill {
 		t.Fatalf("exec_command traits = %+v", s)
 	}
@@ -70,7 +83,7 @@ func TestDescribe(t *testing.T) {
 	}
 
 	withEnv := newEnv(t, append(allTools(fakeSearcher{}), app.EnvTools(app.EnvDeps{})...))
-	_, envTraits := withEnv.cat.Describe(tool.Selection{Mode: "agent", Groups: []string{app.GroupShell}})
+	_, envTraits := withEnv.cat.Select(owner, tool.Selection{Mode: "agent", Groups: []string{app.GroupShell}})
 	if s := envTraits["use_environment"]; s.Idempotent != tool.No || s.Yieldable != tool.No || s.Group != app.GroupShell || s.Defers != tool.DeferQuestion {
 		t.Fatalf("use_environment traits = %+v", s)
 	}

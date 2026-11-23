@@ -43,10 +43,10 @@ const decodeErrorResponse = (error: unknown): never => {
 
 const contentPath = (file: PreviewFile): string => {
   if (file.source === 'cloud-space') {
-    return `/api/v1/cloud-space/files/${encodeURIComponent(file.id)}/content`
+    return `/api/cloud-space/files/${encodeURIComponent(file.id)}/content`
   }
   if (!file.containerId) throw new Error('Container preview requires a container id')
-  return `/api/v1/containers/${encodeURIComponent(file.containerId)}/files/content`
+  return `/api/environments/${encodeURIComponent(file.containerId)}/files/content`
 }
 
 const contentParams = (file: PreviewFile, download = false): Record<string, string | number> => {
@@ -54,6 +54,15 @@ const contentParams = (file: PreviewFile, download = false): Record<string, stri
   if (file.source === 'container') params.path = file.path
   if (download) params.download = 1
   return params
+}
+
+// A cloud-space file's signed download URL, absolute: it needs no session,
+// so another program can fetch it.
+export const fetchCloudDownloadUrl = async (file: PreviewFile): Promise<string> => {
+  const response = await chatApiClient.get<{ url: string }>(
+    `/api/cloud-space/files/${encodeURIComponent(file.id)}/download-url`
+  )
+  return new URL(response.data.url, window.location.href).href
 }
 
 export const buildPreviewContentUrl = (file: PreviewFile): string => {

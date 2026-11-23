@@ -3,12 +3,14 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/host/app"
+	"github.com/mochyai/mochy/internal/identity"
 )
 
-// apiStreamPatterns are the long-lived SSE and WebSocket routes under /api/
+// apiStreamPatterns are the long-lived SSE and WebSocket routes under /api/v1/
 // whose request contexts must follow session revocation and expiry (Stream).
 var apiStreamPatterns = []string{
 	"POST /api/v1/chat",
@@ -18,16 +20,22 @@ var apiStreamPatterns = []string{
 	"GET /api/v1/containers/{id}/terminal",
 }
 
-// apiMux is everything under /api/: the public health probe, signed blob
-// URLs and signed routes, the identity provider's login routes (public),
-// identity's account routes (behind Rest), and the old frontend's API
-// (streaming routes behind Stream, everything else behind Rest), all as
-// stripped paths. The outer mux has already cleaned the full path, so a
-// redirect for /api//x stays under /api.
+// apiMux is everything under /api/: the public health and capabilities probes,
+// signed blob URLs and signed routes, the identity provider's login routes
+// (public), identity's account routes (behind Rest), machine daemon routes,
+// every native context mount (behind Rest or drainedAt+Stream), and the
+// compatibility API under /api/v1/ (streaming routes behind Stream, the rest
+// behind Rest), all seeing paths with /api stripped. Unmatched /api/* requests
+// stay behind Rest so unauthenticated probes get 401 and authenticated misses
+// get a JSON 404 (or 405 on a method mismatch). The outer mux has already
+// cleaned the full path, so a redirect for /api//x stays under /api.
 func apiMux(c Config) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, health{Status: "healthy", Timestamp: time.Now().Unix(), Version: c.Version})
+	})
+	mux.HandleFunc("GET /api/capabilities", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, capsView(c.Caps()))
 	})
 	if c.Blob != nil {
 		mux.Handle(app.BlobPath+"/", c.Blob)
@@ -35,28 +43,129 @@ func apiMux(c Config) http.Handler {
 	if c.Signed != nil {
 		mux.Handle(app.SignedPath+"/", c.Signed)
 	}
-	if rt := c.Identity.Routes(); rt != nil {
-		mux.Handle("/api/auth/", http.StripPrefix("/api", rt))
+	if c.Identity != nil {
+		if rt := c.Identity.Routes(); rt != nil {
+			mux.Handle("/api/auth/", http.StripPrefix("/api", rt))
+		}
+		if g, ok := c.Identity.(identity.BrowserGrant); ok {
+			mux.HandleFunc("GET /api/launch", func(w http.ResponseWriter, r *http.Request) {
+				gw := &wrote{ResponseWriter: w}
+				if err := g.Grant(gw, r); err != nil {
+					if !gw.done {
+						refuse(w, err)
+					}
+					return
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+			})
+		}
 	}
 	if c.Account != nil {
 		patterns, h := c.Account.AccountRoutes()
 		for _, p := range patterns {
-			mux.Handle("/api"+p, c.Rest(http.StripPrefix("/api", h)))
+			mux.Handle(prefixAPI(p), c.Rest(http.StripPrefix("/api", h)))
 		}
 	}
 	if c.Daemon != nil {
 		mux.Handle("/api/machine/", http.StripPrefix("/api", c.Daemon))
 	}
-	stripped := http.StripPrefix("/api", c.API)
-	// Only a long-lived stream follows the drain: its ctx is cancelled so
-	// an open one ends. An ordinary route already in flight runs to
-	// completion, as the old server did until its process exited.
-	stream := drainedAt(c.Drain, c.Stream(stripped))
-	for _, p := range apiStreamPatterns {
-		mux.Handle(p, stream)
+	if c.API != nil {
+		stripped := http.StripPrefix("/api", c.API)
+		// Only a long-lived stream follows the drain: its ctx is cancelled so
+		// an open one ends. An ordinary route already in flight runs to
+		// completion, as the old server did until its process exited.
+		stream := drainedAt(c.Drain, c.Stream(stripped))
+		for _, p := range apiStreamPatterns {
+			mux.Handle(p, stream)
+		}
+		mux.Handle("/api/v1/", c.Rest(stripped))
 	}
-	mux.Handle("/api/", c.Rest(stripped))
-	return mux
+	var streamH, stream405, restH http.Handler
+	if c.NativeStream != nil {
+		stripped := http.StripPrefix("/api", c.NativeStream)
+		streamH = drainedAt(c.Drain, c.Stream(stripped))
+		stream405 = c.Rest(stripped)
+	}
+	if c.NativeRest != nil {
+		restH = c.Rest(http.StripPrefix("/api", c.NativeRest))
+	}
+	notFound := c.Rest(http.HandlerFunc(jsonNotFound))
+	gatedMux := c.Rest(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, p := mux.Handler(r); p != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		stripped, ok := stripAPIPrefix(r)
+		if ok {
+			if c.NativeStream != nil {
+				if _, p := c.NativeStream.Handler(stripped); p != "" {
+					streamH.ServeHTTP(w, r)
+					return
+				}
+			}
+			if c.NativeRest != nil {
+				if _, p := c.NativeRest.Handler(stripped); p != "" {
+					restH.ServeHTTP(w, r)
+					return
+				}
+			}
+		}
+		if !unrouted(mux, r) {
+			gatedMux.ServeHTTP(w, r)
+			return
+		}
+		if ok {
+			if c.NativeStream != nil && !unrouted(c.NativeStream, stripped) {
+				stream405.ServeHTTP(w, r)
+				return
+			}
+			if c.NativeRest != nil && !unrouted(c.NativeRest, stripped) {
+				restH.ServeHTTP(w, r)
+				return
+			}
+		}
+		notFound.ServeHTTP(w, r)
+	})
+}
+
+// stripAPIPrefix returns a shallow copy of r with the leading "/api" removed
+// from Path (and RawPath when set), requiring a leading "/" on the stripped
+// path so bare "/api" or mismatched encodings never match native muxes.
+func stripAPIPrefix(r *http.Request) (*http.Request, bool) {
+	p, ok := strings.CutPrefix(r.URL.Path, "/api")
+	if !ok || !strings.HasPrefix(p, "/") {
+		return nil, false
+	}
+	var rp string
+	if r.URL.RawPath != "" {
+		var rok bool
+		rp, rok = strings.CutPrefix(r.URL.RawPath, "/api")
+		if !rok || !strings.HasPrefix(rp, "/") {
+			return nil, false
+		}
+	}
+	r2 := new(http.Request)
+	*r2 = *r
+	u := *r.URL
+	u.Path = p
+	u.RawPath = rp
+	r2.URL = &u
+	return r2, true
+}
+
+// prefixAPI inserts /api before the path part of a ServeMux pattern
+// ("/x" -> "/api/x", "GET /x" -> "GET /api/x").
+func prefixAPI(pattern string) string {
+	if method, path, ok := strings.Cut(pattern, " "); ok {
+		return method + " /api" + strings.TrimLeft(path, " ")
+	}
+	return "/api" + pattern
+}
+
+func jsonNotFound(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
 }
 
 type health struct {
@@ -83,14 +192,11 @@ func cors(next http.Handler) http.Handler {
 	})
 }
 
-// drained ends the old routes once drain closes: a request to the old
-// routes that arrives after the close has its connection dropped, as a
-// client of the old server saw when that process exited. The old server
-// never answered 5xx, and a cancelled ctx would otherwise reach
-// authentication, which answers 503 for an error it cannot classify. A
-// request already in flight is left alone, so an ordinary route completes
-// as it did before the process left; only a stream follows the drain, by
-// drainedAt around apiStreamPatterns and the native stream mounts.
+// drained ends /api/ routes once drain closes: a request that arrives after
+// the close has its connection dropped so it never answers 5xx or hits
+// authentication with a cancelled context. A request already in flight is
+// left alone so ordinary routes complete; only streams follow the drain via
+// drainedAt around apiStreamPatterns and native stream mounts.
 func drained(drain <-chan struct{}, next http.Handler) http.Handler {
 	if drain == nil {
 		return next
@@ -105,13 +211,10 @@ func drained(drain <-chan struct{}, next http.Handler) http.Handler {
 	})
 }
 
-// drainedAt releases a long-lived request when drain closes: its ctx is
-// cancelled with cause http.ErrServerClosed, so its reader ends instead of
-// holding the shutdown. A stream that arrives after the close is handled
-// by where it is mounted: /api streams first pass the outer drained
-// (httpapi.go), so they are dropped on arrival like every late request; a
-// native stream mount outside /api is not dropped, and its ctx is cancelled at
-// once, so it ends instead.
+// drainedAt releases a long-lived stream request when drain closes: its ctx is
+// cancelled with cause http.ErrServerClosed so its reader ends instead of
+// holding shutdown. Late arrivals after drain closes are dropped earlier by
+// the outer drained wrapper on /api/.
 func drainedAt(drain <-chan struct{}, next http.Handler) http.Handler {
 	if drain == nil {
 		return next

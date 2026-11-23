@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // Image input limits at admission, as the old chat decoder.
@@ -135,14 +136,11 @@ func DecodeImage(data, mime string) ([]byte, string, error) {
 // DecodeBase64 is data decoded under the first of the four base64 variants
 // that decodes it (old decodeBase64Flexible); ErrImageDecode otherwise.
 func DecodeBase64(data string) ([]byte, error) {
-	var err error
-	for _, enc := range base64Variants {
-		var b []byte
-		if b, err = enc.DecodeString(data); err == nil {
-			return b, nil
-		}
+	b, err := kernel.DecodeBase64(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrImageDecode, err)
 	}
-	return nil, fmt.Errorf("%w: %w", ErrImageDecode, err)
+	return b, nil
 }
 
 // base64Variants are the encodings the old decoder tried, in order.

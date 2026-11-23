@@ -11,6 +11,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
@@ -83,8 +84,12 @@ func TestOverflowCompactsAndRetries(t *testing.T) {
 			t.Fatalf("raw history %v", h.roles())
 		}
 		hist, err := h.mem.d.Stores.Conversation.ReadMessages(t.Context(), "b1")
-		if err != nil || hist.Segment == nil || hist.Segment.UpTo != nodes[0].ID || hist.Segment.Summary != "goal: big task" {
+		if err != nil || hist.Segment == nil || hist.Segment.Summary != "goal: big task" {
 			t.Fatalf("segment %+v %v", hist.Segment, err)
+		}
+		keepIdx := slices.IndexFunc(hist.View.Nodes, func(n wire.PathNode) bool { return n.Node.ID == nodes[1].ID })
+		if keepIdx < 1 || hist.Segment.UpTo != hist.View.Nodes[keepIdx-1].Node.ID {
+			t.Fatalf("segment UpTo = %q, keepIdx = %d, nodes = %+v", hist.Segment.UpTo, keepIdx, hist.View.Nodes)
 		}
 		var keep app.ContextStart
 		snaps := 0
@@ -96,8 +101,8 @@ func TestOverflowCompactsAndRetries(t *testing.T) {
 				}
 			}
 		}
-		if snaps != 1 || keep.UID != string(nodes[1].ID) || keep.MessageID != hist.View.Nodes[1].No {
-			t.Fatalf("context start %+v of %d, nodes %v", keep, snaps, hist.View.Nodes[1])
+		if snaps != 1 || keep.UID != string(nodes[1].ID) || keep.MessageID != hist.View.Nodes[keepIdx].No {
+			t.Fatalf("context start %+v of %d, kept node %v", keep, snaps, hist.View.Nodes[keepIdx])
 		}
 	})
 }
@@ -118,7 +123,11 @@ func TestCompactionReportsProgress(t *testing.T) {
 			h.mustDrive(app.Ended)
 			nodes := h.mem.Nodes()
 			hist, _ := h.mem.d.Stores.Conversation.ReadMessages(t.Context(), "b1")
-			want := fmt.Sprintf(`result start start@{"message_id":%d,"message_uid":%q} done text`, hist.View.Nodes[1].No, nodes[1].ID)
+			keepIdx := slices.IndexFunc(hist.View.Nodes, func(n wire.PathNode) bool { return n.Node.ID == nodes[1].ID })
+			if keepIdx < 0 {
+				t.Fatalf("kept node %q not found in history", nodes[1].ID)
+			}
+			want := fmt.Sprintf(`result start start@{"message_id":%d,"message_uid":%q} done text`, hist.View.Nodes[keepIdx].No, nodes[1].ID)
 			if got := steps(h); got != want {
 				t.Fatalf("trace %s\nwant  %s", got, want)
 			}

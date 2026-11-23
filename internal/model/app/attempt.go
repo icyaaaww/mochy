@@ -142,12 +142,7 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 			&CallError{Class: domain.FailUnavailable, Err: err})
 	}
 	a.key = key
-	var caller *kernel.LeaseRef
-	if c.spec.Lease != (kernel.LeaseRef{}) {
-		lease := c.spec.Lease
-		caller = &lease
-	}
-	t := targetOf(cand.Location, c.spec.Owner, caller)
+	t := targetOf(cand.Location, c.spec.Owner, nil)
 	if !domain.MayReleaseKey(cand, sendFrom(t)) {
 		return nil, errKeyRelease
 	}
@@ -161,8 +156,13 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 			&CallError{Class: domain.FailUnavailable, Kind: agui.FailureMachineUnavailable, Err: err})
 	}
 	slot, header := r.models.Slot(cand.Format, t.Location)
-	if err := a.beginUsage(a.watched); err != nil {
+	lease, err := a.beginUsage(a.watched)
+	if err != nil {
 		return nil, a.beginFailed(ctx, a.responseError(ctx, err))
+	}
+	if lease != (kernel.LeaseRef{}) {
+		l := lease
+		t.Caller = &l
 	}
 	if a.input, a.linked, err = c.prepare(a.watched, cand, input); err != nil {
 		return nil, a.fail(ctx, a.responseError(ctx, err), false)
@@ -173,7 +173,7 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 	rt = system.transport(rt, cand.Channel, c.spec.Owner)
 	cfg := ModelConfig{BaseURL: cand.BaseURL, Endpoint: cand.Endpoint, Upstream: cand.Upstream, Params: cand.Params,
 		Thinking: cand.Thinking, Family: cand.Family, CustomThinking: cand.CustomThinking, Origin: a.origin(),
-		MaxOutput: maxOutput, Effort: c.spec.Effort, Output: c.spec.Output}
+		MaxOutput: maxOutput, Effort: c.spec.Effort, Output: c.spec.Output, Search: c.spec.Search}
 	if a.client, err = r.models.New(a.watched, cand.Format, cfg, rt); err != nil {
 		return nil, a.failClient(ctx, err)
 	}
@@ -188,6 +188,13 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 // beginTries bounds usage Begin under transient storage errors.
 const beginTries = 3
 
+func (c *call) currentLease(ctx context.Context) (kernel.LeaseRef, error) {
+	if c.spec.Lease == nil {
+		return kernel.LeaseRef{}, nil
+	}
+	return c.spec.Lease.CurrentLease(ctx)
+}
+
 // beginUsage opens the usage row before the request is sent. Unlike the
 // old system, which wrote usage after the call and only logged a failed
 // write, Begin stays before the send: each Begin commits before the attempt
@@ -195,12 +202,28 @@ const beginTries = 3
 // cannot be opened is not sent (11-04 audit, 14-logic-vs-old). Begin is
 // idempotent per request id, so a deadlock or serialization failure of its
 // rollups (store.ErrRetryable, which aborted the other side too) is retried
-// at once; a lost lease, a conflict or a cancelled call is final at once.
-func (a *attempt) beginUsage(ctx context.Context) error {
+// at once; a lost lease, a conflict or a cancelled call is final at once,
+// except when a live LeaseSource advanced across a foreground-to-background
+// handoff between reading the lease and committing Begin.
+func (a *attempt) beginUsage(ctx context.Context) (kernel.LeaseRef, error) {
+	lease, err := a.c.currentLease(ctx)
+	if err != nil {
+		return kernel.LeaseRef{}, err
+	}
 	for try := 1; ; try++ {
-		err := a.c.r.usage.Begin.Do(ctx, a.usageBegin())
+		err := a.c.r.usage.Begin.Do(ctx, a.usageBegin(lease))
+		if errors.Is(err, store.ErrLeaseLost) && try < beginTries {
+			next, lerr := a.c.currentLease(ctx)
+			if lerr != nil {
+				return lease, lerr
+			}
+			if next != lease {
+				lease = next
+				continue
+			}
+		}
 		if err == nil || try == beginTries || ctx.Err() != nil || !errors.Is(err, store.ErrRetryable) {
-			return err
+			return lease, err
 		}
 	}
 }
@@ -412,9 +435,13 @@ func (m *candidateModel) Generate(ctx context.Context, input []*schema.Message, 
 	if err != nil {
 		return nil, a.fail(ctx, a.responseError(ctx, err), false)
 	}
+	out = billed(out)
+	if class, serr := retryableSearchFailure(a.c.spec, out); serr != nil {
+		return nil, a.failAs(ctx, serr, Failure{Class: class, Status: a.obs.Status, Message: serr.Error()},
+			domain.Failure{}, false, usageOf(out))
+	}
 	a.ended()
 	a.c.served(ctx, a.cand, a.startedAt)
-	out = billed(out)
 	a.finish(ctx, usageOf(out))
 	return out, nil
 }

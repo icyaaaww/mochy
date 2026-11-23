@@ -6,10 +6,13 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 
+	actapp "github.com/mochyai/mochy/internal/activity/app"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/inbox/domain"
@@ -19,15 +22,22 @@ import (
 // UseCases are the handlers' concrete use cases.
 type UseCases struct {
 	Withdraw  *app.WithdrawItem
-	Queue     *app.ListQueue
+	Turns     *app.ListTurns
 	Questions *app.Questions
+	Files     *filesapp.Keys
+	Clock     kernel.Clock
+	Branches  *actapp.BranchAccess
+}
+
+type queueBody struct {
+	Items []app.TurnView `json:"items"`
 }
 
 // Register adds the inbox routes to mux; the question routes only with
 // Questions.
 func Register(mux *http.ServeMux, u UseCases) {
 	if u.Questions != nil {
-		registerQuestions(mux, u.Questions)
+		registerQuestions(mux, u.Questions, u.Clock, u.Branches)
 	}
 	mux.HandleFunc("DELETE /inbox/{item}", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, func(p kernel.Principal) (any, error) {
@@ -38,16 +48,43 @@ func Register(mux *http.ServeMux, u UseCases) {
 			return nil, u.Withdraw.Do(r.Context(), p, id)
 		})
 	})
-	mux.HandleFunc("GET /branches/{b}/inbox", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /branches/{id}/inbox", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, func(p kernel.Principal) (any, error) {
-			b, err := kernel.ParseID[kernel.BranchID](r.PathValue("b"))
+			b, err := kernel.ParseID[kernel.BranchID](r.PathValue("id"))
 			if err != nil {
 				return nil, err
 			}
-			items, err := u.Queue.Do(r.Context(), p, b)
-			return queueView(items), err
+			if err := checkBranch(r.Context(), u.Branches, p.Owner, b); err != nil {
+				return nil, err
+			}
+			key := domain.IdempotencyKey(r.URL.Query().Get("key"))
+			items, err := u.Turns.Do(r.Context(), p, b, key)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]app.TurnView, 0, len(items))
+			for _, it := range items {
+				out = append(out, app.TurnViewOf(r.Context(), u.Files, p.Owner, it))
+			}
+			return queueBody{Items: out}, nil
 		})
 	})
+}
+
+// checkBranch verifies that branch b exists and belongs to owner when branch
+// access reads are wired; missing or foreign branches map to app.ErrNotFound (404).
+func checkBranch(ctx context.Context, branches *actapp.BranchAccess, owner kernel.OwnerID, b kernel.BranchID) error {
+	if branches == nil {
+		return nil
+	}
+	found, err := branches.Exists(ctx, owner, b)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return app.ErrNotFound
+	}
+	return nil
 }
 
 // serve runs fn for the request's Principal and writes its result: JSON

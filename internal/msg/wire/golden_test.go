@@ -56,6 +56,53 @@ var goldenEntries = []struct {
 			ReadOffset: 10, ReadLimit: 20, Invalid: true, Source: "c2"}}}}},
 	{"node_notices", Node{ID: "n7", Role: RoleInjection, Parts: Parts{Text{"changed"}}, Notices: []tool.FileNotice{
 		{World: "w1", Path: "/a.go", Baseline: "v1", Version: "v2", Text: "a.go changed", Source: "c2"}}}},
+	{"node_context_epoch", Node{ID: "n10", Role: RoleInjection, Origin: Origin{Run: "r1"}, Parts: Parts{Text{"env"}},
+		ContextEpoch: &ContextEpoch{
+			SegmentID:        "b1:9",
+			Tools:            []ToolRef{{Name: "Read", Hash: "abc123"}},
+			DisabledTools:    []string{"Bash"},
+			Instructions:     "be helpful",
+			InstructionsHash: "hash1",
+			MemoryFragments:  []string{"mem1"},
+			Env: EnvState{
+				Skills:      []SkillSummary{{Name: "pdf", Description: "read pdfs"}},
+				SavedAgents: []PresetSummary{{ID: "p1", Name: "Reviewer", Description: "reviews code"}},
+				CloudSpace:  CloudSpaceState{Available: true, SpaceID: "sp-a", LastSpaceID: "sp-a"},
+				WebMonth:    "November 2026",
+			},
+			Reason: EpochReasonCompaction,
+		}}},
+	{"node_context_epoch_recovered_skills", Node{ID: "n13", Role: RoleInjection, Origin: Origin{Run: "r4"}, Parts: Parts{Text{"recovered"}},
+		ContextEpoch: &ContextEpoch{
+			SegmentID:        "b1:12",
+			Tools:            []ToolRef{{Name: "activate_skill", Hash: "sk123"}},
+			InstructionsHash: "hash4",
+			Reason:           EpochReasonCompaction,
+			RecoveredSkills: []RecoveredSkill{
+				{Name: "deploy", ContentHash: "a1b2c3d4"},
+				{Name: "audit", Truncated: true},
+			},
+		}}},
+	{"node_context_delta", Node{ID: "n11", Role: RoleInjection, Origin: Origin{Run: "r2"}, Parts: Parts{Text{"delta"}},
+		ContextDelta: &ContextDelta{
+			AddTools:         []ToolRef{{Name: "Grep", Hash: "def456"}},
+			DisableTools:     []string{"cloud_pull"},
+			EnableTools:      []string{"Bash"},
+			SetInstructions:  func() *string { s := "new prompt"; return &s }(),
+			InstructionsHash: "hash2",
+			SkillsAdded:      []SkillSummary{{Name: "sql", Description: "run sql"}},
+			SkillsUpdated:    []SkillSummary{{Name: "pdf", Description: "read and split pdfs"}},
+			SkillsRemoved:    []string{"old"},
+			AgentsAdded:      []PresetSummary{{ID: "p2", Name: "Writer", Description: "writes docs"}},
+			AgentsUpdated:    []PresetSummary{{ID: "p1", Name: "Reviewer", Description: "strict reviewer"}},
+			AgentsRemoved:    []string{"p0"},
+			CloudSpace:       &CloudSpaceState{Available: false, LastSpaceID: "sp-a"},
+		}}},
+	{"node_context_delta_instructions_only", Node{ID: "n12", Role: RoleInjection, Origin: Origin{Run: "r3"},
+		ContextDelta: &ContextDelta{
+			SetInstructions:  func() *string { s := ""; return &s }(),
+			InstructionsHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		}}},
 }
 
 // failureKinds are every agui.FailureKind; stored failures keep the

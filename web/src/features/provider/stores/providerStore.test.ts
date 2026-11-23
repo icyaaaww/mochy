@@ -23,22 +23,29 @@ vi.mock('@/features/provider/api/providerApi', () => ({
   fetchProviders: () => mockFetchProviders(),
   createProvider: (req: unknown) => mockCreateProvider(req),
   updateProvider: (id: unknown, req: unknown) => mockUpdateProvider(id, req),
-  deleteProvider: (id: unknown) => mockDeleteProvider(id),
+  deleteProvider: (id: unknown, version?: unknown) => mockDeleteProvider(id, version),
   reorderProviders: (ids: unknown) => mockReorderProviders(ids),
   resetProviders: () => mockResetProviders(),
-  addBinding: (pid: unknown, req: unknown) => mockAddBinding(pid, req),
-  updateBinding: (pid: unknown, mid: unknown, overrideApiId: unknown, req: unknown) =>
-    mockUpdateBinding(pid, mid, overrideApiId, req),
-  deleteBinding: (pid: unknown, mid: unknown, overrideApiId?: unknown) =>
-    mockDeleteBinding(pid, mid, overrideApiId),
+  addBinding: (pid: unknown, req: unknown, target?: unknown) => mockAddBinding(pid, req, target),
+  updateBinding: (
+    pid: unknown,
+    mid: unknown,
+    overrideApiId: unknown,
+    req: unknown,
+    target?: unknown
+  ) => mockUpdateBinding(pid, mid, overrideApiId, req, target),
+  deleteBinding: (pid: unknown, mid: unknown, overrideApiId?: unknown, target?: unknown) =>
+    mockDeleteBinding(pid, mid, overrideApiId, target),
   fetchOfficialChannels: () => mockFetchOfficialChannels(),
   getRoutingPolicy: () => mockGetRoutingPolicy(),
   updateRoutingPolicy: (patch: unknown) => mockUpdateRoutingPolicy(patch),
 }))
 
 const mockCreateModel = vi.fn()
+const mockFetchModels = vi.fn()
 vi.mock('@/features/provider/api/modelApi', () => ({
   createModel: (req: unknown) => mockCreateModel(req),
+  fetchModels: () => mockFetchModels(),
 }))
 
 function fakeProvider(overrides: Partial<Provider> = {}): Provider {
@@ -97,6 +104,7 @@ describe('useProviderStore', () => {
     mockUpdateBinding.mockResolvedValue(undefined)
     mockDeleteBinding.mockResolvedValue(undefined)
     mockFetchOfficialChannels.mockResolvedValue([])
+    mockFetchModels.mockResolvedValue([])
     mockGetRoutingPolicy.mockResolvedValue({
       stickyTtlSec: 300,
       slowTtftSec: 20,
@@ -265,7 +273,7 @@ describe('useProviderStore', () => {
       await store.removeProvider(p.id)
 
       expect(store.providers.length).toBe(0)
-      expect(mockDeleteProvider).toHaveBeenCalledWith(p.id)
+      expect(mockDeleteProvider).toHaveBeenCalledWith(p.id, undefined)
     })
   })
 
@@ -333,6 +341,7 @@ describe('useProviderStore', () => {
 
     expect(store.providers[0]!.bindings[0]!.supportedFormats).toEqual(['openai'])
     expect(mockUpdateBinding).not.toHaveBeenCalled()
+    expect(mockFetchModels).toHaveBeenCalledOnce()
   })
 
   describe('setProviderEnabled', () => {
@@ -381,11 +390,15 @@ describe('useProviderStore', () => {
         { modelId: 'claude-opus-5-5', supportedFormats: ['anthropic'] },
         { modelId: 'gemini-3-pro', supportedFormats: ['openai'] },
       ])
-      expect(mockAddBinding).toHaveBeenLastCalledWith(p.id, {
-        model_id: 'gemini-3-pro',
-        override_api_id: undefined,
-        supported_formats: ['openai'],
-      })
+      expect(mockAddBinding).toHaveBeenLastCalledWith(
+        p.id,
+        {
+          model_id: 'gemini-3-pro',
+          override_api_id: undefined,
+          supported_formats: ['openai'],
+        },
+        expect.objectContaining({ channelId: p.id, catalogId: 'gemini-3-pro' })
+      )
     })
 
     it('keeps the ID as an override only where it is not the model’s own; unlinked has none', async () => {
@@ -408,7 +421,7 @@ describe('useProviderStore', () => {
         { modelId: 'gpt-5.5', supportedFormats: ['openai'] },
       ])
       await store.attach(p.id, 'x-claude', 'claude-opus-5-5')
-      expect(mockDeleteBinding).toHaveBeenCalledWith(p.id, '', 'x-claude')
+      expect(mockDeleteBinding).toHaveBeenCalledWith(p.id, '', 'x-claude', expect.any(Object))
       expect(p.bindings[0]).toEqual({
         modelId: 'claude-opus-5-5',
         overrideApiId: 'x-claude',
@@ -513,9 +526,15 @@ describe('useProviderStore', () => {
       const { store, p } = channel([{ modelId: 'a', supportedFormats: ['openai'] }])
       await store.attach(p.id, 'a', 'a', { replaces: 'a', format: 'anthropic' })
       expect(mockDeleteBinding).not.toHaveBeenCalled()
-      expect(mockUpdateBinding).toHaveBeenCalledWith(p.id, 'a', '', {
-        supported_formats: ['anthropic'],
-      })
+      expect(mockUpdateBinding).toHaveBeenCalledWith(
+        p.id,
+        'a',
+        '',
+        {
+          supported_formats: ['anthropic'],
+        },
+        expect.any(Object)
+      )
       expect(p.bindings[0]!.supportedFormats).toEqual(['anthropic'])
     })
 
@@ -525,11 +544,15 @@ describe('useProviderStore', () => {
       ])
       mockAddBinding.mockRejectedValueOnce(new Error('500'))
       await expect(store.attach(p.id, 'x', 'gpt-5.5')).rejects.toThrow('500')
-      expect(mockAddBinding).toHaveBeenLastCalledWith(p.id, {
-        model_id: '',
-        override_api_id: 'x',
-        supported_formats: ['openai'],
-      })
+      expect(mockAddBinding).toHaveBeenLastCalledWith(
+        p.id,
+        {
+          model_id: '',
+          override_api_id: 'x',
+          supported_formats: ['openai'],
+        },
+        expect.any(Object)
+      )
       expect(p.bindings[0]).toEqual({
         modelId: '',
         overrideApiId: 'x',
@@ -580,7 +603,92 @@ describe('useProviderStore', () => {
       expect(bindings?.length).toBe(1)
       expect(bindings?.[0]?.modelId).toBe('model-2')
       // overrideApiId is undefined for a plain binding; deleteBinding takes it as a 3rd arg.
-      expect(mockDeleteBinding).toHaveBeenCalledWith(p.id, 'model-1', undefined)
+      expect(mockDeleteBinding).toHaveBeenCalledWith(p.id, 'model-1', undefined, expect.any(Object))
+    })
+  })
+
+  describe('native channelId / catalogId and CAS version tracking', () => {
+    it('passes channelId and version on channel updates/deletes and chains binding versions', async () => {
+      const store = useProviderStore()
+      const catalog = useModelCatalogStore()
+      store.providers = [
+        {
+          ...fakeProvider({
+            id: 'relay-key',
+            supportedFormats: ['openai', 'anthropic'],
+            bindings: [{ modelId: 'claude', supportedFormats: ['anthropic'] }],
+          }),
+          channelId: 'ch_9',
+          version: 2,
+        },
+      ]
+      const claudeModel: CatalogModel = {
+        id: 'claude',
+        catalogId: 'mdl_7',
+        version: 5,
+        name: 'Claude',
+        description: '',
+        providerPriorityEnabled: false,
+        thinkingLevels: null,
+        officialThinkingLevels: null,
+        position: 0,
+        createdAt: '',
+        updatedAt: '',
+      }
+      catalog.models = [claudeModel]
+
+      // Changing channel formats reloads the catalog so server-bumped model versions stay synced.
+      mockUpdateProvider.mockResolvedValueOnce({
+        ...fakeProvider({
+          id: 'relay-key',
+          supportedFormats: ['openai'],
+          bindings: [{ modelId: 'claude', supportedFormats: ['openai'] }],
+        }),
+        channelId: 'ch_9',
+        version: 3,
+      })
+      mockFetchModels.mockResolvedValueOnce([{ ...claudeModel, version: 6 }])
+      await store.updateProvider('relay-key', 'P', ['openai'])
+      expect(mockUpdateProvider).toHaveBeenLastCalledWith(
+        'ch_9',
+        expect.objectContaining({ version: 2, supported_formats: ['openai'] })
+      )
+      expect(mockFetchModels).toHaveBeenCalledOnce()
+      expect(catalog.getModelById('claude')?.version).toBe(6)
+
+      // Updating a channel without changing formats does not trigger a catalog reload.
+      mockUpdateProvider.mockResolvedValueOnce({
+        ...fakeProvider({
+          id: 'relay-key',
+          name: 'Renamed',
+          supportedFormats: ['openai'],
+          bindings: [{ modelId: 'claude', supportedFormats: ['openai'] }],
+        }),
+        channelId: 'ch_9',
+        version: 4,
+      })
+      await store.updateProvider('relay-key', 'Renamed', ['openai'])
+      expect(mockFetchModels).toHaveBeenCalledOnce()
+
+      // Renaming a binding on the same model chains the bumped version from delete -> add.
+      mockDeleteBinding.mockResolvedValueOnce({ version: 7 })
+      mockAddBinding.mockResolvedValueOnce({ version: 8 })
+      await store.attach('relay-key', 'claude-v2', 'claude', { replaces: 'claude' })
+      expect(mockDeleteBinding).toHaveBeenLastCalledWith(
+        'relay-key',
+        'claude',
+        undefined,
+        expect.objectContaining({ channelId: 'ch_9', catalogId: 'mdl_7', modelVersion: 6 })
+      )
+      expect(mockAddBinding).toHaveBeenLastCalledWith(
+        'relay-key',
+        expect.objectContaining({ model_id: 'claude', override_api_id: 'claude-v2' }),
+        expect.objectContaining({ channelId: 'ch_9', catalogId: 'mdl_7', modelVersion: 7 })
+      )
+      expect(catalog.getModelById('claude')?.version).toBe(8)
+
+      await store.removeProvider('relay-key')
+      expect(mockDeleteProvider).toHaveBeenLastCalledWith('ch_9', 4)
     })
   })
 
@@ -596,19 +704,28 @@ describe('useProviderStore', () => {
       position,
     })
 
-    it('replaces the providers and reloads the official channels without their saved position', async () => {
+    it('replaces the providers and reloads official channels and model catalog', async () => {
       const store = useProviderStore()
       const officialStore = useOfficialChannelStore()
+      const catalog = useModelCatalogStore()
       store.providers = [fakeProvider({ id: 'custom' })]
       officialStore.channels = [official(0)]
+      catalog.models = [
+        { id: 'gpt-4', catalogId: 'mdl_1', version: 2, name: 'GPT-4' } as CatalogModel,
+      ]
       mockResetProviders.mockResolvedValue([fakeProvider({ id: 'default' })])
       mockFetchOfficialChannels.mockResolvedValue([official(null)])
+      mockFetchModels.mockResolvedValue([
+        { id: 'gpt-4', catalogId: 'mdl_1', version: 3, name: 'GPT-4' } as CatalogModel,
+      ])
 
       await store.resetToDefaults()
 
       expect(store.providers.map((p) => p.id)).toEqual(['default'])
       expect(mockFetchOfficialChannels).toHaveBeenCalledOnce()
       expect(officialStore.channels[0]?.position).toBeNull()
+      expect(mockFetchModels).toHaveBeenCalledOnce()
+      expect(catalog.getModelById('gpt-4')?.version).toBe(3)
     })
 
     it('keeps everything as it was when the reset fails, and says so to the caller', async () => {
@@ -622,6 +739,7 @@ describe('useProviderStore', () => {
 
       expect(store.providers.map((p) => p.id)).toEqual(['custom'])
       expect(mockFetchOfficialChannels).not.toHaveBeenCalled()
+      expect(mockFetchModels).not.toHaveBeenCalled()
       expect(officialStore.channels[0]?.position).toBe(0)
     })
   })

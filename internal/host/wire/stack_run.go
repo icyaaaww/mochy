@@ -12,6 +12,7 @@ import (
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	environmentdata "github.com/mochyai/mochy/internal/environment/data"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/hostui"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	runworker "github.com/mochyai/mochy/internal/run/worker"
 	"github.com/mochyai/mochy/internal/store"
@@ -29,14 +30,19 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 	s.Questions = tx.Questions()
 	sandbox := envapp.SandboxPlan{Provider: string(plan.Sandbox), Auth: plan.Authenticates()}
 	world, err := envapp.NewResolveWorld(s.Env, envapp.Worlds(s.Worlds), sandbox, machines,
-		s.Machine.Service, s.Questions, apply)
+		s.Machine.Service, s.Clock)
 	if err != nil {
 		return err
 	}
 	sandboxes := envapp.NewSandboxes(sandbox, envapp.Worlds(s.Worlds), s.Env)
 	s.Environments = envapp.NewUserEnvironments(sandboxes, s.Machine.Service)
 	s.upload, s.origins = plan.Cfg.MaxFileSize, terminalOrigins(opt.SiteURL, opt.BaseURL)
-	env := toolsapp.EnvDeps{Use: envapp.NewUseMachine(s.Machine.Service, s.Env, s.Questions, apply),
+	if opt.HostUI != nil {
+		s.screen = hostui.NewScreen(opt.HostUI)
+	}
+	s.ownHost = opt.LocalMachine != nil
+	s.sandbox = sandbox
+	env := toolsapp.EnvDeps{Use: envapp.NewUseMachine(s.Machine.Service, s.Env, machines, sandbox, s.Questions, apply, s.Clock), Current: world,
 		List: envapp.NewListMachines(s.Machine.Service, s.Env), Sandboxes: sandboxes}
 	if err := s.buildTools(ctx, plan, opt, env); err != nil {
 		return err
@@ -47,7 +53,8 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 	branches := s.Conv
 	cfg := runapp.Configs{Agents: resolve, Runs: s.Runs, FgWindow: opt.FgWindow}
 	s.Admission = runapp.NewAdmission(s.Runs, branches, cfg, tx, s.Files.Keys, s.Model.Models,
-		runapp.WithFirstAttempt(s.localClaim()), runapp.WithMounts(envapp.NewSessionMachine(s.Env, machines, s.Clock)))
+		runapp.WithFirstAttempt(s.localClaim()), runapp.WithMounts(envapp.NewSessionMachine(s.Env, machines, s.Clock)),
+		runapp.WithRouter(s.Model.Router))
 	attempts := runapp.NewAttempts(runapp.AttemptsDeps{Runs: s.Runs, Branches: branches, Config: cfg,
 		Drive: s.buildDriver(tx, world).Drive, Drain: s.drain,
 		Stores: tx, BranchesIn: branchesIn(s.Conversation), Stops: s.Exec, Clock: s.Clock})

@@ -1,6 +1,6 @@
 // Package tool is memory's tool entry: the four memories.* tools over a
 // memory root, as eino tools for the consolidation agent and as run tools
-// for a run whose memory use gives them, and the agent's write_file.
+// gated by the owner's memory setting, and the agent's write_file.
 package tool
 
 import (

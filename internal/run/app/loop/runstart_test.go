@@ -28,10 +28,9 @@ func (c *countingReminders) Contribute(ctx context.Context, r inject.Req) ([]wir
 	return reminders{}.Contribute(ctx, r)
 }
 
-// The old system computes the run's lead once at admission, for every run
-// (main 910e189 internal/service/chat.go:556): a run with no queued input,
-// as continue and regenerate are, still leads with the reminder.
-func TestRunWithoutInputLeadsWithReminder(t *testing.T) {
+// A run with no queued input (such as continue and regenerate) still appends
+// its run-start reminder in place at the tail before its first model call.
+func TestRunWithoutInputAppendsReminderInPlace(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{text: "done", stop: "stop"})
@@ -39,7 +38,7 @@ func TestRunWithoutInputLeadsWithReminder(t *testing.T) {
 		h.contrib = []inject.Contributor{c}
 		h.mustDrive(app.Ended)
 		got := render(h.model.input(0))
-		if want := []string{"user:reminder r1", "user:hello"}; !slices.Equal(got, want) {
+		if want := []string{"user:hello", "user:reminder r1"}; !slices.Equal(got, want) {
 			t.Fatalf("first request = %v, want %v", got, want)
 		}
 		if n := c.firsts.Load(); n != 1 {
@@ -65,9 +64,16 @@ func TestInjectorsCalledOncePerRun(t *testing.T) {
 					}
 				}
 			}},
-			{"only pending item withdrawn before the claim", func(h *harness, c *countingReminders) {
-				h.mem.AddInput("a", 1)
-				c.hook = func() { h.mem.WithdrawInput("a") }
+			{"boundary commit retried after inputs changed", func(h *harness, _ *countingReminders) {
+				// No queued input initially; Tx #2 is CommitBoundary for the
+				// contributor's reminder and hits a concurrent ErrInputsChanged.
+				var failed atomic.Bool
+				h.db = hookTx(func(n int) error {
+					if n == 2 && failed.CompareAndSwap(false, true) {
+						return app.ErrInputsChanged
+					}
+					return nil
+				})
 			}},
 			{"claim retried after inputs changed", func(h *harness, _ *countingReminders) {
 				h.mem.AddInput("a", 1)
@@ -101,8 +107,8 @@ func TestInjectorsCalledOncePerRun(t *testing.T) {
 				if reminders != 1 {
 					t.Fatalf("first request %v holds %d reminders, want 1", render(h.model.input(0)), reminders)
 				}
-				if got := render(h.model.input(0)); got[0] != "user:reminder r1" {
-					t.Fatalf("first request = %v, want the reminder first", got)
+				if got := render(h.model.input(0)); got[len(got)-1] != "user:reminder r1" {
+					t.Fatalf("first request = %v, want the reminder appended in place at the tail", got)
 				}
 			})
 		}

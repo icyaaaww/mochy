@@ -42,7 +42,7 @@ func admitSameKey(t *testing.T, eng engine) {
 
 	t.Run("new tree", func(t *testing.T) {
 		a.t = t
-		got := a.ran("/trees", "", a.body("hello"), "new answer")
+		got := a.ran("/api/trees", "", a.body("hello"), "new answer")
 		if n := s.branches(got.Tree); n != 1 {
 			t.Fatalf("new tree has %d branches, want 1", n)
 		}
@@ -50,18 +50,18 @@ func admitSameKey(t *testing.T, eng engine) {
 	})
 	t.Run("send to an idle branch", func(t *testing.T) {
 		a.t = t
-		got := a.ran("/branches/"+root.Branch+"/messages", root.Tree, a.body("go"), "go answer")
+		got := a.ran("/api/branches/"+root.Branch+"/messages", root.Tree, a.body("go"), "go answer")
 		a.history(got.Branch, "start|root answer|go|go answer")
 	})
 	t.Run("fork", func(t *testing.T) {
 		a.t = t
-		got := a.ran("/trees/"+root.Tree+"/fork", root.Tree, a.forkBody(answer, "go right"), "right answer")
+		got := a.ran("/api/trees/"+root.Tree+"/fork", root.Tree, a.forkBody(answer, "go right"), "right answer")
 		a.history(got.Branch, "start|root answer|go right|right answer")
 	})
 	// Regenerate is a fork from the node before the user message, with it.
 	t.Run("regenerate", func(t *testing.T) {
 		a.t = t
-		got := a.ran("/trees/"+root.Tree+"/fork", root.Tree, a.forkBody(answer, "go"), "go again")
+		got := a.ran("/api/trees/"+root.Tree+"/fork", root.Tree, a.forkBody(answer, "go"), "go again")
 		a.history(got.Branch, "start|root answer|go|go again")
 	})
 	t.Run("send to a busy branch", func(t *testing.T) { a.t = t; a.busySend() })

@@ -5,42 +5,18 @@ package app
 import (
 	"context"
 	"errors"
-	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
+	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/store"
 )
 
-func TestResolveWithoutApprovalAwaits(t *testing.T) {
-	for _, state := range []inboxdomain.ApprovalStatus{
-		inboxdomain.ApprovalNone, inboxdomain.ApprovalPending, inboxdomain.ApprovalDenied, inboxdomain.ApprovalTimedOut,
-		inboxdomain.ApprovalVoid,
-	} {
-		t.Run(string(state)+"_", func(t *testing.T) {
-			h := newHarness(t)
-			h.approve(root, laptop, state)
-			_, err := h.resolve.Do(context.Background(), root)
-			var awaiting *ErrAwaitingApproval
-			if !errors.As(err, &awaiting) {
-				t.Fatalf("Resolve = %v, want ErrAwaitingApproval", err)
-			}
-			want := domain.ApprovalSubject{Owner: owner, Branch: root, Machine: laptop}
-			if awaiting.Subject != want {
-				t.Fatalf("subject = %+v, want %+v", awaiting.Subject, want)
-			}
-			if s := h.branches.snap(t, root); len(s.Mounts) != 0 || !s.Focus.None() {
-				t.Fatalf("branch changed without approval: %+v", s)
-			}
-		})
-	}
-}
-
-func TestResolveAppliesGrantedApproval(t *testing.T) {
+func TestResolveMountsAndOpensMachineLazily(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	h.approve(root, laptop, inboxdomain.ApprovalApproved)
 	w, err := h.resolve.Do(ctx, root)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +57,6 @@ func TestResolveAppliesGrantedApproval(t *testing.T) {
 func TestResolveProcessRunsInMachineWorld(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	h.approve(root, laptop, inboxdomain.ApprovalApproved)
 	w, err := h.resolve.Do(ctx, root)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +110,6 @@ func TestResolveMissingBranch(t *testing.T) {
 func TestResolveRevokedMachineDropsMount(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	h.approve(root, laptop, inboxdomain.ApprovalApproved)
 	w, err := h.resolve.Do(ctx, root)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +129,10 @@ func TestResolveRevokedMachineDropsMount(t *testing.T) {
 func TestCallWorldKeepsItsEnvironment(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	h.approve(root, laptop, inboxdomain.ApprovalApproved)
+	h.machines["m2"] = domain.MachineInfo{Machine: "m2", Owner: owner}
+	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
+		t.Fatal(err)
+	}
 	round, err := h.resolve.Do(ctx, root)
 	if err != nil {
 		t.Fatal(err)
@@ -174,12 +151,11 @@ func TestCallWorldKeepsItsEnvironment(t *testing.T) {
 	if call.Ref() == (execenv.Ref{}) {
 		t.Fatal("the call's Ref is zero after an operation")
 	}
-	var awaiting *ErrAwaitingApproval
-	if _, err := CallWorld(round).FS().Resolve(ctx, "a.txt"); !errors.As(err, &awaiting) {
-		t.Fatalf("next call after clearing focus = %v, want ErrAwaitingApproval", err)
+	if _, err := CallWorld(round).FS().Resolve(ctx, "a.txt"); !errors.Is(err, domain.ErrNoFocus) {
+		t.Fatalf("next call after clearing focus = %v, want ErrNoFocus", err)
 	}
-	if _, err := round.FS().Resolve(ctx, "a.txt"); !errors.As(err, &awaiting) {
-		t.Fatalf("round world after clearing focus = %v, want ErrAwaitingApproval", err)
+	if _, err := round.FS().Resolve(ctx, "a.txt"); !errors.Is(err, domain.ErrNoFocus) {
+		t.Fatalf("round world after clearing focus = %v, want ErrNoFocus", err)
 	}
 	if w := CallWorld(nil); w != nil {
 		t.Fatalf("CallWorld(nil) = %v", w)
@@ -192,7 +168,6 @@ func TestCallWorldKeepsItsEnvironment(t *testing.T) {
 func TestUnmountedFocusFailsEachOperation(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	h.approve(root, laptop, inboxdomain.ApprovalApproved)
 	round, err := h.resolve.Do(ctx, root)
 	if err != nil {
 		t.Fatal(err)
@@ -223,32 +198,47 @@ func TestUnmountedFocusFailsEachOperation(t *testing.T) {
 	}
 }
 
-// The default-machine approval is asked with the same server card as
-// use_environment's, so the old client can show and answer it; an offline
-// machine fails without asking, and nothing is mounted.
-func TestResolveDefaultMachineCard(t *testing.T) {
+type hookStatus struct {
+	MachineStatus
+	onGet func()
+}
+
+func (s *hookStatus) GetStatus(ctx context.Context, o kernel.OwnerID, id kernel.MachineID) (machinedomain.StatusView, error) {
+	if s.onGet != nil {
+		fn := s.onGet
+		s.onGet = nil
+		fn()
+	}
+	return s.MachineStatus.GetStatus(ctx, o, id)
+}
+
+// A concurrent explicit focus wins over default auto-mounting: ResolveWorld
+// uses the version it read while unfocused, retries on ErrVersionConflict,
+// and preserves the user's chosen machine.
+func TestResolveDefaultMountDoesNotOverwriteConcurrentFocus(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	_, err := h.resolve.Do(ctx, root)
-	var awaiting *ErrAwaitingApproval
-	if !errors.As(err, &awaiting) {
-		t.Fatalf("Resolve = %v, want ErrAwaitingApproval", err)
+	other := kernel.MachineID("m2")
+	h.machines[other] = domain.MachineInfo{Machine: other, Owner: owner}
+	h.defaults[owner] = laptop
+
+	h.resolve.status = &hookStatus{
+		MachineStatus: h.status,
+		onGet: func() {
+			if err := h.apply.Do(ctx, h.settle(root, other)); err != nil {
+				t.Errorf("concurrent focus: %v", err)
+			}
+		},
 	}
-	in := awaiting.Intent()
-	if in.Approval == nil || in.Approval.Question != "是否允许本会话使用你的电脑「m1」？" || in.Approval.Default != MountDeny ||
-		in.Subject.Target != string(laptop) || in.Subject.Label != "m1" {
-		t.Fatalf("intent = %+v", in)
-	}
-	h.status.offline[laptop] = true
-	w, err := h.resolve.Do(ctx, root)
+
+	_, got, err := h.resolve.target(ctx, root)
 	if err != nil {
-		t.Fatalf("Resolve offline = %v, want a world whose operations fail", err)
+		t.Fatalf("target: %v", err)
 	}
-	var offline *ErrMachineOffline
-	if _, err := CallWorld(w).FS().Resolve(ctx, "a.txt"); !errors.As(err, &offline) || offline.Machine != laptop {
-		t.Fatalf("operation offline = %v, want ErrMachineOffline", err)
+	if got != other {
+		t.Fatalf("target machine = %q, want concurrently focused %q", got, other)
 	}
-	if s := h.branches.snap(t, root); len(s.Mounts) != 0 {
-		t.Fatalf("offline machine mounted: %+v", s)
+	if s := h.branches.snap(t, root); s.Focus.Machine != other {
+		t.Fatalf("branch focus = %q, want %q preserved", s.Focus.Machine, other)
 	}
 }

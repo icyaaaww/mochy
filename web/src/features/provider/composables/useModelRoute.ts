@@ -9,7 +9,6 @@ import {
 } from 'vue'
 import { fetchModelRoute } from '@/features/provider/api/modelApi'
 import { routeHopReasonLabel, type RouteHop } from '@/features/provider/types'
-import { getClientExecutorContext } from '@/shared/services/clientExecutor'
 
 /** Where the next request goes: the channel it will use, and the ones it will skip first. */
 export interface NextRoute {
@@ -96,9 +95,7 @@ export function useModelRoute(
     checking.value = true
     try {
       const sid = getSessionId()
-      const result = sid
-        ? await fetchModelRoute(id, getClientExecutorContext(), sid)
-        : await fetchModelRoute(id, getClientExecutorContext())
+      const result = sid ? await fetchModelRoute(id, sid) : await fetchModelRoute(id)
       if (current === seq && !disposed) {
         hops.value = result
         syncExpiryTimer()

@@ -65,6 +65,9 @@ func Register(mux *http.ServeMux, w Watcher) {
 		h.Set("X-Accel-Buffering", "no")
 		rw.WriteHeader(http.StatusOK)
 		s := stream{w: rw, rc: http.NewResponseController(rw)}
+		if err := s.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return
+		}
 		_ = s.run(r.Context(), w.Watch(r.Context(), p)) // the client left, a write failed or the feed closed; the headers are sent, so there is no one to tell, and the client reconnects
 	})
 }

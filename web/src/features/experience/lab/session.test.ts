@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { RecordingPage, RecordingQuery } from '@/shared/api/experienceApi'
 import type { RecordingBundle, RecordingEvent, RecordingSummary } from '@/shared/experience/types'
-import { createLabSession, recordingQuery, serverLane, type LabApi } from './session'
+import {
+  createLabSession,
+  isLegacyClientBundle,
+  recordingQuery,
+  serverLane,
+  type LabApi,
+} from './session'
 import { clientEvents, event, serverEvents } from './fixtures'
 
 // Requirements under test (§6 playback, §5 reads):
@@ -230,5 +236,56 @@ describe('an imported file', () => {
       ['page-1', 'client'],
     ])
     expect(session.primary.value).toBe('page-1')
+  })
+})
+
+describe('isLegacyClientBundle', () => {
+  it('flags pre-cutover /api/v1/* client bundles without native stream/admission events', () => {
+    expect(
+      isLegacyClientBundle([
+        event({
+          id: 'e1',
+          kind: 'stream_open',
+          meta: { method: 'POST', url: '/api/v1/chat' },
+        }),
+      ])
+    ).toBe(true)
+    expect(
+      isLegacyClientBundle([
+        event({
+          id: 'e2',
+          kind: 'api_request',
+          meta: { method: 'GET', url: '/api/v1/sessions/s1' },
+        }),
+      ])
+    ).toBe(true)
+  })
+
+  it('allows native client bundles and ignores server-only events', () => {
+    expect(isLegacyClientBundle(clientEvents())).toBe(false)
+    expect(
+      isLegacyClientBundle([
+        event({
+          id: 'e3',
+          kind: 'api_request',
+          meta: { method: 'POST', url: '/api/trees' },
+        }),
+      ])
+    ).toBe(false)
+    expect(
+      isLegacyClientBundle([
+        event({
+          id: 'e4',
+          kind: 'api_request',
+          meta: { method: 'GET', url: '/api/v1/sessions/s1' },
+        }),
+        event({
+          id: 'e5',
+          kind: 'stream_open',
+          meta: { method: 'GET', url: '/api/branches/b1/events?run=r1' },
+        }),
+      ])
+    ).toBe(false)
+    expect(isLegacyClientBundle(serverEvents())).toBe(false)
   })
 })

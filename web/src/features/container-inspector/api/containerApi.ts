@@ -5,7 +5,7 @@ import { requestWithPolicy } from '@/shared/api/request'
 export const fetchContainers = async (): Promise<ContainerDetail[]> => {
   return requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.get<ContainerDetail[]>('/api/v1/containers', { signal })
+      const response = await chatApiClient.get<ContainerDetail[]>('/api/environments', { signal })
       return response.data
     },
     { retryCount: 1, timeoutMs: 10000 }
@@ -23,7 +23,7 @@ export const fetchContainerFiles = async (
       const params: Record<string, string | number> = { path, limit }
       if (cursor) params.cursor = cursor
       const response = await chatApiClient.get<ContainerFileListResponse>(
-        `/api/v1/containers/${encodeURIComponent(containerId)}/files`,
+        `/api/environments/${encodeURIComponent(containerId)}/files`,
         { signal, params }
       )
       return response.data
@@ -35,9 +35,10 @@ export const fetchContainerFiles = async (
 export const fetchContainerDetail = async (id: string): Promise<ContainerDetail> => {
   return requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.get<ContainerDetail>(`/api/v1/containers/${id}`, {
-        signal,
-      })
+      const response = await chatApiClient.get<ContainerDetail>(
+        `/api/environments/${encodeURIComponent(id)}`,
+        { signal }
+      )
       return response.data
     },
     { retryCount: 1, timeoutMs: 10000 }

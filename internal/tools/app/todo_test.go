@@ -59,25 +59,17 @@ func TestTodoResultMessage(t *testing.T) {
 // activeForm}]}, all required, with no id.
 func TestTodoWriteInfo(t *testing.T) {
 	e := generalEnv(t)
-	tools, _ := e.cat.Describe(allGroups)
-	for _, tl := range tools {
-		in, err := tl.Info(testCtx(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if in.Name != domain.ToolTodoWrite {
+	snaps, _ := e.cat.Select(owner, allGroups)
+	for _, snap := range snaps {
+		if snap.Name != domain.ToolTodoWrite {
 			continue
 		}
-		if !strings.HasPrefix(in.Desc, "Use this tool to create and manage a structured task list") ||
-			!strings.Contains(in.Desc, "## Task States and Management") ||
-			!strings.HasSuffix(in.Desc, "ensures you complete all requirements successfully.\n") {
-			t.Fatalf("description is not the old prompt: %.80q...", in.Desc)
+		if !strings.HasPrefix(snap.Desc, "Use this tool to create and manage a structured task list") ||
+			!strings.Contains(snap.Desc, "## Task States and Management") ||
+			!strings.HasSuffix(snap.Desc, "ensures you complete all requirements successfully.\n") {
+			t.Fatalf("description is not the old prompt: %.80q...", snap.Desc)
 		}
-		js, err := in.ParamsOneOf.ToJSONSchema()
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := json.Marshal(js)
+		b := snap.ParamsJSON
 		var s struct {
 			Required   []string
 			Properties map[string]struct {
@@ -104,5 +96,5 @@ func TestTodoWriteInfo(t *testing.T) {
 		}
 		return
 	}
-	t.Fatal("TodoWrite not described")
+	t.Fatal("TodoWrite not selected")
 }

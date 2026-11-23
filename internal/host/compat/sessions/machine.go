@@ -22,6 +22,23 @@ type sessionMachine interface {
 // codeInvalidBody is the old route's code of a bad PUT body.
 const codeInvalidBody = "invalid_request_body"
 
+func decodeMachineID(w http.ResponseWriter, r *http.Request) (kernel.MachineID, bool) {
+	var body struct {
+		MachineID *string `json:"machine_id"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil || body.MachineID == nil {
+		msg := "machine_id is required"
+		if err != nil {
+			msg = "invalid request body: " + err.Error()
+		}
+		kit.JSON(w, http.StatusBadRequest, map[string]string{"code": codeInvalidBody, "error": msg})
+		return "", false
+	}
+	return kernel.MachineID(strings.TrimSpace(*body.MachineID)), true
+}
+
 // machine answers GET /v1/sessions/{id}/machine as the old route did:
 // {"machine_id"} of the machine the branch mounts, "" for none (or one
 // revoked since). Any branch the caller cannot reach, unknown or malformed
@@ -45,24 +62,14 @@ func (d *deps) machine(w http.ResponseWriter, r *http.Request) {
 // It neither moves the focus nor tells the agent. A bad body is 400; a
 // branch or machine the caller does not own is 403.
 func (d *deps) setMachine(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		MachineID *string `json:"machine_id"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil || body.MachineID == nil {
-		msg := "machine_id is required"
-		if err != nil {
-			msg = "invalid request body: " + err.Error()
-		}
-		kit.JSON(w, http.StatusBadRequest, map[string]string{"code": codeInvalidBody, "error": msg})
+	m, ok := decodeMachineID(w, r)
+	if !ok {
 		return
 	}
 	p, b, ok := d.machineBranch(w, r)
 	if !ok {
 		return
 	}
-	m := kernel.MachineID(strings.TrimSpace(*body.MachineID))
 	if err := d.mount.Set(r.Context(), p, b, m); err != nil {
 		d.failMachine(w, r, err)
 		return

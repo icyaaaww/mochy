@@ -5,7 +5,6 @@ package app
 import (
 	"context"
 	"fmt"
-	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"sync"
 	"testing"
@@ -33,6 +32,19 @@ type memBranches struct {
 	applied   map[domain.ApprovalRef]bool
 	conflicts int
 	saves     int
+}
+
+// memDefaults is DefaultsRepo in memory.
+type memDefaults map[kernel.OwnerID]kernel.MachineID
+
+func (m memDefaults) Default(_ context.Context, o kernel.OwnerID) (kernel.MachineID, bool, error) {
+	d, ok := m[o]
+	return d, ok, nil
+}
+
+func (m memDefaults) SetDefault(_ context.Context, o kernel.OwnerID, d kernel.MachineID, _ time.Time) error {
+	m[o] = d
+	return nil
 }
 
 func newMemBranches() *memBranches {
@@ -119,6 +131,9 @@ type fakeMachines map[kernel.MachineID]domain.MachineInfo
 // some instant.
 func machineOf(i domain.MachineInfo) *machinedomain.Machine {
 	s := machinedomain.MachineSnapshot{ID: i.Machine, Owner: i.Owner}
+	if i.Host {
+		s.Origin = machinedomain.OriginLocal
+	}
 	if i.Revoked {
 		s.RevokedAt = time.Unix(1, 0)
 	}
@@ -141,18 +156,6 @@ func (f fakeMachines) OwnedMachines(ctx context.Context, o kernel.OwnerID) ([]*m
 		}
 	}
 	return out, nil
-}
-
-type approval struct {
-	ref   inboxdomain.ApprovalRef
-	state inboxdomain.ApprovalStatus
-}
-
-type fakeApprovals map[domain.ApprovalSubject]approval
-
-func (f fakeApprovals) LatestApproval(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, subject string) (inboxdomain.ApprovalRef, inboxdomain.ApprovalState, error) {
-	a := f[domain.ApprovalSubject{Owner: o, Branch: b, Machine: kernel.MachineID(subject)}]
-	return a.ref, inboxdomain.ApprovalState{Status: a.state}, nil
 }
 
 // countingProvisioner counts Ensure calls; gone makes Ensure report the
@@ -202,14 +205,14 @@ func (s harnessStatus) ListMachines(context.Context, kernel.Principal) ([]machin
 }
 
 type harness struct {
-	branches  *memBranches
-	machines  fakeMachines
-	status    harnessStatus
-	approvals fakeApprovals
-	worlds    *countingProvisioner
-	clock     fixedClock
-	apply     *ApplyMountApproval
-	resolve   *ResolveWorld
+	branches *memBranches
+	defaults memDefaults
+	machines fakeMachines
+	status   harnessStatus
+	worlds   *countingProvisioner
+	clock    fixedClock
+	apply    *ApplyMountApproval
+	resolve  *ResolveWorld
 }
 
 const (
@@ -225,17 +228,17 @@ var me = kernel.Principal{Owner: owner}
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{
-		branches:  newMemBranches(),
-		machines:  fakeMachines{laptop: {Machine: laptop, Owner: owner}},
-		approvals: fakeApprovals{},
-		worlds:    &countingProvisioner{Provisioner: fake.NewBackend(t.TempDir()).New()},
-		clock:     fixedClock{now: t0},
+		branches: newMemBranches(),
+		defaults: memDefaults{},
+		machines: fakeMachines{laptop: {Machine: laptop, Owner: owner}},
+		worlds:   &countingProvisioner{Provisioner: fake.NewBackend(t.TempDir()).New()},
+		clock:    fixedClock{now: t0},
 	}
-	r := Repos{Branches: h.branches}
+	r := h.repos()
 	h.status = harnessStatus{machines: h.machines, offline: map[kernel.MachineID]bool{}}
 	h.apply = NewApplyMountApproval(h.status, h.machines, memTx{r}, memTx{r}.bind, h.clock)
 	var err error
-	h.resolve, err = NewResolveWorld(r, Worlds{MachineProvider: h.worlds}, SandboxPlan{}, h.machines, h.status, h.approvals, h.apply)
+	h.resolve, err = NewResolveWorld(r, Worlds{MachineProvider: h.worlds}, SandboxPlan{}, h.machines, h.status, h.clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,13 +248,10 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
-func (h *harness) approve(b kernel.BranchID, m kernel.MachineID, state inboxdomain.ApprovalStatus) domain.ApprovalRef {
-	ref := domain.ApprovalRef{Run: "r1", ToolCallID: "call-" + string(b) + "-" + string(m)}
-	h.approvals[domain.ApprovalSubject{Owner: owner, Branch: b, Machine: m}] = approval{
-		ref: inboxdomain.ApprovalRef{Question: inboxdomain.QuestionID("q-" + ref.ToolCallID), Run: ref.Run, ToolCallID: ref.ToolCallID}, state: state}
-	return ref
-}
+// repos are the harness's repositories.
+func (h *harness) repos() Repos { return Repos{Branches: h.branches, Defaults: h.defaults} }
 
 func (h *harness) settle(b kernel.BranchID, m kernel.MachineID) MountSettle {
-	return MountSettle{Ref: h.approve(b, m, inboxdomain.ApprovalApproved), Owner: owner, Branch: b, Machine: m}
+	ref := domain.ApprovalRef{Run: "r1", ToolCallID: "call-" + string(b) + "-" + string(m)}
+	return MountSettle{Ref: ref, Owner: owner, Branch: b, Machine: m}
 }

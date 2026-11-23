@@ -97,6 +97,34 @@ func TestFrontend(t *testing.T) {
 	}
 }
 
+func TestLaunchRouteGrantsAndRedirects(t *testing.T) {
+	t.Run("grants cookie and redirects with no-store", func(t *testing.T) {
+		rec := serve(apiEnv{idp: granting{}, frontend: site}.handler(nil), "GET", "/api/launch?ticket=t1", false)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET /api/launch = %d loc=%q cc=%q", rec.Code, rec.Header().Get("Location"), rec.Header().Get("Cache-Control"))
+		}
+		cookies := rec.Result().Cookies()
+		if len(cookies) != 1 || cookies[0].Name != "launch" {
+			t.Fatalf("cookies = %v, want launch", cookies)
+		}
+	})
+	t.Run("refused grant returns 403 without cookie", func(t *testing.T) {
+		rec := serve(apiEnv{idp: granting{refuse: identity.ErrRejected}, frontend: site}.handler(nil), "GET", "/api/launch", false)
+		if rec.Code != http.StatusForbidden || len(rec.Result().Cookies()) != 0 {
+			t.Fatalf("GET /api/launch refused = %d cookies=%v", rec.Code, rec.Result().Cookies())
+		}
+	})
+	t.Run("non-grant provider leaves /api/launch behind auth", func(t *testing.T) {
+		h := New(Config{Identity: provider{}, Rest: denyRest, Stream: denyRest, Frontend: site})
+		if rec := serve(h, "GET", "/api/launch", false); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth GET /api/launch without BrowserGrant = %d, want 401", rec.Code)
+		}
+		if rec := serve(h, "GET", "/api/launch", true); rec.Code != http.StatusNotFound {
+			t.Fatalf("auth GET /api/launch without BrowserGrant = %d, want 404", rec.Code)
+		}
+	})
+}
+
 // An open /api stream request sees its ctx cancelled with cause
 // http.ErrServerClosed when Drain closes.
 func TestDrainCancelsAPIStreams(t *testing.T) {
@@ -171,31 +199,65 @@ func TestDrainLetsInFlightAPIRequestFinish(t *testing.T) {
 	}
 }
 
-// A native stream mount is released by the drain too; a REST mount is not
-// wrapped.
+// An open native stream mount is released by the drain too, and late arrivals
+// after drain closes have their connection dropped like every /api/ request.
 func TestDrainCancelsStreamMounts(t *testing.T) {
 	drain := make(chan struct{})
-	cause := make(chan error, 1)
+	entered, cause := make(chan struct{}), make(chan error, 1)
 	stream := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(entered)
 		<-r.Context().Done()
 		cause <- context.Cause(r.Context())
 	})
-	close(drain)
+	streamMux := http.NewServeMux()
+	streamMux.Handle("GET /executions/{id}/events", stream)
 	h := New(Config{Identity: provider{}, Rest: tag("rest"), Stream: tag("stream"),
-		Drain: drain, Mounts: []Mount{{Pattern: "GET /v1/executions/{id}/events", Handler: stream, Stream: true}}})
-	serve(h, "GET", "/v1/executions/e1/events", true)
+		Drain: drain, NativeStream: streamMux})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serve(h, "GET", "/api/executions/e1/events", true)
+	}()
+	<-entered
+	close(drain)
+	<-done
 	if err := <-cause; !errors.Is(err, http.ErrServerClosed) {
 		t.Fatalf("cause %v, want http.ErrServerClosed", err)
 	}
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		serve(h, "GET", "/api/executions/e1/events", true)
+	}()
+	if recovered != http.ErrAbortHandler {
+		t.Fatalf("late native stream recovered %v, want http.ErrAbortHandler", recovered)
+	}
 }
 
-// A path a native route serves with another method keeps the mux's 405; only
-// an unrouted path reaches the frontend.
+// A path a native route serves with another method keeps 405 behind auth; an
+// unknown /api/ path is JSON 404 (never index.html); an unrouted non-/api/ path
+// reaches the frontend.
 func TestFrontendLeavesMethodMismatch(t *testing.T) {
-	h := New(Config{Identity: granting{}, Rest: tag("rest"), Stream: tag("stream"),
-		Frontend: site, Mounts: []Mount{{Pattern: "POST /branches/{id}/messages", Handler: text("m")}}})
-	if rec := serve(h, "GET", "/branches/b1/messages", true); rec.Code != http.StatusMethodNotAllowed {
+	restMux := http.NewServeMux()
+	restMux.Handle("POST /branches/{id}/messages", text("m"))
+	streamMux := http.NewServeMux()
+	streamMux.Handle("GET /branches/{id}/events", text("sse"))
+	h := New(Config{Identity: granting{}, Rest: denyRest, Stream: denyRest,
+		Frontend: site, NativeRest: restMux, NativeStream: streamMux})
+	if rec := serve(h, "GET", "/api/branches/b1/messages", false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET on a POST route = %d %q, want 401", rec.Code, rec.Body.String())
+	}
+	if rec := serve(h, "GET", "/api/branches/b1/messages", true); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET on a POST route = %d %q, want 405", rec.Code, rec.Body.String())
+	}
+	if rec := serve(h, "POST", "/api/branches/b1/events", false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST on a stream GET route = %d %q, want 401", rec.Code, rec.Body.String())
+	}
+	if rec := serve(h, "POST", "/api/branches/b1/events", true); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST on a stream GET route = %d %q, want 405", rec.Code, rec.Body.String())
+	}
+	if rec := serve(h, "GET", "/api/branches/b1/other", true); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown /api/ path = %d %q, want 404", rec.Code, rec.Body.String())
 	}
 	if rec := serve(h, "GET", "/branches/b1/other", true); rec.Code != 200 || rec.Body.String() != "<html>app</html>" {
 		t.Fatalf("unrouted path = %d %q, want index.html", rec.Code, rec.Body.String())

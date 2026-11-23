@@ -16,6 +16,7 @@ import {
 } from '@/shared/experience/types'
 import {
   createLabSession,
+  isLegacyClientBundle,
   recordingQuery,
   type LaneState,
   type RecordingFilters,
@@ -74,9 +75,17 @@ const session = createLabSession({ list: listRecordings, bundle: recordingBundle
   error.value = message
 })
 const { lanes, primary, primaryLane, timeline } = session
-// Only a client recording (or a scenario) renders in the frame; server calls
-// are read on the timeline.
-const playable = computed(() => mode.value === 'fixture' || primaryLane.value?.source === 'client')
+const legacyClient = computed(
+  () =>
+    mode.value === 'recording' &&
+    primaryLane.value?.source === 'client' &&
+    isLegacyClientBundle(primaryLane.value.events)
+)
+// Only a native client recording (or a scenario) renders in the frame; legacy
+// /api/v1/* client recordings and server calls are read on the timeline.
+const playable = computed(
+  () => mode.value === 'fixture' || (primaryLane.value?.source === 'client' && !legacyClient.value)
+)
 
 // Requests the replayed page made that the recording does not answer as sent:
 // answered by the lenient rules, playback goes on.
@@ -497,6 +506,10 @@ onBeforeUnmount(() => {
           title="真实聊天回放"
           sandbox="allow-scripts allow-same-origin allow-downloads"
         />
+        <p v-else-if="legacyClient" class="placeholder" role="status">
+          此客户端录制采集自旧版接口（<code>/api/v1/*</code>），当前回放画布已切换至原生接口；仍可在左侧时间线和右侧原始数据栏查看完整事件与服务端
+          LLM 调用。
+        </p>
         <p v-else class="placeholder">
           {{
             primaryLane

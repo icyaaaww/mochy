@@ -35,10 +35,10 @@ func clientAs(t *testing.T, h http.Handler, up *fakeoai.Server, credential strin
 		ID      string `json:"id"`
 		Version int    `json:"version"`
 	}
-	c.call("POST", "/channels", map[string]any{"name": "test", "base_url": up.URL(), "format": "openai", "location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "test-key"}}, 201, &ch)
-	c.call("POST", "/catalog", map[string]any{"name": "Test", "capabilities": map[string]any{"in": []string{"text"}, "out": []string{"text"}, "context_window": 128000, "max_output": 8192}}, 201, &m)
-	c.call("POST", "/catalog/"+m.ID+"/bind", map[string]any{"version": m.Version, "channel": ch.ID, "upstream": "test-model"}, 200, nil)
-	c.call("POST", "/agents", map[string]any{"id": "test-agent", "spec": map[string]any{"name": "Test", "instructions": "test", "model": m.ID, "mode": "chat", "tool_groups": []string{}, "skills": []string{}}}, 201, &a)
+	c.call("POST", "/api/channels", map[string]any{"name": "test", "base_url": up.URL(), "format": "openai", "location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "test-key"}}, 201, &ch)
+	c.call("POST", "/api/catalog", map[string]any{"name": "Test", "capabilities": map[string]any{"in": []string{"text"}, "out": []string{"text"}, "context_window": 128000, "max_output": 8192}}, 201, &m)
+	c.call("POST", "/api/catalog/"+m.ID+"/bind", map[string]any{"version": m.Version, "channel": ch.ID, "upstream": "test-model"}, 200, nil)
+	c.call("POST", "/api/agents", map[string]any{"id": "test-agent", "spec": map[string]any{"name": "Test", "instructions": "test", "model": m.ID, "mode": "chat", "tool_groups": []string{}, "skills": []string{}}}, 201, &a)
 	c.agent, c.model, c.channel = a.ID, m.ID, ch.ID
 	return c
 }

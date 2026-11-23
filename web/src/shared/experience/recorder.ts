@@ -381,7 +381,7 @@ export async function flushRecordings() {
       // Signed into another account meanwhile: its turns wait for it.
       if (ownerKey() !== key) return
       const response = await transportFetch(
-        getRuntimeApiUrl(`/api/v1/experience/turns/${encodeURIComponent(id)}`),
+        getRuntimeApiUrl(`/api/experience/turns/${encodeURIComponent(id)}`),
         {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -415,9 +415,8 @@ export async function flushRecordings() {
   }
 }
 
-// Chat streams: a run's POST and the resume of a branch's event stream. The
-// activity feed and the preferences stream are not AI output.
-const STREAM_URL = /\/api\/v1\/(chat|sessions\/(?!activity\/)[^/]+\/events)(\?|$)/
+// Chat streams: the native branch event stream. The activity feed is not AI output.
+const STREAM_URL = /\/api\/branches\/[^/]+\/events(\?|$)/
 const bytesOf = (data: unknown) => {
   let value = data
   if (typeof data === 'string') {
@@ -432,48 +431,79 @@ const bytesOf = (data: unknown) => {
   return encoder.encode(JSON.stringify(redactSecrets(value ?? null)))
 }
 
-// The earliest open turn a run's POST belongs to: the one already holding the
-// run (an admission retry), else the earliest unclaimed one of its session,
-// else of its tree (a send from a map view names the node's branch).
-function claim(input: { threadId?: string; sessionId?: string; runId?: string }) {
-  const turns = [...open]
-  const turn =
-    turns.find((t) => !!input.runId && t.runId === input.runId) ??
-    turns.find((t) => !t.claimed && t.sessionId === input.sessionId) ??
-    turns.find((t) => !t.claimed && !!input.threadId && t.treeId === input.threadId)
+function parseJsonObject(data: unknown): Record<string, unknown> | undefined {
+  let value = data
+  if (typeof value === 'string') {
+    if (!value) return undefined
+    try {
+      value = JSON.parse(value) as unknown
+    } catch {
+      return undefined
+    }
+  }
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+type AdmitTarget =
+  | { kind: 'new_tree' }
+  | { kind: 'fork'; treeId: string }
+  | { kind: 'branch'; branchId: string }
+
+const ADMIT_NEW_TREE_PATH = /^\/api\/trees$/
+const ADMIT_FORK_PATH = /^\/api\/trees\/([^/]+)\/fork$/
+const ADMIT_BRANCH_PATH = /^\/api\/branches\/([^/]+)\/(?:messages|send-now|continue|regenerate)$/
+
+function matchAdmit(method: string, pathname: string): AdmitTarget | undefined {
+  if (method !== 'POST') return undefined
+  if (ADMIT_NEW_TREE_PATH.test(pathname)) return { kind: 'new_tree' }
+  const fork = pathname.match(ADMIT_FORK_PATH)
+  if (fork?.[1]) return { kind: 'fork', treeId: decodeURIComponent(fork[1]) }
+  const branch = pathname.match(ADMIT_BRANCH_PATH)
+  if (branch?.[1]) return { kind: 'branch', branchId: decodeURIComponent(branch[1]) }
+  return undefined
+}
+
+// The earliest open turn a run admission POST belongs to: the one already
+// holding the admission key (an admission retry), else the earliest unclaimed
+// one of its branch or tree (or an ephemeral turn for a new tree).
+function claimAdmit(target: AdmitTarget, key?: string, treeId?: string): Turn | undefined {
+  const turns = [...open].filter(recording)
+  if (key) {
+    const retry = turns.find((t) => t.runId === key)
+    if (retry) {
+      retry.claimed = true
+      return retry
+    }
+  }
+  let turn: Turn | undefined
+  if (target.kind === 'new_tree') {
+    turn = turns.find((t) => !t.claimed && t.sessionId === undefined)
+  } else if (target.kind === 'fork') {
+    turn = turns.find((t) => !t.claimed && (t.treeId === target.treeId || t.ids.has(target.treeId)))
+  } else {
+    turn =
+      turns.find(
+        (t) => !t.claimed && (t.sessionId === target.branchId || t.ids.has(target.branchId))
+      ) ?? turns.find((t) => !t.claimed && !!treeId && t.treeId === treeId)
+  }
   if (!turn) return undefined
   turn.claimed = true
-  turn.runId = input.runId
+  if (key) turn.runId = key
   return turn
 }
 
 function streamRecorder(url: string, init: RequestInit) {
   const connection = randomUUID()
-  const requestBody = typeof init.body === 'string' ? init.body : ''
   const path = new URL(url, location.origin)
-  const resumed = path.pathname.match(/\/sessions\/([^/]+)\/events$/)
-  let identity: Identity = {}
+  const matched = path.pathname.match(/\/api\/branches\/([^/]+)\/events$/)
+  if (!matched?.[1]) return undefined
+  let identity: Identity = { session_id: decodeURIComponent(matched[1]) }
   let turn: Turn | undefined
-  // A resume belongs to the turn whose run its first RUN_STARTED names; until
-  // then its events wait here.
-  let pending: RecordingEvent[] | undefined
-  if (resumed?.[1]) {
-    identity.session_id = decodeURIComponent(resumed[1])
-    pending = []
-  } else {
-    try {
-      const input = JSON.parse(requestBody) as {
-        threadId?: string
-        sessionId?: string
-        runId?: string
-      }
-      identity = { thread_id: input.threadId, session_id: input.sessionId, run_id: input.runId }
-      turn = claim(input)
-    } catch {
-      /* Not a run request. */
-    }
-    if (!turn) return undefined
-  }
+  // A branch event stream belongs to the turn whose admitted run its first
+  // RUN_STARTED names; until then its events wait here.
+  let pending: RecordingEvent[] | undefined = []
   const emit = (kind: ClientKind, body?: Uint8Array, meta?: Record<string, unknown>) => {
     if (!turn && !pending) return
     const event = build(kind, body, meta, identity, connection)
@@ -520,7 +550,7 @@ function streamRecorder(url: string, init: RequestInit) {
     }
   }
   let ended = false
-  emit('stream_open', bytesOf(requestBody), {
+  emit('stream_open', undefined, {
     url: path.pathname + path.search,
     method: init.method ?? 'GET',
   })
@@ -551,9 +581,9 @@ function streamRecorder(url: string, init: RequestInit) {
 function recordFetch(inner: typeof fetch): typeof fetch {
   return async (input, init = {}) => {
     const url = input instanceof Request ? input.url : String(input)
-    // Only a turn already open can own a stream.
-    if (!open.size || !STREAM_URL.test(url)) return inner(input, init)
-    const method = init.method ?? (input instanceof Request ? input.method : 'GET')
+    const method = (init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+    // Only a turn already open can own a branch event stream.
+    if (!open.size || method !== 'GET' || !STREAM_URL.test(url)) return inner(input, init)
     const recording = streamRecorder(url, { ...init, method })
     if (!recording) return inner(input, init)
     let response: Response
@@ -602,10 +632,9 @@ function recordFetch(inner: typeof fetch): typeof fetch {
   }
 }
 
-// The one API call a turn records: its session's history (GET /sessions/:id,
-// no subpath). Read when the turn opens, it is where the turn starts; read
-// after the stream ends, it is where the turn lands.
-const HISTORY_PATH = /^\/api\/v1\/sessions\/(?!(?:active|activity)$)([^/]+)$/
+// Native branch history reads (messages or history). Read when the turn opens,
+// it is where the turn starts; read after the stream ends, it is where the turn lands.
+const HISTORY_PATH = /^\/api\/branches\/([^/]+)\/(?:messages|history)$/
 // Each session's last history read (20 sessions), kept whether or not anyone
 // records. The raw reply is kept by reference (strings are immutable), so
 // masking and encoding are paid only when a turn opens.
@@ -636,27 +665,111 @@ function recordAdapter(inner: Transport['adapter']): Transport['adapter'] {
   return async (config) => {
     const method = config.method?.toUpperCase() ?? 'GET'
     const path = new URL(config.url ?? '', location.origin).pathname
-    const match = method === 'GET' ? path.match(HISTORY_PATH) : null
-    if (!match?.[1]) return inner(config)
-    const session = decodeURIComponent(match[1])
-    const turns = turnsOf(session)
+    const historyMatch = method === 'GET' ? path.match(HISTORY_PATH) : null
+    if (historyMatch?.[1]) {
+      const session = decodeURIComponent(historyMatch[1])
+      const turns = turnsOf(session)
+      const key = requestKey(method, config.url ?? '', config.params)
+      const id = randomUUID()
+      if (turns.length) {
+        const meta = { url: config.url, method, params: config.params, key }
+        const request = build(
+          'api_request',
+          bytesOf(config.data),
+          meta,
+          { session_id: session },
+          id
+        )
+        for (const turn of turns) append(turn, request)
+      }
+      const respond = (status: number, data: unknown) => {
+        if (!turns.length) return
+        const event = build(
+          'api_response',
+          bytesOf(data),
+          { url: config.url, status },
+          { session_id: session },
+          id
+        )
+        for (const turn of turns) append(turn, event)
+      }
+      try {
+        const response = await inner(config)
+        // Only an immutable raw reply is kept; a parsed object may be changed in place.
+        if (typeof response.data === 'string')
+          remember(session, { key, status: response.status, raw: response.data, at: wallNow() })
+        respond(response.status, response.data)
+        return response
+      } catch (error) {
+        if (axios.isAxiosError(error) && error.response)
+          respond(error.response.status, error.response.data)
+        throw error
+      }
+    }
+
+    const admit = open.size ? matchAdmit(method, path) : undefined
+    if (!admit) return inner(config)
+    const reqBody = parseJsonObject(config.data)
+    // Queued inbox writes (queue: true) do not start a run and are not part of a turn.
+    if (reqBody?.queue === true) return inner(config)
+    const admitKey = typeof reqBody?.key === 'string' && reqBody.key ? reqBody.key : undefined
+    const reqTree =
+      admit.kind === 'fork'
+        ? admit.treeId
+        : typeof reqBody?.tree === 'string' && reqBody.tree
+          ? reqBody.tree
+          : undefined
+    const turn = claimAdmit(admit, admitKey, reqTree)
+    if (!turn) return inner(config)
+    const reqBranch = admit.kind === 'branch' ? admit.branchId : undefined
     const key = requestKey(method, config.url ?? '', config.params)
     const id = randomUUID()
-    if (turns.length) {
-      const meta = { url: config.url, method, params: config.params, key }
-      const request = build('api_request', bytesOf(config.data), meta, {}, id)
-      for (const turn of turns) append(turn, request)
+    const reqIdentity: Identity = {
+      ...(reqTree || turn.treeId ? { thread_id: reqTree ?? turn.treeId } : {}),
+      ...(reqBranch || turn.sessionId ? { session_id: reqBranch ?? turn.sessionId } : {}),
+      ...(admitKey ? { run_id: admitKey } : {}),
     }
+    append(
+      turn,
+      build(
+        'api_request',
+        bytesOf(config.data),
+        { url: config.url, method, params: config.params, key },
+        reqIdentity,
+        id
+      )
+    )
     const respond = (status: number, data: unknown) => {
-      if (!turns.length) return
-      const event = build('api_response', bytesOf(data), { url: config.url, status }, {}, id)
-      for (const turn of turns) append(turn, event)
+      const parsed = parseJsonObject(data)
+      const respTree = typeof parsed?.tree === 'string' ? parsed.tree : ''
+      const respBranch = typeof parsed?.branch === 'string' ? parsed.branch : ''
+      const respRun = typeof parsed?.run === 'string' ? parsed.run : ''
+      const respQueued = parsed?.queued === true
+      if (status === 202) {
+        if (respQueued) {
+          if (!turn.started) turn.runId = undefined
+        } else {
+          turn.runId = admitKey || respRun || turn.runId
+          if (respTree) {
+            turn.treeId ??= respTree
+            turn.ids.add(respTree)
+          }
+          if (respBranch) turn.ids.add(respBranch)
+        }
+      }
+      const respIdentity: Identity = {
+        ...reqIdentity,
+        ...(respTree ? { thread_id: respTree } : {}),
+        ...(respBranch ? { session_id: respBranch } : {}),
+        ...(turn.runId ? { run_id: turn.runId } : {}),
+      }
+      append(
+        turn,
+        build('api_response', bytesOf(data), { url: config.url, status }, respIdentity, id)
+      )
     }
     try {
       const response = await inner(config)
-      // Only an immutable raw reply is kept; a parsed object may be changed in place.
-      if (typeof response.data === 'string')
-        remember(session, { key, status: response.status, raw: response.data, at: wallNow() })
       respond(response.status, response.data)
       return response
     } catch (error) {

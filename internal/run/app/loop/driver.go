@@ -11,6 +11,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -100,42 +101,69 @@ type Ports struct {
 	Attachments Attachments
 	// Files checks for file changes before each model call; nil skips it.
 	Files FileChanges
+	// DB opens a shared read-only snapshot at each round boundary so pending
+	// inbox items and live saved-agent presets share one snapshot; nil falls
+	// back to standalone Inputs.Claimable reads.
+	DB store.DB
+	// Catalog reads live saved-agent presets and live skills for the
+	// Reconciler; nil treats both catalogs as empty.
+	Catalog LiveCatalog
+	// CloudSpace identifies the deployment's cloud space; nil means cloud
+	// space is disabled on this deployment.
+	CloudSpace CloudSpace
+}
+
+// PrefixDrift reports an unexpected Layer-1 prefix change detected between
+// consecutive model requests inside the same Epoch.
+type PrefixDrift struct {
+	Run   kernel.RunID
+	Check domain.PrefixCheck
 }
 
 // Options tune a Driver; the zero value works.
 type Options struct {
-	// NewNodeID mints assistant node ids; crypto-random when nil.
+	// NewNodeID mints node ids; crypto-random when nil.
 	NewNodeID func() kernel.NodeID
 	// Registry decides which provider Extras history keeps.
 	Registry *wire.Registry
 	Log      *slog.Logger
-	// Clock times each round's thinking; the wall clock when nil.
+	// Clock times each round's thinking and timestamps Epoch env state; the
+	// wall clock when nil.
 	Clock kernel.Clock
 	// Batches is the process's send-now registry; a Driver of its own
 	// when nil, which no send-now reaches.
 	Batches *Batches
-	// Instructors give every attempt system instructions after the run's
-	// own, in order.
-	Instructors []inject.Instructor
+	// EpochContributors provide static system fragments frozen into each newly
+	// opened ContextEpoch (such as memory summaries), in order.
+	EpochContributors []inject.EpochContributor
+	// RebakePolicy decides whether a non-mandatory Epoch re-bake should open.
+	// Defaults to domain.NoRebake when nil.
+	RebakePolicy domain.RebakePolicy
+	// OnPrefixDrift is called when Layer-1 prefix verification flags an
+	// unexpected drift; nil logs a warning.
+	OnPrefixDrift func(PrefixDrift)
 }
 
 // Driver runs attempts. Exec is the tool executor.
 type Driver struct {
-	p        Ports
-	w        *Writes
-	contrib  []inject.Contributor
-	exec     toolrt.Exec
-	newNode  func() kernel.NodeID
-	registry *wire.Registry
-	log      *slog.Logger
-	clock    kernel.Clock
-	batches  *Batches
-	instr    []inject.Instructor
+	p             Ports
+	w             *Writes
+	contrib       []inject.Contributor
+	exec          toolrt.Exec
+	newNode       func() kernel.NodeID
+	registry      *wire.Registry
+	log           *slog.Logger
+	clock         kernel.Clock
+	batches       *Batches
+	epochContrib  []inject.EpochContributor
+	rebake        domain.RebakePolicy
+	onPrefixDrift func(PrefixDrift)
 }
 
 func NewDriver(p Ports, s Stores, contrib []inject.Contributor, exec toolrt.Exec, opt Options) *Driver {
 	d := &Driver{p: p, w: NewWrites(s), contrib: contrib, exec: exec, newNode: opt.NewNodeID,
-		registry: opt.Registry, log: opt.Log, clock: opt.Clock, batches: opt.Batches, instr: opt.Instructors}
+		registry: opt.Registry, log: opt.Log, clock: opt.Clock, batches: opt.Batches,
+		epochContrib: opt.EpochContributors, rebake: opt.RebakePolicy, onPrefixDrift: opt.OnPrefixDrift}
 	if d.newNode == nil {
 		d.newNode = randomNodeID
 	}
@@ -150,6 +178,9 @@ func NewDriver(p Ports, s Stores, contrib []inject.Contributor, exec toolrt.Exec
 	}
 	if d.batches == nil {
 		d.batches = NewBatches()
+	}
+	if d.rebake == nil {
+		d.rebake = domain.NoRebake
 	}
 	return d
 }

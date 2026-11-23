@@ -1,16 +1,13 @@
 import { nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { StreamSseOptions } from '@/shared/api/sse/sseClient'
 import type { UserPreferences } from '@/shared/api/preferencesApi'
 
 const mocks = vi.hoisted(() => ({
-  streamSse: vi.fn(),
   getPreferences: vi.fn(),
   updatePreferences: vi.fn(),
   setRecordingConsent: vi.fn(),
   user: undefined as unknown as import('vue').Ref<{ sub: string } | null>,
 }))
-vi.mock('@/shared/api/sse/sseClient', () => ({ streamSse: mocks.streamSse }))
 vi.mock('@/shared/api/preferencesApi', () => ({
   getPreferences: mocks.getPreferences,
   updatePreferences: mocks.updatePreferences,
@@ -23,11 +20,8 @@ import {
   PREFERENCES_RETRY_MS,
   startPreferencesSync,
 } from '@/features/experience/preferencesSync'
-import { ApiClientError } from '@/shared/api/errors'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
-const status = (code: number) =>
-  new ApiClientError({ kind: 'http', status: code, message: `HTTP ${code}` })
 const on: UserPreferences = {
   memory_enabled: true,
   experience_improvement_enabled: true,
@@ -38,8 +32,6 @@ const off: UserPreferences = {
   experience_improvement_enabled: false,
   manual_channel_switch: false,
 }
-type Stream = { send: (prefs: UserPreferences) => void; fail: (error?: unknown) => void }
-let streams: Stream[]
 let stop: (() => void) | undefined
 const flushAsync = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve()
@@ -47,22 +39,10 @@ const flushAsync = async () => {
 }
 
 beforeEach(() => {
-  streams = []
   mocks.user = ref({ sub: 'alice' })
-  // A stream that stays open until the test fails it or the sync aborts it.
-  mocks.streamSse.mockImplementation(
-    (_url: string, _init: RequestInit, options: StreamSseOptions) =>
-      new Promise<void>((resolve, reject) => {
-        const stream: Stream = {
-          send: (prefs) =>
-            options.onMessage?.({ event: 'preferences', data: JSON.stringify(prefs), id: '' }),
-          fail: (error = new Error('down')) => reject(error),
-        }
-        options.signal?.addEventListener('abort', () => resolve())
-        streams.push(stream)
-      })
-  )
-  mocks.getPreferences.mockRejectedValue(new Error('offline'))
+  mocks.getPreferences.mockReset().mockRejectedValue(new Error('offline'))
+  mocks.updatePreferences.mockReset()
+  mocks.setRecordingConsent.mockReset()
 })
 afterEach(() => {
   stop?.()
@@ -71,38 +51,40 @@ afterEach(() => {
 })
 
 describe('preferences sync', () => {
-  it('applies the server snapshot, including memory, and confirms consent', async () => {
+  it('loads server preferences on boot and confirms consent', async () => {
+    mocks.getPreferences.mockResolvedValueOnce(on)
     stop = startPreferencesSync()
     await flushAsync()
-    streams[0]!.send(on)
     const prefs = usePreferenceStore()
     expect(prefs.memoryEnabled).toBe(true)
     expect(prefs.experienceImprovementEnabled).toBe(true)
+    expect(prefs.manualChannelSwitch).toBe(true)
     expect(mocks.setRecordingConsent.mock.calls).toEqual([[true]])
   })
 
-  it('reconnecting keeps the confirmed values and writes no consent change', async () => {
-    stop = startPreferencesSync()
-    await flushAsync()
-    streams[0]!.send(on)
-    window.dispatchEvent(new Event('online'))
-    await flushAsync()
-    expect(streams).toHaveLength(2)
-    const prefs = usePreferenceStore()
-    expect(prefs.experienceImprovementEnabled).toBe(true)
-    expect(prefs.memoryEnabled).toBe(true)
-    // Nothing turned consent off between the two connections.
-    expect(mocks.setRecordingConsent.mock.calls).toEqual([[true]])
-    streams[1]!.send(on)
-    expect(mocks.setRecordingConsent.mock.calls).toEqual([[true], [true]])
-  })
-
-  it('ignores a snapshot from a superseded connection', async () => {
+  it('reconnecting keeps the confirmed values until replaced and writes no consent drop', async () => {
+    mocks.getPreferences.mockResolvedValueOnce(on).mockRejectedValueOnce(new Error('offline'))
     stop = startPreferencesSync()
     await flushAsync()
     window.dispatchEvent(new Event('online'))
     await flushAsync()
-    streams[0]!.send(on)
+    const prefs = usePreferenceStore()
+    expect(prefs.experienceImprovementEnabled).toBe(true)
+    expect(prefs.memoryEnabled).toBe(true)
+    expect(mocks.setRecordingConsent.mock.calls).toEqual([[true]])
+  })
+
+  it('ignores a response from a superseded load generation', async () => {
+    let resolveFirst!: (value: UserPreferences) => void
+    mocks.getPreferences
+      .mockReturnValueOnce(new Promise((resolve) => (resolveFirst = resolve)))
+      .mockReturnValueOnce(new Promise(() => {}))
+    stop = startPreferencesSync()
+    await flushAsync()
+    window.dispatchEvent(new Event('online'))
+    await flushAsync()
+    resolveFirst(on)
+    await flushAsync()
     expect(mocks.setRecordingConsent).not.toHaveBeenCalled()
   })
 
@@ -118,9 +100,9 @@ describe('preferences sync', () => {
   })
 
   it('only a real account switch resets the previous values', async () => {
+    mocks.getPreferences.mockResolvedValueOnce(on).mockResolvedValueOnce(off)
     stop = startPreferencesSync()
     await flushAsync()
-    streams[0]!.send(on)
     const prefs = usePreferenceStore()
     mocks.user.value = { sub: 'alice' }
     await flushAsync()
@@ -129,138 +111,81 @@ describe('preferences sync', () => {
     await flushAsync()
     expect(prefs.experienceImprovementEnabled).toBe(false)
     expect(prefs.memoryEnabled).toBe(false)
-    // The reset is a UI reset; it never records a consent change.
-    expect(mocks.setRecordingConsent.mock.calls).toEqual([[true]])
-    streams.at(-1)!.send(off)
     expect(mocks.setRecordingConsent.mock.calls).toEqual([[true], [false]])
   })
 
-  it('falls back to a plain GET when the stream ends without a snapshot', async () => {
-    mocks.getPreferences.mockResolvedValue(on)
+  it('retries failed initial loads with doubling backoff up to the cap', async () => {
+    vi.useFakeTimers()
     stop = startPreferencesSync()
     await flushAsync()
-    streams[0]!.fail()
-    await flushAsync()
-    const prefs = usePreferenceStore()
     expect(mocks.getPreferences).toHaveBeenCalledTimes(1)
-    expect(prefs.memoryEnabled).toBe(true)
-    expect(mocks.setRecordingConsent.mock.calls).toEqual([[true]])
-  })
-
-  it('a failed fallback confirms nothing and retries the stream', async () => {
-    vi.useFakeTimers()
-    stop = startPreferencesSync()
-    await flushAsync()
-    streams[0]!.fail()
-    await flushAsync()
-    expect(mocks.setRecordingConsent).not.toHaveBeenCalled()
-    expect(usePreferenceStore().memoryEnabled).toBe(false)
-    await vi.advanceTimersByTimeAsync(PREFERENCES_RETRY_MS)
-    expect(streams).toHaveLength(2)
-  })
-
-  it('after a confirmed snapshot a dropped stream retries without a GET', async () => {
-    vi.useFakeTimers()
-    stop = startPreferencesSync()
-    await flushAsync()
-    streams[0]!.send(off)
-    streams[0]!.fail()
-    await flushAsync()
-    expect(mocks.getPreferences).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(PREFERENCES_RETRY_MS)
-    expect(streams).toHaveLength(2)
-  })
-})
-
-describe('preferences stream reconnects', () => {
-  // Waits `ms`, then reports how many streams have been opened so far.
-  const after = async (ms: number) => {
-    await vi.advanceTimersByTimeAsync(ms)
-    return streams.length
-  }
-
-  it.each([404, 405, 501])(
-    'stops reconnecting when the server has no stream (%i), keeping the GET values',
-    async (code) => {
-      vi.useFakeTimers()
-      mocks.getPreferences.mockResolvedValue(on)
-      stop = startPreferencesSync()
-      await flushAsync()
-      streams[0]!.fail(status(code))
-      await flushAsync()
-      expect(usePreferenceStore().memoryEnabled).toBe(true)
-      expect(await after(10 * PREFERENCES_RETRY_MAX_MS)).toBe(1)
-      expect(mocks.getPreferences).toHaveBeenCalledTimes(1)
-    }
-  )
-
-  it('a stopped stream still reconnects on a login-state change', async () => {
-    vi.useFakeTimers()
-    mocks.getPreferences.mockResolvedValue(on)
-    stop = startPreferencesSync()
-    await flushAsync()
-    streams[0]!.fail(status(404))
-    await flushAsync()
-    mocks.user.value = { sub: 'bob' }
-    await flushAsync()
-    // Immediately, without waiting out any delay.
-    expect(streams).toHaveLength(2)
-  })
-
-  it.each([
-    ['a server error', () => status(503)],
-    ['a network failure', () => new ApiClientError({ kind: 'network', message: 'down' })],
-  ])('backs off %s by doubling up to the cap', async (_name, error) => {
-    vi.useFakeTimers()
-    stop = startPreferencesSync()
-    await flushAsync()
     const waits: number[] = []
     let delay = PREFERENCES_RETRY_MS
-    for (let attempt = 0; attempt < 7; attempt++) {
-      streams.at(-1)!.fail(error())
-      await flushAsync()
-      const opened = streams.length
-      // Not one millisecond early, and exactly on time.
-      expect(await after(delay - 1)).toBe(opened)
-      expect(await after(1)).toBe(opened + 1)
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const before = mocks.getPreferences.mock.calls.length
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      expect(mocks.getPreferences).toHaveBeenCalledTimes(before)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.getPreferences).toHaveBeenCalledTimes(before + 1)
       waits.push(delay)
       delay = Math.min(delay * 2, PREFERENCES_RETRY_MAX_MS)
     }
-    expect(waits).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000])
+    expect(waits).toEqual([2000, 4000, 8000, 16000, 30000, 30000])
   })
 
-  it('a delivered message resets the delay', async () => {
-    vi.useFakeTimers()
-    stop = startPreferencesSync()
-    await flushAsync()
-    for (const wait of [2000, 4000, 8000]) {
-      streams.at(-1)!.fail()
-      await flushAsync()
-      await after(wait)
-    }
-    expect(streams).toHaveLength(4)
-    streams.at(-1)!.send(on)
-    streams.at(-1)!.fail()
-    await flushAsync()
-    expect(await after(PREFERENCES_RETRY_MS)).toBe(5)
-  })
-
-  it('reconnects immediately on online, from the shortest delay again', async () => {
+  it('retries immediately on online and restarts from the shortest delay', async () => {
     vi.useFakeTimers()
     stop = startPreferencesSync()
     await flushAsync()
     for (const wait of [2000, 4000]) {
-      streams.at(-1)!.fail()
-      await flushAsync()
-      await after(wait)
+      await vi.advanceTimersByTimeAsync(wait)
     }
-    expect(streams).toHaveLength(3)
+    expect(mocks.getPreferences).toHaveBeenCalledTimes(3)
     window.dispatchEvent(new Event('online'))
     await flushAsync()
-    expect(streams).toHaveLength(4)
-    streams.at(-1)!.fail()
+    expect(mocks.getPreferences).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(PREFERENCES_RETRY_MS)
+    expect(mocks.getPreferences).toHaveBeenCalledTimes(5)
+  })
+
+  it('reloads on window focus and visible visibilitychange, ignoring hidden and duplicate bursts', async () => {
+    mocks.getPreferences
+      .mockResolvedValueOnce(off)
+      .mockResolvedValueOnce(on)
+      .mockResolvedValueOnce(off)
+    stop = startPreferencesSync()
     await flushAsync()
-    expect(await after(PREFERENCES_RETRY_MS)).toBe(5)
+    const prefs = usePreferenceStore()
+    expect(prefs.experienceImprovementEnabled).toBe(false)
+    expect(mocks.getPreferences).toHaveBeenCalledTimes(1)
+
+    // Hidden tab does not trigger a reload.
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushAsync()
+    expect(mocks.getPreferences).toHaveBeenCalledTimes(1)
+
+    // Returning to visible + immediate focus fires a single HTTP reload.
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+    await flushAsync()
+    expect(mocks.getPreferences).toHaveBeenCalledTimes(2)
+    expect(prefs.experienceImprovementEnabled).toBe(true)
+
+    // Subsequent focus once settled reloads again.
+    window.dispatchEvent(new Event('focus'))
+    await flushAsync()
+    expect(mocks.getPreferences).toHaveBeenCalledTimes(3)
+    expect(prefs.experienceImprovementEnabled).toBe(false)
+
+    // Disposer removes both listeners.
+    stop()
+    stop = undefined
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushAsync()
+    expect(mocks.getPreferences).toHaveBeenCalledTimes(3)
   })
 })
 
@@ -312,13 +237,18 @@ describe('server-backed preference toggles', () => {
       await expect(prefs[setter](true)).rejects.toThrow('network')
       expect(mocks.getPreferences).toHaveBeenCalledTimes(1)
       expect(prefs[field]).toBe(true)
-      expect(mocks.setRecordingConsent).toHaveBeenLastCalledWith(true)
+      if (setter === 'setExperienceImprovementEnabled') {
+        expect(mocks.setRecordingConsent).toHaveBeenLastCalledWith(true)
+      } else {
+        expect(mocks.setRecordingConsent).not.toHaveBeenCalled()
+      }
     }
   )
 
   it('a save the server refused reads back the unchanged value', async () => {
     const prefs = usePreferenceStore()
-    prefs.applyServerPreferences(on)
+    mocks.getPreferences.mockResolvedValueOnce(on)
+    await prefs.loadServerPreferences()
     mocks.updatePreferences.mockRejectedValue(new Error('500'))
     mocks.getPreferences.mockResolvedValue(on)
     await expect(prefs.setMemoryEnabled(false)).rejects.toThrow('500')

@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -111,7 +112,8 @@ func TestCanceledReclaimClosesParkedQuestion(t *testing.T) {
 		for _, c := range cs[len(cs)-3:] {
 			names = append(names, string(c.Event.Type)+":"+c.Event.Name+string(c.Event.Value))
 		}
-		if want := []string{`CUSTOM:ask_user_question{"tool_call_id":"q","status":"cancelled"}`, "TOOL_CALL_RESULT:",
+		qid := inboxdomain.QuestionIDFor(h.mem.Nodes()[1].Meta.Origin.Run, domain.CallID(key))
+		if want := []string{`CUSTOM:ask_user_question{"question_id":"` + string(qid) + `","tool_call_id":"q","status":"cancelled"}`, "TOOL_CALL_RESULT:",
 			`CUSTOM:tool_result_metadata{"tool_call_id":"q","ask_user_question":{"status":"cancelled"}}`}; !slices.Equal(names, want) {
 			t.Fatalf("last events %v, want %v", names, want)
 		}
@@ -145,12 +147,12 @@ func TestStopAfterFailedRoundCommit(t *testing.T) {
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		h := newHarness(t, turn{text: "working", calls: []schema.ToolCall{call("d", "deploy", "{}")}, stop: "tool_calls"})
-		// The first round commit (the write after OpenStream) fails after the
-		// round sealed, as its Tx does when the stop cancels the attempt's ctx
-		// under it.
+		// The first round commit (after OpenStream and the initial Epoch
+		// boundary commit) fails after the round sealed, as its Tx does when
+		// the stop cancels the attempt's ctx under it.
 		var failed atomic.Bool
 		h.db = hookTx(func(n int) error {
-			if n == 2 && failed.CompareAndSwap(false, true) {
+			if n == 3 && failed.CompareAndSwap(false, true) {
 				cancel(execdomain.ErrStopped)
 				return context.Canceled
 			}

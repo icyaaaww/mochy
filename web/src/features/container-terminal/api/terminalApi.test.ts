@@ -13,7 +13,7 @@ describe('terminalApi', () => {
       href: 'https://devops.example/chat',
     } as Location)
     expect(url).toBe(
-      'ws://localhost:52538/api/v1/containers/container%2Fid/terminal?cols=120&rows=32'
+      'ws://localhost:52538/api/environments/container%2Fid/terminal?cols=120&rows=32'
     )
   })
 

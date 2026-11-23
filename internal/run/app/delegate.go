@@ -56,7 +56,6 @@ var childRefusals = []error{
 	agentdomain.ErrDraftNotFound,
 	agentdomain.ErrUnknownSkill,
 	agentdomain.ErrSkillManifest,
-	agentdomain.ErrSkillChanged,
 	agentdomain.ErrInvalidSpec,
 	agentdomain.ErrModeConflict,
 	agentdomain.ErrModelRequired,

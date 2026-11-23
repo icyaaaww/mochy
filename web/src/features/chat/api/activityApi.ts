@@ -1,4 +1,12 @@
-import type { TreeActivity } from '@/shared/types'
+import type {
+  ActivityRun,
+  BranchActivity,
+  Responder,
+  RunStop,
+  SessionOrigin,
+  TreeActivity,
+} from '@/shared/types'
+import type { PreferenceTopic } from '@/shared/api/preferencesApi'
 import {
   chatApiClient,
   getRuntimeApiUrl,
@@ -12,29 +20,193 @@ export interface ActivityUpdate {
   activities: ActivitySnapshot
   snapshot?: boolean
 }
+
+interface NativeResponderJSON {
+  mode?: string
+  model?: string
+  upstream?: string
+  agent_id?: string
+}
+
+interface NativeRunJSON {
+  run_id: string
+  session_id?: string
+  status: ActivityRun['status']
+  final_message_id: number
+  stop?: RunStop
+}
+
+interface NativeOriginJSON {
+  kind: string
+  parent_tree_id?: string
+  parent_branch_id?: string
+  parent_session_id?: string
+  root_tree_id?: string
+  depth?: number
+  spawned_by_tool_call_id?: string
+  spawned_by_agent_id?: string
+  spawned_by_agent_name?: string
+  task?: string
+}
+
+interface NativeItemJSON {
+  branch_id?: string
+  session_id?: string
+  tree_id: string
+  title: string
+  last_message: string
+  pinned: boolean
+  created_at?: string
+  updated_at: string
+  responders?: NativeResponderJSON[]
+  origin?: NativeOriginJSON
+  group?: string
+  primary?: boolean
+  path_end?: number
+  marked_unread?: boolean
+  running: boolean
+  has_unread: boolean
+  read_up_to?: number
+  active_run?: NativeRunJSON
+  latest_run?: NativeRunJSON
+  unread_runs?: NativeRunJSON[]
+}
+
+interface NativeTreeJSON {
+  deleted?: boolean
+  version: number
+  branches?: NativeItemJSON[]
+}
+
+interface NativeTreesJSON {
+  trees?: Record<string, NativeTreeJSON>
+}
+
+const BUILTIN_AGENT_PREFIX = 'builtin:'
+
+const isPreferenceTopic = (value: unknown): value is PreferenceTopic =>
+  value === 'memory' || value === 'capture' || value === 'model' || value === '*'
+
+const mapResponder = (responder: NativeResponderJSON): Responder => {
+  const agentId =
+    responder.agent_id && !responder.agent_id.startsWith(BUILTIN_AGENT_PREFIX)
+      ? responder.agent_id
+      : undefined
+  const model = responder.upstream || responder.model
+  return {
+    ...(responder.mode ? { mode: responder.mode } : {}),
+    ...(model ? { model } : {}),
+    ...(responder.upstream ? { upstream: responder.upstream } : {}),
+    ...(agentId ? { agent_id: agentId } : {}),
+  }
+}
+
+const mapRun = (run: NativeRunJSON | undefined, branchId: string): ActivityRun | undefined => {
+  if (!run) return undefined
+  return {
+    run_id: run.run_id,
+    session_id: run.session_id || branchId,
+    status: run.status,
+    final_message_id: run.final_message_id,
+    ...(run.stop ? { stop: run.stop } : {}),
+  }
+}
+
+const mapOrigin = (origin: NativeOriginJSON | undefined): SessionOrigin | undefined => {
+  if (!origin) return undefined
+  const parentSessionId = origin.parent_branch_id || origin.parent_session_id
+  return {
+    kind: origin.kind === 'delegation' ? 'agent' : origin.kind,
+    ...(origin.parent_tree_id ? { parent_tree_id: origin.parent_tree_id } : {}),
+    ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
+    ...(origin.root_tree_id ? { root_tree_id: origin.root_tree_id } : {}),
+    ...(origin.depth !== undefined ? { depth: origin.depth } : {}),
+    ...(origin.spawned_by_tool_call_id
+      ? { spawned_by_tool_call_id: origin.spawned_by_tool_call_id }
+      : {}),
+    ...(origin.spawned_by_agent_id ? { spawned_by_agent_id: origin.spawned_by_agent_id } : {}),
+    ...(origin.spawned_by_agent_name
+      ? { spawned_by_agent_name: origin.spawned_by_agent_name }
+      : {}),
+    ...(origin.task ? { task: origin.task } : {}),
+  }
+}
+
+const mapBranch = (item: NativeItemJSON): BranchActivity => {
+  const sessionId = item.branch_id || item.session_id || ''
+  return {
+    session_id: sessionId,
+    tree_id: item.tree_id,
+    title: item.title,
+    last_message: item.last_message,
+    pinned: item.pinned,
+    ...(item.created_at ? { created_at: item.created_at } : {}),
+    updated_at: item.updated_at,
+    ...(item.responders ? { responders: item.responders.map(mapResponder) } : {}),
+    ...(item.origin ? { origin: mapOrigin(item.origin) } : {}),
+    ...(item.group ? { group: item.group } : {}),
+    ...(item.primary !== undefined ? { primary: item.primary } : {}),
+    ...(item.path_end !== undefined ? { path_end: item.path_end } : {}),
+    ...(item.marked_unread !== undefined ? { marked_unread: item.marked_unread } : {}),
+    ...(item.read_up_to !== undefined ? { read_up_to: item.read_up_to } : {}),
+    running: item.running,
+    has_unread: item.has_unread,
+    active_run: mapRun(item.active_run, sessionId),
+    latest_run: mapRun(item.latest_run, sessionId),
+    unread_runs: (item.unread_runs ?? []).map((run) => mapRun(run, sessionId)!),
+  }
+}
+
+export const mapNativeTrees = (
+  trees: Record<string, NativeTreeJSON> | undefined
+): ActivitySnapshot => {
+  const out: ActivitySnapshot = {}
+  if (!trees) return out
+  for (const [treeId, tree] of Object.entries(trees)) {
+    out[treeId] = {
+      ...(tree.deleted ? { deleted: true } : {}),
+      version: tree.version,
+      branches: (tree.branches ?? []).map(mapBranch),
+    }
+  }
+  return out
+}
+
 export async function fetchActivity(): Promise<ActivitySnapshot> {
-  return (await chatApiClient.get<{ activities: ActivitySnapshot }>('/api/v1/sessions/activity'))
-    .data.activities
+  const { data } = await chatApiClient.get<NativeTreesJSON>('/api/activity/list')
+  return mapNativeTrees(data?.trees)
 }
-export async function markRunsRead(tree: string, runIds: string[]) {
-  await chatApiClient.post(`/api/v1/sessions/${encodeURIComponent(tree)}/read`, { run_ids: runIds })
+
+export async function markRunsRead(treeId: string, runIds: string[]): Promise<void> {
+  if (!runIds.length) return
+  await chatApiClient.post(`/api/activity/trees/${encodeURIComponent(treeId)}/ack`, {
+    runs: runIds,
+  })
 }
-export async function setConversationRead(id: string, read: boolean): Promise<ActivitySnapshot> {
-  return (
-    await chatApiClient.put<{ activities: ActivitySnapshot }>(
-      `/api/v1/sessions/${encodeURIComponent(id)}/read`,
-      { read }
-    )
-  ).data.activities
+
+export async function setConversationRead(
+  branchId: string,
+  read: boolean,
+  readUpTo = 0
+): Promise<void> {
+  if (read) {
+    await chatApiClient.post(`/api/activity/branches/${encodeURIComponent(branchId)}/read`, {
+      up_to: Math.max(0, readUpTo),
+    })
+  } else {
+    await chatApiClient.post(`/api/activity/branches/${encodeURIComponent(branchId)}/unread`)
+  }
 }
+
 /** `alive` runs on every byte received, keepalive comments included. */
 export async function streamActivity(
   signal: AbortSignal,
   apply: (update: ActivityUpdate) => void,
-  alive?: () => void
+  alive?: () => void,
+  onPrefChanged?: (topic: PreferenceTopic) => void
 ) {
   await streamSse(
-    getRuntimeApiUrl('/api/v1/sessions/activity/events'),
+    getRuntimeApiUrl('/api/activity/stream'),
     {
       method: 'GET',
       ...(isAuthEnabled && { credentials: 'include' }),
@@ -46,7 +218,18 @@ export async function streamActivity(
       onUnauthorized: notifyUnauthorized,
       onChunk: alive,
       onMessage: (message) => {
-        if (message.event === 'activity') apply(JSON.parse(message.data))
+        if (message.event === 'snapshot') {
+          const payload = JSON.parse(message.data) as NativeTreesJSON
+          apply({ activities: mapNativeTrees(payload.trees), snapshot: true })
+        } else if (message.event === 'trees') {
+          const payload = JSON.parse(message.data) as NativeTreesJSON
+          apply({ activities: mapNativeTrees(payload.trees) })
+        } else if (message.event === 'pref-changed') {
+          const payload = JSON.parse(message.data) as { topic?: unknown }
+          if (isPreferenceTopic(payload.topic)) {
+            onPrefChanged?.(payload.topic)
+          }
+        }
       },
     }
   )

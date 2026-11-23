@@ -36,6 +36,7 @@ func TestRepository(t *testing.T) {
 			{"ApprovalMountsOnce", testApprovalMountsOnce},
 			{"SandboxFocus", testSandboxFocus},
 			{"CrossSession", testCrossSession},
+			{"OwnerDefaults", testOwnerDefaults},
 		} {
 			t.Run(c.name, func(t *testing.T) { c.fn(t, db) })
 		}
@@ -259,4 +260,43 @@ func testCrossSession(t *testing.T, db store.DB) {
 	if got, err := r.CrossSession(ctx, "t-other"); err != nil || got {
 		t.Fatalf("another tree: %v, %v", got, err)
 	}
+}
+
+// An owner's default reads unset until chosen, then the latest choice; ""
+// is a choice of none. Owners do not share it, and it rolls back with the
+// transaction that wrote it.
+func testOwnerDefaults(t *testing.T, db store.DB) {
+	ctx := context.Background()
+	r := environmentdata.New(db).Defaults
+	want := func(name string, o kernel.OwnerID, m kernel.MachineID, set bool) {
+		t.Helper()
+		got, ok, err := r.Default(ctx, o)
+		if err != nil || got != m || ok != set {
+			t.Fatalf("%s: %q, %v, %v; want %q, %v", name, got, ok, err, m, set)
+		}
+	}
+	const a, b kernel.OwnerID = "o-def-a", "o-def-b"
+	want("never chosen", a, "", false)
+	at := time.Unix(1_700_000_000, 0).UTC()
+	for _, step := range []struct {
+		name string
+		m    kernel.MachineID
+	}{{"first choice", "m1"}, {"changed", "m2"}, {"none", ""}} {
+		if err := r.SetDefault(ctx, a, step.m, at); err != nil {
+			t.Fatal(err)
+		}
+		want(step.name, a, step.m, true)
+	}
+	want("other owner", b, "", false)
+	errRollback := errors.New("rollback")
+	err := db.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		if err := environmentdata.Bind(tx).Defaults.SetDefault(ctx, b, "m3", at); err != nil {
+			return err
+		}
+		return errRollback
+	})
+	if !errors.Is(err, errRollback) {
+		t.Fatal(err)
+	}
+	want("rolled back", b, "", false)
 }

@@ -87,7 +87,7 @@ func (a *admitScenario) busySend() {
 	before := a.observe(tree.Tree)
 	hold := a.s.send(tree.Branch, a.preset, "hold")
 	<-gate.Reached()
-	path, body := "/branches/"+tree.Branch+"/messages", a.body("later")
+	path, body := "/api/branches/"+tree.Branch+"/messages", a.body("later")
 	got := a.same(a.s.race(path, body))
 	if !got.Queued || got.Run != "" || got.Item == "" || got.Branch != tree.Branch {
 		a.t.Fatalf("admission %+v, want a receipt on %s", got, tree.Branch)
@@ -102,7 +102,7 @@ func (a *admitScenario) busySend() {
 		var out struct {
 			Runs []any `json:"runs"`
 		}
-		a.s.call(http.MethodGet, "/runs/active?tree="+tree.Tree, nil, http.StatusOK, &out)
+		a.s.call(http.MethodGet, "/api/runs/active?tree="+tree.Tree, nil, http.StatusOK, &out)
 		return len(out.Runs) == 0
 	})
 	if after, want := a.observe(tree.Tree), (observed{before.branches, before.calls + 2}); after != want {
@@ -118,12 +118,12 @@ func (a *admitScenario) continued() {
 	a.up.Enqueue(held(gate, "par", "tial", "ly"), fakeoai.Text("continued"))
 	start := a.body("stop me")
 	var tree reply
-	a.s.call(http.MethodPost, "/trees", start, http.StatusAccepted, &tree)
+	a.s.call(http.MethodPost, "/api/trees", start, http.StatusAccepted, &tree)
 	<-gate.Reached()
-	a.s.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": start["key"]}, http.StatusNoContent, nil)
+	a.s.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": start["key"]}, http.StatusNoContent, nil)
 	a.s.follow(tree.Exec, "").toEnd(a.t)
 	before := a.observe(tree.Tree)
-	path, body := "/branches/"+tree.Branch+"/continue", map[string]any{"key": key()}
+	path, body := "/api/branches/"+tree.Branch+"/continue", map[string]any{"key": key()}
 	got := a.same(a.s.race(path, body))
 	if got.Queued || got.Run == "" || got.Run == tree.Run || got.Branch != tree.Branch {
 		a.t.Fatalf("admission %+v, want a new run on %s", got, tree.Branch)

@@ -1,40 +1,54 @@
 import { devices } from '@playwright/test'
 import { expect, test, type Page } from './fixtures/cdp'
+import {
+  activitySnapshot,
+  activityStreamBody,
+  baseApiResponses,
+  branchMessages,
+  isApiRequest,
+  nativeAssistantRow,
+  nativeUserRow,
+  type NativeMessageRow,
+} from './fixtures/entries'
 
 // A long history mounts only the rows near the viewport. Scrolling through it must
 // move steadily, land on the real bottom, and never replay an entrance animation.
 const scrollThroughHistory = async (page: Page, leaveBottom: () => Promise<void>) => {
   const COUNT = 400
-  const messages = Array.from({ length: COUNT }, (_, i) => ({
-    id: i + 1,
-    role: i % 2 ? 'assistant' : 'user',
-    content: i % 2 ? `answer ${i + 1} `.repeat(40 + (i % 7) * 20) : `question ${i + 1}`,
-    model: 'e2e-model',
+  const messages = Array.from({ length: COUNT }, (_, i) =>
+    i % 2
+      ? nativeAssistantRow('tree-long', i + 1, `answer ${i + 1} `.repeat(40 + (i % 7) * 20), {
+          parentNo: i,
+          model: 'e2e-model',
+          createdAt: '2026-10-11T00:00:00Z',
+        })
+      : nativeUserRow('tree-long', i + 1, `question ${i + 1}`, {
+          parentNo: i,
+          createdAt: '2026-10-11T00:00:00Z',
+        })
+  )
+  const snapshot = activitySnapshot({
+    id: 'tree-long',
+    title: 'Long conversation',
+    last_message: 'answer',
     created_at: '2026-10-11T00:00:00Z',
-  }))
-  await page.route('**/api/v1/**', async (route) => {
+    updated_at: '2026-10-11T00:00:01Z',
+  })
+  await page.route(isApiRequest, async (route) => {
     const { pathname } = new URL(route.request().url())
-    if (pathname === '/api/v1/sessions/tree-long') return route.fulfill({ json: { messages } })
+    if (pathname === '/api/branches/tree-long/messages')
+      return route.fulfill({ json: branchMessages('tree-long', 'tree_tree-long', messages) })
     if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
     if (pathname.endsWith('/events'))
       return route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
+    if (pathname === '/api/activity/stream')
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: activityStreamBody(snapshot),
+      })
     const responses: Record<string, unknown> = {
-      '/api/v1/sessions': {
-        sessions: [
-          {
-            id: 'tree-long',
-            title: 'Long conversation',
-            last_active_session_id: 'tree-long',
-            last_message: 'answer',
-            created_at: '2026-10-11T00:00:00Z',
-            updated_at: '2026-10-11T00:00:01Z',
-          },
-        ],
-      },
-      '/api/v1/models': [],
-      '/api/v1/providers': [],
-      '/api/v1/request-formats': { formats: [] },
-      '/api/v1/preferences': {},
+      ...baseApiResponses,
+      '/api/activity/list': snapshot,
     }
     await route.fulfill({ json: responses[pathname] ?? {} })
   })
@@ -147,38 +161,56 @@ test.describe('on an iPhone', () => {
 test('follows a streaming reply at the bottom of a long conversation', async ({ page }) => {
   const { installAgentApi } = await import('./fixtures/agent-api')
   await installAgentApi(page)
-  const history: Record<string, unknown>[] = Array.from({ length: 300 }, (_, i) => ({
-    id: 1000 + i,
-    role: i % 2 ? 'assistant' : 'user',
-    content: i % 2 ? `answer ${i} `.repeat(60) : `question ${i}`,
-    model: 'model-a',
-    mode: 'agent',
-    created_at: '2026-10-11T00:00:00Z',
-  }))
+  const history: NativeMessageRow[] = Array.from({ length: 300 }, (_, i) =>
+    i % 2
+      ? nativeAssistantRow('tree-a', 1000 + i, `answer ${i} `.repeat(60), {
+          parentNo: 1000 + i - 1,
+          model: 'model-a',
+          mode: 'agent',
+          createdAt: '2026-10-11T00:00:00Z',
+        })
+      : nativeUserRow('tree-a', 1000 + i, `question ${i}`, {
+          parentNo: i === 0 ? 0 : 1000 + i - 1,
+          createdAt: '2026-10-11T00:00:00Z',
+        })
+  )
   const reply = Array.from({ length: 120 }, (_, i) => `Line ${i} of a long streamed reply.\n\n`)
   // Registered after the fixture, so these two routes win.
-  await page.route('**/api/v1/sessions/tree-a', (route) =>
-    route.fulfill({ json: { messages: history } })
-  )
-  await page.route('**/api/v1/chat', (route) => {
-    // The finished run reloads history; it must hold the new turn and reply.
-    history.push(
-      { id: 2000, role: 'user', content: 'go', created_at: '2026-10-11T00:00:01Z' },
-      {
-        id: 2001,
-        role: 'assistant',
-        content: reply.join(''),
-        model: 'model-a',
-        mode: 'agent',
-        created_at: '2026-10-11T00:00:01Z',
-      }
-    )
+  await page.route('**/api/branches/tree-a/messages', (route) => {
+    if (route.request().method() === 'POST') {
+      // The finished run reloads history; it must hold the new turn and reply.
+      history.push(
+        nativeUserRow('tree-a', 2000, 'go', { parentNo: 1299, createdAt: '2026-10-11T00:00:01Z' }),
+        nativeAssistantRow('tree-a', 2001, reply.join(''), {
+          parentNo: 2000,
+          id: 'reply-long',
+          model: 'model-a',
+          mode: 'agent',
+          createdAt: '2026-10-11T00:00:01Z',
+        })
+      )
+      return route.fulfill({
+        status: 202,
+        json: {
+          run: 'run-long',
+          exec: 'exec-long',
+          tree: 'tree_tree-a',
+          branch: 'tree-a',
+          queued: false,
+        },
+      })
+    }
+    return route.fulfill({ json: branchMessages('tree-a', 'tree_tree-a', history) })
+  })
+  await page.route('**/api/branches/tree-a/events**', (route) => {
+    if (new URL(route.request().url()).searchParams.get('run') !== 'run-long')
+      return route.fallback()
     const events = [
-      { type: 'RUN_STARTED', threadId: 'tree-a', sessionId: 'tree-a', runId: 'run-long' },
+      { type: 'RUN_STARTED', threadId: 'tree_tree-a', sessionId: 'tree-a', runId: 'run-long' },
       { type: 'TEXT_MESSAGE_START', messageId: 'reply-long', role: 'assistant' },
       ...reply.map((delta) => ({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'reply-long', delta })),
       { type: 'TEXT_MESSAGE_END', messageId: 'reply-long' },
-      { type: 'RUN_FINISHED', threadId: 'tree-a', runId: 'run-long' },
+      { type: 'RUN_FINISHED', threadId: 'tree_tree-a', runId: 'run-long' },
     ]
     return route.fulfill({
       contentType: 'text/event-stream',
@@ -222,53 +254,73 @@ test('follows a streaming reply at the bottom of a long conversation', async ({ 
 const remountStreamedReply = async (page: Page, leaveBottom: () => Promise<void>) => {
   const { installAgentApi } = await import('./fixtures/agent-api')
   await installAgentApi(page)
-  const history: Record<string, unknown>[] = Array.from({ length: 200 }, (_, i) => ({
-    id: 1000 + i,
-    role: i % 2 ? 'assistant' : 'user',
-    content: i % 2 ? `answer ${i} `.repeat(60) : `question ${i}`,
-    model: 'model-a',
-    mode: 'agent',
-    created_at: '2026-10-11T00:00:00Z',
-  }))
+  const history: NativeMessageRow[] = Array.from({ length: 200 }, (_, i) =>
+    i % 2
+      ? nativeAssistantRow('tree-a', 1000 + i, `answer ${i} `.repeat(60), {
+          parentNo: 1000 + i - 1,
+          model: 'model-a',
+          mode: 'agent',
+          createdAt: '2026-10-11T00:00:00Z',
+        })
+      : nativeUserRow('tree-a', 1000 + i, `question ${i}`, {
+          parentNo: i === 0 ? 0 : 1000 + i - 1,
+          createdAt: '2026-10-11T00:00:00Z',
+        })
+  )
   const firstReply = `First reply ${'word '.repeat(300)}end.`
   let turn = 0
-  await page.route('**/api/v1/sessions/tree-a', (route) =>
-    route.fulfill({ json: { messages: history } })
-  )
-  await page.route('**/api/v1/chat', (route) => {
-    turn++
-    const replyId = `reply-${turn}`
-    const reply = turn === 1 ? firstReply : 'Second reply.'
-    // Persisted under the live ids, as the backend does: the reload keeps the live rows.
-    history.push(
-      {
-        id: 3000 + turn * 2,
-        role: 'user',
-        content: `turn ${turn}`,
-        extra: { _message_uid: `user-${turn}` },
-        created_at: '2026-10-11T00:00:01Z',
-      },
-      {
-        id: 3001 + turn * 2,
-        role: 'assistant',
-        content: reply,
-        model: 'model-a',
-        mode: 'agent',
-        extra: { _message_uid: replyId },
-        created_at: '2026-10-11T00:00:01Z',
-      }
-    )
-    const events = [
-      { type: 'RUN_STARTED', threadId: 'tree-a', sessionId: 'tree-a', runId: `run-${turn}` },
-      { type: 'TEXT_MESSAGE_START', messageId: replyId, role: 'assistant' },
-      { type: 'TEXT_MESSAGE_CONTENT', messageId: replyId, delta: reply },
-      { type: 'TEXT_MESSAGE_END', messageId: replyId },
-      { type: 'RUN_FINISHED', threadId: 'tree-a', runId: `run-${turn}` },
-    ]
-    return route.fulfill({
-      contentType: 'text/event-stream',
-      body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n',
-    })
+  const runEvents = new Map<string, string>()
+  await page.route('**/api/branches/tree-a/messages', (route) => {
+    if (route.request().method() === 'POST') {
+      turn++
+      const replyId = `reply-${turn}`
+      const runId = `run-${turn}`
+      const reply = turn === 1 ? firstReply : 'Second reply.'
+      // Persisted under the live ids, as the backend does: the reload keeps the live rows.
+      history.push(
+        nativeUserRow('tree-a', 3000 + turn * 2, `turn ${turn}`, {
+          parentNo: history.at(-1)?.no ?? 0,
+          clientId: `user-${turn}`,
+          createdAt: '2026-10-11T00:00:01Z',
+        }),
+        nativeAssistantRow('tree-a', 3001 + turn * 2, reply, {
+          parentNo: 3000 + turn * 2,
+          id: replyId,
+          model: 'model-a',
+          mode: 'agent',
+          createdAt: '2026-10-11T00:00:01Z',
+        })
+      )
+      const events = [
+        { type: 'RUN_STARTED', threadId: 'tree_tree-a', sessionId: 'tree-a', runId },
+        { type: 'TEXT_MESSAGE_START', messageId: replyId, role: 'assistant' },
+        { type: 'TEXT_MESSAGE_CONTENT', messageId: replyId, delta: reply },
+        { type: 'TEXT_MESSAGE_END', messageId: replyId },
+        { type: 'RUN_FINISHED', threadId: 'tree_tree-a', runId },
+      ]
+      runEvents.set(
+        runId,
+        events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n'
+      )
+      return route.fulfill({
+        status: 202,
+        json: {
+          run: runId,
+          exec: `exec-${turn}`,
+          tree: 'tree_tree-a',
+          branch: 'tree-a',
+          queued: false,
+        },
+      })
+    }
+    return route.fulfill({ json: branchMessages('tree-a', 'tree_tree-a', history) })
+  })
+  await page.route('**/api/branches/tree-a/events**', (route) => {
+    const runId = new URL(route.request().url()).searchParams.get('run')
+    if (!runId || !runEvents.has(runId)) return route.fallback()
+    const body = runEvents.get(runId)!
+    runEvents.delete(runId)
+    return route.fulfill({ contentType: 'text/event-stream', body })
   })
 
   await page.goto('/chat/c/tree-a')

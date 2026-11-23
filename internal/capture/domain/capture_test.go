@@ -90,14 +90,47 @@ func TestSessionHistoryRead(t *testing.T) {
 		method, url, want string
 		ok                bool
 	}{
+		// Legacy history reads.
 		{"GET", "/api/v1/sessions/s1", "s1", true},
 		{"GET", "/api/v1/sessions/s1?view=full", "s1", true},
 		{"GET", "/api/v1/sessions/s1/inbox", "", false},
 		{"POST", "/api/v1/sessions/s1", "", false},
 		{"GET", "/api/v1/models", "", false},
+		// Native history/messages reads.
+		{"GET", "/api/branches/b1/messages", "b1", true},
+		{"GET", "/api/branches/b1/messages?limit=50", "b1", true},
+		{"GET", "/api/branches/b1/history", "b1", true},
+		{"GET", "/api/branches/b1/history?view=full", "b1", true},
+		{"POST", "/api/branches/b1/history", "", false},
+		{"GET", "/api/branches/b1/inbox", "", false},
+		{"GET", "/api/branches/b1/events", "", false},
+		{"GET", "/api/branches/b1", "", false},
+		{"GET", "/api/branches//messages", "", false},
+		// Native run admission POSTs.
+		{"POST", "/api/trees", "", true},
+		{"POST", "/api/trees?source=web", "", true},
+		{"GET", "/api/trees", "", false},
+		{"POST", "/api/trees/", "", false},
+		{"POST", "/api/trees/t1", "", false},
+		{"POST", "/api/trees/t1/fork", "t1", true},
+		{"POST", "/api/trees/t1/fork?from=1", "t1", true},
+		{"GET", "/api/trees/t1/fork", "", false},
+		{"POST", "/api/trees/t1/fork/extra", "", false},
+		{"POST", "/api/branches/b1/messages", "b1", true},
+		{"POST", "/api/branches/b1/send-now", "b1", true},
+		{"POST", "/api/branches/b1/continue", "b1", true},
+		{"POST", "/api/branches/b1/regenerate", "b1", true},
+		{"GET", "/api/branches/b1/send-now", "", false},
+		{"GET", "/api/branches/b1/continue", "", false},
+		{"GET", "/api/branches/b1/regenerate", "", false},
+		{"DELETE", "/api/branches/b1", "", false},
+		{"PATCH", "/api/branches/b1", "", false},
+		{"PUT", "/api/branches/b1/messages", "", false},
+		{"POST", "/api/branches/b1/cancel", "", false},
+		{"POST", "/api/models", "", false},
 	} {
 		if got, ok := SessionHistoryRead(c.method, c.url); got != c.want || ok != c.ok {
-			t.Errorf("%s %s: %q %v", c.method, c.url, got, ok)
+			t.Errorf("%s %s: %q %v, want %q %v", c.method, c.url, got, ok, c.want, c.ok)
 		}
 	}
 }

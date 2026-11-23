@@ -1,5 +1,12 @@
 import { expect, test, type Page } from './fixtures/cdp'
-import { activitySnapshot } from './fixtures/entries'
+import {
+  activitySnapshot,
+  activityStreamBody,
+  baseApiResponses,
+  branchMessages,
+  isApiRequest,
+  nativeAssistantRow,
+} from './fixtures/entries'
 
 const previewText = 'first line\nsecond line\n'
 const previewPdf = Buffer.from(
@@ -8,13 +15,20 @@ const previewPdf = Buffer.from(
 )
 
 const installApiMocks = async (page: Page) => {
-  await page.route('**/api/v1/**', async (route) => {
+  const snapshot = activitySnapshot({
+    id: 'e2e-file-preview',
+    title: 'File preview conversation',
+    last_message: 'Chat remains visible while previewing',
+    created_at: '2026-08-04T00:00:00Z',
+    updated_at: '2026-08-04T00:00:00Z',
+  })
+  await page.route(isApiRequest, async (route) => {
     const request = route.request()
     const { pathname } = new URL(request.url())
     // Background tasks of the open conversation: none.
     if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
 
-    if (pathname === '/api/v1/cloud-space/files/cloud-preview/content') {
+    if (pathname === '/api/cloud-space/files/cloud-preview/content') {
       const bytes = Buffer.from(previewText)
       const range = request.headers().range
       const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? '')
@@ -37,7 +51,7 @@ const installApiMocks = async (page: Page) => {
       return
     }
 
-    if (pathname === '/api/v1/cloud-space/files/cloud-pdf/content') {
+    if (pathname === '/api/cloud-space/files/cloud-pdf/content') {
       const range = request.headers().range
       const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? '')
       const start = match ? Number(match[1]) : 0
@@ -60,7 +74,7 @@ const installApiMocks = async (page: Page) => {
       return
     }
 
-    if (pathname === '/api/v1/cloud-space/files') {
+    if (pathname === '/api/cloud-space/files') {
       await route.fulfill({
         json: {
           files: [
@@ -96,24 +110,20 @@ const installApiMocks = async (page: Page) => {
       return
     }
 
-    if (pathname === '/api/v1/sessions/e2e-file-preview') {
+    if (pathname === '/api/branches/e2e-file-preview/messages') {
       await route.fulfill({
-        json: {
-          messages: [
-            {
-              id: 1,
-              role: 'assistant',
-              content: 'Chat remains visible while previewing',
-              model: 'e2e-model',
-              created_at: '2026-08-04T00:00:00Z',
-            },
-          ],
-        },
+        json: branchMessages('e2e-file-preview', 'tree_e2e-file-preview', [
+          nativeAssistantRow('e2e-file-preview', 1, 'Chat remains visible while previewing', {
+            parentNo: 0,
+            model: 'e2e-model',
+            createdAt: '2026-08-04T00:00:00Z',
+          }),
+        ]),
       })
       return
     }
 
-    if (pathname === '/api/v1/sessions/e2e-file-preview/events') {
+    if (pathname === '/api/branches/e2e-file-preview/events') {
       await route.fulfill({
         contentType: 'text/event-stream',
         body: 'data: [DONE]\n\n',
@@ -121,18 +131,17 @@ const installApiMocks = async (page: Page) => {
       return
     }
 
+    if (pathname === '/api/activity/stream') {
+      await route.fulfill({
+        contentType: 'text/event-stream',
+        body: activityStreamBody(snapshot),
+      })
+      return
+    }
+
     const responses: Record<string, unknown> = {
-      '/api/v1/sessions/activity': activitySnapshot({
-        id: 'e2e-file-preview',
-        title: 'File preview conversation',
-        last_message: 'Chat remains visible while previewing',
-        created_at: '2026-08-04T00:00:00Z',
-        updated_at: '2026-08-04T00:00:00Z',
-      }),
-      '/api/v1/models': [],
-      '/api/v1/providers': [],
-      '/api/v1/request-formats': { formats: [] },
-      '/api/v1/preferences': {},
+      ...baseApiResponses,
+      '/api/activity/list': snapshot,
     }
 
     await route.fulfill({ json: responses[pathname] ?? {} })
@@ -227,7 +236,7 @@ test('opens a Cloud Space PDF without sandboxing the browser PDF viewer', async 
   await page.getByRole('button', { name: '云空间', exact: true }).click()
   const pdfProbe = page.waitForResponse(
     (response) =>
-      response.url().endsWith('/api/v1/cloud-space/files/cloud-pdf/content') &&
+      response.url().endsWith('/api/cloud-space/files/cloud-pdf/content') &&
       response.status() === 206
   )
   await page.getByRole('button', { name: /preview\.pdf/ }).click()
@@ -235,7 +244,7 @@ test('opens a Cloud Space PDF without sandboxing the browser PDF viewer', async 
 
   const iframe = page.locator('iframe[title="PDF preview: preview.pdf"]')
   await expect(iframe).toBeVisible()
-  await expect(iframe).toHaveAttribute('src', /\/api\/v1\/cloud-space\/files\/cloud-pdf\/content$/)
+  await expect(iframe).toHaveAttribute('src', /\/api\/cloud-space\/files\/cloud-pdf\/content$/)
   expect(await iframe.getAttribute('sandbox')).toBeNull()
   await expect(page.getByRole('button', { name: 'Download file' })).toBeVisible()
 })

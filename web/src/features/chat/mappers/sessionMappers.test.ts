@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import type { SessionMessage } from '@/shared/types'
+import type { NativeMessageRow, SessionMessage } from '@/shared/types'
 import {
   buildSessionUserDisplayContent,
-  extractAssistantImages,
   extractUserAttachments,
   mapSessionMessages,
+  markContextStart,
+  parseInboxClientId,
   sessionMessageToMessage,
   branchToActivity,
   branchToConversation,
 } from '@/features/chat/mappers/sessionMappers'
+import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 describe('sessionMappers', () => {
   it('renders a peer message with the original text and exact sender session', () => {
@@ -73,23 +75,23 @@ describe('sessionMappers', () => {
   })
 
   it('gives split text, tool calls, and fallback messages distinct stable IDs', () => {
-    const source: SessionMessage = {
-      id: 1,
+    const source = nativeRow({
+      no: 1,
+      parent_no: 42,
       role: 'assistant',
-      content: 'checking',
-      parent_id: 42,
-      tool_calls: [
-        { id: 'call-a', function: { name: 'WebFetch', arguments: '{}' } },
-        { id: 'call-b', function: { name: 'WebFetch', arguments: '{}' } },
+      parts: [
+        { t: 'text', text: 'checking' },
+        { t: 'tool_call', call: 'call-a', name: 'WebFetch', args: '{}' },
+        { t: 'tool_call', call: 'call-b', name: 'WebFetch', args: '{}' },
       ],
-    }
+    })
     const mapped = mapSessionMessages(
       [
         source,
-        { role: 'user', content: 'no database ID' },
-        { id: 3, role: 'user', content: 'has database ID' },
-        { role: 'tool', content: 'result a', tool_call_id: 'call-a' },
-        { role: 'tool', content: 'result b', tool_call_id: 'call-b' },
+        nativeRow({ role: 'user', text: 'no database ID' }),
+        nativeRow({ no: 3, role: 'user', text: 'has database ID' }),
+        nativeToolResultRow('call-a', 'result a'),
+        nativeToolResultRow('call-b', 'result b'),
       ],
       'c1'
     )
@@ -98,26 +100,39 @@ describe('sessionMappers', () => {
     expect(mapped[1]).toMatchObject({ dbId: 1, parentDbId: 42 })
     expect(mapped[1]!.tool_calls![0]!.result).toBe('result a')
     expect(mapped[2]!.tool_calls![0]!.result).toBe('result b')
-    const withoutText = mapSessionMessages([{ ...source, content: '' }], 'c1')
+    const withoutText = mapSessionMessages(
+      [
+        nativeRow({
+          no: 1,
+          parent_no: 42,
+          role: 'assistant',
+          parts: [
+            { t: 'tool_call', call: 'call-a', name: 'WebFetch', args: '{}' },
+            { t: 'tool_call', call: 'call-b', name: 'WebFetch', args: '{}' },
+          ],
+        }),
+      ],
+      'c1'
+    )
     expect(withoutText.map((message) => message.id)).toEqual(
       mapped.slice(1, 3).map((message) => message.id)
     )
   })
 
   it('folds each tool result into its own call wherever the result appears', () => {
-    const call = (id: string): SessionMessage => ({
-      role: 'assistant',
-      content: '',
-      tool_calls: [{ id, function: { name: 'Bash', arguments: '{}' } }],
-    })
+    const call = (id: string) =>
+      nativeRow({
+        role: 'assistant',
+        parts: [{ t: 'tool_call', call: id, name: 'Bash', args: '{}' }],
+      })
     const mapped = mapSessionMessages(
       [
         call('a'),
         call('b'),
-        { role: 'user', content: 'between' },
-        { role: 'tool', content: 'result b', tool_call_id: 'b' },
-        { role: 'tool', content: 'result a', tool_call_id: 'a' },
-        { role: 'tool', content: 'orphan', tool_call_id: 'missing' },
+        nativeRow({ role: 'user', text: 'between' }),
+        nativeToolResultRow('b', 'result b'),
+        nativeToolResultRow('a', 'result a'),
+        nativeToolResultRow('missing', 'orphan'),
       ],
       'c1'
     )
@@ -128,47 +143,64 @@ describe('sessionMappers', () => {
     ])
   })
 
-  it('gives a reused tool call id the result of its latest call', () => {
-    const call: SessionMessage = {
-      role: 'assistant',
-      content: '',
-      tool_calls: [{ id: 'same', function: { name: 'Bash', arguments: '{}' } }],
-    }
+  it('fills an empty tool call name from the tool_result part name', () => {
     const mapped = mapSessionMessages(
-      [call, { role: 'tool', content: 'first', tool_call_id: 'same' }, call],
+      [
+        nativeRow({
+          no: 1,
+          role: 'assistant',
+          parts: [{ t: 'tool_call', call: 'tc-1', name: '', args: '{}' }],
+        }),
+        nativeToolResultRow('tc-1', 'ok', { name: 'Read' }),
+      ],
       'c1'
     )
-    const second = mapSessionMessages(
-      [call, call, { role: 'tool', content: 'later', tool_call_id: 'same' }],
-      'c1'
-    )
+    expect(mapped[0]?.tool_calls?.[0]).toMatchObject({ name: 'Read', result: 'ok' })
+  })
+
+  it('gives a reused tool call id the result of its latest call', () => {
+    const call = nativeRow({
+      role: 'assistant',
+      parts: [{ t: 'tool_call', call: 'same', name: 'Bash', args: '{}' }],
+    })
+    const mapped = mapSessionMessages([call, nativeToolResultRow('same', 'first'), call], 'c1')
+    const second = mapSessionMessages([call, call, nativeToolResultRow('same', 'later')], 'c1')
     expect(mapped.map((m) => m.tool_calls?.[0]?.result)).toEqual(['first', undefined])
     expect(second.map((m) => m.tool_calls?.[0]?.result)).toEqual([undefined, 'later'])
   })
 
   it("puts a round's token usage on the first entry it maps to, assistants only", () => {
-    const usage = {
-      prompt_tokens: 900,
-      completion_tokens: 40,
-      prompt_token_details: { cached_tokens: 800 },
-    }
-    const toolsOnly: SessionMessage = {
-      id: 7,
+    const usage = { input: 900, output: 40, cache_read: 800 }
+    const toolsOnly = nativeRow({
+      no: 7,
       role: 'assistant',
-      content: '',
-      tool_calls: [
-        { id: 'call-a', function: { name: 'Read', arguments: '{}' } },
-        { id: 'call-b', function: { name: 'Read', arguments: '{}' } },
+      parts: [
+        { t: 'tool_call', call: 'call-a', name: 'Read', args: '{}' },
+        { t: 'tool_call', call: 'call-b', name: 'Read', args: '{}' },
       ],
-      response_meta: { usage },
-    }
+      usage,
+    })
     const split = mapSessionMessages([toolsOnly], 'c1')
     expect(split.map((m) => m.usage)).toEqual([
       { prompt: 900, completion: 40, cached: 800 },
       undefined,
     ])
 
-    const withText = mapSessionMessages([{ ...toolsOnly, content: 'reading' }], 'c1')
+    const withText = mapSessionMessages(
+      [
+        nativeRow({
+          no: 7,
+          role: 'assistant',
+          parts: [
+            { t: 'text', text: 'reading' },
+            { t: 'tool_call', call: 'call-a', name: 'Read', args: '{}' },
+            { t: 'tool_call', call: 'call-b', name: 'Read', args: '{}' },
+          ],
+          usage,
+        }),
+      ],
+      'c1'
+    )
     expect(withText.map((m) => m.usage?.prompt)).toEqual([900, undefined, undefined])
 
     expect(
@@ -183,16 +215,20 @@ describe('sessionMappers', () => {
   it('restores abandoned attempts without attaching a later tool result to them', () => {
     const mapped = mapSessionMessages(
       [
-        {
-          id: 1,
+        nativeRow({
+          no: 1,
           role: 'assistant',
-          content: 'half',
-          reasoning_content: 'thought',
-          extra: { _message_uid: 'old', _incomplete: true, _superseded: true },
-          tool_calls: [{ id: 'call', function: { name: 'Read', arguments: '{"pa' } }],
-        },
-        { id: 2, role: 'tool', tool_call_id: 'call', content: 'unrelated result' },
-        { id: 3, role: 'assistant', content: 'fresh', extra: { _message_uid: 'fresh' } },
+          id: 'old',
+          incomplete: true,
+          superseded: true,
+          parts: [
+            { t: 'reasoning', text: 'thought' },
+            { t: 'text', text: 'half' },
+            { t: 'tool_call', call: 'call', name: 'Read', args: '{"pa' },
+          ],
+        }),
+        nativeToolResultRow('call', 'unrelated result', { no: 2 }),
+        nativeRow({ no: 3, role: 'assistant', id: 'fresh', text: 'fresh' }),
       ],
       'c1'
     )
@@ -202,17 +238,19 @@ describe('sessionMappers', () => {
     expect(mapped[1]?.tool_calls?.[0]?.result).toBeUndefined()
   })
 
-  it('mapSessionMessages: extra._incomplete 标到正文和拆出的 tool call 上，缺省时显式清空', () => {
+  it('mapSessionMessages: incomplete 标到正文和拆出的 tool call 上，缺省时显式清空', () => {
     const mapped = mapSessionMessages(
       [
-        {
-          id: 1,
+        nativeRow({
+          no: 1,
           role: 'assistant',
-          content: '先看看',
-          tool_calls: [{ id: 'call-a', function: { name: 'Bash', arguments: '{}' } }],
-          extra: { _incomplete: true },
-        },
-        { id: 2, role: 'assistant', content: '完整' },
+          incomplete: true,
+          parts: [
+            { t: 'text', text: '先看看' },
+            { t: 'tool_call', call: 'call-a', name: 'Bash', args: '{}' },
+          ],
+        }),
+        nativeRow({ no: 2, role: 'assistant', text: '完整' }),
       ],
       'c1'
     )
@@ -222,26 +260,21 @@ describe('sessionMappers', () => {
   })
 
   // Requirement: history carries a thought's recorded time on the row that shows the thought.
-  it('mapSessionMessages: extra._reasoning_ms 落在带思考的那一行，没有记录或没有思考时为空', () => {
+  it('mapSessionMessages: reasoning_ms 落在带思考的那一行，没有记录或没有思考时为空', () => {
     const mapped = mapSessionMessages(
       [
-        {
-          id: 1,
+        nativeRow({ no: 1, role: 'assistant', text: '答', reasoning: '想', reasoning_ms: 4200 }),
+        nativeRow({
+          no: 2,
           role: 'assistant',
-          content: '答',
-          reasoning_content: '想',
-          extra: { _reasoning_ms: 4200 },
-        },
-        {
-          id: 2,
-          role: 'assistant',
-          content: '',
-          reasoning_content: '想工具',
-          tool_calls: [{ id: 'call-a', function: { name: 'Bash', arguments: '{}' } }],
-          extra: { _reasoning_ms: 900 },
-        },
-        { id: 3, role: 'assistant', content: '旧消息', reasoning_content: '想' },
-        { id: 4, role: 'assistant', content: '无思考', extra: { _reasoning_ms: 100 } },
+          reasoning_ms: 900,
+          parts: [
+            { t: 'reasoning', text: '想工具' },
+            { t: 'tool_call', call: 'call-a', name: 'Bash', args: '{}' },
+          ],
+        }),
+        nativeRow({ no: 3, role: 'assistant', text: '旧消息', reasoning: '想' }),
+        nativeRow({ no: 4, role: 'assistant', text: '无思考', reasoning_ms: 100 }),
       ],
       'c1'
     )
@@ -290,31 +323,24 @@ describe('sessionMappers', () => {
     expect(attachments[1]!.data).toBe('BBB')
   })
 
-  it('extractAssistantImages: base64 转为 data URI', () => {
-    const images = extractAssistantImages({
-      role: 'assistant',
-      content: '',
-      assistant_output_multi_content: [
-        { type: 'image_url', image: { base64data: 'IMG1', mime_type: 'image/png' } },
+  it('maps assistant image parts (base64 data URI and signed URL)', () => {
+    const mapped = mapSessionMessages(
+      [
+        nativeRow({
+          no: 1,
+          role: 'assistant',
+          parts: [
+            { t: 'image', data: 'IMG1', mime: 'image/png' },
+            { t: 'image', url: 'https://s3.example.com/gen.png', mime: 'image/png' },
+          ],
+        }),
       ],
-    })
-
-    expect(images).toEqual(['data:image/png;base64,IMG1'])
-  })
-
-  it('extractAssistantImages: 有 URL 时直接使用 URL', () => {
-    const images = extractAssistantImages({
-      role: 'assistant',
-      content: '',
-      assistant_output_multi_content: [
-        {
-          type: 'image_url',
-          image: { url: 'https://s3.example.com/gen.png', mime_type: 'image/png' },
-        },
-      ],
-    })
-
-    expect(images).toEqual(['https://s3.example.com/gen.png'])
+      'c1'
+    )
+    expect(mapped[0]?.images).toEqual([
+      'data:image/png;base64,IMG1',
+      'https://s3.example.com/gen.png',
+    ])
   })
 
   it('buildSessionUserDisplayContent: 优先使用 msg.content', () => {
@@ -346,6 +372,12 @@ describe('sessionMappers', () => {
       ],
     })
     expect(content).toBe('')
+  })
+
+  it('parseInboxClientId extracts numeric seq only from inbox_<digits>', () => {
+    expect(parseInboxClientId('inbox_42')).toBe(42)
+    expect(parseInboxClientId('inbox_x')).toBeUndefined()
+    expect(parseInboxClientId(undefined)).toBeUndefined()
   })
 
   it('branchToConversation / branchToActivity: 条目即枝，带所在树、预览；运行状态另成一份，带树版本号', () => {
@@ -383,30 +415,24 @@ describe('sessionMappers', () => {
     expect(msg.content).toBe('tool says')
   })
 
-  it('mapSessionMessages: 从 extra._display.web_fetch 还原 tool call 的展示元数据', () => {
+  it('mapSessionMessages: 从 display.web_fetch 还原 tool call 的展示元数据', () => {
     const messages = mapSessionMessages(
       [
-        {
+        nativeRow({
+          no: 1,
           role: 'assistant',
-          content: '',
-          id: 1,
-          tool_calls: [{ id: 'tc-1', function: { name: 'WebFetch', arguments: '{}' } }],
-        },
-        {
-          role: 'tool',
-          content: '# body',
-          tool_call_id: 'tc-1',
-          extra: {
-            _display: {
-              web_fetch: {
-                title: 'Real Title',
-                favicon: 'https://e.com/fav.ico',
-                host: 'e.com',
-                url: 'https://e.com',
-              },
+          parts: [{ t: 'tool_call', call: 'tc-1', name: 'WebFetch', args: '{}' }],
+        }),
+        nativeToolResultRow('tc-1', '# body', {
+          display: {
+            web_fetch: {
+              title: 'Real Title',
+              favicon: 'https://e.com/fav.ico',
+              host: 'e.com',
+              url: 'https://e.com',
             },
           },
-        },
+        }),
       ],
       'c1'
     )
@@ -420,16 +446,15 @@ describe('sessionMappers', () => {
     })
   })
 
-  it('mapSessionMessages: 无 extra 时 tool call 不带 meta(向后兼容)', () => {
+  it('mapSessionMessages: 无 display 时 tool call 不带 meta', () => {
     const messages = mapSessionMessages(
       [
-        {
+        nativeRow({
+          no: 2,
           role: 'assistant',
-          content: '',
-          id: 2,
-          tool_calls: [{ id: 'tc-2', function: { name: 'WebFetch', arguments: '{}' } }],
-        },
-        { role: 'tool', content: 'plain', tool_call_id: 'tc-2' },
+          parts: [{ t: 'tool_call', call: 'tc-2', name: 'WebFetch', args: '{}' }],
+        }),
+        nativeToolResultRow('tc-2', 'plain'),
       ],
       'c1'
     )
@@ -443,27 +468,21 @@ describe('sessionMappers', () => {
   it('mapSessionMessages: Read 读图的结果带回签名后的图片', () => {
     const messages = mapSessionMessages(
       [
-        {
+        nativeRow({
+          no: 3,
           role: 'assistant',
-          content: '',
-          id: 3,
-          tool_calls: [{ id: 'tc-3', function: { name: 'Read', arguments: '{}' } }],
-        },
-        {
-          role: 'tool',
-          content: 'Read image: /tmp/a.png (8x8, 69B)',
-          tool_call_id: 'tc-3',
-          user_input_multi_content: [
+          parts: [{ t: 'tool_call', call: 'tc-3', name: 'Read', args: '{}' }],
+        }),
+        nativeToolResultRow('tc-3', 'Read image: /tmp/a.png (8x8, 69B)', {
+          images: [
             {
-              type: 'image_url',
-              image: {
-                url: 'https://s3.example.com/u/1/a.png?signed=1',
-                mime_type: 'image/png',
-                extra: { s3_key: 'u/1/a.png' },
-              },
+              t: 'image',
+              url: 'https://s3.example.com/u/1/a.png?signed=1',
+              mime: 'image/png',
+              key: 'u/1/a.png',
             },
           ],
-        },
+        }),
       ],
       'c1'
     )
@@ -486,18 +505,14 @@ it('restores tool output metadata independently of web metadata', () => {
   for (const toolName of ['exec_command', 'WebFetch']) {
     const messages = mapSessionMessages(
       [
-        {
+        nativeRow({
+          no: 1,
           role: 'assistant',
-          content: '',
-          id: 1,
-          tool_calls: [{ id: 'saved', function: { name: toolName, arguments: '{}' } }],
-        },
-        {
-          role: 'tool',
-          content: 'preview and pointer',
-          tool_call_id: 'saved',
-          extra: { _display: { tool_output: output, web_fetch: { title: 'Title' } } },
-        },
+          parts: [{ t: 'tool_call', call: 'saved', name: toolName, args: '{}' }],
+        }),
+        nativeToolResultRow('saved', 'preview and pointer', {
+          display: { tool_output: output, web_fetch: { title: 'Title' } },
+        }),
       ],
       'c1'
     )
@@ -508,22 +523,39 @@ it('restores tool output metadata independently of web metadata', () => {
   }
 })
 
-it('mapSessionMessages: inbox 通知折叠为 system context，用户插话照常显示', () => {
+it('mapSessionMessages: reads wire.Extras.Values hidden and injection turns, keeps queued user turns visible', () => {
   const mapped = mapSessionMessages(
     [
-      { role: 'user', content: 'queued', extra: { _inbox_kind: 'user_message', _inbox_id: 1 } },
-      {
+      nativeRow({ no: 1, role: 'user', text: 'queued', client_id: 'inbox_1' }),
+      nativeRow({
+        no: 2,
         role: 'user',
-        content: '<system-reminder kind="task_notification">done</system-reminder>',
-        extra: { _inbox_kind: 'task_notification', _inbox_id: 2 },
-      },
+        text: '<system-reminder kind="task_notification">done</system-reminder>',
+        client_id: 'inbox_2',
+        display: { system_reminder: true },
+      }),
+      nativeRow({
+        no: 3,
+        role: 'user',
+        text: 'hidden by extras.values',
+        extras: { origin: 'system', values: { hidden: true } },
+      }),
+      nativeRow({
+        no: 4,
+        role: 'injection',
+        text: 'injected memory',
+      }),
     ],
     'conv'
   )
   expect(mapped.map((m) => [m.role, !!m.hidden, !!m.notice])).toEqual([
     ['user', false, false],
     ['user', true, true],
+    ['user', true, false],
+    ['user', true, false],
   ])
+  expect(mapped[0]!.inboxId).toBe(1)
+  expect(mapped[1]!.inboxId).toBe(2)
   // Kept verbatim: the bubble shows it as raw text, escaping only where it renders markdown.
   expect(mapped[1]!.content).toBe(
     '<system-reminder kind="task_notification">done</system-reminder>'
@@ -533,19 +565,13 @@ it('mapSessionMessages: inbox 通知折叠为 system context，用户插话照�
 it('restores background receipt metadata without parsing its text', () => {
   const messages = mapSessionMessages(
     [
-      {
+      nativeRow({
         role: 'assistant',
-        content: '',
-        tool_calls: [
-          { id: 'call', type: 'function', function: { name: 'exec_command', arguments: '{}' } },
-        ],
-      },
-      {
-        role: 'tool',
-        tool_call_id: 'call',
-        content: 'plain receipt',
-        extra: { _display: { background_task: { task_id: 'task', status: 'running' } } },
-      },
+        parts: [{ t: 'tool_call', call: 'call', name: 'exec_command', args: '{}' }],
+      }),
+      nativeToolResultRow('call', 'plain receipt', {
+        display: { background_task: { task_id: 'task', status: 'running' } },
+      }),
     ],
     'conv'
   )
@@ -561,11 +587,11 @@ it.each(['completed', 'failed', 'cancelled', 'timed_out', 'interrupted'])(
     const reminder = { type: 'background_task', task_id: 'task', status, output: 'DONE\n' }
     const [message] = mapSessionMessages(
       [
-        {
+        nativeRow({
           role: 'user',
-          content: '<system-reminder>DONE</system-reminder>',
-          extra: { _inbox_kind: 'task_notification', _display: { system_reminder: reminder } },
-        },
+          text: '<system-reminder>DONE</system-reminder>',
+          display: { system_reminder: reminder },
+        }),
       ],
       'conv'
     )
@@ -578,11 +604,11 @@ it('restores awaiting-input notices of a running command', () => {
   const reminder = { type: 'background_task_input', task_id: 'task', tail: 'Continue? [y/N] ' }
   const [message] = mapSessionMessages(
     [
-      {
+      nativeRow({
         role: 'user',
-        content: '<system-reminder>may be waiting for input</system-reminder>',
-        extra: { _inbox_kind: 'task_notification', _display: { system_reminder: reminder } },
-      },
+        text: '<system-reminder>may be waiting for input</system-reminder>',
+        display: { system_reminder: reminder },
+      }),
     ],
     'conv'
   )
@@ -594,11 +620,11 @@ it('keeps an awaiting-input reminder whose tail is empty', () => {
   const reminder = { type: 'background_task_input', task_id: 'task', tail: '' }
   const [message] = mapSessionMessages(
     [
-      {
+      nativeRow({
         role: 'user',
-        content: '<system-reminder>may be waiting for input</system-reminder>',
-        extra: { _inbox_kind: 'task_notification', _display: { system_reminder: reminder } },
-      },
+        text: '<system-reminder>may be waiting for input</system-reminder>',
+        display: { system_reminder: reminder },
+      }),
     ],
     'conv'
   )
@@ -613,14 +639,11 @@ it.each([
 ])('falls back to a generic notice for unknown or malformed reminder metadata', (reminder) => {
   const [message] = mapSessionMessages(
     [
-      {
+      nativeRow({
         role: 'user',
-        content: 'original notice',
-        extra: {
-          _inbox_kind: 'task_notification',
-          _display: { system_reminder: reminder },
-        },
-      },
+        text: 'original notice',
+        display: { system_reminder: reminder },
+      }),
     ],
     'conv'
   )
@@ -635,19 +658,13 @@ it('restores a settled AskUserQuestion card from display metadata', () => {
   }
   const messages = mapSessionMessages(
     [
-      {
+      nativeRow({
         role: 'assistant',
-        content: '',
-        tool_calls: [
-          { id: 'call', type: 'function', function: { name: 'AskUserQuestion', arguments: '{}' } },
-        ],
-      },
-      {
-        role: 'tool',
-        tool_call_id: 'call',
-        content: 'User has answered your questions',
-        extra: { _display: { ask_user_question: askUser } },
-      },
+        parts: [{ t: 'tool_call', call: 'call', name: 'AskUserQuestion', args: '{}' }],
+      }),
+      nativeToolResultRow('call', 'User has answered your questions', {
+        display: { ask_user_question: askUser },
+      }),
     ],
     'conv'
   )
@@ -661,23 +678,13 @@ it.each(['cancelled', 'superseded'] as const)(
   (status) => {
     const messages = mapSessionMessages(
       [
-        {
+        nativeRow({
           role: 'assistant',
-          content: '',
-          tool_calls: [
-            {
-              id: 'call',
-              type: 'function',
-              function: { name: 'AskUserQuestion', arguments: '{}' },
-            },
-          ],
-        },
-        {
-          role: 'tool',
-          tool_call_id: 'call',
-          content: 'closed',
-          extra: { _display: { ask_user_question: { status } } },
-        },
+          parts: [{ t: 'tool_call', call: 'call', name: 'AskUserQuestion', args: '{}' }],
+        }),
+        nativeToolResultRow('call', 'closed', {
+          display: { ask_user_question: { status } },
+        }),
       ],
       'conv'
     )
@@ -712,26 +719,177 @@ describe('sub-agent mapping', () => {
     expect(branchToConversation(branch).origin).toBeUndefined()
   })
 
-  it('mapSessionMessages: 从 extra._display.subagent 还原 Agent 工具的子会话元数据', () => {
+  it('mapSessionMessages: 从 display.subagent 还原 Agent 工具的子会话元数据', () => {
     const subagent = { status: 'completed', agent_name: 'common' }
     const messages = mapSessionMessages(
       [
-        {
+        nativeRow({
+          no: 1,
           role: 'assistant',
-          content: '',
-          id: 1,
-          tool_calls: [{ id: 'tc-a', function: { name: 'Agent', arguments: '{}' } }],
-        },
-        {
-          role: 'tool',
-          content: 'status: completed',
-          tool_call_id: 'tc-a',
-          extra: { _display: { subagent } },
-        },
+          parts: [{ t: 'tool_call', call: 'tc-a', name: 'Agent', args: '{}' }],
+        }),
+        nativeToolResultRow('tc-a', 'status: completed', { display: { subagent } }),
       ],
       'c1'
     )
     const tc = messages.find((m) => m.tool_calls?.[0]?.id === 'tc-a')?.tool_calls?.[0]
     expect(tc?.meta?.subagent).toEqual(subagent)
+  })
+})
+
+describe('native wire.Node row mapping', () => {
+  it('maps native rows directly without reading Pinia, keeping raw model/agent ids for reactive views', () => {
+    const rows: NativeMessageRow[] = [
+      {
+        no: 1,
+        parent_no: 0,
+        branch_id: 'b1',
+        created_at: '2026-11-22T00:00:00Z',
+        starts_branch: false,
+        node: {
+          id: 'n1',
+          role: 'user',
+          client_id: 'inbox_5',
+          parts: [
+            { t: 'text', text: 'check image' },
+            { t: 'image', key: 'k-img', url: 'https://signed/img.png', mime: 'image/png' },
+          ],
+        },
+      },
+      {
+        no: 2,
+        parent_no: 1,
+        branch_id: 'b1',
+        created_at: '2026-11-22T00:00:01Z',
+        starts_branch: true,
+        siblings: {
+          current: 2,
+          total: 2,
+          options: [
+            { no: 2, branch_id: 'b1' },
+            { no: 9, branch_id: 'b2' },
+          ],
+        },
+        node: {
+          id: 'reply-uid',
+          role: 'assistant',
+          origin: {
+            run: 'r1',
+            mode: 'agent',
+            agent: 'ag-1',
+            agent_name: 'Imported Name',
+            model: 'm-1',
+            upstream: 'Claude Upstream',
+          },
+          reasoning_ms: 1500,
+          usage: { input: 200, cache_read: 100, output: 50, total: 250 },
+          parts: [
+            { t: 'reasoning', text: 'thinking...' },
+            { t: 'text', text: 'calling tool' },
+            { t: 'image', data: 'QUJD', mime: 'image/png' },
+            { t: 'tool_call', call: 'tc-1', name: 'Read', args: '{"path":"a.png"}' },
+          ],
+        },
+      },
+      {
+        no: 3,
+        parent_no: 2,
+        branch_id: 'b1',
+        created_at: '2026-11-22T00:00:02Z',
+        starts_branch: false,
+        node: {
+          id: 'n3',
+          role: 'tool',
+          parts: [
+            { t: 'tool_result', call: 'tc-1', name: 'Read', status: 'ok', text: 'Read image' },
+            { t: 'image', url: 'https://signed/tool.png', mime: 'image/png' },
+          ],
+        },
+      },
+      {
+        no: 4,
+        parent_no: 3,
+        branch_id: 'b1',
+        created_at: '2026-11-22T00:00:03Z',
+        starts_branch: false,
+        node: {
+          id: 'n4',
+          role: 'user',
+          client_id: 'inbox_6',
+          parts: [{ t: 'text', text: '<system-reminder>done</system-reminder>' }],
+          display: {
+            system_reminder: {
+              type: 'background_task',
+              task_id: 't1',
+              status: 'completed',
+              output: 'ok',
+            },
+          },
+        },
+      },
+    ]
+
+    const mapped = mapSessionMessages(rows, 'b1')
+    markContextStart(mapped, { no: 2, uid: 'reply-uid' })
+
+    expect(mapped[0]).toMatchObject({
+      id: 'inbox_5',
+      dbId: 1,
+      inboxId: 5,
+      content: 'check image',
+      attachments: [
+        { mimeType: 'image/png', url: 'https://signed/img.png', s3Key: 'k-img', data: '' },
+      ],
+    })
+    expect(mapped[1]).toMatchObject({
+      id: 'reply-uid',
+      dbId: 2,
+      agent: 'ag-1',
+      agent_name: 'Imported Name',
+      model: 'Claude Upstream',
+      speakerModel: 'm-1',
+      reasoning_content: 'thinking...',
+      reasoningMs: 1500,
+      images: ['data:image/png;base64,QUJD'],
+      usage: { prompt: 200, completion: 50, cached: 100 },
+      compactedAbove: true,
+      startsBranch: true,
+      branch: { current: 2, total: 2 },
+    })
+    expect(mapped[2]?.tool_calls?.[0]).toMatchObject({
+      id: 'tc-1',
+      result: 'Read image',
+      images: ['https://signed/tool.png'],
+    })
+    expect(mapped[3]).toMatchObject({
+      hidden: true,
+      notice: true,
+      inboxId: 6,
+      systemReminder: { type: 'background_task', task_id: 't1', status: 'completed', output: 'ok' },
+    })
+  })
+
+  it('strips builtin: agent ids and keeps raw origin.model without eager store lookup', () => {
+    const rows: NativeMessageRow[] = [
+      nativeRow({
+        no: 1,
+        role: 'assistant',
+        id: 'r1',
+        text: 'by catalogId',
+        origin: { mode: 'agent', agent: 'builtin:agent', model: 'mdl_a' },
+      }),
+      nativeRow({
+        no: 2,
+        parent_no: 1,
+        role: 'assistant',
+        id: 'r2',
+        text: 'by key',
+        origin: { mode: 'chat', agent: 'builtin:chat', model: 'model-a' },
+      }),
+    ]
+
+    const mapped = mapSessionMessages(rows, 'b1')
+    expect(mapped[0]).toMatchObject({ model: 'mdl_a', speakerModel: 'mdl_a', agent: undefined })
+    expect(mapped[1]).toMatchObject({ model: 'model-a', speakerModel: 'model-a', agent: undefined })
   })
 })

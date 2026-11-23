@@ -18,7 +18,7 @@ func jsonArgs(v map[string]any) string {
 
 func TestFileTools(t *testing.T) {
 	files := fakeFiles{string(owner) + "/notes.txt": "cloud line\n"}
-	e := newEnv(t, generalTools(app.GeneralDeps{Files: files}))
+	e := newEnv(t, generalTools(app.GeneralDeps{CloudFiles: files}))
 	var seen []tool.FileResult
 	steps := []struct {
 		name     string
@@ -62,8 +62,14 @@ func TestFileTools(t *testing.T) {
 	}
 }
 
-// Files left nil refuses cloud paths but keeps world paths.
+// CloudFiles left nil refuses files:// paths while Images still lets Read
+// decode and store local images from the active environment.
 func TestReadFileWithoutCloud(t *testing.T) {
-	e := generalEnv(t)
-	wantText(t, e.exec(t, e.inv(app.ToolReadFile, `{"file_path":"files://x"}`)), true, "cloud space is not available")
+	s, images := newImageSession(t)
+	wantText(t, s.call(t, app.ToolReadFile, args("file_path", "files://x")), true, "the cloud space is not available")
+	s.put(t, "a.png", encodePNG(t, solid(8, 8)))
+	_, img := readImage(t, s, images, "a.png")
+	if img.w != 8 || img.h != 8 || img.mime != "image/png" {
+		t.Fatalf("local image read failed with nil CloudFiles: %+v", img)
+	}
 }

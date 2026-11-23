@@ -64,9 +64,10 @@ func TestStagedCommitPinsDigestBeforeFinalPut(t *testing.T) {
 	runStore(t, func(t *testing.T, f *fx) {
 		blobs := &overwritingBlobs{Blobs: f.blobs}
 		sp := app.NewSpace(f.db, f.bind, blobs, f.clock, f.cfg, []byte("k"), 10*time.Minute)
+		keys := app.NewKeys(f.db, f.bind, blobs, false, f.clock, f.cfg)
 		commit := app.NewCommitUpload(f.db, f.bind, blobs, f.clock, f.cfg)
 
-		pre, err := sp.Presign(f.ctx, user.Owner, "images/uploaded", "race.png", "image/png")
+		pre, err := keys.PresignNamed(f.ctx, user.Owner, "images/uploaded", "race.png", "image/png")
 		must(t, err)
 		staging := blob.StagingKey(pre.Key)
 
@@ -178,10 +179,10 @@ func TestStagedCommitPinsDigestBeforeFinalPut(t *testing.T) {
 func TestStagedCommitCrashRecovery(t *testing.T) {
 	runStore(t, func(t *testing.T, f *fx) {
 		blobs := &overwritingBlobs{Blobs: f.blobs}
-		sp := app.NewSpace(f.db, f.bind, blobs, f.clock, f.cfg, []byte("k"), 10*time.Minute)
+		keys := app.NewKeys(f.db, f.bind, blobs, false, f.clock, f.cfg)
 		commit := app.NewCommitUpload(f.db, f.bind, blobs, f.clock, f.cfg)
 
-		pre, err := sp.Presign(f.ctx, user.Owner, "images/uploaded", "recover.png", "image/png")
+		pre, err := keys.PresignNamed(f.ctx, user.Owner, "images/uploaded", "recover.png", "image/png")
 		must(t, err)
 		staging := blob.StagingKey(pre.Key)
 		original := []byte("original-png")
@@ -237,7 +238,7 @@ func TestStagedCommitCrashRecovery(t *testing.T) {
 
 		// Crash after final key was written but before final commit: tampering
 		// staging afterward must not affect recovery because the final key is read first.
-		pre2, err := sp.Presign(f.ctx, user.Owner, "images/uploaded", "frozen.png", "image/png")
+		pre2, err := keys.PresignNamed(f.ctx, user.Owner, "images/uploaded", "frozen.png", "image/png")
 		must(t, err)
 		staging2 := blob.StagingKey(pre2.Key)
 		_, err = blobs.Put(f.ctx, staging2, bytes.NewReader(original), blob.PutOpts{

@@ -3,11 +3,15 @@ package loop
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/mochyai/mochy/internal/agui"
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 )
 
@@ -18,11 +22,15 @@ func (a *attempt) pending(ctx context.Context) ([]domain.InputItem, error) {
 	if err != nil {
 		return nil, err
 	}
+	return inputItemsOf(items), nil
+}
+
+func inputItemsOf(items []inboxdomain.Item) []domain.InputItem {
 	out := make([]domain.InputItem, len(items))
 	for i, it := range items {
 		out[i] = domain.InputItem{ID: string(it.ID()), Seq: kernel.Seq(it.Seq())}
 	}
-	return out, nil
+	return out
 }
 
 // announceAdmitted shows one inbox_delivered per item the run's admission
@@ -61,4 +69,106 @@ func (a *attempt) announceAdmitted(ctx context.Context) error {
 		a.emit(ev)
 	}
 	return nil
+}
+
+func (a *attempt) liveSkills(ctx context.Context) ([]wire.SkillSummary, error) {
+	if a.d.p.Catalog == nil || len(a.spec.Config.Selection.Skills) == 0 {
+		return nil, nil
+	}
+	list, err := a.d.p.Catalog.ListSkills(ctx, a.spec.Owner, a.spec.Config.Selection.Skills)
+	if err != nil {
+		return nil, fmt.Errorf("list skills: %w", err)
+	}
+	return list, nil
+}
+
+// loadCompactedSkills batch-loads the live rendered content of skills invoked
+// before or at seg.UpTo (most recently invoked first). LoadSkills enforces
+// Selection.Skills so revoked or deleted skills are skipped; on transient
+// errors any resolved skills are still recovered and the error is logged.
+func (a *attempt) loadCompactedSkills(ctx context.Context, nodes []wire.Node, seg *convdomain.SegmentView) []domain.CompactedSkill {
+	if a.d.p.Catalog == nil || len(a.spec.Config.Selection.Skills) == 0 {
+		return nil
+	}
+	names := domain.CollectCompactedSkillNames(nodes, seg)
+	if len(names) == 0 {
+		return nil
+	}
+	loaded, err := a.d.p.Catalog.LoadSkills(ctx, a.spec.Owner, a.spec.Config.Selection.Skills, names)
+	if err != nil {
+		a.d.log.WarnContext(ctx, "load compacted skills failed; continuing with available skills", "run", a.spec.Run, "err", err)
+	}
+	if len(loaded) == 0 {
+		return nil
+	}
+	out := make([]domain.CompactedSkill, 0, len(loaded))
+	for _, s := range loaded {
+		if s.Content == "" {
+			continue
+		}
+		out = append(out, domain.CompactedSkill{
+			Name:     s.Name,
+			BasePath: s.BasePath,
+			Content:  s.Content,
+		})
+	}
+	return out
+}
+
+func (a *attempt) liveCloudSpace(ctx context.Context) (wire.CloudSpaceState, error) {
+	if a.d.p.CloudSpace == nil {
+		return wire.CloudSpaceState{Available: false}, nil
+	}
+	id, err := a.d.p.CloudSpace.SpaceID(ctx, a.spec.Owner)
+	if err != nil {
+		return wire.CloudSpaceState{}, fmt.Errorf("cloud space id: %w", err)
+	}
+	return wire.CloudSpaceState{Available: true, SpaceID: id}, nil
+}
+
+// epochFragments asks every EpochContributor for static system fragments to
+// freeze into a newly opened ContextEpoch. One that fails is logged and
+// skipped so a transient memory outage does not block the conversation.
+func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool) []string {
+	if len(a.d.epochContrib) == 0 {
+		return nil
+	}
+	req := inject.EpochReq{
+		Owner:         a.spec.Owner,
+		Tree:          a.spec.Tree,
+		Branch:        a.spec.Branch,
+		Run:           a.spec.Run,
+		HasCloudSpace: hasCloudSpace,
+	}
+	var out []string
+	for _, ec := range a.d.epochContrib {
+		frags, err := ec.ContributeEpoch(ctx, req)
+		if err != nil {
+			a.d.log.WarnContext(ctx, "epoch contributor failed; skipped", "run", a.spec.Run, "err", err)
+			continue
+		}
+		out = append(out, frags...)
+	}
+	return out
+}
+
+func hasToolSnapshot(snaps []wire.ToolSnapshot, name string) bool {
+	for _, s := range snaps {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func activeToolNames(refs []wire.ToolRef) []string {
+	if len(refs) == 0 {
+		return nil
+	}
+	names := make([]string, len(refs))
+	for i, ref := range refs {
+		names[i] = ref.Name
+	}
+	slices.Sort(names)
+	return names
 }

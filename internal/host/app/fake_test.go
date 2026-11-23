@@ -116,6 +116,7 @@ type fakeRuntime struct {
 	drain func(ctx context.Context) error
 	// close, when set, runs inside Close.
 	close func()
+	caps  domain.Capabilities
 }
 
 func (r *fakeRuntime) Start(ctx context.Context) error {
@@ -139,8 +140,9 @@ func (r *fakeRuntime) Close() error {
 	}
 	return nil
 }
-func (r *fakeRuntime) Handler() http.Handler { return http.NotFoundHandler() }
-func (r *fakeRuntime) Addr() string          { return "127.0.0.1:4242" }
+func (r *fakeRuntime) Handler() http.Handler             { return http.NotFoundHandler() }
+func (r *fakeRuntime) Addr() string                      { return "127.0.0.1:4242" }
+func (r *fakeRuntime) Capabilities() domain.Capabilities { return r.caps }
 
 type fakeAssembler struct {
 	rec      *recorder
@@ -157,6 +159,7 @@ func (a *fakeAssembler) Migrations() []store.Migrations {
 func (a *fakeAssembler) Assemble(ctx context.Context, plan domain.DeploymentPlan, db store.DB, _ func() Readiness) (Runtime, error) {
 	a.rec.add("Assemble")
 	a.plan = plan
+	a.rt.caps = domain.DeriveCapabilities(plan, domain.Optional{})
 	if a.assemble != nil {
 		a.assemble(ctx)
 	}

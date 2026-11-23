@@ -21,13 +21,24 @@ var _ app.Snapshot = (*Store)(nil)
 func (s *Store) Pending(ctx context.Context, b kernel.BranchID) ([]domain.Item, error) {
 	var out []domain.Item
 	err := s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
-		vs, err := pendingItems(query.Of(rh), b)
-		for _, v := range vs {
-			out = append(out, v.Item)
-		}
+		var err error
+		out, err = s.PendingAt(rh, b)
 		return err
 	})
 	return out, err
+}
+
+// PendingAt returns b's Pending Items in Seq order on the caller's snapshot.
+func (s *Store) PendingAt(sn store.Snapshot, b kernel.BranchID) ([]domain.Item, error) {
+	vs, err := pendingItems(query.Of(sn), b)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.Item
+	for _, v := range vs {
+		out = append(out, v.Item)
+	}
+	return out, nil
 }
 
 // Claimed returns the items run claimed, in Seq order.

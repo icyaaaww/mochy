@@ -77,3 +77,24 @@ it('associates plain-text receipts through metadata and prioritizes it over lega
     backgroundTaskId({ ...base, meta: undefined, result: 'Command started in background.' })
   ).toBeUndefined()
 })
+
+it('switches to the backfilled tree id once recorded for a deep-linked forked branch', async () => {
+  const get = vi
+    .spyOn(chatApiClient, 'get')
+    .mockResolvedValue({ data: { tasks: [{ id: 't1', status: 'running' }] } })
+  const pinia = createPinia()
+  const store = useChatStore(pinia)
+  store.recordBranchTree('branch-fork', 'tree-root')
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        useBackgroundTasks(ref('branch-fork'))
+        return () => null
+      },
+    }),
+    { global: { plugins: [pinia] } }
+  )
+  await flushPromises()
+  expect(get).toHaveBeenCalledExactlyOnceWith('/api/trees/tree-root/tasks')
+  wrapper.unmount()
+})

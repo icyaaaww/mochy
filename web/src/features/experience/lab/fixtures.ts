@@ -51,7 +51,7 @@ export const clientEvents = (): RecordingEvent[] => [
   client('c2', 2, 1200, {
     kind: 'stream_open',
     connection_id: 'k1',
-    meta: { method: 'POST', url: '/api/v1/chat' },
+    meta: { method: 'GET', url: '/api/branches/b1/events?run=r1' },
   }),
   client('c3', 3, 1500, { kind: 'stream_identity', run_id: 'r1', thread_id: 't1' }),
   client('c4', 4, 1500, {

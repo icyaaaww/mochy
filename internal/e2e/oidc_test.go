@@ -135,18 +135,18 @@ func TestOIDCAdminCannotReadAnotherOwner(t *testing.T) {
 	start := time.Now().UTC().Add(-time.Minute)
 	msg := message(o2.configure(up), "hi")
 	var a admission
-	o2.call(http.MethodPost, "/trees", msg, http.StatusAccepted, &a)
+	o2.call(http.MethodPost, "/api/trees", msg, http.StatusAccepted, &a)
 	<-gate.Reached()
 
 	foreign := []struct{ method, path string }{
-		{http.MethodGet, "/runs/" + a.Run},
-		{http.MethodGet, "/branches/" + a.Branch + "/history"},
-		{http.MethodGet, "/v1/executions/" + a.Exec},
-		{http.MethodGet, "/v1/executions/" + a.Exec + "/events"},
+		{http.MethodGet, "/api/runs/" + a.Run},
+		{http.MethodGet, "/api/branches/" + a.Branch + "/history"},
+		{http.MethodGet, "/api/executions/" + a.Exec},
+		{http.MethodGet, "/api/executions/" + a.Exec + "/events"},
 		{http.MethodGet, "/api/usage/runs/" + a.Run},
 		{http.MethodGet, "/api/usage/trees/" + a.Tree},
 		{http.MethodGet, "/api/v1/sessions/" + a.Branch + "/events"},
-		{http.MethodPost, "/v1/executions/" + a.Exec + "/cancel"},
+		{http.MethodPost, "/api/executions/" + a.Exec + "/cancel"},
 		{http.MethodPost, "/api/v1/sessions/" + a.Branch + "/cancel"},
 	}
 	for _, f := range foreign {
@@ -362,11 +362,11 @@ func TestOIDCSessionAcrossInstances(t *testing.T) {
 	gate := fakeoai.NewGate()
 	up := fakeoai.New(t, fakeoai.Reply{Content: []string{"held"}, Hold: gate, HoldBefore: 0})
 	var adm admission
-	a.call(http.MethodPost, "/trees", message(a.configure(up), "hi"), http.StatusAccepted, &adm)
+	a.call(http.MethodPost, "/api/trees", message(a.configure(up), "hi"), http.StatusAccepted, &adm)
 	<-gate.Reached()
 	cookieOnly := newClient(t, addrA, "")
 	streamReq := func(h map[string]string) *http.Request {
-		req := cookieOnly.request(http.MethodGet, "/v1/executions/"+adm.Exec+"/events", nil)
+		req := cookieOnly.request(http.MethodGet, "/api/executions/"+adm.Exec+"/events", nil)
 		req.Header.Del("Authorization")
 		req.AddCookie(session)
 		for k, v := range h {

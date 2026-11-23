@@ -64,7 +64,7 @@ func TestSubagentFollowUpDuringWake(t *testing.T) {
 					}
 					if consume {
 						items := pending(t, r.fx, child.Branch, inboxdomain.RoundBoundary)
-						if _, err := writes(r.fx).ClaimInputs(t.Context(), w, ldomain.ClaimPlan{Items: items, First: true}, nil); err != nil {
+						if _, err := writes(r.fx).ClaimInputs(t.Context(), w, ldomain.ClaimPlan{Items: items}, nil); err != nil {
 							t.Fatal(err)
 						}
 					}

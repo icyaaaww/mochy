@@ -34,7 +34,7 @@ func sub(dir string) fs.FS {
 // opened, such as run's admission Tx.
 func Bind(tx store.Tx) app.Repos {
 	q := func(_ context.Context, fn func(query.Q) error) error { return fn(query.Of(tx)) }
-	return app.Repos{Branches: branches{read: q, write: q}, Trees: trees{read: q, write: q}}
+	return app.Repos{Branches: branches{read: q, write: q}, Trees: trees{read: q, write: q}, Defaults: defaults{read: q, write: q}}
 }
 
 // New returns repositories that run each call in a transaction of its own:
@@ -50,7 +50,8 @@ func New(db store.DB) app.Repos {
 	write := func(ctx context.Context, fn func(query.Q) error) error {
 		return db.InTx(ctx, func(_ context.Context, tx store.Tx) error { return fn(query.Of(tx)) })
 	}
-	return app.Repos{Branches: branches{read: read, write: write}, Trees: trees{read: read, write: write}}
+	return app.Repos{Branches: branches{read: read, write: write}, Trees: trees{read: read, write: write},
+		Defaults: defaults{read: read, write: write}}
 }
 
 // InheritFocus is the admission write run composes into every admission

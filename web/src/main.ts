@@ -9,11 +9,14 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { config } from 'md-editor-v3'
 import { useApiConfigStore } from '@/shared/stores/apiConfigStore'
+import { useCapabilitiesStore } from '@/shared/stores/capabilitiesStore'
 import { initVisualViewportFix } from '@/shared/composables/useVisualViewport'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { isClientExecutorEnabled, startClientExecutor } from '@/shared/services/clientExecutor'
 import { installStaleBuildRecovery } from '@/shared/lib/staleBuildRecovery'
 import { installSystemNotifications } from '@/shared/services/systemNotification'
+import { loadHostUi } from '@/shared/services/hostUi'
+import { installExternalLinks } from '@/shared/services/externalLinks'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { watchRunEnds } from '@/features/chat/attentionNotification'
 import { registerMachineMountHooks } from '@/features/chat/composables/machineMountHooks'
@@ -63,6 +66,10 @@ app.use(pinia)
 // Runs carry and learn the conversation's machine mount through these hooks.
 registerMachineMountHooks(createMachineMountHooks())
 installStaleBuildRecovery(router)
+// What the server's own host can do for this page; links to other sites never replace it.
+void loadHostUi()
+void useCapabilitiesStore(pinia).load()
+installExternalLinks(document, () => prefStore.openLinksInNewTab)
 // A notification click opens its conversation in this page; any listed run's end notifies.
 installSystemNotifications((path) => void router.push(path))
 watchRunEnds()

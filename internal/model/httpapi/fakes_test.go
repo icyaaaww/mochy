@@ -232,7 +232,11 @@ func (m *memCatalog) Models(_ context.Context, owner kernel.OwnerID) ([]app.Mode
 	var out []app.ModelEntry
 	for _, s := range m.rows {
 		if s.Scope.VisibleTo(owner) {
-			out = append(out, app.ModelEntry{ID: s.ID, Key: s.ClientKey, Scope: s.Scope, Name: s.Name, Caps: s.Caps})
+			out = append(out, app.ModelEntry{
+				ID: s.ID, Key: s.ClientKey, Scope: s.Scope, Name: s.Name,
+				Description: s.Description, ContextWindow: s.ContextWindow,
+				Bindings: s.Bindings, Priority: s.Priority, Caps: s.Caps, Version: s.Version,
+			})
 		}
 	}
 	return out, nil

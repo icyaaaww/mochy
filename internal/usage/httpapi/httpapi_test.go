@@ -51,10 +51,12 @@ func fixture() *views {
 }
 
 func handler(v *views) http.Handler {
-	return httpapi.Handler(httpapi.UseCases{
+	mux := http.NewServeMux()
+	httpapi.Register(mux, httpapi.UseCases{
 		OwnerStats: app.NewOwnerStats(v), ConversationUsage: app.NewConversationUsage(v),
 		RunUsage: app.NewRunUsage(v), ListRequests: app.NewListRequests(v),
 	})
+	return mux
 }
 
 // serve sends GET target as owner; an empty owner sends no Principal.
@@ -105,12 +107,12 @@ func TestOwnerIsolation(t *testing.T) {
 		path   []string
 		want   float64 // owner a's value; owner b's is 1000 times it
 	}{
-		{"/api/usage/stats?" + dayRange, []string{"hours", "tokens", "input"}, 1},
-		{"/api/usage/trees/t1", []string{"models", "tokens", "input"}, 1},
-		{"/api/usage/runs/r1", []string{"tokens", "input"}, 1},
-		{"/api/usage/runs/r1?scope=lineage", []string{"tokens", "input"}, 2},
-		{"/api/usage/runs/r1?scope=subtree", []string{"tokens", "input"}, 3},
-		{"/api/usage/requests?" + dayRange, []string{"requests", "usage", "input"}, 1},
+		{"/usage/stats?" + dayRange, []string{"hours", "tokens", "input"}, 1},
+		{"/usage/trees/t1", []string{"models", "tokens", "input"}, 1},
+		{"/usage/runs/r1", []string{"tokens", "input"}, 1},
+		{"/usage/runs/r1?scope=lineage", []string{"tokens", "input"}, 2},
+		{"/usage/runs/r1?scope=subtree", []string{"tokens", "input"}, 3},
+		{"/usage/requests?" + dayRange, []string{"requests", "usage", "input"}, 1},
 	} {
 		for owner, scale := range map[kernel.OwnerID]float64{"o-a": 1, "o-b": 1000} {
 			code, body := serve(t, h, owner, tc.target)
@@ -123,7 +125,7 @@ func TestOwnerIsolation(t *testing.T) {
 		}
 	}
 	// An owner with no data sees empty results, not another owner's.
-	code, body := serve(t, h, "o-none", "/api/usage/requests?"+dayRange)
+	code, body := serve(t, h, "o-none", "/usage/requests?"+dayRange)
 	if code != http.StatusOK || len(body["requests"].([]any)) != 0 {
 		t.Fatalf("requests of o-none = %d %v", code, body)
 	}
@@ -133,7 +135,7 @@ func TestRequestsPaging(t *testing.T) {
 	v := fixture()
 	h := handler(v)
 	var ids []string
-	target := "/api/usage/requests?" + dayRange + "&limit=2&purpose=run&tree=t1&run=r1"
+	target := "/usage/requests?" + dayRange + "&limit=2&purpose=run&tree=t1&run=r1"
 	for range 3 {
 		code, body := serve(t, h, "o-a", target)
 		if code != http.StatusOK {
@@ -146,7 +148,7 @@ func TestRequestsPaging(t *testing.T) {
 		if next == "" {
 			break
 		}
-		target = "/api/usage/requests?" + dayRange + "&limit=2&cursor=" + next
+		target = "/usage/requests?" + dayRange + "&limit=2&cursor=" + next
 	}
 	if want := []string{"q1-o-a", "q2-o-a", "q3-o-a"}; len(ids) != 3 || ids[0] != want[0] || ids[2] != want[2] {
 		t.Fatalf("paged ids = %v, want %v", ids, want)
@@ -154,7 +156,7 @@ func TestRequestsPaging(t *testing.T) {
 	if f := v.lastFilter; f.Purpose != "" || f.TreeID != "" {
 		t.Fatalf("second page filter = %+v, want only the range", f)
 	}
-	_, _ = serve(t, h, "o-a", "/api/usage/requests?"+dayRange+"&purpose=run&tree=t1&run=r1")
+	_, _ = serve(t, h, "o-a", "/usage/requests?"+dayRange+"&purpose=run&tree=t1&run=r1")
 	if f := v.lastFilter; f.Purpose != "run" || f.TreeID != "t1" || f.RunID != "r1" || !f.From.Equal(h0.Add(-time.Hour)) {
 		t.Fatalf("filter = %+v", f)
 	}
@@ -171,17 +173,17 @@ func TestErrors(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"no principal", fixture(), "", "/api/usage/trees/t1", http.StatusUnauthorized, "unauthorized"},
-		{"missing from", fixture(), "o-a", "/api/usage/stats?to=2026-10-30T10:00:00Z", http.StatusBadRequest, "bad_request"},
-		{"stats off the hour", fixture(), "o-a", "/api/usage/stats?from=2026-10-30T09:30:00Z&to=2026-10-30T10:00:00Z",
+		{"no principal", fixture(), "", "/usage/trees/t1", http.StatusUnauthorized, "unauthorized"},
+		{"missing from", fixture(), "o-a", "/usage/stats?to=2026-10-30T10:00:00Z", http.StatusBadRequest, "bad_request"},
+		{"stats off the hour", fixture(), "o-a", "/usage/stats?from=2026-10-30T09:30:00Z&to=2026-10-30T10:00:00Z",
 			http.StatusBadRequest, "invalid_query"},
-		{"unknown scope", fixture(), "o-a", "/api/usage/runs/r1?scope=all", http.StatusBadRequest, "invalid_query"},
-		{"bad run id", fixture(), "o-a", "/api/usage/runs/r:1", http.StatusBadRequest, "bad_request"},
-		{"bad tree filter", fixture(), "o-a", "/api/usage/requests?" + dayRange + "&tree=a/b", http.StatusBadRequest, "bad_request"},
-		{"bad cursor", fixture(), "o-a", "/api/usage/requests?" + dayRange + "&cursor=!!", http.StatusBadRequest, "bad_request"},
-		{"limit over max", fixture(), "o-a", "/api/usage/requests?" + dayRange + "&limit=201", http.StatusBadRequest, "invalid_query"},
-		{"limit not a number", fixture(), "o-a", "/api/usage/requests?" + dayRange + "&limit=x", http.StatusBadRequest, "bad_request"},
-		{"storage failure", failing, "o-a", "/api/usage/trees/t1", http.StatusInternalServerError, "internal"},
+		{"unknown scope", fixture(), "o-a", "/usage/runs/r1?scope=all", http.StatusBadRequest, "invalid_query"},
+		{"bad run id", fixture(), "o-a", "/usage/runs/r:1", http.StatusBadRequest, "bad_request"},
+		{"bad tree filter", fixture(), "o-a", "/usage/requests?" + dayRange + "&tree=a/b", http.StatusBadRequest, "bad_request"},
+		{"bad cursor", fixture(), "o-a", "/usage/requests?" + dayRange + "&cursor=!!", http.StatusBadRequest, "bad_request"},
+		{"limit over max", fixture(), "o-a", "/usage/requests?" + dayRange + "&limit=201", http.StatusBadRequest, "invalid_query"},
+		{"limit not a number", fixture(), "o-a", "/usage/requests?" + dayRange + "&limit=x", http.StatusBadRequest, "bad_request"},
+		{"storage failure", failing, "o-a", "/usage/trees/t1", http.StatusInternalServerError, "internal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, body := serve(t, handler(tc.v), tc.owner, tc.target)
@@ -198,7 +200,7 @@ func TestUnknownUsageIsNull(t *testing.T) {
 	d := v.data["o-a"]
 	d.requests[0].Usage = domain.TokenUsage{}
 	v.data["o-a"] = d
-	_, body := serve(t, handler(v), "o-a", "/api/usage/requests?"+dayRange)
+	_, body := serve(t, handler(v), "o-a", "/usage/requests?"+dayRange)
 	rows := body["requests"].([]any)
 	if u, ok := rows[0].(map[string]any)["usage"]; !ok || u != nil {
 		t.Fatalf("unknown usage = %v (present %v), want null", u, ok)

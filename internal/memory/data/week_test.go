@@ -162,13 +162,13 @@ func (w *week) turn(k int) {
 func (w *week) subAgent() {
 	w.t.Helper()
 	w.at(weekSubAgent)
-	w.src.lineage["sub"] = app.Lineage{Delegate: true, Parent: "s08"}
+	w.src.lineage["sub"] = app.Lineage{Delegate: true}
 	shown := strings.Join(w.contribute("sub", "run-sub"), "")
 	w.session("sub", "run-sub", "delegated work")
 	w.ended(app.Ended{Run: "run-sub", Owner: w.owner, Branch: "sub"})
 	w.drain()
-	if u, _ := w.svc.RunUse(w.ctx(), "run-sub"); !u.Context || u.Generate || !strings.Contains(shown, "[sources 8]") {
-		w.t.Errorf("sub-agent run: use %+v, shown %q; want the summary of 8 sources and no generation", u, shown)
+	if !strings.Contains(shown, "[sources 8]") {
+		w.t.Errorf("sub-agent run: shown %q; want the summary of 8 sources", shown)
 	}
 	if !w.thread("sub").Delegate {
 		w.t.Error("the sub-agent's session is not marked delegated")

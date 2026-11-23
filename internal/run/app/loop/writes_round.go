@@ -10,6 +10,7 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
 	"github.com/mochyai/mochy/internal/agui"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -97,6 +98,16 @@ func (c *Writes) appendNodes(ctx context.Context, l *actapp.Listing, w Write, no
 // between the claimable batch and p, an item withdrawn or already claimed,
 // is ErrInputsChanged.
 func (c *Writes) ClaimInputs(ctx context.Context, w Write, p domain.ClaimPlan, contrib []wire.Node) (Claimed, error) {
+	return c.CommitBoundary(ctx, w, p, contrib, nil)
+}
+
+// CommitBoundary claims the items p planned at a round boundary (or asserts
+// that the claimable batch is empty when p.Items is empty), persists any new
+// CAS tool snapshots, appends delivered user nodes followed by extra nodes
+// (Epoch/Delta, FileNotice, TodoReminder), and flushes the stream in one
+// fenced CutTx. Any change to the claimable inbox batch returns
+// ErrInputsChanged.
+func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan, extra []wire.Node, snaps []wire.ToolSnapshot) (Claimed, error) {
 	var out Claimed
 	err := c.commit(ctx, w, false, func(ctx context.Context, r *roundTx) error {
 		items, err := inboxapp.ClaimIn(ctx, c.s.inbox(r.l), w.Branch, w.Ref.Run, inboxdomain.RoundBoundary)
@@ -117,7 +128,7 @@ func (c *Writes) ClaimInputs(ctx context.Context, w Write, p domain.ClaimPlan, c
 		for i := range nodes {
 			nodes[i].Timing.Body = wire.ContentSpan{Start: at, End: at}
 		}
-		nodes = append(nodes, contrib...)
+		nodes = append(nodes, extra...)
 		// After the tool results the stream already holds, and cut with
 		// them in this Tx.
 		markContinuesRun(nodes)
@@ -127,9 +138,18 @@ func (c *Writes) ClaimInputs(ctx context.Context, w Write, p domain.ClaimPlan, c
 		if err := r.cut(ctx); err != nil {
 			return err
 		}
-		out.Nodes = nodes
-		out.Head, err = c.appendNodes(ctx, r.l, w, nodes)
-		return err
+		if len(snaps) > 0 {
+			if err := convapp.PutSnapshots(ctx, c.s.conv(r.l), snaps, c.s.Clock.Now()); err != nil {
+				return err
+			}
+		}
+		head, err := c.appendNodes(ctx, r.l, w, nodes)
+		if err != nil {
+			return err
+		}
+		committed := Claimed{Head: head, Nodes: nodes}
+		r.tx.OnCommit(func() { out = committed })
+		return nil
 	})
 	if err != nil {
 		return Claimed{}, err

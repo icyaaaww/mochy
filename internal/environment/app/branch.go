@@ -40,17 +40,42 @@ func changeBranch(ctx context.Context, r BranchEnvRepo, p kernel.Principal, b ke
 	})
 }
 
-// GetBranchEnv returns p's view of branch b.
-type GetBranchEnv struct{ branches BranchEnvRepo }
+// GetBranchEnv returns p's view of branch b. When given Machines it filters
+// revoked, reassigned, or unknown machines out of Mounts so callers see only
+// mounts p may still use.
+type GetBranchEnv struct {
+	branches BranchEnvRepo
+	machines Machines
+}
 
-func NewGetBranchEnv(r Repos) *GetBranchEnv { return &GetBranchEnv{branches: r.Branches} }
+func NewGetBranchEnv(r Repos, ms ...Machines) *GetBranchEnv {
+	var m Machines
+	if len(ms) > 0 {
+		m = ms[0]
+	}
+	return &GetBranchEnv{branches: r.Branches, machines: m}
+}
 
 func (u *GetBranchEnv) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID) (domain.BranchEnvSnapshot, error) {
 	e, _, err := ownBranch(ctx, u.branches, p, b)
 	if err != nil {
 		return domain.BranchEnvSnapshot{}, err
 	}
-	return e.Snapshot(), nil
+	s := e.Snapshot()
+	if u.machines == nil || len(s.Mounts) == 0 {
+		return s, nil
+	}
+	var active []domain.Mount
+	for _, m := range s.Mounts {
+		if _, err := ownedMachine(ctx, u.machines, p, m.Machine); errors.Is(err, domain.ErrForeignOwner) {
+			continue
+		} else if err != nil {
+			return domain.BranchEnvSnapshot{}, err
+		}
+		active = append(active, m)
+	}
+	s.Mounts = active
+	return s, nil
 }
 
 // SetFocus sets branch b's focus: a mounted machine, or None.
@@ -96,7 +121,7 @@ func (u *MountMachine) Do(ctx context.Context, p kernel.Principal, b kernel.Bran
 	})
 }
 
-// DetachMount unmounts a machine from branch b; a focus on it becomes None.
+// DetachMount unmounts a machine from branch b; a focus on it is kept.
 type DetachMount struct{ branches BranchEnvRepo }
 
 func NewDetachMount(r Repos) *DetachMount { return &DetachMount{branches: r.Branches} }
@@ -104,6 +129,23 @@ func NewDetachMount(r Repos) *DetachMount { return &DetachMount{branches: r.Bran
 func (u *DetachMount) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID, m kernel.MachineID) error {
 	return changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
 		return true, e.Detach(m)
+	})
+}
+
+// Clear unmounts whichever machine branch b currently mounts; when none is
+// mounted it is a no-op with no store write. Any focus is kept.
+func (u *DetachMount) Clear(ctx context.Context, p kernel.Principal, b kernel.BranchID) error {
+	return changeBranch(ctx, u.branches, p, b, func(e *domain.BranchEnv) (bool, error) {
+		ms := e.Mounts()
+		if len(ms) == 0 {
+			return false, nil
+		}
+		for _, m := range ms {
+			if err := e.Detach(m.Machine); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
 	})
 }
 
@@ -171,7 +213,11 @@ func (u *SessionMachine) Set(ctx context.Context, p kernel.Principal, b kernel.B
 
 // owned is p's machine m; any other is ErrForeignOwner.
 func (u *SessionMachine) owned(ctx context.Context, p kernel.Principal, m kernel.MachineID) (domain.MachineInfo, error) {
-	info, err := machineInfo(ctx, u.machines, m)
+	return ownedMachine(ctx, u.machines, p, m)
+}
+
+func ownedMachine(ctx context.Context, ms Machines, p kernel.Principal, m kernel.MachineID) (domain.MachineInfo, error) {
+	info, err := machineInfo(ctx, ms, m)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return info, domain.ErrForeignOwner

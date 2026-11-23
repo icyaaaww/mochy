@@ -11,14 +11,11 @@ import (
 )
 
 // GroupSkills is the group of skill tools: a run gets it when its selection
-// pins at least one skill, not by naming the group.
+// names at least one skill, not by naming the group.
 const GroupSkills = "skills"
 
-// WorldCaps are configuration facts of one round, never online state. FS
-// and Process come from the round's World and its Capabilities, Web from
-// whether a search backend is configured, Files from whether the cloud
-// space is wired.
-type WorldCaps struct{ FS, Process, Web, Files bool }
+// ToolActivateSkill is the skill activation tool's model-facing name.
+const ToolActivateSkill = "activate_skill"
 
 // ToolSet is the tools of one round in model order (modelOrder), so the
 // same input always gives the same order and the prompt cache stays stable.
@@ -42,7 +39,7 @@ func (s ToolSet[I]) Lookup(name string) (Entry[I], bool) {
 // Selected reports whether sel chooses a tool with traits t: an EveryRun
 // tool always; otherwise its Modes are empty or hold sel.Mode, and its
 // group is selected, directly or through an old name in GroupAliases
-// (skill tools by any pin).
+// (skill tools when sel names at least one skill).
 func Selected(t tool.Traits, sel tool.Selection) bool {
 	if t.EveryRun {
 		return true
@@ -51,36 +48,9 @@ func Selected(t tool.Traits, sel tool.Selection) bool {
 		return false
 	}
 	if t.Group == GroupSkills {
-		return len(sel.SkillPins) > 0
+		return len(sel.Skills) > 0
 	}
 	return slices.Contains(ExpandGroups(sel.Groups), t.Group)
-}
-
-// RequireNeeds reports why a tool with traits t cannot run under caps, or
-// nil. A world satisfies Needs.World with either half; a missing half is
-// the provider's ErrUnsupported at call time.
-func RequireNeeds(t tool.Traits, caps WorldCaps) error {
-	switch {
-	case t.Needs.World && !caps.FS && !caps.Process:
-		return ErrNeedsWorld
-	case t.Needs.Web && !caps.Web:
-		return ErrWebUnavailable
-	case t.Needs.Files && !caps.Files:
-		return ErrNeedsWorld
-	}
-	return nil
-}
-
-// Select returns the tools sel chooses, ignoring Needs. Admission uses it so
-// a selected tool whose needs fail answers with its precise reason.
-func Select[I any](reg *Registry[I], sel tool.Selection) ToolSet[I] {
-	return collect(reg, sel, func(Entry[I]) bool { return true })
-}
-
-// Assemble returns the tools sel chooses whose Needs caps satisfies: the
-// set the model is shown.
-func Assemble[I any](reg *Registry[I], sel tool.Selection, caps WorldCaps) ToolSet[I] {
-	return collect(reg, sel, func(e Entry[I]) bool { return RequireNeeds(e.Traits, caps) == nil })
 }
 
 // GroupWeb is the web tools' group, which also brings the readers marked
@@ -116,14 +86,15 @@ var modelOrder = []slot{
 	{name: ToolCloudPull}, {name: ToolCloudPush}, {name: ToolCloudTree}, {name: "Agent"},
 	{name: ToolGetDownloadURL}, {name: ToolGetObjectInfo}, {name: ToolDeleteObject},
 	{name: "WebSearch"}, {name: "WebFetch"}, {name: "Read", viaWeb: true}, {name: "Grep", viaWeb: true},
-	{name: "activate_skill"},
+	{name: ToolActivateSkill},
 	{name: ToolTaskStop}, {name: ToolWriteStdin},
 	{name: "AskUserQuestion"},
 }
 
-// collect is the tools sel chooses, and the readers its web group brings,
-// that fit, in modelOrder.
-func collect[I any](reg *Registry[I], sel tool.Selection, fits func(Entry[I]) bool) ToolSet[I] {
+// Select returns the tools sel chooses, and the readers its web group brings,
+// in modelOrder. It ignores Needs: execution checks world availability at call
+// time.
+func Select[I any](reg *Registry[I], sel tool.Selection) ToolSet[I] {
 	all := reg.All()
 	web := slices.ContainsFunc(all, func(e Entry[I]) bool { return e.Traits.Group == GroupWeb && Selected(e.Traits, sel) })
 	type ranked struct {
@@ -134,7 +105,7 @@ func collect[I any](reg *Registry[I], sel tool.Selection, fits func(Entry[I]) bo
 	for _, e := range all {
 		direct := Selected(e.Traits, sel)
 		viaWeb := !direct && web && slices.Contains(modelOrder, slot{e.Name, true})
-		if (direct || viaWeb) && fits(e) {
+		if direct || viaWeb {
 			picked = append(picked, ranked{e, modelRank(slot{e.Name, viaWeb})})
 		}
 	}

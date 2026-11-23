@@ -12,13 +12,18 @@ import (
 // Promote writes updated over its base at baseVersion and deletes the
 // draft at draftVersion in one transaction; either CAS failing rolls both
 // back.
-func (s *Store) Promote(ctx context.Context, updated domain.Preset, baseVersion int64, owner kernel.OwnerID, tree kernel.TreeID, draftVersion int64) error {
-	return s.write(ctx, func(tx store.Tx) error {
+func (s *Store) Promote(ctx context.Context, updated domain.Preset, baseVersion int64, owner kernel.OwnerID, tree kernel.TreeID, draftVersion int64) (domain.Preset, error) {
+	var stored domain.Preset
+	err := s.write(ctx, func(tx store.Tx) error {
+		stored = domain.Preset{}
 		if err := s.endDraft(tx, owner, tree, draftVersion); err != nil {
 			return err
 		}
-		return s.replacePreset(tx, updated, baseVersion)
+		var err error
+		stored, err = s.replacePreset(tx, updated, baseVersion)
+		return err
 	})
+	return stored, err
 }
 
 // SaveAs creates created and deletes the draft at draftVersion in one

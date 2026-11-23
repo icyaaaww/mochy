@@ -253,7 +253,7 @@ func (p *proc) holds(id string) bool {
 }
 
 // useOnce is the model's first round on a computer: it focuses the
-// machine, which the present user approves.
+// machine.
 func useOnce(machine string) string {
 	return jsonArgs(map[string]any{"environment_id": machine})
 }

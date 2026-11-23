@@ -98,6 +98,8 @@ type AdmissionPlan struct {
 	// it, so the wake run that delivers it starts with it.
 	Config      domain.ConfigSnapshot
 	QueueIfBusy bool
+	// Mode is the inbox mode of a queued Message; empty defaults to NextCall.
+	Mode inboxdomain.Mode
 	// ToolCall is the parent's call a delegated Run answers; the parent's
 	// park admits it in a Tx fenced by the parent attempt's lease.
 	ToolCall domain.ToolCallID

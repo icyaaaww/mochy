@@ -26,8 +26,8 @@ func TestPersistedValuesRoundTrip(t *testing.T) {
 	}{
 		{"deferred", &Deferred{Kind: DeferBackground, Exec: "e1", Pos: Pos{Path: "n1", Round: 2, Index: 1}, Handle: []byte("h")},
 			`{"kind":"background","exec":"e1","pos":{"Path":"n1","Round":2,"Index":1},"handle":"aA=="}`},
-		{"selection", &Selection{Mode: "agent", Groups: []string{"fs"}, SkillPins: map[string]string{"s": "p"}},
-			`{"mode":"agent","groups":["fs"],"skill_pins":{"s":"p"}}`},
+		{"selection", &Selection{Mode: "agent", Groups: []string{"fs"}, Skills: []string{"s"}},
+			`{"mode":"agent","groups":["fs"],"skills":["s"]}`},
 		{"progress", &Progress{Done: 1, Total: 2, Bytes: 3}, `{"done":1,"total":2,"bytes":3,"total_bytes":0}`},
 		{"spill", &SpillRef{Path: "/tmp/x", Bytes: 9}, `{"path":"/tmp/x","bytes":9}`},
 	}

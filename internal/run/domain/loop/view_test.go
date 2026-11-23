@@ -141,3 +141,28 @@ func TestFoldIncomplete(t *testing.T) {
 		})
 	}
 }
+
+func TestFoldContextMetadataNodesAreNeutral(t *testing.T) {
+	ep := wire.Node{
+		ID:           "e1",
+		Role:         wire.RoleInjection,
+		Origin:       wire.Origin{Run: "r"},
+		ContextEpoch: &wire.ContextEpoch{InstructionsHash: wire.InstructionsHash("")},
+	}
+	dl := wire.Node{
+		ID:           "d1",
+		Role:         wire.RoleInjection,
+		Origin:       wire.Origin{Run: "r"},
+		ContextDelta: &wire.ContextDelta{DisableTools: []string{"Bash"}},
+	}
+	v, err := Fold("r", []wire.Entry{user("u"), ep, dl})
+	if err != nil {
+		t.Fatalf("Fold: %v", err)
+	}
+	if v.LastNode != "u" || v.LastRole != wire.RoleUser || !v.First() {
+		t.Fatalf("context metadata mutated view: %+v", v)
+	}
+	if _, err := Fold("r", []wire.Entry{user("u"), asst("a", "r", "x"), ep}); !errors.Is(err, ErrMalformedHistory) {
+		t.Fatalf("epoch after open call = %v, want ErrMalformedHistory", err)
+	}
+}

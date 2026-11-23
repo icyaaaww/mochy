@@ -70,6 +70,10 @@ type ModelConfig struct {
 	// Output, when set, constrains the reply to one strict JSON schema.
 	Effort string
 	Output *OutputSchema
+	// Search, when set, attaches the format's built-in search to the
+	// request (domain.FormatTraits.Search) and has the client report what
+	// it found on the reply (SearchFoundExtra).
+	Search *SearchRequest
 }
 
 // OutputSchema is a strict reply schema. Formats that label the schema on
@@ -117,15 +121,21 @@ type CallSpec struct {
 	Branch            kernel.BranchID
 	Run, Root, Parent kernel.RunID
 	RunExec           kernel.ExecID
-	Lease             kernel.LeaseRef
-	Admit             string
-	Purpose           string
-	Model             domain.ModelID
-	Thinking          kernel.ThinkingLevel
+	// Lease yields the call's current fence token (a static kernel.LeaseRef
+	// or a live kernel.LeaseSource whose generation advances across a
+	// foreground-to-background handoff).
+	Lease    kernel.LeaseSource
+	Admit    string
+	Purpose  string
+	Model    domain.ModelID
+	Thinking kernel.ThinkingLevel
 	// Effort and Output are the internal call's request parameters
 	// (ModelConfig); a run's calls leave them unset.
 	Effort string
 	Output *OutputSchema
+	// Search makes the call a search (Router.Search): only candidates whose
+	// format can search are tried, and each request carries it.
+	Search *SearchRequest
 	// Notices, when set, hears each retry of a call on its channel and
 	// each move to another channel. RetrySlowTTFT may fire from the
 	// first-frame timer goroutine while Stream waits for the first output

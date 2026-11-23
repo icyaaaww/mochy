@@ -55,7 +55,7 @@ func TestForRunChatPreset(t *testing.T) {
 			t.Fatal(err)
 		}
 		if rc.Mode != domain.ModeChat || cfg.Source.ID != "" || cfg.Instructions != "saved prompt" || cfg.Model != "m1" ||
-			cfg.Thinking != c.thinking || len(cfg.ToolGroups) != 0 || len(cfg.Skills) != 0 {
+			cfg.Thinking != c.thinking || len(cfg.ToolGroups) != 0 || len(cfg.SkillNames) != 0 {
 			t.Fatalf("%+v: config = %+v", c.sel, cfg)
 		}
 	}

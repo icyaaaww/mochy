@@ -39,28 +39,46 @@ func (s *Service) Generate(ctx context.Context, in workapp.AttemptInput) workdom
 	if err != nil {
 		return invalid
 	}
+	var (
+		th    Thread
+		known bool
+		cur   bool
+	)
+	if err := s.read(ctx, func(r StateRepo) (err error) {
+		th, known, cur = Thread{}, false, false
+		if th, known, err = r.Thread(t.Owner, t.Branch); err != nil {
+			return err
+		}
+		cur, err = current(r, t)
+		return err
+	}); err != nil {
+		return fail(err)
+	}
 	var nodes []wire.Node
 	if t.Wake || s.cfg.DisableOnExternalContext {
 		if nodes, err = s.runNodes(ctx, t); err != nil && !errors.Is(err, ErrSourceGone) {
 			return fail(err)
 		}
 	}
-	if s.cfg.DisableOnExternalContext && external(nodes) {
+	pollute := s.cfg.DisableOnExternalContext && external(nodes)
+	wantGenerate := t.Generate && cur && (!t.Wake || userTurn(nodes))
+	if !pollute && !wantGenerate {
+		return succeeded
+	}
+	if !known {
+		th, err = s.ensureThread(ctx, t.Owner, "", t.Branch)
+		if err != nil && !errors.Is(err, ErrSourceGone) {
+			return fail(err)
+		}
+		known = err == nil
+	}
+	if pollute {
 		if err := s.QueueIfSelected(ctx, t.Owner, t.Branch); err != nil {
 			return fail(err)
 		}
+		th.Mode = ModePolluted
 	}
-	if !t.Generate || t.Wake && !userTurn(nodes) {
-		return succeeded
-	}
-	var cur bool
-	if err := s.read(ctx, func(r StateRepo) (err error) {
-		cur, err = current(r, t)
-		return err
-	}); err != nil {
-		return fail(err)
-	}
-	if !cur {
+	if !wantGenerate || !known || th.Mode != ModeEnabled || th.Delegate {
 		return succeeded
 	}
 	s.prepare(ctx, t)
@@ -150,52 +168,87 @@ func (s *Service) candidates(ctx context.Context, t Task) []Activity {
 	return out
 }
 
+// needThreadsError aborts admit's write Tx when up to room highest-priority
+// candidates have no memory_threads row yet so their lineage can be resolved
+// outside the write lock (avoiding nested Tx on SQLite and bounding work to
+// available room instead of scanning all candidates).
+type needThreadsError struct{ branches []kernel.BranchID }
+
+func (needThreadsError) Error() string { return "memory: resolve candidate lineage" }
+
 // admit queues stage-1 jobs under the user lock: candidates newest first,
 // skipping a session not enabled for memory, with a live job or with no
 // newer watermark, until the owner holds the running cap of live jobs
 // (queued ones count, so retries never exceed it). A session memory has
-// not met, an imported one, gets its row in the deployment's mode. Then it
-// asks ensurePhase2, so a trigger that queues none queues the
+// not met (an imported root or an uncompacted fork) resolves its lineage
+// lazily outside the write Tx only while room > 0 and epoch is current, so
+// forks inherit any ancestor restriction while roots take the deployment's
+// mode. Then it asks ensurePhase2, so a trigger that queues none queues the
 // consolidation.
 func (s *Service) admit(ctx context.Context, t Task, candidates []Activity) error {
-	return s.inTx(ctx, t.Owner, func(tx store.Tx, r StateRepo) error {
-		if cur, err := current(r, t); err != nil || !cur {
-			return err
-		}
-		cur := Task{Owner: t.Owner, Epoch: t.Epoch, Model: t.Model}
-		live, err := s.liveStage1(ctx, tx, r, cur, "")
-		if err != nil {
-			return err
-		}
-		room := s.cfg.MaxRolloutsPerStartup - len(live)
-		for _, c := range candidates {
-			if room <= 0 {
-				break
+	gone := map[kernel.BranchID]bool{}
+	for {
+		err := s.inTx(ctx, t.Owner, func(tx store.Tx, r StateRepo) error {
+			if cur, err := current(r, t); err != nil || !cur {
+				return err
 			}
-			th, ok, err := r.Thread(t.Owner, c.Branch)
-			if err == nil && !ok {
-				th, err = r.AddThread(Thread{Owner: t.Owner, Branch: c.Branch, Mode: s.newMode()})
-			}
+			cur := Task{Owner: t.Owner, Epoch: t.Epoch, Model: t.Model}
+			live, err := s.liveStage1(ctx, tx, r, cur, "")
 			if err != nil {
 				return err
 			}
-			watermark := c.At.Unix()
-			w, done, err := r.Watermark(t.Owner, th.Source)
-			if err != nil {
-				return err
+			room := s.cfg.MaxRolloutsPerStartup - len(live)
+			var missing []kernel.BranchID
+			for _, c := range candidates {
+				if room <= 0 || len(missing) >= room {
+					break
+				}
+				if gone[c.Branch] {
+					continue
+				}
+				th, ok, err := r.Thread(t.Owner, c.Branch)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					missing = append(missing, c.Branch)
+					continue
+				}
+				if len(missing) > 0 {
+					continue
+				}
+				watermark := c.At.Unix()
+				w, done, err := r.Watermark(t.Owner, th.Source)
+				if err != nil {
+					return err
+				}
+				if th.Mode != ModeEnabled || th.Delegate || live[th.Source] || done && w >= watermark {
+					continue
+				}
+				job := cur
+				job.Branch, job.Thread, job.Watermark = c.Branch, th.Source, watermark
+				if err := s.enqueue(ctx, tx, KindStage1, stage1Key(t.Owner, t.Epoch, th.Source), job, time.Time{}); err != nil {
+					return err
+				}
+				room--
 			}
-			if th.Mode != ModeEnabled || th.Delegate || live[th.Source] || done && w >= watermark {
-				continue
+			if len(missing) > 0 {
+				return needThreadsError{branches: missing}
 			}
-			job := cur
-			job.Branch, job.Thread, job.Watermark = c.Branch, th.Source, watermark
-			if err := s.enqueue(ctx, tx, KindStage1, stage1Key(t.Owner, t.Epoch, th.Source), job, time.Time{}); err != nil {
-				return err
-			}
-			room--
+			return s.ensurePhase2(ctx, tx, r, cur, "")
+		})
+		var need needThreadsError
+		if !errors.As(err, &need) {
+			return err
 		}
-		return s.ensurePhase2(ctx, tx, r, cur, "")
-	})
+		for _, b := range need.branches {
+			if _, err := s.ensureThread(ctx, t.Owner, "", b); errors.Is(err, ErrSourceGone) {
+				gone[b] = true
+			} else if err != nil {
+				return err
+			}
+		}
+	}
 }
 
 // newMode is the mode of a session memory meets for the first time: new

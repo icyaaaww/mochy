@@ -118,17 +118,17 @@ func (p *compatProc) configureModel(up *fakeoai.Server, in []string) {
 		ID      string `json:"id"`
 		Version int    `json:"version"`
 	}
-	p.call(http.MethodPost, "/channels", map[string]any{"name": "fake", "base_url": up.URL(), "format": "openai",
+	p.call(http.MethodPost, "/api/channels", map[string]any{"name": "fake", "base_url": up.URL(), "format": "openai",
 		"location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "sk-compat"}}, http.StatusCreated, &ch)
-	p.call(http.MethodPost, "/catalog", map[string]any{"name": "Fake", "capabilities": map[string]any{
+	p.call(http.MethodPost, "/api/catalog", map[string]any{"name": "Fake", "capabilities": map[string]any{
 		"in": in, "out": []string{"text"},
 		"context_window": 128000, "max_output": 8192}}, http.StatusCreated, &m)
-	p.call(http.MethodPost, "/catalog/"+m.ID+"/bind", map[string]any{"version": m.Version, "channel": ch.ID,
+	p.call(http.MethodPost, "/api/catalog/"+m.ID+"/bind", map[string]any{"version": m.Version, "channel": ch.ID,
 		"upstream": "fake-model"}, http.StatusOK, &p.model)
 	var a struct {
 		ID string `json:"id"`
 	}
-	p.call(http.MethodPost, "/agents", map[string]any{"id": "compat", "spec": map[string]any{"name": "compat",
+	p.call(http.MethodPost, "/api/agents", map[string]any{"id": "compat", "spec": map[string]any{"name": "compat",
 		"instructions": "test", "model": m.ID, "mode": "chat", "tool_groups": []string{}, "skills": []string{}}},
 		http.StatusCreated, &a)
 	p.agent = a.ID
@@ -147,9 +147,9 @@ func (p *compatProc) addChannelServing(up *fakeoai.Server, name, upstream string
 	var ch struct {
 		ID string `json:"id"`
 	}
-	p.call(http.MethodPost, "/channels", map[string]any{"name": name, "base_url": up.URL(), "format": "openai",
+	p.call(http.MethodPost, "/api/channels", map[string]any{"name": name, "base_url": up.URL(), "format": "openai",
 		"location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "sk-" + name}}, http.StatusCreated, &ch)
-	p.call(http.MethodPost, "/catalog/"+p.model.ID+"/bind", map[string]any{"version": p.model.Version, "channel": ch.ID,
+	p.call(http.MethodPost, "/api/catalog/"+p.model.ID+"/bind", map[string]any{"version": p.model.Version, "channel": ch.ID,
 		"upstream": upstream}, http.StatusOK, &p.model)
 }
 

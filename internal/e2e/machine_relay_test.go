@@ -58,7 +58,7 @@ func computerAgent(s *proc, url, machine string) string {
 	var ch struct {
 		ID string `json:"id"`
 	}
-	s.call(http.MethodPost, "/channels", map[string]any{
+	s.call(http.MethodPost, "/api/channels", map[string]any{
 		"name": "home", "base_url": url, "format": "openai",
 		"location": map[string]any{"kind": "machine", "machine_id": machine}, "key": map[string]any{"plain": "sk-home"},
 	}, http.StatusCreated, &ch)
@@ -66,14 +66,14 @@ func computerAgent(s *proc, url, machine string) string {
 		ID      string `json:"id"`
 		Version int    `json:"version"`
 	}
-	s.call(http.MethodPost, "/catalog", map[string]any{"name": "Home", "capabilities": map[string]any{
+	s.call(http.MethodPost, "/api/catalog", map[string]any{"name": "Home", "capabilities": map[string]any{
 		"in": []string{"text"}, "out": []string{"text"}, "context_window": 128000, "max_output": 8192}}, http.StatusCreated, &m)
-	s.call(http.MethodPost, "/catalog/"+m.ID+"/bind", map[string]any{"version": m.Version, "channel": ch.ID, "upstream": upstreamModel},
+	s.call(http.MethodPost, "/api/catalog/"+m.ID+"/bind", map[string]any{"version": m.Version, "channel": ch.ID, "upstream": upstreamModel},
 		http.StatusOK, nil)
 	var a struct {
 		ID string `json:"id"`
 	}
-	s.call(http.MethodPost, "/agents", map[string]any{"id": "home", "spec": map[string]any{"name": "home",
+	s.call(http.MethodPost, "/api/agents", map[string]any{"id": "home", "spec": map[string]any{"name": "home",
 		"instructions": "You are a test agent.", "model": m.ID, "mode": "chat", "tool_groups": []string{}, "skills": []string{}}},
 		http.StatusCreated, &a)
 	return a.ID

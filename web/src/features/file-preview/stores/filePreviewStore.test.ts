@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFilePreviewStore, MAX_TEXT_BYTES, TEXT_CHUNK_BYTES } from './filePreviewStore'
 import type { PreviewFile } from '../types'
-import { fetchPreviewBlob, fetchPreviewRange } from '../api/filePreviewApi'
+import { fetchCloudDownloadUrl, fetchPreviewBlob, fetchPreviewRange } from '../api/filePreviewApi'
+import { hostUi } from '@/shared/services/hostUi'
+
+const hostApi = vi.hoisted(() => ({ saveOnHost: vi.fn(), openOnHost: vi.fn(), getHostUi: vi.fn() }))
+vi.mock('@/shared/api/hostUiApi', () => hostApi)
 
 vi.mock('../api/filePreviewApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/filePreviewApi')>()
@@ -9,6 +13,7 @@ vi.mock('../api/filePreviewApi', async (importOriginal) => {
     ...actual,
     fetchPreviewRange: vi.fn(),
     fetchPreviewBlob: vi.fn(),
+    fetchCloudDownloadUrl: vi.fn(),
     buildPreviewContentUrl: vi.fn(() => '/protected.pdf'),
   }
 })
@@ -126,5 +131,43 @@ describe('file preview store', () => {
 
     expect(store.contentUrl).toBe('')
     expect(store.errorCode).toBe('forbidden')
+  })
+  it("has the server keep a downloaded file in its host's downloads folder", async () => {
+    const blob = new Blob(['data'], { type: 'text/plain' })
+    vi.mocked(fetchPreviewBlob).mockResolvedValue(blob)
+    hostApi.saveOnHost.mockReset().mockResolvedValue(undefined)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const store = useFilePreviewStore()
+    store.currentFile = { ...textFile(4), source: 'container', containerId: 'c-1' }
+    hostUi.available = true
+    try {
+      await store.download()
+      expect(hostApi.saveOnHost).toHaveBeenCalledWith('notes.txt', blob)
+      expect(click).not.toHaveBeenCalled()
+      hostApi.saveOnHost.mockRejectedValueOnce(new Error('disk full'))
+      await expect(store.download()).rejects.toThrow('disk full')
+    } finally {
+      hostUi.available = false
+    }
+    await store.download()
+    expect(click).toHaveBeenCalledOnce()
+    expect(hostApi.saveOnHost).toHaveBeenCalledTimes(2)
+    click.mockRestore()
+  })
+  it("hands a cloud-space file's signed URL to the host's browser", async () => {
+    vi.mocked(fetchCloudDownloadUrl).mockResolvedValue('http://127.0.0.1:2000/blob/f?sig=1')
+    hostApi.openOnHost.mockReset().mockResolvedValue(undefined)
+    hostApi.saveOnHost.mockReset()
+    const store = useFilePreviewStore()
+    store.currentFile = textFile(4)
+    hostUi.available = true
+    try {
+      await store.download()
+    } finally {
+      hostUi.available = false
+    }
+    expect(hostApi.openOnHost).toHaveBeenCalledWith('http://127.0.0.1:2000/blob/f?sig=1')
+    expect(fetchPreviewBlob).not.toHaveBeenCalled()
+    expect(hostApi.saveOnHost).not.toHaveBeenCalled()
   })
 })

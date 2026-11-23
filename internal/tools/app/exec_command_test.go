@@ -609,13 +609,13 @@ func (scratchWorld) Ref() execenv.Ref { return execenv.Ref{} }
 // toolInfo is the registered description of name.
 func toolInfo(t *testing.T, e shellEnv, name string) toolEntryInfo {
 	t.Helper()
-	tools, _ := e.cat.Describe(allGroups)
-	for _, tl := range tools {
-		info, err := tl.Info(testCtx(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Name == name {
+	snaps, _ := e.cat.Select(owner, allGroups)
+	for _, s := range snaps {
+		if s.Name == name {
+			info, err := toolrt.ToolInfoOf(s)
+			if err != nil {
+				t.Fatal(err)
+			}
 			return toolEntryInfo{info.Desc, info.ParamsOneOf}
 		}
 	}

@@ -16,13 +16,10 @@ type InputItem struct {
 	Seq kernel.Seq
 }
 
-// ClaimPlan is the items one round boundary claims, in Seq order. First
-// marks a claim at the run's first boundary, where the injectors
-// contribute; it may claim no item. What waited for a new run was moved
-// into history by the run's admission.
+// ClaimPlan is the items one round boundary claims, in Seq order. What
+// waited for a new run was moved into history by the run's admission.
 type ClaimPlan struct {
 	Items []InputItem
-	First bool
 }
 
 // StepInput is what an attempt knows that is not a fact of the branch.
@@ -30,9 +27,8 @@ type ClaimPlan struct {
 // attempt starts with none. LastStop and LastFinish are the stop and the
 // provider's finish reason of this attempt's last round. EmptyTurn: the
 // model's last response held nothing and was not committed; LastStop is
-// then that response's stop. Injected: this attempt has consulted the
-// injectors for the run's first boundary. Overflow: the attempt's last
-// request was refused as too long, nothing of it shown or committed.
+// then that response's stop. Overflow: the attempt's last request was
+// refused as too long, nothing of it shown or committed.
 type StepInput struct {
 	Pending       []InputItem
 	Dispatched    map[CallKey]bool
@@ -40,7 +36,6 @@ type StepInput struct {
 	LastStop      StopReason
 	LastFinish    string
 	EmptyTurn     bool
-	Injected      bool
 	Overflow      *Overflow
 }
 
@@ -72,8 +67,7 @@ type Step struct {
 // undispatched (docs-3#8). Open calls park the attempt only once
 // every one of them has been dispatched by it (D-al-15); otherwise the
 // undispatched ones are dispatched first. Inputs are claimed only with no
-// open call (D-al-3); the run's first boundary claims, with no item, so
-// that the injectors contribute once per run. An empty response cut short
+// open call (D-al-3) when pending items are waiting. An empty response cut short
 // by its finish reason fails like a cut round, anchored on the last node
 // (code:chat persistRound). A request refused as too long compacts the
 // path and calls again, or, with nothing to compact, fails the run as a
@@ -112,11 +106,8 @@ func NextStep(v AttemptView, in StepInput) Step {
 	if in.EmptyTurn || v.LastRole == wire.RoleAssistant && v.LastRun == v.Run {
 		return Step{Kind: StepFinish, Outcome: AttemptOutcome{Kind: OutcomeDone, Stop: in.LastStop}}
 	}
-	first := v.First()
-	if (len(in.Pending) > 0 || first && !in.Injected) && v.Budget() > 0 {
-		p := PlanClaim(in.Pending)
-		p.First = first
-		return Step{Kind: StepClaim, Claim: p}
+	if len(in.Pending) > 0 && v.Budget() > 0 {
+		return Step{Kind: StepClaim, Claim: PlanClaim(in.Pending)}
 	}
 	if v.Budget() == 0 {
 		return Step{Kind: StepFinish, Outcome: BudgetExhausted(v)}

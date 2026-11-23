@@ -59,10 +59,11 @@ func (u *PromoteDraft) Do(ctx context.Context, p kernel.Principal, tree kernel.T
 	if err != nil {
 		return domain.PresetView{}, err
 	}
-	if err := u.promotions.Promote(ctx, updated, d.Base().Version, p.Owner, tree, draftVersion); err != nil {
+	stored, err := u.promotions.Promote(ctx, updated, d.Base().Version, p.Owner, tree, draftVersion)
+	if err != nil {
 		return domain.PresetView{}, err
 	}
-	return updated.View(), nil
+	return stored.View(), nil
 }
 
 // SaveDraftAsInput names the new preset; ID is client-generated so a retry

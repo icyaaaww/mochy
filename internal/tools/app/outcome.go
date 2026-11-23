@@ -26,8 +26,10 @@ func textOutcome(s string) toolrt.Outcome { return toolrt.Outcome{Result: textRe
 // errorOutcome is err as an error result; an environment error reads as
 // what the model can do about it.
 func errorOutcome(err error) toolrt.Outcome {
-	if msg := envErrorText(err); msg != "" {
-		err = &agentError{msg: msg, err: err}
+	if ae := (*agentError)(nil); !errors.As(err, &ae) {
+		if msg := envErrorText(err); msg != "" {
+			err = &agentError{msg: msg, err: err}
+		}
 	}
 	return toolrt.ErrorOutcome(err)
 }

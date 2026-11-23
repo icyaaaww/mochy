@@ -44,4 +44,48 @@ describe('SidebarNavBar selection', () => {
     mobile.unmount()
     desktop.unmount()
   })
+
+  it('hides cloud space and containers when disabled and computes desktop indicator from visible items', async () => {
+    const desktop = mount(SidebarNavBar, {
+      props: {
+        activeView: 'containers',
+        showCloudSpace: false,
+        showContainers: true,
+      },
+    })
+    expect(desktop.findAll('button').map((b) => b.attributes('title'))).toEqual([
+      '消息',
+      '容器',
+      '设置',
+    ])
+    // Containers is now index 1 (44px), not index 2 (88px).
+    expect((desktop.get('[data-testid="nav-slide"]').element as HTMLElement).style.transform).toBe(
+      'translateY(44px)'
+    )
+
+    // When both optional views are hidden (desktop without sandbox), only 消息 and 设置 remain.
+    await desktop.setProps({ showCloudSpace: false, showContainers: false })
+    expect(desktop.findAll('button').map((b) => b.attributes('title'))).toEqual(['消息', '设置'])
+    // Hidden activeView clamps indicator safely to index 0 instead of negative offset.
+    expect((desktop.get('[data-testid="nav-slide"]').element as HTMLElement).style.transform).toBe(
+      'translateY(0px)'
+    )
+    desktop.unmount()
+  })
+
+  it('builds mobile tabs from visible items only', async () => {
+    const mobile = mount(SidebarNavBar, {
+      props: {
+        orientation: 'horizontal',
+        activeView: 'conversations',
+        showCloudSpace: true,
+        showContainers: false,
+      },
+    })
+    expect(mobile.findAll('button').map((b) => b.text())).toEqual(['消息', '云空间', '设置'])
+
+    await mobile.setProps({ showCloudSpace: false, showContainers: false })
+    expect(mobile.findAll('button').map((b) => b.text())).toEqual(['消息', '设置'])
+    mobile.unmount()
+  })
 })

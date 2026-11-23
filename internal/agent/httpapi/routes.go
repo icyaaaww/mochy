@@ -1,11 +1,30 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"net/http"
 
 	"github.com/mochyai/mochy/internal/agent/app"
 	"github.com/mochyai/mochy/internal/agent/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 )
+
+func newPresetID() domain.PresetID {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
+	return domain.PresetID("agent_" + hex.EncodeToString(b[:]))
+}
+
+func (h handler) modelEntries(ctx context.Context, owner kernel.OwnerID) ([]modelapp.ModelEntry, error) {
+	if h.u.Models == nil {
+		return nil, nil
+	}
+	return h.u.Models.List(ctx, owner)
+}
 
 func (h handler) listAgents(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
@@ -17,11 +36,20 @@ func (h handler) listAgents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
+	entries, err := h.modelEntries(r.Context(), p.Owner)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
 	out := make([]agentJSON, 0, len(views))
 	for _, v := range views {
-		out = append(out, agentOut(v))
+		out = append(out, agentOut(v, entries, h.u.ClientGroups))
 	}
-	writeJSON(w, http.StatusOK, map[string][]agentJSON{"agents": out})
+	resp := agentsListJSON{Agents: out}
+	if h.u.DefaultConfig != nil {
+		resp.DefaultConfig = defaultConfigOut(h.u.DefaultConfig.Do(), h.u.DefaultModel, h.u.ClientGroups, entries)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h handler) getAgent(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +62,12 @@ func (h handler) getAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, agentOut(v))
+	entries, err := h.modelEntries(r.Context(), p.Owner)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentOut(v, entries, h.u.ClientGroups))
 }
 
 func (h handler) createPreset(w http.ResponseWriter, r *http.Request) {
@@ -43,12 +76,21 @@ func (h handler) createPreset(w http.ResponseWriter, r *http.Request) {
 	if !ok || !decode(w, r, &req) {
 		return
 	}
-	v, err := h.u.CreatePreset.Do(r.Context(), p, domain.PresetID(req.ID), req.Spec.spec())
+	entries, err := h.modelEntries(r.Context(), p.Owner)
 	if err != nil {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, agentOut(v))
+	id := domain.PresetID(req.ID)
+	if id == "" {
+		id = newPresetID()
+	}
+	v, err := h.u.CreatePreset.Do(r.Context(), p, id, req.Spec.spec(entries))
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, agentOut(v, entries, h.u.ClientGroups))
 }
 
 func (h handler) updatePreset(w http.ResponseWriter, r *http.Request) {
@@ -57,12 +99,18 @@ func (h handler) updatePreset(w http.ResponseWriter, r *http.Request) {
 	if !ok || !decode(w, r, &req) {
 		return
 	}
-	v, err := h.u.UpdatePreset.Do(r.Context(), p, domain.PresetID(r.PathValue("id")), req.Spec.spec(), req.Version)
+	entries, err := h.modelEntries(r.Context(), p.Owner)
 	if err != nil {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, agentOut(v))
+	id := domain.PresetID(r.PathValue("id"))
+	v, err := h.u.UpdatePreset.Do(r.Context(), p, id, req.Spec.spec(entries), req.Version)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentOut(v, entries, h.u.ClientGroups))
 }
 
 func (h handler) deletePreset(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +146,12 @@ func (h handler) getDraft(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, draftOut(*d))
+	entries, err := h.modelEntries(r.Context(), p.Owner)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, draftOut(*d, entries, h.u.ClientGroups))
 }
 
 func (h handler) editDraft(w http.ResponseWriter, r *http.Request) {
@@ -111,14 +164,19 @@ func (h handler) editDraft(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	entries, err := h.modelEntries(r.Context(), p.Owner)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
 	d, err := h.u.EditDraft.Do(r.Context(), p, app.EditDraftInput{
-		Tree: tree, Base: domain.PresetID(req.Base), Spec: req.Spec.spec(), ExpectedVersion: req.Version,
+		Tree: tree, Base: domain.PresetID(req.Base), Spec: req.Spec.spec(entries), ExpectedVersion: req.Version,
 	})
 	if err != nil {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, draftOut(d))
+	writeJSON(w, http.StatusOK, draftOut(d, entries, h.u.ClientGroups))
 }
 
 func (h handler) discardDraft(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +214,12 @@ func (h handler) promoteDraft(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, agentOut(v))
+	entries, err := h.modelEntries(r.Context(), p.Owner)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentOut(v, entries, h.u.ClientGroups))
 }
 
 func (h handler) saveDraftAs(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +239,12 @@ func (h handler) saveDraftAs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, agentOut(v))
+	entries, err := h.modelEntries(r.Context(), p.Owner)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, agentOut(v, entries, h.u.ClientGroups))
 }
 
 func (h handler) listSkills(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +258,22 @@ func (h handler) listSkills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, skillsOut(skills, problems))
+}
+
+func (h handler) getSkill(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	s, err := h.u.ListSkills.Get(r.Context(), p, domain.SkillName(r.PathValue("name")))
+	switch {
+	case errors.Is(err, domain.ErrUnknownSkill), errors.Is(err, domain.ErrSkillManifest):
+		writeJSON(w, http.StatusNotFound, errorJSON{Code: "skill_not_found", Message: "skill not found"})
+	case err != nil:
+		writeErr(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, skillDetailOut(s))
+	}
 }
 
 // reorderReq lists every user preset id in the order to show them.

@@ -4,8 +4,12 @@ import {
   copyConversationImage,
   createConversationImageFilename,
   downloadConversationImage,
+  downloadErrorMessage,
   renderConversationImage,
 } from './exportConversationImage'
+
+const hostApi = vi.hoisted(() => ({ saveOnHost: vi.fn(), getHostUi: vi.fn() }))
+vi.mock('@/shared/api/hostUiApi', () => hostApi)
 
 vi.mock('modern-screenshot', () => ({
   domToCanvas: vi.fn(),
@@ -362,6 +366,33 @@ describe('exportConversationImage', () => {
     const date = new Date('2026-06-18T09:07:05')
 
     expect(createConversationImageFilename(date)).toBe('conversation-share-20260618-090705.jpg')
+  })
+
+  it("has the server keep it in the downloads folder on its own host's screen", async () => {
+    const { hostUi } = await import('@/shared/services/hostUi')
+    hostUi.available = true
+    try {
+      const blob = new Blob(['image'], { type: 'image/jpeg' })
+      hostApi.saveOnHost.mockResolvedValueOnce(undefined)
+      await expect(downloadConversationImage(blob, 'share.jpg')).resolves.toEqual({
+        ok: true,
+        method: 'download',
+      })
+      expect(hostApi.saveOnHost).toHaveBeenCalledWith('share.jpg', blob)
+      hostApi.saveOnHost.mockRejectedValueOnce(new Error('disk full'))
+      await expect(downloadConversationImage(blob, 'share.jpg')).resolves.toEqual({
+        ok: false,
+        error: 'download-failed',
+      })
+    } finally {
+      hostUi.available = false
+    }
+  })
+
+  it('tells why a download failed', () => {
+    expect(downloadErrorMessage('download-failed')).toBe('保存到下载文件夹失败，请使用复制')
+    expect(downloadErrorMessage('file-share-unsupported')).toContain('不支持直接下载')
+    expect(downloadErrorMessage('file-share-failed')).toContain('保存面板打开失败')
   })
 
   it('downloads a blob through an object url', async () => {

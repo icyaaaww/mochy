@@ -1,10 +1,15 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/run/domain"
@@ -18,9 +23,20 @@ type messageJSON struct {
 }
 
 type postJSON struct {
-	Key     string              `json:"key"`
-	Message *messageJSON        `json:"message"`
-	Agent   *app.AgentSelection `json:"agent,omitempty"`
+	Key      string              `json:"key"`
+	Message  *messageJSON        `json:"message"`
+	ClientID string              `json:"client_id,omitempty"`
+	Agent    *app.AgentSelection `json:"agent,omitempty"`
+	Mount    *string             `json:"mount,omitempty"`
+}
+
+// sendJSON extends postJSON with queue and busy-branch options for
+// POST /branches/{id}/messages.
+type sendJSON struct {
+	postJSON
+	Queue      bool                 `json:"queue,omitempty"`
+	Deliver    inboxdomain.Delivery `json:"deliver,omitempty"`
+	RejectBusy bool                 `json:"reject_busy,omitempty"`
 }
 
 // forkJSON names the fork point by exactly one of From (node id), FromNo
@@ -39,88 +55,155 @@ type regenerateJSON struct {
 	Tree  kernel.TreeID       `json:"tree,omitempty"`
 	AtNo  int64               `json:"at_no,omitempty"`
 	Agent *app.AgentSelection `json:"agent,omitempty"`
+	Mount *string             `json:"mount,omitempty"`
+}
+
+// continueJSON accepts an admit key plus optional agent selection, mount
+// change and channel-switch directives.
+type continueJSON struct {
+	Key           string              `json:"key"`
+	Agent         *app.AgentSelection `json:"agent,omitempty"`
+	Mount         *string             `json:"mount,omitempty"`
+	SwitchChannel bool                `json:"switch_channel,omitempty"`
+	Channel       string              `json:"channel,omitempty"`
 }
 
 type keyJSON struct {
 	Key string `json:"key"`
 }
 
-func (h *Handler) send(w http.ResponseWriter, r *http.Request) {
-	h.post(w, r, func(p kernel.Principal, in app.SendInput) (app.AdmitOutput, error) {
-		return h.admission.Send(r.Context(), p, in)
-	})
-}
-
-func (h *Handler) sendNowRoute(w http.ResponseWriter, r *http.Request) {
-	h.post(w, r, func(p kernel.Principal, in app.SendInput) (app.AdmitOutput, error) {
-		return h.sendNow.Do(r.Context(), p, in)
-	})
-}
-
-// post serves the two message routes of an existing branch.
-func (h *Handler) post(w http.ResponseWriter, r *http.Request, do func(kernel.Principal, app.SendInput) (app.AdmitOutput, error)) {
+func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
 		return
 	}
-	var body postJSON
-	in, err := sendInput(r, &body)
+	var body sendJSON
+	if err := decode(r, &body); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if body.Queue && body.RejectBusy {
+		h.writeError(w, r, fmt.Errorf("%w: queue and reject_busy cannot both be set", errBadRequest))
+		return
+	}
+	if body.Deliver != "" && body.Deliver != inboxdomain.DeliverNextCall && body.Deliver != inboxdomain.DeliverRunEnd {
+		h.writeError(w, r, fmt.Errorf("%w: %q", inboxdomain.ErrInvalidDelivery, body.Deliver))
+		return
+	}
+	in, err := h.buildSendInput(r.Context(), p.Owner, &body.postJSON)
 	if err == nil {
 		in.Branch, err = pathID[kernel.BranchID](r)
 	}
 	if err != nil {
-		writeError(w, r, err)
+		h.writeError(w, r, err)
 		return
 	}
-	respond(w, r)(do(p, in))
+	in.Queue = body.Queue
+	in.Deliver = body.Deliver
+	in.RejectBusy = body.RejectBusy
+	out, err := h.admission.Send(r.Context(), p, in)
+	h.respondAdmit(w, r, p, in.Key, out, err)
 }
 
-func (h *Handler) continueRun(w http.ResponseWriter, r *http.Request) {
-	p, ok := principal(w, r)
-	if !ok {
-		return
-	}
-	var body keyJSON
-	err := decode(r, &body)
-	b, berr := pathID[kernel.BranchID](r)
-	key, kerr := admitKey(body.Key)
-	if err = firstErr(err, berr, kerr); err != nil {
-		writeError(w, r, err)
-		return
-	}
-	respond(w, r)(h.admission.ContinueRun(r.Context(), p, b, key))
-}
-
-func (h *Handler) newTree(w http.ResponseWriter, r *http.Request) {
+func (h *handler) sendNowRoute(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
 		return
 	}
 	var body postJSON
-	in, err := sendInput(r, &body)
-	if err != nil {
-		writeError(w, r, err)
+	if err := decode(r, &body); err != nil {
+		h.writeError(w, r, err)
 		return
 	}
-	respond(w, r)(h.admission.AdmitRun(r.Context(), p, app.AdmitRunInput{Target: domain.NewTree(),
-		Key: in.Key, Message: in.Message, Agent: in.Agent}))
+	in, err := h.buildSendInput(r.Context(), p.Owner, &body)
+	if err == nil {
+		in.Branch, err = pathID[kernel.BranchID](r)
+	}
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	out, err := h.sendNow.Do(r.Context(), p, in)
+	h.respondAdmit(w, r, p, in.Key, out, err)
 }
 
-func (h *Handler) fork(w http.ResponseWriter, r *http.Request) {
+func (h *handler) continueRun(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var body continueJSON
+	err := decode(r, &body)
+	b, berr := pathID[kernel.BranchID](r)
+	key, kerr := admitKey(body.Key)
+	channel := strings.TrimSpace(body.Channel)
+	if err = firstErr(err, berr, kerr); err == nil && channel != "" && !body.SwitchChannel {
+		err = fmt.Errorf("%w: channel requires switch_channel", errBadRequest)
+	}
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	sel, err := h.prepareAgent(r.Context(), p.Owner, body.Agent)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	out, err := h.admission.ContinueWith(r.Context(), p, app.ContinueInput{
+		Branch: b, Key: key, Agent: sel, Mount: trimmedMachine(body.Mount),
+		SwitchChannel: body.SwitchChannel, Channel: channel,
+	})
+	h.respondAdmit(w, r, p, key, out, err)
+}
+
+func (h *handler) newTree(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var body postJSON
+	if err := decode(r, &body); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	in, err := h.buildSendInput(r.Context(), p.Owner, &body)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	out, err := h.admission.AdmitRun(r.Context(), p, app.AdmitRunInput{
+		Target: domain.NewTree(), Key: in.Key, Message: in.Message,
+		ClientID: in.ClientID, Agent: in.Agent, Mount: in.Mount,
+	})
+	h.respondAdmit(w, r, p, in.Key, out, err)
+}
+
+func (h *handler) fork(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
 		return
 	}
 	var body forkJSON
-	in, err := sendInput(r, &body)
-	t, terr := pathID[kernel.TreeID](r)
-	target, ferr := forkTarget(t, body)
-	if err = firstErr(err, terr, ferr); err != nil {
-		writeError(w, r, err)
+	if err := decode(r, &body); err != nil {
+		h.writeError(w, r, err)
 		return
 	}
-	respond(w, r)(h.admission.AdmitRun(r.Context(), p, app.AdmitRunInput{Target: target,
-		Key: in.Key, Message: in.Message, Agent: in.Agent}))
+	t, terr := pathID[kernel.TreeID](r)
+	target, ferr := forkTarget(t, body)
+	if err := firstErr(terr, ferr); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	in, err := h.buildSendInput(r.Context(), p.Owner, &body.postJSON)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	out, err := h.admission.AdmitRun(r.Context(), p, app.AdmitRunInput{
+		Target: target, Key: in.Key, Message: in.Message,
+		ClientID: in.ClientID, Agent: in.Agent, Mount: in.Mount,
+	})
+	h.respondAdmit(w, r, p, in.Key, out, err)
 }
 
 func forkTarget(t kernel.TreeID, b forkJSON) (domain.AdmitTarget, error) {
@@ -142,7 +225,7 @@ func forkTarget(t kernel.TreeID, b forkJSON) (domain.AdmitTarget, error) {
 	return domain.Fork(t, from), err
 }
 
-func (h *Handler) regenerate(w http.ResponseWriter, r *http.Request) {
+func (h *handler) regenerate(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
 		return
@@ -155,22 +238,23 @@ func (h *Handler) regenerate(w http.ResponseWriter, r *http.Request) {
 		err = fmt.Errorf("%w: at_no", errBadRequest)
 	}
 	if err != nil {
-		writeError(w, r, err)
+		h.writeError(w, r, err)
 		return
 	}
-	respond(w, r)(h.admission.Regenerate(r.Context(), p, app.RegenerateInput{Branch: b, Tree: body.Tree,
-		AtNo: body.AtNo, Key: key, Agent: body.Agent}))
+	sel, err := h.prepareAgent(r.Context(), p.Owner, body.Agent)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	out, err := h.admission.Regenerate(r.Context(), p, app.RegenerateInput{
+		Branch: b, Tree: body.Tree, AtNo: body.AtNo, Key: key, Agent: sel, Mount: trimmedMachine(body.Mount),
+	})
+	h.respondAdmit(w, r, p, key, out, err)
 }
 
-func (b *postJSON) post() *postJSON { return b }
-
-// sendInput decodes body and converts its message into the app's message
-// type, a user message with only the whitelisted content.
-func sendInput(r *http.Request, body interface{ post() *postJSON }) (app.SendInput, error) {
-	if err := decode(r, body); err != nil {
-		return app.SendInput{}, err
-	}
-	b := body.post()
+// buildSendInput validates postJSON, ingests any inline base64 images via
+// Files.PutImage, and normalizes the agent selection.
+func (h *handler) buildSendInput(ctx context.Context, owner kernel.OwnerID, b *postJSON) (app.SendInput, error) {
 	key, err := admitKey(b.Key)
 	if err != nil {
 		return app.SendInput{}, err
@@ -185,9 +269,16 @@ func sendInput(r *http.Request, body interface{ post() *postJSON }) (app.SendInp
 	if err != nil {
 		return app.SendInput{}, err
 	}
-	in := app.SendInput{Key: key, Agent: b.Agent}
+	in := app.SendInput{Key: key, ClientID: b.ClientID, Mount: trimmedMachine(b.Mount)}
 	if err := json.Unmarshal(raw, &in.Message); err != nil {
 		return app.SendInput{}, fmt.Errorf("%w: message: %v", errBadRequest, err)
+	}
+	if err := h.storeImages(ctx, owner, in.Message); err != nil {
+		return app.SendInput{}, err
+	}
+	in.Agent, err = h.prepareAgent(ctx, owner, b.Agent)
+	if err != nil {
+		return app.SendInput{}, err
 	}
 	return in, nil
 }
@@ -214,44 +305,61 @@ func firstErr(errs ...error) error {
 }
 
 type admitJSON struct {
-	Run      kernel.RunID    `json:"run,omitempty"`
-	Exec     kernel.ExecID   `json:"exec,omitempty"`
-	Tree     kernel.TreeID   `json:"tree"`
-	Branch   kernel.BranchID `json:"branch"`
-	Item     string          `json:"item,omitempty"`
-	Queued   bool            `json:"queued"`
-	Replayed bool            `json:"replayed"`
+	Run       kernel.RunID              `json:"run,omitempty"`
+	Exec      kernel.ExecID             `json:"exec,omitempty"`
+	Tree      kernel.TreeID             `json:"tree"`
+	Branch    kernel.BranchID           `json:"branch"`
+	Item      string                    `json:"item,omitempty"`
+	Queued    bool                      `json:"queued"`
+	Replayed  bool                      `json:"replayed"`
+	Seq       int64                     `json:"seq,omitempty"`
+	Deliver   string                    `json:"deliver,omitempty"`
+	Status    string                    `json:"status,omitempty"`
+	Key       string                    `json:"key,omitempty"`
+	MessageID string                    `json:"message_id,omitempty"`
+	Message   *inboxapp.TurnMessageView `json:"message,omitempty"`
+	QueuedAt  time.Time                 `json:"queued_at,omitzero"`
 }
 
-// respond writes an admission: 202, since the run proceeds in the
-// background and the client follows it through Exec; a replay is 202 too,
-// with replayed set. A queued message names its receipt as item.
-func respond(w http.ResponseWriter, r *http.Request) func(app.AdmitOutput, error) {
-	return func(out app.AdmitOutput, err error) {
-		if err != nil {
-			writeError(w, r, err)
-			return
-		}
-		writeJSON(w, http.StatusAccepted, admitJSON{Run: out.Run, Exec: out.Exec, Tree: out.Tree,
-			Branch: out.Branch, Item: out.Item, Queued: out.Queued, Replayed: out.Replayed})
+// respondAdmit writes 202 Accepted for an admission; when queued and inbox
+// turns lookup is wired, it enriches the reply with the canonical TurnView.
+func (h *handler) respondAdmit(w http.ResponseWriter, r *http.Request, p kernel.Principal, key domain.AdmitKey, out app.AdmitOutput, err error) {
+	if err != nil {
+		h.writeError(w, r, err)
+		return
 	}
+	resp := admitJSON{
+		Run: out.Run, Exec: out.Exec, Tree: out.Tree, Branch: out.Branch,
+		Item: out.Item, Queued: out.Queued, Replayed: out.Replayed,
+	}
+	if out.Queued && h.turns != nil {
+		items, qerr := h.turns.Do(r.Context(), p, out.Branch, inboxdomain.IdempotencyKey(key))
+		if qerr != nil {
+			h.log.WarnContext(r.Context(), "run/httpapi: read queued turn", "branch", out.Branch, "err", qerr)
+		} else if len(items) > 0 {
+			v := inboxapp.TurnViewOf(r.Context(), h.files, p.Owner, items[0])
+			resp.Item, resp.Seq, resp.Deliver, resp.Status = v.Item, v.Seq, v.Deliver, v.Status
+			resp.Key, resp.MessageID, resp.Message, resp.QueuedAt = v.Key, v.MessageID, &v.Message, v.QueuedAt
+		}
+	}
+	writeJSON(w, http.StatusAccepted, resp)
 }
 
 // stopByKey stops what the caller admitted under its key: 204 once the
 // stop is recorded, 409 when the queued receipt was already delivered.
-func (h *Handler) stopByKey(w http.ResponseWriter, r *http.Request) {
+func (h *handler) stopByKey(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
 		return
 	}
 	var body keyJSON
-	err := decode(r, &body)
+	err := decodeLimit(r, smallBody, &body, false)
 	key, kerr := admitKey(body.Key)
 	if err = firstErr(err, kerr); err == nil {
 		err = h.stop.Do(r.Context(), p, key)
 	}
 	if err != nil {
-		writeError(w, r, err)
+		h.writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

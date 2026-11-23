@@ -25,6 +25,8 @@ const (
 	// PurposeFilesPut signs the cloud space's upload grants, which any
 	// process of the deployment honours.
 	PurposeFilesPut = "files-put"
+	// PurposeWebCred seals the hosted web provider keys users save.
+	PurposeWebCred = "web-cred"
 )
 
 // Keys are the subkeys derived from the root key. KeyID is the root key's
@@ -38,6 +40,7 @@ type Keys struct {
 	EgressRelay  []byte
 	MachineRelay []byte
 	FilesPut     []byte
+	WebCred      []byte
 	UserHash     []byte
 }
 
@@ -81,7 +84,7 @@ func DeriveKeys(root kernel.Secret) (Keys, error) {
 		purpose string
 		out     *[]byte
 	}{{PurposeChannelCred, &k.ChannelCred}, {PurposeEgressRelay, &k.EgressRelay}, {PurposeMachineRelay, &k.MachineRelay},
-		{PurposeFilesPut, &k.FilesPut}} {
+		{PurposeFilesPut, &k.FilesPut}, {PurposeWebCred, &k.WebCred}} {
 		key, err := hkdf.Key(sha256.New, secret, nil, "mochy/"+d.purpose, 32)
 		if err != nil {
 			return Keys{}, fmt.Errorf("wire: derive %s: %w", d.purpose, err)

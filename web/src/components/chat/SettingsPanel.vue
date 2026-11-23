@@ -55,6 +55,9 @@
           <!-- Paired user machines -->
           <DevicesView v-else-if="section === 'devices'" />
 
+          <!-- How WebSearch searches -->
+          <WebSearchSettings v-else-if="section === 'search'" />
+
           <!-- Features -->
           <div v-else-if="section === 'features'" class="py-5 md:py-6 space-y-4">
             <template v-for="item in featureItems" :key="item.key">
@@ -65,8 +68,16 @@
                     {{ item.description }}
                   </p>
                 </div>
+                <NotificationSwitch
+                  v-if="item.key === 'notifications'"
+                  :label="item.label"
+                  :checked="item.value.value"
+                  :prompt="notificationPrompt"
+                  @toggle="item.setter"
+                  @dismiss="dismissNotificationPrompt"
+                />
                 <button
-                  v-if="!item.options"
+                  v-else-if="!item.options"
                   type="button"
                   role="switch"
                   class="ui-switch"
@@ -302,6 +313,8 @@ import { storeToRefs } from 'pinia'
 import { useTheme } from '@/shared/composables/useTheme'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { useEventListener } from '@/shared/composables/useEventListener'
+import { hostUi, loadHostUi } from '@/shared/services/hostUi'
+import NotificationSwitch from '@/components/settings/ui/NotificationSwitch.vue'
 import {
   requestSystemNotificationAccess,
   systemNotificationAccess,
@@ -319,6 +332,7 @@ import RoutingPolicySection from '@/components/settings/RoutingPolicySection.vue
 import StoreSyncOverlay from './StoreSyncOverlay.vue'
 import UsageStatsView from './UsageStatsView.vue'
 import DevicesView from '@/features/machines/components/DevicesView.vue'
+import WebSearchSettings from '@/components/settings/search/WebSearchSettings.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -344,6 +358,7 @@ const SECTION_TITLES: Record<SettingsSection, string> = {
   channels: '渠道',
   models: '模型',
   agents: 'Agent',
+  search: '网页搜索',
   devices: '我的设备',
   usage: '用量统计',
 }
@@ -375,6 +390,7 @@ const {
   autoExpandStreamingTools,
   sessionPanelLayout,
   systemNotifications,
+  openLinksInNewTab,
   memoryEnabled,
   experienceImprovementEnabled,
   manualChannelSwitch,
@@ -433,27 +449,61 @@ const saveFeature = (save: Promise<void>) => {
 }
 const showTimestamp = computed(() => !hideTimestamp.value)
 
-// On only while this browser also allows it; the permission can change in the
-// browser's own settings, so it is read again whenever the page regains focus.
-const notificationAccess = ref(systemNotificationAccess())
+// On only while this browser or host also allows it; the permission can change
+// in the browser's or OS's own settings, so it is read again whenever the page
+// regains focus.
+const notificationFocusTick = ref(0)
+const notificationAccess = computed(() => {
+  void notificationFocusTick.value
+  return systemNotificationAccess()
+})
 useEventListener(window, 'focus', () => {
-  notificationAccess.value = systemNotificationAccess()
+  notificationFocusTick.value++
+  if (hostUi.available) void loadHostUi()
 })
 const notificationsOn = computed(
   () => systemNotifications.value && notificationAccess.value === 'granted'
 )
+// While the system asks the person, the switch says to answer there; once
+// allowed it shows so for a moment, then the switch is simply on. Giving up
+// the wait leaves it off even if the system is answered later.
+const notificationPrompt = ref<'asking' | 'granted' | null>(null)
+const GRANTED_SHOWN_MS = 1200
+let notificationAsk = 0
+const dismissNotificationPrompt = () => {
+  notificationAsk++
+  notificationPrompt.value = null
+}
 const setNotifications = async (value: boolean) => {
   featureError.value = ''
-  if (!value) {
-    preferenceStore.setSystemNotifications(false)
+  dismissNotificationPrompt()
+  // Off until the system says yes, so an earlier choice cannot come back on
+  // by itself once access is given after the wait was given up.
+  preferenceStore.setSystemNotifications(false)
+  if (!value) return
+  const ask = notificationAsk
+  if (notificationAccess.value === 'default') notificationPrompt.value = 'asking'
+  // Asked from inside the click: a browser ignores a request made later.
+  const access = await requestSystemNotificationAccess()
+  notificationFocusTick.value++
+  if (ask !== notificationAsk) return
+  if (access === 'granted') {
+    preferenceStore.setSystemNotifications(true)
+    if (notificationPrompt.value === 'asking') {
+      notificationPrompt.value = 'granted'
+      setTimeout(() => (notificationPrompt.value = null), GRANTED_SHOWN_MS)
+    }
     return
   }
-  // Asked from inside the click: a browser ignores a request made later.
-  notificationAccess.value = await requestSystemNotificationAccess()
-  if (notificationAccess.value === 'granted') preferenceStore.setSystemNotifications(true)
-  else if (notificationAccess.value === 'unsupported')
-    featureError.value = '这个浏览器不支持通知；iPhone 上需先添加到主屏幕'
-  else featureError.value = '浏览器未允许通知，请在浏览器的网站设置里允许'
+  notificationPrompt.value = null
+  if (access === 'unsupported')
+    featureError.value = hostUi.available
+      ? '这台电脑发不了系统通知'
+      : '这个浏览器不支持通知；iPhone 上需先添加到主屏幕'
+  else
+    featureError.value = hostUi.available
+      ? '系统未允许通知，请在系统设置的“通知”里允许 Mochy'
+      : '浏览器未允许通知，请在浏览器的网站设置里允许'
 }
 
 const featureItems = computed<ToggleItem[]>(() => [
@@ -483,12 +533,30 @@ const featureItems = computed<ToggleItem[]>(() => [
   },
   {
     key: 'notifications',
-    label: '浏览器通知',
+    label: '系统通知',
     description:
       '任务完成、提问或请求授权时通知你；正在看这个会话时不通知。只对这台设备生效，页面需保持打开。',
     value: notificationsOn,
     setter: (value: boolean) => void setNotifications(value),
   },
+  // Where the server's own host has a screen, links open in its browser
+  // whatever this says, so it is not offered there.
+  ...(hostUi.available
+    ? []
+    : [
+        {
+          key: 'externalLinks',
+          label: '外部链接',
+          description:
+            '点开指向其他网站的链接时，在新标签页打开还是替换当前页面。只对这台设备生效。',
+          value: openLinksInNewTab,
+          options: [
+            { value: true, label: '新标签页' },
+            { value: false, label: '当前页' },
+          ],
+          setter: preferenceStore.setOpenLinksInNewTab,
+        },
+      ]),
 ])
 
 const displayItems = computed<ToggleItem[]>(() => [

@@ -166,23 +166,36 @@ const demoAdapter: AxiosAdapter = async (config: InternalAxiosRequestConfig) => 
     return response
   }
 
-  if (/\/api\/v1\/machines$/.test(url) && method === 'get') {
+  if (/\/api\/machines$/.test(url) && method === 'get') {
     await wait(180)
     return respond(200, { machines: MACHINES })
   }
 
-  if (/\/api\/v1\/sessions\/[^/]+\/machine$/.test(url)) {
-    if (method === 'get') return respond(200, { machine_id: server.mount })
+  if (/\/api\/branches\/[^/]+\/environment$/.test(url) && method === 'get') {
+    return respond(200, {
+      branch_id: CONV,
+      tree_id: CONV,
+      focus: { kind: 'none' },
+      mounts: server.mount ? [{ machine_id: server.mount, attached_at: iso(0) }] : [],
+    })
+  }
+
+  if (/\/api\/branches\/[^/]+\/environment\/mounts$/.test(url)) {
     await wait(LATENCY_MS)
+    if (method === 'delete') {
+      server.mount = ''
+      addLog(`DELETE /branches/${CONV}/environment/mounts → 卸载（用户操作，不写 run 流）`, 'http')
+      return respond(204, null)
+    }
     const { machine_id: machineId = '' } = body<{ machine_id?: string }>(config)
     const machine = MACHINES.find((m) => m.id === machineId)
     if (machineId && !machine?.online) return respond(409, { error: 'machine offline' })
     server.mount = machineId
     addLog(
-      `PUT /sessions/${CONV}/machine → ${machine ? `挂载「${machine.name}」` : '卸载'}（用户操作，不写 run 流）`,
+      `POST /branches/${CONV}/environment/mounts → ${machine ? `挂载「${machine.name}」` : '卸载'}（用户操作，不写 run 流）`,
       'http'
     )
-    return respond(200, { machine_id: machineId })
+    return respond(204, null)
   }
 
   const question = url.match(/\/questions\/([^/]+)\/(answer|presence)$/)

@@ -84,12 +84,12 @@ func startServerBin(t *testing.T, bin, name, dsn, stateDir string, extra ...stri
 // keeps its token in memory, so the test supplies it.
 const desktopToken = "e2e-desktop-launch-token-0123456789"
 
-// startDesktop runs the desktop binary over stateDir. Desktop announces
-// "listening on <addr>" on stderr only.
+// startDesktop runs the desktop binary over stateDir, without windows.
+// Desktop announces "listening on <addr>" on stderr only.
 func startDesktop(t *testing.T, stateDir string) *proc {
 	t.Helper()
-	p := spawn(t, "desktop", bins.desktop, "--state-dir", stateDir, "--listen", "127.0.0.1:0")
-	p.cmd.Env = append(os.Environ(), "MOCHY_LAUNCH_TOKEN="+desktopToken)
+	p := spawn(t, "desktop", bins.desktop, "--state-dir", stateDir, "--listen", "127.0.0.1:0", "--headless")
+	p.cmd.Env = append(withoutEnv(os.Environ(), "MOCHY_MEMORIES_DIR", "SKILLS_DIRS"), "MOCHY_LAUNCH_TOKEN="+desktopToken)
 	p.begin()
 	go func() { _, _ = io.Copy(io.Discard, p.stdout) }()
 	const marker = "desktop: listening on "
@@ -113,6 +113,23 @@ func startDesktop(t *testing.T, stateDir string) *proc {
 // spawn prepares bin; begin starts it.
 func spawn(t *testing.T, name, bin string, args ...string) *proc {
 	return &proc{t: t, name: name, cmd: exec.Command(bin, args...), exited: make(chan struct{})}
+}
+
+func withoutEnv(env []string, names ...string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		drop := false
+		for _, name := range names {
+			if strings.HasPrefix(kv, name+"=") {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // begin starts the process and kills it, if still running, when t ends.

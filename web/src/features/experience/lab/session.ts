@@ -51,6 +51,39 @@ export interface LaneState extends Lane {
 
 const byAt = (a: RecordingEvent, b: RecordingEvent) => Date.parse(a.at) - Date.parse(b.at)
 
+const LEGACY_API_PREFIX = '/api/v1/'
+const NATIVE_CLIENT_PATH =
+  /^\/api\/(?:branches\/[^/]+\/(?:events|messages|history|send-now|continue|regenerate)|trees(?:\/[^/]+\/fork)?)$/
+
+function eventPathname(event: RecordingEvent): string {
+  const url = event.meta?.url
+  if (typeof url !== 'string' || !url) return ''
+  try {
+    return new URL(url, 'http://recording.local').pathname
+  } catch {
+    return url
+  }
+}
+
+/**
+ * Whether a client recording was captured against pre-cutover `/api/v1/*`
+ * routes and contains no native client stream or admission events. Such
+ * bundles remain inspectable on the timeline and raw-data pane while
+ * interactive playback in the native frame is disabled.
+ */
+export function isLegacyClientBundle(events: readonly RecordingEvent[]): boolean {
+  let hasLegacy = false
+  for (const event of events) {
+    if (event.source !== 'client') continue
+    if (event.kind !== 'stream_open' && event.kind !== 'api_request') continue
+    const path = eventPathname(event)
+    if (!path) continue
+    if (NATIVE_CLIENT_PATH.test(path)) return false
+    if (path.startsWith(LEGACY_API_PREFIX)) hasLegacy = true
+  }
+  return hasLegacy
+}
+
 /**
  * The server model calls of one run as one lane. Each call keeps offsets from
  * its own start, so they are placed by their server wall time instead: offset =

@@ -29,23 +29,30 @@ func TestParseConfig(t *testing.T) {
 		{name: "flags", args: []string{"--state-dir", "/s", "--listen", "127.0.0.1:9"},
 			want: config{StateDir: "/s", Listen: "127.0.0.1:9", Timings: def}},
 		{name: "state dir env", env: map[string]string{"MOCHY_STATE_DIR": "/e"},
-			want: config{StateDir: "/e", Listen: "127.0.0.1:0", Timings: def}},
+			want: config{StateDir: "/e", Listen: "", Timings: def}},
 		{name: "timing flags", args: []string{"--state-dir", "/s", "--lease-ttl=3s", "--drain-grace=4s", "--drain-probe-delay=0s"},
-			want: config{StateDir: "/s", Listen: "127.0.0.1:0", Timings: short}},
+			want: config{StateDir: "/s", Listen: "", Timings: short}},
 		{name: "timing env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_LEASE_TTL": "3s",
 			"MOCHY_DRAIN_GRACE": "4s", "MOCHY_DRAIN_PROBE_DELAY": "0s"},
-			want: config{StateDir: "/s", Listen: "127.0.0.1:0", Timings: short}},
+			want: config{StateDir: "/s", Listen: "", Timings: short}},
 		{name: "timing flag overrides env", args: []string{"--state-dir", "/s", "--drain-grace=10s"},
 			env: map[string]string{"MOCHY_DRAIN_GRACE": "9s"},
-			want: config{StateDir: "/s", Listen: "127.0.0.1:0",
+			want: config{StateDir: "/s", Listen: "",
 				Timings: domain.Timings{LivenessTTL: def.LivenessTTL, DrainGrace: 10 * time.Second, DrainProbeDelay: def.DrainProbeDelay}}},
 		{name: "launch token env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_LAUNCH_TOKEN": "tok"},
-			want: config{StateDir: "/s", Listen: "127.0.0.1:0", Timings: def, LaunchToken: "tok"}},
+			want: config{StateDir: "/s", Listen: "", Timings: def, LaunchToken: "tok"}},
 		{name: "bad duration env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_LEASE_TTL": "later"}, anyErr: true},
 		{name: "probe delay not below grace", args: []string{"--state-dir", "/s", "--drain-probe-delay=30s"},
 			wantErr: domain.ErrInvalidConfig},
 		{name: "lease ttl below minimum", args: []string{"--state-dir", "/s", "--lease-ttl=1ms"},
 			wantErr: domain.ErrInvalidConfig},
+		{name: "headless", args: []string{"--state-dir", "/s", "--headless"},
+			want: config{StateDir: "/s", Timings: def, Headless: true}},
+		{name: "memories dir env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_MEMORIES_DIR": "/m"},
+			want: config{StateDir: "/s", Timings: def, MemoriesDir: "/m"}},
+		{name: "memories dir flag overrides env", args: []string{"--state-dir", "/s", "--memories-dir", "/m2"},
+			env:  map[string]string{"MOCHY_MEMORIES_DIR": "/m1"},
+			want: config{StateDir: "/s", Timings: def, MemoriesDir: "/m2"}},
 		{name: "positional argument", args: []string{"--state-dir", "/s", "extra"}, anyErr: true},
 	}
 	for _, tt := range tests {
@@ -75,7 +82,7 @@ func TestParseConfig(t *testing.T) {
 // The desktop boots with the configured timings in its plan.
 func TestNewDesktopCarriesTimings(t *testing.T) {
 	tm := domain.Timings{LivenessTTL: 2 * time.Second, DrainGrace: 3 * time.Second, DrainProbeDelay: time.Second}
-	d, err := newDesktop(config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Timings: tm})
+	d, err := newDesktop(config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Timings: tm}, os.Environ, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +105,7 @@ func TestNewDesktopLaunchToken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Timings: domain.DefaultTimings(), LaunchToken: tt.tok}
-			d, err := newDesktop(cfg)
+			d, err := newDesktop(cfg, os.Environ, nil)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("newDesktop = %v, want %v", err, tt.wantErr)
 			}

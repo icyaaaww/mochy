@@ -36,7 +36,7 @@ func TestUnregisteredFormat(t *testing.T) {
 	for _, tt := range tests {
 		body := `{"name":"n","base_url":"https://api.example.com","format":"` + tt.format +
 			`","location":{"kind":"browser"},"key":{"plain":"sk-123456"}}`
-		w := do(t, Handler(s), alice, "POST", "/channels", body)
+		w := do(t, newTestMux(s), alice, "POST", "/channels", body)
 		if w.Code != http.StatusBadRequest || errorOf(t, w).Code != tt.code {
 			t.Errorf("format %q: %d %s, want 400 %s", tt.format, w.Code, w.Body.String(), tt.code)
 		}

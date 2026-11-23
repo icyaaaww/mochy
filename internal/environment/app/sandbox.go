@@ -17,6 +17,9 @@ type SandboxPlan struct {
 	Auth     bool
 }
 
+// Runs reports whether the deployment runs a sandbox.
+func (p SandboxPlan) Runs() bool { return p.Provider != "" }
+
 // Created is the sandbox world a tool call's first operation made, which
 // the call's result notes (the old "Environment auto-created"): its short
 // ID, work dir and image.

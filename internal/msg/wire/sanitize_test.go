@@ -11,13 +11,47 @@ import (
 
 func nulNode() Node {
 	const nul = "a\x00b"
+	instr := nul
 	return Node{ID: "n", Role: RoleTool, ClientID: nul, FinishReason: nul,
 		Parts: Parts{ToolResult{CallID: "c1", Name: nul, Content: nul, File: &tool.FileState{Path: nul}},
 			Text{Text: nul}, Reasoning{Text: nul, Signature: nul}, File{Key: "k", Name: nul},
 			ToolCall{CallID: "c2", Name: nul, Args: nul}},
 		Extras:  Extras{Origin: nul, Values: map[string]json.RawMessage{"k": json.RawMessage(`"a\u0000b"`)}},
 		Notices: []tool.FileNotice{{Path: nul, Text: nul}},
-		Display: json.RawMessage(`{"x":"a\u0000b"}`)}
+		Display: json.RawMessage(`{"x":"a\u0000b"}`),
+		ContextEpoch: &ContextEpoch{
+			SegmentID:        nul,
+			Tools:            []ToolRef{{Name: nul, Hash: nul}},
+			DisabledTools:    []string{nul},
+			Instructions:     nul,
+			InstructionsHash: nul,
+			MemoryFragments:  []string{nul},
+			Env: EnvState{
+				Skills:      []SkillSummary{{Name: nul, Description: nul}},
+				SavedAgents: []PresetSummary{{ID: nul, Name: nul, Description: nul}},
+				CloudSpace:  CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul},
+				WebMonth:    nul,
+			},
+			Reason: nul,
+			RecoveredSkills: []RecoveredSkill{
+				{Name: nul, ContentHash: nul, Truncated: true},
+			},
+		},
+		ContextDelta: &ContextDelta{
+			AddTools:         []ToolRef{{Name: nul, Hash: nul}},
+			DisableTools:     []string{nul},
+			EnableTools:      []string{nul},
+			SetInstructions:  &instr,
+			InstructionsHash: nul,
+			SkillsAdded:      []SkillSummary{{Name: nul, Description: nul}},
+			SkillsUpdated:    []SkillSummary{{Name: nul, Description: nul}},
+			SkillsRemoved:    []string{nul},
+			AgentsAdded:      []PresetSummary{{ID: nul, Name: nul, Description: nul}},
+			AgentsUpdated:    []PresetSummary{{ID: nul, Name: nul, Description: nul}},
+			AgentsRemoved:    []string{nul},
+			CloudSpace:       &CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul},
+		},
+	}
 }
 
 // A stored node holds no NUL, raw or escaped, in any text it stores.

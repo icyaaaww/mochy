@@ -58,6 +58,15 @@ func TestSecret(t *testing.T) {
 	}
 }
 
+func TestLeaseRefSource(t *testing.T) {
+	want := LeaseRef{Key: "exec:e1", Gen: 3}
+	var src LeaseSource = want
+	got, err := src.CurrentLease(t.Context())
+	if err != nil || got != want {
+		t.Fatalf("CurrentLease = (%v, %v), want %v", got, err, want)
+	}
+}
+
 func TestParseThinkingLevel(t *testing.T) {
 	for _, l := range ThinkingLevels {
 		if got, err := ParseThinkingLevel(string(l)); err != nil || got != l {

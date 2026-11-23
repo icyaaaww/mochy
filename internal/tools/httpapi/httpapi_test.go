@@ -8,8 +8,13 @@ import (
 	"slices"
 	"testing"
 
+	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/schema"
+
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
 	"github.com/mochyai/mochy/internal/tools/httpapi"
 )
@@ -21,6 +26,12 @@ func catalog(t *testing.T) *app.Catalog {
 		t.Fatal(err)
 	}
 	return c
+}
+
+func handler(c *app.Catalog, w *app.Web, clientGroups ...string) http.Handler {
+	mux := http.NewServeMux()
+	httpapi.Register(mux, c, w, clientGroups...)
+	return mux
 }
 
 func get(t *testing.T, h http.Handler, method string, authed bool) *httptest.ResponseRecorder {
@@ -36,7 +47,7 @@ func get(t *testing.T, h http.Handler, method string, authed bool) *httptest.Res
 
 func TestListTools(t *testing.T) {
 	c := catalog(t)
-	rec := get(t, httpapi.Handler(c), http.MethodGet, true)
+	rec := get(t, handler(c, newWeb(t, &memRepo{})), http.MethodGet, true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body %s", rec.Code, rec.Body)
 	}
@@ -52,6 +63,7 @@ func TestListTools(t *testing.T) {
 				World bool `json:"world"`
 			} `json:"needs"`
 		} `json:"tools"`
+		Groups []string `json:"groups"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -71,6 +83,9 @@ func TestListTools(t *testing.T) {
 	if !slices.IsSorted(names) {
 		t.Errorf("tools not in name order: %v", names)
 	}
+	if !slices.Contains(body.Groups, "runner") {
+		t.Errorf("groups = %v, want runner for general tools", body.Groups)
+	}
 }
 
 func TestListToolsEmptyCatalog(t *testing.T) {
@@ -78,14 +93,61 @@ func TestListToolsEmptyCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := get(t, httpapi.Handler(c), http.MethodGet, true)
-	if rec.Code != http.StatusOK || rec.Body.String() != "{\"tools\":[]}\n" {
-		t.Fatalf("got %d %q, want 200 with an empty list", rec.Code, rec.Body)
+	rec := get(t, handler(c, newWeb(t, &memRepo{})), http.MethodGet, true)
+	if rec.Code != http.StatusOK || rec.Body.String() != "{\"tools\":[],\"groups\":[]}\n" {
+		t.Fatalf("got %d %q, want 200 with empty tools and groups", rec.Code, rec.Body)
+	}
+}
+
+type stubTool struct {
+	name, group string
+}
+
+func (s stubTool) Info(context.Context) (*schema.ToolInfo, error) {
+	return &schema.ToolInfo{Name: s.name, Desc: s.name}, nil
+}
+
+func (s stubTool) Traits() tool.Traits {
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: s.group}
+}
+
+func (stubTool) InvokableRun(context.Context, string, ...einotool.Option) (string, error) {
+	return "", nil
+}
+
+func TestListToolsGroups(t *testing.T) {
+	tools := []toolrt.Tool{
+		stubTool{name: "Read", group: "fs"},
+		stubTool{name: "Exec", group: "shell"},
+		stubTool{name: "Todo", group: "todo"},
+		stubTool{name: "Delegate", group: "delegation"},
+		stubTool{name: "WebSearch", group: "web"},
+		stubTool{name: "GetObject", group: "s3"},
+		stubTool{name: "ActivateSkill", group: "skills"},
+		stubTool{name: "AskUser", group: "interaction"},
+	}
+	c, err := app.RegisterTools(context.Background(), app.Deps{}, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := get(t, handler(c, newWeb(t, &memRepo{}), "interaction"), http.MethodGet, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Groups []string `json:"groups"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := []string{"agent", "runner", "s3", "web"}
+	if !slices.Equal(body.Groups, want) {
+		t.Fatalf("groups = %v, want %v", body.Groups, want)
 	}
 }
 
 func TestListToolsRejects(t *testing.T) {
-	h := httpapi.Handler(catalog(t))
+	h := handler(catalog(t), newWeb(t, &memRepo{}))
 	tests := []struct {
 		name   string
 		method string

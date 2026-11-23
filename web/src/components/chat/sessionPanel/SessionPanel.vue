@@ -18,6 +18,7 @@ import { useEventListener } from '@/shared/composables/useEventListener'
 import Collapse from '@/shared/ui/Collapse.vue'
 import { useFollowHeight } from '@/shared/ui/useFollowHeight'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
+import { useConversationMount } from './conversationMount'
 import type { DraftConfig, ToolOption, WorkMode } from '@/features/agent/sessionTypes'
 import { formatPercent, formatTokens, type ConversationUsage } from '@/features/chat/usage'
 import type { SessionPanelLayout } from '@/shared/stores/preferenceStore'
@@ -54,14 +55,24 @@ const emit = defineEmits<{
 }>()
 
 const machines = useMachineStore()
-const mountedId = computed(() => machines.mountOf(props.conversationId))
-const mounted = computed(() => machines.machines.find((m) => m.id === mountedId.value))
+const { mounted } = useConversationMount(() => props.conversationId)
+// With one place to work or none there is no computer to choose: the tile
+// stays where it is, its value veiled under why. Until the devices and the
+// sandbox are read it shows as usual.
+const machineNote = computed(() => {
+  if (!machines.loaded || machines.sandbox === null || machines.choosesMount) return undefined
+  if (machines.hostId) return '仅本机'
+  return machines.machines.length ? '仅一台设备' : '没有设备'
+})
 
 const tiles = computed(() => ({
   machine: {
     icon: Laptop,
     label: '电脑',
-    value: mounted.value ? mounted.value.name || mounted.value.hostname : '不使用',
+    // Without a sandbox no machine is not a choice: the conversation has yet
+    // to pick one.
+    value: mounted.value ? mounted.value.name : machines.sandbox ? '不使用' : '未选择',
+    note: machineNote.value,
     on: !!mounted.value,
     lamp: mounted.value ? (mounted.value.online ? ('ok' as const) : ('off' as const)) : undefined,
   },
@@ -169,12 +180,24 @@ const quickIdle = computed(() => props.mode === 'chat')
 watch(quickIdle, (idle) => {
   if (idle) expanded.value = null
 })
+// The computer section closes when there stops being a choice of where to work.
+watch(
+  () => machines.choosesMount,
+  (chooses) => {
+    if (chooses) return
+    if (expanded.value === 'machine') expanded.value = null
+    if (page.value === 'machine') page.value = null
+  }
+)
 watch(
   () => props.open,
   (open) => {
     if (!open) page.value = null
-    // Online state can be minutes old; refresh it each time the panel opens.
-    else void machines.load()
+    // Online state and default machine can be stale; refresh each time the panel opens.
+    else {
+      void machines.load()
+      void machines.loadDefault()
+    }
   }
 )
 useEventListener(
@@ -329,8 +352,7 @@ useEventListener(
                   :label="soon.title"
                   :value="soon.preview"
                   :data-coming-soon="soon.key"
-                  soon
-                  disabled
+                  note="开发中"
                 />
               </div>
               <p v-if="quickIdle" class="quick-note">{{ quickIdleNote }}</p>

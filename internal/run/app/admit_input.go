@@ -7,6 +7,7 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	envapp "github.com/mochyai/mochy/internal/environment/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -121,7 +122,8 @@ func (s Stores) subagentContext(ctx context.Context, l *actapp.Listing, p Admiss
 	return loop.ContextNode(id, text), nil
 }
 
-// focusOf is the machine b works on, "" when it has none.
+// focusOf is the environment b works in, as query_environments names it: a
+// machine's id or a sandbox world's short id; "" before it has one.
 func (s Stores) focusOf(ctx context.Context, tx store.Tx, b kernel.BranchID) (string, error) {
 	e, _, err := s.Env(tx).Branches.Get(ctx, b)
 	switch {
@@ -130,5 +132,12 @@ func (s Stores) focusOf(ctx context.Context, tx store.Tx, b kernel.BranchID) (st
 	case err != nil:
 		return "", err
 	}
-	return string(e.Focus().Machine), nil
+	f := e.Focus()
+	if f.Machine != "" {
+		return string(f.Machine), nil
+	}
+	if f.OnSandbox() {
+		return envapp.ShortID(f.Sandbox.Handle), nil
+	}
+	return "", nil
 }

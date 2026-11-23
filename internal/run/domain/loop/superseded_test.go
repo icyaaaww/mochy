@@ -27,7 +27,7 @@ func TestSupersededOutputIsDisplayOnly(t *testing.T) {
 	if got := PrevCut(path, -1, len(path)); got != 1 {
 		t.Fatalf("compaction cut = %d", got)
 	}
-	m := PlanModel(path, nil, "next-run")
+	m := PlanModel(path, nil)
 	if len(m.Body) != 3 {
 		t.Fatalf("model context = %+v", m)
 	}

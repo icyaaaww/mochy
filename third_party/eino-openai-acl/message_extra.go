@@ -17,7 +17,9 @@
 package openai
 
 import (
+	"encoding/json"
 	"errors"
+	"log/slog"
 
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
@@ -28,6 +30,7 @@ const (
 	extraKeyOfAudioID         = "openai-audio-id"
 	extraKeyOfAudioTranscript = "openai_audio-transcript"
 	keyOfRequestID            = "openai-request-id"
+	keyOfAnnotations          = "openai-annotations"
 )
 
 type audioID string
@@ -57,6 +60,47 @@ func init() {
 		return chunks[len(chunks)-1], nil
 	})
 	schema.RegisterName[openaiRequestID]("_eino_ext_openai_request_id")
+}
+
+// Annotation is one entry of a reply message's annotations, which dialects
+// that cite sources send beside the content: Type "url_citation" carries
+// URLCitation. Mochy local addition.
+type Annotation struct {
+	Type        string       `json:"type"`
+	URLCitation *URLCitation `json:"url_citation,omitempty"`
+}
+
+// URLCitation is a web page a reply cites; Content is the cited text, when
+// the dialect sends it.
+type URLCitation struct {
+	URL     string `json:"url"`
+	Title   string `json:"title,omitempty"`
+	Content string `json:"content,omitempty"`
+}
+
+// GetAnnotations returns the annotations of a reply message, in order.
+func GetAnnotations(msg *schema.Message) []Annotation {
+	a, _ := getMsgExtraValue[[]Annotation](msg, keyOfAnnotations)
+	return a
+}
+
+// setAnnotations keeps the annotations among a message's unknown fields on
+// msg; a message without any is left alone. Every Chat Completions reply
+// passes here and only a search reads annotations, so ones that do not
+// decode are logged and left out instead of failing the reply.
+func setAnnotations(msg *schema.Message, extra map[string]json.RawMessage) {
+	raw, ok := extra["annotations"]
+	if !ok {
+		return
+	}
+	var a []Annotation
+	if err := json.Unmarshal(raw, &a); err != nil {
+		slog.Warn("openai: reply annotations left out: they do not decode", "err", err)
+		return
+	}
+	if len(a) > 0 {
+		setMsgExtra(msg, keyOfAnnotations, a)
+	}
 }
 
 func GetReasoningContent(msg *schema.Message) (string, bool) {

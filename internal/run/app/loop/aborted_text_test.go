@@ -20,10 +20,15 @@ func TestUnansweredCallIsShownTheAbortedText(t *testing.T) {
 		return schema.ToolCall{ID: id, Function: schema.FunctionCall{Name: "read", Arguments: "{}"}}
 	}
 	a := &attempt{nodes: []node{
-		{Node: wire.Node{ID: "u1", Role: wire.RoleUser}, Msg: schema.UserMessage("go")},
-		{Node: wire.Node{ID: "a1", Role: wire.RoleAssistant}, Msg: schema.AssistantMessage("", []schema.ToolCall{call("done"), call("lost")})},
-		{Node: wire.Node{ID: "r1", Role: wire.RoleTool}, Msg: schema.ToolMessage("file", "done", schema.WithToolName("read"))},
-		{Node: wire.Node{ID: "u2", Role: wire.RoleUser}, Msg: schema.UserMessage("next")},
+		{Node: wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "go"}}}, Msg: schema.UserMessage("go")},
+		{Node: wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{
+			wire.ToolCall{CallID: "done", Name: "read", Args: "{}"},
+			wire.ToolCall{CallID: "lost", Name: "read", Args: "{}"},
+		}}, Msg: schema.AssistantMessage("", []schema.ToolCall{call("done"), call("lost")})},
+		{Node: wire.Node{ID: "r1", Role: wire.RoleTool, Parts: wire.Parts{
+			wire.ToolResult{CallID: "done", Name: "read", Status: wire.ToolOK, Content: "file"},
+		}}, Msg: schema.ToolMessage("file", "done", schema.WithToolName("read"))},
+		{Node: wire.Node{ID: "u2", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "next"}}}, Msg: schema.UserMessage("next")},
 	}}
 	shown := a.render(a.context(len(a.nodes)).Body)
 	if len(shown) != 5 {

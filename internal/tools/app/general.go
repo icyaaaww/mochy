@@ -5,16 +5,18 @@ import (
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
-// GeneralDeps are the ports the general tools use. Files may be nil, and
-// then files:// paths are refused. Sessions and Worlds reach the
-// conversation's background tasks, Reads how far the model read a
+// GeneralDeps are the ports the general tools use. Images stores images Read
+// decodes from the active environment; CloudFiles reads files:// paths and
+// may be nil when the cloud space is not enabled. Sessions and Worlds reach
+// the conversation's background tasks, Reads how far the model read a
 // command; Clock times the shell tools.
 type GeneralDeps struct {
-	Files    Files
-	Sessions Sessions
-	Reads    Reads
-	Worlds   Worlds
-	Clock    kernel.Clock
+	Images     ImageStore
+	CloudFiles CloudReader
+	Sessions   Sessions
+	Reads      Reads
+	Worlds     Worlds
+	Clock      kernel.Clock
 }
 
 // GeneralTools returns the tools written once over execenv: Read, Write,
@@ -22,7 +24,7 @@ type GeneralDeps struct {
 // TaskStop, and the todo list. main registers them with RegisterTools.
 func GeneralTools(d GeneralDeps) []toolrt.Tool {
 	return []toolrt.Tool{
-		readFile(d.Files), writeFile(), editFile(), globFiles(), grepFiles(), todoWrite(),
+		readFile(d.Images, d.CloudFiles), writeFile(), editFile(), globFiles(), grepFiles(), todoWrite(),
 		execCommand{reads: d.Reads, clock: d.Clock}, writeStdin(d.Sessions, d.Worlds, d.Clock), taskStop(d.Sessions),
 	}
 }

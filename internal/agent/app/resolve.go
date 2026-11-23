@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/tool"
-	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // Resolved is what admission freezes: the tool selection, and the whole
@@ -67,9 +64,6 @@ func (u *ResolveRunConfig) Do(ctx context.Context, owner kernel.OwnerID, choice 
 		if err := u.groups.KnownGroups(cfg.ToolGroups); err != nil {
 			return Resolved{}, err
 		}
-	}
-	if cfg.Presets, err = u.catalog(ctx, owner, cfg); err != nil {
-		return Resolved{}, err
 	}
 	snap, err := EncodeRunConfig(cfg)
 	if err != nil {
@@ -132,24 +126,4 @@ func (u *ResolveRunConfig) source(ctx context.Context, owner kernel.OwnerID, c d
 		return domain.PresetView{}, d, nil
 	}
 	return base, d, err
-}
-
-// catalog is what a run that may delegate lists for the sub-agent tool:
-// the owner's saved agents that describe themselves, in list order (old
-// presetCatalog). A run that cannot delegate lists none.
-func (u *ResolveRunConfig) catalog(ctx context.Context, owner kernel.OwnerID, cfg domain.RunConfig) ([]tool.Preset, error) {
-	if cfg.Mode != domain.ModeAgent || !slices.Contains(toolsdomain.ExpandGroups(cfg.ToolGroups), toolsdomain.GroupDelegation) {
-		return nil, nil
-	}
-	user, err := u.presets.List(ctx, owner)
-	if err != nil {
-		return nil, err
-	}
-	var out []tool.Preset
-	for _, v := range domain.ListAgents(nil, user) {
-		if d := strings.Join(strings.Fields(v.Spec.Description), " "); d != "" {
-			out = append(out, tool.Preset{ID: string(v.Ref.ID), Name: v.Spec.Name, Description: d})
-		}
-	}
-	return out, nil
 }

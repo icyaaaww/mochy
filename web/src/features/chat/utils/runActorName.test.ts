@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { modelActivityName, runActorName } from './runActorName'
 const agents = [{ id: 'code', name: '代码助手' }]
-const models = [{ id: 'claude-id', name: 'Claude Sonnet' }]
+const models = [{ id: 'claude-id', catalogId: 'mdl_claude', name: 'Claude Sonnet' }]
 describe('run actor name', () => {
   it('uses the active saved Agent name, including the name sent by the backend', () => {
     expect(runActorName({ mode: 'agent', agent: 'code', model: 'claude-id' }, agents, models)).toBe(
@@ -16,7 +16,11 @@ describe('run actor name', () => {
     expect(runActorName({ mode: 'chat', agent: 'code', model: 'claude-id' }, agents, models)).toBe(
       'Claude'
     )
+    expect(runActorName({ mode: 'chat', model: 'mdl_claude' }, agents, models)).toBe('Claude')
     expect(runActorName({ model: 'other-model' }, agents, models)).toBe('AI')
+    expect(
+      runActorName({ mode: 'chat' }, agents, [{ id: 'no-catalog-id', name: 'Wrong Model' }])
+    ).toBe('AI')
   })
 })
 

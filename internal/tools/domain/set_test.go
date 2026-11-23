@@ -19,11 +19,11 @@ func testRegistry(t *testing.T) *Registry[string] {
 	}
 	add("Write", tool.Traits{Group: "fs", Needs: tool.Needs{World: true}})
 	add("Read", tool.Traits{Group: "fs", Needs: tool.Needs{World: true}})
-	add("Search", tool.Traits{Group: "web", Needs: tool.Needs{Web: true}})
+	add("Search", tool.Traits{Group: "web"})
 	add("Fetch", tool.Traits{Group: "web"})
 	add("Todo", tool.Traits{Group: "todo", Modes: []string{"agent"}})
 	add("Skill", tool.Traits{Group: GroupSkills})
-	add("Cloud", tool.Traits{Group: "fs", Needs: tool.Needs{Files: true}})
+	add("Cloud", tool.Traits{Group: "fs"})
 	r.Freeze()
 	return r
 }
@@ -36,41 +36,28 @@ func names(s ToolSet[string]) []string {
 	return out
 }
 
-func TestAssemble(t *testing.T) {
+func TestSelect(t *testing.T) {
 	r := testRegistry(t)
-	all := WorldCaps{FS: true, Process: true, Web: true, Files: true}
 	for _, tc := range []struct {
 		name string
 		sel  tool.Selection
-		caps WorldCaps
 		want []string
 	}{
-		{"listed tools first, the rest by name", tool.Selection{Mode: "agent", Groups: []string{"web", "fs", "todo"}}, all,
+		{"listed tools first, the rest by name", tool.Selection{Mode: "agent", Groups: []string{"web", "fs", "todo"}},
 			[]string{"Read", "Write", "Cloud", "Fetch", "Search", "Todo"}},
-		{"no world drops world tools", tool.Selection{Groups: []string{"fs", "web"}}, WorldCaps{Web: true, Files: true},
-			[]string{"Cloud", "Fetch", "Search"}},
-		{"process-only world counts", tool.Selection{Groups: []string{"fs"}}, WorldCaps{Process: true},
-			[]string{"Read", "Write"}},
-		{"no web backend drops search", tool.Selection{Groups: []string{"web"}}, WorldCaps{}, []string{"Fetch"}},
-		{"mode filters", tool.Selection{Mode: "chat", Groups: []string{"todo"}}, all, nil},
-		{"skills by pins", tool.Selection{SkillPins: map[string]string{"s": "h"}}, all, []string{"Skill"}},
-		{"skills group name alone", tool.Selection{Groups: []string{GroupSkills}}, all, nil},
-		{"empty selection", tool.Selection{}, all, nil},
+		{"ignores Needs.World", tool.Selection{Groups: []string{"fs"}}, []string{"Read", "Write", "Cloud"}},
+		{"web tools bring Read viaWeb", tool.Selection{Groups: []string{"web"}}, []string{"Read", "Fetch", "Search"}},
+		{"mode filters", tool.Selection{Mode: "chat", Groups: []string{"todo"}}, nil},
+		{"skills by explicit allowlist", tool.Selection{Skills: []string{"s"}}, []string{"Skill"}},
+		{"skills group name alone", tool.Selection{Groups: []string{GroupSkills}}, nil},
+		{"empty selection", tool.Selection{}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := names(Assemble(r, tc.sel, tc.caps))
+			got := names(Select(r, tc.sel))
 			if !slices.Equal(got, tc.want) {
-				t.Fatalf("Assemble = %v, want %v", got, tc.want)
+				t.Fatalf("Select = %v, want %v", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestSelectIgnoresNeeds(t *testing.T) {
-	r := testRegistry(t)
-	got := names(Select(r, tool.Selection{Groups: []string{"fs"}}))
-	if !slices.Equal(got, []string{"Read", "Write", "Cloud"}) {
-		t.Fatalf("Select = %v", got)
 	}
 }
 
@@ -89,7 +76,7 @@ func TestModelOrder(t *testing.T) {
 	want := []string{"exec_command", "use_environment", "query_environments",
 		"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "WebSearch", "WebFetch",
 		"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Alpha", "Zeta"}
-	sel := tool.Selection{Groups: []string{"interaction", "web", "runner"}, SkillPins: map[string]string{"pdf": "h"}}
+	sel := tool.Selection{Groups: []string{"interaction", "web", "runner"}, Skills: []string{"pdf"}}
 	reversed := slices.Clone(want)
 	slices.Reverse(reversed)
 	for _, order := range [][]string{want, reversed} {
@@ -111,7 +98,6 @@ func TestModelOrder(t *testing.T) {
 				t.Fatalf("Lookup(%q) = %v, %v; entry %d is %q", n, e.Name, ok, i, set.Entries()[i].Name)
 			}
 		}
-		all := WorldCaps{FS: true, Process: true, Web: true, Files: true}
 		for _, tc := range []struct {
 			name string
 			got  []string
@@ -119,12 +105,10 @@ func TestModelOrder(t *testing.T) {
 		}{
 			{"web brings the readers", names(Select(r, tool.Selection{Groups: []string{"web", "interaction"}})),
 				[]string{"WebSearch", "WebFetch", "Read", "Grep", "TaskStop", "write_stdin", "AskUserQuestion", "Alpha"}},
-			{"fs keeps its readers in its place", names(Assemble(r, tool.Selection{Groups: []string{"web", "fs"}}, all)),
+			{"fs keeps its readers in its place", names(Select(r, tool.Selection{Groups: []string{"web", "fs"}})),
 				[]string{"Read", "Edit", "Write", "Glob", "Grep", "WebSearch", "WebFetch", "TaskStop", "write_stdin", "AskUserQuestion", "Alpha", "Zeta"}},
 			{"no web, no readers", names(Select(r, tool.Selection{Groups: []string{"interaction"}})),
 				[]string{"TaskStop", "write_stdin", "AskUserQuestion"}},
-			{"a brought reader keeps its needs", names(Assemble(r, tool.Selection{Groups: []string{"web"}}, WorldCaps{Web: true})),
-				[]string{"WebSearch", "WebFetch", "Read", "TaskStop", "write_stdin", "AskUserQuestion", "Alpha"}},
 		} {
 			if !slices.Equal(tc.got, tc.want) {
 				t.Fatalf("%s: %v, want %v", tc.name, tc.got, tc.want)
@@ -134,8 +118,7 @@ func TestModelOrder(t *testing.T) {
 }
 
 // An EveryRun tool is in every set: chat mode, no groups, a group of its
-// own not selected, a mode it does not list. It still needs what its Needs
-// say before the model is shown it.
+// own not selected, a mode it does not list.
 func TestEveryRun(t *testing.T) {
 	r := NewRegistry[string]()
 	for _, e := range []struct {
@@ -162,38 +145,17 @@ func TestEveryRun(t *testing.T) {
 	if got := names(Select(r, tool.Selection{Mode: "agent", Groups: []string{"fs"}})); !slices.Equal(got, []string{"Read", "AgentOnly", "NeedsWorld", "Stop"}) {
 		t.Errorf("with fs: %v", got)
 	}
-	if got := names(Assemble(r, tool.Selection{Mode: "chat"}, WorldCaps{})); !slices.Equal(got, []string{"AgentOnly", "Stop"}) {
-		t.Errorf("Assemble without a world = %v", got)
-	}
-}
-
-func TestRequireNeeds(t *testing.T) {
-	for _, tc := range []struct {
-		needs tool.Needs
-		caps  WorldCaps
-		want  error
-	}{
-		{tool.Needs{}, WorldCaps{}, nil},
-		{tool.Needs{World: true}, WorldCaps{}, ErrNeedsWorld},
-		{tool.Needs{World: true}, WorldCaps{FS: true}, nil},
-		{tool.Needs{Web: true}, WorldCaps{FS: true}, ErrWebUnavailable},
-		{tool.Needs{Files: true}, WorldCaps{}, ErrNeedsWorld},
-	} {
-		if err := RequireNeeds(tool.Traits{Needs: tc.needs}, tc.caps); !errors.Is(err, tc.want) || (err == nil) != (tc.want == nil) {
-			t.Errorf("RequireNeeds(%+v, %+v) = %v, want %v", tc.needs, tc.caps, err, tc.want)
-		}
-	}
 }
 
 func TestAdmit(t *testing.T) {
-	set := Assemble(testRegistry(t), tool.Selection{Groups: []string{"web"}}, WorldCaps{Web: true})
+	set := Select(testRegistry(t), tool.Selection{Groups: []string{"web"}})
 	for _, tc := range []struct {
 		name, tool, args string
 		want             error
 	}{
 		{"ok", "Fetch", `{"url":"x"}`, nil},
 		{"empty object", "Fetch", `{}`, nil},
-		{"not in set", "Read", `{}`, ErrToolNotInSet},
+		{"not in set", "Write", `{}`, ErrToolNotInSet},
 		{"unknown", "Nope", `{}`, ErrToolNotInSet},
 		{"array", "Fetch", `[1]`, ErrInvalidArgs},
 		{"null", "Fetch", `null`, ErrInvalidArgs},

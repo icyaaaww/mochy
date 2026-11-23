@@ -15,8 +15,6 @@ import type {
   InboxDelivery,
   InboxDeliveryRequest,
   InboxEntry,
-  QueuedMessageResponse,
-  RunAgentInputMessage,
   SessionMessage,
 } from '@/shared/types'
 
@@ -59,26 +57,22 @@ const addLog = (text: string) => {
 // ---------------------------------------------------------------------------
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-const rowResponse = (row: InboxRow): QueuedMessageResponse => ({
-  id: row.id,
-  submission_id: row.submissionId,
-  status: row.status,
-  message: row.message,
+const rowResponse = (row: InboxRow) => ({
+  item: `item-${row.id}`,
+  branch: CONV,
+  seq: row.id,
   deliver: row.deliver,
+  status: row.status === 'pending' ? 'queued' : row.status,
+  ...(row.submissionId ? { key: row.submissionId } : {}),
+  message: { text: row.text },
 })
-
-const textOf = (message: RunAgentInputMessage) =>
-  typeof message.content === 'string'
-    ? message.content
-    : message.content
-        .map((part) => (part.type === 'text' ? part.text : ''))
-        .join('')
-        .trim()
 
 const inboxAdapter: AxiosAdapter = async (config: InternalAxiosRequestConfig) => {
   const url = config.url ?? ''
-  const match = url.match(/\/inbox(?:\/(\d+))?$/)
-  if (!match) return nativeTransport.adapter(config)
+  const isQueuePost = config.method === 'post' && /\/branches\/[^/]+\/messages$/.test(url)
+  const isInboxGet = config.method === 'get' && /\/branches\/[^/]+\/inbox$/.test(url)
+  const itemMatch = url.match(/\/inbox\/([^/]+?)(?:\/delivery)?$/)
+  if (!isQueuePost && !isInboxGet && !itemMatch) return nativeTransport.adapter(config)
   const respond = (status: number, data: unknown) => {
     const response = { data, status, statusText: String(status), headers: {}, config }
     if (status >= 400) {
@@ -86,35 +80,42 @@ const inboxAdapter: AxiosAdapter = async (config: InternalAxiosRequestConfig) =>
     }
     return response
   }
-  if (config.method === 'post') {
+  if (isQueuePost) {
     await wait(350)
-    const body = JSON.parse(config.data as string) as RunAgentInputMessage & {
-      submission_id?: string
+    const body = JSON.parse(config.data as string) as {
+      key?: string
+      message?: {
+        content?: string
+        user_input_multi_content?: Array<{ type: string; text?: string }>
+      }
     }
-    const existing = rows.find(
-      (row) => body.submission_id && row.submissionId === body.submission_id
-    )
-    if (existing) return respond(201, rowResponse(existing))
-    const row = pushRow('user_message', textOf(body), body.submission_id)
-    addLog(`POST /inbox → 201，#${row.id} 进入 pending`)
-    return respond(201, rowResponse(row))
+    const existing = rows.find((row) => body.key && row.submissionId === body.key)
+    if (existing) return respond(202, { tree: CONV, queued: true, ...rowResponse(existing) })
+    const text =
+      body.message?.content ||
+      (body.message?.user_input_multi_content ?? [])
+        .map((part) => (part.type === 'text' ? part.text : ''))
+        .join('')
+        .trim()
+    const row = pushRow('user_message', text, body.key)
+    addLog(`POST /messages (queue) → 202，#${row.id} 进入 queued`)
+    return respond(202, { tree: CONV, queued: true, ...rowResponse(row) })
   }
-  if (config.method === 'get') {
-    const submissionId = config.params?.submission_id as string | undefined
+  if (isInboxGet) {
+    const key = config.params?.key as string | undefined
     return respond(200, {
       items: rows
-        .filter(
-          (row) =>
-            row.kind === 'user_message' && (!submissionId || row.submissionId === submissionId)
-        )
+        .filter((row) => row.kind === 'user_message' && (!key || row.submissionId === key))
         .map(rowResponse),
     })
   }
   await wait(config.method === 'patch' ? 250 : 400)
-  const row = rows.find((r) => r.id === Number(match[1]))
+  const rawItem = decodeURIComponent(itemMatch![1]!)
+  const seqNum = Number(rawItem.replace(/^item-/, ''))
+  const row = rows.find((r) => r.id === seqNum)
   if (!row) return respond(404, { error: 'not found' })
   if (row.status !== 'pending') {
-    addLog(`${config.method?.toUpperCase()} /inbox/${row.id} → 200，${row.status}`)
+    addLog(`${config.method?.toUpperCase()} /inbox/${rawItem} → 200，${row.status}`)
     return respond(200, rowResponse(row))
   }
   if (config.method === 'patch') {
@@ -133,8 +134,8 @@ const inboxAdapter: AxiosAdapter = async (config: InternalAxiosRequestConfig) =>
     return respond(200, rowResponse(row))
   }
   row.status = 'withdrawn'
-  addLog(`DELETE /inbox/${row.id} → 200，撤回`)
-  return respond(200, rowResponse(row))
+  addLog(`DELETE /inbox/${rawItem} → 204，撤回`)
+  return respond(204, undefined)
 }
 
 // Pushing a wake item onto an idle conversation starts a run, like pushInbox.
@@ -245,8 +246,9 @@ function drainInbox(): InboxRow[] {
   for (const row of claimed) {
     row.status = 'delivered'
     const entry: InboxEntry = {
-      inbox_id: row.id,
-      submission_id: row.submissionId,
+      item: `item-${row.id}`,
+      seq: row.id,
+      key: row.submissionId,
       kind: row.kind,
       message_id: `inbox-msg-${row.id}`,
       message: row.message,
@@ -330,8 +332,9 @@ function stopRun() {
       type: 'CUSTOM',
       name: 'inbox_withdrawn',
       value: withdrawn.map((row) => ({
-        inbox_id: row.id,
-        submission_id: row.submissionId,
+        item: `item-${row.id}`,
+        seq: row.id,
+        key: row.submissionId,
         kind: 'user_message',
         message: row.message,
       })),

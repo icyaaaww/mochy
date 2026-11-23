@@ -7,64 +7,100 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
+	"github.com/mochyai/mochy/internal/tools/app/apptest"
 	"github.com/mochyai/mochy/internal/tools/domain"
 	"github.com/mochyai/mochy/internal/tools/web"
 )
 
-func toolNames(t *testing.T, tools []toolrt.Tool) []string {
-	t.Helper()
-	var out []string
-	for _, tl := range tools {
-		info, err := tl.Info(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, info.Name)
+func snapNames(snaps []wire.ToolSnapshot) []string {
+	out := make([]string, 0, len(snaps))
+	for _, s := range snaps {
+		out = append(out, s.Name)
 	}
 	return out
 }
 
-// searchMonth is the month WebSearch's description names in tests.
-var searchMonth = time.Date(2026, time.June, 3, 0, 0, 0, 0, time.UTC)
-
 func allTools(s web.Searcher) []toolrt.Tool {
 	g := generalTools(app.GeneralDeps{})
-	return append(g, app.NewWebTools(s, fakeFetcher{}, searchMonth)...)
+	return append(g, apptest.WebTools(s, fakeFetcher{})...)
 }
 
-// Without a World, the tools that need one are not in the tool set. The
-// background tools are in every set, the shell group selected or not.
-func TestAssembleToolSet(t *testing.T) {
+// Select depends only on the registered catalog, selection, and optional
+// AllowTool predicate, never on execenv.World. Snapshots are precomputed once
+// at registration and preserve modelOrder.
+func TestCatalogSelect(t *testing.T) {
 	e := newEnv(t, allTools(fakeSearcher{}))
-	withWorld := toolNames(t, e.cat.AssembleToolSet(allGroups, e.world))
-	want := []string{"exec_command", "Read", "Edit", "Write", "Glob", "Grep",
+	wantAll := []string{"exec_command", "Read", "Edit", "Write", "Glob", "Grep",
 		"TodoWrite", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
-	if !slices.Equal(withWorld, want) {
-		t.Fatalf("with a world: %v, want %v", withWorld, want)
+	snaps, traits := e.cat.Select(owner, allGroups)
+	if got := snapNames(snaps); !slices.Equal(got, wantAll) {
+		t.Fatalf("Select(allGroups) = %v, want %v", got, wantAll)
 	}
-	noWorld := toolNames(t, e.cat.AssembleToolSet(allGroups, nil))
-	want = []string{"Read", "TodoWrite", "WebSearch", "WebFetch", "TaskStop", "write_stdin"}
-	if !slices.Equal(noWorld, want) {
-		t.Fatalf("without a world: %v, want %v", noWorld, want)
+	for _, s := range snaps {
+		if s.Hash == "" || s.CompatVersion != 1 {
+			t.Fatalf("snapshot %s = %+v", s.Name, s)
+		}
+		if _, ok := traits[s.Name]; !ok {
+			t.Fatalf("missing traits for %s", s.Name)
+		}
+		if byName, ok := e.cat.Snapshot(s.Name); !ok || byName.Hash != s.Hash {
+			t.Fatalf("Snapshot(%s) = %+v, %v; want hash %s", s.Name, byName, ok, s.Hash)
+		}
+	}
+	if _, ok := e.cat.Snapshot("Nope"); ok {
+		t.Fatal("Snapshot returned true for unregistered tool")
 	}
 	onlyWeb := tool.Selection{Groups: []string{app.GroupWeb}}
-	if got := toolNames(t, e.cat.AssembleToolSet(onlyWeb, e.world)); !slices.Equal(got, []string{"WebSearch", "WebFetch", "Read", "Grep", "TaskStop", "write_stdin"}) {
+	if got := snapNames(first(e.cat.Select(owner, onlyWeb))); !slices.Equal(got, []string{"WebSearch", "WebFetch", "Read", "Grep", "TaskStop", "write_stdin"}) {
 		t.Fatalf("web group: %v", got)
 	}
-	if got := toolNames(t, e.cat.AssembleToolSet(onlyWeb, nil)); !slices.Equal(got, []string{"WebSearch", "WebFetch", "Read", "TaskStop", "write_stdin"}) {
-		t.Fatalf("web group without a world: %v", got)
-	}
 	noSearch := newEnv(t, allTools(nil))
-	if got := toolNames(t, noSearch.cat.AssembleToolSet(allGroups, nil)); slices.Contains(got, "WebSearch") {
-		t.Fatalf("WebSearch offered without a search backend: %v", got)
+	if got := snapNames(first(noSearch.cat.Select(owner, allGroups))); !slices.Equal(got, wantAll) {
+		t.Fatalf("without a deployment search backend: %v, want %v", got, wantAll)
 	}
+
+	// AllowTool filters per owner in both Select and Execute, and custom
+	// CompatVersion is reflected in the precomputed snapshot.
+	other := kernel.OwnerID("owner-2")
+	v2 := named{name: "CustomV2", traits: tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: app.GroupFS, CompatVersion: 2}}
+	gated := newEnvWith(t, app.Deps{
+		Clock: wallClock{},
+		AllowTool: func(o kernel.OwnerID, name tool.ToolName) bool {
+			return !(o == other && name == app.ToolExecCommand)
+		},
+	}, append(generalTools(app.GeneralDeps{}), v2))
+
+	snaps1, traits1 := gated.cat.Select(owner, allGroups)
+	if !slices.Contains(snapNames(snaps1), app.ToolExecCommand) {
+		t.Fatalf("owner-1 missing exec_command: %v", snapNames(snaps1))
+	}
+	if _, ok := traits1[app.ToolExecCommand]; !ok {
+		t.Fatal("owner-1 missing exec_command traits")
+	}
+	if s, ok := gated.cat.Snapshot("CustomV2"); !ok || s.CompatVersion != 2 {
+		t.Fatalf("CustomV2 snapshot = %+v, %v", s, ok)
+	}
+
+	snaps2, traits2 := gated.cat.Select(other, allGroups)
+	if slices.Contains(snapNames(snaps2), app.ToolExecCommand) {
+		t.Fatalf("owner-2 should not see exec_command: %v", snapNames(snaps2))
+	}
+	if _, ok := traits2[app.ToolExecCommand]; ok {
+		t.Fatal("owner-2 should not have exec_command traits")
+	}
+	// Gate 1 rejects a disallowed tool with ErrToolNotInSet even on bad args.
+	inv := gated.inv(app.ToolExecCommand, `"not-an-object"`)
+	inv.Owner = other
+	wantText(t, gated.exec(t, inv), true, domain.ErrToolNotInSet.Error())
 }
 
 func TestListTools(t *testing.T) {
@@ -102,9 +138,57 @@ func TestExecuteAdmission(t *testing.T) {
 			inv.World = nil
 			return inv
 		}, domain.ErrNeedsWorld.Error()},
+		{"empty-capability world", func() toolrt.Invocation {
+			inv := e.inv(app.ToolWriteFile, `{"file_path":"a","content":"b"}`)
+			inv.World = partialWorld{}
+			return inv
+		}, domain.ErrNeedsWorld.Error()},
+		{"fs-only world lets exec_command reach ErrUnsupported", func() toolrt.Invocation {
+			inv := e.inv(app.ToolExecCommand, execArgs("true"))
+			inv.World = partialWorld{caps: execenv.Capabilities{FS: true}, fs: e.world.FS()}
+			return inv
+		}, execenv.ErrUnsupported.Error()},
+		{"process-only world lets Write reach ErrUnsupported", func() toolrt.Invocation {
+			inv := e.inv(app.ToolWriteFile, `{"file_path":"a","content":"b"}`)
+			inv.World = partialWorld{caps: execenv.Capabilities{Process: true}, proc: e.world.Process()}
+			return inv
+		}, execenv.ErrUnsupported.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) { wantText(t, e.exec(t, tc.inv()), true, tc.contains) })
 	}
+}
+
+type partialWorld struct {
+	caps execenv.Capabilities
+	fs   execenv.FS
+	proc execenv.Process
+}
+
+func (w partialWorld) Capabilities() execenv.Capabilities { return w.caps }
+func (w partialWorld) Ref() execenv.Ref                   { return execenv.Ref{Provider: "partial", Handle: "w"} }
+func (w partialWorld) FS() execenv.FS {
+	if w.fs != nil {
+		return w.fs
+	}
+	return unsupportedFS{}
+}
+func (w partialWorld) Process() execenv.Process {
+	if w.proc != nil {
+		return w.proc
+	}
+	return unsupportedProcess{}
+}
+
+type unsupportedFS struct{ execenv.FS }
+
+func (unsupportedFS) Resolve(context.Context, string) (execenv.Target, error) {
+	return execenv.Target{}, execenv.ErrUnsupported
+}
+
+type unsupportedProcess struct{ execenv.Process }
+
+func (unsupportedProcess) Start(context.Context, execenv.StartKey, execenv.Cmd) error {
+	return execenv.ErrUnsupported
 }
 
 type named struct {

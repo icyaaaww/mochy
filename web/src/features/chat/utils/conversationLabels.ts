@@ -1,4 +1,5 @@
 import type { Message } from '../types'
+import type { ModelResolver } from '@/shared/lib/modelRef'
 import { displaySources } from '../groupToolCallMessages'
 
 export const TIME_SEPARATOR_GAP_MS = 5 * 60 * 1000
@@ -25,16 +26,22 @@ export interface ConversationLabel {
   hideLabel: boolean
 }
 
-const sameSpeaker = (a: Message, b: Message) =>
+const speakerModelOf = (m: Message, resolveModel?: ModelResolver) => {
+  const raw = m.speakerModel ?? m.model
+  return resolveModel ? resolveModel(raw) : raw
+}
+
+const sameSpeaker = (a: Message, b: Message, resolveModel?: ModelResolver) =>
   a.agent === b.agent &&
-  (a.speakerModel ?? a.model) === (b.speakerModel ?? b.model) &&
+  speakerModelOf(a, resolveModel) === speakerModelOf(b, resolveModel) &&
   a.mode === b.mode
 
 /** Time and attribution are independent. Notices only end attribution when
  * they start a new execution; a date separator never does. */
 export function conversationLabels(
   messages: readonly Message[],
-  superseded?: ReadonlySet<Message>
+  superseded?: ReadonlySet<Message>,
+  resolveModel?: ModelResolver
 ): ConversationLabel[] {
   const folded = (m: Message) => superseded?.has(displaySources(m).members[0]!) ?? !!m.superseded
   let previous: Timed | undefined
@@ -44,7 +51,7 @@ export function conversationLabels(
     const hideLabel =
       message.role === 'assistant' &&
       !!speaker &&
-      sameSpeaker(speaker, message) &&
+      sameSpeaker(speaker, message, resolveModel) &&
       folded(speaker) === folded(message) &&
       !(speaker.replyRun && message.replyRun && speaker.replyRun !== message.replyRun)
     if (validTime(message.timestamp)) {

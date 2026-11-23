@@ -25,8 +25,10 @@ func fixture() (*mem, http.Handler) {
 		domain.TitleSet{Branch: "b1", Title: "Deploy"},
 		domain.RunStarted{Branch: "b1", Run: "r1", ClientRun: "c1"},
 		domain.RunEnded{Branch: "b1", Run: "r1", Outcome: domain.OutcomeCompleted})
-	return m, httpapi.Handler(httpapi.UseCases{GetList: app.NewGetList(m), Search: app.NewSearch(m),
+	mux := http.NewServeMux()
+	httpapi.Register(mux, httpapi.UseCases{GetList: app.NewGetList(m), Search: app.NewSearch(m),
 		MarkRead: app.NewMarkRead(m, m.Bind), MarkUnread: app.NewMarkUnread(m, m.Bind), AckRuns: app.NewAckRuns(m, m.Bind)})
+	return m, mux
 }
 
 func serve(h http.Handler, method, path, body string, p *kernel.Principal) *httptest.ResponseRecorder {

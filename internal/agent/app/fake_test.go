@@ -63,6 +63,10 @@ func (f fakePresets) List(_ context.Context, o kernel.OwnerID) ([]domain.Preset,
 	return out, nil
 }
 
+func (f fakePresets) ListAt(_ store.Snapshot, o kernel.OwnerID) ([]domain.Preset, error) {
+	return f.List(context.Background(), o)
+}
+
 func (f fakePresets) Create(_ context.Context, p domain.Preset) (domain.Preset, error) {
 	return f.w.create(p)
 }
@@ -106,26 +110,26 @@ func (f fakePresets) Reorder(_ context.Context, o kernel.OwnerID, order []domain
 	return nil
 }
 
-func (f fakePresets) Save(_ context.Context, p domain.Preset, expected int64) error {
+func (f fakePresets) Save(_ context.Context, p domain.Preset, expected int64) (domain.Preset, error) {
 	return f.w.save(p, expected)
 }
 
-func (w *world) save(p domain.Preset, expected int64) error {
+func (w *world) save(p domain.Preset, expected int64) (domain.Preset, error) {
 	k := presetKey{p.Owner(), p.ID()}
 	cur, ok := w.presets[k]
 	if !ok {
-		return domain.ErrPresetNotFound
+		return domain.Preset{}, domain.ErrPresetNotFound
 	}
 	if cur.Version != expected {
-		return domain.ErrConflict
+		return domain.Preset{}, domain.ErrConflict
 	}
 	for pk, s := range w.presets {
 		if pk != k && pk.owner == p.Owner() && s.Spec.Name == p.Spec().Name {
-			return domain.ErrNameTaken
+			return domain.Preset{}, domain.ErrNameTaken
 		}
 	}
 	w.presets[k] = p.Snapshot()
-	return nil
+	return w.restore(k)
 }
 
 func (f fakePresets) Delete(_ context.Context, o kernel.OwnerID, id domain.PresetID, expected int64) error {
@@ -229,13 +233,16 @@ func maps[K comparable, V any](m map[K]V) map[K]V {
 
 type fakePromotions struct{ w *world }
 
-func (f fakePromotions) Promote(_ context.Context, p domain.Preset, baseVersion int64, o kernel.OwnerID, t kernel.TreeID, dv int64) error {
-	return f.w.atomically(func() error {
-		if err := f.dropDraft(o, t, dv); err != nil {
+func (f fakePromotions) Promote(_ context.Context, p domain.Preset, baseVersion int64, o kernel.OwnerID, t kernel.TreeID, dv int64) (domain.Preset, error) {
+	var stored domain.Preset
+	err := f.w.atomically(func() (err error) {
+		if err = f.dropDraft(o, t, dv); err != nil {
 			return err
 		}
-		return f.w.save(p, baseVersion)
+		stored, err = f.w.save(p, baseVersion)
+		return err
 	})
+	return stored, err
 }
 
 func (f fakePromotions) SaveAs(_ context.Context, p domain.Preset, o kernel.OwnerID, t kernel.TreeID, dv int64) (domain.Preset, error) {

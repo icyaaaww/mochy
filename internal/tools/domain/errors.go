@@ -1,5 +1,5 @@
 // Package domain holds the tools context's rules: the tool registry, tool
-// set assembly and admission, result shaping, background handles, the todo
+// set selection and admission, result shaping, background handles, the todo
 // list projection and the edit rule. It imports no eino type: the registry
 // keeps each tool's model-facing Info as an opaque value.
 package domain
@@ -26,11 +26,10 @@ var (
 
 // Environment errors. ErrWorldOffline is retryable; the rest are final.
 var (
-	ErrNeedsWorld     = errors.New("tools: this tool needs an environment and the conversation has none")
-	ErrWorldOffline   = errors.New("tools: the environment is temporarily unreachable")
-	ErrWorldGone      = errors.New("tools: the environment no longer exists")
-	ErrBadHandle      = errors.New("tools: background handle cannot be decoded")
-	ErrWebUnavailable = errors.New("tools: no web search backend is configured")
+	ErrNeedsWorld   = errors.New("tools: this tool needs an environment and the conversation has none")
+	ErrWorldOffline = errors.New("tools: the environment is temporarily unreachable")
+	ErrWorldGone    = errors.New("tools: the environment no longer exists")
+	ErrBadHandle    = errors.New("tools: background handle cannot be decoded")
 )
 
 // Rule errors become error results for the model.

@@ -133,12 +133,48 @@ describe('parseAskUserEvent', () => {
     })
   })
 
-  it('has no deadline while someone watches, and keeps engaged and the prompt', () => {
+  it('captures question_id from live events and id from pending-questions reads', () => {
+    expect(
+      parseAskUserEvent({ question_id: 'q-live', tool_call_id: 'c', status: 'pending' })
+    ).toEqual({
+      toolCallId: 'c',
+      meta: { status: 'pending', questionId: 'q-live' },
+    })
+    expect(parseAskUserEvent({ id: 'q-rest', tool_call_id: 'c', status: 'pending' })).toEqual({
+      toolCallId: 'c',
+      meta: { status: 'pending', questionId: 'q-rest' },
+    })
+  })
+
+  it('has no deadline while someone watches, and keeps engaged, kind, and the prompt', () => {
     expect(
       parseAskUserEvent({ tool_call_id: 'c', status: 'pending', engaged: true, prompt: wirePrompt })
     ).toEqual({
       toolCallId: 'c',
-      meta: { status: 'pending', engaged: true, prompt: flatPrompt },
+      meta: { status: 'pending', kind: 'approval', engaged: true, prompt: flatPrompt },
+    })
+    expect(
+      parseAskUserEvent({
+        id: 'q-1',
+        tool_call_id: 'c',
+        kind: 'question',
+        status: 'pending',
+      })
+    ).toEqual({
+      toolCallId: 'c',
+      meta: { status: 'pending', questionId: 'q-1', kind: 'question' },
+    })
+    expect(
+      parseAskUserEvent({
+        id: 'q-2',
+        tool_call_id: 'c',
+        kind: 'approval',
+        status: 'pending',
+        prompt: wirePrompt,
+      })
+    ).toEqual({
+      toolCallId: 'c',
+      meta: { status: 'pending', questionId: 'q-2', kind: 'approval', prompt: flatPrompt },
     })
   })
 

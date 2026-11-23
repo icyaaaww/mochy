@@ -24,7 +24,15 @@ const (
 	RunRetryName         = "run_retry"
 	ProviderFallbackName = "provider_fallback"
 	RunStoppedName       = "run_stopped"
+	// ContextStateName announces the active branch instructions hash whenever
+	// an Epoch opens or a SetInstructions Delta commits.
+	ContextStateName = "context_state"
 )
+
+// ContextState is the value of context_state.
+type ContextState struct {
+	InstructionsHash string `json:"instructions_hash"`
+}
 
 // ImageContent is the value of image_content. URL is the stored image's
 // blob reference; compat signs it.

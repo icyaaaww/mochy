@@ -11,21 +11,24 @@ export interface TokenUsage {
 }
 
 interface RawTokenUsage {
-  prompt_tokens?: number
-  completion_tokens?: number
-  prompt_token_details?: { cached_tokens?: number }
+  input?: number
+  cache_read?: number
+  cache_write?: number
+  output?: number
+  reasoning?: number
+  total?: number
 }
 
 const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
 
-/** Reads the backend's usage shape (response_meta.usage, message_usage events). */
+/** Reads the backend's native usage shape (agui.Usage / wire.TokenUsage). */
 export function parseTokenUsage(raw: unknown): TokenUsage | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const u = raw as RawTokenUsage
   const usage: TokenUsage = {
-    prompt: count(u.prompt_tokens),
-    completion: count(u.completion_tokens),
-    cached: count(u.prompt_token_details?.cached_tokens),
+    prompt: count(u.input),
+    completion: count(u.output),
+    cached: count(u.cache_read),
   }
   return usage.prompt === 0 && usage.completion === 0 ? undefined : usage
 }

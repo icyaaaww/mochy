@@ -29,7 +29,7 @@ func TestUnmeasuredPresignAndOpen(t *testing.T) {
 		k := app.NewKeys(f.db, f.bind, f.blobs, false, f.clock, f.cfg)
 
 		longName := strings.Repeat("r", 81) + ".txt"
-		gp, err := sp.Presign(ctx, u1.Owner, "docs", longName, "text/plain")
+		gp, err := k.PresignNamed(ctx, u1.Owner, "docs", longName, "text/plain")
 		must(t, "presign", err)
 		data := []byte("persisted body")
 		_, err = f.blobs.Put(ctx, blob.StagingKey(gp.Key), bytes.NewReader(data), blob.PutOpts{ContentType: "text/plain", Size: int64(len(data)), SHA256: blob.SHA256(domain.HashOf(data))})

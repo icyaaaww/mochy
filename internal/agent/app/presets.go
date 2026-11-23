@@ -61,10 +61,11 @@ func (u *UpdatePreset) Do(ctx context.Context, p kernel.Principal, id domain.Pre
 	if err != nil {
 		return domain.PresetView{}, err
 	}
-	if err := u.presets.Save(ctx, next, expectedVersion); err != nil {
+	stored, err := u.presets.Save(ctx, next, expectedVersion)
+	if err != nil {
 		return domain.PresetView{}, err
 	}
-	return next.View(), nil
+	return stored.View(), nil
 }
 
 // DeletePreset hard-deletes a user preset under a version CAS.

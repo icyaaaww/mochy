@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -26,11 +27,12 @@ func routingPolicyOf(p domain.RoutingPolicy) routingPolicyJSON {
 
 type routingPolicyRoutes struct {
 	svc *app.Settings
+	log *slog.Logger
 }
 
 func (h routingPolicyRoutes) register(mux *http.ServeMux) {
-	mux.Handle("GET /routing-policy", handle(userScope, h.get))
-	mux.Handle("PUT /routing-policy", handle(userScope, h.update))
+	mux.Handle("GET /routing-policy", handle(userScope, h.log, h.get))
+	mux.Handle("PUT /routing-policy", handle(userScope, h.log, h.update))
 }
 
 func (h routingPolicyRoutes) get(r *http.Request, c caller) (int, any, error) {

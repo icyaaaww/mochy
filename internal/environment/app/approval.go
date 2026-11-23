@@ -10,11 +10,10 @@ import (
 )
 
 // ApplyMountApproval applies an approved mount (use_environment's resumed
-// call and the read repair in ResolveWorld): it mounts the machine, in
-// place of the mounted one, and focuses it. The machine is checked again
-// first, as either may have changed while the user decided: one that went
-// offline is *ErrMachineOffline and is not mounted. An approval applied
-// before returns nil.
+// call): it mounts the machine, in place of the mounted one, and focuses
+// it. The machine is checked again first, as either may have changed while
+// the user decided: one that went offline is *ErrMachineOffline and is not
+// mounted. An approval applied before returns nil.
 type ApplyMountApproval struct {
 	status   MachineStatus
 	machines Machines
@@ -33,12 +32,8 @@ func (u *ApplyMountApproval) Do(ctx context.Context, s MountSettle) error {
 		return err
 	}
 	if info.Owner == s.Owner && !info.Revoked {
-		st, err := ownedStatus(ctx, u.status, s.Owner, s.Machine)
-		if err != nil {
+		if err := requireOnline(ctx, u.status, s.Owner, s.Machine); err != nil {
 			return err
-		}
-		if v := (MachineView{Status: st}); !v.Online() {
-			return &ErrMachineOffline{Machine: s.Machine, Name: v.Label()}
 		}
 	}
 	err = retryCAS(func() error {

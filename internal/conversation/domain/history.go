@@ -11,10 +11,13 @@ import (
 // order, with the sibling options computed over the tree. ContextStart is
 // the No of the first row after the branch's segment in effect, the first
 // message the model still sees raw (old ContextStart); 0 when there is
-// none.
+// none. InstructionsHash is the hex sha256 of the effective system
+// instructions folded from the latest ContextEpoch and subsequent
+// ContextDelta nodes on the path, or empty when the branch has no Epoch.
 type History struct {
-	Rows         []Row
-	ContextStart int64
+	Rows             []Row
+	ContextStart     int64
+	InstructionsHash string
 }
 
 // BranchHistory is the history of b. logs[p] holds, for each prefix p of
@@ -58,6 +61,7 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 		oc, _ := path.Ord(c.Ref)
 		return oa.Compare(oc)
 	})
+	h.InstructionsHash = activeInstructionsHash(path, bodies)
 	upTo, ok, err := segmentEnd(path, logs[b])
 	if err != nil || !ok {
 		return h, err
@@ -69,6 +73,62 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 		}
 	}
 	return h, nil
+}
+
+// InstructionsHashScan folds the active instructions_hash by scanning committed
+// nodes backwards from newest to oldest. A ContextDelta only applies when an
+// older ContextEpoch exists on the path; Done becomes true as soon as the
+// latest ContextEpoch is reached.
+type InstructionsHashScan struct {
+	deltaHash string
+	haveDelta bool
+	hash      string
+	done      bool
+}
+
+// Step consumes the next older node on the path and reports whether scanning
+// can stop (the latest ContextEpoch has been resolved).
+func (s *InstructionsHashScan) Step(n wire.Node) bool {
+	if s.done || n.Superseded || n.Role != wire.RoleInjection {
+		return s.done
+	}
+	if n.ContextEpoch != nil {
+		if s.haveDelta {
+			s.hash = s.deltaHash
+		} else {
+			s.hash, _ = n.InstructionsHash()
+		}
+		s.done = true
+		return true
+	}
+	if !s.haveDelta && n.ContextDelta != nil {
+		if h, set := n.InstructionsHash(); set {
+			s.deltaHash, s.haveDelta = h, true
+		}
+	}
+	return false
+}
+
+// Hash returns the resolved instructions hash, or "" when no ContextEpoch was seen.
+func (s *InstructionsHashScan) Hash() string { return s.hash }
+
+// activeInstructionsHash resolves the effective instructions hash on path via
+// InstructionsHashScan. Returns "" when the path has no ContextEpoch.
+func activeInstructionsHash(path Path, bodies map[NodeRef]bodyNode) string {
+	var scan InstructionsHashScan
+	for i := len(path) - 1; i >= 0; i-- {
+		pr := path[i]
+		for seq := pr.UpTo; seq >= 1; seq-- {
+			bn, ok := bodies[NodeRef{Branch: pr.Branch, Seq: seq}]
+			if !ok {
+				continue
+			}
+			if scan.Step(bn.node) {
+				return scan.Hash()
+			}
+		}
+	}
+	return scan.Hash()
 }
 
 // segmentEnd is where the segment in effect ends: the UpTo of b's last

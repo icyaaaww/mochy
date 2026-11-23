@@ -89,6 +89,11 @@ export function useAskUserCard({ toolCallId, askUser }: Options) {
 
   const status = computed(() => askUser.value?.status)
   const pending = computed(() => askUser.value?.status === 'pending')
+  const questionId = computed(
+    () =>
+      (askUser.value?.status === 'pending' ? askUser.value.questionId : undefined) ||
+      toolCallId.value
+  )
   const phase = ref<AskUserSubmitPhase>('idle')
   const failed = ref(false)
   // Kept here, not in the view, so an unsent draft survives the view unmounting
@@ -115,7 +120,7 @@ export function useAskUserCard({ toolCallId, askUser }: Options) {
   const { watching, delivered } = useAskUserPresence({
     active: computed(() => pending.value && !!transport && phase.value !== 'awaiting'),
     engaged,
-    report: (presence) => transport?.presence(toolCallId.value, presence) ?? Promise.resolve(),
+    report: (presence) => transport?.presence(questionId.value, presence) ?? Promise.resolve(),
   })
 
   // The server only counts while nobody watches. When this tab is watching and
@@ -170,7 +175,14 @@ export function useAskUserCard({ toolCallId, askUser }: Options) {
     submitted = structuredClone(answers)
     saveDraft()
     try {
-      const result = await bound.answer(toolCallId.value, answers)
+      const meta = askUser.value
+      const result =
+        meta?.kind === 'approval'
+          ? await bound.answer(questionId.value, answers, {
+              kind: 'approval',
+              prompt: meta.prompt,
+            })
+          : await bound.answer(questionId.value, answers)
       // Either way the outcome now comes from the server; settled means another
       // tab, a timeout or a new message closed it first.
       phase.value = pending.value ? 'awaiting' : 'idle'

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -75,4 +76,28 @@ func (u GetSessions) Recent(sn store.Snapshot, owner kernel.OwnerID, live []kern
 		rows = append(rows, more...)
 	}
 	return pinned, rows, nil
+}
+
+// BranchAccess checks whether a branch exists and belongs to an owner on its
+// own read snapshot, so HTTP entries do not hold store.DB directly.
+type BranchAccess struct {
+	db       store.DB
+	sessions GetSessions
+}
+
+// NewBranchAccess builds a BranchAccess backed by db and sessions.
+func NewBranchAccess(db store.DB, sessions GetSessions) *BranchAccess {
+	return &BranchAccess{db: db, sessions: sessions}
+}
+
+// Exists reports whether branch b exists and belongs to owner.
+func (a *BranchAccess) Exists(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID) (bool, error) {
+	var found bool
+	err := a.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+		found = false
+		e, err := a.sessions.Branch(sn, owner, b)
+		found = e != nil
+		return err
+	})
+	return found, err
 }

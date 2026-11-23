@@ -22,6 +22,24 @@ func TestListSkills(t *testing.T) {
 	}
 }
 
+func TestListSkillsNilUserStore(t *testing.T) {
+	e := newEnv()
+	skills, problems, err := NewListSkills(e.global, nil).Do(ctx, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 2 || skills[0].Name != "pdf" || skills[0].Source != domain.SourceGlobal || skills[1].Name != "sql" {
+		t.Fatalf("skills with nil UserSkills = %+v", skills)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("problems with nil UserSkills = %+v, want empty", problems)
+	}
+	detail, err := NewListSkills(e.global, nil).Get(ctx, alice, "sql")
+	if err != nil || detail.Description != "global sql" {
+		t.Fatalf("Get(sql) with nil UserSkills = %+v, %v", detail, err)
+	}
+}
+
 func TestActivateSkill(t *testing.T) {
 	resolvedSelection := func(e *env) tool.Selection {
 		e.create(t, "p1", spec("A"))
@@ -38,22 +56,15 @@ func TestActivateSkill(t *testing.T) {
 		body   string
 		want   error
 	}{
-		{"pinned and unchanged", "pdf", func(*env, *tool.Selection) {}, "body of my pdf", nil},
-		{"global edit does not matter", "pdf", func(e *env, _ *tool.Selection) { e.global["pdf"] = skillMD("pdf", "v2") }, "body of my pdf", nil},
-		// Old skill_tool.go: the run keeps the skill it started with.
-		{"content changed", "pdf", func(e *env, _ *tool.Selection) { e.user["alice"]["pdf"] = skillMD("pdf", "v2") }, "body of my pdf", nil},
-		{"content removed", "pdf", func(e *env, _ *tool.Selection) { delete(e.user["alice"], "pdf") }, "body of my pdf", nil},
-		{"not pinned", "sql", func(*env, *tool.Selection) {}, "", domain.ErrUnknownSkill},
-		{"bad pin", "pdf", func(_ *env, s *tool.Selection) { s.SkillPins["pdf"] = "nowhere" }, "", ErrInvalidSnapshot},
-		{"earlier source:hash pin", "pdf", func(_ *env, s *tool.Selection) {
-			p, _ := decodePin("pdf", s.SkillPins["pdf"])
-			s.SkillPins["pdf"] = string(p.Source) + ":" + string(p.Hash)
-		}, "body of my pdf", nil},
-		{"earlier pin without body reads the current one", "pdf", func(e *env, s *tool.Selection) {
-			p, _ := decodePin("pdf", s.SkillPins["pdf"])
-			s.SkillPins["pdf"] = string(p.Source) + ":" + string(p.Hash)
-			e.user["alice"]["pdf"] = skillMD("pdf", "v2")
-		}, "", domain.ErrSkillChanged},
+		{"selected and unchanged", "pdf", func(*env, *tool.Selection) {}, "body of my pdf", nil},
+		{"global edit shadowed by user", "pdf", func(e *env, _ *tool.Selection) { e.global["pdf"] = skillMD("pdf", "v2") }, "body of my pdf", nil},
+		{"user edit served live", "pdf", func(e *env, _ *tool.Selection) { e.user["alice"]["pdf"] = skillMD("pdf", "v2") }, "body of v2", nil},
+		{"user removed falls back to global", "pdf", func(e *env, _ *tool.Selection) { delete(e.user["alice"], "pdf") }, "body of global pdf", nil},
+		{"removed from both sources", "pdf", func(e *env, _ *tool.Selection) {
+			delete(e.user["alice"], "pdf")
+			delete(e.global, "pdf")
+		}, "", domain.ErrUnknownSkill},
+		{"not selected", "sql", func(*env, *tool.Selection) {}, "", domain.ErrUnknownSkill},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

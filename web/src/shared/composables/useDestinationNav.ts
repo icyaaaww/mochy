@@ -14,6 +14,7 @@ export type SettingsSection =
   | 'channels'
   | 'models'
   | 'agents'
+  | 'search'
   | 'devices'
   | 'usage'
 // Single source of truth for valid settings sections, read through sectionOfParam.
@@ -24,6 +25,7 @@ const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   'channels',
   'models',
   'agents',
+  'search',
   'devices',
   'usage',
 ]

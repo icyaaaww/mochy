@@ -6,6 +6,7 @@ import (
 	"net/url"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
@@ -20,29 +21,38 @@ import (
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	"github.com/mochyai/mochy/internal/tools/web/httpfetch"
+	"github.com/mochyai/mochy/internal/tools/web/modelsearch"
 	"golang.org/x/net/http/httpproxy"
 )
 
 // buildTools registers the general tools over the cloud files and the
 // execution service (the shell tools' sessions and reads), the cloud and
-// object tools over the cloud space, WebFetch on opt's hosted fetcher or
-// else the direct one behind the dial guard, WebSearch when opt names a
-// search backend, the inbox ask tool and the environment tools.
+// object tools over the cloud space, the web tools on the search settings
+// (opt.Web as the deployment default, the direct fetcher behind the dial
+// guard last), the inbox ask tool and the environment tools.
 func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, opt Options, env toolsapp.EnvDeps) error {
-	fetch := opt.Fetch
-	if fetch == nil {
-		allow := opt.WebAllowPrivate || plan.Cfg.WebFetchAllowPrivate
-		direct, err := httpfetch.New(httpfetch.Config{Dial: envDialer(netguard.Policy{AllowPrivate: allow}),
-			MaxRedirects: toolsdomain.FetchRedirects, Timeout: toolsdomain.FetchTimeout})
-		if err != nil {
-			return err
-		}
-		fetch = direct
+	allow := opt.WebAllowPrivate || plan.Cfg.WebFetchAllowPrivate
+	direct, err := httpfetch.New(httpfetch.Config{Dial: envDialer(netguard.Policy{AllowPrivate: allow}),
+		MaxRedirects: toolsdomain.FetchRedirects, Timeout: toolsdomain.FetchTimeout})
+	if err != nil {
+		return err
+	}
+	s.Web, err = toolsapp.NewWeb(toolsapp.WebDeps{Repo: s.web, Models: s.Model.Models,
+		Model: modelsearch.Provider{Router: s.Model.Router}, Hosted: hostedForUsers(),
+		Default: opt.Web, Direct: direct})
+	if err != nil {
+		return err
 	}
 	bg := execapp.NewToolExecs(s.Exec)
-	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Files: s.Files.Keys, Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock})
-	tools = append(tools, toolsapp.CloudTools(toolsapp.CloudDeps{Space: s.Files.Space, Clock: s.Clock, MaxFileSize: plan.Cfg.MaxFileSize})...)
-	tools = append(tools, toolsapp.NewWebTools(opt.Search, fetch, s.Clock.Now())...)
+	var cloudFiles toolsapp.CloudReader
+	if !opt.DisableCloudSpace {
+		cloudFiles = s.Files.Keys
+	}
+	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudFiles: cloudFiles, Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock})
+	if !opt.DisableCloudSpace {
+		tools = append(tools, toolsapp.CloudTools(toolsapp.CloudDeps{Space: s.Files.Space, Clock: s.Clock, MaxFileSize: plan.Cfg.MaxFileSize})...)
+	}
+	tools = append(tools, toolsapp.NewWebTools(s.Web)...)
 	reads := runapp.SessionReads{DB: s.DB, Exec: s.Exec, Inbox: s.InboxSvc, Activity: actapp.NewGetSessions(s.Activity.SessionEntries), Conversation: s.Conv}
 	tools = append(tools, delegatetool.ListSessions{Reads: reads}, delegatetool.ReadSession{Reads: reads}, inboxtool.AskUser{Policy: askPolicy(plan.Timings())}, s.AgentCfg.skillTool(),
 		delegatetool.New(runapp.NewDelegations(s.Runs, s.Conv)), delegatetool.SendMessage{})
@@ -50,7 +60,6 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	if s.Memory != nil && s.Memory.Config().DedicatedTools {
 		tools = append(tools, memorytool.RunTools(s.Memory)...)
 	}
-	var err error
 	s.Tools, err = toolsapp.RegisterTools(ctx, toolsapp.Deps{Clock: s.Clock, Worlds: s.Worlds, YieldAfter: toolsdomain.ExecYieldDefault}, tools)
 	return err
 }
@@ -59,6 +68,10 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 // on tx's stores, with the todo reminder as its only contributor. The tool
 // catalog checks for file changes before each model call.
 func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopapp.Driver {
+	var cloudSpace loopapp.CloudSpace
+	if !s.disableCloudSpace {
+		cloudSpace = s.Files.Space
+	}
 	p := loopapp.Ports{
 		History:     s.Conv,
 		Inputs:      s.InboxSvc,
@@ -69,9 +82,12 @@ func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopa
 		Models:      s.Model.Router,
 		Attachments: s.Files.Keys,
 		Files:       s.Tools,
+		DB:          s.DB,
+		Catalog:     agentapp.NewLiveCatalog(s.Agents, s.AgentCfg.Global, s.AgentCfg.User),
+		CloudSpace:  cloudSpace,
 	}
 	return loopapp.NewDriver(p, tx.Loop(), s.contributors(), toolrt.Exec(s.Tools.Execute),
-		loopapp.Options{Registry: s.Registry, Clock: s.Clock, Batches: s.Batches, Instructors: s.instructors()})
+		loopapp.Options{Registry: s.Registry, Clock: s.Clock, Batches: s.Batches, EpochContributors: s.epochContributors()})
 }
 
 // contributors is the todo reminder alone, gated on the run's tools.
@@ -80,12 +96,12 @@ func (s *stack) contributors() []inject.Contributor {
 	return []inject.Contributor{r}
 }
 
-// instructors are memory's context where memory is on.
-func (s *stack) instructors() []inject.Instructor {
+// epochContributors are memory's static epoch fragments where memory is on.
+func (s *stack) epochContributors() []inject.EpochContributor {
 	if s.Memory == nil {
 		return nil
 	}
-	return []inject.Instructor{s.Memory}
+	return []inject.EpochContributor{s.Memory}
 }
 
 // envDialer freezes the environment at assembly and applies NO_PROXY to

@@ -78,8 +78,10 @@ type config struct {
 	// enabled; nil serves the local identity. Admins is its allowlist.
 	OIDC   *oidc.Config
 	Admins []identitydomain.SubjectRef
-	// Search is the web search backend's settings; run builds it.
+	// Search and Fetch are the web search and fetch backends' settings;
+	// run builds them.
 	Search searchConfig
+	Fetch  searchConfig
 	// Sandbox is the Docker sandbox's settings, used when Raw.Sandbox
 	// names it.
 	Sandbox docker.Config
@@ -144,6 +146,9 @@ var settings = []setting{
 	{"base-url", []string{"MOCHY_BASE_URL", "SERVER_BASE_URL"}, func(f *deployFile) string { return f.Server.BaseURL }, false},
 	{"search-backend", []string{"MOCHY_SEARCH_BACKEND", "WEB_PROVIDER"}, func(f *deployFile) string { return f.Web.Provider }, false},
 	{"search-base-url", []string{"MOCHY_SEARCH_BASE_URL", "WEB_BASE_URL"}, func(f *deployFile) string { return f.Web.BaseURL }, false},
+	// New in this server; the old one fetched with its search backend.
+	{"fetch-backend", []string{"MOCHY_FETCH_BACKEND"}, func(f *deployFile) string { return f.Web.FetchProvider }, false},
+	{"fetch-base-url", []string{"MOCHY_FETCH_BASE_URL"}, func(f *deployFile) string { return f.Web.FetchBaseURL }, false},
 	{flag: "webfetch-allow-private", env: []string{"MOCHY_WEBFETCH_ALLOW_PRIVATE"}},
 	{flag: "lease-ttl", env: []string{"MOCHY_LEASE_TTL"}},
 	// A non-positive old budget is passed on for Validate to refuse, as
@@ -238,8 +243,10 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	set.StringVar(&c.PprofAddr, "pprof-addr", "", "loopback address of a net/http/pprof listener; empty serves none")
 	set.StringVar(&c.SiteURL, "site-url", "", "this deployment's site address, sent to OpenRouter as HTTP-Referer; empty sends none")
 	set.StringVar(&c.BaseURL, "base-url", DefaultBaseURL, "the backend's public address (the old server.base_url); the terminal accepts its origin")
-	set.StringVar(&c.Search.Backend, "search-backend", "", "web search backend: firecrawl (its key from web.api_key or MOCHY_SEARCH_API_KEY); empty is none")
+	set.StringVar(&c.Search.Backend, "search-backend", "", "web search backend: brave, deepseek, exa, firecrawl or tavily (its key from web.api_key or MOCHY_SEARCH_API_KEY); empty is none")
 	set.StringVar(&c.Search.BaseURL, "search-base-url", "", "the search backend's API base URL; empty is its default")
+	set.StringVar(&c.Fetch.Backend, "fetch-backend", "", "web fetch backend: direct, deepseek, exa, firecrawl, jina or tavily (its key from web.fetch_api_key or MOCHY_FETCH_API_KEY); empty is the search backend when it fetches, else direct")
+	set.StringVar(&c.Fetch.BaseURL, "fetch-base-url", "", "the fetch backend's API base URL; empty is its default")
 	set.BoolVar(&allowPrivate, "webfetch-allow-private", false, "let WebFetch reach private networks")
 	set.DurationVar(&t.LivenessTTL, "lease-ttl", def.LivenessTTL, "TTL of this process's liveness row: a crash is taken over once it lapses; renewed every TTL/3")
 	set.DurationVar(&t.DrainGrace, "drain-grace", def.DrainGrace, "how long a drain may take before it stops at the deadline")
@@ -321,6 +328,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		}
 	}
 	c.Search.APIKey = searchAPIKey(getenv, file)
+	c.Fetch.APIKey = fetchAPIKey(getenv, file)
 	if blobURL != "" && !strings.HasPrefix(blobURL, "s3://") {
 		c.Disabled = append(c.Disabled, disabledBlobURL)
 		blobURL = ""

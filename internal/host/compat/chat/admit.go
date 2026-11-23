@@ -96,30 +96,13 @@ func (d *deps) admitRequest(ctx context.Context, p kernel.Principal, rq request,
 		return runapp.AdmitOutput{}, err
 	}
 	if rq.cont {
-		if err := d.continueRoute(ctx, p.Owner, b, rq); err != nil {
-			return runapp.AdmitOutput{}, err
-		}
-		return d.admit.ContinueWith(ctx, p, runapp.ContinueInput{Branch: b, Key: rq.key, Agent: sel, Mount: rq.mount})
+		return d.admit.ContinueWith(ctx, p, runapp.ContinueInput{
+			Branch: b, Key: rq.key, Agent: sel, Mount: rq.mount,
+			SwitchChannel: rq.switchChannel, Channel: rq.channel,
+		})
 	}
 	return d.admit.Send(ctx, p, runapp.SendInput{Branch: b, Key: rq.key, Message: rq.message,
 		ClientID: rq.clientID, Agent: sel, Queue: queue, Mount: rq.mount})
-}
-
-// continueRoute records where the continue starts, which the admission
-// after it must find, on a branch of the caller's only: the record is
-// keyed by the caller and the branch, so on another owner's branch it
-// would be an orphan row. Another owner's branch is the admission's
-// refusal (run/domain.CheckOwner), and a missing one its error, so the
-// stream answers as the admission would and nothing is written.
-func (d *deps) continueRoute(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, rq request) error {
-	st, err := d.branches.Status(ctx, b)
-	if err == nil {
-		err = rundomain.CheckOwner(owner, st.Owner)
-	}
-	if err != nil {
-		return err
-	}
-	return d.routes.Continue(ctx, owner, b, string(rq.key), rq.switchChannel, rq.channel)
 }
 
 // branchOf is the branch rq sends on: its sessionId's, which a threadId

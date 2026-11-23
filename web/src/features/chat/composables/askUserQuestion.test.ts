@@ -47,13 +47,16 @@ describe('AskUserQuestion transport', () => {
     const ctx = provideFor(conversationId)
     const transport = ctx?.bind()
     conversationId.value = 'tree_b'
-    await transport?.presence('call', { watching: true, engaged: false })
-    await transport?.answer('call', [{ selected: ['A'] }])
-    expect(api.reportQuestionPresence).toHaveBeenCalledWith('tree_a', 'call', expect.anything())
-    expect(api.answerQuestion).toHaveBeenCalledWith('tree_a', 'call', [{ selected: ['A'] }])
-    // A card set up after the switch talks to the new conversation.
-    await ctx?.bind()?.presence('call', { watching: false, engaged: false })
-    expect(api.reportQuestionPresence).toHaveBeenLastCalledWith('tree_b', 'call', expect.anything())
+    expect(transport?.conversationId).toBe('tree_a')
+    await transport?.presence('q_1', { watching: true, engaged: false })
+    await transport?.answer('q_1', [{ selected: ['A'] }])
+    expect(api.reportQuestionPresence).toHaveBeenCalledWith('q_1', expect.anything())
+    expect(api.answerQuestion).toHaveBeenCalledWith('q_1', [{ selected: ['A'] }], undefined)
+    // A card set up after the switch binds to the new conversation.
+    const next = ctx?.bind()
+    expect(next?.conversationId).toBe('tree_b')
+    await next?.presence('q_2', { watching: false, engaged: false })
+    expect(api.reportQuestionPresence).toHaveBeenLastCalledWith('q_2', expect.anything())
   })
 
   it('binds nothing without a conversation', () => {
@@ -85,7 +88,7 @@ describe('AskUserQuestion transport', () => {
     await b.presence('c2', { watching: false, engaged: true })
     await a.presence('c1', { watching: false, engaged: false })
     const bodies = api.reportQuestionPresence.mock.calls.map(
-      (call) => (call as unknown[])[2] as { client: string; seq: number }
+      (call) => (call as unknown[])[1] as { client: string; seq: number }
     )
     expect(bodies.map((body) => body.client)).toEqual([
       askUserClientId,

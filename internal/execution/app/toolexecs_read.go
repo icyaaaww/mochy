@@ -267,14 +267,17 @@ func (t ToolExecs) StopTask(ctx context.Context, sc ToolScope, id kernel.ExecID)
 	if pre.Exec.Kind() == domain.KindRun {
 		r = domain.UserStop
 	}
-	task, err := t.s.stopTask(ctx, sc.Owner, id, r, listed)
+	task, view, err := t.s.stopTask(ctx, sc.Owner, id, r, listed)
 	if err == nil && !task.Exec.IsEnded() && r == domain.ModelStop {
 		task, err = t.s.keepNotice(ctx, id, listed)
+		if err == nil {
+			view = task.View()
+		}
 	}
 	if err != nil {
 		return TaskStopped{}, err
 	}
-	out := TaskStopped{View: task.View(), Stopped: !pre.Exec.IsEnded()}
+	out := TaskStopped{View: view, Stopped: !pre.Exec.IsEnded()}
 	if task.Exec.IsEnded() {
 		out.Result = string(task.Exec.Result().Inline)
 	}

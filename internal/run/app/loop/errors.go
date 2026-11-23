@@ -39,3 +39,11 @@ type ModelFailure interface {
 
 // errFinished ends the agent at a boundary that finished the turn.
 var errFinished = errors.New("loop: turn finished")
+
+// errToolsChanged ends the active agent runner so Drive rebuilds it directly
+// with the already-compiled nextPlan whose tool declarations changed.
+var errToolsChanged = errors.New("loop: compiled tool set changed")
+
+// errCompactNeeded ends the active agent runner so Drive returns to the outer
+// boundary loop to compact the path.
+var errCompactNeeded = errors.New("loop: compaction needed")

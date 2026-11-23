@@ -79,44 +79,52 @@ export function useBackgroundTask(taskId: () => string | undefined) {
   return { context, task, running }
 }
 
-export function useBackgroundTasks(conversationId: Ref<string | null | undefined>) {
+export function useBackgroundTasks(
+  conversationId: Ref<string | null | undefined>,
+  treeId?: Ref<string | null | undefined>
+) {
   const store = useChatStore()
   const tasks = ref<BackgroundTask[]>([])
+  const resolvedTreeId = computed(() => {
+    const id = conversationId.value
+    if (!id || id.startsWith('local_')) return undefined
+    return treeId?.value || store.treeIdOf(id) || id
+  })
   let generation = 0
   let disposed = false
   let retry: ReturnType<typeof setTimeout> | undefined
   const refresh = async () => {
-    const tree = conversationId.value
+    const tree = resolvedTreeId.value
     const current = ++generation
     if (retry) clearTimeout(retry)
-    if (!tree || tree.startsWith('local_')) {
+    if (!tree) {
       tasks.value = []
       return
     }
     try {
       const response = await chatApiClient.get<{ tasks: BackgroundTask[] }>(
-        `/api/v1/sessions/${encodeURIComponent(tree)}/tasks`
+        `/api/trees/${encodeURIComponent(tree)}/tasks`
       )
-      if (!disposed && current === generation && tree === conversationId.value)
+      if (!disposed && current === generation && tree === resolvedTreeId.value)
         tasks.value = response.data.tasks
     } catch {
       if (!disposed && current === generation) retry = setTimeout(() => void refresh(), 3000)
     }
   }
   const cancel = async (taskId: string) => {
-    const tree = conversationId.value
+    const tree = resolvedTreeId.value
     if (!tree) return
     const response = await chatApiClient.post<BackgroundTask>(
-      `/api/v1/sessions/${encodeURIComponent(tree)}/tasks/${encodeURIComponent(taskId)}/cancel`
+      `/api/trees/${encodeURIComponent(tree)}/tasks/${encodeURIComponent(taskId)}/cancel`
     )
-    if (disposed || tree !== conversationId.value) return
+    if (disposed || tree !== resolvedTreeId.value) return
     const index = tasks.value.findIndex((task) => task.id === taskId)
     if (index >= 0) tasks.value[index] = response.data
     else tasks.value.push(response.data)
     void refresh()
   }
   watch(
-    conversationId,
+    resolvedTreeId,
     () => {
       tasks.value = []
       void refresh()

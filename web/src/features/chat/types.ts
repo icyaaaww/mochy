@@ -139,13 +139,18 @@ export interface AskUserPrompt {
   default: string
 }
 
+export type AskUserKind = 'question' | 'approval'
+
 interface AskUserMetaBase {
+  kind?: AskUserKind
   // Set for server-written prompts; carried by every live event and the settled meta.
   prompt?: AskUserPrompt
 }
 
 export interface AskUserPendingMeta extends AskUserMetaBase {
   status: 'pending'
+  // Native server question id (from ask_user_question.question_id or GET /questions[].id).
+  questionId?: string
   // Local wall-clock deadline (receipt time + server's remaining ms). Live only,
   // and only while nobody is watching the question and the user has not started.
   expiresAt?: number
@@ -227,6 +232,7 @@ export interface ToolCallState {
 // A turn typed while the conversation runs, waiting in the session inbox.
 export interface QueuedInput {
   localId: string
+  itemId?: string
   inboxId?: number
   submissionId?: string
   text: string

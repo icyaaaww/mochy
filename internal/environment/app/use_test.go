@@ -67,7 +67,7 @@ func newUseRig(t *testing.T) *useRig {
 		laptop: view(laptop, "Alice Mac", "alice-mbp", machinedomain.PresenceOnline),
 		"m2":   view("m2", "Work PC", "", machinedomain.PresenceOnline),
 	}}
-	r.use = NewUseMachine(r.status, Repos{Branches: h.branches}, r.calls, h.apply)
+	r.use = NewUseMachine(r.status, h.repos(), h.machines, SandboxPlan{}, r.calls, h.apply, h.clock)
 	return r
 }
 

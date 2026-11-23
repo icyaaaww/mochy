@@ -73,6 +73,12 @@ func (v AttemptView) Apply(n wire.Node) (AttemptView, error) {
 	if n.Role != wire.RoleTool && len(v.Open) > 0 {
 		return v, fmt.Errorf("%w: %s node %s after open call %s", ErrMalformedHistory, n.Role, n.ID, v.Open[0].WireID)
 	}
+	// ContextEpoch and ContextDelta are internal context-construction metadata
+	// nodes: they still cannot appear while a tool call is open, but they do
+	// not shift turn boundaries, failure anchors, or run-start detection.
+	if n.ContextEpoch != nil || n.ContextDelta != nil {
+		return v, nil
+	}
 	switch n.Role {
 	case wire.RoleAssistant:
 		if n.Origin.Run == v.Run && v.Run != "" {

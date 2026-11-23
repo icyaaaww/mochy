@@ -84,10 +84,10 @@ describe('the format a binding starts on', () => {
     expect(nativeFormat('anthropic/claude-opus-5-5')).toBe('anthropic')
     expect(nativeFormat('gemini-3-pro')).toBe('google')
     expect(nativeFormat('google/gemini-3-pro')).toBe('google')
-    expect(nativeFormat('gpt-5.5')).toBe('openai-response')
-    expect(nativeFormat('openai/gpt-5')).toBe('openai-response')
-    expect(nativeFormat('chatgpt-4o-latest')).toBe('openai-response')
-    expect(nativeFormat('o3-mini')).toBe('openai-response')
+    expect(nativeFormat('gpt-5.5')).toBe('openairesponses')
+    expect(nativeFormat('openai/gpt-5')).toBe('openairesponses')
+    expect(nativeFormat('chatgpt-4o-latest')).toBe('openairesponses')
+    expect(nativeFormat('o3-mini')).toBe('openairesponses')
   })
 
   it('is OpenAI-compatible for a vendor with no protocol of its own, or none known', () => {
@@ -100,7 +100,7 @@ describe('the format a binding starts on', () => {
   })
 
   it('takes the native one where the channel speaks it, else the channel’s first', () => {
-    expect(formatFor(['openai', 'openai-response'], 'openai/gpt-5')).toBe('openai-response')
+    expect(formatFor(['openai', 'openairesponses'], 'openai/gpt-5')).toBe('openairesponses')
     expect(formatFor(['openai', 'anthropic'], 'claude-opus-5-5')).toBe('anthropic')
     expect(formatFor(['openai', 'anthropic'], 'gemini-3-pro')).toBe('openai')
     expect(formatFor(['anthropic', 'google'], 'acme-1')).toBe('anthropic')

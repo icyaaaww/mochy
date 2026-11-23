@@ -8,6 +8,7 @@ import type { AgUiEvent, SessionMessagesResponse } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
 import type { Message } from '@/features/chat/types'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({
   streamChatMessage: vi.fn(),
@@ -26,24 +27,26 @@ const fetchMessages = vi.mocked(api.fetchSessionMessages)
 
 const THREAD = 'session_reconnect'
 
-// One server run: every event tagged with the stream offset (SSE id) of the chunk
-// that produced it. Round 1 = offsets 0..4 (text, tool call streamed over two
-// chunks, END); round 2 starts at 5 (tool result, then the final text).
+// One server run: every event carries its native opaque cursor ("gen.seq").
+// Round 1 = seqs 1..8 (text, tool call streamed over two arg events, END);
+// round 2 starts at 9 (tool result, then the final text).
 type Tagged = [AgUiEvent, string]
 const LOG: Tagged[] = [
-  [{ type: 'TEXT_MESSAGE_START', messageId: 'msg_a', role: 'assistant' }, '0'],
-  [{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_a', delta: 'Hel' }, '0'],
-  [{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_a', delta: 'lo' }, '1'],
-  [{ type: 'TEXT_MESSAGE_END', messageId: 'msg_a' }, '2'],
-  [{ type: 'TOOL_CALL_START', toolCallId: 'tc1', toolCallName: 'search' }, '2'],
-  [{ type: 'TOOL_CALL_ARGS', toolCallId: 'tc1', delta: '{"q":' }, '2'],
-  [{ type: 'TOOL_CALL_ARGS', toolCallId: 'tc1', delta: '"x"}' }, '3'],
-  [{ type: 'TOOL_CALL_END', toolCallId: 'tc1' }, '4'],
-  [{ type: 'TOOL_CALL_RESULT', toolCallId: 'tc1', content: 'found' }, '5'],
-  [{ type: 'TEXT_MESSAGE_START', messageId: 'msg_b', role: 'assistant' }, '6'],
-  [{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_b', delta: 'Done' }, '6'],
+  [{ type: 'TEXT_MESSAGE_START', messageId: 'msg_a', role: 'assistant' }, '1.1'],
+  [{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_a', delta: 'Hel' }, '1.2'],
+  [{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_a', delta: 'lo' }, '1.3'],
+  [{ type: 'TEXT_MESSAGE_END', messageId: 'msg_a' }, '1.4'],
+  [{ type: 'TOOL_CALL_START', toolCallId: 'tc1', toolCallName: 'search' }, '1.5'],
+  [{ type: 'TOOL_CALL_ARGS', toolCallId: 'tc1', delta: '{"q":' }, '1.6'],
+  [{ type: 'TOOL_CALL_ARGS', toolCallId: 'tc1', delta: '"x"}' }, '1.7'],
+  [{ type: 'TOOL_CALL_END', toolCallId: 'tc1' }, '1.8'],
+  [{ type: 'TOOL_CALL_RESULT', toolCallId: 'tc1', content: 'found' }, '1.9'],
+  [{ type: 'TEXT_MESSAGE_START', messageId: 'msg_b', role: 'assistant' }, '1.10'],
+  [{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_b', delta: 'Done' }, '1.11'],
 ]
-const ROUND2_START = 5
+const ROUND2_START = 9
+const cursorOf = (seq: number) => (seq > 0 ? `1.${seq}` : '0.0')
+const seqOf = (cursor: string) => Number(cursor.split('.')[1] ?? 0)
 const RUN_STARTED: AgUiEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
 const RUN_FINISHED: AgUiEvent = { type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' }
 
@@ -53,7 +56,7 @@ const aborted = () => new ApiClientError({ kind: 'abort', message: 'aborted', re
 const runGone = () =>
   new ApiClientError({ kind: 'http', status: 404, message: 'run not found', retryable: false })
 
-/** POST /chat delivers RUN_STARTED + the first `cut` log events, then the connection drops. */
+/** POST /branches/:id/messages delivers RUN_STARTED + the first `cut` log events, then drops. */
 const postDropsAfter = (cut: number, onDrop?: () => void) =>
   streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
     cbs.onEvent?.(RUN_STARTED)
@@ -64,8 +67,9 @@ const postDropsAfter = (cut: number, onDrop?: () => void) =>
   })
 
 interface ServerOpts {
-  base?: number // oldest retained offset (earlier chunks were checkpointed away)
-  live?: number // stream head when the resume began (RUN_STARTED.liveOffset)
+  base?: number // oldest retained seq (earlier chunks were evicted; cursor before base -> lost)
+  live?: number // last buffered seq when the resume began (inclusive, RUN_STARTED.liveCursor)
+  omitLive?: boolean // omit liveCursor even without eviction (fresh/no-backlog edge)
   dropAfter?: number // drop the connection after this many content events
   idle?: boolean // nothing live follows the backlog: the run stays open until aborted
   onOpen?: () => void
@@ -75,38 +79,51 @@ interface ServerOpts {
 
 const REPLAY_END: AgUiEvent = { type: 'CUSTOM', name: 'replay_end' }
 
-/** GET /sessions/:id/events following the backend resume contract. */
+/** GET /branches/:id/events following the native run/sse resume contract. */
 const serverResume = (opts: ServerOpts = {}) =>
-  streamSession.mockImplementationOnce(async (_id, cbs, signal, from = 0) => {
-    const base = opts.base ?? 0
-    const start = from === 'round' ? ROUND2_START : Math.max(from, base)
+  streamSession.mockImplementationOnce(async (_id, cbs, signal, from) => {
+    const base = opts.base ?? 1
+    const isRound = from === 'round'
+    const reqSeq = isRound ? ROUND2_START - 1 : from ? seqOf(from) : 0
+    const showFrom = isRound ? ROUND2_START : reqSeq + 1
+    const lost = !isRound && !!from && showFrom < base
+    const resumeCursor = isRound ? cursorOf(ROUND2_START - 1) : (from ?? '0.0')
     cbs.onOpen?.()
     opts.onOpen?.()
+    if (lost) {
+      // Native run/sse signals an evicted/lost cursor by omitting liveCursor and aborting.
+      cbs.onEvent?.({ ...RUN_STARTED, resumeCursor })
+      cbs.onDone?.()
+      return
+    }
+    const liveSeq = opts.live ?? Math.max(showFrom - 1, 0)
+    const liveCursor = opts.omitLive ? undefined : cursorOf(liveSeq)
     cbs.onEvent?.({
       ...RUN_STARTED,
-      resumeOffset: start,
-      ...(opts.live === undefined ? {} : { liveOffset: opts.live }),
+      resumeCursor,
+      ...(liveCursor !== undefined ? { liveCursor } : {}),
     })
     if (signal?.aborted) throw aborted()
-    // Sent once every chunk below the live offset is written (no id: it is no chunk).
-    let backlog = opts.live !== undefined
-    const endBacklog = (next: number) => {
-      if (!backlog || next < opts.live!) return
+    // Sent once every chunk up to liveSeq has been written (no id: it is no chunk).
+    let backlog = liveCursor !== undefined && liveCursor !== resumeCursor
+    const endBacklog = (appliedSeq: number) => {
+      if (!backlog || appliedSeq < liveSeq) return
       backlog = false
       cbs.onEvent?.(REPLAY_END)
       opts.onReplayEnd?.()
     }
-    endBacklog(start)
+    endBacklog(showFrom - 1)
     let sent = 0
     for (const [e, id] of LOG) {
-      if (Number(id) < start) continue
-      if (opts.idle && Number(id) >= opts.live!) break
-      endBacklog(Number(id))
+      const seq = seqOf(id)
+      if (seq < showFrom) continue
+      if (opts.idle && seq > liveSeq) break
       if (sent++ === opts.dropAfter) throw netDown()
       cbs.onEvent?.(e, id)
       opts.onEvent?.(id)
+      endBacklog(seq)
     }
-    endBacklog(Number(LOG.at(-1)![1]) + 1)
+    endBacklog(seqOf(LOG.at(-1)![1]))
     if (opts.idle) {
       await new Promise((_, reject) => signal?.addEventListener('abort', () => reject(aborted())))
     }
@@ -292,8 +309,14 @@ describe('useChat 断线重连：从游标精确续接', () => {
     fetchMessages
       .mockResolvedValueOnce({
         messages: [
-          { id: 1, role: 'user', content: 'q' },
-          { id: 2, role: 'assistant', content: '上一轮回复', mode: 'agent', model: 'old-model' },
+          nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'q' }),
+          nativeRow({
+            no: 2,
+            branch_id: THREAD,
+            role: 'assistant',
+            text: '上一轮回复',
+            origin: { mode: 'agent', model: 'old-model' },
+          }),
         ],
       })
       .mockRejectedValue(new Error('db down'))
@@ -359,8 +382,8 @@ describe('useChat 断线重连：从游标精确续接', () => {
 
       await chat.sendMessage('q')
 
-      // Requested exactly the last applied chunk (0 when nothing was applied).
-      const lastId = cut > 0 ? Number(LOG[cut - 1]![1]) : 0
+      // Requested the last applied opaque cursor (undefined when nothing was applied yet).
+      const lastId = cut > 0 ? LOG[cut - 1]![1] : undefined
       expect(streamSession).toHaveBeenCalledTimes(1)
       expect(streamSession.mock.calls[0]![3]).toBe(lastId)
 
@@ -382,16 +405,33 @@ describe('useChat 断线重连：从游标精确续接', () => {
     postDropsAfter(2)
     streamSession.mockImplementationOnce(async (_id, cbs) => {
       cbs.onOpen?.()
-      cbs.onEvent?.({ ...RUN_STARTED, runId: 'run_next', resumeOffset: 0 })
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'msg_next', role: 'assistant' }, '0')
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: 'other' }, '0')
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: 'other' }, '1')
+      cbs.onEvent?.({
+        ...RUN_STARTED,
+        runId: 'run_next',
+        resumeCursor: '1.0',
+        liveCursor: '1.0',
+      })
+      cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'msg_next', role: 'assistant' }, '1.1')
+      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: 'other' }, '1.2')
+      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: 'other' }, '1.3')
       cbs.onDone?.()
     })
     fetchMessages.mockResolvedValue({
       messages: [
-        { id: 1, role: 'user', content: 'q', created_at: '2025-01-01T00:00:00Z' },
-        { id: 2, role: 'assistant', content: 'Hello, settled', created_at: '2025-01-01T00:00:01Z' },
+        nativeRow({
+          no: 1,
+          branch_id: THREAD,
+          role: 'user',
+          text: 'q',
+          created_at: '2025-01-01T00:00:00Z',
+        }),
+        nativeRow({
+          no: 2,
+          branch_id: THREAD,
+          role: 'assistant',
+          text: 'Hello, settled',
+          created_at: '2025-01-01T00:00:01Z',
+        }),
       ],
     })
 
@@ -420,17 +460,18 @@ describe('useChat 断线重连：从游标精确续接', () => {
       let tool: Message['tool_calls']
       fetchMessages.mockResolvedValue({
         messages: [
-          {
-            id: 2,
+          nativeRow({
+            no: 2,
+            branch_id: THREAD,
+            id: 'msg_a',
             role: 'assistant',
-            content: 'Hello',
-            extra: { _message_uid: 'msg_a' },
-            tool_calls: [
-              { id: 'tc1', type: 'function', function: { name: 'search', arguments: '{"q":"x"}' } },
+            parts: [
+              { t: 'text', text: 'Hello' },
+              { t: 'tool_call', call: 'tc1', name: 'search', args: '{"q":"x"}' },
             ],
-          },
-          { id: 3, role: 'tool', content: 'found', tool_call_id: 'tc1' },
-          { id: 4, role: 'assistant', content: 'Done', extra: { _message_uid: 'msg_b' } },
+          }),
+          nativeToolResultRow('tc1', 'found', { no: 3, branch_id: THREAD }),
+          nativeRow({ no: 4, branch_id: THREAD, id: 'msg_b', role: 'assistant', text: 'Done' }),
         ],
       })
       streamChat.mockImplementationOnce(async (_req, cbs) => {
@@ -474,22 +515,25 @@ describe('useChat 断线重连：从游标精确续接', () => {
       }
       fetchMessages.mockResolvedValue({
         messages: [
-          {
-            id: 2,
+          nativeRow({
+            no: 2,
+            branch_id: THREAD,
+            id: 'old',
             role: 'assistant',
-            content: 'half',
-            extra: { _message_uid: 'old', _incomplete: true, _superseded: true },
-            tool_calls: [
-              { id: 'call', type: 'function', function: { name: 'Read', arguments: '{"pa' } },
+            incomplete: true,
+            superseded: true,
+            parts: [
+              { t: 'text', text: 'half' },
+              { t: 'tool_call', call: 'call', name: 'Read', args: '{"pa' },
             ],
-          },
-          { id: 3, role: 'assistant', content: 'fresh', extra: { _message_uid: 'new' } },
+          }),
+          nativeRow({ no: 3, branch_id: THREAD, id: 'new', role: 'assistant', text: 'fresh' }),
         ],
       })
       streamChat.mockImplementationOnce(async (_req, cbs) => {
         cbs.onEvent?.(RUN_STARTED)
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'old', role: 'assistant' }, '0')
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'old', delta: 'half' }, '0')
+        cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'old', role: 'assistant' }, '1.1')
+        cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'old', delta: 'half' }, '1.2')
         cbs.onEvent?.(
           {
             type: 'TOOL_CALL_START',
@@ -497,32 +541,20 @@ describe('useChat 断线重连：从游标精确续接', () => {
             toolCallName: 'Read',
             parentMessageId: 'old',
           },
-          '1'
+          '1.3'
         )
-        cbs.onEvent?.({ type: 'TOOL_CALL_ARGS', toolCallId: 'call', delta: '{"pa' }, '1')
-        if (preservedBeforeDisconnect) cbs.onEvent?.(preserved, '2')
+        cbs.onEvent?.({ type: 'TOOL_CALL_ARGS', toolCallId: 'call', delta: '{"pa' }, '1.4')
+        if (preservedBeforeDisconnect) cbs.onEvent?.(preserved, '1.5')
         rows = chat.messages.value[THREAD]!.filter((m) => m.sourceMessageId === 'old')
         oldTool = rows.find((m) => m.tool_calls)?.tool_calls
         throw netDown()
       })
       streamSession.mockImplementationOnce(async (_id, cbs) => {
-        cbs.onEvent?.(RUN_STARTED)
-        if (preservedBeforeDisconnect) cbs.onEvent?.(preserved, '2')
-        else {
-          cbs.onEvent?.(
-            {
-              type: 'TOOL_CALL_START',
-              toolCallId: 'call',
-              toolCallName: 'Read',
-              parentMessageId: 'old',
-            },
-            '1'
-          )
-          cbs.onEvent?.({ type: 'TOOL_CALL_ARGS', toolCallId: 'call', delta: '{"pa' }, '1')
-          cbs.onEvent?.(preserved, '2')
-        }
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'new', role: 'assistant' }, '3')
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'new', delta: 'fresh' }, '3')
+        const cur = preservedBeforeDisconnect ? '1.5' : '1.4'
+        cbs.onEvent?.({ ...RUN_STARTED, resumeCursor: cur, liveCursor: cur })
+        if (!preservedBeforeDisconnect) cbs.onEvent?.(preserved, '1.5')
+        cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'new', role: 'assistant' }, '1.6')
+        cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'new', delta: 'fresh' }, '1.7')
         cbs.onEvent?.(RUN_FINISHED)
       })
       await chat.sendMessage('q')
@@ -579,16 +611,20 @@ describe('useChat 断线重连：从游标精确续接', () => {
     postDropsAfter(2)
     streamSession.mockImplementationOnce(async (_id, cbs) => {
       cbs.onOpen?.()
-      cbs.onEvent?.({ ...RUN_STARTED, resumeOffset: ROUND2_START })
+      // resumeCursor without liveCursor signals an evicted/lost cursor -> gap.
+      cbs.onEvent?.({ ...RUN_STARTED, resumeCursor: '1.2' })
       // Aborting fetch cannot retract callbacks already queued from its last read.
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'msg_future', role: 'assistant' }, '8')
+      cbs.onEvent?.(
+        { type: 'TEXT_MESSAGE_START', messageId: 'msg_future', role: 'assistant' },
+        '1.12'
+      )
       cbs.onEvent?.(
         {
           type: 'TEXT_MESSAGE_CONTENT',
           messageId: 'msg_future',
           delta: 'must not appear before DB resync',
         },
-        '8'
+        '1.13'
       )
       cbs.onDone?.()
     })
@@ -601,7 +637,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
         }
         return {
           messages: [
-            { id: 2, role: 'assistant', content: 'Hello', extra: { _message_uid: 'msg_a' } },
+            nativeRow({ no: 2, branch_id: THREAD, id: 'msg_a', role: 'assistant', text: 'Hello' }),
           ],
         }
       })
@@ -616,32 +652,37 @@ describe('useChat 断线重连：从游标精确续接', () => {
   })
 
   it('服务端已不再保留游标所在 chunk（gap）：先以 DB 就地收敛已落库轮次，再从进行中轮次起点续接', async () => {
-    postDropsAfter(2) // cursor at chunk 0, but the server only retains from 5 on
+    postDropsAfter(2) // cursor at 1.2, but the server only retains from 1.9 on
     const chat = setup()
-    serverResume({ base: ROUND2_START }) // → resumeOffset 5 > 1: gap
+    serverResume({ base: ROUND2_START }) // lost cursor -> gap
     serverResume() // from=round
     // The resync is the run catching up, not a history load: its new rows enter as
     // the run's (with the replay batch), so the view never treats them as hydration.
     let loadingDuringResync: boolean | undefined
     const gapHistory: SessionMessagesResponse = {
       messages: [
-        { id: 1, role: 'user', content: 'q', created_at: '2025-01-01T00:00:00Z' },
-        {
-          id: 2,
+        nativeRow({
+          no: 1,
+          branch_id: THREAD,
+          role: 'user',
+          text: 'q',
+          created_at: '2025-01-01T00:00:00Z',
+        }),
+        nativeRow({
+          no: 2,
+          branch_id: THREAD,
           role: 'assistant',
-          content: 'Hello',
           created_at: '2025-01-01T00:00:01Z',
-          tool_calls: [
-            { id: 'tc1', type: 'function', function: { name: 'search', arguments: '{"q":"x"}' } },
+          parts: [
+            { t: 'text', text: 'Hello' },
+            { t: 'tool_call', call: 'tc1', name: 'search', args: '{"q":"x"}' },
           ],
-        },
-        {
-          id: 3,
-          role: 'tool',
-          content: 'found',
-          tool_call_id: 'tc1',
+        }),
+        nativeToolResultRow('tc1', 'found', {
+          no: 3,
+          branch_id: THREAD,
           created_at: '2025-01-01T00:00:02Z',
-        },
+        }),
       ],
     }
     fetchMessages
@@ -654,7 +695,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     await chat.sendMessage('q')
 
     expect(loadingDuringResync).toBe(false)
-    expect(streamSession.mock.calls.map((c) => c[3])).toEqual([0, 'round'])
+    expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['1.2', 'round'])
     expect(view(chat.messages.value[THREAD]!)).toEqual([
       expect.objectContaining({ role: 'user', content: 'q' }),
       expect.objectContaining({ role: 'assistant', content: 'Hello' }),
@@ -672,7 +713,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     streamSession
       .mockRejectedValueOnce(netDown()) // failure 1
       .mockRejectedValueOnce(netDown()) // failure 2
-    serverResume({ dropAfter: 3 }) // progress, then drop → backoff restarts
+    serverResume({ dropAfter: 2 }) // progress (1.2, 1.3), then drop → backoff restarts
     streamSession.mockRejectedValueOnce(netDown()) // failure 1 of the new outage
     serverResume() // succeeds
     dbUnavailable()
@@ -682,8 +723,8 @@ describe('useChat 断线重连：从游标精确续接', () => {
     await sending
 
     const froms = streamSession.mock.calls.map((c) => c[3])
-    // The third attempt applied "Hel" (chunk 0) and "lo" (chunk 1) before dropping.
-    expect(froms).toEqual([0, 0, 0, 1, 1])
+    // The third attempt applied "Hel" (1.2) and "lo" (1.3) before dropping.
+    expect(froms).toEqual(['1.1', '1.1', '1.1', '1.3', '1.3'])
     expect(view(chat.messages.value[THREAD]!)).toEqual(
       await (async () => {
         vi.useRealTimers()
@@ -717,7 +758,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     await sending
 
-    expect(streamSession.mock.calls.at(-1)![3]).toBe(1)
+    expect(streamSession.mock.calls.at(-1)![3]).toBe('1.3')
     expect(view(chat.messages.value[THREAD]!)).toEqual(expected)
   })
 
@@ -769,8 +810,8 @@ describe('useChat 断线重连：从游标精确续接', () => {
     streamSession.mockRejectedValueOnce(runGone())
     fetchMessages.mockResolvedValueOnce({
       messages: [
-        { id: 1, role: 'user', content: 'q' },
-        { id: 2, role: 'assistant', content: 'Hello, full answer' },
+        nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'q' }),
+        nativeRow({ no: 2, branch_id: THREAD, role: 'assistant', text: 'Hello, full answer' }),
       ],
     })
 
@@ -829,8 +870,8 @@ describe('useChat 断线重连：从游标精确续接', () => {
       streamSession.mockRejectedValueOnce(runGone())
       fetchMessages.mockResolvedValue({
         messages: [
-          { id: 1, role: 'user', content: 'q' },
-          { id: 2, role: 'assistant', content: 'Hello', extra: { _message_uid: 'msg_a' } },
+          nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'q' }),
+          nativeRow({ no: 2, branch_id: THREAD, id: 'msg_a', role: 'assistant', text: 'Hello' }),
         ],
       })
 
@@ -869,7 +910,9 @@ describe('useChat 断线重连：从游标精确续接', () => {
     const chat = setup()
     delete chat.messages.value[THREAD]
     fetchMessages
-      .mockResolvedValueOnce({ messages: [{ id: 1, role: 'user', content: 'q' }] })
+      .mockResolvedValueOnce({
+        messages: [nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'q' })],
+      })
       .mockRejectedValue(new Error('db down'))
     serverResume({ dropAfter: 0 }) // RUN_STARTED only, then drop
     serverResume()
@@ -897,7 +940,9 @@ describe('useChat 断线重连：从游标精确续接', () => {
         has_unread: false,
         unread_runs: [],
       }
-    fetchMessages.mockResolvedValue({ messages: [{ id: 1, role: 'user', content: 'q' }] })
+    fetchMessages.mockResolvedValue({
+      messages: [nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'q' })],
+    })
     streamSession.mockRejectedValue(runGone())
 
     await chat.selectConversation(THREAD)
@@ -912,16 +957,18 @@ describe('useChat 断线重连：从游标精确续接', () => {
     const chat = setup()
     delete chat.messages.value[THREAD]
     fetchMessages
-      .mockResolvedValueOnce({ messages: [{ id: 1, role: 'user', content: 'q' }] })
+      .mockResolvedValueOnce({
+        messages: [nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'q' })],
+      })
       .mockRejectedValue(new Error('db down')) // end-of-run refresh keeps the stream view
-    serverResume({ dropAfter: 2 }) // 'round' → offsets 5 (result) and 6 (start), then drop
+    serverResume({ dropAfter: 2 }) // 'round' → 1.9 (result) and 1.10 (start), then drop
     serverResume()
 
     await chat.selectConversation(THREAD)
     await vi.waitFor(() => expect(streamSession).toHaveBeenCalledTimes(2))
     await vi.waitFor(() => expect(chat.isStreaming.value).toBe(false))
 
-    expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['round', 6])
+    expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['round', '1.10'])
     const assistants = chat.messages.value[THREAD]!.filter((m) => m.role === 'assistant')
     expect(assistants.map((m) => [m.content, m.status, m.retryHint])).toEqual([
       ['Done', 'sent', undefined],
@@ -969,16 +1016,23 @@ describe('useChat 本轮补发保持', () => {
   const held = () => (useChatStore().isReplayHeld(THREAD) ? THREAD : null)
   const DB_ROUND1: SessionMessagesResponse = {
     messages: [
-      { id: 1, role: 'user', content: 'q', created_at: '2025-01-01T00:00:00Z' },
-      {
-        id: 2,
+      nativeRow({
+        no: 1,
+        branch_id: THREAD,
+        role: 'user',
+        text: 'q',
+        created_at: '2025-01-01T00:00:00Z',
+      }),
+      nativeRow({
+        no: 2,
+        branch_id: THREAD,
         role: 'assistant',
-        content: 'Hello',
         created_at: '2025-01-01T00:00:01Z',
-        tool_calls: [
-          { id: 'tc1', type: 'function', function: { name: 'search', arguments: '{"q":"x"}' } },
+        parts: [
+          { t: 'text', text: 'Hello' },
+          { t: 'tool_call', call: 'tc1', name: 'search', args: '{"q":"x"}' },
         ],
-      },
+      }),
     ],
   }
   const RUNNING = {
@@ -1023,16 +1077,16 @@ describe('useChat 本轮补发保持', () => {
     const chat = setup()
     const track = trackHold()
     postDropsAfter(3, () => sending.push(held()))
-    // The cursor sits in chunk 1; chunks 1..3 were produced during the outage.
-    serverResume({ live: 4, onEvent: track.onEvent })
+    // The cursor sits at 1.3; chunks 1.4..1.7 were produced during the outage.
+    serverResume({ live: 7, onEvent: track.onEvent })
     dbUnavailable()
 
     await chat.sendMessage('q')
 
-    expect(streamSession.mock.calls.map((c) => c[3])).toEqual([1])
+    expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['1.3'])
     expect(sending).toEqual([null])
-    expect(track.seen.filter((s) => Number(s.id) < 4).every((s) => s.held === THREAD)).toBe(true)
-    expect(track.seen.filter((s) => Number(s.id) >= 4).every((s) => s.held === null)).toBe(true)
+    expect(track.seen.filter((s) => seqOf(s.id) <= 7).every((s) => s.held === THREAD)).toBe(true)
+    expect(track.seen.filter((s) => seqOf(s.id) > 7).every((s) => s.held === null)).toBe(true)
     expect(held()).toBeNull()
   })
 
@@ -1040,8 +1094,8 @@ describe('useChat 本轮补发保持', () => {
     const chat = setup()
     fetchMessages.mockResolvedValueOnce(DB_ROUND1).mockRejectedValue(new Error('db down'))
     const track = trackHold()
-    // Backlog = offset 5 (tool result); offset 6 onwards is produced live.
-    serverResume({ live: 6, onEvent: track.onEvent })
+    // Backlog = 1.9 (tool result); 1.10 onwards is produced live.
+    serverResume({ live: 9, onEvent: track.onEvent })
 
     await pageLoad(chat)
     await vi.waitFor(() => expect(streamSession).toHaveBeenCalledTimes(1))
@@ -1049,7 +1103,7 @@ describe('useChat 本轮补发保持', () => {
 
     expect(streamSession.mock.calls[0]?.[3]).toBe('round')
     // The backlog applies held …
-    expect(track.seen[0]).toEqual({ id: '5', held: THREAD })
+    expect(track.seen[0]).toEqual({ id: '1.9', held: THREAD })
     // … and the hold is gone by the time the first live chunk has applied.
     expect(track.seen.slice(1).every((s) => s.held === null)).toBe(true)
     expect(held()).toBeNull()
@@ -1060,7 +1114,7 @@ describe('useChat 本轮补发保持', () => {
     fetchMessages.mockResolvedValueOnce(DB_ROUND1).mockRejectedValue(new Error('db down'))
     let atRelease: Message[] | undefined
     const store = useChatStore()
-    serverResume({ live: 6 })
+    serverResume({ live: 9 })
     const stop = watch(
       () => store.isReplayHeld(THREAD),
       (hold, previous) => {
@@ -1084,7 +1138,7 @@ describe('useChat 本轮补发保持', () => {
     const track = trackHold()
     let afterMarker: string | null | undefined
     serverResume({
-      live: 7,
+      live: 11,
       idle: true,
       onEvent: track.onEvent,
       onReplayEnd: () => (afterMarker = held()),
@@ -1100,13 +1154,13 @@ describe('useChat 本轮补发保持', () => {
   })
 
   it.each([
-    ['旧后端不带 liveOffset', undefined],
-    ['没有补发 (liveOffset == 起点)', ROUND2_START],
-  ])('%s：RUN_STARTED 后即撤销', async (_name, live) => {
+    ['不带 liveCursor', { omitLive: true }],
+    ['没有补发 (liveCursor == resumeCursor)', { live: ROUND2_START - 1 }],
+  ] as const)('%s：RUN_STARTED 后即撤销', async (_name, opts) => {
     const chat = setup()
     fetchMessages.mockResolvedValueOnce(DB_ROUND1).mockRejectedValue(new Error('db down'))
     const track = trackHold()
-    serverResume({ live, onEvent: track.onEvent })
+    serverResume({ ...opts, onEvent: track.onEvent })
 
     await pageLoad(chat)
     await vi.waitFor(() => expect(track.seen.length).toBe(3))
@@ -1119,7 +1173,7 @@ describe('useChat 本轮补发保持', () => {
     const chat = setup()
     const track = trackHold()
     serverResume({ base: ROUND2_START }) // gap
-    serverResume({ live: 6, onEvent: track.onEvent }) // from=round
+    serverResume({ live: 9, onEvent: track.onEvent }) // from=round
     fetchMessages
       .mockImplementationOnce(async () => {
         atResync.push(held())
@@ -1129,9 +1183,9 @@ describe('useChat 本轮补发保持', () => {
 
     await chat.sendMessage('q')
 
-    expect(streamSession.mock.calls.map((c) => c[3])).toEqual([0, 'round'])
+    expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['1.2', 'round'])
     expect(atResync).toEqual([THREAD])
-    expect(track.seen[0]).toEqual({ id: '5', held: THREAD })
+    expect(track.seen[0]).toEqual({ id: '1.9', held: THREAD })
     expect(track.seen.slice(1).every((s) => s.held === null)).toBe(true)
     expect(held()).toBeNull()
   })
@@ -1148,8 +1202,8 @@ describe('useChat 本轮补发保持', () => {
     )
     postDropsAfter(2)
     const chat = setup()
-    serverResume({ base: ROUND2_START, live: 6 }) // gap, on a server that sends replay_end
-    serverResume({ live: 6 }) // from=round
+    serverResume({ base: ROUND2_START }) // gap
+    serverResume({ live: 9 }) // from=round
     fetchMessages.mockResolvedValueOnce(DB_ROUND1).mockRejectedValue(new Error('db down'))
 
     await chat.sendMessage('q')
@@ -1214,23 +1268,22 @@ describe('useChat 本轮补发保持', () => {
     fetchMessages.mockResolvedValueOnce(DB_ROUND1).mockRejectedValue(new Error('db down'))
     const track = trackHold()
     const atRetry: (string | null)[] = []
-    // Backlog = 5..6; drop after the first backlog event, then resume at the cursor
-    // with the head grown to 7 meanwhile.
-    serverResume({ live: 7, dropAfter: 1 })
+    // Backlog = 1.9..1.11; drop after the first backlog event (1.9), then resume at 1.9.
+    serverResume({ live: 11, dropAfter: 1 })
     streamSession.mockImplementationOnce(async () => {
       atRetry.push(held())
       throw netDown()
     })
-    serverResume({ live: 7, onEvent: track.onEvent })
+    serverResume({ live: 11, onEvent: track.onEvent })
 
     await pageLoad(chat)
     await vi.advanceTimersByTimeAsync(2000)
 
-    expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['round', 5, 5])
+    expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['round', '1.9', '1.9'])
     expect(held()).toBeNull()
     // Backoff between attempts holds nothing (only an attempt in flight does).
     expect(atRetry).toEqual([THREAD])
-    expect(track.seen.map((s) => s.held)).toEqual([THREAD, THREAD, THREAD])
+    expect(track.seen.map((s) => s.held)).toEqual([THREAD, THREAD])
   })
 
   it('旧续接的收尾不撤销同一会话新续接的保持', async () => {
@@ -1249,7 +1302,11 @@ describe('useChat 本轮补发保持', () => {
     let finishSecond!: () => void
     streamSession.mockImplementationOnce(async (_id, cbs) => {
       cbs.onOpen?.()
-      cbs.onEvent?.({ ...RUN_STARTED, resumeOffset: ROUND2_START, liveOffset: 100 })
+      cbs.onEvent?.({
+        ...RUN_STARTED,
+        resumeCursor: cursorOf(ROUND2_START - 1),
+        liveCursor: '1.100',
+      })
       await new Promise<void>((resolve) => (finishSecond = resolve))
       secondHeld = held()
       cbs.onDone?.()
@@ -1277,7 +1334,12 @@ describe('useChat 本轮补发保持', () => {
       let restored: number | undefined
       streamSession.mockImplementationOnce(async (_id, cbs) => {
         cbs.onOpen?.()
-        cbs.onEvent?.({ ...RUN_STARTED, startedAt, resumeOffset: ROUND2_START })
+        cbs.onEvent?.({
+          ...RUN_STARTED,
+          startedAt,
+          resumeCursor: cursorOf(ROUND2_START - 1),
+          liveCursor: cursorOf(ROUND2_START - 1),
+        })
         restored = store.runTiming(THREAD)?.startedAt
         cbs.onEvent?.(RUN_FINISHED)
         cbs.onDone?.()
@@ -1304,7 +1366,11 @@ describe('useChat 本轮补发保持', () => {
         cbs.onOpen?.()
         atOpen = store.runTiming(THREAD)
         adopted = store.isConversationStreaming(THREAD)
-        cbs.onEvent?.({ ...RUN_STARTED, resumeOffset: ROUND2_START, liveOffset: ROUND2_START })
+        cbs.onEvent?.({
+          ...RUN_STARTED,
+          resumeCursor: cursorOf(ROUND2_START - 1),
+          liveCursor: cursorOf(ROUND2_START - 1),
+        })
         cbs.onEvent?.(REPLAY_END)
         cbs.onEvent?.(RUN_FINISHED)
         cbs.onDone?.()
@@ -1349,6 +1415,59 @@ describe('useChat 本轮补发保持', () => {
       await pageLoad(chat)
       await vi.waitFor(() => expect(probing).not.toBe('unset'))
       expect(probing).toBeNull()
+    })
+  })
+
+  describe('原生不透明游标（gen.offset）续接与游标丢失回退', () => {
+    it('按 Last-Event-ID 游标续接并在 resumeCursor 无 liveCursor 时回退 DB + from=round', async () => {
+      const chat = setup()
+      streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
+        cbs.onEvent?.({ ...RUN_STARTED, protocolVersion: '2.0', execId: 'ex-1' })
+        cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'm_nat', role: 'assistant' }, '1.0')
+        cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm_nat', delta: 'Hel' }, '1.1')
+        throw netDown()
+      })
+      // 1st resume with '1.1': cursor lost (resumeCursor set, liveCursor absent) -> gap
+      streamSession
+        .mockImplementationOnce(async (_id, cbs, _signal, from) => {
+          expect(from).toBe('1.1')
+          cbs.onOpen?.()
+          cbs.onEvent?.({
+            ...RUN_STARTED,
+            protocolVersion: '2.0',
+            resumeCursor: '1.5',
+          })
+          cbs.onDone?.()
+        })
+        // 2nd resume after DB resync: from='round', delivers backlog then replay_end then finishes
+        .mockImplementationOnce(async (_id, cbs, _signal, from) => {
+          expect(from).toBe('round')
+          cbs.onOpen?.()
+          cbs.onEvent?.({
+            ...RUN_STARTED,
+            protocolVersion: '2.0',
+            resumeCursor: '1.5',
+            liveCursor: '1.6',
+          })
+          cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'm_r2', role: 'assistant' }, '1.5')
+          cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm_r2', delta: 'World' }, '1.6')
+          cbs.onEvent?.(REPLAY_END)
+          cbs.onEvent?.(RUN_FINISHED)
+          cbs.onDone?.()
+        })
+      fetchMessages
+        .mockResolvedValueOnce({
+          messages: [
+            nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'q' }),
+            nativeRow({ no: 2, branch_id: THREAD, id: 'm_nat', role: 'assistant', text: 'Hello' }),
+          ],
+        })
+        .mockRejectedValue(new Error('end refresh unavailable'))
+
+      await chat.sendMessage('q')
+
+      expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['1.1', 'round'])
+      expect(chat.messages.value[THREAD]!.map((m) => m.content)).toEqual(['q', 'Hello', 'World'])
     })
   })
 })

@@ -15,6 +15,7 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/run/domain"
+	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
@@ -209,8 +210,12 @@ func (s Stores) queueTurn(ctx context.Context, l *actapp.Listing, p AdmissionPla
 			return inboxdomain.Item{}, false, err
 		}
 	}
+	mode := p.Mode
+	if mode == "" {
+		mode = inboxdomain.NextCall
+	}
 	return s.queueInput(ctx, l, inboxapp.NewItem{
-		Owner: p.Owner, Branch: p.Branch, Kind: inboxdomain.Turn, Mode: inboxdomain.NextCall,
+		Owner: p.Owner, Branch: p.Branch, Kind: inboxdomain.Turn, Mode: mode,
 		Content: body, Key: inboxdomain.IdempotencyKey(p.Key),
 		RequestHash: p.RequestHash, Config: config})
 }
@@ -293,4 +298,4 @@ func startCmd(r domain.Record, item workdomain.ItemID, d *SubagentPlan) execapp.
 }
 
 // AgentTool is the sub-agent tool's name, which the task view shows.
-const AgentTool = "Agent"
+const AgentTool = loopdomain.ToolAgent

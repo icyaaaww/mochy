@@ -52,19 +52,25 @@ type Reads interface {
 	ReadOf(ctx context.Context, exec kernel.ExecID) (execapp.ReadState, bool, error)
 }
 
-// Files is the user's cloud space, read-only to tools except for the
-// images Read stores. It is checked by owner. PutImage only creates, by
-// content: the same bytes give the same key; an object nothing commits a
-// reference to is reclaimed by files.
-type Files interface {
-	Open(ctx context.Context, owner kernel.OwnerID, key string) (io.ReadCloser, filesapp.ObjectMeta, error)
+// ImageStore persists images Read decodes from the active environment, checked
+// by owner. PutImage only creates, by content: the same bytes give the same
+// key; an object nothing commits a reference to is reclaimed by files.
+type ImageStore interface {
 	PutImage(ctx context.Context, owner kernel.OwnerID, mime string, r io.Reader) (string, error)
 }
 
-// Compile-time checks that the base functions and the Worlds port keep the
-// signatures their consumers and providers use.
+// CloudReader reads objects from the user's cloud space for Read("files://..."),
+// checked by owner. It is nil when the deployment has cloud space disabled.
+type CloudReader interface {
+	Open(ctx context.Context, owner kernel.OwnerID, key string) (io.ReadCloser, filesapp.ObjectMeta, error)
+}
+
+// Compile-time checks that the base functions and ports keep the signatures
+// their consumers and providers use.
 var (
 	_ Worlds           = execenv.Provisioner(nil)
+	_ ImageStore       = (*filesapp.Keys)(nil)
+	_ CloudReader      = (*filesapp.Keys)(nil)
 	_ toolrt.Exec      = (&Catalog{}).Execute
 	_ toolrt.AwaitFunc = (&Catalog{}).AwaitCall
 )

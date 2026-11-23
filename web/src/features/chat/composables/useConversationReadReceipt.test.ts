@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 import { useConversationReadReceipt } from './useConversationReadReceipt'
 import { markRunsRead } from '../api/activityApi'
+import { useChatStore } from '../stores/chatStore'
 import type { ConversationActivity } from '@/shared/types'
 import type { Message } from '../types'
 vi.mock('../api/activityApi', () => ({ markRunsRead: vi.fn() }))
@@ -45,7 +47,7 @@ function setup(overrides: { atBottom?: boolean; live?: boolean } = {}) {
 }
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.mocked(markRunsRead).mockResolvedValue(undefined)
+  vi.mocked(markRunsRead).mockReset().mockResolvedValue(undefined)
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
 })
 afterEach(() => vi.useRealTimers())
@@ -189,5 +191,74 @@ describe('watching a live run to the bottom', () => {
     await vi.advanceTimersByTimeAsync(300)
     expect(markRunsRead).toHaveBeenCalledExactlyOnceWith('tree', ['run'])
     scope.stop()
+  })
+  it('sends the resolved treeId (not branch conversationId) to markRunsRead', async () => {
+    const scope = effectScope()
+    scope.run(() =>
+      useConversationReadReceipt({
+        conversationId: ref('branch-1'),
+        treeId: ref('tree-99'),
+        sessionId: ref('branch-1'),
+        activity: ref<ConversationActivity>({
+          version: 1,
+          running: false,
+          has_unread: true,
+          unread_runs: [
+            { run_id: 'run-x', session_id: 'branch-1', final_message_id: 10, status: 'succeeded' },
+          ],
+        }),
+        arrivedBottom: ref(true),
+        generating: ref(false),
+        enabled: ref(true),
+        hydrating: ref(false),
+        messages: ref<Message[]>([
+          { id: 'm', dbId: 10, content: 'done', role: 'assistant', timestamp: 1 } as Message,
+        ]),
+        bubblesPending: ref(false),
+        renderPending: ref(false),
+      })
+    )
+    await vi.advanceTimersByTimeAsync(300)
+    expect(markRunsRead).toHaveBeenCalledExactlyOnceWith('tree-99', ['run-x'])
+    scope.stop()
+  })
+
+  it('resolves treeId from chatStore.recordBranchTree before conversations are populated', async () => {
+    setActivePinia(createPinia())
+    const store = useChatStore()
+    store.recordBranchTree('branch-fork', 'tree-backfilled')
+    const scope = effectScope()
+    scope.run(() =>
+      useConversationReadReceipt({
+        conversationId: ref('branch-fork'),
+        sessionId: ref('branch-fork'),
+        activity: ref<ConversationActivity>({
+          version: 1,
+          running: false,
+          has_unread: true,
+          unread_runs: [
+            {
+              run_id: 'run-fork',
+              session_id: 'branch-fork',
+              final_message_id: 10,
+              status: 'succeeded',
+            },
+          ],
+        }),
+        arrivedBottom: ref(true),
+        generating: ref(false),
+        enabled: ref(true),
+        hydrating: ref(false),
+        messages: ref<Message[]>([
+          { id: 'm', dbId: 10, content: 'done', role: 'assistant', timestamp: 1 } as Message,
+        ]),
+        bubblesPending: ref(false),
+        renderPending: ref(false),
+      })
+    )
+    await vi.advanceTimersByTimeAsync(300)
+    expect(markRunsRead).toHaveBeenCalledExactlyOnceWith('tree-backfilled', ['run-fork'])
+    scope.stop()
+    setActivePinia(undefined)
   })
 })

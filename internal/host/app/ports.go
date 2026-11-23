@@ -81,6 +81,8 @@ type Runtime interface {
 	Handler() http.Handler
 	// Addr is valid after Start succeeds.
 	Addr() string
+	// Capabilities is the deployment capabilities derived during assembly.
+	Capabilities() domain.Capabilities
 }
 
 // InstallIDSource yields this installation's stable id (desktop only).

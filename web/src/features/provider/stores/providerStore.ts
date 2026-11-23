@@ -25,6 +25,7 @@ import { bindingKey, bindingRef, channelIdProblem, formatFor } from '@/features/
 import { hasRoutingOverrides, routingOverrideToApi } from '@/features/provider/routingPolicy'
 import {
   DEFAULT_ROUTING_POLICY,
+  type CatalogModel,
   type ChannelBalance,
   type ChannelPreset,
   type Provider,
@@ -113,7 +114,7 @@ export const useProviderStore = defineStore('provider', () => {
     // The reactive entry, not the object assigned: its changes must reach the pages.
     const entry = balances[p.id]!
     try {
-      entry.value = await fetchBalance(p.id)
+      entry.value = await fetchBalance(p.channelId ?? p.id)
       entry.at = Date.now()
     } catch {
       entry.failed = true
@@ -208,7 +209,8 @@ export const useProviderStore = defineStore('provider', () => {
   ) => {
     const provider = providers.value.find((p) => p.id === id)
     if (!provider) return
-    const updated = await apiUpdateProvider(id, {
+    const updated = await apiUpdateProvider(provider.channelId ?? id, {
+      ...(provider.version !== undefined ? { version: provider.version } : {}),
       name,
       ...executionFields(execution),
       base_url: baseUrl || '',
@@ -222,6 +224,21 @@ export const useProviderStore = defineStore('provider', () => {
     // Another key, another balance.
     if (apiKey) delete balances[id]
     replace(updated)
+    // Changing a channel's formats can cascade onto its linked models and bump their versions.
+    const hasLinkedBindings =
+      provider.bindings.some((b) => !!b.modelId) || updated.bindings.some((b) => !!b.modelId)
+    const formatsChanged =
+      provider.supportedFormats.join() !== updated.supportedFormats.join() ||
+      updated.bindings.some((b) => {
+        if (!b.modelId) return false
+        const prev = provider.bindings.find(
+          (x) => x.modelId === b.modelId && x.overrideApiId === b.overrideApiId
+        )
+        return !!prev && prev.supportedFormats.join() !== b.supportedFormats.join()
+      })
+    if (hasLinkedBindings && formatsChanged) {
+      await useModelCatalogStore().loadFromApi()
+    }
   }
 
   const replace = (updated: Provider) => {
@@ -231,18 +248,31 @@ export const useProviderStore = defineStore('provider', () => {
 
   // Errors reach the caller, which says so where the action was taken.
   const removeProvider = async (id: string) => {
-    await apiDeleteProvider(id)
+    const provider = providers.value.find((p) => p.id === id)
+    await apiDeleteProvider(provider?.channelId ?? id, provider?.version)
     providers.value = providers.value.filter((p) => p.id !== id)
   }
 
   const setProviderEnabled = async (id: string, enabled: boolean) => {
-    if (!providers.value.some((p) => p.id === id)) return
-    replace(await apiUpdateProvider(id, { enabled }))
+    const provider = providers.value.find((p) => p.id === id)
+    if (!provider) return
+    replace(
+      await apiUpdateProvider(provider.channelId ?? id, {
+        ...(provider.version !== undefined ? { version: provider.version } : {}),
+        enabled,
+      })
+    )
   }
 
   const setProviderInlineImages = async (id: string, inlineImages: boolean) => {
-    if (!providers.value.some((p) => p.id === id)) return
-    replace(await apiUpdateProvider(id, { inline_images: inlineImages }))
+    const provider = providers.value.find((p) => p.id === id)
+    if (!provider) return
+    replace(
+      await apiUpdateProvider(provider.channelId ?? id, {
+        ...(provider.version !== undefined ? { version: provider.version } : {}),
+        inline_images: inlineImages,
+      })
+    )
   }
 
   const debouncedReorder = debounce((ids: string[]) => {
@@ -258,12 +288,42 @@ export const useProviderStore = defineStore('provider', () => {
     debouncedReorder(ids)
   }
 
+  const bindingContext = (provider: Provider, modelId: string) => {
+    const model = modelId ? useModelCatalogStore().getModelById(modelId) : undefined
+    return {
+      model,
+      target: {
+        channelId: provider.channelId ?? provider.id,
+        channelVersion: provider.version ?? 1,
+        catalogId: model?.catalogId ?? modelId,
+        modelVersion: model?.version ?? 1,
+      },
+    }
+  }
+
+  const applyBindingVersion = (
+    provider: Provider,
+    modelId: string,
+    model: CatalogModel | undefined,
+    res?: { version?: number } | void
+  ) => {
+    if (!res || res.version === undefined) return
+    if (modelId === '') provider.version = res.version
+    else if (model) model.version = res.version
+  }
+
   const addBinding = async (provider: Provider, b: ProviderModelBinding) => {
-    await apiAddBinding(provider.id, {
-      model_id: b.modelId,
-      override_api_id: b.overrideApiId,
-      supported_formats: b.supportedFormats,
-    })
+    const ctx = bindingContext(provider, b.modelId)
+    const res = await apiAddBinding(
+      provider.id,
+      {
+        model_id: b.modelId,
+        override_api_id: b.overrideApiId,
+        supported_formats: b.supportedFormats,
+      },
+      ctx.target
+    )
+    applyBindingVersion(provider, b.modelId, ctx.model, res)
     provider.bindings.push(b)
   }
 
@@ -274,21 +334,41 @@ export const useProviderStore = defineStore('provider', () => {
     old: ProviderModelBinding,
     next: ProviderModelBinding
   ) => {
-    await apiDeleteBinding(provider.id, old.modelId, old.overrideApiId)
+    const oldCtx = bindingContext(provider, old.modelId)
+    const delRes = await apiDeleteBinding(
+      provider.id,
+      old.modelId,
+      old.overrideApiId,
+      oldCtx.target
+    )
+    applyBindingVersion(provider, old.modelId, oldCtx.model, delRes)
     try {
-      await apiAddBinding(provider.id, {
-        model_id: next.modelId,
-        override_api_id: next.overrideApiId,
-        supported_formats: next.supportedFormats,
-      })
+      const nextCtx = bindingContext(provider, next.modelId)
+      const addRes = await apiAddBinding(
+        provider.id,
+        {
+          model_id: next.modelId,
+          override_api_id: next.overrideApiId,
+          supported_formats: next.supportedFormats,
+        },
+        nextCtx.target
+      )
+      applyBindingVersion(provider, next.modelId, nextCtx.model, addRes)
     } catch (err) {
-      await apiAddBinding(provider.id, {
-        model_id: old.modelId,
-        override_api_id: old.overrideApiId,
-        supported_formats: old.supportedFormats,
-      }).catch(() => {
-        /* best-effort rollback */
-      })
+      const rollbackCtx = bindingContext(provider, old.modelId)
+      await apiAddBinding(
+        provider.id,
+        {
+          model_id: old.modelId,
+          override_api_id: old.overrideApiId,
+          supported_formats: old.supportedFormats,
+        },
+        rollbackCtx.target
+      )
+        .then((rbRes) => applyBindingVersion(provider, old.modelId, rollbackCtx.model, rbRes))
+        .catch(() => {
+          /* best-effort rollback */
+        })
       throw err
     }
     provider.bindings[provider.bindings.indexOf(old)] = next
@@ -330,10 +410,16 @@ export const useProviderStore = defineStore('provider', () => {
   const updateBinding = async (providerId: string, key: string, supportedFormats: string[]) => {
     const provider = providers.value.find((p) => p.id === providerId)
     const binding = provider?.bindings.find((b) => bindingKey(b) === key)
-    if (!binding) return
-    await apiUpdateBinding(providerId, binding.modelId, binding.overrideApiId || '', {
-      supported_formats: supportedFormats,
-    })
+    if (!provider || !binding) return
+    const ctx = bindingContext(provider, binding.modelId)
+    const res = await apiUpdateBinding(
+      providerId,
+      binding.modelId,
+      binding.overrideApiId || '',
+      { supported_formats: supportedFormats },
+      ctx.target
+    )
+    applyBindingVersion(provider, binding.modelId, ctx.model, res)
     binding.supportedFormats = supportedFormats
   }
 
@@ -342,15 +428,26 @@ export const useProviderStore = defineStore('provider', () => {
     if (!provider) return
     const binding = provider.bindings.find((b) => bindingKey(b) === key)
     if (!binding) return
-    await apiDeleteBinding(providerId, binding.modelId, binding.overrideApiId)
+    const ctx = bindingContext(provider, binding.modelId)
+    const res = await apiDeleteBinding(
+      providerId,
+      binding.modelId,
+      binding.overrideApiId,
+      ctx.target
+    )
+    applyBindingVersion(provider, binding.modelId, ctx.model, res)
     provider.bindings = provider.bindings.filter((b) => bindingKey(b) !== key)
   }
 
-  // The reset also clears the user's saved official-channel positions: reload them.
+  // The reset also clears the user's saved official-channel positions and bumps affected
+  // catalog models' versions on the server: reload both stores.
   const resetToDefaults = async () => {
     providers.value = await resetProviders()
     for (const id of Object.keys(balances)) delete balances[id]
-    await useOfficialChannelStore().loadFromApi()
+    await Promise.all([
+      useOfficialChannelStore().loadFromApi(),
+      useModelCatalogStore().loadFromApi(),
+    ])
   }
 
   return {

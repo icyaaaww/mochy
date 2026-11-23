@@ -6,6 +6,7 @@ import ChatInput from './ChatInput.vue'
 import { chooseFromMessageMenu, rowsOffering } from '@/test/messageMenu'
 import type { Message } from '@/features/chat'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
+import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 import {
   copyConversationImage,
   downloadConversationImage,
@@ -37,12 +38,17 @@ vi.mock('@/features/agent', () => ({
   }),
 }))
 
-vi.mock('@/features/chat/share/exportConversationImage', () => ({
-  renderConversationImage: vi.fn(),
-  downloadConversationImage: vi.fn(),
-  copyConversationImage: vi.fn(),
-  createConversationImageFilename: vi.fn(() => 'conversation-share-test.jpg'),
-}))
+vi.mock('@/features/chat/share/exportConversationImage', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/features/chat/share/exportConversationImage')>()
+  return {
+    ...actual,
+    renderConversationImage: vi.fn(),
+    downloadConversationImage: vi.fn(),
+    copyConversationImage: vi.fn(),
+    createConversationImageFilename: vi.fn(() => 'conversation-share-test.jpg'),
+  }
+})
 
 const mockedRenderConversationImage = vi.mocked(renderConversationImage)
 const mockedDownloadConversationImage = vi.mocked(downloadConversationImage)
@@ -416,12 +422,14 @@ describe('ChatCard screenshot sharing', () => {
   it('selects a persisted reply independently from its tool call', async () => {
     const messages = mapSessionMessages(
       [
-        {
-          id: 3053,
+        nativeRow({
+          no: 3053,
           role: 'assistant',
-          content: 'checking the source',
-          tool_calls: [{ id: 'call-1', function: { name: 'WebFetch', arguments: '{}' } }],
-        },
+          parts: [
+            { t: 'text', text: 'checking the source' },
+            { t: 'tool_call', call: 'call-1', name: 'WebFetch', args: '{}' },
+          ],
+        }),
       ],
       'c-1'
     )

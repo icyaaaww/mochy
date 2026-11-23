@@ -25,7 +25,7 @@ func TestSendAfterRunEndAdmits(t *testing.T) {
 		w, in := claimed(t, r.fx, "1", time.Minute)
 		open(t, r.fx, w)
 		c := writes(r.fx)
-		got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, r.fx, w.Branch, inboxdomain.RoundBoundary), First: true}, nil)
+		got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, r.fx, w.Branch, inboxdomain.RoundBoundary)}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

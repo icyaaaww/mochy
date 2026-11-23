@@ -14,7 +14,9 @@ import (
 
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
+	"github.com/mochyai/mochy/internal/tools/app/apptest"
 	"github.com/mochyai/mochy/internal/tools/domain"
 	"github.com/mochyai/mochy/internal/tools/web"
 )
@@ -76,7 +78,7 @@ func (r *recording) Fetch(ctx context.Context, q web.FetchRequest) (web.FetchRes
 func recordingEnv(t *testing.T) (*env, *recording) {
 	r := &recording{}
 	g := generalTools(app.GeneralDeps{})
-	return newEnv(t, append(g, app.NewWebTools(r, r, searchMonth)...)), r
+	return newEnv(t, append(g, apptest.WebTools(r, r)...)), r
 }
 
 // Port of web_test.go TestValidateWebSearchInput, TestNewWebSearchTool
@@ -114,7 +116,8 @@ func TestWebSearch(t *testing.T) {
 		"Web search results for query: \"nothing\"\n\nNo links found.")
 	info := webInfo(t, e, app.ToolWebSearch)
 	params, _ := info.ParamsOneOf.ToJSONSchema()
-	if !strings.Contains(info.Desc, "The current month is June 2026. You MUST use this year") ||
+	if strings.Contains(info.Desc, "{{CURRENT_MONTH_YEAR}}") ||
+		!strings.Contains(info.Desc, "Use the current year from the conversation context") ||
 		!strings.HasSuffix(info.Desc, domain.SpillNote+domain.AutoBackgroundNote) || params.Properties.Len() != 3 ||
 		!slices.Equal(params.Required, []string{"query"}) {
 		t.Fatalf("description or schema: %v %+v", params.Required, info.Desc)
@@ -192,9 +195,13 @@ func TestWebFetchIgnoresPrompt(t *testing.T) {
 
 func webInfo(t *testing.T, e *env, name string) *schema.ToolInfo {
 	t.Helper()
-	tools, _ := e.cat.Describe(tool.Selection{Groups: []string{app.GroupWeb}})
-	for _, tl := range tools {
-		if info, err := tl.Info(t.Context()); err == nil && info.Name == name {
+	snaps, _ := e.cat.Select(owner, tool.Selection{Groups: []string{app.GroupWeb}})
+	for _, s := range snaps {
+		if s.Name == name {
+			info, err := toolrt.ToolInfoOf(s)
+			if err != nil {
+				t.Fatal(err)
+			}
 			return info
 		}
 	}
@@ -202,9 +209,14 @@ func webInfo(t *testing.T, e *env, name string) *schema.ToolInfo {
 	return nil
 }
 
+// With no deployment backend and every user on auto, a search falls to the
+// conversation model; one whose channels cannot search answers with what
+// the user and the model can do, and the tool stays in the set.
 func TestSearchWithoutBackend(t *testing.T) {
 	e := newEnv(t, allTools(nil))
-	wantText(t, e.exec(t, e.inv(app.ToolWebSearch, `{"query":"go"}`)), true, "not available")
+	wantExact(t, e.exec(t, e.inv(app.ToolWebSearch, `{"query":"go"}`)), true,
+		errText(`Web search is unavailable: the channels of model "test-model" have no built-in search. `+
+			"The user can choose a search method in Settings → Web search. WebFetch still works for URLs you already know."))
 }
 
 // The old WebFetch read up to 10MiB (910e189 internal/tools/firecrawl.go:

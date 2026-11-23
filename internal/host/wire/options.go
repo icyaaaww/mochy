@@ -7,9 +7,10 @@ import (
 	"io/fs"
 	"time"
 
+	"github.com/mochyai/mochy/internal/hostui"
 	"github.com/mochyai/mochy/internal/kernel"
 	machineapp "github.com/mochyai/mochy/internal/machine/app"
-	"github.com/mochyai/mochy/internal/tools/web"
+	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 )
 
 // Options are what a binary injects beyond the catalog (decision M25).
@@ -17,17 +18,21 @@ type Options struct {
 	// LocalMachine registers and connects desktop's local machine; cmd/desktop
 	// supplies it because inproc links only there.
 	LocalMachine func(ctx context.Context, svc *machineapp.Service, owner kernel.OwnerID, install string) (io.Closer, error)
+	// HostUI is the screen of the server's own host (hostui); nil, as on a
+	// server whose pages reach remote browsers, offers none.
+	HostUI hostui.UI
 	// FgWindow is how long a delegation stays in the foreground; zero is
 	// DefaultFgWindow.
 	FgWindow time.Duration
 	// WebAllowPrivate lets WebFetch reach private networks; RawConfig's
 	// WebFetchAllowPrivate turns it on as well.
 	WebAllowPrivate bool
-	// Search is the web search backend the binary chose; nil registers no
-	// WebSearch. Fetch is the hosted backend WebFetch goes through; nil
-	// fetches directly behind the dial guard.
-	Search web.Searcher
-	Fetch  web.Fetcher
+	// Web is the deployment's default hosted search and fetch providers,
+	// what a user on auto gets; none of either is the zero value, when a
+	// search falls to the conversation model's and a fetch is made
+	// directly behind the dial guard. WebSearch and WebFetch are
+	// registered either way.
+	Web toolsapp.Deployment
 	// Version is the build version GET /api/health reports.
 	Version string
 	// Frontend holds the built frontend host serves outside /api/; nil
@@ -50,9 +55,17 @@ type Options struct {
 	// Memory is the deployment's memory configuration; memory is off
 	// unless it has Enabled.
 	Memory memorydomain.Config
+	// MemoryDir, when non-empty, backs memory with real local Markdown files
+	// at that directory instead of cloud space. Refused on authenticated
+	// (multi-user) deployments.
+	MemoryDir string
 	// RetryBackoff replaces the wait before each retry of a model call; nil
 	// is the retry curve (model/domain.Backoff).
 	RetryBackoff func(attempt int) time.Duration
 	// Machines turns user machines on; nil leaves them off.
 	Machines *Machines
+	// DisableCloudSpace turns off cloud space tools, routes, user skills, and
+	// files:// reads while keeping chat attachments and local image reads
+	// working. Zero value (false) leaves cloud space enabled.
+	DisableCloudSpace bool
 }

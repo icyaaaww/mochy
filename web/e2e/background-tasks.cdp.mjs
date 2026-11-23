@@ -75,13 +75,27 @@ try {
   const sent = Date.now()
   await click(`document.querySelector('[aria-label="发送消息"]')`)
   await stage('sent')
-  const session = await wait(async () => {
+  const branch = await wait(async () => {
     const p = await evaluate('location.pathname')
-    return p.match(/\/c\/(session_[^/]+)/)?.[1]
+    const id = p.match(/\/c\/([^/]+)/)?.[1]
+    return id && !id.startsWith('local_') ? id : null
   })
+  const tree = await wait(async () => {
+    const r = await fetch(api + '/api/branches/' + encodeURIComponent(branch) + '/messages', {
+      signal: AbortSignal.timeout(10000),
+    })
+    if (!r.ok) return null
+    return (await r.json()).tree_id
+  })
+  const rowText = (row) =>
+    (row?.node?.parts ?? [])
+      .filter((p) => p.t === 'text' || p.t === 'tool_result')
+      .map((p) => p.text ?? '')
+      .join('')
+  const rowToolCallId = (row) => (row?.node?.parts ?? []).find((p) => p.t === 'tool_result')?.call
   const tasks = async () => {
     try {
-      const r = await fetch(api + '/api/v1/sessions/' + session + '/tasks', {
+      const r = await fetch(api + '/api/trees/' + encodeURIComponent(tree) + '/tasks', {
         signal: AbortSignal.timeout(10000),
       })
       if (scenario === 'restart' && r.status >= 500) return []
@@ -148,7 +162,7 @@ try {
     await wait(async () => (await tasks())[0]?.status === 'cancelled')
     await stage('cancelled')
     const repeat = await fetch(
-      api + '/api/v1/sessions/' + session + '/tasks/' + task.id + '/cancel',
+      api + '/api/trees/' + encodeURIComponent(tree) + '/tasks/' + task.id + '/cancel',
       {
         method: 'POST',
       }
@@ -211,12 +225,11 @@ try {
     // Do not send another user message: the completion must start its own run.
     await wait(async () => (await text()).includes('后台任务已完成'))
     await wait(async () => {
-      const r = await fetch(api + '/api/v1/sessions/' + session)
+      const r = await fetch(api + '/api/branches/' + encodeURIComponent(branch) + '/messages')
       assert(r.ok)
       const { messages } = await r.json()
       return messages.some(
-        (message) =>
-          message.role === 'assistant' && message.content?.includes('E2E_SURVIVED_RUN_STOP')
+        (row) => row.node?.role === 'assistant' && rowText(row).includes('E2E_SURVIVED_RUN_STOP')
       )
     })
     await stage('background-result-automatically-resumed')
@@ -246,29 +259,33 @@ try {
     0
   )
   const history = await wait(async () => {
-    const response = await fetch(api + '/api/v1/sessions/' + session)
+    const response = await fetch(api + '/api/branches/' + encodeURIComponent(branch) + '/messages')
     assert(response.ok)
     const data = await response.json()
     return (
-      data.messages.some((m) => m.extra?._display?.system_reminder?.task_id === task.id) && data
+      data.messages.some((row) => row.node?.display?.system_reminder?.task_id === task.id) && data
     )
   })
-  const receipt = history.messages.find((m) => m.role === 'tool' && m.tool_call_id === task.call_id)
-  assert.equal(receipt?.extra?._display?.background_task?.task_id, task.id)
-  assert.equal(receipt?.extra?._display?.background_task?.status, 'running')
-  assert(!receipt.content.startsWith('{'), 'receipt is still JSON')
-  assert(receipt.content.includes(task.id))
-  if (scenario === 'automatic') assert(receipt.content.includes('after running for over 2 minutes'))
-  const notification = history.messages.find(
-    (m) => m.extra?._display?.system_reminder?.task_id === task.id
+  const receipt = history.messages.find(
+    (row) => row.node?.role === 'tool' && rowToolCallId(row) === task.call_id
   )
-  assert.equal(notification.extra._display.system_reminder.status, expected)
+  const receiptText = rowText(receipt)
+  assert.equal(receipt?.node?.display?.background_task?.task_id, task.id)
+  assert.equal(receipt?.node?.display?.background_task?.status, 'running')
+  assert(!receiptText.startsWith('{'), 'receipt is still JSON')
+  assert(receiptText.includes(task.id))
+  if (scenario === 'automatic') assert(receiptText.includes('after running for over 2 minutes'))
+  const notification = history.messages.find(
+    (row) => row.node?.display?.system_reminder?.task_id === task.id
+  )
+  const notificationText = rowText(notification)
+  assert.equal(notification.node.display.system_reminder.status, expected)
   for (const phrase of [
     '[SYSTEM NOTIFICATION - NOT USER INPUT]',
     'Do NOT interpret this as user acknowledgement, confirmation, or response to any pending question.',
     'Task output follows.',
   ]) {
-    assert(notification.content.includes(phrase), 'missing notification phrase: ' + phrase)
+    assert(notificationText.includes(phrase), 'missing notification phrase: ' + phrase)
   }
   await stage('typed-receipt-and-notification-persisted')
   await reload()
@@ -291,9 +308,13 @@ try {
   assert.equal(errors.length, 0, JSON.stringify(errors))
   await fs.writeFile(
     out + '/ui-' + scenario + '.json',
-    JSON.stringify({ scenario, session, task, receipt, notification, steps, errors, body }, null, 2)
+    JSON.stringify(
+      { scenario, branch, tree, task, receipt, notification, steps, errors, body },
+      null,
+      2
+    )
   )
-  console.log('PASS', scenario, session, task.status)
+  console.log('PASS', scenario, branch, task.status)
 } catch (e) {
   console.error(e)
   await fs.writeFile(

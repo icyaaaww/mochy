@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockGet = vi.fn()
 const mockPost = vi.fn()
 const mockPut = vi.fn()
+const mockPatch = vi.fn()
 const mockDelete = vi.fn()
 
 vi.mock('@/shared/api/base', () => ({
@@ -11,6 +12,7 @@ vi.mock('@/shared/api/base', () => ({
     get: (...args: unknown[]) => mockGet(...args),
     post: (...args: unknown[]) => mockPost(...args),
     put: (...args: unknown[]) => mockPut(...args),
+    patch: (...args: unknown[]) => mockPatch(...args),
     delete: (...args: unknown[]) => mockDelete(...args),
   },
 }))
@@ -31,31 +33,24 @@ import {
   updateRoutingPolicy,
 } from './providerApi'
 
-// Factory for a raw snake_case API binding
-function apiBinding(overrides: Record<string, unknown> = {}) {
+// Factory for a raw native channel response
+function apiChannel(overrides: Record<string, unknown> = {}) {
   return {
-    model_id: 'gpt-4',
-    override_api_id: undefined,
-    supported_formats: ['OpenAI'],
-    ...overrides,
-  }
-}
-
-// Factory for a raw snake_case API provider
-function apiProvider(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'prov-1',
+    id: 'ch_1',
+    key: 'prov-1',
+    scope: 'owner',
     name: 'OpenAI',
-    enabled: true,
-    execution_mode: 'server',
+    state: 'enabled',
+    version: 2,
+    location: { kind: 'server' },
     base_url: 'https://api.openai.com/v1',
     has_api_key: true,
-    supported_formats: ['OpenAI'],
+    format: 'openai',
+    formats: ['openai'],
     endpoints: {},
-    bindings: [apiBinding()],
+    unlinked: [],
+    bindings: [{ model: 'mdl_1', model_key: 'gpt-4', upstream: 'gpt-4', formats: ['openai'] }],
     position: 0,
-    created_at: '2025-06-01T00:00:00Z',
-    updated_at: '2025-06-02T12:00:00Z',
     ...overrides,
   }
 }
@@ -66,45 +61,47 @@ describe('providerApi', () => {
   })
 
   describe('fetchProviders', () => {
-    it('maps snake_case provider fields to camelCase', async () => {
-      mockGet.mockResolvedValue({ data: [apiProvider()] })
+    it('maps native channel fields to Provider with channelId and version', async () => {
+      mockGet.mockResolvedValue({ data: [apiChannel()] })
 
       const result = await fetchProviders()
 
-      expect(mockGet).toHaveBeenCalledWith('/api/v1/providers')
+      expect(mockGet).toHaveBeenCalledWith('/api/channels')
       expect(result).toHaveLength(1)
       const p = result[0]!
       expect(p.id).toBe('prov-1')
+      expect(p.channelId).toBe('ch_1')
+      expect(p.version).toBe(2)
       expect(p.name).toBe('OpenAI')
       expect(p.enabled).toBe(true)
       expect(p.executionMode).toBe('server')
       expect(p.baseUrl).toBe('https://api.openai.com/v1')
       expect(p.hasApiKey).toBe(true)
-      expect(p.supportedFormats).toEqual(['OpenAI'])
+      expect(p.supportedFormats).toEqual(['openai'])
       expect(p.endpoints).toEqual({})
       expect(p.position).toBe(0)
-      expect(p.createdAt).toBe('2025-06-01T00:00:00Z')
-      expect(p.updatedAt).toBe('2025-06-02T12:00:00Z')
+      expect(p.bindings).toEqual([{ modelId: 'gpt-4', supportedFormats: ['openai'] }])
     })
 
-    it('defaults legacy responses to server execution and maps client execution', async () => {
+    it('maps browser location to client execution mode and disabled state', async () => {
       mockGet.mockResolvedValue({
         data: [
-          apiProvider({ execution_mode: undefined }),
-          apiProvider({ execution_mode: 'client' }),
+          apiChannel({ location: undefined }),
+          apiChannel({ location: { kind: 'browser' }, state: 'disabled' }),
         ],
       })
 
       const result = await fetchProviders()
 
       expect(result.map((provider) => provider.executionMode)).toEqual(['server', 'client'])
+      expect(result.map((provider) => provider.enabled)).toEqual([true, false])
     })
 
-    it('maps the computer a machine provider is bound to', async () => {
+    it('maps machine location and machine_id', async () => {
       mockGet.mockResolvedValue({
         data: [
-          apiProvider({ execution_mode: 'machine', machine_id: 'm-1' }),
-          apiProvider({ execution_mode: 'server', machine_id: '' }),
+          apiChannel({ location: { kind: 'machine', machine_id: 'm-1' } }),
+          apiChannel({ location: { kind: 'server' } }),
         ],
       })
 
@@ -114,9 +111,9 @@ describe('providerApi', () => {
       expect(server!.machineId).toBe('')
     })
 
-    it('maps inline images, defaulting older responses to off', async () => {
+    it('maps inline images, defaulting to false', async () => {
       mockGet.mockResolvedValue({
-        data: [apiProvider({ inline_images: true }), apiProvider({ inline_images: undefined })],
+        data: [apiChannel({ inline_images: true }), apiChannel({ inline_images: undefined })],
       })
 
       const result = await fetchProviders()
@@ -124,39 +121,50 @@ describe('providerApi', () => {
       expect(result.map((p) => p.inlineImages)).toEqual([true, false])
     })
 
-    it('maps nested binding fields to camelCase', async () => {
+    it('lists unlinked bindings before linked bindings and preserves overrideApiId', async () => {
       mockGet.mockResolvedValue({
         data: [
-          apiProvider({
+          apiChannel({
+            unlinked: [{ upstream: 'orphan-1', formats: ['openai'] }],
             bindings: [
-              apiBinding({
-                model_id: 'claude-3',
-                override_api_id: 'custom-id',
-                supported_formats: ['Anthropic', 'OpenAI'],
-              }),
+              {
+                model: 'mdl_c',
+                model_key: 'claude-3',
+                upstream: 'custom-id',
+                formats: ['anthropic', 'openai'],
+              },
+              {
+                model: 'mdl_g',
+                model_key: 'gpt-4',
+                upstream: 'gpt-4',
+                formats: ['openairesponses'],
+              },
             ],
           }),
         ],
       })
 
       const result = await fetchProviders()
-      const binding = result[0]!.bindings[0]!
-
-      expect(binding.modelId).toBe('claude-3')
-      expect(binding.overrideApiId).toBe('custom-id')
-      expect(binding.supportedFormats).toEqual(['Anthropic', 'OpenAI'])
+      expect(result[0]!.bindings).toEqual([
+        { modelId: '', overrideApiId: 'orphan-1', supportedFormats: ['openai'] },
+        {
+          modelId: 'claude-3',
+          overrideApiId: 'custom-id',
+          supportedFormats: ['anthropic', 'openai'],
+        },
+        { modelId: 'gpt-4', supportedFormats: ['openairesponses'] },
+      ])
     })
 
-    it('handles null bindings array gracefully', async () => {
+    it('handles null bindings and unlinked arrays gracefully', async () => {
       mockGet.mockResolvedValue({
-        data: [apiProvider({ bindings: null })],
+        data: [apiChannel({ bindings: null, unlinked: null })],
       })
 
       const result = await fetchProviders()
 
       expect(result[0]!.bindings).toEqual([])
     })
-
     it('handles empty provider list', async () => {
       mockGet.mockResolvedValue({ data: [] })
 
@@ -166,7 +174,7 @@ describe('providerApi', () => {
     })
 
     it('handles provider with empty bindings', async () => {
-      mockGet.mockResolvedValue({ data: [apiProvider({ bindings: [] })] })
+      mockGet.mockResolvedValue({ data: [apiChannel({ bindings: [], unlinked: [] })] })
 
       const result = await fetchProviders()
 
@@ -176,8 +184,9 @@ describe('providerApi', () => {
     it('maps per-channel routing_policy overrides and omits when empty or absent', async () => {
       mockGet.mockResolvedValue({
         data: [
-          apiProvider({
-            id: 'with-policy',
+          apiChannel({
+            id: 'ch_1',
+            key: 'with-policy',
             routing_policy: {
               sticky_ttl_sec: 1800,
               slow_ttft_sec: 30,
@@ -185,8 +194,8 @@ describe('providerApi', () => {
               first_frame_timeout_sec: 180,
             },
           }),
-          apiProvider({ id: 'empty-policy', routing_policy: {} }),
-          apiProvider({ id: 'no-policy' }),
+          apiChannel({ id: 'ch_2', key: 'empty-policy', routing_policy: {} }),
+          apiChannel({ id: 'ch_3', key: 'no-policy' }),
         ],
       })
 
@@ -204,7 +213,7 @@ describe('providerApi', () => {
   })
 
   describe('createProvider', () => {
-    it('sends the request body and maps the response', async () => {
+    it('translates to POST /api/channels with browser location and key object', async () => {
       const req = {
         id: 'new-prov',
         name: 'Custom',
@@ -212,67 +221,115 @@ describe('providerApi', () => {
         execution_mode: 'client' as const,
         base_url: 'https://custom.ai/v1',
         api_key: 'sk-123',
-        supported_formats: ['OpenAI'],
+        supported_formats: ['openai'],
       }
       mockPost.mockResolvedValue({
-        data: apiProvider({ id: 'new-prov', name: 'Custom', base_url: 'https://custom.ai/v1' }),
+        data: apiChannel({
+          id: 'ch_new',
+          key: 'new-prov',
+          name: 'Custom',
+          base_url: 'https://custom.ai/v1',
+        }),
       })
 
       const result = await createProvider(req)
 
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/providers', req)
+      expect(mockPost).toHaveBeenCalledWith('/api/channels', {
+        client_key: 'new-prov',
+        name: 'Custom',
+        base_url: 'https://custom.ai/v1',
+        formats: ['openai'],
+        location: { kind: 'browser' },
+        inline_images: false,
+        enabled: true,
+        key: { plain: 'sk-123' },
+      })
       expect(result.id).toBe('new-prov')
-      expect(result.baseUrl).toBe('https://custom.ai/v1')
-      expect(result.createdAt).toBe('2025-06-01T00:00:00Z')
+      expect(result.channelId).toBe('ch_new')
+    })
+
+    it('sends no_key when api_key is omitted', async () => {
+      mockPost.mockResolvedValue({ data: apiChannel({ has_api_key: false }) })
+
+      await createProvider({
+        id: 'ollama',
+        name: 'Ollama',
+        base_url: 'http://localhost:11434',
+        supported_formats: ['ollama'],
+      })
+
+      expect(mockPost).toHaveBeenCalledWith(
+        '/api/channels',
+        expect.objectContaining({ client_key: 'ollama', no_key: true })
+      )
     })
   })
 
   describe('updateProvider', () => {
-    it('sends partial update with encoded ID', async () => {
-      const id = 'prov/special'
-      mockPut.mockResolvedValue({ data: apiProvider({ id, name: 'Renamed' }) })
+    it('sends PATCH /api/channels/{id} with version', async () => {
+      const id = 'ch/special'
+      mockPatch.mockResolvedValue({ data: apiChannel({ id, name: 'Renamed', version: 3 }) })
 
-      const result = await updateProvider(id, { name: 'Renamed' })
+      const result = await updateProvider(id, { version: 2, name: 'Renamed' })
 
-      expect(mockPut).toHaveBeenCalledWith(`/api/v1/providers/${encodeURIComponent(id)}`, {
+      expect(mockPatch).toHaveBeenCalledWith(`/api/channels/${encodeURIComponent(id)}`, {
+        version: 2,
         name: 'Renamed',
       })
       expect(result.name).toBe('Renamed')
+      expect(result.version).toBe(3)
     })
 
-    it('sends base_url and api_key fields', async () => {
-      mockPut.mockResolvedValue({ data: apiProvider() })
+    it('maps execution_mode, api_key, clear_key, and formats', async () => {
+      mockPatch.mockResolvedValue({ data: apiChannel() })
 
-      await updateProvider('prov-1', {
+      await updateProvider('ch_1', {
+        version: 4,
         base_url: 'https://new.api.com',
         api_key: 'sk-new',
         execution_mode: 'client',
-        supported_formats: ['Anthropic'],
+        supported_formats: ['anthropic'],
       })
 
-      expect(mockPut).toHaveBeenCalledWith('/api/v1/providers/prov-1', {
-        base_url: 'https://new.api.com',
-        api_key: 'sk-new',
-        execution_mode: 'client',
-        supported_formats: ['Anthropic'],
+      expect(mockPatch).toHaveBeenCalledWith('/api/channels/ch_1', {
+        version: 4,
+        endpoint: { base_url: 'https://new.api.com' },
+        key: { plain: 'sk-new' },
+        location: { kind: 'browser' },
+        formats: ['anthropic'],
+      })
+
+      await updateProvider('ch_1', { version: 5, api_key: '' })
+      expect(mockPatch).toHaveBeenLastCalledWith('/api/channels/ch_1', {
+        version: 5,
+        clear_key: true,
+      })
+
+      await updateProvider('ch_1', { version: 6, machine_id: 'm-9' })
+      expect(mockPatch).toHaveBeenLastCalledWith('/api/channels/ch_1', {
+        version: 6,
+        location: { kind: 'machine', machine_id: 'm-9' },
       })
     })
 
     it('handles enabled-only update', async () => {
-      mockPut.mockResolvedValue({ data: apiProvider({ enabled: false }) })
+      mockPatch.mockResolvedValue({ data: apiChannel({ state: 'disabled' }) })
 
-      const result = await updateProvider('prov-1', { enabled: false })
+      const result = await updateProvider('ch_1', { version: 2, enabled: false })
 
-      expect(mockPut).toHaveBeenCalledWith('/api/v1/providers/prov-1', { enabled: false })
+      expect(mockPatch).toHaveBeenCalledWith('/api/channels/ch_1', { version: 2, enabled: false })
       expect(result.enabled).toBe(false)
     })
 
     it('forwards routing_policy overrides including empty object to clear', async () => {
-      mockPut.mockResolvedValue({ data: apiProvider({ routing_policy: undefined }) })
+      mockPatch.mockResolvedValue({ data: apiChannel({ routing_policy: undefined }) })
 
-      await updateProvider('prov-1', { routing_policy: {} })
+      await updateProvider('ch_1', { version: 2, routing_policy: {} })
 
-      expect(mockPut).toHaveBeenCalledWith('/api/v1/providers/prov-1', { routing_policy: {} })
+      expect(mockPatch).toHaveBeenCalledWith('/api/channels/ch_1', {
+        version: 2,
+        routing_policy: {},
+      })
     })
   })
 
@@ -289,7 +346,7 @@ describe('providerApi', () => {
 
       const policy = await getRoutingPolicy()
 
-      expect(mockGet).toHaveBeenCalledWith('/api/v1/routing-policy')
+      expect(mockGet).toHaveBeenCalledWith('/api/routing-policy')
       expect(policy).toEqual({
         stickyTtlSec: 900,
         slowTtftSec: 30,
@@ -310,7 +367,7 @@ describe('providerApi', () => {
 
       const policy = await updateRoutingPolicy({ stickyTtlSec: 0 })
 
-      expect(mockPut).toHaveBeenCalledWith('/api/v1/routing-policy', {
+      expect(mockPut).toHaveBeenCalledWith('/api/routing-policy', {
         sticky_ttl_sec: 0,
       })
       expect(policy.stickyTtlSec).toBe(0)
@@ -318,35 +375,29 @@ describe('providerApi', () => {
   })
 
   describe('deleteProvider', () => {
-    it('calls the correct endpoint with encoded ID', async () => {
+    it('calls DELETE /api/channels/{id} with version param', async () => {
       mockDelete.mockResolvedValue({})
 
-      await deleteProvider('prov/x')
+      await deleteProvider('ch/x', 3)
 
-      expect(mockDelete).toHaveBeenCalledWith(`/api/v1/providers/${encodeURIComponent('prov/x')}`)
-    })
-
-    it('returns void', async () => {
-      mockDelete.mockResolvedValue({})
-
-      const result = await deleteProvider('prov-1')
-
-      expect(result).toBeUndefined()
+      expect(mockDelete).toHaveBeenCalledWith(`/api/channels/${encodeURIComponent('ch/x')}`, {
+        params: { version: 3 },
+      })
     })
   })
 
   describe('reorderProviders', () => {
-    it('sends ids array', async () => {
+    it('posts ids to /api/channels/reorder', async () => {
       mockPost.mockResolvedValue({})
 
       await reorderProviders(['c', 'a', 'b'])
 
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/providers/reorder', { ids: ['c', 'a', 'b'] })
+      expect(mockPost).toHaveBeenCalledWith('/api/channels/reorder', { ids: ['c', 'a', 'b'] })
     })
   })
 
   describe('fetchOfficialChannels', () => {
-    it('gets the official endpoint and returns its channels', async () => {
+    it('gets /api/channels/official and returns its channels', async () => {
       const channel = {
         id: 'managed:official',
         name: '官方渠道',
@@ -359,117 +410,145 @@ describe('providerApi', () => {
 
       const result = await fetchOfficialChannels()
 
-      expect(mockGet).toHaveBeenCalledWith('/api/v1/providers/official')
+      expect(mockGet).toHaveBeenCalledWith('/api/channels/official')
       expect(result).toEqual([channel])
-    })
-
-    it('returns an empty list when none is configured', async () => {
-      mockGet.mockResolvedValue({ data: { channels: [] } })
-
-      expect(await fetchOfficialChannels()).toEqual([])
     })
   })
 
   describe('resetProviders', () => {
-    it('maps response array to camelCase', async () => {
+    it('posts to /api/channels/reset and maps channels', async () => {
       mockPost.mockResolvedValue({
-        data: [apiProvider({ id: 'd1' }), apiProvider({ id: 'd2' })],
+        data: [apiChannel({ id: 'ch_1', key: 'd1' }), apiChannel({ id: 'ch_2', key: 'd2' })],
       })
 
       const result = await resetProviders()
 
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/providers/reset')
-      expect(result).toHaveLength(2)
-      expect(result[0]!.id).toBe('d1')
-      expect(result[1]!.id).toBe('d2')
+      expect(mockPost).toHaveBeenCalledWith('/api/channels/reset')
+      expect(result.map((p) => p.id)).toEqual(['d1', 'd2'])
     })
   })
 
   describe('fetchRequestFormats', () => {
-    it('returns the formats array from the response', async () => {
-      mockGet.mockResolvedValue({ data: { formats: ['OpenAI', 'Anthropic', 'Google'] } })
+    it('returns the formats array from /api/request-formats', async () => {
+      mockGet.mockResolvedValue({ data: { formats: ['openai', 'openairesponses', 'anthropic'] } })
 
       const result = await fetchRequestFormats()
 
-      expect(mockGet).toHaveBeenCalledWith('/api/v1/request-formats')
-      expect(result).toEqual(['OpenAI', 'Anthropic', 'Google'])
-    })
-
-    it('handles empty formats', async () => {
-      mockGet.mockResolvedValue({ data: { formats: [] } })
-
-      const result = await fetchRequestFormats()
-
-      expect(result).toEqual([])
+      expect(mockGet).toHaveBeenCalledWith('/api/request-formats')
+      expect(result).toEqual(['openai', 'openairesponses', 'anthropic'])
     })
   })
 
-  // --- Binding CRUD ---
+  // --- Binding CRUD (linked via /api/catalog, unlinked via /api/channels) ---
 
   describe('addBinding', () => {
-    it('calls the correct URL with encoded provider ID', async () => {
-      mockPost.mockResolvedValue({})
-      const req = { model_id: 'gpt-4', override_api_id: 'custom', supported_formats: ['OpenAI'] }
+    it('binds a linked model via POST /api/catalog/{id}/bind', async () => {
+      mockPost.mockResolvedValue({ data: { version: 4 } })
 
-      await addBinding('prov/1', req)
-
-      expect(mockPost).toHaveBeenCalledWith(
-        `/api/v1/providers/${encodeURIComponent('prov/1')}/bindings`,
-        req
+      const res = await addBinding(
+        'prov-1',
+        { model_id: 'gpt-4', override_api_id: 'custom', supported_formats: ['openai'] },
+        { channelId: 'ch_1', catalogId: 'mdl_1', modelVersion: 3 }
       )
+
+      expect(mockPost).toHaveBeenCalledWith('/api/catalog/mdl_1/bind', {
+        version: 3,
+        channel: 'ch_1',
+        upstream: 'custom',
+        formats: ['openai'],
+      })
+      expect(res).toEqual({ version: 4 })
     })
 
-    it('works without optional override_api_id', async () => {
-      mockPost.mockResolvedValue({})
-      const req = { model_id: 'gpt-4' }
+    it('adds an unlinked binding via POST /api/channels/{id}/unlinked when model_id is empty', async () => {
+      mockPost.mockResolvedValue({ data: { version: 5 } })
 
-      await addBinding('prov-1', req)
+      const res = await addBinding(
+        'prov-1',
+        { model_id: '', override_api_id: 'acme-1', supported_formats: ['openai'] },
+        { channelId: 'ch_1', channelVersion: 4 }
+      )
 
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/providers/prov-1/bindings', req)
+      expect(mockPost).toHaveBeenCalledWith('/api/channels/ch_1/unlinked', {
+        version: 4,
+        upstream: 'acme-1',
+        formats: ['openai'],
+      })
+      expect(res).toEqual({ version: 5 })
     })
   })
 
   describe('updateBinding', () => {
-    it('calls the correct URL with encoded provider and model IDs and override query param', async () => {
-      mockPut.mockResolvedValue({})
-      const req = { supported_formats: ['Anthropic'] }
+    it('updates a linked binding via PUT /api/catalog/{id}/bindings', async () => {
+      mockPut.mockResolvedValue({ data: { version: 6 } })
 
-      await updateBinding('prov/1', 'model/2', 'new-id', req)
-
-      expect(mockPut).toHaveBeenCalledWith(
-        `/api/v1/providers/${encodeURIComponent('prov/1')}/bindings/${encodeURIComponent('model/2')}?override_api_id=new-id`,
-        req
+      const res = await updateBinding(
+        'prov-1',
+        'gpt-4',
+        'new-id',
+        { supported_formats: ['anthropic'] },
+        { channelId: 'ch_1', catalogId: 'mdl_1', modelVersion: 5 }
       )
+
+      expect(mockPut).toHaveBeenCalledWith('/api/catalog/mdl_1/bindings', {
+        version: 5,
+        channel: 'ch_1',
+        upstream: 'new-id',
+        formats: ['anthropic'],
+      })
+      expect(res).toEqual({ version: 6 })
     })
 
-    it('sends partial updates without override_api_id query param', async () => {
-      mockPut.mockResolvedValue({})
+    it('updates an unlinked binding via PUT /api/channels/{id}/unlinked', async () => {
+      mockPut.mockResolvedValue({ data: { version: 7 } })
 
-      await updateBinding('prov-1', 'gpt-4', '', { supported_formats: ['OpenAI'] })
+      const res = await updateBinding(
+        'prov-1',
+        '',
+        'acme-1',
+        { supported_formats: ['openai'] },
+        { channelId: 'ch_1', channelVersion: 6 }
+      )
 
-      expect(mockPut).toHaveBeenCalledWith('/api/v1/providers/prov-1/bindings/gpt-4', {
-        supported_formats: ['OpenAI'],
+      expect(mockPut).toHaveBeenCalledWith('/api/channels/ch_1/unlinked', {
+        version: 6,
+        upstream: 'acme-1',
+        formats: ['openai'],
       })
+      expect(res).toEqual({ version: 7 })
     })
   })
 
   describe('deleteBinding', () => {
-    it('calls the correct URL with encoded IDs', async () => {
-      mockDelete.mockResolvedValue({})
+    it('unbinds a linked model via POST /api/catalog/{id}/unbind', async () => {
+      mockPost.mockResolvedValue({ data: { version: 8 } })
 
-      await deleteBinding('prov/1', 'model/2')
+      const res = await deleteBinding('prov-1', 'gpt-4', undefined, {
+        channelId: 'ch_1',
+        catalogId: 'mdl_1',
+        modelVersion: 7,
+      })
 
-      expect(mockDelete).toHaveBeenCalledWith(
-        `/api/v1/providers/${encodeURIComponent('prov/1')}/bindings/${encodeURIComponent('model/2')}`
-      )
+      expect(mockPost).toHaveBeenCalledWith('/api/catalog/mdl_1/unbind', {
+        version: 7,
+        channel: 'ch_1',
+        upstream: 'gpt-4',
+      })
+      expect(res).toEqual({ version: 8 })
     })
 
-    it('returns void', async () => {
-      mockDelete.mockResolvedValue({})
+    it('removes an unlinked binding via DELETE /api/channels/{id}/unlinked', async () => {
+      mockDelete.mockResolvedValue({ data: { version: 9 } })
 
-      const result = await deleteBinding('prov-1', 'gpt-4')
+      const res = await deleteBinding('prov-1', '', 'acme-1', {
+        channelId: 'ch_1',
+        channelVersion: 8,
+      })
 
-      expect(result).toBeUndefined()
+      expect(mockDelete).toHaveBeenCalledWith('/api/channels/ch_1/unlinked', {
+        params: { version: 8, upstream: 'acme-1' },
+      })
+      expect(res).toEqual({ version: 9 })
     })
   })
 })

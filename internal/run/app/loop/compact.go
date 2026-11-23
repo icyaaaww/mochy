@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/cloudwego/eino/adk"
-	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/agui"
@@ -132,12 +131,28 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 		defer b.Release()
 	}
 	a.mu.Lock()
-	msgs := append(a.messagesUpTo(cut), schema.UserMessage(domain.CompactionPrompt))
+	plan, err := domain.CompileContext(domain.CompileInput{
+		Nodes:     a.wireNodes(),
+		Segment:   a.segment,
+		Snapshots: a.snapshots,
+		Cut:       cut,
+	})
+	var msgs []*schema.Message
+	if err == nil {
+		msgs = append(a.materialize(&plan), schema.UserMessage(domain.CompactionPrompt))
+	}
 	budget := a.view.Budget()
 	a.mu.Unlock()
+	if err != nil {
+		return "", fmt.Errorf("compile summary context: %w", err)
+	}
+	tools, err := compiledTools(plan.Tools)
+	if err != nil {
+		return "", fmt.Errorf("compile summary tools: %w", err)
+	}
 	cfg := &adk.ChatModelAgentConfig{Name: ContextCompaction, Description: "summarize the context", Model: b.Model,
 		ModelFailoverConfig: b.Failover, MaxIterations: max(budget, 1), Handlers: []adk.ChatModelAgentMiddleware{direct{}}}
-	cfg.ToolsConfig.Tools = a.einoTools()
+	cfg.ToolsConfig.Tools = tools
 	ag, err := adk.NewChatModelAgent(ctx, cfg)
 	if err != nil {
 		return "", fmt.Errorf("build summary agent: %w", err)
@@ -225,13 +240,4 @@ func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary s
 	}
 	a.emit(ev)
 	return nil
-}
-
-// einoTools is the attempt's toolbox as eino takes it.
-func (a *attempt) einoTools() []einotool.BaseTool {
-	tools := make([]einotool.BaseTool, len(a.box.Tools))
-	for i, t := range a.box.Tools {
-		tools[i] = t
-	}
-	return tools
 }

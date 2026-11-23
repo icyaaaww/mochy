@@ -54,7 +54,11 @@ func (c *call) saveRoute(ctx context.Context, s domain.RouteState) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stateWrite)
 	defer cancel()
-	lease := c.spec.Lease
+	lease, err := c.currentLease(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "model: save route", "branch", c.spec.Branch, "err", err)
+		return false
+	}
 	if err := c.r.states.SaveRoute(ctx, c.spec.Owner, c.spec.Branch, s, &lease); err != nil {
 		slog.WarnContext(ctx, "model: save route", "branch", c.spec.Branch, "err", err)
 		return false

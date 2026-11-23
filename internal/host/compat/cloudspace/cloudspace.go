@@ -54,15 +54,6 @@ func Register(mux *http.ServeMux, s kit.Services) {
 	mux.HandleFunc("DELETE /v1/cloud-space/folders/{id}", d.deleteFolder)
 }
 
-// Signed is the handler host/httpapi mounts at app.SignedPath: the PUT of
-// an upload the plan granted, which carries no credentials.
-func Signed(s kit.Services) http.Handler {
-	d := &deps{space: s.Space, maxSize: s.UploadLimit, clock: s.Clock, log: s.Log()}
-	mux := http.NewServeMux()
-	mux.HandleFunc("PUT "+PutPath+"{grant}", d.putGranted)
-	return mux
-}
-
 // principal is the caller; host/httpapi authenticates every /api request.
 func principal(w http.ResponseWriter, r *http.Request) (kernel.Principal, bool) {
 	p, ok := identity.PrincipalFrom(r.Context())

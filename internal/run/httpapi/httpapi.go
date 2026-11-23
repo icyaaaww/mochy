@@ -1,7 +1,7 @@
 // Package httpapi is the REST entry of run: posting a message to a branch,
-// starting a tree or a fork, continue, send-now, the run queries, the
-// stop by the client's own admit key and deleting a branch with its runs. A run known by its Exec is cancelled
-// through execution.
+// starting a tree or a fork, continue, regenerate, send-now, branch cancel,
+// channel switching, leaf lookup, queued delivery updates, run queries,
+// stop by admit key and deleting a branch with its runs.
 package httpapi
 
 import (
@@ -11,95 +11,216 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/identity"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
+	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 )
 
-// maxBody bounds a request body.
-const maxBody = 1 << 20
+// maxBody bounds a message admission body (room for up to 10 MiB of base64 images plus JSON).
+const maxBody = 20 << 20
 
-// Handler serves the run routes. Every request must carry the Principal
-// identity's middleware put in its ctx.
-type Handler struct {
-	admission *app.Admission
-	sendNow   *app.SendNow
-	queries   *app.Queries
-	stop      *app.StopByKey
-	del       app.DeleteBranch
-	mux       *http.ServeMux
+// smallBody bounds control request bodies that carry no user message content.
+const smallBody = 16 << 10
+
+// UseCases holds the concrete use cases registered by Register.
+type UseCases struct {
+	Admission    *app.Admission
+	SendNow      *app.SendNow
+	Queries      *app.Queries
+	Stop         *app.StopByKey
+	Delete       app.DeleteBranch
+	Files        *filesapp.Keys
+	Router       *modelapp.Router
+	Models       *modelapp.Catalog
+	Tools        *toolsapp.Catalog
+	SetDelivery  *inboxapp.SetDelivery
+	Turns        *inboxapp.ListTurns
+	Exec         *execapp.Service
+	Conversation *convapp.Service
+	Log          *slog.Logger
 }
 
-func New(admission *app.Admission, sendNow *app.SendNow, queries *app.Queries, stop *app.StopByKey, del app.DeleteBranch) *Handler {
-	h := &Handler{admission: admission, sendNow: sendNow, queries: queries, stop: stop, del: del, mux: http.NewServeMux()}
-	h.mux.HandleFunc("POST /branches/{id}/messages", h.send)
-	h.mux.HandleFunc("POST /branches/{id}/send-now", h.sendNowRoute)
-	h.mux.HandleFunc("POST /branches/{id}/continue", h.continueRun)
-	h.mux.HandleFunc("POST /branches/{id}/regenerate", h.regenerate)
-	h.mux.HandleFunc("POST /trees", h.newTree)
-	h.mux.HandleFunc("POST /trees/{id}/fork", h.fork)
-	h.mux.HandleFunc("GET /runs/active", h.listActive)
-	h.mux.HandleFunc("GET /runs/{id}", h.getRun)
-	h.mux.HandleFunc("POST /v1/runs/stop", h.stopByKey)
-	h.mux.HandleFunc("DELETE /branches/{id}", h.deleteBranch)
-	return h
+type handler struct {
+	admission   *app.Admission
+	sendNow     *app.SendNow
+	queries     *app.Queries
+	stop        *app.StopByKey
+	del         app.DeleteBranch
+	files       *filesapp.Keys
+	router      *modelapp.Router
+	models      *modelapp.Catalog
+	tools       *toolsapp.Catalog
+	setDelivery *inboxapp.SetDelivery
+	turns       *inboxapp.ListTurns
+	exec        *execapp.Service
+	conv        *convapp.Service
+	log         *slog.Logger
 }
 
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
+// Register adds the run routes over u to mux. Every request must carry the
+// Principal identity's middleware put in its ctx.
+func Register(mux *http.ServeMux, u UseCases) {
+	log := u.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	h := &handler{
+		admission:   u.Admission,
+		sendNow:     u.SendNow,
+		queries:     u.Queries,
+		stop:        u.Stop,
+		del:         u.Delete,
+		files:       u.Files,
+		router:      u.Router,
+		models:      u.Models,
+		tools:       u.Tools,
+		setDelivery: u.SetDelivery,
+		turns:       u.Turns,
+		exec:        u.Exec,
+		conv:        u.Conversation,
+		log:         log,
+	}
+	mux.HandleFunc("POST /branches/{id}/messages", h.send)
+	mux.HandleFunc("POST /branches/{id}/send-now", h.sendNowRoute)
+	mux.HandleFunc("POST /branches/{id}/continue", h.continueRun)
+	mux.HandleFunc("POST /branches/{id}/regenerate", h.regenerate)
+	mux.HandleFunc("POST /trees", h.newTree)
+	mux.HandleFunc("POST /trees/{id}/fork", h.fork)
+	mux.HandleFunc("GET /runs/active", h.listActive)
+	mux.HandleFunc("GET /runs/{id}", h.getRun)
+	mux.HandleFunc("POST /runs/stop", h.stopByKey)
+	mux.HandleFunc("DELETE /branches/{id}", h.deleteBranch)
+	if h.exec != nil && h.queries != nil {
+		mux.HandleFunc("POST /branches/{id}/cancel", h.cancelBranch)
+	}
+	if h.router != nil && h.queries != nil {
+		mux.HandleFunc("POST /branches/{id}/switch-channel", h.switchChannel)
+	}
+	if h.conv != nil && h.queries != nil {
+		mux.HandleFunc("GET /branches/{id}/leaf", h.branchLeaf)
+	}
+	if h.setDelivery != nil && h.sendNow != nil {
+		mux.HandleFunc("PATCH /inbox/{item}/delivery", h.setInboxDelivery)
+	}
+}
 
 // errBadRequest marks a request that does not parse or validate.
 var errBadRequest = errors.New("bad request")
 
-// status maps a use-case error to its HTTP status. A missing or deleted
-// run, branch or tree, and another owner's run, is 404; an admission on
-// another owner's branch or tree is 403; a state that forbids the command,
-// or a race that outlived its retry, is 409.
-func status(err error) int {
-	switch {
-	case errors.Is(err, errBadRequest), errors.Is(err, kernel.ErrInvalidID),
-		errors.Is(err, app.ErrUnsupportedContent), imageErr(err),
-		errors.Is(err, domain.ErrNoUserMessage), errors.Is(err, domain.ErrRegenerateNeedsBranch):
-		return http.StatusBadRequest
-	case errors.Is(err, domain.ErrForbidden):
-		return http.StatusForbidden
-	case errors.Is(err, domain.ErrRunNotFound), errors.Is(err, convdomain.ErrBranchDeleted),
-		errors.Is(err, convdomain.ErrTreeNotFound):
-		return http.StatusNotFound
-	case errors.Is(err, store.ErrVersionConflict), errors.Is(err, domain.ErrIdempotencyConflict), errors.Is(err, domain.ErrSlotBusy),
-		errors.Is(err, domain.ErrNotContinuable), errors.Is(err, domain.ErrRunFinished),
-		errors.Is(err, app.ErrAdmitKeyTaken), errors.Is(err, domain.ErrRunCancelled),
-		errors.Is(err, domain.ErrReceiptDelivered):
-		return http.StatusConflict
-	}
-	return http.StatusInternalServerError
+type errorJSON struct {
+	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
 }
 
-// imageErr reports a refusal of the admission image rules.
-func imageErr(err error) bool {
-	for _, e := range []error{domain.ErrImageTooMany, domain.ErrImageTooLarge, domain.ErrImageTotalTooLarge,
-		domain.ErrImageMIME, domain.ErrImageMIMERequired, domain.ErrImageEmpty, domain.ErrImageDecode,
-		domain.ErrImageFormat, domain.ErrImageKeyForbidden, domain.ErrModelImageUnsupported} {
-		if errors.Is(err, e) {
-			return true
+var imageErrorCodes = []struct {
+	err   error
+	code  string
+	strip bool
+}{
+	{err: domain.ErrImageTooMany, code: "binary_part_too_many"},
+	{err: domain.ErrImageTooLarge, code: "binary_part_too_large"},
+	{err: domain.ErrImageTotalTooLarge, code: "binary_total_too_large"},
+	{err: domain.ErrImageMIMERequired, code: "binary_mime_required"},
+	{err: domain.ErrImageMIME, code: "binary_mime_unsupported"},
+	{err: domain.ErrImageEmpty, code: "binary_data_empty"},
+	{err: domain.ErrImageDecode, code: "binary_decode_failed"},
+	{err: domain.ErrImageFormat, code: "invalid_content", strip: true},
+	{err: domain.ErrImageKeyForbidden, code: "forbidden"},
+	{err: domain.ErrModelImageUnsupported, code: "model_image_unsupported", strip: true},
+}
+
+func imageErrorInfo(err error) (code, msg string, ok bool) {
+	for _, c := range imageErrorCodes {
+		if !errors.Is(err, c.err) {
+			continue
 		}
+		text := err.Error()
+		if i := strings.Index(text, c.err.Error()); i >= 0 {
+			text = text[i:]
+		}
+		if c.strip {
+			text = strings.TrimPrefix(text, c.err.Error()+": ")
+		}
+		return c.code, text, true
 	}
-	return false
+	return "", "", false
 }
 
-func writeError(w http.ResponseWriter, r *http.Request, err error) {
-	code := status(err)
-	msg := http.StatusText(code)
-	switch code {
-	case http.StatusInternalServerError:
-		slog.ErrorContext(r.Context(), "run/httpapi", "path", r.URL.Path, "err", err)
-	case http.StatusBadRequest:
-		msg = err.Error()
+// classifyError maps a use-case error to its HTTP status, machine-readable code
+// and client-visible error message.
+func classifyError(err error) (status int, code, msg string) {
+	if c, m, ok := imageErrorInfo(err); ok {
+		return http.StatusBadRequest, c, m
 	}
-	writeJSON(w, code, map[string]string{"error": msg})
+	switch {
+	case errors.Is(err, inboxdomain.ErrInboxFull):
+		return http.StatusTooManyRequests, "inbox_full", err.Error()
+	case errors.Is(err, inboxdomain.ErrItemTooLarge):
+		return http.StatusBadRequest, "item_too_large", err.Error()
+	case errors.Is(err, inboxdomain.ErrEmptyContent):
+		return http.StatusBadRequest, "empty_content", err.Error()
+	case errors.Is(err, inboxdomain.ErrInvalidDelivery):
+		return http.StatusBadRequest, "invalid_delivery", err.Error()
+	case errors.Is(err, inboxdomain.ErrNotPromotable):
+		return http.StatusBadRequest, "invalid_inbox_item", err.Error()
+	case errors.Is(err, modeldomain.ErrUnknownChannel):
+		return http.StatusBadRequest, "unknown_channel", modeldomain.ErrUnknownChannel.Error()
+	case errors.Is(err, app.ErrUnsupportedContent):
+		return http.StatusBadRequest, "unsupported_content", err.Error()
+	case errors.Is(err, errBadRequest), errors.Is(err, kernel.ErrInvalidID),
+		errors.Is(err, domain.ErrNoUserMessage), errors.Is(err, domain.ErrRegenerateNeedsBranch):
+		return http.StatusBadRequest, "invalid_request", err.Error()
+	case errors.Is(err, domain.ErrForbidden), errors.Is(err, convdomain.ErrForbidden),
+		errors.Is(err, envdomain.ErrForeignOwner), errors.Is(err, convdomain.ErrForkPointInvalid):
+		return http.StatusForbidden, "forbidden", http.StatusText(http.StatusForbidden)
+	case errors.Is(err, domain.ErrRunNotFound), errors.Is(err, execapp.ErrNotFound),
+		errors.Is(err, inboxapp.ErrNotFound), errors.Is(err, convdomain.ErrBranchNotFound),
+		errors.Is(err, convdomain.ErrBranchDeleted), errors.Is(err, convdomain.ErrTreeNotFound),
+		errors.Is(err, convdomain.ErrTreeDeleted):
+		return http.StatusNotFound, "not_found", http.StatusText(http.StatusNotFound)
+	case errors.Is(err, domain.ErrSlotBusy):
+		return http.StatusConflict, "RUN_ACTIVE", http.StatusText(http.StatusConflict)
+	case errors.Is(err, domain.ErrNotContinuable):
+		return http.StatusConflict, "not_continuable", http.StatusText(http.StatusConflict)
+	case errors.Is(err, domain.ErrIdempotencyConflict):
+		return http.StatusConflict, "idempotency_conflict", http.StatusText(http.StatusConflict)
+	case errors.Is(err, domain.ErrRunCancelled):
+		return http.StatusConflict, "run_cancelled", http.StatusText(http.StatusConflict)
+	case errors.Is(err, domain.ErrRunFinished):
+		return http.StatusConflict, "run_finished", http.StatusText(http.StatusConflict)
+	case errors.Is(err, app.ErrAdmitKeyTaken):
+		return http.StatusConflict, "admit_key_taken", http.StatusText(http.StatusConflict)
+	case errors.Is(err, domain.ErrReceiptDelivered):
+		return http.StatusConflict, "receipt_delivered", http.StatusText(http.StatusConflict)
+	case errors.Is(err, inboxdomain.ErrNotPending), errors.Is(err, inboxdomain.ErrItemClaimed),
+		errors.Is(err, inboxdomain.ErrItemWithdrawn):
+		return http.StatusConflict, "inbox_not_pending", http.StatusText(http.StatusConflict)
+	case errors.Is(err, store.ErrVersionConflict):
+		return http.StatusConflict, "conflict", http.StatusText(http.StatusConflict)
+	}
+	return http.StatusInternalServerError, "internal_error", http.StatusText(http.StatusInternalServerError)
+}
+
+func (h *handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	status, code, msg := classifyError(err)
+	if status == http.StatusInternalServerError {
+		h.log.ErrorContext(r.Context(), "run/httpapi", "path", r.URL.Path, "err", err)
+	}
+	writeJSON(w, status, errorJSON{Error: msg, Code: code})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -113,17 +234,24 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func principal(w http.ResponseWriter, r *http.Request) (kernel.Principal, bool) {
 	p, ok := identity.PrincipalFrom(r.Context())
 	if !ok || p.Owner == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": http.StatusText(http.StatusUnauthorized)})
+		writeJSON(w, http.StatusUnauthorized, errorJSON{Error: http.StatusText(http.StatusUnauthorized), Code: "unauthenticated"})
 		return kernel.Principal{}, false
 	}
 	return p, true
 }
 
 // decode reads one JSON object of at most maxBody bytes into v.
-func decode(r *http.Request, v any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxBody+1))
+func decode(r *http.Request, v any) error { return decodeLimit(r, maxBody, v, false) }
+
+// decodeLimit reads one JSON object of at most limit bytes into v; when
+// allowEmpty is true, an empty body leaves v at its zero value.
+func decodeLimit(r *http.Request, limit int64, v any, allowEmpty bool) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, limit+1))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
+		if allowEmpty && errors.Is(err, io.EOF) {
+			return nil
+		}
 		return fmt.Errorf("%w: body: %v", errBadRequest, err)
 	}
 	if dec.More() {

@@ -12,7 +12,6 @@ import (
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/execenv/fake"
-	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 )
 
@@ -115,11 +114,11 @@ func newSandboxHarness(t *testing.T, auth bool) *sandboxHarness {
 	t.Helper()
 	h := newHarness(t)
 	inv := newInventory(t)
-	r := Repos{Branches: h.branches, Trees: &memTrees{granted: map[kernel.TreeID]bool{}}}
+	r := Repos{Branches: h.branches, Trees: &memTrees{granted: map[kernel.TreeID]bool{}}, Defaults: h.defaults}
 	plan := SandboxPlan{Provider: fake.ProviderID, Auth: auth}
 	w := Worlds{MachineProvider: h.worlds, fake.ProviderID: inv}
 	var err error
-	if h.resolve, err = NewResolveWorld(r, w, plan, h.machines, h.status, h.approvals, h.apply); err != nil {
+	if h.resolve, err = NewResolveWorld(r, w, plan, h.machines, h.status, h.clock); err != nil {
 		t.Fatal(err)
 	}
 	return &sandboxHarness{harness: h, inv: inv, sb: NewSandboxes(plan, w, r)}
@@ -358,7 +357,6 @@ func TestCallWorldEnvironmentID(t *testing.T) {
 	}
 
 	m := newHarness(t)
-	m.approve(root, laptop, inboxdomain.ApprovalApproved)
 	bw, err := m.resolve.Do(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)

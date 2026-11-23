@@ -76,12 +76,13 @@ func TestRebuildSendsTheSameRequest(t *testing.T) {
 			t.Fatalf("rebuilt request\n  %s\nwant\n  %s", gj, wj)
 		}
 		r := render(got)
-		if r[0] != "system:be brief" || r[1] != "user:reminder r1" || r[2] != "user:hello" {
-			t.Fatalf("request does not lead with the run's reminder: %v", r)
+		if r[0] != "system:be brief" || r[1] != "user:hello" || r[2] != "user:go" || r[3] != "user:reminder r1" {
+			t.Fatalf("request does not keep the run's reminder in place: %v", r)
 		}
 		notices := 0
 		for _, m := range got {
-			if strings.HasPrefix(m.Content, app.FileNoticeHeading) {
+			if strings.HasPrefix(m.Content, "<system-reminder>\n"+app.FileNoticeHeading) &&
+				strings.HasSuffix(m.Content, "\n</system-reminder>") {
 				notices++
 			}
 		}
@@ -91,9 +92,9 @@ func TestRebuildSendsTheSameRequest(t *testing.T) {
 	})
 }
 
-// A run's reminder leads only that run's requests: a later run on the
-// branch sees its own and never the earlier one.
-func TestAnotherRunDoesNotSeeTheReminder(t *testing.T) {
+// Run-start injections stay in place in Body across runs so prompt prefixes
+// never shift when a later run appends its own reminder at the tail.
+func TestRemindersStayInPlaceAcrossRuns(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{text: "one", stop: "stop"}, turn{text: "two", stop: "stop"})
@@ -104,7 +105,7 @@ func TestAnotherRunDoesNotSeeTheReminder(t *testing.T) {
 		if _, err := h.driveRun(context.Background(), "r2", false); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"user:reminder r2", "user:hello", "user:go", "assistant:one", "user:again"}
+		want := []string{"user:hello", "user:go", "user:reminder r1", "assistant:one", "user:again", "user:reminder r2"}
 		if got := render(h.model.input(1)); !slices.Equal(got, want) {
 			t.Fatalf("second run's request %v, want %v", got, want)
 		}
@@ -199,24 +200,25 @@ func withoutEinoIDs(ms []*schema.Message) []*schema.Message {
 	return out
 }
 
-// instructions are an Instructor's text, counting its calls.
-type instructions struct{ calls *atomic.Int32 }
+// epochMemories is an EpochContributor's static fragments, counting its calls.
+type epochMemories struct{ calls *atomic.Int32 }
 
-func (i instructions) Instructions(context.Context, inject.Req) ([]string, error) {
-	i.calls.Add(1)
+func (e epochMemories) ContributeEpoch(context.Context, inject.EpochReq) ([]string, error) {
+	e.calls.Add(1)
 	return []string{"memory one", "memory two"}, nil
 }
 
-// An Instructor's text goes to every request of every attempt as system
-// messages after the run's instructions and ahead of the history, and is
-// never written to history; a rebuilt attempt sends it again.
-func TestInstructionsLeadEveryRequestUnstored(t *testing.T) {
+// An EpochContributor's fragments are frozen into the ContextEpoch once when
+// the Epoch opens, rendered as system messages after the run's instructions on
+// every request (including rebuilt attempts), and never re-queried until a new
+// Epoch opens or emitted as user history text.
+func TestEpochFragmentsLeadEveryRequestPinned(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		h := newHarness(t, turn{calls: []schema.ToolCall{call("c1", "Other", `{}`)}}, turn{hook: func() { cancel(errGiveUp) }, err: errInfra})
 		var calls atomic.Int32
-		h.system, h.instr = "be brief", []inject.Instructor{instructions{&calls}}
+		h.system, h.epochContrib = "be brief", []inject.EpochContributor{epochMemories{&calls}}
 		h.mem.AddInput("go", 1)
 		if _, err := h.drive(ctx, false); !errors.Is(err, errGiveUp) {
 			t.Fatalf("first attempt: %v", err)
@@ -229,8 +231,8 @@ func TestInstructionsLeadEveryRequestUnstored(t *testing.T) {
 				t.Fatalf("request %d: %v", i, r)
 			}
 		}
-		if calls.Load() != 2 {
-			t.Fatalf("instructor asked %d times, want once an attempt", calls.Load())
+		if calls.Load() != 1 {
+			t.Fatalf("epoch contributor asked %d times, want once per Epoch", calls.Load())
 		}
 		hist, err := h.mem.d.Stores.Conversation.ReadMessages(context.Background(), "b1")
 		if err != nil {
@@ -238,7 +240,7 @@ func TestInstructionsLeadEveryRequestUnstored(t *testing.T) {
 		}
 		for _, n := range messagesOf(t, hist) {
 			if strings.Contains(n.Msg.Content, "memory one") {
-				t.Fatal("the instructions were written to history")
+				t.Fatal("memory fragments leaked into message body text")
 			}
 		}
 	})

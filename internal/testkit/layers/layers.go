@@ -14,10 +14,10 @@ import "strings"
 // restores.
 var table = map[string]int{
 	"kernel": 0, "agui": 0, "tool": 0, "msg": 0, "inject": 0, "toolrt": 0,
-	"store": 0, "blob": 0, "execenv": 0,
+	"store": 0, "blob": 0, "execenv": 0, "hostui": 0,
 	"work": 1, "activity": 1,
-	"conversation": 2, "execution": 2, "files": 2, "usage": 2, "machine": 2,
-	"identity": 3, "egress": 3, "inbox": 3,
+	"execution": 2, "files": 2, "usage": 2, "machine": 2,
+	"conversation": 3, "identity": 3, "egress": 3, "inbox": 3,
 	"environment": 4, "model": 4,
 	"tools":   5,
 	"agent":   6,

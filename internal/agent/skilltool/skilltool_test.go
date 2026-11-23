@@ -85,74 +85,75 @@ func call(t *testing.T, tl Tool, sel tool.Selection, args string) (string, error
 	return tl.InvokableRun(context.Background(), args, toolrt.WithScope(toolrt.Scope{Owner: "alice", Selection: sel}))
 }
 
-// Agent row 13 (code:agent#50): the description lists only the selected
-// skills' names and descriptions; the user's version shadows the global.
-func TestDescriptionHoldsOnlySelectedSkills(t *testing.T) {
+// ToolInfo is completely static: no <available_skills> XML and no Enum on the
+// name parameter, so tool snapshots stay byte-identical across skill changes.
+func TestStaticInfoAndLiveActivation(t *testing.T) {
 	g, u := fixture()
 	tl := New(app.NewActivateSkill(g, u))
-	sel := selection(t, g, u, "global-only", "shared", "user-only")
-	info, err := tl.For(sel).Info(context.Background())
+	info, err := tl.Info(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"<available_skills>", "Global skill", "User skill shared", "User only", "call the activate_skill tool"} {
-		if !strings.Contains(info.Desc, want) {
-			t.Fatalf("description lacks %q:\n%s", want, info.Desc)
-		}
+	const wantDesc = "Load the full instructions for a skill by name. See the available skills listed in the conversation context."
+	if info.Name != Name || info.Desc != wantDesc {
+		t.Fatalf("info = %+v", info)
 	}
-	for _, bad := range []string{"unselected", "private", "Global shared", "_BODY"} {
-		if strings.Contains(info.Desc, bad) {
-			t.Fatalf("description holds %q:\n%s", bad, info.Desc)
-		}
-	}
-	if info.Name != Name {
-		t.Fatalf("name = %q", info.Name)
-	}
-	if bare, _ := tl.Info(context.Background()); strings.Contains(bare.Desc, "<available_skills>") {
-		t.Fatalf("unbound tool lists skills: %s", bare.Desc)
-	}
-	out, err := call(t, tl, sel, `{"name":"shared"}`)
-	if err != nil || !strings.Contains(out, "USER_shared_BODY") || strings.Contains(out, "GLOBAL_shared_BODY") {
-		t.Fatalf("shared = %q %v", out, err)
-	}
-	if tl.Traits().Group != group || tl.Traits().Idempotent != tool.Yes {
-		t.Fatalf("traits = %+v", tl.Traits())
-	}
-}
-
-// A selected skill marked disable-model-invocation is left out of the
-// description and stays in the name enum and activatable (old
-// CatalogFor, NewActivateSkillTool); with only such skills the
-// description has no catalog.
-func TestDescriptionHidesNoModelInvocation(t *testing.T) {
-	g, u := fixture()
-	g["manual"] = []byte("---\nname: manual\ndescription: Manual only\nmetadata:\n  disable-model-invocation: true\n---\nMANUAL_BODY")
-	tl := New(app.NewActivateSkill(g, u))
-	sel := selection(t, g, u, "manual", "shared")
-	info, err := tl.For(sel).Info(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	if strings.Contains(info.Desc, "<available_skills>") {
+		t.Fatalf("static description must not embed catalog: %s", info.Desc)
 	}
 	params, err := info.ParamsOneOf.ToJSONSchema()
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := params.Properties.Value("name").Enum
-	if strings.Contains(info.Desc, "Manual only") || !strings.Contains(info.Desc, "User skill shared") || len(names) != 2 {
-		t.Fatalf("description %q, enum %v", info.Desc, names)
+	nameProp := params.Properties.Value("name")
+	if nameProp == nil || nameProp.Type != "string" || len(nameProp.Enum) != 0 || !slices.Contains(params.Required, "name") {
+		t.Fatalf("name schema = %+v, required = %v", nameProp, params.Required)
 	}
-	if out, err := call(t, tl, sel, `{"name":"manual"}`); err != nil || !strings.Contains(out, "MANUAL_BODY") {
-		t.Fatalf("manual = %q %v", out, err)
+	snap1, err := toolrt.SnapshotOf(info, tl.Traits().CompatVersion)
+	if err != nil {
+		t.Fatal(err)
 	}
-	only := selection(t, g, u, "manual")
-	if info, _ := tl.For(only).Info(context.Background()); strings.Contains(info.Desc, "<available_skills>") {
-		t.Fatalf("hidden-only description lists skills: %s", info.Desc)
+	if tl.Traits().Group != group || tl.Traits().Idempotent != tool.Yes {
+		t.Fatalf("traits = %+v", tl.Traits())
+	}
+
+	sel := selection(t, g, u, "global-only", "shared", "user-only")
+	out, err := call(t, tl, sel, `{"name":"shared"}`)
+	if err != nil || !strings.Contains(out, "USER_shared_BODY") || strings.Contains(out, "GLOBAL_shared_BODY") {
+		t.Fatalf("shared = %q %v", out, err)
+	}
+
+	// Mid-run edit to the user skill takes effect immediately on activation,
+	// while the static tool snapshot hash remains byte-identical.
+	u["alice"]["shared"] = md("shared", "User skill shared v2", "USER_shared_V2")
+	out, err = call(t, tl, sel, `{"name":"shared"}`)
+	if err != nil || !strings.Contains(out, "USER_shared_V2") {
+		t.Fatalf("edited shared = %q %v", out, err)
+	}
+	info2, err := tl.Info(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap2, err := toolrt.SnapshotOf(info2, tl.Traits().CompatVersion)
+	if err != nil || snap2.Hash != snap1.Hash {
+		t.Fatalf("snapshot hash drifted: %q vs %q, err=%v", snap2.Hash, snap1.Hash, err)
 	}
 }
 
-// Agent row 14 (code:agent#60): only the last closing tag is real; the
-// directory and resources are listed, file names escaped, for a user
-// skill as for a global one (old formatSkillContent).
+// A selected skill marked disable-model-invocation remains activatable when
+// explicitly requested because it stays in Selection.Skills.
+func TestExplicitActivationOfNoModelInvocationSkill(t *testing.T) {
+	g, u := fixture()
+	g["manual"] = []byte("---\nname: manual\ndescription: Manual only\nmetadata:\n  disable-model-invocation: true\n---\nMANUAL_BODY")
+	tl := New(app.NewActivateSkill(g, u))
+	sel := selection(t, g, u, "manual", "shared")
+	if out, err := call(t, tl, sel, `{"name":"manual"}`); err != nil || !strings.Contains(out, "MANUAL_BODY") {
+		t.Fatalf("manual = %q %v", out, err)
+	}
+}
+
+// Only the last closing tag is real; the directory and resources are listed
+// and file names escaped for user and global skills alike.
 func TestContentEscapesAndListsResources(t *testing.T) {
 	g, u := fixture()
 	tl := New(app.NewActivateSkill(g, u))
@@ -180,6 +181,12 @@ func TestContentEscapesAndListsResources(t *testing.T) {
 	if plain != "<skill_content name=\"x\">\nb\n</skill_content>" {
 		t.Fatalf("plain = %q", plain)
 	}
+	// LiveCatalog.LoadSkills must produce byte-for-byte identical output to activate_skill.
+	lc := app.NewLiveCatalog(nil, g, u)
+	loaded, err := lc.LoadSkills(context.Background(), "alice", selection(t, g, u, "user-only").Skills, []string{"user-only"})
+	if err != nil || len(loaded) != 1 || loaded[0].Name != "user-only" || loaded[0].BasePath != "files://.agents/skills/user-only" || loaded[0].Content != out {
+		t.Fatalf("LiveCatalog.LoadSkills = (%+v, %v), want content %q", loaded, err, out)
+	}
 }
 
 // Calls of unselected or other users' skills, bad arguments and a missing
@@ -203,21 +210,16 @@ func TestActivationErrors(t *testing.T) {
 	}
 }
 
-// Agent rows 33 and 37: no selected skill gives no catalog and no skill to
-// activate (the tools catalog also leaves the tool out: no pin, no group).
-func TestNothingSelected(t *testing.T) {
+// Selecting no skills produces an empty Skills allowlist, and selected skills
+// appear sorted in Selection.Skills.
+func TestSelectionSkillsAllowlist(t *testing.T) {
 	g, u := fixture()
-	tl := New(app.NewActivateSkill(g, u))
 	sel := selection(t, g, u)
-	if len(sel.SkillPins) != 0 {
-		t.Fatalf("pins = %v", sel.SkillPins)
+	if len(sel.Skills) != 0 {
+		t.Fatalf("Skills = %v, want empty", sel.Skills)
 	}
-	info, _ := tl.For(sel).Info(context.Background())
-	if strings.Contains(info.Desc, "<available_skills>") {
-		t.Fatalf("empty selection lists skills: %s", info.Desc)
-	}
-	pins, _ := app.PinnedSkills(selection(t, g, u, "user-only", "global-only"))
-	if !slices.EqualFunc(pins, []string{"global-only", "user-only"}, func(p domain.SkillPin, n string) bool { return string(p.Name) == n }) {
-		t.Fatalf("pins = %+v", pins)
+	both := selection(t, g, u, "user-only", "global-only")
+	if !slices.Equal(both.Skills, []string{"global-only", "user-only"}) {
+		t.Fatalf("Skills = %v, want [global-only user-only]", both.Skills)
 	}
 }

@@ -165,17 +165,21 @@ export function buildScenario(
       900
     )
   // A task notification the backend queued and delivered into the running round.
-  const notice = (label: string, message: Record<string, unknown>) =>
-    event(label, {
+  const notice = (label: string, message: Record<string, unknown>) => {
+    const id = mock.uid('notice')
+    const seq = Number(id.split('-').at(-1))
+    return event(label, {
       type: 'CUSTOM',
       name: 'inbox_delivered',
       value: {
-        inbox_id: Number(mock.uid('notice').split('-').at(-1)),
+        item: id,
+        seq,
         kind: 'task_notification',
-        message_id: mock.uid('notice'),
+        message_id: id,
         message,
       },
     })
+  }
   const picture =
     'data:image/svg+xml;base64,' +
     btoa(

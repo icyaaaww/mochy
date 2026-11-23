@@ -42,10 +42,10 @@ func todoWrite() toolrt.Tool {
 	}
 }
 
-// TodoReminder is the inject.Contributor that leads a run with a reminder
-// of a todo list the model has neither written nor been reminded of for
-// domain.TodoReminderTurnTrigger assistant turns, on runs whose tools
-// include TodoWrite.
+// TodoReminder is the inject.Contributor that appends a reminder at a run's
+// first call boundary for a todo list the model has neither written nor been
+// reminded of for domain.TodoReminderTurnTrigger assistant turns, on runs
+// whose active tools include TodoWrite.
 type TodoReminder struct{}
 
 // NewTodoReminder returns the contributor.
@@ -77,7 +77,7 @@ func (r *TodoReminder) state(req inject.Req) domain.TodoState {
 		}
 		switch n.Role {
 		case wire.RoleInjection:
-			if domain.IsTodoReminderText(soleText(n.Parts)) {
+			if n.ContextEpoch == nil && n.ContextDelta == nil && domain.IsTodoReminderText(soleText(n.Parts)) {
 				f.Reminder()
 			}
 		case wire.RoleAssistant:

@@ -32,8 +32,13 @@ func TestMain(m *testing.M) {
 		bins.server = filepath.Join(dir, "server")
 		bins.desktop = filepath.Join(dir, "desktop")
 		bins.mochy = filepath.Join(dir, "mochy")
-		for bin, pkg := range map[string]string{bins.server: "./cmd/server", bins.desktop: "./cmd/desktop", bins.mochy: "./cmd/mochy"} {
-			if err := build(bin, pkg); err != nil {
+		// The desktop links Wails on its cgo-free backend, as every build of it does.
+		for bin, b := range map[string]struct {
+			pkg   string
+			flags []string
+		}{bins.server: {"./cmd/server", nil}, bins.desktop: {"./cmd/desktop", []string{"-tags", "purego"}}, bins.mochy: {"./cmd/mochy", nil}} {
+			pkg := b.pkg
+			if err := build(bin, pkg, b.flags...); err != nil {
 				fmt.Fprintln(os.Stderr, "e2e: build", pkg+":", err)
 				return 1
 			}

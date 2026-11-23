@@ -31,6 +31,7 @@ import type {
   User,
 } from '@/features/chat/types'
 import { mapSessionMessages, markContextStart } from '@/features/chat/mappers/sessionMappers'
+import { reconcileMessageList, sameValue } from '../utils/reconcileMessages'
 import { fetchActivity, setConversationRead } from '@/features/chat/api/activityApi'
 import { readFollowedEntries, writeFollowedEntries } from '@/features/chat/followedEntriesStorage'
 import {
@@ -54,6 +55,16 @@ import {
   createAgUiStreamHandler,
   type StreamHandler,
 } from '@/features/chat/composables/agUiStreamHandler'
+import {
+  createStreamCursor,
+  cursorSignature,
+  hasCursorGap,
+  hasLiveBacklog,
+  nextResumeFrom,
+  recordStreamCursor,
+  resetStreamCursor,
+  type ResumeFrom,
+} from '@/features/chat/composables/streamCursor'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import type { ThinkingLevel } from '@/features/agent/thinking'
 
@@ -74,73 +85,6 @@ const isRetryableDrop = (error: unknown): boolean =>
 // `unreachable` failed in transport, a retry may succeed; `discarded` does not apply
 // (superseded, the entry deleted or refused), a retry changes nothing.
 type HistoryLoad = 'loaded' | 'unreachable' | 'discarded'
-
-// Same JSON value; a key holding undefined counts as absent, as it does once cached.
-const sameValue = (a: unknown, b: unknown): boolean => {
-  if (a === b) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  const x = a as Record<string, unknown>
-  const y = b as Record<string, unknown>
-  const keys = new Set([...Object.keys(x), ...Object.keys(y)])
-  for (const key of keys) if (!sameValue(x[key], y[key])) return false
-  return true
-}
-
-// Writes only what differs: an equal reload changes nothing reactive.
-const patchChanged = <T extends object>(target: T, source: Partial<T>): T => {
-  for (const key of Object.keys(source) as (keyof T)[])
-    if (!sameValue(target[key], source[key])) target[key] = source[key] as T[keyof T]
-  return target
-}
-
-// Reconcile a freshly-loaded message list into the currently displayed one by id:
-// reuse the existing (reactive) object for any id that persists so Vue's keyed diff
-// patches it in place instead of unmounting+remounting the bubble (which re-parses
-// markdown and drops scroll position — the visible "flicker/jank"). New ids use the
-// loaded object; vanished ids drop out, except a trailing run error (below).
-// Output order follows the loaded list.
-const reconcileMessageList = (
-  existing: Message[],
-  loaded: Message[],
-  sessionId: string
-): Message[] => {
-  if (existing.length === 0) return loaded
-  const byId = new Map(existing.map((m) => [m.id, m] as const))
-  // Run errors are live-only. Keep the trailing error of this branch while its
-  // history still ends at a message already on screen; a newer reply supersedes it.
-  // So is a stopped run's trouble line on a reply that put out nothing.
-  const tail = existing.at(-1)
-  const loadedTail = loaded.at(-1)
-  const ownTail =
-    tail?.status === 'error'
-      ? tail.runError?.sessionId === sessionId
-      : tail?.trouble?.state === 'stopped' && (!tail.sessionId || tail.sessionId === sessionId)
-  const errorTail = ownTail && loadedTail && byId.has(loadedTail.id) ? tail : undefined
-  const reconciled = loaded.map((next) => {
-    const prev = byId.get(next.id)
-    if (!prev) return next
-    const tools = new Map(prev.tool_calls?.map((tc) => [tc.id, tc]))
-    const toolCalls = next.tool_calls?.map((tc) => {
-      const existing = tools.get(tc.id)
-      return existing ? patchChanged(existing, tc) : tc
-    })
-    // The run's error is local, so it is kept; the answer is the persisted one when there is one.
-    const kept =
-      prev === errorTail && (errorTail.runError?.settled || !next.content)
-        ? {
-            status: prev.status,
-            content: next.content || prev.content,
-            errorText: prev.errorText,
-            runError: prev.runError,
-          }
-        : { runError: undefined, errorText: undefined }
-    patchChanged(prev, { ...next, tool_calls: toolCalls, retryHint: undefined, ...kept })
-    return prev
-  })
-  if (errorTail && !reconciled.includes(errorTail)) reconciled.push(errorTail)
-  return reconciled
-}
 
 // A failed run that stopped on its channels keeps its stopped line through a
 // reload, a cold start, another device: from the activity feed's stop, under
@@ -569,9 +513,10 @@ export function useChat() {
   const agentStore = useAgentStore()
   const modelCatalogStore = useModelCatalogStore()
   // A run carries machineId only when the mount chip changed since the last
-  // load/send; omitted means "keep the conversation's current mount".
-  const withMachineMount = (conversationId: string): Pick<RunAgentInput, 'machineId'> => {
-    const machineId = machineMountHooks()?.pendingMount(conversationId)
+  // load/send, or for a new conversation, its owner's default; omitted means
+  // "keep the conversation's current mount".
+  const withMachineMount = (id: string, isNew = false): Pick<RunAgentInput, 'machineId'> => {
+    const machineId = machineMountHooks()?.pendingMount(id, isNew)
     return machineId === undefined ? {} : { machineId }
   }
   const actorName = (actor: Pick<Message, 'mode' | 'agent' | 'agent_name' | 'model'>) =>
@@ -651,7 +596,10 @@ export function useChat() {
     chatStore.pinEntry(id, pinned, () => setSessionPinned(id, pinned))
 
   const markConversationRead = async (id: string, read: boolean) => {
-    chatStore.applyActivities(await setConversationRead(id, read))
+    const version = chatStore.activities[id]?.version
+    const upTo = chatStore.activities[id]?.read_up_to ?? 0
+    await setConversationRead(id, read, upTo)
+    if (chatStore.activities[id]?.version === version) chatStore.setEntryRead(id, read)
   }
 
   // Opening an entry reads one the user marked unread.
@@ -798,6 +746,13 @@ export function useChat() {
     try {
       const response = await fetchSessionMessages(sessionId)
       if (!isCurrent()) return 'discarded'
+      if (response.tree_id) {
+        chatStore.recordBranchTree(conversationId, response.tree_id)
+        if (sessionId !== conversationId) chatStore.recordBranchTree(sessionId, response.tree_id)
+        const currentConv = conv ?? conversations.value.find((c) => c.id === conversationId)
+        if (currentConv) currentConv.treeId = response.tree_id
+      }
+      chatStore.setInstructionsHash(conversationId, response.instructions_hash || undefined)
       inbox.settleFromHistory(conversationId, response.messages)
       void inbox.reconcile(conversationId)
       const loaded = mapSessionMessages(response.messages, conversationId)
@@ -892,19 +847,10 @@ export function useChat() {
     getRequestId: () => number | null,
     onApply?: () => void
   ) => {
-    // Resume cursor: the last SSE id (server stream offset) applied and how many of
-    // that chunk's events were applied. The server tags every event encoded from
-    // chunk N with id N and re-encodes N identically on a resume from N, so skipping
-    // the first `applied` events of N continues exactly where the screen left off —
-    // nothing is cleared and nothing is replayed.
-    const cursor = { chunk: -1, applied: 0 }
-    // The first RUN_STARTED binds the run; a resume's RUN_STARTED only reports where
-    // the server resumes. A branch runs one run after another, so a resume that
-    // reaches another run means the followed one ended: settle from the DB.
+    // Resume cursor: opaque native "gen.offset" (Last-Event-ID, exclusive).
+    const cursor = createStreamCursor()
     let bound = false
     let boundRunId: string | undefined
-    // Set once a 'round' stream was requested: the DB then shows every earlier round,
-    // so without a cursor the fallback is the round start, never offset 0.
     let dbHoldsEarlierRounds = false
     const applyEvent = (event: AgUiEvent, id?: string) => {
       onApply?.()
@@ -922,28 +868,14 @@ export function useChat() {
       // The server ends the stream only once the run is over; the feed says so later.
       if ((event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') && boundRunId)
         chatStore.endRun(getConversationId(), boundRunId)
-      const n = id ? Number(id) : NaN
-      if (!Number.isInteger(n)) return
-      if (n === cursor.chunk) {
-        cursor.applied++
-      } else {
-        cursor.chunk = n
-        cursor.applied = 1
-      }
+      recordStreamCursor(cursor, id)
     }
 
-    // The run shows as reconnecting from a drop until a stream opens again. It is the
-    // run's state, not a message's: the drop may come while no message is being written
-    // (a tool running on the server).
     const setReconnecting = (on: boolean) => {
       const requestId = getRequestId()
       if (requestId !== null) chatStore.setRunReconnecting(requestId, on)
     }
 
-    // A resume first re-sends what the run produced while nobody followed it: the
-    // display holds it, from the request (or the DB resync before it) until the
-    // server's replay_end marker, and then shows it at once. A server without the
-    // marker reports no RUN_STARTED.liveOffset; the hold then ends as the stream opens.
     let replayHold: symbol | undefined
     const holdReplay = () => {
       replayHold = chatStore.holdReplay(getConversationId())
@@ -953,14 +885,10 @@ export function useChat() {
       replayHold = undefined
     }
 
-    // One resume request. A number resumes exactly at the cursor; 'round' streams the
-    // in-progress round from its start (used after a DB resync). Returns 'gap' when the
-    // server no longer retains the cursor's chunk — the missing rounds are persisted,
-    // so the caller resyncs from the DB instead of guessing.
     const resumeOnce = async (
       threadId: string,
       signal: AbortSignal,
-      from: number | 'round',
+      from: ResumeFrom,
       onOpen?: () => void
     ): Promise<'done' | 'gap' | 'ended'> => {
       const attempt = new AbortController()
@@ -972,7 +900,6 @@ export function useChat() {
       const replay = from === 'round'
       if (replay) dbHoldsEarlierRounds = true
       holdReplay()
-      let skip = replay ? 0 : cursor.applied
       let gap = false
       let ended = false
       try {
@@ -987,7 +914,6 @@ export function useChat() {
             },
             onEvent: (event, id) => {
               // Abort cannot retract events already parsed from the same read.
-              // A gap must settle from DB before any of that tail becomes visible.
               if (attempt.signal.aborted) return
               if (event.type === 'CUSTOM' && event.name === 'replay_end') {
                 releaseReplay()
@@ -999,29 +925,19 @@ export function useChat() {
                   attempt.abort()
                   return
                 }
-                // A cursor past ours, or a round after one the history shown lacks
-                // (it ended after the DB read): the stream does not continue the
-                // screen. The hold carries on through the DB resync.
                 const roundGap =
                   from === 'round' &&
                   !!event.roundAfter &&
                   !messages.value[getConversationId()]?.some(
                     (m) => (m.sourceMessageId ?? m.id) === event.roundAfter
                   )
-                if (
-                  roundGap ||
-                  (bound && from !== 'round' && (event.resumeOffset ?? from) > from)
-                ) {
+                if (roundGap || hasCursorGap(bound, from, event)) {
                   gap = true
                   attempt.abort()
                   return
                 }
-                if (event.liveOffset === undefined) releaseReplay()
+                if (!hasLiveBacklog(event)) releaseReplay()
                 if (bound) return
-              }
-              if (skip > 0 && id !== undefined && Number(id) === from) {
-                skip--
-                return
               }
               applyEvent(event, id)
             },
@@ -1037,26 +953,13 @@ export function useChat() {
       } finally {
         handler.setStreamConnected(false)
         signal.removeEventListener('abort', abortAttempt)
-        // A gap keeps the hold: the DB resync and the round replay after it continue it.
         if (!gap) releaseReplay()
       }
       return gap ? 'gap' : ended ? 'ended' : 'done'
     }
 
-    // Outcome of a reconnect attempt, so the caller knows whether the
-    // situation is already resolved:
-    //  - 'reconnected': the live stream was resumed and ran to completion
-    //  - 'reloaded':    the run is gone server-side (e.g. 404); the authoritative answer
-    //                   was restored from the DB — terminal success, no error bubble
-    //  - 'aborted':     user switched away; a newer stream owns the messages
-    //  - 'failed':      the run is gone AND the DB reload failed — surface the error
     type ReconnectOutcome = 'reconnected' | 'reloaded' | 'aborted' | 'failed'
 
-    // A network failure says nothing about the run, so keep following it for as long as
-    // it may be alive (capped backoff; the hint stays up). Only the server ends the
-    // wait: a non-retryable reply (404 once the run finished and left the registry)
-    // means the DB holds the answer — settle from there at once.
-    // A gap's hold runs on through the DB resync; it ends with the follow, however it exits.
     const reconnect = async (threadId: string, signal: AbortSignal): Promise<ReconnectOutcome> => {
       setReconnecting(true)
       try {
@@ -1069,26 +972,22 @@ export function useChat() {
     const follow = async (threadId: string, signal: AbortSignal): Promise<ReconnectOutcome> => {
       let failures = 0
       while (!signal.aborted) {
-        const from = cursor.chunk >= 0 ? cursor.chunk : dbHoldsEarlierRounds ? 'round' : 0
-        const before = `${cursor.chunk}:${cursor.applied}`
+        const from = nextResumeFrom(cursor, dbHoldsEarlierRounds)
+        const before = cursorSignature(cursor)
         try {
           const result = await resumeOnce(threadId, signal, from)
           if (result === 'done') return 'reconnected'
           if (result === 'ended') break
-          // Gap: settle the persisted rounds from the DB (reconciled in place), then
-          // stream the in-progress round on a fresh segment state.
           const load = await loadSessionMessages(getConversationId(), {
             force: true,
             streamSignal: signal,
           })
           if (load !== 'loaded') {
-            // Retried after a backoff, which holds nothing.
             releaseReplay()
             throw new Error('DB resync after stream gap failed')
           }
           handler.resetForNewStream('')
-          cursor.chunk = -1
-          cursor.applied = 0
+          resetStreamCursor(cursor)
           dbHoldsEarlierRounds = true
         } catch (retryError) {
           if (isAbortLikeError(retryError)) {
@@ -1096,10 +995,8 @@ export function useChat() {
             return 'aborted'
           }
           if (!isRetryableDrop(retryError)) break
-          // Dropped again (a stream that reopened clears it): reconnecting until one opens.
           setReconnecting(true)
-          // A drop after progress is a fresh outage: restart the backoff.
-          failures = before === `${cursor.chunk}:${cursor.applied}` ? failures + 1 : 1
+          failures = before === cursorSignature(cursor) ? failures + 1 : 1
           console.warn(`SSE reconnect attempt ${failures} failed:`, retryError)
           await reconnectDelay(Math.min(500 * 2 ** (failures - 1), MAX_RECONNECT_DELAY_MS), signal)
         }
@@ -1172,6 +1069,7 @@ export function useChat() {
       onInboxWithdrawn: (entries) => inbox.onWithdrawn(conversationId, entries),
       onMachineMount: (machineId) =>
         machineMountHooks()?.applyServerMount(conversationId, machineId),
+      onContextState: (hash) => chatStore.setInstructionsHash(conversationId, hash),
       onStep: (stepName, active) => {
         if (requestId !== null) chatStore.setRunPhase(requestId, runPhase(stepName, active))
       },
@@ -1299,9 +1197,11 @@ export function useChat() {
   const ensureEntry = (sessionId: string, fromId: string) => {
     if (conversations.value.some((c) => c.id === sessionId)) return
     const from: Partial<Conversation> = conversations.value.find((c) => c.id === fromId) ?? {}
+    const treeId = from.treeId || chatStore.treeIdOf(fromId)
+    if (treeId) chatStore.recordBranchTree(sessionId, treeId)
     conversations.value.unshift({
       id: sessionId,
-      treeId: from.treeId,
+      treeId,
       sessionId,
       title: from.title ?? 'New Chat',
       updatedAt: Date.now(),
@@ -1496,7 +1396,6 @@ export function useChat() {
       if (!isEphemeralConversation) return
       const previousConversationId = streamConversationId
       streamConversationId = updateConversationInfo(streamConversationId, sessionId, threadId)
-      machineMountHooks()?.moveMount(previousConversationId, streamConversationId)
       chatStore.renameStreamingConversation(previousConversationId, streamConversationId)
     }
 
@@ -1532,6 +1431,7 @@ export function useChat() {
       onInboxWithdrawn: (entries) => inbox.onWithdrawn(streamConversationId, entries),
       onMachineMount: (machineId) =>
         machineMountHooks()?.applyServerMount(streamConversationId, machineId),
+      onContextState: (hash) => chatStore.setInstructionsHash(streamConversationId, hash),
       onStep: (stepName, active) =>
         chatStore.setRunPhase(streamRequestId, runPhase(stepName, active)),
       onRunStarted: (event) => {
@@ -1785,11 +1685,13 @@ export function useChat() {
   // The tree and branch a run of this entry names.
   const runBranch = (id: string): { tree?: string; session?: string } => {
     const conv = conversations.value.find((c) => c.id === id)
-    return { tree: conv?.treeId, session: messageViews[id]?.sessionId || conv?.sessionId || id }
+    const session = messageViews[id]?.sessionId || conv?.sessionId || id
+    return {
+      tree: conv?.treeId || chatStore.treeIdOf(id) || chatStore.treeIdOf(session),
+      session,
+    }
   }
-  // An entry nothing on the server backs: a new chat or the demo.
-  const isUnbacked = (id: string) =>
-    isEphemeralConversationId(id) && !conversations.value.find((c) => c.id === id)?.sessionId
+  const isUnbacked = chatStore.isUnbacked
   // A branch run (edit, retry, a send from a historical node) writes a new branch:
   // a new entry, shown with the path it continues while the run starts. The entry
   // it came from keeps its own path, and its run if it has one. Until the server
@@ -1831,6 +1733,7 @@ export function useChat() {
     delete messageViews[conversationId]
     conv.sessionId = target.sessionId
     messages.value[conversationId] = path
+    chatStore.setInstructionsHash(conversationId, undefined)
   }
 
   /** What an entry shows: the map's historical view over it, else its messages. */
@@ -1934,13 +1837,15 @@ export function useChat() {
     const runInputContent = buildRunInputContent(normalizedText, safeAttachments)
 
     const unbacked = isUnbacked(conversationId)
+    const waitDefault = unbacked ? machineMountHooks()?.ensureDefaultLoaded?.() : undefined
+    if (waitDefault) await waitDefault
     const branch = runBranch(conversationId)
     const runInput: RunAgentInput = {
       // A branch run names the branch it was made from; the server opens the new one.
       threadId: unbacked ? undefined : branch.tree,
       sessionId: unbacked ? undefined : branch.session,
       runId: newRunId(),
-      ...withMachineMount(source),
+      ...withMachineMount(source, unbacked),
       ...branchParams,
       messages: [
         {
@@ -2307,10 +2212,12 @@ export function useChat() {
 
     const conv = conversations.value.find((c) => c.id === oldId)
     const existing = conversations.value.find((c) => c.id === sessionId)
+    if (treeId) chatStore.recordBranchTree(sessionId, treeId)
     if (conv) {
       conv.id = sessionId
       conv.sessionId = sessionId
       conv.treeId = treeId ?? conv.treeId
+      if (conv.treeId) chatStore.recordBranchTree(sessionId, conv.treeId)
       if (existing) {
         // The feed's row is the server's: its title, pin and grouping win, as in
         // applyTree; only what this tab's stream is still writing stays local.

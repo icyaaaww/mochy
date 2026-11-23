@@ -1,0 +1,1 @@
+{"contents":[{"parts":[{"text":"eino releases"}],"role":"user"}],"generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"LOW"}},"systemInstruction":{"parts":[{"text":"Search the web for the user's query with your web search tool and answer in one brief sentence."}],"role":"system"},"tools":[{"googleSearch":{}}]}

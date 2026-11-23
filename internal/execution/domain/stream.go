@@ -1,8 +1,10 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
 
+	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 )
 
@@ -174,4 +176,67 @@ func checkFence(h StreamHead, fenceKey string, lease kernel.LeaseRef) error {
 		return ErrStreamSealed
 	}
 	return nil
+}
+
+// AdvanceRounds advances the count n of completed model rounds observed on a
+// run stream by chunk c. A round mark proves every earlier round committed; a
+// closing text or tool-call event ends its own round. The count never
+// decreases across resets or replays.
+func AdvanceRounds(n int, c Chunk) int {
+	switch c.Kind {
+	case ChunkGenStart, ChunkRound:
+		return max(n, c.Round-1)
+	case ChunkData:
+		var ev struct {
+			Type agui.EventType `json:"type"`
+		}
+		if json.Unmarshal(c.Payload, &ev) == nil && (ev.Type == agui.TextMessageEnd || ev.Type == agui.ToolCallEnd) {
+			return max(n, c.Round)
+		}
+	}
+	return n
+}
+
+// RoundStart is the seq of the latest round mark at or before seq: the head's
+// LastRound, else the latest GenStart, else 1.
+func (h StreamHead) RoundStart(seq int64) int64 {
+	if h.LastRound.Seq > 0 && h.LastRound.Seq <= seq {
+		return h.LastRound.Seq
+	}
+	start := int64(1)
+	for _, g := range h.GenStarts {
+		if g.Seq <= seq {
+			start = g.Seq
+		}
+	}
+	return start
+}
+
+// PrimeCursor is the Follow cursor before the round mark at or before show, or
+// the zero cursor when that preceding chunk is absent or voided.
+func (h StreamHead) PrimeCursor(show int64) kernel.Cursor {
+	c, ok := h.CursorAt(h.RoundStart(show) - 1)
+	if !ok {
+		return kernel.Cursor{}
+	}
+	return c
+}
+
+// RoundCursor is the Follow cursor before the head's latest round mark, where
+// round counting starts.
+func (h StreamHead) RoundCursor() kernel.Cursor { return h.PrimeCursor(h.Tail + 1) }
+
+// HasDataBefore reports whether h holds at least one non-control chunk strictly
+// before seq. Requires h to have been folded from every control chunk.
+func (h StreamHead) HasDataBefore(seq int64) bool {
+	if seq <= 1 {
+		return false
+	}
+	var ctrl int64
+	for _, m := range h.rounds {
+		if m.Seq < seq {
+			ctrl++
+		}
+	}
+	return seq-1 > ctrl
 }

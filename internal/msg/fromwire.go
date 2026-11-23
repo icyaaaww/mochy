@@ -118,7 +118,7 @@ func assistantMessage(parts wire.Parts) (*schema.Message, error) {
 			return nil, fmt.Errorf("%w: %T in assistant content", ErrUnsupported, p)
 		}
 	}
-	if reasoning, text, ok := simpleBody(body); ok {
+	if reasoning, text, ok := wire.SimpleAssistantBody(body); ok {
 		m.ReasoningContent, m.Content = reasoning, text
 		return m, nil
 	}
@@ -137,23 +137,6 @@ func assistantMessage(parts wire.Parts) (*schema.Message, error) {
 		m.AssistantGenMultiContent = append(m.AssistantGenMultiContent, op)
 	}
 	return m, nil
-}
-
-func simpleBody(body wire.Parts) (reasoning, text string, ok bool) {
-	i := 0
-	if i < len(body) {
-		if r, isR := body[i].(wire.Reasoning); isR && r.Signature == "" && r.Text != "" {
-			reasoning = r.Text
-			i++
-		}
-	}
-	if i < len(body) {
-		if t, isT := body[i].(wire.Text); isT && t.Text != "" {
-			text = t.Text
-			i++
-		}
-	}
-	return reasoning, text, i == len(body)
 }
 
 // imagePart is an input image as its blob reference, or its inline bytes

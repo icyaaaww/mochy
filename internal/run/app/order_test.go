@@ -121,7 +121,7 @@ func TestDeliveredFrameLiveOnlyAfterClaimCommits(t *testing.T) {
 	both(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		open(t, d, w)
-		first, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary), First: true}, nil)
+		first, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,7 +2,6 @@ package loop
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -29,7 +28,7 @@ const FileNoticeHeading = "File change notice (only recently used files are chec
 func (a *attempt) fileContext() *tool.FileContext {
 	var rs []tool.FileResult
 	c := a.context(len(a.nodes))
-	for _, s := range append(c.Lead, c.Body...) {
+	for _, s := range c.Body {
 		if s.Kind != domain.ShowNode {
 			continue
 		}
@@ -44,45 +43,33 @@ func (a *attempt) fileContext() *tool.FileContext {
 	return tool.Collect(rs)
 }
 
-// noticeFiles commits the change notices due before the next model call
-// as one hidden input. A changed claimable batch is ErrInputsChanged, and
-// the boundary runs again.
-func (a *attempt) noticeFiles(ctx context.Context) error {
+// checkFileNotices builds the hidden notice node due before the next model
+// call; it does not commit so prepareCall can batch it into one boundary Tx
+// alongside any Epoch/Delta and TodoReminder nodes.
+func (a *attempt) checkFileNotices(ctx context.Context) (wire.Node, bool) {
 	if a.d.p.Files == nil {
-		return nil
+		return wire.Node{}, false
 	}
 	a.mu.Lock()
 	files := a.fileContext()
 	a.mu.Unlock()
 	if len(files.States) == 0 {
-		return nil
+		return wire.Node{}, false
 	}
 	notices := a.d.p.Files.CheckFileChanges(ctx, files)
 	if len(notices) == 0 {
-		return nil
+		return wire.Node{}, false
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	got, err := a.d.w.ClaimInputs(ctx, a.write(), domain.ClaimPlan{First: a.view.First()},
-		[]wire.Node{a.noticeNode(notices)})
-	if err != nil {
-		return fmt.Errorf("commit file notices: %w", err)
-	}
-	a.head = got.Head
-	for _, n := range got.Nodes {
-		if err := a.apply(n, nil); err != nil {
-			return err
-		}
-	}
-	return nil
+	return a.noticeNode(notices), true
 }
 
 func (a *attempt) noticeNode(notices []tool.FileNotice) wire.Node {
 	var b strings.Builder
-	b.WriteString(FileNoticeHeading + "\n")
+	b.WriteString(FileNoticeHeading)
 	for _, n := range notices {
-		b.WriteString(n.Text + "\n")
+		b.WriteByte('\n')
+		b.WriteString(strings.TrimRight(n.Text, "\n"))
 	}
 	return wire.Node{ID: a.d.newNode(), Role: wire.RoleInjection, Origin: wire.Origin{Run: a.spec.Run},
-		Notices: notices, Parts: textParts(b.String())}
+		Notices: notices, Parts: textParts(domain.WrapSystemReminder(b.String()))}
 }

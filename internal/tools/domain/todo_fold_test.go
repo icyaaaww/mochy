@@ -75,6 +75,11 @@ func TestTodoFold(t *testing.T) {
 		{"only the latest reminder counts", []step{
 			write("w", "Task", TodoPending), result("w", false), reminder(), turn(), reminder(), turn(),
 		}, TodoState{Items: working("Task", TodoPending), TurnsSinceWrite: 2, TurnsSinceReminder: 1}},
+		{"tail reminder resets TurnsSinceReminder to zero", []step{
+			write("w", "Task", TodoPending), result("w", false),
+			turn(), turn(), turn(), turn(), turn(), turn(), turn(), turn(), turn(), turn(),
+			reminder(),
+		}, TodoState{Items: working("Task", TodoPending), TurnsSinceWrite: 10, TurnsSinceReminder: 0}},
 		{"no history", nil, TodoState{Items: []TodoItem{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { eq(t, fold(tc.steps...), tc.want) })

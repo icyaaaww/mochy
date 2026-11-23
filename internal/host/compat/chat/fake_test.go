@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"iter"
 	"log/slog"
@@ -53,10 +52,8 @@ type world struct {
 	stopErr   error
 	draining  bool
 	images    imageStore
-	// switches and continues are what the routes were asked, switchErr
-	// what a switch-now answers.
+	// switches are what the routes were asked, switchErr what a switch-now answers.
 	switches  []string
-	continues []string
 	switchErr error
 }
 
@@ -247,11 +244,6 @@ func (f fakeBranch) Status(_ context.Context, b kernel.BranchID) (convdomain.Bra
 }
 
 type fakeRoutes struct{ w *world }
-
-func (f fakeRoutes) Continue(_ context.Context, _ kernel.OwnerID, b kernel.BranchID, admit string, sw bool, to string) error {
-	f.w.continues = append(f.w.continues, fmt.Sprintf("%s %s %v %s", b, admit, sw, to))
-	return nil
-}
 
 func (f fakeRoutes) SwitchNow(_ context.Context, _ kernel.OwnerID, b kernel.BranchID, m modeldomain.ModelID, from, to string) error {
 	if m != "mdl1" {

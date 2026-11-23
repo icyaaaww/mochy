@@ -74,7 +74,7 @@ import { toolBubbleEnteringKey } from './useToolAutoDisclosure'
 import StreamWaitingDots from './StreamWaitingDots.vue'
 
 const { isDark } = useTheme()
-const { getModelById } = useModelManagement()
+const { getModelById, resolveModelKey } = useModelManagement()
 const { agents } = useAgentManagement()
 
 const props = defineProps<{
@@ -728,21 +728,20 @@ function toggleHidden() {
 
 const agentInfo = computed(() => {
   if (message.value.mode !== 'agent') return null
-  const name =
-    message.value.agent_name ?? agents.value.find((a) => a.id === message.value.agent)?.name
-  return { name: name || 'Agent' }
+  const found = agents.value.find((a) => a.id === message.value.agent)?.name
+  return { name: found || message.value.agent_name || 'Agent' }
 })
-
-const modelDisplayName = computed(() => {
-  if (!message.value.model) return ''
-  return getModelById(message.value.model)?.name ?? message.value.model
-})
+const modelDisplayName = computed(() =>
+  message.value.model ? (getModelById(message.value.model)?.name ?? message.value.model) : ''
+)
 
 // The sender, by the same rule as the conversation's avatars: an Agent over its model, else the model.
 const senderAvatars = computed(() =>
-  responderAvatars([
-    { mode: message.value.mode, model: message.value.model, agent_id: message.value.agent },
-  ])
+  responderAvatars(
+    [{ mode: message.value.mode, model: message.value.model, agent_id: message.value.agent }],
+    4,
+    resolveModelKey
+  )
 )
 
 const BUBBLE_BASE_CLASS = 'relative px-4 py-2 text-sm shadow-bubble'

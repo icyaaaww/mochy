@@ -13,6 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -76,9 +77,9 @@ func TestBuiltNodesStoreAsTheirMessages(t *testing.T) {
 		{"context", ContextNode("ctx", "parent is b0"),
 			msg.Node{ID: "ctx", Meta: msg.NodeMeta{Kind: wire.RoleInjection}, Msg: schema.UserMessage("parent is b0")}},
 		{"notice", wire.Node{ID: "n1", Role: wire.RoleInjection, Origin: wire.Origin{Run: "r1"}, Notices: notices,
-			Parts: textParts(FileNoticeHeading + "\nchanged\n")},
+			Parts: textParts(domain.WrapSystemReminder(FileNoticeHeading + "\nchanged"))},
 			msg.Node{ID: "n1", Meta: msg.NodeMeta{Kind: wire.RoleInjection, Origin: wire.Origin{Run: "r1"}, Notices: notices},
-				Msg: schema.UserMessage(FileNoticeHeading + "\nchanged\n")}},
+				Msg: schema.UserMessage(domain.WrapSystemReminder(FileNoticeHeading + "\nchanged"))}},
 		{"result", ResultNode("t0", "r1", "c0", "Bash", "ok", false),
 			msg.Node{ID: "t0", Meta: msg.NodeMeta{Kind: wire.RoleTool, Origin: wire.Origin{Run: "r1"}},
 				Msg: schema.ToolMessage("ok", "c0", schema.WithToolName("Bash"))}},

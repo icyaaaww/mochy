@@ -46,10 +46,8 @@ type (
 	models interface {
 		List(ctx context.Context, owner kernel.OwnerID) ([]modelapp.ModelEntry, error)
 	}
-	// routes is model's Router: where a continue starts, and a run's
-	// switch-now.
+	// routes is model's Router: a run's switch-now.
 	routes interface {
-		Continue(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, admit string, switchChannel bool, target string) error
 		SwitchNow(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, model modeldomain.ModelID, from, to string) error
 	}
 )

@@ -129,7 +129,7 @@ type frame struct {
 // open connects as o1 with lastID and returns the status and a frame reader.
 func open(t *testing.T, ctx context.Context, srv *httptest.Server, lastID string) (int, func() (frame, bool)) {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/v1/executions/t1/events", nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/executions/t1/events", nil)
 	req.Header.Set("X-Owner", "o1")
 	if lastID != "" {
 		req.Header.Set("Last-Event-ID", lastID)
@@ -284,12 +284,12 @@ func TestErrors(t *testing.T) {
 		name, path, owner, last string
 		code                    int
 	}{
-		{"missing", "/v1/executions/nope/events", "o1", "", 404},
-		{"another owner", "/v1/executions/t1/events", "o2", "", 404},
-		{"no principal", "/v1/executions/t1/events", "", "", 401},
-		{"bad id", "/v1/executions/a%20b/events", "o1", "", 400},
-		{"malformed cursor", "/v1/executions/t1/events", "o1", "x", 400},
-		{"negative cursor", "/v1/executions/t1/events", "o1", "-1.2", 400},
+		{"missing", "/executions/nope/events", "o1", "", 404},
+		{"another owner", "/executions/t1/events", "o2", "", 404},
+		{"no principal", "/executions/t1/events", "", "", 401},
+		{"bad id", "/executions/a%20b/events", "o1", "", 400},
+		{"malformed cursor", "/executions/t1/events", "o1", "x", 400},
+		{"negative cursor", "/executions/t1/events", "o1", "-1.2", 400},
 	}
 	for _, c := range cases {
 		req, _ := http.NewRequest("GET", srv.URL+c.path, nil)

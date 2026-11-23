@@ -26,15 +26,6 @@ type Tool interface {
 	Traits() tool.Traits
 }
 
-// Selective is a tool whose model-facing description depends on the run's
-// frozen Selection (activate_skill lists the run's pinned skills). The
-// catalog registers the tool itself and shows the model For(sel); calls
-// still go to the registered tool, which reads the Selection from its Scope.
-type Selective interface {
-	Tool
-	For(sel tool.Selection) Tool
-}
-
 // Intent is a tool that only encodes what its owner should do later (a
 // question or a delegation). Execute calls Intent instead of running it.
 type Intent interface {
@@ -62,16 +53,23 @@ type Resumable interface {
 // nothing. Call is the model's id of the call, the one its card shows;
 // Tree is the run's tree.
 type Scope struct {
-	Owner      kernel.OwnerID
-	Run        kernel.RunID
-	RootRun    kernel.RunID
-	RunExec    kernel.ExecID
-	Branch     kernel.BranchID
-	Tree       kernel.TreeID
-	Exec       kernel.ExecID
-	Pos        tool.Pos
-	Call       string
-	Lease      *kernel.LeaseRef
+	Owner     kernel.OwnerID
+	Run       kernel.RunID
+	RootRun   kernel.RunID
+	ParentRun kernel.RunID
+	RunExec   kernel.ExecID
+	Branch    kernel.BranchID
+	Tree      kernel.TreeID
+	Exec      kernel.ExecID
+	Pos       tool.Pos
+	Call      string
+	Lease     *kernel.LeaseRef
+	// LeaseSource, when set for a detachable in-process call, reads the
+	// call's current lease across a foreground-to-background handoff.
+	LeaseSource kernel.LeaseSource
+	// Model is the catalog model id of the call's round, empty for the
+	// deployment default: whose built-in search WebSearch may use.
+	Model      string
 	Selection  tool.Selection
 	World      execenv.World
 	Emit       Emitter
@@ -88,14 +86,15 @@ type Scope struct {
 	Hint func(tail string)
 }
 
-// AwaitScope identifies a background continuation; it carries no fence.
-// Hint is Scope.Hint, set by the continuation's runner and never stored.
+// AwaitScope identifies a background continuation; Hint and Lease are set
+// by the continuation's runner and never stored.
 type AwaitScope struct {
 	Owner   kernel.OwnerID
 	Run     kernel.RunID
 	RunExec kernel.ExecID
 	Exec    kernel.ExecID
 	Hint    func(tail string) `json:"-"`
+	Lease   *kernel.LeaseRef  `json:"-"`
 }
 
 // Outcome is the end of one tool call: a Result (an error result when

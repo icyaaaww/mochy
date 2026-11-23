@@ -21,6 +21,7 @@ type Repos interface {
 	Leases() WriterLeases
 	Imports() ImportRepo
 	Purges() PurgeRepo
+	Snapshots() SnapshotRepo
 	Facts() FactSink
 }
 
@@ -28,6 +29,16 @@ type Repos interface {
 type Reads interface {
 	Trees() TreeRepo
 	Branches() BranchRepo
+	Snapshots() SnapshotRepo
+}
+
+// SnapshotRepo stores immutable content-addressed tool declarations keyed by
+// canonical sha256 hash. Put is INSERT ... ON CONFLICT (hash) DO NOTHING and
+// leaves the Tx usable; Get returns every requested hash that exists (missing
+// hashes are omitted from the map).
+type SnapshotRepo interface {
+	Put(ctx context.Context, snaps []wire.ToolSnapshot, now time.Time) error
+	Get(ctx context.Context, hashes []string) (map[string]wire.ToolSnapshot, error)
 }
 
 // TreeRepo: Insert is INSERT … ON CONFLICT DO NOTHING on the primary key;

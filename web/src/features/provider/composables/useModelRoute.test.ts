@@ -6,9 +6,6 @@ const fetchModelRoute = vi.fn()
 vi.mock('@/features/provider/api/modelApi', () => ({
   fetchModelRoute: (...args: unknown[]) => fetchModelRoute(...args),
 }))
-vi.mock('@/shared/services/clientExecutor', () => ({
-  getClientExecutorContext: () => ({ clientInstanceId: 'tab-1', clientExecutorId: 'exec-1' }),
-}))
 
 const { deriveRoute, describeSkipped, useModelRoute } = await import('./useModelRoute')
 
@@ -92,15 +89,12 @@ describe('useModelRoute: checked when there is something to send', () => {
     vi.useRealTimers()
   })
 
-  it('asks nothing until a draft starts, then once with this tab’s executor', async () => {
+  it('asks nothing until a draft starts, then once for the chosen model', async () => {
     await flush()
     expect(fetchModelRoute).not.toHaveBeenCalled()
     drafting.value = true
     await flush()
-    expect(fetchModelRoute).toHaveBeenCalledWith('opus', {
-      clientInstanceId: 'tab-1',
-      clientExecutorId: 'exec-1',
-    })
+    expect(fetchModelRoute).toHaveBeenCalledWith('opus')
     expect(result.route.value?.via?.providerName).toBe('work')
   })
 
@@ -144,7 +138,7 @@ describe('useModelRoute: checked when there is something to send', () => {
     expect(result.route.value).toBeNull()
     // Says it is checking until the answer comes, so the draft's line can keep its place.
     expect(result.checking.value).toBe(true)
-    expect(fetchModelRoute).toHaveBeenLastCalledWith('sol', expect.anything())
+    expect(fetchModelRoute).toHaveBeenLastCalledWith('sol')
     pending.resolve([hop('azure', true)])
     await flush()
     expect(result.route.value?.via?.providerName).toBe('azure')
@@ -257,21 +251,13 @@ describe('useModelRoute: branch-aware sessionId and refresh', () => {
   it('passes sessionId to fetchModelRoute and rechecks when switching branch under a draft', async () => {
     drafting.value = true
     await flush()
-    expect(fetchModelRoute).toHaveBeenLastCalledWith(
-      'opus',
-      { clientInstanceId: 'tab-1', clientExecutorId: 'exec-1' },
-      'sess-1'
-    )
+    expect(fetchModelRoute).toHaveBeenLastCalledWith('opus', 'sess-1')
     expect(result.route.value?.via?.sticky).toBe(true)
 
     fetchModelRoute.mockResolvedValueOnce([hop('primary', true)])
     sessionId.value = 'sess-2'
     await flush()
-    expect(fetchModelRoute).toHaveBeenLastCalledWith(
-      'opus',
-      { clientInstanceId: 'tab-1', clientExecutorId: 'exec-1' },
-      'sess-2'
-    )
+    expect(fetchModelRoute).toHaveBeenLastCalledWith('opus', 'sess-2')
     expect(result.route.value?.via?.providerName).toBe('primary')
     expect(result.route.value?.via?.sticky).toBeUndefined()
   })

@@ -27,10 +27,8 @@ internal/activity/sse/sse_test.go 2
 internal/activity/sse/sse.go 1
 internal/agent/app/defaults_test.go 2
 internal/agent/app/ports.go 1
-internal/agent/app/skills_more_test.go 3
 internal/agent/data/sql/order_test.go 1
 internal/agent/httpapi/httpapi_test.go 1
-internal/agent/skilltool/skilltool_test.go 2
 internal/archtest/clock_test.go 4
 internal/archtest/paths_test.go 1
 internal/archtest/stopping_test.go 1
@@ -162,7 +160,6 @@ internal/run/app/listing.go 1
 internal/run/app/loop/attempt.go 2
 internal/run/app/loop/call.go 1
 internal/run/app/loop/deleted_test.go 1
-internal/run/app/loop/dispatch.go 1
 internal/run/app/loop/drive.go 3
 internal/run/app/loop/errors.go 3
 internal/run/app/loop/image_reply_test.go 2

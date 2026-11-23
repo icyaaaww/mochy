@@ -40,16 +40,18 @@ func call(id, name, args string) schema.ToolCall {
 var errScriptDone = errors.New("fake model: script exhausted")
 
 // fakeModel is a hand-written eino ToolCallingChatModel serving turns in
-// order. It records the messages of every request.
+// order. It records the messages and bound tool definitions of every request.
 type fakeModel struct {
-	mu     sync.Mutex
-	turns  []turn
-	inputs [][]*schema.Message
+	mu      sync.Mutex
+	turns   []turn
+	inputs  [][]*schema.Message
+	toolSeq [][]*schema.ToolInfo
 }
 
-func (m *fakeModel) next(in []*schema.Message) (turn, error) {
+func (m *fakeModel) next(in []*schema.Message, tools []*schema.ToolInfo) (turn, error) {
 	m.mu.Lock()
 	m.inputs = append(m.inputs, append([]*schema.Message(nil), in...))
+	m.toolSeq = append(m.toolSeq, slices.Clone(tools))
 	if len(m.turns) == 0 {
 		m.mu.Unlock()
 		return turn{}, errScriptDone
@@ -75,8 +77,18 @@ func (m *fakeModel) input(i int) []*schema.Message {
 	return m.inputs[i]
 }
 
-func (m *fakeModel) Generate(_ context.Context, in []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
-	t, err := m.next(in)
+func (m *fakeModel) toolsAt(i int) []*schema.ToolInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.toolSeq[i]
+}
+
+func (m *fakeModel) Generate(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
+	return m.generateWith(ctx, in, toolsFromOpts(nil, opts), opts...)
+}
+
+func (m *fakeModel) generateWith(_ context.Context, in []*schema.Message, tools []*schema.ToolInfo, _ ...einomodel.Option) (*schema.Message, error) {
+	t, err := m.next(in, tools)
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +102,19 @@ func (m *fakeModel) Generate(_ context.Context, in []*schema.Message, _ ...einom
 
 // Stream sends the text in two chunks, then one chunk per call, then the
 // finish reason.
-func (m *fakeModel) Stream(ctx context.Context, in []*schema.Message, _ ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
-	t, err := m.next(in)
+func (m *fakeModel) Stream(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	return m.streamWith(ctx, in, toolsFromOpts(nil, opts), opts...)
+}
+
+func toolsFromOpts(bound []*schema.ToolInfo, opts []einomodel.Option) []*schema.ToolInfo {
+	if co := einomodel.GetCommonOptions(nil, opts...); co != nil && len(co.Tools) > 0 {
+		return co.Tools
+	}
+	return bound
+}
+
+func (m *fakeModel) streamWith(ctx context.Context, in []*schema.Message, tools []*schema.ToolInfo, _ ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	t, err := m.next(in, tools)
 	if err != nil {
 		return nil, err
 	}
@@ -146,8 +169,25 @@ func paced(sr *schema.StreamReader[*schema.Message], pace func(int)) *schema.Str
 	})
 }
 
-func (m *fakeModel) WithTools([]*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
-	return m, nil
+func (m *fakeModel) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	return &boundFakeModel{fakeModel: m, tools: slices.Clone(tools)}, nil
+}
+
+type boundFakeModel struct {
+	*fakeModel
+	tools []*schema.ToolInfo
+}
+
+func (b *boundFakeModel) Generate(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
+	return b.generateWith(ctx, in, toolsFromOpts(b.tools, opts), opts...)
+}
+
+func (b *boundFakeModel) Stream(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	return b.streamWith(ctx, in, toolsFromOpts(b.tools, opts), opts...)
+}
+
+func (b *boundFakeModel) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	return &boundFakeModel{fakeModel: b.fakeModel, tools: slices.Clone(tools)}, nil
 }
 
 // fakeTool is a registered tool; the loop never runs it through eino, only

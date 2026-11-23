@@ -20,6 +20,7 @@ import { provideChatActions } from '@/features/chat/composables/chatActions'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { AskUserMeta } from '@/features/chat/types'
+import { chatApiClient } from '@/shared/api/base'
 import { nativeTransport, setTransport } from '@/shared/api/transport'
 import {
   encodeBytes,
@@ -101,11 +102,14 @@ function play(bundle: RecordingBundle, render: () => ReturnType<typeof h>, shell
 
 const THREAD = 'tree_motion_lab'
 // The composer's send while a run is active queues into the inbox, as useChat does.
+// The first send consumes the scenario's initial admission POST on /messages.
 function queueingShell(): ShellActions {
   const inbox = useSessionInbox()
   let sends = 0
   const send = (text: string) =>
-    ++sends === 1 ? undefined : inbox.queue(THREAD, THREAD, text, [], [{ type: 'text', text }])
+    ++sends === 1
+      ? void chatApiClient.post(`/api/branches/${THREAD}/messages`)
+      : inbox.queue(THREAD, THREAD, text, [], [{ type: 'text', text }])
   return {
     sendMessage: send,
     regenerateMessage: vi.fn(),
@@ -118,9 +122,16 @@ function queueingShell(): ShellActions {
 
 describe('queued turns replay through the production handlers', () => {
   const end = (bundle: RecordingBundle) => bundle.events.at(-1)!.offset_ms
+  const submissionIdsOf = (bundle: RecordingBundle) =>
+    bundle.events
+      .filter((e) => e.meta?.action === 'client_value')
+      .map((e) => (e.meta?.args as unknown[]) ?? [])
+      .filter(([name]) => name === 'inbox_submission_id')
+      .map(([, value]) => String(value))
 
   it('queues with the recorded submission ids and withdraws the turn the person withdrew', async () => {
     const { bundle } = buildScenario('queue')
+    const [firstSub, secondSub] = submissionIdsOf(bundle)
     const withdrawAt = bundle.events.find((e) => e.meta?.action === 'withdrawQueued')!.offset_ms
     const store = useChatStore()
     play(
@@ -131,8 +142,8 @@ describe('queued turns replay through the production handlers', () => {
     await vi.advanceTimersByTimeAsync(withdrawAt - 10)
     // Recorded ids: no duplicate rows when the recorded replies arrive.
     expect(store.queuedInputs[THREAD]?.map((item) => [item.localId, item.status])).toEqual([
-      ['queued-submission-19', 'queued'],
-      ['queued-submission-25', 'queued'],
+      [`queued-${firstSub}`, 'queued'],
+      [`queued-${secondSub}`, 'queued'],
     ])
     await vi.advanceTimersByTimeAsync(400)
     expect(errors).toEqual([])
@@ -147,6 +158,7 @@ describe('queued turns replay through the production handlers', () => {
 
   it('stops at the queued turn whose request is not the recorded one', async () => {
     const { bundle } = buildScenario('queue')
+    const [firstSub] = submissionIdsOf(bundle)
     // Without the recorded values the client draws new ids: its first queue
     // request already differs from the recorded body, and playback stops there.
     bundle.events = bundle.events.filter((e) => e.meta?.action !== 'client_value')
@@ -158,15 +170,18 @@ describe('queued turns replay through the production handlers', () => {
     await vi.advanceTimersByTimeAsync(end(bundle))
     expect(errors).toHaveLength(1)
     expect(errors[0]).toMatch(
-      /^回放与录制不一致：POST \/api\/v1\/sessions\/tree_motion_lab\/inbox 请求体 \.submission_id：发送 "[0-9a-f]{32}"，录制 "submission-19"$/
+      new RegExp(
+        `^回放与录制不一致：POST /api/branches/${THREAD}/messages 请求体 \\.key：发送 "[0-9a-f]{32}"，录制 "${firstSub}"$`
+      )
     )
   })
 
   it('stops at a withdraw whose turn the page does not hold', async () => {
     const { bundle } = buildScenario('queue')
+    const [, secondSub] = submissionIdsOf(bundle)
     // The queue requests carry no body to compare: the withdraw finds no turn.
     for (const e of bundle.events)
-      if (e.kind === 'api_request' && String(e.meta?.url).endsWith('/inbox')) delete e.body
+      if (e.kind === 'api_request' && String(e.meta?.url).endsWith('/messages')) delete e.body
     bundle.events = bundle.events.filter((e) => e.meta?.action !== 'client_value')
     play(
       bundle,
@@ -174,12 +189,13 @@ describe('queued turns replay through the production handlers', () => {
       queueingShell()
     )
     await vi.advanceTimersByTimeAsync(end(bundle))
-    expect(errors).toEqual(['Error: 回放找不到排队消息：queued-submission-25'])
+    expect(errors).toEqual([`Error: 回放找不到排队消息：queued-${secondSub}`])
   })
 })
 
 describe('a replayed AskUserQuestion answer goes through the card', () => {
   const CALL = 'call_1'
+  const QUESTION_ID = 'q-call_1'
   const question = {
     question: 'Which DB?',
     header: 'DB',
@@ -216,14 +232,15 @@ describe('a replayed AskUserQuestion answer goes through the card', () => {
     event('api_response', at + 50, { url, status: 200 }, {}),
   ]
   const answers = [{ selected: ['MySQL'] }]
-  const base = `/api/v1/sessions/${THREAD}/questions/${CALL}`
+  const nativeAnswerBody = { selections: [{ labels: ['MySQL'] }] }
+  const base = `/api/questions/${QUESTION_ID}`
   const recording = (conversation = THREAD): RecordingBundle => ({
     schema_version: 1,
     events: [
       event('client_snapshot', 0, { state: {} }),
       ...exchange('POST', `${base}/presence`, 0, true),
       event('ui_action', 1000, { action: 'answerQuestion', args: [conversation, CALL, answers] }),
-      ...exchange('POST', `${base}/answer`, 1000, false, { answers }),
+      ...exchange('POST', `${base}/answer`, 1000, false, nativeAnswerBody),
     ],
   })
 
@@ -256,7 +273,12 @@ describe('a replayed AskUserQuestion answer goes through the card', () => {
   function mountCard(
     bundle: RecordingBundle,
     inConversation = true,
-    initial: AskUserMeta = { status: 'pending', expiresAt: 60000, timeoutMs: 60000 }
+    initial: AskUserMeta = {
+      status: 'pending',
+      questionId: QUESTION_ID,
+      expiresAt: 60000,
+      timeoutMs: 60000,
+    }
   ) {
     const askUser = ref<AskUserMeta>(initial)
     const posted: unknown[] = []
@@ -282,7 +304,7 @@ describe('a replayed AskUserQuestion answer goes through the card', () => {
     await vi.advanceTimersByTimeAsync(1100)
     await flushPromises()
     expect(errors).toEqual([])
-    expect(posted).toEqual([{ answers }])
+    expect(posted).toEqual([nativeAnswerBody])
     expect(wrapper.get('.is-selected').text()).toContain('MySQL')
     expect(wrapper.get('[data-testid="ask-user-status"]').text()).toBe('正在提交…')
     // The run's stream settles the card, as it does live.

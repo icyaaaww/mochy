@@ -1,4 +1,4 @@
-import type { InternalAxiosRequestConfig } from 'axios'
+import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { IDBFactory } from 'fake-indexeddb'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -53,12 +53,60 @@ function liveStream() {
   }
 }
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>
+type AdapterHandler = (
+  config: InternalAxiosRequestConfig
+) => { status?: number; data?: unknown } | Promise<{ status?: number; data?: unknown }>
+
+const ADMIT_BRANCH = /^\/api\/branches\/([^/]+)\/(?:messages|send-now|continue|regenerate)$/
+const ADMIT_FORK = /^\/api\/trees\/([^/]+)\/fork$/
+
+function defaultAdmit(
+  path: string,
+  config: InternalAxiosRequestConfig
+): { status: number; data: unknown } | undefined {
+  if ((config.method ?? 'GET').toUpperCase() !== 'POST') return undefined
+  const body =
+    typeof config.data === 'string' && config.data
+      ? (JSON.parse(config.data) as Record<string, unknown>)
+      : ((config.data ?? {}) as Record<string, unknown>)
+  const key = String(body.key ?? 'run-default')
+  if (path === '/api/trees')
+    return {
+      status: 202,
+      data: { run: key, exec: 'exec-new', tree: 'tree_new', branch: 'b_new', queued: false },
+    }
+  const fork = path.match(ADMIT_FORK)
+  if (fork?.[1]) {
+    const tree = decodeURIComponent(fork[1])
+    const branch = tree.startsWith('tree_') ? tree.slice(5) : tree
+    return { status: 202, data: { run: key, exec: 'exec-fork', tree, branch, queued: false } }
+  }
+  const branchMatch = path.match(ADMIT_BRANCH)
+  if (branchMatch?.[1]) {
+    const branch = decodeURIComponent(branchMatch[1])
+    return {
+      status: 202,
+      data: {
+        run: key,
+        exec: `exec-${branch}`,
+        tree: `tree_${branch}`,
+        branch,
+        queued: body.queue === true,
+      },
+    }
+  }
+  return undefined
+}
+
 // The implementation under the seam: the turn upload, stream stubs and API stubs.
-function network(streams: Record<string, Handler> = {}, api: Record<string, unknown> = {}) {
+function network(
+  streams: Record<string, Handler> = {},
+  api: Record<string, AdapterHandler | Record<string, unknown> | unknown[]> = {}
+) {
   return {
     fetch: vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = String(input)
-      const turn = url.match(/\/api\/v1\/experience\/turns\/([^/?]+)$/)
+      const turn = url.match(/\/api\/experience\/turns\/([^/?]+)$/)
       if (turn?.[1]) {
         const status = putStatuses.shift() ?? 200
         if (status === 0) throw new TypeError('Failed to fetch')
@@ -69,16 +117,41 @@ function network(streams: Record<string, Handler> = {}, api: Record<string, unkn
       if (!key) throw new Error('unexpected fetch ' + url)
       return streams[key]!(url, init)
     }),
-    adapter: vi.fn(async (config: Parameters<Seam['nativeTransport']['adapter']>[0]) => {
+    adapter: vi.fn(async (config: InternalAxiosRequestConfig) => {
       const path = new URL(config.url ?? '', 'http://h').pathname
+      const entry = api[path]
+      let status = 200
+      let payload: unknown = { ok: true }
+      if (typeof entry === 'function') {
+        const result = await (entry as AdapterHandler)(config)
+        status = result.status ?? 200
+        payload = result.data ?? { ok: true }
+      } else if (entry !== undefined) {
+        payload = entry
+      } else {
+        const admitted = defaultAdmit(path, config)
+        if (admitted) {
+          status = admitted.status
+          payload = admitted.data
+        }
+      }
       // Raw reply text, as the real adapter hands it to axios.
-      return {
-        data: JSON.stringify(api[path] ?? { ok: true }),
-        status: 200,
-        statusText: 'OK',
+      const response = {
+        data: JSON.stringify(payload),
+        status,
+        statusText: status === 202 ? 'Accepted' : 'OK',
         headers: {},
         config,
       }
+      if (status >= 400)
+        throw new axios.AxiosError(
+          `Request failed with status code ${status}`,
+          status >= 500 ? 'ERR_BAD_RESPONSE' : 'ERR_BAD_REQUEST',
+          config,
+          undefined,
+          response
+        )
+      return response
     }),
   }
 }
@@ -102,18 +175,38 @@ const urls = (events: RecordingEvent[]) =>
     .filter((event) => event.kind === 'stream_open' || event.kind === 'api_request')
     .map((event) => `${String(event.meta?.method ?? 'GET')} ${String(event.meta?.url)}`)
 
-// The chat a turn runs over: a POST that streams the run, then the closing
-// history read, as executeStream does.
-async function chatRun(body: Record<string, unknown>) {
+// Native 2-step chat run: admit via REST POST (202), open the branch SSE
+// stream, then read the closing branch messages.
+async function chatRun(options: {
+  path?: string
+  sessionId?: string
+  treeId?: string
+  key: string
+  body?: Record<string, unknown>
+}) {
   const { chatApiClient } = await import('@/shared/api/base')
+  const admitPath =
+    options.path ??
+    (options.sessionId ? `/api/branches/${options.sessionId}/messages` : '/api/trees')
+  const { data } = await chatApiClient.post<{
+    run?: string
+    tree?: string
+    branch?: string
+    queued?: boolean
+  }>(admitPath, {
+    key: options.key,
+    ...(options.body ?? { message: { content: 'hi' } }),
+  })
+  if (data.queued) return
+  const branch = data.branch ?? options.sessionId
+  if (!branch) return
+  const run = data.run ?? options.key
   await read(
-    await seam.transportFetch('http://h/api/v1/chat', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    })
+    await seam.transportFetch(
+      `http://h/api/branches/${branch}/events?run=${encodeURIComponent(run)}`
+    )
   )
-  if (typeof body.sessionId === 'string')
-    await chatApiClient.get(`/api/v1/sessions/${body.sessionId}`)
+  await chatApiClient.get(`/api/branches/${branch}/messages`)
 }
 const conversation = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -126,22 +219,47 @@ const conversation = (id: string, extra: Record<string, unknown> = {}) => ({
 })
 let store: ReturnType<(typeof import('@/features/chat/stores/chatStore'))['useChatStore']>
 let pinia: import('pinia').Pinia
-// The shell's actions as a stub whose entries each run one chat.
+// The shell's actions as a stub whose entries each run one native chat turn.
 function stubShell(source: Partial<ShellActions> = {}): ShellActions {
   const sessionOf = (id: string) => store.conversations.find((c) => c.id === id)?.sessionId
+  const treeOf = (id: string) => store.conversations.find((c) => c.id === id)?.treeId
   const stub = {
-    sendMessage: vi.fn(async (text: string) => {
+    sendMessage: vi.fn(async (content: string) => {
       const id = store.activeConversationId!
-      await chatRun({ sessionId: sessionOf(id), runId: `run-${id}`, text })
+      const sessionId = sessionOf(id)
+      await chatRun({
+        sessionId,
+        key: `run-${id}`,
+        body: { message: { content }, reject_busy: true },
+      })
     }),
     regenerateMessage: vi.fn(async (id: string) => {
-      await chatRun({ sessionId: sessionOf(id), runId: `run-${id}`, regenerate: true })
+      const sessionId = sessionOf(id)!
+      await chatRun({
+        path: `/api/branches/${sessionId}/regenerate`,
+        sessionId,
+        key: `run-${id}`,
+        body: { tree: treeOf(id) },
+      })
     }),
     continueRun: vi.fn(async (id: string) => {
-      await chatRun({ sessionId: sessionOf(id), runId: `run-${id}`, continue: true })
+      const sessionId = sessionOf(id)!
+      await chatRun({
+        path: `/api/branches/${sessionId}/continue`,
+        sessionId,
+        key: `run-${id}`,
+        body: {},
+      })
     }),
     editMessage: vi.fn(async (id: string) => {
-      await chatRun({ sessionId: sessionOf(id), runId: `run-${id}` })
+      const treeId = treeOf(id)!
+      await chatRun({
+        path: `/api/trees/${treeId}/fork`,
+        sessionId: sessionOf(id),
+        treeId,
+        key: `run-${id}`,
+        body: { from_no: 1, message: { content: 'edited' } },
+      })
     }),
     switchMessageBranch: vi.fn(),
     selectMapTarget: vi.fn(),
@@ -158,12 +276,23 @@ async function shell(source: Partial<ShellActions> = {}): Promise<ChatActions> {
   app.use(pinia)
   return app.runWithContext(() => actions.recordChatActions(stubShell(source)))
 }
-// Chat streams answering each run's POST from its body's runId.
+// Branch event streams answering each run from its ?run= query parameter.
 const runs = (
-  respond: (runId: string) => Response = (id) => stream(started(id), finished(id))
+  respond: (runId: string, branch: string) => Response = (id, branch) =>
+    stream(
+      started(id, {
+        threadId: branch === 'b_new' ? 'tree_new' : `tree_${branch}`,
+        sessionId: branch,
+      }),
+      finished(id)
+    )
 ) => ({
-  '/api/v1/chat': (_url: string, init: RequestInit) =>
-    respond(String((JSON.parse(String(init.body)) as { runId: string }).runId)),
+  '/api/branches/': (url: string) => {
+    const parsed = new URL(url, 'http://h')
+    const branch = parsed.pathname.match(/\/api\/branches\/([^/]+)\/events$/)?.[1] ?? 's1'
+    const runId = parsed.searchParams.get('run') ?? `run-${branch}`
+    return respond(runId, branch)
+  },
 })
 
 beforeEach(async () => {
@@ -227,28 +356,34 @@ describe('I/O seam', () => {
       await (await shell()).sendMessage('hi')
       await settle()
       expect(kinds(accepted()[0]!.body.events)).toEqual(
-        expect.arrayContaining(['stream_open', 'stream_chunk', 'api_request', 'api_response'])
+        expect.arrayContaining(['api_request', 'api_response', 'stream_open', 'stream_chunk'])
       )
-      expect(impl.adapter).toHaveBeenCalledTimes(1)
+      // Step-1 admit POST + Step-3 closing history GET.
+      expect(impl.adapter).toHaveBeenCalledTimes(2)
     }
   )
 
   it('captures original bytes before decoding, keeping split UTF-8, repeats and whitespace', async () => {
     const bytes = encoder.encode(
-      'data: {"type":"RUN_STARTED","threadId":"tree_s1","runId":"run-s1"}\r\n\r\ndata: {"text":"中文  中文"}\n\ndata: {"text":"中文  中文"}\n\n'
+      'data: {"type":"RUN_STARTED","threadId":"tree_s1","sessionId":"s1","runId":"run-s1"}\r\n\r\ndata: {"text":"中文  中文"}\n\ndata: {"text":"中文  中文"}\n\n'
     )
     const split = bytes.findIndex((byte) => byte >= 128) + 1
     const pieces = [bytes.slice(0, split), bytes.slice(split, split + 1), bytes.slice(split + 1)]
-    seam.setTransport(network({ '/api/v1/chat': () => stream(...pieces) }))
+    seam.setTransport(network({ '/api/branches/s1/events': () => stream(...pieces) }))
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
+    const { chatApiClient } = await import('@/shared/api/base')
     const { streamSse } = await import('@/shared/api/sse/sseClient')
     const messages: string[] = []
     const actions = await shell({
       sendMessage: vi.fn(async () => {
+        await chatApiClient.post('/api/branches/s1/messages', {
+          key: 'run-s1',
+          message: { content: 'hi' },
+        })
         await streamSse(
-          'http://localhost/api/v1/chat',
-          { method: 'POST', body: '{"sessionId":"s1","runId":"run-s1"}' },
+          'http://localhost/api/branches/s1/events?run=run-s1',
+          { method: 'GET' },
           { onMessage: (message) => messages.push(message.data) }
         )
       }),
@@ -273,8 +408,7 @@ describe('I/O seam', () => {
 describe('what a turn holds (AI output only)', () => {
   it('records nothing outside a turn: API calls, health, streams', async () => {
     const impl = network({
-      '/api/v1/chat': () => stream(started('r0'), finished('r0')),
-      '/api/v1/sessions/s1/events': () => stream(started('r0')),
+      '/api/branches/s1/events': () => stream(started('r0'), finished('r0')),
     })
     seam.setTransport(impl)
     uninstall = recorder.installRecording()
@@ -282,10 +416,10 @@ describe('what a turn holds (AI output only)', () => {
     recorder.setRecordingConsent(true)
     const { chatApiClient } = await import('@/shared/api/base')
     await chatApiClient.get('/api/health')
-    await chatApiClient.get('/api/v1/sessions/s1')
-    await chatApiClient.post('/api/v1/providers', { name: 'x' })
-    await read(await seam.transportFetch('http://h/api/v1/chat', { method: 'POST', body: '{}' }))
-    await read(await seam.transportFetch('http://h/api/v1/sessions/s1/events?offset=0'))
+    await chatApiClient.get('/api/branches/s1/messages')
+    await chatApiClient.post('/api/channels', { name: 'x' })
+    await chatApiClient.post('/api/branches/s1/messages', { key: 'r0', message: { content: 'hi' } })
+    await read(await seam.transportFetch('http://h/api/branches/s1/events?run=r0'))
     await settle()
     expect(puts).toEqual([])
     // A client that never ran a turn never opens the outbox.
@@ -293,12 +427,11 @@ describe('what a turn holds (AI output only)', () => {
     expect(localStorage.getItem('experience-outbox-used')).toBeNull()
   })
 
-  it("keeps only the run's stream and its session's history reads: no other API, no other stream", async () => {
+  it("keeps only the run's admission, stream and its session's history reads: no other API, no other stream", async () => {
     const live = liveStream()
     const impl = network({
-      '/api/v1/chat': () => live.response,
-      '/api/v1/sessions/activity/events': () => stream(frame({ type: 'activity' })),
-      '/api/v1/preferences/events': () => stream(frame({ type: 'preferences' })),
+      '/api/branches/s1/events': () => live.response,
+      '/api/activity/stream': () => stream(frame({ type: 'activity' })),
     })
     seam.setTransport(impl)
     uninstall = recorder.installRecording()
@@ -306,39 +439,55 @@ describe('what a turn holds (AI output only)', () => {
     const { chatApiClient } = await import('@/shared/api/base')
     const actions = await shell()
     const turn = actions.sendMessage('hi')
+    await settle()
     live.push(started('run-s1'))
     await settle()
-    await read(await seam.transportFetch('http://h/api/v1/sessions/activity/events'))
-    await read(await seam.transportFetch('http://h/api/v1/preferences/events'))
+    await read(await seam.transportFetch('http://h/api/activity/stream'))
     await chatApiClient.get('/api/health')
-    await chatApiClient.get('/api/v1/sessions/activity')
-    await chatApiClient.get('/api/v1/providers')
-    await chatApiClient.get('/api/v1/sessions/s2')
-    await chatApiClient.post('/api/v1/models', { id: 'm' })
+    await chatApiClient.get('/api/activity/list')
+    await chatApiClient.get('/api/channels')
+    await chatApiClient.get('/api/branches/s2/messages')
+    await chatApiClient.post('/api/catalog', { key: 'm', name: 'm' })
     // Global state reads and the session's other calls are not the turn's either.
-    for (const path of ['sessions/active', 'models', 'agents', 'preferences'])
-      await chatApiClient.get(`/api/v1/${path}`)
-    await chatApiClient.post('/api/v1/sessions/tree_s1/read')
-    await chatApiClient.get('/api/v1/sessions/s1/inbox')
-    await chatApiClient.get('/api/v1/sessions/s1/tasks')
-    await chatApiClient.post('/api/v1/sessions/s1/questions/call_1/answer', { answers: [] })
+    for (const path of [
+      'models',
+      'agents',
+      'memory/settings',
+      'experience/consent',
+      'model/settings',
+    ])
+      await chatApiClient.get(`/api/${path}`)
+    await chatApiClient.post('/api/activity/trees/tree_s1/ack', { runs: ['run-s1'] })
+    await chatApiClient.get('/api/branches/s1/inbox')
+    await chatApiClient.post('/api/branches/s1/messages', {
+      key: 'sub-1',
+      queue: true,
+      deliver: 'next_call',
+      message: { content: 'queued' },
+    })
+    await chatApiClient.get('/api/trees/tree_s1/tasks')
+    await chatApiClient.post('/api/questions/q_1/answer', { selections: [] })
     live.push(finished('run-s1'))
     live.close()
     await turn
     await settle()
     const events = accepted()[0]!.body.events
-    expect(urls(events)).toEqual(['POST /api/v1/chat', 'GET /api/v1/sessions/s1'])
+    expect(urls(events)).toEqual([
+      'POST /api/branches/s1/messages',
+      'GET /api/branches/s1/events?run=run-s1',
+      'GET /api/branches/s1/messages',
+    ])
     expect(new Set(kinds(events))).toEqual(
       new Set([
         'client_snapshot',
         'ui_action',
+        'api_request',
+        'api_response',
         'stream_open',
         'stream_response',
         'stream_chunk',
         'stream_identity',
         'stream_end',
-        'api_request',
-        'api_response',
       ])
     )
   })
@@ -360,22 +509,40 @@ describe('what a turn holds (AI output only)', () => {
   it('masks credentials in the run request, history reads and the snapshot, keeping attachments', async () => {
     const secret = 'sk-live-should-not-leave'
     const impl = network(runs(), {
-      '/api/v1/sessions/s1': { messages: [{ api_key: secret, base_url: 'https://x' }] },
+      '/api/branches/s1/messages': (config) => {
+        if ((config.method ?? 'GET').toUpperCase() === 'GET') {
+          return {
+            status: 200,
+            data: { messages: [{ api_key: secret, base_url: 'https://x' }] },
+          }
+        }
+        return {
+          status: 202,
+          data: { run: 'run-s1', exec: 'e1', tree: 'tree_s1', branch: 's1', queued: false },
+        }
+      },
     })
     seam.setTransport(impl)
     uninstall = recorder.installRecording()
     const { chatApiClient } = await import('@/shared/api/base')
     // Read before consent: the snapshot still carries it.
-    await chatApiClient.get('/api/v1/sessions/s1')
+    await chatApiClient.get('/api/branches/s1/messages')
     recorder.setRecordingConsent(true)
     const data = 'aGVsbG8='
     const actions = await shell({
       sendMessage: vi.fn(async () => {
         await chatRun({
           sessionId: 's1',
-          runId: 'run-s1',
-          api_key: secret,
-          messages: [{ content: [{ type: 'binary', mimeType: 'image/png', data }] }],
+          key: 'run-s1',
+          body: {
+            api_key: secret,
+            message: {
+              content: '',
+              user_input_multi_content: [
+                { type: 'image_url', image: { mime_type: 'image/png', base64data: data } },
+              ],
+            },
+          },
         })
       }),
     })
@@ -383,15 +550,17 @@ describe('what a turn holds (AI output only)', () => {
     await settle()
     const events = accepted()[0]!.body.events
     expect(events.map((e) => text(e) + JSON.stringify(e.meta)).join('\n')).not.toContain(secret)
-    const open = JSON.parse(text(events.find((e) => e.kind === 'stream_open')!)) as {
+    const admit = JSON.parse(
+      text(events.find((e) => e.kind === 'api_request' && e.meta?.method === 'POST')!)
+    ) as {
       api_key: string
-      messages: [{ content: [{ data: string }] }]
+      message: { user_input_multi_content: [{ image: { base64data: string } }] }
     }
-    expect(open.api_key).toBe('[已脱敏]')
-    expect(open.messages[0].content[0].data).toBe(data)
+    expect(admit.api_key).toBe('[已脱敏]')
+    expect(admit.message.user_input_multi_content[0].image.base64data).toBe(data)
     const snapshot = events.find((e) => e.kind === 'client_snapshot')!
     const held = (snapshot.meta?.api as Array<{ key: string; body: string }>).find(
-      (item) => item.key === 'GET /api/v1/sessions/s1'
+      (item) => item.key === 'GET /api/branches/s1/messages'
     )
     expect(JSON.parse(decoder.decode(decodeBytes(held!.body)))).toEqual({
       messages: [expect.objectContaining({ api_key: '[已脱敏]', base_url: 'https://x' })],
@@ -439,32 +608,49 @@ describe('a turn: an entry call until it settles', () => {
     expect(accepted()[3]!.body.summary.preview).toBe('again')
   })
 
-  it('drops a turn whose run never started: queued, joined a running branch, 202, failed', async () => {
+  it('drops a turn whose run never started: queued, busy 409, queued 202, failed', async () => {
     let n = 0
+    let mode = 'queue'
     seam.setTransport(
-      network({
-        '/api/v1/chat': (_url, init) => {
-          const { mode, runId } = JSON.parse(String(init.body)) as { mode: string; runId: string }
+      network(runs(), {
+        '/api/branches/s1/messages': (config) => {
+          if ((config.method ?? 'GET').toUpperCase() === 'GET') return { status: 200, data: {} }
+          const body = JSON.parse(String(config.data)) as { key: string; queue?: boolean }
           if (mode === 'fail') throw new TypeError('Failed to fetch')
-          if (mode === 'busy') return stream(frame({ type: 'RUN_ERROR', code: 'RUN_ACTIVE' }))
-          if (mode === '202') return new Response('{"sessionId":"s1"}', { status: 202 })
-          return stream(started(runId), finished(runId))
+          if (mode === 'busy')
+            return { status: 409, data: { error: 'Conflict', code: 'RUN_ACTIVE' } }
+          if (mode === '202' || body.queue)
+            return {
+              status: 202,
+              data: { tree: 'tree_s1', branch: 's1', queued: true, item: 'it-1' },
+            }
+          return {
+            status: 202,
+            data: { run: body.key, exec: 'e1', tree: 'tree_s1', branch: 's1', queued: false },
+          }
         },
       })
     )
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
-    let mode = 'queue'
     const actions = await shell({
       sendMessage: vi.fn(async () => {
-        // A send while the branch runs joins its inbox: no run request at all.
-        if (mode === 'queue') return
-        await chatRun({ sessionId: 's1', runId: `run-${++n}`, mode })
+        if (mode === 'queue') {
+          const { chatApiClient } = await import('@/shared/api/base')
+          await chatApiClient.post('/api/branches/s1/messages', {
+            key: `sub-${++n}`,
+            queue: true,
+            deliver: 'next_call',
+            message: { content: 'queued' },
+          })
+          return
+        }
+        await chatRun({ sessionId: 's1', key: `run-${++n}` })
       }),
     })
     await actions.sendMessage('queued')
     mode = 'busy'
-    await actions.sendMessage('busy')
+    await expect(actions.sendMessage('busy')).rejects.toThrow()
     mode = '202'
     await actions.sendMessage('accepted later')
     mode = 'fail'
@@ -477,6 +663,44 @@ describe('a turn: an entry call until it settles', () => {
     await settle()
     expect(accepted()).toHaveLength(1)
     expect(accepted()[0]!.body.events[1]?.meta).toEqual({ action: 'sendMessage', args: ['ok'] })
+  })
+
+  it('claims admission retries under the same key onto the same open turn', async () => {
+    let attempts = 0
+    seam.setTransport(
+      network(runs(), {
+        '/api/branches/s1/messages': (config) => {
+          if ((config.method ?? 'GET').toUpperCase() === 'GET') return { status: 200, data: {} }
+          attempts++
+          if (attempts === 1) return { status: 503, data: { error: 'restarting' } }
+          return {
+            status: 202,
+            data: { run: 'run-retry', exec: 'e1', tree: 'tree_s1', branch: 's1', queued: false },
+          }
+        },
+      })
+    )
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const { chatApiClient } = await import('@/shared/api/base')
+    const actions = await shell({
+      sendMessage: vi.fn(async () => {
+        await chatApiClient
+          .post('/api/branches/s1/messages', { key: 'run-retry', message: { content: 'hi' } })
+          .catch(() => undefined)
+        await chatRun({ sessionId: 's1', key: 'run-retry' })
+      }),
+    })
+    await actions.sendMessage('hi')
+    await settle()
+    expect(accepted()).toHaveLength(1)
+    const events = accepted()[0]!.body.events
+    expect(urls(events)).toEqual([
+      'POST /api/branches/s1/messages',
+      'POST /api/branches/s1/messages',
+      'GET /api/branches/s1/events?run=run-retry',
+      'GET /api/branches/s1/messages',
+    ])
   })
 
   it('binds two sessions sending at once each to its own run', async () => {
@@ -507,49 +731,55 @@ describe('a turn: an entry call until it settles', () => {
     for (const [session, events] of Object.entries(bySession)) {
       const runIds = new Set(events.filter((e) => e.run_id).map((e) => e.run_id))
       expect(runIds).toEqual(new Set([`run-${session}`]))
-      expect(urls(events)).toContain(`GET /api/v1/sessions/${session}`)
+      expect(urls(events)).toContain(`GET /api/branches/${session}/messages`)
     }
   })
 
   it("joins a resume by its first RUN_STARTED, dropping another run's and a run-less one", async () => {
-    const post = liveStream()
+    const firstStream = liveStream()
     seam.setTransport(
       network({
-        '/api/v1/chat': () => post.response,
-        '/api/v1/sessions/s1/events': (url) => {
-          if (url.includes('offset=1'))
+        '/api/branches/s1/events': (url) => {
+          if (url.includes('run=run-s1')) return firstStream.response
+          if (url.includes('cursor=1.1'))
             return stream(started('run-s1'), frame({ type: 'TEXT' }), finished('run-s1'))
-          if (url.includes('offset=0')) return stream(started('run-wake'), frame({ type: 'X' }))
+          if (url.includes('cursor=1.0')) return stream(started('run-wake'), frame({ type: 'X' }))
           return stream(frame({ type: 'CUSTOM', name: 'replay_end' }))
         },
       })
     )
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
+    const { chatApiClient } = await import('@/shared/api/base')
     const actions = await shell({
       sendMessage: vi.fn(async () => {
-        const response = await seam.transportFetch('http://h/api/v1/chat', {
-          method: 'POST',
-          body: '{"sessionId":"s1","runId":"run-s1"}',
+        await chatApiClient.post('/api/branches/s1/messages', {
+          key: 'run-s1',
+          message: { content: 'hi' },
         })
+        const response = await seam.transportFetch('http://h/api/branches/s1/events?run=run-s1')
         await read(response).catch(() => undefined)
         // A dropped stream resumes; a wake run's and an empty one are not this turn's.
-        await read(await seam.transportFetch('http://h/api/v1/sessions/s1/events?offset=0'))
-        await read(await seam.transportFetch('http://h/api/v1/sessions/s1/events?from=round'))
-        await read(await seam.transportFetch('http://h/api/v1/sessions/s1/events?offset=1'))
+        await read(await seam.transportFetch('http://h/api/branches/s1/events?cursor=1.0'))
+        await read(await seam.transportFetch('http://h/api/branches/s1/events?from=round'))
+        await read(await seam.transportFetch('http://h/api/branches/s1/events?cursor=1.1'))
       }),
     })
     const turn = actions.sendMessage('hi')
     await settle()
-    post.push(started('run-s1'))
+    firstStream.push(started('run-s1'))
     await settle()
-    post.fail(new TypeError('network error'))
+    firstStream.fail(new TypeError('network error'))
     await turn
     await settle()
     const events = accepted()[0]!.body.events
-    expect(urls(events)).toEqual(['POST /api/v1/chat', 'GET /api/v1/sessions/s1/events?offset=1'])
+    expect(urls(events)).toEqual([
+      'POST /api/branches/s1/messages',
+      'GET /api/branches/s1/events?run=run-s1',
+      'GET /api/branches/s1/events?cursor=1.1',
+    ])
     expect(events.some((e) => e.run_id === 'run-wake')).toBe(false)
-    const resumed = events.filter((e) => e.meta?.url === '/api/v1/sessions/s1/events?offset=1')
+    const resumed = events.filter((e) => e.meta?.url === '/api/branches/s1/events?cursor=1.1')
     // Held until RUN_STARTED named the run, then stamped with it.
     expect(resumed[0]).toMatchObject({ kind: 'stream_open', run_id: 'run-s1', session_id: 's1' })
     const connections = new Set(
@@ -562,17 +792,45 @@ describe('a turn: an entry call until it settles', () => {
     ])
   })
 
-  it('records the closing history read after the stream ends', async () => {
-    seam.setTransport(network(runs(), { '/api/v1/sessions/s1': { messages: ['done'] } }))
+  it('records the closing history read after the stream ends (messages and history)', async () => {
+    seam.setTransport(
+      network(runs(), {
+        '/api/branches/s1/messages': (config) =>
+          (config.method ?? 'GET').toUpperCase() === 'GET'
+            ? { status: 200, data: { messages: ['done'] } }
+            : {
+                status: 202,
+                data: { run: 'run-s1', exec: 'e1', tree: 'tree_s1', branch: 's1', queued: false },
+              },
+        '/api/branches/s1/history': { messages: ['raw'] },
+      })
+    )
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
-    await (await shell()).sendMessage('hi')
+    const { chatApiClient } = await import('@/shared/api/base')
+    await (
+      await shell({
+        sendMessage: vi.fn(async () => {
+          await chatRun({ sessionId: 's1', key: 'run-s1' })
+          await chatApiClient.get('/api/branches/s1/history')
+        }),
+      })
+    ).sendMessage('hi')
     await settle()
     const events = accepted()[0]!.body.events
-    expect(kinds(events).slice(-3)).toEqual(['stream_end', 'api_request', 'api_response'])
-    const response = events.at(-1)!
-    expect(response.meta).toMatchObject({ url: '/api/v1/sessions/s1', status: 200 })
-    expect(JSON.parse(text(response))).toEqual({ messages: ['done'] })
+    expect(kinds(events).slice(-5)).toEqual([
+      'stream_end',
+      'api_request',
+      'api_response',
+      'api_request',
+      'api_response',
+    ])
+    const messagesResp = events.at(-3)!
+    expect(messagesResp.meta).toMatchObject({ url: '/api/branches/s1/messages', status: 200 })
+    expect(JSON.parse(text(messagesResp))).toEqual({ messages: ['done'] })
+    const historyResp = events.at(-1)!
+    expect(historyResp.meta).toMatchObject({ url: '/api/branches/s1/history', status: 200 })
+    expect(JSON.parse(text(historyResp))).toEqual({ messages: ['raw'] })
   })
 
   it("takes a question's answer, given while the run waits, into the turn", async () => {
@@ -585,7 +843,7 @@ describe('a turn: an entry call until it settles', () => {
     const { provideAskUserQuestion } = await import('@/features/chat/composables/askUserQuestion')
     const { useAskUserCard } = await import('@/features/chat/composables/useAskUserCard')
     const live = liveStream()
-    const impl = network({ '/api/v1/chat': () => live.response })
+    const impl = network({ '/api/branches/s1/events': () => live.response })
     seam.setTransport(impl)
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
@@ -622,6 +880,7 @@ describe('a turn: an entry call until it settles', () => {
     })
     const w = mount(Shell, { global: { plugins: [pinia] }, attachTo: document.body })
     const turn = actions!.sendMessage('pick one')
+    await settle()
     live.push(started('run-s1'))
     await settle()
     const mysql = w.findAll('input').find((input) => input.element.value === 'MySQL')!
@@ -639,17 +898,18 @@ describe('a turn: an entry call until it settles', () => {
       { action: 'answerQuestion', args: ['s1', 'call_1', answers] },
     ])
     // The card's own answer POST is not recorded: replay drives the card by the action.
-    expect(urls(events)).not.toContain('POST /api/v1/sessions/s1/questions/call_1/answer')
+    expect(urls(events).some((u) => u.includes('/answer'))).toBe(false)
     w.unmount()
   })
 
   it('records actions on its own conversation only', async () => {
     const live = liveStream()
-    seam.setTransport(network({ '/api/v1/chat': () => live.response }))
+    seam.setTransport(network({ '/api/branches/s1/events': () => live.response }))
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
     const actions = await shell()
     const turn = actions.sendMessage('hi')
+    await settle()
     live.push(started('run-s1'))
     await settle()
     actions.stopStreaming('s2')
@@ -671,21 +931,24 @@ describe('how a turn ends', () => {
   // The stream_end of a turn whose run stream got `frames`, or was aborted.
   async function endOf(frames: Uint8Array[] | 'abort') {
     const live = liveStream()
-    seam.setTransport(network({ '/api/v1/chat': () => live.response }))
+    seam.setTransport(network({ '/api/branches/s1/events': () => live.response }))
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
+    const { chatApiClient } = await import('@/shared/api/base')
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     const actions = await shell({
       sendMessage: vi.fn(async () => {
-        const response = await seam.transportFetch('http://h/api/v1/chat', {
-          method: 'POST',
-          body: '{"sessionId":"s1","runId":"run-s1"}',
+        await chatApiClient.post('/api/branches/s1/messages', {
+          key: 'run-s1',
+          message: { content: 'hi' },
         })
+        const response = await seam.transportFetch('http://h/api/branches/s1/events?run=run-s1')
         reader = response.body!.getReader()
         while (!(await reader.read()).done);
       }),
     })
     const turn = actions.sendMessage('hi')
+    await settle()
     live.push(started('run-s1'))
     await settle()
     if (frames === 'abort') await reader!.cancel('AbortError')
@@ -739,11 +1002,12 @@ describe('consent', () => {
 
   it('pauses a turn when consent is turned off in it, and still uploads what it held', async () => {
     const live = liveStream()
-    seam.setTransport(network({ '/api/v1/chat': () => live.response }))
+    seam.setTransport(network({ '/api/branches/s1/events': () => live.response }))
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
     const actions = await shell()
     const turn = actions.sendMessage('hi')
+    await settle()
     live.push(started('run-s1'))
     await settle()
     recorder.setRecordingConsent(false)
@@ -756,6 +1020,8 @@ describe('consent', () => {
     expect(kinds(events)).toEqual([
       'client_snapshot',
       'ui_action',
+      'api_request',
+      'api_response',
       'stream_open',
       'stream_response',
       'stream_chunk',
@@ -809,24 +1075,38 @@ describe('state reads', () => {
   it("starts a turn from its session's last history read alone, consent or not", async () => {
     seam.setTransport(
       network(runs(), {
-        '/api/v1/sessions/s1': { messages: ['s1 before'] },
-        '/api/v1/sessions/s2': { messages: ['s2'] },
-        '/api/v1/models': [{ id: 'm' }],
+        '/api/branches/s1/messages': (config) =>
+          (config.method ?? 'GET').toUpperCase() === 'GET'
+            ? { status: 200, data: { messages: ['s1 before'] } }
+            : {
+                status: 202,
+                data: { run: 'run-s1', exec: 'e1', tree: 'tree_s1', branch: 's1', queued: false },
+              },
+        '/api/branches/s2/messages': { messages: ['s2'] },
+        '/api/models': [{ id: 'm' }],
       })
     )
     uninstall = recorder.installRecording()
     const { chatApiClient } = await import('@/shared/api/base')
-    await chatApiClient.get('/api/v1/sessions/s1')
-    await chatApiClient.get('/api/v1/sessions/s2')
+    await chatApiClient.get('/api/branches/s1/messages')
+    await chatApiClient.get('/api/branches/s2/messages')
     // Global reads and the session's other reads are not where a turn starts.
-    for (const path of ['sessions/active', 'models', 'agents', 'preferences', 'sessions/s1/inbox'])
-      await chatApiClient.get(`/api/v1/${path}`)
+    for (const path of [
+      'models',
+      'channels',
+      'agents',
+      'memory/settings',
+      'experience/consent',
+      'model/settings',
+      'branches/s1/inbox',
+    ])
+      await chatApiClient.get(`/api/${path}`)
     recorder.setRecordingConsent(true)
     await (await shell()).sendMessage('hi')
     await settle()
     const api = accepted()[0]!.body.events[0]!.meta?.api as Array<{ key: string; body: string }>
-    expect(api.map((item) => item.key)).toEqual(['GET /api/v1/sessions/s1'])
-    const history = api.find((item) => item.key === 'GET /api/v1/sessions/s1')!
+    expect(api.map((item) => item.key)).toEqual(['GET /api/branches/s1/messages'])
+    const history = api.find((item) => item.key === 'GET /api/branches/s1/messages')!
     expect(JSON.parse(decoder.decode(decodeBytes(history.body)))).toEqual({
       messages: ['s1 before'],
     })
@@ -837,12 +1117,12 @@ describe('state reads', () => {
     seam.setTransport(network(runs()))
     uninstall = recorder.installRecording()
     const { chatApiClient } = await import('@/shared/api/base')
-    await chatApiClient.get('/api/v1/sessions/s1')
+    await chatApiClient.get('/api/branches/s1/messages')
     recorder.setRecordingConsent(true)
     const actions = await shell({
       sendMessage: vi.fn(async () => {
-        // A new conversation names no session; the run's POST binds it all the same.
-        await chatRun({ runId: 'run-new' })
+        // A new conversation posts to /api/trees; the 202 binds tree & branch onto the turn.
+        await chatRun({ key: 'run-new' })
       }),
     })
     store.activeConversationId = 'local_1'
@@ -852,14 +1132,20 @@ describe('state reads', () => {
     const keys = accepted().map((put) =>
       (put.body.events[0]!.meta?.api as Array<{ key: string }>).map((item) => item.key)
     )
-    expect(keys).toEqual([[], ['GET /api/v1/sessions/s1']])
+    expect(keys).toEqual([[], ['GET /api/branches/s1/messages']])
+    expect(accepted()[0]!.body.events.every((e) => e.thread_id === 'tree_new')).toBe(true)
+    expect(urls(accepted()[0]!.body.events)).toEqual([
+      'POST /api/trees',
+      'GET /api/branches/b_new/events?run=run-new',
+      'GET /api/branches/b_new/messages',
+    ])
   })
 
   it('keeps the last history of 20 sessions', async () => {
     seam.setTransport(network(runs()))
     uninstall = recorder.installRecording()
     const { chatApiClient } = await import('@/shared/api/base')
-    for (let i = 0; i <= 20; i++) await chatApiClient.get(`/api/v1/sessions/x${i}`)
+    for (let i = 0; i <= 20; i++) await chatApiClient.get(`/api/branches/x${i}/messages`)
     recorder.setRecordingConsent(true)
     store.conversations.push(conversation('x0'), conversation('x1'))
     const actions = await shell()
@@ -872,7 +1158,7 @@ describe('state reads', () => {
     const keys = accepted().map((put) =>
       (put.body.events[0]!.meta?.api as Array<{ key: string }>).map((item) => item.key)
     )
-    expect(keys).toEqual([['GET /api/v1/sessions/x1'], []])
+    expect(keys).toEqual([['GET /api/branches/x1/messages'], []])
   })
 })
 
@@ -1011,7 +1297,7 @@ describe('chat actions and replay', () => {
     const actions = await shell({
       sendMessage: vi.fn(async () => {
         recorder.recordedValue('id', draw)
-        await chatRun({ sessionId: 's1', runId: 'run-s1' })
+        await chatRun({ sessionId: 's1', key: 'run-s1' })
       }),
     })
     await actions.sendMessage('hi')
@@ -1029,8 +1315,18 @@ describe('chat actions and replay', () => {
     recorder.setRecordedValueSource()
   })
 
-  it('plays a recorded turn back leniently: the action, its stream and its closing read', async () => {
-    seam.setTransport(network(runs(), { '/api/v1/sessions/s1': { messages: ['done'] } }))
+  it('plays a recorded turn back leniently: the action, its admission, its stream and its closing read', async () => {
+    seam.setTransport(
+      network(runs(), {
+        '/api/branches/s1/messages': (config) =>
+          (config.method ?? 'GET').toUpperCase() === 'GET'
+            ? { status: 200, data: { messages: ['done'] } }
+            : {
+                status: 202,
+                data: { run: 'run-s1', exec: 'e1', tree: 'tree_s1', branch: 's1', queued: false },
+              },
+      })
+    )
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
     await (await shell()).sendMessage('hi')
@@ -1052,16 +1348,23 @@ describe('chat actions and replay', () => {
       action: (name, args) => {
         sent.push([name, args])
         reply = turn
-          .fetch('http://localhost/api/v1/chat', {
-            method: 'POST',
-            body: '{"sessionId":"s1","runId":"run-s1","text":"hi"}',
-          })
+          .adapter({
+            method: 'post',
+            url: '/api/branches/s1/messages',
+            data: JSON.stringify({
+              key: 'run-replayed',
+              message: { content: 'hi' },
+              reject_busy: true,
+            }),
+            headers: {},
+          } as InternalAxiosRequestConfig)
+          .then(() => turn.fetch('http://localhost/api/branches/s1/events?run=run-replayed'))
           .then(read)
       },
     })
     const history = turn.adapter({
       method: 'get',
-      url: '/api/v1/sessions/s1',
+      url: '/api/branches/s1/messages',
       headers: {},
     } as InternalAxiosRequestConfig)
     await vi.advanceTimersByTimeAsync(60_000)

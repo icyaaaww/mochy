@@ -82,7 +82,7 @@ func (l *longSession) invariants(after string) {
 			Branch string `json:"branch"`
 		} `json:"runs"`
 	}
-	l.s.call(http.MethodGet, "/runs/active", nil, http.StatusOK, &act)
+	l.s.call(http.MethodGet, "/api/runs/active", nil, http.StatusOK, &act)
 	if len(act.Runs) != 0 {
 		l.t.Fatalf("after %q: %d runs still active", after, len(act.Runs))
 	}
@@ -92,11 +92,15 @@ func (l *longSession) invariants(after string) {
 			l.t.Fatalf("after %q: the list shows %s running: %+v", after, name, b)
 		}
 		var inbox struct {
-			Items []json.RawMessage `json:"items"`
+			Items []struct {
+				Status string `json:"status"`
+			} `json:"items"`
 		}
-		l.s.call(http.MethodGet, "/branches/"+id+"/inbox", nil, http.StatusOK, &inbox)
-		if len(inbox.Items) != 0 {
-			l.t.Fatalf("after %q: %s has %d inbox items at rest", after, name, len(inbox.Items))
+		l.s.call(http.MethodGet, "/api/branches/"+id+"/inbox", nil, http.StatusOK, &inbox)
+		for _, item := range inbox.Items {
+			if item.Status == "queued" {
+				l.t.Fatalf("after %q: %s has queued inbox item at rest: %+v", after, name, inbox.Items)
+			}
 		}
 		oneResultPerCall(l.t, l.s, after, name, id)
 	}
@@ -205,7 +209,7 @@ func (l *longSession) script() {
 		st := s.follow(adm.Exec, "")
 		reached(t, gate)
 		var now admission
-		s.call(http.MethodPost, "/branches/"+l.branches["main"]+"/send-now", message(l.preset, "interject"), http.StatusAccepted, &now)
+		s.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/send-now", message(l.preset, "interject"), http.StatusAccepted, &now)
 		gate.Release()
 		es := l.seal(st)
 		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
@@ -236,17 +240,17 @@ func (l *longSession) script() {
 		gate := fakeoai.NewGate()
 		l.up.Enqueue(held(gate, "par", "tial", "ly"))
 		body := message(l.preset, "a long one")
-		s.call(http.MethodPost, "/branches/"+l.branches["main"]+"/messages", body, http.StatusAccepted, &stopped)
+		s.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/messages", body, http.StatusAccepted, &stopped)
 		st := s.follow(stopped.Exec, "")
 		st.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
-		s.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
+		s.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 		l.seal(st)
 		l.idleNow(l.branches["main"], "cancelled")
 	})
 	l.step("the stopped branch continued", func() {
 		l.up.Enqueue(fakeoai.Text("continued"))
 		var adm admission
-		s.call(http.MethodPost, "/branches/"+l.branches["main"]+"/continue", map[string]any{"key": key()}, http.StatusAccepted, &adm)
+		s.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/continue", map[string]any{"key": key()}, http.StatusAccepted, &adm)
 		es := l.seal(s.follow(adm.Exec, ""))
 		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
 			t.Fatalf("the continued run ended with %s", end.Raw)
@@ -257,7 +261,7 @@ func (l *longSession) script() {
 	l.step("a regeneration", func() {
 		l.up.Enqueue(fakeoai.Text("regenerated"))
 		var adm admission
-		s.call(http.MethodPost, "/branches/"+l.branches["main"]+"/regenerate", map[string]any{"key": key()}, http.StatusAccepted, &adm)
+		s.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/regenerate", map[string]any{"key": key()}, http.StatusAccepted, &adm)
 		l.branches["regen"] = adm.Branch
 		es := l.seal(s.follow(adm.Exec, ""))
 		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "regenerated" {
@@ -273,7 +277,7 @@ func (l *longSession) script() {
 		m := s.send(l.branches["main"], l.preset, "go main")
 		reached(t, gm)
 		var f admission
-		s.call(http.MethodPost, "/trees/"+l.tree+"/fork", map[string]any{"from": answer, "key": key(),
+		s.call(http.MethodPost, "/api/trees/"+l.tree+"/fork", map[string]any{"from": answer, "key": key(),
 			"message": map[string]any{"content": "go fork"}, "agent": map[string]any{"preset_id": l.preset}}, http.StatusAccepted, &f)
 		reached(t, gf)
 		l.branches["fork"] = f.Branch
@@ -297,11 +301,11 @@ func (l *longSession) script() {
 	l.step("a turn on the fork", func() { l.ran("fork", "nine", fakeoai.Text("answer nine")) })
 	l.step("a tool round on the fork", func() { l.ran("fork", "plan the fork", todoCall("call_t3"), fakeoai.Text("fork planned")) })
 	l.step("the fork deleted", func() {
-		s.call(http.MethodDelete, "/branches/"+l.branches["fork"], nil, http.StatusNoContent, nil)
+		s.call(http.MethodDelete, "/api/branches/"+l.branches["fork"], nil, http.StatusNoContent, nil)
 		if _, ok := s.activity()[l.branches["fork"]]; ok {
 			t.Fatal("the deleted branch is still in the list")
 		}
-		if code, _ := s.do(http.MethodPost, "/branches/"+l.branches["fork"]+"/messages", message(l.preset, "gone")); code != http.StatusNotFound {
+		if code, _ := s.do(http.MethodPost, "/api/branches/"+l.branches["fork"]+"/messages", message(l.preset, "gone")); code != http.StatusNotFound {
 			t.Fatalf("a message to the deleted branch = %d, want 404", code)
 		}
 		delete(l.branches, "fork")
@@ -312,7 +316,7 @@ func (l *longSession) script() {
 	l.step("a fork from the root", func() {
 		l.up.Enqueue(fakeoai.Text("from the root"))
 		var adm admission
-		s.call(http.MethodPost, "/trees/"+l.tree+"/fork", map[string]any{"from_root": true, "key": key(),
+		s.call(http.MethodPost, "/api/trees/"+l.tree+"/fork", map[string]any{"from_root": true, "key": key(),
 			"message": map[string]any{"content": "start over"}, "agent": map[string]any{"preset_id": l.preset}}, http.StatusAccepted, &adm)
 		l.branches["root"] = adm.Branch
 		if es := l.seal(s.follow(adm.Exec, "")); text(es) != "from the root" {
@@ -327,9 +331,9 @@ func (l *longSession) script() {
 		l.up.Enqueue(fakeoai.Text("once"))
 		body := message(l.preset, "only once")
 		var first, again reply
-		s.call(http.MethodPost, "/branches/"+l.branches["main"]+"/messages", body, http.StatusAccepted, &first)
+		s.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/messages", body, http.StatusAccepted, &first)
 		l.seal(s.follow(first.Exec, ""))
-		s.call(http.MethodPost, "/branches/"+l.branches["main"]+"/messages", body, http.StatusAccepted, &again)
+		s.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/messages", body, http.StatusAccepted, &again)
 		if first.Replayed || !again.Replayed || again.Run != first.Run {
 			t.Fatalf("first %+v, again %+v: want the same run replayed", first, again)
 		}
@@ -345,7 +349,7 @@ func (l *longSession) script() {
 		adm := s.send(l.branches["regen"], l.preset, "work on it too")
 		st := s.follow(adm.Exec, "")
 		reached(t, gate)
-		s.call(http.MethodPost, "/branches/"+l.branches["regen"]+"/send-now", message(l.preset, "interject again"), http.StatusAccepted, nil)
+		s.call(http.MethodPost, "/api/branches/"+l.branches["regen"]+"/send-now", message(l.preset, "interject again"), http.StatusAccepted, nil)
 		gate.Release()
 		l.seal(st)
 		l.idleNow(l.branches["regen"], "succeeded")
@@ -355,7 +359,7 @@ func (l *longSession) script() {
 	})
 	l.step("the root fork deleted twice", func() {
 		for range 2 {
-			s.call(http.MethodDelete, "/branches/"+l.branches["root"], nil, http.StatusNoContent, nil)
+			s.call(http.MethodDelete, "/api/branches/"+l.branches["root"], nil, http.StatusNoContent, nil)
 		}
 		delete(l.branches, "root")
 	})

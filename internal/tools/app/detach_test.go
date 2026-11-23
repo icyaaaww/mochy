@@ -24,6 +24,7 @@ import (
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
+	"github.com/mochyai/mochy/internal/tools/app/apptest"
 	"github.com/mochyai/mochy/internal/tools/domain"
 	"github.com/mochyai/mochy/internal/tools/web"
 )
@@ -74,7 +75,7 @@ func (w *slowWeb) Search(ctx context.Context, q web.SearchQuery) ([]web.SearchHi
 // bubble, its fake time).
 func webCatalog(t *testing.T, w *slowWeb) *app.Catalog {
 	t.Helper()
-	cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}}, app.NewWebTools(w, w, searchMonth))
+	cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}}, apptest.WebTools(w, w))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,6 +628,112 @@ func TestDetachedCallForwardsOutputToCurrentEmitter(t *testing.T) {
 	})
 }
 
+type leaseTool struct {
+	fgSeen chan kernel.LeaseRef
+	gate   <-chan struct{}
+	bgSeen chan kernel.LeaseRef
+}
+
+func (leaseTool) Info(context.Context) (*schema.ToolInfo, error) {
+	return &schema.ToolInfo{Name: "LeaseCheck"}, nil
+}
+
+func (leaseTool) Traits() tool.Traits {
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, Group: app.GroupWeb}
+}
+
+func (l leaseTool) InvokableRun(ctx context.Context, _ string, opts ...einotool.Option) (string, error) {
+	sc, _ := toolrt.ScopeOf(opts...)
+	first, err := sc.LeaseSource.CurrentLease(ctx)
+	if err != nil {
+		return "", err
+	}
+	l.fgSeen <- first
+	<-l.gate
+	next, err := sc.LeaseSource.CurrentLease(ctx)
+	if err != nil {
+		return "", err
+	}
+	l.bgSeen <- next
+	return "ok", nil
+}
+
+// When a detachable in-process call moves to the background, its LeaseSource
+// pauses reads during the handoff, returns the background attempt's new
+// lease generation once AwaitCall delivers it, and unblocks on AbortDetached.
+func TestDetachedCallAdvancesLeaseSourceOnBackgroundHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		tl := leaseTool{fgSeen: make(chan kernel.LeaseRef, 1), gate: gate, bgSeen: make(chan kernel.LeaseRef, 1)}
+		cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}}, []toolrt.Tool{tl})
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch := make(chan struct{})
+		inv := webCall("LeaseCheck", `{}`, batch)
+		fgLease := *inv.Lease
+		bgLease := kernel.LeaseRef{Key: fgLease.Key, Gen: fgLease.Gen + 1}
+
+		fgDone := make(chan struct{})
+		var out toolrt.Outcome
+		var fgErr error
+		go func() {
+			defer close(fgDone)
+			out, fgErr = cat.Execute(t.Context(), inv)
+		}()
+		if got := <-tl.fgSeen; got != fgLease {
+			t.Fatalf("foreground lease = %v, want %v", got, fgLease)
+		}
+		close(batch)
+		<-fgDone
+		if fgErr != nil || out.Deferred == nil {
+			t.Fatalf("move: %+v, %v", out, fgErr)
+		}
+
+		// Unblock the call before AwaitCall runs: LeaseSource must wait for bgLease.
+		close(gate)
+		synctest.Wait()
+		select {
+		case got := <-tl.bgSeen:
+			t.Fatalf("LeaseSource returned %v before background handoff installed %v", got, bgLease)
+		default:
+		}
+
+		sc := awaitScope(inv.Scope)
+		sc.Lease = &bgLease
+		res, err := cat.AwaitCall(t.Context(), sc, *out.Deferred, &recorder{})
+		if err != nil || res.IsError {
+			t.Fatalf("await: %+v, %v", res, err)
+		}
+		if got := <-tl.bgSeen; got != bgLease {
+			t.Fatalf("background lease = %v, want %v", got, bgLease)
+		}
+	})
+
+	// Aborting a detached call while blocked in LeaseSource handoff exits cleanly.
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		tl := leaseTool{fgSeen: make(chan kernel.LeaseRef, 1), gate: gate, bgSeen: make(chan kernel.LeaseRef, 1)}
+		cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}}, []toolrt.Tool{tl})
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch := make(chan struct{})
+		inv := webCall("LeaseCheck", `{}`, batch)
+		fgDone := make(chan struct{})
+		go func() {
+			defer close(fgDone)
+			_, _ = cat.Execute(t.Context(), inv)
+		}()
+		<-tl.fgSeen
+		close(batch)
+		<-fgDone
+		close(gate)
+		synctest.Wait()
+		cat.AbortDetached(inv.Exec)
+	})
+}
+
 type blockingFetcher struct {
 	started  chan struct{}
 	canceled chan struct{}
@@ -652,7 +759,7 @@ func TestAbortDetachedCancelsBackgroundCall(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := blockingFetcher{started: make(chan struct{}), canceled: make(chan struct{}), release: make(chan struct{})}
 			defer close(f.release)
-			cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}}, app.NewWebTools(nil, f, searchMonth))
+			cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}}, apptest.WebTools(nil, f))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -681,7 +788,7 @@ func TestAbortDetachedCancelsBackgroundCall(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := blockingFetcher{started: make(chan struct{}), canceled: make(chan struct{}), release: make(chan struct{})}
 			defer close(f.release)
-			cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}}, app.NewWebTools(nil, f, searchMonth))
+			cat, err := app.RegisterTools(t.Context(), app.Deps{Clock: wallClock{}}, apptest.WebTools(nil, f))
 			if err != nil {
 				t.Fatal(err)
 			}

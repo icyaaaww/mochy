@@ -23,7 +23,7 @@ type fakeTx struct{ store.TxSeal }
 func (fakeTx) OnCommit(func())       {}
 func (fakeTx) Done() <-chan struct{} { return nil }
 
-// fake implements the outbound ports WithdrawItem and ListQueue call; seen
+// fake implements the outbound ports WithdrawItem and ListTurns call; seen
 // records the argument of the last repository call.
 type fake struct {
 	app.ItemRepo
@@ -54,7 +54,7 @@ func (f *fake) Get(_ context.Context, id domain.ItemID) (domain.Item, int64, err
 
 func (f *fake) Save(context.Context, domain.Item, int64) error { return f.err }
 
-func (f *fake) Queue(_ context.Context, o kernel.OwnerID, b kernel.BranchID) ([]domain.Item, error) {
+func (f *fake) Turns(_ context.Context, o kernel.OwnerID, b kernel.BranchID, _ domain.IdempotencyKey) ([]domain.Item, error) {
 	f.seen = fmt.Sprintf("%s %s", o, b)
 	return f.items, f.err
 }
@@ -69,7 +69,7 @@ func serve(f *fake, method, path, body string, authed bool) *httptest.ResponseRe
 	mux := http.NewServeMux()
 	httpapi.Register(mux, httpapi.UseCases{
 		Withdraw: app.NewWithdrawItem(deps),
-		Queue:    app.NewListQueue(f),
+		Turns:    app.NewListTurns(f),
 	})
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if authed {
@@ -143,9 +143,12 @@ func TestRoutes(t *testing.T) {
 func TestQueueBody(t *testing.T) {
 	f := fake{items: []domain.Item{sampleItem(t, "o1", false)}}
 	rec := serve(&f, "GET", "/branches/b1/inbox", "", true)
-	for _, w := range []string{`"id":"it1"`, `"kind":"turn"`, `"mode":"queued"`, `"text":"hi"`} {
+	for _, w := range []string{`"item":"it1"`, `"branch":"b1"`, `"deliver":"run_end"`, `"status":"queued"`, `"message":{"text":"hi"}`} {
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), w) {
 			t.Fatalf("%d %s lacks %s", rec.Code, rec.Body, w)
 		}
+	}
+	if strings.Contains(rec.Body.String(), `"id":`) || strings.Contains(rec.Body.String(), `"content":`) {
+		t.Fatalf("legacy fields leaked in %s", rec.Body)
 	}
 }

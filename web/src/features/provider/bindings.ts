@@ -39,7 +39,7 @@ export const channelIdProblem = (
 const VENDOR_FORMATS: Partial<Record<ModelVendor, string>> = {
   claude: 'anthropic',
   gemini: 'google',
-  gpt: 'openai-response',
+  gpt: 'openairesponses',
 }
 /** The protocol a model's vendor is native to: a new model on a channel uses it when it can. */
 export const nativeFormat = (modelId: string) => {

@@ -9,6 +9,9 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 )
 
+// ToolAgent is the sub-agent delegation tool's model-facing name.
+const ToolAgent = "Agent"
+
 // How a sub-agent ended, as its result and its card name it.
 const (
 	SubagentCompleted     = "completed"
@@ -39,9 +42,11 @@ func SubagentStatus(status string, failure FailureKind) string {
 
 // SubagentResult is what the delegating call reads once the sub-agent
 // ended: how it ended, where it ran (its branch is the old session, its
-// tree the conversation, env its focused environment, "" for none),
-// the error the user saw for an error on one line, then its last
-// non-blank answer inside <result> (old formatSubagentResult).
+// tree the conversation, env its environment, "" for none, and ParentEnv
+// the reader's, "" before it has one), the error the user saw for an error
+// on one line, then its last non-blank answer inside <result> (old
+// formatSubagentResult). With both environments known it says whether they
+// are the same.
 type SubagentResult struct {
 	Run                   kernel.RunID
 	BackgroundWorkPending bool
@@ -49,6 +54,7 @@ type SubagentResult struct {
 	Branch                kernel.BranchID
 	Tree                  kernel.TreeID
 	Env                   string
+	ParentEnv             string
 	Error                 string
 	Text                  string
 }
@@ -60,6 +66,9 @@ func (r SubagentResult) String() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "status: %s\nsession_id: %s\nconversation_id: %s\nenvironment_id: %s\n", r.Status, r.Branch, r.Tree, env)
+	if r.Env != "" && r.ParentEnv != "" {
+		fmt.Fprintf(&b, "same_environment: %t\n", r.Env == r.ParentEnv)
+	}
 	fmt.Fprintf(&b, "run_id: %s\nbackground_work_pending: %t\n", r.Run, r.BackgroundWorkPending)
 	if r.BackgroundWorkPending {
 		b.WriteString("note: This run has stopped, but background work remains. This may be an interim result; later runs will report back.\n")
@@ -114,7 +123,7 @@ func SubagentContext(parentTree kernel.TreeID, parentBranch kernel.BranchID, par
 	return fmt.Sprintf(`<subagent-context>
 Another agent started you through its Agent tool to handle a delegated task. The next message is its instructions. %s: your final message is returned to it as your result, so make that message complete and self-contained.
 Parent conversation: %s (session %s).
-Parent environment: %s. Your environment is separate; to work on the parent's files, call query_environments with scope=all and then use_environment.
+Parent environment: %s.
 </subagent-context>`, seen, parentTree, parentBranch, parentEnv)
 }
 

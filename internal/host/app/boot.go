@@ -15,7 +15,6 @@ import (
 type BootInput struct {
 	Bin         domain.Binary
 	Cfg         domain.RawConfig
-	Opt         domain.Optional
 	LaunchToken kernel.Secret
 }
 
@@ -81,7 +80,7 @@ func (b *Boot) Run(parent context.Context, in BootInput) (*Running, error) {
 	if err != nil || b.proc.draining() {
 		return nil, b.abort(err, rt, db)
 	}
-	caps := domain.DeriveCapabilities(plan, in.Opt)
+	caps := rt.Capabilities()
 	if err := rt.Start(ctx); err != nil || b.proc.draining() {
 		return nil, b.abort(err, rt, db)
 	}

@@ -9,7 +9,7 @@ import {
 } from '@/features/chat/utils/conversationTree'
 import type { ConversationMapAction } from '@/features/chat/utils/conversationMapActions'
 import { liveNodeId, liveStatusLabel } from '@/features/chat/utils/conversationMapLayout'
-import type { ActivityRun, BranchActivity, SessionMessage } from '@/shared/types'
+import type { ActivityRun, BranchActivity, NativeMessageRow } from '@/shared/types'
 import type { Message } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
@@ -37,7 +37,22 @@ const titles = ref<Record<string, string>>({
   c: 'AI 陪伴写作',
   d: '纯粹专注模式',
 })
-const persisted = ref<SessionMessage[]>([])
+const persisted = ref<NativeMessageRow[]>([])
+const makeRow = (
+  no: number,
+  parentNo: number,
+  branchId: string,
+  role: 'user' | 'assistant',
+  content: string,
+  createdAt: string
+): NativeMessageRow => ({
+  no,
+  parent_no: parentNo,
+  branch_id: branchId,
+  created_at: createdAt,
+  starts_branch: false,
+  node: { role, parts: [{ t: 'text', text: content }] },
+})
 const retryParents = ref<Record<string, number>>({})
 let sequence = 100
 let pendingAction: ConversationMapAction | undefined
@@ -129,14 +144,16 @@ function reset() {
   retryParents.value = {}
   titles.value = { a: '极简编辑器', b: '卡片式整理', c: 'AI 陪伴写作', d: '纯粹专注模式' }
   const ids = new Map(rows.map(([id], i) => [id, i + 1]))
-  persisted.value = rows.map(([id, parent, role, , content], i) => ({
-    id: i + 1,
-    parent_id: parent ? ids.get(parent) : undefined,
-    role,
-    content,
-    session: id === 'root' || id === 'idea' ? 'a' : id.charAt(0),
-    created_at: new Date(1792540800000 + i * 1000).toISOString(),
-  }))
+  persisted.value = rows.map(([id, parent, role, , content], i) =>
+    makeRow(
+      i + 1,
+      parent ? (ids.get(parent) ?? 0) : 0,
+      id === 'root' || id === 'idea' ? 'a' : id.charAt(0),
+      role,
+      content,
+      new Date(1792540800000 + i * 1000).toISOString()
+    )
+  )
   activeSession.value = 'a'
   historyId.value = undefined
   draftParent.value = undefined
@@ -158,7 +175,7 @@ const activity = computed<BranchActivity[]>(() =>
     unread_runs: [],
     active_run: runs.value[session]?.status === 'running' ? runs.value[session] : undefined,
     latest_run: runs.value[session],
-    path_end: tail(session)?.id,
+    path_end: tail(session)?.no,
   }))
 )
 const tree = computed(() =>
@@ -171,13 +188,13 @@ const tree = computed(() =>
   )
 )
 const tail = (session: string) =>
-  persisted.value.filter((row) => row.session === session).at(-1) ??
-  persisted.value.find((row) => row.id === retryParents.value[session])
+  persisted.value.filter((row) => row.branch_id === session).at(-1) ??
+  persisted.value.find((row) => row.no === retryParents.value[session])
 const tailId = (session: string) => {
   const run = runs.value[session]
   return run && !run.final_message_id
     ? liveNodeId({ sessionId: session, runId: run.run_id })
-    : `${conversationId}-${tail(session)?.id}`
+    : `${conversationId}-${tail(session)?.no}`
 }
 const activeId = computed(() => historyId.value ?? tailId(activeSession.value))
 const currentRun = computed(() => runs.value[activeSession.value])
@@ -216,18 +233,18 @@ function start(session: string) {
   const runId = `run-${++sequence}`
   const content = `关于${titles.value[session]}，建议从一个最小可用的写作流程开始：先记录想法，再整理段落，最后打磨表达。地图中的历史与其他分支都可以继续浏览，当前分支会独立完成。`
   const existingTail = tail(session)
-  if (existingTail?.role === 'assistant') {
+  if (existingTail?.node.role === 'assistant') {
     const parent = ++sequence
     persisted.value = [
       ...persisted.value,
-      {
-        id: parent,
-        parent_id: existingTail.id,
+      makeRow(
+        parent,
+        existingTail.no,
         session,
-        role: 'user',
-        content: '请展开这个方向，给我一个可执行的方案。',
-        created_at: new Date().toISOString(),
-      },
+        'user',
+        '请展开这个方向，给我一个可执行的方案。',
+        new Date().toISOString()
+      ),
     ]
   }
   runs.value = {
@@ -255,14 +272,14 @@ function finish(session: string, status: Exclude<ActivityRun['status'], 'running
     finalId = ++sequence
     persisted.value = [
       ...persisted.value,
-      {
-        id: finalId,
-        parent_id: tail(session)?.id,
+      makeRow(
+        finalId,
+        tail(session)?.no ?? 0,
         session,
-        role: 'assistant',
-        content: run.content.slice(run.split ?? 0),
-        created_at: new Date().toISOString(),
-      },
+        'assistant',
+        run.content.slice(run.split ?? 0),
+        new Date().toISOString()
+      ),
     ]
   }
   const oldId = liveNodeId({ sessionId: session, runId: run.run_id })
@@ -275,14 +292,14 @@ function saveFirstMessage(session: string, run: DemoRun) {
   const split = written(run)
   persisted.value = [
     ...persisted.value,
-    {
-      id: ++sequence,
-      parent_id: tail(session)?.id,
+    makeRow(
+      ++sequence,
+      tail(session)?.no ?? 0,
       session,
-      role: 'assistant',
-      content: run.content.slice(0, split),
-      created_at: new Date().toISOString(),
-    },
+      'assistant',
+      run.content.slice(0, split),
+      new Date().toISOString()
+    ),
   ]
   runs.value = { ...runs.value, [session]: { ...run, split } }
   notice.value = `${titles.value[session]}：第一条回复已保存，指针移到下一条继续写。`
@@ -334,14 +351,7 @@ function newBranch(parent: number | undefined, content: string) {
   titles.value = { ...titles.value, [session]: `新分支 ${Object.keys(titles.value).length + 1}` }
   persisted.value = [
     ...persisted.value,
-    {
-      id: ++sequence,
-      parent_id: parent || undefined,
-      session,
-      role: 'user',
-      content,
-      created_at: new Date().toISOString(),
-    },
+    makeRow(++sequence, parent ?? 0, session, 'user', content, new Date().toISOString()),
   ]
   returnLive(session)
   start(session)
@@ -350,14 +360,14 @@ function retry(id: string) {
   const target = tree.value.targets[id]
   if (!target) return
   const user = [...target.messages].reverse().find((message) => message.role === 'user')
-  const row = persisted.value.find((item) => item.id === user?.dbId)
-  if (!row?.id) return
+  const row = persisted.value.find((item) => item.no === user?.dbId)
+  if (!row?.no) return
   const session = 'branch-' + ++sequence
   titles.value = {
     ...titles.value,
     [session]: '重试分支 ' + (Object.keys(titles.value).length + 1),
   }
-  retryParents.value = { ...retryParents.value, [session]: row.id }
+  retryParents.value = { ...retryParents.value, [session]: row.no }
   returnLive(session)
   start(session)
 }

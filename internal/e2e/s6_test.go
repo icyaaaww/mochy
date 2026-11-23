@@ -37,7 +37,7 @@ func s6(t *testing.T, eng engine) *transcript {
 	l := s.send(root.Branch, preset, "go left")
 	<-left.Reached()
 	var r admission
-	s.call(http.MethodPost, "/trees/"+root.Tree+"/fork",
+	s.call(http.MethodPost, "/api/trees/"+root.Tree+"/fork",
 		map[string]any{"from": answer, "key": key(), "message": map[string]any{"content": "go right"},
 			"agent": map[string]any{"preset_id": preset}}, http.StatusAccepted, &r)
 	<-right.Reached()
@@ -98,14 +98,14 @@ func stopOneOfTwo(t *testing.T, s *proc, preset string, up *fakeoai.Server, left
 	before := len(up.Requests())
 	stopMsg := message(preset, "stop this one")
 	var sa admission
-	s.call(http.MethodPost, "/branches/"+left+"/messages", stopMsg, http.StatusAccepted, &sa)
+	s.call(http.MethodPost, "/api/branches/"+left+"/messages", stopMsg, http.StatusAccepted, &sa)
 	reached(t, stopGate)
 	ka := s.send(right, preset, "keep this one")
 	reached(t, keepGate)
 	stopSt, keepSt := s.follow(sa.Exec, ""), s.follow(ka.Exec, "")
 	stopSt.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 
-	s.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": stopMsg["key"]}, http.StatusNoContent, nil)
+	s.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": stopMsg["key"]}, http.StatusNoContent, nil)
 	stopped := stopSt.toEnd(t)
 	keepGate.Release()
 	kept := keepSt.toEnd(t)
@@ -122,7 +122,7 @@ func stopOneOfTwo(t *testing.T, s *proc, preset string, up *fakeoai.Server, left
 				Kind string `json:"kind"`
 			} `json:"outcome"`
 		}
-		s.call(http.MethodGet, "/runs/"+run, nil, http.StatusOK, &r)
+		s.call(http.MethodGet, "/api/runs/"+run, nil, http.StatusOK, &r)
 		return r.Outcome.Kind
 	}
 	if got, other := outcome(sa.Run), outcome(ka.Run); got != "stopped" || other == "stopped" {

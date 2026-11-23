@@ -6,40 +6,42 @@ import {
 } from './conversationTree'
 import type { LiveRunStatus } from './conversationMapLayout'
 import { conversationWorkGroups } from './conversationWorkGroups'
-import type { BranchActivity, SessionMessage } from '@/shared/types'
+import type { BranchActivity, NativeMessageRow } from '@/shared/types'
+import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
+
 const row = (
-  id: number,
-  parent_id?: number,
-  role: SessionMessage['role'] = 'assistant'
-): SessionMessage => ({
-  id,
-  parent_id,
-  role,
-  content: String(id),
-  created_at: `2026-09-24T00:00:${String(id).padStart(2, '0')}Z`,
-})
+  no: number,
+  parentNo = 0,
+  role: 'user' | 'assistant' | 'tool' = 'assistant',
+  branchId = 'b1'
+): NativeMessageRow =>
+  nativeRow({
+    no,
+    parent_no: parentNo,
+    branch_id: branchId,
+    role,
+    text: String(no),
+    created_at: `2026-09-24T00:00:${String(no).padStart(2, '0')}Z`,
+  })
+
 const options = { mergeTools: false }
+
 describe('persisted conversation tree', () => {
   it('discovers siblings recursively, deduplicates shared ancestors and preserves chronology', async () => {
-    const root = row(1, undefined, 'user')
-    const left = {
-      ...row(2, 1),
-      branch: {
+    const root = row(1, 0, 'user', 'left')
+    const left: NativeMessageRow = {
+      ...row(2, 1, 'assistant', 'left'),
+      siblings: {
         current: 1,
         total: 2,
         options: [
-          { message_id: 2, session_id: 'left' },
-          { message_id: 3, session_id: 'right' },
+          { no: 2, branch_id: 'left' },
+          { no: 3, branch_id: 'right' },
         ],
       },
     }
     const fetch = vi.fn(async () => ({
-      messages: [
-        { ...root, session: 'left' },
-        { ...left, session: 'left' },
-        { ...row(3, 1), session: 'right' },
-        { ...row(4, 2, 'user'), session: 'left' },
-      ],
+      messages: [root, left, row(3, 1, 'assistant', 'right'), row(4, 2, 'user', 'left')],
     }))
     const tree = await loadConversationTree('tree', 'left', fetch, options)
     expect(fetch).toHaveBeenCalledTimes(1)
@@ -54,16 +56,25 @@ describe('persisted conversation tree', () => {
     expect(tree.targets['tree-3']).toMatchObject({ sessionId: 'right', anchor: 3, branch: false })
     expect(tree.targets['tree-2']!.messages.map((m) => m.dbId)).toEqual([1, 2])
   })
+
   it('folds tool bubbles into the answer without losing tool results or its persisted anchor', async () => {
-    const raw: SessionMessage[] = [
-      row(1, undefined, 'user'),
-      {
-        ...row(2, 1),
-        content: '',
-        tool_calls: [{ id: 'call', type: 'function', function: { name: 'Read', arguments: '{}' } }],
-      },
-      { ...row(3, 2, 'tool'), tool_call_id: 'call' },
-      row(4, 3),
+    const raw: NativeMessageRow[] = [
+      row(1, 0, 'user', 's'),
+      nativeRow({
+        no: 2,
+        parent_no: 1,
+        branch_id: 's',
+        role: 'assistant',
+        parts: [{ t: 'tool_call', call: 'call', name: 'Read', args: '{}' }],
+        created_at: '2026-09-24T00:00:02Z',
+      }),
+      nativeToolResultRow('call', '3', {
+        no: 3,
+        parent_no: 2,
+        branch_id: 's',
+        created_at: '2026-09-24T00:00:03Z',
+      }),
+      row(4, 3, 'assistant', 's'),
     ]
     const tree = await loadConversationTree('tree', 's', async () => ({ messages: raw }), options)
     expect(tree.nodes.map((n) => n.id)).toEqual(['tree-1', 'tree-4'])
@@ -78,6 +89,7 @@ describe('persisted conversation tree', () => {
     expect(merged.nodes).toHaveLength(2)
     expect(merged.targets['tree-tool-call']).toMatchObject({ anchor: 4, branch: false })
   })
+
   it('rejects incomplete trees instead of silently dropping a failed branch', async () => {
     await expect(
       loadConversationTree(
@@ -93,9 +105,13 @@ describe('persisted conversation tree', () => {
 })
 
 it('discovers cross-role siblings in a single flat snapshot', async () => {
-  const raw = [row(1, undefined, 'user'), row(2, 1), row(3, 2), row(4, 2, 'user'), row(5, 4)].map(
-    (r) => ({ ...r, session: r.id! <= 3 ? 'original' : 'fork' })
-  )
+  const raw = [
+    row(1, 0, 'user', 'original'),
+    row(2, 1, 'assistant', 'original'),
+    row(3, 2, 'assistant', 'original'),
+    row(4, 2, 'user', 'fork'),
+    row(5, 4, 'assistant', 'fork'),
+  ]
   const tree = await loadConversationTree('tree', 'fork', async () => ({ messages: raw }), options)
   expect(tree.nodes.map((n) => n.id)).toEqual(['tree-1', 'tree-2', 'tree-3', 'tree-4', 'tree-5'])
   expect(tree.targets['tree-3']!.messages.map((m) => m.dbId)).toEqual([1, 2, 3])
@@ -127,10 +143,10 @@ describe('live run placeholders', () => {
     }) as BranchActivity
   // main: 1 (user) → 2; retry: a sibling reply to 1; fork: 1 → 4 (user).
   const rows = [
-    { ...row(1, undefined, 'user'), session: 'main' },
-    { ...row(2, 1), session: 'main' },
-    { ...row(3, 1), session: 'retry' },
-    { ...row(4, 1, 'user'), session: 'fork' },
+    row(1, 0, 'user', 'main'),
+    row(2, 1, 'assistant', 'main'),
+    row(3, 1, 'assistant', 'retry'),
+    row(4, 1, 'user', 'fork'),
   ]
   const tree = () => buildConversationTree('tree', 'main', rows, options)
 
@@ -212,7 +228,7 @@ describe('live run placeholders', () => {
 
   it('stays its own map node, never folded into the replies before it', () => {
     // 2 → 5 are consecutive replies of one turn: the map folds them into one card.
-    const turn = [...rows.slice(0, 2), { ...row(5, 2), session: 'main' }]
+    const turn = [...rows.slice(0, 2), row(5, 2, 'assistant', 'main')]
     const persisted = buildConversationTree('tree', 'main', turn, options)
     const live = addLiveRunPlaceholders(persisted, [activity('main', 'r1')], 'tree')
     const grouped = conversationWorkGroups(live.nodes, 'live:main:r1')

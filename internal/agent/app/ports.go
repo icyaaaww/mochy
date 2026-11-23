@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"slices"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -15,11 +16,14 @@ import (
 // unique. Create returns the existing row for the same id and Spec,
 // ErrConflict for the same id with another Spec, ErrNameTaken on a name
 // clash. A failed version CAS is ErrConflict; a missing row ErrPresetNotFound.
+// ListAt reads owner's presets in list order on the caller's snapshot without
+// opening a new transaction.
 type Presets interface {
 	Get(ctx context.Context, owner kernel.OwnerID, id domain.PresetID) (domain.Preset, error)
 	List(ctx context.Context, owner kernel.OwnerID) ([]domain.Preset, error)
+	ListAt(sn store.Snapshot, owner kernel.OwnerID) ([]domain.Preset, error)
 	Create(ctx context.Context, p domain.Preset) (domain.Preset, error)
-	Save(ctx context.Context, p domain.Preset, expectedVersion int64) error
+	Save(ctx context.Context, p domain.Preset, expectedVersion int64) (domain.Preset, error)
 	Delete(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64) error
 }
 
@@ -67,7 +71,7 @@ type Drafts interface {
 // Promotions writes a preset and deletes the draft in one transaction; any
 // failed CAS rolls both back with ErrConflict.
 type Promotions interface {
-	Promote(ctx context.Context, updated domain.Preset, baseVersion int64, owner kernel.OwnerID, tree kernel.TreeID, draftVersion int64) error
+	Promote(ctx context.Context, updated domain.Preset, baseVersion int64, owner kernel.OwnerID, tree kernel.TreeID, draftVersion int64) (domain.Preset, error)
 	SaveAs(ctx context.Context, created domain.Preset, owner kernel.OwnerID, tree kernel.TreeID, draftVersion int64) (domain.Preset, error)
 }
 
@@ -76,20 +80,41 @@ type Promotions interface {
 // where the skill's directory lives for the model to resolve relative paths
 // against, and Resources its files under scripts/, references/ and assets/
 // relative to it; both are empty when the source has no such directory.
+//
+// Parsed, when non-nil, carries the cached parsed Skill so catalog reads
+// avoid repeated YAML parsing. LoadResources, when non-nil, enumerates
+// resource files lazily on activation or detail reads instead of during
+// routine catalog scans.
 type SkillFile struct {
-	Name      domain.SkillName
-	Content   []byte
-	BasePath  string
-	Resources []string
+	Name          domain.SkillName
+	Content       []byte
+	BasePath      string
+	Resources     []string
+	Parsed        *domain.Skill
+	LoadResources func() []string
 }
 
-// GlobalSkills is scanned once at startup and immutable afterwards.
+// ResolveResources returns the skill's resource file paths relative to
+// BasePath, calling LoadResources on demand when Resources was not eagerly
+// populated.
+func (f SkillFile) ResolveResources() []string {
+	if len(f.Resources) > 0 {
+		return slices.Clone(f.Resources)
+	}
+	if f.LoadResources != nil {
+		return f.LoadResources()
+	}
+	return nil
+}
+
+// GlobalSkills lists the deployment's local skill directories.
 type GlobalSkills interface {
 	List() []SkillFile
 }
 
 // UserSkills lists the current content of the owner's skills/ files; of
-// two declaring one name, the later in the listing is the skill.
+// two declaring one name, the later in the listing is the skill. A nil
+// UserSkills is treated as an empty catalog with zero I/O.
 type UserSkills interface {
 	List(ctx context.Context, owner kernel.OwnerID) ([]SkillFile, error)
 }

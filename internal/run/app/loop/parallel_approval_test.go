@@ -10,9 +10,6 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	envapp "github.com/mochyai/mochy/internal/environment/app"
-	envdomain "github.com/mochyai/mochy/internal/environment/domain"
-	"github.com/mochyai/mochy/internal/execenv"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -21,11 +18,11 @@ import (
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
-// The mount approvals of one round's parallel calls, with the inbox and the
-// settlements the server uses: one card at a time, a decision shared by
-// the calls of the same machine, the next machine asked only once the
-// previous call's result is committed; one answer per card always lets the
-// run end.
+// The mount approvals use_environment asks for in one round's parallel
+// calls, with the inbox and the settlements the server uses: one card at a
+// time, a decision shared by the calls of the same machine, the next
+// machine asked only once the previous call's result is committed; one
+// answer per card always lets the run end.
 
 var principal = kernel.Principal{Owner: "o1"}
 
@@ -36,30 +33,20 @@ type approvals struct{ *harness }
 func withApprovals(h *harness) approvals {
 	h.ports = func(p *app.Ports) {
 		p.Settlements = app.Settlements{Inbox: h.mem.d.Stores.Inbox, Exec: h.mem.d.Exec}
-		p.Worlds = mountWorld{h}
 	}
 	return approvals{h}
-}
-
-// mountWorld is environment's ResolveWorld for a branch without focus
-// whose owner has paired machine m1 only: the mount waits for the latest
-// approval of m1 on the branch to be granted.
-type mountWorld struct{ h *harness }
-
-func (w mountWorld) Do(ctx context.Context, b kernel.BranchID) (execenv.World, error) {
-	_, st, err := w.h.mem.d.Stores.Questions().LatestApproval(ctx, "o1", b, "m1")
-	if err != nil || st.Status == inboxdomain.ApprovalApproved {
-		return nil, err
-	}
-	return nil, &envapp.ErrAwaitingApproval{Subject: envdomain.ApprovalSubject{Owner: "o1", Branch: b, Machine: "m1"}}
 }
 
 // cards are the run's approval cards the user sees now.
 func (h approvals) cards() []inboxdomain.Question {
 	h.t.Helper()
-	qs, err := h.mem.d.Stores.Questions().PendingUnder(h.t.Context(), principal, "r1")
+	ws, err := h.mem.d.Stores.Questions().PendingUnder(h.t.Context(), principal, "r1")
 	if err != nil {
 		h.t.Fatal(err)
+	}
+	qs := make([]inboxdomain.Question, len(ws))
+	for i, w := range ws {
+		qs[i] = w.Question
 	}
 	return qs
 }
@@ -99,7 +86,7 @@ func (h approvals) answerOnSight(allow bool) {
 			return err
 		}
 		answered = true
-		_, err = h.mem.d.Stores.Questions().Answer(context.Background(), principal, qs[0].ID(), verdict(allow))
+		_, err = h.mem.d.Stores.Questions().Answer(context.Background(), principal, qs[0].Question.ID(), verdict(allow))
 		return err
 	})
 }
@@ -113,47 +100,6 @@ func (h approvals) toolResults() map[string][]string {
 		}
 	}
 	return out
-}
-
-// Port of TestMountApprovalSameMachineCallsShareOneDecision,
-// TestMountApprovalIntegration_SameMachineSharesDecisionAfterRestart and
-// TestQuestionApprovalSiblingSharesEarlyDecision: two calls of one round
-// that need the same machine show one card, whether the user answers it
-// after both asked or while the second is asking; the one answer lets both
-// run (or refuses both), each result once.
-func TestParallelCallsShareOneMountApproval(t *testing.T) {
-	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-		for _, early := range []bool{false, true} {
-			for _, allow := range []bool{true, false} {
-				name := map[bool]string{false: "answered after both asked", true: "answered while the second asks"}[early] +
-					map[bool]string{true: "/allow", false: "/deny"}[allow]
-				t.Run(name, func(t *testing.T) {
-					h := withApprovals(newHarness(t, turn{calls: []schema.ToolCall{call("a", "write", "{}"), call("b", "write", "{}")},
-						stop: "tool_calls"}))
-					h.tool("write", worldly, reply("written"))
-					if early {
-						h.answerOnSight(allow)
-					}
-					h.mustDrive(app.Parked)
-					if !early {
-						h.answer(allow)
-					} else if n := len(h.cards()); n != 0 {
-						t.Fatalf("%d cards after the one answer, want none: the second call shares the decision", n)
-					}
-					h.model.turns = []turn{{text: "done", stop: "stop"}}
-					h.mustDrive(app.Ended)
-					got := h.toolResults()
-					if len(got["a"]) != 1 || !slices.Equal(got["a"], got["b"]) {
-						t.Fatalf("results %v, want each call one and the same result", got)
-					}
-					if ran := h.execCount("write"); allow && (ran != 2 || got["a"][0] != "written") || !allow && ran != 0 {
-						t.Fatalf("write ran %d times, results %v", ran, got)
-					}
-				})
-			}
-		}
-	})
 }
 
 // Port of TestMountApprovalIntegration_RecoversAfterMountBeforeResult for

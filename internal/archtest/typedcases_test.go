@@ -11,7 +11,7 @@ import (
 // them, each holding one case of the typed rules.
 var typedFixture = map[string]string{
 	"go.mod": "module example.com/m\n\ngo 1.25\n",
-	// conversation (L2) declares; run (L7) implements upward.
+	// conversation (L3) declares; run (L7) implements upward.
 	"internal/conversation/app/ports.go": `package app
 
 type Ranker interface{ Rank(tree string) (string, error) }
@@ -142,7 +142,7 @@ func TestTypedRules(t *testing.T) {
 		rule      string
 		got, want []string
 	}{
-		{"upward", up, []string{"upward: run/app.ranker (L7) implements conversation/app.Ranker (L2)"}},
+		{"upward", up, []string{"upward: run/app.ranker (L7) implements conversation/app.Ranker (L3)"}},
 		{"data-only", dataOnly(is), []string{"data-only: run/app.Work is implemented outside its context only by work/data.Store"}},
 		{"adapter", adapters(is), []string{"adapter: host/wire.remover implements conversation/app.Deleter",
 			"adapter: host/wire.rows implements host/compat/kit.Rows over conversation/data"}},

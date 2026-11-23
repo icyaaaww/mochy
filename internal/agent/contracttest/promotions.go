@@ -43,12 +43,17 @@ func promote(t *testing.T, p Ports) {
 	base := create(t, p, newPreset(t, owner, "base", agentSpec("Base")))
 	d := draftOn(t, p, base, tree, agentSpec("Promoted"))
 	up := promoted(t, d, base)
-	must(t, "Promote", p.Promotions.Promote(ctx, up, base.Version(), owner, tree, d.Version()))
+	stored, err := p.Promotions.Promote(ctx, up, base.Version(), owner, tree, d.Version())
+	must(t, "Promote", err)
+	if !reflect.DeepEqual(stored.Snapshot(), up.Snapshot()) {
+		t.Fatalf("Promote returned %+v, want %+v", stored.Snapshot(), up.Snapshot())
+	}
 	wantPreset(t, p, up)
 	if getDraft(t, p, owner, tree) != nil {
 		t.Fatal("draft remains after Promote")
 	}
-	wantErr(t, "retry", p.Promotions.Promote(ctx, up, base.Version(), owner, tree, d.Version()), domain.ErrDraftNotFound)
+	_, err = p.Promotions.Promote(ctx, up, base.Version(), owner, tree, d.Version())
+	wantErr(t, "retry", err, domain.ErrDraftNotFound)
 }
 
 // promoteConflict: a stale base or draft version rolls both writes back.
@@ -58,8 +63,10 @@ func promoteConflict(t *testing.T, p Ports) {
 	base := create(t, p, newPreset(t, owner, "base", agentSpec("Base")))
 	d := draftOn(t, p, base, tree, agentSpec("Promoted"))
 	up := promoted(t, d, base)
-	wantErr(t, "stale draft", p.Promotions.Promote(ctx, up, base.Version(), owner, tree, d.Version()+1), domain.ErrConflict)
-	wantErr(t, "stale base", p.Promotions.Promote(ctx, up, base.Version()+1, owner, tree, d.Version()), domain.ErrConflict)
+	_, err := p.Promotions.Promote(ctx, up, base.Version(), owner, tree, d.Version()+1)
+	wantErr(t, "stale draft", err, domain.ErrConflict)
+	_, err = p.Promotions.Promote(ctx, up, base.Version()+1, owner, tree, d.Version())
+	wantErr(t, "stale base", err, domain.ErrConflict)
 	wantPreset(t, p, base)
 	if getDraft(t, p, owner, tree) == nil {
 		t.Fatal("draft deleted by a failed Promote")
@@ -75,7 +82,8 @@ func promoteNameTaken(t *testing.T, p Ports) {
 	create(t, p, newPreset(t, owner, "taken", chatSpec("Taken")))
 	d := draftOn(t, p, base, tree, agentSpec("Taken"))
 	up := promoted(t, d, base)
-	wantErr(t, "Promote", p.Promotions.Promote(ctx, up, base.Version(), owner, tree, d.Version()), domain.ErrNameTaken)
+	_, err := p.Promotions.Promote(ctx, up, base.Version(), owner, tree, d.Version())
+	wantErr(t, "Promote", err, domain.ErrNameTaken)
 	wantPreset(t, p, base)
 	if getDraft(t, p, owner, tree) == nil {
 		t.Fatal("draft deleted by a failed Promote")

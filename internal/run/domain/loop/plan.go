@@ -2,26 +2,67 @@ package loop
 
 import (
 	"slices"
+	"strings"
 
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
-// PlanNode is what the plan needs of one path node: Run is its origin;
-// Notices marks an injection that delivered file notices; HasText a
-// non-blank text; Calls the wire ids of an assistant's calls, in order;
-// Answers the call a tool result answers.
+// PlanNode is what the plan needs of one path node: EmptyInjection marks an
+// injection node carrying structured metadata only (empty Parts, such as an
+// empty-prose ContextEpoch or SetInstructions-only ContextDelta) that must be
+// skipped rather than emitted as an empty user message; HasText marks
+// non-blank text; Calls are the wire ids of an assistant's calls in order;
+// Answers is the call a tool result answers.
 type PlanNode struct {
-	ID         kernel.NodeID
-	Role       wire.Role
-	Run        kernel.RunID
-	Incomplete bool
-	Superseded bool
-	Notices    bool
-	HasText    bool
-	Calls      []string
-	Answers    string
+	ID             kernel.NodeID
+	Role           wire.Role
+	Incomplete     bool
+	Superseded     bool
+	EmptyInjection bool
+	HasText        bool
+	Calls          []string
+	Answers        string
+}
+
+// PlanNodeOf projects a committed wire.Node into a PlanNode without eino.
+// HasText matches the text Content that msg.FromWire exposes on a message.
+func PlanNodeOf(n wire.Node) PlanNode {
+	p := PlanNode{
+		ID:             n.ID,
+		Role:           n.Role,
+		Incomplete:     n.Incomplete,
+		Superseded:     n.Superseded,
+		EmptyInjection: n.Role == wire.RoleInjection && len(n.Parts) == 0,
+	}
+	switch n.Role {
+	case wire.RoleAssistant:
+		var body wire.Parts
+		for _, part := range n.Parts {
+			switch v := part.(type) {
+			case wire.ToolCall:
+				p.Calls = append(p.Calls, v.CallID)
+			case wire.Text, wire.Reasoning, wire.Image:
+				body = append(body, part)
+			}
+		}
+		if _, text, ok := wire.SimpleAssistantBody(body); ok {
+			p.HasText = strings.TrimSpace(text) != ""
+		}
+	case wire.RoleTool:
+		if r, ok := n.Result(); ok {
+			p.Answers = r.CallID
+			p.HasText = strings.TrimSpace(r.Content) != ""
+		}
+	case wire.RoleUser, wire.RoleInjection:
+		if len(n.Parts) == 1 {
+			if t, ok := n.Parts[0].(wire.Text); ok {
+				p.HasText = strings.TrimSpace(t.Text) != ""
+			}
+		}
+	}
+	return p
 }
 
 // ContextPlan is what one request shows the model: the summary of Segment

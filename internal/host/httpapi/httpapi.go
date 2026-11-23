@@ -1,9 +1,10 @@
 // Package httpapi is the host's HTTP entry: the unauthenticated probes,
-// /capabilities, every context handler behind the identity middleware,
-// the old frontend's API under /api/ (with /api/health, /api/blob/,
-// /api/signed/ and the identity provider's /api/auth/ and account routes),
+// /capabilities, everything under /api/ (public /api/health and
+// /api/capabilities, /api/blob/, /api/signed/, the identity provider's
+// /api/auth/ and account routes, /api/machine/, every native context handler
+// behind identity middleware, and the compatibility API under /api/v1/),
 // and the frontend files for every other GET. A bare /auth/ path is not a
-// route: the old frontend reaches login only under /api/.
+// route: login is reached only under /api/.
 package httpapi
 
 import (
@@ -15,14 +16,6 @@ import (
 	"github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/identity"
 )
-
-// Mount is one context handler. Pattern is a ServeMux pattern; Stream
-// selects the SSE/WS middleware.
-type Mount struct {
-	Pattern string
-	Handler http.Handler
-	Stream  bool
-}
 
 // Config is what wire hands the entry. Rest and Stream are
 // identity/httpmw.Middleware and StreamMiddleware.
@@ -41,10 +34,16 @@ type Config struct {
 	// Signed is mounted unauthenticated at app.SignedPath, unstripped: its
 	// routes check the grant each request carries.
 	Signed http.Handler
-	Mounts []Mount
-	// API is the old frontend's contract (host/compat), served under /api/
-	// with the prefix stripped: streaming and WebSocket routes behind Stream,
-	// the rest behind Rest; nil leaves /api/ to the mounts.
+	// NativeRest holds the native context REST routes, served under /api/ with
+	// the prefix stripped and behind Rest.
+	NativeRest *http.ServeMux
+	// NativeStream holds the native context SSE/WebSocket routes, served under
+	// /api/ with the prefix stripped and behind drainedAt+Stream (method
+	// mismatches answer 405 behind Rest).
+	NativeStream *http.ServeMux
+	// API is the old frontend's contract (host/compat), served under /api/v1/
+	// with /api stripped: streaming and WebSocket routes behind Stream, the
+	// rest behind Rest; nil omits the compatibility routes.
 	API http.Handler
 	// Daemon is machine's pairing routes and daemon WebSocket, served at
 	// /api/machine/ with /api stripped and without Rest: a daemon has no
@@ -76,24 +75,19 @@ func New(c Config) http.Handler {
 		writeJSON(w, code, map[string]any{"ready": r.Ready, "state": r.State, "store_alive": r.StoreAlive,
 			"schema_ahead": r.SchemaAhead})
 	})
-	mux.HandleFunc("GET /capabilities", func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("/capabilities", cors(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		writeJSON(w, http.StatusOK, capsView(c.Caps()))
-	})
+	})))
 	// Login routes are served under /api/auth/ (apiMux). A bare /auth/
 	// path is 404 rather than the SPA fallback, as it was in the old
 	// system, which served pages only under /api/.
 	mux.Handle("/auth/", http.NotFoundHandler())
 	mux.Handle("/auth", http.NotFoundHandler())
-	for _, m := range c.Mounts {
-		mw := c.Rest
-		if m.Stream {
-			mw = func(h http.Handler) http.Handler { return drainedAt(c.Drain, c.Stream(h)) }
-		}
-		mux.Handle(m.Pattern, mw(m.Handler))
-	}
-	if c.API != nil {
-		mux.Handle("/api/", cors(drained(c.Drain, apiMux(c))))
-	}
+	mux.Handle("/api/", cors(drained(c.Drain, apiMux(c))))
 	return withFrontend(mux, frontend(c.Frontend, c.Identity))
 }
 
@@ -103,6 +97,7 @@ type caps struct {
 	Sandboxes     []string `json:"sandboxes"`
 	WebSearch     bool     `json:"web_search"`
 	BlobPublicURL bool     `json:"blob_public_url"`
+	CloudSpace    bool     `json:"cloud_space"`
 }
 
 func capsView(c domain.Capabilities) caps {
@@ -111,7 +106,7 @@ func capsView(c domain.Capabilities) caps {
 		sb = append(sb, string(s))
 	}
 	return caps{Form: string(c.Form), Identity: c.Identity, Sandboxes: sb,
-		WebSearch: c.WebSearch, BlobPublicURL: c.BlobPublicURL}
+		WebSearch: c.WebSearch, BlobPublicURL: c.BlobPublicURL, CloudSpace: c.CloudSpace}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

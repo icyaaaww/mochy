@@ -1,0 +1,309 @@
+package loop
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/mochyai/mochy/internal/msg/wire"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
+)
+
+const ambientContextNote = "This is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request."
+
+var reSystemReminderTag = regexp.MustCompile(`(?i)<(\s*(?:/\s*)?system-reminder\b)`)
+
+// WrapSystemReminder wraps non-empty ambient context or notice text in
+// <system-reminder> tags, escaping any embedded system-reminder tags so
+// user- or file-controlled content cannot close or spoof the wrapper.
+func WrapSystemReminder(body string) string {
+	if body == "" {
+		return ""
+	}
+	return "<system-reminder>\n" + reSystemReminderTag.ReplaceAllString(body, "&lt;$1") + "\n</system-reminder>"
+}
+
+func textParts(s string) wire.Parts {
+	if s == "" {
+		return nil
+	}
+	return wire.Parts{wire.Text{Text: s}}
+}
+
+// HasActiveCloudSurface reports whether snaps includes Read or any dedicated
+// cloud-space tool.
+func HasActiveCloudSurface(snaps []wire.ToolSnapshot) bool {
+	for _, s := range snaps {
+		if s.Name == toolsdomain.ToolRead || toolsdomain.IsCloudTool(s.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasActiveCloudSurface(active map[string]bool) bool {
+	if active[toolsdomain.ToolRead] {
+		return true
+	}
+	for name := range active {
+		if toolsdomain.IsCloudTool(name) {
+			return true
+		}
+	}
+	return false
+}
+
+func renderWebMonth(month string) string {
+	return fmt.Sprintf(
+		"Current month/year for time-sensitive web searches: %s. Use this year when searching for recent information, documentation, or current events.",
+		month,
+	)
+}
+
+// renderEpochText renders the frozen model-visible prose of a ContextEpoch.
+// Returns "" when no section applies so Node.Parts stays nil and CompileContext
+// skips emitting an empty user message.
+func renderEpochText(ep wire.ContextEpoch, recovered []PlannedRecoveredSkill, omitted []string, prevCS wire.CloudSpaceState, readActive, cloudActive bool) string {
+	var sections []string
+	if s := renderSkillsCatalog(ep.Env.Skills); s != "" {
+		sections = append(sections, s)
+	}
+	if s := renderRecoveredSkills(recovered, omitted); s != "" {
+		sections = append(sections, s)
+	}
+	if s := renderAgentsCatalog(ep.Env.SavedAgents); s != "" {
+		sections = append(sections, s)
+	}
+	if s := renderEpochCloudSpace(ep.Env.CloudSpace, prevCS, readActive, cloudActive); s != "" {
+		sections = append(sections, s)
+	}
+	if ep.Env.WebMonth != "" {
+		sections = append(sections, renderWebMonth(ep.Env.WebMonth))
+	}
+	if len(ep.DisabledTools) > 0 {
+		sections = append(sections, fmt.Sprintf(
+			"The following declared tools are currently disabled or unavailable and must not be called: %s.",
+			strings.Join(ep.DisabledTools, ", "),
+		))
+	}
+	if ep.Reason == wire.EpochReasonCompatVersion {
+		sections = append(sections, "Tool schemas have been updated for this session; follow the current tool parameter definitions.")
+	}
+	if len(sections) == 0 {
+		return ""
+	}
+	sections = append(sections, ambientContextNote)
+	return WrapSystemReminder(strings.Join(sections, "\n\n"))
+}
+
+// renderDeltaText renders the frozen model-visible prose of a ContextDelta.
+// When only SetInstructions changed (or no user-facing delta section applies),
+// "" is returned so Node.Parts stays nil and CompileContext skips emitting an
+// empty message.
+func renderDeltaText(d wire.ContextDelta, prevCS wire.CloudSpaceState, readActive, needReadCloudHint bool) string {
+	var sections []string
+	if len(d.AddTools) > 0 {
+		names := make([]string, len(d.AddTools))
+		for i, ref := range d.AddTools {
+			names[i] = ref.Name
+		}
+		sections = append(sections, fmt.Sprintf("Added tools now available: %s.", strings.Join(names, ", ")))
+	}
+	if len(d.DisableTools) > 0 {
+		sections = append(sections, fmt.Sprintf(
+			"The following tools are now disabled or unavailable and must not be called: %s.",
+			strings.Join(d.DisableTools, ", "),
+		))
+	}
+	if len(d.EnableTools) > 0 {
+		sections = append(sections, fmt.Sprintf(
+			"The following tools are now enabled and available again: %s.",
+			strings.Join(d.EnableTools, ", "),
+		))
+	}
+	if s := renderSkillsDelta(d.SkillsAdded, d.SkillsUpdated, d.SkillsRemoved); s != "" {
+		sections = append(sections, s)
+	}
+	if s := renderAgentsDelta(d.AgentsAdded, d.AgentsUpdated, d.AgentsRemoved); s != "" {
+		sections = append(sections, s)
+	}
+	if d.CloudSpace != nil {
+		if s := renderCloudSpaceDelta(*d.CloudSpace, prevCS, readActive); s != "" {
+			sections = append(sections, s)
+		}
+	} else if needReadCloudHint {
+		sections = append(sections, "Cloud space: a file_path starting with files:// in Read reads from the user's cloud space.")
+	}
+	if d.WebMonth != "" {
+		sections = append(sections, renderWebMonth(d.WebMonth))
+	}
+	if len(sections) == 0 {
+		return ""
+	}
+	sections = append(sections, ambientContextNote)
+	return WrapSystemReminder(strings.Join(sections, "\n\n"))
+}
+
+func renderSkillsCatalog(skills []wire.SkillSummary) string {
+	if len(skills) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<available_skills>\n")
+	for _, s := range skills {
+		fmt.Fprintf(&b, "  <skill>\n    <name>%s</name>\n    <description>%s</description>\n  </skill>\n",
+			xmlEscape(s.Name), xmlEscape(s.Description))
+	}
+	b.WriteString("</available_skills>\n\n" +
+		"The skills listed above provide specialized instructions for specific tasks.\n" +
+		"When a task matches a skill's description, call the activate_skill tool\n" +
+		"with the skill's name to load its full instructions.\n" +
+		"When a skill references relative paths, resolve them against the skill's\n" +
+		"directory and use absolute paths in tool calls.")
+	return b.String()
+}
+
+func renderSkillsDelta(added, updated []wire.SkillSummary, removed []string) string {
+	if len(added) == 0 && len(updated) == 0 && len(removed) == 0 {
+		return ""
+	}
+	var parts []string
+	if len(added) > 0 {
+		var b strings.Builder
+		b.WriteString("Skills added (call activate_skill with the skill name to load full instructions):")
+		for _, s := range added {
+			fmt.Fprintf(&b, "\n- %s: %s", s.Name, s.Description)
+		}
+		parts = append(parts, b.String())
+	}
+	if len(updated) > 0 {
+		var b strings.Builder
+		b.WriteString("Skills updated (instructions may have changed; re-call activate_skill if you need the latest full instructions):")
+		for _, s := range updated {
+			fmt.Fprintf(&b, "\n- %s: %s", s.Name, s.Description)
+		}
+		parts = append(parts, b.String())
+	}
+	if len(removed) > 0 {
+		parts = append(parts, fmt.Sprintf("Skills removed (no longer available): %s.", strings.Join(removed, ", ")))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func renderRecoveredSkills(recovered []PlannedRecoveredSkill, omitted []string) string {
+	if len(recovered) == 0 && len(omitted) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	if len(recovered) > 0 {
+		b.WriteString("The following skills were already loaded before the conversation was compacted. Re-injecting them here is for reference only and is NOT a new skill invocation.\n\n")
+		b.WriteString("IMPORTANT: Do NOT treat this reminder as a trigger to re-run these skills or repeat one-time setup steps already completed in the summary or history. Continue any remaining work for the current request and keep applying their ongoing guidelines where relevant.\n\n")
+		for i, s := range recovered {
+			if i > 0 {
+				b.WriteString("\n\n---\n\n")
+			}
+			fmt.Fprintf(&b, "### Skill: %s\n", s.Name)
+			if s.BasePath != "" {
+				fmt.Fprintf(&b, "Path: %s\n", s.BasePath)
+			}
+			b.WriteString("\n")
+			b.WriteString(s.Content)
+		}
+	}
+	if len(omitted) > 0 {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		fmt.Fprintf(&b, "Previously invoked skills omitted due to recovery budget (call activate_skill to reload): %s.", strings.Join(omitted, ", "))
+	}
+	return b.String()
+}
+
+func renderAgentsCatalog(agents []wire.PresetSummary) string {
+	if len(agents) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Saved agents (agent_id: name: description):")
+	for _, a := range agents {
+		fmt.Fprintf(&b, "\n- %s: %s: %s", a.ID, a.Name, a.Description)
+	}
+	return b.String()
+}
+
+func renderAgentsDelta(added, updated []wire.PresetSummary, removed []string) string {
+	if len(added) == 0 && len(updated) == 0 && len(removed) == 0 {
+		return ""
+	}
+	var parts []string
+	if len(added) > 0 {
+		var b strings.Builder
+		b.WriteString("Saved agents added (agent_id: name: description):")
+		for _, a := range added {
+			fmt.Fprintf(&b, "\n- %s: %s: %s", a.ID, a.Name, a.Description)
+		}
+		parts = append(parts, b.String())
+	}
+	if len(updated) > 0 {
+		var b strings.Builder
+		b.WriteString("Saved agents updated (agent_id: name: description):")
+		for _, a := range updated {
+			fmt.Fprintf(&b, "\n- %s: %s: %s", a.ID, a.Name, a.Description)
+		}
+		parts = append(parts, b.String())
+	}
+	if len(removed) > 0 {
+		parts = append(parts, fmt.Sprintf("Saved agents removed: %s.", strings.Join(removed, ", ")))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func renderEpochCloudSpace(cur, prev wire.CloudSpaceState, readActive, cloudActive bool) string {
+	if !cloudActive {
+		return ""
+	}
+	if cur.Available {
+		if readActive {
+			base := "Cloud space: a file_path starting with files:// in Read reads from the user's cloud space."
+			if cloudSpaceSwitched(cur, prev) {
+				return base + " Note: the mounted cloud space has changed since earlier turns; prior files:// references belonged to another cloud space and may not exist or may differ here."
+			}
+			return base
+		}
+		if cloudSpaceSwitched(cur, prev) {
+			return "Cloud space: the mounted cloud space has changed since earlier turns; prior cloud space references belonged to another cloud space and may not exist or may differ here."
+		}
+		return ""
+	}
+	if prev.LastSpaceID != "" {
+		return "Cloud space is currently unavailable in this environment; files:// paths from earlier turns cannot be read."
+	}
+	return ""
+}
+
+func renderCloudSpaceDelta(next, prev wire.CloudSpaceState, readActive bool) string {
+	if !next.Available {
+		return "Cloud space update: the cloud space is currently unavailable; files:// paths from earlier turns cannot be read."
+	}
+	if cloudSpaceSwitched(next, prev) {
+		if readActive {
+			return "Cloud space update: the mounted cloud space has switched to a different cloud space. Prior files:// references belonged to another cloud space and may not exist or may differ here. A file_path starting with files:// in Read reads from the current cloud space."
+		}
+		return "Cloud space update: the mounted cloud space has switched to a different cloud space. Prior cloud space references belonged to another cloud space and may not exist or may differ here."
+	}
+	if !readActive {
+		return ""
+	}
+	if prev.LastSpaceID != "" && !prev.Available {
+		return "Cloud space update: the cloud space is available again; a file_path starting with files:// in Read reads from the user's cloud space."
+	}
+	return "Cloud space update: the cloud space is now available; a file_path starting with files:// in Read reads from the user's cloud space."
+}
+
+func cloudSpaceSwitched(cur, prev wire.CloudSpaceState) bool {
+	return cur.Available && cur.SpaceID != "" && prev.LastSpaceID != "" && cur.SpaceID != prev.LastSpaceID
+}
+
+func xmlEscape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+}

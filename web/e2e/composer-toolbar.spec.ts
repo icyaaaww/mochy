@@ -8,17 +8,18 @@ import { installAgentApi } from './fixtures/agent-api'
 
 async function open(page: Page) {
   await installAgentApi(page)
-  await page.route('**/api/v1/models', (r) =>
+  await page.route('**/api/models', (r) =>
     r.fulfill({
       json: [
         {
           id: 'model-a',
+          key: 'model-a',
           name: 'DeepSeek V4.1 Flash',
           description: '',
           position: 0,
-          provider_priority_enabled: false,
-          created_at: '2026-01-01T00:00:00Z',
-          updated_at: '2026-01-01T00:00:00Z',
+          version: 1,
+          priority: { enabled: false },
+          thinking_levels: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
         },
       ],
     })

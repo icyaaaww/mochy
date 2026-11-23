@@ -80,6 +80,17 @@ describe('conversation time and attribution', () => {
         message('b', '10:00:01', { model: 'alias', speakerModel: 'catalog' }),
       ])[1]
     ).toEqual([false, false])
+    const resolve = (id: string | undefined) => (id === 'mdl_1' ? 'claude-sonnet' : id)
+    expect(
+      conversationLabels(
+        [
+          { ...a, speakerModel: 'mdl_1' },
+          message('b', '10:00:01', { speakerModel: 'claude-sonnet' }),
+        ],
+        undefined,
+        resolve
+      )[1]?.hideLabel
+    ).toBe(true)
   })
 
   it.each([true, false])('a notice continues execution: %s', (continuesRun) => {

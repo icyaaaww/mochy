@@ -2,14 +2,18 @@
 // provides the implementation and the application shell registers it, so chat
 // does not depend on machines (which itself depends on chat's neighbours).
 export interface MachineMountHooks {
-  // machineId for the next run; undefined = keep the server-side mount.
-  pendingMount: (conversationId: string) => string | undefined
+  // Ensures the owner's default machine read has settled before a new
+  // conversation's first send reads pendingMount(..., true). Returns undefined
+  // when already settled so synchronous callers pay no microtask.
+  ensureDefaultLoaded?: () => Promise<void> | undefined
+  // machineId for the next run; undefined = keep the server-side mount. isNew
+  // is a conversation the server does not know yet, which starts on the
+  // owner's default machine.
+  pendingMount: (conversationId: string, isNew?: boolean) => string | undefined
   // The backend accepted a run carrying machineId.
   markSynced: (conversationId: string, machineId: string) => void
   // The server changed the mount during a run (machine_mount event).
   applyServerMount: (conversationId: string, machineId: string) => void
-  // A local_* conversation was promoted to its backend thread id.
-  moveMount: (fromId: string, toId: string) => void
 }
 
 let registered: MachineMountHooks | undefined

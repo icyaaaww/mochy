@@ -21,6 +21,9 @@ type Files interface {
 	// Presign declares one chat attachment and signs its PUT. The
 	// attachment commits when its key is first used.
 	Presign(ctx context.Context, owner kernel.OwnerID, d filesdomain.Declared) (filesapp.Presigned, error)
+	// PresignNamed reserves a named chat attachment without size or SHA-256
+	// and signs its PUT; it commits when its key is first used.
+	PresignNamed(ctx context.Context, owner kernel.OwnerID, dir, name, mediaType string) (filesapp.Presigned, error)
 	// Upload stores a whole upload as a new committed attachment.
 	Upload(ctx context.Context, r filesapp.UploadRequest) (filesapp.ObjectMeta, error)
 	// PutImage stores a chat image by content: the same bytes of one owner

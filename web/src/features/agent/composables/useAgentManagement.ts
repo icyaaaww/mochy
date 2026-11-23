@@ -48,13 +48,15 @@ export function useAgentManagement() {
   }
 
   const editAgent = async (id: string, req: UpdateAgentRequest) => {
-    const agent = await updateAgentApi(id, req)
+    const version = req.version ?? store.agents.find((a) => a.id === id)?.version
+    const agent = await updateAgentApi(id, version !== undefined ? { ...req, version } : req)
     store.upsertAgent(agent)
     return agent
   }
 
   const removeAgent = async (id: string) => {
-    await deleteAgentApi(id)
+    const version = store.agents.find((a) => a.id === id)?.version
+    await deleteAgentApi(id, version)
     store.removeAgent(id)
   }
 

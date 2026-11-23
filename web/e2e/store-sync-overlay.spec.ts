@@ -1,5 +1,12 @@
 import { expect, test, type Page } from './fixtures/cdp'
-import { activitySnapshot } from './fixtures/entries'
+import {
+  activitySnapshot,
+  activityStreamBody,
+  baseApiResponses,
+  branchMessages,
+  isApiRequest,
+  nativeUserRow,
+} from './fixtures/entries'
 
 // Refreshing re-syncs the model catalog; until it lands a blur covers settings, whose
 // edits it would overwrite. A conversation does not wait: its model selector shows it.
@@ -8,34 +15,45 @@ async function holdCatalogSync(page: Page) {
   const released = new Promise<void>((resolve) => {
     release = resolve
   })
-  await page.route('**/api/v1/**', async (route) => {
+  const snapshot = activitySnapshot({
+    id: 'tree-e2e-sync',
+    title: 'E2E sync conversation',
+    last_message: 'question',
+    created_at: '2026-08-04T00:00:00Z',
+    updated_at: '2026-08-04T00:00:01Z',
+  })
+  await page.route(isApiRequest, async (route) => {
     const { pathname } = new URL(route.request().url())
-    if (pathname === '/api/v1/models') {
+    if (pathname === '/api/models') {
       await released
       await route.fulfill({ json: [] })
       return
     }
     if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
-    if (pathname === '/api/v1/sessions/tree-e2e-sync/events') {
+    if (pathname === '/api/branches/tree-e2e-sync/events') {
       await route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
       return
     }
+    if (pathname === '/api/activity/stream') {
+      await route.fulfill({
+        contentType: 'text/event-stream',
+        body: activityStreamBody(snapshot),
+      })
+      return
+    }
     const responses: Record<string, unknown> = {
-      '/api/v1/sessions/activity': activitySnapshot({
-        id: 'tree-e2e-sync',
-        title: 'E2E sync conversation',
-        last_message: 'question',
-        created_at: '2026-08-04T00:00:00Z',
-        updated_at: '2026-08-04T00:00:01Z',
-      }),
-      '/api/v1/sessions/tree-e2e-sync': {
-        messages: [
-          { id: 1, role: 'user', content: 'question', created_at: '2026-08-04T00:00:00Z' },
-        ],
-      },
-      '/api/v1/providers': [],
-      '/api/v1/request-formats': { formats: [] },
-      '/api/v1/preferences': {},
+      ...baseApiResponses,
+      '/api/activity/list': snapshot,
+      '/api/branches/tree-e2e-sync/messages': branchMessages(
+        'tree-e2e-sync',
+        'tree_tree-e2e-sync',
+        [
+          nativeUserRow('tree-e2e-sync', 1, 'question', {
+            parentNo: 0,
+            createdAt: '2026-08-04T00:00:00Z',
+          }),
+        ]
+      ),
     }
     await route.fulfill({ json: responses[pathname] ?? {} })
   })

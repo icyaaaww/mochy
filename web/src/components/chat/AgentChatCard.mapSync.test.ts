@@ -7,6 +7,7 @@ import type { Conversation } from '@/features/chat/types'
 import type { SessionMessagesResponse, TreeActivity } from '@/shared/types'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { fetchConversationTree } from '@/features/chat/api/chatApi'
+import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/features/chat', () => ({
@@ -39,14 +40,16 @@ vi.mock('@/features/agent/composables/useAgentSession', () => ({
 const fetchTree = vi.mocked(fetchConversationTree)
 const conversation: Conversation = { id: 'child', title: 'Explore', updatedAt: 1, unreadCount: 0 }
 const persisted = (count: number): SessionMessagesResponse => ({
-  messages: Array.from({ length: count }, (_, i) => ({
-    id: i + 1,
-    parent_id: i ? i : undefined,
-    role: i % 2 ? 'assistant' : 'user',
-    content: `消息 ${i + 1}`,
-    session: 'child',
-    created_at: `2026-10-21T00:00:0${i}Z`,
-  })),
+  messages: Array.from({ length: count }, (_, i) =>
+    nativeRow({
+      no: i + 1,
+      parent_no: i,
+      role: i % 2 ? 'assistant' : 'user',
+      text: `消息 ${i + 1}`,
+      branch_id: 'child',
+      created_at: `2026-10-21T00:00:0${i}Z`,
+    })
+  ),
 })
 const activity = (version: number, running: boolean): TreeActivity => {
   const run = {

@@ -2,21 +2,23 @@ package loop
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
-	"strings"
+	"maps"
 	"sync"
 
+	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/agui"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
-	envapp "github.com/mochyai/mochy/internal/environment/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
 )
 
 // callInfo is what dispatching a committed call needs.
@@ -39,22 +41,19 @@ type attempt struct {
 	d    *Driver
 	spec AttemptSpec
 	in   DriveInput
-	box  Toolbox
 
-	// system are the instructors' instructions, fixed for the attempt.
-	system []string
-
-	mu         sync.Mutex
-	ref        domain.AttemptRef
-	nodes      []node
-	view       domain.AttemptView
-	head       kernel.Seq
-	cursor     kernel.Cursor
-	segment    *convdomain.SegmentView
-	calls      map[domain.CallKey]callInfo
-	byWire     map[string]domain.CallKey
-	dispatched map[domain.CallKey]bool
-	awaiting   map[domain.CallKey]*envapp.ErrAwaitingApproval
+	mu           sync.Mutex
+	ref          domain.AttemptRef
+	nodes        []node
+	view         domain.AttemptView
+	head         kernel.Seq
+	cursor       kernel.Cursor
+	segment      *convdomain.SegmentView
+	snapshots    map[string]wire.ToolSnapshot
+	activeTraits map[string]tool.Traits
+	calls        map[domain.CallKey]callInfo
+	byWire       map[string]domain.CallKey
+	dispatched   map[domain.CallKey]bool
 	// turns are the turns of the dispatched calls that may ask the user
 	// (queueAsks).
 	turns map[domain.CallKey]turn
@@ -69,10 +68,18 @@ type attempt struct {
 	lastFinish string
 	// emptyTurn: the last response held nothing and was not committed.
 	emptyTurn bool
-	// injected: the injectors were consulted for the run's first boundary;
-	// lead is what they gave, kept until a claim commits it.
-	injected bool
-	lead     []wire.Node
+	// todoChecked guards run-start contributors against duplicate evaluation
+	// when a boundary Tx retries on ErrInputsChanged; pendingContrib holds
+	// their un-committed nodes across that retry.
+	todoChecked    bool
+	pendingContrib []wire.Node
+	// prevPrefix tracks the previous compiled model request's Layer-1 rolling
+	// prefix state within this attempt for prefix-invariance verification.
+	prevPrefix *domain.PrefixState
+	// nextPlan stashes an already-compiled plan when BeforeModelRewriteState
+	// returns errToolsChanged so Drive rebuilds the agent without reconciling
+	// a second time.
+	nextPlan *domain.CompiledPlan
 	// lastRound is the run's last committed assistant node.
 	lastRound     kernel.NodeID
 	lastContentAt int64
@@ -91,16 +98,17 @@ type attempt struct {
 	got     []*schema.Message
 }
 
-func (d *Driver) newAttempt(in DriveInput, box Toolbox) *attempt {
-	return &attempt{d: d, spec: in.Spec, in: in, box: box,
-		view:       domain.AttemptView{Run: in.Spec.Run},
-		calls:      map[domain.CallKey]callInfo{},
-		byWire:     map[string]domain.CallKey{},
-		dispatched: map[domain.CallKey]bool{},
-		awaiting:   map[domain.CallKey]*envapp.ErrAwaitingApproval{},
-		turns:      map[domain.CallKey]turn{},
-		resumed:    map[domain.CallKey]domain.Settlement{},
-		execLeases: map[kernel.ExecID]kernel.LeaseRef{},
+func (d *Driver) newAttempt(in DriveInput) *attempt {
+	return &attempt{d: d, spec: in.Spec, in: in,
+		view:         domain.AttemptView{Run: in.Spec.Run},
+		snapshots:    map[string]wire.ToolSnapshot{},
+		activeTraits: map[string]tool.Traits{},
+		calls:        map[domain.CallKey]callInfo{},
+		byWire:       map[string]domain.CallKey{},
+		dispatched:   map[domain.CallKey]bool{},
+		turns:        map[domain.CallKey]turn{},
+		resumed:      map[domain.CallKey]domain.Settlement{},
+		execLeases:   map[kernel.ExecID]kernel.LeaseRef{},
 	}
 }
 
@@ -157,35 +165,95 @@ func (a *attempt) emit(ev ...agui.Event) {
 	}
 }
 
+// emitContextState sends the live context_state custom event after an Epoch
+// or SetInstructions Delta commits. Caller holds mu (or owns a alone).
+func (a *attempt) emitContextState(instructionsHash string) {
+	if instructionsHash == "" {
+		return
+	}
+	ev, err := agui.NewCustom(ContextStateName, ContextState{InstructionsHash: instructionsHash})
+	if err != nil {
+		a.d.log.Warn("context_state not encodable; not sent", "run", a.spec.Run, "err", err)
+		return
+	}
+	a.emit(ev)
+}
+
+// traits returns the active tool traits for name. Caller holds mu (or owns a
+// alone before concurrent dispatch).
 func (a *attempt) traits(name string) domain.ToolTraits {
-	return domain.TraitsOf(a.box.Traits[name])
+	return domain.TraitsOf(a.activeTraits[name])
+}
+
+func (a *attempt) selectTools() ([]wire.ToolSnapshot, map[string]tool.Traits) {
+	if a.d.p.Tools == nil {
+		return nil, map[string]tool.Traits{}
+	}
+	snaps, traits := a.d.p.Tools.Select(a.spec.Owner, a.spec.Config.Selection)
+	if traits == nil {
+		traits = map[string]tool.Traits{}
+	}
+	return snaps, traits
+}
+
+// mergeSnapshots inserts committed CAS snapshots into the attempt's snapshot
+// map so Pure Compiler resolves them without re-reading the store. Caller
+// holds mu (or owns a alone).
+func (a *attempt) mergeSnapshots(snaps []wire.ToolSnapshot) {
+	if len(snaps) == 0 {
+		return
+	}
+	if a.snapshots == nil {
+		a.snapshots = make(map[string]wire.ToolSnapshot, len(snaps))
+	}
+	for _, s := range snaps {
+		if s.Hash != "" {
+			a.snapshots[s.Hash] = s
+		}
+	}
 }
 
 func (a *attempt) exec(k domain.CallKey) kernel.ExecID { return domain.ExecOf(a.spec.Run, k) }
 
-// messages is what the model sees: the system instructions, then the
-// context planned over committed nodes only (code:execution#33), so an
-// attempt rebuilt from the store sends what this one would have. Caller
-// holds mu.
-func (a *attempt) messages() []*schema.Message { return a.messagesUpTo(len(a.nodes)) }
-
-// messagesUpTo is messages over the first n committed nodes: a summary
-// request shows the model what the request it summarizes would have up to
-// its cut. Caller holds mu.
-func (a *attempt) messagesUpTo(n int) []*schema.Message {
-	c := a.context(n)
+// materialize builds the model request messages from a pure CompiledPlan:
+// [System(Instructions)?, System(MemoryFragments...)..., User(Handoff)?, Body...].
+// Caller holds mu.
+func (a *attempt) materialize(p *domain.CompiledPlan) []*schema.Message {
 	var out []*schema.Message
-	if s := a.spec.Config.Instructions; s != "" {
-		out = append(out, schema.SystemMessage(s))
+	if p.Instructions != "" {
+		out = append(out, schema.SystemMessage(p.Instructions))
 	}
-	for _, s := range a.system {
-		out = append(out, schema.SystemMessage(s))
+	for _, frag := range p.MemoryFragments {
+		if frag != "" {
+			out = append(out, schema.SystemMessage(frag))
+		}
 	}
-	out = append(out, a.render(c.Lead)...)
-	if c.Segment != nil {
-		out = append(out, schema.UserMessage(domain.Handoff(c.Segment.Summary)))
+	if p.Segment != nil {
+		out = append(out, schema.UserMessage(domain.Handoff(p.Segment.Summary)))
 	}
-	return append(out, a.render(c.Body)...)
+	return append(out, a.render(p.Body)...)
+}
+
+// checkPrefix verifies Layer-1 rolling prefix invariance against the previous
+// compiled request in this attempt and updates prevPrefix. Caller holds mu.
+func (a *attempt) checkPrefix(ctx context.Context, p *domain.CompiledPlan) {
+	curr := p.PrefixState()
+	if a.prevPrefix != nil {
+		chk := domain.CheckPrefixDrift(*a.prevPrefix, curr)
+		if !chk.Allowed {
+			if a.d.onPrefixDrift != nil {
+				a.d.onPrefixDrift(PrefixDrift{Run: a.spec.Run, Check: chk})
+			} else {
+				a.d.log.WarnContext(ctx, "unexpected Layer-1 prefix drift",
+					"branch", a.spec.Branch, "run", a.spec.Run, "round", a.view.Committed+1,
+					"epoch_id", p.EpochID, "reason", chk.Reason,
+					"prev_len", chk.PrevLen, "curr_len", chk.CurrLen,
+					"prev_hash", hex.EncodeToString(chk.PrevHash[:]),
+					"curr_hash", hex.EncodeToString(chk.CurrHash[:]))
+			}
+		}
+	}
+	a.prevPrefix = &curr
 }
 
 func (a *attempt) render(ss []domain.Shown) []*schema.Message {
@@ -207,31 +275,19 @@ func (a *attempt) render(ss []domain.Shown) []*schema.Message {
 // context plans the request over the first n committed nodes. Caller
 // holds mu.
 func (a *attempt) context(n int) domain.ModelContext {
-	return domain.PlanModel(a.path(n), a.segment, a.spec.Run)
+	return domain.PlanModel(a.path(n), a.segment)
 }
 
 // path is the plan's view of the first n committed nodes. Caller holds mu.
 func (a *attempt) path(n int) []domain.PlanNode {
 	path := make([]domain.PlanNode, n)
-	for i, node := range a.nodes[:n] {
-		path[i] = planNode(node)
+	for i, nd := range a.nodes[:n] {
+		path[i] = domain.PlanNodeOf(nd.Node)
 	}
 	return path
 }
 
-// planNode is n as the plan reads it. HasText is that of the message the
-// model is shown: a reply whose text is one of several parts shows none
-// as Content.
-func planNode(n node) domain.PlanNode {
-	p := domain.PlanNode{ID: n.ID, Role: n.Role, Run: n.Origin.Run, Incomplete: n.Incomplete, Superseded: n.Superseded,
-		Notices: len(n.Notices) > 0, HasText: strings.TrimSpace(n.Msg.Content) != "", Answers: n.Msg.ToolCallID}
-	for _, c := range n.Msg.ToolCalls {
-		p.Calls = append(p.Calls, c.ID)
-	}
-	return p
-}
-
-// load reads the branch path once and folds its nodes.
+// load reads the branch path once and folds its nodes and CAS tool snapshots.
 func (a *attempt) load(ctx context.Context) error {
 	h, err := a.d.p.History.ReadMessages(ctx, a.spec.Branch)
 	if err != nil {
@@ -243,5 +299,35 @@ func (a *attempt) load(ctx context.Context) error {
 		}
 	}
 	a.head, a.segment = h.View.Head, h.Segment
+	if len(h.Snapshots) > 0 {
+		a.snapshots = maps.Clone(h.Snapshots)
+	}
 	return nil
+}
+
+// compiledToolStub wraps a frozen CAS *schema.ToolInfo for adk.ChatModelAgent.
+// It never touches live Catalog; execution always routes through loop's
+// middleware hooks into attempt.runCall.
+type compiledToolStub struct {
+	info *schema.ToolInfo
+}
+
+func (s compiledToolStub) Info(context.Context) (*schema.ToolInfo, error) {
+	return s.info, nil
+}
+
+func (s compiledToolStub) InvokableRun(context.Context, string, ...einotool.Option) (string, error) {
+	return "", fmt.Errorf("loop: compiled tool stub %q invoked directly", s.info.Name)
+}
+
+func compiledTools(snaps []wire.ToolSnapshot) ([]einotool.BaseTool, error) {
+	out := make([]einotool.BaseTool, len(snaps))
+	for i, snap := range snaps {
+		info, err := toolrt.ToolInfoOf(snap)
+		if err != nil {
+			return nil, fmt.Errorf("decode tool snapshot %q (%s): %w", snap.Name, snap.Hash, err)
+		}
+		out[i] = compiledToolStub{info: info}
+	}
+	return out, nil
 }

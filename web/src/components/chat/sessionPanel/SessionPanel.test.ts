@@ -7,6 +7,8 @@ const api = vi.hoisted(() => ({
   fetchMachines: vi.fn(),
   fetchSessionMachine: vi.fn(),
   putSessionMachine: vi.fn(),
+  fetchDefaultMachine: vi.fn(),
+  putDefaultMachine: vi.fn(),
 }))
 vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/machines/api/machineApi')>()),
@@ -68,7 +70,7 @@ afterEach(() => {
   wrapper = undefined
 })
 
-async function render(props: Record<string, unknown> = {}) {
+async function render(props: Record<string, unknown> = {}, { loaded = true } = {}) {
   let model: DraftConfig = makeDraft()
   wrapper = mount(SessionPanel, {
     attachTo: document.body,
@@ -91,9 +93,12 @@ async function render(props: Record<string, unknown> = {}) {
       ...props,
     },
   })
-  const machines = useMachineStore()
-  await machines.load()
-  await machines.loadMount('thread-1')
+  if (loaded) {
+    const machines = useMachineStore()
+    await machines.load()
+    await machines.loadDefault()
+    await machines.loadMount('thread-1')
+  }
   await flushPromises()
   return { w: wrapper, draft: () => model }
 }
@@ -101,6 +106,8 @@ const tile = (w: VueWrapper, label: string) =>
   w.findAll('.session-tile').find((t) => t.find('.tile-label').text() === label)!
 const button = (w: VueWrapper, text: string) =>
   w.findAll('button').find((b) => b.text().includes(text))!
+const option = (w: VueWrapper, text: string) =>
+  w.findAll('[role="menuitemradio"]').find((b) => b.text().includes(text))
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -111,6 +118,9 @@ beforeEach(() => {
   ])
   api.fetchSessionMachine.mockResolvedValue('m-1')
   api.putSessionMachine.mockImplementation(async (_id: string, machineId: string) => machineId)
+  // A server with a sandbox: no computer is a choice too.
+  api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: true })
+  api.putDefaultMachine.mockImplementation(async (machineId: string) => machineId)
 })
 
 describe('SessionPanel drawer', () => {
@@ -171,13 +181,97 @@ describe('SessionPanel drawer', () => {
     expect(tile(w, '电脑').text()).toContain('不使用')
   })
 
-  it('keeps a new conversation’s choice local until it is sent', async () => {
+  it('saves a new conversation’s choice as the default: a computer, none, or the host', async () => {
+    api.fetchDefaultMachine.mockResolvedValue({
+      machineId: 'm-host',
+      hostId: 'm-host',
+      sandbox: true,
+    })
+    const { w } = await render({ conversationId: 'local_1' })
+    expect(tile(w, '电脑').text()).toContain('本机')
+    await tile(w, '电脑').trigger('click')
+    expect(option(w, '本机')!.attributes('aria-checked')).toBe('true')
+    expect(option(w, '不使用电脑')!.attributes('aria-checked')).toBe('false')
+    expect(w.text()).toContain('保存为默认电脑')
+
+    await option(w, 'MacBook Pro')!.trigger('click')
+    await flushPromises()
+    expect(api.putDefaultMachine).toHaveBeenLastCalledWith('m-1')
+    await option(w, '不使用电脑')!.trigger('click')
+    await flushPromises()
+    expect(api.putDefaultMachine).toHaveBeenLastCalledWith('')
+    expect(option(w, '不使用电脑')!.attributes('aria-checked')).toBe('true')
+    await option(w, '本机')!.trigger('click')
+    await flushPromises()
+    expect(api.putDefaultMachine).toHaveBeenLastCalledWith('m-host')
+    expect(option(w, '本机')!.attributes('aria-checked')).toBe('true')
+    expect(api.putSessionMachine).not.toHaveBeenCalled()
+  })
+
+  it('offers the host to a saved conversation as its own mount, not the default', async () => {
+    api.fetchDefaultMachine.mockResolvedValue({
+      machineId: 'm-host',
+      hostId: 'm-host',
+      sandbox: true,
+    })
+    const { w } = await render()
+    await tile(w, '电脑').trigger('click')
+    expect(w.text()).toContain('仅当前会话')
+    await option(w, '本机')!.trigger('click')
+    await flushPromises()
+    expect(api.putSessionMachine).toHaveBeenCalledWith('thread-1', 'm-host')
+    expect(api.putDefaultMachine).not.toHaveBeenCalled()
+    expect(option(w, '本机')!.attributes('aria-checked')).toBe('true')
+  })
+
+  it('keeps the computer tile in place, veiled, where this server’s own host is the only place to work', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    api.fetchDefaultMachine.mockResolvedValue({
+      machineId: 'm-host',
+      hostId: 'm-host',
+      sandbox: false,
+    })
+    const { w } = await render()
+    const computer = tile(w, '电脑')
+    expect(computer.text()).toContain('仅本机')
+    expect(computer.attributes('disabled')).toBeDefined()
+    expect(tile(w, '能力')).toBeDefined()
+    expect(tile(w, 'Skills')).toBeDefined()
+  })
+
+  it('shows the computer tile as usual until the devices and the server are read', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    api.fetchDefaultMachine.mockReturnValue(new Promise(() => {}))
+    const { w } = await render({}, { loaded: false })
+    expect(tile(w, '电脑').attributes('disabled')).toBeUndefined()
+    const machines = useMachineStore()
+    await machines.load()
+    void machines.loadDefault()
+    await flushPromises()
+    const computer = tile(w, '电脑')
+    expect(computer.text()).not.toContain('没有设备')
+    expect(computer.attributes('disabled')).toBeUndefined()
+  })
+
+  it('offers no computer as a choice only where a sandbox runs', async () => {
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: false })
+    const { w } = await render()
+    await tile(w, '电脑').trigger('click')
+    expect(option(w, 'MacBook Pro')).toBeDefined()
+    expect(option(w, '不使用电脑')).toBeUndefined()
+  })
+
+  it('says a conversation without a sandbox has yet to pick a computer, not that it uses none', async () => {
+    api.fetchSessionMachine.mockResolvedValue('')
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: false })
+    const { w } = await render()
+    expect(tile(w, '电脑').text()).toContain('未选择')
+  })
+
+  it('offers no host row where the server has none', async () => {
     const { w } = await render({ conversationId: 'local_1' })
     await tile(w, '电脑').trigger('click')
-    await button(w, 'MacBook Pro').trigger('click')
-    await flushPromises()
-    expect(api.putSessionMachine).not.toHaveBeenCalled()
-    expect(useMachineStore().mountOf('local_1')).toBe('m-1')
+    expect(option(w, '本机')).toBeUndefined()
   })
 
   it('cannot pick an offline computer, and says why a mount failed', async () => {
@@ -286,11 +380,13 @@ describe('SessionPanel drawer', () => {
     expect(w.emitted('close')).toHaveLength(2)
   })
 
-  it('refreshes the devices each time it opens', async () => {
+  it('refreshes the devices and the default each time it opens', async () => {
     const { w } = await render({ open: false })
     api.fetchMachines.mockClear()
+    api.fetchDefaultMachine.mockClear()
     await w.setProps({ open: true })
     expect(api.fetchMachines).toHaveBeenCalledTimes(1)
+    expect(api.fetchDefaultMachine).toHaveBeenCalledTimes(1)
   })
 })
 

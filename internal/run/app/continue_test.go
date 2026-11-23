@@ -23,7 +23,7 @@ func (r *rig) failedTurn(t *testing.T, id string) loopapp.Write {
 	t.Helper()
 	w := write(t, r.fx, id)
 	open(t, r.fx, w)
-	if _, err := writes(r.fx).ClaimInputs(ctx, w, ldomain.ClaimPlan{Items: pending(t, r.fx, w.Branch, inboxdomain.RoundBoundary), First: true}, nil); err != nil {
+	if _, err := writes(r.fx).ClaimInputs(ctx, w, ldomain.ClaimPlan{Items: pending(t, r.fx, w.Branch, inboxdomain.RoundBoundary)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.EndRun(ctx, endPlan(t, r.fx, w.Ref.Run, w.Ref.Lease, domain.Failed(agui.FailureInternal))); err != nil {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
-import { MessageSquare, ImagePlus, MapPinned, Loader2 } from '@/shared/icons'
+import { AlertCircle, MessageSquare, ImagePlus, MapPinned, Loader2 } from '@/shared/icons'
+import { sha256Hex } from '@/shared/lib/sha256'
 import SubagentParentLink from './SubagentParentLink.vue'
 import ChatCard from './ChatCard.vue'
 import ConversationMap from './ConversationMap.vue'
@@ -137,7 +138,13 @@ function mapLiveText(sessionId: string) {
     .filter((message) => !message.sourceMessageId || !saved.has(message.sourceMessageId))
     .at(-1)?.content
 }
-const mapTreeId = computed(() => props.conversation?.treeId || props.conversationId || '')
+const mapTreeId = computed(
+  () =>
+    props.conversation?.treeId ||
+    chatStore.treeIdOf(props.conversationId) ||
+    props.conversationId ||
+    ''
+)
 const mapBranches = computed(() => chatStore.treeActivities[mapTreeId.value]?.branches ?? [])
 // A finished run keeps its state on the map briefly, but only a run this map saw
 // running: every branch reports its last run, however long ago it ended.
@@ -387,6 +394,24 @@ const responderState = computed(() => {
 const blocked = computed(
   () => !ready.value || !models.value.some((m) => m.id === draft.value.model)
 )
+// Non-blocking notice when switching presets, modes, or editing draft instructions on a
+// branch with history will diverge from the active epoch's instructions and rebuild cache.
+const activeInstructionsHash = computed(() => {
+  const id = props.conversationId
+  return id ? (chatStore.instructionsHashes[id] ?? '') : ''
+})
+const hasHistory = computed(() => props.messages.length > 0)
+const effectiveDraftInstruction = computed(() =>
+  mode.value === 'agent' ? draft.value.instruction : draft.value.instruction.trim()
+)
+const draftInstructionsHash = computed(() => sha256Hex(effectiveDraftInstruction.value))
+const showCacheRebuildNotice = computed(
+  () =>
+    ready.value &&
+    hasHistory.value &&
+    activeInstructionsHash.value !== '' &&
+    draftInstructionsHash.value !== activeInstructionsHash.value.toLowerCase()
+)
 function retryConfiguration() {
   if (loadError.value) load()
   if (!models.value.length && catalog.loadFailed) catalog.loadFromApi()
@@ -428,7 +453,11 @@ watch(
   ([isReady, active, last]) => {
     if (!isReady || !active || !last || !restorePending) return
     restorePending = false
-    resume({ mode: last.mode!, agent: last.agent, model: last.model })
+    resume({
+      mode: last.mode!,
+      agent: last.agent,
+      model: last.speakerModel ?? last.model,
+    })
   },
   // After startSession: a switch can deliver the conversation and its cached messages together.
   { immediate: true, flush: 'post' }
@@ -602,6 +631,17 @@ function manageFromPanel() {
             </p>
           </div>
         </template>
+        <template #composer-notice>
+          <div
+            v-if="showCacheRebuildNotice"
+            data-testid="instructions-cache-notice"
+            role="status"
+            class="cache-rebuild-notice pointer-events-auto mx-4 mb-1 flex items-center gap-2 rounded-lg px-3 py-1 text-xs text-warn-ink"
+          >
+            <AlertCircle :size="14" class="shrink-0" aria-hidden="true" />
+            <span>提示词已变更，下次发送将重建上下文缓存</span>
+          </div>
+        </template>
         <template #composer-toolbar="{ upload }">
           <div class="flex items-center min-w-0 gap-1">
             <!-- One gap across the row, as when the model pill sat inside the controls. -->
@@ -719,6 +759,38 @@ function manageFromPanel() {
   }
   .conversation-map-toggle span {
     display: none;
+  }
+}
+.cache-rebuild-notice {
+  background:
+    linear-gradient(
+      color-mix(in oklch, var(--warn) 10%, transparent),
+      color-mix(in oklch, var(--warn) 10%, transparent)
+    ),
+    hsl(var(--background) / 0.82);
+  border: 1px solid color-mix(in oklch, var(--warn) 22%, transparent);
+}
+@supports ((backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))) {
+  .cache-rebuild-notice {
+    -webkit-backdrop-filter: blur(8px) saturate(1.2);
+    backdrop-filter: blur(8px) saturate(1.2);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .cache-rebuild-notice {
+    background:
+      linear-gradient(
+        color-mix(in oklch, var(--warn) 10%, transparent),
+        color-mix(in oklch, var(--warn) 10%, transparent)
+      ),
+      hsl(var(--background));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (max-width: 480px) {
+  .cache-rebuild-notice {
+    margin-inline: 10px;
   }
 }
 </style>

@@ -35,19 +35,21 @@ func text(s string) http.Handler {
 }
 
 func newHandler(ready bool, routes http.Handler) http.Handler {
+	rest := http.NewServeMux()
+	rest.Handle("GET /x/", text("x"))
+	stream := http.NewServeMux()
+	stream.Handle("GET /executions/{id}/events", text("sse"))
 	return New(Config{
 		Ready: func() app.Readiness { return app.Readiness{Ready: ready, State: "serving"} },
 		Caps: func() domain.Capabilities {
 			return domain.Capabilities{Form: domain.FormDesktop, Identity: "local",
-				Sandboxes: []domain.SandboxProviderID{"vm"}}
+				Sandboxes: []domain.SandboxProviderID{"vm"}, CloudSpace: false}
 		},
-		Identity: provider{routes: routes},
-		Rest:     tag("rest"),
-		Stream:   tag("stream"),
-		Mounts: []Mount{
-			{Pattern: "GET /api/x/", Handler: text("x")},
-			{Pattern: "GET /v1/executions/{id}/events", Handler: text("sse"), Stream: true},
-		},
+		Identity:     provider{routes: routes},
+		Rest:         tag("rest"),
+		Stream:       tag("stream"),
+		NativeRest:   rest,
+		NativeStream: stream,
 	})
 }
 
@@ -62,8 +64,12 @@ func TestRoutes(t *testing.T) {
 		{"livez always", "GET", "/livez", false, nil, 200, "", ""},
 		{"readyz serving", "GET", "/readyz", true, nil, 200, "", ""},
 		{"readyz not ready", "GET", "/readyz", false, nil, 503, "", ""},
+		{"api health without compat", "GET", "/api/health", true, nil, 200, "", ""},
+		{"api capabilities public", "GET", "/api/capabilities", true, nil, 200, "", ""},
 		{"rest mount", "GET", "/api/x/1", true, nil, 200, "x", "rest"},
-		{"stream mount", "GET", "/v1/executions/e1/events", true, nil, 200, "sse", "stream"},
+		{"stream mount", "GET", "/api/executions/e1/events", true, nil, 200, "sse", "stream"},
+		{"stream method mismatch uses rest", "POST", "/api/executions/e1/events", true, nil, 405, "", "rest"},
+		{"bare native path not found", "GET", "/x/1", true, nil, 404, "", ""},
 		{"no ticket route", "POST", "/auth/ticket", true, nil, 404, "", ""},
 		{"auth routes not bare", "GET", "/auth/login", true, text("auth"), 404, "", ""},
 		{"no auth routes", "GET", "/auth/login", true, nil, 404, "", ""},
@@ -87,17 +93,24 @@ func TestRoutes(t *testing.T) {
 }
 
 func TestCapabilitiesDocument(t *testing.T) {
-	rec := httptest.NewRecorder()
-	newHandler(true, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/capabilities", nil))
-	var got map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got["form"] != "desktop" || got["identity"] != "local" || rec.Header().Get("X-MW") != "" {
-		t.Fatalf("capabilities %v (mw %q)", got, rec.Header().Get("X-MW"))
-	}
-	if sb, _ := got["sandboxes"].([]any); len(sb) != 1 || sb[0] != "vm" {
-		t.Fatalf("sandboxes %v", got["sandboxes"])
+	for _, path := range []string{"/capabilities", "/api/capabilities"} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			newHandler(true, nil).ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+			var got map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got["form"] != "desktop" || got["identity"] != "local" || rec.Header().Get("X-MW") != "" {
+				t.Fatalf("capabilities %v (mw %q)", got, rec.Header().Get("X-MW"))
+			}
+			if sb, _ := got["sandboxes"].([]any); len(sb) != 1 || sb[0] != "vm" {
+				t.Fatalf("sandboxes %v", got["sandboxes"])
+			}
+			if cs, ok := got["cloud_space"].(bool); !ok || cs {
+				t.Fatalf("cloud_space = %v (present=%v), want false", got["cloud_space"], ok)
+			}
+		})
 	}
 }
 

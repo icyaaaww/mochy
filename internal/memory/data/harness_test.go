@@ -64,6 +64,8 @@ func (c *clouds) of(o kernel.OwnerID) *cloud {
 	return c.owners[o]
 }
 
+func (c *clouds) LocalRoot() string { return "" }
+
 func (c *clouds) List(ctx context.Context, o kernel.OwnerID) (map[string]string, error) {
 	return c.of(o).List(ctx, o)
 }
@@ -90,6 +92,8 @@ func (c *cloud) check(op, p string) error {
 	}
 	return nil
 }
+
+func (c *cloud) LocalRoot() string { return "" }
 
 func (c *cloud) List(context.Context, kernel.OwnerID) (map[string]string, error) {
 	c.mu.Lock()
@@ -318,6 +322,10 @@ type fx struct {
 var start = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 
 func newFx(t *testing.T, db store.DB, edit ...func(*domain.Config)) *fx {
+	return newFxWithCloud(t, db, nil, edit...)
+}
+
+func newFxWithCloud(t *testing.T, db store.DB, custom app.Cloud, edit ...func(*domain.Config)) *fx {
 	t.Helper()
 	cfg := domain.DefaultConfig()
 	cfg.Enabled = true
@@ -327,10 +335,14 @@ func newFx(t *testing.T, db store.DB, edit ...func(*domain.Config)) *fx {
 	f := &fx{t: t, db: db, clock: logicalclock.New(start), clouds: newClouds(), src: newSources(), models: &models{},
 		reg: workapp.NewRegistry(), cfg: cfg, owner: kernel.OwnerID("o-" + uniq())}
 	f.cloud = f.clouds.of(f.owner)
+	storeCloud := app.Cloud(f.clouds)
+	if custom != nil {
+		storeCloud = custom
+	}
 	terminal := map[workdomain.KindName]workapp.TerminalHook{}
 	f.work = workdata.New(db, workdata.Options{Kinds: f.reg.Spec, Terminal: terminal})
 	f.queue = workapp.NewQueue(f.work, f.clock)
-	f.svc = app.New(cfg, app.Deps{DB: db, Bind: memorydata.Binder(db), Work: f.queue, Cloud: f.clouds, Sources: f.src,
+	f.svc = app.New(cfg, app.Deps{DB: db, Bind: memorydata.Binder(db), Work: f.queue, Cloud: storeCloud, Sources: f.src,
 		Models: f.models, Clock: f.clock})
 	for _, k := range memoryworker.Kinds(f.svc) {
 		if err := f.reg.Register(k); err != nil {
@@ -467,7 +479,7 @@ func (f *fx) userRun(b kernel.BranchID, run kernel.RunID, text string) {
 // endRun is userRun with the session last active at the given time. It
 // returns its error, so a goroutine may call it.
 func (f *fx) endRun(b kernel.BranchID, run kernel.RunID, text string, at time.Time) error {
-	if _, err := f.svc.Instructions(f.ctx(), injectReq(f.owner, b, run)); err != nil {
+	if _, err := f.svc.ContributeEpoch(f.ctx(), epochReq(f.owner, b, run, true)); err != nil {
 		return err
 	}
 	f.sessionAt(b, run, text, at)
@@ -478,9 +490,13 @@ func (f *fx) endRun(b kernel.BranchID, run kernel.RunID, text string, at time.Ti
 
 func (f *fx) contribute(b kernel.BranchID, run kernel.RunID) []string {
 	f.t.Helper()
-	fragments, err := f.svc.Instructions(f.ctx(), injectReq(f.owner, b, run))
+	fragments, err := f.svc.ContributeEpoch(f.ctx(), epochReq(f.owner, b, run, true))
 	must(f.t, "contribute", err)
 	return fragments
+}
+
+func (f *fx) contributeWithCloud(b kernel.BranchID, run kernel.RunID, hasCloud bool) ([]string, error) {
+	return f.svc.ContributeEpoch(f.ctx(), epochReq(f.owner, b, run, hasCloud))
 }
 
 func (f *fx) ended(e app.Ended) {

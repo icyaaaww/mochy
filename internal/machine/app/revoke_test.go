@@ -209,3 +209,74 @@ func TestMachineReads(t *testing.T) {
 		t.Fatalf("OwnedMachines(bob) = %v, %v; want only %s", ms, err, bobs)
 	}
 }
+
+type hookReader struct {
+	app.Reader
+	onHolding func()
+	onMachine func()
+}
+
+func (r *hookReader) Holding(ctx context.Context, id kernel.MachineID) (domain.Holding, error) {
+	h, err := r.Reader.Holding(ctx, id)
+	if r.onHolding != nil {
+		fn := r.onHolding
+		r.onHolding = nil
+		fn()
+	}
+	return h, err
+}
+
+func (r *hookReader) GetMachine(ctx context.Context, id kernel.MachineID) (*domain.Machine, int64, error) {
+	m, v, err := r.Reader.GetMachine(ctx, id)
+	if r.onMachine != nil {
+		fn := r.onMachine
+		r.onMachine = nil
+		fn()
+	}
+	return m, v, err
+}
+
+// OnMachineHint checks the lease holding before reading the machine row, so a
+// concurrent RevokeMachine committed between the two reads still closes the
+// connection as CloseRevoked rather than CloseSuperseded.
+func TestOnMachineHintRevokedBetweenReads(t *testing.T) {
+	for _, after := range []string{"holding", "machine"} {
+		t.Run("revoke_after_"+after, func(t *testing.T) {
+			w := newWorld(t)
+			var hr *hookReader
+			holder := w.service("holder", func(cfg *app.Config) {
+				hr = &hookReader{Reader: cfg.Reader}
+				cfg.Reader = hr
+			})
+			revoker := w.process("revoker")
+			id, priv := w.paired(holder)
+			c := &conn{}
+			epoch, err := wsConnect(holder, c, id, priv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			revoke := func() {
+				if err := revoker.RevokeMachine(context.Background(), alice, id); err != nil {
+					t.Errorf("RevokeMachine: %v", err)
+				}
+			}
+			if after == "holding" {
+				hr.onHolding = revoke
+			} else {
+				hr.onMachine = revoke
+			}
+			if err := holder.OnMachineHint(context.Background(), id, epoch); err != nil {
+				t.Fatalf("OnMachineHint: %v", err)
+			}
+			// If revoke happened after both reads, a follow-up hint sees the revoked state.
+			if _, _, _, closed := c.snapshot(); closed == 0 {
+				if err := holder.OnMachineHint(context.Background(), id, epoch); err != nil {
+					t.Fatalf("second OnMachineHint: %v", err)
+				}
+			}
+			if _, _, _, closed := c.snapshot(); closed != app.CloseRevoked {
+				t.Fatalf("close reason = %v, want %v", closed, app.CloseRevoked)
+			}
+		})
+	}
+}

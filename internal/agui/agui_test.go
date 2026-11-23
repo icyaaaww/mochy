@@ -124,3 +124,39 @@ func TestNewCustomRejectsUnencodable(t *testing.T) {
 		t.Fatal("NewCustom(chan) succeeded")
 	}
 }
+
+func TestAskUserQuestionJSON(t *testing.T) {
+	exp := int64(30000)
+	in := AskUserQuestion{
+		QuestionID:  "q-123",
+		ToolCallID:  "call-1",
+		Status:      QuestionPending,
+		Engaged:     true,
+		ExpiresInMS: &exp,
+		TimeoutMS:   60000,
+		Prompt:      json.RawMessage(`{"kind":"mount"}`),
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"question_id":"q-123"`)) {
+		t.Fatalf("missing question_id in %s", b)
+	}
+	var got AskUserQuestion
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, in) {
+		t.Fatalf("round-trip = %+v, want %+v", got, in)
+	}
+	// Empty QuestionID is omitted on the wire.
+	empty := AskUserQuestion{ToolCallID: "call-1", Status: QuestionCancelled}
+	b, err = json.Marshal(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("question_id")) {
+		t.Fatalf("empty question_id was not omitted: %s", b)
+	}
+}

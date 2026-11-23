@@ -221,7 +221,7 @@ func TestSpacePresignWithoutSizeOrHash(t *testing.T) {
 			b := []byte(payload)
 			must(t, f.put(blob.StagingKey(pre.Key), b, blob.PutOpts{Size: int64(len(b)), SHA256: summaryHashes(b), ContentType: pre.Signed.Headers.Get("Content-Type")}))
 		}
-		pre, err := sp.Presign(f.ctx, user.Owner, "images/uploaded", "dot.png", "image/png")
+		pre, err := k.PresignNamed(f.ctx, user.Owner, "images/uploaded", "dot.png", "image/png")
 		must(t, err)
 		signed := f.blobs.signs()[0]
 		u, err := url.Parse(pre.Signed.URL)
@@ -253,7 +253,7 @@ func TestSpacePresignWithoutSizeOrHash(t *testing.T) {
 		if err != nil || v.Hash != domain.HashOf([]byte("edited")) {
 			t.Fatalf("later edit = %+v, %v", v, err)
 		}
-		next, err := sp.Presign(f.ctx, user.Owner, "images/uploaded", "dot.png", "")
+		next, err := k.PresignNamed(f.ctx, user.Owner, "images/uploaded", "dot.png", "")
 		must(t, err)
 		if next.Key == pre.Key {
 			t.Fatal("presign reused a reserved key")
@@ -281,7 +281,7 @@ func TestSpacePresignWithoutSizeOrHash(t *testing.T) {
 		if f.has(blob.StagingKey(pre.Key)) || !f.has(pre.Key) {
 			t.Fatal("reclaim must remove only the expired staging object")
 		}
-		large, err := sp.Presign(f.ctx, user.Owner, "", "large", "text/plain")
+		large, err := k.PresignNamed(f.ctx, user.Owner, "", "large", "text/plain")
 		must(t, err)
 		upload(large, strings.Repeat("x", 65))
 		if _, _, err := k.Read(f.ctx, user.Owner, large.Key); !errors.Is(err, domain.ErrTooLarge) {

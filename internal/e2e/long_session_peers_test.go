@@ -69,7 +69,7 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 		adm := a.send(l.branches["main"], l.preset, "work on it")
 		st := a.follow(adm.Exec, "")
 		reached(t, gate)
-		b.call(http.MethodPost, "/branches/"+l.branches["main"]+"/send-now", message(l.preset, "interject"), http.StatusAccepted, nil)
+		b.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/send-now", message(l.preset, "interject"), http.StatusAccepted, nil)
 		gate.Release()
 		es := l.seal(st)
 		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
@@ -130,11 +130,11 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 		t.Cleanup(gate.Release)
 		l.up.Enqueue(held(gate, "gone-a", "gone-b", "gone-c"))
 		body := message(l.preset, "stop this one")
-		a2.call(http.MethodPost, "/branches/"+l.branches["main"]+"/messages", body, http.StatusAccepted, &stopped)
+		a2.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/messages", body, http.StatusAccepted, &stopped)
 		sa, sb := a2.follow(stopped.Exec, ""), b.follow(stopped.Exec, "")
 		sa.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 		reached(t, gate)
-		b.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
+		b.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 		deadline := time.Now().Add(testkit.Patience)
 		for _, es := range [][]event{sa.toEndBy(t, deadline), sb.toEndBy(t, deadline)} {
 			if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
@@ -147,7 +147,7 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 	on(a2, "the stopped branch continued on A2", func() {
 		l.up.Enqueue(fakeoai.Text("continued"))
 		var adm admission
-		a2.call(http.MethodPost, "/branches/"+l.branches["main"]+"/continue", map[string]any{"key": key()}, http.StatusAccepted, &adm)
+		a2.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/continue", map[string]any{"key": key()}, http.StatusAccepted, &adm)
 		es := l.seal(a2.follow(adm.Exec, ""))
 		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "continued" {
 			t.Fatalf("the continued run ended with %s, text %q", end.Raw, text(es))
@@ -158,7 +158,7 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 	on(b, "a fork of the first reply run on B", func() {
 		l.up.Enqueue(fakeoai.Text("fork done"))
 		var f admission
-		b.call(http.MethodPost, "/trees/"+l.tree+"/fork", map[string]any{"from": answer, "key": key(),
+		b.call(http.MethodPost, "/api/trees/"+l.tree+"/fork", map[string]any{"from": answer, "key": key(),
 			"message": map[string]any{"content": "go fork"}, "agent": map[string]any{"preset_id": l.preset}}, http.StatusAccepted, &f)
 		l.branches["fork"] = f.Branch
 		if es := l.seal(b.follow(f.Exec, "")); text(es) != "fork done" {
@@ -170,9 +170,9 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 		}
 	})
 	on(a2, "the fork deleted on A2 and refused on both", func() {
-		a2.call(http.MethodDelete, "/branches/"+l.branches["fork"], nil, http.StatusNoContent, nil)
+		a2.call(http.MethodDelete, "/api/branches/"+l.branches["fork"], nil, http.StatusNoContent, nil)
 		for _, p := range []*proc{a2, b} {
-			if code, _ := p.do(http.MethodPost, "/branches/"+l.branches["fork"]+"/messages", message(l.preset, "gone")); code != http.StatusNotFound {
+			if code, _ := p.do(http.MethodPost, "/api/branches/"+l.branches["fork"]+"/messages", message(l.preset, "gone")); code != http.StatusNotFound {
 				t.Fatalf("%s: a message to the deleted fork = %d, want 404", p.name, code)
 			}
 		}

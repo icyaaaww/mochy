@@ -11,6 +11,7 @@ import (
 	"github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/store/storetest"
 )
 
@@ -35,6 +36,7 @@ func TestStore(t *testing.T) {
 			{"EntryColumns", testEntryColumns},
 			{"DropObject", testDropObject},
 			{"ReclaimInTx", testReclaimInTx},
+			{"SpaceID", testSpaceID},
 		} {
 			t.Run(c.name, func(t *testing.T) { c.fn(t, db) })
 		}
@@ -395,5 +397,37 @@ func testReclaimInTx(t *testing.T, db store.DB) {
 		return o, err
 	}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("row survived the rollback: %v", err)
+	}
+}
+
+func testSpaceID(t *testing.T, db store.DB) {
+	first := domain.NewSpaceID()
+	got, err := read(t, db, func(s app.Store) (string, error) {
+		return s.EnsureSpaceID("u1", first, t0)
+	})
+	if err != nil || got != first {
+		t.Fatalf("first EnsureSpaceID = %q, %v; want %q", got, err, first)
+	}
+	// A second call with a different candidate must keep and return the original row.
+	again, err := read(t, db, func(s app.Store) (string, error) {
+		return s.EnsureSpaceID("u1", domain.NewSpaceID(), t0.Add(time.Hour))
+	})
+	if err != nil || again != first {
+		t.Fatalf("second EnsureSpaceID = %q, %v; want %q", again, err, first)
+	}
+	other := domain.NewSpaceID()
+	gotOther, err := read(t, db, func(s app.Store) (string, error) {
+		return s.EnsureSpaceID("u2", other, t0.Add(time.Minute))
+	})
+	if err != nil || gotOther != other || gotOther == first {
+		t.Fatalf("other owner EnsureSpaceID = %q, %v; want %q", gotOther, err, other)
+	}
+	// Verify created_at round-trips as UTC time.Time on both PG and SQLite.
+	var createdAt time.Time
+	err = db.Read(t.Context(), func(_ context.Context, rh store.Snapshot) error {
+		return query.Of(rh).QueryRow(`SELECT created_at FROM files_spaces WHERE owner = ?`, "u1").Scan(&createdAt)
+	})
+	if err != nil || !createdAt.Equal(t0) {
+		t.Fatalf("created_at = %v, %v; want %v", createdAt, err, t0)
 	}
 }

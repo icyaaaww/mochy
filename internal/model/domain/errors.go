@@ -25,6 +25,7 @@ var (
 	ErrInvalidCapabilities     = errors.New("model: invalid capabilities")
 	ErrNoCandidate             = errors.New("model: model has no bound channel")
 	ErrNoReadyCandidate        = errors.New("model: no ready candidate")
+	ErrNoSearchCandidate       = errors.New("model: no channel with built-in search")
 	ErrInvalidClientKey        = errors.New("model: client key must be non-empty without control characters")
 	ErrNameRequired            = errors.New("model: name required")
 	ErrInvalidWindow           = errors.New("model: context window must not be negative")

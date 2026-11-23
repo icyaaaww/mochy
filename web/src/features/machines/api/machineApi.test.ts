@@ -19,13 +19,16 @@ vi.mock('@/shared/api/base', () => ({
 import {
   confirmPair,
   confirmPairByToken,
+  fetchDefaultMachine,
   fetchDownloadURL,
+  fetchHostMachine,
   fetchMachines,
   fetchPairPreview,
   fetchPairPreviewByToken,
   fetchSessionMachine,
   isValidPairCode,
   normalizePairCode,
+  putDefaultMachine,
   putSessionMachine,
   renameMachine,
   revokeMachine,
@@ -69,10 +72,18 @@ describe('machineApi', () => {
     })
   })
 
-  it('lists machines from GET /api/v1/machines', async () => {
+  it('lists machines from GET /api/machines', async () => {
     mockGet.mockResolvedValue({ data: { machines: [machine] } })
     await expect(fetchMachines()).resolves.toEqual([machine])
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/machines', expect.anything())
+    expect(mockGet).toHaveBeenCalledWith('/api/machines', expect.anything())
+  })
+
+  it("reads whether others can pair here and this server's own host", async () => {
+    mockGet.mockResolvedValueOnce({ data: { pairing: false, host: machine } })
+    await expect(fetchHostMachine()).resolves.toEqual({ pairing: false, host: machine })
+    expect(mockGet).toHaveBeenLastCalledWith('/api/machines/host')
+    mockGet.mockResolvedValueOnce({ data: {} })
+    await expect(fetchHostMachine()).resolves.toEqual({ pairing: true, host: null })
   })
 
   it('treats a missing machines array as empty', async () => {
@@ -83,25 +94,25 @@ describe('machineApi', () => {
   it('renames via PATCH with a name body', async () => {
     mockPatch.mockResolvedValue({ data: { ...machine, name: 'Work' } })
     await expect(renameMachine('m-1', 'Work')).resolves.toMatchObject({ name: 'Work' })
-    expect(mockPatch).toHaveBeenCalledWith('/api/v1/machines/m-1', { name: 'Work' })
+    expect(mockPatch).toHaveBeenCalledWith('/api/machines/m-1', { name: 'Work' })
   })
 
   it('revokes via DELETE', async () => {
     mockDelete.mockResolvedValue({ status: 204 })
     await revokeMachine('m-1')
-    expect(mockDelete).toHaveBeenCalledWith('/api/v1/machines/m-1')
+    expect(mockDelete).toHaveBeenCalledWith('/api/machines/m-1')
   })
 
   it('previews a pairing code with the normalized code in the path', async () => {
     mockGet.mockResolvedValue({ data: { code: 'ABCD-EFGH' } })
     await fetchPairPreview('abcdefgh')
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/machines/pair/ABCD-EFGH')
+    expect(mockGet).toHaveBeenCalledWith('/api/machines/pair/ABCD-EFGH')
   })
 
   it('confirms pairing with the normalized code and name', async () => {
     mockPost.mockResolvedValue({ data: { status: 'confirmed' } })
     await expect(confirmPair('abcd-efgh', 'Home')).resolves.toEqual({ status: 'confirmed' })
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/machines/pair/confirm', {
+    expect(mockPost).toHaveBeenCalledWith('/api/machines/pair/confirm', {
       code: 'ABCD-EFGH',
       name: 'Home',
     })
@@ -110,7 +121,7 @@ describe('machineApi', () => {
   it('reads the deployment download url, "" when missing', async () => {
     mockGet.mockResolvedValueOnce({ data: { download_url: 'https://dl.example.com/x' } })
     await expect(fetchDownloadURL()).resolves.toBe('https://dl.example.com/x')
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/machines/install')
+    expect(mockGet).toHaveBeenCalledWith('/api/machines/install')
     mockGet.mockResolvedValueOnce({ data: {} })
     await expect(fetchDownloadURL()).resolves.toBe('')
   })
@@ -118,20 +129,26 @@ describe('machineApi', () => {
   it('previews and confirms a link by token, sent as a query param and in the body', async () => {
     mockGet.mockResolvedValue({ data: { code: 'ABCD-EFGH' } })
     await fetchPairPreviewByToken('t&ok')
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/machines/pair', { params: { token: 't&ok' } })
+    expect(mockGet).toHaveBeenCalledWith('/api/machines/pair', { params: { token: 't&ok' } })
     mockPost.mockResolvedValue({ data: { status: 'confirmed' } })
     await expect(confirmPairByToken('t&ok', 'Home')).resolves.toEqual({ status: 'confirmed' })
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/machines/pair/confirm', {
+    expect(mockPost).toHaveBeenCalledWith('/api/machines/pair/confirm', {
       token: 't&ok',
       name: 'Home',
     })
   })
 
-  it('reads the session mount, "" when none', async () => {
-    mockGet.mockResolvedValueOnce({ data: { machine_id: 'm-1' } })
+  it('reads the session mount from branch environment, "" when none', async () => {
+    mockGet.mockResolvedValueOnce({
+      data: {
+        branch_id: 'thread/1',
+        tree_id: 'tree-1',
+        mounts: [{ machine_id: 'm-1', attached_at: '2026-09-01T00:00:00Z' }],
+      },
+    })
     await expect(fetchSessionMachine('thread/1')).resolves.toBe('m-1')
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/sessions/thread%2F1/machine')
-    mockGet.mockResolvedValueOnce({ data: { machine_id: '' } })
+    expect(mockGet).toHaveBeenCalledWith('/api/branches/thread%2F1/environment')
+    mockGet.mockResolvedValueOnce({ data: { branch_id: 't2', tree_id: 'tree-2', mounts: [] } })
     await expect(fetchSessionMachine('t2')).resolves.toBe('')
   })
 
@@ -143,32 +160,78 @@ describe('machineApi', () => {
 
 describe('putSessionMachine', () => {
   beforeEach(() => {
-    mockPut.mockReset()
+    mockPost.mockReset()
+    mockDelete.mockReset()
   })
 
-  it('PUTs the machine on the encoded session and returns the server value', async () => {
-    mockPut.mockResolvedValueOnce({ data: { machine_id: 'm-2' } })
-    await expect(putSessionMachine('thread/1', 'm-1')).resolves.toBe('m-2')
-    expect(mockPut).toHaveBeenCalledWith(
-      '/api/v1/sessions/thread%2F1/machine',
+  it('POSTs the machine on the encoded branch mounts and returns the trimmed id on 204', async () => {
+    mockPost.mockResolvedValueOnce({ status: 204, data: '' })
+    await expect(putSessionMachine('thread/1', ' m-1 ')).resolves.toBe('m-1')
+    expect(mockPost).toHaveBeenCalledWith(
+      '/api/branches/thread%2F1/environment/mounts',
       { machine_id: 'm-1' },
       expect.objectContaining({ signal: expect.anything() })
     )
+    expect(mockDelete).not.toHaveBeenCalled()
   })
 
-  it('unmounts with an empty id and treats a missing value as unmounted', async () => {
-    mockPut.mockResolvedValueOnce({ data: {} })
+  it('DELETEs the active branch mount with an empty id and returns "" on 204', async () => {
+    mockDelete.mockResolvedValueOnce({ status: 204, data: '' })
     await expect(putSessionMachine('t1', '')).resolves.toBe('')
-    expect(mockPut).toHaveBeenCalledWith(
-      '/api/v1/sessions/t1/machine',
-      { machine_id: '' },
-      expect.anything()
+    expect(mockDelete).toHaveBeenCalledWith(
+      '/api/branches/t1/environment/mounts',
+      expect.objectContaining({ signal: expect.anything() })
     )
+    expect(mockPost).not.toHaveBeenCalled()
   })
 
   it('surfaces a refusal without retrying', async () => {
-    mockPut.mockRejectedValue(new Error('Forbidden'))
-    await expect(putSessionMachine('t1', 'm-1')).rejects.toThrow('Forbidden')
-    expect(mockPut).toHaveBeenCalledTimes(1)
+    mockPost.mockRejectedValue(new Error('Not Found'))
+    await expect(putSessionMachine('t1', 'm-1')).rejects.toThrow('Not Found')
+    expect(mockPost).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('default machine API', () => {
+  beforeEach(() => {
+    mockGet.mockReset()
+    mockPut.mockReset()
+  })
+
+  it('reads the default and this server’s host from GET /api/environment/default', async () => {
+    mockGet.mockResolvedValueOnce({ data: { machine_id: 'm-1', host_id: 'm-host', sandbox: true } })
+    await expect(fetchDefaultMachine()).resolves.toEqual({
+      machineId: 'm-1',
+      hostId: 'm-host',
+      sandbox: true,
+    })
+    expect(mockGet).toHaveBeenCalledWith('/api/environment/default')
+
+    mockGet.mockResolvedValueOnce({ data: { machine_id: '', host_id: '' } })
+    await expect(fetchDefaultMachine()).resolves.toEqual({
+      machineId: '',
+      hostId: '',
+      sandbox: false,
+    })
+
+    mockGet.mockRejectedValueOnce(new Error('Not Found'))
+    await expect(fetchDefaultMachine()).rejects.toThrow()
+  })
+
+  it('PUTs /api/environment/default with trimmed machine_id or "" and returns it on 204', async () => {
+    mockPut.mockResolvedValueOnce({ status: 204, data: '' })
+    await expect(putDefaultMachine(' m-1 ')).resolves.toBe('m-1')
+    expect(mockPut).toHaveBeenCalledWith(
+      '/api/environment/default',
+      { machine_id: 'm-1' },
+      expect.objectContaining({ signal: expect.anything() })
+    )
+
+    mockPut.mockResolvedValueOnce({ status: 204, data: '' })
+    await expect(putDefaultMachine('')).resolves.toBe('')
+
+    mockPut.mockRejectedValueOnce(new Error('Not Found'))
+    await expect(putDefaultMachine('m-x')).rejects.toThrow('Not Found')
+    expect(mockPut).toHaveBeenCalledTimes(3)
   })
 })

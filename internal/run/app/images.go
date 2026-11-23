@@ -40,6 +40,8 @@ func imagesOf(m *msg.Message) ([]domain.ImageInput, error) {
 		}
 		c := p.Image.MessagePartCommon
 		switch {
+		case c.Base64Data != nil && c.URL != nil:
+			return nil, fmt.Errorf("%w: image part cannot specify both data and url", ErrUnsupportedContent)
 		case c.Base64Data != nil:
 			out = append(out, domain.ImageInput{Source: domain.ImageBinary, Data: *c.Base64Data, MIME: c.MIMEType})
 		case c.URL != nil:

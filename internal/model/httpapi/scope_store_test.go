@@ -40,7 +40,7 @@ func TestAdminOnUserRoutesIsAnotherOwner(t *testing.T) {
 		sealed := credtest.NewMemory()
 		creds := app.NewCredentials(sealed, envCreds{}, nil, sealed)
 		reader := &memReader{models: []domain.ChannelModel{{ID: "gpt-x"}}}
-		h := Handler(Services{
+		h := newTestMux(Services{
 			Channels: app.NewChannels(chans, creds, nil),
 			Catalog:  app.NewCatalog(cat, chans, routes),
 			Router:   app.NewRouter(routes, routes, readySender{}, nil, creds, nil, app.UsageLog{}, true),

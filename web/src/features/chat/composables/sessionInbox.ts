@@ -5,13 +5,14 @@ import {
   withdrawQueuedMessage,
 } from '@/features/chat/api/chatApi'
 import { useChatStore } from '@/features/chat/stores/chatStore'
-import { extractUserAttachments } from '@/features/chat/mappers/sessionMappers'
+import { extractUserAttachments, parseInboxClientId } from '@/features/chat/mappers/sessionMappers'
 import type { ImageAttachment, Message, QueuedInput } from '@/features/chat/types'
 import { isApiClientError } from '@/shared/api/errors'
 import { recordedValue } from '@/shared/experience/recorder'
 import type {
   InboxDeliveryRequest,
   InboxEntry,
+  NativeMessageRow,
   QueuedMessageResponse,
   RunAgentInputContentPart,
   SessionMessage,
@@ -32,6 +33,7 @@ export function useSessionInbox() {
   const find = (id: string, reply: QueuedMessageResponse) =>
     store.queuedInputs[id]?.find(
       (item) =>
+        (!!reply.item && item.itemId === reply.item) ||
         item.inboxId === reply.id ||
         (!!reply.submission_id && item.submissionId === reply.submission_id)
     )
@@ -60,13 +62,14 @@ export function useSessionInbox() {
   ) => {
     const item = find(id, reply)
     refreshSigned(id, reply, item)
-    const status = reply.status ?? 'pending'
+    const status = reply.status === 'queued' ? 'pending' : (reply.status ?? 'pending')
     if (status === 'pending') {
       if (store.settledInbox.get(id)?.has(reply.id)) {
         if (item) store.removeQueuedInput(id, item.localId)
         return
       }
       if (item) {
+        if (reply.item) item.itemId = reply.item
         item.inboxId = reply.id
         item.status = 'queued'
         item.deliver = reply.deliver ?? 'next_call'
@@ -74,6 +77,7 @@ export function useSessionInbox() {
       } else {
         store.addQueuedInput(id, {
           localId: `inbox-${reply.id}`,
+          ...(reply.item ? { itemId: reply.item } : {}),
           inboxId: reply.id,
           submissionId: reply.submission_id,
           text: userText(reply.message),
@@ -106,6 +110,7 @@ export function useSessionInbox() {
     if (item && !store.messages[id]?.some((message) => message.inboxId === reply.id)) {
       refreshSigned(id, reply, item)
       store.settleInbox(id, reply.id, 'delivered')
+      if (reply.item) item.itemId = reply.item
       item.inboxId = reply.id
       item.status = 'delivered'
       item.error = undefined
@@ -246,12 +251,19 @@ export function useSessionInbox() {
     const item = store.findQueuedInput(id, localId)
     if (!item || item.inboxId === undefined || item.status !== 'queued') return
     const generation = store.inboxGeneration
+    const targetId = item.itemId || String(item.inboxId)
     item.status = 'withdrawing'
     store.touchInbox(id)
     try {
-      const reply = await withdrawQueuedMessage(id, item.inboxId)
+      await withdrawQueuedMessage(targetId)
       if (valid(id, generation)) {
-        apply(id, { ...reply, status: reply.status ?? 'withdrawn' })
+        apply(id, {
+          id: item.inboxId,
+          ...(item.itemId ? { item: item.itemId } : {}),
+          submission_id: item.submissionId,
+          status: 'withdrawn',
+          message: { role: 'user', content: item.text },
+        })
         store.touchInbox(id)
       }
     } catch {
@@ -273,10 +285,11 @@ export function useSessionInbox() {
     const item = store.findQueuedInput(id, localId)
     if (!item || item.inboxId === undefined || item.status !== 'queued' || item.changing) return
     const generation = store.inboxGeneration
+    const targetId = item.itemId || String(item.inboxId)
     item.changing = deliver
     store.touchInbox(id)
     try {
-      const reply = await setQueuedDelivery(id, item.inboxId, deliver)
+      const reply = await setQueuedDelivery(targetId, deliver)
       if (valid(id, generation)) {
         apply(id, reply)
         store.touchInbox(id)
@@ -298,8 +311,9 @@ export function useSessionInbox() {
     apply(
       id,
       {
-        id: entry.inbox_id,
-        submission_id: entry.submission_id,
+        id: entry.seq,
+        ...(entry.item ? { item: entry.item } : {}),
+        submission_id: entry.key,
         message: entry.message ?? { role: 'user', content: '' },
         status: 'delivered',
       },
@@ -310,24 +324,27 @@ export function useSessionInbox() {
     if (store.deletedConversationIds.has(id)) return
     for (const entry of entries)
       apply(id, {
-        id: entry.inbox_id,
-        submission_id: entry.submission_id,
+        id: entry.seq,
+        ...(entry.item ? { item: entry.item } : {}),
+        submission_id: entry.key,
         message: entry.message ?? { role: 'user', content: '' },
         status: 'withdrawn',
       })
   }
-  const settleFromHistory = (id: string, history: SessionMessage[]) => {
+  const settleFromHistory = (id: string, history: NativeMessageRow[]) => {
     const shown = new Set<number | undefined>()
-    for (const message of history) {
-      const inboxId = message.extra?.['_inbox_id']
-      const submissionId = message.extra?.['_inbox_submission_id']
-      if (typeof inboxId !== 'number') continue
+    for (const row of history) {
+      const inboxId = parseInboxClientId(row.node.client_id)
+      if (inboxId === undefined) continue
+      const text = (row.node.parts ?? [])
+        .filter((part) => part.t === 'text')
+        .map((part) => part.text ?? '')
+        .join('')
       shown.add(inboxId)
       onDelivered(id, {
-        inbox_id: inboxId,
-        submission_id: typeof submissionId === 'string' ? submissionId : undefined,
+        seq: inboxId,
         kind: 'user_message',
-        message,
+        message: { role: 'user', content: text },
       })
     }
     // Delivered elsewhere (another branch): nothing here to hand off to.

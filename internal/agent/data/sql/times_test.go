@@ -57,9 +57,11 @@ func TestPresetTimes(t *testing.T) {
 		clock.AdvanceTo(t0.Add(2 * time.Hour))
 		cur, _ := s.Get(ctx, "alice", "p1")
 		next, _, _ := cur.Update(chat("A2"))
-		if err := s.Save(ctx, next, cur.Version()); err != nil {
+		saved, err := s.Save(ctx, next, cur.Version())
+		if err != nil {
 			t.Fatal(err)
 		}
+		want("save returns", saved.View(), at(0), at(2))
 		want("save", get("p1"), at(0), at(2))
 
 		q, _, _ := domain.NewPreset("alice", "p2", chat("B"))

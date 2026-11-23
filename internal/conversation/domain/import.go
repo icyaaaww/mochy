@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -38,12 +39,15 @@ func (k ImportKey) ContentHash() string { return k.hash }
 
 // ImportContent is what one import writes: Raw onto Target's tail, or as a
 // new tree titled Title when Target is empty. At is each entry's time as
-// the client gave it, zero where it gave none; nil gives none.
+// the client gave it, zero where it gave none; nil gives none. ToolSnapshots
+// optionally bundles content-addressed tool declarations referenced by
+// ContextEpoch/ContextDelta nodes in Raw (for cross-deployment sync/export).
 type ImportContent struct {
-	Target kernel.BranchID
-	Title  string
-	Raw    []wire.RawEntry
-	At     []time.Time
+	Target        kernel.BranchID
+	Title         string
+	Raw           []wire.RawEntry
+	At            []time.Time
+	ToolSnapshots []wire.ToolSnapshot
 }
 
 // NewImportKey upcasts c.Raw and hashes the canonical encoding of all of c;
@@ -55,10 +59,11 @@ func NewImportKey(source, key string, c ImportContent) (ImportKey, []wire.Entry,
 	}
 	entries := make([]wire.Entry, len(c.Raw))
 	canon := struct {
-		Target  kernel.BranchID `json:"target,omitempty"`
-		Title   string          `json:"title,omitempty"`
-		Entries []wire.RawEntry `json:"entries"`
-		At      []string        `json:"at,omitempty"`
+		Target        kernel.BranchID     `json:"target,omitempty"`
+		Title         string              `json:"title,omitempty"`
+		Entries       []wire.RawEntry     `json:"entries"`
+		At            []string            `json:"at,omitempty"`
+		ToolSnapshots []wire.ToolSnapshot `json:"tool_snapshots,omitempty"`
 	}{Target: c.Target, Title: c.Title, Entries: make([]wire.RawEntry, len(c.Raw))}
 	for i, r := range c.Raw {
 		e, err := wire.Upcast(r)
@@ -79,6 +84,19 @@ func NewImportKey(source, key string, c ImportContent) (ImportKey, []wire.Entry,
 			}
 			canon.At = append(canon.At, s)
 		}
+	}
+	if len(c.ToolSnapshots) > 0 {
+		snaps := make([]wire.ToolSnapshot, len(c.ToolSnapshots))
+		for i, s := range c.ToolSnapshots {
+			if s.Hash == "" || s.Name == "" {
+				return ImportKey{}, nil, fmt.Errorf("%w: tool snapshot %d missing hash or name", ErrImportMalformed, i)
+			}
+			snaps[i] = s
+		}
+		slices.SortFunc(snaps, func(a, b wire.ToolSnapshot) int {
+			return cmp.Compare(a.Hash, b.Hash)
+		})
+		canon.ToolSnapshots = snaps
 	}
 	b, err := json.Marshal(canon)
 	if err != nil {
@@ -111,18 +129,29 @@ func (r ImportReceipt) Match(k ImportKey) error {
 // after head: entry i lands at seq head+1+i. A source branch numbers its
 // entries from seq 2 (seq 1 is its genesis), so a segment's end moves by
 // head-1 and takes b as branch. Every node gets newID(i) and Failure.OnNode
-// follows. What only the server may write is cleared or refused: an
-// injection node is malformed; Origin.Run, which names a run of another
-// history, Extras and every reasoning signature, which only the provider
-// that produced them may receive back, are cleared. Annotations are kept.
+// follows. What only the server may write is cleared or refused: untagged
+// injection nodes (or injections carrying file notices or both epoch and delta)
+// are malformed, while RoleInjection nodes carrying ContextEpoch or
+// ContextDelta are preserved for native cross-deployment sync; Origin.Run,
+// which names a run of another history, Extras and every reasoning signature,
+// which only the provider that produced them may receive back, are cleared.
+// Annotations are kept.
 func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID func(i int) kernel.NodeID) ([]wire.Entry, error) {
 	ids := map[kernel.NodeID]kernel.NodeID{}
+	lastSegID := ""
 	out := make([]wire.Entry, len(entries))
 	for i, e := range entries {
 		switch e := e.(type) {
 		case wire.Node:
 			if e.Role == wire.RoleInjection {
-				return nil, fmt.Errorf("%w: injection node %q", ErrImportMalformed, e.ID)
+				if (e.ContextEpoch == nil) == (e.ContextDelta == nil) || len(e.Notices) > 0 {
+					return nil, fmt.Errorf("%w: injection node %q", ErrImportMalformed, e.ID)
+				}
+				if err := checkContextToolRefs(e); err != nil {
+					return nil, fmt.Errorf("%w: node %q: %w", ErrImportMalformed, e.ID, err)
+				}
+			} else if e.ContextEpoch != nil || e.ContextDelta != nil {
+				return nil, fmt.Errorf("%w: non-injection node %q carries context metadata", ErrImportMalformed, e.ID)
 			}
 			if _, dup := ids[e.ID]; dup {
 				return nil, fmt.Errorf("%w: node id %q repeated", ErrImportMalformed, e.ID)
@@ -130,6 +159,11 @@ func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID
 			id := newID(i)
 			ids[e.ID] = id
 			e.ID, e.Origin.Run, e.Extras, e.Parts = id, "", wire.Extras{}, unsigned(e.Parts)
+			if e.ContextEpoch != nil && e.ContextEpoch.SegmentID != "" && lastSegID != "" {
+				ep := *e.ContextEpoch
+				ep.SegmentID = lastSegID
+				e.ContextEpoch = &ep
+			}
 			out[i] = e
 		case wire.Failure:
 			if e.OnNode != "" {
@@ -141,6 +175,7 @@ func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID
 			}
 			out[i] = e
 		case wire.Segment:
+			lastSegID = fmt.Sprintf("%s:%d", b, head+1+kernel.Seq(i))
 			e.UpTo = wire.NodeRef{Branch: b, Seq: e.UpTo.Seq + head - 1}
 			out[i] = e
 		default:
@@ -148,6 +183,24 @@ func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID
 		}
 	}
 	return out, nil
+}
+
+func checkContextToolRefs(n wire.Node) error {
+	if n.ContextEpoch != nil {
+		for _, ref := range n.ContextEpoch.Tools {
+			if ref.Name == "" || ref.Hash == "" {
+				return fmt.Errorf("epoch tool ref missing name or hash")
+			}
+		}
+	}
+	if n.ContextDelta != nil {
+		for _, ref := range n.ContextDelta.AddTools {
+			if ref.Name == "" || ref.Hash == "" {
+				return fmt.Errorf("delta tool ref missing name or hash")
+			}
+		}
+	}
+	return nil
 }
 
 // unsigned is ps with every reasoning signature cleared; ps is not changed.

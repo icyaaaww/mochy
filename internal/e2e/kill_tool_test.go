@@ -33,7 +33,6 @@ while [ ! -e go ]; do sleep 0.05; done; echo out-$((40+2))`
 	adm := r.a.newTree(r.preset, "go")
 	reached(t, gate)
 	gate.Release()
-	r.a.approveMount(t, adm.Run)
 	testkit.Eventually(t, "the foreground command running", testkit.Patience, func() bool { return r.pc.alive("fg.pid") })
 
 	// The computer goes to B when its connection to A ends with A.

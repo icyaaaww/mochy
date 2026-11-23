@@ -23,7 +23,7 @@ func configureMachineThenServer(c *client, upMachine *fakeoai.Server, machine st
 		ID      string `json:"id"`
 		Version int    `json:"version"`
 	}
-	c.call(http.MethodPost, "/catalog", map[string]any{
+	c.call(http.MethodPost, "/api/catalog", map[string]any{
 		"name": "Fake", "capabilities": map[string]any{
 			"in": []string{"text"}, "out": []string{"text"}, "context_window": 128000, "max_output": 8192,
 		},
@@ -39,11 +39,11 @@ func configureMachineThenServer(c *client, upMachine *fakeoai.Server, machine st
 		var created struct {
 			ID string `json:"id"`
 		}
-		c.call(http.MethodPost, "/channels", map[string]any{
+		c.call(http.MethodPost, "/api/channels", map[string]any{
 			"name": ch.name, "base_url": ch.up.URL(), "format": "openai",
 			"location": ch.location, "key": map[string]any{"plain": "sk-" + ch.name},
 		}, http.StatusCreated, &created)
-		c.call(http.MethodPost, "/catalog/"+m.ID+"/bind", map[string]any{
+		c.call(http.MethodPost, "/api/catalog/"+m.ID+"/bind", map[string]any{
 			"version": m.Version, "channel": created.ID, "upstream": upstreamModel,
 		}, http.StatusOK, &m)
 		if i == 0 {
@@ -55,7 +55,7 @@ func configureMachineThenServer(c *client, upMachine *fakeoai.Server, machine st
 	var p struct {
 		ID string `json:"id"`
 	}
-	c.call(http.MethodPost, "/agents", map[string]any{"id": "e2e",
+	c.call(http.MethodPost, "/api/agents", map[string]any{"id": "e2e",
 		"spec": map[string]any{"name": "e2e", "instructions": "You are a test agent.", "model": m.ID,
 			"mode": "chat", "tool_groups": []string{}, "skills": []string{}},
 	}, http.StatusCreated, &p)
@@ -132,7 +132,7 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 
 	// Turn off stickiness for the mid-run disconnect probe so this run starts
 	// on the machine channel despite the earlier fallback to the server.
-	s.call(http.MethodPut, "/routing-policy", map[string]any{"sticky_ttl_sec": 0}, http.StatusOK, nil)
+	s.call(http.MethodPut, "/api/routing-policy", map[string]any{"sticky_ttl_sec": 0}, http.StatusOK, nil)
 	gate := fakeoai.NewGate()
 	t.Cleanup(gate.Release)
 	upHome.Enqueue(fakeoai.Reply{Content: []string{"never sent"}, Hold: gate, HoldBefore: 0})
@@ -161,7 +161,7 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 	// follow-up within the cache TTL stays on the server channel.
 	pc.proxy.online(s.addr())
 	eventually(t, "the computer online again", func() bool { return s.online(pc.id) })
-	s.call(http.MethodPut, "/routing-policy", map[string]any{"sticky_ttl_sec": 300}, http.StatusOK, nil)
+	s.call(http.MethodPut, "/api/routing-policy", map[string]any{"sticky_ttl_sec": 300}, http.StatusOK, nil)
 	upServer.Enqueue(fakeoai.Text("sticky server"))
 	sticky := s.send(mark.Branch, preset, "sticky")
 	stickyGot := s.follow(sticky.Exec, "").toEndBy(t, time.Now().Add(2*time.Minute))
@@ -177,7 +177,7 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 
 	// With stickiness disabled, the next run starts from the top of the chain,
 	// on the computer's channel: the failed path blamed no channel.
-	s.call(http.MethodPut, "/routing-policy", map[string]any{"sticky_ttl_sec": 0}, http.StatusOK, nil)
+	s.call(http.MethodPut, "/api/routing-policy", map[string]any{"sticky_ttl_sec": 0}, http.StatusOK, nil)
 	upHome.Enqueue(fakeoai.Text("machine again"))
 	again := s.send(mark.Branch, preset, "again")
 	got := s.follow(again.Exec, "").toEndBy(t, time.Now().Add(2*time.Minute))

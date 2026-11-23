@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/mochyai/mochy/internal/conversation/domain"
@@ -154,6 +155,22 @@ func (u *Import) write(ctx context.Context, r Repos, owner kernel.OwnerID, ik do
 	rekeyed, err := domain.RekeyImport(entries, branch, v.Head, func(int) kernel.NodeID { return newID[kernel.NodeID]() })
 	if err != nil {
 		return ImportResult{}, err
+	}
+	if len(c.ToolSnapshots) > 0 {
+		if err := PutSnapshots(ctx, r, c.ToolSnapshots, now); err != nil {
+			return ImportResult{}, err
+		}
+	}
+	if needed := collectSnapshotHashesFromEntries(rekeyed); len(needed) > 0 {
+		got, err := r.Snapshots().Get(ctx, needed)
+		if err != nil {
+			return ImportResult{}, err
+		}
+		for _, h := range needed {
+			if _, ok := got[h]; !ok {
+				return ImportResult{}, fmt.Errorf("%w: missing tool snapshot %s", domain.ErrImportMalformed, h)
+			}
+		}
 	}
 	committed, _, err := appendTo(ctx, r, v, v.Head, &lease, rekeyed, domain.ImportTimes(c.At, len(rekeyed), now), nil, true)
 	if err != nil {

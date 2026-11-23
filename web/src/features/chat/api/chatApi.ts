@@ -1,13 +1,11 @@
 export {
   streamChatMessage,
   streamSessionEvents,
-  sendChatMessage,
   fetchBranchLeaf,
   setSessionPinned,
   deleteSession,
   fetchSessionMessages,
   fetchConversationTree,
-  fetchActiveRuns,
   cancelRun,
   cancelRunAdmission,
   queueMessage,
@@ -19,6 +17,7 @@ export {
   fetchPendingQuestions,
 } from '@/shared/api'
 export type {
+  AskUserAnswerOptions,
   AskUserAnswerPayload,
   AskUserAnswerResult,
   AskUserPresencePayload,

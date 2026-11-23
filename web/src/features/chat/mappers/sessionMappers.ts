@@ -1,5 +1,5 @@
 import { shouldShowTimeSeparator } from '../utils/conversationLabels'
-import { timingOf, spanFields, joinedSpan } from '../utils/contentTiming'
+import { spanFields, joinedSpan } from '../utils/contentTiming'
 import {
   displayRecord,
   imageSrc,
@@ -23,32 +23,51 @@ import type {
   BranchActivity,
   ContextStart,
   ConversationActivity,
+  NativeMessageOrigin,
+  NativeMessageRow,
+  NativeSiblings,
   SessionMessage,
 } from '@/shared/types'
 import { hasMessageBody, messageUid, toolMessageId } from '@/features/chat/messageIdentity'
 
-// 从持久化的 message.extra._display.web_fetch 取出展示用网页元数据（刷新重建通道）。
-// 与后端 chat_usecase.go 的 messageDisplayKey="_display" 对应。
-const extractWebFetchMeta = (msg: SessionMessage): WebFetchMeta | undefined => {
-  const display = msg.extra?.['_display']
-  if (!display || typeof display !== 'object') return undefined
-  const wf = (display as Record<string, unknown>)['web_fetch']
-  if (!wf || typeof wf !== 'object') return undefined
-  return wf as WebFetchMeta
+const BUILTIN_AGENT_PREFIX = 'builtin:'
+const UNNAMED_REPLY_RE = /^v0r\d+$/
+const INBOX_CLIENT_ID_RE = /^inbox_(\d+)$/
+
+export const parseInboxClientId = (clientId: string | undefined): number | undefined => {
+  if (!clientId) return undefined
+  const match = INBOX_CLIENT_ID_RE.exec(clientId)
+  return match?.[1] ? Number(match[1]) : undefined
 }
 
-const extractToolOutputMeta = (msg: SessionMessage): ToolOutputMeta | undefined => {
-  const display = msg.extra?.['_display']
-  if (!display || typeof display !== 'object') return undefined
-  const output = (display as Record<string, unknown>)['tool_output']
-  return output && typeof output === 'object' ? (output as ToolOutputMeta) : undefined
+const mapSiblings = (siblings: NativeSiblings | undefined): Message['branch'] => {
+  if (!siblings || siblings.total <= 1) return undefined
+  return {
+    current: siblings.current,
+    total: siblings.total,
+    options: siblings.options.map((opt) => ({
+      messageId: opt.no,
+      sessionId: opt.branch_id,
+    })),
+  }
 }
 
-const extractSubagentMeta = (msg: SessionMessage): SubagentMeta | undefined => {
-  const display = msg.extra?.['_display']
-  if (!display || typeof display !== 'object') return undefined
-  const meta = (display as Record<string, unknown>)['subagent']
-  return meta && typeof meta === 'object' ? (meta as SubagentMeta) : undefined
+const normalizeOrigin = (origin: NativeMessageOrigin | undefined) => {
+  const rawAgent = origin?.agent || origin?.agent_id
+  const agent = rawAgent && !rawAgent.startsWith(BUILTIN_AGENT_PREFIX) ? rawAgent : undefined
+  const agentName = agent ? origin?.agent_name || undefined : undefined
+  const mode: Message['mode'] =
+    origin?.mode === 'agent' ? 'agent' : origin?.mode === 'chat' ? 'chat' : undefined
+  const speakerModel = origin?.model || undefined
+  const model = origin?.upstream || origin?.model || undefined
+  return {
+    agent,
+    agentName,
+    mode,
+    speakerModel,
+    model,
+    replyRun: origin?.run || undefined,
+  }
 }
 
 export const extractUserAttachments = (msg: SessionMessage): ImageAttachment[] => {
@@ -68,19 +87,6 @@ export const extractUserAttachments = (msg: SessionMessage): ImageAttachment[] =
     }))
 }
 
-export const extractAssistantImages = (msg: SessionMessage): string[] =>
-  imageSources(msg.assistant_output_multi_content || [])
-
-// A tool result's images (a Read of an image) arrive as its multi-content parts.
-export const extractToolImages = (msg: SessionMessage): string[] =>
-  imageSources(msg.user_input_multi_content || [])
-
-const imageSources = (parts: { type: string; image?: unknown }[]): string[] =>
-  parts
-    .filter((part) => part.type === 'image_url')
-    .map((part) => imageSrc(part.image))
-    .filter(Boolean)
-
 export const buildSessionUserDisplayContent = (msg: SessionMessage): string => {
   const rawContent = msg.content || ''
   if (rawContent.trim().length > 0) return rawContent
@@ -95,18 +101,6 @@ export const buildSessionUserDisplayContent = (msg: SessionMessage): string => {
   return ''
 }
 
-const mapBranchInfo = (msg: SessionMessage): Message['branch'] => {
-  if (!msg.branch || msg.branch.total <= 1) return undefined
-  return {
-    current: msg.branch.current,
-    total: msg.branch.total,
-    options: msg.branch.options.map((option) => ({
-      messageId: option.message_id,
-      sessionId: option.session_id,
-    })),
-  }
-}
-
 // 后端条目（一条枝）的 run 状态，带上所在树的版本号。
 export const branchToActivity = (
   branch: BranchActivity,
@@ -116,6 +110,7 @@ export const branchToActivity = (
   running: branch.running,
   has_unread: branch.has_unread,
   marked_unread: branch.marked_unread,
+  ...(branch.read_up_to !== undefined ? { read_up_to: branch.read_up_to } : {}),
   active_run: branch.active_run,
   latest_run: branch.latest_run,
   unread_runs: branch.unread_runs ?? [],
@@ -128,7 +123,6 @@ export const branchToConversation = (branch: BranchActivity): Conversation => {
   return {
     ...(origin ? { origin } : {}),
     ...(group ? { group, primary: !!branch.primary } : {}),
-    // An older server sends none: the avatars then come from the loaded history.
     avatars: branch.responders?.length ? responderAvatars(branch.responders) : undefined,
     id: session_id,
     treeId: tree_id,
@@ -149,7 +143,13 @@ export const branchToConversation = (branch: BranchActivity): Conversation => {
   }
 }
 
-// 后端 SessionMessage DTO -> 前端 Message ViewModel（单条直映射）
+const asHiddenNotice = (mapped: Message, notice: boolean): Message => {
+  mapped.hidden = true
+  if (notice) mapped.notice = true
+  return mapped
+}
+
+// Live agui.InboxEntry.message -> Message ViewModel (used by live inbox_delivered events).
 export const inboxNoticeToMessage = (
   msg: SessionMessage,
   conversationId: string,
@@ -163,75 +163,43 @@ export const sessionMessageToMessage = (
 ): Message => {
   const role = (msg.role === 'tool' ? 'assistant' : msg.role) as Message['role']
   const attachments = role === 'user' ? extractUserAttachments(msg) : []
-  const assistantImages = role === 'assistant' ? extractAssistantImages(msg) : []
-  const peer = displayRecord(displayRecord(msg.extra?.['_display'])?.session_message)
+  const display = displayRecord(msg.extra?.['_display'])
+  const peer = displayRecord(display?.session_message)
   const fromSessionId = typeof peer?.from_session_id === 'string' ? peer.from_session_id : undefined
   const content =
     fromSessionId && typeof peer?.message === 'string'
       ? peer.message
       : role === 'user'
         ? buildSessionUserDisplayContent(msg)
-        : msg.content ||
-          (msg.assistant_output_multi_content || [])
-            .filter((part) => part.type === 'text')
-            .map((part) => part.text || '')
-            .join('')
+        : msg.content || ''
   const uid = messageUid(msg.extra)
+  const dbId = typeof msg.id === 'number' ? msg.id : undefined
 
   return {
-    id: uid || (msg.id ? `${conversationId}-${msg.id}` : `${conversationId}-index-${index}`),
+    id: uid || (dbId ? `${conversationId}-${dbId}` : `${conversationId}-index-${index}`),
     sourceMessageId: uid,
-    dbId: msg.id,
+    dbId,
     parentDbId: msg.parent_id,
     sessionId: msg.session,
     conversationId,
     role,
     content,
     ...(role === 'user' ? { inputText: content } : {}),
-    reasoning_content: msg.reasoning_content,
-    reasoningStatus: msg.reasoning_content ? 'done' : undefined,
-    reasoningMs: msg.reasoning_content ? reasoningMsOf(msg.extra) : undefined,
     attachments: attachments.length > 0 ? attachments : undefined,
-    images: assistantImages.length > 0 ? assistantImages : undefined,
     timestamp: msg.created_at ? new Date(msg.created_at).getTime() : Date.now() - (1000 - index),
-    ...spanFields(timingOf(msg.extra).body),
-    speakerModel:
-      typeof msg.extra?.['_speaker_model'] === 'string' ? msg.extra['_speaker_model'] : undefined,
-    replyRun: typeof msg.extra?.['_reply_run'] === 'string' ? msg.extra['_reply_run'] : undefined,
     status: 'sent',
     model: msg.model,
     agent: msg.agent_id || undefined,
     mode: msg.mode,
     agent_name: msg.agent_name ?? undefined,
-    branch: mapBranchInfo(msg),
     startsBranch: msg.starts_branch,
     continuesRun: msg.extra?.['_continues_run'] === true || undefined,
     fromSessionId,
-    systemReminder: parseSystemReminder(displayRecord(msg.extra?.['_display'])?.system_reminder),
-    inboxId: typeof msg.extra?.['_inbox_id'] === 'number' ? msg.extra['_inbox_id'] : undefined,
+    systemReminder: parseSystemReminder(display?.system_reminder),
     incomplete: msg.extra?.['_incomplete'] === true || undefined,
     superseded: msg.extra?.['_superseded'] === true || undefined,
     usage: role === 'assistant' ? parseTokenUsage(msg.response_meta?.usage) : undefined,
   }
-}
-
-// A round's thinking time as the server recorded it; absent on older messages.
-export const reasoningMsOf = (extra: Record<string, unknown> | undefined): number | undefined => {
-  const ms = extra?.['_reasoning_ms']
-  return typeof ms === 'number' ? ms : undefined
-}
-
-// Inbox task notifications are user-role turns
-// for the model but system context for the reader: render them collapsed.
-export const isInboxNotice = (msg: SessionMessage): boolean => {
-  const kind = msg.extra?.['_inbox_kind']
-  return kind === 'task_notification'
-}
-
-const asHiddenNotice = (mapped: Message, notice: boolean): Message => {
-  mapped.hidden = true
-  if (notice) mapped.notice = true
-  return mapped
 }
 
 /**
@@ -239,11 +207,9 @@ const asHiddenNotice = (mapped: Message, notice: boolean): Message => {
  * start; replaces any earlier one. Matched by public identity, or by DB id for
  * messages saved without one.
  */
-export const markContextStart = (list: Message[], start?: ContextStart): void => {
+export const markContextStart = (list: Message[], start?: ContextStart | null): void => {
   const at = start
-    ? list.findIndex((m) =>
-        start.message_uid ? m.sourceMessageId === start.message_uid : m.dbId === start.message_id
-      )
+    ? list.findIndex((m) => (start.uid ? m.sourceMessageId === start.uid : m.dbId === start.no))
     : -1
   list.forEach((m, i) => {
     // Assigned on every message: a history reconcile only copies keys it carries.
@@ -251,122 +217,249 @@ export const markContextStart = (list: Message[], start?: ContextStart): void =>
   })
 }
 
-// 后端消息列表 → 前端 Message 列表（拆分 assistant(content+tc)、折叠 tool results）
-export function mapSessionMessages(messages: SessionMessage[], conversationId: string): Message[] {
+// 原生后端消息列表 → 前端 Message 列表（直接映射 wire.Node：拆分 assistant(content+tc)、折叠 tool_result）
+export function mapSessionMessages(rows: NativeMessageRow[], conversationId: string): Message[] {
   const result: Message[] = []
   // Tool calls by id, so a tool result finds its call without scanning back. A later
   // call with the same id replaces an earlier one, as the backward scan preferred it.
   const toolCalls = new Map<string, ToolCallState>()
 
-  for (const msg of messages) {
-    const isHidden = !!msg.extra?.hidden
+  for (const row of rows) {
+    const { node } = row
+    const parts = node.parts ?? []
+    const display = displayRecord(node.display)
+    const extraValues = displayRecord(node.extras?.values)
 
     // tool 消息 → 折叠到对应 tool call Message 的 result 字段
-    if (msg.role === 'tool') {
-      const tcId = msg.tool_call_id
+    if (node.role === 'tool') {
+      const resultPart = parts.find((part) => part.t === 'tool_result')
+      const tcId = resultPart?.call
       if (tcId) {
-        const webFetch = extractWebFetchMeta(msg)
-        const toolOutput = extractToolOutputMeta(msg)
-        const display = displayRecord(msg.extra?.['_display'])
-        const backgroundTask = parseBackgroundTaskMeta(display?.background_task)
-        const askUser = parseAskUserMeta(display?.ask_user_question)
-        const subagent = extractSubagentMeta(msg)
-        const images = extractToolImages(msg)
         const tc = toolCalls.get(tcId)
         if (tc) {
-          tc.result = msg.content
+          if (!tc.name && resultPart?.name) tc.name = resultPart.name
+          tc.result =
+            resultPart?.text ??
+            parts
+              .filter((part) => part.t === 'text')
+              .map((part) => part.text ?? '')
+              .join('')
+          const images = parts
+            .filter((part) => part.t === 'image')
+            .map(imageSrc)
+            .filter(Boolean)
           if (images.length > 0) tc.images = images
-          if (webFetch) tc.meta = { ...tc.meta, webFetch }
-          if (toolOutput) tc.meta = { ...tc.meta, toolOutput }
-          if (backgroundTask) tc.meta = { ...tc.meta, backgroundTask }
-          if (askUser) tc.meta = { ...tc.meta, askUser }
-          if (subagent) tc.meta = { ...tc.meta, subagent }
+          const webFetch = displayRecord(display?.web_fetch) as WebFetchMeta | undefined
+          const toolOutput = displayRecord(display?.tool_output) as ToolOutputMeta | undefined
+          const backgroundTask = parseBackgroundTaskMeta(display?.background_task)
+          const askUser = parseAskUserMeta(display?.ask_user_question)
+          const subagent = displayRecord(display?.subagent) as SubagentMeta | undefined
+          if (webFetch || toolOutput || backgroundTask || askUser || subagent) {
+            tc.meta = {
+              ...tc.meta,
+              ...(webFetch ? { webFetch } : {}),
+              ...(toolOutput ? { toolOutput } : {}),
+              ...(backgroundTask ? { backgroundTask } : {}),
+              ...(askUser ? { askUser } : {}),
+              ...(subagent ? { subagent } : {}),
+            }
+          }
         }
       }
       continue
     }
 
-    // assistant + 带 tool_calls → 拆成：文本 Message + 每个 tc 独立 Message
-    if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
-      const body = sessionMessageToMessage(msg, conversationId, result.length)
-      const firstCall = timingOf(msg.extra).tools?.[msg.tool_calls[0]!.id]
-      const separateThought =
-        !!body.reasoning_content &&
-        !!firstCall?.start &&
-        shouldShowTimeSeparator(body, {
-          timestamp: firstCall.start,
-          previousContentAt: firstCall.previous,
-        })
-      const hasBody = hasMessageBody(body.content, body.images) || separateThought
-      const ts = msg.created_at
-        ? new Date(msg.created_at).getTime()
-        : Date.now() - (1000 - result.length)
+    const origin = normalizeOrigin(node.origin)
+    const parentDbId = row.parent_no || undefined
+    const branch = mapSiblings(row.siblings)
+    const ts = row.created_at
+      ? new Date(row.created_at).getTime()
+      : Date.now() - (1000 - result.length)
 
-      // 有文本内容 → 先产出文本 Message
-      if (hasBody) result.push(body)
-
-      // 每个 tool call → 独立 Message
-      // 如果 content 为空但有 reasoning，将 reasoning 附加到第一个 tool call
-      for (let i = 0; i < msg.tool_calls.length; i++) {
-        const tc = msg.tool_calls[i]!
-        const shouldCarryReasoning = i === 0 && !hasBody && !!msg.reasoning_content
-        const call: ToolCallState = {
-          id: tc.id,
-          name: tc.function.name,
-          args: tc.function.arguments,
-          status: 'done',
-          notExecuted: body.superseded || undefined,
+    if (node.role === 'assistant') {
+      const textParts: string[] = []
+      const reasoningParts: string[] = []
+      const images: string[] = []
+      const calls: Array<{ id: string; name: string; args: string }> = []
+      for (const part of parts) {
+        if (part.t === 'text' && part.text) textParts.push(part.text)
+        else if (part.t === 'reasoning' && part.text) reasoningParts.push(part.text)
+        else if (part.t === 'image') {
+          const src = imageSrc(part)
+          if (src) images.push(src)
+        } else if (part.t === 'tool_call' && part.call) {
+          calls.push({ id: part.call, name: part.name ?? '', args: part.args ?? '' })
         }
-        if (!body.superseded) toolCalls.set(tc.id, call)
-        result.push({
-          id: body.sourceMessageId
-            ? toolMessageId(body.sourceMessageId, tc.id)
-            : `${conversationId}-tool-${tc.id}`,
-          sourceMessageId: body.sourceMessageId,
-          dbId: i === 0 ? msg.id : undefined,
-          parentDbId: i === 0 ? msg.parent_id : undefined,
-          sessionId: msg.session,
-          conversationId,
-          role: 'assistant',
-          content: '',
-          ...(shouldCarryReasoning
-            ? {
-                reasoning_content: msg.reasoning_content,
-                reasoningStatus: 'done' as const,
-                reasoningMs: body.reasoningMs,
-              }
-            : {}),
-          timestamp: ts,
-          ...spanFields(
-            shouldCarryReasoning
-              ? joinedSpan(timingOf(msg.extra).body, timingOf(msg.extra).tools?.[tc.id])
-              : timingOf(msg.extra).tools?.[tc.id]
-          ),
-          replyRun: body.replyRun,
-          speakerModel: body.speakerModel,
-          status: 'sent',
-          model: msg.model,
-          agent: msg.agent_id || undefined,
-          mode: msg.mode,
-          agent_name: msg.agent_name ?? undefined,
-          branch: i === 0 ? mapBranchInfo(msg) : undefined,
-          startsBranch: i === 0 && msg.starts_branch,
-          incomplete: body.incomplete,
-          superseded: body.superseded,
-          usage: i === 0 && !hasBody ? body.usage : undefined,
-          tool_calls: [call],
-        })
       }
+      const content = textParts.join('')
+      const reasoningContent = reasoningParts.length > 0 ? reasoningParts.join('') : undefined
+      const reasoningMs =
+        reasoningContent && node.reasoning_ms && node.reasoning_ms > 0
+          ? node.reasoning_ms
+          : undefined
+      const uid = node.id && !UNNAMED_REPLY_RE.test(node.id) ? node.id : undefined
+      const usage = parseTokenUsage(node.usage)
+      const body: Message = {
+        id:
+          uid ||
+          (row.no ? `${conversationId}-${row.no}` : `${conversationId}-index-${result.length}`),
+        sourceMessageId: uid,
+        dbId: row.no,
+        parentDbId,
+        sessionId: row.branch_id,
+        conversationId,
+        role: 'assistant',
+        content,
+        reasoning_content: reasoningContent,
+        reasoningStatus: reasoningContent ? 'done' : undefined,
+        reasoningMs,
+        images: images.length > 0 ? images : undefined,
+        timestamp: ts,
+        ...spanFields(node.timing?.body),
+        speakerModel: origin.speakerModel,
+        replyRun: origin.replyRun,
+        status: 'sent',
+        model: origin.model,
+        agent: origin.agent,
+        mode: origin.mode,
+        agent_name: origin.agentName,
+        branch,
+        startsBranch: row.starts_branch,
+        continuesRun: node.continues_run || undefined,
+        incomplete: node.incomplete || undefined,
+        superseded: node.superseded || undefined,
+        usage,
+      }
+
+      if (calls.length > 0) {
+        const firstCall = node.timing?.tools?.[calls[0]!.id]
+        const separateThought =
+          !!body.reasoning_content &&
+          !!firstCall?.start &&
+          shouldShowTimeSeparator(body, {
+            timestamp: firstCall.start,
+            previousContentAt: firstCall.previous,
+          })
+        const hasBody = hasMessageBody(body.content, body.images) || separateThought
+        if (hasBody) result.push(body)
+
+        for (let i = 0; i < calls.length; i++) {
+          const tc = calls[i]!
+          const shouldCarryReasoning = i === 0 && !hasBody && !!reasoningContent
+          const call: ToolCallState = {
+            id: tc.id,
+            name: tc.name,
+            args: tc.args,
+            status: 'done',
+            notExecuted: node.superseded || undefined,
+          }
+          if (!node.superseded) toolCalls.set(tc.id, call)
+          result.push({
+            id: uid ? toolMessageId(uid, tc.id) : `${conversationId}-tool-${tc.id}`,
+            sourceMessageId: uid,
+            dbId: i === 0 ? row.no : undefined,
+            parentDbId: i === 0 ? parentDbId : undefined,
+            sessionId: row.branch_id,
+            conversationId,
+            role: 'assistant',
+            content: '',
+            ...(shouldCarryReasoning
+              ? {
+                  reasoning_content: reasoningContent,
+                  reasoningStatus: 'done' as const,
+                  reasoningMs,
+                }
+              : {}),
+            timestamp: ts,
+            ...spanFields(
+              shouldCarryReasoning
+                ? joinedSpan(node.timing?.body, node.timing?.tools?.[tc.id])
+                : node.timing?.tools?.[tc.id]
+            ),
+            replyRun: origin.replyRun,
+            speakerModel: origin.speakerModel,
+            status: 'sent',
+            model: origin.model,
+            agent: origin.agent,
+            mode: origin.mode,
+            agent_name: origin.agentName,
+            branch: i === 0 ? branch : undefined,
+            startsBranch: i === 0 && row.starts_branch,
+            incomplete: node.incomplete || undefined,
+            superseded: node.superseded || undefined,
+            usage: i === 0 && !hasBody ? usage : undefined,
+            tool_calls: [call],
+          })
+        }
+        continue
+      }
+
+      result.push(extraValues?.hidden === true ? asHiddenNotice(body, false) : body)
       continue
     }
 
-    // user / system / 普通 assistant → 直接映射
-    if (isHidden || isInboxNotice(msg)) {
-      const mapped = sessionMessageToMessage(msg, conversationId, result.length)
-      result.push(asHiddenNotice(mapped, isInboxNotice(msg)))
-    } else {
-      result.push(sessionMessageToMessage(msg, conversationId, result.length))
+    // user / system / injection → 直接映射
+    const role: Message['role'] = node.role === 'system' ? 'system' : 'user'
+    const attachments: ImageAttachment[] =
+      role === 'user'
+        ? parts
+            .filter((part) => part.t === 'image' && (part.url || part.data || part.key))
+            .map((part) => ({
+              mimeType: part.mime || 'image/png',
+              data: part.data || '',
+              url: part.url,
+              // The signed URL is only a preview; edits must resend the durable storage key.
+              s3Key: part.key,
+            }))
+        : []
+    const text = parts
+      .filter((part) => part.t === 'text')
+      .map((part) => part.text ?? '')
+      .join('')
+    const peer = displayRecord(display?.session_message)
+    const fromSessionId =
+      typeof peer?.from_session_id === 'string' ? peer.from_session_id : undefined
+    const content = fromSessionId && typeof peer?.message === 'string' ? peer.message : text
+    const uid = node.client_id || undefined
+    const inboxId = parseInboxClientId(node.client_id)
+    const sysReminderRaw = display?.system_reminder
+    const isTaskNotice =
+      extraValues?.['_inbox_kind'] === 'task_notification' ||
+      sysReminderRaw === true ||
+      !!displayRecord(sysReminderRaw)
+    const isHidden = extraValues?.hidden === true || node.role === 'injection' || isTaskNotice
+
+    const mapped: Message = {
+      id:
+        uid ||
+        (row.no ? `${conversationId}-${row.no}` : `${conversationId}-index-${result.length}`),
+      sourceMessageId: uid,
+      dbId: row.no,
+      parentDbId,
+      sessionId: row.branch_id,
+      conversationId,
+      role,
+      content,
+      ...(role === 'user' ? { inputText: content } : {}),
+      attachments: attachments.length > 0 ? attachments : undefined,
+      timestamp: ts,
+      ...spanFields(node.timing?.body),
+      replyRun: origin.replyRun,
+      status: 'sent',
+      model: origin.model,
+      agent: origin.agent,
+      mode: origin.mode,
+      agent_name: origin.agentName,
+      branch,
+      startsBranch: row.starts_branch,
+      continuesRun: node.continues_run || undefined,
+      fromSessionId,
+      systemReminder: parseSystemReminder(sysReminderRaw),
+      inboxId,
+      incomplete: node.incomplete || undefined,
+      superseded: node.superseded || undefined,
     }
+    result.push(isHidden ? asHiddenNotice(mapped, isTaskNotice) : mapped)
   }
 
   return result

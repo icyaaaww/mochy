@@ -39,14 +39,14 @@ type treeMapJSON struct {
 
 // treeMap serves GET /trees/{id}/map: every branch, deleted ones kept as
 // the tombstones their children hang from, sorted by id.
-func (h *Handler) treeMap(w http.ResponseWriter, r *http.Request) {
+func (h *handler) treeMap(w http.ResponseWriter, r *http.Request) {
 	o, ok := owner(w, r)
 	if !ok {
 		return
 	}
 	tree, err := kernel.ParseID[kernel.TreeID](r.PathValue("id"))
 	if err != nil {
-		writeError(w, r, err)
+		h.writeError(w, r, err)
 		return
 	}
 	var m domain.TreeMap
@@ -55,7 +55,7 @@ func (h *Handler) treeMap(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		writeError(w, r, err)
+		h.writeError(w, r, err)
 		return
 	}
 	out := treeMapJSON{Tree: m.Tree, Root: m.Root, Branches: []branchJSON{}, Leaves: m.Leaves()}

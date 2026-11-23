@@ -29,18 +29,23 @@ import (
 type deps struct {
 	svc      *machineapp.Service
 	download string
+	hostOnly bool
 	log      *slog.Logger
 }
 
 // Register mounts the routes on mux over s; without user machines it
 // mounts none, and the paths are the fallback 404 as on an old server with
-// machines off.
+// machines off. A server that is its own only machine serves the lists
+// alone: there is nothing to pair, rename or revoke.
 func Register(mux *http.ServeMux, s kit.Services) {
 	if s.Machines.Service == nil {
 		return
 	}
-	d := &deps{svc: s.Machines.Service, download: s.Machines.DownloadURL, log: s.Log()}
+	d := &deps{svc: s.Machines.Service, download: s.Machines.DownloadURL, hostOnly: s.Machines.HostOnly, log: s.Log()}
 	mux.HandleFunc("GET /v1/machines", d.list)
+	if d.hostOnly {
+		return
+	}
 	mux.HandleFunc("GET /v1/machines/install", d.install)
 	mux.HandleFunc("POST /v1/machines/pair/confirm", d.confirm)
 	mux.HandleFunc("GET /v1/machines/pair", d.preview)

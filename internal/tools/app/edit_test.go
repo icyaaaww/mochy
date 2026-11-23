@@ -163,7 +163,7 @@ func wantExact(t *testing.T, o toolrt.Outcome, isError bool, want string) {
 // takeover replay.
 func TestEditDeclaresNonIdempotentForReplay(t *testing.T) {
 	s := newSession(t)
-	_, traits := s.e.cat.Describe(allGroups)
+	_, traits := s.e.cat.Select(owner, allGroups)
 	if got := traits[app.ToolEditFile]; got.Idempotent != tool.No {
 		t.Fatalf("Edit Idempotent = %v, want No", got.Idempotent)
 	}

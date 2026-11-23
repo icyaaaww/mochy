@@ -64,7 +64,32 @@ func (m machines) Machine(_ context.Context, id kernel.MachineID) (*machinedomai
 }
 
 func (m machines) OwnedMachines(_ context.Context, o kernel.OwnerID) ([]*machinedomain.Machine, error) {
-	return nil, nil
+	var out []*machinedomain.Machine
+	for _, i := range m {
+		if i.Owner == o {
+			out = append(out, machineOf(i))
+		}
+	}
+	return out, nil
+}
+
+type defaultsRepo struct {
+	mu   sync.Mutex
+	rows map[kernel.OwnerID]kernel.MachineID
+}
+
+func (r *defaultsRepo) Default(_ context.Context, o kernel.OwnerID) (kernel.MachineID, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, ok := r.rows[o]
+	return m, ok, nil
+}
+
+func (r *defaultsRepo) SetDefault(_ context.Context, o kernel.OwnerID, m kernel.MachineID, _ time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rows[o] = m
+	return nil
 }
 
 // machineOf is machine's aggregate for i; a revoked one was revoked at
@@ -81,5 +106,6 @@ var t0 = time.Date(2026, 10, 30, 9, 0, 0, 0, time.UTC)
 
 func newRepos() (*branches, app.Repos) {
 	b := &branches{rows: map[kernel.BranchID]row{}}
-	return b, app.Repos{Branches: b}
+	d := &defaultsRepo{rows: map[kernel.OwnerID]kernel.MachineID{}}
+	return b, app.Repos{Branches: b, Defaults: d}
 }

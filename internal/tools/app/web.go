@@ -4,11 +4,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"net/url"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	einotool "github.com/cloudwego/eino/components/tool"
@@ -30,15 +30,12 @@ const (
 
 const maxFetchBytes = 10 << 20 // 910e189 internal/tools/firecrawl.go:30-33
 
-// NewWebTools returns WebFetch, and WebSearch when a search backend is
-// configured; a nil searcher leaves search out, so Needs.Web is unmet.
-// now fills the month WebSearch's description names.
-func NewWebTools(s web.Searcher, f web.Fetcher, now time.Time) []toolrt.Tool {
-	tools := []toolrt.Tool{webFetch(f)}
-	if s != nil {
-		tools = append(tools, webSearch(s, now))
-	}
-	return tools
+// NewWebTools returns WebFetch and WebSearch. Both are always registered
+// and their definitions are static and name no backend or startup date, so
+// every deployment, process and restart sees the same bytes; who serves a
+// call is resolved by s per call.
+func NewWebTools(s *Web) []toolrt.Tool {
+	return []toolrt.Tool{webFetch(s), webSearch(s)}
 }
 
 // webTool is a tool whose result is external content: every result it
@@ -47,7 +44,7 @@ func NewWebTools(s web.Searcher, f web.Fetcher, now time.Time) []toolrt.Tool {
 type webTool struct {
 	info   *schema.ToolInfo
 	traits tool.Traits
-	run    func(ctx context.Context, args string) (text string, display json.RawMessage, err error)
+	run    func(ctx context.Context, sc toolrt.Scope, args string) (text string, display json.RawMessage, err error)
 }
 
 func (t webTool) Info(context.Context) (*schema.ToolInfo, error) { return t.info, nil }
@@ -55,10 +52,11 @@ func (t webTool) Traits() tool.Traits                            { return t.trai
 
 // InvokableRun runs only with a Scope; without one it does nothing.
 func (t webTool) InvokableRun(ctx context.Context, args string, opts ...einotool.Option) (string, error) {
-	if _, ok := toolrt.ScopeOf(opts...); !ok {
+	sc, ok := toolrt.ScopeOf(opts...)
+	if !ok {
 		return "", errNoScope
 	}
-	text, _, err := t.run(ctx, args)
+	text, _, err := t.run(ctx, sc, args)
 	return text, err
 }
 
@@ -67,7 +65,7 @@ var _ einotool.InvokableTool = webTool{}
 // execute is Catalog.run for a webTool. An error result carries no
 // source: its text is ours, not the page's.
 func (t webTool) execute(ctx context.Context, sc toolrt.Scope, args string) (toolrt.Outcome, error) {
-	text, display, err := t.run(ctx, args)
+	text, display, err := t.run(ctx, sc, args)
 	if err != nil {
 		return settle(ctx, err)
 	}
@@ -83,8 +81,8 @@ func (t webTool) execute(ctx context.Context, sc toolrt.Scope, args string) (too
 // the background, where it runs on in this process (old
 // tools/background.go: WebFetch and WebSearch move after 2 minutes or on
 // send-now, never start there).
-func webTraits(needs tool.Needs) tool.Traits {
-	t := pure(GroupWeb, needs)
+func webTraits() tool.Traits {
+	t := pure(GroupWeb, tool.Needs{})
 	t.Yieldable = tool.Yes
 	return t
 }
@@ -129,7 +127,7 @@ Usage notes:
   - allowed_domains and blocked_domains are mutually exclusive
 
 IMPORTANT - Use the correct year in search queries:
-  - The current month is {{CURRENT_MONTH_YEAR}}. You MUST use this year when searching for recent information, documentation, or current events.
+  - Use the current year from the conversation context when searching for recent information, documentation, or current events.
   - Example: If the user asks for "latest React docs", search for "React documentation" with the current year, NOT last year` +
 	domain.SpillNote + domain.AutoBackgroundNote
 
@@ -139,16 +137,15 @@ type searchArgs struct {
 	BlockedDomains []string `json:"blocked_domains"`
 }
 
-func webSearch(s web.Searcher, now time.Time) toolrt.Tool {
-	desc := strings.ReplaceAll(webSearchDesc, "{{CURRENT_MONTH_YEAR}}", now.Format("January 2006"))
+func webSearch(s *Web) toolrt.Tool {
 	return webTool{
-		info: info(ToolWebSearch, desc, map[string]*schema.ParameterInfo{
+		info: info(ToolWebSearch, webSearchDesc, map[string]*schema.ParameterInfo{
 			"query":           str("The search query to use"),
 			"allowed_domains": strs("Only include search results from these domains"),
 			"blocked_domains": strs("Never include search results from these domains"),
 		}, "query"),
-		traits: webTraits(tool.Needs{Web: true}),
-		run: func(ctx context.Context, args string) (string, json.RawMessage, error) {
+		traits: webTraits(),
+		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, json.RawMessage, error) {
 			var a searchArgs
 			if err := decode(args, &a); err != nil {
 				return "", nil, err
@@ -156,8 +153,20 @@ func webSearch(s web.Searcher, now time.Time) toolrt.Tool {
 			if err := domain.CheckSearch(a.Query, a.AllowedDomains, a.BlockedDomains); err != nil {
 				return "", nil, err
 			}
-			hits, err := s.Search(ctx, web.SearchQuery{Text: a.Query, Limit: domain.SearchHits,
+			searcher, err := s.searcher(ctx, sc)
+			if err != nil {
+				return "", nil, err
+			}
+			hits, err := searcher.Search(ctx, web.SearchQuery{Text: a.Query, Limit: domain.SearchHits,
 				AllowedDomains: a.AllowedDomains, BlockedDomains: a.BlockedDomains})
+			var we *web.Error
+			if errors.As(err, &we) && we.Kind == web.KindUnavailable {
+				reason := err.Error()
+				if we.Err != nil {
+					reason = we.Err.Error()
+				}
+				return "", nil, &SearchUnavailable{Reason: reason}
+			}
 			if err != nil {
 				return "", nil, err
 			}
@@ -191,16 +200,20 @@ type fetchArgs struct {
 	URL string `json:"url"`
 }
 
-func webFetch(f web.Fetcher) toolrt.Tool {
+func webFetch(s *Web) toolrt.Tool {
 	return webTool{
 		info:   info(ToolWebFetch, webFetchDesc, map[string]*schema.ParameterInfo{"url": str("The URL to fetch content from")}, "url"),
-		traits: webTraits(tool.Needs{}),
-		run: func(ctx context.Context, args string) (string, json.RawMessage, error) {
+		traits: webTraits(),
+		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, json.RawMessage, error) {
 			var a fetchArgs
 			if err := decode(args, &a); err != nil {
 				return "", nil, err
 			}
 			u, err := domain.FetchURL(a.URL)
+			if err != nil {
+				return "", nil, err
+			}
+			f, err := s.fetcher(ctx, sc.Owner)
 			if err != nil {
 				return "", nil, err
 			}

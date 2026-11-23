@@ -19,59 +19,97 @@ import {
   type ApiRoutingPolicyOverride,
 } from '@/features/provider/routingPolicy'
 import { chatApiClient } from '@/shared/api/base'
-import { getClientExecutorContext } from '@/shared/services/clientExecutor'
 
-// --- snake_case ↔ camelCase mapping ---
+// --- Native API ↔ domain mapping ---
 
-interface ApiBinding {
-  model_id: string
-  override_api_id?: string
-  supported_formats: string[]
+interface ApiLocation {
+  kind: 'server' | 'browser' | 'machine' | 'client'
+  machine_id?: string
 }
 
-interface ApiProvider {
+const locationToMode = (kind?: ApiLocation['kind']): ProviderExecutionMode => {
+  if (kind === 'browser' || kind === 'client') return 'client'
+  if (kind === 'machine') return 'machine'
+  return 'server'
+}
+
+const modeToLocation = (mode?: ProviderExecutionMode, machineId?: string): ApiLocation => {
+  if (mode === 'client') return { kind: 'browser' }
+  if (mode === 'machine')
+    return { kind: 'machine', ...(machineId ? { machine_id: machineId } : {}) }
+  return { kind: 'server' }
+}
+
+interface ApiUnlinked {
+  upstream: string
+  formats?: string[]
+}
+
+interface ApiChannelBinding {
+  model: string
+  model_key?: string
+  upstream: string
+  formats?: string[]
+}
+
+interface ApiChannel {
   id: string
+  key?: string
+  scope?: string
   name: string
-  enabled: boolean
-  execution_mode?: ProviderExecutionMode
-  machine_id?: string
-  inline_images?: boolean
   base_url: string
-  has_api_key: boolean
-  supported_formats: string[]
-  endpoints: ProviderEndpoints
-  bindings: ApiBinding[]
-  position: number
-  created_at: string
-  updated_at: string
+  format?: string
+  formats?: string[]
+  location?: ApiLocation
+  state?: string
+  version?: number
+  inline_images?: boolean
+  has_api_key?: boolean
+  endpoints?: ProviderEndpoints
+  unlinked?: ApiUnlinked[] | null
+  bindings?: ApiChannelBinding[] | null
+  position?: number
   preset_id?: string
   routing_policy?: ApiRoutingPolicyOverride
 }
 
-const bindingFromApi = (b: ApiBinding): ProviderModelBinding => ({
-  modelId: b.model_id,
-  overrideApiId: b.override_api_id,
-  supportedFormats: b.supported_formats,
-})
+const bindingsFromApi = (c: ApiChannel): ProviderModelBinding[] => {
+  const unlinked: ProviderModelBinding[] = (c.unlinked ?? []).map((u) => ({
+    modelId: '',
+    overrideApiId: u.upstream,
+    supportedFormats: u.formats ?? [],
+  }))
+  const linked: ProviderModelBinding[] = (c.bindings ?? []).map((b) => {
+    const modelId = b.model_key || b.model
+    return {
+      modelId,
+      ...(b.upstream && b.upstream !== modelId ? { overrideApiId: b.upstream } : {}),
+      supportedFormats: b.formats ?? [],
+    }
+  })
+  return [...unlinked, ...linked]
+}
 
-const fromApi = (p: ApiProvider): Provider => {
-  const routingPolicy = routingOverrideFromApi(p.routing_policy)
+const fromApi = (c: ApiChannel): Provider => {
+  const routingPolicy = routingOverrideFromApi(c.routing_policy)
   return {
-    id: p.id,
-    name: p.name,
-    enabled: p.enabled,
-    executionMode: p.execution_mode ?? 'server',
-    machineId: p.machine_id ?? '',
-    inlineImages: p.inline_images ?? false,
-    baseUrl: p.base_url,
-    hasApiKey: p.has_api_key,
-    supportedFormats: p.supported_formats,
-    endpoints: p.endpoints,
-    bindings: (p.bindings ?? []).map(bindingFromApi),
-    position: p.position,
-    createdAt: p.created_at,
-    updatedAt: p.updated_at,
-    ...(p.preset_id ? { presetId: p.preset_id } : {}),
+    id: c.key || c.id,
+    channelId: c.id,
+    version: c.version ?? 1,
+    name: c.name,
+    enabled: c.state !== 'disabled',
+    executionMode: locationToMode(c.location?.kind),
+    machineId: c.location?.machine_id ?? '',
+    inlineImages: c.inline_images ?? false,
+    baseUrl: c.base_url,
+    hasApiKey: c.has_api_key ?? false,
+    supportedFormats: c.formats?.length ? c.formats : c.format ? [c.format] : [],
+    endpoints: c.endpoints ?? {},
+    bindings: bindingsFromApi(c),
+    position: c.position ?? 0,
+    createdAt: '',
+    updatedAt: '',
+    ...(c.preset_id ? { presetId: c.preset_id } : {}),
     ...(routingPolicy ? { routingPolicy } : {}),
   }
 }
@@ -79,7 +117,7 @@ const fromApi = (p: ApiProvider): Provider => {
 // --- API functions ---
 
 export const fetchProviders = async (): Promise<Provider[]> => {
-  const { data } = await chatApiClient.get<ApiProvider[]>('/api/v1/providers')
+  const { data } = await chatApiClient.get<ApiChannel[]>('/api/channels')
   return data.map(fromApi)
 }
 
@@ -96,13 +134,26 @@ export const createProvider = async (req: {
   endpoints?: ProviderEndpoints
   routing_policy?: ApiRoutingPolicyOverride
 }): Promise<Provider> => {
-  const { data } = await chatApiClient.post<ApiProvider>('/api/v1/providers', req)
+  const body: Record<string, unknown> = {
+    client_key: req.id,
+    name: req.name,
+    base_url: req.base_url,
+    formats: req.supported_formats,
+    location: modeToLocation(req.execution_mode, req.machine_id),
+    inline_images: req.inline_images ?? false,
+    ...(req.enabled !== undefined ? { enabled: req.enabled } : {}),
+    ...(req.endpoints !== undefined ? { endpoints: req.endpoints } : {}),
+    ...(req.routing_policy !== undefined ? { routing_policy: req.routing_policy } : {}),
+    ...(req.api_key ? { key: { plain: req.api_key } } : { no_key: true }),
+  }
+  const { data } = await chatApiClient.post<ApiChannel>('/api/channels', body)
   return fromApi(data)
 }
 
 export const updateProvider = async (
   id: string,
   req: {
+    version?: number
     name?: string
     enabled?: boolean
     execution_mode?: ProviderExecutionMode
@@ -115,84 +166,173 @@ export const updateProvider = async (
     routing_policy?: ApiRoutingPolicyOverride
   }
 ): Promise<Provider> => {
-  const { data } = await chatApiClient.put<ApiProvider>(
-    `/api/v1/providers/${encodeURIComponent(id)}`,
-    req
+  const body: Record<string, unknown> = {
+    version: req.version ?? 1,
+  }
+  if (req.name !== undefined) body.name = req.name
+  if (req.enabled !== undefined) body.enabled = req.enabled
+  if (req.execution_mode !== undefined || req.machine_id !== undefined) {
+    const mode = req.execution_mode ?? (req.machine_id !== undefined ? 'machine' : 'server')
+    body.location = modeToLocation(mode, req.machine_id)
+  }
+  if (req.inline_images !== undefined) body.inline_images = req.inline_images
+  if (req.base_url !== undefined) body.endpoint = { base_url: req.base_url }
+  if (req.supported_formats !== undefined) body.formats = req.supported_formats
+  if (req.endpoints !== undefined) body.endpoints = req.endpoints
+  if (req.routing_policy !== undefined) body.routing_policy = req.routing_policy
+  if (req.api_key !== undefined) {
+    if (req.api_key === '') body.clear_key = true
+    else body.key = { plain: req.api_key }
+  }
+  const { data } = await chatApiClient.patch<ApiChannel>(
+    `/api/channels/${encodeURIComponent(id)}`,
+    body
   )
   return fromApi(data)
 }
 
 export const getRoutingPolicy = async (): Promise<RoutingPolicy> => {
-  const { data } = await chatApiClient.get<ApiRoutingPolicy>('/api/v1/routing-policy')
+  const { data } = await chatApiClient.get<ApiRoutingPolicy>('/api/routing-policy')
   return routingPolicyFromApi(data)
 }
 
 export const updateRoutingPolicy = async (patch: RoutingPolicyOverride): Promise<RoutingPolicy> => {
   const { data } = await chatApiClient.put<ApiRoutingPolicy>(
-    '/api/v1/routing-policy',
+    '/api/routing-policy',
     routingOverrideToApi(patch)
   )
   return routingPolicyFromApi(data)
 }
 
-export const deleteProvider = async (id: string): Promise<void> => {
-  await chatApiClient.delete(`/api/v1/providers/${encodeURIComponent(id)}`)
+export const deleteProvider = async (id: string, version = 1): Promise<void> => {
+  await chatApiClient.delete(`/api/channels/${encodeURIComponent(id)}`, {
+    params: { version },
+  })
 }
 
 export const reorderProviders = async (ids: string[]): Promise<void> => {
-  await chatApiClient.post('/api/v1/providers/reorder', { ids })
+  await chatApiClient.post('/api/channels/reorder', { ids })
 }
 
 // Its fields come back in the client's shape already.
 export const fetchOfficialChannels = async (): Promise<OfficialChannel[]> => {
   const { data } = await chatApiClient.get<{ channels: OfficialChannel[] }>(
-    '/api/v1/providers/official'
+    '/api/channels/official'
   )
   return data.channels
 }
 
 export const resetProviders = async (): Promise<Provider[]> => {
-  const { data } = await chatApiClient.post<ApiProvider[]>('/api/v1/providers/reset')
+  const { data } = await chatApiClient.post<ApiChannel[]>('/api/channels/reset')
   return data.map(fromApi)
+}
+
+export interface BindingTarget {
+  channelId?: string
+  channelVersion?: number
+  catalogId?: string
+  modelVersion?: number
+}
+
+export interface BindingVersionResult {
+  version?: number
 }
 
 export const addBinding = async (
   providerId: string,
-  req: { model_id: string; override_api_id?: string; supported_formats?: string[] }
-): Promise<void> => {
-  await chatApiClient.post(`/api/v1/providers/${encodeURIComponent(providerId)}/bindings`, req)
+  req: { model_id: string; override_api_id?: string; supported_formats?: string[] },
+  target: BindingTarget = {}
+): Promise<BindingVersionResult> => {
+  const channelId = target.channelId ?? providerId
+  if (req.model_id === '') {
+    const { data } = await chatApiClient.post<{ version?: number }>(
+      `/api/channels/${encodeURIComponent(channelId)}/unlinked`,
+      {
+        version: target.channelVersion ?? 1,
+        upstream: req.override_api_id ?? '',
+        ...(req.supported_formats !== undefined ? { formats: req.supported_formats } : {}),
+      }
+    )
+    return { version: data?.version }
+  }
+  const catalogId = target.catalogId ?? req.model_id
+  const { data } = await chatApiClient.post<{ version?: number }>(
+    `/api/catalog/${encodeURIComponent(catalogId)}/bind`,
+    {
+      version: target.modelVersion ?? 1,
+      channel: channelId,
+      upstream: req.override_api_id || req.model_id,
+      ...(req.supported_formats !== undefined ? { formats: req.supported_formats } : {}),
+    }
+  )
+  return { version: data?.version }
 }
 
 export const updateBinding = async (
   providerId: string,
   modelId: string,
   overrideApiId: string,
-  req: { supported_formats?: string[] }
-): Promise<void> => {
-  const params = new URLSearchParams()
-  if (overrideApiId) params.set('override_api_id', overrideApiId)
-  const qs = params.toString()
-  await chatApiClient.put(
-    `/api/v1/providers/${encodeURIComponent(providerId)}/bindings/${encodeURIComponent(modelId)}${qs ? `?${qs}` : ''}`,
-    req
+  req: { supported_formats?: string[] },
+  target: BindingTarget = {}
+): Promise<BindingVersionResult> => {
+  const channelId = target.channelId ?? providerId
+  if (modelId === '') {
+    const { data } = await chatApiClient.put<{ version?: number }>(
+      `/api/channels/${encodeURIComponent(channelId)}/unlinked`,
+      {
+        version: target.channelVersion ?? 1,
+        upstream: overrideApiId,
+        formats: req.supported_formats ?? [],
+      }
+    )
+    return { version: data?.version }
+  }
+  const catalogId = target.catalogId ?? modelId
+  const { data } = await chatApiClient.put<{ version?: number }>(
+    `/api/catalog/${encodeURIComponent(catalogId)}/bindings`,
+    {
+      version: target.modelVersion ?? 1,
+      channel: channelId,
+      upstream: overrideApiId || modelId,
+      formats: req.supported_formats ?? [],
+    }
   )
+  return { version: data?.version }
 }
 
 export const deleteBinding = async (
   providerId: string,
   modelId: string,
-  overrideApiId?: string
-): Promise<void> => {
-  const params = new URLSearchParams()
-  if (overrideApiId) params.set('override_api_id', overrideApiId)
-  const qs = params.toString()
-  await chatApiClient.delete(
-    `/api/v1/providers/${encodeURIComponent(providerId)}/bindings/${encodeURIComponent(modelId)}${qs ? `?${qs}` : ''}`
+  overrideApiId?: string,
+  target: BindingTarget = {}
+): Promise<BindingVersionResult> => {
+  const channelId = target.channelId ?? providerId
+  if (modelId === '') {
+    const { data } = await chatApiClient.delete<{ version?: number }>(
+      `/api/channels/${encodeURIComponent(channelId)}/unlinked`,
+      {
+        params: {
+          version: target.channelVersion ?? 1,
+          upstream: overrideApiId ?? '',
+        },
+      }
+    )
+    return { version: data?.version }
+  }
+  const catalogId = target.catalogId ?? modelId
+  const { data } = await chatApiClient.post<{ version?: number }>(
+    `/api/catalog/${encodeURIComponent(catalogId)}/unbind`,
+    {
+      version: target.modelVersion ?? 1,
+      channel: channelId,
+      upstream: overrideApiId || modelId,
+    }
   )
+  return { version: data?.version }
 }
 
 export const fetchRequestFormats = async (): Promise<string[]> => {
-  const { data } = await chatApiClient.get<{ formats: string[] }>('/api/v1/request-formats')
+  const { data } = await chatApiClient.get<{ formats: string[] }>('/api/request-formats')
   return data.formats
 }
 
@@ -235,7 +375,7 @@ const presetFromApi = (p: ApiPreset): ChannelPreset => ({
 })
 
 export const fetchProviderPresets = async (): Promise<ChannelPreset[]> => {
-  const { data } = await chatApiClient.get<ApiPreset[]>('/api/v1/providers/presets')
+  const { data } = await chatApiClient.get<ApiPreset[]>('/api/channels/presets')
   return data.map(presetFromApi)
 }
 
@@ -276,33 +416,24 @@ interface ApiProbe {
   balance?: ApiBalance
 }
 
-// This tab, for a channel sent from the browser: the server reads through it as a send would.
-const executorParams = () => {
-  const { clientExecutorId, clientInstanceId } = getClientExecutorContext()
-  return {
-    ...(clientExecutorId && { client_executor_id: clientExecutorId }),
-    ...(clientInstanceId && { client_instance_id: clientInstanceId }),
-  }
-}
-
 // A draft's key goes in the body, never the URL.
-const probeBody = (t: ProbeTarget) => ({
-  ...('providerId' in t
-    ? { provider_id: t.providerId, api_key: t.apiKey || undefined }
+const probeBody = (t: ProbeTarget) =>
+  'providerId' in t
+    ? {
+        ...(t.channelId ? { channel: t.channelId } : { key: t.providerId }),
+        api_key: t.apiKey || undefined,
+      }
     : {
         base_url: t.baseUrl,
         formats: t.formats,
         endpoints: t.endpoints,
         api_key: t.apiKey || undefined,
-        execution_mode: t.executionMode,
-        ...(t.executionMode === 'machine' ? { machine_id: t.machineId } : {}),
-      }),
-  ...executorParams(),
-})
+        location: modeToLocation(t.executionMode, t.machineId),
+      }
 
 /** Reads a channel through the server: its key, its models and its balance at once. */
 export const probeChannel = async (t: ProbeTarget, signal?: AbortSignal): Promise<ProbeResult> => {
-  const { data } = await chatApiClient.post<ApiProbe>('/api/v1/providers/probe', probeBody(t), {
+  const { data } = await chatApiClient.post<ApiProbe>('/api/channels/probe', probeBody(t), {
     signal,
   })
   return {
@@ -325,8 +456,7 @@ export const probeChannel = async (t: ProbeTarget, signal?: AbortSignal): Promis
 
 export const fetchBalance = async (id: string): Promise<ChannelBalance> => {
   const { data } = await chatApiClient.get<ApiBalance>(
-    `/api/v1/providers/${encodeURIComponent(id)}/balance`,
-    { params: executorParams() }
+    `/api/channels/${encodeURIComponent(id)}/balance`
   )
   return balanceFromApi(data)
 }

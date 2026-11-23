@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/environment/app"
@@ -71,6 +72,19 @@ type mountReq struct {
 	Machine string `json:"machine_id"`
 }
 
+type defaultMachineReq struct {
+	Machine *string `json:"machine_id"`
+}
+
+// defaultMachineJSON is the caller's effective default machine and this
+// server's own host, "" for none, and whether a sandbox runs, the only
+// place a choice of no machine still works.
+type defaultMachineJSON struct {
+	Machine string `json:"machine_id"`
+	Host    string `json:"host_id"`
+	Sandbox bool   `json:"sandbox"`
+}
+
 // target reads the authenticated caller and the {branch} path value.
 func (h handler) target(w http.ResponseWriter, r *http.Request) (kernel.Principal, kernel.BranchID, bool) {
 	p, ok := principal(w, r)
@@ -79,7 +93,7 @@ func (h handler) target(w http.ResponseWriter, r *http.Request) (kernel.Principa
 	}
 	b, err := parseID[kernel.BranchID](r.PathValue("branch"))
 	if err != nil {
-		writeErr(w, r, err, nil)
+		h.writeErr(w, r, err, nil)
 		return p, "", false
 	}
 	return p, b, true
@@ -92,7 +106,7 @@ func (h handler) getBranchEnv(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := h.u.GetBranchEnv.Do(r.Context(), p, b)
 	if err != nil {
-		writeErr(w, r, err, h.u.NotFound)
+		h.writeErr(w, r, err, h.u.NotFound)
 		return
 	}
 	writeJSON(w, http.StatusOK, branchEnvOut(s))
@@ -101,7 +115,7 @@ func (h handler) getBranchEnv(w http.ResponseWriter, r *http.Request) {
 func (h handler) setFocus(w http.ResponseWriter, r *http.Request) {
 	p, b, ok := h.target(w, r)
 	var req focusJSON
-	if !ok || !decode(w, r, &req) {
+	if !ok || !h.decode(w, r, &req) {
 		return
 	}
 	f, err := req.focus()
@@ -114,7 +128,7 @@ func (h handler) setFocus(w http.ResponseWriter, r *http.Request) {
 func (h handler) mount(w http.ResponseWriter, r *http.Request) {
 	p, b, ok := h.target(w, r)
 	var req mountReq
-	if !ok || !decode(w, r, &req) {
+	if !ok || !h.decode(w, r, &req) {
 		return
 	}
 	m, err := parseID[kernel.MachineID](req.Machine)
@@ -122,6 +136,14 @@ func (h handler) mount(w http.ResponseWriter, r *http.Request) {
 		err = h.u.MountMachine.Do(r.Context(), p, b, m)
 	}
 	h.done(w, r, err)
+}
+
+func (h handler) detachAll(w http.ResponseWriter, r *http.Request) {
+	p, b, ok := h.target(w, r)
+	if !ok {
+		return
+	}
+	h.done(w, r, h.u.DetachMount.Clear(r.Context(), p, b))
 }
 
 func (h handler) detach(w http.ResponseWriter, r *http.Request) {
@@ -136,10 +158,47 @@ func (h handler) detach(w http.ResponseWriter, r *http.Request) {
 	h.done(w, r, err)
 }
 
+func (h handler) getDefault(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	v, err := h.u.Default.Get(r.Context(), p)
+	if err != nil {
+		h.writeErr(w, r, err, h.u.NotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, defaultMachineJSON{Machine: string(v.Machine), Host: string(v.Host), Sandbox: v.Sandbox})
+}
+
+func (h handler) setDefault(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	var req defaultMachineReq
+	if !ok || !h.decodeStrict(w, r, &req) {
+		return
+	}
+	if req.Machine == nil {
+		h.writeErr(w, r, errBadRequest, nil)
+		return
+	}
+	raw := strings.TrimSpace(*req.Machine)
+	var (
+		m   kernel.MachineID
+		err error
+	)
+	if raw != "" {
+		m, err = parseID[kernel.MachineID](raw)
+	}
+	if err == nil {
+		err = h.u.Default.Set(r.Context(), p, m)
+	}
+	h.done(w, r, err)
+}
+
 // done answers a command: 204 on success.
 func (h handler) done(w http.ResponseWriter, r *http.Request, err error) {
 	if err != nil {
-		writeErr(w, r, err, h.u.NotFound)
+		h.writeErr(w, r, err, h.u.NotFound)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

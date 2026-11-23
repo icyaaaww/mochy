@@ -73,7 +73,7 @@ func (s Stores) settleQuestions(ctx context.Context, l *actapp.Listing, p RunEnd
 		if err := s.Exec.ClaimDeliveryIn(ctx, s.Exec.Unit(l.Tx()), inboxapp.QuestionExec(q.ID()), execdomain.ToParent); err != nil {
 			return nil, err
 		}
-		state := agui.AskUserQuestion{ToolCallID: c.CallID, Status: inboxapp.QuestionStatus(o)}
+		state := agui.AskUserQuestion{QuestionID: string(q.ID()), ToolCallID: c.CallID, Status: inboxapp.QuestionStatus(o)}
 		text, isErr := inboxapp.Text(q, o)
 		card := inboxapp.Card(o)
 		if !question {

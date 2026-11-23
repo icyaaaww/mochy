@@ -32,7 +32,15 @@ const saved: Agent = {
 }
 // The model a conversation starts on when none is remembered: the first that can send.
 const usable = ref('model-a')
-function setup(agents: Agent[] = [structuredClone(saved)]) {
+type TestModel = { id: string; catalogId?: string; name: string; description: string }
+const defaultModels = (): TestModel[] => [
+  { id: 'model-a', catalogId: 'mdl_a', name: 'A', description: '' },
+  { id: 'model-b', catalogId: 'mdl_b', name: 'B', description: '' },
+]
+function setup(
+  agents: Agent[] = [structuredClone(saved)],
+  initialModels: TestModel[] = defaultModels()
+) {
   const store = useAgentStore()
   store.registryTools = ['web', 'runner']
   store.defaultConfig = {
@@ -43,17 +51,10 @@ function setup(agents: Agent[] = [structuredClone(saved)]) {
     skills: [],
   }
   store.agents = agents
+  const modelsRef = ref<TestModel[]>(initialModels)
   const scope = effectScope()
-  const session = scope.run(() =>
-    useAgentSession(
-      ref([
-        { id: 'model-a', name: 'A', description: '' },
-        { id: 'model-b', name: 'B', description: '' },
-      ]),
-      () => usable.value
-    )
-  )!
-  return { store, session, scope }
+  const session = scope.run(() => useAgentSession(modelsRef, () => usable.value))!
+  return { store, session, modelsRef, scope }
 }
 describe('Agent working instances', () => {
   beforeEach(() => {
@@ -390,6 +391,51 @@ describe('Remembered selection', () => {
     expect(s.draft.value.instruction).toBe('')
     expect(s.modified.value).toBe(false)
     scope.stop()
+  })
+  it('resolves catalogId on resume immediately and reactively when the catalog loads late', async () => {
+    const loaded = setup()
+    loaded.session.resume({ mode: 'chat', model: 'mdl_b' })
+    expect(loaded.session.draft.value.model).toBe('model-b')
+    loaded.scope.stop()
+
+    // Catalog not loaded yet when conversation reopens: applies once catalog arrives.
+    setActivePinia(createPinia())
+    localStorage.clear()
+    usable.value = ''
+    const deferred = setup([structuredClone(saved)], [])
+    deferred.session.resume({ mode: 'agent', model: 'mdl_b' })
+    expect(deferred.session.draft.value.model).toBe('')
+    usable.value = 'model-a'
+    deferred.modelsRef.value = defaultModels()
+    await nextTick()
+    expect(deferred.session.draft.value.model).toBe('model-b')
+    deferred.scope.stop()
+
+    // Does not clobber a manual user change made before the catalog finishes loading.
+    setActivePinia(createPinia())
+    localStorage.clear()
+    usable.value = ''
+    const edited = setup([structuredClone(saved)], [])
+    edited.session.resume({ mode: 'agent', model: 'mdl_b' })
+    edited.session.draft.value.instruction = 'custom'
+    usable.value = 'model-a'
+    edited.modelsRef.value = defaultModels()
+    await nextTick()
+    expect(edited.session.draft.value.model).toBe('')
+    edited.scope.stop()
+
+    // Starting a new session clears any pending resumed model from the prior conversation.
+    setActivePinia(createPinia())
+    localStorage.clear()
+    usable.value = ''
+    const switched = setup([structuredClone(saved)], [])
+    switched.session.resume({ mode: 'agent', model: 'mdl_b' })
+    switched.session.newSession()
+    usable.value = 'model-a'
+    switched.modelsRef.value = defaultModels()
+    await nextTick()
+    expect(switched.session.draft.value.model).toBe('model-a')
+    switched.scope.stop()
   })
 })
 

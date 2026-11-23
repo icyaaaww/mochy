@@ -76,6 +76,7 @@ const (
 // AskUserQuestion is the value of ask_user_question. ExpiresInMS and
 // TimeoutMS are set while the question is pending.
 type AskUserQuestion struct {
+	QuestionID  string          `json:"question_id,omitempty"`
 	ToolCallID  string          `json:"tool_call_id"`
 	Status      string          `json:"status"`
 	Engaged     bool            `json:"engaged,omitempty"`

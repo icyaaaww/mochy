@@ -30,13 +30,13 @@ describe('recordings', () => {
       cursor: 'c1',
     }
     await expect(experience.listRecordings(query)).resolves.toEqual(page)
-    expect(api.get).toHaveBeenCalledWith('/api/v1/experience/recordings', { params: query })
+    expect(api.get).toHaveBeenCalledWith('/api/experience/recordings', { params: query })
   })
 
   it('looks up one recording by its id (a ?case= link)', async () => {
     api.get.mockResolvedValue({ data: { items: [] } })
     await experience.listRecordings({ id: 'client:u:1' })
-    expect(api.get).toHaveBeenCalledWith('/api/v1/experience/recordings', {
+    expect(api.get).toHaveBeenCalledWith('/api/experience/recordings', {
       params: { id: 'client:u:1' },
     })
   })
@@ -44,19 +44,19 @@ describe('recordings', () => {
   it('reads one recording’s bundle by escaped id', async () => {
     api.get.mockResolvedValue({ data: bundle })
     await expect(experience.recordingBundle('client:u:a/b')).resolves.toEqual(bundle)
-    expect(api.get).toHaveBeenCalledWith('/api/v1/experience/recordings/client%3Au%3Aa%2Fb/bundle')
+    expect(api.get).toHaveBeenCalledWith('/api/experience/recordings/client%3Au%3Aa%2Fb/bundle')
   })
 
   it('downloads the bundle as a file from the API origin', () => {
     expect(experience.recordingDownloadUrl('server:c 1')).toBe(
-      'https://api.test/api/v1/experience/recordings/server%3Ac%201/bundle?download=1'
+      'https://api.test/api/experience/recordings/server%3Ac%201/bundle?download=1'
     )
   })
 
   it('annotates with name, notes and the regression flag', async () => {
     const annotation = { name: 'n', notes: 'x', regression: true }
     await experience.annotateRecording('r 1', annotation)
-    expect(api.patch).toHaveBeenCalledWith('/api/v1/experience/recordings/r%201', annotation)
+    expect(api.patch).toHaveBeenCalledWith('/api/experience/recordings/r%201', annotation)
   })
 
   it('passes request failures to the caller', async () => {

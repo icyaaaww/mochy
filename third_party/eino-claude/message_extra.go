@@ -21,6 +21,7 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 
+	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -42,12 +43,13 @@ type CacheControl struct {
 }
 
 const (
-	keyOfThinking                  = "_eino_claude_thinking"
-	keyOfBreakPoint                = "_eino_claude_breakpoint"
-	keyOfBreakPointTTL             = "_eino_claude_breakpoint_ttl"
-	keyOfThinkingSignature         = "_eino_claude_thinking_signature"
-	keyOfToolSearchEvents          = "_eino_claude_tool_search_events"
-	keyOfCacheCreationInputTokens  = "_eino_claude_cache_creation_input_tokens"
+	keyOfThinking                 = "_eino_claude_thinking"
+	keyOfBreakPoint               = "_eino_claude_breakpoint"
+	keyOfBreakPointTTL            = "_eino_claude_breakpoint_ttl"
+	keyOfThinkingSignature        = "_eino_claude_thinking_signature"
+	keyOfToolSearchEvents         = "_eino_claude_tool_search_events"
+	keyOfCacheCreationInputTokens = "_eino_claude_cache_creation_input_tokens"
+	keyOfWebSearchResults         = "_eino_claude_web_search_results"
 )
 
 func GetThinking(msg *schema.Message) (string, bool) {
@@ -237,6 +239,57 @@ func setCacheCreationInputTokens(msg *schema.Message, tokens int) {
 	if tokens > 0 {
 		setMsgExtra(msg, keyOfCacheCreationInputTokens, tokens)
 	}
+}
+
+// WebSearchResult is one web_search_tool_result block of a reply: what one
+// search of the web_search server tool found, or why it failed. Mochy
+// local addition.
+type WebSearchResult struct {
+	// ToolUseID references the search's server_tool_use block.
+	ToolUseID string
+	// Results are the pages found, in the provider's order.
+	Results []WebSearchResultItem
+	// ErrorCode is set when the search failed
+	// (web_search_tool_result_error), e.g. "max_uses_exceeded".
+	ErrorCode string
+}
+
+// WebSearchResultItem is one page a web search found. The page's content
+// comes encrypted, readable only by the model, so it is not kept.
+type WebSearchResultItem struct {
+	Title string
+	URL   string
+}
+
+func init() {
+	// A streamed reply carries each result block on its own chunk; joined,
+	// the reply carries them all, in order.
+	compose.RegisterStreamChunkConcatFunc(func(chunks [][]WebSearchResult) ([]WebSearchResult, error) {
+		var out []WebSearchResult
+		for _, c := range chunks {
+			out = append(out, c...)
+		}
+		return out, nil
+	})
+}
+
+// GetWebSearchResults returns the web_search_tool_result blocks of msg, in
+// order.
+func GetWebSearchResults(msg *schema.Message) []WebSearchResult {
+	results, _ := getMsgExtraValue[[]WebSearchResult](msg, keyOfWebSearchResults)
+	return results
+}
+
+func appendWebSearchResult(msg *schema.Message, result WebSearchResult) {
+	setMsgExtra(msg, keyOfWebSearchResults, append(GetWebSearchResults(msg), result))
+}
+
+func toWebSearchResult(block anthropic.WebSearchToolResultBlock) WebSearchResult {
+	r := WebSearchResult{ToolUseID: block.ToolUseID, ErrorCode: string(block.Content.ErrorCode)}
+	for _, item := range block.Content.OfWebSearchResultBlockArray {
+		r.Results = append(r.Results, WebSearchResultItem{Title: item.Title, URL: item.URL})
+	}
+	return r
 }
 
 func appendToolSearchEvent(msg *schema.Message, event ToolSearchEvent) {

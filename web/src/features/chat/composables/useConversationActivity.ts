@@ -1,4 +1,5 @@
 import { onRuntimeApiOriginChange } from '@/shared/api/base'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { onMounted, onScopeDispose, readonly, ref, type Ref } from 'vue'
 import { streamActivity, type ActivityUpdate } from '../api/activityApi'
 import { useChatStore } from '../stores/chatStore'
@@ -19,6 +20,7 @@ export const MAX_RECONNECT_DELAY_MS = 4000
 /** One account feed per mounted chat shell, independent of the displayed run stream. */
 export function useConversationActivity() {
   const store = useChatStore()
+  const preferences = usePreferenceStore()
   const state: Ref<ActivityFeedState> = ref('syncing')
   // Counts arrived snapshots: one equal to what the store holds still arrived.
   const snapshots = ref(0)
@@ -73,6 +75,10 @@ export function useConversationActivity() {
         },
         () => {
           if (controller === current) watchSilence(current)
+        },
+        (topic) => {
+          if (disposed || controller !== current || current.signal.aborted) return
+          void preferences.reloadPreferenceTopic(topic)
         }
       )
     } catch (error) {

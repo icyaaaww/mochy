@@ -67,6 +67,7 @@ func TestRepository(t *testing.T) {
 			{"LeafAndTitle", testLeafAndTitle},
 			{"HistoryMatchesWholeTreeRead", testHistoryMatchesWholeTreeRead},
 			{"HistoryReadsNoSiblingBodies", testHistoryReadsNoSiblingBodies},
+			{"ToolSnapshotsAndReadMessages", testToolSnapshotsAndReadMessages},
 			// The purges sweep every earlier case's deletes; the restores
 			// write message numbers ahead of the allocator, so they follow.
 			{"PurgeAfterRetention", testPurgeAfterRetention},

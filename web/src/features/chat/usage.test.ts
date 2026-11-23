@@ -18,14 +18,15 @@ const msg = (role: Message['role'], extra: Partial<Message> = {}): Message => ({
 })
 
 describe('parseTokenUsage', () => {
-  it('reads the backend shape', () => {
+  it('reads the native agui.Usage / wire.TokenUsage shape', () => {
     expect(
       parseTokenUsage({
-        prompt_tokens: 350,
-        completion_tokens: 12,
-        total_tokens: 362,
-        prompt_token_details: { cached_tokens: 300, cache_write_tokens: 40 },
-        completion_token_details: { reasoning_tokens: 5 },
+        input: 350,
+        cache_read: 300,
+        cache_write: 40,
+        output: 12,
+        reasoning: 5,
+        total: 362,
       })
     ).toEqual({ prompt: 350, completion: 12, cached: 300 })
   })
@@ -34,7 +35,7 @@ describe('parseTokenUsage', () => {
     expect(parseTokenUsage(undefined)).toBeUndefined()
     expect(parseTokenUsage('x')).toBeUndefined()
     expect(parseTokenUsage({})).toBeUndefined()
-    expect(parseTokenUsage({ prompt_tokens: -1, completion_tokens: 'a' })).toBeUndefined()
+    expect(parseTokenUsage({ input: -1, output: 'a' })).toBeUndefined()
   })
 })
 

@@ -1,39 +1,68 @@
 package httpapi
 
 import (
+	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
 type catalogRoutes struct {
-	svc   *app.Catalog
-	scope scopeFunc
+	svc      *app.Catalog
+	channels *app.Channels
+	settings *app.Settings
+	official map[string]bool
+	scope    scopeFunc
+	user     bool
+	log      *slog.Logger
 }
 
 func (h catalogRoutes) register(mux *http.ServeMux, base string) {
-	mux.Handle("POST "+base, handle(h.scope, h.create))
-	mux.Handle("PUT "+base+"/{id}/capabilities", handle(h.scope, h.setCaps))
-	mux.Handle("POST "+base+"/{id}/bind", handle(h.scope, h.bind))
-	mux.Handle("POST "+base+"/{id}/unbind", handle(h.scope, h.unbind))
-	mux.Handle("POST "+base+"/{id}/reorder", handle(h.scope, h.reorder))
-	mux.Handle("DELETE "+base+"/{id}", handle(h.scope, h.delete))
+	mux.Handle("POST "+base, handle(h.scope, h.log, h.create))
+	mux.Handle("PATCH "+base+"/{id}", handle(h.scope, h.log, h.update))
+	mux.Handle("PUT "+base+"/{id}/capabilities", handle(h.scope, h.log, h.setCaps))
+	mux.Handle("POST "+base+"/{id}/bind", handle(h.scope, h.log, h.bind))
+	mux.Handle("PUT "+base+"/{id}/bindings", handle(h.scope, h.log, h.setBindingFormats))
+	mux.Handle("POST "+base+"/{id}/unbind", handle(h.scope, h.log, h.unbind))
+	mux.Handle("POST "+base+"/{id}/reorder", handle(h.scope, h.log, h.reorder))
+	mux.Handle("DELETE "+base+"/{id}", handle(h.scope, h.log, h.delete))
+	if h.user && h.settings != nil {
+		mux.Handle("POST "+base+"/reorder", handle(h.scope, h.log, h.reorderCatalog))
+		mux.Handle("POST "+base+"/reset", handle(h.scope, h.log, h.resetCatalog))
+	}
 }
 
 func modelID(r *http.Request) domain.ModelID { return domain.ModelID(r.PathValue("id")) }
 
-// modelResult answers a catalog command.
-func modelResult(status int, v app.ModelView, err error) (int, any, error) {
+func (h catalogRoutes) modelResult(ctx context.Context, c caller, status int, v app.ModelView,
+	loaded *channelKeysMap, err error) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return status, modelOf(v), nil
+	var ck channelKeysMap
+	switch {
+	case loaded != nil:
+		ck = *loaded
+	case h.channels != nil && len(v.Priority.Order) > 0:
+		if ck, err = loadChannelKeys(ctx, h.channels, c.scope); err != nil {
+			return 0, nil, err
+		}
+	}
+	return status, modelWithMeta(v, 0, ck), nil
 }
 
 type createModelJSON struct {
-	Name string   `json:"name"`
-	Caps capsJSON `json:"capabilities"`
+	Key            string          `json:"key"`
+	Name           string          `json:"name"`
+	Description    string          `json:"description"`
+	ContextWindow  int             `json:"context_window"`
+	Priority       *priorityInJSON `json:"priority"`
+	ThinkingLevels json.RawMessage `json:"thinking_levels"`
+	Caps           *capsJSON       `json:"capabilities"`
 }
 
 func (h catalogRoutes) create(r *http.Request, c caller) (int, any, error) {
@@ -41,8 +70,107 @@ func (h catalogRoutes) create(r *http.Request, c caller) (int, any, error) {
 	if err := decode(r, &in); err != nil {
 		return 0, nil, err
 	}
-	v, err := h.svc.Create(r.Context(), c.scope, in.Name, in.Caps.domain())
-	return modelResult(http.StatusCreated, v, err)
+	extended := in.Key != "" || in.Description != "" || in.ContextWindow != 0 ||
+		in.Priority != nil || in.ThinkingLevels != nil
+	if !extended {
+		var caps domain.Capabilities
+		if in.Caps != nil {
+			caps = in.Caps.domain()
+		}
+		v, err := h.svc.Create(r.Context(), c.scope, in.Name, caps)
+		return h.modelResult(r.Context(), c, http.StatusCreated, v, nil, err)
+	}
+	if in.ContextWindow < 0 {
+		return 0, nil, domain.ErrInvalidWindow
+	}
+	_, ladder, err := ladderField(in.ThinkingLevels)
+	if err != nil {
+		return 0, nil, err
+	}
+	var caps domain.Capabilities
+	if in.Caps != nil {
+		caps = in.Caps.domain()
+	} else if ladder != nil {
+		caps = app.UndeclaredCaps(in.Key, in.ContextWindow)
+		caps.Thinking = domain.ThinkingSupport{Levels: ladder}
+	}
+	var pri domain.Priority
+	var loaded *channelKeysMap
+	if in.Priority != nil {
+		ck, err := loadChannelKeys(r.Context(), h.channels, c.scope)
+		if err != nil {
+			return 0, nil, err
+		}
+		loaded = &ck
+		pri = domain.Priority{Enabled: in.Priority.Enabled, Order: priorityIn(in.Key, in.Priority.Order, ck)}
+	}
+	v, err := h.svc.CreateModel(r.Context(), app.CreateModelInput{
+		Scope: c.scope, Key: in.Key, Name: in.Name, Description: in.Description,
+		ContextWindow: in.ContextWindow, Priority: pri, Caps: caps,
+	})
+	return h.modelResult(r.Context(), c, http.StatusCreated, v, loaded, err)
+}
+
+type priorityPatchJSON struct {
+	Enabled *bool             `json:"enabled"`
+	Order   []priorityEntryIn `json:"order"`
+}
+
+type updateModelJSON struct {
+	Version        int                `json:"version"`
+	Name           *string            `json:"name"`
+	Description    *string            `json:"description"`
+	ContextWindow  *int               `json:"context_window"`
+	Priority       *priorityPatchJSON `json:"priority"`
+	ThinkingLevels json.RawMessage    `json:"thinking_levels"`
+}
+
+func (h catalogRoutes) update(r *http.Request, c caller) (int, any, error) {
+	var in updateModelJSON
+	if err := decode(r, &in); err != nil {
+		return 0, nil, err
+	}
+	if in.ContextWindow != nil && *in.ContextWindow < 0 {
+		return 0, nil, domain.ErrInvalidWindow
+	}
+	setLadder, ladder, err := ladderField(in.ThinkingLevels)
+	if err != nil {
+		return 0, nil, err
+	}
+	id := modelID(r)
+	u := app.UpdateModelInput{
+		Scope: c.scope, ID: id, Version: in.Version,
+		Name: in.Name, Description: in.Description, ContextWindow: in.ContextWindow,
+	}
+	var loaded *channelKeysMap
+	if setLadder || in.Priority != nil {
+		cur, err := h.svc.Get(r.Context(), c.scope, id)
+		if err != nil {
+			return 0, nil, err
+		}
+		if setLadder {
+			caps := cur.Caps
+			caps.Thinking = domain.ThinkingSupport{Levels: ladder}
+			u.Caps = &caps
+		}
+		if in.Priority != nil {
+			p := cur.Priority
+			if in.Priority.Enabled != nil {
+				p.Enabled = *in.Priority.Enabled
+			}
+			if in.Priority.Order != nil {
+				ck, err := loadChannelKeys(r.Context(), h.channels, c.scope)
+				if err != nil {
+					return 0, nil, err
+				}
+				loaded = &ck
+				p.Order = priorityIn(cur.Key, in.Priority.Order, ck)
+			}
+			u.Priority = &p
+		}
+	}
+	v, err := h.svc.UpdateModel(r.Context(), u)
+	return h.modelResult(r.Context(), c, http.StatusOK, v, loaded, err)
 }
 
 type setCapsJSON struct {
@@ -56,13 +184,14 @@ func (h catalogRoutes) setCaps(r *http.Request, c caller) (int, any, error) {
 		return 0, nil, err
 	}
 	v, err := h.svc.UpdateCapabilities(r.Context(), c.scope, modelID(r), in.Version, in.Caps.domain())
-	return modelResult(http.StatusOK, v, err)
+	return h.modelResult(r.Context(), c, http.StatusOK, v, nil, err)
 }
 
 type bindJSON struct {
 	Version  int              `json:"version"`
 	Channel  domain.ChannelID `json:"channel"`
 	Upstream string           `json:"upstream"`
+	Formats  []domain.Format  `json:"formats"`
 }
 
 func (h catalogRoutes) bind(r *http.Request, c caller) (int, any, error) {
@@ -70,13 +199,40 @@ func (h catalogRoutes) bind(r *http.Request, c caller) (int, any, error) {
 	if err := decode(r, &in); err != nil {
 		return 0, nil, err
 	}
+	if in.Formats != nil {
+		set, err := domain.NewFormatSet(in.Formats)
+		if err != nil {
+			return 0, nil, err
+		}
+		b := domain.ModelBinding{Channel: in.Channel, Upstream: in.Upstream, Formats: set}
+		v, err := h.svc.BindUpstream(r.Context(), c.scope, modelID(r), in.Version, b)
+		return h.modelResult(r.Context(), c, http.StatusOK, v, nil, err)
+	}
 	v, err := h.svc.BindChannel(r.Context(), c.scope, modelID(r), in.Version, in.Channel, in.Upstream)
-	return modelResult(http.StatusOK, v, err)
+	return h.modelResult(r.Context(), c, http.StatusOK, v, nil, err)
+}
+
+type setBindingFormatsJSON struct {
+	Version  int              `json:"version"`
+	Channel  domain.ChannelID `json:"channel"`
+	Upstream string           `json:"upstream"`
+	Formats  []domain.Format  `json:"formats"`
+}
+
+func (h catalogRoutes) setBindingFormats(r *http.Request, c caller) (int, any, error) {
+	var in setBindingFormatsJSON
+	if err := decode(r, &in); err != nil {
+		return 0, nil, err
+	}
+	ref := domain.BindingRef{Channel: in.Channel, Upstream: in.Upstream}
+	v, err := h.svc.SetBindingFormats(r.Context(), c.scope, modelID(r), in.Version, ref, in.Formats)
+	return h.modelResult(r.Context(), c, http.StatusOK, v, nil, err)
 }
 
 type unbindJSON struct {
-	Version int              `json:"version"`
-	Channel domain.ChannelID `json:"channel"`
+	Version  int              `json:"version"`
+	Channel  domain.ChannelID `json:"channel"`
+	Upstream string           `json:"upstream"`
 }
 
 func (h catalogRoutes) unbind(r *http.Request, c caller) (int, any, error) {
@@ -84,8 +240,13 @@ func (h catalogRoutes) unbind(r *http.Request, c caller) (int, any, error) {
 	if err := decode(r, &in); err != nil {
 		return 0, nil, err
 	}
+	if in.Upstream != "" {
+		ref := domain.BindingRef{Channel: in.Channel, Upstream: in.Upstream}
+		v, err := h.svc.UnbindUpstream(r.Context(), c.scope, modelID(r), in.Version, ref)
+		return h.modelResult(r.Context(), c, http.StatusOK, v, nil, err)
+	}
 	v, err := h.svc.UnbindChannel(r.Context(), c.scope, modelID(r), in.Version, in.Channel)
-	return modelResult(http.StatusOK, v, err)
+	return h.modelResult(r.Context(), c, http.StatusOK, v, nil, err)
 }
 
 type reorderJSON struct {
@@ -99,7 +260,7 @@ func (h catalogRoutes) reorder(r *http.Request, c caller) (int, any, error) {
 		return 0, nil, err
 	}
 	v, err := h.svc.ReorderBindings(r.Context(), c.scope, modelID(r), in.Version, in.Order)
-	return modelResult(http.StatusOK, v, err)
+	return h.modelResult(r.Context(), c, http.StatusOK, v, nil, err)
 }
 
 func (h catalogRoutes) delete(r *http.Request, c caller) (int, any, error) {
@@ -111,4 +272,51 @@ func (h catalogRoutes) delete(r *http.Request, c caller) (int, any, error) {
 		return 0, nil, err
 	}
 	return http.StatusNoContent, nil, nil
+}
+
+type idsReorderJSON struct {
+	IDs []string `json:"ids"`
+}
+
+func (h catalogRoutes) reorderCatalog(r *http.Request, c caller) (int, any, error) {
+	var in idsReorderJSON
+	if err := decode(r, &in); err != nil {
+		return 0, nil, err
+	}
+	ids := slices.Clone(in.IDs)
+	if h.svc != nil {
+		entries, err := h.svc.List(r.Context(), c.owner)
+		if err != nil {
+			return 0, nil, err
+		}
+		byID := make(map[string]string, len(entries))
+		for _, e := range entries {
+			byID[string(e.ID)] = e.Key
+		}
+		for i, id := range ids {
+			if k, ok := byID[id]; ok {
+				ids[i] = k
+			}
+		}
+		for _, e := range entries {
+			if h.official[e.Key] && !slices.Contains(ids, e.Key) {
+				ids = append(ids, e.Key)
+			}
+		}
+	}
+	if err := h.settings.ReorderModels(r.Context(), c.owner, ids); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+func (h catalogRoutes) resetCatalog(r *http.Request, c caller) (int, any, error) {
+	if err := h.settings.ResetCatalog(r.Context(), c.owner); err != nil {
+		return 0, nil, err
+	}
+	out, err := listModelsJSON(r.Context(), c, h.svc, h.channels, h.official)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, out, nil
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -18,6 +19,7 @@ type fake struct {
 	views map[kernel.BranchID]domain.WriteView
 	rows  []domain.MapRow
 	metas map[kernel.BranchID]domain.MetaSnapshot
+	logs  map[kernel.BranchID][]wire.RawEntry
 	saves int
 }
 
@@ -44,13 +46,14 @@ func (f *fake) deps(c kernel.Clock) app.Deps {
 
 type repos struct{ f *fake }
 
-func (r repos) Trees() app.TreeRepo      { return trees{f: r.f} }
-func (r repos) Branches() app.BranchRepo { return branches{f: r.f} }
-func (r repos) Metas() app.MetaRepo      { return metas{f: r.f} }
-func (r repos) Leases() app.WriterLeases { return nil }
-func (r repos) Imports() app.ImportRepo  { return nil }
-func (r repos) Purges() app.PurgeRepo    { return nil }
-func (r repos) Facts() app.FactSink      { return nil }
+func (r repos) Trees() app.TreeRepo         { return trees{f: r.f} }
+func (r repos) Branches() app.BranchRepo    { return branches{f: r.f} }
+func (r repos) Metas() app.MetaRepo         { return metas{f: r.f} }
+func (r repos) Leases() app.WriterLeases    { return nil }
+func (r repos) Imports() app.ImportRepo     { return nil }
+func (r repos) Purges() app.PurgeRepo       { return nil }
+func (r repos) Snapshots() app.SnapshotRepo { return nil }
+func (r repos) Facts() app.FactSink         { return nil }
 
 type trees struct {
 	app.TreeRepo
@@ -82,6 +85,14 @@ func (r branches) WriteView(_ context.Context, b kernel.BranchID) (domain.WriteV
 
 func (r branches) Map(_ context.Context, t kernel.TreeID) (domain.TreeMap, map[kernel.BranchID]int64, error) {
 	return domain.NewTreeMap(t, r.f.rows), map[kernel.BranchID]int64{}, nil
+}
+
+func (r branches) ReadRange(_ context.Context, b kernel.BranchID, from, to kernel.Seq) ([]wire.RawEntry, error) {
+	es := r.f.logs[b]
+	if from < 1 || int(to) > len(es) || to < from {
+		return nil, nil
+	}
+	return es[from-1 : to], nil
 }
 
 type metas struct {

@@ -5,37 +5,14 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
-	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
+	"time"
 
 	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
 )
-
-// ErrAwaitingApproval reports that the mount the branch needs has no
-// approval result yet. environment never writes the question; run's loop
-// asks Intent for the calls that need the environment.
-type ErrAwaitingApproval struct {
-	Subject domain.ApprovalSubject
-	// Ask is the approval with the server's card; nil asks by subject only.
-	Ask *inboxdomain.AskIntent
-}
-
-func (e *ErrAwaitingApproval) Error() string {
-	return fmt.Sprintf("environment: awaiting approval to mount machine %s on branch %s", e.Subject.Machine, e.Subject.Branch)
-}
-
-// Intent is the approval to ask.
-func (e *ErrAwaitingApproval) Intent() inboxdomain.AskIntent {
-	if e.Ask != nil {
-		return *e.Ask
-	}
-	return inboxdomain.AskIntent{Kind: inboxdomain.KindApproval,
-		Subject: &inboxdomain.ApprovalSubject{Kind: inboxdomain.MountMachine, Target: string(e.Subject.Machine)}}
-}
 
 // ErrAlreadyApplied: the approval was already applied once.
 var ErrAlreadyApplied = errors.New("environment: approval already applied")
@@ -66,6 +43,15 @@ type CrossSessionRepo interface {
 type Repos struct {
 	Branches BranchEnvRepo
 	Trees    CrossSessionRepo
+	Defaults DefaultsRepo
+}
+
+// DefaultsRepo keeps each owner's default machine: where a branch whose
+// environment starts empty starts. set is false while the owner never
+// chose one; "" is a choice of none.
+type DefaultsRepo interface {
+	Default(ctx context.Context, o kernel.OwnerID) (m kernel.MachineID, set bool, err error)
+	SetDefault(ctx context.Context, o kernel.OwnerID, m kernel.MachineID, at time.Time) error
 }
 
 // Transactor opens a use case's own short transaction; store.DB is one. It
@@ -128,13 +114,7 @@ func paired(ctx context.Context, ms Machines, o kernel.OwnerID) ([]domain.Machin
 }
 
 func infoOf(m *machinedomain.Machine) domain.MachineInfo {
-	return domain.MachineInfo{Machine: m.ID(), Owner: m.Owner(), Revoked: m.Revoked()}
-}
-
-// Approvals reads inbox's latest mount approval for a subject. No approval
-// at all is ApprovalNone with a nil error. inbox's Questions is one.
-type Approvals interface {
-	LatestApproval(ctx context.Context, o kernel.OwnerID, b kernel.BranchID, subject string) (inboxdomain.ApprovalRef, inboxdomain.ApprovalState, error)
+	return domain.MachineInfo{Machine: m.ID(), Owner: m.Owner(), Revoked: m.Revoked(), Host: m.Origin() == machinedomain.OriginLocal}
 }
 
 // MountSettle is one approved mount to apply: applying once rests on

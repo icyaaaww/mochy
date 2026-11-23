@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	envapp "github.com/mochyai/mochy/internal/environment/app"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"maps"
@@ -19,13 +18,14 @@ import (
 	"github.com/mochyai/mochy/internal/tool"
 )
 
-// ordinary lists the keys whose calls run as executions: known tools that
-// do not park.
+// ordinary lists the keys whose calls run as executions: active tools in the
+// current selection that do not park. Disabled scheme-A tools are absent from
+// activeTraits and never resolve a World or adopt executions.
 func (a *attempt) ordinary(keys []domain.CallKey) []ExecStart {
 	var starts []ExecStart
 	for _, k := range keys {
 		c := a.calls[k]
-		if t, known := a.box.Traits[c.Name]; known && domain.TraitsOf(t).Defers == "" {
+		if t, active := a.activeTraits[c.Name]; active && domain.TraitsOf(t).Defers == "" {
 			starts = append(starts, ExecStart{Key: k, Exec: a.exec(k), Name: c.Name, Call: c.WireID})
 		}
 	}
@@ -33,9 +33,8 @@ func (a *attempt) ordinary(keys []domain.CallKey) []ExecStart {
 }
 
 // prepare resolves the world once for the ordinary calls among keys and
-// takes their executions, then queues the calls that may ask. A mount
-// awaiting approval marks those that need the environment awaiting instead
-// (D-al-22); the others run without one. Caller holds mu.
+// takes their executions, then queues the calls that may ask. Caller holds
+// mu.
 func (a *attempt) prepare(ctx context.Context, keys []domain.CallKey) error {
 	if err := a.resolve(ctx, keys); err != nil {
 		return err
@@ -50,21 +49,12 @@ func (a *attempt) resolve(ctx context.Context, keys []domain.CallKey) error {
 	if len(starts) == 0 {
 		return nil
 	}
-	w, await, err := resolveWorld(ctx, a.d.p.Worlds, a.spec.Branch)
+	w, err := resolveWorld(ctx, a.d.p.Worlds, a.spec.Branch)
 	if err != nil {
 		return fmt.Errorf("resolve world: %w", err)
 	}
 	a.world = w
-	var run []ExecStart
-	for _, s := range starts {
-		if await != nil && a.box.Traits[s.Name].Needs.World {
-			a.awaiting[s.Key] = await
-			continue
-		}
-		delete(a.awaiting, s.Key)
-		run = append(run, s)
-	}
-	return a.adopt(ctx, run)
+	return a.adopt(ctx, starts)
 }
 
 // turn is one asking call's place in its batch: it may ask once after is
@@ -101,24 +91,20 @@ func (a *attempt) waitTurn(k domain.CallKey) (end func()) {
 	return func() { close(t.done) }
 }
 
-// mayAsk reports whether call k may ask the user: a question tool, or a
-// call waiting for an approval. Caller holds mu.
+// mayAsk reports whether call k may ask the user: an active question tool.
+// Caller holds mu.
 func (a *attempt) mayAsk(k domain.CallKey) bool {
-	_, awaiting := a.awaiting[k]
-	return awaiting || a.traits(a.calls[k].Name).Defers == tool.DeferQuestion
+	t, active := a.activeTraits[a.calls[k].Name]
+	return active && domain.TraitsOf(t).Defers == tool.DeferQuestion
 }
 
-// resolveWorld is b's world; a branch with no focus has none, and a mount
-// awaiting approval gives the approval to ask.
-func resolveWorld(ctx context.Context, r WorldResolver, b kernel.BranchID) (w execenv.World, await *envapp.ErrAwaitingApproval, err error) {
-	w, err = r.Do(ctx, b)
-	switch {
-	case errors.Is(err, envdomain.ErrNoFocus):
-		return nil, nil, nil
-	case errors.As(err, &await):
-		return nil, await, nil
+// resolveWorld is b's world; a branch with no focus has none.
+func resolveWorld(ctx context.Context, r WorldResolver, b kernel.BranchID) (execenv.World, error) {
+	w, err := r.Do(ctx, b)
+	if errors.Is(err, envdomain.ErrNoFocus) {
+		return nil, nil
 	}
-	return w, nil, err
+	return w, err
 }
 
 // adopt takes the executions of starts. Caller holds mu.
@@ -156,6 +142,11 @@ func (a *attempt) resultWrite(k domain.CallKey, text string, isError bool, spill
 func (a *attempt) record(ctx context.Context, rs ...ResultWrite) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.recordLocked(ctx, rs...)
+}
+
+// recordLocked is record with a.mu already held by the caller.
+func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) error {
 	head, err := a.d.w.RecordResults(ctx, a.write(), rs)
 	if err != nil {
 		return fmt.Errorf("record results: %w", err)
@@ -247,9 +238,9 @@ func (a *attempt) settledWrite(act domain.Action, text string, isError bool) Res
 
 // closedQuestion is the display and status of a question the user's stop
 // closed: a cancelled card, as the inbox settles it.
-func closedQuestion(wire string) (display, status json.RawMessage) {
+func closedQuestion(questionID, wire string) (display, status json.RawMessage) {
 	display, _ = json.Marshal(map[string]map[string]string{agui.AskUserQuestionName: {"status": agui.QuestionCancelled}})
-	status, _ = json.Marshal(agui.AskUserQuestion{ToolCallID: wire, Status: agui.QuestionCancelled})
+	status, _ = json.Marshal(agui.AskUserQuestion{QuestionID: questionID, ToolCallID: wire, Status: agui.QuestionCancelled})
 	return display, status // fixed shapes, always marshal
 }
 

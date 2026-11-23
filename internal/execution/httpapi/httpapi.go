@@ -1,5 +1,5 @@
 // Package httpapi is the execution's REST entry: status, lineage and
-// cancel. POST /v1/executions/{id}/cancel is the only stop entry; it also
+// cancel. POST /executions/{id}/cancel is the only stop entry; it also
 // records a stop that arrives before the execution starts. host mounts it
 // behind the identity middleware.
 package httpapi
@@ -18,24 +18,25 @@ import (
 
 // Register adds the execution routes to mux.
 func Register(mux *http.ServeMux, u *app.Service) {
-	mux.HandleFunc("GET /v1/executions/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /executions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, func(p kernel.Principal, id kernel.ExecID) (any, error) {
 			v, err := u.GetStatus(r.Context(), p, id)
 			return statusBody(v), err
 		})
 	})
-	mux.HandleFunc("GET /v1/executions/{id}/lineage", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /executions/{id}/lineage", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, func(p kernel.Principal, id kernel.ExecID) (any, error) {
 			rows, err := u.Lineage(r.Context(), p, id)
 			return lineageBody(rows), err
 		})
 	})
-	mux.HandleFunc("POST /v1/executions/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /executions/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		serve(w, r, func(p kernel.Principal, id kernel.ExecID) (any, error) {
 			res, err := u.Cancel(r.Context(), app.CancelCmd{Owner: p.Owner, ID: id, Reason: domain.UserStop})
 			return cancelBody(res), err
 		})
 	})
+	registerTasks(mux, u)
 }
 
 type outcome struct {
@@ -135,7 +136,7 @@ func serve(w http.ResponseWriter, r *http.Request, fn func(kernel.Principal, ker
 
 func statusOf(err error) int {
 	switch {
-	case errors.Is(err, app.ErrNotFound):
+	case errors.Is(err, app.ErrNotFound), errors.Is(err, app.ErrTaskNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, kernel.ErrInvalidID):
 		return http.StatusBadRequest

@@ -15,18 +15,27 @@ describe('sse guards', () => {
     expect(parsed).toEqual({ type: 'RUN_STARTED', threadId: 't1' })
   })
 
-  it('parseAgUiEventPayload: RUN_STARTED 携带数值 resumeOffset', () => {
-    const parsed = parseAgUiEventPayload(
-      JSON.stringify({ type: 'RUN_STARTED', threadId: 't1', resumeOffset: 12 })
-    )
-    expect(parsed).toEqual({ type: 'RUN_STARTED', threadId: 't1', resumeOffset: 12 })
-  })
-
-  it('parseAgUiEventPayload: RUN_STARTED 的 resumeOffset 非数值时拒绝', () => {
-    const parsed = parseAgUiEventPayload(
-      JSON.stringify({ type: 'RUN_STARTED', threadId: 't1', resumeOffset: '12' })
-    )
-    expect(parsed).toBeNull()
+  it('parseAgUiEventPayload: RUN_STARTED 支持原生游标与协议字段', () => {
+    const native = {
+      type: 'RUN_STARTED',
+      threadId: 't1',
+      sessionId: 'b1',
+      runId: 'r1',
+      execId: 'e1',
+      protocolVersion: '2.0',
+      resumeCursor: '1.12',
+      liveCursor: '1.20',
+      roundAfter: 'm1',
+    }
+    expect(parseAgUiEventPayload(JSON.stringify(native))).toEqual(native)
+    expect(
+      parseAgUiEventPayload(
+        JSON.stringify({ type: 'RUN_STARTED', threadId: 't1', resumeCursor: 12 })
+      )
+    ).toBeNull()
+    expect(
+      parseAgUiEventPayload(JSON.stringify({ type: 'RUN_STARTED', threadId: 't1', liveCursor: 20 }))
+    ).toBeNull()
   })
 
   it('parseAgUiEventPayload: RUN_FINISHED 缺 threadId 仍可解析', () => {

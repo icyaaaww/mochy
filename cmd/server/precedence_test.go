@@ -36,6 +36,8 @@ auth:
 web:
   provider: firecrawl
   base_url: https://file.example.com
+  fetch_provider: tavily
+  fetch_base_url: https://file.example.com
 `
 	if err := os.WriteFile(file, []byte(content), 0600); err != nil {
 		t.Fatal(err)
@@ -54,6 +56,7 @@ web:
 		"pprof-addr": {"127.0.0.1:3333", "127.0.0.1:3334"}, "site-url": {"https://a.example.com", "https://b.example.com"},
 		"base-url": {"https://a.example.com", "https://b.example.com"}, "search-backend": {"brave", "firecrawl"},
 		"search-base-url": {"https://a.example.com", "https://b.example.com"}, "webfetch-allow-private": {"true", "false"},
+		"fetch-backend": {"jina", "exa"}, "fetch-base-url": {"https://a.example.com", "https://b.example.com"},
 		"lease-ttl": {"35s", "40s"}, "drain-grace": {"31s", "32s"}, "drain-probe-delay": {"2s", "3s"},
 		"ask-away-timeout": {"4s", "5s"}, "ask-engaged-timeout": {"6s", "7s"}, "log-level": {"debug", "error"},
 		"log-format": {"text", "json"}, "log-file": {"/a.log", "/b.log"}, "log-max-size": {"8", "9"},

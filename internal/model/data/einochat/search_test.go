@@ -1,0 +1,298 @@
+package einochat_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"testing"
+
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/data/einochat"
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+// searchFormats are the formats with a built-in search.
+var searchFormats = []domain.Format{domain.FormatAnthropic, domain.FormatGoogle, domain.FormatOpenRouter}
+
+// searchCfg is a search request of format f at ThinkingOff (what
+// Router.Search sends), so each family picks its lowest legal level.
+func searchCfg(f domain.Format, s app.SearchRequest) app.ModelConfig {
+	cfg := app.ModelConfig{Upstream: "openai/gpt-6-luna", Thinking: kernel.ThinkingOff, Family: luna}
+	switch f {
+	case domain.FormatAnthropic:
+		cfg = claudeCfg("claude-opus-5-5", kernel.ThinkingOff, false)
+	case domain.FormatGoogle:
+		cfg = geminiCfg("gemini-3.8-flash", kernel.ThinkingOff, false)
+	}
+	cfg.Search = &s
+	return cfg
+}
+
+func searchMessages() []*schema.Message {
+	return []*schema.Message{schema.SystemMessage("Search the web for the user's query with your web search tool and answer in one brief sentence."),
+		schema.UserMessage("eino releases")}
+}
+
+// searchRequest is the request one search call of f sends, streamed or not.
+func searchRequest(t *testing.T, f domain.Format, s app.SearchRequest, stream bool) wireReq {
+	t.Helper()
+	up := newNative(t, wireReply{Status: 400, Type: "application/json", Body: `{"error":{"message":"fixture"}}`})
+	if _, err := call(t, up.attempt(f, searchCfg(f, s)), stream, searchMessages()); err == nil {
+		t.Fatal("fixture rejection succeeded")
+	}
+	reqs := up.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("requests=%d", len(reqs))
+	}
+	return reqs[0]
+}
+
+var bothDomains = app.SearchRequest{AllowedDomains: []string{"cloudwego.io"}, BlockedDomains: []string{"spam.example"}}
+
+// canonicalJSON encodes a decoded JSON body with sorted keys, so fields
+// set from a map (Anthropic AdditionalRequestFields) compare cleanly.
+func canonicalJSON(t *testing.T, body map[string]any) []byte {
+	t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Each format with a built-in search attaches it to a search request: the
+// request body is pinned, the same streamed or not.
+func TestGoldenSearchRequests(t *testing.T) {
+	paths := map[domain.Format]string{domain.FormatAnthropic: "/v1/messages",
+		domain.FormatGoogle:     "/v1beta/models/gemini-3.8-flash:generateContent",
+		domain.FormatOpenRouter: "/chat/completions"}
+	for _, f := range searchFormats {
+		t.Run(string(f), func(t *testing.T) {
+			req := searchRequest(t, f, bothDomains, false)
+			if req.Path != paths[f] {
+				t.Fatalf("path %q, want %q", req.Path, paths[f])
+			}
+			got := canonicalJSON(t, req.Body)
+			if again := searchRequest(t, f, bothDomains, true); again.Path != req.Path || string(canonicalJSON(t, again.Body)) != string(got) {
+				t.Fatalf("streamed search sent another request:\n%s %s\n%s %s", req.Path, got, again.Path, canonicalJSON(t, again.Body))
+			}
+			checkGolden(t, fmt.Sprintf("%s_search.json", f), got)
+		})
+	}
+}
+
+// An Anthropic search attaches the web_search server tool, allowed one
+// search, with the allowed domains (the tool takes allowed or blocked, not
+// both), without forcing tool_choice, and keeps the model family's lowest
+// legal thinking level (adaptive low on Opus/Sonnet, disabled on Haiku).
+func TestClaudeSearchRequest(t *testing.T) {
+	body := searchRequest(t, domain.FormatAnthropic, bothDomains, false).Body
+	check(t, body, []field{{[]string{"tool_choice"}, nil},
+		{[]string{"thinking"}, map[string]any{"type": "adaptive", "display": "summarized"}},
+		{[]string{"output_config", "effort"}, "low"}})
+	tools, _ := body["tools"].([]any)
+	if want := []any{map[string]any{"type": "web_search_20250305", "name": "web_search", "max_uses": float64(1),
+		"allowed_domains": []any{"cloudwego.io"}}}; !reflect.DeepEqual(tools, want) {
+		t.Fatalf("tools %v, want %v", tools, want)
+	}
+	body = searchRequest(t, domain.FormatAnthropic, app.SearchRequest{BlockedDomains: []string{"spam.example"}}, false).Body
+	tools, _ = body["tools"].([]any)
+	if tool, _ := tools[0].(map[string]any); !reflect.DeepEqual(tool["blocked_domains"], []any{"spam.example"}) || tool["allowed_domains"] != nil {
+		t.Fatalf("blocked-only tool %v", tool)
+	}
+	haiku := claudeCfg("claude-haiku-5-5", kernel.ThinkingOff, false)
+	haiku.Search = &bothDomains
+	up := newNative(t, wireReply{Status: 400, Type: "application/json", Body: `{"error":{"message":"fixture"}}`})
+	_, _ = call(t, up.attempt(domain.FormatAnthropic, haiku), false, searchMessages())
+	check(t, up.requests()[0].Body, []field{{[]string{"tool_choice"}, nil},
+		{[]string{"thinking"}, map[string]any{"type": "disabled"}}, {[]string{"output_config"}, nil}})
+}
+
+// Google gets the google_search tool, OpenRouter the web plugin.
+func TestSearchRequestTools(t *testing.T) {
+	g := searchRequest(t, domain.FormatGoogle, bothDomains, false).Body
+	if tools := g["tools"]; !reflect.DeepEqual(tools, []any{map[string]any{"googleSearch": map[string]any{}}}) {
+		t.Fatalf("google tools %v", tools)
+	}
+	o := searchRequest(t, domain.FormatOpenRouter, bothDomains, false).Body
+	if plugins := o["plugins"]; !reflect.DeepEqual(plugins, []any{map[string]any{"id": "web"}}) {
+		t.Fatalf("openrouter plugins %v", plugins)
+	}
+}
+
+// A search client is built exactly for the formats with a built-in search
+// (domain.FormatTraits.Search); any other refuses a search request.
+func TestSearchClientOnlyForSearchFormats(t *testing.T) {
+	for _, f := range domain.SupportedFormats() {
+		cfg := app.ModelConfig{Upstream: "m", BaseURL: "http://upstream.invalid", Search: &app.SearchRequest{}}
+		_, err := einochat.Models{}.New(context.Background(), f, cfg, nil)
+		if got, want := err == nil, domain.TraitsOf(f).Search; got != want {
+			t.Errorf("%s: built=%t (%v), search=%t", f, got, err, want)
+		}
+	}
+}
+
+// searchReply runs one search of f against reply and returns what the
+// reply reports it found.
+func searchReply(t *testing.T, f domain.Format, stream bool, reply wireReply) (*schema.Message, app.SearchFound) {
+	t.Helper()
+	n := newNative(t, reply)
+	msg, err := call(t, n.attempt(f, searchCfg(f, app.SearchRequest{})), stream, searchMessages())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, ok := msg.Extra[app.SearchFoundExtra].(app.SearchFound)
+	if !ok {
+		t.Fatalf("reply carries no search result: %v", msg.Extra)
+	}
+	return msg, found
+}
+
+// sameFound: no hits equals no hits, nil or empty.
+func sameFound(a, b app.SearchFound) bool {
+	return a.Failure == b.Failure && a.FailureClass == b.FailureClass &&
+		(len(a.Hits) == 0 && len(b.Hits) == 0 || reflect.DeepEqual(a.Hits, b.Hits))
+}
+
+func claudeSearchReply(blocks ...string) wireReply {
+	events := []string{claudeStart}
+	for i, b := range blocks {
+		events = append(events, fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, i, b))
+		if b == claudeServerToolUse {
+			events = append(events, fmt.Sprintf(`{"type":"content_block_delta","index":%d,`+
+				`"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"eino releases\"}"}}`, i))
+		}
+		events = append(events, fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, i))
+	}
+	n := len(blocks)
+	events = append(events, fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":{"type":"text","text":""}}`, n),
+		fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":{"type":"text_delta","text":"OK"}}`, n),
+		fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, n),
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`, `{"type":"message_stop"}`)
+	return claudeEvents(events...)
+}
+
+const (
+	claudeServerToolUse = `{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}`
+	claudeResults       = `{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[` +
+		`{"type":"web_search_result","title":"Eino","url":"https://www.cloudwego.io/docs/eino/","encrypted_content":"enc","page_age":null},` +
+		`{"type":"web_search_result","title":"Eino releases","url":"https://github.com/cloudwego/eino/releases","encrypted_content":"enc"}]}`
+	claudeRepeat = `{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[` +
+		`{"type":"web_search_result","title":"Eino","url":"https://www.cloudwego.io/docs/eino/","encrypted_content":"enc"}]}`
+	claudeEmptyResults = `{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[]}`
+	claudeSearchError  = `{"type":"web_search_tool_result","tool_use_id":"srv_1",` +
+		`"content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}}`
+	claudeRateLimited = `{"type":"web_search_tool_result","tool_use_id":"srv_1",` +
+		`"content":{"type":"web_search_tool_result_error","error_code":"too_many_requests"}}`
+	claudeUnavailable = `{"type":"web_search_tool_result","tool_use_id":"srv_1",` +
+		`"content":{"type":"web_search_tool_result_error","error_code":"unavailable"}}`
+)
+
+var einoHits = []domain.SearchHit{{Title: "Eino", URL: "https://www.cloudwego.io/docs/eino/"},
+	{Title: "Eino releases", URL: "https://github.com/cloudwego/eino/releases"}}
+
+// An Anthropic search reply's hits come from its result blocks, though its
+// text is only OK, a page found twice once; a failure only when every
+// search failed (classifying transient errors for failover); an empty
+// result block is a zero-hit search while no result block at all reports
+// that no search ran. The search's server tool use is no tool call.
+func TestClaudeSearchFound(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		blocks []string
+		want   app.SearchFound
+	}{
+		{"results", []string{claudeServerToolUse, claudeResults, claudeServerToolUse, claudeRepeat}, app.SearchFound{Hits: einoHits}},
+		{"empty results", []string{claudeServerToolUse, claudeEmptyResults}, app.SearchFound{}},
+		{"error", []string{claudeServerToolUse, claudeSearchError}, app.SearchFound{Failure: "max_uses_exceeded"}},
+		{"rate limited", []string{claudeServerToolUse, claudeRateLimited},
+			app.SearchFound{Failure: "too_many_requests", FailureClass: domain.FailRateLimited}},
+		{"unavailable", []string{claudeServerToolUse, claudeUnavailable},
+			app.SearchFound{Failure: "unavailable", FailureClass: domain.FailUnavailable}},
+		{"results and error", []string{claudeServerToolUse, claudeResults, claudeServerToolUse, claudeSearchError},
+			app.SearchFound{Hits: einoHits}},
+		{"no search", nil, app.SearchFound{Failure: "model did not run web search"}},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", c.name, stream), func(t *testing.T) {
+				msg, found := searchReply(t, domain.FormatAnthropic, stream, claudeSearchReply(c.blocks...))
+				if msg.Content != "OK" || len(msg.ToolCalls) != 0 {
+					t.Fatalf("reply %q calls %v", msg.Content, msg.ToolCalls)
+				}
+				if !sameFound(found, c.want) {
+					t.Fatalf("found %+v, want %+v", found, c.want)
+				}
+			})
+		}
+	}
+}
+
+// A Google search reply's hits are its grounding chunks' web pages, the
+// redirect link as URL and the page's domain as Site, else a title that is
+// a bare host name, though the text is only OK; without grounding it found
+// nothing.
+func TestGeminiSearchFound(t *testing.T) {
+	grounded := `{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP",` +
+		`"groundingMetadata":{"webSearchQueries":["eino releases"],"groundingChunks":[` +
+		`{"web":{"uri":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/a","title":"cloudwego.io","domain":"cloudwego.io"}},` +
+		`{"web":{"uri":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/b","title":"github.com"}},` +
+		`{"web":{"uri":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/c","title":"Eino docs"}}]}}]}`
+	_, found := searchReply(t, domain.FormatGoogle, false, geminiJSON(grounded))
+	want := []domain.SearchHit{
+		{Title: "cloudwego.io", URL: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/a", Site: "cloudwego.io"},
+		{Title: "github.com", URL: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/b", Site: "github.com"},
+		{Title: "Eino docs", URL: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/c"}}
+	if !sameFound(found, app.SearchFound{Hits: want}) {
+		t.Fatalf("found %+v", found)
+	}
+	if _, found = searchReply(t, domain.FormatGoogle, true, geminiJSON(geminiOK)); !sameFound(found, app.SearchFound{}) {
+		t.Fatalf("ungrounded reply found %+v", found)
+	}
+}
+
+func openRouterReply(message string) wireReply {
+	return wireReply{Type: "application/json", Body: `{"id":"gen-1","object":"chat.completion","model":"openai/gpt-6-luna",` +
+		`"choices":[{"index":0,"message":` + message + `,"finish_reason":"stop"}],` +
+		`"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
+}
+
+const openRouterCited = `{"role":"assistant","content":"OK","annotations":[` +
+	`{"type":"url_citation","url_citation":{"url":"https://www.cloudwego.io/docs/eino/","title":"Eino","content":"Eino is a framework","start_index":0,"end_index":2}},` +
+	`{"type":"url_citation","url_citation":{"url":"https://www.cloudwego.io/docs/eino/","title":"Eino","start_index":0,"end_index":2}},` +
+	`{"type":"url_citation","url_citation":{"url":"https://github.com/cloudwego/eino/releases","title":"Eino releases","start_index":0,"end_index":2}}]}`
+
+// An OpenRouter search reply's hits are the pages its url_citation
+// annotations cite, the cited text as snippet, a page cited twice once,
+// though the text is only OK; without annotations it found nothing.
+func TestOpenRouterSearchFound(t *testing.T) {
+	want := []domain.SearchHit{{Title: "Eino", URL: "https://www.cloudwego.io/docs/eino/", Snippet: "Eino is a framework"},
+		{Title: "Eino releases", URL: "https://github.com/cloudwego/eino/releases"}}
+	for _, stream := range []bool{false, true} {
+		if _, found := searchReply(t, domain.FormatOpenRouter, stream, openRouterReply(openRouterCited)); !sameFound(found, app.SearchFound{Hits: want}) {
+			t.Fatalf("stream=%t found %+v", stream, found)
+		}
+	}
+	if _, found := searchReply(t, domain.FormatOpenRouter, false, openRouterReply(`{"role":"assistant","content":"OK"}`)); !sameFound(found, app.SearchFound{}) {
+		t.Fatalf("uncited reply found %+v", found)
+	}
+}
+
+// A reply to a request that is no search carries neither a search result
+// nor the citations, which history does not keep.
+func TestChatReplyCarriesNoSearch(t *testing.T) {
+	n := newNative(t, openRouterReply(openRouterCited))
+	msg, err := call(t, n.attempt(domain.FormatOpenRouter, app.ModelConfig{Upstream: "openai/gpt-6-luna"}), false, hi())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := msg.Extra[app.SearchFoundExtra]; ok || msg.Extra["openai-annotations"] != nil {
+		t.Fatalf("chat reply extras %v", msg.Extra)
+	}
+	if body := n.requests()[0].Body; body["plugins"] != nil {
+		t.Fatalf("chat request has plugins: %v", body["plugins"])
+	}
+}

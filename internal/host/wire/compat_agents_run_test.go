@@ -131,11 +131,19 @@ func TestCompatChatRequestConfig(t *testing.T) {
 			if c.system != "" {
 				roles = []string{"system", "user"}
 			}
+			if c.name == "prompt with skill" {
+				roles = append(roles, "user")
+			}
 			if !slices.Equal(got.roles(), roles) || !slices.Equal(got.toolNames(), c.tools) {
 				t.Fatalf("%s: upstream roles %v tools %v, want %v %v", c.name, got.roles(), got.toolNames(), roles, c.tools)
 			}
 			if c.system != "" && got.Messages[0].Content != c.system {
 				t.Fatalf("%s: system message %v, want %q", c.name, got.Messages[0].Content, c.system)
+			}
+			if c.name == "prompt with skill" {
+				if envMsg := fmt.Sprint(got.Messages[len(got.Messages)-1].Content); !strings.Contains(envMsg, "demo") || strings.Contains(envMsg, "files://") {
+					t.Fatalf("%s: expected skill epoch message without files:// guidance, got %q", c.name, envMsg)
+				}
 			}
 		}
 		if got := lastCall(t, up); got.Model != "up-model" {
@@ -144,10 +152,10 @@ func TestCompatChatRequestConfig(t *testing.T) {
 	})
 }
 
-// A run whose agent_config selects a global skill is offered
-// activate_skill, whose description names the selected skill only, never a
-// body or an unselected skill (code:agent#50); activating it returns the
-// wrapped body (code:agent#60).
+// A run whose agent_config selects a global skill is offered the static
+// activate_skill tool while the conversation context Epoch lists the selected
+// skill only (never a body or an unselected skill); activating it returns the
+// wrapped body.
 func TestCompatRunOffersSelectedSkill(t *testing.T) {
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		dir := skillsDir(t, map[string]string{"demo": "Demo skill.", "other": "Unselected skill."})
@@ -174,9 +182,16 @@ func TestCompatRunOffersSelectedSkill(t *testing.T) {
 				desc = tl.Function.Description
 			}
 		}
-		if !strings.Contains(desc, "demo") || !strings.Contains(desc, "Demo skill.") ||
-			strings.Contains(desc, "other") || strings.Contains(desc, "_BODY") {
-			t.Fatalf("activate_skill description %q (tools %v)", desc, first.toolNames())
+		if !strings.Contains(desc, "conversation context") || strings.Contains(desc, "demo") || strings.Contains(desc, "other") || strings.Contains(desc, "_BODY") {
+			t.Fatalf("activate_skill description %q (tools %v), want static description pointing to conversation context", desc, first.toolNames())
+		}
+		var ctxText strings.Builder
+		for _, m := range first.Messages {
+			ctxText.WriteString(fmt.Sprint(m.Content))
+		}
+		if s := ctxText.String(); !strings.Contains(s, "demo") || !strings.Contains(s, "Demo skill.") ||
+			strings.Contains(s, "other") || strings.Contains(s, "_BODY") {
+			t.Fatalf("conversation context = %q, want selected skill summary only", s)
 		}
 		if last := lastCall(t, up); !strings.Contains(fmt.Sprint(last.Messages[len(last.Messages)-1].Content), `<skill_content name="demo">`) {
 			t.Fatalf("activation result %v", last.Messages[len(last.Messages)-1])

@@ -31,7 +31,7 @@ vi.mock('@/features/experience/lab/scenarios', () => ({
 }))
 const { default: ExperienceLab } = await import('./ExperienceLab.vue')
 
-const RECORDINGS = '/api/v1/experience/recordings'
+const RECORDINGS = '/api/experience/recordings'
 const summary = (id: string, extra: Partial<RecordingSummary> = {}): RecordingSummary => ({
   id,
   source: 'client',
@@ -334,6 +334,31 @@ describe('playing a turn', () => {
     expect(button(w, '导出').attributes('disabled')).toBeDefined()
   })
 
+  it('marks pre-cutover /api/v1/* client recordings as non-playable while keeping timeline and raw data', async () => {
+    stores['turn-legacy'] = clientEvents().map((item) =>
+      item.kind === 'stream_open'
+        ? { ...item, meta: { method: 'POST', url: '/api/v1/chat' } }
+        : item
+    )
+    listed = { items: [summary('turn-legacy')] }
+    const w = await mountLab()
+    await w
+      .findAll('button')
+      .find((item) => item.text().includes('修复登录'))!
+      .trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(w.find('iframe').exists()).toBe(false)
+    expect(w.get('[role="status"]').text()).toContain('此客户端录制采集自旧版接口（/api/v1/*）')
+    expect(w.get('[role="status"]').text()).toContain(
+      '当前回放画布已切换至原生接口；仍可在左侧时间线和右侧原始数据栏查看完整事件与服务端'
+    )
+    expect(w.findAll('[data-source="client"]').length).toBeGreaterThan(0)
+    expect(w.findAll('[data-source="server"]').length).toBeGreaterThan(0)
+    await w.get('[data-source="server"]').trigger('click')
+    expect(w.get('[data-testid="own-time"]').text()).toBe('2026-10-07T11:00:00.050Z')
+  })
+
   it('a server call has no frame; its events are on the timeline', async () => {
     listed = { items: [summary('r1', { source: 'server' })] }
     const w = await mountLab()
@@ -377,11 +402,11 @@ describe('playing a turn', () => {
   it('lists requests the recording lacks without an error, and forgets them on restart', async () => {
     const w = await mountLab()
     const replay = await openTurn(w)
-    for (const key of ['GET /api/health', 'GET /api/v1/a', 'POST /api/v1/b', 'GET /api/v1/c'])
+    for (const key of ['GET /api/health', 'GET /api/a', 'POST /api/b', 'GET /api/c'])
       await replay.send({ type: 'experience:unrecorded', key })
     expect(w.text()).toContain('录制里没有这些请求')
     expect(w.text()).toContain('写入按成功应答')
-    expect(w.text()).toContain('GET /api/health，GET /api/v1/a，POST /api/v1/b 等 4 个')
+    expect(w.text()).toContain('GET /api/health，GET /api/a，POST /api/b 等 4 个')
     expect(w.find('[role="alert"]').exists()).toBe(false)
     await button(w, '重播').trigger('click')
     await flushPromises()

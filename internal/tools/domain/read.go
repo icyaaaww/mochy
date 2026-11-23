@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+// ToolRead is the file-reading tool's name.
+const ToolRead = "Read"
+
 // ToolShell is the shell tool's name, which file tool texts point to.
 const ToolShell = ToolExecCommand
 

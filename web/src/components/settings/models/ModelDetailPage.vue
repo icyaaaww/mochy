@@ -390,7 +390,9 @@ const readList = async (p: Provider, again = false) => {
   const list = listed[p.id]!
   try {
     // Read by the server with the channel's stored key, from where it sends.
-    list.ids = (await fetchProviderModels({ providerId: p.id })).map((m) => m.id)
+    list.ids = (await fetchProviderModels({ providerId: p.id, channelId: p.channelId })).map(
+      (m) => m.id
+    )
   } catch (err) {
     // Its unlinked IDs and the model's own ID are still offered, and any ID can be typed.
     list.error = remoteModelsError(err)

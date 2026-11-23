@@ -201,4 +201,37 @@ describe('findAskUserCard', () => {
     wrapper.unmount()
     expect(() => findAskUserCard('conv-1', 'call_1')).toThrow('回放找不到问答卡片：call_1')
   })
+
+  it('passes explicit approval options only when kind is approval', async () => {
+    const transport: AskUserTransport = {
+      conversationId: 'kind-conv',
+      answer: vi.fn(async () => 'accepted' as const),
+      presence: vi.fn(async () => {}),
+    }
+    const askUser = ref<AskUserMeta>({ status: 'pending', kind: 'approval', prompt })
+    let card!: ReturnType<typeof useAskUserCard>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          card = useAskUserCard({ toolCallId: ref('call_kind'), askUser })
+          return () => null
+        },
+      }),
+      { global: { provide: { [askUserKey as symbol]: { bind: () => transport } } } }
+    )
+    await card.submit([{ selected: ['允许'] }])
+    expect(transport.answer).toHaveBeenLastCalledWith('call_kind', [{ selected: ['允许'] }], {
+      kind: 'approval',
+      prompt,
+    })
+
+    // Settle before switching to a plain question so phase resets from awaiting to idle.
+    askUser.value = { status: 'answered', kind: 'approval', prompt }
+    await nextTick()
+    askUser.value = { status: 'pending', kind: 'question', prompt }
+    await nextTick()
+    await card.submit([{ selected: ['允许'] }])
+    expect(transport.answer).toHaveBeenLastCalledWith('call_kind', [{ selected: ['允许'] }])
+    wrapper.unmount()
+  })
 })

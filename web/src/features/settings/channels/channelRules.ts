@@ -29,7 +29,7 @@ import { sureMatch, type Named } from './modelMatch'
 /** Every format the server speaks today, as GET /request-formats lists them. */
 export const KNOWN_FORMATS = [
   'openai',
-  'openai-response',
+  'openairesponses',
   'anthropic',
   'google',
   'ollama',
@@ -39,7 +39,7 @@ export const KNOWN_FORMATS = [
 
 const FORMAT_LABELS: Record<string, string> = {
   openai: 'OpenAI 兼容',
-  'openai-response': 'OpenAI Responses',
+  openairesponses: 'OpenAI Responses',
   anthropic: 'Anthropic',
   google: 'Gemini',
   ollama: 'Ollama',
@@ -48,7 +48,7 @@ const FORMAT_LABELS: Record<string, string> = {
 }
 const FORMAT_HINTS: Record<string, string> = {
   openai: 'Chat Completions，适用于多数中转站与官方 API',
-  'openai-response': 'OpenAI 的 Responses 接口',
+  openairesponses: 'OpenAI 的 Responses 接口',
   anthropic: 'Claude 的 Messages 接口',
   google: 'Gemini 的 generateContent 接口',
   ollama: '本地 Ollama 服务',
@@ -104,7 +104,7 @@ export const matchCatalogModel = (apiId: string, catalog: Named[], presets: Name
 // The path each format's SDK appends to a Base URL (Gemini names the model and the method).
 export const FORMAT_PATHS: Record<string, string> = {
   openai: '/chat/completions',
-  'openai-response': '/responses',
+  openairesponses: '/responses',
   anthropic: '/v1/messages',
   google: '/v1beta/models/{model}:{method}',
   ollama: '/chat/completions',

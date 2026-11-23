@@ -8,6 +8,7 @@ import {
   ROUND_DISCARD_EVENT,
 } from '@/features/chat/composables/agUiStreamHandler'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
+import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 import type { Message, RunTrouble } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { chatApiClient } from '@/shared/api/base'
@@ -105,12 +106,12 @@ const click = (w: VueWrapper, label: string) =>
     .find((b) => b.text() === label)!
     .trigger('click')
 const hops = [
-  { provider_id: 'pa', provider_name: 'A', execution_mode: 'server', available: true },
-  { provider_id: 'pb', provider_name: 'B', execution_mode: 'server', available: true },
+  { key: 'pa', channel: 'pa', name: 'A', location: { kind: 'server' }, available: true },
+  { key: 'pb', channel: 'pb', name: 'B', location: { kind: 'server' }, available: true },
 ]
 const pick = async (w: VueWrapper, name: string) => {
   vi.spyOn(chatApiClient, 'get').mockImplementation(async (url: string) => {
-    if (url === '/api/v1/models/gpt-x/route') return { data: { hops } }
+    if (url === '/api/models/gpt-x/route-preview') return { data: { hops } }
     throw new Error(`unexpected GET ${url}`)
   })
   await click(w, '指定渠道')
@@ -166,8 +167,8 @@ describe('a run retrying now', () => {
     await pick(w, 'B')
     // Each names the channel the user saw the run on.
     expect(post.mock.calls).toEqual([
-      [`/api/v1/sessions/${SESSION}/switch-channel`, { from_provider_id: 'pa' }],
-      [`/api/v1/sessions/${SESSION}/switch-channel`, { provider_id: 'pb', from_provider_id: 'pa' }],
+      [`/api/branches/${SESSION}/switch-channel`, { from: 'pa' }],
+      [`/api/branches/${SESSION}/switch-channel`, { to: 'pb', from: 'pa' }],
     ])
     expect(w.emitted('continue')).toBeUndefined()
   })
@@ -317,14 +318,15 @@ describe('sender labels around interrupted output', () => {
     (mergeTools) => {
       const messages = mapSessionMessages(
         [
-          { id: 1, role: 'user', content: '问题' },
-          {
-            id: 2,
+          nativeRow({ no: 1, role: 'user', text: '问题' }),
+          nativeRow({
+            no: 2,
             role: 'assistant',
-            content: 'Request restricted',
-            model: 'gpt-x',
-            extra: { _incomplete: true, _superseded: true },
-          },
+            text: 'Request restricted',
+            origin: { model: 'gpt-x' },
+            incomplete: true,
+            superseded: true,
+          }),
         ],
         CONV
       )

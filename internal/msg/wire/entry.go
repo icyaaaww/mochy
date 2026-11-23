@@ -35,7 +35,11 @@ type Forked struct {
 // FinishReason the reason the model gave for ending it; ReasoningMs is how
 // long that round thought, in milliseconds (0: it did not, or it could not
 // be timed); Display is UI-only metadata that is never sent to a model.
-// Superseded keeps an abandoned attempt for display only.
+// Superseded keeps an abandoned attempt for display only. ContextEpoch and
+// ContextDelta, on RoleInjection nodes only, carry the structured prefix
+// baseline and append-only state patches for deterministic context compilation;
+// they are optional fields on KindNode v1 so the previous release ignores them
+// on rollback.
 type Node struct {
 	ID           kernel.NodeID     `json:"id"`
 	Role         Role              `json:"role"`
@@ -53,6 +57,8 @@ type Node struct {
 	ReasoningMs  int64             `json:"reasoning_ms,omitempty"`
 	Timing       ContentTiming     `json:"timing,omitzero"`
 	Display      json.RawMessage   `json:"display,omitempty"`
+	ContextEpoch *ContextEpoch     `json:"context_epoch,omitempty"`
+	ContextDelta *ContextDelta     `json:"context_delta,omitempty"`
 }
 
 // Result is the result a tool node settles: its first part.

@@ -28,7 +28,7 @@ func stopOnce(t *testing.T, up *fakeoai.Server, preset string, holder, peer, via
 	peer.signal(syscall.SIGSTOP)
 	body := message(preset, "stop me")
 	var adm admission
-	holder.call(http.MethodPost, "/trees", body, http.StatusAccepted, &adm)
+	holder.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
 	<-gate.Reached()
 	peer.signal(syscall.SIGCONT)
 	content := func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" }
@@ -36,7 +36,7 @@ func stopOnce(t *testing.T, up *fakeoai.Server, preset string, holder, peer, via
 	for _, s := range streams {
 		s.until(t, content)
 	}
-	via.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
+	via.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 	deadline := time.Now().Add(testkit.Patience)
 	for i, st := range streams {
 		es := st.toEndBy(t, deadline)
@@ -49,7 +49,7 @@ func stopOnce(t *testing.T, up *fakeoai.Server, preset string, holder, peer, via
 			Kind string `json:"kind"`
 		} `json:"outcome"`
 	}
-	holder.call(http.MethodGet, "/runs/"+adm.Run, nil, http.StatusOK, &run)
+	holder.call(http.MethodGet, "/api/runs/"+adm.Run, nil, http.StatusOK, &run)
 	if run.Outcome.Kind != "stopped" {
 		t.Fatalf("run outcome %q, want stopped", run.Outcome.Kind)
 	}

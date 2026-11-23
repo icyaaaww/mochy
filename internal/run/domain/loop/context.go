@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
@@ -31,37 +30,31 @@ type Shown struct {
 	Call  int
 }
 
-// ModelContext is what one request shows the model, in order: Lead (the
-// injections of the requesting run), the summary of Segment when set, then
-// Body.
+// ModelContext is what one request shows the model, in order: the summary of
+// Segment when set, then Body.
 type ModelContext struct {
-	Lead    []Shown
 	Segment *convdomain.SegmentView
 	Body    []Shown
 }
 
-// PlanModel plans the request run sends over the committed path. It reads
-// committed facts only, so an attempt rebuilt from the store sends what
-// the one it replaces would have (code:execution#33). Injections lead the
-// requests of the run that injected them and no other's. One that
-// delivered file notices stays in place for every run, so the notice is
-// not reported again (D-mp11-1), and so does one of no run: a sub-agent's
-// context, written at its admission before its prompt. The rest is normalised (commits-2#22).
-func PlanModel(path []PlanNode, seg *convdomain.SegmentView, run kernel.RunID) ModelContext {
+// PlanModel plans the request over the committed path. It reads committed
+// facts only, so an attempt rebuilt from the store sends what the one it
+// replaces would have. Every non-empty RoleInjection node stays in place in
+// Body (as file-notice injections already did so notices are not reported
+// again, D-mp11-1) so prompt prefixes never shift across runs; metadata-only
+// injections with EmptyInjection set (empty Parts) are skipped so no empty
+// user message is emitted.
+func PlanModel(path []PlanNode, seg *convdomain.SegmentView) ModelContext {
 	p := BuildPlan(path, seg)
-	m := ModelContext{Segment: p.Segment}
 	var rest []int
 	for _, i := range p.Visible {
 		n := path[i]
-		switch {
-		case n.Role != wire.RoleInjection || n.Notices || n.Run == "":
-			rest = append(rest, i)
-		case n.Run == run:
-			m.Lead = append(m.Lead, Shown{Kind: ShowNode, Index: i})
+		if n.Role == wire.RoleInjection && n.EmptyInjection {
+			continue
 		}
+		rest = append(rest, i)
 	}
-	m.Body = normalise(path, rest)
-	return m
+	return ModelContext{Segment: p.Segment, Body: normalise(path, rest)}
 }
 
 // normalise is the request over the nodes at idx:

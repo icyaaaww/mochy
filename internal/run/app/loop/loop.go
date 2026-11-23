@@ -16,28 +16,47 @@ import (
 // the hooks keep the barrier, the parking and every commit.
 type loop struct {
 	*adk.BaseChatModelAgentMiddleware
-	a *attempt
+	a         *attempt
+	initial   *domain.CompiledPlan
+	toolsHash [32]byte
 }
 
-// BeforeModelRewriteState is the boundary: it parks, finishes, yields or
-// claims, then shows the model the committed history only.
+// BeforeModelRewriteState consumes the already-compiled initial plan on the
+// first iteration of an agent run (avoiding a second boundary pass), and runs
+// boundary() on subsequent iterations, returning errToolsChanged when the
+// compiled tool declarations changed.
 func (l *loop) BeforeModelRewriteState(ctx context.Context, st *adk.ChatModelAgentState, _ *adk.ModelContext) (context.Context, *adk.ChatModelAgentState, error) {
 	a := l.a
 	a.endBatch()
-	s, err := a.boundary(ctx)
-	if err != nil {
-		return ctx, st, err
+	var plan *domain.CompiledPlan
+	if l.initial != nil {
+		plan, l.initial = l.initial, nil
+	} else {
+		s, nextPlan, err := a.boundary(ctx)
+		if err != nil {
+			return ctx, st, err
+		}
+		switch s.Kind {
+		case domain.StepPark:
+			return ctx, st, ErrPark
+		case domain.StepFinish:
+			return ctx, st, errFinished
+		case domain.StepCompact:
+			return ctx, st, errCompactNeeded
+		}
+		if nextPlan.ToolsHash != l.toolsHash {
+			a.mu.Lock()
+			a.nextPlan = nextPlan
+			a.mu.Unlock()
+			return ctx, st, errToolsChanged
+		}
+		plan = nextPlan
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	switch s.Kind {
-	case domain.StepPark:
-		return ctx, st, ErrPark
-	case domain.StepFinish:
-		return ctx, st, errFinished
-	}
+	a.checkPrefix(ctx, plan)
 	a.openRound()
-	st.Messages = a.messages()
+	st.Messages = a.materialize(plan)
 	return ctx, st, nil
 }
 

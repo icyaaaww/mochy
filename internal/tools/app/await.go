@@ -153,6 +153,8 @@ var ErrYielded = errors.New("tools: await yielded to another process")
 func (b *AwaitBackground) Await(ctx context.Context, p AwaitPayload, lease kernel.LeaseRef, yield <-chan struct{},
 	hint func(tail string)) (c Completion, ok bool, err error) {
 	p.Scope.Hint = hint
+	l := lease
+	p.Scope.Lease = &l
 	// The reads run on ctx: the watched one is already cancelled when the
 	// stop came before this attempt, and the stop must still reach the call.
 	wctx, release := b.stops.Watch(ctx, p.Scope.Exec, p.Scope.Owner)

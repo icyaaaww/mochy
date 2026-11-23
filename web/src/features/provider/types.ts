@@ -5,6 +5,10 @@ export interface ProviderPriorityEntry {
 
 export interface CatalogModel {
   id: string
+  /** Server-assigned catalog ID (mdl_...), used for catalog mutations; absent in legacy/test fixtures. */
+  catalogId?: string
+  /** Optimistic concurrency version from the server. */
+  version?: number
   name: string
   description: string
   providerPriorityEnabled: boolean
@@ -89,6 +93,10 @@ export const DEFAULT_ROUTING_POLICY: RoutingPolicy = {
 
 export interface Provider {
   id: string
+  /** Server-assigned channel ID (ch_...), used for channel mutations; absent in legacy/test fixtures. */
+  channelId?: string
+  /** Optimistic concurrency version from the server. */
+  version?: number
   name: string
   enabled: boolean
   executionMode: ProviderExecutionMode
@@ -148,7 +156,7 @@ export interface RouteHop {
   stickyExpiresInMs?: number
 }
 
-// --- Known channels: GET /providers/presets, POST /providers/probe ------------------
+// --- Known channels: GET /channels/presets, POST /channels/probe ------------------
 
 export type ChannelPresetGroup = 'relay' | 'cn' | 'intl'
 
@@ -226,7 +234,7 @@ export interface ProbeResult {
 
 /** What is read: a saved channel (with its stored key unless one is given), or a draft. */
 export type ProbeTarget =
-  | { providerId: string; apiKey?: string }
+  | { providerId: string; channelId?: string; apiKey?: string }
   | {
       baseUrl: string
       formats: string[]

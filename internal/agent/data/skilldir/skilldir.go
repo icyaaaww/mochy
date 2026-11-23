@@ -1,32 +1,53 @@
-// Package skilldir scans the global skill directories once at startup and
-// serves them from memory as agent/app.GlobalSkills.
+// Package skilldir reads the deployment's local skill directories as
+// agent/app.GlobalSkills. Open keeps every configured path (even one absent at
+// startup) and serves live updates with a (mtime, size) cache.
 package skilldir
 
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/mochyai/mochy/internal/agent/app"
 	"github.com/mochyai/mochy/internal/agent/domain"
 )
 
-// Root is one skill directory: FS holds <name>/SKILL.md entries and Base
-// is where FS lives, the prefix of every skill's BasePath. Base may be
-// empty for an embedded tree, which then gives the model no directory.
-type Root struct {
-	FS   fs.FS
-	Base string
+type fileSig struct {
+	mtimeNano int64
+	size      int64
 }
 
-// Dir is the scanned global catalog; it never changes after Scan.
+type cachedEntry struct {
+	sig      fileSig
+	ok       bool
+	skill    domain.Skill
+	content  []byte
+	warnings []app.SkillProblem
+	problem  app.SkillProblem
+}
+
+type fsOps struct {
+	readDir  func(string) ([]os.DirEntry, error)
+	stat     func(string) (os.FileInfo, error)
+	readFile func(string) ([]byte, error)
+}
+
+func defaultOps() fsOps {
+	return fsOps{readDir: os.ReadDir, stat: os.Stat, readFile: os.ReadFile}
+}
+
+// Dir is the global skill catalog watching configured local directories live
+// with a (mtime, size) cache.
 type Dir struct {
-	files    []app.SkillFile
+	mu       sync.Mutex
+	dirs     []string
+	ops      fsOps
+	cache    map[string]cachedEntry
 	problems []app.SkillProblem
 }
 
@@ -38,11 +59,12 @@ var skipDirs = []string{".git", "node_modules", "vendor", "__pycache__", ".cache
 // resourceDirs are the skill subdirectories whose files activation lists.
 var resourceDirs = []string{"scripts", "references", "assets"}
 
-// Open scans the comma-separated SKILLS_DIRS value. A directory that does
-// not exist is skipped; a later directory's skill replaces an earlier one
-// of the same name.
+// Open configures the comma-separated SKILLS_DIRS paths for live scanning.
+// Every non-empty path is retained even if it does not yet exist on disk, so
+// directories created later are discovered without a restart; a later
+// directory's skill replaces an earlier one of the same name.
 func Open(dirs string) *Dir {
-	var roots []Root
+	var paths []string
 	for _, d := range strings.Split(dirs, ",") {
 		d = strings.TrimSpace(d)
 		if d == "" {
@@ -52,73 +74,142 @@ func Open(dirs string) *Dir {
 		if err != nil {
 			continue
 		}
-		if st, err := os.Stat(abs); err != nil || !st.IsDir() {
-			continue
-		}
-		roots = append(roots, Root{FS: os.DirFS(abs), Base: abs})
+		paths = append(paths, abs)
 	}
-	return Scan(roots...)
+	dir := &Dir{
+		dirs:  paths,
+		ops:   defaultOps(),
+		cache: make(map[string]cachedEntry),
+	}
+	dir.mu.Lock()
+	dir.refreshLocked()
+	dir.mu.Unlock()
+	return dir
 }
 
-// Scan reads every root. It never fails: a skill that cannot be read or
-// whose SKILL.md does not parse is left out and reported by Problems, and
-// one that loads but breaks a soft rule is reported with an error wrapping
-// domain.ErrSkillWarning.
-func Scan(roots ...Root) *Dir {
-	d := &Dir{}
-	for _, r := range roots {
-		entries, err := fs.ReadDir(r.FS, ".")
+// refreshLocked scans configured local directories using only ReadDir and
+// Stat("<dir>/SKILL.md"), skipping ReadFile and YAML parsing when (mtime, size)
+// matches the cache. Resource subdirectories are left for on-demand loading.
+func (d *Dir) refreshLocked() []app.SkillFile {
+	var files []app.SkillFile
+	var problems []app.SkillProblem
+	seen := make(map[string]bool)
+
+	for _, rootDir := range d.dirs {
+		st, err := d.ops.stat(rootDir)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		entries, err := d.ops.readDir(rootDir)
 		if err != nil {
-			d.problems = append(d.problems, app.SkillProblem{Source: domain.SourceGlobal, Err: err})
+			problems = append(problems, app.SkillProblem{Source: domain.SourceGlobal, Err: err})
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() && !slices.Contains(skipDirs, e.Name()) {
-				d.add(r, e.Name())
+			if !e.IsDir() || slices.Contains(skipDirs, e.Name()) {
+				continue
 			}
+			dirName := e.Name()
+			mdPath := filepath.Join(rootDir, dirName, "SKILL.md")
+			info, err := d.ops.stat(mdPath)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				problems = append(problems, app.SkillProblem{Name: domain.SkillName(dirName), Source: domain.SourceGlobal, Err: err})
+				continue
+			}
+			seen[mdPath] = true
+			sig := fileSig{mtimeNano: info.ModTime().UnixNano(), size: info.Size()}
+			entry, hit := d.cache[mdPath]
+			if !hit || entry.sig != sig {
+				loaded, ok, readErr := d.readEntryLocked(mdPath, dirName, sig)
+				if readErr != nil {
+					problems = append(problems, app.SkillProblem{Name: domain.SkillName(dirName), Source: domain.SourceGlobal, Err: readErr})
+					continue
+				}
+				if !ok {
+					delete(seen, mdPath)
+					continue
+				}
+				d.cache[mdPath] = loaded
+				entry = loaded
+			}
+			if !entry.ok {
+				problems = append(problems, entry.problem)
+				continue
+			}
+			problems = append(problems, entry.warnings...)
+			basePath := filepath.Join(rootDir, dirName)
+			parsed := entry.skill
+			f := app.SkillFile{
+				Name:          entry.skill.Name,
+				Content:       entry.content,
+				BasePath:      basePath,
+				Parsed:        &parsed,
+				LoadResources: func() []string { return d.loadLocalResources(basePath) },
+			}
+			if i := slices.IndexFunc(files, func(x app.SkillFile) bool { return x.Name == entry.skill.Name }); i >= 0 {
+				problems = append(problems, app.SkillProblem{Name: entry.skill.Name, Source: domain.SourceGlobal,
+					Err: fmt.Errorf("%w: %q at %s overrides %s", domain.ErrSkillWarning, entry.skill.Name, basePath, files[i].BasePath)})
+				files = slices.Delete(files, i, i+1)
+			}
+			files = append(files, f)
 		}
 	}
-	slices.SortFunc(d.files, func(a, b app.SkillFile) int { return strings.Compare(string(a.Name), string(b.Name)) })
-	return d
+
+	for k := range d.cache {
+		if !seen[k] {
+			delete(d.cache, k)
+		}
+	}
+	slices.SortFunc(files, func(a, b app.SkillFile) int { return strings.Compare(string(a.Name), string(b.Name)) })
+	d.problems = problems
+	return files
 }
 
-// add loads one skill directory, under the name its manifest declares;
-// one replacing an earlier skill of that name is reported, as the old
-// loader logged the collision.
-func (d *Dir) add(r Root, dir string) {
-	b, err := fs.ReadFile(r.FS, path.Join(dir, "SKILL.md"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return
-	}
-	var s domain.Skill
-	if err == nil {
-		s, err = app.ParseSkill(domain.SourceGlobal, b)
+// readEntryLocked reads and parses a single SKILL.md on cache miss. Parse
+// failures are returned as cachedEntry{ok: false} so unchanged broken files
+// are not re-read on every catalog check; transient OS read errors are
+// returned via readErr and not cached.
+func (d *Dir) readEntryLocked(mdPath, dirName string, sig fileSig) (cachedEntry, bool, error) {
+	b, err := d.ops.readFile(mdPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return cachedEntry{}, false, nil
 	}
 	if err != nil {
-		d.problems = append(d.problems, app.SkillProblem{Name: domain.SkillName(dir), Source: domain.SourceGlobal, Err: err})
-		return
+		return cachedEntry{}, false, err
 	}
-	for _, w := range app.SkillWarnings(dir, s, b) {
-		d.problems = append(d.problems, app.SkillProblem{Name: s.Name, Source: domain.SourceGlobal, Err: w})
+	s, err := app.ParseSkill(domain.SourceGlobal, b)
+	if err != nil {
+		return cachedEntry{
+			sig:     sig,
+			ok:      false,
+			problem: app.SkillProblem{Name: domain.SkillName(dirName), Source: domain.SourceGlobal, Err: err},
+		}, true, nil
 	}
-	f := app.SkillFile{Name: s.Name, Content: b, Resources: resources(r.FS, dir)}
-	if r.Base != "" {
-		f.BasePath = filepath.Join(r.Base, dir)
+	var warns []app.SkillProblem
+	for _, w := range app.SkillWarnings(dirName, s, b) {
+		warns = append(warns, app.SkillProblem{Name: s.Name, Source: domain.SourceGlobal, Err: w})
 	}
-	if i := slices.IndexFunc(d.files, func(x app.SkillFile) bool { return x.Name == s.Name }); i >= 0 {
-		d.problems = append(d.problems, app.SkillProblem{Name: s.Name, Source: domain.SourceGlobal,
-			Err: fmt.Errorf("%w: %q at %s overrides %s", domain.ErrSkillWarning, s.Name, path.Join(r.Base, dir), d.files[i].BasePath)})
-		d.files = slices.Delete(d.files, i, i+1)
-	}
-	d.files = append(d.files, f)
+	return cachedEntry{
+		sig:      sig,
+		ok:       true,
+		skill:    s,
+		content:  b,
+		warnings: warns,
+	}, true, nil
 }
 
-// resources lists the files directly under a skill's resource directories,
-// relative to the skill directory.
-func resources(fsys fs.FS, dir string) []string {
+// loadLocalResources lists resource files under scripts/, references/, and
+// assets/ for a local skill directory on demand.
+func (d *Dir) loadLocalResources(basePath string) []string {
+	d.mu.Lock()
+	readDir := d.ops.readDir
+	d.mu.Unlock()
 	var out []string
 	for _, rd := range resourceDirs {
-		entries, err := fs.ReadDir(fsys, path.Join(dir, rd))
+		entries, err := readDir(filepath.Join(basePath, rd))
 		if err != nil {
 			continue
 		}
@@ -131,15 +222,26 @@ func resources(fsys fs.FS, dir string) []string {
 	return out
 }
 
-// List returns every loaded skill in name order; the slice is a copy.
+// List returns every loaded skill in name order; each SkillFile holds fresh
+// copies for the caller. It refreshes via Stat + (mtime, size) cache with zero
+// file reads on unchanged skills.
 func (d *Dir) List() []app.SkillFile {
-	out := make([]app.SkillFile, len(d.files))
-	for i, f := range d.files {
-		f.Resources = slices.Clone(f.Resources)
-		out[i] = f
+	if d == nil {
+		return nil
 	}
+	d.mu.Lock()
+	out := d.refreshLocked()
+	d.mu.Unlock()
 	return out
 }
 
-// Problems are the skills Scan left out, as warnings for the operator.
-func (d *Dir) Problems() []app.SkillProblem { return slices.Clone(d.problems) }
+// Problems are the skills left out or warned on during the latest scan.
+func (d *Dir) Problems() []app.SkillProblem {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	out := slices.Clone(d.problems)
+	d.mu.Unlock()
+	return out
+}

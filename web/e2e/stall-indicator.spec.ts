@@ -1,5 +1,11 @@
 import { test, expect, type Page } from './fixtures/cdp'
 import { installAgentApi } from './fixtures/agent-api'
+import {
+  branchMessages,
+  nativeAssistantRow,
+  nativeToolRow,
+  nativeUserRow,
+} from './fixtures/entries'
 
 // With 停顿提示 on, waiting dots trail the reply only while the connected stream
 // shows nothing new and something is still to come: never while text types out or
@@ -49,48 +55,60 @@ const script: Step[] = [
 ]
 
 const ts = '2026-09-24T00:00:00Z'
-const agent = { model: 'model-a', mode: 'agent', created_at: ts }
+const agent = { model: 'model-a', mode: 'agent', createdAt: ts }
 const before = [
-  { id: 10, role: 'user', content: 'Question tree-a', created_at: ts },
-  { id: 11, role: 'assistant', content: 'Answer tree-a', ...agent },
+  nativeUserRow('tree-a', 10, 'Question tree-a', { parentNo: 0, createdAt: ts }),
+  nativeAssistantRow('tree-a', 11, 'Answer tree-a', { parentNo: 10, ...agent }),
 ]
 const fn = (id: string, cmd: string) => ({
-  id,
-  type: 'function',
-  function: { name: 'exec_command', arguments: JSON.stringify({ cmd }) },
+  t: 'tool_call' as const,
+  call: id,
+  name: 'exec_command',
+  args: JSON.stringify({ cmd }),
 })
 // What the session holds once the run is over: the page reloads it then.
 const after = [
   ...before,
-  { id: 12, role: 'user', content: 'go', created_at: ts },
-  {
-    id: 13,
-    role: 'assistant',
-    content: Array.from({ length: 30 }, (_, i) => `token${i} `).join(''),
+  nativeUserRow('tree-a', 12, 'go', { parentNo: 11, createdAt: ts }),
+  nativeAssistantRow('tree-a', 13, '', {
+    parentNo: 12,
+    id: 'm1',
     ...agent,
-    extra: { _message_uid: 'm1' },
-    tool_calls: [fn('c1', 'pwd')],
-  },
-  { id: 14, role: 'tool', tool_call_id: 'c1', content: '/workspace', created_at: ts },
-  {
-    id: 15,
-    role: 'assistant',
-    content: '',
+    parts: [
+      { t: 'text', text: Array.from({ length: 30 }, (_, i) => `token${i} `).join('') },
+      fn('c1', 'pwd'),
+    ],
+  }),
+  nativeToolRow('tree-a', 14, 'c1', '/workspace', { parentNo: 13, createdAt: ts }),
+  nativeAssistantRow('tree-a', 15, '', {
+    parentNo: 14,
+    id: 'm2',
     ...agent,
-    extra: { _message_uid: 'm2' },
-    tool_calls: [fn('c2', 'ls')],
-  },
-  { id: 16, role: 'tool', tool_call_id: 'c2', content: 'README.md', created_at: ts },
-  { id: 17, role: 'assistant', content: 'Done.', ...agent, extra: { _message_uid: 'm3' } },
+    parts: [fn('c2', 'ls')],
+  }),
+  nativeToolRow('tree-a', 16, 'c2', 'README.md', { parentNo: 15, createdAt: ts }),
+  nativeAssistantRow('tree-a', 17, 'Done.', { parentNo: 16, id: 'm3', ...agent }),
 ]
 
 async function open(page: Page) {
   await installAgentApi(page)
   let over = false
   await page.exposeFunction('__runOver', () => (over = true))
-  await page.route('**/api/v1/sessions/tree-a', (route) =>
-    route.fulfill({ json: { messages: over ? after : before } })
-  )
+  await page.route('**/api/branches/tree-a/messages', (route) => {
+    if (route.request().method() === 'POST') {
+      return route.fulfill({
+        status: 202,
+        json: {
+          run: 'run-stall',
+          exec: 'exec-stall',
+          tree: 'tree_tree-a',
+          branch: 'tree-a',
+          queued: false,
+        },
+      })
+    }
+    return route.fulfill({ json: branchMessages('tree-a', 'tree_tree-a', over ? after : before) })
+  })
   await page.addInitScript((steps: Step[]) => {
     localStorage.setItem('eino_flow_ui:v1:stall_indicator', 'true')
     // Per frame: is the pill on screen, has the tool's row appeared, and the
@@ -145,7 +163,11 @@ async function open(page: Page) {
     const realFetch = window.fetch.bind(window)
     window.fetch = (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      if (!new URL(url, location.href).pathname.endsWith('/api/v1/chat'))
+      const parsed = new URL(url, location.href)
+      if (
+        parsed.pathname !== '/api/branches/tree-a/events' ||
+        parsed.searchParams.get('run') !== 'run-stall'
+      )
         return realFetch(input, init)
       const encoder = new TextEncoder()
       const body = new ReadableStream<Uint8Array>({

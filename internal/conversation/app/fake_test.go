@@ -51,6 +51,7 @@ type state struct {
 	leases    map[string]flease
 	imports   map[[3]string]domain.ImportReceipt
 	quota     map[kernel.OwnerID]fquota
+	snapshots map[string]wire.ToolSnapshot
 	facts     []wire.Fact
 	lastNo    int64
 	lastEvent int64
@@ -64,7 +65,7 @@ type fquota struct {
 func (s state) clone() state {
 	return state{trees: maps.Clone(s.trees), branches: maps.Clone(s.branches), nodes: maps.Clone(s.nodes),
 		metas: maps.Clone(s.metas), leases: maps.Clone(s.leases), imports: maps.Clone(s.imports),
-		quota: maps.Clone(s.quota), facts: s.facts[:len(s.facts):len(s.facts)], lastNo: s.lastNo,
+		quota: maps.Clone(s.quota), snapshots: maps.Clone(s.snapshots), facts: s.facts[:len(s.facts):len(s.facts)], lastNo: s.lastNo,
 		lastEvent: s.lastEvent}
 }
 
@@ -86,7 +87,7 @@ func newFake() *fake {
 	return &fake{st: state{trees: map[kernel.TreeID]domain.Tree{}, branches: map[kernel.BranchID]fbranch{},
 		nodes: map[kernel.NodeID]fnode{}, metas: map[kernel.BranchID]domain.MetaSnapshot{},
 		leases: map[string]flease{}, imports: map[[3]string]domain.ImportReceipt{},
-		quota: map[kernel.OwnerID]fquota{}}, failAppends: map[int]error{}}
+		quota: map[kernel.OwnerID]fquota{}, snapshots: map[string]wire.ToolSnapshot{}}, failAppends: map[int]error{}}
 }
 
 func (f *fake) Do(ctx context.Context, fn func(Repos) error) error {
@@ -133,13 +134,38 @@ type repos struct {
 	st state
 }
 
-func (r *repos) Trees() TreeRepo      { return trees{r} }
-func (r *repos) Branches() BranchRepo { return branches{r} }
-func (r *repos) Metas() MetaRepo      { return metas{r} }
-func (r *repos) Leases() WriterLeases { return leases{r} }
-func (r *repos) Imports() ImportRepo  { return imports{r} }
-func (r *repos) Purges() PurgeRepo    { return nil }
-func (r *repos) Facts() FactSink      { return facts{r} }
+func (r *repos) Trees() TreeRepo         { return trees{r} }
+func (r *repos) Branches() BranchRepo    { return branches{r} }
+func (r *repos) Metas() MetaRepo         { return metas{r} }
+func (r *repos) Leases() WriterLeases    { return leases{r} }
+func (r *repos) Imports() ImportRepo     { return imports{r} }
+func (r *repos) Purges() PurgeRepo       { return nil }
+func (r *repos) Snapshots() SnapshotRepo { return snapshots{r} }
+func (r *repos) Facts() FactSink         { return facts{r} }
+
+type snapshots struct{ *repos }
+
+func (r snapshots) Put(_ context.Context, snaps []wire.ToolSnapshot, _ time.Time) error {
+	for _, s := range snaps {
+		if _, exists := r.st.snapshots[s.Hash]; !exists {
+			r.st.snapshots[s.Hash] = s
+		}
+	}
+	return nil
+}
+
+func (r snapshots) Get(_ context.Context, hashes []string) (map[string]wire.ToolSnapshot, error) {
+	if len(hashes) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]wire.ToolSnapshot, len(hashes))
+	for _, h := range hashes {
+		if s, ok := r.st.snapshots[h]; ok {
+			out[h] = s
+		}
+	}
+	return out, nil
+}
 
 type trees struct{ *repos }
 

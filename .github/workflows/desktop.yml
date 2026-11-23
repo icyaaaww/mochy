@@ -1,0 +1,81 @@
+name: desktop
+
+# The macOS desktop app. A version tag (v*) builds Mochy for Apple silicon
+# and Intel, ad-hoc signed, and publishes the packages, SHA256SUMS and
+# install-desktop.sh on that tag's release, the folder install-desktop.sh
+# downloads from. A manual run builds the same and keeps them as the run's
+# artifact without publishing.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build the macOS app
+    # iconutil and codesign run on macOS only.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+          cache: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Version and artifact name
+        id: meta
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="$GITHUB_REF_NAME"
+            artifact="mochy-desktop-$GITHUB_REF_NAME"
+          else
+            safe_ref="${GITHUB_REF_NAME//\//-}"
+            version="0.0.$GITHUB_RUN_NUMBER"
+            artifact="mochy-desktop-$safe_ref-$GITHUB_RUN_NUMBER"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: scripts/desktop/build.sh "${{ steps.meta.outputs.version }}" dist/desktop darwin/arm64 darwin/amd64
+
+      - name: Keep the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.artifact }}
+          path: |
+            dist/desktop/*.tar.gz
+            dist/desktop/SHA256SUMS
+            dist/desktop/install-desktop.sh
+          if-no-files-found: error
+
+      - name: Publish on the tag's release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "Mochy $GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" --clobber \
+            dist/desktop/Mochy-darwin-arm64.tar.gz dist/desktop/Mochy-darwin-amd64.tar.gz \
+            dist/desktop/SHA256SUMS dist/desktop/install-desktop.sh

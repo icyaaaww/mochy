@@ -89,6 +89,7 @@ func TestAdmitImageLimits(t *testing.T) {
 			binImage(1, "image/png")), textOnly{}, domain.ErrImageTotalTooLarge},
 		{"svg", withImages(binImage(1, "image/svg+xml")), textOnly{}, domain.ErrImageMIME},
 		{"foreign url", withImages(imageOf(map[string]string{"url": "https://x/y.png"})), textOnly{}, runapp.ErrUnsupportedContent},
+		{"both data and url", withImages(imageOf(map[string]string{"base64data": base64.StdEncoding.EncodeToString([]byte{1}), "url": "blob:u/other/images/uploaded/a.png", "mime_type": "image/png"})), textOnly{}, runapp.ErrUnsupportedContent},
 		{"declared text only", withImages(own("a")), textOnly{declared: true}, domain.ErrModelImageUnsupported},
 		{"undeclared accepts", withImages(own("a")), textOnly{}, nil},
 		{"text only never asks the model", text("hi"), textOnly{declared: true}, nil},

@@ -17,6 +17,8 @@ package web
 import (
 	"context"
 	"net"
+	"slices"
+	"strings"
 )
 
 // Searcher runs one web search. Hits number at most q.Limit and keep the
@@ -33,6 +35,23 @@ type SearchQuery struct {
 	Limit          int
 	AllowedDomains []string
 	BlockedDomains []string
+}
+
+// Admits reports whether a result on host passes q's domain filters: under
+// one of AllowedDomains when any is given, and under none of
+// BlockedDomains. A host is under a domain when it is the domain or a
+// subdomain of it; case, surrounding space and a leading dot of a domain
+// do not matter. A backend that cannot filter by domain itself applies
+// this to its results.
+func (q SearchQuery) Admits(host string) bool {
+	host = strings.ToLower(host)
+	under := func(domains []string) bool {
+		return slices.ContainsFunc(domains, func(d string) bool {
+			d = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), ".")
+			return d != "" && (host == d || strings.HasSuffix(host, "."+d))
+		})
+	}
+	return (len(q.AllowedDomains) == 0 || under(q.AllowedDomains)) && !under(q.BlockedDomains)
 }
 
 type SearchHit struct {

@@ -9,14 +9,15 @@ import (
 )
 
 // Snapshot is the reads of one snapshot with no owner filter, which inbox
-// /data implements: their callers hold the branch fence. Pending is the
-// branch's Pending Items in Seq order, Claimed the items run claimed in
-// Seq order, ClaimedMax the highest Seq run claimed (0 when none), and
-// CallQuestions the questions run asked from toolCalls, calls that asked
-// nothing omitted.
+// /data implements: their callers hold the branch fence. Pending and
+// PendingAt are the branch's Pending Items in Seq order, Claimed the items
+// run claimed in Seq order, ClaimedMax the highest Seq run claimed (0 when
+// none), and CallQuestions the questions run asked from toolCalls, calls
+// that asked nothing omitted.
 type Snapshot interface {
 	SessionNotices(store.Snapshot, kernel.OwnerID, []kernel.BranchID, []kernel.RunID) ([]NoticeState, error)
 	Pending(ctx context.Context, b kernel.BranchID) ([]domain.Item, error)
+	PendingAt(sn store.Snapshot, b kernel.BranchID) ([]domain.Item, error)
 	Claimed(ctx context.Context, run kernel.RunID) ([]domain.Item, error)
 	ClaimedMax(ctx context.Context, run kernel.RunID) (domain.Seq, error)
 	CallQuestions(ctx context.Context, run kernel.RunID, toolCalls []string) ([]domain.Question, error)
@@ -40,11 +41,25 @@ func (s *Service) Claimable(ctx context.Context, b kernel.BranchID, at domain.Bo
 	if err != nil {
 		return nil, err
 	}
+	return selectClaimable(items, at), nil
+}
+
+// ClaimableAt returns the pending items a claim at would take, in Seq order,
+// reusing the caller's shared snapshot.
+func (s *Service) ClaimableAt(sn store.Snapshot, b kernel.BranchID, at domain.Boundary) ([]domain.Item, error) {
+	items, err := s.snap.PendingAt(sn, b)
+	if err != nil {
+		return nil, err
+	}
+	return selectClaimable(items, at), nil
+}
+
+func selectClaimable(items []domain.Item, at domain.Boundary) []domain.Item {
 	var out []domain.Item
 	for _, i := range domain.SelectClaimable(items, at) {
 		out = append(out, items[i])
 	}
-	return out, nil
+	return out
 }
 
 // PendingWake is what a wake of b needs: the Seq of its newest pending item

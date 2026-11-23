@@ -4,23 +4,27 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mochyai/mochy/internal/host/app"
 	"github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/identity/local"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 )
 
 func boot(t *testing.T, dir string) (*desktop, *app.Running, error) {
 	t.Helper()
-	d, err := newDesktop(testConfig(dir))
+	d, err := newDesktop(testConfig(dir), os.Environ, nil)
 	if err != nil {
 		t.Fatalf("newDesktop: %v", err)
 	}
@@ -35,7 +39,7 @@ func ignoreOpen(app.OpenWindow) error { return nil }
 func testConfig(dir string) config {
 	tm := domain.DefaultTimings()
 	tm.DrainProbeDelay = 0
-	return config{StateDir: dir, Listen: "127.0.0.1:0", Timings: tm}
+	return config{StateDir: dir, Listen: "127.0.0.1:0", Timings: tm, MemoriesDir: filepath.Join(dir, "memories")}
 }
 
 func drain(t *testing.T, d *desktop) {
@@ -172,4 +176,319 @@ func waitServing(t *testing.T, addr string, done <-chan error) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("run never became ready")
+}
+
+// A new desktop's owner starts with the built-in model catalog, as on a
+// server without a deployment config.
+func TestDesktopOwnerStartsWithBuiltInModels(t *testing.T) {
+	cfg := testConfig(t.TempDir())
+	cfg.LaunchToken = strings.Repeat("t", local.MinTokenLen)
+	d, err := newDesktop(cfg, os.Environ, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.boot.Run(t.Context(), d.in)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer drain(t, d)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+r.RT.Addr()+"/api/v1/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: local.CookieName, Value: cfg.LaunchToken})
+	resp, err := testClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var models []struct{ ID string }
+	if err := json.NewDecoder(resp.Body).Decode(&models); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/models = %d, %v", resp.StatusCode, err)
+	}
+	if !slices.Contains(ids(models), "claude-opus-5-5") {
+		t.Fatalf("models = %v; want the built-in catalog", models)
+	}
+}
+
+func ids(models []struct{ ID string }) []string {
+	out := make([]string, len(models))
+	for i, m := range models {
+		out[i] = m.ID
+	}
+	return out
+}
+
+// Desktop boots without cloud space (capabilities cloud_space: false,
+// sandboxes: [], cloud space routes 404, no cloud tools registered) and watches
+// ~/.agents/skills live so newly added skills appear without restarting.
+func TestDesktopNoCloudSpaceAndLiveLocalSkills(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(SkillsDirsEnv, "")
+	t.Setenv(MemoriesDirEnv, "")
+	cfg := testConfig(t.TempDir())
+	cfg.LaunchToken = strings.Repeat("t", local.MinTokenLen)
+	d, err := newDesktop(cfg, os.Environ, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.boot.Run(t.Context(), d.in)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer drain(t, d)
+
+	doAuth := func(method, path string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+r.RT.Addr()+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: local.CookieName, Value: cfg.LaunchToken})
+		resp, err := testClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// 1. /capabilities reports cloud_space: false and empty sandboxes.
+	resp, err := testClient.Get("http://" + r.RT.Addr() + "/capabilities")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var caps struct {
+		Form       string   `json:"form"`
+		CloudSpace bool     `json:"cloud_space"`
+		Sandboxes  []string `json:"sandboxes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&caps); err != nil || resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("GET /capabilities = %d, %v", resp.StatusCode, err)
+	}
+	resp.Body.Close()
+	if caps.Form != "desktop" || caps.CloudSpace || len(caps.Sandboxes) != 0 {
+		t.Fatalf("capabilities = %+v, want form=desktop cloud_space=false sandboxes=[]", caps)
+	}
+
+	// 2. Cloud space API and signed routes are 404.
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/cloud-space/files"},
+		{http.MethodGet, "/api/cloud-space/files"},
+		{http.MethodPut, "/api/signed/cloud-space/tok"},
+	} {
+		resp := doAuth(rt.method, rt.path)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s %s = %d, want 404", rt.method, rt.path, resp.StatusCode)
+		}
+	}
+
+	// 3. GET /api/tools omits cloud space tools.
+	toolsResp := doAuth(http.MethodGet, "/api/tools")
+	var toolsBody struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.NewDecoder(toolsResp.Body).Decode(&toolsBody); err != nil || toolsResp.StatusCode != http.StatusOK {
+		toolsResp.Body.Close()
+		t.Fatalf("GET /api/tools = %d, %v", toolsResp.StatusCode, err)
+	}
+	toolsResp.Body.Close()
+	for _, tl := range toolsBody.Tools {
+		switch tl.Name {
+		case "cloud_pull", "cloud_push", "cloud_tree", "get_download_url", "get_object_info":
+			t.Fatalf("desktop registered cloud tool %q", tl.Name)
+		}
+	}
+
+	// 4. ~/.agents/skills did not exist at boot, yet creating a skill later is
+	// discovered live by GET /api/v1/skills without a restart.
+	listSkills := func() []string {
+		t.Helper()
+		resp := doAuth(http.MethodGet, "/api/v1/skills")
+		defer resp.Body.Close()
+		var body struct {
+			Skills []struct {
+				Name string `json:"name"`
+			} `json:"skills"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/skills = %d, %v", resp.StatusCode, err)
+		}
+		var out []string
+		for _, s := range body.Skills {
+			out = append(out, s.Name)
+		}
+		return out
+	}
+	if got := listSkills(); len(got) != 0 {
+		t.Fatalf("initial desktop skills = %v, want empty", got)
+	}
+	skillDir := filepath.Join(home, ".agents", "skills", "demo")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: demo\ndescription: Live desktop skill\n---\nUse demo.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := listSkills(); !slices.Equal(got, []string{"demo"}) {
+		t.Fatalf("desktop skills after creating ~/.agents/skills/demo = %v, want [demo]", got)
+	}
+}
+
+// Desktop enables memory backed by ~/.agents/memories by default: readiness
+// and reset routes are mounted, the directory is not created while the user's
+// switch stays off, a summary written to ~/.agents/memories/memory_summary.md
+// is observed by readiness, and DELETE /api/v1/memories clears the directory.
+func TestDesktopDefaultLocalMemoryDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(SkillsDirsEnv, "")
+	t.Setenv(MemoriesDirEnv, "")
+	cfg := testConfig(t.TempDir())
+	cfg.MemoriesDir = "" // exercise default ~/.agents/memories
+	cfg.LaunchToken = strings.Repeat("t", local.MinTokenLen)
+	d, err := newDesktop(cfg, os.Environ, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.boot.Run(t.Context(), d.in)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer drain(t, d)
+
+	doAuth := func(method, path string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+r.RT.Addr()+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: local.CookieName, Value: cfg.LaunchToken})
+		resp, err := testClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	memDir := filepath.Join(home, ".agents", "memories")
+	if _, err := os.Stat(memDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("~/.agents/memories created before any write: %v", err)
+	}
+
+	readiness := func() (ready, valid bool, count int) {
+		t.Helper()
+		resp := doAuth(http.MethodGet, "/api/v1/memories/readiness?min_consolidated_threads=1")
+		defer resp.Body.Close()
+		var body struct {
+			Ready          bool `json:"ready"`
+			ValidSummary   bool `json:"valid_summary"`
+			MaxThreadCount int  `json:"max_thread_count"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/memories/readiness = %d, %v", resp.StatusCode, err)
+		}
+		return body.Ready, body.ValidSummary, body.MaxThreadCount
+	}
+	if ready, valid, count := readiness(); ready || valid || count != 0 {
+		t.Fatalf("initial readiness = (%v, %v, %d), want all zero", ready, valid, count)
+	}
+
+	if err := os.MkdirAll(memDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	summary := "v1\n\n## User Profile\nDesktop user.\n## User preferences\nTabs.\n## General Tips\nKeep local.\n## What's in Memory\nInitial.\n"
+	summaryPath := filepath.Join(memDir, "memory_summary.md")
+	if err := os.WriteFile(summaryPath, []byte(summary), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, valid, _ := readiness(); !valid {
+		t.Fatal("readiness did not observe ~/.agents/memories/memory_summary.md")
+	}
+
+	resp := doAuth(http.MethodDelete, "/api/v1/memories")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE /api/v1/memories = %d, want 204", resp.StatusCode)
+	}
+	if _, err := os.Stat(summaryPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("summary file %s still exists after reset: %v", summaryPath, err)
+	}
+}
+
+// Desktop's launch URL goes through /api/launch so a service worker's SPA
+// fallback never hides Grant on restart; readiness checks do not mint tickets.
+func TestDesktopLaunchRouteAndWindowsReady(t *testing.T) {
+	d, r, err := boot(t, t.TempDir())
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	defer drain(t, d)
+
+	var minted int
+	w := &windows{
+		base: "http://" + r.RT.Addr(),
+		ticket: func() string {
+			minted++
+			return d.ticket()
+		},
+	}
+	if !w.ready() || minted != 0 {
+		t.Fatalf("ready() = %v minted=%d, want true and 0 tickets minted", w.ready(), minted)
+	}
+	u := w.pageURL()
+	if !strings.HasPrefix(u, "http://"+r.RT.Addr()+"/api/launch?"+local.TicketParam+"=") || minted != 1 {
+		t.Fatalf("pageURL = %q minted=%d", u, minted)
+	}
+
+	noRedirect := &http.Client{
+		Transport:     testClient.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := noRedirect.Get(u)
+	if err != nil {
+		t.Fatalf("GET %s: %v", u, err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /api/launch = %d loc=%q cc=%q", resp.StatusCode, resp.Header.Get("Location"), resp.Header.Get("Cache-Control"))
+	}
+	var launchCookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == local.CookieName {
+			launchCookie = c
+		}
+	}
+	if launchCookie == nil {
+		t.Fatalf("GET /api/launch set cookies %v, want %s", resp.Cookies(), local.CookieName)
+	}
+
+	// Reusing the spent ticket without the cookie is rejected.
+	again, err := noRedirect.Get(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Body.Close()
+	if again.StatusCode != http.StatusForbidden {
+		t.Fatalf("reused ticket = %d, want 403", again.StatusCode)
+	}
+
+	// The granted cookie authenticates native API calls.
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+r.RT.Addr()+"/api/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(launchCookie)
+	apiResp, err := testClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiResp.Body.Close()
+	if apiResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/models with launch cookie = %d, want 200", apiResp.StatusCode)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
@@ -153,7 +154,8 @@ func (a *attempt) closeAll(ctx context.Context) error {
 		w.Cancelled = true
 		if question {
 			w.Effect = EffectSettleCancelled
-			w.Node.Display, w.Status = closedQuestion(w.WireID)
+			qID := inboxdomain.QuestionIDFor(a.spec.Run, domain.CallID(act.Key))
+			w.Node.Display, w.Status = closedQuestion(string(qID), w.WireID)
 		}
 		rs = append(rs, w)
 	}

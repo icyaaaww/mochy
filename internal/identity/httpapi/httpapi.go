@@ -1,8 +1,7 @@
-// Package httpapi serves the old frontend's signed-in account routes on
-// the deployment's own profile: /auth/userinfo, and the avatar upload,
-// delete and read the old server proxied to the IdP. host mounts them,
-// behind the identity middleware, for a deployment with an interactive
-// login.
+// Package httpapi serves signed-in account routes on the deployment's own
+// profile: /auth/userinfo, and avatar upload, delete and read under /user/
+// (with /v1/user/ aliases kept for compatibility). host mounts them, behind
+// the identity middleware, for a deployment with an interactive login.
 package httpapi
 
 import (
@@ -31,10 +30,13 @@ func New(p *app.Profiles) Account { return Account{profiles: p} }
 func (a Account) AccountRoutes() ([]string, http.Handler) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /auth/userinfo", a.userinfo)
+	mux.HandleFunc("POST /user/avatar", a.uploadAvatar)
+	mux.HandleFunc("DELETE /user/avatar", a.deleteAvatar)
+	mux.HandleFunc("GET /user/{id}/avatar", a.getAvatar)
 	mux.HandleFunc("POST /v1/user/avatar", a.uploadAvatar)
 	mux.HandleFunc("DELETE /v1/user/avatar", a.deleteAvatar)
 	mux.HandleFunc("GET /v1/user/{id}/avatar", a.getAvatar)
-	return []string{"/auth/userinfo", "/v1/user/"}, mux
+	return []string{"/auth/userinfo", "/user/", "/v1/user/"}, mux
 }
 
 // userinfoBody is the old /auth/userinfo body. The name is the

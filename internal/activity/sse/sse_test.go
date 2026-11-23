@@ -138,3 +138,45 @@ func (closing) Watch(context.Context, kernel.Principal) <-chan app.Frame {
 	close(ch)
 	return ch
 }
+
+type blockingWatcher struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b blockingWatcher) Watch(ctx context.Context, _ kernel.Principal) <-chan app.Frame {
+	close(b.entered)
+	ch := make(chan app.Frame)
+	go func() {
+		defer close(ch)
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+		}
+	}()
+	return ch
+}
+
+// Headers are flushed immediately after WriteHeader(200), before the watcher
+// finishes its initial snapshot query.
+func TestStreamFlushesHeadersBeforeSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := newRecorder()
+		w := blockingWatcher{entered: make(chan struct{}), release: make(chan struct{})}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := open(ctx, w, rec)
+		<-w.entered
+		if rec.code != http.StatusOK || rec.header.Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("headers not written before Watch: code=%d ct=%q", rec.code, rec.header.Get("Content-Type"))
+		}
+		if rec.flushCount() < 1 {
+			t.Fatalf("headers not flushed before Watch: flushes=%d", rec.flushCount())
+		}
+		if len(rec.snapshot()) != 0 {
+			t.Fatalf("unexpected frames before snapshot: %q", rec.snapshot())
+		}
+		close(w.release)
+		cancel()
+		<-done
+	})
+}

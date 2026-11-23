@@ -47,9 +47,10 @@ type RunView struct {
 	// StartedAt is when the run was admitted; it never changes.
 	StartedAt time.Time
 	Config    domain.ConfigSnapshot
+	AdmitKey  domain.AdmitKey
 }
 
-// Queries holds GetRun and ListActiveRuns.
+// Queries holds GetRun, ListActiveRuns and branch run lookups.
 type Queries struct{ runs RunStore }
 
 func NewQueries(runs RunStore) *Queries { return &Queries{runs: runs} }
@@ -64,6 +65,36 @@ func (q *Queries) GetRun(ctx context.Context, p kernel.Principal, id kernel.RunI
 		return RunView{}, domain.ErrRunNotFound
 	}
 	return view(r), nil
+}
+
+// BranchRun returns the branch's active run, else its latest run, owned by p.
+// Missing or another owner's run returns domain.ErrRunNotFound.
+func (q *Queries) BranchRun(ctx context.Context, p kernel.Principal, b kernel.BranchID) (RunView, error) {
+	r, err := q.runs.Active(ctx, b)
+	if err == nil && r == nil {
+		r, err = q.runs.Last(ctx, b)
+	}
+	if err != nil {
+		return RunView{}, err
+	}
+	if r == nil || r.Owner != p.Owner {
+		return RunView{}, domain.ErrRunNotFound
+	}
+	return view(*r), nil
+}
+
+// ActiveOnBranch returns the branch's active run owned by p, nil when the
+// branch is idle, or domain.ErrRunNotFound when held by another owner.
+func (q *Queries) ActiveOnBranch(ctx context.Context, p kernel.Principal, b kernel.BranchID) (*RunView, error) {
+	r, err := q.runs.Active(ctx, b)
+	if err != nil || r == nil {
+		return nil, err
+	}
+	if r.Owner != p.Owner {
+		return nil, domain.ErrRunNotFound
+	}
+	v := view(*r)
+	return &v, nil
 }
 
 // ListActiveRuns lists the owner's runs that have not ended, optionally
@@ -84,7 +115,7 @@ func (q *Queries) ListActiveRuns(ctx context.Context, p kernel.Principal, tree *
 
 func view(r domain.Record) RunView {
 	v := RunView{ID: r.ID, Tree: r.Tree, Branch: r.Branch, Status: StatusOf(r), Kind: r.Kind, Mode: r.Config.Mode,
-		Lineage: r.Lineage, Exec: r.Exec(), StartedAt: r.AdmittedAt, Config: r.Config}
+		Lineage: r.Lineage, Exec: r.Exec(), StartedAt: r.AdmittedAt, Config: r.Config, AdmitKey: r.AdmitKey}
 	if r.Ended() {
 		o := r.Outcome
 		v.Outcome = &o

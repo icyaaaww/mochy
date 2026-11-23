@@ -4,8 +4,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { ApiClientError } from '@/shared/api/errors'
-import type { AgUiEvent, SessionMessage } from '@/shared/types'
+import type { AgUiEvent, NativeMessageRow } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({
   streamChatMessage: vi.fn(),
@@ -85,14 +86,17 @@ describe('stopping a run', () => {
 
   it('keeps a failed replacement’s stop outside the folded output after reload', async () => {
     const chat = setup()
-    const messages: SessionMessage[] = [
-      { id: 1, role: 'user', content: 'question' },
-      {
-        id: 2,
+    const messages: NativeMessageRow[] = [
+      nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'question' }),
+      nativeRow({
+        no: 2,
+        branch_id: THREAD,
+        id: 'old',
         role: 'assistant',
-        content: 'half',
-        extra: { _message_uid: 'old', _incomplete: true, _superseded: true },
-      },
+        text: 'half',
+        incomplete: true,
+        superseded: true,
+      }),
     ]
     useChatStore().activities[THREAD] = {
       version: 1,
@@ -216,7 +220,7 @@ describe('stopping a run', () => {
     }
     streamSession.mockImplementationOnce(async (_id, cbs, signal) => {
       cbs.onOpen?.()
-      cbs.onEvent?.({ ...RUN_STARTED, resumeOffset: 0 })
+      cbs.onEvent?.({ ...RUN_STARTED, resumeCursor: '1.0', liveCursor: '1.0' })
       await new Promise((_, reject) => signal?.addEventListener('abort', () => reject(aborted())))
     })
     delete chat.messages.value[THREAD]

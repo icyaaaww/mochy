@@ -17,7 +17,7 @@ export const buildTerminalWebSocketUrl = (
   const configuredBase = getChatApiBase()
   const base = configuredBase || locationValue.origin
   const url = new URL(
-    `/api/v1/containers/${encodeURIComponent(containerId)}/terminal`,
+    `/api/environments/${encodeURIComponent(containerId)}/terminal`,
     base || locationValue.href
   )
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'

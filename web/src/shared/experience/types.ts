@@ -16,7 +16,7 @@ export type ClientKind =
   | 'stream_chunk'
   | 'stream_end'
   | 'stream_identity'
-  // Only a session's own history read (GET /api/v1/sessions/{id}).
+  // Only a turn's own history read or run admission exchange.
   | 'api_request'
   | 'api_response'
   | 'recording_paused'

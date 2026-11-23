@@ -71,7 +71,10 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 	ids := identityapp.NewService(identityapp.Config{Accounts: identitydata.NewAccounts(db),
 		Feed: db.Hints(), Clock: s.Clock, Admins: idp.Admins})
 	l := &loops{work: s.worker(db), stack: s, watch: ids.WatchRevocations}
-	caps := hostdomain.DeriveCapabilities(plan, hostdomain.Optional{WebSearch: a.opt.Search != nil})
+	caps := hostdomain.DeriveCapabilities(plan, hostdomain.Optional{
+		WebSearch:  a.opt.Web.Search != nil,
+		CloudSpace: !a.opt.DisableCloudSpace,
+	})
 	// A starting process restarts the pending questions' away clocks
 	// before it serves when no other process was serving: that gap is not
 	// the user's time.
@@ -80,22 +83,28 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 		steps = append(steps, a.localMachineStep(l, s, ids, *idp.Local))
 	}
 	rt := NewRuntime(plan.Cfg.Listen, nil, l, steps...)
+	rt.caps = caps
 	rt.release = append(rt.release, s.closers()...)
+	if desktop {
+		rt.activeRuns = localRuns(s, ids, *idp.Local)
+	}
+	rest, stream := s.nativeMuxes()
 	rt.handler = httpapi.New(httpapi.Config{
-		Ready:    ready,
-		Caps:     func() hostdomain.Capabilities { return caps },
-		Identity: idp.Provider,
-		Rest:     httpmw.Middleware(idp.Provider, ids),
-		Stream:   httpmw.StreamMiddleware(idp.Provider, ids),
-		Account:  idp.Account,
-		Mounts:   s.entries().Mounts(),
-		API:      s.compatAPI(drainingOf(ready)),
-		Daemon:   s.Machine.Daemon,
-		Blob:     s.Files.Blob.Handler,
-		Signed:   s.compatSigned(drainingOf(ready)),
-		Version:  a.opt.Version,
-		Frontend: a.opt.Frontend,
-		Drain:    rt.DrainSignal(),
+		Ready:        ready,
+		Caps:         func() hostdomain.Capabilities { return caps },
+		Identity:     idp.Provider,
+		Rest:         httpmw.Middleware(idp.Provider, ids),
+		Stream:       httpmw.StreamMiddleware(idp.Provider, ids),
+		Account:      idp.Account,
+		NativeRest:   rest,
+		NativeStream: stream,
+		API:          s.compatAPI(drainingOf(ready)),
+		Daemon:       s.Machine.Daemon,
+		Blob:         s.Files.Blob.Handler,
+		Signed:       s.filesSigned(),
+		Version:      a.opt.Version,
+		Frontend:     a.opt.Frontend,
+		Drain:        rt.DrainSignal(),
 	})
 	return rt, nil
 }
@@ -115,6 +124,18 @@ func (a *Assembler) localMachineStep(l *loops, s *stack, ids *identityapp.Servic
 			}
 			return a.opt.LocalMachine(ctx, s.Machine.Service, p.Owner, install)
 		})
+	}
+}
+
+// localRuns counts the runs of desktop's owner that have not ended.
+func localRuns(s *stack, ids *identityapp.Service, ext identity.External) func(context.Context) (int, error) {
+	return func(ctx context.Context) (int, error) {
+		p, err := ids.Resolve(ctx, ext)
+		if err != nil {
+			return 0, err
+		}
+		rs, err := s.Queries.ListActiveRuns(ctx, p, nil)
+		return len(rs), err
 	}
 }
 

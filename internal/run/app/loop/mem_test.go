@@ -252,14 +252,50 @@ func (m *mem) wireNodes(ns ...msg.Node) []wire.Node {
 	return out
 }
 
-// Nodes returns the committed path as messages.
-func (m *mem) Nodes() []msg.Node {
+// History returns the raw ReadMessages result including ContextEpoch/Delta
+// nodes and CAS tool snapshots.
+func (m *mem) History() convapp.History {
 	m.t.Helper()
 	h, err := m.d.Stores.Conversation.ReadMessages(m.t.Context(), m.branch)
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	return messagesOf(m.t, h)
+	return h
+}
+
+// RawNodes returns every committed wire.Node on the branch path including
+// ContextEpoch and ContextDelta metadata nodes.
+func (m *mem) RawNodes() []wire.Node {
+	m.t.Helper()
+	h := m.History()
+	out := make([]wire.Node, len(h.View.Nodes))
+	for i, n := range h.View.Nodes {
+		out[i] = n.Node
+	}
+	return out
+}
+
+// Nodes returns the committed conversation/message nodes (excluding internal
+// ContextEpoch and ContextDelta metadata nodes).
+func (m *mem) Nodes() []msg.Node {
+	m.t.Helper()
+	h := m.History()
+	reg := wire.NewRegistry()
+	if err := reg.Register("sig", wire.JSONCodec[string]()); err != nil {
+		m.t.Fatal(err)
+	}
+	var out []msg.Node
+	for _, n := range h.View.Nodes {
+		if n.Node.ContextEpoch != nil || n.Node.ContextDelta != nil {
+			continue
+		}
+		mn, err := msg.FromWire(reg, n.Node)
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		out = append(out, mn)
+	}
+	return out
 }
 
 // messagesOf is h's path as messages, read as a model would be shown it.

@@ -102,11 +102,11 @@ func (s *Service) OnMachineHint(ctx context.Context, id kernel.MachineID, epoch 
 	if !s.heldHere(id, epoch) {
 		return nil
 	}
-	m, _, err := s.read.GetMachine(ctx, id)
+	h, err := s.read.Holding(ctx, id)
 	if err != nil {
 		return err
 	}
-	h, err := s.read.Holding(ctx, id)
+	m, _, err := s.read.GetMachine(ctx, id)
 	if err != nil {
 		return err
 	}

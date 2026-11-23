@@ -8,6 +8,7 @@ import ChatNotice from './ChatNotice.vue'
 import RunActivity from './RunActivity.vue'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
+import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 import type { Message, ToolCallState } from '@/features/chat/types'
 import type { ActivityRun, ConversationActivity } from '@/shared/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
@@ -151,18 +152,18 @@ describe('继续按钮：出现', () => {
     expect(continueButton(w).exists()).toBe(true)
   })
 
-  it('刷新后历史末尾带 _incomplete 标记，不依赖最近一次 run', () => {
+  it('刷新后历史末尾带 incomplete 标记，不依赖最近一次 run', () => {
     const messages = mapSessionMessages(
       [
-        { id: 1, role: 'user', content: '问题', session: SESSION },
-        {
-          id: 2,
-          parent_id: 1,
+        nativeRow({ no: 1, role: 'user', text: '问题', branch_id: SESSION }),
+        nativeRow({
+          no: 2,
+          parent_no: 1,
           role: 'assistant',
-          content: '被截断的回答',
-          session: SESSION,
-          extra: { _incomplete: true },
-        },
+          text: '被截断的回答',
+          branch_id: SESSION,
+          incomplete: true,
+        }),
       ],
       CONV
     )
@@ -286,15 +287,19 @@ describe('已中断的输出折叠', () => {
     const w = setup(
       mapSessionMessages(
         [
-          { id: 1, role: 'user', content: 'q' },
-          {
-            id: 2,
+          nativeRow({ no: 1, role: 'user', text: 'q' }),
+          nativeRow({
+            no: 2,
             role: 'assistant',
-            content: 'half',
-            reasoning_content: 'thought',
-            extra: { _message_uid: 'old', _incomplete: true, _superseded: true },
-            tool_calls: [{ id: 'call', function: { name: 'Read', arguments: '{"pa' } }],
-          },
+            id: 'old',
+            incomplete: true,
+            superseded: true,
+            parts: [
+              { t: 'reasoning', text: 'thought' },
+              { t: 'text', text: 'half' },
+              { t: 'tool_call', call: 'call', name: 'Read', args: '{"pa' },
+            ],
+          }),
         ],
         CONV
       ),

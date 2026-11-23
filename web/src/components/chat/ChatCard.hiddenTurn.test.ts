@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
 import type { Message } from '@/features/chat/types'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
+import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 import { FLOW_EASING, MOTION } from '@/shared/motion/tokens'
 import { chooseFromMessageMenu, rowsOffering } from '@/test/messageMenu'
 
@@ -66,14 +67,15 @@ describe('hidden user-role turns', () => {
   it('restores the same reply grouping from saved notices', async () => {
     const messages = mapSessionMessages(
       [
-        { id: 1, role: 'assistant', content: 'before', model: 'test-model' },
-        {
-          id: 2,
+        nativeRow({ no: 1, role: 'assistant', text: 'before', origin: { model: 'test-model' } }),
+        nativeRow({
+          no: 2,
           role: 'user',
-          content: '<system-reminder>done</system-reminder>',
-          extra: { _inbox_kind: 'task_notification', _continues_run: true },
-        },
-        { id: 3, role: 'assistant', content: 'after', model: 'test-model' },
+          text: '<system-reminder>done</system-reminder>',
+          continues_run: true,
+          display: { system_reminder: true },
+        }),
+        nativeRow({ no: 3, role: 'assistant', text: 'after', origin: { model: 'test-model' } }),
       ],
       'c'
     )

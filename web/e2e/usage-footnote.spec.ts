@@ -1,34 +1,35 @@
 import { expect, test } from './fixtures/cdp'
 import { installAgentApi } from './fixtures/agent-api'
+import { branchMessages, nativeAssistantRow, nativeUserRow, treeMessages } from './fixtures/entries'
 
 const usage = {
-  prompt_tokens: 40_000,
-  completion_tokens: 2_000,
-  prompt_token_details: { cached_tokens: 30_000 },
+  input: 40_000,
+  cache_read: 30_000,
+  cache_write: 0,
+  output: 2_000,
+  reasoning: 0,
+  total: 42_000,
 }
 const history = [
-  { id: 1, role: 'user', content: 'Question', created_at: '2026-10-13T00:00:00Z' },
-  {
-    id: 2,
-    parent_id: 1,
-    role: 'assistant',
-    content: 'Answer',
+  nativeUserRow('tree-a', 1, 'Question', { parentNo: 0, createdAt: '2026-10-13T00:00:00Z' }),
+  nativeAssistantRow('tree-a', 2, 'Answer', {
+    parentNo: 1,
+    createdAt: '2026-10-13T00:00:01Z',
     model: 'model-a',
     mode: 'agent',
-    response_meta: { usage },
-    created_at: '2026-10-13T00:00:01Z',
-  },
+    usage,
+  }),
 ]
 
 test('the usage line sits beside the timer and leaves with it for the map', async ({ page }) => {
   await installAgentApi(page)
-  await page.route('**/api/v1/sessions/tree-a', (route) =>
+  await page.route('**/api/branches/tree-a/messages', (route) =>
     route.request().method() === 'GET'
-      ? route.fulfill({ json: { messages: history } })
+      ? route.fulfill({ json: branchMessages('tree-a', 'tree_tree-a', history) })
       : route.fallback()
   )
-  await page.route('**/api/v1/sessions/tree-a/tree', (route) =>
-    route.fulfill({ json: { messages: history.map((m) => ({ ...m, session_id: 'tree-a' })) } })
+  await page.route(/\/api\/trees\/(?:tree_)?tree-a\/messages$/, (route) =>
+    route.fulfill({ json: treeMessages('tree_tree-a', 'tree-a', history) })
   )
   await page.goto('/chat/c/tree-a')
 

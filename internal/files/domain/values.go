@@ -87,6 +87,16 @@ type ObjectID string
 // NewObjectID mints a fresh random ID.
 func NewObjectID() ObjectID { return ObjectID(rand.Text()) }
 
+// NewSpaceID mints a random version-4 UUID identifying one deployment's
+// cloud space for an owner.
+func NewSpaceID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
 // ParseObjectID validates an ID taken from outside.
 func ParseObjectID(s string) (ObjectID, error) { return kernel.ParseID[ObjectID](s) }
 

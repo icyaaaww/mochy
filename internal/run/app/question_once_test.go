@@ -130,7 +130,8 @@ func TestQuestionTimeoutDeliversOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.Kind != loopdomain.SettleTimeout || string(s.Status) != `{"tool_call_id":"`+r.WireID+`","status":"timed_out"}` {
+		wantStatus := `{"question_id":"` + string(q.ID()) + `","tool_call_id":"` + r.WireID + `","status":"timed_out"}`
+		if s.Kind != loopdomain.SettleTimeout || string(s.Status) != wantStatus {
 			t.Fatalf("settlement %+v %s", s, s.Status)
 		}
 		from := w.Expected

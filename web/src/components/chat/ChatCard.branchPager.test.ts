@@ -4,7 +4,8 @@ import { ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
-import type { SessionMessage } from '@/shared/types'
+import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
+import type { NativeMessageRow, NativeSiblings } from '@/shared/types'
 
 vi.mock('@/features/chat/composables/useModelManagement', () => ({
   useModelManagement: () => ({ models: ref([]), getModelById: () => undefined }),
@@ -13,22 +14,18 @@ vi.mock('@/features/agent', () => ({
   useAgentManagement: () => ({ agents: ref([]) }),
 }))
 
-const fork = {
+const fork: NativeSiblings = {
   current: 1,
   total: 2,
   options: [
-    { message_id: 2, session_id: 's-a' },
-    { message_id: 9, session_id: 's-b' },
+    { no: 2, branch_id: 's-a' },
+    { no: 9, branch_id: 's-b' },
   ],
 }
-const call = (id: string) => ({ id, function: { name: 'Bash', arguments: '{}' } })
-const result = (id: string): SessionMessage => ({
-  role: 'tool',
-  content: 'ok',
-  tool_call_id: id,
-})
+const call = (id: string) => ({ t: 'tool_call' as const, call: id, name: 'Bash', args: '{}' })
+const result = (id: string): NativeMessageRow => nativeToolResultRow(id, 'ok')
 
-const setup = (messages: SessionMessage[]) =>
+const setup = (messages: NativeMessageRow[]) =>
   mount(ChatCard, {
     props: { messages: mapSessionMessages(messages, 'c'), isRunning: false },
     global: {
@@ -41,19 +38,18 @@ const pagers = (wrapper: ReturnType<typeof setup>) => wrapper.findAll('[aria-lab
 describe('branch pager on a forked reply', () => {
   it('shows once at the end of a reply whose fork message has text and tool calls', () => {
     const wrapper = setup([
-      { id: 1, role: 'user', content: 'go' },
-      {
-        id: 2,
+      nativeRow({ no: 1, role: 'user', text: 'go' }),
+      nativeRow({
+        no: 2,
         role: 'assistant',
-        content: 'checking',
-        model: 'm',
-        branch: fork,
-        tool_calls: [call('t1')],
-      },
+        parts: [{ t: 'text', text: 'checking' }, call('t1')],
+        origin: { model: 'm' },
+        siblings: fork,
+      }),
       result('t1'),
-      { id: 4, role: 'assistant', content: '', model: 'm', tool_calls: [call('t2')] },
+      nativeRow({ no: 4, role: 'assistant', parts: [call('t2')], origin: { model: 'm' } }),
       result('t2'),
-      { id: 6, role: 'assistant', content: 'done', model: 'm' },
+      nativeRow({ no: 6, role: 'assistant', text: 'done', origin: { model: 'm' } }),
     ])
     expect(pagers(wrapper)).toHaveLength(1)
     wrapper.unmount()
@@ -61,10 +57,16 @@ describe('branch pager on a forked reply', () => {
 
   it('shows once when the fork message carries only tool calls', () => {
     const wrapper = setup([
-      { id: 1, role: 'user', content: 'go' },
-      { id: 2, role: 'assistant', content: '', model: 'm', branch: fork, tool_calls: [call('t1')] },
+      nativeRow({ no: 1, role: 'user', text: 'go' }),
+      nativeRow({
+        no: 2,
+        role: 'assistant',
+        parts: [call('t1')],
+        origin: { model: 'm' },
+        siblings: fork,
+      }),
       result('t1'),
-      { id: 4, role: 'assistant', content: 'done', model: 'm' },
+      nativeRow({ no: 4, role: 'assistant', text: 'done', origin: { model: 'm' } }),
     ])
     expect(pagers(wrapper)).toHaveLength(1)
     wrapper.unmount()
@@ -72,8 +74,8 @@ describe('branch pager on a forked reply', () => {
 
   it('still shows on a forked plain text reply and on a forked user turn', () => {
     const wrapper = setup([
-      { id: 1, role: 'user', content: 'go', branch: fork },
-      { id: 2, role: 'assistant', content: 'hi', model: 'm', branch: fork },
+      nativeRow({ no: 1, role: 'user', text: 'go', siblings: fork }),
+      nativeRow({ no: 2, role: 'assistant', text: 'hi', origin: { model: 'm' }, siblings: fork }),
     ])
     expect(pagers(wrapper)).toHaveLength(2)
     wrapper.unmount()

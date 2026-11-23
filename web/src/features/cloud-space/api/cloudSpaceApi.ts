@@ -21,7 +21,7 @@ export const fetchCloudFiles = async (
       if (limit !== undefined) params.limit = limit
       if (offset !== undefined) params.offset = offset
       if (path) params.path = path
-      const response = await chatApiClient.get<CloudFileListResponse>('/api/v1/cloud-space/files', {
+      const response = await chatApiClient.get<CloudFileListResponse>('/api/cloud-space/files', {
         signal,
         params,
       })
@@ -37,7 +37,7 @@ export const uploadCloudFile = async (file: File, path?: string): Promise<CloudF
   if (path) formData.append('path', path)
   return requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.post<CloudFile>('/api/v1/cloud-space/files', formData, {
+      const response = await chatApiClient.post<CloudFile>('/api/cloud-space/files', formData, {
         signal,
         headers: { 'Content-Type': 'multipart/form-data' },
       })
@@ -50,7 +50,7 @@ export const uploadCloudFile = async (file: File, path?: string): Promise<CloudF
 export const deleteCloudFile = async (id: string): Promise<void> => {
   return requestWithPolicy(
     async (signal) => {
-      await chatApiClient.delete(`/api/v1/cloud-space/files/${id}`, { signal })
+      await chatApiClient.delete(`/api/cloud-space/files/${id}`, { signal })
     },
     { retryCount: 0, timeoutMs: 10000 }
   )
@@ -60,7 +60,7 @@ export const getCloudFileDownloadUrl = async (id: string): Promise<DownloadUrlRe
   return requestWithPolicy(
     async (signal) => {
       const response = await chatApiClient.get<DownloadUrlResponse>(
-        `/api/v1/cloud-space/files/${id}/download-url`,
+        `/api/cloud-space/files/${id}/download-url`,
         { signal }
       )
       return response.data
@@ -73,7 +73,7 @@ export const createCloudFolder = async (path: string): Promise<CloudFile> => {
   return requestWithPolicy(
     async (signal) => {
       const response = await chatApiClient.post<CloudFile>(
-        '/api/v1/cloud-space/folders',
+        '/api/cloud-space/folders',
         { path },
         { signal }
       )
@@ -86,7 +86,7 @@ export const createCloudFolder = async (path: string): Promise<CloudFile> => {
 export const deleteCloudFolder = async (id: string): Promise<void> => {
   return requestWithPolicy(
     async (signal) => {
-      await chatApiClient.delete(`/api/v1/cloud-space/folders/${id}`, { signal })
+      await chatApiClient.delete(`/api/cloud-space/folders/${id}`, { signal })
     },
     { retryCount: 0, timeoutMs: 30000 }
   )
@@ -102,7 +102,7 @@ export const requestUploadPlan = async (
   return requestWithPolicy(
     async (signal) => {
       const response = await chatApiClient.post<UploadPlanResponse>(
-        '/api/v1/cloud-space/upload-plan',
+        '/api/cloud-space/upload-plan',
         { path, files },
         { signal }
       )

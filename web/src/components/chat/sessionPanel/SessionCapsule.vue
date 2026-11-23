@@ -2,6 +2,7 @@
 import { computed, onMounted, watch } from 'vue'
 import { Laptop, PanelRight } from '@/shared/icons'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
+import { useConversationMount } from './conversationMount'
 
 // The header's way into the session panel. It also says, without opening it, the two
 // things worth knowing at a glance: is a computer mounted, and how much is running.
@@ -11,8 +12,10 @@ const machines = useMachineStore()
 // Always in the header, so it is what reads the devices and this conversation's mount.
 onMounted(() => machines.showMount(props.conversationId))
 watch(() => props.conversationId, machines.showMount)
+const conversationMount = useConversationMount(() => props.conversationId)
+// A mount is worth showing only where there was a choice of where to work.
 const mounted = computed(() =>
-  machines.machines.find((m) => m.id === machines.mountOf(props.conversationId))
+  machines.choosesMount ? conversationMount.mounted.value : undefined
 )
 const label = computed(() =>
   [

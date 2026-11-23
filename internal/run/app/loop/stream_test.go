@@ -136,7 +136,7 @@ func TestStreamReasoningClosesFirst(t *testing.T) {
 		h.mustDrive(app.Ended)
 		m := string(h.mem.Nodes()[1].ID)
 		r := m + ":reasoning"
-		want := []string{"REASONING_START " + m, "REASONING_MESSAGE_START " + r, "REASONING_MESSAGE_CONTENT " + r,
+		want := []string{"CUSTOM ", "REASONING_START " + m, "REASONING_MESSAGE_START " + r, "REASONING_MESSAGE_CONTENT " + r,
 			"REASONING_MESSAGE_END " + r, "REASONING_END " + m,
 			"TEXT_MESSAGE_START " + m, "TEXT_MESSAGE_CONTENT " + m, "TEXT_MESSAGE_END " + m}
 		if got := events(h); !slices.Equal(got, want) {

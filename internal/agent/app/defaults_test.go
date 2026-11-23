@@ -93,7 +93,7 @@ func TestResolveInlineNamingAPresetRunsAsThatPreset(t *testing.T) {
 	if cfg.Source != p.Ref || cfg.Name != "Saved" {
 		t.Fatalf("source = %+v name %q, want %+v name Saved", cfg.Source, cfg.Name, p.Ref)
 	}
-	if cfg.Instructions != "edited on screen" || len(cfg.ToolGroups) != 0 || len(cfg.Skills) != 0 || len(r.Selection.SkillPins) != 0 {
+	if cfg.Instructions != "edited on screen" || len(cfg.ToolGroups) != 0 || len(cfg.SkillNames) != 0 || len(r.Selection.Skills) != 0 {
 		t.Fatalf("preset settings leaked into the inline config: %+v", cfg)
 	}
 	if cfg.Model != "nowindow" || cfg.Thinking != "" {
@@ -109,7 +109,7 @@ func TestResolveInlineIsTheWholeConfig(t *testing.T) {
 	e.create(t, "p1", spec("A"))
 	dep := e.deployment(domain.AgentDefaults{Instructions: "house rules", Thinking: "high"})
 	cfg, r := e.resolveWith(t, domain.AgentChoice{Inline: &domain.Spec{Mode: domain.ModeAgent, Model: "m1", ToolGroups: []string{}}}, domain.RunOverrides{}, dep)
-	if len(cfg.ToolGroups) != 0 || len(r.Selection.Groups) != 0 || len(r.Selection.SkillPins) != 0 {
+	if len(cfg.ToolGroups) != 0 || len(r.Selection.Groups) != 0 || len(r.Selection.Skills) != 0 {
 		t.Fatalf("empty tools fell back: %+v / %+v", cfg, r.Selection)
 	}
 	if cfg.Instructions != "" || cfg.Thinking != "" || cfg.Source.Kind != domain.RefInline {
@@ -120,8 +120,8 @@ func TestResolveInlineIsTheWholeConfig(t *testing.T) {
 	for _, prompt := range []string{"", "Answer in Chinese."} {
 		in := domain.Spec{Mode: domain.ModeAgent, Model: "m1", Instructions: prompt, Skills: []domain.SkillName{"sql"}}
 		cfg, _ := e.resolveWith(t, domain.AgentChoice{Inline: &in}, domain.RunOverrides{}, dep)
-		if cfg.Instructions != prompt || len(cfg.Skills) != 1 {
-			t.Fatalf("prompt %q: instructions = %q, skills %+v", prompt, cfg.Instructions, cfg.Skills)
+		if cfg.Instructions != prompt || len(cfg.SkillNames) != 1 {
+			t.Fatalf("prompt %q: instructions = %q, skills %+v", prompt, cfg.Instructions, cfg.SkillNames)
 		}
 	}
 	bad := domain.Spec{Mode: domain.ModeChat, Model: "m1", ToolGroups: []string{"fs"}}
@@ -142,7 +142,7 @@ func TestResolveNoSelectionIsChat(t *testing.T) {
 	if cfg.Mode != domain.ModeChat || cfg.Model != "m1" || cfg.Instructions != "" || cfg.Thinking != "" {
 		t.Fatalf("cfg = %+v", cfg)
 	}
-	if len(r.Selection.Groups) != 0 || len(r.Selection.SkillPins) != 0 || cfg.Source.ID != "builtin:chat" {
+	if len(r.Selection.Groups) != 0 || len(r.Selection.Skills) != 0 || cfg.Source.ID != "builtin:chat" {
 		t.Fatalf("chat mounted tools or skills: %+v", r.Selection)
 	}
 	_, err := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, e.global, e.user, dep).Do(ctx, "alice", domain.AgentChoice{}, domain.RunOverrides{})

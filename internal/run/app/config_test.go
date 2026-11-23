@@ -55,7 +55,7 @@ type groupsFake struct{}
 func (groupsFake) KnownGroups([]string) error { return nil }
 
 func newConfig(fg time.Duration, runs lastRun) runapp.Configs {
-	agent := agentapp.NewResolveRunConfig(nil, nil, nil, capsFake{}, groupsFake{}, skilldir.Scan(), noUserSkills{})
+	agent := agentapp.NewResolveRunConfig(nil, nil, nil, capsFake{}, groupsFake{}, skilldir.Open(""), noUserSkills{})
 	return runapp.Configs{Agents: agent, Runs: runs, FgWindow: fg}
 }
 

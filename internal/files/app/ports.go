@@ -68,6 +68,9 @@ type Store interface {
 	// dir and every folder below it.
 	PutFolder(owner kernel.OwnerID, p domain.Path) error
 	DropFolders(owner kernel.OwnerID, dir domain.Path) error
+	// EnsureSpaceID returns owner's cloud space ID, creating it with
+	// candidate at now when owner does not have one yet.
+	EnsureSpaceID(owner kernel.OwnerID, candidate string, now time.Time) (string, error)
 	Apply(ch Changes) error
 }
 

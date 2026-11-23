@@ -31,7 +31,7 @@ describe('useApiConfigStore', () => {
     expect(store.apiBaseUrl).toBe('https://mochy.example.com')
     expect(readAppStorage('apiBaseUrl')).toBe('https://mochy.example.com')
     expect(chatApiClient.defaults.baseURL).toBe('https://mochy.example.com')
-    expect(getRuntimeApiUrl('/api/v1/chat')).toBe('https://mochy.example.com/api/v1/chat')
+    expect(getRuntimeApiUrl('/api/trees')).toBe('https://mochy.example.com/api/trees')
     expect(getRuntimeWebSocketUrl('/api/v1/client-executors/ws')).toBe(
       'wss://mochy.example.com/api/v1/client-executors/ws'
     )

@@ -11,23 +11,15 @@ import (
 	"github.com/mochyai/mochy/internal/store/query"
 )
 
-// ownerModels loads the owner's catalog models in position order.
+// ownerModels loads the owner's catalog models in position order in one statement.
 func ownerModels(q query.Q, owner kernel.OwnerID) ([]*domain.CatalogModel, error) {
-	rows, err := q.Query(`SELECT id FROM model_catalog WHERE owner = ? ORDER BY position, id`, string(owner))
+	snaps, err := loadModels(q, "m.owner = ?", string(owner))
 	if err != nil {
 		return nil, err
 	}
-	ids, err := scanStrings(rows)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*domain.CatalogModel, 0, len(ids))
-	for _, id := range ids {
-		s, err := loadModel(q, domain.ModelID(id), "id = ?", id)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, domain.RestoreCatalogModel(s))
+	out := make([]*domain.CatalogModel, len(snaps))
+	for i, s := range snaps {
+		out[i] = domain.RestoreCatalogModel(s)
 	}
 	return out, nil
 }

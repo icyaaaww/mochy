@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"time"
 
 	"github.com/mochyai/mochy/internal/agent/app"
 	"github.com/mochyai/mochy/internal/agent/domain"
@@ -18,6 +19,7 @@ import (
 type mem struct {
 	presets map[domain.PresetID]domain.Preset
 	drafts  map[kernel.TreeID]domain.Draft
+	stamp   time.Time
 }
 
 func newMem() *mem {
@@ -38,6 +40,10 @@ func (m *mem) List(context.Context, kernel.OwnerID) ([]domain.Preset, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+func (m *mem) ListAt(_ store.Snapshot, o kernel.OwnerID) ([]domain.Preset, error) {
+	return m.List(context.Background(), o)
 }
 
 func (m *mem) Reorder(_ context.Context, _ kernel.OwnerID, order []domain.PresetID) error {
@@ -70,16 +76,19 @@ func (m *mem) Create(_ context.Context, p domain.Preset) (domain.Preset, error) 
 	return p, nil
 }
 
-func (m *mem) Save(_ context.Context, p domain.Preset, expected int64) error {
+func (m *mem) Save(_ context.Context, p domain.Preset, expected int64) (domain.Preset, error) {
 	cur, ok := m.presets[p.ID()]
 	switch {
 	case !ok:
-		return domain.ErrPresetNotFound
+		return domain.Preset{}, domain.ErrPresetNotFound
 	case cur.Version() != expected:
-		return domain.ErrConflict
+		return domain.Preset{}, domain.ErrConflict
+	}
+	if !m.stamp.IsZero() {
+		p = p.Stamped(cur.View().CreatedAt, m.stamp)
 	}
 	m.presets[p.ID()] = p
-	return nil
+	return p, nil
 }
 
 func (m *mem) Delete(_ context.Context, _ kernel.OwnerID, id domain.PresetID, expected int64) error {
@@ -105,15 +114,16 @@ func (m *mem) InTx(ctx context.Context, fn func(context.Context, store.Tx) error
 
 func (m *mem) Bind(store.Tx) app.Repos { return app.Repos{Drafts: memDrafts{m}} }
 
-func (m *mem) Promote(_ context.Context, up domain.Preset, baseVersion int64, _ kernel.OwnerID, tree kernel.TreeID, dv int64) error {
+func (m *mem) Promote(_ context.Context, up domain.Preset, baseVersion int64, _ kernel.OwnerID, tree kernel.TreeID, dv int64) (domain.Preset, error) {
 	if d, ok := m.drafts[tree]; !ok || d.Version() != dv {
-		return domain.ErrConflict
+		return domain.Preset{}, domain.ErrConflict
 	}
-	if err := m.Save(context.Background(), up, baseVersion); err != nil {
-		return err
+	stored, err := m.Save(context.Background(), up, baseVersion)
+	if err != nil {
+		return domain.Preset{}, err
 	}
 	delete(m.drafts, tree)
-	return nil
+	return stored, nil
 }
 
 func (m *mem) SaveAs(ctx context.Context, p domain.Preset, _ kernel.OwnerID, tree kernel.TreeID, dv int64) (domain.Preset, error) {
@@ -191,10 +201,12 @@ func (catalog) Capabilities(_ context.Context, _ kernel.OwnerID, m modeldomain.M
 
 var errUnknownGroup = errors.New("unknown tool group")
 
-// KnownGroups knows fs and web.
+// KnownGroups knows fs, shell, todo, delegation, interaction, and web.
 func (catalog) KnownGroups(groups []string) error {
 	for _, g := range groups {
-		if g != "fs" && g != "web" {
+		switch g {
+		case "fs", "shell", "todo", "delegation", "interaction", "web", "runner", "agent":
+		default:
 			return errUnknownGroup
 		}
 	}

@@ -79,7 +79,6 @@ func TestDrainMidSessionHandsOver(t *testing.T) {
 	stT := a.follow(admT.Exec, "")
 	reached(t, mount)
 	mount.Release()
-	a.approveMount(t, admT.Run)
 	if es := stT.toEnd(t); text(es) != "started" {
 		t.Fatalf("the command's turn = %q after %s", text(es), types(es))
 	}

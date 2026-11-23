@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/host/app"
+	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 )
 
 // Worker is work's in-process entry; *work/worker.Worker has it.
@@ -34,6 +35,11 @@ type Runtime struct {
 	srv       *http.Server
 	addr      string
 	served    chan error
+
+	// activeRuns counts the desktop owner's runs that have not ended; nil
+	// on a form without a single local owner.
+	activeRuns func(context.Context) (int, error)
+	caps       hostdomain.Capabilities
 }
 
 var _ app.Runtime = (*Runtime)(nil)
@@ -41,6 +47,17 @@ var _ app.Runtime = (*Runtime)(nil)
 // NewRuntime returns a Runtime whose DrainSignal closes when Drain begins.
 func NewRuntime(listen string, h http.Handler, w Worker, steps ...func(ctx context.Context) error) *Runtime {
 	return &Runtime{listen: listen, handler: h, work: w, steps: steps, drain: make(chan struct{})}
+}
+
+// ActiveRuns is how many of the desktop owner's runs have not ended: the
+// desktop's windows keep the system awake while there are any, and ask
+// before a quit interrupts them. A form without a single local owner has
+// none.
+func (r *Runtime) ActiveRuns(ctx context.Context) (int, error) {
+	if r.activeRuns == nil {
+		return 0, nil
+	}
+	return r.activeRuns(ctx)
 }
 
 // DrainSignal closes when Drain begins; attempts yield at their next
@@ -110,6 +127,8 @@ func (r *Runtime) Close() error {
 }
 
 func (r *Runtime) Handler() http.Handler { return r.handler }
+
+func (r *Runtime) Capabilities() hostdomain.Capabilities { return r.caps }
 
 // Addr is the bound address, valid after Start.
 func (r *Runtime) Addr() string {

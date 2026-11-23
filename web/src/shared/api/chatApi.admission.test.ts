@@ -10,14 +10,14 @@ vi.mock('@/shared/api/base', () => ({
   isAuthEnabled: false,
   notifyUnauthorized: vi.fn(),
 }))
-vi.mock('@/shared/services/clientExecutor', () => ({
-  getClientExecutorContext: () => ({ clientInstanceId: 'client-1' }),
-}))
 
-const response = (...events: object[]) =>
+const sseResponse = (...events: object[]) =>
   new Response(events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''), {
     headers: { 'content-type': 'text/event-stream' },
   })
+const admitted = {
+  data: { tree: 'tree-1', branch: 'branch-1', run: 'run-1', queued: false, replayed: false },
+}
 const started = { type: 'RUN_STARTED', threadId: 'tree-1', runId: 'run-1', sessionId: 'branch-1' }
 const finished = { type: 'RUN_FINISHED', threadId: 'tree-1', runId: 'run-1' }
 const operation = (): RunAgentInput => ({
@@ -28,11 +28,14 @@ const operation = (): RunAgentInput => ({
   messages: [],
   forwardedProps: { model: 'model-1' },
 })
+const httpStatus = (status: number) =>
+  new ApiClientError({ kind: 'http', status, message: `HTTP ${status}` })
 
 describe('run admission retries', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(chatApiClient.post).mockReset()
   })
   afterEach(() => {
     vi.restoreAllMocks()
@@ -40,95 +43,119 @@ describe('run admission retries', () => {
   })
 
   it.each([
-    ['ordinary turn', {}],
-    ['continue', { continue: true }],
-    ['regenerate', { regenerate: true }],
-    ['branch', { branchParentMessageId: 9 }],
-    ['root branch', { branchFromRoot: true }],
-  ])('retries %s with the same frozen payload and run identity', async (_, mode) => {
-    const input = { ...operation(), continue: undefined, ...mode }
+    ['ordinary turn', {}, '/api/branches/session-1/messages'],
+    ['continue', { continue: true }, '/api/branches/session-1/continue'],
+    ['regenerate', { regenerate: true }, '/api/branches/session-1/regenerate'],
+    ['branch', { branchParentMessageId: 9 }, '/api/trees/tree-1/fork'],
+    ['root branch', { branchFromRoot: true }, '/api/trees/tree-1/fork'],
+  ])('retries %s with the same frozen payload and run identity', async (_, mode, expectedUrl) => {
+    const input: RunAgentInput = {
+      ...operation(),
+      continue: undefined,
+      messages: [{ role: 'user', content: 'hi' }],
+      ...mode,
+    }
+    const post = vi
+      .mocked(chatApiClient.post)
+      .mockRejectedValueOnce(httpStatus(503))
+      .mockRejectedValueOnce(new TypeError('connection reset'))
+      .mockResolvedValueOnce(admitted)
     const fetch = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
-      .mockRejectedValueOnce(new TypeError('connection reset'))
-      .mockResolvedValueOnce(response(started, finished))
+      .mockResolvedValueOnce(sseResponse(started, finished))
     const onRetry = vi.fn()
     const done = streamChatMessage(input, { onRetry })
     input.forwardedProps!.model = 'changed-after-click'
     await vi.advanceTimersByTimeAsync(3000)
     await done
-    expect(fetch).toHaveBeenCalledTimes(3)
-    const bodies = fetch.mock.calls.map(([, init]) => init?.body)
+    expect(post).toHaveBeenCalledTimes(3)
+    expect(post.mock.calls.every(([url]) => url === expectedUrl)).toBe(true)
+    const bodies = post.mock.calls.map(([, body]) => JSON.stringify(body))
     expect(new Set(bodies).size).toBe(1)
-    expect(JSON.parse(bodies[0] as string)).toMatchObject({
-      runId: 'run-1',
-      forwardedProps: { model: 'model-1' },
-      clientInstanceId: 'client-1',
+    expect(post.mock.calls[0]?.[1]).toMatchObject({
+      key: 'run-1',
+      agent: expect.objectContaining({ model: 'model-1' }),
     })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch.mock.calls[0]?.[0]).toBe('http://test-api/api/branches/branch-1/events?run=run-1')
     expect(onRetry).toHaveBeenCalledTimes(2)
   })
 
   it.each([502, 503, 504])('waits through HTTP %i before acceptance', async (status) => {
-    const fetch = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response('unavailable', { status }))
-      .mockResolvedValueOnce(response(started, finished))
+    const post = vi
+      .mocked(chatApiClient.post)
+      .mockRejectedValueOnce(httpStatus(status))
+      .mockResolvedValueOnce(admitted)
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(sseResponse(started, finished))
     const done = streamChatMessage(operation(), {})
     await vi.advanceTimersByTimeAsync(1000)
     await done
-    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(post).toHaveBeenCalledTimes(2)
   })
 
   it.each([400, 401, 403, 409, 429, 500])('does not retry HTTP %i', async (status) => {
-    const fetch = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response('rejected', { status }))
+    const post = vi.mocked(chatApiClient.post).mockRejectedValueOnce(httpStatus(status))
     await expect(streamChatMessage(operation(), {})).rejects.toMatchObject({ status })
-    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledTimes(1)
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('retries a lost response before RUN_STARTED, but never after it', async () => {
+  it('retries Step-2 SSE before RUN_STARTED without re-POSTing Step 1, never after RUN_STARTED', async () => {
+    const post = vi.mocked(chatApiClient.post).mockResolvedValueOnce(admitted)
     const fetch = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(response())
-      .mockResolvedValueOnce(response(started))
+      .mockResolvedValueOnce(sseResponse())
+      .mockResolvedValueOnce(sseResponse(started))
     const onEvent = vi.fn()
     const done = streamChatMessage(operation(), { onEvent })
     const rejection = expect(done).rejects.toThrow('流式连接中断')
     await vi.advanceTimersByTimeAsync(1000)
     await rejection
+    expect(post).toHaveBeenCalledTimes(1)
     expect(fetch).toHaveBeenCalledTimes(2)
     expect(onEvent).toHaveBeenCalledExactlyOnceWith(started, undefined)
     expect(vi.getTimerCount()).toBe(0)
   })
 
   it('recovers a lost ordinary-send response as the original queued receipt', async () => {
-    const turn = {
-      threadId: 'tree-queued',
-      sessionId: 'session-queued',
-      id: 42,
-      submission_id: 'run-1',
-      status: 'pending',
-      message: { role: 'user', content: 'hello' },
+    const nativeQueued = {
+      tree: 'tree-queued',
+      branch: 'session-queued',
+      item: 'item-42',
+      queued: true,
+      replayed: false,
+      seq: 42,
+      key: 'run-1',
+      status: 'queued',
+      deliver: 'next_call',
+      message: { text: 'hello' },
     }
-    const fetch = vi
-      .spyOn(globalThis, 'fetch')
+    const post = vi
+      .mocked(chatApiClient.post)
       .mockRejectedValueOnce(new TypeError('response lost'))
-      .mockResolvedValueOnce(new Response(JSON.stringify(turn), { status: 202 }))
+      .mockResolvedValueOnce({ data: nativeQueued })
     const onQueued = vi.fn(),
       onEvent = vi.fn(),
       onDone = vi.fn(),
       onError = vi.fn()
     const done = streamChatMessage(
-      { ...operation(), continue: undefined },
+      { ...operation(), continue: undefined, messages: [{ role: 'user', content: 'hello' }] },
       { onQueued, onEvent, onDone, onError }
     )
     await vi.advanceTimersByTimeAsync(1000)
     await done
-    expect(fetch).toHaveBeenCalledTimes(2)
-    expect(fetch.mock.calls[0]?.[1]?.body).toBe(fetch.mock.calls[1]?.[1]?.body)
-    expect(onQueued).toHaveBeenCalledExactlyOnceWith(turn)
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(post.mock.calls[0]?.[1])).toBe(JSON.stringify(post.mock.calls[1]?.[1]))
+    expect(onQueued).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'tree-queued',
+      sessionId: 'session-queued',
+      id: 42,
+      item: 'item-42',
+      submission_id: 'run-1',
+      status: 'pending',
+      deliver: 'next_call',
+      message: { role: 'user', content: 'hello' },
+    })
     expect(onEvent).not.toHaveBeenCalled()
     expect(onDone).not.toHaveBeenCalled()
     expect(onError).not.toHaveBeenCalled()
@@ -136,8 +163,9 @@ describe('run admission retries', () => {
   })
 
   it('does not retry a terminal business RUN_ERROR', async () => {
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce(admitted)
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      response({
+      sseResponse({
         type: 'RUN_ERROR',
         message: 'operation rejected',
         code: 'CONFLICT',
@@ -150,6 +178,7 @@ describe('run admission retries', () => {
   })
 
   it('does not retry when the transport breaks after a terminal event', async () => {
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce(admitted)
     let reads = 0
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
       ok: true,
@@ -177,7 +206,7 @@ describe('run admission retries', () => {
   })
 
   it('cancels immediately while waiting and never resubmits', async () => {
-    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 503 }))
+    const post = vi.mocked(chatApiClient.post).mockRejectedValue(httpStatus(503))
     const abort = new AbortController()
     const done = streamChatMessage(operation(), {}, abort.signal)
     const rejection = expect(done).rejects.toMatchObject({ kind: 'abort' })
@@ -185,7 +214,7 @@ describe('run admission retries', () => {
     abort.abort()
     await rejection
     await vi.advanceTimersByTimeAsync(6000)
-    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledTimes(1)
     expect(vi.getTimerCount()).toBe(0)
   })
 
@@ -193,35 +222,30 @@ describe('run admission retries', () => {
     const post = vi
       .mocked(chatApiClient.post)
       .mockReset()
-      .mockRejectedValueOnce(
-        new ApiClientError({ kind: 'http', status: 503, message: 'unavailable' })
-      )
+      .mockRejectedValueOnce(httpStatus(503))
       .mockRejectedValueOnce(new TypeError('offline'))
-      .mockResolvedValueOnce({ data: { status: 'cancelled' } })
+      .mockResolvedValueOnce({ data: undefined })
     const cancellation = cancelRunAdmission('run/id-1')
     await vi.advanceTimersByTimeAsync(3000)
     await cancellation
     expect(post).toHaveBeenCalledTimes(3)
     for (const [url, body] of post.mock.calls) {
-      expect(url).toBe('/api/v1/runs/run%2Fid-1/cancel')
-      expect(body).toBeUndefined()
+      expect(url).toBe('/api/runs/stop')
+      expect(body).toEqual({ key: 'run/id-1' })
     }
   })
 
   it('does not retry a conflicting cancellation identity', async () => {
-    const post = vi
-      .mocked(chatApiClient.post)
-      .mockReset()
-      .mockRejectedValue(new ApiClientError({ kind: 'http', status: 409, message: 'conflict' }))
+    const post = vi.mocked(chatApiClient.post).mockReset().mockRejectedValue(httpStatus(409))
     await expect(cancelRunAdmission('run-1')).rejects.toMatchObject({ status: 409 })
     expect(post).toHaveBeenCalledTimes(1)
   })
 
   it('requires stable run identity for admission retries', async () => {
-    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('offline'))
+    const post = vi.mocked(chatApiClient.post).mockRejectedValue(new TypeError('offline'))
     await expect(streamChatMessage({ ...operation(), runId: undefined }, {})).rejects.toMatchObject(
       { kind: 'network' }
     )
-    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledTimes(1)
   })
 })

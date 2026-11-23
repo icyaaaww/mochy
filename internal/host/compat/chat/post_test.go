@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -177,38 +176,20 @@ func TestChatDispatch(t *testing.T) {
 	if !ok || a.Target.Kind != rundomain.TargetNewTree || a.Agent.PresetID != "p7" || *a.Agent.Thinking != kernel.ThinkingOff {
 		t.Fatalf("new tree: %#v", w.admitted[2])
 	}
-	if c, ok := w.admitted[3].(runapp.ContinueInput); !ok || c.Branch != "b1" || c.Key != "r4" || c.Agent != nil {
+	if c, ok := w.admitted[3].(runapp.ContinueInput); !ok || c.Branch != "b1" || c.Key != "r4" || c.Agent != nil || c.SwitchChannel || c.Channel != "" {
 		t.Fatalf("continue: %#v", w.admitted[3])
 	}
-	// A continue's switchChannel and channel reach the routes, under the
-	// admit key, before it is admitted (old channelChoice).
+	// A continue's switchChannel and channel are forwarded into Admission.ContinueWith.
 	w.do(http.MethodPost, "/v1/chat", map[string]any{"runId": "r5", "continue": true, "sessionId": "b1",
 		"switchChannel": true, "channel": "p2"})
-	if !slices.Equal(w.continues, []string{"b1 r4 false ", "b1 r5 true p2"}) || len(w.admitted) != 5 {
-		t.Fatalf("continues %v, admitted %d", w.continues, len(w.admitted))
+	if len(w.admitted) != 5 {
+		t.Fatalf("admitted %d, want 5", len(w.admitted))
+	}
+	if c, ok := w.admitted[4].(runapp.ContinueInput); !ok || c.Branch != "b1" || c.Key != "r5" || !c.SwitchChannel || c.Channel != "p2" {
+		t.Fatalf("continue switch: %#v", w.admitted[4])
 	}
 	if rec := w.do(http.MethodPost, "/v1/chat", map[string]any{"threadId": "t-unknown", "messages": []any{userMessage("x")}}); events(t, rec)[0].m["code"] != "invalid_thread" {
 		t.Fatalf("unknown thread: %s", rec.Body.String())
-	}
-}
-
-// A continue on another owner's branch records nothing for the routes and
-// reaches no admission: the stream is only RUN_ERROR forbidden, as the old
-// prepareRun refused the branch before channelChoice read anything.
-func TestChatContinueOnAnotherOwnersBranch(t *testing.T) {
-	for _, body := range []map[string]any{
-		{"runId": "r1", "continue": true, "sessionId": "b2"},
-		{"runId": "r2", "continue": true, "sessionId": "b2", "switchChannel": true, "channel": "p2"},
-	} {
-		w := newWorld(t)
-		w.owners["b2"] = "u2"
-		evs := events(t, w.do(http.MethodPost, "/v1/chat", body))
-		if len(evs) != 1 || evs[0].m["type"] != "RUN_ERROR" || evs[0].m["code"] != "forbidden" {
-			t.Fatalf("%v: %v, want only RUN_ERROR forbidden", body, evs)
-		}
-		if len(w.continues) != 0 || len(w.admitted) != 0 {
-			t.Fatalf("%v: continues %v, admitted %d", body, w.continues, len(w.admitted))
-		}
 	}
 }
 

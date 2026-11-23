@@ -127,7 +127,11 @@ type ModelEntry struct {
 	Key           string
 	Scope         domain.Scope
 	Name          string
+	Description   string
 	ContextWindow int
+	Bindings      []domain.ModelBinding
+	Priority      domain.Priority
 	Caps          domain.Capabilities
+	Version       int
 	Available     bool
 }

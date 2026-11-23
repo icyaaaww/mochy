@@ -30,17 +30,19 @@ const (
 const kindContainer = "container"
 
 // EnvDeps are the environment use cases the environment tools call;
-// Sandboxes is nil when the deployment runs no sandbox.
+// Sandboxes is nil when the deployment runs no sandbox. Current says where
+// a branch's next operation runs.
 type EnvDeps struct {
 	Use       *envapp.UseMachine
 	List      *envapp.ListMachines
 	Sandboxes *envapp.Sandboxes
+	Current   *envapp.ResolveWorld
 }
 
 // EnvTools returns use_environment and query_environments, in the shell
 // group as the old runner group held them.
 func EnvTools(d EnvDeps) []toolrt.Tool {
-	return []toolrt.Tool{useEnvironment(d.Use, d.Sandboxes), queryEnvironments(d.List, d.Sandboxes)}
+	return []toolrt.Tool{useEnvironment(d.Use, d.Sandboxes), queryEnvironments(d.List, d.Sandboxes, d.Current)}
 }
 
 // containerInfo is a sandbox world as the model reads it, the old
@@ -155,9 +157,9 @@ func machineInfo(v envapp.MachineView) environmentInfo {
 func useEnvironment(u *envapp.UseMachine, sb *envapp.Sandboxes) envTool {
 	return envTool{
 		info: info("use_environment",
-			"Switch to a different environment or create an additional one. NOT necessary before first operation — the first operation auto-creates a default environment. Use this only when you need to switch (provide environment_id) or explicitly spin up an extra container (omit environment_id). Environments with kind=user_machine are the user's own computer and cannot be created here; switching to one this conversation has not mounted first asks the user for permission, and fails if they decline or the machine is offline.",
+			"Switch the environment your commands and file operations run in. Not needed to start working: without a switch they run in the current environment, which query_environments reports. Call it only to work somewhere else: give environment_id to switch to that environment; omit it to create a new container, where this server offers containers. Environments with kind=user_machine are the user's own computers and cannot be created here; switching to one this conversation has not mounted may first ask the user for permission, and fails if they decline or the machine is offline.",
 			map[string]*schema.ParameterInfo{
-				"environment_id": str("environment ID to switch to; omit to create a new environment"),
+				"environment_id": str("environment ID to switch to; omit to create a new container"),
 			}),
 		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, Group: GroupShell, Defers: tool.DeferQuestion},
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (envOut, error) {
@@ -180,6 +182,10 @@ func useEnvironment(u *envapp.UseMachine, sb *envapp.Sandboxes) envTool {
 			}
 			out, err := u.Do(ctx, envapp.UseCall{Principal: p, Branch: sc.Branch,
 				Run: sc.Run, Pos: sc.Pos, Machine: kernel.MachineID(in.EnvironmentID)})
+			if offline := (*envapp.ErrMachineOffline)(nil); sb != nil && errors.As(err, &offline) {
+				// Where a sandbox runs, a container is somewhere else to go.
+				return envOut{}, &agentError{msg: envErrorText(err) + ", or switch to a container", err: err}
+			}
 			if errors.Is(err, envapp.ErrUnknownEnvironment) && sb != nil {
 				v, err := sb.Switch(ctx, p, sc.Branch, in.EnvironmentID)
 				if err != nil {
@@ -214,10 +220,10 @@ func useResult(out envapp.UseOutcome) (envOut, error) {
 	return res, nil
 }
 
-func queryEnvironments(l *envapp.ListMachines, sb *envapp.Sandboxes) fn {
+func queryEnvironments(l *envapp.ListMachines, sb *envapp.Sandboxes, cur *envapp.ResolveWorld) fn {
 	return fn{
 		info: info("query_environments",
-			"Query environments. By default shows environments from the current session only. Use scope=all to see all your environments across sessions. Supports optional environment_id for single lookup. Each result has a Kind: container (disposable sandbox) or user_machine (the user's real computer; meta.mounted says whether this conversation has mounted it, and meta.access says how to get one that is not mounted).",
+			"List the environments you can work in. current is where your next command or file operation runs: its ID and Kind, an empty ID for a container made on first use, and null when there is nowhere to run yet. By default lists this session's environments; scope=all lists all of yours across sessions; environment_id inspects one. Each environment has a Kind: container (a disposable sandbox) or user_machine (the user's real computer; meta.mounted says whether this conversation has mounted it, and meta.access says how to get one that is not mounted).",
 			map[string]*schema.ParameterInfo{
 				"environment_id": str("specific environment ID to inspect"),
 				"scope":          str("visibility scope: session (default) shows current session environments only; all shows all user environments"),
@@ -263,12 +269,34 @@ func queryEnvironments(l *envapp.ListMachines, sb *envapp.Sandboxes) fn {
 			if infos == nil {
 				infos = []environmentInfo{}
 			}
+			c, err := cur.Current(ctx, p, sc.Branch)
+			if err != nil {
+				return "", err
+			}
 			return jsonText(struct {
 				Environments []environmentInfo `json:"environments"`
 				Count        int               `json:"count"`
-			}{infos, len(infos)}), nil
+				Current      *currentEnv       `json:"current"`
+			}{infos, len(infos), currentOf(c)}), nil
 		},
 	}
+}
+
+// currentEnv is where the next operation runs, in environmentInfo's terms.
+type currentEnv struct {
+	ID   string
+	Kind string
+}
+
+// currentOf is c for the model, nil for nowhere.
+func currentOf(c envapp.Current) *currentEnv {
+	switch c.Kind {
+	case envapp.CurrentMachine:
+		return &currentEnv{ID: c.ID, Kind: kindUserMachine}
+	case envapp.CurrentSandbox:
+		return &currentEnv{ID: c.ID, Kind: kindContainer}
+	}
+	return nil
 }
 
 // queryOne is the environment id: one of the caller's machines, else a
@@ -290,8 +318,11 @@ func envErrorText(err error) string {
 		unmounted *envdomain.ErrMachineUnmounted
 	)
 	switch {
+	case errors.As(err, &offline) && offline.Local:
+		return fmt.Sprintf("user machine %q (%s), the computer this server runs on, is not connected: ask the user to restart Mochy",
+			offline.Name, offline.Machine)
 	case errors.As(err, &offline):
-		return fmt.Sprintf("user machine %q (%s) is offline: ask the user to start `mochy run` on it, or switch to a container",
+		return fmt.Sprintf("user machine %q (%s) is offline: ask the user to start `mochy run` on it",
 			offline.Name, offline.Machine)
 	case errors.As(err, &unmounted):
 		return fmt.Sprintf("user machine %q was unmounted from this conversation by the user; use use_environment to switch to another environment",

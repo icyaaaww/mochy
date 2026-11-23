@@ -17,6 +17,7 @@ import (
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/domain"
 )
 
 // google is the Gemini API row (old formatFactories "google"): Gemini's
@@ -26,6 +27,7 @@ var google = format{
 	newClient:  newGemini,
 	slot:       egress.AuthSlot{Header: "x-goog-api-key"},
 	toolImages: true,
+	found:      geminiFound,
 }
 
 // The Extra keys of a Gemini reply's thought signatures. The client keeps
@@ -50,6 +52,7 @@ const untimedStreamKey = "_untimed_stream"
 // images. Thinking is the client's, the channel's params extra body
 // fields. No configuration declares response modalities: Google's default
 // per model holds, and image models still answer with images (commits-2#3).
+// A search request carries the google_search tool.
 func newGemini(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
 	filtered := *hc
 	filtered.Transport = thoughtImageFilter{base: hc.Transport}
@@ -69,6 +72,9 @@ func newGemini(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (einom
 	if cfg.Effort != "" {
 		gcfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevel(strings.ToUpper(cfg.Effort))}
 	}
+	if cfg.Search != nil {
+		gcfg.EnableGoogleSearch = &genai.GoogleSearch{}
+	}
 	if cfg.Output != nil {
 		gcfg.ResponseJSONSchema = &jsonschema.Schema{}
 		if err := json.Unmarshal(cfg.Output.Schema, gcfg.ResponseJSONSchema); err != nil {
@@ -80,6 +86,26 @@ func newGemini(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (einom
 		return nil, err
 	}
 	return &geminiModel{raw: raw, generateOnly: generateOnly(cfg.Upstream), noTools: gemini2xImage(cfg.Upstream)}, nil
+}
+
+// geminiFound is what a reply's Google searches found: the web pages of
+// its grounding chunks. Their URIs are Google's redirect links, so Site is
+// the page's domain where Google reports it (Vertex AI), else the title
+// when it is a bare host name, as the Gemini API's titles usually are.
+func geminiFound(m *schema.Message) app.SearchFound {
+	var found app.SearchFound
+	if gm := gemini.GetGroundMetadata(m); gm != nil {
+		for _, c := range gm.GroundingChunks {
+			if c != nil && c.Web != nil && c.Web.URI != "" {
+				site := c.Web.Domain
+				if site == "" && !strings.ContainsAny(c.Web.Title, " /:") && strings.Contains(c.Web.Title, ".") {
+					site = c.Web.Title
+				}
+				found.Hits = append(found.Hits, domain.SearchHit{Title: c.Web.Title, URL: c.Web.URI, Site: site})
+			}
+		}
+	}
+	return found
 }
 
 // geminiThinking is the thinking config cfg sends (old

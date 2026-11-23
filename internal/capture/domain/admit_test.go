@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -94,4 +95,80 @@ func TestAdmitServerJudgesByConsentLog(t *testing.T) {
 			t.Fatalf("admitted %#v", kept)
 		}
 	})
+}
+
+func TestSessionReadsAndRejectReason(t *testing.T) {
+	l := ledgerOf(c0, c0.Add(time.Hour))
+	apiReq := func(conn, method, rawURL string) Event {
+		meta, _ := json.Marshal(map[string]string{"method": method, "url": rawURL})
+		return Event{
+			ID: "req-" + conn, Kind: KindAPIRequest, ConnectionID: conn,
+			At: c0.Add(time.Minute), Meta: meta,
+		}
+	}
+	apiResp := func(conn string) Event {
+		return Event{ID: "resp-" + conn, Kind: KindAPIResponse, ConnectionID: conn, At: c0.Add(time.Minute)}
+	}
+	anchor := Event{
+		Identity: Identity{ThreadID: "t1", SessionID: "b1"},
+		ID:       "open", Kind: KindStreamOpen, At: c0.Add(time.Minute),
+	}
+
+	events := []Event{
+		anchor,
+		apiReq("legacy-own", "GET", "/api/v1/sessions/b1"),
+		apiResp("legacy-own"),
+		apiReq("native-msg-own", "GET", "/api/branches/b1/messages"),
+		apiResp("native-msg-own"),
+		apiReq("native-hist-own", "GET", "/api/branches/b1/history"),
+		apiResp("native-hist-own"),
+		apiReq("new-tree", "POST", "/api/trees"),
+		apiResp("new-tree"),
+		apiReq("fork-own", "POST", "/api/trees/t1/fork"),
+		apiResp("fork-own"),
+		apiReq("send-own", "POST", "/api/branches/b1/messages"),
+		apiResp("send-own"),
+		apiReq("send-now-own", "POST", "/api/branches/b1/send-now"),
+		apiResp("send-now-own"),
+		apiReq("continue-own", "POST", "/api/branches/b1/continue"),
+		apiResp("continue-own"),
+		apiReq("regen-own", "POST", "/api/branches/b1/regenerate"),
+		apiResp("regen-own"),
+		// Disallowed: foreign ids or non-allowlisted endpoints.
+		apiReq("foreign-branch", "GET", "/api/branches/b-other/messages"),
+		apiResp("foreign-branch"),
+		apiReq("foreign-fork", "POST", "/api/trees/t-other/fork"),
+		apiResp("foreign-fork"),
+		apiReq("foreign-send", "POST", "/api/branches/b-other/messages"),
+		apiResp("foreign-send"),
+		apiReq("other-api", "GET", "/api/models"),
+		apiResp("other-api"),
+	}
+
+	reads := SessionReads(events)
+	wantAdmitted := map[string]bool{
+		"legacy-own": true, "native-msg-own": true, "native-hist-own": true,
+		"new-tree": true, "fork-own": true, "send-own": true,
+		"send-now-own": true, "continue-own": true, "regen-own": true,
+	}
+	for _, e := range events {
+		if e.Kind != KindAPIRequest && e.Kind != KindAPIResponse {
+			continue
+		}
+		got := RejectReason(e, reads, l, 0)
+		want := RejectKind
+		if wantAdmitted[e.ConnectionID] {
+			want = ""
+		}
+		if got != want {
+			t.Errorf("%s (%s): RejectReason = %q, want %q", e.ID, e.ConnectionID, got, want)
+		}
+	}
+
+	// POST /api/trees is admitted even in a turn whose events carry no thread/session id yet.
+	noIDTurn := []Event{apiReq("bare-tree", "POST", "/api/trees"), apiResp("bare-tree")}
+	bareReads := SessionReads(noIDTurn)
+	if !bareReads["bare-tree"] || RejectReason(noIDTurn[0], bareReads, l, 0) != "" {
+		t.Fatalf("POST /api/trees without thread/session id was rejected: reads=%v", bareReads)
+	}
 }

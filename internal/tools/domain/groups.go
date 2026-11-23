@@ -1,6 +1,9 @@
 package domain
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // GroupAliases maps the old system's tool group names to the native groups they
 // became, so presets and requests saved with the old names keep working:
@@ -22,6 +25,42 @@ func ExpandGroups(groups []string) []string {
 			}
 		}
 	}
+	return out
+}
+
+// SwitchableGroups collapses registered or configured tool groups onto the
+// switchable group names presented in the UI, preferring the widest alias in
+// GroupAliases and excluding GroupSkills and client-mandatory groups.
+func SwitchableGroups(groups, client []string) []string {
+	have := ExpandGroups(groups)
+	shown := map[string]bool{}
+	for _, c := range client {
+		shown[c] = true
+	}
+	aliases := make([]string, 0, len(GroupAliases))
+	for k := range GroupAliases {
+		aliases = append(aliases, k)
+	}
+	slices.SortFunc(aliases, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(GroupAliases[b]), len(GroupAliases[a])), cmp.Compare(a, b))
+	})
+	out := []string{}
+	for _, a := range aliases {
+		xs := GroupAliases[a]
+		if !slices.ContainsFunc(xs, func(x string) bool { return !slices.Contains(have, x) || shown[x] }) {
+			out = append(out, a)
+			for _, x := range xs {
+				shown[x] = true
+			}
+		}
+	}
+	for _, x := range have {
+		if !shown[x] && x != GroupSkills {
+			out = append(out, x)
+			shown[x] = true
+		}
+	}
+	slices.Sort(out)
 	return out
 }
 

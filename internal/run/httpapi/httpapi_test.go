@@ -37,7 +37,14 @@ func newServer(t *testing.T, db store.DB) *server {
 	w.seed(t)
 	admission := app.NewAdmission(w.runs, w.Stores.Conversation, config{}, w.Stores, images{}, images{})
 	stop := app.NewStopByKey(w.runs, turns{w}.Do, stopper{w})
-	h := httpapi.New(admission, app.NewSendNow(admission), app.NewQueries(w.runs), stop, app.NewDeleteBranch(w.DeleteDeps()))
+	h := http.NewServeMux()
+	httpapi.Register(h, httpapi.UseCases{
+		Admission: admission,
+		SendNow:   app.NewSendNow(admission),
+		Queries:   app.NewQueries(w.runs),
+		Stop:      stop,
+		Delete:    app.NewDeleteBranch(w.DeleteDeps()),
+	})
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if o := r.Header.Get("X-Owner"); o != "" {
 			r = r.WithContext(identity.WithPrincipal(r.Context(), kernel.Principal{Owner: kernel.OwnerID(o)}))
@@ -232,20 +239,20 @@ func TestStopByKey(t *testing.T) {
 }
 
 func stopByKey(t *testing.T, s *server) {
-	if r := s.do(t, "POST", "/v1/runs/stop", "o1", `{"key":"k1"}`); r.Code != http.StatusNoContent {
+	if r := s.do(t, "POST", "/runs/stop", "o1", `{"key":"k1"}`); r.Code != http.StatusNoContent {
 		t.Fatalf("stop = %+v", r)
 	}
 	if got := s.w.stopped; len(got) != 1 || got[0] != domain.UserRootExec("o1", "k1") {
 		t.Fatalf("stopped %v, want the derived root of k1", got)
 	}
 	s.w.claimed["k2"] = true
-	if r := s.do(t, "POST", "/v1/runs/stop", "o1", `{"key":"k2"}`); r.Code != http.StatusConflict {
+	if r := s.do(t, "POST", "/runs/stop", "o1", `{"key":"k2"}`); r.Code != http.StatusConflict {
 		t.Fatalf("stop of a delivered receipt = %+v, want 409", r)
 	}
-	if r := s.do(t, "POST", "/v1/runs/stop", "o1", `{"key":"wake:x"}`); r.Code != http.StatusBadRequest {
+	if r := s.do(t, "POST", "/runs/stop", "o1", `{"key":"wake:x"}`); r.Code != http.StatusBadRequest {
 		t.Fatalf("bad key = %+v, want 400", r)
 	}
-	if r := s.do(t, "POST", "/v1/runs/stop", "", `{"key":"k1"}`); r.Code != http.StatusUnauthorized {
+	if r := s.do(t, "POST", "/runs/stop", "", `{"key":"k1"}`); r.Code != http.StatusUnauthorized {
 		t.Fatalf("no principal = %+v, want 401", r)
 	}
 }

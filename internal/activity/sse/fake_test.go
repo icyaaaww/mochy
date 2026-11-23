@@ -97,18 +97,36 @@ func (v *view) Subscribe(context.Context, kernel.OwnerID) <-chan app.Signal { re
 
 // recorder keeps every Write as one frame.
 type recorder struct {
-	mu     sync.Mutex
-	header http.Header
-	code   int
-	frames []string
+	mu      sync.Mutex
+	header  http.Header
+	code    int
+	flushes int
+	flushed chan struct{}
+	frames  []string
 }
 
-func newRecorder() *recorder { return &recorder{header: http.Header{}} }
+func newRecorder() *recorder {
+	return &recorder{header: http.Header{}, flushed: make(chan struct{}, 1)}
+}
 
-func (r *recorder) Header() http.Header                { return r.header }
-func (r *recorder) WriteHeader(code int)               { r.code = code }
-func (r *recorder) Flush()                             {}
+func (r *recorder) Header() http.Header  { return r.header }
+func (r *recorder) WriteHeader(code int) { r.code = code }
+func (r *recorder) Flush() {
+	r.mu.Lock()
+	r.flushes++
+	r.mu.Unlock()
+	select {
+	case r.flushed <- struct{}{}:
+	default:
+	}
+}
 func (r *recorder) SetWriteDeadline(t time.Time) error { return nil }
+
+func (r *recorder) flushCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.flushes
+}
 
 func (r *recorder) Write(b []byte) (int, error) {
 	r.mu.Lock()

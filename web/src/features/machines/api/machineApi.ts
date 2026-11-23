@@ -1,8 +1,10 @@
 import type {
+  BranchEnvironmentResponse,
+  DefaultMachineResponse,
+  HostMachineResponse,
   MachineListResponse,
   PairConfirmResponse,
   PairPreview,
-  SessionMachineResponse,
   UserMachine,
 } from '../types'
 import { chatApiClient } from '@/shared/api/base'
@@ -24,7 +26,7 @@ export const isValidPairCode = (input: string): boolean =>
 export const fetchMachines = async (): Promise<UserMachine[]> => {
   return requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.get<MachineListResponse>('/api/v1/machines', {
+      const response = await chatApiClient.get<MachineListResponse>('/api/machines', {
         signal,
       })
       return response.data?.machines ?? []
@@ -33,27 +35,34 @@ export const fetchMachines = async (): Promise<UserMachine[]> => {
   )
 }
 
+// Whether other computers can pair here (a server only its own host reaches
+// cannot), and this server's own host among the caller's machines.
+export const fetchHostMachine = async (): Promise<HostMachineResponse> => {
+  const response = await chatApiClient.get<HostMachineResponse>('/api/machines/host')
+  return { pairing: response.data?.pairing ?? true, host: response.data?.host ?? null }
+}
+
 export const renameMachine = async (id: string, name: string): Promise<UserMachine> => {
   const response = await chatApiClient.patch<UserMachine>(
-    `/api/v1/machines/${encodeURIComponent(id)}`,
+    `/api/machines/${encodeURIComponent(id)}`,
     { name }
   )
   return response.data
 }
 
 export const revokeMachine = async (id: string): Promise<void> => {
-  await chatApiClient.delete(`/api/v1/machines/${encodeURIComponent(id)}`)
+  await chatApiClient.delete(`/api/machines/${encodeURIComponent(id)}`)
 }
 
 export const fetchPairPreview = async (code: string): Promise<PairPreview> => {
   const response = await chatApiClient.get<PairPreview>(
-    `/api/v1/machines/pair/${encodeURIComponent(normalizePairCode(code))}`
+    `/api/machines/pair/${encodeURIComponent(normalizePairCode(code))}`
   )
   return response.data
 }
 
 export const confirmPair = async (code: string, name: string): Promise<PairConfirmResponse> => {
-  const response = await chatApiClient.post<PairConfirmResponse>('/api/v1/machines/pair/confirm', {
+  const response = await chatApiClient.post<PairConfirmResponse>('/api/machines/pair/confirm', {
     code: normalizePairCode(code),
     name,
   })
@@ -63,14 +72,14 @@ export const confirmPair = async (code: string, name: string): Promise<PairConfi
 // Where this deployment's users download the client (a release folder with
 // the binaries, SHA256SUMS and install scripts).
 export const fetchDownloadURL = async (): Promise<string> => {
-  const response = await chatApiClient.get<{ download_url: string }>('/api/v1/machines/install')
+  const response = await chatApiClient.get<{ download_url: string }>('/api/machines/install')
   return response.data?.download_url ?? ''
 }
 
 // The token comes from the link mochy opened (?pair=); it names the
 // same pending pairing as the code, without anything to type.
 export const fetchPairPreviewByToken = async (token: string): Promise<PairPreview> => {
-  const response = await chatApiClient.get<PairPreview>('/api/v1/machines/pair', {
+  const response = await chatApiClient.get<PairPreview>('/api/machines/pair', {
     params: { token },
   })
   return response.data
@@ -80,7 +89,7 @@ export const confirmPairByToken = async (
   token: string,
   name: string
 ): Promise<PairConfirmResponse> => {
-  const response = await chatApiClient.post<PairConfirmResponse>('/api/v1/machines/pair/confirm', {
+  const response = await chatApiClient.post<PairConfirmResponse>('/api/machines/pair/confirm', {
     token,
     name,
   })
@@ -89,24 +98,58 @@ export const confirmPairByToken = async (
 
 // "" means no machine is mounted to this conversation.
 export const fetchSessionMachine = async (threadId: string): Promise<string> => {
-  const response = await chatApiClient.get<SessionMachineResponse>(
-    `/api/v1/sessions/${encodeURIComponent(threadId)}/machine`
+  const response = await chatApiClient.get<BranchEnvironmentResponse>(
+    `/api/branches/${encodeURIComponent(threadId)}/environment`
   )
-  return response.data?.machine_id ?? ''
+  return response.data?.mounts?.[0]?.machine_id ?? ''
 }
 
 // Mounts (machineId) or unmounts ("") right away, even during a running reply.
-// Returns the mount the server now holds; 403 when the device may not be used.
+// Native endpoints return 204 No Content; returns the applied machine id.
 export const putSessionMachine = async (threadId: string, machineId: string): Promise<string> =>
   requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.put<SessionMachineResponse>(
-        `/api/v1/sessions/${encodeURIComponent(threadId)}/machine`,
-        { machine_id: machineId },
-        { signal }
-      )
-      return response.data?.machine_id ?? ''
+      const encodedId = encodeURIComponent(threadId)
+      const trimmed = machineId.trim()
+      if (trimmed !== '') {
+        await chatApiClient.post(
+          `/api/branches/${encodedId}/environment/mounts`,
+          { machine_id: trimmed },
+          { signal }
+        )
+        return trimmed
+      }
+      await chatApiClient.delete(`/api/branches/${encodedId}/environment/mounts`, { signal })
+      return ''
     },
     // Not idempotent across a concurrent change from another tab; never retry.
+    { retryCount: 0, timeoutMs: 10000 }
+  )
+
+// The owner's default machine, what a new conversation mounts, and this
+// server's own host, which fetchMachines leaves out; "" is none. sandbox
+// says a sandbox runs, the only place to work without a machine.
+export const fetchDefaultMachine = async (): Promise<{
+  machineId: string
+  hostId: string
+  sandbox: boolean
+}> => {
+  const response = await chatApiClient.get<DefaultMachineResponse>('/api/environment/default')
+  return {
+    machineId: response.data?.machine_id ?? '',
+    hostId: response.data?.host_id ?? '',
+    sandbox: !!response.data?.sandbox,
+  }
+}
+
+// Sets the owner's default machine ("" = none) immediately.
+// Native PUT returns 204 No Content; return the trimmed machine id.
+export const putDefaultMachine = async (machineId: string): Promise<string> =>
+  requestWithPolicy(
+    async (signal) => {
+      const trimmed = machineId.trim()
+      await chatApiClient.put('/api/environment/default', { machine_id: trimmed }, { signal })
+      return trimmed
+    },
     { retryCount: 0, timeoutMs: 10000 }
   )

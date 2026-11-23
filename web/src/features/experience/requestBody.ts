@@ -1,5 +1,5 @@
 import { redactSecrets } from '@/shared/experience/types'
-import type { JsonValue, RunAgentInput } from '@/shared/types'
+import type { JsonValue } from '@/shared/types'
 import { readThinking } from '@/features/agent/thinking'
 
 // One comparison for "is this the request that was recorded": client replay
@@ -8,49 +8,72 @@ import { readThinking } from '@/features/agent/thinking'
 // request. Both normalize, then report the first path that differs.
 //
 // Normalization drops only what a replayed page cannot reproduce and the
-// server does not act on: values minted per page instance (run and message
-// ids, the client executor, AskUserQuestion's per-tab client id and report
-// counter) and credentials the recording masked. Everything a person chose
-// (messages, model parameters, branch start, answers, queued turns) stays.
+// server does not act on: values minted per page instance (admission key,
+// client message id, AskUserQuestion's per-tab client id and report counter)
+// and credentials the recording masked. Everything a person chose (messages,
+// model parameters, branch start, mount, channel switch, answers, queued
+// turns) stays.
+
+const isRecord = (v: unknown): v is Record<string, JsonValue> =>
+  !!v && typeof v === 'object' && !Array.isArray(v)
 
 /**
- * What the backend parses a run input back to, in AG-UI terms: ids the client
- * mints (run, message, client executor) and fields it does not record (machine
- * mount) dropped, unset and empty values as the canonical request omits them.
+ * What the backend parses a native run admission body back to: client-minted
+ * ids (`key`, `client_id`) dropped, unset and empty values omitted as the
+ * canonical request omits them, while every semantic choice stays.
  */
-export function canonicalRunInput(input: RunAgentInput): Record<string, JsonValue> {
-  const props = input.forwardedProps ?? {}
+export function canonicalRunInput(input: Record<string, JsonValue>): Record<string, JsonValue> {
   const out: Record<string, JsonValue> = {}
-  if (input.threadId) out.threadId = input.threadId
-  if (input.sessionId) out.sessionId = input.sessionId
-  if (input.regenerate) out.regenerate = true
-  if (input.branchParentMessageId !== undefined)
-    out.branchParentMessageId = input.branchParentMessageId
-  if (input.branchFromRoot) out.branchFromRoot = true
-  if (input.continue) out.continue = true
-  if (input.switchChannel) out.switchChannel = true
-  if (input.channel) out.channel = input.channel
-  out.messages = (input.messages ?? []).map((m) => ({
-    role: m.role,
-    content: (typeof m.content === 'string'
-      ? [{ type: 'text', text: m.content }]
-      : m.content.map((part) =>
-          Object.fromEntries(Object.entries(part).filter(([, v]) => v !== undefined))
-        )) as JsonValue,
-  }))
-  const forwarded: Record<string, JsonValue> = {}
-  for (const key of ['model', 'agent', 'mode', 'system_prompt'] as const)
-    if (props[key]) forwarded[key] = props[key]
-  // As the backend parses it: a switch from before levels is the level it meant.
-  if (props.thinking != null) forwarded.thinking = readThinking(props.thinking)
-  const agent = props.agent_config as Record<string, JsonValue> | undefined
-  if (agent)
-    forwarded.agent_config = {
-      system_prompt: agent.system_prompt ?? '',
-      tools: agent.tools ?? [],
-      skills: agent.skills ?? [],
+  if (isRecord(input.message)) {
+    const message: Record<string, JsonValue> = {
+      content: typeof input.message.content === 'string' ? input.message.content : '',
     }
-  out.forwardedProps = forwarded
+    if (
+      Array.isArray(input.message.user_input_multi_content) &&
+      input.message.user_input_multi_content.length > 0
+    ) {
+      message.user_input_multi_content = input.message.user_input_multi_content.map((part) =>
+        isRecord(part)
+          ? Object.fromEntries(Object.entries(part).filter(([, v]) => v !== undefined))
+          : part
+      )
+    }
+    out.message = message
+  }
+  if (isRecord(input.agent)) {
+    const agent: Record<string, JsonValue> = {}
+    for (const field of ['preset_id', 'use_draft', 'model', 'system_prompt'] as const)
+      if (input.agent[field]) agent[field] = input.agent[field]
+    if (input.agent.chat === true) agent.chat = true
+    // As the backend parses it: a switch from before levels is the level it meant.
+    if (input.agent.thinking != null && input.agent.thinking !== '')
+      agent.thinking = readThinking(input.agent.thinking)
+    if (isRecord(input.agent.inline)) {
+      agent.inline = {
+        instructions: input.agent.inline.instructions ?? '',
+        tools: input.agent.inline.tools ?? [],
+        skills: input.agent.inline.skills ?? [],
+      }
+    }
+    if (Object.keys(agent).length > 0) out.agent = agent
+  }
+  if (input.from) out.from = input.from
+  if (typeof input.from_no === 'number' && input.from_no !== 0) out.from_no = input.from_no
+  if (input.from_root === true) out.from_root = true
+  if (typeof input.at_no === 'number' && input.at_no !== 0) out.at_no = input.at_no
+  if (input.tree) out.tree = input.tree
+  // Mount is a pointer on the server: "" unmounts while omitted keeps the current mount.
+  if (typeof input.mount === 'string') out.mount = input.mount
+  if (input.switch_channel === true) out.switch_channel = true
+  if (input.channel) out.channel = input.channel
+  if (input.reject_busy === true) out.reject_busy = true
+  if (input.queue === true) {
+    out.queue = true
+    // Queued turns key local optimistic rows by submission id (scripted via
+    // client_value in scenarios), so a mismatched key must fail comparison.
+    if (input.key) out.key = input.key
+  }
+  if (input.deliver) out.deliver = input.deliver
   return out
 }
 
@@ -94,8 +117,9 @@ export function mismatch(actual: JsonValue, expected: JsonValue): string | undef
   return `${path}：发送 ${show(actual)}，录制 ${show(expected)}`
 }
 
-const RUN_PATH = /^\/api\/v1\/chat$/
-const PRESENCE_PATH = /^\/api\/v1\/sessions\/[^/]+\/questions\/[^/]+\/presence$/
+const RUN_PATH =
+  /^\/api\/(?:trees(?:\/[^/]+\/fork)?|branches\/[^/]+\/(?:messages|send-now|continue|regenerate))$/
+const PRESENCE_PATH = /^\/api\/questions\/[^/]+\/presence$/
 
 /** A request body as the recording keeps it: parsed JSON with credentials masked, else raw text. */
 function recorded(text: string): JsonValue {
@@ -110,7 +134,7 @@ function recorded(text: string): JsonValue {
 function normalized(path: string, text: string): JsonValue {
   const value = recorded(text)
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value
-  if (RUN_PATH.test(path)) return canonicalRunInput(value as unknown as RunAgentInput)
+  if (RUN_PATH.test(path)) return canonicalRunInput(value as Record<string, JsonValue>)
   if (PRESENCE_PATH.test(path)) {
     const { client: _client, seq: _seq, ...rest } = value
     return rest

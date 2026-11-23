@@ -152,7 +152,10 @@ func hello(t *testing.T, c *websocket.Conn, id kernel.MachineID, key ed25519.Pri
 
 func wantClose(t *testing.T, m proto.Message, code proto.CloseCode) {
 	t.Helper()
-	if m.Type != proto.TypeClose || m.Close.Code != code {
+	if m.Type != proto.TypeClose || m.Close == nil || m.Close.Code != code {
+		if m.Close != nil {
+			t.Fatalf("got close %q, want close %q", m.Close.Code, code)
+		}
 		t.Fatalf("got %+v, want close %q", m, code)
 	}
 }

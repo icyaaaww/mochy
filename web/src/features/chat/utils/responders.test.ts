@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@/features/chat/types'
-import { messageResponders, responderAvatars } from './responders'
+import { messageResponders, resolveAvatarModels, responderAvatars } from './responders'
 
 const reply = (partial: Partial<Message>): Message => ({
   id: String(Math.random()),
@@ -47,6 +47,37 @@ describe('responder avatars', () => {
     expect(messageResponders(messages)).toEqual([
       { mode: 'chat', model: 'a', agent_id: undefined },
       { mode: 'agent', model: 'b', agent_id: 'writer' },
+    ])
+  })
+
+  it('resolves catalog model ids reactively and deduplicates equivalent responders', () => {
+    const resolve = (id: string | undefined) => (id === 'mdl_1' ? 'claude-sonnet' : id)
+    expect(
+      responderAvatars(
+        [
+          { mode: 'chat', model: 'mdl_1' },
+          { mode: 'chat', model: 'claude-sonnet' },
+          { mode: 'agent', model: 'mdl_1' },
+        ],
+        4,
+        resolve
+      )
+    ).toEqual([
+      { type: 'model', id: 'claude-sonnet' },
+      { type: 'agent', id: 'mode:agent:claude-sonnet', modelId: 'claude-sonnet' },
+    ])
+    expect(
+      resolveAvatarModels(
+        [
+          { type: 'model', id: 'mdl_1' },
+          { type: 'model', id: 'claude-sonnet' },
+          { type: 'agent', id: 'mode:agent:mdl_1', modelId: 'mdl_1' },
+        ],
+        resolve
+      )
+    ).toEqual([
+      { type: 'model', id: 'claude-sonnet' },
+      { type: 'agent', id: 'mode:agent:claude-sonnet', modelId: 'claude-sonnet' },
     ])
   })
 })

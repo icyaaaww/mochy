@@ -95,7 +95,11 @@ async function expectQuickIdle(p: Page) {
 async function send(p: Page, text = 'hello') {
   await composer(p).fill(text)
   await Promise.all([
-    p.waitForResponse((r) => r.url().endsWith('/api/v1/chat') && r.request().method() === 'POST'),
+    p.waitForResponse(
+      (r) =>
+        r.request().method() === 'POST' &&
+        /\/api\/(?:trees|branches\/[^/]+\/messages)$/.test(new URL(r.url()).pathname)
+    ),
     sendButton(p).click(),
   ])
   await expect(p.getByRole('button', { name: '停止生成', exact: true })).toBeHidden()
@@ -148,10 +152,9 @@ for (const dependency of ['agents', 'registry'] as const) {
     await expect(await capsTile(page)).toHaveText('2 项已开')
     await sendButton(page).click()
     await expect.poll(() => api.requests.length).toBe(1)
-    expect(api.requests[0].forwardedProps).toMatchObject({
-      mode: 'agent',
+    expect(api.requests[0]!.body.agent).toMatchObject({
       model: 'model-a',
-      agent_config: { tools: defaults.tools, skills: [], system_prompt: '' },
+      inline: { tools: defaults.tool_groups, skills: [], instructions: '' },
     })
   })
   test(`failed ${dependency}: retry restores readiness without losing the draft`, async ({
@@ -171,7 +174,7 @@ for (const dependency of ['agents', 'registry'] as const) {
     await ready(page)
     await sendButton(page).click()
     await expect.poll(() => api.requests.length).toBe(1)
-    expect(api.requests[0].forwardedProps.agent_config.tools).toEqual(defaults.tools)
+    expect(api.requests[0]!.body.agent.inline.tools).toEqual(defaults.tool_groups)
   })
 }
 
@@ -188,8 +191,8 @@ test('invalid preset model blocks button and Enter, then repairs without losing 
   await chooseModel(page, 'model-b')
   await sendButton(page).click()
   await expect.poll(() => api.requests.length).toBe(1)
-  expect(api.requests[0].forwardedProps).toMatchObject({
-    agent: 'preset-invalid',
+  expect(api.requests[0]!.body.agent).toMatchObject({
+    preset_id: 'preset-invalid',
     model: 'model-b',
   })
 })
@@ -201,7 +204,7 @@ test('temporary runs never save a preset; title remains the conversation title',
   await expect(page.getByTestId('conversation-title')).toHaveText('Conversation A')
   await send(page)
   await expect.poll(() => api.requests.length).toBe(1)
-  expect(api.requests[0].forwardedProps.agent).toBeUndefined()
+  expect(api.requests[0]!.body.agent.preset_id).toBeUndefined()
   expect(api.saves).toHaveLength(0)
 })
 
@@ -219,10 +222,10 @@ test('A → B → temporary → A restores independent unsaved edits', async ({ 
   await choosePreset(page, 'preset-a')
   await expect(await capsTile(page)).toHaveText('2 项已开')
   await send(page)
-  expect(api.requests[0].forwardedProps).toMatchObject({
-    agent: 'preset-a',
+  expect(api.requests[0]!.body.agent).toMatchObject({
+    preset_id: 'preset-a',
     thinking: 'off',
-    agent_config: { system_prompt: 'write clearly', tools: ['web', 'runner'], skills: ['writing'] },
+    inline: { instructions: 'write clearly', tools: ['web', 'runner'], skills: ['writing'] },
   })
   expect(api.saves).toHaveLength(0)
 })
@@ -241,13 +244,17 @@ for (const scope of ['temporary', 'preset-a']) {
     await expect(page.locator('[data-instance]')).toHaveCount(0)
     await page.keyboard.press('Escape')
     await send(page, 'chat turn')
-    expect(api.requests[0].forwardedProps).toMatchObject({ mode: 'chat' })
-    expect(api.requests[0].forwardedProps).not.toHaveProperty('agent_config')
-    expect(api.requests[0].forwardedProps).not.toHaveProperty('agent')
+    expect(api.requests[0]!.body.agent).not.toHaveProperty('inline')
+    if (scope === 'temporary') {
+      expect(api.requests[0]!.body.agent.preset_id).toBe('builtin:chat')
+    } else {
+      expect(api.requests[0]!.body.agent.system_prompt).toBe('write clearly')
+      expect(api.requests[0]!.body.agent.preset_id).toBeUndefined()
+    }
     await switchTo(page, 'Agent')
     await expect(await capsTile(page)).toHaveText('0 项已开')
     await send(page, 'agent turn')
-    expect(api.requests[1].forwardedProps.agent_config.tools).toEqual([])
+    expect(api.requests[1]!.body.agent.inline.tools).toEqual([])
   })
 }
 
@@ -259,22 +266,22 @@ for (const thinking of ['high', 'off', 'medium', 'max'] as const) {
     await toggleCap(page, 'runner')
     await toggleSkill(page, 'writing')
     await saveAs(page, `Saved ${thinking}`)
-    expect(api.saves[0]).toMatchObject({
+    expect(api.saves[0].spec).toMatchObject({
       thinking,
-      tools: ['web'],
+      tool_groups: ['web'],
       skills: ['writing'],
-      system_prompt: '',
+      instructions: '',
     })
     const id = api.agents.at(-1)!.id
     await page.reload()
     await ready(page)
     await choosePreset(page, id)
     await send(page)
-    expect(api.requests[0].forwardedProps.thinking).toBe(thinking)
-    expect(api.requests[0].forwardedProps.agent_config).toEqual({
+    expect(api.requests[0]!.body.agent.thinking).toBe(thinking)
+    expect(api.requests[0]!.body.agent.inline).toEqual({
       tools: ['web'],
       skills: ['writing'],
-      system_prompt: '',
+      instructions: '',
     })
   })
 }
@@ -288,9 +295,9 @@ test('saving after Chat roundtrip persists full Agent capabilities and uses save
   await expectMode(page, 'Chat')
   await switchTo(page, 'Agent')
   await saveAs(page, 'Saved after Chat')
-  expect(api.saves[0].tools).toEqual(defaults.tools)
+  expect(api.saves[0].spec.tool_groups).toEqual(defaults.tool_groups)
   await send(page)
-  expect(api.requests[0].forwardedProps.agent).toBe(api.agents.at(-1)!.id)
+  expect(api.requests[0]!.body.agent.preset_id).toBe(api.agents.at(-1)!.id)
 })
 
 test('failed save preserves instance and edits; retry succeeds', async ({ page }) => {
@@ -307,7 +314,7 @@ test('failed save preserves instance and edits; retry succeeds', async ({ page }
   await expect(page.getByRole('dialog')).toBeHidden()
   await expect(await skillsTile(page)).toHaveText('1 个已开')
   expect(api.saves).toHaveLength(2)
-  expect(api.saves[1].skills).toEqual(['writing'])
+  expect(api.saves[1].spec.skills).toEqual(['writing'])
 })
 
 test('update saved preset includes explicit empty tools and its new thinking level', async ({
@@ -320,8 +327,8 @@ test('update saved preset includes explicit empty tools and its new thinking lev
   await openSave(page)
   await page.getByTestId('confirm-save').click()
   await expect(page.getByRole('dialog')).toBeHidden()
-  expect(api.saves[0]).toMatchObject({ thinking: 'low', tools: [], skills: ['writing'] })
-  expect(api.agents.find((a) => a.id === 'preset-a')?.thinking).toBe('low')
+  expect(api.saves[0].spec).toMatchObject({ thinking: 'low', tool_groups: [], skills: ['writing'] })
+  expect(api.agents.find((a) => a.id === 'preset-a')?.spec.thinking).toBe('low')
 })
 
 for (const operation of ['send', 'retry', 'edit'] as const) {
@@ -340,16 +347,17 @@ for (const operation of ['send', 'retry', 'edit'] as const) {
       await page.getByRole('button', { name: '确认编辑', exact: true }).click()
     }
     await expect.poll(() => api.requests.length).toBe(1)
-    expect(api.requests[0].forwardedProps).toEqual({
-      mode: 'agent',
+    expect(api.requests[0]!.body.agent).toEqual({
       model: 'model-b',
       thinking: 'high',
-      agent: 'preset-b',
-      agent_config: { tools: [], skills: [], system_prompt: 'write code' },
+      preset_id: 'preset-b',
+      inline: { tools: [], skills: [], instructions: 'write code' },
     })
-    if (operation === 'retry') expect(api.requests[0].regenerate).toBe(true)
-    if (operation === 'edit')
-      expect(api.requests[0].messages[0].content[0].text).toBe('edited question')
+    if (operation === 'retry') expect(api.requests[0]!.path).toBe('/branches/tree-a/regenerate')
+    if (operation === 'edit') {
+      expect(api.requests[0]!.path).toBe('/trees/tree_tree-a/fork')
+      expect(api.requests[0]!.body.message).toEqual({ content: 'edited question' })
+    }
   })
 }
 
@@ -405,11 +413,10 @@ test('a new conversation starts with the last chosen mode, preset and its edits'
   await expect(page.getByTestId('responder-label')).toHaveText('Coder')
   await expect(page.locator('.modified-dot')).toBeVisible()
   await send(page)
-  expect(api.requests[0].forwardedProps).toMatchObject({
-    mode: 'agent',
-    agent: 'preset-b',
+  expect(api.requests[0]!.body.agent).toMatchObject({
+    preset_id: 'preset-b',
     model: 'model-b',
-    agent_config: { system_prompt: 'write code', skills: ['writing'] },
+    inline: { instructions: 'write code', skills: ['writing'] },
   })
   expect(api.saves).toHaveLength(0)
 })
@@ -508,7 +515,10 @@ test("reload continues in the last reply's mode, keeps remembered edits and mixe
       .getByText('Agent', { exact: true })
   ).toHaveCount(0)
   await expect(page.locator('[data-line]', { hasText: 'Reply 2' })).toBeVisible()
-  expect(api.requests.map((r) => r.forwardedProps.mode)).toEqual(['agent', 'chat'])
+  expect(api.requests.map((r) => (r.body.agent.inline ? 'agent' : 'chat'))).toEqual([
+    'agent',
+    'chat',
+  ])
 })
 
 test('changing selection while a request is pending affects only the next turn', async ({
@@ -521,11 +531,11 @@ test('changing selection while a request is pending affects only the next turn',
   await sendButton(page).click()
   await expect.poll(() => api.requests.length).toBe(1)
   await choosePreset(page, 'preset-b')
-  expect(api.requests[0].forwardedProps.agent).toBe('preset-a')
+  expect(api.requests[0]!.body.agent.preset_id).toBe('preset-a')
   api.runGate.release()
   await expect(page.getByRole('button', { name: '停止生成', exact: true })).toBeHidden()
   await send(page, 'next')
-  expect(api.requests[1].forwardedProps.agent).toBe('preset-b')
+  expect(api.requests[1]!.body.agent.preset_id).toBe('preset-b')
 })
 
 test('rapid mode toggles finish consistently and retain configuration', async ({ page }) => {
@@ -537,10 +547,10 @@ test('rapid mode toggles finish consistently and retain configuration', async ({
   await switchTo(page, 'Agent')
   await expect(await capsTile(page)).toHaveText('1 项已开')
   await send(page)
-  expect(api.requests[0].forwardedProps).toMatchObject({
-    mode: 'agent',
-    agent: 'preset-b',
+  expect(api.requests[0]!.body.agent).toMatchObject({
+    preset_id: 'preset-b',
     thinking: 'high',
+    inline: { tools: ['runner'] },
   })
 })
 
@@ -588,8 +598,13 @@ test('blocked send retains an uploaded attachment and releases it only after suc
   await chooseModel(page, 'model-a')
   await sendButton(page).click()
   await expect.poll(() => api.requests.length).toBe(1)
-  expect(api.requests[0].messages[0].content).toEqual(
-    expect.arrayContaining([expect.objectContaining({ type: 's3_key', s3Key: 'test/image.png' })])
+  expect(api.requests[0]!.body.message.user_input_multi_content).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        type: 'image_url',
+        image: expect.objectContaining({ url: 'blob:test/image.png' }),
+      }),
+    ])
   )
   await expect(page.locator('.chat-input-integrated img[alt="pixel.png"]')).toHaveCount(0)
 })
@@ -638,8 +653,8 @@ test('upstream error followed by retry uses the newly selected configuration', a
   await choosePreset(page, 'preset-b')
   await fromMessageMenu(page, 'assistant', '重试')
   await expect.poll(() => api.requests.length).toBe(2)
-  expect(api.requests[1].forwardedProps).toMatchObject({
-    agent: 'preset-b',
+  expect(api.requests[1]!.body.agent).toMatchObject({
+    preset_id: 'preset-b',
     model: 'model-b',
     thinking: 'high',
   })
@@ -649,12 +664,12 @@ test('explicit empty server defaults are not replaced with all registry tools', 
   page,
 }) => {
   const api = await installAgentApi(page)
-  api.defaults.tools = []
+  api.defaults.tool_groups = []
   await page.goto('/chat/c/tree-a')
   await ready(page)
   await expect(await capsTile(page)).toHaveText('0 项已开')
   await send(page)
-  expect(api.requests[0].forwardedProps.agent_config.tools).toEqual([])
+  expect(api.requests[0]!.body.agent.inline.tools).toEqual([])
 })
 
 test('Chat changes to model and thinking survive returning to Agent with its original tools', async ({
@@ -666,21 +681,19 @@ test('Chat changes to model and thinking survive returning to Agent with its ori
   await chooseModel(page, 'model-b')
   await chooseThinking(page, 'medium')
   await send(page, 'chat settings')
-  expect(api.requests[0].forwardedProps).toEqual({
-    mode: 'chat',
+  expect(api.requests[0]!.body.agent).toEqual({
     model: 'model-b',
     thinking: 'medium',
     system_prompt: 'write clearly',
   })
   await switchTo(page, 'Agent')
   await send(page, 'agent settings')
-  expect(api.requests[1].forwardedProps).toMatchObject({
-    mode: 'agent',
+  expect(api.requests[1]!.body.agent).toMatchObject({
     model: 'model-b',
-    agent: 'preset-a',
-    agent_config: { tools: ['web'], skills: ['writing'] },
+    preset_id: 'preset-a',
+    inline: { tools: ['web'], skills: ['writing'] },
   })
-  expect(api.requests[1].forwardedProps.thinking).toBe('medium')
+  expect(api.requests[1]!.body.agent.thinking).toBe('medium')
 })
 
 test('editing while configuration becomes invalid retains the edit until repaired', async ({
@@ -699,7 +712,7 @@ test('editing while configuration becomes invalid retains the edit until repaire
   await chooseModel(page, 'model-a')
   await page.getByRole('button', { name: '确认编辑', exact: true }).click()
   await expect.poll(() => api.requests.length).toBe(1)
-  expect(api.requests[0].messages[0].content[0].text).toBe('keep edited question')
+  expect(api.requests[0]!.body.message).toEqual({ content: 'keep edited question' })
 })
 
 test('switching conversations before delayed defaults arrive initializes the new session correctly', async ({
@@ -718,8 +731,8 @@ test('switching conversations before delayed defaults arrive initializes the new
   await expect(await capsTile(page)).toHaveText('2 项已开')
   await send(page)
   // The run goes to the entry opened: Conversation B's branch.
-  expect(api.requests[0].sessionId).toBe('tree-b')
-  expect(api.requests[0].forwardedProps.agent_config.tools).toEqual(defaults.tools)
+  expect(api.requests[0]!.path).toBe('/branches/tree-b/messages')
+  expect(api.requests[0]!.body.agent.inline.tools).toEqual(defaults.tool_groups)
 })
 
 test('new conversations open the last chosen preset across refresh; the temporary Agent keeps its own model', async ({
@@ -753,11 +766,10 @@ test('reopening a conversation continues with the preset and model of its last r
   await selectConversation(page, 'Conversation A')
   await expect(page.getByTestId('responder-label')).toHaveText('Coder')
   await send(page, 'again')
-  expect(api.requests[1].forwardedProps).toMatchObject({
-    mode: 'agent',
-    agent: 'preset-b',
+  expect(api.requests[1]!.body.agent).toMatchObject({
+    preset_id: 'preset-b',
     model: 'model-a',
-    agent_config: { tools: ['runner'] },
+    inline: { tools: ['runner'] },
   })
 })
 
@@ -765,16 +777,20 @@ test('a long model name truncates on narrow screens; the chevron stays inside th
   page,
 }) => {
   await installAgentApi(page)
-  await page.route('**/api/v1/models', (route) =>
+  await page.route('**/api/models', (route) =>
     route.fulfill({
       json: ['a', 'b'].map((s, position) => ({
         id: `model-${s}`,
+        key: `model-${s}`,
         name: `DeepSeek V4.1 Flash Thinking ${s.toUpperCase()}`,
         description: '',
         position,
-        provider_priority_enabled: false,
-        created_at: '2026-01-01T00:00:00Z',
-        updated_at: '2026-01-01T00:00:00Z',
+        version: 1,
+        priority: { enabled: false },
+        thinking_levels:
+          s === 'a'
+            ? ['off', 'low', 'medium', 'high', 'xhigh', 'max']
+            : ['off', 'low', 'medium', 'high'],
       })),
     })
   )
@@ -869,7 +885,7 @@ test('the thinking slider: drag across notches, sparks, each model its own notch
   await page.keyboard.press('Escape')
   await send(page)
   // The choice is what is sent; the backend moves it to the level the channel takes.
-  expect(api.requests[0].forwardedProps.thinking).toBe('high')
+  expect(api.requests[0]!.body.agent.thinking).toBe('high')
   expect(api.unexpected.filter((r) => r.endsWith('/thinking'))).toEqual([])
 })
 
@@ -985,8 +1001,10 @@ test('the thinking card stands centred over its button, unless the screen edge i
 test('a drag on a model whose thinking cannot be adjusted selects nothing either', async ({
   page,
 }) => {
-  const api = await start(page)
+  const api = await installAgentApi(page)
   api.thinkingLevels['model-b'] = []
+  await page.goto('/chat/c/tree-a')
+  await ready(page)
   await chooseModel(page, 'model-b')
   await thinkingButton(page).click()
   const slider = page.getByTestId('thinking-slider')

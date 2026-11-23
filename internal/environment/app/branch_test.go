@@ -200,3 +200,62 @@ func TestSessionMachine(t *testing.T) {
 		t.Fatalf("Get on another's branch = %v", err)
 	}
 }
+
+func TestGetBranchEnvFiltersRevokedReassignedAndMissingMounts(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
+		t.Fatal(err)
+	}
+	get := NewGetBranchEnv(Repos{Branches: h.branches}, h.machines)
+	got, err := get.Do(ctx, me, root)
+	if err != nil || len(got.Mounts) != 1 || got.Mounts[0].Machine != laptop {
+		t.Fatalf("active mount = %+v, %v", got, err)
+	}
+
+	// Revoked machine is filtered out of Mounts.
+	h.machines[laptop] = domain.MachineInfo{Machine: laptop, Owner: owner, Revoked: true}
+	got, err = get.Do(ctx, me, root)
+	if err != nil || len(got.Mounts) != 0 {
+		t.Fatalf("revoked mount = %+v, %v; want empty Mounts", got, err)
+	}
+
+	// Reassigned machine is filtered out of Mounts.
+	h.machines[laptop] = domain.MachineInfo{Machine: laptop, Owner: "o2"}
+	got, err = get.Do(ctx, me, root)
+	if err != nil || len(got.Mounts) != 0 {
+		t.Fatalf("reassigned mount = %+v, %v; want empty Mounts", got, err)
+	}
+
+	// Deleted/unknown machine is filtered out of Mounts.
+	delete(h.machines, laptop)
+	got, err = get.Do(ctx, me, root)
+	if err != nil || len(got.Mounts) != 0 {
+		t.Fatalf("missing mount = %+v, %v; want empty Mounts", got, err)
+	}
+}
+
+func TestDetachMountClearIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	if err := h.apply.Do(ctx, h.settle(root, laptop)); err != nil {
+		t.Fatal(err)
+	}
+	detach := NewDetachMount(Repos{Branches: h.branches})
+	if err := detach.Clear(ctx, me, root); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.branches.snap(t, root); len(s.Mounts) != 0 || s.Focus.Machine != laptop {
+		t.Fatalf("after clear = %+v; want unmounted with focus kept", s)
+	}
+	saves := h.branches.saves
+	if err := detach.Clear(ctx, me, root); err != nil || h.branches.saves != saves {
+		t.Fatalf("second clear = %v, saves %d -> %d; want no-op", err, saves, h.branches.saves)
+	}
+	if err := detach.Clear(ctx, kernel.Principal{Owner: "o2"}, root); !errors.Is(err, domain.ErrForeignOwner) {
+		t.Fatalf("foreign clear = %v, want ErrForeignOwner", err)
+	}
+	if err := detach.Clear(ctx, me, "missing"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing branch clear = %v, want ErrNotFound", err)
+	}
+}

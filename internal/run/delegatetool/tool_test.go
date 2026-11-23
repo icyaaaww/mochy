@@ -40,26 +40,37 @@ func TestCopyMatchesBaseline(t *testing.T) {
 		t.Fatalf("Agent %s params\n%s\nwant\n%s", info.Name, g, w)
 	}
 	for _, s := range []string{"Delegate a self-contained task to a sub-agent.", "Sub-agents nest at most 3 levels deep.",
-		"\n\nA task receipt means running, not success."} {
+		"saved agents listed in the conversation context.", "\n\nA task receipt means running, not success."} {
 		if !strings.Contains(info.Desc, s) {
 			t.Fatalf("description lacks %q", s)
 		}
 	}
-	if strings.Contains(info.Desc, "Saved agents") {
-		t.Fatal("the registered tool lists no saved agents")
+	if strings.Contains(info.Desc, "Saved agents") || strings.Contains(info.Desc, "listed below") {
+		t.Fatal("the static tool description must not list saved agents")
 	}
 }
 
-// Old TestAgentToolDescriptionListsDescribedPresets: a run's description
-// lists the saved agents frozen in its selection.
-func TestDescriptionListsTheRunsPresets(t *testing.T) {
-	sel := tool.Selection{Presets: []tool.Preset{{ID: "agent_explore", Name: "explore", Description: "Read-only codebase search"}}}
-	info, err := Tool{}.For(sel).Info(context.Background())
+// Tool.Info produces a static, deterministic CAS snapshot without dynamic
+// preset listings.
+func TestSnapshotIsStatic(t *testing.T) {
+	info1, err := Tool{}.Info(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(info.Desc, "\n\nSaved agents (agent_id: name: description):\n- agent_explore: explore: Read-only codebase search") {
-		t.Fatalf("description:\n%s", info.Desc)
+	info2, err := Tool{}.Info(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, err := toolrt.SnapshotOf(info1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := toolrt.SnapshotOf(info2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1.Hash == "" || s1.Hash != s2.Hash {
+		t.Fatalf("snapshots differed: %q vs %q", s1.Hash, s2.Hash)
 	}
 }
 

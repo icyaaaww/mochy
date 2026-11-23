@@ -153,7 +153,7 @@ func askLifecycle(t *testing.T, dsn string) {
 
 	// A send-now on the parked run replaces the second question with the
 	// message, and the run finishes with that message.
-	b.call(http.MethodPost, "/branches/"+adm.Branch+"/send-now",
+	b.call(http.MethodPost, "/api/branches/"+adm.Branch+"/send-now",
 		message(preset, "never mind, use SQLite"), http.StatusAccepted, nil)
 	es = append(es, next.toEnd(t)...)
 	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "used the new request" {

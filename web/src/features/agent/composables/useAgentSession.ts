@@ -11,6 +11,7 @@ import {
   type RememberedSelection,
 } from '../rememberedSelection'
 import type { Model } from '@/features/chat/composables/useModelManagement'
+import { findModelByRef } from '@/shared/lib/modelRef'
 import { readThinking } from '../thinking'
 
 export const TEMPORARY_ID = 'temporary'
@@ -29,7 +30,10 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
  * conversation starts on when none is remembered (the first that can send now). There is
  * no default model: a saved Agent names its own.
  */
-export function useAgentSession(models: Ref<Model[]>, firstUsable: () => string) {
+export function useAgentSession(
+  models: Readonly<Ref<(Model & { catalogId?: string })[]>>,
+  firstUsable: () => string
+) {
   const management = useAgentManagement()
   const store = useAgentStore()
   const ready = ref(false)
@@ -39,6 +43,9 @@ export function useAgentSession(models: Ref<Model[]>, firstUsable: () => string)
   const activeId = ref(TEMPORARY_ID)
   let sessionVersion = 0
   let remembered: RememberedSelection = readRememberedSelection()
+  // A model ref from history or saved config may be a canonical key or server catalogId (mdl_...).
+  const resolveModelKey = (id: string | undefined): string | undefined =>
+    findModelByRef(models.value, id)?.id
   // The remembered model while the list still has it, else the first that can send.
   const startingModel = () => findRememberedModel(remembered, models.value)?.id || firstUsable()
   const defaultDraft = (): DraftConfig => ({
@@ -131,6 +138,7 @@ export function useAgentSession(models: Ref<Model[]>, firstUsable: () => string)
     () => {
       if (quiet) return
       touched = true
+      pendingModel = undefined
       remember()
     },
     { deep: true, flush: 'sync' }
@@ -153,11 +161,22 @@ export function useAgentSession(models: Ref<Model[]>, firstUsable: () => string)
   }
   // A remembered preset can be chosen once the presets have loaded.
   let pendingAgent: string | undefined
+  // A resumed conversation's model (key or catalogId) may wait for the catalog to load.
+  let pendingModel: string | undefined
   function applyPending() {
     const id = pendingAgent
     if (!id || touched || !store.agents.some((a) => a.id === id)) return
     pendingAgent = undefined
     quietly(() => select(id))
+  }
+  function applyPendingModel() {
+    if (!pendingModel || touched) return
+    const key = resolveModelKey(pendingModel)
+    if (!key) return
+    pendingModel = undefined
+    quietly(() => {
+      draft.value.model = key
+    })
   }
   watch(() => store.agents, applyPending)
   watch(
@@ -165,6 +184,7 @@ export function useAgentSession(models: Ref<Model[]>, firstUsable: () => string)
     () => {
       if (JSON.stringify(copies.value[TEMPORARY_ID]) === untouchedTemporary)
         quietly(() => setTemporary(startingTemporary()))
+      applyPendingModel()
     },
     { deep: true }
   )
@@ -186,6 +206,7 @@ export function useAgentSession(models: Ref<Model[]>, firstUsable: () => string)
     sessionVersion++
     remembered = readRememberedSelection()
     touched = false
+    pendingModel = undefined
     quietly(() => {
       copies.value = clone(remembered.copies)
       setTemporary(startingTemporary())
@@ -200,12 +221,14 @@ export function useAgentSession(models: Ref<Model[]>, firstUsable: () => string)
   // next one.
   function resume(last: { mode: WorkMode; agent?: string; model?: string }) {
     pendingAgent = undefined
+    pendingModel = undefined
     if (touched) return
     quietly(() => {
       mode.value = last.mode
       select(store.agents.some((a) => a.id === last.agent) ? last.agent! : TEMPORARY_ID)
-      if (last.model && models.value.some((m) => m.id === last.model))
-        draft.value.model = last.model
+      const key = resolveModelKey(last.model)
+      if (key) draft.value.model = key
+      else if (last.model) pendingModel = last.model
     })
   }
   async function save(name: string, update: boolean) {

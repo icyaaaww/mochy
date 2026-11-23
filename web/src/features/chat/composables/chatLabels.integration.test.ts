@@ -4,7 +4,8 @@ import { mapSessionMessages } from '../mappers/sessionMappers'
 import { conversationLabels } from '../utils/conversationLabels'
 import { conversationDisplayMessages } from '../utils/conversationDisplayMessages'
 import type { Message } from '../types'
-import type { AgUiEvent, SessionMessage } from '@/shared/types'
+import type { AgUiEvent, NativeMessageRow } from '@/shared/types'
+import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 const base = new Date('2026-11-16T10:00:00').getTime()
 const minute = 60_000
@@ -57,34 +58,33 @@ describe('live, replay and history label parity', () => {
         previousContentAt: base + minute,
       },
     ]
-    const history: SessionMessage[] = [
-      {
+    const history: NativeMessageRow[] = [
+      nativeRow({
+        no: 1,
         role: 'assistant',
-        content: 'checking',
-        model: 'model',
-        tool_calls: [{ id: 'call', function: { name: 'read', arguments: '{}' } }],
-        extra: {
-          _message_uid: 'a',
-          _reply_run: 'r',
-          _content_timing: {
-            body: { start: base, end: base },
-            tools: { call: { start: base + minute, end: base + minute, previous: base } },
-          },
+        id: 'a',
+        origin: { run: 'r', model: 'model' },
+        parts: [
+          { t: 'text', text: 'checking' },
+          { t: 'tool_call', call: 'call', name: 'read', args: '{}' },
+        ],
+        timing: {
+          body: { start: base, end: base },
+          tools: { call: { start: base + minute, end: base + minute, previous: base } },
         },
-      },
-      { role: 'tool', tool_call_id: 'call', content: 'done' },
-      {
+      }),
+      nativeToolResultRow('call', 'done', { no: 2, parent_no: 1 }),
+      nativeRow({
+        no: 3,
+        parent_no: 2,
         role: 'assistant',
-        content: 'finished',
-        model: 'model',
-        extra: {
-          _message_uid: 'b',
-          _reply_run: 'r',
-          _content_timing: {
-            body: { start: base + 20 * minute, end: base + 20 * minute, previous: base + minute },
-          },
+        id: 'b',
+        text: 'finished',
+        origin: { run: 'r', model: 'model' },
+        timing: {
+          body: { start: base + 20 * minute, end: base + 20 * minute, previous: base + minute },
         },
-      },
+      }),
     ]
     const first = live(events)
     expect(view(first.rows)).toEqual(view(mapSessionMessages(history, 'c')))
@@ -110,22 +110,22 @@ describe('live, replay and history label parity', () => {
         previousContentAt: base,
       },
     ]
-    const stored = (content: string, end: number): SessionMessage[] => [
-      {
+    const stored = (content: string, end: number): NativeMessageRow[] => [
+      nativeRow({
+        no: 1,
         role: 'assistant',
-        content,
-        reasoning_content: 'thinking',
-        model: 'model',
-        tool_calls: [{ id: 'call', function: { name: 'read', arguments: '' } }],
-        extra: {
-          _message_uid: 'a',
-          _reply_run: 'r',
-          _content_timing: {
-            body: { start: base, end },
-            tools: { call: { start: base + 20 * minute, end: base + 20 * minute, previous: base } },
-          },
+        id: 'a',
+        origin: { run: 'r', model: 'model' },
+        parts: [
+          { t: 'reasoning', text: 'thinking' },
+          ...(content ? [{ t: 'text' as const, text: content }] : []),
+          { t: 'tool_call', call: 'call', name: 'read', args: '' },
+        ],
+        timing: {
+          body: { start: base, end },
+          tools: { call: { start: base + 20 * minute, end: base + 20 * minute, previous: base } },
         },
-      },
+      }),
     ]
     const first = live(events)
     expect(first.rows).toHaveLength(2)
@@ -177,7 +177,7 @@ describe('live, replay and history label parity', () => {
           type: 'CUSTOM',
           name: 'inbox_delivered',
           value: {
-            inbox_id: 1,
+            seq: 1,
             kind: 'task_notification',
             message_id: 'notice',
             content_at: base + 20 * minute,

@@ -68,16 +68,16 @@ func (stubBackend) Fetch(_ context.Context, r web.FetchRequest) (web.FetchRespon
 	return web.FetchResponse{FinalURL: r.URL, Status: 200, ContentType: "text/markdown", Body: []byte("hosted page")}, nil
 }
 
-// A search backend the binary chose registers WebSearch and is reported
-// as web_search; without one neither is (checkTools, TestAssembleServer).
-// A hosted fetcher serves WebFetch; without one the direct fetcher does.
+// A search backend the binary chose is reported as web_search; without one
+// it is not. WebSearch is registered either way (checkTools). A hosted
+// fetcher serves WebFetch; without one the direct fetcher does.
 func TestWebBackendWired(t *testing.T) {
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
 		for _, b := range []*stubBackend{nil, {}} {
 			opt := Options{}
 			if b != nil {
-				opt.Search, opt.Fetch = b, b
+				opt.Web = toolsapp.Deployment{SearchName: "stub", Search: b, FetchName: "stub", Fetch: b}
 			}
 			rt, err := New(catalog(nil), nil, &keyStore{}, opt).Assemble(t.Context(), plan, db, booting)
 			if err != nil {
@@ -93,8 +93,8 @@ func TestWebBackendWired(t *testing.T) {
 				t.Fatal(err)
 			}
 			registered := slices.ContainsFunc(s.Tools.ListTools(), func(e toolsapp.ToolEntry) bool { return e.Name == toolsapp.ToolWebSearch })
-			if registered != (b != nil) {
-				t.Errorf("backend %v: WebSearch registered %v", b, registered)
+			if !registered {
+				t.Errorf("backend %v: WebSearch not registered", b)
 			}
 			// The direct fetcher cannot resolve example.invalid; the
 			// hosted one answers for it.

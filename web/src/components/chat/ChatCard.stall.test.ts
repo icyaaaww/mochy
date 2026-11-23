@@ -142,7 +142,7 @@ describe('停顿提示：出现', () => {
       type: 'CUSTOM',
       name: 'inbox_delivered',
       value: {
-        inbox_id: 7,
+        seq: 7,
         kind: 'task_notification',
         message_id: 'notice-7',
         message: { role: 'user', content: '<task-notification>任务已完成</task-notification>' },

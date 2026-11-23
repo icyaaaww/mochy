@@ -25,9 +25,13 @@ vi.mock('@/features/chat/api/chatApi', () => ({
 }))
 
 const fetchSessionMachine = vi.hoisted(() => vi.fn())
+const fetchDefaultMachine = vi.hoisted(() => vi.fn())
+const putDefaultMachine = vi.hoisted(() => vi.fn())
 vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/machines/api/machineApi')>()),
   fetchSessionMachine,
+  fetchDefaultMachine,
+  putDefaultMachine,
 }))
 
 import { useChat } from './useChat'
@@ -41,6 +45,8 @@ describe('useChat machine mount', () => {
   beforeEach(() => {
     runs.length = 0
     setActivePinia(createPinia())
+    fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: true })
+    putDefaultMachine.mockImplementation(async (machineId: string) => machineId)
     // The app shell wires these in main.ts; chat itself never imports machines.
     unregister = registerMachineMountHooks(createMachineMountHooks())
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -51,18 +57,18 @@ describe('useChat machine mount', () => {
     localStorage.clear()
   })
 
-  it('omits machineId for a new conversation with no machine selected', async () => {
+  it('omits machineId for a new conversation while the owner has no default machine', async () => {
     const { createConversation, sendMessage } = useChat()
     createConversation()
     await sendMessage('hi')
     expect(hasMachineId(runs[0])).toBe(false)
   })
 
-  it('sends the machine for a new conversation, then omits it once unchanged', async () => {
+  it('sends the owner’s default machine for a new conversation, then omits it once unchanged', async () => {
     const { createConversation, sendMessage, activeConversationId } = useChat()
     const machines = useMachineStore()
     createConversation()
-    machines.selectMount(activeConversationId.value as string, 'm-1')
+    await machines.chooseDefault('m-1')
 
     await sendMessage('first')
     expect(runs[0]?.machineId).toBe('m-1')
@@ -72,6 +78,36 @@ describe('useChat machine mount', () => {
 
     await sendMessage('second')
     expect(hasMachineId(runs[1])).toBe(false)
+  })
+
+  it('sends nothing for a new conversation once the default is cleared', async () => {
+    const { createConversation, sendMessage } = useChat()
+    const machines = useMachineStore()
+    await machines.chooseDefault('m-1')
+    await machines.chooseDefault('')
+    createConversation()
+    await sendMessage('no machine')
+    expect(hasMachineId(runs[0])).toBe(false)
+  })
+
+  it('waits for an in-flight default machine read before the first send on a new conversation', async () => {
+    let resolveDefault!: (v: { machineId: string; hostId: string; sandbox: boolean }) => void
+    fetchDefaultMachine.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDefault = resolve
+        })
+    )
+    const { createConversation, sendMessage } = useChat()
+    const machines = useMachineStore()
+    createConversation()
+    void machines.loadDefault()
+
+    const sending = sendMessage('hi fast')
+    expect(runs).toHaveLength(0)
+    resolveDefault({ machineId: 'm-default', hostId: '', sandbox: true })
+    await sending
+    expect(runs[0]?.machineId).toBe('m-default')
   })
 
   it('omits machineId for a loaded conversation until the user changes it', async () => {

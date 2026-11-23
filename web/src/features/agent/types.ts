@@ -2,6 +2,7 @@ import type { ThinkingLevel } from './thinking'
 
 export interface Agent {
   id: string
+  version?: number
   name: string
   description?: string
   system_prompt: string
@@ -24,6 +25,7 @@ export interface CreateAgentRequest {
 }
 
 export interface UpdateAgentRequest {
+  version?: number
   name: string
   description?: string
   system_prompt: string

@@ -4,28 +4,33 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // Space is the owner's cloud space as the agent's cloud tools and the old
 // frontend's cloud space pages reach it: every call acts as the owner's
 // user, as the old cloud space did on the owner's whole prefix.
 type Space struct {
-	list   *ListSpace
-	browse *BrowseSpace
-	read   *ReadEntry
-	stat   *StatEntry
-	put    *PutEntry
-	del    *DeleteEntry
-	tree   *DeleteTree
-	folder *MakeFolder
-	url    *EntryURL
-	grants *PutGrants
-	attach *UploadAttachment
-	begin  *BeginUpload
+	list    *ListSpace
+	browse  *BrowseSpace
+	read    *ReadEntry
+	stat    *StatEntry
+	put     *PutEntry
+	del     *DeleteEntry
+	tree    *DeleteTree
+	folder  *MakeFolder
+	url     *EntryURL
+	grants  *PutGrants
+	attach  *UploadAttachment
+	tx      txRepos
+	clock   Clock
+	idMu    sync.RWMutex
+	spaceID map[kernel.OwnerID]string
 }
 
 // NewSpace builds Space; grantKey signs the put grants of a server upload
@@ -35,7 +40,8 @@ func NewSpace(t Transactor, bind Binder, b Blobs, c Clock, cfg Config, grantKey 
 		read: NewReadEntry(t, bind, b, cfg), stat: NewStatEntry(t, bind, cfg), put: NewPutEntry(t, bind, b, c, cfg),
 		del: NewDeleteEntry(t, bind, c, cfg), tree: NewDeleteTree(t, bind, c, cfg), folder: NewMakeFolder(t, bind, cfg),
 		url: NewEntryURL(t, bind, b, cfg), grants: NewPutGrants(grantKey, grantTTL, t, bind, b, c, cfg),
-		attach: NewUploadAttachment(t, bind, b, c, cfg), begin: NewBeginUpload(t, bind, b, c, cfg)}
+		attach: NewUploadAttachment(t, bind, b, c, cfg),
+		tx:     txRepos{t, bind}, clock: c, spaceID: map[kernel.OwnerID]string{}}
 }
 
 func userOf(owner kernel.OwnerID) domain.Actor { return domain.Actor{Owner: owner} }
@@ -105,12 +111,6 @@ func (s *Space) PutGranted(ctx context.Context, token, mediaType string, body io
 	return s.grants.Put(ctx, token, mediaType, body)
 }
 
-// Presign reserves a named attachment for the old frontend's presign upload
-// (which carries no size or SHA-256). The blob is committed on first use.
-func (s *Space) Presign(ctx context.Context, owner kernel.OwnerID, dir, name, mediaType string) (Presigned, error) {
-	return s.begin.Named(ctx, owner, dir, name, mediaType)
-}
-
 // Upload stores an upload the old frontend sent through the server, for a
 // chat or for the space alike: the attachment its key names, which a
 // message may cite, and the same bytes at that key's path of the space
@@ -130,3 +130,35 @@ func (s *Space) Upload(ctx context.Context, r UploadRequest) (ObjectMeta, error)
 
 // GrantTTL is how long a put grant lives.
 func (s *Space) GrantTTL() time.Duration { return s.grants.TTL() }
+
+// SpaceID returns owner's persistent cloud space identifier, minting one on
+// first access. Because a space ID is immutable once committed, each Space
+// caches it per owner via tx.OnCommit so subsequent lookups issue zero SQL.
+func (s *Space) SpaceID(ctx context.Context, owner kernel.OwnerID) (string, error) {
+	s.idMu.RLock()
+	id, ok := s.spaceID[owner]
+	s.idMu.RUnlock()
+	if ok {
+		return id, nil
+	}
+	candidate := domain.NewSpaceID()
+	now := s.clock.Now()
+	var committed string
+	err := s.tx.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		got, err := s.tx.b.Bind(ctx, tx).EnsureSpaceID(owner, candidate, now)
+		if err != nil {
+			return err
+		}
+		tx.OnCommit(func() {
+			committed = got
+			s.idMu.Lock()
+			s.spaceID[owner] = got
+			s.idMu.Unlock()
+		})
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return committed, nil
+}

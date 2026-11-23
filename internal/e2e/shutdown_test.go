@@ -97,7 +97,7 @@ func TestDrainSendQueuesForTheNextProcess(t *testing.T) {
 		code, _ := a.do(http.MethodGet, "/readyz", nil)
 		return code == http.StatusServiceUnavailable
 	})
-	code, body := a.do(http.MethodPost, "/trees", message(preset, "late message"))
+	code, body := a.do(http.MethodPost, "/api/trees", message(preset, "late message"))
 	if code != http.StatusAccepted {
 		t.Fatalf("POST during the drain = %d %s, want 202", code, body)
 	}

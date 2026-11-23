@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   confirmPairByToken: vi.fn(),
   fetchSessionMachine: vi.fn(),
   putSessionMachine: vi.fn(),
+  fetchDefaultMachine: vi.fn(),
+  putDefaultMachine: vi.fn(),
 }))
 
 vi.mock('../api/machineApi', async (importOriginal) => ({
@@ -50,6 +52,8 @@ describe('useMachineStore', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '' })
+    api.putDefaultMachine.mockImplementation(async (machineId: string) => machineId)
   })
 
   describe('device list', () => {
@@ -391,7 +395,7 @@ describe('useMachineStore', () => {
         await committing
       })
 
-      it('reverts and explains a 403', async () => {
+      it('reverts and explains a 403 or 404', async () => {
         api.fetchSessionMachine.mockResolvedValueOnce('m-1')
         api.putSessionMachine.mockRejectedValueOnce(createHttpStatusError(403, 'Forbidden'))
         const store = useMachineStore()
@@ -399,6 +403,31 @@ describe('useMachineStore', () => {
         await expect(store.commitMount('t1', 'm-2')).resolves.toBe(false)
         expect(store.mountOf('t1')).toBe('m-1')
         expect(store.mountError('t1')).toBe('无权在本会话使用该设备')
+
+        api.putSessionMachine.mockRejectedValueOnce(
+          createHttpStatusError(404, 'Not Found', {
+            error: 'not_found',
+            message: 'branch or machine not found',
+          })
+        )
+        await expect(store.commitMount('t1', 'm-2')).resolves.toBe(false)
+        expect(store.mountOf('t1')).toBe('m-1')
+        expect(store.mountError('t1')).toBe('无权在本会话使用该设备')
+      })
+
+      it('reverts and explains a 409 machine_revoked conflict', async () => {
+        api.fetchSessionMachine.mockResolvedValueOnce('m-1')
+        api.putSessionMachine.mockRejectedValueOnce(
+          createHttpStatusError(409, 'Conflict', {
+            error: 'machine_revoked',
+            message: 'machine was revoked',
+          })
+        )
+        const store = useMachineStore()
+        await store.loadMount('t1')
+        await expect(store.commitMount('t1', 'm-old')).resolves.toBe(false)
+        expect(store.mountOf('t1')).toBe('m-1')
+        expect(store.mountError('t1')).toBe('该设备已撤销，无法使用')
       })
 
       it('reverts and reports other failures', async () => {
@@ -463,14 +492,6 @@ describe('useMachineStore', () => {
       expect(store.mountOf('t1')).toBe('m-2')
       expect(store.pendingMount('t1')).toBe('m-2')
     })
-
-    it('moves state when a local conversation gets its thread id', () => {
-      const store = useMachineStore()
-      store.selectMount('local_1', 'm-1')
-      store.moveMount('local_1', 't1')
-      expect(store.mountOf('local_1')).toBe('')
-      expect(store.pendingMount('t1')).toBe('m-1')
-    })
   })
 
   describe('createMachineMountHooks', () => {
@@ -479,9 +500,9 @@ describe('useMachineStore', () => {
       const store = useMachineStore()
       store.selectMount('local_1', 'm-1')
       expect(hooks.pendingMount('local_1')).toBe('m-1')
-      hooks.moveMount('local_1', 't1')
-      expect(store.pendingMount('t1')).toBe('m-1')
+      // The run carried it and the entry got its thread id.
       hooks.markSynced('t1', 'm-1')
+      expect(store.mountOf('t1')).toBe('m-1')
       expect(store.pendingMount('t1')).toBeUndefined()
       hooks.applyServerMount('t1', 'm-2')
       expect(store.mountOf('t1')).toBe('m-2')
@@ -500,6 +521,7 @@ describe('useMachineStore', () => {
       await vi.waitFor(() => expect(store.loaded).toBe(true))
       store.showMount('t1')
       expect(api.fetchMachines).toHaveBeenCalledTimes(1)
+      expect(api.fetchDefaultMachine).toHaveBeenCalledTimes(1)
       expect(api.fetchSessionMachine.mock.calls.map((c) => c[0])).toEqual(['t1', 't1'])
     })
 
@@ -512,6 +534,148 @@ describe('useMachineStore', () => {
       expect(api.putSessionMachine).toHaveBeenCalledTimes(1)
       expect(store.mountOf('local_new')).toBe('m-1')
       expect(store.pendingMount('local_new')).toBe('m-1')
+    })
+  })
+
+  describe('choice of where to work', () => {
+    // The places a conversation can work: the host, the paired devices and,
+    // where a sandbox runs, no machine.
+    const read = async (machines: UserMachine[], hostId: string, sandbox: boolean) => {
+      api.fetchMachines.mockResolvedValueOnce(machines)
+      api.fetchDefaultMachine.mockResolvedValueOnce({ machineId: '', hostId, sandbox })
+      const store = useMachineStore()
+      await Promise.all([store.load(), store.loadDefault()])
+      return store
+    }
+
+    it('is none where one place is all there is', async () => {
+      expect((await read([], 'm-host', false)).choosesMount).toBe(false)
+      setActivePinia(createPinia())
+      expect((await read([machine()], '', false)).choosesMount).toBe(false)
+    })
+
+    it('is a choice with two places, a sandbox counting as one', async () => {
+      expect((await read([machine()], '', true)).choosesMount).toBe(true)
+      setActivePinia(createPinia())
+      expect((await read([machine(), machine({ id: 'm-2' })], '', false)).choosesMount).toBe(true)
+      setActivePinia(createPinia())
+      expect((await read([machine()], 'm-host', false)).choosesMount).toBe(true)
+    })
+
+    it('shows nothing until both the devices and the server are read', async () => {
+      api.fetchMachines.mockResolvedValueOnce([machine(), machine({ id: 'm-2' })])
+      const store = useMachineStore()
+      await store.load()
+      expect(store.choosesMount).toBe(false)
+      expect(store.sandbox).toBeNull()
+    })
+  })
+
+  describe('owner default machine', () => {
+    const loadDefault = async (machineId: string, hostId = '') => {
+      api.fetchDefaultMachine.mockResolvedValueOnce({ machineId, hostId })
+      const store = useMachineStore()
+      await store.loadDefault()
+      return store
+    }
+
+    it('reads the default and this server’s host, and a new conversation’s run carries the default', async () => {
+      const store = await loadDefault('m-host', 'm-host')
+      expect(store.defaultMachineId).toBe('m-host')
+      expect(store.hostId).toBe('m-host')
+      expect(store.pendingMount('local_1', true)).toBe('m-host')
+      // Any other conversation keeps its own mount.
+      expect(store.pendingMount('local_1')).toBeUndefined()
+      expect(store.pendingMount('t1')).toBeUndefined()
+    })
+
+    it('carries nothing on a new conversation’s run while there is no default', async () => {
+      const store = await loadDefault('', 'm-host')
+      expect(store.pendingMount('local_1', true)).toBeUndefined()
+    })
+
+    it('names the host and paired devices, offline ones included', async () => {
+      const store = await loadDefault('', 'm-host')
+      store.machines = [machine({ id: 'm-1', name: '', hostname: 'mbp', online: false })]
+      expect(store.machineView('m-host')).toEqual({ name: '本机', online: true })
+      expect(store.machineView('m-1')).toEqual({ name: 'mbp', online: false })
+      expect(store.machineView('m-gone')).toBeUndefined()
+      expect(store.machineView('')).toBeUndefined()
+    })
+
+    it('saves a choice right away, the host and none included', async () => {
+      const store = await loadDefault('m-host', 'm-host')
+      await store.chooseDefault('m-1')
+      expect(api.putDefaultMachine).toHaveBeenLastCalledWith('m-1')
+      expect(store.defaultMachineId).toBe('m-1')
+      await store.chooseDefault('')
+      expect(api.putDefaultMachine).toHaveBeenLastCalledWith('')
+      expect(store.defaultMachineId).toBe('')
+      expect(store.pendingMount('local_1', true)).toBeUndefined()
+      await store.chooseDefault('m-host')
+      expect(api.putDefaultMachine).toHaveBeenLastCalledWith('m-host')
+      expect(store.defaultMachineId).toBe('m-host')
+      expect(api.putSessionMachine).not.toHaveBeenCalled()
+    })
+
+    it('falls back to the last saved default with an error when a save fails', async () => {
+      const store = await loadDefault('m-1')
+      api.putDefaultMachine.mockRejectedValueOnce(createHttpStatusError(403, 'forbidden'))
+      await store.chooseDefault('m-2')
+      expect(store.defaultMachineId).toBe('m-1')
+      expect(store.defaultError).toBe('无权在本会话使用该设备')
+
+      api.putDefaultMachine.mockRejectedValueOnce(
+        createHttpStatusError(404, 'Not Found', { error: 'not_found' })
+      )
+      await store.chooseDefault('m-2')
+      expect(store.defaultMachineId).toBe('m-1')
+      expect(store.defaultError).toBe('无权在本会话使用该设备')
+
+      api.putDefaultMachine.mockRejectedValueOnce(
+        createHttpStatusError(409, 'Conflict', { error: 'machine_revoked' })
+      )
+      await store.chooseDefault('m-old')
+      expect(store.defaultMachineId).toBe('m-1')
+      expect(store.defaultError).toBe('该设备已撤销，无法使用')
+
+      await store.chooseDefault('m-2')
+      expect(store.defaultMachineId).toBe('m-2')
+      expect(store.defaultError).toBe('')
+    })
+
+    it('lets only the latest of overlapping saves decide what is shown', async () => {
+      const store = await loadDefault('m-1')
+      let rejectFirst!: (e: unknown) => void
+      let rejectSecond!: (e: unknown) => void
+      api.putDefaultMachine
+        .mockReturnValueOnce(new Promise((_, reject) => (rejectFirst = reject)))
+        .mockReturnValueOnce(new Promise((_, reject) => (rejectSecond = reject)))
+      const first = store.chooseDefault('m-2')
+      const second = store.chooseDefault('m-3')
+      rejectFirst(createHttpStatusError(500, 'boom'))
+      await first
+      expect(store.defaultMachineId).toBe('m-3')
+      rejectSecond(createHttpStatusError(500, 'boom'))
+      await second
+      expect(store.defaultMachineId).toBe('m-1')
+    })
+
+    it('shows a failed read as an error', async () => {
+      api.fetchDefaultMachine.mockRejectedValueOnce(createHttpStatusError(500, 'boom'))
+      const store = useMachineStore()
+      await store.loadDefault()
+      expect(store.defaultError).toContain('默认电脑读取失败')
+      expect(store.defaultMachineId).toBe('')
+    })
+
+    it('reads the default again after a device is revoked', async () => {
+      const store = await loadDefault('m-1', 'm-host')
+      store.machines = [machine({ id: 'm-1' })]
+      api.revokeMachine.mockResolvedValueOnce(undefined)
+      api.fetchDefaultMachine.mockResolvedValueOnce({ machineId: 'm-host', hostId: 'm-host' })
+      await store.revoke('m-1')
+      await vi.waitFor(() => expect(store.defaultMachineId).toBe('m-host'))
     })
   })
 })

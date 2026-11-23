@@ -12,6 +12,9 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified for Mochy: Stream keeps a usage frame across a read error, and
+ * replies keep their annotations (GetAnnotations); see PATCH.md.
  */
 
 package openai
@@ -781,6 +784,7 @@ func (c *Client) Generate(ctx context.Context, in []*schema.Message, opts ...mod
 		} else if msg.ExtraFields != nil {
 			populateRCFromExtra(msg.ExtraFields, outMsg)
 		}
+		setAnnotations(outMsg, msg.ExtraFields)
 
 		if msg.Audio != nil && (msg.Audio.Data != "" || msg.Audio.Transcript != "") {
 			mimeType, ok := audioFormat2MimeTypes[c.config.Audio.Format]

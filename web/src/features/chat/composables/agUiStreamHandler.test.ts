@@ -715,11 +715,7 @@ describe('createAgUiStreamHandler', () => {
   })
 
   describe('CUSTOM message_usage', () => {
-    const usage = {
-      prompt_tokens: 1200,
-      completion_tokens: 30,
-      prompt_token_details: { cached_tokens: 1000 },
-    }
+    const usage = { input: 1200, output: 30, cache_read: 1000 }
 
     it('lands on the round that ended, also when it opened with a tool call', () => {
       const { handler, messagesMap } = makeHandler()
@@ -741,7 +737,7 @@ describe('createAgUiStreamHandler', () => {
       handler.handleEvent({
         type: 'CUSTOM',
         name: 'message_usage',
-        value: { message_id: 'm2', usage: { ...usage, prompt_tokens: 1300 } },
+        value: { message_id: 'm2', usage: { ...usage, input: 1300 } },
       })
 
       const list = getList(messagesMap, 'conv-1').filter((m) => m.role === 'assistant')
@@ -2813,13 +2809,13 @@ describe('tool_progress custom event', () => {
 })
 
 describe('CUSTOM inbox events', () => {
-  const delivered = (inboxId: number, text: string, kind = 'user_message') => ({
+  const delivered = (seq: number, text: string, kind = 'user_message') => ({
     type: 'CUSTOM' as const,
     name: 'inbox_delivered',
     value: {
-      inbox_id: inboxId,
+      seq,
       kind,
-      message_id: `msg_inbox_${inboxId}`,
+      message_id: `msg_inbox_${seq}`,
       message: { role: 'user', content: text },
     },
   })
@@ -2846,7 +2842,7 @@ describe('CUSTOM inbox events', () => {
     expect(user.id).toBe('msg_inbox_1')
     expect(user.status).toBe('sent')
     expect(onInboxDelivered).toHaveBeenCalledWith(
-      expect.objectContaining({ inbox_id: 1 }),
+      expect.objectContaining({ seq: 1 }),
       expect.objectContaining({ id: 'msg_inbox_1' })
     )
   })
@@ -2888,7 +2884,7 @@ describe('CUSTOM inbox events', () => {
     expect(notice).toMatchObject({ hidden: true, notice: true, continuesRun: true })
     expect(notice!.content).toBe('<system-reminder>done</system-reminder>')
     expect(onInboxDelivered).toHaveBeenCalledWith(
-      expect.objectContaining({ inbox_id: 4 }),
+      expect.objectContaining({ seq: 4 }),
       expect.objectContaining({ id: 'msg_inbox_4' })
     )
   })
@@ -2900,12 +2896,12 @@ describe('CUSTOM inbox events', () => {
     handler.handleEvent({
       type: 'CUSTOM',
       name: 'inbox_withdrawn',
-      value: [{ inbox_id: 5, kind: 'user_message' }, { bogus: true }],
+      value: [{ seq: 5, kind: 'user_message' }, { bogus: true }],
     })
     handler.handleEvent({ type: 'CUSTOM', name: 'inbox_withdrawn', value: [{ nope: 1 }] })
-    handler.handleEvent({ type: 'CUSTOM', name: 'inbox_delivered', value: { inbox_id: 'x' } })
+    handler.handleEvent({ type: 'CUSTOM', name: 'inbox_delivered', value: { seq: 'x' } })
     expect(onInboxWithdrawn).toHaveBeenCalledTimes(1)
-    expect(onInboxWithdrawn).toHaveBeenCalledWith([{ inbox_id: 5, kind: 'user_message' }])
+    expect(onInboxWithdrawn).toHaveBeenCalledWith([{ seq: 5, kind: 'user_message' }])
   })
 })
 
@@ -2947,7 +2943,7 @@ it('delivers typed background receipt and completion through existing live event
     type: 'CUSTOM',
     name: 'inbox_delivered',
     value: {
-      inbox_id: 9,
+      seq: 9,
       kind: 'task_notification',
       message_id: 'inbox_9',
       message: {
@@ -3233,12 +3229,14 @@ describe('ask_user_question custom event', () => {
       expect(handler.findTC('q')!.tc.meta?.askUser).toEqual({ status: 'pending' })
     })
 
+    const settled = (status: string) => ({ status, kind: 'approval', prompt: flat })
+
     it('keeps the prompt when the stream closes', () => {
       const { handler } = makeHandler()
       startQuestion(handler)
       handler.handleEvent(askEvent('pending', { prompt: wirePrompt }))
       handler.closeAllStreaming()
-      expect(handler.findTC('q')!.tc.meta?.askUser).toEqual({ status: 'cancelled', prompt: flat })
+      expect(handler.findTC('q')!.tc.meta?.askUser).toEqual(settled('cancelled'))
     })
 
     it('keeps the prompt in the settled metadata', () => {
@@ -3254,7 +3252,7 @@ describe('ask_user_question custom event', () => {
         },
       })
       handler.handleEvent({ type: 'TOOL_CALL_RESULT', toolCallId: 'q', content: 'denied' })
-      expect(handler.findTC('q')!.tc.meta?.askUser).toEqual({ status: 'timed_out', prompt: flat })
+      expect(handler.findTC('q')!.tc.meta?.askUser).toEqual(settled('timed_out'))
     })
   })
 

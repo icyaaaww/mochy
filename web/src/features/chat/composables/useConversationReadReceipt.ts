@@ -1,11 +1,14 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
+import { getActivePinia } from 'pinia'
 import type { Message } from '../types'
 import type { ConversationActivity } from '@/shared/types'
 import { markRunsRead } from '../api/activityApi'
+import { useChatStore } from '../stores/chatStore'
 
 // Receipt policy belongs to the conversation feature. Renderers supply observations.
 export function useConversationReadReceipt(options: {
   conversationId: Ref<string | null | undefined>
+  treeId?: Ref<string | null | undefined>
   sessionId: Ref<string | undefined>
   activity: Ref<ConversationActivity | undefined>
   arrivedBottom: Ref<boolean>
@@ -16,6 +19,14 @@ export function useConversationReadReceipt(options: {
   bubblesPending: Ref<boolean>
   renderPending: Ref<boolean>
 }) {
+  const resolveTreeId = (conversationId: string): string => {
+    if (options.treeId?.value) return options.treeId.value
+    if (getActivePinia()) {
+      const tree = useChatStore().treeIdOf(conversationId)
+      if (tree) return tree
+    }
+    return conversationId
+  }
   const pendingReads = new Set<string>()
   const acknowledged = new Set<string>()
   const visible = ref(document.visibilityState === 'visible')
@@ -99,10 +110,11 @@ export function useConversationReadReceipt(options: {
       .map((r) => r.run_id)
       .filter((id) => !pendingReads.has(id) && !acknowledged.has(id))
     if (!runIds.length) return
+    const treeId = resolveTreeId(options.conversationId.value)
     const generation = readGeneration
     runIds.forEach((id) => pendingReads.add(id))
     try {
-      await markRunsRead(options.conversationId.value, runIds)
+      await markRunsRead(treeId, runIds)
       if (generation === readGeneration) runIds.forEach((id) => acknowledged.add(id))
     } catch {
       if (!disposed && generation === readGeneration) {

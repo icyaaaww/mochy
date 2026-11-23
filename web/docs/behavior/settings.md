@@ -1,6 +1,6 @@
 # 设置
 
-本篇管设置页里的行为：分区与下钻、保存与离开、渠道、模型、Agent、思考档位梯、设备。设置页作为"目的页"的路由层（复用聊天布局、离开目的页的规则、手机上的滑轨）见 [navigation.md](navigation.md)；聊天输入框里的模型药丸和思考档位控件见 [composer.md](composer.md)。
+本篇管设置页里的行为：分区与下钻、保存与离开、渠道、模型、Agent、思考档位梯、网页搜索、设备。设置页作为"目的页"的路由层（复用聊天布局、离开目的页的规则、手机上的滑轨）见 [navigation.md](navigation.md)；聊天输入框里的模型药丸和思考档位控件见 [composer.md](composer.md)。
 
 ## 依赖的后端行为
 
@@ -13,7 +13,7 @@
 
 ### 设置是主从下钻，地址就是位置
 
-路由是 `/chat/settings/:section?/:sub*`，分区（账户、功能、显示、渠道、模型、Agent、设备、用量）只认 `SETTINGS_SECTIONS`。桌面左列表右详情；地址停在 `/chat/settings` 时右边默认显示账户（开了鉴权）或功能，只是视觉默认，不改写地址、不加历史。旧链接 `/chat/models?tab=…`、`settings/models?tab=…` 跳到对应新分区，其余查询参数保留。
+路由是 `/chat/settings/:section?/:sub*`，分区（账户、功能、显示、渠道、模型、Agent、网页搜索、设备、用量）只认 `SETTINGS_SECTIONS`。桌面左列表右详情；地址停在 `/chat/settings` 时右边默认显示账户（开了鉴权）或功能，只是视觉默认，不改写地址、不加历史。旧链接 `/chat/models?tab=…`、`settings/models?tab=…` 跳到对应新分区，其余查询参数保留。
 
 - 代码：`src/shared/composables/useDestinationNav.ts` 的 `SETTINGS_SECTIONS`、`legacySettingsRedirect`；`src/components/chat/SettingsView.vue` 的 `activeSection`
 - 测试：`src/router/chatRoutes.test.ts`「redirect /chat/models to the section its tab is now, keeping the rest of the query」「redirect an old settings tab link to its own section」；视觉默认分区无测试
@@ -117,7 +117,19 @@ Base URL 加该格式的路径；完整端点填 `{model}`（Gemini 还有 `{met
 - 代码：`src/features/settings/models/thinkingLadder.ts`；`src/features/agent/thinking.ts` 的 `thinkingWithin`
 - 测试：`src/components/settings/models/ThinkingLadderField.test.ts` 全部用例；`src/features/agent/thinking.test.ts` describe「thinkingWithin」
 
-## 5. 设备
+## 5. 网页搜索
+
+### 选择立即保存；当前方式用不到的控件原地禁用；Key 只写
+
+搜索方式三选一：自动（默认）、模型搜索、搜索提供商。模型搜索下选"当前对话的模型"（`model` 为空）或模型列表里的一个（存它的 id），列表和模型设置页同一份目录；搜索提供商下选一家（按服务端给的顺序，不设推荐）并填它的 Key。选择一下就发请求，服务端确认后才移动，失败保持原样并说明；选了搜索提供商但还没选过提供商时，等选了提供商再保存（服务端不收没有提供商的这种方式）。当前方式用不到的控件留在原位、整组禁用，布局不跳。Key 只写：输入框保存后清空，页面只显示"已保存"，"清除"发空串；每家各存一把，切换提供商不丢。部署默认写在方式下面："部署默认：Firecrawl"，或"部署未配置默认提供商，自动方式将使用当前对话模型自带的搜索"。
+
+抓取方式和搜索方式各选各的，同一套做法：自动（默认）、直接抓取、抓取提供商，下面是抓取提供商一组（只列会抓取的几家）。Key 按提供商存，一家一把：在抓取提供商下给 Exa 存了 Key，搜索提供商下的 Exa 也显示"已保存"。部署的抓取默认写在抓取方式下面，没有时写"部署未配置抓取提供商，自动方式将由服务端直接抓取"。
+
+- 依赖的后端行为：`GET`/`PUT /api/tools/web-settings`；`PUT` 总是带全搜索方式、模型、搜索提供商、抓取方式、抓取提供商，`keys` 只列要改的：非空保存（去首尾空白）、空串清除、没列的不动；Key 从不返回。设计见仓库根目录的 `docs/web-search.md` 第 3、4 节和 5.2 节。
+- 代码：`src/components/settings/search/WebSearchSettings.vue`（提供商和 Key 那一组是 `ProviderKeyGroup.vue`，搜索和抓取共用）；`src/features/settings/search/searchSettingsApi.ts`
+- 测试：`src/components/settings/search/WebSearchSettings.test.ts` 全部用例；`src/features/settings/search/searchSettingsApi.test.ts` 全部用例
+
+## 6. 设备
 
 ### 添加设备：一条命令装好并配对，确认后轮询直到新电脑出现
 

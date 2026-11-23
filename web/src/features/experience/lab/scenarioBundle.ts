@@ -10,7 +10,6 @@ import {
 } from '@/shared/experience/types'
 import type { BackgroundTask } from '@/features/chat/composables/backgroundTasks'
 import type { ImageAttachment, Message } from '@/features/chat/types'
-import type { InboxEntry, QueuedMessageResponse, SessionMessage } from '@/shared/types'
 
 // A constructed scenario is written as a client recording: the same events the
 // recorder captures (client_snapshot, api_*, stream_*, ui_action), replayed by
@@ -22,6 +21,57 @@ const ASK_USER_ENGAGED_MS = 30 * 60_000
 const EPOCH = Date.UTC(2026, 9, 1, 2, 0, 0)
 const TREE = 'tree_motion_lab'
 const MODEL = 'deepseek-v4.1-flash'
+
+interface NativeMessagePart {
+  t: 'text' | 'tool_call' | 'tool_result'
+  text?: string
+  call?: string
+  name?: string
+  args?: string
+}
+
+interface NativeMessageRow {
+  no: number
+  parent_no: number
+  branch_id: string
+  created_at: string
+  starts_branch: boolean
+  siblings?: {
+    current: number
+    total: number
+    options: Array<{ no: number; branch_id: string }>
+  }
+  node: {
+    id: string
+    role: 'user' | 'assistant' | 'tool'
+    parts: NativeMessagePart[]
+    origin: { mode: string; model?: string }
+    client_id?: string
+    display?: Record<string, unknown>
+  }
+}
+
+interface ScriptedToolRow {
+  kind: 'call' | 'result'
+  callId: string
+  createdAt: string
+  parentMessageId?: string
+  name?: string
+  args?: string
+  content?: string
+  messageId?: string
+}
+
+interface ScriptedQueueRow {
+  item: string
+  seq: number
+  key: string
+  status: 'queued' | 'delivered' | 'withdrawn'
+  deliver: 'next_call' | 'run_end'
+  content: string
+  queued_at: string
+  message_id?: string
+}
 
 export function createScenarioWriter() {
   const events: RecordingEvent[] = []
@@ -94,34 +144,45 @@ export function createScenarioWriter() {
     push('stream_chunk', undefined, encoder.encode(text), connection)
   const end = (connection: string) => push('stream_end', { error: '' }, undefined, connection)
   // Server state the scripted conversation implies.
-  const sessionPath = (id = TREE) => '/api/v1/sessions/' + id
+  const branchPath = (id = TREE) => '/api/branches/' + id
+  const treePath = (id = TREE) => '/api/trees/' + id
   // A recording opens with the client snapshot: what the client holds at the
   // start, first-screen reads included (client_snapshot.meta.api).
   const firstScreen: Record<string, unknown> = {
-    '/api/v1/sessions/activity': { activities: {} },
-    '/api/v1/models': [
-      { id: MODEL, name: MODEL, position: 0, created_at: iso(0), updated_at: iso(0) },
-    ],
-    '/api/v1/providers': [],
-    '/api/v1/request-formats': { formats: ['openai', 'openai-response'] },
-    '/api/v1/agents': {
+    '/api/capabilities': {
+      form: 'single',
+      identity: 'local',
+      sandboxes: ['docker'],
+      web_search: true,
+      blob_public_url: false,
+      cloud_space: true,
+    },
+    '/api/activity/list': { trees: {} },
+    '/api/models': [{ id: MODEL, key: MODEL, name: MODEL, position: 0, version: 1 }],
+    '/api/channels': [],
+    '/api/channels/official': { channels: [] },
+    '/api/request-formats': { formats: ['openai', 'openairesponses'] },
+    '/api/agents': {
       agents: [],
-      default_model: MODEL,
-      runtime_config_supported: true,
       default_config: {
         model: MODEL,
-        thinking: null,
-        system_prompt: '',
-        tools: ['runner'],
+        model_key: MODEL,
+        thinking: '',
+        instructions: '',
+        tool_groups: ['runner'],
         skills: [],
       },
     },
-    '/api/v1/registry/tools': { tools: ['runner', 'web_search', 'web_fetch'] },
-    '/api/v1/skills': { skills: [] },
-    '/api/v1/machines': { machines: [] },
-    '/api/v1/preferences': {},
-    [sessionPath() + '/machine']: { machine_id: '' },
-    [sessionPath() + '/questions']: { questions: [] },
+    '/api/tools': { tools: [], groups: ['runner', 'web_search', 'web_fetch'] },
+    '/api/skills': { skills: [] },
+    '/api/machines': { machines: [] },
+    '/api/machines/host': { pairing: true, host: null },
+    '/api/environment/default': { machine_id: '', host_id: '', sandbox: true },
+    '/api/memory/settings': { enabled: false },
+    '/api/experience/consent': { enabled: false },
+    '/api/model/settings': { manual_channel_switch: false },
+    [branchPath() + '/environment']: { mounts: [] },
+    [branchPath() + '/questions']: { questions: [] },
   }
   const api: SnapshotExchange[] = Object.entries(firstScreen).map(([url, body]) => ({
     key: requestKey('GET', url),
@@ -132,7 +193,10 @@ export function createScenarioWriter() {
   push('client_snapshot', {
     state: {
       path: `/chat/c/${TREE}`,
-      chat: { conversations: [{ id: TREE, sessionId: TREE, title: '构造场景' }], messages: {} },
+      chat: {
+        conversations: [{ id: TREE, treeId: TREE, sessionId: TREE, title: '构造场景' }],
+        messages: {},
+      },
     },
     api,
     focus: { focused: true, visibility: 'visible' },
@@ -140,115 +204,186 @@ export function createScenarioWriter() {
     version: 'scenario',
   })
   const messages: Message[] = []
-  const toolHistory: SessionMessage[] = []
+  const toolHistory: ScriptedToolRow[] = []
   const toolMetadata = new Map<string, Record<string, unknown>>()
   const tasks: BackgroundTask[] = []
-  const rows: QueuedMessageResponse[] = []
+  const rows: ScriptedQueueRow[] = []
   let running = false
   let runId = 0
+  let currentRunId = ''
+  let pendingRunId: string | undefined
   let version = 0
+  let sseSeq = 0
   let terminal = 'succeeded'
   let runConnections: string[] = []
   let pendingChat: string | undefined
+  let activityInitialized = false
   // The account activity feed: one long-lived stream, as in production.
-  const activity = stream('GET', '/api/v1/sessions/activity/events', true)
-  // Resuming a run reads the run's own stream; with no run the server says 404.
+  const activity = stream('GET', '/api/activity/stream', true)
+  // Resuming a run reads the branch's event stream; with no run the server says 404.
   const idle = () => {
-    const id = stream('GET', sessionPath() + '/events', true, 404)
+    const id = stream('GET', branchPath() + '/events', true, 404)
     chunk(id, JSON.stringify({ error: 'no active run' }))
     end(id)
   }
   idle()
   const latestRun = () =>
-    runId
+    currentRunId
       ? {
-          run_id: 'fixture-run-' + runId,
-          session_id: TREE,
+          run_id: currentRunId,
           status: running ? 'running' : terminal,
           final_message_id: messages.length,
         }
       : undefined
-  const historyOf = (session: string) =>
-    [
-      ...messages.map((m, i) => ({
-        ...m,
-        id: m.dbId ?? i + 1,
-        session,
+  const historyOf = (branch: string, visibleOnly = false): NativeMessageRow[] => {
+    const messageRows: NativeMessageRow[] = messages
+      .filter((m) => !visibleOnly || !m.hidden)
+      .map((m, i) => ({
+        no: m.dbId ?? i + 1,
+        parent_no: i,
+        branch_id: branch,
         created_at: new Date(m.timestamp).toISOString(),
-        extra: { _message_uid: m.id },
-        mode: 'agent',
-        branch: m.branch
+        starts_branch: false,
+        ...(m.branch
           ? {
-              ...m.branch,
-              current: session.endsWith('mock-branch-b') ? 2 : 1,
-              options: m.branch.options.map((o) => ({
-                message_id: o.messageId,
-                session_id: o.sessionId,
-              })),
+              siblings: {
+                current: branch.endsWith('mock-branch-b') ? 2 : 1,
+                total: m.branch.total,
+                options: m.branch.options.map((o) => ({
+                  no: o.messageId,
+                  branch_id: o.sessionId,
+                })),
+              },
             }
-          : undefined,
-      })),
-      ...toolHistory.map((m) => ({
-        ...m,
-        session: TREE,
-        extra: { ...m.extra, _display: toolMetadata.get(m.tool_call_id ?? '') },
-      })),
-    ]
-      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
-      .map((m, i) => ({ ...m, id: i + 1 }))
+          : {}),
+        node:
+          m.role === 'user'
+            ? {
+                id: `node_user_${i + 1}`,
+                role: 'user',
+                parts: m.content ? [{ t: 'text', text: m.content }] : [],
+                origin: { mode: 'agent' },
+                client_id: m.id,
+              }
+            : {
+                id: m.id,
+                role: 'assistant',
+                parts: m.content ? [{ t: 'text', text: m.content }] : [],
+                origin: { mode: 'agent', model: m.model ?? MODEL },
+              },
+      }))
+    const toolRows: NativeMessageRow[] = visibleOnly
+      ? []
+      : toolHistory.map((item, i) => {
+          if (item.kind === 'call') {
+            return {
+              no: i + 1,
+              parent_no: i,
+              branch_id: branch,
+              created_at: item.createdAt,
+              starts_branch: false,
+              node: {
+                id: item.parentMessageId ?? `node_call_${i + 1}`,
+                role: 'assistant',
+                parts: [
+                  {
+                    t: 'tool_call',
+                    call: item.callId,
+                    name: item.name ?? '',
+                    args: item.args ?? '',
+                  },
+                ],
+                origin: { mode: 'agent', model: MODEL },
+              },
+            }
+          }
+          const display = toolMetadata.get(item.callId)
+          return {
+            no: i + 1,
+            parent_no: i,
+            branch_id: branch,
+            created_at: item.createdAt,
+            starts_branch: false,
+            node: {
+              id: `node_result_${i + 1}`,
+              role: 'tool',
+              parts: [{ t: 'tool_result', call: item.callId, text: item.content ?? '' }],
+              origin: { mode: 'agent' },
+              client_id: item.messageId,
+              ...(display ? { display } : {}),
+            },
+          }
+        })
+    return [...messageRows, ...toolRows]
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map((row, i) => ({ ...row, no: i + 1, parent_no: i }))
+  }
   // Every read the client may make reflects the state at this moment.
   const sync = () => {
-    const run = latestRun()
-    standing('/api/v1/sessions/active', {
-      runs: running
-        ? [{ threadId: TREE, runId: run?.run_id, mode: 'agent', startedAt: iso(0) }]
-        : [],
+    standing(branchPath() + '/messages', {
+      branch_id: TREE,
+      tree_id: TREE,
+      messages: historyOf(TREE),
+      context_start: null,
     })
-    standing(sessionPath(), { messages: historyOf(TREE) })
     if (messages.some((m) => m.branch))
       for (const branch of ['mock-branch-a', 'mock-branch-b'])
-        standing(sessionPath(branch), { messages: historyOf(branch) })
-    standing(sessionPath() + '/tree', {
-      messages: messages
-        .filter((message) => !message.hidden)
-        .map((message, index) => ({
-          id: index + 1,
-          parent_id: index || undefined,
-          session: TREE,
-          role: message.role,
-          content: message.content,
-          model: message.model,
-          created_at: new Date(message.timestamp).toISOString(),
-        })),
+        standing(branchPath(branch) + '/messages', {
+          branch_id: branch,
+          tree_id: TREE,
+          messages: historyOf(branch),
+          context_start: null,
+        })
+    standing(treePath() + '/messages', {
+      tree_id: TREE,
+      branches: [{ branch_id: TREE, messages: historyOf(TREE, true) }],
     })
-    standing(sessionPath() + '/tasks', { tasks })
-    standing(sessionPath() + '/inbox', { items: rows })
+    standing(treePath() + '/tasks', { tasks })
+    standing(branchPath() + '/inbox', {
+      items: rows.map((row) => ({
+        item: row.item,
+        branch: TREE,
+        seq: row.seq,
+        deliver: row.deliver,
+        status: row.status,
+        key: row.key,
+        ...(row.message_id ? { message_id: row.message_id } : {}),
+        message: { text: row.content },
+        queued_at: row.queued_at,
+      })),
+    })
   }
   const touch = () => {
     const run = latestRun()
     const value = {
-      activities: {
+      trees: {
         [TREE]: {
           version: ++version,
           branches: [
             {
-              session_id: TREE,
+              branch_id: TREE,
               tree_id: TREE,
               title: '构造场景',
               last_message: '',
               pinned: false,
+              created_at: iso(0),
               updated_at: iso(0),
+              status: running ? 'active' : 'idle',
+              responders: [{ mode: 'agent', model: MODEL }],
               running,
+              has_unread: false,
+              read_up_to: 0,
               latest_run: run,
               active_run: running ? run : undefined,
-              has_unread: false,
               unread_runs: [],
             },
           ],
         },
       },
     }
-    chunk(activity, 'event: activity\ndata: ' + JSON.stringify(value) + '\n\n')
+    const eventName = activityInitialized ? 'trees' : 'snapshot'
+    activityInitialized = true
+    chunk(activity, `event: ${eventName}\ndata: ${JSON.stringify(value)}\n\n`)
     sync()
   }
   const closeRun = () => {
@@ -261,33 +396,24 @@ export function createScenarioWriter() {
   const emit = (event: Record<string, unknown>) => {
     if (event.type === 'TOOL_CALL_START')
       toolHistory.push({
-        role: 'assistant',
-        content: '',
-        model: MODEL,
-        mode: 'agent',
-        created_at: iso(),
-        extra: { _message_uid: event.parentMessageId },
-        tool_calls: [
-          {
-            id: String(event.toolCallId),
-            type: 'function',
-            function: { name: String(event.toolCallName), arguments: '' },
-          },
-        ],
+        kind: 'call',
+        callId: String(event.toolCallId),
+        name: String(event.toolCallName),
+        args: '',
+        parentMessageId: String(event.parentMessageId ?? uid('tool-message')),
+        createdAt: iso(),
       })
     if (event.type === 'TOOL_CALL_ARGS') {
-      const call = toolHistory
-        .flatMap((m) => m.tool_calls ?? [])
-        .find((c) => c.id === event.toolCallId)
-      if (call) call.function.arguments += String(event.delta ?? '')
+      const call = toolHistory.find((m) => m.kind === 'call' && m.callId === event.toolCallId)
+      if (call) call.args = (call.args ?? '') + String(event.delta ?? '')
     }
     if (event.type === 'TOOL_CALL_RESULT')
       toolHistory.push({
-        role: 'tool',
+        kind: 'result',
+        callId: String(event.toolCallId),
         content: String(event.content ?? ''),
-        tool_call_id: String(event.toolCallId),
-        created_at: iso(),
-        extra: { _message_uid: event.messageId ?? uid('result') },
+        messageId: String(event.messageId ?? uid('result')),
+        createdAt: iso(),
       })
     if (event.type === 'CUSTOM' && event.name === 'tool_result_metadata') {
       const value = event.value as Record<string, unknown>
@@ -307,7 +433,7 @@ export function createScenarioWriter() {
       const message = messages.find((x) => x.id === event.messageId)
       if (message) message.content += String(event.delta ?? '')
     }
-    const data = 'id: ' + ++version + '\ndata: ' + JSON.stringify(event) + '\n\n'
+    const data = `id: 1.${++sseSeq}\ndata: ${JSON.stringify(event)}\n\n`
     for (const id of runConnections) chunk(id, data)
     if (event.type === 'RUN_ERROR') {
       terminal = event.code === 'cancelled' ? 'cancelled' : 'failed'
@@ -332,10 +458,19 @@ export function createScenarioWriter() {
     undefined,
     'agent',
   ]
-  // The user sends through the real composer path; idle, that opens a run.
+  // The user sends through the real composer path; idle, that admits a run via
+  // POST /api/branches/{id}/messages (202) and opens GET /api/branches/{id}/events.
   const user = (content: string, attachments?: ImageAttachment[]) => {
     action('sendMessage', sendArgs(content, attachments))
-    pendingChat = stream('POST', '/api/v1/chat')
+    const nextRun = 'fixture-run-' + ++runId
+    pendingRunId = nextRun
+    exchange(
+      'POST',
+      branchPath() + '/messages',
+      { run: nextRun, exec: 'fixture-exec-' + runId, tree: TREE, branch: TREE, queued: false },
+      { status: 202 }
+    )
+    pendingChat = stream('GET', branchPath() + '/events?run=' + encodeURIComponent(nextRun))
     messages.push({
       id: uid('user'),
       conversationId: TREE,
@@ -348,83 +483,115 @@ export function createScenarioWriter() {
   const start = () => {
     running = true
     terminal = 'succeeded'
-    runId++
+    currentRunId = pendingRunId ?? 'fixture-run-' + ++runId
+    pendingRunId = undefined
+    sseSeq = 0
     runConnections = [
       ...(pendingChat ? [pendingChat] : []),
-      stream('GET', sessionPath() + '/events', true),
+      stream('GET', branchPath() + '/events', true),
     ]
     pendingChat = undefined
     emit({
       type: 'RUN_STARTED',
       threadId: TREE,
       sessionId: TREE,
-      runId: 'fixture-run-' + runId,
+      runId: currentRunId,
+      execId: 'fixture-exec-' + runId,
       mode: 'agent',
+      model: MODEL,
+      startedAt: iso(),
+      protocolVersion: '2.0',
     })
     touch()
   }
   const finish = () => {
-    emit({ type: 'RUN_FINISHED', threadId: TREE })
+    emit({ type: 'RUN_FINISHED', threadId: TREE, runId: currentRunId })
     closeRun()
   }
   // The user presses stop: the shell's cancel request, then the run's terminal event.
   const cancel = () => {
     action('stopStreaming', [])
-    exchange('POST', sessionPath() + '/cancel', { status: 'cancelled' }, { latency: 80 })
+    exchange('POST', branchPath() + '/cancel', {}, { status: 204, latency: 80 })
     later(100, () => emit({ type: 'RUN_ERROR', code: 'cancelled', message: 'cancelled' }))
   }
-  // A message sent while a run is active is queued in the session inbox. The
-  // client draws its submission id; the recording keeps it (client_value).
+  // A message sent while a run is active is queued in the branch inbox via
+  // POST /api/branches/{id}/messages with queue: true.
   const queue = (content: string) => {
     action('sendMessage', sendArgs(content))
     const submission = 'submission-' + ++counter
     action(CLIENT_VALUE, ['inbox_submission_id', submission])
-    const row: QueuedMessageResponse = {
-      id: ++counter,
-      submission_id: submission,
-      status: 'pending',
+    const seq = ++counter
+    const row: ScriptedQueueRow = {
+      item: 'item-' + seq,
+      seq,
+      key: submission,
+      status: 'queued',
       deliver: 'next_call',
-      message: { role: 'user', content },
+      content,
+      queued_at: iso(),
     }
-    exchange('POST', sessionPath() + '/inbox', row, {
-      // The body the composer posts (useChat buildRunInputContent).
-      body: { role: 'user', content: [{ type: 'text', text: content }], submission_id: submission },
-      latency: 180,
-    })
+    exchange(
+      'POST',
+      branchPath() + '/messages',
+      {
+        tree: TREE,
+        branch: TREE,
+        queued: true,
+        item: row.item,
+        seq: row.seq,
+        deliver: row.deliver,
+        status: row.status,
+        key: row.key,
+        message: { text: row.content },
+        queued_at: row.queued_at,
+      },
+      {
+        status: 202,
+        body: {
+          key: submission,
+          queue: true,
+          deliver: 'next_call',
+          message: { content },
+        },
+        latency: 180,
+      }
+    )
     // Visible to inbox reads only once the client holds the reply.
     later(200, () => {
       rows.push(row)
       sync()
     })
   }
-  const inboxEntry = (row: QueuedMessageResponse, message_id?: string): InboxEntry => ({
-    inbox_id: row.id,
-    submission_id: row.submission_id,
+  const inboxEntry = (row: ScriptedQueueRow) => ({
+    item: row.item,
+    seq: row.seq,
     kind: 'user_message',
-    ...(message_id ? { message_id } : {}),
-    message: row.message,
+    key: row.key,
+    ...(row.message_id ? { message_id: row.message_id } : {}),
+    message: { role: 'user', content: row.content },
   })
   // The person withdraws a queued turn from its row (QueuedTurns).
-  const withdraw = (row: QueuedMessageResponse) => {
-    if (row.status !== 'pending') return
-    action('withdrawQueued', [TREE, 'queued-' + row.submission_id])
+  const withdraw = (row: ScriptedQueueRow) => {
+    if (row.status !== 'queued') return
+    action('withdrawQueued', [TREE, 'queued-' + row.key])
     row.status = 'withdrawn'
-    exchange('DELETE', `${sessionPath()}/inbox/${row.id}`, { ...row }, { latency: 120 })
+    exchange('DELETE', `/api/inbox/${row.item}`, {}, { status: 204, latency: 120 })
     later(120, () => {
-      emit({ type: 'CUSTOM', name: 'inbox_withdrawn', value: { entries: [inboxEntry(row)] } })
+      emit({ type: 'CUSTOM', name: 'inbox_withdrawn', value: [inboxEntry(row)] })
       sync()
     })
   }
-  const deliver = (row: QueuedMessageResponse) => {
-    if (row.status !== 'pending') return
+  const deliver = (row: ScriptedQueueRow) => {
+    if (row.status !== 'queued') return
     row.status = 'delivered'
-    const entry = inboxEntry(row, uid('inbox'))
+    row.message_id = `inbox_${row.seq}`
+    const entry = inboxEntry(row)
     // Delivered input is persisted into the conversation, as the backend does.
     messages.push({
-      id: entry.message_id ?? uid('user'),
+      id: row.message_id,
       conversationId: TREE,
       role: 'user',
-      content: row.message.content,
+      content: row.content,
       timestamp: EPOCH + time,
       status: 'sent',
     })
@@ -437,7 +604,7 @@ export function createScenarioWriter() {
     tasks.push({
       id,
       call_id: callId,
-      run_id: 'fixture-run-' + runId,
+      run_id: currentRunId || 'fixture-run-' + runId,
       tool: name,
       status: 'running',
       created_at: iso(),
@@ -465,7 +632,7 @@ export function createScenarioWriter() {
   // History reload is not a user action: a settled run is announced and the
   // production activity sync reconciles messages exactly as it does online.
   const refresh = () => {
-    runId++
+    currentRunId = 'fixture-run-' + ++runId
     touch()
   }
   const history = (count: number) => {
@@ -508,39 +675,45 @@ export function createScenarioWriter() {
   // AskUserQuestion, as the backend registry answers it: the away clock runs only
   // while nobody watches, the countdown is published only before the user
   // engages, and an unwatched question settles with no answer.
-  const questions = new Map<string, { texts: string[]; engaged: boolean; settled: boolean }>()
+  const questions = new Map<
+    string,
+    { id: string; texts: string[]; engaged: boolean; settled: boolean }
+  >()
   const askEvent = (value: Record<string, unknown>) =>
     emit({ type: 'CUSTOM', name: 'ask_user_question', value })
   const windowOf = (engaged: boolean) => (engaged ? ASK_USER_ENGAGED_MS : ASK_USER_LAB_TIMEOUT_MS)
-  const countdown = (call: string) => ({
+  const countdown = (call: string, qid: string) => ({
+    question_id: qid,
     tool_call_id: call,
     status: 'pending',
     expires_in_ms: ASK_USER_LAB_TIMEOUT_MS,
     timeout_ms: ASK_USER_LAB_TIMEOUT_MS,
   })
   const ask = (call: string, texts: string[]) => {
-    questions.set(call, { texts, engaged: false, settled: false })
+    const qid = 'q-' + call
+    questions.set(call, { id: qid, texts, engaged: false, settled: false })
     // Presence reports are acknowledged; the published state below is the reaction.
-    exchange('POST', `${sessionPath()}/questions/${call}/presence`, {}, { repeat: true })
+    exchange('POST', `/api/questions/${qid}/presence`, {}, { status: 204, repeat: true })
     // The server starts unwatched; this page's first report stops the clock.
-    askEvent(countdown(call))
-    later(40, () => askEvent({ tool_call_id: call, status: 'pending' }))
+    askEvent(countdown(call, qid))
+    later(40, () => askEvent({ question_id: qid, tool_call_id: call, status: 'pending' }))
   }
   const away = (call: string) => {
     action('page_focus', [{ focused: false }])
-    if (!questions.get(call)?.engaged) askEvent(countdown(call))
+    const question = questions.get(call)
+    if (question && !question.engaged) askEvent(countdown(call, question.id))
   }
   const back = (call: string) => {
     action('page_focus', [{ focused: true }])
     const question = questions.get(call)
     if (question && !question.engaged && !question.settled)
-      askEvent({ tool_call_id: call, status: 'pending' })
+      askEvent({ question_id: question.id, tool_call_id: call, status: 'pending' })
   }
   const engage = (call: string) => {
     const question = questions.get(call)
     if (!question || question.engaged) return
     question.engaged = true
-    askEvent({ tool_call_id: call, status: 'pending', engaged: true })
+    askEvent({ question_id: question.id, tool_call_id: call, status: 'pending', engaged: true })
   }
   const settle = (call: string, answers?: Array<{ selected: string[]; other?: string }>) => {
     const question = questions.get(call)
@@ -551,7 +724,7 @@ export function createScenarioWriter() {
       const a = answers?.[i]
       return `"${text}"="${[...(a?.selected ?? []), ...(a?.other ? [a.other] : [])].join(', ')}"`
     })
-    askEvent({ tool_call_id: call, status })
+    askEvent({ question_id: question.id, tool_call_id: call, status })
     emit({
       type: 'CUSTOM',
       name: 'tool_result_metadata',
@@ -570,19 +743,25 @@ export function createScenarioWriter() {
   const click = (selector: string, value?: string) =>
     action('dom_click', [{ selector, ...(value === undefined ? {} : { value }) }])
   const answer = (call: string, answers: Array<{ selected: string[]; other?: string }>) => {
+    const qid = questions.get(call)?.id ?? call
     exchange(
       'POST',
-      `${sessionPath()}/questions/${call}/answer`,
+      `/api/questions/${qid}/answer`,
       { status: 'answered' },
       {
-        body: { answers },
+        body: {
+          selections: answers.map((a) => ({
+            labels: a.selected,
+            ...(a.other ? { other: a.other } : {}),
+          })),
+        },
         latency: 60,
       }
     )
     later(60, () => settle(call, answers))
   }
   // Marking messages read is acknowledged whenever the client reports it.
-  exchange('POST', sessionPath() + '/read', {}, { repeat: true })
+  exchange('POST', '/api/activity/trees/' + TREE + '/ack', {}, { status: 204, repeat: true })
   touch()
 
   return {

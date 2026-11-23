@@ -5,10 +5,14 @@
     <!-- As tall as its button, so the row keeps its height while the button is away. -->
     <div class="flex min-h-7 items-center justify-between gap-4">
       <p class="text-xs text-ink-2">
-        配对后的电脑会出现在环境列表中，仅在你挂载它的会话里供 Agent 使用。
+        {{
+          store.pairing
+            ? '配对后的电脑会出现在环境列表中，仅在你挂载它的会话里供 Agent 使用。'
+            : '本机可以在会话中挂载给 Agent 使用。这里只有本机能连接，不能配对其他电脑。'
+        }}
       </p>
       <button
-        v-if="step === 'idle'"
+        v-if="step === 'idle' && store.pairing"
         type="button"
         class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-ink surface-input hover:bg-fill-1 transition-colors duration-200"
         @click="startPairing"
@@ -113,6 +117,14 @@
                 只有你刚刚在这台电脑上运行了 mochy，才确认添加。确认后，你挂载它的会话里的 Agent
                 可以在这台电脑上运行命令。
               </p>
+              <!-- Without a sandbox the only computer is where commands run by default; said when this one will be it. -->
+              <p
+                v-if="store.loaded && store.sandbox === false && !store.machines.length"
+                class="text-xs text-ink"
+                data-testid="pair-no-sandbox"
+              >
+                这台服务端没有沙箱，Agent 默认在这台电脑上执行命令。
+              </p>
               <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs">
                 <dt class="text-ink-2">主机名</dt>
                 <dd class="text-ink truncate">{{ held.preview.hostname }}</dd>
@@ -194,6 +206,35 @@
     <!-- Device list: rows come and go on the springs; the empty state opens as the
          last row leaves. Both appear as they are once loaded. -->
     <template v-if="store.loaded">
+      <!-- This server's own host: always here, so it is neither renamed nor revoked. -->
+      <div v-if="store.host" class="pt-4" data-testid="host-device">
+        <div class="flex items-center gap-3 rounded-xl p-3">
+          <span
+            class="h-2 w-2 shrink-0 rounded-full"
+            :class="store.host.online ? 'bg-lamp-ok' : 'border border-ink-3'"
+            aria-hidden="true"
+          />
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2">
+              <span class="truncate text-sm font-medium text-ink">{{
+                store.host.name || store.host.hostname
+              }}</span>
+              <span class="shrink-0 rounded-sm bg-fill-1 px-1.5 py-0.5 text-xs text-ink-2"
+                >本机</span
+              >
+              <span
+                class="shrink-0 text-xs"
+                :class="store.host.online ? 'text-primary' : 'text-ink-2'"
+                >{{ store.host.online ? '在线' : '离线' }}</span
+              >
+            </div>
+            <div class="truncate text-xs text-ink-2">
+              {{ platform(store.host.os, store.host.arch) }} · {{ store.host.hostname }}
+            </div>
+          </div>
+        </div>
+      </div>
+
       <MotionList tag="ul" class="pt-4 flex flex-col gap-1" role="list" aria-label="已配对设备">
         <li
           v-for="machine in store.machines"
@@ -314,7 +355,7 @@
       </MotionList>
 
       <!-- Empty -->
-      <Collapse :open="!store.machines.length" lazy>
+      <Collapse :open="!store.machines.length && store.pairing" lazy>
         <div
           data-testid="devices-empty"
           class="py-10 flex flex-col items-center text-center text-ink-2"
@@ -488,7 +529,10 @@ const submitConfirm = async () => {
     const added = store.machines.find((m) => !knownIds.has(m.id))
     if (!added && polls < PAIR_POLL_MAX) return
     cancelPairing()
-    if (added) addedName.value = added.name || added.hostname
+    if (!added) return
+    addedName.value = added.name || added.hostname
+    // A new device can change the effective default (a server's only one).
+    void store.loadDefault()
   }, PAIR_POLL_MS)
 }
 
@@ -528,6 +572,8 @@ const confirmRevoke = async (id: string) => {
 
 onMounted(() => {
   void store.load()
+  void store.loadHost()
+  void store.loadDefault()
 })
 
 onBeforeUnmount(() => {

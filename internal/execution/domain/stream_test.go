@@ -127,3 +127,54 @@ func TestBeginAttemptOnStoppingLeavesClosingToCaller(t *testing.T) {
 	_, err = BeginAttempt(e, h, kernel.LeaseRef{Key: e.FenceKey(), Gen: 2}, 0)
 	wantErr(t, err, ErrAlreadyEnded)
 }
+
+func TestAdvanceRoundsAndRoundCursor(t *testing.T) {
+	chunks := []Chunk{
+		{Seq: 1, Gen: 1, Round: 1, Kind: ChunkGenStart},
+		{Seq: 2, Gen: 1, Round: 1, Kind: ChunkData, Payload: []byte(`{"type":"TEXT_MESSAGE_CONTENT"}`)},
+		{Seq: 3, Gen: 1, Round: 2, Kind: ChunkRound},
+		{Seq: 4, Gen: 1, Round: 2, Kind: ChunkData, Payload: []byte(`{"type":"TEXT_MESSAGE_END"}`)},
+		{Seq: 5, Gen: 1, Round: 3, Kind: ChunkRound},
+		{Seq: 6, Gen: 1, Round: 3, Kind: ChunkData, Payload: []byte(`{"type":"TOOL_CALL_END"}`)},
+	}
+	n := 0
+	for i, c := range chunks {
+		n = AdvanceRounds(n, c)
+		want := []int{0, 0, 1, 2, 2, 3}[i]
+		if n != want {
+			t.Fatalf("after chunk %d (%s round %d): n = %d, want %d", i, c.Kind, c.Round, n, want)
+		}
+	}
+	// Count never decreases on an earlier round replay or reset.
+	if got := AdvanceRounds(n, Chunk{Seq: 1, Gen: 1, Round: 1, Kind: ChunkGenStart}); got != 3 {
+		t.Fatalf("regressed count = %d, want 3", got)
+	}
+
+	// Stream head with LastRound at seq 5 -> RoundStart(6)=5, RoundCursor=(gen 1, offset 4).
+	h := Fold([]Chunk{chunks[0], chunks[2], chunks[4]}, &chunks[5])
+	if got := h.RoundStart(6); got != 5 {
+		t.Fatalf("RoundStart(6) = %d, want 5", got)
+	}
+	if got := h.RoundCursor(); got != (kernel.Cursor{Gen: 1, Offset: 4}) {
+		t.Fatalf("RoundCursor() = %+v, want {Gen:1 Offset:4}", got)
+	}
+	// Earlier show before LastRound falls back to GenStart at seq 1 -> PrimeCursor zero.
+	if got := h.RoundStart(4); got != 1 {
+		t.Fatalf("RoundStart(4) = %d, want 1", got)
+	}
+	if got := h.PrimeCursor(4); got != (kernel.Cursor{}) {
+		t.Fatalf("PrimeCursor(4) = %+v, want zero", got)
+	}
+	// Voided preceding chunk falls back to zero cursor.
+	voided := Fold([]Chunk{
+		{Seq: 1, Gen: 1, Round: 1, Kind: ChunkGenStart},
+		{Seq: 2, Gen: 1, Round: 2, Kind: ChunkRound},
+		{Seq: 4, Gen: 2, Round: 2, Kind: ChunkGenStart},
+	}, &Chunk{Seq: 5, Gen: 2, Round: 2, Kind: ChunkData})
+	if got := voided.RoundStart(6); got != 4 {
+		t.Fatalf("voided RoundStart(6) = %d, want 4", got)
+	}
+	if got := voided.RoundCursor(); got != (kernel.Cursor{}) {
+		t.Fatalf("voided RoundCursor() = %+v, want zero", got)
+	}
+}

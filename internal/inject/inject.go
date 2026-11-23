@@ -1,9 +1,9 @@
-// Package inject lets other contexts add nodes to an agent attempt without
-// run's loop importing them: a contributor implements Contributor and the
-// host registers it with the loop. Every edge points down to this L0
-// package, whatever the contributor's layer: the todo reminder (tools,
-// below run) contributes nodes; memory (above run) gives instructions. The
-// package is owned by run.
+// Package inject lets other contexts contribute nodes or epoch-pinned system
+// fragments to an agent attempt without run's loop importing them: every edge
+// points down to this L0 package, whatever the contributor's layer. The todo
+// reminder (tools, below run) contributes boundary nodes via Contributor;
+// memory (above run) contributes epoch-pinned system fragments via
+// EpochContributor. The package is owned by run.
 package inject
 
 import (
@@ -14,8 +14,8 @@ import (
 )
 
 // Req is the attempt a contribution is asked for. FirstOfRun is true only
-// for the first attempt of a run. Tools names the tools the run's frozen
-// selection shows the model.
+// for the first attempt of a run. Tools names the tools currently active for
+// the run.
 type Req struct {
 	Owner      kernel.OwnerID
 	Tree       kernel.TreeID
@@ -30,21 +30,30 @@ type Req struct {
 	Nodes []wire.Node
 }
 
-// Contributor returns the nodes to inject before the attempt's first model
-// call, or none, as history stores them. It is read-only: the loop
-// appends and records the nodes under its own fence, giving each its id
-// when it has none and the run as its Origin. An error does not fail the attempt: the loop logs
+// Contributor returns the nodes to append at the boundary before a model call,
+// or none, as history stores them. It is read-only: the loop appends and
+// records the nodes under its own fence, giving each its id when it has none
+// and the run as its Origin. An error does not fail the attempt: the loop logs
 // it and proceeds without that contributor's nodes.
 type Contributor interface {
 	Contribute(ctx context.Context, r Req) ([]wire.Node, error)
 }
 
-// Instructor returns system instructions for every model request of an
-// attempt, after the run's own instructions and before its history. They
-// are never written to history, so an Instructor gives every attempt of a
-// run the same text: it keeps its own idempotent record of what it decided
-// for the run. An error does not fail the attempt: the loop logs it and
-// sends the attempt without that instructor's text.
-type Instructor interface {
-	Instructions(ctx context.Context, r Req) ([]string, error)
+// EpochReq is the context passed when a new ContextEpoch is opened (on a
+// branch's first turn, after compaction, or on a Re-bake).
+type EpochReq struct {
+	Owner         kernel.OwnerID
+	Tree          kernel.TreeID
+	Branch        kernel.BranchID
+	Run           kernel.RunID
+	HasCloudSpace bool
+}
+
+// EpochContributor returns static system instruction fragments to pin into a
+// newly opened ContextEpoch. Contributors are invoked only when opening an
+// Epoch, never on steady-state or Delta rounds, keeping system prefixes stable
+// throughout the Epoch. An error does not fail the attempt: the loop logs it
+// and proceeds without that contributor's fragments.
+type EpochContributor interface {
+	ContributeEpoch(ctx context.Context, r EpochReq) ([]string, error)
 }

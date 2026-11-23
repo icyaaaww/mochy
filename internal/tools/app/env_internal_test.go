@@ -51,8 +51,14 @@ func TestEnvErrorText(t *testing.T) {
 	}
 	offline := errorOutcome(&envapp.ErrMachineOffline{Machine: "m-1", Name: "Alice Mac"})
 	if got := resultText(offline.Result); got != `{"error":"user machine \"Alice Mac\" (m-1) is offline: ask the user to start `+
-		"`mochy run`"+` on it, or switch to a container"}` {
+		"`mochy run`"+` on it"}` {
 		t.Fatalf("offline = %s", got)
+	}
+	// A tool's own text for the error stays: use_environment adds where a
+	// sandbox runs that a container is somewhere else to go.
+	own := &agentError{msg: "offline, or switch to a container", err: &envapp.ErrMachineOffline{Machine: "m-1"}}
+	if got := resultText(errorOutcome(own).Result); got != `{"error":"offline, or switch to a container"}` {
+		t.Fatalf("tool's own text = %s", got)
 	}
 	if got := resultText(errorOutcome(errors.New("docker down")).Result); got != `{"error":"docker down"}` {
 		t.Fatalf("plain error = %q", got)
@@ -117,12 +123,12 @@ func TestEnvToolArguments(t *testing.T) {
 	if _, err := useEnvironment(nil, nil).run(ctx, toolrt.Scope{}, `{}`); !errors.Is(err, envapp.ErrNoSandbox) {
 		t.Fatalf("no id = %v", err)
 	}
-	_, err := queryEnvironments(nil, nil).run(ctx, toolrt.Scope{}, `{"scope":"tree"}`)
+	_, err := queryEnvironments(nil, nil, nil).run(ctx, toolrt.Scope{}, `{"scope":"tree"}`)
 	if err == nil || err.Error() != `invalid scope: "tree" (use 'session' or 'all')` {
 		t.Fatalf("bad scope = %v", err)
 	}
 	for _, bad := range []string{`{"scope":1}`, `{`} {
-		if _, err := queryEnvironments(nil, nil).run(ctx, toolrt.Scope{}, bad); err == nil || !strings.Contains(err.Error(), "invalid arguments") {
+		if _, err := queryEnvironments(nil, nil, nil).run(ctx, toolrt.Scope{}, bad); err == nil || !strings.Contains(err.Error(), "invalid arguments") {
 			t.Fatalf("malformed %s = %v", bad, err)
 		}
 		if _, err := useEnvironment(nil, nil).run(ctx, toolrt.Scope{}, bad); err == nil {
@@ -165,7 +171,41 @@ func TestEnvToolsIdempotencyTraits(t *testing.T) {
 	if tr := useEnvironment(nil, nil).Traits(); tr.Idempotent != tool.No || tr.Yieldable != tool.No || tr.Defers != tool.DeferQuestion {
 		t.Fatalf("use_environment traits = %+v", tr)
 	}
-	if tr := queryEnvironments(nil, nil).Traits(); tr.Idempotent != tool.Yes || tr.Yieldable != tool.No {
+	if tr := queryEnvironments(nil, nil, nil).Traits(); tr.Idempotent != tool.Yes || tr.Yieldable != tool.No {
 		t.Fatalf("query_environments traits = %+v", tr)
+	}
+}
+
+// current names where the next operation runs in the listing's terms, and
+// is null for nowhere.
+func TestCurrentOf(t *testing.T) {
+	for _, c := range []struct {
+		in   envapp.Current
+		want *currentEnv
+	}{
+		{envapp.Current{Kind: envapp.CurrentMachine, ID: "m-1"}, &currentEnv{ID: "m-1", Kind: kindUserMachine}},
+		{envapp.Current{Kind: envapp.CurrentSandbox, ID: "abc"}, &currentEnv{ID: "abc", Kind: kindContainer}},
+		{envapp.Current{Kind: envapp.CurrentSandbox}, &currentEnv{Kind: kindContainer}},
+		{envapp.Current{}, nil},
+	} {
+		got := currentOf(c.in)
+		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
+			t.Fatalf("currentOf(%+v) = %+v; want %+v", c.in, got, c.want)
+		}
+	}
+}
+
+// An offline machine is explained by where it is and whether a sandbox
+// runs: the computer this server runs on comes back with Mochy, a paired
+// one with its client; switching to a container is offered only where the
+// deployment runs one.
+func TestOfflineText(t *testing.T) {
+	local := envErrorText(&envapp.ErrMachineOffline{Machine: "m-h", Name: "Mac", Local: true})
+	if !strings.Contains(local, "restart Mochy") || strings.Contains(local, "mochy run") || strings.Contains(local, "container") {
+		t.Fatalf("local offline = %q", local)
+	}
+	pairedNoSandbox := envErrorText(&envapp.ErrMachineOffline{Machine: "m-p", Name: "Box"})
+	if !strings.Contains(pairedNoSandbox, "`mochy run`") || strings.Contains(pairedNoSandbox, "container") || strings.Contains(pairedNoSandbox, "switch") {
+		t.Fatalf("paired offline without sandbox = %q", pairedNoSandbox)
 	}
 }

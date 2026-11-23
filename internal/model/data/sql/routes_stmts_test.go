@@ -48,7 +48,65 @@ func (q countingQ) QueryRow(s string, args ...any) query.Row {
 }
 
 func TestRouteReads(t *testing.T) {
-	runMatrix(t, []repoCase{{"LoadStatements", routesLoadStatements}})
+	runMatrix(t, []repoCase{
+		{"LoadStatements", routesLoadStatements},
+		{"ModelsStatements", routesModelsStatements},
+	})
+}
+
+// Models loads every owner and system catalog model with its full metadata,
+// bindings, and availability in one statement, in position and binding order.
+func routesModelsStatements(t *testing.T, db store.DB) {
+	alice := owner()
+	scope := domain.OwnerScope(alice)
+	a, b := newChannel(t, scope, "a"), newChannel(t, scope, "b")
+	saveChannels(t, db, a, b)
+	m1 := newModel(t, scope, "m1")
+	m1.SetDescription("first")
+	m1.SetPriority(domain.Priority{Enabled: true, Order: []domain.BindingRef{{Channel: b.ID(), Upstream: "up"}}})
+	bindSaved(t, db, m1, b, a)
+	m2 := newModel(t, scope, "m2")
+	m2.SetDescription("second")
+	if err := NewCatalog(db).Save(t.Context(), m2); err != nil {
+		t.Fatal(err)
+	}
+	sysCh := newChannel(t, domain.SystemScope(), "sys-ch")
+	saveChannels(t, db, sysCh)
+	mSys := newModel(t, domain.SystemScope(), "m-sys")
+	mSys.SetDescription("system desc")
+	mSys.SetPriority(domain.Priority{Enabled: true, Order: []domain.BindingRef{{Channel: sysCh.ID(), Upstream: "sys-up"}}})
+	bindSaved(t, db, mSys, sysCh)
+
+	c := &countingDB{DB: db}
+	got, err := NewRoutes(c).Models(t.Context(), alice)
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if n := c.n.Load(); n != 1 {
+		t.Errorf("Models ran %d statements, want 1", n)
+	}
+	byID := map[domain.ModelID]int{}
+	for i, e := range got {
+		byID[e.ID] = i
+	}
+	i1, ok1 := byID[m1.ID()]
+	i2, ok2 := byID[m2.ID()]
+	iSys, okSys := byID[mSys.ID()]
+	if !ok1 || !ok2 || !okSys || i1 >= i2 || i2 >= iSys {
+		t.Fatalf("Models ordering/presence = %+v", got)
+	}
+	g1, g2, gSys := got[i1], got[i2], got[iSys]
+	if g1.Description != "first" || !g1.Priority.Enabled || !g1.Available || g1.Version == 0 ||
+		len(g1.Bindings) != 2 || g1.Bindings[0].Channel != b.ID() || g1.Bindings[1].Channel != a.ID() {
+		t.Fatalf("m1 = %+v", g1)
+	}
+	if g2.Description != "second" || g2.Available || len(g2.Bindings) != 0 || g2.Version == 0 {
+		t.Fatalf("m2 = %+v", g2)
+	}
+	if !gSys.Scope.IsSystem() || gSys.Description != "system desc" || !gSys.Priority.Enabled ||
+		!gSys.Available || len(gSys.Bindings) != 1 || gSys.Bindings[0].Channel != sysCh.ID() || gSys.Version == 0 {
+		t.Fatalf("mSys = %+v", gSys)
+	}
 }
 
 // Load reads the model with its bindings, the bound channels, and the

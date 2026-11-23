@@ -58,13 +58,11 @@ func computerLifecycle(t *testing.T) *lifeSession {
 	up := fakeoai.New(t)
 	preset := s.configure(up, "fs", "shell")
 
-	// The first turn asks to mount the computer; the present user approves
-	// by the run's card.
+	// The first turn mounts the computer, the owner's only one: no card.
 	up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "mount", Name: "use_environment", Arguments: useOnce(pc.id)}}},
 		fakeoai.Text("mounted"))
 	adm := s.newTree(preset, "mount")
 	st := s.follow(adm.Exec, "")
-	s.approveMount(t, adm.Run)
 	es := st.toEndBy(t, time.Now().Add(bootTimeout))
 	if got := es[len(es)-1]; got.Type != "RUN_FINISHED" || text(es) != "mounted" {
 		t.Fatalf("the mount turn ended with %s, text %q", got.Raw, text(es))
@@ -160,7 +158,7 @@ func TestComputerLifecycleLongSession(t *testing.T) {
 		Focus  map[string]any   `json:"focus"`
 		Mounts []map[string]any `json:"mounts"`
 	}
-	l.s.call(http.MethodGet, "/branches/"+l.branch+"/environment", nil, http.StatusOK, &env)
+	l.s.call(http.MethodGet, "/api/branches/"+l.branch+"/environment", nil, http.StatusOK, &env)
 	if len(env.Mounts) != 0 || env.Focus["machine_id"] != nil {
 		t.Fatalf("after the revocation the branch still mounts %+v, focus %+v", env.Mounts, env.Focus)
 	}

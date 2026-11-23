@@ -64,8 +64,8 @@ func TestCommittedBeforeVisible(t *testing.T) {
 		if !slices.Equal(text, []string{"do", "ne"}) || results != 1 {
 			t.Fatalf("stream text %v, %d results", text, results)
 		}
-		// Three entries after the seeded history.
-		if want := h.mem.seeded + 3; res.Head != want || res.Outcome.HeadSeq != want {
+		// Four entries after the seeded history: initial ContextEpoch + 3 round/result nodes.
+		if want := h.mem.seeded + 4; res.Head != want || res.Outcome.HeadSeq != want {
 			t.Fatalf("head = %d / %d, want %d", res.Head, res.Outcome.HeadSeq, want)
 		}
 	})

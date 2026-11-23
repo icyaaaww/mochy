@@ -17,15 +17,15 @@ import (
 // caller's admin flag.
 func TestNotFound(t *testing.T) {
 	h := handler(fixture())
-	for _, target := range []string{"/api/usage/runs/r-none", "/api/usage/runs/r-none?scope=lineage",
-		"/api/usage/runs/r-none?scope=subtree", "/api/usage/trees/t-none"} {
+	for _, target := range []string{"/usage/runs/r-none", "/usage/runs/r-none?scope=lineage",
+		"/usage/runs/r-none?scope=subtree", "/usage/trees/t-none"} {
 		if code, body := serve(t, h, "o-a", target); code != http.StatusNotFound || body["error"] != "not_found" {
 			t.Errorf("%s = %d %v; want 404 not_found", target, code, body)
 		}
 	}
 	v := fixture()
 	v.data["o-admin"] = ownerData{}
-	req := httptest.NewRequest(http.MethodGet, "/api/usage/runs/r1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/usage/runs/r1", nil)
 	req = req.WithContext(identity.WithPrincipal(req.Context(), kernel.Principal{Owner: "o-admin", Admin: true}))
 	rec := httptest.NewRecorder()
 	handler(v).ServeHTTP(rec, req)
@@ -34,13 +34,14 @@ func TestNotFound(t *testing.T) {
 	}
 }
 
-// TestSite: GET /api/usage/site is the site-wide summary, admin only.
+// TestSite: GET /usage/site is the site-wide summary, admin only.
 func TestSite(t *testing.T) {
 	v := fixture()
-	h := httpapi.Handler(httpapi.UseCases{OwnerStats: app.NewOwnerStats(v), ConversationUsage: app.NewConversationUsage(v),
+	h := http.NewServeMux()
+	httpapi.Register(h, httpapi.UseCases{OwnerStats: app.NewOwnerStats(v), ConversationUsage: app.NewConversationUsage(v),
 		RunUsage: app.NewRunUsage(v), ListRequests: app.NewListRequests(v), SiteStats: app.NewSiteStats(v)})
 	get := func(p kernel.Principal) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/api/usage/site?"+dayRange, nil)
+		req := httptest.NewRequest(http.MethodGet, "/usage/site?"+dayRange, nil)
 		req = req.WithContext(identity.WithPrincipal(req.Context(), p))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

@@ -152,7 +152,7 @@ func TestCompatRunKeysAreScopedToOwner(t *testing.T) {
 			path, body, key string
 			status          int
 		}{
-			{"/v1/runs/stop", `{"key":"first-next-native"}`, "first-next-native", 204},
+			{"/api/runs/stop", `{"key":"first-next-native"}`, "first-next-native", 204},
 			{"/api/v1/runs/first-next-compat/cancel", `{}`, "first-next-compat", 200},
 		} {
 			if r := second.request(http.MethodPost, tc.path, tc.body, otherToken); r.Code != tc.status {

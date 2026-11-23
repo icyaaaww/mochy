@@ -14,9 +14,10 @@ import (
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 )
 
-// runAgent builds a fresh ChatModelAgent over the committed history and
-// runs it without a checkpoint store: history is the only checkpoint.
-func (a *attempt) runAgent(ctx context.Context) error {
+// runAgent builds a fresh ChatModelAgent over plan's compiled CAS tool
+// declarations and committed history, running without a checkpoint store:
+// history is the only checkpoint.
+func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error {
 	b, err := a.d.p.Models.Bind(ctx, a.callSpec(PurposeRun))
 	if err != nil {
 		return fmt.Errorf("bind model: %w", err)
@@ -24,17 +25,25 @@ func (a *attempt) runAgent(ctx context.Context) error {
 	if b.Release != nil {
 		defer b.Release()
 	}
+	tools, err := compiledTools(plan.Tools)
+	if err != nil {
+		return fmt.Errorf("compile tools: %w", err)
+	}
+	a.mu.Lock()
+	budget := a.view.Budget()
+	msgs := a.materialize(plan)
+	a.mu.Unlock()
 	cfg := &adk.ChatModelAgentConfig{
 		Name:                "loop",
 		Description:         "one attempt of a run",
 		Model:               b.Model,
 		ModelFailoverConfig: b.Failover,
-		MaxIterations:       a.view.Budget(),
-		Handlers:            []adk.ChatModelAgentMiddleware{&loop{a: a}},
+		MaxIterations:       budget,
+		Handlers:            []adk.ChatModelAgentMiddleware{&loop{a: a, initial: plan, toolsHash: plan.ToolsHash}},
 	}
-	cfg.ToolsConfig.Tools = a.einoTools()
-	// A call to a tool the selection lacks stays open here; the next
-	// boundary dispatches it and records an error result for it.
+	cfg.ToolsConfig.Tools = tools
+	// A call to a tool not declared in plan.Tools stays open here; the next
+	// boundary dispatches it and records TextUnknownTool for it.
 	cfg.ToolsConfig.UnknownToolsHandler = func(context.Context, string, string) (string, error) {
 		return TextUnknownTool, nil
 	}
@@ -42,9 +51,6 @@ func (a *attempt) runAgent(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("build agent: %w", err)
 	}
-	a.mu.Lock()
-	msgs := a.messages()
-	a.mu.Unlock()
 	it := adk.NewRunner(ctx, adk.RunnerConfig{Agent: ag, EnableStreaming: true}).Run(ctx, msgs)
 	var last error
 	for {

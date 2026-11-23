@@ -70,6 +70,55 @@ func (s *switchEmitter) Output(exec kernel.ExecID, data []byte) error {
 
 var _ toolrt.Emitter = (*switchEmitter)(nil)
 
+// leaseCell holds a detachable call's current lease: the foreground round's
+// lease until the call moves to the background, pending while handed off
+// between attempts, and the background attempt's lease once awaited. Only
+// its read-only kernel.LeaseSource view leaves detach.
+type leaseCell struct {
+	mu      sync.Mutex
+	cur     kernel.LeaseRef
+	pending chan struct{}
+}
+
+func (c *leaseCell) handoff() {
+	c.mu.Lock()
+	if c.pending == nil {
+		c.pending = make(chan struct{})
+	}
+	c.mu.Unlock()
+}
+
+func (c *leaseCell) set(next kernel.LeaseRef) {
+	c.mu.Lock()
+	if next != (kernel.LeaseRef{}) {
+		c.cur = next
+	}
+	if c.pending != nil {
+		close(c.pending)
+		c.pending = nil
+	}
+	c.mu.Unlock()
+}
+
+func (c *leaseCell) CurrentLease(ctx context.Context) (kernel.LeaseRef, error) {
+	for {
+		c.mu.Lock()
+		ch := c.pending
+		cur := c.cur
+		c.mu.Unlock()
+		if ch == nil {
+			return cur, nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return kernel.LeaseRef{}, context.Cause(ctx)
+		}
+	}
+}
+
+var _ kernel.LeaseSource = (*leaseCell)(nil)
+
 // detached is one in-process call. done closes once o and err are set.
 type detached struct {
 	done   chan struct{}
@@ -77,6 +126,7 @@ type detached struct {
 	err    error
 	cancel context.CancelCauseFunc
 	emit   *switchEmitter
+	lease  *leaseCell
 }
 
 func (d *detached) setEmitter(e toolrt.Emitter) { d.emit.set(e) }
@@ -137,13 +187,23 @@ func detachable(t toolrt.Tool, tr tool.Traits, inv toolrt.Invocation) bool {
 func (c *Catalog) detach(ctx context.Context, inv toolrt.Invocation, run func(context.Context, toolrt.Invocation) (toolrt.Outcome, error)) (toolrt.Outcome, error) {
 	bg := startsInBackground(tool.ToolName(inv.Name)) && domain.AsksBackground(inv.Args)
 	sw := &switchEmitter{cur: inv.Emit}
+	var lc *leaseCell
+	if inv.Lease != nil {
+		lc = &leaseCell{cur: *inv.Lease}
+	}
 	if bg {
 		sw.set(nil)
+		if lc != nil {
+			lc.handoff()
+		}
 	}
 	cctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	d := &detached{done: make(chan struct{}), cancel: cancel, emit: sw}
+	d := &detached{done: make(chan struct{}), cancel: cancel, emit: sw, lease: lc}
 	callInv := inv
 	callInv.Emit = sw
+	if lc != nil {
+		callInv.LeaseSource = lc
+	}
 	go func() {
 		defer close(d.done)
 		defer func() {
@@ -178,10 +238,13 @@ func (c *Catalog) detach(ctx context.Context, inv toolrt.Invocation, run func(co
 	}
 }
 
-// moved detaches the foreground emitter, keeps d for its attempt and returns
-// its receipt.
+// moved detaches the foreground emitter, pauses lease reads across the
+// handoff, keeps d for its attempt and returns its receipt.
 func (c *Catalog) moved(inv toolrt.Invocation, d *detached, how domain.BgEntry) (toolrt.Outcome, error) {
 	d.setEmitter(nil)
+	if d.lease != nil {
+		d.lease.handoff()
+	}
 	c.local.put(inv.Exec, d)
 	h := domain.AwaitHandle{Tool: inv.Name, Local: true}
 	def, receipt := domain.BackgroundDeferred(inv.Exec, inv.Pos, h, how)
@@ -199,6 +262,13 @@ func (c *Catalog) awaitLocal(ctx context.Context, sc toolrt.AwaitScope, emit too
 	}
 	d.setEmitter(emit)
 	defer d.setEmitter(nil)
+	if d.lease != nil {
+		var next kernel.LeaseRef
+		if sc.Lease != nil {
+			next = *sc.Lease
+		}
+		d.lease.set(next)
+	}
 	select {
 	case <-d.done:
 	case <-ctx.Done():

@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -10,42 +12,115 @@ import (
 )
 
 type modelRoutes struct {
-	catalog *app.Catalog
-	router  *app.Router
+	catalog  *app.Catalog
+	channels *app.Channels
+	settings *app.Settings
+	router   *app.Router
+	official map[string]bool
+	log      *slog.Logger
 }
 
 func (h modelRoutes) register(mux *http.ServeMux) {
-	mux.Handle("GET /models", handle(userScope, h.list))
-	mux.Handle("GET /models/{id}/route-preview", handle(userScope, h.preview))
-	mux.Handle("GET /models/{id}/capabilities", handle(userScope, h.capabilities))
-	mux.Handle("GET /request-formats", handle(userScope, h.formats))
+	mux.Handle("GET /models", handle(userScope, h.log, h.list))
+	mux.Handle("GET /models/presets", handle(userScope, h.log, h.presets))
+	mux.Handle("GET /models/{id}/route-preview", handle(userScope, h.log, h.preview))
+	mux.Handle("GET /models/{id}/capabilities", handle(userScope, h.log, h.capabilities))
+	mux.Handle("GET /request-formats", handle(userScope, h.log, h.formats))
 }
 
 type formatsJSON struct {
 	Formats []domain.Format `json:"formats"`
 }
 
-// formats is the old GET /v1/request-formats list.
 func (h modelRoutes) formats(*http.Request, caller) (int, any, error) {
 	return http.StatusOK, formatsJSON{Formats: domain.SupportedFormats()}, nil
 }
 
 type modelEntryJSON struct {
-	ID        domain.ModelID `json:"id"`
-	Scope     string         `json:"scope"`
-	Name      string         `json:"name"`
-	Caps      capsJSON       `json:"capabilities"`
-	Available bool           `json:"available"`
+	modelJSON
+	Available    bool `json:"available"`
+	OfficialOnly bool `json:"official_only"`
+}
+
+func loadChannelKeys(ctx context.Context, channels *app.Channels, scope domain.Scope) (channelKeysMap, error) {
+	ck := channelKeysMap{byID: map[domain.ChannelID]string{}, byKey: map[string]domain.ChannelID{}}
+	if channels == nil {
+		return ck, nil
+	}
+	cs, err := channels.List(ctx, scope)
+	if err != nil {
+		return ck, err
+	}
+	for _, c := range cs {
+		ck.byID[c.ID], ck.byKey[c.Key] = c.Key, c.ID
+	}
+	return ck, nil
+}
+
+func listModelsJSON(ctx context.Context, c caller, catalog *app.Catalog, channels *app.Channels,
+	official map[string]bool) ([]modelEntryJSON, error) {
+	es, err := catalog.List(ctx, c.owner)
+	if err != nil {
+		return nil, err
+	}
+	var ck channelKeysMap
+	if channels != nil {
+		needKeys := false
+		for _, e := range es {
+			if len(e.Priority.Order) > 0 {
+				needKeys = true
+				break
+			}
+		}
+		if needKeys {
+			if ck, err = loadChannelKeys(ctx, channels, c.scope); err != nil {
+				return nil, err
+			}
+		}
+	}
+	out := make([]modelEntryJSON, 0, len(es))
+	for i, e := range es {
+		v := app.ModelView{
+			ID: e.ID, Key: e.Key, Scope: e.Scope, Name: e.Name,
+			Description: e.Description, ContextWindow: e.ContextWindow,
+			Bindings: e.Bindings, Priority: e.Priority, Caps: e.Caps, Version: e.Version,
+		}
+		out = append(out, modelEntryJSON{
+			modelJSON:    modelWithMeta(v, i, ck),
+			Available:    e.Available,
+			OfficialOnly: official[e.Key],
+		})
+	}
+	return out, nil
 }
 
 func (h modelRoutes) list(r *http.Request, c caller) (int, any, error) {
-	es, err := h.catalog.List(r.Context(), c.owner)
+	out, err := listModelsJSON(r.Context(), c, h.catalog, h.channels, h.official)
 	if err != nil {
 		return 0, nil, err
 	}
-	out := make([]modelEntryJSON, len(es))
-	for i, e := range es {
-		out[i] = modelEntryJSON{ID: e.ID, Scope: scopeName(e.Scope), Name: e.Name, Caps: capsOf(e.Caps), Available: e.Available}
+	return http.StatusOK, out, nil
+}
+
+type modelPresetJSON struct {
+	ID                     string                 `json:"id"`
+	Name                   string                 `json:"name"`
+	Description            string                 `json:"description"`
+	ContextWindow          int                    `json:"context_window,omitempty"`
+	OfficialThinkingLevels []kernel.ThinkingLevel `json:"official_thinking_levels"`
+}
+
+func (h modelRoutes) presets(*http.Request, caller) (int, any, error) {
+	out := []modelPresetJSON{}
+	for _, m := range h.catalog.Presets() {
+		if h.official[m.ID] {
+			continue
+		}
+		p := modelPresetJSON{ID: m.ID, Name: m.Name, Description: m.Description, ContextWindow: m.ContextWindow}
+		if f, ok := domain.FamilyOf(m.ID); ok {
+			p.OfficialThinkingLevels = f.Official()
+		}
+		out = append(out, p)
 	}
 	return http.StatusOK, out, nil
 }
@@ -81,10 +156,19 @@ type previewJSON struct {
 	Thinking   kernel.ThinkingLevel `json:"thinking"`
 }
 
-// preview takes optional ?branch= and ?thinking= (empty: the model default).
+// preview takes optional ?branch= and ?thinking= (empty: the model default)
+// and accepts either an internal ModelID or a client key.
 func (h modelRoutes) preview(r *http.Request, c caller) (int, any, error) {
 	q := r.URL.Query()
-	p, err := h.router.Preview(r.Context(), c.owner, modelID(r), kernel.BranchID(q.Get("branch")), kernel.ThinkingLevel(q.Get("thinking")))
+	branch := kernel.BranchID(q.Get("branch"))
+	thinking := kernel.ThinkingLevel(q.Get("thinking"))
+	id := modelID(r)
+	p, err := h.router.Preview(r.Context(), c.owner, id, branch, thinking)
+	if errors.Is(err, app.ErrNotFound) && h.settings != nil {
+		if mv, kerr := h.settings.ModelByKey(r.Context(), c.owner, string(id)); kerr == nil {
+			p, err = h.router.Preview(r.Context(), c.owner, mv.ID, branch, thinking)
+		}
+	}
 	if err != nil {
 		return 0, nil, err
 	}
@@ -105,7 +189,13 @@ func (h modelRoutes) preview(r *http.Request, c caller) (int, any, error) {
 }
 
 func (h modelRoutes) capabilities(r *http.Request, c caller) (int, any, error) {
-	cp, err := h.catalog.Capabilities(r.Context(), c.owner, modelID(r))
+	id := modelID(r)
+	cp, err := h.catalog.Capabilities(r.Context(), c.owner, id)
+	if errors.Is(err, app.ErrNotFound) && h.settings != nil {
+		if mv, kerr := h.settings.ModelByKey(r.Context(), c.owner, string(id)); kerr == nil {
+			cp, err = h.catalog.Capabilities(r.Context(), c.owner, mv.ID)
+		}
+	}
 	if err != nil {
 		return 0, nil, err
 	}
@@ -115,10 +205,11 @@ func (h modelRoutes) capabilities(r *http.Request, c caller) (int, any, error) {
 
 type adminRoutes struct {
 	keyring *app.KeyringCheck
+	log     *slog.Logger
 }
 
 func (h adminRoutes) register(mux *http.ServeMux) {
-	mux.Handle("POST /admin/keyring-check", handle(adminScope, h.checkKeyring))
+	mux.Handle("POST /admin/keyring-check", handle(adminScope, h.log, h.checkKeyring))
 }
 
 type keyringJSON struct {

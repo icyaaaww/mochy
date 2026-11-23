@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
@@ -27,42 +28,51 @@ func (u *countingUser) List(c context.Context, o kernel.OwnerID) ([]SkillFile, e
 	return u.fakeUser.List(c, o)
 }
 
-// Agent row 33: nil and [] skills pin nothing, offer no activation and read
-// no user store.
+// countingGlobal counts listings of global skills.
+type countingGlobal struct {
+	fakeGlobal
+	lists int
+}
+
+func (g *countingGlobal) List() []SkillFile {
+	g.lists++
+	return g.fakeGlobal.List()
+}
+
+// Empty or nil skills perform zero global or user store reads.
 func TestEmptySkillsReadNoStore(t *testing.T) {
 	for _, skills := range [][]domain.SkillName{nil, {}} {
 		e := newEnv()
+		g := &countingGlobal{fakeGlobal: e.global}
 		u := &countingUser{fakeUser: e.user}
 		in := domain.Spec{Mode: domain.ModeAgent, Model: "m1", Instructions: "keep", Skills: skills}
-		r, err := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, e.global, u).Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{})
+		r, err := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, g, u).Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		cfg, _ := DecodeRunConfig(r.Snapshot)
-		if len(r.Selection.SkillPins) != 0 || cfg.Instructions != "keep" || u.lists != 0 {
-			t.Fatalf("skills %v: selection %+v, store calls %d", skills, r.Selection, u.lists)
+		if len(r.Selection.Skills) != 0 || cfg.Instructions != "keep" || u.lists != 0 || g.lists != 0 {
+			t.Fatalf("skills %v: selection %+v, global %d, user %d", skills, r.Selection, g.lists, u.lists)
 		}
 	}
 }
 
-// Resolving several selected skills lists the user source once, as the old
-// MergeSkills discovered once per run; a user skill shadows the global one
-// of its name.
+// Resolving several selected skills lists the user source once and produces a
+// sorted allowlist of skill names in Selection.Skills.
 func TestResolveListsUserSkillsOnce(t *testing.T) {
 	e := newEnv()
 	u := &countingUser{fakeUser: e.user}
-	in := domain.Spec{Mode: domain.ModeAgent, Model: "m1", Skills: []domain.SkillName{"pdf", "sql"}}
+	in := domain.Spec{Mode: domain.ModeAgent, Model: "m1", Skills: []domain.SkillName{"sql", "pdf"}}
 	r, err := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, e.global, u).Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pins, err := PinnedSkills(r.Selection)
-	if err != nil || len(pins) != 2 || pins[0].Source != domain.SourceUser || pins[1].Source != domain.SourceGlobal || u.lists != 1 {
-		t.Fatalf("pins %+v %v, listings %d", pins, err, u.lists)
+	if !slices.Equal(r.Selection.Skills, []string{"pdf", "sql"}) || u.lists != 1 {
+		t.Fatalf("selection %+v, listings %d", r.Selection, u.lists)
 	}
 }
 
-// Agent row 34: another user's private skill is refused at save and at run.
+// Another user's private skill is refused at preset save and at run admission.
 func TestOtherUsersSkillRefused(t *testing.T) {
 	e := newEnv()
 	e.user["bob"] = map[domain.SkillName]string{"private": skillMD("private", "bob only")}
@@ -86,8 +96,8 @@ func TestOtherUsersSkillRefused(t *testing.T) {
 	}
 }
 
-// Agent row 38: a user skill shadows the global one, and a failing user
-// listing still returns the global catalog.
+// A user skill shadows the global one, and a failing user listing still
+// returns the global catalog alongside a user-source problem.
 func TestListSkillsUserFailureKeepsGlobal(t *testing.T) {
 	e := newEnv()
 	u := &countingUser{fakeUser: e.user, failList: true}
@@ -104,9 +114,9 @@ func TestListSkillsUserFailureKeepsGlobal(t *testing.T) {
 }
 
 // A user skill store outage degrades gracefully to global skills for run
-// resolution, preset validation and skill detail reads, while surfacing the
-// storage error instead of ErrUnknownSkill when a requested skill is absent
-// from the global catalog.
+// resolution, preset validation, activation, and skill detail reads, while
+// surfacing the storage error instead of ErrUnknownSkill when a requested
+// skill is absent from the global catalog.
 func TestGlobalSkillsWorkWhenUserStoreFails(t *testing.T) {
 	e := newEnv()
 	e.user["alice"]["private"] = skillMD("private", "alice only")
@@ -118,8 +128,8 @@ func TestGlobalSkillsWorkWhenUserStoreFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("global skill run when user store fails = %v", err)
 	}
-	if pins, err := PinnedSkills(r.Selection); err != nil || len(pins) != 1 || pins[0].Name != "sql" || pins[0].Source != domain.SourceGlobal {
-		t.Fatalf("pins = %+v, %v", pins, err)
+	if !slices.Equal(r.Selection.Skills, []string{"sql"}) {
+		t.Fatalf("selection = %+v", r.Selection)
 	}
 
 	userOnly := domain.Spec{Mode: domain.ModeAgent, Model: "m1", Skills: []domain.SkillName{"private"}}
@@ -148,77 +158,52 @@ func TestGlobalSkillsWorkWhenUserStoreFails(t *testing.T) {
 	}
 }
 
-// Agent rows 47 and 48: a run's skills are what admission froze. After the
-// store changes, the frozen descriptions stay and are read without the
-// store, and activation serves the frozen body without reading the skill
-// again (it lists the source only for the skill's location); two recorded
-// runs each keep their own; a skill never pinned is refused.
-func TestFrozenSkillsReplay(t *testing.T) {
+// Activation reads live skill content and resources from the allowlist,
+// supports nil UserSkills (cloud space disabled), and invokes lazy
+// LoadResources only on activation or detail reads.
+func TestLiveSkillActivationAndNilUserSkills(t *testing.T) {
 	e := newEnv()
-	u := &countingUser{fakeUser: e.user}
-	resolve := func(names ...domain.SkillName) Resolved {
-		in := domain.Spec{Mode: domain.ModeAgent, Model: "m1", Skills: names}
-		r, err := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, e.global, u).Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
+	in := domain.Spec{Mode: domain.ModeAgent, Model: "m1", Skills: []domain.SkillName{"pdf", "sql"}}
+	r, err := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, e.global, nil).
+		Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	first := resolve("pdf", "sql")
-	e.user["alice"]["pdf"] = skillMD("pdf", "edited later")
-	e.user["alice"]["added"] = skillMD("added", "new one")
-	second := resolve("added")
-	before := u.lists
-	for _, c := range []struct {
-		r    Resolved
-		want []string
-	}{{first, []string{"my pdf", "global sql"}}, {second, []string{"new one"}}} {
-		cfg, err := DecodeRunConfig(c.r.Snapshot)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pins, err := PinnedSkills(SelectionOf(cfg))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for _, p := range pins {
-			got = append(got, p.Description)
-		}
-		if !reflect.DeepEqual(got, c.want) {
-			t.Fatalf("descriptions = %v, want %v", got, c.want)
-		}
+	if !slices.Equal(r.Selection.Skills, []string{"pdf", "sql"}) {
+		t.Fatalf("selection = %+v", r.Selection)
 	}
-	if u.lists != before {
-		t.Fatal("reading the frozen skills touched the store")
+	body, err := NewActivateSkill(e.global, nil).Do(ctx, "alice", r.Selection, "pdf")
+	if err != nil || body != "body of global pdf" {
+		t.Fatalf("activate with nil user store = %q, %v", body, err)
 	}
-	if _, err := NewActivateSkill(e.global, u).Do(ctx, "alice", second.Selection, "never-recorded"); !errors.Is(err, domain.ErrUnknownSkill) {
-		t.Fatalf("never-recorded = %v", err)
-	}
-	lists := u.lists
-	if body, err := NewActivateSkill(e.global, u).Do(ctx, "alice", first.Selection, "pdf"); err != nil || body != "body of my pdf" {
-		t.Fatalf("activation of a skill edited since admission = %q, %v; want the admitted body", body, err)
-	}
-	if u.lists != lists+1 {
-		t.Fatalf("activating a frozen skill listed the store %d times, want once for its location", u.lists-lists)
+	if _, err := NewActivateSkill(e.global, nil).Do(ctx, "alice", r.Selection, "never-selected"); !errors.Is(err, domain.ErrUnknownSkill) {
+		t.Fatalf("unselected skill = %v, want ErrUnknownSkill", err)
 	}
 }
 
-// Old skill_loader.go and skill_tool.go: activation gives the directory and
-// resource files of a global and a user skill alike. A skill's
-// allowed-tools is metadata only (old biz/skill.go): the run's tools are its
-// groups, as with no skill declaring any.
+// Activation returns the directory and resource files of global and user
+// skills alike (invoking LoadResources lazily when provided); allowed-tools
+// stays metadata only and does not alter Selection.Groups.
 func TestActivateSkillLocationAndAllowedTools(t *testing.T) {
 	e := newEnv()
 	e.global["ops"] = "---\nname: ops\ndescription: ops skill\nallowed-tools: Read Bash(git:*)\n---\nrun it"
-	dirs := locatedGlobal{fakeGlobal: e.global, base: "/skills", res: map[domain.SkillName][]string{"ops": {"scripts/run.sh"}}}
+	var lazyCalls int
+	dirs := lazyGlobal{
+		fakeGlobal: e.global,
+		base:       "/skills",
+		res:        map[domain.SkillName][]string{"ops": {"scripts/run.sh"}},
+		onLoad:     func() { lazyCalls++ },
+	}
 	user := locatedUser{fakeUser: e.user, base: "files://u", res: map[domain.SkillName][]string{"pdf": {"references/r.md"}}}
 	in := domain.Spec{Mode: domain.ModeAgent, Model: "m1", ToolGroups: []string{"fs"}, Skills: []domain.SkillName{"ops", "pdf"}}
 	r, err := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, dirs, user).Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Selection.Mode != "agent" || !reflect.DeepEqual(r.Selection.Groups, []string{"fs"}) || len(r.Selection.SkillPins) != 2 {
+	if lazyCalls != 0 {
+		t.Fatalf("ResolveRunConfig invoked LoadResources %d times, want 0", lazyCalls)
+	}
+	if r.Selection.Mode != "agent" || !reflect.DeepEqual(r.Selection.Groups, []string{"fs"}) || !slices.Equal(r.Selection.Skills, []string{"ops", "pdf"}) {
 		t.Fatalf("selection = %+v", r.Selection)
 	}
 	for _, c := range []struct {
@@ -233,8 +218,19 @@ func TestActivateSkillLocationAndAllowedTools(t *testing.T) {
 			t.Fatalf("%s: activation = %+v %v, want %+v", c.name, a, err, c.want)
 		}
 	}
+	if lazyCalls != 1 {
+		t.Fatalf("LoadResources calls = %d, want 1", lazyCalls)
+	}
+	// When user listing fails, a user-only skill surfaces the listing error,
+	// whereas a skill also present globally falls back to global.
+	e.user["alice"]["user-only"] = skillMD("user-only", "only user")
+	rUserOnly, err := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, dirs, user).
+		Do(ctx, "alice", domain.AgentChoice{Inline: &domain.Spec{Mode: domain.ModeAgent, Model: "m1", Skills: []domain.SkillName{"user-only"}}}, domain.RunOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	failing := &countingUser{fakeUser: e.user, failList: true}
-	if _, err := NewActivateSkill(dirs, failing).Load(ctx, "alice", r.Selection, "pdf"); !errors.Is(err, errListing) {
+	if _, err := NewActivateSkill(dirs, failing).Load(ctx, "alice", rUserOnly.Selection, "user-only"); !errors.Is(err, errListing) {
 		t.Fatalf("failed user listing = %v, want errListing", err)
 	}
 }
@@ -267,6 +263,29 @@ func (g locatedGlobal) List() []SkillFile {
 	for i := range files {
 		files[i].BasePath = g.base + "/" + string(files[i].Name)
 		files[i].Resources = g.res[files[i].Name]
+	}
+	return files
+}
+
+// lazyGlobal provides resources lazily through SkillFile.LoadResources.
+type lazyGlobal struct {
+	fakeGlobal
+	base   string
+	res    map[domain.SkillName][]string
+	onLoad func()
+}
+
+func (g lazyGlobal) List() []SkillFile {
+	files := g.fakeGlobal.List()
+	for i := range files {
+		name := files[i].Name
+		files[i].BasePath = g.base + "/" + string(name)
+		files[i].LoadResources = func() []string {
+			if g.onLoad != nil {
+				g.onLoad()
+			}
+			return slices.Clone(g.res[name])
+		}
 	}
 	return files
 }

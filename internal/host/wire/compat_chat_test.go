@@ -164,22 +164,30 @@ func waitDelivered(t *testing.T, p *compatProc, session string, id any) map[stri
 	return delivered
 }
 
-// answered counts the upstream calls whose last message holds text: the
-// model calls that answered it.
+// answered counts the upstream calls whose trailing user segment (after the
+// last assistant message, allowing trailing context injection nodes) holds
+// text: the model calls that answered it.
 func answered(t *testing.T, up *fakeoai.Server, text string) int {
 	t.Helper()
 	n := 0
 	for _, r := range up.Requests() {
 		var body struct {
 			Messages []struct {
-				Content any `json:"content"`
+				Role    string `json:"role"`
+				Content any    `json:"content"`
 			} `json:"messages"`
 		}
 		if err := json.Unmarshal(r.Body, &body); err != nil {
 			t.Fatal(err)
 		}
-		if k := len(body.Messages); k > 0 && strings.Contains(fmt.Sprint(body.Messages[k-1].Content), text) {
-			n++
+		for i := len(body.Messages) - 1; i >= 0; i-- {
+			if body.Messages[i].Role == "assistant" {
+				break
+			}
+			if body.Messages[i].Role == "user" && strings.Contains(fmt.Sprint(body.Messages[i].Content), text) {
+				n++
+				break
+			}
 		}
 	}
 	return n

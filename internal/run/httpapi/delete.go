@@ -12,7 +12,7 @@ import (
 // deleteBranch serves DELETE /branches/{id} with DeleteBranch: a deleted
 // or missing branch is a success, so a repeated delete answers alike;
 // another owner's branch is 404, never revealing that it exists.
-func (h *Handler) deleteBranch(w http.ResponseWriter, r *http.Request) {
+func (h *handler) deleteBranch(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {
 		return
@@ -26,10 +26,10 @@ func (h *Handler) deleteBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if code := deleteStatus(err); code != 0 {
-		writeJSON(w, code, map[string]string{"error": http.StatusText(code)})
+		writeJSON(w, code, errorJSON{Error: http.StatusText(code)})
 		return
 	}
-	writeError(w, r, err)
+	h.writeError(w, r, err)
 }
 
 // deleteStatus is the status of a conversation error the delete returns,

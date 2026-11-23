@@ -36,7 +36,7 @@ export const requestPresignedUrl = async (
       const body: Record<string, string> = { filename, content_type: contentType }
       if (path) body.path = path
       const response = await chatApiClient.post<PresignedUrlResponse>(
-        '/api/v1/files/presign-upload',
+        '/api/files/presign-upload',
         body,
         { signal }
       )
@@ -79,15 +79,11 @@ export const uploadViaBackendProxy = async (
   if (path) formData.append('path', path)
   return requestWithPolicy(
     async (signal) => {
-      const response = await chatApiClient.post<UploadToS3Response>(
-        '/api/v1/files/upload-to-s3',
-        formData,
-        {
-          signal,
-          headers: { 'Content-Type': 'multipart/form-data' },
-          onUploadProgress: reportProgress(options.onProgress),
-        }
-      )
+      const response = await chatApiClient.post<UploadToS3Response>('/api/files/upload', formData, {
+        signal,
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: reportProgress(options.onProgress),
+      })
       return response.data
     },
     { retryCount: 0, timeoutMs: 120000 },

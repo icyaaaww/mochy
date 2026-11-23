@@ -20,6 +20,13 @@ export interface MachineListResponse {
   machines: UserMachine[]
 }
 
+// Whether other computers can pair with this server, and the caller's
+// machine that is this server's own host (read-only; null when none).
+export interface HostMachineResponse {
+  pairing: boolean
+  host: UserMachine | null
+}
+
 // What the pairing code resolves to before the user confirms it.
 export interface PairPreview {
   code: string
@@ -35,6 +42,21 @@ export interface PairConfirmResponse {
   status: string
 }
 
-export interface SessionMachineResponse {
+export interface BranchEnvironmentMount {
   machine_id: string
+  attached_at: string
+}
+
+export interface BranchEnvironmentResponse {
+  branch_id: string
+  tree_id: string
+  mounts: BranchEnvironmentMount[]
+}
+
+// The owner's default machine and this server's own host, "" for none, and
+// whether a sandbox runs: only then is no machine a place to work.
+export interface DefaultMachineResponse {
+  machine_id: string
+  host_id: string
+  sandbox?: boolean
 }

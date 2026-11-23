@@ -48,8 +48,8 @@ func TestCallWorldTrees(t *testing.T) {
 		if moves {
 			w := Worlds{MachineProvider: h.worlds, fake.ProviderID: treesProvisioner{h.inv}}
 			var err error
-			if h.resolve, err = NewResolveWorld(Repos{Branches: h.branches, Trees: &memTrees{granted: map[kernel.TreeID]bool{}}},
-				w, h.resolve.plan, h.machines, h.status, h.approvals, h.apply); err != nil {
+			if h.resolve, err = NewResolveWorld(Repos{Branches: h.branches, Trees: &memTrees{granted: map[kernel.TreeID]bool{}}, Defaults: h.defaults},
+				w, h.resolve.plan, h.machines, h.status, h.clock); err != nil {
 				t.Fatal(err)
 			}
 		}

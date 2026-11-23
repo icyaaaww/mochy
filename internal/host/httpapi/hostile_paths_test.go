@@ -62,4 +62,65 @@ func TestHostilePathsNeverSkipTheGate(t *testing.T) {
 	if rec := serve(h, http.MethodGet, "/api/v1/x", true); rec.Body.String() != "path=/v1/x" {
 		t.Fatalf("GET /api/v1/x = %d %q, want the API's answer", rec.Code, rec.Body.String())
 	}
+
+	// Same invariant for native mounts under /api/ when compat API is nil.
+	nativePaths := []string{
+		"/api/../native/x",
+		"/api/%2e%2e/native/x",
+		"/api//native/x",
+		"//api/native/x",
+		"/api/native%2fx",
+		"/api/native/x%00",
+		"/api/native/x/../x",
+		"/api/native/x;a=b",
+		"/api/unknown",
+		"/api/",
+	}
+	for _, method := range methods {
+		for _, p := range nativePaths {
+			var nativeHits int
+			nmux := http.NewServeMux()
+			nmux.HandleFunc("GET /native/x", func(w http.ResponseWriter, r *http.Request) {
+				nativeHits++
+				_, _ = w.Write([]byte("native=" + r.URL.Path))
+			})
+			nh := New(Config{
+				Identity: provider{}, Rest: denyRest, Stream: denyRest, Frontend: site,
+				NativeRest: nmux,
+			})
+			anon := serve(nh, method, p, false)
+			if nativeHits != 0 {
+				t.Errorf("native %s %s without credential reached handler %d times", method, p, nativeHits)
+			}
+			if anon.Code >= 500 {
+				t.Errorf("native %s %s without credential = %d", method, p, anon.Code)
+			}
+			authed := serve(nh, method, p, true)
+			if authed.Code >= 500 {
+				t.Errorf("native %s %s with credential = %d", method, p, authed.Code)
+			}
+			if strings.Contains(authed.Body.String(), "native=") {
+				t.Errorf("native %s %s reached native handler: %q", method, p, authed.Body.String())
+			}
+		}
+	}
+	var nativeHits int
+	nmux := http.NewServeMux()
+	nmux.HandleFunc("GET /native/x", func(w http.ResponseWriter, r *http.Request) {
+		nativeHits++
+		_, _ = w.Write([]byte("native=" + r.URL.Path))
+	})
+	nh := New(Config{
+		Identity: provider{}, Rest: denyRest, Stream: denyRest, Frontend: site,
+		NativeRest: nmux,
+	})
+	if rec := serve(nh, http.MethodGet, "/api/unknown", false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/unknown = %d, want 401", rec.Code)
+	}
+	if rec := serve(nh, http.MethodGet, "/api/unknown", true); rec.Code != http.StatusNotFound || rec.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("authenticated GET /api/unknown = %d cors=%q, want 404 with CORS", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"))
+	}
+	if rec := serve(nh, http.MethodGet, "/api/native/x", true); rec.Code != http.StatusOK || rec.Body.String() != "native=/native/x" || nativeHits != 1 {
+		t.Fatalf("GET /api/native/x = %d %q (hits %d), want 200 native=/native/x", rec.Code, rec.Body.String(), nativeHits)
+	}
 }

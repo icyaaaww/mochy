@@ -8,8 +8,9 @@ import {
   writeLastConversationMessages,
 } from '../lastConversationCache'
 import { ApiClientError, createHttpStatusError } from '@/shared/api/errors'
-import type { SessionMessage } from '@/shared/types'
+import type { NativeMessageRow } from '@/shared/types'
 import type { Message } from '../types'
+import { nativeRow, nativeToolResultRow, type NativeRowInput } from '../__tests__/nativeRowFixture'
 
 vi.mock('../api/activityApi', () => ({
   fetchActivity: vi.fn(async () => ({})),
@@ -24,9 +25,21 @@ vi.mock('../api/chatApi', () => ({
 }))
 
 const ID = 'session_a'
-const history: SessionMessage[] = [
-  { id: 1, session: ID, role: 'user', content: '问题', created_at: '2026-10-01T00:00:00Z' },
-  { id: 2, session: ID, role: 'assistant', content: '回答', created_at: '2026-10-01T00:00:01Z' },
+const history: NativeMessageRow[] = [
+  nativeRow({
+    no: 1,
+    branch_id: ID,
+    role: 'user',
+    text: '问题',
+    created_at: '2026-10-01T00:00:00Z',
+  }),
+  nativeRow({
+    no: 2,
+    branch_id: ID,
+    role: 'assistant',
+    text: '回答',
+    created_at: '2026-10-01T00:00:01Z',
+  }),
 ]
 const cachedMessage = (content: string): Message => ({
   id: 'cached',
@@ -62,7 +75,7 @@ afterEach(() => vi.restoreAllMocks())
 describe('last conversation cache', () => {
   it('shows the cached history at once, then the loaded one, and resumes its run', async () => {
     writeLastConversationMessages(ID, ID, [cachedMessage('上次的回答')])
-    let respond!: (value: { messages: SessionMessage[] }) => void
+    let respond!: (value: { messages: NativeMessageRow[] }) => void
     vi.mocked(fetchSessionMessages).mockReturnValueOnce(new Promise((r) => (respond = r)))
     const chat = setup(ID)
 
@@ -186,30 +199,31 @@ describe('last conversation cache', () => {
 // The reload behind a cold start mostly returns what the cache showed. Anything it
 // writes into the displayed messages re-renders every bubble on screen.
 describe('history reload over the cached history', () => {
-  const ask = (id: number, extra: Partial<SessionMessage> = {}): SessionMessage => ({
-    id,
-    session: ID,
-    role: 'user',
-    content: `问题 ${id}`,
-    created_at: '2026-10-01T00:00:00Z',
-    ...extra,
-  })
-  const reply = (id: number, extra: Partial<SessionMessage> = {}): SessionMessage => ({
-    id,
-    session: ID,
-    role: 'assistant',
-    content: `## 第 ${id} 段\n\n回答`,
-    model: 'mock-model',
-    created_at: '2026-10-01T00:00:01Z',
-    response_meta: { usage: { prompt_tokens: 10, completion_tokens: 5 } },
-    ...extra,
-  })
-  const toolRound = (result: string): SessionMessage[] => [
+  const ask = (id: number, extra: Partial<NativeRowInput> = {}): NativeMessageRow =>
+    nativeRow({
+      no: id,
+      branch_id: ID,
+      role: 'user',
+      text: `问题 ${id}`,
+      created_at: '2026-10-01T00:00:00Z',
+      ...extra,
+    })
+  const reply = (id: number, extra: Partial<NativeRowInput> = {}): NativeMessageRow =>
+    nativeRow({
+      no: id,
+      branch_id: ID,
+      role: 'assistant',
+      text: `## 第 ${id} 段\n\n回答`,
+      origin: { model: 'mock-model' },
+      created_at: '2026-10-01T00:00:01Z',
+      usage: { input: 10, output: 5 },
+      ...extra,
+    })
+  const toolRound = (result: string): NativeMessageRow[] => [
     reply(3, {
-      content: '',
-      tool_calls: [{ id: 'call-1', function: { name: 'Bash', arguments: '{"cmd":"ls"}' } }],
+      parts: [{ t: 'tool_call', call: 'call-1', name: 'Bash', args: '{"cmd":"ls"}' }],
     }),
-    { id: 4, session: ID, role: 'tool', content: result, tool_call_id: 'call-1' },
+    nativeToolResultRow('call-1', result, { no: 4, branch_id: ID }),
   ]
 
   // Counts writes into the displayed messages: values, nested parts, added or removed keys.
@@ -224,11 +238,11 @@ describe('history reload over the cached history', () => {
 
   // Loads `before` once (which caches it), then cold-starts: a fresh store seeded from
   // that cache, with the reload answering `after`.
-  const coldStart = async (before: SessionMessage[], after: SessionMessage[]) => {
+  const coldStart = async (before: NativeMessageRow[], after: NativeMessageRow[]) => {
     vi.mocked(fetchSessionMessages).mockResolvedValueOnce({ messages: before })
     await setup(ID).selectConversation(ID)
     setActivePinia(createPinia())
-    let respond!: (value: { messages: SessionMessage[] }) => void
+    let respond!: (value: { messages: NativeMessageRow[] }) => void
     vi.mocked(fetchSessionMessages).mockReturnValueOnce(new Promise((r) => (respond = r)))
     const chat = setup(ID)
     // The cached list carries the avatars the last load set.
@@ -266,7 +280,7 @@ describe('history reload over the cached history', () => {
   it('updates a changed reply in place, on the object already shown', async () => {
     const { chat, shown, writes } = await coldStart(
       [ask(1), reply(2)],
-      [ask(1), reply(2, { content: '改过的回答' })]
+      [ask(1), reply(2, { text: '改过的回答' })]
     )
 
     expect(writes).toBeGreaterThan(0)

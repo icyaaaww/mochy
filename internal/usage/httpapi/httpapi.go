@@ -30,19 +30,17 @@ type UseCases struct {
 // DefaultLimit is the page size of /requests without ?limit=.
 const DefaultLimit = 50
 
-// Handler serves the usage routes under /api/usage. The request ctx must
+// Register adds the usage routes under /usage to mux. The request ctx must
 // carry the Principal identity's middleware put there.
-func Handler(u UseCases) http.Handler {
+func Register(mux *http.ServeMux, u UseCases) {
 	h := handler{u}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/usage/stats", h.stats)
-	mux.HandleFunc("GET /api/usage/trees/{tree}", h.tree)
-	mux.HandleFunc("GET /api/usage/runs/{run}", h.run)
-	mux.HandleFunc("GET /api/usage/requests", h.requests)
+	mux.HandleFunc("GET /usage/stats", h.stats)
+	mux.HandleFunc("GET /usage/trees/{tree}", h.tree)
+	mux.HandleFunc("GET /usage/runs/{run}", h.run)
+	mux.HandleFunc("GET /usage/requests", h.requests)
 	if u.SiteStats != nil {
-		mux.HandleFunc("GET /api/usage/site", h.site)
+		mux.HandleFunc("GET /usage/site", h.site)
 	}
-	return mux
 }
 
 type handler struct{ u UseCases }

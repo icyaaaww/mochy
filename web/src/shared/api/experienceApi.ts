@@ -5,7 +5,7 @@ import type { RecordingBundle, RecordingSummary } from '@/shared/experience/type
 // own upload is not here: it goes straight through the transport seam so it
 // never records itself.
 
-const RECORDINGS = '/api/v1/experience/recordings'
+const RECORDINGS = '/api/experience/recordings'
 const recordingPath = (id: string) => `${RECORDINGS}/${encodeURIComponent(id)}`
 
 export interface RecordingAnnotation {

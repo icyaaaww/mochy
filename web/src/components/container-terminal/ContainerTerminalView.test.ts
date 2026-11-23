@@ -113,7 +113,7 @@ describe('ContainerTerminalView', () => {
 
     const socket = MockWebSocket.instances[0]
     expect(socket?.protocol).toBe('terminal.v1')
-    expect(socket?.url).toContain('/api/v1/containers/container%2Fid/terminal?cols=80&rows=24')
+    expect(socket?.url).toContain('/api/environments/container%2Fid/terminal?cols=80&rows=24')
     socket?.emit('open')
     socket?.emit('message', JSON.stringify({ type: 'ready' }))
     expect(store.activeTab?.status).toBe('ready')

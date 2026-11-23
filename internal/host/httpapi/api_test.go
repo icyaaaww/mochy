@@ -145,7 +145,8 @@ func TestCORSHeadersOnEveryResponse(t *testing.T) {
 	for _, tc := range []struct {
 		method, path string
 		bearer       bool
-	}{{"GET", "/api/health", false}, {"POST", "/api/v1/items", true}, {"GET", "/api/missing", true},
+	}{{"GET", "/capabilities", false}, {"POST", "/capabilities", false},
+		{"GET", "/api/health", false}, {"POST", "/api/v1/items", true}, {"GET", "/api/missing", true},
 		{"GET", "/api/v1/x", false}, {"GET", "/api/blob/k", false}} {
 		rec := serve(h, tc.method, tc.path, tc.bearer)
 		for k, v := range wantCORS {
@@ -154,12 +155,15 @@ func TestCORSHeadersOnEveryResponse(t *testing.T) {
 			}
 		}
 	}
+	if rec := serve(h, "POST", "/capabilities", false); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /capabilities = %d, want 405", rec.Code)
+	}
 }
 
 // A preflight is 204 before routing and authentication, with no
 // credential, and nothing reaches the API.
 func TestPreflightAnsweredBeforeRouting(t *testing.T) {
-	for _, p := range []string{"/api/v1/items", "/api/v1/x", "/api/health", "/api/missing"} {
+	for _, p := range []string{"/capabilities", "/api/v1/items", "/api/v1/x", "/api/health", "/api/missing"} {
 		var hits int
 		rec := serve(apiEnv{}.handler(&hits), http.MethodOptions, p, false)
 		if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || hits != 0 {
@@ -228,8 +232,8 @@ func TestAuthRoutesUnderAPI(t *testing.T) {
 
 	hits = 0
 	plain := apiEnv{}.handler(&hits)
-	if rec := serve(plain, "GET", "/api/auth/userinfo", true); rec.Code != http.StatusNotFound || hits != 1 {
-		t.Fatalf("without login routes /api/auth/userinfo = %d (hits %d); want the API's 404", rec.Code, hits)
+	if rec := serve(plain, "GET", "/api/auth/userinfo", true); rec.Code != http.StatusNotFound || hits != 0 {
+		t.Fatalf("without login routes /api/auth/userinfo = %d (hits %d); want fallback JSON 404 without reaching compat API", rec.Code, hits)
 	}
 }
 
@@ -296,7 +300,7 @@ func TestCompatStreamRoutesUseStreamMiddleware(t *testing.T) {
 		{"GET", "/api/v1/containers/c1/terminal", "stream", "/v1/containers/c1/terminal", "c1"},
 		{"GET", "/api/v1/containers/a%2Fb/terminal", "stream", "/v1/containers/a/b/terminal", "a/b"},
 		{"GET", "/api/v1/containers/c1", "rest", "/v1/containers/c1", ""},
-		{"GET", "/api/missing", "rest", "/missing", ""},
+		{"GET", "/api/v1/missing", "rest", "/v1/missing", ""},
 	} {
 		rec := serve(h, c.method, c.target, true)
 		if rec.Code != http.StatusOK || rec.Header().Get("X-MW") != c.mw ||
@@ -305,6 +309,9 @@ func TestCompatStreamRoutesUseStreamMiddleware(t *testing.T) {
 				c.method, c.target, rec.Code, rec.Header().Get("X-MW"), rec.Header().Get("X-Path"),
 				rec.Header().Get("X-ID"), c.mw, c.wantPath, c.wantID)
 		}
+	}
+	if rec := serve(h, "GET", "/api/missing", true); rec.Code != http.StatusNotFound || rec.Header().Get("X-MW") != "rest" {
+		t.Fatalf("GET /api/missing = %d mw=%q, want fallback 404 behind rest", rec.Code, rec.Header().Get("X-MW"))
 	}
 	if rec := serve(h, http.MethodOptions, "/api/v1/chat", false); rec.Code != http.StatusNoContent || rec.Header().Get("X-MW") != "" {
 		t.Fatalf("OPTIONS /api/v1/chat = %d mw=%q, want 204 before auth", rec.Code, rec.Header().Get("X-MW"))

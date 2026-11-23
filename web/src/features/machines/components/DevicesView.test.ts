@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   fetchPairPreviewByToken: vi.fn(),
   confirmPairByToken: vi.fn(),
   fetchDownloadURL: vi.fn(),
+  fetchHostMachine: vi.fn(),
+  fetchDefaultMachine: vi.fn(),
 }))
 // A stand-in route whose query the view reads and replaces.
 const nav = vi.hoisted(() => ({
@@ -79,6 +81,8 @@ describe('DevicesView', () => {
     vi.clearAllMocks()
     nav.route.query = {}
     api.fetchDownloadURL.mockResolvedValue(DL)
+    api.fetchHostMachine.mockResolvedValue({ pairing: true, host: null })
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: true })
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -89,6 +93,38 @@ describe('DevicesView', () => {
     api.fetchMachines.mockResolvedValue([])
     const wrapper = await mountView()
     expect(wrapper.find('[data-testid="devices-empty"]').text()).toContain('还没有配对的设备')
+  })
+
+  it('shows this computer read-only, and no pairing, where no other computer can connect', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    api.fetchHostMachine.mockResolvedValue({
+      pairing: false,
+      host: machine({ id: 'm-host', name: '', hostname: 'studio' }),
+    })
+    const wrapper = await mountView()
+    const host = wrapper.get('[data-testid="host-device"]')
+    expect(host.text()).toContain('studio')
+    expect(host.text()).toContain('本机')
+    expect(host.text()).toContain('在线')
+    expect(host.text()).toContain('macOS / arm64')
+    expect(host.findAll('button')).toHaveLength(0)
+    expect(button(wrapper, '添加设备')).toBeUndefined()
+    expect(wrapper.find('[data-testid="devices-empty"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('不能配对其他电脑')
+  })
+
+  it('offers pairing, and no host row, where other computers can connect', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    const wrapper = await mountView()
+    expect(button(wrapper, '添加设备')).toBeDefined()
+    expect(wrapper.find('[data-testid="host-device"]').exists()).toBe(false)
+  })
+
+  it('says so when this computer cannot be read', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    api.fetchHostMachine.mockRejectedValue(new Error('down'))
+    const wrapper = await mountView()
+    expect(wrapper.find('[role="alert"]').text()).toContain('本机信息加载失败')
   })
 
   it('lists devices with platform, online state and last seen', async () => {
@@ -154,6 +190,52 @@ describe('DevicesView', () => {
     expect(wrapper.find('#pair-code').exists()).toBe(true)
   })
 
+  it('says before pairing the first computer of a server without a sandbox that commands run on it by default', async () => {
+    api.fetchPairPreview.mockResolvedValue(preview)
+    for (const { sandbox, machines, shown } of [
+      { sandbox: false, machines: [], shown: true },
+      { sandbox: true, machines: [], shown: false },
+      { sandbox: false, machines: [machine()], shown: false },
+    ]) {
+      setActivePinia(createPinia())
+      api.fetchMachines.mockResolvedValue(machines)
+      api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox })
+      const wrapper = await mountView()
+      await button(wrapper, '添加设备')?.trigger('click')
+      await wrapper.find('#pair-code').setValue('abcdefgh')
+      await button(wrapper, '下一步')?.trigger('submit')
+      await flushPromises()
+      const note = wrapper.find('[data-testid="pair-no-sandbox"]')
+      expect(note.exists()).toBe(shown)
+      if (shown) expect(note.text()).toBe('这台服务端没有沙箱，Agent 默认在这台电脑上执行命令。')
+      wrapper.unmount()
+    }
+  })
+
+  it('waits until machines finish loading before showing the no-sandbox default banner on link pair', async () => {
+    let resolveMachines!: (list: UserMachine[]) => void
+    api.fetchMachines.mockImplementation(
+      () =>
+        new Promise<UserMachine[]>((resolve) => {
+          resolveMachines = resolve
+        })
+    )
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: false })
+    api.fetchPairPreviewByToken.mockResolvedValue(preview)
+    nav.route.query = { pair: 'tok-slow' }
+    const wrapper = await mountView()
+    try {
+      expect(wrapper.text()).toContain('studio.local')
+      expect(wrapper.find('[data-testid="pair-no-sandbox"]').exists()).toBe(false)
+
+      resolveMachines([machine()])
+      await flushPromises()
+      expect(wrapper.find('[data-testid="pair-no-sandbox"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('walks the typed-code fallback: code → preview → confirm → waits for the terminal', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     api.fetchMachines.mockResolvedValue([])
@@ -177,10 +259,13 @@ describe('DevicesView', () => {
     expect(api.confirmPair).toHaveBeenCalledWith('ABCD-EFGH', 'Studio')
     expect(wrapper.text()).toContain('请在电脑终端中确认配对')
 
-    // The device shows up after the CLI finalizes; polling ends the flow.
+    // The device shows up after the CLI finalizes; polling ends the flow,
+    // and the default is read again, as a new device can change it.
     api.fetchMachines.mockResolvedValue([machine({ id: 'm-new', name: 'Studio' })])
+    const defaultReads = api.fetchDefaultMachine.mock.calls.length
     await vi.advanceTimersByTimeAsync(3000)
     await flushPromises()
+    expect(api.fetchDefaultMachine.mock.calls.length).toBe(defaultReads + 1)
     expect(wrapper.text()).not.toContain('请在电脑终端中确认配对')
     expect(wrapper.findAll('li')).toHaveLength(1)
     expect(wrapper.find('[data-testid="pair-added"]').text()).toContain('已添加 Studio')

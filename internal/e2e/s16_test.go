@@ -16,7 +16,7 @@ import (
 // refusesAppend checks that p refuses a message to the deleted branch.
 func refusesAppend(t *testing.T, r *machineRig, p *proc, branch string) {
 	t.Helper()
-	code, body := p.do(http.MethodPost, "/branches/"+branch+"/messages", message(r.preset, "anyone there"))
+	code, body := p.do(http.MethodPost, "/api/branches/"+branch+"/messages", message(r.preset, "anyone there"))
 	if code != http.StatusNotFound {
 		t.Fatalf("%s: a message to the deleted branch = %d, want 404: %s", p.name, code, body)
 	}
@@ -37,10 +37,9 @@ func TestS16DeleteOnPeerKillsCommand(t *testing.T) {
 	st := r.a.follow(adm.Exec, "")
 	reached(t, gate)
 	gate.Release()
-	r.a.approveMount(t, adm.Run)
 	testkit.Eventually(t, "the foreground command running", testkit.Patience, func() bool { return r.pc.alive("fg.pid") })
 
-	r.b.call(http.MethodDelete, "/branches/"+adm.Branch, nil, http.StatusNoContent, nil)
+	r.b.call(http.MethodDelete, "/api/branches/"+adm.Branch, nil, http.StatusNoContent, nil)
 
 	testkit.Eventually(t, "the command to die", testkit.Patience, func() bool { return !r.pc.alive("fg.pid") })
 	testkit.Eventually(t, "its record freed", testkit.Patience, func() bool { return r.pc.records() == 0 })
@@ -53,7 +52,7 @@ func TestS16DeleteOnPeerKillsCommand(t *testing.T) {
 			Kind string `json:"kind"`
 		} `json:"outcome"`
 	}
-	r.b.call(http.MethodGet, "/runs/"+adm.Run, nil, http.StatusOK, &run)
+	r.b.call(http.MethodGet, "/api/runs/"+adm.Run, nil, http.StatusOK, &run)
 	if run.Outcome.Kind != "stopped" {
 		t.Fatalf("run outcome %q, want stopped", run.Outcome.Kind)
 	}
@@ -74,7 +73,7 @@ func TestS16DeleteOnPeerKillsBackgroundCommand(t *testing.T) {
 	doomed, _ := r.startOnA(nil, `echo $$ > doomed.pid; exec sleep 600`)
 	kept, _ := r.startOnA(nil, `echo $$ > kept.pid; exec sleep 600`)
 
-	r.b.call(http.MethodDelete, "/branches/"+doomed, nil, http.StatusNoContent, nil)
+	r.b.call(http.MethodDelete, "/api/branches/"+doomed, nil, http.StatusNoContent, nil)
 
 	testkit.Eventually(t, "the deleted branch's command to die", testkit.Patience, func() bool { return !r.pc.alive("doomed.pid") })
 	testkit.Eventually(t, "its record freed", testkit.Patience, func() bool { return r.pc.records() == 1 })

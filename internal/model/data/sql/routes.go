@@ -2,6 +2,7 @@ package sql
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -140,32 +141,66 @@ func (r *Routes) Keys(ctx context.Context, ids []domain.ModelID) (map[domain.Mod
 	return out, err
 }
 
-// Models lists Owner(owner) and System catalog models in one query, by
-// position. Available is whether some bound channel is enabled.
+// Models lists Owner(owner) and System catalog models with full metadata and
+// bindings in one query, by position and binding order. Available is whether
+// some bound channel is enabled.
 func (r *Routes) Models(ctx context.Context, owner kernel.OwnerID) ([]app.ModelEntry, error) {
 	var out []app.ModelEntry
 	err := read(ctx, r.db, func(q query.Q) error {
-		rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window,
-			CASE WHEN EXISTS (SELECT 1 FROM model_bindings b JOIN model_channels c ON c.id = b.channel_id
-				WHERE b.model_id = m.id AND c.state = ?) THEN 1 ELSE 0 END
-			FROM model_catalog m WHERE m.owner IN (?, '') ORDER BY m.owner = '', m.position, m.name, m.id`,
+		out = nil
+		rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.priority,
+			m.version, m.description, CASE WHEN b.model_id IS NULL THEN 0 ELSE 1 END,
+			COALESCE(b.channel_id, ''), COALESCE(b.upstream, ''), COALESCE(b.formats, 0),
+			CASE WHEN c.state = ? THEN 1 ELSE 0 END
+			FROM model_catalog m
+			LEFT JOIN model_bindings b ON b.model_id = m.id
+			LEFT JOIN model_channels c ON c.id = b.channel_id
+			WHERE m.owner IN (?, '')
+			ORDER BY m.owner = '', m.position, m.name, m.id, b.pos`,
 			string(domain.StateEnabled), string(owner))
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, rowOwner, name, caps, key string
-			var window, avail int64
-			if err := rows.Scan(&id, &rowOwner, &name, &caps, &key, &window, &avail); err != nil {
+			var (
+				id, rowOwner, name, caps, key, prio, desc, ch, up string
+				window, version, has, fs, enabled                 int64
+			)
+			if err := rows.Scan(&id, &rowOwner, &name, &caps, &key, &window, &prio, &version,
+				&desc, &has, &ch, &up, &fs, &enabled); err != nil {
 				return err
 			}
-			c, err := decodeCaps(caps)
-			if err != nil {
-				return err
+			if len(out) == 0 || out[len(out)-1].ID != domain.ModelID(id) {
+				c, err := decodeCaps(caps)
+				if err != nil {
+					return err
+				}
+				var p priorityRow
+				if err := json.Unmarshal([]byte(prio), &p); err != nil {
+					return err
+				}
+				out = append(out, app.ModelEntry{
+					ID:            domain.ModelID(id),
+					Key:           key,
+					Scope:         scopeOf(rowOwner),
+					Name:          name,
+					Description:   desc,
+					ContextWindow: int(window),
+					Priority:      domain.Priority{Enabled: p.Enabled, Order: p.Order},
+					Caps:          c,
+					Version:       int(version),
+				})
 			}
-			out = append(out, app.ModelEntry{ID: domain.ModelID(id), Key: key, Scope: scopeOf(rowOwner),
-				Name: name, ContextWindow: int(window), Caps: c, Available: avail == 1})
+			cur := &out[len(out)-1]
+			if has == 1 {
+				cur.Bindings = append(cur.Bindings, domain.ModelBinding{
+					Channel: domain.ChannelID(ch), Upstream: up, Formats: domain.FormatSet(fs),
+				})
+			}
+			if enabled == 1 {
+				cur.Available = true
+			}
 		}
 		return rows.Err()
 	})

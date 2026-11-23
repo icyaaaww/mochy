@@ -27,14 +27,14 @@ type UsageLog struct {
 // usageBegin opens the attempt's row at the price its channel serves the
 // upstream at, against the owner's balance there when it has one. The row
 // records the thinking level the attempt sends.
-func (a *attempt) usageBegin() usageapp.BeginInput {
+func (a *attempt) usageBegin(lease kernel.LeaseRef) usageapp.BeginInput {
 	s := a.c.spec
 	pub := a.public
 	if pub.Channel == "" {
 		pub = a.cand
 	}
 	price, metered := a.c.r.opts.system.terms(pub.Channel, pub.ModelKey, pub.Upstream)
-	in := usageapp.BeginInput{RequestID: a.id, Lease: s.Lease, Metered: metered, Attribution: usagedomain.Attribution{
+	in := usageapp.BeginInput{RequestID: a.id, Lease: lease, Metered: metered, Attribution: usagedomain.Attribution{
 		Owner: s.Owner, TreeID: s.Tree, BranchID: s.Branch,
 		Lineage: usagedomain.Lineage{RunID: s.Run, RootRunID: s.Root, ParentRunID: s.Parent},
 		Purpose: s.Purpose, CatalogModelID: string(a.c.model), ChannelID: string(pub.Channel),

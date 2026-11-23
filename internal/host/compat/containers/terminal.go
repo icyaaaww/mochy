@@ -54,10 +54,12 @@ type serverMessage struct {
 }
 
 // event ends a session: the shell's exit, an error to report, or the
-// browser gone (disconnect, nothing to write).
+// browser gone (disconnect, nothing to write). drain marks terminal-side ends
+// whose queued output frames must be flushed before the closing text event.
 type event struct {
 	kind, code, message string
 	exitCode            int
+	drain               bool
 }
 
 func (d *deps) terminal(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +141,9 @@ func (d *deps) serve(parent context.Context, conn *websocket.Conn, term execenv.
 				return
 			}
 		case e := <-events:
+			if e.drain && !d.drainOutput(conn, output) {
+				return
+			}
 			d.writeEvent(conn, e)
 			return
 		case <-ping.C:
@@ -153,6 +158,21 @@ func (d *deps) serve(parent context.Context, conn *websocket.Conn, term execenv.
 		case <-lifetime.C:
 			d.writeEvent(conn, event{kind: "error", code: "terminal_lifetime_exceeded", message: "terminal maximum lifetime reached"})
 			return
+		}
+	}
+}
+
+// drainOutput flushes buffered terminal output before a terminal-side closing event.
+func (d *deps) drainOutput(conn *websocket.Conn, output <-chan []byte) bool {
+	for {
+		select {
+		case data := <-output:
+			d.deadline(conn.SetWriteDeadline(time.Now().Add(writeTimeout)))
+			if err := conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+				return false
+			}
+		default:
+			return true
 		}
 	}
 }
@@ -217,7 +237,7 @@ func readOutput(ctx context.Context, term execenv.Terminal, output chan<- []byte
 			continue
 		}
 		if !errors.Is(err, io.EOF) {
-			send(ctx, events, event{kind: "error", code: "terminal_read_failed", message: "terminal output could not be read"})
+			send(ctx, events, event{kind: "error", code: "terminal_read_failed", message: "terminal output could not be read", drain: true})
 			return
 		}
 		if ctx.Err() != nil {
@@ -230,7 +250,7 @@ func readOutput(ctx context.Context, term execenv.Terminal, output chan<- []byte
 
 // exitEvent is the shell's exit once the terminal ended.
 func exitEvent(ctx context.Context, term execenv.Terminal) event {
-	unknown := event{kind: "error", code: "terminal_exit_unknown", message: "terminal closed before its exit status was available"}
+	unknown := event{kind: "error", code: "terminal_exit_unknown", message: "terminal closed before its exit status was available", drain: true}
 	tw, ok := term.(execenv.TerminalWaiter)
 	if !ok {
 		return unknown
@@ -241,7 +261,7 @@ func exitEvent(ctx context.Context, term execenv.Terminal) event {
 	if err != nil {
 		return unknown
 	}
-	return event{kind: "exit", exitCode: code}
+	return event{kind: "exit", exitCode: code, drain: true}
 }
 
 func send(ctx context.Context, events chan<- event, e event) {

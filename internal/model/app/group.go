@@ -2,6 +2,7 @@ package app
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -76,7 +77,7 @@ func compileGroup(sc SystemChannel, hashKey []byte) (*sourceGroup, error) {
 	return &sourceGroup{orders: orders, sources: inner, policy: p}, nil
 }
 
-func (s *SystemChannels) resolveGroups(model *domain.CatalogModel, bs []domain.ModelBinding, ready map[domain.Location]domain.Readiness, owner kernel.OwnerID, want kernel.ThinkingLevel) map[domain.BindingRef]*domain.SourceRoute {
+func (s *SystemChannels) resolveGroups(model *domain.CatalogModel, bs []domain.ModelBinding, ready map[domain.Location]domain.Readiness, owner kernel.OwnerID, want kernel.ThinkingLevel, search bool) map[domain.BindingRef]*domain.SourceRoute {
 	var out map[domain.BindingRef]*domain.SourceRoute
 	for _, b := range bs {
 		e := s.entry(b.Channel)
@@ -89,14 +90,26 @@ func (s *SystemChannels) resolveGroups(model *domain.CatalogModel, bs []domain.M
 		snap.Bindings = bindings
 		snap.Priority = domain.Priority{Enabled: true, Order: e.group.orders[model.ClientKey()]}
 		inner := domain.RestoreCatalogModel(snap)
-		route, err := domain.ResolveOrdered(inner, channels, nil, nil, ready, owner, want) // an unavailable internal route marks only its entry unavailable
+		var (
+			route domain.Route
+			err   error
+		)
+		if search {
+			route, err = domain.ResolveSearchOrdered(inner, channels, nil, nil, ready, owner, want)
+		} else {
+			route, err = domain.ResolveOrdered(inner, channels, nil, nil, ready, owner, want) // an unavailable internal route marks only its entry unavailable
+		}
+		var skip domain.SkipReason
 		if err != nil {
 			route.Candidates = nil
+			if search && (errors.Is(err, domain.ErrNoCandidate) || errors.Is(err, domain.ErrNoSearchCandidate)) {
+				skip = domain.SkipFormat
+			}
 		}
 		if out == nil {
 			out = map[domain.BindingRef]*domain.SourceRoute{}
 		}
-		out[b.Ref()] = &domain.SourceRoute{Name: e.Name, Model: b.Upstream, Location: domain.Location{Kind: egressdomain.LocationServer}, Candidates: route.Candidates}
+		out[b.Ref()] = &domain.SourceRoute{Name: e.Name, Model: b.Upstream, Location: domain.Location{Kind: egressdomain.LocationServer}, Candidates: route.Candidates, Skip: skip}
 	}
 	return out
 }

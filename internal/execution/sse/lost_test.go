@@ -94,7 +94,7 @@ func TestLostStreamIsUnexpectedEOF(t *testing.T) {
 	s := newStream()
 	s.add(genStart(1, 1), text(1, 1, "a"))
 	srv := serve(t, failing{s, 1})
-	req, _ := http.NewRequest("GET", srv.URL+"/v1/executions/t1/events", nil)
+	req, _ := http.NewRequest("GET", srv.URL+"/executions/t1/events", nil)
 	req.Header.Set("X-Owner", "o1")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

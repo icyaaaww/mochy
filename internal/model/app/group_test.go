@@ -41,7 +41,7 @@ func TestGroupIsOnePublicAttempt(t *testing.T) {
 			if err != nil || len(view.Hops) != 2 || view.Hops[0].Key != "managed:public" || view.Hops[0].Upstream != "m1" || len(view.Candidates) != 2 || view.Candidates[0].Format != "" {
 				t.Fatalf("preview %+v %v", view, err)
 			}
-			route, _, _, err := e.router.resolve(t.Context(), owner, "m1", "", "")
+			route, _, _, err := e.router.resolve(t.Context(), owner, "m1", "", "", false)
 			if err != nil {
 				t.Fatal(err)
 			}

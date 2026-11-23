@@ -1,7 +1,7 @@
-// Package app is memory's use cases: the switch, the per-run snapshot and
-// its context injection, the pipeline's four work kinds (generate, stage 1,
-// consolidate, reset) and their scheduling on work, the memory tools'
-// backend, citations, readiness and reset.
+// Package app is memory's use cases: the switch, the epoch context
+// contributor and live tool gate, the pipeline's four work kinds (generate,
+// stage 1, consolidate, reset) and their scheduling on work, the memory
+// tools' backend, citations, readiness and reset.
 package app
 
 import (
@@ -54,7 +54,9 @@ type SettingsRepo interface {
 
 // Thread is the memory state of one session (branch): its source id, the
 // mode fixed when memory first meets it ("enabled", "disabled" or
-// "polluted"), its kind and its pinned context, nil until pinned.
+// "polluted"), and its kind. Context is kept only for legacy restore; new
+// threads leave memory_threads.context NULL because context is pinned in
+// ContextEpoch nodes.
 type Thread struct {
 	Owner    kernel.OwnerID
 	Branch   kernel.BranchID
@@ -70,17 +72,6 @@ const (
 	ModeDisabled = "disabled"
 	ModePolluted = "polluted"
 )
-
-// RunUse is how one run uses memory, fixed at its first attempt and kept
-// for every later one. Fragments is the context it was shown. It is
-// stored as JSON; the keys are the Go field names it was first stored
-// under.
-type RunUse struct {
-	Context   bool     `json:"Context"`
-	Generate  bool     `json:"Generate"`
-	Tools     bool     `json:"Tools"`
-	Fragments []string `json:"Fragments"`
-}
 
 // StateRepo is the pipeline state in one Tx. Times are unix seconds of the
 // caller's clock. Every write of an owner's pipeline state holds LockUser
@@ -114,27 +105,24 @@ type StateRepo interface {
 	SaveBaseline(o kernel.OwnerID, files map[string][]byte) error
 	Thread(o kernel.OwnerID, b kernel.BranchID) (Thread, bool, error)
 	ThreadBySource(o kernel.OwnerID, source string) (Thread, bool, error)
-	// AddThread inserts t unless the branch has a row; PinContext fixes the
-	// context unless one is pinned. Both return the row as stored.
+	// AddThread inserts t unless the branch has a row and returns the row
+	// as stored.
 	AddThread(t Thread) (Thread, error)
-	PinContext(o kernel.OwnerID, b kernel.BranchID, fragments []string) (Thread, error)
 	Pollute(o kernel.OwnerID, b kernel.BranchID) error
-	// SaveRun records a run's use unless one is recorded and returns the
-	// recorded one.
-	SaveRun(run kernel.RunID, o kernel.OwnerID, u RunUse) (RunUse, error)
-	Run(run kernel.RunID) (RunUse, bool, error)
 	// Restore inserts s's rows as given; a row already stored is an error.
 	Restore(s RestoredState) error
 }
 
-// Cloud is the owner's memory root in the cloud space: whole-file reads,
-// conditional writes and deletes by entry token ("" is absent), and a
-// recursive listing of every entry with its token. Read and Delete report
-// a missing file as fs.ErrNotExist; a lost condition is ErrConflict.
-// CloudWrite publishes prepared bytes in the caller's transaction.
+// Cloud is the owner's memory root: whole-file reads, conditional writes and
+// deletes by entry token ("" is absent), a recursive listing of every entry
+// with its token, and LocalRoot (the local directory path when backed by disk,
+// or "" when backed by cloud space). Read and Delete report a missing file as
+// fs.ErrNotExist; a lost condition is ErrConflict. CloudWrite publishes
+// prepared bytes in the caller's transaction.
 type CloudWrite func(context.Context, store.Tx) error
 
 type Cloud interface {
+	LocalRoot() string
 	PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (CloudWrite, error)
 	List(ctx context.Context, o kernel.OwnerID) (map[string]string, error)
 	Read(ctx context.Context, o kernel.OwnerID, p string) ([]byte, string, error)
@@ -152,8 +140,9 @@ type Sources interface {
 	// the walk once it has enough. A deleted branch yields
 	// ErrSourceGone.
 	Records(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) iter.Seq2[wire.Node, error]
-	// Lineage is b's tree row: its kind, the branch it forked from ("" for
-	// none), and whether it is gone.
+	// Lineage is b's place in its tree: whether b is a delegate branch and its
+	// non-delegate ancestors from parent toward root, stopping before any
+	// delegate branch.
 	Lineage(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, b kernel.BranchID) (Lineage, error)
 	// Alive reports whether b exists and is not deleted.
 	Alive(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) (bool, error)
@@ -168,10 +157,12 @@ type Activity struct {
 	At     time.Time
 }
 
-// Lineage is a branch's place in its tree.
+// Lineage is a branch's place in its tree. Ancestors lists non-delegate
+// ancestors from parent toward root, stopping before any delegate ancestor
+// (nil for roots and delegate branches).
 type Lineage struct {
-	Delegate bool
-	Parent   kernel.BranchID
+	Delegate  bool
+	Ancestors []kernel.BranchID
 }
 
 // ErrSourceGone is a source branch that was deleted.

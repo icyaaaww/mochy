@@ -102,6 +102,61 @@ func loadModel(q query.Q, id domain.ModelID, where string, args ...any) (domain.
 	return s, nil
 }
 
+// loadModels reads every catalog row matching where and its bindings in
+// position and binding-priority order, in one statement.
+func loadModels(q query.Q, where string, args ...any) ([]domain.CatalogModelSnapshot, error) {
+	rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.priority,
+		m.version, m.description, CASE WHEN b.model_id IS NULL THEN 0 ELSE 1 END,
+		COALESCE(b.channel_id, ''), COALESCE(b.upstream, ''), COALESCE(b.formats, 0)
+		FROM model_catalog m
+		LEFT JOIN model_bindings b ON b.model_id = m.id
+		WHERE `+where+`
+		ORDER BY m.position, m.name, m.id, b.pos`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.CatalogModelSnapshot
+	for rows.Next() {
+		var (
+			rowID, rowOwner, name, caps, key, prio, desc, ch, up string
+			window, version, has, fs                             int64
+		)
+		if err := rows.Scan(&rowID, &rowOwner, &name, &caps, &key, &window, &prio, &version,
+			&desc, &has, &ch, &up, &fs); err != nil {
+			return nil, err
+		}
+		if len(out) == 0 || out[len(out)-1].ID != domain.ModelID(rowID) {
+			c, err := decodeCaps(caps)
+			if err != nil {
+				return nil, err
+			}
+			var p priorityRow
+			if err := json.Unmarshal([]byte(prio), &p); err != nil {
+				return nil, err
+			}
+			out = append(out, domain.CatalogModelSnapshot{
+				ID:            domain.ModelID(rowID),
+				Scope:         scopeOf(rowOwner),
+				Name:          name,
+				Description:   desc,
+				ClientKey:     key,
+				ContextWindow: int(window),
+				Priority:      domain.Priority{Enabled: p.Enabled, Order: p.Order},
+				Caps:          c,
+				Version:       int(version),
+			})
+		}
+		if has == 1 {
+			cur := &out[len(out)-1]
+			cur.Bindings = append(cur.Bindings, domain.ModelBinding{
+				Channel: domain.ChannelID(ch), Upstream: up, Formats: domain.FormatSet(fs),
+			})
+		}
+	}
+	return out, rows.Err()
+}
+
 // insertModel is create-if-absent at the given stored version, after the
 // owner's other models; a taken id or client key is a conflict.
 func insertModel(tx store.Tx, s domain.CatalogModelSnapshot, version int) error {

@@ -67,8 +67,12 @@ func TestPresetOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Save(ctx, next.AtPosition(99), 1); err != nil {
+		saved, err := s.Save(ctx, next.AtPosition(99), 1)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if saved.Position() != 1 {
+			t.Fatalf("saved position = %d, want 1", saved.Position())
 		}
 		p4, _, _ := domain.NewPreset(o, "p4", domain.Spec{Name: "Aaa", Mode: domain.ModeChat})
 		if _, err := s.Create(ctx, p4); err != nil {

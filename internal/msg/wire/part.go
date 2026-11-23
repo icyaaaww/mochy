@@ -145,3 +145,23 @@ func (ps *Parts) UnmarshalJSON(b []byte) error {
 	*ps = out
 	return nil
 }
+
+// SimpleAssistantBody reports whether an assistant's non-call body parts can be
+// represented as flat ReasoningContent and Content strings: at most one
+// unsigned non-empty Reasoning followed by at most one non-empty Text.
+func SimpleAssistantBody(body Parts) (reasoning, text string, ok bool) {
+	i := 0
+	if i < len(body) {
+		if r, isR := body[i].(Reasoning); isR && r.Signature == "" && r.Text != "" {
+			reasoning = r.Text
+			i++
+		}
+	}
+	if i < len(body) {
+		if t, isT := body[i].(Text); isT && t.Text != "" {
+			text = t.Text
+			i++
+		}
+	}
+	return reasoning, text, i == len(body)
+}

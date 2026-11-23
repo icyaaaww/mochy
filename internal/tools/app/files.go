@@ -15,7 +15,7 @@ import (
 
 // Names of the file tools, as Claude Code names them.
 const (
-	ToolReadFile  = "Read"
+	ToolReadFile  = domain.ToolRead
 	ToolWriteFile = "Write"
 	ToolEditFile  = "Edit"
 )

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,7 @@ import (
 	hostdata "github.com/mochyai/mochy/internal/host/data"
 	"github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/host/wire"
+	"github.com/mochyai/mochy/internal/hostui"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/identity/local"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -24,6 +26,7 @@ import (
 	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/machine/hostexec"
 	"github.com/mochyai/mochy/internal/machine/transport/inproc"
+	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/hintbus"
 	"github.com/mochyai/mochy/internal/store/sqlite"
@@ -36,9 +39,15 @@ type desktop struct {
 	boot  *app.Boot
 	drain *app.Drain
 	in    app.BootInput
+	// ticket is a single-use ticket for one window's page load.
+	ticket func() string
 }
 
-func newDesktop(cfg config) (*desktop, error) {
+// newDesktop assembles one boot over cfg's state directory; env is the
+// local machine's environment and ui the windows' screen (nil headless).
+// Only a page load carrying a ticket gets the launch cookie, so nothing
+// else on this host gets in by asking for the page.
+func newDesktop(cfg config, env func() []string, ui hostui.UI) (*desktop, error) {
 	stateDir, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
 		return nil, err
@@ -53,6 +62,7 @@ func newDesktop(cfg config) (*desktop, error) {
 			return nil, fmt.Errorf("desktop: %s: %w", LaunchTokenEnv, err)
 		}
 	}
+	p.RequireTickets()
 	ext := p.External()
 	cat := app.ProviderCatalog{
 		Store: map[domain.EngineKind]func(hintbus.New) func(context.Context, string, []store.Migrations) (store.DB, error){
@@ -67,7 +77,48 @@ func newDesktop(cfg config) (*desktop, error) {
 			},
 		},
 	}
-	asm := wire.New(cat, sd, sd, wire.Options{LocalMachine: localMachine(filepath.Join(stateDir, "exec"))})
+	listen := cfg.Listen
+	if listen == "" {
+		install, err := sd.InstallID()
+		if err != nil {
+			return nil, err
+		}
+		listen = freeOr(domain.DesktopListen(install), "127.0.0.1:0")
+	}
+	skillsDirs := cfg.SkillsDirs
+	memoriesDir := cfg.MemoriesDir
+	if skillsDirs == "" || memoriesDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			if memoriesDir == "" {
+				return nil, fmt.Errorf("desktop: resolve home directory for memories: %w", err)
+			}
+		} else {
+			if skillsDirs == "" {
+				skillsDirs = filepath.Join(home, ".agents", "skills")
+			}
+			if memoriesDir == "" {
+				memoriesDir = filepath.Join(home, ".agents", "memories")
+			}
+		}
+	}
+	memCfg := memorydomain.DefaultConfig()
+	memCfg.Enabled = true
+	// The deployment config is the server's without a config file: every
+	// owner starts with the built-in model catalog, and no deployment
+	// channel serves it. Cloud space stays disabled until sync is wired;
+	// memory uses local Markdown files at ~/.agents/memories instead.
+	asm := wire.New(cat, sd, sd, wire.Options{
+		LocalMachine:      localMachine(filepath.Join(stateDir, "exec"), env),
+		HostUI:            ui,
+		Deploy:            &wire.DeployConfig{},
+		SkillsDirs:        skillsDirs,
+		Memory:            memCfg,
+		MemoryDir:         memoriesDir,
+		DisableCloudSpace: true,
+		Frontend:          frontend(),
+		Version:           version,
+	})
 	clk := wallclock.Clock{}
 	boot := app.NewBoot(cat, asm, clk)
 	return &desktop{
@@ -79,12 +130,28 @@ func newDesktop(cfg config) (*desktop, error) {
 				DSN:               "sqlite:" + stateDir,
 				BlobDir:           filepath.Join(stateDir, "blob"),
 				ExperienceBlobDir: filepath.Join(stateDir, "experience-blobs"),
-				Listen:            cfg.Listen,
+				Listen:            listen,
 				Timings:           cfg.Timings,
 			},
 			LaunchToken: p.LaunchToken(),
 		},
+		ticket: p.Ticket,
 	}, nil
+}
+
+// freeOr is addr when nothing listens there now, else fallback. Another
+// program holding the port only moves this launch elsewhere; the page then
+// has a different origin and starts without what it kept in storage.
+func freeOr(addr, fallback string) string {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "desktop: %s is taken (%v); listening on a free port\n", addr, err)
+		return fallback
+	}
+	if err := ln.Close(); err != nil {
+		fmt.Fprintf(stderr, "desktop: close probe of %s: %v\n", addr, err)
+	}
+	return addr
 }
 
 func openBlob(cfg domain.RawConfig) (app.BlobProvider, error) {
@@ -113,14 +180,15 @@ func userEnv(env []string) []string {
 
 // localMachine registers this host as the owner's local machine and links
 // it in-process to hostexec, which keeps its records under dir. A world
-// ensured without a root works in the user's home directory.
-func localMachine(dir string) func(context.Context, *machineapp.Service, kernel.OwnerID, string) (io.Closer, error) {
+// ensured without a root works in the user's home directory. Commands
+// start from env, less the server's own variables.
+func localMachine(dir string, env func() []string) func(context.Context, *machineapp.Service, kernel.OwnerID, string) (io.Closer, error) {
 	return func(ctx context.Context, svc *machineapp.Service, owner kernel.OwnerID, install string) (io.Closer, error) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return nil, err
 		}
-		x, err := hostexec.New(hostexec.Config{Dir: dir, Root: home, Env: userEnv(os.Environ())})
+		x, err := hostexec.New(hostexec.Config{Dir: dir, Root: home, Env: userEnv(env())})
 		if err != nil {
 			return nil, err
 		}

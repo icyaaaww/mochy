@@ -31,10 +31,6 @@ import (
 // errNoRoute is the text of the fallback 404.
 var errNoRoute = errors.New("not found")
 
-// Signed returns the routes host/httpapi mounts at app.SignedPath, which
-// carry a signed grant instead of credentials.
-func Signed(s kit.Services) http.Handler { return cloudspace.Signed(s) }
-
 // Handler returns the compat routes over s.
 func Handler(s kit.Services) http.Handler {
 	mux := http.NewServeMux()

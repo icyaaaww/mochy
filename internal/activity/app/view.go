@@ -5,19 +5,23 @@ import (
 
 	"github.com/mochyai/mochy/internal/activity/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
 // The JSON shapes of the list, shared by activity/httpapi and activity/sse.
 
 type ResponderJSON struct {
-	Mode    string `json:"mode,omitempty"`
-	Model   string `json:"model,omitempty"`
-	AgentID string `json:"agent_id,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Upstream string `json:"upstream,omitempty"`
+	AgentID  string `json:"agent_id,omitempty"`
 }
 
 type RunJSON struct {
-	RunID  string           `json:"run_id"`
-	Status domain.RunStatus `json:"status"`
+	RunID          string           `json:"run_id"`
+	Status         domain.RunStatus `json:"status"`
+	FinalMessageID int64            `json:"final_message_id"`
+	Stop           *wire.RunStop    `json:"stop,omitempty"`
 }
 
 type OriginJSON struct {
@@ -38,6 +42,7 @@ type ItemJSON struct {
 	Title       string             `json:"title"`
 	LastMessage string             `json:"last_message"`
 	Pinned      bool               `json:"pinned"`
+	CreatedAt   time.Time          `json:"created_at"`
 	UpdatedAt   time.Time          `json:"updated_at"`
 	Status      domain.EntryStatus `json:"status"`
 	Responders  []ResponderJSON    `json:"responders"`
@@ -91,21 +96,24 @@ func ItemsView(items []domain.ListItem) []ItemJSON {
 // as upTo when it marks the entry read (D-act-16).
 func ItemView(it domain.ListItem) ItemJSON {
 	v := ItemJSON{Branch: it.Branch, Tree: it.Tree, Title: domain.DisplayTitle(it.Entry), LastMessage: it.Preview.Text,
-		Pinned: it.Pinned, UpdatedAt: it.LastActivityAt, Status: domain.Status(it.Entry),
+		Pinned: it.Pinned, CreatedAt: it.CreatedAt, UpdatedAt: it.LastActivityAt, Status: domain.Status(it.Entry),
 		Responders: make([]ResponderJSON, len(it.Responders)), Group: it.Group, Primary: it.Primary, PathEnd: it.PathEnd,
 		MarkedUnread: it.ManualUnread, Running: it.ActiveRunID != "", HasUnread: it.Unread,
 		ReadUpTo: it.LastEndedSeq, ActiveRun: runJSON(it.ActiveRun), LatestRun: runJSON(it.LatestRun),
 		UnreadRuns: make([]RunJSON, len(it.UnreadRuns))}
 	for i, r := range it.Responders {
-		v.Responders[i] = ResponderJSON{Mode: r.Mode, Model: r.Model, AgentID: r.Agent}
+		v.Responders[i] = ResponderJSON{Mode: r.Mode, Model: r.Model, Upstream: r.Upstream, AgentID: r.Agent}
 	}
 	for i, r := range it.UnreadRuns {
 		v.UnreadRuns[i] = *runJSON(&r)
 	}
-	if sp := it.Spawn; sp != nil {
-		v.Origin = &OriginJSON{Kind: string(it.Origin), ParentTree: string(sp.ParentTree),
-			ParentBranch: string(sp.ParentBranch), RootTree: string(sp.RootTree), Depth: sp.Depth,
-			ToolCall: sp.ToolCall, AgentID: sp.AgentID, AgentName: sp.AgentName, Task: sp.Task}
+	if it.Origin == domain.OriginDelegation || it.Spawn != nil {
+		o := &OriginJSON{Kind: string(it.Origin)}
+		if sp := it.Spawn; sp != nil {
+			o.ParentTree, o.ParentBranch, o.RootTree = string(sp.ParentTree), string(sp.ParentBranch), string(sp.RootTree)
+			o.Depth, o.ToolCall, o.AgentID, o.AgentName, o.Task = sp.Depth, sp.ToolCall, sp.AgentID, sp.AgentName, sp.Task
+		}
+		v.Origin = o
 	}
 	return v
 }
@@ -119,5 +127,5 @@ func runJSON(r *domain.RunView) *RunJSON {
 	if id == "" {
 		id = string(r.Run)
 	}
-	return &RunJSON{RunID: id, Status: r.Status}
+	return &RunJSON{RunID: id, Status: r.Status, FinalMessageID: r.FinalNo, Stop: r.Stop}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/tool"
 )
 
 func newID(i int) kernel.NodeID { return kernel.NodeID(fmt.Sprintf("new%d", i)) }
@@ -194,5 +195,175 @@ func TestImportedOrigin(t *testing.T) {
 		if got := ImportedOrigin(c.role, c.model, c.agent); got != c.want {
 			t.Errorf("%s %q %q = %+v, want %+v", c.role, c.model, c.agent, got, c.want)
 		}
+	}
+}
+
+func TestImportKeyIncludesToolSnapshotsCanonically(t *testing.T) {
+	base := content(t, text("s1", "hello"))
+	snapA := wire.ToolSnapshot{Hash: "aaa", Name: "Read", Desc: "read", CompatVersion: 1}
+	snapB := wire.ToolSnapshot{Hash: "bbb", Name: "Grep", Desc: "grep", CompatVersion: 1}
+
+	k0, _, err := NewImportKey("src", "k", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1 := base
+	c1.ToolSnapshots = []wire.ToolSnapshot{snapA, snapB}
+	k1, _, err := NewImportKey("src", "k", c1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k1.ContentHash() == k0.ContentHash() {
+		t.Fatal("adding ToolSnapshots did not change content hash")
+	}
+
+	c2 := base
+	c2.ToolSnapshots = []wire.ToolSnapshot{snapB, snapA}
+	k2, _, err := NewImportKey("src", "k", c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k2.ContentHash() != k1.ContentHash() {
+		t.Fatal("reordering ToolSnapshots changed content hash")
+	}
+
+	bad := base
+	bad.ToolSnapshots = []wire.ToolSnapshot{{Name: "Read"}}
+	if _, _, err := NewImportKey("src", "k", bad); !errors.Is(err, ErrImportMalformed) {
+		t.Fatalf("missing hash snapshot err = %v, want ErrImportMalformed", err)
+	}
+}
+
+func TestRekeyImportAllowsContextEpochAndDelta(t *testing.T) {
+	instr := "updated"
+	ep2 := &wire.ContextEpoch{
+		SegmentID:        "src:5",
+		Tools:            []wire.ToolRef{{Name: "Read", Hash: "h1"}},
+		Instructions:     "sys",
+		InstructionsHash: "ih1",
+		Reason:           wire.EpochReasonCompaction,
+	}
+	src := []wire.Entry{
+		text("s1", "q"),
+		wire.Node{
+			ID:     "e1",
+			Role:   wire.RoleInjection,
+			Origin: wire.Origin{Run: "foreign"},
+			Parts:  wire.Parts{wire.Text{Text: "env"}},
+			ContextEpoch: &wire.ContextEpoch{
+				Tools:            []wire.ToolRef{{Name: "Read", Hash: "h1"}},
+				InstructionsHash: "ih0",
+				Reason:           wire.EpochReasonInitial,
+			},
+		},
+		wire.Node{ID: "s2", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "a"}}},
+		seg(ref("src", 2), "sum"), // index 3 -> source seq 5 -> target seq head+4
+		wire.Node{
+			ID:           "e2",
+			Role:         wire.RoleInjection,
+			Origin:       wire.Origin{Run: "foreign"},
+			ContextEpoch: ep2,
+		},
+		wire.Node{
+			ID:     "d1",
+			Role:   wire.RoleInjection,
+			Origin: wire.Origin{Run: "foreign"},
+			ContextDelta: &wire.ContextDelta{
+				SetInstructions:  &instr,
+				InstructionsHash: "ih2",
+			},
+		},
+	}
+
+	out, err := RekeyImport(src, "target", 10, newID)
+	if err != nil {
+		t.Fatalf("RekeyImport: %v", err)
+	}
+	rekeyedE1 := out[1].(wire.Node)
+	if rekeyedE1.Origin.Run != "" || rekeyedE1.ContextEpoch == nil {
+		t.Fatalf("rekeyed e1 = %+v", rekeyedE1)
+	}
+	rekeyedE2 := out[4].(wire.Node)
+	if rekeyedE2.ContextEpoch == nil || rekeyedE2.ContextEpoch.SegmentID != "target:14" {
+		t.Fatalf("rekeyed e2 SegmentID = %q, want target:14", rekeyedE2.ContextEpoch.SegmentID)
+	}
+	if ep2.SegmentID != "src:5" {
+		t.Fatalf("input ContextEpoch mutated: %q", ep2.SegmentID)
+	}
+	rekeyedD1 := out[5].(wire.Node)
+	if rekeyedD1.Origin.Run != "" || rekeyedD1.ContextDelta == nil || rekeyedD1.ContextDelta.InstructionsHash != "ih2" {
+		t.Fatalf("rekeyed d1 = %+v", rekeyedD1)
+	}
+
+	fresh, err := RekeyImport(src, "root", 1, newID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateImport("root", fresh); err != nil {
+		t.Fatalf("ValidateImport: %v", err)
+	}
+
+	// Forked child branch compacting an ancestor node: Segment.UpTo.Branch names
+	// the parent branch ("parent"), whereas ContextEpoch.SegmentID names the
+	// child branch where the Segment entry sat ("child:9"). Linear tracking must
+	// remap SegmentID onto the target branch's rekeyed Segment ref.
+	forkedSrc := []wire.Entry{
+		text("u1", "q"),
+		wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "a"}}},
+		seg(ref("parent", 3), "forked summary"), // index 2 -> target seq head+3
+		wire.Node{
+			ID:   "e_fork",
+			Role: wire.RoleInjection,
+			ContextEpoch: &wire.ContextEpoch{
+				SegmentID:        "child:9",
+				InstructionsHash: "ih_fork",
+				Reason:           wire.EpochReasonCompaction,
+			},
+		},
+	}
+	rekeyedFork, err := RekeyImport(forkedSrc, "imported", 4, newID)
+	if err != nil {
+		t.Fatalf("RekeyImport(forked): %v", err)
+	}
+	forkEpoch := rekeyedFork[3].(wire.Node)
+	if forkEpoch.ContextEpoch == nil || forkEpoch.ContextEpoch.SegmentID != "imported:7" {
+		t.Fatalf("forked epoch SegmentID = %q, want imported:7", forkEpoch.ContextEpoch.SegmentID)
+	}
+
+	// Reject malformed injection variants: dual-tagged, notices, and open-call placement.
+	rejects := []struct {
+		name    string
+		entries []wire.Entry
+	}{
+		{"dual epoch and delta", []wire.Entry{
+			wire.Node{ID: "x1", Role: wire.RoleInjection, ContextEpoch: &wire.ContextEpoch{}, ContextDelta: &wire.ContextDelta{}},
+		}},
+		{"epoch with notices", []wire.Entry{
+			wire.Node{ID: "x2", Role: wire.RoleInjection, ContextEpoch: &wire.ContextEpoch{}, Notices: []tool.FileNotice{{Path: "/a"}}},
+		}},
+		{"user node carrying context epoch", []wire.Entry{
+			wire.Node{ID: "x3", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "hi"}}, ContextEpoch: &wire.ContextEpoch{}},
+		}},
+		{"assistant node carrying context delta", []wire.Entry{
+			text("u1", "go"),
+			wire.Node{ID: "x4", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "ok"}}, ContextDelta: &wire.ContextDelta{}},
+		}},
+		{"delta between tool call and result", []wire.Entry{
+			text("u1", "go"),
+			call("a1", "c1", ""),
+			wire.Node{ID: "d1", Role: wire.RoleInjection, ContextDelta: &wire.ContextDelta{DisableTools: []string{"Bash"}}},
+			result("t1", "c1"),
+		}},
+	}
+	for _, rc := range rejects {
+		t.Run(rc.name, func(t *testing.T) {
+			got, err := RekeyImport(rc.entries, "root", 1, newID)
+			if err == nil {
+				err = ValidateImport("root", got)
+			}
+			if !errors.Is(err, ErrImportMalformed) {
+				t.Fatalf("%s: err = %v, want ErrImportMalformed", rc.name, err)
+			}
+		})
 	}
 }

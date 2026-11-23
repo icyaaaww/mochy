@@ -4,11 +4,14 @@ import { isApiClientError, normalizeApiError } from '@/shared/api/errors'
 import {
   confirmPair as apiConfirmPair,
   confirmPairByToken,
+  fetchDefaultMachine,
+  fetchHostMachine,
   fetchMachines,
   fetchPairPreview,
   fetchPairPreviewByToken,
   fetchSessionMachine,
   isValidPairCode,
+  putDefaultMachine,
   putSessionMachine,
   normalizePairCode,
   renameMachine,
@@ -19,8 +22,10 @@ import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 
 // Per-conversation mount. `synced` is what the backend last knew; `selected` is
 // what the chip shows. A persisted conversation writes a change through PUT at
-// once. A local_* conversation has no server thread yet, so its first run
-// carries machineId while the two differ (omitted = keep the server's mount).
+// once. A local_* branch an edit or retry made has no server thread yet, so its
+// first run carries machineId while the two differ (omitted = keep the server's
+// mount). A new conversation shows the owner's default machine instead
+// (useConversationMount), which its first run carries (pendingMount's isNew).
 interface MountState {
   selected: string
   synced: string
@@ -38,16 +43,33 @@ const pairErrorMessage = (error: unknown, viaLink = false): string => {
 const actionErrorMessage = (error: unknown, fallback: string): string =>
   isApiClientError(error) && error.message ? `${fallback}：${error.message}` : fallback
 
-const mountErrorMessage = (error: unknown): string =>
-  normalizeApiError(error).status === 403
-    ? '无权在本会话使用该设备'
-    : actionErrorMessage(error, '挂载失败')
+const payloadErrorCode = (error: unknown): string => {
+  const cause = normalizeApiError(error).cause
+  if (!cause || typeof cause !== 'object') return ''
+  const code = (cause as { error?: unknown }).error
+  return typeof code === 'string' ? code : ''
+}
+
+const mountErrorMessage = (error: unknown): string => {
+  const normalized = normalizeApiError(error)
+  if (normalized.status === 403 || normalized.status === 404) {
+    return '无权在本会话使用该设备'
+  }
+  if (normalized.status === 409 && payloadErrorCode(error) === 'machine_revoked') {
+    return '该设备已撤销，无法使用'
+  }
+  return actionErrorMessage(error, '挂载失败')
+}
 
 export const useMachineStore = defineStore('machines', () => {
   const machines = ref<UserMachine[]>([])
   const loading = ref(false)
   const loaded = ref(false)
   const error = ref('')
+  // Whether other computers can pair here, and this server's own host as
+  // the devices page shows it, read-only; until read, pairing as before.
+  const pairing = ref(true)
+  const host = ref<UserMachine | null>(null)
 
   const pairPreview = ref<PairPreview | null>(null)
   // Set when the preview came from a link; confirm then sends it instead of the code.
@@ -58,6 +80,18 @@ export const useMachineStore = defineStore('machines', () => {
 
   const mounts = ref<Record<string, MountState>>({})
   const mountErrors = ref<Record<string, string>>({})
+  // The owner's default machine, which a new conversation shows and mounts,
+  // and this server's own host, which the device list leaves out.
+  const defaultMount = ref<MountState>({ selected: '', synced: '' })
+  const defaultMachineId = computed(() => defaultMount.value.selected)
+  const defaultError = ref('')
+  const hostId = ref('')
+  // A sandbox runs on this server: the one place to work without a machine;
+  // null until read.
+  const sandbox = ref<boolean | null>(null)
+  let defaultLoaded = false
+  let defaultLoadPromise: Promise<void> | null = null
+  let defaultVersion = 0
   // Bumped by every change to a conversation's mount. A response that started
   // under an older version is stale and dropped.
   const mountVersions = new Map<string, number>()
@@ -83,6 +117,16 @@ export const useMachineStore = defineStore('machines', () => {
     }
   }
 
+  const loadHost = async () => {
+    try {
+      const here = await fetchHostMachine()
+      pairing.value = here.pairing
+      host.value = here.host
+    } catch (e) {
+      error.value = actionErrorMessage(e, '本机信息加载失败')
+    }
+  }
+
   const rename = async (id: string, name: string): Promise<boolean> => {
     const trimmed = name.trim()
     if (!trimmed) return false
@@ -102,6 +146,8 @@ export const useMachineStore = defineStore('machines', () => {
       await revokeMachine(id)
       machines.value = machines.value.filter((m) => m.id !== id)
       error.value = ''
+      // A revoked default no longer counts; the server says what does now.
+      void loadDefault()
       return true
     } catch (e) {
       error.value = actionErrorMessage(e, '撤销失败')
@@ -199,7 +245,7 @@ export const useMachineStore = defineStore('machines', () => {
     }
   }
 
-  // Local-only selection, for a conversation the server does not know yet.
+  // Local-only selection, for a local_* branch the server does not know yet.
   const selectMount = (conversationId: string, machineId: string) => {
     bump(conversationId)
     const synced = mounts.value[conversationId]?.synced ?? ''
@@ -207,7 +253,10 @@ export const useMachineStore = defineStore('machines', () => {
   }
 
   // machineId for the next run: undefined when unchanged since last load/send.
-  const pendingMount = (conversationId: string): string | undefined => {
+  // A new conversation (isNew) carries the owner's default, so it starts
+  // with that machine mounted.
+  const pendingMount = (conversationId: string, isNew = false): string | undefined => {
+    if (isNew) return defaultMount.value.selected || undefined
     const state = mounts.value[conversationId]
     if (!state || state.selected === state.synced) return undefined
     return state.selected
@@ -239,10 +288,12 @@ export const useMachineStore = defineStore('machines', () => {
   // server's mount when the server knows the conversation.
   const showMount = (conversationId: string | null | undefined) => {
     if (!loaded.value) void load()
+    if (!defaultLoaded) void loadDefault()
     if (conversationId && !isEphemeralConversationId(conversationId)) void loadMount(conversationId)
   }
 
-  // A choice from a mount control: a saved conversation mounts now, a new one on send.
+  // A choice from a mount control: a saved conversation mounts now, a local_*
+  // branch on send.
   const chooseMount = async (conversationId: string, machineId: string): Promise<void> => {
     if (isEphemeralConversationId(conversationId)) return selectMount(conversationId, machineId)
     await commitMount(conversationId, machineId)
@@ -268,13 +319,72 @@ export const useMachineStore = defineStore('machines', () => {
     setMountError(conversationId, '')
   }
 
-  // A local_* conversation was promoted to its backend thread id.
-  const moveMount = (fromId: string, toId: string) => {
-    const state = mounts.value[fromId]
-    if (!state || fromId === toId) return
-    bump(toId)
-    mounts.value[toId] = state
-    delete mounts.value[fromId]
+  // --- the owner's default machine ---
+
+  const loadDefault = async () => {
+    const version = ++defaultVersion
+    defaultLoaded = true
+    const run = (async () => {
+      try {
+        const { machineId, hostId: host, sandbox: hasSandbox } = await fetchDefaultMachine()
+        if (version !== defaultVersion) return
+        defaultMount.value = { selected: machineId, synced: machineId }
+        hostId.value = host
+        sandbox.value = hasSandbox
+        defaultError.value = ''
+      } catch (e) {
+        if (version === defaultVersion)
+          defaultError.value = actionErrorMessage(e, '默认电脑读取失败')
+      } finally {
+        if (version === defaultVersion) defaultLoadPromise = null
+      }
+    })()
+    defaultLoadPromise = run
+    return run
+  }
+
+  const ensureDefaultLoaded = (): Promise<void> | undefined => {
+    if (defaultLoadPromise) return defaultLoadPromise
+    if (!defaultLoaded) return loadDefault()
+    return undefined
+  }
+
+  // Sets the owner's default machine ("" = none) now; on failure the choice
+  // falls back to the last known default.
+  const chooseDefault = async (machineId: string): Promise<void> => {
+    const version = ++defaultVersion
+    defaultLoaded = true
+    defaultLoadPromise = null
+    defaultMount.value = { selected: machineId, synced: defaultMount.value.synced }
+    defaultError.value = ''
+    try {
+      const current = await putDefaultMachine(machineId)
+      if (version === defaultVersion) defaultMount.value = { selected: current, synced: current }
+    } catch (e) {
+      if (version !== defaultVersion) return
+      const last = defaultMount.value.synced
+      defaultMount.value = { selected: last, synced: last }
+      defaultError.value = mountErrorMessage(e)
+    }
+  }
+
+  // Whether a conversation has a choice of where it works: two or more of
+  // this server's own host, the paired devices and, where a sandbox runs, no
+  // machine. With one place only there is nothing to choose or to show, so
+  // until both are read nothing shows.
+  const choosesMount = computed(
+    () =>
+      loaded.value &&
+      sandbox.value !== null &&
+      (hostId.value ? 1 : 0) + machines.value.length + (sandbox.value ? 1 : 0) >= 2
+  )
+
+  // What a mount control shows for a machine id: a paired device, or this
+  // server's own host.
+  const machineView = (id: string): { name: string; online: boolean } | undefined => {
+    if (id && id === hostId.value) return { name: '本机', online: true }
+    const m = machines.value.find((m) => m.id === id)
+    return m && { name: m.name || m.hostname, online: m.online }
   }
 
   return {
@@ -283,12 +393,20 @@ export const useMachineStore = defineStore('machines', () => {
     loading,
     loaded,
     error,
+    pairing,
+    host,
+    loadHost,
     pairPreview,
     pairViaLink,
     pairError,
     pairBusy,
     mounts,
     mountErrors,
+    defaultMachineId,
+    defaultError,
+    hostId,
+    sandbox,
+    choosesMount,
     load,
     rename,
     revoke,
@@ -306,16 +424,19 @@ export const useMachineStore = defineStore('machines', () => {
     commitMount,
     markMountSynced,
     applyServerMount,
-    moveMount,
+    loadDefault,
+    ensureDefaultLoaded,
+    chooseDefault,
+    machineView,
   }
 })
 
 // Mount callbacks for the chat run loop. Chat never imports this feature: the
 // application shell passes these to registerMachineMountHooks.
 export const createMachineMountHooks = () => ({
-  pendingMount: (id: string) => useMachineStore().pendingMount(id),
+  ensureDefaultLoaded: () => useMachineStore().ensureDefaultLoaded(),
+  pendingMount: (id: string, isNew?: boolean) => useMachineStore().pendingMount(id, isNew),
   markSynced: (id: string, machineId: string) => useMachineStore().markMountSynced(id, machineId),
   applyServerMount: (id: string, machineId: string) =>
     useMachineStore().applyServerMount(id, machineId),
-  moveMount: (fromId: string, toId: string) => useMachineStore().moveMount(fromId, toId),
 })

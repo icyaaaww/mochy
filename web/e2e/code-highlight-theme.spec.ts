@@ -1,5 +1,6 @@
 import { expect, test, type Page } from './fixtures/cdp'
 import { installAgentApi } from './fixtures/agent-api'
+import { branchMessages, nativeAssistantRow, nativeUserRow, treeMessages } from './fixtures/entries'
 
 // highlight.js and KaTeX come from unpkg; serve stand-ins so the test runs offline.
 // The stand-in hljs marks keywords, and its stylesheet colours them per sheet.
@@ -27,28 +28,25 @@ async function stubCdn(page: Page) {
 }
 
 const history = [
-  { id: 1, role: 'user', content: 'Show code', created_at: '2026-10-19T00:00:00Z' },
-  {
-    id: 2,
-    parent_id: 1,
-    role: 'assistant',
-    content: 'Here:\n\n```ts\nconst answer = 42\n```',
+  nativeUserRow('code-a', 1, 'Show code', { parentNo: 0, createdAt: '2026-10-19T00:00:00Z' }),
+  nativeAssistantRow('code-a', 2, 'Here:\n\n```ts\nconst answer = 42\n```', {
+    parentNo: 1,
+    createdAt: '2026-10-19T00:00:01Z',
     model: 'model-a',
     mode: 'agent',
-    created_at: '2026-10-19T00:00:01Z',
-  },
+  }),
 ]
 
 async function openCode(page: Page) {
   await installAgentApi(page)
   await stubCdn(page)
-  await page.route('**/api/v1/sessions/code-a', (route) =>
+  await page.route('**/api/branches/code-a/messages', (route) =>
     route.request().method() === 'GET'
-      ? route.fulfill({ json: { messages: history } })
+      ? route.fulfill({ json: branchMessages('code-a', 'tree_code-a', history) })
       : route.fallback()
   )
-  await page.route('**/api/v1/sessions/code-a/tree', (route) =>
-    route.fulfill({ json: { messages: history.map((m) => ({ ...m, session_id: 'code-a' })) } })
+  await page.route(/\/api\/trees\/(?:tree_)?code-a\/messages$/, (route) =>
+    route.fulfill({ json: treeMessages('tree_code-a', 'code-a', history) })
   )
   await page.goto('/chat/c/code-a')
   return page.locator('.md-editor-preview .hljs-keyword').first()

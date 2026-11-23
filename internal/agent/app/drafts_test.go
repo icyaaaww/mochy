@@ -130,7 +130,9 @@ func TestPromoteDraft(t *testing.T) {
 		{"base changed", "p1", func(e *env) {
 			p, _ := fakePresets{e.w}.Get(ctx, "alice", "p1")
 			next, _, _ := p.Update(spec("Moved"))
-			_ = e.w.save(next, 1)
+			if _, err := e.w.save(next, 1); err != nil {
+				panic(err)
+			}
 		}, domain.ErrBaseChanged},
 		{"base deleted", "p1", func(e *env) { delete(e.w.presets, presetKey{"alice", "p1"}) }, domain.ErrSaveAsRequired},
 		{"builtin base", "builtin:agent", func(*env) {}, domain.ErrSaveAsRequired},

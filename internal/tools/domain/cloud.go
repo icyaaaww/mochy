@@ -19,6 +19,18 @@ const (
 	ToolDeleteObject   = "delete_object"
 )
 
+// IsCloudTool reports whether name is one of the dedicated cloud or object
+// tools that operate on the user's cloud space.
+func IsCloudTool(name string) bool {
+	switch name {
+	case ToolCloudPull, ToolCloudPush, ToolCloudTree,
+		ToolGetDownloadURL, ToolGetObjectInfo, ToolDeleteObject:
+		return true
+	default:
+		return false
+	}
+}
+
 // GroupS3 is the object tools' group, which the old system registered
 // whenever it had an object store.
 const GroupS3 = "s3"

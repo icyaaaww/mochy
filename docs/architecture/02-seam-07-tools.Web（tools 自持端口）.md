@@ -8,7 +8,7 @@
 
 直接抓取出网时还要经过一道“拨号守卫”，在建立网络连接前检查目标地址能不能连。守卫是 `host/netguard`，同样由 host 注入。
 
-端口拆成两个小接口：搜索用 `Searcher`，抓取用 `Fetcher`（D-web-2）。一个托管后端（今天是 Firecrawl）可以两个都实现，和旧系统一样：配了它，搜索和抓取都走它；没配，就没有搜索，抓取由服务端直接发 GET。
+端口拆成两个小接口：搜索用 `Searcher`，抓取用 `Fetcher`（D-web-2）。一个托管提供商可以两个都实现，也可以只实现一个。谁来搜、谁来抓是每个用户的设置，在每次调用时解析，规则见 `docs/web-search.md`；部署配置给的是“自动”时的默认。模型自带的搜索也是一个 `Searcher`（`tools/web/modelsearch`，调 model 的搜索用例）。
 
 抓取前，工具层先检查 URL，不管用哪个 `Fetcher`：长度不超过 2000，能解析且有主机名，不带凭据，不是字面量的回环、私网、链路本地 IP；http 升级成 https（`tools/domain.FetchURL`，照旧系统的 validateWebFetchURL）。托管后端替我们去连目标页面，所以这一步是它唯一的地址检查；直接抓取另外还有拨号守卫。
 
@@ -88,16 +88,17 @@ func RunFetcher(t *testing.T, newFetcher func(t *testing.T, dial web.DialFunc) w
 ```go
 package tools
 
-// NewWebTools 组装 web 工具。s 为 nil 时不提供 web_search，web_fetch 在所有形态都提供。
-// now 填进 web_search 描述里的年月。两个工具的结果都带外部来源 web:<exec>。
-func NewWebTools(s web.Searcher, f web.Fetcher, now time.Time) []toolrt.Tool
+// NewWebTools 组装 web 工具：web_search 和 web_fetch 在所有形态都提供，定义不随配置变。
+// s 每次调用时解析由谁来搜、由谁来抓。now 填进 web_search 描述里的年月。
+// 两个工具的结果都带外部来源 web:<exec>。
+func NewWebTools(s *Search, now time.Time) []toolrt.Tool
 ```
 
 ### 词汇
 
 | 术语 | 含义 |
 |---|---|
-| `Searcher` | 做一次网页搜索。只有配了搜索后端才有 |
+| `Searcher` | 做一次网页搜索。托管提供商或模型自带的搜索 |
 | `Fetcher` | 抓一个页面。直接抓取只管传输、不提取内容；托管后端返回它提取的正文 |
 | `SearchQuery` | 查询文本、结果数上限 `Limit`，以及只留或排除的域名（`AllowedDomains`、`BlockedDomains`，二选一） |
 | `SearchHit` | 一条结果（Title、URL、Snippet），按后端给的相关性排序 |
@@ -139,8 +140,11 @@ func NewWebTools(s web.Searcher, f web.Fetcher, now time.Time) []toolrt.Tool
 
 | 提供方 | 包 | desktop | single | cloud |
 |---|---|---|---|---|
-| HTTP 抓取 | `tools/web/httpfetch` | 没配托管后端时 | 没配托管后端时 | 没配托管后端时 |
-| 托管后端（每个后端一个子包，今天只有 `tools/web/firecrawl`），搜索和抓取都由它提供 | `tools/web/<backend>` | 不链接 | 配置后提供 | 配置后提供 |
+| HTTP 抓取 | `tools/web/httpfetch` | 链接 | 链接 | 链接 |
+| 托管提供商（每家一个子包：`brave` 只搜索，`jina` 只抓取，`deepseek`、`exa`、`firecrawl`、`tavily` 两样都做） | `tools/web/<name>` | 链接 | 链接 | 链接 |
+| 模型自带搜索 | `tools/web/modelsearch` | 链接 | 链接 | 链接 |
+
+每种形态链接的提供方相同；一次调用用哪个，由用户设置和部署默认决定（`docs/web-search.md` 第 4 节和 5.2 节）。
 
 desktop、single、cloud 是同一份代码的三种部署方式：桌面客户端、单台服务器、多实例云端。
 
@@ -151,10 +155,11 @@ desktop、single、cloud 是同一份代码的三种部署方式：桌面客户�
 
 **托管后端**
 
-- `cmd/server` 按旧配置的 `web` 块选：`provider`（`--search-backend`）、`api_key`、`base_url`，也可用 `MOCHY_SEARCH_*` 或旧的 `WEB_*` 环境变量（D-web-11）。没有 key 或名字不认识时报告并关掉，服务照常启动。
-- 一个部署最多选一个后端。没配时 `Searcher` 为 nil，也就没有 web_search 工具（D-web-3），抓取由 HTTP 抓取提供。
-- 每个子包都要实现 `webtest.Fixture`，并跑 `RunSearcher`。抓取没有共享套件（拨号守卫那套用例不适用），各子包在 httptest 假端点上测请求形状、元数据映射、截断和失败。
-- 只连运维配置的端点，和其他配置的上游一样走代理环境变量，不走 web 的拨号守卫：守卫管的是模型选的地址，后端端点是运维定的。
+- 部署默认：`cmd/server` 按旧配置的 `web` 块选搜索提供商：`provider`（`--search-backend`）、`api_key`、`base_url`，也可用 `MOCHY_SEARCH_*` 或旧的 `WEB_*` 环境变量（D-web-11）；抓取提供商用新的 `fetch_provider`（`--fetch-backend`）、`fetch_api_key`、`fetch_base_url` 或 `MOCHY_FETCH_*`，不设时搜索提供商能抓取就由它抓，设为 `direct` 时显式关闭托管抓取改由本机直抓。没有 key、名字不认识或那家不做这件事时报告并关掉，服务照常启动。
+- 用户自己的 key 存在服务端（`tools/data`，`web-cred` 子密钥加密），每次调用用它在默认端点上现开一个提供方。用户不能指定端点。
+- 搜索的每个子包都要实现 `webtest.Fixture`，并跑 `RunSearcher`。抓取的每个子包实现 `webtest.FetchFixture`，并跑 `RunHostedFetcher`（字段映射、截断、非法请求不发、失败与畸形应答、取消；拨号守卫那套用例不适用于托管提供商），另在 httptest 假端点上测自己的请求形状和失败报文。
+- 各子包共用 `tools/web/hosted`：一个连接池、发请求读 JSON 应答并映射成端口的错误类别、抓取的 URL 检查和整形。子包只写自己的请求和应答结构、key 放在哪个头。
+- 只连自己的端点（运维配置的，或用户 key 对应的默认端点），和其他配置的上游一样走代理环境变量，不走 web 的拨号守卫：守卫管的是模型选的地址，后端端点是运维定的。
 
 三种形态只差两点：host 有没有配代理，运维有没有打开 `AllowPrivate`。端口和提供方的代码完全一样。
 

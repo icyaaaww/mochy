@@ -14,9 +14,9 @@ import (
 
 var errNoScope = errors.New("memory tool called without a scope")
 
-// runTool is one memories.* tool of a run. It acts only for a run whose
-// recorded memory use gives it the tools, on the run owner's memory root;
-// any other run is told memory is off.
+// runTool is one memories.* tool of a run. It acts only when the deployment
+// enables dedicated memory tools and the run owner's memory switch is on;
+// otherwise it tells the caller memory is off.
 type runTool struct {
 	s   spec
 	svc *app.Service
@@ -46,11 +46,11 @@ func (t runTool) InvokableRun(ctx context.Context, raw string, opts ...einotool.
 	if !ok {
 		return "", errNoScope
 	}
-	u, err := t.svc.RunUse(ctx, sc.RootRun)
+	allowed, err := t.svc.ToolsAllowed(ctx, sc.Owner)
 	if err != nil {
 		return "", err
 	}
-	if !u.Tools {
+	if !allowed {
 		return "", app.ErrOff
 	}
 	return Run(ctx, t.svc.Backend(sc.Owner), t.s.name, raw)

@@ -14,8 +14,9 @@
  * limitations under the License.
  *
  * Modified for Mochy: Stream's empty-chunk worker uses its own error
- * variable, and Config.MaxRetries sets the SDK's
- * retries; see PATCH.md.
+ * variable, Config.MaxRetries sets the SDK's retries, and Config.WebSearch
+ * attaches the web_search server tool, whose blocks replies now carry
+ * (WebSearchResult); see PATCH.md.
  */
 
 package claude
@@ -181,6 +182,7 @@ func NewChatModel(ctx context.Context, config *Config) (*ChatModel, error) {
 		toolSearchAlgorithm:    config.ToolSearchAlgorithm,
 		requestTimeout:         config.RequestTimeout,
 		autoCacheControl:       config.AutoCacheControl,
+		webSearch:              config.WebSearch,
 	}, nil
 }
 
@@ -315,6 +317,28 @@ type Config struct {
 	// and the last user message of each turn when non-nil.
 	// This is equivalent to calling WithAutoCacheControl on every request.
 	AutoCacheControl *CacheControl `json:"auto_cache_control,omitempty"`
+
+	// WebSearch, when set, adds Anthropic's web_search server tool to every
+	// request without forcing tool_choice. Replies carry the searches'
+	// results (GetWebSearchResults). Mochy local addition.
+	WebSearch *WebSearch `json:"-"`
+}
+
+// WebSearch is the web_search server tool of a request: MaxUses bounds its
+// searches (0 leaves the API's default); AllowedDomains or BlockedDomains,
+// never both, narrow its results. Mochy local addition.
+type WebSearch struct {
+	MaxUses        int
+	AllowedDomains []string
+	BlockedDomains []string
+}
+
+func (w *WebSearch) toolParam() *anthropic.WebSearchTool20250305Param {
+	p := &anthropic.WebSearchTool20250305Param{AllowedDomains: w.AllowedDomains, BlockedDomains: w.BlockedDomains}
+	if w.MaxUses > 0 {
+		p.MaxUses = param.NewOpt(int64(w.MaxUses))
+	}
+	return p
 }
 
 type ToolSearchAlgorithm string
@@ -356,6 +380,7 @@ type ChatModel struct {
 	toolSearchAlgorithm    ToolSearchAlgorithm
 	requestTimeout         time.Duration
 	autoCacheControl       *CacheControl
+	webSearch              *WebSearch
 }
 
 func hasDirectAnthropicConfigAuth(config *Config) bool {
@@ -910,6 +935,10 @@ func (cm *ChatModel) populateTools(params *anthropic.MessageNewParams, commonOpt
 		tools = append(tools, searchTools...)
 	}
 
+	if cm.webSearch != nil {
+		tools = append(tools, anthropic.ToolUnionParam{OfWebSearchTool20250305: cm.webSearch.toolParam()})
+	}
+
 	if len(tools) > 0 && specOptions.AutoCacheControl != nil {
 		hasBreakpoint := false
 		for _, tool := range tools {
@@ -1460,6 +1489,9 @@ func convOutputMessage(resp *anthropic.Message) (*schema.Message, error) {
 
 type streamContext struct {
 	toolIndex *int
+	// serverTool: the block being streamed is a web_search server_tool_use,
+	// whose input deltas belong to no client tool call.
+	serverTool bool
 }
 
 func convContentBlockToEinoMsg(
@@ -1490,7 +1522,8 @@ func convContentBlockToEinoMsg(
 				Name:  name,
 				Input: inputJSON,
 			})
-		} else {
+		} else if block.Name != anthropic.ServerToolUseBlockNameWebSearch {
+			// A web search is reported by its web_search_tool_result block.
 			return fmt.Errorf("server_tool_use not supported: %s", name)
 		}
 	case anthropic.ToolSearchToolResultBlock:
@@ -1516,7 +1549,7 @@ func convContentBlockToEinoMsg(
 		}
 		appendToolSearchEvent(dstMsg, event)
 	case anthropic.WebSearchToolResultBlock:
-		return fmt.Errorf("web_search tool not supported")
+		appendWebSearchResult(dstMsg, toWebSearchResult(block))
 	case anthropic.ThinkingBlock:
 		setThinking(dstMsg, block.Thinking)
 		dstMsg.ReasoningContent = block.Thinking
@@ -1561,7 +1594,10 @@ func convStreamEvent(event anthropic.MessageStreamEventUnion, streamCtx *streamC
 		//	case anthropic.WebSearchToolResultBlock:
 		//	case anthropic.ThinkingBlock:
 		//	case anthropic.RedactedThinkingBlock:
-		err := convContentBlockToEinoMsg(e.ContentBlock.AsAny(), result, streamCtx)
+		block := e.ContentBlock.AsAny()
+		st, ok := block.(anthropic.ServerToolUseBlock)
+		streamCtx.serverTool = ok && st.Name == anthropic.ServerToolUseBlockNameWebSearch
+		err := convContentBlockToEinoMsg(block, result, streamCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -1580,6 +1616,9 @@ func convStreamEvent(event anthropic.MessageStreamEventUnion, streamCtx *streamC
 			setThinking(result, delta.Thinking)
 			result.ReasoningContent = delta.Thinking
 		case anthropic.InputJSONDelta:
+			if streamCtx.serverTool {
+				break
+			}
 			result.ToolCalls = append(result.ToolCalls,
 				toolEvent(false, "", "", delta.PartialJSON, streamCtx))
 		case anthropic.SignatureDelta:

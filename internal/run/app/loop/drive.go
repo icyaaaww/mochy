@@ -20,18 +20,19 @@ import (
 // ctx is cancelled with cause execdomain.ErrStopped or ErrYield, or with a cause of its
 // own that Drive returns without writing.
 func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) {
-	tools, traits := d.p.Tools.Describe(in.Spec.Config.Selection)
-	a := d.newAttempt(in, Toolbox{Tools: tools, Traits: traits})
+	a := d.newAttempt(in)
 	defer a.endBatch()
 	if err := a.load(ctx); err != nil {
 		return DriveResult{}, err
 	}
-	a.system = a.instructions(ctx)
 	w := a.write()
 	w.Ref = domain.AttemptRef{Run: in.Spec.Run, Lease: in.Spec.Lease}
 	ref, err := d.w.OpenStream(ctx, w, a.view.Committed+1, Resume{After: a.lastRound, By: a.origin()})
 	if errors.Is(err, ErrFenced) {
 		return a.result(LeaseLost, domain.AttemptOutcome{}), nil
+	}
+	if errors.Is(err, ErrBranchDeleted) {
+		return a.deleted(), nil
 	}
 	if err != nil {
 		return DriveResult{}, fmt.Errorf("open stream: %w", err)
@@ -45,6 +46,7 @@ func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) 
 	if err := a.announceAdmitted(ctx); err != nil {
 		return DriveResult{}, err
 	}
+	_, a.activeTraits = a.selectTools()
 	if in.Spec.Canceled {
 		return a.stop(ctx)
 	}
@@ -52,7 +54,7 @@ func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) 
 		return a.end(ctx, err)
 	}
 	for {
-		s, err := a.boundary(ctx)
+		s, plan, err := a.boundary(ctx)
 		if err != nil {
 			return a.end(ctx, err)
 		}
@@ -67,12 +69,21 @@ func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) 
 			}
 			continue
 		}
-		// A parked or finished agent returns to the boundary, which
-		// computes the outcome; a finished turn with new input calls again
-		// over the in-memory history, and a request refused as too long
-		// compacts the path first.
-		err = a.runAgent(ctx)
-		if err != nil && !errors.Is(err, ErrPark) && !errors.Is(err, errFinished) && !a.overflowed(err) {
+		// A parked or finished agent returns to the boundary, which computes
+		// the outcome; errToolsChanged rebuilds the agent directly with the
+		// already-compiled nextPlan without running boundary() a second time.
+		for {
+			err = a.runAgent(ctx, plan)
+			if errors.Is(err, errToolsChanged) {
+				a.mu.Lock()
+				plan = a.nextPlan
+				a.nextPlan = nil
+				a.mu.Unlock()
+				continue
+			}
+			break
+		}
+		if err != nil && !errors.Is(err, ErrPark) && !errors.Is(err, errFinished) && !errors.Is(err, errCompactNeeded) && !a.overflowed(err) {
 			return a.end(ctx, err)
 		}
 	}

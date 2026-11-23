@@ -17,8 +17,6 @@ func (t Tri) Bool() bool { return t == Yes }
 // needs nothing.
 type Needs struct {
 	World bool `json:"world,omitempty"`
-	Web   bool `json:"web,omitempty"`
-	Files bool `json:"files,omitempty"`
 }
 
 // Traits are the static properties of a tool. Defers is the kind of
@@ -26,14 +24,17 @@ type Needs struct {
 // to a file, so reading a saved result cannot save it again. EveryRun
 // tools are in every run's set, chat mode included, whatever its groups:
 // they act on what the conversation already has (its background tasks,
-// its user), not on a capability a selection turns on.
+// its user), not on a capability a selection turns on. CompatVersion is the
+// breaking schema compatibility version (0 is normalized to 1); bump it only
+// on breaking parameter contract changes so active Epochs re-bake.
 type Traits struct {
-	Idempotent Tri
-	Yieldable  Tri
-	Needs      Needs
-	Group      string
-	Modes      []string
-	Defers     DeferKind
-	NoSpill    bool
-	EveryRun   bool
+	Idempotent    Tri
+	Yieldable     Tri
+	Needs         Needs
+	Group         string
+	Modes         []string
+	Defers        DeferKind
+	NoSpill       bool
+	EveryRun      bool
+	CompatVersion int
 }

@@ -7,61 +7,66 @@ import type {
   RouteHopReason,
 } from '@/features/provider/types'
 import { chatApiClient } from '@/shared/api/base'
+import { normalizeApiError } from '@/shared/api/errors'
 
-// --- snake_case ↔ camelCase mapping ---
+// --- Native API ↔ domain mapping ---
 
-interface ApiProviderPriorityEntry {
-  provider_id: string
-  api_model_id: string
+interface ApiPriorityEntry {
+  channel: string
+  key?: string
+  upstream: string
+}
+
+interface ApiPriority {
+  enabled: boolean
+  order?: ApiPriorityEntry[]
 }
 
 interface ApiCatalogModel {
   id: string
+  key?: string
+  scope?: string
   name: string
-  description: string
-  provider_priority_enabled: boolean
-  provider_priority?: ApiProviderPriorityEntry[]
+  description?: string
   context_window?: number
   thinking_levels?: string[] | null
   official_thinking_levels?: string[] | null
-  position: number
-  created_at: string
-  updated_at: string
+  priority?: ApiPriority
+  position?: number
+  version?: number
+  available?: boolean
+  official_only?: boolean
 }
 
-const priorityFromApi = (
-  entries?: ApiProviderPriorityEntry[]
-): ProviderPriorityEntry[] | undefined => {
+const priorityFromApi = (entries?: ApiPriorityEntry[]): ProviderPriorityEntry[] | undefined => {
   if (!entries) return undefined
-  return entries.map((e) => ({ providerId: e.provider_id, apiModelId: e.api_model_id }))
-}
-
-const priorityToApi = (
-  entries?: ProviderPriorityEntry[]
-): ApiProviderPriorityEntry[] | undefined => {
-  if (!entries) return undefined
-  return entries.map((e) => ({ provider_id: e.providerId, api_model_id: e.apiModelId }))
+  return entries.map((e) => ({
+    providerId: e.key || e.channel,
+    apiModelId: e.upstream,
+  }))
 }
 
 const fromApi = (m: ApiCatalogModel): CatalogModel => ({
-  id: m.id,
+  id: m.key || m.id,
+  catalogId: m.id,
+  version: m.version ?? 1,
   name: m.name,
-  description: m.description,
-  providerPriorityEnabled: m.provider_priority_enabled,
-  providerPriority: priorityFromApi(m.provider_priority),
+  description: m.description ?? '',
+  providerPriorityEnabled: m.priority?.enabled ?? false,
+  providerPriority: priorityFromApi(m.priority?.order),
   contextWindow: m.context_window || undefined,
   thinkingLevels: m.thinking_levels ?? null,
   officialThinkingLevels: m.official_thinking_levels ?? null,
-  position: m.position,
-  createdAt: m.created_at,
-  updatedAt: m.updated_at,
+  position: m.position ?? 0,
+  createdAt: '',
+  updatedAt: '',
 })
 
 // --- API functions ---
 
 export const fetchModels = async (): Promise<CatalogModel[]> => {
-  const { data } = await chatApiClient.get<ApiCatalogModel[]>('/api/v1/models')
-  return data.map(fromApi)
+  const { data } = await chatApiClient.get<ApiCatalogModel[]>('/api/models')
+  return data.filter((m) => !m.official_only).map(fromApi)
 }
 
 export const createModel = async (req: {
@@ -69,18 +74,39 @@ export const createModel = async (req: {
   name: string
   description?: string
   provider_priority_enabled?: boolean
-  provider_priority?: ApiProviderPriorityEntry[]
+  provider_priority?: { provider_id: string; api_model_id: string }[]
   context_window?: number
   /** Unset follows the family's official ladder. */
   thinking_levels?: string[]
 }): Promise<CatalogModel> => {
-  const { data } = await chatApiClient.post<ApiCatalogModel>('/api/v1/models', req)
+  const body: Record<string, unknown> = {
+    key: req.id,
+    name: req.name,
+  }
+  if (req.description !== undefined) body.description = req.description
+  if (req.context_window !== undefined) body.context_window = req.context_window
+  if (req.thinking_levels !== undefined) body.thinking_levels = req.thinking_levels
+  if (req.provider_priority_enabled !== undefined || req.provider_priority !== undefined) {
+    body.priority = {
+      enabled: req.provider_priority_enabled ?? false,
+      ...(req.provider_priority !== undefined
+        ? {
+            order: req.provider_priority.map((e) => ({
+              channel: e.provider_id,
+              upstream: e.api_model_id,
+            })),
+          }
+        : {}),
+    }
+  }
+  const { data } = await chatApiClient.post<ApiCatalogModel>('/api/catalog', body)
   return fromApi(data)
 }
 
 export const updateModel = async (
   id: string,
   req: {
+    version?: number
     name?: string
     description?: string
     provider_priority_enabled?: boolean
@@ -91,75 +117,110 @@ export const updateModel = async (
     thinking_levels?: string[] | null
   }
 ): Promise<CatalogModel> => {
-  const { data } = await chatApiClient.put<ApiCatalogModel>(
-    `/api/v1/models/${encodeURIComponent(id)}`,
-    {
-      name: req.name,
-      description: req.description,
-      provider_priority_enabled: req.provider_priority_enabled,
-      provider_priority: priorityToApi(req.provider_priority),
-      context_window: req.context_window,
-      thinking_levels: req.thinking_levels,
+  const body: Record<string, unknown> = {
+    version: req.version ?? 1,
+  }
+  if (req.name !== undefined) body.name = req.name
+  if (req.description !== undefined) body.description = req.description
+  if (req.context_window !== undefined) body.context_window = req.context_window
+  if (req.thinking_levels !== undefined) body.thinking_levels = req.thinking_levels
+  if (req.provider_priority_enabled !== undefined || req.provider_priority !== undefined) {
+    const priority: Record<string, unknown> = {}
+    if (req.provider_priority_enabled !== undefined) {
+      priority.enabled = req.provider_priority_enabled
     }
+    if (req.provider_priority !== undefined) {
+      priority.order = req.provider_priority.map((e) => ({
+        channel: e.providerId,
+        upstream: e.apiModelId,
+      }))
+    }
+    body.priority = priority
+  }
+  const { data } = await chatApiClient.patch<ApiCatalogModel>(
+    `/api/catalog/${encodeURIComponent(id)}`,
+    body
   )
   return fromApi(data)
 }
 
-export const deleteModel = async (id: string): Promise<void> => {
-  await chatApiClient.delete(`/api/v1/models/${encodeURIComponent(id)}`)
+export const deleteModel = async (id: string, version = 1): Promise<void> => {
+  await chatApiClient.delete(`/api/catalog/${encodeURIComponent(id)}`, {
+    params: { version },
+  })
 }
 
 export const reorderModels = async (ids: string[]): Promise<void> => {
-  await chatApiClient.post('/api/v1/models/reorder', { ids })
+  await chatApiClient.post('/api/catalog/reorder', { ids })
 }
 
 export const resetModels = async (): Promise<CatalogModel[]> => {
-  const { data } = await chatApiClient.post<ApiCatalogModel[]>('/api/v1/models/reset')
-  return data.map(fromApi)
+  const { data } = await chatApiClient.post<ApiCatalogModel[]>('/api/catalog/reset')
+  return data.filter((m) => !m.official_only).map(fromApi)
+}
+
+interface ApiRouteLocation {
+  kind: 'server' | 'browser' | 'machine' | 'client'
+  machine_id?: string
 }
 
 interface ApiRouteHop {
-  provider_id: string
-  provider_name: string
-  execution_mode: ProviderExecutionMode
+  channel: string
+  key?: string
+  name: string
+  upstream?: string
+  location?: ApiRouteLocation
   available: boolean
-  reason?: RouteHopReason
+  reason?: string
   sticky?: boolean
   sticky_expires_in_ms?: number
 }
 
+const VISIBLE_SKIP_REASONS = new Set<RouteHopReason>([
+  'machine_unavailable',
+  'client_executor_unavailable',
+])
+
+const routeModeOf = (kind?: ApiRouteLocation['kind']): ProviderExecutionMode => {
+  if (kind === 'browser' || kind === 'client') return 'client'
+  if (kind === 'machine') return 'machine'
+  return 'server'
+}
+
 /**
- * The channels the next request for a model would try, checked as a send would check
- * them (this tab's browser executor included). Empty means the server's default channel.
+ * The channels the next request for a model would try. Empty means the server's default channel.
  */
-export const fetchModelRoute = async (
-  modelId: string,
-  executor: { clientExecutorId?: string; clientInstanceId?: string },
-  sessionId?: string
-): Promise<RouteHop[]> => {
-  const { data } = await chatApiClient.get<{ hops: ApiRouteHop[] }>(
-    `/api/v1/models/${encodeURIComponent(modelId)}/route`,
-    {
-      params: {
-        client_executor_id: executor.clientExecutorId,
-        client_instance_id: executor.clientInstanceId,
-        ...(sessionId ? { session_id: sessionId } : {}),
-      },
-    }
-  )
-  return data.hops.map((h) => ({
-    providerId: h.provider_id,
-    providerName: h.provider_name,
-    executionMode: h.execution_mode,
-    available: h.available,
-    reason: h.reason,
-    ...(h.sticky ? { sticky: true } : {}),
-    ...(typeof h.sticky_expires_in_ms === 'number' &&
-    Number.isFinite(h.sticky_expires_in_ms) &&
-    h.sticky_expires_in_ms > 0
-      ? { stickyExpiresInMs: h.sticky_expires_in_ms }
-      : {}),
-  }))
+export const fetchModelRoute = async (modelId: string, branchId?: string): Promise<RouteHop[]> => {
+  try {
+    const url = `/api/models/${encodeURIComponent(modelId)}/route-preview`
+    const { data } = branchId
+      ? await chatApiClient.get<{ hops?: ApiRouteHop[] }>(url, { params: { branch: branchId } })
+      : await chatApiClient.get<{ hops?: ApiRouteHop[] }>(url)
+    return (data.hops ?? [])
+      .filter(
+        (h) => h.available || (!!h.reason && VISIBLE_SKIP_REASONS.has(h.reason as RouteHopReason))
+      )
+      .map((h) => ({
+        providerId: h.key || h.channel,
+        providerName: h.name,
+        executionMode: routeModeOf(h.location?.kind),
+        available: h.available,
+        reason:
+          h.reason && VISIBLE_SKIP_REASONS.has(h.reason as RouteHopReason)
+            ? (h.reason as RouteHopReason)
+            : undefined,
+        ...(h.sticky ? { sticky: true } : {}),
+        ...(typeof h.sticky_expires_in_ms === 'number' &&
+        Number.isFinite(h.sticky_expires_in_ms) &&
+        h.sticky_expires_in_ms > 0
+          ? { stickyExpiresInMs: h.sticky_expires_in_ms }
+          : {}),
+      }))
+  } catch (err) {
+    const status = normalizeApiError(err).status
+    if (status === 404 || status === 409) return []
+    throw err
+  }
 }
 
 interface ApiModelPreset {
@@ -172,7 +233,7 @@ interface ApiModelPreset {
 
 /** The server's built-in catalog, in its order. */
 export const fetchModelPresets = async (): Promise<ModelPreset[]> => {
-  const { data } = await chatApiClient.get<ApiModelPreset[]>('/api/v1/models/presets')
+  const { data } = await chatApiClient.get<ApiModelPreset[]>('/api/models/presets')
   return data.map((m) => ({
     id: m.id,
     name: m.name,

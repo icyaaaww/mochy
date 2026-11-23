@@ -137,7 +137,7 @@ func TestStopMissedDuringPartitionReachesHolder(t *testing.T) {
 	preset := a.configure(up)
 	body := message(preset, "stop me")
 	var adm admission
-	a.call(http.MethodPost, "/trees", body, http.StatusAccepted, &adm)
+	a.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
 	seenA := a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	reached(t, gate)
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
@@ -147,7 +147,7 @@ func TestStopMissedDuringPartitionReachesHolder(t *testing.T) {
 	testkit.Eventually(t, "A to lose its hint listener", bootTimeout, func() bool {
 		return strings.Contains(a.logs(), "hint listener lost its connection")
 	})
-	b.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
+	b.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 	link.heal()
 
 	deadline := time.Now().Add(bootTimeout)
@@ -161,7 +161,7 @@ func TestStopMissedDuringPartitionReachesHolder(t *testing.T) {
 			Kind string `json:"kind"`
 		} `json:"outcome"`
 	}
-	b.call(http.MethodGet, "/runs/"+adm.Run, nil, http.StatusOK, &run)
+	b.call(http.MethodGet, "/api/runs/"+adm.Run, nil, http.StatusOK, &run)
 	if run.Outcome.Kind != "stopped" {
 		t.Fatalf("run outcome %q, want stopped", run.Outcome.Kind)
 	}
@@ -221,12 +221,12 @@ func TestPGOutageMidRun(t *testing.T) {
 	body := message(preset, "stop me")
 	b.signal(syscall.SIGSTOP) // so that A claims the run
 	var next admission
-	a.call(http.MethodPost, "/branches/"+adm.Branch+"/messages", body, http.StatusAccepted, &next)
+	a.call(http.MethodPost, "/api/branches/"+adm.Branch+"/messages", body, http.StatusAccepted, &next)
 	reached(t, gate2)
 	b.signal(syscall.SIGCONT)
 	sn := a.follow(next.Exec, "")
 	sn.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
-	b.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
+	b.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 	got := sn.toEndBy(t, time.Now().Add(testkit.Patience))
 	if end := got[len(got)-1]; end.Type != "RUN_FINISHED" {
 		t.Fatalf("the stop made on B ended A's run with %s", end.Raw)

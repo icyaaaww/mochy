@@ -25,6 +25,12 @@
 
 export GOWORK := off
 
+# The desktop's window library (Wails) on its cgo-free backend, for the go
+# commands here that compile cmd/desktop: no GUI headers to type-check or
+# test it. Builds of the binary (e2e, scripts/desktop/build.sh) name the
+# tag themselves.
+export GOFLAGS := -tags=purego
+
 # staticcheck 2026.2.2. Releases before it (2025.1.1, 2026.1) cannot read the
 # export data of go1.27 and fail on every package.
 STATICCHECK_PACKAGE := honnef.co/go/tools/cmd/staticcheck@v0.8.2

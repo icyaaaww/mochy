@@ -1,6 +1,7 @@
 import {
   isAskUserStatus,
   type AskUserAnswer,
+  type AskUserKind,
   type AskUserMeta,
   type AskUserPrompt,
   type AskUserPromptOption,
@@ -27,10 +28,21 @@ export function parseBackgroundTaskMeta(value: unknown): BackgroundTaskMeta | un
 export function imageSrc(image: unknown): string {
   const value = displayRecord(image)
   if (typeof value?.url === 'string' && value.url) return value.url
-  if (typeof value?.base64data !== 'string' || !value.base64data) return ''
-  const mime =
-    typeof value.mime_type === 'string' && value.mime_type ? value.mime_type : 'image/png'
-  return `data:${mime};base64,${value.base64data}`
+  const base64 =
+    typeof value?.base64data === 'string' && value.base64data
+      ? value.base64data
+      : typeof value?.data === 'string' && value.data
+        ? value.data
+        : ''
+  if (!base64) return ''
+  const rawMime =
+    typeof value?.mime_type === 'string' && value.mime_type
+      ? value.mime_type
+      : typeof value?.mime === 'string' && value.mime
+        ? value.mime
+        : ''
+  const mime = rawMime || 'image/png'
+  return `data:${mime};base64,${base64}`
 }
 
 // A tool result's images in the live event, shaped like image_content.
@@ -163,19 +175,26 @@ export function parseAskUserQuestions(args: unknown): AskUserQuestionSpec[] {
   return questions
 }
 
-// Settled AskUserQuestion state from _display.ask_user_question / tool_result_metadata.
+const parseAskUserKind = (value: unknown, prompt?: AskUserPrompt): AskUserKind | undefined => {
+  if (value === 'approval' || value === 'question') return value
+  // Live SSE ask_user_question events omit top-level kind and emit prompt iff the question is an approval.
+  return prompt ? 'approval' : undefined
+}
+
+// Settled AskUserQuestion state from display.ask_user_question / tool_result_metadata.
 // Answered carries the submission; the other terminal states carry none.
 export function parseAskUserMeta(value: unknown): AskUserMeta | undefined {
   const meta = displayRecord(value)
   const prompt = parseAskUserPrompt(meta?.prompt)
-  const withPrompt = prompt ? { prompt } : {}
+  const kind = parseAskUserKind(meta?.kind, prompt)
+  const extra = { ...(kind ? { kind } : {}), ...(prompt ? { prompt } : {}) }
   const status = meta?.status
   if (status === 'timed_out' || status === 'cancelled' || status === 'superseded')
-    return { status, ...withPrompt }
+    return { status, ...extra }
   if (status !== 'answered' || !Array.isArray(meta?.answers)) return undefined
   const answers = meta.answers.map(parseAskUserAnswer)
   if (answers.some((a) => !a)) return undefined
-  return { status: 'answered', answers: answers as AskUserAnswer[], ...withPrompt }
+  return { status: 'answered', answers: answers as AskUserAnswer[], ...extra }
 }
 
 // One live question state: the ask_user_question event value, also returned by
@@ -189,17 +208,24 @@ export function parseAskUserEvent(
   if (!event || typeof event.tool_call_id !== 'string' || !isAskUserStatus(event.status))
     return undefined
   const prompt = parseAskUserPrompt(event.prompt)
-  const withPrompt = prompt ? { prompt } : {}
+  const kind = parseAskUserKind(event.kind, prompt)
+  const extra = { ...(kind ? { kind } : {}), ...(prompt ? { prompt } : {}) }
   const status = event.status
-  if (status !== 'pending')
-    return { toolCallId: event.tool_call_id, meta: { status, ...withPrompt } }
+  if (status !== 'pending') return { toolCallId: event.tool_call_id, meta: { status, ...extra } }
+  const questionId =
+    typeof event.question_id === 'string' && event.question_id
+      ? event.question_id
+      : typeof event.id === 'string' && event.id
+        ? event.id
+        : undefined
   const expiresIn = event.expires_in_ms
   const timeout = event.timeout_ms
   return {
     toolCallId: event.tool_call_id,
     meta: {
       status,
-      ...withPrompt,
+      ...(questionId ? { questionId } : {}),
+      ...extra,
       ...(event.engaged === true ? { engaged: true } : {}),
       // Present only while the server's away clock is running.
       ...(typeof expiresIn === 'number' && Number.isFinite(expiresIn)

@@ -8,6 +8,7 @@ type ErrorKind int
 const (
 	KindInvalid     ErrorKind = iota + 1 // bad request; nothing was sent
 	KindBlocked                          // the dial guard refused an address
+	KindUnavailable                      // provider cannot serve this request; nothing was sent
 	KindUnreachable                      // DNS, connect or TLS failure
 	KindUpstream                         // the upstream answered unusably
 )
@@ -18,6 +19,8 @@ func (k ErrorKind) String() string {
 		return "invalid"
 	case KindBlocked:
 		return "blocked"
+	case KindUnavailable:
+		return "unavailable"
 	case KindUnreachable:
 		return "unreachable"
 	case KindUpstream:

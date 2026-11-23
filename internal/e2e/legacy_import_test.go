@@ -90,7 +90,7 @@ func TestLegacyImportContinuesAndForks(t *testing.T) {
 	// A fork beside the answer becomes its own branch.
 	up.Enqueue(fakeoai.Text("forked answer"))
 	var f admission
-	s.call(http.MethodPost, "/trees/legacy-tree/fork", map[string]any{"from": hist[len(hist)-1].Body.ID, "key": key(),
+	s.call(http.MethodPost, "/api/trees/legacy-tree/fork", map[string]any{"from": hist[len(hist)-1].Body.ID, "key": key(),
 		"message": map[string]any{"content": "go fork"}, "agent": map[string]any{"preset_id": preset}},
 		http.StatusAccepted, &f)
 	if es := s.follow(f.Exec, "").toEnd(t); text(es) != "forked answer" {

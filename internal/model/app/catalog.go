@@ -41,6 +41,19 @@ func NewCatalog(models CatalogRepo, channels ChannelRepo, listing ListingQuery, 
 	return &Catalog{models: models, channels: channels, listing: listing, opts: collect(opts)}
 }
 
+func (s *Catalog) Get(ctx context.Context, scope domain.Scope, id domain.ModelID) (ModelView, error) {
+	if !scope.IsSystem() {
+		if err := s.opts.ensure(ctx, scope.Owner()); err != nil {
+			return ModelView{}, err
+		}
+	}
+	m, err := s.models.Get(ctx, scope, id)
+	if err != nil {
+		return ModelView{}, err
+	}
+	return modelViewOf(m), nil
+}
+
 func (s *Catalog) Create(ctx context.Context, scope domain.Scope, name string, caps domain.Capabilities) (ModelView, error) {
 	m, err := domain.NewCatalogModel(domain.ModelID(mintID("mdl")), scope, name, caps)
 	if err != nil {

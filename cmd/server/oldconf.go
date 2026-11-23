@@ -72,10 +72,15 @@ type runnerSection struct {
 	WorkDir      string `yaml:"work_dir"`
 }
 
+// webSection is the old web block, with the fetch_* keys new in this
+// server.
 type webSection struct {
-	Provider string `yaml:"provider"`
-	APIKey   string `yaml:"api_key"`
-	BaseURL  string `yaml:"base_url"`
+	Provider      string `yaml:"provider"`
+	APIKey        string `yaml:"api_key"`
+	BaseURL       string `yaml:"base_url"`
+	FetchProvider string `yaml:"fetch_provider"`
+	FetchAPIKey   string `yaml:"fetch_api_key"`
+	FetchBaseURL  string `yaml:"fetch_base_url"`
 }
 
 type clientExecutorSection struct {

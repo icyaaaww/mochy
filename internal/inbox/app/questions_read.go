@@ -75,20 +75,28 @@ func (q *Questions) PendingOnBranch(ctx context.Context, p kernel.Principal, b k
 }
 
 // PendingUnder lists the caller's pending questions under root run root,
-// in ask order.
-func (q *Questions) PendingUnder(ctx context.Context, p kernel.Principal, root kernel.RunID) ([]domain.Question, error) {
-	var out []domain.Question
+// in ask order, each with the presence its away clock reads.
+func (q *Questions) PendingUnder(ctx context.Context, p kernel.Principal, root kernel.RunID) ([]Watched, error) {
+	var out []Watched
 	err := q.inTx(ctx, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
 		out = nil
-		vs, err := q.repos(l).Questions.ByRootRun(ctx, p.Owner, root)
+		repos := q.repos(l)
+		vs, err := repos.Questions.ByRootRun(ctx, p.Owner, root)
 		if err != nil {
 			return err
 		}
 		pending, err := pendingIn(ctx, q.d.Exec, tx, vs)
-		for _, a := range pending {
-			out = append(out, a.Question)
+		if err != nil || len(pending) == 0 {
+			return err
 		}
-		return err
+		pres, err := repos.Presence.Get(ctx, p.Owner, root)
+		if err != nil {
+			return err
+		}
+		for _, a := range pending {
+			out = append(out, Watched{Question: a.Question, Presence: pres})
+		}
+		return nil
 	})
 	return out, err
 }

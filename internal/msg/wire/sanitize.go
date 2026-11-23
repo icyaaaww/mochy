@@ -19,6 +19,8 @@ func Sanitized(n Node) Node {
 	n.ClientID = kernel.SanitizeText(n.ClientID)
 	n.FinishReason = kernel.SanitizeText(n.FinishReason)
 	n.Display = sanitizeDisplay(n.Display)
+	n.ContextEpoch = sanitizeContextEpoch(n.ContextEpoch)
+	n.ContextDelta = sanitizeContextDelta(n.ContextDelta)
 	return n
 }
 
@@ -91,6 +93,126 @@ func sanitizeNotices(ns []tool.FileNotice) []tool.FileNotice {
 		out[i] = tool.FileNotice{World: kernel.SanitizeText(n.World), Path: kernel.SanitizeText(n.Path),
 			Baseline: kernel.SanitizeText(n.Baseline), Version: kernel.SanitizeText(n.Version),
 			Text: kernel.SanitizeText(n.Text), Source: kernel.SanitizeText(n.Source)}
+	}
+	return out
+}
+
+func sanitizeContextEpoch(e *ContextEpoch) *ContextEpoch {
+	if e == nil {
+		return nil
+	}
+	c := *e
+	c.SegmentID = kernel.SanitizeText(c.SegmentID)
+	c.Tools = sanitizeToolRefs(c.Tools)
+	c.DisabledTools = sanitizeStrings(c.DisabledTools)
+	c.Instructions = kernel.SanitizeText(c.Instructions)
+	c.InstructionsHash = kernel.SanitizeText(c.InstructionsHash)
+	c.MemoryFragments = sanitizeStrings(c.MemoryFragments)
+	c.Env = sanitizeEnvState(c.Env)
+	c.Reason = kernel.SanitizeText(c.Reason)
+	c.RecoveredSkills = sanitizeRecoveredSkills(c.RecoveredSkills)
+	return &c
+}
+
+func sanitizeContextDelta(d *ContextDelta) *ContextDelta {
+	if d == nil {
+		return nil
+	}
+	c := *d
+	c.AddTools = sanitizeToolRefs(c.AddTools)
+	c.DisableTools = sanitizeStrings(c.DisableTools)
+	c.EnableTools = sanitizeStrings(c.EnableTools)
+	if c.SetInstructions != nil {
+		s := kernel.SanitizeText(*c.SetInstructions)
+		c.SetInstructions = &s
+	}
+	c.InstructionsHash = kernel.SanitizeText(c.InstructionsHash)
+	c.SkillsAdded = sanitizeSkillSummaries(c.SkillsAdded)
+	c.SkillsUpdated = sanitizeSkillSummaries(c.SkillsUpdated)
+	c.SkillsRemoved = sanitizeStrings(c.SkillsRemoved)
+	c.AgentsAdded = sanitizePresetSummaries(c.AgentsAdded)
+	c.AgentsUpdated = sanitizePresetSummaries(c.AgentsUpdated)
+	c.AgentsRemoved = sanitizeStrings(c.AgentsRemoved)
+	if c.CloudSpace != nil {
+		cs := sanitizeCloudSpace(*c.CloudSpace)
+		c.CloudSpace = &cs
+	}
+	c.WebMonth = kernel.SanitizeText(c.WebMonth)
+	return &c
+}
+
+func sanitizeEnvState(e EnvState) EnvState {
+	return EnvState{
+		Skills:      sanitizeSkillSummaries(e.Skills),
+		SavedAgents: sanitizePresetSummaries(e.SavedAgents),
+		CloudSpace:  sanitizeCloudSpace(e.CloudSpace),
+		WebMonth:    kernel.SanitizeText(e.WebMonth),
+	}
+}
+
+func sanitizeCloudSpace(cs CloudSpaceState) CloudSpaceState {
+	return CloudSpaceState{
+		Available:   cs.Available,
+		SpaceID:     kernel.SanitizeText(cs.SpaceID),
+		LastSpaceID: kernel.SanitizeText(cs.LastSpaceID),
+	}
+}
+
+func sanitizeToolRefs(in []ToolRef) []ToolRef {
+	if in == nil {
+		return nil
+	}
+	out := make([]ToolRef, len(in))
+	for i, r := range in {
+		out[i] = ToolRef{Name: kernel.SanitizeText(r.Name), Hash: kernel.SanitizeText(r.Hash)}
+	}
+	return out
+}
+
+func sanitizeStrings(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = kernel.SanitizeText(s)
+	}
+	return out
+}
+
+func sanitizeSkillSummaries(in []SkillSummary) []SkillSummary {
+	if in == nil {
+		return nil
+	}
+	out := make([]SkillSummary, len(in))
+	for i, s := range in {
+		out[i] = SkillSummary{Name: kernel.SanitizeText(s.Name), Description: kernel.SanitizeText(s.Description)}
+	}
+	return out
+}
+
+func sanitizeRecoveredSkills(in []RecoveredSkill) []RecoveredSkill {
+	if in == nil {
+		return nil
+	}
+	out := make([]RecoveredSkill, len(in))
+	for i, s := range in {
+		out[i] = RecoveredSkill{
+			Name:        kernel.SanitizeText(s.Name),
+			ContentHash: kernel.SanitizeText(s.ContentHash),
+			Truncated:   s.Truncated,
+		}
+	}
+	return out
+}
+
+func sanitizePresetSummaries(in []PresetSummary) []PresetSummary {
+	if in == nil {
+		return nil
+	}
+	out := make([]PresetSummary, len(in))
+	for i, p := range in {
+		out[i] = PresetSummary{ID: kernel.SanitizeText(p.ID), Name: kernel.SanitizeText(p.Name), Description: kernel.SanitizeText(p.Description)}
 	}
 	return out
 }

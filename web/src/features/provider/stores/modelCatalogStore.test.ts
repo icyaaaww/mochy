@@ -218,6 +218,34 @@ describe('useModelCatalogStore', () => {
       const store = useModelCatalogStore()
       await expect(store.updateModel('ghost', { name: 'X' })).rejects.toThrow()
     })
+
+    it('uses catalogId and version for update, delete, and chained setChannelOrder writes', async () => {
+      const { updateModel, deleteModel } = await import('@/features/provider/api/modelApi')
+      const store = useModelCatalogStore()
+      store.models = [{ ...sampleModel('gpt-4'), catalogId: 'mdl_42', version: 2 }]
+
+      vi.mocked(updateModel)
+        .mockResolvedValueOnce({ ...sampleModel('gpt-4'), catalogId: 'mdl_42', version: 3 })
+        .mockResolvedValueOnce({ ...sampleModel('gpt-4'), catalogId: 'mdl_42', version: 4 })
+
+      const first = store.setChannelOrder('gpt-4', [{ providerId: 'p1', apiModelId: 'gpt-4' }])
+      const second = store.setChannelOrder('gpt-4', [{ providerId: 'p2', apiModelId: 'gpt-4' }])
+      await Promise.all([first, second])
+
+      const calls = vi.mocked(updateModel).mock.calls.slice(-2)
+      expect(calls[0]![0]).toBe('mdl_42')
+      expect(calls[0]![1]).toMatchObject({ version: 2 })
+      expect(calls[1]![0]).toBe('mdl_42')
+      expect(calls[1]![1]).toMatchObject({ version: 3 })
+      // Local optimistic order from the second drag stays, while version advanced to 4.
+      expect(store.getModelById('gpt-4')?.providerPriority).toEqual([
+        { providerId: 'p2', apiModelId: 'gpt-4' },
+      ])
+      expect(store.getModelById('gpt-4')?.version).toBe(4)
+
+      await store.removeModel('gpt-4')
+      expect(deleteModel).toHaveBeenLastCalledWith('mdl_42', 4)
+    })
   })
 
   describe('removeModel', () => {
@@ -311,17 +339,35 @@ describe('useModelCatalogStore', () => {
     })
   })
 
-  describe('getModelById', () => {
-    it('returns the model when it exists', async () => {
+  describe('getModelById & resolveModelKey', () => {
+    it('returns the model when it exists by key or catalogId, preferring key match first', async () => {
       const store = useModelCatalogStore()
-      await store.addModel('find-me', { name: 'Found', description: 'Desc' })
+      store.models = [
+        { ...sampleModel('first'), catalogId: 'mdl_1' },
+        { ...sampleModel('mdl_1'), catalogId: 'mdl_2' },
+        { ...sampleModel('gpt-4'), catalogId: 'mdl_42' },
+      ]
 
-      expect(store.getModelById('find-me')?.name).toBe('Found')
+      expect(store.getModelById('gpt-4')?.name).toBe('GPT-4')
+      expect(store.getModelById('mdl_42')?.id).toBe('gpt-4')
+      // Exact key match takes priority over an earlier model's catalogId.
+      expect(store.getModelById('mdl_1')?.catalogId).toBe('mdl_2')
+      expect(store.getModelById('')).toBeUndefined()
     })
 
     it('returns undefined when not found', () => {
       const store = useModelCatalogStore()
       expect(store.getModelById('ghost')).toBeUndefined()
+    })
+
+    it('resolves model key or catalogId to canonical key and falls back to raw id when unloaded', () => {
+      const store = useModelCatalogStore()
+      store.models = [{ ...sampleModel('gpt-4'), catalogId: 'mdl_42' }]
+
+      expect(store.resolveModelKey('gpt-4')).toBe('gpt-4')
+      expect(store.resolveModelKey('mdl_42')).toBe('gpt-4')
+      expect(store.resolveModelKey('mdl_unknown')).toBe('mdl_unknown')
+      expect(store.resolveModelKey(undefined)).toBeUndefined()
     })
   })
 

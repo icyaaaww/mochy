@@ -33,10 +33,13 @@ export const isAgUiEvent = (value: unknown): value is AgUiEvent => {
         isString(value.threadId) &&
         isOptionalString(value.sessionId) &&
         isOptionalString(value.runId) &&
+        isOptionalString(value.execId) &&
         isOptionalString(value.agentId) &&
         isOptionalString(value.agentName) &&
-        (value.resumeOffset === undefined || typeof value.resumeOffset === 'number') &&
-        (value.liveOffset === undefined || typeof value.liveOffset === 'number')
+        isOptionalString(value.protocolVersion) &&
+        isOptionalString(value.resumeCursor) &&
+        isOptionalString(value.liveCursor) &&
+        isOptionalString(value.roundAfter)
       )
     case 'RUN_FINISHED':
       return isOptionalString(value.threadId) && isOptionalString(value.runId)

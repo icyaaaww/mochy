@@ -22,6 +22,7 @@ import (
 // store is the files use cases the routes call.
 type store interface {
 	Presign(ctx context.Context, owner kernel.OwnerID, d filesdomain.Declared) (filesapp.Presigned, error)
+	PresignNamed(ctx context.Context, owner kernel.OwnerID, dir, name, mediaType string) (filesapp.Presigned, error)
 	Upload(ctx context.Context, r filesapp.UploadRequest) (filesapp.ObjectMeta, error)
 	Sign(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.Signed, error)
 }
@@ -31,9 +32,8 @@ const multipartHeadroom = 64 << 10
 
 type deps struct {
 	files store
-	// space, when set, takes the server uploads and unmeasured presigns:
-	// the old system kept every upload in the user's cloud space, so one
-	// sent for a chat shows there.
+	// space, when set, takes the server uploads: the old system kept every
+	// upload in the user's cloud space, so one sent for a chat shows there.
 	space     *filesapp.Space
 	maxUpload int64
 	clock     kernel.Clock

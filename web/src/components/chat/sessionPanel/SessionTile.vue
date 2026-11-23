@@ -11,8 +11,10 @@ defineProps<{
   /** Its detail is the one shown below / drilled into. */
   selected?: boolean
   lamp?: 'ok' | 'off' | 'run'
-  /** Not built yet: the value shows blurred under "开发中". */
-  soon?: boolean
+  /** The value shows blurred under this note: "开发中" for what is not built
+   *  yet, or why there is nothing to choose. A noted tile does not open. */
+  note?: string
+  disabled?: boolean
 }>()
 const lampClass = { ok: 'bg-lamp-ok', off: 'border border-ink-3', run: 'bg-lamp-run' }
 </script>
@@ -21,15 +23,16 @@ const lampClass = { ok: 'bg-lamp-ok', off: 'border border-ink-3', run: 'bg-lamp-
   <button
     type="button"
     class="session-tile"
-    :class="{ 'is-on': on, 'is-selected': selected, 'is-soon': soon }"
+    :class="{ 'is-on': on, 'is-selected': selected, 'is-veiled': !!note }"
+    :disabled="disabled || !!note"
     :aria-expanded="selected"
   >
     <span class="tile-icon"><component :is="icon" :size="16" /></span>
     <span class="tile-text">
       <span class="tile-label">{{ label }}</span>
-      <span v-if="soon" class="tile-value tile-soon"
-        ><span class="soon-blur" aria-hidden="true">{{ value }}</span
-        ><span class="soon-label">开发中</span></span
+      <span v-if="note" class="tile-value tile-veiled"
+        ><span class="veil-blur" aria-hidden="true">{{ value }}</span
+        ><span class="veil-note">{{ note }}</span></span
       >
       <span v-else class="tile-value">
         <span v-if="lamp" class="tile-lamp" :class="lampClass[lamp]" aria-hidden="true" />{{
@@ -99,28 +102,28 @@ const lampClass = { ok: 'bg-lamp-ok', off: 'border border-ink-3', run: 'bg-lamp-
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tile-soon {
+.tile-veiled {
   /* The preview and the label share one cell: the wider of the two sizes it. */
   display: grid;
   overflow: visible;
 }
-.tile-soon > span {
+.tile-veiled > span {
   grid-area: 1 / 1;
 }
-.soon-blur {
+.veil-blur {
   filter: blur(3px);
   opacity: 0.6;
   user-select: none;
 }
-.soon-label {
+.veil-note {
   font-weight: 500;
   color: var(--ink-2);
 }
 /* Not dimmed like a disabled tile: the blur says it, the label stays readable. */
-.session-tile.is-soon:disabled {
+.session-tile.is-veiled:disabled {
   opacity: 1;
 }
-.session-tile.is-soon .tile-icon {
+.session-tile.is-veiled .tile-icon {
   filter: blur(1.5px);
 }
 .tile-lamp {

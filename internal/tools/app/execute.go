@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	einotool "github.com/cloudwego/eino/components/tool"
+
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -13,22 +15,39 @@ import (
 
 var errNotInvokable = errors.New("tools: tool has no way to run")
 
-// Execute is the base toolrt.Exec. It admits the call against the round's
-// tools (reassembled from the Scope's Selection and World), checks the
-// tool's needs, runs it by shape and fits the result for the model. A
-// yieldable call that runs in this process may go to the background
-// (detach).
+// hasWorld reports whether w is present and advertises at least one capability
+// (FS or Process). A world that supports only one half lets the tool call pass
+// this gate and returns execenv.ErrUnsupported if the missing half is invoked.
+func hasWorld(w execenv.World) bool {
+	if w == nil {
+		return false
+	}
+	k := w.Capabilities()
+	return k.FS || k.Process
+}
+
+// Execute is the base toolrt.Exec. It enforces two gates:
+//  1. Selection & allowlist admission against c.reg, inv.Selection, AllowTool,
+//     and JSON object arguments.
+//  2. Runtime world availability when the tool declares Needs.World.
+//
+// It then runs the tool by shape and fits the result for the model. A
+// yieldable call that runs in this process may go to the background (detach).
 func (c *Catalog) Execute(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 	if err := context.Cause(ctx); err != nil {
 		return toolrt.Outcome{}, err
 	}
 	inv.Args = domain.CallArgs(inv.Args)
-	e, err := domain.Admit(domain.Select(c.reg, inv.Selection), inv.Name, inv.Args)
+	set := domain.Select(c.reg, inv.Selection)
+	if e, ok := set.Lookup(inv.Name); !ok || !c.allowed(inv.Owner, e.Name) {
+		return errorOutcome(fmt.Errorf("%w: %q", domain.ErrToolNotInSet, inv.Name)), nil
+	}
+	e, err := domain.Admit(set, inv.Name, inv.Args)
 	if err != nil {
 		return callError(e.Traits, err), nil
 	}
-	if err := domain.RequireNeeds(e.Traits, c.caps(inv.World)); err != nil {
-		return errorOutcome(err), nil
+	if e.Traits.Needs.World && !hasWorld(inv.World) {
+		return errorOutcome(domain.ErrNeedsWorld), nil
 	}
 	t := c.tools[e.Name]
 	run := func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {

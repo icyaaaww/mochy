@@ -52,7 +52,7 @@ func TestHintReachesTheComputerAfterItMovedProcess(t *testing.T) {
 	// Only A runs when the turn starts, so A's attempt makes the request.
 	body := message(agent, "hi")
 	var adm admission
-	a.call(http.MethodPost, "/trees", body, http.StatusAccepted, &adm)
+	a.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
 	a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	<-reached
 
@@ -66,7 +66,7 @@ func TestHintReachesTheComputerAfterItMovedProcess(t *testing.T) {
 	default:
 	}
 
-	a.call(http.MethodPost, "/v1/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
+	a.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 	select {
 	case <-stopped:
 	case <-time.After(15 * time.Second):

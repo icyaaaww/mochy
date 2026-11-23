@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { ApiClientError } from '@/shared/api/errors'
 import type { InboxEntry, SessionMessage } from '@/shared/types'
 import type { Message } from '@/features/chat/types'
+import { nativeRow } from '../__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({
   queueMessage: vi.fn(),
@@ -22,8 +23,9 @@ const { useChatStore } = await import('@/features/chat/stores/chatStore')
 const CONV = 'tree_1'
 const content = [{ type: 'text' as const, text: 'hi' }]
 const stored = (text: string): SessionMessage => ({ role: 'user', content: text })
-const entry = (id: number, message?: SessionMessage): InboxEntry => ({
-  inbox_id: id,
+const entry = (seq: number, message?: SessionMessage, key?: string): InboxEntry => ({
+  seq,
+  ...(key ? { key } : {}),
   kind: 'user_message',
   message,
 })
@@ -83,7 +85,7 @@ describe('useSessionInbox', () => {
     )
     const pending = inbox.queue(CONV, CONV, 'hi', [], content)
     const submissionId = queued()[0]!.submissionId
-    inbox.onDelivered(CONV, { ...entry(7, stored('hi')), submission_id: submissionId })
+    inbox.onDelivered(CONV, entry(7, stored('hi'), submissionId))
     rejectPost(new Error('response lost'))
     await pending
     expect(queued()).toEqual([])
@@ -113,12 +115,21 @@ describe('useSessionInbox', () => {
     expect(store.takeComposerRestores(CONV)).toMatchObject([{ text: 'hi' }])
   })
 
-  it('does not restore a message when a repeated DELETE reports delivered', async () => {
-    queueApi.mockResolvedValueOnce({ id: 7, message: stored('hi'), status: 'pending' })
+  it('does not restore a message when DELETE gets 409 and snapshot reports delivered', async () => {
+    queueApi.mockResolvedValueOnce({
+      id: 7,
+      item: 'item-7',
+      message: stored('hi'),
+      status: 'pending',
+    })
     await inbox.queue(CONV, CONV, 'hi', [], content)
-    withdrawApi.mockResolvedValueOnce({ id: 7, message: stored('hi'), status: 'delivered' })
+    withdrawApi.mockRejectedValueOnce(httpError(409))
+    snapshotApi.mockResolvedValueOnce({
+      items: [{ id: 7, item: 'item-7', message: stored('hi'), status: 'delivered' }],
+    })
     await inbox.withdraw(CONV, queued()[0]!.localId)
-    expect(queued()).toEqual([])
+    expect(withdrawApi).toHaveBeenCalledWith('item-7')
+    expect(queued()).toMatchObject([{ inboxId: 7, status: 'delivered' }])
     expect(store.takeComposerRestores(CONV)).toEqual([])
   })
 
@@ -126,9 +137,7 @@ describe('useSessionInbox', () => {
     const post = deferred<{ id: number; message: SessionMessage }>()
     queueApi.mockReturnValueOnce(post.promise)
     const pending = inbox.queue(CONV, CONV, 'hi', [], content)
-    inbox.onWithdrawn(CONV, [
-      { ...entry(8, stored('other tab')), submission_id: 'other-submission' },
-    ])
+    inbox.onWithdrawn(CONV, [entry(8, stored('other tab'), 'other-submission')])
     post.resolve({ id: 7, message: stored('hi') })
     await pending
     expect(queued()).toMatchObject([{ inboxId: 7 }])
@@ -264,9 +273,7 @@ describe('useSessionInbox', () => {
       const post = deferred<{ id: number; message: SessionMessage }>()
       queueApi.mockReturnValueOnce(post.promise)
       const pending = inbox.queue(CONV, CONV, 'hi', [], content)
-      inbox.onWithdrawn(CONV, [
-        { ...entry(7, stored('hi')), submission_id: queued()[0]!.submissionId },
-      ])
+      inbox.onWithdrawn(CONV, [entry(7, stored('hi'), queued()[0]!.submissionId)])
       // Not restored twice: once from the local item, never from the server copy.
       expect(store.takeComposerRestores(CONV)).toMatchObject([{ text: 'hi' }])
       post.resolve({ id: 7, message: stored('hi') })
@@ -277,17 +284,17 @@ describe('useSessionInbox', () => {
   })
 
   describe('withdraw', () => {
-    async function queueOne(id = 7) {
-      queueApi.mockResolvedValueOnce({ id, message: stored('hi') })
+    async function queueOne(id = 7, item = `item-${id}`) {
+      queueApi.mockResolvedValueOnce({ id, item, message: stored('hi') })
       await inbox.queue(CONV, CONV, 'hi', [], content)
       return queued()[0]!.localId
     }
 
-    it('removes the turn and restores it to the composer', async () => {
+    it('removes the turn and restores it to the composer on 204', async () => {
       const localId = await queueOne()
-      withdrawApi.mockResolvedValueOnce({ id: 7, message: stored('hi') })
+      withdrawApi.mockResolvedValueOnce(undefined)
       await inbox.withdraw(CONV, localId)
-      expect(withdrawApi).toHaveBeenCalledWith(CONV, 7)
+      expect(withdrawApi).toHaveBeenCalledWith('item-7')
       expect(store.queuedInputs[CONV]).toBeUndefined()
       expect(store.takeComposerRestores(CONV)).toMatchObject([{ text: 'hi' }])
     })
@@ -321,19 +328,29 @@ describe('useSessionInbox', () => {
   })
 
   describe('setDelivery', () => {
-    async function queueOne(id = 7) {
-      queueApi.mockResolvedValueOnce({ id, message: stored('hi') })
+    async function queueOne(id = 7, item = `item-${id}`) {
+      queueApi.mockResolvedValueOnce({ id, item, message: stored('hi') })
       await inbox.queue(CONV, CONV, 'hi', [], content)
       return queued()[0]!.localId
     }
 
     it('defers to the run end and back', async () => {
       const localId = await queueOne()
-      deliveryApi.mockResolvedValueOnce({ id: 7, message: stored('hi'), deliver: 'run_end' })
+      deliveryApi.mockResolvedValueOnce({
+        id: 7,
+        item: 'item-7',
+        message: stored('hi'),
+        deliver: 'run_end',
+      })
       await inbox.setDelivery(CONV, localId, 'run_end')
-      expect(deliveryApi).toHaveBeenCalledWith(CONV, 7, 'run_end')
+      expect(deliveryApi).toHaveBeenCalledWith('item-7', 'run_end')
       expect(queued()).toMatchObject([{ deliver: 'run_end', changing: undefined }])
-      deliveryApi.mockResolvedValueOnce({ id: 7, message: stored('hi'), deliver: 'next_call' })
+      deliveryApi.mockResolvedValueOnce({
+        id: 7,
+        item: 'item-7',
+        message: stored('hi'),
+        deliver: 'next_call',
+      })
       await inbox.setDelivery(CONV, localId, 'next_call')
       expect(queued()).toMatchObject([{ deliver: 'next_call' }])
     })
@@ -408,14 +425,39 @@ describe('useSessionInbox', () => {
       expect(store.takeComposerRestores(CONV)).toMatchObject([{ text: 'from another tab' }])
     })
 
+    it('history reload settles turns from native row client_id (inbox_<seq>)', async () => {
+      queueApi.mockResolvedValueOnce({ id: 7, item: 'item-7', message: stored('a') })
+      await inbox.queue(CONV, CONV, 'a', [], content)
+      queueApi.mockResolvedValueOnce({ id: 8, item: 'item-8', message: stored('b') })
+      await inbox.queue(CONV, CONV, 'b', [], content)
+      inbox.settleFromHistory(CONV, [
+        {
+          no: 1,
+          parent_no: 0,
+          branch_id: CONV,
+          created_at: '2026-11-22T00:00:00Z',
+          starts_branch: false,
+          node: { role: 'user', client_id: 'inbox_7', parts: [{ t: 'text', text: 'a' }] },
+        },
+      ])
+      expect(queued()).toMatchObject([{ text: 'b', inboxId: 8 }])
+    })
+
     it('history reload settles turns the stream never reported', async () => {
       queueApi.mockResolvedValueOnce({ id: 7, message: stored('a') })
       await inbox.queue(CONV, CONV, 'a', [], content)
       queueApi.mockResolvedValueOnce({ id: 8, message: stored('b') })
       await inbox.queue(CONV, CONV, 'b', [], content)
       inbox.settleFromHistory(CONV, [
-        { role: 'user', content: 'x' },
-        { role: 'user', content: 'a', extra: { _inbox_id: 7 } },
+        nativeRow({ no: 1, branch_id: CONV, role: 'user', text: 'x' }),
+        nativeRow({
+          no: 2,
+          parent_no: 1,
+          branch_id: CONV,
+          role: 'user',
+          text: 'a',
+          client_id: 'inbox_7',
+        }),
       ])
       expect(queued()).toMatchObject([{ text: 'b', inboxId: 8 }])
     })
@@ -482,7 +524,9 @@ describe('useSessionInbox', () => {
       ])
       expect(store.takeComposerRestores(CONV)).toEqual([])
 
-      inbox.settleFromHistory(CONV, [{ role: 'user', content: 'a', extra: { _inbox_id: 7 } }])
+      inbox.settleFromHistory(CONV, [
+        nativeRow({ no: 1, branch_id: CONV, role: 'user', text: 'a', client_id: 'inbox_7' }),
+      ])
       expect(queued()).toMatchObject([{ inboxId: 8, status: 'queued' }])
       expect(store.takeComposerRestores(CONV)).toEqual([])
     })
@@ -526,7 +570,9 @@ describe('useSessionInbox', () => {
       await rebuild(pending(7, 'a'))
       snapshotApi.mockResolvedValueOnce({ items: [{ ...pending(7, 'a'), status: 'delivered' }] })
       await inbox.reconcile(CONV)
-      inbox.settleFromHistory(CONV, [{ role: 'user', content: 'other branch' }])
+      inbox.settleFromHistory(CONV, [
+        nativeRow({ no: 1, branch_id: CONV, role: 'user', text: 'other branch' }),
+      ])
       expect(store.queuedInputs[CONV]).toBeUndefined()
       expect(store.takeComposerRestores(CONV)).toEqual([])
     })

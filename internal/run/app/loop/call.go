@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"runtime/debug"
 
+	"github.com/cloudwego/eino/schema"
+
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
-	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // TextUnknownTool is the result of a call to a tool the selection lacks.
@@ -29,31 +31,32 @@ const TextBackground = "The tool call continues in the background; its result wi
 func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (string, error) {
 	a.mu.Lock()
 	c, ok := a.calls[k]
-	await, awaiting := a.awaiting[k]
 	exec := a.exec(k)
 	lease, held := a.execLeases[exec]
 	world, sendNow := a.world, a.sendNow
+	rawTraits, active := a.activeTraits[c.Name]
+	var wireNodes []wire.Node
+	if ok && !active {
+		wireNodes = a.wireNodes()
+	}
 	a.mu.Unlock()
 	if !ok {
 		return "", fmt.Errorf("%w: %v", domain.ErrUnknownToolCall, k)
 	}
-	if _, known := a.box.Traits[c.Name]; !known {
+	if !active {
+		text := TextUnknownTool
+		if domain.FoldContext(wireNodes).HasTool(c.Name) {
+			text = domain.TextToolDisabled
+		}
 		a.mu.Lock()
-		w := a.resultWrite(k, TextUnknownTool, true, nil)
+		w := a.resultWrite(k, text, true, nil)
 		a.mu.Unlock()
-		return TextUnknownTool, a.record(ctx, w)
+		return text, a.record(ctx, w)
 	}
 	defer a.waitTurn(k)()
-	if awaiting {
-		d, err := inboxapp.QuestionDeferred(exec, k.Pos(), await.Intent())
-		if err != nil {
-			return "", err
-		}
-		return "", a.record(ctx, ResultWrite{Key: k, Exec: exec, WireID: c.WireID, Effect: EffectAsk, Deferred: &d})
-	}
-	sc := toolrt.Scope{Owner: a.spec.Owner, Run: a.spec.Run, RootRun: a.spec.RootRun, RunExec: a.spec.Exec, Branch: a.spec.Branch,
-		Tree: a.spec.Tree, Exec: exec, Pos: k.Pos(), Call: c.WireID, Selection: a.spec.Config.Selection, World: envapp.CallWorld(world), Emit: noEmit{},
-		Files: a.files()}
+	sc := toolrt.Scope{Owner: a.spec.Owner, Run: a.spec.Run, RootRun: a.spec.RootRun, ParentRun: a.spec.ParentRun, RunExec: a.spec.Exec, Branch: a.spec.Branch,
+		Tree: a.spec.Tree, Exec: exec, Pos: k.Pos(), Call: c.WireID, Model: a.spec.Config.Model, Selection: a.spec.Config.Selection,
+		World: envapp.CallWorld(world), Emit: noEmit{}, Files: a.files()}
 	// The exec key is not renewed (D-r2-1): it follows this process's
 	// liveness row, and ctx, derived from the attempt's Hold, ends the call
 	// when the process stops itself.
@@ -64,7 +67,7 @@ func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("tool %s: %w", c.Name, err)
 	}
-	act, err := domain.ClassifyDispatch(k, a.traits(c.Name), domain.DispatchOutcome{IsError: o.IsError, Spill: o.Spill, Deferred: o.Deferred})
+	act, err := domain.ClassifyDispatch(k, domain.TraitsOf(rawTraits), domain.DispatchOutcome{IsError: o.IsError, Spill: o.Spill, Deferred: o.Deferred})
 	if err != nil {
 		return "", err
 	}
@@ -144,6 +147,10 @@ func (a *attempt) settle(ctx context.Context, act domain.Action, o toolrt.Outcom
 		}
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if act.Kind == domain.ActResult && !act.Outcome.IsError && act.Outcome.Spill == nil && len(media) == 0 {
+		text = a.elideSkillResultLocked(act.Key, o, text)
+	}
 	w := a.resultWrite(act.Key, text, act.Outcome.IsError, act.Outcome.Spill)
 	setResult(w.Node, func(r *wire.ToolResult) { r.File = o.File })
 	w.Node.Display = mergeDisplay(o.Display, w.Node.Display)
@@ -156,6 +163,24 @@ func (a *attempt) settle(ctx context.Context, act domain.Action, o toolrt.Outcom
 	w.End = toolsapp.CallOutcome(o)
 	w.Events = o.Events
 	w.Read = o.Read
-	a.mu.Unlock()
-	return text, a.record(ctx, w)
+	return text, a.recordLocked(ctx, w)
+}
+
+// elideSkillResultLocked elides a duplicate activate_skill result against
+// committed visible post-segment history. Running under a.mu together with
+// recordLocked ensures two identical activate_skill calls in the same round
+// serialize so the second observes the first's committed result and elides it.
+func (a *attempt) elideSkillResultLocked(k domain.CallKey, o toolrt.Outcome, text string) string {
+	if o.IsError || o.Result == nil || len(o.Result.Parts) != 1 || o.Result.Parts[0].Type != schema.ToolPartTypeText {
+		return text
+	}
+	c := a.calls[k]
+	if c.Name != toolsdomain.ToolActivateSkill {
+		return text
+	}
+	name := domain.ParseSkillCallName(c.Args)
+	if name == "" {
+		return text
+	}
+	return domain.ElideDuplicateSkill(a.wireNodes(), a.segment, name, text)
 }

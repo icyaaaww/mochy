@@ -10,20 +10,17 @@
 package firecrawl
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/tools/web"
+	"github.com/mochyai/mochy/internal/tools/web/hosted"
 )
 
 const (
@@ -31,9 +28,6 @@ const (
 	DefaultBaseURL = "https://api.firecrawl.dev/v2"
 	// httpTimeout is longer than Firecrawl's own 60s scrape timeout.
 	httpTimeout = 70 * time.Second
-	// maxResponseBytes caps the response read (the old 10MB).
-	maxResponseBytes = 10 << 20
-	idleTimeout      = 90 * time.Second
 )
 
 // ErrNoAPIKey: Config.APIKey is empty.
@@ -64,9 +58,8 @@ func New(cfg Config) (*Backend, error) {
 	if base == "" {
 		base = DefaultBaseURL
 	}
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true, IdleConnTimeout: idleTimeout}
 	return &Backend{key: cfg.APIKey, base: strings.TrimRight(base, "/"),
-		client: &http.Client{Transport: tr, Timeout: httpTimeout}}, nil
+		client: hosted.Client(httpTimeout)}, nil
 }
 
 type searchRequest struct {
@@ -93,7 +86,7 @@ func (s *Backend) Search(ctx context.Context, q web.SearchQuery) ([]web.SearchHi
 		return nil, &web.Error{Kind: web.KindInvalid, Err: errors.New("empty query or non-positive limit")}
 	}
 	var resp searchResponse
-	err := s.post(ctx, "/search", searchRequest{Query: q.Text, Limit: q.Limit,
+	err := s.post(ctx, "/search", hosted.MaxResponseBytes, searchRequest{Query: q.Text, Limit: q.Limit,
 		IncludeDomains: q.AllowedDomains, ExcludeDomains: q.BlockedDomains}, &resp)
 	if err != nil {
 		return nil, err
@@ -133,13 +126,12 @@ type scrapeResponse struct {
 // reports is KindUpstream; the page's status is Status, 200 when it
 // reports none.
 func (s *Backend) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchResponse, error) {
-	u, err := url.Parse(r.URL)
-	if err != nil || u.Scheme != "http" && u.Scheme != "https" || r.MaxBytes <= 0 {
-		return web.FetchResponse{}, &web.Error{Kind: web.KindInvalid,
-			Err: fmt.Errorf("an http or https URL and a positive MaxBytes are required, got %q and %d", r.URL, r.MaxBytes)}
+	if err := hosted.CheckFetch(r); err != nil {
+		return web.FetchResponse{}, err
 	}
 	var resp scrapeResponse
-	err = s.post(ctx, "/scrape", scrapeRequest{URL: r.URL, Formats: []map[string]string{{"type": "markdown"}}, OnlyMainContent: true}, &resp)
+	err := s.post(ctx, "/scrape", hosted.FetchResponseLimit(r.MaxBytes),
+		scrapeRequest{URL: r.URL, Formats: []map[string]string{{"type": "markdown"}}, OnlyMainContent: true}, &resp)
 	if err != nil {
 		return web.FetchResponse{}, err
 	}
@@ -150,51 +142,12 @@ func (s *Backend) Fetch(ctx context.Context, r web.FetchRequest) (web.FetchRespo
 	case m.Error != "":
 		return web.FetchResponse{}, &web.Error{Kind: web.KindUpstream, Err: fmt.Errorf("firecrawl scrape error for %s: %s", r.URL, m.Error)}
 	}
-	out := web.FetchResponse{FinalURL: cmp.Or(m.SourceURL, r.URL), Status: cmp.Or(m.StatusCode, http.StatusOK),
-		ContentType: "text/markdown", Body: []byte(resp.Data.Markdown), Title: m.Title, Favicon: m.Favicon}
-	if int64(len(out.Body)) > r.MaxBytes {
-		out.Body, out.Truncated = out.Body[:r.MaxBytes], true
-	}
-	return out, nil
+	return hosted.Extracted(r, m.SourceURL, m.StatusCode, resp.Data.Markdown, m.Title, m.Favicon), nil
 }
 
 func orUnknown(msg string) string { return cmp.Or(msg, "unknown error") }
 
 // post sends body as JSON to path and decodes the answer into out.
-func (s *Backend) post(ctx context.Context, path string, body, out any) error {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return &web.Error{Kind: web.KindInvalid, Err: err}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.base+path, bytes.NewReader(payload))
-	if err != nil {
-		return &web.Error{Kind: web.KindInvalid, Err: err}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+s.key.Reveal())
-	res, err := s.client.Do(req)
-	if err != nil {
-		return failed(ctx, web.KindUnreachable, fmt.Errorf("firecrawl request: %w", err))
-	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes))
-	if err != nil {
-		return failed(ctx, web.KindUpstream, fmt.Errorf("read response: %w", err))
-	}
-	if res.StatusCode != http.StatusOK {
-		return &web.Error{Kind: web.KindUpstream,
-			Err: fmt.Errorf("firecrawl returned HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(data)))}
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return &web.Error{Kind: web.KindUpstream, Err: fmt.Errorf("decode response: %w", err)}
-	}
-	return nil
-}
-
-// failed is err as kind, or the bare context error once ctx is done.
-func failed(ctx context.Context, kind web.ErrorKind, err error) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return &web.Error{Kind: kind, Err: err}
+func (s *Backend) post(ctx context.Context, path string, limit int64, body, out any) error {
+	return hosted.PostJSON(ctx, s.client, s.base+path, map[string]string{"Authorization": "Bearer " + s.key.Reveal()}, body, "firecrawl", limit, out)
 }

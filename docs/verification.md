@@ -97,6 +97,7 @@ SKIP 名单已经按同样规则检查，e2e-frontend 的预期错误白名单�
 - **已知缺口**：
   - 尚未支持的 Responses 格式在 `scripts/guard/skips.txt` 单独登记。其他格式若跳过，或该格式实现后名单没有删掉，门禁都会失败（**已强制**）。
   - 带 `e2e` 构建标签的文件，`go vet ./...` 和 `staticcheck ./...` 都看不到。`make verify-static` 另跑一遍带 `-tags "e2e race"` 的 vet 和 staticcheck（**已强制**）。
+  - 模型自带搜索（`docs/web-search.md` 第 5 节）的请求和响应只对照文档写的假上游测过，没有真上游的录像；各家“回 OK 时还给不给来源”和子请求的 token 构成没有实测（待核实）。provider 按次收的搜索费不在 token 价格里，用量页面不显示它。
 
 ### 2.2 存储矩阵
 
@@ -596,7 +597,7 @@ CI（`mochy.yml` 的 `delivery` 任务，显示名 rollback check，触发条件
 
 ### 8.2 其余两个模块和压测
 
-门禁定义在 `difftest/Makefile`、`e2e-frontend/Makefile`。CI（`mochy.yml` 的 `harnesses` 任务，触发条件同 8.1，另加改到这两个模块）带一个测试 PG，依次跑（**已强制**，只在 refactor 分支上）：
+门禁定义在 `difftest/Makefile`、`e2e-frontend/Makefile`。CI（`mochy.yml` 的 `harnesses` 任务，触发条件同 8.1，另加改到这两个模块）带一个测试 PG，依次跑（**已强制**）：
 
 | 步骤 | 跑什么 |
 |---|---|
@@ -627,6 +628,30 @@ make -C difftest load-stream                            # 流式那一档；延�
 放行时附上：`release-table.txt` 和三份报告 `e2e-frontend/.cache/old/report.json`、`.cache/report.json`、`.cache/multi/report.json`。
 
 怎样算过：每条命令退出码都是 0。`frontend-report.sh` 在工作区有未提交改动、某份新系统报告缺失或其 `server.commit` 不是 HEAD 时退出 1，不往下跑 `make table`（**已强制**，`TestGuardScripts` 的 frontend-report 用例）：`make table` 本身不知道 HEAD，只要求几份新系统报告彼此一致，拿旧提交跑出的绿报告也能通过，这一条靠脚本。`make table`（`report/gate.go`）在这些情况退出 2：旧后端报告的提交不是固定的 `OldCommit`（9fe5a2d），前端不是固定的 `FrontendCommit`（41b42c99），前端不是本次从检出构建的（用了 `-skip-build`，或报告没记构建），前端检出一开始就有改动，某份报告只跑了一次，或 2.7 节列的其余不能并排的情形；这两个固定提交写在 `gate.go` 里，换前端或旧后端基线就是改那两行（**已强制**，`TestUnmatched`、`TestTableGatesPinnedGreenReports`）。三个报告类工具发现问题都退出非零：`make table` 有新系统回退或报告不能并排时（2.7 节），`make diff` 有任何没被 `KnownNewStop` 放过的结果时（2.6 节），压测有出错、漏掉或调用次数不符时（2.8 节）。
+
+### 8.4 桌面发布前的手动验收
+
+窗口层没有自动化覆盖：e2e 的 S10 用 `--headless` 跑，票据换 cookie、隐藏和再显示、第二次启动交接、托盘、退出时排空，以及外壳替页面做的几件事，都只能在打包好的 app 里看。所以每次出桌面包（推 `v*` tag，`.github/workflows/desktop.yml`）都按下面走一遍，Apple 芯片和 Intel 各一台；没走完不发。
+
+准备：用发布出来的 `install-desktop.sh` 安装（`curl -fsSL <Release 地址>/install-desktop.sh | sh`），不要从源码目录运行。
+
+1. **安装**：首次打开不弹 Gatekeeper 的拦截；再装一次覆盖升级，“应用程序”里只有一个 Mochy。
+2. **登录和窗口**：窗口打开即进入，不要求登录。Cmd+W 关掉最后一个窗口只是隐藏；点 Dock 图标或托盘的 Open Mochy 回来，页面停在原处。Cmd+N 开第二个窗口，Cmd+W 关掉它。
+3. **窗口位置**：移动、缩放窗口，退出后再打开，回到原位；接过外接显示器再拔掉，窗口出现在可见的屏幕上。
+4. **第二次启动**：Mochy 运行时再从“应用程序”打开，只是显示已有窗口，不起第二个进程。
+5. **托盘**：菜单栏图标是单色的，深色、浅色菜单栏都看得清。Open in Browser 用默认浏览器打开页面并已登录；在窗口里进到任意一段对话后点 Reload Mochy，窗口回到首页且仍已登录。托盘的 Show Log 和菜单 Help → Show Log 都在访达里选中 `logs/desktop.log`；跑过一次命令后，文件里有这条命令的执行记录。
+6. **链接**：消息里的外部链接、网页搜索和抓取结果、渠道文档，都用默认浏览器打开，窗口不跳走；设置里没有“外部链接”开关。
+7. **下载**：导出对话图片，文件出现在“下载”文件夹，重名的加“ (1)”。
+8. **通知**：设置里打开系统通知，弹出系统的授权询问；Mochy 的开关先拨到开，开关下方出现一张转着圈的小卡片，请你在系统窗口里点允许。点了允许，卡片里打勾、显示“通知已开启”，一会儿自己关掉，开关保持开；系统拒绝，或者点别处、按 Esc 放弃，卡片收起，开关弹回关，之后系统再允许也不会自己打开；允许后一次运行结束时弹出通知，点它窗口回到前面并打开那段对话；在系统设置里关掉授权后，Mochy 的开关显示被拒。ad-hoc 签名拿不到授权时，记下来，通知这一项按 `docs/desktop-first-release-plan.md` 2.2 等签名。
+9. **会话面板**：电脑这一格还在原处，值模糊、上面写“仅本机”，点不开；顶栏不显示“已挂载本机”。
+10. **设备页**：只有“本机”一行，显示在线；没有“添加设备”和安装命令。
+11. **运行中**：一次运行进行时，`pmset -g assertions` 里有 Mochy 的 `PreventUserIdleSystemSleep`（原因 Mochy is running tasks）；运行结束约 5 秒后消失。窗口隐藏后运行照常推进。
+12. **退出**：有运行时，菜单 Quit、Dock 的退出、托盘 Quit Mochy 都先问“N task(s) running”，选 Cancel 继续运行；没有运行时直接退出，进程在排空后结束。
+13. **启动失败**：先退出 Mochy，再用 `open -a Mochy --args --listen 10.255.255.1:0` 打开，弹出 “Mochy could not start” 和原因；Show Log 在访达里选中状态目录的 `logs/desktop.log`。
+14. **能力显隐与本机技能**：侧栏不显示“云空间”和“容器”入口，Agent 工具组列表不含云端文件（`s3`）。向 `~/.agents/skills/<name>/SKILL.md` 新增或修改技能后无需重启，页面立即可发现并在选中后注入。
+15. **本机记忆**：未开启设置里的“Agent 记忆”时不创建 `~/.agents/memories`；开启后完成对话，记忆文件直接落盘到 `~/.agents/memories`（无需云空间），重置记忆可清空该目录。
+
+怎样算过：15 项都和描述一致。不一致的记下现象和机器（芯片、系统版本），修好后重新出包，从头再走。
 
 ## 子代理跨轮回报
 

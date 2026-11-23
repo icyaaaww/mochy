@@ -9,6 +9,10 @@ const (
 	// TextQuestionStopped is a question the user's stop closed before it
 	// was answered.
 	TextQuestionStopped = "No answer: the user stopped the run before answering these questions."
+	// TextToolDisabled is the error result when the model calls a tool that
+	// remains declared in the active epoch for prefix stability but is
+	// disabled or unavailable in the current turn.
+	TextToolDisabled = "This tool is currently disabled or unavailable and cannot be used."
 )
 
 // ResultOf is the text and error flag of the result an action writes, or

@@ -19,12 +19,28 @@ const StateDirEnv = "MOCHY_STATE_DIR"
 // LaunchTokenEnv, when set, is the launch token instead of a random one.
 const LaunchTokenEnv = "MOCHY_LAUNCH_TOKEN"
 
+// SkillsDirsEnv overrides the default local skill directory (~/.agents/skills).
+const SkillsDirsEnv = "SKILLS_DIRS"
+
+// MemoriesDirEnv overrides the default local memory directory (~/.agents/memories).
+const MemoriesDirEnv = "MOCHY_MEMORIES_DIR"
+
 // config is the parsed command line.
 type config struct {
-	StateDir    string
+	StateDir string
+	// Listen empty is this install's own port (domain.DesktopListen), or
+	// any free one when that is taken.
 	Listen      string
 	Timings     domain.Timings
 	LaunchToken string
+	// SkillsDirs is comma-separated local skill directories; empty defaults
+	// to ~/.agents/skills at boot.
+	SkillsDirs string
+	// MemoriesDir is the local memory directory; empty defaults to
+	// ~/.agents/memories at boot.
+	MemoriesDir string
+	// Headless serves without windows, as tests and scripted runs do.
+	Headless bool
 }
 
 // parseConfig reads the flags; the state dir and the timings default to
@@ -33,7 +49,10 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	fs := flag.NewFlagSet("desktop", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	stateDir := fs.String("state-dir", defaultStateDir(getenv), "state directory (env "+StateDirEnv+")")
-	listen := fs.String("listen", "127.0.0.1:0", "loopback address to listen on")
+	listen := fs.String("listen", "", "loopback address to listen on (default: this install's own port, or any free one when it is taken)")
+	skillsDirs := fs.String("skills-dirs", getenv(SkillsDirsEnv), "comma-separated local skill directories (env "+SkillsDirsEnv+"; default: ~/.agents/skills)")
+	memoriesDir := fs.String("memories-dir", getenv(MemoriesDirEnv), "local memory directory (env "+MemoriesDirEnv+"; default: ~/.agents/memories)")
+	headless := fs.Bool("headless", false, "serve without windows")
 	t := domain.DefaultTimings()
 	for _, f := range []struct {
 		name, env, usage string
@@ -64,7 +83,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	if err := t.Validate(); err != nil {
 		return config{}, err
 	}
-	return config{StateDir: *stateDir, Listen: *listen, Timings: t, LaunchToken: getenv(LaunchTokenEnv)}, nil
+	return config{StateDir: *stateDir, Listen: *listen, Timings: t, LaunchToken: getenv(LaunchTokenEnv), SkillsDirs: *skillsDirs, MemoriesDir: *memoriesDir, Headless: *headless}, nil
 }
 
 // defaultStateDir is UserConfigDir/mochy/desktop: the user's-machine client

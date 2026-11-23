@@ -65,12 +65,12 @@ describe('conversation mutations', () => {
     await chat.selectConversation(older.id)
     expect(setConversationRead).not.toHaveBeenCalled()
 
-    const unread = { ...older, branch: { ...older.branch, marked_unread: true } }
+    const unread = { ...older, branch: { ...older.branch, marked_unread: true, read_up_to: 4 } }
     vi.mocked(fetchActivity).mockResolvedValueOnce(snapshot(newer, unread))
-    vi.mocked(setConversationRead).mockResolvedValueOnce(snapshot(older))
+    vi.mocked(setConversationRead).mockResolvedValueOnce(undefined)
     await chat.loadSessions()
     expect(setConversationRead).toHaveBeenCalledTimes(1)
-    expect(setConversationRead).toHaveBeenCalledWith(older.id, true)
+    expect(setConversationRead).toHaveBeenCalledWith(older.id, true, 4)
     scope.stop()
   })
 
@@ -81,22 +81,27 @@ describe('conversation mutations', () => {
       ...older,
       branch: { ...older.branch, marked_unread: true, has_unread: true },
     }
-    version = 2
-    vi.mocked(setConversationRead).mockResolvedValueOnce(snapshot(unread))
+    vi.mocked(setConversationRead).mockResolvedValueOnce(undefined)
     await chat.markConversationRead(older.id, false)
-    expect(setConversationRead).toHaveBeenCalledWith(older.id, false)
+    expect(setConversationRead).toHaveBeenCalledWith(older.id, false, 0)
     expect(store.activities[older.id]?.marked_unread).toBe(true)
     expect(store.activities[newer.id]?.has_unread).toBe(false)
+    version = 2
     vi.mocked(fetchActivity).mockResolvedValueOnce(snapshot(unread, newer))
     await chat.loadSessions()
     expect(store.activities[older.id]?.has_unread).toBe(true)
     vi.mocked(setConversationRead).mockRejectedValueOnce(new Error('offline'))
     await expect(chat.markConversationRead(older.id, true)).rejects.toThrow('offline')
     expect(store.activities[older.id]?.has_unread).toBe(true)
-    // A late action response cannot overwrite a newer feed update.
+    // A late 204 response cannot overwrite a newer feed update that landed in flight.
+    let finishSave!: () => void
+    vi.mocked(setConversationRead).mockReturnValueOnce(
+      new Promise<void>((resolve) => (finishSave = resolve))
+    )
+    const marking = chat.markConversationRead(older.id, false)
     store.applyActivities({ [older.tree]: { version: 3, branches: [older.branch] } })
-    vi.mocked(setConversationRead).mockResolvedValueOnce(snapshot(unread))
-    await chat.markConversationRead(older.id, false)
+    finishSave()
+    await marking
     expect(store.activities[older.id]?.has_unread).toBe(false)
     scope.stop()
   })
@@ -107,7 +112,7 @@ describe('conversation mutations', () => {
     store.applyActivities({
       [older.tree]: {
         version: 2,
-        branches: [{ ...older.branch, marked_unread: true, has_unread: true }],
+        branches: [{ ...older.branch, marked_unread: true, has_unread: true, read_up_to: 9 }],
       },
     })
     vi.mocked(fetchSessionMessages).mockRejectedValueOnce(new Error('offline'))
@@ -116,10 +121,9 @@ describe('conversation mutations', () => {
     expect(setConversationRead).not.toHaveBeenCalled()
     delete store.messages[older.id]
     vi.mocked(fetchSessionMessages).mockResolvedValueOnce({ messages: [] })
-    version = 3
-    vi.mocked(setConversationRead).mockResolvedValueOnce(snapshot(older))
+    vi.mocked(setConversationRead).mockResolvedValueOnce(undefined)
     await chat.selectConversation(older.id)
-    expect(setConversationRead).toHaveBeenCalledWith(older.id, true)
+    expect(setConversationRead).toHaveBeenCalledWith(older.id, true, 9)
     expect(store.activities[older.id]?.has_unread).toBe(false)
     scope.stop()
   })

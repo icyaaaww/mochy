@@ -128,13 +128,27 @@ describe('添加 Agent', () => {
   })
 
   it('says a name the server finds taken where the save failed', async () => {
-    vi.mocked(createAgent).mockRejectedValue(createHttpStatusError(409, 'agent name exists'))
+    vi.mocked(createAgent).mockRejectedValue(
+      createHttpStatusError(409, 'Conflict', { error: 'name_taken', message: 'name taken' })
+    )
     const w = await open('/chat/settings/agents/new')
     await field(w, '名称').setValue('写作')
     saveButton()!.click()
     await flushPromises()
     expect(bar()?.textContent).toContain('已有同名 Agent')
     expect(router.currentRoute.value.path).toBe('/chat/settings/agents/new')
+  })
+
+  it('distinguishes version conflict 409 from name_taken when editing', async () => {
+    vi.mocked(updateAgent).mockRejectedValue(
+      createHttpStatusError(409, 'Conflict', { error: 'conflict', message: 'version mismatch' })
+    )
+    const w = await open('/chat/settings/agents/a-code', 'a-code')
+    await field(w, '描述').setValue('新描述')
+    saveButton()!.click()
+    await flushPromises()
+    expect(bar()?.textContent).toContain('Agent 已被其他操作修改')
+    expect(bar()?.textContent).not.toContain('已有同名 Agent')
   })
 })
 
@@ -179,7 +193,7 @@ describe('an agent', () => {
     await flushPromises()
     expect(updateAgent).toHaveBeenCalledWith(
       'a-code',
-      expect.objectContaining({ thinking: 'auto' })
+      expect.objectContaining({ thinking: 'auto', version: 1 })
     )
     // Saved: the page stays, with nothing left to save.
     expect(router.currentRoute.value.path).toBe('/chat/settings/agents/a-code')
@@ -263,7 +277,7 @@ describe('an agent', () => {
     expect(request.value?.title).toBe('删除「代码助手」？')
     answer(true)
     await flushPromises()
-    expect(deleteAgent).toHaveBeenCalledWith('a-code')
+    expect(deleteAgent).toHaveBeenCalledWith('a-code', 1)
     await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/chat/settings/agents'))
   })
 })

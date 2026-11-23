@@ -31,6 +31,7 @@ import {
 import { useContainerTerminalStore } from '@/features/container-terminal'
 import { springValue } from '@/shared/motion/springValue'
 import { MOTION } from '@/shared/motion/tokens'
+import { useSidebarCapabilities, type SidebarView } from './useSidebarCapabilities'
 
 // Neither the list nor a conversation renders these on its first screen, so they stay
 // out of the boot chunk (they are precached all the same, see vite.config.ts). Each
@@ -183,14 +184,19 @@ const {
 // state, so none of them replays under the snapshot.
 const nativeTraversal = useNativeTraversal()
 
+const { showCloudSpace, showContainers, resolveView } = useSidebarCapabilities(
+  sidebarView,
+  setSidebarView
+)
+
 // A sidebar nav click is the natural way to leave any destination:
 // switch the view AND route back to chat so the content area is no longer stuck.
-const handleNavigate = async (view: 'conversations' | 'cloud-space' | 'containers') => {
+const handleNavigate = async (view: SidebarView) => {
   sidebarHidden.value = false
   const before = sidebarView.value
-  setSidebarView(view)
+  setSidebarView(resolveView(view))
   // A settings page with unsaved edits may keep the user there: the tab stays as it was.
-  if (isDestination.value && (await leaveDestination())) setSidebarView(before)
+  if (isDestination.value && (await leaveDestination())) setSidebarView(resolveView(before))
 }
 
 // Creating a chat is a user navigation action, unlike cold-start restore. Route
@@ -850,6 +856,8 @@ watch(
           orientation="vertical"
           :active-view="sidebarView"
           :settings-active="isSettings"
+          :show-cloud-space="showCloudSpace"
+          :show-containers="showContainers"
           @navigate="handleNavigate"
           @settings="toggleSettings"
         />
@@ -895,12 +903,12 @@ watch(
           @create="handleCreateConversation"
         />
         <CloudSpaceSidebar
-          v-if="!mobileSettings && sidebarView === 'cloud-space'"
+          v-if="showCloudSpace && !mobileSettings && sidebarView === 'cloud-space'"
           class="flex-1 min-w-0 min-h-0"
           :collapsed="sidebarCollapsed"
         />
         <ContainerInspectorSidebar
-          v-if="!mobileSettings && sidebarView === 'containers'"
+          v-if="showContainers && !mobileSettings && sidebarView === 'containers'"
           class="flex-1 min-w-0 min-h-0"
           :collapsed="sidebarCollapsed"
         />
@@ -1013,16 +1021,9 @@ watch(
                 )
             "
             @regenerate="
-              ({ messageId, model, thinking, agent, systemPrompt, agentConfig, mode }) =>
+              ({ messageId, ...settings }) =>
                 displayedConversationId &&
-                regenerateMessage(displayedConversationId, messageId, {
-                  model,
-                  thinking,
-                  agent,
-                  systemPrompt,
-                  agentConfig,
-                  mode,
-                })
+                regenerateMessage(displayedConversationId, messageId, settings)
             "
             @continue="
               ({ switchChannel, channel, ...settings }) =>
@@ -1030,32 +1031,9 @@ watch(
                 continueRun(displayedConversationId, settings, { switchChannel, channel })
             "
             @edit-message="
-              ({
-                messageId,
-                text,
-                attachments,
-                model,
-                thinking,
-                agent,
-                systemPrompt,
-                agentConfig,
-                mode,
-              }) =>
+              ({ messageId, text, attachments, ...settings }) =>
                 displayedConversationId &&
-                editMessage(
-                  displayedConversationId,
-                  messageId,
-                  text,
-                  {
-                    model,
-                    thinking,
-                    agent,
-                    systemPrompt,
-                    agentConfig,
-                    mode,
-                  },
-                  attachments
-                )
+                editMessage(displayedConversationId, messageId, text, settings, attachments)
             "
             @switch-branch="
               (sessionId) =>
@@ -1095,6 +1073,8 @@ watch(
         orientation="horizontal"
         :active-view="sidebarView"
         :settings-active="isSettings"
+        :show-cloud-space="showCloudSpace"
+        :show-containers="showContainers"
         @navigate="handleNavigate"
         @settings="toggleSettings"
       />

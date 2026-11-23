@@ -4,10 +4,16 @@ import { mapSessionMessages } from '../mappers/sessionMappers'
 import { conversationDisplayMessages } from '../utils/conversationDisplayMessages'
 import { buildConversationTree } from '../utils/conversationTree'
 import type { Message } from '../types'
-import type { AgUiEvent, SessionMessage } from '@/shared/types'
+import type { AgUiEvent, NativeMessagePart, NativeMessageRow } from '@/shared/types'
+import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 const UID = 'msg_35fd2e59-0dbd-4099-ab71-87b95d68e16c'
-const tc = (id: string) => ({ id, type: 'function', function: { name: 'search', arguments: '{}' } })
+const tcPart = (id: string): NativeMessagePart => ({
+  t: 'tool_call',
+  call: id,
+  name: 'search',
+  args: '{}',
+})
 const image = 'https://example.test/image.png'
 const view = (list: Message[]) =>
   list.map((m) => ({
@@ -40,56 +46,51 @@ describe('live and persisted message identity', () => {
       onRunComplete: vi.fn(),
     })
     const send = (e: AgUiEvent) => handler.handleEvent(e)
-    const persisted: SessionMessage = {
-      id: 77,
-      role: 'assistant',
-      mode: 'agent',
-      agent_id: 'common',
-      content: '',
-      extra: { _message_uid: UID },
-    }
+    const parts: NativeMessagePart[] = []
+    const toolIds: string[] = []
     send({ type: 'RUN_STARTED', threadId: 'c', mode: 'agent', agentId: 'common' })
     if (scenario.includes('reasoning')) {
       send({ type: 'REASONING_START', messageId: UID })
       send({ type: 'REASONING_MESSAGE_CONTENT', messageId: UID + ':reasoning', delta: 'think' })
       send({ type: 'REASONING_END', messageId: UID })
-      persisted.reasoning_content = 'think'
+      parts.push({ t: 'reasoning', text: 'think' })
     }
     const text = () => {
       send({ type: 'TEXT_MESSAGE_START', messageId: UID, role: 'assistant' })
       send({ type: 'TEXT_MESSAGE_CONTENT', messageId: UID, delta: 'answer' })
-      persisted.content = 'answer'
+      parts.push({ t: 'text', text: 'answer' })
     }
     if (scenario.includes('text') && scenario !== 'tools-text') text()
     if (scenario.includes('image')) {
       send({ type: 'CUSTOM', name: 'image_content', value: { messageId: UID, url: image } })
-      persisted.assistant_output_multi_content = [{ type: 'image_url', image: { url: image } }]
+      parts.push({ t: 'image', url: image })
     }
     if (scenario.includes('tools')) {
-      persisted.tool_calls = [tc('a'), tc('b')]
-      for (const t of persisted.tool_calls) {
+      for (const id of ['a', 'b']) {
+        toolIds.push(id)
+        parts.push(tcPart(id))
         send({
           type: 'TOOL_CALL_START',
           parentMessageId: UID,
-          toolCallId: t.id,
+          toolCallId: id,
           toolCallName: 'search',
         })
-        send({ type: 'TOOL_CALL_ARGS', toolCallId: t.id, delta: '{}' })
-        send({ type: 'TOOL_CALL_END', toolCallId: t.id })
-        send({ type: 'TOOL_CALL_RESULT', toolCallId: t.id, content: 'found' })
+        send({ type: 'TOOL_CALL_ARGS', toolCallId: id, delta: '{}' })
+        send({ type: 'TOOL_CALL_END', toolCallId: id })
+        send({ type: 'TOOL_CALL_RESULT', toolCallId: id, content: 'found' })
       }
     }
     if (scenario === 'tools-text') text()
     send({ type: 'RUN_FINISHED', threadId: 'c' })
+    const persisted = nativeRow({
+      no: 77,
+      role: 'assistant',
+      id: UID,
+      origin: { mode: 'agent', agent: 'common' },
+      parts,
+    })
     const loaded = mapSessionMessages(
-      [
-        persisted,
-        ...(persisted.tool_calls || []).map((t) => ({
-          role: 'tool' as const,
-          content: 'found',
-          tool_call_id: t.id,
-        })),
-      ],
+      [persisted, ...toolIds.map((id) => nativeToolResultRow(id, 'found'))],
       'c'
     )
     expect(view(map.value.c!)).toEqual(view(loaded))
@@ -106,14 +107,17 @@ describe('live and persisted message identity', () => {
       value: {
         c: mapSessionMessages(
           [
-            {
-              id: 77,
+            nativeRow({
+              no: 77,
               role: 'assistant',
-              content: 'answer',
-              reasoning_content: 'think',
-              extra: { _message_uid: UID },
-              tool_calls: [tc('a'), tc('b')],
-            },
+              id: UID,
+              parts: [
+                { t: 'reasoning', text: 'think' },
+                { t: 'text', text: 'answer' },
+                tcPart('a'),
+                tcPart('b'),
+              ],
+            }),
           ],
           'c'
         ),
@@ -191,43 +195,42 @@ describe('live and persisted message identity', () => {
 it.each([false, true])(
   'UUID identity keeps conversation map branch anchors with mergeTools=%s',
   (mergeTools) => {
-    const rows: SessionMessage[] = [
-      { id: 1, role: 'user', content: 'request', session: 'left' },
-      {
-        id: 2,
-        parent_id: 1,
+    const rows: NativeMessageRow[] = [
+      nativeRow({ no: 1, role: 'user', text: 'request', branch_id: 'left' }),
+      nativeRow({
+        no: 2,
+        parent_no: 1,
         role: 'assistant',
-        content: '',
-        mode: 'agent',
-        extra: { _message_uid: UID },
-        tool_calls: [tc('call')],
-        session: 'left',
-      },
-      {
-        id: 3,
-        parent_id: 2,
-        role: 'tool',
-        content: 'result',
-        tool_call_id: 'call',
-        session: 'left',
-      },
-      {
-        id: 4,
-        parent_id: 3,
+        id: UID,
+        origin: { mode: 'agent' },
+        parts: [tcPart('call')],
+        branch_id: 'left',
+      }),
+      nativeToolResultRow('call', 'result', { no: 3, parent_no: 2, branch_id: 'left' }),
+      nativeRow({
+        no: 4,
+        parent_no: 3,
         role: 'assistant',
-        content: 'answer',
-        extra: { _message_uid: 'msg_answer' },
-        session: 'left',
-      },
-      { id: 5, parent_id: 3, role: 'user', content: 'fork', starts_branch: true, session: 'right' },
-      {
-        id: 6,
-        parent_id: 5,
+        id: 'msg_answer',
+        text: 'answer',
+        branch_id: 'left',
+      }),
+      nativeRow({
+        no: 5,
+        parent_no: 3,
+        role: 'user',
+        text: 'fork',
+        starts_branch: true,
+        branch_id: 'right',
+      }),
+      nativeRow({
+        no: 6,
+        parent_no: 5,
         role: 'assistant',
-        content: 'fork answer',
-        extra: { _message_uid: 'msg_fork' },
-        session: 'right',
-      },
+        id: 'msg_fork',
+        text: 'fork answer',
+        branch_id: 'right',
+      }),
     ]
     const tree = buildConversationTree('tree', 'right', rows, { mergeTools })
     const toolId = UID + ':tc:call'

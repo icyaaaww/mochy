@@ -43,14 +43,9 @@ type MachineInfo struct {
 	Machine kernel.MachineID
 	Owner   kernel.OwnerID
 	Revoked bool
-}
-
-// ApprovalSubject names one mount approval; it matches the key of
-// Approvals.Latest field by field.
-type ApprovalSubject struct {
-	Owner   kernel.OwnerID
-	Branch  kernel.BranchID
-	Machine kernel.MachineID
+	// Host is the server's own host: the machine the desktop registers for
+	// itself, which only ever connects in process.
+	Host bool
 }
 
 // ApprovalRef identifies the approval question by the tool call that asked it.

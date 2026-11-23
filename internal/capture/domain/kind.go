@@ -49,8 +49,7 @@ type KindSpec struct {
 	// Error marks the recording as having an error.
 	Error bool
 	// SessionRead is half of an API exchange, which a turn may carry only when
-	// it is a GET /api/v1/sessions/{id} of the turn's own session: the history
-	// read that settles the turn once its stream ends.
+	// it is an allowlisted history read or run admission for the turn.
 	SessionRead bool
 }
 

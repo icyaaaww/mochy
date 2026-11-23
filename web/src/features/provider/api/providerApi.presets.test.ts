@@ -10,40 +10,36 @@ vi.mock('@/shared/api/base', () => ({
   },
 }))
 
-let executor: { clientExecutorId?: string; clientInstanceId?: string } = {}
-vi.mock('@/shared/services/clientExecutor', () => ({
-  getClientExecutorContext: () => executor,
-}))
-
 import { fetchBalance, fetchProviderPresets, fetchProviders, probeChannel } from './providerApi'
 import { ChannelReadError, fetchProviderModels } from './fetchProviderModels'
 import { remoteModelsError } from '../composables/useRemoteModels'
 
-const apiProvider = (over: Record<string, unknown> = {}) => ({
-  id: 'p1',
+const apiChannel = (over: Record<string, unknown> = {}) => ({
+  id: 'ch_1',
+  key: 'p1',
   name: 'DeepSeek',
-  enabled: true,
+  state: 'enabled',
+  version: 1,
+  location: { kind: 'server' },
   base_url: 'https://api.deepseek.com',
   has_api_key: true,
-  supported_formats: ['openai'],
+  formats: ['openai'],
   endpoints: {},
+  unlinked: [],
   bindings: [],
   position: 0,
-  created_at: '',
-  updated_at: '',
   ...over,
 })
 
 beforeEach(() => {
   mockGet.mockReset()
   mockPost.mockReset()
-  executor = {}
 })
 
 describe('a channel the server knows', () => {
   it('carries the known channel’s id the server worked out, and none when it is no known one', async () => {
     mockGet.mockResolvedValue({
-      data: [apiProvider({ preset_id: 'deepseek' }), apiProvider({ id: 'p2' })],
+      data: [apiChannel({ preset_id: 'deepseek' }), apiChannel({ id: 'ch_2', key: 'p2' })],
     })
     const [known, other] = await fetchProviders()
     expect(known!.presetId).toBe('deepseek')
@@ -52,7 +48,7 @@ describe('a channel the server knows', () => {
 })
 
 describe('fetchProviderPresets', () => {
-  it('reads GET /providers/presets into the client’s shape, with what is left out empty', async () => {
+  it('reads GET /api/channels/presets into the client’s shape, with what is left out empty', async () => {
     mockGet.mockResolvedValue({
       data: [
         {
@@ -73,7 +69,7 @@ describe('fetchProviderPresets', () => {
       ],
     })
     const [p] = await fetchProviderPresets()
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/providers/presets')
+    expect(mockGet).toHaveBeenCalledWith('/api/channels/presets')
     expect(p).toEqual({
       id: 'openrouter',
       name: 'OpenRouter',
@@ -100,19 +96,19 @@ describe('fetchProviderPresets', () => {
 describe('probeChannel', () => {
   const answer = (data: Record<string, unknown>) => mockPost.mockResolvedValue({ data })
 
-  it('reads a saved channel by its id, with its stored key unless one is typed', async () => {
+  it('reads a saved channel by channelId or client key, with stored key unless overridden', async () => {
     answer({ auth: 'ok', models: [] })
     await probeChannel({ providerId: 'p1' })
     expect(mockPost).toHaveBeenLastCalledWith(
-      '/api/v1/providers/probe',
-      { provider_id: 'p1', api_key: undefined },
+      '/api/channels/probe',
+      { key: 'p1', api_key: undefined },
       { signal: undefined }
     )
-    await probeChannel({ providerId: 'p1', apiKey: 'sk-new' })
-    expect(mockPost.mock.lastCall![1]).toEqual({ provider_id: 'p1', api_key: 'sk-new' })
+    await probeChannel({ providerId: 'p1', channelId: 'ch_1', apiKey: 'sk-new' })
+    expect(mockPost.mock.lastCall![1]).toEqual({ channel: 'ch_1', api_key: 'sk-new' })
   })
 
-  it('sends a draft’s key in the body, and its computer only when it sends from one', async () => {
+  it('sends a draft’s key in the body and maps location with machine_id only in machine mode', async () => {
     answer({ auth: 'ok', models: [] })
     const draft = {
       baseUrl: 'https://api.deepseek.com',
@@ -128,10 +124,17 @@ describe('probeChannel', () => {
       formats: ['openai'],
       endpoints: {},
       api_key: 'sk-x',
-      execution_mode: 'server',
+      location: { kind: 'server' },
     })
     await probeChannel({ ...draft, apiKey: '', executionMode: 'machine' })
-    expect(mockPost.mock.lastCall![1]).toMatchObject({ api_key: undefined, machine_id: 'mbp' })
+    expect(mockPost.mock.lastCall![1]).toMatchObject({
+      api_key: undefined,
+      location: { kind: 'machine', machine_id: 'mbp' },
+    })
+    await probeChannel({ ...draft, executionMode: 'client' })
+    expect(mockPost.mock.lastCall![1]).toMatchObject({
+      location: { kind: 'browser' },
+    })
   })
 
   it('maps the read: its models with what they say, its errors, its balance', async () => {
@@ -190,7 +193,7 @@ describe('probeChannel', () => {
 })
 
 describe('fetchBalance', () => {
-  it('reads GET /providers/{id}/balance, the id escaped, its amount kept as the text it is', async () => {
+  it('reads GET /api/channels/{id}/balance, the id escaped, its amount kept as the text it is', async () => {
     mockGet.mockResolvedValue({
       data: { kind: 'account', amount: '79.37', currency: 'CNY', low: false },
     })
@@ -203,37 +206,7 @@ describe('fetchBalance', () => {
       freeRequestsLeft: undefined,
       low: false,
     })
-    expect(mockGet).toHaveBeenCalledWith(`/api/v1/providers/${encodeURIComponent('a/b')}/balance`, {
-      params: {},
-    })
-  })
-})
-
-describe('a channel sent from this tab', () => {
-  it('names this tab to the server in a probe and a balance read', async () => {
-    executor = { clientExecutorId: 'ex1', clientInstanceId: 'tab1' }
-    mockPost.mockResolvedValue({ data: { auth: 'ok', models: [] } })
-    await probeChannel({ providerId: 'p1' })
-    expect(mockPost.mock.lastCall![1]).toMatchObject({
-      client_executor_id: 'ex1',
-      client_instance_id: 'tab1',
-    })
-    mockGet.mockResolvedValue({ data: { kind: 'account', amount: '1.00', currency: 'CNY' } })
-    await fetchBalance('p1')
-    expect(mockGet.mock.lastCall![1]).toEqual({
-      params: { client_executor_id: 'ex1', client_instance_id: 'tab1' },
-    })
-  })
-
-  it('sends an instance alone before this tab has registered as an executor', async () => {
-    executor = { clientInstanceId: 'tab1' }
-    mockPost.mockResolvedValue({ data: { auth: 'ok', models: [] } })
-    await probeChannel({ providerId: 'p1' })
-    expect(mockPost.mock.lastCall![1]).toEqual({
-      provider_id: 'p1',
-      api_key: undefined,
-      client_instance_id: 'tab1',
-    })
+    expect(mockGet).toHaveBeenCalledWith(`/api/channels/${encodeURIComponent('a/b')}/balance`)
   })
 })
 

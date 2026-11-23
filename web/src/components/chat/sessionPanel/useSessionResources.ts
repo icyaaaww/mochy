@@ -16,12 +16,10 @@ export function useSessionResources(input: {
   const store = useChatStore()
   const { conversations, activities } = storeToRefs(store)
   const router = useRouter()
-  const background = useBackgroundTasks(input.conversationId)
   const treeId = computed(
-    () =>
-      input.conversation.value?.treeId ??
-      conversations.value.find((c) => c.id === input.conversationId.value)?.treeId
+    () => input.conversation.value?.treeId ?? store.treeIdOf(input.conversationId.value)
   )
+  const background = useBackgroundTasks(input.conversationId, treeId)
   const pending = reactive(new Set<string>())
   const failed = reactive(new Set<string>())
   const items = computed<SessionResource[]>(() =>

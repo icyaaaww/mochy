@@ -166,7 +166,7 @@ func (r *Router) SwitchNow(ctx context.Context, owner kernel.OwnerID, branch ker
 		c.skip.request(from, to)
 		return nil
 	}
-	route, _, _, err := r.resolve(ctx, owner, model, "", "")
+	route, _, _, err := r.resolve(ctx, owner, model, "", "", false)
 	if err != nil && !errors.Is(err, domain.ErrNoCandidate) && !errors.Is(err, domain.ErrNoReadyCandidate) {
 		return err
 	}

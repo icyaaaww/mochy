@@ -61,15 +61,15 @@ import {
   copyConversationImage,
   createConversationImageFilename,
   downloadConversationImage,
+  downloadErrorMessage,
   renderConversationImage,
-  type ConversationImageDownloadError,
   type ConversationImageExportError,
 } from '@/features/chat/share/exportConversationImage'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { switchChannel } from '@/shared/api/chatApi'
 import { RUN_TROUBLE } from './runTrouble'
 import { fetchModelRoute } from '@/features/provider/api/modelApi'
-import { getClientExecutorContext } from '@/shared/services/clientExecutor'
+import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
 import { storeToRefs } from 'pinia'
 import { useEventListener } from '@/shared/composables/useEventListener'
 import { useMediaQuery } from '@/shared/composables/useMediaQuery'
@@ -112,26 +112,11 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (
-    e: 'send',
-    payload: {
-      text: string
-      attachments?: ImageAttachment[]
-    }
-  ): void
-  (
-    e: 'regenerate',
-    payload: {
-      messageId: string
-    }
-  ): void
+  (e: 'send', payload: { text: string; attachments?: ImageAttachment[] }): void
+  (e: 'regenerate', payload: { messageId: string }): void
   (
     e: 'edit-message',
-    payload: {
-      messageId: string
-      text: string
-      attachments?: ImageAttachment[]
-    }
+    payload: { messageId: string; text: string; attachments?: ImageAttachment[] }
   ): void
   (e: 'switch-branch', sessionId: string): void
   (e: 'continue', options: ContinueOptions): void
@@ -167,6 +152,7 @@ const headerClear = computed(() =>
 )
 const isGenerating = computed(() => props.isRunning === true || props.isStreaming === true)
 const chatStore = useChatStore()
+const { resolveModelKey } = useModelCatalogStore()
 const runTiming = computed(() =>
   props.conversationId ? (chatStore.runTiming(props.conversationId) ?? null) : null
 )
@@ -207,7 +193,7 @@ provide(RUN_TROUBLE, {
   },
   channels: (message) =>
     message.model
-      ? fetchModelRoute(message.model, getClientExecutorContext())
+      ? fetchModelRoute(resolveModelKey(message.model) ?? message.model)
       : Promise.resolve([]),
 })
 // Stream recovery is not evidence that the device is offline.
@@ -769,9 +755,11 @@ const groupedRows = computed(() =>
 const displayMessages = computed(() =>
   groupedRows.value.filter((message) => displaySources(message).members.some(sequence.visible))
 )
-const displayLabels = computed(() => conversationLabels(displayMessages.value, superseded.value))
+const displayLabels = computed(() =>
+  conversationLabels(displayMessages.value, superseded.value, resolveModelKey)
+)
 const shareLabels = computed(() =>
-  conversationLabels(selectedShareMessages.value, superseded.value)
+  conversationLabels(selectedShareMessages.value, superseded.value, resolveModelKey)
 )
 const supersededRunHeads = computed(() => {
   let head: string | undefined
@@ -1295,16 +1283,6 @@ const mapShareExportError = (error: ConversationImageExportError): string => {
   }
 }
 
-const mapShareDownloadError = (error: ConversationImageDownloadError): string => {
-  switch (error) {
-    case 'file-share-unsupported':
-      return '当前环境不支持直接下载，请使用复制或在浏览器中打开后保存'
-    case 'file-share-failed':
-    default:
-      return '保存面板打开失败，请使用复制或在浏览器中打开后保存'
-  }
-}
-
 const createShareImageBlob = async (): Promise<Blob | null> => {
   shareExportState.value = 'rendering'
   shareErrorMessage.value = ''
@@ -1343,7 +1321,7 @@ const handleShareDownload = async () => {
   const result = await downloadConversationImage(blob, createConversationImageFilename())
   if (!result.ok) {
     shareExportState.value = 'error'
-    shareErrorMessage.value = mapShareDownloadError(result.error)
+    shareErrorMessage.value = downloadErrorMessage(result.error)
     return
   }
 
@@ -1407,7 +1385,9 @@ watch(
 )
 
 // Conversation avatars for header (agent or model)
-const conversationModels = computed(() => extractConversationAvatars(props.messages))
+const conversationModels = computed(() =>
+  extractConversationAvatars(props.messages, resolveModelKey)
+)
 const titleAvatars = computed(() =>
   conversationModels.value.length ? conversationModels.value : (props.pendingAvatars ?? [])
 )
@@ -1900,7 +1880,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
               :waiting="awaitingUser"
             />
           </div>
-
+          <slot name="composer-notice" />
           <ChatInput
             ref="chatInputRef"
             data-keyboard-composer

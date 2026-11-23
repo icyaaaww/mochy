@@ -9,7 +9,7 @@ import (
 // bodyCap is the size a request body may have (httpapi's maxBody): one
 // that fits is served, one far past it is refused before anything is read
 // into memory or written.
-const bodyCap = 1 << 20
+const bodyCap = 20 << 20
 
 // padded is a send body whose message text makes it size bytes long.
 func padded(key string, size int) string {

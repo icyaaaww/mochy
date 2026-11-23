@@ -30,6 +30,12 @@ func (k *Keys) Presign(ctx context.Context, owner kernel.OwnerID, d domain.Decla
 	return Presigned{Key: key, Signed: up.Signed}, err
 }
 
+// PresignNamed reserves a named attachment for clients that presign without
+// declaring size or SHA-256; it commits when its key is first used.
+func (k *Keys) PresignNamed(ctx context.Context, owner kernel.OwnerID, dir, name, mediaType string) (Presigned, error) {
+	return NewBeginUpload(k.tx, k.bind, k.blobs, k.clock, k.cfg).Named(ctx, owner, dir, name, mediaType)
+}
+
 // Upload stores a whole upload as a new committed attachment.
 func (k *Keys) Upload(ctx context.Context, r UploadRequest) (ObjectMeta, error) {
 	return NewUploadAttachment(k.tx, k.bind, k.blobs, k.clock, k.cfg).Do(ctx, r)

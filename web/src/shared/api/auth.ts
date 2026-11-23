@@ -45,16 +45,16 @@ export const login = (): void => {
 }
 
 export const getUserAvatarUrl = (sub: string): string =>
-  `${getRuntimeApiOrigin()}/api/v1/user/${encodeURIComponent(sub)}/avatar`
+  `${getRuntimeApiOrigin()}/api/user/${encodeURIComponent(sub)}/avatar`
 
 export const uploadAvatar = async (file: File): Promise<void> => {
   const form = new FormData()
   form.append('file', file)
-  await authClient.post(getRuntimeApiUrl('/api/v1/user/avatar'), form)
+  await authClient.post(getRuntimeApiUrl('/api/user/avatar'), form)
 }
 
 export const deleteAvatar = async (): Promise<void> => {
-  await authClient.delete(getRuntimeApiUrl('/api/v1/user/avatar'))
+  await authClient.delete(getRuntimeApiUrl('/api/user/avatar'))
 }
 
 /**

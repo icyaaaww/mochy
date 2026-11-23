@@ -51,12 +51,12 @@ func (d *deps) presign(w http.ResponseWriter, r *http.Request) {
 	}
 	var pre filesapp.Presigned
 	var err error
-	if req.Size == nil && req.SHA256 == "" && d.space != nil {
+	if req.Size == nil && req.SHA256 == "" {
 		name := filesdomain.CleanName(req.Filename)
 		if name == "" {
 			name = "uploaded_file"
 		}
-		pre, err = d.space.Presign(r.Context(), p.Owner, req.Path, name, rawType)
+		pre, err = d.files.PresignNamed(r.Context(), p.Owner, req.Path, name, rawType)
 	} else {
 		hash, herr := filesdomain.ParseContentHash(req.SHA256)
 		if req.Size == nil || herr != nil {

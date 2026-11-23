@@ -191,7 +191,7 @@ Boot 一步一步按顺序执行，不会停在“启动了一半”的状态（
    - 收到确认：返回 `ErrHandedOff`，cmd/desktop 以 0 退出。整个过程不加载任何东西。
    - 连不上、或 `ControlTimeout`（3s）内没有确认：返回 `ErrNotResponding`，cmd/desktop 打印“Mochy 没有响应”，以非 0 退出。绝不抢锁，也不删别人的 socket。
 
-正在跑的进程里，`ServeControl` 接受连接、读一个请求、回确认。`OpenWindow` 作为一个事件交给桌面外壳订阅；外壳还没做，这一步先记日志。开窗口本身是外壳的事，后端不用改：界面本来就支持开多个窗口。
+正在跑的进程里，`ServeControl` 接受连接、读一个请求、回确认。`OpenWindow` 交给桌面外壳（`cmd/desktop/windows.go`）：有隐藏的窗口就显示它，没有就开一个新窗口；`--headless` 时只记日志。界面本来就支持开多个窗口。
 
 几条约束：
 
@@ -381,7 +381,7 @@ kernel.Clock 只用来算 Drain 的截止时刻。
   1. 第一件事是 `ClaimInstance(os.Args)`：交给老进程了就退出 0，老进程没响应就打印并退出非 0，都不加载任何东西（D-r2-11）。拿到 Instance 之后起 ServeControl。
   2. catalog 只登记 sqlite、localfs 和 local。
   3. 先构造 identity/local，拿到 launch token 和 desktop 用的固定 External。catalog 的 Identity 项是一个闭包：不看 cfg 和 d，直接返回事先造好的 `IdentityProvider`。
-  4. token 通过原生桥交给桌面壳，不写进 HTML；同时放进 `BootInput.LaunchToken`。
+  4. token 不出进程，也不写进 HTML；放进 `BootInput.LaunchToken`。外壳开窗口前从进程内拿一次性票据放进 `/api/launch` URL，服务端换成 HttpOnly cookie 并重定向到首页（`docs/decisions.md` 1.7、2.4）。
   5. 调用 Boot。Boot 仍可能返回 `store.ErrLocked`（别的程序直接开了这个库），这时照常以 boot-failed 退出。
 - **cmd/mochy**：客户端守护进程。它只链接 machine 的 WS 帧协议包，不走 host 的 Boot。
 

@@ -23,6 +23,7 @@ import (
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
+	"github.com/mochyai/mochy/internal/tools/app/apptest"
 	"github.com/mochyai/mochy/internal/tools/web"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdata "github.com/mochyai/mochy/internal/work/data"
@@ -82,7 +83,7 @@ func newLocalRig(t *testing.T, db store.DB) *localRig {
 	es = d.ExecStore
 	r := &localRig{web: gatedWeb{release: make(chan struct{})}, reg: reg,
 		proc: workapp.NewProcess(db.Process(), workapp.Options{}), awaiting: make(chan struct{}), finished: make(chan struct{})}
-	cat, err := toolsapp.RegisterTools(t.Context(), toolsapp.Deps{Clock: clk}, toolsapp.NewWebTools(nil, r.web, time.Now()))
+	cat, err := toolsapp.RegisterTools(t.Context(), toolsapp.Deps{Clock: clk}, apptest.WebTools(nil, r.web))
 	if err != nil {
 		t.Fatal(err)
 	}

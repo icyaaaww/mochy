@@ -15,6 +15,8 @@ import {
   nestedConversationRowHeightRem,
 } from './conversationListDisplay'
 import { conversationTitle } from '@/features/chat/utils/conversationPreview'
+import { resolveAvatarModels } from '@/features/chat/utils/responders'
+import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
 
 const props = defineProps<{
   conversation: Conversation
@@ -47,6 +49,10 @@ const smallAvatar = computed(() => !!props.compact || !!props.nested)
 const oneLine = computed(() => !!props.compact || !!props.nested)
 const preview = computed(() => props.conversation.lastMessage?.content || '还没有消息')
 const preferences = usePreferenceStore()
+const { resolveModelKey } = useModelCatalogStore()
+const resolvedAvatars = computed(() =>
+  resolveAvatarModels(props.conversation.avatars, resolveModelKey)
+)
 const showRunningHalo = computed(
   () => !!props.activity?.running && preferences.conversationRunningHalo
 )
@@ -98,7 +104,7 @@ const clearTransitionDelay = (el: Element) => {
         />
         <div class="conversation-avatar-icon">
           <ModelAvatar
-            :avatars="conversation.avatars"
+            :avatars="resolvedAvatars"
             :size="smallAvatar ? 'md' : 'sm'"
             :state="conversationAgentState(activity, active)"
           />

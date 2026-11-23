@@ -12,6 +12,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/tools/app"
 	"github.com/mochyai/mochy/internal/tools/web"
 )
 
@@ -62,17 +63,14 @@ func (fakeFetcher) Fetch(_ context.Context, r web.FetchRequest) (web.FetchRespon
 
 type fakeFiles map[string]string
 
+var _ app.CloudReader = fakeFiles(nil)
+
 func (f fakeFiles) Open(_ context.Context, o kernel.OwnerID, key string) (io.ReadCloser, filesapp.ObjectMeta, error) {
 	body, ok := f[string(o)+"/"+key]
 	if !ok {
 		return nil, filesapp.ObjectMeta{}, fs.ErrNotExist
 	}
 	return io.NopCloser(strings.NewReader(body)), filesapp.ObjectMeta{MediaType: "text/plain", Size: int64(len(body))}, nil
-}
-
-// PutImage refuses: the text-only cloud space stores nothing.
-func (f fakeFiles) PutImage(context.Context, kernel.OwnerID, string, io.Reader) (string, error) {
-	return "", fs.ErrPermission
 }
 
 type fakeHistory []wire.Node

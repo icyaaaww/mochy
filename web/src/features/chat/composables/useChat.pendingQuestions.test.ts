@@ -18,24 +18,19 @@ const fetchQuestions = vi.mocked(api.fetchPendingQuestions)
 
 import { useChat } from './useChat'
 import { questionRecovery } from '../questionRecoveryStorage'
+import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 const THREAD = 'session_q'
 const history = (withResult = false) => ({
   messages: [
-    { id: 1, role: 'user', content: 'pick a db' },
-    {
-      id: 2,
+    nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'pick a db' }),
+    nativeRow({
+      no: 2,
+      branch_id: THREAD,
       role: 'assistant',
-      content: '',
-      tool_calls: [
-        {
-          id: 'q1',
-          type: 'function',
-          function: { name: 'AskUserQuestion', arguments: '{"questions":[]}' },
-        },
-      ],
-    },
-    ...(withResult ? [{ id: 3, role: 'tool', content: 'answered', tool_call_id: 'q1' }] : []),
+      parts: [{ t: 'tool_call', call: 'q1', name: 'AskUserQuestion', args: '{"questions":[]}' }],
+    }),
+    ...(withResult ? [nativeToolResultRow('q1', 'answered', { no: 3, branch_id: THREAD })] : []),
   ],
 })
 
@@ -54,7 +49,7 @@ describe('restoring pending AskUserQuestion cards', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     localStorage.clear()
-    fetchMessages.mockResolvedValue(history() as never)
+    fetchMessages.mockResolvedValue(history())
     fetchQuestions.mockResolvedValue([])
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -88,12 +83,14 @@ describe('restoring pending AskUserQuestion cards', () => {
       ],
       default: '拒绝',
     }
-    fetchQuestions.mockResolvedValue([{ tool_call_id: 'q1', status: 'pending', prompt }])
+    fetchQuestions.mockResolvedValue([
+      { tool_call_id: 'q1', status: 'pending', kind: 'approval', prompt },
+    ])
     const s = setup()
     scope = s.scope
     await s.chat.selectConversation(THREAD)
     await flushPromises()
-    expect(card(s.chat)?.meta?.askUser).toEqual({ status: 'pending', prompt })
+    expect(card(s.chat)?.meta?.askUser).toEqual({ status: 'pending', kind: 'approval', prompt })
   })
 
   it('applies a superseded state from the server', async () => {
@@ -127,7 +124,7 @@ describe('restoring pending AskUserQuestion cards', () => {
   })
 
   it('does not reopen a question whose result is already in history', async () => {
-    fetchMessages.mockResolvedValue(history(true) as never)
+    fetchMessages.mockResolvedValue(history(true))
     fetchQuestions.mockResolvedValue([{ tool_call_id: 'q1', status: 'pending' }])
     const s = setup()
     scope = s.scope
@@ -199,13 +196,11 @@ describe('an answer kept for refresh', () => {
   const settled = (askUser: Record<string, unknown>) => ({
     messages: [
       ...history().messages,
-      {
-        id: 3,
-        role: 'tool',
-        content: 'done',
-        tool_call_id: 'q1',
-        extra: { _display: { ask_user_question: askUser } },
-      },
+      nativeToolResultRow('q1', 'done', {
+        no: 3,
+        branch_id: THREAD,
+        display: { ask_user_question: askUser },
+      }),
     ],
   })
   const answered = settled({ status: 'answered', answers: submitted })
@@ -232,14 +227,14 @@ describe('an answer kept for refresh', () => {
     expect(kept()).toEqual(submitted)
     // Back up: the answer this tab sent before the refresh was taken, so the page
     // never sees the question open.
-    fetchMessages.mockResolvedValue(answered as never)
+    fetchMessages.mockResolvedValue(answered)
     await s.chat.loadSessionMessages(THREAD, { force: true })
     expect(card(s.chat)?.meta?.askUser).toEqual({ status: 'answered', answers: submitted })
     expect(kept()).toBeUndefined()
   })
 
   it('is dropped by a reload equal to what is shown', async () => {
-    fetchMessages.mockResolvedValue(answered as never)
+    fetchMessages.mockResolvedValue(answered)
     const s = setup()
     scope = s.scope
     await s.chat.selectConversation(THREAD)
@@ -255,7 +250,7 @@ describe('an answer kept for refresh', () => {
 
   it('is kept while history still shows the question open', async () => {
     keep()
-    fetchMessages.mockResolvedValue(history() as never)
+    fetchMessages.mockResolvedValue(history())
     const s = setup()
     scope = s.scope
     await s.chat.selectConversation(THREAD)
@@ -267,7 +262,7 @@ describe('an answer kept for refresh', () => {
     'is dropped when history shows the question %s',
     async (status) => {
       keep()
-      fetchMessages.mockResolvedValue(settled({ status }) as never)
+      fetchMessages.mockResolvedValue(settled({ status }))
       const s = setup()
       scope = s.scope
       await s.chat.selectConversation(THREAD)
@@ -279,7 +274,7 @@ describe('an answer kept for refresh', () => {
   it("keeps another question's answer", async () => {
     keep()
     keep('q2')
-    fetchMessages.mockResolvedValue(answered as never)
+    fetchMessages.mockResolvedValue(answered)
     const s = setup()
     scope = s.scope
     await s.chat.selectConversation(THREAD)
@@ -296,20 +291,14 @@ describe('a question asked by a round the history load missed', () => {
   let scope: ReturnType<typeof effectScope> | undefined
   const asked = {
     messages: [
-      { id: 1, role: 'user', content: 'pick a db' },
-      {
-        id: 2,
+      nativeRow({ no: 1, branch_id: THREAD, role: 'user', text: 'pick a db' }),
+      nativeRow({
+        no: 2,
+        branch_id: THREAD,
+        id: 'msg_ask',
         role: 'assistant',
-        content: '',
-        extra: { _message_uid: 'msg_ask' },
-        tool_calls: [
-          {
-            id: 'q1',
-            type: 'function',
-            function: { name: 'AskUserQuestion', arguments: '{"questions":[]}' },
-          },
-        ],
-      },
+        parts: [{ t: 'tool_call', call: 'q1', name: 'AskUserQuestion', args: '{"questions":[]}' }],
+      }),
     ],
   }
   // A resume stream: it opens, sends its events and stays open until aborted (a
@@ -341,9 +330,7 @@ describe('a question asked by a round the history load missed', () => {
 
   it('reloads the history before streaming that round, so the card is shown and pending', async () => {
     // Read before the question round ended; read again once it has.
-    fetchMessages
-      .mockResolvedValueOnce({ messages: [asked.messages[0]] } as never)
-      .mockResolvedValue(asked as never)
+    fetchMessages.mockResolvedValueOnce({ messages: [asked.messages[0]!] }).mockResolvedValue(asked)
     const started = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_w', roundAfter: 'msg_ask' }
     const question = {
       type: 'CUSTOM',
@@ -361,7 +348,7 @@ describe('a question asked by a round the history load missed', () => {
   })
 
   it('streams at once when the history already holds that round', async () => {
-    fetchMessages.mockResolvedValue(asked as never)
+    fetchMessages.mockResolvedValue(asked)
     resume([
       { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_w', roundAfter: 'msg_ask' },
       {

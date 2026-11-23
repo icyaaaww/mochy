@@ -367,10 +367,15 @@ const save = async () => {
     }
   } catch (err) {
     done.value = false
-    error.value =
-      isApiClientError(err) && err.status === 409
-        ? '已有同名 Agent'
-        : errorText(creating.value ? '未能添加 Agent' : '未能保存', err)
+    if (isApiClientError(err) && err.status === 409) {
+      const code =
+        err.cause && typeof err.cause === 'object'
+          ? (err.cause as { error?: string }).error
+          : undefined
+      error.value = code === 'conflict' ? 'Agent 已被其他操作修改，请刷新后重试' : '已有同名 Agent'
+    } else {
+      error.value = errorText(creating.value ? '未能添加 Agent' : '未能保存', err)
+    }
   } finally {
     saving.value = false
   }

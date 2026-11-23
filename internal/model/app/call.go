@@ -77,7 +77,8 @@ type call struct {
 // cannot start, unavailable when the branch's channel is gone with nothing
 // else to call.
 func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
-	route, in, model, err := r.resolve(ctx, spec.Owner, spec.Model, spec.Branch, spec.Thinking)
+	route, in, model, err := r.resolve(ctx, spec.Owner, spec.Model, spec.Branch, spec.Thinking, spec.Search != nil)
+	err = searchRouteErr(spec, in, err)
 	if err != nil && !errors.Is(err, domain.ErrNoCandidate) && !errors.Is(err, domain.ErrNoReadyCandidate) {
 		return Bound{}, err
 	}
@@ -174,7 +175,8 @@ func (c *call) nextOuter(ctx context.Context) (domain.Candidate, error) {
 // channel disabled meanwhile applies at once (D-model-app-28), and places
 // the round on the chain.
 func (c *call) reload(ctx context.Context) error {
-	route, in, _, err := c.r.resolve(ctx, c.spec.Owner, c.model, "", c.spec.Thinking)
+	route, in, _, err := c.r.resolve(ctx, c.spec.Owner, c.model, "", c.spec.Thinking, c.spec.Search != nil)
+	err = searchRouteErr(c.spec, in, err)
 	if errors.Is(err, domain.ErrNoCandidate) || errors.Is(err, domain.ErrNoReadyCandidate) {
 		return noChannel(err)
 	}

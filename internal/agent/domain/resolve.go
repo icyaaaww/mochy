@@ -73,13 +73,15 @@ func Resolve(base PresetView, draft *Draft, ov RunOverrides, caps ModelCaps, cat
 		return RunConfig{}, ErrModelRequired
 	}
 	s.Thinking = firstNonEmpty(s.Thinking, caps.ThinkingDefault)
-	pins := make([]SkillPin, 0, len(s.Skills))
-	for _, name := range s.Skills {
-		i := slices.IndexFunc(catalog, func(k Skill) bool { return k.Name == name })
-		if i < 0 {
-			return RunConfig{}, fmt.Errorf("%w: %q", ErrUnknownSkill, name)
+	var names []SkillName
+	if len(s.Skills) > 0 {
+		names = make([]SkillName, 0, len(s.Skills))
+		for _, name := range s.Skills {
+			if !slices.ContainsFunc(catalog, func(k Skill) bool { return k.Name == name }) {
+				return RunConfig{}, fmt.Errorf("%w: %q", ErrUnknownSkill, name)
+			}
+			names = append(names, name)
 		}
-		pins = append(pins, SkillPin(catalog[i]))
 	}
 	src := Source(base, draft, ov)
 	var name string
@@ -88,20 +90,6 @@ func Resolve(base PresetView, draft *Draft, ov RunOverrides, caps ModelCaps, cat
 	}
 	return RunConfig{
 		Source: src, Name: name, Instructions: s.Instructions, Model: s.Model,
-		Thinking: s.Thinking, Mode: s.Mode, ToolGroups: s.ToolGroups, Skills: pins,
+		Thinking: s.Thinking, Mode: s.Mode, ToolGroups: s.ToolGroups, SkillNames: names,
 	}, nil
-}
-
-// CheckActivation allows a skill only if it was pinned at admission and its
-// current content still has the pinned hash.
-func CheckActivation(cfg RunConfig, name SkillName, current Skill) (SkillPin, error) {
-	i := slices.IndexFunc(cfg.Skills, func(p SkillPin) bool { return p.Name == name })
-	if i < 0 {
-		return SkillPin{}, fmt.Errorf("%w: %q is not pinned", ErrUnknownSkill, name)
-	}
-	pin := cfg.Skills[i]
-	if current.Name != name || current.Hash != pin.Hash {
-		return SkillPin{}, fmt.Errorf("%w: %q", ErrSkillChanged, name)
-	}
-	return pin, nil
 }

@@ -26,6 +26,7 @@ export const model = (
 })
 
 export const agent = (over: Partial<Agent> & Pick<Agent, 'id' | 'name'>): Agent => ({
+  version: 1,
   description: '',
   system_prompt: '',
   model: 'claude-opus-5-5',

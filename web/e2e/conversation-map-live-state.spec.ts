@@ -1,4 +1,12 @@
 import { expect, test, type Page } from './fixtures/cdp'
+import {
+  baseApiResponses,
+  branchMessages,
+  isApiRequest,
+  nativeAssistantRow,
+  nativeUserRow,
+  treeMessages,
+} from './fixtures/entries'
 
 type RunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
 
@@ -6,23 +14,24 @@ const treeId = 'tree-map-live-e2e'
 const sessionId = 'map-live-e2e'
 
 function run(status: RunStatus, runId = 'run-1', finalMessageId = 0) {
-  return { run_id: runId, session_id: sessionId, status, final_message_id: finalMessageId }
+  return { run_id: runId, status, final_message_id: finalMessageId }
 }
 
 // A retry of the first question, running before its first reply is saved: it has
 // no message of its own, only the end of its path.
 const retrySession = 'map-live-retry'
 const pendingRetry = {
-  session_id: retrySession,
+  branch_id: retrySession,
   tree_id: treeId,
   title: '实时地图测试',
   last_message: '',
   pinned: false,
+  created_at: '2026-10-21T00:00:02Z',
   updated_at: '2026-10-21T00:00:02Z',
   running: true,
   has_unread: false,
   unread_runs: [],
-  active_run: { run_id: 'run-r', session_id: retrySession, status: 'running', final_message_id: 0 },
+  active_run: { run_id: 'run-r', status: 'running', final_message_id: 0 },
   path_end: 1,
 }
 
@@ -34,11 +43,12 @@ function branch(status: RunStatus, version: number, finalMessageId = 0, retrying
     branches: [
       ...(retrying ? [pendingRetry] : []),
       {
-        session_id: sessionId,
+        branch_id: sessionId,
         tree_id: treeId,
         title: '实时地图测试',
         last_message: status === 'running' ? '正在生成' : status === 'failed' ? '失败' : '完成',
         pinned: false,
+        created_at: '2026-10-21T00:00:00Z',
         updated_at: '2026-10-21T00:00:00Z',
         running: status === 'running',
         has_unread: false,
@@ -50,31 +60,22 @@ function branch(status: RunStatus, version: number, finalMessageId = 0, retrying
   }
 }
 
-function messages(includeReply: boolean) {
-  return {
-    messages: [
-      {
-        id: 1,
-        session: sessionId,
-        role: 'user',
-        content: '实时地图问题',
-        created_at: '2026-10-21T00:00:00Z',
-      },
-      ...(includeReply
-        ? [
-            {
-              id: 2,
-              session: sessionId,
-              parent_id: 1,
-              role: 'assistant',
-              content: '实时地图回答',
-              model: 'e2e-model',
-              created_at: '2026-10-21T00:00:01Z',
-            },
-          ]
-        : []),
-    ],
-  }
+function rows(includeReply: boolean) {
+  return [
+    nativeUserRow(sessionId, 1, '实时地图问题', {
+      parentNo: 0,
+      createdAt: '2026-10-21T00:00:00Z',
+    }),
+    ...(includeReply
+      ? [
+          nativeAssistantRow(sessionId, 2, '实时地图回答', {
+            parentNo: 1,
+            model: 'e2e-model',
+            createdAt: '2026-10-21T00:00:01Z',
+          }),
+        ]
+      : []),
+  ]
 }
 
 async function installScenario(page: Page) {
@@ -84,46 +85,46 @@ async function installScenario(page: Page) {
     includeReply: false,
     retrying: false,
   }
-  await page.route('**/api/v1/**', async (route) => {
+  await page.route(isApiRequest, async (route) => {
     const request = route.request()
     const pathname = new URL(request.url()).pathname
-    if (pathname === '/api/v1/sessions/activity/events') {
+    if (pathname === '/api/activity/stream') {
       const payload = {
-        snapshot: true,
-        activities: {
+        trees: {
           [treeId]: branch(state.status, state.version, state.includeReply ? 2 : 0, state.retrying),
         },
       }
       return route.fulfill({
         contentType: 'text/event-stream',
-        body: `event: activity\ndata: ${JSON.stringify(payload)}\n\n`,
+        body: `event: snapshot\ndata: ${JSON.stringify(payload)}\n\n`,
       })
     }
     if (
-      pathname === `/api/v1/sessions/${treeId}/tree` ||
-      pathname === `/api/v1/sessions/${sessionId}/tree`
+      pathname === `/api/trees/${treeId}/messages` ||
+      pathname === `/api/trees/${sessionId}/messages`
     )
-      return route.fulfill({ json: messages(state.includeReply) })
-    if (pathname === `/api/v1/sessions/${sessionId}`)
-      return route.fulfill({ json: messages(state.includeReply) })
-    if (pathname === `/api/v1/sessions/${sessionId}/events`)
+      return route.fulfill({ json: treeMessages(treeId, sessionId, rows(state.includeReply)) })
+    if (pathname === `/api/branches/${sessionId}/messages`)
+      return route.fulfill({ json: branchMessages(sessionId, treeId, rows(state.includeReply)) })
+    if (pathname === `/api/branches/${sessionId}/events`)
       return route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
-    if (pathname === '/api/v1/sessions/activity')
+    if (pathname === '/api/activity/list')
       return route.fulfill({
-        json: { activities: { [treeId]: branch(state.status, state.version) } },
+        json: { trees: { [treeId]: branch(state.status, state.version) } },
       })
     if (pathname.endsWith('/tasks') || pathname.endsWith('/inbox'))
       return route.fulfill({ json: pathname.endsWith('/inbox') ? { items: [] } : { tasks: [] } })
-    if (pathname === '/api/v1/sessions/active') return route.fulfill({ json: { runs: [] } })
-    if (pathname === '/api/v1/models')
-      return route.fulfill({ json: [{ id: 'e2e-model', name: 'E2E Model', context_window: 8192 }] })
-    if (pathname === '/api/v1/providers') return route.fulfill({ json: [] })
-    if (pathname === '/api/v1/request-formats') return route.fulfill({ json: { formats: [] } })
-    if (pathname === '/api/v1/preferences') return route.fulfill({ json: {} })
-    if (pathname === '/api/v1/agents')
-      return route.fulfill({ json: { agents: [], default_model: 'e2e-model', default_config: {} } })
-    if (pathname === '/api/v1/registry/tools') return route.fulfill({ json: { tools: [] } })
-    if (pathname === '/api/v1/skills') return route.fulfill({ json: { skills: [] } })
+    if (pathname.endsWith('/questions')) return route.fulfill({ json: { questions: [] } })
+    if (pathname.endsWith('/environment')) return route.fulfill({ json: { mounts: [] } })
+    if (pathname === '/api/models')
+      return route.fulfill({
+        json: [{ id: 'e2e-model', key: 'e2e-model', name: 'E2E Model', context_window: 8192 }],
+      })
+    if (pathname in baseApiResponses) return route.fulfill({ json: baseApiResponses[pathname] })
+    if (pathname === '/api/agents')
+      return route.fulfill({ json: { agents: [], default_config: { model: 'e2e-model' } } })
+    if (pathname === '/api/tools') return route.fulfill({ json: { tools: [], groups: [] } })
+    if (pathname === '/api/skills') return route.fulfill({ json: { skills: [] } })
     return route.fulfill({ json: {} })
   })
   return state

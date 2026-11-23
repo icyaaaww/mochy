@@ -6,7 +6,7 @@
 
 Mochy 是一个自己部署的 AI 聊天加 agent 应用。本目录（`web/`）是它的前端：Vue 3 + Vite + Tailwind v4 + Pinia，Bun 是唯一的包管理器，Vitest 和 Playwright 测试。它同时是 PWA，iPhone 主屏 standalone 是一等公民。后端在同一个仓库的根目录。
 
-后端是仓库根目录的 Go 模块 `github.com/mochyai/mochy`，2026-11-14 起线上跑的就是它；旧后端已停用，代码在已归档的旧仓库里。前端调用的 `/api/v1/` 接口由后端的兼容层 `internal/host/compat` 提供，HTTP 最终迁到后端各上下文自己的接口上。
+后端是仓库根目录的 Go 模块 `github.com/mochyai/mochy`，2026-11-14 起线上跑的就是它；旧后端已停用，代码在已归档的旧仓库里。前端当前已切到各上下文导出的原生 `/api/*` 接口（兼容层 `internal/host/compat` 的 `/api/v1/` 路由在过渡期保留，供尚未切换的外部工具与差分测试使用）。
 
 ## 2. 红线
 

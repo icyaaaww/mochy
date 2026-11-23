@@ -1,0 +1,437 @@
+package loop
+
+import (
+	"slices"
+
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
+)
+
+// RebakeInput is the context passed to a pluggable RebakePolicy.
+type RebakeInput struct {
+	Folded       FoldedState
+	Segment      *convdomain.SegmentView
+	DesiredTools []wire.ToolSnapshot
+	Instructions string
+	Env          wire.EnvState
+}
+
+// RebakePolicy decides whether a non-mandatory Epoch re-bake should open.
+// Returning ok=true forces OpenEpoch with the returned reason.
+type RebakePolicy func(RebakeInput) (reason string, ok bool)
+
+// NoRebake is the default RebakePolicy: it never forces an extra re-bake.
+func NoRebake(RebakeInput) (string, bool) { return "", false }
+
+// ReconcileInput is everything the pure-domain Reconciler needs to decide
+// whether to open a new ContextEpoch, append a ContextDelta, or do nothing.
+type ReconcileInput struct {
+	Nodes        []wire.Node
+	Segment      *convdomain.SegmentView
+	Snapshots    map[string]wire.ToolSnapshot
+	DesiredTools []wire.ToolSnapshot
+	Instructions string
+	// MemoryFragments are frozen into ContextEpoch.MemoryFragments when a new
+	// Epoch opens. Delta and Noop paths ignore this field, so callers consult
+	// NeedsEpoch before querying Epoch-only contributors.
+	MemoryFragments []string
+	Env             wire.EnvState
+	// CompactedSkills are live-loaded candidate skills (most recently invoked
+	// first) considered for recovery when opening a compaction ContextEpoch.
+	CompactedSkills []CompactedSkill
+	// LookupFallback looks up a live Catalog snapshot by tool name strictly for
+	// legacy pre-Epoch history recovery when a visible tool_use call is outside
+	// DesiredTools and has no prior Epoch/Delta ToolRef.
+	LookupFallback func(name string) (wire.ToolSnapshot, bool)
+	Policy         RebakePolicy
+	Run            kernel.RunID
+}
+
+// ReconcileKind describes what Reconcile decided to commit.
+type ReconcileKind int
+
+const (
+	ReconcileNoop ReconcileKind = iota
+	ReconcileEpoch
+	ReconcileDelta
+)
+
+// ReconcileResult is the pure output of Reconcile. When Kind != ReconcileNoop,
+// Node is the RoleInjection wire.Node (with empty ID for the caller to mint)
+// and NewSnapshots are the ToolSnapshots that must be persisted to the CAS in
+// the same boundary transaction.
+type ReconcileResult struct {
+	Kind         ReconcileKind
+	Reason       string
+	Node         *wire.Node
+	NewSnapshots []wire.ToolSnapshot
+	Folded       FoldedState
+}
+
+// NeedsEpoch reports whether reconciling in against folded will open a new
+// ContextEpoch and returns the EpochReason. Callers fold once, consult
+// NeedsEpoch before querying Epoch-only live state (MemoryFragments), and
+// invoke OpenEpoch or PlanDelta directly.
+func NeedsEpoch(folded FoldedState, in ReconcileInput) (string, bool) {
+	activeSeg, _ := activeSegmentOf(in.Nodes, in.Segment)
+	return needsEpoch(folded, activeSeg, in)
+}
+
+// OpenEpoch builds a new ContextEpoch node for reason against folded and in.
+func OpenEpoch(folded FoldedState, reason string, in ReconcileInput) ReconcileResult {
+	activeSeg, segIdx := activeSegmentOf(in.Nodes, in.Segment)
+	return openEpoch(folded, activeSeg, segIdx, reason, in)
+}
+
+// PlanDelta diffs live state in in against folded within the active
+// ContextEpoch, returning ReconcileNoop when nothing drifted.
+func PlanDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
+	return reconcileDelta(folded, in)
+}
+
+func activeSegmentOf(nodes []wire.Node, seg *convdomain.SegmentView) (*convdomain.SegmentView, int) {
+	if seg == nil {
+		return nil, -1
+	}
+	idx := slices.IndexFunc(nodes, func(n wire.Node) bool { return n.ID == seg.UpTo })
+	if idx < 0 {
+		return nil, -1
+	}
+	return seg, idx
+}
+
+func needsEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, in ReconcileInput) (string, bool) {
+	if !folded.HasEpoch {
+		if hasPriorModelTurn(in.Nodes) {
+			return wire.EpochReasonLegacyBaseline, true
+		}
+		return wire.EpochReasonInitial, true
+	}
+	currentSegID := ""
+	if activeSeg != nil {
+		currentSegID = activeSeg.ID
+	}
+	if folded.SegmentID != currentSegID {
+		if currentSegID != "" {
+			return wire.EpochReasonCompaction, true
+		}
+		return wire.EpochReasonForkUncompacted, true
+	}
+	if hasBreakingCompatChange(folded, in.DesiredTools, in.Snapshots) {
+		return wire.EpochReasonCompatVersion, true
+	}
+	if in.Policy != nil {
+		if reason, ok := in.Policy(RebakeInput{
+			Folded:       folded,
+			Segment:      activeSeg,
+			DesiredTools: in.DesiredTools,
+			Instructions: in.Instructions,
+			Env:          in.Env,
+		}); ok {
+			if reason == "" {
+				reason = "policy"
+			}
+			return reason, true
+		}
+	}
+	return "", false
+}
+
+func hasPriorModelTurn(nodes []wire.Node) bool {
+	for _, n := range nodes {
+		if n.Superseded {
+			continue
+		}
+		if n.Role == wire.RoleAssistant || n.Role == wire.RoleTool {
+			return true
+		}
+	}
+	return false
+}
+
+func hasBreakingCompatChange(folded FoldedState, desired []wire.ToolSnapshot, snapshots map[string]wire.ToolSnapshot) bool {
+	desiredByName := make(map[string]wire.ToolSnapshot, len(desired))
+	for _, snap := range desired {
+		desiredByName[snap.Name] = snap
+	}
+	for _, ref := range folded.Tools {
+		live, active := desiredByName[ref.Name]
+		if !active {
+			continue
+		}
+		oldSnap, ok := snapshots[ref.Hash]
+		if !ok {
+			continue
+		}
+		if normCompatVersion(oldSnap.CompatVersion) != normCompatVersion(live.CompatVersion) {
+			return true
+		}
+	}
+	return false
+}
+
+func normCompatVersion(v int) int {
+	if v <= 0 {
+		return 1
+	}
+	return v
+}
+
+func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int, reason string, in ReconcileInput) ReconcileResult {
+	start := 0
+	currentSegID := ""
+	if activeSeg != nil && segIdx >= 0 {
+		start = segIdx + 1
+		currentSegID = activeSeg.ID
+	}
+
+	inDesired := make(map[string]bool, len(in.DesiredTools))
+	epochTools := make([]wire.ToolRef, 0, len(in.DesiredTools))
+	var newSnaps []wire.ToolSnapshot
+	seenSnap := map[string]bool{}
+	addSnap := func(snap wire.ToolSnapshot) {
+		if snap.Hash == "" || seenSnap[snap.Hash] {
+			return
+		}
+		seenSnap[snap.Hash] = true
+		newSnaps = append(newSnaps, snap)
+	}
+	for _, snap := range in.DesiredTools {
+		if inDesired[snap.Name] {
+			continue
+		}
+		inDesired[snap.Name] = true
+		epochTools = append(epochTools, wire.ToolRef{Name: snap.Name, Hash: snap.Hash})
+		addSnap(snap)
+	}
+
+	// Preserve any tool called in visible history that is not in DesiredTools
+	// at the tail of Tools and mark it disabled, avoiding orphan tool_use 400s.
+	keptCalls := visibleToolCallNames(in.Nodes[start:])
+	var disabledTools []string
+	for _, name := range keptCalls {
+		if inDesired[name] {
+			continue
+		}
+		if ref, ok := folded.HistoricalTools[name]; ok {
+			epochTools = append(epochTools, ref)
+			disabledTools = append(disabledTools, name)
+			continue
+		}
+		if in.LookupFallback != nil {
+			if snap, ok := in.LookupFallback(name); ok {
+				epochTools = append(epochTools, wire.ToolRef{Name: snap.Name, Hash: snap.Hash})
+				addSnap(snap)
+				disabledTools = append(disabledTools, name)
+			}
+		}
+	}
+
+	cloudActive := hasActiveCloudSurface(inDesired)
+	var cs wire.CloudSpaceState
+	if cloudActive {
+		cs = nextCloudSpace(in.Env.CloudSpace, folded.CloudSpace)
+	} else if folded.CloudSpace.LastSpaceID != "" {
+		cs = wire.CloudSpaceState{LastSpaceID: folded.CloudSpace.LastSpaceID}
+	}
+	webMonth := ""
+	if inDesired[toolsdomain.ToolWebSearch] {
+		webMonth = in.Env.WebMonth
+	}
+	var skills []wire.SkillSummary
+	if inDesired[toolsdomain.ToolActivateSkill] {
+		skills = normalizeSkills(in.Env.Skills)
+	}
+	var savedAgents []wire.PresetSummary
+	if inDesired[ToolAgent] {
+		savedAgents = normalizePresets(in.Env.SavedAgents)
+	}
+	env := wire.EnvState{
+		Skills:      skills,
+		SavedAgents: savedAgents,
+		CloudSpace:  cs,
+		WebMonth:    webMonth,
+	}
+	var memFrags []string
+	for _, frag := range in.MemoryFragments {
+		if frag != "" {
+			memFrags = append(memFrags, frag)
+		}
+	}
+	var (
+		plannedRecovered []PlannedRecoveredSkill
+		omittedRecovered []string
+		wireRecovered    []wire.RecoveredSkill
+	)
+	if reason == wire.EpochReasonCompaction && inDesired[toolsdomain.ToolActivateSkill] && len(in.CompactedSkills) > 0 {
+		plannedRecovered, omittedRecovered = PlanRecoveredSkills(in.Nodes[start:], in.CompactedSkills)
+		if len(plannedRecovered) > 0 {
+			wireRecovered = make([]wire.RecoveredSkill, len(plannedRecovered))
+			for i, s := range plannedRecovered {
+				wireRecovered[i] = wire.RecoveredSkill{
+					Name:        s.Name,
+					ContentHash: s.ContentHash,
+					Truncated:   s.Truncated,
+				}
+			}
+		}
+	}
+	ep := wire.ContextEpoch{
+		SegmentID:        currentSegID,
+		Tools:            epochTools,
+		DisabledTools:    disabledTools,
+		Instructions:     in.Instructions,
+		InstructionsHash: wire.InstructionsHash(in.Instructions),
+		MemoryFragments:  memFrags,
+		Env:              env,
+		Reason:           reason,
+		RecoveredSkills:  wireRecovered,
+	}
+	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, folded.CloudSpace, inDesired[toolsdomain.ToolRead], cloudActive)
+	node := wire.Node{
+		Role:         wire.RoleInjection,
+		Origin:       wire.Origin{Run: in.Run},
+		Parts:        textParts(rendered),
+		ContextEpoch: &ep,
+	}
+	nextFolded := foldWithNext(folded, node, len(in.Nodes))
+	return ReconcileResult{
+		Kind:         ReconcileEpoch,
+		Reason:       reason,
+		Node:         &node,
+		NewSnapshots: newSnaps,
+		Folded:       nextFolded,
+	}
+}
+
+func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
+	var delta wire.ContextDelta
+	var newSnaps []wire.ToolSnapshot
+	seenSnap := map[string]bool{}
+
+	declared := make(map[string]bool, len(folded.Tools))
+	for _, ref := range folded.Tools {
+		declared[ref.Name] = true
+	}
+	desired := make(map[string]bool, len(in.DesiredTools))
+	for _, snap := range in.DesiredTools {
+		if desired[snap.Name] {
+			continue
+		}
+		desired[snap.Name] = true
+		if !declared[snap.Name] {
+			delta.AddTools = append(delta.AddTools, wire.ToolRef{Name: snap.Name, Hash: snap.Hash})
+			if snap.Hash != "" && !seenSnap[snap.Hash] {
+				seenSnap[snap.Hash] = true
+				newSnaps = append(newSnaps, snap)
+			}
+		} else if folded.DisabledTools[snap.Name] {
+			delta.EnableTools = append(delta.EnableTools, snap.Name)
+		}
+	}
+	for _, ref := range folded.Tools {
+		if !desired[ref.Name] && !folded.DisabledTools[ref.Name] {
+			delta.DisableTools = append(delta.DisableTools, ref.Name)
+		}
+	}
+
+	newInstrHash := wire.InstructionsHash(in.Instructions)
+	if in.Instructions != folded.Instructions || newInstrHash != folded.InstructionsHash {
+		s := in.Instructions
+		delta.SetInstructions = &s
+		delta.InstructionsHash = newInstrHash
+	}
+
+	if desired[toolsdomain.ToolActivateSkill] {
+		delta.SkillsAdded, delta.SkillsUpdated, delta.SkillsRemoved = diffSkills(folded.Skills, normalizeSkills(in.Env.Skills))
+	}
+	if desired[ToolAgent] {
+		delta.AgentsAdded, delta.AgentsUpdated, delta.AgentsRemoved = diffPresets(folded.SavedAgents, normalizePresets(in.Env.SavedAgents))
+	}
+
+	if hasActiveCloudSurface(desired) {
+		nextCS := nextCloudSpace(in.Env.CloudSpace, folded.CloudSpace)
+		if nextCS != folded.CloudSpace {
+			csCopy := nextCS
+			delta.CloudSpace = &csCopy
+		}
+	}
+	if desired[toolsdomain.ToolWebSearch] && folded.WebMonth == "" && in.Env.WebMonth != "" {
+		delta.WebMonth = in.Env.WebMonth
+	}
+
+	if isDeltaEmpty(delta) {
+		return ReconcileResult{Kind: ReconcileNoop, Folded: cloneFolded(folded)}
+	}
+	nextFolded := cloneFolded(folded)
+	applyContextDelta(&nextFolded, delta)
+	needReadCloudHint := !folded.ReadCloudHinted && desired[toolsdomain.ToolRead] && nextFolded.CloudSpace.Available
+	rendered := renderDeltaText(delta, folded.CloudSpace, desired[toolsdomain.ToolRead], needReadCloudHint)
+	node := wire.Node{
+		Role:         wire.RoleInjection,
+		Origin:       wire.Origin{Run: in.Run},
+		Parts:        textParts(rendered),
+		ContextDelta: &delta,
+	}
+	return ReconcileResult{
+		Kind:         ReconcileDelta,
+		Node:         &node,
+		NewSnapshots: newSnaps,
+		Folded:       nextFolded,
+	}
+}
+
+func foldWithNext(prev FoldedState, epNode wire.Node, idx int) FoldedState {
+	ep := epNode.ContextEpoch
+	disabled := map[string]bool{}
+	for _, name := range ep.DisabledTools {
+		disabled[name] = true
+	}
+	hist := make(map[string]wire.ToolRef, len(prev.HistoricalTools)+len(ep.Tools))
+	for k, v := range prev.HistoricalTools {
+		hist[k] = v
+	}
+	for _, ref := range ep.Tools {
+		hist[ref.Name] = ref
+	}
+	st := FoldedState{
+		HasEpoch:         true,
+		EpochID:          epNode.ID,
+		EpochIndex:       idx,
+		SegmentID:        ep.SegmentID,
+		Tools:            slices.Clone(ep.Tools),
+		DisabledTools:    disabled,
+		Instructions:     ep.Instructions,
+		InstructionsHash: ep.InstructionsHash,
+		MemoryFragments:  slices.Clone(ep.MemoryFragments),
+		Skills:           slices.Clone(ep.Env.Skills),
+		SavedAgents:      slices.Clone(ep.Env.SavedAgents),
+		CloudSpace:       ep.Env.CloudSpace,
+		WebMonth:         ep.Env.WebMonth,
+		HistoricalTools:  hist,
+	}
+	st.ReadCloudHinted = st.CloudSpace.Available && st.HasTool(toolsdomain.ToolRead) && !st.DisabledTools[toolsdomain.ToolRead]
+	return st
+}
+
+// visibleToolCallNames returns the sorted, deduplicated tool names called by
+// complete, non-superseded assistant nodes in nodes.
+func visibleToolCallNames(nodes []wire.Node) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range nodes {
+		if n.Superseded || n.Role != wire.RoleAssistant || n.Incomplete {
+			continue
+		}
+		for _, p := range n.Parts {
+			if tc, ok := p.(wire.ToolCall); ok && tc.Name != "" && !seen[tc.Name] {
+				seen[tc.Name] = true
+				out = append(out, tc.Name)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}

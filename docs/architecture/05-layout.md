@@ -61,6 +61,9 @@ mochy/
 │   ├── httpmw/  httpapi/  identitytest/
 ├── execenv/                       # L0 能力包（定义包）
 │   ├── docker/  scratch/  shim/  execenvtest/
+├── hostui/                        # L0 能力包（定义包）：服务端自己那台电脑的屏幕（打开链接、保存下载、通知、显示文件）及其规则 Screen
+│   ├── httpapi/                   # 原生 HTTP 入口（/api/host-ui*）
+│   └── wails/                     # 桌面窗口的提供方，只有 cmd/desktop 挑
 ├── egress/                        # L0 能力包（定义包）+ L3 egress 上下文
 │   ├── domain/  app/
 │   ├── direct/  browser/  machine/          # 三个 Sender 提供方

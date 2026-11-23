@@ -2,11 +2,14 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
   buildPreviewContentUrl,
+  fetchCloudDownloadUrl,
   fetchPreviewBlob,
   fetchPreviewRange,
   PreviewApiError,
 } from '../api/filePreviewApi'
 import { decodePreviewText } from '../lib/decodeText'
+import { hostUi } from '@/shared/services/hostUi'
+import { openOnHost, saveOnHost } from '@/shared/api/hostUiApi'
 import type { PreviewErrorBody, PreviewFile } from '../types'
 
 export const TEXT_CHUNK_BYTES = 256 * 1024
@@ -210,10 +213,22 @@ export const useFilePreviewStore = defineStore('filePreview', () => {
     await loadCurrent()
   }
 
+  // Where the server's own host has a screen the page's window cannot save
+  // a file itself: the host's browser fetches a cloud-space file by its
+  // signed URL into the downloads folder, and the server keeps any other
+  // file there.
   const download = async () => {
     const file = currentFile.value
     if (!file) return
+    if (hostUi.available && file.source === 'cloud-space') {
+      await openOnHost(await fetchCloudDownloadUrl(file))
+      return
+    }
     const blob = await fetchPreviewBlob(file, true)
+    if (hostUi.available) {
+      await saveOnHost(file.name, blob)
+      return
+    }
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url

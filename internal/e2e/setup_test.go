@@ -25,7 +25,7 @@ func (c *client) configureAt(up *fakeoai.Server, id string, toolGroups ...string
 	var ch struct {
 		ID string `json:"id"`
 	}
-	c.call(http.MethodPost, "/channels", map[string]any{
+	c.call(http.MethodPost, "/api/channels", map[string]any{
 		"name": id, "base_url": up.URL(), "format": "openai",
 		"location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "sk-" + id},
 	}, http.StatusCreated, &ch)
@@ -33,12 +33,12 @@ func (c *client) configureAt(up *fakeoai.Server, id string, toolGroups ...string
 		ID      string `json:"id"`
 		Version int    `json:"version"`
 	}
-	c.call(http.MethodPost, "/catalog", map[string]any{
+	c.call(http.MethodPost, "/api/catalog", map[string]any{
 		"name": "Fake " + id, "capabilities": map[string]any{
 			"in": []string{"text"}, "out": []string{"text"}, "context_window": 128000, "max_output": 8192,
 		},
 	}, http.StatusCreated, &m)
-	c.call(http.MethodPost, "/catalog/"+m.ID+"/bind", map[string]any{
+	c.call(http.MethodPost, "/api/catalog/"+m.ID+"/bind", map[string]any{
 		"version": m.Version, "channel": ch.ID, "upstream": upstreamModel,
 	}, http.StatusOK, nil)
 	mode := "agent"
@@ -48,7 +48,7 @@ func (c *client) configureAt(up *fakeoai.Server, id string, toolGroups ...string
 	var a struct {
 		ID string `json:"id"`
 	}
-	c.call(http.MethodPost, "/agents", map[string]any{"id": id,
+	c.call(http.MethodPost, "/api/agents", map[string]any{"id": id,
 		"spec": map[string]any{"name": id, "instructions": "You are a test agent.", "model": m.ID,
 			"mode": mode, "tool_groups": toolGroups, "skills": []string{}},
 	}, http.StatusCreated, &a)
@@ -73,7 +73,7 @@ func message(preset, text string) map[string]any {
 func (c *client) newTree(preset, text string) admission {
 	c.t.Helper()
 	var a admission
-	c.call(http.MethodPost, "/trees", message(preset, text), http.StatusAccepted, &a)
+	c.call(http.MethodPost, "/api/trees", message(preset, text), http.StatusAccepted, &a)
 	return a
 }
 
@@ -81,6 +81,6 @@ func (c *client) newTree(preset, text string) admission {
 func (c *client) send(branch, preset, text string) admission {
 	c.t.Helper()
 	var a admission
-	c.call(http.MethodPost, "/branches/"+branch+"/messages", message(preset, text), http.StatusAccepted, &a)
+	c.call(http.MethodPost, "/api/branches/"+branch+"/messages", message(preset, text), http.StatusAccepted, &a)
 	return a
 }

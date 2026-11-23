@@ -15,8 +15,8 @@ func pUser(text string) PlanNode {
 	return PlanNode{ID: kernel.NodeID(text), Role: wire.RoleUser, HasText: true}
 }
 
-func pHidden(text string, run kernel.RunID) PlanNode {
-	return PlanNode{ID: kernel.NodeID(text), Role: wire.RoleInjection, Run: run, HasText: true}
+func pHidden(text string) PlanNode {
+	return PlanNode{ID: kernel.NodeID(text), Role: wire.RoleInjection, HasText: true}
 }
 
 func pText(text string) PlanNode {
@@ -58,7 +58,7 @@ func shape(path []PlanNode, ss []Shown) []string {
 }
 
 func body(path []PlanNode) []string {
-	return shape(path, PlanModel(path, nil, "r").Body)
+	return shape(path, PlanModel(path, nil).Body)
 }
 
 func check(t *testing.T, path []PlanNode, want ...string) {
@@ -107,20 +107,19 @@ func TestNormaliseIncompleteRegeneratedByContinueDropped(t *testing.T) {
 		"user:u1", "assistant:"+string(b.ID), "tool:result b", "assistant:done", "user:u2")
 }
 
-// An injection of another run never shows; one between the partial and
-// the reply does not hide the reply.
+// Every non-empty injection stays in place in Body across runs, and an
+// injection between an incomplete reply and a user reply does not hide the
+// user reply.
 func TestNormaliseUserReplyAfterHiddenTurnKeepsText(t *testing.T) {
-	check(t, []PlanNode{pUser("q"), pCut(pText("half")), pHidden("reminder", "r0"), pUser("go on")}, "user:q", "text:half", "user:go on")
+	check(t, []PlanNode{pUser("q"), pCut(pText("half")), pHidden("reminder"), pUser("go on")},
+		"user:q", "text:half", "injection:reminder", "user:go on")
 }
 
 func TestNormaliseHiddenTurnIsNotAUserReply(t *testing.T) {
-	path := []PlanNode{pUser("q"), pCut(pText("half")), pHidden("reminder", "r")}
-	m := PlanModel(path, nil, "r")
-	if got := shape(path, m.Body); !slices.Equal(got, []string{"user:q"}) {
+	path := []PlanNode{pUser("q"), pCut(pText("half")), pHidden("reminder")}
+	m := PlanModel(path, nil)
+	if got := shape(path, m.Body); !slices.Equal(got, []string{"user:q", "injection:reminder"}) {
 		t.Fatalf("body %v", got)
-	}
-	if got := shape(path, m.Lead); !slices.Equal(got, []string{"injection:reminder"}) {
-		t.Fatalf("lead %v", got)
 	}
 }
 
@@ -159,22 +158,25 @@ func TestNormaliseDropsOrphanResults(t *testing.T) {
 		pCut(pCalls("", "c")), pResult("c")}, "user:q", "assistant:"+string(a.ID), "tool:result a", "user:next")
 }
 
-// Injections lead the requests of their own run only; a notice stays in
-// place for every run.
-func TestPlanModelLeadsWithOwnInjections(t *testing.T) {
-	notice := pHidden("notice", "r0")
-	notice.Notices = true
-	path := []PlanNode{pUser("q"), pHidden("reminder r0", "r0"), notice, pText("a0"), pUser("again"), pHidden("reminder r1", "r1")}
-	for run, want := range map[kernel.RunID][2][]string{
-		"r1": {{"injection:reminder r1"}, {"user:q", "injection:notice", "assistant:a0", "user:again"}},
-		"r0": {{"injection:reminder r0"}, {"user:q", "injection:notice", "assistant:a0", "user:again"}},
-	} {
-		m := PlanModel(path, nil, run)
-		if got := shape(path, m.Lead); !slices.Equal(got, want[0]) {
-			t.Fatalf("run %s lead %v, want %v", run, got, want[0])
-		}
-		if got := shape(path, m.Body); !slices.Equal(got, want[1]) {
-			t.Fatalf("run %s body %v, want %v", run, got, want[1])
-		}
+// Every non-empty injection stays in place in Body regardless of which run
+// wrote it; empty metadata-only injections are skipped.
+func TestPlanModelKeepsInjectionsInPlaceAndSkipsEmpty(t *testing.T) {
+	notice := pHidden("notice")
+	emptyEpoch := PlanNode{ID: "e0", Role: wire.RoleInjection, EmptyInjection: true}
+	emptyDelta := PlanNode{ID: "d1", Role: wire.RoleInjection, EmptyInjection: true}
+	path := []PlanNode{
+		pUser("q"),
+		emptyEpoch,
+		pHidden("reminder r0"),
+		notice,
+		pText("a0"),
+		pUser("again"),
+		emptyDelta,
+		pHidden("reminder r1"),
+	}
+	want := []string{"user:q", "injection:reminder r0", "injection:notice", "assistant:a0", "user:again", "injection:reminder r1"}
+	m := PlanModel(path, nil)
+	if got := shape(path, m.Body); !slices.Equal(got, want) {
+		t.Fatalf("body = %v, want %v", got, want)
 	}
 }

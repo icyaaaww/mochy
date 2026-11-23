@@ -76,7 +76,7 @@ func TestScanHostileFiles(t *testing.T) {
 	byName := map[domain.SkillName][]string{}
 	for _, f := range d.List() {
 		got[f.Name] = filepath.Base(f.BasePath)
-		byName[f.Name] = f.Resources
+		byName[f.Name] = f.ResolveResources()
 	}
 	want := map[domain.SkillName]string{"plain": "plain", "fromfile": "linkfile", "linkres": "linkres",
 		"big": "big", "huge": "huge", "../../etc/passwd": "traversal"}

@@ -19,7 +19,6 @@ var (
 	ErrModelRequired   = errors.New("agent: no model given by request, draft or preset")
 	ErrUnknownSkill    = errors.New("agent: unknown skill")
 	ErrSkillManifest   = errors.New("agent: invalid skill manifest")
-	ErrSkillChanged    = errors.New("agent: skill content changed since admission")
 	// ErrSkillWarning marks a skill that loaded but breaks a soft rule.
 	ErrSkillWarning = errors.New("agent: skill warning")
 	// ErrInvalidOrder is an ErrInvalidSpec, so callers mapping that keep working.

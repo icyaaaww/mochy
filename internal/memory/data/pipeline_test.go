@@ -11,6 +11,7 @@ import (
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
+	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
@@ -19,8 +20,8 @@ import (
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
-func injectReq(o kernel.OwnerID, b kernel.BranchID, run kernel.RunID) inject.Req {
-	return inject.Req{Owner: o, Tree: "t", Branch: b, Run: run, FirstOfRun: true}
+func epochReq(o kernel.OwnerID, b kernel.BranchID, run kernel.RunID, hasCloud bool) inject.EpochReq {
+	return inject.EpochReq{Owner: o, Tree: "t", Branch: b, Run: run, HasCloudSpace: hasCloud}
 }
 
 func rollouts(c *cloud) []string {
@@ -405,56 +406,118 @@ func TestResetEndedClearsStateOfADeadReset(t *testing.T) {
 	})
 }
 
-// The session context is pinned at its first run: a failed read pins
-// nothing and the next run reads again; a missing summary pins none, so
-// the session stays without memory; a fork takes its parent's pin. A
-// run's use is fixed at its first attempt.
-func TestContextPinnedPerSession(t *testing.T) {
+// ContributeEpoch reads the live memory summary whenever an Epoch is opened
+// (first turn or post-compaction Re-bake), ensures the branch's memory_threads
+// row exists (inheriting Mode from parent lineage on non-delegated forks),
+// never writes memory_threads.context or memory_runs, and selects access
+// guidance according to DedicatedTools and HasCloudSpace.
+func TestEpochContributorContract(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		f.enable(true)
 		if got := f.contribute("a", "r1"); len(got) != 0 {
 			t.Fatal("context without a summary", got)
 		}
-		f.cloud.put(domain.SummaryFile, []byte(validSummary))
-		if got := f.contribute("a", "r2"); len(got) != 0 {
-			t.Fatal("a session pinned without context gained it", got)
+		if th := f.thread("a"); th.Mode != app.ModeEnabled || th.Context != nil {
+			t.Fatalf("thread a = %+v, want enabled with nil Context", th)
 		}
+		// Publishing a summary makes the next Epoch (e.g. after compaction)
+		// pick it up instead of staying stuck on an empty thread pin.
+		f.cloud.put(domain.SummaryFile, []byte(validSummary))
+		got := f.contribute("a", "r2")
+		if len(got) != 2 || !strings.Contains(got[0], "No history yet.") || !strings.Contains(got[1], "cloud_pull") {
+			t.Fatalf("fresh epoch context = %q", got)
+		}
+		if f.thread("a").Context != nil {
+			t.Fatal("ContributeEpoch wrote memory_threads.context")
+		}
+		// A failed summary read propagates its error so the loop can log and
+		// proceed, while still creating the branch's memory_threads row.
 		f.cloud.fail = func(op, _ string) error {
 			if op == "read" {
 				return errors.New("store down")
 			}
 			return nil
 		}
-		if got := f.contribute("b", "r3"); len(got) != 0 {
-			t.Fatal("a failed read gave context", got)
+		if frags, err := f.contributeWithCloud("b", "r3", true); err == nil || len(frags) != 0 {
+			t.Fatalf("failed read = (%q, %v), want error and no fragments", frags, err)
 		}
-		if f.thread("b").Context != nil {
-			t.Fatal("a failed read pinned")
+		if th := f.thread("b"); th.Mode != app.ModeEnabled || th.Context != nil {
+			t.Fatalf("thread b after read error = %+v", th)
 		}
 		f.cloud.fail = nil
-		got := f.contribute("b", "r4")
-		if len(got) == 0 {
-			t.Fatal("the next run did not read again")
+		gotB := f.contribute("b", "r4")
+		if len(gotB) == 0 || !strings.Contains(gotB[0], "No history yet.") {
+			t.Fatalf("retry after read error = %q", gotB)
 		}
+		// A later Epoch on the same branch refreshes from the updated summary.
 		f.cloud.put(domain.SummaryFile, []byte(strings.Replace(validSummary, "No history yet.", "Changed.", 1)))
-		if again := f.contribute("b", "r5"); strings.Join(again, "") != strings.Join(got, "") {
-			t.Fatal("a pinned context changed")
+		if refreshed := f.contribute("b", "r5"); !strings.Contains(strings.Join(refreshed, ""), "Changed.") {
+			t.Fatalf("new epoch did not pick up updated summary: %q", refreshed)
 		}
-		f.src.lineage["fork"] = app.Lineage{Parent: "b"}
-		if fork := f.contribute("fork", "r6"); strings.Join(fork, "") != strings.Join(got, "") {
-			t.Fatal("a fork did not take its parent's context")
+		// A non-delegated fork inherits its parent's Mode (e.g. ModePolluted).
+		state(f, func(r app.StateRepo) (struct{}, error) { return struct{}{}, r.Pollute(f.owner, "b") })
+		f.src.lineage["fork"] = app.Lineage{Ancestors: []kernel.BranchID{"b"}}
+		if fork := f.contribute("fork", "r6"); !strings.Contains(strings.Join(fork, ""), "Changed.") {
+			t.Fatalf("fork context = %q", fork)
 		}
+		if th := f.thread("fork"); th.Mode != app.ModePolluted || th.Delegate || th.Context != nil {
+			t.Fatalf("fork thread = %+v, want polluted with nil Context", th)
+		}
+		// Turning the switch off disables fragments and dedicated tools immediately.
 		f.enable(false)
-		if again := f.contribute("b", "r4"); strings.Join(again, "") != strings.Join(got, "") {
-			t.Fatal("a run's use changed after its first attempt")
-		}
 		if off := f.contribute("c", "r7"); len(off) != 0 {
-			t.Fatal("context with the switch off")
+			t.Fatal("context with the switch off", off)
 		}
-		if u, _ := f.svc.RunUse(f.ctx(), "r7"); u.Context || u.Generate || u.Tools {
-			t.Fatal("use with the switch off", u)
+		if th := f.thread("c"); th.Mode != app.ModeEnabled || th.Context != nil {
+			t.Fatalf("thread c with switch off = %+v", th)
 		}
+		if allowed, err := f.svc.ToolsAllowed(f.ctx(), f.owner); err != nil || allowed {
+			t.Fatalf("ToolsAllowed with switch off = (%v, %v)", allowed, err)
+		}
+		// Cloud-disabled deployment without DedicatedTools must omit cloud_pull/cloud_push.
+		f.enable(true)
+		noCloud, err := f.contributeWithCloud("d", "r8", false)
+		if err != nil || len(noCloud) == 0 || !strings.Contains(noCloud[0], "Changed.") {
+			t.Fatalf("no-cloud without dedicated tools = (%q, %v)", noCloud, err)
+		}
+		if joined := strings.Join(noCloud, "\n"); strings.Contains(joined, "cloud_pull") || strings.Contains(joined, "cloud_push") || strings.Contains(joined, "memory list, read and search tools") {
+			t.Fatalf("no-cloud without dedicated tools leaked access guidance: %q", joined)
+		}
+		// DedicatedTools on a cloud-disabled deployment uses toolsMapping.
+		ded := newFx(t, db, func(c *domain.Config) { c.DedicatedTools = true })
+		ded.enable(true)
+		ded.cloud.put(domain.SummaryFile, []byte(validSummary))
+		dedNoCloud, err := ded.contributeWithCloud("e", "r9", false)
+		if err != nil || len(dedNoCloud) != 2 || !strings.Contains(dedNoCloud[1], "memory list, read and search tools") || strings.Contains(strings.Join(dedNoCloud, "\n"), "cloud_pull") {
+			t.Fatalf("no-cloud with dedicated tools = (%q, %v)", dedNoCloud, err)
+		}
+		// LocalRoot with DedicatedTools uses local base_path and local tools guidance (never mentions cloud).
+		localStore, err := memorydata.NewLocal(t.TempDir())
+		must(t, "NewLocal", err)
+		locDed := newFxWithCloud(t, db, localStore, func(c *domain.Config) { c.DedicatedTools = true })
+		locDed.enable(true)
+		must(t, "write local summary", localStore.Write(locDed.ctx(), locDed.owner, domain.SummaryFile, []byte(validSummary), ""))
+		locFrags, err := locDed.contributeWithCloud("ld", "r9b", true)
+		if err != nil || len(locFrags) != 2 || !strings.Contains(locFrags[0], localStore.LocalRoot()+"/rollout_summaries/") ||
+			!strings.Contains(locFrags[1], "local directory "+localStore.LocalRoot()) ||
+			strings.Contains(strings.Join(locFrags, "\n"), "cloud") {
+			t.Fatalf("local root with dedicated tools = (%q, %v)", locFrags, err)
+		}
+		// UseMemories off returns nil fragments and disallows tools, while recording the thread row.
+		noUse := newFx(t, db, func(c *domain.Config) { c.UseMemories, c.DedicatedTools = false, true })
+		noUse.enable(true)
+		noUse.cloud.put(domain.SummaryFile, []byte(validSummary))
+		if frags := noUse.contribute("u", "r10"); len(frags) != 0 {
+			t.Fatalf("UseMemories=false returned %q", frags)
+		}
+		if allowed, err := noUse.svc.ToolsAllowed(noUse.ctx(), noUse.owner); err != nil || allowed {
+			t.Fatalf("ToolsAllowed with UseMemories=false = (%v, %v)", allowed, err)
+		}
+		if th := noUse.thread("u"); th.Mode != app.ModeEnabled || th.Context != nil {
+			t.Fatalf("thread u = %+v", th)
+		}
+		assertNoLegacyContextOrRunWrites(t, db)
 	})
 }
 
@@ -468,16 +531,29 @@ func TestGenerationEligibilityDoesNotDisableUse(t *testing.T) {
 		f.enable(true)
 		f.cloud.put(domain.SummaryFile, []byte(validSummary))
 		got := f.contribute("a", "r1")
-		u, _ := f.svc.RunUse(f.ctx(), "r1")
-		if len(got) == 0 || !u.Context || !u.Tools || u.Generate || !strings.Contains(got[len(got)-1], "memory list, read and search tools") {
-			t.Fatalf("use %+v context %q", u, got)
+		allowed, err := f.svc.ToolsAllowed(f.ctx(), f.owner)
+		if err != nil || len(got) == 0 || !allowed || !strings.Contains(got[len(got)-1], "memory list, read and search tools") {
+			t.Fatalf("allowed %v err %v context %q", allowed, err, got)
 		}
+		if f.thread("a").Mode != app.ModeDisabled {
+			t.Fatalf("thread mode = %q, want disabled", f.thread("a").Mode)
+		}
+		f.ended(app.Ended{Run: "r1", Owner: f.owner, Branch: "a", Starts: true})
+		if n := len(f.live(app.KindGenerate)); n != 0 {
+			t.Fatalf("disabled session queued %d generate items", n)
+		}
+
 		g := newFx(t, db)
 		g.enable(true)
-		g.src.lineage["sub"] = app.Lineage{Delegate: true, Parent: "a"}
-		g.contribute("sub", "r2")
-		if u, _ := g.svc.RunUse(g.ctx(), "r2"); !u.Context || u.Generate {
-			t.Fatal("sub-agent use", u)
+		g.cloud.put(domain.SummaryFile, []byte(validSummary))
+		g.src.lineage["sub"] = app.Lineage{Delegate: true}
+		subGot := g.contribute("sub", "r2")
+		if len(subGot) == 0 || !g.thread("sub").Delegate {
+			t.Fatalf("sub-agent context %q thread %+v", subGot, g.thread("sub"))
+		}
+		g.ended(app.Ended{Run: "r2", Owner: g.owner, Branch: "sub", Starts: true})
+		if n := len(g.live(app.KindGenerate)); n != 0 {
+			t.Fatalf("sub-agent session queued %d generate items", n)
 		}
 	})
 }

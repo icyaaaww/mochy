@@ -36,9 +36,10 @@ func NewRouter(routes RouteSource, states RouteRepo, sender egress.Sender, model
 
 // resolve loads the route inputs, asks Ready once per distinct location
 // and resolves the candidates. An empty model is the deployment default model
-// when defaults are configured; the model resolved is returned.
+// when defaults are configured; the model resolved is returned. search picks
+// each binding's first allowed format that has a built-in web search.
 func (r *Router) resolve(ctx context.Context, owner kernel.OwnerID, model domain.ModelID, branch kernel.BranchID,
-	want kernel.ThinkingLevel) (domain.Route, RouteInputs, domain.ModelID, error) {
+	want kernel.ThinkingLevel, search bool) (domain.Route, RouteInputs, domain.ModelID, error) {
 	if model == "" && r.opts.defaults != nil {
 		var err error
 		if model, err = r.opts.defaults.DefaultModel(ctx, owner); err != nil {
@@ -71,8 +72,13 @@ func (r *Router) resolve(ctx context.Context, owner kernel.OwnerID, model domain
 			return domain.Route{}, in, model, err
 		}
 	}
-	groups := r.opts.system.resolveGroups(in.Model, system, ready, owner, want)
-	route, err := domain.ResolveWithGroups(in.Model, in.Channels, in.Order, system, ready, owner, want, groups, in.RoutingPolicy)
+	groups := r.opts.system.resolveGroups(in.Model, system, ready, owner, want, search)
+	var route domain.Route
+	if search {
+		route, err = domain.ResolveSearchWithGroups(in.Model, in.Channels, in.Order, system, ready, owner, want, groups, in.RoutingPolicy)
+	} else {
+		route, err = domain.ResolveWithGroups(in.Model, in.Channels, in.Order, system, ready, owner, want, groups, in.RoutingPolicy)
+	}
 	return route, in, model, err
 }
 
@@ -186,7 +192,7 @@ func promotePreview(p *Preview, at int, sticky bool, stickyRemaining time.Durati
 // skipped list, not ErrNoReadyCandidate.
 func (r *Router) Preview(ctx context.Context, owner kernel.OwnerID, model domain.ModelID,
 	branch kernel.BranchID, thinking kernel.ThinkingLevel) (Preview, error) {
-	route, in, resolvedModel, err := r.resolve(ctx, owner, model, branch, thinking)
+	route, in, resolvedModel, err := r.resolve(ctx, owner, model, branch, thinking, false)
 	var nr *domain.NoReadyError
 	if errors.As(err, &nr) {
 		t := domain.ResolveThinking(thinking, in.Model.Thinking())

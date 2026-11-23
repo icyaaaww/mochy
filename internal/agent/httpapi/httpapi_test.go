@@ -15,7 +15,8 @@ import (
 
 func newHandler(m *mem) http.Handler {
 	c := catalog{}
-	return httpapi.Handler(httpapi.UseCases{
+	mux := http.NewServeMux()
+	httpapi.Register(mux, httpapi.UseCases{
 		ListAgents:   app.NewListAgents(m),
 		GetAgent:     app.NewGetAgent(m),
 		CreatePreset: app.NewCreatePreset(m, c, c, skills{}, userSkills{}),
@@ -30,6 +31,7 @@ func newHandler(m *mem) http.Handler {
 
 		ReorderPresets: app.NewReorderPresets(m),
 	})
+	return mux
 }
 
 var alice = kernel.Principal{Owner: "alice", Subject: "alice"}
@@ -132,9 +134,9 @@ func TestReorder(t *testing.T) {
 	run(t, h, []step{
 		{"create a", "POST", "/agents", `{"id":"a","spec":{"name":"Zed","mode":"chat"}}`, 201, ""},
 		{"create b", "POST", "/agents", `{"id":"b","spec":{"name":"Amy","mode":"chat"}}`, 201, ""},
-		{"empty", "POST", "/agents/reorder", `{"ids":[]}`, 400, "invalid_spec"},
-		{"missing ids", "POST", "/agents/reorder", `{}`, 400, "invalid_spec"},
-		{"partial", "POST", "/agents/reorder", `{"ids":["a"]}`, 400, "invalid_spec"},
+		{"empty", "POST", "/agents/reorder", `{"ids":[]}`, 400, "invalid_order"},
+		{"missing ids", "POST", "/agents/reorder", `{}`, 400, "invalid_order"},
+		{"partial", "POST", "/agents/reorder", `{"ids":["a"]}`, 400, "invalid_order"},
 		{"bad json", "POST", "/agents/reorder", `{`, 400, "bad_request"},
 		{"reorder", "POST", "/agents/reorder", `{"ids":["a","b"]}`, 204, ""},
 	})
@@ -147,7 +149,9 @@ func TestReorder(t *testing.T) {
 		t.Fatalf("list order = %v", ids)
 	}
 	rec := httptest.NewRecorder()
-	httpapi.Handler(httpapi.UseCases{}).ServeHTTP(rec, httptest.NewRequest("POST", "/agents/reorder", strings.NewReader(`{"ids":["a"]}`)))
+	empty := http.NewServeMux()
+	httpapi.Register(empty, httpapi.UseCases{})
+	empty.ServeHTTP(rec, httptest.NewRequest("POST", "/agents/reorder", strings.NewReader(`{"ids":["a"]}`)))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("reorder without its use case = %d", rec.Code)
 	}

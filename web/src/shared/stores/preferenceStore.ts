@@ -14,6 +14,7 @@ import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage
 import {
   getPreferences,
   updatePreferences,
+  type PreferenceTopic,
   type UserPreferences,
 } from '@/shared/api/preferencesApi'
 
@@ -55,6 +56,10 @@ export const usePreferenceStore = defineStore('preference', () => {
   const sessionPanelLayout = ref<SessionPanelLayout>('tiles')
   // This device's own choice: notification permission is granted per browser.
   const systemNotifications = ref(false)
+  // This device's own choice: a link to another site opens in a new tab (on)
+  // or in place. Where the server's own host has a screen, links open there
+  // whatever this says (externalLinks).
+  const openLinksInNewTab = ref(true)
   const memoryEnabled = ref(false)
   const experienceImprovementEnabled = ref(false)
   const manualChannelSwitch = ref(false)
@@ -179,6 +184,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     sessionPanelLayout.value =
       readAppStorage('sessionPanelLayout') === 'drawer' ? 'drawer' : 'tiles'
     systemNotifications.value = readAppStorage('systemNotifications') === 'true'
+    openLinksInNewTab.value = readAppStorage('openLinksInNewTab') !== 'false'
   }
 
   const setTheme = (nextTheme: ThemeMode): void => {
@@ -278,56 +284,155 @@ export const usePreferenceStore = defineStore('preference', () => {
     writeAppStorage('systemNotifications', String(value))
   }
 
-  const applyServerPreferences = (prefs: UserPreferences): void => {
-    memoryEnabled.value = prefs.memory_enabled
-    experienceImprovementEnabled.value = prefs.experience_improvement_enabled
-    manualChannelSwitch.value = prefs.manual_channel_switch
-    setRecordingConsent(prefs.experience_improvement_enabled)
+  const setOpenLinksInNewTab = (value: boolean): void => {
+    openLinksInNewTab.value = value
+    writeAppStorage('openLinksInNewTab', String(value))
+  }
+
+  type ServerPreferenceTopic = Exclude<PreferenceTopic, '*'>
+  const serverTopics: readonly ServerPreferenceTopic[] = ['memory', 'capture', 'model']
+  let accountEpoch = 0
+  const topicSeq: Record<ServerPreferenceTopic, number> = { memory: 0, capture: 0, model: 0 }
+  const latestWriteSeq: Record<ServerPreferenceTopic, number> = {
+    memory: 0,
+    capture: 0,
+    model: 0,
+  }
+  const inFlightWrites: Record<ServerPreferenceTopic, number> = {
+    memory: 0,
+    capture: 0,
+    model: 0,
+  }
+  const pendingRecovery: Record<ServerPreferenceTopic, boolean> = {
+    memory: false,
+    capture: false,
+    model: false,
+  }
+
+  const applyMemoryEnabled = (enabled: boolean): void => {
+    memoryEnabled.value = enabled
     memoryLoaded.value = true
+  }
+  const applyExperienceImprovementEnabled = (enabled: boolean): void => {
+    experienceImprovementEnabled.value = enabled
+    setRecordingConsent(enabled)
+  }
+  const applyManualChannelSwitch = (enabled: boolean): void => {
+    manualChannelSwitch.value = enabled
+  }
+  const applyTopicPreference = (
+    topic: ServerPreferenceTopic,
+    prefs: Partial<UserPreferences>
+  ): boolean => {
+    if (topic === 'memory') {
+      if (prefs.memory_enabled === undefined) return false
+      applyMemoryEnabled(prefs.memory_enabled)
+      return true
+    }
+    if (topic === 'capture') {
+      if (prefs.experience_improvement_enabled === undefined) return false
+      applyExperienceImprovementEnabled(prefs.experience_improvement_enabled)
+      return true
+    }
+    if (prefs.manual_channel_switch === undefined) return false
+    applyManualChannelSwitch(prefs.manual_channel_switch)
+    return true
   }
   // Account switch: the previous account's values must not show. Recording
   // consent is bound to its account in the recorder and needs no reset here.
   const resetServerPreferences = (): void => {
+    accountEpoch++
+    for (const t of serverTopics) {
+      topicSeq[t]++
+      latestWriteSeq[t]++
+      inFlightWrites[t] = 0
+      pendingRecovery[t] = false
+    }
     memoryEnabled.value = false
     experienceImprovementEnabled.value = false
     manualChannelSwitch.value = false
     memoryLoaded.value = false
   }
-  /** Read once over plain HTTP; false when unavailable or superseded. */
-  const loadServerPreferences = async (isCurrent: () => boolean = () => true): Promise<boolean> => {
+  /** Re-read one preference domain or all three ('*'); partial failures or superseded topics preserve newer values. */
+  const reloadPreferenceTopic = async (
+    topic: PreferenceTopic,
+    isCurrent: () => boolean = () => true
+  ): Promise<boolean> => {
+    const topics: readonly ServerPreferenceTopic[] = topic === '*' ? serverTopics : [topic]
+    const epoch = accountEpoch
+    const readSeq = {} as Record<ServerPreferenceTopic, number>
+    for (const t of topics) {
+      readSeq[t] = ++topicSeq[t]
+    }
     try {
-      const prefs = await getPreferences()
-      if (!isCurrent()) return false
-      applyServerPreferences(prefs)
-      return true
+      const prefs = topic === '*' ? await getPreferences() : await getPreferences(topic)
+      if (!isCurrent() || epoch !== accountEpoch) return false
+      let confirmed = true
+      for (const t of topics) {
+        if (inFlightWrites[t] > 0 || readSeq[t] !== topicSeq[t]) {
+          confirmed = false
+          continue
+        }
+        if (!applyTopicPreference(t, prefs)) confirmed = false
+      }
+      return confirmed
     } catch {
       return false
     }
   }
+  /** Read once over plain HTTP; false when unavailable, partial, or superseded. */
+  const loadServerPreferences = (isCurrent: () => boolean = () => true): Promise<boolean> =>
+    reloadPreferenceTopic('*', isCurrent)
 
   // Server-backed switches take effect only once the server confirms; a
   // failure rejects so the caller can tell the user. A failed answer does not
   // mean a failed save (the response can be lost after the commit, and the
   // change push with it), so one read corrects the shown value either way.
-  const updateServerPreference = async (patch: Partial<UserPreferences>): Promise<void> => {
+  const updateServerPreference = async (
+    topic: ServerPreferenceTopic,
+    patch: Partial<UserPreferences>
+  ): Promise<void> => {
+    const epoch = accountEpoch
+    const writeId = ++latestWriteSeq[topic]
+    topicSeq[topic]++
+    inFlightWrites[topic]++
+    let writeErr: unknown
+    let failed = false
     try {
-      applyServerPreferences(await updatePreferences(patch))
+      const confirmed = await updatePreferences(patch)
+      if (epoch === accountEpoch && writeId === latestWriteSeq[topic]) {
+        pendingRecovery[topic] = false
+        applyTopicPreference(topic, confirmed)
+      }
     } catch (error) {
-      await loadServerPreferences()
-      throw error
+      failed = true
+      writeErr = error
+      if (epoch === accountEpoch && writeId === latestWriteSeq[topic]) {
+        pendingRecovery[topic] = true
+      }
+    } finally {
+      if (epoch === accountEpoch) {
+        inFlightWrites[topic] = Math.max(0, inFlightWrites[topic] - 1)
+        topicSeq[topic]++
+        if (inFlightWrites[topic] === 0 && pendingRecovery[topic]) {
+          pendingRecovery[topic] = false
+          await reloadPreferenceTopic(topic)
+        }
+      }
     }
+    if (failed) throw writeErr
   }
   const setMemoryEnabled = (value: boolean): Promise<void> =>
-    updateServerPreference({ memory_enabled: value })
+    updateServerPreference('memory', { memory_enabled: value })
   const setExperienceImprovementEnabled = (value: boolean): Promise<void> =>
-    updateServerPreference({ experience_improvement_enabled: value })
+    updateServerPreference('capture', { experience_improvement_enabled: value })
   const setManualChannelSwitch = (value: boolean): Promise<void> =>
-    updateServerPreference({ manual_channel_switch: value })
+    updateServerPreference('model', { manual_channel_switch: value })
   return {
     experienceImprovementEnabled,
     setExperienceImprovementEnabled,
-    applyServerPreferences,
     resetServerPreferences,
+    reloadPreferenceTopic,
     theme,
     accentPreset,
     isDark,
@@ -346,6 +451,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     autoExpandStreamingTools,
     sessionPanelLayout,
     systemNotifications,
+    openLinksInNewTab,
     memoryEnabled,
     manualChannelSwitch,
     initTheme,
@@ -368,6 +474,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     setAutoExpandStreamingTools,
     setSessionPanelLayout,
     setSystemNotifications,
+    setOpenLinksInNewTab,
     setMemoryEnabled,
     setManualChannelSwitch,
   }

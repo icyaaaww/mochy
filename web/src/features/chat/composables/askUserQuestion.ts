@@ -3,12 +3,13 @@ import { randomUUID } from '@/shared/utils/randomUUID'
 import {
   answerQuestion,
   reportQuestionPresence,
+  type AskUserAnswerOptions,
   type AskUserAnswerPayload,
   type AskUserAnswerResult,
   type AskUserPresencePayload,
 } from '../api/chatApi'
 
-export type { AskUserAnswerPayload, AskUserAnswerResult }
+export type { AskUserAnswerOptions, AskUserAnswerPayload, AskUserAnswerResult }
 
 // What a card reports; the provider adds the client id and sequence number.
 export type AskUserPresence = Omit<AskUserPresencePayload, 'client' | 'seq'>
@@ -16,8 +17,12 @@ export type AskUserPresence = Omit<AskUserPresencePayload, 'client' | 'seq'>
 // Calls for one card, already bound to the conversation that owns its run.
 export interface AskUserTransport {
   conversationId: string
-  answer: (toolCallId: string, answers: AskUserAnswerPayload[]) => Promise<AskUserAnswerResult>
-  presence: (toolCallId: string, presence: AskUserPresence) => Promise<void>
+  answer: (
+    questionId: string,
+    answers: AskUserAnswerPayload[],
+    options?: AskUserAnswerOptions
+  ) => Promise<AskUserAnswerResult>
+  presence: (questionId: string, presence: AskUserPresence) => Promise<void>
 }
 
 export interface AskUserContext {
@@ -40,9 +45,9 @@ export const nextPresenceSeq = () => ++presenceSeq
 export function bindAskUserTransport(conversationId: string): AskUserTransport {
   return {
     conversationId,
-    answer: (toolCallId, answers) => answerQuestion(conversationId, toolCallId, answers),
-    presence: (toolCallId, presence) =>
-      reportQuestionPresence(conversationId, toolCallId, {
+    answer: (questionId, answers, options) => answerQuestion(questionId, answers, options),
+    presence: (questionId, presence) =>
+      reportQuestionPresence(questionId, {
         client: askUserClientId,
         seq: nextPresenceSeq(),
         ...presence,

@@ -1,50 +1,81 @@
 import type { Page } from '@playwright/test'
-import { activitySnapshot } from './entries'
+import {
+  activitySnapshot,
+  activityStreamBody,
+  branchMessages,
+  isApiRequest,
+  nativeAssistantRow,
+  nativeUserRow,
+  preferenceResponses,
+  treeMessages,
+  type NativeMessageRow,
+} from './entries'
+
 export const defaults = {
   model: 'model-a',
-  thinking: null,
-  system_prompt: '',
-  tools: ['web', 'runner'],
-  skills: [],
+  thinking: '',
+  instructions: '',
+  tool_groups: ['web', 'runner'],
+  skills: [] as string[],
 }
 const timestamp = '2026-09-24T00:00:00Z'
 export const presets = [
   {
     id: 'preset-a',
-    name: 'Writer',
-    description: 'A',
-    model: 'model-a',
-    thinking: 'off',
-    system_prompt: 'write clearly',
-    tools: ['web'],
-    skills: ['writing'],
+    kind: 'custom',
+    version: 1,
+    read_only: false,
+    spec: {
+      name: 'Writer',
+      description: 'A',
+      model: 'model-a',
+      thinking: 'off',
+      instructions: 'write clearly',
+      mode: 'agent' as const,
+      tool_groups: ['web'],
+      skills: ['writing'],
+    },
     created_at: timestamp,
     updated_at: timestamp,
   },
   {
     id: 'preset-b',
-    name: 'Coder',
-    description: 'B',
-    model: 'model-b',
-    thinking: 'high',
-    system_prompt: 'write code',
-    tools: ['runner'],
-    skills: [],
+    kind: 'custom',
+    version: 1,
+    read_only: false,
+    spec: {
+      name: 'Coder',
+      description: 'B',
+      model: 'model-b',
+      thinking: 'high',
+      instructions: 'write code',
+      mode: 'agent' as const,
+      tool_groups: ['runner'],
+      skills: [],
+    },
     created_at: timestamp,
     updated_at: timestamp,
   },
   {
     id: 'preset-invalid',
-    name: 'Unavailable model',
-    model: 'removed-model',
-    thinking: null,
-    system_prompt: '',
-    tools: [],
-    skills: [],
+    kind: 'custom',
+    version: 1,
+    read_only: false,
+    spec: {
+      name: 'Unavailable model',
+      description: '',
+      model: 'removed-model',
+      thinking: '',
+      instructions: '',
+      mode: 'agent' as const,
+      tool_groups: [],
+      skills: [],
+    },
     created_at: timestamp,
     updated_at: timestamp,
   },
 ]
+
 export function gate() {
   let release!: () => void
   const promise = new Promise<void>((resolve) => {
@@ -52,11 +83,26 @@ export function gate() {
   })
   return { promise, release }
 }
+
+const textOfRow = (row: NativeMessageRow | undefined): string =>
+  (row?.node.parts ?? [])
+    .filter((p) => p.t === 'text')
+    .map((p) => p.text ?? '')
+    .join('')
+
+const extractUserText = (msg: any): string => {
+  if (!msg) return ''
+  if (typeof msg.content === 'string' && msg.content) return msg.content
+  if (Array.isArray(msg.user_input_multi_content))
+    return msg.user_input_multi_content.map((p: any) => p.text || '').join('')
+  return ''
+}
+
 export async function installAgentApi(page: Page) {
   const state = {
     agents: structuredClone(presets),
     defaults: structuredClone(defaults),
-    requests: [] as any[],
+    requests: [] as Array<{ path: string; branchId: string; treeId: string; body: any }>,
     saves: [] as any[],
     agentsGate: undefined as ReturnType<typeof gate> | undefined,
     registryGate: undefined as ReturnType<typeof gate> | undefined,
@@ -75,25 +121,47 @@ export async function installAgentApi(page: Page) {
     unexpected: [] as string[],
   }
   let nextId = 10
-  const histories = new Map<string, any[]>(
-    ['tree-a', 'tree-b'].map((id) => [
-      id,
-      [
-        { id: nextId++, role: 'user', content: `Question ${id}`, created_at: timestamp },
-        {
-          id: nextId++,
-          role: 'assistant',
-          content: `Answer ${id}`,
-          model: 'model-a',
-          mode: 'agent',
-          created_at: timestamp,
-        },
-      ],
-    ])
+  const pendingRuns = new Map<string, string>()
+  const histories = new Map<string, NativeMessageRow[]>(
+    ['tree-a', 'tree-b'].map((id) => {
+      const userNo = nextId++
+      const assistantNo = nextId++
+      return [
+        id,
+        [
+          nativeUserRow(id, userNo, `Question ${id}`, { parentNo: 0, createdAt: timestamp }),
+          nativeAssistantRow(id, assistantNo, `Answer ${id}`, {
+            parentNo: userNo,
+            createdAt: timestamp,
+            model: 'model-a',
+            mode: 'agent',
+          }),
+        ],
+      ]
+    })
   )
-  await page.route('**/api/v1/**', async (route) => {
+
+  const currentSnapshot = () =>
+    activitySnapshot(
+      ...[...histories].map(([id, messages]) => ({
+        id,
+        title:
+          id === 'tree-a'
+            ? 'Conversation A'
+            : id === 'tree-b'
+              ? 'Conversation B'
+              : 'New test conversation',
+        last_message: textOfRow(messages.at(-1)),
+        created_at: timestamp,
+        updated_at: timestamp,
+      }))
+    )
+
+  await page.route(isApiRequest, async (route) => {
     const req = route.request()
-    const path = new URL(req.url()).pathname.replace('/api/v1', '')
+    const url = new URL(req.url())
+    const path = url.pathname.replace(/^\/api/, '')
+
     if (path === '/agents' && req.method() === 'GET') {
       state.agentReads++
       await state.agentsGate?.promise
@@ -103,24 +171,34 @@ export async function installAgentApi(page: Page) {
           : {
               json: {
                 agents: state.agents,
-                default_model: 'model-a',
                 default_config: state.defaults,
-                runtime_config_supported: true,
               },
             }
       )
     }
-    if (path.startsWith('/agents') && ['POST', 'PUT'].includes(req.method())) {
+    if (
+      (path === '/agents' && req.method() === 'POST') ||
+      (/^\/agents\/[^/]+$/.test(path) && req.method() === 'PUT')
+    ) {
       const body = req.postDataJSON()
       state.saves.push(body)
       await state.saveGate?.promise
       if (state.saveFail) return route.fulfill({ status: 500, json: { error: 'save failed' } })
       const id = req.method() === 'PUT' ? path.split('/').pop()! : `saved-${nextId++}`
-      const saved = { ...body, id, created_at: timestamp, updated_at: timestamp }
+      const existing = state.agents.find((a) => a.id === id)
+      const saved = {
+        id,
+        kind: 'custom',
+        version: (existing?.version ?? 0) + 1,
+        read_only: false,
+        spec: body.spec,
+        created_at: existing?.created_at ?? timestamp,
+        updated_at: timestamp,
+      }
       state.agents = state.agents.filter((a) => a.id !== id).concat(saved)
       return route.fulfill({ json: saved })
     }
-    if (path === '/registry/tools' || path === '/skills') {
+    if (path === '/tools' || path === '/skills') {
       await state.registryGate?.promise
       if (state.registryFail)
         return route.fulfill({ status: 503, json: { error: 'registry offline' } })
@@ -128,107 +206,204 @@ export async function installAgentApi(page: Page) {
         json:
           path === '/skills'
             ? { skills: [{ name: 'writing', description: 'Write' }] }
-            : { tools: ['web', 'runner'] },
+            : { tools: [], groups: ['web', 'runner'] },
       })
     }
-    if (path === '/chat') {
-      const body = req.postDataJSON()
-      state.requests.push(body)
-      await state.runGate?.promise
-      // Each conversation is a tree with one branch under the conversation's id.
-      if (state.chatFail) {
-        const id = body.sessionId
-        histories.get(id)?.push(
-          {
-            id: nextId++,
-            role: 'user',
-            content: body.messages[0].content[0].text,
-            created_at: timestamp,
-          },
-          {
-            id: nextId++,
-            role: 'assistant',
-            content: '抱歉，发送消息时出现错误: upstream failed',
-            model: body.forwardedProps.model,
-            mode: body.forwardedProps.mode,
-            created_at: timestamp,
-          }
-        )
+
+    // Native 2-step run admission: POST /trees, /trees/:id/fork, /branches/:id/{messages,regenerate,continue}
+    const branchAdmit = path.match(/^\/branches\/([^/]+)\/(messages|regenerate|continue)$/)
+    const forkAdmit = path.match(/^\/trees\/([^/]+)\/fork$/)
+    if (req.method() === 'POST' && (path === '/trees' || forkAdmit || branchAdmit)) {
+      const body = req.postDataJSON() ?? {}
+      const action = branchAdmit?.[2] ?? (forkAdmit ? 'fork' : 'new')
+      const id =
+        action === 'new'
+          ? `tree-new-${nextId++}`
+          : forkAdmit
+            ? decodeURIComponent(forkAdmit[1]!).replace(/^tree_/, '')
+            : decodeURIComponent(branchAdmit![1]!)
+      const treeId =
+        typeof body.tree === 'string' && body.tree
+          ? body.tree
+          : forkAdmit
+            ? decodeURIComponent(forkAdmit[1]!)
+            : `tree_${id}`
+
+      if (action === 'messages' && body.queue) {
+        const seq = nextId++
+        const text = extractUserText(body.message)
         return route.fulfill({
-          contentType: 'text/event-stream',
-          body: `data: ${JSON.stringify({ type: 'RUN_STARTED', threadId: `tree_${id}`, sessionId: id, runId: 'run-error', mode: body.forwardedProps.mode })}\n\ndata: {"type":"RUN_ERROR","code":"upstream_error","message":"upstream failed"}\n\ndata: [DONE]\n\n`,
+          status: 202,
+          json: {
+            tree: treeId,
+            branch: id,
+            queued: true,
+            item: `item-${seq}`,
+            seq,
+            deliver: body.deliver ?? 'next_call',
+            status: 'queued',
+            key: body.key,
+            message: { text },
+            queued_at: timestamp,
+          },
         })
       }
-      const props = body.forwardedProps,
-        id = body.sessionId || `tree-new-${nextId++}`,
-        reply = `Reply ${state.requests.length}`
-      const history = histories.get(id) || []
-      if (!body.regenerate)
-        history.push({
-          id: nextId++,
-          role: 'user',
-          content: body.messages[0].content.map((p: any) => p.text || '').join(''),
-          created_at: timestamp,
+
+      state.requests.push({ path, branchId: id, treeId, body })
+      await state.runGate?.promise
+
+      const agent = body.agent ?? {}
+      const isAgent =
+        !!agent.inline || (!!agent.preset_id && agent.preset_id !== 'builtin:chat' && !agent.chat)
+      const mode = isAgent ? 'agent' : 'chat'
+      const agentId =
+        agent.preset_id && agent.preset_id !== 'builtin:chat' ? String(agent.preset_id) : undefined
+      const agentName = agentId ? state.agents.find((a) => a.id === agentId)?.spec.name : undefined
+      const model = typeof agent.model === 'string' ? agent.model : undefined
+      const runId = typeof body.key === 'string' && body.key ? body.key : `run-test-${nextId++}`
+      const execId = `exec-${nextId++}`
+
+      // Each conversation is a tree with one branch under the conversation's id.
+      if (state.chatFail) {
+        const history = histories.get(id) ?? []
+        const userNo = nextId++
+        const assistantNo = nextId++
+        history.push(
+          nativeUserRow(id, userNo, extractUserText(body.message), {
+            parentNo: history.at(-1)?.no ?? 0,
+            createdAt: timestamp,
+            ...(body.client_id ? { clientId: body.client_id } : {}),
+          }),
+          nativeAssistantRow(id, assistantNo, '抱歉，发送消息时出现错误: upstream failed', {
+            parentNo: userNo,
+            createdAt: timestamp,
+            model,
+            mode,
+          })
+        )
+        histories.set(id, history)
+        pendingRuns.set(
+          runId,
+          `data: ${JSON.stringify({
+            type: 'RUN_STARTED',
+            threadId: treeId,
+            sessionId: id,
+            runId,
+            execId,
+            mode,
+            ...(model ? { model } : {}),
+          })}\n\ndata: {"type":"RUN_ERROR","code":"upstream_error","message":"upstream failed"}\n\ndata: [DONE]\n\n`
+        )
+        return route.fulfill({
+          status: 202,
+          json: { run: runId, exec: execId, tree: treeId, branch: id, queued: false },
         })
-      history.push({
-        id: nextId++,
-        role: 'assistant',
-        content: reply,
-        model: props.model,
-        mode: props.mode,
-        agent_id: props.agent,
-        agent_name: state.agents.find((a) => a.id === props.agent)?.name,
-        created_at: timestamp,
-      })
+      }
+
+      const reply = `Reply ${state.requests.length}`
+      const history = histories.get(id) || []
+      if (action !== 'regenerate' && action !== 'continue') {
+        const userNo = nextId++
+        history.push(
+          nativeUserRow(id, userNo, extractUserText(body.message), {
+            parentNo: history.at(-1)?.no ?? 0,
+            createdAt: timestamp,
+            ...(body.client_id ? { clientId: body.client_id } : {}),
+          })
+        )
+      }
+      const replyNo = nextId++
+      const replyId = `reply-${replyNo}`
+      history.push(
+        nativeAssistantRow(id, replyNo, reply, {
+          parentNo: history.at(-1)?.no ?? 0,
+          createdAt: timestamp,
+          id: replyId,
+          model,
+          mode,
+          agent: agentId,
+          agentName,
+        })
+      )
       histories.set(id, history)
+
       const events = [
         {
           type: 'RUN_STARTED',
-          threadId: `tree_${id}`,
+          threadId: treeId,
           sessionId: id,
-          runId: 'run-test',
-          mode: props.mode,
-          agentId: props.agent,
-          agentName: state.agents.find((a) => a.id === props.agent)?.name,
+          runId,
+          execId,
+          mode,
+          ...(model ? { model } : {}),
+          ...(agentId ? { agentId, agentName } : {}),
         },
-        { type: 'TEXT_MESSAGE_START', messageId: `reply-${nextId}`, role: 'assistant' },
-        { type: 'TEXT_MESSAGE_CONTENT', messageId: `reply-${nextId}`, delta: reply },
-        { type: 'TEXT_MESSAGE_END', messageId: `reply-${nextId}` },
-        { type: 'RUN_FINISHED', threadId: `tree_${id}`, runId: 'run-test' },
+        { type: 'TEXT_MESSAGE_START', messageId: replyId, role: 'assistant' },
+        { type: 'TEXT_MESSAGE_CONTENT', messageId: replyId, delta: reply },
+        { type: 'TEXT_MESSAGE_END', messageId: replyId },
+        { type: 'RUN_FINISHED', threadId: treeId, runId },
       ]
+      pendingRuns.set(
+        runId,
+        events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n'
+      )
+      return route.fulfill({
+        status: 202,
+        json: { run: runId, exec: execId, tree: treeId, branch: id, queued: false },
+      })
+    }
+
+    if (path === '/activity/list') return route.fulfill({ json: currentSnapshot() })
+    if (path === '/activity/stream')
       return route.fulfill({
         contentType: 'text/event-stream',
-        body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n',
+        body: activityStreamBody(currentSnapshot()),
       })
-    }
-    if (path === '/sessions/activity')
-      return route.fulfill({
-        json: activitySnapshot(
-          ...[...histories].map(([id, messages]) => ({
-            id,
-            title:
-              id === 'tree-a'
-                ? 'Conversation A'
-                : id === 'tree-b'
-                  ? 'Conversation B'
-                  : 'New test conversation',
-            last_message: messages.at(-1)?.content,
-            created_at: timestamp,
-            updated_at: timestamp,
-          }))
-        ),
-      })
-    if (path === '/sessions/active') return route.fulfill({ json: { runs: [] } })
-    if (/\/sessions\/.+\/events$/.test(path))
+    if (
+      /^\/activity\/trees\/[^/]+\/ack$/.test(path) ||
+      /^\/activity\/branches\/[^/]+\/(read|unread)$/.test(path)
+    )
+      return route.fulfill({ status: 204 })
+
+    if (/^\/branches\/[^/]+\/events$/.test(path)) {
+      const runParam = url.searchParams.get('run')
+      if (runParam && pendingRuns.has(runParam)) {
+        const sseBody = pendingRuns.get(runParam)!
+        pendingRuns.delete(runParam)
+        return route.fulfill({ contentType: 'text/event-stream', body: sseBody })
+      }
       return route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
-    if (/\/sessions\/.+\/tasks$/.test(path)) return route.fulfill({ json: { tasks: [] } })
-    if (/\/sessions\/.+\/inbox$/.test(path)) return route.fulfill({ json: { items: [] } })
-    if (path.startsWith('/sessions/') && req.method() === 'GET')
-      return route.fulfill({ json: { messages: histories.get(path.split('/').pop()!) || [] } })
-    if (path.endsWith('/cancel')) {
-      state.runGate?.release()
-      return route.fulfill({ json: {} })
     }
+    if (/^\/trees\/[^/]+\/tasks$/.test(path)) return route.fulfill({ json: { tasks: [] } })
+    if (/^\/branches\/[^/]+\/inbox$/.test(path)) return route.fulfill({ json: { items: [] } })
+    if (/^\/branches\/[^/]+\/questions$/.test(path))
+      return route.fulfill({ json: { questions: [] } })
+    if (/^\/branches\/[^/]+\/environment$/.test(path))
+      return route.fulfill({ json: { mounts: [] } })
+
+    const leafMatch = path.match(/^\/branches\/([^/]+)\/leaf$/)
+    if (leafMatch) return route.fulfill({ json: { branch_id: decodeURIComponent(leafMatch[1]!) } })
+
+    const branchMsgs = path.match(/^\/branches\/([^/]+)\/messages$/)
+    if (branchMsgs && req.method() === 'GET') {
+      const id = decodeURIComponent(branchMsgs[1]!)
+      return route.fulfill({ json: branchMessages(id, `tree_${id}`, histories.get(id) || []) })
+    }
+    const treeMsgs = path.match(/^\/trees\/([^/]+)\/messages$/)
+    if (treeMsgs && req.method() === 'GET') {
+      const rawId = decodeURIComponent(treeMsgs[1]!)
+      const branchId = rawId.replace(/^tree_/, '')
+      return route.fulfill({
+        json: treeMessages(`tree_${branchId}`, branchId, histories.get(branchId) || []),
+      })
+    }
+
+    if (path === '/runs/stop' || /^\/branches\/[^/]+\/cancel$/.test(path)) {
+      state.runGate?.release()
+      return route.fulfill({ status: 204 })
+    }
+
+    if (path === '/cloud-space/files' && req.method() === 'POST') return route.fulfill({ json: {} })
     if (path === '/cloud-space/files')
       return route.fulfill({
         json: {
@@ -257,8 +432,7 @@ export async function installAgentApi(page: Page) {
         headers: { 'content-type': 'text/plain', 'content-range': 'bytes 0-5/6' },
         body: 'hello\n',
       })
-    if (path === '/cloud-space/files' && req.method() === 'POST') return route.fulfill({ json: {} })
-    if (path === '/containers/terminal-container')
+    if (path === '/environments/terminal-container')
       return route.fulfill({
         json: {
           id: 'terminal-container',
@@ -272,8 +446,14 @@ export async function installAgentApi(page: Page) {
       })
     if (path === '/files/presign-upload')
       return route.fulfill({ status: 503, json: { error: 'direct upload unavailable' } })
-    if (path === '/files/upload-to-s3') return route.fulfill({ json: { s3_key: 'test/image.png' } })
-    if (path === '/containers')
+    if (path === '/files/upload')
+      return route.fulfill({
+        json: {
+          s3_key: 'test/image.png',
+          meta: { name: 'image.png', size: 68, content_type: 'image/png' },
+        },
+      })
+    if (path === '/environments')
       return route.fulfill({
         json: [
           {
@@ -287,32 +467,43 @@ export async function installAgentApi(page: Page) {
           },
         ],
       })
+
     const responses: Record<string, unknown> = {
+      '/capabilities': {
+        form: 'single',
+        identity: 'local',
+        sandboxes: ['docker'],
+        web_search: true,
+        blob_public_url: false,
+        cloud_space: true,
+      },
       '/models': ['a', 'b'].map((s, index) => ({
         id: `model-${s}`,
+        key: `model-${s}`,
         name: `Model ${s.toUpperCase()}`,
         description: '',
         position: index,
-        provider_priority_enabled: false,
-        created_at: timestamp,
-        updated_at: timestamp,
+        version: 1,
+        priority: { enabled: false },
+        thinking_levels: state.thinkingLevels[`model-${s}`] ?? [],
       })),
-      '/providers': [],
+      '/channels': [],
       // The deployment's official channels: none here. Routing orders them with the user's own.
-      '/providers/official': { channels: [] },
+      '/channels/official': { channels: [] },
       '/request-formats': { formats: [] },
-      '/preferences': {},
+      '/machines': { machines: [] },
+      '/machines/host': { pairing: true, host: null },
+      '/environment/default': { machine_id: '', host_id: '', sandbox: true },
+      '/host-ui': {},
+      '/memory/settings': preferenceResponses['/api/memory/settings'],
+      '/experience/consent': preferenceResponses['/api/experience/consent'],
+      '/model/settings': preferenceResponses['/api/model/settings'],
     }
     if (path in responses) return route.fulfill({ json: responses[path] })
-    const thinking = path.match(/^\/models\/([^/]+)\/thinking$/)
-    if (thinking)
-      return route.fulfill({
-        json: { levels: state.thinkingLevels[decodeURIComponent(thinking[1]!)] ?? [] },
-      })
     state.unexpected.push(`${req.method()} ${path}`)
     return route.fulfill({ json: {} })
   })
-  await page.routeWebSocket(/\/containers\/terminal-container\/terminal/, (ws) => {
+  await page.routeWebSocket(/\/api\/environments\/terminal-container\/terminal/, (ws) => {
     ws.send(JSON.stringify({ type: 'ready' }))
     ws.send(Buffer.from('ready\r\n$ '))
   })

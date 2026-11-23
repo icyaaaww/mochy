@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
+
+	"github.com/mochyai/mochy/internal/model/domain"
 )
 
 type rotateKeyJSON struct {
@@ -18,7 +21,11 @@ func (h channelRoutes) rotateKey(r *http.Request, c caller) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, channelOf(v), nil
+	out, err := h.enrichChannel(r.Context(), c, v)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, out, nil
 }
 
 type enabledJSON struct {
@@ -35,7 +42,11 @@ func (h channelRoutes) setEnabled(r *http.Request, c caller) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, channelOf(v), nil
+	out, err := h.enrichChannel(r.Context(), c, v)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, out, nil
 }
 
 func (h channelRoutes) delete(r *http.Request, c caller) (int, any, error) {
@@ -72,6 +83,74 @@ func (h channelRoutes) remoteModels(r *http.Request, c caller) (int, any, error)
 	for i, m := range ms {
 		out[i] = remoteModelJSON{ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow, MaxOutput: m.MaxOutput,
 			PriceIn: m.PriceIn, PriceOut: m.PriceOut, PriceCurrency: m.PriceCurrency, Free: m.Free}
+	}
+	return http.StatusOK, out, nil
+}
+
+type unlinkedMutationJSON struct {
+	Version  int             `json:"version"`
+	Upstream string          `json:"upstream"`
+	Formats  []domain.Format `json:"formats"`
+}
+
+func (h channelRoutes) addUnlinked(r *http.Request, c caller) (int, any, error) {
+	var in unlinkedMutationJSON
+	if err := decode(r, &in); err != nil {
+		return 0, nil, err
+	}
+	set, err := domain.NewFormatSet(in.Formats)
+	if err != nil {
+		return 0, nil, err
+	}
+	v, err := h.svc.AddUnlinked(r.Context(), c.scope, channelID(r), in.Version, domain.UnlinkedBinding{
+		Upstream: in.Upstream, Formats: set,
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	out, err := h.enrichChannel(r.Context(), c, v)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusCreated, out, nil
+}
+
+func (h channelRoutes) setUnlinkedFormats(r *http.Request, c caller) (int, any, error) {
+	var in unlinkedMutationJSON
+	if err := decode(r, &in); err != nil {
+		return 0, nil, err
+	}
+	set, err := domain.NewFormatSet(in.Formats)
+	if err != nil {
+		return 0, nil, err
+	}
+	v, err := h.svc.SetUnlinkedFormats(r.Context(), c.scope, channelID(r), in.Version, in.Upstream, set)
+	if err != nil {
+		return 0, nil, err
+	}
+	out, err := h.enrichChannel(r.Context(), c, v)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, out, nil
+}
+
+func (h channelRoutes) removeUnlinked(r *http.Request, c caller) (int, any, error) {
+	version, err := versionQuery(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	upstream := r.URL.Query().Get("upstream")
+	if upstream == "" {
+		return 0, nil, fmt.Errorf("%w: upstream query parameter required", errBadRequest)
+	}
+	v, err := h.svc.RemoveUnlinked(r.Context(), c.scope, channelID(r), version, upstream)
+	if err != nil {
+		return 0, nil, err
+	}
+	out, err := h.enrichChannel(r.Context(), c, v)
+	if err != nil {
+		return 0, nil, err
 	}
 	return http.StatusOK, out, nil
 }

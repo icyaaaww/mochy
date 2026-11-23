@@ -8,75 +8,91 @@ import {
   type RecordingBundle,
   type RecordingEvent,
 } from '@/shared/experience/types'
-import type { RunAgentInput } from '@/shared/types'
 import { createReplayTransport, type ReplayTransport } from './replayTransport'
 import { bodyMismatch } from './requestBody'
 
 // Requirements under test (client replay, request bodies):
 // - every non-GET request, axios and fetch, is compared with the recorded body
-// - only values the replayed page cannot reproduce are ignored (run/message
-//   ids, client executor, presence client/seq, masked credentials)
-// - the same request passes; a changed message list, model parameter or branch
-//   start stops playback at the first difference, through the existing report
+// - only values the replayed page cannot reproduce are ignored (admission key,
+//   client_id, presence client/seq, masked credentials)
+// - the same request passes; a changed message, agent parameter, fork/regenerate
+//   target, mount, channel switch or queue option stops playback at the first
+//   difference, through the existing report
 // - standing entries and recordings without a body are not compared
 
-const run = (over: Partial<RunAgentInput> = {}): RunAgentInput =>
-  ({
-    threadId: 'tree_1',
-    sessionId: 'sess_1',
-    runId: 'run_recorded',
-    messages: [{ id: '1700000000000', role: 'user', content: [{ type: 'text', text: '你好' }] }],
-    forwardedProps: { model: 'deepseek-v4.1-flash', thinking: false, mode: 'agent' },
-    clientInstanceId: 'instance-recorded',
-    clientExecutorId: 'executor-recorded',
+type NativeAdmitBody = Record<string, unknown>
+
+const admit = (over: NativeAdmitBody = {}): NativeAdmitBody => ({
+  key: 'admit_recorded',
+  client_id: 'client_recorded',
+  message: { content: '你好' },
+  agent: { model: 'deepseek-v4.1-flash', thinking: 'off' },
+  reject_busy: true,
+  ...over,
+})
+
+// The same run as a replayed page posts it: fresh admission key and client_id.
+const replayed = (over: NativeAdmitBody = {}): NativeAdmitBody =>
+  admit({
+    key: 'admit_replayed',
+    client_id: 'client_replayed',
     ...over,
-  }) as RunAgentInput
-// The same run as a replayed page posts it: fresh ids, its own client instance.
-const replayed = (over: Partial<RunAgentInput> = {}) =>
-  run({
-    runId: 'run_replayed',
-    messages: [{ id: '1800000000000', role: 'user', content: [{ type: 'text', text: '你好' }] }],
-    clientInstanceId: 'instance-replayed',
-    clientExecutorId: 'executor-replayed',
-    ...over,
-  } as Partial<RunAgentInput>)
+  })
+
 const text = (value: unknown) => JSON.stringify(value)
 
 describe('bodyMismatch', () => {
-  const CHAT = '/api/v1/chat'
+  const SEND = '/api/branches/b_1/messages'
+  const NEW_TREE = '/api/trees'
+  const FORK = '/api/trees/tree_1/fork'
+  const SEND_NOW = '/api/branches/b_1/send-now'
+  const CONTINUE = '/api/branches/b_1/continue'
+  const REGENERATE = '/api/branches/b_1/regenerate'
 
-  it('treats a run with fresh run, message and client executor ids as the recorded run', () => {
-    expect(bodyMismatch(CHAT, text(replayed()), text(run()))).toBeUndefined()
-  })
+  it.each([NEW_TREE, FORK, SEND, SEND_NOW, CONTINUE, REGENERATE])(
+    'treats fresh key and client_id as the recorded run on %s',
+    (path) => {
+      expect(bodyMismatch(path, text(replayed()), text(admit()))).toBeUndefined()
+    }
+  )
 
-  it('stops at a changed message list', () => {
-    const more = replayed({
-      messages: [
-        { id: 'a', role: 'user', content: [{ type: 'text', text: '你好' }] },
-        { id: 'b', role: 'user', content: [{ type: 'text', text: '再来' }] },
-      ],
-    } as Partial<RunAgentInput>)
-    expect(bodyMismatch(CHAT, text(more), text(run()))).toBe('.messages.length：发送 2，录制 1')
-    const edited = replayed({
-      messages: [{ id: 'a', role: 'user', content: [{ type: 'text', text: '您好' }] }],
-    } as Partial<RunAgentInput>)
-    expect(bodyMismatch(CHAT, text(edited), text(run()))).toBe(
-      '.messages[0].content[0].text：发送 "您好"，录制 "你好"'
+  it('stops at a changed message content or multipart content', () => {
+    const edited = replayed({ message: { content: '您好' } })
+    expect(bodyMismatch(SEND, text(edited), text(admit()))).toBe(
+      '.message.content：发送 "您好"，录制 "你好"'
+    )
+    const recordedMulti = admit({
+      message: {
+        content: '',
+        user_input_multi_content: [{ type: 'text', text: '你好' }],
+      },
+    })
+    const moreMulti = replayed({
+      message: {
+        content: '',
+        user_input_multi_content: [
+          { type: 'text', text: '你好' },
+          { type: 'text', text: '再来' },
+        ],
+      },
+    })
+    expect(bodyMismatch(SEND, text(moreMulti), text(recordedMulti))).toBe(
+      '.message.user_input_multi_content.length：发送 2，录制 1'
     )
   })
 
-  it('stops at changed model parameters', () => {
+  it('stops at changed agent parameters', () => {
     const model = replayed({
-      forwardedProps: { model: 'gpt-4o-mini', thinking: false, mode: 'agent' },
+      agent: { model: 'gpt-4o-mini', thinking: 'off' },
     })
-    expect(bodyMismatch(CHAT, text(model), text(run()))).toBe(
-      '.forwardedProps.model：发送 "gpt-4o-mini"，录制 "deepseek-v4.1-flash"'
+    expect(bodyMismatch(SEND, text(model), text(admit()))).toBe(
+      '.agent.model：发送 "gpt-4o-mini"，录制 "deepseek-v4.1-flash"'
     )
     const thinking = replayed({
-      forwardedProps: { model: 'deepseek-v4.1-flash', thinking: true, mode: 'agent' },
+      agent: { model: 'deepseek-v4.1-flash', thinking: 'high' },
     })
-    expect(bodyMismatch(CHAT, text(thinking), text(run()))).toBe(
-      '.forwardedProps.thinking：发送 "high"，录制 "off"'
+    expect(bodyMismatch(SEND, text(thinking), text(admit()))).toBe(
+      '.agent.thinking：发送 "high"，录制 "off"'
     )
   })
 
@@ -86,64 +102,92 @@ describe('bodyMismatch', () => {
       ['high', true],
     ] as const) {
       const replay = replayed({
-        forwardedProps: { model: 'deepseek-v4.1-flash', thinking: sent, mode: 'agent' },
+        agent: { model: 'deepseek-v4.1-flash', thinking: sent },
       })
-      const recording = run({
-        forwardedProps: { model: 'deepseek-v4.1-flash', thinking: recordedSwitch, mode: 'agent' },
+      const recording = admit({
+        agent: { model: 'deepseek-v4.1-flash', thinking: recordedSwitch },
       })
-      expect(bodyMismatch(CHAT, text(replay), text(recording))).toBeUndefined()
+      expect(bodyMismatch(SEND, text(replay), text(recording))).toBeUndefined()
     }
   })
 
-  it('stops at a changed branch start', () => {
-    const recorded = text(run({ branchParentMessageId: 13 }))
-    expect(bodyMismatch(CHAT, text(replayed({ branchParentMessageId: 12 })), recorded)).toBe(
-      '.branchParentMessageId：发送 12，录制 13'
+  it('stops at a changed fork, regenerate, mount, or queue option', () => {
+    const forkRecorded = text(admit({ from_no: 13 }))
+    expect(bodyMismatch(FORK, text(replayed({ from_no: 12 })), forkRecorded)).toBe(
+      '.from_no：发送 12，录制 13'
     )
-    expect(bodyMismatch(CHAT, text(replayed({ branchFromRoot: true })), text(run()))).toBe(
-      '.branchFromRoot：发送 true，录制 无'
+    expect(bodyMismatch(FORK, text(replayed({ from_root: true })), text(admit()))).toBe(
+      '.from_root：发送 true，录制 无'
     )
-  })
-
-  it('stops at a continue that switches channels where the recording did not', () => {
-    const cont = { continue: true, messages: [] }
     expect(
-      bodyMismatch(CHAT, text(replayed({ ...cont, switchChannel: true })), text(run(cont)))
-    ).toBe('.switchChannel：发送 true，录制 无')
-  })
-
-  it('stops at a continue that went to another channel than the recording', () => {
-    const cont = { continue: true, switchChannel: true, messages: [] }
+      bodyMismatch(FORK, text(replayed({ from: 'node_2' })), text(admit({ from: 'node_1' })))
+    ).toBe('.from：发送 "node_2"，录制 "node_1"')
     expect(
       bodyMismatch(
-        CHAT,
-        text(replayed({ ...cont, channel: 'p2' })),
-        text(run({ ...cont, channel: 'p3' }))
+        REGENERATE,
+        text(replayed({ tree: 'tree_1', at_no: 5 })),
+        text(admit({ tree: 'tree_1', at_no: 4 }))
+      )
+    ).toBe('.at_no：发送 5，录制 4')
+    // Explicit "" unmounts, whereas omitted keeps the current mount.
+    expect(bodyMismatch(SEND, text(replayed({ mount: '' })), text(admit()))).toBe(
+      '.mount：发送 ""，录制 无'
+    )
+    expect(
+      bodyMismatch(
+        SEND,
+        text(replayed({ key: 'sub-1', queue: true, deliver: 'run_end', reject_busy: false })),
+        text(admit({ key: 'sub-1', queue: true, deliver: 'next_call', reject_busy: false }))
+      )
+    ).toBe('.deliver：发送 "run_end"，录制 "next_call"')
+    // Queued turns keep `key` (submission id) because replay scripts it via client_value.
+    expect(
+      bodyMismatch(
+        SEND,
+        text(replayed({ key: 'sub-other', queue: true, deliver: 'next_call', reject_busy: false })),
+        text(admit({ key: 'sub-1', queue: true, deliver: 'next_call', reject_busy: false }))
+      )
+    ).toBe('.key：发送 "sub-other"，录制 "sub-1"')
+    expect(bodyMismatch(SEND, text(replayed({ reject_busy: false })), text(admit()))).toBe(
+      '.reject_busy：发送 无，录制 true'
+    )
+  })
+
+  it('stops at a continue that switches channels or picks a different channel', () => {
+    const base = { key: 'k1', agent: { model: 'deepseek-v4.1-flash' } }
+    expect(
+      bodyMismatch(CONTINUE, text({ ...base, key: 'k2', switch_channel: true }), text(base))
+    ).toBe('.switch_channel：发送 true，录制 无')
+    expect(
+      bodyMismatch(
+        CONTINUE,
+        text({ ...base, key: 'k2', switch_channel: true, channel: 'p2' }),
+        text({ ...base, switch_channel: true, channel: 'p3' })
       )
     ).toBe('.channel：发送 "p2"，录制 "p3"')
   })
 
   it("ignores AskUserQuestion presence's per-tab client id and counter, not its state", () => {
-    const path = '/api/v1/sessions/tree_1/questions/call_1/presence'
-    const recorded = text({ client: 'tab-a', seq: 7, watching: true, answering: false })
+    const path = '/api/questions/q_1/presence'
+    const recorded = text({ client: 'tab-a', seq: 7, watching: true, engaged: false })
     expect(
       bodyMismatch(
         path,
-        text({ client: 'tab-b', seq: 1, watching: true, answering: false }),
+        text({ client: 'tab-b', seq: 1, watching: true, engaged: false }),
         recorded
       )
     ).toBeUndefined()
     expect(
       bodyMismatch(
         path,
-        text({ client: 'tab-b', seq: 1, watching: false, answering: false }),
+        text({ client: 'tab-b', seq: 1, watching: false, engaged: false }),
         recorded
       )
     ).toBe('.watching：发送 false，录制 true')
   })
 
   it('compares credentials as the recording masked them, everything else as sent', () => {
-    const path = '/api/v1/providers'
+    const path = '/api/channels'
     const recorded = text({ name: 'ark', api_key: REDACTED })
     expect(bodyMismatch(path, text({ name: 'ark', api_key: 'sk-live' }), recorded)).toBeUndefined()
     expect(bodyMismatch(path, text({ name: 'qianfan', api_key: 'sk-live' }), recorded)).toBe(
@@ -152,9 +196,9 @@ describe('bodyMismatch', () => {
   })
 
   it('compares a body that is not JSON as text, and an empty body as null', () => {
-    expect(bodyMismatch('/api/v1/x', 'raw', 'raw')).toBeUndefined()
-    expect(bodyMismatch('/api/v1/x', 'raw', 'other')).toBe('.：发送 "raw"，录制 "other"')
-    expect(bodyMismatch('/api/v1/x', 'null', 'null')).toBeUndefined()
+    expect(bodyMismatch('/api/x', 'raw', 'raw')).toBeUndefined()
+    expect(bodyMismatch('/api/x', 'raw', 'other')).toBe('.：发送 "raw"，录制 "other"')
+    expect(bodyMismatch('/api/x', 'null', 'null')).toBeUndefined()
   })
 })
 
@@ -205,14 +249,16 @@ describe('client replay compares non-GET request bodies', () => {
       event('api_response', 150, id, { url, status: 200 }, '{"ok":true}'),
     ]
   }
-  const chatStream = (body?: string) => [
-    event('stream_open', 100, 'chat', { url: '/api/v1/chat', method: 'POST' }, body),
-    event('stream_response', 120, 'chat', { status: 200, content_type: 'text/event-stream' }),
-    event('stream_chunk', 130, 'chat', {}, 'data: {"type":"RUN_FINISHED"}\n\n'),
-    event('stream_end', 140, 'chat', { error: '' }),
+  const fetchPost = (url: string, body?: string) => [
+    event('stream_open', 100, 'post', { url, method: 'POST' }, body),
+    event('stream_response', 120, 'post', { status: 202, content_type: 'application/json' }),
+    event('stream_chunk', 130, 'post', {}, '{"run":"r1","tree":"tree_1","branch":"b_1"}'),
+    event('stream_end', 140, 'post', { error: '' }),
   ]
-  const ANSWER = '/api/v1/sessions/tree_1/questions/call_1/answer'
-  const PREFS = '/api/v1/preferences'
+  const SEND = '/api/branches/b_1/messages'
+  const FORK = '/api/trees/tree_1/fork'
+  const ANSWER = '/api/questions/q_1/answer'
+  const MODEL_SETTINGS = '/api/model/settings'
   function start(...events: RecordingEvent[][]) {
     const bundle: RecordingBundle = {
       schema_version: 1,
@@ -234,73 +280,68 @@ describe('client replay compares non-GET request bodies', () => {
     await vi.advanceTimersByTimeAsync(by)
     return result
   }
-  const send = (input: RunAgentInput) =>
-    transportFetch('http://localhost/api/v1/chat', { method: 'POST', body: text(input) })
+  const sendFetch = (url: string, input: NativeAdmitBody) =>
+    transportFetch(`http://localhost${url}`, { method: 'POST', body: text(input) })
 
-  it('fetch: the recorded run streams; a changed message list stops there, once', async () => {
-    start(chatStream(text(run())))
-    const same = await outcome(send(replayed()).then((r) => r.text()))
-    expect(same).toEqual({ value: 'data: {"type":"RUN_FINISHED"}\n\n' })
+  it('axios: the recorded admission runs; a changed message stops there, once', async () => {
+    start(exchange('POST', SEND, text(admit())))
+    const same = await outcome(chatApiClient.post(SEND, replayed()))
+    expect(same).toMatchObject({ value: { status: 200, data: { ok: true } } })
     expect(errors).toEqual([])
 
     transport!.dispose()
-    start(chatStream(text(run())))
-    const edited = replayed({
-      messages: [{ id: 'a', role: 'user', content: [{ type: 'text', text: '您好' }] }],
-    } as Partial<RunAgentInput>)
-    const changed = await outcome(send(edited))
-    const message =
-      '回放与录制不一致：POST /api/v1/chat 请求体 .messages[0].content[0].text：发送 "您好"，录制 "你好"'
+    start(exchange('POST', SEND, text(admit())))
+    const edited = replayed({ message: { content: '您好' } })
+    const changed = await outcome(chatApiClient.post(SEND, edited))
+    const message = `回放与录制不一致：POST ${SEND} 请求体 .message.content：发送 "您好"，录制 "你好"`
     expect(changed).toEqual({ error: `Error: ${message}` })
     expect(errors).toEqual([message])
     expect(transport!.halted).toBe(true)
   })
 
-  it('fetch: a changed branch start stops', async () => {
-    start(chatStream(text(run({ branchParentMessageId: 13 }))))
-    await outcome(send(replayed({ branchParentMessageId: 12 })))
-    expect(errors).toEqual([
-      '回放与录制不一致：POST /api/v1/chat 请求体 .branchParentMessageId：发送 12，录制 13',
-    ])
+  it('fetch: a changed fork target stops playback', async () => {
+    start(fetchPost(FORK, text(admit({ from_no: 13 }))))
+    await outcome(sendFetch(FORK, replayed({ from_no: 12 })))
+    expect(errors).toEqual([`回放与录制不一致：POST ${FORK} 请求体 .from_no：发送 12，录制 13`])
   })
 
-  it('axios: the recorded body answers; changed model parameters stop', async () => {
-    start(exchange('PUT', PREFS, text({ default_model: 'deepseek-v4.1-flash', thinking: false })))
+  it('axios: the recorded body answers; changed model settings stop', async () => {
+    start(exchange('PUT', MODEL_SETTINGS, text({ manual_channel_switch: false })))
     const changed = await outcome(
-      chatApiClient.put(PREFS, { default_model: 'gpt-4o-mini', thinking: false })
+      chatApiClient.put(MODEL_SETTINGS, { manual_channel_switch: true })
     )
     expect('error' in changed).toBe(true)
     expect(errors).toEqual([
-      '回放与录制不一致：PUT /api/v1/preferences 请求体 .default_model：发送 "gpt-4o-mini"，录制 "deepseek-v4.1-flash"',
+      `回放与录制不一致：PUT ${MODEL_SETTINGS} 请求体 .manual_channel_switch：发送 true，录制 false`,
     ])
 
     transport!.dispose()
     errors = []
-    start(exchange('POST', ANSWER, text({ answers: [{ selected: ['MySQL'] }] })))
-    const same = await outcome(chatApiClient.post(ANSWER, { answers: [{ selected: ['MySQL'] }] }))
+    start(exchange('POST', ANSWER, text({ selections: [{ labels: ['MySQL'] }] })))
+    const same = await outcome(chatApiClient.post(ANSWER, { selections: [{ labels: ['MySQL'] }] }))
     expect(same).toMatchObject({ value: { status: 200, data: { ok: true } } })
     expect(errors).toEqual([])
   })
 
   it('axios: a mutation without a body is compared as null', async () => {
-    start(exchange('POST', '/api/v1/sessions/tree_1/cancel', 'null'))
-    const same = await outcome(chatApiClient.post('/api/v1/sessions/tree_1/cancel'))
+    start(exchange('POST', '/api/branches/b_1/cancel', 'null'))
+    const same = await outcome(chatApiClient.post('/api/branches/b_1/cancel'))
     expect('value' in same).toBe(true)
     expect(errors).toEqual([])
   })
 
   it('does not compare standing entries or recordings that kept no body', async () => {
     start(
-      exchange('POST', '/api/v1/sessions/tree_1/read', text({ run_ids: ['r1'] }), true),
+      exchange('POST', '/api/activity/trees/tree_1/ack', text({ runs: ['r1'] }), true),
       exchange('POST', ANSWER),
-      chatStream()
+      fetchPost(FORK)
     )
-    const read = await outcome(
-      chatApiClient.post('/api/v1/sessions/tree_1/read', { run_ids: ['r9'] })
+    const ack = await outcome(
+      chatApiClient.post('/api/activity/trees/tree_1/ack', { runs: ['r9'] })
     )
-    const answer = await outcome(chatApiClient.post(ANSWER, { answers: [] }))
-    const chat = await outcome(send(replayed({ branchFromRoot: true })))
-    expect(['value' in read, 'value' in answer, 'value' in chat]).toEqual([true, true, true])
+    const answer = await outcome(chatApiClient.post(ANSWER, { selections: [] }))
+    const fork = await outcome(sendFetch(FORK, replayed({ from_root: true })))
+    expect(['value' in ack, 'value' in answer, 'value' in fork]).toEqual([true, true, true])
     expect(errors).toEqual([])
   })
 })

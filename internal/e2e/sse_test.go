@@ -37,7 +37,7 @@ func (e event) roundReset() (int, bool) {
 
 func (e event) terminal() bool { return e.Type == "RUN_FINISHED" || e.Type == "RUN_ERROR" }
 
-// stream is one open GET /v1/executions/{id}/events.
+// stream is one open GET /api/executions/{id}/events.
 type stream struct {
 	cancel context.CancelFunc
 	events chan event
@@ -59,7 +59,7 @@ func (c *client) follow(exec, lastID string) *stream {
 func (c *client) tryFollow(exec, lastID string) (*stream, int) {
 	c.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	req := c.request(http.MethodGet, "/v1/executions/"+exec+"/events", nil).WithContext(ctx)
+	req := c.request(http.MethodGet, "/api/executions/"+exec+"/events", nil).WithContext(ctx)
 	if lastID != "" {
 		req.Header.Set("Last-Event-ID", lastID)
 	}

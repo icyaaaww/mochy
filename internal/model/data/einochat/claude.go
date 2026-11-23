@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/domain"
 )
 
 // anthropic is the Messages API row (old formatFactories "anthropic"). A
@@ -25,6 +27,7 @@ var anthropic = format{
 	newClient:  newClaude,
 	slot:       egress.AuthSlot{Header: "X-Api-Key"},
 	toolImages: true,
+	found:      claudeFound,
 }
 
 // The Extra keys the claude client keeps a reply's thinking under
@@ -41,7 +44,11 @@ const (
 // Stream and a client bound to tools all send them; the params, the
 // operator's, win. Every request marks cache breakpoints on the system
 // prompt and the last message, so each reuses the previous one's prefix.
-// The SDK does not retry (MaxRetries 0): the call does.
+// The SDK does not retry (MaxRetries 0): the call does. A search request
+// attaches the web_search server tool and keeps the family's thinking
+// rules: current Claude Opus and Sonnet models reject thinking disabled
+// and forced tool_choice, so Router.Search asks for ThinkingOff and lets
+// claudeThinkingFields pick the model's lowest legal level.
 func newClaude(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
 	maxTokens := cfg.MaxOutput
 	if maxTokens == 0 {
@@ -63,6 +70,9 @@ func newClaude(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (einom
 	}
 	c := &claude.Config{APIKey: egress.PlaceholderKey, HTTPClient: hc, Model: cfg.Upstream, MaxTokens: maxTokens,
 		MaxRetries: new(int), AutoCacheControl: &claude.CacheControl{}, AdditionalRequestFields: fields}
+	if cfg.Search != nil {
+		c.WebSearch = claudeWebSearch(cfg.Search)
+	}
 	if cfg.BaseURL != "" {
 		c.BaseURL = &cfg.BaseURL
 	}
@@ -71,6 +81,61 @@ func newClaude(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (einom
 		return nil, err
 	}
 	return &claudeModel{raw: raw}, nil
+}
+
+// claudeWebSearch is the web_search tool of s, allowed one search. The
+// tool takes allowed or blocked domains, not both; given both it gets the
+// allowed ones, and the caller drops the blocked hits itself.
+func claudeWebSearch(s *app.SearchRequest) *claude.WebSearch {
+	w := &claude.WebSearch{MaxUses: 1, AllowedDomains: s.AllowedDomains}
+	if len(s.AllowedDomains) == 0 {
+		w.BlockedDomains = s.BlockedDomains
+	}
+	return w
+}
+
+// claudeFound is what a reply's web searches found: the pages of each
+// search that succeeded, in order. A reply with no web_search_tool_result
+// block at all never ran a search (distinct from an empty result block,
+// which searched and found nothing); when every search failed, transient
+// error codes are classified so the router retries and fails over.
+func claudeFound(m *schema.Message) app.SearchFound {
+	results := claude.GetWebSearchResults(m)
+	if len(results) == 0 {
+		return app.SearchFound{Failure: "model did not run web search"}
+	}
+	var (
+		found     app.SearchFound
+		succeeded bool
+		codes     []string
+	)
+	for _, r := range results {
+		if r.ErrorCode != "" {
+			if !slices.Contains(codes, r.ErrorCode) {
+				codes = append(codes, r.ErrorCode)
+			}
+			continue
+		}
+		succeeded = true
+		for _, p := range r.Results {
+			found.Hits = append(found.Hits, domain.SearchHit{Title: p.Title, URL: p.URL})
+		}
+	}
+	if !succeeded {
+		found.Failure = strings.Join(codes, ", ")
+		found.FailureClass = claudeSearchFailureClass(codes)
+	}
+	return found
+}
+
+func claudeSearchFailureClass(codes []string) domain.FailureClass {
+	if slices.Contains(codes, "too_many_requests") {
+		return domain.FailRateLimited
+	}
+	if slices.Contains(codes, "unavailable") {
+		return domain.FailUnavailable
+	}
+	return ""
 }
 
 // claudeThinkingFields is what a Messages API request carries for cfg

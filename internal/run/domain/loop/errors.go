@@ -22,4 +22,7 @@ var (
 	ErrUnknownToolCall = errors.New("loop: unknown tool call")
 	// ErrClaimWithOpenCalls: inputs may only be claimed with no open call.
 	ErrClaimWithOpenCalls = errors.New("loop: claim with open calls")
+	// ErrMissingToolSnapshot: a ToolRef in the active epoch or delta has no
+	// matching ToolSnapshot in the CAS map supplied to CompileContext.
+	ErrMissingToolSnapshot = errors.New("loop: missing tool snapshot")
 )

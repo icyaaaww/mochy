@@ -21,7 +21,7 @@ func (c *client) configureTwo(a, b *fakeoai.Server) (preset, first, second strin
 		ID      string `json:"id"`
 		Version int    `json:"version"`
 	}
-	c.call(http.MethodPost, "/catalog", map[string]any{
+	c.call(http.MethodPost, "/api/catalog", map[string]any{
 		"name": "Fake", "capabilities": map[string]any{
 			"in": []string{"text"}, "out": []string{"text"}, "context_window": 128000, "max_output": 8192,
 		},
@@ -33,11 +33,11 @@ func (c *client) configureTwo(a, b *fakeoai.Server) (preset, first, second strin
 		var created struct {
 			ID string `json:"id"`
 		}
-		c.call(http.MethodPost, "/channels", map[string]any{
+		c.call(http.MethodPost, "/api/channels", map[string]any{
 			"name": ch.name, "base_url": ch.up.URL(), "format": "openai",
 			"location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "sk-" + ch.name},
 		}, http.StatusCreated, &created)
-		c.call(http.MethodPost, "/catalog/"+m.ID+"/bind", map[string]any{
+		c.call(http.MethodPost, "/api/catalog/"+m.ID+"/bind", map[string]any{
 			"version": m.Version, "channel": created.ID, "upstream": upstreamModel,
 		}, http.StatusOK, &m)
 		if i == 0 {
@@ -49,7 +49,7 @@ func (c *client) configureTwo(a, b *fakeoai.Server) (preset, first, second strin
 	var p struct {
 		ID string `json:"id"`
 	}
-	c.call(http.MethodPost, "/agents", map[string]any{"id": "e2e",
+	c.call(http.MethodPost, "/api/agents", map[string]any{"id": "e2e",
 		"spec": map[string]any{"name": "e2e", "instructions": "You are a test agent.", "model": m.ID,
 			"mode": "chat", "tool_groups": []string{}, "skills": []string{}},
 	}, http.StatusCreated, &p)

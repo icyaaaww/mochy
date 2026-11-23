@@ -1,6 +1,7 @@
 import { ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { debounce } from '@/shared/lib/debounce'
+import { findModelByRef } from '@/shared/lib/modelRef'
 import {
   fetchModels,
   createModel,
@@ -15,7 +16,7 @@ import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 
 // Bump when the cached CatalogModel shape changes, so stale-schema entries written
 // by older code are discarded instead of seeding partial objects into the UI.
-export const MODEL_CATALOG_CACHE_VERSION = 2
+export const MODEL_CATALOG_CACHE_VERSION = 3
 
 export const useModelCatalogStore = defineStore('modelCatalog', () => {
   // Stale-while-revalidate: seed from last-known catalog so the UI renders
@@ -87,8 +88,10 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
       thinkingLevels?: string[] | null
     }
   ): Promise<CatalogModel> => {
-    if (!models.value.some((m) => m.id === id)) throw new Error('模型不存在')
-    const updated = await apiUpdateModel(id, {
+    const model = models.value.find((m) => m.id === id)
+    if (!model) throw new Error('模型不存在')
+    const updated = await apiUpdateModel(model.catalogId ?? id, {
+      ...(model.version !== undefined ? { version: model.version } : {}),
       name: updates.name,
       description: updates.description,
       provider_priority_enabled: updates.providerPriorityEnabled,
@@ -115,15 +118,22 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     model.providerPriorityEnabled = enabled
     model.providerPriority = priority ?? undefined
     // The server's copy is not written back: a later drag may already stand locally.
+    // Only the new version is chained forward so consecutive drags pass CAS.
     const fields = { providerPriorityEnabled: enabled, providerPriority: priority ?? [] }
     const write = (orderWrites.get(id) ?? Promise.resolve())
       .catch(() => undefined)
-      .then(() =>
-        apiUpdateModel(id, {
+      .then(() => {
+        const current = models.value.find((m) => m.id === id)
+        return apiUpdateModel(current?.catalogId ?? id, {
+          ...(current?.version !== undefined ? { version: current.version } : {}),
           provider_priority_enabled: fields.providerPriorityEnabled,
           provider_priority: fields.providerPriority,
         })
-      )
+      })
+      .then((updated) => {
+        const current = models.value.find((m) => m.id === id)
+        if (current && updated?.version !== undefined) current.version = updated.version
+      })
     orderWrites.set(id, write)
     return write.then(
       () => {
@@ -139,7 +149,8 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
 
   // The server keeps the model's channel IDs, unlinked: the caller reads the channels again.
   const removeModel = async (id: string) => {
-    await apiDeleteModel(id)
+    const model = models.value.find((m) => m.id === id)
+    await apiDeleteModel(model?.catalogId ?? id, model?.version)
     models.value = models.value.filter((m) => m.id !== id)
   }
 
@@ -152,11 +163,15 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
       (list) => void (presets.value = list),
       () => void (presetsLoad = null)
     ))
+  const getModelById = (id: string) => findModelByRef(models.value, id)
+
+  /** Resolves either a model key or server catalogId (mdl_...) to its canonical model key. */
+  const resolveModelKey = (id: string | undefined): string | undefined =>
+    id ? (getModelById(id)?.id ?? id) : undefined
+
   /** A model's name: the user's, else the built-in one's, else its ID. */
   const modelName = (id: string) =>
-    models.value.find((m) => m.id === id)?.name ??
-    presets.value.find((m) => m.id === id)?.name ??
-    id
+    getModelById(id)?.name ?? presets.value.find((m) => m.id === id)?.name ?? id
   /**
    * Makes sure a model a channel ID is linked to is in the list. One the site knows joins
    * with its own fields, following its official thinking ladder; any other is named by its ID.
@@ -174,10 +189,6 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
           }
         : { name: id, description: '' }
     )
-  }
-
-  const getModelById = (id: string) => {
-    return models.value.find((m) => m.id === id)
   }
 
   const debouncedReorder = debounce((ids: string[]) => {
@@ -218,6 +229,7 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     modelName,
     adoptModel,
     getModelById,
+    resolveModelKey,
     reorderModel,
     resetToDefaults,
   }

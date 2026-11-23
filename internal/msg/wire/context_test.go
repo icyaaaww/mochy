@@ -1,0 +1,211 @@
+package wire
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/tool"
+)
+
+// TestContextNodesWriteKindNodeV1AndRollbackCompatible verifies the rollback
+// contract: ContextEpoch and ContextDelta are encoded as optional fields on
+// KindNode v1 (RoleInjection) so the previous release's decoder ignores them
+// without error while preserving Role, Origin, Parts, and empty Notices.
+func TestContextNodesWriteKindNodeV1AndRollbackCompatible(t *testing.T) {
+	// legacyNode mirrors the pre-context-epoch Node wire shape (no ContextEpoch
+	// or ContextDelta fields). Standard json.Unmarshal must accept encoded nodes.
+	type legacyNode struct {
+		ID           kernel.NodeID     `json:"id"`
+		Role         Role              `json:"role"`
+		Parts        Parts             `json:"parts,omitempty"`
+		Origin       Origin            `json:"origin,omitzero"`
+		Annotations  Annotations       `json:"annotations,omitzero"`
+		Extras       Extras            `json:"extras,omitzero"`
+		Notices      []tool.FileNotice `json:"notices,omitempty"`
+		Incomplete   bool              `json:"incomplete,omitempty"`
+		Superseded   bool              `json:"superseded,omitempty"`
+		ClientID     string            `json:"client_id,omitempty"`
+		ContinuesRun bool              `json:"continues_run,omitempty"`
+		Usage        *TokenUsage       `json:"usage,omitempty"`
+		FinishReason string            `json:"finish_reason,omitempty"`
+		ReasoningMs  int64             `json:"reasoning_ms,omitempty"`
+		Timing       ContentTiming     `json:"timing,omitzero"`
+		Display      json.RawMessage   `json:"display,omitempty"`
+	}
+
+	emptyInstr := ""
+	cases := []struct {
+		name string
+		node Node
+	}{
+		{
+			name: "epoch_with_text",
+			node: Node{
+				ID:     "e1",
+				Role:   RoleInjection,
+				Origin: Origin{Run: "r1"},
+				Parts:  Parts{Text{Text: "initial env"}},
+				ContextEpoch: &ContextEpoch{
+					Tools:            []ToolRef{{Name: "Read", Hash: "h1"}},
+					Instructions:     "sys",
+					InstructionsHash: "ih1",
+					Env:              EnvState{CloudSpace: CloudSpaceState{Available: true, SpaceID: "sp1", LastSpaceID: "sp1"}},
+					Reason:           EpochReasonInitial,
+				},
+			},
+		},
+		{
+			name: "epoch_empty_parts",
+			node: Node{
+				ID:     "e2",
+				Role:   RoleInjection,
+				Origin: Origin{Run: "r1"},
+				ContextEpoch: &ContextEpoch{
+					InstructionsHash: "ih0",
+					Reason:           EpochReasonInitial,
+				},
+			},
+		},
+		{
+			name: "epoch_with_recovered_skills",
+			node: Node{
+				ID:     "e3",
+				Role:   RoleInjection,
+				Origin: Origin{Run: "r2"},
+				Parts:  Parts{Text{Text: "recovered skills"}},
+				ContextEpoch: &ContextEpoch{
+					SegmentID:        "b1:12",
+					InstructionsHash: "ih2",
+					Reason:           EpochReasonCompaction,
+					RecoveredSkills: []RecoveredSkill{
+						{Name: "deploy", ContentHash: SkillContentHash("<skill_content name=\"deploy\">\nsteps\n</skill_content>")},
+						{Name: "audit", Truncated: true},
+					},
+				},
+			},
+		},
+		{
+			name: "delta_instructions_only_empty_string",
+			node: Node{
+				ID:     "d1",
+				Role:   RoleInjection,
+				Origin: Origin{Run: "r2"},
+				ContextDelta: &ContextDelta{
+					SetInstructions:  &emptyInstr,
+					InstructionsHash: "ih0",
+					WebMonth:         "November 2026",
+				},
+			},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw, err := Encode(c.node)
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			if raw.Type != (EntryType{Kind: KindNode, Version: 1}) {
+				t.Fatalf("encoded EntryType = %+v, want KindNode v1", raw.Type)
+			}
+
+			// Current release roundtrip preserves all fields, including empty-string SetInstructions pointer.
+			back, err := Upcast(raw)
+			if err != nil {
+				t.Fatalf("Upcast: %v", err)
+			}
+			if !reflect.DeepEqual(back, c.node) {
+				t.Fatalf("roundtrip mismatch:\ngot  %#v\nwant %#v", back, c.node)
+			}
+
+			// Previous release decoder ignores unknown context_epoch / context_delta fields cleanly.
+			var prev legacyNode
+			if err := json.Unmarshal(raw.Body, &prev); err != nil {
+				t.Fatalf("previous-release unmarshal failed: %v", err)
+			}
+			if prev.ID != c.node.ID || prev.Role != RoleInjection || prev.Origin != c.node.Origin {
+				t.Fatalf("legacy decoded header = (%s, %s, %+v), want (%s, %s, %+v)",
+					prev.ID, prev.Role, prev.Origin, c.node.ID, RoleInjection, c.node.Origin)
+			}
+			if len(prev.Notices) != 0 {
+				t.Fatalf("legacy decoded Notices = %+v, want empty", prev.Notices)
+			}
+			if !reflect.DeepEqual(prev.Parts, c.node.Parts) {
+				t.Fatalf("legacy decoded Parts = %#v, want %#v", prev.Parts, c.node.Parts)
+			}
+		})
+	}
+}
+
+func TestToolSnapshotJSONRoundTrip(t *testing.T) {
+	cases := []struct {
+		name string
+		snap ToolSnapshot
+	}{
+		{
+			name: "with_params",
+			snap: ToolSnapshot{
+				Hash:          "deadbeef",
+				Name:          "Read",
+				Desc:          "Read a file",
+				ParamsJSON:    json.RawMessage(`{"additionalProperties":false,"properties":{"path":{"type":"string"}},"required":["path"],"type":"object"}`),
+				CompatVersion: 1,
+			},
+		},
+		{
+			name: "no_params",
+			snap: ToolSnapshot{
+				Hash:          "cafebabe",
+				Name:          "Ping",
+				Desc:          "No arguments",
+				CompatVersion: 2,
+			},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b, err := json.Marshal(c.snap)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			var got ToolSnapshot
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			if !reflect.DeepEqual(got, c.snap) {
+				t.Fatalf("roundtrip = %#v, want %#v", got, c.snap)
+			}
+		})
+	}
+}
+
+func TestNodeInstructionsHashAndWebMonthSanitize(t *testing.T) {
+	empty := ""
+	next := "be concise"
+	if h, ok := (Node{Role: RoleInjection, ContextEpoch: &ContextEpoch{Instructions: ""}}).InstructionsHash(); !ok || h != InstructionsHash("") {
+		t.Fatalf("empty epoch InstructionsHash = (%q, %v), want (%q, true)", h, ok, InstructionsHash(""))
+	}
+	if h, ok := (Node{Role: RoleInjection, ContextDelta: &ContextDelta{SetInstructions: &empty}}).InstructionsHash(); !ok || h != InstructionsHash("") {
+		t.Fatalf("empty SetInstructions delta = (%q, %v), want (%q, true)", h, ok, InstructionsHash(""))
+	}
+	if h, ok := (Node{Role: RoleInjection, ContextDelta: &ContextDelta{SetInstructions: &next, InstructionsHash: "pinned"}}).InstructionsHash(); !ok || h != "pinned" {
+		t.Fatalf("pinned SetInstructions delta = (%q, %v), want (pinned, true)", h, ok)
+	}
+	if h, ok := (Node{Role: RoleInjection, ContextDelta: &ContextDelta{InstructionsHash: "stray"}}).InstructionsHash(); ok || h != "" {
+		t.Fatalf("delta without SetInstructions = (%q, %v), want (\"\", false)", h, ok)
+	}
+	if h, ok := (Node{Role: RoleInjection, Superseded: true, ContextEpoch: &ContextEpoch{Instructions: "old"}}).InstructionsHash(); ok || h != "" {
+		t.Fatalf("superseded epoch = (%q, %v), want (\"\", false)", h, ok)
+	}
+	clean := Sanitized(Node{
+		ID:           "d1",
+		Role:         RoleInjection,
+		ContextDelta: &ContextDelta{WebMonth: "Nov\x00 2026"},
+	})
+	if clean.ContextDelta.WebMonth != "Nov\uFFFD 2026" {
+		t.Fatalf("sanitized WebMonth = %q", clean.ContextDelta.WebMonth)
+	}
+}

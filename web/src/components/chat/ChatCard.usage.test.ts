@@ -4,6 +4,7 @@ import { ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
+import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
 import type { Message } from '@/features/chat/types'
 import { summarizeUsage, type TokenUsage } from '@/features/chat/usage'
 
@@ -106,37 +107,24 @@ describe('ChatCard usage: the line beside the timer', () => {
   it('reads the same numbers from history as from the live stream', () => {
     const history = mapSessionMessages(
       [
-        { id: 1, role: 'user', content: 'q' },
-        {
-          id: 2,
+        nativeRow({ no: 1, role: 'user', text: 'q' }),
+        nativeRow({
+          no: 2,
           role: 'assistant',
-          content: '',
-          tool_calls: [
-            { id: 'a', function: { name: 'Read', arguments: '{}' } },
-            { id: 'b', function: { name: 'Read', arguments: '{}' } },
+          parts: [
+            { t: 'tool_call', call: 'a', name: 'Read', args: '{}' },
+            { t: 'tool_call', call: 'b', name: 'Read', args: '{}' },
           ],
-          response_meta: {
-            usage: {
-              prompt_tokens: 20_000,
-              completion_tokens: 50,
-              prompt_token_details: { cached_tokens: 0 },
-            },
-          },
-        },
-        { role: 'tool', content: 'x', tool_call_id: 'a' },
-        { role: 'tool', content: 'y', tool_call_id: 'b' },
-        {
-          id: 3,
+          usage: { input: 20_000, output: 50, cache_read: 0 },
+        }),
+        nativeToolResultRow('a', 'x'),
+        nativeToolResultRow('b', 'y'),
+        nativeRow({
+          no: 3,
           role: 'assistant',
-          content: 'done',
-          response_meta: {
-            usage: {
-              prompt_tokens: 29_920,
-              completion_tokens: 80,
-              prompt_token_details: { cached_tokens: 20_000 },
-            },
-          },
-        },
+          text: 'done',
+          usage: { input: 29_920, output: 80, cache_read: 20_000 },
+        }),
       ],
       CONV
     )
