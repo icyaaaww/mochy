@@ -160,4 +160,40 @@ describe('RunTrouble slow-TTFT and timeout titles', () => {
     expect(title(w)).toContain('电脑连接中断后已恢复')
     expect(actionButtons(w)).toEqual([])
   })
+
+  it('keeps prior probe errors folded during an overlaid slow-TTFT wait after switching channels', async () => {
+    const w = mountLine({
+      state: 'switched',
+      from: 'A',
+      channel: 'B',
+      channelId: 'pb',
+      slowTtftSec: 20,
+      switchable: true,
+      attempts: [{ at: 1_700_000_000_000, channel: 'A', error: '上游 503' }],
+    })
+
+    expect(title(w)).toBe('等待首字响应较慢（已超过 20s）')
+    expect(actionButtons(w)).toEqual(['立即切换至下一渠道', '指定渠道'])
+    const toggle = w.get('button[aria-expanded]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    // Error details stay inside the closed (inert) fold until the user expands them.
+    const visibleErrors = w
+      .findAll('[data-run-trouble] span')
+      .filter((el) => el.text().includes('上游 503') && !el.element.closest('[inert]'))
+    expect(visibleErrors).toEqual([])
+
+    await w.setProps({
+      trouble: {
+        state: 'switched',
+        from: 'A',
+        channel: 'B',
+        channelId: 'pb',
+        attempts: [{ at: 1_700_000_000_000, channel: 'A', error: '上游 503' }],
+      },
+    })
+    await flushPromises()
+    expect(title(w)).toContain('已从 A 切换到 B')
+    expect(actionButtons(w)).toEqual([])
+    expect(w.get('button[aria-expanded]').attributes('aria-expanded')).toBe('false')
+  })
 })

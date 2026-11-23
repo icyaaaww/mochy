@@ -64,13 +64,26 @@ func (c *call) next(ctx context.Context, streaming bool) (domain.Candidate, erro
 		if d.Verdict == domain.Retry {
 			delay = c.delay(in.Policy, n)
 		}
+		var err error
 		if streaming {
-			return leaf, c.waitInnerStreaming(ctx, pub, in, delay)
+			err = c.waitInnerStreaming(ctx, pub, in, delay)
+		} else if d.Verdict == domain.Retry {
+			err = c.wait(ctx, pub.Key, delay)
+		} else if c.skip.take(pub.Key) {
+			err = errSkipped
 		}
-		if d.Verdict == domain.Retry {
-			return leaf, c.wait(ctx, pub.Key, delay)
+		if err == nil {
+			c.mu.Lock()
+			c.lastInfra = false
+			c.mu.Unlock()
+			return leaf, nil
 		}
-		return leaf, nil
+		// A skip or timeout between sources interrupts the transition, not the
+		// untouched next source.
+		if d.Verdict == domain.Switch {
+			return domain.Candidate{}, err
+		}
+		return leaf, err
 	}
 	c.mu.Unlock()
 	pub, err := c.nextOuter(ctx)
@@ -110,7 +123,11 @@ func (c *call) judgeSource(leaf domain.Candidate, f domain.Failure, now time.Tim
 	}
 	c.innerPending = d.Verdict == domain.Retry || d.Verdict == domain.Switch
 	c.innerDecision = d
+	if d.Verdict == domain.Retry {
+		c.lastInfra = f.Infra
+	}
 	if d.Verdict == domain.Switch {
+		c.lastInfra = false
 		in.At = next
 		in.Enter(now)
 		state := c.stateLocked()

@@ -117,12 +117,12 @@ describe('createAgUiStreamHandler', () => {
     })
 
     const list = getList(messagesMap, 'conv-1')
-    expect(list.map((m) => m.id.split('-')[0])).toEqual(['r1', 'r1:tc:call', 'stream'])
+    expect(list.map((m) => m.id.split('-')[0])).toEqual(['r1', 'r1:tc:call'])
     expect(list[0]).toMatchObject({ content: '先看一下目录。', status: 'sent' })
     expect(list[0]!.retryHint).toBeUndefined()
-    expect(list[2]).toMatchObject({ retryHint: '连接中断，正在重试', status: 'streaming' })
+    expect(list[1]).toMatchObject({ retryHint: '连接中断，正在重试' })
 
-    // The next round opens in the row that waited below the tools.
+    // The next round opens below the tools without overwriting r1.
     handler.handleEvent({ type: 'TEXT_MESSAGE_START', messageId: 'r2', role: 'assistant' })
     handler.handleEvent({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'r2', delta: '好了' })
     const after = getList(messagesMap, 'conv-1')
@@ -912,7 +912,6 @@ describe('createAgUiStreamHandler', () => {
         channel: 'B',
         channelId: 'pb',
         from: 'A',
-        above: true,
         attempts: [
           { at: T0, channel: 'A', error: '错误 1' },
           { at: T0 + 1000, channel: 'A', error: '错误 末次' },

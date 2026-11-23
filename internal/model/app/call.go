@@ -47,6 +47,7 @@ type call struct {
 	domain.RouteCursor
 	lastErr           error
 	lastPath          domain.FallbackReason // the current candidate's last non-skipped path failure reason
+	lastInfra         bool                  // the retry backoff currently under way follows a deployment storage failure
 	logicalID         string
 	sequence          int
 	inner             *domain.RouteCursor
@@ -136,11 +137,12 @@ func (c *call) place(s *domain.RouteState) (domain.Start, error) {
 }
 
 // Entering a new public candidate also clears its last user-facing error and
-// path-failure memory.
+// path/infra failure memory.
 func (c *call) enter(now time.Time) {
 	c.RouteCursor.Enter(now)
 	c.lastErr = nil
 	c.lastPath = ""
+	c.lastInfra = false
 	c.slowNotified = false
 }
 
@@ -154,7 +156,13 @@ func (c *call) nextOuter(ctx context.Context) (domain.Candidate, error) {
 		cand, wait := c.Candidates[c.At], c.Calls > 0
 		c.mu.Unlock()
 		if wait {
-			return cand, c.before(ctx, cand)
+			err := c.before(ctx, cand)
+			if err == nil {
+				c.mu.Lock()
+				c.lastInfra = false
+				c.mu.Unlock()
+			}
+			return cand, err
 		}
 		return cand, nil
 	}
@@ -214,11 +222,14 @@ func (c *call) reload(ctx context.Context) error {
 
 // before announces a retry on cand and waits out its backoff; a switch the
 // user asks for from this channel during the wait ends it with errSkipped.
+// Ordinary retries during silent suspect probing skip the retry notice so
+// the client does not flash transient errors before moving on.
 func (c *call) before(ctx context.Context, cand domain.Candidate) error {
 	c.mu.Lock()
 	phase := ""
 	reason := RetryRequestFailed
 	delay := c.delay(c.Policy, c.Calls)
+	silent := c.Probing && !c.machineRetry
 	if c.machineRetry {
 		reason = RetryMachineDisconnected
 		phase = "waiting"
@@ -229,7 +240,9 @@ func (c *call) before(ctx context.Context, cand domain.Candidate) error {
 	r := Retry{Reason: reason, Phase: phase, Attempt: c.Calls, MaxRetries: c.Budget, Channel: cand.Ref(),
 		Switchable: c.switchableLocked(), Err: c.lastErr, Delay: delay}
 	c.mu.Unlock()
-	c.notifyRetry(r)
+	if !silent {
+		c.notifyRetry(r)
+	}
 	if phase != "" {
 		c.notifyRetry(Retry{Reason: RetryMachineDisconnected, Phase: "retrying", Attempt: r.Attempt,
 			MaxRetries: r.MaxRetries, Channel: r.Channel, Switchable: r.Switchable, Err: r.Err})
@@ -315,6 +328,7 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 			f = domain.Failure{Class: domain.FailUnavailable}
 		}
 	}
+	var skippedLeaf *domain.Candidate
 	if c.inner != nil {
 		if !f.Skipped && !f.SlowTTFT && !f.HardTimeout && f.Setup != domain.ReasonCreditsExhausted {
 			slog.WarnContext(ctx, "model source failed", "source", cand.Channel, "upstream", cand.Upstream, "err", err)
@@ -332,6 +346,9 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 			if !f.Infra && !f.Local && f.Class != domain.FailContextOverflow {
 				f = domain.Failure{Class: domain.FailUnavailable}
 			}
+		} else if f.Skipped && cand.Channel != "" && cand.Channel != public.Channel {
+			leaf := cand
+			skippedLeaf = &leaf
 		}
 		if f.SlowTTFT || f.HardTimeout {
 			if ce, ok := errors.AsType[*CallError](err); ok {
@@ -352,18 +369,20 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 		if c.lastErr != nil {
 			err = c.lastErr
 		}
-		if c.skip.target() != "" {
-			f.Path = ""
-		} else if f.Path == "" {
+		if f.Path == "" {
 			f.Path = c.lastPath
+		}
+		if !f.Infra {
+			f.Infra = c.lastInfra
 		}
 	default:
 		c.lastErr = err
 		c.lastPath = f.Path
+		c.lastInfra = f.Infra
 		slog.WarnContext(ctx, "model call failed", "channel", cand.Channel, "upstream", cand.Upstream, "err", err)
 	}
 	// A failed path takes every channel sent from it along: the next one
-	// is sent from elsewhere.
+	// is sent from elsewhere (destLocked/advanceLocked still honor an explicit target).
 	var path map[string]bool
 	if f.Path != "" {
 		path = domain.SentFrom(c.Candidates, cand.Location)
@@ -379,7 +398,10 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 		c.media.refuse(cand.Channel)
 	}
 	giveUp := d.Verdict == domain.Switch || d.Verdict == domain.Stop
-	if d.Path {
+	if giveUp && d.Blame && skippedLeaf != nil {
+		c.Failures[skippedLeaf.HealthKey()] = now
+	}
+	if d.Path && !user {
 		maps.Copy(c.Spent, path)
 	}
 	var save *domain.RouteState
@@ -399,6 +421,9 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 	c.mu.Unlock()
 	if giveUp && d.Blame {
 		c.markFailed(ctx, cand, now)
+		if skippedLeaf != nil {
+			c.markFailed(ctx, *skippedLeaf, now)
+		}
 	}
 	if save != nil {
 		c.saveRoute(ctx, *save)
@@ -494,6 +519,7 @@ func (c *call) served(ctx context.Context, cand domain.Candidate, attemptStart t
 	mark, cleared := c.RouteCursor.Served()
 	c.lastErr = nil
 	c.lastPath = ""
+	c.lastInfra = false
 	c.skip.take("")
 	recovered := c.machineRecovering
 	c.machineRecovering = false

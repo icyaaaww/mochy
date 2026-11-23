@@ -68,6 +68,7 @@ import {
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { switchChannel } from '@/shared/api/chatApi'
 import { RUN_TROUBLE } from './runTrouble'
+import { isActiveTrouble, keepsWaitingDots } from '@/features/chat/composables/runTroubleState'
 import { fetchModelRoute } from '@/features/provider/api/modelApi'
 import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
 import { storeToRefs } from 'pinia'
@@ -156,10 +157,11 @@ const { resolveModelKey } = useModelCatalogStore()
 const runTiming = computed(() =>
   props.conversationId ? (chatStore.runTiming(props.conversationId) ?? null) : null
 )
-const retryHint = computed(() => {
-  if (!isGenerating.value) return ''
-  return [...props.messages].reverse().find((message) => message.retryHint)?.retryHint ?? ''
+const retryHintMessage = computed(() => {
+  if (!isGenerating.value) return undefined
+  return [...props.messages].reverse().find((message) => message.retryHint)
 })
+const retryHint = computed(() => retryHintMessage.value?.retryHint ?? '')
 // The last message on the branch, which a continue goes on from.
 const branchTail = computed(() => props.messages.findLast((message) => !message.hidden))
 // What a reply's trouble line asks for: switch now (to the next channel or the
@@ -182,7 +184,7 @@ provide(RUN_TROUBLE, {
   },
   actionable: (message) => {
     const state = message.trouble?.state
-    if (state === 'retrying') return isGenerating.value && !!sessionId.value
+    if (isActiveTrouble(message.trouble)) return isGenerating.value && !!sessionId.value
     const tail = branchTail.value
     return (
       state === 'stopped' &&
@@ -1068,9 +1070,14 @@ const stallSnap = computed(
 // Never shown while the reader is asked something or the dock says why it waits
 // (retry, compaction). Arriving while they show, that is the run's next output:
 // they leave like for any other.
-const stallBlocked = computed(
-  () => !!retryHint.value || runTiming.value?.phase === 'compacting' || awaitingUser.value
-)
+const stallBlocked = computed(() => {
+  const hint = retryHintMessage.value
+  return (
+    (!!hint && !keepsWaitingDots(hint)) ||
+    runTiming.value?.phase === 'compacting' ||
+    awaitingUser.value
+  )
+})
 const stallArmed = computed(
   () => props.isStreaming === true && !stallSnap.value && !stallBlocked.value
 )

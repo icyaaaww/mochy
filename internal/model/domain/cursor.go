@@ -14,9 +14,14 @@ type RouteCursor struct {
 	Policy         RetryPolicy
 	observed       time.Time
 	Budget         int
+	// Probing reports that the current candidate is under fixed silent
+	// suspect probing (marked within SuspectWindow, a healthy unspent
+	// alternative remains, and not explicitly chosen by the user).
+	Probing bool
 }
 
-// Enter freezes the retry budget and the failure this candidate can clear.
+// Enter freezes the retry budget, silent-probe mode and the failure this
+// candidate can clear.
 func (c *RouteCursor) Enter(now time.Time) {
 	suspect := func(cd Candidate) bool {
 		at, ok := c.Failures[cd.HealthKey()]
@@ -31,7 +36,8 @@ func (c *RouteCursor) Enter(now time.Time) {
 	if suspect(cd) {
 		c.observed = c.Failures[cd.HealthKey()]
 	}
-	c.Budget = c.Policy.Budget(!c.observed.IsZero(), healthy, c.Chosen)
+	c.Probing = !c.observed.IsZero() && healthy && !c.Chosen
+	c.Budget = c.Policy.Budget(c.Probing)
 	c.Calls = 0
 }
 
@@ -57,6 +63,6 @@ func (c *RouteCursor) Served() (time.Time, bool) {
 		delete(c.Failures, c.Candidates[c.At].HealthKey())
 	}
 	clear(c.Spent)
-	c.observed, c.Calls, c.Budget = time.Time{}, 0, c.Policy.MaxRetries
+	c.observed, c.Calls, c.Budget, c.Probing = time.Time{}, 0, c.Policy.MaxRetries, false
 	return mark, changed
 }

@@ -412,6 +412,58 @@ func TestUntargetedSwitchDuringPathFailureSkipsMachineSiblings(t *testing.T) {
 			if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") || fallbacks[0].Reason != domain.ReasonSkipped {
 				t.Fatalf("fallbacks = %+v", fallbacks)
 			}
+			if marks := e.states.markLog(); len(marks) != 0 {
+				t.Fatalf("path-failure explicit switch must not blame channel: marks = %v", marks)
+			}
+		})
+	})
+
+	t.Run("explicit target on same machine leaves untouched siblings available", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b", "c")
+			e.onMachine("m1", "a", "b", "c")
+			lost := &egress.Error{Kind: egress.KindInterrupted, MaybeSent: true, Reason: egress.ReasonExecutorLost}
+			e.sender.script["a"] = []reply{{sendErr: lost}, {hang: true}}
+			e.sender.script["b"] = failing(domain.MaxRetries+1, 503, overloaded)
+			e.sender.hung = make(chan string, 1)
+			var log noticeLog
+			e.spec.Notices = &log
+			b, err := e.router.Bind(t.Context(), e.spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Release()
+			type result struct {
+				reply string
+				err   error
+			}
+			done := make(chan result, 1)
+			go func() {
+				switches := 0
+				reply, err := agentRun(t, b, true, &switches)
+				done <- result{reply: reply, err: err}
+			}()
+			if ch := <-e.sender.hung; ch != "a" {
+				t.Fatalf("hung on %q, want a", ch)
+			}
+			if err := e.router.SwitchNow(t.Context(), owner, e.spec.Branch, e.spec.Model, "a", "b"); err != nil {
+				t.Fatal(err)
+			}
+			res := <-done
+			_, fallbacks := log.snapshot()
+			if res.err != nil || res.reply != "ok" {
+				t.Fatalf("err=%v reply=%q sent=%v", res.err, res.reply, e.sender.channels())
+			}
+			if e.sender.count("a") != 2 || e.sender.count("b") != domain.MaxRetries+1 || e.sender.count("c") != 1 {
+				t.Fatalf("sent = %v", e.sender.channels())
+			}
+			if len(fallbacks) != 2 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") || fallbacks[0].Reason != domain.ReasonSkipped ||
+				fallbacks[1].From != ref("b") || fallbacks[1].To != ref("c") || fallbacks[1].Reason != domain.ReasonRetriesExhausted {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed b|up-b"}) {
+				t.Fatalf("health marks = %v, want only b blamed", marks)
+			}
 		})
 	})
 

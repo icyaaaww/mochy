@@ -829,3 +829,110 @@ func TestStickyAggregatePreClaimAndReloadPreserveServedAt(t *testing.T) {
 		}
 	})
 }
+
+func TestSilentSuspectProbeSuppressesRetryNotices(t *testing.T) {
+	t.Run("manual skip marks suspect and next run probes silently before switching", func(t *testing.T) {
+		e := newBindEnv(t, "a", "b")
+		e.sender.hung = make(chan string, 1)
+		e.sender.script["a"] = []reply{{hang: true}}
+		go func() {
+			<-e.sender.hung
+			if err := e.router.SwitchNow(context.Background(), owner, e.spec.Branch, e.spec.Model, "a", ""); err != nil {
+				t.Error(err)
+			}
+		}()
+		if reply, err := e.run(t, nil, true); err != nil || reply != "ok" {
+			t.Fatalf("run 1: reply=%q err=%v", reply, err)
+		}
+		if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed " + hk("a")}) {
+			t.Fatalf("run 1 marks = %v, want [failed %s]", marks, hk("a"))
+		}
+
+		// New run past sticky TTL: probes suspect a twice with 0 run_retry notices, then switches to b.
+		e.states.routes = map[kernel.BranchID]domain.RouteState{}
+		e.spec.Run, e.spec.Admit = "run-2", "k2"
+		e.sender.sent = nil
+		e.sender.script["a"] = failing(5, 503, overloaded)
+		var log noticeLog
+		if reply, err := e.run(t, &log, true); err != nil || reply != "ok" {
+			t.Fatalf("run 2: reply=%q err=%v", reply, err)
+		}
+		retries, fallbacks := log.snapshot()
+		if len(retries) != 0 {
+			t.Fatalf("silent probe emitted retries: %+v", retries)
+		}
+		if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") ||
+			fallbacks[0].Reason != domain.ReasonRetriesExhausted || fallbacks[0].Err == nil {
+			t.Fatalf("fallbacks = %+v", fallbacks)
+		}
+		if e.sender.count("a") != 2 || e.sender.count("b") != 1 {
+			t.Fatalf("counts a=%d b=%d, want 2/1", e.sender.count("a"), e.sender.count("b"))
+		}
+	})
+
+	t.Run("silent probe recovering on second attempt emits no notices and clears suspect", func(t *testing.T) {
+		e := newBindEnv(t, "a", "b")
+		e.states.failures[hk("a")] = time.Now()
+		e.sender.script["a"] = failing(1, 503, overloaded)
+		var log noticeLog
+		if reply, err := e.run(t, &log, true); err != nil || reply != "ok" {
+			t.Fatalf("reply=%q err=%v", reply, err)
+		}
+		retries, fallbacks := log.snapshot()
+		if len(retries) != 0 || len(fallbacks) != 0 {
+			t.Fatalf("retries=%+v fallbacks=%+v, want none", retries, fallbacks)
+		}
+		if e.sender.count("a") != 2 || e.sender.count("b") != 0 {
+			t.Fatalf("counts a=%d b=%d, want 2/0", e.sender.count("a"), e.sender.count("b"))
+		}
+		if _, stillSuspect := e.states.failing()[hk("a")]; stillSuspect {
+			t.Fatalf("suspect mark was not cleared: %v", e.states.failing())
+		}
+	})
+
+	t.Run("no healthy alternative or user-chosen channel still emits normal retries", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			chans  []domain.ChannelID
+			chosen bool
+		}{
+			{"only channel suspect", []domain.ChannelID{"a"}, false},
+			{"explicitly chosen suspect", []domain.ChannelID{"a", "b"}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e := newBindEnv(t, tc.chans...)
+				e.states.failures[hk("a")] = time.Now()
+				if tc.chosen {
+					e.spec.Admit = "k1"
+					e.states.routes["b1"] = *(&domain.RouteState{Model: "m1", Run: "run-0", Channel: ref("b")}).Switched("k1", "a")
+				}
+				e.sender.script["a"] = failing(2, 503, overloaded)
+				var log noticeLog
+				if reply, err := e.run(t, &log, true); err != nil || reply != "ok" {
+					t.Fatalf("reply=%q err=%v", reply, err)
+				}
+				retries, _ := log.snapshot()
+				if len(retries) != 2 {
+					t.Fatalf("retries = %d, want 2 visible retries", len(retries))
+				}
+			})
+		}
+	})
+
+	t.Run("manual mode suspect probe suppresses retry notice then stops with channel_failed", func(t *testing.T) {
+		e := newBindEnv(t, "a", "b")
+		e.manual()
+		e.states.failures[hk("a")] = time.Now()
+		e.sender.script["a"] = failing(5, 503, overloaded)
+		var log noticeLog
+		_, err := e.run(t, &log, true)
+		var ce *CallError
+		if !errors.As(err, &ce) || ce.Stop == nil || ce.Stop.Kind != domain.StopChannelFailed {
+			t.Fatalf("err = %v, want StopChannelFailed", err)
+		}
+		retries, fallbacks := log.snapshot()
+		if len(retries) != 0 || len(fallbacks) != 0 || e.sender.count("a") != 2 {
+			t.Fatalf("retries=%+v fallbacks=%+v calls=%d", retries, fallbacks, e.sender.count("a"))
+		}
+	})
+}

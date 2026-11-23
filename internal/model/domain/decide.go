@@ -109,9 +109,10 @@ type Decision struct {
 	// Inline: the retry sends the call's images inline, the upstream could
 	// not fetch their links.
 	Inline bool
-	// Blame: the channel's retries were spent on its own failures, which
-	// makes it suspect for SuspectWindow. A skip is the user's word; a
-	// failed path is not the channel's.
+	// Blame: the channel should be marked suspect for SuspectWindow (either
+	// its retries were spent on its own failures, or the user manually
+	// skipped it). Failed paths, deployment infra errors, and automatic
+	// slow-TTFT switches are not blamed on the channel.
 	Blame bool
 	// Path: giving the channel up gives up every channel sent from the
 	// same place with it (SentFrom).
@@ -145,7 +146,7 @@ func Decide(f Failure, c Chain) Decision {
 		return Decision{Verdict: End}
 	}
 	path := f.Path != ""
-	d := Decision{Verdict: Switch, Blame: !f.Skipped && !path && !f.SlowTTFT, Path: path, Reason: ReasonRetriesExhausted}
+	d := Decision{Verdict: Switch, Blame: !path && !f.Infra && (f.Skipped || !f.SlowTTFT), Path: path, Reason: ReasonRetriesExhausted}
 	switch {
 	case f.Skipped:
 		d.Reason = ReasonSkipped

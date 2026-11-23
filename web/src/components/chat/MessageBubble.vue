@@ -16,6 +16,7 @@ import { Lightbulb, ChevronLeft, ChevronRight, ChevronDown, ChevronUp } from '@/
 import ModelAvatar from './ModelAvatar.vue'
 import RunTrouble from './RunTrouble.vue'
 import { RUN_TROUBLE } from './runTrouble'
+import { keepsWaitingDots } from '@/features/chat/composables/runTroubleState'
 import { MdPreview } from 'md-editor-v3'
 import { markdownIcons } from '@/shared/icons/markdownIcons'
 import 'md-editor-v3/lib/preview.css'
@@ -1242,8 +1243,7 @@ watch(
     >
       <div
         v-if="
-          !isUser &&
-          (hasBubbleContent || (isWaitingForFirstToken && !message.trouble && !message.retryHint))
+          !isUser && (hasBubbleContent || (isWaitingForFirstToken && keepsWaitingDots(message)))
         "
         ref="bubbleRef"
         v-bind="isWaitingForFirstToken ? {} : surfaceAttrs('assistant')"

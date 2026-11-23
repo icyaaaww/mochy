@@ -241,13 +241,14 @@ func TestGroupRetryRecordsSourceBeforeSendAndRefreshesHealth(t *testing.T) {
 	if n != 7 || st.Inner == nil || string(st.Inner.Channel.ID) != keys[0] || len(st.Inner.Failed) != 0 || !e.states.failing()[keys[0]+"|m1"].Equal(newer) {
 		t.Fatalf("served at attempt %d, route %+v, health %v", n, st, e.states.failing())
 	}
-	// Another round on the same bound model reads current health before retrying.
+	// Another round on the same bound model reads current health before retrying:
+	// the suspect source gets fixed 2-request silent probing before switching to b.
 	delete(e.states.failures, keys[1]+"|m1")
 	e.sender.script[keys[0]] = failing(3, 503, "busy")
 	if _, err = agentRun(t, b, false, &switches); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.sender.channels(); !slices.Equal(got, []string{keys[0], keys[0], keys[0], keys[1], keys[1], keys[1], keys[0], keys[0], keys[1]}) {
+	if got := e.sender.channels(); !slices.Equal(got, []string{keys[0], keys[0], keys[0], keys[1], keys[1], keys[1], keys[0], keys[0], keys[0], keys[1]}) {
 		t.Fatalf("round sends = %v", got)
 	}
 }
@@ -308,5 +309,165 @@ func TestSourceIDRequiredBeforeNamespacing(t *testing.T) {
 	_, err := NewSystemChannels([]SystemChannel{{ID: "group", Sources: []SystemChannel{{Format: domain.FormatOpenAI, BaseURL: "https://a.example"}}}}, nil)
 	if err == nil {
 		t.Fatal("empty source ID accepted")
+	}
+}
+
+func TestGroupManualSwitchBlamesPublicAndSourceAndProbesSilently(t *testing.T) {
+	e := newBindEnv(t, "own")
+	list := []SystemListing{{Model: "m1"}}
+	inner := domain.RetryPolicy{MaxRetries: 4, SuspectWindow: time.Hour}
+	outer := domain.RetryPolicy{MaxRetries: 4, SuspectWindow: time.Hour}
+	ch := SystemChannel{ID: "public", Models: list, Retry: &inner}
+	for _, id := range []string{"s1", "s2"} {
+		ch.Sources = append(ch.Sources, SystemChannel{ID: id, Format: domain.FormatOpenAI, BaseURL: "https://" + id + ".example", Key: kernel.NewSecret(id), Models: list})
+	}
+	s, err := NewSystemChannels([]SystemChannel{ch}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := s.entries[0].group.sources.Keys()
+	e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, e.usage.log(), true,
+		WithSystem(s), WithRetryPolicy(outer), noBackoff)
+	e.routes.order = []domain.ChannelID{"managed:public", "own"}
+
+	// Run 1: user skips managed:public while s1 is hanging -> both public and s1 become suspect.
+	e.sender.hung = make(chan string, 1)
+	e.sender.script[keys[0]] = []reply{{hang: true}}
+	go func() {
+		<-e.sender.hung
+		if err := e.router.SwitchNow(context.Background(), owner, e.spec.Branch, e.spec.Model, "managed:public", ""); err != nil {
+			t.Error(err)
+		}
+	}()
+	var log1 noticeLog
+	if reply, err := e.run(t, &log1, true); err != nil || reply != "ok" {
+		t.Fatalf("run 1: reply=%q err=%v", reply, err)
+	}
+	marks := e.states.markLog()
+	if !slices.Contains(marks, "failed managed:public|m1") || !slices.Contains(marks, "failed "+keys[0]+"|m1") {
+		t.Fatalf("run 1 marks = %v, want both public and active source blamed", marks)
+	}
+
+	// Run 2 (new run past sticky TTL): s1 probes silently with 2 requests (not 5),
+	// s2 fails all 5; outer public is also under silent probe (2 passes, 0 run_retry),
+	// then switches to healthy own with provider_fallback only.
+	e.states.routes = map[kernel.BranchID]domain.RouteState{}
+	e.spec.Run, e.spec.Admit = "run-2", "k2"
+	e.sender.sent = nil
+	e.sender.script[keys[0]] = failing(10, 503, "busy")
+	e.sender.script[keys[1]] = failing(10, 503, "busy")
+	var log2 noticeLog
+	if reply, err := e.run(t, &log2, true); err != nil || reply != "ok" {
+		t.Fatalf("run 2: reply=%q err=%v", reply, err)
+	}
+	retries, fallbacks := log2.snapshot()
+	if len(retries) != 0 {
+		t.Fatalf("silent probe emitted retries: %+v", retries)
+	}
+	if len(fallbacks) != 1 || fallbacks[0].From.ID != "managed:public" || fallbacks[0].To.ID != "own" {
+		t.Fatalf("fallbacks = %+v", fallbacks)
+	}
+	// Pass 1: s1 (suspect -> 2), s2 (healthy -> 5). Pass 2: both suspect (no healthy source left -> 5 each).
+	if got0, got1, gotOwn := e.sender.count(keys[0]), e.sender.count(keys[1]), e.sender.count("own"); got0 != 7 || got1 != 10 || gotOwn != 1 {
+		t.Fatalf("run 2 counts s1=%d s2=%d own=%d, want 7/10/1", got0, got1, gotOwn)
+	}
+}
+
+// Skipping an aggregate channel during a usage-store failure backoff on an
+// inner source moves the call on without blaming either the public channel or
+// the inner source.
+func TestGroupSwitchNowDuringInfraBackoffDoesNotBlamePublicOrSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newBindEnv(t, "own")
+		list := []SystemListing{{Model: "m1"}}
+		inner := domain.RetryPolicy{MaxRetries: 2, InitialDelay: time.Hour, MaxDelay: time.Hour, SuspectWindow: time.Hour}
+		outer := domain.RetryPolicy{MaxRetries: 2, SuspectWindow: time.Hour}
+		s, err := NewSystemChannels([]SystemChannel{{ID: "public", Models: list, Retry: &inner, Sources: []SystemChannel{
+			{ID: "s1", Format: domain.FormatOpenAI, BaseURL: "https://s1.example", Key: kernel.NewSecret("s1"), Models: list},
+			{ID: "s2", Format: domain.FormatOpenAI, BaseURL: "https://s2.example", Key: kernel.NewSecret("s2"), Models: list},
+		}}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.usage.beginErr = errors.New("db unavailable")
+		e.usage.beginFailures = 1
+		e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, e.usage.log(), true,
+			WithSystem(s), WithRetryPolicy(outer))
+		e.routes.order = []domain.ChannelID{"managed:public", "own"}
+
+		type result struct {
+			reply string
+			err   error
+		}
+		done := make(chan result, 1)
+		var log noticeLog
+		go func() {
+			reply, err := e.run(t, &log, true)
+			done <- result{reply: reply, err: err}
+		}()
+		synctest.Wait()
+		if err := e.router.SwitchNow(t.Context(), owner, e.spec.Branch, e.spec.Model, "managed:public", ""); err != nil {
+			t.Fatal(err)
+		}
+		res := <-done
+		if res.err != nil || res.reply != "ok" {
+			t.Fatalf("reply=%q err=%v", res.reply, res.err)
+		}
+		if !slices.Equal(e.sender.channels(), []string{"own"}) {
+			t.Fatalf("sent = %v, want [own]", e.sender.channels())
+		}
+		if marks := e.states.markLog(); len(marks) != 0 {
+			t.Fatalf("infra-backoff group switch must not blame public or source: marks = %v", marks)
+		}
+	})
+}
+
+// A manual switch that arrives in the transition after source s1 has been
+// switched to untouched source s2 blames public (and s1 via its own exhaustion)
+// without blaming untouched s2.
+func TestGroupSwitchNowBetweenSourcesDoesNotBlameUntouchedNextSource(t *testing.T) {
+	e := newBindEnv(t, "own")
+	list := []SystemListing{{Model: "m1"}}
+	inner := domain.RetryPolicy{MaxRetries: 0, SuspectWindow: time.Hour}
+	outer := domain.RetryPolicy{MaxRetries: 2, SuspectWindow: time.Hour}
+	s, err := NewSystemChannels([]SystemChannel{{ID: "public", Models: list, Retry: &inner, Sources: []SystemChannel{
+		{ID: "s1", Format: domain.FormatOpenAI, BaseURL: "https://s1.example", Key: kernel.NewSecret("s1"), Models: list},
+		{ID: "s2", Format: domain.FormatOpenAI, BaseURL: "https://s2.example", Key: kernel.NewSecret("s2"), Models: list},
+	}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := s.entries[0].group.sources.Keys()
+	e.sender.script[keys[0]] = failing(1, 503, "busy")
+	e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, e.usage.log(), true,
+		WithSystem(s), WithRetryPolicy(outer), noBackoff)
+	e.routes.order = []domain.ChannelID{"managed:public", "own"}
+
+	switched := false
+	e.states.onSave = func(st domain.RouteState) {
+		if !switched && st.Inner != nil && string(st.Inner.Channel.ID) == keys[1] {
+			switched = true
+			if err := e.router.SwitchNow(context.Background(), owner, e.spec.Branch, e.spec.Model, "managed:public", ""); err != nil {
+				t.Errorf("SwitchNow: %v", err)
+			}
+		}
+	}
+
+	var log noticeLog
+	if reply, err := e.run(t, &log, true); err != nil || reply != "ok" {
+		t.Fatalf("reply=%q err=%v", reply, err)
+	}
+	if !switched {
+		t.Fatal("never hit s1->s2 transition save")
+	}
+	if !slices.Equal(e.sender.channels(), []string{keys[0], "own"}) {
+		t.Fatalf("sent = %v, want [%s own]", e.sender.channels(), keys[0])
+	}
+	marks := e.states.markLog()
+	if !slices.Contains(marks, "failed managed:public|m1") || !slices.Contains(marks, "failed "+keys[0]+"|m1") {
+		t.Fatalf("marks = %v, want public and s1 blamed", marks)
+	}
+	if slices.Contains(marks, "failed "+keys[1]+"|m1") {
+		t.Fatalf("untouched s2 must not be blamed: marks = %v", marks)
 	}
 }

@@ -258,8 +258,8 @@ var failoverPaths = []struct {
 	stream bool
 }{{"stream", true}, {"generate", false}}
 
-// A switch the user asks for while a call hangs ends that call and moves
-// the call on at once; a skip is the user's word, not the channel's fault.
+// A switch the user asks for while a call hangs ends that call, moves
+// the call on at once, and marks the skipped channel suspect.
 func TestSwitchEndsAHungCall(t *testing.T) {
 	for _, path := range failoverPaths {
 		t.Run(path.name, func(t *testing.T) {
@@ -281,8 +281,8 @@ func TestSwitchEndsAHungCall(t *testing.T) {
 			if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonSkipped || fallbacks[0].Err != nil {
 				t.Fatalf("fallbacks %+v", fallbacks)
 			}
-			if got := e.states.markLog(); len(got) != 0 {
-				t.Fatalf("a skip marked health: %v", got)
+			if got := e.states.markLog(); !slices.Equal(got, []string{"failed " + hk("a")}) {
+				t.Fatalf("health = %v, want [failed %s]", got, hk("a"))
 			}
 		})
 	}
@@ -387,7 +387,7 @@ func TestRepeatedSwitchDoesNotCancelTheNewChannel(t *testing.T) {
 // TestSkipFallbackCarriesNoStaleError: a switch-now while the call waits to
 // retry its channel moves it on at once, without waiting out the retries;
 // the move carries no error, the one before it having gone out with its
-// retry, and the channel is not blamed.
+// retry, and the skipped channel is marked suspect.
 func TestSwitchChannelDuringRetries(t *testing.T) {
 	e := newBindEnv(t, "a", "b")
 	e.router.opts.backoff = func(int) time.Duration { return time.Hour }
@@ -405,8 +405,8 @@ func TestSwitchChannelDuringRetries(t *testing.T) {
 	if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonSkipped || fallbacks[0].Err != nil {
 		t.Fatalf("fallbacks %+v", fallbacks)
 	}
-	if got := e.states.markLog(); len(got) != 0 {
-		t.Fatalf("health %v", got)
+	if got := e.states.markLog(); !slices.Equal(got, []string{"failed " + hk("a")}) {
+		t.Fatalf("health = %v, want [failed %s]", got, hk("a"))
 	}
 }
 
@@ -558,4 +558,38 @@ func TestBindStartErrors(t *testing.T) {
 	if _, err := e.router.Bind(context.Background(), e.spec); !errors.As(err, &ce) || ce.FailureKind() != agui.FailureUnknownChannel {
 		t.Fatalf("switch to an unknown provider: %v", err)
 	}
+}
+
+// Skipping during a retry backoff caused by this deployment's own usage-store
+// failure moves the call on without blaming the healthy channel.
+func TestSwitchNowDuringInfraBackoffDoesNotBlameChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newBindEnv(t, "a", "b")
+		e.router.opts.backoff = func(int) time.Duration { return time.Hour }
+		e.usage.beginErr = errors.New("db unavailable")
+		e.usage.beginFailures = 1
+		switched := false
+		log := noticeLog{onRetry: func(Retry) {
+			if !switched {
+				switched = true
+				if err := e.router.SwitchNow(t.Context(), owner, e.spec.Branch, e.spec.Model, "a", ""); err != nil {
+					t.Errorf("SwitchNow: %v", err)
+				}
+			}
+		}}
+		reply, err := e.run(t, &log, true)
+		_, fallbacks := log.snapshot()
+		if err != nil || reply != "ok" {
+			t.Fatalf("err=%v reply=%q", err, reply)
+		}
+		if e.sender.count("a") != 0 || e.sender.count("b") != 1 {
+			t.Fatalf("sent = %v, want [b]", e.sender.channels())
+		}
+		if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") || fallbacks[0].Reason != domain.ReasonSkipped {
+			t.Fatalf("fallbacks = %+v", fallbacks)
+		}
+		if marks := e.states.markLog(); len(marks) != 0 {
+			t.Fatalf("infra-backoff switch must not blame channel: marks = %v", marks)
+		}
+	})
 }

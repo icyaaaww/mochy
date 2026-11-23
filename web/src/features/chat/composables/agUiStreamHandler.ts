@@ -24,7 +24,7 @@ import {
   parseContextStateHash,
 } from './agUiCustomGuards'
 import { hasMessageBody, toolMessageId } from '@/features/chat/messageIdentity'
-import { isInterrupted, supersedeMessage } from '@/features/chat/utils/runContinuation'
+import { supersedeMessage } from '@/features/chat/utils/runContinuation'
 import { parseRunStop } from '@/features/chat/utils/runStop'
 import {
   inboxNoticeToMessage,
@@ -35,12 +35,18 @@ import { isInboxEntry, normalizeInboxEntry } from '@/features/chat/mappers/inbox
 import { parseTokenUsage } from '../usage'
 import { forgetSettledQuestion } from '../questionRecoveryStorage'
 import {
+  findTroubleHome,
+  findTroubleTarget,
   formatRetryHint,
+  isActiveTrouble,
   isProviderFallbackInfo,
   isPureSlowTtft,
+  messageShowsContent,
   nextFallbackTrouble,
   nextRetryTrouble,
+  placeTrouble,
   recoveredTrouble,
+  settleActiveTrouble,
   stoppedTroubleOf,
   type RetryInfo,
 } from './runTroubleState'
@@ -513,29 +519,18 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
   // The row the record is on, and the run's stop as the server said it (run_stopped).
   let troubleRow: Message | undefined
   let runStop: RunStop | undefined
-  // The last row of the reply with something on screen, if any.
-  const troubleHome = (): Message | undefined => {
-    const list = getList() ?? []
-    const shown = (m: Message) => m.role === 'assistant' && !isInterrupted(m) && showsAnything(m)
-    let lastUser = -1
-    list.forEach((m, i) => m.role === 'user' && !m.hidden && (lastUser = i))
-    return list.slice(lastUser + 1).findLast(shown)
-  }
+  const troubleTarget = () => findTroubleTarget(getList() ?? [], activeMsg) ?? ensureSegment('text')
   // The line stays where it happened: under what its row showed by then, or, on a
   // row that showed nothing yet, above what the row goes on to show. A recovery
   // is the same line, where it was.
   const showTrouble = (next: RunTrouble, on?: Message) => {
     const list = getList() ?? []
-    const msg = on ?? troubleHome() ?? activeMsg ?? ensureSegment('text')
-    const { above: _, ...rest } = next
-    const above = next.state === 'recovered' ? next.above : !!msg && !showsAnything(msg)
-    trouble = above ? { ...rest, above } : rest
+    const msg = on ?? troubleTarget()
+    trouble = placeTrouble(next, !!msg && !messageShowsContent(msg))
     for (const m of list) if (m !== msg && m.trouble) m.trouble = undefined
     if (msg) msg.trouble = trouble
     troubleRow = msg ?? undefined
   }
-  const showsAnything = (m: Message) =>
-    hasMessageBody(m.content, m.images) || !!m.tool_calls?.length || !!m.reasoning_content
   // The row the line is on, while it is still in the list.
   const lineRow = () => (troubleRow && getList()?.includes(troubleRow) ? troubleRow : undefined)
   const clearTroubleLine = (row?: Message) => {
@@ -561,26 +556,25 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
       clearTroubleLine(row)
       return
     }
-    if (trouble.state === 'retrying') showTrouble(recoveredTrouble(trouble), row)
+    if (isActiveTrouble(trouble)) showTrouble(recoveredTrouble(trouble), row)
     else if (row !== troubleRow) showTrouble(trouble, row)
   }
-  // The run ended: a line still retrying becomes what the run came to. Pure
-  // slow-TTFT clears on both finish and cancel so stopping leaves no error bubble.
+  // The run ended: an active line settles (pure slow-TTFT clears; overlaid
+  // slow-TTFT restores its switched/recovered state; retrying settles).
   const settleTrouble = (finished: boolean) => {
-    if (trouble?.state !== 'retrying') return
+    if (!trouble || !isActiveTrouble(trouble)) return
     const row = lineRow()
-    const own = !!row && toRaw(row.trouble) === toRaw(trouble)
-    if (row && !own) {
+    if (row && toRaw(row.trouble) !== toRaw(trouble)) {
       trouble = undefined
       troubleRow = undefined
       return
     }
-    if (isPureSlowTtft(trouble) || (finished && !trouble.attempts.length && !trouble.machine)) {
+    const next = settleActiveTrouble(trouble, finished, runStop)
+    if (!next) {
       clearTroubleLine(row)
       return
     }
-    const home = row ?? (finished ? troubleHome() : undefined)
-    const next = finished ? recoveredTrouble(trouble) : stoppedTroubleOf(trouble, runStop)
+    const home = row ?? (finished ? findTroubleHome(getList() ?? []) : undefined)
     if (home) showTrouble(next, home)
     else trouble = next
   }
@@ -830,11 +824,11 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
             break
           }
           // The dock's run row says it retries; the reply's line says the rest.
-          const row = activeMsg || ensureSegment('text')
+          const row = troubleTarget()
           if (row) row.retryHint = formatRetryHint(v)
           retryShown = !!row
           const next = nextRetryTrouble(v, trouble, Date.now())
-          if (next) showTrouble(next)
+          if (next) showTrouble(next, row ?? undefined)
         } else if (event.name === 'provider_fallback' && isProviderFallbackInfo(event.value)) {
           clearRetries()
           showTrouble(nextFallbackTrouble(event.value, trouble, Date.now()))

@@ -5,15 +5,18 @@ import { WAITING_INDICATOR_ATTR } from './streamWaitingIndicator'
 /** Marks the indicator's own nodes: showing or hiding it is not new output. */
 export const STALL_INDICATOR_ATTR = 'data-stall-indicator'
 
-const isIndicator = (node: Node) =>
-  node instanceof Element &&
-  !!node.closest(`[${STALL_INDICATOR_ATTR}], [${WAITING_INDICATOR_ATTR}]`)
+const NON_OUTPUT_SELECTOR = `[${STALL_INDICATOR_ATTR}], [${WAITING_INDICATOR_ATTR}], [data-run-trouble], .run-trouble-row`
+
+const isIndicator = (node: Node) => {
+  const el = node instanceof Element ? node : node.parentElement
+  return !!el?.closest(NON_OUTPUT_SELECTOR)
+}
 
 // Comments are Vue's v-if placeholders; blank text is template whitespace.
 const isVisibleNode = (node: Node) =>
   node instanceof Element
     ? !isIndicator(node)
-    : node.nodeType === Node.TEXT_NODE && !!node.textContent?.trim()
+    : node.nodeType === Node.TEXT_NODE && !!node.textContent?.trim() && !isIndicator(node)
 
 /**
  * Whether a batch of mutations changes what the reader sees. A node removed and

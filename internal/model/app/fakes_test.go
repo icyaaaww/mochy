@@ -76,6 +76,7 @@ type fakeStates struct {
 	saved     []string // channel/spent of each route written
 	manual    bool
 	fail      error
+	onSave    func(domain.RouteState)
 	published []SwitchHint
 	subs      []chan SwitchHint
 }
@@ -111,14 +112,20 @@ func (f *fakeStates) Route(_ context.Context, _ kernel.OwnerID, b kernel.BranchI
 func (f *fakeStates) SaveRoute(_ context.Context, _ kernel.OwnerID, b kernel.BranchID, s domain.RouteState,
 	_ *kernel.LeaseRef) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.saves++
 	if f.fail != nil {
-		return f.fail
+		err := f.fail
+		f.mu.Unlock()
+		return err
 	}
 	s.Failed = slices.Clone(s.Failed)
 	f.routes[b] = s
 	f.saved = append(f.saved, fmt.Sprintf("%s/%d", s.Channel.ID, len(s.Failed)))
+	cb := f.onSave
+	f.mu.Unlock()
+	if cb != nil {
+		cb(s)
+	}
 	return nil
 }
 

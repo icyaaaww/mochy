@@ -52,7 +52,9 @@ func TestSwitchNowStormNoLeak(t *testing.T) {
 		}
 		newRouter := func() *app.Router {
 			return e.realRouter(t, modelsql.NewRoutes(e.db), app.UsageLog{Begin: e.usage, Finish: discardFinish{}},
-				app.NewCredentials(e.sealer, nil, nil, e.sealer), app.WithBackoff(func(int) time.Duration { return time.Hour }))
+				app.NewCredentials(e.sealer, nil, nil, e.sealer),
+				app.WithRetryPolicy(domain.RetryPolicy{MaxRetries: domain.MaxRetries}),
+				app.WithBackoff(func(int) time.Duration { return time.Hour }))
 		}
 		router, peer := newRouter(), newRouter()
 		router.WatchSwitches(ctx)

@@ -797,6 +797,46 @@ describe('停顿提示：不出现', () => {
     expect(pills(wrapper)).toHaveLength(0)
   })
 
+  it('keeps trailing waiting dots continuously when slow-TTFT or switched arrives dynamically', async () => {
+    const messages = reactive([user('u1'), toolRow('t1', tool('c1'))])
+    ;({ wrapper } = setup(messages))
+    await waitOutStall()
+    // Past STALL_MIN_SHOW_MS so any spurious outputChanges immediately departs the pill.
+    await advance(STALL_MIN_SHOW_MS + 50)
+    expect(pills(wrapper)).toHaveLength(1)
+
+    messages[1]!.retryHint = '等待首字响应较慢'
+    messages[1]!.trouble = {
+      state: 'retrying',
+      channel: 'A',
+      slowTtftSec: 20,
+      switchable: true,
+      attempts: [],
+    }
+    await settle()
+    await Promise.resolve()
+    await settle()
+    expect(pills(wrapper)).toHaveLength(1)
+    const slowLine = wrapper.get('[data-run-trouble]')
+    expect(
+      pills(wrapper)[0]!.element.compareDocumentPosition(slowLine.element) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+
+    messages[1]!.retryHint = undefined
+    messages[1]!.trouble = {
+      state: 'switched',
+      from: 'A',
+      channel: 'B',
+      attempts: [{ at: Date.now(), channel: 'A', error: '503' }],
+    }
+    await settle()
+    await Promise.resolve()
+    await settle()
+    expect(pills(wrapper)).toHaveLength(1)
+    expect(wrapper.get('[data-run-trouble]').text()).toContain('已从 A 切换到 B')
+  })
+
   it('a complete live reply that mounts after run end opens from the waiting dots', async () => {
     const reply = assistant('a1', {
       // Persistence can assign an id before the first paint; animation follows

@@ -5,6 +5,7 @@ import Collapse from '@/shared/ui/Collapse.vue'
 import ChannelPicker from './ChannelPicker.vue'
 import TroubleAttempts from './TroubleAttempts.vue'
 import type { RunTroubleAction } from './runTrouble'
+import { isActiveTrouble } from '@/features/chat/composables/runTroubleState'
 import type { RunTrouble } from '@/features/chat/types'
 import type { RouteHop } from '@/features/provider/types'
 
@@ -45,18 +46,17 @@ onBeforeUnmount(() => clearInterval(timer))
 
 const count = computed(() => props.trouble.attempts.length)
 const live = computed(() => props.trouble.state === 'retrying')
+const active = computed(() => isActiveTrouble(props.trouble))
 const stopped = computed(() => props.trouble.state === 'stopped')
 // The phrase changes with the state and the retry; it crossfades. The countdown
 // ticks beside it without one.
 const title = computed(() => {
   const t = props.trouble
+  if (t.state === 'retrying' && t.machine === 'waiting') return '电脑连接中断，等待重连'
+  if (t.slowTtftSec !== undefined)
+    return t.slowTtftSec > 0 ? `等待首字响应较慢（已超过 ${t.slowTtftSec}s）` : '等待首字响应较慢'
   switch (t.state) {
     case 'retrying':
-      if (t.machine === 'waiting') return '电脑连接中断，等待重连'
-      if (t.slowTtftSec !== undefined)
-        return t.slowTtftSec > 0
-          ? `等待首字响应较慢（已超过 ${t.slowTtftSec}s）`
-          : '等待首字响应较慢'
       if (t.machine === 'reconnected') return '电脑已重连，正在重试'
       return `请求失败，重试中 ${t.retry}/${t.maxRetries}`
     case 'switched':
@@ -97,7 +97,7 @@ type Buttons = { next?: RunTroubleAction; pick?: boolean; rest: [RunTroubleActio
 const buttons = computed<Buttons | null>(() => {
   const t = props.trouble
   if (!props.actionable) return null
-  if (live.value) return t.switchable ? { next: 'switch-now', pick: true, rest: [] } : null
+  if (active.value) return t.switchable ? { next: 'switch-now', pick: true, rest: [] } : null
   if (!stopped.value) return null
   if (t.stop === 'channel_failed')
     return { next: 'switch-continue', pick: true, rest: [['continue', '重试当前渠道']] }
@@ -132,7 +132,9 @@ const soft = 'bg-fill-1 text-ink hover:bg-fill-2'
       <span class="relative inline-block">
         <Transition name="trouble-phrase">
           <span :key="title" class="inline-block">
-            <span :class="live ? 'animate-pulse motion-reduce:animate-none' : ''">{{ title }}</span>
+            <span :class="active ? 'animate-pulse motion-reduce:animate-none' : ''">{{
+              title
+            }}</span>
           </span>
         </Transition>
       </span>

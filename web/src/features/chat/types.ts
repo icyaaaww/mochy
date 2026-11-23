@@ -380,12 +380,14 @@ export interface RunTrouble {
   nextAt?: number
   /** switched: the channel left. */
   from?: string
-  /** retrying: another channel can take over now. */
+  /** active wait (retrying or slow TTFT): another channel can take over now. */
   switchable?: boolean
   /** The run waited for the user's computer, not on a failed call: waiting for it
    *  to come back, or back and the request sent again. Kept once it recovered. */
   machine?: 'waiting' | 'reconnected'
-  /** retrying: waiting longer than this many seconds for the first meaningful output. */
+  /** Waiting longer than this many seconds for the first meaningful output. May
+   *  overlay a prior switched/recovered line so folded errors stay folded and
+   *  the prior switch/recovery restores once output arrives. */
   slowTtftSec?: number
   /** switched: why the run moved off the previous channel when distinct from normal retry exhaustion. */
   switchReason?: 'slow_ttft' | 'first_frame_timeout'

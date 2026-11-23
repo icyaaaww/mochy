@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 import MessageBubble from './MessageBubble.vue'
 import { RUN_TROUBLE, type RunTroubleHost } from './runTrouble'
+import { WAITING_INDICATOR_ATTR } from './streamWaitingIndicator'
 import type { Message, RunTrouble } from '@/features/chat'
 
 // A run's error shows in the reply's trouble line, under what the run produced:
@@ -211,6 +212,70 @@ describe('MessageBubble run error', () => {
     ]) {
       const w = mountBubble(message, { hideRetries: true })
       expect(line(w).text()).toContain('本轮已停止')
+      w.unmount()
+    }
+  })
+
+  it('keeps waiting dots above a pure slow-TTFT notice while still streaming', () => {
+    const w = mountBubble(
+      assistant({
+        status: 'streaming',
+        retryHint: '等待首字响应较慢',
+        trouble: {
+          state: 'retrying',
+          channel: 'A',
+          channelId: 'pa',
+          slowTtftSec: 20,
+          switchable: true,
+          attempts: [],
+        },
+      })
+    )
+    const dots = w.get(`[${WAITING_INDICATOR_ATTR}]`)
+    expect(before(dots.element, line(w).element)).toBe(true)
+    expect(line(w).text()).toContain('等待首字响应较慢（已超过 20s）')
+    w.unmount()
+  })
+
+  it('keeps waiting dots above a switch notice while waiting for the new channel', () => {
+    const w = mountBubble(
+      assistant({
+        status: 'streaming',
+        trouble: {
+          state: 'switched',
+          from: 'A',
+          channel: 'B',
+          attempts: [{ at: T0, channel: 'A', error: '503' }],
+        },
+      })
+    )
+    const dots = w.get(`[${WAITING_INDICATOR_ATTR}]`)
+    expect(before(dots.element, line(w).element)).toBe(true)
+    expect(line(w).text()).toContain('已从 A 切换到 B')
+    w.unmount()
+  })
+
+  it('still hides waiting dots during request-failed backoff or computer disconnect wait', () => {
+    for (const message of [
+      assistant({
+        status: 'streaming',
+        retryHint: '请求失败，正在重试（1/10）...',
+        trouble: { ...live, state: 'retrying', retry: 1, maxRetries: 10 },
+      }),
+      assistant({
+        status: 'streaming',
+        retryHint: '连接中断，正在重试',
+        trouble: {
+          state: 'retrying',
+          channel: 'My Mac',
+          machine: 'waiting',
+          slowTtftSec: 20,
+          attempts: [],
+        },
+      }),
+    ]) {
+      const w = mountBubble(message)
+      expect(w.find(`[${WAITING_INDICATOR_ATTR}]`).exists()).toBe(false)
       w.unmount()
     }
   })

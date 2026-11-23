@@ -1,5 +1,7 @@
 import type { ProviderFallbackInfo, RunStop } from '@/shared/types'
-import type { RunTrouble } from '@/features/chat/types'
+import type { Message, RunTrouble } from '@/features/chat/types'
+import { hasMessageBody } from '@/features/chat/messageIdentity'
+import { isInterrupted } from '@/features/chat/utils/runContinuation'
 
 export interface RetryInfo {
   reason?: string
@@ -58,9 +60,61 @@ export const isPureSlowTtft = (trouble: RunTrouble | undefined): boolean =>
   !trouble.machine &&
   trouble.slowTtftSec !== undefined
 
+/**
+ * Whether a trouble line currently represents an active wait or retry (pulsing
+ * status text, actionable switch controls, and needing settlement on output/end).
+ */
+export const isActiveTrouble = (trouble: RunTrouble | undefined): boolean =>
+  !!trouble && (trouble.state === 'retrying' || trouble.slowTtftSec !== undefined)
+
+/**
+ * Whether a trouble line represents an active wait for model output (slow TTFT
+ * or post-switch/recovered wait for the first token), where waiting dots stay
+ * visible rather than being suppressed by failure/backoff UI.
+ */
+export const isWaitingTrouble = (trouble: RunTrouble | undefined): boolean =>
+  !!trouble &&
+  (trouble.state === 'switched' ||
+    trouble.state === 'recovered' ||
+    (trouble.state === 'retrying' &&
+      trouble.slowTtftSec !== undefined &&
+      trouble.machine !== 'waiting'))
+
+export const keepsWaitingDots = (message: Pick<Message, 'trouble' | 'retryHint'>): boolean =>
+  (!message.trouble && !message.retryHint) || isWaitingTrouble(message.trouble)
+
+/**
+ * Places a trouble line under content already shown on its row, or heading an
+ * empty row (`above: true`) — except active waiting lines (`isWaitingTrouble`,
+ * i.e. slow-TTFT and post-switch waits), which stay below the waiting dots so
+ * the bubble never shifts and expands in place when the first token lands.
+ */
+export const placeTrouble = (next: RunTrouble, canHead: boolean): RunTrouble => {
+  const { above: _, ...rest } = next
+  const above = next.state === 'recovered' ? next.above : !isWaitingTrouble(next) && canHead
+  return above ? { ...rest, above } : rest
+}
+
 export const recoveredTrouble = (t: RunTrouble): RunTrouble => {
-  const { slowTtftSec: _slow, ...rest } = t
+  const { slowTtftSec: _slow, switchable: _sw, ...rest } = t
+  if (t.state !== 'retrying') return rest
   return { ...rest, state: 'recovered', nextAt: undefined }
+}
+
+export const settleActiveTrouble = (
+  trouble: RunTrouble,
+  finished: boolean,
+  runStop: RunStop | undefined
+): RunTrouble | undefined => {
+  if (
+    isPureSlowTtft(trouble) ||
+    (finished && trouble.state === 'retrying' && !trouble.attempts.length && !trouble.machine)
+  ) {
+    return undefined
+  }
+  return finished || trouble.state !== 'retrying'
+    ? recoveredTrouble(trouble)
+    : stoppedTroubleOf(trouble, runStop)
 }
 
 export const stoppedTroubleOf = (
@@ -97,6 +151,16 @@ export const nextRetryTrouble = (
       typeof v.delay_ms === 'number' && v.delay_ms > 0
         ? Math.max(1, Math.round(v.delay_ms / 1000))
         : 0
+    if (prev && (prev.state === 'switched' || prev.state === 'recovered')) {
+      return {
+        ...prev,
+        channel: v.channel ?? prev.channel,
+        ...(v.provider_id ? { channelId: v.provider_id } : {}),
+        slowTtftSec,
+        switchable: v.switchable === true,
+        attempts: [...prev.attempts],
+      }
+    }
     return {
       state: 'retrying',
       channel: v.channel ?? prev?.channel ?? '',
@@ -122,6 +186,37 @@ export const nextRetryTrouble = (
     }
   }
   return null
+}
+
+export const messageShowsContent = (m: Message): boolean =>
+  hasMessageBody(m.content, m.images) || !!m.tool_calls?.length || !!m.reasoning_content
+
+/** The last shown assistant row in the current turn (ignoring hidden notices and interrupted rows). */
+export const findTroubleHome = (list: Message[]): Message | undefined => {
+  let lastUser = -1
+  list.forEach((m, i) => m.role === 'user' && !m.hidden && (lastUser = i))
+  return list
+    .slice(lastUser + 1)
+    .findLast((m) => m.role === 'assistant' && !isInterrupted(m) && messageShowsContent(m))
+}
+
+/**
+ * Picks the row to attach a live trouble line to: prefers an existing empty
+ * streaming placeholder (e.g. opened after a hidden inbox notification or round
+ * discard) so notices stay paired with its waiting dots, else falls back to the
+ * last shown row (such as a completed tool row).
+ */
+export const findTroubleTarget = (
+  list: Message[],
+  activeMsg: Message | null
+): Message | undefined => {
+  if (
+    activeMsg?.status === 'streaming' &&
+    !messageShowsContent(activeMsg) &&
+    list.includes(activeMsg)
+  )
+    return activeMsg
+  return findTroubleHome(list) ?? activeMsg ?? undefined
 }
 
 export const nextFallbackTrouble = (
