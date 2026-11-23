@@ -3,8 +3,9 @@ name: mochy
 # The Go module at the repository root (server, desktop and client) and the
 # two harness modules that test it from outside, difftest/ and e2e-frontend/.
 # The frontend in web/ has its own workflow (web.yml). It runs on pull
-# requests into main and on pushes to main, and a push to main also pushes the
-# server image (job image). Other branches run it by hand (workflow_dispatch).
+# requests into main and on pushes to main; pushes and non-flake manual runs
+# on main also push the server image (job image). Other branches run it by
+# hand (workflow_dispatch).
 on:
   workflow_dispatch:
     inputs:
@@ -367,10 +368,10 @@ jobs:
           export PATH="/c/Program Files/Git/usr/bin:$PATH"
           go -C scripts/guard/skipcheck run . -root ../../.. -env no-pg,no-machine-soak go test -count=1 -timeout 15m ./cmd/mochy/... ./internal/machine/...
 
-  # The image, once every other job passed on a push: the commit tag on every
-  # branch, and :latest moved to it only on main.
+  # The image, once every other job passed on main (push or non-flake manual
+  # run): the commit tag and :latest moved to it.
   image:
-    if: github.event_name == 'push'
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.flake }}
     name: push image
     needs: [static, verify, e2e, delivery, harnesses, windows]
     # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
