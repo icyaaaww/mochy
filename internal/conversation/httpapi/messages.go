@@ -50,7 +50,8 @@ type messagePartJSON struct {
 }
 
 // messageNodeJSON is wire.Node.Public() with image parts carrying their
-// signed URL or inlined base64 bytes for display alongside the durable key.
+// signed URL or inlined base64 bytes for display alongside the durable key,
+// and View, what the server's rules say about showing the node.
 type messageNodeJSON struct {
 	ID           kernel.NodeID      `json:"id"`
 	Role         wire.Role          `json:"role"`
@@ -68,6 +69,18 @@ type messageNodeJSON struct {
 	ReasoningMs  int64              `json:"reasoning_ms,omitempty"`
 	Timing       wire.ContentTiming `json:"timing,omitzero"`
 	Display      json.RawMessage    `json:"display,omitempty"`
+	// View is written even when empty: that is how a client tells a
+	// server that sends it from one that does not.
+	View nodeViewJSON `json:"view"`
+}
+
+// nodeViewJSON is how a client shows a node: UID is the id it knows the
+// message by, Notice marks a delivered notice, shown as a notice and not
+// as a message, and InboxSeq the inbox item a user node delivered.
+type nodeViewJSON struct {
+	UID      string `json:"uid,omitempty"`
+	Notice   bool   `json:"notice,omitempty"`
+	InboxSeq int64  `json:"inbox_seq,omitempty"`
 }
 
 type rowJSON struct {
@@ -140,7 +153,7 @@ func (h *handler) branchMessages(w http.ResponseWriter, r *http.Request) {
 		cs = &contextStartJSON{No: hist.ContextStart}
 		for _, row := range hist.Rows {
 			if row.No == hist.ContextStart {
-				cs.UID = nodeUID(row.Node)
+				cs.UID = wire.NodeUID(row.Node)
 				break
 			}
 		}
@@ -255,7 +268,20 @@ func (h *handler) encodeNode(ctx context.Context, owner kernel.OwnerID, n wire.N
 		ReasoningMs:  pub.ReasoningMs,
 		Timing:       pub.Timing,
 		Display:      pub.Display,
+		View:         viewOf(n),
 	}
+}
+
+// viewOf is the view of n by the server's rules.
+func viewOf(n wire.Node) nodeViewJSON {
+	v := nodeViewJSON{UID: wire.NodeUID(n)}
+	if n.Role == wire.RoleUser {
+		v.Notice = wire.IsNotice(n.Display)
+		if seq, ok := wire.InboxSeq(n.ClientID); ok {
+			v.InboxSeq = seq
+		}
+	}
+	return v
 }
 
 func (h *handler) encodePart(ctx context.Context, owner kernel.OwnerID, p wire.Part) messagePartJSON {
@@ -339,20 +365,6 @@ func groupTreeBranches(rows []rowJSON) []treeBranchMessagesJSON {
 		out[i].Messages = append(out[i].Messages, r)
 	}
 	return out
-}
-
-func nodeUID(n wire.Node) string {
-	switch n.Role {
-	case wire.RoleAssistant:
-		if !msg.IsUnnamedReply(n.ID) {
-			return string(n.ID)
-		}
-		return ""
-	case wire.RoleUser, wire.RoleTool:
-		return n.ClientID
-	default:
-		return ""
-	}
 }
 
 func formatRowTime(t time.Time) string {

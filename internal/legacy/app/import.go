@@ -12,6 +12,7 @@ import (
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	ldomain "github.com/mochyai/mochy/internal/legacy/domain"
 	memoryapp "github.com/mochyai/mochy/internal/memory/app"
@@ -35,6 +36,9 @@ type (
 		// Held counts what the target already holds that an import would
 		// collide with: conversation trees and import receipts.
 		Held(ctx context.Context) (int64, error)
+	}
+	Inbox interface {
+		Do(ctx context.Context, seq inboxdomain.Seq) error
 	}
 	Usage interface {
 		Do(ctx context.Context, rs []usagedomain.Snapshot, bs []usageapp.RestoredBalance) error
@@ -73,6 +77,7 @@ type Deps struct {
 	Identity ldomain.Identity
 	Accounts Accounts
 	Conv     Conversations
+	Inbox    Inbox
 	Usage    Usage
 	Memory   Memory
 	Runs     Runs
@@ -115,13 +120,14 @@ func (u *Import) Do(ctx context.Context) (*Report, error) {
 	if err != nil {
 		return rep, err
 	}
+	var maxInbox int64
 	for _, user := range users {
 		acc, err := ldomain.AccountOf(u.d.Identity, user)
 		if errors.Is(err, ldomain.ErrNoAccount) {
 			rep.SkippedUsers = append(rep.SkippedUsers, user)
 			continue
 		}
-		if err := u.user(ctx, rep, user, acc, users); err != nil {
+		if err := u.user(ctx, rep, user, acc, users, &maxInbox); err != nil {
 			return rep, fmt.Errorf("legacy: user %q: %w", user, err)
 		}
 	}
@@ -158,7 +164,7 @@ func (u *Import) users(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-func (u *Import) user(ctx context.Context, rep *Report, user string, acc ldomain.Account, users []string) error {
+func (u *Import) user(ctx context.Context, rep *Report, user string, acc ldomain.Account, users []string, maxInbox *int64) error {
 	events, err := u.d.Source.Usage(ctx, user)
 	if err != nil {
 		return err
@@ -188,7 +194,7 @@ func (u *Import) user(ctx context.Context, rep *Report, user string, acc ldomain
 	if err := rp.preferences(ctx, prefs); err != nil {
 		return err
 	}
-	threads, err := u.trees(ctx, rep, owner, user, own)
+	threads, err := u.trees(ctx, rep, owner, user, own, maxInbox)
 	if err != nil {
 		return err
 	}
@@ -284,8 +290,9 @@ func contains(xs []string, x string) bool {
 }
 
 // trees restores the user's trees and returns the memory rows of the
-// sessions restored.
-func (u *Import) trees(ctx context.Context, rep *Report, owner kernel.OwnerID, user string, own map[string]bool) ([]memoryapp.Thread, error) {
+// sessions restored, reserving inbox_items.seq past each converted tree's
+// public inbox_<seq> UIDs before writing its batches.
+func (u *Import) trees(ctx context.Context, rep *Report, owner kernel.OwnerID, user string, own map[string]bool, maxInbox *int64) ([]memoryapp.Thread, error) {
 	ts, err := u.d.Source.Trees(ctx, user)
 	if err != nil {
 		return nil, err
@@ -300,6 +307,12 @@ func (u *Import) trees(ctx context.Context, rep *Report, owner kernel.OwnerID, u
 		}
 		rt, err := c.treeOf(ctx, t, ms)
 		if err == nil {
+			if hi := maxInboxSeq(rt); hi > *maxInbox {
+				if err := u.d.Inbox.Do(ctx, inboxdomain.Seq(hi)); err != nil {
+					return nil, fmt.Errorf("tree %s: reserve inbox seq: %w", t.ID, err)
+				}
+				*maxInbox = hi
+			}
 			err = u.d.Conv.Do(ctx, rt)
 		}
 		if errors.Is(err, ErrTreeShape) || errors.Is(err, convdomain.ErrToolCallOpen) || errors.Is(err, convdomain.ErrToolNodeShape) ||
@@ -319,6 +332,22 @@ func (u *Import) trees(ctx context.Context, rep *Report, owner kernel.OwnerID, u
 		threads = append(threads, threadsOf(owner, t)...)
 	}
 	return threads, nil
+}
+
+// maxInboxSeq is the highest canonical inbox_<seq> public UID on any node in rt.
+func maxInboxSeq(rt convapp.RestoreTree) int64 {
+	var hi int64
+	for _, b := range rt.Branches {
+		for _, e := range b.Entries {
+			if e.UpTo != "" {
+				continue
+			}
+			if seq, ok := wire.InboxSeq(wire.NodeUID(e.Node)); ok {
+				hi = max(hi, seq)
+			}
+		}
+	}
+	return hi
 }
 
 func threadsOf(owner kernel.OwnerID, t Tree) []memoryapp.Thread {

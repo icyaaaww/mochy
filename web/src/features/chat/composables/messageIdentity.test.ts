@@ -3,6 +3,7 @@ import { createAgUiStreamHandler } from './agUiStreamHandler'
 import { mapSessionMessages } from '../mappers/sessionMappers'
 import { conversationDisplayMessages } from '../utils/conversationDisplayMessages'
 import { buildConversationTree } from '../utils/conversationTree'
+import { systemNoticeLabel } from '../utils/systemNotice'
 import type { Message } from '../types'
 import type { AgUiEvent, NativeMessagePart, NativeMessageRow } from '@/shared/types'
 import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
@@ -190,6 +191,70 @@ describe('live and persisted message identity', () => {
     expect(map.value.c![0]).toBe(body)
     expect(body?.content).toBe('before after')
   })
+
+  it.each([
+    ['completed', '后台任务已完成'],
+    ['failed', '后台任务失败'],
+    ['running', '后台任务通知'],
+  ])(
+    'boolean-marker task notice (%s) keeps the same reminder and label across live SSE and history reload',
+    (status, label) => {
+      const display = { system_reminder: true, source: 'background_task:exec-9', status }
+      const map: { value: Record<string, Message[]> } = { value: { c: [] } }
+      const handler = createAgUiStreamHandler({
+        getConversationId: () => 'c',
+        messagesMap: map,
+        onRunComplete: vi.fn(),
+      })
+      handler.handleEvent({ type: 'RUN_STARTED', threadId: 'c' })
+      handler.handleEvent({
+        type: 'CUSTOM',
+        name: 'inbox_delivered',
+        value: {
+          seq: 9,
+          kind: 'task_notification',
+          message_id: 'inbox_9',
+          message: {
+            role: 'user',
+            content: 'plain stdout',
+            extra: { _display: display },
+          },
+        },
+      })
+      handler.handleEvent({ type: 'RUN_FINISHED', threadId: 'c' })
+
+      const liveNotice = map.value.c?.find((m) => m.inboxId === 9)
+      const [reloadedNotice] = mapSessionMessages(
+        [
+          nativeRow({
+            no: 1,
+            role: 'user',
+            client_id: 'inbox_9',
+            text: `<system-reminder kind="task_notification" source="background_task:exec-9" status="${status}">\nplain stdout\n</system-reminder>`,
+            display,
+            view: { uid: 'inbox_9', notice: true, inbox_seq: 9 },
+          }),
+        ],
+        'c'
+      )
+
+      expect(liveNotice).toBeDefined()
+      expect(reloadedNotice).toBeDefined()
+      expect(liveNotice?.id).toBe(reloadedNotice?.id)
+      expect(liveNotice?.sourceMessageId).toBe(reloadedNotice?.sourceMessageId)
+      expect(liveNotice?.inboxId).toBe(reloadedNotice?.inboxId)
+      expect(liveNotice?.hidden).toBe(true)
+      expect(liveNotice?.notice).toBe(true)
+      expect(liveNotice?.systemReminder).toEqual({
+        type: 'task_notification',
+        status,
+        source: 'background_task:exec-9',
+      })
+      expect(reloadedNotice?.systemReminder).toEqual(liveNotice?.systemReminder)
+      expect(liveNotice ? systemNoticeLabel(liveNotice) : undefined).toBe(label)
+      expect(reloadedNotice ? systemNoticeLabel(reloadedNotice) : undefined).toBe(label)
+    }
+  )
 })
 
 it.each([false, true])(

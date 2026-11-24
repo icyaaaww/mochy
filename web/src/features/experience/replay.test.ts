@@ -171,6 +171,79 @@ describe('constructed scenarios are client recordings', () => {
     expect(actionsOf(scenarios.buildScenario('stop').bundle)).toContain('stopStreaming')
     expect(actionsOf(scenarios.buildScenario('branch').bundle)).toContain('switchMessageBranch')
   })
+
+  it('persists scripted notices and emits server-matching views on both branch and tree reads', () => {
+    const latestJson = <T>(bundle: RecordingBundle, url: string): T => {
+      const response = [...bundle.events]
+        .reverse()
+        .find((e) => e.kind === 'api_response' && e.meta?.url === url)
+      if (!response) throw new Error(`missing recorded response for ${url}`)
+      return JSON.parse(bodyText(response)) as T
+    }
+    type Row = {
+      node: {
+        role: string
+        client_id?: string
+        display?: Record<string, unknown>
+        view?: { uid?: string; notice?: boolean; inbox_seq?: number }
+      }
+    }
+    type BranchResp = { messages: Row[] }
+    type TreeResp = { branches: Array<{ messages: Row[] }> }
+
+    for (const id of ['background', 'interactive'] as const) {
+      const { bundle } = scenarios.buildScenario(id)
+      const branchRows = latestJson<BranchResp>(
+        bundle,
+        '/api/branches/tree_motion_lab/messages'
+      ).messages
+      const treeRows =
+        latestJson<TreeResp>(bundle, '/api/trees/tree_motion_lab/messages').branches[0]?.messages ??
+        []
+      expect(treeRows, id).toEqual(branchRows)
+
+      const directUsers = branchRows.filter(
+        (r) =>
+          r.node.role === 'user' && !r.node.view?.notice && r.node.view?.inbox_seq === undefined
+      )
+      expect(directUsers.length, id).toBeGreaterThan(0)
+      for (const row of directUsers) {
+        expect(row.node.client_id, id).toBeUndefined()
+        expect(row.node.view, id).toEqual({})
+      }
+
+      const toolResults = branchRows.filter((r) => r.node.role === 'tool')
+      expect(toolResults.length, id).toBeGreaterThan(0)
+      for (const row of toolResults) {
+        expect(row.node.client_id, id).toBeUndefined()
+        expect(row.node.view, id).toEqual({})
+      }
+
+      const notices = branchRows.filter((r) => r.node.view?.notice)
+      expect(notices, id).toHaveLength(1)
+      const notice = notices[0]
+      expect(notice?.node.client_id, id).toMatch(/^inbox_[1-9]\d*$/)
+      expect(notice?.node.display?.system_reminder, id).toBeTruthy()
+      expect(notice?.node.view, id).toEqual({
+        uid: notice?.node.client_id,
+        notice: true,
+        inbox_seq: Number(notice?.node.client_id?.slice('inbox_'.length)),
+      })
+    }
+
+    const queue = scenarios.buildScenario('queue').bundle
+    const queueRows = latestJson<BranchResp>(
+      queue,
+      '/api/branches/tree_motion_lab/messages'
+    ).messages
+    const delivered = queueRows.filter((r) => r.node.role === 'user' && r.node.view?.inbox_seq)
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]?.node.client_id).toBe(`inbox_${delivered[0]?.node.view?.inbox_seq}`)
+    expect(delivered[0]?.node.view).toEqual({
+      uid: delivered[0]?.node.client_id,
+      inbox_seq: delivered[0]?.node.view?.inbox_seq,
+    })
+  })
 })
 
 describe('replaying a constructed scenario', () => {

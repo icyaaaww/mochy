@@ -82,16 +82,20 @@ func TestActiveToolStaysWithOriginalCall(t *testing.T) {
 }
 
 func TestReadSessionTaskNoticeOutput(t *testing.T) {
-	for _, tt := range []struct{ name, display, raw, want, status string }{
-		{"completion", `{"system_reminder":{"type":"background_task","task_id":"x","status":"completed","output":"你好世界"}}`, "wrapped stdout", "你好", "completed"},
-		{"awaiting input", `{"system_reminder":{"type":"background_task_input","task_id":"x","tail":"password?"}}`, "prompt with output", "pa", "running"},
-		{"legacy", `{"system_reminder":true,"source":"background_task:x","status":"failed"}`, "failure", "fa", "failed"},
+	for _, tt := range []struct{ name, display, raw, want, taskID, status string }{
+		{"completion", `{"system_reminder":{"type":"background_task","task_id":"x","status":"completed","output":"你好世界"}}`, "wrapped stdout", "你好", "x", "completed"},
+		{"awaiting input", `{"system_reminder":{"type":"background_task_input","task_id":"x","tail":"password?"}}`, "prompt with output", "pa", "x", "running"},
+		{"legacy", `{"system_reminder":true,"source":"background_task:x","status":"failed"}`, "failure", "fa", "x", "failed"},
+		{"empty reminder object", `{"system_reminder":{}}`, "generic notice", "ge", "", ""},
+		{"empty reminder with malformed sibling status", `{"system_reminder":{},"status":1}`, "generic notice", "ge", "", ""},
+		{"reminder wins over sibling session_message", `{"system_reminder":{"type":"background_task","task_id":"x","status":"completed","output":"你好世界"},"session_message":{"from_session_id":"b1"}}`, "wrapped", "你好", "x", "completed"},
+		{"unknown reminder type", `{"system_reminder":{"type":"future_kind","task_id":"f1","status":"queued"}}`, "future body", "fu", "f1", "queued"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			node := wire.Node{ID: "received", Role: wire.RoleUser, Display: json.RawMessage(tt.display), Parts: wire.Parts{wire.Text{Text: tt.raw}}}
 			for _, outputs := range []bool{false, true} {
 				items := nodeItems(node, outputs, 2)
-				if len(items) != 1 || items[0]["type"] != "task_notification" || items[0]["task_id"] != "x" || items[0]["status"] != tt.status || items[0]["text"] != nil {
+				if len(items) != 1 || items[0]["type"] != "task_notification" || items[0]["task_id"] != tt.taskID || items[0]["status"] != tt.status || items[0]["text"] != nil {
 					t.Fatalf("notice: %+v", items)
 				}
 				body, present := items[0]["output"]
@@ -101,4 +105,53 @@ func TestReadSessionTaskNoticeOutput(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadSessionNoticeClassificationBoundaries(t *testing.T) {
+	t.Run("non-user reminder stays normal item", func(t *testing.T) {
+		assistant := wire.Node{
+			ID:      "a1",
+			Role:    wire.RoleAssistant,
+			Display: json.RawMessage(`{"system_reminder":true}`),
+			Parts:   wire.Parts{wire.Text{Text: "reply"}},
+		}
+		items := nodeItems(assistant, true, 50)
+		if len(items) != 1 || items[0]["type"] != "assistant_message" || items[0]["text"] != "reply" {
+			t.Fatalf("assistant items = %+v, want assistant_message", items)
+		}
+		tool := wire.Node{
+			ID:      "t1",
+			Role:    wire.RoleTool,
+			Display: json.RawMessage(`{"system_reminder":{"type":"background_task","task_id":"x"}}`),
+			Parts:   wire.Parts{wire.ToolResult{CallID: "c1", Name: "Read", Status: wire.ToolOK, Content: "data"}},
+		}
+		items = nodeItems(tool, true, 50)
+		if len(items) != 1 || items[0]["type"] != "tool_result" || items[0]["output"] != "data" {
+			t.Fatalf("tool items = %+v, want tool_result", items)
+		}
+	})
+	t.Run("user session_message still decodes", func(t *testing.T) {
+		peer := wire.Node{
+			ID:      "u-peer",
+			Role:    wire.RoleUser,
+			Display: json.RawMessage(`{"session_message":{"from_session_id":"b2","message":"hi"}}`),
+			Parts:   wire.Parts{wire.Text{Text: "hi"}},
+		}
+		items := nodeItems(peer, true, 50)
+		if len(items) != 1 || items[0]["type"] != "session_message" {
+			t.Fatalf("peer items = %+v, want session_message", items)
+		}
+	})
+	t.Run("non-notice reminder marker stays user_message", func(t *testing.T) {
+		user := wire.Node{
+			ID:      "u1",
+			Role:    wire.RoleUser,
+			Display: json.RawMessage(`{"system_reminder":false}`),
+			Parts:   wire.Parts{wire.Text{Text: "hello"}},
+		}
+		items := nodeItems(user, true, 50)
+		if len(items) != 1 || items[0]["type"] != "user_message" || items[0]["text"] != "hello" {
+			t.Fatalf("user items = %+v, want user_message", items)
+		}
+	})
 }

@@ -6,13 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mochyai/mochy/internal/conversation/httpapi"
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 )
@@ -42,6 +42,7 @@ type testNode struct {
 	ReasoningMs  int64              `json:"reasoning_ms"`
 	Timing       wire.ContentTiming `json:"timing"`
 	Display      json.RawMessage    `json:"display"`
+	View         map[string]any     `json:"view"`
 }
 
 type testSiblingOption struct {
@@ -185,7 +186,7 @@ func TestBranchMessagesShapeSiblingsAndContextStart(t *testing.T) {
 		)
 		f.appendEntries("b1",
 			wire.Segment{UpTo: c1[0].Ref, Summary: "compacted"},
-			wire.Node{ID: msg.UnnamedReply(99), Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "after"}}},
+			wire.Node{ID: wire.UnnamedReply(99), Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "after"}}},
 		)
 
 		rec := f.do("o1", http.MethodGet, "/branches/b1/messages", "")
@@ -389,5 +390,56 @@ func TestTreeMessagesByTreeOrBranchID(t *testing.T) {
 		if byTree.Body.String() != byBranch.Body.String() {
 			t.Fatalf("tree vs branch response differed:\ntree:   %s\nbranch: %s", byTree.Body, byBranch.Body)
 		}
+	})
+}
+
+// Every row's node carries the view on both message reads, empty when it
+// says nothing: uid, notice and inbox_seq are written only when set.
+func TestMessageRowsCarryTheView(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		f := newConvFixture(t, db, true, 100)
+		f.openTree("o1", "t1", "b1")
+		f.appendEntries("b1",
+			wire.Node{ID: "n3", Role: wire.RoleUser, ClientID: "inbox_3", Display: json.RawMessage(`{"system_reminder":true}`),
+				Parts: wire.Parts{wire.Text{Text: "task done"}}},
+			wire.Node{ID: "u1", Role: wire.RoleUser, ClientID: "client-u1", Parts: wire.Parts{wire.Text{Text: "hello"}}},
+			wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.ToolCall{CallID: "call1", Name: "read", Args: `{}`}}},
+			wire.Node{ID: "tr1", Role: wire.RoleTool, Parts: wire.Parts{wire.ToolResult{CallID: "call1", Name: "read", Status: wire.ToolOK, Content: "ok"}}},
+			wire.Node{ID: wire.UnnamedReply(9), Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "after"}}},
+		)
+		want := []map[string]any{
+			{"uid": "inbox_3", "notice": true, "inbox_seq": 3.0},
+			{"uid": "client-u1"},
+			{"uid": "a1"},
+			{},
+			{},
+		}
+		check := func(path string, rows []testRow) {
+			t.Helper()
+			if len(rows) != len(want) {
+				t.Fatalf("%s: %d rows, want %d", path, len(rows), len(want))
+			}
+			for i, r := range rows {
+				if !reflect.DeepEqual(r.Node.View, want[i]) {
+					t.Errorf("%s row %d: view = %v, want %v", path, i, r.Node.View, want[i])
+				}
+			}
+		}
+
+		rec := f.do("o1", http.MethodGet, "/branches/b1/messages", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("branch status %d: %s", rec.Code, rec.Body)
+		}
+		check("branch", decodeBody[testBranchMessages](t, rec).Messages)
+
+		rec = f.do("o1", http.MethodGet, "/trees/t1/messages", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("tree status %d: %s", rec.Code, rec.Body)
+		}
+		tree := decodeBody[testTreeMessages](t, rec)
+		if len(tree.Branches) != 1 {
+			t.Fatalf("tree branches = %d, want 1", len(tree.Branches))
+		}
+		check("tree", tree.Branches[0].Messages)
 	})
 }

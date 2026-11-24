@@ -425,22 +425,69 @@ describe('useSessionInbox', () => {
       expect(store.takeComposerRestores(CONV)).toMatchObject([{ text: 'from another tab' }])
     })
 
-    it('history reload settles turns from native row client_id (inbox_<seq>)', async () => {
+    it('without a view, history reload settles turns only from canonical positive user inbox ids', async () => {
       queueApi.mockResolvedValueOnce({ id: 7, item: 'item-7', message: stored('a') })
       await inbox.queue(CONV, CONV, 'a', [], content)
       queueApi.mockResolvedValueOnce({ id: 8, item: 'item-8', message: stored('b') })
       await inbox.queue(CONV, CONV, 'b', [], content)
       inbox.settleFromHistory(CONV, [
-        {
+        nativeRow({
           no: 1,
-          parent_no: 0,
           branch_id: CONV,
-          created_at: '2026-11-22T00:00:00Z',
-          starts_branch: false,
-          node: { role: 'user', client_id: 'inbox_7', parts: [{ t: 'text', text: 'a' }] },
-        },
+          role: 'user',
+          text: 'zero',
+          client_id: 'inbox_0',
+          view: undefined,
+        }),
+        nativeRow({
+          no: 2,
+          parent_no: 1,
+          branch_id: CONV,
+          role: 'user',
+          text: 'leading zero',
+          client_id: 'inbox_008',
+          view: undefined,
+        }),
+        nativeRow({
+          no: 3,
+          parent_no: 2,
+          branch_id: CONV,
+          role: 'tool',
+          parts: [{ t: 'tool_result', call: 'c1', text: 'ok' }],
+          client_id: 'inbox_8',
+          view: undefined,
+        }),
+        nativeRow({
+          no: 4,
+          parent_no: 3,
+          branch_id: CONV,
+          role: 'assistant',
+          text: 'reply',
+          client_id: 'inbox_8',
+          view: undefined,
+        }),
+        nativeRow({
+          no: 5,
+          parent_no: 4,
+          branch_id: CONV,
+          role: 'system',
+          text: 'sys',
+          client_id: 'inbox_8',
+          view: undefined,
+        }),
+        nativeRow({
+          no: 6,
+          parent_no: 5,
+          branch_id: CONV,
+          role: 'user',
+          text: 'a',
+          client_id: 'inbox_7',
+          view: undefined,
+        }),
       ])
       expect(queued()).toMatchObject([{ text: 'b', inboxId: 8 }])
+      expect(store.settledInbox.get(CONV)?.has(0)).toBeFalsy()
+      expect(store.settledInbox.get(CONV)?.has(8)).toBeFalsy()
     })
 
     it('history reload settles turns the stream never reported', async () => {
@@ -457,6 +504,33 @@ describe('useSessionInbox', () => {
           role: 'user',
           text: 'a',
           client_id: 'inbox_7',
+        }),
+      ])
+      expect(queued()).toMatchObject([{ text: 'b', inboxId: 8 }])
+    })
+
+    it('history reload settles turns by the delivery the server view reports', async () => {
+      queueApi.mockResolvedValueOnce({ id: 7, message: stored('a') })
+      await inbox.queue(CONV, CONV, 'a', [], content)
+      queueApi.mockResolvedValueOnce({ id: 8, message: stored('b') })
+      await inbox.queue(CONV, CONV, 'b', [], content)
+      inbox.settleFromHistory(CONV, [
+        nativeRow({
+          no: 1,
+          branch_id: CONV,
+          role: 'user',
+          text: 'a',
+          client_id: 'k-a',
+          view: { uid: 'k-a', inbox_seq: 7 },
+        }),
+        nativeRow({
+          no: 2,
+          parent_no: 1,
+          branch_id: CONV,
+          role: 'user',
+          text: 'b',
+          client_id: 'inbox_8',
+          view: { uid: 'inbox_8' },
         }),
       ])
       expect(queued()).toMatchObject([{ text: 'b', inboxId: 8 }])

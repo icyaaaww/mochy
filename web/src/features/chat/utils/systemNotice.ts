@@ -22,7 +22,8 @@ export function systemNoticeLabel(message: Message): string | undefined {
   if (!message.hidden) return undefined
   const reminder = message.systemReminder
   if (reminder?.type === 'background_task_input') return '后台命令可能在等待输入'
-  if (reminder?.type === 'background_task') return taskLabel(reminder.status)
+  if (reminder?.type === 'background_task' || reminder?.type === 'task_notification')
+    return taskLabel(reminder.status)
   const content = message.content.trimStart()
   if (message.notice) {
     // Notifications saved before the display projection carry the status on the wrapper.

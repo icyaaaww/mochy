@@ -3,13 +3,15 @@ import type { NativeMessageRow, SessionMessage } from '@/shared/types'
 import {
   buildSessionUserDisplayContent,
   extractUserAttachments,
+  inboxNoticeToMessage,
   mapSessionMessages,
   markContextStart,
-  parseInboxClientId,
   sessionMessageToMessage,
   branchToActivity,
   branchToConversation,
 } from '@/features/chat/mappers/sessionMappers'
+import { nodeView } from '@/features/chat/mappers/nodeView'
+import { systemNoticeLabel } from '@/features/chat/utils/systemNotice'
 import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 describe('sessionMappers', () => {
@@ -374,10 +376,50 @@ describe('sessionMappers', () => {
     expect(content).toBe('')
   })
 
-  it('parseInboxClientId extracts numeric seq only from inbox_<digits>', () => {
-    expect(parseInboxClientId('inbox_42')).toBe(42)
-    expect(parseInboxClientId('inbox_x')).toBeUndefined()
-    expect(parseInboxClientId(undefined)).toBeUndefined()
+  it('without a view, names only replies with a public id and reads delivery only from canonical user inbox ids', () => {
+    const mapped = mapSessionMessages(
+      [
+        nativeRow({ no: 1, role: 'assistant', id: 'v0r3', text: 'unnamed', view: undefined }),
+        nativeRow({ no: 2, role: 'assistant', id: 'reply-a', text: 'named', view: undefined }),
+        nativeRow({ no: 3, role: 'user', text: 'q', client_id: 'inbox_42', view: undefined }),
+        nativeRow({ no: 4, role: 'user', text: 'q', client_id: 'inbox_x', view: undefined }),
+        nativeRow({ no: 5, role: 'user', text: 'q', client_id: 'inbox_0', view: undefined }),
+        nativeRow({ no: 6, role: 'user', text: 'q', client_id: 'inbox_007', view: undefined }),
+        nativeRow({
+          no: 7,
+          role: 'assistant',
+          text: 'a',
+          client_id: 'inbox_5',
+          view: undefined,
+        }),
+        nativeRow({
+          no: 8,
+          role: 'system',
+          id: 'sys-1',
+          text: 's',
+          client_id: 'inbox_5',
+          view: undefined,
+        }),
+      ],
+      'c'
+    )
+    expect(mapped.map((m) => [m.id, m.sourceMessageId, m.inboxId])).toEqual([
+      ['c-1', undefined, undefined],
+      ['reply-a', 'reply-a', undefined],
+      ['inbox_42', 'inbox_42', 42],
+      ['inbox_x', 'inbox_x', undefined],
+      ['inbox_0', 'inbox_0', undefined],
+      ['inbox_007', 'inbox_007', undefined],
+      ['c-7', undefined, undefined],
+      ['c-8', undefined, undefined],
+    ])
+    expect(
+      nodeView({
+        role: 'tool',
+        client_id: 'inbox_5',
+        display: { system_reminder: true },
+      })
+    ).toEqual({ uid: 'inbox_5' })
   })
 
   it('branchToConversation / branchToActivity: 条目即枝，带所在树、预览；运行状态另成一份，带树版本号', () => {
@@ -523,27 +565,44 @@ it('restores tool output metadata independently of web metadata', () => {
   }
 })
 
-it('mapSessionMessages: reads wire.Extras.Values hidden and injection turns, keeps queued user turns visible', () => {
+it('without a view, hides user notices, omits injections, and keeps non-user reminders visible', () => {
   const mapped = mapSessionMessages(
     [
-      nativeRow({ no: 1, role: 'user', text: 'queued', client_id: 'inbox_1' }),
+      nativeRow({ no: 1, role: 'user', text: 'queued', client_id: 'inbox_1', view: undefined }),
       nativeRow({
         no: 2,
         role: 'user',
         text: '<system-reminder kind="task_notification">done</system-reminder>',
         client_id: 'inbox_2',
         display: { system_reminder: true },
+        view: undefined,
       }),
       nativeRow({
         no: 3,
         role: 'user',
-        text: 'hidden by extras.values',
-        extras: { origin: 'system', values: { hidden: true } },
+        text: 'not a notice',
+        display: { system_reminder: false },
+        view: undefined,
       }),
       nativeRow({
         no: 4,
+        role: 'assistant',
+        text: 'imported reply with display',
+        display: { system_reminder: true },
+        view: undefined,
+      }),
+      nativeRow({
+        no: 5,
+        role: 'system',
+        text: 'system note',
+        display: { system_reminder: true },
+        view: undefined,
+      }),
+      nativeRow({
+        no: 6,
         role: 'injection',
-        text: 'injected memory',
+        text: '<todo_reminder>hidden</todo_reminder>',
+        view: undefined,
       }),
     ],
     'conv'
@@ -551,8 +610,9 @@ it('mapSessionMessages: reads wire.Extras.Values hidden and injection turns, kee
   expect(mapped.map((m) => [m.role, !!m.hidden, !!m.notice])).toEqual([
     ['user', false, false],
     ['user', true, true],
-    ['user', true, false],
-    ['user', true, false],
+    ['user', false, false],
+    ['assistant', false, false],
+    ['system', false, false],
   ])
   expect(mapped[0]!.inboxId).toBe(1)
   expect(mapped[1]!.inboxId).toBe(2)
@@ -649,6 +709,74 @@ it.each([
   )
   expect(message).toMatchObject({ notice: true, content: 'original notice' })
   expect(message?.systemReminder).toBeUndefined()
+})
+
+it.each([
+  ['completed', '后台任务已完成'],
+  ['failed', '后台任务失败'],
+  ['running', '后台任务通知'],
+])(
+  'normalizes boolean-marker notices from sibling status identically for live plain output and wrapped history (%s)',
+  (status, label) => {
+    const display = { system_reminder: true, source: 'background_task:exec-1', status }
+    const live = inboxNoticeToMessage(
+      {
+        role: 'user',
+        content: 'task stdout',
+        extra: { _message_uid: 'inbox_9', _display: display },
+      },
+      'conv',
+      0
+    )
+    const [reloaded] = mapSessionMessages(
+      [
+        nativeRow({
+          no: 1,
+          role: 'user',
+          client_id: 'inbox_9',
+          text: `<system-reminder kind="task_notification" source="background_task:exec-1" status="${status}">\ntask stdout\n</system-reminder>`,
+          display,
+          view: { uid: 'inbox_9', notice: true, inbox_seq: 9 },
+        }),
+      ],
+      'conv'
+    )
+    const expectedReminder = {
+      type: 'task_notification',
+      status,
+      source: 'background_task:exec-1',
+    }
+    expect(live.systemReminder).toEqual(expectedReminder)
+    expect(reloaded?.systemReminder).toEqual(expectedReminder)
+    expect(systemNoticeLabel(live)).toBe(label)
+    expect(reloaded ? systemNoticeLabel(reloaded) : undefined).toBe(label)
+  }
+)
+
+it('keeps wrapper parsing fallback for boolean-marker notices without sibling status', () => {
+  const [wrapped, plain] = mapSessionMessages(
+    [
+      nativeRow({
+        no: 1,
+        role: 'user',
+        text: '<system-reminder kind="task_notification" status="failed">boom</system-reminder>',
+        display: { system_reminder: true },
+        view: { notice: true },
+      }),
+      nativeRow({
+        no: 2,
+        role: 'user',
+        text: 'plain notice',
+        display: { system_reminder: true },
+        view: { notice: true },
+      }),
+    ],
+    'conv'
+  )
+  expect(wrapped?.systemReminder).toBeUndefined()
+  expect(wrapped ? systemNoticeLabel(wrapped) : undefined).toBe('后台任务失败')
+  expect(plain?.systemReminder).toBeUndefined()
+  expect(plain ? systemNoticeLabel(plain) : undefined).toBeUndefined()
 })
 
 it('restores a settled AskUserQuestion card from display metadata', () => {
@@ -754,6 +882,7 @@ describe('native wire.Node row mapping', () => {
             { t: 'text', text: 'check image' },
             { t: 'image', key: 'k-img', url: 'https://signed/img.png', mime: 'image/png' },
           ],
+          view: { uid: 'inbox_5', inbox_seq: 5 },
         },
       },
       {
@@ -789,6 +918,7 @@ describe('native wire.Node row mapping', () => {
             { t: 'image', data: 'QUJD', mime: 'image/png' },
             { t: 'tool_call', call: 'tc-1', name: 'Read', args: '{"path":"a.png"}' },
           ],
+          view: { uid: 'reply-uid' },
         },
       },
       {
@@ -804,6 +934,7 @@ describe('native wire.Node row mapping', () => {
             { t: 'tool_result', call: 'tc-1', name: 'Read', status: 'ok', text: 'Read image' },
             { t: 'image', url: 'https://signed/tool.png', mime: 'image/png' },
           ],
+          view: {},
         },
       },
       {
@@ -825,6 +956,7 @@ describe('native wire.Node row mapping', () => {
               output: 'ok',
             },
           },
+          view: { uid: 'inbox_6', notice: true, inbox_seq: 6 },
         },
       },
     ]
@@ -867,6 +999,58 @@ describe('native wire.Node row mapping', () => {
       inboxId: 6,
       systemReminder: { type: 'background_task', task_id: 't1', status: 'completed', output: 'ok' },
     })
+  })
+
+  it('follows the server view over ids and display when the row carries one', () => {
+    const reminder = { type: 'background_task', task_id: 't', status: 'completed', output: 'ok' }
+    const mapped = mapSessionMessages(
+      [
+        nativeRow({
+          no: 1,
+          role: 'assistant',
+          id: 'v0r1',
+          text: 'a',
+          view: { uid: 'reply-a' },
+        }),
+        nativeRow({ no: 2, role: 'assistant', id: 'reply-b', text: 'b', view: { notice: true } }),
+        nativeRow({
+          no: 3,
+          role: 'user',
+          text: 'c',
+          client_id: 'inbox_3',
+          view: {},
+        }),
+        nativeRow({
+          no: 4,
+          role: 'user',
+          text: 'd',
+          client_id: 'k-4',
+          view: { uid: 'k-4', inbox_seq: 9 },
+        }),
+        nativeRow({
+          no: 5,
+          role: 'user',
+          text: 'e',
+          display: { system_reminder: reminder },
+          view: {},
+        }),
+        nativeRow({ no: 6, role: 'user', text: 'f', view: { uid: '', notice: true } }),
+        nativeRow({ no: 7, role: 'injection', text: 'g', view: {} }),
+      ],
+      'c'
+    )
+    expect(mapped.map((m) => [m.id, m.sourceMessageId, !!m.hidden, !!m.notice, m.inboxId])).toEqual(
+      [
+        ['reply-a', 'reply-a', false, false, undefined],
+        ['c-2', undefined, false, false, undefined],
+        ['c-3', undefined, false, false, undefined],
+        ['k-4', 'k-4', false, false, 9],
+        ['c-5', undefined, false, false, undefined],
+        ['c-6', undefined, true, true, undefined],
+      ]
+    )
+    // The reminder is still the bubble's payload; only the view classifies the row.
+    expect(mapped[4]?.systemReminder).toEqual(reminder)
   })
 
   it('strips builtin: agent ids and keeps raw origin.model without eager store lookup', () => {

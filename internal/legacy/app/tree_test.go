@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
@@ -276,7 +275,7 @@ func TestNodeFields(t *testing.T) {
 		t.Fatalf("a taken uid: %q", again.ID)
 	}
 	unnamed, _ := c.node(context.Background(), Message{ID: 12, Role: "assistant", Data: data(text("assistant", "old"))})
-	if unnamed.ID != msg.UnnamedReply(12) || !msg.IsUnnamedReply(unnamed.ID) || msg.IsUnnamedReply("msg_1") {
+	if unnamed.ID != wire.UnnamedReply(12) || !wire.IsUnnamedReply(unnamed.ID) || wire.IsUnnamedReply("msg_1") {
 		t.Fatalf("a reply without a uid: %q", unnamed.ID)
 	}
 	user, _ := c.node(context.Background(), Message{ID: 9, Role: "user", Model: "up-model", Data: data(map[string]any{"role": "user", "content": "q",

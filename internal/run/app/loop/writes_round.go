@@ -132,7 +132,7 @@ func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan
 		// After the tool results the stream already holds, and cut with
 		// them in this Tx.
 		markContinuesRun(nodes)
-		if err := r.emitDelivered(items, true, at); err != nil {
+		if err := r.emitDelivered(items, nodes[:len(items)], at); err != nil {
 			return err
 		}
 		if err := r.cut(ctx); err != nil {
@@ -164,10 +164,11 @@ func sameItems(got []inboxdomain.Item, want []domain.InputItem) bool {
 }
 
 // emitDelivered writes one inbox_delivered per claimed item to the root
-// attempt's stream.
-func (r *roundTx) emitDelivered(items []inboxdomain.Item, continues bool, at int64) error {
-	for _, it := range items {
-		entry := inboxapp.StreamEntryContinues(it, continues)
+// attempt's stream, carrying the same continuation flag recorded on the
+// corresponding delivered node.
+func (r *roundTx) emitDelivered(items []inboxdomain.Item, nodes []wire.Node, at int64) error {
+	for i, it := range items {
+		entry := inboxapp.StreamEntryContinues(it, nodes[i].ContinuesRun)
 		entry.ContentAt = at
 		b, err := inboxapp.StreamEvent(agui.InboxDeliveredName, entry)
 		if err != nil {

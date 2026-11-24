@@ -79,6 +79,13 @@ export type SystemReminder =
       task_id: string
       tail: string
     }
+  | {
+      // Compact boolean marker written before typed task reminders carried a task_id:
+      // status (and optional source) sit alongside `system_reminder: true` in display.
+      type: 'task_notification'
+      status: string
+      source?: string
+    }
 
 // How an Agent tool call's sub-agent ended, via the persisted
 // tool_result_metadata. Its live round rides tool_progress; the card finds the

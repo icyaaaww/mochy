@@ -51,7 +51,7 @@ const makeRow = (
   branch_id: branchId,
   created_at: createdAt,
   starts_branch: false,
-  node: { role, parts: [{ t: 'text', text: content }] },
+  node: { role, parts: [{ t: 'text', text: content }], view: {} },
 })
 const retryParents = ref<Record<string, number>>({})
 let sequence = 100

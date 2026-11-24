@@ -10,7 +10,6 @@ package msg
 import (
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 
 	"github.com/cloudwego/eino/schema"
@@ -77,23 +76,6 @@ var ErrUnsupported = errors.New("msg: content not representable in history")
 // OriginKey is the Extra key naming the model endpoint that produced a
 // message. Provider Extras travel back only to that origin.
 const OriginKey = "mochy.origin"
-
-// unnamedReply starts the node id of an imported reply the old system
-// kept without a uid; nothing else mints ids of this form.
-const unnamedReply = "v0r"
-
-// UnnamedReply is the node id of old message no, a reply with no uid of
-// its own: the old history showed it without one, and so does the new.
-func UnnamedReply(no int64) kernel.NodeID {
-	return kernel.NodeID(unnamedReply + strconv.FormatInt(no, 10))
-}
-
-// IsUnnamedReply reports whether id was made by UnnamedReply.
-func IsUnnamedReply(id kernel.NodeID) bool {
-	rest, ok := strings.CutPrefix(string(id), unnamedReply)
-	_, err := strconv.ParseUint(rest, 10, 63)
-	return ok && err == nil
-}
 
 // UntimedStreamKey, in the first frame's Extra, marks a stream cut from a
 // whole reply after the fact: the gaps between its frames say nothing about

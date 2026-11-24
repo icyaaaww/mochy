@@ -50,6 +50,7 @@ export interface NativeMessageRow {
       total: number
     }
     display?: Record<string, unknown>
+    view: { uid?: string; notice?: boolean; inbox_seq?: number }
   }
 }
 
@@ -111,7 +112,7 @@ export const nativeUserRow = (
   branchId: string,
   no: number,
   text: string,
-  opts: { parentNo?: number; createdAt?: string; clientId?: string } = {}
+  opts: { parentNo?: number; createdAt?: string; clientId?: string; inboxSeq?: number } = {}
 ): NativeMessageRow => ({
   no,
   parent_no: opts.parentNo ?? (no > 1 ? no - 1 : 0),
@@ -123,6 +124,10 @@ export const nativeUserRow = (
     role: 'user',
     parts: text ? [{ t: 'text', text }] : [],
     ...(opts.clientId ? { client_id: opts.clientId } : {}),
+    view: {
+      ...(opts.clientId ? { uid: opts.clientId } : {}),
+      ...(opts.inboxSeq ? { inbox_seq: opts.inboxSeq } : {}),
+    },
   },
 })
 
@@ -158,6 +163,7 @@ export const nativeAssistantRow = (
       ...(opts.agentName ? { agent_name: opts.agentName } : {}),
     },
     ...(opts.usage ? { usage: opts.usage } : {}),
+    view: { ...(opts.id ? { uid: opts.id } : {}) },
   },
 })
 
@@ -178,6 +184,7 @@ export const nativeToolRow = (
     role: 'tool',
     parts: [{ t: 'tool_result', call: callId, text: content }],
     ...(opts.display ? { display: opts.display } : {}),
+    view: {},
   },
 })
 

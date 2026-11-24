@@ -1,11 +1,11 @@
 package kit
 
 import (
-	"fmt"
 	"strings"
 
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
 // GeneratedKey prefixes the admit key of a message queued without a
@@ -30,20 +30,17 @@ const (
 	extraMessageUID = "_message_uid"
 )
 
-// DeliveredUID is the old message uid of delivered item seq.
-func DeliveredUID(seq int64) string { return fmt.Sprintf("inbox_%d", seq) }
-
 // QueuedMessage is the old user message of an inbox item of kind seq
 // queued under key: pending or withdrawn it carries only the submission
 // id the client gave; delivered, the tags the old delivery wrote, with
-// its uid inbox_<seq>.
+// its uid the delivered node's ClientID.
 func QueuedMessage(seq int64, kind, key, content string, delivered bool) *msg.Message {
 	m := &msg.Message{Role: "user", Content: content}
 	sub := SubmissionOf(key)
 	switch {
 	case delivered:
 		m.Extra = map[string]any{extraInboxID: seq, extraInboxKind: kind,
-			extraSubmission: sub, extraMessageUID: DeliveredUID(seq)}
+			extraSubmission: sub, extraMessageUID: wire.InboxClientID(seq)}
 	case sub != "":
 		m.Extra = map[string]any{extraSubmission: sub}
 	}

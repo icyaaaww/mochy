@@ -13,6 +13,9 @@ import (
 	"time"
 
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdata "github.com/mochyai/mochy/internal/inbox/data"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	legacyapp "github.com/mochyai/mochy/internal/legacy/app"
 	legacydata "github.com/mochyai/mochy/internal/legacy/data"
 	legacydomain "github.com/mochyai/mochy/internal/legacy/domain"
@@ -247,6 +250,40 @@ func TestImportRootKey(t *testing.T) {
 		mac.Write([]byte(owner))
 		if want := hex.EncodeToString(mac.Sum(nil))[:32]; owner == "" || body.User != want {
 			t.Fatalf("upstream user %q, want HMAC(old key, %q) %q", body.User, owner, want)
+		}
+	})
+}
+
+// A restored tree containing a user message with inbox_7 advances the inbox
+// sequence past 7 on both SQLite and PostgreSQL, so the next queued inbox item
+// allocates seq >= 8 and never collides with the restored delivery ID.
+func TestImportReservesInboxSeq(t *testing.T) {
+	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+		src := oldDB{
+			tree: legacyapp.Tree{ID: "tree_inbox", Title: "Inbox", CreatedAt: oldT0, Sessions: []legacyapp.Session{
+				{ID: "session_main", CreatedAt: oldT0},
+			}},
+			messages: []legacyapp.Message{
+				oldMsg(1, "session_main", 0, "user", `{"role":"user","content":"queued","extra":{"_message_uid":"inbox_7"}}`),
+				oldMsg(2, "session_main", 1, "assistant", `{"role":"assistant","content":"ok"}`),
+			},
+		}
+		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, legacydomain.RootKey(oldKey32))
+		rep, err := importOld(t, db, plan, Options{}, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var next inboxdomain.Item
+		inboxTx(t, db, inboxdata.New(db), func(ctx context.Context, rp inboxapp.Repos) error {
+			var err error
+			next, _, err = inboxapp.EnqueueIn(ctx, rp, oldT0, inboxapp.NewItem{
+				Owner: rep.Accounts[0].Owner, Branch: "session_main", Kind: inboxdomain.Turn, Mode: inboxdomain.Queued,
+				Content: inboxdomain.Content{Text: "fresh"}, Key: "k-after-import",
+			})
+			return err
+		})
+		if next.Seq() < 8 {
+			t.Fatalf("next inbox item seq = %d after restoring inbox_7, want >= 8", next.Seq())
 		}
 	})
 }

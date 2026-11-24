@@ -128,7 +128,12 @@ test('catches up after reconnecting: a turn delivered meanwhile hands off in pla
   server.items = [pending(1, 'queued one', 'delivered'), pending(2, 'queued two')]
   server.history = [
     ...history,
-    nativeUserRow('tree-a', 12, 'queued one', { parentNo: 11, createdAt: ts, clientId: 'inbox_1' }),
+    nativeUserRow('tree-a', 12, 'queued one', {
+      parentNo: 11,
+      createdAt: ts,
+      clientId: 'inbox_1',
+      inboxSeq: 1,
+    }),
     nativeAssistantRow('tree-a', 13, 'Reply to one', {
       parentNo: 12,
       model: 'model-a',

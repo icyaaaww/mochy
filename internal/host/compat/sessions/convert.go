@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
@@ -26,10 +25,6 @@ const (
 	extraSuperseded = "_superseded"
 	extraReasoning  = "_reasoning_ms"
 )
-
-// deliveredPrefix starts the ClientID of a node an inbox delivery wrote
-// (kit.DeliveredUID).
-const deliveredPrefix = "inbox_"
 
 // converter turns one request's rows into old messages; it resolves each
 // agent and the model catalog once.
@@ -114,6 +109,9 @@ func (c *converter) message(ctx context.Context, row convdomain.Row) (message, e
 	if out.Model == "" {
 		out.Model = c.model(ctx, row.Node.Origin.Model)
 	}
+	if uid := wire.NodeUID(row.Node); uid != "" {
+		setExtra(m, extraMessageUID, uid)
+	}
 	switch row.Node.Role {
 	case wire.RoleAssistant:
 		for _, p := range row.Node.Parts {
@@ -121,19 +119,11 @@ func (c *converter) message(ctx context.Context, row convdomain.Row) (message, e
 				c.callModel[call.CallID] = out.Model
 			}
 		}
-		if !msg.IsUnnamedReply(row.Node.ID) {
-			setExtra(m, extraMessageUID, string(row.Node.ID))
-		}
 	case wire.RoleUser:
-		c.userTags(ctx, m, row)
+		c.deliveryTags(ctx, m, row)
 	case wire.RoleTool:
-		// Only an imported result has a uid, the one the old history
-		// showed: a run's own result has none, and the client keys it by
-		// its place. A result with no model of its own is shown under the
-		// model of the reply that made the call, as the old history did.
-		if row.Node.ClientID != "" {
-			setExtra(m, extraMessageUID, row.Node.ClientID)
-		}
+		// A result with no model of its own is shown under the model of
+		// the reply that made the call, as the old history did.
 		if r, ok := row.Node.Result(); ok && out.Model == "" {
 			out.Model = c.callModel[r.CallID]
 		}
@@ -165,16 +155,11 @@ func oldBody(m *msg.Message) {
 	m.Content, m.ReasoningContent = text.String(), thought.String()
 }
 
-// userTags are the extra keys the old user message carried: the client's
-// message id, or for an inbox delivery the tags kit.QueuedMessage writes.
-func (c *converter) userTags(ctx context.Context, m *msg.Message, row convdomain.Row) {
-	id := row.Node.ClientID
-	if id == "" {
-		return
-	}
-	setExtra(m, extraMessageUID, id)
-	seq, err := strconv.ParseInt(strings.TrimPrefix(id, deliveredPrefix), 10, 64)
-	if !strings.HasPrefix(id, deliveredPrefix) || err != nil {
+// deliveryTags are the extra keys the old user message of an inbox
+// delivery carried, the ones kit.QueuedMessage writes.
+func (c *converter) deliveryTags(ctx context.Context, m *msg.Message, row convdomain.Row) {
+	seq, ok := wire.InboxSeq(row.Node.ClientID)
+	if !ok {
 		return
 	}
 	it, err := c.d.items.Do(ctx, c.p, row.Ref.Branch, inboxdomain.Seq(seq))

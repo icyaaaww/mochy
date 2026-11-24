@@ -4,6 +4,7 @@ import type {
   NativeMessagePart,
   NativeMessageRow,
   NativeMessageTiming,
+  NativeMessageView,
   NativeSiblings,
   NativeTokenUsage,
 } from '@/shared/types'
@@ -31,6 +32,34 @@ export interface NativeRowInput {
   continues_run?: boolean
   incomplete?: boolean
   superseded?: boolean
+  view?: NativeMessageView
+}
+
+const UNNAMED_REPLY_RE = /^v0r\d+$/
+const INBOX_CLIENT_ID_RE = /^inbox_([1-9]\d*)$/
+
+// Synthesizes the view the server attaches to every history row (Go's viewOf):
+// tests default to exercising the server-view path, and pass `view: undefined`
+// explicitly only when testing the pre-view fallback.
+function serverView(input: NativeRowInput): NativeMessageView {
+  const view: NativeMessageView = {}
+  if (input.role === 'assistant') {
+    if (input.id && !UNNAMED_REPLY_RE.test(input.id)) view.uid = input.id
+  } else if (input.role === 'user' || input.role === 'tool') {
+    if (input.client_id) view.uid = input.client_id
+  }
+  if (input.role === 'user') {
+    const reminder = input.display?.system_reminder
+    if (
+      reminder === true ||
+      (!!reminder && typeof reminder === 'object' && !Array.isArray(reminder))
+    ) {
+      view.notice = true
+    }
+    const seq = INBOX_CLIENT_ID_RE.exec(input.client_id ?? '')?.[1]
+    if (seq) view.inbox_seq = Number(seq)
+  }
+  return view
 }
 
 export function nativeRow(input: NativeRowInput): NativeMessageRow {
@@ -39,6 +68,7 @@ export function nativeRow(input: NativeRowInput): NativeMessageRow {
     if (input.reasoning) parts.push({ t: 'reasoning', text: input.reasoning })
     if (input.text) parts.push({ t: 'text', text: input.text })
   }
+  const view = 'view' in input ? input.view : serverView(input)
   return {
     no: input.no ?? 0,
     parent_no: input.parent_no ?? 0,
@@ -61,6 +91,7 @@ export function nativeRow(input: NativeRowInput): NativeMessageRow {
       ...(input.continues_run ? { continues_run: true } : {}),
       ...(input.incomplete ? { incomplete: true } : {}),
       ...(input.superseded ? { superseded: true } : {}),
+      ...(view !== undefined ? { view } : {}),
     },
   }
 }

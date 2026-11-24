@@ -72,7 +72,7 @@ func (d *deps) viewOf(ctx context.Context, owner kernel.OwnerID, it inboxdomain.
 		Status:  statuses[it.State()],
 		Message: kit.QueuedMessageWithFiles(int64(it.Seq()), kindUserMessage, string(it.Key()), c.Text, c.Files, claimed, sign)}
 	if claimed {
-		v.MessageID = kit.DeliveredUID(int64(it.Seq()))
+		v.MessageID = inboxapp.StreamMessageID(it)
 	}
 	return v
 }

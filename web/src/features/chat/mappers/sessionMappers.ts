@@ -7,6 +7,7 @@ import {
   parseBackgroundTaskMeta,
   parseSystemReminder,
 } from './displayMetadata'
+import { nodeView } from './nodeView'
 import { responderAvatars } from '@/features/chat/utils/responders'
 import { previewMessage } from '@/features/chat/utils/conversationPreview'
 import type {
@@ -31,14 +32,6 @@ import type {
 import { hasMessageBody, messageUid, toolMessageId } from '@/features/chat/messageIdentity'
 
 const BUILTIN_AGENT_PREFIX = 'builtin:'
-const UNNAMED_REPLY_RE = /^v0r\d+$/
-const INBOX_CLIENT_ID_RE = /^inbox_(\d+)$/
-
-export const parseInboxClientId = (clientId: string | undefined): number | undefined => {
-  if (!clientId) return undefined
-  const match = INBOX_CLIENT_ID_RE.exec(clientId)
-  return match?.[1] ? Number(match[1]) : undefined
-}
 
 const mapSiblings = (siblings: NativeSiblings | undefined): Message['branch'] => {
   if (!siblings || siblings.total <= 1) return undefined
@@ -143,9 +136,9 @@ export const branchToConversation = (branch: BranchActivity): Conversation => {
   }
 }
 
-const asHiddenNotice = (mapped: Message, notice: boolean): Message => {
+const asHiddenNotice = (mapped: Message): Message => {
   mapped.hidden = true
-  if (notice) mapped.notice = true
+  mapped.notice = true
   return mapped
 }
 
@@ -154,7 +147,7 @@ export const inboxNoticeToMessage = (
   msg: SessionMessage,
   conversationId: string,
   index: number
-): Message => asHiddenNotice(sessionMessageToMessage(msg, conversationId, index), true)
+): Message => asHiddenNotice(sessionMessageToMessage(msg, conversationId, index))
 
 export const sessionMessageToMessage = (
   msg: SessionMessage,
@@ -195,7 +188,7 @@ export const sessionMessageToMessage = (
     startsBranch: msg.starts_branch,
     continuesRun: msg.extra?.['_continues_run'] === true || undefined,
     fromSessionId,
-    systemReminder: parseSystemReminder(display?.system_reminder),
+    systemReminder: parseSystemReminder(display?.system_reminder, display),
     incomplete: msg.extra?.['_incomplete'] === true || undefined,
     superseded: msg.extra?.['_superseded'] === true || undefined,
     usage: role === 'assistant' ? parseTokenUsage(msg.response_meta?.usage) : undefined,
@@ -226,9 +219,10 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
 
   for (const row of rows) {
     const { node } = row
+    // injection 节点只供模型读取，不进入可见历史；服务端历史接口已过滤，这里按 fail-closed 兜底。
+    if (node.role === 'injection') continue
     const parts = node.parts ?? []
     const display = displayRecord(node.display)
-    const extraValues = displayRecord(node.extras?.values)
 
     // tool 消息 → 折叠到对应 tool call Message 的 result 字段
     if (node.role === 'tool') {
@@ -269,6 +263,8 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
       continue
     }
 
+    const view = nodeView(node)
+    const uid = view.uid || undefined
     const origin = normalizeOrigin(node.origin)
     const parentDbId = row.parent_no || undefined
     const branch = mapSiblings(row.siblings)
@@ -297,7 +293,6 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
         reasoningContent && node.reasoning_ms && node.reasoning_ms > 0
           ? node.reasoning_ms
           : undefined
-      const uid = node.id && !UNNAMED_REPLY_RE.test(node.id) ? node.id : undefined
       const usage = parseTokenUsage(node.usage)
       const body: Message = {
         id:
@@ -394,11 +389,11 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
         continue
       }
 
-      result.push(extraValues?.hidden === true ? asHiddenNotice(body, false) : body)
+      result.push(body)
       continue
     }
 
-    // user / system / injection → 直接映射
+    // user / system → 直接映射
     const role: Message['role'] = node.role === 'system' ? 'system' : 'user'
     const attachments: ImageAttachment[] =
       role === 'user'
@@ -420,14 +415,6 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
     const fromSessionId =
       typeof peer?.from_session_id === 'string' ? peer.from_session_id : undefined
     const content = fromSessionId && typeof peer?.message === 'string' ? peer.message : text
-    const uid = node.client_id || undefined
-    const inboxId = parseInboxClientId(node.client_id)
-    const sysReminderRaw = display?.system_reminder
-    const isTaskNotice =
-      extraValues?.['_inbox_kind'] === 'task_notification' ||
-      sysReminderRaw === true ||
-      !!displayRecord(sysReminderRaw)
-    const isHidden = extraValues?.hidden === true || node.role === 'injection' || isTaskNotice
 
     const mapped: Message = {
       id:
@@ -454,12 +441,12 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
       startsBranch: row.starts_branch,
       continuesRun: node.continues_run || undefined,
       fromSessionId,
-      systemReminder: parseSystemReminder(sysReminderRaw),
-      inboxId,
+      systemReminder: parseSystemReminder(display?.system_reminder, display),
+      inboxId: view.inbox_seq,
       incomplete: node.incomplete || undefined,
       superseded: node.superseded || undefined,
     }
-    result.push(isHidden ? asHiddenNotice(mapped, isTaskNotice) : mapped)
+    result.push(view.notice ? asHiddenNotice(mapped) : mapped)
   }
 
   return result

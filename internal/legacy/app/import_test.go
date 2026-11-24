@@ -104,10 +104,10 @@ func TestImportIntoNonEmptyTargetWritesNothing(t *testing.T) {
 			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) || (tc.err != nil && !errors.Is(err, tc.err)) {
 				t.Fatalf("Do = %v, want %v", err, cmp.Or(tc.want, tc.err))
 			}
-			if s.reserved != 0 || len(s.accounts) != 0 || len(s.requests) != 0 || len(s.trees) != 0 || len(s.records) != 0 ||
+			if s.reserved != 0 || s.inboxReserved != 0 || len(s.accounts) != 0 || len(s.requests) != 0 || len(s.trees) != 0 || len(s.records) != 0 ||
 				len(s.presetsBy) != 0 || len(s.memory) != 0 || len(s.runsBy) != 0 || len(s.receipts) != 0 || rep.Trees != 0 || len(rep.Accounts) != 0 {
-				t.Fatalf("a refused import wrote: reserved %d, accounts %q, %d requests, %d trees, %d usage records, %d presets, report %+v",
-					s.reserved, s.accounts, len(s.requests), len(s.trees), len(s.records), len(s.presetsBy), rep)
+				t.Fatalf("a refused import wrote: reserved %d, inbox %d, accounts %q, %d requests, %d trees, %d usage records, %d presets, report %+v",
+					s.reserved, s.inboxReserved, s.accounts, len(s.requests), len(s.trees), len(s.records), len(s.presetsBy), rep)
 			}
 		})
 	}
@@ -566,4 +566,68 @@ func TestImportConfigServerErrorStopsImport(t *testing.T) {
 	if _, err := importer(v, blobs{"u/" + alice + "/docs/": nil}, s, oidcID, oldKey).Do(context.Background()); err == nil {
 		t.Fatal("folder storage failure returned nil")
 	}
+}
+
+// Restoring trees reserves inbox_items.seq before each converted tree is
+// written, covering all public wire.NodeUID inbox_<seq> values (user turns,
+// named assistant replies, imported tool results) while skipping hidden
+// injections, non-canonical inbox IDs, and shape-failed trees.
+func TestImportReservesInboxSeq(t *testing.T) {
+	t.Run("public UIDs reserved before commit, shape-failed trees skipped", func(t *testing.T) {
+		v := newV0()
+		v.users = []string{alice}
+		v.trees[alice] = []Tree{
+			{ID: "tree_user", CreatedAt: at(0), Sessions: []Session{{ID: "session_user", CreatedAt: at(0)}}},
+			{ID: "tree_asst", CreatedAt: at(5), Sessions: []Session{{ID: "session_asst", CreatedAt: at(5)}}},
+			{ID: "tree_bad_shape", CreatedAt: at(10), Sessions: []Session{{ID: "session_bad", CreatedAt: at(10)}}},
+		}
+		v.messages["tree_user"] = []Message{
+			msgRow(1, "session_user", 0, "user", map[string]any{"role": "user", "content": "queued", "extra": map[string]any{"_message_uid": "inbox_7"}}),
+			msgRow(2, "session_user", 1, "user", map[string]any{"role": "user", "content": "hidden", "extra": map[string]any{"hidden": true, "_message_uid": "inbox_80"}}),
+			msgRow(3, "session_user", 2, "user", map[string]any{"role": "user", "content": "non-canonical", "extra": map[string]any{"_message_uid": "inbox_0077"}}),
+			msgRow(4, "session_user", 3, "user", map[string]any{"role": "user", "content": "zero", "extra": map[string]any{"_message_uid": "inbox_0"}}),
+		}
+		v.messages["tree_asst"] = []Message{
+			msgRow(5, "session_asst", 0, "user", text("user", "hi")),
+			msgRow(6, "session_asst", 5, "assistant", map[string]any{"role": "assistant", "content": "", "tool_calls": []map[string]any{
+				{"id": "c1", "type": "function", "function": map[string]any{"name": "Read", "arguments": "{}"}},
+			}, "extra": map[string]any{"_message_uid": "inbox_50"}}),
+			msgRow(7, "session_asst", 6, "tool", map[string]any{"role": "tool", "tool_call_id": "c1", "tool_name": "Read", "content": "ok", "extra": map[string]any{"_message_uid": "inbox_30"}}),
+		}
+		// Broken parent chain fails conversion before reservation.
+		v.messages["tree_bad_shape"] = []Message{
+			msgRow(8, "session_bad", 0, "user", map[string]any{"role": "user", "content": "a", "extra": map[string]any{"_message_uid": "inbox_999"}}),
+			msgRow(9, "session_bad", 999, "user", text("user", "orphan")),
+		}
+		s := newSink()
+		rep, err := importer(v, nil, s, oidcID, oldKey).Do(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Trees != 2 || rep.FailedTrees != 1 || s.inboxReserved != 50 {
+			t.Fatalf("report %+v, inboxReserved = %d, want 50", rep, s.inboxReserved)
+		}
+		if s.inboxBeforeTree["tree_user"] != 7 || s.inboxBeforeTree["tree_asst"] != 50 {
+			t.Fatalf("inboxBeforeTree = %+v, want tree_user=7 tree_asst=50", s.inboxBeforeTree)
+		}
+	})
+
+	t.Run("partial failure after conversion keeps reservation", func(t *testing.T) {
+		v := newV0()
+		v.users = []string{alice}
+		v.trees[alice] = []Tree{
+			{ID: "tree_partial", CreatedAt: at(0), Sessions: []Session{{ID: "session_partial", CreatedAt: at(0)}}},
+		}
+		v.messages["tree_partial"] = []Message{
+			msgRow(1, "session_partial", 0, "user", map[string]any{"role": "user", "content": "queued", "extra": map[string]any{"_message_uid": "inbox_12"}}),
+		}
+		s := newSink()
+		s.failTree["tree_partial"] = errors.New("mid-batch write failed")
+		if _, err := importer(v, nil, s, oidcID, oldKey).Do(context.Background()); err == nil {
+			t.Fatal("expected write failure")
+		}
+		if s.inboxBeforeTree["tree_partial"] != 12 || s.inboxReserved != 12 {
+			t.Fatalf("before=%d reserved=%d, want 12 reserved before Conv.Do", s.inboxBeforeTree["tree_partial"], s.inboxReserved)
+		}
+	})
 }

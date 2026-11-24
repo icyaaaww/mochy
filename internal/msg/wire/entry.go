@@ -2,6 +2,8 @@ package wire
 
 import (
 	"encoding/json"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mochyai/mochy/internal/agui"
@@ -68,6 +70,64 @@ func (n Node) Result() (ToolResult, bool) {
 	}
 	r, ok := n.Parts[0].(ToolResult)
 	return r, ok
+}
+
+// inboxPrefix starts the ClientID of a node delivering an inbox item;
+// the item's seq follows, as the old system named a delivered message.
+const inboxPrefix = "inbox_"
+
+// InboxClientID is the ClientID of the node delivering inbox item seq,
+// the id the client knows the delivered item by.
+func InboxClientID(seq int64) string { return inboxPrefix + strconv.FormatInt(seq, 10) }
+
+// InboxSeq reports the inbox item seq a ClientID made by InboxClientID
+// names: strictly positive decimal digits without leading zeros, the exact
+// inverse of InboxClientID on 1..math.MaxInt64.
+func InboxSeq(clientID string) (int64, bool) {
+	rest, ok := strings.CutPrefix(clientID, inboxPrefix)
+	if !ok || rest == "" || rest[0] == '0' {
+		return 0, false
+	}
+	seq, err := strconv.ParseUint(rest, 10, 63)
+	if err != nil {
+		return 0, false
+	}
+	return int64(seq), true
+}
+
+// unnamedReply starts the node id of an imported reply the old system
+// kept without a uid; nothing else mints ids of this form.
+const unnamedReply = "v0r"
+
+// UnnamedReply is the node id of old message no, a reply with no uid of
+// its own: the old history showed it without one, and so does the new.
+func UnnamedReply(no int64) kernel.NodeID {
+	return kernel.NodeID(unnamedReply + strconv.FormatInt(no, 10))
+}
+
+// IsUnnamedReply reports whether id was made by UnnamedReply.
+func IsUnnamedReply(id kernel.NodeID) bool {
+	rest, ok := strings.CutPrefix(string(id), unnamedReply)
+	_, err := strconv.ParseUint(rest, 10, 63)
+	return ok && err == nil
+}
+
+// NodeUID is the id a client knows n by: a reply's own id unless it is an
+// unnamed reply, and the client id a user message or a tool result was
+// stored with. Only an imported result has one; a run's own result is
+// keyed by its place. Other nodes have none.
+func NodeUID(n Node) string {
+	switch n.Role {
+	case RoleAssistant:
+		if IsUnnamedReply(n.ID) {
+			return ""
+		}
+		return string(n.ID)
+	case RoleUser, RoleTool:
+		return n.ClientID
+	default:
+		return ""
+	}
 }
 
 // TokenUsage is the token usage of one round. Input includes cached input.

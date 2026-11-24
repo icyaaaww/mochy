@@ -195,7 +195,7 @@ var errSkipped = errors.New("legacy: message not kept")
 
 // nodeID is the assistant reply's uid when it is a well-formed id not
 // taken yet; a reply kept without one (before the old system named
-// replies) is msg.UnnamedReply, which history shows without a uid as the
+// replies) is wire.UnnamedReply, which history shows without a uid as the
 // old one did; anything else is m<id>.
 func (c *converter) nodeID(id int64, role wire.Role, uid string) kernel.NodeID {
 	if role == wire.RoleAssistant {
@@ -206,7 +206,7 @@ func (c *converter) nodeID(id int64, role wire.Role, uid string) kernel.NodeID {
 	}
 	n := kernel.NodeID(fmt.Sprintf("m%d", id))
 	if role == wire.RoleAssistant && uid == "" {
-		n = msg.UnnamedReply(id)
+		n = wire.UnnamedReply(id)
 	}
 	c.ids[n] = true
 	return n

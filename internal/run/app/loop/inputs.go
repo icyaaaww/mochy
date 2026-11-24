@@ -42,10 +42,14 @@ func (a *attempt) announceAdmitted(ctx context.Context) error {
 	if a.view.Committed > 0 {
 		return nil
 	}
-	moved := map[inboxdomain.ItemID]int64{}
+	type deliveredInfo struct {
+		at        int64
+		continues bool
+	}
+	moved := map[inboxdomain.ItemID]deliveredInfo{}
 	for _, n := range a.nodes {
 		if id, ok := itemOf(n.Node); ok && n.Origin.Run == a.spec.Run {
-			moved[id] = n.Timing.Body.Start
+			moved[id] = deliveredInfo{at: n.Timing.Body.Start, continues: n.ContinuesRun}
 		}
 	}
 	if len(moved) == 0 {
@@ -56,12 +60,12 @@ func (a *attempt) announceAdmitted(ctx context.Context) error {
 		return fmt.Errorf("admitted inputs: %w", err)
 	}
 	for _, it := range items {
-		at, ok := moved[it.ID()]
+		info, ok := moved[it.ID()]
 		if !ok {
 			continue
 		}
-		entry := inboxapp.StreamEntry(it)
-		entry.ContentAt = at
+		entry := inboxapp.StreamEntryContinues(it, info.continues)
+		entry.ContentAt = info.at
 		ev, err := agui.NewCustom(agui.InboxDeliveredName, entry)
 		if err != nil {
 			return err

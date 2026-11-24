@@ -33,6 +33,26 @@ describe('systemNoticeLabel', () => {
   })
 
   it.each([
+    ['completed', '后台任务已完成'],
+    ['failed', '后台任务失败'],
+    ['cancelled', '后台任务已取消'],
+    ['timed_out', '后台任务已超时'],
+    ['interrupted', '后台任务已中断'],
+    ['running', '后台任务通知'],
+    ['exploded', '后台任务通知'],
+  ])(
+    'labels a boolean-marker task notification with status %s on plain output',
+    (status, label) => {
+      const systemReminder = {
+        type: 'task_notification',
+        status,
+        source: 'background_task:t',
+      } as const
+      expect(systemNoticeLabel(notice('plain task output', { systemReminder }))).toBe(label)
+    }
+  )
+
+  it.each([
     [
       '<system-reminder kind="task_notification" status="failed">\nx\n</system-reminder>',
       '后台任务失败',
@@ -85,6 +105,14 @@ describe('systemNoticeLabel', () => {
         message({
           hidden: false,
           systemReminder: { type: 'background_task', task_id: 't', status: 'failed', output: '' },
+        })
+      )
+    ).toBeUndefined()
+    expect(
+      systemNoticeLabel(
+        message({
+          hidden: false,
+          systemReminder: { type: 'task_notification', status: 'completed' },
         })
       )
     ).toBeUndefined()

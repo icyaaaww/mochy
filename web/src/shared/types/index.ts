@@ -473,6 +473,13 @@ export interface NativeMessageExtras {
   values?: Record<string, unknown>
 }
 
+// What a history row means, decided by the server. A notice is not shown as a message.
+export interface NativeMessageView {
+  uid?: string
+  notice?: boolean
+  inbox_seq?: number
+}
+
 export interface NativeMessageNode {
   id?: string
   role: 'user' | 'assistant' | 'system' | 'tool' | 'injection'
@@ -490,6 +497,7 @@ export interface NativeMessageNode {
   reasoning_ms?: number
   timing?: NativeMessageTiming
   display?: Record<string, unknown>
+  view?: NativeMessageView
 }
 
 export interface NativeSiblingOption {

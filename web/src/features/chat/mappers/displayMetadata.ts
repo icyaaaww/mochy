@@ -71,7 +71,23 @@ function parseOutputRef(value: unknown): ToolOutputMeta | undefined {
   }
 }
 
-export function parseSystemReminder(value: unknown): SystemReminder | undefined {
+export function parseSystemReminder(
+  value: unknown,
+  display?: Record<string, unknown>
+): SystemReminder | undefined {
+  if (value === true) {
+    const status = typeof display?.status === 'string' ? display.status.trim() : ''
+    if (!status) return undefined
+    const source =
+      typeof display?.source === 'string' && display.source.trim()
+        ? display.source.trim()
+        : undefined
+    return {
+      type: 'task_notification',
+      status,
+      ...(source ? { source } : {}),
+    }
+  }
   const meta = displayRecord(value)
   if (meta?.type === 'background_task_input') {
     if (typeof meta.task_id !== 'string' || !meta.task_id || typeof meta.tail !== 'string')

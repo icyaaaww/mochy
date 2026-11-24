@@ -47,7 +47,9 @@ interface NativeMessageRow {
     parts: NativeMessagePart[]
     origin: { mode: string; model?: string }
     client_id?: string
+    continues_run?: boolean
     display?: Record<string, unknown>
+    view: { uid?: string; notice?: boolean; inbox_seq?: number }
   }
 }
 
@@ -59,8 +61,9 @@ interface ScriptedToolRow {
   name?: string
   args?: string
   content?: string
-  messageId?: string
 }
+
+type ScriptedMessage = Message & { display?: Record<string, unknown> }
 
 interface ScriptedQueueRow {
   item: string
@@ -203,7 +206,7 @@ export function createScenarioWriter() {
     viewport: { width: 1280, height: 800, dpr: 1 },
     version: 'scenario',
   })
-  const messages: Message[] = []
+  const messages: ScriptedMessage[] = []
   const toolHistory: ScriptedToolRow[] = []
   const toolMetadata = new Map<string, Record<string, unknown>>()
   const tasks: BackgroundTask[] = []
@@ -235,10 +238,11 @@ export function createScenarioWriter() {
           final_message_id: messages.length,
         }
       : undefined
-  const historyOf = (branch: string, visibleOnly = false): NativeMessageRow[] => {
-    const messageRows: NativeMessageRow[] = messages
-      .filter((m) => !visibleOnly || !m.hidden)
-      .map((m, i) => ({
+  const historyOf = (branch: string): NativeMessageRow[] => {
+    const messageRows: NativeMessageRow[] = messages.map((m, i) => {
+      const deliveryUid =
+        m.role === 'user' && (m.inboxId !== undefined || m.notice) ? m.id : undefined
+      return {
         no: m.dbId ?? i + 1,
         parent_no: i,
         branch_id: branch,
@@ -263,57 +267,66 @@ export function createScenarioWriter() {
                 role: 'user',
                 parts: m.content ? [{ t: 'text', text: m.content }] : [],
                 origin: { mode: 'agent' },
-                client_id: m.id,
+                ...(deliveryUid ? { client_id: deliveryUid } : {}),
+                ...(m.continuesRun ? { continues_run: true } : {}),
+                ...(m.display ? { display: m.display } : {}),
+                view: {
+                  ...(deliveryUid ? { uid: deliveryUid } : {}),
+                  ...(m.notice ? { notice: true } : {}),
+                  ...(m.inboxId !== undefined ? { inbox_seq: m.inboxId } : {}),
+                },
               }
             : {
                 id: m.id,
                 role: 'assistant',
                 parts: m.content ? [{ t: 'text', text: m.content }] : [],
                 origin: { mode: 'agent', model: m.model ?? MODEL },
+                view: { uid: m.id },
               },
-      }))
-    const toolRows: NativeMessageRow[] = visibleOnly
-      ? []
-      : toolHistory.map((item, i) => {
-          if (item.kind === 'call') {
-            return {
-              no: i + 1,
-              parent_no: i,
-              branch_id: branch,
-              created_at: item.createdAt,
-              starts_branch: false,
-              node: {
-                id: item.parentMessageId ?? `node_call_${i + 1}`,
-                role: 'assistant',
-                parts: [
-                  {
-                    t: 'tool_call',
-                    call: item.callId,
-                    name: item.name ?? '',
-                    args: item.args ?? '',
-                  },
-                ],
-                origin: { mode: 'agent', model: MODEL },
+      }
+    })
+    const toolRows: NativeMessageRow[] = toolHistory.map((item, i) => {
+      if (item.kind === 'call') {
+        const id = item.parentMessageId ?? `node_call_${i + 1}`
+        return {
+          no: i + 1,
+          parent_no: i,
+          branch_id: branch,
+          created_at: item.createdAt,
+          starts_branch: false,
+          node: {
+            id,
+            role: 'assistant',
+            parts: [
+              {
+                t: 'tool_call',
+                call: item.callId,
+                name: item.name ?? '',
+                args: item.args ?? '',
               },
-            }
-          }
-          const display = toolMetadata.get(item.callId)
-          return {
-            no: i + 1,
-            parent_no: i,
-            branch_id: branch,
-            created_at: item.createdAt,
-            starts_branch: false,
-            node: {
-              id: `node_result_${i + 1}`,
-              role: 'tool',
-              parts: [{ t: 'tool_result', call: item.callId, text: item.content ?? '' }],
-              origin: { mode: 'agent' },
-              client_id: item.messageId,
-              ...(display ? { display } : {}),
-            },
-          }
-        })
+            ],
+            origin: { mode: 'agent', model: MODEL },
+            view: { uid: id },
+          },
+        }
+      }
+      const display = toolMetadata.get(item.callId)
+      return {
+        no: i + 1,
+        parent_no: i,
+        branch_id: branch,
+        created_at: item.createdAt,
+        starts_branch: false,
+        node: {
+          id: `node_result_${i + 1}`,
+          role: 'tool',
+          parts: [{ t: 'tool_result', call: item.callId, text: item.content ?? '' }],
+          origin: { mode: 'agent' },
+          ...(display ? { display } : {}),
+          view: {},
+        },
+      }
+    })
     return [...messageRows, ...toolRows]
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
       .map((row, i) => ({ ...row, no: i + 1, parent_no: i }))
@@ -336,7 +349,7 @@ export function createScenarioWriter() {
         })
     standing(treePath() + '/messages', {
       tree_id: TREE,
-      branches: [{ branch_id: TREE, messages: historyOf(TREE, true) }],
+      branches: [{ branch_id: TREE, messages: historyOf(TREE) }],
     })
     standing(treePath() + '/tasks', { tasks })
     standing(branchPath() + '/inbox', {
@@ -412,12 +425,44 @@ export function createScenarioWriter() {
         kind: 'result',
         callId: String(event.toolCallId),
         content: String(event.content ?? ''),
-        messageId: String(event.messageId ?? uid('result')),
         createdAt: iso(),
       })
     if (event.type === 'CUSTOM' && event.name === 'tool_result_metadata') {
       const value = event.value as Record<string, unknown>
       toolMetadata.set(String(value.tool_call_id), value)
+    }
+    let persistNotice = false
+    if (event.type === 'CUSTOM' && event.name === 'inbox_delivered') {
+      const entry = event.value as {
+        seq?: number
+        kind?: string
+        message_id?: string
+        message?: { content?: string; extra?: Record<string, unknown> }
+      }
+      if (entry.kind === 'task_notification') {
+        const seq = typeof entry.seq === 'number' && entry.seq > 0 ? entry.seq : undefined
+        const deliveryUid = entry.message_id || (seq ? `inbox_${seq}` : uid('notice'))
+        const extra = entry.message?.extra
+        const rawDisplay = extra?.['_display']
+        const display =
+          rawDisplay && typeof rawDisplay === 'object' && !Array.isArray(rawDisplay)
+            ? (rawDisplay as Record<string, unknown>)
+            : { system_reminder: true }
+        messages.push({
+          id: deliveryUid,
+          conversationId: TREE,
+          role: 'user',
+          content: String(entry.message?.content ?? ''),
+          timestamp: EPOCH + time,
+          status: 'sent',
+          hidden: true,
+          notice: true,
+          continuesRun: extra?.['_continues_run'] === true || undefined,
+          inboxId: seq,
+          display,
+        })
+        persistNotice = true
+      }
     }
     if (event.type === 'TEXT_MESSAGE_START')
       messages.push({
@@ -435,6 +480,7 @@ export function createScenarioWriter() {
     }
     const data = `id: 1.${++sseSeq}\ndata: ${JSON.stringify(event)}\n\n`
     for (const id of runConnections) chunk(id, data)
+    if (persistNotice) sync()
     if (event.type === 'RUN_ERROR') {
       terminal = event.code === 'cancelled' ? 'cancelled' : 'failed'
       closeRun()
@@ -594,6 +640,7 @@ export function createScenarioWriter() {
       content: row.content,
       timestamp: EPOCH + time,
       status: 'sent',
+      inboxId: row.seq,
     })
     emit({ type: 'CUSTOM', name: 'inbox_delivered', value: entry })
     sync()

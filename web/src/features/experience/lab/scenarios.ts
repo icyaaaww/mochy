@@ -166,16 +166,16 @@ export function buildScenario(
     )
   // A task notification the backend queued and delivered into the running round.
   const notice = (label: string, message: Record<string, unknown>) => {
-    const id = mock.uid('notice')
-    const seq = Number(id.split('-').at(-1))
+    const item = mock.uid('notice')
+    const seq = Number(item.split('-').at(-1))
     return event(label, {
       type: 'CUSTOM',
       name: 'inbox_delivered',
       value: {
-        item: id,
+        item,
         seq,
         kind: 'task_notification',
-        message_id: id,
+        message_id: `inbox_${seq}`,
         message,
       },
     })
@@ -344,20 +344,25 @@ export function buildScenario(
       text('等于 42。')
       add('当前轮结束', mock.finish)
     }
-    add(
-      '任务进入终态',
-      () =>
-        mock.settleTask(
-          scenario === 'background' || scenario === 'automatic'
-            ? 'completed'
-            : (scenario as BackgroundTask['status'])
-        ),
-      1500
-    )
+    const taskStatus: Exclude<BackgroundTask['status'], 'running'> =
+      scenario === 'background' || scenario === 'automatic'
+        ? 'completed'
+        : (scenario as Exclude<BackgroundTask['status'], 'running'>)
+    add('任务进入终态', () => mock.settleTask(taskStatus), 1500)
     add('完成通知唤醒', mock.start)
     notice('后台通知入队并送达', {
       role: 'user',
-      content: '<system-reminder>后台任务已结束，请报告结果。</system-reminder>',
+      content: `<system-reminder kind="task_notification" status="${taskStatus}">后台任务已结束，请报告结果。</system-reminder>`,
+      extra: {
+        _display: {
+          system_reminder: {
+            type: 'background_task',
+            task_id: mock.tasks[0]?.id ?? 'task',
+            status: taskStatus,
+            output: '后台任务已结束，请报告结果。',
+          },
+        },
+      },
     })
     text('后台任务已经结束，结果已收到。')
   } else if (scenario === 'interactive') {
@@ -396,9 +401,12 @@ export function buildScenario(
       role: 'user',
       content: '<system-reminder>后台命令可能在等待输入。</system-reminder>',
       extra: {
-        _inbox_kind: 'task_notification',
         _display: {
-          system_reminder: { type: 'background_task_input', task_id: 'task', tail: '>>> ' },
+          system_reminder: {
+            type: 'background_task_input',
+            task_id: mock.tasks[1]?.id ?? 'task',
+            tail: '>>> ',
+          },
         },
       },
     })

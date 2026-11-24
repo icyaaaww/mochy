@@ -66,7 +66,7 @@ func (enc *encoder) oldEntry(e agui.InboxEntry, delivered bool) (inboxEntry, err
 		}
 	}
 	if delivered {
-		out.MessageID = kit.DeliveredUID(e.Seq)
+		out.MessageID = wire.InboxClientID(e.Seq)
 	}
 	return out, nil
 }

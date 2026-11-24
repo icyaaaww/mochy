@@ -11,6 +11,8 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
@@ -250,4 +252,66 @@ func TestRetryAfterCompactionSendsCompactedInput(t *testing.T) {
 			})
 		}
 	})
+}
+
+// Live compaction emits the kept node's public UID via wire.NodeUID: empty for
+// an imported unnamed reply (matching history reload), and its ID for a named
+// reply, while keeping the internal node ID for SegmentWrite.
+func TestCompactionContextStartUID(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		replyID kernel.NodeID
+		wantUID string
+	}{
+		{"unnamed reply", wire.UnnamedReply(9), ""},
+		{"named reply", "reply-1", "reply-1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+				h := newHarness(t)
+				h.mem = newMemOf(h.t, h.mem.d.DB.Engine())
+				h.mem.Seed(
+					msg.Node{ID: "u0", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage(strings.Repeat("u", 1000))},
+					msg.Node{ID: tc.replyID, Meta: msg.NodeMeta{Kind: wire.RoleAssistant, Origin: wire.Origin{Run: "r0"}}, Msg: schema.AssistantMessage("ok", nil)},
+					msg.Node{ID: "u2", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage(strings.Repeat("v", 500))},
+				)
+				m := &windowModel{window: 1200}
+				var purposes []string
+				windowed(h, m, nil, &purposes)
+				if res := h.mustDrive(app.Ended); res.Outcome.Kind != domain.OutcomeDone {
+					t.Fatalf("outcome %+v", res.Outcome)
+				}
+				hist, err := h.mem.d.Stores.Conversation.ReadMessages(t.Context(), "b1")
+				if err != nil || hist.Segment == nil || hist.Segment.UpTo != "u0" {
+					t.Fatalf("segment %+v, err %v", hist.Segment, err)
+				}
+				keepIdx := slices.IndexFunc(hist.View.Nodes, func(n wire.PathNode) bool { return n.Node.ID == tc.replyID })
+				if keepIdx < 0 {
+					t.Fatalf("kept node %q not found in history", tc.replyID)
+				}
+				var (
+					keep  app.ContextStart
+					raw   json.RawMessage
+					snaps int
+				)
+				for _, c := range h.mem.Chunks() {
+					if c.Event.Type == agui.ActivitySnapshot && c.Event.MessageID == app.ContextCompaction {
+						snaps++
+						raw = c.Event.Value
+						if err := json.Unmarshal(raw, &keep); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if snaps != 1 || keep.MessageID != hist.View.Nodes[keepIdx].No || keep.UID != tc.wantUID {
+					t.Fatalf("context start %+v (raw %s) of %d, want no=%d uid=%q", keep, raw, snaps, hist.View.Nodes[keepIdx].No, tc.wantUID)
+				}
+				if tc.wantUID == "" && strings.Contains(string(raw), "message_uid") {
+					t.Fatalf("unnamed reply emitted message_uid in %s", raw)
+				}
+			})
+		})
+	}
 }

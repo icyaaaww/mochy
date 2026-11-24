@@ -18,6 +18,7 @@ import (
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/identity"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	ldomain "github.com/mochyai/mochy/internal/legacy/domain"
 	memoryapp "github.com/mochyai/mochy/internal/memory/app"
@@ -113,24 +114,26 @@ func (b blobs) List(_ context.Context, prefix string) ([]string, error) {
 
 // sink records every write the import makes.
 type sink struct {
-	mu         sync.Mutex
-	accounts   []string // issuer|subject|owner|name
-	minted     int
-	reserved   int64
-	trees      []convapp.RestoreTree
-	failTree   map[kernel.TreeID]error
-	receipts   []convdomain.ImportReceipt
-	records    []usagedomain.Snapshot
-	balances   []usageapp.RestoredBalance
-	memory     []memoryapp.RestoredState
-	presetErr  map[agentdomain.PresetID]error
-	images     [][]byte
-	ownerSpace map[kernel.OwnerID]map[string]string // owner → path → content
-	folderErr  error
-	catalog    []modelapp.ModelEntry
-	channels   []modelapp.ChannelView
-	held       int64 // trees and receipts the target already holds besides the ones written
-	heldErr    error
+	mu              sync.Mutex
+	accounts        []string // issuer|subject|owner|name
+	minted          int
+	reserved        int64
+	inboxReserved   inboxdomain.Seq
+	inboxBeforeTree map[kernel.TreeID]inboxdomain.Seq
+	trees           []convapp.RestoreTree
+	failTree        map[kernel.TreeID]error
+	receipts        []convdomain.ImportReceipt
+	records         []usagedomain.Snapshot
+	balances        []usageapp.RestoredBalance
+	memory          []memoryapp.RestoredState
+	presetErr       map[agentdomain.PresetID]error
+	images          [][]byte
+	ownerSpace      map[kernel.OwnerID]map[string]string // owner → path → content
+	folderErr       error
+	catalog         []modelapp.ModelEntry
+	channels        []modelapp.ChannelView
+	held            int64 // trees and receipts the target already holds besides the ones written
+	heldErr         error
 	// What each owner's rows got; usageErr fails an owner's usage write.
 	runsBy    map[kernel.OwnerID][]actapp.RestoredRun
 	unreadBy  map[kernel.OwnerID][]kernel.BranchID
@@ -148,7 +151,7 @@ type request struct {
 }
 
 func newSink() *sink {
-	return &sink{failTree: map[kernel.TreeID]error{},
+	return &sink{inboxBeforeTree: map[kernel.TreeID]inboxdomain.Seq{}, failTree: map[kernel.TreeID]error{},
 		ownerSpace: map[kernel.OwnerID]map[string]string{}, presetErr: map[agentdomain.PresetID]error{},
 		runsBy: map[kernel.OwnerID][]actapp.RestoredRun{}, unreadBy: map[kernel.OwnerID][]kernel.BranchID{},
 		presetsBy: map[kernel.OwnerID]map[agentdomain.PresetID]agentdomain.Spec{}, foldersBy: map[kernel.OwnerID][]string{},
@@ -170,6 +173,7 @@ type convs struct{ *sink }
 
 func (s convs) Reserve(_ context.Context, no int64) error { s.reserved = no; return nil }
 func (s convs) Do(_ context.Context, t convapp.RestoreTree) error {
+	s.inboxBeforeTree[t.ID] = s.inboxReserved
 	if err := s.failTree[t.ID]; err != nil {
 		return err
 	}
@@ -182,6 +186,13 @@ func (s convs) Receipt(_ context.Context, rc convdomain.ImportReceipt) error {
 }
 func (s convs) Held(context.Context) (int64, error) {
 	return s.held + int64(len(s.trees)+len(s.receipts)), s.heldErr
+}
+
+type inboxes struct{ *sink }
+
+func (s inboxes) Do(_ context.Context, seq inboxdomain.Seq) error {
+	s.inboxReserved = max(s.inboxReserved, seq)
+	return nil
 }
 
 type usages struct{ *sink }
@@ -298,7 +309,7 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // importer runs the import of v with the sink's fakes under id.
 func importer(v *v0, b blobs, s *sink, id ldomain.Identity, key []byte) *Import {
 	return NewImport(Deps{Source: v, Blobs: b, OldKey: key, Identity: id, Accounts: accounts{s}, Conv: convs{s},
-		Usage: usages{s}, Memory: memories{s}, Runs: runs{s}, Presets: presets{s}, Catalog: catalog{s},
+		Inbox: inboxes{s}, Usage: usages{s}, Memory: memories{s}, Runs: runs{s}, Presets: presets{s}, Catalog: catalog{s},
 		Channels: channelList{s}, Images: images{s}, Space: space{s}, API: s, Registry: wire.NewRegistry()})
 }
 

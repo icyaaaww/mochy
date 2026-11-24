@@ -12,6 +12,7 @@ import (
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 )
 
@@ -222,6 +223,7 @@ func (direct) AfterModelRewriteState(ctx context.Context, st *adk.ChatModelAgent
 func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary string, final bool) error {
 	a.mu.Lock()
 	s := SegmentWrite{UpTo: a.nodes[cut-1].ID, Keep: a.nodes[cut].ID, Summary: summary}
+	keepUID := wire.NodeUID(a.nodes[cut].Node)
 	a.mu.Unlock()
 	head, no, err := a.d.w.CommitSegment(ctx, w, s)
 	if err != nil {
@@ -234,7 +236,7 @@ func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary s
 	if !final {
 		return nil
 	}
-	ev, err := agui.NewActivitySnapshot(ContextCompaction, ContextCompaction, ContextStart{MessageID: no, UID: string(s.Keep)})
+	ev, err := agui.NewActivitySnapshot(ContextCompaction, ContextCompaction, ContextStart{MessageID: no, UID: keepUID})
 	if err != nil {
 		return err
 	}

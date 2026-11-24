@@ -12,7 +12,6 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
-	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 )
@@ -132,7 +131,7 @@ func TestHistoryImportedUIDs(t *testing.T) {
 	native := wire.Node{ID: "n4", Role: wire.RoleTool, Parts: wire.Parts{wire.ToolResult{CallID: "c2", Content: "ok"}}}
 	call.Parts = append(call.Parts, wire.ToolCall{CallID: "c2", Name: "Read", Args: "{}"})
 	w.history = convdomain.History{Rows: []convdomain.Row{
-		{No: 1, Branch: "b1", At: at, Node: node(string(msg.UnnamedReply(1)), wire.RoleAssistant, "hello")},
+		{No: 1, Branch: "b1", At: at, Node: node(string(wire.UnnamedReply(1)), wire.RoleAssistant, "hello")},
 		{No: 2, ParentNo: 1, Branch: "b1", At: at, Node: call},
 		{No: 3, ParentNo: 2, Branch: "b1", At: at, Node: result},
 		{No: 4, ParentNo: 3, Branch: "b1", At: at, Node: native},

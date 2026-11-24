@@ -14,6 +14,7 @@ import (
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	identityapp "github.com/mochyai/mochy/internal/identity/app"
 	identitydata "github.com/mochyai/mochy/internal/identity/data"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	legacyapp "github.com/mochyai/mochy/internal/legacy/app"
 	legacydomain "github.com/mochyai/mochy/internal/legacy/domain"
@@ -67,6 +68,7 @@ func (a *Assembler) Import(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	deps := legacyapp.Deps{Source: in.Source, Blobs: in.Blobs, OldKey: in.OldKey, Identity: in.Identity,
 		Accounts: identityapp.NewImportAccount(identitydata.NewAccounts(db)),
 		Conv:     convapp.NewRestore(s.convTx, db.Process()),
+		Inbox:    inboxapp.NewReserveSeq(s.inboxTx),
 		Usage:    usageapp.NewRestore(db, usagedata.Bind),
 		Memory:   memoryapp.NewRestore(db, memorydata.Binder(db), s.memoryCloud()),
 		Runs:     actapp.NewRestoreRuns(db, s.Activity.Bind),

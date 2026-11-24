@@ -150,48 +150,72 @@ func appendProgress(items []map[string]any, cs []execdomain.Chunk, outputs bool,
 // A delivered task report is a user-role message to the model. Its display metadata
 // identifies it without matching or classifying arbitrary user text.
 func noticeItem(node wire.Node, outputs bool, n int) map[string]any {
-	if len(node.Display) == 0 {
+	if node.Role != wire.RoleUser || len(node.Display) == 0 {
 		return nil
 	}
-	var d struct {
-		Peer           json.RawMessage `json:"session_message"`
-		Reminder       json.RawMessage `json:"system_reminder"`
-		Source, Status string
-	}
-	if json.Unmarshal(node.Display, &d) != nil {
+	if !wire.IsNotice(node.Display) {
+		var d struct {
+			Peer json.RawMessage `json:"session_message"`
+		}
+		if json.Unmarshal(node.Display, &d) != nil {
+			return nil
+		}
+		if peer := bytes.TrimSpace(d.Peer); len(peer) > 0 && !bytes.Equal(peer, []byte("null")) {
+			return map[string]any{"type": "session_message", "id": node.ID, "source": d.Peer}
+		}
 		return nil
 	}
-	if d.Peer != nil {
-		return map[string]any{"type": "session_message", "id": node.ID, "source": d.Peer}
-	}
-	var notice struct {
+	type reminderDetails struct {
 		Type, Status, Output, Tail string
 		TaskID                     string                 `json:"task_id"`
 		Ref                        *inboxdomain.OutputRef `json:"output_ref"`
 	}
+	var d struct {
+		Reminder json.RawMessage `json:"system_reminder"`
+	}
+	var notice reminderDetails
 	out := map[string]any{"type": "task_notification", "id": node.ID}
-	if bytes.Equal(d.Reminder, []byte("true")) {
-		// Old items carried the source and status alongside the boolean marker.
-		out["source"], notice.Status = d.Source, d.Status
-		if id, ok := strings.CutPrefix(d.Source, "background_task:"); ok {
-			notice.TaskID = id
-		}
-		if outputs && len(node.Parts) > 0 {
-			if text, ok := node.Parts[0].(wire.Text); ok {
-				notice.Output = inboxdomain.NoticeBody(text.Text)
+	if json.Unmarshal(node.Display, &d) == nil {
+		r := bytes.TrimSpace(d.Reminder)
+		if bytes.Equal(r, []byte("true")) {
+			// Old items carried the source and status alongside the boolean marker;
+			// decode each optional string independently so malformed sibling fields
+			// never drop notice classification.
+			var legacy struct {
+				Source json.RawMessage `json:"source"`
+				Status json.RawMessage `json:"status"`
+			}
+			var src, st string
+			if json.Unmarshal(node.Display, &legacy) == nil {
+				if json.Unmarshal(legacy.Source, &src) == nil {
+					if id, ok := strings.CutPrefix(src, "background_task:"); ok {
+						notice.TaskID = id
+					}
+				}
+				if json.Unmarshal(legacy.Status, &st) == nil {
+					notice.Status = st
+				}
+			}
+			out["source"] = src
+			if outputs {
+				notice.Output = noticeText(node)
+			}
+		} else {
+			if json.Unmarshal(r, &notice) != nil {
+				notice = reminderDetails{}
+			}
+			switch notice.Type {
+			case "background_task":
+			case "background_task_input":
+				notice.Status, notice.Output = "running", notice.Tail
+			default:
+				if outputs && notice.Output == "" {
+					notice.Output = noticeText(node)
+				}
 			}
 		}
-	} else {
-		if json.Unmarshal(d.Reminder, &notice) != nil {
-			return nil
-		}
-		switch notice.Type {
-		case "background_task":
-		case "background_task_input":
-			notice.Status, notice.Output = "running", notice.Tail
-		default:
-			return nil
-		}
+	} else if outputs {
+		notice.Output = noticeText(node)
 	}
 	out["task_id"], out["status"] = notice.TaskID, notice.Status
 	if outputs {
@@ -202,6 +226,17 @@ func noticeItem(node wire.Node, outputs bool, n int) map[string]any {
 		}
 	}
 	return out
+}
+
+func noticeText(node wire.Node) string {
+	if len(node.Parts) == 0 {
+		return ""
+	}
+	text, ok := node.Parts[0].(wire.Text)
+	if !ok {
+		return ""
+	}
+	return inboxdomain.NoticeBody(text.Text)
 }
 
 // Tool executions start only after their assistant node has committed. The

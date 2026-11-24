@@ -2,11 +2,11 @@ package app
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
 // StreamEntry is item it as the stream's inbox_delivered value and
@@ -41,9 +41,9 @@ func StreamEntryContinues(it domain.Item, continues bool) agui.InboxEntry {
 		MessageID: id, Message: m, Files: slices.Clone(c.Files)}
 }
 
-// StreamMessageID is the client's id of a delivered item, the old
-// "inbox_<id>".
-func StreamMessageID(it domain.Item) string { return fmt.Sprintf("inbox_%d", it.Seq()) }
+// StreamMessageID is the client's id of a delivered item, the ClientID of
+// the node delivering it.
+func StreamMessageID(it domain.Item) string { return wire.InboxClientID(int64(it.Seq())) }
 
 // NoticeDisplay identifies a peer message or task notification in the client.
 func NoticeDisplay(it domain.Item) json.RawMessage {

@@ -5,7 +5,8 @@ import {
   withdrawQueuedMessage,
 } from '@/features/chat/api/chatApi'
 import { useChatStore } from '@/features/chat/stores/chatStore'
-import { extractUserAttachments, parseInboxClientId } from '@/features/chat/mappers/sessionMappers'
+import { extractUserAttachments } from '@/features/chat/mappers/sessionMappers'
+import { nodeView } from '@/features/chat/mappers/nodeView'
 import type { ImageAttachment, Message, QueuedInput } from '@/features/chat/types'
 import { isApiClientError } from '@/shared/api/errors'
 import { recordedValue } from '@/shared/experience/recorder'
@@ -334,7 +335,7 @@ export function useSessionInbox() {
   const settleFromHistory = (id: string, history: NativeMessageRow[]) => {
     const shown = new Set<number | undefined>()
     for (const row of history) {
-      const inboxId = parseInboxClientId(row.node.client_id)
+      const inboxId = nodeView(row.node).inbox_seq
       if (inboxId === undefined) continue
       const text = (row.node.parts ?? [])
         .filter((part) => part.t === 'text')
