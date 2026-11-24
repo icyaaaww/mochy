@@ -113,7 +113,9 @@ type GlobalSkills interface {
 }
 
 // UserSkills lists the current content of the owner's skills/ files; of
-// two declaring one name, the later in the listing is the skill. A nil
+// two declaring one name, the later in the listing is the skill. A skill
+// file that cannot be read is left out and its error returned beside the
+// rest of the listing, so it is never mistaken for a missing skill. A nil
 // UserSkills is treated as an empty catalog with zero I/O.
 type UserSkills interface {
 	List(ctx context.Context, owner kernel.OwnerID) ([]SkillFile, error)

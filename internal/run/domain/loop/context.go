@@ -43,18 +43,30 @@ type ModelContext struct {
 // Body (as file-notice injections already did so notices are not reported
 // again, D-mp11-1) so prompt prefixes never shift across runs; metadata-only
 // injections with EmptyInjection set (empty Parts) are skipped so no empty
-// user message is emitted.
+// user message is emitted. An epoch bound to a compaction segment that is not
+// the one in effect is skipped too: its prose frames a compacted view this
+// path does not show, as on a fork child that dropped the ancestor's segment.
 func PlanModel(path []PlanNode, seg *convdomain.SegmentView) ModelContext {
 	p := BuildPlan(path, seg)
+	inEffect := ""
+	if p.Segment != nil {
+		inEffect = p.Segment.ID
+	}
 	var rest []int
 	for _, i := range p.Visible {
 		n := path[i]
-		if n.Role == wire.RoleInjection && n.EmptyInjection {
+		if (n.Role == wire.RoleInjection && n.EmptyInjection) || !epochShown(n.EpochSegment, inEffect) {
 			continue
 		}
 		rest = append(rest, i)
 	}
 	return ModelContext{Segment: p.Segment, Body: normalise(path, rest)}
+}
+
+// epochShown reports whether an epoch bound to segment epochSeg ("" for none)
+// shows on a request whose segment in effect is inEffect ("" for none).
+func epochShown(epochSeg, inEffect string) bool {
+	return epochSeg == "" || epochSeg == inEffect
 }
 
 // normalise is the request over the nodes at idx:

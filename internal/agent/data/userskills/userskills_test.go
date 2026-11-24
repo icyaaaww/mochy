@@ -1,7 +1,9 @@
 package userskills
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -10,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
@@ -22,6 +25,8 @@ import (
 type fakeFile struct {
 	token filesdomain.EntryToken
 	body  string
+	// openErr fails the read; bodyErr fails it partway through the body.
+	openErr, bodyErr error
 }
 
 type fakeSpace struct {
@@ -35,12 +40,16 @@ func newFakeSpace() *fakeSpace {
 }
 
 func (f *fakeSpace) put(owner kernel.OwnerID, relPath string, tok filesdomain.EntryToken, body string) {
+	f.set(owner, relPath, fakeFile{token: tok, body: body})
+}
+
+func (f *fakeSpace) set(owner kernel.OwnerID, relPath string, ff fakeFile) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.files[owner] == nil {
 		f.files[owner] = make(map[string]fakeFile)
 	}
-	f.files[owner][relPath] = fakeFile{token: tok, body: body}
+	f.files[owner][relPath] = ff
 }
 
 func (f *fakeSpace) del(owner kernel.OwnerID, relPath string) {
@@ -73,16 +82,26 @@ func (f *fakeSpace) skills(cap int) *Skills {
 			}
 			return filesapp.Listing{Entries: entries}, nil
 		},
-		readFn: func(_ context.Context, a filesdomain.Actor, p filesdomain.Path, _, _ int64) (filesdomain.EntryView, io.ReadCloser, error) {
+		readFn: func(ctx context.Context, a filesdomain.Actor, p filesdomain.Path, _, _ int64) (filesdomain.EntryView, io.ReadCloser, error) {
 			f.reads.Add(1)
+			if err := ctx.Err(); err != nil {
+				return filesdomain.EntryView{}, nil, err
+			}
 			f.mu.RLock()
 			ff, ok := f.files[a.Owner][p.String()]
 			f.mu.RUnlock()
 			if !ok {
 				return filesdomain.EntryView{}, nil, filesdomain.ErrNotFound
 			}
+			if ff.openErr != nil {
+				return filesdomain.EntryView{}, nil, ff.openErr
+			}
 			ev := filesdomain.EntryView{Owner: a.Owner, Path: p, Token: ff.token}
-			return ev, io.NopCloser(strings.NewReader(ff.body)), nil
+			var r io.Reader = strings.NewReader(ff.body)
+			if ff.bodyErr != nil {
+				r = io.MultiReader(r, iotest.ErrReader(ff.bodyErr))
+			}
+			return ev, io.NopCloser(r), nil
 		},
 		cache:    make(map[cacheKey]cachedManifest),
 		cacheCap: cap,
@@ -238,4 +257,119 @@ func TestTokenCacheConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func names(files []agentapp.SkillFile) []agentdomain.SkillName {
+	out := make([]agentdomain.SkillName, len(files))
+	for i, f := range files {
+		out[i] = f.Name
+	}
+	return out
+}
+
+// An unreadable SKILL.md is left out of the listing and its read error
+// returned beside the owner's other skills, which are still listed; it is
+// read again once readable.
+func TestListReportsUnreadableManifest(t *testing.T) {
+	for _, c := range []struct {
+		name             string
+		openErr, bodyErr error
+	}{
+		{"open fails", errors.New("blob unavailable"), nil},
+		{"body read fails", nil, errors.New("connection reset")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			fs := newFakeSpace()
+			fs.put("alice", ".agents/skills/pdf/SKILL.md", "tok-pdf", skillMD("pdf", "PDF", "pdf body"))
+			fs.set("alice", ".agents/skills/bad/SKILL.md", fakeFile{token: "tok-bad-1", body: "partial", openErr: c.openErr, bodyErr: c.bodyErr})
+			fs.put("alice", ".agents/skills/sql/SKILL.md", "tok-sql", skillMD("sql", "SQL", "sql body"))
+			u := fs.skills(defaultCacheCap)
+
+			got, err := u.List(ctx, "alice")
+			if readErr := cmp.Or(c.openErr, c.bodyErr); !errors.Is(err, readErr) {
+				t.Fatalf("List error = %v, want the read error %v", err, readErr)
+			}
+			if want := []agentdomain.SkillName{"pdf", "sql"}; !reflect.DeepEqual(names(got), want) {
+				t.Fatalf("List = %v, want %v", names(got), want)
+			}
+
+			// The same file, readable again under its old token, is read
+			// and listed: a failed read is not remembered.
+			fs.put("alice", ".agents/skills/bad/SKILL.md", "tok-bad-1", skillMD("bad", "Bad", "bad body"))
+			got, err = u.List(ctx, "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []agentdomain.SkillName{"bad", "pdf", "sql"}; !reflect.DeepEqual(names(got), want) {
+				t.Fatalf("recovered List = %v, want %v", names(got), want)
+			}
+		})
+	}
+}
+
+// A skill directory that cannot be listed fails the listing.
+func TestListFailsWhenDirectoryListingFails(t *testing.T) {
+	listErr := errors.New("space unavailable")
+	u := &Skills{
+		listFn: func(context.Context, filesdomain.Actor, filesdomain.Path, string, int) (filesapp.Listing, error) {
+			return filesapp.Listing{}, listErr
+		},
+	}
+	if got, err := u.List(t.Context(), "alice"); !errors.Is(err, listErr) || got != nil {
+		t.Fatalf("List = %v, %v; want the listing error", got, err)
+	}
+}
+
+// A caller that gave up gets its context error immediately with no partial
+// listing, even when some skills are cached and others remain uncached.
+func TestListFailsWhenContextDone(t *testing.T) {
+	t.Run("already canceled with cached and uncached skills", func(t *testing.T) {
+		fs := newFakeSpace()
+		fs.put("alice", ".agents/skills/alpha/SKILL.md", "tok-alpha", skillMD("alpha", "Alpha", "alpha body"))
+		u := fs.skills(defaultCacheCap)
+		if _, err := u.List(t.Context(), "alice"); err != nil {
+			t.Fatal(err)
+		}
+		fs.put("alice", ".agents/skills/beta/SKILL.md", "tok-beta", skillMD("beta", "Beta", "beta body"))
+		fs.reads.Store(0)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		got, err := u.List(ctx, "alice")
+		if !errors.Is(err, context.Canceled) || got != nil {
+			t.Fatalf("List = %v, %v; want nil, context.Canceled", got, err)
+		}
+		if n := fs.reads.Load(); n != 0 {
+			t.Fatalf("reads after cancel = %d, want 0", n)
+		}
+	})
+
+	t.Run("canceled mid-loop stops before later uncached skills and drops partial results", func(t *testing.T) {
+		fs := newFakeSpace()
+		fs.put("alice", ".agents/skills/alpha/SKILL.md", "tok-alpha", skillMD("alpha", "Alpha", "alpha body"))
+		u := fs.skills(defaultCacheCap)
+		if _, err := u.List(t.Context(), "alice"); err != nil {
+			t.Fatal(err)
+		}
+		fs.put("alice", ".agents/skills/beta/SKILL.md", "tok-beta", skillMD("beta", "Beta", "beta body"))
+		fs.put("alice", ".agents/skills/gamma/SKILL.md", "tok-gamma", skillMD("gamma", "Gamma", "gamma body"))
+		fs.reads.Store(0)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		baseRead := u.readFn
+		u.readFn = func(ctx context.Context, a filesdomain.Actor, p filesdomain.Path, off, n int64) (filesdomain.EntryView, io.ReadCloser, error) {
+			if strings.Contains(p.String(), "/beta/") {
+				cancel()
+			}
+			return baseRead(ctx, a, p, off, n)
+		}
+		got, err := u.List(ctx, "alice")
+		if !errors.Is(err, context.Canceled) || got != nil {
+			t.Fatalf("List = %v, %v; want nil, context.Canceled", got, err)
+		}
+		if n := fs.reads.Load(); n != 1 {
+			t.Fatalf("reads = %d, want 1 (must stop before gamma)", n)
+		}
+	})
 }

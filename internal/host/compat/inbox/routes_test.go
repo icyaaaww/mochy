@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -62,7 +63,7 @@ func TestQueueMessageRoute(t *testing.T) {
 				return
 			}
 			in := f.sent[0]
-			if in.Branch != "b1" || in.Message.Content != "also B" || in.Message.Role != "user" || in.Key == "" || !in.Queue {
+			if in.Branch != "b1" || in.Message.Content != "also B" || in.Message.Role != "user" || in.Key == "" || !in.Queue || in.Sent != nil {
 				t.Fatalf("sent %+v", in)
 			}
 			given := strings.Contains(tc.body, "sub1")
@@ -72,6 +73,54 @@ func TestQueueMessageRoute(t *testing.T) {
 			}
 			if given != (in.Key == "sub1") {
 				t.Fatalf("key %s, want the submission id when given, a generated one otherwise", in.Key)
+			}
+		})
+	}
+}
+
+// A queued message's image is handed to admission as the client sent it
+// beside the stored form, so the request hash of a retry under the same
+// submission id does not depend on whether the first attempt stored the
+// image.
+func TestQueueImageRetryAdmitsTheSameSentMessage(t *testing.T) {
+	f := newFake()
+	f.failPuts = 1
+	const body = `{"role":"user","content":[{"type":"text","text":"look"},` +
+		`{"type":"binary","mimeType":"image/png","data":"cG5n"}],"submission_id":"sub1"}`
+	for range 2 {
+		if rec := f.serve(t, http.MethodPost, "/v1/sessions/b1/inbox", body); rec.Code != http.StatusCreated {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+	}
+	if len(f.sent) != 2 {
+		t.Fatalf("admissions = %d, want 2", len(f.sent))
+	}
+	first, second := f.sent[0], f.sent[1]
+	if first.Key != "sub1" || second.Key != "sub1" {
+		t.Fatalf("keys = %s, %s, want the submission id", first.Key, second.Key)
+	}
+	if first.Sent == nil || !reflect.DeepEqual(first.Sent, second.Sent) {
+		t.Fatalf("sent forms differ:\n%#v\n%#v", first.Sent, second.Sent)
+	}
+	if reflect.DeepEqual(first.Message, second.Message) {
+		t.Fatalf("stored forms should differ (inline, then stored): %#v", first.Message)
+	}
+}
+
+// Plain text and s3_key-only queued messages leave Sent nil so admission hashes
+// Message directly without constructing a duplicate message.
+func TestQueueSkipsSentWithoutBinaryImages(t *testing.T) {
+	for name, body := range map[string]string{
+		"text only":   `{"role":"user","content":[{"type":"text","text":"hello"}],"submission_id":"sub-txt"}`,
+		"s3_key only": `{"role":"user","content":[{"type":"text","text":"look"},{"type":"s3_key","s3Key":"u/o1/images/a.png","mimeType":"image/png"}],"submission_id":"sub-s3"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			if rec := f.serve(t, http.MethodPost, "/v1/sessions/b1/inbox", body); rec.Code != http.StatusCreated {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			if len(f.sent) != 1 || f.sent[0].Sent != nil || f.sent[0].Message == nil {
+				t.Fatalf("sent = %+v, want single admission with nil Sent", f.sent)
 			}
 		})
 	}

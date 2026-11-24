@@ -20,6 +20,7 @@ import {
 } from '@/features/chat/utils/conversationMapLayout'
 import type { ConversationMapAction } from '@/features/chat/utils/conversationMapActions'
 import { conversationDisplayMessages } from '@/features/chat/utils/conversationDisplayMessages'
+import { displaySources } from '@/features/chat/groupToolCallMessages'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { summarizeUsage } from '@/features/chat/usage'
 import { useChatStore } from '@/features/chat/stores/chatStore'
@@ -83,6 +84,7 @@ const card = ref<InstanceType<typeof ChatCard>>()
 const surface = ref<HTMLElement>()
 const map = ref<InstanceType<typeof ConversationMap>>()
 const preferences = usePreferenceStore()
+const catalog = useModelCatalogStore()
 const tree = shallowRef<ConversationTree>({ nodes: [], targets: {} })
 const mapOpen = ref(false),
   mapTarget = ref(false),
@@ -99,15 +101,23 @@ let mapSyncQueued = false
 let mapSyncTimer: ReturnType<typeof setTimeout> | undefined
 onBeforeUnmount(stopMapSync)
 let pendingRetry: string | undefined
-// The newest message on screen; while its reply streams it has no map node yet,
-// and the branch's live placeholder stands in for it.
+// The newest message on screen; while its reply streams (including when merged
+// into a persisted tool bubble) or before its node lands in the map, the branch's
+// live placeholder stands in for it.
 const mapActiveMessageId = computed(() => {
-  const id = conversationDisplayMessages(props.messages, preferences.mergeToolCalls).at(-1)?.id
-  if (!id || tree.value.targets[id]) return id ?? ''
+  const latest = conversationDisplayMessages(
+    props.messages,
+    preferences.mergeToolCalls,
+    undefined,
+    catalog.resolveModelKey
+  ).at(-1)
+  if (!latest) return ''
+  const streaming = displaySources(latest).members.some((member) => member.status === 'streaming')
+  if (!streaming && tree.value.targets[latest.id]) return latest.id
   const session = props.conversation?.sessionId || props.conversationId
   return (
     tree.value.nodes.find((node) => node.live?.sessionId === session && isLivePlaceholder(node.id))
-      ?.id ?? id
+      ?.id ?? latest.id
   )
 })
 const mapActiveId = computed(() => conversationMapOwner(tree.value.nodes, mapActiveMessageId.value))
@@ -327,7 +337,6 @@ function mapClosed() {
   }
 }
 const { models } = useModelManagement()
-const catalog = useModelCatalogStore()
 const modelWorld = useModelWorld()
 const {
   ready,
@@ -396,9 +405,11 @@ const blocked = computed(
 )
 // Non-blocking notice when switching presets, modes, or editing draft instructions on a
 // branch with history will diverge from the active epoch's instructions and rebuild cache.
+// Hidden while anchored on a historical map node because the next send will fork a new branch.
 const activeInstructionsHash = computed(() => {
   const id = props.conversationId
-  return id ? (chatStore.instructionsHashes[id] ?? '') : ''
+  if (!id || chatStore.continuationAnchors.has(id)) return ''
+  return chatStore.instructionsHashes[id] ?? ''
 })
 const hasHistory = computed(() => props.messages.length > 0)
 const effectiveDraftInstruction = computed(() =>

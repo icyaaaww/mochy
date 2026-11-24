@@ -55,6 +55,7 @@ func testEnqueueDedupe(t *testing.T, h *harness) {
 func testEnqueueKeepsFirstRequest(t *testing.T, h *harness) {
 	first := turn("o1", "b1", "k1")
 	first.RequestHash = []byte("hash-1")
+	first.SentHash = []byte("sent-1")
 	stored, inserted := h.enqueue(first)
 	if !inserted {
 		t.Fatal("first copy not inserted")
@@ -62,13 +63,14 @@ func testEnqueueKeepsFirstRequest(t *testing.T, h *harness) {
 	h.facts()
 	other := first
 	other.RequestHash = []byte("hash-2")
+	other.SentHash = []byte("sent-2")
 	other.Content = domain.Content{Text: "another body"}
 	again, inserted := h.enqueue(other)
 	if inserted || !reflect.DeepEqual(again.Snapshot(), stored.Snapshot()) {
 		t.Fatalf("retry with another hash: inserted=%v item=%+v, want the stored %+v", inserted, again.Snapshot(), stored.Snapshot())
 	}
-	if again.SameRequest(other.RequestHash) || !again.SameRequest(first.RequestHash) {
-		t.Fatalf("the stored item must still carry %q, got %q", first.RequestHash, again.RequestHash())
+	if again.SameRequest(other.RequestHash, other.SentHash) || !again.SameRequest(first.RequestHash) || !again.SameRequest([]byte("other-blob"), first.SentHash) {
+		t.Fatalf("the stored item must still carry %q / %q, got %q / %q", first.RequestHash, first.SentHash, again.RequestHash(), again.SentHash())
 	}
 	foreign := first
 	foreign.Owner = "o2"

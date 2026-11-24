@@ -1,0 +1,442 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope, type EffectScope } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { useChat } from '@/features/chat/composables/useChat'
+import { useChatStore } from '@/features/chat/stores/chatStore'
+import { CONVERSATION_CACHE_VERSION } from '@/features/chat/conversationListCache'
+import { writeJsonCache } from '@/shared/lib/storage/jsonCache'
+import type { RunAgentInput, SessionMessagesResponse } from '@/shared/types'
+import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
+
+vi.mock('@/features/chat/api/chatApi', () => ({
+  streamChatMessage: vi.fn(async () => {}),
+  streamSessionEvents: vi.fn(async () => {}),
+  fetchSessionMessages: vi.fn(async () => ({ messages: [] })),
+  fetchBranchLeaf: vi.fn(async (id: string) => id),
+  fetchPendingQuestions: vi.fn(async () => []),
+  setSessionPinned: vi.fn(async () => {}),
+  deleteSession: vi.fn(async () => {}),
+  cancelRun: vi.fn(async () => ({ status: 'cancelled' })),
+  cancelRunAdmission: vi.fn(async () => {}),
+  queueMessage: vi.fn(),
+  fetchSessionInbox: vi.fn(async () => ({ items: [] })),
+  withdrawQueuedMessage: vi.fn(),
+}))
+vi.mock('@/features/chat/api/activityApi', () => ({
+  fetchActivity: vi.fn(async () => ({})),
+  setConversationRead: vi.fn(async () => {}),
+}))
+
+const api = await import('@/features/chat/api/chatApi')
+const streamChat = vi.mocked(api.streamChatMessage)
+const fetchHistory = vi.mocked(api.fetchSessionMessages)
+const fetchLeaf = vi.mocked(api.fetchBranchLeaf)
+
+const deferred = <T>() => {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const rowsFor = (branchId: string, extras: Array<{ no: number; text: string }> = []) => [
+  nativeRow({
+    no: 101,
+    branch_id: branchId,
+    role: 'user',
+    text: 'original question',
+    created_at: '2026-10-01T00:00:01Z',
+  }),
+  nativeRow({
+    no: 102,
+    parent_no: 101,
+    branch_id: branchId,
+    role: 'assistant',
+    text: `answer on ${branchId}`,
+    created_at: '2026-10-01T00:00:02Z',
+  }),
+  ...extras.map((item) =>
+    nativeRow({
+      no: item.no,
+      parent_no: item.no - 1,
+      branch_id: branchId,
+      role: 'assistant',
+      text: item.text,
+      created_at: '2026-10-01T00:00:03Z',
+    })
+  ),
+]
+
+describe('useChat historical map views and selection guards', () => {
+  const scopes: EffectScope[] = []
+
+  const mountChat = () => {
+    const scope = effectScope()
+    scopes.push(scope)
+    const chat = scope.run(() => useChat())
+    if (!chat) throw new Error('useChat did not initialize')
+    return { chat, store: useChatStore(), scope }
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.clearAllMocks()
+    fetchHistory.mockResolvedValue({ messages: [] })
+    fetchLeaf.mockImplementation(async (id: string) => id)
+    streamChat.mockResolvedValue(undefined)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    while (scopes.length) scopes.pop()?.stop()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    localStorage.clear()
+    sessionStorage.clear()
+  })
+
+  it('keeps canonical branch A across sibling map view, list, reload, reopen, and send', async () => {
+    vi.useFakeTimers()
+    const sent: RunAgentInput[] = []
+    streamChat.mockImplementation(async (request) => {
+      sent.push(request)
+    })
+
+    const { chat: first, store: firstStore, scope } = mountChat()
+    first.conversations.value.unshift({
+      id: 'A',
+      treeId: 'tree_1',
+      sessionId: 'A',
+      title: 'Branch A',
+      updatedAt: 1000,
+      unreadCount: 0,
+    })
+    fetchHistory.mockResolvedValueOnce({
+      instructions_hash: 'hash-a',
+      messages: rowsFor('A'),
+    })
+    await first.selectConversation('A')
+    vi.advanceTimersByTime(350)
+
+    const prefix = (first.messages.value.A ?? []).slice(0, 1)
+    first.selectMapTarget('A', {
+      sessionId: 'B',
+      messages: prefix,
+      anchor: 101,
+      branch: true,
+    })
+
+    // Historical selection lives only in the overlay view; canonical state stays on A.
+    expect(first.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
+    expect(first.conversations.value.find((c) => c.id === 'A')?.sessionId).toBe('A')
+    expect(first.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102])
+    expect(firstStore.instructionsHashes.A).toBe('hash-a')
+
+    // Go back to the list and flush cache persistence, then simulate a full page reload.
+    first.activeConversationId.value = null
+    vi.advanceTimersByTime(350)
+    scope.stop()
+
+    setActivePinia(createPinia())
+    const { chat: reloaded } = mountChat()
+    expect(reloaded.conversations.value.find((c) => c.id === 'A')?.sessionId).toBe('A')
+
+    fetchHistory.mockClear()
+    fetchHistory.mockResolvedValueOnce({
+      instructions_hash: 'hash-a',
+      messages: rowsFor('A'),
+    })
+    await reloaded.selectConversation('A')
+    expect(fetchHistory).toHaveBeenCalledWith('A')
+
+    await reloaded.sendMessage('continue branch A')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.sessionId).toBe('A')
+    expect(sent[0]?.branchParentMessageId).toBeUndefined()
+    expect(sent[0]?.branchFromRoot).toBeUndefined()
+  })
+
+  it('normalizes stale cached conversationList entries whose sessionId diverged from id', async () => {
+    const sent: RunAgentInput[] = []
+    streamChat.mockImplementation(async (request) => {
+      sent.push(request)
+    })
+    writeJsonCache(
+      'conversationList',
+      [
+        {
+          id: 'A',
+          treeId: 'tree_1',
+          sessionId: 'B',
+          title: 'Stale cache entry',
+          updatedAt: 1000,
+          unreadCount: 0,
+        },
+      ],
+      CONVERSATION_CACHE_VERSION
+    )
+
+    const { chat } = mountChat()
+    expect(chat.conversations.value.find((c) => c.id === 'A')?.sessionId).toBe('A')
+
+    fetchHistory.mockResolvedValueOnce({ messages: rowsFor('A') })
+    await chat.selectConversation('A')
+    expect(fetchHistory).toHaveBeenCalledWith('A')
+
+    await chat.sendMessage('canonical follow-up')
+    expect(sent[0]?.sessionId).toBe('A')
+    expect(sent[0]?.branchParentMessageId).toBeUndefined()
+  })
+
+  it('preserves canonical messages and instructionsHash when restore fails, and retries on reopen and sync', async () => {
+    const { chat, store } = mountChat()
+    chat.conversations.value.unshift({
+      id: 'A',
+      treeId: 'tree_1',
+      sessionId: 'A',
+      title: 'Branch A',
+      updatedAt: 1000,
+      unreadCount: 0,
+    })
+    store.activities.A = {
+      version: 1,
+      running: false,
+      has_unread: false,
+      unread_runs: [],
+      latest_run: {
+        run_id: 'run-a',
+        session_id: 'A',
+        status: 'succeeded',
+        final_message_id: 102,
+      },
+    }
+    fetchHistory.mockResolvedValueOnce({
+      instructions_hash: 'hash-a',
+      messages: rowsFor('A'),
+    })
+    await chat.selectConversation('A')
+    expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102])
+    expect(store.instructionsHashes.A).toBe('hash-a')
+
+    chat.selectMapTarget('A', {
+      sessionId: 'B',
+      messages: (chat.messages.value.A ?? []).slice(0, 1),
+      anchor: 101,
+      branch: true,
+    })
+
+    // Leaving the map node while offline fails the refresh, but canonical list and hash remain.
+    fetchHistory.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await chat.switchMessageBranch('A', 'A')
+    expect(store.continuationAnchors.has('A')).toBe(false)
+    expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101, 102])
+    expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102])
+    expect(store.instructionsHashes.A).toBe('hash-a')
+
+    // Reopening after connectivity returns retries even though canonical messages are non-empty.
+    fetchHistory.mockResolvedValueOnce({
+      instructions_hash: 'hash-a2',
+      messages: rowsFor('A', [{ no: 103, text: 'updated' }]),
+    })
+    chat.activeConversationId.value = null
+    await chat.selectConversation('A')
+    expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
+    expect(store.instructionsHashes.A).toBe('hash-a2')
+
+    // Even when activitySignature still matches the unchanged run, syncActiveActivity retries
+    // after a failed map-node restore once connectivity returns.
+    chat.selectMapTarget('A', {
+      sessionId: 'A',
+      messages: (chat.messages.value.A ?? []).slice(0, 1),
+      anchor: 101,
+      branch: true,
+    })
+    fetchHistory.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await chat.switchMessageBranch('A', 'A')
+    expect(store.instructionsHashes.A).toBe('hash-a2')
+    fetchHistory.mockResolvedValueOnce({
+      instructions_hash: 'hash-a3',
+      messages: rowsFor('A', [{ no: 103, text: 'synced' }]),
+    })
+    await expect(chat.syncActiveActivity()).resolves.toBe(false)
+    expect(store.instructionsHashes.A).toBe('hash-a3')
+
+    // A failed cold-start open never leaves an idle entry stuck at [] once sync retries.
+    chat.conversations.value.unshift({
+      id: 'cold',
+      treeId: 'tree_cold',
+      sessionId: 'cold',
+      title: 'Cold',
+      updatedAt: 2000,
+      unreadCount: 0,
+    })
+    store.activities.cold = {
+      version: 1,
+      running: false,
+      has_unread: false,
+      unread_runs: [],
+      latest_run: {
+        run_id: 'run-cold',
+        session_id: 'cold',
+        status: 'succeeded',
+        final_message_id: 102,
+      },
+    }
+    fetchHistory.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await chat.selectConversation('cold')
+    expect(chat.messages.value.cold).toEqual([])
+
+    fetchHistory.mockResolvedValueOnce({
+      instructions_hash: 'hash-cold',
+      messages: rowsFor('cold'),
+    })
+    await expect(chat.syncActiveActivity()).resolves.toBe(false)
+    expect(chat.messages.value.cold?.map((m) => m.dbId)).toEqual([101, 102])
+    expect(store.instructionsHashes.cold).toBe('hash-cold')
+  })
+
+  it('ignores stale in-flight fetchBranchLeaf and keeps map anchor while canonical loadSessionMessages completes beneath it', async () => {
+    const sent: RunAgentInput[] = []
+    streamChat.mockImplementation(async (request) => {
+      sent.push(request)
+    })
+
+    const { chat, store } = mountChat()
+    chat.conversations.value.unshift({
+      id: 'A',
+      treeId: 'tree_1',
+      sessionId: 'A',
+      title: 'Branch A',
+      updatedAt: 1000,
+      unreadCount: 0,
+    })
+    fetchHistory.mockResolvedValueOnce({ messages: rowsFor('A') })
+    await chat.selectConversation('A')
+
+    const prefix = (chat.messages.value.A ?? []).slice(0, 1)
+    const leafPending = deferred<string>()
+    const historyPending = deferred<SessionMessagesResponse>()
+    fetchLeaf.mockReturnValueOnce(leafPending.promise)
+    fetchHistory.mockReturnValueOnce(historyPending.promise)
+
+    // Both an earlier branch-tail switch and a history reload are in flight simultaneously.
+    const leafSwitch = chat.switchMessageBranch('A', 'A')
+    const historyReload = chat.loadSessionMessages('A', { force: true })
+
+    // User selects an earlier fork node while both requests are still pending.
+    chat.selectMapTarget('A', {
+      sessionId: 'A',
+      messages: prefix,
+      anchor: 101,
+      branch: true,
+    })
+
+    // The stale branch switch is ignored, while the canonical reload completes beneath
+    // messageViews without clearing the anchor or replacing the selected prefix.
+    leafPending.resolve('A')
+    historyPending.resolve({
+      instructions_hash: 'hash-tip',
+      messages: rowsFor('A', [{ no: 103, text: 'tip' }]),
+    })
+    await leafSwitch
+    await expect(historyReload).resolves.toBe('loaded')
+
+    expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
+    expect(store.instructionsHashes.A).toBe('hash-tip')
+    expect(store.continuationAnchors.get('A')).toBe(101)
+    expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
+
+    await chat.sendMessage('fork from 101')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({
+      sessionId: 'A',
+      branchParentMessageId: 101,
+    })
+  })
+
+  it('completes reconcileActiveActivity canonical sync beneath messageViews when a map node is selected mid-flight', async () => {
+    const sent: RunAgentInput[] = []
+    streamChat.mockImplementation(async (request) => {
+      sent.push(request)
+    })
+
+    const { chat, store } = mountChat()
+    chat.conversations.value.unshift({
+      id: 'A',
+      treeId: 'tree_1',
+      sessionId: 'A',
+      title: 'Branch A',
+      updatedAt: 1000,
+      unreadCount: 0,
+    })
+    store.activities.A = {
+      version: 1,
+      running: false,
+      has_unread: false,
+      unread_runs: [],
+      latest_run: {
+        run_id: 'run-1',
+        session_id: 'A',
+        status: 'succeeded',
+        final_message_id: 102,
+      },
+    }
+    fetchHistory.mockResolvedValueOnce({
+      instructions_hash: 'hash-a1',
+      messages: rowsFor('A'),
+    })
+    await chat.selectConversation('A')
+
+    const prefix = (chat.messages.value.A ?? []).slice(0, 1)
+    store.activities.A = {
+      version: 2,
+      running: false,
+      has_unread: false,
+      unread_runs: [],
+      latest_run: {
+        run_id: 'run-2',
+        session_id: 'A',
+        status: 'succeeded',
+        final_message_id: 103,
+      },
+    }
+    const syncPending = deferred<SessionMessagesResponse>()
+    fetchHistory.mockReturnValueOnce(syncPending.promise)
+
+    const sync = chat.syncActiveActivity()
+
+    // Selecting a historical node while activity sync is in flight must not cause
+    // reconcileActiveActivity to drop the canonical history update.
+    chat.selectMapTarget('A', {
+      sessionId: 'A',
+      messages: prefix,
+      anchor: 101,
+      branch: true,
+    })
+
+    syncPending.resolve({
+      instructions_hash: 'hash-a2',
+      messages: rowsFor('A', [{ no: 103, text: 'synced from another tab' }]),
+    })
+    await expect(sync).resolves.toBe(false)
+
+    expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
+    expect(store.instructionsHashes.A).toBe('hash-a2')
+    expect(store.continuationAnchors.get('A')).toBe(101)
+    expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
+
+    await chat.sendMessage('fork from 101 after sync')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({
+      sessionId: 'A',
+      branchParentMessageId: 101,
+    })
+    expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
+  })
+})

@@ -54,29 +54,26 @@ func hasLeadMeta(m *schema.Message) bool {
 }
 
 // begin opens the upstream stream and waits for its first substantial output
-// token (or io.EOF), keeping slow-TTFT and first-frame timeout timers active
-// across empty heartbeats and leading usage/metadata frames. Only a failure is
+// token (or io.EOF). The routing policy's slow-TTFT and first-frame timeout
+// timers stay active across empty heartbeats and leading usage/metadata
+// frames; the deployment's per-request limits bound opening the stream and
+// its first frame of any kind, then each later receive. Only a failure is
 // returned as err; an empty stream is a head of io.EOF. A stream ends at
 // io.EOF itself: an error that wraps one is a failure (a dropped connection).
 func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.StreamReader[*schema.Message], head, error) {
 	a.startedAt = a.c.r.opts.clock.Now()
 	stop := a.beginFirstFrameTimers()
+	stopRecv := a.responseTimer(false)
 	in, err := a.client.Stream(a.watched, a.input, opts...)
 	if err != nil {
+		stopRecv()
 		stop()
 		return nil, head{}, a.beginTimeoutError(a.responseError(ctx, err))
 	}
 	var h head
-	sawFrame := false
 	for {
-		var msg *schema.Message
-		if sawFrame {
-			stopIdle := a.responseTimer(true)
-			msg, err = in.Recv()
-			stopIdle()
-		} else {
-			msg, err = in.Recv()
-		}
+		msg, err := in.Recv()
+		stopRecv()
 		if err == nil && msg != nil && msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
 			MergeUsage(&h.usage, msg.ResponseMeta.Usage)
 			h.reported = true
@@ -94,7 +91,6 @@ func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.S
 			in.Close()
 			return nil, h, a.beginTimeoutError(a.responseError(ctx, err))
 		}
-		sawFrame = true
 		if hasOutput(msg) {
 			stop()
 			if rerr := a.responseError(ctx, nil); rerr != nil {
@@ -112,6 +108,7 @@ func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.S
 		if hasLeadMeta(msg) && len(h.lead) < maxLeadFrames {
 			h.lead = append(h.lead, msg)
 		}
+		stopRecv = a.responseTimer(true)
 	}
 }
 

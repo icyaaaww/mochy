@@ -25,7 +25,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		},
 	}
 	for i, c := range cases {
-		b, err := EncodeRunConfig(c)
+		b, err := EncodeRunConfig(c, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

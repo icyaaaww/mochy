@@ -32,6 +32,7 @@ type RunRow struct {
 	Root        kernel.ExecID
 	AdmitKey    string
 	RequestHash []byte
+	SentHash    []byte
 	Kind        string
 	Mode        string
 	ConfigBody  []byte

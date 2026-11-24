@@ -56,13 +56,14 @@ func (it Item) State() ItemState        { return it.state }
 func (it Item) ClaimedBy() kernel.RunID { return it.claimedBy }
 func (it Item) QueuedAt() time.Time     { return it.queuedAt }
 func (it Item) RequestHash() []byte     { return cloneHash(it.requestHash) }
+func (it Item) SentHash() []byte        { return cloneHash(it.sentHash) }
 func (it Item) Config() []byte          { return cloneHash(it.config) }
 
 func (it Item) Snapshot() ItemSnapshot {
 	return ItemSnapshot{ID: it.id, Owner: it.owner, Branch: it.branch, Kind: it.kind,
 		Mode: it.mode, Content: it.content, Key: it.key, Seq: it.seq, State: it.state,
 		ClaimedBy: it.claimedBy, QueuedAt: it.queuedAt, RequestHash: cloneHash(it.requestHash),
-		Config: cloneHash(it.config)}
+		SentHash: cloneHash(it.sentHash), Config: cloneHash(it.config)}
 }
 
 // Queued is the ItemQueued of the Item as stored, carrying its final Mode

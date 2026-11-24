@@ -83,7 +83,10 @@ func TestServeReportsPage(t *testing.T) {
 	sh := shell{open: ignoreOpen, serving: func(base string, ticket func() string, runs func(context.Context) (int, error)) {
 		got <- page{base, ticket, runs}
 	}}
-	go func() { done <- serve(ctx, testConfig(dir), inst, sh, os.Environ) }()
+	go func() {
+		_, err := serve(ctx, testConfig(dir), inst, sh, os.Environ)
+		done <- err
+	}()
 	var p page
 	select {
 	case p = <-got:

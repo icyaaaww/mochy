@@ -20,7 +20,7 @@ import (
 // foreground (on the parent index), which the run's attempt reads its
 // foreground deadline from without a statement of its own.
 const runSelect = `SELECT r.id, r.owner, r.tree, e.branch, e.parent, e.root, r.admit_key, r.request_hash,
-	r.run_kind, r.mode, r.config_body, r.config_hash, r.fg_window_ms, r.root_branch,
+	r.sent_request_hash, r.run_kind, r.mode, r.config_body, r.config_hash, r.fg_window_ms, r.root_branch,
 	r.woken_for, r.admitted_at, e.state, e.outcome_status, e.failure_kind, e.outcome_reason,
 	(SELECT MIN(c.started_at) FROM execution_executions c WHERE c.parent = e.id AND c.kind = 'run'
 		AND c.delivery = 'foreground' AND c.state IN ('live', 'stopping'))
@@ -53,10 +53,10 @@ func (r runRepo) ByKey(_ context.Context, o kernel.OwnerID, key string) (*app.Ru
 // does.
 func (r runRepo) Insert(_ context.Context, row app.RunRow) error {
 	q := query.Of(r.u.tx)
-	res, err := q.Exec(`INSERT INTO execution_runs (id, owner, tree, admit_key, request_hash, run_kind, mode,
+	res, err := q.Exec(`INSERT INTO execution_runs (id, owner, tree, admit_key, request_hash, sent_request_hash, run_kind, mode,
 		config_body, config_hash, config_schema, fg_window_ms, root_branch, woken_for, admitted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-		string(row.ID), string(row.Owner), string(row.Tree), row.AdmitKey, nonNil(row.RequestHash), row.Kind,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		string(row.ID), string(row.Owner), string(row.Tree), row.AdmitKey, nonNil(row.RequestHash), nonNil(row.SentHash), row.Kind,
 		row.Mode, nonNil(row.ConfigBody), nonNil(row.ConfigHash), row.FgWindow.Milliseconds(), string(row.RootBranch), row.WokenFor, row.AdmittedAt.UTC())
 	if err != nil {
 		return err
@@ -92,10 +92,13 @@ func scanRun(sc scanner) (*app.RunRow, error) {
 		fgSince                              *time.Time
 	)
 	err := sc.Scan(&id, &owner, &tree, &branch, &parent, &root, &row.AdmitKey, &row.RequestHash,
-		&row.Kind, &row.Mode, &row.ConfigBody, &row.ConfigHash, &fgMS, &rootB,
+		&row.SentHash, &row.Kind, &row.Mode, &row.ConfigBody, &row.ConfigHash, &fgMS, &rootB,
 		&row.WokenFor, &row.AdmittedAt, &state, &status, &failure, &row.Outcome.Reason, &fgSince)
 	if err != nil {
 		return nil, err
+	}
+	if len(row.SentHash) == 0 {
+		row.SentHash = nil
 	}
 	row.ID, row.Owner, row.Tree, row.Branch = kernel.ExecID(id), kernel.OwnerID(owner), kernel.TreeID(tree), kernel.BranchID(branch)
 	row.Root, row.RootBranch = kernel.ExecID(root), kernel.BranchID(rootB)

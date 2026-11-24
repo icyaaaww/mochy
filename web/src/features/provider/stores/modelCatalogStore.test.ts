@@ -368,6 +368,28 @@ describe('useModelCatalogStore', () => {
       expect(store.resolveModelKey('mdl_42')).toBe('gpt-4')
       expect(store.resolveModelKey('mdl_unknown')).toBe('mdl_unknown')
       expect(store.resolveModelKey(undefined)).toBeUndefined()
+      expect(store.resolveModelKey('')).toBeUndefined()
+    })
+
+    it('resolves like getModelById and follows catalog changes', () => {
+      const store = useModelCatalogStore()
+      store.models = [
+        { ...sampleModel('first'), catalogId: 'mdl_1' },
+        { ...sampleModel('mdl_1'), catalogId: 'mdl_2' },
+      ]
+      // An exact key wins over an earlier model's catalogId, as in getModelById.
+      expect(store.resolveModelKey('mdl_1')).toBe('mdl_1')
+      expect(store.resolveModelKey('mdl_2')).toBe('mdl_1')
+
+      store.models = [{ ...sampleModel('gpt-4'), catalogId: 'mdl_2' }]
+      expect(store.resolveModelKey('mdl_2')).toBe('gpt-4')
+      expect(store.resolveModelKey('mdl_1')).toBe('mdl_1')
+      expect(store.getModelById('mdl_2')?.id).toBe('gpt-4')
+      expect(store.getModelById('mdl_1')).toBeUndefined()
+
+      store.models.push({ ...sampleModel('mdl_1'), catalogId: 'mdl_3' })
+      expect(store.getModelById('mdl_3')?.id).toBe('mdl_1')
+      expect(store.resolveModelKey('mdl_1')).toBe('mdl_1')
     })
   })
 

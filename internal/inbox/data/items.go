@@ -14,7 +14,7 @@ import (
 	"github.com/mochyai/mochy/internal/store/query"
 )
 
-const itemCols = "seq, id, owner, branch, kind, mode, content, idem_key, state, claimed_by, queued_at, version, request_hash, config"
+const itemCols = "seq, id, owner, branch, kind, mode, content, idem_key, state, claimed_by, queued_at, version, request_hash, sent_request_hash, config"
 
 // items implements app.ItemRepo in one Tx. Seq comes from the table's
 // auto-increment key, so it may have gaps (D-inbox-2).
@@ -29,10 +29,10 @@ func (r items) InsertIfAbsent(_ context.Context, it domain.Item) (domain.Item, b
 		return domain.Item{}, false, err
 	}
 	var seq int64
-	err = query.Of(r.tx).QueryRow(`INSERT INTO inbox_items (id, owner, branch, kind, mode, content, idem_key, state, claimed_by, queued_at, version, request_hash, config)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT DO NOTHING RETURNING seq`,
+	err = query.Of(r.tx).QueryRow(`INSERT INTO inbox_items (id, owner, branch, kind, mode, content, idem_key, state, claimed_by, queued_at, version, request_hash, sent_request_hash, config)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING seq`,
 		string(it.ID()), string(it.Owner()), string(it.Branch()), string(it.Kind()), string(it.Mode()), content,
-		string(it.Key()), string(it.State()), string(it.ClaimedBy()), it.QueuedAt(), nonNil(it.RequestHash()), nonNil(it.Config())).Scan(&seq)
+		string(it.Key()), string(it.State()), string(it.ClaimedBy()), it.QueuedAt(), nonNil(it.RequestHash()), nonNil(it.SentHash()), nonNil(it.Config())).Scan(&seq)
 	if errors.Is(err, store.ErrNotFound) {
 		// The (owner, idem_key) row exists; its ID is derived from the same key.
 		stored, _, err := r.one("owner = ? AND idem_key = ?", string(it.Owner()), string(it.Key()))
@@ -109,9 +109,9 @@ func scanItem(sc scanner) (app.VersionedItem, error) {
 		seq, version                                                int64
 		id, owner, branch, kind, mode, content, key, state, claimed string
 		queuedAt                                                    time.Time
-		hash, config                                                []byte
+		hash, sentHash, config                                      []byte
 	)
-	if err := sc.Scan(&seq, &id, &owner, &branch, &kind, &mode, &content, &key, &state, &claimed, &queuedAt, &version, &hash, &config); err != nil {
+	if err := sc.Scan(&seq, &id, &owner, &branch, &kind, &mode, &content, &key, &state, &claimed, &queuedAt, &version, &hash, &sentHash, &config); err != nil {
 		return app.VersionedItem{}, err
 	}
 	var c domain.Content
@@ -121,6 +121,6 @@ func scanItem(sc scanner) (app.VersionedItem, error) {
 	it, err := domain.RestoreItem(domain.ItemSnapshot{ID: domain.ItemID(id), Owner: kernel.OwnerID(owner),
 		Branch: kernel.BranchID(branch), Kind: domain.ItemKind(kind), Mode: domain.Mode(mode), Content: c,
 		Key: domain.IdempotencyKey(key), Seq: domain.Seq(seq), State: domain.ItemState(state),
-		ClaimedBy: kernel.RunID(claimed), QueuedAt: queuedAt, RequestHash: hash, Config: config})
+		ClaimedBy: kernel.RunID(claimed), QueuedAt: queuedAt, RequestHash: hash, SentHash: sentHash, Config: config})
 	return app.VersionedItem{Item: it, Version: version}, err
 }

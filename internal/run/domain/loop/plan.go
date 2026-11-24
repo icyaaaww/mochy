@@ -12,15 +12,17 @@ import (
 // PlanNode is what the plan needs of one path node: EmptyInjection marks an
 // injection node carrying structured metadata only (empty Parts, such as an
 // empty-prose ContextEpoch or SetInstructions-only ContextDelta) that must be
-// skipped rather than emitted as an empty user message; HasText marks
-// non-blank text; Calls are the wire ids of an assistant's calls in order;
-// Answers is the call a tool result answers.
+// skipped rather than emitted as an empty user message; EpochSegment is the
+// compaction segment a ContextEpoch node is bound to, empty for none;
+// HasText marks non-blank text; Calls are the wire ids of an assistant's
+// calls in order; Answers is the call a tool result answers.
 type PlanNode struct {
 	ID             kernel.NodeID
 	Role           wire.Role
 	Incomplete     bool
 	Superseded     bool
 	EmptyInjection bool
+	EpochSegment   string
 	HasText        bool
 	Calls          []string
 	Answers        string
@@ -35,6 +37,9 @@ func PlanNodeOf(n wire.Node) PlanNode {
 		Incomplete:     n.Incomplete,
 		Superseded:     n.Superseded,
 		EmptyInjection: n.Role == wire.RoleInjection && len(n.Parts) == 0,
+	}
+	if n.ContextEpoch != nil {
+		p.EpochSegment = n.ContextEpoch.SegmentID
 	}
 	switch n.Role {
 	case wire.RoleAssistant:

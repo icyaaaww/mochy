@@ -28,8 +28,10 @@ type snapshotWire struct {
 	Mode         string               `json:"mode"`
 	ToolGroups   []string             `json:"tool_groups,omitempty"`
 	SkillNames   []string             `json:"skill_names,omitempty"`
-	// LegacySkills decodes snapshots written before SkillNames replaced
-	// frozen skill pins; EncodeRunConfig never populates it.
+	// LegacySkills are the frozen skill pins that preceded SkillNames:
+	// decoded from older snapshots, and written at admission so an older
+	// server that reads only these still offers the selected skills. The
+	// writing can go once no older server runs.
 	LegacySkills []legacyPinWire `json:"skills,omitempty"`
 }
 
@@ -40,11 +42,19 @@ type refWire struct {
 }
 
 type legacyPinWire struct {
-	Name string `json:"name"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Source       string `json:"source"`
+	Hash         string `json:"hash"`
+	AllowedTools string `json:"allowed_tools,omitempty"`
+	NoModel      bool   `json:"no_model_invocation,omitempty"`
+	Body         string `json:"body,omitempty"`
 }
 
-// EncodeRunConfig is the snapshot run persists as opaque bytes.
-func EncodeRunConfig(c domain.RunConfig) ([]byte, error) {
+// EncodeRunConfig is the snapshot run persists as opaque bytes. Each
+// selected skill found in catalog, the skills c was resolved against, is
+// also pinned, as an older server reads it.
+func EncodeRunConfig(c domain.RunConfig, catalog []domain.Skill) ([]byte, error) {
 	w := snapshotWire{
 		V:            snapshotVersion,
 		Source:       refWire{Kind: string(c.Source.Kind), ID: string(c.Source.ID), Version: c.Source.Version},
@@ -54,6 +64,12 @@ func EncodeRunConfig(c domain.RunConfig) ([]byte, error) {
 	}
 	for _, n := range c.SkillNames {
 		w.SkillNames = append(w.SkillNames, string(n))
+		if i := slices.IndexFunc(catalog, func(s domain.Skill) bool { return s.Name == n }); i >= 0 {
+			s := catalog[i]
+			w.LegacySkills = append(w.LegacySkills, legacyPinWire{Name: string(s.Name), Description: s.Description,
+				Source: string(s.Source), Hash: string(s.Hash), AllowedTools: s.AllowedTools,
+				NoModel: s.NoModelInvocation, Body: s.Body})
+		}
 	}
 	return json.Marshal(w)
 }
@@ -63,9 +79,10 @@ func EncodeRunConfig(c domain.RunConfig) ([]byte, error) {
 // snapshotVersion adds the upcast from the version it replaces.
 var upcasts = map[int]func(snapshot []byte) ([]byte, error){}
 
-// DecodeRunConfig is the exact inverse of EncodeRunConfig; a snapshot of
-// an older version is upcast to snapshotVersion first, and legacy v1
-// snapshots carrying frozen "skills" pins extract their skill names.
+// DecodeRunConfig reads back what EncodeRunConfig writes; the skill pins
+// it also writes for older servers are ignored here. A snapshot of an older
+// version is upcast to snapshotVersion first, and a legacy v1 snapshot
+// carrying only frozen "skills" pins takes its skill names from them.
 func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
 	for {
 		var h struct {

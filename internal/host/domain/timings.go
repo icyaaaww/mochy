@@ -31,12 +31,21 @@ type Timings struct {
 // trip.
 const MinLivenessTTL = time.Second
 
-// DefaultTimings are the values both binaries use when none are given.
+// DefaultTimings are the server binary's values when none are given.
 // LivenessTTL is the old system's 45s work lease, so a crash is taken over
 // as late as before (D-r2-12); DrainGrace is the old
 // server.shutdown_budget default (910e189 internal/conf/conf.go:227).
 func DefaultTimings() Timings {
 	return Timings{LivenessTTL: 45 * time.Second, DrainGrace: 20 * time.Second, DrainProbeDelay: 5 * time.Second}
+}
+
+// DesktopTimings are the desktop binary's values when none are given:
+// DefaultTimings without the probe delay. Nothing probes the desktop, so
+// its quit does not wait for a load balancer to see it not ready.
+func DesktopTimings() Timings {
+	t := DefaultTimings()
+	t.DrainProbeDelay = 0
+	return t
 }
 
 // FitProbeDelay drops a default probe delay the grace is too short to hold:

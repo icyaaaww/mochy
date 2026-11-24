@@ -22,6 +22,56 @@ func TestListSkills(t *testing.T) {
 	}
 }
 
+// A malformed user skill override shadows the same-named global skill in both
+// full and partial listings, matching Get, admission, and ActivateSkill.
+func TestListSkillsMalformedUserOverrideShadowsGlobal(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		name := "full listing"
+		if partial {
+			name = "partial listing"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newEnv()
+			e.user["alice"]["pdf"] = "not valid front matter"
+			e.user["alice"]["other"] = skillMD("other", "other user skill")
+			u := &countingUser{fakeUser: e.user}
+			if partial {
+				u.unreadable = []domain.SkillName{"other"}
+			}
+			list := NewListSkills(e.global, u)
+			skills, problems, err := list.Do(ctx, alice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range skills {
+				if s.Name == "pdf" {
+					t.Fatalf("malformed user override leaked global skill into list: %+v", skills)
+				}
+			}
+			var hasSQL, hasPDFProblem, hasReadProblem bool
+			for _, s := range skills {
+				if s.Name == "sql" && s.Source == domain.SourceGlobal {
+					hasSQL = true
+				}
+			}
+			for _, p := range problems {
+				if p.Name == "pdf" && p.Source == domain.SourceUser && errors.Is(p.Err, domain.ErrSkillManifest) {
+					hasPDFProblem = true
+				}
+				if p.Source == domain.SourceUser && errors.Is(p.Err, errListing) {
+					hasReadProblem = true
+				}
+			}
+			if !hasSQL || !hasPDFProblem || hasReadProblem != partial {
+				t.Fatalf("skills=%+v problems=%+v (partial=%v)", skills, problems, partial)
+			}
+			if _, err := list.Get(ctx, alice, "pdf"); !errors.Is(err, domain.ErrSkillManifest) {
+				t.Fatalf("Get(pdf) = %v, want ErrSkillManifest", err)
+			}
+		})
+	}
+}
+
 func TestListSkillsNilUserStore(t *testing.T) {
 	e := newEnv()
 	skills, problems, err := NewListSkills(e.global, nil).Do(ctx, alice)

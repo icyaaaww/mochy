@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -67,22 +69,30 @@ func TestEnvErrorText(t *testing.T) {
 
 // Port of TestAgentManager_QueryEnvironmentsExplainsMountAccess and
 // TestMachine_MetaMountedAndMountFields: a machine is a user_machine with
-// typed meta.mounted and meta.mount, and one not mounted says how to get it.
+// typed meta.mounted and meta.mount, and one not mounted says how to get
+// it: mounted without asking when the environment says use_environment
+// needs no approval for it, else asked for.
 func TestMachineInfo(t *testing.T) {
 	on := machinedomain.StatusView{ID: "m-on", Name: "Mac", Presence: machinedomain.PresenceOnline,
 		Meta: machinedomain.Metadata{Hostname: "mbp"}, Capabilities: machinedomain.Capabilities{OS: "darwin", Arch: "arm64"}}
-	mounted := machineInfo(envapp.MachineView{Status: on, Mounted: true})
-	if mounted.Kind != "user_machine" || mounted.Meta["mounted"] != "true" || mounted.Meta["mount"] != "prompt" ||
-		mounted.Meta["status"] != "online" || mounted.Meta["os"] != "darwin" || mounted.Meta["hostname"] != "mbp" {
-		t.Fatalf("mounted = %+v", mounted)
-	}
-	if _, ok := mounted.Meta["access"]; ok {
-		t.Fatalf("a mounted machine has no access note: %+v", mounted.Meta)
+	for _, unasked := range []bool{false, true} {
+		mounted := machineInfo(envapp.MachineView{Status: on, Mounted: true, Unasked: unasked})
+		if mounted.Kind != "user_machine" || mounted.Meta["mounted"] != "true" || mounted.Meta["mount"] != "prompt" ||
+			mounted.Meta["status"] != "online" || mounted.Meta["os"] != "darwin" || mounted.Meta["hostname"] != "mbp" {
+			t.Fatalf("mounted = %+v", mounted)
+		}
+		if _, ok := mounted.Meta["access"]; ok {
+			t.Fatalf("a mounted machine has no access note: %+v", mounted.Meta)
+		}
 	}
 	off := machineInfo(envapp.MachineView{Status: machinedomain.StatusView{ID: "m-off"}})
 	if off.Meta["mounted"] != "false" || off.Meta["status"] != "offline" ||
 		off.Meta["access"] != "not mounted: use_environment asks the user first" {
 		t.Fatalf("unmounted = %+v", off)
+	}
+	def := machineInfo(envapp.MachineView{Status: on, Unasked: true})
+	if def.Meta["mounted"] != "false" || def.Meta["access"] != "not mounted: use_environment mounts it without asking" {
+		t.Fatalf("unmounted default = %+v", def)
 	}
 	b, err := json.Marshal(off)
 	if err != nil || !strings.Contains(string(b), `"Kind":"user_machine"`) {
@@ -207,5 +217,103 @@ func TestOfflineText(t *testing.T) {
 	pairedNoSandbox := envErrorText(&envapp.ErrMachineOffline{Machine: "m-p", Name: "Box"})
 	if !strings.Contains(pairedNoSandbox, "`mochy run`") || strings.Contains(pairedNoSandbox, "container") || strings.Contains(pairedNoSandbox, "switch") {
 		t.Fatalf("paired offline without sandbox = %q", pairedNoSandbox)
+	}
+}
+
+// ownerMachines is owner o1's paired machines m1 and m2, both online and
+// neither mounted on o1's branch b1, with def as o1's choice of default
+// ("" a choice of none): the reads query_environments makes of the
+// environment's ports.
+type ownerMachines struct {
+	envapp.BranchEnvRepo
+	envapp.DefaultsRepo
+	envapp.Machines
+	def kernel.MachineID
+}
+
+var ownerMachineIDs = []kernel.MachineID{"m1", "m2"}
+
+func (ownerMachines) Get(context.Context, kernel.BranchID) (*envdomain.BranchEnv, int64, error) {
+	return envdomain.NewBranchEnv("b1", "o1", "t1"), 1, nil
+}
+
+func (f ownerMachines) Default(context.Context, kernel.OwnerID) (kernel.MachineID, bool, error) {
+	return f.def, true, nil
+}
+
+func onlineStatus(o kernel.OwnerID, id kernel.MachineID) machinedomain.StatusView {
+	return machinedomain.StatusView{ID: id, Owner: o, Name: string(id), Presence: machinedomain.PresenceOnline}
+}
+
+func (ownerMachines) GetStatus(_ context.Context, o kernel.OwnerID, id kernel.MachineID) (machinedomain.StatusView, error) {
+	return onlineStatus(o, id), nil
+}
+
+func (ownerMachines) ListMachines(_ context.Context, p kernel.Principal) ([]machinedomain.StatusView, error) {
+	var out []machinedomain.StatusView
+	for _, id := range ownerMachineIDs {
+		out = append(out, onlineStatus(p.Owner, id))
+	}
+	return out, nil
+}
+
+func (ownerMachines) OwnedMachines(context.Context, kernel.OwnerID) ([]*machinedomain.Machine, error) {
+	var out []*machinedomain.Machine
+	for _, id := range ownerMachineIDs {
+		out = append(out, machinedomain.RestoreMachine(machinedomain.MachineSnapshot{ID: id, Owner: "o1"}))
+	}
+	return out, nil
+}
+
+// query_environments tells the model, listing or inspecting by id, that
+// use_environment mounts the owner's default machine without asking and
+// asks the user first for any other machine not mounted; with no default,
+// every one asks.
+func TestQueryEnvironmentsNamesTheMachineMountedWithoutAsking(t *testing.T) {
+	const (
+		asks    = "not mounted: use_environment asks the user first"
+		unasked = "not mounted: use_environment mounts it without asking"
+	)
+	for _, tc := range []struct {
+		name string
+		def  kernel.MachineID
+		want map[string]string
+	}{
+		{"default m2", "m2", map[string]string{"m1": asks, "m2": unasked}},
+		{"no default", "", map[string]string{"m1": asks, "m2": asks}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ownerMachines{def: tc.def}
+			repos := envapp.Repos{Branches: f, Defaults: f}
+			cur, err := envapp.NewResolveWorld(repos, envapp.Worlds{envapp.MachineProvider: nil}, envapp.SandboxPlan{}, f, f, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := queryEnvironments(envapp.NewListMachines(f, repos, f, envapp.SandboxPlan{}), nil, cur)
+			access := func(args string) map[string]string {
+				t.Helper()
+				out, err := q.run(context.Background(), toolrt.Scope{Owner: "o1", Branch: "b1"}, args)
+				var got struct{ Environments []environmentInfo }
+				if err == nil {
+					err = json.Unmarshal([]byte(out), &got)
+				}
+				if err != nil {
+					t.Fatalf("query_environments %s = %s, %v", args, out, err)
+				}
+				notes := map[string]string{}
+				for _, e := range got.Environments {
+					notes[e.ID] = e.Meta["access"]
+				}
+				return notes
+			}
+			if got := access(`{}`); !maps.Equal(got, tc.want) {
+				t.Fatalf("listed access = %v; want %v", got, tc.want)
+			}
+			for id, want := range tc.want {
+				if got := access(`{"environment_id":"` + id + `"}`); !maps.Equal(got, map[string]string{id: want}) {
+					t.Fatalf("%s inspected access = %v; want %q", id, got, want)
+				}
+			}
+		})
 	}
 }

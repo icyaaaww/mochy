@@ -261,6 +261,28 @@ func TestElideDuplicateSkill(t *testing.T) {
 		}
 	})
 
+	t.Run("RecoveredSkills of an epoch bound to a segment not in effect are not consulted", func(t *testing.T) {
+		seg := &convdomain.SegmentView{ID: "b1:7", UpTo: "t0", Summary: "sum"}
+		nodes := []wire.Node{
+			userNode("u0", "old"),
+			activateResultNode("t0", "c0", v1, wire.ToolOK),
+			{
+				ID:   "e2",
+				Role: wire.RoleInjection,
+				ContextEpoch: &wire.ContextEpoch{
+					SegmentID: "b1:3",
+					Reason:    wire.EpochReasonCompaction,
+					RecoveredSkills: []wire.RecoveredSkill{
+						{Name: "deploy", ContentHash: wire.SkillContentHash(v1)},
+					},
+				},
+			},
+		}
+		if got := ElideDuplicateSkill(nodes, seg, "deploy", v1); got != v1 {
+			t.Fatalf("ElideDuplicateSkill(epoch of another segment) = %q, want the full body", got)
+		}
+	})
+
 	t.Run("match 3: truncated RecoveredSkills returns full content with reinvocation prefix, then subsequent call elides", func(t *testing.T) {
 		seg := &convdomain.SegmentView{ID: "b1:3", UpTo: "t0", Summary: "sum"}
 		nodes := []wire.Node{
@@ -674,7 +696,7 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 				InstructionsHash: wire.InstructionsHash("sys"),
 			},
 		}
-		nodes := []wire.Node{userNode("u0", "first"), e1, userNode("u1", "before cut"), userNode("u2", "kept tail")}
+		nodes := []wire.Node{userNode("u0", "first"), e1, activateResultNode("t0", "c0", spoofBody, wire.ToolOK), userNode("u1", "before cut"), userNode("u2", "kept tail")}
 		in := ReconcileInput{
 			Nodes:        nodes,
 			Segment:      seg,
@@ -769,6 +791,173 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 		wantLine := "Previously invoked skills omitted due to recovery budget (call activate_skill to reload): dropped-a, dropped-b."
 		if !strings.Contains(prose, wantLine) {
 			t.Fatalf("epoch prose missing omitted line %q:\n%s", wantLine, prose)
+		}
+	})
+}
+
+// A fork child that drops the parent's compaction segment sees the history
+// uncompacted, so the parent's compaction epoch (its "loaded before the
+// conversation was compacted" framing, recovered bodies and catalog) is not
+// shown there and a re-activation in the child does not point at it; the
+// parent keeps showing it under its segment. When compaction recovered an
+// edited skill whose only copy lives in that segment-bound epoch, a parent
+// re-activation persists the full instructions rather than a stub pointing at
+// the epoch, so a subsequent fork still retains those instructions.
+func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
+	activateSnap := makeSnap(toolsdomain.ToolActivateSkill, "activate skill", 1)
+	snaps := map[string]wire.ToolSnapshot{}
+	catalog := wire.EnvState{Skills: []wire.SkillSummary{{Name: "deploy", Description: "Deploy the service"}}}
+	body := skillContent("deploy", "deploy steps")
+	edited := skillContent("deploy", "deploy steps, then verify")
+
+	nodes := []wire.Node{userNode("u1", "start")}
+	nodes = commitReconcile(t, "e1", nodes, snaps, reconcile(ReconcileInput{
+		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog, Run: "r1",
+	}))
+	nodes = append(nodes,
+		activateCallNode("a1", wire.ToolCall{CallID: "c1", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
+		activateResultNode("t1", "c1", body, wire.ToolOK),
+		wAsst("a2", "deployed"),
+	)
+	seg := &convdomain.SegmentView{ID: "parent:5", UpTo: "t1", Summary: "Deployed the service."}
+	r2 := reconcile(ReconcileInput{
+		Nodes: nodes, Segment: seg, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog,
+		CompactedSkills: []CompactedSkill{{Name: "deploy", BasePath: "/skills/deploy", Content: edited}}, Run: "r1",
+	})
+	if r2.Reason != wire.EpochReasonCompaction || !strings.Contains(nodeText(*r2.Node), "before the conversation was compacted") {
+		t.Fatalf("parent compaction epoch = %q %q, want recovered-skill framing", r2.Reason, nodeText(*r2.Node))
+	}
+	nodes = commitReconcile(t, "e2", nodes, snaps, r2)
+	nodes = append(nodes, userNode("u2", "next"), wAsst("a3", "sure"))
+
+	shownIDs := func(nodes []wire.Node, seg *convdomain.SegmentView) []kernel.NodeID {
+		t.Helper()
+		plan, err := CompileContext(CompileInput{Nodes: nodes, Segment: seg, Snapshots: snaps})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]kernel.NodeID, len(plan.Body))
+		for i, s := range plan.Body {
+			ids[i] = nodes[s.Index].ID
+		}
+		return ids
+	}
+	if got, want := shownIDs(nodes, seg), []kernel.NodeID{"a2", "e2", "u2", "a3"}; !slices.Equal(got, want) {
+		t.Fatalf("parent body = %v, want %v", got, want)
+	}
+
+	// Fork before parent re-activates: child hides e2, sees t1 (v1), and does
+	// not elide edited v2 against the hidden epoch.
+	childBefore := append(slices.Clone(nodes), userNode("u3", "forked question"))
+	rBefore := reconcile(ReconcileInput{
+		Nodes: childBefore, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog, Run: "r-child-before",
+	})
+	if rBefore.Reason != wire.EpochReasonForkUncompacted {
+		t.Fatalf("childBefore epoch reason = %q, want fork_uncompacted", rBefore.Reason)
+	}
+	childBefore = commitReconcile(t, "e3", childBefore, snaps, rBefore)
+	if got, want := shownIDs(childBefore, nil), []kernel.NodeID{"u1", "e1", "a1", "t1", "a2", "u2", "a3", "u3", "e3"}; !slices.Equal(got, want) {
+		t.Fatalf("childBefore body = %v, want %v", got, want)
+	}
+	if got := ElideDuplicateSkill(childBefore, nil, "deploy", edited); got != edited {
+		t.Fatalf("childBefore re-activation of edited skill = %q, want full body", got)
+	}
+	if got, want := ElideDuplicateSkill(childBefore, nil, "deploy", body), `Skill "deploy" is already loaded above; instructions unchanged.`; got != want {
+		t.Fatalf("childBefore re-activation of unchanged skill = %q, want %q", got, want)
+	}
+
+	// Parent re-activates the edited skill: e2 is the only copy of edited, so
+	// ElideDuplicateSkill keeps the full instructions instead of persisting a
+	// stub pointing at the segment-bound epoch.
+	parentReinvoke := ElideDuplicateSkill(nodes, seg, "deploy", edited)
+	if parentReinvoke != edited {
+		t.Fatalf("parent re-activation of edited recovered skill = %q, want full body", parentReinvoke)
+	}
+	nodes = append(nodes,
+		activateCallNode("a4", wire.ToolCall{CallID: "c2", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
+		activateResultNode("t2", "c2", parentReinvoke, wire.ToolOK),
+	)
+	// A further activation of edited on the parent now elides against t2.
+	if got, want := ElideDuplicateSkill(nodes, seg, "deploy", edited), `Skill "deploy" is already loaded above; instructions unchanged.`; got != want {
+		t.Fatalf("parent second re-activation = %q, want %q", got, want)
+	}
+
+	// Fork after committing t2: child drops the compaction segment and hides e2,
+	// yet retains t2 with the full edited instructions.
+	child := append(slices.Clone(nodes), userNode("u4", "forked after re-activation"))
+	r3 := reconcile(ReconcileInput{
+		Nodes: child, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog, Run: "r-child",
+	})
+	if r3.Reason != wire.EpochReasonForkUncompacted {
+		t.Fatalf("child epoch reason = %q, want fork_uncompacted", r3.Reason)
+	}
+	child = commitReconcile(t, "e4", child, snaps, r3)
+	want := []kernel.NodeID{"u1", "e1", "a1", "t1", "a2", "u2", "a3", "a4", "t2", "u4", "e4"}
+	if got := shownIDs(child, nil); !slices.Equal(got, want) {
+		t.Fatalf("child body = %v, want %v", got, want)
+	}
+	plan, err := CompileContext(CompileInput{Nodes: child, Snapshots: snaps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundEdited := false
+	for _, s := range plan.Body {
+		n := child[s.Index]
+		if n.ID == "t2" {
+			if tr, ok := n.Parts[0].(wire.ToolResult); ok && tr.Content == edited {
+				foundEdited = true
+			}
+		}
+	}
+	if !foundEdited {
+		t.Fatalf("child compiled context lost full edited skill instructions at t2")
+	}
+	if got, want := ElideDuplicateSkill(child, nil, "deploy", edited), `Skill "deploy" is already loaded above; instructions unchanged.`; got != want {
+		t.Fatalf("child re-activation of edited skill after committed t2 = %q, want %q", got, want)
+	}
+	if got := ElideDuplicateSkill(child, nil, "deploy", body); got != body {
+		t.Fatalf("child re-activation of older v1 skill after committed t2 = %q, want full v1 body", got)
+	}
+
+	// Kept-tail override before compaction epoch: t1(v1) -> seg.UpTo ->
+	// t_tail(v2) -> e2(v1). Because the kept tail holds a newer v2 copy before
+	// e2, a post-e2 activation of v1 must NOT elide against e2 (nor look past
+	// t_tail to t1): otherwise a fork hiding e2 would see t_tail(v2) as the
+	// latest full copy above the stub.
+	t.Run("kept-tail newer version prevents eliding reverted recovery across fork", func(t *testing.T) {
+		kNodes := []wire.Node{
+			userNode("ku1", "start"),
+			activateCallNode("ka1", wire.ToolCall{CallID: "kc1", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
+			activateResultNode("kt1", "kc1", body, wire.ToolOK),
+			activateCallNode("ka_tail", wire.ToolCall{CallID: "kc_tail", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
+			activateResultNode("kt_tail", "kc_tail", edited, wire.ToolOK),
+		}
+		kSeg := &convdomain.SegmentView{ID: "parent:3", UpTo: "kt1", Summary: "sum"}
+		kNodes = append(kNodes, wire.Node{
+			ID:   "ke2",
+			Role: wire.RoleInjection,
+			ContextEpoch: &wire.ContextEpoch{
+				SegmentID: kSeg.ID,
+				Reason:    wire.EpochReasonCompaction,
+				RecoveredSkills: []wire.RecoveredSkill{
+					{Name: "deploy", ContentHash: wire.SkillContentHash(body)},
+				},
+			},
+		})
+		got := ElideDuplicateSkill(kNodes, kSeg, "deploy", body)
+		if got != body {
+			t.Fatalf("post-compaction activation of reverted v1 after kept-tail v2 = %q, want full v1 body", got)
+		}
+		kNodes = append(kNodes,
+			activateCallNode("ka2", wire.ToolCall{CallID: "kc2", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
+			activateResultNode("kt2", "kc2", got, wire.ToolOK),
+		)
+		kChild := slices.Clone(kNodes)
+		if gotChild, want := ElideDuplicateSkill(kChild, nil, "deploy", body), `Skill "deploy" is already loaded above; instructions unchanged.`; gotChild != want {
+			t.Fatalf("fork child re-activation of v1 after kt2 = %q, want %q", gotChild, want)
+		}
+		if gotChild := ElideDuplicateSkill(kChild, nil, "deploy", edited); gotChild != edited {
+			t.Fatalf("fork child re-activation of older kept-tail v2 after kt2 = %q, want full v2", gotChild)
 		}
 	})
 }

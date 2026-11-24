@@ -90,7 +90,7 @@ func oracleScript(seed uint64, n int) []oracleOp {
 				if err != nil {
 					return "", err
 				}
-				stored, inserted, err := r.Items.InsertIfAbsent(ctx, it.WithRequest([]byte(k)))
+				stored, inserted, err := r.Items.InsertIfAbsent(ctx, it.WithRequest([]byte(k), nil))
 				return fmt.Sprintf("insert %s %v", show(stored, 0), inserted), err
 			})
 		case 3:

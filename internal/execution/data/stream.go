@@ -12,8 +12,18 @@ import (
 	"github.com/mochyai/mochy/internal/store/query"
 )
 
-// streamLog is the fenced stream of one execution in execution_stream.
-type streamLog struct{ u *unit }
+// streamLog is the fenced stream of one execution in execution_stream;
+// its reads are its Tx's.
+type streamLog struct {
+	streamReads
+	u *unit
+}
+
+// streamReads read execution_stream in sn, a Tx or a read's snapshot.
+type streamReads struct {
+	db store.DB
+	sn store.Snapshot
+}
 
 func (l streamLog) Create(_ context.Context, id kernel.ExecID, fenceKey string) error {
 	if _, err := l.u.s.db.Logs().Create(l.u.tx, streamTable, string(id), fenceKey, nil); err != nil {
@@ -28,12 +38,12 @@ func (l streamLog) Create(_ context.Context, id kernel.ExecID, fenceKey string) 
 // run. The read runs after the head's, so on PG it may also see control
 // chunks committed since; they fold in as before. A control chunk at the
 // head comes twice.
-func (l streamLog) Head(_ context.Context, id kernel.ExecID) (domain.StreamHead, error) {
-	head, _, err := l.u.s.db.Logs().Head(l.u.tx, streamTable, string(id))
+func (r streamReads) Head(_ context.Context, id kernel.ExecID) (domain.StreamHead, error) {
+	head, _, err := r.db.Logs().Head(r.sn, streamTable, string(id))
 	if err != nil {
 		return domain.StreamHead{}, mapErr(err)
 	}
-	cs, err := l.query(`SELECT seq, type, ver, data, at FROM execution_stream WHERE key = ? AND (
+	cs, err := r.query(`SELECT seq, type, ver, data, at FROM execution_stream WHERE key = ? AND (
 			seq = (SELECT MAX(seq) FROM execution_stream WHERE key = ? AND type = ?) OR
 			seq = (SELECT MAX(seq) FROM execution_stream WHERE key = ? AND type = ?) OR
 			seq = (SELECT MAX(seq) FROM execution_stream WHERE key = ? AND type = ?))
@@ -51,12 +61,12 @@ func (l streamLog) Head(_ context.Context, id kernel.ExecID) (domain.StreamHead,
 // from an old cursor needs each Round mark to know which round a seq is in.
 // Its read cost may grow with the run, so a writer's continuation does not
 // use it.
-func (l streamLog) PlanHead(_ context.Context, id kernel.ExecID) (domain.StreamHead, error) {
-	head, _, err := l.u.s.db.Logs().Head(l.u.tx, streamTable, string(id))
+func (r streamReads) PlanHead(_ context.Context, id kernel.ExecID) (domain.StreamHead, error) {
+	head, _, err := r.db.Logs().Head(r.sn, streamTable, string(id))
 	if err != nil {
 		return domain.StreamHead{}, mapErr(err)
 	}
-	cs, err := l.query(`SELECT seq, type, ver, data, at FROM execution_stream WHERE key = ? AND type <> ?
+	cs, err := r.query(`SELECT seq, type, ver, data, at FROM execution_stream WHERE key = ? AND type <> ?
 		UNION ALL SELECT seq, type, ver, data, at FROM execution_stream WHERE key = ? AND seq = ?
 		ORDER BY seq`, string(id), string(domain.ChunkData), string(id), int64(head))
 	if err != nil {
@@ -84,8 +94,8 @@ func foldChunks(cs []domain.Chunk, id kernel.ExecID, head int64) (domain.StreamH
 	return domain.Fold(control, tail), nil
 }
 
-func (l streamLog) query(sql string, args ...any) ([]domain.Chunk, error) {
-	rows, err := query.Of(l.u.tx).Query(sql, args...)
+func (r streamReads) query(sql string, args ...any) ([]domain.Chunk, error) {
+	rows, err := query.Of(r.sn).Query(sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -105,16 +115,16 @@ func (l streamLog) query(sql string, args ...any) ([]domain.Chunk, error) {
 	return out, rows.Err()
 }
 
-func (l streamLog) ReadRange(_ context.Context, id kernel.ExecID, from int64, limit int) ([]domain.Chunk, error) {
+func (r streamReads) ReadRange(_ context.Context, id kernel.ExecID, from int64, limit int) ([]domain.Chunk, error) {
 	if from < 1 || limit <= 0 {
 		return nil, nil
 	}
 	var out []domain.Chunk
-	for r, err := range l.u.s.db.Logs().Range(l.u.tx, streamTable, string(id), kernel.Seq(from-1), kernel.Seq(from-1+int64(limit))) {
+	for rec, err := range r.db.Logs().Range(r.sn, streamTable, string(id), kernel.Seq(from-1), kernel.Seq(from-1+int64(limit))) {
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		c, err := decodeChunk(r)
+		c, err := decodeChunk(rec)
 		if err != nil {
 			return nil, err
 		}

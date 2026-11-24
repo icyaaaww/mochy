@@ -5,6 +5,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/environment/domain"
@@ -148,6 +150,126 @@ func TestForeignSandboxFocusWorksOnTheDefault(t *testing.T) {
 	}
 	if err := operate(t, h, root); err != nil || !focusedOn(t, h, root, host) {
 		t.Fatalf("operate = %v, %+v; want the host", err, h.branches.snap(t, root))
+	}
+}
+
+const other kernel.MachineID = "m2"
+
+// mountPaths mount a machine on a branch by hand, leaving its focus alone:
+// the session panel, and the mount a message carries.
+var mountPaths = map[string]func(t *testing.T, h *harness, b kernel.BranchID, m kernel.MachineID){
+	"session panel": func(t *testing.T, h *harness, b kernel.BranchID, m kernel.MachineID) {
+		if err := NewSessionMachine(h.repos(), h.machines, h.clock).Set(context.Background(), me, b, m); err != nil {
+			t.Fatal(err)
+		}
+	},
+	"message": func(t *testing.T, h *harness, b kernel.BranchID, m kernel.MachineID) {
+		ctx := context.Background()
+		s, err := NewSessionMachine(h.repos(), h.machines, h.clock).Prepare(ctx, me, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ApplySendMount(ctx, h.branches, b, s, t0); err != nil {
+			t.Fatal(err)
+		}
+	},
+}
+
+// withOther adds o1's second machine m2, mounted on root by path, with or
+// without m1 chosen as the default.
+func withOther(t *testing.T, path func(*testing.T, *harness, kernel.BranchID, kernel.MachineID), def bool) *harness {
+	h := newHarness(t)
+	h.machines[other] = domain.MachineInfo{Machine: other, Owner: owner}
+	if def {
+		h.defaults[owner] = laptop
+	}
+	path(t, h, root, other)
+	return h
+}
+
+// A branch with no focus works on the machine mounted on it by hand, the
+// session's own choice, whether or not the owner has another default:
+// the next operation is reported there and runs there, focusing it.
+func TestNoFocusWorksOnTheMountedMachine(t *testing.T) {
+	for name, path := range mountPaths {
+		for _, def := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, default %v", name, def), func(t *testing.T) {
+				h := withOther(t, path, def)
+				if c := current(t, h, me); c != (Current{Kind: CurrentMachine, ID: string(other)}) {
+					t.Fatalf("Current = %+v; want the mounted m2", c)
+				}
+				if err := operate(t, h, root); err != nil {
+					t.Fatalf("operate = %v; want the mounted machine used", err)
+				}
+				if !focusedOn(t, h, root, other) {
+					t.Fatalf("branch %+v; want m2 kept mounted and focused", h.branches.snap(t, root))
+				}
+			})
+		}
+	}
+}
+
+// Resolving a round's world only checks where it would run: a round whose
+// tools never touch the world, as one that only searches the web, mounts
+// and focuses nothing; the first operation that does touch it picks the
+// machine.
+func TestResolvingAloneChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	for name, setup := range map[string]func(t *testing.T) (*harness, kernel.MachineID){
+		"default": func(t *testing.T) (*harness, kernel.MachineID) { return withHost(newHarness(t)), host },
+		"mounted": func(t *testing.T) (*harness, kernel.MachineID) {
+			return withOther(t, mountPaths["session panel"], true), other
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, want := setup(t)
+			before, saves := h.branches.snap(t, root), h.branches.saves
+			w, err := h.resolve.Do(ctx, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := h.branches.snap(t, root); !reflect.DeepEqual(s, before) || h.branches.saves != saves {
+				t.Fatalf("branch %+v after resolving alone; want it unchanged, %+v", s, before)
+			}
+			if _, err := CallWorld(w).FS().Resolve(ctx, "x"); err != nil || !focusedOn(t, h, root, want) {
+				t.Fatalf("first operation = %v, %+v; want %s focused", err, h.branches.snap(t, root), want)
+			}
+		})
+	}
+}
+
+// An offline mounted machine is reported offline; the branch does not
+// move to the default in its place.
+func TestOfflineMountIsNotReplacedByTheDefault(t *testing.T) {
+	for name, path := range mountPaths {
+		t.Run(name, func(t *testing.T) {
+			h := withOther(t, path, true)
+			h.status.offline[other] = true
+			var offline *ErrMachineOffline
+			if err := operate(t, h, root); !errors.As(err, &offline) || offline.Machine != other {
+				t.Fatalf("operate = %v; want ErrMachineOffline for m2", err)
+			}
+			if s := h.branches.snap(t, root); !s.Focus.None() || len(s.Mounts) != 1 || s.Mounts[0].Machine != other {
+				t.Fatalf("branch %+v; want m2 still mounted and nothing focused", s)
+			}
+		})
+	}
+}
+
+// A mounted machine the owner no longer holds is not used: the branch
+// works on the default instead.
+func TestRevokedMountFallsBackToTheDefault(t *testing.T) {
+	for name, path := range mountPaths {
+		t.Run(name, func(t *testing.T) {
+			h := withOther(t, path, true)
+			h.machines[other] = domain.MachineInfo{Machine: other, Owner: owner, Revoked: true}
+			if c := current(t, h, me); c != (Current{Kind: CurrentMachine, ID: string(laptop)}) {
+				t.Fatalf("Current = %+v; want the default m1", c)
+			}
+			if err := operate(t, h, root); err != nil || !focusedOn(t, h, root, laptop) {
+				t.Fatalf("operate = %v, %+v; want the default m1", err, h.branches.snap(t, root))
+			}
+		})
 	}
 }
 

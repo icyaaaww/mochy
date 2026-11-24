@@ -29,18 +29,29 @@ func NewListSkills(g GlobalSkills, u UserSkills) *ListSkills {
 	return &ListSkills{global: g, user: u}
 }
 
-// Do never fails on the user listing: when it does, the global catalog is
-// returned with the failure as a problem of the user source.
+// Do never fails on the user listing: when it does, in whole or in part,
+// what could be read is returned with the failure as a problem of the user
+// source.
 func (u *ListSkills) Do(ctx context.Context, p kernel.Principal) ([]domain.Skill, []SkillProblem, error) {
 	r := skillReader{global: u.global, user: u.user}
 	global, problems := parseAll(r.globalFiles(), domain.SourceGlobal)
 	files, err := r.userFiles(ctx, p.Owner)
+	user, up := parseAll(files, domain.SourceUser)
+	if len(up) > 0 {
+		shadowed := make(map[domain.SkillName]bool, len(up))
+		for _, p := range up {
+			if p.Name != "" {
+				shadowed[p.Name] = true
+			}
+		}
+		global = slices.DeleteFunc(global, func(s domain.Skill) bool { return shadowed[s.Name] })
+	}
+	problems = append(problems, up...)
 	if err != nil {
 		slog.WarnContext(ctx, "agent: list user skills", "owner", p.Owner, "err", err)
-		return domain.MergeCatalog(global, nil), append(problems, SkillProblem{Source: domain.SourceUser, Err: err}), nil
+		problems = append(problems, SkillProblem{Source: domain.SourceUser, Err: err})
 	}
-	user, up := parseAll(files, domain.SourceUser)
-	return domain.MergeCatalog(global, user), append(problems, up...), nil
+	return domain.MergeCatalog(global, user), problems, nil
 }
 
 func parseSkillFile(src domain.SkillSource, f SkillFile) (domain.Skill, error) {
@@ -102,40 +113,54 @@ func find(files []SkillFile, name domain.SkillName) (SkillFile, bool) {
 }
 
 // file is the current file of src's skill name; ok is false when src has
-// none.
+// none. A listing error is returned only when name was not read.
 func (r skillReader) file(ctx context.Context, owner kernel.OwnerID, src domain.SkillSource, name domain.SkillName) (SkillFile, bool, error) {
 	files, err := r.files(ctx, owner, src)
-	if err != nil {
+	if err != nil && ctx.Err() != nil {
 		return SkillFile{}, false, err
 	}
 	f, ok := find(files, name)
-	return f, ok, nil
+	if !ok {
+		return SkillFile{}, false, err
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "agent: list user skills", "owner", owner, "err", err)
+	}
+	return f, true, nil
 }
 
 // catalogOf parses only the named skills, a user one shadowing a global
-// one, from one listing of each source. A failing user listing falls back to
-// global skills and surfaces only when a requested skill is absent from both.
+// one, from one listing of each source. A user listing that fails, in whole
+// or in part, falls back to global skills and surfaces only when a
+// requested skill is absent from both.
 func (r skillReader) catalogOf(ctx context.Context, owner kernel.OwnerID, names []domain.SkillName) ([]domain.Skill, error) {
-	return r.readSelected(ctx, owner, names, false)
+	skills, _, err := r.readSelected(ctx, owner, names, false)
+	return skills, err
 }
 
 // liveCatalogOf is catalogOf for round-boundary live reconciliation: a
 // temporarily broken manifest in a skill file is logged and omitted rather
-// than aborting the active run.
-func (r skillReader) liveCatalogOf(ctx context.Context, owner kernel.OwnerID, names []domain.SkillName) ([]domain.Skill, error) {
+// than aborting the active run, and any readable skills are returned
+// alongside the unresolved names and store error when reading user skills
+// partially or wholly fails.
+func (r skillReader) liveCatalogOf(ctx context.Context, owner kernel.OwnerID, names []domain.SkillName) ([]domain.Skill, []domain.SkillName, error) {
 	return r.readSelected(ctx, owner, names, true)
 }
 
-func (r skillReader) readSelected(ctx context.Context, owner kernel.OwnerID, names []domain.SkillName, skipBroken bool) ([]domain.Skill, error) {
+func (r skillReader) readSelected(ctx context.Context, owner kernel.OwnerID, names []domain.SkillName, skipBroken bool) ([]domain.Skill, []domain.SkillName, error) {
 	if len(names) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	user, userErr := r.userFiles(ctx, owner)
 	if userErr != nil {
+		if ctx.Err() != nil {
+			return nil, nil, userErr
+		}
 		slog.WarnContext(ctx, "agent: list user skills", "owner", owner, "err", userErr)
 	}
 	global := r.globalFiles()
 	var out []domain.Skill
+	var unresolved []domain.SkillName
 	for _, n := range names {
 		f, ok := find(user, n)
 		src := domain.SourceUser
@@ -145,7 +170,10 @@ func (r skillReader) readSelected(ctx context.Context, owner kernel.OwnerID, nam
 		}
 		if !ok {
 			if userErr != nil {
-				return nil, userErr
+				if !skipBroken {
+					return nil, nil, userErr
+				}
+				unresolved = append(unresolved, n)
 			}
 			continue
 		}
@@ -155,11 +183,14 @@ func (r skillReader) readSelected(ctx context.Context, owner kernel.OwnerID, nam
 				slog.WarnContext(ctx, "agent: skip invalid skill", "owner", owner, "skill", n, "source", src, "err", err)
 				continue
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		out = append(out, s)
 	}
-	return domain.MergeCatalog(nil, out), nil
+	if len(unresolved) > 0 {
+		return domain.MergeCatalog(nil, out), unresolved, userErr
+	}
+	return domain.MergeCatalog(nil, out), nil, nil
 }
 
 // Activation is what activating a skill gives the model: its body, and
@@ -219,7 +250,7 @@ func (u *ActivateSkill) Load(ctx context.Context, owner kernel.OwnerID, sel tool
 	for _, src := range []domain.SkillSource{domain.SourceUser, domain.SourceGlobal} {
 		f, ok, err := u.skills.file(ctx, owner, src, name)
 		if err != nil {
-			if src == domain.SourceUser {
+			if src == domain.SourceUser && ctx.Err() == nil {
 				slog.WarnContext(ctx, "agent: list user skills", "owner", owner, "err", err)
 				userErr = err
 				continue
@@ -267,7 +298,7 @@ func (u *ListSkills) Get(ctx context.Context, p kernel.Principal, name domain.Sk
 	for _, src := range []domain.SkillSource{domain.SourceUser, domain.SourceGlobal} {
 		f, ok, err := r.file(ctx, p.Owner, src, name)
 		if err != nil {
-			if src == domain.SourceUser {
+			if src == domain.SourceUser && ctx.Err() == nil {
 				slog.WarnContext(ctx, "agent: list user skills", "owner", p.Owner, "err", err)
 				userErr = err
 				continue

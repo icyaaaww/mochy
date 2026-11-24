@@ -34,12 +34,10 @@ func boot(t *testing.T, dir string) (*desktop, *app.Running, error) {
 
 func ignoreOpen(app.OpenWindow) error { return nil }
 
-// testConfig has no probe delay: the drain after a cancel would otherwise
-// idle the full wall-clock delay, which no test here asserts on.
+// testConfig has the desktop's default timings, which have no probe delay
+// for a drain to idle through.
 func testConfig(dir string) config {
-	tm := domain.DefaultTimings()
-	tm.DrainProbeDelay = 0
-	return config{StateDir: dir, Listen: "127.0.0.1:0", Timings: tm, MemoriesDir: filepath.Join(dir, "memories")}
+	return config{StateDir: dir, Listen: "127.0.0.1:0", Timings: domain.DesktopTimings(), MemoriesDir: filepath.Join(dir, "memories")}
 }
 
 func drain(t *testing.T, d *desktop) {
@@ -431,6 +429,7 @@ func TestDesktopLaunchRouteAndWindowsReady(t *testing.T) {
 
 	var minted int
 	w := &windows{
+		ctx:  t.Context(),
 		base: "http://" + r.RT.Addr(),
 		ticket: func() string {
 			minted++

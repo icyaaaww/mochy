@@ -151,7 +151,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		}
 		line, _ := json.Marshal(a)
 		fmt.Fprintln(stdout, string(line))
-	})
+	}, nil)
 	if running == nil {
 		logger.Error("server: boot", "err", err)
 		return 1

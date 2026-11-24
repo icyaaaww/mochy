@@ -20,6 +20,17 @@ func ownerDefault(ctx context.Context, r DefaultsRepo, o kernel.OwnerID, owned [
 	return m, ok, nil
 }
 
+// pairedDefault is ownerDefault among o's paired machines: the machine
+// use_environment mounts without asking, which UseMachine does and
+// ListMachines tells.
+func pairedDefault(ctx context.Context, ms Machines, r DefaultsRepo, o kernel.OwnerID, sandbox bool) (domain.MachineInfo, bool, error) {
+	owned, err := paired(ctx, ms, o)
+	if err != nil {
+		return domain.MachineInfo{}, false, err
+	}
+	return ownerDefault(ctx, r, o, owned, sandbox)
+}
+
 // mountDefault mounts p's default machine m on branch b, in place of the
 // mounted one, and focuses it, as an approval would but without one: the
 // owner chose m, or it is this server's own host or their only machine

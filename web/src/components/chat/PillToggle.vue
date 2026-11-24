@@ -21,16 +21,17 @@
         'relative z-10 px-2.5 py-1 text-xs font-medium rounded-[6px] transition-colors duration-150',
         modelValue === option.value
           ? 'text-ink'
-          : disabled
+          : disabled || option.disabled
             ? 'text-ink-2'
             : 'text-ink-2 hover:text-ink',
+        !disabled && option.disabled && 'opacity-50 cursor-not-allowed',
       ]"
       type="button"
       role="radio"
-      :disabled="disabled"
+      :disabled="disabled || option.disabled"
       :aria-checked="modelValue === option.value"
-      :tabindex="disabled ? -1 : isStop(option.value) ? 0 : -1"
-      @click="!disabled && emit('update:modelValue', option.value)"
+      :tabindex="disabled ? -1 : isStop(option) ? 0 : -1"
+      @click="!disabled && !option.disabled && emit('update:modelValue', option.value)"
     >
       <slot name="option" :option="option">
         {{ option.label }}
@@ -47,6 +48,8 @@ type PillValue = string | number | boolean
 export interface PillOption {
   value: PillValue
   label: string
+  /** Shown in place but not choosable; arrow keys pass over it. */
+  disabled?: boolean
 }
 
 const props = defineProps<{
@@ -78,28 +81,34 @@ const pillStyle = computed(() => {
   }
 })
 
-// The chosen option takes the group's one tab stop; the first one when none is chosen.
-const isStop = (value: PillValue) =>
-  props.options.some((o) => o.value === props.modelValue)
-    ? value === props.modelValue
-    : value === props.options[0]?.value
+// The chosen enabled option takes the group's one tab stop; otherwise the first enabled option.
+const tabStopValue = computed(
+  () =>
+    props.options.find((o) => !o.disabled && o.value === props.modelValue)?.value ??
+    props.options.find((o) => !o.disabled)?.value
+)
+const isStop = (option: PillOption) => !option.disabled && option.value === tabStopValue.value
 const onKey = (e: KeyboardEvent) => {
   if (props.disabled) return
   const n = props.options.length
   const from = props.options.findIndex((o) => o.value === props.modelValue)
-  const step: Record<string, number> = {
-    ArrowRight: from + 1,
-    ArrowDown: from + 1,
-    ArrowLeft: from - 1,
-    ArrowUp: from - 1,
-    Home: 0,
-    End: n - 1,
+  const step: Record<string, [number, number]> = {
+    ArrowRight: [from + 1, 1],
+    ArrowDown: [from + 1, 1],
+    ArrowLeft: [from - 1, -1],
+    ArrowUp: [from - 1, -1],
+    Home: [0, 1],
+    End: [n - 1, -1],
   }
-  const to = step[e.key]
-  if (to === undefined || !n) return
+  const move = step[e.key]
+  if (move === undefined || !n) return
   e.preventDefault()
-  const option = props.options[(to + n) % n]
-  if (!option) return
+  const [start, dir] = move
+  const option = Array.from(
+    { length: n },
+    (_, i) => props.options[(((start + i * dir) % n) + n) % n]
+  ).find((o) => o && !o.disabled)
+  if (!option || option.value === props.modelValue) return
   emit('update:modelValue', option.value)
   nextTick(() => pillRefs.value[String(option.value)]?.focus())
 }

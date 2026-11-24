@@ -78,6 +78,36 @@ type ImageStore interface {
 // UploadForStorage kept it. Admission checks the images again and the
 // model.
 func (c *Content) Message(ctx context.Context, s ImageStore, owner kernel.OwnerID) (*msg.Message, error) {
+	return c.message("image message", func(p Part) (wire.Image, error) {
+		data, mime, err := rundomain.DecodeImage(p.Data, p.MIME)
+		if err != nil {
+			return wire.Image{}, imageError(err)
+		}
+		key, err := s.PutImage(ctx, owner, mime, bytes.NewReader(data))
+		if err != nil {
+			slog.WarnContext(ctx, "compat: image store failed, keeping base64", "err", err)
+			return wire.Image{Mime: mime, Data: base64.StdEncoding.EncodeToString(data)}, nil
+		}
+		return wire.Image{Key: key, Mime: mime}, nil
+	})
+}
+
+// Sent is c as the client sent it: Message before its images are stored,
+// each binary's data and MIME as given, undecoded. Admission hashes it, so
+// a retry, which sends the same bytes, is the same request whether or not
+// its images were stored the first time. Message reports a binary that
+// does not decode.
+func (c *Content) Sent() (*msg.Message, error) {
+	return c.message("sent message", func(p Part) (wire.Image, error) {
+		return wire.Image{Mime: p.MIME, Data: p.Data}, nil
+	})
+}
+
+// message is c as Message and Sent have it: the text alone without an
+// image or for a role other than the user's, otherwise its parts in order
+// with each binary as binary makes it. what names the message in the error
+// of parts msg.UserInput refuses.
+func (c *Content) message(what string, binary func(Part) (wire.Image, error)) (*msg.Message, error) {
 	if c.Role != "user" || !c.HasImage() {
 		return &msg.Message{Role: c.Role, Content: c.Text}, nil
 	}
@@ -89,22 +119,16 @@ func (c *Content) Message(ctx context.Context, s ImageStore, owner kernel.OwnerI
 		case !p.Binary:
 			parts = append(parts, wire.Image{Key: p.Key, Mime: p.MIME})
 		default:
-			data, mime, err := rundomain.DecodeImage(p.Data, p.MIME)
+			img, err := binary(p)
 			if err != nil {
-				return nil, imageError(err)
+				return nil, err
 			}
-			key, err := s.PutImage(ctx, owner, mime, bytes.NewReader(data))
-			if err != nil {
-				slog.WarnContext(ctx, "compat: image store failed, keeping base64", "err", err)
-				parts = append(parts, wire.Image{Mime: mime, Data: base64.StdEncoding.EncodeToString(data)})
-				continue
-			}
-			parts = append(parts, wire.Image{Key: key, Mime: mime})
+			parts = append(parts, img)
 		}
 	}
 	m, err := msg.UserInput(parts)
 	if err != nil {
-		return nil, fmt.Errorf("compat: image message: %w", err)
+		return nil, fmt.Errorf("compat: %s: %w", what, err)
 	}
 	return m, nil
 }

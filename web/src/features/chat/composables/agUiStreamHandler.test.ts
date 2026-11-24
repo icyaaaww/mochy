@@ -3,6 +3,7 @@ import {
   createAgUiStreamHandler,
   type StreamHandlerConfig,
 } from '@/features/chat/composables/agUiStreamHandler'
+import { keepsWaitingDots } from '@/features/chat/composables/runTroubleState'
 import type { Message } from '@/features/chat/types'
 import { toolCallDisplayStatus } from '@/features/chat/utils/toolCallDisplayStatus'
 import { questionRecovery } from '@/features/chat/questionRecoveryStorage'
@@ -912,11 +913,13 @@ describe('createAgUiStreamHandler', () => {
         channel: 'B',
         channelId: 'pb',
         from: 'A',
+        above: true,
         attempts: [
           { at: T0, channel: 'A', error: '错误 1' },
           { at: T0 + 1000, channel: 'A', error: '错误 末次' },
         ],
       })
+      expect(keepsWaitingDots(rows[0]!)).toBe(true)
     })
 
     // The line stays where it happened: what the run puts out after it comes below it.

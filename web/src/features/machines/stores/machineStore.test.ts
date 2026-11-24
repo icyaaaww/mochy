@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   putSessionMachine: vi.fn(),
   fetchDefaultMachine: vi.fn(),
   putDefaultMachine: vi.fn(),
+  fetchHostMachine: vi.fn(),
 }))
 
 vi.mock('../api/machineApi', async (importOriginal) => ({
@@ -112,6 +113,63 @@ describe('useMachineStore', () => {
       await expect(store.revoke('m-2')).resolves.toBe(false)
       expect(store.machines).toHaveLength(1)
       expect(store.error).toContain('撤销失败')
+    })
+
+    it('keeps a failed host read reported until the host is read again', async () => {
+      const store = useMachineStore()
+      store.machines = [machine(), machine({ id: 'm-2' })]
+      api.fetchHostMachine.mockRejectedValueOnce(createHttpStatusError(503, 'down'))
+      await store.loadHost()
+      expect(store.hostError).toContain('本机信息加载失败')
+      expect(store.pairing).toBeNull()
+
+      api.fetchMachines.mockResolvedValueOnce([machine(), machine({ id: 'm-2' })])
+      api.renameMachine.mockResolvedValueOnce(machine({ name: 'Work' }))
+      api.revokeMachine.mockResolvedValueOnce(undefined)
+      await store.load()
+      await store.rename('m-1', 'Work')
+      await store.revoke('m-2')
+      expect(store.error).toBe('')
+      expect(store.hostError).toContain('本机信息加载失败')
+
+      api.fetchHostMachine.mockResolvedValueOnce({ pairing: true, host: null })
+      await store.loadHost()
+      expect(store.hostError).toBe('')
+      expect(store.pairing).toBe(true)
+    })
+
+    it('ignores stale overlapping loadHost responses and rejections', async () => {
+      const store = useMachineStore()
+      let rejectFirst!: (error: unknown) => void
+      let resolveSecond!: (value: { pairing: boolean; host: UserMachine | null }) => void
+      api.fetchHostMachine
+        .mockReturnValueOnce(new Promise((_, reject) => (rejectFirst = reject)))
+        .mockReturnValueOnce(new Promise((resolve) => (resolveSecond = resolve)))
+
+      const first = store.loadHost()
+      const second = store.loadHost()
+      resolveSecond({ pairing: true, host: null })
+      await second
+      expect(store.pairing).toBe(true)
+      expect(store.hostError).toBe('')
+
+      rejectFirst(createHttpStatusError(503, 'stale down'))
+      await first
+      expect(store.pairing).toBe(true)
+      expect(store.hostError).toBe('')
+
+      let resolveThird!: (value: { pairing: boolean; host: UserMachine | null }) => void
+      const hostMachine = machine({ id: 'm-host' })
+      api.fetchHostMachine
+        .mockReturnValueOnce(new Promise((resolve) => (resolveThird = resolve)))
+        .mockResolvedValueOnce({ pairing: false, host: hostMachine })
+
+      const third = store.loadHost()
+      await store.loadHost()
+      resolveThird({ pairing: true, host: null })
+      await third
+      expect(store.pairing).toBe(false)
+      expect(store.host).toEqual(hostMachine)
     })
   })
 

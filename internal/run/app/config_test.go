@@ -23,7 +23,7 @@ import (
 // testRun is run id of branch b-id under cfg.
 func testRun(t *testing.T, id kernel.RunID, cfg agentdomain.RunConfig) *rundomain.Record {
 	t.Helper()
-	body, err := agentapp.EncodeRunConfig(cfg)
+	body, err := agentapp.EncodeRunConfig(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

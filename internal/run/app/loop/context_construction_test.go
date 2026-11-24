@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -49,6 +51,9 @@ type fakeLiveCatalog struct {
 	loadCalls   [][]string
 	presetSnaps []store.Snapshot
 	allowlists  [][]string
+	listErr     error
+	unresolved  []string
+	onList      func(ctx context.Context)
 }
 
 func (f *fakeLiveCatalog) ListPresetsAt(sn store.Snapshot, _ kernel.OwnerID) ([]wire.PresetSummary, error) {
@@ -59,12 +64,40 @@ func (f *fakeLiveCatalog) ListPresetsAt(sn store.Snapshot, _ kernel.OwnerID) ([]
 	return slices.Clone(f.presets), nil
 }
 
-func (f *fakeLiveCatalog) ListSkills(_ context.Context, _ kernel.OwnerID, allowlist []string) ([]wire.SkillSummary, error) {
+func (f *fakeLiveCatalog) ListSkills(ctx context.Context, _ kernel.OwnerID, allowlist []string) ([]wire.SkillSummary, []string, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.skillCalls++
 	f.allowlists = append(f.allowlists, slices.Clone(allowlist))
-	return slices.Clone(f.skills), nil
+	onList := f.onList
+	err := f.listErr
+	unresolved := slices.Clone(f.unresolved)
+	skills := slices.Clone(f.skills)
+	f.mu.Unlock()
+	if onList != nil {
+		onList(ctx)
+	}
+	if err != nil {
+		if len(unresolved) > 0 {
+			return skills, unresolved, err
+		}
+		return nil, slices.Clone(allowlist), err
+	}
+	return skills, nil, nil
+}
+
+func (f *fakeLiveCatalog) setListErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listErr = err
+	f.unresolved = nil
+}
+
+func (f *fakeLiveCatalog) setPartialListErr(resolved []wire.SkillSummary, unresolved []string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.skills = slices.Clone(resolved)
+	f.unresolved = slices.Clone(unresolved)
+	f.listErr = err
 }
 
 func (f *fakeLiveCatalog) LoadSkills(_ context.Context, _ kernel.OwnerID, allowlist, names []string) ([]agentapp.LoadedSkill, error) {
@@ -1124,5 +1157,112 @@ func TestCompactionSkillRecoveryAndPostCompactionDedupInLoop(t *testing.T) {
 		if batches := cat.loadCallBatches(); len(batches) != 2 {
 			t.Fatalf("LoadSkills batch count after compaction #2 = %d, want 2", len(batches))
 		}
+	})
+}
+
+// lockedLog is a log sink the driver may write to from several goroutines.
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// A skill listing that fails at a round boundary is logged and the run goes
+// on with the skill catalog already folded into its context: the failed read
+// writes no Delta, and the next listing that succeeds diffs as usual.
+func TestSkillListingFailureKeepsFoldedCatalog(t *testing.T) {
+	t.Parallel()
+	listErr := errors.New("skill store unavailable")
+	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		t.Run("mid run", func(t *testing.T) {
+			cat := &fakeLiveCatalog{skills: []wire.SkillSummary{{Name: "deploy", Description: "v1 deploy"}}}
+			logs := &lockedLog{}
+			h := newHarness(t,
+				turn{calls: []schema.ToolCall{call("c1", "lookup", "{}")}, stop: "tool_calls"},
+				turn{text: "run1 done", stop: "stop"},
+			)
+			h.catalog = cat
+			h.log = slog.New(slog.NewTextHandler(logs, nil))
+			h.spec = func(s *app.AttemptSpec) { s.Config.Selection.Skills = []string{"deploy"} }
+			h.tool("activate_skill", idem, reply("ok"))
+			h.tool("lookup", idem, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+				cat.setSkills([]wire.SkillSummary{{Name: "deploy", Description: "v2 deploy"}})
+				cat.setListErr(listErr)
+				return reply("ok")(ctx, inv)
+			})
+			h.mustDrive(app.Ended)
+
+			r2 := strings.Join(render(h.model.input(1)), "\n")
+			if !strings.Contains(r2, "v1 deploy") || strings.Contains(r2, "v2 deploy") || strings.Contains(r2, "Skills removed") {
+				t.Fatalf("round 2 after a failed listing must keep the folded catalog:\n%s", r2)
+			}
+			if slices.ContainsFunc(h.mem.RawNodes(), func(n wire.Node) bool { return n.ContextDelta != nil }) {
+				t.Fatal("failed listing committed a ContextDelta node")
+			}
+			if got := logs.String(); !strings.Contains(got, "list skills failed") || !strings.Contains(got, listErr.Error()) {
+				t.Fatalf("listing failure not logged: %q", got)
+			}
+
+			cat.setListErr(nil)
+			h.mem.Seed(msg.Node{ID: "u2", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("next")})
+			h.model.turns = []turn{{text: "run2 done", stop: "stop"}}
+			if _, err := h.driveRun(t.Context(), "r2", false); err != nil {
+				t.Fatalf("driveRun r2: %v", err)
+			}
+			if r3 := strings.Join(render(h.model.input(2)), "\n"); !strings.Contains(r3, "v2 deploy") {
+				t.Fatalf("listing that succeeds again must diff the catalog:\n%s", r3)
+			}
+		})
+		t.Run("narrowed selection", func(t *testing.T) {
+			cat := &fakeLiveCatalog{skills: []wire.SkillSummary{
+				{Name: "deploy", Description: "v1 deploy"}, {Name: "review", Description: "v1 review"},
+			}}
+			h := newHarness(t, turn{text: "run1 done", stop: "stop"})
+			h.catalog = cat
+			h.log = slog.New(slog.NewTextHandler(io.Discard, nil))
+			h.spec = func(s *app.AttemptSpec) { s.Config.Selection.Skills = []string{"deploy", "review"} }
+			h.tool("activate_skill", idem, reply("ok"))
+			h.mustDrive(app.Ended)
+
+			cat.setListErr(listErr)
+			h.spec = func(s *app.AttemptSpec) { s.Config.Selection.Skills = []string{"deploy"} }
+			h.mem.Seed(msg.Node{ID: "u2", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("next")})
+			h.model.turns = []turn{{text: "run2 done", stop: "stop"}}
+			if _, err := h.driveRun(t.Context(), "r2", false); err != nil {
+				t.Fatalf("driveRun r2: %v", err)
+			}
+			if r2 := strings.Join(render(h.model.input(1)), "\n"); !strings.Contains(r2, "Skills removed (no longer available): review.") {
+				t.Fatalf("a failed listing must still drop the skills this run did not select, and only those:\n%s", r2)
+			}
+		})
+		t.Run("first boundary", func(t *testing.T) {
+			cat := &fakeLiveCatalog{skills: []wire.SkillSummary{{Name: "deploy", Description: "v1 deploy"}}, listErr: listErr}
+			h := newHarness(t, turn{text: "done", stop: "stop"})
+			h.catalog = cat
+			h.log = slog.New(slog.NewTextHandler(io.Discard, nil))
+			h.spec = func(s *app.AttemptSpec) { s.Config.Selection.Skills = []string{"deploy"} }
+			h.tool("activate_skill", idem, reply("ok"))
+			h.mustDrive(app.Ended)
+
+			if r1 := strings.Join(render(h.model.input(0)), "\n"); strings.Contains(r1, "v1 deploy") {
+				t.Fatalf("round 1 shows a catalog the failed listing never read:\n%s", r1)
+			}
+			for _, n := range h.mem.RawNodes() {
+				if n.ContextEpoch != nil && len(n.ContextEpoch.Env.Skills) != 0 {
+					t.Fatalf("epoch skills = %+v, want none", n.ContextEpoch.Env.Skills)
+				}
+			}
+		})
 	})
 }

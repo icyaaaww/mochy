@@ -66,16 +66,13 @@ func (t Task) View() TaskView {
 }
 
 // Tasks lists the task view of tree for p, oldest first: every execution
-// of its runs that went to the background, ended ones included.
+// of its runs that went to the background, ended ones included. It only
+// reads, so it reads in a snapshot and never holds the writer.
 func (s *Service) Tasks(ctx context.Context, p kernel.Principal, tree kernel.TreeID) (out []TaskView, err error) {
-	err = s.do(ctx, func(u Unit) error {
-		ts, err := u.Runs().Tasks(ctx, p.Owner, tree)
-		if err != nil {
-			return err
-		}
+	err = s.d.Runs.ReadTasks(ctx, p.Owner, tree, func(ts []Task, log StreamReads) error {
 		out = out[:0]
 		for _, t := range ts {
-			v, err := s.viewOf(ctx, u, t)
+			v, err := s.viewOf(ctx, log, t)
 			if err != nil {
 				return err
 			}
@@ -156,21 +153,21 @@ func (s *Service) taskView(ctx context.Context, id kernel.ExecID, listed func(Ta
 		if err != nil {
 			return err
 		}
-		v, err = s.viewOf(ctx, u, t)
+		v, err = s.viewOf(ctx, u.Stream(), t)
 		return err
 	})
 	return t, v, err
 }
 
 // viewOf builds the TaskView of t, populating completed model rounds for
-// background sub-agent runs from persisted chunks (plus any unflushed
+// background sub-agent runs from the chunks log has (plus any unflushed
 // in-process chunks) without subscribing or waiting.
-func (s *Service) viewOf(ctx context.Context, u Unit, t Task) (TaskView, error) {
+func (s *Service) viewOf(ctx context.Context, log StreamReads, t Task) (TaskView, error) {
 	v := t.View()
-	if t.Exec.Kind() != domain.KindRun || u.Stream() == nil {
+	if t.Exec.Kind() != domain.KindRun || log == nil {
 		return v, nil
 	}
-	n, err := s.streamRounds(ctx, u.Stream(), t.Exec.ID())
+	n, err := s.streamRounds(ctx, log, t.Exec.ID())
 	if err != nil {
 		return TaskView{}, err
 	}
@@ -181,7 +178,7 @@ func (s *Service) viewOf(ctx context.Context, u Unit, t Task) (TaskView, error) 
 // streamRounds counts completed model rounds on stream id up to its current
 // tail directly from the store (and any unflushed in-process chunks in the
 // LiveHub) without subscribing or blocking. A purged/missing stream has 0.
-func (s *Service) streamRounds(ctx context.Context, log StreamLog, id kernel.ExecID) (int, error) {
+func (s *Service) streamRounds(ctx context.Context, log StreamReads, id kernel.ExecID) (int, error) {
 	dh, err := log.Head(ctx, id)
 	if errors.Is(err, ErrNotFound) {
 		return 0, nil

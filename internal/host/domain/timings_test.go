@@ -55,10 +55,21 @@ func TestAskAwayOrDefault(t *testing.T) {
 	}
 }
 
+// Nothing probes the desktop: its defaults are the server's without the
+// probe delay.
+func TestDesktopTimings(t *testing.T) {
+	want := Timings{LivenessTTL: 45 * time.Second, DrainGrace: 20 * time.Second}
+	if got := DesktopTimings(); got != want {
+		t.Fatalf("DesktopTimings = %+v, want %+v", got, want)
+	}
+}
+
+// A process's timings are its plan's: before a plan is accepted it has
+// none, and no binary's defaults stand in for them.
 func TestProcessTimings(t *testing.T) {
 	p := NewProcess()
-	if got := p.Timings(); got != DefaultTimings() {
-		t.Fatalf("timings before boot = %+v, want defaults", got)
+	if got := p.Timings(); got != (Timings{}) {
+		t.Fatalf("timings before boot = %+v, want none", got)
 	}
 	tm := Timings{LivenessTTL: 2 * time.Second, DrainGrace: 3 * time.Second, DrainProbeDelay: time.Second}
 	plan, err := Plan(BinaryServer, RawConfig{Form: FormSingle, DSN: "sqlite:/s", BlobDir: "/b",

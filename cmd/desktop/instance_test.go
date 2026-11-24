@@ -12,6 +12,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/host/app"
 	hostdata "github.com/mochyai/mochy/internal/host/data"
+	"github.com/mochyai/mochy/internal/host/domain"
 )
 
 // shortDir keeps control.sock under the unix socket path limit, which a
@@ -92,4 +93,98 @@ func TestSecondLaunchNotResponding(t *testing.T) {
 	if _, err := sd.TryLock(); !errors.Is(err, app.ErrInstanceLocked) {
 		t.Errorf("TryLock after the second launch: %v, want the first holder to keep it", err)
 	}
+}
+
+type blockingDrain struct {
+	inner   *app.Drain
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingDrain) Run(ctx context.Context) (domain.StopReason, error) {
+	close(b.entered)
+	<-b.release
+	return b.inner.Run(ctx)
+}
+
+// While a draining instance still holds instance.lock, control.sock stays open
+// and acknowledges a second launch without opening a window, so the second
+// launch exits via ErrHandedOff instead of timing out with ErrNotResponding.
+func TestSecondLaunchDuringDrainHandsOffSilently(t *testing.T) {
+	dir := shortDir(t)
+	cfg := servingConfig(t, dir)
+	inst, err := claim(t.Context(), cfg, nil)
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	d, err := newDesktop(cfg, os.Environ, nil)
+	if err != nil {
+		inst.Release()
+		t.Fatalf("newDesktop: %v", err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	w := &windows{
+		ctx:      ctx,
+		stop:     stop,
+		started:  make(chan struct{}),
+		ended:    make(chan struct{}),
+		postMain: func(func()) {},
+		ticket:   func() string { t.Error("minted a page ticket during drain"); return "" },
+	}
+	dr := &blockingDrain{inner: d.drain, entered: make(chan struct{}), release: make(chan struct{})}
+	listening := make(chan struct{})
+	sh := w.shell()
+	sh.serving = func(base string, _ func() string, runs func(context.Context) (int, error)) {
+		w.mu.Lock()
+		w.base, w.runs = base, runs
+		w.mu.Unlock()
+		close(listening)
+	}
+	type result struct {
+		reason domain.StopReason
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		reason, err := serveInstance(ctx, inst, sh, d.boot, dr, d.in, d.ticket)
+		inst.Release()
+		done <- result{reason, err}
+	}()
+
+	select {
+	case <-listening:
+	case res := <-done:
+		t.Fatalf("serveInstance returned before serving: reason=%q err=%v", res.reason, res.err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for desktop to listen")
+	}
+
+	// Start draining; drain blocks on dr.release while instance.lock stays held.
+	w.drain()
+	select {
+	case <-dr.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("drain did not start")
+	}
+
+	// A second launch arriving during the drain must hand off over control.sock
+	// immediately without triggering ErrNotResponding or reopening windows.
+	if err := run(t.Context(), testConfig(dir), []string{"reopen"}, ignoreOpen); !errors.Is(err, app.ErrHandedOff) {
+		close(dr.release)
+		t.Fatalf("second launch during drain = %v, want ErrHandedOff", err)
+	}
+
+	close(dr.release)
+	res := <-done
+	if res.err != nil || res.reason != domain.StopDrained {
+		t.Fatalf("serveInstance = (%q, %v), want (drained, nil)", res.reason, res.err)
+	}
+
+	// Once drain finishes and releases instance.lock, a new launch can claim it.
+	again, err := claim(t.Context(), testConfig(dir), nil)
+	if err != nil {
+		t.Fatalf("claim after drain = %v", err)
+	}
+	again.Release()
 }

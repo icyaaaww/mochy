@@ -40,8 +40,8 @@ func Admit(req AdmitRequest, at Placement, active *Record, branch convdomain.Bra
 		lin = Lineage{Root: id, RootBranch: at.Branch}
 	}
 	return Record{ID: id, Owner: req.Owner, Tree: at.Tree, Branch: at.Branch, Kind: req.Kind,
-		AdmitKey: req.AdmitKey, RequestHash: slices.Clone(req.RequestHash), Config: cloneConfig(req.Config),
-		Lineage: lin, AdmittedAt: now, WokenFor: req.WokenFor, State: execdomain.StateLive}, nil
+		AdmitKey: req.AdmitKey, RequestHash: cloneHash(req.RequestHash), SentHash: cloneHash(req.SentHash),
+		Config: cloneConfig(req.Config), Lineage: lin, AdmittedAt: now, WokenFor: req.WokenFor, State: execdomain.StateLive}, nil
 }
 
 // UserRootExec is the root ExecID of the run a client admits under k:
@@ -90,10 +90,34 @@ func MatchAdmitKey(existing *Record, req AdmitRequest) (*Record, error) {
 	if existing == nil {
 		return nil, nil
 	}
-	if !bytes.Equal(existing.RequestHash, req.RequestHash) {
+	if !sameRequestHash(existing.RequestHash, existing.SentHash, req.RequestHash, req.SentHash) {
 		return nil, ErrIdempotencyConflict
 	}
 	return existing, nil
+}
+
+func sameRequestHash(a1, a2, b1, b2 []byte) bool {
+	if len(a1) == 0 && len(a2) == 0 {
+		return len(b1) == 0 && len(b2) == 0
+	}
+	for _, a := range [2][]byte{a1, a2} {
+		if len(a) == 0 {
+			continue
+		}
+		for _, b := range [2][]byte{b1, b2} {
+			if len(b) > 0 && bytes.Equal(a, b) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cloneHash(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+	return slices.Clone(b)
 }
 
 // ChildLineage is the lineage of a run delegated by parent.

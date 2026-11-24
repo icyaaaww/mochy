@@ -46,6 +46,7 @@ type world struct {
 	admitOut  runapp.AdmitOutput
 	admitErr  error
 	admitted  []any // the inputs of every admission call
+	onAdmit   func(any)
 	cancels   []execapp.CancelCmd
 	cancelErr error
 	stopKeys  []rundomain.AdmitKey
@@ -76,7 +77,7 @@ func (w *world) addRun(id kernel.RunID, b kernel.BranchID, key rundomain.AdmitKe
 
 func (w *world) addConfigRun(id kernel.RunID, b kernel.BranchID, key rundomain.AdmitKey, rc agentdomain.RunConfig, o *execdomain.Outcome, at time.Time) *rundomain.Record {
 	w.t.Helper()
-	cfg, err := agentapp.EncodeRunConfig(rc)
+	cfg, err := agentapp.EncodeRunConfig(rc, nil)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -104,6 +105,9 @@ type (
 
 func (f fakeAdmit) Send(_ context.Context, _ kernel.Principal, in runapp.SendInput) (runapp.AdmitOutput, error) {
 	f.w.admitted = append(f.w.admitted, in)
+	if f.w.onAdmit != nil {
+		f.w.onAdmit(in)
+	}
 	return f.w.admitOut, f.w.admitErr
 }
 

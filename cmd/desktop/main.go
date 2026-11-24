@@ -14,9 +14,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/mochyai/mochy/internal/host/app"
 	hostdata "github.com/mochyai/mochy/internal/host/data"
+	"github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/host/signal"
 	"github.com/mochyai/mochy/internal/host/wire"
 	"github.com/mochyai/mochy/internal/hostui"
@@ -47,21 +49,23 @@ func main() {
 	}
 	if cfg.Headless {
 		err = run(context.Background(), cfg, os.Args[1:], app.LogOpenWindow(slog.Default()))
+		if exitCode(err) != 0 {
+			fmt.Fprintf(stderr, "desktop: %s\n", reason(cfg, err))
+		}
 	} else {
 		err = runWindowed(cfg, os.Args[1:])
 	}
 	if cerr := closeLog(); cerr != nil {
 		fmt.Fprintf(os.Stderr, "desktop: close log: %v\n", cerr)
 	}
-	os.Exit(exitCode(cfg, err))
+	os.Exit(exitCode(err))
 }
 
-// exitCode reports err and maps it to the process's exit status.
-func exitCode(cfg config, err error) int {
+// exitCode maps err to the process's exit status.
+func exitCode(err error) int {
 	if err == nil || errors.Is(err, app.ErrHandedOff) {
 		return 0
 	}
-	fmt.Fprintf(stderr, "desktop: %s\n", reason(cfg, err))
 	return 1
 }
 
@@ -92,25 +96,41 @@ func runWindowed(cfg config, args []string) error {
 	}
 	inst, err := claim(context.Background(), cfg, args)
 	if err != nil {
-		if !errors.Is(err, app.ErrHandedOff) {
-			failAlone(reason(cfg, err), logs, exitCode(cfg, err))
+		if code := exitCode(err); code != 0 {
+			msg := reason(cfg, err)
+			fmt.Fprintf(stderr, "desktop: %s\n", msg)
+			failAlone(msg, logs, code)
 		}
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w := newWindows(ctx, cancel, logs)
+	var serveErr error
 	served := make(chan struct{})
 	go func() {
-		err := serve(ctx, cfg, inst, w.shell(), loginEnv(ctx))
+		stopReason, err := serve(ctx, cfg, inst, w.shell(), loginEnv(ctx))
 		inst.Release()
-		// Once the windows stopped on their own, the server's stop that
-		// follows is theirs, not a failure to report.
-		if err != nil && !w.over() {
-			code := exitCode(cfg, err)
+		// Logged before the stop is announced: a quit for the end of the
+		// session ends the process as soon as it is.
+		if err != nil {
+			fmt.Fprintf(stderr, "desktop: %s\n", reason(cfg, err))
+		}
+		showDialog, exitErr := w.stopOutcome(stopReason, err)
+		code := exitCode(exitErr)
+		serveErr = exitErr
+		if showDialog {
+			close(w.stopped)
 			w.fail(reason(cfg, err))
 			os.Exit(code)
 		}
+		if exitErr != nil && !w.over() && runtime.GOOS == "darwin" {
+			// On macOS w.quit() terminates the process with status 0; exit
+			// directly so a real teardown error keeps its non-zero status
+			// without hanging on a modal dialog.
+			os.Exit(code)
+		}
+		close(w.stopped)
 		// Closed before quit: when the windows never ran, quit may wait on
 		// a main loop that does not exist.
 		close(served)
@@ -122,9 +142,11 @@ func runWindowed(cfg config, args []string) error {
 	cancel()
 	<-served
 	if err != nil {
-		return fmt.Errorf("window: %w (--headless serves without one)", err)
+		err = fmt.Errorf("window: %w (--headless serves without one, the API only, to a bearer of %s)", err, LaunchTokenEnv)
+		fmt.Fprintf(stderr, "desktop: %s\n", reason(cfg, err))
+		return err
 	}
-	return nil
+	return serveErr
 }
 
 // run is a headless launch: it claims the desktop instance, handing args to
@@ -137,7 +159,8 @@ func run(ctx context.Context, cfg config, args []string, open func(app.OpenWindo
 		return err
 	}
 	defer inst.Release()
-	return serve(ctx, cfg, inst, shell{open: open}, os.Environ)
+	_, err = serve(ctx, cfg, inst, shell{open: open}, os.Environ)
+	return err
 }
 
 // claim takes the desktop instance of cfg's state directory.
@@ -156,10 +179,12 @@ func claim(ctx context.Context, cfg config, args []string) (*app.Instance, error
 // shell is what serve tells the window layer: open serves a second launch's
 // request; serving, when set, is called once the server listens, with the
 // page's address, a source of single-use page tickets and a count of the
-// runs going on.
+// runs going on; draining, when set, runs synchronously as soon as a signal
+// or ctx cancellation begins a drain.
 type shell struct {
-	open    func(app.OpenWindow) error
-	serving func(base string, ticket func() string, runs func(context.Context) (int, error))
+	open     func(app.OpenWindow) error
+	serving  func(base string, ticket func() string, runs func(context.Context) (int, error))
+	draining func()
 	// ui is the windows' host screen; nil when headless.
 	ui hostui.UI
 }
@@ -170,32 +195,41 @@ func activeRuns(r *app.Running) func(context.Context) (int, error) {
 }
 
 // serve serves the control channel, boots once and serves until the first
-// SIGTERM or SIGINT, or until ctx ends, then drains. A signal during boot
+// SIGTERM or SIGINT, or until ctx ends, then drains. The control channel stays
+// open until draining finishes so a second launch during a slow drain hands
+// off silently instead of reporting not responding. A signal during boot
 // drains it too. env is the local machine's environment.
-func serve(ctx context.Context, cfg config, inst *app.Instance, sh shell, env func() []string) error {
-	ctx, cancel := context.WithCancel(ctx)
+func serve(ctx context.Context, cfg config, inst *app.Instance, sh shell, env func() []string) (domain.StopReason, error) {
+	d, err := newDesktop(cfg, env, sh.ui)
+	if err != nil {
+		return "", err
+	}
+	return serveInstance(ctx, inst, sh, d.boot, d.drain, d.in, d.ticket)
+}
+
+func serveInstance(ctx context.Context, inst *app.Instance, sh shell,
+	boot signal.Booter, drain signal.Drainer, in app.BootInput, ticket func() string) (domain.StopReason, error) {
+	ctrlCtx, stopCtrl := context.WithCancel(context.WithoutCancel(ctx))
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
 		// Without the channel a second launch only reports not responding;
 		// the lock alone still keeps it out, so this one keeps running.
-		if err := inst.ServeControl(ctx, sh.open); err != nil {
+		if err := inst.ServeControl(ctrlCtx, sh.open); err != nil {
 			fmt.Fprintf(stderr, "desktop: control channel: %v\n", err)
 		}
 	}()
-	defer func() { cancel(); <-served }()
-	d, err := newDesktop(cfg, env, sh.ui)
-	if err != nil {
-		return err
-	}
-	r, err := signal.Serve(ctx, d.boot, d.drain, d.in, func(r *app.Running) {
+	defer func() { stopCtrl(); <-served }()
+	r, err := signal.Serve(ctx, boot, drain, in, func(r *app.Running) {
 		fmt.Fprintf(stderr, "desktop: listening on %s\n", r.RT.Addr())
 		if sh.serving != nil {
-			sh.serving("http://"+r.RT.Addr(), d.ticket, activeRuns(r))
+			sh.serving("http://"+r.RT.Addr(), ticket, activeRuns(r))
 		}
-	})
+	}, sh.draining)
 	if r != nil {
-		fmt.Fprintf(stderr, "desktop: stopped (%s)\n", r.Proc.Reason())
+		stopReason := r.Proc.Reason()
+		fmt.Fprintf(stderr, "desktop: stopped (%s)\n", stopReason)
+		return stopReason, err
 	}
-	return err
+	return "", err
 }

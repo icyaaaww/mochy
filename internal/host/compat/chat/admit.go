@@ -88,7 +88,7 @@ func (d *deps) admitRequest(ctx context.Context, p kernel.Principal, rq request,
 		return d.fork(ctx, p, rq, sel)
 	}
 	if rq.session == "" && rq.thread == "" {
-		return d.admit.AdmitRun(ctx, p, runapp.AdmitRunInput{Target: rundomain.NewTree(), Key: rq.key,
+		return d.admit.AdmitRun(ctx, p, runapp.AdmitRunInput{Target: rundomain.NewTree(), Key: rq.key, Sent: rq.sent,
 			Message: rq.message, ClientID: rq.clientID, Agent: sel, Queue: queue, Mount: rq.mount})
 	}
 	b, err := d.branchOf(ctx, p, rq)
@@ -101,7 +101,7 @@ func (d *deps) admitRequest(ctx context.Context, p kernel.Principal, rq request,
 			SwitchChannel: rq.switchChannel, Channel: rq.channel,
 		})
 	}
-	return d.admit.Send(ctx, p, runapp.SendInput{Branch: b, Key: rq.key, Message: rq.message,
+	return d.admit.Send(ctx, p, runapp.SendInput{Branch: b, Key: rq.key, Message: rq.message, Sent: rq.sent,
 		ClientID: rq.clientID, Agent: sel, Queue: queue, Mount: rq.mount})
 }
 
@@ -172,7 +172,7 @@ func (d *deps) fork(ctx context.Context, p kernel.Principal, rq request, sel *ru
 	if !rq.fromRoot {
 		target = rundomain.ForkAtNo(t, *rq.parent)
 	}
-	return d.admit.AdmitRun(ctx, p, runapp.AdmitRunInput{Target: target, Key: rq.key, Message: rq.message, Mount: rq.mount,
+	return d.admit.AdmitRun(ctx, p, runapp.AdmitRunInput{Target: target, Key: rq.key, Message: rq.message, Sent: rq.sent, Mount: rq.mount,
 		ClientID: rq.clientID, Agent: sel})
 }
 

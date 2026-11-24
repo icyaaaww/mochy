@@ -19,6 +19,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 )
@@ -71,6 +72,11 @@ func (d *deps) decode(r *http.Request, w http.ResponseWriter, owner kernel.Owner
 	rq, err := parseRequest(body, owner)
 	if err != nil || rq.images == nil {
 		return rq, err
+	}
+	if rq.images.HasBinary() {
+		if rq.sent, err = rq.images.Sent(); err != nil {
+			return rq, err
+		}
 	}
 	rq.message, err = rq.images.Message(r.Context(), d.images, owner)
 	return rq, err
@@ -170,8 +176,8 @@ type queuedTurn struct {
 }
 
 // receipt answers 202 with the queued turn, a next_call turn under the
-// request's key; its seq is read from the branch's pending items (0 once a
-// run already took it).
+// request's key; its seq and message are read from the branch's pending item
+// (falling back to rq.message once a run already took it).
 func (d *deps) receipt(w http.ResponseWriter, r *http.Request, p kernel.Principal, out runapp.AdmitOutput, rq request) {
 	q := queuedTurn{ThreadID: string(out.Tree), SessionID: string(out.Branch), Message: rq.message,
 		SubmissionID: rq.runID, Deliver: string(inboxdomain.NextCall), Status: "pending"}
@@ -183,9 +189,36 @@ func (d *deps) receipt(w http.ResponseWriter, r *http.Request, p kernel.Principa
 	for _, it := range items {
 		if string(it.Key()) == string(rq.key) {
 			q.ID = int64(it.Seq())
+			q.Message = queuedReceiptMessage(it.Content(), rq.message)
+			break
 		}
 	}
 	kit.JSON(w, http.StatusAccepted, q)
+}
+
+// queuedReceiptMessage builds the 202 receipt's message from the persisted
+// inbox item so a replayed submission reflects the stored image representation
+// rather than a retry's newly uploaded or inline copy.
+func queuedReceiptMessage(c inboxdomain.Content, fallback *msg.Message) *msg.Message {
+	if len(c.Files) == 0 {
+		return &msg.Message{Role: "user", Content: c.Text}
+	}
+	parts := make(wire.Parts, 0, len(c.Files)+1)
+	if c.Text != "" {
+		parts = append(parts, wire.Text{Text: c.Text})
+	}
+	for _, f := range c.Files {
+		mime, key, data, ok := inboxdomain.ParseFile(f)
+		if !ok {
+			return fallback
+		}
+		parts = append(parts, wire.Image{Key: key, Mime: mime, Data: data})
+	}
+	m, err := msg.UserInput(parts)
+	if err != nil {
+		return fallback
+	}
+	return m
 }
 
 // catalog is the owner's model list RUN_STARTED names models from; a

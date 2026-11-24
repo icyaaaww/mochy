@@ -53,7 +53,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	skillsDirs := fs.String("skills-dirs", getenv(SkillsDirsEnv), "comma-separated local skill directories (env "+SkillsDirsEnv+"; default: ~/.agents/skills)")
 	memoriesDir := fs.String("memories-dir", getenv(MemoriesDirEnv), "local memory directory (env "+MemoriesDirEnv+"; default: ~/.agents/memories)")
 	headless := fs.Bool("headless", false, "serve without windows")
-	t := domain.DefaultTimings()
+	t := domain.DesktopTimings()
 	for _, f := range []struct {
 		name, env, usage string
 		v                *time.Duration
@@ -77,9 +77,6 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 	if fs.NArg() > 0 {
 		return config{}, fmt.Errorf("desktop: unexpected arguments %q", fs.Args())
 	}
-	probeSet := getenv("MOCHY_DRAIN_PROBE_DELAY") != ""
-	fs.Visit(func(f *flag.Flag) { probeSet = probeSet || f.Name == "drain-probe-delay" })
-	t = t.FitProbeDelay(probeSet)
 	if err := t.Validate(); err != nil {
 		return config{}, err
 	}

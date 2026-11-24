@@ -3,6 +3,7 @@ package loop_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -62,6 +63,8 @@ type harness struct {
 	cloudSpace    app.CloudSpace
 	system        string
 	clock         kernel.Clock
+	// log, when set, receives the driver's log; the default logger otherwise.
+	log *slog.Logger
 	// spec, when set, adjusts each attempt's spec.
 	spec func(*app.AttemptSpec)
 	// batches is the send-now registry the driver reads; its own when nil.
@@ -230,7 +233,7 @@ func (h *harness) driver() *app.Driver {
 	}
 	next := func() kernel.NodeID { return kernel.NodeID(fmt.Sprintf("n%d", h.ids.Add(1))) }
 	return app.NewDriver(p, h.stores(), h.contrib, h.exec, app.Options{NewNodeID: next, Clock: h.clock, Registry: h.mem.d.Registry,
-		Batches: h.batches, EpochContributors: h.epochContrib, RebakePolicy: h.rebake, OnPrefixDrift: onDrift})
+		Batches: h.batches, EpochContributors: h.epochContrib, RebakePolicy: h.rebake, OnPrefixDrift: onDrift, Log: h.log})
 }
 
 // drive runs one attempt under a new gen of the branch lease.

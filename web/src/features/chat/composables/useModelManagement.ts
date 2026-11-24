@@ -1,6 +1,5 @@
 import { computed } from 'vue'
 import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
-import { findModelByRef } from '@/shared/lib/modelRef'
 
 export interface Model {
   id: string
@@ -24,10 +23,9 @@ export function useModelManagement() {
     }))
   )
 
-  const getModelById = (id: string): Model | undefined => findModelByRef(models.value, id)
+  const getModelById: (id: string) => Model | undefined = catalogStore.getModelById
 
-  const resolveModelKey = (id: string | undefined): string | undefined =>
-    id ? (getModelById(id)?.id ?? id) : undefined
+  const resolveModelKey = catalogStore.resolveModelKey
 
   return { models, getModelById, resolveModelKey }
 }

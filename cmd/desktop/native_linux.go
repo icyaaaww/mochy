@@ -12,3 +12,6 @@ func (*awake) hold(bool) {}
 
 // rememberFrame keeps nothing on Linux yet.
 func rememberFrame(application.Window) {}
+
+// sessionEnding is false: no quit on Linux is known to be the system's.
+func sessionEnding() bool { return false }

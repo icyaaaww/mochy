@@ -200,4 +200,60 @@ describe('live, replay and history label parity', () => {
       expect(conversationLabels(rows).at(-1)?.hideLabel).toBe(continues)
     }
   })
+
+  it('attributes resumed stream rows to execId so they merge with persisted tool rows without splitting speakers', () => {
+    const historyRows = mapSessionMessages(
+      [
+        nativeRow({
+          no: 1,
+          role: 'assistant',
+          id: 'step-1',
+          origin: { run: 'x9a0b1c', model: 'mdl_1' },
+          parts: [{ t: 'tool_call', call: 'c1', name: 'Read', args: '{}' }],
+          timing: { tools: { c1: { start: base, end: base } } },
+        }),
+        nativeToolResultRow('c1', 'ok', { no: 2, parent_no: 1 }),
+      ],
+      'c'
+    )
+    const messagesMap = { value: { c: [...historyRows] } as Record<string, Message[]> }
+    const handler = createAgUiStreamHandler({
+      getConversationId: () => 'c',
+      messagesMap,
+      onRunComplete: () => {},
+    })
+    handler.handleEvent({
+      type: 'RUN_STARTED',
+      threadId: 'c',
+      runId: 'run_client_uuid',
+      execId: 'x9a0b1c',
+      model: 'sonnet',
+    })
+    handler.handleEvent({ type: 'TEXT_MESSAGE_START', messageId: 'step-2', role: 'assistant' })
+    handler.handleEvent({
+      type: 'TEXT_MESSAGE_CONTENT',
+      messageId: 'step-2',
+      delta: 'done',
+      contentAt: base + 1000,
+    })
+
+    const rows = messagesMap.value.c ?? []
+    expect(rows).toHaveLength(2)
+    expect(rows[1]?.replyRun).toBe('x9a0b1c')
+
+    const resolveModel = (id: string | undefined) => (id === 'mdl_1' ? 'sonnet' : id)
+    expect(conversationLabels(rows, undefined, resolveModel).map((l) => l.hideLabel)).toEqual([
+      false,
+      true,
+    ])
+    const merged = conversationDisplayMessages(rows, true, undefined, resolveModel)
+    expect(merged).toHaveLength(1)
+    expect(merged[0]?.content).toBe('done')
+
+    // Falls back to runId when execId is absent.
+    const fallback = live([
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'f1', delta: 'hi', contentAt: base },
+    ])
+    expect(fallback.rows[0]?.replyRun).toBe('r')
+  })
 })

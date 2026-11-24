@@ -61,16 +61,16 @@ func TestLiveCatalogListSkills(t *testing.T) {
 	lc := NewLiveCatalog(fakePresets{e.w}, g, u)
 
 	// Empty allowlist performs zero I/O.
-	got, err := lc.ListSkills(ctx, "alice", nil)
-	if err != nil || len(got) != 0 || g.lists != 0 || u.lists != 0 {
-		t.Fatalf("empty allowlist: got=%+v err=%v global=%d user=%d", got, err, g.lists, u.lists)
+	got, missing, err := lc.ListSkills(ctx, "alice", nil)
+	if err != nil || len(got) != 0 || len(missing) != 0 || g.lists != 0 || u.lists != 0 {
+		t.Fatalf("empty allowlist: got=%+v missing=%v err=%v global=%d user=%d", got, missing, err, g.lists, u.lists)
 	}
 
 	// Selected allowlist: user shadows global, sorted by name, deduplicated,
 	// NoModelInvocation excluded, deleted/missing and broken skills skipped cleanly.
-	got, err = lc.ListSkills(ctx, "alice", []string{"sql", "pdf", "manual", "pdf", "missing", "broken-user"})
-	if err != nil {
-		t.Fatal(err)
+	got, missing, err = lc.ListSkills(ctx, "alice", []string{"sql", "pdf", "manual", "pdf", "missing", "broken-user"})
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("ListSkills err=%v missing=%v", err, missing)
 	}
 	want := []wire.SkillSummary{
 		{Name: "pdf", Description: "my pdf"},
@@ -83,9 +83,9 @@ func TestLiveCatalogListSkills(t *testing.T) {
 	// Mid-run edit and deletion are reflected immediately on the next call.
 	e.user["alice"]["pdf"] = skillMD("pdf", "updated pdf desc")
 	delete(e.global, "sql")
-	got2, err := lc.ListSkills(ctx, "alice", []string{"sql", "pdf"})
-	if err != nil {
-		t.Fatal(err)
+	got2, missing2, err := lc.ListSkills(ctx, "alice", []string{"sql", "pdf"})
+	if err != nil || len(missing2) != 0 {
+		t.Fatalf("ListSkills after edit/delete err=%v missing=%v", err, missing2)
 	}
 	want2 := []wire.SkillSummary{{Name: "pdf", Description: "updated pdf desc"}}
 	if !reflect.DeepEqual(got2, want2) {
@@ -95,9 +95,9 @@ func TestLiveCatalogListSkills(t *testing.T) {
 	// Nil UserSkills returns global skills with zero errors.
 	e.global["sql"] = skillMD("sql", "restored sql")
 	lcNoUser := NewLiveCatalog(fakePresets{e.w}, e.global, nil)
-	got3, err := lcNoUser.ListSkills(ctx, "alice", []string{"pdf", "sql"})
-	if err != nil {
-		t.Fatal(err)
+	got3, missing3, err := lcNoUser.ListSkills(ctx, "alice", []string{"pdf", "sql"})
+	if err != nil || len(missing3) != 0 {
+		t.Fatalf("ListSkills with nil UserSkills err=%v missing=%v", err, missing3)
 	}
 	want3 := []wire.SkillSummary{
 		{Name: "pdf", Description: "global pdf"},
@@ -107,15 +107,34 @@ func TestLiveCatalogListSkills(t *testing.T) {
 		t.Fatalf("ListSkills with nil UserSkills = %+v, want %+v", got3, want3)
 	}
 
-	// Failing user store falls back to global for global skills and surfaces
-	// the error if an allowlisted skill is absent from global.
+	// Failing user store falls back to global for global skills and returns
+	// resolved readable skills separately from unresolved skill names when
+	// another selected skill cannot be read.
 	failing := &countingUser{fakeUser: e.user, failList: true}
 	lcFail := NewLiveCatalog(fakePresets{e.w}, e.global, failing)
-	if okGlobal, err := lcFail.ListSkills(ctx, "alice", []string{"sql"}); err != nil || len(okGlobal) != 1 || okGlobal[0].Name != "sql" {
-		t.Fatalf("global fallback = %+v, %v", okGlobal, err)
+	if okGlobal, miss, err := lcFail.ListSkills(ctx, "alice", []string{"sql"}); err != nil || len(miss) != 0 || len(okGlobal) != 1 || okGlobal[0].Name != "sql" {
+		t.Fatalf("global fallback = %+v, %v, %v", okGlobal, miss, err)
 	}
-	if _, err := lcFail.ListSkills(ctx, "alice", []string{"user-only"}); !errors.Is(err, errListing) {
-		t.Fatalf("user-only when store fails = %v, want errListing", err)
+	if got, miss, err := lcFail.ListSkills(ctx, "alice", []string{"user-only"}); !errors.Is(err, errListing) || len(got) != 0 || !reflect.DeepEqual(miss, []string{"user-only"}) {
+		t.Fatalf("user-only when store fails = %+v, %v, %v; want nil, [user-only], errListing", got, miss, err)
+	}
+	if got, miss, err := lcFail.ListSkills(ctx, "alice", []string{"sql", "manual", "user-only"}); !errors.Is(err, errListing) ||
+		!reflect.DeepEqual(got, []wire.SkillSummary{{Name: "sql", Description: "restored sql"}}) ||
+		!reflect.DeepEqual(miss, []string{"user-only"}) {
+		t.Fatalf("mixed readable+disabled+unreadable = %+v, %v, %v", got, miss, err)
+	}
+
+	// Partial user read error: readable user skill stays resolved while the
+	// unreadable user skill is returned in unresolved.
+	e.user["alice"]["readable"] = skillMD("readable", "readable user skill")
+	e.user["alice"]["unreadable"] = skillMD("unreadable", "cannot read")
+	partialUser := &countingUser{fakeUser: e.user, unreadable: []domain.SkillName{"unreadable"}}
+	lcPartial := NewLiveCatalog(fakePresets{e.w}, e.global, partialUser)
+	gotPart, missPart, err := lcPartial.ListSkills(ctx, "alice", []string{"readable", "unreadable"})
+	if !errors.Is(err, errListing) ||
+		!reflect.DeepEqual(gotPart, []wire.SkillSummary{{Name: "readable", Description: "readable user skill"}}) ||
+		!reflect.DeepEqual(missPart, []string{"unreadable"}) {
+		t.Fatalf("partial user read = %+v, %v, %v", gotPart, missPart, err)
 	}
 }
 

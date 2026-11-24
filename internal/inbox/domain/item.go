@@ -113,8 +113,9 @@ type Item struct {
 	claimedBy kernel.RunID
 	queuedAt  time.Time
 	// requestHash is the hash of the client request that queued a Turn;
-	// a retry under the same key must carry the same one.
+	// sentHash, when set, is the hash before inline images were stored.
 	requestHash []byte
+	sentHash    []byte
 	// config is the run config the request resolved, opaque to inbox; a
 	// wake run starts with the earliest pending Turn's.
 	config []byte
@@ -134,6 +135,7 @@ type ItemSnapshot struct {
 	ClaimedBy   kernel.RunID
 	QueuedAt    time.Time
 	RequestHash []byte
+	SentHash    []byte
 	Config      []byte
 }
 
@@ -153,7 +155,7 @@ func RestoreItem(s ItemSnapshot) (Item, error) {
 	it := Item{id: s.ID, owner: s.Owner, branch: s.Branch, kind: s.Kind, mode: s.Mode,
 		content: s.Content, key: s.Key, seq: s.Seq, state: s.State,
 		claimedBy: s.ClaimedBy, queuedAt: s.QueuedAt.UTC(), requestHash: cloneHash(s.RequestHash),
-		config: cloneHash(s.Config)}
+		sentHash: cloneHash(s.SentHash), config: cloneHash(s.Config)}
 	if err := it.validate(); err != nil {
 		return Item{}, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
 	}
@@ -166,9 +168,11 @@ func RestoreItem(s ItemSnapshot) (Item, error) {
 	return it, nil
 }
 
-// WithRequest is it carrying the hash of the request that queues it.
-func (it Item) WithRequest(hash []byte) Item {
+// WithRequest is it carrying the request hash (and optional pre-rewrite
+// sent hash) of the request that queues it.
+func (it Item) WithRequest(hash, sentHash []byte) Item {
 	it.requestHash = cloneHash(hash)
+	it.sentHash = cloneHash(sentHash)
 	return it
 }
 
@@ -186,9 +190,29 @@ func cloneHash(hash []byte) []byte {
 	return slices.Clone(hash)
 }
 
-// SameRequest reports whether a retry carrying hash is the request that
-// queued it.
-func (it Item) SameRequest(hash []byte) bool { return bytes.Equal(it.requestHash, hash) }
+// SameRequest reports whether a retry carrying any of hashes is the request
+// that queued it.
+func (it Item) SameRequest(hashes ...[]byte) bool {
+	if len(it.requestHash) == 0 && len(it.sentHash) == 0 {
+		for _, h := range hashes {
+			if len(h) > 0 {
+				return false
+			}
+		}
+		return true
+	}
+	for _, stored := range [2][]byte{it.requestHash, it.sentHash} {
+		if len(stored) == 0 {
+			continue
+		}
+		for _, h := range hashes {
+			if len(h) > 0 && bytes.Equal(stored, h) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (it Item) validate() error {
 	switch {

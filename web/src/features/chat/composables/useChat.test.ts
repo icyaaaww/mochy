@@ -2375,7 +2375,7 @@ describe('useChat', () => {
       getPendingStream(0).resolve()
       await retry
     })
-    it('reconciles historical anchor when messages reload from the full session', async () => {
+    it('keeps a historical map view independent when canonical session history reloads', async () => {
       const chat = useChat()
       const id = seedFailedBackendConversation(
         chat.conversations,
@@ -2391,28 +2391,18 @@ describe('useChat', () => {
       const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
       vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
         messages: [
-          nativeRow({
-            no: 101,
-            role: 'user',
-            text: 'original question',
-            created_at: '2026-09-24T00:00:01Z',
-          }),
-          nativeRow({
-            no: 102,
-            parent_no: 101,
-            role: 'assistant',
-            text: 'later answer',
-            created_at: '2026-09-24T00:00:02Z',
-          }),
+          nativeRow({ no: 101, role: 'user', text: 'original question' }),
+          nativeRow({ no: 102, parent_no: 101, role: 'assistant', text: 'later answer' }),
         ],
       })
       await chat.loadSessionMessages(id, { force: true })
       expect(chat.messages.value[id]!.at(-1)!.dbId).toBe(102)
-      const send = chat.sendMessage('continue the visible latest answer')
+      expect(chat.displayMessages(id)!.map((m) => m.dbId)).toEqual([101])
+      const send = chat.sendMessage('branch from selected node')
       const request = getPendingStream(0).request
       getPendingStream(0).resolve()
       await send
-      expect(request.branchParentMessageId).toBeUndefined()
+      expect(request).toMatchObject({ sessionId: 'session_old', branchParentMessageId: 101 })
     })
     // The send from a node opens the new branch's entry; it keeps the branch point
     // until the server confirms the branch, then continues that branch normally.
@@ -2435,7 +2425,7 @@ describe('useChat', () => {
       expect(chat.messages.value[branch]!.map((m) => m.content)).toEqual(['原始问题', 'new branch'])
       // The source entry shows its own branch again.
       expect(useChatStore().continuationAnchors.has(id)).toBe(false)
-      expect(chat.messages.value[id]).toBeUndefined()
+      expect(chat.displayMessages(id)?.map((m) => m.dbId)).toEqual([101, 102])
       const first = getPendingStream(0)
       expect(first.request).toMatchObject({
         threadId: 'tree_backend',
@@ -2509,7 +2499,7 @@ describe('useChat', () => {
       await chat.switchMessageBranch(id, 'session_leaf')
       expect(chat.activeConversationId.value).toBe('session_leaf')
       expect(useChatStore().continuationAnchors.has(id)).toBe(false)
-      expect(chat.messages.value[id]).toBeUndefined()
+      expect(chat.displayMessages(id)?.map((m) => m.dbId)).toEqual([101, 102])
       const promise = chat.sendMessage('继续')
       expect(getPendingStream(0).request.branchParentMessageId).toBeUndefined()
       expect(getPendingStream(0).request.branchFromRoot).toBeUndefined()
@@ -2517,6 +2507,39 @@ describe('useChat', () => {
       getPendingStream(0).resolve()
       await promise
     })
+    // A node on the entry's own path shows its prefix; the entry's own tail on the map, like
+    // opening the entry again however it was left, shows the whole branch again.
+    it.each(['the map', 'another entry', 'the list', 'a new chat'])(
+      'a node on the own path gives way to the reloaded branch (left through %s)',
+      async (way) => {
+        const chat = useChat()
+        const store = useChatStore()
+        const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
+        const id = seedFailedBackendConversation(
+          chat.conversations,
+          chat.messages,
+          chat.activeConversationId
+        )
+        const prefix = chat.messages.value[id]?.slice(0, 1) ?? []
+        chat.selectMapTarget(id, { sessionId: id, messages: prefix, anchor: 101, branch: true })
+        chat.conversations.value.push({ id: 'other', title: 'o', updatedAt: 0, unreadCount: 0 })
+        if (way === 'another entry') await chat.selectConversation('other')
+        if (way === 'the list') chat.activeConversationId.value = null // as its route does
+        if (way === 'a new chat') chat.createConversation()
+        vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
+          instructions_hash: 'hash-own',
+          messages: [
+            nativeRow({ no: 101, role: 'user', text: '原始问题' }),
+            nativeRow({ no: 102, parent_no: 101, role: 'assistant', text: 'answer' }),
+          ],
+        })
+        await (way === 'the map' ? chat.switchMessageBranch(id, id) : chat.selectConversation(id))
+        expect(chat.activeConversationId.value).toBe(id)
+        expect(store.continuationAnchors.has(id)).toBe(false)
+        expect(chat.messages.value[id]?.map((m) => m.dbId)).toEqual([101, 102])
+        expect(store.instructionsHashes[id]).toBe('hash-own')
+      }
+    )
 
     it('后端会话：删除失败消息、压入流式占位，并以 regenerate:true 发起请求', async () => {
       const { regenerateMessage, conversations, messages, activeConversationId } = useChat()

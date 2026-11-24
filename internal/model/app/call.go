@@ -59,7 +59,7 @@ type call struct {
 	dest              int
 	destUser          bool // dest is the provider a switch named
 	claimed           bool // the branch's row holds this run's chain
-	higherHopSkipped  bool // a bound machine or client hop ahead of Candidates[0] was skipped
+	higherHopSkipped  bool // a bound machine hop ahead of Candidates[0] was skipped
 	servedAt          time.Time
 	savedServedAt     time.Time
 	slowNotified      bool // slow-TTFT notice already emitted for the current aggregate pass

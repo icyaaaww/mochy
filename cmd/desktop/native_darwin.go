@@ -55,6 +55,47 @@ func rememberFrame(win application.Window) {
 	})
 }
 
+// Apple event codes (AppleEvents.h, AERegistry.h): the quit event, its
+// reason, and the reasons it carries when the session ends.
+const (
+	aeCoreEventClass     = 'a'<<24 | 'e'<<16 | 'v'<<8 | 't'
+	aeQuitApplication    = 'q'<<24 | 'u'<<16 | 'i'<<8 | 't'
+	aeQuitReason         = 'w'<<24 | 'h'<<16 | 'y'<<8 | '?'
+	aeLogOut             = 'l'<<24 | 'o'<<16 | 'g'<<8 | 'o'
+	aeReallyLogOut       = 'r'<<24 | 'l'<<16 | 'g'<<8 | 'o'
+	aeShowRestartDialog  = 'r'<<24 | 'r'<<16 | 's'<<8 | 't'
+	aeRestart            = 'r'<<24 | 'e'<<16 | 's'<<8 | 't'
+	aeShowShutdownDialog = 'r'<<24 | 's'<<16 | 'd'<<8 | 'n'
+	aeShutDown           = 's'<<24 | 'h'<<16 | 'u'<<8 | 't'
+)
+
+// sessionEnding reports whether the quit being answered on this, the main,
+// thread is the system's for a logout, restart or shutdown. A quit from the
+// menu, the keyboard, the tray or the Dock is not.
+func sessionEnding() bool {
+	return endsSession(objc.ID(objc.GetClass("NSAppleEventManager")).
+		Send(objc.RegisterName("sharedAppleEventManager")).Send(objc.RegisterName("currentAppleEvent")))
+}
+
+// endsSession reports whether ev, an Apple event or nil, is a quit whose
+// reason is the session ending. The reason is read as an attribute and as
+// a parameter: the headers call it a parameter, Apple's samples read it as
+// an attribute.
+func endsSession(ev objc.ID) bool {
+	if objc.Send[uint32](ev, objc.RegisterName("eventClass")) != aeCoreEventClass ||
+		objc.Send[uint32](ev, objc.RegisterName("eventID")) != aeQuitApplication {
+		return false
+	}
+	for _, get := range []string{"attributeDescriptorForKeyword:", "paramDescriptorForKeyword:"} {
+		why := ev.Send(objc.RegisterName(get), uint32(aeQuitReason))
+		switch objc.Send[uint32](why, objc.RegisterName("typeCodeValue")) {
+		case aeLogOut, aeReallyLogOut, aeShowRestartDialog, aeRestart, aeShowShutdownDialog, aeShutDown:
+			return true
+		}
+	}
+	return false
+}
+
 func nsString(s string) objc.ID {
 	return objc.ID(objc.GetClass("NSString")).Send(objc.RegisterName("stringWithUTF8String:"), s)
 }

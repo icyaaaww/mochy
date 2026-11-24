@@ -19,6 +19,8 @@ type NewItem struct {
 	Key     domain.IdempotencyKey
 	// RequestHash is the client request's hash for a Turn, nil otherwise.
 	RequestHash []byte
+	// SentHash, when set, is the hash of the Turn before inline images were stored.
+	SentHash []byte
 	// Config is the run config a Turn's request resolved, opaque here.
 	Config []byte
 }
@@ -36,7 +38,7 @@ func EnqueueIn(ctx context.Context, r Repos, now time.Time, in NewItem) (domain.
 	if err != nil {
 		return domain.Item{}, false, err
 	}
-	it = it.WithRequest(in.RequestHash).WithConfig(in.Config)
+	it = it.WithRequest(in.RequestHash, in.SentHash).WithConfig(in.Config)
 	if it.Kind() == domain.Turn {
 		if stored, found, err := r.admitTurn(ctx, it); err != nil || found {
 			return stored, false, err

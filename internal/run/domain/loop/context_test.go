@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
@@ -178,5 +179,36 @@ func TestPlanModelKeepsInjectionsInPlaceAndSkipsEmpty(t *testing.T) {
 	m := PlanModel(path, nil)
 	if got := shape(path, m.Body); !slices.Equal(got, want) {
 		t.Fatalf("body = %v, want %v", got, want)
+	}
+}
+
+// An epoch bound to a compaction segment shows only while that segment is the
+// one in effect; an epoch bound to no segment always shows.
+func TestPlanModelShowsEpochOnlyUnderItsSegment(t *testing.T) {
+	epoch := func(id, seg string) PlanNode {
+		return PlanNode{ID: kernel.NodeID(id), Role: wire.RoleInjection, HasText: true, EpochSegment: seg}
+	}
+	path := []PlanNode{
+		epoch("e1", ""), pUser("q"), pText("a0"),
+		epoch("e2", "s1"), pUser("next"), pText("a1"),
+		epoch("e3", ""), pUser("more"),
+	}
+	for _, tc := range []struct {
+		name string
+		seg  *convdomain.SegmentView
+		want []string
+	}{
+		{"no segment in effect", nil,
+			[]string{"injection:e1", "user:q", "assistant:a0", "user:next", "assistant:a1", "injection:e3", "user:more"}},
+		{"its own segment in effect", &convdomain.SegmentView{ID: "s1", UpTo: "a0"},
+			[]string{"injection:e2", "user:next", "assistant:a1", "injection:e3", "user:more"}},
+		{"another segment in effect", &convdomain.SegmentView{ID: "s2", UpTo: "a0"},
+			[]string{"user:next", "assistant:a1", "injection:e3", "user:more"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shape(path, PlanModel(path, tc.seg).Body); !slices.Equal(got, tc.want) {
+				t.Fatalf("body = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

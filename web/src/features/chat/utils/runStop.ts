@@ -1,5 +1,6 @@
-import type { RunStop } from '@/shared/types'
-import type { RunTrouble } from '../types'
+import type { ActivityRun, RunStop } from '@/shared/types'
+import type { Message, RunTrouble } from '../types'
+import { canContinueBranch } from './runContinuation'
 
 const KINDS = new Set(['channel_failed', 'all_channels_failed'])
 
@@ -30,4 +31,49 @@ export const troubleFromStop = (stop: RunStop, fallbackAt: number): RunTrouble =
       { at: Number.isFinite(at) ? at : fallbackAt, channel: stop.channel, error: stop.error },
     ],
   }
+}
+
+// A failed run that stopped on its channels keeps its stopped line through a
+// reload, a cold start, another device: from the activity feed's stop, under
+// the branch's last reply, while the branch still ends where that run left it
+// (nothing newer is stored) and can go on from there. A line the page already
+// holds for it stays. Nothing of the run shown (it failed before any output):
+// a reply row of its own, as the live error had.
+export const attachRunStop = (
+  list: Message[],
+  run: ActivityRun | undefined,
+  sessionId: string,
+  conversationId: string
+): void => {
+  const stop = run?.status === 'failed' ? parseRunStop(run.stop) : undefined
+  if (!run || !stop || run.session_id !== sessionId || !canContinueBranch(list)) return
+  // As the server counts the run's last message: hidden turns aside (a notice is not one).
+  const stored = list.flatMap((m) =>
+    (!m.hidden || m.notice) && m.dbId !== undefined ? [m.dbId] : []
+  )
+  if (Math.max(0, ...stored) !== run.final_message_id) return
+  let lastUser = -1
+  list.forEach((m, i) => m.role === 'user' && !m.hidden && (lastUser = i))
+  const tail = list.findLast((m) => !m.hidden)
+  const target = tail?.role === 'assistant' && !tail.superseded ? tail : undefined
+  if (target?.trouble?.state === 'stopped') return
+  for (const m of list.slice(lastUser + 1)) if (m !== target && m.trouble) m.trouble = undefined
+  const trouble = troubleFromStop(stop, Date.now())
+  if (target) {
+    target.trouble = trouble
+    return
+  }
+  list.push({
+    id: `run-stop-${run.run_id}`,
+    conversationId,
+    sessionId,
+    role: 'assistant',
+    content: '',
+    timestamp: trouble.attempts[0]?.at ?? Date.now(),
+    status: 'error',
+    errorText: stop.error,
+    runError: { sessionId, settled: true },
+    model: list.findLast((m) => m.model)?.model,
+    trouble,
+  })
 }

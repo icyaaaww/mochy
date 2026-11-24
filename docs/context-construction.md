@@ -1,6 +1,6 @@
 # 上下文构建重设计与多形态收敛方案
 
-状态：已实现于分支 `feat/context-construction`（Phase 0–4 全部落地，含后端读写分离 Reconciler / Pure Compiler、工具装配收敛与方案 A、桌面未同步云空间关闭与 `~/.agents/skills` 实时发现、前端按能力显隐与缓存重建提示、两层前缀守卫与端到端验证）。
+状态：已实现，随桌面首版（PR #4）合入 `main`（除 4.3.3 的导出方和入口外，Phase 0–4 均已落地，含后端读写分离 Reconciler / Pure Compiler、工具装配收敛与方案 A、桌面未同步云空间关闭与 `~/.agents/skills` 实时发现、前端按能力显隐与缓存重建提示、两层前缀守卫与端到端验证）。4.3.3 写的原生跨部署分支导出/导入只做了接收端，没有导出方，也没有入口。
 
 本文描述 Mochy 模型请求上下文构建（Context Construction）的完整重设计，以及与之耦合的 `tools` 装配收敛、前置历史清理、桌面形态能力收敛（云空间、技能、容器页、记忆）与两层前缀缓存守卫方案。
 
@@ -53,7 +53,7 @@
 - 正常多轮、跨 run、跨重启、滚动发布、未压缩父分支 `fork: true`、切模式/切预设不收缩工具集时，Prompt Cache 前缀逐字节稳定。
 - 用户在运行中修改本会话已选（`sel.Skills` 白名单内）的本地技能（含桌面 `~/.agents/skills`）或云空间技能，或增删改已保存 Agent 预设，下一轮 `boundary` 即自动感知并增量同步，且无变更轮次零文件读取、零 S3/blob GET；在 `~/.agents/skills` 新建技能后无需重启即可被 `ListSkills` 发现，选入预设或会话后立即生效（不向未选择该技能的 Agent 自动注入）。
 - 彻底收敛 `tools` 装配与执行模型，清理 `PlanModel.Lead` 与工具描述中的动态目录，统一 `memory` 上下文钉住到 Epoch 模型。
-- 桌面端干净关闭未同步的云空间与容器页、接入 `~/.agents/skills`，并支持跨部署 `A -> Desktop -> B` 的云空间身份变更感知。
+- 桌面端干净关闭未同步的云空间与容器页、接入 `~/.agents/skills`，并支持跨部署 `A -> Desktop -> B` 的云空间身份变更感知（做了 Reconciler 一侧；跨部署同步本身还没有入口，见 4.3 第 3 小节）。
 - 通过两层 Prefix Hash 守卫把前缀稳定性机械化，同时守住 `difftest/load/budget.json` 性能预算与 `scripts/rollback-check.sh` 回滚检查。
 
 **非目标**：
@@ -216,7 +216,7 @@ Pure Compiler 拆成两层，严格遵守 `archtest` 的 `domain` 纯 Go 规则�
      - `MemoryFragments []string`（来自 active Epoch）
      - `Tools []wire.ToolSnapshot` 与 `ToolsHash [32]byte`（按 `activeEpoch.Tools + deltas.AddTools` 精确顺序还原的完整不可变快照及其顺序哈希）
      - `Segment *convdomain.SegmentView`
-     - `Body []Shown`（原 `PlanModel` 的规范化体，彻底删除 `Lead`；所有非空 `Parts` 的 `RoleInjection` 节点原地保留；**同时跳过空 `Parts` 的 `ContextEpoch` 节点与空 `Parts` 的 `ContextDelta` 节点**——例如仅改变 `SetInstructions` 的 Delta——绝不向 Anthropic/Gemini 发出空内容 `schema.User` 消息）
+     - `Body []Shown`（原 `PlanModel` 的规范化体，彻底删除 `Lead`；所有非空 `Parts` 的 `RoleInjection` 节点原地保留；**同时跳过空 `Parts` 的 `ContextEpoch` 节点与空 `Parts` 的 `ContextDelta` 节点**——例如仅改变 `SetInstructions` 的 Delta——绝不向 Anthropic/Gemini 发出空内容 `schema.User` 消息；**也跳过绑定在本路径未生效的压缩段上的 Epoch**，见 4.1 已压缩父分支上的分叉）
      - `PrefixHashes [][32]byte`（Layer-1 规范滚动前缀哈希）
 2. **`run/app/loop` 物化层与“每轮恰好一次 Reconcile”执行流**：
    - 将 `CompiledPlan.Tools` 经 `toolrt.ToolInfoOf(snap)` 反序列化为 `[]*schema.ToolInfo`，包装为纯静态 `compiledToolStub`（实现 `einotool.BaseTool` 仅返回冻结的 `*schema.ToolInfo`，永远不接触活 `Catalog`）交给 `adk.ChatModelAgentConfig.ToolsConfig.Tools`。
@@ -362,7 +362,7 @@ type ContextDelta struct {
 3. **对 UI 与 `ReadSession` 完全隐藏**：`conversation/domain/rows.go` 的 `visible(RoleInjection) == false` 与 `run/app/session_read.go:147` 自动隐藏所有 `RoleInjection` 节点，无需修改任何前端消息列表过滤逻辑。
 4. **分支继承语义**：因为 `ContextEpoch` 和 `ContextDelta` 是分支日志中的普通 `wire.Node`：
    - **未压缩父分支上的子 Agent `fork: true` 与用户中间分叉**：父分支 `activeEpoch.SegmentID == ""`，子分支 `FoldPath` 后同样 `a.segment == nil`；因 `activeEpoch.SegmentID == currentSegID == ""` 且子 Agent 沿用父配置，首轮 diff 为空，与父分支共享 **100% Prompt Cache 前缀**。
-   - **已压缩父分支上的分叉（用户分叉或 `fork: true`）**：`conversation/domain/fold.go:21-23,69-72` 会在子分支丢弃祖先 `Segment`，使子分支 `a.segment == nil` 而可见路径重新包含压缩前的原始节点（含早期 `tool_use`）。此时子分支首轮检测到 `activeEpoch.SegmentID != ""`（不等于 `currentSegID == ""`），自动触发 `OpenEpoch`（`Reason: "fork_uncompacted"`）并从整条路径上的早期 Epoch/Delta 找回所有可见 `tool_use` 的原始 CAS 快照，确保**绝不触发 Anthropic/Gemini 400**（代价是已压缩父分支的子分支首轮重建一次前缀）。
+   - **已压缩父分支上的分叉（用户分叉或 `fork: true`）**：`conversation/domain/fold.go:21-23,69-72` 会在子分支丢弃祖先 `Segment`，使子分支 `a.segment == nil` 而可见路径重新包含压缩前的原始节点（含早期 `tool_use`）。此时子分支首轮检测到 `activeEpoch.SegmentID != ""`（不等于 `currentSegID == ""`），自动触发 `OpenEpoch`（`Reason: "fork_uncompacted"`）并从整条路径上的早期 Epoch/Delta 找回所有可见 `tool_use` 的原始 CAS 快照，确保**绝不触发 Anthropic/Gemini 400**（代价是已压缩父分支的子分支首轮重建一次前缀）。子分支上，父分支压缩时开的那个 Epoch 绑定的是被丢弃的段：它的“压缩前已加载的技能”说明、找回的技能正文和目录都不再渲染，重复激活技能的省略也不再拿它比对；压缩之前不绑定段的早期 Epoch（`EpochSegment == ""`）仍留在可见路径上，子分支同时保留它们与自己新开的 `fork_uncompacted` Epoch。
    - **编辑首条消息（`GenesisSite`，Seq=1）或在首条用户消息处 Regenerate（Seq=2，而 `E1` 在 Seq=3）**：分叉点之前无 Epoch，子分支首轮自动开干净的新 Epoch，自动吃进用户新选的预设/指令/工具。
 
 ### 4.2 为什么能单发版通过 `scripts/rollback-check.sh`（严格证明）
@@ -379,6 +379,8 @@ type ContextDelta struct {
    - 新增 SQL 表均为纯扩展迁移，不删除/不修改任何旧表旧列（`memory_threads.context` 列保留停写，下版再收缩）。
 
 结论：**无需两阶段发版等待，单发版即可干净通过 `scripts/rollback-check.sh` 与 `TestSchemaAheadStaysReady`**。
+
+已知缺口：上面只证明了 `BASE` 跑**新** run。`HEAD` 会给本 run 写只有元数据的注入（空 `Parts`、`Origin.Run` 等于本 run，例如只改指令的 Delta，或没有任何可渲染段的 Epoch）。如果这样一个 run 停在问题或后台等待上，回滚后由 `BASE` 接着跑，`BASE` 的 `PlanModel` 会把它放进 `Lead`，发出一条空的 user 消息，上游回 400，这个 run 失败。`rollback-check.sh` 不覆盖续跑同一个 run。本版起读端已跳过空 `Parts`，所以只有回滚到本版之前的版本才会碰到；写端没有既不改变新读端行为、又能让旧读端跳过的写法，所以没有改。另一个回滚差异：本版的 run 快照为旧服务端补写了技能 pin，但没有补写已保存 agent 的列表（准入已经不读它），所以回滚后旧服务端不仅在续跑本版留下的在途 run 时列不出已保存的 agent，新准入且未带新选择的 `Continue`/`Send`/`Regenerate`（复用分支上一个 run 的 `last.Config`）以及 `Wake`（复用排队消息里存的快照或 `last.Config`）沿用这类快照时同样列不出已保存的 agent。
 
 ### 4.3 新增存储表与 SQLite / PostgreSQL 对等迁移
 
@@ -448,9 +450,10 @@ CREATE TABLE files_spaces (
 #### 3) `conversation` 导出 / 导入（`session_import` 与跨部署同步）
 
 - 外部 JSON 导入（`host/compat/imports`）：仍只导入 `user`/`assistant`/`tool` 节点，无 Epoch；首次续聊时 Reconciler 自动创建基线 Epoch。
-- 原生分支导出/导入（跨部署同步 `A -> Desktop -> B`）：
-  - 导出载荷（`ImportContent` 扩展可选 `ToolSnapshots []wire.ToolSnapshot`）随分支日志一起打包分支 Epoch/Delta 引用的全部 `ToolSnapshot`；
-  - `conversation/domain.RekeyImport` 放行携带 `ContextEpoch` / `ContextDelta` 的 `RoleInjection` 节点（保持拒绝无结构化标记的非法外部注入），并在同一导入事务中先 `PutSnapshots`（`ON CONFLICT DO NOTHING`）再 `AppendEntries`。
+- 原生分支导出/导入（跨部署同步 `A -> Desktop -> B`）：现在只有 `conversation/{domain,app}` 里的接收端，没有任何入口走得到它。
+  - 载荷：`ImportContent` 带可选的 `ToolSnapshots []wire.ToolSnapshot`，装分支 Epoch/Delta 引用的全部 `ToolSnapshot`，导入的规范哈希把它们算在内；
+  - `conversation/domain.RekeyImport` 放行携带 `ContextEpoch` / `ContextDelta` 的 `RoleInjection` 节点（保持拒绝无结构化标记的非法外部注入）；`conversation/app` 的导入在同一事务中先 `PutSnapshots`（`ON CONFLICT DO NOTHING`），再核对条目引用的快照都在，然后追加条目；
+  - 还没有的：把分支日志连同它引用的快照打成这份载荷的导出方，以及接收它的路由。现有的两个导入入口（`conversation/httpapi` 的 `POST /conversation-imports`、兼容层 `host/compat/imports`）都不填 `ToolSnapshots`，并且丢掉 `user`/`assistant`/`tool` 以外的消息，所以 Epoch/Delta 节点和快照目前只有测试送得进导入。
 
 ---
 
@@ -606,6 +609,7 @@ CREATE TABLE files_spaces (
    - **前端**：新增 `web/src/shared/api/capabilitiesApi.ts` 与 `web/src/shared/stores/capabilitiesStore.ts` 启动时拉取 `GET /capabilities`；`ChatLayout.vue` 将 `showCloudSpace` 传给 `SidebarNavBar.vue`，关闭时隐藏“云空间”导航项且不挂载 `CloudSpaceSidebar`（若当前 `sidebarView === 'cloud-space'` 自动回退 `'conversations'`）。
    - 副作用红利：`compat/agents/groups.go` 已按 `s.Tools.Groups()` 自动推导 `/registry/tools`，不注册 `CloudTools` 后前端工具开关自动隐去 `s3`（“云端文件”），零额外代码。
 2. **跨部署云空间身份（`A -> Desktop -> B`）**：
+   - 同步本身尚无入口（见 4.3 第 3 小节）。同一部署里 `Available` 由启动配置定、`SpaceID` 每个用户一旦生成就不变，所以下面几种切换今天碰不到；这里写的是 Reconciler 收到跨部署同步来的日志后的反应，由 `run/domain/loop` 的 `TestCloudSpaceCrossDeploymentTransitions` 覆盖。
    - `EnvState.CloudSpace` 记录 `{Available, SpaceID, LastSpaceID}`：
      - 首次在云端 A：`Available=true, SpaceID=A, LastSpaceID=A` -> 初始 EnvState 输出 `files://` 用法指南。
      - 同步到离线桌面：`Available=false, SpaceID=""`（保留 `LastSpaceID=A`！）-> Delta 禁用 `CloudTools` 并声明云空间当前不可用、历史 `files://` 路径无法读取。
@@ -618,7 +622,7 @@ CREATE TABLE files_spaces (
      - 拆出轻量目录扫描（仅 `ReadDir` + `Stat("SKILL.md")` -> 缓存命中 0 `ReadFile` 0 YAML 解析；不扫描 `scripts/references/assets` 资源子目录），资源子目录仅在 `ActivateSkill.Load` 与 `Get` 详情时按需列举。
 4. **桌面容器页隐藏**：
    - 直接消费 `GET /capabilities` 返回的 `sandboxes` 列表（`capabilitiesStore.sandboxes.length > 0`），不额外触发 `/v1/environment/default` 请求，也不依赖 `machineStore`：
-   - `useSidebarCapabilities.ts` 以 `showContainers = computed(() => capabilitiesStore.sandboxes.length > 0)`（加载前默认隐藏，避免桌面版首帧闪现容器图标！）控制 `SidebarNavBar.vue` 的“容器”入口及 `ChatLayout.vue` 的 `ContainerInspectorSidebar` 挂载；若 `sidebarView === 'containers'` 且 `!showContainers`，回退到 `'conversations'`。
+   - `useSidebarCapabilities.ts` 以 `showContainers = computed(() => capabilitiesStore.sandboxes.length > 0)`（首帧用上次按 API 源记下的答案，第一次访问才默认隐藏，避免桌面版首帧闪现容器图标；加载失败时，窗口重新获得焦点或恢复联网就重试）控制 `SidebarNavBar.vue` 的“容器”入口及 `ChatLayout.vue` 的 `ContainerInspectorSidebar` 挂载；若 `sidebarView === 'containers'` 且 `!showContainers`，回退到 `'conversations'`。
    - `SidebarNavBar.vue` 根据可见 `items` 动态计算 `activeIndex` 与移动端 `tabs`，桌面竖排滑块偏移与移动端底栏均保持对齐。
 5. **记忆上下文钉住统一（三形态管线齐备）**：
    - 在 `internal/inject/inject.go`（L0）将 `Instructor` 演进为 `EpochContributor`：

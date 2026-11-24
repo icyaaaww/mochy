@@ -90,6 +90,19 @@ func TestMatchAdmitKey(t *testing.T) {
 	r := admitted(t)
 	other := admitReq(KindUser)
 	other.RequestHash = []byte("h2")
+	dualReq := admitReq(KindUser)
+	dualReq.RequestHash, dualReq.SentHash = []byte("blob-a"), []byte("sent-a")
+	dualRec, err := Admit(dualReq, place, nil, convdomain.BranchStatus{Tree: "t1"}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyBlob := &Record{ID: "r-old", RequestHash: []byte("blob-a")}
+	flakyRetry := admitReq(KindUser)
+	flakyRetry.RequestHash, flakyRetry.SentHash = []byte("inline-a"), []byte("sent-a")
+	rollbackRetry := admitReq(KindUser)
+	rollbackRetry.RequestHash = []byte("blob-a")
+	otherDual := admitReq(KindUser)
+	otherDual.RequestHash, otherDual.SentHash = []byte("blob-b"), []byte("sent-b")
 	tests := []struct {
 		name     string
 		existing *Record
@@ -100,6 +113,10 @@ func TestMatchAdmitKey(t *testing.T) {
 		{"none", nil, admitReq(KindUser), nil, nil},
 		{"same hash replays", r, admitReq(KindUser), r, nil},
 		{"different hash", r, other, nil, ErrIdempotencyConflict},
+		{"legacy stored matches dual retry", legacyBlob, dualReq, legacyBlob, nil},
+		{"dual stored matches rollback single hash", &dualRec, rollbackRetry, &dualRec, nil},
+		{"dual stored matches flaky retry by sent hash", &dualRec, flakyRetry, &dualRec, nil},
+		{"dual stored rejects different image", &dualRec, otherDual, nil, ErrIdempotencyConflict},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

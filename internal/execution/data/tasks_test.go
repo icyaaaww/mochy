@@ -6,7 +6,9 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mochyai/mochy/internal/execution/app"
 	executiondata "github.com/mochyai/mochy/internal/execution/data"
@@ -23,7 +25,67 @@ func TestTaskViewMatrix(t *testing.T) {
 		t.Run("HoldsOnlyWhatWentToTheBackground", func(t *testing.T) { testTaskView(t, newRunFx(t, db)) })
 		t.Run("Keys", func(t *testing.T) { testTaskViewKeys(t, newRunFx(t, db)) })
 		t.Run("FailureReason", func(t *testing.T) { testTaskFailureReason(t, newRunFx(t, db)) })
+		t.Run("ListsBesideAnOpenWriter", func(t *testing.T) { testTaskListBesideWriter(t, newRunFx(t, db)) })
 	})
+}
+
+// The listing only reads, a sub-agent's rounds included, so it reads
+// beside a transaction that holds the writer instead of waiting for it.
+func testTaskListBesideWriter(t *testing.T, f *runFx) {
+	run := f.admit(f.row("o", "b", "k"))
+	bg := f.tool(run, "bg", "Shell", "c-bg")
+	f.setRoot(bg, `delivery = 'background', work_item = 'w-bg'`)
+	sub := f.delegate(run, "sub", "c-sub")
+	f.setRoot(sub.ID, `delivery = 'background'`)
+	// Append one completed round to sub's stream so streamReads.ReadRange runs
+	// on the read snapshot beside the open writer.
+	if err := f.db.InTx(t.Context(), func(ctx context.Context, tx store.Tx) error {
+		u := f.st.Bind(tx)
+		lease, err := f.hold(t, domain.FenceKeyOf(domain.KindRun, sub.Branch, sub.ID), u)
+		if err != nil {
+			return err
+		}
+		return u.Stream().Append(ctx, sub.ID, 0, lease, []domain.Chunk{
+			genStart(1, lease.Gen, 1),
+			data(2, lease.Gen, 1, `{"type":"TEXT_MESSAGE_END"}`),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	opened := sync.OnceFunc(func() { close(held) })
+	go func() {
+		done <- f.db.InTx(t.Context(), func(context.Context, store.Tx) error {
+			opened()
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-held:
+	case werr := <-done:
+		t.Fatalf("writer transaction failed before opening: %v", werr)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	got, err := f.svc.Tasks(ctx, kernel.Principal{Owner: run.Owner}, run.Tree)
+	close(release)
+	if werr := <-done; werr != nil {
+		t.Fatal(werr)
+	}
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Tasks beside an open writer = %+v, %v; want both tasks without waiting", got, err)
+	}
+	var subTask *app.TaskView
+	for i := range got {
+		if got[i].ID == sub.ID {
+			subTask = &got[i]
+		}
+	}
+	if subTask == nil || subTask.Rounds != 1 {
+		t.Fatalf("sub-agent task beside an open writer = %+v, want Rounds == 1", subTask)
+	}
 }
 
 // tool starts a foreground tool execution of run labelled with tool and call.

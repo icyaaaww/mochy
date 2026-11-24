@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -147,9 +148,45 @@ func TestContentMessageText(t *testing.T) {
 		if err != nil || string(m.Role) != role || m.Content != "a" || len(m.UserInputMultiContent) != 0 {
 			t.Fatalf("%s: %+v, %v", role, m, err)
 		}
+		sent, err := c.Sent()
+		if err != nil || !reflect.DeepEqual(sent, m) {
+			t.Fatalf("%s: sent %+v, %v, want the message", role, sent, err)
+		}
 	}
 	if len(f.puts) != 0 {
 		t.Fatalf("stored %v", f.puts)
+	}
+}
+
+// Sent is the message as the client sent it: each binary keeps its data
+// and MIME as given, a data URL or unpadded base64 included, where Message
+// stores it by key; text and s3_key parts are as Message has them.
+func TestContentSent(t *testing.T) {
+	c, err := parse("user", map[string]any{"type": "text", "text": "hello "}, bin("", "data:image/png;base64,aGVsbG8="),
+		bin("image/png", "aGk"), key("u/u1/images/uploaded/a.png", "IMAGE/PNG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := c.Sent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"text hello ", "image_url  data data:image/png;base64,aGVsbG8=", "image_url image/png data aGk",
+		"image_url image/png url " + msg.BlobURL("u/u1/images/uploaded/a.png")}
+	if m.Content != "" || len(m.UserInputMultiContent) != len(want) {
+		t.Fatalf("sent = %+v", m)
+	}
+	for i, p := range m.UserInputMultiContent {
+		got := string(p.Type) + " " + p.Text
+		switch {
+		case p.Image != nil && p.Image.Base64Data != nil:
+			got = string(p.Type) + " " + p.Image.MIMEType + " data " + *p.Image.Base64Data
+		case p.Image != nil && p.Image.URL != nil:
+			got = string(p.Type) + " " + p.Image.MIMEType + " url " + *p.Image.URL
+		}
+		if got != want[i] {
+			t.Errorf("part %d = %q, want %q", i, got, want[i])
+		}
 	}
 }
 

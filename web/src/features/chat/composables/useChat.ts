@@ -44,13 +44,15 @@ import { announceQuestion } from '@/features/chat/attentionNotification'
 import { normalizeApiError, isApiClientError } from '@/shared/api/errors'
 import { sleep } from '@/shared/api/request'
 import { MAX_RECONNECT_DELAY_MS } from './useConversationActivity'
-import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
+import {
+  readConversationListCache,
+  writeConversationListCache,
+} from '@/features/chat/conversationListCache'
 import { debounce } from '@/shared/lib/debounce'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
 import { lastTextPreview, previewMessage } from '@/features/chat/utils/conversationPreview'
 import type { ActivityRun, AgUiEvent, RunAgentInput } from '@/shared/types'
-import { parseRunStop, troubleFromStop } from '@/features/chat/utils/runStop'
-import { canContinueBranch } from '@/features/chat/utils/runContinuation'
+import { attachRunStop } from '@/features/chat/utils/runStop'
 import {
   createAgUiStreamHandler,
   type StreamHandler,
@@ -85,51 +87,6 @@ const isRetryableDrop = (error: unknown): boolean =>
 // `unreachable` failed in transport, a retry may succeed; `discarded` does not apply
 // (superseded, the entry deleted or refused), a retry changes nothing.
 type HistoryLoad = 'loaded' | 'unreachable' | 'discarded'
-
-// A failed run that stopped on its channels keeps its stopped line through a
-// reload, a cold start, another device: from the activity feed's stop, under
-// the branch's last reply, while the branch still ends where that run left it
-// (nothing newer is stored) and can go on from there. A line the page already
-// holds for it stays. Nothing of the run shown (it failed before any output):
-// a reply row of its own, as the live error had.
-const attachRunStop = (
-  list: Message[],
-  run: ActivityRun | undefined,
-  sessionId: string,
-  conversationId: string
-) => {
-  const stop = run?.status === 'failed' ? parseRunStop(run.stop) : undefined
-  if (!run || !stop || run.session_id !== sessionId || !canContinueBranch(list)) return
-  // As the server counts the run's last message: hidden turns aside (a notice is not one).
-  const stored = list.flatMap((m) =>
-    (!m.hidden || m.notice) && m.dbId !== undefined ? [m.dbId] : []
-  )
-  if (Math.max(0, ...stored) !== run.final_message_id) return
-  let lastUser = -1
-  list.forEach((m, i) => m.role === 'user' && !m.hidden && (lastUser = i))
-  const tail = list.findLast((m) => !m.hidden)
-  const target = tail?.role === 'assistant' && !tail.superseded ? tail : undefined
-  if (target?.trouble?.state === 'stopped') return
-  for (const m of list.slice(lastUser + 1)) if (m !== target && m.trouble) m.trouble = undefined
-  const trouble = troubleFromStop(stop, Date.now())
-  if (target) {
-    target.trouble = trouble
-    return
-  }
-  list.push({
-    id: `run-stop-${run.run_id}`,
-    conversationId,
-    sessionId,
-    role: 'assistant',
-    content: '',
-    timestamp: trouble.attempts[0]?.at ?? Date.now(),
-    status: 'error',
-    errorText: stop.error,
-    runError: { sessionId, settled: true },
-    model: list.findLast((m) => m.model)?.model,
-    trouble,
-  })
-}
 
 const runPhase = (stepName: string, active: boolean): LocalRunTiming['phase'] =>
   active && stepName === 'context_compaction' ? 'compacting' : undefined
@@ -488,24 +445,11 @@ const currentUser: User = {
   avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=Felix',
 }
 
-// Stale-while-revalidate cache for the conversation list. Bump when the persisted
-// Conversation shape changes so older entries are discarded instead of seeding
-// partial objects. Only real backend sessions are cached — demo/local-draft convos
-// are never persisted (they are recreated/transient on every load).
-// v3: entries are branches (id = session id, with treeId), no longer trees.
-const CONVERSATION_CACHE_VERSION = 3
-
-const persistableConversations = (list: Conversation[]): Conversation[] =>
-  list.filter(
-    (c) => !c.id.startsWith('local_') && !LOCAL_DEMO_CONVERSATIONS.some((d) => d.id === c.id)
-  )
-
 // Seed the list from the last-known backend sessions so a cold start renders the
 // real list instantly instead of flashing empty until the network responds.
 const seedConversationsFromCache = (): Conversation[] => {
-  const cached = readJsonCache<Conversation[]>('conversationList', CONVERSATION_CACHE_VERSION)
-  if (!cached) return []
-  return [...cached, ...createLocalDemoConversations()]
+  const cached = readConversationListCache()
+  return cached ? [...cached, ...createLocalDemoConversations()] : []
 }
 
 export function useChat() {
@@ -522,9 +466,11 @@ export function useChat() {
   const actorName = (actor: Pick<Message, 'mode' | 'agent' | 'agent_name' | 'model'>) =>
     runActorName(actor, agentStore.agents, modelCatalogStore.models)
   const mapAnchors = chatStore.continuationAnchors
-  // A map can show a historical path, and the branch it is on, while the
-  // authoritative message list keeps receiving a background stream.
+  // A map can show a historical path, and the branch it is on, over an entry's
+  // own message list without mutating its canonical session or instructions hash.
   const messageViews = reactive<Record<string, { messages: Message[]; sessionId: string }>>({})
+  const needsHistoryReload = new Set<string>()
+  let selectVersion = 0
   const {
     conversations,
     activities,
@@ -567,7 +513,7 @@ export function useChat() {
   // Mirror every backend-session change back to the cache so the next load starts warm.
   // Debounced + deep so all mutations (title/lastMessage/reorder) funnel through one place.
   const persistConversations = debounce((next: Conversation[]) => {
-    writeJsonCache('conversationList', persistableConversations(next), CONVERSATION_CACHE_VERSION)
+    writeConversationListCache(next)
   }, 300)
   watch(conversations, persistConversations, { deep: true })
   // Cancel any queued write on teardown so a logout (which clears the cache) can't be
@@ -617,14 +563,11 @@ export function useChat() {
     await deleteSession(id)
     cancelResume(id)
     delete messageViews[id]
+    needsHistoryReload.delete(id)
     chatStore.removeConversation(id)
     // Persist immediately so a reload cannot resurrect the deleted row from cache.
     persistConversations.cancel()
-    writeJsonCache(
-      'conversationList',
-      persistableConversations(conversations.value),
-      CONVERSATION_CACHE_VERSION
-    )
+    writeConversationListCache(conversations.value)
   }
 
   // 从后端加载条目列表：一次 activity 快照，按树带出全部条目。它与 activity feed 走同一条
@@ -746,6 +689,7 @@ export function useChat() {
     try {
       const response = await fetchSessionMessages(sessionId)
       if (!isCurrent()) return 'discarded'
+      needsHistoryReload.delete(conversationId)
       if (response.tree_id) {
         chatStore.recordBranchTree(conversationId, response.tree_id)
         if (sessionId !== conversationId) chatStore.recordBranchTree(sessionId, response.tree_id)
@@ -813,12 +757,17 @@ export function useChat() {
         // The entry itself was deleted elsewhere: drop it as a delete here does. The open
         // one goes back to the list. (Only its own branch: a historical node's branch can
         // be deleted on its own.)
+        delete messageViews[conversationId]
+        needsHistoryReload.delete(conversationId)
         chatStore.removeConversation(conversationId)
       } else {
         // Keep what is displayed: a failed refresh must not blank the conversation.
         messages.value[conversationId] ??= []
       }
-      return isRetryableDrop(error) ? 'unreachable' : 'discarded'
+      const retryable = isRetryableDrop(error)
+      if (retryable) needsHistoryReload.add(conversationId)
+      else needsHistoryReload.delete(conversationId)
+      return retryable ? 'unreachable' : 'discarded'
     } finally {
       if (hydrating) countHistoryLoad(conversationId, -1)
     }
@@ -1210,23 +1159,20 @@ export function useChat() {
   }
 
   // An entry left while it shows a historical node of the map shows its own branch
-  // again when it is next opened.
+  // again when it is next opened, keeping its canonical messages and hash intact.
   const leaveNode = (id: string) => {
     // A provisional entry's anchor is where it branches, not a node it shows.
     if (!mapAnchors.has(id) || isEphemeralConversationId(id)) return
     mapAnchors.delete(id)
     delete messageViews[id]
-    const conv = conversations.value.find((c) => c.id === id)
-    if (conv && conv.sessionId !== id) {
-      conv.sessionId = id
-      delete messages.value[id]
-    }
+    if (!chatStore.isConversationStreaming(id)) needsHistoryReload.add(id)
   }
 
   // Selecting an entry that streams here reuses its stream and displayed messages;
   // other entries keep streaming. A branch reached from another entry (`fromId`: a
   // branch switch) opens the entry the server resolves it to.
   const selectConversation = async (requested: string, fromId?: string) => {
+    const selection = ++selectVersion
     let id = requested
     if (fromId) {
       try {
@@ -1235,32 +1181,34 @@ export function useChat() {
         console.warn(`Failed to open conversation ${requested}:`, error)
         return
       }
-      // The user moved on while the entry was being resolved.
-      if (activeConversationId.value !== fromId) return
+      // The user moved on or chose a newer map node while the entry was being resolved.
+      if (selection !== selectVersion || activeConversationId.value !== fromId) return
       ensureEntry(id, fromId)
     }
     if (deletedConversationIds.has(id)) return
-    const left = activeConversationId.value
-    if (left && left !== id) leaveNode(left)
-    else if (left === id && messageViews[id]) {
-      delete messageViews[id]
-      mapAnchors.delete(id)
-    }
+    // Only the shown entry gets a map node, so another with one was left without a selection
+    // (the list, a new chat); each, like the one shown, gives way to its own branch now.
+    for (const anchored of [...mapAnchors.keys()]) leaveNode(anchored)
     activeConversationId.value = id
     if (isEphemeralConversationId(id)) return
     // Switching back to an entry already in memory must make it the disk snapshot
-    // too; it will not fetch history again.
+    // too; it will not fetch history again unless a reload is pending.
     const displayed = messages.value[id]
-    if (displayed) {
+    if (displayed && !needsHistoryReload.has(id)) {
       const conv = conversations.value.find((c) => c.id === id)
       writeLastConversationMessages(id, conv?.sessionId || id, displayed)
     }
     if (!chatStore.isConversationStreaming(id)) {
-      if (!messages.value[id]) {
+      if (!messages.value[id] || needsHistoryReload.has(id)) {
         // A cold start shows the last loaded history while it reloads.
-        const conv = conversations.value.find((c) => c.id === id)
-        const cached = readLastConversationMessages(id, conv?.sessionId || id)
-        if (cached) messages.value[id] = cached
+        if (!messages.value[id]) {
+          const conv = conversations.value.find((c) => c.id === id)
+          const cached = readLastConversationMessages(id, conv?.sessionId || id)
+          if (cached) {
+            messages.value[id] = cached
+            needsHistoryReload.add(id)
+          }
+        }
         const load = await loadSessionMessages(id, { force: true })
         if (load !== 'loaded' || activeConversationId.value !== id) return
         // A run is probed only while it may be going: an entry the activity feed knows
@@ -1307,7 +1255,12 @@ export function useChat() {
         const activity = chatStore.activities[id]
         const run = activity?.latest_run
         if (!run || chatStore.isConversationStreaming(id)) continue
-        if (!activity.running && runSignature(id, run) === activitySignature) continue
+        if (
+          !activity.running &&
+          runSignature(id, run) === activitySignature &&
+          !needsHistoryReload.has(id)
+        )
+          continue
         const conv = conversations.value.find((c) => c.id === id)
         if (conv?.sessionId && conv.sessionId !== run.session_id && messages.value[id]?.length)
           continue
@@ -1365,8 +1318,15 @@ export function useChat() {
     // A plain turn the server refuses because the branch is running (another tab, a
     // wake): it joins that run's inbox instead, as a send seen running here does.
     whenBusy?: () => Promise<void>
+    // runInput fields still being read; the request goes out with them merged in. The
+    // entry already runs meanwhile, so a stop or a newer stream ends the wait; nothing
+    // reached the server yet, so there is no admission to cancel.
+    lateInput?: Promise<Pick<RunAgentInput, 'machineId'>>
+    // Runs when aborted before streamChatMessage dispatches (e.g. stopped during lateInput).
+    onPreDispatchAbort?: () => void
   }) => {
-    const { conversationId, aiMessageId, anchorUserMsgId, runInput, model, agent, titleSeed } = opts
+    const { conversationId, aiMessageId, anchorUserMsgId, model, agent, titleSeed } = opts
+    let { runInput } = opts
 
     const replaced = chatStore.streamSignal(conversationId)
     if (replaced) detachedStreams.add(replaced)
@@ -1378,7 +1338,6 @@ export function useChat() {
     const admission: PendingAdmission | undefined = runInput.runId
       ? { runId: runInput.runId, controller: abortController }
       : undefined
-    if (admission) pendingAdmissions.set(streamRequestId, admission)
     const finalizeStreamRequest = () => {
       chatStore.completeStreamingRequest(streamRequestId)
     }
@@ -1526,7 +1485,27 @@ export function useChat() {
       await loadSessionMessages(streamConversationId, { force: true, sessionId })
     }
 
+    let dispatched = false
     try {
+      if (opts.lateInput) {
+        const { signal } = abortController
+        let onAbort: (() => void) | undefined
+        const aborted = new Promise<never>((_, reject) => {
+          onAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'))
+          if (signal.aborted) {
+            onAbort()
+            return
+          }
+          signal.addEventListener('abort', onAbort, { once: true })
+        })
+        try {
+          runInput = { ...runInput, ...(await Promise.race([opts.lateInput, aborted])) }
+        } finally {
+          if (onAbort) signal.removeEventListener('abort', onAbort)
+        }
+      }
+      dispatched = true
+      if (admission) pendingAdmissions.set(streamRequestId, admission)
       // 使用流式 API
       await streamChatMessage(
         runInput,
@@ -1626,6 +1605,11 @@ export function useChat() {
       }
 
       if (isAbortLikeError(error) && detachedStreams.has(abortController.signal)) return
+      if (isAbortLikeError(error) && !dispatched) {
+        opts.onPreDispatchAbort?.()
+        finalizeStreamRequest()
+        return
+      }
 
       console.error('Error sending message:', error)
 
@@ -1718,22 +1702,16 @@ export function useChat() {
     activeConversationId.value = id
     return id
   }
-  // A node on the map shows its path here; the next run continues from it as a new
-  // branch (openBranch). The entry's own branch shows again once that run starts.
+  // A node on the map shows its path as a view over the entry without mutating
+  // its canonical branch or instructions hash; the next run continues from it as
+  // a new branch (openBranch).
   const selectMapTarget = (conversationId: string, target: ConversationTreeTarget) => {
     const conv = conversations.value.find((c) => c.id === conversationId)
     if (!conv) return
+    selectVersion++
     const path = target.messages.map((message) => ({ ...message }))
     mapAnchors.set(conversationId, target.anchor ?? null)
-    // A running entry keeps its stream; the map's path is a view over it.
-    if (chatStore.isConversationRunning(conversationId)) {
-      messageViews[conversationId] = { messages: path, sessionId: target.sessionId }
-      return
-    }
-    delete messageViews[conversationId]
-    conv.sessionId = target.sessionId
-    messages.value[conversationId] = path
-    chatStore.setInstructionsHash(conversationId, undefined)
+    messageViews[conversationId] = { messages: path, sessionId: target.sessionId }
   }
 
   /** What an entry shows: the map's historical view over it, else its messages. */
@@ -1819,15 +1797,15 @@ export function useChat() {
 
     // 更新会话最后一条消息
     const convIndex = conversations.value.findIndex((c) => c.id === conversationId)
-    if (convIndex !== -1) {
-      const conv = conversations.value[convIndex]
-      if (conv) {
-        conv.lastMessage = previewMessage(newMessage)
-        conv.updatedAt = Date.now()
-        // 移到顶部
-        conversations.value.splice(convIndex, 1)
-        conversations.value.unshift(conv)
-      }
+    const conv = convIndex !== -1 ? conversations.value[convIndex] : undefined
+    const previousLastMessage = conv?.lastMessage
+    const previousUpdatedAt = conv?.updatedAt
+    if (conv) {
+      conv.lastMessage = previewMessage(newMessage)
+      conv.updatedAt = Date.now()
+      // 移到顶部
+      conversations.value.splice(convIndex, 1)
+      conversations.value.unshift(conv)
     }
 
     // 用户消息保持 'sending'：从"发出"到"后端回传首个 SSE 事件"这段(Phase A，消息在路上 /
@@ -1837,15 +1815,17 @@ export function useChat() {
     const runInputContent = buildRunInputContent(normalizedText, safeAttachments)
 
     const unbacked = isUnbacked(conversationId)
-    const waitDefault = unbacked ? machineMountHooks()?.ensureDefaultLoaded?.() : undefined
-    if (waitDefault) await waitDefault
+    // A new conversation starts on the owner's default machine; a read of it still in
+    // flight is waited for inside the run, so a fast first send still mounts it.
+    const defaultRead = unbacked ? machineMountHooks()?.ensureDefaultLoaded?.() : undefined
+    const mount = () => withMachineMount(source, unbacked)
     const branch = runBranch(conversationId)
     const runInput: RunAgentInput = {
       // A branch run names the branch it was made from; the server opens the new one.
       threadId: unbacked ? undefined : branch.tree,
       sessionId: unbacked ? undefined : branch.session,
       runId: newRunId(),
-      ...withMachineMount(source, unbacked),
+      ...(defaultRead ? {} : mount()),
       ...branchParams,
       messages: [
         {
@@ -1863,11 +1843,28 @@ export function useChat() {
         mode,
       }),
     }
-
     await executeStream({
       conversationId,
       anchorUserMsgId: newMessage.id,
       runInput,
+      lateInput: defaultRead?.then(mount),
+      onPreDispatchAbort: () => {
+        const list = messages.value[conversationId]
+        const idx = list?.findIndex((m) => m.id === newMessage.id) ?? -1
+        if (idx >= 0) list?.splice(idx, 1)
+        const currentConv = conversations.value.find((c) => c.id === conversationId)
+        if (currentConv && currentConv.lastMessage?.id === newMessage.id) {
+          currentConv.lastMessage = list
+            ? (lastTextPreview(list) ?? previousLastMessage)
+            : previousLastMessage
+          if (previousUpdatedAt !== undefined) currentConv.updatedAt = previousUpdatedAt
+        }
+        chatStore.restoreToComposer(
+          conversationId,
+          text,
+          attachmentCopies.length > 0 ? attachmentCopies : undefined
+        )
+      },
       model,
       agent,
       titleSeed: normalizedText,

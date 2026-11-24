@@ -172,7 +172,7 @@ func (h *handler) newTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.admission.AdmitRun(r.Context(), p, app.AdmitRunInput{
-		Target: domain.NewTree(), Key: in.Key, Message: in.Message,
+		Target: domain.NewTree(), Key: in.Key, Message: in.Message, Sent: in.Sent,
 		ClientID: in.ClientID, Agent: in.Agent, Mount: in.Mount,
 	})
 	h.respondAdmit(w, r, p, in.Key, out, err)
@@ -200,7 +200,7 @@ func (h *handler) fork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.admission.AdmitRun(r.Context(), p, app.AdmitRunInput{
-		Target: target, Key: in.Key, Message: in.Message,
+		Target: target, Key: in.Key, Message: in.Message, Sent: in.Sent,
 		ClientID: in.ClientID, Agent: in.Agent, Mount: in.Mount,
 	})
 	h.respondAdmit(w, r, p, in.Key, out, err)
@@ -270,10 +270,10 @@ func (h *handler) buildSendInput(ctx context.Context, owner kernel.OwnerID, b *p
 		return app.SendInput{}, err
 	}
 	in := app.SendInput{Key: key, ClientID: b.ClientID, Mount: trimmedMachine(b.Mount)}
-	if err := json.Unmarshal(raw, &in.Message); err != nil {
+	if err := json.Unmarshal(raw, &in.Sent); err != nil {
 		return app.SendInput{}, fmt.Errorf("%w: message: %v", errBadRequest, err)
 	}
-	if err := h.storeImages(ctx, owner, in.Message); err != nil {
+	if in.Message, err = h.storeImages(ctx, owner, in.Sent); err != nil {
 		return app.SendInput{}, err
 	}
 	in.Agent, err = h.prepareAgent(ctx, owner, b.Agent)

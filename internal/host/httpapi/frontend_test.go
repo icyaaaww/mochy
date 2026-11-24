@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/mochyai/mochy/internal/identity"
+	"github.com/mochyai/mochy/internal/identity/local"
 )
 
 // granting is a provider implementing identity.BrowserGrant; it grants a
@@ -123,6 +126,66 @@ func TestLaunchRouteGrantsAndRedirects(t *testing.T) {
 			t.Fatalf("auth GET /api/launch without BrowserGrant = %d, want 404", rec.Code)
 		}
 	})
+}
+
+// A window's page load, which the web view and browsers mark Sec-Fetch-Site
+// none and keep so through the redirect, follows /api/launch to / and is
+// served the page on the cookie it was just granted, from a provider that
+// requires tickets. Without a valid cookie or an unused ticket the page is
+// refused.
+func TestLaunchRedirectServesPageToAppNavigation(t *testing.T) {
+	p := local.New()
+	p.RequireTickets()
+	srv := httptest.NewServer(apiEnv{idp: p, frontend: site}.handler(nil))
+	defer srv.Close()
+	navigate := func(t *testing.T, c *http.Client, path string, cookie *http.Cookie) (*http.Response, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Sec-Fetch-Site", "none")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, string(body)
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := p.Ticket()
+	launch := "/api/launch?" + local.TicketParam + "=" + ticket
+	resp, body := navigate(t, &http.Client{Jar: jar}, launch, nil)
+	if resp.StatusCode != http.StatusOK || resp.Request.URL.Path != "/" || body != "<html>app</html>" {
+		t.Fatalf("launch then / = %d at %s %q, want 200 at / with the page", resp.StatusCode, resp.Request.URL.Path, body)
+	}
+
+	wrong := &http.Cookie{Name: local.CookieName, Value: local.New().LaunchToken().Reveal()}
+	for _, tc := range []struct {
+		name, path string
+		cookie     *http.Cookie
+	}{
+		{"no cookie", "/", nil},
+		{"wrong cookie", "/", wrong},
+		{"spent ticket", launch, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if resp, _ := navigate(t, srv.Client(), tc.path, tc.cookie); resp.StatusCode != http.StatusForbidden || len(resp.Cookies()) != 0 {
+				t.Fatalf("GET %s = %d cookies %v, want 403 and none", tc.path, resp.StatusCode, resp.Cookies())
+			}
+		})
+	}
 }
 
 // An open /api stream request sees its ctx cancelled with cause

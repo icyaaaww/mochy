@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -276,7 +277,7 @@ func TestListMachines(t *testing.T) {
 	if _, err := r.do(laptop); err != nil {
 		t.Fatal(err)
 	}
-	l := NewListMachines(r.status, Repos{Branches: r.branches})
+	l := NewListMachines(r.status, r.repos(), r.machines, SandboxPlan{})
 	got, err := l.Do(context.Background(), me, root)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("list = %+v, %v", got, err)
@@ -299,5 +300,112 @@ func TestListMachines(t *testing.T) {
 	}
 	if r.branches.saves != saves || r.branches.snap(t, root).Focus.Machine != laptop {
 		t.Fatal("reading changed the branch")
+	}
+}
+
+// ListMachines tells which machines use_environment switches to without
+// asking: the mounted one and the owner's default machine, as this
+// deployment picks it. Listed or got, a machine marked Unasked is switched
+// to without an approval, and one not marked is asked for.
+func TestListMachinesMarksTheSwitchesThatDoNotAsk(t *testing.T) {
+	none, m2 := kernel.MachineID(""), kernel.MachineID("m2")
+	for _, tc := range []struct {
+		name    string
+		sandbox bool
+		only    bool              // m1 is o1's only machine
+		def     *kernel.MachineID // nil while never chosen
+		mount   kernel.MachineID
+		want    map[kernel.MachineID]bool
+	}{
+		{name: "default chosen", def: &m2, want: map[kernel.MachineID]bool{laptop: false, m2: true}},
+		{name: "choice of none", def: &none, want: map[kernel.MachineID]bool{laptop: false, m2: false}},
+		{name: "mounted", def: &m2, mount: laptop, want: map[kernel.MachineID]bool{laptop: true, m2: true}},
+		{name: "only machine", only: true, want: map[kernel.MachineID]bool{laptop: true}},
+		{name: "only machine with a sandbox", sandbox: true, only: true, want: map[kernel.MachineID]bool{laptop: false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			rig := func() (*useRig, *ListMachines) {
+				r := newUseRig(t)
+				if tc.only {
+					delete(r.machines, m2)
+					delete(r.status, m2)
+				}
+				if tc.def != nil {
+					r.defaults[owner] = *tc.def
+				}
+				if tc.mount != "" {
+					mountPaths["session panel"](t, r.harness, root, tc.mount)
+				}
+				plan := SandboxPlan{}
+				if tc.sandbox {
+					plan.Provider = "docker"
+				}
+				r.use = NewUseMachine(r.status, r.repos(), r.machines, plan, r.calls, r.apply, r.clock)
+				return r, NewListMachines(r.status, r.repos(), r.machines, plan)
+			}
+			_, l := rig()
+			listed, err := l.Do(ctx, me, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[kernel.MachineID]bool{}
+			for _, v := range listed {
+				got[v.Status.ID] = v.Unasked
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Fatalf("listed Unasked = %v; want %v", got, tc.want)
+			}
+			for m, want := range tc.want {
+				r, l := rig()
+				if v, err := l.Get(ctx, me, root, m); err != nil || v.Unasked != want {
+					t.Fatalf("get %s = %+v, %v; want Unasked %v", m, v, err, want)
+				}
+				if out, err := r.do(m); err != nil || (out.Ask == nil) != want {
+					t.Fatalf("use %s = %+v, %v; want asked %v", m, out, err, !want)
+				}
+			}
+		})
+	}
+}
+
+type failOwnedMachines struct{ Machines }
+
+func (failOwnedMachines) OwnedMachines(context.Context, kernel.OwnerID) ([]*machinedomain.Machine, error) {
+	return nil, errors.New("unexpected OwnedMachines read")
+}
+
+// ListMachines.Do derives the effective default machine from the status
+// snapshot it already fetched, without a second OwnedMachines read that could
+// see a different snapshot (for instance, a machine revoked in between).
+func TestListMachinesUsesSingleStatusSnapshotForDefault(t *testing.T) {
+	r := newUseRig(t)
+	l := NewListMachines(r.status, r.repos(), failOwnedMachines{r.machines}, SandboxPlan{})
+	listed, err := l.Do(context.Background(), me, root)
+	if err != nil {
+		t.Fatalf("Do failed: %v", err)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("listed = %d machines, want 2", len(listed))
+	}
+	for _, v := range listed {
+		if v.Unasked {
+			t.Fatalf("two machines with no default should both ask, got %+v", listed)
+		}
+	}
+
+	// Host origin on StatusView is still recognized as the implicit default.
+	hostView := r.status[laptop]
+	hostView.Origin = machinedomain.OriginLocal
+	r.status[laptop] = hostView
+	listed, err = l.Do(context.Background(), me, root)
+	if err != nil {
+		t.Fatalf("Do with local host failed: %v", err)
+	}
+	for _, v := range listed {
+		want := v.Status.ID == laptop
+		if v.Unasked != want {
+			t.Fatalf("machine %s Unasked = %v, want %v", v.Status.ID, v.Unasked, want)
+		}
 	}
 }

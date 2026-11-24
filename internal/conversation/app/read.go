@@ -12,7 +12,10 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
-const defaultPage = 100
+const (
+	defaultPage         = 100
+	maxInstructionsPage = 800
+)
 
 // GetTreeMap returns the branch structure of an owner's tree.
 type GetTreeMap struct {
@@ -135,12 +138,14 @@ func (c *HistoryCursor) Read(ctx context.Context, limit int) ([]wire.PathEntry, 
 
 // InstructionsHash resolves the active Epoch/Delta instructions digest starting
 // from the already-read newest page and continuing backwards through c only
-// when newestPage holds no ContextEpoch.
+// when newestPage holds no ContextEpoch. The pages read double in size from
+// one default page up to maxInstructionsPage, bounding both total reads and
+// peak per-batch memory.
 func (c *HistoryCursor) InstructionsHash(ctx context.Context, newestPage []wire.PathEntry, hasMore bool) (string, error) {
 	var scan domain.InstructionsHashScan
 	scanPage := func(entries []wire.PathEntry) bool {
-		for i := len(entries) - 1; i >= 0; i-- {
-			if n, ok := entries[i].Entry.(wire.Node); ok && scan.Step(n) {
+		for _, e := range slices.Backward(entries) {
+			if n, ok := e.Entry.(wire.Node); ok && scan.Step(n) {
 				return true
 			}
 		}
@@ -149,8 +154,8 @@ func (c *HistoryCursor) InstructionsHash(ctx context.Context, newestPage []wire.
 	if scanPage(newestPage) {
 		return scan.Hash(), nil
 	}
-	for hasMore {
-		page, next, err := c.Read(ctx, defaultPage)
+	for size := defaultPage; hasMore; size = min(size*2, maxInstructionsPage) {
+		page, next, err := c.Read(ctx, size)
 		if err != nil {
 			return "", err
 		}

@@ -67,9 +67,12 @@ export const useMachineStore = defineStore('machines', () => {
   const loaded = ref(false)
   const error = ref('')
   // Whether other computers can pair here, and this server's own host as
-  // the devices page shows it, read-only; until read, pairing as before.
-  const pairing = ref(true)
+  // the devices page shows it, read-only; null until the server says (a
+  // failed read says nothing). A failed read keeps its own message, so
+  // the device list cannot clear it while pairing stays unknown.
+  const pairing = ref<boolean | null>(null)
   const host = ref<UserMachine | null>(null)
+  const hostError = ref('')
 
   const pairPreview = ref<PairPreview | null>(null)
   // Set when the preview came from a link; confirm then sends it instead of the code.
@@ -117,13 +120,18 @@ export const useMachineStore = defineStore('machines', () => {
     }
   }
 
+  let hostVersion = 0
   const loadHost = async () => {
+    const version = ++hostVersion
     try {
       const here = await fetchHostMachine()
+      if (version !== hostVersion) return
       pairing.value = here.pairing
       host.value = here.host
+      hostError.value = ''
     } catch (e) {
-      error.value = actionErrorMessage(e, '本机信息加载失败')
+      if (version !== hostVersion) return
+      hostError.value = actionErrorMessage(e, '本机信息加载失败')
     }
   }
 
@@ -395,6 +403,7 @@ export const useMachineStore = defineStore('machines', () => {
     error,
     pairing,
     host,
+    hostError,
     loadHost,
     pairPreview,
     pairViaLink,

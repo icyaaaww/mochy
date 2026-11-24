@@ -54,7 +54,7 @@ type ToolCatalog interface {
 // agent/app.LiveCatalog.
 type LiveCatalog interface {
 	ListPresetsAt(sn store.Snapshot, owner kernel.OwnerID) ([]wire.PresetSummary, error)
-	ListSkills(ctx context.Context, owner kernel.OwnerID, allowlist []string) ([]wire.SkillSummary, error)
+	ListSkills(ctx context.Context, owner kernel.OwnerID, allowlist []string) (resolved []wire.SkillSummary, unresolved []string, err error)
 	LoadSkills(ctx context.Context, owner kernel.OwnerID, allowlist, names []string) ([]agentapp.LoadedSkill, error)
 }
 

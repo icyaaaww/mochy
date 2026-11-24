@@ -526,7 +526,8 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
   const showTrouble = (next: RunTrouble, on?: Message) => {
     const list = getList() ?? []
     const msg = on ?? troubleTarget()
-    trouble = placeTrouble(next, !!msg && !messageShowsContent(msg))
+    const earlier = msg && msg === lineRow() ? trouble : undefined
+    trouble = placeTrouble(next, !!msg && !messageShowsContent(msg), earlier)
     for (const m of list) if (m !== msg && m.trouble) m.trouble = undefined
     if (msg) msg.trouble = trouble
     troubleRow = msg ?? undefined
@@ -615,7 +616,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     if (!streamConnected) setStreamConnected(true)
     switch (event.type) {
       case 'RUN_STARTED': {
-        replyRun = event.runId
+        replyRun = event.execId || event.runId
         if (event.model) state.streamModel = event.model
         if (event.mode) state.streamMode = event.mode
         if (event.mode || event.agentId) state.streamAgent = event.agentId

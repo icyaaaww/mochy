@@ -3,11 +3,14 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentChatCard from './AgentChatCard.vue'
-import type { Conversation } from '@/features/chat/types'
+import type { Conversation, Message } from '@/features/chat/types'
 import type { SessionMessagesResponse, TreeActivity } from '@/shared/types'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { fetchConversationTree } from '@/features/chat/api/chatApi'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
+import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
+import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/features/chat', () => ({
@@ -274,5 +277,209 @@ describe('AgentChatCard conversation map sync', () => {
     expect(map.props('activeMessageId')).toBe('live:child:run-1')
     store.messages.child = [user, { ...streaming, status: 'sent' }]
     expect(liveText('child')).toBeUndefined()
+  })
+
+  it('points at the placeholder while a reply streams after a reload, in one bubble with history', async () => {
+    const store = useChatStore()
+    store.applyActivities({ child: activity(1, true) })
+    store.setConversations([{ ...conversation, sessionId: 'child' }])
+    useModelCatalogStore().models = [
+      {
+        id: 'sonnet',
+        catalogId: 'mdl_1',
+        name: 'Sonnet',
+        description: '',
+        providerPriorityEnabled: false,
+        thinkingLevels: null,
+        officialThinkingLevels: null,
+        position: 0,
+        createdAt: '2026-10-21T00:00:00Z',
+        updatedAt: '2026-10-21T00:00:00Z',
+      },
+    ]
+    usePreferenceStore().mergeToolCalls = true
+    // History names the run's model by catalog id; the reply streamed since the reload, by key.
+    const rows = [
+      nativeRow({
+        no: 1,
+        role: 'user',
+        text: '继续',
+        branch_id: 'child',
+        created_at: '2026-10-21T00:00:00Z',
+      }),
+      nativeRow({
+        no: 2,
+        parent_no: 1,
+        id: 'reply-1',
+        role: 'assistant',
+        branch_id: 'child',
+        created_at: '2026-10-21T00:00:01Z',
+        origin: { model: 'mdl_1', run: 'run-1' },
+        parts: [{ t: 'tool_call', call: 'c1', name: 'Bash', args: '{}' }],
+      }),
+    ]
+    const history = mapSessionMessages(rows, 'child')
+    const streaming: Message = {
+      id: 'stream-1',
+      conversationId: 'child',
+      role: 'assistant',
+      content: '正在写的回复',
+      timestamp: Date.parse('2026-10-21T00:00:02Z'),
+      status: 'streaming',
+      model: 'sonnet',
+      speakerModel: 'sonnet',
+      replyRun: 'run-1',
+    }
+    fetchTree.mockResolvedValue({ messages: rows })
+    const w = setup({ isRunning: true, messages: [...history, streaming] })
+    await toggle(w).trigger('click')
+    await flush()
+    expect(w.findComponent(MapStub).props('activeMessageId')).toBe('live:child:run-1')
+  })
+
+  it('points at the placeholder when a merged tool and streaming reply share the same speaker model form', async () => {
+    const store = useChatStore()
+    store.applyActivities({ child: activity(1, true) })
+    store.setConversations([{ ...conversation, sessionId: 'child' }])
+    usePreferenceStore().mergeToolCalls = true
+    const rows = [
+      nativeRow({
+        no: 1,
+        role: 'user',
+        text: '继续',
+        branch_id: 'child',
+        created_at: '2026-10-21T00:00:00Z',
+      }),
+      nativeRow({
+        no: 2,
+        parent_no: 1,
+        id: 'reply-1',
+        role: 'assistant',
+        branch_id: 'child',
+        created_at: '2026-10-21T00:00:01Z',
+        origin: { model: 'sonnet', run: 'run-1' },
+        parts: [{ t: 'tool_call', call: 'c1', name: 'Bash', args: '{}' }],
+      }),
+    ]
+    const history = mapSessionMessages(rows, 'child')
+    const streaming: Message = {
+      id: 'stream-1',
+      conversationId: 'child',
+      role: 'assistant',
+      content: '正在写的回复',
+      timestamp: Date.parse('2026-10-21T00:00:02Z'),
+      status: 'streaming',
+      model: 'sonnet',
+      speakerModel: 'sonnet',
+      replyRun: 'run-1',
+    }
+    fetchTree.mockResolvedValue({ messages: rows })
+    const w = setup({ isRunning: true, messages: [...history, streaming] })
+    await toggle(w).trigger('click')
+    await flush()
+    expect(w.findComponent(MapStub).props('activeMessageId')).toBe('live:child:run-1')
+  })
+
+  it('resolves the merged map node immediately after a post-reload run finishes before history reconciliation', async () => {
+    const store = useChatStore()
+    store.applyActivities({ child: activity(1, true) })
+    store.setConversations([{ ...conversation, sessionId: 'child' }])
+    useModelCatalogStore().models = [
+      {
+        id: 'sonnet',
+        catalogId: 'mdl_1',
+        name: 'Sonnet',
+        description: '',
+        providerPriorityEnabled: false,
+        thinkingLevels: null,
+        officialThinkingLevels: null,
+        position: 0,
+        createdAt: '2026-10-21T00:00:00Z',
+        updatedAt: '2026-10-21T00:00:00Z',
+      },
+    ]
+    usePreferenceStore().mergeToolCalls = true
+    const rowsRunning = [
+      nativeRow({
+        no: 1,
+        role: 'user',
+        text: '继续',
+        branch_id: 'child',
+        created_at: '2026-10-21T00:00:00Z',
+      }),
+      nativeRow({
+        no: 2,
+        parent_no: 1,
+        id: 'reply-1',
+        role: 'assistant',
+        branch_id: 'child',
+        created_at: '2026-10-21T00:00:01Z',
+        origin: { model: 'mdl_1', run: 'run-1' },
+        parts: [{ t: 'tool_call', call: 'c1', name: 'Bash', args: '{}' }],
+      }),
+    ]
+    const history = mapSessionMessages(rowsRunning, 'child')
+    const streaming: Message = {
+      id: 'stream-1',
+      conversationId: 'child',
+      role: 'assistant',
+      content: '最终回答',
+      timestamp: Date.parse('2026-10-21T00:00:02Z'),
+      status: 'streaming',
+      model: 'sonnet',
+      speakerModel: 'sonnet',
+      replyRun: 'run-1',
+    }
+    fetchTree.mockResolvedValue({ messages: rowsRunning })
+    const w = setup({ isRunning: true, messages: [...history, streaming] })
+    await toggle(w).trigger('click')
+    await flush()
+    expect(w.findComponent(MapStub).props('activeMessageId')).toBe('live:child:run-1')
+
+    const rowsFinished = [
+      ...rowsRunning,
+      nativeRow({
+        no: 3,
+        parent_no: 2,
+        id: 'reply-2',
+        role: 'assistant',
+        text: '最终回答',
+        branch_id: 'child',
+        created_at: '2026-10-21T00:00:02Z',
+        origin: { model: 'mdl_1', run: 'run-1' },
+      }),
+    ]
+    fetchTree.mockResolvedValue({ messages: rowsFinished })
+    const doneRun = {
+      run_id: 'run-1',
+      session_id: 'child',
+      status: 'succeeded' as const,
+      final_message_id: 3,
+    }
+    store.applyActivities({
+      child: {
+        version: 2,
+        branches: [
+          {
+            session_id: 'child',
+            tree_id: 'child',
+            title: 'Explore',
+            last_message: '',
+            pinned: false,
+            updated_at: '2026-10-21T00:00:02Z',
+            running: false,
+            has_unread: false,
+            unread_runs: [],
+            latest_run: doneRun,
+          },
+        ],
+      },
+    })
+    await w.setProps({
+      isRunning: false,
+      messages: [...history, { ...streaming, status: 'sent' }],
+    })
+    await flush(100)
+    expect(w.findComponent(MapStub).props('activeMessageId')).toBe('reply-1:tc:c1')
   })
 })

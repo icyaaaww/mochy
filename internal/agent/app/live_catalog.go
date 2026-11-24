@@ -52,9 +52,11 @@ func (c *LiveCatalog) ListPresetsAt(sn store.Snapshot, owner kernel.OwnerID) ([]
 // ListSkills returns model-visible summaries of the skills named in allowlist
 // (user shadowing global), sorted by name. Skills marked
 // disable-model-invocation are excluded. An empty allowlist performs no I/O.
-func (c *LiveCatalog) ListSkills(ctx context.Context, owner kernel.OwnerID, allowlist []string) ([]wire.SkillSummary, error) {
+// When reading user skills fails in whole or in part, resolved readable skills
+// are still returned alongside the unresolved skill names and the store error.
+func (c *LiveCatalog) ListSkills(ctx context.Context, owner kernel.OwnerID, allowlist []string) ([]wire.SkillSummary, []string, error) {
 	if len(allowlist) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	names := make([]domain.SkillName, 0, len(allowlist))
 	seen := make(map[domain.SkillName]bool, len(allowlist))
@@ -66,9 +68,9 @@ func (c *LiveCatalog) ListSkills(ctx context.Context, owner kernel.OwnerID, allo
 		seen[n] = true
 		names = append(names, n)
 	}
-	skills, err := c.skills.liveCatalogOf(ctx, owner, names)
-	if err != nil {
-		return nil, err
+	skills, missing, err := c.skills.liveCatalogOf(ctx, owner, names)
+	if err != nil && len(skills) == 0 && len(missing) == 0 {
+		return nil, nil, err
 	}
 	var out []wire.SkillSummary
 	for _, s := range skills {
@@ -77,7 +79,14 @@ func (c *LiveCatalog) ListSkills(ctx context.Context, owner kernel.OwnerID, allo
 		}
 		out = append(out, wire.SkillSummary{Name: string(s.Name), Description: s.Description})
 	}
-	return out, nil
+	var unresolved []string
+	if len(missing) > 0 {
+		unresolved = make([]string, len(missing))
+		for i, n := range missing {
+			unresolved[i] = string(n)
+		}
+	}
+	return out, unresolved, err
 }
 
 // LoadSkills loads the live rendered <skill_content> and base path of each
@@ -112,6 +121,9 @@ func (c *LiveCatalog) LoadSkills(ctx context.Context, owner kernel.OwnerID, allo
 
 	user, userErr := c.skills.userFiles(ctx, owner)
 	if userErr != nil {
+		if ctx.Err() != nil {
+			return nil, userErr
+		}
 		slog.WarnContext(ctx, "agent: list user skills", "owner", owner, "err", userErr)
 	}
 	global := c.skills.globalFiles()

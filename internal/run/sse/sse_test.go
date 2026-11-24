@@ -187,7 +187,7 @@ func (f *fixture) startRun(t *testing.T, owner kernel.OwnerID, tree kernel.TreeI
 		Mode:   mode,
 		Model:  agentdomain.CatalogModelID(f.modelID),
 	}
-	cfgBody, err := agentapp.EncodeRunConfig(rc)
+	cfgBody, err := agentapp.EncodeRunConfig(rc, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

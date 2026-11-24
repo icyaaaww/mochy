@@ -27,6 +27,7 @@ type taskFake struct {
 	headCalled      map[kernel.ExecID]int
 	subStreamCalled int
 	txCount         int
+	readCount       int
 }
 
 func newTaskFake() *taskFake {
@@ -136,6 +137,21 @@ func (r taskRuns) Task(_ context.Context, id kernel.ExecID) (app.Task, error) {
 	return app.Task{Exec: e, Tree: tr}, nil
 }
 
+// taskReader is the fake's committed reads, each a snapshot outside any Tx.
+type taskReader struct {
+	app.RunReader
+	f *taskFake
+}
+
+func (r taskReader) ReadTasks(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, fn func([]app.Task, app.StreamReads) error) error {
+	r.f.readCount++
+	ts, err := taskRuns{f: r.f}.Tasks(ctx, o, tree)
+	if err != nil {
+		return err
+	}
+	return fn(ts, taskStream{f: r.f})
+}
+
 type taskStream struct {
 	app.StreamLog
 	f *taskFake
@@ -198,7 +214,7 @@ func buildTasksMux(t *testing.T, f *taskFake, now time.Time) (*http.ServeMux, *a
 	t.Helper()
 	svc, err := app.New(app.Deps{
 		Tx: f, Bind: f.bind, Leases: f, Holds: f, Batcher: f, Tail: taskTail{f: f}, Hints: f, Work: taskWork{},
-		Clock: logicalclock.New(now), ReadBatch: 2,
+		Clock: logicalclock.New(now), ReadBatch: 2, Runs: taskReader{f: f},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -271,13 +287,15 @@ func TestTaskRoutesListAndRounds(t *testing.T) {
 		t.Fatalf("foreign tree = %d %s", code, body)
 	}
 
-	f.txCount = 0
+	// The listing, round counting included, only reads: one snapshot and
+	// no write transaction.
+	f.txCount, f.readCount = 0, 0
 	code, body = call(t, mux, "o1", "GET", "/trees/tree1/tasks")
 	if code != 200 {
 		t.Fatalf("list = %d %s", code, body)
 	}
-	if f.txCount != 1 {
-		t.Fatalf("list used %d transactions, want 1", f.txCount)
+	if f.txCount != 0 || f.readCount != 1 {
+		t.Fatalf("list used %d transactions and %d reads, want none and 1", f.txCount, f.readCount)
 	}
 	if f.subStreamCalled != 0 {
 		t.Fatalf("SubscribeStream called %d times, want 0", f.subStreamCalled)

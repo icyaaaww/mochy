@@ -201,7 +201,9 @@ func testRunWriterSlot(t *testing.T, f *runFx) {
 // request hash lets the caller tell a replay from a conflict.
 func testRunAdmitKey(t *testing.T, f *runFx) {
 	ctx := t.Context()
-	r := f.admit(f.row("o", "b1", "same"))
+	r := f.row("o", "b1", "same")
+	r.SentHash = []byte("sent-same")
+	r = f.admit(r)
 	again := f.row("o", "b2", "same")
 	again.ID, again.RequestHash = kernel.ExecID(f.name("x-again")), []byte("other")
 	again.Root = again.ID
@@ -211,8 +213,12 @@ func testRunAdmitKey(t *testing.T, f *runFx) {
 	other := f.row("o2", "b3", "same")
 	f.admit(other)
 	got, err := f.st.Runs().ByKey(ctx, r.Owner, "same")
-	if err != nil || got == nil || got.ID != r.ID || string(got.RequestHash) != "h-same" {
+	if err != nil || got == nil || got.ID != r.ID || string(got.RequestHash) != "h-same" || string(got.SentHash) != "sent-same" {
 		t.Fatalf("ByKey = %+v, %v; want %s", got, err, r.ID)
+	}
+	gotOther, err := f.st.Runs().ByKey(ctx, other.Owner, "same")
+	if err != nil || gotOther == nil || gotOther.SentHash != nil {
+		t.Fatalf("ByKey without sent hash = %+v, %v; want nil SentHash", gotOther, err)
 	}
 	if got, err := f.st.Runs().ByKey(ctx, r.Owner, "none"); got != nil || err != nil {
 		t.Fatalf("ByKey of no run = %+v, %v", got, err)

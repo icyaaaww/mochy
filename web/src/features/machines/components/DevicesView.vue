@@ -4,7 +4,7 @@
   <div class="py-5 md:py-6 flex flex-col">
     <!-- As tall as its button, so the row keeps its height while the button is away. -->
     <div class="flex min-h-7 items-center justify-between gap-4">
-      <p class="text-xs text-ink-2">
+      <p v-if="store.pairing !== null" class="text-xs text-ink-2">
         {{
           store.pairing
             ? '配对后的电脑会出现在环境列表中，仅在你挂载它的会话里供 Agent 使用。'
@@ -23,7 +23,12 @@
 
     <!-- Pairing flow: opens and closes, and follows its steps, on the layout spring.
          While it closes it keeps showing the step it was on. -->
-    <Collapse v-slot="{ held }" :open="step !== 'idle'" :hold="pairView" lazy>
+    <Collapse
+      v-slot="{ held }"
+      :open="step !== 'idle' && store.pairing === true"
+      :hold="pairView"
+      lazy
+    >
       <div class="pt-4">
         <div ref="pairBox">
           <section
@@ -201,6 +206,9 @@
       </p>
     </Collapse>
 
+    <p v-if="store.hostError" class="pt-4 text-xs text-destructive" role="alert">
+      {{ store.hostError }}
+    </p>
     <p v-if="store.error" class="pt-4 text-xs text-destructive" role="alert">{{ store.error }}</p>
 
     <!-- Device list: rows come and go on the springs; the empty state opens as the
@@ -355,7 +363,7 @@
       </MotionList>
 
       <!-- Empty -->
-      <Collapse :open="!store.machines.length && store.pairing" lazy>
+      <Collapse :open="!store.machines.length && store.pairing === true" lazy>
         <div
           data-testid="devices-empty"
           class="py-10 flex flex-col items-center text-center text-ink-2"
@@ -475,6 +483,7 @@ const stopPolling = () => {
 }
 
 const startPairing = () => {
+  if (store.pairing !== true) return
   stopPolling()
   store.resetPair()
   code.value = ''
@@ -491,19 +500,38 @@ const cancelPairing = () => {
 }
 
 // mochy opens <devices page>?pair=<token>. Drop the token from the URL
-// at once, so a reload or a shared screenshot does not carry it; a failed link
-// falls back to typing the code.
-const openPairLink = async (token: string) => {
-  const { pair: _, ...rest } = route.query
-  void router.replace({ query: rest })
+// at once, so a reload or a shared screenshot does not carry it, and hold it
+// in memory until host capabilities confirm pairing is enabled.
+const pendingPairToken = ref('')
+const consumePairLink = async (token: string) => {
   startPairing()
-  if (await store.previewPairLink(token)) step.value = 'preview'
+  if ((await store.previewPairLink(token)) && step.value !== 'idle' && store.pairing === true) {
+    step.value = 'preview'
+  }
 }
 
 watch(
   () => route.query.pair,
   (token) => {
-    if (typeof token === 'string' && token) void openPairLink(token)
+    if (typeof token !== 'string' || !token) return
+    const { pair: _, ...rest } = route.query
+    void router.replace({ query: rest })
+    pendingPairToken.value = token
+  },
+  { immediate: true }
+)
+
+watch(
+  [pendingPairToken, () => store.pairing],
+  ([token, pairing]) => {
+    if (pairing === false) {
+      pendingPairToken.value = ''
+      if (step.value !== 'idle') cancelPairing()
+      return
+    }
+    if (!token || pairing !== true) return
+    pendingPairToken.value = ''
+    void consumePairLink(token)
   },
   { immediate: true }
 )

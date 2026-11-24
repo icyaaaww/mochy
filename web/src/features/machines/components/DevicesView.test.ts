@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createHttpStatusError } from '@/shared/api/errors'
 import type { UserMachine } from '../types'
@@ -24,10 +24,6 @@ const nav = vi.hoisted(() => ({
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
   nav.route = reactive(nav.route)
-  nav.replace.mockImplementation(({ query }: { query: Record<string, string> }) => {
-    nav.route.query = query
-    return Promise.resolve()
-  })
   return { useRoute: () => nav.route, useRouter: () => ({ replace: nav.replace }) }
 })
 vi.mock('../api/machineApi', async (importOriginal) => ({
@@ -67,12 +63,18 @@ const preview = {
 
 const DL = 'https://dl.example.com/mochy/latest'
 
+const mountedWrappers = new Set<VueWrapper>()
+const unmountView = (wrapper: VueWrapper) => {
+  if (!mountedWrappers.delete(wrapper)) return
+  wrapper.unmount()
+}
 const mountView = async () => {
   const wrapper = mount(DevicesView, { attachTo: document.body })
+  mountedWrappers.add(wrapper)
   await flushPromises()
   return wrapper
 }
-const button = (wrapper: ReturnType<typeof mount>, text: string) =>
+const button = (wrapper: VueWrapper, text: string) =>
   wrapper.findAll('button').find((b) => b.text().includes(text))
 
 describe('DevicesView', () => {
@@ -80,11 +82,17 @@ describe('DevicesView', () => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
     nav.route.query = {}
+    // Reinstalled per test because vitest.config.ts sets mockReset: true.
+    nav.replace.mockImplementation(({ query }: { query: Record<string, string> }) => {
+      nav.route.query = query
+      return Promise.resolve()
+    })
     api.fetchDownloadURL.mockResolvedValue(DL)
     api.fetchHostMachine.mockResolvedValue({ pairing: true, host: null })
     api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: true })
   })
   afterEach(() => {
+    for (const wrapper of [...mountedWrappers]) unmountView(wrapper)
     vi.useRealTimers()
     document.body.innerHTML = ''
   })
@@ -120,11 +128,44 @@ describe('DevicesView', () => {
     expect(wrapper.find('[data-testid="host-device"]').exists()).toBe(false)
   })
 
-  it('says so when this computer cannot be read', async () => {
+  it('says so when this computer cannot be read, and offers no pairing it cannot vouch for', async () => {
     api.fetchMachines.mockResolvedValue([])
     api.fetchHostMachine.mockRejectedValue(new Error('down'))
     const wrapper = await mountView()
     expect(wrapper.find('[role="alert"]').text()).toContain('本机信息加载失败')
+    expect(button(wrapper, '添加设备')).toBeUndefined()
+    expect(wrapper.find('[data-testid="devices-empty"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('配对后的电脑')
+  })
+
+  it('keeps saying this computer cannot be read after the device list answers', async () => {
+    let list!: (v: UserMachine[]) => void
+    api.fetchMachines.mockReturnValue(new Promise((resolve) => (list = resolve)))
+    api.fetchHostMachine.mockRejectedValue(new Error('down'))
+    const wrapper = await mountView()
+    expect(wrapper.find('[role="alert"]').text()).toContain('本机信息加载失败')
+
+    list([])
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').text()).toContain('本机信息加载失败')
+    expect(button(wrapper, '添加设备')).toBeUndefined()
+  })
+
+  it('shows nothing about pairing until the server says whether it pairs', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    let answer!: (v: { pairing: boolean; host: UserMachine | null }) => void
+    api.fetchHostMachine.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const wrapper = await mountView()
+    expect(button(wrapper, '添加设备')).toBeUndefined()
+    expect(wrapper.find('[data-testid="devices-empty"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('配对后的电脑')
+    expect(wrapper.text()).not.toContain('不能配对其他电脑')
+
+    answer({ pairing: false, host: machine({ id: 'm-host' }) })
+    await flushPromises()
+    expect(wrapper.text()).toContain('不能配对其他电脑')
+    expect(button(wrapper, '添加设备')).toBeUndefined()
+    expect(wrapper.find('[data-testid="devices-empty"]').exists()).toBe(false)
   })
 
   it('lists devices with platform, online state and last seen', async () => {
@@ -208,7 +249,7 @@ describe('DevicesView', () => {
       const note = wrapper.find('[data-testid="pair-no-sandbox"]')
       expect(note.exists()).toBe(shown)
       if (shown) expect(note.text()).toBe('这台服务端没有沙箱，Agent 默认在这台电脑上执行命令。')
-      wrapper.unmount()
+      unmountView(wrapper)
     }
   })
 
@@ -224,16 +265,12 @@ describe('DevicesView', () => {
     api.fetchPairPreviewByToken.mockResolvedValue(preview)
     nav.route.query = { pair: 'tok-slow' }
     const wrapper = await mountView()
-    try {
-      expect(wrapper.text()).toContain('studio.local')
-      expect(wrapper.find('[data-testid="pair-no-sandbox"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('studio.local')
+    expect(wrapper.find('[data-testid="pair-no-sandbox"]').exists()).toBe(false)
 
-      resolveMachines([machine()])
-      await flushPromises()
-      expect(wrapper.find('[data-testid="pair-no-sandbox"]').exists()).toBe(false)
-    } finally {
-      wrapper.unmount()
-    }
+    resolveMachines([machine()])
+    await flushPromises()
+    expect(wrapper.find('[data-testid="pair-no-sandbox"]').exists()).toBe(false)
   })
 
   it('walks the typed-code fallback: code → preview → confirm → waits for the terminal', async () => {
@@ -269,7 +306,6 @@ describe('DevicesView', () => {
     expect(wrapper.text()).not.toContain('请在电脑终端中确认配对')
     expect(wrapper.findAll('li')).toHaveLength(1)
     expect(wrapper.find('[data-testid="pair-added"]').text()).toContain('已添加 Studio')
-    wrapper.unmount()
   })
 
   it('opens the link mochy put in the browser: preview at once, confirm by token', async () => {
@@ -303,7 +339,6 @@ describe('DevicesView', () => {
     await vi.advanceTimersByTimeAsync(3000)
     await flushPromises()
     expect(wrapper.find('[data-testid="pair-added"]').text()).toContain('已添加 studio.local')
-    wrapper.unmount()
   })
 
   it('falls back to typing the code when the link is used up or expired', async () => {
@@ -314,6 +349,55 @@ describe('DevicesView', () => {
     expect(nav.replace).toHaveBeenCalledWith({ query: {} })
     expect(wrapper.find('[role="alert"]').text()).toContain('确认链接已失效')
     expect(wrapper.find('#pair-code').exists()).toBe(true)
+  })
+
+  it('strips ?pair= immediately and opens pairing only after loadHost confirms pairing is enabled', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    api.fetchPairPreviewByToken.mockResolvedValue(preview)
+    let resolveHost!: (value: { pairing: boolean; host: UserMachine | null }) => void
+    api.fetchHostMachine.mockReturnValueOnce(new Promise((resolve) => (resolveHost = resolve)))
+    nav.route.query = { pair: 'tok-wait', keep: '1' }
+
+    const wrapper = await mountView()
+    expect(nav.replace).toHaveBeenCalledWith({ query: { keep: '1' } })
+    expect(api.fetchPairPreviewByToken).not.toHaveBeenCalled()
+    expect(api.fetchDownloadURL).not.toHaveBeenCalled()
+    expect(wrapper.find('#pair-code').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('studio.local')
+
+    resolveHost({ pairing: true, host: null })
+    await flushPromises()
+    expect(api.fetchPairPreviewByToken).toHaveBeenCalledWith('tok-wait')
+    expect(wrapper.text()).toContain('studio.local')
+  })
+
+  it('strips ?pair= without opening pairing when pairing is disabled or loadHost fails', async () => {
+    api.fetchMachines.mockResolvedValue([])
+    api.fetchHostMachine.mockResolvedValueOnce({
+      pairing: false,
+      host: machine({ id: 'm-host', hostname: 'studio' }),
+    })
+    nav.route.query = { pair: 'tok-disabled' }
+    const disabledWrapper = await mountView()
+    expect(nav.replace).toHaveBeenCalledWith({ query: {} })
+    expect(api.fetchPairPreviewByToken).not.toHaveBeenCalled()
+    expect(api.fetchDownloadURL).not.toHaveBeenCalled()
+    expect(disabledWrapper.find('#pair-code').exists()).toBe(false)
+    expect(disabledWrapper.text()).toContain('不能配对其他电脑')
+    unmountView(disabledWrapper)
+
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    api.fetchMachines.mockResolvedValue([])
+    api.fetchDefaultMachine.mockResolvedValue({ machineId: '', hostId: '', sandbox: true })
+    api.fetchHostMachine.mockRejectedValueOnce(new Error('down'))
+    nav.route.query = { pair: 'tok-failed' }
+    const failedWrapper = await mountView()
+    expect(nav.replace).toHaveBeenCalledWith({ query: {} })
+    expect(api.fetchPairPreviewByToken).not.toHaveBeenCalled()
+    expect(api.fetchDownloadURL).not.toHaveBeenCalled()
+    expect(failedWrapper.find('#pair-code').exists()).toBe(false)
+    expect(failedWrapper.find('[role="alert"]').text()).toContain('本机信息加载失败')
   })
 
   it('shows the expired-code error and stays on the code step', async () => {

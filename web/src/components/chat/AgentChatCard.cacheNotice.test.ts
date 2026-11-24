@@ -211,4 +211,26 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
 
     w.unmount()
   })
+
+  it('hides the notice while anchored on a historical map node and restores it when leaving', async () => {
+    const store = useChatStore()
+    store.setInstructionsHash('branch_1', sha256Hex(''))
+
+    const w = mountCard('branch_1', [HISTORY_MESSAGE])
+    await flushPromises()
+
+    w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
+    await flushPromises()
+    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
+
+    store.continuationAnchors.set('branch_1', 101)
+    await flushPromises()
+    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+
+    store.continuationAnchors.delete('branch_1')
+    await flushPromises()
+    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
+
+    w.unmount()
+  })
 })

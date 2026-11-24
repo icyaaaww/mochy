@@ -144,7 +144,11 @@ func machineInfo(v envapp.MachineView) environmentInfo {
 	if v.Online() {
 		info.Meta["status"] = "online"
 	}
-	if !v.Mounted {
+	switch {
+	case v.Mounted:
+	case v.Unasked:
+		info.Meta["access"] = "not mounted: use_environment mounts it without asking"
+	default:
 		info.Meta["access"] = "not mounted: use_environment asks the user first"
 	}
 	return info

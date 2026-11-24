@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -167,5 +169,85 @@ func TestHistoryIncludesInstructionsHash(t *testing.T) {
 	}
 	if gotOrphan.InstructionsHash != "" {
 		t.Fatalf("orphan delta InstructionsHash = %q, want empty", gotOrphan.InstructionsHash)
+	}
+}
+
+// Page 1 of a branch's history resolves the instructions hash reading back
+// only as far as the latest Epoch, doubling scan pages up to a fixed batch
+// ceiling so both total reads and peak per-batch memory stay bounded however
+// long the path. The hash is the one the Epoch and the Deltas after it give;
+// a path with no Epoch has none.
+func TestHistoryInstructionsHashReadsBackToTheEpoch(t *testing.T) {
+	encode := func(es ...wire.Entry) []wire.RawEntry {
+		t.Helper()
+		out := make([]wire.RawEntry, len(es))
+		for i, e := range es {
+			raw, err := wire.Encode(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[i] = raw
+		}
+		return out
+	}
+	users := func(id string, n int) []wire.Entry {
+		out := make([]wire.Entry, n)
+		for i := range out {
+			out[i] = wire.Node{ID: kernel.NodeID(fmt.Sprintf("%s%d", id, i)), Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "x"}}}
+		}
+		return out
+	}
+	epoch := wire.Node{ID: "e", Role: wire.RoleInjection,
+		ContextEpoch: &wire.ContextEpoch{Instructions: "a", InstructionsHash: "hash-epoch", Reason: wire.EpochReasonInitial}}
+	b := "b"
+	delta := wire.Node{ID: "d", Role: wire.RoleInjection,
+		ContextDelta: &wire.ContextDelta{SetInstructions: &b, InstructionsHash: "hash-delta"}}
+	const limit, page, maxBatch = 10, 100, 800
+	// back is the entries before the newest page down to the latest Epoch
+	// (to the root when there is none); maxReads counts the newest page.
+	for _, c := range []struct {
+		name           string
+		root, child    []wire.Entry
+		want           string
+		back, maxReads int
+	}{
+		{"no epoch on a long path", users("r", 5000), users("c", 150), "", 140 + 5000, 1 + 2 + 8},
+		{"epoch just past the newest page of a long prefix", users("r", 250),
+			slices.Concat(users("c", 4850), []wire.Entry{epoch}, users("c", 149)), "hash-epoch", 140, 1 + 2},
+		{"epoch at the root's start", slices.Concat([]wire.Entry{epoch}, users("r", 250)), users("c", 150), "hash-epoch", 140 + 251, 1 + 2 + 2},
+		{"delta after an older epoch", slices.Concat([]wire.Entry{epoch}, users("r", 250)),
+			slices.Concat(users("c", 10), []wire.Entry{delta}, users("c", 140)), "hash-delta", 141 + 251, 1 + 2 + 2},
+		{"orphan delta", users("r", 250), slices.Concat([]wire.Entry{delta}, users("c", 150)), "", 141 + 250, 1 + 2 + 2},
+		{"epoch on the newest page", users("r", 250), slices.Concat(users("c", 145), []wire.Entry{epoch}, users("c", 5)), "hash-epoch", 0, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake()
+			f.logs = map[kernel.BranchID][]wire.RawEntry{
+				"r": encode(slices.Concat([]wire.Entry{wire.Root{}}, c.root)...),
+				"c": encode(slices.Concat([]wire.Entry{wire.Forked{Parent: "r", At: wire.NodeRef{Branch: "r", Seq: kernel.Seq(len(c.root) + 1)}}}, c.child)...),
+			}
+			cv := f.views["c"]
+			cv.Head = kernel.Seq(len(c.child) + 1)
+			cv.Path = domain.Path{{Branch: "r", UpTo: kernel.Seq(len(c.root) + 1)}, {Branch: "c", UpTo: cv.Head}}
+			f.views["c"] = cv
+
+			rec := serve(f, "o", "GET", fmt.Sprintf("/branches/c/history?limit=%d", limit), "")
+			var got historyJSON
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != http.StatusOK || err != nil {
+				t.Fatalf("status = %d %v, body = %s", rec.Code, err, rec.Body)
+			}
+			if got.InstructionsHash != c.want || len(got.Entries) != limit {
+				t.Fatalf("instructions_hash = %q with %d entries, want %q with %d", got.InstructionsHash, len(got.Entries), c.want, limit)
+			}
+			if maxRows := limit + 2*c.back + page; f.readRows > maxRows {
+				t.Errorf("%d rows read, want at most %d for an epoch %d entries back", f.readRows, maxRows, c.back)
+			}
+			if f.reads > c.maxReads {
+				t.Errorf("%d range reads, want at most %d", f.reads, c.maxReads)
+			}
+			if f.maxBatch > maxBatch {
+				t.Errorf("peak batch = %d rows, want at most %d", f.maxBatch, maxBatch)
+			}
+		})
 	}
 }

@@ -16,70 +16,77 @@ import (
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// storeImages validates image parts and persists inline base64 images via
-// Files.PutImage so stored messages reference content-addressed blob keys
-// instead of embedding raw base64 payloads. If PutImage fails transiently,
-// the normalized base64 payload stays inline.
-func (h *handler) storeImages(ctx context.Context, owner kernel.OwnerID, m *msg.Message) error {
+// storeImages validates image parts and returns m with its inline base64
+// images persisted via Files.PutImage, so stored messages reference
+// content-addressed blob keys instead of embedding raw base64 payloads. If
+// PutImage fails transiently, the normalized base64 payload stays inline.
+// m itself is left as the client sent it.
+func (h *handler) storeImages(ctx context.Context, owner kernel.OwnerID, m *msg.Message) (*msg.Message, error) {
 	if m == nil || len(m.UserInputMultiContent) == 0 {
-		return nil
+		return m, nil
 	}
 	var inputs []domain.ImageInput
+	hasBinary := false
 	for _, p := range m.UserInputMultiContent {
 		if p.Type != "image_url" {
 			continue
 		}
 		if p.Image == nil {
-			return fmt.Errorf("%w: image part without image", app.ErrUnsupportedContent)
+			return nil, fmt.Errorf("%w: image part without image", app.ErrUnsupportedContent)
 		}
 		c := p.Image.MessagePartCommon
 		switch {
 		case c.Base64Data != nil && c.URL != nil:
-			return fmt.Errorf("%w: image part cannot specify both data and url", app.ErrUnsupportedContent)
+			return nil, fmt.Errorf("%w: image part cannot specify both data and url", app.ErrUnsupportedContent)
 		case c.Base64Data != nil:
+			hasBinary = true
 			inputs = append(inputs, domain.ImageInput{Source: domain.ImageBinary, Data: *c.Base64Data, MIME: c.MIMEType})
 		case c.URL != nil:
 			key, ok := msg.BlobKey(*c.URL)
 			if !ok {
-				return fmt.Errorf("%w: image URL is not a stored object", app.ErrUnsupportedContent)
+				return nil, fmt.Errorf("%w: image URL is not a stored object", app.ErrUnsupportedContent)
 			}
 			inputs = append(inputs, domain.ImageInput{Source: domain.ImageKey, Key: key, MIME: c.MIMEType})
 		default:
-			return fmt.Errorf("%w: image part without data or key", app.ErrUnsupportedContent)
+			return nil, fmt.Errorf("%w: image part without data or key", app.ErrUnsupportedContent)
 		}
 	}
 	if len(inputs) == 0 {
-		return nil
+		return m, nil
 	}
 	if _, err := domain.CheckImages(inputs); err != nil {
-		return err
+		return nil, err
 	}
-	if h.files == nil {
-		return nil
+	if h.files == nil || !hasBinary {
+		return m, nil
 	}
-	for i := range m.UserInputMultiContent {
-		p := &m.UserInputMultiContent[i]
+	stored := *m
+	stored.UserInputMultiContent = slices.Clone(m.UserInputMultiContent)
+	for i := range stored.UserInputMultiContent {
+		p := &stored.UserInputMultiContent[i]
 		if p.Type != "image_url" || p.Image == nil || p.Image.Base64Data == nil || p.Image.URL != nil {
 			continue
 		}
 		data, mime, err := domain.DecodeImage(*p.Image.Base64Data, p.Image.MIMEType)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		img := *p.Image
+		p.Image = &img
 		key, err := h.files.PutImage(ctx, owner, mime, bytes.NewReader(data))
 		if err != nil {
 			h.log.WarnContext(ctx, "run/httpapi: image store failed, keeping base64", "err", err)
 			encoded := base64.StdEncoding.EncodeToString(data)
-			p.Image.Base64Data = &encoded
-			p.Image.MIMEType = mime
+			img.Base64Data = &encoded
+			img.MIMEType = mime
 			continue
 		}
 		u := msg.BlobURL(key)
-		p.Image.Base64Data = nil
-		p.Image.URL = &u
-		p.Image.MIMEType = mime
+		img.Base64Data = nil
+		img.URL = &u
+		img.MIMEType = mime
 	}
-	return nil
+	return &stored, nil
 }
 
 // prepareAgent clones sel and normalizes its model reference (key/name -> ID)

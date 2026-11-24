@@ -39,7 +39,7 @@ func TestDrainOn(t *testing.T) {
 			d := &drainer{}
 			done := make(chan domain.StopReason)
 			go func() {
-				r, err := drainOn(ctx, sigs, d)
+				r, err := drainOn(ctx, nil, sigs, d, nil)
 				if err != nil {
 					t.Error(err)
 				}
@@ -63,7 +63,7 @@ func TestNoSignalNoDrain(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		d := &drainer{}
 		done := make(chan struct{})
-		go func() { defer close(done); _, _ = drainOn(ctx, make(chan os.Signal), d) }()
+		go func() { defer close(done); _, _ = drainOn(ctx, nil, make(chan os.Signal), d, nil) }()
 		synctest.Wait()
 		if n := d.calls.Load(); n != 0 {
 			t.Fatalf("drained %d times without a trigger", n)
@@ -72,6 +72,25 @@ func TestNoSignalNoDrain(t *testing.T) {
 		<-done
 		if n := d.calls.Load(); n != 1 {
 			t.Fatalf("drained %d times after cancellation", n)
+		}
+	})
+}
+
+func TestDrainOnAbortSkipsDrainAndHook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		abort := make(chan struct{})
+		d := &drainer{}
+		hooked := false
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = drainOn(t.Context(), abort, make(chan os.Signal), d, func() { hooked = true })
+		}()
+		synctest.Wait()
+		close(abort)
+		<-done
+		if hooked || d.calls.Load() != 0 {
+			t.Fatalf("hooked=%v calls=%d, want false and 0 on abort", hooked, d.calls.Load())
 		}
 	})
 }

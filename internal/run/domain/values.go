@@ -96,13 +96,15 @@ func Regenerate(b kernel.BranchID, tree kernel.TreeID, atNo int64) AdmitTarget {
 // Forks reports a target whose run writes a branch forked in its admission.
 func (t AdmitTarget) Forks() bool { return t.Kind == TargetFork || t.Kind == TargetRegenerate }
 
-// AdmitRequest is the only input of Admit. RequestHash covers the client
-// input (kind, target, message, agent selection), never the snapshot.
+// AdmitRequest is the only input of Admit. RequestHash covers the stored
+// client input (kind, target, message, agent selection), never the snapshot;
+// SentHash, when set, covers the message before inline images were stored.
 type AdmitRequest struct {
 	Owner       kernel.OwnerID
 	Target      AdmitTarget
 	AdmitKey    AdmitKey
 	RequestHash []byte
+	SentHash    []byte
 	Kind        RunKind
 	Config      ConfigSnapshot
 	// Lineage is zero for a root run; Admit then makes the run its own root.

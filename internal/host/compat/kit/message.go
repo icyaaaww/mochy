@@ -69,6 +69,17 @@ func (c *Content) HasImage() bool {
 	return false
 }
 
+// HasBinary reports whether c has an inline binary image part that Message
+// decodes and stores.
+func (c *Content) HasBinary() bool {
+	for _, p := range c.Parts {
+		if p.Binary {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseMessage is old parseRunAgentMessage, shared by the chat and inbox
 // routes: the content is a part array (empty or null is no text), every
 // image part is checked in the old order whatever the role, and the role

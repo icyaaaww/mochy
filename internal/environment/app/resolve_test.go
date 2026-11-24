@@ -17,13 +17,13 @@ import (
 func TestResolveMountsAndOpensMachineLazily(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
+	saves := h.branches.saves
 	w, err := h.resolve.Do(ctx, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := h.branches.snap(t, root)
-	if s.Focus.Machine != laptop || len(s.Mounts) != 1 || !s.Mounts[0].AttachedAt.Equal(t0) {
-		t.Fatalf("branch = %+v, want m1 mounted at t0 and focused", s)
+	if s := h.branches.snap(t, root); len(s.Mounts) != 0 || !s.Focus.None() || h.branches.saves != saves {
+		t.Fatalf("branch = %+v after resolving alone, want it unchanged", s)
 	}
 	if w.Ref() != (execenv.Ref{}) {
 		t.Fatal("Ref is set before any operation")
@@ -31,6 +31,10 @@ func TestResolveMountsAndOpensMachineLazily(t *testing.T) {
 	tg, err := w.FS().Resolve(ctx, "a.txt")
 	if err != nil {
 		t.Fatal(err)
+	}
+	s := h.branches.snap(t, root)
+	if s.Focus.Machine != laptop || len(s.Mounts) != 1 || !s.Mounts[0].AttachedAt.Equal(t0) {
+		t.Fatalf("branch = %+v, want m1 mounted at t0 and focused by the first operation", s)
 	}
 	if _, err := w.FS().Write(ctx, tg, []byte("hi"), execenv.Any()); err != nil {
 		t.Fatal(err)
@@ -45,7 +49,7 @@ func TestResolveMountsAndOpensMachineLazily(t *testing.T) {
 	if h.worlds.ensures != 1 {
 		t.Fatalf("ensures = %d, want 1 for one focus", h.worlds.ensures)
 	}
-	saves := h.branches.saves
+	saves = h.branches.saves
 	if _, err := h.resolve.Do(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +146,11 @@ func TestCallWorldKeepsItsEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The branch is left nowhere to run: no focus and nothing mounted.
 	if err := NewSetFocus(Repos{Branches: h.branches}).Do(ctx, me, root, domain.Focus{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDetachMount(Repos{Branches: h.branches}).Do(ctx, me, root, laptop); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := call.FS().Write(ctx, tg, []byte("hi"), execenv.Any()); err != nil {

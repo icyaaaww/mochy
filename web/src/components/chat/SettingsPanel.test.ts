@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
 import SettingsPanel from './SettingsPanel.vue'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { hostUi } from '@/shared/services/hostUi'
 
 vi.mock('@/features/provider/api/providerApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/provider/api/providerApi')>()),
@@ -181,5 +182,61 @@ it('reports a failed channel switching save', async () => {
     expect(wrapper.get('[role="alert"]').text()).toBe('设置保存失败，请重试')
   } finally {
     wrapper.unmount()
+  }
+})
+
+it('offers the external links choice where this page opens links itself', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = usePreferenceStore()
+  const wrapper = mount(SettingsPanel, {
+    props: { section: 'features' },
+    global: { plugins: [pinia] },
+  })
+  try {
+    await flushPromises()
+    const choice = wrapper.get('[role="radiogroup"][aria-label="外部链接"]')
+    expect(choice.attributes('aria-disabled')).toBeUndefined()
+    expect(choice.attributes('data-veiled')).toBeUndefined()
+    expect(wrapper.text()).toContain('在新标签页打开还是替换当前页面')
+
+    await choice.findAll('[role="radio"]')[1]?.trigger('click')
+    expect(store.openLinksInNewTab).toBe(false)
+  } finally {
+    wrapper.unmount()
+    store.setOpenLinksInNewTab(true)
+  }
+})
+
+it('keeps the external links choice in place, veiled, where the host opens links itself', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = usePreferenceStore()
+  const wrapper = mount(SettingsPanel, {
+    props: { section: 'features' },
+    global: { plugins: [pinia] },
+  })
+  const rows = () => wrapper.findAll('[role="radiogroup"]').map((g) => g.attributes('aria-label'))
+  try {
+    await flushPromises()
+    const before = rows()
+    // The host's answer arrives after the page is drawn.
+    hostUi.available = true
+    await flushPromises()
+    expect(rows()).toEqual(before)
+
+    const choice = wrapper.get('[role="radiogroup"][aria-label="外部链接"]')
+    expect(choice.attributes('aria-disabled')).toBe('true')
+    expect(choice.attributes('data-veiled')).toBe('true')
+    expect(wrapper.text()).toContain('其他网站的链接都用电脑的默认浏览器打开')
+    expect(wrapper.text()).not.toContain('在新标签页打开还是替换当前页面')
+
+    const options = choice.findAll('[role="radio"]')
+    expect(options.every((o) => o.attributes('disabled') !== undefined)).toBe(true)
+    await options[1]?.trigger('click')
+    expect(store.openLinksInNewTab).toBe(true)
+  } finally {
+    wrapper.unmount()
+    hostUi.available = false
   }
 })

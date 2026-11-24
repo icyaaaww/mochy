@@ -9,15 +9,19 @@ import (
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/tool"
 )
 
 var errListing = errors.New("fake: listing failed")
 
-// countingUser counts the listings of the user skills and can fail them.
+// countingUser counts the listings of the user skills and can fail them:
+// the whole listing, or the reads of the skills in unreadable, which are
+// left out of the listing returned beside errListing.
 type countingUser struct {
 	fakeUser
-	lists    int
-	failList bool
+	lists      int
+	failList   bool
+	unreadable []domain.SkillName
 }
 
 func (u *countingUser) List(c context.Context, o kernel.OwnerID) ([]SkillFile, error) {
@@ -25,7 +29,11 @@ func (u *countingUser) List(c context.Context, o kernel.OwnerID) ([]SkillFile, e
 	if u.failList {
 		return nil, errListing
 	}
-	return u.fakeUser.List(c, o)
+	files, err := u.fakeUser.List(c, o)
+	if err != nil || len(u.unreadable) == 0 {
+		return files, err
+	}
+	return slices.DeleteFunc(files, func(f SkillFile) bool { return slices.Contains(u.unreadable, f.Name) }), errListing
 }
 
 // countingGlobal counts listings of global skills.
@@ -155,6 +163,139 @@ func TestGlobalSkillsWorkWhenUserStoreFails(t *testing.T) {
 	}
 	if _, err := list.Get(ctx, alice, "private"); !errors.Is(err, errListing) {
 		t.Fatalf("Get(private) when user store fails = %v, want errListing", err)
+	}
+}
+
+// A user skill that cannot be read does not hide the owner's other skills,
+// and is itself reported as the store's error, never as an unknown skill:
+// at admission, preset validation, live listing and loading, activation,
+// detail, and in the skills list.
+func TestUnreadableUserSkillIsAStoreError(t *testing.T) {
+	e := newEnv()
+	e.user["alice"]["private"] = skillMD("private", "alice only")
+	e.user["alice"]["other"] = skillMD("other", "unrelated")
+	u := &countingUser{fakeUser: e.user}
+	resolver := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, e.global, u)
+	creator := NewCreatePreset(fakePresets{e.w}, e.models, e.groups, e.global, u)
+	live := NewLiveCatalog(nil, e.global, u)
+	list := NewListSkills(e.global, u)
+	activate := NewActivateSkill(e.global, u)
+	sel := tool.Selection{Skills: []string{"private"}}
+	selecting := func(name string) domain.Spec {
+		return domain.Spec{Name: name, Mode: domain.ModeAgent, Model: "m1", Skills: []domain.SkillName{"private"}}
+	}
+
+	// Another skill unreadable: the selected one is read as usual.
+	u.unreadable = []domain.SkillName{"other"}
+	in := selecting("")
+	if _, err := resolver.Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{}); err != nil {
+		t.Errorf("admission = %v, want the readable skill admitted", err)
+	}
+	if _, err := creator.Do(ctx, alice, "p_ok", selecting("Readable")); err != nil {
+		t.Errorf("preset = %v, want the readable skill accepted", err)
+	}
+	if got, miss, err := live.ListSkills(ctx, "alice", sel.Skills); err != nil || len(miss) != 0 || len(got) != 1 || got[0].Name != "private" {
+		t.Errorf("live listing = %+v, %v, %v; want [private]", got, miss, err)
+	}
+	if got, err := live.LoadSkills(ctx, "alice", sel.Skills, sel.Skills); err != nil || len(got) != 1 {
+		t.Errorf("live load = %+v, %v; want [private]", got, err)
+	}
+	if body, err := activate.Do(ctx, "alice", sel, "private"); err != nil || body == "" {
+		t.Errorf("activation = %q, %v; want the body", body, err)
+	}
+	if d, err := list.Get(ctx, alice, "private"); err != nil || d.Description != "alice only" {
+		t.Errorf("detail = %+v, %v", d, err)
+	}
+	skills, problems, err := list.Do(ctx, alice)
+	if err != nil || !slices.ContainsFunc(skills, func(s domain.Skill) bool { return s.Name == "private" }) {
+		t.Errorf("skills list = %+v, %v; want private listed", skills, err)
+	}
+	if !slices.ContainsFunc(problems, func(p SkillProblem) bool { return p.Source == domain.SourceUser && errors.Is(p.Err, errListing) }) {
+		t.Errorf("problems = %+v, want the read failure of the user source", problems)
+	}
+
+	// The selected skill itself unreadable: the store's error.
+	u.unreadable = []domain.SkillName{"private"}
+	isStoreErr := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, errListing) || errors.Is(err, domain.ErrUnknownSkill) {
+			t.Errorf("%s = %v, want the store error, not an unknown skill", what, err)
+		}
+	}
+	_, err = resolver.Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{})
+	isStoreErr("admission", err)
+	_, err = creator.Do(ctx, alice, "p_bad", selecting("Unreadable"))
+	isStoreErr("preset", err)
+	_, miss, err := live.ListSkills(ctx, "alice", sel.Skills)
+	isStoreErr("live listing", err)
+	if !slices.Equal(miss, []string{"private"}) {
+		t.Errorf("live listing unresolved = %v, want [private]", miss)
+	}
+	_, err = live.LoadSkills(ctx, "alice", sel.Skills, sel.Skills)
+	isStoreErr("live load", err)
+	_, err = activate.Do(ctx, "alice", sel, "private")
+	isStoreErr("activation", err)
+	_, err = list.Get(ctx, alice, "private")
+	isStoreErr("detail", err)
+}
+
+type cancelAwareUser struct {
+	fakeUser
+	partial bool
+}
+
+func (u cancelAwareUser) List(c context.Context, o kernel.OwnerID) ([]SkillFile, error) {
+	if err := c.Err(); err != nil {
+		if u.partial {
+			files, _ := u.fakeUser.List(c, o)
+			return files, err
+		}
+		return nil, err
+	}
+	return u.fakeUser.List(c, o)
+}
+
+// A canceled context never falls back to global skills or returns a partial
+// user listing: ActivateSkill.Load, ListSkills.Get, LiveCatalog.ListSkills,
+// LiveCatalog.LoadSkills, and ResolveRunConfig all propagate context.Canceled
+// even when the skill exists globally or has a user override.
+func TestSkillReadsAbortOnCanceledContext(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		label := "nil_on_cancel"
+		if partial {
+			label = "partial_on_cancel"
+		}
+		t.Run(label, func(t *testing.T) {
+			e := newEnv()
+			u := cancelAwareUser{fakeUser: e.user, partial: partial}
+			activate := NewActivateSkill(e.global, u)
+			list := NewListSkills(e.global, u)
+			live := NewLiveCatalog(nil, e.global, u)
+			resolver := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, e.global, u)
+
+			cctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			for _, name := range []domain.SkillName{"sql", "pdf"} {
+				sel := tool.Selection{Skills: []string{string(name)}}
+				if _, err := activate.Load(cctx, "alice", sel, name); !errors.Is(err, context.Canceled) {
+					t.Errorf("ActivateSkill.Load(%s) = %v, want context.Canceled", name, err)
+				}
+				if _, err := list.Get(cctx, alice, name); !errors.Is(err, context.Canceled) {
+					t.Errorf("ListSkills.Get(%s) = %v, want context.Canceled", name, err)
+				}
+				if got, miss, err := live.ListSkills(cctx, "alice", sel.Skills); !errors.Is(err, context.Canceled) || got != nil || miss != nil {
+					t.Errorf("LiveCatalog.ListSkills(%s) = (%+v, %v, %v), want (nil, nil, context.Canceled)", name, got, miss, err)
+				}
+				if got, err := live.LoadSkills(cctx, "alice", sel.Skills, sel.Skills); !errors.Is(err, context.Canceled) || got != nil {
+					t.Errorf("LiveCatalog.LoadSkills(%s) = (%+v, %v), want (nil, context.Canceled)", name, got, err)
+				}
+				in := domain.Spec{Mode: domain.ModeAgent, Model: "m1", Skills: []domain.SkillName{name}}
+				if _, err := resolver.Do(cctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{}); !errors.Is(err, context.Canceled) {
+					t.Errorf("ResolveRunConfig.Do(%s) = %v, want context.Canceled", name, err)
+				}
+			}
+		})
 	}
 }
 

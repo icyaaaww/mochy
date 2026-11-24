@@ -17,9 +17,10 @@ const (
 )
 
 // Current is where a branch's next operation runs. Kind is "" when there
-// is nowhere yet: no focus, no sandbox and no default machine, or a
-// focused machine since unmounted. ID is the machine, or the sandbox
-// world's short ID; it is "" for a sandbox world its first operation makes.
+// is nowhere yet: no focus, no sandbox, no held machine mounted and no
+// default machine, or a focused machine since unmounted. ID is the
+// machine, or the sandbox world's short ID; it is "" for a sandbox world
+// its first operation makes.
 type Current struct {
 	Kind CurrentKind
 	ID   string

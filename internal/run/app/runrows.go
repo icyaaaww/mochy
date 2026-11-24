@@ -10,7 +10,7 @@ import (
 // rowOf is the side row r is admitted with.
 func rowOf(r domain.Record) execapp.RunRow {
 	return execapp.RunRow{ID: r.Exec(), Owner: r.Owner, Tree: r.Tree, Branch: r.Branch, AdmitKey: string(r.AdmitKey),
-		RequestHash: r.RequestHash, Kind: string(r.Kind), Mode: string(r.Config.Mode), ConfigBody: r.Config.Body,
+		RequestHash: r.RequestHash, SentHash: r.SentHash, Kind: string(r.Kind), Mode: string(r.Config.Mode), ConfigBody: r.Config.Body,
 		ConfigHash: r.Config.Hash, FgWindow: r.Config.FgWindow,
 		RootBranch: r.Lineage.RootBranch, WokenFor: r.WokenFor, AdmittedAt: r.AdmittedAt}
 }
@@ -19,7 +19,7 @@ func rowOf(r domain.Record) execapp.RunRow {
 // execution's.
 func recordOf(row *execapp.RunRow) domain.Record {
 	r := domain.Record{ID: kernel.RunOf(row.ID), Owner: row.Owner, Tree: row.Tree, Branch: row.Branch,
-		Kind: domain.RunKind(row.Kind), AdmitKey: domain.AdmitKey(row.AdmitKey), RequestHash: row.RequestHash,
+		Kind: domain.RunKind(row.Kind), AdmitKey: domain.AdmitKey(row.AdmitKey), RequestHash: row.RequestHash, SentHash: row.SentHash,
 		AdmittedAt: row.AdmittedAt, WokenFor: row.WokenFor, State: row.State, Outcome: row.Outcome,
 		ForegroundSince: row.ForegroundSince,
 		Config: domain.ConfigSnapshot{Body: row.ConfigBody, Hash: row.ConfigHash,

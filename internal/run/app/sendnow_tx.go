@@ -76,11 +76,11 @@ func (s Stores) sendNowIn(ctx context.Context, l *actapp.Listing, root *execdoma
 	it, inserted, err := s.queueInput(ctx, l, inboxapp.NewItem{
 		Owner: root.Placement().Owner, Branch: p.Branch, Kind: inboxdomain.Turn, Mode: inboxdomain.SendNow,
 		Content: body, Key: inboxdomain.IdempotencyKey(p.Key),
-		RequestHash: p.RequestHash})
+		RequestHash: p.RequestHash, SentHash: p.SentHash})
 	if err != nil || inserted {
 		return err
 	}
-	if !it.SameRequest(p.RequestHash) {
+	if !it.SameRequest(p.RequestHash, p.SentHash) {
 		return fmt.Errorf("%w: item %s", domain.ErrIdempotencyConflict, it.ID())
 	}
 	return inboxapp.PromoteIn(ctx, inbox, it.ID())

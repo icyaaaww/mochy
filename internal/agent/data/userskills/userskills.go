@@ -7,6 +7,7 @@ package userskills
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -77,7 +78,9 @@ type dirEntry struct {
 }
 
 // List reads every skill directory's SKILL.md; of two declaring one name
-// the later directory is kept.
+// the later directory is kept. A SKILL.md that cannot be read is left out
+// and its error returned beside the skills that could be read; a failed
+// directory listing fails the whole List.
 func (u *Skills) List(ctx context.Context, owner kernel.OwnerID) ([]agentapp.SkillFile, error) {
 	if u.listFn == nil {
 		return nil, nil
@@ -120,14 +123,22 @@ func (u *Skills) List(ctx context.Context, owner kernel.OwnerID) ([]agentapp.Ski
 		}
 	}
 	var out []agentapp.SkillFile
+	var unread []error
 	for _, dir := range dirs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		d := byDir[dir]
 		if !d.hasManifest {
 			continue
 		}
 		m, ok, err := u.manifest(ctx, owner, dir, d.token)
 		if err != nil {
-			return nil, err
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			unread = append(unread, fmt.Errorf("read skill %s: %w", dir, err))
+			continue
 		}
 		if !ok {
 			continue
@@ -146,7 +157,7 @@ func (u *Skills) List(ctx context.Context, owner kernel.OwnerID) ([]agentapp.Ski
 		out = slices.DeleteFunc(out, func(x agentapp.SkillFile) bool { return x.Name == f.Name })
 		out = append(out, f)
 	}
-	return out, nil
+	return out, errors.Join(unread...)
 }
 
 // manifest returns the SKILL.md of the owner's skill directory dir, serving

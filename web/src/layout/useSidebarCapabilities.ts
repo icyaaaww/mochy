@@ -1,5 +1,6 @@
 import { computed, onMounted, watch, type Ref } from 'vue'
 import { useCapabilitiesStore } from '@/shared/stores/capabilitiesStore'
+import { useEventListener } from '@/shared/composables/useEventListener'
 
 export type SidebarView = 'conversations' | 'cloud-space' | 'containers'
 
@@ -14,7 +15,8 @@ export function useSidebarCapabilities(
 ) {
   const capabilitiesStore = useCapabilitiesStore()
 
-  // Both start hidden before load so desktop never flashes unavailable nav items.
+  // Both start from what this origin answered last; hidden on a first visit so
+  // desktop never flashes unavailable nav items.
   const showCloudSpace = computed(() => capabilitiesStore.cloudSpace)
   const showContainers = computed(() => capabilitiesStore.sandboxes.length > 0)
 
@@ -32,9 +34,20 @@ export function useSidebarCapabilities(
     { immediate: true }
   )
 
-  onMounted(() => {
-    void capabilitiesStore.load()
-  })
+  // A load that failed (an offline boot, a server restart) runs again once the
+  // window is back in front, becomes visible, or comes online; once loaded,
+  // load() returns at once.
+  const load = () => void capabilitiesStore.load()
+  onMounted(load)
+  useEventListener(window, 'focus', load)
+  useEventListener(window, 'online', load)
+  useEventListener(
+    () => document,
+    'visibilitychange',
+    () => {
+      if (document.visibilityState === 'visible') load()
+    }
+  )
 
   return {
     showCloudSpace,

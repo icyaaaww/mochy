@@ -23,7 +23,14 @@ export function displaySources(message: DisplayMessage): DisplaySources {
 }
 
 // A run's trouble line sits under its reply's last row; a group shows it whichever member holds it.
-const troubleOf = (members: Message[]) => members.findLast((m) => m.trouble)?.trouble
+// When lifted from a later member (such as a discarded round's empty row after completed tools),
+// clear `above` so the notice renders below the completed tools rather than heading the bubble.
+const troubleOf = (members: Message[]) => {
+  const ownerIndex = members.findLastIndex((m) => !!m.trouble)
+  const trouble = ownerIndex >= 0 ? members[ownerIndex]?.trouble : undefined
+  if (!trouble || !trouble.above || ownerIndex === 0) return trouble
+  return { ...trouble, above: false }
+}
 
 /** A message that carries only tool calls (no text content of its own). */
 export function isToolCallOnly(msg: Message): boolean {

@@ -90,6 +90,7 @@ type AdmissionPlan struct {
 	RootBranch  kernel.BranchID
 	Key         domain.AdmitKey
 	RequestHash []byte
+	SentHash    []byte
 	Target      domain.AdmitTarget
 	Message     *msg.Message
 	// ClientID is the client's id of Message, empty when it gave none.
@@ -164,6 +165,7 @@ type ReleasePlan struct {
 	Message     *msg.Message
 	Key         domain.AdmitKey
 	RequestHash []byte
+	SentHash    []byte
 }
 
 // RunEndPlan ends Run with Outcome under Lease. FinishReason is the

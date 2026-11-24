@@ -39,7 +39,7 @@ func (m textOnly) AcceptsImages(context.Context, kernel.OwnerID, modeldomain.Mod
 // withModel makes the rig resolve configs that name model m-text.
 func withModel(t *testing.T, r *rig) *rig {
 	t.Helper()
-	body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Model: "m-text", Mode: agentdomain.ModeAgent})
+	body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Model: "m-text", Mode: agentdomain.ModeAgent}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

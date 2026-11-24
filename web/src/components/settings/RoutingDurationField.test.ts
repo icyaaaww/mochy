@@ -235,6 +235,135 @@ describe('RoutingDurationField', () => {
     expect(radioByText(wrapper, '缓存粘性窗口单位', '秒').attributes('aria-checked')).toBe('true')
   })
 
+  it('offers minutes only for whole minutes, so a unit switch never changes the value', async () => {
+    // The parent's draft: every emitted value becomes the model, as in live mode.
+    const emitted: DurationDraftValue[] = []
+    const w = mount(RoutingDurationField, {
+      props: {
+        modelValue: 90,
+        presets: STICKY_TTL_PRESETS,
+        bounds: ROUTING_POLICY_BOUNDS.stickyTtlSec,
+        allowMinutes: true,
+        groupLabel: '缓存粘性窗口',
+        inputLabel: '自定义缓存粘性窗口',
+        unitLabel: '缓存粘性窗口单位',
+        'onUpdate:modelValue': (v: DurationDraftValue) => {
+          emitted.push(v)
+          void wrapper?.setProps({ modelValue: v })
+        },
+      },
+    })
+    wrapper = w
+    const input = w.get('input[aria-label="自定义缓存粘性窗口"]')
+    const text = () => (input.element as HTMLInputElement).value
+    const unitRadio = (label: string) => radioByText(w, '缓存粘性窗口单位', label)
+    const unitIs = (label: string) => unitRadio(label).attributes('aria-checked') === 'true'
+
+    // 90 s is no whole number of minutes: 分钟 stays in place but cannot be chosen.
+    expect(text()).toBe('90')
+    expect(unitIs('秒')).toBe(true)
+    expect(unitRadio('分钟').attributes('disabled')).toBeDefined()
+    // Only 分钟 is veiled; 秒 stays the live choice.
+    expect(unitRadio('秒').attributes('disabled')).toBeUndefined()
+    await unitRadio('分钟').trigger('click')
+    expect(unitIs('秒')).toBe(true)
+    expect(text()).toBe('90')
+    expect(emitted).toEqual([])
+
+    // A whole number of minutes converts exactly both ways and changes nothing.
+    await input.setValue('120')
+    expect(emitted).toEqual([120])
+    expect(unitRadio('分钟').attributes('disabled')).toBeUndefined()
+    await unitRadio('分钟').trigger('click')
+    expect(unitIs('分钟')).toBe(true)
+    expect(text()).toBe('2')
+    await unitRadio('秒').trigger('click')
+    expect(unitIs('秒')).toBe(true)
+    expect(text()).toBe('120')
+    expect(emitted).toEqual([120])
+    expect(w.props('modelValue')).toBe(120)
+
+    // Typing seconds that are not whole minutes takes the switch away again.
+    await input.setValue('150')
+    expect(unitRadio('分钟').attributes('disabled')).toBeDefined()
+    expect(emitted).toEqual([120, 150])
+  })
+
+  it('disables minutes for fractional, negative, and zero seconds while keeping empty input switchable', async () => {
+    const w = mount(RoutingDurationField, {
+      props: {
+        modelValue: 90,
+        presets: STICKY_TTL_PRESETS,
+        bounds: ROUTING_POLICY_BOUNDS.stickyTtlSec,
+        allowMinutes: true,
+        groupLabel: '缓存粘性窗口',
+        inputLabel: '自定义缓存粘性窗口',
+        unitLabel: '缓存粘性窗口单位',
+      },
+    })
+    wrapper = w
+    const input = w.get('input[aria-label="自定义缓存粘性窗口"]')
+    const unitRadio = (label: string) => radioByText(w, '缓存粘性窗口单位', label)
+
+    for (const invalid of ['90.5', '-30', '0']) {
+      await input.setValue(invalid)
+      expect(unitRadio('分钟').attributes('disabled')).toBeDefined()
+      await unitRadio('分钟').trigger('click')
+      expect(unitRadio('秒').attributes('aria-checked')).toBe('true')
+    }
+
+    await input.setValue('')
+    expect(unitRadio('分钟').attributes('disabled')).toBeUndefined()
+
+    await input.setValue('120')
+    expect(unitRadio('分钟').attributes('disabled')).toBeUndefined()
+    await unitRadio('分钟').trigger('click')
+    expect(unitRadio('分钟').attributes('aria-checked')).toBe('true')
+    expect((input.element as HTMLInputElement).value).toBe('2')
+  })
+
+  it('applies the value the field shows in applyMode, with or without a unit switch', async () => {
+    const w = mount(RoutingDurationField, {
+      props: {
+        modelValue: 90,
+        presets: STICKY_TTL_PRESETS,
+        bounds: ROUTING_POLICY_BOUNDS.stickyTtlSec,
+        allowMinutes: true,
+        applyMode: true,
+        label: '缓存粘性窗口',
+        groupLabel: '缓存粘性窗口',
+        inputLabel: '自定义缓存粘性窗口',
+        unitLabel: '缓存粘性窗口单位',
+      },
+    })
+    wrapper = w
+    const input = w.get('input[aria-label="自定义缓存粘性窗口"]')
+    const text = () => (input.element as HTMLInputElement).value
+    const unitRadio = (label: string) => radioByText(w, '缓存粘性窗口单位', label)
+    const apply = () =>
+      w
+        .findAll('button')
+        .find((b) => b.text() === '应用')
+        ?.trigger('click')
+
+    expect(unitRadio('分钟').attributes('disabled')).toBeDefined()
+    await unitRadio('分钟').trigger('click')
+    expect(text()).toBe('90')
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    await apply()
+    expect(w.emitted('update:modelValue')).toEqual([[90]])
+
+    await input.setValue('120')
+    await unitRadio('分钟').trigger('click')
+    expect(text()).toBe('2')
+    await unitRadio('秒').trigger('click')
+    expect(text()).toBe('120')
+    await unitRadio('分钟').trigger('click')
+    expect(w.emitted('update:modelValue')).toEqual([[90]])
+    await apply()
+    expect(w.emitted('update:modelValue')).toEqual([[90], [120]])
+  })
+
   it('waits for explicit apply in applyMode and emits raw draft on invalid apply', async () => {
     wrapper = mount(RoutingDurationField, {
       props: {

@@ -12,15 +12,16 @@ import (
 // health, and what the caller hears.
 
 // higherHopSkipped reports whether any hop ahead of the first available
-// candidate was skipped because its bound computer or browser executor is
-// unavailable. Unbound machine channels and disabled/keyless channels do not
-// make the next channel non-primary.
+// candidate was skipped because its bound computer is unavailable: that hop
+// may come back, so the channel serving meanwhile is non-primary. Hops that
+// cannot become ready here (client channels, unbound machine channels) and
+// disabled/keyless channels do not make the next channel non-primary.
 func higherHopSkipped(hops []domain.Hop) bool {
 	for _, h := range hops {
 		if h.Available {
 			return false
 		}
-		if (h.Reason == domain.SkipMachineUnavailable && !h.Location.Unbound()) || h.Reason == domain.SkipClientUnavailable {
+		if h.Reason == domain.SkipMachineUnavailable && !h.Location.Unbound() {
 			return true
 		}
 	}

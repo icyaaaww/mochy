@@ -43,7 +43,7 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 	s.ownHost = opt.LocalMachine != nil
 	s.sandbox = sandbox
 	env := toolsapp.EnvDeps{Use: envapp.NewUseMachine(s.Machine.Service, s.Env, machines, sandbox, s.Questions, apply, s.Clock), Current: world,
-		List: envapp.NewListMachines(s.Machine.Service, s.Env), Sandboxes: sandboxes}
+		List: envapp.NewListMachines(s.Machine.Service, s.Env, machines, sandbox), Sandboxes: sandboxes}
 	if err := s.buildTools(ctx, plan, opt, env); err != nil {
 		return err
 	}

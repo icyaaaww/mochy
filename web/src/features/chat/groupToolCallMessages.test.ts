@@ -263,4 +263,32 @@ describe('a trouble line on a grouped row', () => {
     ])
     expect(merged!.trouble).toBeUndefined()
   })
+
+  it('places a heading trouble line from an absorbed trailing row below completed tools', () => {
+    const heading: Message['trouble'] = {
+      state: 'retrying',
+      channel: 'A',
+      above: true,
+      attempts: [{ at: 1, channel: 'A', error: 'timeout' }],
+    }
+    const tool = msg({ id: 't1', tool_calls: [tc('grep')] })
+    const emptyRetry = msg({ id: 'stream-1', content: '', status: 'streaming', trouble: heading })
+    const [merged] = groupToolCallMessages([tool, emptyRetry])
+    expect(merged?.trouble).toEqual({ ...heading, above: false })
+    expect(emptyRetry.trouble?.above).toBe(true)
+  })
+
+  it('keeps above when the first member of a merged group already headed the bubble', () => {
+    const heading: Message['trouble'] = {
+      state: 'recovered',
+      channel: 'A',
+      above: true,
+      attempts: [{ at: 1, channel: 'A', error: 'timeout' }],
+    }
+    const tool = msg({ id: 't1', tool_calls: [tc('grep')], trouble: heading })
+    const reply = msg({ id: 'reply', content: 'ok' })
+    const [merged] = groupToolCallMessages([tool, reply])
+    expect(merged?.trouble).toBe(heading)
+    expect(merged?.trouble?.above).toBe(true)
+  })
 })

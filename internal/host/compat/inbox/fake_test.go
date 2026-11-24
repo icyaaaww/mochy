@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -35,6 +36,8 @@ type fake struct {
 	owners     map[kernel.BranchID]kernel.OwnerID
 	unsignable map[string]bool
 	puts       int
+	// failPuts is how many image stores fail before the first succeeds.
+	failPuts int
 }
 
 func newFake() *fake {
@@ -143,13 +146,15 @@ func (s deliverFn) Do(_ context.Context, _ kernel.Principal, id inboxdomain.Item
 	return inboxdomain.Item{}, inboxapp.ErrNotFound
 }
 
-// PutImage stores by size.
+// PutImage stores by size, once failPuts stores have failed.
 func (f *fake) PutImage(_ context.Context, o kernel.OwnerID, _ string, r io.Reader) (string, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return "", err
 	}
-	f.puts++
+	if f.puts++; f.puts <= f.failPuts {
+		return "", errors.New("store unavailable")
+	}
 	return fmt.Sprintf("u/%s/images/uploaded/%d.png", o, len(data)), nil
 }
 

@@ -35,6 +35,7 @@ vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
 }))
 
 import { useChat } from './useChat'
+import { useChatStore } from '@/features/chat/stores/chatStore'
 import { registerMachineMountHooks } from './machineMountHooks'
 import { createMachineMountHooks, useMachineStore } from '@/features/machines/stores/machineStore'
 
@@ -107,6 +108,80 @@ describe('useChat machine mount', () => {
     expect(runs).toHaveLength(0)
     resolveDefault({ machineId: 'm-default', hostId: '', sandbox: true })
     await sending
+    expect(runs[0]?.machineId).toBe('m-default')
+  })
+
+  // The send is running from the moment it is made: the wait for the default
+  // machine shows the stop button and keeps the running-entry rules.
+  const holdDefaultRead = () => {
+    let resolve!: (v: { machineId: string; hostId: string; sandbox: boolean }) => void
+    fetchDefaultMachine.mockImplementationOnce(() => new Promise((r) => (resolve = r)))
+    const read = useMachineStore().loadDefault()
+    return () => {
+      resolve({ machineId: 'm-default', hostId: '', sandbox: true })
+      return read
+    }
+  }
+
+  it('can stop a first send waiting on the default machine read, reverting the optimistic row and restoring the composer', async () => {
+    const chat = useChat()
+    const store = useChatStore()
+    chat.createConversation()
+    const id = chat.activeConversationId.value ?? ''
+    const release = holdDefaultRead()
+    const image = { mimeType: 'image/png', data: 'AA==' }
+
+    const sending = chat.sendMessage('hi', undefined, undefined, [image])
+    expect(chat.isConversationRunning(id)).toBe(true)
+    chat.stopStreaming(id)
+    await sending
+    await release()
+
+    expect(runs).toHaveLength(0)
+    expect(chat.isConversationRunning(id)).toBe(false)
+    expect(chat.messages.value[id]).toEqual([])
+    expect(chat.conversations.value.find((c) => c.id === id)?.lastMessage).toBeUndefined()
+    expect(store.composerRestores[id]).toEqual([{ text: 'hi', attachments: [image] }])
+  })
+
+  it('removes the abort listener once the default machine read settles before streaming finishes', async () => {
+    const removeSpy = vi.spyOn(AbortSignal.prototype, 'removeEventListener')
+    const { streamChatMessage } = await import('@/features/chat/api/chatApi')
+    let finishStream!: () => void
+    vi.mocked(streamChatMessage).mockImplementationOnce(async (request) => {
+      runs.push(request)
+      await new Promise<void>((resolve) => {
+        finishStream = resolve
+      })
+    })
+    const chat = useChat()
+    chat.createConversation()
+    const release = holdDefaultRead()
+
+    const sending = chat.sendMessage('hi')
+    await release()
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
+    expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function))
+
+    finishStream()
+    await sending
+  })
+
+  it('returns a second send to the composer while the first waits on the default machine read', async () => {
+    const chat = useChat()
+    const store = useChatStore()
+    chat.createConversation()
+    const id = chat.activeConversationId.value ?? ''
+    const release = holdDefaultRead()
+
+    const first = chat.sendMessage('first')
+    await chat.sendMessage('second')
+    expect(store.composerRestores[id]?.map((r) => r.text)).toEqual(['second'])
+
+    await release()
+    await first
+    expect(runs).toHaveLength(1)
+    expect(runs[0]?.messages[0]?.content).toEqual([{ type: 'text', text: 'first' }])
     expect(runs[0]?.machineId).toBe('m-default')
   })
 

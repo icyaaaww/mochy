@@ -63,8 +63,13 @@
             <template v-for="item in featureItems" :key="item.key">
               <div class="flex items-center justify-between">
                 <div class="min-w-0 pr-4">
-                  <span class="text-sm text-ink">{{ item.label }}</span>
-                  <p v-if="item.description" class="text-xs text-ink-2 mt-1 max-w-md">
+                  <span class="text-sm" :class="item.veil ? 'text-ink-3' : 'text-ink'">{{
+                    item.label
+                  }}</span>
+                  <p v-if="item.veil" class="text-xs text-ink-3 mt-1 max-w-md">
+                    {{ item.veil }}
+                  </p>
+                  <p v-else-if="item.description" class="text-xs text-ink-2 mt-1 max-w-md">
                     {{ item.description }}
                   </p>
                 </div>
@@ -92,6 +97,8 @@
                   :aria-label="item.label"
                   :model-value="item.value.value"
                   :options="item.options"
+                  :disabled="!!item.veil"
+                  :data-veiled="item.veil ? 'true' : undefined"
                   @update:model-value="item.setter($event as boolean)"
                 />
               </div>
@@ -297,7 +304,16 @@
 
 <script setup lang="ts">
 import { recordingError } from '@/shared/experience/recorder'
-import { ref, computed, nextTick, onMounted, watch, type Ref, type Component } from 'vue'
+import {
+  ref,
+  computed,
+  nextTick,
+  onMounted,
+  onScopeDispose,
+  watch,
+  type Ref,
+  type Component,
+} from 'vue'
 import {
   ChevronLeft,
   ChevronRight,
@@ -429,6 +445,9 @@ const themeOptions: ThemeOption[] = [
 // Yes/no items render as a switch; options are only for two named modes.
 interface ToggleItem {
   description?: string
+  // Why the choice does not apply here: the control stays in place, disabled,
+  // and this shows instead of the description.
+  veil?: string
   key: string
   label: string
   value: Readonly<Ref<boolean>>
@@ -470,10 +489,19 @@ const notificationsOn = computed(
 const notificationPrompt = ref<'asking' | 'granted' | null>(null)
 const GRANTED_SHOWN_MS = 1200
 let notificationAsk = 0
+let notificationGrantTimer: ReturnType<typeof setTimeout> | undefined
+const clearNotificationGrantTimer = () => {
+  if (notificationGrantTimer !== undefined) {
+    clearTimeout(notificationGrantTimer)
+    notificationGrantTimer = undefined
+  }
+}
 const dismissNotificationPrompt = () => {
   notificationAsk++
+  clearNotificationGrantTimer()
   notificationPrompt.value = null
 }
+onScopeDispose(dismissNotificationPrompt)
 const setNotifications = async (value: boolean) => {
   featureError.value = ''
   dismissNotificationPrompt()
@@ -483,24 +511,32 @@ const setNotifications = async (value: boolean) => {
   if (!value) return
   const ask = notificationAsk
   if (notificationAccess.value === 'default') notificationPrompt.value = 'asking'
-  // Asked from inside the click: a browser ignores a request made later.
-  const access = await requestSystemNotificationAccess()
+  // Asked from inside the click: a browser ignores a request made later. A
+  // request that fails answers null.
+  const access = await requestSystemNotificationAccess().catch(() => null)
   notificationFocusTick.value++
   if (ask !== notificationAsk) return
   if (access === 'granted') {
     preferenceStore.setSystemNotifications(true)
     if (notificationPrompt.value === 'asking') {
       notificationPrompt.value = 'granted'
-      setTimeout(() => (notificationPrompt.value = null), GRANTED_SHOWN_MS)
+      clearNotificationGrantTimer()
+      notificationGrantTimer = setTimeout(() => {
+        notificationGrantTimer = undefined
+        notificationPrompt.value = null
+      }, GRANTED_SHOWN_MS)
     }
     return
   }
+  // Closing the prompt without choosing ('default') is no refusal: the next
+  // press asks again, so there is nothing to explain.
   notificationPrompt.value = null
-  if (access === 'unsupported')
+  if (access === null) featureError.value = '请求通知权限失败，请重试'
+  else if (access === 'unsupported')
     featureError.value = hostUi.available
       ? '这台电脑发不了系统通知'
       : '这个浏览器不支持通知；iPhone 上需先添加到主屏幕'
-  else
+  else if (access === 'denied')
     featureError.value = hostUi.available
       ? '系统未允许通知，请在系统设置的“通知”里允许 Mochy'
       : '浏览器未允许通知，请在浏览器的网站设置里允许'
@@ -539,24 +575,20 @@ const featureItems = computed<ToggleItem[]>(() => [
     value: notificationsOn,
     setter: (value: boolean) => void setNotifications(value),
   },
-  // Where the server's own host has a screen, links open in its browser
-  // whatever this says, so it is not offered there.
-  ...(hostUi.available
-    ? []
-    : [
-        {
-          key: 'externalLinks',
-          label: '外部链接',
-          description:
-            '点开指向其他网站的链接时，在新标签页打开还是替换当前页面。只对这台设备生效。',
-          value: openLinksInNewTab,
-          options: [
-            { value: true, label: '新标签页' },
-            { value: false, label: '当前页' },
-          ],
-          setter: preferenceStore.setOpenLinksInNewTab,
-        },
-      ]),
+  {
+    key: 'externalLinks',
+    label: '外部链接',
+    description: '点开指向其他网站的链接时，在新标签页打开还是替换当前页面。只对这台设备生效。',
+    // Where the server's own host has a screen, links open in its browser
+    // whatever this says.
+    veil: hostUi.available ? '这个窗口里，其他网站的链接都用电脑的默认浏览器打开。' : undefined,
+    value: openLinksInNewTab,
+    options: [
+      { value: true, label: '新标签页' },
+      { value: false, label: '当前页' },
+    ],
+    setter: preferenceStore.setOpenLinksInNewTab,
+  },
 ])
 
 const displayItems = computed<ToggleItem[]>(() => [

@@ -94,21 +94,20 @@ func outerFirstFrameBudget(policy domain.RoutingPolicy, elapsed time.Duration, n
 	return b
 }
 
-// beginFirstFrameTimers starts the slow-TTFT and hard first-frame timeout
-// timers for a streaming attempt's begin phase. For aggregate channels, outer
-// slow-TTFT and hard-timeout durations anchor to c.inner.Started so a fallback
-// into an aggregate channel starts with a fresh pass budget while capping
-// total time across inner sources. Stopping waits for the watcher goroutine so
-// no notice or cancellation can race with the first output token.
+// beginFirstFrameTimers starts the routing policy's slow-TTFT and hard
+// first-frame timeout timers for a streaming attempt's begin phase; both run
+// until the first output token. For aggregate channels, outer slow-TTFT and
+// hard-timeout durations anchor to c.inner.Started so a fallback into an
+// aggregate channel starts with a fresh pass budget while capping total time
+// across inner sources. Stopping waits for the watcher goroutine so no notice
+// or cancellation can race with the first output token.
 func (a *attempt) beginFirstFrameTimers() func() {
 	var (
-		elapsed           time.Duration
-		notified          bool
-		attemptFirstFrame = a.c.Policy.FirstFrameTimeout
+		elapsed  time.Duration
+		notified bool
 	)
 	if in := a.c.inner; in != nil {
 		elapsed = max(a.c.r.opts.clock.Now().Sub(in.Started), 0)
-		attemptFirstFrame = in.Policy.FirstFrameTimeout
 		a.c.mu.Lock()
 		notified = a.c.slowNotified
 		a.c.mu.Unlock()
@@ -119,25 +118,15 @@ func (a *attempt) beginFirstFrameTimers() func() {
 		a.cancel(errFirstFrameTimeout)
 		return func() {}
 	}
-	var (
-		slowDur   time.Duration
-		hardDur   time.Duration
-		hardCause error
-	)
-	if b.hardLeft > 0 {
-		hardDur, hardCause = b.hardLeft, errFirstFrameTimeout
-	}
-	if attemptFirstFrame > 0 && (hardDur == 0 || attemptFirstFrame < hardDur) {
-		hardDur, hardCause = attemptFirstFrame, errResponseTimeout
-	}
+	var slowDur time.Duration
 	if b.slowExpired {
 		if a.onSlowTTFT() {
 			return func() {}
 		}
-	} else if b.slowLeft > 0 && (hardDur == 0 || b.slowLeft < hardDur) {
+	} else if b.slowLeft > 0 && (b.hardLeft == 0 || b.slowLeft < b.hardLeft) {
 		slowDur = b.slowLeft
 	}
-	if slowDur == 0 && hardDur == 0 {
+	if slowDur == 0 && b.hardLeft == 0 {
 		return func() {}
 	}
 
@@ -147,8 +136,8 @@ func (a *attempt) beginFirstFrameTimers() func() {
 		slowTimer = a.c.r.opts.clock.NewTimer(slowDur)
 		slowCh = slowTimer.C()
 	}
-	if hardDur > 0 {
-		hardTimer = a.c.r.opts.clock.NewTimer(hardDur)
+	if b.hardLeft > 0 {
+		hardTimer = a.c.r.opts.clock.NewTimer(b.hardLeft)
 		hardCh = hardTimer.C()
 	}
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -164,7 +153,7 @@ func (a *attempt) beginFirstFrameTimers() func() {
 					return
 				default:
 				}
-				a.cancel(hardCause)
+				a.cancel(errFirstFrameTimeout)
 				return
 			case <-slowCh:
 				slowCh = nil
@@ -191,13 +180,31 @@ func (a *attempt) beginFirstFrameTimers() func() {
 	}
 }
 
+func (c *call) canAutoSlowTTFTLocked(pub domain.Candidate) bool {
+	return pub.Policy.SlowTTFTAuto && !c.Manual && domain.NextFrom(c.Candidates, c.At, c.Spent) >= 0
+}
+
+// claimAutoSlowTTFT reports whether an automatic slow-TTFT switch applies to
+// pub without emitting a manual RetrySlowTTFT notice.
+func (c *call) claimAutoSlowTTFT(pub domain.Candidate) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.canAutoSlowTTFTLocked(pub) {
+		return false
+	}
+	if c.inner != nil {
+		c.slowNotified = true
+	}
+	return true
+}
+
 // triggerSlowTTFT handles a slow-TTFT threshold crossing for pub: in automatic
 // mode with another unspent candidate, it marks slowNotified and returns true
 // so the caller aborts the pass with errSlowTTFT; otherwise it marks
 // slowNotified, emits RetrySlowTTFT outside c.mu, and returns false.
 func (c *call) triggerSlowTTFT(pub domain.Candidate) (autoSwitch bool) {
 	c.mu.Lock()
-	auto := pub.Policy.SlowTTFTAuto && !c.Manual && domain.NextFrom(c.Candidates, c.At, c.Spent) >= 0
+	auto := c.canAutoSlowTTFTLocked(pub)
 	switchable := c.switchableLocked()
 	if c.inner != nil {
 		c.slowNotified = true
@@ -227,18 +234,24 @@ func (a *attempt) onSlowTTFT() (switched bool) {
 	return false
 }
 
-// beginTimeoutError resolves a tie when an aggregate's inner MaxElapsed
-// expires at the same instant as the outer first-frame redline or auto-switch
-// slow-TTFT threshold during streaming begin. Caller must have stopped the
-// beginFirstFrameTimers goroutine first.
+// beginTimeoutError resolves a tie when a per-request response timeout or an
+// aggregate's inner MaxElapsed expires at the same instant as the routing
+// policy's first-frame redline or auto-switch slow-TTFT threshold during
+// streaming begin. Caller must have stopped both responseTimer and
+// beginFirstFrameTimers first.
 func (a *attempt) beginTimeoutError(err error) error {
-	if err != errSourceTimeout || a.c.inner == nil {
+	if err != errResponseTimeout && (err != errSourceTimeout || a.c.inner == nil) {
 		return err
 	}
-	elapsed := max(a.c.r.opts.clock.Now().Sub(a.c.inner.Started), 0)
-	a.c.mu.Lock()
-	notified := a.c.slowNotified
-	a.c.mu.Unlock()
+	anchor := a.startedAt
+	var notified bool
+	if in := a.c.inner; in != nil {
+		anchor = in.Started
+		a.c.mu.Lock()
+		notified = a.c.slowNotified
+		a.c.mu.Unlock()
+	}
+	elapsed := max(a.c.r.opts.clock.Now().Sub(anchor), 0)
 	b := outerFirstFrameBudget(a.public.Policy, elapsed, notified)
 	if b.hardExpired {
 		return errFirstFrameTimeout
@@ -246,7 +259,8 @@ func (a *attempt) beginTimeoutError(err error) error {
 	if a.slowSwitched {
 		return errSlowTTFT
 	}
-	if b.slowExpired && a.onSlowTTFT() {
+	if b.slowExpired && a.c.claimAutoSlowTTFT(a.public) {
+		a.slowSwitched = true
 		return errSlowTTFT
 	}
 	return err

@@ -42,11 +42,11 @@ func (u *SendNow) once(ctx context.Context, p kernel.Principal, in SendInput) (A
 			return AdmitOutput{}, err
 		}
 	}
-	hash, err := requestHash(sendAdmission(p, in))
+	hash, sentHash, err := requestHashes(sendAdmission(p, in))
 	if err != nil {
 		return AdmitOutput{}, err
 	}
-	rp := ReleasePlan{Run: *active, Branch: in.Branch, Message: in.Message, Key: in.Key, RequestHash: hash}
+	rp := ReleasePlan{Run: *active, Branch: in.Branch, Message: in.Message, Key: in.Key, RequestHash: hash, SentHash: sentHash}
 	if err := u.admission.stores.release(ctx, rp); err != nil {
 		return AdmitOutput{}, err
 	}

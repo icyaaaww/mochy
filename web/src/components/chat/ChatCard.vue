@@ -153,7 +153,8 @@ const headerClear = computed(() =>
 )
 const isGenerating = computed(() => props.isRunning === true || props.isStreaming === true)
 const chatStore = useChatStore()
-const { resolveModelKey } = useModelCatalogStore()
+// Rows name their model by key (live) or catalog id (history).
+const { resolveModelKey: keyOf } = useModelCatalogStore()
 const runTiming = computed(() =>
   props.conversationId ? (chatStore.runTiming(props.conversationId) ?? null) : null
 )
@@ -194,9 +195,7 @@ provide(RUN_TROUBLE, {
     )
   },
   channels: (message) =>
-    message.model
-      ? fetchModelRoute(resolveModelKey(message.model) ?? message.model)
-      : Promise.resolve([]),
+    message.model ? fetchModelRoute(keyOf(message.model) ?? message.model) : Promise.resolve([]),
 })
 // Stream recovery is not evidence that the device is offline.
 const reconnecting = computed(() => isGenerating.value && !!runTiming.value?.reconnecting)
@@ -752,16 +751,16 @@ const popsIn = (msg: Message) =>
 const superseded = computed(() => supersededInterrupted(props.messages))
 const conversationUsage = computed(() => summarizeUsage(props.messages, props.contextWindow))
 const groupedRows = computed(() =>
-  conversationDisplayMessages(props.messages, mergeToolCalls.value, superseded.value)
+  conversationDisplayMessages(props.messages, mergeToolCalls.value, superseded.value, keyOf)
 )
 const displayMessages = computed(() =>
   groupedRows.value.filter((message) => displaySources(message).members.some(sequence.visible))
 )
 const displayLabels = computed(() =>
-  conversationLabels(displayMessages.value, superseded.value, resolveModelKey)
+  conversationLabels(displayMessages.value, superseded.value, keyOf)
 )
 const shareLabels = computed(() =>
-  conversationLabels(selectedShareMessages.value, superseded.value, resolveModelKey)
+  conversationLabels(selectedShareMessages.value, superseded.value, keyOf)
 )
 const supersededRunHeads = computed(() => {
   let head: string | undefined
@@ -1392,9 +1391,7 @@ watch(
 )
 
 // Conversation avatars for header (agent or model)
-const conversationModels = computed(() =>
-  extractConversationAvatars(props.messages, resolveModelKey)
-)
+const conversationModels = computed(() => extractConversationAvatars(props.messages, keyOf))
 const titleAvatars = computed(() =>
   conversationModels.value.length ? conversationModels.value : (props.pendingAvatars ?? [])
 )

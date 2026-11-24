@@ -114,6 +114,25 @@ func TestCapabilitiesDocument(t *testing.T) {
 	}
 }
 
+// /capabilities answers HEAD as it answers GET, as /api/capabilities does,
+// and refuses other methods with 405 naming the ones it allows.
+func TestCapabilitiesMethods(t *testing.T) {
+	for _, path := range []string{"/capabilities", "/api/capabilities"} {
+		rec := httptest.NewRecorder()
+		newHandler(true, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodHead, path, nil))
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/json" {
+			t.Fatalf("HEAD %s = %d %q, want 200 application/json", path, rec.Code, rec.Header().Get("Content-Type"))
+		}
+	}
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		rec := httptest.NewRecorder()
+		newHandler(true, nil).ServeHTTP(rec, httptest.NewRequest(m, "/capabilities", nil))
+		if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD" {
+			t.Fatalf("%s /capabilities = %d Allow %q, want 405 and GET, HEAD", m, rec.Code, rec.Header().Get("Allow"))
+		}
+	}
+}
+
 // /readyz reports the store's liveness beside the state, so a 503 in
 // state serving reads as a store that stopped renewing.
 func TestReadyzReportsStore(t *testing.T) {

@@ -54,9 +54,10 @@
 
 ### 1.7 桌面外壳：Wails v3 和服务端同进程，页面在服务端自己的 loopback 源上
 
-- **选了什么**：`cmd/desktop` 本身就是 Wails v3 应用，窗口跑在主线程，服务端在旁边的 goroutine 里启动和排空。用 Wails 的免 cgo 后端（`purego` 标签：编二进制的地方，e2e 和 `scripts/desktop/build.sh`，各自带上；`Makefile` 经 `GOFLAGS` 给编到 `cmd/desktop` 的 vet、test、staticcheck 带上）。窗口直接打开 `http://127.0.0.1:<端口>/`，页面、API、流式响应和 WebSocket 都是同源的普通 HTTP，不经 Wails 的资源服务和绑定。端口按安装固定（`host/domain/port.go` 的 `DesktopListen`，install id 散列到 20000–31999，低于各系统的临时端口段）；被别的程序占着时这次改用任意空闲端口。前端构建产物 `go:embed` 进二进制（`scripts/desktop/build.sh`）。关最后一个窗口只隐藏，进程和运行照旧；从菜单、Dock 或托盘退出时先隐藏窗口、排空服务端，排空完再结束。`--headless` 不开窗口，测试和 e2e 用它。
+- **选了什么**：`cmd/desktop` 本身就是 Wails v3 应用，窗口跑在主线程，服务端在旁边的 goroutine 里启动和排空。用 Wails 的免 cgo 后端（`purego` 标签：编二进制的地方，e2e 和 `scripts/desktop/build.sh`，各自带上；`Makefile` 为了让 vet、test、staticcheck 编得到 `cmd/desktop`，经 `GOFLAGS` 给它跑的每条 go 命令带上）。窗口直接打开 `http://127.0.0.1:<端口>/`，页面、API、流式响应和 WebSocket 都是同源的普通 HTTP，不经 Wails 的资源服务和绑定。端口按安装固定（`host/domain/port.go` 的 `DesktopListen`，install id 散列到 20000–31999，低于各系统的临时端口段）；被别的程序占着时这次改用任意空闲端口。前端构建产物 `go:embed` 进二进制（`scripts/desktop/build.sh`）。关最后一个窗口只隐藏，进程和运行照旧；从菜单、Dock 或托盘退出时先隐藏窗口、排空服务端，排空完再结束。`--headless` 不开窗口，测试和 e2e 用它。
 - **没选什么**：外壳和服务端分两个进程；Wails 的 cgo 后端；页面走 Wails 的自定义协议、API 经资源服务转发；每次启动随机端口。
 - **为什么**：同一个进程，开窗口、退出前排空、第二次启动交接都是函数调用，不用再造一条进程间协议。免 cgo 后端让一台机器就能编出所有目标，CI 和本地测试不需要 GUI 头文件，和其余二进制一样是纯 Go。自定义协议不承载 WebSocket（终端、浏览器执行器要用），跨源还要配 CORS，`SameSite=Strict` 的 cookie 也带不过去；同源 loopback 让页面和浏览器里打开时完全一样。浏览器存储按源隔离，端口一变页面存的东西就丢了，所以端口要稳定；按安装散列而不是写死一个，是为了不让所有安装争同一个端口。
+- **代价**：Wails 只认字面的 `purego` 标签，而标准库也认它：带着这个标签编，AES、GCM、SHA-256、SHA-512、SHA-3 都不用汇编，换成纯 Go 的通用实现。所以桌面二进制在 TLS 里照旧按 CPU 特性优先协商 AES-GCM，跑的却是查表的软件 AES，对同一台机器上能观测缓存时序的进程不是常数时间；这几种哈希也比汇编版慢。`make verify` 带着同一个标签 vet 和测试服务端的各个包，服务端镜像（`Dockerfile`）不带，用的是汇编实现：两种实现算出的结果相同，但门禁测的不是镜像里跑的那份代码。
 - **何时重新考虑**：免 cgo 后端在某个平台上出现 cgo 后端没有的问题时，去掉 `purego` 标签换回 cgo 后端（代码不用改）；要支持 Windows 时，`cmd/desktop` 现在只编 darwin 和 linux（本机执行器 `machine/hostexec` 已支持 Windows），要补的是桌面这一层：控制通道的 named pipe、登录 shell 环境在 Windows 上的读法、安装包。
 
 ### 1.8 窗口里做不了的事交给服务端，经 hostui 接缝
@@ -157,8 +158,8 @@
 
 ### 3.7 无焦点分支按用户的默认电脑解析
 
-- **选了什么**：每个用户可以设一台默认电脑（表 `environment_owner_defaults`），只经 `PUT /environment/default` 写；新会话的电脑选择器改的就是它，选了立即保存，新会话的第一条消息把它作为挂载带上。分支没有焦点时：有沙箱用沙箱；没有沙箱就用生效的默认电脑，在线则直接挂载并设为焦点、钉进分支，不发挂载卡片；`use_environment` 切到默认电脑也不发卡片。部署没有沙箱、用户只有一台电脑时，默认电脑总是它；否则用户从没选过时，默认电脑是本服务端自己的主机（桌面的本机，`OriginLocal`），没有这样的主机就没有默认电脑，报没有焦点。读接口原样返回默认电脑并给出本机的 id，选择器把本机单列一项。规则在 `environment/domain` 的 `DefaultMachine`，详见 [default-environment.md](default-environment.md)。
-- **没选什么**：默认电脑排在沙箱前面；按形态决定桌面跳过审批；发消息时顺带写默认值；接口把本机投影成空串；每轮动态切换而不写进分支。
+- **选了什么**：每个用户可以设一台默认电脑（表 `environment_owner_defaults`），只经 `PUT /environment/default` 写；新会话的电脑选择器改的就是它，选了立即保存，新会话的第一条消息把它作为挂载带上。分支没有焦点时：有沙箱用沙箱；没有沙箱时，分支自己挂着、用户仍持有的电脑优先（会话面板或消息带上的挂载就是同意，在线则设为焦点，离线照实报离线），什么都没挂才用生效的默认电脑，在线则直接挂载并设为焦点、钉进分支，不发挂载卡片；`use_environment` 切到默认电脑也不发卡片。部署没有沙箱、用户只有一台电脑时，默认电脑总是它；否则用户从没选过时，默认电脑是本服务端自己的主机（桌面的本机，`OriginLocal`），没有这样的主机就没有默认电脑，报没有焦点。读接口原样返回默认电脑并给出本机的 id，选择器把本机单列一项。先后顺序（沙箱、分支自己挂着的电脑、默认电脑）由 `environment/app` 的 `ResolveWorld.next` 决定，哪台是默认电脑由 `environment/domain` 的 `DefaultMachine` 决定，详见 [default-environment.md](default-environment.md)。
+- **没选什么**：默认电脑排在沙箱前面；用默认电脑顶替分支自己挂着的电脑；按形态决定桌面跳过审批；发消息时顺带写默认值；接口把本机投影成空串；每轮动态切换而不写进分支。
 - **为什么**：没有焦点时在哪台电脑上干活是用户的设置，和部署形态无关；桌面的本机由数据事实认出，single 和 cloud 不会触发。默认电脑不抢沙箱，有沙箱的部署无焦点解析不变，电脑离线也不会让新会话和子 agent 跑不了工具。设置只有一个写入方。选中后钉进分支，保证文件和后台进程的连续性，跨部署后连不上机器时的失败也是明确、可恢复的。
 - **何时重新考虑**：服务端要让默认电脑排在沙箱前面、加按电脑的“总是允许”或部署级默认值时；要在会话进行中改默认值、或者把环境变化告诉 agent 时。
 

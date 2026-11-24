@@ -34,9 +34,7 @@ func apiMux(c Config) http.Handler {
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, health{Status: "healthy", Timestamp: time.Now().Unix(), Version: c.Version})
 	})
-	mux.HandleFunc("GET /api/capabilities", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, capsView(c.Caps()))
-	})
+	mux.Handle("GET /api/capabilities", capabilities(c.Caps))
 	if c.Blob != nil {
 		mux.Handle(app.BlobPath+"/", c.Blob)
 	}

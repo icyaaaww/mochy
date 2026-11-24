@@ -19,6 +19,7 @@ type Record struct {
 	Kind        RunKind
 	AdmitKey    AdmitKey
 	RequestHash []byte
+	SentHash    []byte
 	Config      ConfigSnapshot
 	Lineage     Lineage
 	AdmittedAt  time.Time

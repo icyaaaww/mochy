@@ -90,11 +90,19 @@
 
 ### 地图上点节点：分支末尾打开那个条目，其他节点显示截至它的路径
 
-点到中间节点，只把截至它的路径显示在聊天里并记下开枝点，下一次发送另起一枝；条目若在运行，流照跟，地图选的路径只是一层视图（`messageViews`）。Fork 用户节点：回到该消息之前，原文和图片填进输入框，发送时成为兄弟枝。重试 AI 节点：回到父节点，地图收起后用会话页同一个重试处理函数生成，旧回答保留。地图开着时聊天区交互被挡住（`interactionBlocked`）。
+点到中间节点，只把截至它的路径作为一层视图（`messageViews`）显示在聊天里并记下开枝点，不改写条目的规范 `sessionId`、消息列表与指令哈希，下一次发送另起一枝；条目若在运行，流照跟。Fork 用户节点：回到该消息之前，原文和图片填进输入框，发送时成为兄弟枝。重试 AI 节点：回到父节点，地图收起后用会话页同一个重试处理函数生成，旧回答保留。地图开着时聊天区交互被挡住（`interactionBlocked`）。
 
-- 为什么：地图和聊天共用同一套开枝路径，不另造一种"历史续写"。
+- 为什么：地图和聊天共用同一套开枝路径，不另造一种"历史续写"；视图与规范状态隔离，刷新页面或重载失败都不会污染原分支的续写目标与指令哈希。
 - 代码：`AgentChatCard.vue` 的 `prepareMap`、`mapClosed`；`useChat.ts` 的 `selectMapTarget`
-- 测试：`src/features/chat/utils/conversationMapActions.test.ts`「forks a user message from its parent and preserves the exact draft」；`useChat.test.ts`「keeps a historical map view separate while the original branch is running」
+- 测试：`src/features/chat/utils/conversationMapActions.test.ts`「forks a user message from its parent and preserves the exact draft」；`useChat.test.ts`「keeps a historical map view separate while the original branch is running」；`useChat.mapView.test.ts`
+
+### 离开地图节点后再打开条目，回到它自己的整条分支
+
+一个条目停在地图节点上（只显示截至节点的路径）时被离开，不管是在地图上点回它自己的末尾、打开别的条目、从列表返回，还是新开对话，下次打开它都去掉开枝点与视图层、按需刷新，显示整条分支，指令哈希也随之回来，中途改提示词的缓存重建提示照常出现；即便刷新失败也不清空已有规范消息与指令哈希，并在下次打开或重连对账时重试。在途的分支或历史请求若晚于更新的地图选点返回，不会撤掉新选定的开枝点。
+
+- 为什么：停在节点上的视图只属于那一次浏览；保留下来，下次打开会把半截路径当成整条分支，续写和提示都对不上。
+- 代码：`useChat.ts` 的 `selectConversation`、`leaveNode`、`loadSessionMessages`
+- 测试：`useChat.test.ts`「a node on the own path gives way to the reloaded branch (left through %s)」；`useChat.mapView.test.ts`
 
 ### 地图上的节点收拢不改变聊天和续写锚点
 

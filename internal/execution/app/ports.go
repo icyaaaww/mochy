@@ -92,16 +92,22 @@ type EarlyStopRepo interface {
 // ErrLeaseLost, an expectedSeq other than the tail is ErrSeqConflict.
 // It hints StreamTopic after commit.
 type StreamLog interface {
+	StreamReads
 	Create(ctx context.Context, id kernel.ExecID, fenceKey string) error
-	// Head is the state a writer continues from; its cost does not grow
-	// with the rounds of the run.
-	Head(ctx context.Context, id kernel.ExecID) (domain.StreamHead, error)
 	// PlanHead is Head plus every Round mark, which a reader planning from
 	// an old cursor needs to know the round a seq is in. It may read the
 	// run's control chunks, so only planning uses it.
 	PlanHead(ctx context.Context, id kernel.ExecID) (domain.StreamHead, error)
-	ReadRange(ctx context.Context, id kernel.ExecID, from int64, limit int) ([]domain.Chunk, error)
 	Append(ctx context.Context, id kernel.ExecID, expectedSeq int64, lease kernel.LeaseRef, cs []domain.Chunk) error
+}
+
+// StreamReads read a stream: a StreamLog's in its Tx, RunReader.ReadTasks'
+// in a snapshot of its own.
+type StreamReads interface {
+	// Head is the state a writer continues from; its cost does not grow
+	// with the rounds of the run.
+	Head(ctx context.Context, id kernel.ExecID) (domain.StreamHead, error)
+	ReadRange(ctx context.Context, id kernel.ExecID, from int64, limit int) ([]domain.Chunk, error)
 }
 
 // PurgeStore deletes what ended executions no longer need. PurgeStreams

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -67,11 +68,15 @@ type AdmitOutput struct {
 // a pending turn even on an idle branch, for a wake run to deliver.
 // RejectBusy refuses a busy branch with domain.ErrSlotBusy instead of
 // queueing into the inbox; Deliver picks when a queued turn reaches the
-// model (default next_call).
+// model (default next_call). Sent, when set, is Message as the client sent
+// it, before the server rewrote it (stored its inline images); admission
+// hashes both Message (for cross-release compatibility) and Sent (so a
+// retry is the same request whether or not its images could be stored).
 type SendInput struct {
 	Branch     kernel.BranchID
 	Key        domain.AdmitKey
 	Message    *msg.Message
+	Sent       *msg.Message
 	ClientID   string
 	Agent      *AgentSelection
 	Queue      bool
@@ -91,17 +96,18 @@ func (a *Admission) Send(ctx context.Context, p kernel.Principal, in SendInput) 
 // so a key retried across the two is the same request.
 func sendAdmission(p kernel.Principal, in SendInput) admission {
 	return admission{owner: p.Owner, target: domain.ExistingBranch(in.Branch), kind: domain.KindUser,
-		key: in.Key, message: in.Message, clientID: in.ClientID, agent: in.Agent, queueIfBusy: !in.RejectBusy,
+		key: in.Key, message: in.Message, sent: in.Sent, clientID: in.ClientID, agent: in.Agent, queueIfBusy: !in.RejectBusy,
 		queue: in.Queue, deliver: in.Deliver, mount: in.Mount}
 }
 
-// AdmitRunInput starts a run on a new tree or on a fork; ClientID is that
-// of SendInput. Queue, on a new tree only, opens the tree with the message
-// as a pending turn and admits no run, as SendInput's Queue.
+// AdmitRunInput starts a run on a new tree or on a fork; Sent and ClientID
+// are those of SendInput. Queue, on a new tree only, opens the tree with
+// the message as a pending turn and admits no run, as SendInput's Queue.
 type AdmitRunInput struct {
 	Target   domain.AdmitTarget
 	Key      domain.AdmitKey
 	Message  *msg.Message
+	Sent     *msg.Message
 	ClientID string
 	Agent    *AgentSelection
 	Queue    bool
@@ -115,7 +121,7 @@ func (a *Admission) AdmitRun(ctx context.Context, p kernel.Principal, in AdmitRu
 		return AdmitOutput{}, fmt.Errorf("%w: AdmitRun target %q", domain.ErrInvalidRun, in.Target.Kind)
 	}
 	return a.admit(ctx, admission{owner: p.Owner, target: in.Target, kind: domain.KindUser,
-		key: in.Key, message: in.Message, clientID: in.ClientID, agent: in.Agent, queue: in.Queue, mount: in.Mount})
+		key: in.Key, message: in.Message, sent: in.Sent, clientID: in.ClientID, agent: in.Agent, queue: in.Queue, mount: in.Mount})
 }
 
 // RegenerateInput reruns Branch on a new branch of its tree, appending no
@@ -171,6 +177,7 @@ type admission struct {
 	kind        domain.RunKind
 	key         domain.AdmitKey
 	message     *msg.Message
+	sent        *msg.Message
 	clientID    string
 	agent       *AgentSelection
 	queueIfBusy bool
@@ -196,24 +203,24 @@ type admission struct {
 // or, when another run holds the slot, reports it busy. A waiting item the
 // admission claimed but another Tx changed meanwhile retries too.
 func (a *Admission) admit(ctx context.Context, in admission) (AdmitOutput, error) {
-	hash, err := requestHash(in)
+	hash, sentHash, err := requestHashes(in)
 	if err != nil {
 		return AdmitOutput{}, err
 	}
-	out, err := a.admitOnce(ctx, in, hash)
+	out, err := a.admitOnce(ctx, in, hash, sentHash)
 	if errors.Is(err, ErrAdmitKeyTaken) || errors.Is(err, domain.ErrSlotBusy) || errors.Is(err, store.ErrVersionConflict) {
-		out, err = a.admitOnce(ctx, in, hash)
+		out, err = a.admitOnce(ctx, in, hash, sentHash)
 	}
 	return out, err
 }
 
-func (a *Admission) admitOnce(ctx context.Context, in admission, hash []byte) (AdmitOutput, error) {
+func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash []byte) (AdmitOutput, error) {
 	hasImage, err := a.checkImages(ctx, in.owner, in.message)
 	if err != nil {
 		return AdmitOutput{}, err
 	}
-	req := domain.AdmitRequest{Owner: in.owner, Target: in.target, AdmitKey: in.key, RequestHash: hash, Kind: in.kind,
-		WokenFor: in.wokenFor}
+	req := domain.AdmitRequest{Owner: in.owner, Target: in.target, AdmitKey: in.key, RequestHash: hash, SentHash: sentHash,
+		Kind: in.kind, WokenFor: in.wokenFor}
 	existing, err := a.runs.ByAdmitKey(ctx, in.owner, in.key)
 	if err != nil {
 		return AdmitOutput{}, err
@@ -225,7 +232,7 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash []byte) (A
 	if err != nil {
 		return AdmitOutput{}, err
 	}
-	plan := AdmissionPlan{Owner: in.owner, Branch: at.Branch, Tree: at.Tree, Key: in.key, RequestHash: hash,
+	plan := AdmissionPlan{Owner: in.owner, Branch: at.Branch, Tree: at.Tree, Key: in.key, RequestHash: hash, SentHash: sentHash,
 		Target: in.target, Message: in.message, ClientID: in.clientID, QueueIfBusy: in.queueIfBusy, First: a.first}
 	if in.deliver != "" {
 		if plan.Mode, err = inboxdomain.ModeOf(in.deliver); err != nil {
@@ -400,8 +407,26 @@ func replayed(r *domain.Record) AdmitOutput {
 	return AdmitOutput{Run: r.ID, Exec: r.Exec(), Tree: r.Tree, Branch: r.Branch, Replayed: true}
 }
 
-// requestHash covers the client input only, never the resolved snapshot.
-func requestHash(in admission) ([]byte, error) {
+// requestHashes covers the client input only, never the resolved snapshot:
+// stored covers Message (matching what the previous release persists), and
+// sent covers Sent when it differs from Message (before inline images were
+// stored).
+func requestHashes(in admission) (stored, sent []byte, err error) {
+	stored, err = hashRequestMessage(in, in.message)
+	if err != nil || in.sent == nil || in.sent == in.message {
+		return stored, nil, err
+	}
+	sent, err = hashRequestMessage(in, in.sent)
+	if err != nil {
+		return nil, nil, err
+	}
+	if bytes.Equal(sent, stored) {
+		sent = nil
+	}
+	return stored, sent, nil
+}
+
+func hashRequestMessage(in admission, m *msg.Message) ([]byte, error) {
 	b, err := json.Marshal(struct {
 		Kind          domain.RunKind
 		Target        domain.AdmitTarget
@@ -410,7 +435,7 @@ func requestHash(in admission) ([]byte, error) {
 		Agent         *AgentSelection
 		SwitchChannel bool   `json:",omitempty"`
 		Channel       string `json:",omitempty"`
-	}{in.kind, in.target, in.message, in.clientID, in.agent, in.switchChannel, in.channel})
+	}{in.kind, in.target, m, in.clientID, in.agent, in.switchChannel, in.channel})
 	if err != nil {
 		return nil, fmt.Errorf("run: hash request: %w", err)
 	}

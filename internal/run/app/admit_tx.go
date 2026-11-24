@@ -217,7 +217,7 @@ func (s Stores) queueTurn(ctx context.Context, l *actapp.Listing, p AdmissionPla
 	return s.queueInput(ctx, l, inboxapp.NewItem{
 		Owner: p.Owner, Branch: p.Branch, Kind: inboxdomain.Turn, Mode: mode,
 		Content: body, Key: inboxdomain.IdempotencyKey(p.Key),
-		RequestHash: p.RequestHash, Config: config})
+		RequestHash: p.RequestHash, SentHash: p.SentHash, Config: config})
 }
 
 func mountIDOf(m *envapp.SendMount) *kernel.MachineID {
@@ -235,7 +235,7 @@ func mountIDOf(m *envapp.SendMount) *kernel.MachineID {
 // existing answers a request whose key already holds item it: a replay
 // of the receipt, or ErrIdempotencyConflict for another request.
 func (s Stores) existing(ctx context.Context, conv convapp.Repos, p AdmissionPlan, it inboxdomain.Item) (AdmitCommitted, error) {
-	if !it.SameRequest(p.RequestHash) {
+	if !it.SameRequest(p.RequestHash, p.SentHash) {
 		return AdmitCommitted{}, fmt.Errorf("%w: receipt %s", domain.ErrIdempotencyConflict, it.ID())
 	}
 	out := AdmitCommitted{Queued: true, Replayed: true, Item: string(it.ID())}

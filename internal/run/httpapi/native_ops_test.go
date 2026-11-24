@@ -56,7 +56,7 @@ func (c *richConfig) Resolve(_ context.Context, _ kernel.OwnerID, _ kernel.Branc
 		Mode:   mode,
 		Model:  agentdomain.CatalogModelID(modelID),
 	}
-	body, err := agentapp.EncodeRunConfig(rc)
+	body, err := agentapp.EncodeRunConfig(rc, nil)
 	if err != nil {
 		return domain.ConfigSnapshot{}, err
 	}
@@ -67,6 +67,7 @@ type richServer struct {
 	*server
 	cfg      *richConfig
 	files    *filesapp.Keys
+	blobs    *flakyBlobs
 	catalog  *modelapp.Catalog
 	routes   *modelsql.Routes
 	channels *modelsql.Channels
@@ -86,7 +87,8 @@ func newRichServer(t *testing.T, db store.DB, acceptImages bool) *richServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fkeys := filesapp.NewKeys(db, filesapp.Binder{Rows: filesdata.Bind, Work: w.Work}, blobs, true, w.Clock, fcfg)
+	flaky := &flakyBlobs{Store: blobs}
+	fkeys := filesapp.NewKeys(db, filesapp.Binder{Rows: filesdata.Bind, Work: w.Work}, flaky, true, w.Clock, fcfg)
 
 	chRepo := modelsql.NewChannels(db)
 	catRepo := modelsql.NewCatalog(db)
@@ -155,6 +157,7 @@ func newRichServer(t *testing.T, db store.DB, acceptImages bool) *richServer {
 		server:   &server{Server: srv, w: w},
 		cfg:      rcfg,
 		files:    fkeys,
+		blobs:    flaky,
 		catalog:  catalog,
 		routes:   rtRepo,
 		channels: chRepo,

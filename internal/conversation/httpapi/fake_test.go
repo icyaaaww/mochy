@@ -21,6 +21,9 @@ type fake struct {
 	metas map[kernel.BranchID]domain.MetaSnapshot
 	logs  map[kernel.BranchID][]wire.RawEntry
 	saves int
+	// reads counts ReadRange calls, readRows the total entries returned, and
+	// maxBatch the largest single ReadRange batch.
+	reads, readRows, maxBatch int
 }
 
 func (f *fake) ReadBind(store.Snapshot) app.Reads { return repos{f} }
@@ -88,10 +91,14 @@ func (r branches) Map(_ context.Context, t kernel.TreeID) (domain.TreeMap, map[k
 }
 
 func (r branches) ReadRange(_ context.Context, b kernel.BranchID, from, to kernel.Seq) ([]wire.RawEntry, error) {
+	r.f.reads++
 	es := r.f.logs[b]
 	if from < 1 || int(to) > len(es) || to < from {
 		return nil, nil
 	}
+	n := int(to - from + 1)
+	r.f.readRows += n
+	r.f.maxBatch = max(r.f.maxBatch, n)
 	return es[from-1 : to], nil
 }
 

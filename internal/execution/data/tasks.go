@@ -5,6 +5,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 )
 
@@ -17,7 +18,23 @@ var taskSelect = `SELECT ` + prefixed("x.", readCols) + `, COALESCE(r.tree, pr.t
  LEFT JOIN execution_runs pr ON pr.id = d.parent`
 
 func (r runRepo) Tasks(_ context.Context, o kernel.OwnerID, tree kernel.TreeID) ([]app.Task, error) {
-	rows, err := query.Of(r.u.tx).Query(taskSelect+` WHERE x.owner = ? AND COALESCE(r.tree, pr.tree) = ? AND x.delivery = 'background'
+	return tasks(query.Of(r.u.tx), o, tree)
+}
+
+// ReadTasks reads the task view and the streams fn counts rounds on in one
+// snapshot on the read side.
+func (r RunReader) ReadTasks(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, fn func([]app.Task, app.StreamReads) error) error {
+	return r.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+		ts, err := tasks(query.Of(sn), o, tree)
+		if err != nil {
+			return err
+		}
+		return fn(ts, streamReads{r.db, sn})
+	})
+}
+
+func tasks(q query.Q, o kernel.OwnerID, tree kernel.TreeID) ([]app.Task, error) {
+	rows, err := q.Query(taskSelect+` WHERE x.owner = ? AND COALESCE(r.tree, pr.tree) = ? AND x.delivery = 'background'
 		ORDER BY x.started_at, x.id`, string(o), string(tree))
 	if err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -141,9 +142,10 @@ func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnap
 // model request plan from committed history alone.
 func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnapshot, presets []wire.PresetSummary) (domain.CompiledPlan, error) {
 	var skills []wire.SkillSummary
+	var unresolvedSkills []string
 	if hasToolSnapshot(desiredSnaps, toolsdomain.ToolActivateSkill) {
 		var err error
-		skills, err = a.liveSkills(ctx)
+		skills, unresolvedSkills, err = a.liveSkills(ctx)
 		if err != nil {
 			return domain.CompiledPlan{}, err
 		}
@@ -156,7 +158,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 			return domain.CompiledPlan{}, err
 		}
 	}
-	webMonth := a.d.clock.Now().UTC().Format("January 2006")
+	webMonth := a.d.clock.Now().Format("January 2006")
 
 	a.mu.Lock()
 	wireNodes := a.wireNodes()
@@ -165,6 +167,9 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	a.mu.Unlock()
 
 	folded := domain.FoldContext(wireNodes)
+	if len(unresolvedSkills) > 0 {
+		skills = mergeUnresolvedSkills(skills, folded.Skills, unresolvedSkills)
+	}
 	recIn := domain.ReconcileInput{
 		Nodes:        wireNodes,
 		Segment:      seg,
@@ -242,6 +247,18 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		return domain.CompiledPlan{}, fmt.Errorf("compile context: %w", err)
 	}
 	return plan, nil
+}
+
+func mergeUnresolvedSkills(resolved, folded []wire.SkillSummary, unresolved []string) []wire.SkillSummary {
+	out := slices.Clone(resolved)
+	for _, f := range folded {
+		if slices.Contains(unresolved, f.Name) &&
+			!slices.ContainsFunc(out, func(s wire.SkillSummary) bool { return s.Name == f.Name }) {
+			out = append(out, f)
+		}
+	}
+	slices.SortFunc(out, func(a, b wire.SkillSummary) int { return cmp.Compare(a.Name, b.Name) })
+	return out
 }
 
 // runAll dispatches calls in parallel, as eino does a round's; results

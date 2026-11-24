@@ -88,10 +88,19 @@ export const keepsWaitingDots = (message: Pick<Message, 'trouble' | 'retryHint'>
  * empty row (`above: true`) — except active waiting lines (`isWaitingTrouble`,
  * i.e. slow-TTFT and post-switch waits), which stay below the waiting dots so
  * the bubble never shifts and expands in place when the first token lands.
+ * A recovery, and the line already on a row that still shows nothing
+ * (`earlier`), stay where they are: a wait's dots then open below a heading line.
  */
-export const placeTrouble = (next: RunTrouble, canHead: boolean): RunTrouble => {
+export const placeTrouble = (
+  next: RunTrouble,
+  canHead: boolean,
+  earlier?: RunTrouble
+): RunTrouble => {
   const { above: _, ...rest } = next
-  const above = next.state === 'recovered' ? next.above : !isWaitingTrouble(next) && canHead
+  const above =
+    next.state === 'recovered'
+      ? next.above
+      : canHead && (earlier ? earlier.above : !isWaitingTrouble(next))
   return above ? { ...rest, above } : rest
 }
 

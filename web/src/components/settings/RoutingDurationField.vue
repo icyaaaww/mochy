@@ -53,7 +53,7 @@
         v-if="allowMinutes"
         :aria-label="unitLabel"
         :model-value="unit"
-        :options="unitOptions"
+        :options="unitChoices"
         :disabled="busy"
         @update:model-value="changeUnit($event as DurationUnit)"
       />
@@ -136,6 +136,18 @@ const customOpen = ref(false)
 const unit = ref<DurationUnit>('sec')
 const inputText = ref('')
 const applyInvalid = ref(false)
+// Minutes hold positive whole numbers only, so nonempty seconds inputs that
+// cannot convert cleanly to positive whole minutes stay in 秒.
+const minutesUnavailable = computed(() => {
+  if (unit.value !== 'sec') return false
+  const raw = inputText.value.trim()
+  if (!raw) return false
+  const sec = parseStrictInt(raw)
+  return Number.isNaN(sec) || sec <= 0 || sec % 60 !== 0
+})
+const unitChoices = computed<PillOption[]>(() =>
+  unitOptions.map((o) => (o.value === 'min' ? { ...o, disabled: minutesUnavailable.value } : o))
+)
 
 const isPreset = (value: DurationDraftValue): value is number =>
   typeof value === 'number' && props.presets.some((p) => p.value === value)
@@ -242,11 +254,11 @@ const onInput = (raw: string) => {
 
 const changeUnit = (nextUnit: DurationUnit) => {
   if (!props.allowMinutes || props.busy || nextUnit === unit.value) return
+  if (nextUnit === 'min' && minutesUnavailable.value) return
   const parsed = parseStrictInt(inputText.value)
   unit.value = nextUnit
   if (!Number.isNaN(parsed) && parsed > 0) {
-    inputText.value =
-      nextUnit === 'min' ? String(Math.max(1, Math.round(parsed / 60))) : String(parsed * 60)
+    inputText.value = nextUnit === 'min' ? String(parsed / 60) : String(parsed * 60)
   }
   if (props.applyMode) {
     applyInvalid.value = false

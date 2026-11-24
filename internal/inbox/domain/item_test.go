@@ -124,8 +124,13 @@ func TestRestoreItem(t *testing.T) {
 // A retry under the key of a stored Item is the same request only with
 // the same hash; the hash survives a snapshot, and no hash is no hash.
 func TestItemSameRequest(t *testing.T) {
-	hashed := newItem(t, Turn, Queued).WithRequest([]byte("h1"))
+	hashed := newItem(t, Turn, Queued).WithRequest([]byte("h1"), nil)
+	dual := newItem(t, Turn, Queued).WithRequest([]byte("blob-a"), []byte("sent-a"))
 	restored, err := RestoreItem(hashed.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredDual, err := RestoreItem(dual.Snapshot())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,27 +139,33 @@ func TestItemSameRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := []struct {
-		name string
-		it   Item
-		hash []byte
-		want bool
+		name   string
+		it     Item
+		hashes [][]byte
+		want   bool
 	}{
-		{"same hash", hashed, []byte("h1"), true},
-		{"other hash", hashed, []byte("h2"), false},
-		{"no hash on retry", hashed, nil, false},
-		{"restored", restored, []byte("h1"), true},
-		{"stored without hash", unhashed, nil, true},
-		{"empty is none", unhashed, []byte{}, true},
+		{"same hash", hashed, [][]byte{[]byte("h1")}, true},
+		{"other hash", hashed, [][]byte{[]byte("h2")}, false},
+		{"no hash on retry", hashed, [][]byte{nil}, false},
+		{"restored", restored, [][]byte{[]byte("h1")}, true},
+		{"stored without hash", unhashed, [][]byte{nil}, true},
+		{"empty is none", unhashed, [][]byte{[]byte{}}, true},
+		{"stored without hash rejects non-empty", unhashed, [][]byte{nil, []byte("h1")}, false},
+		{"legacy stored matches dual retry by stored hash", newItem(t, Turn, Queued).WithRequest([]byte("blob-a"), nil), [][]byte{[]byte("blob-a"), []byte("sent-a")}, true},
+		{"legacy stored inline matches dual retry by sent hash", newItem(t, Turn, Queued).WithRequest([]byte("sent-a"), nil), [][]byte{[]byte("blob-a"), []byte("sent-a")}, true},
+		{"dual stored matches rollback single stored hash", restoredDual, [][]byte{[]byte("blob-a")}, true},
+		{"dual stored matches flaky retry by sent hash", restoredDual, [][]byte{[]byte("inline-a"), []byte("sent-a")}, true},
+		{"dual stored rejects different request", restoredDual, [][]byte{[]byte("blob-b"), []byte("sent-b")}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.it.SameRequest(tt.hash); got != tt.want {
-				t.Fatalf("SameRequest(%q) = %t, want %t", tt.hash, got, tt.want)
+			if got := tt.it.SameRequest(tt.hashes...); got != tt.want {
+				t.Fatalf("SameRequest(%q) = %t, want %t", tt.hashes, got, tt.want)
 			}
 		})
 	}
-	if s := unhashed.Snapshot(); s.RequestHash != nil {
-		t.Fatalf("empty hash restored as %#v, want nil", s.RequestHash)
+	if s := unhashed.Snapshot(); s.RequestHash != nil || s.SentHash != nil {
+		t.Fatalf("empty hash restored as %#v / %#v, want nil", s.RequestHash, s.SentHash)
 	}
 }
 

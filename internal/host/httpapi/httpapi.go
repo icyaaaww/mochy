@@ -75,13 +75,12 @@ func New(c Config) http.Handler {
 		writeJSON(w, code, map[string]any{"ready": r.Ready, "state": r.State, "store_alive": r.StoreAlive,
 			"schema_ahead": r.SchemaAhead})
 	})
-	mux.Handle("/capabilities", cors(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		writeJSON(w, http.StatusOK, capsView(c.Caps()))
-	})))
+	// cors is registered for every method in front of the GET pattern, so a
+	// preflight is answered and the 405 the pattern gives any other method
+	// carries the CORS headers too.
+	capsMux := http.NewServeMux()
+	capsMux.Handle("GET /capabilities", capabilities(c.Caps))
+	mux.Handle("/capabilities", cors(capsMux))
 	// Login routes are served under /api/auth/ (apiMux). A bare /auth/
 	// path is 404 rather than the SPA fallback, as it was in the old
 	// system, which served pages only under /api/.
@@ -98,6 +97,13 @@ type caps struct {
 	WebSearch     bool     `json:"web_search"`
 	BlobPublicURL bool     `json:"blob_public_url"`
 	CloudSpace    bool     `json:"cloud_space"`
+}
+
+// capabilities answers GET /capabilities and GET /api/capabilities.
+func capabilities(c func() domain.Capabilities) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, capsView(c()))
+	})
 }
 
 func capsView(c domain.Capabilities) caps {

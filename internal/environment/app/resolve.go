@@ -22,11 +22,13 @@ import (
 // world, made on its first operation, as the old runner auto-created a
 // container; the call that made it reports it (CreatedIn).
 //
-// With no focus and no sandbox, a branch works on the owner's default
-// machine (domain.DefaultMachine): it is mounted and focused without
+// With no focus and no sandbox, a branch works on the machine it mounts
+// while the owner still holds it, as mounting it by hand was consent, else
+// on the owner's default machine (domain.DefaultMachine), mounted without
 // asking, as the owner chose it, or it is this server's own host or the
-// owner's only machine. An offline default is ErrMachineOffline and is not
-// mounted. Otherwise no focus is ErrNoFocus.
+// owner's only machine. Either is focused on the first operation; an
+// offline one is ErrMachineOffline and is not focused. Otherwise no focus
+// is ErrNoFocus.
 type ResolveWorld struct {
 	status   MachineStatus
 	branches BranchEnvRepo
@@ -52,12 +54,17 @@ func NewResolveWorld(r Repos, w Worlds, sb SandboxPlan, m Machines, s MachineSta
 	return u, nil
 }
 
+// Do is branch b's world for a round, checked without changing anything:
+// a branch with nowhere to run is ErrNoFocus. The machine is focused, or
+// the default mounted, by the first operation on the world (target), so a
+// round whose tools never touch it leaves the branch as it was.
 func (u *ResolveWorld) Do(ctx context.Context, b kernel.BranchID) (execenv.World, error) {
-	var (
-		unmounted *domain.ErrMachineUnmounted
-		offline   *ErrMachineOffline
-	)
-	if _, _, err := u.target(ctx, b); err != nil && !errors.As(err, &unmounted) && !errors.As(err, &offline) {
+	e, _, err := u.branches.Get(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	var unmounted *domain.ErrMachineUnmounted
+	if _, err := u.next(ctx, e); err != nil && !errors.As(err, &unmounted) {
 		return nil, err
 	}
 	return &lazyWorld{o: &branchOpener{u: u, branch: b}}, nil
@@ -65,8 +72,8 @@ func (u *ResolveWorld) Do(ctx context.Context, b kernel.BranchID) (execenv.World
 
 // target is where branch b runs now: the machine, or with machine empty
 // and a nil error its sandbox world (e's focus, or the default). When
-// mounting the owner's default for an unfocused branch, the write uses the
-// version read with no focus so a concurrent explicit focus wins on retry.
+// focusing a machine for an unfocused branch, the write uses the version
+// read with no focus so a concurrent explicit focus wins on retry.
 func (u *ResolveWorld) target(ctx context.Context, b kernel.BranchID) (*domain.BranchEnv, kernel.MachineID, error) {
 	var (
 		env     *domain.BranchEnv
@@ -81,11 +88,11 @@ func (u *ResolveWorld) target(ctx context.Context, b kernel.BranchID) (*domain.B
 		if err != nil {
 			return err
 		}
-		if n.def != nil {
-			if err := requireOnline(ctx, u.status, e.Owner(), n.def.Machine); err != nil {
+		if n.pin != nil {
+			if err := requireOnline(ctx, u.status, e.Owner(), n.pin.Machine); err != nil {
 				return err
 			}
-			if err := e.ApplyApproval(*n.def, u.clock.Now()); err != nil {
+			if err := e.ApplyApproval(*n.pin, u.clock.Now()); err != nil {
 				return err
 			}
 			if _, err := u.branches.Save(ctx, e, v); err != nil {
@@ -99,17 +106,17 @@ func (u *ResolveWorld) target(ctx context.Context, b kernel.BranchID) (*domain.B
 }
 
 // nextOp is where a branch's next operation runs: a machine, focused or
-// the owner's default still to be mounted (def), or the sandbox.
+// still to be focused (pin), or the sandbox.
 type nextOp struct {
 	machine kernel.MachineID
-	def     *domain.MachineInfo
+	pin     *domain.MachineInfo
 	sandbox bool
 }
 
 // next is where e's next operation runs, read without changing anything:
 // its focused machine (with e.Target's error once that was unmounted), the
-// deployment's sandbox, else the owner's default machine; none is
-// ErrNoFocus.
+// deployment's sandbox, the machine e mounts while the owner still holds
+// it, else the owner's default machine; none is ErrNoFocus.
 func (u *ResolveWorld) next(ctx context.Context, e *domain.BranchEnv) (nextOp, error) {
 	switch f := e.Focus(); {
 	case f.Machine != "":
@@ -122,6 +129,11 @@ func (u *ResolveWorld) next(ctx context.Context, e *domain.BranchEnv) (nextOp, e
 	if err != nil {
 		return nextOp{}, err
 	}
+	for _, m := range owned {
+		if e.Mounted(m.Machine) {
+			return nextOp{machine: m.Machine, pin: &m}, nil
+		}
+	}
 	def, ok, err := ownerDefault(ctx, u.defaults, e.Owner(), owned, false)
 	switch {
 	case err != nil:
@@ -129,7 +141,7 @@ func (u *ResolveWorld) next(ctx context.Context, e *domain.BranchEnv) (nextOp, e
 	case !ok:
 		return nextOp{}, domain.ErrNoFocus
 	}
-	return nextOp{machine: def.Machine, def: &def}, nil
+	return nextOp{machine: def.Machine, pin: &def}, nil
 }
 
 // openMachine ensures and opens m's world for owner o. ErrNotFound from

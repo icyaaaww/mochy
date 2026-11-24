@@ -52,9 +52,13 @@ type CallApprovals interface {
 }
 
 // MachineView is one of the caller's machines as the agent sees it.
+// Unasked: use_environment switches to it without asking the user, as it
+// is mounted or is the owner's default machine (UseMachine); ListMachines
+// fills it.
 type MachineView struct {
 	Status  machinedomain.StatusView
 	Mounted bool
+	Unasked bool
 }
 
 // Online reports whether the machine is connected now.
@@ -73,14 +77,18 @@ func (v MachineView) offline(m kernel.MachineID) error {
 func (v MachineView) Label() string { return machineLabel(v.Status) }
 
 // ListMachines lists every machine the caller owns, revoked ones left out,
-// each marked with whether branch b mounts it.
+// each marked with whether branch b mounts it and whether use_environment
+// switches to it without asking.
 type ListMachines struct {
 	status   MachineStatus
 	branches BranchEnvRepo
+	defaults DefaultsRepo
+	machines Machines
+	sandbox  bool
 }
 
-func NewListMachines(s MachineStatus, r Repos) *ListMachines {
-	return &ListMachines{status: s, branches: r.Branches}
+func NewListMachines(s MachineStatus, r Repos, m Machines, sb SandboxPlan) *ListMachines {
+	return &ListMachines{status: s, branches: r.Branches, defaults: r.Defaults, machines: m, sandbox: sb.Runs()}
 }
 
 func (u *ListMachines) Do(ctx context.Context, p kernel.Principal, b kernel.BranchID) ([]MachineView, error) {
@@ -92,11 +100,25 @@ func (u *ListMachines) Do(ctx context.Context, p kernel.Principal, b kernel.Bran
 	if err != nil {
 		return nil, err
 	}
-	out := make([]MachineView, 0, len(all))
+	active := make([]machinedomain.StatusView, 0, len(all))
+	owned := make([]domain.MachineInfo, 0, len(all))
 	for _, m := range all {
 		if m.Presence != machinedomain.PresenceRevoked {
-			out = append(out, MachineView{Status: m, Mounted: e.Mounted(m.ID)})
+			active = append(active, m)
+			owned = append(owned, domain.MachineInfo{
+				Machine: m.ID,
+				Owner:   m.Owner,
+				Host:    m.Origin == machinedomain.OriginLocal,
+			})
 		}
+	}
+	def, _, err := ownerDefault(ctx, u.defaults, p.Owner, owned, u.sandbox)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MachineView, len(active))
+	for i, m := range active {
+		out[i] = machineView(m, e, def.Machine)
 	}
 	return out, nil
 }
@@ -111,7 +133,18 @@ func (u *ListMachines) Get(ctx context.Context, p kernel.Principal, b kernel.Bra
 	if err != nil {
 		return MachineView{}, err
 	}
-	return MachineView{Status: st, Mounted: e.Mounted(m)}, nil
+	def, _, err := pairedDefault(ctx, u.machines, u.defaults, p.Owner, u.sandbox)
+	if err != nil {
+		return MachineView{}, err
+	}
+	return machineView(st, e, def.Machine), nil
+}
+
+// machineView is machine st as branch e sees it, def being the owner's
+// default machine.
+func machineView(st machinedomain.StatusView, e *domain.BranchEnv, def kernel.MachineID) MachineView {
+	mounted := e.Mounted(st.ID)
+	return MachineView{Status: st, Mounted: mounted, Unasked: mounted || st.ID == def}
 }
 
 // ownedStatus is o's machine m, ErrUnknownEnvironment for one o does not
@@ -217,11 +250,7 @@ func (u *UseMachine) Do(ctx context.Context, c UseCall) (UseOutcome, error) {
 // defaultOrAsk mounts and focuses c's machine when it is the owner's
 // default, and asks for it otherwise.
 func (u *UseMachine) defaultOrAsk(ctx context.Context, c UseCall, e *domain.BranchEnv, view MachineView) (UseOutcome, error) {
-	owned, err := paired(ctx, u.machines, c.Principal.Owner)
-	if err != nil {
-		return UseOutcome{}, err
-	}
-	def, ok, err := ownerDefault(ctx, u.defaults, c.Principal.Owner, owned, u.sandbox)
+	def, ok, err := pairedDefault(ctx, u.machines, u.defaults, c.Principal.Owner, u.sandbox)
 	if err != nil {
 		return UseOutcome{}, err
 	}

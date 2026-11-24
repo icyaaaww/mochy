@@ -253,7 +253,7 @@ func TestDriveInMapsTheRun(t *testing.T) {
 		cfg := agentdomain.RunConfig{Model: "m1", Thinking: kernel.ThinkingLevel("high"), Instructions: "be brief",
 			Mode: agentdomain.ModeAgent, ToolGroups: []string{"fs"},
 			Source: agentdomain.PresetRef{Kind: agentdomain.RefUser, ID: "writer", Version: 2}}
-		body, err := agentapp.EncodeRunConfig(cfg)
+		body, err := agentapp.EncodeRunConfig(cfg, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

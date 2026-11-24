@@ -48,6 +48,9 @@ type request struct {
 	parent     *int64
 	fromRoot   bool
 	message    *msg.Message
+	// sent is message as the client sent it, before decode stored its
+	// images; nil when it has none.
+	sent *msg.Message
 	// images is the user's message with an image part, before decode
 	// stores its images and turns it into message.
 	images      *kit.Content

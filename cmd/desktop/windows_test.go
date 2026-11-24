@@ -1,0 +1,225 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/host/app"
+	"github.com/mochyai/mochy/internal/host/domain"
+	"github.com/mochyai/mochy/internal/host/signal"
+)
+
+// quitting is the windows of a served page once a quit has started: the
+// server listens, and its drain has begun.
+func quitting(t *testing.T) *windows {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	w := &windows{ctx: ctx, stop: stop, base: "http://127.0.0.1:1",
+		started: make(chan struct{}), ended: make(chan struct{}),
+		ticket: func() string { t.Error("minted a page ticket"); return "" }}
+	if !w.ready() {
+		t.Fatal("ready() = false while the server listens")
+	}
+	stop()
+	return w
+}
+
+// Once a quit has started the ways back to a window, a reopen, a second
+// launch, the tray, New Window, Reload, Open in Browser and a notification,
+// show and open nothing and mint no ticket: the draining process does not
+// bring back windows or browser tabs it is about to end.
+func TestWindowsStayHiddenOnceQuitStarted(t *testing.T) {
+	w := quitting(t)
+	if w.ready() {
+		t.Fatal("ready() = true after the quit started")
+	}
+	if u := w.pageURL(); u != "" {
+		t.Fatalf("pageURL() = %q after the quit started, want empty", u)
+	}
+	w.firstWindow() // with no application, opening anything would panic
+	w.reload()
+	if win := w.front(); win != nil {
+		t.Fatalf("front() = %v, want nil", win)
+	}
+	if err := w.open(app.OpenWindow{}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+}
+
+// A signal-initiated drain marks the window layer quitting synchronously via
+// drain, turning ready and pageURL false, scheduling window hiding on the
+// main thread once, and suppressing the modal failure dialog even if drain overruns.
+func TestSignalDrainMarksWindowsQuitting(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	var posted []func()
+	w := &windows{
+		ctx:      ctx,
+		stop:     stop,
+		base:     "http://127.0.0.1:1",
+		started:  make(chan struct{}),
+		ended:    make(chan struct{}),
+		postMain: func(fn func()) { posted = append(posted, fn) },
+		ticket:   func() string { t.Error("minted a page ticket during signal drain"); return "" },
+	}
+	w.drain()
+	w.drain()
+	if w.ready() {
+		t.Fatal("ready() = true during signal drain")
+	}
+	if u := w.pageURL(); u != "" {
+		t.Fatalf("pageURL() = %q during signal drain, want empty", u)
+	}
+	if len(posted) != 1 {
+		t.Fatalf("posted %d main-thread callbacks, want 1 hideAll", len(posted))
+	}
+	posted[0]()
+	showDialog, exitErr := w.stopOutcome(domain.StopDeadline, fmt.Errorf("host: release past the drain deadline: %w", context.DeadlineExceeded))
+	if showDialog || exitErr != nil {
+		t.Fatalf("stopOutcome(StopDeadline) = (%v, %v), want (false, nil)", showDialog, exitErr)
+	}
+}
+
+// A second-launch open or tray reload that passed ready() off the main thread
+// before drain() ran cannot show, reload, or create a window after drain()
+// stopped and hid windows, because both dispatch onto the main thread and
+// re-check ready.
+func TestDrainSerializesHideOpenAndReload(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	var queued []func()
+	w := &windows{
+		ctx:      ctx,
+		stop:     stop,
+		base:     "http://127.0.0.1:1",
+		started:  make(chan struct{}),
+		ended:    make(chan struct{}),
+		postMain: func(fn func()) { queued = append(queued, fn) },
+		ticket:   func() string { t.Error("minted a page ticket after drain"); return "" },
+	}
+	// Simulate control.sock / tray menu goroutines passing ready() right before drain().
+	if err := w.open(app.OpenWindow{}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	w.reload()
+	if len(queued) != 2 {
+		t.Fatalf("queued = %d, want 2 (open and reload)", len(queued))
+	}
+	// Drain before the queued callbacks execute on the main thread.
+	w.drain()
+	if w.ready() {
+		t.Fatal("ready() = true after drain()")
+	}
+	if len(queued) != 3 {
+		t.Fatalf("queued = %d after drain, want 3 (open, reload, hideAll)", len(queued))
+	}
+	// Running the queued main-thread callbacks must observe !ready() and do
+	// nothing (with w.app == nil, touching any window would panic).
+	for _, fn := range queued {
+		fn()
+	}
+}
+
+// Serving returns without waiting for the main thread: a quit for the end
+// of the session holds the main thread until the server has stopped, and
+// the server stops only once serving returned.
+func TestServingDoesNotWaitForMainThread(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	// A main thread that never drains its posted work (for example, one
+	// blocked in shouldQuit waiting for the server to stop).
+	var posted []func()
+	w := &windows{
+		ctx:      ctx,
+		stop:     stop,
+		postMain: func(fn func()) { posted = append(posted, fn) },
+	}
+	done := make(chan struct{})
+	go func() {
+		w.serving("http://127.0.0.1:1", func() string { return "" },
+			func(context.Context) (int, error) { return 0, nil })
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("serving waited for the main thread")
+	}
+	if len(posted) != 1 {
+		t.Fatalf("posted %d main-thread callbacks, want 1 firstWindow", len(posted))
+	}
+	// If a quit starts before the main thread runs firstWindow, running it
+	// later must observe !ready() and touch no windows (w.app == nil would panic).
+	stop()
+	posted[0]()
+}
+
+// Unexpected server stops show the failure dialog and exit non-zero. Requested
+// stops (quit, session end, signal, or windows ending) never block on a modal
+// dialog: clean drains, overrun drain deadlines, and cleanly interrupted boots
+// exit 0, while real teardown/storage errors preserve a non-zero exit status.
+func TestStopOutcomeDistinguishesDeadlineAndTeardownErrors(t *testing.T) {
+	retireErr := errors.New("retire failed")
+	deadlineErr := fmt.Errorf("host: release past the drain deadline: %w", context.DeadlineExceeded)
+	serving := func() *windows {
+		return &windows{ctx: t.Context(), ended: make(chan struct{})}
+	}
+	over := func() *windows {
+		w := serving()
+		close(w.ended)
+		return w
+	}
+
+	for _, tc := range []struct {
+		name       string
+		w          *windows
+		stopReason domain.StopReason
+		err        error
+		wantDialog bool
+		wantExit   bool
+	}{
+		{"unexpected stop past deadline", serving(), domain.StopDeadline, signal.ErrPastDeadline, true, true},
+		{"unexpected boot failure", serving(), "", errors.New("listen failed"), true, true},
+		{"clean stop", serving(), domain.StopDrained, nil, false, false},
+		{"quit clean drain", quitting(t), domain.StopDrained, nil, false, false},
+		{"quit overrun ErrPastDeadline", quitting(t), domain.StopDeadline, signal.ErrPastDeadline, false, false},
+		{"quit overrun context deadline", quitting(t), domain.StopDeadline, deadlineErr, false, false},
+		{"quit overrun multiple deadline errors", quitting(t), domain.StopDeadline, errors.Join(signal.ErrPastDeadline, deadlineErr), false, false},
+		{"quit overrun deadline joined with teardown error", quitting(t), domain.StopDeadline, errors.Join(signal.ErrPastDeadline, retireErr), false, true},
+		{"quit overrun wrapped deadline joined with teardown error", quitting(t), domain.StopDeadline, errors.Join(deadlineErr, retireErr), false, true},
+		{"quit overrun deadline with teardown error only", quitting(t), domain.StopDeadline, retireErr, false, true},
+		{"quit clean boot interrupt", quitting(t), "", app.ErrBootInterrupted, false, false},
+		{"quit boot interrupt with context canceled", quitting(t), "", fmt.Errorf("%w: %w", app.ErrBootInterrupted, context.Canceled), false, false},
+		{"quit boot interrupt with close error", quitting(t), "", errors.Join(app.ErrBootInterrupted, retireErr), false, true},
+		{"quit boot interrupt with canceled and close error", quitting(t), "", errors.Join(fmt.Errorf("%w: %w", app.ErrBootInterrupted, context.Canceled), retireErr), false, true},
+		{"quit real teardown error", quitting(t), domain.StopDrained, retireErr, false, true},
+		{"windows ended overrun deadline", over(), domain.StopDeadline, signal.ErrPastDeadline, false, false},
+		{"windows ended real teardown error", over(), domain.StopDrained, retireErr, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialog, exitErr := tc.w.stopOutcome(tc.stopReason, tc.err)
+			if dialog != tc.wantDialog || (exitErr != nil) != tc.wantExit {
+				t.Fatalf("stopOutcome(%q, %v) = (dialog=%v, exitErr=%v), want (dialog=%v, exit=%v)",
+					tc.stopReason, tc.err, dialog, exitErr, tc.wantDialog, tc.wantExit)
+			}
+		})
+	}
+
+	var buf bytes.Buffer
+	prev := stderr
+	stderr = &buf
+	t.Cleanup(func() { stderr = prev })
+	if got := exitCode(nil); got != 0 {
+		t.Fatalf("exitCode(nil) = %d, want 0", got)
+	}
+	if got := exitCode(app.ErrHandedOff); got != 0 {
+		t.Fatalf("exitCode(ErrHandedOff) = %d, want 0", got)
+	}
+	if got := exitCode(retireErr); got != 1 || buf.Len() != 0 {
+		t.Fatalf("exitCode(retireErr) = %d output=%q, want 1 and no stderr output", got, buf.String())
+	}
+}

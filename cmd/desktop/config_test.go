@@ -16,7 +16,7 @@ import (
 )
 
 func TestParseConfig(t *testing.T) {
-	def := domain.DefaultTimings()
+	def := domain.DesktopTimings()
 	short := domain.Timings{LivenessTTL: 3 * time.Second, DrainGrace: 4 * time.Second, DrainProbeDelay: 0}
 	tests := []struct {
 		name    string
@@ -39,6 +39,10 @@ func TestParseConfig(t *testing.T) {
 			env: map[string]string{"MOCHY_DRAIN_GRACE": "9s"},
 			want: config{StateDir: "/s", Listen: "",
 				Timings: domain.Timings{LivenessTTL: def.LivenessTTL, DrainGrace: 10 * time.Second, DrainProbeDelay: def.DrainProbeDelay}}},
+		{name: "probe delay given", args: []string{"--state-dir", "/s", "--drain-probe-delay=2s"},
+			want: config{StateDir: "/s", Timings: domain.Timings{LivenessTTL: def.LivenessTTL, DrainGrace: def.DrainGrace, DrainProbeDelay: 2 * time.Second}}},
+		{name: "probe delay env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_DRAIN_PROBE_DELAY": "3s"},
+			want: config{StateDir: "/s", Timings: domain.Timings{LivenessTTL: def.LivenessTTL, DrainGrace: def.DrainGrace, DrainProbeDelay: 3 * time.Second}}},
 		{name: "launch token env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_LAUNCH_TOKEN": "tok"},
 			want: config{StateDir: "/s", Listen: "", Timings: def, LaunchToken: "tok"}},
 		{name: "bad duration env", env: map[string]string{"MOCHY_STATE_DIR": "/s", "MOCHY_LEASE_TTL": "later"}, anyErr: true},

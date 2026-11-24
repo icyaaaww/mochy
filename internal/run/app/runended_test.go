@@ -46,7 +46,7 @@ func TestRunEndedReactions(t *testing.T) {
 
 		fail, calls, got = nil, nil, nil
 		p := endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Completed())
-		body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Model: "m1", Mode: agentdomain.ModeAgent})
+		body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Model: "m1", Mode: agentdomain.ModeAgent}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

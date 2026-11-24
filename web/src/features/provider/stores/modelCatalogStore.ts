@@ -1,7 +1,7 @@
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { debounce } from '@/shared/lib/debounce'
-import { findModelByRef } from '@/shared/lib/modelRef'
+import { modelRefIndex, type ModelResolver } from '@/shared/lib/modelRef'
 import {
   fetchModels,
   createModel,
@@ -163,11 +163,14 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
       (list) => void (presets.value = list),
       () => void (presetsLoad = null)
     ))
-  const getModelById = (id: string) => findModelByRef(models.value, id)
+  // Indexed once per catalog change, since chat rows resolve their model on every streamed token.
+  const refIndex = computed(() => modelRefIndex(models.value))
+  /** The model a model key or server catalogId (mdl_...) names. */
+  const getModelById = (id: string) => refIndex.value(id)
 
-  /** Resolves either a model key or server catalogId (mdl_...) to its canonical model key. */
-  const resolveModelKey = (id: string | undefined): string | undefined =>
-    id ? (getModelById(id)?.id ?? id) : undefined
+  /** Resolves either a model key or server catalogId (mdl_...) to its canonical model key; a ref
+   * no model matches resolves to itself. */
+  const resolveModelKey: ModelResolver = (id) => (id ? (refIndex.value(id)?.id ?? id) : undefined)
 
   /** A model's name: the user's, else the built-in one's, else its ID. */
   const modelName = (id: string) =>

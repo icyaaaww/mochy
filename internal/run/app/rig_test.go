@@ -180,7 +180,7 @@ func text(s string) *msg.Message { return &msg.Message{Role: "user", Content: s}
 // snapshot is a run config snapshot whose instructions are name, so tests
 // tell configs apart by their bytes.
 func snapshot(name string) []byte {
-	b, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Instructions: name, Mode: agentdomain.ModeAgent})
+	b, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Instructions: name, Mode: agentdomain.ModeAgent}, nil)
 	if err != nil {
 		panic(err)
 	}

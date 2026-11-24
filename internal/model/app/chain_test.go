@@ -655,6 +655,34 @@ func TestStickyUnboundMachineDoesNotMakeNextNonPrimary(t *testing.T) {
 	}
 }
 
+// A client (browser) channel never becomes ready on the server, so the
+// channel serving below it is primary: no ServedAt is kept, and later rounds
+// write no route.
+func TestStickyClientChannelDoesNotMakeNextNonPrimary(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	clock := logicalclock.New(t0)
+	e := newBindEnv(t, "tc", "srv")
+	e.router.opts.clock = clock
+	s := e.routes.chans["tc"]
+	s.Location = domain.Location{Kind: egress.LocationBrowser}
+	e.routes.chans["tc"] = s
+
+	b, err := e.router.Bind(context.Background(), e.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Release()
+	for round := range 3 {
+		clock.AdvanceTo(t0.Add(time.Duration(round) * time.Minute))
+		if _, err := turn(t, b); err != nil {
+			t.Fatal(err)
+		}
+		if s := e.states.route("b1"); s == nil || s.Channel.ID != "srv" || !s.ServedAt.IsZero() || e.states.saves != 1 {
+			t.Fatalf("round %d: client channel must not make srv non-primary: route=%+v saves=%d", round+1, s, e.states.saves)
+		}
+	}
+}
+
 func TestStickyFailureStopClearsStickiness(t *testing.T) {
 	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
 	clock := logicalclock.New(t0)

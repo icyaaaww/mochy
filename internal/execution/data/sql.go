@@ -111,7 +111,7 @@ type unit struct {
 
 func (u *unit) Executions() app.ExecutionRepo { return execRepo{u} }
 func (u *unit) EarlyStops() app.EarlyStopRepo { return stopRepo{u} }
-func (u *unit) Stream() app.StreamLog         { return streamLog{u} }
+func (u *unit) Stream() app.StreamLog         { return streamLog{streamReads{u.s.db, u.tx}, u} }
 func (u *unit) Tx() store.Tx                  { return u.tx }
 func (u *unit) OnCommit(f func())             { u.tx.OnCommit(f) }
 

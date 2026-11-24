@@ -239,6 +239,34 @@ describe('agUiStreamHandler slow-TTFT trouble handling', () => {
     })
   })
 
+  // The line stays where it happened on a row that shows nothing yet; only the
+  // dots come and go.
+  it('keeps a failure heading an empty row there when the retry turns slow, its dots below', () => {
+    const { handler, messagesMap } = makeHandler()
+    handler.handleEvent(failedRetry(1))
+    const row = troubled(messagesMap)[0]!
+    expect(row.trouble).toMatchObject({ state: 'retrying', retry: 1, above: true })
+    expect(keepsWaitingDots(row)).toBe(false)
+
+    handler.handleEvent(slowEvent())
+    expect(troubled(messagesMap)).toEqual([row])
+    expect(row.trouble).toMatchObject({ state: 'retrying', slowTtftSec: 20, above: true })
+    expect(keepsWaitingDots(row)).toBe(true)
+
+    handler.handleEvent({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '来了' })
+    expect(troubled(messagesMap)[0]!.trouble).toMatchObject({ state: 'recovered', above: true })
+  })
+
+  it('keeps a slow wait below where its dots were when the request then fails', () => {
+    const { handler, messagesMap } = makeHandler()
+    handler.handleEvent(slowEvent())
+    handler.handleEvent(failedRetry(1))
+    const row = troubled(messagesMap)[0]!
+    expect(row.trouble).toMatchObject({ state: 'retrying', retry: 1 })
+    expect(row.trouble).not.toHaveProperty('above')
+    expect(keepsWaitingDots(row)).toBe(false)
+  })
+
   it('preserves computer reconnect record across a slow-TTFT notice until first output', () => {
     const { handler, messagesMap } = makeHandler()
     handler.handleEvent({

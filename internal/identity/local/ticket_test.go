@@ -64,18 +64,78 @@ func TestTicketRequired(t *testing.T) {
 	}
 }
 
-// TestTicketReloadKeepsCookie: a reload carries the cookie and no ticket;
-// it passes and sets nothing new.
+// TestTicketReloadKeepsCookie: a page load that carries the cookie and no
+// ticket, a reload or the launch redirect, passes and sets nothing new
+// when the app, the person or this origin's own page started it, whatever
+// Authenticate's same-origin rule says of it. One another origin started,
+// a wrong cookie or none is refused.
 func TestTicketReloadKeepsCookie(t *testing.T) {
 	p := ticketed()
 	cs, err := grant(p, pageRequest(p.Ticket()))
 	if err != nil || len(cs) != 1 {
 		t.Fatalf("err %v, cookies %v", err, cs)
 	}
-	r := pageRequest("")
-	r.AddCookie(cs[0])
-	if set, err := grant(p, r); err != nil || len(set) != 0 {
-		t.Fatalf("reload: err %v, cookies %v; want nil and none", err, set)
+	wrong := *cs[0]
+	wrong.Value = local.New().LaunchToken().Reveal()
+	for _, tc := range []struct {
+		name    string
+		cookie  *http.Cookie
+		site    string   // Sec-Fetch-Site; "" sends none
+		origins []string // Origin values; empty sends none
+		ok      bool
+	}{
+		{"no fetch metadata", cs[0], "", nil, true},
+		{"started by the app or the person", cs[0], "none", nil, true},
+		{"started by its own page", cs[0], "same-origin", nil, true},
+		{"own origin without fetch metadata", cs[0], "", []string{"http://127.0.0.1:52538"}, true},
+		{"own origin with same-origin", cs[0], "same-origin", []string{"http://127.0.0.1:52538"}, true},
+		{"foreign loopback port without fetch metadata", cs[0], "", []string{"http://127.0.0.1:9999"}, false},
+		{"foreign loopback port with Sec-Fetch-Site none", cs[0], "none", []string{"http://127.0.0.1:9999"}, false},
+		{"null origin without fetch metadata", cs[0], "", []string{"null"}, false},
+		{"null origin with Sec-Fetch-Site none", cs[0], "none", []string{"null"}, false},
+		{"wrong scheme origin", cs[0], "", []string{"https://127.0.0.1:52538"}, false},
+		{"multiple origin headers", cs[0], "", []string{"http://127.0.0.1:52538", "http://127.0.0.1:9999"}, false},
+		{"started by another port on this host", cs[0], "same-site", nil, false},
+		{"started by another site", cs[0], "cross-site", nil, false},
+		{"wrong cookie", &wrong, "none", nil, false},
+		{"no cookie", nil, "none", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pageRequest("")
+			if tc.cookie != nil {
+				r.AddCookie(tc.cookie)
+			}
+			if tc.site != "" {
+				r.Header.Set("Sec-Fetch-Site", tc.site)
+			}
+			for _, o := range tc.origins {
+				r.Header.Add("Origin", o)
+			}
+			set, err := grant(p, r)
+			if tc.ok && (err != nil || len(set) != 0) {
+				t.Fatalf("err %v, cookies %v; want nil and none", err, set)
+			}
+			if !tc.ok && (!errors.Is(err, identity.ErrRejected) || len(set) != 0) {
+				t.Fatalf("err %v, cookies %v; want ErrRejected and none", err, set)
+			}
+		})
+	}
+}
+
+// TestTicketPageRuleLeavesAPIRule: the request a page load passes with,
+// the cookie on a navigation the app started, is still no credential for
+// the API.
+func TestTicketPageRuleLeavesAPIRule(t *testing.T) {
+	p := ticketed()
+	cs, err := grant(p, pageRequest(p.Ticket()))
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("err %v, cookies %v", err, cs)
+	}
+	api := request("127.0.0.1:1", "127.0.0.1:52538")
+	api.AddCookie(cs[0])
+	api.Header.Set("Sec-Fetch-Site", "none")
+	if _, err := p.Authenticate(t.Context(), api); !errors.Is(err, identity.ErrRejected) {
+		t.Fatalf("Authenticate = %v, want ErrRejected", err)
 	}
 }
 

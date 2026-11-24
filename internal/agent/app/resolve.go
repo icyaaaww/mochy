@@ -65,7 +65,7 @@ func (u *ResolveRunConfig) Do(ctx context.Context, owner kernel.OwnerID, choice 
 			return Resolved{}, err
 		}
 	}
-	snap, err := EncodeRunConfig(cfg)
+	snap, err := EncodeRunConfig(cfg, catalog)
 	if err != nil {
 		return Resolved{}, err
 	}

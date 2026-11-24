@@ -71,15 +71,27 @@ func (a *attempt) announceAdmitted(ctx context.Context) error {
 	return nil
 }
 
-func (a *attempt) liveSkills(ctx context.Context) ([]wire.SkillSummary, error) {
+// liveSkills lists the run's selected skills. Context cancellation returns
+// context.Cause(ctx) immediately without logging a store outage. When reading
+// the skill store fails in whole or in part, the error is logged and resolved
+// readable skills are returned alongside the unresolved skill names so the
+// caller retains folded summaries only for unresolved names.
+func (a *attempt) liveSkills(ctx context.Context) (skills []wire.SkillSummary, unresolved []string, err error) {
+	if ctx.Err() != nil {
+		return nil, nil, context.Cause(ctx)
+	}
 	if a.d.p.Catalog == nil || len(a.spec.Config.Selection.Skills) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	list, err := a.d.p.Catalog.ListSkills(ctx, a.spec.Owner, a.spec.Config.Selection.Skills)
-	if err != nil {
-		return nil, fmt.Errorf("list skills: %w", err)
+	list, missing, listErr := a.d.p.Catalog.ListSkills(ctx, a.spec.Owner, a.spec.Config.Selection.Skills)
+	if ctx.Err() != nil {
+		return nil, nil, context.Cause(ctx)
 	}
-	return list, nil
+	if listErr != nil {
+		a.d.log.WarnContext(ctx, "list skills failed; keeping folded summaries for unresolved skills", "run", a.spec.Run, "err", listErr)
+		return list, missing, nil
+	}
+	return list, nil, nil
 }
 
 // loadCompactedSkills batch-loads the live rendered content of skills invoked

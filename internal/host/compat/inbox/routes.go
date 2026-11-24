@@ -35,7 +35,10 @@ func (d *deps) queue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, err := in.parse(p.Owner)
-	var m *msg.Message
+	var m, sent *msg.Message
+	if err == nil && c.HasBinary() {
+		sent, err = c.Sent()
+	}
 	if err == nil {
 		m, err = c.Message(r.Context(), d.images, p.Owner)
 	}
@@ -51,7 +54,7 @@ func (d *deps) queue(w http.ResponseWriter, r *http.Request) {
 	if key == "" {
 		key = newKey()
 	}
-	_, err = d.send.Send(r.Context(), p, runapp.SendInput{Branch: b, Key: key, Message: m, Queue: true})
+	_, err = d.send.Send(r.Context(), p, runapp.SendInput{Branch: b, Key: key, Message: m, Sent: sent, Queue: true})
 	if errors.Is(err, rundomain.ErrRunCancelled) {
 		// A stop under the submission id came first: nothing was queued.
 		err = fmt.Errorf("%w: %w", errNotPending, err)

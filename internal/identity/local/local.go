@@ -104,12 +104,17 @@ func (p *Provider) Authenticate(ctx context.Context, r *http.Request) (identity.
 	if err != nil {
 		return identity.External{}, err
 	}
-	// Comparing digests keeps the comparison constant-time in the token's length too.
-	got := sha256.Sum256([]byte(tok))
-	if subtle.ConstantTimeCompare(got[:], p.digest[:]) != 1 {
+	if !p.matches(tok) {
 		return identity.External{}, fmt.Errorf("%w: wrong launch token", identity.ErrRejected)
 	}
 	return p.ext, nil
+}
+
+// matches reports whether tok is this launch's token. Comparing digests
+// keeps the comparison constant-time in the token's length too.
+func (p *Provider) matches(tok string) bool {
+	got := sha256.Sum256([]byte(tok))
+	return subtle.ConstantTimeCompare(got[:], p.digest[:]) == 1
 }
 
 func loopbackSource(remote string) bool {

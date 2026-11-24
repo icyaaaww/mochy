@@ -51,14 +51,9 @@ func (p *Process) Reason() StopReason { return p.reason }
 // Plan is the plan Boot accepted.
 func (p *Process) Plan() DeploymentPlan { return p.plan }
 
-// Timings are the booted plan's, or DefaultTimings before a plan was
-// accepted (a drain during or after a failed Plan).
-func (p *Process) Timings() Timings {
-	if !p.booted {
-		return DefaultTimings()
-	}
-	return p.plan.Timings()
-}
+// Timings are the accepted plan's, zero before one is: nothing is open
+// until then, so a drain has nothing for a grace to bound.
+func (p *Process) Timings() Timings { return p.plan.Timings() }
 
 // Boot records plan, which must come from Plan. It is accepted once, in
 // Booting; opening the store and assembling are the use case's work.

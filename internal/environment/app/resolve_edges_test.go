@@ -32,8 +32,8 @@ func TestResolveOfflineOnlyMachineMountsWhenOnline(t *testing.T) {
 	}
 
 	delete(h.status.offline, laptop)
-	if _, err := h.resolve.Do(ctx, root); err != nil {
-		t.Fatalf("Resolve once the machine is back = %v; want the machine mounted", err)
+	if err := operate(t, h, root); err != nil {
+		t.Fatalf("operation once the machine is back = %v; want the machine mounted", err)
 	}
 	if !focusedOn(t, h, root, laptop) {
 		t.Fatalf("branch %+v; want %s mounted and focused", h.branches.snap(t, root), laptop)

@@ -20,7 +20,7 @@ import (
 type fixedConfig struct{ model agentdomain.CatalogModelID }
 
 func (c *fixedConfig) Resolve(context.Context, kernel.OwnerID, kernel.BranchID, *runapp.AgentSelection) (rundomain.ConfigSnapshot, error) {
-	body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Model: c.model, Mode: agentdomain.ModeChat})
+	body, err := agentapp.EncodeRunConfig(agentdomain.RunConfig{Model: c.model, Mode: agentdomain.ModeChat}, nil)
 	return rundomain.ConfigSnapshot{Body: body, Mode: agentdomain.ModeChat}, err
 }
 
