@@ -25,17 +25,36 @@ import { createLazyMermaid, whenIdle } from '@/shared/lib/mermaidLoader'
 import { createLazyECharts } from '@/shared/lib/echartsLoader'
 import { createFenceCachePlugin } from '@/shared/lib/fenceCachePlugin'
 import { preloadMarkdownAssets } from '@/shared/lib/markdownAssets'
+import { darkPie } from '@/shared/theme/palette'
 import App from './App.vue'
 import router from './router'
 import { restoreLastConversation } from './router/restoreLastConversation'
 
 // mermaid (~600KB) 不进入口 chunk：md-editor 拿到的是同步可用的代理实例（不会回退去 CDN 注入），
 // 真实库在首屏可交互后的空闲时间预加载；预加载完成前出现的图表由 render 等待加载后再渲染。
-// 使用 default 主题，通过 CSS 控制暗黑模式样式
 const mermaid = createLazyMermaid()
-mermaid.initialize({
-  startOnLoad: false,
-  theme: 'default',
+// Mermaid's dark theme fills pie slices with near-blacks and writes light text on the light
+// done and active gantt bars; both get the palette's slices and their dark label ink.
+const pie = darkPie()
+const darkThemeVariables = {
+  ...Object.fromEntries(pie.slices.map((color, i) => [`pie${i + 1}`, color])),
+  pieSectionTextColor: pie.label,
+  taskTextDarkColor: pie.label,
+}
+// Mermaid also paints a done or active task's label with taskTextDarkColor, !important under the
+// diagram's id, when the label does not fit its bar and sits beside it on the dark chart. Only a
+// rule in mermaid's own id-scoped sheet outranks that, so the light chart ink goes in as themeCSS.
+const darkThemeCSS =
+  'text.taskTextOutsideRight, text.taskTextOutsideLeft { fill: hsl(var(--mermaid-text)) !important; }'
+// md-editor re-initializes mermaid through this on every app theme change; boot goes through it
+// too, once the app's theme is known (below).
+const mermaidConfig = (base: Parameters<typeof mermaid.initialize>[0]) => ({
+  ...base,
+  // md-editor draws diagrams off-screen at 1366px or wider and a gantt spans the width it is
+  // given, so shrunk into a bubble its text came out about 2px. 300px is what a diagram gets in a
+  // bubble with nothing wider in it, and about a phone's bubble.
+  gantt: { useWidth: 300 },
+  ...(base.theme === 'dark' && { themeVariables: darkThemeVariables, themeCSS: darkThemeCSS }),
 })
 
 config({
@@ -50,6 +69,7 @@ config({
   },
   // Closed code fences keep their highlighted HTML while a reply streams.
   markdownItPlugins: (plugins) => [...plugins, createFenceCachePlugin()],
+  mermaidConfig,
 })
 
 const app = createApp(App)
@@ -61,6 +81,10 @@ useApiConfigStore(pinia)
 // without the `dark` class applied, causing the whole page to look "white".
 const prefStore = usePreferenceStore(pinia)
 prefStore.initTheme()
+// Diagrams start in the app's theme, the same one md-editor switches mermaid to on a change.
+mermaid.initialize(
+  mermaidConfig({ startOnLoad: false, theme: prefStore.isDark ? 'dark' : 'default' })
+)
 
 app.use(pinia)
 // Runs carry and learn the conversation's machine mount through these hooks.

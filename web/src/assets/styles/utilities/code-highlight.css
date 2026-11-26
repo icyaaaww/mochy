@@ -1,0 +1,68 @@
+/* Code in light mode.
+   md-editor's codeStyleReverse loads one highlight sheet for the whole page, github-dark, in both
+   themes, and its own well under a block is dark (--md-theme-code-before-bg-color). A light
+   preview repaints both here: the well is fill-1 like every other well, plain code is ink, and
+   each class the sheet colours takes its light --code-* token. Dark previews keep the sheet. */
+.md-editor:not(.md-editor-dark) .md-editor-preview {
+  --md-theme-code-before-bg-color: var(--fill-1);
+  --md-theme-code-block-color: var(--ink);
+
+  & pre code {
+    &
+      :is(
+        .hljs-doctag,
+        .hljs-keyword,
+        .hljs-meta .hljs-keyword,
+        .hljs-template-tag,
+        .hljs-template-variable,
+        .hljs-type,
+        .hljs-variable.language_
+      ) {
+      color: var(--code-keyword);
+    }
+    & :is(.hljs-title, .hljs-title.class_, .hljs-title.class_.inherited__, .hljs-title.function_) {
+      color: var(--code-entity);
+    }
+    &
+      :is(
+        .hljs-attr,
+        .hljs-attribute,
+        .hljs-literal,
+        .hljs-meta,
+        .hljs-number,
+        .hljs-operator,
+        .hljs-selector-attr,
+        .hljs-selector-class,
+        .hljs-selector-id,
+        .hljs-variable,
+        .hljs-section
+      ) {
+      color: var(--code-constant);
+    }
+    & :is(.hljs-meta .hljs-string, .hljs-regexp, .hljs-string) {
+      color: var(--code-string);
+    }
+    & :is(.hljs-built_in, .hljs-symbol) {
+      color: var(--code-builtin);
+    }
+    & :is(.hljs-code, .hljs-comment, .hljs-formula) {
+      color: var(--code-comment);
+    }
+    & :is(.hljs-name, .hljs-quote, .hljs-selector-pseudo, .hljs-selector-tag, .hljs-addition) {
+      color: var(--code-tag);
+    }
+    & .hljs-bullet {
+      color: var(--code-bullet);
+    }
+    & :is(.hljs-subst, .hljs-emphasis, .hljs-strong) {
+      color: var(--ink);
+    }
+    & .hljs-addition {
+      background-color: var(--code-addition-bg);
+    }
+    & .hljs-deletion {
+      color: var(--code-keyword);
+      background-color: var(--code-deletion-bg);
+    }
+  }
+}

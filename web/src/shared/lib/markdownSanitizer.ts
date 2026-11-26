@@ -19,9 +19,46 @@ purify.addHook('uponSanitizeAttribute', (node, data) => {
 })
 
 const CONFIG: Config & { RETURN_DOM: true } = {
-  // A <style> would restyle the whole app; a <form> could post anywhere.
-  FORBID_TAGS: ['style', 'form'],
+  // A <form> could post anywhere. A <style> passes here and is cut down by keepDiagramRules.
+  FORBID_TAGS: ['form'],
+  // Mermaid draws HTML labels inside <foreignObject>; the HTML in it is sanitized like any other.
+  ADD_TAGS: ['foreignobject'],
+  HTML_INTEGRATION_POINTS: { 'annotation-xml': true, foreignobject: true },
   RETURN_DOM: true,
+}
+
+const SVG = 'http://www.w3.org/2000/svg'
+// md-editor renders each diagram under a fresh random id: Date.now and Math.random in base 36.
+// No element of the app has an id of this shape, so a rule under it reaches the diagram only.
+const DIAGRAM_ID = /^[0-9a-z]{12,}$/
+
+/**
+ * A <style> anywhere would restyle the whole app. Mermaid writes each diagram's stylesheet into
+ * the diagram's <svg>, every rule under that svg's id, and md-editor pastes cached diagrams back
+ * into the HTML sanitized here. So a <style> survives only as the child of such an svg, keeping
+ * the rules that start at the svg and go down from it: a sibling step (~, +), a selector that
+ * starts anywhere else and any at-rule (@import, @font-face, @keyframes) are dropped.
+ */
+function keepDiagramRules(style: Element) {
+  const svg = style.parentElement
+  const id = svg?.namespaceURI === SVG && svg.localName === 'svg' ? svg.id : ''
+  if (!DIAGRAM_ID.test(id)) {
+    style.remove()
+    return
+  }
+  // Splitting at every comma, even one inside :is(), only ever drops more.
+  const inside = new RegExp(`^#${id}(?:$|\\s+(?=[^\\s~+]))`)
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(style.textContent ?? '')
+  style.textContent = [...sheet.cssRules]
+    .filter(
+      (rule) =>
+        rule instanceof CSSStyleRule &&
+        !rule.cssRules?.length &&
+        rule.selectorText.split(',').every((selector) => inside.test(selector.trim()))
+    )
+    .map((rule) => rule.cssText)
+    .join('\n')
 }
 
 /**
@@ -47,6 +84,7 @@ function neutralizeCharts(root: HTMLElement) {
 export function sanitizeMarkdownDom(html: string | Node): HTMLElement {
   // RETURN_DOM hands back the parsed document's body.
   const body = purify.sanitize(html, CONFIG) as HTMLElement
+  for (const style of body.querySelectorAll('style')) keepDiagramRules(style)
   neutralizeCharts(body)
   return body
 }

@@ -178,17 +178,14 @@
   appearance: none !important;
   width: 14px !important;
   height: 14px !important;
-  border: 1.5px solid hsl(var(--muted-foreground) / 0.4) !important;
+  /* 勾与不勾同一条边，状态只看勾 */
+  border: 1.5px solid hsl(var(--foreground) / 0.5) !important;
   border-radius: 2px !important;
   margin-right: 8px !important;
   vertical-align: middle !important;
   cursor: pointer !important;
   position: relative !important;
   background: transparent !important;
-}
-
-.markdown-content :deep(.task-list-item-checkbox:checked) {
-  border-color: hsl(var(--foreground) / 0.5) !important;
 }
 
 .markdown-content :deep(.task-list-item-checkbox:checked)::after {
@@ -290,7 +287,6 @@
     opacity var(--motion-fade-duration) var(--motion-fade),
     background-color var(--motion-fade-duration) var(--motion-fade),
     transform var(--motion-fade-duration) var(--motion-fade) !important;
-  opacity: 0.4 !important;
   color: var(--ink-2) !important;
   user-select: none !important;
   pointer-events: auto !important;
@@ -315,11 +311,11 @@
   display: none !important;
 }
 
-/* 只在悬浮按钮本身时才亮起 */
+/* 只在悬浮按钮本身时才亮起：升一档 ink，垫一层 fill */
 :is(.markdown-content, .reasoning-markdown-content)
   :deep(.md-editor-preview .md-editor-code .md-editor-code-head .md-editor-copy-button:hover) {
   background-color: var(--fill-1) !important;
-  opacity: 1 !important;
+  color: var(--ink) !important;
 }
 
 /* 点击时的视觉反馈 */
@@ -338,7 +334,6 @@
       .md-editor-copy-button[data-tips='已复制！']
   ) {
   padding: 0 8px !important;
-  opacity: 1 !important;
 }
 
 :is(.markdown-content, .reasoning-markdown-content)

@@ -85,6 +85,89 @@ describe('markdown sanitizer: rendered Markdown survives', () => {
   })
 })
 
+// md-editor pastes a cached diagram back into the HTML it sanitizes: mermaid's <svg>, its
+// stylesheet scoped to the svg's id, and HTML labels in <foreignObject>.
+describe('markdown sanitizer: mermaid diagrams', () => {
+  const ID = 'mwxnc1n6rlskgoyp1u'
+  const diagram = (css: string, id = ID, body = '') =>
+    `<p class="md-editor-mermaid" data-processed=""><svg id="${id}" xmlns="http://www.w3.org/2000/svg">` +
+    `<style>${css}</style>${body}</svg></p>`
+  const label =
+    '<g class="node"><rect></rect><foreignObject width="40" height="20">' +
+    '<div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel"><p>A</p></span></div>' +
+    '</foreignObject></g>'
+  const rules = (html: string) =>
+    [...sanitizeMarkdownDom(html).querySelectorAll('style')].map((s) => s.textContent ?? '')
+
+  it("keeps the diagram's own stylesheet and its HTML labels", () => {
+    const body = sanitizeMarkdownDom(
+      diagram(`#${ID} .node rect{fill:#ececff}#${ID}{font-size:16px}`, ID, label)
+    )
+    const css = body.querySelector('svg > style')?.textContent ?? ''
+    expect(css).toContain(`#${ID} .node rect`)
+    expect(css).toContain('font-size: 16px')
+    expect(body.querySelector('foreignObject span.nodeLabel p')?.textContent).toBe('A')
+  })
+
+  it('drops every rule that could reach past the diagram and keeps the rest', () => {
+    const css = [
+      `#${ID} .label{color:red}`,
+      `#${ID} > g{opacity:.5}`,
+      `#${ID} ~ p{display:none}`,
+      `#${ID}+p{display:none}`,
+      `#${ID} .a, body{display:none}`,
+      `body #${ID}{display:none}`,
+      `#${ID}x .a{display:none}`,
+      `:is(#${ID}, body) .a{display:none}`,
+      `#${ID}{& ~ p{display:none}}`,
+      `@media screen{#${ID} .b{fill:blue}}`,
+      '@import url(https://evil.test/x.css);',
+      '@font-face{font-family:Inter;src:url(https://evil.test/f.woff2)}',
+      '@keyframes spin{to{opacity:0}}',
+    ].join('\n')
+    const [kept = ''] = rules(diagram(css))
+    expect(kept).toContain(`#${ID} .label`)
+    expect(kept).toContain(`#${ID} > g`)
+    expect(kept).not.toMatch(/display|@|blue/)
+  })
+
+  it.each([
+    ['outside any svg', '<style>p{color:red}</style><p>a</p>'],
+    ['in an svg without an id', '<svg><style>svg{color:red}</style></svg>'],
+    ['in an svg whose id an app element could carry', diagram('#app *{display:none}', 'app')],
+    ['below the svg root', `<svg id="${ID}"><g><style>#${ID} g{fill:red}</style></g></svg>`],
+    [
+      'in a label',
+      diagram(
+        '',
+        ID,
+        `<foreignObject><div><style>#${ID} p{color:red}</style></div></foreignObject>`
+      ),
+    ],
+  ])('removes a <style> %s', (_, html) => {
+    expect(rules(html).filter(Boolean)).toEqual([])
+  })
+
+  it('sanitizes the HTML inside labels like any other', () => {
+    const body = sanitizeMarkdownDom(
+      diagram(
+        '',
+        ID,
+        '<foreignObject><div><img src="x" onerror="alert(1)"><script>alert(1)</script></div></foreignObject>'
+      )
+    )
+    expect(body.querySelector('foreignObject img')?.hasAttribute('onerror')).toBe(false)
+    expect(body.querySelector('script')).toBeNull()
+  })
+
+  it('gives the same diagram back when md-editor sanitizes it again', () => {
+    const once = sanitizeMarkdownHtml(
+      diagram(`#${ID} .node rect{fill:#ececff;stroke:#9370db}`, ID, label)
+    )
+    expect(sanitizeMarkdownHtml(once)).toBe(once)
+  })
+})
+
 describe('markdown sanitizer: echarts fences', () => {
   const chart = (body: string, closed = 'true') =>
     `<div class="md-editor-echarts" data-closed="${closed}" style="width: 100%;">${body}</div>`

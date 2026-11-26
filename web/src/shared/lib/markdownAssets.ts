@@ -2,7 +2,8 @@ import { config } from 'md-editor-v3'
 
 // What md-editor-v3 6.2.1 injects on its first MdPreview mount (useHighlight/useKatex):
 // the same ids, so whichever of us runs first, the tags exist once. Pinned to that
-// version together with patches/md-editor-v3@6.2.1.patch: an upgrade checks both. Every preview here
+// version together with patches/md-editor-v3@6.2.1.patch and the diagram id shape the sanitizer
+// trusts (DIAGRAM_ID in markdownSanitizer.ts): an upgrade checks all three. Every preview here
 // uses code-theme="github" with preview-theme="default", which md-editor's
 // codeStyleReverse always styles with the dark sheet, in both app themes.
 const CDN = 'https://unpkg.com'

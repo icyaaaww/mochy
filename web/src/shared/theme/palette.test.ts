@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   ACCENT_PRESETS,
+  contrast,
   DEFAULT_ACCENT,
+  darkPie,
   defaultPaletteFile,
   derivePalette,
   isAccentPresetId,
@@ -538,6 +540,42 @@ describe('palette', () => {
     expect(paletteCss(presetById('pine'))).toContain(':root, .chat-share-theme-light {')
     expect(paletteCss(presetById('pine'))).toContain(
       '.dark, .chat-share-theme-dark, .media-theme-dark {'
+    )
+  })
+
+  it('lifts dark pie slices off a dark card (3:1) and keeps their labels readable (4.5:1)', () => {
+    const hexRgb = (hex: string): Rgb =>
+      [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as Rgb
+    const vs = (a: Rgb, b: Rgb) => contrast(luminance(a), luminance(b))
+    const { slices, label } = darkPie()
+    expect(new Set(slices).size).toBe(12)
+    for (const preset of ACCENT_PRESETS) {
+      const card = tripletRgb(derivePalette(preset, 'dark')['--card']!)
+      for (const color of slices) {
+        // mermaid lays each slice at 0.7 opacity
+        const slice = hexRgb(color).map((c, i) => 0.7 * c + 0.3 * card[i]!) as Rgb
+        expect(vs(slice, card), `${preset.id} ${color}`).toBeGreaterThanOrEqual(3)
+        expect(vs(slice, hexRgb(label)), `${preset.id} ${color}`).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  })
+
+  it('keeps every light syntax colour at 4.5:1 on the darkest light code well and its diff bands', () => {
+    const css = readFileSync(
+      fileURLToPath(new URL('../../assets/styles/tokens/design-tokens.css', import.meta.url)),
+      'utf8'
+    )
+    const token = (name: string) =>
+      oklchLuminance(new RegExp(`${name}: (oklch\\([\\d. ]+\\));`).exec(css)?.[1] ?? '')
+    const inks = [...css.matchAll(/(--code-[a-z]+): oklch\(/g)].map((m) => m[1]!)
+    expect(inks.length).toBeGreaterThanOrEqual(8)
+    // The darkest light well measured: fill-1 over a reply bubble in WebKit, greyed by the
+    // window light behind the pane.
+    const well = luminance([0xd2 / 255, 0xd2 / 255, 0xd9 / 255])
+    for (const ink of inks) expect(contrast(token(ink), well), ink).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(token('--code-tag'), token('--code-addition-bg'))).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(token('--code-keyword'), token('--code-deletion-bg'))).toBeGreaterThanOrEqual(
+      4.5
     )
   })
 

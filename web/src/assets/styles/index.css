@@ -11,6 +11,7 @@
 @import './utilities/workspace-material.css';
 @import './utilities/message-bubble-surface.css';
 @import './utilities/tool-call.css';
+@import './utilities/code-highlight.css';
 @import './utilities/config-chip.css';
 @import './utilities/switch.css';
 @import './utilities/button.css';

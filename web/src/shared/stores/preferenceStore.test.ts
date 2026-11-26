@@ -14,6 +14,8 @@ vi.mock('@/shared/experience/recorder', () => ({
   setRecordingConsent: apiMocks.setRecordingConsent,
 }))
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
 
@@ -460,5 +462,63 @@ describe('usePreferenceStore', () => {
     expect(apiMocks.getPreferences).toHaveBeenCalledWith('capture')
     expect(store.experienceImprovementEnabled).toBe(true)
     expect(apiMocks.setRecordingConsent).toHaveBeenLastCalledWith(true)
+  })
+})
+
+// The inline <script id="first-paint-theme"> in index.html sets the first frame's scheme before
+// any bundle runs. It is tested as shipped: whatever it picks, initTheme must pick too, or the
+// page paints one scheme and flips to the other on boot.
+describe('first-paint theme script in index.html', () => {
+  const html = readFileSync(resolve(__dirname, '../../../index.html'), 'utf-8')
+  const source = html.match(/<script id="first-paint-theme">([\s\S]*?)<\/script>/)?.[1] ?? ''
+  const firstPaint = (storage: Pick<Storage, 'getItem'>, systemDark: boolean, initial = '') => {
+    const root = document.createElement('html')
+    root.className = initial
+    new Function('document', 'localStorage', 'matchMedia', source)(
+      { documentElement: root },
+      storage,
+      () => ({ matches: systemDark })
+    )
+    return root.classList.contains('dark')
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+  })
+
+  it('is in index.html, and <html> carries no scheme of its own', () => {
+    expect(source).toContain('classList')
+    expect(html).toMatch(/<html lang="en">/)
+  })
+
+  it.each([
+    ['light', false],
+    ['light', true],
+    ['dark', false],
+    ['dark', true],
+    ['system', false],
+    ['system', true],
+    [null, false],
+    [null, true],
+    ['not-a-theme', true],
+  ])('stored %s, system dark %s: picks what initTheme applies', (stored, systemDark) => {
+    if (stored !== null) writeAppStorage('theme', stored)
+    installMatchMediaMock(systemDark)
+    const store = usePreferenceStore()
+    store.initTheme()
+
+    expect(firstPaint(localStorage, systemDark)).toBe(store.isDark)
+    expect(firstPaint(localStorage, systemDark, 'dark')).toBe(store.isDark)
+  })
+
+  it('follows the system when storage cannot be read', () => {
+    const blocked = {
+      getItem: () => {
+        throw new DOMException('denied', 'SecurityError')
+      },
+    }
+    expect(firstPaint(blocked, true)).toBe(true)
+    expect(firstPaint(blocked, false, 'dark')).toBe(false)
   })
 })

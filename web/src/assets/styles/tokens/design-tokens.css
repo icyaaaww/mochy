@@ -230,6 +230,20 @@
   --mermaid-line: var(--muted-foreground);
   --mermaid-label-bg: var(--secondary);
   --mermaid-label-text: var(--foreground);
+
+  /* Syntax colours for code on a light well (code-highlight.css). Each keeps GitHub's hue for
+     its class, at the lightness that clears 4.5:1 on the darkest light well measured. A diff's
+     added and removed lines sit on light bands of their own, above any well. */
+  --code-keyword: oklch(0.485 0.16 25);
+  --code-entity: oklch(0.485 0.16 300);
+  --code-constant: oklch(0.47 0.15 255);
+  --code-string: oklch(0.42 0.11 250);
+  --code-builtin: oklch(0.48 0.125 50);
+  --code-comment: oklch(0.465 0.012 260);
+  --code-tag: oklch(0.455 0.14 145);
+  --code-bullet: oklch(0.47 0.095 85);
+  --code-addition-bg: oklch(0.95 0.045 145);
+  --code-deletion-bg: oklch(0.95 0.035 20);
 }
 
 @media (color-gamut: p3) {

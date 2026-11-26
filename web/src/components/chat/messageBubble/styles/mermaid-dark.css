@@ -52,7 +52,10 @@
   stroke: hsl(var(--mermaid-node-stroke)) !important;
 }
 
-.markdown-content :deep(.md-editor-dark .labelBkg) {
+/* mermaid 11 还给框里的 span.edgeLabel 和 p 涂了它自己的深灰底，跟框同色 */
+.markdown-content :deep(.md-editor-dark .labelBkg),
+.markdown-content :deep(.md-editor-dark span.edgeLabel),
+.markdown-content :deep(.md-editor-dark .edgeLabel p) {
   background-color: hsl(var(--mermaid-label-bg)) !important;
   color: hsl(var(--mermaid-label-text)) !important;
 }

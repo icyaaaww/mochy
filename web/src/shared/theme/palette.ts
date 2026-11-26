@@ -504,19 +504,35 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
   }
 }
 
+const hex = (c: Rgb) =>
+  '#' +
+  c
+    .map((x) =>
+      Math.round(x * 255)
+        .toString(16)
+        .padStart(2, '0')
+    )
+    .join('')
+
 /** Status-bar color for <meta name="theme-color">: the canvas, as hex. */
 export function themeColor(preset: AccentPreset, scheme: Scheme): string {
   const L = CANVAS[scheme]
-  return (
-    '#' +
-    toRgb({ L, C: surfaceChroma(preset, scheme)(L), H: preset.h, a: 1 })
-      .map((x) =>
-        Math.round(x * 255)
-          .toString(16)
-          .padStart(2, '0')
-      )
-      .join('')
-  )
+  return hex(toRgb({ L, C: surfaceChroma(preset, scheme)(L), H: preset.h, a: 1 }))
+}
+
+// Pie slices for mermaid's dark theme, whose own fills are near-blacks that vanish into a dark
+// bubble. Every slice has one lightness, high enough to stand off the bubble and carry the `on`
+// ink as its label; each turns 150° from the last, so neighbours never share a hue.
+const PIE = { L: 0.78, C: 0.09, H: 25, a: 1 }
+
+/** Mermaid takes hex: twelve slice fills and the label ink for them. */
+export function darkPie(): { slices: string[]; label: string } {
+  return {
+    slices: Array.from({ length: 12 }, (_, i) =>
+      hex(toRgb({ ...PIE, H: (PIE.H + 150 * i) % 360 }))
+    ),
+    label: hex(toRgb({ L: ON.dark, C: 0, H: 0, a: 1 })),
+  }
 }
 
 const block = (selector: string, tokens: PaletteTokens) =>
