@@ -5,7 +5,7 @@
     :class="
       mobile
         ? ''
-        : ['workspace-material', fullBleed ? 'workspace-material-flat' : 'rounded-xl border']
+        : ['workspace-material', fullBleed ? 'workspace-material-flat' : 'rounded-2xl border']
     "
   >
     <!-- Left: list column -->

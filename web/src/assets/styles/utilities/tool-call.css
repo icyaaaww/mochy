@@ -1,16 +1,20 @@
-/* Compact tool headers: a single status tick, stable identity, then time/actions. */
-:root {
+/* Compact tool headers: a single status tick, stable identity, then time/actions. The aliases are
+ * declared again in the share themes so an export in the other theme resolves them there. */
+:root,
+.chat-share-theme-light,
+.chat-share-theme-dark {
   --tool-status-done: var(--ok);
   --tool-status-running: var(--lamp-run);
-  --tool-status-running-glow: oklch(from var(--lamp-run) l c h / 0.55);
 }
 /* Keep the header anchored while tool details expand or collapse. */
 .tool-bubble {
   padding-block: 1px;
 }
-/* Prevent child margins from escaping when animation starts clipping content. */
+/* Prevent child margins from escaping when animation starts clipping content. An open tool
+ * lies straight on its reply (--surface-tool, transparent), so the two never darken twice. */
 .tool-details {
   display: flow-root;
+  background-color: var(--surface-tool);
 }
 /* The bubble's 1px block padding leaves the header's 24px row as the top inset;
  * open details end on a text line, so give them a matching inset below. */
@@ -60,7 +64,17 @@
   filter: none;
 }
 .tool-header[data-status='error'] .tool-background-icon {
-  color: var(--lamp-err);
+  color: var(--danger-ink);
+  filter: none;
+}
+/* Stopped or held on the user: the foreground tick's colours, without the run glow. */
+.tool-header[data-status='aborted'] .tool-background-icon {
+  color: var(--ink-3);
+  opacity: 0.6;
+  filter: none;
+}
+.tool-header[data-status='waiting'] .tool-background-icon {
+  color: hsl(var(--primary));
   filter: none;
 }
 /* Foreground tick and background icon swap: the icon pops from its slot as the
@@ -89,31 +103,31 @@
   background: var(--tool-status-done);
   transition: background-color var(--motion-fade-duration) var(--motion-fade);
 }
-/* The running glow, on its own layer: only its opacity breathes, nothing repaints. */
-.tool-status-running {
+/* The running glow, on its own layer: the lamp itself stays still and only the glow's opacity
+ * breathes, so nothing repaints. A running status lamp (.ms-lamp-run, lamp.css) takes the
+ * same glow and breathing. */
+.tool-status-running,
+.ms-lamp-run {
   position: relative;
 }
 .tool-status-running::after,
+.ms-lamp-run::after,
 .tool-status-tick::after {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: 0 0 4.5px var(--tool-status-running-glow);
+  box-shadow: 0 0 6px var(--lamp-run-glow);
   opacity: 0;
   pointer-events: none;
 }
 .tool-status-running::after,
+.ms-lamp-run::after,
 .tool-header[data-status='running'] .tool-status-tick::after {
   animation: tool-tick-glow 1.8s ease-in-out infinite;
 }
 .tool-header[data-status='running'] .tool-status-tick {
   background: var(--tool-status-running);
-}
-.tool-header[data-status='running'] .tool-status-tick,
-.tool-status-running {
-  transform-origin: center;
-  animation: tool-tick-breathe 1.8s ease-in-out infinite;
 }
 .tool-header[data-status='error'] .tool-status-tick {
   background: var(--lamp-err);
@@ -125,6 +139,17 @@
 /* Held on the user, not working: steady, so it does not read as progress. */
 .tool-header[data-status='waiting'] .tool-status-tick {
   background: hsl(var(--primary));
+}
+/* Forced colours repaint the slot's colour, not one set on an svg, so every background icon
+ * inherits it again. They also paint a fill as Canvas, which would erase the tick: it becomes
+ * a CanvasText bar, as a lit lamp does (lamp.css). Both must follow the state rules above. */
+@media (forced-colors: active) {
+  .tool-header[data-status] .tool-background-icon {
+    color: inherit;
+  }
+  .tool-header[data-status] .tool-status-tick {
+    background: CanvasText;
+  }
 }
 .tool-header .tool-status-tick.tool-status-mode-enter-active,
 .tool-header .tool-status-tick.tool-status-mode-leave-active,
@@ -196,6 +221,14 @@
   margin-top: 6px;
   border-top: 1px solid var(--line);
 }
+/* Code and terminal output inside an open tool (a command and its output, stdin, file lines,
+ * a diff, the raw input and output) sinks into this one well, --surface-code: a shade below
+ * the reply in both schemes. The rest of the tool lies on the reply. Each view keeps its own
+ * padding and bleed. */
+.tool-code-well {
+  border-radius: var(--radius-md);
+  background-color: var(--surface-code);
+}
 /* The chat viewport has a definite flex width. Do not contain the shrink-to-fit
  * bubble itself, which would erase its intrinsic width. Full args stay in code. */
 .chat-window-core {
@@ -206,21 +239,10 @@
     display: none;
   }
 }
-@keyframes tool-tick-breathe {
-  0%,
-  100% {
-    transform: scale(0.85);
-    opacity: 0.6;
-  }
-  50% {
-    transform: scale(1.3);
-    opacity: 1;
-  }
-}
 @keyframes tool-tick-glow {
   0%,
   100% {
-    opacity: 0;
+    opacity: 0.25;
   }
   50% {
     opacity: 1;
@@ -233,11 +255,17 @@
   }
   .tool-status-tick,
   .tool-status-tick::after,
-  .tool-status-running,
   .tool-status-running::after,
+  .ms-lamp-run::after,
   .tool-header-action svg {
     animation: none !important;
     transition: none !important;
+  }
+  /* Not breathing, the glow holds midway instead of going out. */
+  .tool-status-running::after,
+  .ms-lamp-run::after,
+  .tool-header[data-status='running'] .tool-status-tick::after {
+    opacity: 0.6;
   }
 }
 

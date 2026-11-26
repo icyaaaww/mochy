@@ -184,7 +184,7 @@ describe('usePreferenceStore', () => {
     expect(store.accentPreset).toBe('violet')
     expect(document.getElementById('accent-preset')).toBeNull()
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
-      '#eeeff3'
+      '#ededf1'
     )
   })
 
@@ -219,11 +219,11 @@ describe('usePreferenceStore', () => {
     store.initTheme()
     const meta = () => document.querySelector('meta[name="theme-color"]')?.getAttribute('content')
     store.setTheme('dark')
-    expect(meta()).toBe('#0d0d0f')
+    expect(meta()).toBe('#0d0d0e')
     store.setAccentPreset('champagne')
-    expect(meta()).toBe('#0f0d0b')
+    expect(meta()).toBe('#0e0d0c')
     store.setTheme('light')
-    expect(meta()).toBe('#f2eeec')
+    expect(meta()).toBe('#f0edea')
   })
 
   it('preserves confirmed consent when a partial load omits capture', async () => {

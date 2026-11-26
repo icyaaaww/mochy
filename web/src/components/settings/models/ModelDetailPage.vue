@@ -3,7 +3,7 @@
     <div v-if="model" class="ms-hero">
       <AgentAvatar :model-id="model.id" size="lg" :mark="false" class="ms-avatar-hero" />
       <div class="min-w-0 flex-1">
-        <div class="ms-row-title !text-base !font-medium">
+        <div class="ms-row-title">
           <span>{{ model.name }}</span>
         </div>
         <div v-if="problem" class="ms-row-sub ms-warn">
@@ -93,7 +93,7 @@
         <div
           v-for="p in owned"
           :key="p.id"
-          class="ms-row ms-row-link !min-h-11"
+          class="ms-row ms-row-link ms-row-single"
           :class="!p.enabled && 'ms-row-dim'"
         >
           <button
@@ -106,7 +106,7 @@
             <span class="ms-check" :data-on="p.id in draft.picks" aria-hidden="true"
               ><Check v-if="p.id in draft.picks" :size="12"
             /></span>
-            <ChannelAvatar :name="p.name" :base-url="p.baseUrl" :preset-id="p.presetId" small />
+            <ChannelAvatar :name="p.name" :base-url="p.baseUrl" :preset-id="p.presetId" size="sm" />
             <span class="ms-row-main">
               <span class="ms-row-title">
                 <span>{{ p.name }}</span>
@@ -164,11 +164,9 @@
 
     <section v-if="model" class="ms-group">
       <p v-if="removeError" role="alert" class="ms-error mx-2 mb-2">{{ removeError }}</p>
-      <div class="ms-rows">
-        <button type="button" class="ms-row ms-action ms-action-danger" @click="remove">
-          <Trash2 :size="16" />删除模型
-        </button>
-      </div>
+      <button type="button" class="ms-btn ms-btn-lg ms-btn-danger" @click="remove">
+        <Trash2 :size="16" />删除模型
+      </button>
     </section>
 
     <!-- Channels apply at once on an existing model; the bar holds the fields below them. -->
@@ -464,7 +462,7 @@ const remove = async () => {
   flex-shrink: 0;
   min-height: 28px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 .pick-problem {
   color: var(--danger-ink);

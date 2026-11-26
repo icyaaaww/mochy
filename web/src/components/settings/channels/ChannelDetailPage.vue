@@ -1,9 +1,9 @@
 <template>
   <div v-if="official" class="ms-body">
     <div class="ms-hero">
-      <ChannelAvatar :name="official.name" official class="!w-12 !h-12 !rounded-xl" />
+      <ChannelAvatar :name="official.name" official size="lg" />
       <div class="min-w-0 flex-1">
-        <div class="ms-row-title !text-base !font-medium">
+        <div class="ms-row-title">
           <span>{{ official.name }}</span
           ><span v-if="official.label" class="ms-badge">{{ official.label }}</span>
         </div>
@@ -59,10 +59,10 @@
         :name="provider.name"
         :base-url="provider.baseUrl"
         :preset-id="provider.presetId"
-        class="!w-12 !h-12 !rounded-xl"
+        size="lg"
       />
       <div class="min-w-0 flex-1">
-        <div class="ms-row-title !text-base !font-medium">
+        <div class="ms-row-title">
           <span>{{ provider.name }}</span
           ><span v-if="preset" class="ms-badge" :title="`${preset.name} 官方地址`">官方</span>
         </div>
@@ -219,11 +219,9 @@
     </section>
 
     <section class="ms-group">
-      <div class="ms-rows">
-        <button type="button" class="ms-row ms-action ms-action-danger" @click="remove">
-          <Trash2 :size="16" />删除渠道
-        </button>
-      </div>
+      <button type="button" class="ms-btn ms-btn-lg ms-btn-danger" @click="remove">
+        <Trash2 :size="16" />删除渠道
+      </button>
     </section>
 
     <!-- The switches and the model list apply at once; the bar holds the form's fields. -->
@@ -489,10 +487,10 @@ const inlineHintId = useId()
   font-size: var(--text-sm);
   line-height: 18px;
   color: var(--ink);
-  background: color-mix(in oklch, var(--lamp-ok) 12%, transparent);
+  background: var(--ok-soft);
 }
 .ms-added > svg {
-  color: var(--lamp-ok);
+  color: var(--ok-ink);
 }
 /* The group after the link row keeps the hero's distance. */
 .ms-links + .ms-group,
@@ -505,7 +503,7 @@ const inlineHintId = useId()
   align-items: center;
   gap: 4px 8px;
   margin: 12px 8px 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-2);
 }
 </style>

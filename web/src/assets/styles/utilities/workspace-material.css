@@ -6,27 +6,21 @@
  * connection banner) adds workspace-material-under: the same blur, on a layer beneath it. Colors come from the palette; the window light lives on the body
  * only, so every pane shows the same lit scene through its glass. */
 :root {
-  --glass-filter: blur(18px) saturate(1.4);
   /* The chat title bar's glass. Resolved here, so a pane that turns its own glass
      off (the mobile sheet, for its slide) keeps the bar's. */
   --header-glass: var(--glass-filter);
   --workspace-plate: var(--plate);
   --workspace-solid: var(--plate-solid);
   --workspace-popup: var(--raised);
-  --workspace-shadow: inset 0 0 0 2px var(--rim-in), var(--elev-1);
-  --workspace-popup-shadow: inset 0 0 0 2px var(--rim-in), var(--elev-2);
 }
 .workspace-material,
 .workspace-raised,
 .workspace-popover {
   background-color: var(--workspace-plate);
-  /* Faint dither hides gradient quantization through the glass. */
-  background-image: url('../../textures/material-dither.svg');
-  background-size: 128px 128px;
-  /* The rim and inset highlight must share the same outer box. A native border
-     shifts the rim inward and exposes a second contour in rounded app panels. */
+  /* The rim is drawn on ::after over the outer box. A native border shifts it inward
+     and exposes a second contour in rounded app panels. */
   border: 0 solid transparent;
-  box-shadow: var(--workspace-shadow);
+  box-shadow: var(--elev-1);
 }
 .workspace-material,
 .workspace-popover {
@@ -105,7 +99,7 @@
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   .text-glass::before {
-    background: hsl(var(--background));
+    background: var(--plate-solid);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -115,21 +109,15 @@
 }
 .workspace-popover {
   background-color: var(--workspace-popup);
-  box-shadow: var(--workspace-popup-shadow);
+  box-shadow: var(--elev-2);
 }
-/* One continuous 1px rim lit at 135°, rather than four differently colored borders.
-   Light: the far corner lets light through at half strength. It covers the outer pixel
-   of the 2px inset highlight, leaving a 1px inner line. material-rim lends the same
-   highlight and chamfer to a small control resting on a surface, not a tier itself. */
-.material-rim {
-  box-shadow:
-    inset 0 0 0 2px var(--rim-in),
-    var(--elev-contact);
-}
+/* One continuous 1px rim lit at 135°, rather than four differently colored borders: brightest
+   at the lit top-left, dimmer but unbroken through the middle, and at the far corner the light
+   that comes back through the glass (--rim-far). An unbroken rim reads as the cut edge of a
+   glass sheet; a rim that breaks in the middle reads as two highlights on a lit board. */
 .workspace-material::after,
 .workspace-raised::after,
-.workspace-popover::after,
-.material-rim::after {
+.workspace-popover::after {
   content: '';
   box-sizing: border-box;
   position: absolute;
@@ -140,9 +128,9 @@
   pointer-events: none;
   background: linear-gradient(
     135deg,
-    var(--rim-light),
-    color-mix(in oklab, var(--rim-light), var(--rim-shade)),
-    var(--rim-far)
+    rgb(255 255 255 / var(--spec-start)) 0%,
+    rgb(255 255 255 / var(--spec-mid)) 45%,
+    var(--rim-far) 100%
   );
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
@@ -215,9 +203,6 @@
     display: none;
   }
 }
-html.no-shadow :is(.workspace-material, .workspace-raised, .workspace-popover) {
-  box-shadow: none !important;
-}
 @media (prefers-reduced-transparency: reduce) {
   .workspace-material,
   .workspace-raised,
@@ -226,14 +211,22 @@ html.no-shadow :is(.workspace-material, .workspace-raised, .workspace-popover) {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+  /* A pane falls back to the glass's own centre; the composer and popovers stay the
+     raised tier above it. */
+  .workspace-raised,
+  .workspace-popover {
+    background: var(--raised-solid) !important;
+  }
   .workspace-material-under::before {
     content: none;
   }
 }
 @supports not ((backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px))) {
-  .workspace-material,
-  .workspace-popover {
+  .workspace-material {
     background: var(--workspace-solid);
+  }
+  .workspace-popover {
+    background: var(--raised-solid);
   }
 }
 @media (forced-colors: active) {
@@ -251,5 +244,11 @@ html.no-shadow :is(.workspace-material, .workspace-raised, .workspace-popover) {
     box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
+  }
+  /* The composer (the raised material) draws its focus as a box shadow, which forced colours
+     drop: it takes the ring every other control shows there, in the system's focus colour. */
+  .workspace-raised:has(textarea:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }

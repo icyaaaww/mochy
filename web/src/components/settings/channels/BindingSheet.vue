@@ -72,12 +72,7 @@
 
       <p v-if="error" role="alert" class="ms-error px-5 pb-2">{{ error }}</p>
       <div class="flex items-center gap-2 border-t border-line px-5 py-3">
-        <button
-          type="button"
-          class="ms-btn ms-btn-ghost !text-danger-ink"
-          :disabled="busy"
-          @click="remove"
-        >
+        <button type="button" class="ms-btn ms-btn-ghost-danger" :disabled="busy" @click="remove">
           从渠道移除
         </button>
         <span class="flex-1" />

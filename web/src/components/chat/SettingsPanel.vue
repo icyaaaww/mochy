@@ -9,29 +9,19 @@
       standalone
         ? fullBleed
           ? 'workspace-material workspace-material-flat'
-          : 'workspace-material rounded-xl border'
+          : 'workspace-material rounded-2xl border'
         : ''
     "
   >
     <!-- Header: back (mobile only) + section title. 渠道, 模型 and Agent draw their own
          header (their pages have titles and actions of their own), back button included. -->
-    <div
+    <PageHeader
       v-if="!ownHeader"
-      class="shrink-0"
-      :style="standalone && fullBleed ? { paddingTop: 'env(safe-area-inset-top)' } : undefined"
-    >
-      <div class="flex items-center gap-1 px-2 md:px-3 h-[52px]">
-        <button
-          v-if="standalone"
-          class="header-chip grid place-items-center w-11 h-11 rounded-full text-ink-2 hover:text-ink hover:bg-fill-1 transition-colors duration-150 shrink-0"
-          aria-label="返回"
-          @click="emit('back')"
-        >
-          <ChevronLeft class="w-5 h-5" />
-        </button>
-        <h2 class="text-base font-medium text-ink px-2">{{ sectionTitle }}</h2>
-      </div>
-    </div>
+      :title="sectionTitle"
+      :show-back="standalone"
+      :safe-top="standalone && fullBleed"
+      @back="emit('back')"
+    />
 
     <!-- Content -->
     <div class="flex-1 min-h-0 flex flex-col relative z-20 overflow-hidden">
@@ -59,10 +49,10 @@
           <WebSearchSettings v-else-if="section === 'search'" />
 
           <!-- Features -->
-          <div v-else-if="section === 'features'" class="py-5 md:py-6 space-y-4">
+          <div v-else-if="section === 'features'" class="py-5 md:py-6">
             <template v-for="item in featureItems" :key="item.key">
-              <div class="flex items-center justify-between">
-                <div class="min-w-0 pr-4">
+              <div class="features-row">
+                <div class="min-w-0">
                   <span class="text-sm" :class="item.veil ? 'text-ink-3' : 'text-ink'">{{
                     item.label
                   }}</span>
@@ -104,14 +94,16 @@
               </div>
               <RoutingPolicySection v-if="item.key === 'channelSwitch'" />
             </template>
-            <p v-if="featureError" role="alert" class="text-sm text-destructive">
+            <!-- A row pads only 4px below its content; the notice adds 8px so it reads as a
+                 paragraph of its own, not a note on the row above it. -->
+            <p v-if="featureError" role="alert" class="mt-2 text-sm text-danger-ink">
               {{ featureError }}
             </p>
-            <p v-if="recordingError" role="alert" class="text-sm text-destructive">
+            <p v-if="recordingError" role="alert" class="mt-2 text-sm text-danger-ink">
               {{ recordingError }}
             </p>
-            <div v-if="isAdmin" class="flex items-center justify-between">
-              <span class="min-w-0 pr-4 text-sm text-ink">Motion Lab 开发分析工具</span>
+            <div v-if="isAdmin" class="features-row">
+              <span class="min-w-0 text-sm text-ink">Motion Lab 开发分析工具</span>
               <RouterLink
                 to="/chat/experience"
                 class="inline-flex items-center gap-1 h-6 px-2 shrink-0 rounded-md bg-fill-1 hover:bg-fill-2 text-xs font-medium text-ink transition-colors duration-150"
@@ -229,12 +221,7 @@
             <!-- Not logged in -->
             <template v-else-if="!user">
               <p class="text-sm text-ink-2">未登录</p>
-              <button
-                class="mt-2 px-4 py-2 text-xs font-medium rounded-full text-ink surface-input hover:bg-fill-1 transition-colors duration-200"
-                @click="login"
-              >
-                登录
-              </button>
+              <button class="ms-btn ms-btn-quiet mt-2" @click="login">登录</button>
             </template>
 
             <!-- User info -->
@@ -272,7 +259,7 @@
                 </div>
               </button>
 
-              <span v-if="uploadError" class="text-xs text-destructive -mt-1">
+              <span v-if="uploadError" class="text-xs text-danger-ink -mt-1">
                 {{ uploadError }}
               </span>
 
@@ -314,23 +301,14 @@ import {
   type Ref,
   type Component,
 } from 'vue'
-import {
-  ChevronLeft,
-  ChevronRight,
-  Sun,
-  Moon,
-  Monitor,
-  Loader2,
-  LogOut,
-  Camera,
-  User,
-} from '@/shared/icons'
+import { ChevronRight, Sun, Moon, Monitor, Loader2, LogOut, Camera, User } from '@/shared/icons'
 import { storeToRefs } from 'pinia'
 import { useTheme } from '@/shared/composables/useTheme'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { useEventListener } from '@/shared/composables/useEventListener'
 import { hostUi, loadHostUi } from '@/shared/services/hostUi'
 import NotificationSwitch from '@/components/settings/ui/NotificationSwitch.vue'
+import PageHeader from '@/components/settings/ui/PageHeader.vue'
 import {
   requestSystemNotificationAccess,
   systemNotificationAccess,
@@ -838,17 +816,18 @@ onMounted(() => {
   container-type: inline-size;
 }
 .display-group + .display-group {
-  border-top: 1px solid var(--line);
-  margin-top: 12px;
-  padding-top: 10px;
+  margin-top: 28px;
 }
 .display-group-title {
-  margin: 4px 0 6px;
+  margin: 4px 0;
   color: var(--ink-3);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
 }
-.display-row {
+/* One setting per row: its label on the left, its control on the right. A row is not a
+   control itself, so it has no hover. */
+.display-row,
+.features-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -858,7 +837,7 @@ onMounted(() => {
 }
 .display-description {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-2);
 }
 :deep(.settings-toggle) {
@@ -903,6 +882,10 @@ onMounted(() => {
   }
 }
 @media (pointer: coarse) {
+  .display-row,
+  .features-row {
+    min-height: 48px;
+  }
   :deep(.settings-toggle > button) {
     min-height: 44px;
   }

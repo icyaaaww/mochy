@@ -237,13 +237,11 @@ onBeforeUnmount(() => {
           <MessageSquare :size="13" />
         </button>
         <div
-          class="responder-thumb-wrap material-rim"
+          class="responder-thumb-wrap"
           :style="{
             transform: `translateX(${(mode === 'chat' ? slideDistance : 0) + dragOffset}px)`,
           }"
         >
-          <!-- A mouse grab on the vendor image would start a native image drag, which cancels
-               the pointer and leaves the slide unfinished. -->
           <button
             ref="thumb"
             data-testid="responder"
@@ -256,7 +254,6 @@ onBeforeUnmount(() => {
                 ? '选择 Agent 或模型；左右滑动切换 Chat'
                 : '选择模型；向左滑动切回 Agent'
             "
-            @dragstart.prevent
             @click="clickThumb"
             @pointerdown="startDrag"
             @pointermove="moveDrag"
@@ -379,10 +376,10 @@ onBeforeUnmount(() => {
                       <div class="flex items-center justify-between">
                         <span
                           class="text-xs font-medium truncate"
-                          :class="instance.id === activeId ? 'text-primary' : 'text-ink'"
+                          :class="instance.id === activeId ? 'text-accent-ink' : 'text-ink'"
                           >{{ instance.name }}</span
                         >
-                        <Check v-if="instance.id === activeId" class="w-3 h-3 text-primary" />
+                        <Check v-if="instance.id === activeId" class="w-3 h-3 text-accent-ink" />
                       </div>
                       <div class="text-label-sm text-ink-3 truncate">
                         {{ instance.status }}
@@ -421,10 +418,10 @@ onBeforeUnmount(() => {
                     <div class="flex items-center justify-between">
                       <span
                         class="text-xs font-medium truncate"
-                        :class="item.id === model ? 'text-primary' : 'text-ink'"
+                        :class="item.id === model ? 'text-accent-ink' : 'text-ink'"
                         >{{ item.name }}</span
                       >
-                      <Check v-if="item.id === model" class="w-3 h-3 text-primary" />
+                      <Check v-if="item.id === model" class="w-3 h-3 text-accent-ink" />
                     </div>
                   </div>
                 </div>
@@ -565,20 +562,31 @@ button.responder-veil:focus-visible {
 }
 /* Flex, so the thumb shrinks with the pill and truncates its label instead of keeping
    its nowrap min-content width and pushing the chevron past the pill's edge.
-   Glass lit from the top left, with a chamfered rim, where the groove sinks with a shaded
-   top: level with the composer, it lets the groove through (the palette's --thumb). */
+   Where the groove sinks with a shaded top-left (--elev-well), the thumb is a solid slab
+   level with the composer (--raised-solid): its top-left edge catches the light and a
+   contact shadow sets it just above the groove's floor. */
 .responder-thumb-wrap {
   position: relative;
   display: flex;
   min-width: 0;
   border-radius: 999px;
-  background: var(--thumb);
-  transition:
-    transform var(--motion-layout-duration) var(--motion-layout),
-    background-color 500ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  background: var(--raised-solid);
+  box-shadow:
+    inset 0.5px 0.5px 0 var(--rim-light),
+    var(--elev-contact);
+  transition: transform var(--motion-layout-duration) var(--motion-layout);
 }
 .is-dragging .responder-thumb-wrap {
   transition: none;
+}
+/* Forced colours drop the fills and shadows that draw the groove and the thumb: an outline drawn
+ * inside each keeps both shapes without changing their size. */
+@media (forced-colors: active) {
+  .responder-track,
+  .responder-thumb-wrap {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
 }
 .responder-thumb {
   display: flex;
@@ -600,7 +608,8 @@ button.responder-veil:focus-visible {
 .responder-label.is-empty {
   color: var(--ink-2);
 }
-/* The whole pill opens the menu, so hover lights the whole pill. */
+/* The whole pill is the button that opens the menu, so hovering anywhere on it lights its label,
+   avatar and chevron; the solid thumb keeps its fill. */
 .thumb-avatar {
   transition: transform 300ms;
 }
@@ -616,9 +625,6 @@ button.responder-veil:focus-visible {
   color: var(--ink-3);
 }
 @media (hover: hover) {
-  .responder-thumb-wrap:hover {
-    background: var(--thumb-hover);
-  }
   .responder-thumb:hover,
   .responder-thumb:hover > .responder-label {
     color: var(--ink);
@@ -627,7 +633,7 @@ button.responder-veil:focus-visible {
     transform: scale(1.05);
   }
   .responder-thumb:hover .chevron {
-    color: hsl(var(--primary) / 0.8);
+    color: var(--accent-ink);
   }
 }
 .modified-dot {

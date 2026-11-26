@@ -16,7 +16,7 @@
           :key="p"
           type="button"
           role="radio"
-          class="ms-row !min-h-11"
+          class="ms-row ms-row-single"
           :aria-checked="chosen === p"
           :tabindex="p === tabStop ? 0 : -1"
           @click="p !== chosen && emit('choose', p)"

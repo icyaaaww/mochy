@@ -16,7 +16,11 @@ defineProps<{
   note?: string
   disabled?: boolean
 }>()
-const lampClass = { ok: 'bg-lamp-ok', off: 'border border-ink-3', run: 'bg-lamp-run' }
+const lampClass = {
+  ok: 'ms-lamp-ok',
+  off: 'ms-lamp-off',
+  run: 'ms-lamp-run',
+}
 </script>
 
 <template>
@@ -35,9 +39,8 @@ const lampClass = { ok: 'bg-lamp-ok', off: 'border border-ink-3', run: 'bg-lamp-
         ><span class="veil-note">{{ note }}</span></span
       >
       <span v-else class="tile-value">
-        <span v-if="lamp" class="tile-lamp" :class="lampClass[lamp]" aria-hidden="true" />{{
-          value
-        }}
+        <span v-if="lamp" class="ms-lamp" :class="lampClass[lamp]" aria-hidden="true" />
+        <span class="tile-value-text">{{ value }}</span>
       </span>
     </span>
   </button>
@@ -54,19 +57,29 @@ const lampClass = { ok: 'bg-lamp-ok', off: 'border border-ink-3', run: 'bg-lamp-
   border-radius: 12px;
   text-align: left;
   background: var(--fill-1);
-  transition:
-    background-color 160ms ease,
-    box-shadow 160ms ease;
+  transition: background-color 160ms ease;
 }
-.session-tile:hover {
+/* The tile whose detail is open below steps up a fill, like its hover: flat, with no ring. */
+.session-tile:hover,
+.session-tile.is-selected {
   background: var(--fill-2);
 }
 .session-tile:disabled {
   opacity: 0.45;
   pointer-events: none;
 }
-.session-tile.is-selected {
-  box-shadow: inset 0 0 0 1px hsl(var(--primary) / 0.45);
+/* Forced colours drop the fill: an outline drawn inside marks the tile's edge without changing
+ * its size, and gives way to the focus ring. The tile whose detail is open takes the system's
+ * selection colour at 2px, as a chosen option does. */
+@media (forced-colors: active) {
+  .session-tile:not(:focus-visible) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .session-tile.is-selected:not(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 .tile-icon {
   display: grid;
@@ -79,7 +92,7 @@ const lampClass = { ok: 'bg-lamp-ok', off: 'border border-ink-3', run: 'bg-lamp-
   background: hsl(var(--background) / 0.6);
 }
 .session-tile.is-on .tile-icon {
-  color: hsl(var(--primary));
+  color: var(--accent-ink);
   background: var(--accent-fill-1);
 }
 .tile-text {
@@ -99,13 +112,17 @@ const lampClass = { ok: 'bg-lamp-ok', off: 'border border-ink-3', run: 'bg-lamp-
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
+}
+/* Only the words are cut, with an ellipsis, at the tile's edge: the lamp before them, which
+ * breathes past its own box while running, is not clipped. */
+.tile-value-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .tile-veiled {
   /* The preview and the label share one cell: the wider of the two sizes it. */
   display: grid;
-  overflow: visible;
 }
 .tile-veiled > span {
   grid-area: 1 / 1;
@@ -125,11 +142,5 @@ const lampClass = { ok: 'bg-lamp-ok', off: 'border border-ink-3', run: 'bg-lamp-
 }
 .session-tile.is-veiled .tile-icon {
   filter: blur(1.5px);
-}
-.tile-lamp {
-  width: 7px;
-  height: 7px;
-  flex-shrink: 0;
-  border-radius: 50%;
 }
 </style>

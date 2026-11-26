@@ -1,10 +1,7 @@
 <template>
-  <section
-    class="border-t border-b border-line py-4 space-y-4"
-    aria-labelledby="routing-policy-heading"
-  >
+  <section class="py-4 space-y-4" aria-labelledby="routing-policy-heading">
     <div>
-      <h3 id="routing-policy-heading" class="text-xs font-medium text-ink-3">路由与首字响应策略</h3>
+      <h3 id="routing-policy-heading" class="text-xs text-ink-3">路由与首字响应策略</h3>
       <p class="text-xs text-ink-2 mt-1">作为全部渠道的默认值，也可在单个渠道详情页单独覆盖。</p>
     </div>
 

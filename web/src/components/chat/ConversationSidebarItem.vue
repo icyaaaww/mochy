@@ -76,11 +76,11 @@ const clearTransitionDelay = (el: Element) => {
   <div
     :class="
       cn(
-        'conversation-sidebar-item swipe-surface group flex items-center rounded-md cursor-pointer sidebar-row-motion',
+        'conversation-sidebar-item nav-row swipe-surface group flex items-center rounded-md cursor-pointer sidebar-row-motion',
         collapsed ? 'gap-0 sidebar-row-collapsed' : 'gap-3',
         nested && !collapsed && 'sidebar-row-nested',
         compact && 'sidebar-row-compact',
-        active ? 'bg-fill-2 shadow-1' : 'hover:bg-fill-1'
+        active && 'nav-selected'
       )
     "
     :style="{ height: `${rowHeightRem}rem` }"
@@ -132,7 +132,7 @@ const clearTransitionDelay = (el: Element) => {
               aria-hidden="true"
             >
               <circle cx="12" cy="12" r="10" class="text-foreground/15" />
-              <path d="M12 2a10 10 0 1 0 10 10" class="text-primary" />
+              <path d="M12 2a10 10 0 1 0 10 10" class="text-run-ink dark:text-lamp-run" />
             </svg>
             <span v-else class="h-1.5 w-1.5 rounded-full bg-mark" />
           </span>
@@ -156,7 +156,7 @@ const clearTransitionDelay = (el: Element) => {
           </p>
           <div v-else class="min-w-0 flex-1">
             <div
-              class="flex min-w-0 items-center gap-1.5 text-sm leading-5 font-medium text-ink"
+              class="flex min-w-0 items-center gap-1.5 text-sm leading-5 text-ink"
               :class="{ 'mb-1': !compact }"
             >
               <span
@@ -202,7 +202,7 @@ const clearTransitionDelay = (el: Element) => {
                 aria-hidden="true"
               >
                 <circle cx="12" cy="12" r="10" class="text-foreground/15" />
-                <path d="M12 2a10 10 0 1 0 10 10" class="text-primary" />
+                <path d="M12 2a10 10 0 1 0 10 10" class="text-run-ink dark:text-lamp-run" />
               </svg>
               <span v-else class="h-1.5 w-1.5 rounded-full bg-mark" />
             </span>
@@ -334,7 +334,12 @@ const clearTransitionDelay = (el: Element) => {
 }
 
 .avatar-running-halo {
-  --halo-color: hsl(from hsl(var(--primary)) h calc(s * 0.8) calc(l + 9));
+  /* Running reads in the run lamp's blue in every preset, as the run lamps do. Its glow is the
+     one run glow: no elevation, so html.no-shadow keeps it. The small spinners' arcs take the
+     deeper run ink of that hue in light instead: the lamp blue falls under 3:1 on the light
+     rows, and the spinner, shown only with the halo off, is then what marks the row as running. */
+  --halo-color: var(--lamp-run);
+  filter: drop-shadow(0 0 3px var(--lamp-run-glow));
   position: absolute;
   inset: 0;
   z-index: 1;
@@ -385,6 +390,16 @@ const clearTransitionDelay = (el: Element) => {
   .conversation-avatar-icon,
   .conversation-avatar-icon > :deep(.agent-avatar > .agent-mark) {
     transition: none;
+  }
+}
+/* Forced colours drop the ring's gradient and would leave the halo blank: the ring is drawn
+   solid in CanvasText, and the run glow, which would tint it, is dropped. */
+@media (forced-colors: active) {
+  .avatar-running-halo {
+    filter: none;
+  }
+  .avatar-running-halo::after {
+    background: CanvasText;
   }
 }
 

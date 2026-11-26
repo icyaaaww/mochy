@@ -107,7 +107,7 @@
 
 ### 单个组件
 
-- **运行中的工具灯呼吸**：`tool-tick-breathe`，1.8s，scale 0.85↔1.3，opacity 0.6↔1，外加柔光层（`tool-call.css`）。调用结束时，呼吸停在当时所在的那一帧，再缓回静止（`ToolCallHeader.vue`）。
+- **运行中的工具灯呼吸**：`tool-tick-glow`，1.8s，灯核不动，只有柔光层透明度 0.25↔1（`tool-call.css`）；减少动效时柔光固定 0.6。调用结束时，柔光停在当时那一帧，再缓缓熄灭；刻度自己的透明度变化（比如转成已中止）也缓过去（`ToolCallHeader.vue`）。
 - **+N/−N 翻牌**：每段 `FLIP_DURATION_MS = 300`，翻完停一下再翻下一段，不改成连续滚动。这是机械计分板的拟物意图（`ToolCallFlipCount.vue`）。
 - **消息菜单**：从光标或箭头尖以 `scale 0.6 → 1` 的 pop 长出，透明度走 fade；关闭是立即的，和原生菜单一样（`MessageMenu.vue`）。
 - **按压下沉**：长按 `LONG_PRESS_MS = 400`，下沉时长相同，沉到底就弹出菜单；轻点至少保持下压 `PRESS_MIN_MS = 160`ms。以手指点为原点缩放，长边最多 8px、不超过 4%（`SINK_DEPTH`、`SINK_SCALE_MIN`，在 `sink.ts`）。回弹走 layout 弹簧，不用 pop，回到原位、不过冲。电脑上右键打开菜单时保持下沉（`useMessageMenuTrigger.ts`）。

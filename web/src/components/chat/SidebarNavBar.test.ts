@@ -26,13 +26,20 @@ describe('SidebarNavBar selection', () => {
     }
   )
 
-  it('keeps the mobile glass base and the desktop selection backgrounds', async () => {
+  it('keeps the mobile glass base, its neutral current tab and the desktop selection backgrounds', async () => {
     const mobile = mount(SidebarNavBar, {
       props: { orientation: 'horizontal', activeView: 'cloud-space' },
     })
     expect(mobile.get('nav').classes()).toContain('workspace-popover')
     expect(mobile.find('.bg-tint-nav').exists()).toBe(false)
     expect(mobile.find('.mobile-tab-indicator').exists()).toBe(false)
+    // Only the current tab sits on the neutral selected fill; no tab takes an accent tint.
+    for (const tab of mobile.findAll('button')) {
+      const current = tab.attributes('aria-current') === 'page'
+      expect(tab.classes().includes('bg-(--selected-surface)')).toBe(current)
+      expect(tab.classes()).not.toContain('bg-accent-fill-1')
+    }
+    expect(mobile.findAll('button[aria-current="page"]')).toHaveLength(1)
     const desktop = mount(SidebarNavBar, { props: { activeView: 'cloud-space' } })
     expect(desktop.get('.nav-slide').classes()).not.toContain('is-away')
     expect(desktop.get('.nav-slide').classes()).toContain('bg-tint-nav')

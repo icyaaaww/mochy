@@ -2,8 +2,9 @@
   <!-- "我的设备" settings section. SettingsPanel owns the header + scroll. -->
   <!-- Blocks space themselves (pt-4 inside each), so a closed one takes no room. -->
   <div class="py-5 md:py-6 flex flex-col">
-    <!-- As tall as its button, so the row keeps its height while the button is away. -->
-    <div class="flex min-h-7 items-center justify-between gap-4">
+    <!-- As tall as its button (32px, 40px on touch), so the row keeps its height while the
+         button is away. -->
+    <div class="flex min-h-8 pointer-coarse:min-h-10 items-center justify-between gap-4">
       <p v-if="store.pairing !== null" class="text-xs text-ink-2">
         {{
           store.pairing
@@ -14,7 +15,7 @@
       <button
         v-if="step === 'idle' && store.pairing"
         type="button"
-        class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-ink surface-input hover:bg-fill-1 transition-colors duration-200"
+        class="ms-btn ms-btn-quiet shrink-0"
         @click="startPairing"
       >
         <Plus :size="14" aria-hidden="true" />添加设备
@@ -52,7 +53,7 @@
             <template v-if="held.step === 'code'">
               <div class="space-y-1.5 text-xs text-ink-2">
                 <p>在要添加的电脑上打开{{ windowsInstall ? ' PowerShell' : '终端' }}，运行：</p>
-                <p v-if="downloadError" class="text-destructive" role="alert">
+                <p v-if="downloadError" class="text-danger-ink" role="alert">
                   {{ downloadError }}
                 </p>
                 <div v-else-if="!downloadURL" class="flex items-center gap-2 py-2" role="status">
@@ -65,7 +66,7 @@
                   <button
                     type="button"
                     class="grid h-8 w-8 shrink-0 place-items-center rounded-md text-ink-2 hover:bg-fill-1 hover:text-ink transition-colors duration-150"
-                    :class="commandCopied ? 'text-primary' : ''"
+                    :class="commandCopied ? 'text-ok-ink' : ''"
                     :aria-label="commandCopied ? '已复制' : '复制命令'"
                     :title="commandCopied ? '已复制' : '复制命令'"
                     data-testid="copy-install-command"
@@ -82,7 +83,7 @@
                 </p>
                 <button
                   type="button"
-                  class="text-primary underline underline-offset-2 hover:text-primary/80"
+                  class="text-accent-ink underline underline-offset-2 hover:text-accent-ink/80"
                   data-testid="install-os-toggle"
                   @click="windowsInstall = !windowsInstall"
                 >
@@ -101,7 +102,7 @@
                   spellcheck="false"
                   maxlength="12"
                   placeholder="XXXX-XXXX"
-                  class="flex-1 min-w-0 rounded-lg border border-edge bg-fill-1 px-3 py-2 font-mono text-sm uppercase tracking-wider text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/50"
+                  class="flex-1 min-w-0 rounded-lg surface-input px-3 py-2 font-mono text-sm uppercase tracking-wider text-ink placeholder:text-ink-3"
                   :aria-invalid="!!store.pairError || undefined"
                   aria-describedby="pair-error"
                 />
@@ -135,7 +136,7 @@
                 <dd class="text-ink truncate">{{ held.preview.hostname }}</dd>
                 <dt class="text-ink-2">系统</dt>
                 <dd class="text-ink">
-                  {{ platform(held.preview.os, held.preview.arch) }}
+                  {{ platformLabel(held.preview.os, held.preview.arch) }}
                 </dd>
                 <dt class="text-ink-2">指纹</dt>
                 <dd class="font-mono text-ink break-all">
@@ -151,7 +152,7 @@
                     type="text"
                     maxlength="64"
                     :placeholder="held.preview.hostname"
-                    class="w-full rounded-lg border border-edge bg-fill-1 px-3 py-2 text-sm text-ink placeholder:text-ink-3 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/50"
+                    class="w-full rounded-lg surface-input px-3 py-2 text-sm text-ink placeholder:text-ink-3"
                   />
                 </div>
                 <div class="flex justify-end gap-2">
@@ -175,7 +176,7 @@
 
             <!-- 3. Server confirmed; the CLI finalizes (after its own prompt for a typed code) -->
             <div v-else-if="held.step === 'waiting'" class="flex items-start gap-3" role="status">
-              <Loader2 :size="16" class="mt-0.5 shrink-0 animate-spin text-primary" />
+              <Loader2 :size="16" class="mt-0.5 shrink-0 animate-spin text-accent-ink" />
               <div class="space-y-1">
                 <template v-if="held.viaLink">
                   <p class="text-sm text-ink">正在连接…</p>
@@ -188,7 +189,7 @@
               </div>
             </div>
 
-            <p v-if="held.error" id="pair-error" class="text-xs text-destructive" role="alert">
+            <p v-if="held.error" id="pair-error" class="text-xs text-danger-ink" role="alert">
               {{ held.error }}
             </p>
           </section>
@@ -202,58 +203,58 @@
         role="status"
         data-testid="pair-added"
       >
-        <Check :size="14" class="text-primary" aria-hidden="true" />已添加 {{ held }}
+        <Check :size="14" class="text-ok-ink" aria-hidden="true" />已添加 {{ held }}
       </p>
     </Collapse>
 
-    <p v-if="store.hostError" class="pt-4 text-xs text-destructive" role="alert">
+    <p v-if="store.hostError" class="pt-4 text-xs text-danger-ink" role="alert">
       {{ store.hostError }}
     </p>
-    <p v-if="store.error" class="pt-4 text-xs text-destructive" role="alert">{{ store.error }}</p>
+    <p v-if="store.error" class="pt-4 text-xs text-danger-ink" role="alert">{{ store.error }}</p>
 
     <!-- Device list: rows come and go on the springs; the empty state opens as the
          last row leaves. Both appear as they are once loaded. -->
     <template v-if="store.loaded">
       <!-- This server's own host: always here, so it is neither renamed nor revoked. -->
       <div v-if="store.host" class="pt-4" data-testid="host-device">
-        <div class="flex items-center gap-3 rounded-xl p-3">
+        <div class="flex items-center gap-3 rounded-md p-2">
           <span
-            class="h-2 w-2 shrink-0 rounded-full"
-            :class="store.host.online ? 'bg-lamp-ok' : 'border border-ink-3'"
+            class="ms-lamp ms-lamp-lg"
+            :class="store.host.online ? 'ms-lamp-ok' : 'ms-lamp-off'"
             aria-hidden="true"
           />
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2">
-              <span class="truncate text-sm font-medium text-ink">{{
+              <span class="truncate text-sm text-ink">{{
                 store.host.name || store.host.hostname
               }}</span>
-              <span class="shrink-0 rounded-sm bg-fill-1 px-1.5 py-0.5 text-xs text-ink-2"
-                >本机</span
-              >
+              <span class="ms-chip">本机</span>
               <span
                 class="shrink-0 text-xs"
-                :class="store.host.online ? 'text-primary' : 'text-ink-2'"
+                :class="store.host.online ? 'text-ok-ink' : 'text-ink-2'"
                 >{{ store.host.online ? '在线' : '离线' }}</span
               >
             </div>
-            <div class="truncate text-xs text-ink-2">
-              {{ platform(store.host.os, store.host.arch) }} · {{ store.host.hostname }}
+            <div class="flex min-w-0 items-center gap-2 text-xs text-ink-2">
+              <DeviceOsTag :os="store.host.os" :arch="store.host.arch" /><span class="truncate">{{
+                store.host.hostname
+              }}</span>
             </div>
           </div>
         </div>
       </div>
 
-      <MotionList tag="ul" class="pt-4 flex flex-col gap-1" role="list" aria-label="已配对设备">
+      <MotionList tag="ul" class="pt-4 flex flex-col gap-0.5" role="list" aria-label="已配对设备">
         <li
           v-for="machine in store.machines"
           :key="machine.id"
           :data-machine-id="machine.id"
-          class="rounded-xl p-3 hover:bg-fill-1 transition-colors duration-150"
+          class="rounded-md p-2 hover:bg-fill-1 transition-colors duration-150"
         >
           <div class="flex items-center gap-3">
             <span
-              class="h-2 w-2 shrink-0 rounded-full"
-              :class="machine.online ? 'bg-lamp-ok' : 'border border-ink-3'"
+              class="ms-lamp ms-lamp-lg"
+              :class="machine.online ? 'ms-lamp-ok' : 'ms-lamp-off'"
               aria-hidden="true"
             />
             <div class="min-w-0 flex-1">
@@ -269,12 +270,12 @@
                   v-model="editingName"
                   type="text"
                   maxlength="64"
-                  class="flex-1 min-w-0 rounded-md border border-edge bg-fill-1 px-2 py-1 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/50"
+                  class="flex-1 min-w-0 rounded-md surface-input px-2 py-1 text-sm text-ink"
                   @keydown.esc.prevent="cancelRename"
                 />
                 <button
                   type="submit"
-                  class="grid place-items-center w-8 h-8 rounded-md text-primary hover:bg-fill-1 disabled:opacity-50"
+                  class="grid place-items-center w-8 h-8 rounded-md text-accent-ink hover:bg-fill-1 disabled:opacity-50"
                   aria-label="保存名称"
                   :disabled="!editingName.trim()"
                 >
@@ -291,18 +292,22 @@
               </form>
               <template v-else>
                 <div class="flex items-center gap-2">
-                  <span class="truncate text-sm font-medium text-ink">{{
+                  <span class="truncate text-sm text-ink">{{
                     machine.name || machine.hostname
                   }}</span>
                   <span
                     class="shrink-0 text-xs"
-                    :class="machine.online ? 'text-primary' : 'text-ink-2'"
+                    :class="machine.online ? 'text-ok-ink' : 'text-ink-2'"
                     >{{ machine.online ? '在线' : '离线' }}</span
                   >
                 </div>
-                <div class="truncate text-xs text-ink-2">
-                  {{ platform(machine.os, machine.arch) }} · {{ machine.hostname }} ·
-                  {{ machine.online ? '当前在线' : `最后在线 ${lastSeen(machine.last_seen_at)}` }}
+                <div class="flex min-w-0 items-center gap-2 text-xs text-ink-2">
+                  <DeviceOsTag :os="machine.os" :arch="machine.arch" /><span class="truncate"
+                    >{{ machine.hostname }} ·
+                    {{
+                      machine.online ? '当前在线' : `最后在线 ${lastSeen(machine.last_seen_at)}`
+                    }}</span
+                  >
                 </div>
               </template>
             </div>
@@ -332,28 +337,24 @@
           <Collapse :open="revokingId === machine.id" lazy>
             <div class="pt-3">
               <div
-                class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-soft px-3 py-2"
+                class="flex flex-wrap items-center justify-between gap-2 rounded-md bg-danger-soft px-3 py-2"
                 role="alert"
               >
                 <span class="text-xs text-danger-ink"
                   >撤销后该设备会立即断开，需重新配对才能使用。</span
                 >
                 <div class="flex gap-2">
-                  <button
-                    type="button"
-                    class="px-3 py-1.5 text-xs font-medium rounded-md text-ink hover:bg-fill-1"
-                    @click="revokingId = null"
-                  >
+                  <button type="button" class="ms-btn ms-btn-ghost" @click="revokingId = null">
                     取消
                   </button>
                   <button
                     type="button"
                     data-testid="confirm-revoke"
-                    class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-danger text-on-danger hover:bg-danger-hover disabled:opacity-50"
+                    class="ms-btn ms-btn-danger-solid"
                     :disabled="revokeBusy"
                     @click="confirmRevoke(machine.id)"
                   >
-                    <Loader2 v-if="revokeBusy" :size="12" class="animate-spin" />确认撤销
+                    <Loader2 v-if="revokeBusy" :size="14" class="animate-spin" />确认撤销
                   </button>
                 </div>
               </div>
@@ -393,6 +394,8 @@ import { useFollowHeight } from '@/shared/ui/useFollowHeight'
 import { fetchDownloadURL } from '../api/machineApi'
 import { useMachineStore } from '../stores/machineStore'
 import type { UserMachine } from '../types'
+import { platformLabel } from '../utils/platform'
+import DeviceOsTag from './DeviceOsTag.vue'
 
 // While waiting for the local CLI confirmation, poll the list until the device
 // appears. Capped so an abandoned pairing does not poll forever.
@@ -458,10 +461,6 @@ const copyCommand = async () => {
 
 // Shown after a pairing finished, until the next one starts.
 const addedName = ref('')
-
-const OS_LABELS: Record<string, string> = { darwin: 'macOS', linux: 'Linux', windows: 'Windows' }
-const platform = (os: string, arch: string) =>
-  [OS_LABELS[os] ?? os, arch].filter(Boolean).join(' / ')
 
 const lastSeen = (value: string | null): string => {
   if (!value) return '未知'

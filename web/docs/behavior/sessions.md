@@ -101,14 +101,14 @@
 视口不超过 767.98px 时，分区切换是浮在两层之上的底部导航条（左侧竖栏在手机上够不着）；打开会话或全屏工作区时收起，回到列表时出现；系统侧滑返回时直接落到终态，不在快照下重播。
 
 - 代码：`ChatLayout.vue` 的 `mobileNavVisible`、`mobileNavRevealed`
-- 测试：`src/components/chat/SidebarNavBar.test.ts`「keeps the mobile glass base and the desktop selection backgrounds」只测外观；显隐规则无测试
+- 测试：`src/components/chat/SidebarNavBar.test.ts`「keeps the mobile glass base, its neutral current tab and the desktop selection backgrounds」只测外观；显隐规则无测试
 
 ### 紧凑列表里，多 Agent 头像格只画模型图标
 
 紧凑列表的头像格太小，Agent 格只画模型图标（没有模型时画小号 AgentSymbol），不画角标，否则会被裁成残片；标准列表保留完整头像加角标。
 
 - 代码：`src/components/chat/ModelAvatar.vue` 的 `cellKind`
-- 测试：`src/components/chat/ModelAvatar.test.ts`「fits compact grid Agent cells into their 12px cell」
+- 测试：`src/components/chat/ModelAvatar.test.ts`「fits compact grid Agent cells into their 15px cell」
 
 ## 6. 会话面板
 

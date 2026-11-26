@@ -47,7 +47,7 @@ describe('ContainerTerminalPane', () => {
     expect(wrapper.get('h2').text()).toBe('Terminal')
     expect(sessions.text()).toContain('alpha123')
     expect(sessions.text()).toContain('bravo123')
-    expect(sessions.classes()).not.toContain('bg-slate-950')
+    expect(sessions.classes()).not.toContain('bg-terminal')
 
     const firstTab = sessions.findAll('button').find((button) => button.text() === 'alpha123')
     await firstTab?.trigger('click')

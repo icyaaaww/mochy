@@ -1,5 +1,12 @@
-/* --- Switch: a 36x20 pill, the one control that earns full rounding. Use on a
- * <button role="switch" :aria-checked>; the state is drawn from aria-checked.  */
+/* --- Switch: a pill, the one control that earns full rounding. Two sizes share one paint:
+ * off is the fill-2 track with the off knob, on is the accent track with the on-accent knob.
+ *   .ui-switch                36x20, knob 16. The switch is the control: use it on a
+ *                             <button role="switch" :aria-checked>; the state is drawn from
+ *                             aria-checked.
+ *   .ui-switch.ui-switch--sm  28x16, knob 12. Only a state mark inside a whole-row
+ *                             <button role="switch" :aria-checked>: a non-interactive
+ *                             aria-hidden <span>, a direct child of that row, which it reads
+ *                             its state from. Never a control of its own. */
 .ui-switch {
   position: relative;
   flex-shrink: 0;
@@ -18,15 +25,34 @@
   width: 16px;
   height: 16px;
   border-radius: 9999px;
-  background: #fff;
+  background: var(--switch-thumb-off);
   box-shadow: 0 1px 2px oklch(0 0 0 / 0.2);
-  transition: transform 200ms ease;
+  transition:
+    transform 200ms ease,
+    background-color 200ms ease;
 }
-.ui-switch[aria-checked='true'] {
+.ui-switch[aria-checked='true'],
+[role='switch'][aria-checked='true'] > .ui-switch--sm {
   background: var(--accent-color);
+}
+.ui-switch[aria-checked='true']::after,
+[role='switch'][aria-checked='true'] > .ui-switch--sm::after {
+  background: var(--on-accent);
 }
 .ui-switch[aria-checked='true']::after {
   transform: translateX(16px);
+}
+.ui-switch--sm {
+  width: 28px;
+  height: 16px;
+  cursor: inherit;
+}
+.ui-switch--sm::after {
+  width: 12px;
+  height: 12px;
+}
+[role='switch'][aria-checked='true'] > .ui-switch--sm::after {
+  transform: translateX(12px);
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-switch,
@@ -40,5 +66,29 @@
     content: '';
     position: absolute;
     inset: -12px -4px;
+  }
+}
+/* After the coarse rule: sm sits inside its row's 44px target and takes no hit area of its own. */
+.ui-switch--sm::before {
+  content: none;
+}
+/* Forced colours drop fills and shadows. The track gets an outline drawn inside it, so the
+ * switch keeps its size, and gives way to the focus ring; on is a Highlight track with a
+ * HighlightText knob. */
+@media (forced-colors: active) {
+  .ui-switch:not(:focus-visible) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .ui-switch::after {
+    background: CanvasText;
+  }
+  .ui-switch[aria-checked='true'],
+  [role='switch'][aria-checked='true'] > .ui-switch--sm {
+    background: Highlight;
+  }
+  .ui-switch[aria-checked='true']::after,
+  [role='switch'][aria-checked='true'] > .ui-switch--sm::after {
+    background: HighlightText;
   }
 }

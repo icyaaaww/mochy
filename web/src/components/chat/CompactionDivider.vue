@@ -32,16 +32,19 @@ import CompactSymbol from './CompactSymbol.vue'
   line-height: 20px;
   user-select: none;
 }
+/* Fades from a zero-alpha copy of the line, not from transparent: WebKit interpolates an oklch
+ * colour towards transparent black, which greys the middle of the fade. */
 .cd-line {
+  --cd-line-clear: oklch(from var(--line) l c h / 0);
   flex: 1;
   height: 1px;
 }
 .cd-line--start {
-  background: linear-gradient(to right, transparent, hsl(var(--border)));
+  background: linear-gradient(to right, var(--cd-line-clear), var(--line));
   transform-origin: right center;
 }
 .cd-line--end {
-  background: linear-gradient(to left, transparent, hsl(var(--border)));
+  background: linear-gradient(to left, var(--cd-line-clear), var(--line));
   transform-origin: left center;
 }
 .cd-label {

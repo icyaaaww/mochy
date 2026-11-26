@@ -1,0 +1,78 @@
+/* ============================================================================
+ * Brand marks: the paper a logo sits on and the brand colors it is drawn in.
+ *
+ * Every mark sits on one paper: white in light, a #303030 charcoal in dark, so a
+ * row of logos reads as one set. Marks are told apart from their surroundings by
+ * lightness alone; only a light channel tile keeps a 0.5px line, where white paper
+ * meets a white pane. Five brands ship on their own ground; in dark, three of them
+ * (Mochy, Kimi, OpenRouter, all black) move onto the charcoal paper instead, and
+ * only Xiaomi's orange and AIHubMix's blue keep theirs.
+ *
+ * In dark the gradient logos lift their stops (--icon-*) toward the light, hue
+ * kept, so they hold contrast on the charcoal; in light the SVG's own stops apply.
+ * ========================================================================== */
+
+:root,
+.chat-share-theme-light {
+  --brand-paper: oklch(1 0 0);
+  --brand-paper-im: var(--brand-paper);
+  --brand-paper-tile: var(--brand-paper);
+  /* only a channel tile draws it; avatars never do */
+  --brand-paper-edge: inset 0 0 0 0.5px var(--line);
+  /* single-color marks */
+  --brand-mono-fg: oklch(0.196 0.002 286.2);
+  --brand-mochy-ground: oklch(0.1785 0.0041 285.98);
+  --brand-mochy-fg: oklch(1 0 0);
+  --brand-kimi-ground: oklch(0 0 0);
+  --brand-kimi-fg: oklch(1 0 0);
+  --brand-xiaomi-ground: oklch(0.6996 0.202 44.44);
+  --brand-xiaomi-fg: oklch(1 0 0);
+  --brand-openrouter-ground: oklch(0.128 0.0125 218.21);
+  --brand-openrouter-fg: oklch(0.9281 0.2299 123.98);
+  --brand-aihubmix-ground: oklch(0.5775 0.2255 259.16);
+  --brand-aihubmix-fg: oklch(1 0 0);
+  --brand-claude-fg: oklch(0.6724 0.1308 38.76);
+  --brand-deepseek-fg: oklch(0.5915 0.2202 269.6);
+  --brand-zhipu-fg: oklch(0.5518 0.2465 267.93);
+  --brand-siliconflow-fg: oklch(0.5194 0.2684 288.18);
+  /* unset, so a light export inside a dark page falls back to the SVG's own stops */
+  --icon-meta-0: initial;
+  --icon-meta-1: initial;
+  --icon-meta-2: initial;
+  --icon-doubao-blue: initial;
+  --icon-minimax-0: initial;
+  --icon-minimax-1: initial;
+  --icon-qwen-0: initial;
+  --icon-qwen-1: initial;
+  --icon-bailian-blue: initial;
+  --icon-bailian-violet: initial;
+  --icon-bailian-deep: initial;
+}
+
+/* The aliases are declared again so a dark export inside a light page resolves them here. */
+.dark,
+.chat-share-theme-dark {
+  --brand-paper: oklch(0.31 0 0);
+  --brand-paper-im: var(--brand-paper);
+  --brand-paper-tile: var(--brand-paper);
+  --brand-paper-edge: none;
+  --brand-mono-fg: oklch(0.968 0.0027 286.4);
+  --brand-mochy-ground: var(--brand-paper);
+  --brand-kimi-ground: var(--brand-paper);
+  --brand-openrouter-ground: var(--brand-paper);
+  --brand-claude-fg: oklch(0.73 0.126 38.76);
+  --brand-deepseek-fg: oklch(0.72 0.143 269.6);
+  --brand-zhipu-fg: oklch(0.72 0.143 267.93);
+  --brand-siliconflow-fg: oklch(0.72 0.153 288.18);
+  --icon-meta-0: #469dff;
+  --icon-meta-1: #62b1ff;
+  --icon-meta-2: #82c4ff;
+  --icon-doubao-blue: #6482ff;
+  --icon-minimax-0: #fa6ea8;
+  --icon-minimax-1: #ff946e;
+  --icon-qwen-0: #b8baff;
+  --icon-qwen-1: #9693fa;
+  --icon-bailian-blue: #648eff;
+  --icon-bailian-violet: #9e7fff;
+  --icon-bailian-deep: #547cff;
+}

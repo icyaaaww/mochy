@@ -28,7 +28,7 @@
     <button
       v-if="preset"
       type="button"
-      class="ms-row !min-h-11"
+      class="ms-row ms-row-single"
       :aria-expanded="connOpen"
       @click="connOpen = !connOpen"
     >

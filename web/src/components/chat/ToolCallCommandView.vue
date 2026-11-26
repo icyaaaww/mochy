@@ -74,12 +74,8 @@ const toggleOutput = () => outputFold.toggle(() => (outputExpanded.value = !outp
   <div class="mt-1 space-y-1.5">
     <div
       :class="[
-        'bg-fill-1 py-1.5 font-mono text-xs leading-relaxed text-ink-soft [overflow-wrap:anywhere]',
-        flushMode === 'bubble'
-          ? '-mx-4 rounded-md px-4'
-          : flushMode === 'term'
-            ? '-mx-3 rounded-md px-3'
-            : 'rounded-md px-2.5',
+        'tool-code-well py-1.5 font-mono text-xs leading-relaxed text-ink-soft [overflow-wrap:anywhere]',
+        flushMode === 'bubble' ? '-mx-4 px-4' : flushMode === 'term' ? '-mx-3 px-3' : 'px-2.5',
       ]"
     >
       <div

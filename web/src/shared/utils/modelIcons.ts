@@ -1,19 +1,20 @@
 // 模型图标匹配工具
-import logoGPT from '../../assets/logo_GPT.svg'
-import logoClaude from '../../assets/logo_claude2.svg'
-import logoGemini from '../../assets/logo_gemini.svg'
-import logoMeta from '../../assets/logo_meta.svg'
-import logoGrok from '../../assets/logo_grok.svg'
-import logoDeepseek from '../../assets/logo_deepseek.svg'
-import logoDoubao from '../../assets/logo_doubao.svg'
-import logoKimi from '../../assets/logo_kimi.svg'
-import logoMinimax from '../../assets/logo_minimax.svg'
-import logoQwen from '../../assets/logo_qwen.svg'
-import logoZhipu from '../../assets/logo_zhipuai.svg'
-import logoXiaomi from '../../assets/logo_xiaomi.svg'
+import type { BrandArt } from '@/shared/ui/BrandMark.vue'
+import logoGPT from '../../assets/logo_GPT.svg?raw'
+import logoClaude from '../../assets/logo_claude2.svg?raw'
+import logoGemini from '../../assets/logo_gemini.svg?raw'
+import logoMeta from '../../assets/logo_meta.svg?raw'
+import logoGrok from '../../assets/logo_grok.svg?raw'
+import logoDeepseek from '../../assets/logo_deepseek.svg?raw'
+import logoDoubao from '../../assets/logo_doubao.svg?raw'
+import logoKimi from '../../assets/logo_kimi.svg?raw'
+import logoMinimax from '../../assets/logo_minimax.svg?raw'
+import logoQwen from '../../assets/logo_qwen.svg?raw'
+import logoZhipu from '../../assets/logo_zhipuai.svg?raw'
+import logoXiaomi from '../../assets/logo_xiaomi.svg?raw'
 
-// 图标类型
-export type ModelIcon = string
+// 图标类型：厂商的品牌图形，由 BrandMark 内联绘制
+export type ModelIcon = BrandArt
 
 // 模型关键词与图标的映射关系。纯小写字母的关键词是家族名，与 ID 的单个 token 整词相等才算命中；
 // 其余（中文名，没有分隔符）按子串匹配原串。键是厂商的稳定标识，label 只用于显示。
@@ -21,64 +22,64 @@ const iconKeywords = {
   gpt: {
     label: 'GPT',
     keywords: ['gpt', 'openai', 'chatgpt', 'davinci', 'o'],
-    icon: logoGPT,
+    icon: { svg: logoGPT },
   },
   claude: {
     label: 'Claude',
     keywords: ['claude', 'anthropic', 'opus', 'sonnet', 'haiku'],
-    icon: logoClaude,
+    icon: { svg: logoClaude, ink: 'var(--brand-claude-fg)' },
   },
   gemini: {
     label: 'Gemini',
     keywords: ['gemini', 'bard', 'palm'],
-    icon: logoGemini,
+    icon: { svg: logoGemini },
   },
   meta: {
     label: 'Meta',
     keywords: ['llama', 'meta', 'facebook', 'codellama', 'muse'],
-    icon: logoMeta,
+    icon: { svg: logoMeta },
   },
   grok: {
     label: 'Grok',
     keywords: ['grok', 'xai'],
-    icon: logoGrok,
+    icon: { svg: logoGrok },
   },
   deepseek: {
     label: 'DeepSeek',
     keywords: ['deepseek'],
-    icon: logoDeepseek,
+    icon: { svg: logoDeepseek, ink: 'var(--brand-deepseek-fg)' },
   },
   doubao: {
     label: '豆包',
     keywords: ['doubao', '豆包', 'bytedance', '字节', 'skylark', '云雀'],
-    icon: logoDoubao,
+    icon: { svg: logoDoubao },
   },
   kimi: {
     label: 'Kimi',
     keywords: ['kimi', 'moonshot', '月之暗面', 'mooncake'],
-    icon: logoKimi,
+    icon: { svg: logoKimi, ground: 'var(--brand-kimi-ground)', ink: 'var(--brand-kimi-fg)' },
   },
   xiaomi: {
     label: 'MiMo',
     keywords: ['mimo', 'xiaomi', '小米'],
-    icon: logoXiaomi,
+    icon: { svg: logoXiaomi, ground: 'var(--brand-xiaomi-ground)', ink: 'var(--brand-xiaomi-fg)' },
   },
   minimax: {
     label: 'MiniMax',
     keywords: ['minimax', 'abab'],
-    icon: logoMinimax,
+    icon: { svg: logoMinimax },
   },
   qwen: {
     label: 'Qwen',
     keywords: ['qwen', '千问', '通义', 'alibaba', '阿里', 'tongyi'],
-    icon: logoQwen,
+    icon: { svg: logoQwen },
   },
   zhipu: {
     label: 'GLM',
     keywords: ['zhipu', 'glm', 'chatglm', '智谱', 'cogview', 'codegeex'],
-    icon: logoZhipu,
+    icon: { svg: logoZhipu, ink: 'var(--brand-zhipu-fg)' },
   },
-} satisfies Record<string, { keywords: string[]; icon: string; label: string }>
+} satisfies Record<string, { keywords: string[]; icon: ModelIcon; label: string }>
 
 /** 厂商的稳定标识（claude、gpt、gemini…），规则按它取值，不按显示名。 */
 export type ModelVendor = keyof typeof iconKeywords
@@ -135,7 +136,7 @@ function vendorOf(modelNameOrId: string) {
 /**
  * 获取所有可用的图标及其关键词
  */
-export function getAvailableIcons(): Array<{ name: string; icon: string; keywords: string[] }> {
+export function getAvailableIcons(): Array<{ name: string; icon: ModelIcon; keywords: string[] }> {
   return Object.entries(iconKeywords).map(([name, config]) => ({
     name,
     icon: config.icon,
@@ -146,7 +147,7 @@ export function getAvailableIcons(): Array<{ name: string; icon: string; keyword
 /**
  * 根据关键词建议图标
  * @param text - 输入的文本（模型名称或描述）
- * @returns 建议的图标路径
+ * @returns 建议的品牌图形
  */
 export function suggestIcon(text: string): ModelIcon | null {
   return getModelIcon(text)

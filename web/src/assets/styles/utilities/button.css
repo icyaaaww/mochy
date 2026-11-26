@@ -1,0 +1,134 @@
+/* --- Text buttons: one recipe for a native <button> or <a> that carries a word. The element
+ * keeps its own keyboard, focus and form behaviour; this file owns only the paint.
+ *   .ms-btn-primary       the one commit of a view, an ink slab rather than the brand colour
+ *   .ms-btn-quiet         a neutral action: a header's add, a dialog's cancel
+ *   .ms-btn-ghost         a light action set beside others
+ *   .ms-btn-ghost-danger  the same, for a destructive one, in the danger ink
+ *   .ms-btn-danger        the way into something destructive, on the danger soft fill
+ *   .ms-btn-danger-solid  the final confirm of something that cannot be undone
+ * Sizes: 32px (the base), .ms-btn-sm 28px, .ms-btn-lg 40px. A coarse pointer lifts every
+ * size to 40px, and lg to 44px. */
+.ms-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 150ms,
+    opacity 150ms;
+}
+.ms-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+/* A primary that cannot act yet goes quiet instead of a faded slab of ink. */
+.ms-btn-primary:disabled {
+  opacity: 1;
+  background: var(--fill-2);
+  color: var(--ink-3);
+}
+.ms-btn:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 2px;
+}
+.ms-btn-primary {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+}
+.ms-btn-primary:not(:disabled):hover {
+  background: var(--btn-primary-hover);
+}
+/* The header's add action, like 添加设备: neutral, not a filled CTA. */
+.ms-btn-quiet {
+  color: var(--ink);
+  background: var(--btn-quiet-bg);
+}
+.ms-btn-quiet:not(:disabled):hover {
+  background: var(--btn-quiet-hover);
+}
+.ms-btn-ghost {
+  color: var(--ink-2);
+}
+.ms-btn-ghost:not(:disabled):hover {
+  color: var(--ink);
+  background: var(--fill-1);
+}
+/* Ghost in the danger ink, which it keeps on hover: the hover fill alone answers the pointer. */
+.ms-btn-ghost-danger {
+  color: var(--danger-ink);
+}
+.ms-btn-ghost-danger:not(:disabled):hover {
+  background: var(--fill-1);
+}
+.ms-btn-danger {
+  color: var(--danger-ink);
+  background: var(--danger-soft);
+}
+.ms-btn-danger:not(:disabled):hover {
+  background: color-mix(in oklch, var(--danger) 18%, transparent);
+}
+.ms-btn-danger-solid {
+  color: var(--on-danger);
+  background: var(--danger);
+}
+.ms-btn-danger-solid:not(:disabled):hover {
+  background: var(--danger-hover);
+}
+/* sm keeps the base's 12px sides; lg, a destructive entry at its content's width, gets 16px. */
+.ms-btn-sm {
+  min-height: 28px;
+}
+.ms-btn-lg {
+  min-height: 40px;
+  padding: 0 16px;
+}
+.ms-link {
+  position: relative;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--accent-ink);
+}
+/* The text stays its size; the hit area grows round it to 28px tall, past the layout. */
+.ms-link::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -4px;
+  right: -4px;
+  height: 100%;
+  min-height: 28px;
+  translate: 0 -50%;
+}
+.ms-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ms-link:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* After the sizes, so a coarse pointer wins over sm's 28px. */
+@media (pointer: coarse) {
+  .ms-btn {
+    min-height: 40px;
+  }
+  .ms-btn-lg {
+    min-height: 44px;
+  }
+}
+/* Forced colours drop the fills, which can leave a button no edge against the page. An outline
+ * drawn inside it marks the edge without changing its size, and gives way to the focus ring. */
+@media (forced-colors: active) {
+  .ms-btn:not(:focus-visible) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}

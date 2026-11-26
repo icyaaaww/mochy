@@ -49,21 +49,29 @@ const isTabActive = (view: string) =>
 </script>
 
 <template>
-  <!-- Mobile: horizontal liquid-glass bottom tab bar -->
+  <!-- Mobile: a floating glass capsule, 56px: 4px around 48px tabs, each a capsule of its own
+       (28 - 4 = 24, concentric). The current tab sits on the neutral fill-2 a selected
+       navigation row uses; its icon and label take the accent ink. -->
   <nav
     v-if="orientation === 'horizontal'"
-    class="mobile-bottom-nav workspace-popover relative border flex items-stretch gap-1 rounded-xl p-1"
+    class="mobile-bottom-nav workspace-popover relative flex items-stretch gap-1 rounded-full p-1"
   >
     <button
       v-for="tab in tabs"
       :key="tab.view"
-      class="relative z-[1] flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg py-1 transition-colors duration-200"
-      :class="isTabActive(tab.view) ? 'text-accent-ink' : 'text-ink-2 active:bg-fill-1'"
+      class="relative z-[1] flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-full py-1 transition-colors duration-200"
+      :class="
+        isTabActive(tab.view)
+          ? 'bg-(--selected-surface) text-accent-ink'
+          : 'text-ink-2 active:bg-fill-1'
+      "
       :aria-current="isTabActive(tab.view) ? 'page' : undefined"
       @click="tab.view === 'settings' ? emit('settings') : emit('navigate', tab.view)"
     >
-      <component :is="tab.icon" :filled="isTabActive(tab.view)" class="h-6 w-6" />
-      <span class="text-label-sm font-medium">{{ tab.label }}</span>
+      <component :is="tab.icon" :filled="isTabActive(tab.view)" class="h-5 w-5" />
+      <span class="text-meta" :class="{ 'font-medium': isTabActive(tab.view) }">{{
+        tab.label
+      }}</span>
     </button>
   </nav>
 

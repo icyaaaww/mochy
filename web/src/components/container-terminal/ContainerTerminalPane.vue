@@ -23,11 +23,11 @@ const panelTitle = computed(() =>
   store.tabs.length > 1 ? 'Terminal' : store.activeTab?.label || 'Terminal'
 )
 
-const statusDotClass = (status: TerminalStatus) => {
-  if (status === 'ready') return 'bg-emerald-500'
-  if (status === 'exited') return 'bg-slate-400'
-  if (status === 'disconnected') return 'bg-amber-500'
-  return 'bg-red-500'
+const statusLamp = (status: TerminalStatus) => {
+  if (status === 'ready') return 'ms-lamp-ok'
+  if (status === 'exited') return 'ms-lamp-off'
+  if (status === 'disconnected') return 'ms-lamp-warn'
+  return 'ms-lamp-err'
 }
 
 // Closing the last tab asks the layout to close the pane, which keeps the tab on
@@ -62,8 +62,8 @@ const closeTab = (containerId: string) => {
           />
           <span
             v-else-if="store.activeTab"
-            class="h-1.5 w-1.5 rounded-full"
-            :class="statusDotClass(store.activeTab.status)"
+            class="ms-lamp"
+            :class="statusLamp(store.activeTab.status)"
             aria-hidden="true"
           />
           {{ statusLabel }}
@@ -113,7 +113,7 @@ const closeTab = (containerId: string) => {
           @click="store.focus(tab.containerId)"
         >
           <Loader2 v-if="tab.status === 'connecting'" class="h-3 w-3 shrink-0 animate-spin" />
-          <span v-else class="h-2 w-2 shrink-0 rounded-full" :class="statusDotClass(tab.status)" />
+          <span v-else class="ms-lamp" :class="statusLamp(tab.status)" aria-hidden="true" />
           <span class="min-w-0 flex-1 truncate font-mono">{{ tab.label }}</span>
         </button>
         <button
@@ -135,7 +135,7 @@ const closeTab = (containerId: string) => {
       {{ store.activeTab.error }}
     </div>
 
-    <div class="relative min-h-0 flex-1 bg-slate-950">
+    <div class="relative min-h-0 flex-1 bg-terminal">
       <ContainerTerminalView
         v-for="tab in store.tabs"
         v-show="tab.containerId === store.activeContainerId"

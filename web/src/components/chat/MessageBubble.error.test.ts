@@ -5,6 +5,7 @@ import { nextTick, ref } from 'vue'
 import MessageBubble from './MessageBubble.vue'
 import { RUN_TROUBLE, type RunTroubleHost } from './runTrouble'
 import { WAITING_INDICATOR_ATTR } from './streamWaitingIndicator'
+import TroubleAttempts from './TroubleAttempts.vue'
 import type { Message, RunTrouble } from '@/features/chat'
 
 // A run's error shows in the reply's trouble line, under what the run produced:
@@ -71,11 +72,15 @@ function mountBubble(
   })
 }
 const line = (w: ReturnType<typeof mountBubble>) => w.get('[data-run-trouble]')
-const buttons = (w: ReturnType<typeof mountBubble>) =>
-  line(w)
+// An attempt's error is a button too (a click opens it in full); the line's actions are the rest.
+const buttons = (w: ReturnType<typeof mountBubble>) => {
+  const attempts = w.findAllComponents(TroubleAttempts).map((a) => a.element)
+  return line(w)
     .findAll('button')
+    .filter((b) => !attempts.some((a) => a.contains(b.element)))
     .map((b) => b.text())
     .filter(Boolean)
+}
 
 describe('MessageBubble run error', () => {
   it('history: the stopped line, its one error at the reply time, no buttons', () => {

@@ -146,9 +146,6 @@ const visibleToolCalls = computed(() => {
 const isNew = toRef(props, 'isNew')
 const resolvedTheme = computed(() => props.themeOverride ?? (isDark.value ? 'dark' : 'light'))
 const markdownTheme = computed(() => resolvedTheme.value)
-const shareThemeClass = computed(() =>
-  props.themeOverride ? `message-bubble-share-theme-${props.themeOverride}` : ''
-)
 const showMessageActions = computed(() => !props.hideActions)
 // What a message's menu opens on (ChatCard's, by right click, long press or the menu
 // key): all it shows, user or assistant (text, tool cards, pictures). A bubble takes focus for the menu
@@ -754,8 +751,8 @@ const assistantBubbleClass = computed(() => {
     'border text-ink',
     'rounded-lg rounded-tl-sm',
     !hasToolCalls.value && 'bubble-text',
-    !props.themeOverride && 'message-bubble-surface message-bubble-surface--assistant',
-    props.themeOverride && 'message-bubble-share-themed message-bubble-share-themed--assistant',
+    // A shared image takes the same surface: its theme class re-scopes the bubble tokens.
+    'message-bubble-surface message-bubble-surface--assistant',
     // Tool headers share the outer bubble surface.
     (isLoneCompactToolBubble.value || isFriendlyGroupOnlyToolBubble.value) && 'tool-bubble',
     isStreaming.value && 'streaming-bubble',
@@ -770,8 +767,7 @@ const userBubbleClass = computed(() => {
   return cn(
     BUBBLE_BASE_CLASS,
     'bubble-text max-w-full border rounded-lg rounded-br-sm text-ink',
-    !props.themeOverride && 'message-bubble-surface message-bubble-surface--user',
-    props.themeOverride && 'message-bubble-share-themed message-bubble-share-themed--user',
+    'message-bubble-surface message-bubble-surface--user',
     isStreaming.value && 'streaming-bubble'
   )
 })
@@ -1067,7 +1063,7 @@ watch(
 </script>
 
 <template>
-  <div ref="rootRef" :class="[containerClass, shareThemeClass]">
+  <div ref="rootRef" :class="containerClass">
     <!-- Agent / Model Label (only for assistant messages) -->
     <div
       v-if="!isUser && !hideLabel && (agentInfo || message.model)"
@@ -1642,23 +1638,6 @@ watch(
 [data-message-surface]:focus-visible {
   outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
-}
-
-.message-bubble-share-themed {
-  border-color: var(--edge);
-  color: var(--ink);
-}
-
-.message-bubble-share-themed--assistant {
-  background: var(--fill-1);
-}
-
-.message-bubble-share-themed--user {
-  background: var(--accent-fill-2);
-}
-
-.message-bubble-share-theme-light .message-bubble-share-themed--user {
-  background: var(--accent-fill-1);
 }
 
 /* Hidden context fades out over the bottom 2.45rem of its 3.5rem fold (black 30% →

@@ -656,7 +656,7 @@ function manageFromPanel() {
         <template #composer-toolbar="{ upload }">
           <div class="flex items-center min-w-0 gap-1">
             <!-- One gap across the row, as when the model pill sat inside the controls. -->
-            <div class="flex items-center min-w-0 gap-[5px] max-md:gap-[3px]">
+            <div class="flex items-center min-w-0 gap-1">
               <!-- Outside the disabled fieldset: the veil's retry must stay clickable. -->
               <ComposerResponder
                 v-model:model="draft.model"
@@ -749,7 +749,7 @@ function manageFromPanel() {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
   border-radius: 22px;
   min-width: 44px;
   height: 44px;
@@ -801,7 +801,7 @@ function manageFromPanel() {
 }
 @media (max-width: 480px) {
   .cache-rebuild-notice {
-    margin-inline: 10px;
+    margin-inline: 12px;
   }
 }
 </style>

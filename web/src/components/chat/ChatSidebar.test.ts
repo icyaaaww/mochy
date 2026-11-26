@@ -103,11 +103,11 @@ describe('ChatSidebar row updates', () => {
     formatTime.mockClear()
     await wrapper.setProps({ activeId: 'c-0' })
     expect(formatTime).not.toHaveBeenCalled()
-    expect(surface('c-0')).toContain('bg-fill-2')
+    expect(surface('c-0')).toContain('nav-selected')
     await wrapper.setProps({ activeId: 'c-1' })
     expect(formatTime).not.toHaveBeenCalled()
-    expect(surface('c-0')).not.toContain('bg-fill-2')
-    expect(surface('c-1')).toContain('bg-fill-2')
+    expect(surface('c-0')).not.toContain('nav-selected')
+    expect(surface('c-1')).toContain('nav-selected')
 
     conversations[5]!.title = 'Updated history'
     activities['c-5'] = { version: 1, running: false, has_unread: true, unread_runs: [] }
@@ -215,8 +215,8 @@ describe('ChatSidebar windowed list', () => {
 
   it('highlights the active conversation and emits select for a clicked row', async () => {
     const w = await mountSidebar({ activeId: 'c2' })
-    expect(row(w, 'c2').find('.conversation-sidebar-item').classes()).toContain('bg-fill-2')
-    expect(row(w, 'c1').find('.conversation-sidebar-item').classes()).not.toContain('bg-fill-2')
+    expect(row(w, 'c2').find('.conversation-sidebar-item').classes()).toContain('nav-selected')
+    expect(row(w, 'c1').find('.conversation-sidebar-item').classes()).not.toContain('nav-selected')
     await row(w, 'c3').find('[role="button"]').trigger('click')
     expect(w.emitted('select')).toEqual([['c3']])
   })

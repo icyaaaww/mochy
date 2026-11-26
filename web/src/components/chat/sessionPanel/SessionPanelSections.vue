@@ -96,7 +96,7 @@ const showEnded = ref(false)
       :aria-checked="mounted === machines.hostId"
       @click="mount(machines.hostId)"
     >
-      <span class="h-2 w-2 shrink-0 rounded-full bg-lamp-ok" />
+      <span class="ms-lamp ms-lamp-ok" aria-hidden="true" />
       <span class="row-main"
         ><strong>{{ machines.machineView(machines.hostId)?.name }}</strong
         ><small>运行 Mochy 的这台电脑</small></span
@@ -113,10 +113,7 @@ const showEnded = ref(false)
       :disabled="!m.online"
       @click="mount(m.id)"
     >
-      <span
-        class="h-2 w-2 shrink-0 rounded-full"
-        :class="m.online ? 'bg-lamp-ok' : 'border border-ink-3'"
-      />
+      <span class="ms-lamp" :class="m.online ? 'ms-lamp-ok' : 'ms-lamp-off'" aria-hidden="true" />
       <span class="row-main"
         ><strong>{{ m.name || m.hostname }}</strong
         ><small>{{ m.online ? '在线' : '离线' }} · {{ m.os }}/{{ m.arch }}</small></span
@@ -154,7 +151,7 @@ const showEnded = ref(false)
         ><strong>{{ tool.name }}</strong
         ><small>{{ tool.description }}</small></span
       >
-      <span class="switch" :class="{ 'is-on': draft.tools.includes(tool.id) }"><span /></span>
+      <span class="ui-switch ui-switch--sm" aria-hidden="true" />
     </button>
   </div>
 
@@ -174,7 +171,7 @@ const showEnded = ref(false)
         ><strong>{{ skill.name }}</strong
         ><small>{{ skill.description }}</small></span
       >
-      <span class="switch" :class="{ 'is-on': draft.skills.includes(skill.name) }"><span /></span>
+      <span class="ui-switch ui-switch--sm" aria-hidden="true" />
     </button>
   </div>
 

@@ -1777,7 +1777,8 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                 aria-hidden="true"
               >
                 <!-- Rendered into the screenshot first, then cropped out. Kept for older Safari
-                   builds, while the visible export surface uses drop-shadow instead of box-shadow. -->
+                   builds, which can over-darken the box shadows they capture; exported bubbles
+                   drop their shadow (a drop-shadow on their translucent fill shadowed the text). -->
                 <div
                   class="chat-share-crop-dummies"
                   data-share-crop-before="true"
@@ -2148,12 +2149,12 @@ const chooseMenuAction = (action: MessageMenuAction) => {
 
 /* The header's glass: one strip across the whole bar, feathered along its bottom
  * edge only, so the title and every control read the same wherever they sit.
- * Where glass is unavailable or unwanted, the same strip is solid instead. */
+ * Without glass the strip is solid, in the colour of the surface beneath it. */
 .chat-header-backdrop {
   position: absolute;
   inset: 0 0 -16px;
   pointer-events: none;
-  background: hsl(var(--background));
+  background: var(--header-solid, var(--plate-solid));
   mask-image: linear-gradient(#000 calc(100% - 20px), transparent);
 }
 /* Full bleed, the bar sits below the status bar: the glass covers that too. */
@@ -2169,7 +2170,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   .chat-header-backdrop {
-    background: hsl(var(--background));
+    background: var(--header-solid, var(--plate-solid));
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -2226,10 +2227,10 @@ const chooseMenuAction = (action: MessageMenuAction) => {
   transform: scale(0.985);
 }
 
-/* On this card (scaled, with a drawn edge) Chrome paints the title bar's backdrop
-   filter square past the card's rounded overflow, though the panel clips it. The
-   strip carries the card's inner top radius itself. */
+/* On this scaled, edged card Chrome paints the title bar's backdrop filter square past
+   the rounded overflow (the panel clips it), so the strip carries the inner top radius. */
 .chat-window-core--sharing .chat-header-backdrop {
+  --header-solid: hsl(var(--background));
   border-radius: calc(var(--share-card-radius) - 1px) calc(var(--share-card-radius) - 1px) 0 0;
 }
 
@@ -2381,7 +2382,6 @@ const chooseMenuAction = (action: MessageMenuAction) => {
 
 .chat-share-export-root--shadow-safe .chat-share-message-row :deep(.shadow-bubble) {
   box-shadow: none !important;
-  filter: drop-shadow(0 2px 4px rgb(0 0 0 / 0.14));
 }
 
 .chat-share-crop-dummies {

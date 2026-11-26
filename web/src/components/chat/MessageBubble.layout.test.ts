@@ -962,7 +962,7 @@ describe('MessageBubble layout classes', () => {
     expect(classList(wrapper.find('.assistant-content').element.parentElement)).toContain('py-2')
     const commandBlock = wrapper
       .findAll('.tool-friendly div')
-      .find((node) => node.classes().includes('bg-fill-1'))
+      .find((node) => node.classes().includes('tool-code-well'))
     expect(commandBlock?.classes()).toEqual(expect.arrayContaining(['-mx-4', 'px-4']))
     const expandOutputButton = wrapper.get('button[title="展开完整输出"]')
     expect(expandOutputButton.attributes('aria-expanded')).toBe('false')

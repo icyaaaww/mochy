@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import BrandMark from '@/shared/ui/BrandMark.vue'
 import { getModelIcon } from '@/shared/utils/modelIcons'
 import AgentSymbol from '../AgentSymbol.vue'
 import type { AgentState } from '../agentState'
@@ -38,7 +39,7 @@ const symbolSize = computed(
     class="agent-avatar"
     :class="[`agent-avatar-${size}`, { 'agent-avatar-bare': isAgentSymbol }]"
   >
-    <img v-if="icon" :src="icon" alt="" class="agent-model" />
+    <BrandMark v-if="icon" :art="icon" context="avatar" />
     <AgentSymbol
       v-else-if="isAgentSymbol"
       :size="symbolSize"
@@ -86,16 +87,10 @@ const symbolSize = computed(
   width: 20px;
   height: 20px;
 }
-/* A cell of the list's 2×2 group: the same 18px as the model cells beside it. */
+/* A model logo inline with a row's subtitle. */
 .agent-avatar-xs {
   width: 18px;
   height: 18px;
-}
-.agent-model {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: inherit;
 }
 /* An unrecognized model's initial on a neutral circle, at about half the circle's height. */
 .agent-initial {

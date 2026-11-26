@@ -48,12 +48,12 @@ for (const groups of Object.values(diffGroupsByEditId.value))
 <template>
   <div class="space-y-1.5">
     <div v-for="item in edits" :key="item.id" class="min-w-0">
-      <div class="grid gap-1 overflow-hidden rounded-md bg-fill-1 p-1">
+      <div class="tool-code-well grid gap-1 overflow-hidden p-1">
         <div
           v-for="group in diffGroupsByEditId[item.id]"
           :key="group.id"
           class="overflow-hidden rounded"
-          :class="group.kind === 'old' ? 'bg-destructive/10' : 'bg-emerald-500/10'"
+          :class="group.kind === 'old' ? 'bg-danger-soft' : 'bg-ok-soft'"
           :data-diff="group.kind"
         >
           <div
@@ -67,7 +67,7 @@ for (const groups of Object.values(diffGroupsByEditId.value))
             </span>
             <span
               class="pt-0.5 text-right font-mono text-meta leading-4"
-              :class="group.kind === 'old' ? 'text-destructive/70' : 'text-emerald-600'"
+              :class="group.kind === 'old' ? 'text-danger-ink' : 'text-ok-ink'"
             >
               {{ group.sign }}
             </span>

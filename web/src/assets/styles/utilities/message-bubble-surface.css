@@ -1,28 +1,20 @@
-/* Bubble edges share one perceptual step; the theme only flips its direction. */
-:root {
-  --bubble-edge-step: 0.006;
-  --bubble-edge-direction: 1;
-}
-.dark {
-  --bubble-edge-direction: -1;
-}
-/* Shared by full message bubbles and their compact conversation-map nodes. */
+/* One surface for full message bubbles and their compact conversation-map nodes. The fill
+ * goes through --bubble-fill, which the map's stacked nodes and the minimap read as well.
+ * A resting bubble draws no outline: its border takes the palette's bubble border
+ * (transparent) with the fill running under it, so the bubble is its fill and its shadow
+ * (shadow-bubble). */
 .message-bubble-surface--assistant {
-  --bubble-fill: var(--fill-1);
+  --bubble-fill: var(--bubble-assistant);
+  border-color: var(--bubble-assistant-border);
 }
 .message-bubble-surface--user {
-  /* the accent tint at the neutral fill's lightness, solved for the chat plate */
-  --bubble-fill: var(--tint-bubble);
+  /* the accent, lightened over the chat plate (palette.ts) */
+  --bubble-fill: var(--bubble-user);
+  border-color: var(--bubble-user-border);
 }
 .message-bubble-surface {
+  /* Glanced-at text on a bubble, the tool cards on a reply included, steps up from ink-3 to
+   * ink-2 to stay readable on the fill. */
+  --ink-3: var(--ink-2);
   background-color: var(--bubble-fill);
-  /* Composite border and fill once over the same workspace material. */
-  background-clip: padding-box;
-  border-color: var(--bubble-fill);
-  /* Preserve the same perceptual edge strength for neutral and tinted fills. */
-  --bubble-outline: oklch(
-    from var(--bubble-fill) calc(l + var(--bubble-edge-direction) * var(--bubble-edge-step) / alpha)
-      c h / alpha
-  );
-  border-color: var(--bubble-outline);
 }

@@ -623,7 +623,7 @@ select,
 input:not([type='checkbox']):not([type='range']),
 textarea,
 .file-input {
-  border: 1px solid hsl(var(--border));
+  border: 1px solid var(--line);
   border-radius: 8px;
   background: hsl(var(--muted) / 0.35);
   padding: 4px 8px;
@@ -699,7 +699,7 @@ aside {
   align-items: center;
   min-height: 0;
   overflow: auto;
-  border: 1px solid hsl(var(--border));
+  border: 1px solid var(--line);
   border-radius: 12px;
   background: hsl(var(--muted) / 0.1);
 }

@@ -4,10 +4,12 @@ Hugeicons free Stroke Rounded is the default. ConversationIcon.vue adapts MingCu
 BackgroundLayersIcon preserves the three native layers-01 contours at rest. Its one-way animation extends missing upper edges from the same sheet curve and reveals rounded stroke segments as layers move.
 LightbulbAuto (src/shared/icons/index.ts) adapts Hugeicons bulb-charging by adding a drawn A at the bottom-right; the original bulb paths are unchanged.
 Navigation artwork preserves the original proportions. Cloud and server-stack-01 are uniformly scaled by 1.04; conversation is moved up 0.5px and cloud down 0.275px in their 24px viewBox. Settings-01 retains its original geometry. Outline and fill share their contour and optical adjustment; filled states cut out interior details.
+DeviceOsTag.vue draws the Apple device mark with the Simple Icons apple path, unchanged (CC0 1.0).
 
 MingCute: https://github.com/mingcute-design/mingcute-icons
 Hugeicons: https://github.com/hugeicons/hugeicons
 Phosphor: https://github.com/phosphor-icons/vue
+Simple Icons: https://github.com/simple-icons/simple-icons
 
 
 hugeicons

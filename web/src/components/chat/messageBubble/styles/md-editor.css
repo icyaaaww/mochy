@@ -124,7 +124,6 @@
 }
 
 .user-content :deep(.md-editor-preview blockquote) {
-  border-color: hsl(var(--border)) !important;
   color: var(--ink-2) !important;
 }
 
@@ -137,8 +136,14 @@
 }
 
 .assistant-content :deep(.md-editor-preview blockquote) {
-  border-color: hsl(var(--border));
   color: var(--ink-2);
+}
+
+/* 引用竖线。引用块自带一层不透明的底，竖线画在底的外面，落在气泡或窗格上。它要同时和两边拉开：
+ * 那层底本身就比气泡或窗格深约一档 line，所以竖线用 line-strong。 */
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview blockquote) {
+  border-color: var(--line-strong);
+  background-clip: padding-box;
 }
 
 /* 列表样式 */
@@ -397,10 +402,31 @@
   margin: 0 !important;
 }
 
-/* 表格 */
-.markdown-content :deep(.md-editor-preview table th),
-.markdown-content :deep(.md-editor-preview table td) {
-  border-color: hsl(var(--border));
+/* 表格线。每条线只归一个单元格画：合并边框会把相邻单元格共用的那条半透明线叠两遍，交叉处发深，
+ * WebKit 上整条内线都深一档。竖线归右边的格，首列补左边。横线归表头和偶数行，画在它们的填色上：
+ * 画在普通行的底上，贴着斑马行那一侧只差一层填色，线就并进了斑马行。末行补下边。 */
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview table) {
+  border-collapse: separate;
+}
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview :is(th, td)) {
+  border: 0 solid var(--line);
+  border-right-width: 1px;
+}
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview tr > :first-child) {
+  border-left-width: 1px;
+}
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview :is(th, tbody tr:nth-child(2n) > td)) {
+  border-block-width: 1px;
+}
+:is(.markdown-content, .reasoning-markdown-content)
+  :deep(.md-editor-preview tbody tr:last-child > td) {
+  border-bottom-width: 1px;
+}
+/* 思考过程的表格不铺斑马底。md-editor 写死的斑马底在深色下比窗格还暗，半透明的线画在上面
+ * 就和窗格分不开；浅色下那层底本来就和窗格一样。 */
+.reasoning-markdown-content :deep(.md-editor-preview table tr) {
+  background-color: transparent;
 }
 
 /* 链接 — 接入品牌色，覆盖 md-editor 写死的蓝/绿（蓝本 §2.2 Accent Link = primary）*/
@@ -456,8 +482,8 @@
 }
 
 /* 水平线 */
-.markdown-content :deep(.md-editor-preview hr) {
-  border-color: hsl(var(--border));
+:is(.markdown-content, .reasoning-markdown-content) :deep(.md-editor-preview hr) {
+  border-color: var(--line);
 }
 
 /* 图片展示。宽度贴着图片：它是消息菜单的表面，菜单的 ⋯ 挂在它的边上。 */

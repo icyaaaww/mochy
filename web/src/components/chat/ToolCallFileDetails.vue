@@ -30,12 +30,12 @@ const shownFallback = useAppendedFade(() => fallback.value)
     <ToolCallDetailsTransition flow>
       <div v-show="expanded" class="mt-1" data-tool-file-details>
         <ToolCallEditDiff v-if="edits.length" :edits="edits" />
-        <div v-else-if="lines.length" class="rounded-md bg-fill-1 py-1">
+        <div v-else-if="lines.length" class="tool-code-well py-1">
           <ToolCallFileLines :lines="lines" fade-new />
         </div>
         <pre
           v-else
-          class="whitespace-pre-wrap break-words rounded-md bg-fill-1 px-2.5 py-1.5 font-mono text-xs leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{{ shownFallback.base
+          class="tool-code-well whitespace-pre-wrap break-words px-2.5 py-1.5 font-mono text-xs leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{{ shownFallback.base
           }}<span v-for="run in shownFallback.runs" :key="run.key" class="tool-append-fade">{{
             run.text
           }}</span></pre>

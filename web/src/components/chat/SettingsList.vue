@@ -5,7 +5,7 @@
        column of the master-detail shell with the active section highlighted. -->
   <div
     class="settings-list h-full min-h-0 flex flex-col overflow-hidden relative"
-    :class="embedded || fullBleed ? '' : 'workspace-material rounded-xl border'"
+    :class="embedded || fullBleed ? '' : 'workspace-material rounded-2xl border'"
   >
     <!-- Header: back button only when standalone (mobile sidebar leaves via nav). -->
     <div
@@ -21,7 +21,7 @@
         >
           <ChevronLeft class="w-5 h-5" />
         </button>
-        <h1 class="text-base font-medium text-ink px-2">设置</h1>
+        <h1 class="text-lg font-medium text-ink px-2">设置</h1>
       </div>
     </div>
 
@@ -33,8 +33,8 @@
         <!-- Account row (avatar + identity, like a conversation row) -->
         <button
           v-if="isAuthEnabled"
-          class="settings-navigation-row w-full rounded-md flex items-center gap-3 p-3 transition-colors duration-150 text-left"
-          :class="activeSection === 'account' ? 'bg-fill-2 shadow-1' : 'hover:bg-fill-1'"
+          class="settings-navigation-row nav-row w-full rounded-md flex items-center gap-3 p-3 transition-colors duration-150 text-left"
+          :class="{ 'nav-selected': activeSection === 'account' }"
           :aria-current="activeSection === 'account' ? 'page' : undefined"
           @click="emit('select', 'account')"
         >
@@ -54,7 +54,7 @@
             </div>
           </div>
           <div class="min-w-0 flex-1">
-            <div class="text-sm font-medium text-ink truncate">
+            <div class="text-sm text-ink truncate">
               {{ user ? userDisplayName : '未登录' }}
             </div>
             <div v-if="user?.email" class="text-xs text-ink-2 truncate">
@@ -73,7 +73,7 @@
             <User :size="20" />
           </div>
           <div class="min-w-0 flex-1">
-            <div class="text-sm font-medium text-ink">本地用户</div>
+            <div class="text-sm text-ink">本地用户</div>
             <div class="text-xs text-ink-2">多用户认证未启用</div>
           </div>
         </div>
@@ -82,12 +82,12 @@
         <button
           v-for="item in sectionItems"
           :key="item.section"
-          class="settings-navigation-row w-full rounded-md flex items-center gap-3 p-3 transition-colors duration-150 text-left"
-          :class="activeSection === item.section ? 'bg-fill-2 shadow-1' : 'hover:bg-fill-1'"
+          class="settings-navigation-row nav-row w-full rounded-md flex items-center gap-3 p-3 transition-colors duration-150 text-left"
+          :class="{ 'nav-selected': activeSection === item.section }"
           :aria-current="activeSection === item.section ? 'page' : undefined"
           @click="emit('select', item.section)"
         >
-          <component :is="item.icon" :size="20" class="w-5 h-5 text-ink-3 shrink-0" />
+          <component :is="item.icon" :size="20" class="nav-icon w-5 h-5 text-ink-3 shrink-0" />
           <span class="flex-1 text-sm text-ink">{{ item.label }}</span>
           <span v-if="item.note" class="text-xs text-warn-ink">{{ item.note }}</span>
           <ChevronRight class="w-4 h-4 text-ink-3 shrink-0" />
@@ -249,5 +249,13 @@ onMounted(() => {
 .settings-navigation-row:focus-visible {
   outline: 2px solid var(--mark);
   outline-offset: -2px;
+}
+/* Forced colours outline the selected row inside, in the same colour and weight as this ring
+ * (nav-selected.css), so a focused row and the selected one would look alike. The ring steps
+ * outside there, where the global focus ring sits; the list's padding and row gap hold it. */
+@media (forced-colors: active) {
+  .settings-navigation-row:focus-visible {
+    outline-offset: 2px;
+  }
 }
 </style>

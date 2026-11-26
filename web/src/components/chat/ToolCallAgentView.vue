@@ -96,7 +96,7 @@ onBeforeUnmount(() => measure.disconnect())
     <div
       v-if="agent.result && !isRunning"
       ref="resultBox"
-      class="agent-result border-l-2 border-border pl-3 text-sm"
+      class="agent-result border-l-2 border-line pl-3 text-sm"
       :class="{
         'agent-result--folded': !resultOpen,
         'agent-result--fade': !resultOpen && resultOverflows && !resultFold.moving.value,

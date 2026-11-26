@@ -919,7 +919,7 @@ defineExpose({
 .chat-input-integrated .chat-input-content {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px 8px;
+  gap: 8px;
 }
 .chat-input-integrated textarea {
   grid-column: 1 / -1;
@@ -936,7 +936,6 @@ defineExpose({
 .chat-input-integrated:has(textarea:focus-visible) {
   box-shadow:
     inset 0 0 0 1px var(--mark),
-    inset 0 0 0 2px var(--rim-in),
     0 0 0 3px var(--fill-1),
     var(--elev-1);
 }
@@ -993,8 +992,8 @@ defineExpose({
 }
 @media (max-width: 480px) {
   .chat-input-integrated {
-    margin-inline: 10px;
-    padding-inline: 10px;
+    margin-inline: 12px;
+    padding-inline: 12px;
   }
 }
 /* The hints go first when the chat window (the container) can't fit the full toolbar. */

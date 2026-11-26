@@ -8,9 +8,10 @@
     :class="disabled && 'opacity-50 cursor-not-allowed'"
     @keydown="onKey"
   >
-    <!-- A tight contact shadow: a long drop shadow makes the thumb read as sitting low. -->
+    <!-- A tight contact shadow: a long drop shadow makes the thumb read as sitting low. The
+         thumb is the opaque raised tier, so in dark it stands clear of the fill-1 track. -->
     <div
-      class="absolute top-0.5 bottom-0.5 rounded-[6px] bg-raised shadow-0 motion-safe:transition-[transform,width] ease-layout duration-(--motion-layout-duration)"
+      class="absolute top-0.5 bottom-0.5 rounded-[6px] bg-(--raised-solid) shadow-0 motion-safe:transition-[transform,width] ease-layout duration-(--motion-layout-duration)"
       :style="pillStyle"
     ></div>
     <button
@@ -139,3 +140,15 @@ onUnmounted(() => {
   ro = null
 })
 </script>
+
+<style scoped>
+/* Forced colours drop the thumb's fill, which alone marks the chosen option. As in a chosen radio
+ * row, the chosen option is outlined inside in the system's selection colour and keeps its
+ * CanvasText words; the outline gives way to the focus ring. */
+@media (forced-colors: active) {
+  [role='radio'][aria-checked='true']:not(:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+</style>

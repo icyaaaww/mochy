@@ -41,7 +41,7 @@
             :base-url="baseUrlOf(r.channelId)"
             :preset-id="presetOf(r.channelId)"
             :official="r.official"
-            small
+            size="sm"
           />
           <span class="ms-row-main">
             <span class="ms-row-title">
@@ -72,7 +72,7 @@
       >
         <span v-if="sortable" class="ms-handle invisible" aria-hidden="true" />
         <button type="button" class="ms-row-hit" @click="openChannel(p.id)">
-          <ChannelAvatar :name="p.name" :base-url="p.baseUrl" :preset-id="p.presetId" small />
+          <ChannelAvatar :name="p.name" :base-url="p.baseUrl" :preset-id="p.presetId" size="sm" />
           <span class="ms-row-main">
             <span class="ms-row-title"
               ><span>{{ p.name }}（未启用）</span></span

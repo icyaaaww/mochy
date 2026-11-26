@@ -1,8 +1,9 @@
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
+import TroubleAttempts from './TroubleAttempts.vue'
 import {
   createAgUiStreamHandler,
   ROUND_DISCARD_EVENT,
@@ -95,11 +96,15 @@ function setup(
 }
 
 const line = (w: VueWrapper, id = 'a1') => w.get(`[data-message-id="${id}"] [data-run-trouble]`)
-const labels = (w: VueWrapper, id = 'a1') =>
-  line(w, id)
+// An attempt's error is a button too (a click opens it in full); the line's actions are the rest.
+const actionLabels = (w: VueWrapper, scope: Pick<DOMWrapper<Element>, 'findAll'>) => {
+  const attempts = w.findAllComponents(TroubleAttempts).map((a) => a.element)
+  return scope
     .findAll('button')
-    .filter((b) => b.text())
+    .filter((b) => b.text() && !attempts.some((a) => a.contains(b.element)))
     .map((b) => b.text())
+}
+const labels = (w: VueWrapper, id = 'a1') => actionLabels(w, line(w, id))
 const click = (w: VueWrapper, label: string) =>
   line(w)
     .findAll('button')
@@ -240,12 +245,7 @@ describe('a line on a grouped tool row', () => {
       const lines = w.findAll('[data-run-trouble]')
       expect(lines).toHaveLength(1)
       expect(lines[0]!.text()).toContain('请求失败，重试中 1/10')
-      expect(
-        lines[0]!
-          .findAll('button')
-          .filter((b) => b.text())
-          .map((b) => b.text())
-      ).toEqual(['立即切换至下一渠道', '指定渠道'])
+      expect(actionLabels(w, lines[0]!)).toEqual(['立即切换至下一渠道', '指定渠道'])
     }
   )
 
@@ -253,12 +253,7 @@ describe('a line on a grouped tool row', () => {
     const w = setup([user('u1'), read('t1'), read('t2', { trouble: trouble() })])
     const line = w.get('[data-run-trouble]')
     expect(line.text()).toContain('A 请求失败')
-    expect(
-      line
-        .findAll('button')
-        .filter((b) => b.text())
-        .map((b) => b.text())
-    ).toEqual(['切换至下一渠道', '重试当前渠道', '指定渠道'])
+    expect(actionLabels(w, line)).toEqual(['切换至下一渠道', '重试当前渠道', '指定渠道'])
   })
 })
 

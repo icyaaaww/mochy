@@ -184,7 +184,7 @@ function lineLabel(match: FriendlyGrepContentMatch) {
                 </span>
                 <span
                   :ref="setPreviewBodyRef"
-                  class="block overflow-auto rounded-sm bg-background/80 py-1"
+                  class="block overflow-auto tool-code-well py-1"
                   :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
                 >
                   <span

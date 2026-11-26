@@ -3,7 +3,7 @@
     <div class="ms-hero">
       <AgentAvatar :model-id="draft.model || undefined" size="lg" class="ms-avatar-hero" />
       <div class="min-w-0 flex-1">
-        <div class="ms-row-title !text-base !font-medium">
+        <div class="ms-row-title">
           <span>{{ draft.name.trim() || '新 Agent' }}</span>
         </div>
         <div class="ms-row-sub">
@@ -98,7 +98,7 @@
       <div class="px-2">
         <textarea
           v-model="draft.system_prompt"
-          class="ms-input surface-input !min-h-44 !p-3 !text-[14px]"
+          class="ms-input surface-input !min-h-44 !p-3"
           rows="8"
           aria-labelledby="agent-prompt"
           placeholder="定义 Agent 的角色、工作方式与边界"
@@ -126,7 +126,7 @@
           :key="tool"
           type="button"
           role="checkbox"
-          class="ms-row !min-h-10"
+          class="ms-row ms-row-single"
           :aria-checked="draft.tools.includes(tool)"
           @click="toggle(draft.tools, tool)"
         >
@@ -179,11 +179,9 @@
 
     <section v-if="agent" class="ms-group">
       <p v-if="removeError" role="alert" class="ms-error mx-2 mb-2">{{ removeError }}</p>
-      <div class="ms-rows">
-        <button type="button" class="ms-row ms-action ms-action-danger" @click="remove">
-          <Trash2 :size="16" />删除 Agent
-        </button>
-      </div>
+      <button type="button" class="ms-btn ms-btn-lg ms-btn-danger" @click="remove">
+        <Trash2 :size="16" />删除 Agent
+      </button>
     </section>
 
     <SaveBar

@@ -1,10 +1,16 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
+import BrandMark from '@/shared/ui/BrandMark.vue'
 import AgentSymbol from '../AgentSymbol.vue'
 import AgentAvatar from './AgentAvatar.vue'
 
 vi.mock('@/shared/utils/modelIcons', () => ({
-  getModelIcon: (id: string) => (id === 'known' ? '/icons/known.svg' : null),
+  getModelIcon: (id: string) =>
+    id === 'known'
+      ? {
+          svg: '<svg viewBox="0 0 8 8" data-avatar-viewbox="-1 -1 10 10"><path d="M0 0h8v8z"/></svg>',
+        }
+      : null,
 }))
 
 const symbols = (wrapper: ReturnType<typeof mount>) => wrapper.findAllComponents(AgentSymbol)
@@ -69,14 +75,14 @@ describe('AgentAvatar', () => {
     ['文心一言', '文'],
   ])('draws the initial of the unrecognized model %s (%s) on a neutral circle', (id, letter) => {
     const wrapper = mount(AgentAvatar, { props: { modelId: id, mark: false } })
-    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.findComponent(BrandMark).exists()).toBe(false)
     expect(wrapper.findComponent(AgentSymbol).exists()).toBe(false)
     expect(wrapper.get('.agent-initial').text()).toBe(letter)
   })
 
   it('leaves a blank neutral circle for a model with an empty name', () => {
     const wrapper = mount(AgentAvatar, { props: { modelId: '', mark: false } })
-    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.findComponent(BrandMark).exists()).toBe(false)
     expect(wrapper.findComponent(AgentSymbol).exists()).toBe(false)
     expect(wrapper.get('.agent-initial').text()).toBe('')
   })
@@ -88,9 +94,10 @@ describe('AgentAvatar', () => {
     expect(wrapper.find('.agent-avatar > .agent-mark').exists()).toBe(true)
   })
 
-  it('shows a recognized model as its logo, not an initial', () => {
+  it('shows a recognized model as its logo, framed for the circle, not an initial', () => {
     const wrapper = mount(AgentAvatar, { props: { modelId: 'known', mark: false } })
-    expect(wrapper.get('img').attributes('src')).toBe('/icons/known.svg')
+    expect(wrapper.getComponent(BrandMark).props('context')).toBe('avatar')
+    expect(wrapper.get('svg').attributes('viewBox')).toBe('-1 -1 10 10')
     expect(wrapper.find('.agent-initial').exists()).toBe(false)
   })
 

@@ -1,0 +1,21 @@
+/* --- Badges and chips: a short tag beside a row's name or value. A badge marks a state in
+ * the brand tint (官方, 已覆盖); a chip states a neutral fact (默认, 已保存, a context size). */
+.ms-badge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: var(--text-meta);
+  font-weight: 400;
+  line-height: 18px;
+  background: var(--accent-fill-1);
+  color: var(--accent-ink);
+}
+.ms-chip {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: var(--text-meta);
+  line-height: 18px;
+  background: var(--fill-1);
+  color: var(--ink-2);
+}

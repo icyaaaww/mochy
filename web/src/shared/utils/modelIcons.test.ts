@@ -1,23 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import logoGPT from '../../assets/logo_GPT.svg'
-import logoClaude from '../../assets/logo_claude2.svg'
-import logoGemini from '../../assets/logo_gemini.svg'
-import logoMeta from '../../assets/logo_meta.svg'
-import logoGrok from '../../assets/logo_grok.svg'
-import logoDeepseek from '../../assets/logo_deepseek.svg'
-import logoDoubao from '../../assets/logo_doubao.svg'
-import logoKimi from '../../assets/logo_kimi.svg'
-import logoMinimax from '../../assets/logo_minimax.svg'
-import logoQwen from '../../assets/logo_qwen.svg'
-import logoZhipu from '../../assets/logo_zhipuai.svg'
-import logoXiaomi from '../../assets/logo_xiaomi.svg'
+import logoGPT from '../../assets/logo_GPT.svg?raw'
+import logoClaude from '../../assets/logo_claude2.svg?raw'
+import logoGemini from '../../assets/logo_gemini.svg?raw'
+import logoMeta from '../../assets/logo_meta.svg?raw'
+import logoGrok from '../../assets/logo_grok.svg?raw'
+import logoDeepseek from '../../assets/logo_deepseek.svg?raw'
+import logoDoubao from '../../assets/logo_doubao.svg?raw'
+import logoKimi from '../../assets/logo_kimi.svg?raw'
+import logoMinimax from '../../assets/logo_minimax.svg?raw'
+import logoQwen from '../../assets/logo_qwen.svg?raw'
+import logoZhipu from '../../assets/logo_zhipuai.svg?raw'
+import logoXiaomi from '../../assets/logo_xiaomi.svg?raw'
 import { getModelIcon, getModelVendor, getModelVendorKey } from './modelIcons'
 
 // An unrecognized model has no icon; the avatar draws its initial instead.
 const FALLBACK = null
 
 function expectIcon(model: string, expected: string | null) {
-  expect(getModelIcon(model)).toBe(expected)
+  expect(getModelIcon(model)?.svg ?? null).toBe(expected)
 }
 
 describe('getModelIcon', () => {

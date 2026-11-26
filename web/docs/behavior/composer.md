@@ -93,11 +93,11 @@ iOS 上一次轻点（未移动超过 10px、500ms 内）在 `touchend` 里取�
 
 ### 回答者只在输入框的模型药丸里，标题只代表会话
 
-Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`）：药丸本身是滑块，拖动或按左右方向键切形态，点击开菜单。Agent 菜单列预设和当前预设用的模型，Chat 菜单只列模型。不要拆成两颗并排的药丸，也不要放回标题。拖动以最后一次 move 的位置落定，即使 `lostpointercapture` 先于 `pointerup`；药丸里的图片 `@dragstart.prevent`。
+Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`）：药丸本身是滑块，拖动或按左右方向键切形态，点击开菜单。Agent 菜单列预设和当前预设用的模型，Chat 菜单只列模型。不要拆成两颗并排的药丸，也不要放回标题。拖动以最后一次 move 的位置落定，即使 `lostpointercapture` 先于 `pointerup`。药丸里只有内联 svg，按钮是 `user-select: none`，没有能被原生拖动的东西。
 
-- 为什么：产品决定标题只表示"这是哪个会话"。拖动不落地有两个来源：按在图片上触发原生拖图导致 pointercancel；Chrome 拖出捕获元素时捕获先丢，见 [../knowledge/chrome.md](../knowledge/chrome.md)「拖出捕获元素再松手」。
+- 为什么：产品决定标题只表示"这是哪个会话"。拖动不落地的来源是 Chrome 拖出捕获元素时捕获先丢，见 [../knowledge/chrome.md](../knowledge/chrome.md)「拖出捕获元素再松手」。
 - 代码：`src/components/chat/agent/ComposerResponder.vue`（`endDrag`）
-- 测试：`src/components/chat/agent/ComposerResponder.test.ts`「a click opens the menu; a drag switches mode without opening it」「a slide whose capture is lost before the release still lands where the pointer was」「a mouse grab on the pill never becomes a native drag of its images」
+- 测试：`src/components/chat/agent/ComposerResponder.test.ts`「a click opens the menu; a drag switches mode without opening it」「a slide whose capture is lost before the release still lands where the pointer was」
 
 ### 发送受阻的原因叠在药丸上，药丸下面永远不写字
 

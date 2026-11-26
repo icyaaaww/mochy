@@ -427,7 +427,7 @@ const virtualizer = useVirtualizer(
 const virtualItems = computed(() =>
   virtualizer.value.getVirtualItems().flatMap(({ index, start }) => {
     const item = listItems.value[index]
-    return item ? [{ item, index, start }] : []
+    return item ? [{ item, index, start, onPlate: item.kind === 'row' && item.place.underPin }] : []
   })
 )
 // Sizes are cached per key, so a row-height change must invalidate them.
@@ -639,15 +639,15 @@ onBeforeUnmount(() => pinnedTimeObserver?.disconnect())
         />
         <!-- Position on a wrapper: FLIP and exit animate the row itself. -->
         <div
-          v-for="{ item, index, start } in virtualItems"
+          v-for="{ item, index, start, onPlate } in virtualItems"
           :key="item.key"
-          class="absolute inset-x-0 top-0"
+          :class="['absolute inset-x-0 top-0', { '[--ink-3:var(--ink-2)]': onPlate }]"
           :style="{ transform: `translateY(${start}px)` }"
         >
           <div
             v-if="item.kind === 'rule'"
             :data-flip-key="item.key"
-            class="sidebar-day-rule flex items-center gap-2 px-2 pt-3 pb-1 text-xs font-medium text-ink-3"
+            class="sidebar-day-rule flex items-center gap-2 px-2 pt-3 pb-1 text-xs text-ink-3"
             :style="{ height: `${RULE_SIZE}px` }"
           >
             <span class="sidebar-day-rule-label">{{ item.label }}</span>
@@ -889,7 +889,7 @@ onBeforeUnmount(() => pinnedTimeObserver?.disconnect())
   width: 20px;
   height: 20px;
   flex-shrink: 0;
-  color: var(--accent);
+  color: var(--accent-ink);
   animation: sidebar-feed-spin 0.9s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {

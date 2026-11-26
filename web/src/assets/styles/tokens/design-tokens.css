@@ -4,13 +4,14 @@
  * Colors come from one rule (src/shared/theme/palette.ts): a preset hue in, every
  * color token out. The default preset ships as palette-default.css; the others are
  * injected at runtime. This file holds what does not depend on the hue: the Tailwind
- * aliases, status lamps and paints, geometry, type.
+ * aliases, status lamps and paints, geometry, type. Brand marks have their own file.
  *
  * shadcn roles (--background, --primary, ...) stay HSL triplets consumed as
  * hsl(var(--x)); they are the new materials composited to opaque colors.
  * ========================================================================== */
 
 @import './palette-default.css';
+@import './brand-tokens.css';
 @import './motion.css';
 
 @theme {
@@ -35,9 +36,10 @@
    * popovers, and blocks inside the reply such as tool cards and reasoning).
    *   base 14 — block title 16/500, content 14/400·500, auxiliary 12/400
    *   base 12 — block title 14/500, content 12/400·500, auxiliary 11/400
-   * The title that names a whole surface (a settings page, popover, dialog, sheet, drawer,
-   * panel or pane) is one role whatever the base: 16/24/500. It sits apart from the body,
-   * so it does not shrink with it. Display figures (20, 24) are their own role.
+   * The title that names a whole surface (a popover, dialog, sheet, drawer, panel or pane) is
+   * one role whatever the base: 16/24/500. It sits apart from the body, so it does not shrink
+   * with it. The settings header (the list's 设置 and every settings page) is the one page
+   * title: 18/26/500. Display figures (20, 24) are their own role.
    * Content labels say who, when and which conversation: sender and model names, times,
    * the chat header and the share export header. They sit beside the content, so they are
    * never larger than its 14 body. To separate two labels, step the quieter one back
@@ -48,8 +50,9 @@
    *                  name, the selected responder, what a tool card shows
    *   text-ink-2     secondary text that is read: descriptions, row subtitles, dialog body
    *   text-ink-3     text that is glanced at: model ids, times, counts, line numbers, hints
-   * ink-3 holds 3:1 on the card and popover. No alpha on a neutral ink and no opacity to
-   * quiet one; opacity is left to disabled and not-yet-chosen states. A state change
+   * Every ink, ink-3 included, clears 4.5:1 on the canvas, the pane at its darkest and
+   * brightest corner, the card, the popover and the field. No alpha on a neutral ink and
+   * no opacity to quiet one; opacity is left to disabled and not-yet-chosen states. A state change
    * (hover, open) steps one ink up. Semantic inks (danger, warn, ok, primary, thinking)
    * are their own. */
   --text-xs: 0.75rem; /* caption 12/16 */
@@ -58,6 +61,8 @@
   --text-sm--line-height: 1.375rem;
   --text-base: 1rem; /* heading 16/24 */
   --text-base--line-height: 1.5rem;
+  --text-lg: 1.125rem; /* page title 18/26: the settings header */
+  --text-lg--line-height: 1.625rem;
   --text-xl: 1.25rem; /* title 20/28 */
   --text-xl--line-height: 1.75rem;
   --text-2xl: 1.5rem; /* display 24/32 */
@@ -84,8 +89,8 @@
    * bottom space (on top of the safe-area inset) so the last item clears the bar;
    * fixed bottom footers (pagination, version) reserve the smaller value since they
    * sit flush, not scrolling past. Change here if the bar's height changes. */
-  --mobile-nav-clearance: 5.75rem; /* scroll-region bottom padding */
-  --mobile-nav-footer-clearance: 4.75rem; /* flush footer bottom margin */
+  --mobile-nav-clearance: 5.5rem; /* scroll-region bottom padding */
+  --mobile-nav-footer-clearance: 4.5rem; /* flush footer bottom margin */
 }
 
 /* Aliases that read other variables resolve where they are used, so a scoped theme
@@ -119,11 +124,11 @@
   --color-card: hsl(var(--card));
   --color-card-foreground: hsl(var(--card-foreground));
 
-  /* Shadows: hairline lift, panel, overlay — tinted with the preset hue. */
+  /* Shadows: slight lift, panel, overlay — hueless. */
   --shadow-0: var(--elev-0);
   --shadow-1: var(--elev-1);
   --shadow-2: var(--elev-2);
-  /* Bubbles: between the live contact shadow and a raised layer, tinted with the hue. */
+  /* Bubbles: between the contact shadow and a raised layer. */
   --shadow-bubble: var(--elev-bubble);
 
   --color-canvas: var(--canvas);
@@ -168,33 +173,52 @@
   --color-danger-ink: var(--danger-ink);
   --color-danger-soft: var(--danger-soft);
   --color-on-danger: var(--on-danger);
+  --color-ok-soft: var(--ok-soft);
+  --color-run-soft: var(--run-soft);
+  --color-warn-soft: var(--warn-soft);
+  --color-terminal: var(--terminal);
 }
 
 :root,
 .chat-share-theme-light {
   /* Status lamps are emissive: full saturation, the same in both schemes. */
   --lamp-ok: oklch(0.7 0.193 150);
-  --lamp-run: oklch(0.65 0.164 245); /* the "system is working" lamp */
+  --lamp-run: oklch(0.64 0.175 256); /* the "system is working" lamp */
   --lamp-warn: oklch(0.78 0.169 70);
   --lamp-err: oklch(0.62 0.253 27);
+  /* The running lamp's glow, and the only glow there is: static lamps have none. It follows
+     the lamp, P3 included. */
+  --lamp-run-glow: oklch(from var(--lamp-run) l c h / 0.35);
 
-  /* Status paints: surfaces and text, tuned per scheme. */
-  --ok: oklch(0.6 0.12 155);
-  --ok-ink: oklch(0.52 0.12 155);
-  --ok-hover: oklch(0.54 0.12 155);
-  --ok-soft: oklch(0.6 0.12 155 / 0.12);
-  --on-ok: oklch(0.99 0 0);
-  --run: oklch(0.6 0.14 245);
-  --run-ink: oklch(0.53 0.13 245);
+  /* Status paints: surfaces and text, tuned per scheme. Each -ink clears 4.5:1 on every
+     surface, the glass at both corners and the raised tier included, and on its own -soft
+     laid over the pane, a card or a popover (palette.test.ts). The run paints share the run
+     lamp's blue. */
+  --ok: oklch(0.54 0.135 155);
+  --ok-ink: oklch(0.495 0.115 156);
+  --ok-hover: oklch(0.485 0.13 155);
+  --ok-soft: oklch(0.62 0.13 155 / 0.11);
+  --on-ok: oklch(0.995 0 0);
+  --run: oklch(0.55 0.175 258);
+  --run-ink: oklch(0.495 0.165 258);
+  --run-soft: oklch(0.58 0.175 258 / 0.1);
   --warn: oklch(0.7 0.14 70);
-  --warn-ink: oklch(0.54 0.12 65);
+  --warn-ink: oklch(0.5 0.13 62);
+  --warn-soft: oklch(0.72 0.145 70 / 0.13);
   --on-warn: oklch(0.23 0 0);
   /* danger is both the error paint and destructive actions */
   --danger: oklch(0.56 0.19 25);
-  --danger-ink: oklch(0.55 0.19 25);
+  --danger-ink: oklch(0.515 0.185 24);
   --danger-hover: oklch(0.5 0.19 25);
-  --danger-soft: oklch(0.56 0.19 25 / 0.1);
+  --danger-soft: oklch(0.56 0.195 24 / 0.1);
   --on-danger: oklch(0.99 0 0);
+
+  /* A switch's knob while off: white on the light track, a light grey on the dark one. */
+  --switch-thumb-off: oklch(1 0 0);
+
+  /* The container terminal's screen: dark in both schemes, since the terminal draws its own
+     light text on it. */
+  --terminal: oklch(0.129 0.042 264.695);
 
   /* Dialog scrim — faint in light so the pale canvas shows through. */
   --dialog-backdrop: 232 6% 30%;
@@ -211,7 +235,7 @@
 @media (color-gamut: p3) {
   :root {
     --lamp-ok: oklch(0.7 0.269 150);
-    --lamp-run: oklch(0.65 0.213 245);
+    --lamp-run: oklch(0.64 0.215 256);
     --lamp-warn: oklch(0.78 0.194 70);
     --lamp-err: oklch(0.62 0.285 27);
   }
@@ -232,21 +256,27 @@
 
 .dark,
 .chat-share-theme-dark {
+  --lamp-run-glow: oklch(from var(--lamp-run) l c h / 0.6);
+
   --ok: oklch(0.72 0.12 155);
-  --ok-ink: var(--ok);
+  --ok-ink: oklch(0.775 0.142 152);
   --ok-hover: oklch(0.78 0.11 155);
-  --ok-soft: oklch(0.72 0.12 155 / 0.16);
+  --ok-soft: oklch(0.73 0.145 152 / 0.15);
   --on-ok: oklch(0.2 0.03 155);
-  --run: oklch(0.72 0.12 245);
-  --run-ink: var(--run);
+  --run: oklch(0.73 0.135 256);
+  --run-ink: oklch(0.775 0.132 256);
+  --run-soft: oklch(0.73 0.135 256 / 0.16);
   --warn: oklch(0.78 0.13 75);
-  --warn-ink: var(--warn);
+  --warn-ink: oklch(0.825 0.135 74);
+  --warn-soft: oklch(0.79 0.14 74 / 0.15);
   --on-warn: oklch(0.23 0 0);
   --danger: oklch(0.68 0.17 25);
-  --danger-ink: var(--danger);
+  --danger-ink: oklch(0.75 0.155 24);
   --danger-hover: oklch(0.74 0.15 25);
-  --danger-soft: oklch(0.68 0.17 25 / 0.14);
+  --danger-soft: oklch(0.68 0.175 24 / 0.15);
   --on-danger: oklch(0.2 0.03 25);
+
+  --switch-thumb-off: oklch(0.92 0 0);
 
   --dialog-backdrop: 0 0% 0%;
   --dialog-backdrop-op: 0.45;

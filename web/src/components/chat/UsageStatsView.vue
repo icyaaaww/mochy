@@ -20,25 +20,27 @@
     </div>
 
     <!-- Error -->
-    <p v-else-if="error" class="py-8 text-center text-sm text-destructive">{{ error }}</p>
+    <p v-else-if="error" class="py-8 text-center text-sm text-danger-ink">{{ error }}</p>
 
     <!-- Empty -->
     <p v-else-if="cells.length === 0" class="py-8 text-center text-xs text-ink-3">暂无用量数据</p>
 
-    <!-- Table -->
-    <div v-else class="overflow-x-auto rounded-xl border border-edge">
+    <!-- Table: the one ruled list in settings. Its dense rows of figures need a line to read
+         across, so it keeps full-width rules and no frame round it. The figure columns pad
+         8px a side so all seven, with the model marks, fit the 42rem column unscrolled. -->
+    <div v-else class="overflow-x-auto">
       <table class="w-full text-sm">
         <thead>
-          <tr class="text-left text-xs text-ink-2 border-b border-edge">
-            <th class="px-3 py-2 font-medium">
+          <tr class="text-left text-xs text-ink-3 border-b border-line">
+            <th class="px-3 py-2 font-normal">
               {{ dimension === 'user' ? '用户 / 模型' : '模型' }}
             </th>
-            <th class="px-3 py-2 font-medium text-right">调用</th>
-            <th class="px-3 py-2 font-medium text-right">输入</th>
-            <th class="px-3 py-2 font-medium text-right">输出</th>
-            <th class="px-3 py-2 font-medium text-right">总 token</th>
-            <th class="px-3 py-2 font-medium text-right">约成本</th>
-            <th class="px-3 py-2 font-medium text-right">失败</th>
+            <th class="px-2 py-2 font-normal text-right">调用</th>
+            <th class="px-2 py-2 font-normal text-right">输入</th>
+            <th class="px-2 py-2 font-normal text-right">输出</th>
+            <th class="px-2 py-2 font-normal text-right">总 token</th>
+            <th class="px-2 py-2 font-normal text-right">约成本</th>
+            <th class="px-2 py-2 font-normal text-right">失败</th>
           </tr>
         </thead>
 
@@ -47,25 +49,28 @@
           <tr
             v-for="row in byModel"
             :key="row.key"
-            class="border-b border-edge last:border-0 hover:bg-fill-1"
+            class="h-9 border-b border-edge last:border-0 hover:bg-fill-1 hover:[--ink-3:var(--ink-2)]"
           >
-            <td class="px-3 py-2 font-mono text-xs text-ink truncate max-w-[14rem]">
-              {{ row.key || '—' }}
+            <td class="px-3 py-1 text-xs text-ink truncate max-w-[14rem]">
+              <AgentAvatar
+                :model-id="row.key"
+                size="sm"
+                :mark="false"
+                class="mr-2 align-middle"
+              /><span class="font-mono">{{ row.key || '—' }}</span>
             </td>
-            <td class="px-3 py-2 text-right tabular-nums">{{ fmt(row.calls) }}</td>
-            <td class="px-3 py-2 text-right tabular-nums text-ink-2">
+            <td class="px-2 py-1 text-right tabular-nums">{{ fmt(row.calls) }}</td>
+            <td class="px-2 py-1 text-right tabular-nums text-ink-2">
               {{ fmt(row.prompt_tokens) }}
             </td>
-            <td class="px-3 py-2 text-right tabular-nums text-ink-2">
+            <td class="px-2 py-1 text-right tabular-nums text-ink-2">
               {{ fmt(row.completion_tokens) }}
             </td>
-            <td class="px-3 py-2 text-right tabular-nums font-medium">
-              {{ fmt(row.total_tokens) }}
-            </td>
-            <td class="px-3 py-2 text-right tabular-nums">${{ row.cost_usd.toFixed(3) }}</td>
+            <td class="px-2 py-1 text-right tabular-nums">{{ fmt(row.total_tokens) }}</td>
+            <td class="px-2 py-1 text-right tabular-nums">${{ row.cost_usd.toFixed(3) }}</td>
             <td
-              class="px-3 py-2 text-right tabular-nums"
-              :class="row.failures > 0 ? 'text-destructive' : 'text-ink-3'"
+              class="px-2 py-1 text-right tabular-nums"
+              :class="row.failures > 0 ? 'text-danger-ink' : 'text-ink-3'"
             >
               {{ fmt(row.failures) }}
             </td>
@@ -75,22 +80,26 @@
         <!-- By user: a subtotal row per user, then its per-model breakdown indented. -->
         <tbody v-else>
           <template v-for="group in byUser" :key="group.key">
-            <tr class="border-b border-edge bg-fill-1">
-              <td class="px-3 py-2 font-medium text-ink truncate max-w-[14rem]">
+            <tr class="h-9 border-b border-edge bg-fill-1 [--ink-3:var(--ink-2)]">
+              <td class="px-3 py-1 font-medium text-ink truncate max-w-[14rem]">
                 {{ group.label || '—' }}
               </td>
-              <td class="px-3 py-2 text-right tabular-nums font-medium">{{ fmt(group.calls) }}</td>
-              <td class="px-3 py-2 text-right tabular-nums">{{ fmt(group.prompt_tokens) }}</td>
-              <td class="px-3 py-2 text-right tabular-nums">{{ fmt(group.completion_tokens) }}</td>
-              <td class="px-3 py-2 text-right tabular-nums font-medium">
+              <td class="px-2 py-1 text-right tabular-nums font-medium">
+                {{ fmt(group.calls) }}
+              </td>
+              <td class="px-2 py-1 text-right tabular-nums">{{ fmt(group.prompt_tokens) }}</td>
+              <td class="px-2 py-1 text-right tabular-nums">
+                {{ fmt(group.completion_tokens) }}
+              </td>
+              <td class="px-2 py-1 text-right tabular-nums font-medium">
                 {{ fmt(group.total_tokens) }}
               </td>
-              <td class="px-3 py-2 text-right tabular-nums font-medium">
+              <td class="px-2 py-1 text-right tabular-nums font-medium">
                 ${{ group.cost_usd.toFixed(3) }}
               </td>
               <td
-                class="px-3 py-2 text-right tabular-nums"
-                :class="group.failures > 0 ? 'text-destructive' : 'text-ink-3'"
+                class="px-2 py-1 text-right tabular-nums"
+                :class="group.failures > 0 ? 'text-danger-ink' : 'text-ink-3'"
               >
                 {{ fmt(group.failures) }}
               </td>
@@ -98,27 +107,32 @@
             <tr
               v-for="m in group.models"
               :key="group.key + '|' + m.model"
-              class="border-b border-edge last:border-0 hover:bg-fill-1"
+              class="h-9 border-b border-edge last:border-0 hover:bg-fill-1 hover:[--ink-3:var(--ink-2)]"
             >
-              <td class="pl-7 pr-3 py-1.5 font-mono text-xs text-ink-2 truncate max-w-[14rem]">
-                {{ m.model || '—' }}
+              <td class="pl-7 pr-3 py-1 text-xs text-ink-2 truncate max-w-[14rem]">
+                <AgentAvatar
+                  :model-id="m.model"
+                  size="sm"
+                  :mark="false"
+                  class="mr-2 align-middle"
+                /><span class="font-mono">{{ m.model || '—' }}</span>
               </td>
-              <td class="px-3 py-1.5 text-right tabular-nums text-ink-2">
+              <td class="px-2 py-1 text-right tabular-nums text-ink-2">
                 {{ fmt(m.calls) }}
               </td>
-              <td class="px-3 py-1.5 text-right tabular-nums text-ink-2">
+              <td class="px-2 py-1 text-right tabular-nums text-ink-2">
                 {{ fmt(m.prompt_tokens) }}
               </td>
-              <td class="px-3 py-1.5 text-right tabular-nums text-ink-2">
+              <td class="px-2 py-1 text-right tabular-nums text-ink-2">
                 {{ fmt(m.completion_tokens) }}
               </td>
-              <td class="px-3 py-1.5 text-right tabular-nums">{{ fmt(m.total_tokens) }}</td>
-              <td class="px-3 py-1.5 text-right tabular-nums text-ink-2">
+              <td class="px-2 py-1 text-right tabular-nums">{{ fmt(m.total_tokens) }}</td>
+              <td class="px-2 py-1 text-right tabular-nums text-ink-2">
                 ${{ m.cost_usd.toFixed(3) }}
               </td>
               <td
-                class="px-3 py-1.5 text-right tabular-nums"
-                :class="m.failures > 0 ? 'text-destructive' : 'text-ink-3'"
+                class="px-2 py-1 text-right tabular-nums"
+                :class="m.failures > 0 ? 'text-danger-ink' : 'text-ink-3'"
               >
                 {{ fmt(m.failures) }}
               </td>
@@ -127,14 +141,14 @@
         </tbody>
 
         <tfoot>
-          <tr class="text-xs font-medium border-t border-edge bg-fill-1">
-            <td class="px-3 py-2">合计</td>
-            <td class="px-3 py-2 text-right tabular-nums">{{ fmt(totals.calls) }}</td>
-            <td class="px-3 py-2 text-right tabular-nums">{{ fmt(totals.prompt) }}</td>
-            <td class="px-3 py-2 text-right tabular-nums">{{ fmt(totals.completion) }}</td>
-            <td class="px-3 py-2 text-right tabular-nums">{{ fmt(totals.total) }}</td>
-            <td class="px-3 py-2 text-right tabular-nums">${{ totals.cost.toFixed(3) }}</td>
-            <td class="px-3 py-2 text-right tabular-nums">{{ fmt(totals.failures) }}</td>
+          <tr class="h-9 text-xs font-medium border-t border-edge bg-fill-1">
+            <td class="px-3 py-1">合计</td>
+            <td class="px-2 py-1 text-right tabular-nums">{{ fmt(totals.calls) }}</td>
+            <td class="px-2 py-1 text-right tabular-nums">{{ fmt(totals.prompt) }}</td>
+            <td class="px-2 py-1 text-right tabular-nums">{{ fmt(totals.completion) }}</td>
+            <td class="px-2 py-1 text-right tabular-nums">{{ fmt(totals.total) }}</td>
+            <td class="px-2 py-1 text-right tabular-nums">${{ totals.cost.toFixed(3) }}</td>
+            <td class="px-2 py-1 text-right tabular-nums">{{ fmt(totals.failures) }}</td>
           </tr>
         </tfoot>
       </table>
@@ -150,6 +164,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { Loader2 } from '@/shared/icons'
 import { getUsageSummary, type UsageCell } from '@/shared/api/usageApi'
+import AgentAvatar from './agent/AgentAvatar.vue'
 import PillToggle from './PillToggle.vue'
 
 type Dimension = 'user' | 'model'

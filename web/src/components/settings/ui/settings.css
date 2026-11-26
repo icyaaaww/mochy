@@ -19,7 +19,7 @@
 
 .ms-lead {
   margin: 0 8px 20px;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 18px;
   color: var(--ink-2);
 }
@@ -37,13 +37,13 @@
   margin: 0 8px 4px;
 }
 .ms-group-title {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
   color: var(--ink-3);
 }
 .ms-group-note {
   margin: 4px 8px 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 18px;
   color: var(--ink-2);
 }
@@ -69,6 +69,11 @@
   transition:
     background-color 150ms,
     opacity var(--motion-fade-duration) var(--motion-fade);
+}
+/* A row of one line, with no subtitle: a choice, a check, a disclosure, an add row. */
+.ms-row-single,
+.ms-action {
+  min-height: 44px;
 }
 .ms-row-link {
   cursor: pointer;
@@ -124,7 +129,7 @@ button.ms-row:active {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--text-sm);
   line-height: 20px;
   color: var(--ink);
 }
@@ -139,7 +144,7 @@ button.ms-row:active {
   gap: 6px;
   min-width: 0;
   margin-top: 1px;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 16px;
   color: var(--ink-2);
 }
@@ -155,17 +160,25 @@ button.ms-row:active {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: var(--text-sm);
   color: var(--ink-2);
+}
+/* A figure beside the switch, like a channel's balance: content read beside the name. */
+.ms-row-balance {
+  color: var(--ink-soft);
 }
 .ms-chevron {
   flex-shrink: 0;
   color: var(--ink-3);
 }
-.ms-row-dim .ms-row-title,
 .ms-row-dim .ms-avatar,
 .ms-row-dim > .agent-avatar {
   opacity: 0.5;
+}
+/* The name steps back one ink instead of fading: at 0.65 it fell under 4.5:1 on a hovered row in
+   the light field's corner. The subtitle and the switch stay as they are. */
+.ms-row-dim .ms-row-title {
+  color: var(--ink-2);
 }
 /* A row shown but not to be chosen (an ID another model holds, a model already added):
    no hover or press, and a box it is checked in dims. */
@@ -199,22 +212,8 @@ button.ms-row:active {
   }
 }
 
-/* Status: a lamp before the subtitle, and its words in the warn ink when it stops a request. */
-.ms-lamp {
-  flex-shrink: 0;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-}
-.ms-lamp-ok {
-  background: var(--lamp-ok);
-}
-.ms-lamp-off {
-  box-shadow: inset 0 0 0 1px var(--ink-3);
-}
-.ms-lamp-warn {
-  background: var(--lamp-warn);
-}
+/* Status: a lamp before the subtitle (.ms-lamp, utilities/lamp.css), and its words in the
+   warn ink when it stops a request. */
 .ms-warn {
   color: var(--warn-ink);
 }
@@ -257,27 +256,9 @@ button.ms-row:active {
   }
 }
 
-.ms-badge {
-  flex-shrink: 0;
-  padding: 0 6px;
-  border-radius: 4px;
-  font-size: var(--text-meta);
-  font-weight: 400;
-  line-height: 18px;
-  background: var(--accent-fill-1);
-  color: hsl(var(--primary));
-}
-.ms-chip {
-  flex-shrink: 0;
-  padding: 0 6px;
-  border-radius: 4px;
-  font-size: var(--text-meta);
-  line-height: 18px;
-  background: var(--fill-1);
-  color: var(--ink-2);
-}
-
-/* --- Avatars: a brand mark when one is known, else a neutral monogram -------- */
+/* --- Avatars: a brand mark when one is known, else a neutral monogram --------
+   A monogram or + tile takes a brand tile's edge, so one column of tiles has one look: the
+   0.5px line in light, none in dark. */
 .ms-avatar {
   display: grid;
   place-items: center;
@@ -290,18 +271,19 @@ button.ms-row:active {
   color: var(--ink-2);
   font-size: 13px;
   font-weight: 600;
-  box-shadow: inset 0 0 0 0.5px var(--line);
-}
-.ms-avatar img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  box-shadow: var(--brand-paper-edge);
 }
 .ms-avatar-sm {
   width: 24px;
   height: 24px;
   border-radius: 6px;
   font-size: 11px;
+}
+/* A channel detail page's head. */
+.ms-avatar-lg {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-lg);
 }
 
 /* A detail page's head: the 32px avatar drawn at 48px. A model or Agent stays the
@@ -321,6 +303,12 @@ button.ms-row:active {
   align-items: center;
   gap: 14px;
   padding: 8px 8px 4px;
+}
+/* The head names what the page is about: a block title, 16/24 at 500. */
+.ms-hero .ms-row-title {
+  font-size: var(--text-base);
+  line-height: var(--text-base--line-height);
+  font-weight: 500;
 }
 .ms-hero + .ms-group {
   margin-top: 24px;
@@ -371,7 +359,7 @@ button.ms-row:active {
   gap: 6px;
 }
 .ms-label {
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 16px;
   color: var(--ink-2);
 }
@@ -393,7 +381,7 @@ button.ms-row:active {
   min-height: 36px;
   padding: 7px 12px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: var(--text-sm);
   line-height: 20px;
   color: var(--ink);
   transition:
@@ -414,17 +402,26 @@ button.ms-row:active {
 .ms-input[aria-invalid='true'] {
   box-shadow: inset 0 0 0 1px var(--danger);
 }
+/* Forced colours drop the shadow and show every field with a 1px edge. An invalid field
+ * doubles it from inside in CanvasText: the theme keeps that apart from Canvas, which Mark
+ * need not be. It gives way to the focus ring. */
+@media (forced-colors: active) {
+  .ms-input[aria-invalid='true']:not(:focus-visible) {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
+  }
+}
 textarea.ms-input {
   resize: vertical;
   line-height: 22px;
 }
 .ms-hint {
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 18px;
   color: var(--ink-3);
 }
 .ms-error {
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 18px;
   color: var(--danger-ink);
 }
@@ -456,120 +453,32 @@ textarea.ms-input {
   }
 }
 
-/* --- Buttons ----------------------------------------------------------------- */
-.ms-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
-  font-size: var(--text-sm);
-  font-weight: 500;
-  white-space: nowrap;
-  transition:
-    background-color 150ms,
-    opacity 150ms;
-}
-.ms-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-/* A primary that cannot act yet goes quiet instead of a faded slab of ink. */
-.ms-btn-primary:disabled {
-  opacity: 1;
-  background: var(--fill-2);
-  color: var(--ink-3);
-}
-.ms-btn:focus-visible {
-  outline: 2px solid var(--mark);
-  outline-offset: 2px;
-}
-.ms-btn-primary {
-  background: hsl(var(--foreground));
-  color: hsl(var(--background));
-}
-.ms-btn-primary:not(:disabled):hover {
-  opacity: 0.85;
-}
-/* The header's add action, like 添加设备: neutral, not a filled CTA. */
-.ms-btn-quiet {
-  color: var(--ink);
-  background: var(--fill-1);
-}
-.ms-btn-quiet:not(:disabled):hover {
-  background: var(--fill-2);
-}
-.ms-btn-ghost {
-  color: var(--ink-2);
-}
-.ms-btn-ghost:hover {
-  color: var(--ink);
-  background: var(--fill-1);
-}
-.ms-btn-danger {
-  color: var(--danger-ink);
-  background: var(--danger-soft);
-}
-.ms-btn-danger:not(:disabled):hover {
-  background: color-mix(in oklch, var(--danger) 18%, transparent);
-}
-.ms-link {
-  position: relative;
-  font-size: 12px;
-  font-weight: 500;
-  color: hsl(var(--primary));
-}
-/* The text stays its size; the hit area grows round it to 28px tall, past the layout. */
-.ms-link::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: -4px;
-  right: -4px;
-  height: 100%;
-  min-height: 28px;
-  translate: 0 -50%;
-}
-.ms-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.ms-link:focus-visible {
-  outline: 2px solid var(--mark);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
+/* Buttons, links, badges, chips and lamps are app-wide recipes in src/assets/styles/utilities/. */
 
-/* A row that is one action: an add row (brand text) or a danger row. */
+/* A row that is one action, an add row in the brand text. A destructive action is a
+   button of its own (.ms-btn-danger), so it reads as one, not as a row of the list. */
 .ms-action {
-  min-height: 44px;
   justify-content: flex-start;
   gap: 8px;
-  font-size: 14px;
+  font-size: var(--text-sm);
 }
 .ms-action-add {
-  color: hsl(var(--primary));
-}
-.ms-action-danger {
-  color: var(--danger-ink);
-}
-button.ms-action-danger:hover {
-  background: var(--danger-soft);
+  color: var(--accent-ink);
 }
 
+/* After the base rules of .ms-row, the single rows and .ms-handle, which these must override. */
 @media (pointer: coarse) {
   .ms-row {
     min-height: 56px;
+  }
+  .ms-row-single,
+  .ms-action {
+    min-height: 48px;
   }
   .ms-handle {
     width: 36px;
     height: 44px;
     opacity: 0.7;
-  }
-  .ms-btn {
-    min-height: 40px;
   }
 }
 

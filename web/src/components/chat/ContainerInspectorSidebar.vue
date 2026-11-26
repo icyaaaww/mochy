@@ -57,11 +57,14 @@ const machineLabel = (env: ContainerDetail) => env.name || env.hostname || short
 const machinePlatform = (env: ContainerDetail) => [env.os, env.arch].filter(Boolean).join(' / ')
 const stateLabel = (env: ContainerDetail) =>
   isUserMachine(env) ? (env.state === 'running' ? '在线' : '离线') : env.state
-const stateColor = (state: string) => {
-  if (state === 'running') return 'bg-blue-500'
-  if (state === 'created') return 'bg-amber-400'
-  if (state === 'dead' || state === 'removing') return 'bg-red-500'
-  return 'bg-gray-400'
+// A user machine is online or offline: a static lamp, as on the devices page. A running
+// container is at work and takes the app's one run glow and breathing (tool-call.css).
+const stateLamp = (env: ContainerDetail) => {
+  if (isUserMachine(env)) return env.state === 'running' ? 'ms-lamp-ok' : 'ms-lamp-off'
+  if (env.state === 'running') return 'ms-lamp-run'
+  if (env.state === 'created') return 'ms-lamp-warn'
+  if (env.state === 'dead' || env.state === 'removing') return 'ms-lamp-err'
+  return 'ms-lamp-off'
 }
 const formatCreated = (unix: number): string =>
   unix
@@ -318,7 +321,7 @@ const refresh = () => {
               type="button"
               :class="[
                 'group w-full rounded-xl text-left transition-colors hover:bg-fill-1',
-                collapsed ? 'flex justify-center p-2' : 'p-3 pr-12',
+                collapsed ? 'flex justify-center px-2 py-2.5' : 'p-3 pr-12',
                 canBrowse(container) ? '' : 'cursor-not-allowed',
               ]"
               :title="
@@ -335,21 +338,13 @@ const refresh = () => {
             >
               <span
                 v-if="collapsed"
-                class="h-2.5 w-2.5 rounded-full"
-                :class="[
-                  stateColor(container.state),
-                  container.state === 'running' ? 'motion-safe:animate-pulse' : '',
-                ]"
+                class="ms-lamp"
+                :class="stateLamp(container)"
+                aria-hidden="true"
               />
               <template v-else>
                 <span class="flex items-center gap-2.5">
-                  <span
-                    class="h-2 w-2 flex-shrink-0 rounded-full"
-                    :class="[
-                      stateColor(container.state),
-                      container.state === 'running' ? 'motion-safe:animate-pulse' : '',
-                    ]"
-                  />
+                  <span class="ms-lamp" :class="stateLamp(container)" aria-hidden="true" />
                   <span v-if="isUserMachine(container)" class="min-w-0 flex-1">
                     <span class="flex items-center gap-2">
                       <span

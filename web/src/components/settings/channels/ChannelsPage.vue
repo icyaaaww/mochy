@@ -84,7 +84,7 @@
           <!-- What is left, beside the switch: not in the status line, which a phone cuts short. -->
           <span
             v-if="status(entry).balance"
-            class="ms-row-value tabular-nums"
+            class="ms-row-value ms-row-balance tabular-nums"
             :class="status(entry).balance?.low && 'ms-warn'"
             :title="status(entry).balance?.label"
             :aria-label="status(entry).balance?.label"
@@ -178,11 +178,9 @@
     </p>
 
     <section class="ms-group">
-      <div class="ms-rows">
-        <button type="button" class="ms-row ms-action ms-action-danger" @click="reset">
-          <RotateCcw :size="16" />重置渠道
-        </button>
-      </div>
+      <button type="button" class="ms-btn ms-btn-lg ms-btn-danger" @click="reset">
+        <RotateCcw :size="16" />重置渠道
+      </button>
       <p class="ms-group-note">删除你添加的所有渠道及其 API Key，服务端配置的渠道不受影响。</p>
     </section>
   </div>

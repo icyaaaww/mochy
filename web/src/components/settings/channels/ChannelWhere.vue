@@ -25,7 +25,7 @@
           :key="machine.id"
           type="button"
           role="radio"
-          class="ms-row !min-h-11"
+          class="ms-row ms-row-single"
           :data-machine-id="machine.id"
           :aria-checked="draft.machineId === machine.id"
           :tabindex="machine.id === machineTabStop ? 0 : -1"

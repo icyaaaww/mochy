@@ -33,8 +33,8 @@ const statusLabel = computed(
       : { done: '已完成', running: '运行中', error: '失败', waiting: '等待你回应' }[props.status])
 )
 
-// A running tick breathes; when the call ends the breath stops wherever it is. Ease
-// from that frame to the tick at rest instead of jumping there.
+// A running tick's glow breathes; when the call ends the breath stops wherever it is. Ease
+// from that frame, and from the tick's own opacity, to the tick at rest instead of jumping.
 const tick = ref<HTMLElement>()
 const media = window.matchMedia('(prefers-reduced-motion: reduce)')
 watch(
@@ -42,13 +42,12 @@ watch(
   async (now, before) => {
     const el = tick.value
     if (before !== 'running' || now === 'running' || !el || media.matches || !el.animate) return
-    const style = getComputedStyle(el)
-    const from = { transform: style.transform, opacity: style.opacity }
+    const from = getComputedStyle(el).opacity
     const glow = getComputedStyle(el, '::after').opacity
     await nextTick()
     if (tick.value !== el) return
     const timing = { duration: MOTION.fade.duration, easing: MOTION.fade.easing }
-    el.animate([from, { transform: 'none', opacity: getComputedStyle(el).opacity }], timing)
+    el.animate([{ opacity: from }, { opacity: getComputedStyle(el).opacity }], timing)
     // Where an animation cannot target a pseudo-element the glow just goes out.
     if (typeof KeyframeEffect !== 'undefined' && 'pseudoElement' in KeyframeEffect.prototype)
       el.animate([{ opacity: glow }, { opacity: 0 }], { ...timing, pseudoElement: '::after' })

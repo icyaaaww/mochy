@@ -26,34 +26,24 @@ const validItems = computed(() => props.avatars?.filter((m) => m && m.id) ?? [])
 
 const dims = {
   // the conversation list's avatar: the prototype's 32px
-  sm: { box: 'w-8 h-8', cell: 'w-[18px] h-[18px]', overlap: 2, bubble: 'w-4 h-4', agent: 'lg' },
-  md: {
-    box: 'w-6 h-6',
-    cell: 'w-[12px] h-[12px]',
-    overlap: 1.5,
-    bubble: 'w-3.5 h-3.5',
-    agent: 'md',
-  },
-  title: {
-    box: 'w-7 h-7',
-    cell: 'w-[14px] h-[14px]',
-    overlap: 1.5,
-    bubble: 'w-4 h-4',
-    agent: 'title',
-  },
+  sm: { px: 32, bubble: 'w-4 h-4', agent: 'lg' },
+  md: { px: 24, bubble: 'w-3.5 h-3.5', agent: 'md' },
+  title: { px: 28, bubble: 'w-4 h-4', agent: 'title' },
   // The assistant message label: one sender, the composer pill's 20px circle.
-  message: {
-    box: 'w-5 h-5',
-    cell: 'w-[10px] h-[10px]',
-    overlap: 1,
-    bubble: 'w-3.5 h-3.5',
-    agent: 'sm',
-  },
+  message: { px: 20, bubble: 'w-3.5 h-3.5', agent: 'sm' },
 } as const
 const dim = computed(() => dims[props.size])
 
-// The list's 18px cells hold the Agent avatar at the same 18px as a model cell. A compact cell
-// (10-14px) would make the corner mark illegible, so there an Agent shows just its model or symbol.
+// The group's geometry scales with the box (32px: 20px cells, 2px shift, 10px corners). A cell
+// is 5/8 of the box and shifts box/16 towards the centre, so the cells reach the box edge with
+// no gap and each covers the centre; the box's corners take the cells' radius, so no cell is cut.
+const cells = computed(() => validItems.value.slice(0, 4))
+const cellPx = computed(() => (dim.value.px * 5) / 8)
+const boxSize = computed(() => ({ width: `${dim.value.px}px`, height: `${dim.value.px}px` }))
+const boxStyle = computed(() => ({ ...boxSize.value, borderRadius: `${cellPx.value / 2}px` }))
+
+// The list's 20px cells hold the Agent avatar at the same 20px as a model cell. A compact cell
+// would make the corner mark illegible, so there an Agent shows just its model or symbol.
 type CellKind = 'agent' | 'image' | 'symbol'
 function cellKind(item: AvatarItem): CellKind {
   if (item.type !== 'agent') return 'image'
@@ -62,16 +52,19 @@ function cellKind(item: AvatarItem): CellKind {
 }
 const cellModelId = (item: AvatarItem) => (item.type === 'agent' ? item.modelId : item.id)
 
-function cellOverlapStyle(idx: number): Record<string, string> {
-  const d = dim.value.overlap
+function cellStyle(idx: number): Record<string, string> {
+  const d = dim.value.px / 16
+  // Two members share one centred row and close in sideways only.
+  const dy = cells.value.length === 2 ? 0 : d
   // Each icon shifts diagonally towards center; z-index ascending clockwise for pinwheel layering
   const styles: Record<number, { transform: string; zIndex: string }> = {
-    0: { transform: `translate(${d}px, ${d}px)`, zIndex: '1' },
-    1: { transform: `translate(-${d}px, ${d}px)`, zIndex: '2' },
-    2: { transform: `translate(${d}px, -${d}px)`, zIndex: '4' },
-    3: { transform: `translate(-${d}px, -${d}px)`, zIndex: '3' },
+    0: { transform: `translate(${d}px, ${dy}px)`, zIndex: '1' },
+    1: { transform: `translate(-${d}px, ${dy}px)`, zIndex: '2' },
+    2: { transform: `translate(${d}px, -${dy}px)`, zIndex: '4' },
+    3: { transform: `translate(-${d}px, -${dy}px)`, zIndex: '3' },
   }
-  return styles[idx] ?? {}
+  const size = `${cellPx.value}px`
+  return { width: size, height: size, ...styles[idx] }
 }
 </script>
 
@@ -79,10 +72,8 @@ function cellOverlapStyle(idx: number): Record<string, string> {
   <!-- Fallback: no items -->
   <div
     v-if="validItems.length === 0"
-    :class="[
-      dim.box,
-      'rounded-full bg-accent-fill-1 flex items-center justify-center text-primary',
-    ]"
+    class="rounded-full bg-accent-fill-1 flex items-center justify-center text-primary"
+    :style="boxSize"
   >
     <MessageSquare :class="dim.bubble" />
   </div>
@@ -100,15 +91,15 @@ function cellOverlapStyle(idx: number): Record<string, string> {
   <div
     v-else
     :class="[
-      dim.box,
-      'rounded-lg bg-fill-1 grid grid-cols-2 items-center justify-items-center overflow-hidden',
+      cells.length === 2 ? 'grid-rows-1' : 'grid-rows-2',
+      'bg-fill-1 grid grid-cols-2 items-center justify-items-center overflow-hidden',
     ]"
+    :style="boxStyle"
   >
     <div
-      v-for="(item, idx) in validItems.slice(0, 4)"
+      v-for="(item, idx) in cells"
       :key="idx"
       :class="[
-        dim.cell,
         'relative rounded-full flex items-center justify-center',
         cellKind(item) === 'agent'
           ? 'overflow-visible'
@@ -116,9 +107,9 @@ function cellOverlapStyle(idx: number): Record<string, string> {
             ? 'bg-fill-1 text-primary/75'
             : 'overflow-hidden bg-fill-1',
       ]"
-      :style="cellOverlapStyle(idx)"
+      :style="cellStyle(idx)"
     >
-      <AgentIcon v-if="cellKind(item) === 'agent'" :model-id="item.modelId" size="xs" />
+      <AgentIcon v-if="cellKind(item) === 'agent'" :model-id="item.modelId" size="sm" />
       <AgentSymbol v-else-if="cellKind(item) === 'symbol'" :size="10" />
       <AgentAvatar
         v-else

@@ -63,7 +63,7 @@
               :key="c.id"
               type="button"
               role="radio"
-              class="ms-row !min-h-11"
+              class="ms-row ms-row-single"
               :aria-checked="settings.model === c.id"
               :tabindex="c.id === modelTabStop ? 0 : -1"
               @click="chooseModel(c.id)"

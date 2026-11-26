@@ -29,9 +29,9 @@ defineProps<{
           :class="[
             'mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded border',
             todo.status === 'completed'
-              ? 'border-emerald-500 bg-emerald-500 text-white'
+              ? 'border-ok bg-ok text-on-ok'
               : todo.status === 'in_progress'
-                ? 'border-transparent bg-blue-500/10 text-blue-600 dark:text-blue-300'
+                ? 'border-transparent bg-run-soft text-run-ink'
                 : 'border-muted-foreground/35 text-transparent',
           ]"
           aria-hidden="true"

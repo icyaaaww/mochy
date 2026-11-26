@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 import RunTrouble from './RunTrouble.vue'
+import TroubleAttempts from './TroubleAttempts.vue'
 import type { RunTrouble as Trouble } from '@/features/chat/types'
 import type { RouteHop } from '@/features/provider/types'
 
@@ -27,11 +28,15 @@ function mountLine(t: Trouble, actionable = true) {
 }
 
 const title = (w: VueWrapper) => w.get('[data-run-trouble] > div').text()
-const actionButtons = (w: VueWrapper) =>
-  w
+// An attempt's error is a button too (a click opens it in full); the line's actions are the rest.
+const actionButtons = (w: VueWrapper) => {
+  const attempts = w.findAllComponents(TroubleAttempts).map((a) => a.element)
+  return w
     .findAll('button')
+    .filter((b) => !attempts.some((a) => a.contains(b.element)))
     .filter((b) => b.attributes('aria-expanded') === undefined || b.text().includes('指定渠道'))
     .map((b) => b.text())
+}
 
 describe('RunTrouble slow-TTFT and timeout titles', () => {
   it('renders slow-TTFT waiting notice with elapsed threshold and switch controls', async () => {
@@ -178,7 +183,7 @@ describe('RunTrouble slow-TTFT and timeout titles', () => {
     expect(toggle.attributes('aria-expanded')).toBe('false')
     // Error details stay inside the closed (inert) fold until the user expands them.
     const visibleErrors = w
-      .findAll('[data-run-trouble] span')
+      .findAll('[data-run-trouble] span, [data-run-trouble] button')
       .filter((el) => el.text().includes('上游 503') && !el.element.closest('[inert]'))
     expect(visibleErrors).toEqual([])
 

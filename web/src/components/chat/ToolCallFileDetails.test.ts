@@ -41,8 +41,8 @@ describe('ToolCallFileDetails', () => {
       ['old', '-', 'two'],
       ['new', '+', 'uno'],
     ])
-    expect(wrapper.get('[data-diff="old"]').classes()).toContain('bg-destructive/10')
-    expect(wrapper.get('[data-diff="new"]').classes()).toContain('bg-emerald-500/10')
+    expect(wrapper.get('[data-diff="old"]').classes()).toContain('bg-danger-soft')
+    expect(wrapper.get('[data-diff="new"]').classes()).toContain('bg-ok-soft')
   })
 
   it('shows every edit of a multi-edit, and only the side an edit has', () => {

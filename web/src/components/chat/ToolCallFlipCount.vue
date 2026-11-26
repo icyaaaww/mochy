@@ -108,7 +108,7 @@ watch(
 onBeforeUnmount(clearSettleTimer)
 
 const toneClass = computed(() =>
-  props.tone === 'neutral' ? '' : props.tone === 'added' ? 'text-emerald-500' : 'text-destructive'
+  props.tone === 'neutral' ? '' : props.tone === 'added' ? 'text-ok-ink' : 'text-danger-ink'
 )
 
 const digits = computed<DigitSlot[]>(() => {

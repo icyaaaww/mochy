@@ -1194,10 +1194,6 @@ watch(
   .mobile-native-back > .conversation-sheet {
     transition: none;
   }
-
-  html.no-shadow .mobile-conversation-stack > .conversation-sheet {
-    box-shadow: none;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

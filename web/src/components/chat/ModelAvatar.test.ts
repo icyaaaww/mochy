@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import type { AvatarItem } from '@/features/chat/types'
+import BrandMark from '@/shared/ui/BrandMark.vue'
 import AgentIcon from './AgentIcon.vue'
 import AgentSymbol from './AgentSymbol.vue'
 import ModelAvatar from './ModelAvatar.vue'
@@ -9,6 +10,13 @@ const agent = (id: string): AvatarItem => ({ type: 'agent', id, modelId: 'gpt-4o
 const model = (id: string): AvatarItem => ({ type: 'model', id })
 const states = (wrapper: ReturnType<typeof mount>) =>
   wrapper.findAllComponents(AgentIcon).map((icon) => icon.props('state'))
+const width = (cell: { element: Element }) => (cell.element as HTMLElement).style.width
+const style = (cell: Element | null) => (cell as HTMLElement | null)?.style
+// A cell's shift towards the box centre, from its transform, in px.
+const shift = (cell: Element | null) => {
+  const m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(style(cell)?.transform ?? '')
+  return { x: Number(m?.[1]), y: Number(m?.[2]) }
+}
 
 describe('ModelAvatar run state', () => {
   it.each(['working', 'done', 'failed'] as const)(
@@ -31,33 +39,29 @@ describe('ModelAvatar run state', () => {
     expect(states(wrapper)).toEqual(['rest', 'rest'])
   })
 
-  it('fits compact grid Agent cells into their 12px cell', () => {
+  it('fits compact grid Agent cells into their 15px cell', () => {
     const wrapper = mount(ModelAvatar, {
       props: { avatars: [agent('a'), { type: 'agent', id: 'b' }, model('m')], size: 'md' },
     })
     expect(wrapper.findAllComponents(AgentIcon)).toHaveLength(0)
     // the recognized Agent model is its logo, the unrecognized model its initial
-    expect(wrapper.findAll('img')).toHaveLength(1)
+    expect(wrapper.findAllComponents(BrandMark)).toHaveLength(1)
     expect(wrapper.findAll('.agent-initial').map((c) => c.text())).toEqual(['M'])
     expect(wrapper.findAllComponents(AgentSymbol).map((s) => s.props('size'))).toEqual([10])
-    wrapper.findAll('.grid > div').forEach((cell) => expect(cell.classes()).toContain('w-[12px]'))
+    wrapper.findAll('.grid > div').forEach((cell) => expect(width(cell)).toBe('15px'))
   })
 
-  // The title avatar is 28px; the compact sidebar keeps its 24px avatar and 12px cells; the
-  // message sender is the composer pill's 20px circle.
+  // The title avatar is 28px; the compact sidebar keeps its 24px avatar; the message sender is
+  // the composer pill's 20px circle. A group's cells are 5/8 of its box.
   it.each([
-    ['md', 'w-6', 'w-[12px]', 'md'],
-    ['title', 'w-7', 'w-[14px]', 'title'],
-    ['message', 'w-5', 'w-[10px]', 'sm'],
+    ['md', '24px', '15px', 'md'],
+    ['title', '28px', '17.5px', 'title'],
+    ['message', '20px', '12.5px', 'sm'],
   ] as const)('sizes the %s avatar in every form', (size, box, cell, agentSize) => {
     const grid = mount(ModelAvatar, { props: { avatars: [model('a'), model('b')], size } })
-    expect(grid.find('div').classes()).toContain(box)
-    grid.findAll('.grid > div').forEach((c) => expect(c.classes()).toContain(cell))
-    expect(
-      mount(ModelAvatar, { props: { avatars: [], size } })
-        .find('div')
-        .classes()
-    ).toContain(box)
+    expect(width(grid.find('div'))).toBe(box)
+    grid.findAll('.grid > div').forEach((c) => expect(width(c)).toBe(cell))
+    expect(width(mount(ModelAvatar, { props: { avatars: [], size } }).find('div'))).toBe(box)
     // A bare model and an Agent are one circle: same component, same size.
     for (const single of [agent('a'), model('a')])
       expect(
@@ -76,13 +80,19 @@ describe('ModelAvatar run state', () => {
     expect(marked.props()).toMatchObject({ modelId: 'gpt-4o', mark: true })
   })
 
-  it('draws no border on any model image', () => {
-    for (const avatars of [[model('a')], [model('a'), model('b')], [agent('a'), model('b')]]) {
+  // A circle's logo sits on its paper with no edge, alone or in a group.
+  it('draws no border on any model logo', () => {
+    const logos = [model('gpt-4o')]
+    for (const avatars of [logos, [...logos, model('claude')], [agent('a'), ...logos]]) {
       const wrapper = mount(ModelAvatar, { props: { avatars } })
-      wrapper.findAll('img').forEach((img) => {
-        let el: Element | null = img.element
+      const marks = wrapper.findAllComponents(BrandMark)
+      expect(marks.length).toBeGreaterThan(0)
+      marks.forEach((mark) => {
+        expect(mark.props('context')).toBe('avatar')
+        expect((mark.element as SVGElement).style.boxShadow).toBe('')
+        let el: Element | null = mark.element
         while (el && el !== wrapper.element.parentElement) {
-          expect(el.className).not.toMatch(/(^|\s)border(\s|-)/)
+          expect(el.getAttribute('class') ?? '').not.toMatch(/(^|\s)border(\s|-)/)
           el = el.parentElement
         }
       })
@@ -94,9 +104,9 @@ describe('ModelAvatar run state', () => {
     const icons = wrapper.findAllComponents(AgentIcon)
     expect(icons).toHaveLength(1)
     expect(icons[0]!.find('.agent-mark').exists()).toBe(true)
-    // the Agent cell is no larger than the 18px model cell beside it
-    expect(icons[0]!.props('size')).toBe('xs')
-    wrapper.findAll('.grid > div').forEach((c) => expect(c.classes()).toContain('w-[18px]'))
+    // the Agent cell is no larger than the 20px model cell beside it: the 20px Agent avatar
+    expect(icons[0]!.props('size')).toBe('sm')
+    wrapper.findAll('.grid > div').forEach((c) => expect(width(c)).toBe('20px'))
   })
 
   it('shows no Agent symbol on a plain model or an empty avatar', () => {
@@ -107,13 +117,48 @@ describe('ModelAvatar run state', () => {
     }
   })
 
+  // A group closes into its box: the outer cells reach the box edge, every cell covers the box
+  // centre, and the box's corners are the corner cells' own curve.
+  it.each([
+    ['sm', 32],
+    ['md', 24],
+    ['title', 28],
+    ['message', 20],
+  ] as const)('closes the %s group into its box with no gap, hole or cut corner', (size, box) => {
+    const four = mount(ModelAvatar, {
+      props: { avatars: [model('a'), model('b'), model('c'), model('d')], size },
+    }).find('div')
+    expect(four.classes()).toContain('grid-rows-2')
+    const grid = four.element as HTMLElement
+    expect(grid.children).toHaveLength(4)
+    const first = grid.firstElementChild
+    const last = grid.lastElementChild
+    const cell = parseFloat(style(first)?.width ?? '')
+    // each cell sits centred in its quarter of the box, then shifts towards the centre
+    expect(box / 4 - cell / 2 + shift(first).x).toBeCloseTo(0)
+    expect(box / 4 - cell / 2 + shift(first).y).toBeCloseTo(0)
+    expect((3 * box) / 4 + cell / 2 + shift(last).x).toBeCloseTo(box)
+    expect((3 * box) / 4 + cell / 2 + shift(last).y).toBeCloseTo(box)
+    expect(Math.SQRT2 * Math.abs(box / 2 - (box / 4 + shift(first).x))).toBeLessThan(cell / 2)
+    expect(grid.style.borderRadius).toBe(`${cell / 2}px`)
+  })
+
+  it('centres a two-member group in one row, closing in sideways only', () => {
+    const two = mount(ModelAvatar, { props: { avatars: [model('a'), model('b')] } }).find('div')
+    expect(two.classes()).toContain('grid-rows-1')
+    expect([...two.element.children].map(shift)).toEqual([
+      { x: 2, y: 0 },
+      { x: -2, y: 0 },
+    ])
+  })
+
   it('gives an unrecognized model in a grid cell its initial, not a broken image', () => {
     const wrapper = mount(ModelAvatar, {
       props: { avatars: [model('gpt-4o'), model('mistral-large')], size: 'md' },
     })
     const cells = wrapper.findAll('.grid > div')
-    expect(cells[0]!.find('img').exists()).toBe(true)
-    expect(cells[1]!.find('img').exists()).toBe(false)
+    expect(cells[0]!.findComponent(BrandMark).exists()).toBe(true)
+    expect(cells[1]!.findComponent(BrandMark).exists()).toBe(false)
     expect(cells[1]!.get('.agent-initial').text()).toBe('M')
   })
 })

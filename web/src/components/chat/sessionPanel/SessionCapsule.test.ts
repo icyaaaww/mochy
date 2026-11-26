@@ -35,7 +35,7 @@ describe('SessionCapsule: the header says what the session holds', () => {
 
   it('shows a mounted, online computer and how many things run', async () => {
     const w = await render()
-    expect(capsule(w).find('.bg-lamp-ok').exists()).toBe(true)
+    expect(capsule(w).find('.ms-lamp-ok').exists()).toBe(true)
     expect(capsule(w).find('.running').text()).toBe('3')
     expect(capsule(w).attributes('aria-label')).toBe('会话面板，已挂载 MacBook Pro，3 个运行中')
   })
@@ -43,7 +43,7 @@ describe('SessionCapsule: the header says what the session holds', () => {
   it('marks a mounted computer that went offline', async () => {
     api.fetchMachines.mockResolvedValue([machine({ online: false })])
     const w = await render()
-    expect(capsule(w).find('.border-ink-3').exists()).toBe(true)
+    expect(capsule(w).find('.ms-lamp-off').exists()).toBe(true)
     expect(capsule(w).attributes('aria-label')).toContain('已挂载 MacBook Pro（离线）')
   })
 

@@ -36,6 +36,7 @@ vi.mock('@/shared/api/base', async (importOriginal) => ({
 }))
 
 import DevicesView from './DevicesView.vue'
+import DeviceOsTag from './DeviceOsTag.vue'
 
 const machine = (overrides: Partial<UserMachine> = {}): UserMachine => ({
   id: 'm-1',
@@ -114,7 +115,7 @@ describe('DevicesView', () => {
     expect(host.text()).toContain('studio')
     expect(host.text()).toContain('本机')
     expect(host.text()).toContain('在线')
-    expect(host.text()).toContain('macOS / arm64')
+    expect(host.text()).toContain('macOS · arm64')
     expect(host.findAll('button')).toHaveLength(0)
     expect(button(wrapper, '添加设备')).toBeUndefined()
     expect(wrapper.find('[data-testid="devices-empty"]').exists()).toBe(false)
@@ -185,9 +186,12 @@ describe('DevicesView', () => {
     const rows = wrapper.findAll('li')
     expect(rows).toHaveLength(2)
     expect(rows[0]?.text()).toContain('Laptop')
-    expect(rows[0]?.text()).toContain('macOS / arm64')
+    expect(rows[0]?.text()).toContain('macOS · arm64')
     expect(rows[0]?.text()).toContain('在线')
-    expect(rows[1]?.text()).toContain('Windows / amd64')
+    // The system tag is drawn from each device's own os and arch fields.
+    expect(rows[0]?.findComponent(DeviceOsTag).props()).toEqual({ os: 'darwin', arch: 'arm64' })
+    expect(rows[1]?.findComponent(DeviceOsTag).props()).toEqual({ os: 'windows', arch: 'amd64' })
+    expect(rows[1]?.text()).toContain('Windows · amd64')
     expect(rows[1]?.text()).toContain('nas')
     expect(rows[1]?.text()).toContain('离线')
     expect(rows[1]?.text()).toContain('5 分钟前')
@@ -286,7 +290,7 @@ describe('DevicesView', () => {
     await flushPromises()
     expect(api.fetchPairPreview).toHaveBeenCalledWith('ABCD-EFGH')
     expect(wrapper.text()).toContain('studio.local')
-    expect(wrapper.text()).toContain('Linux / amd64')
+    expect(wrapper.text()).toContain('Linux · amd64')
     expect(wrapper.text()).toContain('SHA256:xyz')
     expect(wrapper.find('[data-testid="pair-link-warning"]').exists()).toBe(false)
 

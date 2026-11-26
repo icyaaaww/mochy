@@ -103,7 +103,7 @@ function showPreview() {
           </div>
           <div
             :ref="setPreviewBodyRef"
-            class="overflow-auto rounded-sm bg-background/80 py-1"
+            class="overflow-auto tool-code-well py-1"
             :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
           >
             <ToolCallFileLines :lines="write.lines" />
@@ -165,7 +165,7 @@ function showPreview() {
           </span>
           <span
             :ref="setPreviewBodyRef"
-            class="block overflow-auto rounded-sm bg-background/80 py-1"
+            class="block overflow-auto tool-code-well py-1"
             :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
           >
             <ToolCallFileLines :lines="write.lines" />

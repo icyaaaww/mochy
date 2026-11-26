@@ -17,7 +17,7 @@
         <button
           type="button"
           class="ms-btn"
-          :class="request.danger ? 'ms-btn-danger' : 'ms-btn-primary'"
+          :class="request.danger ? 'ms-btn-danger-solid' : 'ms-btn-primary'"
           @click="answer(true)"
         >
           {{ request.confirm }}

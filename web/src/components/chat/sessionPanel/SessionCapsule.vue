@@ -41,14 +41,14 @@ const label = computed(() =>
     <template v-if="mounted">
       <Laptop :size="16" aria-hidden="true" />
       <span
-        class="lamp"
-        :class="mounted.online ? 'bg-lamp-ok' : 'border border-ink-3'"
+        class="ms-lamp"
+        :class="mounted.online ? 'ms-lamp-ok' : 'ms-lamp-off'"
         aria-hidden="true"
       />
     </template>
     <span v-if="mounted && running" class="divider" aria-hidden="true" />
     <span v-if="running" class="running" aria-hidden="true"
-      ><span class="lamp bg-lamp-run" />{{ running }}</span
+      ><span class="ms-lamp ms-lamp-run" />{{ running }}</span
     >
     <PanelRight v-if="!mounted && !running" :size="20" aria-hidden="true" />
   </button>
@@ -80,19 +80,13 @@ const label = computed(() =>
   background: var(--fill-1);
 }
 .session-capsule.is-open {
-  color: hsl(var(--primary));
+  color: var(--accent-ink);
   background: var(--accent-fill-1);
-}
-.lamp {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
 }
 .divider {
   width: 1px;
   height: 14px;
-  background: hsl(var(--border));
+  background: var(--line);
 }
 .running {
   display: flex;

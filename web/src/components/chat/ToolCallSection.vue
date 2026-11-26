@@ -15,11 +15,12 @@ const entries = computed(() => {
 </script>
 
 <template>
-  <div class="rounded-lg border border-edge bg-card/60 overflow-hidden">
+  <!-- No card of its own: the 1px border stays, transparent, so the section keeps its box. -->
+  <div class="border border-transparent overflow-hidden">
     <div class="px-3 pt-0.75 pb-0.5">
       <span class="text-meta font-medium uppercase tracking-wider text-ink-3">{{ label }}</span>
     </div>
-    <div class="mx-3 mb-2.5 rounded-md bg-fill-1 px-3 py-2">
+    <div class="tool-code-well mx-3 mb-2.5 px-3 py-2">
       <template v-if="entries">
         <template v-for="([key, val], idx) in entries" :key="key">
           <div

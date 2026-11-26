@@ -198,6 +198,12 @@ onBeforeUnmount(() => {
   height: 14px;
   flex: none;
   overflow: visible;
-  filter: drop-shadow(0 0 1.5px var(--tool-status-running-glow));
+  filter: drop-shadow(0 0 1.5px var(--lamp-run-glow));
+}
+/* Forced colours keep a filter's colour: drop the run glow so it does not tint the icon there. */
+@media (forced-colors: active) {
+  .background-layers-icon {
+    filter: none;
+  }
 }
 </style>

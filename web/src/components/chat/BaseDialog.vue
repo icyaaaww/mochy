@@ -20,7 +20,7 @@
             :aria-label="label"
             tabindex="-1"
             :class="[
-              'workspace-popover relative w-full overflow-hidden flex flex-col rounded-t-xl md:rounded-xl outline-none',
+              'dialog-panel workspace-popover relative w-full overflow-hidden flex flex-col rounded-t-xl md:rounded-xl outline-none',
               maxWidth,
               containerClass,
             ]"
@@ -145,6 +145,10 @@ const trapTab = (e: KeyboardEvent) => {
 }
 
 @media (max-width: 767.98px) {
+  /* The bottom sheet's content stays clear of the home indicator. */
+  .dialog-panel {
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
   .dialog-content-enter-active,
   .dialog-content-leave-active {
     transition: all 0.35s cubic-bezier(0.19, 1, 0.22, 1);

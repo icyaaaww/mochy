@@ -137,7 +137,7 @@ onBeforeUnmount(() => {
             <span
               v-if="note(h)"
               class="shrink-0 text-label-sm"
-              :class="note(h) === '刚失败' ? 'text-danger-ink/80' : 'text-ink-2'"
+              :class="note(h) === '刚失败' ? 'text-danger-ink' : 'text-ink-2'"
               >{{ note(h) }}</span
             >
           </button>

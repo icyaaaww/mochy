@@ -40,9 +40,9 @@
 
     <template v-if="step === 0">
       <div v-if="preset" class="ms-hero">
-        <ChannelAvatar :name="preset.name" :preset-id="preset.id" class="!w-10 !h-10 !rounded-lg" />
+        <ChannelAvatar :name="preset.name" :preset-id="preset.id" size="lg" />
         <div class="min-w-0 flex-1">
-          <div class="ms-row-title !text-base !font-medium">
+          <div class="ms-row-title">
             <span>{{ preset.name }}</span>
           </div>
           <p class="ms-hint truncate">{{ hostName(preset.baseUrl) }}</p>
@@ -530,7 +530,7 @@ const create = async () => {
   width: 24px;
   height: 24px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   background: var(--fill-2);
@@ -557,12 +557,12 @@ const create = async () => {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 18px;
   color: var(--ink-2);
 }
 .ms-probe[data-tone='ok'] > svg {
-  color: var(--lamp-ok);
+  color: var(--ok-ink);
 }
 .ms-probe[data-tone='warn'] {
   color: var(--warn-ink);

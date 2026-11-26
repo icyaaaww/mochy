@@ -12,6 +12,10 @@ import {
   paletteCss,
   presetById,
   themeColor,
+  TINT_ALPHA,
+  USER_BUBBLE,
+  type AccentPreset,
+  type AccentPresetId,
   type Scheme,
 } from './palette'
 
@@ -66,8 +70,174 @@ const ratio = (a: string, b: string) => {
   const [x, y] = [tripletLuminance(a), tripletLuminance(b)]
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
 }
+// An oklch() token as linear sRGB, unclamped: a channel below 0 or above 1 is out of gamut.
+function linearRgb(token: string): Rgb {
+  const [L = 0, C = 0, H = 0] = token.match(/[\d.]+/g)?.map(Number) ?? []
+  const A = C * Math.cos((H * Math.PI) / 180)
+  const B = C * Math.sin((H * Math.PI) / 180)
+  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3
+  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3
+  const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3
+  return [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ]
+}
+// An oklch() token as gamma sRGB (Ottosson), independent of the engine.
+function oklchRgb(token: string): { rgb: Rgb; a: number } {
+  const a = token.match(/[\d.]+/g)?.map(Number)[3] ?? 1
+  const encode = (x: number) => {
+    const c = Math.min(1, Math.max(0, x))
+    return c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055
+  }
+  return { rgb: linearRgb(token).map(encode) as Rgb, a }
+}
+// any token, oklch() or rgb(), laid over an opaque backdrop
+const layOver = (token: string, back: Rgb): Rgb => {
+  if (token.startsWith('rgb(')) return over(token, back)
+  const { rgb, a } = oklchRgb(token)
+  const mix = (c: number, x: number) => c * a + x * (1 - a)
+  return [mix(rgb[0], back[0]), mix(rgb[1], back[1]), mix(rgb[2], back[2])]
+}
+const contrastRgb = (a: Rgb, b: Rgb) => {
+  const [x, y] = [luminance(a), luminance(b)]
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
+}
+// OKLab of a gamma sRGB color: [L, a, b]
+function oklab(rgb: Rgb): Rgb {
+  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+  const [r, g, b] = rgb.map(lin) as Rgb
+  const l = Math.cbrt(0.4122214708 * r + 0.5363015887 * g + 0.0514459929 * b)
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ]
+}
+const lightness = (rgb: Rgb) => oklab(rgb)[0]
+function hslHue([r, g, b]: Rgb): number {
+  const max = Math.max(r, g, b)
+  const d = max - Math.min(r, g, b)
+  if (d < 1e-6) return 0
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4
+  return (h * 60 + 360) % 360
+}
+const hex = (rgb: Rgb) =>
+  '#' +
+  rgb
+    .map((x) =>
+      Math.round(x * 255)
+        .toString(16)
+        .padStart(2, '0')
+    )
+    .join('')
+
+// One theme's tokens by name; a missing token fails loudly instead of reading as black.
+function tokens(preset: AccentPreset, scheme: Scheme) {
+  const t = derivePalette(preset, scheme)
+  return (key: string): string => {
+    const value = t[key]
+    if (value === undefined) throw new Error(`${preset.id} ${scheme} has no ${key}`)
+    return value
+  }
+}
+// The surfaces a theme paints on: the canvas, the glass pane over it at its centre and at both
+// corners of the window light, the card, the popover and the field.
+function surfaces(tk: (key: string) => string) {
+  const canvas = oklchRgb(tk('--canvas')).rgb
+  const pane = layOver(tk('--plate'), canvas)
+  return {
+    canvas,
+    pane,
+    paneLit: layOver(tk('--plate'), layOver(tk('--light-key'), canvas)),
+    paneShaded: layOver(tk('--plate'), layOver(tk('--light-shade'), canvas)),
+    card: oklchRgb(tk('--surface')).rgb,
+    popover: oklchRgb(tk('--raised-solid')).rgb,
+    field: layOver(tk('--field'), pane),
+  }
+}
+// The status paints live in design-tokens.css, apart from the hue, so one set serves every
+// preset; the dark block cascades over the light one.
+const TOKENS_CSS = readFileSync(
+  fileURLToPath(new URL('../../assets/styles/tokens/design-tokens.css', import.meta.url)),
+  'utf8'
+).replace(/\/\*[\s\S]*?\*\//g, '')
+function statusTokens(scheme: Scheme): Record<string, string> {
+  const declarations = (selector: string) => {
+    const start = TOKENS_CSS.indexOf(`${selector} {`)
+    if (start < 0) throw new Error(`design-tokens.css has no "${selector}" block`)
+    const body = TOKENS_CSS.slice(start, TOKENS_CSS.indexOf('}', start))
+    return Object.fromEntries(
+      [...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2]])
+    )
+  }
+  const light = declarations(':root,\n.chat-share-theme-light')
+  return scheme === 'dark' ? { ...light, ...declarations('.dark,\n.chat-share-theme-dark') } : light
+}
+
+// Every token the palette emitted before the glass pane; none may disappear.
+const LEGACY_TOKENS = [
+  '--accent-color',
+  '--accent-hover',
+  '--on-accent',
+  '--mark',
+  '--accent-ink',
+  '--accent-fill-1',
+  '--accent-fill-2',
+  '--tint-bubble',
+  '--tint-nav',
+  '--canvas',
+  '--plate',
+  '--plate-solid',
+  '--raised',
+  '--raised-solid',
+  '--field',
+  '--track',
+  '--thumb',
+  '--thumb-hover',
+  '--fill-1',
+  '--fill-2',
+  '--line',
+  '--line-strong',
+  '--edge',
+  '--ink',
+  '--ink-soft',
+  '--ink-2',
+  '--ink-3',
+  '--tag-bg',
+  '--tag-fg',
+  '--light-key',
+  '--light-shade',
+  '--elev-1',
+  '--elev-2',
+  '--elev-0',
+  '--elev-bubble',
+  '--elev-peek',
+  '--elev-well',
+  '--elev-contact',
+  '--rim-light',
+  '--rim-in',
+  '--rim-shade',
+  '--rim-far',
+  ...LEGACY_ROLES,
+  '--thinking',
+  '--thinking-ink',
+  '--thinking-ultra-from',
+  '--thinking-ultra-mid',
+  '--thinking-ultra-to',
+  '--thinking-ultra-ink',
+]
 
 describe('palette', () => {
+  it('keeps every token the previous palette emitted', () => {
+    const keys = Object.keys(derivePalette(presetById(DEFAULT_ACCENT), 'light'))
+    expect(LEGACY_TOKENS).toHaveLength(67)
+    for (const key of LEGACY_TOKENS) expect(keys, key).toContain(key)
+  })
+
   it('derives the same token set for every preset and scheme', () => {
     const keys = Object.keys(derivePalette(presetById(DEFAULT_ACCENT), 'light')).sort()
     for (const preset of ACCENT_PRESETS) {
@@ -99,19 +269,20 @@ describe('palette', () => {
     }
   })
 
-  it('sinks the selector track toward the card and floats its glass thumb inside it', () => {
+  it('sinks the selector track toward the card and seats the solid thumb above it', () => {
     for (const preset of ACCENT_PRESETS) {
       for (const scheme of SCHEMES) {
         const t = derivePalette(preset, scheme) as Record<string, string>
+        const tag = `${preset.id} ${scheme}`
         const composer = tripletRgb(t['--card']!)
         // the track's own color is the card it falls toward
         const card = over(t['--track']!.replace(/ \/ [\d.]+\)$/, ')'), composer)
         const track = over(t['--track']!, composer)
-        const thumb = over(t['--thumb']!, track)
-        const hover = over(t['--thumb-hover']!, track)
-        const order = [card, track, thumb, hover, composer].map(luminance)
-        expect(order, `${preset.id} ${scheme}`).toEqual([...order].sort((a, b) => a - b))
-        expect(new Set(order).size, `${preset.id} ${scheme}`).toBe(order.length)
+        // the thumb is the opaque raised surface, the composer's own level
+        const thumb = oklchRgb(t['--raised-solid']!).rgb
+        expect(luminance(card), tag).toBeLessThan(luminance(track))
+        expect(luminance(track), tag).toBeLessThan(luminance(composer))
+        expect(luminance(thumb), tag).toBeGreaterThan(luminance(track))
       }
     }
   })
@@ -147,7 +318,7 @@ describe('palette', () => {
     }
   })
 
-  it('keeps the text inks apart and the quietest above 3:1', () => {
+  it('keeps the text inks apart', () => {
     for (const scheme of SCHEMES)
       for (const preset of ACCENT_PRESETS) {
         const t = derivePalette(preset, scheme)
@@ -169,21 +340,188 @@ describe('palette', () => {
           Math.abs(L('--ink-soft') - L('--ink-2')),
           `${tag} ink-soft/ink-2`
         ).toBeGreaterThanOrEqual(0.05 - 1e-9)
-        // ink-3 holds 3:1 on the card and popover.
-        const ink3 = oklchLuminance(t['--ink-3'] ?? '')
-        for (const surface of ['--card', '--popover']) {
-          const y = tripletLuminance(t[surface] ?? '')
-          expect(
-            (Math.max(ink3, y) + 0.05) / (Math.min(ink3, y) + 0.05),
-            `${tag} ink-3 on ${surface}`
-          ).toBeGreaterThanOrEqual(3)
+      }
+  })
+
+  it('keeps every ink readable (4.5:1) on every surface, the glass at both corners included', () => {
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const tk = tokens(preset, scheme)
+        const ink = (key: string) => oklchRgb(tk(key)).rgb
+        for (const [name, back] of Object.entries(surfaces(tk))) {
+          const tag = `${preset.id} ${scheme} on ${name}`
+          expect(contrastRgb(ink('--ink'), back), `${tag} ink`).toBeGreaterThanOrEqual(11.4)
+          expect(contrastRgb(ink('--ink-2'), back), `${tag} ink-2`).toBeGreaterThanOrEqual(6)
+          expect(contrastRgb(ink('--ink-3'), back), `${tag} ink-3`).toBeGreaterThanOrEqual(4.5)
+          expect(contrastRgb(ink('--accent-ink'), back), `${tag} accent`).toBeGreaterThanOrEqual(
+            4.5
+          )
         }
       }
   })
 
+  it('keeps every status ink readable (4.5:1) on every surface and on its own soft fill', () => {
+    // a soft fill marks a pill or a row on the glass, a card or a popover
+    const softBacks = ['pane', 'paneLit', 'paneShaded', 'card', 'popover'] as const
+    for (const scheme of SCHEMES) {
+      const status = statusTokens(scheme)
+      for (const preset of ACCENT_PRESETS) {
+        const backs = surfaces(tokens(preset, scheme))
+        for (const name of ['ok', 'run', 'warn', 'danger']) {
+          const tag = `${preset.id} ${scheme} ${name}`
+          const ink = status[`--${name}-ink`] ?? ''
+          const soft = status[`--${name}-soft`] ?? ''
+          // a literal each, so a var() can never read as black and pass on a light surface
+          expect(ink, `${tag} ink`).toMatch(/^oklch\([\d.]+ [\d.]+ [\d.]+\)$/)
+          expect(soft, `${tag} soft`).toMatch(/^oklch\([\d.]+ [\d.]+ [\d.]+ \/ [\d.]+\)$/)
+          const inkRgb = oklchRgb(ink).rgb
+          for (const [surface, back] of Object.entries(backs))
+            expect(contrastRgb(inkRgb, back), `${tag} on ${surface}`).toBeGreaterThanOrEqual(4.5)
+          for (const surface of softBacks)
+            expect(
+              contrastRgb(inkRgb, layOver(soft, backs[surface])),
+              `${tag} on its soft over ${surface}`
+            ).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    }
+  })
+
+  it('gives quiet text ink-2 (5.5:1) on hovered and selected rows and inside bubbles', () => {
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const tk = tokens(preset, scheme)
+        const { canvas, pane } = surfaces(tk)
+        const reply = layOver(tk('--bubble-assistant'), pane)
+        const backs = {
+          hoverOnCanvas: layOver(tk('--fill-1'), canvas),
+          selectedOnCanvas: layOver(tk('--fill-2'), canvas),
+          selectedOnPane: layOver(tk('--fill-2'), pane),
+          reply,
+          codeInReply: layOver(tk('--surface-code'), reply),
+          userOnPane: layOver(tk('--bubble-user'), pane),
+          userOnCanvas: layOver(tk('--bubble-user'), canvas),
+        }
+        const ink2 = oklchRgb(tk('--ink-2')).rgb
+        for (const [name, back] of Object.entries(backs))
+          expect(contrastRgb(ink2, back), `${preset.id} ${scheme} ${name}`).toBeGreaterThanOrEqual(
+            5.5
+          )
+      }
+  })
+
+  it('draws a selected row clearly stronger than a hovered one', () => {
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const tk = tokens(preset, scheme)
+        // light rows darken the surface, dark rows lighten it
+        const step = scheme === 'light' ? -1 : 1
+        for (const [name, back] of Object.entries(surfaces(tk)).filter(([n]) =>
+          ['canvas', 'pane'].includes(n)
+        )) {
+          const hover = lightness(layOver(tk('--fill-1'), back))
+          const selected = lightness(layOver(tk('--fill-2'), back))
+          expect(
+            step * (selected - hover),
+            `${preset.id} ${scheme} ${name}`
+          ).toBeGreaterThanOrEqual(0.015)
+        }
+        expect(tk('--selected-surface')).toBe('var(--fill-2)')
+      }
+  })
+
+  it('tints the user bubble with the accent itself, hue kept', () => {
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const tk = tokens(preset, scheme)
+        const bubble = layOver(tk('--bubble-user'), surfaces(tk).pane)
+        const tag = `${preset.id} ${scheme}`
+        expect(tk('--tint-bubble'), tag).toBe(tk('--bubble-user'))
+        if (preset.neutral) {
+          expect(tk('--bubble-user'), tag).toMatch(/^oklch\([\d.]+ 0\.0000 0 /)
+        } else {
+          const drift = Math.abs(hslHue(bubble) - hslHue(oklchRgb(tk('--accent-color')).rgb))
+          expect(Math.min(drift, 360 - drift), tag).toBeLessThanOrEqual(0.5)
+        }
+      }
+    const onPane = (id: AccentPresetId, scheme: Scheme) => {
+      const tk = tokens(presetById(id), scheme)
+      return hex(layOver(tk('--bubble-user'), surfaces(tk).pane))
+    }
+    expect(onPane('violet', 'light')).toBe('#e7e4f8')
+    expect(onPane('violet', 'dark')).toBe('#26253a')
+    expect(onPane('champagne', 'light')).toBe('#eee5dd')
+    expect(onPane('champagne', 'dark')).toBe('#312519')
+    expect(onPane('graphite', 'light')).toBe('#e7e7e7')
+    expect(onPane('graphite', 'dark')).toBe('#282828')
+  })
+
+  it('sinks the selector track as a hueless groove lit from the top-left', () => {
+    expect(derivePalette(presetById(DEFAULT_ACCENT), 'light')['--elev-well']).toBe(
+      'inset 0.5px 1px 3px oklch(0 0 0 / 0.14), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.88), inset 0 0 0 0.5px var(--line)'
+    )
+    expect(derivePalette(presetById(DEFAULT_ACCENT), 'dark')['--elev-well']).toBe(
+      'inset 0.5px 1px 3px oklch(0 0 0 / 0.55), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.10), inset 0 0 0 0.5px var(--line-strong)'
+    )
+  })
+
+  it('casts every shadow without hue and without a hairline ring', () => {
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const shadows = Object.entries(derivePalette(preset, scheme)).filter(([key]) =>
+          key.startsWith('--elev-')
+        )
+        for (const [key, shadow] of shadows) {
+          const tag = `${preset.id} ${scheme} ${key}`
+          // a ring is a shadow with no offset and no blur; only the sunk groove keeps one
+          if (key !== '--elev-well') expect(shadow, tag).not.toMatch(/\b0 0 0 [\d.]+px/)
+          for (const [, chroma] of shadow.matchAll(/oklch\([\d.]+ ([\d.]+)/g))
+            expect(Number(chroma), tag).toBe(0)
+        }
+      }
+  })
+
+  it('lifts the glass off the canvas, and its opaque fallback matches the glass', () => {
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const tk = tokens(preset, scheme)
+        const { canvas, pane, card } = surfaces(tk)
+        const tag = `${preset.id} ${scheme}`
+        const solid = lightness(oklchRgb(tk('--plate-solid')).rgb)
+        expect(Math.abs(solid - lightness(pane)), tag).toBeLessThanOrEqual(0.002)
+        if (scheme === 'light') {
+          expect(lightness(pane) - lightness(canvas), tag).toBeGreaterThanOrEqual(0.025)
+        } else {
+          // dark has no outlines: each tier stands 0.04 above the one below it
+          const raised = layOver(tk('--raised'), pane)
+          expect(lightness(pane) - lightness(canvas), tag).toBeGreaterThanOrEqual(0.04 - 1e-4)
+          expect(lightness(card) - lightness(pane), tag).toBeGreaterThanOrEqual(0.04 - 1e-4)
+          expect(lightness(raised) - lightness(card), tag).toBeGreaterThanOrEqual(0.04 - 1e-4)
+        }
+      }
+  })
+
+  it('caps the accent chroma so no preset is louder than another', () => {
+    for (const preset of ACCENT_PRESETS) {
+      const C = (scheme: Scheme) =>
+        Number(/oklch\([\d.]+ ([\d.]+)/.exec(tokens(preset, scheme)('--accent-color'))?.[1])
+      expect(C('light'), preset.id).toBeLessThanOrEqual(0.142)
+      expect(C('dark'), preset.id).toBeLessThanOrEqual(0.1)
+    }
+  })
+
   it('keeps graphite free of any hue', () => {
     const t = derivePalette(presetById('graphite'), 'light')
-    for (const key of ['--accent-color', '--canvas', '--fill-1', '--line', '--ink']) {
+    for (const key of [
+      '--accent-color',
+      '--canvas',
+      '--fill-1',
+      '--line',
+      '--ink',
+      '--bubble-user',
+      '--light-ambient',
+      '--light-shade',
+    ]) {
       expect(t[key], key).toMatch(/^oklch\([\d.]+ 0\.0000 /)
     }
   })
@@ -208,7 +546,8 @@ describe('palette', () => {
       expect(themeColor(preset, 'light')).toMatch(/^#[0-9a-f]{6}$/)
       expect(themeColor(preset, 'dark')).toMatch(/^#[0-9a-f]{6}$/)
     }
-    expect(themeColor(presetById('violet'), 'dark')).toBe('#0d0d0f')
+    expect(themeColor(presetById('violet'), 'light')).toBe('#ededf1')
+    expect(themeColor(presetById('violet'), 'dark')).toBe('#0d0d0e')
   })
 
   it('validates stored preset ids and falls back to the default', () => {
@@ -216,5 +555,121 @@ describe('palette', () => {
     expect(isAccentPresetId('neon')).toBe(false)
     expect(isAccentPresetId('')).toBe(false)
     expect(presetById('neon' as never).id).toBe(DEFAULT_ACCENT)
+  })
+})
+
+describe('palette on the lit glass', () => {
+  // OKLCH chroma of a gamma sRGB color
+  const chroma = (rgb: Rgb) => Math.hypot(oklab(rgb)[1], oklab(rgb)[2])
+  // luma of a gamma sRGB color in 8-bit code values, the steps a screen draws across the glass
+  const luma8 = ([r, g, b]: Rgb) => (0.2126 * r + 0.7152 * g + 0.0722 * b) * 255
+
+  it('keeps the user bubble inside the sRGB gamut', () => {
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const bubble = tokens(preset, scheme)('--bubble-user')
+        const tag = `${preset.id} ${scheme} ${bubble}`
+        for (const channel of linearRgb(bubble)) {
+          expect(channel, tag).toBeGreaterThanOrEqual(-1e-3)
+          expect(channel, tag).toBeLessThanOrEqual(1 + 1e-3)
+        }
+      }
+  })
+
+  it('solves the user bubble as k·A + b at its lightness and lays it at TINT_ALPHA, neither step clipped', () => {
+    const clamp01 = (x: number) => Math.min(1, Math.max(0, x))
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const tk = tokens(preset, scheme)
+        const { k, L } = USER_BUBBLE[scheme]
+        const accent = oklchRgb(tk('--accent-color')).rgb
+        const { pane } = surfaces(tk)
+        // b by bisection on the clamped tint, so a target that only reaches L by clipping is caught below
+        let lo = -1
+        let hi = 1
+        for (let i = 0; i < 40; i++) {
+          const mid = (lo + hi) / 2
+          if (lightness(accent.map((v) => clamp01(k * v + mid)) as Rgb) < L) lo = mid
+          else hi = mid
+        }
+        const b = (lo + hi) / 2
+        const target = accent.map((v) => k * v + b) as Rgb
+        const layer = pane.map((p, i) => p + ((target[i] as number) - p) / TINT_ALPHA) as Rgb
+        const tag = `${preset.id} ${scheme}`
+        for (const [step, rgb] of [
+          ['target', target],
+          ['layer', layer],
+        ] as const)
+          for (const channel of rgb) {
+            expect(channel, `${tag} ${step}`).toBeGreaterThanOrEqual(-1e-5)
+            expect(channel, `${tag} ${step}`).toBeLessThanOrEqual(1 + 1e-5)
+          }
+        const bubble = tk('--bubble-user')
+        expect(oklchRgb(bubble).a, tag).toBe(TINT_ALPHA)
+        expect(Math.abs(lightness(layOver(bubble, pane)) - L), tag).toBeLessThanOrEqual(0.002)
+        // laid over the pane, the shipped bubble is T itself, channel by channel (print rounding)
+        layOver(bubble, pane).forEach((channel, i) =>
+          expect(
+            Math.abs(channel - (target[i] as number)),
+            `${tag} channel ${i}`
+          ).toBeLessThanOrEqual(1e-3)
+        )
+      }
+  })
+
+  it('softens the light champagne user bubble to a near-neutral tint (C <= 0.018)', () => {
+    const tk = tokens(presetById('champagne'), 'light')
+    expect(chroma(layOver(tk('--bubble-user'), surfaces(tk).pane))).toBeLessThanOrEqual(0.018)
+  })
+
+  it('shades the glass from its lit corner to its shaded one by 8-13 code values in light, 2-4 in dark', () => {
+    const range: Record<Scheme, [number, number]> = { light: [8, 13], dark: [2, 4] }
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const { paneLit, paneShaded } = surfaces(tokens(preset, scheme))
+        const steps = luma8(paneLit) - luma8(paneShaded)
+        const tag = `${preset.id} ${scheme}`
+        expect(steps, tag).toBeGreaterThanOrEqual(range[scheme][0])
+        expect(steps, tag).toBeLessThanOrEqual(range[scheme][1])
+      }
+  })
+
+  it('lifts the dark user bubble off the glass, both its corners and the canvas, and sinks the light one', () => {
+    // how far the bubble stands from what it sits on: light bubbles darken it, dark ones lighten it
+    const backs = ['pane', 'paneLit', 'paneShaded', 'canvas'] as const
+    const margin: Record<Scheme, Record<(typeof backs)[number], number>> = {
+      light: { pane: 0.04, paneLit: 0.04, paneShaded: 0.035, canvas: 0.035 },
+      dark: { pane: 0.06, paneLit: 0.055, paneShaded: 0.06, canvas: 0.06 },
+    }
+    for (const scheme of SCHEMES)
+      for (const preset of ACCENT_PRESETS) {
+        const tk = tokens(preset, scheme)
+        const surface = surfaces(tk)
+        const step = scheme === 'light' ? -1 : 1
+        for (const name of backs) {
+          const back = surface[name]
+          const bubble = layOver(tk('--bubble-user'), back)
+          expect(
+            step * (lightness(bubble) - lightness(back)),
+            `${preset.id} ${scheme} on ${name}`
+          ).toBeGreaterThan(margin[scheme][name])
+        }
+      }
+  })
+
+  it('draws the switch off knob clearly brighter than its fill-2 track on the glass, 9:1 in dark', () => {
+    for (const scheme of SCHEMES) {
+      const knobToken = statusTokens(scheme)['--switch-thumb-off'] ?? ''
+      // a literal, so a var() can never read as a bright knob and pass
+      expect(knobToken, `${scheme} knob`).toMatch(/^oklch\([\d.]+ [\d.]+ [\d.]+\)$/)
+      const knob = oklchRgb(knobToken).rgb
+      for (const preset of ACCENT_PRESETS) {
+        const tk = tokens(preset, scheme)
+        const track = layOver(tk('--fill-2'), surfaces(tk).pane)
+        const tag = `${preset.id} ${scheme}`
+        expect(lightness(knob) - lightness(track), tag).toBeGreaterThan(0.05)
+        if (scheme === 'dark') expect(contrastRgb(knob, track), tag).toBeGreaterThanOrEqual(9)
+      }
+    }
   })
 })

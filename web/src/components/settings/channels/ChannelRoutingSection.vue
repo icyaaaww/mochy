@@ -11,7 +11,7 @@
       </button>
     </div>
 
-    <button type="button" class="ms-row !min-h-11" :aria-expanded="open" @click="open = !open">
+    <button type="button" class="ms-row ms-row-single" :aria-expanded="open" @click="open = !open">
       <span class="ms-row-main min-w-0">
         <span class="block truncate text-sm text-ink-2">{{ overrideSummary }}</span>
         <span class="ms-hint block truncate">全局默认：{{ defaultSummary }}</span>

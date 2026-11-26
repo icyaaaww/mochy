@@ -59,7 +59,7 @@ const mountList = async () => {
       ],
       {} as ResizeObserver
     )
-  const error = w.get('.text-danger-ink span.cursor-pointer')
+  const error = w.get('button')
   return { w, box, error, resize }
 }
 

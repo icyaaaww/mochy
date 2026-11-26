@@ -1,0 +1,52 @@
+/* --- Status lamps: a 6px dot before the words that say the state (8px with .ms-lamp-lg).
+ * Colour is never the only code, so the words are always there.
+ * --lamp-* paints lamps only, never text or icons: those take the matching ink (ok-ink,
+ * run-ink, warn-ink, danger-ink), which stays readable where a lamp colour does not. The one
+ * exception is a running indicator, which stays on --lamp-run so working reads in one blue
+ * everywhere: the sidebar avatar's running halo, the running tick (.tool-status-running) and
+ * the background-run tool icon. The chat sidebar's small running-spinner arc keeps --lamp-run
+ * in dark but takes the deeper --run-ink in light: the lamp colour falls under 3:1 on light
+ * rows, and the spinner, shown only with the halo off (sidebar open or collapsed), is then
+ * what marks the row as running.
+ * A static lamp has no halo. A running lamp (class="ms-lamp ms-lamp-run") takes the app's one
+ * run glow and its breathing from tool-call.css, where it sits beside .tool-status-running. */
+.ms-lamp {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+}
+.ms-lamp-lg {
+  width: 8px;
+  height: 8px;
+}
+.ms-lamp-ok {
+  background: var(--lamp-ok);
+}
+.ms-lamp-run {
+  background: var(--lamp-run);
+}
+.ms-lamp-warn {
+  background: var(--lamp-warn);
+}
+.ms-lamp-err {
+  background: var(--lamp-err);
+}
+/* Off is a hollow ring, so it reads as off without leaning on colour. */
+.ms-lamp-off {
+  box-shadow: inset 0 0 0 1.5px var(--ink-3);
+}
+/* Forced colours replace a lamp's fill and drop box-shadow, which would erase both the solid
+ * dots and the off ring. A lit lamp becomes a solid CanvasText dot and off keeps its ring as
+ * a border, so on and off still read as solid and hollow; the words beside say which state. */
+@media (forced-colors: active) {
+  .ms-lamp-ok,
+  .ms-lamp-run,
+  .ms-lamp-warn,
+  .ms-lamp-err {
+    background: CanvasText;
+  }
+  .ms-lamp-off {
+    border: 1.5px solid CanvasText;
+  }
+}

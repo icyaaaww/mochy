@@ -59,7 +59,7 @@
             :key="o.typed ? '\0typed' : o.id"
             type="button"
             role="option"
-            class="ms-row !min-h-11"
+            class="ms-row ms-row-single"
             :class="o.heldBy && 'ms-row-dim'"
             :aria-selected="!o.typed && o.id === modelValue"
             :aria-disabled="!!o.heldBy || undefined"

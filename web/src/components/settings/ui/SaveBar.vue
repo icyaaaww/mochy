@@ -59,7 +59,7 @@ defineEmits<{ (e: 'save'): void; (e: 'cancel'): void }>()
   gap: 4px;
   width: min(100%, 480px);
   padding: 6px 6px 6px 16px;
-  border-radius: 14px;
+  border-radius: var(--radius-xl);
   pointer-events: auto;
 }
 .ms-savebar-msg {

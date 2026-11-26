@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import RunTrouble from './RunTrouble.vue'
+import TroubleAttempts from './TroubleAttempts.vue'
 import type { RunTrouble as Trouble, RunTroubleAttempt } from '@/features/chat/types'
 import type { RouteHop } from '@/features/provider/types'
 
@@ -54,9 +55,13 @@ const shownErrors = (w: VueWrapper) =>
     .filter((row) => !row.element.closest('[inert]'))
     .map((row) => row.text().replace(/^\d\d:\d\d:\d\d/, ''))
 const chevron = (w: VueWrapper) => w.find('button[aria-expanded]')
+// An attempt's error is a button too (a click opens it in full); the line's actions are the rest.
+const actions = (w: VueWrapper) => {
+  const attempts = w.findAllComponents(TroubleAttempts).map((a) => a.element)
+  return w.findAll('button').filter((b) => !attempts.some((a) => a.contains(b.element)))
+}
 const buttons = (w: VueWrapper) =>
-  w
-    .findAll('button')
+  actions(w)
     .filter((b) => b.attributes('aria-expanded') === undefined || b.text().includes('指定渠道'))
     .map((b) => b.text())
 

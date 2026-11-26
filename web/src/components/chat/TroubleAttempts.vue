@@ -7,7 +7,8 @@ import type { RunTroubleAttempt } from '@/features/chat/types'
 
 // The failed attempts of a run, in order: time in gray, the error in red; a
 // channel's name heads its attempts once there is more than one channel. A
-// click shows an error in full.
+// click shows an error in full. The errors' focus ring is drawn inside: the
+// fold and the newest attempt's slot clip anything outside them.
 // fold: only the newest attempt shows; the earlier ones fold away above it.
 // The newest has a slot of its own, where the next one rises from below as it
 // goes up, folded or not.
@@ -62,12 +63,14 @@ const clock = (at: number) => new Date(at).toTimeString().slice(0, 8)
             <template v-if="'heading' in r">{{ r.heading }}</template>
             <template v-else>
               <span class="shrink-0 font-mono text-meta text-ink-3">{{ clock(r.at) }}</span>
-              <span
-                class="min-w-0 flex-1 cursor-pointer"
+              <button
+                type="button"
+                class="min-w-0 flex-1 cursor-pointer text-left focus-visible:-outline-offset-2"
                 :class="full.has(r.i) ? 'whitespace-pre-wrap break-all' : 'truncate'"
                 @click="flip(r.i)"
-                >{{ r.error }}</span
               >
+                {{ r.error }}
+              </button>
             </template>
           </li>
         </MotionList>
@@ -76,12 +79,14 @@ const clock = (at: number) => new Date(at).toTimeString().slice(0, 8)
         <Transition name="trouble-roll">
           <div v-if="latest" :key="latest.key" class="flex gap-2 text-danger-ink">
             <span class="shrink-0 font-mono text-meta text-ink-3">{{ clock(latest.at) }}</span>
-            <span
-              class="min-w-0 flex-1 cursor-pointer"
+            <button
+              type="button"
+              class="min-w-0 flex-1 cursor-pointer text-left focus-visible:-outline-offset-2"
               :class="full.has(latest.i) ? 'whitespace-pre-wrap break-all' : 'truncate'"
               @click="flip(latest.i)"
-              >{{ latest.error }}</span
             >
+              {{ latest.error }}
+            </button>
           </div>
         </Transition>
       </div>

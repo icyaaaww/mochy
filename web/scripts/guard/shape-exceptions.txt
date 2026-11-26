@@ -3,17 +3,17 @@
 # Recorded 2026-11-07 from origin/main 8c9a1d88.
 dir:src/components/chat 121
 src/components/chat/ChatCard.vue 2425
-src/components/chat/ChatInput.vue 1024
+src/components/chat/ChatInput.vue 1023
 src/components/chat/ChatSidebar.vue 1073
 src/components/chat/ConversationMap.vue 2193
 src/components/chat/MessageBubble.layout.test.ts 2788
-src/components/chat/MessageBubble.vue 1684
+src/components/chat/MessageBubble.vue 1663
 src/components/chat/messageBubble/useStickToBottom.test.ts 1535
 src/components/chat/toolCallFriendly.ts 2106
 src/features/chat/composables/agUiStreamHandler.test.ts 3351
 src/features/chat/composables/agUiStreamHandler.ts 1027
 src/features/chat/composables/useChat.test.ts 3652
 src/features/chat/composables/useChat.ts 2282
-src/layout/ChatLayout.vue 1260
+src/layout/ChatLayout.vue 1256
 src/pages/DevStreamDebug.vue 1365
 src/pages/ScreenshotLab.vue 1444

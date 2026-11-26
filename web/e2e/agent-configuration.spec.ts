@@ -567,7 +567,7 @@ test('a mouse drag that starts on the avatar slides the pill and lands the switc
   page,
 }) => {
   await installAgentApi(page)
-  // The fixture's models wear their initials; this one wears its vendor's logo, an image.
+  // The fixture's models wear their initials; this one wears its vendor's logo, drawn inline.
   await page.route('**/api/models', (route) =>
     route.fulfill({
       json: ['model-a', 'gpt-logo'].map((id, position) => ({
@@ -585,13 +585,13 @@ test('a mouse drag that starts on the avatar slides the pill and lands the switc
   await page.goto('/chat/c/tree-a')
   await ready(page)
   await chooseModel(page, 'gpt-logo')
-  await expect(responder(page).locator('[data-agent-icon-root] img')).toBeVisible()
-  // A native image drag would steal the pointer here and leave the pill hanging mid-slide.
+  await expect(responder(page).locator('[data-agent-icon-root] svg').first()).toBeVisible()
+  // A native drag would steal the pointer here and leave the pill hanging mid-slide.
   for (const [dx, mode] of [
     [24, 'Chat'],
     [-24, 'Agent'],
   ] as const) {
-    const avatar = (await responder(page).locator('[data-agent-icon-root]').boundingBox())!
+    const avatar = (await responder(page).locator('[data-agent-icon-root]').first().boundingBox())!
     const x = avatar.x + avatar.width / 2
     const y = avatar.y + avatar.height / 2
     await page.mouse.move(x, y)

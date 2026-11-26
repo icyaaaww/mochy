@@ -12,7 +12,7 @@
       >
         <ChevronLeft class="w-5 h-5" />
       </button>
-      <h2 class="min-w-0 flex-1 truncate px-2 text-base font-medium text-ink">
+      <h2 class="min-w-0 flex-1 truncate px-2 text-lg font-medium text-ink">
         {{ title }}
       </h2>
       <div class="flex shrink-0 items-center gap-1 pr-1">

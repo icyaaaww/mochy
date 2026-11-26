@@ -65,11 +65,9 @@
     </p>
 
     <section class="ms-group">
-      <div class="ms-rows">
-        <button type="button" class="ms-row ms-action ms-action-danger" @click="restore">
-          <RotateCcw :size="16" />重置模型列表
-        </button>
-      </div>
+      <button type="button" class="ms-btn ms-btn-lg ms-btn-danger" @click="restore">
+        <RotateCcw :size="16" />重置模型列表
+      </button>
       <p class="ms-group-note">
         恢复本站提供的初始模型及其名称、描述、上下文窗口、思考档位与顺序；你添加且未配置渠道的模型将被删除，已配置渠道的保留在末尾。
       </p>

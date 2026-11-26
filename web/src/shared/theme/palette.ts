@@ -1,11 +1,18 @@
 // Color rule: one hue in, every color token out.
 //
-// Everything hangs on one material law: a single pigment under white light, chroma growing
-// as the surface falls into shade, C = .155·(.985 − L), highlights neutral. Neutrals, lines,
-// fills, the light field and shadows are points on that law in the preset's hue, so the page
-// reads as one material lit from the top-left. The accent is the same pigment at the dark
-// end, at the same share (80%) of each hue's gamut edge so no preset is louder than another.
-// Ink sits on top of the material, near neutral.
+// Neutrals are a near-grey slate in the preset's hue: their chroma stays under a fixed ceiling
+// (light 0.006, dark 0.005, graphite none), so surfaces read as one clean material and the hue
+// shows in the accent and the window light alone. The accent is the preset's pigment at 80% of
+// its hue's gamut edge, capped in absolute chroma (light 0.142, dark 0.100) so no preset is
+// louder than another.
+// Shadows carry no hue at all.
+//
+// The main pane is glass over a lit canvas. The window light lives on the body only (a white
+// key at the top-left, an ambient in the hue at the top-right, a shade at the bottom-right), so
+// every pane shows the same scene through its glass. The hue it lets through is wide
+// and slow, so it reads as the colour of the light rather than of anything on the glass, and
+// everything on the glass stays neutral. Tokens that sit on the pane are fitted at its
+// brightest and darkest corner, not only at its centre.
 //
 // Modern tokens are emitted as oklch(); the shadcn roles (--background, --primary, ...) are
 // emitted as HSL triplets of the composited color, so `hsl(var(--x) / a)` keeps working.
@@ -34,14 +41,14 @@ export interface AccentPreset {
 }
 
 export const ACCENT_PRESETS: readonly AccentPreset[] = [
-  { id: 'violet', name: '紫', h: 279 },
+  { id: 'violet', name: '紫', h: 286 },
   { id: 'indigo', name: '靛蓝', h: 264 },
   { id: 'steel', name: '钢蓝', h: 240 },
   { id: 'pine', name: '松绿', h: 168 },
   { id: 'champagne', name: '香槟金', h: 66, l: 0.76, c: 0.07 },
   { id: 'rose', name: '绯红', h: 10 },
   { id: 'berry', name: '莓红', h: 345 },
-  { id: 'iris', name: '鸢尾', h: 302 },
+  { id: 'iris', name: '鸢尾', h: 318 },
   { id: 'graphite', name: '石墨', h: 0, neutral: true },
 ]
 export const DEFAULT_ACCENT: AccentPresetId = 'violet'
@@ -77,7 +84,7 @@ const decode = (x: number) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) 
 export function maxChroma(L: number, H: number): number {
   let lo = 0
   let hi = 0.4
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 28; i++) {
     const mid = (lo + hi) / 2
     if (linear(L, mid, H).every((x) => x >= -1e-4 && x <= 1 + 1e-4)) lo = mid
     else hi = mid
@@ -86,6 +93,10 @@ export function maxChroma(L: number, H: number): number {
 }
 const luminance = (L: number, C: number, H: number) => {
   const [r, g, b] = linear(L, C, H).map(clamp01) as Rgb
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+const rgbLuminance = (c: Rgb) => {
+  const [r, g, b] = c.map(decode) as Rgb
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 /** Relative luminance of an oklch() token, for contrast checks. */
@@ -97,23 +108,43 @@ export const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Mat
 
 // gamma sRGB, which is where CSS composites alpha
 const toRgb = ({ L, C, H }: Lch): Rgb => linear(L, C, H).map((x) => encode(clamp01(x))) as Rgb
-function toOklab(c: Rgb): { L: number; C: number } {
+const over = (top: Lch, back: Rgb): Rgb =>
+  toRgb(top).map((x, i) => x * top.a + back[i]! * (1 - top.a)) as Rgb
+function rgbToOklch(c: Rgb): { L: number; C: number; H: number } {
   const [r, g, b] = c.map(decode) as Rgb
   const l = Math.cbrt(0.4122214708 * r + 0.5363015887 * g + 0.0514459929 * b)
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
   const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s
   const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
-  return { L: 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, C: Math.hypot(A, B) }
+  const C = Math.hypot(A, B)
+  return {
+    L: 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    C,
+    H: C < 1e-6 ? 0 : ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360,
+  }
 }
-const over = (top: Lch, back: Rgb): Rgb =>
-  toRgb(top).map((x, i) => x * top.a + back[i]! * (1 - top.a)) as Rgb
 /** The translucent layer (at `alpha`) that composites to `target` over `back`. */
 const layer = (target: Rgb, back: Rgb, alpha: number): Rgb =>
   target.map((t, i) => clamp01(back[i]! + (t - back[i]!) / alpha)) as Rgb
+/**
+ * A tint of `accent` at lightness `L`: k·A + b per gamma channel, so the channels keep the
+ * accent's ratios and the tint keeps its HSL hue exactly; b is found by bisection.
+ */
+function tintFromAccent(accent: Rgb, k: number, L: number): Rgb {
+  let lo = -1
+  let hi = 1
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2
+    if (rgbToOklch(accent.map((v) => clamp01(k * v + mid)) as Rgb).L < L) lo = mid
+    else hi = mid
+  }
+  const b = (lo + hi) / 2
+  return accent.map((v) => clamp01(k * v + b)) as Rgb
+}
 
 const ok = ({ L, C, H, a }: Lch) =>
-  `oklch(${L.toFixed(3)} ${C.toFixed(4)} ${H}${a === 1 ? '' : ` / ${a}`})`
+  `oklch(${L.toFixed(3)} ${C.toFixed(4)} ${Number.isInteger(H) ? H : H.toFixed(1)}${a === 1 ? '' : ` / ${a}`})`
 const rgbCss = (c: Rgb, a = 1) =>
   `rgb(${c.map((x) => (x * 100).toFixed(2) + '%').join(' ')}${a < 1 ? ` / ${a}` : ''})`
 /** HSL channel triplet, the shadcn role format consumed as hsl(var(--x)). */
@@ -134,23 +165,24 @@ function hslTriplet([r, g, b]: Rgb): string {
   return `${h.toFixed(1)} ${(s * 100).toFixed(1)}% ${(l * 100).toFixed(1)}%`
 }
 
-const CANVAS = { light: 0.952, dark: 0.16 }
-const SLOPE = 0.155
-const TOP = 0.985
-const INK_C = 0.006
-const ACCENT_L = { light: 0.56, dark: 0.72 }
+const CANVAS = { light: 0.948, dark: 0.158 }
+const ACCENT_L = { light: 0.52, dark: 0.75 }
 const ACCENT_SHARE = 0.8
-const ON = { light: 0.99, dark: 0.23 }
-// Accent tints (user bubble, nav selection, avatar fallback): the lightness of the neutral
-// fill they replace, one fixed chroma for every hue.
-const TINT_C = { light: 0.03, dark: 0.04 }
-const TINT_ALPHA = 0.3
+const ACCENT_CHROMA_CAP = { light: 0.142, dark: 0.1 }
+const ON = { light: 0.995, dark: 0.195 }
 // The accent's own fill ladder, as fill-1/fill-2 are the neutral one: step 1 for a tint at
-// rest, a hover or a selection, step 2 for a hover over a step-1 tint.
-const ACCENT_FILL = { 1: 0.1, 2: 0.16 }
-// Selector track: how far the card shows through the composer; its glass thumb's opacity.
-const TRACK_DEPTH = 0.7
-const THUMB_GLASS = 0.45
+// rest, a hover or a selection, step 2 for a hover over a step-1 tint. Champagne's light swatch
+// is pale, so its steps are heavier to weigh the same; graphite's light accent is near black,
+// so its light steps are a mid grey instead.
+const ACCENT_FILL = {
+  light: { hue: [0.08, 0.145], pale: [0.14, 0.22], neutral: [0.095, 0.155] },
+  dark: { hue: [0.14, 0.22], pale: [0.14, 0.22], neutral: [0.105, 0.165] },
+} as const
+// The user bubble is the accent itself, lightened: its target over the pane is k·A + b at
+// lightness L (tintFromAccent), laid down as a TINT_ALPHA layer. Light L is the highest at
+// which every preset's layer still lands inside sRGB over the pane.
+export const USER_BUBBLE = { light: { k: 0.22, L: 0.927 }, dark: { k: 0.3, L: 0.275 } }
+export const TINT_ALPHA = 0.3
 
 export type PaletteTokens = Record<string, string>
 
@@ -161,15 +193,15 @@ export type PaletteTokens = Record<string, string>
 const THINKING: Record<Scheme, Record<string, Lch>> = {
   light: {
     '--thinking': { L: 0.595, C: 0.2031, H: 261.3, a: 1 },
-    '--thinking-ink': { L: 0.56, C: 0.2, H: 261.3, a: 1 },
+    '--thinking-ink': { L: 0.51, C: 0.19, H: 261.3, a: 1 },
     '--thinking-ultra-from': { L: 0.417, C: 0.1874, H: 268.5, a: 1 },
     '--thinking-ultra-mid': { L: 0.6, C: 0.21, H: 294, a: 1 },
     '--thinking-ultra-to': { L: 0.56, C: 0.19, H: 287, a: 1 },
-    '--thinking-ultra-ink': { L: 0.52, C: 0.21, H: 294, a: 1 },
+    '--thinking-ultra-ink': { L: 0.5, C: 0.205, H: 294, a: 1 },
   },
   dark: {
     '--thinking': { L: 0.595, C: 0.2031, H: 261.3, a: 1 },
-    '--thinking-ink': { L: 0.7, C: 0.16, H: 261.3, a: 1 },
+    '--thinking-ink': { L: 0.72, C: 0.155, H: 261.3, a: 1 },
     '--thinking-ultra-from': { L: 0.417, C: 0.1874, H: 268.5, a: 1 },
     '--thinking-ultra-mid': { L: 0.665, C: 0.1945, H: 294, a: 1 },
     '--thinking-ultra-to': { L: 0.584, C: 0.1867, H: 287, a: 1 },
@@ -177,171 +209,209 @@ const THINKING: Record<Scheme, Record<string, Lch>> = {
   },
 }
 
-/** The material law: chroma of a neutral surface at lightness L. */
-function materialLaw(preset: AccentPreset, scheme: Scheme): (L: number) => number {
-  const k = preset.neutral ? 0 : 1
-  // dark keeps the light canvas's chroma, with C proportional to L
-  const kd = (SLOPE * (TOP - CANVAS.light)) / CANVAS.dark
-  return (L) =>
-    Math.min(
-      k * (scheme === 'dark' ? kd * L : Math.max(0, SLOPE * (TOP - L))),
-      maxChroma(L, preset.h) * 0.9
-    )
+/** Chroma of a neutral surface at lightness L: a whisper of the hue under a fixed ceiling. */
+function surfaceChroma(
+  preset: AccentPreset,
+  scheme: Scheme
+): (L: number, scale?: number) => number {
+  if (preset.neutral) return () => 0
+  return (L, scale = 1) =>
+    scheme === 'dark'
+      ? Math.min(0.018 * L * scale, 0.005, maxChroma(L, preset.h) * 0.8)
+      : Math.min(0.095 * Math.max(0, 1 - L) * scale, 0.006, maxChroma(L, preset.h) * 0.8)
 }
 
 export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteTokens {
   const H = preset.h
   const dark = scheme === 'dark'
   const k = preset.neutral ? 0 : 1
-  const law = materialLaw(preset, scheme)
-  const m = (L: number, a = 1): Lch => ({ L, C: law(L), H, a })
-  const ink = (L: number): Lch => ({ L, C: k * INK_C, H, a: 1 })
-  const accC = (L: number) => k * Math.min(preset.c ?? Infinity, ACCENT_SHARE * maxChroma(L, H))
+  const law = surfaceChroma(preset, scheme)
+  const m = (L: number, a = 1, scale = 1): Lch => ({ L, C: law(L, scale), H, a })
+  const ink = (L: number, cScale = 1): Lch => ({ L, C: k * 0.0045 * cScale, H, a: 1 })
+  const accC = (L: number) =>
+    k * Math.min(preset.c ?? Infinity, ACCENT_CHROMA_CAP[scheme], ACCENT_SHARE * maxChroma(L, H))
   const acc = (L: number): Lch => ({ L, C: accC(L), H, a: 1 })
 
-  const canvasL = CANVAS[scheme]
-  const canvasY = luminance(canvasL, law(canvasL), H)
-  // nearest lightness on the accent's own hue that reaches `target` contrast on the canvas;
-  // a light fill (champagne) darkens into bronze rather than dropping to ink
-  const fit = (L: number, target: number) => {
-    let l = L
-    while (contrast(luminance(l, accC(l), H), canvasY) < target) l += dark ? 0.005 : -0.005
-    return acc(l)
-  }
-  let L = preset.neutral ? (dark ? 0.92 : 0.26) : (preset.l ?? ACCENT_L[scheme])
-  // light: step down until the white glyph clears 4.5:1
+  // light: step down until the white glyph clears 4.8:1
+  let accL = preset.neutral ? (dark ? 0.93 : 0.22) : (preset.l ?? ACCENT_L[scheme])
+  const onLightY = luminance(ON.light, 0, 0)
+  const onDarkY = luminance(ON.dark, 0, 0)
   if (!dark && k && preset.l == null) {
-    while (contrast(luminance(L, accC(L), H), luminance(ON.light, 0, 0)) < 4.5) L -= 0.005
+    while (contrast(luminance(accL, accC(accL), H), onLightY) < 4.8) accL -= 0.005
   }
-  const hoverL = dark ? L + 0.04 : L < 0.4 ? L + 0.06 : L - 0.05
-  const accentY = luminance(L, accC(L), H)
+  const accent = acc(accL)
+  const hoverL = dark ? Math.min(0.96, accL + 0.04) : accL < 0.35 ? accL + 0.06 : accL - 0.045
+  const accentY = luminance(accent.L, accent.C, accent.H)
   const onAccent =
-    contrast(accentY, luminance(ON.light, 0, 0)) >= contrast(accentY, luminance(ON.dark, 0, 0))
-      ? ink(ON.light)
-      : ink(ON.dark)
+    contrast(accentY, onLightY) >= contrast(accentY, onDarkY) ? ink(ON.light, 0) : ink(ON.dark, 0.5)
 
+  const kind = preset.neutral ? 'neutral' : preset.l != null ? 'pale' : 'hue'
+  const accentFill = (a: number): Lch =>
+    preset.neutral && !dark ? { L: 0.32, C: 0, H, a } : { ...accent, a }
+  const accentFill1 = accentFill(ACCENT_FILL[scheme][kind][0])
+  const accentFill2 = accentFill(ACCENT_FILL[scheme][kind][1])
+
+  // Light: canvas 0.948 under a pane of 0.99 at 60%, so 40% of the window light shows through,
+  // close enough to the canvas to read as glass. Dark: canvas 0.158 under a pane of 0.215
+  // at 72%; each dark tier (pane, card, raised) stays 0.04 lighter than the one below it even
+  // after compositing, since dark has no outlines and separates by lightness alone.
   const s = dark
     ? {
-        canvas: m(0.16),
-        plate: m(0.22, 0.72),
-        plateSolid: m(0.21),
-        raised: m(0.28, 0.94),
+        canvas: m(CANVAS.dark),
+        pane: { L: 0.215, C: k ? Math.min(0.004, maxChroma(0.215, H) * 0.8) : 0, H, a: 0.72 },
+        tray: m(0.172, 0.72, 0.9),
+        traySolid: m(0.181, 1, 0.9),
+        surface: m(0.246, 1, 0.9),
+        surfaceSubtle: m(0.222, 1, 0.9),
+        // a recessed well for code and terminal output inside a reply
+        surfaceCode: { L: 0, C: 0, H: 0, a: 0.26 },
+        raised: m(0.294, 0.94, 0.9),
+        raisedSolid: m(0.294, 1, 0.9),
         field: m(0.3, 0.5),
-        fill1: m(0.85, 0.05),
-        fill2: m(0.85, 0.09),
-        line: m(0.9, 0.07),
-        lineStrong: m(0.9, 0.12),
-        edge: m(0.9, 0.035),
-        ink: ink(0.94),
-        inkSoft: ink(0.815),
-        ink2: ink(0.75),
-        ink3: ink(0.66),
+        fill1: m(0.92, 0.06, 0.35),
+        fill2: m(0.85, 0.09, 0.35),
+        line: m(0.95, 0.08, 0.3),
+        lineStrong: m(0.95, 0.15, 0.3),
+        edge: m(0.95, 0.06, 0.3),
+        ink: ink(0.938, 0.4),
+        inkSoft: ink(0.845, 0.7),
+        ink2: ink(0.78, 0.95),
+        ink3: ink(0.7, 0.95),
+        bubbleAssistant: m(0.92, 0.042, 0.35),
       }
     : {
-        canvas: m(0.952),
-        plate: m(0.985, 0.6),
-        plateSolid: m(0.972),
-        raised: m(0.992, 0.88),
+        canvas: m(CANVAS.light),
+        pane: { L: 0.99, C: k ? Math.min(0.0005, maxChroma(0.99, H) * 0.8) : 0, H, a: 0.6 },
+        tray: m(0.946, 0.62, 0.9),
+        traySolid: m(0.958, 1, 0.85),
+        surface: { L: 1, C: 0, H, a: 1 },
+        surfaceSubtle: m(0.98, 1, 0.7),
+        surfaceCode: m(0.32, 0.045, 0.45),
+        raised: { L: 0.996, C: 0, H, a: 0.94 },
+        raisedSolid: { L: 1, C: 0, H, a: 1 },
         field: { L: 1, C: 0, H, a: 0.56 },
-        fill1: m(0.45, 0.055),
-        fill2: m(0.45, 0.1),
-        line: m(0.35, 0.11),
-        lineStrong: m(0.35, 0.2),
-        edge: m(0.35, 0.08),
-        ink: ink(0.23),
-        inkSoft: ink(0.405),
-        ink2: ink(0.46),
-        ink3: ink(0.54),
+        fill1: m(0.32, 0.048, 0.45),
+        fill2: m(0.45, 0.1, 0.45),
+        line: m(0.24, 0.07, 0.4),
+        lineStrong: m(0.24, 0.145, 0.4),
+        edge: m(0.24, 0.055, 0.4),
+        ink: ink(0.265, 0.7),
+        inkSoft: ink(0.395, 0.95),
+        ink2: ink(0.45, 1),
+        ink3: ink(0.53, 0.95),
+        bubbleAssistant: m(0.32, 0.052, 0.45),
       }
 
   const canvasRgb = toRgb(s.canvas)
-  const plateRgb = over(s.plate, canvasRgb)
-  const cardRgb = over(s.raised, plateRgb)
-  // A track sunk into the composer falls toward the card beneath it; its thumb rides at the
-  // composer's height but is glass, so it lets the track through and lands between the two.
-  const track = rgbCss(plateRgb, TRACK_DEPTH)
-  const thumb = (a: number) => rgbCss(cardRgb, a)
-  const tint = (lightness: number): Lch => ({
-    L: lightness,
-    C: preset.neutral ? 0 : TINT_C[scheme],
-    H,
-    a: 1,
-  })
-  // user bubble: on the chat plate; nav tile: straight on the canvas
-  const bubbleTarget = toRgb(tint(toOklab(over(s.fill2, plateRgb)).L))
-  const canvasTarget = toRgb(tint(toOklab(over(s.fill2, canvasRgb)).L))
+  const paneRgb = over(s.pane, canvasRgb)
+  const paneLch = rgbToOklch(paneRgb)
+  // the pane with nothing to show through: its composited centre
+  const paneSolid: Lch = preset.neutral
+    ? { L: paneLch.L, C: 0, H: 0, a: 1 }
+    : { L: paneLch.L, C: Math.min(paneLch.C, law(paneLch.L)), H, a: 1 }
+  const cardRgb = toRgb(s.surface)
+  const raisedRgb = toRgb(s.raisedSolid)
+
+  // The window light on the body (base.css): key at the top-left, ambient at the top-right,
+  // shade at the bottom-right. The ambient, and in light the shade, carry the hue: the air the
+  // glass lets through. Graphite's light has none.
+  const lightKey: Lch = dark
+    ? { L: 0.44, C: k ? Math.min(0.022, maxChroma(0.44, H) * 0.45) : 0, H: k ? H : 0, a: 0.12 }
+    : { L: 1, C: 0, H: 0, a: 0.88 }
+  const lightShade: Lch = dark
+    ? { L: 0, C: 0, H: 0, a: 0.22 }
+    : { L: 0.62, C: k ? Math.min(0.04, maxChroma(0.62, H) * 0.8) : 0, H, a: 0.15 }
+  const lightAmbient = dark
+    ? k
+      ? ok({ L: 0.25, C: Math.min(0.045, maxChroma(0.25, H) * 0.8), H, a: 0.3 })
+      : 'oklch(0.220 0.0000 0 / 0.12)'
+    : k
+      ? ok({ L: 0.9, C: Math.min(0.045, maxChroma(0.9, H) * 0.8), H, a: 0.5 })
+      : 'oklch(0.930 0.0000 0 / 0.20)'
+  // the pane's worst corner for dark text (light: under the shade) or light text (dark: under the key)
+  const worstPaneRgb = over(s.pane, over(dark ? lightKey : lightShade, canvasRgb))
+
+  const bubbleTarget = tintFromAccent(toRgb(accent), USER_BUBBLE[scheme].k, USER_BUBBLE[scheme].L)
+  const bubbleLayer = rgbToOklch(layer(bubbleTarget, paneRgb, TINT_ALPHA))
+  const bubbleUser: Lch = preset.neutral
+    ? { L: bubbleLayer.L, C: 0, H: 0, a: TINT_ALPHA }
+    : { ...bubbleLayer, a: TINT_ALPHA }
+
+  // The accent ink clears 4.65:1 on every surface it is read on: the plain base (dark: the
+  // raised popover), the accent tint over it, over the pane and over the card, a selected row,
+  // and the pane's worst corner.
+  const inkBacks = [
+    dark ? raisedRgb : canvasRgb,
+    over(accentFill1, dark ? raisedRgb : canvasRgb),
+    over(accentFill1, paneRgb),
+    over(accentFill1, cardRgb),
+    over(s.fill2, dark ? paneRgb : canvasRgb),
+    worstPaneRgb,
+  ].map(rgbLuminance)
+  const fit = (target: number, backs: number[]) => {
+    let l = accL
+    while (
+      backs.some((y) => contrast(luminance(l, accC(l), H), y) < target) &&
+      l > 0.14 &&
+      l < 0.96
+    ) {
+      l += dark ? 0.005 : -0.005
+    }
+    return acc(l)
+  }
+  const accentInk = fit(4.65, inkBacks)
+  const mark = fit(3.15, inkBacks.slice(0, 1))
+
+  const sh = (a: number) => (dark ? `oklch(0 0 0 / ${a})` : `oklch(0.200 0.0000 0 / ${a})`)
+  // White on the rim's lit start (135°): the material's --spec-start and a lit edge's --rim-light.
+  const rimLit = dark ? 0.14 : 0.86
+  const shBubble = (a: number) => (dark ? `oklch(0 0 0 / ${a})` : `oklch(0.300 0.0000 0 / ${a})`)
+
+  // A selector track sunk into the composer, falling toward its base. Its thumb is the solid
+  // --raised-solid. --thumb and --thumb-hover, a glass thumb and its hover between the track and
+  // the card, have no consumer left; they are still emitted because no emitted key is removed.
+  const track = rgbCss(dark ? toRgb(paneSolid) : toRgb(s.traySolid), 0.78)
+  const thumb = rgbCss(cardRgb, dark ? 0.52 : 0.55)
+  const thumbHover = rgbCss(cardRgb, dark ? 0.8 : 0.82)
+
   // the danger paint is hue-independent (it lives in CSS); only its legacy triplet is emitted here
   const danger: Lch = dark ? { L: 0.68, C: 0.17, H: 25, a: 1 } : { L: 0.56, C: 0.19, H: 25, a: 1 }
   const onDanger: Lch = dark ? { L: 0.2, C: 0.03, H: 25, a: 1 } : { L: 0.99, C: 0, H: 25, a: 1 }
 
-  const shade = (a: number) => (dark ? `oklch(0 0 0 / ${a})` : ok(m(0.3, a)))
-  // A track sunk into the surface, lit from above as the panels are: its top inner edge
-  // falls in shadow, its lower lip catches the light, and a hairline ring bevels the rim.
-  const well = (shadow: number, lip: string, ring: string) =>
-    `inset 0 1px 3px ${shade(shadow)}, inset 0 -0.5px 0 ${lip}, inset 0 0 0 0.5px ${ring}`
-  const shadows = dark
-    ? {
-        '--elev-1': `0 1px 2px ${shade(0.2)}, 0 8px 24px -8px ${shade(0.4)}`,
-        '--elev-2': `0 2px 4px ${shade(0.25)}, 0 18px 44px -12px ${shade(0.55)}`,
-        '--elev-0': `0 0 0 0.5px var(--line), 0 1px 2px ${shade(0.3)}`,
-        // bubbles: halfway between the live contact shadow and the prototype's raised one
-        '--elev-bubble': `0 1px 2px ${shade(0.125)}, 0 4px 16px -8px ${shade(0.2)}`,
-        // the mobile sheet resting over the list: a leftward cast, strong enough for the dark canvas
-        '--elev-peek': `-12px 0 32px -12px ${shade(0.6)}`,
-        '--elev-well': well(0.6, ok({ ...s.edge, a: 0.16 }), 'var(--line-strong)'),
-        // what rests on a surface without lifting off it: a contact shadow, no hairline ring
-        '--elev-contact': `0 1px 2px ${shade(0.3)}`,
-      }
-    : {
-        '--elev-1': `0 1px 2px ${shade(0.07)}, 0 6px 20px -8px ${shade(0.17)}`,
-        '--elev-2': `0 2px 4px ${shade(0.07)}, 0 16px 40px -12px ${shade(0.28)}`,
-        '--elev-0': `0 0 0 0.5px var(--line), 0 1px 2px ${shade(0.11)}`,
-        '--elev-bubble': `0 1px 2px ${shade(0.06)}, 0 4px 14px -8px ${shade(0.09)}`,
-        '--elev-peek': `-12px 0 32px -12px ${shade(0.2)}`,
-        // the softer line: line-strong reads as an outline on a light track
-        '--elev-well': well(0.2, 'oklch(1 0 0 / 0.85)', 'var(--line)'),
-        '--elev-contact': `0 1px 2px ${shade(0.11)}`,
-      }
-  const edgeAt = (a: number) => ok({ ...s.edge, a })
-  const rim = dark
-    ? {
-        // Dark keeps the lit top-left edge and fades out toward the far corner: no edge there
-        // at all, so no inner ring either (it ran round all four sides).
-        '--rim-light': edgeAt(0.13),
-        '--rim-in': 'oklch(0 0 0 / 0)',
-        '--rim-shade': 'oklch(0 0 0 / 0)',
-        '--rim-far': 'oklch(0 0 0 / 0)',
-      }
-    : {
-        '--rim-light': 'oklch(1 0 0 / 0.85)',
-        '--rim-in': 'oklch(1 0 0 / 0.24)',
-        '--rim-shade': edgeAt(0.22),
-        // light coming through the glass at the far corner, half the near end
-        '--rim-far': 'oklch(1 0 0 / 0.42)',
-      }
+  const pane = ok(s.pane)
+  const glassFilter = dark ? 'blur(20px) saturate(1.04)' : 'blur(20px) saturate(1.08)'
 
-  const accent = acc(L)
-  const mark = fit(L, 3)
   return {
     '--accent-color': ok(accent),
     '--accent-hover': ok(acc(hoverL)),
     '--on-accent': ok(onAccent),
     '--mark': ok(mark),
-    '--accent-ink': ok(fit(L, 4.5)),
-    '--accent-fill-1': ok({ ...accent, a: ACCENT_FILL[1] }),
-    '--accent-fill-2': ok({ ...accent, a: ACCENT_FILL[2] }),
-    '--tint-bubble': rgbCss(layer(bubbleTarget, plateRgb, TINT_ALPHA), TINT_ALPHA),
-    '--tint-nav': rgbCss(layer(canvasTarget, canvasRgb, TINT_ALPHA), TINT_ALPHA),
+    '--accent-ink': ok(accentInk),
+    '--accent-fill-1': ok(accentFill1),
+    '--accent-fill-2': ok(accentFill2),
+    '--tint-bubble': ok(bubbleUser),
+    '--tint-nav': ok(accentFill1),
     '--canvas': ok(s.canvas),
-    '--plate': ok(s.plate),
-    '--plate-solid': ok(s.plateSolid),
+    '--plate': pane,
+    '--plate-solid': ok(paneSolid),
+    '--surface-pane': pane,
+    '--pane-glass-bg': pane,
+    '--pane-glass-filter': glassFilter,
+    '--glass-filter': glassFilter,
+    '--tray': ok(s.tray),
+    '--surface': ok(s.surface),
+    '--surface-subtle': ok(s.surfaceSubtle),
+    // an open tool sits straight on its reply, so the two layers never darken twice
+    '--surface-tool': 'transparent',
+    '--surface-code': ok(s.surfaceCode),
+    // a selected list row: the neutral step-2 fill, not an accent tint
+    '--selected-surface': 'var(--fill-2)',
     '--raised': ok(s.raised),
-    // a raised surface with nothing to show through: the raised tier over the solid plate
-    '--raised-solid': rgbCss(over(s.raised, toRgb(s.plateSolid))),
+    '--raised-solid': ok(s.raisedSolid),
     '--field': ok(s.field),
     '--track': track,
-    '--thumb': thumb(THUMB_GLASS),
-    '--thumb-hover': thumb(THUMB_GLASS + 0.25),
+    '--thumb': thumb,
+    '--thumb-hover': thumbHover,
     '--fill-1': ok(s.fill1),
     '--fill-2': ok(s.fill2),
     '--line': ok(s.line),
@@ -351,28 +421,79 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
     '--ink-soft': ok(s.inkSoft),
     '--ink-2': ok(s.ink2),
     '--ink-3': ok(s.ink3),
-    '--tag-bg': ok(ink(dark ? 0.9 : 0.25)),
-    '--tag-fg': ok(m(dark ? 0.2 : 0.97)),
-    '--light-key': dark ? ok(m(0.6, 0.1)) : 'oklch(1 0 0 / 0.78)',
-    '--light-shade': dark ? 'oklch(0 0 0 / 0.28)' : ok(m(0.62, 0.16)),
-    ...shadows,
-    ...rim,
-    // shadcn roles, composited to opaque HSL triplets. Fills and lines are taken over a card,
-    // the lightest surface they commonly sit on, so they never vanish into it (dark raised ≈
-    // fill-2 over the plate).
+    '--tag-bg': ok(ink(dark ? 0.92 : 0.22, 0.5)),
+    '--tag-fg': ok(m(dark ? 0.18 : 0.99, 1, 0.5)),
+    '--light-key': ok(lightKey),
+    '--light-ambient': lightAmbient,
+    '--light-shade': ok(lightShade),
+    // Replies are translucent, so they read the same over the pane, the canvas and every corner
+    // of the light field; neither carries an outline.
+    '--bubble-assistant': ok(s.bubbleAssistant),
+    '--bubble-assistant-border': 'transparent',
+    '--bubble-user': ok(bubbleUser),
+    '--bubble-user-border': 'transparent',
+    '--header-glass-bg': dark ? ok({ ...s.pane, a: 0.8 }) : ok({ ...s.pane, a: 0.78 }),
+    // Shadows are hueless and draw no hairline ring; a lit edge comes from the material's rim.
+    '--elev-0': dark
+      ? `0 1px 2px ${sh(0.22)}, 0 2px 6px -1px ${sh(0.14)}`
+      : `0 1px 2px ${sh(0.07)}, 0 2px 6px -1px ${sh(0.04)}`,
+    '--elev-card': dark
+      ? `0 1px 3px -1px ${sh(0.18)}, 0 5px 14px -4px ${sh(0.18)}`
+      : `0 1px 2px -1px ${sh(0.05)}, 0 4px 12px -4px ${sh(0.05)}`,
+    '--elev-1': dark
+      ? `0 2px 6px -2px ${sh(0.22)}, 0 14px 36px -10px ${sh(0.28)}, 0 24px 56px -16px ${sh(0.22)}`
+      : `0 2px 5px -2px ${sh(0.055)}, 0 12px 32px -8px ${sh(0.065)}, 0 24px 56px -16px ${sh(0.045)}`,
+    '--elev-2': dark
+      ? `0 2px 8px -2px ${sh(0.25)}, 0 18px 44px -10px ${sh(0.36)}, 0 28px 64px -16px ${sh(0.28)}`
+      : `0 2px 6px -2px ${sh(0.065)}, 0 14px 36px -8px ${sh(0.085)}, 0 28px 64px -16px ${sh(0.055)}`,
+    // bubbles: halfway between the contact shadow and a raised one
+    '--elev-bubble': dark
+      ? `0 1px 2px ${shBubble(0.125)}, 0 4px 16px -8px ${shBubble(0.2)}`
+      : `0 1px 2px ${shBubble(0.06)}, 0 4px 14px -8px ${shBubble(0.09)}`,
+    // the mobile sheet resting over the list: a leftward cast
+    '--elev-peek': `-12px 0 36px -12px ${sh(dark ? 0.5 : 0.1)}`,
+    // A track sunk into the surface, lit from the top-left like everything else: its top-left
+    // inner edge falls in shadow, its bottom-right lip catches the light, and a hairline ring
+    // bevels the rim. Hueless, like the other shadows.
+    '--elev-well': dark
+      ? 'inset 0.5px 1px 3px oklch(0 0 0 / 0.55), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.10), inset 0 0 0 0.5px var(--line-strong)'
+      : 'inset 0.5px 1px 3px oklch(0 0 0 / 0.14), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.88), inset 0 0 0 0.5px var(--line)',
+    // what rests on a surface without lifting off it: a contact shadow, no hairline ring
+    '--elev-contact': `0 1px 2px ${sh(dark ? 0.22 : 0.035)}`,
+    // The material's 1px rim, lit at 135°: white alpha at its start, dimmer but unbroken through
+    // the middle, and the light that comes back through the glass at the far corner (--rim-far).
+    '--spec-start': `${rimLit}`,
+    '--spec-mid': dark ? '0.05' : '0.32',
+    '--rim-light': `oklch(1 0 0 / ${rimLit})`,
+    '--rim-far': dark ? 'oklch(1 0 0 / 0.075)' : 'oklch(1 0 0 / 0.55)',
+    // no longer drawn; kept transparent for anything that still reads them
+    '--rim-in': 'oklch(0 0 0 / 0)',
+    '--rim-shade': 'oklch(0 0 0 / 0)',
+    '--btn-primary-bg': ok(s.ink),
+    '--btn-primary-fg': dark ? ok(m(0.155, 1, 0.8)) : 'oklch(0.995 0.0000 0)',
+    '--btn-primary-hover': dark ? ok(ink(0.875, 0.4)) : ok(ink(0.335, 0.7)),
+    '--btn-quiet-bg': ok(s.fill1),
+    '--btn-quiet-border': 'transparent',
+    '--btn-quiet-hover': ok(s.fill2),
+    '--btn-soft-bg': ok(s.fill1),
+    '--btn-soft-hover': ok(s.fill2),
+    // shadcn roles, composited to opaque HSL triplets. Fills and lines are taken over the card.
+    // --muted, the ground of avatar initials and switch tracks that also sit on the composer
+    // and popovers, is taken over the raised tier, the lightest surface it sits on, so it never
+    // vanishes into it.
     '--background': hslTriplet(canvasRgb),
     '--foreground': hslTriplet(toRgb(s.ink)),
     '--card': hslTriplet(cardRgb),
     '--card-foreground': hslTriplet(toRgb(s.ink)),
-    '--popover': hslTriplet(cardRgb),
+    '--popover': hslTriplet(raisedRgb),
     '--popover-foreground': hslTriplet(toRgb(s.ink)),
     '--primary': hslTriplet(toRgb(accent)),
     '--primary-foreground': hslTriplet(toRgb(onAccent)),
     '--secondary': hslTriplet(over(s.fill2, cardRgb)),
     '--secondary-foreground': hslTriplet(toRgb(s.ink)),
-    '--muted': hslTriplet(over(s.fill2, cardRgb)),
+    '--muted': hslTriplet(over(s.fill2, raisedRgb)),
     '--muted-foreground': hslTriplet(toRgb(s.ink2)),
-    '--accent': hslTriplet(over(s.fill2, cardRgb)),
+    '--accent': hslTriplet(over(s.fill1, cardRgb)),
     '--accent-foreground': hslTriplet(toRgb(s.ink)),
     '--destructive': hslTriplet(toRgb(danger)),
     '--destructive-foreground': hslTriplet(toRgb(onDanger)),
@@ -388,7 +509,7 @@ export function themeColor(preset: AccentPreset, scheme: Scheme): string {
   const L = CANVAS[scheme]
   return (
     '#' +
-    toRgb({ L, C: materialLaw(preset, scheme)(L), H: preset.h, a: 1 })
+    toRgb({ L, C: surfaceChroma(preset, scheme)(L), H: preset.h, a: 1 })
       .map((x) =>
         Math.round(x * 255)
           .toString(16)

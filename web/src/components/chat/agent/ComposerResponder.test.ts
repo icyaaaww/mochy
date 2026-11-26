@@ -4,6 +4,7 @@ import ComposerResponder from './ComposerResponder.vue'
 import AgentIcon from '../AgentIcon.vue'
 import AgentSymbol from '../AgentSymbol.vue'
 import { MessageSquare } from '@/shared/icons'
+import BrandMark from '@/shared/ui/BrandMark.vue'
 import { TEMPORARY_ID } from '@/features/agent/composables/useAgentSession'
 import type { WorkMode } from '@/features/agent/sessionTypes'
 import type { SpringOwner } from '@/shared/motion/sharedSpring'
@@ -81,7 +82,7 @@ const menuOpen = (w: VueWrapper) => pill(w).attributes('aria-expanded') === 'tru
 describe('ComposerResponder label', () => {
   it('shows a neutral "选择模型" with no vendor mark when no model is chosen', () => {
     const w = mountResponder({ model: '', mode: 'chat' })
-    expect(pill(w).find('img').exists()).toBe(false)
+    expect(pill(w).findComponent(BrandMark).exists()).toBe(false)
     expect(label(w)).toBe('选择模型')
     expect(pill(w).attributes('aria-label')).toBe('Chat：未选择模型，选择回答者')
   })
@@ -126,13 +127,13 @@ describe('ComposerResponder label', () => {
 
   it('shows the chosen model with its mark', () => {
     const w = mountResponder({ mode: 'chat' })
-    expect(pill(w).find('img').exists()).toBe(true)
+    expect(pill(w).findComponent(BrandMark).exists()).toBe(true)
     expect(label(w)).toBe('Claude 3.5')
   })
 
   it('reads "--" without a vendor mark for a model that is no longer in the list', () => {
     const w = mountResponder({ model: 'removed-model', mode: 'chat' })
-    expect(pill(w).find('img').exists()).toBe(false)
+    expect(pill(w).findComponent(BrandMark).exists()).toBe(false)
     expect(label(w)).toBe('--')
     expect(pill(w).attributes('aria-label')).toBe('Chat：所选模型不可用，选择回答者')
   })
@@ -150,7 +151,7 @@ describe('ComposerResponder label', () => {
     const w = mountResponder({ model: '', mode: 'chat' })
     await pill(w).trigger('click')
     await w.get('[data-model="claude-3-5-sonnet"]').trigger('click')
-    expect(pill(w).find('img').exists()).toBe(true)
+    expect(pill(w).findComponent(BrandMark).exists()).toBe(true)
     expect(label(w)).toBe('Claude 3.5')
     expect(menuOpen(w)).toBe(false)
     expect(w.emitted('update:model')).toEqual([['claude-3-5-sonnet']])
@@ -284,18 +285,6 @@ describe('ComposerResponder mode switching', () => {
     expect(w.get('.mode-transition-glass').element).toBe(glass)
     expect(effect.currentTime).toBe(0)
     expect(glass.getAnimations).toHaveBeenCalledTimes(2)
-  })
-
-  it('a mouse grab on the pill never becomes a native drag of its images', () => {
-    for (const mode of ['agent', 'chat'] as const) {
-      const w = mountResponder({ mode })
-      const img = pill(w).get('img').element
-      const drag = new Event('dragstart', { bubbles: true, cancelable: true })
-      img.dispatchEvent(drag)
-      expect(drag.defaultPrevented).toBe(true)
-      w.unmount()
-    }
-    wrapper = undefined
   })
 
   it('a short wobble neither switches mode nor swallows the click', async () => {
