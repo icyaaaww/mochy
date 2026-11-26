@@ -23,7 +23,7 @@ func oldSrc() string {
 }
 
 // missing skips a test whose input is not there, or fails it under
-// DIFFTEST_REQUIRE_OLD=1 (CI): a gate that skips passes on nothing.
+// DIFFTEST_REQUIRE_OLD=1: a gate that skips passes on nothing.
 func missing(t *testing.T, format string, args ...any) {
 	t.Helper()
 	if os.Getenv("DIFFTEST_REQUIRE_OLD") == "1" {

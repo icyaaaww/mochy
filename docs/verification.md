@@ -20,7 +20,7 @@
 - **可跳过**：检查已经有了，但缺前置条件时会跳过，或者只写报告、退出码仍是 0。
 - **规划中**：方案已定，代码里还没有。
 
-先说 CI 管到哪里。后端由 `.github/workflows/mochy.yml` 管：向 main 提 PR、推到 main 时触发（条件见 8.1 节），拆成 `static`、`verify`、`e2e` 三个任务，分别跑 `make verify-static`、`verify-test`、`verify-e2e`（8.1 节）。所以后端模块里写“已强制”的，在进 main 的 PR 和 main 上由 CI 挡；其他分支不自动跑，靠开发者推送前自己跑或手动触发。同一个工作流的 `harnesses` 任务管 `difftest/`、`e2e-frontend/` 里只要新系统和测试 PG 的那几道（8.2 节）；要旧系统或前端检出的几道还只在本地跑。
+先说 CI 管到哪里。后端由 `.github/workflows/mochy.yml` 管：向 main 提 PR、推到 main 时触发（条件见 8.1 节），拆成 `static`、`verify`、`e2e` 三个任务，分别跑 `make verify-static`、`verify-test`、`verify-e2e`（8.1 节）。所以后端模块里写“已强制”的，在进 main 的 PR 和 main 上由 CI 挡；其他分支不自动跑，靠开发者推送前自己跑或手动触发。同一个工作流的 `harnesses` 任务跑 `difftest/`、`e2e-frontend/` 的静态检查、单测、计数代理和语句预算（8.2 节）；这两个模块的其余门禁（对照录像、历史导入、压测、浏览器流程）都只在本地跑。
 
 ## 1. 原则
 
@@ -256,7 +256,7 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 
 ### 2.6 difftest
 
-- **查什么**：同一份脚本先在旧系统上跑，把全部 HTTP 响应、SSE 事件和打到上游的请求录成 `difftest/testdata/golden/*.json`（录像）；再在新系统上跑同一份脚本，逐帧比较。比较前做归一化：id 换成按出现顺序编号的占位符，时间、时长、主机信息、月份（如 `June 2026`：WebSearch 的描述里写着当月）换成固定记号，SSE id 按“关系”比；执行环境信息里 `Meta` 的成员按键排序（旧系统用 sonic 写 Go map，Go 1.26 下每次运行的顺序都不同，结构体字段的顺序是定的，不排）；活动列表里一棵树的分支按创建时间先后读，收件箱条目按 id 读（旧系统按会话 id 排，聊天开的分支的 id 是请求的哈希，不是规则；新系统有意按创建顺序）。Go 1.27 起 sonic 退回 `encoding/json`，顺序是排好的，所以用 1.27 的笔记本上 `make check` 看不到这件事，CI 用 1.26.0 才会红；本机复现要设 `GOTOOLCHAIN=go1.26.0` 并先清掉 `difftest/.cache/bin`（二进制按提交缓存，不按工具链）。打到上游的请求录角色、正文、工具调用，以及请求带的工具定义（`fakeup.Request.Tools`：按发送顺序的名字、描述、参数 JSON schema；系统提示词不录）。和新系统对照时，同一 lane 同一序号的两条请求的工具先配对（`compare.PairTools`）：顺序只比两边都有的工具，记成一个 `tools.order`；定义按名字放在 `tools.defs.<名字>` 下，少了一个工具或改了一处描述各报一处。场景定义在 `difftest/scenario/`，`All()` 列出全部场景，`Long()` 另列 `s19-long-session`（只有 `make long` 跑，已在 CI 的 `harnesses` 任务里，8.2 节）。`StartServer.Web` 让两边都配上 firecrawl 搜索后端，地址指向假上游（假上游不应答 firecrawl 的路由，所以没有请求离开本机）；`StartServer.Skills` 把技能写进本次运行目录，作为两边的全局技能目录。
+- **查什么**：同一份脚本先在旧系统上跑，把全部 HTTP 响应、SSE 事件和打到上游的请求录成 `difftest/testdata/golden/*.json`（录像）；再在新系统上跑同一份脚本，逐帧比较。比较前做归一化：id 换成按出现顺序编号的占位符，时间、时长、主机信息、月份（如 `June 2026`：WebSearch 的描述里写着当月）换成固定记号，SSE id 按“关系”比；执行环境信息里 `Meta` 的成员按键排序（旧系统用 sonic 写 Go map，Go 1.26 下每次运行的顺序都不同，结构体字段的顺序是定的，不排）；活动列表里一棵树的分支按创建时间先后读，收件箱条目按 id 读（旧系统按会话 id 排，聊天开的分支的 id 是请求的哈希，不是规则；新系统有意按创建顺序）。Go 1.27 起 sonic 退回 `encoding/json`，顺序是排好的，所以用 1.27 的笔记本上 `make check` 看不到这件事，在 1.26.0（各 `go.mod` 写的版本）下才会红；本机复现要设 `GOTOOLCHAIN=go1.26.0` 并先清掉 `difftest/.cache/bin`（二进制按提交缓存，不按工具链）。打到上游的请求录角色、正文、工具调用，以及请求带的工具定义（`fakeup.Request.Tools`：按发送顺序的名字、描述、参数 JSON schema；系统提示词不录）。和新系统对照时，同一 lane 同一序号的两条请求的工具先配对（`compare.PairTools`）：顺序只比两边都有的工具，记成一个 `tools.order`；定义按名字放在 `tools.defs.<名字>` 下，少了一个工具或改了一处描述各报一处。场景定义在 `difftest/scenario/`，`All()` 列出全部场景，`Long()` 另列 `s19-long-session`（只有 `make long` 跑）。`StartServer.Web` 让两边都配上 firecrawl 搜索后端，地址指向假上游（假上游不应答 firecrawl 的路由，所以没有请求离开本机）；`StartServer.Skills` 把技能写进本次运行目录，作为两边的全局技能目录。
 - **命令**（`difftest/Makefile`，超时 60 分钟）：
 
   | 目标 | 做什么 |
@@ -273,7 +273,7 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
   | `make budget` | 新系统 HEAD 和参照树并排压，每轮语句、事务、往返数按差值对预算（第 3 节） |
   | `make budget-computer` | 同上，负载的工具轮经 `exec_command` 在配对电脑上跑一条超过 5 秒轮询的命令，对 `load/budget.json` 的 `computer` 行；不在默认门禁里，短式用 `DIFFTEST_BUDGET_RUNS` 减少配对数 |
 
-  环境变量：`DIFFTEST_OLD_SRC` 指旧系统源码的只读检出，`DIFFTEST_NEW_SRC` 指新系统源码，`DIFFTEST_PG_ADMIN_DSN` 是测试 PG，`DIFFTEST_KEEP=1` 保留每次运行的库和目录，`DIFFTEST_REQUIRE_OLD=1` 让缺旧检出或缺 `TEST_DATABASE_DSN` 的 `difftest/migrate` 和 `e2e-frontend/launch` 用例判失败而不是跳过（`make migrate` 和 CI 带它）。旧系统源码树有未提交改动时，拒绝编译（`ErrDirtySource`）。
+  环境变量：`DIFFTEST_OLD_SRC` 指旧系统源码的只读检出，`DIFFTEST_NEW_SRC` 指新系统源码，`DIFFTEST_PG_ADMIN_DSN` 是测试 PG，`DIFFTEST_KEEP=1` 保留每次运行的库和目录，`DIFFTEST_REQUIRE_OLD=1` 让缺旧检出或缺 `TEST_DATABASE_DSN` 的 `difftest/migrate` 和 `e2e-frontend/launch` 用例判失败而不是跳过（`make migrate` 带它）。旧系统源码树有未提交改动时，拒绝编译（`ErrDirtySource`）。
 - **怎样算过**：`make diff` 和 `make unit` 全过。`TestDiff` 的判法（`difftest/harness_test.go`）：
   - 没写 `KnownNewDiff`、结果不一致，或者新系统在某一步停下（`drive.ErrUnsupported`）：失败（**已强制**）。
   - 写了 `KnownNewDiff` 的场景必须同时写 `KnownNewStop`（一个步骤类型，指场景里第一个这种步骤），`TestEveryScenarioIsDocumented` 查两者同在。它放过的只有一种结果：新系统在这一步以“不支持”停下，只记日志（**已强制**）。
@@ -362,11 +362,11 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 现状：
 
 - **已强制**：`model/data/sql/routes_stmts_test.go`，路由 `Load` 最多 3 条语句。
-- **已强制**：`make -C difftest budget`。按 `difftest/load/budget.json` 写的负载（`make load` 的默认负载，16 个会话依次发、每个 5 轮），同时跑两个新系统：HEAD，和 budget.json 里 `reference` 那个提交的 mochy 树，各用一个新库、各经一个计数代理 `difftest/pgwire`。每边从第一轮发出数到库静默 1 秒（15 秒不静默判失败），除以完成的轮数。跑 3 次，取 3 次“HEAD 减参照”的中位数，加到记录值上，作为 HEAD 的读数。三个数各有一个记录值，读数超出容差（1%）就失败；低于记录值超过容差会提示重录：在空闲主机上重测，记录值和 `reference` 一起改，在同一个提交里。运行本身的问题（出错、漏掉、调用次数不符，2.8 节）同样让它失败，哪一边出都算。
-  - 为什么要并排跑参照：同一棵树单独跑，在开发机上（PG 在同一批核上的虚拟机里）空闲时约 222 条/轮，负载 20～50 时 228～232。多出来的不是新代码做的事，是几处按真实时间窗口合批的机制：hint 总线每 20ms 发一次 pg_notify，活动列表的 feed 攒 20ms 再重读（每次重读是 activity_trees、activity_entries、模型目录三条），流的写入每 50ms 刷一次，跟随读者落后时回去读流头；还有按真实时间走的续期、清理，跑得越久越多。主机一忙，一轮里本来挨着的几件事被拉开，跨过窗口，就分成更多批。参照那一边单独看，同一次运行里随负载在 222.0～231.6 之间走，旧的单边判法多数时候会判它超。这些语句和轮次自己的路径共用同一条 SQL，按语句文本分不开；它们的计时器在被测进程里、按真实时间走（D-clock-11），压测侧的时钟控制不到。两边同时跑，负载对两边一样，差值里就没有它：同一棵树在负载 20～50 下每次差 −1.0～+0.6，读数 221.4、222.5。在 .58 上（PG 原生跑）单边从负载 1 到 47 都是 220.3～221.6，这种漂移看主机；并排读数空闲 221.9、24 个忙循环（负载 26～37）222.1、忙循环加 mochy 的 race 测试循环（负载 44～47）221.6，结论一样。决策 D-bud-1。
+- **已强制**：`make -C difftest budget`。按 `difftest/load/budget.json` 写的负载（`make load` 的默认负载，16 个会话依次发、每个 5 轮），同时跑两个新系统：HEAD，和 budget.json 里 `reference` 那个提交的树（模块就是仓库根目录），各用一个新库、各经一个计数代理 `difftest/pgwire`。每边从第一轮发出数到库静默 1 秒（15 秒不静默判失败），除以完成的轮数。跑 3 次，取 3 次“HEAD 减参照”的中位数，加到记录值上，作为 HEAD 的读数。三个数各有一个记录值，读数超出容差（1%）就失败；低于记录值超过容差会提示重录。`reference` 必须是 main 上的提交：合并用 squash，只在 PR 分支上的提交合并后就不在历史里了，参照编不出来，main 上的 CI 随之失败（50220beb 是在历史压缩里这样丢的）。所以降低代价的改动先合进 main，再由后面的一个提交把 `reference` 指向 main 上含这项改动的提交，在空闲主机上重测，记录值和 `reference` 在这个提交里一起改。运行本身的问题（出错、漏掉、调用次数不符，2.8 节）同样让它失败，哪一边出都算。
+  - 为什么要并排跑参照：同一棵树（ae6960a8）单独跑，在开发机上（PG 在同一批核上的虚拟机里）空闲时约 222 条/轮，负载 20～50 时 228～232。多出来的不是新代码做的事，是几处按真实时间窗口合批的机制：hint 总线每 20ms 发一次 pg_notify，活动列表的 feed 攒 20ms 再重读（每次重读是 activity_trees、activity_entries、模型目录三条），流的写入每 50ms 刷一次，跟随读者落后时回去读流头；还有按真实时间走的续期、清理，跑得越久越多。主机一忙，一轮里本来挨着的几件事被拉开，跨过窗口，就分成更多批。参照那一边单独看，同一次运行里随负载在 222.0～231.6 之间走，旧的单边判法多数时候会判它超。这些语句和轮次自己的路径共用同一条 SQL，按语句文本分不开；它们的计时器在被测进程里、按真实时间走（D-clock-11），压测侧的时钟控制不到。两边同时跑，负载对两边一样，差值里就没有它：同一棵树在负载 20～50 下每次差 −1.0～+0.6，读数 221.4、222.5。在 .58 上（PG 原生跑）单边从负载 1 到 47 都是 220.3～221.6，这种漂移看主机；并排读数空闲 221.9、24 个忙循环（负载 26～37）222.1、忙循环加 mochy 的 race 测试循环（负载 44～47）221.6，结论一样。决策 D-bud-1。
   - 代理怎么数：转发每个字节不改动，读客户端发的 `Query`/`Parse`/`Bind`/`Execute` 和服务端回的 `ReadyForQuery`。**语句数** = 不是事务控制、也不是空查询（ping）的 `Query` 和 `Execute`；**事务数** = `BEGIN`/`START TRANSACTION`；**往返数** = 每个连接启动之后的 `ReadyForQuery` 数，即客户端等服务端的次数。往返数是在线上直接数的，不是用“语句数 + 2 × 事务数”推算的：pgx 第一次执行一条新语句要多一次往返（先 Parse/Describe），ping 也算一次。按语句文本的明细写到每次运行目录下的 `stmts.json`。`TestCountsThroughProxy` 用真 PG 钉住计数。
-  - 记录值 222 / 53.5 / 332，是 9108a7e9 空闲时 23 次的数（语句 220.4～222.5）；参照 ae6960a8 空闲时 3 次 221.7～223.8，中位数 222.0 / 53.6 / 332.1，没变，所以没重录。容差 1%（约 2.2 / 0.5 / 3.3）：负载 20～50 下 11 对，每对差值的 sd 约 0.75 条语句、0.2 个事务、1.2 次往返，3 次的中位数约为它的三分之二，1% 在每个数上约 4 个 sd。故意每轮多加的语句：多 5 条在开发机负载 29～48 下读 226.9、.58 空闲读 226.9，多 3 条在开发机负载 23～29 下读 224.6、.58 空闲读 225.1（上限 224.2），都失败；多 1 条在开发机负载 14～28 下读 223.3，通过；多 3 条在边上，按上面的波动约 6% 的检查会漏；要抓多 1 条得多跑很多对。2% 时多 5 条读 226.9 对上限 226.4，约八次漏一次，所以收到 1%。
-  - 代价：每次多编一个参照（树已编过就复用），两份服务端同时跑，3 对在 .58 上约 2.4 分钟，开发机负载 20～50 下约 3～3.7 分钟。CI 要完整历史才找得到参照提交（harnesses 任务 `fetch-depth: 0`）。
+  - 记录值 223.6 / 47.3 / 320.9，参照 b570873：开发机负载 5～10 时跑 `make budget`（HEAD 的服务端树和参照相同），取参照一边 3 次的中位数（语句 222.9～223.7、事务 47.2～47.5、往返 320.4～321.7）；检查拿“HEAD 减参照”去比记录值的 1%，记录值从哪一边读只影响容差的大小。`computer` 行同一天在负载 3～5 时用 `DIFFTEST_RECORD=1 make budget-computer` 录成 251.8 / 56.2 / 371.4。上一个参照 50220beb（220.4 / 49.0 / 321.0）在历史压缩时丢了，参照一边编不出来，所以换参照重录；和它的差里多少是代码、多少是主机，没有量过。更早的记录是 9108a7e9 空闲时 23 次（语句 220.4～222.5），换到参照 ae6960a8 时没变。容差 1%（约 2.2 / 0.5 / 3.2）：负载 20～50 下 11 对，每对差值的 sd 约 0.75 条语句、0.2 个事务、1.2 次往返，3 次的中位数约为它的三分之二，1% 在每个数上约 4 个 sd。CI 的 runner（4 核）上三次试跑共 9 对，差值在 −0.4～+0.8 条语句、−0.1～+0.2 个事务、−0.7～+1.0 次往返之间（语句的 sd 约 0.4），三次的中位数 −0.2、+0.3、+0.2 条，比开发机还稳。故意每轮多加的语句（当时的记录值是 222）：多 5 条在开发机负载 29～48 下读 226.9、.58 空闲读 226.9，多 3 条在开发机负载 23～29 下读 224.6、.58 空闲读 225.1（上限 224.2），都失败；多 1 条在开发机负载 14～28 下读 223.3，通过；多 3 条在边上，按上面的波动约 6% 的检查会漏；要抓多 1 条得多跑很多对。2% 时多 5 条读 226.9 对上限 226.4，约八次漏一次，所以收到 1%。
+  - 代价：每次多编一个参照（树已编过就复用），两份服务端同时跑，3 对在 .58 上约 2.4 分钟，开发机负载 20～50 下约 3～3.7 分钟，CI 上见 8.2 节。参照提交要在本地历史里找得到，浅克隆编不出参照。
   - 来历：起初并发 64、单边、容差 5%（a8006e5：171–178 / 39.7–41.3 / 257–267），同一份代码多次波动约 4%。M140 找到两个原因（计数窗口在最后一轮结束就停；并发 64 下各轮共享批量工作），改成依次发送、数到静默、3 次中位数，sd 降到约 0.5，容差收到 2%。但它仍是单边读数，随主机负载走，各条线的门禁结论跟着别的线忙不忙变（M156），于是改成上面的并排读法，容差按配对后的波动定为 1%。
   - `make load` 设 `DIFFTEST_STMTS=1` 时，旧系统和新系统都经过代理，报告多一张“On the wire”表，两边并排。代理给每次往返多加一跳本机转发，所以计数运行的延迟不拿来比较。
 - 延迟 p50/p95、吞吐、CPU、内存只报告，旧系统和新系统并排给出，以旧系统为及格线。
@@ -597,23 +597,22 @@ CI（`mochy.yml` 的 `delivery` 任务，显示名 rollback check，触发条件
 
 ### 8.2 其余两个模块和压测
 
-门禁定义在 `difftest/Makefile`、`e2e-frontend/Makefile`。CI（`mochy.yml` 的 `harnesses` 任务，触发条件同 8.1，另加改到这两个模块）带一个测试 PG，依次跑（**已强制**）：
+门禁定义在 `difftest/Makefile`、`e2e-frontend/Makefile`。CI（`mochy.yml` 的 `harnesses` 任务，触发条件同 8.1）带一个测试 PG，跑下面四步（**已强制**）：
 
 | 步骤 | 跑什么 |
 |---|---|
-| Reference backend checkout | `git worktree add --detach difftest/.cache/old 9fe5a2d`，排在 `setup-go` 之前：它的 `go.sum` 在 Go 缓存的键里，旧系统的依赖随缓存复用，不必每次冷编译（一次冷编译约 93 秒，缓存实际省多少没量过）；`e2e-frontend` 有两个单测也要它 |
 | Static checks | 两个模块各 `make static`：`gofmt -l .`（除 `.cache/`）为空，`go vet ./...` |
-| Unit tests | 两个模块各 `make unit` |
-| Counting proxy | `difftest` 的 `go test ./pgwire`：计数代理对真 PG 的用例（`make unit` 带 `-short`，跳过它） |
-| Recording checks | `make -C difftest check`：旧系统对自己的录像 |
-| New server against the goldens | `make -C difftest diff`（2.6 节） |
-| Long scenarios | `make -C difftest long`：长场景（`s19-long-session`）旧系统对自己的录像、对自己跑两遍、新系统对录像，三步都在这一步里。它要的东西和 check、diff 一样，所以放在这里 |
-| History import | `make -C difftest migrate`（2.6 节）：旧服务写一段历史，新系统导入，两边读出同样的内容 |
-| Statement budget | `make -C difftest budget`（第 3 节） |
+| Unit tests | `difftest` 除根包以外的全部包 `-short`；`make -C e2e-frontend unit` |
+| Counting proxy against PostgreSQL | `difftest` 的 `go test ./pgwire`：计数代理对真 PG 的用例（`-short` 跳过它） |
+| Statement budget | `make -C difftest budget`（第 3 节）：HEAD 和 `budget.json` 的参照树在这个 PG 上并排跑 3 对，按差值对预算，约 3.4 分钟（含编两棵树）。不要旧系统、不读录像；参照靠完整历史（`fetch-depth: 0`）找到 |
 
-`make -C difftest long` 已在上面那张表里（**已强制**）。
+CI 设 `DIFFTEST_PG_ADMIN_DSN` 和 `TEST_DATABASE_DSN`（都指这个 PG），`DIFFTEST_NEW_SRC` 指仓库根目录；不设 `DIFFTEST_OLD_SRC`、`DIFFTEST_REQUIRE_OLD`，也没有旧系统的检出。所以 `e2e-frontend/launch` 里要旧检出的单测在 CI 上跳过（**可跳过**），`difftest/migrate` 的导入用例在 `-short` 下本来就跳过。
 
-CI 传 `DIFFTEST_OLD_SRC`、`TEST_DATABASE_DSN` 和 `DIFFTEST_REQUIRE_OLD=1`：缺旧检出或缺 `TEST_DATABASE_DSN` 的用例判失败，不跳过。`make migrate` 的目标列了 `.PHONY`（同名的 `migrate/` 目录不再让它成为空操作），目标自己带 `DIFFTEST_REQUIRE_OLD=1`，缺旧检出时 `TestMissingOldCheckout` 钉住的就是失败。
+下面这些只在本地跑：判法不变，跑了照样挡，但 CI 不跑。
+
+- **要旧系统源码的**：`make -C difftest check`、`diff`、`long`、`migrate`，以及 difftest 根包的单测（`make -C difftest unit` 里跑）。`diff`、`check`、`long` 和根包里读录像的单测，读时拿 `meta.old_sha` 对旧检出的 HEAD（4.1 节）；`check`、`long`、`migrate` 要编旧系统。本仓库不带旧系统的源码。
+- **压测**：`make -C difftest load`、`load-multi`、`load-stream` 等（2.8 节）。
+- **浏览器流程**：见下一段。
 
 浏览器类流程接不进 CI，11-13 实测过：workflow 的 `GITHUB_TOKEN` 只能读运行它的仓库，用它检出 `Vickko/eino-flow-ui-private` 返回 `Repository not found`（探测 workflow `probe-frontend.yml`，run 43382481970，已删）。仓库设置里的 Actions 访问级别管的是别的仓库能否调用本仓库的 action，和 token 能读哪些库无关，改它没用。`e2e-frontend` 的浏览器驱动要检出 `eino-flow-ui` 并装 Playwright 浏览器，单靠 workflow 的 token 拿不到这个检出。所以 browser、chaos、long-mixed-session、resilience 这几组流程（`driver/flows.cjs` 及 `flows_chaos.cjs`、`flows_long.cjs`、`flows_resilience.cjs`）仍只在本地跑。要接进 CI 得另配一把 deploy key 或 PAT，在那之前放行不靠 CI，靠最终提交上的本地真实报告。最后一步在最终提交上、干净工作区里做，提交一变就作废，重做：
 

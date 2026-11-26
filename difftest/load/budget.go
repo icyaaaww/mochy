@@ -13,8 +13,10 @@ import (
 // Reference side by side and reads HEAD as PerTurn plus the difference
 // between the two (Paired): the host's load stretches both alike, so it
 // drops out. A reading above its recorded value by more than Tolerance
-// fails; one below by more is reported, and the budget is re-recorded in
-// the same commit as the change that lowered it.
+// fails; one below by more is reported. Reference must be a commit on main
+// (merges are squashed, so a branch commit is gone after its merge): the
+// change that lowered the numbers lands first, and a later commit moves
+// Reference to it and re-records.
 type Budget struct {
 	Note      string     `json:"note"`
 	Workload  BudgetLoad `json:"workload"`
@@ -23,7 +25,7 @@ type Budget struct {
 	// differences is what is compared, so one run's stray batching cannot
 	// decide a check alone.
 	Runs int `json:"runs"`
-	// Reference is the commit whose mochy tree PerTurn was measured on.
+	// Reference is the commit whose tree PerTurn was measured on.
 	Reference string        `json:"reference"`
 	PerTurn   BudgetPerTurn `json:"per_turn"`
 	// Computer is the row for the computer workload, nil when there is

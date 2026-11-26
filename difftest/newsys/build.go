@@ -1,4 +1,4 @@
-// Package newsys runs scenarios against the new server (mochy/cmd/server) as
+// Package newsys runs scenarios against the new server (the mochy module's cmd/server) as
 // processes: one PostgreSQL database per run shared by every process, a
 // fresh state dir per process, and the old routes served by the
 // compatibility layer under /api. It never imports the mochy module.

@@ -30,7 +30,7 @@ func testSrc(t *testing.T) string {
 	t.Helper()
 	src := os.Getenv("DIFFTEST_NEW_SRC")
 	if src == "" {
-		src = filepath.Join("..", "..", "mochy")
+		src = filepath.Join("..", "..")
 	}
 	abs, err := filepath.Abs(src)
 	if err != nil {

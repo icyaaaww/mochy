@@ -241,7 +241,7 @@ func diffReport(t *testing.T, s scenario.Scenario, tr scenario.Transcript) (stri
 func newRunner() newsys.Runner {
 	src := os.Getenv("DIFFTEST_NEW_SRC")
 	if src == "" {
-		src = filepath.Join("..", "mochy")
+		src = ".."
 	}
 	abs, _ := filepath.Abs(src)
 	cache, _ := filepath.Abs(".cache")

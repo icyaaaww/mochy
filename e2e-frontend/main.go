@@ -55,7 +55,7 @@ func main() {
 	var o options
 	flag.StringVar(&o.UISrc, "ui-src", defaultUISrc, "the frontend checkout (only read)")
 	flag.StringVar(&o.OldSrc, "old-src", defaultOldSrc, "the old backend checkout for -mode old (only read)")
-	flag.StringVar(&o.Mochy, "mochy", "../mochy", "the mochy module")
+	flag.StringVar(&o.Mochy, "mochy", "..", "the mochy module")
 	flag.StringVar(&o.Cache, "cache", ".cache", "build and run directory")
 	flag.StringVar(&o.NodeModule, "node-modules", defaultNodeModules, "node_modules with @playwright/test 1.60.0")
 	flag.IntVar(&o.Runs, "runs", 2, "full runs; a flow that differs between runs is flaky")

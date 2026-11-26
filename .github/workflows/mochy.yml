@@ -264,10 +264,10 @@ jobs:
           git cat-file -e "$BASE^{commit}" 2>/dev/null || BASE=$(git merge-base origin/main HEAD)
           bash scripts/rollback-check.sh "$BASE"
 
-  # The harnesses' own checks. Every gate that reads a golden (make diff, check,
-  # long, migrate, budget) first checks it against the old system's source,
-  # which this repository does not carry, so they do not run here yet; nor do
-  # the difftest root package's unit tests, which read the goldens too.
+  # The harnesses' own checks and the statement budget. The gates that need the
+  # old system's source (make diff, check, long, migrate, and the difftest root
+  # package's unit tests, which check the goldens against it) do not run here:
+  # this repository does not carry it. The budget needs none.
   harnesses:
     if: ${{ !inputs.flake }}
     name: difftest and e2e-frontend
@@ -319,6 +319,12 @@ jobs:
       # PostgreSQL is not short.
       - name: Counting proxy against PostgreSQL
         run: cd difftest && go test -count=1 ./pgwire
+
+      # HEAD and load/budget.json's reference side by side on this database,
+      # each counted on the wire (docs/verification.md section 3); the full
+      # history (fetch-depth: 0) is what finds the reference.
+      - name: Statement budget
+        run: make -C difftest budget
 
   # The user-machine client on Windows: job objects, the pseudoconsole and
   # drive paths, which no Unix runner exercises, and the execution-

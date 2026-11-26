@@ -9,7 +9,7 @@ import (
 
 // The migration gate must not pass on nothing: with the old checkout
 // missing, a migration test skips for a developer and fails under
-// DIFFTEST_REQUIRE_OLD=1, which is how make migrate and CI run it.
+// DIFFTEST_REQUIRE_OLD=1, which is how make migrate runs it.
 func TestMissingOldCheckout(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

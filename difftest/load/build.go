@@ -12,7 +12,7 @@ import (
 // errNoAnnouncement means the new server never printed its address.
 var errNoAnnouncement = errors.New("load: new server printed no announcement")
 
-// buildNew builds mochy/cmd/server from rev (a commit, HEAD for the one
+// buildNew builds the mochy module's cmd/server from rev (a commit, HEAD for the one
 // checked out) of the repository that holds mochyDir, not from its working
 // tree: other work in progress must not change what is measured. The tree
 // is exported with git archive into cache/src/<tree> and built there
@@ -31,7 +31,7 @@ func buildNewClient(mochyDir, cache, rev string) (string, string, error) {
 func buildNewAt(mochyDir, cache, rev, name, pkg string) (string, string, error) {
 	sha, err := gitOut(mochyDir, "rev-parse", "--verify", "--quiet", rev+":./")
 	if err != nil {
-		return "", "", fmt.Errorf("load: no tree %s:mochy here (a shallow clone? fetch the history): %w", rev, err)
+		return "", "", fmt.Errorf("load: no tree %s here (a shallow clone? fetch the history): %w", rev, err)
 	}
 	bin := filepath.Join(cache, "bin", "mochy-"+sha, name)
 	if _, err := os.Stat(bin); err == nil {

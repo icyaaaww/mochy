@@ -11,7 +11,7 @@ import (
 
 // Imported are the decided differences between the old system reading
 // its own database and the new server reading the import of it (D-mp50 rows in
-// mochy/docs/architecture/06-decisions.md).
+// docs/architecture/06-decisions.md).
 var Imported = []compare.Intended{
 	// An inline image the old history held as base64 is a blob after the
 	// import; the history still shows its bytes, and the key of its blob.

@@ -33,7 +33,7 @@ const oldKey = "8c5e1f0a9b2d4c6e8f0a1b3c5d7e9f1a2b4c6d8e0f1a3b5c7d9e1f3a5b7c9d1e
 
 // env is where a migration test runs. The old checkout is DIFFTEST_OLD_SRC,
 // as for every other difftest target. Without one the test skips, unless
-// DIFFTEST_REQUIRE_OLD=1 (make migrate, CI): a gate that skips passes on
+// DIFFTEST_REQUIRE_OLD=1 (make migrate): a gate that skips passes on
 // nothing, so there it fails.
 func env(t *testing.T) (oldSrc, newSrc, cache, admin string) {
 	if testing.Short() {
@@ -51,7 +51,7 @@ func env(t *testing.T) (oldSrc, newSrc, cache, admin string) {
 	}
 	newSrc = os.Getenv("DIFFTEST_NEW_SRC")
 	if newSrc == "" {
-		newSrc = "../../mochy"
+		newSrc = "../.."
 	}
 	admin = os.Getenv("DIFFTEST_PG_ADMIN_DSN")
 	if admin == "" {

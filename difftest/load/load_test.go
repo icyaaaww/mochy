@@ -200,8 +200,9 @@ func newServer(t *testing.T, cache string) (string, string) {
 	return bin, tree
 }
 
+// mochyDir is the mochy module, the repository root.
 func mochyDir() string {
-	dir, _ := filepath.Abs(filepath.Join("..", "..", "mochy"))
+	dir, _ := filepath.Abs(filepath.Join("..", ".."))
 	return dir
 }
 

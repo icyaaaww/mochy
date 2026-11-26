@@ -29,7 +29,7 @@ func TestDryRunReportsLoadFailure(t *testing.T) {
 
 func dryRun(t *testing.T, mode string) {
 	cache := t.TempDir()
-	o := options{UISrc: defaultUISrc, OldSrc: defaultOldSrc, Mochy: "../mochy", Cache: cache, UICache: filepath.Join(cache, "ui"),
+	o := options{UISrc: defaultUISrc, OldSrc: defaultOldSrc, Mochy: "..", Cache: cache, UICache: filepath.Join(cache, "ui"),
 		NodeModule: defaultNodeModules, Runs: 1, NoFrontend: true, Only: "load", Mode: mode, AdminDSN: launch.AdminDSN, Container: launch.PGContainer}
 	if err := absPaths(&o); err != nil {
 		t.Fatal(err)

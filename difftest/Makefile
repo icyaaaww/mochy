@@ -19,10 +19,9 @@ stable:
 diff:
 	$(GO) test $(T) -run 'TestDiff' -v .
 
-# The long scenarios (scenario.Long), which no other target runs. CI runs
-# this in the harnesses job: the old system against its recording, twice
-# against itself, and the new server against the recording. record-long records them
-# from the old system.
+# The long scenarios (scenario.Long), which no other target runs: the old
+# system against its recording, twice against itself, and the new server
+# against the recording. record-long records them from the old system.
 long:
 	$(GO) test $(T) -run 'TestLong' -v . -stable
 
