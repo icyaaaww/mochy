@@ -508,6 +508,10 @@ onBeforeUnmount(() => {
 .responder-veil-leave-to {
   opacity: 0;
 }
+/* The pill is usable once the state clears: a veil fading out lets presses through to it. */
+.responder-veil-leave-active {
+  pointer-events: none;
+}
 .responder-veil.is-failed {
   background:
     linear-gradient(var(--danger-soft), var(--danger-soft)), hsl(var(--background) / 0.45);

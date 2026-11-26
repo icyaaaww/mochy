@@ -93,11 +93,11 @@
 
 ### 三点至少显示 `STALL_MIN_SHOW_MS`，离场只看屏幕变化；新回复从三点里展开
 
-冻结显示一小段后，显示在三点下面继续播放，屏幕上真有新输出才离场。自成一行的新回复从三点原地展开，其余离场与新内容同时收起。
+冻结显示一小段后，显示在三点下面继续播放，屏幕上真有新输出才离场。自成一行的新回复从三点原地展开，其余离场与新内容同时收起。接替的是工具行时，上一行的下边距收窄成工具行的紧间距，在 layout 弹簧上收，不在接替那一帧跳。
 
 - 为什么：离场若看数据，一次看不见的变化（结束事件、用量）就会让三点收起后长时间不再出现。
-- 代码：`useStallIndicator.ts` 的 `useStallPill`；`ChatCard.vue` 的 `stallPill`。
-- 测试：`src/components/chat/ChatCard.stall.test.ts`「the next reply row takes the dots’ place: no row growth, no pop, its shell opens from them」「arguments streaming into a field the card does not show: the dots stay up, no loop」。
+- 代码：`useStallIndicator.ts` 的 `useStallPill`；`ChatCard.vue` 的 `stallPill`；`MessageBubble.vue` 的 `stall-handing-off`（样式在 `messageBubble/styles/animations.css`）。
+- 测试：`src/components/chat/ChatCard.stall.test.ts`「the next reply row takes the dots’ place: no row growth, no pop, its shell opens from them」「arguments streaming into a field the card does not show: the dots stay up, no loop」；`e2e/stall-indicator.spec.ts`「dots fill the silent gaps of a connected run and nothing else」（逐帧量接替的工具行和文字行）。
 
 ## 4. 断线续流
 

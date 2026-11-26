@@ -781,6 +781,7 @@ const containerClass = computed(() => {
   return cn(
     'flex flex-col w-full',
     props.followedByTool ? 'mb-1' : 'mb-2',
+    props.stallHandedOff && 'stall-handing-off',
     isUser.value ? 'items-end' : 'items-start'
   )
 })

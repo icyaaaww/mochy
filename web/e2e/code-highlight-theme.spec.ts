@@ -3,10 +3,14 @@ import { installAgentApi } from './fixtures/agent-api'
 import { branchMessages, nativeAssistantRow, nativeUserRow, treeMessages } from './fixtures/entries'
 
 // highlight.js and KaTeX come from unpkg; serve stand-ins so the test runs offline.
-// The stand-in hljs marks keywords, and its stylesheet colours them per sheet.
+// The stand-in hljs marks keywords, and its stylesheet colours them per sheet. A preview
+// that rendered before it loaded notices it by a one-line diff fence turning into markup,
+// so it marks a diff's added line as highlight.js does.
 const HLJS = `window.hljs = {
   getLanguage: () => true,
-  highlight: (code) => ({ value: code.replace(/\\bconst\\b/g, '<span class="hljs-keyword">const</span>') }),
+  highlight: (code) => ({ value: code
+    .replace(/\\bconst\\b/g, '<span class="hljs-keyword">const</span>')
+    .replace(/^\\+/gm, '<span class="hljs-addition">+</span>') }),
   highlightAuto: (code) => ({ value: code }),
 }`
 const KATEX = 'window.katex = { renderToString: (s) => s }'

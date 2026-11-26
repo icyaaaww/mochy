@@ -10,7 +10,6 @@ e2e/conversation-map-live-state.spec.ts 10
 e2e/file-preview.spec.ts 4
 e2e/long-conversation.spec.ts 1
 e2e/run-activity-fade.spec.ts 2
-e2e/sending-spinner.spec.ts 1
 e2e/stall-indicator.spec.ts 1
 e2e/usage-footnote.spec.ts 3
 src/components/chat/agent/AgentAvatar.test.ts 4

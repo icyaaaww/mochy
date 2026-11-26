@@ -5,7 +5,8 @@ import { gate, installAgentApi } from './fixtures/agent-api'
 // long message keeps its width and line breaks while the spinner comes and goes (#152).
 
 const longText = '这是一条在手机上会换好几行的长消息，用来确认转圈出现时不会挤压气泡。'.repeat(4)
-const bubble = (p: Page) => p.locator('.message-bubble-surface--user').last()
+// The sent bubble, not the draft hint's dots below it, which wear a user bubble's surface.
+const bubble = (p: Page) => p.locator('[data-message-surface="user"]').last()
 // Layout size, not the bounding box: the entrance animation scales the bubble.
 const size = (p: Page) =>
   bubble(p).evaluate((el: HTMLElement) => ({ width: el.offsetWidth, height: el.offsetHeight }))

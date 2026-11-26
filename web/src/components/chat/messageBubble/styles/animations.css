@@ -64,9 +64,17 @@
     transform: scale(0.85);
   }
 }
+/* 接替三点的那一行从三点原地展开，三点离下沿是满间距；接替的是工具行时，这一行的下边距
+ * 收窄成工具行的紧间距，在 layout 弹簧上收，不在接替那一帧跳。 */
+.stall-handing-off {
+  transition: margin-bottom var(--motion-layout-duration) var(--motion-layout);
+}
 @media (prefers-reduced-motion: reduce) {
   .stall-pill-row .stall-pill {
     animation: none;
+  }
+  .stall-handing-off {
+    transition: none;
   }
 }
 

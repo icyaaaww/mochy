@@ -147,8 +147,17 @@ for (const dependency of ['agents', 'registry'] as const) {
     await composer(page).press('Enter')
     await expect(composer(page)).toHaveValue('keep this draft')
     expect(api.requests).toHaveLength(0)
+    // The pill is usable as soon as loading ends, while its veil still fades out over it:
+    // a long fade holds that moment open, and a mouse press (no wait for the veil) lands.
+    const longFade = await page.addStyleTag({ content: ':root { --motion-fade-duration: 10s }' })
     hold.release()
     await ready(page)
+    await expect(page.getByRole('status', { name: '正在加载配置' })).toBeAttached()
+    const pill = (await responder(page).boundingBox())!
+    await page.mouse.click(pill.x + pill.width / 2, pill.y + pill.height / 2)
+    await expect(responder(page)).toHaveAttribute('aria-expanded', 'true')
+    await longFade.evaluate((style) => style.remove())
+    await page.keyboard.press('Escape')
     await expect(await capsTile(page)).toHaveText('2 项已开')
     await sendButton(page).click()
     await expect.poll(() => api.requests.length).toBe(1)
@@ -371,7 +380,7 @@ test('first send promotes local ID without dropping edits; another conversation 
   await send(page)
   await expect(page).toHaveURL(/\/tree-new-/)
   await expect(await skillsTile(page)).toHaveText('1 个已开')
-  await expectThinking(page, '高')
+  await expectThinking(page, 'high')
   await selectConversation(page, 'Conversation B')
   await expect(await skillsTile(page)).toHaveText('未开启')
   await expect(await capsTile(page)).toHaveText('2 项已开')
@@ -557,13 +566,32 @@ test('rapid mode toggles finish consistently and retain configuration', async ({
 test('a mouse drag that starts on the avatar slides the pill and lands the switch', async ({
   page,
 }) => {
-  await start(page)
+  await installAgentApi(page)
+  // The fixture's models wear their initials; this one wears its vendor's logo, an image.
+  await page.route('**/api/models', (route) =>
+    route.fulfill({
+      json: ['model-a', 'gpt-logo'].map((id, position) => ({
+        id,
+        key: id,
+        name: id,
+        description: '',
+        position,
+        version: 1,
+        priority: { enabled: false },
+        thinking_levels: [],
+      })),
+    })
+  )
+  await page.goto('/chat/c/tree-a')
+  await ready(page)
+  await chooseModel(page, 'gpt-logo')
+  await expect(responder(page).locator('[data-agent-icon-root] img')).toBeVisible()
   // A native image drag would steal the pointer here and leave the pill hanging mid-slide.
   for (const [dx, mode] of [
     [24, 'Chat'],
     [-24, 'Agent'],
   ] as const) {
-    const avatar = (await responder(page).locator('img').first().boundingBox())!
+    const avatar = (await responder(page).locator('[data-agent-icon-root]').boundingBox())!
     const x = avatar.x + avatar.width / 2
     const y = avatar.y + avatar.height / 2
     await page.mouse.move(x, y)
@@ -751,7 +779,7 @@ test('new conversations open the last chosen preset across refresh; the temporar
   await choosePreset(page, 'temporary')
   await expect(page.getByTestId('responder-label')).toHaveText('Model B')
   await expect(await capsTile(page)).toHaveText('2 项已开')
-  await expectThinking(page, '高')
+  await expectThinking(page, 'high')
 })
 
 test('reopening a conversation continues with the preset and model of its last reply', async ({
@@ -823,41 +851,41 @@ test('the thinking slider: drag across notches, sparks, each model its own notch
 }) => {
   const api = await start(page)
   // The lightbulb reads the level: blue at the default, high.
-  await expect(thinkingButton(page)).toHaveAccessibleName('思考强度：高')
+  await expect(thinkingButton(page)).toHaveAccessibleName('思考强度：high')
   await expect(thinkingButton(page)).not.toHaveClass(/is-top|is-off/)
   await thinkingButton(page).click()
   const slider = page.getByTestId('thinking-slider')
   const title = page.getByTestId('thinking-title')
   // Its own popover: the model list stays shut.
   await expect(page.locator('[data-model="model-a"]')).toHaveCount(0)
-  await expect(title).toHaveText('高')
+  await expect(title).toHaveText('high')
   const notch = async (level: string) => {
     const box = (await page.locator(`.thinking-notch[data-level="${level}"]`).boundingBox())!
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
   }
-  // A drag from light to Ultra passes every notch; Ultra says what it costs.
+  // A drag from low to max passes every notch; max says what it costs.
   const from = await notch('low')
   const to = await notch('max')
   await page.mouse.move(from.x, from.y)
   await page.mouse.down()
-  await expect(title).toHaveText('轻度')
+  await expect(title).toHaveText('low')
   const sparkCount = async () =>
     Number(await page.locator('[data-sparks]').getAttribute('data-sparks'))
   const lowSparks = await sparkCount()
   for (let i = 1; i <= 10; i++) await page.mouse.move(from.x + ((to.x - from.x) * i) / 10, from.y)
   await page.mouse.up()
-  await expect(title).toHaveText('Ultra')
+  await expect(title).toHaveText('max')
   await expect(page.getByTestId('thinking-ultra-note')).toHaveText('使用额度消耗更快')
-  await expect(slider).toHaveAttribute('aria-valuetext', 'Ultra')
+  await expect(slider).toHaveAttribute('aria-valuetext', 'max')
   expect(await sparkCount()).toBeGreaterThan(lowSparks)
   // It stays open through the drag; the lightbulb turns violet; the pill names only the responder.
   await expect(thinkingButton(page)).toHaveAttribute('aria-expanded', 'true')
   await expect(thinkingButton(page)).toHaveClass(/is-top/)
   await expect(page.getByTestId('responder-label')).toHaveText('Model A')
-  await expect(responder(page)).not.toContainText('Ultra')
+  await expect(responder(page)).not.toContainText('max')
 
-  // Model B stops at high: Ultra reads as high there, and its four notches span the track,
-  // high at the right end where Ultra was.
+  // Model B stops at high: max reads as high there, and its four notches span the track,
+  // high at the right end where max was.
   // The thumb's right edge rests 2px inside the track's at the strongest level, any model.
   const thumbInset = async () => {
     const track = (await slider.boundingBox())!
@@ -868,10 +896,10 @@ test('the thinking slider: drag across notches, sparks, each model its own notch
   await page.keyboard.press('Escape')
   await chooseModel(page, 'model-b')
   await thinkingButton(page).click()
-  await expect(title).toHaveText('高')
+  await expect(title).toHaveText('high')
   await expect(page.locator('.thinking-notch')).toHaveCount(4)
   await expect.poll(thumbInset).toBe(2)
-  // Its strongest streams as many sparks as Ultra did and reads violet: by place, not by name.
+  // Its strongest streams as many sparks as max did and reads violet: by place, not by name.
   expect(await sparkCount()).toBe(24)
   await expect(title).toHaveClass(/is-ultra/)
   const track = (await slider.boundingBox())!
@@ -879,9 +907,9 @@ test('the thinking slider: drag across notches, sparks, each model its own notch
   expect(highNotch.x).toBeCloseTo(track.x + track.width - 14, 0)
   const medium = await notch('medium')
   await page.mouse.click(medium.x, medium.y)
-  await expect(title).toHaveText('中')
+  await expect(title).toHaveText('medium')
   await page.mouse.click(highNotch.x, highNotch.y)
-  await expect(title).toHaveText('高')
+  await expect(title).toHaveText('high')
   await page.keyboard.press('Escape')
   await send(page)
   // The choice is what is sent; the backend moves it to the level the channel takes.
@@ -923,12 +951,14 @@ test('the thinking colour and place settle on one value; a drag out of the card 
   const all = Object.values(seen)
   for (const [label, p] of Object.entries(seen)) {
     expect(p.fill).toBe(all[0]!.fill)
-    expect(p.violet).toBe(label === 'Ultra' ? 1 : 0)
+    expect(p.violet).toBe(label === 'max' ? 1 : 0)
     expect(p.violetWidth).toBe(p.track)
   }
-  expect(Object.keys(seen)).toEqual(expect.arrayContaining(['中', '高', '极高', 'Ultra', '不思考']))
-  expect(Number(seen['Ultra']!.at)).toBe(1)
-  expect(Number(seen['不思考']!.at)).toBe(0)
+  expect(Object.keys(seen)).toEqual(
+    expect.arrayContaining(['medium', 'high', 'xhigh', 'max', 'off'])
+  )
+  expect(Number(seen['max']!.at)).toBe(1)
+  expect(Number(seen['off']!.at)).toBe(0)
 
   // A press shows no focus ring; the keyboard does.
   const ring = () => slider.evaluate((el) => getComputedStyle(el).outlineStyle)
@@ -949,7 +979,7 @@ test('the thinking colour and place settle on one value; a drag out of the card 
   expect(await page.evaluate(() => getSelection()?.toString() ?? '')).toBe('')
   expect(await ring()).toBe('none')
   await expect(thinkingButton(page)).toHaveAttribute('aria-expanded', 'true')
-  await expect(title).toHaveText('Ultra')
+  await expect(title).toHaveText('max')
   // The next click outside still closes it.
   await page.mouse.click(5, 5)
   await expect(thinkingButton(page)).toHaveAttribute('aria-expanded', 'false')
@@ -965,7 +995,7 @@ test('the lightbulb opens its slider in both modes', async ({ page }) => {
   await switchTo(page, 'Chat')
   await expect(thinkingButton(page)).toBeVisible()
   await chooseThinking(page, 'off')
-  await expect(thinkingButton(page)).toHaveAccessibleName('思考强度：不思考')
+  await expect(thinkingButton(page)).toHaveAccessibleName('思考强度：off')
   await expect(thinkingButton(page)).toHaveClass(/is-off/)
   await send(page, 'chat off')
   // No model list was opened along the way.
@@ -1016,5 +1046,5 @@ test('a drag on a model whose thinking cannot be adjusted selects nothing either
   await page.mouse.move(box.x - 200, box.y - 500, { steps: 8 })
   await page.mouse.up()
   expect(await page.evaluate(() => getSelection()?.toString() ?? '')).toBe('')
-  await expect(page.getByTestId('thinking-title')).toHaveClass(/is-unsupported/)
+  await expect(page.getByTestId('thinking-title')).toHaveClass(/is-off/)
 })

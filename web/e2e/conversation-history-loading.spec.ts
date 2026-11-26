@@ -81,7 +81,7 @@ test('shows a spinner until uncached conversation history is rendered', async ({
 
   const loading = page.getByTestId('conversation-history-loading')
   await expect(loading).toBeVisible()
-  await expect(loading.locator('svg')).toHaveClass(/animate-spin/)
+  await expect(loading).toHaveClass(/animate-spin/)
 
   // A full-sheet loading overlay used to intercept this button's first tap.
   const back = page.getByRole('button', { name: '打开对话列表', exact: true })
@@ -157,8 +157,11 @@ test('opens an uncached conversation with a finished run without bubble entrance
     const entered: string[] = []
     ;(window as unknown as { __entered: string[] }).__entered = entered
     document.addEventListener('animationstart', (event) => {
-      if ((event.target as Element).closest('[data-keyboard-content]'))
-        entered.push(event.animationName)
+      const target = event.target as Element
+      // Chromium starts an animation paused from the outset without playing it, as the
+      // closed draft hint's waiting dots are: nothing enters.
+      const paused = getComputedStyle(target).animationPlayState === 'paused'
+      if (target.closest('[data-keyboard-content]') && !paused) entered.push(event.animationName)
     })
   })
   const entered = () =>

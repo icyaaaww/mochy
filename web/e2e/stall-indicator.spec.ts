@@ -149,7 +149,9 @@ async function open(page: Page) {
         w.__opened[name] ??= { pill: w.__lastPill!, frames: [] }
         if (w.__opened[name]!.frames.length < 40) w.__opened[name]!.frames.push(box(bubble))
       }
-      if (pill) w.__lastPill = box(pill)
+      // The dots' own bubble, not the full-width row that opens and closes their space.
+      const dots = bubbleOf('[data-stall-indicator] [data-waiting-indicator]')
+      if (dots) w.__lastPill = box(dots)
     }
     // Read each frame after it painted (rAF runs before layout and ResizeObserver
     // corrections; a task queued from it runs after the frame).

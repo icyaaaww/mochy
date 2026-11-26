@@ -101,11 +101,11 @@ Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`�
 
 ### 发送受阻的原因叠在药丸上，药丸下面永远不写字
 
-配置加载中：药丸上盖毛玻璃加转圈，打不开也拖不动；加载失败：淡红毛玻璃加重试图标，点它重新加载；没有任何可选模型，或所选模型已不在列表：药丸写 `--`。新增发送受阻的原因时，先找能叠在控件上的图标形态，不加文字行，不加常驻横幅。
+配置加载中：药丸上盖毛玻璃加转圈，打不开也拖不动；加载失败：淡红毛玻璃加重试图标，点它重新加载；状态一解除药丸就能用，毛玻璃淡出时不挡点按和拖动；没有任何可选模型，或所选模型已不在列表：药丸写 `--`。新增发送受阻的原因时，先找能叠在控件上的图标形态，不加文字行，不加常驻横幅。
 
 - 为什么：产品决定。垫在选择器下面的提示文字和压在消息上的横幅都被否掉过。
 - 代码：`ComposerResponder.vue` 的 `state` prop 与 `.responder-veil`；`src/components/chat/AgentChatCard.vue` 的 `responderState`
-- 测试：`ComposerResponder.test.ts`「loading: a spinner over the pill, which cannot be opened or slid」「failed: a red veil whose retry icon asks to load again」「reads "--" when there is no model to choose at all」
+- 测试：`ComposerResponder.test.ts`「loading: a spinner over the pill, which cannot be opened or slid」「failed: a red veil whose retry icon asks to load again」「reads "--" when there is no model to choose at all」；`e2e/agent-configuration.spec.ts`「slow ${dependency}: input survives Enter, settings stay locked, full defaults arrive」（毛玻璃淡出时按药丸）
 
 ### 选择器的任何改动整份记住，新会话从它开始
 
