@@ -1,10 +1,13 @@
-name: desktop
+name: release
 
-# The macOS desktop app. A version tag (v*) builds Mochy for Apple silicon
-# and Intel, ad-hoc signed, and publishes the packages, SHA256SUMS and
-# install-desktop.sh on that tag's release, the folder install-desktop.sh
-# downloads from. A manual run builds the same and keeps them as the run's
-# artifact without publishing.
+# A version tag (v*) publishes one release folder on that tag's release:
+# the macOS desktop app for Apple silicon and Intel, ad-hoc signed, with
+# install-desktop.sh, and the user-machine client with install.sh and
+# install.ps1. One SHA256SUMS covers both; each installer looks its own file
+# up in it. The latest release is the default download URL of
+# install-desktop.sh and of the server's machines.download_url.
+# A manual run builds the same and keeps it as the run's artifact without
+# publishing.
 on:
   push:
     tags:
@@ -20,7 +23,7 @@ permissions:
 
 jobs:
   build:
-    name: build the macOS app
+    name: build the release
     # iconutil and codesign run on macOS only.
     runs-on: macos-latest
     timeout-minutes: 30
@@ -47,26 +50,33 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="$GITHUB_REF_NAME"
-            artifact="mochy-desktop-$GITHUB_REF_NAME"
+            artifact="mochy-$GITHUB_REF_NAME"
           else
             safe_ref="${GITHUB_REF_NAME//\//-}"
             version="0.0.$GITHUB_RUN_NUMBER"
-            artifact="mochy-desktop-$safe_ref-$GITHUB_RUN_NUMBER"
+            artifact="mochy-$safe_ref-$GITHUB_RUN_NUMBER"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
 
-      - name: Build
+      - name: Build the desktop app
         run: scripts/desktop/build.sh "${{ steps.meta.outputs.version }}" dist/desktop darwin/arm64 darwin/amd64
 
-      - name: Keep the packages
+      - name: Build the user-machine client
+        run: scripts/client/build.sh "${{ steps.meta.outputs.version }}" dist/client
+
+      - name: Gather the release folder
+        run: |
+          mkdir dist/release
+          cp dist/desktop/Mochy-darwin-*.tar.gz dist/desktop/install-desktop.sh \
+            dist/client/mochy-* dist/client/install.sh dist/client/install.ps1 dist/release/
+          cat dist/desktop/SHA256SUMS dist/client/SHA256SUMS > dist/release/SHA256SUMS
+
+      - name: Keep the release folder
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.meta.outputs.artifact }}
-          path: |
-            dist/desktop/*.tar.gz
-            dist/desktop/SHA256SUMS
-            dist/desktop/install-desktop.sh
+          path: dist/release/
           if-no-files-found: error
 
       - name: Publish on the tag's release
@@ -76,6 +86,4 @@ jobs:
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "Mochy $GITHUB_REF_NAME"
-          gh release upload "$GITHUB_REF_NAME" --clobber \
-            dist/desktop/Mochy-darwin-arm64.tar.gz dist/desktop/Mochy-darwin-amd64.tar.gz \
-            dist/desktop/SHA256SUMS dist/desktop/install-desktop.sh
+          gh release upload "$GITHUB_REF_NAME" --clobber dist/release/*

@@ -23,7 +23,7 @@
   - 一条 `curl … | sh` 按 `uname -m` 下载对应架构的包，解压到“应用程序”。curl 下载的文件不带隔离标记，Gatekeeper 不拦。
   - `build.sh` 出 arm64 和 amd64 两个包；CI 在打 tag 时出包并发布。
   - 发布渠道待定：仓库现在是私有的，外人下载不了它的 Releases。
-- 进度：已实现。`scripts/desktop/install.sh`（发布时叫 `install-desktop.sh`）按 CPU 下载 `Mochy-darwin-<arch>.tar.gz`，对 `SHA256SUMS` 校验，换进“应用程序”（不可写时 `~/Applications`）；`build.sh` 默认出两个 macOS 包和 Linux 包，并在输出目录写 `SHA256SUMS`、放安装脚本；`.github/workflows/desktop.yml` 在推 `v*` tag 时于 macOS runner 上出包，传到这个 tag 的 Release。安装脚本默认从本仓库最新 Release 下载，仓库公开之前外人仍下载不了，`--download-url` 可以指到别处。本机实测过出包、从本地目录安装、覆盖升级、校验不符时拒绝；装好的 app 没有隔离标记。CI 任务还没在 GitHub 上跑过。
+- 进度：已实现。`scripts/desktop/install.sh`（发布时叫 `install-desktop.sh`）按 CPU 下载 `Mochy-darwin-<arch>.tar.gz`，对 `SHA256SUMS` 校验，换进“应用程序”（不可写时 `~/Applications`）；`build.sh` 默认出两个 macOS 包和 Linux 包，并在输出目录写 `SHA256SUMS`、放安装脚本；`.github/workflows/release.yml` 在推 `v*` tag 时于 macOS runner 上出包，连同用户机器客户端（二进制、`install.sh`、`install.ps1`）传到这个 tag 的 Release，两者共用一份 `SHA256SUMS`。桌面安装脚本和服务端 `machines.download_url` 默认都指向本仓库最新 Release，仓库公开并发出第一个 `v*` tag 之前外人仍下载不了；`--download-url` 和部署配置可以指到别处。本机实测过出包、从本地目录安装、覆盖升级、校验不符时拒绝；装好的 app 没有隔离标记。CI 任务还没在 GitHub 上跑过。
 - 代价：ad-hoc 签名的身份每次构建都变，用户给过的系统授权（访问文稿、桌面、下载文件夹，控制别的应用）每次升级都要重新给一遍。
 
 ### 2.2 webview 里会失效的浏览器能力（提供方和能力事实，不改 Wails）

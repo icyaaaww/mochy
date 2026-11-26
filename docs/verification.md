@@ -631,7 +631,7 @@ make -C difftest load-stream                            # 流式那一档；延�
 
 ### 8.4 桌面发布前的手动验收
 
-e2e 的 S10 用 `--headless` 跑；票据换 cookie 的 HTTP 跳转（`internal/host/httpapi/frontend_test.go`）、窗口状态与首窗调度（`cmd/desktop/windows_test.go`）以及排空期的控制套接字交接（`cmd/desktop/instance_test.go`）已有自动化覆盖，但真实的 WebView 渲染、系统外壳、Dock、托盘、窗口隐藏与再显示，以及外壳替页面做的几件事，仍只能在打包好的 app 里看。所以每次出桌面包（推 `v*` tag，`.github/workflows/desktop.yml`）都按下面走一遍，Apple 芯片和 Intel 各一台；没走完不发。
+e2e 的 S10 用 `--headless` 跑；票据换 cookie 的 HTTP 跳转（`internal/host/httpapi/frontend_test.go`）、窗口状态与首窗调度（`cmd/desktop/windows_test.go`）以及排空期的控制套接字交接（`cmd/desktop/instance_test.go`）已有自动化覆盖，但真实的 WebView 渲染、系统外壳、Dock、托盘、窗口隐藏与再显示，以及外壳替页面做的几件事，仍只能在打包好的 app 里看。所以每次出桌面包（推 `v*` tag，`.github/workflows/release.yml`）都按下面走一遍，Apple 芯片和 Intel 各一台；没走完不发。
 
 准备：用发布出来的 `install-desktop.sh` 安装（`curl -fsSL <Release 地址>/install-desktop.sh | sh`），不要从源码目录运行。
 

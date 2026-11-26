@@ -6,7 +6,9 @@
 # Mochy-darwin-<arch>.tar.gz holding it as Mochy.app for install.sh; a
 # linux target becomes mochy-desktop-linux-<arch>.tar.gz with a .desktop
 # entry and the icon. The out-dir also gets SHA256SUMS of the packages and
-# install-desktop.sh, the folder a release publishes. Nothing is notarized.
+# install-desktop.sh, a folder install-desktop.sh installs from; a release
+# publishes it merged with the client's (.github/workflows/release.yml).
+# Nothing is notarized.
 # Usage: scripts/desktop/build.sh [version] [out-dir] [os/arch ...]
 # The default targets are darwin/arm64, darwin/amd64 and linux/amd64;
 # out-dir defaults to dist/desktop under the module root.

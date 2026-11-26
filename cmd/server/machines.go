@@ -8,9 +8,10 @@ import (
 	"github.com/mochyai/mochy/internal/host/wire"
 )
 
-// DefaultMachineDownloadURL is the old machines.download_url default: the
-// project's latest client release.
-const DefaultMachineDownloadURL = "https://github.com/Vickko/devops-backend-private/releases/latest/download"
+// DefaultMachineDownloadURL is the machines.download_url default: the
+// project's latest release, whose folder holds the client binaries,
+// SHA256SUMS and install scripts (.github/workflows/release.yml).
+const DefaultMachineDownloadURL = "https://github.com/mochyai/mochy/releases/latest/download"
 
 // machinesOf is the old machines section as user machines' options; nil
 // when it is off. applyOldSections has validated and defaulted it.
