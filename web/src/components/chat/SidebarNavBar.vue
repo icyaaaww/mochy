@@ -51,7 +51,9 @@ const isTabActive = (view: string) =>
 <template>
   <!-- Mobile: a floating glass capsule, 56px: 4px around 48px tabs, each a capsule of its own
        (28 - 4 = 24, concentric). The current tab sits on the neutral fill-2 a selected
-       navigation row uses; its icon and label take the accent ink. -->
+       navigation row uses; its icon and label take the accent ink. The label's line box is
+       12px, about its glyphs' height: at the meta size's 16px the empty band under the glyphs
+       lifted the 20 + 4 + 16 group, and a filled current icon nearly met the capsule's top. -->
   <nav
     v-if="orientation === 'horizontal'"
     class="mobile-bottom-nav workspace-popover relative flex items-stretch gap-1 rounded-full p-1"
@@ -69,18 +71,20 @@ const isTabActive = (view: string) =>
       @click="tab.view === 'settings' ? emit('settings') : emit('navigate', tab.view)"
     >
       <component :is="tab.icon" :filled="isTabActive(tab.view)" class="h-5 w-5" />
-      <span class="text-meta" :class="{ 'font-medium': isTabActive(tab.view) }">{{
+      <span class="text-meta leading-3" :class="{ 'font-medium': isTabActive(tab.view) }">{{
         tab.label
       }}</span>
     </button>
   </nav>
 
-  <!-- Desktop: vertical icon rail -->
+  <!-- Desktop: vertical icon rail. The current section sits on the same neutral fill-2 as the
+       phone's current tab and the selected rows beside the rail; the theme colour stays in
+       its icon (accent ink, filled). -->
   <nav v-else class="flex flex-col items-center py-1 gap-1 h-full relative">
     <!-- Sliding highlight background -->
     <div
       data-testid="nav-slide"
-      class="absolute left-0 w-10 h-10 rounded-xl bg-tint-nav nav-slide"
+      class="absolute left-0 w-10 h-10 rounded-xl bg-(--selected-surface) nav-slide"
       :class="{ 'is-away': settingsActive }"
       :style="{ top: '4px', transform: `translateY(${activeIndex * itemOffset}px)` }"
     />
@@ -105,7 +109,9 @@ const isTabActive = (view: string) =>
     <button
       class="mt-auto w-10 h-10 flex items-center justify-center rounded-xl transition-colors duration-200"
       :class="
-        settingsActive ? 'text-accent-ink bg-tint-nav' : 'text-ink-2 hover:text-ink hover:bg-fill-1'
+        settingsActive
+          ? 'text-accent-ink bg-(--selected-surface)'
+          : 'text-ink-2 hover:text-ink hover:bg-fill-1'
       "
       title="设置"
       :aria-current="settingsActive ? 'page' : undefined"
@@ -117,7 +123,7 @@ const isTabActive = (view: string) =>
 </template>
 
 <style scoped>
-/* Slides between sections; fades out as the settings button takes the tint (its
+/* Slides between sections; fades out as the settings button takes the selection (its
    200ms colour fade) and back in on leaving it. */
 .nav-slide {
   transition:

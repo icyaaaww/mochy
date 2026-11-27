@@ -390,7 +390,6 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
     '--accent-fill-1': ok(accentFill1),
     '--accent-fill-2': ok(accentFill2),
     '--tint-bubble': ok(bubbleUser),
-    '--tint-nav': ok(accentFill1),
     '--canvas': ok(s.canvas),
     '--plate': pane,
     '--plate-solid': ok(paneSolid),

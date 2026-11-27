@@ -22,7 +22,7 @@
 | 材质 | `canvas` `plate` `raised` `field` | 窗口底、工作区板、输入框层、输入井 |
 | 中性阶梯 | `fill-1` `fill-2` `line` `line-strong` `edge` | 悬停/选中底、分隔线、边 |
 | 文字 | `ink` `ink-soft` `ink-2` `ink-3`、`tag`/`on-tag` | 见第 2 节 |
-| 主题色 | `accent-color` `accent-hover` `on-accent` `mark` `accent-ink` `accent-fill-1/2` `tint-nav` | 可点、选中、焦点 |
+| 主题色 | `accent-color` `accent-hover` `on-accent` `mark` `accent-ink` `accent-fill-1/2` | 可点、选中、焦点 |
 | 状态 | `lamp-*`、`ok` `run` `warn` `danger` 及其 `-ink` `on-*` `-soft` | 见下文 |
 | shadcn 角色 | `background` `foreground` `card` `popover` `primary` `muted` `border` `ring` … | 兼容层 |
 
@@ -35,10 +35,10 @@ shadcn 角色名是兼容层：它们由材质合成成不透明色，再输出�
 - 思考过程的表格不铺斑马底：md-editor 写死的斑马底在深色下比窗格还暗，线画在上面和窗格分不开。
 - 看哪里：`src/components/chat/messageBubble/styles/md-editor.css`。
 
-**中性填充每进一个状态升一档。** 透明元素悬停用 `fill-1`，按下或选中用 `fill-2`。本身就是 `fill-1` 底的元素，悬停用 `fill-2`。主题色淡底同理：`accent-fill-1` 用于静止、悬停或选中，`accent-fill-2` 用于已经是淡底的元素再悬停。透明度浅色 0.08 / 0.145，深色 0.14 / 0.22；`champagne` 浅色色块偏淡，用 0.14 / 0.22；`graphite` 浅色主题色接近黑，淡底改用中灰。列表的选中薄片不用主题色淡底，用中性的 `fill-2`（`--selected-surface`）。
+**中性填充每进一个状态升一档。** 透明元素悬停用 `fill-1`，按下或选中用 `fill-2`。本身就是 `fill-1` 底的元素，悬停用 `fill-2`。主题色淡底同理：`accent-fill-1` 用于静止、悬停或选中，`accent-fill-2` 用于已经是淡底的元素再悬停。透明度浅色 0.08 / 0.145，深色 0.14 / 0.22；`champagne` 浅色色块偏淡，用 0.14 / 0.22；`graphite` 浅色主题色接近黑，淡底改用中灰。列表的选中薄片和导航栏的当前项（手机底栏、桌面侧轨）不用主题色淡底，用中性的 `fill-2`（`--selected-surface`）；主题色只留在当前项的图标和字上。
 
 - 为什么：全站的状态变化保持同一个节奏，不出现散写的透明度。
-- 看哪里：`palette.ts` 里 `ACCENT_FILL` 的注释；示例见 `src/components/chat/SidebarNavBar.vue`。
+- 看哪里：`palette.ts` 里 `ACCENT_FILL` 的注释；主题色淡底的示例见 `src/assets/styles/utilities/badge.css` 的 `.ms-badge`，导航当前项的中性底见 `src/components/chat/SidebarNavBar.vue`。
 
 **主题色只表示"可点 / 选中"**，只做点缀：开关轨道、选中态、徽章、文字链接、tab 指示、焦点 `mark`。不大面积铺色，一个界面里的强调色不超过 2 种。
 
@@ -132,6 +132,7 @@ Markdown 标题（`src/components/chat/messageBubble/styles/md-editor.css`）：
 **外壳：**
 - `--shell-edge` 是窗格到窗口边的距离：移动端 12px，≥768px 时 8px。`--shell-seam` 是两个窗格之间的缝：12px。桌面端的 px 常量在 `src/shared/theme/shell.ts`（`SHELL_EDGE`、`SHELL_SEAM`、`RAIL_WIDTH = 40`），**两处要同步改**。
 - 移动端底栏的留白：滚动区底部留 `--mobile-nav-clearance`（5.5rem），贴底页脚留 `--mobile-nav-footer-clearance`（4.5rem）。两者跟着 56px 高的底栏走，底栏高度变了就一起改。
+- 移动端底栏的标签：48px 高，图标 20、间距 4、文字 `text-meta` 但行高收到 12px（和字形差不多高），三者在标签里居中。
 - 触控目标 44px（`w-11 h-11`）。聊天标题栏高 48px（`h-12`）。为什么：44px 是指尖的物理尺寸，再加高只是冗余。
 
 ## 5. 材质与玻璃
@@ -222,7 +223,7 @@ Markdown 标题（`src/components/chat/messageBubble/styles/md-editor.css`）：
 | 状态灯 | `.ms-lamp`（`utilities/lamp.css`） | 6px，`-lg` 8px；`-ok` `-warn` `-err`，`-off` 是空心圈。运行灯写成 `ms-lamp ms-lamp-run`，光和呼吸来自 `tool-call.css`（和 `.tool-status-running` 同一条规则），不另写一种运行光。强制色下 `-ok` `-run` `-warn` `-err` 画成 CanvasText 实心点，`-off` 仍是 1.5px CanvasText 空心圈，开和关靠实心和空心区分 |
 | 徽章、标签 | `.ms-badge` / `.ms-chip`（`utilities/badge.css`） | 徽章用品牌淡底 `--accent-fill-1`、字色 `--accent-ink`（色板把它调到在会出现的每种底上 ≥ 4.65:1）标一种状态（官方、已覆盖），标签用中性底写一个事实（默认、已保存、本机） |
 | 设备的系统 | `src/features/machines/components/DeviceOsTag.vue` | 设备行副标题的开头：系统标志（Apple、Windows、Linux 三枚同为 13px 填充剪影，第 6 节）加「macOS · arm64」，画成 `.ms-chip`，不收缩，后面的主机名才截断。按设备上报的 `os`、`arch` 字段画，不猜硬件形态 |
-| 导航选中态 | `.nav-selected`（`utilities/nav-selected.css`） | `fill-2` 加 `elev-0`，字重 400；行内的 `ink-3` 自动升到 `ink-2`，行首图标（`.nav-icon`）用 `ink`，行尾箭头算元信息，跟着升到 `ink-2`；同一文件的 `.nav-row` 让指针悬停的导航行同样把 `ink-3` 升到 `ink-2`。设置列表和聊天侧栏在用。手机底栏（`SidebarNavBar.vue`）的当前项不用这个类：它读同一个 `--selected-surface`，垫成和底栏同心的内胶囊，图标和字仍是 `accent-ink`。强制色下底被去掉：`nav-selected.css` 的同一条规则给选中行和导航栏的当前项（`aria-current="page"`，手机底栏和桌面侧轨）画 2px Highlight 内描边，聚焦时让给焦点环。设置列表的焦点环平时画在行内，强制色下挪到行外，否则和选中行的内描边一模一样 |
+| 导航选中态 | `.nav-selected`（`utilities/nav-selected.css`） | `fill-2` 加 `elev-0`，字重 400；行内的 `ink-3` 自动升到 `ink-2`，行首图标（`.nav-icon`）用 `ink`，行尾箭头算元信息，跟着升到 `ink-2`；同一文件的 `.nav-row` 让指针悬停的导航行同样把 `ink-3` 升到 `ink-2`。设置列表和聊天侧栏在用。导航栏（`SidebarNavBar.vue`）的当前项不用这个类，但读同一个 `--selected-surface`，不加 `elev-0`：手机底栏垫成和底栏同心的内胶囊，桌面侧轨是跟着当前项滑动的 40px 圆角块；图标和字仍是 `accent-ink`，当前项的图标用实心。强制色下底被去掉：`nav-selected.css` 的同一条规则给选中行和导航栏的当前项（`aria-current="page"`，手机底栏和桌面侧轨）画 2px Highlight 内描边，聚焦时让给焦点环。设置列表的焦点环平时画在行内，强制色下挪到行外，否则和选中行的内描边一模一样 |
 | 输入框 | `surface-input`（`utilities/custom-utilities.css`） | 静止是无框的 `fill-1`，聚焦升到 `field`。强制色下聚焦的环随阴影一起被去掉，改画 2px Highlight 外描边，和全站的焦点环同位 |
 | 列表行、分组、表单 | `.ms-row` `.ms-group` `.ms-field` 等（`src/components/settings/ui/settings.css`） | 只在设置页：这个文件跟着设置页懒加载，`features/` 也不能引用它。行默认两行高 52px（粗指针 56），单行用 `.ms-row-single` 44px（粗指针 48），添加行（`.ms-action`）和它共用这一条高度规则；组标题 12/16、字重 400，组间 28px，组标题到首行 4px；行与行之间没有线。破坏性操作不做成行，用 `.ms-btn ms-btn-lg ms-btn-danger`，按内容宽，后果说明写在它下面。添加行（`.ms-action-add`）的字用 `accent-ink`。输入框出错（`aria-invalid`）是 1px `danger` 内边；强制色下每个输入框都有 1px 系统色边，出错的改画 2px CanvasText 内描边（不用 Mark：它不随用户的对比主题走，浅色画布上几乎看不见），聚焦时让给焦点环 |
 | 页头 | `src/components/settings/ui/PageHeader.vue` | |

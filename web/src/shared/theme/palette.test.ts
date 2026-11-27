@@ -180,7 +180,8 @@ function statusTokens(scheme: Scheme): Record<string, string> {
   return scheme === 'dark' ? { ...light, ...declarations('.dark,\n.chat-share-theme-dark') } : light
 }
 
-// Every token the palette emitted before the glass pane; none may disappear.
+// Every token the palette emitted before the glass pane that something still reads; none may
+// disappear.
 const LEGACY_TOKENS = [
   '--accent-color',
   '--accent-hover',
@@ -190,7 +191,6 @@ const LEGACY_TOKENS = [
   '--accent-fill-1',
   '--accent-fill-2',
   '--tint-bubble',
-  '--tint-nav',
   '--canvas',
   '--plate',
   '--plate-solid',
@@ -234,9 +234,9 @@ const LEGACY_TOKENS = [
 ]
 
 describe('palette', () => {
-  it('keeps every token the previous palette emitted', () => {
+  it('keeps every token of the previous palette that something still reads', () => {
     const keys = Object.keys(derivePalette(presetById(DEFAULT_ACCENT), 'light'))
-    expect(LEGACY_TOKENS).toHaveLength(67)
+    expect(LEGACY_TOKENS).toHaveLength(66)
     for (const key of LEGACY_TOKENS) expect(keys, key).toContain(key)
   })
 

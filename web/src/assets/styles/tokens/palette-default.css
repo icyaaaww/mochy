@@ -8,7 +8,6 @@
   --accent-fill-1: oklch(0.520 0.1420 286 / 0.08);
   --accent-fill-2: oklch(0.520 0.1420 286 / 0.145);
   --tint-bubble: oklch(0.819 0.0899 290.3 / 0.3);
-  --tint-nav: oklch(0.520 0.1420 286 / 0.08);
   --canvas: oklch(0.948 0.0049 286);
   --plate: oklch(0.990 0.0005 286 / 0.6);
   --plate-solid: oklch(0.973 0.0023 286);
@@ -104,7 +103,6 @@
   --accent-fill-1: oklch(0.750 0.1000 286 / 0.14);
   --accent-fill-2: oklch(0.750 0.1000 286 / 0.22);
   --tint-bubble: oklch(0.439 0.1057 283.5 / 0.3);
-  --tint-nav: oklch(0.750 0.1000 286 / 0.14);
   --canvas: oklch(0.158 0.0028 286);
   --plate: oklch(0.215 0.0040 286 / 0.72);
   --plate-solid: oklch(0.199 0.0036 286);

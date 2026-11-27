@@ -46,7 +46,7 @@ src/components/chat/sessionPanel/SessionCapsule.test.ts 4
 src/components/chat/sessionPanel/SessionPanel.test.ts 18
 src/components/chat/SettingsList.test.ts 2
 src/components/chat/SettingsPanel.test.ts 1
-src/components/chat/SidebarNavBar.test.ts 2
+src/components/chat/SidebarNavBar.test.ts 1
 src/components/chat/ToolCallAgentView.test.ts 1
 src/components/chat/ToolCallAskUserView.test.ts 14
 src/components/chat/ToolCallBubble.background.test.ts 11
