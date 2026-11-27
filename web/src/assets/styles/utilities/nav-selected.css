@@ -1,6 +1,7 @@
 /* --- The rows of a navigation list (the chat sidebar, the settings list).
  * A selected row is a neutral slip, not a brand tint: --selected-surface (fill-2) lifted by
- * elev-0. The weight stays 400, so the label does not reflow when it is chosen; the row's
+ * elev-0. The slip is 400 and a label that sets its own weight keeps it (the conversation
+ * title's 500), so no label reflows when it is chosen; the row's
  * leading icon (.nav-icon) is ink, while a trailing chevron is meta like the rest.
  * A hovered row (.nav-row) takes fill-1. Meta text steps up from ink-3 to ink-2 to stay
  * readable on the slip and on that hover fill: --ink-3 is remapped for the whole row, so every

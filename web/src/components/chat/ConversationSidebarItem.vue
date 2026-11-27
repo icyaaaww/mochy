@@ -155,9 +155,12 @@ const clearTransitionDelay = (el: Element) => {
             {{ preview }}
           </p>
           <div v-else class="min-w-0 flex-1">
+            <!-- Over a summary the title is 500 where other list names are 400: in light mode
+                 ink and ink-2 differ by about a tenth in stroke darkness, so the weight is what
+                 lifts it over that line. A compact row has no summary and stays 400. -->
             <div
               class="flex min-w-0 items-center gap-1.5 text-sm leading-5 text-ink"
-              :class="{ 'mb-1': !compact }"
+              :class="{ 'mb-1 font-medium': !compact }"
             >
               <span
                 v-if="conversation.origin"

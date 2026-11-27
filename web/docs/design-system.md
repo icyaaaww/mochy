@@ -88,7 +88,9 @@ shadcn 角色名是兼容层：它们由材质合成成不透明色，再输出�
 | `text-2xl` | 24/32 | 展示字 |
 
 **先定块的基准，再定块内三级。**
-- 基准 14：窗格、页面、设置、列表、底部 sheet。块内标题 16/500，内容 14/400 或 500，辅助 12/400。列表里的行名一律 400，设置列表顶部的账户行也是；在列表里 500 只给块标题。
+- 基准 14：窗格、页面、设置、列表、底部 sheet。块内标题 16/500，内容 14/400 或 500，辅助 12/400。列表里的行名用 400，设置列表顶部的账户行也是；在列表里 500 只给块标题，和默认密度下会话列表的标题。
+- 为什么会话标题例外：默认密度下这个列表每一行都是标题下面紧跟一行 ink-2 摘要，要一行行扫着找。浅色下深色的墨在线性亮度上挤在一起，落到细笔画上 ink 只比 ink-2 深一成左右；摘要又已经在 ink-2 和 12 号的下限，第 3 节的"让次项退后"退无可退，只能靠标题的字重把两行拉开（500 的笔画比 400 粗约四分之一）。紧凑密度没有摘要，标题就是 400。设置页的行有没有副标题看数据（比如路由只在未启用时才有），按行定字重会让同一组的名字忽粗忽细，所以那里的行名统一 400。
+- 不用 450 之类的中间值：Chromium 会把 PingFang 吸附成 Medium，同一个标题里中文和西文就粗细不一。
 - 基准 12：挂在按钮上的浮层，以及回复里的从属块（工具卡、思考、提示条、运行状态）。块内标题 14/500，内容 12/400 或 500，辅助 11/400。
 - 给整个界面命名的标题（浮层、弹窗、sheet、抽屉、面板）不管基准是多少，一律 16/24/500。它和正文分开，不跟着正文缩小。
 - 设置页的页头是唯一的页标题，18/26/500（`text-lg`）：设置列表顶栏的「设置」和每个设置页的 `PageHeader`，两栏的页头高度都是 52px，左右齐平。详情页头（`.ms-hero`）里的名字是块标题，16/24/500。
@@ -223,7 +225,7 @@ Markdown 标题（`src/components/chat/messageBubble/styles/md-editor.css`）：
 | 状态灯 | `.ms-lamp`（`utilities/lamp.css`） | 6px，`-lg` 8px；`-ok` `-warn` `-err`，`-off` 是空心圈。运行灯写成 `ms-lamp ms-lamp-run`，光和呼吸来自 `tool-call.css`（和 `.tool-status-running` 同一条规则），不另写一种运行光。强制色下 `-ok` `-run` `-warn` `-err` 画成 CanvasText 实心点，`-off` 仍是 1.5px CanvasText 空心圈，开和关靠实心和空心区分 |
 | 徽章、标签 | `.ms-badge` / `.ms-chip`（`utilities/badge.css`） | 徽章用品牌淡底 `--accent-fill-1`、字色 `--accent-ink`（色板把它调到在会出现的每种底上 ≥ 4.65:1）标一种状态（官方、已覆盖），标签用中性底写一个事实（默认、已保存、本机） |
 | 设备的系统 | `src/features/machines/components/DeviceOsTag.vue` | 设备行副标题的开头：系统标志（Apple、Windows、Linux 三枚同为 13px 填充剪影，第 6 节）加「macOS · arm64」，画成 `.ms-chip`，不收缩，后面的主机名才截断。按设备上报的 `os`、`arch` 字段画，不猜硬件形态 |
-| 导航选中态 | `.nav-selected`（`utilities/nav-selected.css`） | `fill-2` 加 `elev-0`，字重 400；行内的 `ink-3` 自动升到 `ink-2`，行首图标（`.nav-icon`）用 `ink`，行尾箭头算元信息，跟着升到 `ink-2`；同一文件的 `.nav-row` 让指针悬停的导航行同样把 `ink-3` 升到 `ink-2`。设置列表和聊天侧栏在用。导航栏（`SidebarNavBar.vue`）的当前项不用这个类，但读同一个 `--selected-surface`，不加 `elev-0`：手机底栏垫成和底栏同心的内胶囊，桌面侧轨是跟着当前项滑动的 40px 圆角块；图标和字仍是 `accent-ink`，当前项的图标用实心。强制色下底被去掉：`nav-selected.css` 的同一条规则给选中行和导航栏的当前项（`aria-current="page"`，手机底栏和桌面侧轨）画 2px Highlight 内描边，聚焦时让给焦点环。设置列表的焦点环平时画在行内，强制色下挪到行外，否则和选中行的内描边一模一样 |
+| 导航选中态 | `.nav-selected`（`utilities/nav-selected.css`） | `fill-2` 加 `elev-0`，字重 400，自己定了字重的行名照旧（比如会话标题的 500），选中时不重排；行内的 `ink-3` 自动升到 `ink-2`，行首图标（`.nav-icon`）用 `ink`，行尾箭头算元信息，跟着升到 `ink-2`；同一文件的 `.nav-row` 让指针悬停的导航行同样把 `ink-3` 升到 `ink-2`。设置列表和聊天侧栏在用。导航栏（`SidebarNavBar.vue`）的当前项不用这个类，但读同一个 `--selected-surface`，不加 `elev-0`：手机底栏垫成和底栏同心的内胶囊，桌面侧轨是跟着当前项滑动的 40px 圆角块；图标和字仍是 `accent-ink`，当前项的图标用实心。强制色下底被去掉：`nav-selected.css` 的同一条规则给选中行和导航栏的当前项（`aria-current="page"`，手机底栏和桌面侧轨）画 2px Highlight 内描边，聚焦时让给焦点环。设置列表的焦点环平时画在行内，强制色下挪到行外，否则和选中行的内描边一模一样 |
 | 输入框 | `surface-input`（`utilities/custom-utilities.css`） | 静止是无框的 `fill-1`，聚焦升到 `field`。强制色下聚焦的环随阴影一起被去掉，改画 2px Highlight 外描边，和全站的焦点环同位 |
 | 列表行、分组、表单 | `.ms-row` `.ms-group` `.ms-field` 等（`src/components/settings/ui/settings.css`） | 只在设置页：这个文件跟着设置页懒加载，`features/` 也不能引用它。行默认两行高 52px（粗指针 56），单行用 `.ms-row-single` 44px（粗指针 48），添加行（`.ms-action`）和它共用这一条高度规则；组标题 12/16、字重 400，组间 28px，组标题到首行 4px；行与行之间没有线。破坏性操作不做成行，用 `.ms-btn ms-btn-lg ms-btn-danger`，按内容宽，后果说明写在它下面。添加行（`.ms-action-add`）的字用 `accent-ink`。输入框出错（`aria-invalid`）是 1px `danger` 内边；强制色下每个输入框都有 1px 系统色边，出错的改画 2px CanvasText 内描边（不用 Mark：它不随用户的对比主题走，浅色画布上几乎看不见），聚焦时让给焦点环 |
 | 页头 | `src/components/settings/ui/PageHeader.vue` | |
