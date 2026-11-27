@@ -5,6 +5,7 @@ import {
   createStreamingSanitizer,
   sanitizeMarkdownDom,
   sanitizeMarkdownHtml,
+  sanitizingMermaid,
 } from './markdownSanitizer'
 
 const parse = (html: string) => {
@@ -99,14 +100,19 @@ describe('markdown sanitizer: mermaid diagrams', () => {
   const rules = (html: string) =>
     [...sanitizeMarkdownDom(html).querySelectorAll('style')].map((s) => s.textContent ?? '')
 
-  it("keeps the diagram's own stylesheet and its HTML labels", () => {
+  it("keeps the diagram's own stylesheet, its HTML labels and its text baselines", () => {
     const body = sanitizeMarkdownDom(
-      diagram(`#${ID} .node rect{fill:#ececff}#${ID}{font-size:16px}`, ID, label)
+      diagram(
+        `#${ID} .node rect{fill:#ececff}#${ID}{font-size:16px}`,
+        ID,
+        `${label}<text dominant-baseline="central">Alice</text>`
+      )
     )
     const css = body.querySelector('svg > style')?.textContent ?? ''
     expect(css).toContain(`#${ID} .node rect`)
     expect(css).toContain('font-size: 16px')
     expect(body.querySelector('foreignObject span.nodeLabel p')?.textContent).toBe('A')
+    expect(body.querySelector('text')?.getAttribute('dominant-baseline')).toBe('central')
   })
 
   it('drops every rule that could reach past the diagram and keeps the rest', () => {
@@ -269,22 +275,9 @@ describe('MdPreview with the sanitizer', () => {
     await flushPromises()
     return wrapper.element as HTMLElement
   }
-
-  it('renders raw HTML in model output inert', async () => {
-    const root = await render(
-      'hi <img src="x" onerror="window.pwned=1"> <a href="javascript:window.pwned=1">x</a>\n\n<script>window.pwned=1</script>'
-    )
-    expect(root.querySelector('script')).toBeNull()
-    expect(root.querySelector('img')?.hasAttribute('onerror')).toBe(false)
-    expect(root.querySelector('a')?.hasAttribute('href')).toBe(false)
-    expect((window as { pwned?: number }).pwned).toBeUndefined()
-  })
-
-  it('never runs code from an echarts fence and still draws a JSON option', async () => {
-    const init = vi.fn(() => ({ setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() }))
-    config({ editorExtensions: { echarts: { instance: { init } } } })
-    // jsdom gaps (see mdEditorProxies.test.ts): no innerText, and `#root div…` selectors
-    // are matched inside the root's subtree only.
+  // jsdom gaps (see mdEditorProxies.test.ts) that md-editor needs filled to find diagrams and
+  // charts: no innerText, and `#root div…` selectors are matched inside the root's subtree only.
+  const withJsdomShims = async (run: () => Promise<void>) => {
     const innerText = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText')
     const querySelectorAll = Element.prototype.querySelectorAll
     Object.defineProperty(HTMLElement.prototype, 'innerText', {
@@ -301,17 +294,63 @@ describe('MdPreview with the sanitizer', () => {
       )
     } as Element['querySelectorAll']
     try {
+      await run()
+    } finally {
+      Element.prototype.querySelectorAll = querySelectorAll
+      if (innerText) Object.defineProperty(HTMLElement.prototype, 'innerText', innerText)
+      else delete (HTMLElement.prototype as { innerText?: string }).innerText
+    }
+  }
+
+  it('renders raw HTML in model output inert', async () => {
+    const root = await render(
+      'hi <img src="x" onerror="window.pwned=1"> <a href="javascript:window.pwned=1">x</a>\n\n<script>window.pwned=1</script>'
+    )
+    expect(root.querySelector('script')).toBeNull()
+    expect(root.querySelector('img')?.hasAttribute('onerror')).toBe(false)
+    expect(root.querySelector('a')?.hasAttribute('href')).toBe(false)
+    expect((window as { pwned?: number }).pwned).toBeUndefined()
+  })
+
+  it('never runs code from an echarts fence and still draws a JSON option', async () => {
+    const init = vi.fn(() => ({ setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() }))
+    config({ editorExtensions: { echarts: { instance: { init } } } })
+    await withJsdomShims(async () => {
       const root = await render(
         '```echarts\n(() => { window.pwned = 1; return {} })()\n```\n\n```echarts\n{ series: [] }\n```'
       )
       expect(root.querySelectorAll('.md-editor-echarts')).toHaveLength(2)
       await vi.waitFor(() => expect(init).toHaveBeenCalledTimes(1))
       expect((window as { pwned?: number }).pwned).toBeUndefined()
-    } finally {
-      Element.prototype.querySelectorAll = querySelectorAll
-      if (innerText) Object.defineProperty(HTMLElement.prototype, 'innerText', innerText)
-      else delete (HTMLElement.prototype as { innerText?: string }).innerText
-    }
+    })
+  })
+
+  // md-editor puts a newly drawn diagram into the page itself, before any later render pastes it
+  // back through `sanitize`. The stand-in draws what mermaid 11 compiles from a diagram's own
+  // `%%{init: {"themeCSS": …}}%%`: its rules go under the svg's id, but at-rules and selectors
+  // built around `&` come out global, next to mermaid's own @keyframes.
+  it("keeps a diagram's themeCSS from restyling the page on its first render", async () => {
+    const draw = async (id: string) => ({
+      diagramType: 'flowchart',
+      svg:
+        `<svg id="${id}" xmlns="http://www.w3.org/2000/svg"><style>` +
+        `#${id}{font-size:16px;fill:#333;}@keyframes dash{to{stroke-dashoffset:0;}}` +
+        '@import url(https://evil.test/x.css);' +
+        '@font-face{font-family:EvilFont;src:url(https://evil.test/f.woff2);}' +
+        '@keyframes spin{to{opacity:0;}}' +
+        `body:has(#${id}) main{outline:4px solid red;}#${id}~*{display:none;}` +
+        `#${id} .node rect{fill:#ff0000;}</style><g class="node"><rect></rect></g></svg>`,
+    })
+    const mermaid = sanitizingMermaid({ render: draw })
+    config({ editorExtensions: { mermaid: { instance: mermaid } } })
+    await withJsdomShims(async () => {
+      const root = await render('```mermaid\ngraph TD; first-->render\n```')
+      await vi.waitFor(() => expect(root.querySelector('svg > style')).not.toBeNull())
+    })
+    // Every <style> in the page, md-editor's own included.
+    const css = [...document.querySelectorAll('style')].map((s) => s.textContent).join('\n')
+    expect(css).toMatch(/#\w+ \.node rect ?\{/)
+    expect(css).not.toMatch(/@import|@font-face|@keyframes|body:has|~\*/)
   })
 
   it('keeps md-editor code tabs switchable', async () => {

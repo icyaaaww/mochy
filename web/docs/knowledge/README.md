@@ -7,7 +7,7 @@ Mochy 前端（Vue 3 + Vite + Tailwind v4，PWA，含 iOS 主屏 standalone）�
 - [chrome.md](chrome.md)：Chrome 的指针捕获顺序、Backdrop Root 与毛玻璃合成、`zoom` 几何读数、截图导出和文件读取。
 - [web-platform.md](web-platform.md)：两个引擎都成立、但容易忘的 CSS / SVG / JS 规则。
 - [testing-tools.md](testing-tools.md)：jsdom、vitest、Playwright、iOS 模拟器 / XCUITest 和探针的怪癖，以及对应的绕法。
-- [libraries.md](libraries.md)：TanStack Virtual、md-editor-v3、markdown-it、Vue 3、Tailwind v4、modern-screenshot、Hugeicons 里文档看不出来的行为。
+- [libraries.md](libraries.md)：TanStack Virtual、md-editor-v3、DOMPurify、markdown-it、Vue 3、Tailwind v4、modern-screenshot、Hugeicons 里文档看不出来的行为。
 
 ## 每条的格式
 

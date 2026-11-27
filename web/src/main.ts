@@ -25,6 +25,7 @@ import { createLazyMermaid, whenIdle } from '@/shared/lib/mermaidLoader'
 import { createLazyECharts } from '@/shared/lib/echartsLoader'
 import { createFenceCachePlugin } from '@/shared/lib/fenceCachePlugin'
 import { preloadMarkdownAssets } from '@/shared/lib/markdownAssets'
+import { sanitizingMermaid } from '@/shared/lib/markdownSanitizer'
 import { darkPie } from '@/shared/theme/palette'
 import App from './App.vue'
 import router from './router'
@@ -32,7 +33,8 @@ import { restoreLastConversation } from './router/restoreLastConversation'
 
 // mermaid (~600KB) 不进入口 chunk：md-editor 拿到的是同步可用的代理实例（不会回退去 CDN 注入），
 // 真实库在首屏可交互后的空闲时间预加载；预加载完成前出现的图表由 render 等待加载后再渲染。
-const mermaid = createLazyMermaid()
+// 画出的 svg 先过 markdown 的净化再交给 md-editor：它把新画的图直接插进页面。
+const mermaid = sanitizingMermaid(createLazyMermaid())
 // Mermaid's dark theme fills pie slices with near-blacks and writes light text on the light
 // done and active gantt bars; both get the palette's slices and their dark label ink.
 const pie = darkPie()

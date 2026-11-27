@@ -1,6 +1,6 @@
 # 前端库
 
-TanStack Virtual、md-editor-v3、markdown-it、Vue 3、Tailwind CSS v4、modern-screenshot 这些库的行为里，读文档看不出来、却影响我们实现的部分。版本以 `package.json` 和 `bun.lock` 为准，升级后要复核。
+TanStack Virtual、md-editor-v3、DOMPurify、markdown-it、Vue 3、Tailwind CSS v4、modern-screenshot 这些库的行为里，读文档看不出来、却影响我们实现的部分。版本以 `package.json` 和 `bun.lock` 为准，升级后要复核。
 
 每条的格式：事实 / 后果 / 我们的处理 / 复现与验证 / 观察时间。
 
@@ -43,11 +43,26 @@ TanStack Virtual、md-editor-v3、markdown-it、Vue 3、Tailwind CSS v4、modern
 - 我们的处理：`src/shared/lib/mdEditorProxies.test.ts` 每个用例用唯一的源码；切主题后等旧元素脱离文档再断言。jsdom 的配套 shim 见 [testing-tools.md](testing-tools.md#jsdom)。
 - 观察：2026-09～10。
 
+### 图表第一次画出来直接进页面，不经过 `sanitize`
+- 事实：`sanitize` 只处理 markdown 渲染出的 HTML。图表在 DOM 提交之后才画：`mermaid.render` 的 svg 交给 `sanitizeMermaid`（默认原样返回）就插进页面，并按源码缓存；之后的渲染把缓存的 svg 拼回 HTML，这时才经过 `sanitize`。mermaid 把样式表编译在 svg 的 id 下，但图表自带的 `%%{init: {"themeCSS": …}}%%` 里的 `@font-face`、`@keyframes`，用 `&` 拼出的 `body:has(&) …`、`& ~ *`，还有 mermaid 自己的两个 `@keyframes`，编译出来都是全局的。
+- 后果：不另做过滤时，消息内容从图表画出来到下一次重渲染之间能改写整个应用。实测能给 `#app` 加描边、往 `document.fonts` 注册字体、按内容给的地址请求字体。
+- 我们的处理：从 `main.ts` 启动的应用里，所有预览都用 `config()` 里同一个 mermaid 实例画图，`main.ts` 交给 md-editor 的是 `sanitizingMermaid(...)`（`src/shared/lib/markdownSanitizer.ts`），画出的 svg 先经过 `sanitize` 用的同一个过滤再交回 md-editor。新加的 `MdPreview` 不用另传 `sanitizeMermaid`。第一次渲染和之后的渲染标记逐字相同。例外：管理员用的体验回放框架（`experience-frame.html`，入口 `src/experience-frame.ts`）不经过 `main.ts`，没有配置 mermaid 实例，md-editor 在那里从 CDN 注入 mermaid、`sanitizeMermaid` 原样返回，第一次渲染仍不过滤。管不到的一段：mermaid 画图时先把未过滤的样式表插进 md-editor 挂在 body 上的临时容器，画完才移除（实测 45～150ms）。这段时间里整份样式表对整个应用生效：`body:has(&) #app` 这类规则在 Chromium 里被画出 1～2 帧、WebKit 2～4 帧（不过滤时一直留到重渲染），`@keyframes` 名被临时改写，图表文字用到 `themeCSS` 里 `@font-face` 定义的字体时，浏览器会按内容给的地址请求一次。这一步在 mermaid 的 `render` 内部，包在它外面的过滤管不到；要挡住只能不让图表的 directive 设 `themeCSS` 这类样式项（mermaid 的 `secure` 配置），那会改变现有行为。
+- 复现与验证：`markdownSanitizer.test.ts` 的 “keeps a diagram's themeCSS from restyling the page on its first render”；交给 md-editor 的实例不包 `sanitizingMermaid`，这个用例就失败。
+- 观察：md-editor-v3 6.2.1、mermaid 11.12.2，Chromium 与 Playwright WebKit，2026-11 实测。
+
 ### 每次渲染都重建文字的 span
 - 事实：md-editor 每次渲染都重新生成预览区的 DOM，文字的 span 是新的元素。
 - 后果：挂在这些 span 上的 CSS 动画和内联状态每次都会丢失。WebKit 上用负 `animation-delay` 接续会闪，见 [webkit.md](webkit.md#重建的元素用负-animation-delay-接续-css-动画起点会往回退)。
 - 我们的处理：逐字淡入在 rAF 里逐帧写内联 opacity（`useSmoothStreamPresentation.ts`）。
 - 观察：2026-11。
+
+## DOMPurify
+
+### SVG 属性白名单里没有 `dominant-baseline`
+- 事实：DOMPurify 的 SVG 属性白名单有 `alignment-baseline`、`baseline-shift`、`text-anchor`，没有 `dominant-baseline`。mermaid 的时序、journey、timeline、quadrant、xychart、C4、packet、architecture、treemap 图都写了它。DOMPurify 放行一个属性时不检查它的值。
+- 后果：净化后这些图的文字偏离中线。在默认气泡宽度下，Chromium 里时序图参与者名上移约 4px、xychart 的 x 轴标签约 1.6～6px、quadrant 最多约 9px、architecture 约 3.5px、timeline 约 1.4px；WebKit 里 quadrant、xychart 相近，时序和 timeline 不动。
+- 我们的处理：`markdownSanitizer.ts` 的 `ADD_ATTR` 放行它。安全靠浏览器而不是净化器：`url(…)`、`central;fill:red`、`var(--x, url(…))` 这类值会原样留下，但浏览器把基线关键字以外的值都算成 `auto`，不发请求，也影响不到别的属性（Chromium、WebKit 实测）。放行后 23 种图表净化前后的首帧逐像素相同（Chromium、WebKit，明暗两种）。
+- 观察：DOMPurify 3.3.1，2026-11 实测。
 
 ## markdown-it
 

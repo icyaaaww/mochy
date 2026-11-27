@@ -1,5 +1,6 @@
 import createDOMPurify, { type Config } from 'dompurify'
 import JSON5 from 'json5'
+import type { Mermaid } from 'mermaid'
 
 /**
  * md-editor renders model and user Markdown with raw HTML enabled and an identity
@@ -23,6 +24,11 @@ const CONFIG: Config & { RETURN_DOM: true } = {
   FORBID_TAGS: ['form'],
   // Mermaid draws HTML labels inside <foreignObject>; the HTML in it is sanitized like any other.
   ADD_TAGS: ['foreignobject'],
+  // Mermaid sets text baselines with this presentation attribute, which DOMPurify's SVG list
+  // lacks; without it sequence, quadrant and xychart labels sit up to 9px high. DOMPurify keeps
+  // any value, but the browser computes anything other than a baseline keyword as `auto`, so a
+  // value cannot load a URL or reach another property.
+  ADD_ATTR: ['dominant-baseline'],
   HTML_INTEGRATION_POINTS: { 'annotation-xml': true, foreignobject: true },
   RETURN_DOM: true,
 }
@@ -34,10 +40,11 @@ const DIAGRAM_ID = /^[0-9a-z]{12,}$/
 
 /**
  * A <style> anywhere would restyle the whole app. Mermaid writes each diagram's stylesheet into
- * the diagram's <svg>, every rule under that svg's id, and md-editor pastes cached diagrams back
- * into the HTML sanitized here. So a <style> survives only as the child of such an svg, keeping
- * the rules that start at the svg and go down from it: a sibling step (~, +), a selector that
- * starts anywhere else and any at-rule (@import, @font-face, @keyframes) are dropped.
+ * the diagram's <svg>, every rule under that svg's id, and every diagram reaches the page through
+ * here: when drawn (sanitizingMermaid) and when md-editor pastes it back from its cache. So a
+ * <style> survives only as the child of such an svg, keeping the rules that start at the svg and
+ * go down from it: a sibling step (~, +), a selector that starts anywhere else and any at-rule
+ * (@import, @font-face, @keyframes) are dropped.
  */
 function keepDiagramRules(style: Element) {
   const svg = style.parentElement
@@ -91,6 +98,24 @@ export function sanitizeMarkdownDom(html: string | Node): HTMLElement {
 
 export function sanitizeMarkdownHtml(html: string): string {
   return sanitizeMarkdownDom(html).innerHTML
+}
+
+/**
+ * The mermaid instance for md-editor, drawing diagrams already sanitized. md-editor puts a newly
+ * drawn diagram straight into the page (its per-preview `sanitizeMermaid` passes it through
+ * unchanged by default), global at-rules from the diagram's own `themeCSS` included, and only
+ * later renders paste it back through `sanitize`. Every preview in the app booted from main.ts
+ * draws with this one instance, so the first render already shows what every later one does.
+ * The experience replay frame does not boot from main.ts and has no instance of ours.
+ */
+export function sanitizingMermaid<M extends Pick<Mermaid, 'render'>>(mermaid: M): M {
+  return {
+    ...mermaid,
+    async render(...args: Parameters<Mermaid['render']>) {
+      const drawn = await mermaid.render(...args)
+      return { ...drawn, svg: sanitizeMarkdownHtml(drawn.svg) }
+    },
+  }
 }
 
 /** One sanitized top-level block: its HTML and the text the caller reads from it. */
