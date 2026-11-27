@@ -31,6 +31,12 @@ TanStack Virtual、md-editor-v3、DOMPurify、markdown-it、Vue 3、Tailwind CSS
 - 我们的处理：`md-editor.css` 给 `.markdown-content .md-editor` 写 `width: max-content; max-width: 100%`，打破这个循环。
 - 观察：2026-10。
 
+### mermaid 的图默认是 `width="100%"`，在按内容取宽的气泡里退回 300px
+- 事实：mermaid 11 给每张图的根 svg 写 `width="100%"` 和 `style="max-width: <布局宽度>px"`（`useMaxWidth` 默认开）。百分比宽度让 svg 没有自己的宽度；容器按内容取宽时（上一条的 `width: max-content`），浏览器按替换元素的默认宽度 300px 算。`useMaxWidth` 按图类型分别读，kanban 读的是 `mindmap` 那一项，xychart 写死为开，没法靠配置统一关掉。
+- 后果：回复里只有一张图时，比 300px 宽的图都被缩到 300px，字跟着缩小；同一张图下面有长文字时气泡已经撑满，图才按自己的宽度画。
+- 我们的处理：交给 md-editor 的 mermaid 代理把根 svg 改成 `width="<布局宽度>"` 加 `max-width: 100%`（`src/shared/lib/mermaidLoader.ts` 的 `atNaturalWidth`），md-editor 缓存的就是改过的 SVG。`e2e/diagram-width.spec.ts` 守着：只有图和图下有长文字时宽度相同，窄于 300px 的图保持原宽。
+- 观察：mermaid 11.12.2、md-editor-v3 6.2.1，2026-11。
+
 ### 标题按 em 放大，却继承正文的绝对行高
 - 事实：md-editor 按 em 放大标题字号，但标题继承的是 `.md-editor-preview` 上的绝对行高（例如 22px）。主题还把 p/li 的行高设成了 1.6。
 - 后果：标题一换行，上下两行重叠。

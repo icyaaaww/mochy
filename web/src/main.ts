@@ -53,9 +53,11 @@ const darkThemeCSS =
 const mermaidConfig = (base: Parameters<typeof mermaid.initialize>[0]) => ({
   ...base,
   // md-editor draws diagrams off-screen at 1366px or wider and a gantt spans the width it is
-  // given, so shrunk into a bubble its text came out about 2px. 300px is what a diagram gets in a
-  // bubble with nothing wider in it, and about a phone's bubble.
-  gantt: { useWidth: 300 },
+  // given, its text fixed in px, so shrunk into a bubble its text came out about 2px. It is laid
+  // out about as wide as a bubble lets a diagram be: a phone's, or a desktop window's (470px at
+  // 768 wide, 777px at 1280). The window is read when mermaid initializes, at boot and on a theme
+  // change; a window resized across 768 keeps the earlier width until then.
+  gantt: { useWidth: matchMedia('(min-width: 768px)').matches ? 560 : 300 },
   ...(base.theme === 'dark' && { themeVariables: darkThemeVariables, themeCSS: darkThemeCSS }),
 })
 

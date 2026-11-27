@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Mermaid } from 'mermaid'
-import { createLazyMermaid, whenIdle } from './mermaidLoader'
+import { atNaturalWidth, createLazyMermaid, whenIdle } from './mermaidLoader'
 
 function fakeMermaid() {
   const calls: string[] = []
@@ -90,6 +90,38 @@ describe('createLazyMermaid', () => {
     fake.instance.render.mockRejectedValueOnce(new Error('Parse error'))
     const lazy = createLazyMermaid(async () => fake.asMermaid)
     await expect(lazy.render('g1', 'nonsense')).rejects.toThrow('Parse error')
+  })
+
+  it('hands each diagram over at its natural width, with the rest of the result', async () => {
+    const fake = fakeMermaid()
+    fake.instance.render.mockResolvedValueOnce({
+      svg: '<svg id="g1" width="100%" style="max-width: 450px;"><g/></svg>',
+      diagramType: 'sequence',
+    })
+    const lazy = createLazyMermaid(async () => fake.asMermaid)
+    await expect(lazy.render('g1', 'sequenceDiagram')).resolves.toEqual({
+      svg: '<svg id="g1" width="450" style="max-width: 100%;"><g/></svg>',
+      diagramType: 'sequence',
+    })
+  })
+})
+
+describe('atNaturalWidth', () => {
+  // A label inside a diagram, with a max-width of its own.
+  const label = '<foreignObject><div style="max-width: 200px;">A</div></foreignObject>'
+
+  it('gives the diagram its natural width and caps it at what holds it', () => {
+    // The root mermaid writes by default: a percentage width, capped at the width it laid out.
+    const svg = `<svg id="d1" width="100%" xmlns="http://www.w3.org/2000/svg" class="flowchart" style="max-width: 585.296875px;" viewBox="0 0 585.296875 321" role="graphics-document document">${label}</svg>`
+    expect(atNaturalWidth(svg)).toBe(
+      `<svg id="d1" width="585.296875" xmlns="http://www.w3.org/2000/svg" class="flowchart" style="max-width: 100%;" viewBox="0 0 585.296875 321" role="graphics-document document">${label}</svg>`
+    )
+  })
+
+  it('leaves a diagram laid out at a fixed size as it is, labels included', () => {
+    const fixed = `<svg id="d1" width="450" height="300" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 450 300">${label}</svg>`
+    expect(atNaturalWidth(fixed)).toBe(fixed)
+    expect(atNaturalWidth('')).toBe('')
   })
 })
 

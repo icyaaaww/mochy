@@ -17,7 +17,7 @@ export interface LazyMermaid {
  * missing, injects mermaid from a CDN — that race is what made lazy loading unstable before.
  * This proxy is always present, so md-editor never falls back to the CDN, yet the ~600KB
  * library stays out of the entry chunk: `initialize` calls are recorded and replayed in order
- * once the module arrives, and `render` simply awaits it.
+ * once the module arrives, and `render` awaits it, handing each diagram back `atNaturalWidth`.
  */
 export function createLazyMermaid(
   load: () => Promise<Mermaid> = () => import('mermaid').then((m) => m.default)
@@ -53,10 +53,30 @@ export function createLazyMermaid(
     },
     async render(...args) {
       const instance = await preload()
-      return instance.render(...args)
+      const result = await instance.render(...args)
+      return { ...result, svg: atNaturalWidth(result.svg) }
     },
     preload,
   }
+}
+
+/**
+ * Mermaid sizes a diagram's root `width="100%"` with a `max-width` of its natural width. A
+ * percentage gives the svg no width of its own, so in a bubble that takes its content's width
+ * the browser falls back to 300px. Here the natural width becomes the svg's width and
+ * `max-width` becomes 100%: the diagram is drawn at its own width, never wider than what holds
+ * it. md-editor drops the height, and the viewBox keeps the proportions. Only the root tag is
+ * read, since labels inside a diagram carry a `max-width` of their own.
+ */
+export function atNaturalWidth(svg: string): string {
+  const end = svg.indexOf('>') + 1
+  const root = svg.slice(0, end)
+  const cap = / style="max-width: ([\d.]+)px;"/.exec(root)
+  if (!cap) return svg
+  const sized = root
+    .replace(cap[0], ' style="max-width: 100%;"')
+    .replace(' width="100%"', ` width="${cap[1]}"`)
+  return sized + svg.slice(end)
 }
 
 /**
