@@ -25,10 +25,12 @@
   /* A neutral scrim keeps the light media foreground clear over bright images. */
   --color-media-scrim: rgb(0 0 0 / 70%);
 
-  /* Typography — Plus Jakarta Sans (self-hosted), CJK falls back to system */
+  /* Typography — Plus Jakarta Sans (self-hosted). CJK uses an installed PingFang or Source Han /
+   * Noto Sans CJK first; Noto Sans SC Variable exists only where loadCjkWebFont() loads it (Windows). */
   --font-sans:
     'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont,
-    'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+    'PingFang SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Noto Sans SC Variable',
+    'Microsoft YaHei', 'Segoe UI', sans-serif;
   /* One system monospace stack for Tailwind, code blocks and terminals; no web font. */
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 

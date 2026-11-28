@@ -119,6 +119,8 @@
           'error',
           function (e) {
             var t = e.target
+            // An optional asset (data-optional, the Windows Chinese font) failing leaves the page as it is.
+            if (t && t.dataset && t.dataset.optional !== undefined) return
             var url = (t && (t.src || t.href)) || ''
             if (/\/assets\/[^/?#]+\.(js|css)([?#]|$)/.test(url)) recover()
           },

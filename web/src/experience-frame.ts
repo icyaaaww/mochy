@@ -1,5 +1,8 @@
 import '@/assets/styles/index.css'
+import { loadCjkWebFont } from '@/shared/lib/cjkWebFont'
 import type { RecordingBundle } from '@/shared/experience/types'
+
+loadCjkWebFont()
 
 const nativeInterval = window.setInterval.bind(window)
 const nativeFrame = window.requestAnimationFrame.bind(window)

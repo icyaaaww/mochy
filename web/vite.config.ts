@@ -240,6 +240,9 @@ export default defineConfig(({ mode }) => ({
   base: '/',
   server: devServer(mode),
   build: {
+    // Fonts load by unicode-range, so none is inlined: a small subset inlined into a stylesheet
+    // would ship to everyone (and into the precache) whether its characters appear or not.
+    assetsInlineLimit: (file: string) => (file.endsWith('.woff2') ? false : undefined),
     rollupOptions: {
       input: {
         app: fileURLToPath(new URL('./index.html', import.meta.url)),
@@ -269,6 +272,9 @@ export default defineConfig(({ mode }) => ({
       injectRegister: null, // registration is done explicitly in main.ts
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        // Fonts only some text or some systems need stay out of every install: Jakarta's italic
+        // and Windows' Noto Sans SC slices (4 MB). The fonts cache below keeps them once fetched.
+        globIgnores: ['**/plus-jakarta-sans-*-italic-*.woff2', '**/noto-sans-sc-*.woff2'],
         // SPA fallback: any navigation (e.g. /chat/settings deep link) resolves to
         // the cached index.html shell so the app boots offline / on flaky network.
         navigateFallback: '/index.html',
@@ -291,6 +297,18 @@ export default defineConfig(({ mode }) => ({
         // always correct. Unlike precache, this cache is NOT purged when a new SW
         // activates, so an already-open old page keeps its lazy chunks after a deploy.
         runtimeCaching: [
+          {
+            // Fonts get their own cache, so Noto Sans SC slices (up to ~100) never push old lazy
+            // chunks out of lazy-assets.
+            urlPattern: ({ url, sameOrigin }) =>
+              sameOrigin && url.pathname.startsWith('/assets/') && url.pathname.endsWith('.woff2'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'fonts',
+              expiration: { maxEntries: 150, maxAgeSeconds: 60 * 60 * 24 * 365 },
+              cacheableResponse: { statuses: [200] },
+            },
+          },
           {
             urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/assets/'),
             handler: 'CacheFirst',

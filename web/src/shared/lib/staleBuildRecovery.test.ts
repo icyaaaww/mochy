@@ -200,6 +200,13 @@ describe('index.html 内联 stale-build 恢复脚本', () => {
     expect(env.reload).toHaveBeenCalledTimes(1)
   })
 
+  it('标了 data-optional 的构建产物失败不触发（可有可无的资源，如 Windows 中文字体）', async () => {
+    const env = boot()
+    env.fail({ href: 'https://h/assets/index-NOTO.css', dataset: { optional: '' } })
+    await settle()
+    expect(env.reload).not.toHaveBeenCalled()
+  })
+
   it('非构建产物（图片、API、外链脚本）失败不触发', async () => {
     const env = boot()
     env.fail({ src: 'https://h/assets/logo.svg' })

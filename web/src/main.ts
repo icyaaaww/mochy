@@ -4,6 +4,7 @@ import { configureRecording, installRecording } from '@/shared/experience/record
 import { startPreferencesSync } from '@/features/experience/preferencesSync'
 import { useAuth } from '@/features/auth/composables/useAuth'
 import './assets/styles/index.css'
+import { loadCjkWebFont } from '@/shared/lib/cjkWebFont'
 
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
@@ -30,6 +31,8 @@ import { darkPie } from '@/shared/theme/palette'
 import App from './App.vue'
 import router from './router'
 import { restoreLastConversation } from './router/restoreLastConversation'
+
+loadCjkWebFont()
 
 // mermaid (~600KB) 不进入口 chunk：md-editor 拿到的是同步可用的代理实例（不会回退去 CDN 注入），
 // 真实库在首屏可交互后的空闲时间预加载；预加载完成前出现的图表由 render 等待加载后再渲染。

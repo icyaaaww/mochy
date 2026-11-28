@@ -31,7 +31,7 @@
   },
   "dependencies": {
     "@ag-ui/core": "^0.0.47",
-    "@fontsource-variable/plus-jakarta-sans": "^5.2.8",
+    "@fontsource-variable/noto-sans-sc": "^5.3.1",
     "@hugeicons/core-free-icons": "^4.3.5",
     "@hugeicons/vue": "^1.0.8",
     "@phosphor-icons/vue": "^2.2.1",
@@ -57,6 +57,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.2",
+    "@fontsource-variable/plus-jakarta-sans": "^5.2.8",
     "@playwright/test": "^1.58.2",
     "@tailwindcss/vite": "^4.1.17",
     "@types/markdown-it": "^14.1.2",

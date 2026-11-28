@@ -1,7 +1,7 @@
 @import 'tailwindcss';
 
-/* Self-hosted display/body font (offline-safe, no CDN dependency) */
-@import '@fontsource-variable/plus-jakarta-sans';
+/* Self-hosted display/body font (offline-safe, no CDN dependency); built by scripts/gen-jakarta.py */
+@import '../fonts/plus-jakarta-sans/plus-jakarta-sans.css';
 
 @variant dark (&:where(.dark, .dark *));
 

@@ -1,5 +1,6 @@
 import { hostUi } from '@/shared/services/hostUi'
 import { saveOnHost } from '@/shared/api/hostUiApi'
+import { embeddedFontCss } from './embeddedFonts'
 
 export type ConversationImageExportError =
   | 'empty-selection'
@@ -293,6 +294,7 @@ export async function renderConversationImage(
     // up, that it always had.
     const zoom = navigator.userAgent.includes('Chrome') ? scale : 1
     const { domToCanvas } = await import('modern-screenshot')
+    const fontCss = await embeddedFontCss(node)
     const { width } = node.getBoundingClientRect()
     const previousWidth = node.style.width
     const previousZoom = node.style.zoom
@@ -308,6 +310,7 @@ export async function renderConversationImage(
       const output = node.getBoundingClientRect()
       fullCanvas = await domToCanvas(node, {
         backgroundColor: options.backgroundColor ?? '#ffffff',
+        font: fontCss ? { cssText: fontCss } : false,
         width: output.width,
         height: output.height,
         scale: scale / zoom,

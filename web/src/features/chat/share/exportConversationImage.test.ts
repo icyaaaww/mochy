@@ -109,6 +109,7 @@ describe('exportConversationImage', () => {
     expect(result.blob.type).toBe('image/jpeg')
     expect(mockedDomToCanvas).toHaveBeenCalledWith(node, {
       backgroundColor: '#fff',
+      font: false,
       width: 200,
       height: 100,
       scale: 3,
@@ -145,6 +146,7 @@ describe('exportConversationImage', () => {
     expect(zoomDuringCapture).toBe('4')
     expect(mockedDomToCanvas).toHaveBeenCalledWith(node, {
       backgroundColor: '#ffffff',
+      font: false,
       width: 800,
       height: 488,
       scale: 1,

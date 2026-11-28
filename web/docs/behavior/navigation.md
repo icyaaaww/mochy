@@ -136,11 +136,11 @@
 
 ### 失效构建自救：先探测源站，最多刷新两次
 
-`index.html` 内联脚本捕获 `/assets/*.js|css` 加载失败；懒 chunk 失败（`vite:preloadError`、路由组件 chunk 错误）也转交给它。60 秒窗口内第一次失败刷新，第二次先注销 SW 再刷新，第三次放弃；同一页的多路上报只算一次。刷新前先 `HEAD /index.html?stale-probe=<时间戳>`（no-store），源站 2xx 才刷新，离线或源站异常时不刷新也不消耗次数。没有 sessionStorage 时不自动刷新。
+`index.html` 内联脚本捕获 `/assets/*.js|css` 加载失败；懒 chunk 失败（`vite:preloadError`、路由组件 chunk 错误）也转交给它。60 秒窗口内第一次失败刷新，第二次先注销 SW 再刷新，第三次放弃；同一页的多路上报只算一次。标了 `data-optional` 的资源（Windows 的中文字体样式表）失败不触发：它可有可无，失败时页面照常用下去。刷新前先 `HEAD /index.html?stale-probe=<时间戳>`（no-store），源站 2xx 才刷新，离线或源站异常时不刷新也不消耗次数。没有 sessionStorage 时不自动刷新。
 
 - 为什么：旧预缓存里的 index.html 引用的入口已被源站删掉时，打包代码根本跑不起来，只有内联脚本能救。Vite 对任何失败的动态 import（即使被 catch）都会派发 `vite:preloadError`，不先探测的话离线会刷新加注销 SW，把离线应用弄没。
 - 代码：`index.html` 的 `<script id="stale-build-recovery">`；`src/shared/lib/staleBuildRecovery.ts` 的 `installStaleBuildRecovery`、`isChunkLoadError`
-- 测试：`src/shared/lib/staleBuildRecovery.test.ts`「reload 后仍失败（SW 预缓存的 HTML 本身就是旧的）：注销 SW 再 reload」「窗口内第三次失败放弃，避免源站故障时无限刷新」「离线（探测请求失败）：不刷新、不消耗预算，恢复联网后照常从第一级开始」
+- 测试：`src/shared/lib/staleBuildRecovery.test.ts`「reload 后仍失败（SW 预缓存的 HTML 本身就是旧的）：注销 SW 再 reload」「窗口内第三次失败放弃，避免源站故障时无限刷新」「离线（探测请求失败）：不刷新、不消耗预算，恢复联网后照常从第一级开始」「标了 data-optional 的构建产物失败不触发（可有可无的资源，如 Windows 中文字体）」
 
 ### 体验回放的 frame 不能加载应用入口 chunk
 
