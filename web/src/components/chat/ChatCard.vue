@@ -1562,9 +1562,9 @@ const chooseMenuAction = (action: MessageMenuAction) => {
         :inert="interactionBlocked"
         :aria-hidden="interactionBlocked || undefined"
       >
-        <!-- Scroll viewport + back-to-bottom button share a positioning context so
-           the button anchors to the viewport's bottom edge. -->
-        <div ref="scrollViewportRef" class="relative flex-1 min-h-0 flex flex-col">
+        <!-- Scroll viewport + back-to-bottom button share a positioning context so the button
+           anchors to its bottom edge. It clips, without scrolling, what hangs past the pane. -->
+        <div ref="scrollViewportRef" class="relative flex-1 min-h-0 flex flex-col overflow-clip">
           <Transition name="chat-empty">
             <EmptyWatermark v-if="messages.length === 0 && !historyLoading">
               <slot name="empty-watermark" />
@@ -2078,15 +2078,13 @@ const chooseMenuAction = (action: MessageMenuAction) => {
   justify-content: center;
   pointer-events: none;
 }
+/* An animation starts in the first bubble's frame; a transition waits two for leave-to. */
 .chat-empty-leave-active {
-  transition: opacity 180ms ease-out;
+  animation: chat-empty-leave var(--motion-fade-duration) var(--motion-fade) both;
 }
-.chat-empty-leave-to {
-  opacity: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .chat-empty-leave-active {
-    transition: none;
+@keyframes chat-empty-leave {
+  to {
+    opacity: 0;
   }
 }
 /* Header and composer both float over the conversation. Messages clear the
@@ -2396,6 +2394,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .chat-empty-leave-active,
   .chat-share-check-button,
   .chat-share-shellbar {
     animation: none;

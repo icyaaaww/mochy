@@ -61,6 +61,14 @@ iOS 上一次轻点（未移动超过 10px、500ms 内）在 `touchend` 里取�
 - 代码：`src/shared/composables/useVisualViewport.ts` 的 `initVisualViewportFix`、`animateChatResize`；DOM 标记 `data-keyboard-composer` / `data-keyboard-scroll` / `data-keyboard-content` / `data-keyboard-dock` / `data-keyboard-bottom-button`
 - 测试：`src/shared/composables/useVisualViewport.test.ts`「relayouts once and moves the composer and pinned messages from where they were」「leaves a history reader at the same message position」「moves a floating dock as one piece with its composer」
 
+### 空会话的问候和水印不随键盘移动
+
+手机上键盘开合时，空会话的标题、副标题和水印按没有键盘时的窗格高度排版，每一帧都不动：键盘把输入框推上来，停在问候下面；水印留在原处，键盘开着时被键盘盖住。键盘开着发出第一条消息，气泡长在问候上方的空白里，不压到标题。
+
+- 为什么：键盘只盖住下半屏，问候不用让位；按可见区域重新居中，标题会正好落在第一条气泡出现的位置。标题按整个窗格的 1/3 放、输入框长高时不动，也是同一个理由。
+- 代码：`useVisualViewport.ts` 的 `keyboardInsetStyle`（`--keyboard-inset`，只绑在这两个元素上；写在 `#app` 上，每次键盘开合整个会话都要重算一次样式）；`src/components/chat/emptyScreen/EmptyGreeting.vue`、`EmptyWatermark.vue`；`ChatCard.vue` 滚动视口的 `overflow-clip`（水印越出窗格的部分不会在外层留下可滚范围，iOS 显示光标时会去滚这类范围）
+- 测试：`useVisualViewport.test.ts` describe「keyboard inset」全部用例；`e2e/empty-screen-keyboard.spec.ts`「on a phone, the keyboard leaves the greeting and the watermark where they are」
+
 ### 键盘打开时文档不能被拖动
 
 `html` 上 `overscroll-behavior-y: none`。

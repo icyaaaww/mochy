@@ -13,6 +13,11 @@ import { MOTION } from './tokens'
  * which WebKit delays as the keyboard closes. The spring is sampled into keyframes
  * eased `linear`, not one `linear()` easing: WebKit runs `linear()` with points on
  * the main thread.
+ *
+ * The motion is the element's `transform`, which CSS applies after its own `rotate` and
+ * `scale`: on a tilted or scaled element it would run along those axes (a -12deg tilt
+ * sends a vertical move about a fifth of its length sideways). Give a follower neither;
+ * put a tilt or scale on a child. Its own `translate` only adds to the motion.
  */
 
 /** Where a follower paints its element now, relative to its layout when it started. */

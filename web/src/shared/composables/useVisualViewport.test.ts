@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { holdVisualViewport, initVisualViewportFix } from './useVisualViewport'
+import { holdVisualViewport, initVisualViewportFix, keyboardInsetStyle } from './useVisualViewport'
 
 let viewport: EventTarget & { height: number; offsetTop: number; scale: number }
 let clock: number
@@ -175,6 +175,56 @@ describe('mobile visual viewport', () => {
     expect(app.style.height).toBe('')
     expect(app.style.top).toBe('')
     expect(frames.size).toBe(0)
+  })
+})
+
+// What lays out against the app's height without the keyboard (an empty conversation's
+// greeting and watermark) reads how far the keyboard has shrunk it.
+describe('keyboard inset', () => {
+  const inset = () => keyboardInsetStyle.value?.['--keyboard-inset']
+
+  it('is the keyboard’s height while it is up, and nothing once it is down', () => {
+    cleanup = initVisualViewportFix()
+    expect(inset()).toBeUndefined()
+    resize(500)
+    expect(inset()).toBe('344px')
+    resize(844)
+    expect(inset()).toBeUndefined()
+  })
+
+  it('leaves out a shrink no larger than browser bars', () => {
+    cleanup = initVisualViewportFix()
+    resize(764)
+    expect(inset()).toBeUndefined()
+    resize(763)
+    expect(inset()).toBe('81px')
+  })
+
+  it('follows the keyboard under reduced motion too', () => {
+    vi.mocked(window.matchMedia).mockReturnValue({ matches: true } as MediaQueryList)
+    cleanup = initVisualViewportFix()
+    resize(500)
+    expect(inset()).toBe('344px')
+  })
+
+  it('holds under a native menu and pinch zoom, and catches up once released', () => {
+    cleanup = initVisualViewportFix()
+    const release = holdVisualViewport()
+    resize(500)
+    expect(inset()).toBeUndefined()
+    release()
+    expect(inset()).toBe('344px')
+    viewport.scale = 2
+    resize(844)
+    expect(inset()).toBe('344px')
+  })
+
+  it('is gone after cleanup', () => {
+    cleanup = initVisualViewportFix()
+    resize(500)
+    cleanup?.()
+    cleanup = undefined
+    expect(inset()).toBeUndefined()
   })
 })
 

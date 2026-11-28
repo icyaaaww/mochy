@@ -58,7 +58,7 @@
 | `springAnimate.ts` 的 `springDriver` | 一组像素长度（width、height、marginTop…）用 rAF 驱动在弹簧上运动；改目标时从上一帧已绘制的状态带速度续上 | **会被连续改目标的尺寸/布局动效。** 不用 WAAPI：在两帧之间创建的 Web Animation，下一帧仍然画 `currentTime = 0`，目标一直在变就会每次停一帧 |
 | `springValue.ts` | 单个像素值的弹簧，可以接手别处产生的位置和速度（手指松开时的速度）；临界阻尼时会把初速压到不越过目标 | 拖动、滑动松手后的落定：侧栏宽度（`ChatLayout.vue`、`ChatSidebar.vue`）、会话行左滑（`SwipeConversationRow.vue`） |
 | `sharedSpring.ts` | 一个元素上同一组长度共用一条弹簧，有 owner 机制：`to` / `claim` / `takeOver` / `release` | 多个机制会写同一组长度时。**任何写气泡壳宽度的动效都必须是 `shellSpring(bubble, 'width')` 的 owner**（`useToolBubbleWidthMotion.ts`）：自己驱动就 `claim`，用别的方式写就 `takeOver`，`onLost` 时停，停时 `release`。未登记的写入会被别的动效当成原始宽度钉住，inline width 会永久残留 |
-| `followLayout.ts` | 布局一步到位以后，把元素画在原处，再用 WAAPI transform（采样成 `linear` 缓动的关键帧）在合成器上带回新位置 | 键盘开合（`useVisualViewport.ts`）、消息行展开（`ChatCard.vue`）。每个元素只有一个 follower，第二次移动会从当前画到的位置弯过去 |
+| `followLayout.ts` | 布局一步到位以后，把元素画在原处，再用 WAAPI transform（采样成 `linear` 缓动的关键帧）在合成器上带回新位置 | 键盘开合（`useVisualViewport.ts`）、消息行展开（`ChatCard.vue`）。每个元素只有一个 follower，第二次移动会从当前画到的位置弯过去。被跟随的元素自身不能带 `rotate`、`scale`：CSS 把 `transform` 排在它们之后，倾斜的元素会沿倾斜的轴走（-12° 时竖直位移约五分之一偏到侧面），倾斜和缩放放到子元素上；自身的 `translate` 只是和跟随的位移相加，不受影响 |
 | `Collapse.vue` | 展开/收起：grid rows `0fr ⇄ 1fr`，走 layout 弹簧，边走边裁；关闭时内容是 inert 的。有 `lazy`、`hold`、`reveal` 三个选项 | 表单、详情的折叠 |
 | `MotionList.vue` | keyed 列表：离开的行立刻退出文档流、原地淡出；移动的行从屏幕上的位置滑到新位置；新行升起入场，同批错开 50ms，最多 5 档；列表自身高度跟随 | 设置页、设备等列表 |
 | `useFollowHeight.ts` | 盒子跟随唯一子元素的高度，走 layout 弹簧 | 内容会换的容器 |
@@ -103,6 +103,7 @@
 - **行展开时，内容长高会弯曲当前的运动**，带着速度去追新高度（`useFlowEnterMotion.ts`）。折叠时只淡出最后 `FOLD_FADE_PX = 120`px（块矮于 120px 时取它自己的高度）。
 - **黏底只跟着长高，不跟着缩短**：文字长高时逐帧用临界阻尼跟随；内容里有等待三点时不跟随，以免它跟着每一行跳动。用户意图只认真实输入（wheel、touchmove、导航键、滚动条上的 pointerdown），不从 scroll 事件推断。下滑到离底部 `REATTACH_SLACK = 48`px 以内就重新吸附（`useStickToBottom.ts`）。
 - **列表进出场**（`MotionList.vue`）：离开的行原地淡出，后面的行在同一帧开始上移；新行错开 50ms，最多 5 档。
+- **空会话开始对话**：第一条消息的气泡照常从尾角长出；问候和水印在同一帧原地淡出，走 fade（`ChatCard.vue` 的 `.chat-empty-leave-active`）。这里用 CSS animation，不用 transition：transition 要等两帧后加上 leave-to 才开始，这期间气泡长在还没变淡的标题上。减少动效时直接移除。键盘开合时问候和水印不动，只有 dock 跟随，见 [behavior/composer.md](behavior/composer.md)「空会话的问候和水印不随键盘移动」。测试：`e2e/empty-screen-keyboard.spec.ts`。
 - **历史里的标记**（如压缩分割线）只在直播时入场：标签先淡入，线再从它向两侧画出；刷新和加载历史时静态显示，减少动效时不播（`compactionDividerMotion.ts`，由 `ChatCard.vue` 的行入场钩子调用）。
 
 ### 单个组件

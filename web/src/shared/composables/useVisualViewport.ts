@@ -1,3 +1,4 @@
+import { computed, shallowRef } from 'vue'
 import {
   followedElements,
   followLayout,
@@ -7,6 +8,15 @@ import {
 
 let held = false
 let applyViewport: (() => void) | undefined
+
+// How far an open keyboard has shrunk the app, as --keyboard-inset, for what lays out
+// against the app's height without it: an empty conversation's greeting and watermark hold
+// still while the keyboard comes and goes. Each binds it on itself; an inherited variable on
+// #app would restyle the whole conversation at every change.
+const inset = shallowRef(0)
+export const keyboardInsetStyle = computed(() =>
+  inset.value ? { '--keyboard-inset': `${inset.value}px` } : undefined
+)
 
 /** Freeze the app layout until the returned release is called.
  * iOS anchors native menus (the file source menu) to the tap point and closes the
@@ -61,14 +71,10 @@ export function initVisualViewportFix(): (() => void) | undefined {
     )
       return false
     const backToBottom = app!.querySelector<HTMLElement>('[data-keyboard-bottom-button]')
-    // An empty conversation's watermark tucks under the composer's glass; it moves with it.
-    const watermark = app!.querySelector<HTMLElement>('[data-keyboard-watermark]')
     // A floating dock carries more than the composer (the activity row above it);
     // move it as one piece so nothing in it snaps ahead of the rest.
     const dock = composer.closest<HTMLElement>('[data-keyboard-dock]') ?? composer
-    const elements = [dock, content, backToBottom, watermark].filter(
-      (el): el is HTMLElement => !!el
-    )
+    const elements = [dock, content, backToBottom].filter((el): el is HTMLElement => !!el)
     // Measure the layout alone: a surface still moving extends the scroll range with
     // its transform. followLayout paints it back in this same task, so nothing shows.
     const painted = new Map(elements.map((el) => [el, holdFollow(el)]))
@@ -126,6 +132,7 @@ export function initVisualViewportFix(): (() => void) | undefined {
     style.top = `${vv?.offsetTop ?? 0}px`
     const nextHeight = vv?.height ?? window.innerHeight
     const nextKeyboardOpen = window.innerHeight - nextHeight > 80
+    inset.value = nextKeyboardOpen ? window.innerHeight - nextHeight : 0
     if (nextHeight !== targetHeight) {
       const animate = (nextKeyboardOpen || keyboardOpen) && !reducedMotion.matches
       targetHeight = nextHeight
@@ -165,6 +172,7 @@ export function initVisualViewportFix(): (() => void) | undefined {
     releaseAll()
     style.removeProperty('height')
     style.removeProperty('top')
+    inset.value = 0
     if (rafId !== null) cancelAnimationFrame(rafId)
   }
 }
