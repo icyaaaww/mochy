@@ -165,13 +165,13 @@ it('shows a question waiting on the reader over the running run, and works again
   wrapper.unmount()
 })
 
-it('starts a fresh symbol for another conversation instead of playing its change', async () => {
+it('starts a fresh symbol once the card shows something else instead of playing its change', async () => {
   const wrapper = mount(RunActivity, {
-    props: { conversationId: 'c', timing: { ...finished, finishedAt: undefined }, retryHint: '' },
+    props: { scope: 'c', timing: { ...finished, finishedAt: undefined }, retryHint: '' },
   })
   const before = wrapper.getComponent(AgentSymbol).vm.$.uid
   await wrapper.setProps({
-    conversationId: 'other',
+    scope: 'other',
     timing: { ...finished, conversationId: 'other' },
     runStatus: 'succeeded',
   })
@@ -181,9 +181,9 @@ it('starts a fresh symbol for another conversation instead of playing its change
   wrapper.unmount()
 })
 
-it('updates the same symbol for a change within the conversation', async () => {
+it('updates the same symbol for a change within what the card still shows', async () => {
   const wrapper = mount(RunActivity, {
-    props: { conversationId: 'c', timing: { ...finished, finishedAt: undefined }, retryHint: '' },
+    props: { scope: 'c', timing: { ...finished, finishedAt: undefined }, retryHint: '' },
   })
   const before = wrapper.getComponent(AgentSymbol).vm.$.uid
   await wrapper.setProps({ timing: finished, runStatus: 'succeeded' })
@@ -196,7 +196,7 @@ it('keeps the symbol across a run starting after a reload showed only how the la
   // After a reload there is no local timing; the notice alone shows the row.
   const wrapper = mount(RunActivity, {
     props: {
-      conversationId: 'c',
+      scope: 'c',
       timing: null,
       retryHint: '',
       notice: '本轮运行失败',

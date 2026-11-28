@@ -11,8 +11,8 @@ import RunActivityName from './RunActivityName.vue'
 import { useRunActivity } from './useRunActivity'
 
 const props = defineProps<{
-  /** The conversation the row reports on. */
-  conversationId?: string | null
+  /** What the card shows: another one's symbol starts fresh, its changes not watched. */
+  scope?: string | null
   timing: LocalRunTiming | null
   retryHint: string
   hidden?: boolean
@@ -29,9 +29,9 @@ const { running, visible, compacting, actorName, verb, label, elapsed } = useRun
   () => props.timing,
   () => props.retryHint
 )
-// Preserve the outgoing contents when switching away from the owning conversation.
+// Preserve the outgoing contents when switching away from what the card showed.
 const presentation = shallowRef({
-  conversationId: '',
+  scope: '',
   symbol: 'rest' as AgentState,
   running: false,
   compacting: false,
@@ -56,12 +56,12 @@ watch(
     () => props.retryHint,
     () => props.runStatus,
     () => props.waiting,
-    () => props.conversationId,
+    () => props.scope,
   ],
   () => {
     if (shown.value) {
       presentation.value = {
-        conversationId: props.conversationId ?? '',
+        scope: props.scope ?? '',
         symbol: props.waiting
           ? 'waiting'
           : running.value
@@ -169,10 +169,9 @@ onBeforeUnmount(() => widthDriver?.stop())
             :size="19"
             :working="visible && !hidden"
           />
-          <!-- Another conversation's symbol starts fresh: its change was not watched. -->
           <AgentSymbol
             v-else
-            :key="`agent:${presentation.conversationId}`"
+            :key="`agent:${presentation.scope}`"
             class="run-activity-symbol"
             :size="19"
             :state="presentation.symbol"

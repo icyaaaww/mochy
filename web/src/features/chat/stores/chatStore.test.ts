@@ -15,6 +15,9 @@ import type { BranchActivity, RunState, TreeActivity } from '@/shared/types'
 // - an entry's avatars come from the server's responders for its own path, so an
 //   entry never opened here shows them; a reply not yet on the server keeps the
 //   avatar this tab drew
+// - a fork (a branch run before its 202) shows over the open entry until anything is
+//   opened, that entry again included, or the entry is deleted; the indicator of a send
+//   no entry held carries on as its branch's run, and an account reset aborts the send
 
 const idle: RunState = { running: false, has_unread: false, unread_runs: [] }
 const branch = (session: string, partial: Partial<BranchActivity> = {}): BranchActivity => ({
@@ -209,16 +212,19 @@ describe('streams per entry', () => {
     expect(store.getConversationStreamVersion('a')).toBe(0)
   })
 
-  it('promoting a local entry moves its stream, timing and hold to the real id', () => {
+  // A draft's composer becomes its branch's: what it holds moves, and the draft's key keeps
+  // nothing.
+  it('a composer handed to another key moves what it holds', () => {
     const store = useChatStore()
-    const { requestId } = store.beginStreamingRequest('local_1')
-    store.holdReplay('local_1')
-    store.renameStreamingConversation('local_1', 'session_1')
-    expect(store.isConversationStreaming('local_1')).toBe(false)
-    expect(store.isConversationStreaming('session_1')).toBe(true)
-    expect(store.runTiming('session_1')).toMatchObject({ requestId, conversationId: 'session_1' })
-    expect(store.runTiming('local_1')).toBeUndefined()
-    expect(store.isReplayHeld('session_1')).toBe(true)
+    const image = { id: 'i', size: 1, mimeType: 'image/png', data: 'AA==' }
+    store.setDraft('draft-1', 'typed meanwhile')
+    store.composerImageDrafts.set('draft-1', [image])
+    store.restoreToComposer('draft-1', 'taken back')
+    store.moveComposer('draft-1', 'session_1')
+    expect(store.drafts).toEqual({ session_1: 'typed meanwhile' })
+    expect(store.composerImageDrafts.get('session_1')).toEqual([image])
+    expect(store.composerImageDrafts.has('draft-1')).toBe(false)
+    expect(store.composerRestores).toEqual({ session_1: [{ text: 'taken back' }] })
   })
 
   it('replay holds belong to one entry and only their own token releases them', () => {
@@ -345,7 +351,9 @@ describe('run probe handoff per entry', () => {
     const probe = store.beginRunProbe('a', 'Agent')
     expect(probe.requestId).toBe(0)
     vi.setSystemTime(13000)
-    const { requestId } = store.adoptStreamingRequest(new AbortController(), 'a', 'Agent 2', probe)
+    const { requestId } = store.adoptStreamingRequest(new AbortController(), 'a', 'Agent 2', {
+      probe,
+    })
     expect(store.runTiming('a')).toBe(probe)
     expect(probe).toMatchObject({ requestId, startedAt: 10000, actorName: 'Agent 2' })
     store.endRunProbe(probe)
@@ -381,9 +389,21 @@ describe('run probe handoff per entry', () => {
     const stale = store.beginRunProbe('a')
     store.beginRunProbe('a')
     vi.setSystemTime(12000)
-    const fresh = store.adoptStreamingRequest(new AbortController(), 'a', undefined, stale)
+    const fresh = store.adoptStreamingRequest(new AbortController(), 'a', undefined, {
+      probe: stale,
+    })
     expect(store.runTiming('a')).not.toBe(stale)
     expect(store.runTiming('a')).toMatchObject({ requestId: fresh.requestId, startedAt: 12000 })
+  })
+
+  it('adopting a stream no entry held until its 202 carries on the indicator it showed', () => {
+    const store = useChatStore()
+    const held = store.newRunTiming('Agent')
+    held.stopping = true
+    vi.setSystemTime(12000)
+    const { requestId } = store.adoptStreamingRequest(new AbortController(), 'b', 'Agent', { held })
+    expect(store.runTiming('b')).toBe(held)
+    expect(held).toMatchObject({ requestId, conversationId: 'b', startedAt: 10000, stopping: true })
   })
 
   it('adopting without a probe starts fresh even while a probe is shown', () => {
@@ -447,5 +467,161 @@ describe('queued turns across a replay hold', () => {
     expect(shown(store)).toEqual(['a'])
     store.removeConversation('c')
     expect(shown(store)).toEqual([])
+  })
+})
+
+describe('the view over the open entry', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  const layer = (sourceId: string) => ({ sourceId, path: [], messages: [] })
+  const asked = { conversationId: 'source', role: 'user' as const, timestamp: 1 }
+  const listSource = (store: ReturnType<typeof useChatStore>) => {
+    store.conversations = [{ id: 'source', title: 'Source', updatedAt: 1, unreadCount: 0 }]
+    store.setActiveConversation('source')
+  }
+  // A view whose send ended without its 202: its user turn is its only copy.
+  const ended = (store: ReturnType<typeof useChatStore>) => {
+    const image = { mimeType: 'image/png', data: 'AA==' }
+    const view = store.showView(layer('source'))
+    view.messages.push({ ...asked, id: 'q', content: 'asked again', attachments: [image] })
+    return { view, image }
+  }
+
+  it('shows until anything is opened, the entry itself again included', () => {
+    const store = useChatStore()
+    store.setActiveConversation('source')
+    const view = store.showView(layer('source'))
+    expect(store.viewOf('source')).toBe(view)
+    expect(store.showsView('source')).toBe(true)
+    expect(store.viewOf('other')).toBeUndefined()
+    store.setActiveConversation('other')
+    expect(store.viewOf('source')).toBeUndefined()
+    store.setActiveConversation('source')
+    store.showView(layer('source'))
+    store.setActiveConversation('source')
+    expect(store.viewOf('source')).toBeUndefined()
+  })
+
+  it('left at a map node, its entry reads its history again when next shown, unless it streams here', () => {
+    const store = useChatStore()
+    store.setActiveConversation('source')
+    store.showView(layer('source'))
+    store.setActiveConversation('other')
+    expect(store.needsHistoryReload.has('source')).toBe(true)
+    store.needsHistoryReload.clear()
+    store.setActiveConversation('source')
+    store.beginStreamingRequest('source')
+    store.showView(layer('source'))
+    store.setActiveConversation('other')
+    expect(store.needsHistoryReload.has('source')).toBe(false)
+  })
+
+  it('left once a send went from it, its entry reads nothing again', () => {
+    const store = useChatStore()
+    store.setActiveConversation('source')
+    store.showView({ ...layer('source'), timing: store.newRunTiming() })
+    store.setActiveConversation('other')
+    expect(store.needsHistoryReload.has('source')).toBe(false)
+  })
+
+  it('holds a run of its own only once a send went from it', () => {
+    const store = useChatStore()
+    const view = store.showView(layer('source'))
+    expect(store.heldView('source')).toBeUndefined()
+    view.timing = store.newRunTiming()
+    expect(store.heldView('source')).toBe(view)
+  })
+
+  it('shows the path, then its own exchange, in place of the entry’s messages', () => {
+    const store = useChatStore()
+    const view = store.showView({
+      ...layer('source'),
+      path: [{ ...asked, id: 'q1', content: 'kept' }],
+    })
+    view.messages.push({ ...asked, id: 'q2', content: 'edited' })
+    expect(store.viewMessages('source')?.map((m) => m.content)).toEqual(['kept', 'edited'])
+    expect(store.viewMessages('other')).toBeUndefined()
+  })
+
+  it.each([
+    [
+      'another entry is opened',
+      (store: ReturnType<typeof useChatStore>) => store.setActiveConversation('other'),
+    ],
+    [
+      'the entry is opened again',
+      (store: ReturnType<typeof useChatStore>) => store.setActiveConversation('source'),
+    ],
+    [
+      'another view replaces it',
+      (store: ReturnType<typeof useChatStore>) => void store.showView(layer('source')),
+    ],
+  ])('ended without its 202, gives its user turn back to the composer once %s', (_, leave) => {
+    const store = useChatStore()
+    listSource(store)
+    const { image } = ended(store)
+    leave(store)
+    expect(store.composerRestores.source).toEqual([{ text: 'asked again', attachments: [image] }])
+    // Once only: it is gone.
+    store.setActiveConversation('other')
+    expect(store.composerRestores.source).toHaveLength(1)
+  })
+
+  it('still sending, or gone with its deleted entry or the account, gives nothing back', () => {
+    const store = useChatStore()
+    listSource(store)
+    const { view } = ended(store)
+    view.pending = { controller: new AbortController() }
+    store.setActiveConversation('other')
+    expect(store.composerRestores.source).toBeUndefined()
+
+    store.setActiveConversation('source')
+    ended(store)
+    store.removeConversation('source')
+    expect(store.composerRestores.source).toBeUndefined()
+
+    listSource(store)
+    ended(store)
+    store.reset()
+    expect(store.composerRestores).toEqual({})
+  })
+
+  it('gives nothing back for a retry, which has no user turn', () => {
+    const store = useChatStore()
+    listSource(store)
+    const view = store.showView(layer('source'))
+    view.messages.push({ ...asked, id: 'a', role: 'assistant', content: '', status: 'error' })
+    store.setActiveConversation('other')
+    expect(store.composerRestores.source).toBeUndefined()
+  })
+
+  it('goes with its entry when that is deleted', () => {
+    const store = useChatStore()
+    listSource(store)
+    store.showView(layer('source'))
+    store.removeConversation('source')
+    expect(store.viewOf('source')).toBeUndefined()
+    expect(store.activeConversationId).toBeNull()
+  })
+
+  it('an account reset aborts every send not admitted yet, shown or not', () => {
+    const store = useChatStore()
+    const unseen = new AbortController()
+    const shown = new AbortController()
+    store.unadmittedSends.add(unseen)
+    store.showView({ ...layer('source'), pending: { controller: shown } })
+    store.unadmittedSends.add(shown)
+    store.reset()
+    expect([unseen.signal.aborted, shown.signal.aborted]).toEqual([true, true])
+    expect(store.viewOf('source')).toBeUndefined()
+  })
+
+  // An update reloads the page once nothing streams: a send no entry holds yet streams too.
+  it('a send not admitted yet counts as streaming', () => {
+    const store = useChatStore()
+    const send = new AbortController()
+    store.unadmittedSends.add(send)
+    expect(store.isStreaming).toBe(true)
+    store.unadmittedSends.delete(send)
+    expect(store.isStreaming).toBe(false)
   })
 })

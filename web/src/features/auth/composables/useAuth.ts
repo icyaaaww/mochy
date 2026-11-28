@@ -9,6 +9,7 @@ import { removeAppStorage } from '@/shared/lib/storage/appStorage'
 import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 import { revokeClientExecutor } from '@/shared/services/clientExecutor'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
 
 // 检查是否启用认证（从环境变量读取）
 const isAuthEnabled = computed(() => import.meta.env.VITE_ENABLE_AUTH === 'true')
@@ -17,6 +18,12 @@ const isAuthEnabled = computed(() => import.meta.env.VITE_ENABLE_AUTH === 'true'
 // 首帧不再卡在网络上（后台久置回来时连接常是死的，最坏要等满超时+重试）。
 // 安全性不变——数据全部来自受保护的 API，401 仍会跳登录。
 const AUTH_USER_CACHE_VERSION = 1
+
+// One account's conversations and drafts never carry into another's.
+const resetChat = () => {
+  useDraftStore().reset()
+  useChatStore().reset()
+}
 
 // 首次检查只跑一次；并发调用共享同一个 Promise
 let initPromise: Promise<void> | null = null
@@ -90,7 +97,7 @@ export function useAuth() {
 
     try {
       const userInfo = await fetchUserInfo()
-      if (cachedUser?.sub !== userInfo.sub) useChatStore().reset()
+      if (cachedUser?.sub !== userInfo.sub) resetChat()
       authStore.setAuthResult({
         isAuthenticated: true,
         user: userInfo,
@@ -141,7 +148,7 @@ export function useAuth() {
 
     try {
       const userInfo = await fetchUserInfo()
-      if (authStore.user?.sub !== userInfo.sub) useChatStore().reset()
+      if (authStore.user?.sub !== userInfo.sub) resetChat()
       authStore.setAuthResult({
         isAuthenticated: true,
         user: userInfo,
@@ -163,7 +170,7 @@ export function useAuth() {
    */
   const logout = async (): Promise<void> => {
     if (!isAuthEnabled.value) return
-    useChatStore().reset()
+    resetChat()
 
     // Don't carry one user's data into the next user's session on a shared device:
     // the open conversation and the cached provider/model catalogs.

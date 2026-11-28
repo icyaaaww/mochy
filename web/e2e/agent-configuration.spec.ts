@@ -370,7 +370,7 @@ for (const operation of ['send', 'retry', 'edit'] as const) {
   })
 }
 
-test('first send promotes local ID without dropping edits; another conversation continues its last reply', async ({
+test('a draft becomes its conversation at the first send without dropping edits; another conversation continues its last reply', async ({
   page,
 }) => {
   const api = await start(page)
@@ -378,7 +378,8 @@ test('first send promotes local ID without dropping edits; another conversation 
   await choosePreset(page, 'preset-b')
   await toggleSkill(page, 'writing')
   await send(page)
-  await expect(page).toHaveURL(/\/tree-new-/)
+  // The 202 names the branch: the draft's address is replaced by the conversation's.
+  await expect(page).toHaveURL(/\/chat\/c\/tree-new-/)
   await expect(await skillsTile(page)).toHaveText('1 个已开')
   await expectThinking(page, 'high')
   await selectConversation(page, 'Conversation B')

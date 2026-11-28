@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { h, ref, type Ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { Conversation, Message } from '@/features/chat/types'
+import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
 
 // Opening a terminal reads its container over the network first; the layout has no
 // part in that. Hoisted, so every import of the store sees it, also after resetModules
@@ -53,8 +55,10 @@ const setupMocks = (
   const openConversation = vi.fn((id: string) => {
     activeConversationId.value = id
   })
-  const createConversation = vi.fn(() => {
-    activeConversationId.value = 'local-new'
+  // Opening a draft from its route: no conversation is active then.
+  const openDraft = vi.fn((key: string) => {
+    activeConversationId.value = null
+    useDraftStore().open(key)
   })
   const sidebarView = ref<'conversations' | 'cloud-space' | 'containers'>('conversations')
   const setSidebarView = vi.fn((view: 'conversations' | 'cloud-space' | 'containers') => {
@@ -82,10 +86,12 @@ const setupMocks = (
     navigateBack: vi.fn(() => {
       activeConversationId.value = null
     }),
-    createConversation,
+    openDraft,
     selectConversation: vi.fn((id: string) => {
       activeConversationId.value = id
     }),
+    switchMessageBranch: vi.fn(),
+    stopStreaming: vi.fn(),
     loadCatalog: vi.fn(async () => {}),
     loadProviders: vi.fn(async () => {}),
     loadOfficialChannels: vi.fn(async () => {}),
@@ -154,16 +160,20 @@ const setupMocks = (
     useChatShell: () => ({
       conversations: state.conversations,
       messages: state.messages,
-      displayMessages: (id: string) => state.messages.value[id],
+      // As useChat's: a draft's exchange, the view over an entry, else its messages.
+      displayMessages: (key: string | null) =>
+        useDraftStore().get(key)?.messages ??
+        useChatStore().viewMessages(key) ??
+        state.messages.value[key ?? ''],
       activeConversationId: state.activeConversationId,
       isLoadingMessages: state.isLoadingMessages,
       sendMessage: vi.fn(),
       regenerateMessage: vi.fn(),
-      createConversation: state.createConversation,
       selectConversation: state.selectConversation,
+      switchMessageBranch: state.switchMessageBranch,
       isConversationStreaming: vi.fn(() => false),
       isConversationRunning: vi.fn(() => false),
-      stopStreaming: vi.fn(),
+      stopStreaming: state.stopStreaming,
       showChatSidebar: state.showChatSidebar,
       sidebarView: state.sidebarView,
       setSidebarView: state.setSidebarView,
@@ -188,7 +198,9 @@ const setupMocks = (
       if (initialConversation) selectConversation(initialConversation)
       return {
         openConversation: state.openConversation,
+        openDraft: state.openDraft,
         goBack: state.navigateBack,
+        shownLocation: ref({ name: 'chat' }),
       }
     },
   }))
@@ -219,9 +231,18 @@ const ChatSidebarCreateStub = {
   },
 }
 
+// Says which row the list highlights.
+const ChatSidebarRowStub = {
+  name: 'ChatSidebar',
+  props: { activeId: String },
+  setup(props: { activeId?: string }) {
+    return () => h('nav', { 'data-testid': 'list', 'data-active-id': props.activeId })
+  },
+}
+
 const ChatCardStub = {
   name: 'ChatCard',
-  emits: ['back'],
+  emits: ['back', 'switch-branch', 'stop'],
   props: {
     conversationId: String,
     historyLoading: Boolean,
@@ -413,6 +434,43 @@ describe('ChatLayout', () => {
     expect(wrapper.get('.mobile-nav-shell').classes()).not.toContain('mobile-nav-instant')
     expect(wrapper.get('.mobile-nav-shell').classes()).not.toContain('mobile-nav-hidden')
     raf.mockRestore()
+    wrapper.unmount()
+  })
+
+  // The button back resets once what is shown (a conversation or a draft) is gone, so
+  // the next one slides in again.
+  it('on the phone a draft is a layer over the list, again after the button back', async () => {
+    const state = setupMocks(true, null)
+    const drafts = useDraftStore()
+    state.navigateBack.mockImplementation(() => drafts.close())
+    const ChatLayout = (await import('./ChatLayout.vue')).default
+    const wrapper = mount(ChatLayout, {
+      global: {
+        stubs: {
+          ChatCard: ChatCardStub,
+          ChatSidebar: makeStub('ChatSidebar'),
+          CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
+          ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
+          SidebarNavBar: makeStub('SidebarNavBar'),
+          SettingsList: makeStub('SettingsList'),
+          SettingsView: makeStub('SettingsView'),
+        },
+      },
+    })
+    await flushPromises()
+    // The card's wrapper is hidden from readers while nothing is shown or the list is.
+    const hidden = () =>
+      wrapper.get('[data-testid="chat-card"]').element.parentElement!.getAttribute('aria-hidden')
+    expect(hidden()).toBe('true')
+    state.openDraft(drafts.ensureEmptyDraft().key)
+    await flushPromises()
+    expect(hidden()).toBeNull()
+    wrapper.findComponent(ChatCardStub).vm.$emit('back')
+    await flushPromises()
+    expect(hidden()).toBe('true')
+    state.openDraft(drafts.ensureEmptyDraft().key)
+    await flushPromises()
+    expect(hidden()).toBeNull()
     wrapper.unmount()
   })
 
@@ -846,18 +904,103 @@ describe('ChatLayout', () => {
     expect(wrapper.get('[data-testid="chat-card"]').attributes('data-message-count')).toBe('0')
   })
 
-  it('on desktop the list widens over a closed conversation on the layout spring, then drops it', async () => {
-    let now = 0
-    let frames: FrameRequestCallback[] = []
-    vi.spyOn(performance, 'now').mockImplementation(() => now)
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
-    vi.stubGlobal('cancelAnimationFrame', () => {})
-    const step = () => {
-      now += 1000 / 60
-      const run = frames
-      frames = []
-      for (const cb of run) cb(now)
-    }
+  const stubs = {
+    ChatCard: ChatCardStub,
+    ChatSidebar: ChatSidebarRowStub,
+    CloudSpaceSidebar: makeStub('CloudSpaceSidebar'),
+    ContainerInspectorSidebar: makeStub('ContainerInspectorSidebar'),
+    SidebarNavBar: makeStub('SidebarNavBar'),
+    SettingsList: makeStub('SettingsList'),
+    SettingsView: makeStub('SettingsView'),
+  }
+
+  it('a stop names what is shown: the conversation, or the draft by its key', async () => {
+    const state = setupMocks()
+    const ChatLayout = (await import('./ChatLayout.vue')).default
+    const wrapper = mount(ChatLayout, { global: { stubs } })
+    await flushPromises()
+    wrapper.findComponent(ChatCardStub).vm.$emit('stop')
+    expect(state.stopStreaming).toHaveBeenLastCalledWith('c-1')
+    const { key } = useDraftStore().ensureEmptyDraft()
+    state.openDraft(key)
+    await flushPromises()
+    wrapper.findComponent(ChatCardStub).vm.$emit('stop')
+    expect(state.stopStreaming).toHaveBeenLastCalledWith(key)
+    wrapper.unmount()
+  })
+
+  // A fork (an edit, a retry, a send from a node) is a layer over the open conversation.
+  it('on the phone, a conversation left for the list with a fork over it waits there as itself', async () => {
+    vi.useFakeTimers()
+    const state = setupMocks(true)
+    const ChatLayout = (await import('./ChatLayout.vue')).default
+    const wrapper = mount(ChatLayout, { global: { stubs } })
+    await flushPromises()
+    const chat = useChatStore()
+    const asked = { conversationId: 'c-1', role: 'user' as const, timestamp: 2 }
+    chat.showView({
+      sourceId: 'c-1',
+      path: [],
+      messages: [
+        { ...asked, id: 'u-1', content: 'a' },
+        { ...asked, id: 'u-2', content: 'b' },
+      ],
+    })
+    await flushPromises()
+    const card = () => wrapper.get('[data-testid="chat-card"]')
+    expect(card().attributes('data-message-count')).toBe('2')
+    // Back to the list, as its route opens nothing there.
+    state.navigateBack()
+    chat.setActiveConversation(null)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(card().attributes('data-conversation-id')).toBe('c-1')
+    expect(card().attributes('data-message-count')).toBe('1')
+    expect(wrapper.get('[data-testid="list"]').attributes('data-active-id')).toBe('c-1')
+    await wrapper.get('[aria-label="回到当前对话"]').trigger('click')
+    expect(state.openConversation).toHaveBeenCalledWith('c-1')
+    wrapper.unmount()
+  })
+
+  it('on the phone, a draft left for the list in flight shows what its 202 made of it', async () => {
+    vi.useFakeTimers()
+    const state = setupMocks(true, null)
+    const ChatLayout = (await import('./ChatLayout.vue')).default
+    const wrapper = mount(ChatLayout, { global: { stubs } })
+    await flushPromises()
+    const drafts = useDraftStore()
+    const draft = drafts.ensureEmptyDraft()
+    draft.messages.push({ id: 'u-1', conversationId: '', role: 'user', content: 'a', timestamp: 2 })
+    draft.pending = { controller: new AbortController() }
+    state.openDraft(draft.key)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(500)
+    state.navigateBack()
+    drafts.close()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(500)
+    const card = () => wrapper.get('[data-testid="chat-card"]')
+    expect(card().attributes('data-conversation-id')).toBeUndefined()
+    expect(card().attributes('data-message-count')).toBe('1')
+    // The 202 named its branch (useChat's adoption): its row and messages are the branch's.
+    state.conversations.value.unshift({
+      id: 'c-2',
+      title: 'New Chat',
+      updatedAt: 3,
+      unreadCount: 0,
+    })
+    state.messages.value['c-2'] = [...draft.messages]
+    drafts.adopt(draft.key, 'c-2')
+    await flushPromises()
+    expect(card().attributes('data-conversation-id')).toBe('c-2')
+    expect(card().attributes('data-message-count')).toBe('1')
+    expect(wrapper.get('[data-testid="list"]').attributes('data-active-id')).toBe('c-2')
+    await wrapper.get('[aria-label="回到当前对话"]').trigger('click')
+    expect(state.openConversation).toHaveBeenCalledWith('c-2')
+    wrapper.unmount()
+  })
+
+  it('on desktop something always shows beside the list: it never widens over the row', async () => {
     const state = setupMocks()
     const ChatLayout = (await import('./ChatLayout.vue')).default
     const wrapper = mount(ChatLayout, {
@@ -876,35 +1019,19 @@ describe('ChatLayout', () => {
     })
     await flushPromises()
     const sidebar = wrapper.get('.sidebar-container').element as HTMLElement
-    // jsdom has no layout: the list is 344px beside the conversation, the row 1000px.
-    Object.defineProperty(sidebar, 'offsetWidth', { configurable: true, get: () => 344 })
-    Object.defineProperty(sidebar.parentElement!, 'clientWidth', {
-      configurable: true,
-      get: () => 1000,
-    })
-    state.activeConversationId.value = null
-    await flushPromises()
-    // The first frame still shows the list where it was; the conversation stays.
     expect(sidebar.style.width).toBe('344px')
-    expect(wrapper.find('[data-testid="chat-card"]').attributes('data-conversation-id')).toBe('c-1')
-    const widths: number[] = []
-    for (let i = 0; i < 60 && frames.length; i++) {
-      step()
-      await flushPromises()
-      if (sidebar.style.width) widths.push(parseFloat(sidebar.style.width))
-    }
-    // Widens without a jump and never past the row.
-    expect(widths.length).toBeGreaterThan(5)
-    for (let i = 1; i < widths.length; i++) {
-      expect(widths[i]!).toBeGreaterThanOrEqual(widths[i - 1]!)
-      expect(widths[i]! - widths[i - 1]!).toBeLessThan(1000 / 6)
-    }
-    expect(Math.max(...widths)).toBeLessThanOrEqual(1000)
-    // At rest the list falls back to its own full width and the conversation is let go.
-    expect(sidebar.style.width).toBe('')
-    expect(wrapper.find('[data-testid="chat-card"]').exists()).toBe(false)
+    // Leaving the conversation for a draft: the list keeps its width, the content stays.
+    state.openDraft(useDraftStore().ensureEmptyDraft().key)
+    await flushPromises()
+    expect(sidebar.style.width).toBe('344px')
+    expect(wrapper.find('[data-testid="chat-card"]').exists()).toBe(true)
+    expect(wrapper.find('[role="separator"]').exists()).toBe(true)
+    // Even with nothing open for a moment (/chat before its draft opens).
+    useDraftStore().close()
+    await flushPromises()
+    expect(sidebar.style.width).toBe('344px')
+    expect(wrapper.find('[data-testid="chat-card"]').exists()).toBe(true)
     wrapper.unmount()
-    vi.unstubAllGlobals()
   })
 
   it('on desktop a list mode change mid-step carries on from where the list is', async () => {
@@ -920,7 +1047,6 @@ describe('ChatLayout', () => {
       for (const cb of run) cb(now)
     }
     const state = setupMocks()
-    state.activeConversationId.value = null
     const ChatLayout = (await import('./ChatLayout.vue')).default
     const wrapper = mount(ChatLayout, {
       attachTo: document.body,
@@ -938,35 +1064,33 @@ describe('ChatLayout', () => {
     })
     await flushPromises()
     const sidebar = wrapper.get('.sidebar-container').element as HTMLElement
-    // jsdom has no layout: the list fills the 1000px row, then narrows to its width.
-    let shown = 1000
+    // jsdom has no layout: the list is where its inline width puts it.
+    let shown = 344
     Object.defineProperty(sidebar, 'offsetWidth', { configurable: true, get: () => shown })
-    Object.defineProperty(sidebar.parentElement!, 'clientWidth', {
-      configurable: true,
-      get: () => 1000,
-    })
-    state.activeConversationId.value = 'c-1'
+    // The list collapses to its icon rail on the layout spring.
+    state.showChatSidebar.value = false
     await flushPromises()
+    expect(parseFloat(sidebar.style.width)).toBeCloseTo(344, 0)
     for (let i = 0; i < 6; i++) {
       step()
       await flushPromises()
     }
     const mid = parseFloat(sidebar.style.width)
-    expect(mid).toBeLessThan(1000)
+    expect(mid).toBeLessThan(344)
     shown = mid
-    // The list changes mode again mid-step (collapsed to its icon rail): it bends from
-    // the frame on screen, not from where the old offset lands on the new width.
-    state.showChatSidebar.value = false
+    // Expanded again mid-step: it bends from the frame on screen, not from where the
+    // old offset lands on the new width.
+    state.showChatSidebar.value = true
     await flushPromises()
     expect(parseFloat(sidebar.style.width)).toBeCloseTo(mid, 0)
     step()
     await flushPromises()
-    expect(Math.abs(parseFloat(sidebar.style.width) - mid)).toBeLessThan(1000 / 6)
+    expect(Math.abs(parseFloat(sidebar.style.width) - mid)).toBeLessThan(344 / 6)
     wrapper.unmount()
     vi.unstubAllGlobals()
   })
 
-  it('opens the newly created conversation from a settings destination', async () => {
+  it('the new-conversation button opens the empty draft, from a settings destination too', async () => {
     const state = setupMocks()
     state.isSettings.value = true
     state.isDestination.value = true
@@ -990,9 +1114,13 @@ describe('ChatLayout', () => {
 
     await wrapper.get('[data-testid="new-chat"]').trigger('click')
     await flushPromises()
-
-    expect(state.createConversation).toHaveBeenCalledTimes(1)
-    expect(state.openConversation).toHaveBeenCalledWith('local-new')
+    expect(state.openDraft).toHaveBeenCalledTimes(1)
+    const key = state.openDraft.mock.calls[0]![0]
+    expect(useDraftStore().openKey).toBe(key)
+    // The draft is still empty: the button comes back to it instead of a new one.
+    await wrapper.get('[data-testid="new-chat"]').trigger('click')
+    expect(state.openDraft).toHaveBeenLastCalledWith(key)
+    expect(Object.keys(useDraftStore().drafts)).toEqual([key])
   })
 
   describe('back over the workspace', () => {

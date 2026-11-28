@@ -36,6 +36,7 @@
   --ink-soft: oklch(0.395 0.0043 286);
   --ink-2: oklch(0.450 0.0045 286);
   --ink-3: oklch(0.530 0.0043 286);
+  --watermark: oklch(0.265 0.0031 286 / 0.06);
   --tag-bg: oklch(0.220 0.0022 286);
   --tag-fg: oklch(0.990 0.0005 286);
   --light-key: oklch(1.000 0.0000 0 / 0.88);
@@ -131,6 +132,7 @@
   --ink-soft: oklch(0.845 0.0031 286);
   --ink-2: oklch(0.780 0.0043 286);
   --ink-3: oklch(0.700 0.0043 286);
+  --watermark: oklch(0.938 0.0018 286 / 0.06);
   --tag-bg: oklch(0.920 0.0022 286);
   --tag-fg: oklch(0.180 0.0016 286);
   --light-key: oklch(0.440 0.0220 286 / 0.12);

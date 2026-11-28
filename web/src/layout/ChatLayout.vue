@@ -2,6 +2,7 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useChatShell, useSidebarResize } from '@/features/chat'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import ChatSidebar from '@/components/chat/ChatSidebar.vue'
 import { HIDDEN_SIDEBAR_WIDTH } from '@/shared/theme/shell'
@@ -121,7 +122,6 @@ const {
   editMessage,
   switchMessageBranch,
   selectMapTarget,
-  createConversation,
   pinConversation,
   markConversationRead,
   deleteConversation,
@@ -151,13 +151,19 @@ const runSessionAction = async (id: string, action: () => Promise<void>) => {
   }
 }
 
-// Conversation identity lives in the URL (/chat/c/:id) so the history stack
-// carries a conversation layer for PWA back-gesture support. openConversation /
-// goBack replace the old direct activeConversationId mutations.
-const { openConversation, goBack: navigateBack } = useConversationRoute(
-  activeConversationId,
-  selectConversation
-)
+const isMobile = useMediaQuery('(max-width: 767.98px)')
+const drafts = useDraftStore()
+// What the content shows: a conversation, else a draft (by its key).
+const shownKey = computed(() => activeConversationId.value ?? drafts.openKey)
+
+// What is open lives in the URL (/chat/c/:id, /chat/draft/:key) so the history stack
+// carries a conversation layer for PWA back-gesture support.
+const isDesktop = computed(() => !isMobile.value)
+const conversationRoute = useConversationRoute(activeConversationId, selectConversation, isDesktop)
+const { openConversation, openDraft, goBack: navigateBack, shownLocation } = conversationRoute
+// A row in the list is a conversation's, or a draft's.
+const openRow = (id: string) => (drafts.get(id) ? openDraft(id) : openConversation(id))
+const listedConversations = computed(() => [...conversations.value, ...drafts.rows])
 
 // Our list button starts its slide in this interaction, before history.back resolves.
 const programmaticBack = ref(false)
@@ -177,7 +183,7 @@ const {
   toggleSettings,
   goToSettings,
   leaveSettingsSection,
-} = useDestinationNav(activeConversationId)
+} = useDestinationNav(shownLocation)
 
 // An OS back/forward (edge swipe) already animated a page snapshot. For that
 // navigation the mobile track, sheet, list stagger and bottom nav land on their end
@@ -199,15 +205,10 @@ const handleNavigate = async (view: SidebarView) => {
   if (isDestination.value && (await leaveDestination())) setSidebarView(resolveView(before))
 }
 
-// Creating a chat is a user navigation action, unlike cold-start restore. Route
-// explicitly so settings pages are left behind even though store→route sync stays
-// silent on destination routes.
-const handleCreateConversation = () => {
-  createConversation()
-  if (activeConversationId.value) openConversation(activeConversationId.value)
-}
+// A new conversation is the empty draft, reused while there is one. A user navigation (not a
+// cold-start restore): routed explicitly, so settings are left though store→route stays silent.
+const handleCreateConversation = () => openDraft(drafts.ensureEmptyDraft().key)
 
-const isMobile = useMediaQuery('(max-width: 767.98px)')
 // Desktop has no slide to skip.
 const instantBack = computed(() => isMobile.value && nativeTraversal.value)
 // File preview follows the shell's one layout boundary: once the sidebar and chat
@@ -280,15 +281,16 @@ watch(
   }
 )
 
-// Content area is "active" (narrow sidebar on desktop, slid-in page on mobile)
-// for an open conversation or for a content destination — but NOT for the mobile
-// settings ROOT, which renders in-place in the sidebar without sliding the track.
-// A mobile settings detail section DOES slide in (it's not the root).
+// Content area is "active" (narrow sidebar on desktop, slid-in page on mobile). Desktop
+// always shows something beside the list; mobile, an open conversation or draft, or a
+// content destination — but NOT the mobile settings ROOT, which renders in-place in
+// the sidebar without sliding the track (a mobile settings detail section does slide).
 const contentActive = computed(
   () =>
+    !isMobile.value ||
     // Start the button-back slide in this interaction, before the asynchronous
     // history.back/popstate round trip updates the route-owned conversation id.
-    (activeConversationId.value !== null && !(isMobile.value && programmaticBack.value)) ||
+    (shownKey.value !== null && !programmaticBack.value) ||
     workspaceOpen.value ||
     (isDestination.value && !mobileSettingsRoot.value)
 )
@@ -300,15 +302,14 @@ const sidebarCollapsed = ref(false)
 
 watch(
   () =>
-    activeConversationId.value !== null &&
     // During the farewell the sidebar keeps its full desktop form (titles, not icon-
     // only) as it slides out — so don't let `isMobile` collapse it mid-animation.
-    ((isMobile.value && !slideOut.value) || !showChatSidebar.value),
+    isMobile.value && !slideOut.value ? shownKey.value !== null : !showChatSidebar.value,
   (shouldCollapse) => {
     if (shouldCollapse) {
       sidebarCollapsed.value = true
     } else {
-      // Leaving a conversation (back to list). Expand immediately — do NOT linger on
+      // Leaving what was shown (back to list). Expand immediately — do NOT linger on
       // the collapsed icon-only state. The panel shows the expanded-but-empty
       // skeleton (title + search) right away; the list items animate in via their
       // own stagger, whose base delay (listEnterDelayBase below) covers the slide so
@@ -328,9 +329,11 @@ watch(
 const LIST_SLIDE_MS = 300
 const listEnterDelayBase = computed(() => (isMobile.value ? LIST_SLIDE_MS : 80))
 
-// Mobile keeps the last conversation mounted as the sheet beside the list.
-// Desktop only retains it for the outgoing transition.
+// What the content shows: a conversation or a draft. Mobile keeps the last one mounted beside
+// the list; desktop, while /chat opens its draft.
 const displayedConversationId = ref<string | null>(null)
+const displayedDraftKey = ref<string | null>(null)
+const displayedKey = computed(() => displayedConversationId.value ?? displayedDraftKey.value)
 // Keep expensive first-message/configuration rendering out of the entry slide.
 // Mounting an empty card alone does not warm Markdown/tool views for that chat.
 const initialContentPending = ref(false)
@@ -339,7 +342,7 @@ let initialContentTimer: ReturnType<typeof setTimeout> | undefined
 const finishInitialEntry = () => {
   clearTimeout(initialContentTimer)
   initialContentPending.value = false
-  if (isMobile.value && displayedConversationId.value) listInsetReady.value = true
+  if (isMobile.value && displayedKey.value) listInsetReady.value = true
 }
 const onSheetTransitionEnd = (event: TransitionEvent) => {
   if (event.target !== event.currentTarget || event.propertyName !== 'transform') return
@@ -348,13 +351,14 @@ const onSheetTransitionEnd = (event: TransitionEvent) => {
 }
 onUnmounted(() => clearTimeout(initialContentTimer))
 
+// A draft becoming the conversation its first message opened is no entry: never from nothing.
 watch(
-  activeConversationId,
-  (newId, previousId) => {
+  shownKey,
+  (newKey, previousKey) => {
     if (
-      newId &&
-      previousId === null &&
-      displayedConversationId.value === null &&
+      newKey &&
+      previousKey === null &&
+      displayedKey.value === null &&
       isMobile.value &&
       !window.matchMedia('(prefers-reduced-motion: reduce)').matches
     )
@@ -364,16 +368,23 @@ watch(
       // transitionend is authoritative; the timer handles interrupted/no-paint transitions.
       initialContentTimer = setTimeout(finishInitialEntry, MOTION.layout.duration + 50)
     }
-    if (newId !== null) {
-      displayedConversationId.value = newId
+    if (newKey !== null) {
+      displayedConversationId.value = activeConversationId.value
+      displayedDraftKey.value = activeConversationId.value === null ? newKey : null
       if (!initialContentPending.value) listInsetReady.value = true
-    } else {
+    } else if (previousKey && isMobile.value) {
       // An immediate back can interrupt the very first entry before transitionend.
-      if (previousId && isMobile.value) finishInitialEntry()
-      // Desktop keeps it while the list widens over it (settleListWidth).
+      finishInitialEntry()
     }
   },
   { immediate: true }
+)
+// A draft parked beside the list, once its 202 is in, shows the conversation it became.
+watch(
+  () => drafts.adopted[displayedDraftKey.value ?? ''],
+  (branch) => {
+    if (branch) [displayedConversationId.value, displayedDraftKey.value] = [branch, null]
+  }
 )
 
 const displayedConversation = computed(() =>
@@ -394,7 +405,7 @@ const mobileListRevealed = computed(
   () =>
     mobileConversationStack.value &&
     conversationPeek.value &&
-    !!displayedConversationId.value &&
+    !!displayedKey.value &&
     !contentActive.value &&
     sidebarView.value === 'conversations' &&
     !isDestination.value
@@ -408,6 +419,7 @@ const sheetSnaps = computed(
 )
 const resumeConversation = () => {
   if (displayedConversationId.value) openConversation(displayedConversationId.value)
+  else if (displayedDraftKey.value) openDraft(displayedDraftKey.value)
 }
 
 // An offscreen card keeps its whole conversation in the render tree. WebKit removes
@@ -439,7 +451,7 @@ const conversationSheet = ref<HTMLElement | null>(null)
 watch(mobileListRevealed, async (revealed, wasRevealed) => {
   await nextTick()
   if (revealed) sidebarEl.value?.focus({ preventScroll: true })
-  else if (wasRevealed && activeConversationId.value) {
+  else if (wasRevealed && shownKey.value) {
     conversationSheet.value
       ?.querySelector<HTMLButtonElement>('[aria-label="打开对话列表"]')
       ?.focus({ preventScroll: true })
@@ -447,15 +459,15 @@ watch(mobileListRevealed, async (revealed, wasRevealed) => {
 })
 
 const displayedMessages = computed(() => {
-  if (initialContentPending.value || !displayedConversationId.value) return []
-  return displayMessages(displayedConversationId.value) ?? []
+  if (initialContentPending.value) return []
+  return displayMessages(displayedKey.value) ?? []
 })
 
-// Stop button is scoped to the conversation on screen: it shows only when THAT
-// conversation owns the active stream, so switching sessions reflects each one's
-// real state instead of pinning to whichever conversation first triggered a stream.
-const displayedIsRunning = computed(() => isConversationRunning(displayedConversationId.value))
-const displayedIsStreaming = computed(() => isConversationStreaming(displayedConversationId.value))
+// Stop button is scoped to what is on screen (a conversation, or a draft): it shows only
+// when THAT one runs, so switching sessions reflects each one's real state instead of
+// pinning to whichever conversation first triggered a stream.
+const displayedIsRunning = computed(() => isConversationRunning(displayedKey.value))
+const displayedIsStreaming = computed(() => isConversationStreaming(displayedKey.value))
 
 // Continuous sidebar resizing (desktop only). The seam grip drives the width state
 // machine; dragging below the legible minimum flips showChatSidebar to icon-only.
@@ -662,26 +674,19 @@ watch(
 // state is committed before we flip the flag that triggers the margin transition.
 const afterPaint = (fn: () => void) => requestAnimationFrame(() => requestAnimationFrame(fn))
 
-// The desktop list changes mode (opening or leaving a conversation, collapsing to the
-// rail, hiding) on the layout spring. The spring moves an offset from where the list
-// was on screen to its new width, added to that width: a drag across the collapse
-// threshold or a window resize still moves the list 1:1 while the step settles, and a
-// mode change mid-step bends it, keeping its speed.
+// The desktop list changes mode (collapsing to the rail, hiding) on the layout spring. The
+// spring moves an offset from where the list was on screen to its new width, added to that
+// width: a drag across the collapse threshold or a window resize still moves the list 1:1
+// while the step settles, and a mode change mid-step bends it, keeping its speed.
 const listOffset = ref<number | null>(null)
-// The width the list takes while leaving a conversation: the whole row.
-let listFullWidth = 0
 // The width the running offset is from (the mode it is heading to).
 let listBase = 0
-const settleListWidth = () => {
-  listOffset.value = null
-  // Kept on screen while the list widened over it.
-  if (activeConversationId.value === null && !isMobile.value) displayedConversationId.value = null
-}
+const settleListWidth = () => (listOffset.value = null)
 const listSpring = springValue((offset) => (listOffset.value = offset), {
   motion: 'layout',
   onRest: settleListWidth,
 })
-watch([contentActive, showChatSidebar, listHidden], ([active]) => {
+watch([showChatSidebar, listHidden], () => {
   const sidebar = sidebarEl.value
   if (
     !sidebar ||
@@ -693,8 +698,7 @@ watch([contentActive, showChatSidebar, listHidden], ([active]) => {
     settleListWidth()
     return
   }
-  listFullWidth = sidebar.parentElement?.clientWidth ?? 0
-  const width = active ? sidebarFootprint.value : listFullWidth
+  const width = sidebarFootprint.value
   // Where the list is on screen: mid-step its offset is from the previous mode's width.
   const shown = listSpring.running ? listBase + listSpring.state().at : sidebar.offsetWidth
   const from = shown - width
@@ -708,11 +712,9 @@ onUnmounted(() => listSpring.stop())
 // Expanded sidebar follows the dragged width; collapsed shows the icon-only rail; hidden
 // keeps only the nav rail.
 const sidebarStyle = computed(() => {
-  if (!contentActive.value && listOffset.value === null) return undefined
-  const width = `${(contentActive.value ? sidebarFootprint.value : listFullWidth) + (listOffset.value ?? 0)}px`
-
   // Real mobile, no crossing animation in flight: full-width page, no inline width.
   if (isMobile.value && !slideOut.value) return undefined
+  const width = `${sidebarFootprint.value + (listOffset.value ?? 0)}px`
 
   // Both crossings stay IN the flex row and animate margin-left, so the chat (the
   // flex-1 sibling) follows automatically — symmetric with each other:
@@ -834,9 +836,8 @@ watch(
         ref="sidebarEl"
         tabindex="-1"
         :inert="(mobileConversationStack && contentActive) || undefined"
-        class="w-full shrink-0 h-full relative sidebar-container z-30 flex md:flex-row md:gap-[var(--shell-seam)] md:py-[var(--shell-edge)] md:pl-[var(--shell-edge)]"
+        class="w-full shrink-0 h-full relative sidebar-container z-30 flex md:flex-row md:gap-[var(--shell-seam)] md:py-[var(--shell-edge)] md:pl-[var(--shell-edge)] md:pr-0"
         :class="[
-          contentActive ? 'md:pr-0' : 'md:pr-[var(--shell-edge)]',
           // Farewell: the sidebar stays IN the flex row and slides out via margin (see
           // sidebarStyle), so reproduce the desktop row layout explicitly here since the
           // md: classes are gone < 768px.
@@ -885,21 +886,21 @@ watch(
             'delay-150': !listHidden,
           }"
           :inert="listHidden || undefined"
-          :conversations="conversations"
+          :conversations="listedConversations"
           :activities="activities"
-          :active-id="mobileConversationStack ? displayedConversationId : activeConversationId"
+          :active-id="displayedKey"
           :collapsed="mobileConversationStack ? false : sidebarCollapsed"
           :skip-enter-animation="mobileConversationStack || instantBack"
           :action-pending-id="sessionActionPendingId"
           :enter-delay-base="listEnterDelayBase"
-          :collapsible="desktopChrome && !!activeConversationId"
+          :collapsible="desktopChrome"
           :feed-state="activityFeed.state.value"
           :sync="isMobile ? activityFeed.sync : undefined"
           @hide="sidebarHidden = true"
           @pin="(id, pinned) => runSessionAction(id, () => pinConversation(id, pinned))"
           @read="(id, read) => runSessionAction(id, () => markConversationRead(id, read))"
           @delete="(id) => runSessionAction(id, () => deleteConversation(id))"
-          @select="openConversation"
+          @select="openRow"
           @create="handleCreateConversation"
         />
         <CloudSpaceSidebar
@@ -917,7 +918,6 @@ watch(
              sidebar and content. Drag to resize; click to collapse/expand, or to bring
              a hidden list back. -->
         <div
-          v-if="activeConversationId"
           class="resize-handle hidden md:flex absolute top-0 -right-3 w-3 h-full z-50 items-center justify-center cursor-col-resize touch-none select-none focus-visible:outline-none"
           :class="{ 'is-dragging': isDraggingHandle }"
           role="separator"
@@ -945,7 +945,7 @@ watch(
         :class="[
           // Outer inset: animated via inline padding below for an active chat so the
           // frame morphs in sync with the sidebar slide; class fallback otherwise.
-          contentActive ? 'transition-[padding] duration-300 ease-in-out' : 'md:p-0 p-3',
+          contentActive ? 'transition-[padding] duration-300 ease-in-out' : 'p-3',
           // Farewell: behave as the desktop flex child (md: classes are gone < 768px).
           slideOut ? '!flex-1 !shrink min-w-0' : '',
         ]"
@@ -979,27 +979,25 @@ watch(
         </div>
         <div
           v-if="
-            (displayedConversationId || mobileConversationStack) &&
-            (!isDestination || mobileConversationStack)
+            (displayedKey || mobileConversationStack) && (!isDestination || mobileConversationStack)
           "
           v-show="!parkedContentHidden"
           class="conversation-content w-full h-full min-h-0"
-          :inert="mobileListRevealed || !displayedConversationId || undefined"
-          :aria-hidden="mobileListRevealed || !displayedConversationId || undefined"
+          :inert="mobileListRevealed || !displayedKey || undefined"
+          :aria-hidden="mobileListRevealed || !displayedKey || undefined"
         >
           <ChatCard
-            :configuration-active="
-              !isDestination && !!displayedConversationId && !initialContentPending
-            "
+            :configuration-active="!isDestination && !!displayedKey && !initialContentPending"
             :connected="activityFeed.state.value === 'live'"
             :conversation="displayedConversation"
             :messages="displayedMessages"
             :history-loading="initialContentPending || isLoadingMessages"
-            :reading-active="!mobileListRevealed && !isDestination && !!displayedConversationId"
+            :reading-active="!mobileListRevealed && !isDestination && !!displayedKey"
             :conversation-title="displayedConversation?.title"
             :is-streaming="displayedIsStreaming"
             :is-running="displayedIsRunning"
             :conversation-id="displayedConversationId"
+            :draft-key="displayedDraftKey"
             :full-bleed="fullBleed"
             :immersive="chatImmersive"
             class="w-full h-full"
@@ -1022,8 +1020,7 @@ watch(
             "
             @regenerate="
               ({ messageId, ...settings }) =>
-                displayedConversationId &&
-                regenerateMessage(displayedConversationId, messageId, settings)
+                displayedKey && regenerateMessage(displayedKey, messageId, settings)
             "
             @continue="
               ({ switchChannel, channel, ...settings }) =>
@@ -1032,14 +1029,13 @@ watch(
             "
             @edit-message="
               ({ messageId, text, attachments, ...settings }) =>
-                displayedConversationId &&
-                editMessage(displayedConversationId, messageId, text, settings, attachments)
+                displayedKey && editMessage(displayedKey, messageId, text, settings, attachments)
             "
             @switch-branch="
               (sessionId) =>
                 displayedConversationId && switchMessageBranch(displayedConversationId, sessionId)
             "
-            @stop="displayedConversationId && stopStreaming(displayedConversationId)"
+            @stop="stopStreaming(displayedKey)"
             @back="goBack"
             @open-settings="goToSettings"
           />

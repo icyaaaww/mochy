@@ -420,6 +420,8 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
     '--ink-soft': ok(s.inkSoft),
     '--ink-2': ok(s.ink2),
     '--ink-3': ok(s.ink3),
+    // Decoration, not text: the empty screen's watermark, the one ink that carries alpha.
+    '--watermark': ok({ ...s.ink, a: 0.06 }),
     '--tag-bg': ok(ink(dark ? 0.92 : 0.22, 0.5)),
     '--tag-fg': ok(m(dark ? 0.18 : 0.99, 1, 0.5)),
     '--light-key': ok(lightKey),

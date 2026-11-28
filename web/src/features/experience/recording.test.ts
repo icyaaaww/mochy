@@ -927,6 +927,53 @@ describe('a turn: an entry call until it settles', () => {
   })
 })
 
+// A new conversation's draft is no entry, and its key stays in this client:
+// - its send's turn holds the send that started it
+// - until the 202, the turn takes the draft's later actions too (a stop), matched here by the
+//   draft's key; a retry inside it opens its own turn (see "a retry on a draft")
+// - nothing recorded or uploaded holds that key: the draft is named by the recorded key
+describe('a turn on a new conversation’s draft', () => {
+  const openDraft = async () => {
+    const { useDraftStore } = await import('@/features/chat/stores/draftStore')
+    const drafts = useDraftStore()
+    const { key } = drafts.ensureEmptyDraft()
+    drafts.open(key)
+    return { drafts, key }
+  }
+  const actionsOf = (put?: Put) =>
+    put?.body.events.filter((e) => e.kind === 'ui_action').map((e) => e.meta)
+
+  it('holds the send that started it, and a stop before its 202, under the recorded key', async () => {
+    const { RECORDED_DRAFT_KEY } = await import('@/features/experience/recordedDraft')
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    let admit: () => void = () => {}
+    const admitted = new Promise<void>((resolve) => (admit = resolve))
+    const actions = await shell({
+      sendMessage: vi.fn(async () => {
+        await admitted
+        await chatRun({ key: 'run-new' })
+      }),
+    })
+    const { key } = await openDraft()
+    const sending = actions.sendMessage('first', 'glm-5')
+    actions.stopStreaming(key)
+    // Another conversation's stop is not this turn's.
+    actions.stopStreaming('s2')
+    admit()
+    await sending
+    await settle()
+    expect(accepted()).toHaveLength(1)
+    const put = accepted().at(0)
+    expect(actionsOf(put)).toEqual([
+      { action: 'sendMessage', args: ['first', 'glm-5'] },
+      { action: 'stopStreaming', args: [RECORDED_DRAFT_KEY] },
+    ])
+    expect(JSON.stringify(put?.body)).not.toContain(key)
+  })
+})
+
 describe('how a turn ends', () => {
   // The stream_end of a turn whose run stream got `frames`, or was aborted.
   async function endOf(frames: Uint8Array[] | 'abort') {
@@ -1113,7 +1160,6 @@ describe('state reads', () => {
   })
 
   it('a new conversation starts with no history; a branch run with its source session', async () => {
-    store.conversations.push(conversation('local_1', { treeId: undefined, sessionId: undefined }))
     seam.setTransport(network(runs()))
     uninstall = recorder.installRecording()
     const { chatApiClient } = await import('@/shared/api/base')
@@ -1125,7 +1171,10 @@ describe('state reads', () => {
         await chatRun({ key: 'run-new' })
       }),
     })
-    store.activeConversationId = 'local_1'
+    // A send from a new conversation's draft, which is no entry.
+    const { useDraftStore } = await import('@/features/chat/stores/draftStore')
+    const drafts = useDraftStore()
+    drafts.open(drafts.ensureEmptyDraft().key)
     await actions.sendMessage('first')
     await actions.editMessage('s1', 'u1', 'branch', {})
     await settle()
@@ -1139,6 +1188,59 @@ describe('state reads', () => {
       'GET /api/branches/b_new/events?run=run-new',
       'GET /api/branches/b_new/messages',
     ])
+  })
+
+  it('a retry on a draft records no session, never its key; one under a fork, its entry', async () => {
+    seam.setTransport(network(runs()))
+    uninstall = recorder.installRecording()
+    recorder.setRecordingConsent(true)
+    const { useDraftStore } = await import('@/features/chat/stores/draftStore')
+    const drafts = useDraftStore()
+    // A new conversation whose first send failed, and a fork shown over s1.
+    const fresh = drafts.create()
+    fresh.messages.push(
+      { id: 'u0', conversationId: '', role: 'user', content: 'first', timestamp: 0 },
+      { id: 'a0', conversationId: '', role: 'assistant', content: '', timestamp: 0 }
+    )
+    store.showView({ sourceId: 's1', session: 's1', path: [], messages: [] })
+    const actions = await shell({
+      // The failed send goes again in full, to a new tree; the fork's edit forks s1's tree.
+      regenerateMessage: vi.fn(async () => chatRun({ key: 'run-retry' })),
+      editMessage: vi.fn(async () =>
+        chatRun({
+          path: '/api/trees/tree_s1/fork',
+          treeId: 'tree_s1',
+          key: 'run-edit',
+          body: { from_no: 1, message: { content: 'edited' } },
+        })
+      ),
+    })
+    await actions.regenerateMessage(fresh.key, 'a0', {})
+    await actions.editMessage('s1', 'u1', 'edited', {})
+    await settle()
+    expect(accepted().map((put) => urls(put.body.events))).toEqual([
+      [
+        'POST /api/trees',
+        'GET /api/branches/b_new/events?run=run-retry',
+        'GET /api/branches/b_new/messages',
+      ],
+      [
+        'POST /api/trees/tree_s1/fork',
+        'GET /api/branches/s1/events?run=run-edit',
+        'GET /api/branches/s1/messages',
+      ],
+    ])
+    expect(accepted()[0]?.body.summary.preview).toBe('first')
+    // The retry is its turn's own start, the draft named by the recorded key alone.
+    const { RECORDED_DRAFT_KEY } = await import('@/features/experience/recordedDraft')
+    const start = accepted()
+      .at(0)
+      ?.body.events.find((event) => event.kind === 'ui_action')
+    expect(start?.meta).toEqual({
+      action: 'regenerateMessage',
+      args: [RECORDED_DRAFT_KEY, 'a0', {}],
+    })
+    expect(JSON.stringify(accepted().map((put) => put.body))).not.toContain(fresh.key)
   })
 
   it('keeps the last history of 20 sessions', async () => {
@@ -1278,8 +1380,6 @@ describe('chat actions and replay', () => {
     app.mount(document.createElement('div'))
     expect(slot.value).toBe(wrapped)
     expect(Object.keys(slot.value!).sort()).toEqual([...actions.RECORDED_CHAT_ACTIONS].sort())
-    // Opening an empty conversation starts no turn and drives no replay.
-    expect(actions.RECORDED_CHAT_ACTIONS).not.toContain('createConversation')
     const target = { sessionId: 's1', messages: [], anchor: 3, branch: true }
     actions.replayChatAction(slot, 'selectMapTarget', ['t1', target])
     expect(source.selectMapTarget).toHaveBeenCalledWith('t1', target)

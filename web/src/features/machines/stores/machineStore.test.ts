@@ -24,6 +24,7 @@ vi.mock('../api/machineApi', async (importOriginal) => ({
 }))
 
 import { createMachineMountHooks, useMachineStore } from './machineStore'
+import { DEMO_CONVERSATION_ID } from '@/shared/utils/conversationId'
 
 const machine = (overrides: Partial<UserMachine> = {}): UserMachine => ({
   id: 'm-1',
@@ -38,6 +39,16 @@ const machine = (overrides: Partial<UserMachine> = {}): UserMachine => ({
   last_seen_at: null,
   ...overrides,
 })
+
+// A choice of a conversation's mount whose PUT is still out.
+const chooseWhilePut = (
+  store: ReturnType<typeof useMachineStore>,
+  id: string,
+  machineId: string
+) => {
+  api.putSessionMachine.mockReturnValueOnce(new Promise(() => {}))
+  void store.commitMount(id, machineId)
+}
 
 const preview = {
   code: 'ABCD-EFGH',
@@ -295,21 +306,21 @@ describe('useMachineStore', () => {
       expect(store.pendingMount('t1')).toBeUndefined()
     })
 
-    it('marks a changed selection pending: id to mount, "" to unmount', async () => {
+    it('marks a choice pending while its PUT is out: id to mount, "" to unmount', async () => {
       api.fetchSessionMachine.mockResolvedValue('m-1')
       const store = useMachineStore()
       await store.loadMount('t1')
-      store.selectMount('t1', '')
+      chooseWhilePut(store, 't1', '')
       expect(store.pendingMount('t1')).toBe('')
-      store.selectMount('t1', 'm-2')
+      chooseWhilePut(store, 't1', 'm-2')
       expect(store.pendingMount('t1')).toBe('m-2')
-      store.selectMount('t1', 'm-1')
+      chooseWhilePut(store, 't1', 'm-1')
       expect(store.pendingMount('t1')).toBeUndefined()
     })
 
     it('marks a run-accepted mount as synced', () => {
       const store = useMachineStore()
-      store.selectMount('t1', 'm-1')
+      chooseWhilePut(store, 't1', 'm-1')
       store.markMountSynced('t1', 'm-1')
       expect(store.pendingMount('t1')).toBeUndefined()
       expect(store.mountOf('t1')).toBe('m-1')
@@ -320,7 +331,7 @@ describe('useMachineStore', () => {
       api.fetchSessionMachine.mockReturnValue(new Promise((r) => (resolve = r)))
       const store = useMachineStore()
       const loading = store.loadMount('t1')
-      store.selectMount('t1', 'm-2')
+      chooseWhilePut(store, 't1', 'm-2')
       resolve('m-1')
       await loading
       expect(store.mountOf('t1')).toBe('m-2')
@@ -545,7 +556,7 @@ describe('useMachineStore', () => {
 
     it('keeps an unsent local choice over a server mount', () => {
       const store = useMachineStore()
-      store.selectMount('t1', 'm-2')
+      chooseWhilePut(store, 't1', 'm-2')
       store.applyServerMount('t1', 'm-1')
       expect(store.mountOf('t1')).toBe('m-2')
       expect(store.pendingMount('t1')).toBe('m-2')
@@ -556,9 +567,9 @@ describe('useMachineStore', () => {
     it('delegates the chat run-loop callbacks to the store', () => {
       const hooks = createMachineMountHooks()
       const store = useMachineStore()
-      store.selectMount('local_1', 'm-1')
-      expect(hooks.pendingMount('local_1')).toBe('m-1')
-      // The run carried it and the entry got its thread id.
+      chooseWhilePut(store, 't1', 'm-1')
+      expect(hooks.pendingMount('t1')).toBe('m-1')
+      // The run carried it and the server took it.
       hooks.markSynced('t1', 'm-1')
       expect(store.mountOf('t1')).toBe('m-1')
       expect(store.pendingMount('t1')).toBeUndefined()
@@ -574,24 +585,13 @@ describe('useMachineStore', () => {
       const store = useMachineStore()
       store.showMount('t1')
       await vi.waitFor(() => expect(store.mountOf('t1')).toBe('m-1'))
-      store.showMount('local_new')
+      store.showMount(DEMO_CONVERSATION_ID)
       store.showMount(null)
       await vi.waitFor(() => expect(store.loaded).toBe(true))
       store.showMount('t1')
       expect(api.fetchMachines).toHaveBeenCalledTimes(1)
       expect(api.fetchDefaultMachine).toHaveBeenCalledTimes(1)
       expect(api.fetchSessionMachine.mock.calls.map((c) => c[0])).toEqual(['t1', 't1'])
-    })
-
-    it('mounts a saved conversation now and keeps a new one’s choice for its send', async () => {
-      api.putSessionMachine.mockResolvedValue('m-1')
-      const store = useMachineStore()
-      await store.chooseMount('t1', 'm-1')
-      expect(api.putSessionMachine).toHaveBeenCalledWith('t1', 'm-1')
-      await store.chooseMount('local_new', 'm-1')
-      expect(api.putSessionMachine).toHaveBeenCalledTimes(1)
-      expect(store.mountOf('local_new')).toBe('m-1')
-      expect(store.pendingMount('local_new')).toBe('m-1')
     })
   })
 
@@ -641,15 +641,14 @@ describe('useMachineStore', () => {
       const store = await loadDefault('m-host', 'm-host')
       expect(store.defaultMachineId).toBe('m-host')
       expect(store.hostId).toBe('m-host')
-      expect(store.pendingMount('local_1', true)).toBe('m-host')
+      expect(store.pendingMount('', true)).toBe('m-host')
       // Any other conversation keeps its own mount.
-      expect(store.pendingMount('local_1')).toBeUndefined()
       expect(store.pendingMount('t1')).toBeUndefined()
     })
 
     it('carries nothing on a new conversation’s run while there is no default', async () => {
       const store = await loadDefault('', 'm-host')
-      expect(store.pendingMount('local_1', true)).toBeUndefined()
+      expect(store.pendingMount('', true)).toBeUndefined()
     })
 
     it('names the host and paired devices, offline ones included', async () => {
@@ -669,7 +668,7 @@ describe('useMachineStore', () => {
       await store.chooseDefault('')
       expect(api.putDefaultMachine).toHaveBeenLastCalledWith('')
       expect(store.defaultMachineId).toBe('')
-      expect(store.pendingMount('local_1', true)).toBeUndefined()
+      expect(store.pendingMount('', true)).toBeUndefined()
       await store.chooseDefault('m-host')
       expect(api.putDefaultMachine).toHaveBeenLastCalledWith('m-host')
       expect(store.defaultMachineId).toBe('m-host')

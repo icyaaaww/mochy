@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch, onBeforeUnmount, onMounted } from 'vue'
+import { ref, computed, nextTick, watch, onBeforeUnmount } from 'vue'
 import { Check, ImagePlus, Play, Send, Square, X } from '@/shared/icons'
 import { cn } from '@/shared/lib/utils'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
+import { useEventListener } from '@/shared/composables/useEventListener'
 import { uploadFileToS3 } from '@/shared/composables/useFileUpload'
 import { holdVisualViewport } from '@/shared/composables/useVisualViewport'
 import { normalizeApiError } from '@/shared/api/errors'
@@ -36,7 +38,7 @@ const props = defineProps<{
   sendDisabled?: boolean
   showUploadButton?: boolean
   enableDropZone?: boolean
-  conversationId?: string | null
+  composerKey?: string | null
   editing?: boolean
   // The branch ended short and nothing runs: an empty composer offers to continue it.
   canContinue?: boolean
@@ -136,16 +138,17 @@ const isComposing = ref(false)
 
 // Draft persistence
 const chatStore = useChatStore()
+const drafts = useDraftStore()
 const pendingRestoredImages = computed(
   () =>
-    (props.conversationId ? chatStore.composerRestores[props.conversationId] : undefined)?.reduce(
+    (props.composerKey ? chatStore.composerRestores[props.composerKey] : undefined)?.reduce(
       (count, item) => count + (item.attachments?.length ?? 0),
       0
     ) ?? 0
 )
 
-const saveDraft = (conversationId?: string | null) => {
-  const id = conversationId ?? props.conversationId
+const saveDraft = (key?: string | null) => {
+  const id = key ?? props.composerKey
   if (!id) return
   chatStore.setDraft(id, input.value)
   if (selectedImages.value.length) chatStore.composerImageDrafts.set(id, selectedImages.value)
@@ -165,9 +168,7 @@ const saveDraft = (conversationId?: string | null) => {
   }
 }
 
-onBeforeUnmount(() => {
-  saveDraft()
-})
+onBeforeUnmount(() => saveDraft())
 
 const isValid = computed(() => input.value.trim().length > 0 || selectedImages.value.length > 0)
 const canSend = computed(
@@ -443,10 +444,10 @@ const handleSend = () => {
     if (!img.s3Key) revokePreviewUrl(img)
   })
   selectedImages.value = []
-  if (props.conversationId) {
-    chatStore.clearDraft(props.conversationId)
-    chatStore.composerImageDrafts.delete(props.conversationId)
-    chatStore.clearInboxComposerDraft(props.conversationId)
+  if (props.composerKey) {
+    chatStore.clearDraft(props.composerKey)
+    chatStore.composerImageDrafts.delete(props.composerKey)
+    chatStore.clearInboxComposerDraft(props.composerKey)
   }
   restoreQueuedInput()
   nextTick(() => {
@@ -456,7 +457,7 @@ const handleSend = () => {
 
 let lastEscapeAt: number | null = null
 
-watch([() => props.canStop, () => props.conversationId], () => {
+watch([() => props.canStop, () => props.composerKey], () => {
   lastEscapeAt = null
 })
 
@@ -517,13 +518,7 @@ const handleStopKeydown = (e: KeyboardEvent) => {
   }
 }
 
-onMounted(() => {
-  window.addEventListener('keydown', handleStopKeydown)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleStopKeydown)
-})
+useEventListener(window, 'keydown', handleStopKeydown)
 
 const toSelectedImage = (image: ImageAttachment, id: string): SelectedImage => ({
   ...image,
@@ -558,9 +553,9 @@ function setText(text: string, attachments?: ImageAttachment[]) {
 // Withdrawn or unsent turns come back ahead of whatever is typed now.
 let restoredImageSeq = 0
 function restoreQueuedInput() {
-  if (!props.conversationId) return
+  if (!props.composerKey) return
   const room = Math.max(MAX_IMAGE_COUNT - selectedImages.value.length, 0)
-  const restores = chatStore.takeComposerRestores(props.conversationId, room)
+  const restores = chatStore.takeComposerRestores(props.composerKey, room)
   if (!restores.length) return
   const texts = restores.map((item) => item.text.trim()).filter(Boolean)
   if (input.value.trim()) texts.push(input.value)
@@ -575,8 +570,11 @@ function restoreQueuedInput() {
 }
 
 watch(
-  () => props.conversationId,
+  () => props.composerKey,
   (newId, oldId) => {
+    // A draft becoming the branch its first message opened is the same composer going on:
+    // what it holds, uploads in flight included, is kept under the branch's key alone.
+    if (oldId && newId && drafts.adopted[oldId] === newId) return saveDraft()
     if (oldId) saveDraft(oldId)
     abortUploads()
     selectionError.value = ''
@@ -598,12 +596,12 @@ watch(
 
 watch([input, selectedImages], () => saveDraft(), { deep: true })
 // Report after restoration, including switches between two conversations with drafts.
-watch([isValid, () => props.conversationId], ([hasDraft]) => emit('draft', hasDraft), {
+watch([isValid, () => props.composerKey], ([hasDraft]) => emit('draft', hasDraft), {
   immediate: true,
 })
 
 watch(
-  () => props.conversationId && chatStore.inboxComposerDrafts[props.conversationId]?.attachments,
+  () => props.composerKey && chatStore.inboxComposerDrafts[props.composerKey]?.attachments,
   (attachments) => {
     if (!attachments) return
     for (const image of selectedImages.value) {
@@ -617,7 +615,7 @@ watch(
 )
 
 watch(
-  () => (props.conversationId ? chatStore.composerRestores[props.conversationId] : undefined),
+  () => (props.composerKey ? chatStore.composerRestores[props.composerKey] : undefined),
   restoreQueuedInput
 )
 

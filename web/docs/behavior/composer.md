@@ -26,13 +26,13 @@
 - 代码：`src/components/chat/ChatInput.vue` 模板里的 `:enterkeyhint`
 - 测试：`src/components/chat/ChatInput.test.ts`「asks the keyboard for a send key」「keeps a long-press newline in the draft instead of sending」
 
-### 草稿按会话保存，刷新不丢
+### 草稿按会话或新会话草稿保存，刷新不丢
 
-未发送的文字按会话存在 sessionStorage，按账号分键；刷新后恢复，发送后清掉；删会话或登出时清掉。发送被挡住（如配置未就绪）时文字留在框里，恢复后只发一次。撤回的排队消息退回输入框时，排在正在打的字前面。
+输入框按它的键（`composerKey`）存未发送的文字：已有会话用会话 id，新会话用它草稿的 key（只在前端用，见 [navigation.md](navigation.md)）。可以同时开好几份新会话草稿，各有各的字和图。文字存在 sessionStorage，按账号分键；刷新后恢复，发送后清掉；删会话或登出时清掉。有字的新会话草稿本身（key 和它第一次有字的时刻）也存一份，刷新后连同它的字回来；空草稿、还在发送或失败的那一轮、图片不存（和以前的临时行一样）。地图节点，以及编辑、重试、从节点发送在 202 之前，是原会话上的一层视图，输入框就是原会话的（键是原会话 id），视图来去都不搬字：视图的请求在路上时打的字和传的图留在原会话名下，202 时画面换到新分支，这些不跟过去（换到新分支的输入框按切换会话处理）；请求还没发出就被停止时字退回原会话的输入框；请求没等到 202 就结束（被拒、失败、发出后被停）的视图，它用户那一轮的字和图片在视图走时退回那里，不管是先在屏上结束、后被离开，还是先被离开、后在屏外结束，都只退一次（见 [conversation-tree.md](conversation-tree.md)）；地图上 Fork 或重试顶掉它也算离开，退回的那一轮照样排在框里的字前面：Fork 填进的节点原文和图片接在它后面，重试清空输入框后框里只剩它。新会话的第一条消息被受理（202）时，草稿的输入框就是新会话的输入框接着用：输入框在屏上的，框里的字、图和还在上传的图原样留着，只改存到新会话名下，不当成切换会话（不会把图标成「上传已中断，请重试」）；草稿当时不在屏上的，它存着的字、图和待退回的内容移到新会话名下（`moveComposer`）。草稿的 key 之后不再收字。上一版把新会话没发出的字存在 `local_<时间戳>` 名下，打开那个旧地址时字搬进一份新草稿（见 [navigation.md](navigation.md)）。发送被挡住（如配置未就绪）时文字留在框里，恢复后只发一次。撤回的排队消息退回输入框时，排在正在打的字前面。
 
 - 为什么：发送被挡、切会话、刷新都不能让用户丢字。
-- 代码：`src/features/chat/composerDraftStorage.ts` 的 `readComposerDrafts` / `clearComposerDrafts`；`ChatInput.vue` 的 `draft` 事件
-- 测试：`src/components/chat/ChatInput.test.ts`「restores an ordinary draft after a page reload and clears it after sending」「retains text and draft on blocked Enter, then sends once after recovery」「puts withdrawn text ahead of what is being typed and saves the draft」
+- 代码：`src/features/chat/composerDraftStorage.ts` 的 `readComposerDrafts` / `clearComposerDrafts`；`src/features/chat/draftStorage.ts`；`src/features/chat/stores/draftStore.ts`；`src/features/chat/stores/chatStore.ts` 的 `moveComposer`（新会话草稿的 202 和上一版 `local_` 地址用）、`restoreToComposer`、`giveBackTurn`；`ChatInput.vue` 的 `composerKey` watch（`drafts.adopted` 那一行）、`restoreQueuedInput` 和 `draft` 事件
+- 测试：`src/components/chat/ChatInput.test.ts`「restores an ordinary draft after a page reload and clears it after sending」「retains text and draft on blocked Enter, then sends once after recovery」「puts withdrawn text ahead of what is being typed and saves the draft」「a turn given back as a text is set comes ahead of it, nothing of either lost」「keeps what was typed when a draft becomes its branch」；`src/components/chat/ChatInput.upload.test.ts`「keeps the composer going, an upload in flight included, under the branch alone」；`src/features/chat/stores/draftStore.test.ts`「keep their own unsent text, each listed under it」「one with text is back after a reload; an empty one is not」；`src/features/chat/composables/useChat.drafts.test.ts`「keeps what is typed meanwhile, which moves to the branch」「failing unseen, it goes and gives its user turn back to its source’s composer」「rejected while shown, then left: gone, its user turn back in the source’s composer」；`src/features/chat/composables/useConversationRoute.test.ts`「carries the previous release’s unsent new-conversation text into a draft, in its place」；`src/features/chat/composables/useChat.machineMount.test.ts`「a send from the demo stopped before it goes out gives the screen back to the demo, its text in the demo’s composer」
 
 
 ## 2. iOS 键盘
@@ -117,11 +117,11 @@ Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`�
 
 ### 重开已有会话沿用它最后一轮的形态、预设和模型
 
-打开有历史的会话时，按最后一条带 `mode` 的 assistant 消息恢复选择器，每个会话只决定一次；用户在这之前已经动过选择器就不覆盖。"动没动过"由 `resume()` 判断，卡片只管时机（`flush: 'post'`，因为切会话时缓存消息可能和会话同一个 tick 到达）。
+打开有历史的会话时，按最后一条带 `mode` 的 assistant 消息恢复选择器，每个会话只决定一次；用户在这之前已经动过选择器就不覆盖。"动没动过"由 `resume()` 判断，卡片只管时机（`flush: 'post'`，因为切会话时缓存消息可能和会话同一个 tick 到达）。新会话草稿、编辑或重试的视图、从演示会话发出的那一轮在 202 时变成新分支，是同一个会话接着走，不算打开别的会话：选择器、"动没动过"和开着的保存 Agent 对话框都原样留着，新分支随后到的回复也不再按它的形态改选择器；真换到别的会话才重新开始（对话框关掉，按那个会话最后一轮恢复）。
 
 - 为什么：标题里的历史和输入框要一致；但不能盖掉用户刚做的选择。
-- 代码：`src/components/chat/AgentChatCard.vue` 的 `restorePending`、`lastRun` watch；`useAgentSession.ts` 的 `resume`
-- 测试：无测试（`resume` 的"已动过不覆盖"分支和卡片时机都没有直接用例）
+- 代码：`src/components/chat/AgentChatCard.vue` 的 `restorePending`、`lastRun` watch，`startSession` 和决定它的 watch（202 的交接按 `src/features/chat/shownKey.ts` 的 `goesOnAs` 判断）；`useAgentSession.ts` 的 `resume`、`newSession`
+- 测试：`src/components/chat/AgentChatCard.session.test.ts` 全部用例（202 的交接留着会话，真换会话重新开始）
 
 ### 思考档位控件只画当前模型自己的档
 
@@ -135,7 +135,7 @@ Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`�
 
 ### 提示只在有草稿时查、只在有草稿时显示
 
-提示放在下一条用户气泡将出现的位置，文案三种：`将使用 X`、`将从 X 切换到 Y`、`X 不可用，当前模型没有可用渠道`，悬停只写跳过的原因。输入框有内容才查，一份草稿只查一次；随"有草稿"淡入，发送或清空时收起，不按"停止打字"显隐。草稿中换模型，旧结果立刻作废，提示保位等新结果（`checking`）；查询失败时不显示，不猜。用户配过自己的渠道而当前模型没配时显示为默认渠道，一个都没配时不显示。
+提示放在下一条用户气泡将出现的位置，文案三种：`将使用 X`、`将从 X 切换到 Y`、`X 不可用，当前模型没有可用渠道`，悬停只写跳过的原因。输入框有内容才查，一份草稿只查一次（新会话草稿查的时候不带分支）；随"有草稿"淡入，发送或清空时收起，不按"停止打字"显隐。草稿中换模型，旧结果立刻作废，提示保位等新结果（`checking`）；查询失败时不显示，不猜。用户配过自己的渠道而当前模型没配时显示为默认渠道，一个都没配时不显示。
 
 - 为什么：这是回复下方"已从 X 切换到 Y"在用户侧的对应物。按停止打字显隐会在输入法停顿时闪，也会在用户停下来要看时把它收走。
 - 代码：`src/features/provider/composables/useModelRoute.ts` 的 `useModelRoute`；`src/components/chat/AgentChatCard.vue` 的 `hasDraft`、`draftRoute`；`src/components/chat/DraftRouteHint.vue` 的 `describe`

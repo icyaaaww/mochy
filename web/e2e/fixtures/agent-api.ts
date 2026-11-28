@@ -216,18 +216,26 @@ export async function installAgentApi(page: Page) {
     if (req.method() === 'POST' && (path === '/trees' || forkAdmit || branchAdmit)) {
       const body = req.postDataJSON() ?? {}
       const action = branchAdmit?.[2] ?? (forkAdmit ? 'fork' : 'new')
+      const source = forkAdmit
+        ? decodeURIComponent(forkAdmit[1]!).replace(/^tree_/, '')
+        : branchAdmit
+          ? decodeURIComponent(branchAdmit[1]!)
+          : undefined
+      // A new tree, a fork and a retry each open a branch of their own, which the 202
+      // names; the client becomes that entry then. A fork carries its source's path.
       const id =
         action === 'new'
           ? `tree-new-${nextId++}`
-          : forkAdmit
-            ? decodeURIComponent(forkAdmit[1]!).replace(/^tree_/, '')
-            : decodeURIComponent(branchAdmit![1]!)
+          : action === 'fork' || action === 'regenerate'
+            ? `${source}-branch-${nextId++}`
+            : source!
+      if (source && id !== source) histories.set(id, [...(histories.get(source) ?? [])])
       const treeId =
         typeof body.tree === 'string' && body.tree
           ? body.tree
           : forkAdmit
             ? decodeURIComponent(forkAdmit[1]!)
-            : `tree_${id}`
+            : `tree_${source ?? id}`
 
       if (action === 'messages' && body.queue) {
         const seq = nextId++

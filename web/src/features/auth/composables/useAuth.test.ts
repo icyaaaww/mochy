@@ -243,6 +243,9 @@ describe('useAuth.initAuth 乐观认证（缓存身份）', () => {
     const chat = useChatStore()
     chat.restoreToComposer('tree', 'private input')
     chat.flushInboxRecovery()
+    const { useDraftStore } = await import('@/features/chat/stores/draftStore')
+    const drafts = useDraftStore()
+    chat.setDraft(drafts.ensureEmptyDraft().key, 'private draft')
     const { questionRecovery } = await import('@/features/chat/questionRecoveryStorage')
     const question = questionRecovery('conversation', 'call')
     question.write({ drafts: [{ selected: ['private answer'], other: '', otherChosen: false }] })
@@ -252,6 +255,8 @@ describe('useAuth.initAuth 乐观认证（缓存身份）', () => {
 
     expect(readJsonCache('authUser')).toBeNull()
     expect(chat.composerRestores).toEqual({})
+    expect(drafts.drafts).toEqual({})
+    expect(drafts.rows).toEqual([])
     expect(chat.inboxGeneration).toBe(generation + 1)
     expect(question.read()).toBeUndefined()
     expect(Object.keys(sessionStorage).some((key) => key.includes(cached.sub))).toBe(false)

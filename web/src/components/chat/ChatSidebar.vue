@@ -23,7 +23,7 @@ import {
 } from './conversationListDisplay'
 import { conversationTitle } from '@/features/chat/utils/conversationPreview'
 import SwipeConversationRow from './SwipeConversationRow.vue'
-import { isEphemeralConversationId } from '@/features/chat/composables/useChat'
+import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { springValue, type SpringValue } from '@/shared/motion/springValue'
 import { SHELL_CHROME } from '@/shared/theme/shell'
 
@@ -81,10 +81,9 @@ const openRowId = ref<string | null>(null)
 watch([searchQuery, hideSubagents, () => props.collapsed, conversationListCompact], () => {
   openRowId.value = null
 })
-const isDemo = (id: string) => isEphemeralConversationId(id) && !id.startsWith('local_')
 // Demo rows last, then pinned, then newest first.
 const listOrder = (a: Conversation, b: Conversation, aTime: number, bTime: number) =>
-  Number(isDemo(a.id)) - Number(isDemo(b.id)) ||
+  Number(isEphemeralConversationId(a.id)) - Number(isEphemeralConversationId(b.id)) ||
   Number(!!b.pinned) - Number(!!a.pinned) ||
   bTime - aTime
 // The open conversation stays listed even when sub-agent conversations are hidden.
@@ -201,8 +200,8 @@ const listItems = computed(() => {
     const place = placeOf(conversation)
     // Demo rows sort last regardless of time, so they stay in the run before them;
     // a nested row stays in its line's run.
-    const label =
-      place.underPin || place.nested || isDemo(conversation.id) ? null : dayGroup(place.time)
+    const ruled = !place.underPin && !place.nested && !isEphemeralConversationId(conversation.id)
+    const label = ruled ? dayGroup(place.time) : null
     if (label && !shown.has(label)) {
       shown.add(label)
       items.push({ kind: 'rule', key: `rule:${label}`, label })
@@ -312,12 +311,12 @@ watch(
       // Reserve the icon's space, but reveal it only once this row settles.
       pendingPinIds.value.add(id)
     }
-    // Filtering a list is not deletion: only animate IDs removed from the data.
-    const existingIds = new Set(props.conversations.map(({ id }) => id))
+    // Only rows removed from the data leave animated: not filtered ones, nor a spent draft's.
+    const listed = new Set(props.conversations.map(({ id }) => id))
     const removed = previous.flatMap(({ conversation }, index) =>
-      !existingIds.has(conversation.id) && !leavingIds.value.has(conversation.id)
-        ? [{ conversation, index }]
-        : []
+      listed.has(conversation.id) || leavingIds.value.has(conversation.id) || conversation.draft
+        ? []
+        : [{ conversation, index }]
     )
     if (!removed.length) return
     leavingRows.value.push(...removed)
@@ -663,13 +662,13 @@ onBeforeUnmount(() => pinnedTimeObserver?.disconnect())
             :pinned="!!item.conversation.pinned"
             :compact="conversationListCompact || item.place.nested"
             :unread="!!activities[item.conversation.id]?.has_unread"
-            :disabled="collapsed || isEphemeralConversationId(item.conversation.id)"
-            :busy="!!actionPendingId"
-            @update:open="
-              (open) => {
-                openRowId = open ? item.conversation.id : null
-              }
+            :disabled="
+              collapsed ||
+              isEphemeralConversationId(item.conversation.id) ||
+              !!item.conversation.draft
             "
+            :busy="!!actionPendingId"
+            @update:open="(open: boolean) => (openRowId = open ? item.conversation.id : null)"
             @select="emit('select', item.conversation.id)"
             @pin="emit('pin', item.conversation.id, !item.conversation.pinned)"
             @read="

@@ -66,7 +66,10 @@ export const legacySettingsRedirect = (to: {
 // Routing logic for non-chat "destination" pages (settings, model management)
 // that overlay the content area while ChatLayout/chat state stays alive.
 // Extracted from ChatLayout so the navigation invariants are unit-testable.
-export function useDestinationNav(activeConversationId: Ref<string | null>) {
+export function useDestinationNav(
+  // Where what is open underneath lives: a conversation, a draft, else the list.
+  underneath: Readonly<Ref<RouteLocationRaw>>
+) {
   const route = useRoute()
   const router = useRouter()
 
@@ -78,15 +81,9 @@ export function useDestinationNav(activeConversationId: Ref<string | null>) {
   // A "destination" is any non-chat content page overlaying the content area.
   const isDestination = computed(() => isSettings.value)
 
-  // Leaving an overlay returns to the conversation underneath it (if one is open),
-  // not always the list — the overlay was opened on top of a live chat. With no
-  // open conversation it falls back to the list.
-  const leaveDestination = () =>
-    router.push(
-      activeConversationId.value
-        ? { name: 'conversation', params: { id: activeConversationId.value } }
-        : { name: 'chat' }
-    )
+  // Leaving an overlay returns to what is open underneath it, not always the list — the
+  // overlay was opened on top of a live chat.
+  const leaveDestination = () => router.push(underneath.value)
 
   // Gear acts as a toggle: tapping it while already in settings leaves (otherwise
   // a push to the same route is silently ignored and the page feels stuck).

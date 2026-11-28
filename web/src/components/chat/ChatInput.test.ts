@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatInput from './ChatInput.vue'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia'
 import { readComposerDrafts } from '@/features/chat/composerDraftStorage'
 
@@ -15,25 +16,40 @@ vi.mock('@/shared/composables/useVisualViewport', () => ({ holdVisualViewport: v
 describe('configuration readiness at the input boundary', () => {
   it('reports the restored draft when switching between two nonempty composers', async () => {
     useChatStore().setDraft('draft-second', 'second draft')
-    const w = mount(ChatInput, { props: { conversationId: 'draft-first' } })
+    const w = mount(ChatInput, { props: { composerKey: 'draft-first' } })
     await w.get('textarea').setValue('first draft')
     const reports = w.emitted('draft')?.length
 
-    await w.setProps({ conversationId: 'draft-second' })
+    await w.setProps({ composerKey: 'draft-second' })
 
     expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('second draft')
     expect(w.emitted('draft')?.slice(reports)).toEqual([[true]])
     w.unmount()
   })
 
+  // A new conversation's draft becomes the branch its first message opened: the composer
+  // goes on under the branch, keeping what was typed, and leaves nothing under the draft.
+  it('keeps what was typed when a draft becomes its branch', async () => {
+    const store = useChatStore()
+    const w = mount(ChatInput, { props: { composerKey: 'draft-key' } })
+    await w.get('textarea').setValue('typed while it was sent')
+    // The 202, as useChat adopts it: what the draft held moves, and the draft is spent.
+    store.moveComposer('draft-key', 'branch-1')
+    useDraftStore().adopt('draft-key', 'branch-1')
+    await w.setProps({ composerKey: 'branch-1' })
+    expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('typed while it was sent')
+    expect(store.drafts).toEqual({ 'branch-1': 'typed while it was sent' })
+    w.unmount()
+  })
+
   it('restores an ordinary draft after a page reload and clears it after sending', async () => {
-    const first = mount(ChatInput, { props: { conversationId: 'reload-draft' } })
+    const first = mount(ChatInput, { props: { composerKey: 'reload-draft' } })
     await first.get('textarea').setValue('unfinished during reconnect')
     window.dispatchEvent(new Event('pagehide'))
     first.unmount()
     disposePinia(getActivePinia()!)
     setActivePinia(createPinia())
-    const recovered = mount(ChatInput, { props: { conversationId: 'reload-draft' } })
+    const recovered = mount(ChatInput, { props: { composerKey: 'reload-draft' } })
     expect(recovered.get<HTMLTextAreaElement>('textarea').element.value).toBe(
       'unfinished during reconnect'
     )
@@ -58,7 +74,7 @@ describe('configuration readiness at the input boundary', () => {
   })
 
   it('retains text and draft on blocked Enter, then sends once after recovery', async () => {
-    const w = mount(ChatInput, { props: { sendDisabled: true, conversationId: 'draft-test' } })
+    const w = mount(ChatInput, { props: { sendDisabled: true, composerKey: 'draft-test' } })
     await w.get('textarea').setValue('keep this draft')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(w.emitted('send')).toBeUndefined()
@@ -66,7 +82,7 @@ describe('configuration readiness at the input boundary', () => {
     w.unmount()
     expect(useChatStore().drafts['draft-test']).toBe('keep this draft')
     const recovered = mount(ChatInput, {
-      props: { sendDisabled: true, conversationId: 'draft-test' },
+      props: { sendDisabled: true, composerKey: 'draft-test' },
     })
     await recovered.setProps({ sendDisabled: false })
     await recovered.get('textarea').trigger('keydown', { key: 'Enter' })
@@ -75,9 +91,9 @@ describe('configuration readiness at the input boundary', () => {
     recovered.unmount()
   })
   it('prefills a fork draft after changing context, without sending until confirmed', async () => {
-    const w = mount(ChatInput, { props: { conversationId: 'fork-original' } })
+    const w = mount(ChatInput, { props: { composerKey: 'fork-original' } })
     await w.get('textarea').setValue('unfinished original draft')
-    await w.setProps({ conversationId: 'fork-parent' })
+    await w.setProps({ composerKey: 'fork-parent' })
     w.vm.setText('原消息 **格式**\n第二行')
     await w.vm.$nextTick()
     expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('原消息 **格式**\n第二行')
@@ -88,7 +104,7 @@ describe('configuration readiness at the input boundary', () => {
     w.unmount()
   })
   it('keeps the input focused, and so the keyboard open, when the send button is tapped', async () => {
-    const w = mount(ChatInput, { props: { conversationId: 'keep-focus' } })
+    const w = mount(ChatInput, { props: { composerKey: 'keep-focus' } })
     await w.get('textarea').setValue('hello')
     const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
     w.get('[aria-label="发送消息"]').element.dispatchEvent(press)
@@ -111,7 +127,7 @@ describe('configuration readiness at the input boundary', () => {
 describe('queueing while a run is going', () => {
   it('switches between send and stop as the running composer gains or loses content', async () => {
     const w = mount(ChatInput, {
-      props: { isStreaming: true, canStop: true, conversationId: 'q-enter' },
+      props: { isStreaming: true, canStop: true, composerKey: 'q-enter' },
     })
     expect(w.find('[aria-label="发送消息"]').exists()).toBe(false)
     await w.get('textarea').setValue('also check B')
@@ -143,13 +159,13 @@ describe('queueing while a run is going', () => {
     wrapper.unmount()
   })
   it('shows no stop button when idle', () => {
-    const w = mount(ChatInput, { props: { conversationId: 'q-idle' } })
+    const w = mount(ChatInput, { props: { composerKey: 'q-idle' } })
     expect(w.find('[aria-label="停止生成"]').exists()).toBe(false)
     w.unmount()
   })
   it('puts withdrawn text ahead of what is being typed and saves the draft', async () => {
     const store = useChatStore()
-    const w = mount(ChatInput, { props: { isStreaming: true, conversationId: 'q-restore' } })
+    const w = mount(ChatInput, { props: { isStreaming: true, composerKey: 'q-restore' } })
     await w.get('textarea').setValue('new thought')
     store.restoreToComposer('q-restore', 'queued text')
     await w.vm.$nextTick()
@@ -158,10 +174,23 @@ describe('queueing while a run is going', () => {
     expect(store.composerRestores['q-restore']).toBeUndefined()
     w.unmount()
   })
+  // A map fork over a failed view: the view gives its turn back as the fork sets its text.
+  it('a turn given back as a text is set comes ahead of it, nothing of either lost', async () => {
+    const store = useChatStore()
+    const w = mount(ChatInput, { props: { composerKey: 'q-fork' } })
+    store.restoreToComposer('q-fork', 'failed edit', [{ mimeType: 'image/png', data: 'AA==' }])
+    w.vm.setText('fork text', [{ mimeType: 'image/png', data: 'BB==' }])
+    await w.vm.$nextTick()
+    expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('failed edit\nfork text')
+    expect(w.findAll('img')).toHaveLength(2)
+    expect(store.drafts['q-fork']).toBe('failed edit\nfork text')
+    expect(store.composerRestores['q-fork']).toBeUndefined()
+    w.unmount()
+  })
   it('picks up a restore that landed before it mounted', () => {
     const store = useChatStore()
     store.restoreToComposer('q-early', 'waiting', [{ mimeType: 'image/png', data: 'AA==' }])
-    const w = mount(ChatInput, { props: { conversationId: 'q-early' } })
+    const w = mount(ChatInput, { props: { composerKey: 'q-early' } })
     expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('waiting')
     expect(w.findAll('img')).toHaveLength(1)
     w.unmount()
@@ -171,15 +200,15 @@ describe('queueing while a run is going', () => {
     const store = useChatStore()
     const images = [{ mimeType: 'image/png', data: 'AA==' }]
     store.restoreToComposer('q-reload', 'withdrawn', images)
-    const wrapper = mount(ChatInput, { props: { conversationId: 'q-reload' } })
+    const wrapper = mount(ChatInput, { props: { composerKey: 'q-reload' } })
     await wrapper.get('textarea').setValue('withdrawn and edited')
-    await wrapper.setProps({ conversationId: 'q-other' })
+    await wrapper.setProps({ composerKey: 'q-other' })
     expect(wrapper.findAll('img')).toHaveLength(0)
-    await wrapper.setProps({ conversationId: 'q-reload' })
+    await wrapper.setProps({ composerKey: 'q-reload' })
     expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('withdrawn and edited')
     expect(wrapper.findAll('img')).toHaveLength(1)
     wrapper.unmount()
-    const recovered = mount(ChatInput, { props: { conversationId: 'q-reload' } })
+    const recovered = mount(ChatInput, { props: { composerKey: 'q-reload' } })
     expect(recovered.findAll('img')).toHaveLength(1)
     await recovered.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(recovered.emitted('send')).toEqual([
@@ -194,7 +223,7 @@ describe('queueing while a run is going', () => {
     store.saveInboxComposerDraft('q-signed', 'restored', [
       { mimeType: 'image/png', data: '', s3Key: 'image/key' },
     ])
-    const wrapper = mount(ChatInput, { props: { conversationId: 'q-signed' } })
+    const wrapper = mount(ChatInput, { props: { composerKey: 'q-signed' } })
     store.saveInboxComposerDraft('q-signed', 'restored', [
       { mimeType: 'image/png', data: '', s3Key: 'image/key', url: 'https://example.com/signed' },
     ])
@@ -205,7 +234,7 @@ describe('queueing while a run is going', () => {
 
   it('preserves overflow images and restores the next batch after sending', async () => {
     const store = useChatStore()
-    const wrapper = mount(ChatInput, { props: { conversationId: 'q-image-overflow' } })
+    const wrapper = mount(ChatInput, { props: { composerKey: 'q-image-overflow' } })
     const images = Array.from({ length: 4 }, (_, index) => ({
       mimeType: 'image/png',
       data: 'AA==',
@@ -294,7 +323,7 @@ describe('double Escape stop shortcut', () => {
   })
 
   it('resets across runs and conversation changes', async () => {
-    const wrapper = mount(ChatInput, { props: { canStop: false, conversationId: 'esc-first' } })
+    const wrapper = mount(ChatInput, { props: { canStop: false, composerKey: 'esc-first' } })
     press()
     press()
     expect(wrapper.emitted('stop')).toBeUndefined()
@@ -304,7 +333,7 @@ describe('double Escape stop shortcut', () => {
     await wrapper.setProps({ canStop: true })
     press()
     expect(wrapper.emitted('stop')).toBeUndefined()
-    await wrapper.setProps({ conversationId: 'esc-second' })
+    await wrapper.setProps({ composerKey: 'esc-second' })
     press()
     expect(wrapper.emitted('stop')).toBeUndefined()
     press()
@@ -445,7 +474,7 @@ describe('soft keyboard return key', () => {
   })
 
   it('keeps a long-press newline in the draft instead of sending', async () => {
-    const w = mount(ChatInput, { props: { conversationId: 'ime-newline' } })
+    const w = mount(ChatInput, { props: { composerKey: 'ime-newline' } })
     await w.get('textarea').setValue('第一行')
     const newline = new KeyboardEvent('keydown', { key: '\n\n', keyCode: 229, cancelable: true })
     w.get('textarea').element.dispatchEvent(newline)
@@ -474,7 +503,7 @@ describe('composer copy', () => {
     w.unmount()
   })
   it('keeps send disabled until there is something to send', async () => {
-    const w = mount(ChatInput, { props: { conversationId: 'copy-empty' } })
+    const w = mount(ChatInput, { props: { composerKey: 'copy-empty' } })
     const send = () => w.get<HTMLButtonElement>('[aria-label="发送消息"]').element
     expect(send().disabled).toBe(true)
     await w.get('textarea').setValue('hi')
@@ -487,7 +516,7 @@ describe('composer copy', () => {
 // turns it back into send, and Enter never continues by accident.
 describe('continue in place of send', () => {
   it('shows 继续 while empty, send once there is text, and back when cleared', async () => {
-    const w = mount(ChatInput, { props: { canContinue: true, conversationId: 'c-continue' } })
+    const w = mount(ChatInput, { props: { canContinue: true, composerKey: 'c-continue' } })
     expect(w.find('[aria-label="发送消息"]').exists()).toBe(false)
     await w.get('[data-testid="continue-run"]').trigger('click')
     expect(w.emitted('continue')).toHaveLength(1)
@@ -501,7 +530,7 @@ describe('continue in place of send', () => {
   })
 
   it('Enter in an empty composer does not continue', async () => {
-    const w = mount(ChatInput, { props: { canContinue: true, conversationId: 'c-enter' } })
+    const w = mount(ChatInput, { props: { canContinue: true, composerKey: 'c-enter' } })
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(w.emitted('continue')).toBeUndefined()
     w.unmount()
@@ -512,7 +541,7 @@ describe('continue in place of send', () => {
       { canContinue: true, isStreaming: true, canStop: true },
       { canContinue: false },
     ]) {
-      const w = mount(ChatInput, { props: { ...props, conversationId: 'c-none' } })
+      const w = mount(ChatInput, { props: { ...props, composerKey: 'c-none' } })
       expect(w.find('[data-testid="continue-run"]').exists()).toBe(false)
       w.unmount()
     }
@@ -522,7 +551,7 @@ describe('continue in place of send', () => {
 describe('draft: tells its card whether there is something to send', () => {
   const last = (w: ReturnType<typeof mount>) => w.emitted('draft')?.at(-1)
   it('reports empty at once, then follows typing, clearing and sending', async () => {
-    const w = mount(ChatInput, { props: { conversationId: 'draft-flag' } })
+    const w = mount(ChatInput, { props: { composerKey: 'draft-flag' } })
     expect(w.emitted('draft')).toEqual([[false]])
     await w.get('textarea').setValue('看下这个报错')
     expect(last(w)).toEqual([true])
@@ -537,7 +566,7 @@ describe('draft: tells its card whether there is something to send', () => {
   })
   it('a restored draft counts from the start', () => {
     useChatStore().drafts['draft-restored'] = '没写完的'
-    const w = mount(ChatInput, { props: { conversationId: 'draft-restored' } })
+    const w = mount(ChatInput, { props: { composerKey: 'draft-restored' } })
     expect(w.emitted('draft')).toEqual([[true]])
     w.unmount()
   })
@@ -601,7 +630,7 @@ describe('composer height follows its lines', () => {
   }
 
   it('matches a full measurement through typing, new lines, deleting and replacing', async () => {
-    const w = mount(ChatInput, { props: { conversationId: 'height' } })
+    const w = mount(ChatInput, { props: { composerKey: 'height' } })
     const textarea = w.get<HTMLTextAreaElement>('textarea').element
     layout(textarea)
     const steps: Array<[string, number?]> = [
@@ -627,7 +656,7 @@ describe('composer height follows its lines', () => {
   })
 
   it('does not lay out at height auto while typing within a line', async () => {
-    const w = mount(ChatInput, { props: { conversationId: 'height-fast' } })
+    const w = mount(ChatInput, { props: { composerKey: 'height-fast' } })
     const textarea = w.get<HTMLTextAreaElement>('textarea').element
     const reads = layout(textarea)
     await type(textarea, 'h')
@@ -642,7 +671,7 @@ describe('composer height follows its lines', () => {
   })
 
   it('typing within a line while the height springs keeps its course to the new height', async () => {
-    const w = mount(ChatInput, { props: { conversationId: 'height-moving' } })
+    const w = mount(ChatInput, { props: { composerKey: 'height-moving' } })
     const textarea = w.get<HTMLTextAreaElement>('textarea').element
     const reads = layout(textarea)
     await type(textarea, 'a')

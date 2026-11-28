@@ -520,11 +520,26 @@ describe('palette', () => {
       '--fill-1',
       '--line',
       '--ink',
+      '--watermark',
       '--bubble-user',
       '--light-ambient',
       '--light-shade',
     ]) {
       expect(t[key], key).toMatch(/^oklch\([\d.]+ 0\.0000 /)
+    }
+  })
+
+  it('draws the watermark as the content ink at about 6%, in both schemes', () => {
+    for (const preset of ACCENT_PRESETS) {
+      for (const scheme of SCHEMES) {
+        const tk = tokens(preset, scheme)
+        const numbers = (token: string) => token.match(/[\d.]+/g)?.map(Number) ?? []
+        const [L, C, H, a] = numbers(tk('--watermark'))
+        const tag = `${preset.id} ${scheme}`
+        expect([L, C, H], tag).toEqual(numbers(tk('--ink')))
+        expect(a, tag).toBeGreaterThanOrEqual(0.05)
+        expect(a, tag).toBeLessThanOrEqual(0.07)
+      }
     }
   })
 

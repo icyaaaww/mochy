@@ -47,6 +47,14 @@
 - 代码：`displaySequencer.ts`（`SequenceFlags.baseline`、`live`、`snap`）。
 - 测试：`displaySequencer.test.ts`「jumps every step before an exempt row mid-run to its latest state」「treats a stale unsettled row outside a run as final, never pending」。
 
+### 换了显示的内容才算切换；202 的交接不算
+
+聊天卡认一个"显示的是什么"：一份新会话草稿，或者一个会话加上盖在它上面的视图（地图节点、编辑、重试，见 [conversation-tree.md](conversation-tree.md)）。它一变就是切换：草稿换到另一份草稿、视图走了会话显示它自己、选中或换了地图节点、开出编辑或重试的视图、换到别的会话，都按切换处理：已有的消息照原样显示（不当成新气泡弹入），落到底部，保留的折叠状态、编辑框、消息菜单、路由提示行和计时行的符号都换成新的。草稿或视图发出的那一轮在 202 时变成新分支的会话，是同一画面接着走，不算切换：刚发出的气泡照常播完入场，计时行的符号和路由提示行原样留着。从演示会话发送也不算切换：那一轮开出的视图是演示会话显示的全部消息再接上这一轮，刚发出的气泡照常入场。回放的暂扣只看会话自己的；视图显示时不看会话的。
+
+- 为什么：只按会话 id 判断时，两份草稿（都没有 id）之间切换不算切换，下一份草稿的消息会当成新气泡弹进来；视图走了 id 没变，整段历史也会当成新气泡；202 时 id 变了反而被当成切换，刚发出的气泡的入场被打断，工作中的符号重来。
+- 代码：`src/features/chat/shownKey.ts` 的 `shownOn`、`goesOnAs`（卡片的 `shown` 和 `AgentChatCard.vue` 换会话时的 `startSession` 都用它）；`src/components/chat/ChatCard.vue` 的 `held`、`shown`、`scope`（`retainedState`、消息条数的 watch、`sequenceScope`、`cancelEdit`、`closeMessageMenu`、`DraftRouteHint` 的 key 和 `RunActivity` 的 `scope`）、`replayHeld`；`src/features/chat/types.ts` 的 `HeldSend.branch`
+- 测试：`src/components/chat/ChatCard.shownScope.test.ts` 全部用例
+
 ### 步骤身份不随流里换 id 而丢
 
 步骤 key 优先取本轮的 `sourceMessageId`，重复时退回源消息对象的渲染 key。
@@ -119,7 +127,7 @@
 
 ### 网络断线一直重连；服务端说运行已结束就立刻从数据库收敛
 
-网络失败无限重连，退避 500ms 起翻倍、封顶 `MAX_RECONNECT_DELAY_MS`，有进展重新计时，`online` 时立刻重试。404 或续流里出现别的 `runId` 时立刻从数据库收敛；数据库也读不到时保留屏幕内容。"重连中"是运行级状态（`setRunReconnecting`），不写进任何消息；`retryHint` 是后端渠道重试事件，与断线无关。断线横幅见 [runs.md](runs.md)。
+网络失败无限重连，退避 500ms 起翻倍、封顶 `MAX_RECONNECT_DELAY_MS`，有进展重新计时，`online` 时立刻重试。404 或续流里出现别的 `runId` 时立刻从数据库收敛；数据库也读不到时保留屏幕内容。"重连中"是运行级状态（运行计时的 `reconnecting`：续流经 `setRunReconnecting`，发送的那一轮直接写它的计时对象），不写进任何消息；`retryHint` 是后端渠道重试事件，与断线无关。断线横幅见 [runs.md](runs.md)。
 
 - 为什么：工具在服务端跑时没有正在写的消息，重连状态挂在消息上会丢，写进正文会被当成回复。
 - 代码：`useChat.ts` 的 `follow`、`setReconnecting`；`src/shared/api/request.ts` 的 `sleep`（`online` 时提前结束）。

@@ -24,6 +24,7 @@ import { displaySources } from '@/features/chat/groupToolCallMessages'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { summarizeUsage } from '@/features/chat/usage'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { goesOnAs, shownOn } from '@/features/chat/shownKey'
 
 import AgentSymbol from './AgentSymbol.vue'
 import ComposerResponder from './agent/ComposerResponder.vue'
@@ -58,6 +59,8 @@ const props = withDefaults(
     isStreaming?: boolean
     isRunning?: boolean
     conversationId?: string | null
+    /** A draft shown instead of a conversation. */
+    draftKey?: string | null
     conversation?: Conversation
     fullBleed?: boolean
     immersive?: boolean
@@ -364,12 +367,13 @@ const saving = ref(false)
 const saveError = ref('')
 // Where what is being written would go. The default channel is named only once the
 // user has channels of their own (enabled, keyed and bound, as a request resolves them).
-const composerDraft = ref({ conversationId: props.conversationId, present: false })
+const composerKey = () => props.draftKey ?? props.conversationId
+const composerDraft = ref({ key: composerKey(), present: false })
 const hasDraft = computed(
-  () => composerDraft.value.conversationId === props.conversationId && composerDraft.value.present
+  () => composerDraft.value.key === composerKey() && composerDraft.value.present
 )
 const handleDraft = (present: boolean) => {
-  composerDraft.value = { conversationId: props.conversationId, present }
+  composerDraft.value = { key: composerKey(), present }
 }
 const providers = useProviderStore()
 const {
@@ -405,10 +409,11 @@ const blocked = computed(
 )
 // Non-blocking notice when switching presets, modes, or editing draft instructions on a
 // branch with history will diverge from the active epoch's instructions and rebuild cache.
-// Hidden while anchored on a historical map node because the next send will fork a new branch.
+// Hidden while a view (a map node, an edit or a retry) shows over the branch, because the
+// next send will fork a new branch.
 const activeInstructionsHash = computed(() => {
   const id = props.conversationId
-  if (!id || chatStore.continuationAnchors.has(id)) return ''
+  if (!id || chatStore.showsView(id)) return ''
   return chatStore.instructionsHashes[id] ?? ''
 })
 const hasHistory = computed(() => props.messages.length > 0)
@@ -452,9 +457,17 @@ watch(
   }
 )
 watch(
-  // The shell retains the same object when the server replaces a local ID.
-  () => props.conversation ?? props.conversationId,
-  startSession
+  () =>
+    [
+      props.conversation ?? props.conversationId ?? props.draftKey,
+      shownOn(props.draftKey ?? props.conversationId),
+    ] as const,
+  ([conversation, shown], [was, wasShown]) => {
+    // What the card showed going on as the same screen (a held send as the branch its 202
+    // named) is still the same session: what was chosen for it goes on.
+    if (conversation === was || goesOnAs(wasShown, shown)) return
+    startSession()
+  }
 )
 const lastRun = computed(() =>
   props.messages.findLast((m) => m.role === 'assistant' && m.mode && !m.hidden)
@@ -590,7 +603,7 @@ function manageFromPanel() {
         <template #header-actions>
           <SubagentParentLink :conversation="conversation" />
           <button
-            v-if="messages.length || tree.nodes.length"
+            v-if="conversationId && (messages.length || tree.nodes.length)"
             data-map-toggle
             class="header-chip conversation-map-toggle"
             :disabled="mapLoading"
@@ -630,17 +643,15 @@ function manageFromPanel() {
           />
         </template>
         <template #empty-state>
-          <div class="flex flex-col items-center">
-            <component
-              :is="mode === 'agent' ? AgentSymbol : MessageSquare"
-              :size="23"
-              class="mb-3 text-ink-3"
-            />
-            <p>{{ mode === 'agent' ? '有什么想完成的？' : '和当前模型聊聊' }}</p>
-            <p class="text-sm mt-1">
-              {{ mode === 'agent' ? '直接开始，需要时再调整能力。' : '只对话，不调用工具。' }}
-            </p>
-          </div>
+          <p class="text-display text-ink">
+            {{ mode === 'agent' ? '有什么想完成的？' : '和当前模型聊聊' }}
+          </p>
+          <p class="mt-3 text-base text-ink-2">
+            {{ mode === 'agent' ? '直接开始，需要时再调整能力。' : '只对话，不调用工具。' }}
+          </p>
+        </template>
+        <template #empty-watermark>
+          <component :is="mode === 'agent' ? AgentSymbol : MessageSquare" />
         </template>
         <template #composer-notice>
           <div

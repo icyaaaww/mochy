@@ -17,6 +17,7 @@ const fetchMessages = vi.mocked(api.fetchSessionMessages)
 const fetchQuestions = vi.mocked(api.fetchPendingQuestions)
 
 import { useChat } from './useChat'
+import { DEMO_CONVERSATION_ID } from '@/shared/utils/conversationId'
 import { questionRecovery } from '../questionRecoveryStorage'
 import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
@@ -171,11 +172,10 @@ describe('restoring pending AskUserQuestion cards', () => {
     expect(card(s.chat)?.meta?.askUser).toEqual({ status: 'pending' })
   })
 
-  it('never asks for an unsaved local conversation', async () => {
+  it('never asks for the demo, which nothing on the server backs', async () => {
     const s = setup()
     scope = s.scope
-    s.chat.createConversation()
-    await s.chat.selectConversation(s.chat.activeConversationId.value as string)
+    await s.chat.selectConversation(DEMO_CONVERSATION_ID)
     await flushPromises()
     expect(fetchQuestions).not.toHaveBeenCalled()
   })

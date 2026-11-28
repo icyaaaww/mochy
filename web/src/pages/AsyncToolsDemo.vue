@@ -4,22 +4,27 @@ import ChatCard from '@/components/chat/ChatCard.vue'
 import BackgroundToolStatus from '@/components/chat/BackgroundToolStatus.vue'
 import { useBackgroundTasks } from '@/features/chat/composables/backgroundTasks'
 import { useChat } from '@/features/chat/composables/useChat'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { useConversationActivity } from '@/features/chat/composables/useConversationActivity'
 import { useConversationSync } from '@/features/chat/composables/useConversationSync'
 
 const chat = useChat()
+const drafts = useDraftStore()
+const newChat = () => drafts.open(drafts.ensureEmptyDraft().key)
 const activityFeed = useConversationActivity()
 useConversationSync(chat.syncActiveActivity, activityFeed.snapshots)
 const model = ref('deepseek-v4.1-flash')
 const error = ref('')
 const tree = chat.activeConversationId
 const background = useBackgroundTasks(tree)
-const messages = computed(() => (tree.value ? (chat.messages.value[tree.value] ?? []) : []))
-const running = computed(() => chat.isConversationRunning(tree.value))
-const streaming = computed(() => chat.isConversationStreaming(tree.value))
+// A new chat is a draft until its 202: what shows is the draft's, by its key.
+const shown = computed(() => tree.value ?? drafts.openKey)
+const messages = computed(() => chat.displayMessages(shown.value) ?? [])
+const running = computed(() => chat.isConversationRunning(shown.value))
+const streaming = computed(() => chat.isConversationStreaming(shown.value))
 
 watch(tree, (id) => {
-  if (!id || id.startsWith('local_')) return
+  if (!id) return
   const url = new URL(window.location.href)
   url.searchParams.set('tree', id)
   window.history.replaceState(null, '', url)
@@ -67,7 +72,7 @@ onMounted(async () => {
   const saved = new URL(window.location.href).searchParams.get('tree')
   await chat.loadSessions()
   if (saved) await chat.selectConversation(saved)
-  else chat.createConversation()
+  else newChat()
 })
 </script>
 
@@ -116,7 +121,7 @@ onMounted(async () => {
         <button
           :disabled="running"
           class="rounded border px-3 py-1 disabled:opacity-50"
-          @click="chat.createConversation()"
+          @click="newChat()"
         >
           新会话
         </button>
@@ -143,6 +148,7 @@ onMounted(async () => {
       class="min-h-0 flex-1"
       :messages="messages"
       :conversation-id="tree"
+      :draft-key="tree ? null : drafts.openKey"
       conversation-title="异步工具体验"
       :is-streaming="streaming"
       :is-running="running"

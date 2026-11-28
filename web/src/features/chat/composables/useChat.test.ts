@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useConversationSync } from '@/features/chat/composables/useConversationSync'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { ApiClientError } from '@/shared/api/errors'
 import type { AgUiEvent, NativeMessageRow, RunAgentInput } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
@@ -35,6 +36,30 @@ interface PendingStream {
 }
 
 const pendingStreams: PendingStream[] = []
+// The 202 comes with the request unless a test holds it back: a turn on a branch names
+// that branch; a new tree or a fork names a new one.
+const admission: { held: boolean; next?: string } = { held: false }
+const accept = (stream: PendingStream, branch?: string, tree?: string) => {
+  const { request } = stream
+  const opens =
+    !request.continue &&
+    (!request.sessionId ||
+      !!request.regenerate ||
+      !!request.branchFromRoot ||
+      request.branchParentMessageId !== undefined)
+  stream.callbacks.onAccepted?.({
+    tree: tree ?? request.threadId ?? `tree_new_${pendingStreams.length}`,
+    branch:
+      branch ??
+      (opens ? (admission.next ?? `branch_new_${pendingStreams.length}`) : request.sessionId!),
+    queued: false,
+  })
+}
+// A new conversation: the empty draft, on screen.
+const openNewDraft = () => {
+  const drafts = useDraftStore()
+  drafts.open(drafts.ensureEmptyDraft().key)
+}
 
 const createAbortError = (): ApiClientError =>
   new ApiClientError({
@@ -74,12 +99,9 @@ vi.mock('@/features/chat/api/chatApi', () => {
             { once: true }
           )
 
-          pendingStreams.push({
-            request,
-            callbacks,
-            signal,
-            resolve: safeResolve,
-          })
+          const stream = { request, callbacks, signal, resolve: safeResolve }
+          pendingStreams.push(stream)
+          if (!admission.held) accept(stream)
         })
     ),
     streamSessionEvents: vi.fn(async () => {}),
@@ -141,6 +163,8 @@ describe('useChat', () => {
 
   beforeEach(() => {
     pendingStreams.splice(0, pendingStreams.length)
+    admission.held = false
+    admission.next = undefined
     setActivePinia(createPinia())
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
   })
@@ -152,7 +176,7 @@ describe('useChat', () => {
 
   it('sends an image-only message without adding display or model input text', async () => {
     const chat = useChat()
-    chat.createConversation()
+    openNewDraft()
     const attachments = [{ mimeType: 'image/png', data: '', s3Key: 'images/photo.png' }]
     const sending = chat.sendMessage('', 'model-a', 'off', attachments)
     const user = chat.messages.value[chat.activeConversationId.value ?? '']?.find(
@@ -168,8 +192,8 @@ describe('useChat', () => {
   })
 
   it('sends runtime Agent config only for Agent runs', async () => {
-    const { createConversation, sendMessage } = useChat()
-    createConversation()
+    const { sendMessage } = useChat()
+    openNewDraft()
     const config = { system_prompt: 'short', tools: ['web'], skills: [] }
     const first = sendMessage(
       'agent',
@@ -240,13 +264,11 @@ describe('useChat', () => {
   })
 
   it('会话切换后，流式增量仍写回原会话', async () => {
-    const { createConversation, sendMessage, selectConversation, activeConversationId, messages } =
-      useChat()
+    const { sendMessage, selectConversation, activeConversationId, messages } = useChat()
 
-    createConversation()
-    const streamConversationId = activeConversationId.value as string
-
+    openNewDraft()
     const sendPromise = sendMessage('hello')
+    const streamConversationId = activeConversationId.value as string
     expect(pendingStreams).toHaveLength(1)
     const stream = getPendingStream(0)
 
@@ -275,87 +297,38 @@ describe('useChat', () => {
     await sendPromise
   })
 
-  it('临时会话换成后端为它开的枝 id 后，后续事件仍落到新会话', async () => {
-    const { createConversation, sendMessage, selectConversation, activeConversationId, messages } =
-      useChat()
-
-    createConversation()
-    const localConversationId = activeConversationId.value as string
-
-    const sendPromise = sendMessage('replace id')
-    expect(pendingStreams).toHaveLength(1)
-    const stream = getPendingStream(0)
-
-    emitEvent(stream, {
-      type: 'RUN_STARTED',
-      threadId: 'tree_10001',
-      sessionId: 'session_10001',
-      runId: 'run_1',
-    })
-    expect(activeConversationId.value).toBe('session_10001')
-    expect(messages.value[localConversationId]).toBeUndefined()
-
-    emitEvent(stream, {
-      type: 'TEXT_MESSAGE_CONTENT',
-      messageId: 'assistant-2',
-      delta: 'first',
-    })
-
-    await selectConversation('capability-demo')
-    emitEvent(stream, {
-      type: 'TEXT_MESSAGE_CONTENT',
-      messageId: 'assistant-2',
-      delta: ' second',
-    })
-
-    const replacedMessages = messages.value['session_10001'] || []
-    const replacedAssistant = replacedMessages.find((message) => message.role === 'assistant')
-    expect(replacedAssistant?.content).toBe('first second')
-    expect(
-      (messages.value['capability-demo'] || []).some((message) =>
-        message.content.includes('first second')
-      )
-    ).toBe(false)
-
-    stream.callbacks.onDone?.()
-    stream.resolve()
-    await sendPromise
-  })
-
   it('另一会话的新请求与旧请求并行，各自收尾只结束自己的流', async () => {
-    const { createConversation, sendMessage, activeConversationId, conversations, messages } =
-      useChat()
+    const { sendMessage, activeConversationId, conversations, messages } = useChat()
     const chatStore = useChatStore()
 
-    createConversation()
-    const first = activeConversationId.value as string
-
+    openNewDraft()
     const firstSendPromise = sendMessage('first')
+    const first = activeConversationId.value as string
     expect(pendingStreams).toHaveLength(1)
     const firstStream = getPendingStream(0)
 
     // Same conversation would queue; a different one streams alongside.
     conversations.value.unshift({
-      id: 'local_other',
+      id: 'session_other',
       title: 'New Chat',
       updatedAt: 0,
       unreadCount: 0,
     })
-    messages.value['local_other'] = []
-    activeConversationId.value = 'local_other'
+    messages.value['session_other'] = []
+    activeConversationId.value = 'session_other'
     const secondSendPromise = sendMessage('second')
     expect(pendingStreams).toHaveLength(2)
     const secondStream = getPendingStream(1)
 
     expect(firstStream.signal?.aborted).toBe(false)
     expect(chatStore.isConversationStreaming(first)).toBe(true)
-    expect(chatStore.isConversationStreaming('local_other')).toBe(true)
+    expect(chatStore.isConversationStreaming('session_other')).toBe(true)
 
     firstStream.callbacks.onDone?.()
     firstStream.resolve()
     await firstSendPromise
     expect(chatStore.isConversationStreaming(first)).toBe(false)
-    expect(chatStore.isConversationStreaming('local_other')).toBe(true)
+    expect(chatStore.isConversationStreaming('session_other')).toBe(true)
 
     secondStream.callbacks.onDone?.()
     secondStream.resolve()
@@ -364,12 +337,11 @@ describe('useChat', () => {
   })
 
   it('reasoning 事件正常写入思考内容', async () => {
-    const { createConversation, sendMessage, activeConversationId, messages } = useChat()
+    const { sendMessage, activeConversationId, messages } = useChat()
 
-    createConversation()
-    const conversationId = activeConversationId.value as string
-
+    openNewDraft()
     const sendPromise = sendMessage('think')
+    const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
 
     emitEvent(stream, { type: 'REASONING_START', messageId: 'msg1' })
@@ -398,12 +370,11 @@ describe('useChat', () => {
   })
 
   it('TOOL_CALL_ARGS 将 delta 写入 tool call', async () => {
-    const { createConversation, sendMessage, activeConversationId, messages } = useChat()
+    const { sendMessage, activeConversationId, messages } = useChat()
 
-    createConversation()
-    const conversationId = activeConversationId.value as string
-
+    openNewDraft()
     const sendPromise = sendMessage('tool test')
+    const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
 
     emitEvent(stream, {
@@ -430,13 +401,11 @@ describe('useChat', () => {
   })
 
   it('主动停止且尚无产出时，不留占位气泡也不报错', async () => {
-    const { createConversation, sendMessage, stopStreaming, activeConversationId, messages } =
-      useChat()
+    const { sendMessage, stopStreaming, activeConversationId, messages } = useChat()
 
-    createConversation()
-    const conversationId = activeConversationId.value as string
-
+    openNewDraft()
     const sendPromise = sendMessage('stop stream')
+    const conversationId = activeConversationId.value as string
     expect(pendingStreams).toHaveLength(1)
 
     stopStreaming()
@@ -449,13 +418,11 @@ describe('useChat', () => {
 
   it('客户端中止兜底与服务端停止同样保留只产出了推理的回复', async () => {
     // A local entry has no server run yet, so Stop aborts the request client-side.
-    const { createConversation, sendMessage, stopStreaming, activeConversationId, messages } =
-      useChat()
+    const { sendMessage, stopStreaming, activeConversationId, messages } = useChat()
 
-    createConversation()
-    const conversationId = activeConversationId.value as string
-
+    openNewDraft()
     const sendPromise = sendMessage('stop stream')
+    const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
     emitEvent(stream, { type: 'REASONING_START', messageId: 'r1' })
     emitEvent(stream, { type: 'REASONING_MESSAGE_CONTENT', messageId: 'r1', delta: 'thinking' })
@@ -470,13 +437,11 @@ describe('useChat', () => {
   })
 
   it('主动停止时保留已产出内容，不追加文案也不报错', async () => {
-    const { createConversation, sendMessage, stopStreaming, activeConversationId, messages } =
-      useChat()
+    const { sendMessage, stopStreaming, activeConversationId, messages } = useChat()
 
-    createConversation()
-    const conversationId = activeConversationId.value as string
-
+    openNewDraft()
     const sendPromise = sendMessage('stop stream')
+    const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
     emitEvent(stream, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' })
     emitEvent(stream, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'half an' })
@@ -491,12 +456,11 @@ describe('useChat', () => {
   })
 
   it('TOOL_CALL_ARGS 多次 delta 应追加而非覆盖', async () => {
-    const { createConversation, sendMessage, activeConversationId, messages } = useChat()
+    const { sendMessage, activeConversationId, messages } = useChat()
 
-    createConversation()
-    const conversationId = activeConversationId.value as string
-
+    openNewDraft()
     const sendPromise = sendMessage('multi delta tool')
+    const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
 
     emitEvent(stream, {
@@ -580,7 +544,7 @@ describe('useChat', () => {
   it('流式错误时如果可重连：不写错误、不动正文，留给重连（提示属于运行，见 reconnect 测试）', async () => {
     const { conversations, messages, sendMessage, activeConversationId } = useChat()
 
-    // Create a non-ephemeral conversation (real session ID, not local_* or demo)
+    // Create a conversation the server backs (a real session ID, not the demo)
     const sessionConvId = 'session_session_123'
     conversations.value.unshift({
       id: sessionConvId,
@@ -775,7 +739,8 @@ describe('useChat', () => {
     ]
     vi.mocked(fetchSessionMessages).mockResolvedValue({ messages: history })
     const chat = useChat()
-    chat.createConversation()
+    openNewDraft()
+    admission.next = 'session_search_error'
     const sending = chat.sendMessage('搜索一下')
     const stream = getPendingStream(0)
     emitEvent(stream, {
@@ -831,9 +796,11 @@ describe('useChat', () => {
   it('发布期间首发受理为排队消息，保留会话标识且不生成空回答', async () => {
     const chat = useChat()
     const store = useChatStore()
-    chat.createConversation()
+    openNewDraft()
+    admission.held = true
     const sending = chat.sendMessage('稍后处理')
     const stream = getPendingStream(0)
+    stream.callbacks.onAccepted?.({ tree: 'tree-queued', branch: 'session-queued', queued: true })
     stream.callbacks.onQueued?.({
       threadId: 'tree-queued',
       sessionId: 'session-queued',
@@ -853,10 +820,11 @@ describe('useChat', () => {
     expect(store.streamSignal('session-queued')).toBeUndefined()
   })
 
+  // The run's own outcome, before anything is read back from the branch.
   it('RUN_ERROR 不覆盖已产出的回答和工具，报错原因单独保留', async () => {
     const chat = useChat()
-    chat.createConversation()
-    const conversationId = chat.activeConversationId.value as string
+    openNewDraft()
+    admission.held = true
     const sending = chat.sendMessage('查一下')
     const stream = getPendingStream(0)
     emitEvent(stream, { type: 'TOOL_CALL_START', toolCallId: 'tc', toolCallName: 'WebSearch' })
@@ -869,7 +837,7 @@ describe('useChat', () => {
     stream.resolve()
     await sending
 
-    const list = chat.messages.value[conversationId] || []
+    const list = useDraftStore().get(useDraftStore().openKey)?.messages ?? []
     expect(list.flatMap((m) => m.tool_calls ?? []).map((tc) => tc.result)).toEqual(['结果'])
     const errored = list.filter((m) => m.status === 'error')
     expect(errored).toHaveLength(1)
@@ -879,8 +847,8 @@ describe('useChat', () => {
 
   it('连接中断不覆盖已产出的回答', async () => {
     const chat = useChat()
-    chat.createConversation()
-    const conversationId = chat.activeConversationId.value as string
+    openNewDraft()
+    admission.held = true
     const sending = chat.sendMessage('写一段')
     const stream = getPendingStream(0)
     emitEvent(stream, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a1', delta: '第一段' })
@@ -888,7 +856,7 @@ describe('useChat', () => {
     stream.resolve()
     await sending
 
-    const tail = chat.messages.value[conversationId]?.at(-1)
+    const tail = useDraftStore().get(useDraftStore().openKey)?.messages.at(-1)
     expect(tail).toMatchObject({ role: 'assistant', status: 'error', content: '第一段' })
     expect(tail?.errorText).toContain('Load failed')
   })
@@ -896,7 +864,8 @@ describe('useChat', () => {
   it('新会话首发在渠道切换后报错，刷新历史仍保留错误，直到历史出现新的回复', async () => {
     const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
     const chat = useChat()
-    chat.createConversation()
+    openNewDraft()
+    admission.next = 'session_first_send'
     const sending = chat.sendMessage('你好')
     const stream = getPendingStream(0)
     const userId = stream.request.messages[0]?.id
@@ -1690,8 +1659,9 @@ describe('useChat', () => {
   it('运行中发送改为入队：不中断当前流，送达后插入用户气泡并出队', async () => {
     const { queueMessage } = await import('@/features/chat/api/chatApi')
     const mockedQueue = vi.mocked(queueMessage)
-    const { createConversation, sendMessage, messages, activeConversationId } = useChat()
-    createConversation()
+    const { sendMessage, messages, activeConversationId } = useChat()
+    openNewDraft()
+    admission.next = 'session_queue'
     const first = sendMessage('first')
     const stream = getPendingStream(0)
     const threadId = 'session_queue'
@@ -1750,9 +1720,10 @@ describe('useChat', () => {
 
   it('回复刚结束立即发送：仍走新的运行，不因 feed 尚未报告结束而排队', async () => {
     const { queueMessage } = await import('@/features/chat/api/chatApi')
-    const { createConversation, sendMessage, activeConversationId } = useChat()
+    const { sendMessage, activeConversationId } = useChat()
     const store = useChatStore()
-    createConversation()
+    openNewDraft()
+    admission.next = 'session_after'
     const first = sendMessage('first')
     const stream = getPendingStream(0)
     emitEvent(stream, {
@@ -1781,9 +1752,10 @@ describe('useChat', () => {
   it('服务端因该枝正在运行拒绝发送（RUN_ACTIVE）：消息转入排队，不丢失也不报错', async () => {
     const { queueMessage } = await import('@/features/chat/api/chatApi')
     const mockedQueue = vi.mocked(queueMessage)
-    const { createConversation, sendMessage, messages, activeConversationId } = useChat()
+    const { sendMessage, messages, activeConversationId } = useChat()
     const store = useChatStore()
-    createConversation()
+    openNewDraft()
+    admission.next = 'session_busy'
     const first = sendMessage('first')
     const stream = getPendingStream(0)
     emitEvent(stream, {
@@ -1825,8 +1797,9 @@ describe('useChat', () => {
   it('入队网络结果不确定时保留队列并提示确认', async () => {
     const { queueMessage } = await import('@/features/chat/api/chatApi')
     vi.mocked(queueMessage).mockRejectedValueOnce(new Error('offline'))
-    const { createConversation, sendMessage, activeConversationId } = useChat()
-    createConversation()
+    const { sendMessage, activeConversationId } = useChat()
+    openNewDraft()
+    admission.next = 'session_fail'
     const first = sendMessage('first')
     const stream = getPendingStream(0)
     emitEvent(stream, {
@@ -1892,23 +1865,20 @@ describe('useChat', () => {
     expect(conversations.value.some((c) => c.id === 'remote')).toBe(false)
   })
 
-  // The feed can list the new branch, already named, before this tab's stream
-  // names it; the entry then shows the server's title while the reply streams.
-  it('新会话的列表行先于 RUN_STARTED 到达：回复过程中就显示服务端标题，不停在"新对话"', async () => {
-    const { createConversation, sendMessage, conversations, activeConversationId } = useChat()
+  // The feed can list the new branch, already named, before this tab's 202 names it;
+  // the entry the draft becomes is that row, showing the server's title as it streams.
+  it('新会话的列表行先于 202 到达：只有一个条目，回复过程中就显示服务端标题', async () => {
+    const { sendMessage, conversations, activeConversationId } = useChat()
     const store = useChatStore()
-    createConversation()
+    openNewDraft()
+    admission.held = true
     const sending = sendMessage('帮我看看部署脚本')
     const stream = getPendingStream(0)
     store.applyActivities({
       tree: treeActivity(1, { session: 'session_named', title: '帮我看看部署脚本' }),
     })
-    emitEvent(stream, {
-      type: 'RUN_STARTED',
-      threadId: 'tree',
-      sessionId: 'session_named',
-      runId: 'run-1',
-    })
+    accept(stream, 'session_named', 'tree')
+    emitEvent(stream, { type: 'RUN_STARTED', threadId: 'tree', runId: 'run-1' })
     expect(activeConversationId.value).toBe('session_named')
     const rows = conversations.value.filter((c) => c.id === 'session_named')
     expect(rows).toHaveLength(1)
@@ -1919,9 +1889,10 @@ describe('useChat', () => {
   })
 
   it('合并时置顶和分组也按服务端的列表行', async () => {
-    const { createConversation, sendMessage, conversations } = useChat()
+    const { sendMessage, conversations } = useChat()
     const store = useChatStore()
-    createConversation()
+    openNewDraft()
+    admission.held = true
     const sending = sendMessage('hello')
     const stream = getPendingStream(0)
     const tree = treeActivity(1, { session: 'session_grouped', title: 'hello' })
@@ -1932,12 +1903,7 @@ describe('useChat', () => {
       primary: true,
     }))
     store.applyActivities({ tree })
-    emitEvent(stream, {
-      type: 'RUN_STARTED',
-      threadId: 'tree',
-      sessionId: 'session_grouped',
-      runId: 'run-1',
-    })
+    accept(stream, 'session_grouped', 'tree')
     expect(conversations.value.find((c) => c.id === 'session_grouped')).toMatchObject({
       pinned: true,
       group: 'line-1',
@@ -2004,21 +1970,19 @@ describe('useChat', () => {
       expect(conversations.value.some((c) => c.id === 'sess-deleted')).toBe(false)
     })
 
-    it('revalidate 时保留刚新建、后端还没返回的本地会话', async () => {
+    it('revalidate 不动还没发出的草稿：它不是条目，照样列出', async () => {
       const { fetchActivity } = await import('@/features/chat/api/activityApi')
       vi.mocked(fetchActivity).mockResolvedValueOnce({})
-
-      const { conversations, createConversation, loadSessions } = useChat()
-      createConversation()
-      const localId = conversations.value.find((c) => c.id.startsWith('local_'))?.id
-
+      const { conversations, loadSessions } = useChat()
+      const drafts = useDraftStore()
+      const draft = drafts.ensureEmptyDraft()
+      useChatStore().setDraft(draft.key, '还没发')
       await loadSessions()
-
-      expect(localId).toBeDefined()
-      expect(conversations.value.some((c) => c.id === localId)).toBe(true)
+      expect(conversations.value.some((c) => c.id === draft.key)).toBe(false)
+      expect(drafts.rows.map((row) => row.id)).toEqual([draft.key])
     })
 
-    it('会话列表变化后写回缓存（真实后端会话，跳过本地/演示）', async () => {
+    it('会话列表变化后写回缓存（真实后端会话，跳过演示）', async () => {
       const { fetchActivity } = await import('@/features/chat/api/activityApi')
       vi.mocked(fetchActivity).mockResolvedValueOnce({
         tree_real: treeActivity(1, { session: 'sess-real', tree: 'tree_real', title: '真实会话' }),
@@ -2034,7 +1998,6 @@ describe('useChat', () => {
       const parsed = JSON.parse(raw as string)
       const ids = parsed.data.map((c: { id: string }) => c.id)
       expect(ids).toContain('sess-real')
-      expect(ids.some((id: string) => id.startsWith('local_'))).toBe(false)
       expect(ids).not.toContain('capability-demo')
     })
 
@@ -2140,7 +2103,7 @@ describe('useChat', () => {
       }
     )
 
-    // 在后端会话（非 local_*）里放入一条 user + 一条失败的 assistant error 消息
+    // 在后端会话里放入一条 user + 一条失败的 assistant error 消息
     const seedFailedBackendConversation = (
       conversations: ReturnType<typeof useChat>['conversations'],
       messages: ReturnType<typeof useChat>['messages'],
@@ -2294,10 +2257,11 @@ describe('useChat', () => {
       await retry
       expect(request.branchParentMessageId).toBe(101)
     })
-    // The new entry stands on the branch it continues, so its next start names
-    // that tree and session, branches at the same node, and survives leaving it.
-    it('a rejected branch entry branches at its node again after it is left and reopened', async () => {
+    // A fork is no conversation: rejected, it shows over its source with no row, and
+    // once left it goes, the entry it came from showing its own branch again.
+    it('a rejected fork, once left, is gone and its entry shows its own branch', async () => {
       const chat = useChat()
+      const store = useChatStore()
       const id = seedFailedBackendConversation(
         chat.conversations,
         chat.messages,
@@ -2314,25 +2278,17 @@ describe('useChat', () => {
         new ApiClientError({ kind: 'http', message: 'rejected', status: 400, retryable: false })
       )
       await chat.sendMessage('新的方向', 'invalid-model')
-      const branch = chat.activeConversationId.value!
-      expect(branch).toMatch(/^local_/)
+      expect(chat.activeConversationId.value).toBe(id)
+      expect(store.viewOf(id)).toBeDefined()
+      expect(useDraftStore().rows).toEqual([])
+      // The entry opened again (its row) shows itself.
       await chat.selectConversation(id)
-      await chat.selectConversation(branch)
-      const retry = chat.sendMessage('新的方向', 'valid-model')
-      const request = getPendingStream(0).request
-      getPendingStream(0).resolve()
-      await retry
-      expect(request).toMatchObject({
-        threadId: 'tree_backend',
-        sessionId: 'session_old',
-        branchParentMessageId: 101,
-      })
-      // The entry it came from shows its own branch again.
+      expect(store.viewOf(id)).toBeUndefined()
       expect(chat.conversations.value.find((c) => c.id === id)?.sessionId).toBe(id)
     })
-    // Stopping before the run starts reloads persisted history; a provisional
-    // entry has none, so it keeps its path and still branches at its node.
-    it('a branch entry stopped before its run starts still branches at its node', async () => {
+    // Stopping before the 202 has nothing stored to read back: the fork keeps its path
+    // and still branches at its node.
+    it('a fork stopped before its 202 still branches at its node', async () => {
       const chat = useChat()
       const { fetchSessionMessages } = await import('@/features/chat/api/chatApi')
       const id = seedFailedBackendConversation(
@@ -2346,21 +2302,23 @@ describe('useChat', () => {
         anchor: 101,
         branch: true,
       })
+      admission.held = true
       const sending = chat.sendMessage('新的方向')
-      const branch = chat.activeConversationId.value!
       vi.mocked(fetchSessionMessages).mockClear()
-      chat.stopStreaming(branch)
+      chat.stopStreaming()
       await sending
       expect(fetchSessionMessages).not.toHaveBeenCalled()
-      expect(chat.messages.value[branch]?.[0]?.content).toBe('原始问题')
+      expect(useChatStore().viewOf(id)?.pending).toBeUndefined()
+      expect(chat.displayMessages(id)?.map((m) => m.content)).toEqual(['原始问题', '新的方向'])
       const retry = chat.sendMessage('新的方向')
       const request = getPendingStream(1).request
       getPendingStream(1).resolve()
       await retry
       expect(request).toMatchObject({ sessionId: 'session_old', branchParentMessageId: 101 })
     })
-    it('a retry opens its entry with the avatars of the entry it came from', async () => {
+    it('a retry opens its entry with the avatars of the entry it came from, listed only then', async () => {
       const chat = useChat()
+      const drafts = useDraftStore()
       const id = seedFailedBackendConversation(
         chat.conversations,
         chat.messages,
@@ -2368,10 +2326,12 @@ describe('useChat', () => {
       )
       const avatars = [{ type: 'model' as const, id: 'model-a' }]
       chat.conversations.value.find((c) => c.id === id)!.avatars = avatars
+      admission.held = true
       const retry = chat.regenerateMessage(id, 'assistant-err', { model: 'model-a' })
-      const branch = chat.activeConversationId.value!
-      expect(branch).toMatch(/^local_/)
-      expect(chat.conversations.value.find((c) => c.id === branch)?.avatars).toEqual(avatars)
+      expect(drafts.rows).toEqual([])
+      accept(getPendingStream(0), 'session_retry')
+      const opened = chat.conversations.value.find((c) => c.id === 'session_retry')
+      expect(opened?.avatars).toEqual(avatars)
       getPendingStream(0).resolve()
       await retry
     })
@@ -2404,9 +2364,9 @@ describe('useChat', () => {
       await send
       expect(request).toMatchObject({ sessionId: 'session_old', branchParentMessageId: 101 })
     })
-    // The send from a node opens the new branch's entry; it keeps the branch point
-    // until the server confirms the branch, then continues that branch normally.
-    it('clears continuation only after the new session is confirmed', async () => {
+    // A send from a node goes from a fork standing at that node; the 202 makes it the new
+    // branch's entry, which then continues that branch normally.
+    it('a send from a node becomes the new branch only once the server names it', async () => {
       const chat = useChat()
       const id = seedFailedBackendConversation(
         chat.conversations,
@@ -2419,36 +2379,37 @@ describe('useChat', () => {
         anchor: 101,
         branch: true,
       })
+      admission.held = true
       const sending = chat.sendMessage('new branch')
-      const branch = chat.activeConversationId.value!
-      expect(branch).not.toBe(id)
-      expect(chat.messages.value[branch]!.map((m) => m.content)).toEqual(['原始问题', 'new branch'])
-      // The source entry shows its own branch again.
-      expect(useChatStore().continuationAnchors.has(id)).toBe(false)
-      expect(chat.displayMessages(id)?.map((m) => m.dbId)).toEqual([101, 102])
+      expect(chat.activeConversationId.value).toBe(id)
+      expect(chat.displayMessages(id)?.map((m) => m.content)).toEqual(['原始问题', 'new branch'])
+      // The node's view carries the send: the entry keeps its own branch underneath.
+      const view = useChatStore().viewOf(id)
+      expect(view?.messages.map((m) => m.content)).toEqual(['new branch'])
+      expect(chat.messages.value[id]?.map((m) => m.dbId)).toEqual([101, 102])
       const first = getPendingStream(0)
       expect(first.request).toMatchObject({
         threadId: 'tree_backend',
         sessionId: 'session_old',
         branchParentMessageId: 101,
       })
-      emitEvent(first, {
-        type: 'RUN_STARTED',
-        threadId: 'tree_backend',
-        sessionId: 'session_new',
-        runId: 'run-new',
-      })
+      accept(first, 'session_new')
       expect(chat.activeConversationId.value).toBe('session_new')
+      expect(chat.messages.value.session_new?.map((m) => m.content)).toEqual([
+        '原始问题',
+        'new branch',
+      ])
       first.callbacks.onDone?.()
       first.resolve()
       await sending
+      admission.held = false
       const next = chat.sendMessage('continue new session')
       expect(getPendingStream(1).request.sessionId).toBe('session_new')
       expect(getPendingStream(1).request.branchParentMessageId).toBeUndefined()
       getPendingStream(1).resolve()
       await next
     })
-    it('keeps the historical anchor when retrying a rejected local user message', async () => {
+    it('keeps the historical anchor when retrying a rejected fork', async () => {
       const chat = useChat()
       const id = seedFailedBackendConversation(
         chat.conversations,
@@ -2466,11 +2427,10 @@ describe('useChat', () => {
         new ApiClientError({ kind: 'http', message: 'rejected', status: 400, retryable: false })
       )
       await chat.sendMessage('new branch')
-      // The rejected start stays in the new branch's entry, which still branches at 101.
-      const branch = chat.activeConversationId.value!
-      const failed = chat.messages.value[branch]!.at(-1)!
-      expect(failed.role).toBe('assistant')
-      const retry = chat.regenerateMessage(branch, failed.id, {
+      // The rejected start stays in the fork, which still branches at 101.
+      const failed = chat.displayMessages(id)?.at(-1)
+      expect(failed?.role).toBe('assistant')
+      const retry = chat.regenerateMessage(id, failed?.id ?? '', {
         model: 'valid-model',
         mode: 'chat',
       })
@@ -2498,7 +2458,7 @@ describe('useChat', () => {
       })
       await chat.switchMessageBranch(id, 'session_leaf')
       expect(chat.activeConversationId.value).toBe('session_leaf')
-      expect(useChatStore().continuationAnchors.has(id)).toBe(false)
+      expect(useChatStore().viewOf(id)).toBeUndefined()
       expect(chat.displayMessages(id)?.map((m) => m.dbId)).toEqual([101, 102])
       const promise = chat.sendMessage('继续')
       expect(getPendingStream(0).request.branchParentMessageId).toBeUndefined()
@@ -2525,7 +2485,7 @@ describe('useChat', () => {
         chat.conversations.value.push({ id: 'other', title: 'o', updatedAt: 0, unreadCount: 0 })
         if (way === 'another entry') await chat.selectConversation('other')
         if (way === 'the list') chat.activeConversationId.value = null // as its route does
-        if (way === 'a new chat') chat.createConversation()
+        if (way === 'a new chat') openNewDraft()
         vi.mocked(fetchSessionMessages).mockResolvedValueOnce({
           instructions_hash: 'hash-own',
           messages: [
@@ -2535,7 +2495,7 @@ describe('useChat', () => {
         })
         await (way === 'the map' ? chat.switchMessageBranch(id, id) : chat.selectConversation(id))
         expect(chat.activeConversationId.value).toBe(id)
-        expect(store.continuationAnchors.has(id)).toBe(false)
+        expect(store.viewOf(id)).toBeUndefined()
         expect(chat.messages.value[id]?.map((m) => m.dbId)).toEqual([101, 102])
         expect(store.instructionsHashes[id]).toBe('hash-own')
       }
@@ -2550,6 +2510,7 @@ describe('useChat', () => {
       )
 
       const agentConfig = { system_prompt: '当前重试指令', tools: [], skills: [] }
+      admission.next = 'session_retry'
       const promise = regenerateMessage(conversationId, 'assistant-err', {
         model: 'gpt-x',
         mode: 'agent',
@@ -2557,9 +2518,10 @@ describe('useChat', () => {
         agentConfig,
       })
 
-      // 重新生成在新条目里进行：失败的 assistant 被一条 streaming 占位替代；原条目不变
+      // 重新生成在新枝里进行（202 一到就是它的条目）：失败的 assistant 被一条 streaming
+      // 占位替代；原条目不变
       const branch = activeConversationId.value!
-      expect(branch).not.toBe(conversationId)
+      expect(branch).toBe('session_retry')
       const list = messages.value[branch] || []
       expect(list.some((m) => m.id === 'assistant-err')).toBe(false)
       const assistant = list.filter((m) => m.role === 'assistant')
@@ -2580,13 +2542,7 @@ describe('useChat', () => {
         agent_config: agentConfig,
       })
 
-      emitEvent(stream, {
-        type: 'RUN_STARTED',
-        threadId: 'tree_backend',
-        sessionId: 'session_retry',
-        runId: 'run-r',
-      })
-      expect(activeConversationId.value).toBe('session_retry')
+      emitEvent(stream, { type: 'RUN_STARTED', threadId: 'tree_backend', runId: 'run-r' })
       emitEvent(stream, { type: 'RUN_FINISHED', threadId: conversationId, runId: 'run-r' })
       stream.callbacks.onDone?.()
       stream.resolve()
@@ -2671,37 +2627,6 @@ describe('useChat', () => {
       stream.callbacks.onDone?.()
       stream.resolve()
       await promise
-    })
-
-    it('本地会话：走完整重发（不带 regenerate 标志，重新追加 user 消息）', async () => {
-      const { createConversation, sendMessage, regenerateMessage, messages, activeConversationId } =
-        useChat()
-
-      createConversation()
-      const conversationId = activeConversationId.value as string
-
-      // 先发一条并让其失败
-      const sendPromise = sendMessage('本地问题')
-      const firstStream = getPendingStream(0)
-      firstStream.callbacks.onError?.('Load failed')
-      firstStream.resolve()
-      await sendPromise
-
-      const errMsg = (messages.value[conversationId] || []).find((m) => m.status === 'error')
-      expect(errMsg).toBeDefined()
-
-      // 重试 → 应再发起一次完整请求（无 regenerate 标志）
-      const retryPromise = regenerateMessage(conversationId, errMsg!.id, { model: 'gpt-x' })
-      expect(pendingStreams).toHaveLength(2)
-      const retryStream = getPendingStream(1)
-      expect(retryStream.request.regenerate).toBeFalsy()
-      // 完整重发会带上原始 user 文本
-      const userPart = retryStream.request.messages[0]?.content
-      expect(JSON.stringify(userPart)).toContain('本地问题')
-
-      retryStream.callbacks.onDone?.()
-      retryStream.resolve()
-      await retryPromise
     })
 
     it('上方没有 user 消息时不发起请求', async () => {
@@ -3273,6 +3198,8 @@ describe('useChat', () => {
 describe('entries streaming side by side', () => {
   beforeEach(() => {
     pendingStreams.splice(0, pendingStreams.length)
+    admission.held = false
+    admission.next = undefined
     setActivePinia(createPinia())
     sessionStorage.clear()
     vi.spyOn(console, 'error').mockImplementation(() => {})

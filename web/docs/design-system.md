@@ -24,6 +24,7 @@
 | 文字 | `ink` `ink-soft` `ink-2` `ink-3`、`tag`/`on-tag` | 见第 2 节 |
 | 主题色 | `accent-color` `accent-hover` `on-accent` `mark` `accent-ink` `accent-fill-1/2` | 可点、选中、焦点 |
 | 状态 | `lamp-*`、`ok` `run` `warn` `danger` 及其 `-ink` `on-*` `-soft` | 见下文 |
+| 装饰 | `--watermark` | 空首屏的水印，只用在这里：`ink` 加 6% 透明度。它是装饰，不是文字，所以第 2 节"中性 ink 不加 alpha"管不到它 |
 | shadcn 角色 | `background` `foreground` `card` `popover` `primary` `muted` `border` `ring` … | 兼容层 |
 
 shadcn 角色名是兼容层：它们由材质合成成不透明色，再输出成 HSL 三元组，所以 `hsl(var(--x) / a)` 仍然能用。新代码优先用上表前五组。尤其 `text-muted-foreground` 是旧写法（还剩 45 处，都在 `src/pages/` 下的演示和实验页），新代码一律用 `text-ink-2` 或 `text-ink-3`。
@@ -86,6 +87,7 @@ shadcn 角色名是兼容层：它们由材质合成成不透明色，再输出�
 | `text-lg` | 18/26 | 页标题：设置页的页头（`PageHeader`、设置列表顶栏的「设置」） |
 | `text-xl` | 20/28 | 展示字 |
 | `text-2xl` | 24/32 | 展示字 |
+| `text-display` | 32/40 到 44/52 | 空首屏的海报标题，只用在这里。字重 500 是这一档自带的（`--text-display--font-weight`），用的地方不再另写。字号随聊天窗宽度变化：390px 时 32，690px 时 44，中间线性，两头停住（`cqi`，相对 `.chat-window-core`）；行高始终是字号加 8 |
 
 **先定块的基准，再定块内三级。**
 - 基准 14：窗格、页面、设置、列表、底部 sheet。块内标题 16/500，内容 14/400 或 500，辅助 12/400。列表里的行名用 400，设置列表顶部的账户行也是；在列表里 500 只给块标题，和默认密度下会话列表的标题。

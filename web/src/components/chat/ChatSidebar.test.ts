@@ -323,6 +323,30 @@ describe('ChatSidebar windowed list', () => {
     expect(offsetOf(w, 'c3')).toBe(2 * ROW)
   })
 
+  // A spent draft's row gives way to its conversation's in the same update.
+  it('lets a draft row go at once, and offers it no swipe actions while listed', async () => {
+    const animate = vi.fn()
+    HTMLElement.prototype.animate = animate
+    const conversations = makeConversations(4)
+    const draft = {
+      id: 'draft-k',
+      draft: true,
+      title: 'New Chat',
+      updatedAt: Date.now(),
+      unreadCount: 0,
+    }
+    const w = await mountSidebar({ conversations: [draft, ...conversations] })
+    await row(w, 'draft-k').find('[role="button"]').trigger('contextmenu')
+    expect(row(w, 'draft-k').find('[role="button"]').attributes('aria-expanded')).not.toBe('true')
+    const entry = { id: 'b1', title: 'New Chat', updatedAt: Date.now(), unreadCount: 0 }
+    await w.setProps({ conversations: [entry, ...conversations] })
+    await nextTick()
+    await nextTick()
+    expect(ids(w)).not.toContain('draft-k')
+    expect(ids(w)[0]).toBe('b1')
+    expect(animate).not.toHaveBeenCalled()
+  })
+
   it('heads each day group below the pinned run with a rule that takes its own stride', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     // Saturday: the week began Monday 10-05.

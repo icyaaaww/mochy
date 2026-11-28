@@ -1680,122 +1680,25 @@ describe('createAgUiStreamHandler', () => {
   // -----------------------------------------------------------------------
   // 18. getConversationId changes mid-stream
   // -----------------------------------------------------------------------
-  describe('getConversationId changes mid-stream', () => {
-    it('events after ID switch are dropped when assistantMsgId is set and new conv has no list', () => {
-      const conversationId = { current: 'conv-A' }
-      const messagesMap: { value: Record<string, Message[]> } = { value: {} }
+  describe('a run whose rows move to another entry', () => {
+    // A draft's run moves to its branch when the server names it: the same rows,
+    // listed under the branch, are what the run goes on writing.
+    it('keeps writing the rows it started, now under the new id', () => {
+      const conversationId = { current: 'draft' }
+      const messagesMap: { value: Record<string, Message[]> } = { value: { draft: [] } }
       const { handler } = makeHandler({
         getConversationId: () => conversationId.current,
         messagesMap,
       })
-
-      // Start in conv-A — creates placeholder and sets assistantMsgId
       handler.handleEvent({ type: 'RUN_STARTED', threadId: 'thread-1' })
-      expect(getList(messagesMap, 'conv-A')).toHaveLength(1)
-
-      handler.handleEvent({
-        type: 'TEXT_MESSAGE_CONTENT',
-        messageId: 'm1',
-        delta: 'hello',
-      })
-
-      const msgA = findAssistant(messagesMap, 'conv-A')
-      expect(msgA?.content).toBe('hello')
-
-      // Switch conversation ID mid-stream — conv-B does not exist in the map
-      conversationId.current = 'conv-B'
-
-      // ensurePlaceholder is a no-op (assistantMsgId already set),
-      // findMsg looks in conv-B (undefined list) -> returns undefined,
-      // so the delta is silently dropped
-      handler.handleEvent({
-        type: 'TEXT_MESSAGE_CONTENT',
-        messageId: 'm2',
-        delta: ' world',
-      })
-
-      // Conv-B has no messages (list was never created)
-      expect(messagesMap.value['conv-B']).toBeUndefined()
-      // Conv-A message unchanged
-      expect(msgA?.content).toBe('hello')
-    })
-
-    it('events reach the new conversation when its list is pre-populated with a streaming msg', () => {
-      const conversationId = { current: 'conv-A' }
-      const messagesMap: { value: Record<string, Message[]> } = { value: {} }
-
-      const { handler } = makeHandler({
-        getConversationId: () => conversationId.current,
-        messagesMap,
-      })
-
-      // Start in conv-A
-      handler.handleEvent({ type: 'RUN_STARTED', threadId: 'thread-1' })
-      handler.handleEvent({
-        type: 'TEXT_MESSAGE_CONTENT',
-        messageId: 'm1',
-        delta: 'hello',
-      })
-
-      // Pre-create conv-B with a streaming assistant message (as the real
-      // useChat composable would do during ephemeral session upgrade)
-      const convBMsg: Message = {
-        id: 'b-msg',
-        conversationId: 'conv-B',
-        role: 'assistant',
-        content: '',
-        timestamp: Date.now(),
-        status: 'streaming',
-      }
-      messagesMap.value['conv-B'] = [convBMsg]
-
-      // Switch
-      conversationId.current = 'conv-B'
-
-      handler.handleEvent({
-        type: 'TEXT_MESSAGE_CONTENT',
-        messageId: 'b-msg',
-        delta: 'world',
-      })
-
-      // findMsg finds the streaming msg in conv-B
-      expect(convBMsg.content).toBe('world')
-      // Conv-A unchanged
-      expect(findAssistant(messagesMap, 'conv-A')?.content).toBe('hello')
-    })
-
-    it('TOOL_CALL_START uses the dynamic conversation ID for the new TC message', () => {
-      const conversationId = { current: 'conv-A' }
-      const messagesMap: { value: Record<string, Message[]> } = { value: {} }
-      // Pre-populate conv-B so the optional-chaining push on the TC message works
-      messagesMap.value['conv-B'] = []
-
-      const { handler } = makeHandler({
-        getConversationId: () => conversationId.current,
-        messagesMap,
-      })
-
-      // Start in conv-A — creates placeholder there
-      handler.handleEvent({ type: 'RUN_STARTED', threadId: 'thread-1' })
-      expect(getList(messagesMap, 'conv-A')).toHaveLength(1)
-
-      // Switch conversation ID
-      conversationId.current = 'conv-B'
-
-      // TOOL_CALL_START: findMsg looks in conv-B (empty), so msg is undefined,
-      // no splice/sent logic. Then it pushes the TC msg into conv-B.
-      handler.handleEvent({
-        type: 'TOOL_CALL_START',
-        toolCallId: 'tc-x',
-        toolCallName: 'fn',
-      })
-
-      // TC message created in conv-B
-      expect(getList(messagesMap, 'conv-B')).toHaveLength(1)
-      expect(getList(messagesMap, 'conv-B')[0]!.tool_calls![0]!.id).toBe('tc-x')
-
-      // Conv-A placeholder still intact (not found by findMsg since it looks in conv-B)
-      expect(getList(messagesMap, 'conv-A')).toHaveLength(1)
+      handler.handleEvent({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'hello' })
+      messagesMap.value.branch = messagesMap.value.draft!
+      delete messagesMap.value.draft
+      conversationId.current = 'branch'
+      handler.handleEvent({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' world' })
+      handler.handleEvent({ type: 'TOOL_CALL_START', toolCallId: 'tc-x', toolCallName: 'fn' })
+      expect(getList(messagesMap, 'branch').map((m) => m.content)).toEqual(['hello world', ''])
+      expect(getList(messagesMap, 'branch')[1]!.tool_calls![0]!.id).toBe('tc-x')
     })
   })
 

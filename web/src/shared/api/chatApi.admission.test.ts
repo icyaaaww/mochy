@@ -138,13 +138,20 @@ describe('run admission retries', () => {
       onEvent = vi.fn(),
       onDone = vi.fn(),
       onError = vi.fn()
+    // The retried POST is taken once: one acceptance, before the queued receipt.
+    const onAccepted = vi.fn(() => expect(onQueued).not.toHaveBeenCalled())
     const done = streamChatMessage(
       { ...operation(), continue: undefined, messages: [{ role: 'user', content: 'hello' }] },
-      { onQueued, onEvent, onDone, onError }
+      { onQueued, onEvent, onDone, onError, onAccepted }
     )
     await vi.advanceTimersByTimeAsync(1000)
     await done
     expect(post).toHaveBeenCalledTimes(2)
+    expect(onAccepted).toHaveBeenCalledExactlyOnceWith({
+      tree: 'tree-queued',
+      branch: 'session-queued',
+      queued: true,
+    })
     expect(JSON.stringify(post.mock.calls[0]?.[1])).toBe(JSON.stringify(post.mock.calls[1]?.[1]))
     expect(onQueued).toHaveBeenCalledExactlyOnceWith({
       threadId: 'tree-queued',

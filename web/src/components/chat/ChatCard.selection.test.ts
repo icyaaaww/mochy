@@ -9,6 +9,8 @@ import ChatCard from './ChatCard.vue'
 import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
 import { fetchAgents } from '@/features/agent/api/agentApi'
 import type { Message } from '@/features/chat/types'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
+import { useChatStore } from '@/features/chat/stores/chatStore'
 
 vi.mock('@/features/agent/api/agentApi', () => ({
   fetchAgents: vi.fn(async () => ({
@@ -75,7 +77,7 @@ function reply(fields: Partial<Message>): Message {
     ...fields,
   }
 }
-function mountCard(conversationId = 'local_1', messages: Message[] = []) {
+function mountCard(conversationId = 'tree_0', messages: Message[] = []) {
   return mount(AgentChatCard, {
     props: {
       messages,
@@ -145,8 +147,18 @@ describe('Agent chat configuration ownership', () => {
     expect(again.findComponent(ComposerResponder).props('activeId')).toBe('temporary')
     again.unmount()
   })
-  it('retains list round trips and first server ID assignment; carries edits to another conversation and destination', async () => {
-    const w = mountCard()
+  it('retains list round trips and a draft becoming its branch; carries edits to another conversation and destination', async () => {
+    const w = mount(AgentChatCard, {
+      props: { messages: [], conversationId: null, draftKey: 'draft-1' },
+      global: {
+        stubs: {
+          MessageBubble: true,
+          ModelAvatar: true,
+          AgentAvatar: true,
+          ChatInput: { template: '<div><slot name="toolbar" /></div>' },
+        },
+      },
+    })
     await flushPromises()
     const controls = w.findComponent(SessionPanel)
     controls.vm.$emit('update:modelValue', {
@@ -156,9 +168,14 @@ describe('Agent chat configuration ownership', () => {
     })
     await flushPromises()
     w.findComponent(ChatCard).vm.$emit('back')
-    await w.setProps({ conversationId: 'local_1' })
-    w.props('conversation')!.id = 'tree_1'
-    await w.setProps({ conversationId: 'tree_1' })
+    await w.setProps({ draftKey: 'draft-1' })
+    // The 202 names the draft's branch: the same session goes on there.
+    useDraftStore().adopt('draft-1', 'tree_1')
+    await w.setProps({
+      conversationId: 'tree_1',
+      draftKey: null,
+      conversation: { id: 'tree_1', title: 'New Chat', updatedAt: 0, unreadCount: 0 },
+    })
     expect(controls.props('modelValue').instruction).toBe('edited')
     await w.setProps({
       conversationId: 'tree_2',
@@ -284,6 +301,40 @@ describe('Agent chat configuration ownership', () => {
     })
     await flushPromises()
     expect(responder.props('activeId')).toBe('reviewer')
+    w.unmount()
+  })
+  // At the 202 a held send goes on as its branch: a choice made meanwhile is kept, and the
+  // branch's history does not restore over it.
+  it.each([
+    ['a view over the conversation', 'tree_0', null],
+    ['a new conversation’s draft', null, 'draft-1'],
+  ])('keeps the session when %s becomes its branch at the 202', async (_, from, draftKey) => {
+    const store = useChatStore()
+    const drafts = useDraftStore()
+    const w = mountCard()
+    await w.setProps({
+      conversationId: from,
+      draftKey,
+      ...(draftKey && { conversation: undefined }),
+    })
+    const held = draftKey
+      ? drafts.create(draftKey)
+      : store.showView({ sourceId: 'tree_0', path: [], messages: [] })
+    await flushPromises()
+    const responder = w.findComponent(ComposerResponder)
+    responder.vm.$emit('mode-change', 'chat')
+    await flushPromises()
+    held.branch = 'branch_1'
+    if (draftKey) drafts.adopt(draftKey, 'branch_1')
+    else store.leaveView()
+    await w.setProps({
+      conversationId: 'branch_1',
+      draftKey: null,
+      conversation: { id: 'branch_1', title: 'Test', updatedAt: 0, unreadCount: 0 },
+      messages: [reply({ conversationId: 'branch_1', mode: 'agent', agent: 'reviewer' })],
+    })
+    await flushPromises()
+    expect(responder.props()).toMatchObject({ mode: 'chat', activeId: 'temporary' })
     w.unmount()
   })
   it('a send settles the session before any history can restore it', async () => {

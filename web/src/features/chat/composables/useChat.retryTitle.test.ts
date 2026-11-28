@@ -3,6 +3,7 @@ import { effectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from './useChat'
 import { useChatStore } from '../stores/chatStore'
+import { useDraftStore } from '../stores/draftStore'
 import { conversationTitle } from '../utils/conversationPreview'
 import { fetchSessionMessages, streamChatMessage } from '../api/chatApi'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
@@ -60,9 +61,13 @@ it.each(['原始问题', ''])('首轮失败后重试保留会话名称（标题 
   )
   const name = conversationTitle(source)
   const retry = chat.regenerateMessage(source.id, 'failed', { model: 'model-a' })
-  const opened = chat.conversations.value.find((c) => c.id === chat.activeConversationId.value)!
+  const drafts = useDraftStore()
   try {
-    expect(conversationTitle(opened)).toBe(name)
+    // Until the server names its branch the retry shows over its source: no row of its own.
+    expect(chat.activeConversationId.value).toBe(source.id)
+    expect(useChatStore().viewOf(source.id)).toBeDefined()
+    expect(drafts.rows).toEqual([])
+    // The feed lists the new branch before its 202 does.
     useChatStore().applyActivities({
       tree: {
         version: 1,
@@ -81,12 +86,11 @@ it.each(['原始问题', ''])('首轮失败后重试保留会话名称（标题 
         ],
       },
     })
-    callbacks.onEvent?.({
-      type: 'RUN_STARTED',
-      threadId: 'tree',
-      sessionId: 'retry',
-      runId: 'retry-run',
-    })
+    callbacks.onAccepted?.({ tree: 'tree', branch: 'retry', queued: false })
+    const opened = chat.conversations.value.find((c) => c.id === 'retry')!
+    expect(chat.activeConversationId.value).toBe('retry')
+    expect(conversationTitle(opened)).toBe(name)
+    callbacks.onEvent?.({ type: 'RUN_STARTED', threadId: 'tree', runId: 'retry-run' })
     expect(conversationTitle(opened)).toBe(name)
     callbacks.onEvent?.({ type: 'RUN_ERROR', message: '服务暂时不可用' })
     finish()

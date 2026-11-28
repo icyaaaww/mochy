@@ -25,7 +25,6 @@ vi.mock('@/features/chat/composables/useChat', () => ({
     displayMessages: () => undefined,
     activeConversationId,
     sendMessage: vi.fn(),
-    createConversation: vi.fn(),
     selectConversation,
     loadSessions,
     syncActiveActivity: vi.fn().mockResolvedValue(false),
@@ -33,7 +32,7 @@ vi.mock('@/features/chat/composables/useChat', () => ({
     stopStreaming: vi.fn(),
   }),
   // useChatShell imports this helper from the same module; keep the real logic.
-  isEphemeralConversationId: (id: string) => id.startsWith('local_') || id === 'capability-demo',
+  isEphemeralConversationId: (id: string) => id === 'capability-demo',
 }))
 
 import { useChatShell } from '@/features/chat/composables/useChatShell'
@@ -80,11 +79,14 @@ describe('useChatShell — open conversation', () => {
     expect(readAppStorage('lastConversationId')).toBe('session-123')
   })
 
-  it('does not persist local draft or demo conversations', async () => {
+  it('does not persist a draft (no conversation is active) or the demo', async () => {
     mountShell()
     await flushPromises()
 
-    activeConversationId.value = 'local_1700000000'
+    activeConversationId.value = 'session-123'
+    await nextTick()
+    // A draft opening clears the active conversation.
+    activeConversationId.value = null
     await nextTick()
     expect(readAppStorage('lastConversationId')).toBeNull()
 

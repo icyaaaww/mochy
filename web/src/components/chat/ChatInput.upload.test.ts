@@ -5,6 +5,7 @@ import ChatNotice from './ChatNotice.vue'
 import type { UploadOptions } from '@/shared/api/fileUploadApi'
 import type { UploadResult } from '@/shared/composables/useFileUpload'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
 
 const { upload } = vi.hoisted(() => ({ upload: vi.fn() }))
 vi.mock('@/shared/composables/useFileUpload', () => ({ uploadFileToS3: upload }))
@@ -20,7 +21,7 @@ let wrapper: ReturnType<typeof mount<typeof ChatInput>> | undefined
 const image = (name = 'photo.jpg', size = 16, type = 'image/jpeg') =>
   new File([new Uint8Array(size)], name, { type, lastModified: 123 })
 const setup = () =>
-  (wrapper = mount(ChatInput, { props: { conversationId: 'upload', showUploadButton: true } }))
+  (wrapper = mount(ChatInput, { props: { composerKey: 'upload', showUploadButton: true } }))
 
 beforeEach(() => {
   attempts = []
@@ -170,7 +171,7 @@ describe('image upload feedback', () => {
 
   it('keeps composer order when uploads finish in reverse order, including an edited image', async () => {
     const w = setup()
-    await w.setProps({ conversationId: undefined, editing: true })
+    await w.setProps({ composerKey: undefined, editing: true })
     w.vm.setText('', [
       { mimeType: 'image/png', data: '', s3Key: 'existing-first', url: 'blob:existing' },
     ])
@@ -196,7 +197,7 @@ describe('image upload feedback', () => {
 
   it('reads and uploads URL-only history before confirming edits, keeping the original bytes', async () => {
     const w = setup()
-    await w.setProps({ conversationId: undefined, editing: true })
+    await w.setProps({ composerKey: undefined, editing: true })
     const original = new Uint8Array([1, 2, 3, 4])
     const fetchOriginal = vi
       .fn()
@@ -227,7 +228,7 @@ describe('image upload feedback', () => {
 
   it('retains URL-only history when reading fails and retries before uploading', async () => {
     const w = setup()
-    await w.setProps({ conversationId: undefined, editing: true })
+    await w.setProps({ composerKey: undefined, editing: true })
     const fetchOriginal = vi
       .fn()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
@@ -296,7 +297,7 @@ describe('image upload feedback', () => {
   it('cancels an upload on conversation change and ignores its late response', async () => {
     const w = setup()
     await w.vm.addImageFiles([image()])
-    await w.setProps({ conversationId: 'other' })
+    await w.setProps({ composerKey: 'other' })
     expect(attempts[0]!.options.signal?.aborted).toBe(true)
     attempts[0]!.options.onProgress?.(100)
     await flushPromises()
@@ -354,8 +355,8 @@ describe('image upload feedback', () => {
     await w.vm.addImageFiles([file])
     attempts[0]!.reject(new Error('storage unavailable'))
     await flushPromises()
-    await w.setProps({ conversationId: 'other' })
-    await w.setProps({ conversationId: 'upload' })
+    await w.setProps({ composerKey: 'other' })
+    await w.setProps({ composerKey: 'upload' })
     expect(w.getComponent(ChatNotice).text()).toBe('photo.jpg：storage unavailable')
     expect(w.get<HTMLButtonElement>('[aria-label="发送消息"]').element.disabled).toBe(true)
     w.unmount()
@@ -377,5 +378,40 @@ describe('image upload feedback', () => {
     expect(w.getComponent(ChatNotice).text()).toBe('原始图片不可用，请重新选择')
     expect(w.get<HTMLButtonElement>('[aria-label="发送消息"]').element.disabled).toBe(true)
     expect(w.find('button.underline').exists()).toBe(false)
+  })
+})
+
+// A new conversation's draft becomes the branch its first message opened while its composer
+// is on screen: the same composer goes on, keeping the text, the images and an upload in
+// flight, kept under the branch's key alone.
+describe('a draft becoming its branch', () => {
+  it('keeps the composer going, an upload in flight included, under the branch alone', async () => {
+    const w = (wrapper = mount(ChatInput, {
+      props: { composerKey: 'draft-key', showUploadButton: true },
+    }))
+    const store = useChatStore()
+    const drafts = useDraftStore()
+    drafts.create('draft-key')
+    await w.get('textarea').setValue('typed while it was sent')
+    await w.vm.addImageFiles([image('photo.jpg')])
+    const [attempt] = attempts
+    store.moveComposer('draft-key', 'branch-1')
+    drafts.adopt('draft-key', 'branch-1')
+    await w.setProps({ composerKey: 'branch-1' })
+    expect(attempt?.options.signal?.aborted).toBe(false)
+    expect(w.findComponent(ChatNotice).exists()).toBe(false)
+    attempt?.resolve({ s3Key: 'images/photo.jpg', method: 'direct' })
+    await flushPromises()
+    expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('typed while it was sent')
+    expect(store.drafts).toEqual({ 'branch-1': 'typed while it was sent' })
+    expect(store.composerImageDrafts.get('branch-1')).toMatchObject([
+      { name: 'photo.jpg', s3Key: 'images/photo.jpg' },
+    ])
+    expect(store.composerImageDrafts.has('draft-key')).toBe(false)
+    await w.get('[aria-label="发送消息"]').trigger('click')
+    expect(w.emitted('send')?.[0]?.[0]).toMatchObject({
+      text: 'typed while it was sent',
+      attachments: [{ s3Key: 'images/photo.jpg' }],
+    })
   })
 })

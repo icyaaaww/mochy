@@ -1,20 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createRouter, createMemoryHistory, type Router } from 'vue-router'
+import { createRouter, createMemoryHistory, type RouteLocationRaw, type Router } from 'vue-router'
 import { legacySettingsRedirect, useDestinationNav } from './useDestinationNav'
 
 // Mount a throwaway component that exposes the composable's API, driven by a real
 // router so the route-name / query reads and router.push calls are exercised end
 // to end (not mocked away).
 function setup() {
-  const activeConversationId = ref<string | null>(null)
+  // Where what is open under the overlay lives (useConversationRoute's shownLocation).
+  const underneath = ref<RouteLocationRaw>({ name: 'chat' })
   const Noop = { render: () => h('div') }
   const router: Router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/chat', name: 'chat', component: Noop },
       { path: '/chat/c/:id', name: 'conversation', component: Noop },
+      { path: '/chat/draft/:key', name: 'draft', component: Noop },
       {
         path: '/chat/settings/:section?/:sub*',
         name: 'settings',
@@ -27,12 +29,12 @@ function setup() {
   let api!: ReturnType<typeof useDestinationNav>
   const Host = defineComponent({
     setup() {
-      api = useDestinationNav(activeConversationId)
+      api = useDestinationNav(underneath)
       return () => h('div')
     },
   })
 
-  return { activeConversationId, router, Host, getApi: () => api }
+  return { underneath, router, Host, getApi: () => api }
 }
 
 async function mountAt(s: ReturnType<typeof setup>, path: string) {
@@ -137,25 +139,19 @@ describe('useDestinationNav', () => {
     expect(s.router.currentRoute.value.params.sub).toEqual(['a1'])
   })
 
-  // leaveDestination returns to the conversation underneath the overlay when one
-  // is open (the overlay was pushed on top of a live chat), not always the list.
-  it('leaveDestination returns to the open conversation when one is active', async () => {
+  // leaveDestination returns to what is open underneath the overlay (it was pushed on
+  // top of a live chat), not always the list.
+  it.each([
+    ['a conversation', { name: 'conversation', params: { id: 'conv-7' } }, '/chat/c/conv-7'],
+    ['a draft', { name: 'draft', params: { key: 'draft-1' } }, '/chat/draft/draft-1'],
+    ['nothing (the list)', { name: 'chat' }, '/chat'],
+  ])('leaveDestination returns to where what is open underneath lives: %s', async (_, at, path) => {
     const s = setup()
-    s.activeConversationId.value = 'conv-7'
+    s.underneath.value = at
     await mountAt(s, '/chat/settings')
 
     s.getApi().leaveDestination()
     await flushPromises()
-    expect(s.router.currentRoute.value.name).toBe('conversation')
-    expect(s.router.currentRoute.value.params.id).toBe('conv-7')
-  })
-
-  it('leaveDestination falls back to the list when no conversation is open', async () => {
-    const s = setup()
-    await mountAt(s, '/chat/settings')
-
-    s.getApi().leaveDestination()
-    await flushPromises()
-    expect(s.router.currentRoute.value.name).toBe('chat')
+    expect(s.router.currentRoute.value.fullPath).toBe(path)
   })
 })

@@ -46,11 +46,14 @@ import ChatInput from './ChatInput.vue'
 import ChatNotice from './ChatNotice.vue'
 import QueuedTurns from './QueuedTurns.vue'
 import DraftRouteHint from './DraftRouteHint.vue'
+import EmptyGreeting from './emptyScreen/EmptyGreeting.vue'
+import EmptyWatermark from './emptyScreen/EmptyWatermark.vue'
 import type { NextRoute } from '@/features/provider'
 import { useDraftHandoff, useQueuedHandoff } from './useQueuedHandoff'
 import RunActivity from './RunActivity.vue'
 import { revealCompactionDivider } from './compactionDividerMotion'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { goesOnAs, heldOn, shownOn, type Shown } from '@/features/chat/shownKey'
 import { conversationDisplayMessages } from '@/features/chat/utils/conversationDisplayMessages'
 import { turnBranches } from '@/features/chat/utils/turnBranches'
 import ModelAvatar from './ModelAvatar.vue'
@@ -99,6 +102,8 @@ const props = defineProps<{
   pendingAvatars?: AvatarItem[]
   interactionBlocked?: boolean
   conversationId?: string | null
+  // A new conversation's draft shown instead, its composer under its key; it has no title.
+  draftKey?: string | null
   sessionId?: string
   fullBleed?: boolean
   // Target immersive (mobile) state. Unlike fullBleed it is NOT held during the
@@ -129,21 +134,30 @@ const emit = defineEmits<{
 
 const scrollAreaRef = ref<HTMLDivElement | null>(null)
 const contentRef = ref<HTMLDivElement | null>(null)
+// A send held until its 202 (a draft's, the view's a send went from) has its own bar.
+const held = computed(() => heldOn(props.draftKey ?? props.conversationId))
+// What the card shows, the draft or the entry and the view over it, as the scope every
+// view-scoped state below keys on: a switch is a new scope; what goes on as the same
+// screen (`goesOnAs`) keeps it.
+const shown = computed<{ of: Shown; scope: number }>((previous) => {
+  const of = shownOn(props.draftKey ?? props.conversationId)
+  if (!previous) return { of, scope: 0 }
+  if (previous.of === of) return previous
+  return { of, scope: goesOnAs(previous.of, of) ? previous.scope : previous.scope + 1 }
+})
+const scope = computed(() => `shown:${shown.value.scope}`)
 // Folds a reader opened survive their row unmounting; scoped to one conversation.
 const retainedState = provideRetainedStateStore()
-watch(
-  () => props.conversationId,
-  () => {
-    retainedState.clear()
-    heldOffset.reset()
-  }
-)
+watch(scope, () => {
+  retainedState.clear()
+  heldOffset.reset()
+})
 
 // Track source objects: streaming may replace a temporary ID before the first paint.
 const newMessages = ref<Map<Message, 'live' | 'batch' | 'pill' | 'draft'>>(new Map())
 const isInitialLoad = ref(true)
-// 追踪上一次的对话 ID，用于区分切换对话和新消息
-const previousConversationId = ref<string | null>(props.conversationId ?? null)
+// 追踪上一次显示的内容，用于区分切换和新消息
+const previousScope = ref(scope.value)
 
 // 黏底状态机：阈值在移动端放宽，与 ChatLayout 的 isMobile 断点一致；用直接 media
 // query 而非 fullBleed，避免 sidebar 滑出动画期间阈值抖动。
@@ -155,13 +169,14 @@ const isGenerating = computed(() => props.isRunning === true || props.isStreamin
 const chatStore = useChatStore()
 // Rows name their model by key (live) or catalog id (history).
 const { resolveModelKey: keyOf } = useModelCatalogStore()
-const runTiming = computed(() =>
-  props.conversationId ? (chatStore.runTiming(props.conversationId) ?? null) : null
+// The entry whose own run, queue and tasks show here: none while a held send shows instead.
+const shownEntry = computed(() => (held.value ? null : (props.conversationId ?? null)))
+const runTiming = computed(
+  () => (held.value ? held.value.timing : chatStore.runTiming(props.conversationId ?? null)) ?? null
 )
-const retryHintMessage = computed(() => {
-  if (!isGenerating.value) return undefined
-  return [...props.messages].reverse().find((message) => message.retryHint)
-})
+const retryHintMessage = computed(() =>
+  isGenerating.value ? props.messages.findLast((message) => message.retryHint) : undefined
+)
 const retryHint = computed(() => retryHintMessage.value?.retryHint ?? '')
 // The last message on the branch, which a continue goes on from.
 const branchTail = computed(() => props.messages.findLast((message) => !message.hidden))
@@ -257,7 +272,7 @@ const messageRenderKeys = computed(() => {
   return keys
 })
 const activity = computed(() =>
-  props.conversationId ? chatStore.activities[props.conversationId] : undefined
+  shownEntry.value ? chatStore.activities[shownEntry.value] : undefined
 )
 const sessionId = computed(
   () => props.sessionId ?? [...props.messages].reverse().find((m) => m.sessionId)?.sessionId
@@ -268,21 +283,17 @@ const lastRunStatus = computed(() => {
   if (!run || isGenerating.value || run.session_id !== sessionId.value) return undefined
   return run.status
 })
-const terminalNotice = computed(
-  () =>
-    (
-      ({
-        failed: '本轮运行失败',
-        cancelled: '本轮已停止',
-        interrupted: '本轮运行已中断',
-      }) as Record<string, string>
-    )[lastRunStatus.value ?? ''] ?? ''
-)
+const terminalNotices: Record<string, string> = {
+  failed: '本轮运行失败',
+  cancelled: '本轮已停止',
+  interrupted: '本轮运行已中断',
+}
+const terminalNotice = computed(() => terminalNotices[lastRunStatus.value ?? ''] ?? '')
 // Runs are unique per conversation tree, so a run on another branch counts too.
 const runActive = computed(() => isGenerating.value || activity.value?.running === true)
 provideRunActive(runActive)
 // The branch on screen did not end normally and nothing runs: offer to continue it.
-// An unconfirmed branch view (pending anchor) is not the session a request would use.
+// A view over the entry (a map node, an edit, a retry) is not the session a request would use.
 const canContinue = computed(
   () =>
     !runActive.value &&
@@ -290,7 +301,7 @@ const canContinue = computed(
     !props.historyLoading &&
     !!sessionId.value &&
     !!props.conversationId &&
-    !chatStore.continuationAnchors.has(props.conversationId) &&
+    !chatStore.showsView(props.conversationId) &&
     canContinueBranch(props.messages)
 )
 
@@ -298,7 +309,7 @@ const canContinue = computed(
 // tail queues. History and a conversation switch show as they are; a round
 // replay is held until its backlog is in, then shows as one batch; a stop or
 // failure snaps everything to its latest state.
-const replayHeld = computed(() => chatStore.isReplayHeld(props.conversationId ?? null))
+const replayHeld = computed(() => chatStore.isReplayHeld(shownEntry.value))
 const stopRequested = ref(false)
 watch(
   () => props.isStreaming === true,
@@ -312,12 +323,8 @@ const handleStop = () => {
   emit('stop')
 }
 // Steps first seen before the post-render sync of a switch are that conversation's history.
-const sequenceScope = ref(props.conversationId ?? null)
-watch(
-  () => props.conversationId ?? null,
-  (id) => (sequenceScope.value = id),
-  { flush: 'post' }
-)
+const sequenceScope = ref(scope.value)
+watch(scope, (now) => (sequenceScope.value = now), { flush: 'post' })
 // Stopped / failed: everything jumps to its latest state.
 const sequenceSnap = computed(
   () =>
@@ -350,10 +357,7 @@ const sequence = provideDisplaySequence({
   renderKey: (message) => messageRenderKeys.value.get(message.id),
   live: computed(() => props.isStreaming === true),
   baseline: computed(
-    () =>
-      !!props.historyLoading ||
-      isInitialLoad.value ||
-      sequenceScope.value !== (props.conversationId ?? null)
+    () => !!props.historyLoading || isInitialLoad.value || sequenceScope.value !== scope.value
   ),
   snap: sequenceSnap,
   hold: replayHeld,
@@ -444,9 +448,9 @@ let previousLength = 0
 let wasHydratingHistory = !!props.historyLoading
 
 watch(
-  // 复合信号：会话 id（切换会话）+ 条数（push 追加）。两者任一变化都触发。
-  () => [props.conversationId, props.messages.length, props.historyLoading] as const,
-  ([currentConversationId]) => {
+  // 复合信号：显示的内容（切换）+ 条数（push 追加）。两者任一变化都触发。
+  () => [scope.value, props.messages.length, props.historyLoading] as const,
+  ([currentScope]) => {
     const newLen = props.messages.length
     const oldLen = previousLength
     previousLength = newLen
@@ -460,11 +464,8 @@ watch(
       awaitingEntry.clear()
       liveSources.clear()
       stallPill.release()
-      const entering =
-        isInitialLoad.value ||
-        oldLen === 0 ||
-        previousConversationId.value !== (currentConversationId ?? null)
-      previousConversationId.value = currentConversationId ?? null
+      const entering = isInitialLoad.value || oldLen === 0 || previousScope.value !== currentScope
+      previousScope.value = currentScope
       if (entering) {
         cancelSmooth()
         nextTick(() => forceToBottom())
@@ -472,9 +473,9 @@ watch(
       return
     }
 
-    // 检测是否切换了对话
-    const isSwitchingConversation = (currentConversationId ?? null) !== previousConversationId.value
-    previousConversationId.value = currentConversationId ?? null
+    // 检测是否切换了显示的内容
+    const isSwitchingConversation = currentScope !== previousScope.value
+    previousScope.value = currentScope
 
     // 如果是切换对话，不触发动画
     if (isSwitchingConversation) {
@@ -559,16 +560,15 @@ const holdEditingInput = (messageId: string, composer: ChatInputExpose | null) =
 }
 
 const startEdit = (messageId: string) => {
-  if (props.messages.some((m) => m.id === messageId && m.role === 'user')) {
+  if (props.messages.some((m) => m.id === messageId && m.role === 'user'))
     editingMessageId.value = messageId
-  }
 }
 
 const cancelEdit = () => {
   editingMessageId.value = null
 }
 
-watch(() => props.conversationId, cancelEdit)
+watch(scope, cancelEdit)
 
 const confirmEdit = (payload: { text: string; attachments?: ImageAttachment[] }) => {
   const messageId = editingMessageId.value
@@ -664,9 +664,7 @@ const handleCardDragLeave = (event: DragEvent) => {
   if (!event.currentTarget) return
   const currentTarget = event.currentTarget as HTMLElement
   const relatedTarget = event.relatedTarget as Node | null
-  if (!relatedTarget || !currentTarget.contains(relatedTarget)) {
-    isDragOverCard.value = false
-  }
+  if (!relatedTarget || !currentTarget.contains(relatedTarget)) isDragOverCard.value = false
 }
 
 const handleCardDrop = async (event: DragEvent) => {
@@ -724,7 +722,7 @@ const beforeDraftOpens = () => {
 }
 // A delivered queued turn moves up from its placeholder instead of entering fresh.
 const queuedInputs = computed(() =>
-  props.conversationId ? chatStore.shownQueuedInputs(props.conversationId) : []
+  shownEntry.value ? chatStore.shownQueuedInputs(shownEntry.value) : []
 )
 const queuedHandoff = useQueuedHandoff(contentRef, queuedInputs)
 // The handoff measures the bubble before the re-pin moves the content under it.
@@ -1044,7 +1042,9 @@ watch(
 const backgroundTasks =
   inject(backgroundTasksKey, undefined) ?? useBackgroundTasks(toRef(props, 'conversationId'))
 // A running background task takes the notice over the run's terminal status.
-const backgroundNotice = computed(() => !isGenerating.value && backgroundTasks.running.value)
+const backgroundNotice = computed(
+  () => !isGenerating.value && !!shownEntry.value && backgroundTasks.running.value
+)
 const runNotice = computed(() =>
   backgroundNotice.value ? '后台任务仍在运行' : terminalNotice.value
 )
@@ -1266,11 +1266,7 @@ const toggleShareRetries = () => {
 
 const toggleShareMessage = (messageId: string) => {
   const next = new Set(shareSelectedIds.value)
-  if (next.has(messageId)) {
-    next.delete(messageId)
-  } else {
-    next.add(messageId)
-  }
+  if (!next.delete(messageId)) next.add(messageId)
   shareSelectedIds.value = next
   resetShareStatus()
 }
@@ -1415,10 +1411,7 @@ const messageMenuEnabled = () => !showSharePreview.value && !props.interactionBl
 const hasHoverPointer = useMediaQuery('(hover: hover) and (pointer: fine)')
 const openMessageMenu = (request: MessageMenuRequest) => (messageMenu.value = request)
 useMessageMenuTrigger(scrollAreaRef, messageMenuEnabled, openMessageMenu)
-watch(
-  () => [props.conversationId, showSharePreview.value, props.interactionBlocked],
-  closeMessageMenu
-)
+watch(() => [scope.value, showSharePreview.value, props.interactionBlocked], closeMessageMenu)
 
 const menuIndex = computed(() => {
   const id = messageMenu.value?.messageId
@@ -1516,6 +1509,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
               <Menu class="w-5 h-5" />
             </button>
             <div
+              v-if="!draftKey"
               data-header-title
               class="header-chip flex items-center gap-1.5 min-w-0 h-9 pl-1 pr-3 rounded-full"
             >
@@ -1571,6 +1565,11 @@ const chooseMenuAction = (action: MessageMenuAction) => {
         <!-- Scroll viewport + back-to-bottom button share a positioning context so
            the button anchors to the viewport's bottom edge. -->
         <div ref="scrollViewportRef" class="relative flex-1 min-h-0 flex flex-col">
+          <Transition name="chat-empty">
+            <EmptyWatermark v-if="messages.length === 0 && !historyLoading">
+              <slot name="empty-watermark" />
+            </EmptyWatermark>
+          </Transition>
           <!-- Messages Area — the header and composer both float over it. Padding
              clears them; the same 24px fade dissolves messages at both edges. -->
           <div
@@ -1604,17 +1603,9 @@ const chooseMenuAction = (action: MessageMenuAction) => {
               />
             </div>
             <Transition name="chat-empty">
-              <div
-                v-if="messages.length === 0 && !historyLoading"
-                class="chat-empty-overlay text-ink-2"
-              >
-                <div class="flex flex-col items-center opacity-50">
-                  <slot name="empty-state">
-                    <p>还没有消息</p>
-                    <p class="text-sm">输入第一条消息开始</p>
-                  </slot>
-                </div>
-              </div>
+              <EmptyGreeting v-if="messages.length === 0 && !historyLoading">
+                <slot name="empty-state" />
+              </EmptyGreeting>
             </Transition>
 
             <!-- Single content wrapper: ResizeObserver tracks its height to re-pin
@@ -1748,14 +1739,14 @@ const chooseMenuAction = (action: MessageMenuAction) => {
               </EnterGroup>
               <!-- Queued turns rest below everything that is still arriving. -->
               <QueuedTurns
-                v-if="conversationId && !showSharePreview"
-                :conversation-id="conversationId"
+                v-if="shownEntry && !showSharePreview"
+                :conversation-id="shownEntry"
                 :delivered="(inboxId) => messages.some((message) => message.inboxId === inboxId)"
               />
               <!-- Where the next bubble lands: the channel it goes through. -->
               <DraftRouteHint
                 v-if="!showSharePreview"
-                :key="conversationId ?? undefined"
+                :key="scope"
                 ref="draftRouteRef"
                 :route="route"
                 :checking="routeChecking"
@@ -1876,7 +1867,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
             <ContextFootnote :usage="conversationUsage" />
             <RunActivity
               class="min-w-0 flex-1"
-              :conversation-id="conversationId"
+              :scope="scope"
               :timing="runTiming"
               :retry-hint="retryHint"
               :hidden="interactionBlocked || historyLoading"
@@ -1897,7 +1888,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
             :send-disabled="sendDisabled"
             :show-upload-button="false"
             :enable-drop-zone="false"
-            :conversation-id="conversationId"
+            :composer-key="draftKey ?? conversationId"
             :can-continue="canContinue"
             @send="handleSend"
             @stop="handleStop"
@@ -2076,7 +2067,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
     transition: none;
   }
 }
-/* Centered between the header and the dock, as the scroll area's padding sets them. */
+/* The history spinner, centred between the header and the dock as the scroll area pads them. */
 .chat-empty-overlay {
   --dock-height: inherit;
   position: absolute;

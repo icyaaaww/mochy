@@ -41,7 +41,8 @@
    * The title that names a whole surface (a popover, dialog, sheet, drawer, panel or pane) is
    * one role whatever the base: 16/24/500. It sits apart from the body, so it does not shrink
    * with it. The settings header (the list's 设置 and every settings page) is the one page
-   * title: 18/26/500. Display figures (20, 24) are their own role.
+   * title: 18/26/500. Display figures (20, 24) are their own role. The empty screen's poster
+   * title has a tier of its own, text-display (32-44/500), and nothing else uses it.
    * Content labels say who, when and which conversation: sender and model names, times,
    * the chat header and the share export header. They sit beside the content, so they are
    * never larger than its 14 body. To separate two labels, step the quieter one back
@@ -69,6 +70,11 @@
   --text-xl--line-height: 1.75rem;
   --text-2xl: 1.5rem; /* display 24/32 */
   --text-2xl--line-height: 2rem;
+  /* poster 32/40 to 44/52, linear from a 390px to a 690px chat window. Unregistered, so cqi
+     resolves where the class is used, against .chat-window-core's inline size. */
+  --text-display: clamp(2rem, 1.025rem + 4cqi, 2.75rem);
+  --text-display--line-height: calc(var(--text-display) + 0.5rem);
+  --text-display--font-weight: 500;
   --text-code: 0.8125rem; /* code 13/20: a mono identifier set beside 14px body,
                              one optical step down so both read the same size */
   --text-code--line-height: 1.25rem;

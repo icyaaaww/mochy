@@ -52,13 +52,19 @@
 
 ## 3. 编辑、重试、Fork
 
-### 编辑、重试、从历史节点发送，都开一个新的本地条目
+### 编辑、重试、从历史节点发送或继续，都在原会话里发生，202 才建出新分支
 
-新条目 id 是 `local_<时间>`，先显示它延续的那段路径，并用这段路径初始化消息预览；原会话还没有标题时，重试仍能用预览显示名称。新条目记下开枝点（`mapAnchors`）。等服务端的 `RUN_STARTED` 给出真分支再升级。原条目保持自己的路径，它若在跑也照跑。
+这些操作不经过草稿，也不先插一行 `local_` 分支。气泡先显示在当前视图上：原会话仍是打开的会话（`activeConversationId` 就是它），地址仍是 `/chat/c/<原 id>`，标题栏、列表高亮、会话面板和输入框都是原会话自己的；内容区在原会话的消息上盖一层视图（`EntryView`）：先是它延续的那段路径（地图上选中的节点之前的路径，或编辑、重试的那条消息之前的原会话消息），从它发出的那一轮接在后面。一个打开的会话同时只有一层视图，地图上选中的节点就是这一层，这时它只有路径；编辑、重试、从节点发送或继续都把这一轮写进这层视图，对视图路径上的消息编辑、重试，则在同一分支的那条消息处换上一层新的。视图记下延续的分支和开枝点，以及这一轮的请求和计时行；树是原会话的那棵，发送那一刻才读（选中节点之后才读到的树也用得上）；202 之前它不进列表，也不压自己的历史。原会话自己的消息不动，它若在跑也照跑。从视图发出过一轮之后，停止按钮和计时行只管视图这一轮，原会话自己的运行不在屏上：原会话上一轮的结局（本轮已停止、运行失败、已中断）、它的后台任务提示、它排队的消息和收件箱错误、已读与新气泡计数都不出现，视图走了才回来。地图节点上还没发出过东西时，节点视图没有自己的运行，这些都是原会话自己的，原会话在跑也照常能停。视图显示时不给"继续"：视图这一轮还没有落库，节点也不是请求会用的那条分支。
 
-- 为什么：同一节点可以并发起多个 run，各自成枝；开枝点必须在请求被拒、启动前被停止之后仍然有效，下次发送还从同一点分出。
-- 代码：`useChat.ts` 的 `openBranch`、`runTarget`、`regenerateMessage`、`editMessage`
-- 测试：`useChat.test.ts`「retains the selected branch after a rejected request before RUN_STARTED」「a branch entry stopped before its run starts still branches at its node」；`useChat.retryTitle.test.ts`「首轮失败后重试保留会话名称」
+服务端的 202 一给出新分支 id，就用真 id 建出这个条目：这时才出现列表行（标题、头像取自原会话，原会话还没有标题时用预览显示名称；推送流先列出了这条分支的，用那一行），流和运行状态从一开始就挂在真 id 上，计时行就是视图那一个，接着走；之后不再改名，`RUN_STARTED` 只做确认。视图还在屏上时，新分支成为打开的会话，地址 push 成 `/chat/c/<新 id>`（返回回到原会话）；已经不在屏上的，新分支只出现在列表里，画面和地址都不动。卡片把屏上的这次交接当成同一画面接着走，和草稿的 202 一样：刚发出的气泡照常播完入场，计时行的符号和路由提示行不重来，模式、模型和会话面板里的选择也接着用。输入框不跟过去：视图的输入框是原会话的，请求在路上时打的字留在原会话名下（见 [composer.md](composer.md)）。
+
+打开任何别的东西（别的会话、草稿、手机上回到列表），或者再打开一次原会话自己（点它的行、分支切换落回它自己），视图就不再显示，原会话显示它自己；停在地图节点上（从节点还没发出过东西）被离开的，下次显示时重读自己的历史（它正在本页流式时不读），发出过一轮的视图走了不重读，原会话的消息视图从来不动。请求还在路上的视图照跑，202 到了照常变成新分支。请求没等到 202 就结束（被拒、失败、发出后被停）的视图，它用户那一轮的字和图片经退回队列（`restoreToComposer`）回到原会话的输入框：在屏上结束的，视图被离开时退（另一层视图顶掉它也算离开；地图上 Fork、重试顶掉它时，退回的那一轮排在 Fork 填进的节点原文前面，重试清空后只剩它）；不在屏上时才结束的，结束时退。两种先后都只退一次，打过的字不会丢；重试那一轮没有用户的字可退；请求还没发出就被停的那一轮已经退过；原会话被删、账号重置时不退。视图路径上的分支切换和在原会话里一样打开兄弟分支；分支切换还在向服务端解析时就开出了视图（编辑、重试、地图选点），以视图为准，切换落定时不再挪动画面。从设置返回仍落在原会话的地址上，视图照旧显示。原会话被删除（本机或别处）时，视图跟着让位，画面按删掉打开的会话那样回退。
+
+请求被拒、或发出后在 202 之前被停止时，视图留在原会话上显示结局（错误气泡、停止）：从输入框再发送，或重试、编辑视图自己这一轮，都从同一点整轮重发；对视图路径上的消息编辑、重试，从视图站的那条分支、在那条消息处再开一层视图。请求还没发出就被停止（从演示会话发出、在等默认电脑的读取）时，视图什么也不剩：它让位，字退回原会话的输入框。从演示会话发出的那一轮是演示上的视图，开新树（不带树和分支），202 之后新会话顶替演示会话的行；在失败的演示视图里重试、编辑演示自己的某条消息，只显示到那条消息之前的路径，加上重发的问题。会话面板显示原会话的电脑，在这里换电脑就是换原会话的；视图的运行带的是发送那一刻原会话的电脑选择。
+
+- 为什么：同一节点可以并发起多个 run，各自成枝；开枝点必须在请求被拒、启动前被停止之后仍然有效，下次发送还从同一点分出。条目 id 只来自服务端，不用前端编的 id 再改名。在服务端受理之前，这一轮是原会话里的一次操作，不是一个新会话，所以输入框、电脑和地址都是原会话的，视图来去都不用搬东西。地图节点和编辑、重试的分叉是同一种东西（原会话树上某条分支的一段路径，加从它发出的这一轮），只用一层视图，两者不会互相顶掉或各说各的。
+- 代码：`src/features/chat/types.ts` 的 `EntryView`、`HeldSend`；`src/features/chat/stores/chatStore.ts` 的 `showView`、`viewOf`、`heldView`、`viewMessages`、`showsView`、`leaveView`、`giveBackTurn`、`needsHistoryReload`、`setActiveConversation`、`removeConversation`、`adoptStreamingRequest`、`unadmittedSends`；`src/features/chat/shownKey.ts` 的 `heldOn`、`shownOn`、`goesOnAs`、`shownMessages`；`useChat.ts` 的 `openView`、`showView`、`demoView`、`heldRun`、`displayMessages`、`reopenForResend`、`sendMessage`（`sendHeld`）、`regenerateMessage`、`editMessage`、`continueRun`、`selectConversation`、`selectMapTarget`、`stopStreaming`，`executeStream` 的 `holderOf`、`adopt`、`finalizeStreamRequest`；`src/features/chat/composables/useConversationRoute.ts` 的 `openConversation`；`src/components/chat/ChatCard.vue` 的 `held`、`shown`、`shownEntry`、`canContinue`；`src/components/chat/AgentChatCard.vue` 的 `activeInstructionsHash` 和换会话时的 `startSession`；`src/components/chat/ChatInput.vue` 的 `restoreQueuedInput`
+- 测试：`useChat.drafts.test.ts` describe「a branch run before its 202」下全部用例，其中「rejected while shown, then left: gone, its user turn back in the source’s composer」「stopped once sent, then its source opened again: its user turn back in the composer」「failing unseen, it goes and gives its user turn back to its source’s composer」「a failed retry, left while shown, gives nothing back: it has no user turn」管退字的两种先后，「back at its source after its 202, the source shows as it was, not read again」管不重读；`ChatInput.test.ts`「a turn given back as a text is set comes ahead of it, nothing of either lost」；`useConversationRoute.test.ts` describe「a fork on the phone」「a fork on desktop」下全部用例；`chatStore.test.ts` describe「the view over the open entry」下全部用例，以及「adopting a stream no entry held until its 202 carries on the indicator it showed」；`ChatCard.shownScope.test.ts` 全部用例；`ChatCard.selection.test.ts`「keeps the session when %s becomes its branch at the 202」；`ChatLayout.test.ts`「on the phone, a conversation left for the list with a fork over it waits there as itself」；`ChatCard.draftRoute.test.ts`「a conversation keeps its title chip, a fork over it too; a new conversation’s draft has none」；`ChatCard.continue.test.ts`「分叉显示在会话上，即使末尾是出错的回复」「分叉显示在会话上时，计时行是分叉这次发送的，不是会话自己的运行」「地图节点显示在会话上、还没从它发出时，计时行是会话自己的运行」「分叉显示在会话上、发送被拒时，计时行不报会话上一轮的结局」「分叉显示在会话上时，不报会话的后台任务」「分叉显示在会话上时不列出，分叉走后回来」；`AgentChatCard.cacheNotice.test.ts`「hides the notice while a view (a historical map node) shows over the branch, and restores it when it goes」；`AgentChatCard.session.test.ts`「%s going on as its branch at the 202 keeps the session」；`useChat.machineMount.test.ts`「a send from the demo stopped before it goes out gives the screen back to the demo, its text in the demo’s composer」「sends a fork with its conversation’s machine choice as it stands when sent」；`SessionPanel.test.ts`「under a fork shows its conversation’s mount, and a choice mounts that conversation」；`useChat.test.ts`「retains the selected branch after a rejected request before RUN_STARTED」「a rejected fork, once left, is gone and its entry shows its own branch」「a fork stopped before its 202 still branches at its node」「a send from a node becomes the new branch only once the server names it」「keeps the historical anchor when retrying a rejected fork」「a retry opens its entry with the avatars of the entry it came from, listed only then」；`useChat.retryTitle.test.ts`「首轮失败后重试保留会话名称」；`src/features/experience/recording.test.ts`「a retry on a draft records no session, never its key; one under a fork, its entry」
 
 ### 生成中仍可编辑、重试已完成的轮次；正在写的那一轮不能重试；父组件不能发送时两者都挡住
 
@@ -90,19 +96,19 @@
 
 ### 地图上点节点：分支末尾打开那个条目，其他节点显示截至它的路径
 
-点到中间节点，只把截至它的路径作为一层视图（`messageViews`）显示在聊天里并记下开枝点，不改写条目的规范 `sessionId`、消息列表与指令哈希，下一次发送另起一枝；条目若在运行，流照跟。Fork 用户节点：回到该消息之前，原文和图片填进输入框，发送时成为兄弟枝。重试 AI 节点：回到父节点，地图收起后用会话页同一个重试处理函数生成，旧回答保留。地图开着时聊天区交互被挡住（`interactionBlocked`）。
+点到中间节点，就是在条目上盖那一层视图（第 3 节）：截至它的路径，加上它所在的分支和开枝点；盖着的别的视图让位。不改写条目的规范 `sessionId`、消息列表与指令哈希，下一次发送另起一枝；条目若在运行，流照跟；节点上还没发出过东西时，节点视图没有自己的运行，停止按钮、计时行和结局都是条目自己的，照常能停；从节点发出一轮之后，和所有发出过的视图一样，屏上只显示这一轮的运行状态。Fork 用户节点：回到该消息之前，原文和图片填进输入框，发送时成为兄弟枝。重试 AI 节点：回到父节点，地图收起后用会话页同一个重试处理函数生成，旧回答保留。地图开着时聊天区交互被挡住（`interactionBlocked`）。卡片把选中节点、换节点、节点让位都当成换了显示的内容：入场动画、保留的折叠和编辑状态清掉，落到底部。
 
 - 为什么：地图和聊天共用同一套开枝路径，不另造一种"历史续写"；视图与规范状态隔离，刷新页面或重载失败都不会污染原分支的续写目标与指令哈希。
-- 代码：`AgentChatCard.vue` 的 `prepareMap`、`mapClosed`；`useChat.ts` 的 `selectMapTarget`
-- 测试：`src/features/chat/utils/conversationMapActions.test.ts`「forks a user message from its parent and preserves the exact draft」；`useChat.test.ts`「keeps a historical map view separate while the original branch is running」；`useChat.mapView.test.ts`
+- 代码：`AgentChatCard.vue` 的 `prepareMap`、`mapClosed`；`useChat.ts` 的 `selectMapTarget`、`showView`
+- 测试：`src/features/chat/utils/conversationMapActions.test.ts`「forks a user message from its parent and preserves the exact draft」；`useChat.test.ts`「keeps a historical map view separate while the original branch is running」；`useChat.mapView.test.ts`，其中「under a node, the entry’s run shows and stops; a send from it holds its own」「a send from a node names its entry’s tree as known when sent, not when chosen」；`ChatCard.shownScope.test.ts`「a map node chosen shows its path as it is, the working symbol started fresh」
 
 ### 离开地图节点后再打开条目，回到它自己的整条分支
 
-一个条目停在地图节点上（只显示截至节点的路径）时被离开，不管是在地图上点回它自己的末尾、打开别的条目、从列表返回，还是新开对话，下次打开它都去掉开枝点与视图层、按需刷新，显示整条分支，指令哈希也随之回来，中途改提示词的缓存重建提示照常出现；即便刷新失败也不清空已有规范消息与指令哈希，并在下次打开或重连对账时重试。在途的分支或历史请求若晚于更新的地图选点返回，不会撤掉新选定的开枝点。
+一个条目停在地图节点上（只显示截至节点的路径）时，在地图上点回它自己的末尾、打开别的条目、从列表返回、新开对话，或者点它自己的行，节点视图都当场让位，条目显示它自己的整条分支：去掉开枝点与视图层、按需刷新（`needsHistoryReload`，它正在本页流式时不刷），指令哈希也随之回来，中途改提示词的缓存重建提示照常出现；即便刷新失败也不清空已有规范消息与指令哈希，并在下次打开或重连对账时重试。在途的分支或历史请求若晚于更新的地图选点返回，不会撤掉新选定的开枝点。从节点发出过一轮的视图，和编辑、重试的视图一样，走了不重读：视图从不改动条目自己的消息，那段期间的历史读取照常更新它们。
 
 - 为什么：停在节点上的视图只属于那一次浏览；保留下来，下次打开会把半截路径当成整条分支，续写和提示都对不上。
-- 代码：`useChat.ts` 的 `selectConversation`、`leaveNode`、`loadSessionMessages`
-- 测试：`useChat.test.ts`「a node on the own path gives way to the reloaded branch (left through %s)」；`useChat.mapView.test.ts`
+- 代码：`chatStore.ts` 的 `leaveView`、`setActiveConversation`；`useChat.ts` 的 `selectConversation`、`loadSessionMessages`
+- 测试：`useChat.test.ts`「a node on the own path gives way to the reloaded branch (left through %s)」；`useChat.mapView.test.ts`；`chatStore.test.ts`「left at a map node, its entry reads its history again when next shown, unless it streams here」「left once a send went from it, its entry reads nothing again」
 
 ### 地图上的节点收拢不改变聊天和续写锚点
 

@@ -8,6 +8,9 @@ import {
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import type { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
+import { shownMessages } from '@/features/chat/shownKey'
+import { RECORDED_DRAFT_KEY } from './recordedDraft'
 import { openTurn, recordAction, type TurnEntry } from '@/shared/experience/recorder'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 
@@ -66,42 +69,50 @@ export function provideChatActionsSlot(app: App): ShallowRef<ChatActions | undef
   return slot
 }
 
-// Each call is recorded into the open turns of its conversation, then run. A
-// guard runs first: an input whose target is not there throws (on replay, a
-// difference) and records nothing. Without a conversation it is not recorded.
-const recorded =
-  <A extends unknown[], R>(
-    action: RecordedChatAction,
-    run: (...args: A) => R,
-    conversationOf?: (...args: A) => string | undefined,
-    guard?: (...args: A) => void
-  ) =>
-  (...args: A): R => {
-    guard?.(...args)
-    if (conversationOf) recordAction(action, args, conversationOf(...args))
-    return run(...args)
-  }
-
 const preview = (text: unknown) => (typeof text === 'string' ? text.trim().slice(0, 200) : '')
 
 /** Wrap the shell's user actions so each call is recorded, and fill the replay slot. */
 export function recordChatActions(source: ShellActions): ChatActions {
   const store = useChatStore()
+  const drafts = useDraftStore()
   const inbox = useSessionInbox()
-  const active = () => store.activeConversationId ?? ''
+  // What is shown: an entry by its id (one with a view over it too: the view's admission is
+  // on its tree), or a draft by its key.
+  const shown = (key?: string | null) => key ?? store.activeConversationId ?? drafts.openKey ?? ''
   const first = (conversationId: string) => conversationId
-  // The entry a run starts from, named as the run's request names it.
-  const entryOf = (conversationId: string): TurnEntry => {
-    const entry = store.conversations.find((c) => c.id === conversationId)
-    const unbacked = isEphemeralConversationId(conversationId) && !entry?.sessionId
+  // What a call records: its arguments, a draft's key among them under the recorded key.
+  const recordedArgs = (args: unknown[], key: string) =>
+    drafts.get(key) ? args.map((arg) => (arg === key ? RECORDED_DRAFT_KEY : arg)) : args
+  // Each call is recorded into the open turns of what it acts on, then run. A guard runs
+  // first: an input whose target is not there throws (on replay, a difference) and records
+  // nothing. Without a conversation it is not recorded.
+  const recorded =
+    <A extends unknown[], R>(
+      action: RecordedChatAction,
+      run: (...args: A) => R,
+      conversationOf?: (...args: A) => string,
+      guard?: (...args: A) => void
+    ) =>
+    (...args: A): R => {
+      guard?.(...args)
+      const key = conversationOf?.(...args)
+      if (key !== undefined) recordAction(action, recordedArgs(args, key), key)
+      return run(...args)
+    }
+  // The entry a run starts from, named as the run's request names it: a new tree (a
+  // draft's, or the demo's) names no session, and a draft is matched by its key here alone.
+  const entryOf = (key: string): TurnEntry => {
+    if (drafts.get(key)) return { conversationId: '', localKey: key }
+    const entry = store.conversations.find((c) => c.id === key)
+    const unbacked = !key || isEphemeralConversationId(key)
     return {
-      conversationId,
+      conversationId: key,
       treeId: entry?.treeId,
-      sessionId: unbacked ? undefined : entry?.sessionId || conversationId,
+      sessionId: unbacked ? undefined : entry?.sessionId || key,
     }
   }
-  const lastUserText = (conversationId: string, beforeId?: string) => {
-    const list = store.messages[conversationId] ?? []
+  const lastUserText = (key: string, beforeId?: string) => {
+    const list = shownMessages(key) ?? []
     const end = beforeId ? list.findIndex((m) => m.id === beforeId) : list.length
     return list.slice(0, end < 0 ? list.length : end).findLast((m) => m.role === 'user')?.content
   }
@@ -114,19 +125,19 @@ export function recordChatActions(source: ShellActions): ChatActions {
       describe: (...args: A) => { preview: string; model?: string }
     ) =>
     (...args: A): Promise<void> => {
-      const conversationId = conversationOf(...args)
-      const entry = entryOf(conversationId)
+      const key = conversationOf(...args)
+      const entry = entryOf(key)
       const { preview, model } = describe(...args)
       const seal = openTurn(
         entry,
         action,
-        args,
+        recordedArgs(args, key),
         (ids) => ({
           title: store.conversations.find((c) => ids.has(c.id))?.title ?? '',
           preview,
           model: model ?? '',
         }),
-        { thread_id: entry.treeId, session_id: entry.sessionId || conversationId }
+        { thread_id: entry.treeId, session_id: entry.sessionId || entry.conversationId }
       )
       let pending: Promise<void>
       try {
@@ -145,10 +156,15 @@ export function recordChatActions(source: ShellActions): ChatActions {
       throw new Error(`回放找不到排队消息：${localId}`)
   }
   const actions: ChatActions = {
-    sendMessage: turn('sendMessage', source.sendMessage, active, (text, model) => ({
-      preview: preview(text),
-      model,
-    })),
+    sendMessage: turn(
+      'sendMessage',
+      source.sendMessage,
+      () => shown(),
+      (text, model) => ({
+        preview: preview(text),
+        model,
+      })
+    ),
     regenerateMessage: turn(
       'regenerateMessage',
       source.regenerateMessage,
@@ -178,11 +194,7 @@ export function recordChatActions(source: ShellActions): ChatActions {
     ),
     switchMessageBranch: recorded('switchMessageBranch', source.switchMessageBranch, first),
     selectMapTarget: recorded('selectMapTarget', source.selectMapTarget, first),
-    stopStreaming: recorded(
-      'stopStreaming',
-      source.stopStreaming,
-      (conversationId?: string | null) => conversationId ?? active()
-    ),
+    stopStreaming: recorded('stopStreaming', source.stopStreaming, shown),
     setQueuedDelivery: recorded('setQueuedDelivery', inbox.setDelivery, first, queuedExists),
     withdrawQueued: recorded('withdrawQueued', inbox.withdraw, first, queuedExists),
     retryQueued: recorded('retryQueued', inbox.retry, first, queuedExists),

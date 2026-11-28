@@ -30,21 +30,29 @@
 
 ### 本页流式中的条目，最后一条消息以本页为准
 
-列表更新时，正在本页流式的条目保留本页写的 `lastMessage`。本地临时行拿到真实 id 时，整行采用服务端的那一行（标题、置顶、分组），只保留本地流还在写的 `updatedAt` 和 `lastMessage`。
+列表更新时，正在本页流式的条目保留本页写的 `lastMessage`。草稿或会话上的视图（编辑、重试、从地图节点发送在 202 之前）的 202 带回分支 id 时才建出这个条目；推送流已经先把这条分支列出来的，就用那一行（标题、置顶、分组都是服务端的），只把本页的 `lastMessage` 写上去，不会出现两行。
 
-- 为什么：回复还没落库，服务端的预览比屏幕上旧；反过来，临时行的"新对话"不能盖掉服务端已生成的标题。
-- 代码：`chatStore.ts` 的 `applyTree`；`src/features/chat/composables/useChat.ts` 的 `updateConversationInfo`
-- 测试：`useChat.test.ts`「新会话的列表行先于 RUN_STARTED 到达：回复过程中就显示服务端标题」「合并时置顶和分组也按服务端的列表行」
+- 为什么：回复还没落库，服务端的预览比屏幕上旧；反过来，新会话的"新对话"不能盖掉服务端已生成的标题。
+- 代码：`chatStore.ts` 的 `applyTree`；`src/features/chat/composables/useChat.ts` 中 `executeStream` 的 `adopt`
+- 测试：`useChat.test.ts`「新会话的列表行先于 202 到达：只有一个条目，回复过程中就显示服务端标题」「合并时置顶和分组也按服务端的列表行」；`src/features/chat/composables/useChat.retryTitle.test.ts`「首轮失败后重试保留会话名称」
+
+### 有字的草稿才进列表，样子和"新对话"行一样
+
+新会话在发出第一条消息、拿到分支 id 之前是一份草稿，不是条目，不进 `conversations`。草稿有字（输入框里有字，或者有一轮还没被受理的交换，即它用户那一轮：发送中、失败、停止）时才列成一行；只放了图不算，图也不跨刷新保存，这样的草稿仍是"新对话"回去的那份空草稿，回去时图还在。行的标题是"新对话"，预览是输入框里的字，没有字时是这份草稿最后一条消息的文字；时间是草稿第一次有字的时刻（不是建出的时刻，启动时建好、几小时后才打字的草稿不会排到更早的行下面），有字期间一直不变，打字时不跳位置，和条目一起按时间排。草稿行不能左滑、没有菜单；当前打开的草稿行高亮。草稿用掉时它的行直接消失（不播退场），由新条目接上。在任何输入框里打字，只有列着的草稿真的变了（预览的字变了，或有草稿进出列表），草稿行才重建；存着的草稿清单也只在有草稿进出时重写。编辑、重试、从节点发送在 202 之前不是草稿，永远不进列表：它是原会话上的一层视图，高亮的就是原会话的行，202 到了才出现新分支的行（见 [conversation-tree.md](conversation-tree.md)）。
+
+- 为什么：空行没有意义，越叠越多（有字才进列表）；按第一次有字的时刻排序，行出现在它真正开始的位置，打字时也不会一直跳到顶上。每次按键都换掉整份输入框文字表，草稿行若跟着重建，侧栏就会每个字都重排一遍。
+- 代码：`src/features/chat/stores/draftStore.ts` 的 `rows`、`stored`、`hasText`、`listedAt`、`ensureEmptyDraft`；`src/layout/ChatLayout.vue` 的 `listedConversations`；`src/components/chat/ChatSidebar.vue` 中 `conversation.draft` 的两处
+- 测试：`src/features/chat/stores/draftStore.test.ts`「is listed only once it has text: in its composer, or its exchange; an image alone is not」「with only an image is still the empty draft "new conversation" returns to, image kept」「is when it got its text, however long it waited empty, and typing never moves it」「is when its first send gave it an exchange, for one sent without text」「typing rebuilds the rows only when a listed draft changed」「writes the kept drafts once one comes or goes, not on every keystroke」；`src/features/chat/composables/useChat.drafts.test.ts`「shows over its source with no row; at its 202 it is the open branch」；`src/components/chat/ChatSidebar.test.ts`「lets a draft row go at once, and offers it no swipe actions while listed」
 
 ## 2. 冷启动缓存
 
 ### 冷启动先用缓存画出列表，再用快照对账
 
-启动时同步读出上次的列表立即渲染，快照到达后按上一节的规则替换（后端已删的缓存条目被移除，本地草稿保留）。缓存只存真实后端条目（跳过 `local_*` 草稿和演示会话），`lastMessage` 只存纯文本；列表变化后防抖写回，删除时立即写回；登出时清缓存并取消挂起的写回。结构变了就加 `CONVERSATION_CACHE_VERSION`；缓存损坏不能让启动崩溃。
+启动时同步读出上次的列表立即渲染，快照到达后按上一节的规则替换（后端已删的缓存条目被移除；草稿不是条目，不受影响）。缓存只存真实后端条目（跳过演示会话；草稿另存，见 [composer.md](composer.md)），`lastMessage` 只存纯文本；列表变化后防抖写回，删除时立即写回；登出时清缓存并取消挂起的写回。结构变了就加 `CONVERSATION_CACHE_VERSION`；缓存损坏不能让启动崩溃。
 
 - 为什么：不缓存则冷启动闪空白；不对账则已删会话永久残留；登出后挂起的写回会把上一个账号的列表种回去。
 - 代码：`useChat.ts` 的 `seedConversationsFromCache`、`persistConversations`
-- 测试：`useChat.test.ts` describe「会话列表 stale-while-revalidate 缓存」下全部用例，如「revalidate 后，后端不再返回的缓存会话被移除（已删除场景）」
+- 测试：`useChat.test.ts` describe「会话列表 stale-while-revalidate 缓存」下全部用例，如「revalidate 后，后端不再返回的缓存会话被移除（已删除场景）」「revalidate 不动还没发出的草稿：它不是条目，照样列出」
 
 ## 3. 推送流、断线与刷新
 
@@ -91,10 +99,10 @@
 
 ### 桌面侧栏三态：展开、图标栏、隐藏
 
-列表头部按钮是"隐藏"：列表收走，只留主导航栏（`HIDDEN_SIDEBAR_WIDTH`），以便仍能切到云空间、容器、设置。把手的拖动和点击仍是"展开 ⇄ 图标栏"；隐藏时点把手、键盘切换、向右拖、点导航项都会恢复。隐藏只在桌面且内容区有东西时生效；切换会话不重置，也不持久化。改侧栏宽度或折叠逻辑时三态都要覆盖。
+列表头部按钮是"隐藏"：列表收走，只留主导航栏（`HIDDEN_SIDEBAR_WIDTH`），以便仍能切到云空间、容器、设置。把手的拖动和点击仍是"展开 ⇄ 图标栏"；隐藏时点把手、键盘切换、向右拖、点导航项都会恢复。隐藏只在桌面生效（桌面的内容区总有东西：会话、草稿或目的页），草稿页上也能用；切换会话不重置，也不持久化。桌面上列表不再有"铺满整行"的形态。改侧栏宽度或折叠逻辑时三态都要覆盖。
 
 - 代码：`src/features/chat/composables/useSidebarResize.ts` 的 `hidden`；`src/layout/ChatLayout.vue` 的 `listHidden`
-- 测试：`src/features/chat/composables/useSidebarResize.test.ts` describe「useSidebarResize hidden list」
+- 测试：`src/features/chat/composables/useSidebarResize.test.ts` describe「useSidebarResize hidden list」；`src/layout/ChatLayout.test.ts`「on desktop something always shows beside the list: it never widens over the row」「on desktop a list mode change mid-step carries on from where the list is」
 
 ### 手机用底部浮动导航，打开会话或工作区时让开
 

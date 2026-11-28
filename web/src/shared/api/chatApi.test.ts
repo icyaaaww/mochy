@@ -106,6 +106,8 @@ describe('streamChatMessage', () => {
     vi.mocked(chatApiClient.post).mockResolvedValueOnce({
       data: { tree: 't1', branch: 'b1', run: 'r1', queued: false, replayed: false },
     })
+    // The 202 names the tree and branch before the run's events are asked for.
+    const onAccepted = vi.fn(() => expect(mockStreamSse).not.toHaveBeenCalled())
 
     await streamChatMessage(
       {
@@ -113,8 +115,13 @@ describe('streamChatMessage', () => {
         messages: [{ id: 'm1', role: 'user', content: 'hello' }],
         forwardedProps: { mode: 'chat', model: 'gpt-4o', thinking: 'high' },
       },
-      {}
+      { onAccepted }
     )
+    expect(onAccepted).toHaveBeenCalledExactlyOnceWith({
+      tree: 't1',
+      branch: 'b1',
+      queued: false,
+    })
 
     expect(chatApiClient.post).toHaveBeenCalledWith(
       '/api/trees',
@@ -148,6 +155,7 @@ describe('streamChatMessage', () => {
       vi.mocked(chatApiClient.post).mockRejectedValueOnce(conflict)
       const onEvent = vi.fn()
       const onDone = vi.fn()
+      const onAccepted = vi.fn()
 
       await streamChatMessage(
         {
@@ -156,7 +164,7 @@ describe('streamChatMessage', () => {
           sessionId: 'b1',
           messages: [{ id: 'm2', role: 'user', content: 'hi' }],
         },
-        { onEvent, onDone }
+        { onEvent, onDone, onAccepted }
       )
 
       expect(chatApiClient.post).toHaveBeenCalledWith(
@@ -166,6 +174,8 @@ describe('streamChatMessage', () => {
       )
       expect(onEvent).toHaveBeenCalledWith({ type: 'RUN_ERROR', ...expected })
       expect(onDone).toHaveBeenCalledOnce()
+      // A refused turn was never taken: nothing names a branch for it.
+      expect(onAccepted).not.toHaveBeenCalled()
       expect(mockStreamSse).not.toHaveBeenCalled()
     }
   )

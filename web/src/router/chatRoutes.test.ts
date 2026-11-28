@@ -40,6 +40,7 @@ const frameRouter = () => createRouter({ history: createMemoryHistory(), routes:
 const PATHS = [
   '/chat',
   '/chat/c/tree_1',
+  '/chat/draft/5f0c3b8e-2d1a-4c6b-9e7f-0a1b2c3d4e5f',
   '/chat/settings',
   '/chat/settings/display',
   '/chat/settings/channels/p-1/models',
@@ -101,6 +102,8 @@ describe('chat routes shared by the app and the replay frame', () => {
     const frame = frameRouter()
     await frame.push('/chat/c/tree_1')
     expect(frame.currentRoute.value.name).toBe('conversation')
+    await frame.push('/chat/draft/key-1')
+    expect(frame.currentRoute.value).toMatchObject({ name: 'draft', params: { key: 'key-1' } })
     // The experience page is the main app's, not a chat route.
     expect(frame.resolve('/chat/experience').name).toBeUndefined()
     expect(fetchUserInfo).not.toHaveBeenCalled()

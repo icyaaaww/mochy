@@ -2,6 +2,7 @@ import { reloadWhenIdle } from '@/shared/services/serviceWorkerUpdate'
 import { activeExecutorRequests } from '@/shared/services/clientExecutor'
 import { configureRecording, installRecording } from '@/shared/experience/recorder'
 import { startPreferencesSync } from '@/features/experience/preferencesSync'
+import { recordedPath } from '@/features/experience/recordedDraft'
 import { useAuth } from '@/features/auth/composables/useAuth'
 import './assets/styles/index.css'
 import { loadCjkWebFont } from '@/shared/lib/cjkWebFont'
@@ -106,11 +107,12 @@ installSystemNotifications((path) => void router.push(path))
 watchRunEnds()
 
 const auth = useAuth()
-// A turn starts from its own conversation only; history comes from the state reads.
+// A turn starts from its own conversation only; history comes from the state reads. A
+// draft's key stays in this client: its address is recorded under the recorded key.
 configureRecording(
   () => auth.user.value?.sub ?? '',
   (conversationId) => ({
-    path: router.currentRoute.value.fullPath,
+    path: recordedPath(router),
     preferences: prefStore.$state,
     chat: {
       conversations: useChatStore(pinia).conversations.filter((c) => c.id === conversationId),

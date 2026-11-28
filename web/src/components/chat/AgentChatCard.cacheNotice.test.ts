@@ -212,7 +212,8 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     w.unmount()
   })
 
-  it('hides the notice while anchored on a historical map node and restores it when leaving', async () => {
+  // A view over the branch (a map node, an edit, a retry): its send writes a new branch.
+  it('hides the notice while a view (a historical map node) shows over the branch, and restores it when it goes', async () => {
     const store = useChatStore()
     store.setInstructionsHash('branch_1', sha256Hex(''))
 
@@ -223,11 +224,11 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     await flushPromises()
     expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
 
-    store.continuationAnchors.set('branch_1', 101)
+    store.showView({ sourceId: 'branch_1', anchor: 101, path: [], messages: [] })
     await flushPromises()
     expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
 
-    store.continuationAnchors.delete('branch_1')
+    store.leaveView()
     await flushPromises()
     expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
 

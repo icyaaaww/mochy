@@ -73,7 +73,7 @@
 - ToolCallBubble：输入不再 gate，输出仍等输入打完（输入打完时已到的输出一次显示，即后继接到最新状态）；快进时一次刷出。
 - useStreamingText：新增 `finish` 控制、积压下限速度；`budgetMs` 并入落后上限；删除 accelerate。
 - 无 provider（Inspector、Demo 等）：全部视为已出现，行为与现在一致。
-- 补发：后端 `streamResumedRun` 在积压写完后发 `replay_end`；`useChat` 跟随器持有 `chatStore.replayHold`，收到标记（或旧后端的 RUN_STARTED）撤销；内核 `hold` 为保持开始时的步骤 key 快照，只管藏与放；内核给出最近一批的步骤（补发撤销或成批），`useDisplaySequence` 在这一批出现时把它们的源消息记为本批（按消息身份，之后并入同一步骤的直播行不算）；ChatCard 只有一条入场路径（源消息首次可见即入场），本批的源消息在入场期内随整批入场，`components/chat/batchEntrance.ts` 只算视口内的错开延迟（入场类读 `--entry-delay`）；`chatStore.beginRunProbe/endRunProbe` + `adoptStreamingRequest(..., probe)` 提供等待指示。
+- 补发：后端 `streamResumedRun` 在积压写完后发 `replay_end`；`useChat` 跟随器持有 `chatStore.replayHold`，收到标记（或旧后端的 RUN_STARTED）撤销；内核 `hold` 为保持开始时的步骤 key 快照，只管藏与放；内核给出最近一批的步骤（补发撤销或成批），`useDisplaySequence` 在这一批出现时把它们的源消息记为本批（按消息身份，之后并入同一步骤的直播行不算）；ChatCard 只有一条入场路径（源消息首次可见即入场），本批的源消息在入场期内随整批入场，`components/chat/batchEntrance.ts` 只算视口内的错开延迟（入场类读 `--entry-delay`）；`chatStore.beginRunProbe/endRunProbe` + `adoptStreamingRequest(..., { probe })` 提供等待指示。
 
 ## 验证
 

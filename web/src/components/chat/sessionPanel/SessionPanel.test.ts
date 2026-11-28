@@ -17,6 +17,7 @@ vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
 
 import SessionPanel from './SessionPanel.vue'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
+import { useChatStore } from '@/features/chat/stores/chatStore'
 import { summarizeUsage } from '@/features/chat/usage'
 import type { DraftConfig } from '@/features/agent/sessionTypes'
 import type { SessionResource } from './sessionResources'
@@ -187,7 +188,7 @@ describe('SessionPanel drawer', () => {
       hostId: 'm-host',
       sandbox: true,
     })
-    const { w } = await render({ conversationId: 'local_1' })
+    const { w } = await render({ conversationId: null })
     expect(tile(w, '电脑').text()).toContain('本机')
     await tile(w, '电脑').trigger('click')
     expect(option(w, '本机')!.attributes('aria-checked')).toBe('true')
@@ -206,6 +207,19 @@ describe('SessionPanel drawer', () => {
     expect(api.putDefaultMachine).toHaveBeenLastCalledWith('m-host')
     expect(option(w, '本机')!.attributes('aria-checked')).toBe('true')
     expect(api.putSessionMachine).not.toHaveBeenCalled()
+  })
+
+  // A fork (a branch run before its 202) shows over its conversation, which stays open.
+  it('under a fork shows its conversation’s mount, and a choice mounts that conversation', async () => {
+    useChatStore().showView({ sourceId: 'thread-1', session: 'thread-1', path: [], messages: [] })
+    const { w } = await render()
+    expect(tile(w, '电脑').text()).toContain('MacBook Pro')
+    await tile(w, '电脑').trigger('click')
+    expect(w.text()).toContain('仅当前会话')
+    await option(w, '不使用电脑')?.trigger('click')
+    await flushPromises()
+    expect(api.putSessionMachine).toHaveBeenCalledWith('thread-1', '')
+    expect(api.putDefaultMachine).not.toHaveBeenCalled()
   })
 
   it('offers the host to a saved conversation as its own mount, not the default', async () => {
@@ -269,7 +283,7 @@ describe('SessionPanel drawer', () => {
   })
 
   it('offers no host row where the server has none', async () => {
-    const { w } = await render({ conversationId: 'local_1' })
+    const { w } = await render({ conversationId: null })
     await tile(w, '电脑').trigger('click')
     expect(option(w, '本机')).toBeUndefined()
   })

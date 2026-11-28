@@ -14,7 +14,7 @@
 
 ### 所有整页路由都挂在 `/chat` 下
 
-列表 `/chat`，会话 `/chat/c/:id`，设置 `/chat/settings/:section?/:sub*`，旧地址 `/chat/models` 和设置的 `?tab=` 重定向到对应的设置分区。新增整页路由一律放在 `/chat/*` 下，不做兄弟路径。
+列表 `/chat`，会话 `/chat/c/:id`，新会话草稿 `/chat/draft/:key`，设置 `/chat/settings/:section?/:sub*`，旧地址 `/chat/models` 和设置的 `?tab=` 重定向到对应的设置分区。新增整页路由一律放在 `/chat/*` 下，不做兄弟路径。
 
 - 为什么：主屏 web app 的路径离开启动路径的前缀，地址栏就会一直显示，见 [../knowledge/ios.md](../knowledge/ios.md)「路径离开启动路径的前缀，地址栏就会一直显示」。
 - 代码：`src/router/chatRoutes.ts` 的 `chatRoutes`；`src/shared/composables/useDestinationNav.ts` 的 `legacySettingsRedirect`
@@ -22,27 +22,35 @@
 
 ### 每个会话是一条路由，ChatLayout 跨路由复用
 
-会话层进了浏览器历史栈，所以系统侧滑返回、安卓返回键都是从会话回到列表。`/chat`、`/chat/c/:id`、`/chat/settings` 解析到同一个 `ChatLayout`，根 `<router-view>` 没有 `:key`，切换时不重挂，聊天状态和 watcher 都留着。主应用和体验回放的 frame 共用这份路由表。
+会话层进了浏览器历史栈，所以系统侧滑返回、安卓返回键都是从会话回到列表。`/chat`、`/chat/c/:id`、`/chat/draft/:key`、`/chat/settings` 解析到同一个 `ChatLayout`，根 `<router-view>` 没有 `:key`，切换时不重挂，聊天状态和 watcher 都留着。主应用和体验回放的 frame 共用这份路由表。
 
 - 为什么：iOS 主屏 web app 的边缘侧滑就是 `history.back()`，不需要自写手势，见 ios.md「系统边缘侧滑返回就是 `history.back()`」。
 - 代码：`src/router/chatRoutes.ts`；`src/router/index.ts`
 - 测试：`src/router/chatRoutes.test.ts`「resolve every chat path the same way in both routers」「navigate in the frame without any auth or admin guard」
 
-### URL 是"打开了哪个会话"的唯一来源
+### URL 是"打开了什么"的唯一来源
 
-路由驱动 store：进 `/chat/c/:id` 选中该会话，进 `/chat` 清空选中；设置页路由不碰 store。store 驱动路由：选中变化时 push 会话路由，但在设置页上不动路由（冷启动恢复不会把用户从设置页拽走）。临时会话 `local_*` 换成真实 id 时用 replace，不在栈里留死记录。
+路由驱动 store：进 `/chat/c/:id` 选中该会话，进 `/chat/draft/:key` 打开那份新会话草稿（这时没有选中的会话），进 `/chat` 清空选中；设置页路由不碰 store。store 驱动路由：显示的东西变化时 push 它所在的地址（`shownLocation`），但在设置页上不动路由（冷启动恢复不会把用户从设置页拽走）。
 
-- 为什么：两边都先比较再动作，才不会互相回声成环；留下 `local_*` 记录会让返回手势落到一个不存在的会话上。
-- 代码：`src/features/chat/composables/useConversationRoute.ts` 的 `useConversationRoute`
-- 测试：`src/features/chat/composables/useConversationRoute.test.ts`「REPLACES (not pushes) on local_* → real treeId so the dead local entry is dropped」「does not leave a destination route when the active id is set (cold-start restore)」
+地图上选中的节点，以及编辑、重试、从节点发送在 202 之前，都是原会话上的一层视图（见 [conversation-tree.md](conversation-tree.md)）：原会话仍是打开的会话，地址就是它自己的 `/chat/c/<原 id>`，视图没有自己的地址，也不压历史；从设置返回落在原会话地址时它照旧显示，打开别的东西就不再显示。202 给出新分支、视图还在屏上时 push `/chat/c/<新 id>`，历史是 `[…, 原会话, 新分支]`。视图显示时点原会话自己的行，路由会丢掉同地址的 push，`openConversation` 就直接再打开一次原会话，原会话显示它自己（地图节点视图也一样）。
+
+桌面上列表旁边总有东西：`/chat` 当场 replace 成空草稿的 `/chat/draft/<key>`，所以桌面的历史栈里不留 `/chat`；删掉开着的会话、或 404 时照旧 push `/chat`，桌面因此落在空草稿上，手机落在列表上。手机上 `/chat` 仍是列表首页，草稿是压上去的一层，返回回到列表。从手机列表跨到桌面时同样当场打开空草稿。
+
+草稿发出第一条消息、服务端的 202 带回分支 id 时，如果地址还是这份草稿的 `/chat/draft/<key>`，就 replace 成 `/chat/c/<真 id>`；用户已经离开这份草稿的，不动地址。之后（返回、前进）再打开这个已用过的 key，直接 replace 成它变成的会话。草稿的 key 只在前端用，不发给后端，体验录制里也只记成固定的 `/chat/draft/new`（见 [runs.md](runs.md) 第 8 节）；本标签页不认识的 key（空草稿刷新后、新标签页里打开）当作同 key 的新空草稿，画面不跳。
+
+上一版的新会话还没发出时，字存在 `local_<时间戳>` 这个临时会话 id 名下，地址是 `/chat/c/local_<时间戳>`。现在没有这种会话了，路由打开这样的地址时，把那个 key 下存着的字搬进一份新草稿（`moveComposer`），地址 replace 成这份草稿的；什么都没存的，replace 成 `/chat`。不这样做，这个地址会被当成真会话去读，404 后连字一起删掉。
+
+- 为什么：两边都先比较再动作，才不会互相回声成环；用 replace 换掉用过的草稿，返回手势才不会落在一份已经不存在的草稿上。桌面的 `/chat` 不留在栈里，返回才不会退到一个马上又被替换掉的地址。
+- 代码：`src/features/chat/composables/useConversationRoute.ts` 的 `useConversationRoute`、`shownLocation`、`openConversation`；`src/features/chat/stores/draftStore.ts` 的 `open`、`adopted`；`src/features/chat/stores/chatStore.ts` 的 `setActiveConversation`
+- 测试：`src/features/chat/composables/useConversationRoute.test.ts`「carries the previous release’s unsent new-conversation text into a draft, in its place」「a previous release’s new-conversation address with nothing kept opens /chat」「REPLACES (not pushes) a draft with the branch its first message opened」「stays where the user went when a draft left behind is adopted」「on desktop, /chat shows the empty draft beside the list, in place of /chat」「on the phone, /chat is the list: nothing is open」「opens the draft named in the URL; an unknown key as a new empty draft」「on desktop, the open conversation going away (a delete) leaves the empty draft」「places what is shown: a conversation at its address, a new draft at its own, nothing at the list」「does not leave a destination route when the active id is set (cold-start restore)」，以及 describe「a fork on the phone」「a fork on desktop」下全部用例
 
 ### 设置是目的页，不是模态框；进出都走路由
 
-设置是 `ChatLayout` 内容区按路由名切换出来的页面。直接从设置路由启动时，路由等设置的面板 chunk 也加载完才落地，面板和布局一起出现。离开设置的出口：侧栏导航点击同时切视图并 `leaveDestination()`（有未保存修改时可被拦下，侧栏停在原来的分区）；在设置页新建会话时显式路由到新会话。`leaveDestination` 回到设置下面开着的那个会话，没有就回列表。只有删除确认这类瞬时操作用 `BaseDialog`。`ChatCard` 不引用路由，要去设置时发 `open-settings` 事件，由 `ChatLayout` 处理（这样测试能裸挂载 ChatCard）。
+设置是 `ChatLayout` 内容区按路由名切换出来的页面。直接从设置路由启动时，路由等设置的面板 chunk 也加载完才落地，面板和布局一起出现。离开设置的出口：侧栏导航点击同时切视图并 `leaveDestination()`（有未保存修改时可被拦下，侧栏停在原来的分区）；在设置页点新建会话时显式路由到空草稿。`leaveDestination` 回到设置下面开着的东西所在的地址（`shownLocation`：会话或草稿；盖着视图的会话仍是打开的会话，回到它的地址，视图照旧显示），都没有就回列表（桌面上即空草稿）。只有删除确认这类瞬时操作用 `BaseDialog`。`ChatCard` 不引用路由，要去设置时发 `open-settings` 事件，由 `ChatLayout` 处理（这样测试能裸挂载 ChatCard）。
 
 - 为什么：模态会打断操作并锁住画布；复用同一个 `ChatLayout` 实例，聊天状态不被拆掉。光切视图不改路由，内容区会卡在设置页。
 - 代码：`src/shared/composables/useDestinationNav.ts` 的 `isDestination`、`leaveDestination`；`src/layout/ChatLayout.vue` 的 `handleNavigate`、`handleCreateConversation`
-- 测试：`src/router/chatRoutes.test.ts`「land on settings only once its panes have loaded, so they render with the layout」；`src/shared/composables/useDestinationNav.test.ts`「leaveDestination returns to the open conversation when one is active」；`src/layout/ChatLayout.test.ts`「opens the newly created conversation from a settings destination」
+- 测试：`src/router/chatRoutes.test.ts`「land on settings only once its panes have loaded, so they render with the layout」；`src/shared/composables/useDestinationNav.test.ts`「leaveDestination returns to where what is open underneath lives: %s」；`useConversationRoute.test.ts`「is still shown on leaving settings for its source’s address」；`src/layout/ChatLayout.test.ts`「the new-conversation button opens the empty draft, from a settings destination too」
 
 ## 2. 返回
 
@@ -60,15 +68,15 @@
 
 - 为什么：用户点的是"列表"，不是"上一个会话"；等 popstate 会让按钮反应慢一拍。
 - 代码：`useConversationRoute.ts` 的 `goBack`；`ChatLayout.vue` 的 `goBack`、`programmaticBack`
-- 测试：`useConversationRoute.test.ts`「goBack falls back to the list when deep-linked straight into a conversation」「the list button reveals the list rather than the previously visited conversation」；`ChatLayout.test.ts`「starts button-back motion before the browser completes history navigation」
+- 测试：`useConversationRoute.test.ts`「goBack falls back to the list when deep-linked straight into a conversation」「the list button reveals the list rather than the previously visited conversation」；`ChatLayout.test.ts`「starts button-back motion before the browser completes history navigation」「on the phone a draft is a layer over the list, again after the button back」
 
 ### 手机上离开的会话卡停在列表旁，滑走后丢掉渲染内容
 
-手机回到列表后，会话卡仍挂载在屏幕外（或在列表旁露出一截）；滑出完成后（或兜底计时到）用 `v-show` 藏起它的内容，组件不卸载。系统手势返回时，第一帧实时画面仍保留内容；露出的卡从不藏；重新打开时同一帧恢复。
+手机回到列表后，会话卡仍挂载在屏幕外（或在列表旁露出一截）；滑出完成后（或兜底计时到）用 `v-show` 藏起它的内容，组件不卸载。系统手势返回时，第一帧实时画面仍保留内容；露出的卡从不藏；重新打开时同一帧恢复。停着的卡就是离开时显示的那个：会话（盖在上面的视图随离开让位，地图节点的也一样，卡上是会话自己），或新会话草稿；草稿的第一条消息还在路上时离开，202 到了卡就换成它变成的会话（用户的气泡和正在写的回复），不回到空白的开场画面。
 
 - 为什么：WebKit 要等实时渲染树长到离开时的一半才撤掉侧滑快照。屏幕外整段长会话都算进渲染树，从长会话切到短会话再侧滑返回时，快照会盖满 3 秒，期间点按落在下面的实时页面上。见 [../knowledge/webkit.md](../knowledge/webkit.md)「快照什么时候撤掉」。
-- 代码：`ChatLayout.vue` 的 `parkedContentHidden`、`hideParkedContent`、`sheetSnaps`
-- 测试：`ChatLayout.test.ts`「keeps the card rendered while it slides away, then drops it」「keeps the card for the first live frame after an edge swipe」「never drops a card that peeks beside the list」
+- 代码：`ChatLayout.vue` 的 `parkedContentHidden`、`hideParkedContent`、`sheetSnaps`、`displayedConversationId` / `displayedDraftKey`（及跟随 `drafts.adopted` 的那个 watch）
+- 测试：`ChatLayout.test.ts`「keeps the card rendered while it slides away, then drops it」「keeps the card for the first live frame after an edge swipe」「never drops a card that peeks beside the list」「on the phone, a conversation left for the list with a fork over it waits there as itself」「on the phone, a draft left for the list in flight shows what its 202 made of it」
 - 暂缓：开着"露出上一个会话"时，长会话切短会话再返回仍要等满 3 秒（露出的卡不藏）。待核实：代码里露出的卡确实从不藏，但没有在模拟器上复测等待时长。
 
 ### 没有自己路由的全屏覆盖层用 `useHistoryLayer`
@@ -78,17 +86,16 @@
 - 为什么：只有 store 状态没有历史层时，侧滑会让下面的页面后退，覆盖层退不出去。
 - 代码：`src/shared/composables/useHistoryLayer.ts`；`ChatLayout.vue` 中 `useHistoryLayer('workspace', …)`；`FilePreviewPane.vue`、`ContainerTerminalPane.vue` 的 `padding-top: env(safe-area-inset-top)`
 - 测试：`src/shared/composables/useHistoryLayer.test.ts`「closes on back and leaves the page beneath where it was」「gives the entry back when closed in-app, so back is never a dead step」；`ChatLayout.test.ts`「closes the terminal first, then the preview it was opened over」
-- 暂缓：覆盖层开着时会话 id 从 `local_*` 被替换，下层记录会停在旧 id 上；目前碰不到，未处理。
 
 ## 3. 冷启动
 
 ### 冷启动直接打开上次开着的会话，列表垫在它下面
 
-从 `/` 或 `/chat` 启动、且存着 `lastConversationId` 时，在 `app.use(router)` 之前同步改写历史：先 replace 成 `/chat`，再 push `/chat/c/:id`。首帧就是会话，返回手势落到列表。改写前不等任何帧，也不在等待期间加载路由 chunk 或插样式表。从其他路径启动不动。`lastConversationId` 只在打开真实会话时写入，打开 `local_*` 草稿、演示会话或回到列表时删除。
+从 `/` 或 `/chat` 启动、且存着 `lastConversationId` 时，在 `app.use(router)` 之前同步改写历史：先 replace 成 `/chat`，再 push `/chat/c/:id`。首帧就是会话，返回手势落到列表（桌面上即空草稿）。改写前不等任何帧，也不在等待期间加载路由 chunk 或插样式表。从其他路径启动不动。`lastConversationId` 只在打开真实会话时写入，打开草稿（这时没有选中的会话）、演示会话或回到列表时删除。
 
 - 为什么：主屏 web app 在页面有内容或 `load` 之前不出帧，任何帧等待都会把会话拖到 `load` 之后（设备上多 0.7–1.8 秒）。代价是第一次侧滑返回看到的快照是 `/chat` 离开时拍的，那时什么都没画，是纯白，直到列表替换它；这一点已接受。见 [../knowledge/webkit.md](../knowledge/webkit.md)「第一次提交帧之前 push，快照是纯白」。
 - 代码：`src/router/restoreLastConversation.ts` 的 `restoreLastConversation`；`src/main.ts` 中它在 `app.use(router)` 之前的调用；`src/features/chat/composables/useChatShell.ts` 中 `watch(activeConversationId)`
-- 测试：`src/router/restoreLastConversation.test.ts`「reopens the conversation left open at once, with the list underneath it」「leaves any other start alone」；`src/features/chat/composables/useChatShell.test.ts`「does not persist local draft or demo conversations」
+- 测试：`src/router/restoreLastConversation.test.ts`「reopens the conversation left open at once, with the list underneath it」「leaves any other start alone」；`src/features/chat/composables/useChatShell.test.ts`「does not persist a draft (no conversation is active) or the demo」
 
 ### 上次会话的历史先从本地缓存画出来，再强制刷新对账
 
@@ -100,7 +107,7 @@
 
 ### 只有条目自己的分支 404 才从列表删掉
 
-读历史得到 404 且 `sessionId === conversationId`（读的是条目自己那条分支）时，当作别处删了，从列表移除，开着的回到列表。读历史节点的分支得到 404 不删条目。403 显示"无权访问该会话"。
+读历史得到 404 且 `sessionId === conversationId`（读的是条目自己那条分支）时，当作别处删了，从列表移除，开着的回到列表（桌面上即空草稿）。读历史节点的分支得到 404 不删条目。403 显示"无权访问该会话"。
 
 - 为什么：一条分支可以单独被删，不能因此把整个条目删掉。
 - 代码：`useChat.ts` 的 `loadSessionMessages` 中 404 分支调 `chatStore.removeConversation`
@@ -128,11 +135,11 @@
 
 ### 新版本只在空闲时刷新
 
-新 SW 接管后，页面在空闲时才刷新：本页有流在显示，或本标签页的浏览器执行器还在替别的标签页或设备跑模型请求时，先挂起，空闲后刷新一次。SW 更新回调里用到的模块全部静态导入。
+新 SW 接管后，页面在空闲时才刷新：本页有流在显示，还有一次发送没被受理（草稿或会话上的视图发出的那一轮，在等默认电脑的读取或 202），或本标签页的浏览器执行器还在替别的标签页或设备跑模型请求时，先挂起，空闲后刷新一次。没被受理的发送在 202 时交给它分支的流，中间没有空闲的一刻。SW 更新回调里用到的模块全部静态导入。
 
-- 为什么：刷新会切断用户正在读的回复，或中止别处正在跑的请求。新 SW 已清掉旧预缓存，回调里懒加载模块会 404，刷新永远不触发。
-- 代码：`src/main.ts` 的 `onNeedReload`；`src/shared/services/serviceWorkerUpdate.ts` 的 `reloadWhenIdle`
-- 测试：`src/shared/services/serviceWorkerUpdate.test.ts`「reloads immediately when idle」「keeps the update pending while an executor serves another tab」
+- 为什么：刷新会切断用户正在读的回复、丢掉还没被受理的那一轮，或中止别处正在跑的请求。新 SW 已清掉旧预缓存，回调里懒加载模块会 404，刷新永远不触发。
+- 代码：`src/main.ts` 的 `onNeedReload`；`src/shared/services/serviceWorkerUpdate.ts` 的 `reloadWhenIdle`；`src/features/chat/stores/chatStore.ts` 的 `isStreaming`、`unadmittedSends`；`useChat.ts` 中 `executeStream` 的 `adopt`
+- 测试：`src/shared/services/serviceWorkerUpdate.test.ts`「reloads immediately when idle」「keeps the update pending while an executor serves another tab」；`src/features/chat/stores/chatStore.test.ts`「a send not admitted yet counts as streaming」；`src/features/chat/composables/useChat.drafts.test.ts`「counts as streaming from the send to its run’s end, with no idle moment at the 202」
 
 ### 失效构建自救：先探测源站，最多刷新两次
 

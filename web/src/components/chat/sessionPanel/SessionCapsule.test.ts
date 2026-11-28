@@ -16,7 +16,7 @@ vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
 import SessionCapsule from './SessionCapsule.vue'
 import { machine } from './testSupport'
 
-const render = async (conversationId = 'thread-1', running = 3) => {
+const render = async (conversationId: string | null = 'thread-1', running = 3) => {
   const wrapper = mount(SessionCapsule, { props: { conversationId, open: false, running } })
   await flushPromises()
   return wrapper
@@ -64,20 +64,20 @@ describe('SessionCapsule: the header says what the session holds', () => {
     expect(api.fetchSessionMachine).toHaveBeenLastCalledWith('thread-2')
   })
 
-  it('does not ask the server about a conversation it does not know yet', async () => {
-    await render('local_123')
+  it('does not ask the server about a draft, which is no conversation yet', async () => {
+    await render(null)
     expect(api.fetchSessionMachine).not.toHaveBeenCalled()
   })
 
   it('shows the owner’s default machine on a new conversation, offline or the host', async () => {
     api.fetchMachines.mockResolvedValue([machine({ online: false })])
     api.fetchDefaultMachine.mockResolvedValue({ machineId: 'm-1', hostId: 'm-host' })
-    const w = await render('local_123', 0)
+    const w = await render(null, 0)
     expect(capsule(w).attributes('aria-label')).toBe('会话面板，已挂载 MacBook Pro（离线）')
 
     setActivePinia(createPinia())
     api.fetchDefaultMachine.mockResolvedValue({ machineId: 'm-host', hostId: 'm-host' })
-    const host = await render('local_456', 0)
+    const host = await render(null, 0)
     expect(capsule(host).attributes('aria-label')).toBe('会话面板，已挂载 本机')
   })
 

@@ -211,6 +211,52 @@ export interface LocalRunTiming {
   reconnecting?: boolean
 }
 
+/** A run sent and not started yet: a stop cancels it by its key. */
+export interface RunAdmission {
+  runId: string
+  controller: AbortController
+  cancellation?: Promise<{ error?: unknown }>
+}
+
+/**
+ * A send the server has not admitted yet, held by what it was sent from (a new
+ * conversation's draft, or the view over an entry) until the 202 names the branch it
+ * opens. No entry holds it until then.
+ */
+export interface HeldSend {
+  /** The exchange not admitted yet: the user's bubble (a retry has none), and the
+   * outcome of a failed or stopped send. */
+  messages: Message[]
+  /** The request while it is out; the admission once it is sent (a machine read may
+   * hold it back). */
+  pending?: { controller: AbortController; admission?: RunAdmission }
+  /** The working bar of the send in flight, or of the last one once it ended. The
+   * branch's run carries it on from the 202. */
+  timing?: LocalRunTiming
+  /** The branch its 202 named. What showed it goes on showing that branch as the same
+   * screen: the same card and session. A draft's composer goes on as the branch's; a view's
+   * is its entry's, and stays there. */
+  branch?: string
+}
+
+/**
+ * The one view over the open entry, shown in place of its messages: a path on some branch
+ * of its tree (a map node's, or the entry's own up to an edit or a retry), where a run
+ * from it branches, and, once something is sent from it, its own exchange until the 202.
+ * The entry stays the open one, at its own address, with its own header and composer.
+ */
+export interface EntryView extends HeldSend {
+  /** The entry it shows over. */
+  sourceId: string
+  /** The branch of its entry's tree it continues; without one its send opens a new tree
+   * (the demo's path is shown, never sent). */
+  session?: string
+  /** The stored message it branches after; null branches from the root. */
+  anchor?: number | null
+  /** The messages it continues, shown above its own exchange. */
+  path: Message[]
+}
+
 export interface ToolCallState {
   contentAt?: number
   previousContentAt?: number
@@ -334,9 +380,8 @@ export interface AvatarItem {
 }
 
 /** A list entry: one branch (session) of a conversation tree. `id` is the
- * branch's session id once the server named it (local_* before); `sessionId`
- * is the branch the view shows, which differs only while a historical node is
- * selected on the map. */
+ * branch's session id; `sessionId` is the branch the view shows, which differs
+ * only while a historical node is selected on the map. */
 export interface Conversation {
   origin?: SessionOrigin
   pinned?: boolean
@@ -352,6 +397,8 @@ export interface Conversation {
    * (the server's grouping). Without a group it is a line of its own. */
   group?: string
   primary?: boolean
+  /** The row of an unsent draft (drafts are not entries); `id` is the draft's key. */
+  draft?: boolean
 }
 
 /**

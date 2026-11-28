@@ -3,12 +3,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { RunAgentInput } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
 
-// Each run resolves immediately after announcing the backend thread id, so the
-// test can inspect exactly which machineId every run carried.
+// Each run resolves at once after its 202 (which names session_1) and its events, so
+// the test can inspect exactly which machineId every run carried.
 const runs: RunAgentInput[] = []
 vi.mock('@/features/chat/api/chatApi', () => ({
   streamChatMessage: vi.fn(async (request: RunAgentInput, callbacks: StreamChatCallbacks) => {
     runs.push(request)
+    callbacks.onAccepted?.({ tree: 'tree_1', branch: 'session_1', queued: false })
     callbacks.onEvent?.({
       type: 'RUN_STARTED',
       threadId: 'tree_1',
@@ -27,19 +28,46 @@ vi.mock('@/features/chat/api/chatApi', () => ({
 const fetchSessionMachine = vi.hoisted(() => vi.fn())
 const fetchDefaultMachine = vi.hoisted(() => vi.fn())
 const putDefaultMachine = vi.hoisted(() => vi.fn())
+const putSessionMachine = vi.hoisted(() => vi.fn())
 vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/machines/api/machineApi')>()),
   fetchSessionMachine,
   fetchDefaultMachine,
   putDefaultMachine,
+  putSessionMachine,
 }))
 
 import { useChat } from './useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
+import type { Message } from '@/features/chat/types'
 import { registerMachineMountHooks } from './machineMountHooks'
+import { DEMO_CONVERSATION_ID } from '@/shared/utils/conversationId'
 import { createMachineMountHooks, useMachineStore } from '@/features/machines/stores/machineStore'
 
 const hasMachineId = (run: RunAgentInput | undefined) => !!run && 'machineId' in run
+// A choice of a saved conversation's mount whose PUT is still out: a run sent meanwhile
+// carries it.
+const chooseWhilePut = (conversationId: string, machineId: string) => {
+  putSessionMachine.mockReturnValueOnce(new Promise(() => {}))
+  void useMachineStore().commitMount(conversationId, machineId)
+}
+// The next run is refused before any 202.
+const refuseNextRun = async () => {
+  const { streamChatMessage } = await import('@/features/chat/api/chatApi')
+  vi.mocked(streamChatMessage).mockImplementationOnce(async (request, callbacks) => {
+    runs.push(request)
+    callbacks.onError?.('offline')
+    throw new Error('offline')
+  })
+}
+// A new conversation: the empty draft, on screen. Returns its key.
+const openNewDraft = () => {
+  const drafts = useDraftStore()
+  const { key } = drafts.ensureEmptyDraft()
+  drafts.open(key)
+  return key
+}
 
 describe('useChat machine mount', () => {
   let unregister = () => {}
@@ -59,21 +87,21 @@ describe('useChat machine mount', () => {
   })
 
   it('omits machineId for a new conversation while the owner has no default machine', async () => {
-    const { createConversation, sendMessage } = useChat()
-    createConversation()
+    const { sendMessage } = useChat()
+    openNewDraft()
     await sendMessage('hi')
     expect(hasMachineId(runs[0])).toBe(false)
   })
 
   it('sends the owner’s default machine for a new conversation, then omits it once unchanged', async () => {
-    const { createConversation, sendMessage, activeConversationId } = useChat()
+    const { sendMessage, activeConversationId } = useChat()
     const machines = useMachineStore()
-    createConversation()
+    openNewDraft()
     await machines.chooseDefault('m-1')
 
     await sendMessage('first')
     expect(runs[0]?.machineId).toBe('m-1')
-    // The local id was promoted to its branch session_1; the mount followed it.
+    // The draft became session_1 at the 202, which took the mount.
     expect(activeConversationId.value).toBe('session_1')
     expect(machines.mountOf('session_1')).toBe('m-1')
 
@@ -82,11 +110,11 @@ describe('useChat machine mount', () => {
   })
 
   it('sends nothing for a new conversation once the default is cleared', async () => {
-    const { createConversation, sendMessage } = useChat()
+    const { sendMessage } = useChat()
     const machines = useMachineStore()
     await machines.chooseDefault('m-1')
     await machines.chooseDefault('')
-    createConversation()
+    openNewDraft()
     await sendMessage('no machine')
     expect(hasMachineId(runs[0])).toBe(false)
   })
@@ -99,9 +127,9 @@ describe('useChat machine mount', () => {
           resolveDefault = resolve
         })
     )
-    const { createConversation, sendMessage } = useChat()
+    const { sendMessage } = useChat()
     const machines = useMachineStore()
-    createConversation()
+    openNewDraft()
     void machines.loadDefault()
 
     const sending = sendMessage('hi fast')
@@ -123,25 +151,43 @@ describe('useChat machine mount', () => {
     }
   }
 
-  it('can stop a first send waiting on the default machine read, reverting the optimistic row and restoring the composer', async () => {
+  it('can stop a first send waiting on the default machine read, taking back its bubble and restoring the composer', async () => {
     const chat = useChat()
     const store = useChatStore()
-    chat.createConversation()
-    const id = chat.activeConversationId.value ?? ''
+    const drafts = useDraftStore()
+    const key = openNewDraft()
     const release = holdDefaultRead()
     const image = { mimeType: 'image/png', data: 'AA==' }
 
     const sending = chat.sendMessage('hi', undefined, undefined, [image])
-    expect(chat.isConversationRunning(id)).toBe(true)
-    chat.stopStreaming(id)
+    expect(drafts.get(key)?.pending).toBeDefined()
+    chat.stopStreaming()
     await sending
     await release()
 
     expect(runs).toHaveLength(0)
-    expect(chat.isConversationRunning(id)).toBe(false)
-    expect(chat.messages.value[id]).toEqual([])
-    expect(chat.conversations.value.find((c) => c.id === id)?.lastMessage).toBeUndefined()
-    expect(store.composerRestores[id]).toEqual([{ text: 'hi', attachments: [image] }])
+    expect(drafts.get(key)?.pending).toBeUndefined()
+    expect(drafts.get(key)?.messages).toEqual([])
+    expect(chat.conversations.value.some((c) => c.id === key)).toBe(false)
+    expect(store.composerRestores[key]).toEqual([{ text: 'hi', attachments: [image] }])
+  })
+
+  it('a send from the demo stopped before it goes out gives the screen back to the demo, its text in the demo’s composer', async () => {
+    const chat = useChat()
+    const store = useChatStore()
+    await chat.selectConversation(DEMO_CONVERSATION_ID)
+    const release = holdDefaultRead()
+
+    const sending = chat.sendMessage('hi')
+    expect(store.viewOf(DEMO_CONVERSATION_ID)?.pending).toBeDefined()
+    chat.stopStreaming()
+    await sending
+    await release()
+
+    expect(runs).toHaveLength(0)
+    expect(chat.activeConversationId.value).toBe(DEMO_CONVERSATION_ID)
+    expect(store.viewOf(DEMO_CONVERSATION_ID)).toBeUndefined()
+    expect(store.composerRestores[DEMO_CONVERSATION_ID]).toEqual([{ text: 'hi' }])
   })
 
   it('removes the abort listener once the default machine read settles before streaming finishes', async () => {
@@ -155,7 +201,7 @@ describe('useChat machine mount', () => {
       })
     })
     const chat = useChat()
-    chat.createConversation()
+    openNewDraft()
     const release = holdDefaultRead()
 
     const sending = chat.sendMessage('hi')
@@ -170,13 +216,12 @@ describe('useChat machine mount', () => {
   it('returns a second send to the composer while the first waits on the default machine read', async () => {
     const chat = useChat()
     const store = useChatStore()
-    chat.createConversation()
-    const id = chat.activeConversationId.value ?? ''
+    const key = openNewDraft()
     const release = holdDefaultRead()
 
     const first = chat.sendMessage('first')
     await chat.sendMessage('second')
-    expect(store.composerRestores[id]?.map((r) => r.text)).toEqual(['second'])
+    expect(store.composerRestores[key]?.map((r) => r.text)).toEqual(['second'])
 
     await release()
     await first
@@ -196,14 +241,14 @@ describe('useChat machine mount', () => {
     await sendMessage('keep')
     expect(hasMachineId(runs[0])).toBe(false)
 
-    machines.selectMount('session_1', '')
+    chooseWhilePut('session_1', '')
     await sendMessage('unmount')
     expect(runs[1]?.machineId).toBe('')
 
     await sendMessage('still unmounted')
     expect(hasMachineId(runs[2])).toBe(false)
 
-    machines.selectMount('session_1', 'm-2')
+    chooseWhilePut('session_1', 'm-2')
     await sendMessage('switch')
     expect(runs[3]?.machineId).toBe('m-2')
   })
@@ -234,20 +279,55 @@ describe('useChat machine mount', () => {
   })
 
   it('keeps a change pending when the run never starts', async () => {
-    const { streamChatMessage } = await import('@/features/chat/api/chatApi')
-    vi.mocked(streamChatMessage).mockImplementationOnce(async (request, callbacks) => {
-      runs.push(request)
-      callbacks.onError?.('offline')
-      throw new Error('offline')
-    })
+    await refuseNextRun()
     const { sendMessage, activeConversationId, conversations } = useChat()
     const machines = useMachineStore()
     conversations.value.push({ id: 'session_1', title: 't', updatedAt: 0, unreadCount: 0 })
     activeConversationId.value = 'session_1'
-    machines.selectMount('session_1', 'm-1')
+    chooseWhilePut('session_1', 'm-1')
 
     await sendMessage('fails').catch(() => {})
     expect(runs[0]?.machineId).toBe('m-1')
     expect(machines.pendingMount('session_1')).toBe('m-1')
+  })
+
+  // A fork (an edit, a retry, a send from a node) shows over its conversation, which stays
+  // the open one: a choice made meanwhile is that conversation's, as without the fork.
+  it('sends a fork with its conversation’s machine choice as it stands when sent', async () => {
+    fetchSessionMachine.mockResolvedValue('m-1')
+    const chat = useChat()
+    const machines = useMachineStore()
+    chat.conversations.value.push({
+      id: 'c1',
+      treeId: 'tree_c',
+      sessionId: 'c1',
+      title: 't',
+      updatedAt: 0,
+      unreadCount: 0,
+    })
+    const asked: Message = {
+      id: 'q',
+      dbId: 3,
+      conversationId: 'c1',
+      role: 'user',
+      content: 'asked',
+      timestamp: 1,
+    }
+    chat.messages.value.c1 = [asked]
+    chat.activeConversationId.value = 'c1'
+    await machines.loadMount('c1')
+    await machines.chooseDefault('m-default')
+
+    await refuseNextRun()
+    await chat.editMessage('c1', 'q', 'asked again', {}).catch(() => {})
+    expect(runs[0]?.sessionId).toBe('c1')
+    expect(hasMachineId(runs[0])).toBe(false)
+    expect(useChatStore().viewOf('c1')).toBeDefined()
+
+    chooseWhilePut('c1', 'm-2')
+    expect(machines.mountOf('c1')).toBe('m-2')
+    await chat.sendMessage('asked again')
+    expect(runs[1]).toMatchObject({ sessionId: 'c1', machineId: 'm-2' })
+    expect(machines.defaultMachineId).toBe('m-default')
   })
 })

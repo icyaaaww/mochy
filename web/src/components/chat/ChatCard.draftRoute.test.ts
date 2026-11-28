@@ -3,6 +3,9 @@ import { createPinia } from 'pinia'
 import { ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
+import EmptyGreeting from './emptyScreen/EmptyGreeting.vue'
+import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore } from '@/features/chat/stores/draftStore'
 import type { Message } from '@/features/chat/types'
 import type { NextRoute } from '@/features/provider'
 
@@ -103,12 +106,27 @@ describe('ChatCard: the draft’s channel, where its bubble will land', () => {
     expect(hint(w).text()).toBe('')
   })
 
+  // A fork (a branch run before its 202) shows over the conversation it came from, which
+  // stays open under its own title.
+  it('a conversation keeps its title chip, a fork over it too; a new conversation’s draft has none', async () => {
+    const w = setup({ messages: [user('u1')] })
+    useChatStore().showView({ sourceId: CONV, path: [], messages: [] })
+    await w.setProps({ conversationTitle: 'Source' })
+    expect(w.get('[data-testid="conversation-title"]').text()).toBe('Source')
+    await w.setProps({
+      conversationId: null,
+      draftKey: useDraftStore().create().key,
+      conversationTitle: undefined,
+    })
+    expect(w.find('[data-testid="conversation-title"]').exists()).toBe(false)
+  })
+
   it('an empty conversation: greeting over the area, the line still first in the flow', () => {
     const w = setup({ messages: [], route })
-    const overlay = w.get('.chat-empty-overlay')
-    expect(overlay.text()).toContain('还没有消息')
+    const greeting = w.getComponent(EmptyGreeting)
+    expect(greeting.text()).toContain('还没有消息')
     // The greeting is not in the content flow, so the first bubble starts at the top.
-    expect(w.get('[data-keyboard-content]').element.contains(overlay.element)).toBe(false)
+    expect(w.get('[data-keyboard-content]').element.contains(greeting.element)).toBe(false)
     expect(hint(w).classes('is-open')).toBe(true)
   })
 
@@ -120,6 +138,6 @@ describe('ChatCard: the draft’s channel, where its bubble will land', () => {
 
   it('a conversation with messages: no greeting', () => {
     const w = setup({ messages: [user('u1')] })
-    expect(w.find('.chat-empty-overlay').exists()).toBe(false)
+    expect(w.findComponent(EmptyGreeting).exists()).toBe(false)
   })
 })

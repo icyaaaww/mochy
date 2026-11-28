@@ -61,10 +61,14 @@ export function initVisualViewportFix(): (() => void) | undefined {
     )
       return false
     const backToBottom = app!.querySelector<HTMLElement>('[data-keyboard-bottom-button]')
+    // An empty conversation's watermark tucks under the composer's glass; it moves with it.
+    const watermark = app!.querySelector<HTMLElement>('[data-keyboard-watermark]')
     // A floating dock carries more than the composer (the activity row above it);
     // move it as one piece so nothing in it snaps ahead of the rest.
     const dock = composer.closest<HTMLElement>('[data-keyboard-dock]') ?? composer
-    const elements = [dock, content, backToBottom].filter((el): el is HTMLElement => !!el)
+    const elements = [dock, content, backToBottom, watermark].filter(
+      (el): el is HTMLElement => !!el
+    )
     // Measure the layout alone: a surface still moving extends the scroll range with
     // its transform. followLayout paints it back in this same task, so nothing shows.
     const painted = new Map(elements.map((el) => [el, holdFollow(el)]))

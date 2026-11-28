@@ -362,6 +362,15 @@ export interface StreamChatCallbacks {
   onOpen?: () => void // SSE 连接建立成功（HTTP 200 响应头已收到）
   onQueued?: (turn: QueuedTurnResponse) => void
   onRetry?: () => void // 请求尚未确认受理，正在等待服务恢复
+  // The server took the turn (202): the tree and branch it writes. Once, before onQueued
+  // or any event of the run.
+  onAccepted?: (accepted: AdmittedTurn) => void
+}
+
+export interface AdmittedTurn {
+  tree: string
+  branch: string
+  queued: boolean
 }
 
 export const streamChatMessage = async (
@@ -406,20 +415,19 @@ export const streamChatMessage = async (
       throw apiError
     }
 
+    // What the server named, else what the request named.
+    const tree = accepted?.tree || request.threadId || ''
+    const branch = accepted?.branch || request.sessionId || request.threadId || ''
+    callbacks.onAccepted?.({ tree, branch, queued: !!accepted?.queued })
+
     if (accepted?.queued) {
-      const normalized = normalizeInboxItem(accepted)
-      callbacks.onQueued?.({
-        ...normalized,
-        threadId: accepted.tree || request.threadId || '',
-        sessionId: accepted.branch || request.sessionId || '',
-      })
+      callbacks.onQueued?.({ ...normalizeInboxItem(accepted), threadId: tree, sessionId: branch })
       return
     }
 
-    const branchId = accepted?.branch || request.sessionId || request.threadId || ''
     const runQuery = accepted?.run ? `?run=${encodeURIComponent(accepted.run)}` : ''
     const eventsUrl = getRuntimeApiUrl(
-      `/api/branches/${encodeURIComponent(branchId)}/events${runQuery}`
+      `/api/branches/${encodeURIComponent(branch)}/events${runQuery}`
     )
     let started = false
 

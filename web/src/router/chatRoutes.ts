@@ -17,12 +17,21 @@ export const chatRoutes: RouteRecordRaw[] = [
     // button (edge-swipe maps to history.back on both Android and iOS standalone)
     // step conversation→list instead of no-op'ing or exiting the app.
     //
-    // ChatLayout is REUSED (not remounted) across /chat ↔ /chat/c/:id ↔ the
-    // /chat/* destinations because they all resolve to the same component and the
+    // ChatLayout is REUSED (not remounted) across /chat ↔ /chat/c/:id ↔ /chat/draft/:key
+    // ↔ the /chat/* destinations because they all resolve to the same component and the
     // root <router-view> has no :key — so chat state and its watchers survive the
     // navigation. Nested under /chat/* for the same address-bar reason as below.
     path: '/chat/c/:id',
     name: 'conversation',
+    component: () => import('@/layout/ChatLayout.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    // A new conversation before its first message is admitted. The key is the
+    // client's own (several drafts can be open at once); the server's 202 names the
+    // branch, and this route is replaced by that conversation's.
+    path: '/chat/draft/:key',
+    name: 'draft',
     component: () => import('@/layout/ChatLayout.vue'),
     meta: { requiresAuth: true },
   },

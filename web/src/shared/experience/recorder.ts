@@ -38,6 +38,9 @@ export interface TurnEntry {
   treeId?: string
   // The branch the run names; undefined for a conversation the server has not seen.
   sessionId?: string
+  // What this client alone calls the turn's conversation until its 202 (a new
+  // conversation's draft key): its actions are matched by it here, and it is never recorded.
+  localKey?: string
 }
 export interface TurnSummary {
   title: string
@@ -134,20 +137,24 @@ function append(turn: Turn, event: RecordingEvent) {
   turn.events.push(event)
 }
 const turnsOf = (id: string | undefined) =>
-  id ? [...open].filter((turn) => recording(turn) && turn.ids.has(id)) : []
+  id
+    ? [...open].filter((turn) => recording(turn) && (turn.ids.has(id) || turn.localKey === id))
+    : []
 
-/** Record a chat action into the open turns of its conversation. */
+function recordInto(turns: Turn[], action: string, args: unknown[], identity: Identity) {
+  if (!turns.length) return
+  const event = build('ui_action', undefined, { action, args }, identity)
+  for (const turn of turns) append(turn, event)
+}
+
+/** Record a chat action into the open turns of its conversation (or of a draft, by its key). */
 export function recordAction(
   action: string,
   args: unknown[],
   conversationId: string | undefined,
   identity: Identity = {}
 ) {
-  if (disabled) return
-  const turns = turnsOf(conversationId)
-  if (!turns.length) return
-  const event = build('ui_action', undefined, { action, args }, identity)
-  for (const turn of turns) append(turn, event)
+  if (!disabled) recordInto(turnsOf(conversationId), action, args, identity)
 }
 
 /**
@@ -162,7 +169,7 @@ export function openTurn(
   identity: Identity = {}
 ): () => void {
   if (disabled || !consentOn()) {
-    recordAction(action, args, entry.conversationId, identity)
+    recordAction(action, args, entry.localKey ?? entry.conversationId, identity)
     return () => {}
   }
   const ids = [entry.conversationId, entry.sessionId, entry.treeId].filter(
@@ -192,7 +199,9 @@ export function openTurn(
     })
   )
   open.add(turn)
-  recordAction(action, args, entry.conversationId, identity)
+  // The action that starts the turn is its own, and the other open turns' of its conversation.
+  const others = turnsOf(entry.localKey ?? entry.conversationId).filter((t) => t !== turn)
+  recordInto([turn, ...others], action, args, identity)
   return () => seal(turn)
 }
 
@@ -750,6 +759,8 @@ function recordAdapter(inner: Transport['adapter']): Transport['adapter'] {
           if (!turn.started) turn.runId = undefined
         } else {
           turn.runId = admitKey || respRun || turn.runId
+          // Named by the server now: what only this client called it is done.
+          turn.localKey = undefined
           if (respTree) {
             turn.treeId ??= respTree
             turn.ids.add(respTree)

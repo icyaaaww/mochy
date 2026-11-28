@@ -1,13 +1,13 @@
 import { useAgentStore } from '@/features/agent/stores/agentStore'
 import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
 import { machineMountHooks } from '@/features/chat/composables/machineMountHooks'
-import { DEMO_CONVERSATION_ID, isEphemeralConversationId } from '@/shared/utils/conversationId'
+import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { randomUUID } from '@/shared/utils/randomUUID'
 import { runActorName } from '@/features/chat/utils/runActorName'
 import type { ConversationTreeTarget } from '@/features/chat/utils/conversationTree'
 import { serializeChatSettings } from '@/features/agent/serializeChatSettings'
 import type { RuntimeAgentConfig, ChatRunSettings, WorkMode } from '@/features/agent/types'
-import { reactive, watch, onScopeDispose } from 'vue'
+import { watch, onScopeDispose } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   streamChatMessage,
@@ -21,12 +21,18 @@ import {
   cancelRunAdmission,
 } from '@/features/chat/api/chatApi'
 import { useChatStore } from '@/features/chat/stores/chatStore'
+import { useDraftStore, type Draft } from '@/features/chat/stores/draftStore'
+import { heldOn, shownMessages } from '@/features/chat/shownKey'
+import type { AdmittedTurn } from '@/shared/api/chatApi'
 import type {
   ContinueOptions,
   Conversation,
+  EntryView,
+  HeldSend,
   ImageAttachment,
   LocalRunTiming,
   Message,
+  RunAdmission,
   ToolCallState,
   User,
 } from '@/features/chat/types'
@@ -68,6 +74,10 @@ import {
   type ResumeFrom,
 } from '@/features/chat/composables/streamCursor'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
+import {
+  createLocalDemoConversations,
+  createLocalDemoMessages,
+} from '@/features/chat/demoConversation'
 import type { ThinkingLevel } from '@/features/agent/thinking'
 
 export type { Conversation, ImageAttachment, Message, ToolCallState, User }
@@ -96,348 +106,9 @@ const runPhase = (stepName: string, active: boolean): LocalRunTiming['phase'] =>
 // or as soon as the browser is back online: the next attempt need not wait it out.
 const reconnectDelay = (ms: number, signal: AbortSignal) => sleep(ms, signal).catch(() => {})
 
-// Mock 对话内容 - 用于展示思考、Markdown 和 tool call 渲染能力
-const MARKDOWN_DEMO_CONTENT = `# 前端展示能力综合演示
-
-这个默认会话把思考过程、Markdown 渲染和当前已有的 tool call 展示放在同一个 session 里，方便一次性检查聊天页的主要展示能力。
-
----
-
-## 1. 基础文本格式
-
-这是普通文本。**这是粗体**，*这是斜体*，***这是粗斜体***。
-
-~~这是删除线文本~~，这是\`行内代码\`。
-
-> 这是一段引用文字。
-> 引用可以有多行。
-
----
-
-## 2. 列表
-
-### 无序列表
-- 苹果
-- 香蕉
-  - 小香蕉
-  - 大香蕉
-- 橙子
-
-### 有序列表
-1. 第一步：准备材料
-2. 第二步：开始制作
-3. 第三步：完成
-
----
-
-## 3. 代码块
-
-\`\`\`javascript
-function quickSort(arr) {
-  if (arr.length <= 1) return arr;
-  const pivot = arr[Math.floor(arr.length / 2)];
-  const left = arr.filter(x => x < pivot);
-  const middle = arr.filter(x => x === pivot);
-  const right = arr.filter(x => x > pivot);
-  return [...quickSort(left), ...middle, ...quickSort(right)];
-}
-\`\`\`
-
----
-
-## 4. 表格
-
-| 功能 | 状态 | 优先级 |
-|:-----|:----:|-------:|
-| 代码高亮 | ✅ 完成 | 高 |
-| Mermaid 图表 | ✅ 完成 | 高 |
-
----
-
-## 5. Mermaid 图表
-
-\`\`\`mermaid
-flowchart TD
-    A[开始] --> B{用户登录?}
-    B -->|是| C[显示主页]
-    B -->|否| D[显示登录页]
-    C --> E[结束]
-\`\`\`
-
-**演示完毕！**`
-
-const REASONING_DEMO_THINKING = `用户想检查前端默认展示会话，我先把可见能力拆开确认。
-
-**需求拆解：**
-- 默认展示会话从两个合并成一个
-- 这个会话必须同时覆盖思考区和 Markdown 正文
-- 当前已有的友好 tool call 类型都要能直接看到
-
-**数据约束：**
-- assistant 消息可以同时携带 content、reasoning_content 和 tool_calls
-- 演示会话不需要后端 session id
-- tool call 只要提供已完成的 args/result，就能走现有渲染路径`
-
-const DEMO_TOOL_CALLS: ToolCallState[] = [
-  {
-    id: 'demo-tool-todo',
-    name: 'TodoWrite',
-    args: {
-      todos: [
-        { content: '确认默认展示会话入口', status: 'completed' },
-        { content: '合并思考和 Markdown 演示', status: 'completed' },
-        { content: '补齐所有 tool call 样例', status: 'in_progress' },
-      ],
-    },
-    status: 'done',
-    result: '计划已更新',
-  },
-  {
-    id: 'demo-tool-exec',
-    name: 'exec_command',
-    args: {
-      cmd: 'bun run test -- src/components/chat/toolCallFriendly.test.ts',
-      workdir: '/workspace/eino-flow-ui',
-    },
-    status: 'done',
-    result:
-      'Wall time: 2.4180 seconds\nProcess exited with code 0\nOutput:\nsrc/components/chat/toolCallFriendly.test.ts passed\nsrc/components/chat/MessageBubble.layout.test.ts passed\n7 tests passed\n',
-  },
-  {
-    id: 'demo-tool-read',
-    name: 'Read',
-    args: {
-      file_path: '/workspace/src/components/chat/toolCallFriendly.ts',
-      offset: 120,
-      limit: 4,
-    },
-    status: 'done',
-    result: JSON.stringify({
-      type: 'text',
-      file_path: '/workspace/src/components/chat/toolCallFriendly.ts',
-      content:
-        '120\tfunction normalizeGrepMode(value: string): FriendlyGrepMode {\n' +
-        "121\t  if (value === 'content' || value === 'count') return value\n" +
-        "122\t  return 'files_with_matches'\n" +
-        '123\t}',
-      num_lines: 4,
-      start_line: 120,
-      total_lines: 389,
-    }),
-  },
-  {
-    id: 'demo-tool-write',
-    name: 'Write',
-    args: {
-      file_path: '/workspace/src/components/chat/ToolCallWriteView.vue',
-      content:
-        '<script setup lang="ts">\n' +
-        "import type { FriendlyWriteView } from './toolCallFriendly'\n" +
-        '</script>\n',
-    },
-    status: 'done',
-    result: 'Created ToolCallWriteView.vue',
-  },
-  {
-    id: 'demo-tool-edit',
-    name: 'Edit',
-    args: {
-      file_path: '/workspace/src/components/chat/ToolCallBubble.vue',
-      line_number: 246,
-      old_string: '<Search v-else class="h-3 w-3 shrink-0 text-primary" />',
-      new_string: '<PencilLine v-else class="h-3 w-3 shrink-0 text-primary" />',
-    },
-    status: 'done',
-    result: 'Applied 1 edit to ToolCallBubble.vue',
-  },
-  {
-    id: 'demo-tool-multiedit',
-    name: 'MultiEdit',
-    args: {
-      file_path: '/workspace/src/components/chat/MessageBubble.vue',
-      edits: [
-        {
-          line_number: 72,
-          old_string: 'const readView = computed(() => null)',
-          new_string:
-            'const readView = computed(() => null)\nconst editView = computed(() => null)',
-        },
-        {
-          line_number: 246,
-          old_string: '<Search v-else />',
-          new_string: '<PencilLine v-else />',
-          replace_all: true,
-        },
-      ],
-    },
-    status: 'done',
-    result: 'Applied 2 edits to MessageBubble.vue',
-  },
-  {
-    id: 'demo-tool-grep',
-    name: 'Grep',
-    args: {
-      pattern: 'friendlyView',
-      path: 'src/components/chat',
-      glob: '*.{ts,vue}',
-      output_mode: 'content',
-      context: 2,
-      head_limit: 20,
-    },
-    status: 'done',
-    result: JSON.stringify({
-      mode: 'content',
-      numFiles: 2,
-      numLines: 6,
-      filenames: [
-        'src/components/chat/ToolCallBubble.vue',
-        'src/components/chat/toolCallFriendly.ts',
-      ],
-      content:
-        'src/components/chat/ToolCallBubble.vue-52-const parsedArgs = computed(() => parseToolPayload(props.toolCall.args))\n' +
-        'src/components/chat/ToolCallBubble.vue:54:const friendlyView = computed(() =>\n' +
-        'src/components/chat/ToolCallBubble.vue-55-  buildFriendlyToolView(props.toolCall.name, parsedArgs.value, parsedResult.value)\n' +
-        '--\n' +
-        'src/components/chat/toolCallFriendly.ts:1296:export function buildFriendlyToolView(\n' +
-        'src/components/chat/toolCallFriendly.ts-1304-  if (isTodoWriteTool(toolName)) {',
-      appliedLimit: 20,
-    }),
-  },
-  {
-    id: 'demo-tool-glob',
-    name: 'Glob',
-    args: {
-      pattern: 'src/components/chat/**/*.vue',
-      path: '/workspace',
-    },
-    status: 'done',
-    result: JSON.stringify({
-      files: [
-        'src/components/chat/ToolCallBubble.vue',
-        'src/components/chat/ToolCallGrepView.vue',
-        'src/components/chat/ToolCallGlobView.vue',
-      ],
-      numFiles: 3,
-    }),
-  },
-  {
-    id: 'demo-tool-ls',
-    name: 'LS',
-    args: {
-      path: '/workspace/src/components/chat',
-      ignore: ['node_modules', 'dist'],
-    },
-    status: 'done',
-    result: JSON.stringify({
-      entries: [
-        { name: 'messageBubble', path: 'messageBubble/', type: 'directory' },
-        { name: 'ToolCallBubble.vue', path: 'ToolCallBubble.vue', type: 'file' },
-        { name: 'ToolCallWebFetchView.vue', path: 'ToolCallWebFetchView.vue', type: 'file' },
-      ],
-      entryCount: 3,
-    }),
-  },
-  {
-    id: 'demo-tool-webfetch',
-    name: 'WebFetch',
-    args: {
-      url: 'https://www.cloudwego.io/docs/eino/',
-    },
-    status: 'done',
-    result:
-      'Eino is a Go framework for building LLM applications, with composable components and graph orchestration.',
-    meta: {
-      webFetch: {
-        title: 'CloudWeGo Eino',
-        url: 'https://www.cloudwego.io/docs/eino/',
-        host: 'www.cloudwego.io',
-        favicon: 'https://www.cloudwego.io/favicons/favicon-16x16.png',
-      },
-    },
-  },
-  {
-    id: 'demo-tool-websearch',
-    name: 'WebSearch',
-    args: {
-      query: 'Eino framework docs',
-      allowed_domains: ['cloudwego.io'],
-    },
-    status: 'done',
-    result:
-      'Web search results for query: "Eino framework docs"\n\n' +
-      'Links: [{"title":"Eino overview","url":"https://www.cloudwego.io/docs/eino/","snippet":"Eino is a Go framework for building LLM applications."},{"title":"Eino quick start","url":"https://www.cloudwego.io/docs/eino/getting_started/quick_start/","snippet":"Build your first Eino graph and run it locally."}]\n\n' +
-      'REMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.',
-  },
-]
-
-// 本地演示数据
-const LOCAL_DEMO_CONVERSATIONS: Conversation[] = [
-  {
-    id: DEMO_CONVERSATION_ID,
-    title: '前端展示综合演示',
-    updatedAt: Date.now() - 500,
-    unreadCount: 0,
-    avatars: [{ type: 'model', id: 'Claude-3.5-Sonnet' }],
-  },
-]
-
 // Re-exported for existing callers; the definition is shared so other features
 // can use it without importing chat.
 export { isEphemeralConversationId }
-
-const LOCAL_DEMO_MESSAGES: Record<string, Message[]> = {
-  [DEMO_CONVERSATION_ID]: [
-    {
-      id: 'demo-user-1',
-      conversationId: DEMO_CONVERSATION_ID,
-      role: 'user',
-      content: '请展示思考过程、Markdown 渲染和所有已有 tool call 的前端效果',
-      timestamp: Date.now() - 30000,
-      status: 'sent',
-    },
-    ...DEMO_TOOL_CALLS.map<Message>((toolCall, index) => ({
-      id: `demo-tool-message-${toolCall.id}`,
-      conversationId: DEMO_CONVERSATION_ID,
-      role: 'assistant',
-      content: '',
-      ...(index === 0
-        ? {
-            reasoning_content: REASONING_DEMO_THINKING,
-            reasoningStatus: 'done' as const,
-          }
-        : {}),
-      timestamp: Date.now() - (29000 - index),
-      status: 'sent',
-      model: 'Claude-3.5-Sonnet',
-      tool_calls: [{ ...toolCall }],
-    })),
-    {
-      id: 'demo-assistant-1',
-      conversationId: DEMO_CONVERSATION_ID,
-      role: 'assistant',
-      content: MARKDOWN_DEMO_CONTENT,
-      timestamp: Date.now() - 28000,
-      status: 'sent',
-      model: 'Claude-3.5-Sonnet',
-    },
-  ],
-}
-
-const createLocalDemoConversations = (): Conversation[] =>
-  LOCAL_DEMO_CONVERSATIONS.map((conversation) => ({ ...conversation }))
-
-const createLocalDemoMessages = (): Record<string, Message[]> =>
-  Object.fromEntries(
-    Object.entries(LOCAL_DEMO_MESSAGES).map(([conversationId, messageList]) => [
-      conversationId,
-      messageList.map((message) => ({
-        ...message,
-        images: message.images ? [...message.images] : undefined,
-        attachments: message.attachments?.map((attachment) => ({ ...attachment })),
-        tool_calls: message.tool_calls?.map((toolCall) => ({ ...toolCall })),
-      })),
-    ])
-  )
 
 const currentUser: User = {
   id: 'u1',
@@ -465,11 +136,8 @@ export function useChat() {
   }
   const actorName = (actor: Pick<Message, 'mode' | 'agent' | 'agent_name' | 'model'>) =>
     runActorName(actor, agentStore.agents, modelCatalogStore.models)
-  const mapAnchors = chatStore.continuationAnchors
-  // A map can show a historical path, and the branch it is on, over an entry's
-  // own message list without mutating its canonical session or instructions hash.
-  const messageViews = reactive<Record<string, { messages: Message[]; sessionId: string }>>({})
-  const needsHistoryReload = new Set<string>()
+  const drafts = useDraftStore()
+  const needsHistoryReload = chatStore.needsHistoryReload
   let selectVersion = 0
   const {
     conversations,
@@ -483,7 +151,7 @@ export function useChat() {
   const inbox = useSessionInbox()
   const refreshInbox = () => {
     const id = activeConversationId.value
-    if (id && !isEphemeralConversationId(id) && !LOCAL_DEMO_MESSAGES[id]) void inbox.reconcile(id)
+    if (id && !isEphemeralConversationId(id)) void inbox.reconcile(id)
   }
   watch(activeConversationId, refreshInbox, { immediate: true })
   watch(
@@ -562,8 +230,6 @@ export function useChat() {
   const deleteConversation = async (id: string) => {
     await deleteSession(id)
     cancelResume(id)
-    delete messageViews[id]
-    needsHistoryReload.delete(id)
     chatStore.removeConversation(id)
     // Persist immediately so a reload cannot resurrect the deleted row from cache.
     persistConversations.cancel()
@@ -576,7 +242,7 @@ export function useChat() {
   // still run; the open one is resumed by opening it.
   const followAgain = new Set(readFollowedEntries())
   watch(
-    () => chatStore.streamingIds.filter((id) => !isEphemeralConversationId(id)),
+    () => chatStore.streamingIds,
     (ids) => writeFollowedEntries([...new Set([...ids, ...followAgain])])
   )
   const resumeFollowed = () => {
@@ -601,8 +267,7 @@ export function useChat() {
       activitySnapshot = applied.catch(() => {})
       await applied
       resumeFollowed()
-      const demos = new Set(LOCAL_DEMO_CONVERSATIONS.map((d) => d.id))
-      const remote = conversations.value.filter((c) => !demos.has(c.id))
+      const remote = conversations.value.filter((c) => !isEphemeralConversationId(c.id))
       remote.sort((a, b) => b.updatedAt - a.updatedAt)
       conversations.value = [...remote, ...createLocalDemoConversations()]
       // One opened by the URL (a cold start, a link) was selected before its activity was known.
@@ -650,14 +315,8 @@ export function useChat() {
     const conv = conversations.value.find((c) => c.id === conversationId)
     const sessionId = opts.sessionId || conv?.sessionId || conversationId
 
-    // 跳过本地会话、演示会话、或无 sessionId 的会话。A provisional branch entry has
-    // nothing on the server until its run starts: the branch it stands on is not it.
-    if (
-      !sessionId ||
-      LOCAL_DEMO_MESSAGES[conversationId] ||
-      isEphemeralConversationId(conversationId)
-    )
-      return 'loaded'
+    // 跳过演示会话、或无 sessionId 的会话。
+    if (!sessionId || isEphemeralConversationId(conversationId)) return 'loaded'
 
     // 如果已经加载过，不再重复加载
     const existingMessages = messages.value[conversationId]
@@ -705,9 +364,7 @@ export function useChat() {
       // reconcile changes: a reload equal to the shown list changes nothing.
       for (const tc of loaded.flatMap((m) => m.tool_calls ?? []))
         forgetSettledQuestion(conversationId, tc.id, tc.meta?.askUser?.status)
-      // A historical view is independent from the canonical reload. Keep its
-      // anchor until the user explicitly returns to the current branch.
-      if (!messageViews[conversationId]) mapAnchors.delete(conversationId)
+      // A view over the entry is its own: the canonical history loads beneath it.
       // Reconcile against what's already displayed so unchanged bubbles keep their DOM
       // node (no remount → no markdown re-parse / scroll jump). A force-refresh of the
       // same DB state becomes a no-op diff instead of a full-list flash.
@@ -757,8 +414,6 @@ export function useChat() {
         // The entry itself was deleted elsewhere: drop it as a delete here does. The open
         // one goes back to the list. (Only its own branch: a historical node's branch can
         // be deleted on its own.)
-        delete messageViews[conversationId]
-        needsHistoryReload.delete(conversationId)
         chatStore.removeConversation(conversationId)
       } else {
         // Keep what is displayed: a failed refresh must not blank the conversation.
@@ -980,7 +635,7 @@ export function useChat() {
     if (owned() || disposed || deletedConversationIds.has(conversationId)) return false
     // 取消这个条目之前的 resume 探测
     cancelResume(conversationId)
-    if (LOCAL_DEMO_MESSAGES[conversationId]) return false
+    if (isEphemeralConversationId(conversationId)) return false
 
     // 使用本地 controller，仅在 onOpen（HTTP 200 收到）后才提升到 store，
     // 避免"正在探测是否有活跃流"时就把条目标成流式中导致停止按钮闪烁
@@ -1060,7 +715,7 @@ export function useChat() {
         controller,
         conversationId,
         actorName(lastAssistant() ?? {}),
-        probeTiming ?? undefined
+        probeTiming ? { probe: probeTiming } : undefined
       ).requestId
     }
     // Only a drop of a stream that did open is an outage to follow through; a failed
@@ -1119,7 +774,7 @@ export function useChat() {
   // reopened conversation asks for them instead of trusting what it last showed
   // (a closed stream marks open cards cancelled).
   const restorePendingQuestions = async (conversationId: string) => {
-    if (isEphemeralConversationId(conversationId) || LOCAL_DEMO_MESSAGES[conversationId]) return
+    if (isEphemeralConversationId(conversationId)) return
     const toolCalls = () =>
       (messages.value[conversationId] ?? []).flatMap((m) => m.tool_calls ?? [])
     // A card the stream updated while the request was in flight is newer; keep it.
@@ -1158,16 +813,6 @@ export function useChat() {
     })
   }
 
-  // An entry left while it shows a historical node of the map shows its own branch
-  // again when it is next opened, keeping its canonical messages and hash intact.
-  const leaveNode = (id: string) => {
-    // A provisional entry's anchor is where it branches, not a node it shows.
-    if (!mapAnchors.has(id) || isEphemeralConversationId(id)) return
-    mapAnchors.delete(id)
-    delete messageViews[id]
-    if (!chatStore.isConversationStreaming(id)) needsHistoryReload.add(id)
-  }
-
   // Selecting an entry that streams here reuses its stream and displayed messages;
   // other entries keep streaming. A branch reached from another entry (`fromId`: a
   // branch switch) opens the entry the server resolves it to.
@@ -1181,15 +826,14 @@ export function useChat() {
         console.warn(`Failed to open conversation ${requested}:`, error)
         return
       }
-      // The user moved on or chose a newer map node while the entry was being resolved.
+      // The user moved on, or a view opened over the entry, while it was being resolved.
       if (selection !== selectVersion || activeConversationId.value !== fromId) return
       ensureEntry(id, fromId)
     }
     if (deletedConversationIds.has(id)) return
-    // Only the shown entry gets a map node, so another with one was left without a selection
-    // (the list, a new chat); each, like the one shown, gives way to its own branch now.
-    for (const anchored of [...mapAnchors.keys()]) leaveNode(anchored)
-    activeConversationId.value = id
+    // A view over the entry left gives way, as one over this entry does when it is opened
+    // again (a row, a branch switch that resolves to it): it shows its own branch, reloaded.
+    chatStore.setActiveConversation(id)
     if (isEphemeralConversationId(id)) return
     // Switching back to an entry already in memory must make it the disk snapshot
     // too; it will not fetch history again unless a reload is pending.
@@ -1251,7 +895,7 @@ export function useChat() {
         failed = false
         probe = undefined
         const id = activeConversationId.value
-        if (!id || isEphemeralConversationId(id) || deletedConversationIds.has(id)) continue
+        if (!id || deletedConversationIds.has(id)) continue
         const activity = chatStore.activities[id]
         const run = activity?.latest_run
         if (!run || chatStore.isConversationStreaming(id)) continue
@@ -1296,19 +940,39 @@ export function useChat() {
     return failed || ((await probe) ?? false)
   }
 
-  type PendingAdmission = {
-    runId: string
-    controller: AbortController
-    cancellation?: Promise<{ error?: unknown }>
+  const pendingAdmissions = new Map<number, RunAdmission>()
+
+  // Cancels a run sent and not started yet by its key and ends its transport; its working
+  // bar says the cancel retries while it does. The run's end waits for the receipt.
+  const stopAdmission = (admission: RunAdmission, timing?: LocalRunTiming) => {
+    chatStore.setReconnecting(timing, false)
+    admission.cancellation = cancelRunAdmission(admission.runId, () =>
+      chatStore.setReconnecting(timing, true)
+    ).then(
+      () => ({}),
+      (error: unknown) => ({ error })
+    )
+    // End only the transport here. The indicator stays active until the durable receipt.
+    admission.controller.abort()
   }
-  const pendingAdmissions = new Map<number, PendingAdmission>()
+
+  // Where a run starts: on an entry's branch, or from a new conversation's draft or the view
+  // over an entry, which hold it (no entry does) until the server's 202 names its branch.
+  type HeldTarget = { draft: Draft } | { view: EntryView }
+  type RunTarget = { entry: string } | HeldTarget
+  // What a held send is held by, and the key its composer and rows go by until its 202: a
+  // draft and its key, or the view and the entry it shows over.
+  const holderOf = (target: HeldTarget): { held: HeldSend; key: string } =>
+    'draft' in target
+      ? { held: target.draft, key: target.draft.key }
+      : { held: target.view, key: target.view.sourceId }
 
   // 公共流式内核：beginStreamingRequest → handler → SSE 流式 → 错误/重连处理。
   // sendMessage 与 regenerateMessage 共用，差异只在调用前如何构造 runInput / 占位消息。
   // 普通发送不预建 assistant 占位；首个 SSE 事件到达后由 handler 创建，避免 Phase A
   // 里同时显示 user 送达中转圈和 assistant 三点等待态。regenerate 仍可传入已有占位。
   const executeStream = async (opts: {
-    conversationId: string
+    target: RunTarget
     aiMessageId?: string
     anchorUserMsgId?: string // 本轮发送的 user 消息，首个 SSE 事件到达时翻为 'sent'
     runInput: RunAgentInput
@@ -1319,43 +983,133 @@ export function useChat() {
     // wake): it joins that run's inbox instead, as a send seen running here does.
     whenBusy?: () => Promise<void>
     // runInput fields still being read; the request goes out with them merged in. The
-    // entry already runs meanwhile, so a stop or a newer stream ends the wait; nothing
-    // reached the server yet, so there is no admission to cancel.
+    // send already runs meanwhile, so a stop ends the wait; nothing reached the server
+    // yet, so there is no admission to cancel.
     lateInput?: Promise<Pick<RunAgentInput, 'machineId'>>
     // Runs when aborted before streamChatMessage dispatches (e.g. stopped during lateInput).
     onPreDispatchAbort?: () => void
   }) => {
-    const { conversationId, aiMessageId, anchorUserMsgId, model, agent, titleSeed } = opts
+    const { target, aiMessageId, anchorUserMsgId, model, agent, titleSeed } = opts
     let { runInput } = opts
-
-    const replaced = chatStore.streamSignal(conversationId)
-    if (replaced) detachedStreams.add(replaced)
-    const { requestId: streamRequestId, controller: abortController } =
-      chatStore.beginStreamingRequest(
-        conversationId,
-        actorName({ model, agent, mode: runInput.forwardedProps?.mode as WorkMode | undefined })
-      )
-    const admission: PendingAdmission | undefined = runInput.runId
+    const actor = actorName({
+      model,
+      agent,
+      mode: runInput.forwardedProps?.mode as WorkMode | undefined,
+    })
+    const draft = 'draft' in target ? target.draft : undefined
+    const view = 'view' in target ? target.view : undefined
+    const holder = 'entry' in target ? undefined : holderOf(target)
+    const held = holder?.held
+    // The branch the run writes once the server named it: an entry's at once, a held
+    // send's from its 202, when the run becomes that branch's.
+    let streamConversationId = 'entry' in target ? target.entry : ''
+    if ('entry' in target) {
+      const replaced = chatStore.streamSignal(target.entry)
+      if (replaced) detachedStreams.add(replaced)
+    }
+    const started =
+      'entry' in target ? chatStore.beginStreamingRequest(target.entry, actor) : undefined
+    let streamRequestId = started?.requestId ?? null
+    const abortController = started?.controller ?? new AbortController()
+    // The run's working bar, one object throughout: a held send's carries on as the
+    // branch's run's from the 202.
+    const timing = started?.timing ?? chatStore.newRunTiming(actor)
+    if (held) {
+      held.pending = { controller: abortController }
+      held.timing = timing
+      chatStore.unadmittedSends.add(abortController)
+    }
+    // The run's record here: an entry's at once, a held send's from its 202. Nothing it
+    // takes comes before that: the run's events follow the 202.
+    const onRun = (act: (requestId: number) => void) => {
+      if (streamRequestId !== null) act(streamRequestId)
+    }
+    const admission: RunAdmission | undefined = runInput.runId
       ? { runId: runInput.runId, controller: abortController }
       : undefined
+    // The run ended: its record here, or the send it holds if no 202 named a branch for it.
+    // That send's holder keeps the outcome, its working bar stopped. A view no longer shown
+    // gives its user turn back to its entry's composer; one shown does once it is left.
     const finalizeStreamRequest = () => {
-      chatStore.completeStreamingRequest(streamRequestId)
+      onRun(chatStore.completeStreamingRequest)
+      if (streamRequestId !== null || held?.pending?.controller !== abortController) return
+      held.pending = undefined
+      chatStore.unadmittedSends.delete(abortController)
+      timing.finishedAt ??= Date.now()
+      timing.stopping = undefined
+      if (view && chatStore.viewOf(view.sourceId) !== view) chatStore.giveBackTurn(view)
     }
+    // The rows the run writes, under the id they go by: a held send's own until its 202,
+    // then its branch's. The handler and every outcome below write through these.
+    const heldId = holder?.key ?? ''
+    const writeId = () => streamConversationId || heldId
+    const rows = held
+      ? {
+          get value() {
+            return streamConversationId ? messages.value : { [heldId]: held.messages }
+          },
+        }
+      : messages
+    const turnList = (): Message[] | undefined => rows.value[writeId()]
 
-    // 本地条目（新会话、新开的枝）和内置演示会话都没有后端 session，需要等 RUN_STARTED 回传。
-    // 重连按条目自己的 session 寻址，所以在那之前也无从重连。
-    const isLocal = conversationId.startsWith('local_')
-    const isDemoConversation = !!LOCAL_DEMO_MESSAGES[conversationId]
-    const isEphemeralConversation = isLocal || isDemoConversation
-    let streamConversationId = conversationId
-    let reconnectThreadId: string | undefined = isEphemeralConversation ? undefined : conversationId
-    // The local id is promoted to the branch's id once the server names it; its stream,
-    // timing and hold move along, so the stop button stays attached.
-    const promoteEphemeral = (sessionId: string, threadId?: string) => {
-      if (!isEphemeralConversation) return
-      const previousConversationId = streamConversationId
-      streamConversationId = updateConversationInfo(streamConversationId, sessionId, threadId)
-      chatStore.renameStreamingConversation(previousConversationId, streamConversationId)
+    // Only a branch the server named can be followed again after a drop.
+    let reconnectThreadId: string | undefined = streamConversationId || undefined
+
+    // A held send's 202 named its branch (an entry's run has one already): the run becomes
+    // that branch's entry now, before any of its events: its rows (a view's path and
+    // exchange), stream, run record, working bar and admission, and for a draft what was typed
+    // meanwhile. Shown, it is open, its address replacing a draft's or pushed over its source's.
+    const adopt = ({ tree, branch }: AdmittedTurn) => {
+      if (!held) return
+      held.branch = branch
+      // The row takes the name and faces of the entry a view came from.
+      const source = view && conversations.value.find((c) => c.id === view.sourceId)
+      chatStore.recordBranchTree(branch, tree)
+      const list = view ? [...view.path, ...view.messages] : held.messages
+      for (const message of list) message.conversationId = branch
+      const preview = lastTextPreview(list)
+      const listed = conversations.value.find((c) => c.id === branch)
+      if (listed) {
+        // The feed listed it first: the server's title, pin and grouping stay, as in
+        // applyTree; only what this tab's stream writes is local.
+        listed.lastMessage = preview ?? listed.lastMessage
+        listed.avatars ??= source?.avatars
+      } else {
+        conversations.value.unshift({
+          id: branch,
+          treeId: tree,
+          sessionId: branch,
+          title: source?.title ?? 'New Chat',
+          lastMessage: preview,
+          updatedAt: Date.now(),
+          unreadCount: 0,
+          avatars: source?.avatars,
+        })
+      }
+      // A send from the demo opens a conversation of its own, which takes the demo's row.
+      if (view && isEphemeralConversationId(view.sourceId))
+        conversations.value = conversations.value.filter((c) => c.id !== view.sourceId)
+      messages.value[branch] = list
+      const previous = chatStore.streamSignal(branch)
+      if (previous) detachedStreams.add(previous)
+      const { requestId } = chatStore.adoptStreamingRequest(abortController, branch, actor, {
+        held: timing,
+      })
+      // Its branch's stream holds it now: no moment passes with neither holding it.
+      chatStore.unadmittedSends.delete(abortController)
+      streamRequestId = requestId
+      // A stop before RUN_STARTED still cancels the admission by its key.
+      if (held.pending?.admission) pendingAdmissions.set(requestId, held.pending.admission)
+      streamConversationId = reconnectThreadId = branch
+      if (draft) {
+        const { key } = draft
+        chatStore.moveComposer(key, branch)
+        const shown = drafts.openKey === key
+        drafts.adopt(key, branch)
+        if (shown) chatStore.setActiveConversation(branch)
+      } else if (view && chatStore.viewOf(activeConversationId.value) === view) {
+        chatStore.setActiveConversation(branch)
+      }
     }
 
     const finalizeConversation = () => {
@@ -1380,8 +1134,8 @@ export function useChat() {
     }
 
     const handler = createAgUiStreamHandler({
-      getConversationId: () => streamConversationId,
-      messagesMap: messages,
+      getConversationId: writeId,
+      messagesMap: rows,
       model,
       agent,
       mode: runInput.forwardedProps?.mode as WorkMode | undefined,
@@ -1392,34 +1146,23 @@ export function useChat() {
         machineMountHooks()?.applyServerMount(streamConversationId, machineId),
       onContextState: (hash) => chatStore.setInstructionsHash(streamConversationId, hash),
       onStep: (stepName, active) =>
-        chatStore.setRunPhase(streamRequestId, runPhase(stepName, active)),
-      onRunStarted: (event) => {
-        // Admitted: a stop from here on cancels the run, not the admission.
-        pendingAdmissions.delete(streamRequestId)
-        chatStore.setRunReconnecting(streamRequestId, false)
-        chatStore.setRunActorName(
-          streamRequestId,
-          actorName({
-            model,
-            agent: handler.state.streamAgent,
-            agent_name: handler.state.streamAgentName,
-            mode: handler.state.streamMode,
-          })
-        )
-        if (event.sessionId) promoteEphemeral(event.sessionId, event.threadId)
-        if (runInput.machineId !== undefined) {
-          machineMountHooks()?.markSynced(streamConversationId, runInput.machineId)
-        }
-        if (event.sessionId) {
-          reconnectThreadId = event.sessionId
-          // Keep the anchor through rejected/aborted requests until the server
-          // confirms the destination session exists.
-          mapAnchors.delete(conversationId)
-          mapAnchors.delete(streamConversationId)
-          const conv = conversations.value.find((c) => c.id === streamConversationId)
-          if (conv) conv.sessionId = event.sessionId
-        }
-      },
+        onRun((requestId) => chatStore.setRunPhase(requestId, runPhase(stepName, active))),
+      // The run is the one the 202 admitted: a stop from here on cancels the run, not
+      // the admission.
+      onRunStarted: () =>
+        onRun((requestId) => {
+          pendingAdmissions.delete(requestId)
+          chatStore.setReconnecting(timing, false)
+          chatStore.setRunActorName(
+            requestId,
+            actorName({
+              model,
+              agent: handler.state.streamAgent,
+              agent_name: handler.state.streamAgentName,
+              mode: handler.state.streamMode,
+            })
+          )
+        }),
       onRunComplete: () => {
         clearCancelTimeout(streamConversationId)
         finalizeConversation()
@@ -1432,8 +1175,7 @@ export function useChat() {
     // 'sending' 翻为 'sent'，收起气泡上的"送达中"转圈。一次性，且在所有出口兜底调用，
     // 确保转圈不会因流提前夭折而悬挂。
     const markUserSent = () => {
-      const msgList = messages.value[streamConversationId]
-      const userMsg = msgList?.find((m) => m.id === anchorUserMsgId)
+      const userMsg = turnList()?.find((m) => m.id === anchorUserMsgId)
       if (userMsg && userMsg.status === 'sending') userMsg.status = 'sent'
     }
 
@@ -1454,11 +1196,11 @@ export function useChat() {
     const assistantRow = (): Message | undefined => {
       const msg = handler.findMsg()
       if (msg) return msg
-      const msgList = messages.value[streamConversationId]
+      const msgList = turnList()
       if (!msgList) return undefined
       msgList.push({
         id: `stream-fallback-${Date.now()}`,
-        conversationId: streamConversationId,
+        conversationId: writeId(),
         role: 'assistant',
         content: '',
         timestamp: Date.now(),
@@ -1477,8 +1219,9 @@ export function useChat() {
       failMessage(streamConversationId, msg, errorText)
     }
 
+    // A held send the server never named a branch for has nothing stored to read back.
     const refreshPersistedBranch = async () => {
-      if (isDemoConversation) return
+      if (!streamConversationId) return
       const conv = conversations.value.find((c) => c.id === streamConversationId)
       const sessionId = conv?.sessionId || runInput.sessionId
       if (!sessionId) return
@@ -1505,11 +1248,18 @@ export function useChat() {
         }
       }
       dispatched = true
-      if (admission) pendingAdmissions.set(streamRequestId, admission)
+      if (admission && held?.pending) held.pending.admission = admission
+      else if (admission) onRun((requestId) => pendingAdmissions.set(requestId, admission))
       // 使用流式 API
       await streamChatMessage(
         runInput,
         {
+          onAccepted: (accepted) => {
+            adopt(accepted)
+            // The hook's contract: the server took a run carrying this machine.
+            if (!accepted.queued && runInput.machineId !== undefined)
+              machineMountHooks()?.markSynced(streamConversationId, runInput.machineId)
+          },
           onEvent: (event, id) => {
             if (
               opts.whenBusy &&
@@ -1524,19 +1274,16 @@ export function useChat() {
             applyEvent(event, id)
           },
           onQueued: (turn) => {
-            promoteEphemeral(turn.sessionId, turn.threadId)
-            const list = messages.value[streamConversationId]
+            const list = turnList()
             const anchor = list?.findIndex((m) => m.id === anchorUserMsgId) ?? -1
             if (anchor >= 0) list?.splice(anchor, 1)
             inbox.accept(streamConversationId, turn)
-            chatStore.setRunReconnecting(streamRequestId, false)
+            chatStore.setReconnecting(timing, false)
             handler.forceClose()
             finalizeStreamRequest()
           },
           onDone: handler.handleDone,
-          onRetry: () => {
-            chatStore.setRunReconnecting(streamRequestId, true)
-          },
+          onRetry: () => chatStore.setReconnecting(timing, true),
           onError: (error: string) => {
             handler.setStreamConnected(false)
             markUserSent()
@@ -1552,7 +1299,7 @@ export function useChat() {
       )
       if (joinBusy) {
         // Nothing was written: the turn leaves the list and joins the queue.
-        const list = messages.value[streamConversationId]
+        const list = turnList()
         const anchor = list?.findIndex((m) => m.id === anchorUserMsgId) ?? -1
         if (anchor >= 0) list?.splice(anchor, 1)
         handler.forceClose()
@@ -1617,7 +1364,7 @@ export function useChat() {
       markUserSent()
 
       // 更新所有未完成 AI 消息状态
-      const msgList = messages.value[streamConversationId]
+      const msgList = turnList()
       const isAbort = isAbortLikeError(error)
       // Race guard: if abort was triggered by cancel API and stream handler
       // already processed RUN_ERROR(cancelled), skip client-side fallback
@@ -1651,7 +1398,7 @@ export function useChat() {
       // 中止后以库为准（_incomplete 只来自历史），按钮由重载带出
       if (isAbort) await refreshPersistedBranch()
     } finally {
-      pendingAdmissions.delete(streamRequestId)
+      onRun((requestId) => pendingAdmissions.delete(requestId))
     }
   }
 
@@ -1666,74 +1413,91 @@ export function useChat() {
 
   const newRunId = () => `run_${randomUUID()}`
 
-  // The tree and branch a run of this entry names.
-  const runBranch = (id: string): { tree?: string; session?: string } => {
+  // The tree and branch a run of this entry names (on its own branch unless given one).
+  const runBranch = (id: string, branch?: string): { tree?: string; session?: string } => {
     const conv = conversations.value.find((c) => c.id === id)
-    const session = messageViews[id]?.sessionId || conv?.sessionId || id
+    const session = branch || conv?.sessionId || id
     return {
       tree: conv?.treeId || chatStore.treeIdOf(id) || chatStore.treeIdOf(session),
       session,
     }
   }
-  const isUnbacked = chatStore.isUnbacked
-  // A branch run (edit, retry, a send from a historical node) writes a new branch:
-  // a new entry, shown with the path it continues while the run starts. The entry
-  // it came from keeps its own path, and its run if it has one. Until the server
-  // names the branch, the new entry stands on the branch it continues, at the
-  // message it branches from (its anchor), so a send or retry after a rejected
-  // or stopped start still branches there.
-  const openBranch = (from: string, path: Message[], parent: number | null): string => {
-    const source = conversations.value.find((c) => c.id === from)
-    const { tree, session } = runBranch(from)
-    const id = `local_${Date.now()}`
-    mapAnchors.set(id, parent)
-    conversations.value.unshift({
-      id,
-      treeId: tree,
-      sessionId: session,
-      title: source?.title ?? 'New Chat',
-      lastMessage: lastTextPreview(path),
-      updatedAt: Date.now(),
-      unreadCount: 0,
-      avatars: source?.avatars,
-    })
-    messages.value[id] = path.map((message) => ({ ...message, conversationId: id }))
-    leaveNode(from)
-    activeConversationId.value = id
-    return id
-  }
-  // A node on the map shows its path as a view over the entry without mutating
-  // its canonical branch or instructions hash; the next run continues from it as
-  // a new branch (openBranch).
-  const selectMapTarget = (conversationId: string, target: ConversationTreeTarget) => {
-    const conv = conversations.value.find((c) => c.id === conversationId)
-    if (!conv) return
+  // Shows a view over the entry, in place of any; a branch switch resolving meanwhile no
+  // longer moves the screen.
+  const showView = (view: EntryView): EntryView => {
     selectVersion++
-    const path = target.messages.map((message) => ({ ...message }))
-    mapAnchors.set(conversationId, target.anchor ?? null)
-    messageViews[conversationId] = { messages: path, sessionId: target.sessionId }
+    return chatStore.showView({ ...view, path: view.path.map((message) => ({ ...message })) })
   }
-
-  /** What an entry shows: the map's historical view over it, else its messages. */
-  const displayMessages = (conversationId: string): Message[] | undefined =>
-    messageViews[conversationId]?.messages ?? messages.value[conversationId]
-
-  // An entry the map anchored at a node runs as a new branch from there.
-  const runTarget = (source: string) => {
-    const conversationId =
-      mapAnchors.has(source) && !isEphemeralConversationId(source)
-        ? openBranch(source, displayMessages(source) ?? [], mapAnchors.get(source) ?? null)
-        : source
-    const anchor = mapAnchors.get(conversationId)
-    return {
-      conversationId,
-      branchParams:
-        anchor !== undefined
-          ? { branchParentMessageId: anchor ?? undefined, branchFromRoot: anchor === null }
-          : {},
+  // A branch run (an edit, a retry, a send or continue from the demo) goes from a view over
+  // the entry it came from until its 202, the entry keeping its own branch and run. The view
+  // continues the branch the entry shows (the view's own, for a run from inside one) at the
+  // message it branches from, so a resend after a rejected or stopped start branches there
+  // again. The demo, which nothing on the server backs, starts a new tree.
+  const openView = (source: string, path: Message[], anchor?: number | null): EntryView => {
+    const session = isEphemeralConversationId(source)
+      ? undefined
+      : (chatStore.viewOf(source)?.session ?? runBranch(source).session)
+    return showView({ sourceId: source, session, anchor, path, messages: [] })
+  }
+  // What a held send names: the branch its view continues, in its entry's tree as known when
+  // sent, and where it branches from it, with the machine choice its entry has as it is
+  // sent; else a new tree (a draft's, or a view of the demo's), which starts on the owner's
+  // default machine. A read of that still in flight is waited for inside the run, so a fast
+  // first send still mounts it.
+  const heldRun = (view?: EntryView) => {
+    if (view?.session) {
+      return {
+        fields: {
+          threadId: runBranch(view.sourceId, view.session).tree,
+          sessionId: view.session,
+          branchParentMessageId: view.anchor ?? undefined,
+          branchFromRoot: view.anchor === null,
+          ...withMachineMount(view.sourceId),
+        },
+      }
     }
+    const defaultRead = machineMountHooks()?.ensureDefaultLoaded?.()
+    const mount = () => withMachineMount('', true)
+    return { fields: defaultRead ? {} : mount(), lateInput: defaultRead?.then(mount) }
   }
 
+  /** What shows under a key: a draft's exchange, the view over an entry, else its messages. */
+  const displayMessages = shownMessages
+  // A node on the map is the view over the entry: its path, on the node's branch, without
+  // touching the entry's canonical branch or instructions hash; a run from it branches there.
+  const selectMapTarget = (conversationId: string, target: ConversationTreeTarget) => {
+    if (!conversations.value.some((c) => c.id === conversationId)) return
+    showView({
+      sourceId: conversationId,
+      session: runBranch(conversationId, target.sessionId).session,
+      anchor: target.anchor ?? null,
+      path: target.messages,
+      messages: [],
+    })
+  }
+
+  // The demo, which nothing on the server backs, is never run on: a run from it goes from a
+  // view of its messages, which starts a new tree.
+  const demoView = (id: string) =>
+    isEphemeralConversationId(id) ? openView(id, messages.value[id] ?? []) : undefined
+
+  // A message never stored goes again in full from where it was sent: its draft, whose
+  // next send starts the exchange over; the view shown, cut back to before it (a message on
+  // the demo's path included); the demo, from a view showing it up to there; or its entry,
+  // cut back to before it.
+  const reopenForResend = (id: string, list: Message[], index: number) => {
+    if (drafts.get(id)) return drafts.open(id)
+    const view = chatStore.viewOf(id)
+    if (view) return void view.path.splice(index)
+    if (isEphemeralConversationId(id)) return void openView(id, list.slice(0, index))
+    cancelResume(id)
+    list.splice(index)
+    chatStore.setActiveConversation(id)
+  }
+
+  // A send from the composer: from the draft on screen, else from the open entry: from the
+  // view over it (a map node's, or one whose send failed or stopped, again from where it
+  // branches), from a new view when the entry is the demo, else on its own branch.
   const sendMessage = async (
     text: string,
     model?: string,
@@ -1744,42 +1508,27 @@ export function useChat() {
     agentConfig?: RuntimeAgentConfig,
     mode?: WorkMode
   ) => {
-    if (!activeConversationId.value) return
     const source = activeConversationId.value
+    const draft = source ? undefined : drafts.get(drafts.openKey)
+    const view = source ? (chatStore.viewOf(source) ?? demoView(source)) : undefined
+    if (!draft && !source) return
     const normalizedText = text.trim()
-    const safeAttachments = attachments ?? []
-    // An anchored entry branches: from a historical node the turn opens a new
-    // entry; a provisional entry starts its own branch.
-    const anchored = mapAnchors.has(source)
-
-    // A running conversation takes the turn at its next step instead of a new
-    // run, and the stream (or resume probe) following that run keeps going.
-    if (!anchored && chatStore.isConversationRunning(source)) {
-      const conversationId = source
-      if (isEphemeralConversationId(conversationId)) {
-        // No backend thread to queue on until RUN_STARTED names it.
-        chatStore.restoreToComposer(conversationId, text, safeAttachments)
-        return
-      }
-      await inbox.queue(
-        conversationId,
-        conversationId,
-        normalizedText,
-        safeAttachments.map((attachment) => ({ ...attachment })),
-        buildRunInputContent(normalizedText, safeAttachments)
-      )
-      return
-    }
-
-    const { conversationId, branchParams } = runTarget(source)
-    // 取消可能存在的 resume 流，避免其 catch 清理误删 send 的占位消息
-    cancelResume(conversationId)
-
-    const attachmentCopies = safeAttachments.map((attachment) => ({ ...attachment }))
-
+    const attachmentCopies = (attachments ?? []).map((attachment) => ({ ...attachment }))
+    const runInputContent = buildRunInputContent(normalizedText, attachmentCopies)
+    const forwardedProps = serializeChatSettings({
+      model,
+      thinking,
+      agent,
+      systemPrompt,
+      agentConfig,
+      mode,
+    })
+    // 用户消息保持 'sending'：从"发出"到"后端回传首个 SSE 事件"这段(Phase A，消息在路上 /
+    // 后端预处理)用气泡上的淡灰转圈表达。executeStream 在收到首个事件时翻为 'sent'(并在
+    // 终止/错误路径兜底翻转，避免转圈悬挂)。
     const newMessage: Message = {
       id: Date.now().toString(),
-      conversationId,
+      conversationId: source ?? '',
       role: 'user',
       content: normalizedText,
       inputText: normalizedText,
@@ -1788,103 +1537,80 @@ export function useChat() {
       status: 'sending',
       model,
     }
+    const runInput = (fields: Partial<RunAgentInput>): RunAgentInput => ({
+      ...fields,
+      runId: newRunId(),
+      messages: [{ id: newMessage.id, role: 'user', content: runInputContent }],
+      forwardedProps,
+    })
 
-    // 添加用户消息
-    if (!messages.value[conversationId]) {
-      messages.value[conversationId] = []
+    // A held send, one at a time: there is no branch yet to queue another on. A send from
+    // a failed or stopped one starts its exchange over. The composer is the draft's, or the
+    // entry's under its view.
+    const sendHeld = async (target: HeldTarget) => {
+      const { held: from, key: composer } = holderOf(target)
+      if (from.pending) return chatStore.restoreToComposer(composer, text, attachments)
+      from.messages.splice(0, from.messages.length, newMessage)
+      const { fields, lateInput } = heldRun('view' in target ? target.view : undefined)
+      await executeStream({
+        target,
+        anchorUserMsgId: newMessage.id,
+        runInput: runInput(fields),
+        lateInput,
+        onPreDispatchAbort: () => {
+          const index = from.messages.findIndex((m) => m.id === newMessage.id)
+          if (index >= 0) from.messages.splice(index, 1)
+          chatStore.restoreToComposer(composer, text, newMessage.attachments)
+          // Taken back, a view holds nothing: its entry shows itself, the text in its composer.
+          if ('view' in target && chatStore.viewOf(composer) === target.view) chatStore.leaveView()
+        },
+        model,
+        agent,
+        titleSeed: normalizedText,
+      })
     }
-    messages.value[conversationId].push(newMessage)
+    if (view) return sendHeld({ view })
+    if (draft) return sendHeld({ draft })
+    if (!source) return
 
-    // 更新会话最后一条消息
-    const convIndex = conversations.value.findIndex((c) => c.id === conversationId)
-    const conv = convIndex !== -1 ? conversations.value[convIndex] : undefined
-    const previousLastMessage = conv?.lastMessage
-    const previousUpdatedAt = conv?.updatedAt
+    // A running conversation takes the turn at its next step instead of a new
+    // run, and the stream (or resume probe) following that run keeps going.
+    const queue = () =>
+      inbox.queue(source, source, normalizedText, attachmentCopies, runInputContent)
+    if (chatStore.isConversationRunning(source)) return queue()
+
+    // 取消可能存在的 resume 流，避免其 catch 清理误删 send 的占位消息
+    cancelResume(source)
+    if (!messages.value[source]) messages.value[source] = []
+    messages.value[source].push(newMessage)
+    // 更新会话最后一条消息，移到顶部
+    const convIndex = conversations.value.findIndex((c) => c.id === source)
+    const conv = conversations.value[convIndex]
     if (conv) {
       conv.lastMessage = previewMessage(newMessage)
       conv.updatedAt = Date.now()
-      // 移到顶部
       conversations.value.splice(convIndex, 1)
       conversations.value.unshift(conv)
     }
-
-    // 用户消息保持 'sending'：从"发出"到"后端回传首个 SSE 事件"这段(Phase A，消息在路上 /
-    // 后端预处理)用气泡上的淡灰转圈表达。executeStream 在收到首个事件时翻为 'sent'(并在
-    // 终止/错误路径兜底翻转，避免转圈悬挂)。
-
-    const runInputContent = buildRunInputContent(normalizedText, safeAttachments)
-
-    const unbacked = isUnbacked(conversationId)
-    // A new conversation starts on the owner's default machine; a read of it still in
-    // flight is waited for inside the run, so a fast first send still mounts it.
-    const defaultRead = unbacked ? machineMountHooks()?.ensureDefaultLoaded?.() : undefined
-    const mount = () => withMachineMount(source, unbacked)
-    const branch = runBranch(conversationId)
-    const runInput: RunAgentInput = {
-      // A branch run names the branch it was made from; the server opens the new one.
-      threadId: unbacked ? undefined : branch.tree,
-      sessionId: unbacked ? undefined : branch.session,
-      runId: newRunId(),
-      ...(defaultRead ? {} : mount()),
-      ...branchParams,
-      messages: [
-        {
-          id: newMessage.id,
-          role: 'user',
-          content: runInputContent,
-        },
-      ],
-      forwardedProps: serializeChatSettings({
-        model,
-        thinking,
-        agent,
-        systemPrompt,
-        agentConfig,
-        mode,
-      }),
-    }
+    const branch = runBranch(source)
     await executeStream({
-      conversationId,
+      target: { entry: source },
       anchorUserMsgId: newMessage.id,
-      runInput,
-      lateInput: defaultRead?.then(mount),
-      onPreDispatchAbort: () => {
-        const list = messages.value[conversationId]
-        const idx = list?.findIndex((m) => m.id === newMessage.id) ?? -1
-        if (idx >= 0) list?.splice(idx, 1)
-        const currentConv = conversations.value.find((c) => c.id === conversationId)
-        if (currentConv && currentConv.lastMessage?.id === newMessage.id) {
-          currentConv.lastMessage = list
-            ? (lastTextPreview(list) ?? previousLastMessage)
-            : previousLastMessage
-          if (previousUpdatedAt !== undefined) currentConv.updatedAt = previousUpdatedAt
-        }
-        chatStore.restoreToComposer(
-          conversationId,
-          text,
-          attachmentCopies.length > 0 ? attachmentCopies : undefined
-        )
-      },
+      runInput: runInput({
+        threadId: branch.tree,
+        sessionId: branch.session,
+        ...withMachineMount(source),
+      }),
       model,
       agent,
       titleSeed: normalizedText,
-      // Only a turn on the entry's own branch has a run to join; a branch run opens its own.
-      whenBusy:
-        conversationId === source && !anchored && !isEphemeralConversationId(conversationId)
-          ? () =>
-              inbox.queue(
-                conversationId,
-                conversationId,
-                normalizedText,
-                attachmentCopies,
-                runInputContent
-              )
-          : undefined,
+      whenBusy: queue,
     })
   }
 
   // 重新生成：对一段 assistant run 用「当前设置」创建新分支。调用方（ChatCard）负责读取
   // 当前选中的 model/agent/thinking/systemPrompt 并传入，本函数不感知 UI 状态。
+  // conversationId names an entry (the view over it included), or a draft.
   const regenerateMessage = async (
     conversationId: string,
     assistantMsgId: string,
@@ -1909,26 +1635,22 @@ export function useChat() {
 
     const { model, thinking, agent, systemPrompt, agentConfig, mode } = settings
 
-    if (isUnbacked(conversationId) || !userMsg.dbId) {
-      // 本地/演示会话从未落库，无法走后端 regenerate：删掉这条 user 及其之后的所有
-      // 消息，用原内容走完整重发（sendMessage 会重新追加 user 消息 + 占位）。
+    if (isEphemeralConversationId(conversationId) || !userMsg.dbId) {
+      // 未落库的消息（演示会话、草稿或视图里的、发送失败的）无法走后端 regenerate：回到这条
+      // user 之前，用原内容走完整重发（sendMessage 会重新追加 user 消息 + 占位）。
       const text = userMsg.inputText ?? userMsg.content
       const attachments = userMsg.attachments?.map((a) => ({ ...a }))
-      cancelResume(conversationId)
-      msgList.splice(userIdx)
-      activeConversationId.value = conversationId
+      reopenForResend(conversationId, msgList, userIdx)
       await sendMessage(text, model, thinking, attachments, agent, systemPrompt, agentConfig, mode)
       return
     }
 
-    // 后端会话：重新生成写出一条新枝，作为新条目打开；原条目保持原样（在跑就继续跑）。
-    const { tree: threadId, session: sessionId } = runBranch(conversationId)
-    const branchId = openBranch(conversationId, msgList.slice(0, userIdx + 1), userMsg.dbId)
-
+    // 后端消息：重新生成写出一条新枝，从显示在原条目上的视图发出；原条目保持原样（在跑就继续跑）。
+    const view = openView(conversationId, msgList.slice(0, userIdx + 1), userMsg.dbId)
     const aiMessageId = (Date.now() + 1).toString()
-    const aiMessage: Message = {
+    view.messages.push({
       id: aiMessageId,
-      conversationId: branchId,
+      conversationId,
       role: 'assistant',
       content: '',
       reasoning_content: '',
@@ -1937,39 +1659,33 @@ export function useChat() {
       status: 'streaming',
       model,
       agent,
-    }
-    messages.value[branchId]!.push(aiMessage)
-
-    const runInput: RunAgentInput = {
-      threadId,
-      sessionId,
-      runId: newRunId(),
-      ...withMachineMount(conversationId),
-      regenerate: true,
-      branchParentMessageId: userMsg.dbId,
-      // 后端会忽略此消息的落库，但 buildChatRequestFromRunInput 要求 messages 非空。
-      messages: [
-        {
-          id: userMsg.id,
-          role: 'user',
-          content: [{ type: 'text' as const, text: userMsg.content }],
-        },
-      ],
-      forwardedProps: serializeChatSettings({
-        model,
-        thinking,
-        agent,
-        systemPrompt,
-        agentConfig,
-        mode,
-      }),
-    }
+    })
 
     await executeStream({
-      conversationId: branchId,
+      target: { view },
       aiMessageId,
       anchorUserMsgId: userMsg.id,
-      runInput,
+      runInput: {
+        ...heldRun(view).fields,
+        runId: newRunId(),
+        regenerate: true,
+        // 后端会忽略此消息的落库，但 buildChatRequestFromRunInput 要求 messages 非空。
+        messages: [
+          {
+            id: userMsg.id,
+            role: 'user',
+            content: [{ type: 'text' as const, text: userMsg.content }],
+          },
+        ],
+        forwardedProps: serializeChatSettings({
+          model,
+          thinking,
+          agent,
+          systemPrompt,
+          agentConfig,
+          mode,
+        }),
+      },
       model,
       agent,
     })
@@ -1982,18 +1698,18 @@ export function useChat() {
     settings: ChatRunSettings,
     { switchChannel, channel }: ContinueOptions = {}
   ) => {
-    const { conversationId: runConversationId, branchParams } = runTarget(conversationId)
-    // The run writes its own entry's list, never a map view.
-    const msgList = messages.value[runConversationId]
+    // From the view shown (a map node's), else from a view of the demo, else on the entry.
+    const view = chatStore.viewOf(conversationId) ?? demoView(conversationId)
+    const msgList = view ? view.messages : messages.value[conversationId]
     if (!msgList) return
     const { model, agent } = settings
 
-    cancelResume(runConversationId)
+    if (!view) cancelResume(conversationId)
 
     const aiMessageId = Date.now().toString()
     msgList.push({
       id: aiMessageId,
-      conversationId: runConversationId,
+      conversationId,
       role: 'assistant',
       content: '',
       reasoning_content: '',
@@ -2004,18 +1720,22 @@ export function useChat() {
       agent,
     })
 
+    const branch = runBranch(conversationId)
     await executeStream({
-      conversationId: runConversationId,
+      target: view ? { view } : { entry: conversationId },
       aiMessageId,
-      // Continues the branch on screen, which is the entry unless the map shows a node.
+      // Continues the branch on screen: the view's, or the entry's own.
       runInput: {
-        threadId: runBranch(runConversationId).tree,
-        sessionId: runBranch(runConversationId).session,
+        ...(view
+          ? heldRun(view).fields
+          : {
+              threadId: branch.tree,
+              sessionId: branch.session,
+              ...withMachineMount(conversationId),
+            }),
         runId: newRunId(),
-        ...withMachineMount(runConversationId),
         continue: true,
         ...(switchChannel ? { switchChannel: true, ...(channel ? { channel } : {}) } : {}),
-        ...branchParams,
         messages: [],
         forwardedProps: serializeChatSettings(settings),
       },
@@ -2024,6 +1744,7 @@ export function useChat() {
     })
   }
 
+  // conversationId names an entry (the view over it included), or a draft.
   const editMessage = async (
     conversationId: string,
     userMsgId: string,
@@ -2041,10 +1762,11 @@ export function useChat() {
     const normalizedText = nextText.trim()
     if (!normalizedText && attachments.length === 0) return
 
-    if (isUnbacked(conversationId) || (!original.dbId && original.parentDbId === undefined)) {
-      cancelResume(conversationId)
-      msgList.splice(userIdx)
-      activeConversationId.value = conversationId
+    if (
+      isEphemeralConversationId(conversationId) ||
+      (!original.dbId && original.parentDbId === undefined)
+    ) {
+      reopenForResend(conversationId, msgList, userIdx)
       await sendMessage(
         normalizedText,
         settings.model,
@@ -2074,16 +1796,11 @@ export function useChat() {
         },
       ],
     }
-    // 编辑写出一条新枝，作为新条目打开；原条目保持原样（在跑就继续跑）。
-    const { tree: threadId, session: sessionId } = runBranch(conversationId)
-    const branchId = openBranch(
-      conversationId,
-      msgList.slice(0, userIdx),
-      original.parentDbId ?? null
-    )
+    // 编辑写出一条新枝，从显示在原条目上的视图发出；原条目保持原样（在跑就继续跑）。
+    const view = openView(conversationId, msgList.slice(0, userIdx), original.parentDbId ?? null)
     const newMessage: Message = {
       id: `edit-${Date.now()}`,
-      conversationId: branchId,
+      conversationId,
       role: 'user',
       content: normalizedText,
       inputText: normalizedText,
@@ -2093,29 +1810,23 @@ export function useChat() {
       model: settings.model,
       branch: optimisticBranch,
     }
-    messages.value[branchId]!.push(newMessage)
-
-    const runInput: RunAgentInput = {
-      threadId,
-      sessionId,
-      runId: newRunId(),
-      ...withMachineMount(conversationId),
-      branchParentMessageId: original.parentDbId,
-      branchFromRoot: original.parentDbId === undefined,
-      messages: [
-        {
-          id: newMessage.id,
-          role: 'user',
-          content: buildRunInputContent(normalizedText, attachments),
-        },
-      ],
-      forwardedProps: serializeChatSettings(settings),
-    }
+    view.messages.push(newMessage)
 
     await executeStream({
-      conversationId: branchId,
+      target: { view },
       anchorUserMsgId: newMessage.id,
-      runInput,
+      runInput: {
+        ...heldRun(view).fields,
+        runId: newRunId(),
+        messages: [
+          {
+            id: newMessage.id,
+            role: 'user',
+            content: buildRunInputContent(normalizedText, attachments),
+          },
+        ],
+        forwardedProps: serializeChatSettings(settings),
+      },
       model: settings.model,
       agent: settings.agent,
       titleSeed: normalizedText,
@@ -2136,38 +1847,35 @@ export function useChat() {
     cancelTimeouts.delete(conversationId)
   }
 
-  // Stops the run of one entry (the open one by default); other entries keep running.
-  const stopStreaming = (conversationId = activeConversationId.value) => {
-    if (!conversationId) return
+  // Stops what is shown: a conversation's run (under a map node's view too), or the send of
+  // a draft or of the view a send went from, which the server has not named a branch for
+  // (the open one by default). Only that send runs on screen then. Other entries keep running.
+  const stopStreaming = (shown?: string | null) => {
+    const target = shown ?? activeConversationId.value ?? drafts.openKey
+    if (!target) return
+    const held = heldOn(target)
+    if (held) {
+      // One still held back (a machine read) is taken back into the composer; one sent is
+      // cancelled by its key, its holder showing the outcome once the receipt is in.
+      const { pending, timing } = held
+      if (!pending || timing?.stopping) return
+      if (!pending.admission) return pending.controller.abort()
+      if (timing) timing.stopping = true
+      return stopAdmission(pending.admission, timing)
+    }
+    const conversationId = target
     // A stop already sent stands: pressing again neither resends it nor pushes
     // its fallback back.
     if (chatStore.runTiming(conversationId)?.stopping) return
     const stopped = chatStore.streamRequestId(conversationId)
     const admission = stopped === undefined ? undefined : pendingAdmissions.get(stopped)
-    if (stopped !== undefined && admission) {
-      chatStore.setRunStopping(conversationId, true)
-      chatStore.setRunReconnecting(stopped, false)
-      admission.cancellation = cancelRunAdmission(admission.runId, () =>
-        chatStore.setRunReconnecting(stopped, true)
-      ).then(
-        () => ({}),
-        (error: unknown) => ({ error })
-      )
-      // End only the transport here. The indicator stays active until the durable receipt.
-      admission.controller.abort()
-      return
-    }
-    if (isEphemeralConversationId(conversationId)) {
-      // No branch yet: the run has not started on the server.
-      chatStore.abortStreamingRequest(conversationId)
-      return
-    }
-    // The run shows as stopping at once, owned here or not (another device's, or one
-    // a page load is still probing). Fire cancel API; a stream owned here falls back
-    // to client abort on failure or if the SSE does not close within 5s. Both act
-    // only on the stream being stopped: a run started on the entry meanwhile is not
-    // cut off.
+    // The run shows as stopping at once, owned here or not (another device's, or one a
+    // page load is still probing).
     chatStore.setRunStopping(conversationId, true)
+    if (admission) return stopAdmission(admission, chatStore.runTiming(conversationId))
+    // Fire cancel API; a stream owned here falls back to client abort on failure or if the
+    // SSE does not close within 5s. Both act only on the stream being stopped: a run started
+    // on the entry meanwhile is not cut off.
     const abortStopped = () => {
       if (stopped !== undefined) chatStore.abortRequest(stopped)
     }
@@ -2188,64 +1896,6 @@ export function useChat() {
     )
   }
 
-  const createConversation = () => {
-    // 本地临时 ID，仅用于前端 UI 状态管理，不发送给后端
-    const localId = `local_${Date.now()}`
-    const newConv: Conversation = {
-      id: localId,
-      title: 'New Chat',
-      updatedAt: Date.now(),
-      unreadCount: 0,
-    }
-    conversations.value.unshift(newConv)
-    messages.value[localId] = []
-    activeConversationId.value = localId
-  }
-
-  // 本地条目拿到后端为它开的枝后，改用这条枝的 session id。activity feed 可能已先把同一
-  // 条目放进了列表，此时合并，保留当前对象。
-  const updateConversationInfo = (oldId: string, sessionId: string, treeId?: string): string => {
-    if (!oldId || !sessionId || oldId === sessionId) return oldId || sessionId
-
-    const conv = conversations.value.find((c) => c.id === oldId)
-    const existing = conversations.value.find((c) => c.id === sessionId)
-    if (treeId) chatStore.recordBranchTree(sessionId, treeId)
-    if (conv) {
-      conv.id = sessionId
-      conv.sessionId = sessionId
-      conv.treeId = treeId ?? conv.treeId
-      if (conv.treeId) chatStore.recordBranchTree(sessionId, conv.treeId)
-      if (existing) {
-        // The feed's row is the server's: its title, pin and grouping win, as in
-        // applyTree; only what this tab's stream is still writing stays local.
-        Object.assign(conv, existing, {
-          updatedAt: Math.max(conv.updatedAt, existing.updatedAt),
-          lastMessage: conv.lastMessage ?? existing.lastMessage,
-        })
-        conversations.value = conversations.value.filter((c) => c !== existing)
-      }
-    }
-
-    if (messages.value[oldId]) {
-      const seen = new Set<string>()
-      messages.value[sessionId] = [...(messages.value[sessionId] ?? []), ...messages.value[oldId]]
-        .filter((m) => !seen.has(m.id) && !!seen.add(m.id))
-        .map((m) => Object.assign(m, { conversationId: sessionId }))
-      delete messages.value[oldId]
-    }
-    const view = messageViews[oldId]
-    if (view) {
-      messageViews[sessionId] = {
-        ...view,
-        messages: view.messages.map((message) => ({ ...message, conversationId: sessionId })),
-      }
-      delete messageViews[oldId]
-    }
-
-    if (activeConversationId.value === oldId) activeConversationId.value = sessionId
-    return sessionId
-  }
-
   return {
     conversations,
     activities,
@@ -2261,7 +1911,6 @@ export function useChat() {
     switchMessageBranch,
     selectMapTarget,
     displayMessages,
-    createConversation,
     selectConversation,
     syncActiveActivity,
     loadSessions,
@@ -2270,12 +1919,17 @@ export function useChat() {
     deleteConversation,
     loadSessionMessages,
     isStreaming,
-    // Per-conversation streaming flag: the stop button must reflect the conversation
-    // the user is *viewing*, not whichever one last triggered a stream.
-    isConversationRunning: (conversationId: string | null) =>
-      chatStore.isConversationRunning(conversationId),
-    isConversationStreaming: (conversationId: string | null) =>
-      chatStore.isConversationStreaming(conversationId),
+    // Per-conversation streaming flag: the stop button must reflect what the user is
+    // *viewing* (a conversation, or a draft by its key), not whichever one last
+    // triggered a stream; under a held send, only that send.
+    isConversationRunning: (shown: string | null) => {
+      const held = heldOn(shown)
+      return held ? !!held.pending : chatStore.isConversationRunning(shown)
+    },
+    isConversationStreaming: (shown: string | null) => {
+      const held = heldOn(shown)
+      return held ? !!held.pending : chatStore.isConversationStreaming(shown)
+    },
     stopStreaming,
     withdrawQueuedMessage: inbox.withdraw,
   }

@@ -22,9 +22,7 @@ export function useChatShell() {
     selectMapTarget,
     stopStreaming,
   } = actions
-  // Opening an empty conversation starts no turn: not a recorded action.
   const {
-    createConversation,
     conversations,
     activities,
     messages,
@@ -54,8 +52,9 @@ export function useChatShell() {
   }
 
   // Persist the open conversation: a cold start reopens it (router/restoreLastConversation)
-  // instead of dropping the user on the list. The history cache is independent:
-  // leaving for the list keeps it until another conversation replaces it.
+  // instead of dropping the user on the list. A draft, or the demo, is not reopened.
+  // The history cache is independent: leaving for the list keeps it until another
+  // conversation replaces it.
   watch(activeConversationId, (id) => {
     if (id && !isEphemeralConversationId(id)) {
       writeAppStorage('lastConversationId', id)
@@ -91,7 +90,6 @@ export function useChatShell() {
     editMessage,
     switchMessageBranch,
     selectMapTarget,
-    createConversation,
     pinConversation,
     markConversationRead,
     deleteConversation,

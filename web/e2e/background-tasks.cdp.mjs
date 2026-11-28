@@ -75,10 +75,10 @@ try {
   const sent = Date.now()
   await click(`document.querySelector('[aria-label="发送消息"]')`)
   await stage('sent')
+  // The conversation's route appears once the server names its branch.
   const branch = await wait(async () => {
     const p = await evaluate('location.pathname')
-    const id = p.match(/\/c\/([^/]+)/)?.[1]
-    return id && !id.startsWith('local_') ? id : null
+    return p.match(/\/c\/([^/]+)/)?.[1] ?? null
   })
   const tree = await wait(async () => {
     const r = await fetch(api + '/api/branches/' + encodeURIComponent(branch) + '/messages', {

@@ -32,11 +32,11 @@
 
 ### 停止以服务端结束为准，之后以库为准
 
-点停止后计时行立刻说"停止"，流保持打开，直到服务端以 `cancelled` 结束；再点不重发。没拿到 `RUN_STARTED` 时按 `runId` 取消，回执失败显示「停止尚未确认：」加原因。按分支取消失败，或成功后 5 秒流还没关，只断开被停的那条本地流，之后起的新运行不受影响。断网卡住确认时横幅说「正在等待服务恢复并确认停止…」。结束后走 `closeStopped()`（删掉完全空的回复占位）并从库重载，"继续"由历史里的 `_incomplete` 带出；计时行结局（本轮已停止 / 运行失败 / 已中断）取自本分支的 `latest_run`；没结果的工具显示中性的"已中止"。
+点停止后计时行立刻说"停止"，流保持打开，直到服务端以 `cancelled` 结束；再点不重发。没拿到 `RUN_STARTED` 时按 `runId` 取消，回执失败显示「停止尚未确认：」加原因。新会话还在等 202 时也能停：请求还没发出（在等默认电脑的读取）就收回气泡、把字退回输入框（从演示会话发出的那一轮是演示会话上的视图，收回后视图让位，字退回演示会话的输入框）；已发出就按 `runId` 取消，结果（停住的气泡，或「停止尚未确认」）留在草稿或视图里；202 仍然先到的，照常变成会话，显示这次运行自己的停止状态，计时行就是 202 之前的那一个。停止按的是屏上显示的那个：草稿按它的 key，会话按它的 id；会话上盖着发出过一轮的视图（编辑、重试，或从地图节点发出，在 202 之前，见 [conversation-tree.md](conversation-tree.md)）时，停的是视图这一轮，不是会话自己的运行；地图节点上还没发出过东西时，节点视图没有自己的运行，停止按钮、计时行和停止都是会话自己的。草稿、视图和会话的按 `runId` 取消走同一个处理；计时行的"停止中"由停止的那一方写（会话的走 `setRunStopping`，草稿或视图的写在它自己的计时行上），"在重连"只经 `setReconnecting` 写。按分支取消失败，或成功后 5 秒流还没关，只断开被停的那条本地流，之后起的新运行不受影响。断网卡住确认时横幅说「正在等待服务恢复并确认停止…」。结束后走 `closeStopped()`（删掉完全空的回复占位）并从库重载，"继续"由历史里的 `_incomplete` 带出；计时行结局（本轮已停止 / 运行失败 / 已中断）取自本分支的 `latest_run`，会话上盖着发出过一轮的视图时不报（视图的结局是它自己的气泡）；没结果的工具显示中性的"已中止"。
 
 - 为什么：停在哪、截断到哪只有服务端和历史知道，本地自己宣布会和刷新后的样子不符。
-- 代码：`src/features/chat/composables/useChat.ts` 的 `stopStreaming`；`src/components/chat/ChatCard.vue` 的 `terminalNotice`、`stopHeldUp`
-- 测试：`src/features/chat/composables/useChat.stop.test.ts`「shows the stop at once and keeps showing it until the server ends the run」；`src/features/chat/composables/useChat.reconnect.test.ts`「a delayed cancellation receipt never closes the newer stream on the entry」；"等待服务恢复并确认停止"横幅无测试
+- 代码：`src/features/chat/composables/useChat.ts` 的 `stopStreaming`、`stopAdmission`；`src/features/chat/shownKey.ts` 的 `heldOn`；`src/features/chat/stores/chatStore.ts` 的 `heldView`、`setRunStopping`、`setReconnecting`；`src/layout/ChatLayout.vue` 的 `@stop`；`src/components/chat/ChatCard.vue` 的 `terminalNotice`、`stopHeldUp`
+- 测试：`src/features/chat/composables/useChat.stop.test.ts`「shows the stop at once and keeps showing it until the server ends the run」；`src/features/chat/composables/useChat.drafts.test.ts`「stopped once sent, cancels it by its key and keeps the message in the draft」「stopped once sent, shows a stop the server has not confirmed」「a 202 that comes after the stop is still adopted, its run showing stopped」「carries its working bar on as the branch’s run: one object, its start and retries kept」「a stop names what is shown: under a fork, its send, not the source’s run」；`src/features/chat/composables/useChat.mapView.test.ts`「under a node, the entry’s run shows and stops; a send from it holds its own」；`src/layout/ChatLayout.test.ts`「a stop names what is shown: the conversation, or the draft by its key」；`src/features/chat/composables/useChat.machineMount.test.ts`「can stop a first send waiting on the default machine read, taking back its bubble and restoring the composer」「a send from the demo stopped before it goes out gives the screen back to the demo, its text in the demo’s composer」；`src/features/chat/composables/useChat.reconnect.test.ts`「a delayed cancellation receipt never closes the newer stream on the entry」；"等待服务恢复并确认停止"横幅无测试
 
 ## 3. 出错与继续
 
@@ -68,7 +68,7 @@
 
 ### 断网横幅只看设备是否在线，Agent 状态不写重连
 
-标题栏下的横幅只在 `navigator.onLine === false` 时出现，文案「网络已断开，请检查网络连接」；设备在线、消息流在重连时不出横幅，Agent 状态行也不写"重连"。"重连中"挂在运行计时 `LocalRunTiming.reconnecting` 上（每次断线重新置位），计时行动词显示"重连"。续流见 [streaming.md](streaming.md)，侧栏「未连接」见 [sessions.md](sessions.md)。
+标题栏下的横幅只在 `navigator.onLine === false` 时出现，文案「网络已断开，请检查网络连接」；设备在线、消息流在重连时不出横幅，Agent 状态行也不写"重连"。"重连中"挂在运行计时 `LocalRunTiming.reconnecting` 上（每次断线重新置位；发送的那一轮从发出到结束都写同一个计时对象，202 前后不分两处），计时行动词显示"重连"。续流见 [streaming.md](streaming.md)，侧栏「未连接」见 [sessions.md](sessions.md)。
 
 - 为什么：流断了是我们和 agent 之间的连接问题，写进 agent 状态会被误读成 agent 出错；工具在服务端跑时没有正在写的消息，挂在消息上无处显示。
 - 代码：`src/components/chat/ChatCard.vue` 的 `isOffline`；`src/features/chat/stores/chatStore.ts` 的 `setRunReconnecting`
@@ -123,21 +123,21 @@
 
 ### 在跑时发送进收件箱；按 submission_id 对账；断网不打扰
 
-条目在跑时发送排进收件箱，不打断当前流；本地临时条目没有服务端分支可排，文字退回输入框（走 `chatStore.composerRestores`，排在正在输入的文字前）。服务端回 `RUN_ACTIVE` 或 202 时也改为排队。排队的消息可"立即发送"或改成"本轮结束后"；后台任务通知是隐藏的用户轮，不能编辑。送达或撤回通知比 POST 响应先到时记在 `settledInbox` 里结算；POST 失败时 4xx（408 除外）退回输入框，网络类失败标"待确认"，重试用同一个 `submission_id`。查询遇到网络或超时失败不出提示，排队区保持原样；联网后快照报"已送达"而对话里还没有这条时，占位保留（外观不变，只禁按钮），等历史重载接手。
+条目在跑时发送排进收件箱，不打断当前流；新会话草稿的第一条、或会话上盖着的视图那一轮还在等 202 时再发送，没有服务端分支可排，文字退回输入框（视图的退回原会话的输入框；走 `chatStore.composerRestores`，排在正在输入的文字前）。服务端回 `RUN_ACTIVE` 或 202 时也改为排队。排队的消息可"立即发送"或改成"本轮结束后"；后台任务通知是隐藏的用户轮，不能编辑。送达或撤回通知比 POST 响应先到时记在 `settledInbox` 里结算；POST 失败时 4xx（408 除外）退回输入框，网络类失败标"待确认"，重试用同一个 `submission_id`。查询遇到网络或超时失败不出提示，排队区保持原样；联网后快照报"已送达"而对话里还没有这条时，占位保留（外观不变，只禁按钮），等历史重载接手。
 
 - 为什么：新说的话要在下一次调模型前送达，不打断工作。排队请求不幂等，不能盲目重发。快照常比历史重载先到，直接删占位会让消息先"飞回输入框"再出现。
-- 代码：`src/features/chat/composables/sessionInbox.ts`；`src/features/chat/composables/useChat.ts` 的 `sendMessage`（`isConversationRunning` 分支）
-- 测试：`src/features/chat/composables/useChat.test.ts`「运行中发送改为入队：不中断当前流，送达后插入用户气泡并出队」；`e2e/queued-turns-offline.spec.ts`「catches up after reconnecting: a turn delivered meanwhile hands off in place」；临时条目退回输入框无测试
+- 代码：`src/features/chat/composables/sessionInbox.ts`；`src/features/chat/composables/useChat.ts` 的 `sendMessage`（`isConversationRunning` 分支，以及 `sendHeld`）
+- 测试：`src/features/chat/composables/useChat.test.ts`「运行中发送改为入队：不中断当前流，送达后插入用户气泡并出队」；`e2e/queued-turns-offline.spec.ts`「catches up after reconnecting: a turn delivered meanwhile hands off in place」；`src/features/chat/composables/useChat.machineMount.test.ts`「returns a second send to the composer while the first waits on the default machine read」；`src/features/chat/composables/useChat.drafts.test.ts`「a send while it still awaits its 202 goes back to the source’s composer」
 
 ## 8. 体验录制
 
 ### 一轮一份录制；回放时读请求永不停播
 
-一次发送、重新生成、继续或编辑调用，到它的 promise 结束为止算一轮：录开始时的本会话历史快照、本会话的界面操作、本次运行的聊天流和本会话历史读取，封口后一次上传。未在本账号下同意不录，没开跑的轮丢弃，停止不算运行出错；服务端只录上游模型的原始请求和响应。事件种类 `ClientKind` / `ServerKind` 逐字镜像后端仓库 `internal/ports/experience/kind.go`，改动两边一起改。回放时录制里没有的读请求按"没有这个接口"应答并报告，不停播；严格模式下没录到或请求体不同的写请求在第一处差异停播。
+一次发送、重新生成、继续或编辑调用，到它的 promise 结束为止算一轮：录开始时的本会话历史快照、本会话的界面操作、本次运行的聊天流和本会话历史读取，封口后一次上传。新会话草稿上的一轮不算任何会话（不录 session）：本页按草稿的 key 认它，在 202 之前草稿上的后续操作（202 之前的停止，草稿里的重试、编辑）也录进这一轮，开这一轮的那次发送本身同样录进去；录下来和上传的东西里没有草稿的 key，操作参数里的 key 和快照里的地址都换成固定的 `new`（地址 `/chat/draft/new`），回放时打开的就是这个 key 的草稿。会话上盖着视图时的一轮算在这个会话名下，视图的受理请求由它的树认领。未在本账号下同意不录，没开跑的轮丢弃，停止不算运行出错；服务端只录上游模型的原始请求和响应。事件种类 `ClientKind` / `ServerKind` 逐字镜像后端仓库 `internal/ports/experience/kind.go`，改动两边一起改。回放时录制里没有的读请求按"没有这个接口"应答并报告，不停播；严格模式下没录到或请求体不同的写请求在第一处差异停播。
 
 - 为什么：要回看的是 AI 送来的流式效果，录整个页面会被别的流量淹没；种类是跨端契约；否则每新增一个读接口，旧录制就全部放不了。
-- 代码：`src/shared/experience/recorder.ts`；`src/features/experience/replayTransport.ts`（文件头注释是完整规则）
-- 测试：`src/features/experience/recording.test.ts`「keeps only the run's stream and its session's history reads: no other API, no other stream」；`src/features/experience/replayLenient.test.ts`「a read the recording never saw stays 404 and is reported」；种类与后端的一致性只有前端单边测试
+- 代码：`src/shared/experience/recorder.ts`（`TurnEntry.localKey`、`openTurn`、`recordAction`）；`src/features/experience/actions.ts` 的 `recordChatActions`；`src/features/experience/recordedDraft.ts`；`src/main.ts` 的 `configureRecording`；`src/features/experience/replayTransport.ts`（文件头注释是完整规则）
+- 测试：`src/features/experience/recording.test.ts`「keeps only the run's admission, stream and its session's history reads: no other API, no other stream」「a retry on a draft records no session, never its key; one under a fork, its entry」「holds the send that started it, and a stop before its 202, under the recorded key」；`src/features/experience/recordedDraft.test.ts` 全部用例；`src/features/experience/replayLenient.test.ts`「a read the recording never saw stays 404 and is reported」；种类与后端的一致性只有前端单边测试
 
 ## 9. 系统通知
 

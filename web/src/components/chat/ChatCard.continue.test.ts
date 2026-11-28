@@ -119,6 +119,13 @@ function setup(
 }
 
 const continueButton = (w: ReturnType<typeof mount>) => w.find('[data-testid="continue-run"]')
+// A fork (an edit, a retry, a send from a node) before its 202 whose send ended there: it
+// is not the conversation's run, so nothing the conversation's own run reports is its.
+const showEndedFork = (store: ReturnType<typeof useChatStore>) => {
+  const fork = store.showView({ sourceId: CONV, session: SESSION, path: [], messages: [] })
+  fork.timing = store.newRunTiming('分叉的发送')
+  fork.timing.finishedAt = Date.now()
+}
 
 describe('继续按钮：出现', () => {
   it('末尾是出错的回复', () => {
@@ -197,6 +204,16 @@ describe('继续按钮：出现', () => {
 })
 
 describe('继续按钮：不出现', () => {
+  // A fork (an edit, a retry, a send from a node) before its 202 shows over the branch;
+  // nothing of it is stored, so a continue has no branch to go on from.
+  it('分叉显示在会话上，即使末尾是出错的回复', () => {
+    const w = setup([user('u1'), assistant('a1', { status: 'error' })], {
+      prepare: (store) =>
+        store.showView({ sourceId: CONV, session: SESSION, path: [], messages: [] }),
+    })
+    expect(continueButton(w).exists()).toBe(false)
+  })
+
   it('正常结束：末尾是完整的纯文字回复', () => {
     const w = setup([user('u1'), assistant('a1')], { activity: { latest_run: run('succeeded') } })
     expect(continueButton(w).exists()).toBe(false)
@@ -226,6 +243,37 @@ describe('继续按钮：不出现', () => {
       activity: { running: true, active_run: run('running', 'session_other') },
     })
     expect(continueButton(w).exists()).toBe(false)
+  })
+})
+
+describe('会话排队的消息', () => {
+  const queue = (store: ReturnType<typeof useChatStore>) =>
+    store.addQueuedInput(CONV, {
+      localId: 'q1',
+      text: '排队的那句',
+      status: 'queued',
+      deliver: 'next_call',
+    })
+
+  it('列在会话自己的视图里', () => {
+    const w = setup([user('u1')], { prepare: queue })
+    expect(w.text()).toContain('排队的那句')
+  })
+
+  it('分叉显示在会话上时不列出，分叉走后回来', async () => {
+    let store: ReturnType<typeof useChatStore> | undefined
+    const w = setup([user('u1')], {
+      prepare: (s) => {
+        store = s
+        queue(s)
+        showEndedFork(s)
+      },
+    })
+    expect(w.find('[aria-label="排队消息"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('排队的那句')
+    store?.leaveView()
+    await flushPromises()
+    expect(w.text()).toContain('排队的那句')
   })
 })
 
@@ -485,6 +533,48 @@ describe('计时行的 Agent 状态', () => {
     await flushPromises()
     expect(row(w).notice).toBe('后台任务仍在运行')
     expect(row(w).runStatus).toBeUndefined()
+  })
+
+  it('分叉显示在会话上时，计时行是分叉这次发送的，不是会话自己的运行', () => {
+    const w = setup([user('u1')], {
+      isStreaming: true,
+      prepare: (store) => {
+        store.beginStreamingRequest(CONV, '会话自己的运行')
+        const fork = store.showView({ sourceId: CONV, session: SESSION, path: [], messages: [] })
+        fork.timing = store.newRunTiming('分叉的发送')
+      },
+    })
+    expect(row(w).timing?.actorName).toBe('分叉的发送')
+  })
+
+  it('地图节点显示在会话上、还没从它发出时，计时行是会话自己的运行', () => {
+    const w = setup([user('u1')], {
+      isStreaming: true,
+      prepare: (store) => {
+        store.beginStreamingRequest(CONV, '会话自己的运行')
+        store.showView({ sourceId: CONV, session: SESSION, path: [], messages: [] })
+      },
+    })
+    expect(row(w).timing?.actorName).toBe('会话自己的运行')
+  })
+
+  it('分叉显示在会话上、发送被拒时，计时行不报会话上一轮的结局', () => {
+    const w = setup([user('u1'), assistant('a1', { status: 'error', content: '出错' })], {
+      activity: { latest_run: run('cancelled') },
+      prepare: showEndedFork,
+    })
+    // The dock reports the fork's own send; its error bubble says how that ended.
+    expect(row(w).runStatus).toBeUndefined()
+    expect(row(w).notice).toBe('')
+  })
+
+  it('分叉显示在会话上时，不报会话的后台任务', async () => {
+    vi.spyOn(chatApiClient, 'get').mockResolvedValue({
+      data: { tasks: [{ id: 'task', tool: 'Bash', status: 'running' }] },
+    })
+    const w = setup([user('u1'), assistant('a1')], { prepare: showEndedFork })
+    await flushPromises()
+    expect(row(w).notice).toBe('')
   })
 
   it('有待回答的提问时报等待，答完即撤', async () => {

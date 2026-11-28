@@ -31,6 +31,7 @@ const api = await import('@/features/chat/api/chatApi')
 const streamChat = vi.mocked(api.streamChatMessage)
 const fetchHistory = vi.mocked(api.fetchSessionMessages)
 const fetchLeaf = vi.mocked(api.fetchBranchLeaf)
+const cancelRun = vi.mocked(api.cancelRun)
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -234,7 +235,7 @@ describe('useChat historical map views and selection guards', () => {
     // Leaving the map node while offline fails the refresh, but canonical list and hash remain.
     fetchHistory.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     await chat.switchMessageBranch('A', 'A')
-    expect(store.continuationAnchors.has('A')).toBe(false)
+    expect(store.viewOf('A')).toBeUndefined()
     expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101, 102])
     expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102])
     expect(store.instructionsHashes.A).toBe('hash-a')
@@ -338,7 +339,7 @@ describe('useChat historical map views and selection guards', () => {
     })
 
     // The stale branch switch is ignored, while the canonical reload completes beneath
-    // messageViews without clearing the anchor or replacing the selected prefix.
+    // the map's view without clearing the anchor or replacing the selected prefix.
     leafPending.resolve('A')
     historyPending.resolve({
       instructions_hash: 'hash-tip',
@@ -349,7 +350,7 @@ describe('useChat historical map views and selection guards', () => {
 
     expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
     expect(store.instructionsHashes.A).toBe('hash-tip')
-    expect(store.continuationAnchors.get('A')).toBe(101)
+    expect(store.viewOf('A')?.anchor).toBe(101)
     expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
 
     await chat.sendMessage('fork from 101')
@@ -360,7 +361,7 @@ describe('useChat historical map views and selection guards', () => {
     })
   })
 
-  it('completes reconcileActiveActivity canonical sync beneath messageViews when a map node is selected mid-flight', async () => {
+  it('completes reconcileActiveActivity canonical sync beneath the map view when a map node is selected mid-flight', async () => {
     const sent: RunAgentInput[] = []
     streamChat.mockImplementation(async (request) => {
       sent.push(request)
@@ -428,7 +429,7 @@ describe('useChat historical map views and selection guards', () => {
 
     expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
     expect(store.instructionsHashes.A).toBe('hash-a2')
-    expect(store.continuationAnchors.get('A')).toBe(101)
+    expect(store.viewOf('A')?.anchor).toBe(101)
     expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
 
     await chat.sendMessage('fork from 101 after sync')
@@ -438,5 +439,63 @@ describe('useChat historical map views and selection guards', () => {
       branchParentMessageId: 101,
     })
     expect(chat.messages.value.A?.map((m) => m.dbId)).toEqual([101, 102, 103])
+  })
+
+  // A node's view holds no run of its own until a send goes from it: the entry's run shows
+  // and stops under it; after that, only that send does.
+  it('under a node, the entry’s run shows and stops; a send from it holds its own', () => {
+    const { chat, store } = mountChat()
+    chat.conversations.value.unshift({
+      id: 'A',
+      treeId: 'tree_1',
+      sessionId: 'A',
+      title: 'Branch A',
+      updatedAt: 1000,
+      unreadCount: 0,
+    })
+    store.setActiveConversation('A')
+    store.activities.A = {
+      version: 1,
+      running: true,
+      has_unread: false,
+      unread_runs: [],
+      active_run: { run_id: 'run-live', session_id: 'A', status: 'running', final_message_id: 0 },
+    }
+    chat.selectMapTarget('A', { sessionId: 'B', messages: [], anchor: 101, branch: true })
+    expect(chat.isConversationRunning('A')).toBe(true)
+    chat.stopStreaming()
+    expect(cancelRun).toHaveBeenCalledWith('A')
+
+    streamChat.mockReturnValueOnce(deferred<undefined>().promise)
+    void chat.sendMessage('from the node')
+    expect(store.viewOf('A')?.pending).toBeDefined()
+    cancelRun.mockClear()
+    chat.stopStreaming()
+    expect(cancelRun).not.toHaveBeenCalled()
+  })
+
+  it('a send from a node names its entry’s tree as known when sent, not when chosen', async () => {
+    const sent: RunAgentInput[] = []
+    streamChat.mockImplementation(async (request) => {
+      sent.push(request)
+    })
+    const { chat, store } = mountChat()
+    chat.conversations.value.unshift({
+      id: 'A',
+      sessionId: 'A',
+      title: 'Branch A',
+      updatedAt: 1000,
+      unreadCount: 0,
+    })
+    store.setActiveConversation('A')
+    chat.selectMapTarget('A', { sessionId: 'B', messages: [], anchor: 101, branch: true })
+    // Its history, read after the node was chosen, names the tree.
+    store.recordBranchTree('A', 'tree_late')
+    await chat.sendMessage('from the node')
+    expect(sent[0]).toMatchObject({
+      threadId: 'tree_late',
+      sessionId: 'B',
+      branchParentMessageId: 101,
+    })
   })
 })

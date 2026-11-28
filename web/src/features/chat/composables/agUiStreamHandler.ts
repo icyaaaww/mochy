@@ -52,7 +52,9 @@ import {
 } from './runTroubleState'
 
 export interface StreamHandlerConfig {
-  /** Reactive getter — may change mid-stream for ephemeral sessions */
+  /** The entry the run writes. A held send's run (a draft's, or a view's over an entry)
+   * moves to its branch when the server names it (the same message objects carry over),
+   * before any event of the run arrives. */
   getConversationId: () => string
   /** The reactive messages map (messages.value) */
   messagesMap: { value: Record<string, Message[]> }
@@ -62,7 +64,7 @@ export interface StreamHandlerConfig {
   agentName?: string
   /** Pre-existing assistant message ID (skip auto-placeholder) */
   initialAssistantMsgId?: string
-  /** Extra logic on RUN_STARTED (ephemeral upgrade, reconnect tracking) */
+  /** Extra logic on RUN_STARTED (the run is admitted) */
   onRunStarted?: (event: AgUiRunStartedEvent) => void
   /** Called when run ends (RUN_FINISHED / RUN_ERROR / stream done) */
   onRunComplete: () => void
@@ -235,42 +237,12 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
   }
 
   /**
-   * Check if activeMsg drifted to a different conversation (ephemeral session upgrade).
-   * If so, try to adopt a streaming assistant from the new conversation.
-   */
-  const checkConvSwitch = (): boolean => {
-    if (!activeMsg) return false
-    const list = getList()
-    if (list?.includes(activeMsg)) return false
-
-    // Conversation switched — detach from old msg
-    activeMsg = null
-    activeKind = 'idle'
-
-    // Try to adopt from new conversation
-    if (list) {
-      for (let i = list.length - 1; i >= 0; i--) {
-        const m = list[i]!
-        if (m.role === 'assistant' && m.status === 'streaming') {
-          activeMsg = m
-          syncAssistantMsgId()
-          break
-        }
-      }
-    }
-    return true // conv did switch
-  }
-
-  /**
    * Core routing function — replaces findMsg + ensurePlaceholder + prepareForContent + detachFromActiveTC.
    *
-   * Returns the message to write into, or null if the event should be silently dropped
-   * (happens when conversation switched to a non-existent list).
+   * Returns the message to write into.
    */
-  const ensureSegment = (kind: SegmentKind): Message | null => {
-    const convSwitched = checkConvSwitch()
-
-    if (!needsNewSegment(kind)) {
+  const ensureSegment = (kind: SegmentKind): Message => {
+    if (activeMsg && !needsNewSegment(kind)) {
       // Claim idle placeholder or continue appending to same segment
       if (activeKind === 'idle') activeKind = kind
       if (activeKind === 'reasoning' && kind === 'text') activeKind = 'text'
@@ -307,14 +279,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
 
     // Push into reactive list, then re-read from the array to capture the Vue Proxy
     // reference (plain objects pushed into a reactive array are only proxied on read-back).
-    let list: Message[]
-    if (convSwitched) {
-      const targetList = getList()
-      if (!targetList) return null
-      list = targetList
-    } else {
-      list = ensureList()
-    }
+    const list = ensureList()
     list.push(msg)
     activeMsg = list[list.length - 1]!
     activeKind = kind
@@ -430,7 +395,6 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     kind: 'text' | 'reasoning'
   ): Message | null => {
     if (state.assistantMsgId && !getList()) return null
-    checkConvSwitch()
     const existing = messageId ? getList()?.find((m) => m.id === messageId) : undefined
     if (existing) {
       if (
@@ -458,7 +422,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
       } else sealActive()
     }
     const msg = ensureSegment(kind)
-    if (msg && messageId) {
+    if (messageId) {
       msg.id = messageId
       msg.sourceMessageId = messageId
       restoreBodyThinking(getList()!, msg, messageId)
@@ -474,7 +438,6 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
   // round). Replays and DB snapshots already hold it under the same id.
   const deliverInbox = (entry: InboxEntry): Message | undefined => {
     if (!entry.message) return undefined
-    checkConvSwitch()
     const list = ensureList()
     const existing = entry.message_id ? list.find((m) => m.id === entry.message_id) : undefined
     if (existing) return existing
@@ -526,11 +489,11 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
   const showTrouble = (next: RunTrouble, on?: Message) => {
     const list = getList() ?? []
     const msg = on ?? troubleTarget()
-    const earlier = msg && msg === lineRow() ? trouble : undefined
-    trouble = placeTrouble(next, !!msg && !messageShowsContent(msg), earlier)
+    const earlier = msg === lineRow() ? trouble : undefined
+    trouble = placeTrouble(next, !messageShowsContent(msg), earlier)
     for (const m of list) if (m !== msg && m.trouble) m.trouble = undefined
-    if (msg) msg.trouble = trouble
-    troubleRow = msg ?? undefined
+    msg.trouble = trouble
+    troubleRow = msg
   }
   // The row the line is on, while it is still in the list.
   const lineRow = () => (troubleRow && getList()?.includes(troubleRow) ? troubleRow : undefined)
@@ -581,7 +544,6 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
   }
 
   const discardRound = (messageId: string, preserved: boolean) => {
-    checkConvSwitch()
     const list = ensureList()
     // The run's retry hint and trouble line outlive the round; its retry notice
     // may arrive before or after the discard.
@@ -746,22 +708,20 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         }
         if (activeMsg && separatesToolPrelude(activeMsg, event)) sealActive()
         const msg = ensureSegment('tool_call')
-        if (msg) {
-          touchContent(msg, event, replyRun)
-          msg.id = id
-          msg.sourceMessageId = event.parentMessageId
-          msg.tool_calls = [
-            {
-              contentAt: event.contentAt ?? msg.contentEnd,
-              previousContentAt: event.previousContentAt,
-              id: event.toolCallId,
-              name: event.toolCallName || 'tool_call',
-              status: 'running',
-            },
-          ]
-          syncAssistantMsgId()
-          outputAgain(msg)
-        }
+        touchContent(msg, event, replyRun)
+        msg.id = id
+        msg.sourceMessageId = event.parentMessageId
+        msg.tool_calls = [
+          {
+            contentAt: event.contentAt ?? msg.contentEnd,
+            previousContentAt: event.previousContentAt,
+            id: event.toolCallId,
+            name: event.toolCallName || 'tool_call',
+            status: 'running',
+          },
+        ]
+        syncAssistantMsgId()
+        outputAgain(msg)
         break
       }
 
@@ -826,10 +786,10 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           }
           // The dock's run row says it retries; the reply's line says the rest.
           const row = troubleTarget()
-          if (row) row.retryHint = formatRetryHint(v)
-          retryShown = !!row
+          row.retryHint = formatRetryHint(v)
+          retryShown = true
           const next = nextRetryTrouble(v, trouble, Date.now())
-          if (next) showTrouble(next, row ?? undefined)
+          if (next) showTrouble(next, row)
         } else if (event.name === 'provider_fallback' && isProviderFallbackInfo(event.value)) {
           clearRetries()
           showTrouble(nextFallbackTrouble(event.value, trouble, Date.now()))

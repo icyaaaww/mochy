@@ -22,10 +22,10 @@ import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 
 // Per-conversation mount. `synced` is what the backend last knew; `selected` is
 // what the chip shows. A persisted conversation writes a change through PUT at
-// once. A local_* branch an edit or retry made has no server thread yet, so its
-// first run carries machineId while the two differ (omitted = keep the server's
-// mount). A new conversation shows the owner's default machine instead
-// (useConversationMount), which its first run carries (pendingMount's isNew).
+// once; a run carries machineId while the two differ (omitted = keep the server's
+// mount), as one sent while that PUT is out does. A new conversation shows the
+// owner's default machine instead (useConversationMount), which its first run
+// carries (pendingMount's isNew).
 interface MountState {
   selected: string
   synced: string
@@ -253,13 +253,6 @@ export const useMachineStore = defineStore('machines', () => {
     }
   }
 
-  // Local-only selection, for a local_* branch the server does not know yet.
-  const selectMount = (conversationId: string, machineId: string) => {
-    bump(conversationId)
-    const synced = mounts.value[conversationId]?.synced ?? ''
-    mounts.value[conversationId] = { selected: machineId, synced }
-  }
-
   // machineId for the next run: undefined when unchanged since last load/send.
   // A new conversation (isNew) carries the owner's default, so it starts
   // with that machine mounted.
@@ -270,8 +263,8 @@ export const useMachineStore = defineStore('machines', () => {
     return state.selected
   }
 
-  // Mount ("" = unmount) a persisted conversation now and show what the server
-  // returned. On failure the chip falls back to the last known mount.
+  // A choice from a mount control: mount ("" = unmount) a persisted conversation now and
+  // show what the server returned. On failure the chip falls back to the last known mount.
   const commitMount = async (conversationId: string, machineId: string): Promise<boolean> => {
     const version = bump(conversationId)
     const synced = mounts.value[conversationId]?.synced ?? ''
@@ -300,13 +293,6 @@ export const useMachineStore = defineStore('machines', () => {
     if (conversationId && !isEphemeralConversationId(conversationId)) void loadMount(conversationId)
   }
 
-  // A choice from a mount control: a saved conversation mounts now, a local_*
-  // branch on send.
-  const chooseMount = async (conversationId: string, machineId: string): Promise<void> => {
-    if (isEphemeralConversationId(conversationId)) return selectMount(conversationId, machineId)
-    await commitMount(conversationId, machineId)
-  }
-
   // The backend accepted a run carrying `machineId`.
   const markMountSynced = (conversationId: string, machineId: string) => {
     const selected = mounts.value[conversationId]?.selected ?? machineId
@@ -315,7 +301,7 @@ export const useMachineStore = defineStore('machines', () => {
 
   // The server changed the mount during a run (e.g. the user approved an
   // agent's request). It is already stored, so it becomes the synced value and
-  // any read in flight is stale. A local_* choice not sent yet still wins.
+  // any read in flight is stale. A choice not sent yet still wins.
   const applyServerMount = (conversationId: string, machineId: string) => {
     bump(conversationId)
     const current = mounts.value[conversationId]
@@ -425,10 +411,8 @@ export const useMachineStore = defineStore('machines', () => {
     confirmPair,
     mountOf,
     showMount,
-    chooseMount,
     mountError,
     loadMount,
-    selectMount,
     pendingMount,
     commitMount,
     markMountSynced,

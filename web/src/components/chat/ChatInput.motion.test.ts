@@ -42,7 +42,7 @@ const withLines = (textarea: HTMLTextAreaElement) => {
 describe('ChatInput: the textarea grows on the layout spring', () => {
   it('a second line arriving mid-growth bends the motion: no frame steps back or jumps', async () => {
     stubMotion()
-    const w = mount(ChatInput, { props: { conversationId: 'grow' } })
+    const w = mount(ChatInput, { props: { composerKey: 'grow' } })
     const textarea = w.get('textarea').element as HTMLTextAreaElement
     withLines(textarea)
     await w.get('textarea').setValue('a\nb')
@@ -67,7 +67,7 @@ describe('ChatInput: the textarea grows on the layout spring', () => {
 
   it('reduced motion: the height is set at once', async () => {
     stubMotion(true)
-    const w = mount(ChatInput, { props: { conversationId: 'grow-reduced' } })
+    const w = mount(ChatInput, { props: { composerKey: 'grow-reduced' } })
     const textarea = w.get('textarea').element as HTMLTextAreaElement
     withLines(textarea)
     await w.get('textarea').setValue('a\nb')

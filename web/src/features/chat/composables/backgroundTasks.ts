@@ -87,7 +87,7 @@ export function useBackgroundTasks(
   const tasks = ref<BackgroundTask[]>([])
   const resolvedTreeId = computed(() => {
     const id = conversationId.value
-    if (!id || id.startsWith('local_')) return undefined
+    if (!id) return undefined
     return treeId?.value || store.treeIdOf(id) || id
   })
   let generation = 0

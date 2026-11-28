@@ -1,8 +1,18 @@
-import { computed, markRaw, reactive, ref, shallowReactive, watch, onScopeDispose } from 'vue'
+import {
+  computed,
+  markRaw,
+  reactive,
+  ref,
+  shallowReactive,
+  watch,
+  onScopeDispose,
+  type Ref,
+} from 'vue'
 import { defineStore } from 'pinia'
 import type {
   Conversation,
   ComposerImageAttachment,
+  EntryView,
   ImageAttachment,
   Message,
   LocalRunTiming,
@@ -10,7 +20,6 @@ import type {
 } from '@/features/chat/types'
 
 import type { ConversationActivity, TreeActivity } from '@/shared/types'
-import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { branchToActivity, branchToConversation } from '../mappers/sessionMappers'
 import { clearInboxRecovery, readInboxRecovery, writeInboxRecovery } from '../inboxRecoveryStorage'
 import { clearQuestionRecovery } from '../questionRecoveryStorage'
@@ -23,9 +32,6 @@ import {
 export const useChatStore = defineStore('chat', () => {
   const conversations = ref<Conversation[]>([])
   const deletedConversationIds = new Set<string>()
-  // An entry nothing on the server backs: a new chat or the demo.
-  const isUnbacked = (id: string) =>
-    isEphemeralConversationId(id) && !conversations.value.find((c) => c.id === id)?.sessionId
   // Activity arrives per tree; each tree's `branches` are its list entries.
   // `activities` is per entry, the shape every consumer reads.
   const treeActivities = ref<Record<string, TreeActivity>>({})
@@ -181,13 +187,66 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
   const activeConversationId = ref<string | null>(null)
+  // Entries whose history is read again when next shown: a load failed in transport, or it
+  // was left at a map node while it does not stream here.
+  const needsHistoryReload = new Set<string>()
+  // The view over the open entry (see EntryView). Opening anything, that entry itself
+  // included, lets it go; a send of it still in flight runs on unseen.
+  const view = ref(null) as Ref<EntryView | null>
+  const viewOf = (id: string | null | undefined): EntryView | undefined =>
+    id && view.value?.sourceId === id ? view.value : undefined
+  /** The entry shows a view over itself in place of its branch. */
+  const showsView = (id: string) => !!viewOf(id)
+  // Until a send goes from it, a view is a map node's: it holds no run of its own, so its
+  // entry's run shows (and stops) under it.
+  const sentFrom = (shown: EntryView) => !!shown.timing
+  /** The view over the entry once a send went from it, which then shows its own run. */
+  const heldView = (id: string | null | undefined): EntryView | undefined => {
+    const shown = viewOf(id)
+    return shown && sentFrom(shown) ? shown : undefined
+  }
+  /** What an entry shows while a view is over it: the path, then the view's own exchange. */
+  const viewMessages = (id: string | null | undefined): Message[] | undefined => {
+    const shown = viewOf(id)
+    return shown && [...shown.path, ...shown.messages]
+  }
+  // What a view's user turn said goes back to its source's composer once its send ended
+  // without a 202, which nothing else keeps (a retry has no user turn). Not into a source
+  // that is gone.
+  const giveBackTurn = (left: EntryView) => {
+    const turn = left.messages.find((m) => m.role === 'user')
+    if (turn && conversations.value.some((c) => c.id === left.sourceId))
+      restoreToComposer(left.sourceId, turn.inputText ?? turn.content, turn.attachments)
+  }
+  const dropView = (): EntryView | undefined => {
+    const left = view.value ?? undefined
+    view.value = null
+    // A send ended without its 202 leaves its turn to the composer; one still out keeps it.
+    if (left && !left.pending) giveBackTurn(left)
+    return left
+  }
+  /** Shows a view over its entry in place of any shown; returns the reactive view. */
+  const showView = (next: EntryView): EntryView => {
+    dropView()
+    view.value = next
+    return view.value
+  }
+  /** The open entry shows itself again; left at a map node, it reads its history again. */
+  const leaveView = () => {
+    const left = dropView()
+    if (left && !sentFrom(left) && !isConversationStreaming(left.sourceId))
+      needsHistoryReload.add(left.sourceId)
+  }
+  // Every send the server has not admitted yet (a draft's, a view's, shown or not): no
+  // entry holds one, so an account reset aborts them here, and an update waits for them.
+  const unadmittedSends = shallowReactive(new Set<AbortController>())
   const isLoadingSessions = ref(false)
   const isLoadingMessages = ref(false)
   const isHydrated = ref(false)
   // Everything a run of an entry keeps locally, in one record per entry: its stream
   // (several entries stream at once; the open one is only the one on screen), the
   // run timing the working bar shows, the replay hold and the resume probe.
-  // Renaming or removing an entry moves or drops the whole record.
+  // Removing an entry drops the whole record.
   interface EntryRun {
     stream?: { controller: AbortController; requestId: number }
     timing?: LocalRunTiming
@@ -228,21 +287,27 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
   let lastRunId = 0
+  // Reactive from the start: the one object an indicator is, wherever it is held.
   const createRunTiming = (
     requestId: number,
-    conversationId: string,
+    conversationId: string | null,
     actorName?: string
-  ): LocalRunTiming => ({
-    runId: ++lastRunId,
-    requestId,
-    conversationId,
-    startedAt: Date.now(),
-    ...(actorName ? { actorName } : {}),
-  })
+  ): LocalRunTiming =>
+    reactive({
+      runId: ++lastRunId,
+      requestId,
+      conversationId,
+      startedAt: Date.now(),
+      ...(actorName ? { actorName } : {}),
+    })
+  /** The indicator of a send no entry holds yet (before its 202). */
+  const newRunTiming = (actorName?: string) => createRunTiming(0, null, actorName)
   const startRunTiming = (conversationId: string, requestId: number, actorName?: string) => {
     const run = entryRun(conversationId)
     run.version++
-    run.timing = createRunTiming(requestId, conversationId, actorName)
+    const timing = createRunTiming(requestId, conversationId, actorName)
+    run.timing = timing
+    return timing
   }
   const beginRunProbe = (conversationId: string, actorName?: string): LocalRunTiming => {
     const run = entryRun(conversationId)
@@ -407,10 +472,11 @@ export const useChatStore = defineStore('chat', () => {
     else delete composerRestores.value[conversationId]
     return taken
   }
-  const continuationAnchors = ref(new Map<string, number | null>())
-
-  // Is any entry streaming (e.g. defer an app update until none does).
-  const isStreaming = computed(() => [...runs.values()].some((run) => !!run.stream))
+  // Is anything streaming, a send no entry holds yet included (e.g. defer an app update
+  // until nothing does).
+  const isStreaming = computed(
+    () => unadmittedSends.size > 0 || [...runs.values()].some((run) => !!run.stream)
+  )
   // The entries a stream runs here for.
   const streamingIds = computed(() =>
     [...runs.entries()].filter(([, run]) => !!run.stream).map(([id]) => id)
@@ -438,7 +504,9 @@ export const useChatStore = defineStore('chat', () => {
     delete branchTreeIds.value[id]
     endedRuns.delete(id)
     stoppedRuns.delete(id)
-    continuationAnchors.value.delete(id)
+    needsHistoryReload.delete(id)
+    // Its view goes with it, giving nothing back.
+    if (view.value?.sourceId === id) view.value = null
     clearDraft(id)
     composerImageDrafts.delete(id)
     delete queuedInputs.value[id]
@@ -472,7 +540,10 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  // Opening anything lets the view over the entry left go, or over the entry itself when
+  // it is opened again: it then shows itself.
   const setActiveConversation = (conversationId: string | null): void => {
+    leaveView()
     activeConversationId.value = conversationId
   }
 
@@ -500,34 +571,38 @@ export const useChatStore = defineStore('chat', () => {
   const beginStreamingRequest = (
     conversationId: string,
     actorName?: string
-  ): { requestId: number; controller: AbortController } => {
+  ): { requestId: number; controller: AbortController; timing: LocalRunTiming } => {
     replaceStream(conversationId)
     const controller = new AbortController()
     const requestId = ownStream(conversationId, controller)
-    startRunTiming(conversationId, requestId, actorName)
-    return { requestId, controller }
+    const timing = startRunTiming(conversationId, requestId, actorName)
+    return { requestId, controller, timing }
   }
 
   const adoptStreamingRequest = (
     controller: AbortController,
     conversationId: string,
     actorName?: string,
-    /** The probe that found this stream: its timing carries on as the run's. */
-    probeTiming?: LocalRunTiming
+    /** What the run showed until this stream was the entry's, which carries on as its
+     * run's: the probe that found the stream, or the working bar of a send no entry held
+     * until its 202. */
+    shown?: { probe: LocalRunTiming } | { held: LocalRunTiming }
   ): { requestId: number } => {
     replaceStream(conversationId)
     const requestId = ownStream(conversationId, controller)
     const run = entryRun(conversationId)
+    const probe = shown && 'probe' in shown ? shown.probe : undefined
+    const probed = !!probe && run.probe?.timing === probe
+    if (probed) run.probe = undefined
     // A probe the indicator moved past (replaced, or stopped) cannot carry on.
     const carried =
-      probeTiming && run.probe?.timing === probeTiming && run.timing === probeTiming
-        ? probeTiming
-        : null
-    if (probeTiming && run.probe?.timing === probeTiming) run.probe = undefined
+      shown && 'held' in shown ? shown.held : probed && run.timing === probe ? probe : undefined
     if (carried && carried.finishedAt === undefined) {
       run.version++
       carried.requestId = requestId
+      carried.conversationId = conversationId
       if (actorName) carried.actorName = actorName
+      run.timing = carried
     } else {
       startRunTiming(conversationId, requestId, actorName)
     }
@@ -581,10 +656,13 @@ export const useChatStore = defineStore('chat', () => {
       timing.stopping = true
   }
 
-  const setRunReconnecting = (requestId: number, on: boolean): void => {
-    const timing = liveTiming(requestId)
-    if (timing) timing.reconnecting = on || undefined
+  // The one writer of a run's reconnecting flag: on a working bar (a held send's before its
+  // 202), or on the live run of a stream.
+  const setReconnecting = (timing: LocalRunTiming | undefined, on: boolean): void => {
+    if (timing && timing.finishedAt === undefined) timing.reconnecting = on || undefined
   }
+  const setRunReconnecting = (requestId: number, on: boolean): void =>
+    setReconnecting(liveTiming(requestId), on)
 
   const holdReplay = (conversationId: string): symbol => {
     const token = Symbol('replayHold')
@@ -601,23 +679,6 @@ export const useChatStore = defineStore('chat', () => {
   }
   const isReplayHeld = (conversationId: string | null): boolean =>
     !!conversationId && !!runs.get(conversationId)?.hold
-
-  // An ephemeral entry (local_*) promoted to its server id mid-stream keeps its
-  // whole run record, so the stop button stays attached.
-  const renameStreamingConversation = (fromId: string, toId: string): void => {
-    if (fromId === toId) return
-    if (fromId in instructionsHashes.value) {
-      const hash = instructionsHashes.value[fromId]
-      setInstructionsHash(fromId, undefined)
-      if (hash && !(toId in instructionsHashes.value)) setInstructionsHash(toId, hash)
-    }
-    const run = runs.get(fromId)
-    if (!run) return
-    runs.delete(fromId)
-    run.version++
-    if (run.timing) run.timing.conversationId = toId
-    runs.set(toId, run)
-  }
 
   const completeStreamingRequest = (requestId: number): void => {
     const id = ownerOf(requestId)
@@ -642,6 +703,23 @@ export const useChatStore = defineStore('chat', () => {
     entryRun(conversationId).stream = undefined
   }
 
+  // The composer is keyed by its conversation, or by its draft until the draft becomes
+  // the branch it opened: what it holds then moves to the branch's key.
+  const moveComposer = (from: string, to: string): void => {
+    const text = drafts.value[from]
+    clearDraft(from)
+    if (text && !drafts.value[to]) setDraft(to, text)
+    const images = composerImageDrafts.get(from)
+    composerImageDrafts.delete(from)
+    if (images && !composerImageDrafts.has(to)) composerImageDrafts.set(to, images)
+    const restores = composerRestores.value[from]
+    delete composerRestores.value[from]
+    if (restores) composerRestores.value[to] = [...(composerRestores.value[to] ?? []), ...restores]
+    const inboxDraft = inboxComposerDrafts.value[from]
+    clearInboxComposerDraft(from)
+    if (inboxDraft && !inboxComposerDrafts.value[to]) inboxComposerDrafts.value[to] = inboxDraft
+  }
+
   const setDraft = (conversationId: string, text: string): void => {
     if (text.trim()) {
       drafts.value = { ...drafts.value, [conversationId]: text }
@@ -660,6 +738,10 @@ export const useChatStore = defineStore('chat', () => {
   const reset = (): void => {
     for (const run of runs.values()) run.stream?.controller.abort()
     runs.clear()
+    for (const controller of unadmittedSends) controller.abort()
+    unadmittedSends.clear()
+    view.value = null
+    needsHistoryReload.clear()
     conversations.value = []
     activities.value = {}
     branchTreeIds.value = {}
@@ -688,7 +770,6 @@ export const useChatStore = defineStore('chat', () => {
     clearInboxRecovery()
     clearComposerDrafts()
     clearQuestionRecovery()
-    continuationAnchors.value.clear()
   }
 
   return {
@@ -698,7 +779,6 @@ export const useChatStore = defineStore('chat', () => {
     recordBranchTree,
     treeIdOf,
     deletedConversationIds,
-    isUnbacked,
     removeConversation,
     applyActivities,
     applySnapshot,
@@ -712,6 +792,15 @@ export const useChatStore = defineStore('chat', () => {
     instructionsHashes,
     setInstructionsHash,
     activeConversationId,
+    needsHistoryReload,
+    viewOf,
+    heldView,
+    showView,
+    leaveView,
+    viewMessages,
+    showsView,
+    giveBackTurn,
+    unadmittedSends,
     isLoadingSessions,
     isLoadingMessages,
     getConversationStreamVersion,
@@ -745,7 +834,6 @@ export const useChatStore = defineStore('chat', () => {
     touchInbox,
     restoreToComposer,
     takeComposerRestores,
-    continuationAnchors,
     hydrate,
     setConversations,
     setConversationMessages,
@@ -759,8 +847,9 @@ export const useChatStore = defineStore('chat', () => {
     setRunPhase,
     setRunStopping,
     bindRunId,
+    setReconnecting,
     setRunReconnecting,
-    renameStreamingConversation,
+    newRunTiming,
     beginStreamingRequest,
     adoptStreamingRequest,
     beginRunProbe,
@@ -771,6 +860,7 @@ export const useChatStore = defineStore('chat', () => {
     abortRequest,
     setDraft,
     clearDraft,
+    moveComposer,
     reset,
   }
 })
