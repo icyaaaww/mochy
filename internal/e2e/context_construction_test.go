@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/model/data/einochat/prefixtest"
+	"github.com/mochyai/mochy/internal/model/data/protocol/prefixtest"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"

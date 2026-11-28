@@ -48,7 +48,7 @@ flowchart TB
   DOM["model/domain<br/>聚合、值对象、事件、纯函数服务"]
   subgraph DATA["model/data"]
     SQL["sqlrepo"]
-    EC["einochat"]
+    EC["protocol"]
     CS["credsealed"]
     CE["credenv"]
     CZ["credzero"]
@@ -89,7 +89,7 @@ domain 只认最基础的东西：只 import 标准库、kernel 和纯语言包�
 渠道必须始终满足这些规则（不变式）：
 
 - BaseURL 必须是带 host 的绝对 http(s) 地址。
-- Format 是上游接口的类型，只能是 {openai, deepseek, anthropic, google, ollama} 这五种之一。用 openairesponses 返回 `ErrUnsupportedFormat`，其他不认识的值返回 `ErrInvalidFormat`（D-int-76）。
+- Format 是上游接口的类型。openairesponses 自 2026-11-28 起可以调用（D-int-76 已修订）；不认识的值返回 `ErrInvalidFormat`。
 - Location 说明请求从哪里发出：server（服务器）、browser（用户浏览器）或 machine（用户的电脑）。server 和 browser 不能带 MachineID。`Location.Kind=machine` 不带 MachineID 是“未选电脑”（`Unbound`，导入时配对没导过来的电脑渠道，D-imp-2）：路由解析时跳过，原因 machine_unavailable，选了电脑才能发。
 - `Scope=System`（运营方配的系统渠道）只能用 `Location=server`。否则运营方的 key 会被发到用户的浏览器或电脑上。
 - CredentialRef 说明 key 存在哪里。Env 类（key 放在环境变量里）只能用于 System 渠道。
@@ -260,7 +260,7 @@ model 没有日志类聚合（D-model-10）。故障切换体现在 execution �
 |---|---|
 | `ErrInvalidBaseURL` | BaseURL 不是绝对 http(s) 地址 |
 | `ErrInvalidFormat` | Format 为空或不认识 |
-| `ErrUnsupportedFormat` | 用了 openairesponses |
+| `ErrUnsupportedFormat` | 用了协议层没有登记的格式 |
 | `ErrMachineRequired` | server 或 browser 带了 MachineID（machine 不带是未选电脑，D-imp-2） |
 | `ErrSystemLocation` | System 渠道的 Location 不是 server |
 | `ErrEnvKeyScope` | Env key 用在了非 System 渠道上 |
@@ -457,7 +457,7 @@ type CredentialSealer interface {
 	Seal(ctx context.Context, b domain.Binding, plaintext kernel.Secret) (domain.CredentialRef, error)
 }
 
-// ---- eino-ext 适配（model/data/einochat 实现） ----
+// ---- 线上协议（model/data/protocol 实现） ----
 
 // New 每次调用都新建客户端：SDK 重试为 0，key 为 egress.PlaceholderKey，Transport 为 rt。
 // 调用前剥掉 origin 不等于 cfg.Origin 的 Extra 条目，并在输出上登记 origin。
@@ -568,7 +568,7 @@ type Capabilities struct {
 
 **换渠道入口**：兼容层的 chat 路由调 `Router.SwitchNow`（立即切换）和 `Router.Continue`（继续准入前记换渠道的意图）；host/wire 的 loops 起 `Router.WatchSwitches`，收别的进程发来的立即切换。run 结束时 model 不再有事务里的清理（原来的 RunEndTx 随 RunPin 一起删除）。
 
-**启动**：host.Assemble 组装 `NewCredentials`，调 `einochat.RegisterExtras`，再调一次 `CheckKeyring`。
+**启动**：host.Assemble 组装 `NewCredentials`，调 `protocol.RegisterExtras`，再调一次 `CheckKeyring`。
 
 **回放**：用例入口不变。
 
@@ -581,7 +581,7 @@ type Capabilities struct {
   - 只用 `store.InTx/Read`、`ExpectOne`（做 version CAS）和 `store.Pick`。迁移脚本按数据库引擎分目录。
   - 改写一个用户整组行的写入（重置默认、重排渠道和模型、新模型取位置）先在 PG 上 upsert 该用户的 `model_settings` 行，把它当行锁，同一用户的这些写入排队；SQLite 单写者本来就排队（D-r4b-5）。
   - 一份代码同时支持 PG 和 SQLite。测试用 `storetest/matrix.Run` 在两个引擎上各跑一遍，没配 PG 的 DSN 时跳过（D-model-app-18、D-store-1）。
-- **model/data/einochat**：按 Format 从五个 eino-ext 客户端里选一个，外面套一层 origin 包装。Slot、列表请求和列表解析都是静态表。还导出 `RegisterExtras`。
+- **model/data/protocol**：按 Format 选一行客户端（Chat Completions 系、OpenRouter、Anthropic、Gemini 建在 eino-ext 上，Responses 建在官方 openai-go 的 responses 服务上），外面套一层 origin 包装。Slot、列表请求和列表解析都是静态表。还导出 `RegisterExtras`。
   - golden 测试保证：同样的输入产出逐字节相同的请求；对话历史追加内容时，只有请求末尾的字节变化。
   - 升级 eino 版本必须先通过这组测试（D-int-60）。
 - **model/data/credsealed**：用 AES-GCM 加密 key，Binding 编码成附加数据。负责 Seal，以及 Sealed 类 ref 的 Resolve。
@@ -597,7 +597,7 @@ type Capabilities struct {
 | model/domain | stdlib、kernel、纯语言包 |
 | model/app | model/domain、kernel、egress、store（只用 Tx）、msg、eino 的 components/model、schema、adk、stdlib；不 import llm |
 | model/data/sql | model/domain、model/app、kernel、store |
-| model/data/einochat | model/domain、model/app、kernel、egress、msg/wire、eino 的 components/model 和 schema、eino-ext 的 components/model/{openai, deepseek, claude, gemini, ollama}（版本写死） |
+| model/data/protocol | model/domain、model/app、kernel、egress、msg/wire、eino 的 components/model 和 schema、eino-ext 的 components/model/{openai, deepseek, claude, gemini, ollama}（版本写死）、openai-go 的 responses 子包 |
 | model/data/credsealed | model/domain、model/app、kernel、stdlib crypto |
 | model/data/credenv | model/domain、model/app、kernel、stdlib os |
 | model/data/credzero | model/domain、model/app、kernel |
@@ -652,7 +652,7 @@ type Capabilities struct {
 | D-model-24 | 加密 key 需要的 ChannelID 从哪来 | 先建渠道再 Seal，再存第二次 / app 先生成 ID | app 先生成 ID，创建只需 Save 一次 |
 | D-model-25 | Format 用什么类型 | 开放字符串查注册表 / domain 里的固定枚举 | domain 里的固定枚举，openairesponses 单独给一个错误 |
 | D-model-26 | 失败分类放在哪 | app 解析各家 SDK 的错误 / domain 纯函数读基本值 | domain 的 `ClassifyHTTP`，参数只用基本类型 |
-| D-model-app-27 | 候选包装器放在哪 | 全放 einochat / app 编排、einochat 只建客户端 | 每次尝试的编排放在 app/bind.go，einochat 只建客户端和做 origin 过滤。这和 CHANGES 里“einochat 提供候选包装器”的说法不同，原因是 data 适配器不应该调别的端口 |
+| D-model-app-27 | 候选包装器放在哪 | 全放 protocol / app 编排、protocol 只建客户端 | 每次尝试的编排放在 app/bind.go，protocol 只建客户端和做 origin 过滤。这和 CHANGES 里“protocol 提供候选包装器”的说法不同，原因是 data 适配器不应该调别的端口 |
 | D-model-app-28 | 候选列表每个 round 要不要重算 | Bind 时算一次 / 每个 round 重算 | 每个 round 重算，让渠道停用马上生效 |
 | D-model-app-29（修订，旧 main #161） | 拉上游模型列表怎么发 | 经 eino / 直接 Send，key 只放 Header 槽 | 直接 Send，key 只放 egress.Auth 的 Header 槽。eino-ext 没有列表接口。请求由 model/data/probe 按各家的列表、余额接口组装（取代原来的 ChatModels.ListRequest/ParseList 和 FetchRemoteModels，只留一条路） |
 

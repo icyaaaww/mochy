@@ -23,7 +23,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
-	"github.com/mochyai/mochy/internal/model/data/einochat"
+	"github.com/mochyai/mochy/internal/model/data/protocol"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 )
 
@@ -78,7 +78,8 @@ const completionJSON = `{"id":"c1","object":"chat.completion","created":1,"model
 // model are kept with the channel's base URL, no credential is, and the process-wide transport is never
 // replaced (SDKs type-assert http.DefaultTransport).
 func TestRecordingWrapsOnlyTheModelClientsSender(t *testing.T) {
-	for _, f := range []modeldomain.Format{modeldomain.FormatOpenAI, modeldomain.FormatAnthropic, modeldomain.FormatNewAPI} {
+	for _, f := range []modeldomain.Format{modeldomain.FormatOpenAI, modeldomain.FormatAnthropic, modeldomain.FormatNewAPI,
+		modeldomain.FormatOpenAIResponses} {
 		t.Run(string(f), func(t *testing.T) {
 			var mu sync.Mutex
 			var received []byte
@@ -93,6 +94,10 @@ func TestRecordingWrapsOnlyTheModelClientsSender(t *testing.T) {
 					io.WriteString(w, `{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
 					return
 				}
+				if f == modeldomain.FormatOpenAIResponses {
+					io.WriteString(w, `{"id":"r1","status":"completed","output":[{"type":"message","id":"m1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+					return
+				}
 				io.WriteString(w, completionJSON)
 			}))
 			defer up.Close()
@@ -103,14 +108,14 @@ func TestRecordingWrapsOnlyTheModelClientsSender(t *testing.T) {
 			store := &sink{}
 			rec := app.NewRecorder(store, optedIn{}, cache, wallclock.Clock{})
 			sender := app.Sender{Next: direct.New(egressdata.New(), egressdomain.NetPolicy{}), Rec: rec}
-			slot, header := einochat.Models{}.Slot(f, egress.LocationServer)
+			slot, header := protocol.Models{}.Slot(f, egress.LocationServer)
 			attempt := egress.Attempt{Tree: "t1", Branch: "b1", Run: "r1", CatalogModelID: "some-model", Format: string(f)}
 			base := up.URL + "/v1"
 			rt := egress.RoundTripper(sender, egress.Target{Location: egress.LocationServer, Owner: "u"}, egress.RequestTemplate{ID: "q1",
 				BaseURL: egress.RedactURL(base),
 				Attempt: attempt, Auth: egress.Auth{Header: slot.Header, Prefix: slot.Prefix, Value: kernel.NewSecret("sk-real")},
 				Slot: slot, Header: header}, nil)
-			cm, err := einochat.Models{}.New(ctx, f, modelapp.ModelConfig{BaseURL: base, Upstream: "some-model"}, rt)
+			cm, err := protocol.Models{}.New(ctx, f, modelapp.ModelConfig{BaseURL: base, Upstream: "some-model"}, rt)
 			if err != nil {
 				t.Fatal(err)
 			}

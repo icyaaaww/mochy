@@ -39,6 +39,16 @@ const claudeThinkingStream = "event: message_start\ndata: " +
 	`"usage":{"input_tokens":1000,"cache_read_input_tokens":200,"output_tokens":520,"output_tokens_details":{"thinking_tokens":480}}}` + "\n\n" +
 	"event: message_stop\ndata: " + `{"type":"message_stop"}` + "\n\n"
 
+// responsesThinkingStream is a Responses reply whose output_tokens (500)
+// already holds the 400 reasoning tokens output_tokens_details reports,
+// and whose input_tokens (300) hold the 100 cached ones.
+const responsesThinkingStream = "event: response.output_text.delta\ndata: " +
+	`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"ok"}` + "\n\n" +
+	"event: response.completed\ndata: " + `{"type":"response.completed","response":{"id":"resp_1","status":"completed",` +
+	`"output":[{"type":"message","id":"m","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[]}]}],` +
+	`"usage":{"input_tokens":300,"input_tokens_details":{"cached_tokens":100},"output_tokens":500,` +
+	`"output_tokens_details":{"reasoning_tokens":400},"total_tokens":800}}}` + "\n\n"
+
 // geminiThinkingStream is a Gemini streamGenerateContent reply: thoughts
 // (20) are reported beside the candidates (5) and summed in the total.
 const geminiThinkingStream = "data: " + `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],` +
@@ -73,6 +83,7 @@ func TestCompatReasoningIsBilledOnce(t *testing.T) {
 				194, 0, 302, 301},
 			{"claude-opus-5-5", "anthropic", sseUpstream(t, claudeThinkingStream), 1200, 200, 520, 480},
 			{"gemini-3.1-pro-preview", "google", sseUpstream(t, geminiThinkingStream), 100, 0, 25, 20},
+			{"gpt-6.1-sol", "openairesponses", sseUpstream(t, responsesThinkingStream), 300, 100, 500, 400},
 		}
 		grant := 1.0
 		d := &DeployConfig{DefaultModel: cases[0].model}

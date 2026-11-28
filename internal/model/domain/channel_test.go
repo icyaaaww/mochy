@@ -30,7 +30,7 @@ func TestNewChannelInvariants(t *testing.T) {
 		{"relative url", alice, "/v1", FormatOpenAI, server, sealed, ErrInvalidBaseURL},
 		{"ftp url", alice, "ftp://h", FormatOpenAI, server, sealed, ErrInvalidBaseURL},
 		{"query", alice, "https://h/v1?x=1", FormatOpenAI, server, sealed, ErrInvalidBaseURL},
-		{"responses", alice, "https://h", "openairesponses", server, sealed, ErrUnsupportedFormat},
+		{"responses", alice, "https://h", "openairesponses", server, sealed, nil},
 		{"unknown format", alice, "https://h", "grpc", server, sealed, ErrInvalidFormat},
 		{"empty format", alice, "https://h", "", server, sealed, ErrInvalidFormat},
 		{"machine unbound", alice, "https://h", FormatOpenAI, Location{Kind: egressdomain.LocationMachine}, sealed, nil},

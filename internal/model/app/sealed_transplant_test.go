@@ -13,7 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/data/credsealed"
-	"github.com/mochyai/mochy/internal/model/data/einochat"
+	"github.com/mochyai/mochy/internal/model/data/protocol"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/store"
@@ -47,7 +47,7 @@ func newSealedWorld(t *testing.T, db store.DB) *sealedWorld {
 	w.catalog = app.NewCatalog(modelsql.NewCatalog(db), w.repo, routes)
 	tr := egressdata.New()
 	t.Cleanup(tr.CloseIdleConnections)
-	w.router = app.NewRouter(routes, routes, direct.New(tr, egressdomain.NetPolicy{}), einochat.Models{},
+	w.router = app.NewRouter(routes, routes, direct.New(tr, egressdomain.NetPolicy{}), protocol.Models{},
 		app.NewCredentials(sealer, nil, nil, sealer), nil, app.UsageLog{Begin: w.usage, Finish: discardFinish{}}, true,
 		app.WithBackoff(func(int) time.Duration { return 0 }))
 	return w

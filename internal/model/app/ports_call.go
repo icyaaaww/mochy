@@ -40,11 +40,12 @@ type CredentialSealer interface {
 	Seal(ctx context.Context, b domain.Binding, plaintext kernel.Secret) (domain.CredentialRef, error)
 }
 
-// ChatModels adapts eino-ext (model/data/einochat). New builds a fresh
+// ChatModels is the wire protocols (model/data/protocol). New builds a fresh
 // client per call with SDK retries off, egress.PlaceholderKey as the key
-// and rt as the transport; it strips input Extra whose origin is not
-// cfg.Origin and records cfg.Origin on outputs. The returned client owns
-// its eino callbacks. Slot is a pure table.
+// and rt as the transport; it strips the Extra of an input message whose
+// origin is not cfg.Origin or that records another endpoint print, and
+// records cfg.Origin and the endpoint print on outputs. The returned client
+// owns its eino callbacks. Slot is a pure table.
 // Model lists are read by Probe through ChannelReader, not here. Stateless
 // and safe for concurrent use.
 type ChatModels interface {
@@ -98,6 +99,18 @@ func (e *OutputTooLong) Error() string {
 }
 
 func (e *OutputTooLong) Unwrap() error { return e.Err }
+
+// UsageError is a client's failure of a reply the upstream billed before it
+// failed, such as a non-streamed Responses reply whose status is failed:
+// the attempt settles Usage once, as it does for a stream's partial usage.
+type UsageError struct {
+	Usage schema.TokenUsage
+	Err   error
+}
+
+func (e *UsageError) Error() string { return e.Err.Error() }
+
+func (e *UsageError) Unwrap() error { return e.Err }
 
 type Failure struct {
 	Class   domain.FailureClass

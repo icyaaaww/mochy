@@ -320,6 +320,7 @@ type fakeUsage struct {
 	beginFailures int
 	begins        int
 	finished      []usagedomain.TokenUsage // the usage of every successful Finish
+	failedUsage   []usagedomain.TokenUsage // the usage of every failed Finish
 }
 
 type beginFunc func(context.Context, usageapp.BeginInput) error
@@ -358,6 +359,7 @@ func (f *fakeUsage) finish(_ context.Context, in usageapp.FinishInput) error {
 		res = "canceled"
 	case in.Failure != nil:
 		res = "failed"
+		f.failedUsage = append(f.failedUsage, in.Usage)
 	default:
 		f.finished = append(f.finished, in.Usage)
 	}

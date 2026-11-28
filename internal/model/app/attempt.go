@@ -433,6 +433,10 @@ func (m *candidateModel) Generate(ctx context.Context, input []*schema.Message, 
 		out, err = a.generate(ctx, opts)
 	}
 	if err != nil {
+		var billedErr *UsageError
+		if errors.As(err, &billedErr) {
+			return nil, a.failWithUsage(ctx, a.responseError(ctx, err), false, partialUsage(billedErr.Usage))
+		}
 		return nil, a.fail(ctx, a.responseError(ctx, err), false)
 	}
 	out = billed(out)

@@ -23,12 +23,8 @@ const FormatNewAPI Format = "newapi"
 // FormatOpenRouter is OpenRouter's Chat Completions dialect.
 const FormatOpenRouter Format = "openrouter"
 
-// FormatOpenAIResponses is a format a channel may store and list but not
-// call through: the pinned eino-ext openai client has no Responses API.
+// FormatOpenAIResponses is OpenAI's Responses API, called statelessly.
 const FormatOpenAIResponses Format = "openairesponses"
-
-// formatOpenAIResponses is known and refused: there is no eino-ext client.
-const formatOpenAIResponses = string(FormatOpenAIResponses)
 
 // storable is every format a channel may list, in a fixed order that
 // FormatSet bits follow.
@@ -111,7 +107,7 @@ type FormatTraits struct {
 	// Search: one request can ask the provider to search the web with its
 	// own search tool and report the results in structured form. Chat
 	// Completions has none; OpenAI's latest models search only through
-	// the Responses API, which is not callable.
+	// the Responses API.
 	Search bool
 }
 
@@ -124,6 +120,10 @@ var traits = map[Format]FormatTraits{
 	FormatNewAPI:    {ImageURL: true, Chat: true},
 	// OpenRouter fetches image URLs for the models it routes, as OpenAI does.
 	FormatOpenRouter: {ImageURL: true, Search: true},
+	// The Responses API fetches image URLs as Chat Completions does and
+	// searches with its web_search tool; it is not Chat Completions, so
+	// families keep their official ladder.
+	FormatOpenAIResponses: {ImageURL: true, Search: true},
 }
 
 // ParseFormat reads a Format name.
@@ -131,9 +131,6 @@ func ParseFormat(s string) (Format, error) {
 	f := Format(s)
 	if _, ok := traits[f]; ok {
 		return f, nil
-	}
-	if s == formatOpenAIResponses {
-		return "", fmt.Errorf("%w: %q", ErrUnsupportedFormat, s)
 	}
 	return "", fmt.Errorf("%w: %q", ErrInvalidFormat, s)
 }

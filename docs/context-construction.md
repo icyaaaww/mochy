@@ -133,7 +133,7 @@ flowchart LR
 
   subgraph Model["模型执行层（L4 model）"]
     ADK["adk.ChatModelAgent<br/>ToolsConfig = CAS 静态桩"]
-    Adapter["einochat (origin / hoist / AutoCacheControl)<br/>+ Layer-2 Wire Prefix Guard"]
+    Adapter["protocol (origin / hoist / AutoCacheControl)<br/>+ Layer-2 Wire Prefix Guard"]
   end
 
   Live --> Diff
@@ -242,7 +242,7 @@ sequenceDiagram
   participant B as boundary / Reconciler
   participant C as conversation (L2)
   participant P as Pure Compiler
-  participant M as Model (einochat)
+  participant M as Model (protocol)
 
   Note over D,M: 正常轮次（Turn 2，环境未变）
   D->>B: StepCall 前进入 boundary
@@ -664,7 +664,7 @@ CREATE TABLE files_spaces (
 | `tools/{domain,app}` | L5 | 删除 `WorldCaps`/`Assemble`/`AssembleToolSet`/`RequireNeeds`/`Describe`；新增 `Catalog.Select`（返回快照与当前选中 `activeTraits`）；`Execute` 双门控；`Read` 中立文案 + 拆 `ImageStore`/`CloudReader`；`WebSearch` 去启动年月 | 向 L0–L4 依赖（过 `rule1`） |
 | `agent/{domain,app,data/*,skilltool}` | L6 | `skilldir` `(mtime, size)` 实时缓存；`userskills` `EntryView.Token` 不可变缓存；`skilltool` 静态化；`ResolveRunConfig` 停冻 `Skills`/`Presets`；`agent/data/sql` 补 `ListAt(sn store.Snapshot, owner)`；`agent/app` 新增 `LiveCatalog`（含 `ListPresetsAt` 与技能目录）供 Reconciler 复用快照读取 | 向 L0–L5 依赖（过 `rule1`） |
 | `run/{domain/loop,app/loop,delegatetool}` | L7 | 删 `PlanModel.Lead`；`domain/loop` 放纯函数 `FoldContext` / `NeedsEpoch` / `OpenEpoch` / `PlanDelta` / `CompileContext` / `CanonicalPrefixHash` / `RebakePolicy`；`app/loop` 放共享只读快照 `boundary` + Reconciler + 每轮一次 `boundary()` + `a.activeTraits` 禁用隔离 + CAS 静态工具桩 + 合并边界 Tx；`delegatetool` 静态化 | `run` (L7) 向下调 `agent/app` (L6)、`tools/{domain,app}` (L5)、`files/app` (L2)、`conversation/app` (L2)、`inbox/app` (L2)，经 L0 `inject` 调 L8 `memory`；**零向上边、零新增 `registrationPoints`** |
-| `model/data/einochat` | L4 | Layer-2 协议线级前缀校验测试与观测辅助（剥离移动 `cache_control`，按 `(format, origin, inline)` 归组） | 不改动层关系；不引入渠道名特判（过 `TestModelRules`） |
+| `model/data/protocol` | L4 | Layer-2 协议线级前缀校验测试与观测辅助（剥离移动 `cache_control`，按 `(format, origin, inline)` 归组） | 不改动层关系；不引入渠道名特判（过 `TestModelRules`） |
 | `memory/{app,data,tool}` | L8 | 实现 `inject.EpochContributor`；停写 `memory_threads.context` 与 `memory_runs`；`OnRunEnded` 去 `memory_runs` 依赖；`memory/tool/run.go` 改调 `Service.ToolsAllowed` 读 `memory_settings` | 向下调 L0 `inject`/`tool`/`toolrt`、L2 `conversation`/`files`（过 `rule1`） |
 | `host/{domain,httpapi,wire,compat}` & `cmd/*` | L10 | `DisableCloudSpace` 选项、`Capabilities.CloudSpace`、`cloudspace.Signed` 守卫、`cmd/desktop` 默认 `~/.agents/skills` | `host/wire` 仅组装，零适配器（过 `TestWireHoldsNoAdapters`）；`cmd/desktop` 不链接服务端驱动（过 `rule4`） |
 
@@ -715,7 +715,7 @@ CREATE TABLE files_spaces (
   - 单元/集成/e2e 测试中：通过 `loop.Options.OnPrefixDrift` 钩子直接 `t.Fatalf` 硬失败。
   - 生产环境：输出结构化 `slog.Warn`（含 `branch`、`run`、`round`、`epoch_id`、`prev_len`、`prev_hash`、`curr_hash`），绝不中断用户请求。
 
-### Layer 2：协议线级前缀守卫（`model/data/einochat` + `e2e` fake upstream）
+### Layer 2：协议线级前缀守卫（`model/data/protocol` + `e2e` fake upstream）
 
 Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节还经过 `originModel`、`hoistModel`、`media.prepare` 与 SDK 序列化（特别是 Anthropic 的移动 `cache_control` 断点），因此必须加第二层守卫：
 
@@ -728,7 +728,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
   - **Google Gemini (`gemini.go`)**：对 `tools` + `systemInstruction` + `contents[0..prevWireLen-1]` 计算规范 JSON sha256（含 `thoughtSignature` 稳定回传校验）。
   - **OpenAI Chat Completions / DeepSeek / OpenRouter (`openai.go`, `openrouter.go`)**：对 `tools` + `messages[0..prevWireLen-1]` 计算规范 JSON sha256（验证 `hoistModel` 提升历史工具图片时对旧轮次完全确定性、不抖动）。
 - **落地位置**：
-  - `internal/model/data/einochat/prefix_guard_test.go`：覆盖全部四种线格式（Anthropic、Google、Chat Completions、OpenRouter）的多轮、带图、工具调用、工具禁用、工具尾部追加场景；
+  - `internal/model/data/protocol/prefix_guard_test.go`：覆盖全部五种线格式（Anthropic、Google、Chat Completions、OpenRouter、Responses）的多轮、带图、工具调用、工具禁用、工具尾部追加场景；
   - `internal/e2e/`：在 `fakeoai`（及多协议录制断言）上捕获真实 HTTP body，端到端断言完整 `Drive` 跨多轮、跨重启、跨 `fork: true` 的线级前缀 100% 稳定。
 
 ---
@@ -811,9 +811,9 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
    - 崩溃接管：在 `CommitSegment` 之后、开新 Epoch 之前模拟崩溃，新 attempt 从日志恢复并补开新 Epoch；
    - 历史无 Epoch 旧分支首次续聊自动建立基线 Epoch；
    - `memory` `EpochContributor` 与 `memory/tool` 统一测试：开 Epoch 钉住记忆、分叉继承、压缩后刷新、`memories.*` 工具经 `ToolsAllowed` 实时检查 `memory_settings`、桌面本机目录（`~/.agents/memories`）适配与未开用户开关时不建目录；同步更新既有断言 `RunUse` / `memory_runs` 的 `internal/memory/data/pipeline_test.go`、`week_test.go`、`internal/memory/app/runuse_test.go` 与 `internal/host/wire/compat_memory_test.go`（改为按 Epoch 钉住与 `memory_threads`/`ToolsAllowed` 新契约验证）。
-4. **两层 Prefix Hash 守卫**（`internal/run/app/loop/`, `internal/model/data/einochat/`）：
+4. **两层 Prefix Hash 守卫**（`internal/run/app/loop/`, `internal/model/data/protocol/`）：
    - Layer 1 在所有多轮/跨 run/工具禁用/文件变更/TodoReminder 用例中开启硬断言；
-   - Layer 2 在 `einochat` 对 Anthropic（剥离移动 `cache_control`）、Google、Chat Completions（含 `hoistModel`）、OpenRouter 逐一验证多轮 wire JSON 前缀一致，以及跨 `origin` 和 `inline_images` 切换时正确归组。
+   - Layer 2 在 `protocol` 对 Anthropic（剥离移动 `cache_control`）、Google、Chat Completions（含 `hoistModel`）、OpenRouter、Responses 逐一验证多轮 wire JSON 前缀一致，以及跨 `origin` 和 `inline_images` 切换时正确归组。
 
 ### 13.2 端到端与前端测试
 
@@ -862,7 +862,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
 | 切片 | 拥有文件（互不重叠） | 交付内容与验收 |
 |---|---|---|
 | **P3-A：`host` / `cmd/desktop` / `cmd/server` 接线** | `internal/host/{domain,httpapi,wire,compat}/*`、`cmd/desktop/*`、`cmd/server/*` | `DisableCloudSpace` 选项与 `Capabilities.CloudSpace`；`cloudspace.Signed` 守卫 `s.Space == nil`；`cmd/desktop` 默认 `DisableCloudSpace: true` + `~/.agents/skills`；`compat/sessions` 与 `conversation/httpapi` 暴露 `instructions_hash`；同步更新 `internal/host/wire/compat_memory_test.go`（去 `memory_runs` 计数断言）；三形态接线与 `archtest` 全绿。 |
-| **P3-B：`model/data/einochat` Layer-2 Wire Prefix Guard** | `internal/model/data/einochat/*` | 实现剥离移动 `cache_control` 且按 `(format, origin, inline)` 归组的线级前缀校验；覆盖 Anthropic、Gemini、Chat Completions (`hoistModel`)、OpenRouter 多轮测试。 |
+| **P3-B：`model/data/protocol` Layer-2 Wire Prefix Guard** | `internal/model/data/protocol/*` | 实现剥离移动 `cache_control` 且按 `(format, origin, inline)` 归组的线级前缀校验；覆盖 Anthropic、Gemini、Chat Completions (`hoistModel`)、OpenRouter 多轮测试。 |
 | **P3-C：`web/` 前端能力显隐与缓存重建提示** | `web/src/**` | 拉取 `/capabilities`；`useSidebarCapabilities.ts` / `SidebarNavBar.vue` / `ChatLayout.vue` 按 `cloudSpace` 与 `sandboxes.length > 0` 隐藏云空间/容器页并安全回退；`AgentChatCard.vue` 按 `instructions_hash` 比对展示非阻塞缓存重建提示；补充 Vitest 测试。 |
 
 ### Phase 4：全链路验收与门禁（依赖 Phase 3）
@@ -884,7 +884,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
 | 模型系列 | 动态工具机制 | 协议要求与限制 | Mochy 接入前置条件 |
 |---|---|---|---|
 | **Claude 5.x（含 5.5）** | Anthropic Messages API 原生支持 `defer_loading: true` + `ToolSearch`（`tool_reference`）；此外有第一方实验 beta（如 `mid-conversation-tool-changes` / `inline-tools`） | 仅 Anthropic Messages 协议；第三方中转可能拒绝实验 beta 或过滤 `defer_loading` | `FormatAnthropic` 扩展 `defer_loading` 与实验特性协商，遇 400 拒绝自动锁回退 |
-| **OpenAI GPT-5.4 / GPT-6+** | Responses API 原生 `{"type": "tool_search"}` + 函数/命名空间/MCP `defer_loading: true` | **仅限 Responses API**，Chat Completions 不支持 | 需先补齐 `FormatOpenAIResponses`（`internal/model/domain/format.go` 目前仅预留枚举、尚未接入调用） |
+| **OpenAI GPT-5.4 / GPT-6+** | Responses API 原生 `{"type": "tool_search"}` + 函数/命名空间/MCP `defer_loading: true` | **仅限 Responses API**，Chat Completions 不支持 | Responses 行已接入，但不发原生 `tool_search`：工具定义全量下发 |
 | **DeepSeek V4.1（含 V4.1-Flash-1017+）** | 支持 `defer_loading: true`（在官方 Anthropic 兼容端点与 Responses 端点可用） | 强校验至少保留 1 个非 deferred 工具（全部 deferred 返回 400）；普通 Chat Completions 中转通常透传失败或忽略 | 同 `FormatAnthropic` / `FormatOpenAIResponses` 接线，并保证至少 1 个常驻非 deferred 工具 |
 | **Gemini 3.6+ / Gemini 4** | Interactions API（`v1beta` 预览）提供 `{"type": "tool_search"}` + `defer_loading: true`（支持服务端单轮或客户端执行） | 仅 Interactions API，传统 `generateContent` 不支持 | 后续扩展 Google 协议适配层时对接 |
 
@@ -892,7 +892,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
 
 由于同一逻辑模型可能绑定多条不同协议/上游的渠道，动态工具支持**不能只看模型名，也不是单次前端静态声明**，而是 **`(Format × Family × 渠道运行时拒绝状态)`** 三元组的性质：
 
-1. **协议与家族特性声明**：在 `internal/model/domain/format.go`（`FormatTraits`）和 `family.go` 增加协议/家族级能力位（如 `DeferLoading` / `InlineTools`），由 `model/data/einochat` 在线编码时消费，不写渠道名特判（守红线 12）。
+1. **协议与家族特性声明**：在 `internal/model/domain/format.go`（`FormatTraits`）和 `family.go` 增加协议/家族级能力位（如 `DeferLoading` / `InlineTools`），由 `model/data/protocol` 在线编码时消费，不写渠道名特判（守红线 12）。
 2. **渠道级运行时拒绝回退（沿用 `linkrefused.go` 范式）**：当某条渠道（如未跟进新字段的中转）对 `defer_loading` 或动态工具头返回 HTTP 400 时，在 `model/app` 记录该渠道的粘性拒绝标记并自动退化回方案 A，无需重启也不中断对话。
 3. **向上向 `run/app` 汇报能力**：在 `model/app.Bound`（或 `model/domain.ModelCaps`）暴露解析后的有效工具协议能力给 `run/app/loop`，使编译层按当前绑定的渠道能力决定：
    - 不支持动态工具的协议/渠道：沿用现有方案 A（`ContextEpoch.Tools` + `ContextDelta.AddTools` 拼为扁平 `tools[]`）；

@@ -8,7 +8,7 @@ net/http、transport、panic、测试环境相关的事实。路径相对仓库�
 
 - 事实：有些 SDK 会不加检查地断言 `http.DefaultTransport.(*http.Transport)`。确认过的有 `cloud.google.com/go/auth`（`credentials/internal/gdch/gdch.go` 里直接 `.(*http.Transport).Clone()`）和 volcengine-go-sdk v1.1.49（`session.go:711`，建 client 时必经）。
 - 后果：进程里只要把 `http.DefaultTransport` 换成任何包装类型（比如为了录制或拦截请求），这些 SDK 一建 client 就 panic。如果是在没有 recover 的 goroutine 里，整个进程崩掉。
-- 我们的处理：想拦截 HTTP 时只给每个 client 注入自己的 `HTTPClient`/`Transport`，不碰全局。模型请求的 transport 由 egress 给出，每次尝试单独建 client（`model/data/einochat/einochat.go` 的 `Models.New`）。
+- 我们的处理：想拦截 HTTP 时只给每个 client 注入自己的 `HTTPClient`/`Transport`，不碰全局。模型请求的 transport 由 egress 给出，每次尝试单独建 client（`model/data/protocol/protocol.go` 的 `Models.New`）。
 - 适用：2026-10 的 SDK 版本。
 
 ### ProxyFromEnvironment 只认环境变量

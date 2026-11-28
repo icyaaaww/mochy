@@ -198,7 +198,7 @@ flowchart LR
 
 ### 消费方
 
-- **model.Caller.Call**（调模型）：每次尝试、每个候选渠道各解析一次 key。einochat 按 `domain.Format` 和 Location 取到 `egress.AuthSlot`，再和 Resolve 得到的 Secret 拼成 `RequestTemplate.Auth`。这个 Auth 只发往该渠道配置的 Location。
+- **model.Caller.Call**（调模型）：每次尝试、每个候选渠道各解析一次 key。protocol 按 `domain.Format` 和 Location 取到 `egress.AuthSlot`，再和 Resolve 得到的 Secret 拼成 `RequestTemplate.Auth`。这个 Auth 只发往该渠道配置的 Location。
 - **model.Probe**（读服务商的模型列表、Key 和余额，旧 main #161）：已保存的渠道走 Resolve。还没保存的草稿渠道，直接用表单提交的 Secret，不落库，也不经过 Resolve。但它遵守同样的 Location 和 BlockPrivateNetworks（禁止访问内网地址）规则（D-cred-12）。
 - **渠道用例 SetChannelKey**（用户设置 key）：调用 CredentialSealer 加密，把 ref、KeyHint 和 KeyID 放进同一次 `Save(version)` 里写入。KeyHint 是界面上显示的打码 key。
 - **host.Assemble**（启动组装）：

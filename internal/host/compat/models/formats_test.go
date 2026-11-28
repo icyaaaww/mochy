@@ -29,9 +29,8 @@ func TestProviderFormats(t *testing.T) {
 			t.Errorf("providerFormats(%q) = %v, want %v", c.in, got, c.want)
 		}
 	}
-	// openai-response alone is no callable format; the channel calls
-	// through openai until a Responses client exists.
-	if got := primary([]domain.Format{domain.FormatOpenAIResponses}); got != domain.FormatOpenAI {
+	// openai-response alone calls through the Responses API.
+	if got := primary([]domain.Format{domain.FormatOpenAIResponses}); got != domain.FormatOpenAIResponses {
 		t.Errorf("primary of openai-response alone = %s", got)
 	}
 }

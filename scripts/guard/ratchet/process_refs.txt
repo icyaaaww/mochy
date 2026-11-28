@@ -144,9 +144,9 @@ internal/model/app/image_test.go 2
 internal/model/app/media.go 2
 internal/model/app/options.go 1
 internal/model/app/settings.go 2
-internal/model/data/einochat/extras.go 1
-internal/model/data/einochat/golden_test.go 1
-internal/model/data/einochat/image_test.go 1
+internal/model/data/protocol/extras.go 1
+internal/model/data/protocol/golden_test.go 1
+internal/model/data/protocol/image_test.go 1
 internal/model/domain/baseurl_test.go 1
 internal/model/domain/channel_compat_test.go 1
 internal/model/domain/order_test.go 3

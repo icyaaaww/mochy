@@ -69,10 +69,6 @@ skip internal/store/sqlite TestLockChild always only runs as the child of TestSe
 # Operator check: runs on a real bucket when someone points it at one.
 skip internal/blob/s3 TestContractOnEndpoint always BLOBTEST_S3_URL is not set; the contract runs on MinIO in TestContract
 
-# Not built yet: the preset's address is pinned for when its client lands. A
-# supported format that skips here fails as unregistered.
-skip internal/model/data/einochat TestPresetRequestURLs/[^/]+/openai-response always einochat has no Responses API client yet; the openai-response preset addresses wait for it
-
 # Soak: a long workload that only the nightly flake job runs.
 skip internal/machine/app TestMachineCallsSoak no-machine-soak two-minute PG workload; verify-flake runs it three times
 

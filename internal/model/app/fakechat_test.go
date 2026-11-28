@@ -38,6 +38,9 @@ type fakeChats struct {
 	// Generate reply. foundFor, when set, overrides found per attempt.
 	found    *SearchFound
 	foundFor func(ModelConfig) *SearchFound
+	// generateErr, when set, is what Generate fails with after its
+	// request, as a client whose reply failed after billing does.
+	generateErr error
 }
 
 func (f *fakeChats) New(_ context.Context, _ domain.Format, cfg ModelConfig, rt http.RoundTripper) (einomodel.ToolCallingChatModel, error) {
@@ -105,6 +108,9 @@ func (c *fakeClient) Generate(ctx context.Context, input []*schema.Message, _ ..
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+	if c.f.generateErr != nil {
+		return nil, c.f.generateErr
 	}
 	u := &schema.TokenUsage{PromptTokens: 3, CompletionTokens: 2}
 	if n := len(c.f.frames); n > 0 {

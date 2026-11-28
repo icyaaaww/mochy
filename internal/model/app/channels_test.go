@@ -97,16 +97,16 @@ func TestChannelCreateRejects(t *testing.T) {
 	}{
 		{"env key on owner", createInput(domain.OwnerScope("alice"), Key{EnvName: "OPENAI_API_KEY"}), domain.ErrEnvKeyScope},
 		{"empty key", createInput(domain.OwnerScope("alice"), Key{}), domain.ErrInvalidCredential},
-		{"responses format", func() CreateChannelInput {
-			in := createInput(domain.OwnerScope("alice"), Key{Plain: kernel.NewSecret("sk-xxxxx")})
-			in.Format = "openairesponses"
-			return in
-		}(), domain.ErrUnsupportedFormat},
 	}
 	for _, c := range cases {
 		if _, err := uc.Create(ctx, c.in); !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
 		}
+	}
+	responses := createInput(domain.OwnerScope("alice"), Key{Plain: kernel.NewSecret("sk-xxxxx")})
+	responses.Format = "openairesponses"
+	if _, err := uc.Create(ctx, responses); err != nil {
+		t.Errorf("responses format: err = %v, want the channel created", err)
 	}
 	v, err := uc.Create(ctx, createInput(domain.SystemScope(), Key{EnvName: "OPENAI_API_KEY"}))
 	if err != nil || v.KeyKind != domain.RefEnv || v.KeyHint != "" {

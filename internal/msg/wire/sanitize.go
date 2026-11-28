@@ -56,14 +56,19 @@ func sanitizeParts(in Parts) Parts {
 // sanitizeExtras replaces NUL escapes in the encoded provider extras.
 func sanitizeExtras(x Extras) Extras {
 	x.Origin = kernel.SanitizeText(x.Origin)
-	if x.Values == nil {
-		return x
-	}
-	x.Values = maps.Clone(x.Values)
-	for k, v := range x.Values {
-		x.Values[k] = json.RawMessage(kernel.SanitizeJSON(v))
-	}
+	x.Values, x.Runtime = sanitizeValues(x.Values), sanitizeValues(x.Runtime)
 	return x
+}
+
+func sanitizeValues(values map[string]json.RawMessage) map[string]json.RawMessage {
+	if values == nil {
+		return nil
+	}
+	values = maps.Clone(values)
+	for k, v := range values {
+		values[k] = json.RawMessage(kernel.SanitizeJSON(v))
+	}
+	return values
 }
 
 // sanitizeDisplay replaces NUL escapes in the display metadata.

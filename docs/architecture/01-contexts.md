@@ -560,7 +560,7 @@ eino 的依赖有三条规矩：
 
 - 纯规则层不见 eino。CI 对每个 `*/domain` 和每个纯语言包跑 `go list -deps`，结果里不得出现 eino。
 - 直接 import eino 的包只限白名单：msg、toolrt、run/app/loop、model/app、model/data/*、tools 的非 domain 包、inbox/tool、run/delegatetool、agent/skilltool、memory/tool。
-- 版本钉死。eino 固定为 v0.9.21。eino-ext 的 openai、deepseek、claude、gemini、ollama 各固定一个精确版本。升级单独提 PR，通过 model/data/einochat 的 golden 测试后才能合入。
+- 版本钉死。eino 固定为 v0.9.21。eino-ext 的 openai、deepseek、claude、gemini、ollama 各固定一个精确版本。升级单独提 PR，通过 model/data/protocol 的 golden 测试后才能合入。
 
 ## 每种部署形态的进程拓扑
 

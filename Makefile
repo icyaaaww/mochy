@@ -123,7 +123,7 @@ FLAKE_PKGS := ./internal/tools/app ./internal/execenv/fake ./internal/execenv/do
 	./internal/work/app ./internal/machine/app ./internal/machine/execenv \
 	./internal/execution/data ./internal/activity/data ./internal/conversation/data \
 	./internal/capture/app ./internal/identity/app ./internal/memory/data \
-	./internal/model/data/einochat ./internal/egress/egresstest \
+	./internal/model/data/protocol ./internal/egress/egresstest \
 	./internal/store/storetest/... ./cmd/server
 # Every Fuzz target runs for FUZZ_TIME. The plain test run only replays the
 # seeds; this searches past them. go test fuzzes one target of one package per

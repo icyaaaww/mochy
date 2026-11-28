@@ -37,10 +37,8 @@ func TestSetFormats(t *testing.T) {
 		primary Format
 	}{
 		{"keeps primary", []Format{FormatAnthropic, FormatOpenAI}, nil, FormatOpenAI},
-		{"stores responses", []Format{FormatOpenAIResponses, FormatAnthropic}, nil, FormatAnthropic},
-		// The old system stored any listed formats, servable or not; routing
-		// skips a channel that lists none servable as SkipFormat.
-		{"none servable", []Format{FormatOpenAIResponses}, nil, FormatOpenAI},
+		{"responses first", []Format{FormatOpenAIResponses, FormatAnthropic}, nil, FormatOpenAIResponses},
+		{"responses alone", []Format{FormatOpenAIResponses}, nil, FormatOpenAIResponses},
 		{"empty", []Format{}, ErrInvalidFormats, FormatOpenAI},
 		{"duplicate", []Format{FormatOpenAI, FormatOpenAI}, ErrInvalidFormats, FormatOpenAI},
 		{"unknown", []Format{"soap"}, ErrInvalidFormat, FormatOpenAI},
@@ -74,8 +72,8 @@ func TestBindingFormat(t *testing.T) {
 	for _, c := range []struct {
 		subset FormatSet
 		want   Format
-	}{{0, FormatAnthropic}, {set(FormatOpenAI), FormatOpenAI}, {set(FormatOllama), FormatAnthropic},
-		{set(FormatOpenAIResponses, FormatOpenAI), FormatOpenAI}} {
+	}{{0, FormatOpenAIResponses}, {set(FormatOpenAI), FormatOpenAI}, {set(FormatOllama), FormatOpenAIResponses},
+		{set(FormatAnthropic, FormatOpenAI), FormatAnthropic}, {set(FormatOpenAIResponses, FormatOpenAI), FormatOpenAIResponses}} {
 		m := boundModel(t)
 		if err := m.Bind(ModelBinding{Channel: "p", Upstream: "u", Formats: c.subset}, alice); err != nil {
 			t.Fatal(err)

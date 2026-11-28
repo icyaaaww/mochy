@@ -4,7 +4,7 @@
  "go_version": "1.24",
  "dependencies": [
   "github.com/cloudwego/eino@v0.9.21: 这是 M15 的 agent、模型和工具基础。agentloop/app 用它的 ADK ChatModelAgent 和 Runner，model 用它的 ChatModel 与 ModelFailoverConfig，toolrt、tools 和 msg 用它的工具接口与 schema。domain 包不 import eino。",
-  "github.com/cloudwego/eino-ext/components/model/openai@<P0 锁定的精确版本：与 eino v0.9.21 兼容的最新一版>: 供 model/data/einochat 构造 OpenAI 兼容渠道的 ChatModel，HTTPClient.Transport 注入 egress.RoundTripper，SDK 重试设为 0（D-int-61）。",
+  "github.com/cloudwego/eino-ext/components/model/openai@<P0 锁定的精确版本：与 eino v0.9.21 兼容的最新一版>: 供 model/data/protocol 构造 OpenAI 兼容渠道的 ChatModel，HTTPClient.Transport 注入 egress.RoundTripper，SDK 重试设为 0（D-int-61）。",
   "modernc.org/sqlite@v1.34.5: 用于 store/sqlite。它是纯 Go 驱动，desktop 构建不需要 cgo。",
   "github.com/jackc/pgx/v5@v5.7.2: 用于 store/pg。可移植仓储经 pgx/v5/stdlib 走 database/sql，LISTEN/NOTIFY 的 Hint 传输用 pgx 原生长连接。",
   "honnef.co/go/tools/cmd/staticcheck@2025.1.1: 只在 verify 时经 go run 调用，不写进 go.mod。"
@@ -475,7 +475,7 @@
     {
      "id": "P3-model-chat",
      "owner_dirs": [
-      "mochy/model/data/einochat",
+      "mochy/model/data/protocol",
       "mochy/model/data/credsealed",
       "mochy/model/data/credenv"
      ],
@@ -484,7 +484,7 @@
       "P3-egress",
       "P1-testkit"
      ],
-     "spec": "einochat 只注册 openai 格式：Candidate 包装器每次调用依次铸 RequestID、Begin、新建 eino-ext openai 客户端（Transport 为 egress.RoundTripper）、Finish；注册 Extra 编解码器与 origin；实现 FetchRemoteModels 的列表请求。credsealed 用 AES-GCM 密封 DB 列；credenv 从运维 env 读凭据。",
+     "spec": "protocol 只注册 openai 格式：Candidate 包装器每次调用依次铸 RequestID、Begin、新建 eino-ext openai 客户端（Transport 为 egress.RoundTripper）、Finish；注册 Extra 编解码器与 origin；实现 FetchRemoteModels 的列表请求。credsealed 用 AES-GCM 密封 DB 列；credenv 从运维 env 读凭据。",
      "tests": "golden 测试经 fakeoai 覆盖流式、tool_calls、usage 和错误分类；出站请求头里的 key 是真实值，eino-ext 只拿到 PlaceholderKey；credtest 对 credsealed 和 credenv 都运行。"
     },
     {
@@ -954,7 +954,7 @@
     "共享的 testkit/fakeoai，archtest 规定只有测试能导入"
    ],
    "chosen": "testkit/fakeoai",
-   "reason": "einochat 的 golden 测试和 e2e 需要同一套脚本语义。用 archtest 防止它被链接进二进制。"
+   "reason": "protocol 的 golden 测试和 e2e 需要同一套脚本语义。用 archtest 防止它被链接进二进制。"
   },
   {
    "id": "D-arch-1",
@@ -1075,7 +1075,7 @@
     "沿用后端已固定的 v0.9.21"
    ],
    "chosen": "v0.9.21",
-   "reason": "D-int-60 规定升级单独提 PR，并须通过 einochat golden 测试与回放回归；本轮没有升级理由。"
+   "reason": "D-int-60 规定升级单独提 PR，并须通过 protocol golden 测试与回放回归；本轮没有升级理由。"
   }
  ]
 }

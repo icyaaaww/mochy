@@ -25,8 +25,8 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	"github.com/mochyai/mochy/internal/model/app"
-	"github.com/mochyai/mochy/internal/model/data/einochat"
 	"github.com/mochyai/mochy/internal/model/data/probe"
+	"github.com/mochyai/mochy/internal/model/data/protocol"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	"github.com/mochyai/mochy/internal/model/domain"
 	usageapp "github.com/mochyai/mochy/internal/usage/app"
@@ -97,6 +97,7 @@ var canaryFormats = []domain.Format{
 	domain.FormatOpenRouter,
 	domain.FormatAnthropic,
 	domain.FormatGoogle,
+	domain.FormatOpenAIResponses,
 }
 
 // canaryKind is how the upstream fails, and what a read of the channel then
@@ -150,7 +151,7 @@ func TestKeyCanaryNeverLeaks(t *testing.T) {
 // and fails the test when the key reached it anywhere but the slot's header.
 func canaryUpstream(t *testing.T, format domain.Format, kind canaryKind) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
-	slot, _ := (einochat.Models{}).Slot(format, egress.LocationServer)
+	slot, _ := (protocol.Models{}).Slot(format, egress.LocationServer)
 	hits := new(atomic.Int32)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -223,7 +224,7 @@ func (r *canaryRun) chat() {
 	ctx := t.Context()
 	sender, usage, notices := r.sender(), &canaryUsage{}, &canaryNotices{}
 	routes := modelsql.NewRoutes(r.e.db)
-	router := app.NewRouter(routes, routes, sender, einochat.Models{}, r.creds, nil,
+	router := app.NewRouter(routes, routes, sender, protocol.Models{}, r.creds, nil,
 		app.UsageLog{Begin: r.e.usage, Finish: usage}, true, app.WithBackoff(func(int) time.Duration { return 0 }))
 	bound, err := router.Bind(ctx, app.CallSpec{Owner: r.owner, Branch: "branch", Run: "run", Root: "run", Model: r.model.ID,
 		Purpose: "chat", Lease: kernel.LeaseRef{Key: "branch:branch", Gen: 1}, Notices: notices})

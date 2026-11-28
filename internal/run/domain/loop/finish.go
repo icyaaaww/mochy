@@ -21,8 +21,10 @@ const (
 
 // ClassifyFinish classifies a finish reason, ignoring case. Only known
 // cut-short reasons are incomplete: providers disagree on spelling (Gemini
-// ends tool calls with STOP, the Responses path reports none), so empty
-// and unknown values are complete (code:chat#8).
+// ends tool calls with STOP), so empty and unknown values are complete
+// (code:chat#8). A protocol whose own cut-short reasons differ maps them
+// to these words (the Responses row reports max_output_tokens as length
+// and fails on a reason it does not know).
 func ClassifyFinish(reason string) FinishClass {
 	switch strings.ToLower(reason) {
 	case "length", "max_tokens":

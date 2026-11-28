@@ -11,7 +11,7 @@
   - `model` 用它的 `ChatModel` 和 `ModelFailoverConfig`。
   - `toolrt`、`tools`、`msg` 用它的工具接口和 schema。
   - domain 包（只放纯业务规则的那一层）不 import eino。
-- `github.com/cloudwego/eino-ext/components/model/openai@<P0 锁定的精确版本：与 eino v0.9.21 兼容的最新一版>`：`model/data/einochat` 用它给 OpenAI 兼容渠道构造 `ChatModel`。
+- `github.com/cloudwego/eino-ext/components/model/openai@<P0 锁定的精确版本：与 eino v0.9.21 兼容的最新一版>`：`model/data/protocol` 用它给 OpenAI 兼容渠道构造 `ChatModel`。
   - `HTTPClient.Transport` 注入 `egress.RoundTripper`（出网层）。
   - SDK 自带的重试设为 0（D-int-61）。
 - `modernc.org/sqlite@v1.34.5`：给 `store/sqlite` 用。它是纯 Go 驱动，desktop 构建不需要 cgo。
@@ -582,9 +582,9 @@ host 负责把所有上下文组装起来。形态指同一份代码的部署方
 
 #### P3-model-chat：模型调用与凭据
 
-包：`mochy/model/data/einochat`、`mochy/model/data/credsealed`、`mochy/model/data/credenv`。依赖：P2-model、P3-egress、P1-testkit。
+包：`mochy/model/data/protocol`、`mochy/model/data/credsealed`、`mochy/model/data/credenv`。依赖：P2-model、P3-egress、P1-testkit。
 
-- einochat 只注册 openai 格式。
+- protocol 只注册 openai 格式。
   - `Candidate` 包装器每次调用依次做：铸一个 `RequestID`；`Begin`；新建 eino-ext 的 openai 客户端（`Transport` 为 `egress.RoundTripper`）；`Finish`。
   - 注册 Extra 编解码器与 origin。
   - 实现 `FetchRemoteModels` 的列表请求。

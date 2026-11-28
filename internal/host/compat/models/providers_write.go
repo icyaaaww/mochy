@@ -61,9 +61,7 @@ func validURL(w http.ResponseWriter, raw string) bool {
 }
 
 // primary is the channel's call format: the first servable listed one, or
-// openai when none is (model/app newProvider). A channel listing only
-// openai-response is created as the old one was and routing skips it
-// until a Responses client exists.
+// openai when none is (model/app newProvider).
 func primary(fs []domain.Format) domain.Format {
 	if i := slices.IndexFunc(fs, domain.Servable); i >= 0 {
 		return fs[i]

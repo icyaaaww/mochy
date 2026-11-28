@@ -219,7 +219,7 @@ graph LR
 
 消费方：
 
-- model：einochat 的每次 Generate、Stream，以及 Probe。
+- model：protocol 的每次 Generate、Stream，以及 Probe。
 - capture：作为装饰器。
 - host：组装 ByLocation，回放时替换。
 

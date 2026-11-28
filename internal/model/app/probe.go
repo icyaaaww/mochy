@@ -176,8 +176,7 @@ func (p *Probe) draft(ctx context.Context, scope domain.Scope, d ProbeDraft) (*d
 	return c, nil
 }
 
-// primaryFormat is the first servable format, or openai when none is (a
-// channel listing only openairesponses is stored that way too).
+// primaryFormat is the first servable format, or openai when none is.
 func primaryFormat(fs []domain.Format) domain.Format {
 	for _, f := range fs {
 		if domain.Servable(f) {

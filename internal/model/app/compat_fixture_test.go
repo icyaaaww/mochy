@@ -19,7 +19,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/app/credtest"
-	"github.com/mochyai/mochy/internal/model/data/einochat"
+	"github.com/mochyai/mochy/internal/model/data/protocol"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/store"
@@ -88,7 +88,7 @@ func (e *compatEnv) realRouter(t *testing.T, states app.RouteRepo, usage app.Usa
 	t.Helper()
 	tr := egressdata.New()
 	t.Cleanup(tr.CloseIdleConnections)
-	return app.NewRouter(modelsql.NewRoutes(e.db), states, direct.New(tr, egressdomain.NetPolicy{}), einochat.Models{}, creds, nil, usage, true,
+	return app.NewRouter(modelsql.NewRoutes(e.db), states, direct.New(tr, egressdomain.NetPolicy{}), protocol.Models{}, creds, nil, usage, true,
 		append([]app.Option{app.WithBackoff(func(int) time.Duration { return 0 })}, opts...)...)
 }
 

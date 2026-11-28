@@ -27,7 +27,7 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
-	"github.com/mochyai/mochy/internal/model/data/einochat"
+	"github.com/mochyai/mochy/internal/model/data/protocol"
 	msgwire "github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
@@ -137,7 +137,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	s := &stack{DB: db, Clock: wallclock.Clock{},
 		Registry: msgwire.NewRegistry(), Kinds: workapp.NewRegistry(), Batches: loopapp.NewBatches(),
 		drain: make(chan struct{})}
-	if err := einochat.RegisterExtras(s.Registry); err != nil {
+	if err := protocol.RegisterExtras(s.Registry); err != nil {
 		return nil, err
 	}
 	s.Registry.OnWriteDrop(logWriteDrop(slog.Default()))

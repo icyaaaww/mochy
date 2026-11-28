@@ -98,7 +98,7 @@ mochy/
 │
 ├── model/                         # L4
 │   ├── domain/  app/  app/credtest/
-│   ├── data/einochat/  data/sqlrepo/
+│   ├── data/protocol/  data/sqlrepo/
 │   ├── data/credsealed/  data/credenv/
 │   └── httpapi/
 ├── tools/                         # L5

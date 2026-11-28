@@ -36,6 +36,8 @@ func seedStored(f *testing.F) {
 		`{"type":{"kind":"node","v":1},"body":{"id":"n","role":"user","parts":[{"t":"text","text":"a\u0000b"}]}}`,
 		`{"type":{"kind":"node","v":1}}`,
 		`{"type":{"kind":"node","v":1},"body":{"id":"n","role":"user","extras":{"values":{}}}}`,
+		`{"type":{"kind":"node","v":1},"body":{"id":"n","role":"assistant","parts":[{"t":"text","text":"a"}],"extras":{"origin":"o","runtime":{}}}}`,
+		`{"type":{"kind":"node","v":1},"body":{"id":"n","role":"assistant","parts":[{"t":"text","text":"a"}],"extras":{"origin":"o","values":{"k":"1"},"runtime":{"r":{"x":"a\u0000b"}}}}}`,
 		`{}`,
 	} {
 		f.Add([]byte(s))

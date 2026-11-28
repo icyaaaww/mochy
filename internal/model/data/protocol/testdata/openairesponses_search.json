@@ -1,0 +1,1 @@
+{"include":["web_search_call.action.sources"],"input":[{"content":"eino releases","role":"user"}],"instructions":"Search the web for the user's query with your web search tool and answer in one brief sentence.","max_tool_calls":1,"model":"gpt-6-luna","reasoning":{"effort":"none"},"store":false,"tools":[{"filters":{"allowed_domains":["cloudwego.io"]},"type":"web_search"}]}

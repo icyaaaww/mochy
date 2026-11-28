@@ -127,7 +127,7 @@ func (c *converter) node(ctx context.Context, m Message) (wire.Node, error) {
 
 // Gemini's thought signature key, and the keys this server keeps a reply's part
 // signatures under, in part order, and its call signatures under, by call
-// id (model/data/einochat geminiSignature, geminiPartSignatures and
+// id (model/data/protocol geminiSignature, geminiPartSignatures and
 // geminiCallSignatures; legacy may not import that package).
 const (
 	geminiSignature      = "gemini_thought_signature"

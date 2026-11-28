@@ -16,7 +16,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
-	"github.com/mochyai/mochy/internal/model/data/einochat"
+	"github.com/mochyai/mochy/internal/model/data/protocol"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
@@ -34,7 +34,7 @@ import (
 type upstream struct{ srv *fakeoai.Server }
 
 func (u upstream) Bind(ctx context.Context, _ modelapp.CallSpec) (modelapp.Bound, error) {
-	m, err := einochat.Models{}.New(ctx, modeldomain.FormatOpenAI,
+	m, err := protocol.Models{}.New(ctx, modeldomain.FormatOpenAI,
 		modelapp.ModelConfig{BaseURL: u.srv.URL(), Upstream: "m"}, u.srv.Client().Transport)
 	return modelapp.Bound{Model: m}, err
 }

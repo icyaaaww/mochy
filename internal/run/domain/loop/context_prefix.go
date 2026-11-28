@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -359,20 +360,30 @@ func canonicalParts(parts wire.Parts) []canonicalPart {
 	return out
 }
 
+// canonicalExtrasOf covers runtime-only values with the others: both are
+// replayed, and the registry keeps their keys distinct.
 func canonicalExtrasOf(x wire.Extras) *canonicalExtras {
-	if x.Origin == "" && len(x.Values) == 0 {
+	values := x.Values
+	if len(x.Runtime) > 0 {
+		values = maps.Clone(x.Values)
+		if values == nil {
+			values = map[string]json.RawMessage{}
+		}
+		maps.Copy(values, x.Runtime)
+	}
+	if x.Origin == "" && len(values) == 0 {
 		return nil
 	}
 	ce := &canonicalExtras{Origin: x.Origin}
-	if len(x.Values) > 0 {
-		keys := make([]string, 0, len(x.Values))
-		for k := range x.Values {
+	if len(values) > 0 {
+		keys := make([]string, 0, len(values))
+		for k := range values {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
 		ce.Values = make([]canonicalExtraKV, len(keys))
 		for i, k := range keys {
-			ce.Values[i] = canonicalExtraKV{Key: k, Value: canonicalRawJSON(x.Values[k])}
+			ce.Values[i] = canonicalExtraKV{Key: k, Value: canonicalRawJSON(values[k])}
 		}
 	}
 	return ce

@@ -303,7 +303,7 @@ Assembler 负责把所有上下文组装成一个能跑的整体。它由 `wire.
    - 既没有加密过的数据、也没有根密钥时：只有 SingleProcess 才自己生成根密钥并写进 RootKeyStore；否则返回 `ErrRootKeyRequired`。
 2. 组装凭据：`model/app.NewCredentials(credsealed, credenv, credsealed)`。子密钥分别交给 credsealed、egress/data/sealbox 和 machine/data/sealbox。
 3. 传入 `BuiltinDeps`，调用 `cat.Identity[plan.Identity](cfg, d)`。
-4. 组装 einochat（基于 eino 的模型调用）。
+4. 组装 protocol（基于 eino 的模型调用）。
 5. 接好 run 的 loop（`run/app/loop`，助手的“调模型、调工具”循环，原来的 agentloop，D-r4-17）：
    - loop 直接调 `model/app.Bind` 和 `tools/app.Assemble`（D-r3-8），wire 只把构造好的服务传进去。
    - 基础的执行函数 Exec 是 `tools/app.Execute`。
@@ -411,8 +411,8 @@ func Dialer(p Policy, proxy *url.URL) func(ctx context.Context, network, addr st
 - **adapt 已删除**（D-r3-8）。上层直接调下层导出的用例，不写在使用方端口和提供方用例之间搬字段的适配器。原来藏在适配器里的规则回到主人：配置沿用和默认前台窗口进 run 的准入；“这次用哪个 agent”进 agent/app 的一个函数；后台命令的可见性检查进 execution；`frozenRuns` 随谱系下推删掉（D-r3-9）。唯一一份注入贡献方名单 `[]struct{Name string; C inject.Contributor}` 仍在 wire，它是收集登记。
 - **kinds**：只收集各上下文 worker 包导出的工作项登记，按列表顺序交给 work（D-r3-10）。原来的按种类策略表和 `OfflineRetry`、抓取跳转次数、压缩阈值这些常数回到主人（D-r3-12）。
 - 检查：wire 里不许有实现某个上下文端口的导出类型（archtest，D-r3-11）。
-- **einochat.go**：模型组装。
-  - 格式表登记 openai、deepseek、anthropic、google、ollama，不登记 openairesponses（D-int-76）。
+- **protocol.go**：模型组装。
+  - 格式表登记全部格式，openairesponses 自 2026-11-28 起登记（D-int-76 已修订）。
   - 唯一一份 msg/wire Extras 注册表，交给 conversation/data 和 run 的 loop（D-int-63）。
   - wire 不直接 import eino（D-int-64）。
 - **execregistry**：一个 `map[string]execenv.Provisioner`，按 `Ref.Provider` 分派到具体执行环境。
@@ -461,7 +461,7 @@ flowchart TB
         Signal["host/signal"]
     end
     subgraph Wiring["组合根"]
-        Wire["host/wire<br/>kinds einochat execregistry"]
+        Wire["host/wire<br/>kinds protocol execregistry"]
     end
     subgraph App["host/app"]
         UseCases["Boot Drain GetCapabilities<br/>CheckReadiness ClaimInstance ServeControl"]

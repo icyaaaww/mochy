@@ -12,11 +12,13 @@ import (
 // PrivateOriginPrefix marks provider state that only the model runtime may replay.
 const PrivateOriginPrefix = "private:"
 
-// Public removes private provider data from the client copy of a message.
+// Public removes private provider data from the client copy of a message:
+// all of it for a private origin, and the runtime-only values otherwise.
 func (n Node) Public() Node {
 	if strings.HasPrefix(n.Extras.Origin, PrivateOriginPrefix) {
 		n.Extras = Extras{}
 	}
+	n.Extras.Runtime = nil
 	return n
 }
 
@@ -24,16 +26,30 @@ func (n Node) Public() Node {
 // stored by key as the codec registered for that key encoded them. Origin
 // names the model endpoint that produced them; they are only sent back to
 // the same origin. Domains keep Extras without reading them.
+//
+// Runtime holds the values of keys registered runtime-only (Codec.Runtime):
+// replay state no client reads, kept apart so client copies leave it out.
+// A server that predates the field ignores it on read.
 type Extras struct {
-	Origin string                     `json:"origin,omitempty"`
-	Values map[string]json.RawMessage `json:"values,omitempty"`
+	Origin  string                     `json:"origin,omitempty"`
+	Values  map[string]json.RawMessage `json:"values,omitempty"`
+	Runtime map[string]json.RawMessage `json:"runtime,omitempty"`
 }
 
 // Codec stores one Extra key. Encode turns the in-memory value into JSON;
 // Decode turns it back into the value the provider adapter expects.
+// Runtime marks a key only the model runtime replays: it is stored in
+// Extras.Runtime and left out of client copies (Node.Public).
 type Codec struct {
-	Encode func(v any) (json.RawMessage, error)
-	Decode func(b json.RawMessage) (any, error)
+	Encode  func(v any) (json.RawMessage, error)
+	Decode  func(b json.RawMessage) (any, error)
+	Runtime bool
+}
+
+// RuntimeOnly returns c marked runtime-only.
+func RuntimeOnly(c Codec) Codec {
+	c.Runtime = true
+	return c
 }
 
 // JSONCodec stores values of type T with encoding/json.
@@ -123,10 +139,14 @@ func (r *Registry) Encode(origin string, values map[string]any) (Extras, error) 
 		if err != nil {
 			return Extras{}, fmt.Errorf("wire: encode extra %q: %w", k, err)
 		}
-		if x.Values == nil {
-			x.Values = map[string]json.RawMessage{}
+		dst := &x.Values
+		if c.Runtime {
+			dst = &x.Runtime
 		}
-		x.Values[k] = b
+		if *dst == nil {
+			*dst = map[string]json.RawMessage{}
+		}
+		(*dst)[k] = b
 	}
 	return x, nil
 }
@@ -135,20 +155,22 @@ func (r *Registry) Encode(origin string, values map[string]any) (Extras, error) 
 // longer registered is dropped and counted, its bytes still stored.
 func (r *Registry) Decode(x Extras) (map[string]any, error) {
 	var out map[string]any
-	for k, b := range x.Values {
-		c, ok := r.codec(k)
-		if !ok {
-			r.dropped.Add(1)
-			continue
+	for _, values := range []map[string]json.RawMessage{x.Values, x.Runtime} {
+		for k, b := range values {
+			c, ok := r.codec(k)
+			if !ok {
+				r.dropped.Add(1)
+				continue
+			}
+			v, err := c.Decode(b)
+			if err != nil {
+				return nil, fmt.Errorf("wire: decode extra %q: %w", k, err)
+			}
+			if out == nil {
+				out = map[string]any{}
+			}
+			out[k] = v
 		}
-		v, err := c.Decode(b)
-		if err != nil {
-			return nil, fmt.Errorf("wire: decode extra %q: %w", k, err)
-		}
-		if out == nil {
-			out = map[string]any{}
-		}
-		out[k] = v
 	}
 	return out, nil
 }

@@ -176,7 +176,7 @@ type Observation struct {
 
 ```mermaid
 flowchart LR
-  M["model einochat"] --> RT["RoundTripper<br/>占位校验 + 组装 Request"]
+  M["model protocol"] --> RT["RoundTripper<br/>占位校验 + 组装 Request"]
   RT --> C["capture 装饰器"]
   C --> BL["ByLocation"]
   BL --> D["egress/direct"]
@@ -283,13 +283,13 @@ Sender 接口本身不随形态变。
 
 ### 消费方
 
-**model**：einochat 候选的每次 Generate/Stream，以及 Probe，都按渠道配置的执行位置发出。端口类型直接用 `egress.Sender`。
+**model**：protocol 候选的每次 Generate/Stream，以及 Probe，都按渠道配置的执行位置发出。端口类型直接用 `egress.Sender`。
 
 - Caller：attempt 调用时填它持有的 LeaseRef；Probe 填 nil。
-- einochat 用 RequestTemplate 构造 eino-ext 客户端的 Transport。
+- protocol 用 RequestTemplate 构造 eino-ext 客户端的 Transport。
 - Auth 由 `model.CredentialSource` 解析出的 `kernel.Secret` 组装。
 - Attempt 填 RunExec（取 CallSpec.RunExec）、CatalogModelID、ChannelID 和 Format。
-- 和位置有关的头（如 `anthropic-dangerous-direct-browser-access`），由 einochat 按 Location 放进 RequestTemplate.Header。
+- 和位置有关的头（如 `anthropic-dangerous-direct-browser-access`），由 protocol 按 Location 放进 RequestTemplate.Header。
 - 故障切换由 `model/domain.Switchable` 判定（D-int-41、D-int-62）：
   - 传输错误能不能安全重发，只看 `egress.NotSent(err)`；
   - 已经收到响应的失败，由 `ClassifyHTTP` 读 Observation 分类，再按 FailoverPolicy 决定。
@@ -337,7 +337,7 @@ RoundTripper 的附加保证也要在 egresstest 里各有一个用例：占位�
 下面这些不归 Sender 管：
 
 - 渠道选择、候选排序、故障切换和重试策略：归 model。
-- 线格式编码（eino-ext，经 `model/data/einochat`）、AuthSlot 的具体取值、按 Location 生成的头、响应和错误分类（`model/domain.ClassifyHTTP`）。
+- 线格式编码（eino-ext，经 `model/data/protocol`）、AuthSlot 的具体取值、按 Location 生成的头、响应和错误分类（`model/domain.ClassifyHTTP`）。
 - 用量记录：usage.Begin/Finish 由 model 调用，MaybeSent 只是它的输入。
 - 密钥解密和密钥从哪来：归 `model.CredentialSource`。
 - 总超时和首字节超时（调用方通过 ctx 控制），以及限流和连接池参数。

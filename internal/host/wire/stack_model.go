@@ -13,8 +13,8 @@ import (
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/data/credenv"
 	"github.com/mochyai/mochy/internal/model/data/credsealed"
-	"github.com/mochyai/mochy/internal/model/data/einochat"
 	"github.com/mochyai/mochy/internal/model/data/probe"
+	"github.com/mochyai/mochy/internal/model/data/protocol"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	"github.com/mochyai/mochy/internal/store"
 	usageapp "github.com/mochyai/mochy/internal/usage/app"
@@ -102,7 +102,7 @@ func buildModel(db store.DB, keys Keys, plan hostdomain.DeploymentPlan, clk kern
 	if retryBackoff != nil {
 		ropts = append(ropts, modelapp.WithBackoff(retryBackoff))
 	}
-	m.Router = modelapp.NewRouter(m.Routes, m.Routes, m.Sender, einochat.Models{}, creds, images, usage,
+	m.Router = modelapp.NewRouter(m.Routes, m.Routes, m.Sender, protocol.Models{}, creds, images, usage,
 		publicURLs, ropts...)
 	m.Probe = modelapp.NewProbe(m.Channels, creds, probe.NewReader(m.Sender, clk), machines, site)
 	return m, nil

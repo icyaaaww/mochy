@@ -90,8 +90,9 @@ func TestCompatDeployDefaults(t *testing.T) {
 // owner starts with no channels of their own.
 const noProviders = `[]`
 
-// A deployment config that names an unservable format fails the build, so
-// a wrong file stops the boot instead of serving a broken channel.
+// A deployment config that names an unknown format fails the build, so a
+// wrong file stops the boot instead of serving a broken channel; the old
+// name of the Responses format is not the format's name.
 func TestDeployConfigRefusesBadFormat(t *testing.T) {
 	cfg := difftestDeploy()
 	cfg.Channels[0].Format = "openai-response"
@@ -99,8 +100,8 @@ func TestDeployConfigRefusesBadFormat(t *testing.T) {
 		t.Fatalf("deployment = %v, want ErrInvalidFormat", err)
 	}
 	cfg.Channels[0].Format = "openairesponses"
-	if _, err := cfg.deployment(); !errors.Is(err, domain.ErrUnsupportedFormat) {
-		t.Fatalf("deployment = %v, want ErrUnsupportedFormat", err)
+	if _, err := cfg.deployment(); err != nil {
+		t.Fatalf("deployment of a Responses channel = %v", err)
 	}
 }
 

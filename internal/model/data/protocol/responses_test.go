@@ -1,0 +1,625 @@
+package protocol_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/cloudwego/eino/callbacks"
+	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/model/data/protocol"
+	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/testkit/fakeoai"
+)
+
+// respEvents is a Responses event stream of the given events.
+func respEvents(events ...string) wireReply {
+	var b strings.Builder
+	for _, d := range events {
+		typ := d[strings.Index(d, `"type":"`)+8:]
+		fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", typ[:strings.Index(typ, `"`)], d)
+	}
+	return wireReply{Type: "text/event-stream", Body: b.String()}
+}
+
+const respUsage = `"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}`
+
+func respDone(output string) string {
+	return `{"type":"response.completed","response":{"id":"resp_x","status":"completed","output":[` + output + `],` + respUsage + `}}`
+}
+
+func respMessage(text string) string {
+	return `{"type":"message","id":"msg_x","status":"completed","role":"assistant","content":[{"type":"output_text","text":"` + text + `","annotations":[]}]}`
+}
+
+// respReply is a reply of one message, streamed or as one JSON body.
+func respReply(stream bool, text string) wireReply {
+	if stream {
+		return respText(text)
+	}
+	return wireReply{Type: "application/json", Body: `{"id":"resp_x","status":"completed","output":[` + respMessage(text) + `],` + respUsage + `}`}
+}
+
+// respText is a streamed reply of one message.
+func respText(text string) wireReply {
+	return respEvents(`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"`+text+`"}`,
+		respDone(respMessage(text)))
+}
+
+func inputOf(t *testing.T, req wireReq) []map[string]any {
+	t.Helper()
+	raw, _ := req.Body["input"].([]any)
+	out := make([]map[string]any, len(raw))
+	for i, v := range raw {
+		out[i], _ = v.(map[string]any)
+	}
+	return out
+}
+
+// Every request is stateless: nothing stored, nothing chained, the whole
+// history sent, the leading system messages as instructions.
+func TestResponsesRequestIsStateless(t *testing.T) {
+	up := newNative(t, respText("ok"))
+	a := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{})
+	tool := schema.ToolCall{ID: "call_1", Type: "function", Function: schema.FunctionCall{Name: "read", Arguments: `{"p":1}`}}
+	history := []*schema.Message{
+		schema.SystemMessage("be brief"), schema.SystemMessage("be kind"),
+		schema.UserMessage("hi"),
+		{Role: schema.Assistant, Content: "let me look", ToolCalls: []schema.ToolCall{tool}},
+		schema.ToolMessage("file body", "call_1"),
+		schema.SystemMessage("later note"),
+		schema.UserMessage("thanks"),
+	}
+	out, err := call(t, a, true, history)
+	if err != nil || out.Content != "ok" {
+		t.Fatalf("out %+v err %v", out, err)
+	}
+	req := up.requests()[0]
+	if req.Path != "/responses" || req.Body["store"] != false || req.Body["stream"] != true || req.Body["model"] != "gpt-test" {
+		t.Fatalf("request %s %v", req.Path, req.Body)
+	}
+	for _, k := range []string{"previous_response_id", "conversation", "background", "reasoning", "include"} {
+		if _, ok := req.Body[k]; ok {
+			t.Fatalf("stateless request sent %q", k)
+		}
+	}
+	if req.Body["instructions"] != "be brief\n\nbe kind" {
+		t.Fatalf("instructions %q", req.Body["instructions"])
+	}
+	in := inputOf(t, req)
+	want := []string{"user", "assistant", "function_call", "function_call_output", "developer", "user"}
+	if len(in) != len(want) {
+		t.Fatalf("input %v", in)
+	}
+	for i, w := range want {
+		got, _ := in[i]["role"].(string)
+		if got == "" {
+			got, _ = in[i]["type"].(string)
+		}
+		if got != w {
+			t.Fatalf("input %d is %v, want %s", i, in[i], w)
+		}
+	}
+	if in[1]["id"] != nil || in[1]["status"] != nil || in[1]["content"] != "let me look" {
+		t.Fatalf("visible assistant text %v", in[1])
+	}
+	if in[2]["call_id"] != "call_1" || in[2]["name"] != "read" || in[2]["arguments"] != `{"p":1}` || in[3]["call_id"] != "call_1" || in[3]["output"] != "file body" {
+		t.Fatalf("call %v output %v", in[2], in[3])
+	}
+}
+
+// A reply with several reasoning items, a message and a call goes through
+// history and comes back as the same items, in order, with each call
+// paired to its result; at another endpoint only what was shown returns.
+func TestResponsesReplaysItsItemsThroughHistory(t *testing.T) {
+	r1 := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"first"}],"encrypted_content":"E1"}`
+	r2 := `{"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"E2"}`
+	m := `{"type":"message","id":"msg_1","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"checking","annotations":[]}]}`
+	fc := `{"type":"function_call","id":"fc_1","call_id":"call_9","name":"read","arguments":"{}","status":"completed"}`
+	for _, stream := range []bool{true, false} {
+		reply, second := respEvents(respDone(r1+","+r2+","+m+","+fc)), respText("done")
+		if !stream {
+			reply = wireReply{Type: "application/json", Body: `{"id":"resp_x","status":"completed","output":[` + r1 + "," + r2 + "," + m + "," + fc + `],` + respUsage + `}`}
+			second = wireReply{Type: "application/json", Body: `{"id":"resp_y","status":"completed","output":[` + respMessage("done") + `],` + respUsage + `}`}
+		}
+		up := newNative(t, reply, second)
+		a := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch/gpt"})
+		first, err := call(t, a, stream, hi())
+		if err != nil || first.Content != "checking" || first.ReasoningContent != "first" || len(first.ToolCalls) != 1 {
+			t.Fatalf("stream=%v first %+v err %v", stream, first, err)
+		}
+		stored := storedAgain(t, first)
+		next := []*schema.Message{schema.UserMessage("hi"), stored, schema.ToolMessage("{}", "call_9"), schema.UserMessage("go on")}
+		again := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch/gpt"})
+		if _, err := call(t, again, stream, next); err != nil {
+			t.Fatal(err)
+		}
+		in := inputOf(t, up.requests()[1])
+		types := []string{}
+		for _, it := range in {
+			s, _ := it["type"].(string)
+			if s == "" {
+				s, _ = it["role"].(string)
+			}
+			types = append(types, s)
+		}
+		if got := strings.Join(types, ","); got != "user,reasoning,reasoning,message,function_call,function_call_output,user" {
+			t.Fatalf("stream=%v replay %s", stream, got)
+		}
+		if in[1]["id"] != "rs_1" || in[1]["encrypted_content"] != "E1" || in[2]["encrypted_content"] != "E2" {
+			t.Fatalf("reasoning replay %v %v", in[1], in[2])
+		}
+		if s, ok := in[2]["summary"].([]any); !ok || len(s) != 0 {
+			t.Fatalf("empty summary not sent as a list: %v", in[2])
+		}
+		if in[3]["id"] != "msg_1" || in[3]["phase"] != "commentary" || in[3]["status"] != "completed" {
+			t.Fatalf("message replay %v", in[3])
+		}
+		if c := in[3]["content"].([]any)[0].(map[string]any); c["text"] != "checking" || c["annotations"] == nil {
+			t.Fatalf("message content %v", c)
+		}
+		if in[4]["call_id"] != "call_9" || in[5]["call_id"] != "call_9" {
+			t.Fatalf("call and result not paired: %v %v", in[4], in[5])
+		}
+
+		moved := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch/gpt", BaseURL: up.srv.URL + "/v2"})
+		if _, err := call(t, moved, stream, next); err != nil {
+			t.Fatal(err)
+		}
+		in = inputOf(t, up.requests()[2])
+		if in[1]["role"] != "assistant" || in[1]["content"] != "checking" || in[2]["type"] != "function_call" {
+			t.Fatalf("stream=%v another endpoint got the stored items: %v", stream, in)
+		}
+	}
+}
+
+// Reasoning fields follow the resolved level: none is sent as such, auto
+// and unset leave the effort to the upstream, and summaries and the
+// encrypted state are asked for whenever the model reasons.
+func TestResponsesReasoningFields(t *testing.T) {
+	luna, _ := domain.FamilyOf("gpt-6-luna")
+	astra, _ := domain.FamilyOf("gpt-6-astra")
+	cases := []struct {
+		name    string
+		cfg     app.ModelConfig
+		effort  any
+		reasons bool
+	}{
+		{"model of no family", app.ModelConfig{Thinking: kernel.ThinkingHigh}, nil, false},
+		{"off where the ladder has off", app.ModelConfig{Family: luna, Thinking: kernel.ThinkingOff}, "none", false},
+		{"off where it does not lands on low", app.ModelConfig{Family: astra, Thinking: kernel.ThinkingOff}, "low", true},
+		{"unset", app.ModelConfig{Family: luna}, nil, true},
+		{"auto", app.ModelConfig{Family: luna, Thinking: kernel.ThinkingAuto}, nil, true},
+		{"high", app.ModelConfig{Family: luna, Thinking: kernel.ThinkingHigh}, "high", true},
+		{"max", app.ModelConfig{Family: astra, Thinking: kernel.ThinkingMax}, "max", true},
+		{"the user's ladder", app.ModelConfig{CustomThinking: true, Thinking: kernel.ThinkingXhigh}, "xhigh", true},
+		{"explicit effort", app.ModelConfig{Effort: "medium"}, "medium", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			up := newNative(t, respText("ok"))
+			if _, err := call(t, up.attempt(domain.FormatOpenAIResponses, c.cfg), true, hi()); err != nil {
+				t.Fatal(err)
+			}
+			body := up.requests()[0].Body
+			r, _ := body["reasoning"].(map[string]any)
+			if r["effort"] != c.effort {
+				t.Fatalf("effort %v, want %v", r["effort"], c.effort)
+			}
+			_, include := body["include"]
+			if (r["summary"] == "auto") != c.reasons || include != c.reasons {
+				t.Fatalf("summary %v include %v, want both %v", r["summary"], body["include"], c.reasons)
+			}
+		})
+	}
+}
+
+// A channel param that sets a field the row manages fails the client, so
+// the attempt moves on; any other param reaches the request.
+func TestResponsesChannelParams(t *testing.T) {
+	for _, k := range []string{"store", "previous_response_id", "background", "tools.0.name", "include"} {
+		_, err := protocol.Models{}.New(context.Background(), domain.FormatOpenAIResponses,
+			app.ModelConfig{Upstream: "m", Params: domain.DialectParams{k: "x"}}, nil)
+		if err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("param %q: err = %v", k, err)
+		}
+	}
+	up := newNative(t, respText("ok"))
+	a := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Params: domain.DialectParams{"service_tier": "flex"}})
+	if _, err := call(t, a, true, hi()); err != nil || up.requests()[0].Body["service_tier"] != "flex" {
+		t.Fatalf("param not sent: %v %v", up.requests()[0].Body, err)
+	}
+}
+
+func TestResponsesToolsAndOptions(t *testing.T) {
+	up := newNative(t, respText("ok"))
+	a := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{MaxOutput: 900,
+		Output: &app.OutputSchema{Name: "reply", Schema: json.RawMessage(`{"type":"object"}`)}})
+	tools := []*schema.ToolInfo{{Name: "read", Desc: "Read a file", ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
+		"path": {Type: schema.String, Required: true}, "limit": {Type: schema.Integer}})}, {Name: "ping"}}
+	forced := schema.ToolChoiceForced
+	client, err := a.client.WithTools(tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, err := client.Stream(context.Background(), hi(), model.WithToolChoice(forced, "read"), model.WithTemperature(0.5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := concat(sr); err != nil {
+		t.Fatal(err)
+	}
+	body := up.requests()[0].Body
+	got := body["tools"].([]any)
+	read, ping := got[0].(map[string]any), got[1].(map[string]any)
+	if read["type"] != "function" || read["strict"] != false || read["name"] != "read" || read["description"] != "Read a file" {
+		t.Fatalf("tool %v", read)
+	}
+	if p := ping["parameters"].(map[string]any); p["type"] != "object" || ping["strict"] != false {
+		t.Fatalf("parameterless tool %v", ping)
+	}
+	if c := body["tool_choice"].(map[string]any); c["type"] != "function" || c["name"] != "read" {
+		t.Fatalf("tool choice %v", body["tool_choice"])
+	}
+	if body["max_output_tokens"] != float64(900) || body["temperature"] != 0.5 {
+		t.Fatalf("options %v %v", body["max_output_tokens"], body["temperature"])
+	}
+	if f := body["text"].(map[string]any)["format"].(map[string]any); f["type"] != "json_schema" || f["name"] != "reply" || f["strict"] != true {
+		t.Fatalf("output format %v", f)
+	}
+	if _, err := a.client.Generate(context.Background(), hi(), model.WithStop([]string{"x"})); err == nil {
+		t.Fatal("stop sequences were accepted")
+	}
+}
+
+// A non-streamed reply that failed after billing fails with its usage, for
+// the attempt to settle; a failure without a 2xx and a body that is not a
+// stream fail with the upstream's text.
+func TestResponsesFailures(t *testing.T) {
+	failed := `{"id":"r","status":"failed","error":{"code":"server_error","message":"boom"},"output":[],` + respUsage + `}`
+	up := newNative(t, wireReply{Type: "application/json", Body: failed})
+	_, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), false, hi())
+	var billed *app.UsageError
+	if !errors.As(err, &billed) || billed.Usage.TotalTokens != 7 || !strings.Contains(err.Error(), "server_error") {
+		t.Fatalf("err = %v", err)
+	}
+	up = newNative(t, wireReply{Type: "text/html", Body: "<html>maintenance</html>"})
+	if _, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), true, hi()); err == nil || !strings.Contains(err.Error(), "maintenance") {
+		t.Fatalf("non-stream body: err = %v", err)
+	}
+	up = newNative(t, respEvents(`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"half"}`))
+	if _, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), true, hi()); err == nil {
+		t.Fatal("a stream cut off before its end passed")
+	}
+	up = newNative(t, wireReply{Status: 400, Type: "application/json", Body: `{"error":{"code":"context_length_exceeded","message":"long"}}`})
+	a := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{})
+	if _, err := call(t, a, true, hi()); err == nil || !strings.Contains(string(a.obs.ErrBody), "context_length_exceeded") {
+		t.Fatalf("400: err = %v, body %q", err, a.obs.ErrBody)
+	}
+	if n := len(up.requests()); n != 1 {
+		t.Fatalf("%d requests, want 1 (no retry)", n)
+	}
+}
+
+// An empty base URL sends to the official API.
+func TestResponsesEmptyBaseUsesOfficialAPI(t *testing.T) {
+	rt := &urlSeen{}
+	c, err := protocol.Models{}.New(context.Background(), domain.FormatOpenAIResponses, app.ModelConfig{Upstream: "gpt-test"}, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Generate(context.Background(), hi()); !errors.Is(err, errStop) {
+		t.Fatalf("Generate err = %v, want the transport's error", err)
+	}
+	if want := "https://api.openai.com/v1/responses"; rt.url != want {
+		t.Fatalf("request URL = %q, want %q", rt.url, want)
+	}
+}
+
+// A Responses search attaches the web_search tool with the allowed domains,
+// one search at most and its sources; what it found is the cited pages,
+// then the other sources, once each.
+func TestResponsesSearch(t *testing.T) {
+	luna, _ := domain.FamilyOf("gpt-6-luna")
+	cfg := app.ModelConfig{Upstream: "gpt-6-luna", Family: luna, Thinking: kernel.ThinkingOff,
+		Search: &app.SearchRequest{AllowedDomains: []string{"cloudwego.io"}, BlockedDomains: []string{"spam.example"}}}
+	ws := func(status, sources string) string {
+		return `{"type":"web_search_call","id":"ws_1","status":"` + status + `","action":{"type":"search","query":"eino","sources":[` + sources + `]}}`
+	}
+	cited := `{"type":"message","id":"m","status":"completed","role":"assistant","content":[{"type":"output_text","text":"see","annotations":[` +
+		`{"type":"url_citation","url":"https://cloudwego.io/a","title":"A","start_index":0,"end_index":3}]}]}`
+	reply := func(output string) wireReply {
+		return wireReply{Type: "application/json", Body: `{"id":"r","status":"completed","output":[` + output + `],` + respUsage + `}`}
+	}
+	cases := []struct {
+		name    string
+		reply   wireReply
+		hits    []string
+		failure string
+	}{
+		{"cited then sources", reply(ws("completed", `{"type":"url","url":"https://cloudwego.io/b"},{"type":"url","url":"https://cloudwego.io/a"}`) + "," + cited),
+			[]string{"A https://cloudwego.io/a", " https://cloudwego.io/b"}, ""},
+		{"searched and found nothing", reply(ws("completed", "") + "," + respMessage("none")), nil, ""},
+		{"search failed", reply(ws("failed", "") + "," + respMessage("sorry")), nil, "web search did not complete"},
+		{"no search ran", reply(respMessage("from memory")), nil, "model did not run web search"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			up := newNative(t, c.reply)
+			out, err := call(t, up.attempt(domain.FormatOpenAIResponses, cfg), false, hi())
+			if err != nil {
+				t.Fatal(err)
+			}
+			found, _ := out.Extra[app.SearchFoundExtra].(app.SearchFound)
+			var hits []string
+			for _, h := range found.Hits {
+				hits = append(hits, h.Title+" "+h.URL)
+			}
+			if strings.Join(hits, "|") != strings.Join(c.hits, "|") || found.Failure != c.failure {
+				t.Fatalf("found %+v, want hits %v failure %q", found, c.hits, c.failure)
+			}
+			body := up.requests()[0].Body
+			tool := body["tools"].([]any)[0].(map[string]any)
+			allowed := tool["filters"].(map[string]any)["allowed_domains"].([]any)
+			if tool["type"] != "web_search" || len(allowed) != 1 || allowed[0] != "cloudwego.io" || body["max_tool_calls"] != float64(1) {
+				t.Fatalf("search tool %v max %v", tool, body["max_tool_calls"])
+			}
+			if inc := fmt.Sprint(body["include"]); !strings.Contains(inc, "web_search_call.action.sources") || strings.Contains(inc, "encrypted") {
+				t.Fatalf("include %v", body["include"])
+			}
+		})
+	}
+	budget := app.ModelConfig{Upstream: "m", Params: domain.DialectParams{"max_tool_calls": "5"}}
+	if _, err := (protocol.Models{}).New(context.Background(), domain.FormatOpenAIResponses, budget, nil); err == nil {
+		t.Fatal("a channel param overrode the search budget")
+	}
+}
+
+// A Responses reply in history goes to another format as what was shown:
+// its replay state and endpoint print stay behind, and the request is a
+// valid one of that format.
+func TestResponsesReplyReplaysOnOtherFormats(t *testing.T) {
+	r := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"ENC-SECRET"}`
+	m := `{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"checking","annotations":[]}]}`
+	fc := `{"type":"function_call","id":"fc_1","call_id":"call_9","name":"read","arguments":"{}","status":"completed"}`
+	up := newNative(t, respEvents(respDone(r+","+m+","+fc)))
+	first, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{Origin: "ch-x/gpt"}), true, hi())
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := []*schema.Message{schema.UserMessage("hi"), storedAgain(t, first), schema.ToolMessage("{}", "call_9"), schema.UserMessage("go on")}
+	check := func(t *testing.T, raw []byte) {
+		t.Helper()
+		for _, leak := range []string{"ENC-SECRET", "openai_responses_items", "protocol_endpoint", "rs_1"} {
+			if strings.Contains(string(raw), leak) {
+				t.Fatalf("request carries %q: %s", leak, raw)
+			}
+		}
+		if !strings.Contains(string(raw), "checking") || !strings.Contains(string(raw), "call_9") {
+			t.Fatalf("request lost what was shown: %s", raw)
+		}
+	}
+	t.Run("openai", func(t *testing.T) {
+		srv := fakeoai.New(t, fakeoai.Text("ok"))
+		a := newAttempt(t, srv, newUpstream(srv), app.ModelConfig{Origin: "ch-o/gpt"})
+		if _, err := call(t, a, true, history); err != nil {
+			t.Fatal(err)
+		}
+		check(t, srv.Requests()[0].Body)
+	})
+	for _, f := range []domain.Format{domain.FormatAnthropic, domain.FormatGoogle} {
+		t.Run(string(f), func(t *testing.T) {
+			reply := claudeText("ok")
+			if f == domain.FormatGoogle {
+				reply = geminiJSON(geminiOK)
+			}
+			n := newNative(t, reply)
+			if _, err := call(t, n.attempt(f, nativeCfg(f)), false, history); err != nil {
+				t.Fatal(err)
+			}
+			check(t, n.requests()[0].Raw)
+		})
+	}
+}
+
+// An assistant message read back as parts (several texts, an unsigned
+// reasoning part) with no skeleton goes back as one assistant message with
+// its texts, and no reasoning item.
+func TestResponsesReplaysPartsWithoutSkeleton(t *testing.T) {
+	up := newNative(t, respText("ok"))
+	parts := &schema.Message{Role: schema.Assistant, AssistantGenMultiContent: []schema.MessageOutputPart{
+		{Type: schema.ChatMessagePartTypeText, Text: "a"},
+		{Type: schema.ChatMessagePartTypeReasoning, Reasoning: &schema.MessageOutputReasoning{Text: "why"}},
+		{Type: schema.ChatMessagePartTypeText, Text: "b"}}}
+	if _, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), true,
+		[]*schema.Message{schema.UserMessage("hi"), parts, schema.UserMessage("more")}); err != nil {
+		t.Fatal(err)
+	}
+	in := inputOf(t, up.requests()[0])
+	if len(in) != 3 || in[1]["role"] != "assistant" || in[1]["content"] != "a\n\nb" || in[1]["id"] != nil {
+		t.Fatalf("input %v", in)
+	}
+	for _, it := range in {
+		if it["type"] == "reasoning" {
+			t.Fatalf("a reasoning item without its state was built: %v", in)
+		}
+	}
+}
+
+// An upstream is not trusted to keep to the protocol: a huge event, a count
+// beyond the integer range, a repeated call id or a sparse output index
+// still end in a message or a classified failure, never a panic.
+func TestResponsesHostileStreams(t *testing.T) {
+	big := strings.Repeat("a", 20<<20)
+	t.Run("20 MiB event", func(t *testing.T) {
+		up := newNative(t, respEvents(`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"`+big+`"}`,
+			respDone(respMessage(big))))
+		out, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), true, hi())
+		if err != nil || len(out.Content) != len(big) {
+			t.Fatalf("content %d bytes, err %v", len(out.Content), err)
+		}
+	})
+	t.Run("usage beyond the integer range", func(t *testing.T) {
+		up := newNative(t, respEvents(`{"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":99999999999999999999999,"output_tokens":1,"total_tokens":1}}}`))
+		a := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{})
+		_, err := call(t, a, true, hi())
+		if err == nil {
+			t.Fatal("an out-of-range count passed")
+		}
+		if got := domain.ClassifyHTTP(200, "", []byte(err.Error()), false); got != domain.FailInterrupted {
+			t.Fatalf("class %s for %v", got, err)
+		}
+	})
+	t.Run("repeated call id and sparse indexes", func(t *testing.T) {
+		c := func(i, id string) string {
+			return `{"type":"function_call","id":"fc_` + i + `","call_id":"` + id + `","name":"read","arguments":"{}","status":"completed"}`
+		}
+		up := newNative(t, respEvents(
+			`{"type":"response.output_item.done","output_index":7,"item":`+c("7", "dup")+`}`,
+			`{"type":"response.output_item.done","output_index":3,"item":`+c("3", "dup")+`}`,
+			respDone("")))
+		out, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), true, hi())
+		if err != nil || len(out.ToolCalls) != 2 || *out.ToolCalls[0].Index == *out.ToolCalls[1].Index {
+			t.Fatalf("calls %+v err %v", out.ToolCalls, err)
+		}
+	})
+}
+
+// User images and files go as parts of one message; a tool result with an
+// image goes as a list in its function output, not hoisted.
+func TestResponsesMediaOnTheWire(t *testing.T) {
+	up := newNative(t, respText("ok"))
+	png, pdf := "aW1n", "cGRm"
+	url := "https://img.example/a.png"
+	user := &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
+		{Type: schema.ChatMessagePartTypeText, Text: "look"},
+		{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &png, MIMEType: "image/png"}}},
+		{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: &url}}},
+		{Type: schema.ChatMessagePartTypeFileURL, File: &schema.MessageInputFile{MessagePartCommon: schema.MessagePartCommon{Base64Data: &pdf, MIMEType: "application/pdf"}, Name: "a.pdf"}}}}
+	asked := &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "Read", Arguments: "{}"}}}}
+	tool := &schema.Message{Role: schema.Tool, ToolCallID: "c1", Content: "image read", UserInputMultiContent: []schema.MessageInputPart{
+		{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &png, MIMEType: "image/png"}}}}}
+	if _, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), true, []*schema.Message{user, asked, tool}); err != nil {
+		t.Fatal(err)
+	}
+	in := inputOf(t, up.requests()[0])
+	parts := in[0]["content"].([]any)
+	got := []string{}
+	for _, p := range parts {
+		m := p.(map[string]any)
+		got = append(got, fmt.Sprintf("%v %v %v %v %v", m["type"], m["text"], m["image_url"], m["file_data"], m["filename"]))
+	}
+	want := []string{"input_text look <nil> <nil> <nil>", "input_image <nil> data:image/png;base64,aW1n <nil> <nil>",
+		"input_image <nil> https://img.example/a.png <nil> <nil>", "input_file <nil> <nil> data:application/pdf;base64,cGRm a.pdf"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("user parts\n%v\nwant\n%v", got, want)
+	}
+	out := in[2]["output"].([]any)
+	if len(out) != 2 || out[0].(map[string]any)["type"] != "input_text" || out[1].(map[string]any)["image_url"] != "data:image/png;base64,aW1n" {
+		t.Fatalf("tool output %v", out)
+	}
+	if len(in) != 3 {
+		t.Fatalf("a tool image was hoisted into another message: %v", in)
+	}
+}
+
+func TestResponsesAllowedToolsAndKeys(t *testing.T) {
+	tools := []*schema.ToolInfo{{Name: "read"}, {Name: "write"}, {Name: "grep"}}
+	cases := []struct {
+		name   string
+		choice schema.ToolChoice
+		names  []string
+		want   string
+	}{
+		{"allowed among some", schema.ToolChoiceAllowed, []string{"read", "grep"}, `{"mode":"auto","tools":[{"name":"read","type":"function"},{"name":"grep","type":"function"}],"type":"allowed_tools"}`},
+		{"forced among some", schema.ToolChoiceForced, []string{"read", "grep"}, `{"mode":"required","tools":[{"name":"read","type":"function"},{"name":"grep","type":"function"}],"type":"allowed_tools"}`},
+		{"forced one", schema.ToolChoiceForced, []string{"write"}, `{"name":"write","type":"function"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			up := newNative(t, respText("ok"))
+			bound, _ := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}).client.WithTools(tools)
+			sr, err := bound.Stream(context.Background(), hi(), model.WithToolChoice(c.choice, c.names...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := concat(sr); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := json.Marshal(up.requests()[0].Body["tool_choice"]); string(got) != c.want {
+				t.Fatalf("tool_choice %s, want %s", got, c.want)
+			}
+		})
+	}
+	up := newNative(t, respText("ok"))
+	bound, _ := up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}).client.WithTools(tools)
+	if _, err := bound.Generate(context.Background(), hi(), model.WithToolChoice(schema.ToolChoiceForced, "nope")); err == nil {
+		t.Fatal("an allowed tool the request does not declare passed")
+	}
+	for _, k := range []string{`s\tore`, "tools*", "a..b", ".x", "x|y"} {
+		if _, err := (protocol.Models{}).New(context.Background(), domain.FormatOpenAIResponses,
+			app.ModelConfig{Upstream: "m", Params: domain.DialectParams{k: "x"}}, nil); err == nil {
+			t.Errorf("param key %q passed", k)
+		}
+	}
+}
+
+// A system message with an image stays in place as a developer message
+// with its parts; a tool result of text parts only goes as one string.
+func TestResponsesSystemAndToolContentShapes(t *testing.T) {
+	up := newNative(t, respText("ok"))
+	png := "aW1n"
+	diagram := &schema.Message{Role: schema.System, UserInputMultiContent: []schema.MessageInputPart{
+		{Type: schema.ChatMessagePartTypeText, Text: "diagram"},
+		{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &png, MIMEType: "image/png"}}}}}
+	asked := &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "Read", Arguments: "{}"}}}}
+	texts := &schema.Message{Role: schema.Tool, ToolCallID: "c1", UserInputMultiContent: []schema.MessageInputPart{
+		{Type: schema.ChatMessagePartTypeText, Text: "one"}, {Type: schema.ChatMessagePartTypeText, Text: "two"}}}
+	msgs := []*schema.Message{schema.SystemMessage("A"), diagram, schema.SystemMessage("B"), schema.UserMessage("hi"), asked, texts}
+	if _, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), true, msgs); err != nil {
+		t.Fatal(err)
+	}
+	body := up.requests()[0].Body
+	in := inputOf(t, up.requests()[0])
+	if body["instructions"] != "A" || in[0]["role"] != "developer" || in[1]["role"] != "developer" || in[1]["content"] != "B" {
+		t.Fatalf("instructions %q input %v", body["instructions"], in)
+	}
+	if parts, _ := in[0]["content"].([]any); len(parts) != 2 {
+		t.Fatalf("the system image was dropped: %v", in[0])
+	}
+	if out := in[4]["output"]; out != "one\n\ntwo" {
+		t.Fatalf("text-only tool output %v", out)
+	}
+}
+
+// Every call reports one start and one end or error, also one whose
+// request cannot be built.
+func TestResponsesCallbacksOnBuildFailure(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		var starts, errs int
+		h := callbacks.NewHandlerBuilder().
+			OnStartFn(func(ctx context.Context, _ *callbacks.RunInfo, _ callbacks.CallbackInput) context.Context {
+				starts++
+				return ctx
+			}).
+			OnErrorFn(func(ctx context.Context, _ *callbacks.RunInfo, _ error) context.Context { errs++; return ctx }).Build()
+		ctx := callbacks.InitCallbacks(context.Background(), nil, h)
+		a := newNative(t, respText("ok")).attempt(domain.FormatOpenAIResponses, app.ModelConfig{})
+		var err error
+		if stream {
+			_, err = a.client.Stream(ctx, hi(), model.WithStop([]string{"x"}))
+		} else {
+			_, err = a.client.Generate(ctx, hi(), model.WithStop([]string{"x"}))
+		}
+		if err == nil || starts != 1 || errs != 1 {
+			t.Fatalf("stream=%v: err %v starts %d errors %d", stream, err, starts, errs)
+		}
+	}
+}

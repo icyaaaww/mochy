@@ -29,7 +29,6 @@ func (staticSealer) Seal(context.Context, domain.Binding, kernel.Secret) (domain
 func TestUnregisteredFormat(t *testing.T) {
 	s := Services{Channels: app.NewChannels(unreachedRepo{}, staticSealer{}, nil)}
 	tests := []struct{ format, code string }{
-		{"openairesponses", "unsupported_format"},
 		{"bogus", "invalid_format"},
 		{"", "invalid_format"},
 	}

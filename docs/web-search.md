@@ -82,13 +82,14 @@ model 上下文导出一个用例：在给定模型的路由上发一次带搜�
 | anthropic | `web_search` server tool，限定次数，`allowed_domains`/`blocked_domains` 原样传 | `web_search_tool_result` 里每条结果的标题和 URL；没有摘要（正文是加密的，只有 Claude 自己能读） |
 | google | `google_search` 工具 | grounding chunks 的标题和 URI；没有摘要。标题常常只是域名，URI 是 Google 的跳转链接，能打开，但不是原站地址 |
 | openrouter | `plugins: [{"id":"web"}]` | 回复里 `url_citation` 注解的标题和 URL，有 `content` 就作摘要。需要在 `third_party/eino-openai-acl` 里保留注解 |
-| openai、newapi | 不支持：OpenAI 最新一代模型只在 Responses 协议里有搜索，这条协议现在还不能调用（`FormatOpenAIResponses`） | — |
+| openairesponses | `web_search` 工具，`max_tool_calls: 1`，`filters.allowed_domains` 原样传（工具不收屏蔽名单），`include: web_search_call.action.sources` | 先取回答里 `url_citation` 注解的标题和 URL，再取 `web_search_call` 读过的来源（只有 URL），按 URL 去重；没有摘要。没有跑搜索、或每次搜索都没完成，报失败 |
+| openai、newapi | 不支持：Chat Completions 没有搜索；OpenAI 最新一代模型的搜索走 `openairesponses` | — |
 | deepseek | 暂未接入：官方已为 `deepseek-flash` 提供内置 `deepseek_web_search`，但 Mochy 的 DeepSeek 渠道预设沿用 `openai` 格式、尚未适配该模型协议；本次接入独立 Search & Fetch API（见 5.1、5.2），需在“搜索提供商”里选用 DeepSeek 并配置 key | — |
 | ollama | 不支持：协议里没有搜索 | — |
 
 - google 和 openrouter 的来源跟回答绑在一起，回答只有 OK 时可能不给来源。实测结果：google（Gemini 3.8 Flash，经透传 `googleSearch` 的聚合网关原生端点）在“只回复 OK”时返回 0 条命中（输入 52 / 输出 1 token），改为“简短作答一句”后触发搜索查询并返回结构化 grounding chunks（输入 53 / 输出 88 / 思考 0 token）；因此统一改为简短作答一句，各协议跨渠道切换时共用同一指令，只为了带出来源，摘要照样不从回答里取。Anthropic 直连与 OpenRouter 实测进展见 5.3。
 - 出错：anthropic 的 `web_search_tool_result_error`（例如 `max_uses_exceeded`、`too_many_requests`）报上游失败（`KindUpstream`），带上原因；搜完没有结果就按“没有命中”返回，不算错误。
-- 域名过滤：anthropic 交给 provider；其他协议在拿到命中后按域名过滤。
+- 域名过滤：anthropic 交给 provider；openairesponses 只把允许名单交给 provider，屏蔽名单在拿到命中后过滤；其他协议在拿到命中后按域名过滤。
 - 候选渠道里协议不支持搜索的，这次调用跳过它；一个都不剩就报“不可用”。
 - 结果格式和 firecrawl 完全相同（`domain.SearchText`），所以模型看不出后端换了。
 - 这次内部调用的 token 记在本轮的租约下，用途 `web_search`。Anthropic 按次收的搜索费不在 token 价格里，用量页面这次不显示它（已知缺口，记进 `docs/verification.md`）。
@@ -137,7 +138,7 @@ model 上下文导出一个用例：在给定模型的路由上发一次带搜�
 
 ### 5.3 真上游实测进展
 
-- **google（已实测）**：经透传 `googleSearch` 的聚合网关 Google 原生端点直接调用 `einochat` 搜索客户端实测 `gemini-3.8-flash`。“只回复 OK”时返回 0 条命中（输入 52 / 输出 1 / 思考 0 token）；改为“简短作答一句”后触发 `googleSearch`（`webSearchQueries` 2 条）并返回 2 条结构化 `groundingChunks`（标题、跳转 URI 与站点提取均正常，输入 53 / 输出 88 / 思考 0 token），已据此统一更新 `searchInstruction`（`WebSearch` → `Router.Search` → `web_search` 用量行链路另有自动化测试覆盖）。
+- **google（已实测）**：经透传 `googleSearch` 的聚合网关 Google 原生端点直接调用 `protocol` 搜索客户端实测 `gemini-3.8-flash`。“只回复 OK”时返回 0 条命中（输入 52 / 输出 1 / 思考 0 token）；改为“简短作答一句”后触发 `googleSearch`（`webSearchQueries` 2 条）并返回 2 条结构化 `groundingChunks`（标题、跳转 URI 与站点提取均正常，输入 53 / 输出 88 / 思考 0 token），已据此统一更新 `searchInstruction`（`WebSearch` → `Router.Search` → `web_search` 用量行链路另有自动化测试覆盖）。
 - **anthropic（待官方直连实测）**：已用聚合网关实测 `claude-haiku-5-5` 与 `claude-sonnet-5-5`，确认本地发出的请求体带完整的 `web_search_20250305` server tool，但该聚合网关的 Anthropic 端点未透传该 server tool（模型回复无搜索工具，输入仅 41–42 token）；`web_search_tool_result` 的线上命中与搜索结果输入 token 构成需改用官方 Anthropic key 再测一次。
 - **openrouter（未实测）**：聚合网关不走 OpenRouter 的 `plugins: [{"id":"web"}]` 协议，本机也无 OpenRouter key，协议 golden 与 `url_citation` 注解解析目前由假上游测试覆盖。测法：配好 OpenRouter key 后把搜索方式设成“模型搜索”并指定该模型，调一次 `WebSearch`，确认命中数和 `web_search` 用量行。
 
@@ -170,7 +171,7 @@ model 上下文导出一个用例：在给定模型的路由上发一次带搜�
 
 ## 9. 改动落点
 
-- **model**：内部调用加“带搜索”选项；`einochat` 按协议挂 server tool、取命中；`third_party/eino-claude` 补 `web_search_tool_result` 及其错误块的解析（不涉及引用），`third_party/eino-openai-acl` 保留 `url_citation` 注解（两处都在各自的 `PATCH.md` 里写明）。
+- **model**：内部调用加“带搜索”选项；`protocol` 按协议挂 server tool、取命中；`third_party/eino-claude` 补 `web_search_tool_result` 及其错误块的解析（不涉及引用），`third_party/eino-openai-acl` 保留 `url_citation` 注解（两处都在各自的 `PATCH.md` 里写明）。
 - **tools**：`tools/web/modelsearch` 提供方；`tools/web/brave`、`tools/web/deepseek`、`tools/web/exa`、`tools/web/jina`、`tools/web/tavily` 五个托管提供商（DeepSeek、Exa、Tavily 搜索和抓取都做，Brave 只搜索，Jina 只抓取）；`tools/app` 的设置用例和每次调用的解析；新的 `tools/data`（表 `web_settings`：owner、搜索方式、模型、搜索提供商、抓取方式、抓取提供商；表 `web_keys`：owner、提供商、加密的 key；SQLite 和 PG 各一份迁移）；`tools/httpapi` 的 `GET/PUT /tools/web-settings`（`host/compat` 薄转发为 `/api/v1/tools/web-settings` 供当前前端调用）；`toolrt.Scope` 带上本轮的模型。
 - **host/wire**：派生 `web-cred` 子密钥；把部署默认的搜索、抓取提供商交给解析用例。`cmd/server` 解析 `--fetch-backend` 等新配置；`cmd/desktop` 不改。
 - **web**：设置页加“网页搜索”一节。不可用的选项原地遮住，不让布局跳。
@@ -178,7 +179,7 @@ model 上下文导出一个用例：在给定模型的路由上发一次带搜�
 
 ## 10. 怎么证明它对
 
-- 工具定义：不同部署配置、不同用户设置下组出来的 `WebSearch` 定义逐字相同；普通对话请求的报文在三种协议上和改动前逐字节相同（`einochat` 的协议 golden）。
+- 工具定义：不同部署配置、不同用户设置下组出来的 `WebSearch` 定义逐字相同；普通对话请求的报文在三种协议上和改动前逐字节相同（`protocol` 的协议 golden）。
 - 搜索子调用：每种支持的协议各一条请求 golden（server tool 在、形状对），各一条响应解析用例（回答只有 OK 时取出命中、域名过滤、错误块）；每种支持的协议用真上游各跑一次“回 OK 还给不给来源”，结果记进第 5 节；不支持的协议被跳过；全部跳过时报不可用。
 - 解析规则：第 4 节和 5.2 节的表逐格一条用例，包括“选的提供商没 key 不回落”“指定的模型被删除”“指定的模型和对话模型不同时用指定的”“直接抓取无视部署的提供商”“一家选作搜索和抓取时一把 key 两处用”。
 - 托管提供商：搜索的每家跑 `webtest.RunSearcher`，另测请求形状（端点、key 所在的头、域名过滤参数）；抓取的每家测请求形状、字段映射、截断、提供商报的失败、非法请求不发、取消。
