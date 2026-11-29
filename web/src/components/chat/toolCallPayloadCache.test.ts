@@ -4,17 +4,23 @@ import { parse as parsePartialJson } from 'partial-json'
 import type { ToolCallState } from '@/features/chat/types'
 import { parseToolCallPayload } from './toolCallFormat'
 
-// Requirements: a call's args/result parse equals a fresh parse of the current string;
-// an unchanged field returns the same object (every view of a group re-renders on
-// each delta); a changed field is parsed again; a computed reading it updates.
+// Requirements: a call's args/result parse equals a fresh parse of the current string
+// (args with the streaming parser, the whole result as JSON or text); an unchanged
+// field returns the same object (every view of a group re-renders on each delta); a
+// changed field is parsed again; a computed reading it updates.
 const call = (args: string, result?: string): ToolCallState =>
   ({ id: 't', name: 'Write', args, result, status: 'running' }) as ToolCallState
 
 describe('parseToolCallPayload', () => {
-  it('parses args and result as the streaming parser does', () => {
+  it('parses args as the streaming parser does and a result as JSON', () => {
     const toolCall = call('{"file_path":"/a","content":"hel', '{"ok":true}')
     expect(parseToolCallPayload(toolCall, 'args')).toEqual({ file_path: '/a', content: 'hel' })
     expect(parseToolCallPayload(toolCall, 'result')).toEqual({ ok: true })
+  })
+
+  it('keeps a result that only starts like JSON as its text', () => {
+    const page = '[Skip to content](https://example.com/#main)\n\n# Title'
+    expect(parseToolCallPayload(call('{}', page), 'result')).toBe(page)
   })
 
   it('passes a missing or malformed payload through', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseToolPayload } from './toolCallFormat'
+import { parseToolArgs } from './toolCallFormat'
 import { buildFriendlyToolView, type FriendlyAskUserView } from './toolCallFriendly'
 
 function askView(...args: Parameters<typeof buildFriendlyToolView>): FriendlyAskUserView {
@@ -46,7 +46,7 @@ describe('AskUserQuestion friendly view', () => {
   })
 
   it('keeps already usable entries from partially streamed args', () => {
-    const partial = parseToolPayload(
+    const partial = parseToolArgs(
       '{"questions":[{"question":"Which DB?","header":"DB","options":[{"label":"Postgres","description":"x"},{"lab'
     )
     const view = askView('AskUserQuestion', partial, undefined, { status: 'running' })

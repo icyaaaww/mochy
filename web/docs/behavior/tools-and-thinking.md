@@ -11,6 +11,8 @@
 - 直播的 `CUSTOM tool_result_metadata` 和历史里工具结果消息的 `extra._display` 子键相同，前端两边用同一套解析。
 - `CUSTOM tool_progress` 只在直播里有；`round` 是子 Agent 正在跑的第几轮。
 - 命令类工具（`exec_command`、`write_stdin`、会话的 `TaskStop`）结果的头几行格式是契约，前端逐字匹配。
+- `Grep` 的结果是文本，三种模式各有固定的头尾句子（`internal/tools/domain/grep_text.go` 的 `GrepText`），创建了沙箱的那次结尾再加一行说明（`envnote.go` 的 `CreatedNote`），前端逐字匹配。
+- 只有挂载审批会把 `use_environment` 的结果换成纯文本（拒绝或超时的说明）；它自己的结果是 JSON 或 `{error}`。
 - `CUSTOM reasoning_duration` 与历史的 `extra._reasoning_ms` 是同一个值；测不出时长时两边都没有。
 - 后台任务列表 `GET /sessions/{id}/tasks` 只在这棵树的 activity `version` 变化等事件后才重读；子 Agent 的步数也靠父树 `version` 推进。
 
@@ -23,6 +25,14 @@
 - 为什么：生产里流处理和历史映射都把收到结果的调用置为 `done`，只认 `error` 状态的失败展示永远不会触发。
 - 代码：`src/components/chat/toolCallFriendly.ts` 的 `getToolCallFailure`；`src/components/chat/ToolCallBubble.vue` 的 `failureText`
 - 测试：`src/components/chat/ToolCallGroupBubble.error.test.ts`「shows a failure the backend reported as an {error} result while collapsed」；`src/components/chat/ToolCallBubble.cloudTree.test.ts`「shows a command error once, in the error box」
+
+### 判定里用 `settled` 的工具，失败时保留自己的卡片：显示输入，不报空结果
+
+这些工具是 Read、Grep、WebFetch、WebSearch，以及环境、云端文件对象、云端目录、Skill 和 TaskStop。结果是 `{error}` 时，卡片照常显示它的输入（文件、搜索词、网址、目标环境），失败文字只在错误框里出现一次；Grep 不写"找到 0 个文件"之类的空结果摘要。只有结果既不是这个工具自己的格式、也不是 `{error}` 时才走原始视图。挂载审批用文本回答的 `use_environment` 同样保留卡片，审批的结论由审批区显示。Glob、目录列表和云端同步还没有按这条处理。
+
+- 为什么：线上 WebFetch、WebSearch 的抓取和搜索失败、审批超时的环境切换都掉成了原始 JSON 或原始文本。
+- 代码：`src/components/chat/toolCallFriendly.ts` 的 `buildFriendlyToolView`（`settled`、`gated`）；`src/components/chat/ToolCallGrepView.vue` 的 `resultSummary`
+- 测试：`src/components/chat/ToolCallBubble.results.test.ts`「reports a failed Grep once, without an empty result」「keeps a switch whose mount approval timed out as the switch」；`src/components/chat/toolCallFriendly.web.test.ts`「keeps the card of a failed fetch and reports the failure」
 
 ### 参数流完、结果没到时显示运行中；没有结果且整棵树上没有运行在跑时显示"已中止"
 
@@ -65,6 +75,28 @@ Edit 显示红绿 diff，Read/Write 显示带行号的行。两处都用 `ToolCa
 
 - 代码：`toolCallFriendly.ts` 的 `normalizeToolName`、`MACHINE_ID_PREFIX`；`agUiStreamHandler.ts`（`tool_progress` 分支）
 - 测试：`src/components/chat/toolCallFriendly.environment.test.ts`「tells a machine target from its id while the switch is pending」；`agUiStreamHandler.test.ts`「ignores progress that arrives after the result」
+
+### 结果整体按 JSON 解析，不是 JSON 就是工具的文本
+
+参数是一段段流进来的，用 partial-json 补全括号；结果和溢出预览都是一次到齐的（预览是首尾拼起来的文本），整段能解析成 JSON 才当 JSON，否则原样当文本。
+
+- 为什么：partial-json 会把以 `[Skip to content](…)` 开头的网页正文读成 `[]`、把以 `42-` 开头的搜索行读成 `42`，这些卡片都掉成了原始视图。
+- 代码：`src/components/chat/toolCallFormat.ts` 的 `parseToolArgs`、`parseToolResult`、`parseToolCallPayload`；`ToolCallBubble.vue` 解析 `toolOutput.preview` 处
+- 测试：`src/components/chat/toolCallFormat.test.ts`「keeps text that starts like JSON as text」；`ToolCallBubble.results.test.ts`「shows a saved page from its preview when that starts with a link」
+
+### Grep 结果按服务端的文本格式逐模式解析，认不出的走原始视图
+
+服务端只回文本，模式取调用参数里的 `output_mode`。files：`No files found`，或 `Found N file(s)`（可带分页说明）加每行一个路径。content：匹配行或 `No matches found.`，后面可有 `[Showing results with pagination = …]`；每行都带位置，`文件:行号:文字` 是匹配、`文件-行号-文字` 是上下文，`--` 分组；只搜一个文件时行里没有文件名（`行号:文字`、`行号-文字`），文件取调用参数里的 `path`；有一行没有位置就不算这个格式。count：`路径:次数` 行或 `No matches found.`，后面一行 `Found T total occurrence(s) across F file(s).`。超出大小上限时结尾多一段截断说明；这次搜索顺带创建了沙箱时，最后再多一行 `Environment auto-created: …`。结果太长存盘后，卡片读的是预览：开头和结尾中间隔一行 `…N bytes omitted…`，结尾的第一行可能从半行开始，这半行不算。分页、截断、创建沙箱和省略的说明都不算匹配。这几句英文是和后端的文本契约，两边要一起改。
+
+- 代码：`src/components/chat/grepTool/grepToolView.ts` 的 `parseGrepResult`、`buildGrepView`
+- 测试：`src/components/chat/grepTool/grepToolView.test.ts`
+
+### WebSearch 的回答里没有 `Links:` 行就是没有结果
+
+现在的回答没有结果时写 `No links found.`；更早的回答只是不写 `Links:` 行。两种都显示"没有找到结果"。
+
+- 代码：`src/components/chat/toolCallFriendly.ts` 的 `resultHasNoWebSearchResults`
+- 测试：`src/components/chat/toolCallFriendly.web.test.ts`「reads an answer without a Links line as no results」
 
 ### 会话工具用紧凑列表、角色图标和消息摘要展示详情
 

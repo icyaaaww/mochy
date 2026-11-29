@@ -51,7 +51,7 @@ import {
   isPlainObject,
   isCollapsible,
   parseToolCallPayload,
-  parseToolPayload,
+  parseToolResult,
 } from './toolCallFormat'
 import { useStreamingText } from './messageBubble/useStreamingText'
 import { useDisplaySequence } from './messageBubble/useDisplaySequence'
@@ -181,7 +181,7 @@ const resolvedFriendlyView = computed(() =>
         props.toolCall.name,
         parsedArgs.value,
         props.toolCall.meta?.toolOutput
-          ? parseToolPayload(props.toolCall.meta.toolOutput.preview)
+          ? parseToolResult(props.toolCall.meta.toolOutput.preview)
           : parsedResult.value,
         {
           status: displayStatus.value,
@@ -190,6 +190,7 @@ const resolvedFriendlyView = computed(() =>
           webFetchMeta: props.toolCall.meta?.webFetch,
           progress: props.toolCall.meta?.progress,
           subagentMeta: props.toolCall.meta?.subagent,
+          gated: !!gatePrompt.value,
         }
       )
 )

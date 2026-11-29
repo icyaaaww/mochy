@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseToolPayload } from './toolCallFormat'
+import { parseToolArgs, parseToolResult } from './toolCallFormat'
 import { buildFriendlyToolView } from './toolCallFriendly'
 
 const ID = '3f2a9c1e-7b44-4d2a-9f0e-5c6d7e8f9a0b'
@@ -7,7 +7,7 @@ const done = { status: 'done', resultAvailable: true } as const
 
 // Results go through the same payload parsing the tool card applies.
 const exec = (args: unknown, result: string, options = done) =>
-  buildFriendlyToolView('exec_command', args, parseToolPayload(result), options)
+  buildFriendlyToolView('exec_command', args, parseToolResult(result), options)
 
 describe('exec_command friendly view', () => {
   it('shows the command, workdir and output of a command that exited 0', () => {
@@ -149,7 +149,7 @@ describe('exec_command friendly view', () => {
   it('shows the command while args stream and before any result', () => {
     const view = buildFriendlyToolView(
       'exec_command',
-      parseToolPayload('{"cmd":"bun run test -- src/components/chat'),
+      parseToolArgs('{"cmd":"bun run test -- src/components/chat'),
       undefined,
       { status: 'running' }
     )
@@ -173,7 +173,7 @@ describe('legacy Bash friendly view', () => {
     buildFriendlyToolView(
       'Bash',
       args,
-      result === undefined ? undefined : parseToolPayload(result),
+      result === undefined ? undefined : parseToolResult(result),
       options
     )
 
@@ -213,7 +213,7 @@ describe('legacy Bash friendly view', () => {
 
   it('shows the command while args stream', () => {
     expect(
-      bash(parseToolPayload('{"command":"echo hi","description":"Ec'), undefined, {
+      bash(parseToolArgs('{"command":"echo hi","description":"Ec'), undefined, {
         status: 'running',
       })
     ).toMatchObject({ kind: 'command', command: 'echo hi', description: 'Ec', output: '' })
@@ -235,7 +235,7 @@ describe('TaskStop friendly view', () => {
     const view = buildFriendlyToolView(
       'TaskStop',
       { task_id: ID },
-      parseToolPayload(
+      parseToolArgs(
         'Wall time: 42.0000 seconds\nProcess exited with code 143\nOutput:\nserver stopped\n'
       ),
       done

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseToolPayload } from './toolCallFormat'
+import { parseToolArgs } from './toolCallFormat'
 import {
   buildFriendlyToolView,
   cloudSyncPercent,
@@ -25,7 +25,7 @@ describe('cloud_pull friendly view', () => {
   })
 
   it('uses path and dest from partially streamed args', () => {
-    const view = cloudView('cloud_pull', parseToolPayload('{"path":"docs/","dest":"/root/do'))
+    const view = cloudView('cloud_pull', parseToolArgs('{"path":"docs/","dest":"/root/do'))
     expect(view.source).toBe('云端/docs/')
     expect(view.target).toBe('/root/do')
   })

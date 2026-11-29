@@ -799,33 +799,22 @@ const presets: Record<string, PresetStep[]> = {
       label: 'TC_RESULT',
       fn: () =>
         fireTCResult(
-          JSON.stringify({
-            mode: 'content',
-            numFiles: 2,
-            numLines: 16,
-            filenames: [
-              'src/components/chat/ToolCallBubble.vue',
-              'src/components/chat/toolCallFriendly.ts',
-            ],
-            content:
-              'src/components/chat/ToolCallBubble.vue-52-const parsedArgs = computed(() => parseToolPayload(props.toolCall.args))\n' +
-              'src/components/chat/ToolCallBubble.vue-53-const parsedResult = computed(() => parseToolPayload(props.toolCall.result))\n' +
-              'src/components/chat/ToolCallBubble.vue:54:const friendlyView = computed(() =>\n' +
-              'src/components/chat/ToolCallBubble.vue-55-  buildFriendlyToolView(props.toolCall.name, parsedArgs.value, parsedResult.value)\n' +
-              'src/components/chat/ToolCallBubble.vue-56-)\n' +
-              '--\n' +
-              'src/components/chat/ToolCallBubble.vue-213-          <ToolCallCommandView\n' +
-              'src/components/chat/ToolCallBubble.vue-214-          />\n' +
-              'src/components/chat/ToolCallBubble.vue:215:<template v-if="friendlyView">\n' +
-              'src/components/chat/ToolCallBubble.vue-216-          <ToolCallGrepView\n' +
-              'src/components/chat/ToolCallBubble.vue-217-            v-else-if="grepView"\n' +
-              'src/components/chat/toolCallFriendly.ts-123-  parsedArgs: unknown,\n' +
-              'src/components/chat/toolCallFriendly.ts-124-  parsedResult?: unknown\n' +
-              'src/components/chat/toolCallFriendly.ts:125:export function buildFriendlyToolView(\n' +
-              'src/components/chat/toolCallFriendly.ts-126-): FriendlyToolView | null {\n' +
-              'src/components/chat/toolCallFriendly.ts-127-  if (isTodoWriteTool(toolName)) return buildTodoWriteView(parsedArgs)',
-            appliedLimit: 20,
-          })
+          'src/components/chat/ToolCallBubble.vue-52-const parsedArgs = computed(() => parseToolPayload(props.toolCall.args))\n' +
+            'src/components/chat/ToolCallBubble.vue-53-const parsedResult = computed(() => parseToolPayload(props.toolCall.result))\n' +
+            'src/components/chat/ToolCallBubble.vue:54:const friendlyView = computed(() =>\n' +
+            'src/components/chat/ToolCallBubble.vue-55-  buildFriendlyToolView(props.toolCall.name, parsedArgs.value, parsedResult.value)\n' +
+            'src/components/chat/ToolCallBubble.vue-56-)\n' +
+            '--\n' +
+            'src/components/chat/ToolCallBubble.vue-213-          <ToolCallCommandView\n' +
+            'src/components/chat/ToolCallBubble.vue-214-          />\n' +
+            'src/components/chat/ToolCallBubble.vue:215:<template v-if="friendlyView">\n' +
+            'src/components/chat/ToolCallBubble.vue-216-          <ToolCallGrepView\n' +
+            'src/components/chat/ToolCallBubble.vue-217-            v-else-if="grepView"\n' +
+            'src/components/chat/toolCallFriendly.ts-123-  parsedArgs: unknown,\n' +
+            'src/components/chat/toolCallFriendly.ts-124-  parsedResult?: unknown\n' +
+            'src/components/chat/toolCallFriendly.ts:125:export function buildFriendlyToolView(\n' +
+            'src/components/chat/toolCallFriendly.ts-126-): FriendlyToolView | null {\n' +
+            'src/components/chat/toolCallFriendly.ts-127-  if (isTodoWriteTool(toolName)) return buildTodoWriteView(parsedArgs)'
         ),
     },
     { label: 'TEXT_START', fn: fireTextStart },

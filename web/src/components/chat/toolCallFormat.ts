@@ -5,7 +5,7 @@ import type { ToolCallState } from '@/features/chat/types'
 const formatCache = new WeakMap<object, string>()
 
 /**
- * Parse a tool call's args/result payload, which streams in as a JSON string
+ * Parse a tool call's args, which stream in as a JSON string
  * assembled delta-by-delta. Mid-stream the string is a valid PREFIX but not yet
  * closed (`{"query":"北` — missing the trailing `"}`). Standard JSON.parse is
  * all-or-nothing and throws on any unclosed token, which forced a raw half-JSON
@@ -18,7 +18,7 @@ const formatCache = new WeakMap<object, string>()
  * - empty string → returned as-is (no payload yet)
  * - truly malformed input (not merely incomplete) → fall back to the raw string
  */
-export function parseToolPayload(raw: unknown): unknown {
+export function parseToolArgs(raw: unknown): unknown {
   if (raw === undefined || raw === null) return undefined
   if (typeof raw === 'string') {
     if (raw === '') return raw
@@ -29,6 +29,22 @@ export function parseToolPayload(raw: unknown): unknown {
     }
   }
   return raw
+}
+
+/**
+ * Parse a tool result, or the preview of one the server saved aside. A result
+ * arrives whole, so it is JSON only when it parses as JSON; anything else is
+ * the tool's text. partial-json would read text that merely starts like JSON
+ * — a page's `[Skip to content](…)`, a grep line `42-…` — as `[]` or `42`.
+ */
+export function parseToolResult(raw: unknown): unknown {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'string' || raw === '') return raw
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return raw
+  }
 }
 
 type PayloadField = 'args' | 'result'
@@ -50,7 +66,7 @@ export function parseToolCallPayload(toolCall: ToolCallState, field: PayloadFiel
   if (!fields) parsedPayloads.set(owner, (fields = {}))
   const last = fields[field]
   if (last && last.raw === raw) return last.value
-  const value = parseToolPayload(raw)
+  const value = field === 'args' ? parseToolArgs(raw) : parseToolResult(raw)
   fields[field] = { raw, value }
   return value
 }
@@ -129,4 +145,35 @@ export function formatDuration(value: string | number): string {
   const amount = milliseconds / unit.value
   const text = Number.isInteger(amount) ? String(amount) : amount.toFixed(1).replace(/\.0$/, '')
   return `${text}${unit.label}`
+}
+
+// Readers of one field of a tool payload, trying each key in turn.
+export function getStringField(data: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = data[key]
+    if (typeof value === 'string') return value
+    if (typeof value === 'number') return String(value)
+  }
+  return ''
+}
+
+export function getNumberField(data: Record<string, unknown>, keys: string[]): number {
+  for (const key of keys) {
+    const value = data[key]
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+    if (typeof value === 'string') {
+      const parsed = Number(value)
+      if (Number.isFinite(parsed)) return parsed
+    }
+  }
+  return 0
+}
+
+export function getBooleanField(data: Record<string, unknown>, keys: string[]): boolean {
+  for (const key of keys) {
+    const value = data[key]
+    if (typeof value === 'boolean') return value
+    if (typeof value === 'string') return value.toLowerCase() === 'true'
+  }
+  return false
 }

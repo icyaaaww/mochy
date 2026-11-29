@@ -6,13 +6,13 @@ src/components/chat/ChatCard.vue 2416
 src/components/chat/ChatInput.vue 1021
 src/components/chat/ChatSidebar.vue 1072
 src/components/chat/ConversationMap.vue 2193
-src/components/chat/MessageBubble.layout.test.ts 2788
+src/components/chat/MessageBubble.layout.test.ts 2776
 src/components/chat/MessageBubble.vue 1663
 src/components/chat/messageBubble/useStickToBottom.test.ts 1535
-src/components/chat/toolCallFriendly.ts 2106
+src/components/chat/toolCallFriendly.ts 1895
 src/features/chat/composables/agUiStreamHandler.test.ts 3254
 src/features/chat/composables/useChat.test.ts 3579
 src/features/chat/composables/useChat.ts 1936
 src/layout/ChatLayout.vue 1252
-src/pages/DevStreamDebug.vue 1365
+src/pages/DevStreamDebug.vue 1354
 src/pages/ScreenshotLab.vue 1444

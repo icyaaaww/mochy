@@ -303,11 +303,7 @@ const searchGroups: DemoGroup[] = [
         toolCall: call(
           'Grep',
           { pattern: 'formatBytes', path: 'src', type: 'ts' },
-          {
-            mode: 'files_with_matches',
-            filenames: ['src/utils/format.ts', 'src/components/FileRow.vue', 'src/pages/Cloud.vue'],
-            numFiles: 3,
-          }
+          'Found 3 files\nsrc/utils/format.ts\nsrc/components/FileRow.vue\nsrc/pages/Cloud.vue'
         ),
       },
       {
@@ -315,19 +311,14 @@ const searchGroups: DemoGroup[] = [
         toolCall: call(
           'Grep',
           { pattern: 'TODO', path: 'src', output_mode: 'content', '-n': true, '-C': 1, '-i': true },
-          {
-            mode: 'content',
-            numFiles: 2,
-            numLines: 6,
-            content: [
-              'src/api/client.ts-41-  const res = await fetch(url)',
-              'src/api/client.ts:42:  // TODO: retry on 502',
-              'src/api/client.ts-43-  return res.json()',
-              'src/App.vue-8-<template>',
-              'src/App.vue:9:  <!-- todo: dark mode toggle -->',
-              'src/App.vue-10-  <RouterView />',
-            ].join('\n'),
-          }
+          [
+            'src/api/client.ts-41-  const res = await fetch(url)',
+            'src/api/client.ts:42:  // TODO: retry on 502',
+            'src/api/client.ts-43-  return res.json()',
+            'src/App.vue-8-<template>',
+            'src/App.vue:9:  <!-- todo: dark mode toggle -->',
+            'src/App.vue-10-  <RouterView />',
+          ].join('\n')
         ),
       },
       {
@@ -335,21 +326,12 @@ const searchGroups: DemoGroup[] = [
         toolCall: call(
           'Grep',
           { pattern: 'console\\.log', output_mode: 'count' },
-          {
-            mode: 'count',
-            numFiles: 2,
-            numMatches: 7,
-            content: 'src/main.ts:2\nsrc/api/client.ts:5',
-          }
+          'src/main.ts:2\nsrc/api/client.ts:5\n\nFound 7 total occurrences across 2 files.'
         ),
       },
       {
         title: '没有匹配',
-        toolCall: call(
-          'Grep',
-          { pattern: 'deprecatedApi' },
-          { mode: 'files_with_matches', filenames: [], numFiles: 0 }
-        ),
+        toolCall: call('Grep', { pattern: 'deprecatedApi' }, 'No files found'),
       },
     ],
   },

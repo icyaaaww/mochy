@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseToolPayload } from './toolCallFormat'
+import { parseToolArgs } from './toolCallFormat'
 import { buildFriendlyToolView, type FriendlyEnvironmentView } from './toolCallFriendly'
 
 function envView(...args: Parameters<typeof buildFriendlyToolView>): FriendlyEnvironmentView {
@@ -30,7 +30,7 @@ describe('use_environment friendly view', () => {
   })
 
   it('tells a machine target from its id while the switch is pending', () => {
-    const view = envView('use_environment', parseToolPayload('{"environment_id":"m-19c0"}'))
+    const view = envView('use_environment', parseToolArgs('{"environment_id":"m-19c0"}'))
     expect(view).toMatchObject({ environmentId: 'm-19c0', isMachine: true, info: null })
   })
 
@@ -106,6 +106,17 @@ describe('use_environment friendly view', () => {
         })
       ).toBeNull()
     }
+  })
+
+  it('keeps the view of a switch whose mount approval answered in text', () => {
+    const answer =
+      'could not get permission to use "MacBook Pro": the user was away and did not answer'
+    const view = envView('use_environment', { environment_id: 'm-19c0' }, answer, {
+      status: 'done',
+      resultAvailable: true,
+      gated: true,
+    })
+    expect(view).toMatchObject({ environmentId: 'm-19c0', isMachine: true, info: null })
   })
 })
 

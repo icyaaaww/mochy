@@ -16,7 +16,7 @@ const cases = [
   {
     name: 'Grep',
     args: { pattern: 'hello', path: 'src' },
-    result: JSON.stringify({ mode: 'files_with_matches', filenames: ['src/a.ts'], numFiles: 1 }),
+    result: 'Found 1 file\nsrc/a.ts',
     eligible: true,
   },
   { name: 'Glob', args: { pattern: 'src/*.ts' }, eligible: true },
@@ -75,9 +75,9 @@ it('retains the friendly content until a malformed final result has finished fol
   const toolCall = {
     id: 'grep',
     name: 'Grep',
-    args: { pattern: 'needle', path: 'src' },
+    args: { pattern: 'needle', path: 'src', output_mode: 'content' },
     status: 'running' as const,
-    result: JSON.stringify({ mode: 'content', content: '1:needle', numMatches: 1 }),
+    result: 'src/a.ts:1:needle',
   }
   const wrapper = mount(ToolCallBubble, {
     props: { toolCall, autoDetails: 'expanded' },
@@ -94,13 +94,13 @@ it('retains the friendly content until a malformed final result has finished fol
   })
   try {
     const outgoing = wrapper.get('.tool-details').element
-    expect(wrapper.text()).toContain('0 个文件中找到 1 处匹配项')
+    expect(wrapper.text()).toContain('1 个文件中找到 1 处匹配项')
     await wrapper.setProps({
       toolCall: { ...toolCall, status: 'done', result: 'invalid result' },
       autoDetails: 'collapsed',
     })
     expect(wrapper.get('.tool-details').element).toBe(outgoing)
-    expect(wrapper.text()).toContain('0 个文件中找到 1 处匹配项')
+    expect(wrapper.text()).toContain('1 个文件中找到 1 处匹配项')
     wrapper.getComponent(ToolCallDetailsTransition).vm.$emit('afterLeave')
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.tool-friendly').exists()).toBe(false)

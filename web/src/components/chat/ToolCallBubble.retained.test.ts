@@ -56,7 +56,7 @@ const grep = (id: string): ToolCallState => ({
   name: 'Grep',
   args: { pattern: 'needle', path: 'src' },
   status: 'done',
-  result: JSON.stringify({ mode: 'files_with_matches', filenames: ['src/a.ts'], numFiles: 1 }),
+  result: 'Found 1 file\nsrc/a.ts',
 })
 const disclosure = (wrapper: VueWrapper) =>
   wrapper.get('.tool-disclosure').attributes('aria-expanded')

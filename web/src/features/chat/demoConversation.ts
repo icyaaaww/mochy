@@ -190,23 +190,13 @@ const DEMO_TOOL_CALLS: ToolCallState[] = [
       head_limit: 20,
     },
     status: 'done',
-    result: JSON.stringify({
-      mode: 'content',
-      numFiles: 2,
-      numLines: 6,
-      filenames: [
-        'src/components/chat/ToolCallBubble.vue',
-        'src/components/chat/toolCallFriendly.ts',
-      ],
-      content:
-        'src/components/chat/ToolCallBubble.vue-52-const parsedArgs = computed(() => parseToolPayload(props.toolCall.args))\n' +
-        'src/components/chat/ToolCallBubble.vue:54:const friendlyView = computed(() =>\n' +
-        'src/components/chat/ToolCallBubble.vue-55-  buildFriendlyToolView(props.toolCall.name, parsedArgs.value, parsedResult.value)\n' +
-        '--\n' +
-        'src/components/chat/toolCallFriendly.ts:1296:export function buildFriendlyToolView(\n' +
-        'src/components/chat/toolCallFriendly.ts-1304-  if (isTodoWriteTool(toolName)) {',
-      appliedLimit: 20,
-    }),
+    result:
+      'src/components/chat/ToolCallBubble.vue-52-const parsedArgs = computed(() => parseToolPayload(props.toolCall.args))\n' +
+      'src/components/chat/ToolCallBubble.vue:54:const friendlyView = computed(() =>\n' +
+      'src/components/chat/ToolCallBubble.vue-55-  buildFriendlyToolView(props.toolCall.name, parsedArgs.value, parsedResult.value)\n' +
+      '--\n' +
+      'src/components/chat/toolCallFriendly.ts:1296:export function buildFriendlyToolView(\n' +
+      'src/components/chat/toolCallFriendly.ts-1304-  if (isTodoWriteTool(toolName)) {',
   },
   {
     id: 'demo-tool-glob',

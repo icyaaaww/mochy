@@ -1,5 +1,12 @@
+import { buildGrepView, parseGrepResult, type FriendlyGrepView } from './grepTool/grepToolView'
 import { buildSessionToolView, type SessionToolView } from './sessionTools/sessionToolView'
-import { formatValue, isPlainObject } from './toolCallFormat'
+import {
+  formatValue,
+  getBooleanField,
+  getNumberField,
+  getStringField,
+  isPlainObject,
+} from './toolCallFormat'
 import type {
   AskUserQuestionSpec,
   BackgroundTaskStatus,
@@ -106,50 +113,6 @@ export interface FriendlyEditView {
   editCount: number
   edits: FriendlyEditItem[]
   resultSummary: string
-}
-
-export type FriendlyGrepMode = 'files_with_matches' | 'content' | 'count'
-
-export interface FriendlyGrepPreviewLine {
-  id: string
-  lineNumber: string
-  text: string
-  isMatch: boolean
-}
-
-export interface FriendlyGrepContentMatch {
-  id: string
-  file: string
-  lineNumber: string
-  text: string
-  previewLines: FriendlyGrepPreviewLine[]
-}
-
-export interface FriendlyGrepCount {
-  id: string
-  file: string
-  count: number
-}
-
-export interface FriendlyGrepView {
-  kind: 'grep'
-  displayName: '搜索关键词'
-  pattern: string
-  path: string
-  glob: string
-  type: string
-  mode: FriendlyGrepMode
-  caseInsensitive: boolean
-  multiline: boolean
-  headLimit: string
-  offset: string
-  numFiles: number
-  numLines: number
-  numMatches: number
-  filenames: string[]
-  contentMatches: FriendlyGrepContentMatch[]
-  countEntries: FriendlyGrepCount[]
-  noMatches: boolean
 }
 
 export interface FriendlyGlobFile {
@@ -387,6 +350,8 @@ export interface FriendlyToolBuildOptions {
   progress?: ToolProgressMeta
   // Agent 工具的子会话元数据（live 进度 + 持久化终态）
   subagentMeta?: SubagentMeta
+  // A server prompt (a mount approval) gated the call; a text result is the prompt's answer.
+  gated?: boolean
 }
 
 const TODO_WRITE_TOOL_NAMES = new Set(['todowrite', 'todo_write', 'todo-write', 'todo.write'])
@@ -510,36 +475,6 @@ function isWebSearchTool(name: string): boolean {
   return WEB_SEARCH_TOOL_NAMES.has(normalizeToolName(name))
 }
 
-function getStringField(data: Record<string, unknown>, keys: string[]): string {
-  for (const key of keys) {
-    const value = data[key]
-    if (typeof value === 'string') return value
-    if (typeof value === 'number') return String(value)
-  }
-  return ''
-}
-
-function getNumberField(data: Record<string, unknown>, keys: string[]): number {
-  for (const key of keys) {
-    const value = data[key]
-    if (typeof value === 'number' && Number.isFinite(value)) return value
-    if (typeof value === 'string') {
-      const parsed = Number(value)
-      if (Number.isFinite(parsed)) return parsed
-    }
-  }
-  return 0
-}
-
-function getBooleanField(data: Record<string, unknown>, keys: string[]): boolean {
-  for (const key of keys) {
-    const value = data[key]
-    if (typeof value === 'boolean') return value
-    if (typeof value === 'string') return value.toLowerCase() === 'true'
-  }
-  return false
-}
-
 function getStringArrayField(data: Record<string, unknown>, keys: string[]): string[] {
   for (const key of keys) {
     const value = data[key]
@@ -577,21 +512,6 @@ function normalizeTodoStatus(value: unknown): FriendlyTodoStatus {
   return 'pending'
 }
 
-function normalizeGrepMode(value: string): FriendlyGrepMode {
-  if (value === 'content' || value === 'count') return value
-  return 'files_with_matches'
-}
-
-interface ParsedGrepContentLine {
-  id: string
-  file: string
-  lineNumber: string
-  text: string
-  isMatch: boolean
-  hasLocation: boolean
-  index: number
-}
-
 function getTodoWritePayload(parsedArgs: unknown): unknown[] | null {
   if (!isPlainObject(parsedArgs) || !Array.isArray(parsedArgs.todos)) return null
   return parsedArgs.todos
@@ -618,133 +538,6 @@ function buildTodoWriteView(parsedArgs: unknown): FriendlyTodoWriteView {
     kind: 'todo-write',
     displayName: '更新计划',
     todos,
-  }
-}
-
-function parseGrepContentLine(line: string, index: number): ParsedGrepContentLine | null {
-  if (line.trim() === '--') return null
-
-  const match = line.match(/^(.+?)([:-])(\d+)\2(.*)$/)
-  if (!match) {
-    return {
-      id: `${index}-${line}`,
-      file: '',
-      lineNumber: '',
-      text: line,
-      isMatch: true,
-      hasLocation: false,
-      index,
-    }
-  }
-
-  return {
-    id: `${index}-${match[1]}-${match[3]}`,
-    file: match[1] ?? '',
-    lineNumber: match[3] ?? '',
-    text: match[4] ?? '',
-    isMatch: match[2] === ':',
-    hasLocation: true,
-    index,
-  }
-}
-
-function getGrepContextRadius(args: Record<string, unknown>, entries: ParsedGrepContentLine[]) {
-  const context = Math.max(
-    getNumberField(args, ['context']),
-    getNumberField(args, ['-C']),
-    getNumberField(args, ['-B']),
-    getNumberField(args, ['-A'])
-  )
-  if (context > 0) return context
-  return entries.some((entry) => entry.hasLocation && !entry.isMatch) ? 2 : 0
-}
-
-function buildGrepContentMatches(
-  lines: string[],
-  args: Record<string, unknown>
-): FriendlyGrepContentMatch[] {
-  const entries = lines
-    .map(parseGrepContentLine)
-    .filter((entry): entry is ParsedGrepContentLine => entry !== null)
-  const locationEntries = entries.filter((entry) => entry.hasLocation)
-  const contextRadius = getGrepContextRadius(args, entries)
-
-  return entries
-    .filter((entry) => entry.isMatch)
-    .map((match) => {
-      const lineNumber = Number(match.lineNumber)
-      const previewEntries =
-        match.hasLocation && Number.isFinite(lineNumber)
-          ? locationEntries.filter((entry) => {
-              if (entry.file !== match.file) return false
-              const entryLineNumber = Number(entry.lineNumber)
-              return (
-                Number.isFinite(entryLineNumber) &&
-                Math.abs(entryLineNumber - lineNumber) <= contextRadius
-              )
-            })
-          : [match]
-
-      const previewLines = (previewEntries.length ? previewEntries : [match]).map((entry) => ({
-        id: entry.id,
-        lineNumber: entry.lineNumber,
-        text: entry.text,
-        isMatch: entry.id === match.id,
-      }))
-
-      return {
-        id: match.id,
-        file: match.file,
-        lineNumber: match.lineNumber,
-        text: match.text,
-        previewLines,
-      }
-    })
-}
-
-function parseGrepCountLine(line: string, index: number): FriendlyGrepCount {
-  const idx = line.lastIndexOf(':')
-  if (idx < 0) return { id: `${index}-${line}`, file: line, count: 0 }
-  const count = Number(line.slice(idx + 1).trim())
-  return {
-    id: `${index}-${line}`,
-    file: line.slice(0, idx),
-    count: Number.isFinite(count) ? count : 0,
-  }
-}
-
-function buildGrepView(parsedArgs: unknown, parsedResult: unknown): FriendlyGrepView {
-  const args = isPlainObject(parsedArgs) ? parsedArgs : {}
-  const hasResult = isPlainObject(parsedResult)
-  const result = hasResult ? parsedResult : {}
-  const mode = normalizeGrepMode(
-    getStringField(result, ['mode']) || getStringField(args, ['output_mode'])
-  )
-  const content = getStringField(result, ['content']).trimEnd()
-  const contentLines = content ? content.split(/\r?\n/).filter(Boolean) : []
-  const filenames = getStringArrayField(result, ['filenames'])
-  const numFiles = getNumberField(result, ['numFiles'])
-
-  return {
-    kind: 'grep',
-    displayName: '搜索关键词',
-    pattern: getStringField(args, ['pattern']).trim(),
-    path: getStringField(args, ['path']).trim(),
-    glob: getStringField(args, ['glob']).trim(),
-    type: getStringField(args, ['type']).trim(),
-    mode,
-    caseInsensitive: getBooleanField(args, ['-i']),
-    multiline: getBooleanField(args, ['multiline']),
-    headLimit: getStringField(args, ['head_limit']).trim(),
-    offset: getStringField(args, ['offset']).trim(),
-    numFiles,
-    numLines: getNumberField(result, ['numLines']),
-    numMatches: getNumberField(result, ['numMatches']),
-    filenames: filenames.length ? filenames : mode === 'files_with_matches' ? contentLines : [],
-    contentMatches: mode === 'content' ? buildGrepContentMatches(contentLines, args) : [],
-    countEntries: mode === 'count' ? contentLines.map(parseGrepCountLine) : [],
-    noMatches:
-      hasResult && numFiles === 0 && (content === '' || /No (matches|files) found/i.test(content)),
   }
 }
 
@@ -1233,7 +1026,11 @@ function resultHasNoWebSearchResults(parsedResult: unknown): boolean {
   }
 
   if (typeof parsedResult === 'string') {
-    return /No links found|No results found|Found 0 results/i.test(parsedResult)
+    // Hits come on a Links line; older answers with none just left it out.
+    return (
+      /No links found|No results found|Found 0 results/i.test(parsedResult) ||
+      (/^Web search results for query:/i.test(parsedResult) && !/^Links:/im.test(parsedResult))
+    )
   }
 
   return false
@@ -1949,6 +1746,8 @@ export function buildFriendlyToolView(
   const requireComplete =
     (options.status === 'error' && options.errorAvailable === true) ||
     (options.status === 'done' && options.resultAvailable === true)
+  // A done call whose result is neither its contract nor {error} falls back to raw.
+  const settled = requireComplete && options.status === 'done' && !getToolResultError(parsedResult)
 
   if (isTodoWriteTool(toolName)) {
     const view = buildTodoWriteView(parsedArgs)
@@ -1969,8 +1768,7 @@ export function buildFriendlyToolView(
     const view = buildReadView(parsedArgs, parsedResult)
     if (requireComplete && !view.filePath) return null
     // A failed read has no content but is complete: it shows as the file plus its error.
-    const settled = view.content || view.unchanged || getToolResultError(parsedResult)
-    if (requireComplete && options.status === 'done' && !settled) return null
+    if (settled && !view.content && !view.unchanged) return null
     return view
   }
 
@@ -1987,9 +1785,11 @@ export function buildFriendlyToolView(
   }
 
   if (isGrepTool(toolName)) {
-    const view = buildGrepView(parsedArgs, parsedResult)
+    const result =
+      typeof parsedResult === 'string' ? parseGrepResult(parsedArgs, parsedResult) : null
+    const view = buildGrepView(parsedArgs, result)
     if (requireComplete && !view.pattern) return null
-    if (requireComplete && options.status === 'done' && !isPlainObject(parsedResult)) return null
+    if (settled && !result) return null
     return view
   }
 
@@ -2024,9 +1824,7 @@ export function buildFriendlyToolView(
   if (isWebFetchTool(toolName)) {
     const view = buildWebFetchView(parsedArgs, parsedResult, options.webFetchMeta)
     if (requireComplete && !view.url) return null
-    if (requireComplete && options.status === 'done' && !view.content && !view.noContent) {
-      return null
-    }
+    if (settled && !view.content && !view.noContent) return null
     return view
   }
 
@@ -2044,12 +1842,12 @@ export function buildFriendlyToolView(
   }
 
   const normalizedName = normalizeToolName(toolName)
-  // A done call whose result is neither its contract nor {error} falls back to raw.
-  const settled = requireComplete && options.status === 'done' && !getToolResultError(parsedResult)
 
   if (normalizedName === ENVIRONMENT_TOOL_NAME) {
     const view = buildEnvironmentView(parsedArgs, parsedResult)
-    return settled && !view.info ? null : view
+    // The approval shows its own decision under the card.
+    const answered = options.gated === true && typeof parsedResult === 'string'
+    return settled && !view.info && !answered ? null : view
   }
 
   if (normalizedName === ENVIRONMENT_LIST_TOOL_NAME) {
@@ -2089,14 +1887,7 @@ export function buildFriendlyToolView(
   if (isWebSearchTool(toolName)) {
     const view = buildWebSearchView(parsedArgs, parsedResult)
     if (requireComplete && !view.query) return null
-    if (
-      requireComplete &&
-      options.status === 'done' &&
-      view.results.length === 0 &&
-      !view.noResults
-    ) {
-      return null
-    }
+    if (settled && view.results.length === 0 && !view.noResults) return null
     return view
   }
 

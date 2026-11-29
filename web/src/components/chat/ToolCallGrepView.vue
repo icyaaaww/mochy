@@ -2,7 +2,7 @@
 import ToolCallPreviewTransition from './ToolCallPreviewTransition.vue'
 import { computed, ref } from 'vue'
 import { FileText } from '@/shared/icons'
-import type { FriendlyGrepContentMatch, FriendlyGrepView } from './toolCallFriendly'
+import type { FriendlyGrepContentMatch, FriendlyGrepView } from './grepTool/grepToolView'
 import ToolCallFileListTransition from './ToolCallFileListTransition.vue'
 import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
 import { useToolCallFileListAnimation } from './useToolCallFileListAnimation'
@@ -48,18 +48,20 @@ const filters = computed(() => {
   return items
 })
 
+const hasResultData = computed(
+  () =>
+    props.grep.numFiles > 0 ||
+    props.grep.contentMatches.length > 0 ||
+    props.grep.countEntries.length > 0 ||
+    props.grep.filenames.length > 0
+)
+
 const resultSummary = computed(() => {
   if (props.isRunning && !props.grep.pattern) return '正在读取搜索条件...'
-  if (
-    props.isRunning &&
-    props.grep.numFiles === 0 &&
-    props.grep.contentMatches.length === 0 &&
-    props.grep.countEntries.length === 0 &&
-    props.grep.filenames.length === 0
-  ) {
-    return '正在搜索...'
-  }
+  if (props.isRunning && !hasResultData.value) return '正在搜索...'
   if (props.grep.noMatches) return '没有找到匹配'
+  // No result data, nothing to summarize: a failed search shows its error instead.
+  if (!hasResultData.value) return ''
   if (props.grep.mode === 'content') {
     return `${props.grep.numFiles} 个文件中找到 ${props.grep.contentMatches.length} 处匹配项`
   }
@@ -128,7 +130,7 @@ function lineLabel(match: FriendlyGrepContentMatch) {
       </span>
     </div>
 
-    <div class="flex min-w-0 items-center gap-1 text-meta text-ink-3">
+    <div v-if="resultSummary" class="flex min-w-0 items-center gap-1 text-meta text-ink-3">
       <span>{{ resultSummary }}</span>
       <template v-if="modeLabel">
         <span class="text-ink-3">·</span>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseToolPayload } from './toolCallFormat'
+import { parseToolArgs } from './toolCallFormat'
 import { buildFriendlyToolView } from './toolCallFriendly'
 
 describe('buildFriendlyToolView', () => {
@@ -24,7 +24,7 @@ describe('buildFriendlyToolView', () => {
   })
 
   it('keeps a useful partial todo list while args are streaming', () => {
-    const parsed = parseToolPayload(
+    const parsed = parseToolArgs(
       '{"todos":[{"content":"调研当前 UI","status":"completed"},{"content":"实现 TodoWrite'
     )
     const view = buildFriendlyToolView('TodoWrite', parsed)
@@ -76,16 +76,10 @@ describe('buildFriendlyToolView', () => {
     ).toBeNull()
 
     expect(
-      buildFriendlyToolView(
-        'Grep',
-        {},
-        {
-          mode: 'content',
-          numFiles: 1,
-          content: 'src/App.vue:1:friendlyView',
-        },
-        { status: 'done', resultAvailable: true }
-      )
+      buildFriendlyToolView('Grep', {}, 'Found 1 file\nsrc/App.vue', {
+        status: 'done',
+        resultAvailable: true,
+      })
     ).toBeNull()
 
     expect(
@@ -218,33 +212,22 @@ describe('buildFriendlyToolView', () => {
         context: 2,
         head_limit: 20,
       },
-      {
-        mode: 'content',
-        numFiles: 2,
-        numLines: 16,
-        filenames: [
-          'src/components/chat/ToolCallBubble.vue',
-          'src/components/chat/toolCallFriendly.ts',
-        ],
-        content:
-          'src/components/chat/ToolCallBubble.vue-52-const parsedArgs = computed(() => parseToolPayload(props.toolCall.args))\n' +
-          'src/components/chat/ToolCallBubble.vue-53-const parsedResult = computed(() => parseToolPayload(props.toolCall.result))\n' +
-          'src/components/chat/ToolCallBubble.vue:54:const friendlyView = computed(() =>\n' +
-          'src/components/chat/ToolCallBubble.vue-55-  buildFriendlyToolView(props.toolCall.name, parsedArgs.value, parsedResult.value)\n' +
-          'src/components/chat/ToolCallBubble.vue-56-)\n' +
-          '--\n' +
-          'src/components/chat/ToolCallBubble.vue-213-          <ToolCallCommandView\n' +
-          'src/components/chat/ToolCallBubble.vue-214-          />\n' +
-          'src/components/chat/ToolCallBubble.vue:215:<template v-if="friendlyView">\n' +
-          'src/components/chat/ToolCallBubble.vue-216-          <ToolCallGrepView\n' +
-          'src/components/chat/ToolCallBubble.vue-217-            v-else-if="grepView"\n' +
-          'src/components/chat/toolCallFriendly.ts-123-  parsedArgs: unknown,\n' +
-          'src/components/chat/toolCallFriendly.ts-124-  parsedResult?: unknown\n' +
-          'src/components/chat/toolCallFriendly.ts:125:export function buildFriendlyToolView(\n' +
-          'src/components/chat/toolCallFriendly.ts-126-): FriendlyToolView | null {\n' +
-          'src/components/chat/toolCallFriendly.ts-127-  if (isTodoWriteTool(toolName)) return buildTodoWriteView(parsedArgs)',
-        appliedLimit: 20,
-      }
+      'src/components/chat/ToolCallBubble.vue-52-const parsedArgs = computed(() => parseToolPayload(props.toolCall.args))\n' +
+        'src/components/chat/ToolCallBubble.vue-53-const parsedResult = computed(() => parseToolPayload(props.toolCall.result))\n' +
+        'src/components/chat/ToolCallBubble.vue:54:const friendlyView = computed(() =>\n' +
+        'src/components/chat/ToolCallBubble.vue-55-  buildFriendlyToolView(props.toolCall.name, parsedArgs.value, parsedResult.value)\n' +
+        'src/components/chat/ToolCallBubble.vue-56-)\n' +
+        '--\n' +
+        'src/components/chat/ToolCallBubble.vue-213-          <ToolCallCommandView\n' +
+        'src/components/chat/ToolCallBubble.vue-214-          />\n' +
+        'src/components/chat/ToolCallBubble.vue:215:<template v-if="friendlyView">\n' +
+        'src/components/chat/ToolCallBubble.vue-216-          <ToolCallGrepView\n' +
+        'src/components/chat/ToolCallBubble.vue-217-            v-else-if="grepView"\n' +
+        'src/components/chat/toolCallFriendly.ts-123-  parsedArgs: unknown,\n' +
+        'src/components/chat/toolCallFriendly.ts-124-  parsedResult?: unknown\n' +
+        'src/components/chat/toolCallFriendly.ts:125:export function buildFriendlyToolView(\n' +
+        'src/components/chat/toolCallFriendly.ts-126-): FriendlyToolView | null {\n' +
+        'src/components/chat/toolCallFriendly.ts-127-  if (isTodoWriteTool(toolName)) return buildTodoWriteView(parsedArgs)'
     )
 
     expect(view).toMatchObject({
@@ -256,7 +239,6 @@ describe('buildFriendlyToolView', () => {
       mode: 'content',
       headLimit: '20',
       numFiles: 2,
-      numLines: 16,
     })
     expect(view?.kind).toBe('grep')
     if (view?.kind !== 'grep') throw new Error('Expected Grep view')
@@ -346,7 +328,7 @@ describe('buildFriendlyToolView', () => {
   })
 
   it('keeps a partial Glob query useful while args are streaming', () => {
-    const parsed = parseToolPayload('{"pattern":"src/components/chat/**/*.v')
+    const parsed = parseToolArgs('{"pattern":"src/components/chat/**/*.v')
     const view = buildFriendlyToolView('Glob', parsed)
 
     expect(view?.kind).toBe('glob')
@@ -447,7 +429,7 @@ describe('buildFriendlyToolView', () => {
   })
 
   it('keeps a partial LS path useful while args are streaming', () => {
-    const parsed = parseToolPayload('{"path":"/workspace/src/components')
+    const parsed = parseToolArgs('{"path":"/workspace/src/components')
     const view = buildFriendlyToolView('LS', parsed)
 
     expect(view?.kind).toBe('list')
@@ -810,7 +792,7 @@ describe('buildFriendlyToolView', () => {
   })
 
   it('keeps a partial WebFetch URL useful while args are streaming', () => {
-    const parsed = parseToolPayload('{"url":"https://example.com/doc')
+    const parsed = parseToolArgs('{"url":"https://example.com/doc')
     const view = buildFriendlyToolView('WebFetch', parsed)
 
     expect(view?.kind).toBe('web-fetch')
