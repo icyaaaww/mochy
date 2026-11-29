@@ -7,7 +7,7 @@
 - 模型行为变得很快。下面带日期的条目都是当时的观察，用之前要重新确认。
 - “网关”指一切夹在我们和模型厂商之间的服务：聚合网关、中转站、云厂商托管的第三方模型。它们的行为各不相同，同一家网关也会换上游。下面只写成“部分上游会……”，括号里注明观察到的协议家族。我们不按渠道写特判。
 
-当前代码（`model/data/protocol/`）每种格式一行：Chat Completions 系（openai、deepseek、ollama、newapi）、OpenRouter、Anthropic、Gemini 建在 eino-ext 的客户端上，OpenAI Responses 建在官方 SDK 的 responses 服务上。
+当前代码（`model/data/protocol/`）每种格式一行：Chat Completions 系（openai、deepseek、ollama、newapi）、OpenRouter、Gemini 建在 eino-ext 的客户端上，OpenAI Responses 建在官方 openai-go 的 responses 服务上，Anthropic 建在官方 anthropic-sdk-go 的 message 服务上。
 
 ## 通用规律
 
@@ -187,9 +187,32 @@
 - 我们的处理：旧系统做法：以 `message_delta` 为准，总数由最终的输入和输出计数推出来，不用 SDK 给的 Total。
 - 适用：2026-10 观察。
 
-### eino-ext claude v0.1.26 的数据竞争
+### 一个回复可以有多个思考块，回放要原样
 
-- 见 [eino.md](eino.md)。
+- 事实：当前 Claude 5.5 型号在 adaptive 模式下，推理块和“进度更新”块各自独立、各带签名，进度更新紧贴在它引出的工具调用前面，只挂客户端工具也一样；推理被安全编辑时返回 `redacted_thinking`，和 display 无关。回放时编辑、重排、部分丢弃思考块（含 redacted）返回 400；整轮不发思考可以接受，模型失去那段推理；历史里只能省掉最老的、最新的或全部，保留的一段要连续。（官方 thinking 文档的 progress updates、redacted thinking、preserving thinking blocks 各节，Opus 5.5 迁移指南，change-tools-or-instructions 的 leave out thinking 一节）
+- 后果：把多个块的思考文本和签名各自拼起来、丢掉 redacted、只发其中一部分，下一轮都会 400。
+- 我们的处理：常见的单块回复仍只存签名（`_eino_claude_thinking_signature`）。其余回复按块的顺序存进 runtime-only 的 `claude_blocks`，原样发回；回放不了的回复（缺签名、有被跳过的块、带引用、内容被替换过）记 Lost，请求时它和更早的回复都不发思考，不留中间的洞（`claude_blocks.go`）。这条保证只对新写入的记录成立：旧版本把多个块的签名拼在一起存进签名键，读出来和单块记录分不出，照旧发送。
+- 适用：Claude 5.x，2026-11 文档。
+
+### 参数为空的调用会重复发 `{}`
+
+- 事实：参数为空的工具调用，流里可能重复发恰好是 `{}` 的参数片段，拼起来是 `{}{}`。
+- 后果：参数解析失败，调用失败。
+- 我们的处理：一个调用还没发出任何参数时，丢弃恰好是 `{}` 的片段；参数中间的 `{}` 片段照常保留（旧客户端会把它也丢掉，拼出非法 JSON）。
+- 适用：沿用旧客户端（eino-ext claude）注明的行为。
+
+### SDK 的流解码器
+
+- 事实：anthropic-sdk-go 的 `ssestream` 只在空行处派发事件，EOF 前缺尾部空行的最后一个事件会被丢掉；它按 `event:` 名分派，只发 `data:` 的上游拿到 0 个事件；它不校验 Content-Type。解码器和 openai-go 同源，非法 UTF-8 原样保留，超出 int64 的计数回绕后仍报有效。（v1.56.0 实测）
+- 后果：截断和完整在流尾分不开；只发 data 的网关拿到空回复。
+- 我们的处理：Claude 行和 Responses 行一样，自己分帧（`sse.go`），解码前替换非法 UTF-8，按原始 JSON 校验计数；收到第一个带 stop_reason 的帧回复才算完整，之前流断判中断。
+- 适用：anthropic-sdk-go v1.56.0。
+
+### 升级 anthropic-sdk-go 时
+
+- 事实：v1.84 起，直接构造的 MessageService 每次请求也会走 OpenTelemetry：读 `ANTHROPIC_OPEN_TELEMETRY*` 环境变量，没有 provider 时也先序列化请求参数；有 provider 时，绕过 SDK 的流解码器读 body，会把每次成功的调用标成 Error。
+- 我们的处理：现在锁在 v1.56.0。升级时构造服务要加 `option.WithoutOpenTelemetry()`，并用请求 golden 的 JSON 语义对照确认请求不变。
+- 适用：anthropic-sdk-go v1.84.0 及以后。
 
 ## OpenAI
 

@@ -581,7 +581,7 @@ type Capabilities struct {
   - 只用 `store.InTx/Read`、`ExpectOne`（做 version CAS）和 `store.Pick`。迁移脚本按数据库引擎分目录。
   - 改写一个用户整组行的写入（重置默认、重排渠道和模型、新模型取位置）先在 PG 上 upsert 该用户的 `model_settings` 行，把它当行锁，同一用户的这些写入排队；SQLite 单写者本来就排队（D-r4b-5）。
   - 一份代码同时支持 PG 和 SQLite。测试用 `storetest/matrix.Run` 在两个引擎上各跑一遍，没配 PG 的 DSN 时跳过（D-model-app-18、D-store-1）。
-- **model/data/protocol**：按 Format 选一行客户端（Chat Completions 系、OpenRouter、Anthropic、Gemini 建在 eino-ext 上，Responses 建在官方 openai-go 的 responses 服务上），外面套一层 origin 包装。Slot、列表请求和列表解析都是静态表。还导出 `RegisterExtras`。
+- **model/data/protocol**：按 Format 选一行客户端（Chat Completions 系、OpenRouter、Gemini 建在 eino-ext 上，Responses 建在官方 openai-go 的 responses 服务上，Anthropic 建在官方 anthropic-sdk-go 的 message 服务上），外面套一层 origin 包装。Slot、列表请求和列表解析都是静态表。还导出 `RegisterExtras`。
   - golden 测试保证：同样的输入产出逐字节相同的请求；对话历史追加内容时，只有请求末尾的字节变化。
   - 升级 eino 版本必须先通过这组测试（D-int-60）。
 - **model/data/credsealed**：用 AES-GCM 加密 key，Binding 编码成附加数据。负责 Seal，以及 Sealed 类 ref 的 Resolve。
@@ -597,7 +597,7 @@ type Capabilities struct {
 | model/domain | stdlib、kernel、纯语言包 |
 | model/app | model/domain、kernel、egress、store（只用 Tx）、msg、eino 的 components/model、schema、adk、stdlib；不 import llm |
 | model/data/sql | model/domain、model/app、kernel、store |
-| model/data/protocol | model/domain、model/app、kernel、egress、msg/wire、eino 的 components/model 和 schema、eino-ext 的 components/model/{openai, deepseek, claude, gemini, ollama}（版本写死）、openai-go 的 responses 子包 |
+| model/data/protocol | model/domain、model/app、kernel、egress、msg/wire、eino 的 components/model 和 schema、eino-ext 的 components/model/{openai, gemini, openrouter}（版本写死）、openai-go 的 responses 子包、anthropic-sdk-go |
 | model/data/credsealed | model/domain、model/app、kernel、stdlib crypto |
 | model/data/credenv | model/domain、model/app、kernel、stdlib os |
 | model/data/credzero | model/domain、model/app、kernel |

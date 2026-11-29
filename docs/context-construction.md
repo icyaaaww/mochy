@@ -133,7 +133,7 @@ flowchart LR
 
   subgraph Model["模型执行层（L4 model）"]
     ADK["adk.ChatModelAgent<br/>ToolsConfig = CAS 静态桩"]
-    Adapter["protocol (origin / hoist / AutoCacheControl)<br/>+ Layer-2 Wire Prefix Guard"]
+    Adapter["protocol (origin / hoist / claudeBreakpoints)<br/>+ Layer-2 Wire Prefix Guard"]
   end
 
   Live --> Diff
@@ -724,7 +724,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
   - 渠道拒收图片 URL 触发 `inline_images` 回退（`media.go:85`）时，图片从 URL 切换为 base64；
   - 同一 `(format, origin, inline_images_mode)` 内的连续轮次，线级前缀**必须逐字节稳定**。
 - **瞬态标记归一化**：
-  - **Anthropic (`claude.go`)**：`AutoCacheControl` 每轮会把 `cache_control: {"type":"ephemeral"}` 从上一轮末尾移到本轮末尾。Layer 2 在做 JSON 规范化时递归剔除所有 `cache_control` 字段，再对 `tools` + `system` + `messages[0..prevWireLen-1]` 计算 sha256。
+  - **Anthropic (`claude_request.go`)**：`claudeBreakpoints` 每轮会把 `cache_control: {"type":"ephemeral"}` 从上一轮末尾移到本轮末尾。Layer 2 在做 JSON 规范化时递归剔除所有 `cache_control` 字段，再对 `tools` + `system` + `messages[0..prevWireLen-1]` 计算 sha256。
   - **Google Gemini (`gemini.go`)**：对 `tools` + `systemInstruction` + `contents[0..prevWireLen-1]` 计算规范 JSON sha256（含 `thoughtSignature` 稳定回传校验）。
   - **OpenAI Chat Completions / DeepSeek / OpenRouter (`openai.go`, `openrouter.go`)**：对 `tools` + `messages[0..prevWireLen-1]` 计算规范 JSON sha256（验证 `hoistModel` 提升历史工具图片时对旧轮次完全确定性、不抖动）。
 - **落地位置**：

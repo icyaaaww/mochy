@@ -1,6 +1,6 @@
 # eino 与 eino-ext
 
-eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 eino-ext 的行为事实。路径相对仓库根目录。当前版本见 `go.mod`：eino v0.9.22，eino-ext openai v0.1.13、claude v0.1.26（本地补丁）、gemini v0.1.37、openrouter v0.1.10。
+eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 eino-ext 的行为事实。路径相对仓库根目录。当前版本见 `go.mod`：eino v0.9.22，eino-ext openai v0.1.13、gemini v0.1.37、openrouter v0.1.10。
 
 ## adk
 
@@ -54,13 +54,6 @@ eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 e
 - 适用：eino v0.9.21。
 
 ## eino-ext
-
-### claude v0.1.26：Stream 里有数据竞争
-
-- 事实：eino-ext claude v0.1.26 的 Stream 里，worker goroutine 写了外层的具名返回值 `err`，和 Stream 返回时并发写同一个变量，`-race` 下报 DATA RACE。上游 issue #1004；修法相同的 PR #1018、#1029 到 2026-11-01 仍未合并。
-- 后果：不打补丁时，`-race` 测试必挂。
-- 我们的处理：`go.mod` 的 replace 指向 `./third_party/eino-claude`，补丁说明在 `third_party/eino-claude/PATCH.md`。升级 claude 适配器时不能只改版本号：先确认上游已合并并发版，再删掉 replace 和 third_party，用 `-race` 跑 Claude 适配器的测试验证。不要重复提 PR。
-- 适用：eino-ext claude v0.1.26。
 
 ### gemini v0.1.25：同名工具并行调用会合成一个
 

@@ -3,178 +3,114 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/cloudwego/eino-ext/components/model/claude"
+	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/cloudwego/eino/callbacks"
+	"github.com/cloudwego/eino/components"
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
-	"github.com/mochyai/mochy/internal/model/domain"
 )
 
-// anthropic is the Messages API row (old formatFactories "anthropic"). A
-// tool_result carries images itself.
-var anthropic = format{
+// anthropicMessages is the Messages API row, built on the official SDK's
+// message service with the stream framed here (sseReader). A reply's
+// thinking goes back with its signature, alone or in the reply's block
+// order (claudeBlocksKey). Tool results carry their images themselves.
+var anthropicMessages = format{
 	newClient:  newClaude,
 	slot:       egress.AuthSlot{Header: "X-Api-Key"},
 	toolImages: true,
 	found:      claudeFound,
 }
 
-// The Extra keys the claude client keeps a reply's thinking under
-// (eino-ext claude keyOfThinking, keyOfThinkingSignature). History stores
-// the signature (claudeSignature, registered); the thinking is the
-// message's ReasoningContent, put back under its key before a request.
-const (
-	claudeThinking  = "_eino_claude_thinking"
-	claudeSignature = "_eino_claude_thinking_signature"
-)
+// claudeSignature is the Extra a reply's thinking signature is kept
+// under; history has always stored it by this name.
+const claudeSignature = "_eino_claude_thinking_signature"
 
-// newClaude builds a Messages API client (old newClaude). Thinking, effort
-// and the channel's params are request fields of the client, so Generate,
-// Stream and a client bound to tools all send them; the params, the
-// operator's, win. Every request marks cache breakpoints on the system
-// prompt and the last message, so each reuses the previous one's prefix.
-// The SDK does not retry (MaxRetries 0): the call does. A search request
-// attaches the web_search server tool and keeps the family's thinking
-// rules: current Claude Opus and Sonnet models reject thinking disabled
-// and forced tool_choice, so Router.Search asks for ThinkingOff and lets
-// claudeThinkingFields pick the model's lowest legal level.
-func newClaude(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
-	maxTokens := cfg.MaxOutput
-	if maxTokens == 0 {
-		maxTokens = claudeMaxOutputTokens(cfg.Upstream)
+// claudeDefaultBase is the official API, for a channel that names none.
+const claudeDefaultBase = "https://api.anthropic.com/"
+
+// claudeModel is one attempt's Messages API client.
+type claudeModel struct {
+	svc    anthropic.MessageService
+	cfg    app.ModelConfig
+	params []option.RequestOption
+	// schema is the reply's structured output schema, read when the
+	// client is built so a bad one fails over.
+	schema map[string]any
+	tools  []*schema.ToolInfo
+}
+
+// newClaude builds the client. The service is built directly, not through
+// the SDK's client, which reads the environment; the SDK does not retry
+// (the call does), and the base is always given. Thinking, effort and the
+// channel's params are fields of every request, Generate's and Stream's.
+func newClaude(_ context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
+	if cfg.Upstream == "" {
+		return nil, errors.New("protocol: the Messages API needs a model")
 	}
-	fields := claudeThinkingFields(cfg)
-	if cfg.Effort != "" {
-		fields = map[string]any{"thinking": map[string]any{"type": "adaptive", "display": "summarized"}, "output_config.effort": cfg.Effort}
-	}
+	m := &claudeModel{cfg: cfg}
 	if cfg.Output != nil {
-		var schema map[string]any
-		if err := json.Unmarshal(cfg.Output.Schema, &schema); err != nil {
+		if err := json.Unmarshal(cfg.Output.Schema, &m.schema); err != nil {
 			return nil, fmt.Errorf("protocol: output schema: %w", err)
 		}
-		fields["output_config.format"] = map[string]any{"type": "json_schema", "schema": schema}
-	}
-	for k, v := range cfg.Params {
-		fields[k] = v
-	}
-	c := &claude.Config{APIKey: egress.PlaceholderKey, HTTPClient: hc, Model: cfg.Upstream, MaxTokens: maxTokens,
-		MaxRetries: new(int), AutoCacheControl: &claude.CacheControl{}, AdditionalRequestFields: fields}
-	if cfg.Search != nil {
-		c.WebSearch = claudeWebSearch(cfg.Search)
-	}
-	if cfg.BaseURL != "" {
-		c.BaseURL = &cfg.BaseURL
-	}
-	raw, err := claude.NewChatModel(ctx, c)
-	if err != nil {
-		return nil, err
-	}
-	return &claudeModel{raw: raw}, nil
-}
-
-// claudeWebSearch is the web_search tool of s, allowed one search. The
-// tool takes allowed or blocked domains, not both; given both it gets the
-// allowed ones, and the caller drops the blocked hits itself.
-func claudeWebSearch(s *app.SearchRequest) *claude.WebSearch {
-	w := &claude.WebSearch{MaxUses: 1, AllowedDomains: s.AllowedDomains}
-	if len(s.AllowedDomains) == 0 {
-		w.BlockedDomains = s.BlockedDomains
-	}
-	return w
-}
-
-// claudeFound is what a reply's web searches found: the pages of each
-// search that succeeded, in order. A reply with no web_search_tool_result
-// block at all never ran a search (distinct from an empty result block,
-// which searched and found nothing); when every search failed, transient
-// error codes are classified so the router retries and fails over.
-func claudeFound(m *schema.Message) app.SearchFound {
-	results := claude.GetWebSearchResults(m)
-	if len(results) == 0 {
-		return app.SearchFound{Failure: "model did not run web search"}
-	}
-	var (
-		found     app.SearchFound
-		succeeded bool
-		codes     []string
-	)
-	for _, r := range results {
-		if r.ErrorCode != "" {
-			if !slices.Contains(codes, r.ErrorCode) {
-				codes = append(codes, r.ErrorCode)
-			}
-			continue
-		}
-		succeeded = true
-		for _, p := range r.Results {
-			found.Hits = append(found.Hits, domain.SearchHit{Title: p.Title, URL: p.URL})
+		if m.schema == nil {
+			return nil, errors.New("protocol: output schema is not an object")
 		}
 	}
-	if !succeeded {
-		found.Failure = strings.Join(codes, ", ")
-		found.FailureClass = claudeSearchFailureClass(codes)
+	// In key order: each param is set on the body as given, the operator's
+	// value over the request's own, and the same channel must send the same
+	// bytes.
+	for _, k := range slices.Sorted(maps.Keys(cfg.Params)) {
+		m.params = append(m.params, option.WithJSONSet(k, cfg.Params[k]))
 	}
-	return found
+	base := cfg.BaseURL
+	if base == "" {
+		base = claudeDefaultBase
+	}
+	m.svc = anthropic.NewMessageService(option.WithHTTPClient(hc), option.WithBaseURL(base),
+		option.WithAPIKey(egress.PlaceholderKey), option.WithMaxRetries(0))
+	return m, nil
 }
 
-func claudeSearchFailureClass(codes []string) domain.FailureClass {
-	if slices.Contains(codes, "too_many_requests") {
-		return domain.FailRateLimited
-	}
-	if slices.Contains(codes, "unavailable") {
-		return domain.FailUnavailable
-	}
-	return ""
+func (m *claudeModel) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	c := *m
+	c.tools = tools
+	return &c, nil
 }
 
-// claudeThinkingFields is what a Messages API request carries for cfg
-// (old claudeAdapter.injectOpts and effort; code:model#50): off is
-// thinking disabled; anything else is adaptive thinking, shown summarized
-// (Claude 5 sends only the signature otherwise), its effort in
-// output_config where the level is a word the family takes. Nothing asks
-// for a thinking budget, which Haiku 5.5 rejects. Unset, auto and a level
-// with nothing near on the family's ladder go adaptive with no effort: the
-// model decides, and sending no thinking at all lets some gateways stream
-// it as plain text.
-func claudeThinkingFields(cfg app.ModelConfig) map[string]any {
-	level := familyLevel(cfg)
-	if level == kernel.ThinkingOff {
-		return map[string]any{"thinking": map[string]any{"type": "disabled"}}
-	}
-	fields := map[string]any{"thinking": map[string]any{"type": "adaptive", "display": "summarized"}}
-	if level != "" && (cfg.CustomThinking || familyEffort(cfg.Family.Name)) {
-		fields["output_config.effort"] = string(level)
-	}
-	return fields
-}
+// IsCallbacksEnabled: the client reports its own start and end, once per
+// call, as the SDK clients of the other rows do.
+func (m *claudeModel) IsCallbacksEnabled() bool { return true }
 
-// claudeModel sends history's thinking back and makes Generate a collected
-// Stream: the SDK refuses a non-streamed request whose output budget may
-// take over ten minutes, which every current model's is (old adapter's
-// stream fallback), and the stream reports the same reply and usage.
-type claudeModel struct {
-	raw einomodel.ToolCallingChatModel
-}
+func (m *claudeModel) GetType() string { return "Claude" }
 
-func (m *claudeModel) Generate(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
-	sr, err := m.Stream(ctx, input, opts...)
+// Generate is a collected Stream: the SDK refuses a non-streamed request
+// whose output budget may take over ten minutes, which every current
+// model's is, and the stream reports the same reply and usage.
+func (m *claudeModel) Generate(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
+	sr, err := m.Stream(ctx, in, opts...)
 	if err != nil {
 		return nil, err
 	}
 	return collectStream(sr)
 }
 
+// collectStream joins a reply's chunks. A reply that fails after billing
+// reports its usage with the error, for the attempt to settle once.
 func collectStream(sr *schema.StreamReader[*schema.Message]) (*schema.Message, error) {
 	defer sr.Close()
 	var (
@@ -184,11 +120,12 @@ func collectStream(sr *schema.StreamReader[*schema.Message]) (*schema.Message, e
 	)
 	for {
 		c, err := sr.Recv()
+		// Only the stream's own end: a read error may wrap io.EOF.
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, &app.UsageError{Usage: usage, Err: err}
 		}
 		if c != nil && c.ResponseMeta != nil && c.ResponseMeta.Usage != nil {
 			app.MergeUsage(&usage, c.ResponseMeta.Usage)
@@ -198,7 +135,7 @@ func collectStream(sr *schema.StreamReader[*schema.Message]) (*schema.Message, e
 	}
 	out, err := schema.ConcatMessages(chunks)
 	if err != nil {
-		return nil, err
+		return nil, &app.UsageError{Usage: usage, Err: err}
 	}
 	if reported && out != nil {
 		if out.ResponseMeta == nil {
@@ -210,56 +147,68 @@ func collectStream(sr *schema.StreamReader[*schema.Message]) (*schema.Message, e
 	return out, nil
 }
 
-func (m *claudeModel) Stream(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (
-	*schema.StreamReader[*schema.Message], error) {
-	sr, err := m.raw.Stream(ctx, withClaudeThinking(input), opts...)
-	if err != nil {
-		return nil, claudeFit(err)
-	}
-	return schema.StreamReaderWithConvert(sr, func(c *schema.Message) (*schema.Message, error) {
-		if c != nil {
-			delete(c.Extra, claudeThinking)
+// Stream sends the request through the SDK and frames the reply itself
+// (claudeStream). An error before the stream opens is the call's, as the
+// SDK reports it.
+func (m *claudeModel) Stream(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (
+	_ *schema.StreamReader[*schema.Message], err error) {
+	ctx = callbacks.EnsureRunInfo(ctx, m.GetType(), components.ComponentOfChatModel)
+	req, cbIn, err := m.claudeRequest(in, opts)
+	ctx = callbacks.OnStart(ctx, cbIn)
+	defer func() {
+		if err != nil {
+			callbacks.OnError(ctx, err)
 		}
-		return c, nil
-	}), nil
-}
-
-func (m *claudeModel) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
-	raw, err := m.raw.WithTools(tools)
+	}()
 	if err != nil {
 		return nil, err
 	}
-	return &claudeModel{raw: raw}, nil
+	var raw *http.Response
+	call := append(append([]option.RequestOption(nil), m.params...), option.WithResponseInto(&raw))
+	if err = m.svc.NewStreaming(ctx, req, call...).Err(); err != nil {
+		return nil, claudeFit(fmt.Errorf("create new streaming message fail: %w", err))
+	}
+	if err = eventStream(raw); err != nil {
+		raw.Body.Close()
+		return nil, err
+	}
+	sr, sw := schema.Pipe[*einomodel.CallbackOutput](8)
+	searching, reqID := m.cfg.Search != nil, raw.Header.Get("request-id")
+	go pumpEvents(raw.Body, sw, cbIn.Config, "claude", func(emit func(*schema.Message)) eventRow {
+		s := newClaudeStream(emit, searching, reqID)
+		return eventRow{handle: s.handle, whole: s.whole}
+	})
+	_, sr = callbacks.OnEndWithStreamOutput(ctx, sr)
+	return schema.StreamReaderWithConvert(sr, func(o *einomodel.CallbackOutput) (*schema.Message, error) {
+		return o.Message, nil
+	}), nil
 }
 
-// withClaudeThinking gives each signed reply its thinking under the key
-// the client sends it from, copying the messages it changes. The thinking
-// is the reply's own: replies are kept whole, and a signature is only
-// valid with the thinking it signed.
-func withClaudeThinking(input []*schema.Message) []*schema.Message {
-	var out []*schema.Message
-	for i, m := range input {
-		if m == nil || m.Role != schema.Assistant || m.ReasoningContent == "" || m.Extra[claudeSignature] == nil {
-			continue
-		}
-		if _, ok := m.Extra[claudeThinking]; ok {
-			continue
-		}
-		if out == nil {
-			out = append([]*schema.Message(nil), input...)
-		}
-		c := *m
-		c.Extra = make(map[string]any, len(m.Extra)+1)
-		for k, v := range m.Extra {
-			c.Extra[k] = v
-		}
-		c.Extra[claudeThinking] = m.ReasoningContent
-		out[i] = &c
+// claudeThinking sets what a request carries for cfg's thinking (old
+// claudeAdapter.injectOpts and effort; code:model#50): off is thinking
+// disabled; anything else is adaptive thinking, shown summarized (Claude 5
+// sends only the signature otherwise), its effort in output_config where
+// the level is a word the family takes. Nothing asks for a thinking
+// budget, which Haiku 5.5 rejects. Unset, auto and a level with nothing
+// near on the family's ladder go adaptive with no effort: the model
+// decides, and sending no thinking at all lets some gateways stream it as
+// plain text. A call's own effort overrides the level.
+func claudeThinking(cfg app.ModelConfig, p *anthropic.MessageNewParams) {
+	adaptive := anthropic.ThinkingConfigParamUnion{OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{
+		Display: anthropic.ThinkingConfigAdaptiveDisplaySummarized}}
+	if cfg.Effort != "" {
+		p.Thinking, p.OutputConfig.Effort = adaptive, anthropic.OutputConfigEffort(cfg.Effort)
+		return
 	}
-	if out == nil {
-		return input
+	level := familyLevel(cfg)
+	if level == kernel.ThinkingOff {
+		p.Thinking = anthropic.ThinkingConfigParamUnion{OfDisabled: &anthropic.ThinkingConfigDisabledParam{}}
+		return
 	}
-	return out
+	p.Thinking = adaptive
+	if level != "" && (cfg.CustomThinking || familyEffort(cfg.Family.Name)) {
+		p.OutputConfig.Effort = anthropic.OutputConfigEffort(level)
+	}
 }
 
 // claudeOutputLimit is the Messages API rejection of input plus max_tokens
@@ -278,8 +227,11 @@ func claudeFit(err error) error {
 	if m == nil {
 		return err
 	}
-	input, _ := strconv.Atoi(m[1])
-	window, _ := strconv.Atoi(m[2])
+	input, ierr := strconv.Atoi(m[1])
+	window, werr := strconv.Atoi(m[2])
+	if ierr != nil || werr != nil {
+		return err
+	}
 	if fit := window - input - 1000; fit >= claudeMinOutput {
 		return &app.OutputTooLong{MaxOutput: fit, Err: err}
 	}
@@ -308,8 +260,16 @@ func claudeMaxOutputTokens(modelName string) int {
 	if m == nil {
 		return 128_000
 	}
-	major, _ := strconv.Atoi(m[2])
-	minor, _ := strconv.Atoi(m[3])
+	major, merr := strconv.Atoi(m[2])
+	if merr != nil {
+		return 128_000
+	}
+	minor := 0
+	if m[3] != "" {
+		if v, err := strconv.Atoi(m[3]); err == nil {
+			minor = v
+		}
+	}
 	switch {
 	case major != 4:
 	case m[1] == "opus" && minor < 5:

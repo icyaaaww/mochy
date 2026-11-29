@@ -1,9 +1,9 @@
 // Package protocol implements model/app.ChatModels: one row per wire
 // format in a static table, how to build a client and where the key goes.
 // The Chat Completions formats (openai, and deepseek, ollama and newapi,
-// which speak it too), openrouter, anthropic and google are built on
-// eino-ext clients; openairesponses on the official SDK's responses
-// service. Other formats return domain.ErrUnsupportedFormat.
+// which speak it too), openrouter and google are built on eino-ext
+// clients; openairesponses and anthropic on the official SDKs' services.
+// Other formats return domain.ErrUnsupportedFormat.
 package protocol
 
 import (
@@ -46,7 +46,7 @@ var formats = map[domain.Format]format{
 	domain.FormatOllama:          chatCompletions,
 	domain.FormatNewAPI:          chatCompletions,
 	domain.FormatOpenRouter:      openRouter,
-	domain.FormatAnthropic:       anthropic,
+	domain.FormatAnthropic:       anthropicMessages,
 	domain.FormatGoogle:          google,
 	domain.FormatOpenAIResponses: openAIResponses,
 }

@@ -41,6 +41,8 @@ type fakeChats struct {
 	// generateErr, when set, is what Generate fails with after its
 	// request, as a client whose reply failed after billing does.
 	generateErr error
+	// beforeErr, when set, runs just before Generate fails with generateErr.
+	beforeErr func()
 }
 
 func (f *fakeChats) New(_ context.Context, _ domain.Format, cfg ModelConfig, rt http.RoundTripper) (einomodel.ToolCallingChatModel, error) {
@@ -110,6 +112,9 @@ func (c *fakeClient) Generate(ctx context.Context, input []*schema.Message, _ ..
 		return nil, err
 	}
 	if c.f.generateErr != nil {
+		if c.f.beforeErr != nil {
+			c.f.beforeErr()
+		}
 		return nil, c.f.generateErr
 	}
 	u := &schema.TokenUsage{PromptTokens: 3, CompletionTokens: 2}

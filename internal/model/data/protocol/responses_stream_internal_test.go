@@ -16,7 +16,7 @@ import (
 func feed(t *testing.T, events ...string) (*schema.Message, []*schema.Message, error) {
 	t.Helper()
 	var chunks []*schema.Message
-	s := newResponsesStream(func(m *schema.Message) bool { chunks = append(chunks, m); return true }, false)
+	s := newResponsesStream(func(m *schema.Message) { chunks = append(chunks, m) }, false)
 	var err error
 	for _, ev := range events {
 		var end bool
@@ -261,19 +261,6 @@ func TestResponsesUsageNeverNegative(t *testing.T) {
 	u := out.ResponseMeta.Usage
 	if err != nil || u.PromptTokens != 0 || u.CompletionTokens != 0 || u.TotalTokens != 0 {
 		t.Fatalf("usage %+v err %v", u, err)
-	}
-}
-
-func TestResponsesStopsWhenTheReaderLeaves(t *testing.T) {
-	var sent int
-	s := newResponsesStream(func(*schema.Message) bool { sent++; return false }, false)
-	for _, d := range []string{"a", "b", "c"} {
-		if _, err := s.handle([]byte(`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"` + d + `"}`)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if sent != 1 || !s.stopped {
-		t.Fatalf("sent %d chunks after the reader left, stopped %v", sent, s.stopped)
 	}
 }
 

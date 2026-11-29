@@ -47,11 +47,14 @@ func (s *sseReader) Next() ([]byte, error) {
 	}
 	for {
 		line, err := s.line()
-		if err != nil && !errors.Is(err, io.EOF) {
+		// Only the body's own end is the stream's end: a read error that
+		// wraps io.EOF is a broken connection, and the event it cut off is
+		// not delivered.
+		if err != nil && err != io.EOF {
 			s.err = err
 			return nil, err
 		}
-		eof := errors.Is(err, io.EOF)
+		eof := err == io.EOF
 		if len(line) == 0 && !eof {
 			if ev, ok := s.dispatch(); ok {
 				return ev, nil

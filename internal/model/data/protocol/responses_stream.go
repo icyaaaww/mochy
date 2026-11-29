@@ -19,7 +19,7 @@ import (
 // segments of one field are joined by a blank line, in output order: a
 // segment that starts while an earlier item's is still open waits for it.
 type responsesStream struct {
-	emit func(*schema.Message) bool
+	emit func(*schema.Message)
 	// searching: the request attached the web search, so its calls are
 	// expected output; elsewhere they are output nobody asked for.
 	searching bool
@@ -31,7 +31,6 @@ type responsesStream struct {
 	fields  [2]fieldState
 	reqID   string
 	idSent  bool
-	stopped bool
 	// broken is a contradiction in the stream (arguments that changed after
 	// they were delivered): the reply fails rather than run the wrong call.
 	broken error
@@ -81,7 +80,7 @@ type streamPart struct {
 	pending strings.Builder
 }
 
-func newResponsesStream(emit func(*schema.Message) bool, searching bool) *responsesStream {
+func newResponsesStream(emit func(*schema.Message), searching bool) *responsesStream {
 	return &responsesStream{emit: emit, searching: searching, byIndex: map[int64]*streamItem{}, byID: map[string]int64{}}
 }
 
@@ -360,9 +359,6 @@ func (s *responsesStream) earlierOpen(it *streamItem, field int) bool {
 }
 
 func (s *responsesStream) send(m *schema.Message) {
-	if s.stopped {
-		return
-	}
 	if !s.idSent && s.reqID != "" {
 		s.idSent = true
 		if m.Extra == nil {
@@ -370,9 +366,7 @@ func (s *responsesStream) send(m *schema.Message) {
 		}
 		m.Extra[extraRequestID] = s.reqID
 	}
-	if !s.emit(m) {
-		s.stopped = true
-	}
+	s.emit(m)
 }
 
 // upstreamError is a failure the upstream reported with a 2xx head; its

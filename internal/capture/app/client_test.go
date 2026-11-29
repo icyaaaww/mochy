@@ -89,11 +89,15 @@ func TestRecordingWrapsOnlyTheModelClientsSender(t *testing.T) {
 				mu.Lock()
 				received, auth = raw, r.Header.Get("Authorization")+r.Header.Get("X-Api-Key")
 				mu.Unlock()
-				w.Header().Set("Content-Type", "application/json")
 				if f == modeldomain.FormatAnthropic {
-					io.WriteString(w, `{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+					// The Messages API row reads every reply as a stream.
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\","+
+						"\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}],\"stop_reason\":\"end_turn\","+
+						"\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n")
 					return
 				}
+				w.Header().Set("Content-Type", "application/json")
 				if f == modeldomain.FormatOpenAIResponses {
 					io.WriteString(w, `{"id":"r1","status":"completed","output":[{"type":"message","id":"m1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
 					return

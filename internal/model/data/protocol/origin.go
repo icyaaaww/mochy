@@ -126,10 +126,10 @@ func (m *originModel) own(extra map[string]any) bool {
 // are dropped here, on every reply; a key history does not know is
 // otherwise reported when the reply is written.
 var redundantExtras = []string{
-	"reasoning-content",                        // eino-ext libs/acl/openai keyOfReasoningContent: Message.ReasoningContent
-	"_eino_claude_cache_creation_input_tokens", // eino-ext claude: Usage.PromptTokenDetails.CacheWriteTokens
-	"openai-annotations",                       // eino-ext libs/acl/openai keyOfAnnotations: a reply's citations
-	responsesSearchKey,                         // the Responses row: what a reply's searches did
+	"reasoning-content",  // eino-ext libs/acl/openai keyOfReasoningContent: Message.ReasoningContent
+	"openai-annotations", // eino-ext libs/acl/openai keyOfAnnotations: a reply's citations
+	responsesSearchKey,   // the Responses row: what a reply's searches did
+	claudeSearchKey,      // the Messages API row: what a reply's searches returned
 }
 
 func dropRedundant(m *schema.Message) {

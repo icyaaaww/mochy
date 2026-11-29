@@ -23,8 +23,9 @@ const openRouterDetails = "openrouter_reasoning_details"
 // joined whole from its stream pieces (memory-1#55); Gemini's thought
 // signatures, of a text reply, of its output parts and of its calls
 // (commits-1#2, memory-1#56); OpenRouter's reasoning details; the
-// endpoint print every reply carries (originModel); and a Responses
-// reply's output items, for its replay (responsesItemsKey).
+// endpoint print every reply carries (originModel); a Responses reply's
+// output items, for its replay (responsesItemsKey); and a Claude reply's
+// blocks, when its thinking needs them to go back (claudeBlocksKey).
 func RegisterExtras(r *wire.Registry) error {
 	for _, e := range []struct {
 		key   string
@@ -38,6 +39,7 @@ func RegisterExtras(r *wire.Registry) error {
 		{openRouterDetails, opaqueCodec()},
 		{endpointKey, wire.RuntimeOnly(stringCodec())},
 		{responsesItemsKey, wire.RuntimeOnly(wire.JSONCodec[responsesItems]())},
+		{claudeBlocksKey, wire.RuntimeOnly(wire.JSONCodec[claudeBlocks]())},
 	} {
 		if err := r.Register(e.key, e.codec); err != nil {
 			return err

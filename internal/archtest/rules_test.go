@@ -21,12 +21,10 @@ var formProviders = []string{
 }
 
 // desktopBanned are the server-only providers cmd/desktop never links, and
-// desktopBannedExt their drivers. desktop does link the AWS SDK's core and
-// config, through the Bedrock client of eino-ext's Claude model, but never
-// the S3 service client.
+// desktopBannedExt their drivers; the AWS SDK only the S3 provider links.
 var (
 	desktopBanned    = []string{"store/pg", redisBus, "blob/s3", "identity/oidc", "execenv/docker"}
-	desktopBannedExt = []string{"github.com/jackc/pgx/v5", goRedis, "github.com/aws/aws-sdk-go-v2/service/s3", goJose, dockerSDK}
+	desktopBannedExt = []string{"github.com/jackc/pgx/v5", goRedis, "github.com/aws/aws-sdk-go-v2", goJose, dockerSDK}
 )
 
 // dockerSDK is the Docker client the sandbox provider runs on; only
@@ -145,10 +143,13 @@ var thirdParty = map[string][]string{
 	// The Gemini client is built over the genai client it takes, and takes
 	// a reply schema as eino's JSON schema type, as eino's tool parameters
 	// do. The Responses API row is built on the official SDK's responses
-	// service (never its root package, which links every API).
+	// service (never its root package, which links every API); the
+	// Messages API row on the Anthropic SDK's message service, which its
+	// root package holds.
 	"model/data/protocol": {"google.golang.org/genai", "github.com/eino-contrib/jsonschema",
 		"github.com/openai/openai-go/v3/responses", "github.com/openai/openai-go/v3/option",
-		"github.com/openai/openai-go/v3/packages/param", "github.com/openai/openai-go/v3/shared"},
+		"github.com/openai/openai-go/v3/packages/param", "github.com/openai/openai-go/v3/shared",
+		"github.com/anthropics/anthropic-sdk-go"},
 	// Tool parameters close their objects on eino's JSON Schema type, as
 	// memory's tools' do.
 	"toolrt":      {"github.com/eino-contrib/jsonschema"},

@@ -2,11 +2,9 @@ package protocol
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 
 	"github.com/cloudwego/eino/schema"
 	"github.com/openai/openai-go/v3/responses"
@@ -208,36 +206,21 @@ func (s *responsesStream) skeleton() ([]responsesItem, bool) {
 	return out, len(out) > 0
 }
 
-// errUsageRange is a token count outside the integer range: the count
-// cannot be billed, so the reply fails as broken.
-var errUsageRange = errors.New("protocol: responses usage count is outside the integer range")
-
-// responsesUsage is a reply's usage. The SDK decodes a count beyond the
-// int64 range into a wrapped value it still reports valid, so each count
-// is read from its raw JSON; one out of range fails the reply. Counts below
-// zero, which no upstream may report, are left at zero.
+// responsesUsage is a reply's usage, its counts read by usageCounts.
 func responsesUsage(u responses.ResponseUsage) (*schema.TokenUsage, error) {
-	var bad bool
-	n := func(raw string, v int64) int {
-		if raw != "" && raw != "null" {
-			if _, err := strconv.ParseInt(raw, 10, 64); err != nil {
-				bad = true
-			}
-		}
-		return int(max(v, 0))
-	}
+	var c usageCounts
 	out := &schema.TokenUsage{
-		PromptTokens: n(u.JSON.InputTokens.Raw(), u.InputTokens),
+		PromptTokens: c.count(u.JSON.InputTokens.Raw(), u.InputTokens),
 		PromptTokenDetails: schema.PromptTokenDetails{
-			CachedTokens:     n(u.InputTokensDetails.JSON.CachedTokens.Raw(), u.InputTokensDetails.CachedTokens),
-			CacheWriteTokens: n(u.InputTokensDetails.JSON.CacheWriteTokens.Raw(), u.InputTokensDetails.CacheWriteTokens)},
-		CompletionTokens: n(u.JSON.OutputTokens.Raw(), u.OutputTokens),
+			CachedTokens:     c.count(u.InputTokensDetails.JSON.CachedTokens.Raw(), u.InputTokensDetails.CachedTokens),
+			CacheWriteTokens: c.count(u.InputTokensDetails.JSON.CacheWriteTokens.Raw(), u.InputTokensDetails.CacheWriteTokens)},
+		CompletionTokens: c.count(u.JSON.OutputTokens.Raw(), u.OutputTokens),
 		CompletionTokensDetails: schema.CompletionTokensDetails{
-			ReasoningTokens: n(u.OutputTokensDetails.JSON.ReasoningTokens.Raw(), u.OutputTokensDetails.ReasoningTokens)},
-		TotalTokens: n(u.JSON.TotalTokens.Raw(), u.TotalTokens),
+			ReasoningTokens: c.count(u.OutputTokensDetails.JSON.ReasoningTokens.Raw(), u.OutputTokensDetails.ReasoningTokens)},
+		TotalTokens: c.count(u.JSON.TotalTokens.Raw(), u.TotalTokens),
 	}
-	if bad {
-		return nil, errUsageRange
+	if err := c.err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -247,7 +230,7 @@ func responsesUsage(u responses.ResponseUsage) (*schema.TokenUsage, error) {
 // usage with the error, for the attempt to settle once.
 func responseMessage(r *responses.Response, searching bool) (*schema.Message, error) {
 	var chunks []*schema.Message
-	s := newResponsesStream(func(m *schema.Message) bool { chunks = append(chunks, m); return true }, searching)
+	s := newResponsesStream(func(m *schema.Message) { chunks = append(chunks, m) }, searching)
 	err := s.terminal(*r, string(r.Status))
 	out, cerr := schema.ConcatMessages(chunks)
 	if cerr != nil {

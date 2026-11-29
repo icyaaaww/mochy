@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -110,5 +111,34 @@ func TestEventStreamChecksTheMediaType(t *testing.T) {
 	long := reply("text/html", strings.Repeat("z", errBodyLimit*2))
 	if err := eventStream(long); err == nil || len(err.Error()) > errBodyLimit+200 {
 		t.Fatalf("non-stream body not bounded: %d bytes", len(err.Error()))
+	}
+}
+
+// errReader yields body, then fails with err.
+type errReader struct {
+	body string
+	err  error
+}
+
+func (r *errReader) Read(p []byte) (int, error) {
+	if r.body == "" {
+		return 0, r.err
+	}
+	n := copy(p, r.body)
+	r.body = r.body[n:]
+	return n, nil
+}
+
+// Only the body's own end ends the stream: a read error that wraps io.EOF
+// is a broken connection, reported as such, and the event it cut off is
+// not delivered as if it were whole.
+func TestSSEReaderWrappedEOFIsAReadError(t *testing.T) {
+	broken := fmt.Errorf("connection failed: %w", io.EOF)
+	got, err := readAll(t, newSSEReader(&errReader{body: "data: a\n\ndata: b", err: broken}))
+	if err != broken {
+		t.Fatalf("err = %v, want the read error itself", err)
+	}
+	if len(got) != 1 || got[0] != "a" {
+		t.Fatalf("events = %q, want only the whole event", got)
 	}
 }

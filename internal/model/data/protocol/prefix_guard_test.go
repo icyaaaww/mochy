@@ -66,12 +66,11 @@ type formatFixture struct {
 
 func formatFixtures() []formatFixture {
 	const chatOK = `{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`
-	const claudeOK = `{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`
 	return []formatFixture{
 		{
 			format: domain.FormatAnthropic,
 			cfg:    app.ModelConfig{Upstream: "claude-sonnet-4-5", Origin: "ch-a/claude-sonnet-4-5"},
-			reply:  wireReply{Type: "application/json", Body: claudeOK},
+			reply:  claudeText("ok"),
 		},
 		{
 			format: domain.FormatGoogle,
@@ -165,11 +164,11 @@ func TestWirePrefixStableAcrossAllFormats(t *testing.T) {
 			if _, err := guard.Record(key, raw2, prefixtest.Allow{}); err != nil {
 				t.Fatalf("turn 2 (tool loop): %v", err)
 			}
-			// On Anthropic, verify real AutoCacheControl emitted cache_control markers
+			// On Anthropic, verify the request carries its cache_control breakpoints
 			// that moved between turns while our guard cleanly normalized them.
 			if ff.format == domain.FormatAnthropic {
 				if !bytes.Contains(raw1, []byte(`"cache_control"`)) || !bytes.Contains(raw2, []byte(`"cache_control"`)) {
-					t.Fatalf("expected AutoCacheControl breakpoints in raw Anthropic requests")
+					t.Fatalf("expected cache breakpoints in raw Anthropic requests")
 				}
 			}
 
@@ -376,8 +375,7 @@ func TestWirePrefixThinkingSignaturesAndOriginGrouping(t *testing.T) {
 			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`,
 			`{"type":"message_stop"}`,
 		)
-		const okJSON = `{"id":"msg_2","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`
-		n := newNative(t, signedReply, wireReply{Type: "application/json", Body: okJSON})
+		n := newNative(t, signedReply, claudeText("ok"))
 		guard := prefixtest.NewGuard()
 
 		cfgA := claudeCfg("claude-sonnet-4-5", kernel.ThinkingLow, false)

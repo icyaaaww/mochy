@@ -171,7 +171,7 @@ model 上下文导出一个用例：在给定模型的路由上发一次带搜�
 
 ## 9. 改动落点
 
-- **model**：内部调用加“带搜索”选项；`protocol` 按协议挂 server tool、取命中；`third_party/eino-claude` 补 `web_search_tool_result` 及其错误块的解析（不涉及引用），`third_party/eino-openai-acl` 保留 `url_citation` 注解（两处都在各自的 `PATCH.md` 里写明）。
+- **model**：内部调用加“带搜索”选项；`protocol` 按协议挂 server tool、取命中；Claude 行解析 `web_search_tool_result` 及其错误块（`claude_search.go`，不涉及引用），`third_party/eino-openai-acl` 保留 `url_citation` 注解（写在它的 `PATCH.md` 里）。
 - **tools**：`tools/web/modelsearch` 提供方；`tools/web/brave`、`tools/web/deepseek`、`tools/web/exa`、`tools/web/jina`、`tools/web/tavily` 五个托管提供商（DeepSeek、Exa、Tavily 搜索和抓取都做，Brave 只搜索，Jina 只抓取）；`tools/app` 的设置用例和每次调用的解析；新的 `tools/data`（表 `web_settings`：owner、搜索方式、模型、搜索提供商、抓取方式、抓取提供商；表 `web_keys`：owner、提供商、加密的 key；SQLite 和 PG 各一份迁移）；`tools/httpapi` 的 `GET/PUT /tools/web-settings`（`host/compat` 薄转发为 `/api/v1/tools/web-settings` 供当前前端调用）；`toolrt.Scope` 带上本轮的模型。
 - **host/wire**：派生 `web-cred` 子密钥；把部署默认的搜索、抓取提供商交给解析用例。`cmd/server` 解析 `--fetch-backend` 等新配置；`cmd/desktop` 不改。
 - **web**：设置页加“网页搜索”一节。不可用的选项原地遮住，不让布局跳。

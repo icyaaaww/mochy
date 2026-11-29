@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -128,47 +127,14 @@ func (m *responsesModel) Stream(ctx context.Context, in []*schema.Message, opts 
 		return nil, err
 	}
 	sr, sw := schema.Pipe[*einomodel.CallbackOutput](8)
-	go pumpResponses(raw.Body, sw, cbIn.Config, m.cfg.Search != nil)
+	searching := m.cfg.Search != nil
+	go pumpEvents(raw.Body, sw, cbIn.Config, "responses", func(emit func(*schema.Message)) eventRow {
+		return eventRow{handle: newResponsesStream(emit, searching).handle}
+	})
 	_, sr = callbacks.OnEndWithStreamOutput(ctx, sr)
 	return schema.StreamReaderWithConvert(sr, func(o *einomodel.CallbackOutput) (*schema.Message, error) {
 		return o.Message, nil
 	}), nil
-}
-
-// pumpResponses reads the stream into sw until the reply ends, the stream
-// breaks or the reader is closed. A panic in the state machine becomes the
-// stream's error, never the process's.
-func pumpResponses(body io.ReadCloser, sw *schema.StreamWriter[*einomodel.CallbackOutput], conf *einomodel.Config, searching bool) {
-	defer body.Close()
-	defer sw.Close()
-	defer func() {
-		if r := recover(); r != nil {
-			sw.Send(nil, fmt.Errorf("protocol: responses stream failed: %v", r))
-		}
-	}()
-	s := newResponsesStream(func(m *schema.Message) bool {
-		return !sw.Send(callbackOutput(m, conf), nil)
-	}, searching)
-	events := newSSEReader(body)
-	for !s.stopped {
-		data, err := events.Next()
-		if errors.Is(err, io.EOF) {
-			sw.Send(nil, errors.New("protocol: responses stream ended before the reply did"))
-			return
-		}
-		if err != nil {
-			sw.Send(nil, fmt.Errorf("protocol: read responses stream: %w", err))
-			return
-		}
-		end, err := s.handle(data)
-		if err != nil {
-			sw.Send(nil, err)
-			return
-		}
-		if end {
-			return
-		}
-	}
 }
 
 // responseBody reads a non-streamed reply. The body is read here rather
@@ -193,17 +159,4 @@ func responseBody(raw *http.Response) (*responses.Response, error) {
 		return nil, fmt.Errorf("protocol: responses reply is not valid JSON: %w", err)
 	}
 	return &r, nil
-}
-
-func callbackOutput(m *schema.Message, conf *einomodel.Config) *einomodel.CallbackOutput {
-	out := &einomodel.CallbackOutput{Message: m, Config: conf}
-	if m.ResponseMeta != nil && m.ResponseMeta.Usage != nil {
-		u := m.ResponseMeta.Usage
-		out.TokenUsage = &einomodel.TokenUsage{PromptTokens: u.PromptTokens,
-			PromptTokenDetails: einomodel.PromptTokenDetails{CachedTokens: u.PromptTokenDetails.CachedTokens,
-				CacheWriteTokens: u.PromptTokenDetails.CacheWriteTokens},
-			CompletionTokens: u.CompletionTokens, TotalTokens: u.TotalTokens,
-			CompletionTokensDetails: einomodel.CompletionTokensDetails{ReasoningTokens: u.CompletionTokensDetails.ReasoningTokens}}
-	}
-	return out
 }
