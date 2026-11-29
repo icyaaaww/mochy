@@ -4,7 +4,7 @@ import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
 import type { Message } from '@/features/chat/types'
-import { LONG_PRESS_MS, PRESS_MIN_MS } from './messageMenu/useMessageMenuTrigger'
+import { LONG_PRESS_MS } from './messageMenu/useMessageMenuTrigger'
 import { closeMessageMenu, menuActions, openMessageMenu } from '@/test/messageMenu'
 
 vi.mock('@/features/chat/composables/useModelManagement', () => ({
@@ -101,6 +101,13 @@ async function longPress(target: EventTarget, x = 100, y = 100) {
   fire(target, 'pointerdown', { ...touch, clientX: x, clientY: y })
   await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
   await flushPromises()
+}
+// How many times the bubble has gone down or come up since this was called.
+function sunkChanges(target: HTMLElement) {
+  let count = 0
+  const observer = new MutationObserver((records) => (count += records.length))
+  observer.observe(target, { attributeFilter: ['data-sunk'] })
+  return () => (count += observer.takeRecords().length)
 }
 const selectText = (node: Node) => {
   const range = document.createRange()
@@ -239,8 +246,7 @@ describe('message menu: opening', () => {
 })
 
 describe('message menu: long press', () => {
-  // A tap's least time down is measured from its press (performance.now).
-  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }))
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }))
 
   it('a held press opens the touch grid, with select; its release is no tap', async () => {
     const w = setup([msg('u1', 'user')])
@@ -258,40 +264,58 @@ describe('message menu: long press', () => {
     expect(fire(target, 'touchend').defaultPrevented).toBe(false)
   })
 
-  it('a press that moves is a scroll; one released or cancelled early opens nothing', async () => {
+  it('a tap, a scroll, or a press let go or cancelled early neither moves the bubble nor opens its menu', async () => {
     const w = setup([msg('u1', 'user')])
     const target = surface(w, 'u1')
+    const changes = sunkChanges(target)
+    // A tap.
+    fire(target, 'pointerdown', { ...touch })
+    await vi.advanceTimersByTimeAsync(80)
+    fire(target, 'pointerup', { ...touch })
+    // A scroll setting out from the bubble: a press that moves past the slop.
     fire(target, 'pointerdown', { ...touch, clientX: 100, clientY: 100 })
     fire(target, 'pointermove', { ...touch, clientX: 100, clientY: 108 })
     fire(target, 'pointermove', { ...touch, clientX: 100, clientY: 111 })
     await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
+    fire(target, 'pointercancel', { ...touch })
+    // Held all but long enough, then let go, or taken over by the browser.
     for (const end of ['pointerup', 'pointercancel']) {
       fire(target, 'pointerdown', { ...touch })
-      await vi.advanceTimersByTimeAsync(LONG_PRESS_MS / 2)
+      await vi.advanceTimersByTimeAsync(LONG_PRESS_MS - 1)
       fire(target, end, { ...touch })
       await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
     }
     await flushPromises()
+    expect(changes()).toBe(0)
     expect(menu(w).exists()).toBe(false)
   })
 
-  it('a held bubble gives under the finger, about the point pressed, and comes up as the menu opens', async () => {
+  it('a held bubble goes down only once it is a hold, at once, as the menu opens, and up as the finger lifts', async () => {
     const w = setup([msg('u1', 'user')])
     const target = surface(w, 'u1')
     target.getBoundingClientRect = () =>
       ({ left: 40, top: 300, right: 240, bottom: 340, width: 200, height: 40 }) as DOMRect
     fire(target, 'pointerdown', { ...touch, clientX: 100, clientY: 320 })
+    await vi.advanceTimersByTimeAsync(LONG_PRESS_MS - 1)
+    expect(target.dataset.sunk).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    // About the point pressed, 8px across its longer side, on the stiffest spring.
     expect(target.dataset.sunk).toBe('')
     expect(target.style.transformOrigin).toBe('60px 20px')
-    // 8px across its longer side, slowly, for as long as the hold takes.
     expect(target.style.getPropertyValue('--sink-scale')).toBe(String(1 - 8 / 200))
-    expect(target.style.getPropertyValue('--sink-duration')).toBe(`${LONG_PRESS_MS}ms`)
-    await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
+    expect(target.style.getPropertyValue('--sink-duration')).toBe('var(--motion-stream-duration)')
+    expect(target.style.getPropertyValue('--sink-easing')).toBe('var(--motion-stream)')
     await flushPromises()
-    // The strip open (its arrow marks the bubble), the press gives way, on the layout spring.
+    // The strip opens with it (its arrow marks the bubble); the bubble stays down while
+    // the finger does, moving or not.
     expect(menu(w).classes()).toContain('message-menu--touch')
+    fire(target, 'pointermove', { ...touch, clientX: 100, clientY: 340 })
+    expect(target.dataset.sunk).toBe('')
+    // Lifted, it comes up on the layout spring; the strip stays.
+    fire(target, 'pointerup', { ...touch })
     expect(target.dataset.sunk).toBeUndefined()
     expect(target.style.getPropertyValue('--sink-duration')).toBe('')
+    expect(menu(w).classes()).toContain('message-menu--touch')
   })
 
   it("a press on a tool card's button is the button's: the card neither gives nor opens its menu", async () => {
@@ -305,9 +329,9 @@ describe('message menu: long press', () => {
     const card = surface(w, 'a1')
     const button = w.get('[data-tool-ids="t1"] button').element
     fire(button, 'pointerdown', { ...touch })
-    expect(card.dataset.sunk).toBeUndefined()
     await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
     await flushPromises()
+    expect(card.dataset.sunk).toBeUndefined()
     expect(menu(w).exists()).toBe(false)
     expect(fire(button, 'touchend').defaultPrevented).toBe(false)
     // Elsewhere on the card it is still the card's press.
@@ -315,40 +339,17 @@ describe('message menu: long press', () => {
     expect(menu(w).classes()).toContain('message-menu--touch')
   })
 
-  it('a small bubble gives no more than 4%; a tap keeps it down a moment, a scroll not at all', async () => {
+  it('a hold gives a small bubble no more than 4%; the browser taking the touch to scroll lets it up', async () => {
     const w = setup([msg('u1', 'user')])
     const target = surface(w, 'u1')
     target.getBoundingClientRect = () =>
       ({ left: 0, top: 0, right: 60, bottom: 36, width: 60, height: 36 }) as DOMRect
-    fire(target, 'pointerdown', { ...touch })
+    await longPress(target, 10, 10)
+    expect(target.dataset.sunk).toBe('')
     expect(target.style.getPropertyValue('--sink-scale')).toBe('0.96')
-    await vi.advanceTimersByTimeAsync(40)
-    fire(target, 'pointerup', { ...touch })
-    // Let go early: down until PRESS_MIN_MS from the press, so a tap is a press, not a twitch.
-    expect(target.dataset.sunk).toBe('')
-    await vi.advanceTimersByTimeAsync(PRESS_MIN_MS - 41)
-    expect(target.dataset.sunk).toBe('')
-    await vi.advanceTimersByTimeAsync(1)
-    expect(target.dataset.sunk).toBeUndefined()
-    // Held past it, it comes up on release.
-    fire(target, 'pointerdown', { ...touch })
-    await vi.advanceTimersByTimeAsync(PRESS_MIN_MS + 20)
-    expect(target.dataset.sunk).toBe('')
-    fire(target, 'pointerup', { ...touch })
-    expect(target.dataset.sunk).toBeUndefined()
-    // A tap's next press starts its own: the first one's least time does not end it.
-    fire(target, 'pointerdown', { ...touch })
-    fire(target, 'pointerup', { ...touch })
-    fire(target, 'pointerdown', { ...touch })
-    await vi.advanceTimersByTimeAsync(PRESS_MIN_MS)
-    expect(target.dataset.sunk).toBe('')
     fire(target, 'pointercancel', { ...touch })
     expect(target.dataset.sunk).toBeUndefined()
-    fire(target, 'pointerdown', { ...touch, clientX: 10, clientY: 10 })
-    fire(target, 'pointermove', { ...touch, clientX: 10, clientY: 30 })
-    expect(target.dataset.sunk).toBeUndefined()
-    await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
-    expect(menu(w).exists()).toBe(false)
+    expect(menu(w).classes()).toContain('message-menu--touch')
   })
 
   it('a right click opens at once, with no press, and sinks the bubble about the cursor', async () => {

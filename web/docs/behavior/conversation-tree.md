@@ -130,11 +130,11 @@
 
 ### 触屏按压：控件上的按压不算按气泡；下沉与菜单是同一状态；"选择文本"从手指处开始
 
-按在 `button, [role="button"], input, label` 上时气泡不下沉、不计长按；移动超过 `LONG_PRESS_SLOP` 视为滚动；Android 自带的触屏 contextmenu 被挡掉。手机菜单弹出时气泡回到原位（菜单有箭头），电脑右键或 ⋮ 打开时保持下沉（列表菜单没有箭头）；时长幅度见 [../motion.md](../motion.md) 第 4 节"按压下沉"。选择文本时多行选手指下那一行、单行选手指下那个词（`Intl.Segmenter`），命中失败选第一个词、不全选。复制结果用提示药丸报告"已复制"或"复制失败"（http 页面没有剪贴板也算失败）。
+按在 `button, [role="button"], input, label` 上时气泡不下沉、不计长按；移动超过 `LONG_PRESS_SLOP` 视为滚动；Android 自带的触屏 contextmenu 被挡掉。手机上轻点和滚动起手气泡都不下沉，按满 `LONG_PRESS_MS` 才下沉，和菜单同时出现，手指抬起就回到原位（菜单有箭头）；电脑右键或 ⋮ 打开时保持下沉到菜单关闭（列表菜单没有箭头）；时长幅度见 [../motion.md](../motion.md) 第 4 节"按压下沉"。选择文本时多行选手指下那一行、单行选手指下那个词（`Intl.Segmenter`），命中失败选第一个词、不全选。复制结果用提示药丸报告"已复制"或"复制失败"（http 页面没有剪贴板也算失败）。
 
-- 为什么：点工具卡按钮、提问选项时整条气泡下沉是误反馈。
+- 为什么：点工具卡按钮、提问选项时整条气泡下沉是误反馈；同理，按下就沉会让每次轻点、每次滚动起手都抖一下。
 - 代码：`useMessageMenuTrigger.ts` 的 `CONTROL`；`messageMenu/selectMessageText.ts` 的 `selectMessageText`
-- 测试：`ChatCard.messageMenu.test.ts`「a press on a tool card's button is the button's: the card neither gives nor opens its menu」「select text starts at the word under the finger in a one-line message」
+- 测试：`ChatCard.messageMenu.test.ts`「a press on a tool card's button is the button's: the card neither gives nor opens its menu」「a tap, a scroll, or a press let go or cancelled early neither moves the bubble nor opens its menu」「a held bubble goes down only once it is a hold, at once, as the menu opens, and up as the finger lifts」「select text starts at the word under the finger in a one-line message」
 
 ### 电脑端 ⋮ 只在能悬停的精确指针下出现，钉在气泡底边
 

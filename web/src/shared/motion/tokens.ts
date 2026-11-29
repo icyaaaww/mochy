@@ -13,6 +13,8 @@ export { springDuration } from './spring'
  *    at the shell's target width and clipped by the shell, so the shell must keep up
  *    with what it reveals: stiff, critically damped. The loader morph and the
  *    streaming motion after it share it, so one hands over to the other unbroken.
+ *    A bubble going down once a long press is one takes it too: the stiffest there
+ *    is, so the press answers the finger.
  * JS drivers use these springs and preserve velocity when retargeting. CSS and
  * WAAPI use fitted curves except entrances coupled to JS-driven row heights,
  * which retain the baseline sampled curves.

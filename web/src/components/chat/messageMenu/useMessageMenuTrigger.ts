@@ -5,13 +5,10 @@ import { rise, sink } from './sink'
 import type { MessageMenuRequest, MessageMenuSurface } from './types'
 
 /** A press held this long on a bubble opens its menu: Android's own long press timeout
- * (ViewConfiguration). Its sink takes as long, so it gives way as it lands. */
+ * (ViewConfiguration). */
 export const LONG_PRESS_MS = 400
 /** A press that moves farther than this is a scroll or a drag, not a hold. */
 export const LONG_PRESS_SLOP = 10
-/** A tap keeps the bubble down at least this long, over half way into its sink: released
- * sooner, it would only twitch. */
-export const PRESS_MIN_MS = 160
 
 // What keeps its own native menu inside a bubble: a link (open it, copy its address).
 const NATIVE = 'a[href]'
@@ -70,15 +67,13 @@ export function useMessageMenuTrigger(
   enabled: () => boolean,
   open: (request: MessageMenuRequest) => void
 ) {
-  // The touch on a bubble, from its press until the bubble is back up: `timer` opens the
-  // menu while it is held, and lets a tap's bubble up once it has been down long enough.
+  // The touch on a bubble, from its press until it lifts: `timer` opens the menu once it
+  // has been held, and the bubble stays down under it from then until it lifts.
   let press:
     | {
         pointerId: number
         start: Point
-        at: number
         surface: HTMLElement
-        held: boolean
         timer: ReturnType<typeof setTimeout>
       }
     | undefined
@@ -96,17 +91,6 @@ export function useMessageMenuTrigger(
     rise(press.surface)
     press = undefined
   }
-  // A tap let go keeps its bubble down until PRESS_MIN_MS from its press; a scroll or a
-  // move lets it up at once.
-  const endPress = (tap: boolean) => {
-    if (!press?.held) return
-    const left = PRESS_MIN_MS - (performance.now() - press.at)
-    if (!tap || left <= 0) return release()
-    clearTimeout(press.timer)
-    press.held = false
-    press.timer = setTimeout(release, left)
-  }
-  const cancelPress = () => endPress(false)
 
   useEventListener<PointerEvent>(root, 'pointerdown', (event) => {
     pressOpened = false
@@ -120,29 +104,27 @@ export function useMessageMenuTrigger(
     const hit = enabled() && event.isPrimary && !onControl ? menuSurfaceAt(event.target) : null
     if (!hit) return
     const start = { x: event.clientX, y: event.clientY }
-    // Down under the finger until the press ends or its menu opens.
-    sink(hit.surface, start, LONG_PRESS_MS)
+    // Until it is a hold the bubble does not move: a tap, or a scroll setting out from
+    // it, leaves it be. Held, it goes down under the finger at once, as its menu opens.
     press = {
       pointerId: event.pointerId,
       start,
-      at: performance.now(),
       surface: hit.surface,
-      held: true,
       timer: setTimeout(() => {
-        release()
+        sink(hit.surface, start, true)
         pressOpened = true
         request(hit, start, 'touch')
       }, LONG_PRESS_MS),
     }
   })
   useEventListener<PointerEvent>(root, 'pointermove', (event) => {
-    if (!press?.held || event.pointerId !== press.pointerId) return
+    if (!press || pressOpened || event.pointerId !== press.pointerId) return
     const dx = event.clientX - press.start.x
     const dy = event.clientY - press.start.y
-    if (Math.hypot(dx, dy) > LONG_PRESS_SLOP) cancelPress()
+    if (Math.hypot(dx, dy) > LONG_PRESS_SLOP) release()
   })
-  useEventListener(root, 'pointerup', () => endPress(true))
-  useEventListener(root, 'pointercancel', cancelPress)
+  useEventListener(root, 'pointerup', release)
+  useEventListener(root, 'pointercancel', release)
   // A tap's click comes from touchend; the hold that opened the menu leaves none.
   useEventListener<TouchEvent>(
     root,

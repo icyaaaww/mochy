@@ -123,10 +123,11 @@ const focusItem = (index: number) => {
 
 // The list, opened at the cursor and maybe far from its bubble, marks that bubble by
 // keeping it sunk about where it was asked for until it closes. The touch strip's arrow
-// points at its bubble, which comes back up as the hold opens it: the press gives way.
+// points at its bubble, which the hold that opened it keeps down only while the finger
+// stays on it (useMessageMenuTrigger).
 const setSunk = (request: MessageMenuRequest | null | undefined, sunk: boolean) => {
-  if (!request) return
-  if (sunk && request.mode === 'pointer') sink(request.surface, request.point)
+  if (request?.mode !== 'pointer') return
+  if (sunk) sink(request.surface, request.point)
   else rise(request.surface)
 }
 

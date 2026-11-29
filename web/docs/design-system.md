@@ -219,7 +219,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 1. **token 和视觉完全自定义。** 颜色、字号、圆角、材质、阴影全部来自上面几节，不引入任何组件库的主题。
 2. **交互原语按需从 shadcn-vue 取。** shadcn-vue 底层是 Reka UI 的无样式原语；我们把源码复制进仓库，之后归我们所有、由我们维护。**新的交互原语一律从它起步**，比如 Dialog、Popover、DropdownMenu、Select、Tabs、Tooltip。为什么：焦点管理、焦点陷阱、ARIA、键盘导航、外部点击和 Esc 这些行为很难写对，Reka 已经写好；视觉则完全由我们的 token 决定。复制进来以后，把 shadcn 默认的类名换成我们的材质和 ink token，例如浮层用 `workspace-popover`，文字用 `text-ink*`，不用 `bg-popover text-muted-foreground`。
 3. **已有的手写组件不主动迁移。** 只有在它被改到、并且 Reka 能补上它缺的能力时，才迁移过去。不为迁移而迁移。
-4. **为 iOS 专门调过的交互保持现状**，典型的是消息长按菜单：长按时长、按压下沉、轻点最短下压时间、触屏宫格定位都是逐项调定的，不换成 Reka 的 ContextMenu。
+4. **为 iOS 专门调过的交互保持现状**，典型的是消息长按菜单：长按时长、按压下沉、触屏宫格定位都是逐项调定的，不换成 Reka 的 ContextMenu。
 5. **进出场动效由我们自己驱动。** 接入 Reka 组件时，用 `forceMount` 让内容常驻，开合交给我们的 spring/rAF 动效（见 [motion.md](./motion.md)）。不用它基于 `data-state` 的 CSS 动画。为什么：我们的动效要求可打断、能带着速度续接，CSS 的 `data-state` 动画做不到。
 6. **每种反复出现的界面元素只有一个出处。** 原生元素上只差外观的角色（按钮、开关、徽章、状态灯、导航选中态）写成全局 CSS 类，放在 `src/assets/styles/utilities/`，由 `src/assets/styles/index.css` 引入，不进 Tailwind 的 layer。只有要自己管结构或行为的才写 Vue 组件，比如头像的兜底、弹窗的焦点锁定、`PillToggle` 的方向键。不给按钮、开关包一层 `.vue`，也不另起 `.mochy-*` 这类平行类名。为什么：原生 `<button>` 自带键盘、焦点、禁用和表单行为，各处真正不同的只有外观；包一层组件只是把属性翻译成类，还得转发属性、ref 和事件。代价是类名拼错时类型检查不报错。检验办法：对某种元素做一次设计决定，只需要改一处。
 

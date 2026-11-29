@@ -1611,13 +1611,13 @@ watch(
     -webkit-touch-callout: default;
   }
 }
-/* A bubble pressed, or its pointer menu open, sinks into the list about where it was
- * asked for (messageMenu/sink.ts sets its scale, origin and, for a press, its timing:
- * slowly, against the finger, for as long as the hold takes). A tap only dips it, a hint
- * that it can be held; a hold comes back up as its menu opens; a right click or the ⋮
- * keeps it down while its menu is open. It comes back up on the layout spring, never
- * above rest. The assistant's shell declares its transitions in animations.css, with
- * the same scale; the others take theirs here. */
+/* A bubble held, or its pointer menu open, sinks into the list about where it was asked
+ * for (messageMenu/sink.ts sets its scale, origin and, for a hold, its timing: at once,
+ * on the stream spring). A tap or a scroll does not move it; a hold goes down as its
+ * menu opens and stays down until the finger lifts; a right click or the ⋮ keeps it
+ * down while its menu is open. It comes back up on the layout spring, never above
+ * rest. The assistant's shell declares its transitions in animations.css, with the
+ * same scale; the others take theirs here. */
 [data-message-surface]:not(.ai-bubble) {
   transition:
     box-shadow var(--sink-duration, 0.3s) var(--sink-easing, ease-out),
