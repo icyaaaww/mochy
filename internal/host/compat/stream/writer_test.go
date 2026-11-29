@@ -13,10 +13,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // The wire contract keeps idle connections alive after their run metadata.
@@ -120,7 +120,7 @@ func TestFrameDeadlineAndFailures(t *testing.T) {
 				w := &frameWriter{header: make(http.Header), fail: fail}
 				s := newSSE(w)
 				start := time.Now()
-				err := s.event(7, agui.NewTextMessageContent("m", "x"))
+				err := s.event(7, runevent.NewTextMessageContent("m", "x"))
 				if (err != nil) != (fail != "") || err != nil && !errors.Is(err, errWrite) {
 					t.Fatalf("write = %v", err)
 				}
@@ -150,7 +150,7 @@ func TestEveryFrameGetsItsOwnDeadline(t *testing.T) {
 		w := &frameWriter{header: make(http.Header)}
 		s := newSSE(w)
 		stop := s.keepalive(t.Context())
-		if err := s.event(1, agui.NewTextMessageContent("m", "x")); err != nil {
+		if err := s.event(1, runevent.NewTextMessageContent("m", "x")); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(3*Keepalive + time.Second)
@@ -222,7 +222,7 @@ func TestConcurrentFramesNeverInterleave(t *testing.T) {
 		for i := range 100 {
 			wg.Go(func() {
 				time.Sleep(Keepalive)
-				if err := s.event(int64(i), agui.NewTextMessageContent("m", strings.Repeat("x", 1024))); err != nil {
+				if err := s.event(int64(i), runevent.NewTextMessageContent("m", strings.Repeat("x", 1024))); err != nil {
 					t.Error(err)
 				}
 			})

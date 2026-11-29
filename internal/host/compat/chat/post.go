@@ -9,7 +9,6 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
@@ -22,6 +21,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // maxBody bounds the chat body. The old limits on inline images summed to
@@ -107,7 +107,7 @@ func (d *deps) start(w http.ResponseWriter, r *http.Request, p kernel.Principal,
 	run, err := d.runs.Get(r.Context(), out.Run)
 	if err != nil {
 		d.log.ErrorContext(r.Context(), "compat/chat: read admitted run", "run", out.Run, "err", err)
-		stream.WriteOnly(w, agui.NewRunError(stream.CodeInternal, "internal error"))
+		stream.WriteOnly(w, runevent.NewRunError(stream.CodeInternal, "internal error"))
 		return
 	}
 	s := d.started(r.Context(), d.catalog(r.Context(), p.Owner), run, rq.runID)
@@ -133,34 +133,34 @@ func (d *deps) refuse(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func (d *deps) runError(ctx context.Context, err error) agui.Event {
+func (d *deps) runError(ctx context.Context, err error) runevent.Event {
 	switch {
 	case errors.Is(err, rundomain.ErrSlotBusy):
-		return agui.NewRunError("RUN_ACTIVE", textRunActive)
+		return runevent.NewRunError("RUN_ACTIVE", textRunActive)
 	case errors.Is(err, rundomain.ErrNotContinuable):
-		return agui.NewRunError("nothing_to_continue", textNothingToRun)
+		return runevent.NewRunError("nothing_to_continue", textNothingToRun)
 	case errors.Is(err, errInvalidThread), errors.Is(err, convdomain.ErrTreeNotFound):
-		return agui.NewRunError("invalid_thread", "invalid thread")
+		return runevent.NewRunError("invalid_thread", "invalid thread")
 	case errors.Is(err, errInvalidSession), errors.Is(err, convdomain.ErrBranchDeleted):
-		return agui.NewRunError("invalid_session", "invalid session")
+		return runevent.NewRunError("invalid_session", "invalid session")
 	case errors.Is(err, rundomain.ErrRunCancelled):
-		return agui.NewRunError(stream.CodeCancelled, textCancelled)
+		return runevent.NewRunError(stream.CodeCancelled, textCancelled)
 	case errors.Is(err, rundomain.ErrForbidden), errors.Is(err, convdomain.ErrForbidden),
 		errors.Is(err, convdomain.ErrForkPointInvalid), errors.Is(err, envdomain.ErrForeignOwner):
-		return agui.NewRunError(codeForbidden, codeForbidden)
+		return runevent.NewRunError(codeForbidden, codeForbidden)
 	case errors.Is(err, rundomain.ErrRegenerateNeedsBranch):
 		return oldInternal(rundomain.ErrRegenerateNeedsBranch)
 	case errors.Is(err, rundomain.ErrNoUserMessage):
 		return oldInternal(rundomain.ErrNoUserMessage)
 	}
 	d.log.ErrorContext(ctx, "compat/chat: admission failed", "err", err)
-	return agui.NewRunError(stream.CodeInternal, "internal error")
+	return runevent.NewRunError(stream.CodeInternal, "internal error")
 }
 
 // oldInternal is the RUN_ERROR of an error the old server had no code
 // for: internal_error with its text.
-func oldInternal(err error) agui.Event {
-	return agui.NewRunError(stream.CodeInternal, textInternal+err.Error())
+func oldInternal(err error) runevent.Event {
+	return runevent.NewRunError(stream.CodeInternal, textInternal+err.Error())
 }
 
 // queuedTurn is the old 202 body of a queued message: id is the inbox

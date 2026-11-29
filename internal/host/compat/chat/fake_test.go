@@ -16,7 +16,6 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
@@ -27,6 +26,7 @@ import (
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 const owner kernel.OwnerID = "u1"
@@ -302,7 +302,7 @@ func (w *world) do(method, path string, body any, header ...string) *httptest.Re
 
 // stream stores exec's chunks: a GenStart, a Round, then one data chunk
 // per event, then a Seal with o.
-func (w *world) stream(x kernel.ExecID, o execdomain.Outcome, evs ...agui.Event) {
+func (w *world) stream(x kernel.ExecID, o execdomain.Outcome, evs ...runevent.Event) {
 	w.t.Helper()
 	cs := []execdomain.Chunk{{Seq: 1, Gen: 1, Kind: execdomain.ChunkGenStart}, {Seq: 2, Gen: 1, Round: 1, Kind: execdomain.ChunkRound, After: "n0"}}
 	for _, ev := range evs {

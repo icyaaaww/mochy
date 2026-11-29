@@ -40,7 +40,9 @@ mochy/
 │
 ├── kernel/                        # L0 共享内核：ID、Pos、Seq、Cursor、LeaseRef、Secret、Principal、Clock、ThinkingLevel
 │   └── clocktest/
-├── agui/                          # L0 纯语言包：AG-UI 事件与 FailureKind
+├── agui/                          # L0 独立的协议实现：AG-UI 1.0 的类型、编解码和 SSE 分帧，只用标准库
+│   └── aguitest/
+├── runevent/                      # L0 纯语言包：run 流里存储的事件与 FailureKind
 ├── tool/                          # L0 纯语言包，归 tools 所有：Pos、Selection、Traits 等值类型
 ├── msg/                           # L0 eino 绑定包，归 conversation 所有：schema 别名、Node、ToWire/FromWire
 │   └── wire/                      # L0 纯语言包：版本化 Entry、读模型、事件载荷、哨兵错误
@@ -129,7 +131,7 @@ mochy/
 目录上有四条约定。
 
 1. 定义包放在能力名的根目录，提供方是它的兄弟子包。这样的根目录有 `store/`、`blob/`、`identity/`、`execenv/`、`egress/`。定义包不 import 任何提供方，提供方之间也互不 import。
-2. 语言包放在顶层，不放进拥有它的上下文目录。语言包是别的上下文也要 import 的公共类型包，包括 `kernel`、`agui`、`tool`、`msg`、`msg/wire`、`inject`、`toolrt`。录制元数据和丢失标记 `rec` 只有 capture 用，放在 `capture/domain/rec`。
+2. 语言包放在顶层，不放进拥有它的上下文目录。语言包是别的上下文也要 import 的公共类型包，包括 `kernel`、`runevent`、`tool`、`msg`、`msg/wire`、`inject`、`toolrt`。录制元数据和丢失标记 `rec` 只有 capture 用，放在 `capture/domain/rec`。
    - 放顶层是因为：别的上下文 import 它时，路径里不该带"它属于谁"。
    - 比如放成 `conversation/msg`，就会给"其他上下文不得 import `conversation/*`"这条规则开个例外。
    - 谁拥有它，写在包文档里，由拥有方负责演进。
@@ -272,7 +274,7 @@ flowchart TB
   subgraph L0["L0"]
     caps["能力定义包<br/>store blob identity execenv egress"]
     einolang["eino 绑定语言包<br/>msg inject toolrt"]
-    purelang["纯语言包<br/>msg/wire agui tool"]
+    purelang["纯语言包<br/>msg/wire runevent tool"]
     kernel["kernel"]
   end
   providers["形态提供方<br/>store/pg store/sqlite blob/s3 blob/localfs<br/>identity/local builtin oidc execenv/docker"]

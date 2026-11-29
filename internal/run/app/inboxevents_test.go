@@ -8,13 +8,13 @@ import (
 	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 )
@@ -30,12 +30,12 @@ func customs(t *testing.T, cs []execdomain.Chunk) ([]string, map[string]json.Raw
 		case execdomain.ChunkSeal:
 			out = append(out, "seal")
 		case execdomain.ChunkData:
-			var ev agui.Event
+			var ev runevent.Event
 			if err := json.Unmarshal(c.Payload, &ev); err != nil {
 				t.Fatal(err)
 			}
 			name := string(ev.Type)
-			if ev.Type == agui.Custom {
+			if ev.Type == runevent.Custom {
 				name, values[ev.Name] = ev.Name, ev.Value
 			}
 			out = append(out, name)
@@ -61,7 +61,7 @@ func TestClaimEmitsInboxDelivered(t *testing.T) {
 		if ns := h.View.Nodes; err != nil || len(ns) != 1 || ns[0].Node.ClientID != "" || ns[0].Node.Origin.Model != "" {
 			t.Fatalf("history %+v, %v; want the own message untagged", h.View.Nodes, err)
 		}
-		result, _ := json.Marshal(agui.Event{Type: agui.ToolCallResult, ToolCallID: "c1", Content: "out"})
+		result, _ := json.Marshal(runevent.Event{Type: runevent.ToolCallResult, ToolCallID: "c1", Content: "out"})
 		if _, err := d.Exec.EmitEvent(w.Ref.Lease, result); err != nil {
 			t.Fatal(err)
 		}
@@ -75,15 +75,15 @@ func TestClaimEmitsInboxDelivered(t *testing.T) {
 			t.Fatalf("round claim %+v, %v; want the delivered node on model m1", got.Nodes, err)
 		}
 		names, values := customs(t, chunks(t, d, w))
-		want := []string{string(agui.ToolCallResult), agui.InboxDeliveredName}
+		want := []string{string(runevent.ToolCallResult), runevent.InboxDeliveredName}
 		if !slices.Equal(names, want) {
 			t.Fatalf("stream %v, want %v", names, want)
 		}
-		var e agui.InboxEntry
-		if err := json.Unmarshal(values[agui.InboxDeliveredName], &e); err != nil {
+		var e runevent.InboxEntry
+		if err := json.Unmarshal(values[runevent.InboxDeliveredName], &e); err != nil {
 			t.Fatal(err)
 		}
-		if e.Item != q.Item || e.Kind != agui.InboxUserMessage || e.Key != "k-q" || e.MessageID != got.Nodes[0].ClientID ||
+		if e.Item != q.Item || e.Kind != runevent.InboxUserMessage || e.Key != "k-q" || e.MessageID != got.Nodes[0].ClientID ||
 			e.MessageID != "inbox_"+itoa(e.Seq) {
 			t.Fatalf("entry %+v, node client id %q", e, got.Nodes[0].ClientID)
 		}
@@ -121,17 +121,17 @@ func TestClaimContinuesRunMatchesDeliveredNode(t *testing.T) {
 		if got.Nodes[0].ContinuesRun || !got.Nodes[1].ContinuesRun {
 			t.Fatalf("persisted ContinuesRun = [%v, %v], want [false, true]", got.Nodes[0].ContinuesRun, got.Nodes[1].ContinuesRun)
 		}
-		var delivered []agui.InboxEntry
+		var delivered []runevent.InboxEntry
 		for _, ch := range chunks(t, d, w) {
 			if ch.Kind != execdomain.ChunkData {
 				continue
 			}
-			var ev agui.Event
+			var ev runevent.Event
 			if err := json.Unmarshal(ch.Payload, &ev); err != nil {
 				t.Fatal(err)
 			}
-			if ev.Type == agui.Custom && ev.Name == agui.InboxDeliveredName {
-				var e agui.InboxEntry
+			if ev.Type == runevent.Custom && ev.Name == runevent.InboxDeliveredName {
+				var e runevent.InboxEntry
 				if err := json.Unmarshal(ev.Value, &e); err != nil {
 					t.Fatal(err)
 				}
@@ -141,7 +141,7 @@ func TestClaimContinuesRunMatchesDeliveredNode(t *testing.T) {
 		if len(delivered) != 2 {
 			t.Fatalf("delivered events = %d, want 2", len(delivered))
 		}
-		continuesOf := func(e agui.InboxEntry) bool {
+		continuesOf := func(e runevent.InboxEntry) bool {
 			var msg struct {
 				Extra map[string]any `json:"extra"`
 			}
@@ -151,10 +151,10 @@ func TestClaimContinuesRunMatchesDeliveredNode(t *testing.T) {
 			v, _ := msg.Extra["_continues_run"].(bool)
 			return v
 		}
-		if delivered[0].Item != turnRes.Item || delivered[0].Kind != agui.InboxUserMessage || continuesOf(delivered[0]) {
+		if delivered[0].Item != turnRes.Item || delivered[0].Kind != runevent.InboxUserMessage || continuesOf(delivered[0]) {
 			t.Fatalf("turn event = %+v (message %s), want continues=false", delivered[0], delivered[0].Message)
 		}
-		if delivered[1].Item != string(noticeID) || delivered[1].Kind != agui.InboxTaskNotification || !continuesOf(delivered[1]) {
+		if delivered[1].Item != string(noticeID) || delivered[1].Kind != runevent.InboxTaskNotification || !continuesOf(delivered[1]) {
 			t.Fatalf("notice event = %+v (message %s), want continues=true", delivered[1], delivered[1].Message)
 		}
 	})
@@ -174,15 +174,15 @@ func TestUserStopEmitsInboxWithdrawnBeforeSeal(t *testing.T) {
 			t.Fatal(err)
 		}
 		names, values := customs(t, chunks(t, a, w))
-		i := slices.Index(names, agui.InboxWithdrawnName)
+		i := slices.Index(names, runevent.InboxWithdrawnName)
 		if i < 0 || names[len(names)-1] != "seal" || i > len(names)-2 {
 			t.Fatalf("stream %v, want inbox_withdrawn before the seal", names)
 		}
-		var es []agui.InboxEntry
-		if err := json.Unmarshal(values[agui.InboxWithdrawnName], &es); err != nil {
+		var es []runevent.InboxEntry
+		if err := json.Unmarshal(values[runevent.InboxWithdrawnName], &es); err != nil {
 			t.Fatal(err)
 		}
-		if len(es) != 1 || es[0].Key != "queued-turn" || es[0].Kind != agui.InboxUserMessage {
+		if len(es) != 1 || es[0].Key != "queued-turn" || es[0].Kind != runevent.InboxUserMessage {
 			t.Fatalf("withdrawn %+v, want the queued turn only", es)
 		}
 	})
@@ -230,7 +230,7 @@ func TestClaimRetryEmitsInboxDeliveredOnce(t *testing.T) {
 			t.Fatal("the claim Tx was not rerun")
 		}
 		names, _ := customs(t, chunks(t, d, w))
-		if want := []string{agui.InboxDeliveredName}; !slices.Equal(names, want) {
+		if want := []string{runevent.InboxDeliveredName}; !slices.Equal(names, want) {
 			t.Fatalf("stream %v, want %v", names, want)
 		}
 	})

@@ -1,4 +1,4 @@
-package agui
+package runevent
 
 import "encoding/json"
 

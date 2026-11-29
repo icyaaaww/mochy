@@ -1,4 +1,4 @@
-package agui
+package runevent
 
 import (
 	"bytes"
@@ -30,14 +30,13 @@ func mustActivity(t *testing.T, message, kind string, v any) Event {
 	return e
 }
 
-// TestEncodeGolden pins the wire shape clients parse: a change here is a
-// protocol change.
+// TestEncodeGolden pins the JSON stream chunks store: a change here is a
+// storage change, and reaches every stream written from it.
 func TestEncodeGolden(t *testing.T) {
 	events := []struct {
 		name string
 		ev   Event
 	}{
-		{"run_started", NewRunStarted("t1", "r1")},
 		{"run_finished", NewRunFinished("t1", "r1")},
 		{"run_error", NewRunError(FailureOutputTruncated, "cut")},
 		{"step_started", NewStepStarted("round")},

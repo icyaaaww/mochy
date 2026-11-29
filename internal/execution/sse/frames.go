@@ -11,10 +11,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // stream writes one response. Data chunk payloads are AG-UI events encoded
@@ -80,7 +80,7 @@ func (s *stream) run(ctx context.Context, seq iter.Seq2[app.FollowItem, error]) 
 }
 
 func (s *stream) protocol() error {
-	ev, err := agui.NewCustom(ProtocolName, map[string]int{"version": agui.ProtocolVersion})
+	ev, err := runevent.NewCustom(ProtocolName, map[string]int{"version": runevent.ProtocolVersion})
 	if err != nil {
 		return err
 	}
@@ -89,16 +89,16 @@ func (s *stream) protocol() error {
 
 func (s *stream) item(it app.FollowItem) error {
 	if it.Chunk == nil { // an unknown cursor: replay from zero
-		return s.event("", agui.RoundReset(0))
+		return s.event("", runevent.RoundReset(0))
 	}
 	c := it.Chunk
 	id := FormatCursor(kernel.Cursor{Gen: c.Gen, Offset: c.Seq})
 	switch c.Kind {
 	case domain.ChunkGenStart:
 		if c.Kept != "" {
-			return s.event(id, agui.PreservedRound(c.Round, string(c.Kept)))
+			return s.event(id, runevent.PreservedRound(c.Round, string(c.Kept)))
 		}
-		return s.event(id, agui.RoundReset(c.Round))
+		return s.event(id, runevent.RoundReset(c.Round))
 	case domain.ChunkSeal:
 		return s.event(id, s.closing(c.Outcome))
 	case domain.ChunkData:
@@ -110,19 +110,19 @@ func (s *stream) item(it app.FollowItem) error {
 // closing is the terminal event of an outcome: RUN_FINISHED for completed
 // and cancelled, RUN_ERROR with the failure kind otherwise (internal when
 // the outcome has none, as a timed out one may).
-func (s *stream) closing(o domain.Outcome) agui.Event {
+func (s *stream) closing(o domain.Outcome) runevent.Event {
 	switch o.Status {
 	case domain.Completed, domain.Cancelled:
-		return agui.NewRunFinished(string(s.status.Branch), string(s.status.RootRun))
+		return runevent.NewRunFinished(string(s.status.Branch), string(s.status.RootRun))
 	}
 	kind := o.FailureKind
 	if kind == "" {
-		kind = agui.FailureInternal
+		kind = runevent.FailureInternal
 	}
-	return agui.NewRunError(kind, o.Reason)
+	return runevent.NewRunError(kind, o.Reason)
 }
 
-func (s *stream) event(id string, ev agui.Event) error {
+func (s *stream) event(id string, ev runevent.Event) error {
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return err

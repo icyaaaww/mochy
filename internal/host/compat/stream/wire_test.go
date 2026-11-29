@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // RUN_STARTED names the agent only as the old one did: a saved agent in
@@ -53,8 +53,8 @@ func TestRunStartedFields(t *testing.T) {
 // data, CUSTOM, the closes before the terminal event and the terminal one.
 func TestEveryEventHasTimestamp(t *testing.T) {
 	l := newLog(t).genStart(1, 0).openRound(1, "n0").
-		ev(agui.NewTextMessageStart("m"), agui.NewTextMessageContent("m", "x")).
-		custom(agui.MessageUsageName, map[string]string{"message_id": "m"}).
+		ev(runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "x")).
+		custom(runevent.MessageUsageName, map[string]string{"message_id": "m"}).
 		seal(completed)
 	before := time.Now().UnixMilli()
 	fs, _ := serve(t, Fresh(), &follower{l: l})
@@ -77,7 +77,7 @@ func TestEveryEventHasTimestamp(t *testing.T) {
 func TestIncompleteRoundCloseHasNoID(t *testing.T) {
 	text := func() *log {
 		return newLog(t).genStart(1, 0).openRound(1, "n0").
-			ev(agui.NewTextMessageStart("m"), agui.NewTextMessageContent("m", "x"), agui.NewTextMessageEnd("m"))
+			ev(runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "x"), runevent.NewTextMessageEnd("m"))
 	}
 	cases := []struct {
 		name string
@@ -86,15 +86,15 @@ func TestIncompleteRoundCloseHasNoID(t *testing.T) {
 	}{
 		{"stopped", text().seal(domain.Outcome{Status: domain.Cancelled}),
 			"RUN_STARTED TEXT_MESSAGE_START#2 TEXT_MESSAGE_CONTENT#3 TEXT_MESSAGE_END RUN_ERROR"},
-		{"length cut", text().seal(domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureOutputTruncated}),
+		{"length cut", text().seal(domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureOutputTruncated}),
 			"RUN_STARTED TEXT_MESSAGE_START#2 TEXT_MESSAGE_CONTENT#3 TEXT_MESSAGE_END RUN_ERROR"},
 		{"completed", text().seal(completed),
 			"RUN_STARTED TEXT_MESSAGE_START#2 TEXT_MESSAGE_CONTENT#3 TEXT_MESSAGE_END#4 RUN_FINISHED"},
-		{"goes on", text().custom(agui.MessageUsageName, map[string]string{"message_id": "m"}).seal(domain.Outcome{Status: domain.Cancelled}),
+		{"goes on", text().custom(runevent.MessageUsageName, map[string]string{"message_id": "m"}).seal(domain.Outcome{Status: domain.Cancelled}),
 			"RUN_STARTED TEXT_MESSAGE_START#2 TEXT_MESSAGE_CONTENT#3 TEXT_MESSAGE_END#4 message_usage#5 RUN_ERROR"},
 		{"round with calls", newLog(t).genStart(1, 0).openRound(1, "n0").
-			ev(agui.NewTextMessageStart("m"), agui.NewToolCallStart("c", "f", "m"), agui.NewToolCallEnd("c"),
-				agui.NewTextMessageEnd("m")).seal(domain.Outcome{Status: domain.Cancelled}),
+			ev(runevent.NewTextMessageStart("m"), runevent.NewToolCallStart("c", "f", "m"), runevent.NewToolCallEnd("c"),
+				runevent.NewTextMessageEnd("m")).seal(domain.Outcome{Status: domain.Cancelled}),
 			"RUN_STARTED TEXT_MESSAGE_START#2 TOOL_CALL_START#3 TOOL_CALL_END#4 TEXT_MESSAGE_END#5 RUN_ERROR"},
 	}
 	for _, c := range cases {

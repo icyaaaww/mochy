@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 	msgwire "github.com/mochyai/mochy/internal/msg/wire"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
@@ -91,7 +91,7 @@ func abandoned(t *testing.T, s *subject) {
 	x1 := execs["x1"]
 	// Round 2 streams; it is cut when the process lets the attempt go.
 	w := a.w()
-	w.StreamUpTo = s.Emit(w.Ref, agui.NewTextMessageContent("m", "shown"))
+	w.StreamUpTo = s.Emit(w.Ref, runevent.NewTextMessageContent("m", "shown"))
 	if err := s.FlushStream(ctx, w); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func abandoned(t *testing.T, s *subject) {
 	fenced("x1", s.HoldsExec(ctx, x1))
 	_, err = s.OpenStream(ctx, w, 2, loopapp.Resume{})
 	fenced("OpenStream", err)
-	w.StreamUpTo = s.Emit(w.Ref, agui.NewTextMessageContent("m", " cut"))
+	w.StreamUpTo = s.Emit(w.Ref, runevent.NewTextMessageContent("m", " cut"))
 	fenced("FlushStream", s.FlushStream(ctx, w))
 
 	// Run any queued chunk now; a fenced stream fails its writers, not the Tx.
@@ -194,7 +194,7 @@ func TestEventLogTakenOverMidDrainStopsStale(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := s.durableChunks()
-		wa.StreamUpTo = s.Emit(wa.Ref, agui.NewTextMessageContent("m", "stale"))
+		wa.StreamUpTo = s.Emit(wa.Ref, runevent.NewTextMessageContent("m", "stale"))
 		if err := s.FlushStream(ctx, wa); !errors.Is(err, loopapp.ErrFenced) {
 			t.Fatalf("A's FlushStream = %v, want ErrFenced", err)
 		}

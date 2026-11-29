@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 
 	"github.com/cloudwego/eino/schema"
 
@@ -127,7 +127,7 @@ func TestParkedDelegationMovedToBackground(t *testing.T) {
 				if got, want := h.roles()[2], "tool:"+fmt.Sprintf(tt.want, exec); got != want {
 					t.Fatalf("receipt %q, want %q", got, want)
 				}
-				meta := customs(h, agui.ToolResultMetadataName)
+				meta := customs(h, runevent.ToolResultMetadataName)
 				if want := `{"tool_call_id":"d","background_task":{"task_id":"` + string(exec) + `","status":"running"}}`; len(meta) != 1 || string(meta[0]) != want {
 					t.Fatalf("metadata %s, want %s", meta, want)
 				}
@@ -195,22 +195,22 @@ func TestToolEventsBeforeResult(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{calls: []schema.ToolCall{call("u", "use", "{}")}, stop: "tool_calls"}, turn{text: "ok", stop: "stop"})
-		mount, err := agui.NewCustom(agui.MachineMountName, agui.MachineMount{MachineID: "m1"})
+		mount, err := runevent.NewCustom(runevent.MachineMountName, runevent.MachineMount{MachineID: "m1"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		h.tool("use", idem, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			o, err := reply("switched")(ctx, inv)
-			o.Events = []agui.Event{mount}
+			o.Events = []runevent.Event{mount}
 			return o, err
 		})
 		h.mustDrive(app.Ended)
 		var seq []string
 		for _, c := range h.mem.Chunks() {
 			switch {
-			case c.Event.Type == agui.Custom && c.Event.Name == agui.MachineMountName:
+			case c.Event.Type == runevent.Custom && c.Event.Name == runevent.MachineMountName:
 				seq = append(seq, "mount:"+string(c.Event.Value))
-			case c.Event.Type == agui.ToolCallResult:
+			case c.Event.Type == runevent.ToolCallResult:
 				seq = append(seq, "result:"+c.Event.Content)
 			}
 		}

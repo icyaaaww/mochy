@@ -3,8 +3,8 @@ package loop
 import (
 	"encoding/json"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -140,4 +140,4 @@ type Settlement struct {
 }
 
 // FailureKind re-exports the stream's failure classification.
-type FailureKind = agui.FailureKind
+type FailureKind = runevent.FailureKind

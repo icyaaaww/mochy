@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 )
@@ -72,7 +72,7 @@ func (f *follower) count() int {
 
 func hasFrame(cs []execdomain.Chunk, name string) bool {
 	for _, c := range cs {
-		var ev agui.Event
+		var ev runevent.Event
 		if c.Kind == execdomain.ChunkData && json.Unmarshal(c.Payload, &ev) == nil && ev.Name == name {
 			return true
 		}
@@ -105,7 +105,7 @@ func TestAskFrameLiveOnlyAfterQuestionCommits(t *testing.T) {
 		rs := adopted(t, d, &w, 2)
 		rs[0].Effect, rs[0].Node = loopapp.EffectEnd, result(w, rs[0], "done", false)
 		askQuestion(t, w, rs)
-		f := &follower{DB: d.DB, d: d, exec: rootExec(t, d, w), name: agui.AskUserQuestionName,
+		f := &follower{DB: d.DB, d: d, exec: rootExec(t, d, w), name: runevent.AskUserQuestionName,
 			query: `SELECT COUNT(*) FROM inbox_questions WHERE run_id = ?`, arg: string(w.Ref.Run), armed: true}
 		d.Tx = f
 		if _, err := writes(d).RecordResults(ctx, w, rs); err != nil {
@@ -131,7 +131,7 @@ func TestDeliveredFrameLiveOnlyAfterClaimCommits(t *testing.T) {
 			t.Fatalf("queue = %+v, %v", q, err)
 		}
 		items := pending(t, d, w.Branch, inboxdomain.RoundBoundary)
-		f := &follower{DB: d.DB, d: d, exec: rootExec(t, d, w), name: agui.InboxDeliveredName,
+		f := &follower{DB: d.DB, d: d, exec: rootExec(t, d, w), name: runevent.InboxDeliveredName,
 			query: `SELECT COUNT(*) FROM inbox_items WHERE id = ? AND state = 'claimed'`, arg: string(q.Item), armed: true}
 		d.Tx = f
 		if _, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil); err != nil {
@@ -159,11 +159,11 @@ func TestAskFrameDroppedWithRolledBackResults(t *testing.T) {
 		if err := writes(d).FlushStream(ctx, w); err != nil {
 			t.Fatal(err)
 		}
-		if hasFrame(chunks(t, d, w), agui.AskUserQuestionName) {
+		if hasFrame(chunks(t, d, w), runevent.AskUserQuestionName) {
 			t.Fatal("rolled-back ask frame written by the next cut")
 		}
 		cs := d.Exec.Hub().After(rootExec(t, d, w), kernel.Cursor{})
-		if hasFrame(cs, agui.AskUserQuestionName) {
+		if hasFrame(cs, runevent.AskUserQuestionName) {
 			t.Fatal("rolled-back ask frame live")
 		}
 	})

@@ -25,7 +25,7 @@ import (
 )
 
 // ProtocolName is the CUSTOM event of the first frame; its value is
-// {"version": agui.ProtocolVersion}.
+// {"version": runevent.ProtocolVersion}.
 const ProtocolName = "protocol"
 
 // Keepalive is the interval of the comment frames written from the first

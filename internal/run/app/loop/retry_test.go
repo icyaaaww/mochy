@@ -12,11 +12,11 @@ import (
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 var errReset = errors.New("stream reset")
@@ -51,7 +51,7 @@ func stopped(kind domain.StopKind) error {
 func roundResets(h *harness) int {
 	n := 0
 	for _, c := range h.mem.Chunks() {
-		if _, ok := agui.ResetRound(c.Event); ok {
+		if _, ok := runevent.ResetRound(c.Event); ok {
 			n++
 		}
 	}
@@ -92,7 +92,7 @@ func TestMidStreamFailurePreservesTheRound(t *testing.T) {
 			// The new try opens a message the client has not seen.
 			var starts []string
 			for _, c := range h.mem.Chunks() {
-				if c.Event.Type == agui.TextMessageStart {
+				if c.Event.Type == runevent.TextMessageStart {
 					starts = append(starts, c.Event.MessageID)
 				}
 			}
@@ -128,9 +128,9 @@ func TestStoppedCallKeepsTheLastPartialRound(t *testing.T) {
 				}
 				chunks := h.mem.Chunks()
 				at := slices.IndexFunc(chunks, func(c chunk) bool {
-					return c.Event.Type == agui.Custom && c.Event.Name == app.RunStoppedName
+					return c.Event.Type == runevent.Custom && c.Event.Name == app.RunStoppedName
 				})
-				if at < 0 || at != len(chunks)-1 || chunks[at-1].Event.Type != agui.TextMessageEnd {
+				if at < 0 || at != len(chunks)-1 || chunks[at-1].Event.Type != runevent.TextMessageEnd {
 					t.Fatalf("run_stopped at %d of %d, after %v", at, len(chunks), chunks[max(at-1, 0)].Event.Type)
 				}
 				var stop wire.RunStop
@@ -152,7 +152,7 @@ func TestStoppedCallKeepsTheLastPartialRound(t *testing.T) {
 func TestNoRunStopForOtherFailures(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-		h := newHarness(t, turn{err: modelFailure{kind: agui.FailureUnavailable}})
+		h := newHarness(t, turn{err: modelFailure{kind: runevent.FailureUnavailable}})
 		res := h.mustDrive(app.Ended)
 		if evs := customs(h, app.RunStoppedName); len(evs) != 0 || res.Outcome.ChannelStop != nil {
 			t.Fatalf("run_stopped = %s", evs)

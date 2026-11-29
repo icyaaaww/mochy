@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -13,6 +12,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // settleQuestions concludes the ending run's pending questions as
@@ -73,7 +73,7 @@ func (s Stores) settleQuestions(ctx context.Context, l *actapp.Listing, p RunEnd
 		if err := s.Exec.ClaimDeliveryIn(ctx, s.Exec.Unit(l.Tx()), inboxapp.QuestionExec(q.ID()), execdomain.ToParent); err != nil {
 			return nil, err
 		}
-		state := agui.AskUserQuestion{QuestionID: string(q.ID()), ToolCallID: c.CallID, Status: inboxapp.QuestionStatus(o)}
+		state := runevent.AskUserQuestion{QuestionID: string(q.ID()), ToolCallID: c.CallID, Status: inboxapp.QuestionStatus(o)}
 		text, isErr := inboxapp.Text(q, o)
 		card := inboxapp.Card(o)
 		if !question {
@@ -83,15 +83,15 @@ func (s Stores) settleQuestions(ctx context.Context, l *actapp.Listing, p RunEnd
 		n := loop.ResultNode(kernel.NodeID("end-"+string(q.ID())), r.ID, c.CallID, c.Name, text, isErr)
 		n.Display = inboxapp.WithCard(nil, card)
 		nodes = append(nodes, n)
-		status, err := json.Marshal(agui.Event{Type: agui.Custom, Name: agui.AskUserQuestionName, Value: mustJSON(state)})
+		status, err := json.Marshal(runevent.Event{Type: runevent.Custom, Name: runevent.AskUserQuestionName, Value: mustJSON(state)})
 		if err != nil {
 			return nil, err
 		}
-		result, err := json.Marshal(agui.NewToolCallResult(string(n.ID), c.CallID, text))
+		result, err := json.Marshal(runevent.NewToolCallResult(string(n.ID), c.CallID, text))
 		if err != nil {
 			return nil, err
 		}
-		meta, err := inboxapp.StreamEvent(agui.ToolResultMetadataName, agui.ToolResultMetadata{ToolCallID: c.CallID,
+		meta, err := inboxapp.StreamEvent(runevent.ToolResultMetadataName, runevent.ToolResultMetadata{ToolCallID: c.CallID,
 			AskUserQuestion: card})
 		if err != nil {
 			return nil, err

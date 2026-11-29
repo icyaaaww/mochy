@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/tool"
@@ -118,7 +118,7 @@ func TestStaleHolderWritesNothing(t *testing.T) {
 		{"flush stream", func(t *testing.T, d fx) (loopapp.Write, staleCall) {
 			w := write(t, d, "1")
 			open(t, d, w)
-			writes(d).Emit(w.Ref, agui.NewTextMessageContent("m", "shown"))
+			writes(d).Emit(w.Ref, runevent.NewTextMessageContent("m", "shown"))
 			return w, func() error { return writes(d).FlushStream(ctx, w) }
 		}},
 		{"commit segment", func(t *testing.T, d fx) (loopapp.Write, staleCall) {

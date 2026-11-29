@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -145,7 +145,7 @@ func FenceKeyOf(k Kind, b kernel.BranchID, id kernel.ExecID) string {
 // Interrupted and TimedOut only.
 type Outcome struct {
 	Status      Status
-	FailureKind agui.FailureKind
+	FailureKind runevent.FailureKind
 	Reason      string
 }
 
@@ -161,7 +161,7 @@ func (o Outcome) Validate() error {
 // InterruptedOutcome is the outcome of an execution closed because its
 // driver is gone.
 func InterruptedOutcome(reason string) Outcome {
-	return Outcome{Status: Interrupted, FailureKind: agui.FailureInterrupted, Reason: reason}
+	return Outcome{Status: Interrupted, FailureKind: runevent.FailureInterrupted, Reason: reason}
 }
 
 // LostOutcome is the outcome of a background execution whose holder

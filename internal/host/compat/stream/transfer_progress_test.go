@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -15,7 +15,7 @@ func transferLog(t *testing.T) *log {
 	l := newLog(t).genStart(1, 0)
 	for _, p := range []tool.Progress{{Total: 2, TotalBytes: 8}, {Done: 1, Total: 2, Bytes: 3, TotalBytes: 8},
 		{Done: 2, Total: 2, Bytes: 8, TotalBytes: 8}} {
-		ev, err := agui.NewCustom(toolProgressName, p)
+		ev, err := runevent.NewCustom(toolProgressName, p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,7 +39,7 @@ func TestTransferProgress(t *testing.T) {
 	pl, cl := parentLog(t, "cloud_pull"), transferLog(t)
 	parent, child := newFeed(pl), newFeed(cl)
 	d := &delegations{sets: make(chan []execapp.Delegation, 4)}
-	parent.release(seqOf(t, pl, string(agui.ToolCallEnd), 1))
+	parent.release(seqOf(t, pl, string(runevent.ToolCallEnd), 1))
 	child.release(seqOf(t, cl, toolProgressName, 2))
 	d.sets <- []execapp.Delegation{{Exec: "pull", Call: "call_agent"}}
 	ch := liveServe(t, Fresh(), parent, subagents(child, d))
@@ -66,7 +66,7 @@ func TestTransferProgress(t *testing.T) {
 	child.release(int64(len(cl.cs)))
 	until(t, ch, "the last report", isTransfer(2))
 
-	parent.release(seqOf(t, pl, string(agui.ToolCallResult), 1))
+	parent.release(seqOf(t, pl, string(runevent.ToolCallResult), 1))
 	until(t, ch, "the result", func(f frame) bool { return f.typ() == "TOOL_CALL_RESULT" })
 	waitEnded(t, child, "the transfer after the result")
 	parent.release(int64(len(pl.cs)))

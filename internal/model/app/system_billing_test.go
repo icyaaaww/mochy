@@ -10,9 +10,9 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/testkit"
 	usageapp "github.com/mochyai/mochy/internal/usage/app"
 	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
@@ -163,7 +163,7 @@ func TestExhaustedOfficialMovesOnWithoutRetrying(t *testing.T) {
 	}
 	var ce *CallError
 	if len(fallbacks) != 1 || fallbacks[0].From.Key != "managed:ds" || fallbacks[0].Reason != domain.ReasonCreditsExhausted ||
-		!errors.As(fallbacks[0].Err, &ce) || ce.FailureKind() != agui.FailureCreditsExhausted {
+		!errors.As(fallbacks[0].Err, &ce) || ce.FailureKind() != runevent.FailureCreditsExhausted {
 		t.Fatalf("fallbacks %+v", fallbacks)
 	}
 	if got := len(l.begins()); got != 1 {
@@ -173,7 +173,7 @@ func TestExhaustedOfficialMovesOnWithoutRetrying(t *testing.T) {
 	alone, _ := billingEnv(t, credits(0), "managed:ds")
 	alone.routes.model.Bindings = nil
 	_, err := alone.run(t, nil, false)
-	if !errors.As(err, &ce) || ce.FailureKind() != agui.FailureCreditsExhausted || ce.Stop == nil ||
+	if !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureCreditsExhausted || ce.Stop == nil ||
 		ce.Stop.Kind != domain.StopAllChannels || len(alone.sender.sent) != 0 {
 		t.Fatalf("alone: err %v, sent %d", err, len(alone.sender.sent))
 	}
@@ -257,7 +257,7 @@ func TestManualCreditsFailureStopsOnTheChannel(t *testing.T) {
 	e.manual()
 	_, err := e.run(t, nil, false)
 	var ce *CallError
-	if !errors.As(err, &ce) || ce.FailureKind() != agui.FailureCreditsExhausted || ce.Stop == nil ||
+	if !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureCreditsExhausted || ce.Stop == nil ||
 		ce.Stop.Kind != domain.StopChannelFailed || ce.Stop.Channel.Key != "managed:ds" || ce.Stop.Channel.Name != "官方渠道" {
 		t.Fatalf("err %v stop %+v", err, ce)
 	}

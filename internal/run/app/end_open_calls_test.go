@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // However a run ends over calls it left open, its end closes each with one
@@ -20,7 +20,7 @@ func TestEndedRunLeavesAHistoryTheNextRunFolds(t *testing.T) {
 	t.Parallel()
 	outcomes := map[string]execdomain.Outcome{
 		"completed": rundomain.Completed(),
-		"failed":    rundomain.Failed(agui.FailureInternal),
+		"failed":    rundomain.Failed(runevent.FailureInternal),
 		"stopped":   rundomain.Stopped(),
 		"timed out": rundomain.TimedOut(),
 	}

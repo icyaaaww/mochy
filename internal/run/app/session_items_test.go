@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	loop "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -16,15 +16,15 @@ import (
 func TestReadSessionResetAndOutputLimit(t *testing.T) {
 	node := wire.Node{ID: "committed", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "original"}}}
 	cs := []execdomain.Chunk{}
-	for _, e := range []agui.Event{
-		{Type: agui.TextMessageContent, MessageID: "committed", Delta: "duplicate"},
-		{Type: agui.TextMessageContent, MessageID: "live", Delta: "withdrawn"},
-		agui.RoundReset(2),
-		{Type: agui.ActivitySnapshot, Value: json.RawMessage(`{"message_id":2}`)},
-		{Type: agui.TextMessageContent, MessageID: "live", Delta: "new answer"},
-		{Type: agui.ToolCallStart, ToolName: "Read", ToolCallID: "read"},
-		{Type: agui.ToolCallArgs, ToolCallID: "read", Delta: "你好世界"},
-		{Type: agui.ToolCallResult, ToolCallID: "read", Content: "result"},
+	for _, e := range []runevent.Event{
+		{Type: runevent.TextMessageContent, MessageID: "committed", Delta: "duplicate"},
+		{Type: runevent.TextMessageContent, MessageID: "live", Delta: "withdrawn"},
+		runevent.RoundReset(2),
+		{Type: runevent.ActivitySnapshot, Value: json.RawMessage(`{"message_id":2}`)},
+		{Type: runevent.TextMessageContent, MessageID: "live", Delta: "new answer"},
+		{Type: runevent.ToolCallStart, ToolName: "Read", ToolCallID: "read"},
+		{Type: runevent.ToolCallArgs, ToolCallID: "read", Delta: "你好世界"},
+		{Type: runevent.ToolCallResult, ToolCallID: "read", Content: "result"},
 	} {
 		b, err := json.Marshal(e)
 		if err != nil {
@@ -52,9 +52,9 @@ func TestReadSessionReusedWireCallID(t *testing.T) {
 	result := wire.Node{ID: "old-result", Role: wire.RoleTool, Parts: wire.Parts{wire.ToolResult{CallID: "one", Name: "Read", Content: "old result"}}}
 	items := append(nodeItems(previous, true, 50), nodeItems(result, true, 50)...)
 	var chunks []execdomain.Chunk
-	for _, event := range []agui.Event{
-		agui.NewToolCallStart("one", "Read", "first"), agui.NewToolCallArgs("one", "duplicate"), agui.NewToolCallResult("old-result", "one", "duplicate"),
-		agui.NewToolCallStart("one", "Read", "second"), agui.NewToolCallArgs("one", "new"), agui.NewToolCallResult("new-result", "one", "fresh result"),
+	for _, event := range []runevent.Event{
+		runevent.NewToolCallStart("one", "Read", "first"), runevent.NewToolCallArgs("one", "duplicate"), runevent.NewToolCallResult("old-result", "one", "duplicate"),
+		runevent.NewToolCallStart("one", "Read", "second"), runevent.NewToolCallArgs("one", "new"), runevent.NewToolCallResult("new-result", "one", "fresh result"),
 	} {
 		body, err := json.Marshal(event)
 		if err != nil {

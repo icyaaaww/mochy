@@ -16,7 +16,6 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/blob/localfs"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	executiondata "github.com/mochyai/mochy/internal/execution/data"
@@ -33,6 +32,7 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/run/sse"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/sqlite"
 	"github.com/mochyai/mochy/internal/tool"
@@ -248,7 +248,7 @@ func (f *fixture) openAttempt(t *testing.T, runID kernel.RunID, execID kernel.Ex
 	return startedExec{runID: runID, execID: execID, lease: lease, attempt: att}
 }
 
-func (f *fixture) emit(t *testing.T, se startedExec, ev agui.Event) {
+func (f *fixture) emit(t *testing.T, se startedExec, ev runevent.Event) {
 	t.Helper()
 	b, err := json.Marshal(ev)
 	if err != nil {
@@ -355,9 +355,9 @@ func (f *fixture) get(t *testing.T, path, owner, lastID string) *httptest.Respon
 func TestFreshCompletedAndCancelledStreams(t *testing.T) {
 	f := newFixture(t)
 	se := f.startRun(t, "o1", "t1", "b1", "r1", "admit-1", agentdomain.ModeAgent, "agent_1", "Planner")
-	f.emit(t, se, agui.NewTextMessageStart("m1"))
-	f.emit(t, se, agui.NewTextMessageContent("m1", "hello"))
-	f.emit(t, se, agui.NewTextMessageEnd("m1"))
+	f.emit(t, se, runevent.NewTextMessageStart("m1"))
+	f.emit(t, se, runevent.NewTextMessageContent("m1", "hello"))
+	f.emit(t, se, runevent.NewTextMessageEnd("m1"))
 	f.cut(t, se)
 	f.endExec(t, se, execdomain.Outcome{Status: execdomain.Completed})
 
@@ -393,8 +393,8 @@ func TestFreshCompletedAndCancelledStreams(t *testing.T) {
 
 	// Cancelled run emits RUN_ERROR(cancelled), never RUN_FINISHED, and closes open text.
 	se2 := f.startRun(t, "o1", "t2", "b2", "r2", "admit-2", agentdomain.ModeChat, "builtin:chat", "Chat")
-	f.emit(t, se2, agui.NewTextMessageStart("m2"))
-	f.emit(t, se2, agui.NewTextMessageContent("m2", "partial"))
+	f.emit(t, se2, runevent.NewTextMessageStart("m2"))
+	f.emit(t, se2, runevent.NewTextMessageContent("m2", "partial"))
 	f.cut(t, se2)
 	f.endExec(t, se2, execdomain.Outcome{Status: execdomain.Cancelled, Reason: "user_stop"})
 
@@ -433,19 +433,19 @@ func TestResumeFromRoundAndReplayEnd(t *testing.T) {
 	f := newFixture(t)
 	se := f.startRun(t, "o1", "t1", "b1", "r1", "k-round", agentdomain.ModeAgent, "", "")
 	// Round 1: tool call + commit + tool result.
-	f.emit(t, se, agui.NewToolCallStart("tc1", "Read", "m1"))
-	f.emit(t, se, agui.NewToolCallArgs("tc1", `{"p":"a"}`))
-	f.emit(t, se, agui.NewToolCallEnd("tc1"))
+	f.emit(t, se, runevent.NewToolCallStart("tc1", "Read", "m1"))
+	f.emit(t, se, runevent.NewToolCallArgs("tc1", `{"p":"a"}`))
+	f.emit(t, se, runevent.NewToolCallEnd("tc1"))
 	f.cut(t, se)
-	f.emit(t, se, agui.NewToolCallResult("tr1", "tc1", "file body"))
+	f.emit(t, se, runevent.NewToolCallResult("tr1", "tc1", "file body"))
 	// Round 2 mark with After="m1", followed by text + seal.
 	if _, err := f.exec.OpenRound(se.lease, 2, "m1"); err != nil {
 		t.Fatal(err)
 	}
 	f.cut(t, se)
-	f.emit(t, se, agui.NewTextMessageStart("m2"))
-	f.emit(t, se, agui.NewTextMessageContent("m2", "done"))
-	f.emit(t, se, agui.NewTextMessageEnd("m2"))
+	f.emit(t, se, runevent.NewTextMessageStart("m2"))
+	f.emit(t, se, runevent.NewTextMessageContent("m2", "done"))
+	f.emit(t, se, runevent.NewTextMessageEnd("m2"))
 	f.cut(t, se)
 	f.endExec(t, se, execdomain.Outcome{Status: execdomain.Completed})
 
@@ -477,11 +477,11 @@ func TestResumeFromRoundAndReplayEnd(t *testing.T) {
 func TestGenRestartRoundDiscardAndQuestionID(t *testing.T) {
 	f := newFixture(t)
 	se1 := f.startRun(t, "o1", "t1", "b1", "r1", "k-gen", agentdomain.ModeAgent, "", "")
-	f.emit(t, se1, agui.NewTextMessageStart("m1"))
-	f.emit(t, se1, agui.NewTextMessageContent("m1", "half"))
+	f.emit(t, se1, runevent.NewTextMessageStart("m1"))
+	f.emit(t, se1, runevent.NewTextMessageContent("m1", "half"))
 	exp := int64(25000)
-	askEv, err := agui.NewCustom(agui.AskUserQuestionName, agui.AskUserQuestion{
-		QuestionID: "q_keep_me", ToolCallID: "tc_ask", Status: agui.QuestionPending,
+	askEv, err := runevent.NewCustom(runevent.AskUserQuestionName, runevent.AskUserQuestion{
+		QuestionID: "q_keep_me", ToolCallID: "tc_ask", Status: runevent.QuestionPending,
 		ExpiresInMS: &exp, TimeoutMS: 30000,
 	})
 	if err != nil {
@@ -493,9 +493,9 @@ func TestGenRestartRoundDiscardAndQuestionID(t *testing.T) {
 
 	// Gen 2 takes over round 1, preserving m1 as kept.
 	se2 := f.openAttempt(t, "r1", "r1", kernel.WriterKey("b1"), 1, "m1")
-	f.emit(t, se2, agui.NewTextMessageStart("m2"))
-	f.emit(t, se2, agui.NewTextMessageContent("m2", "final"))
-	f.emit(t, se2, agui.NewTextMessageEnd("m2"))
+	f.emit(t, se2, runevent.NewTextMessageStart("m2"))
+	f.emit(t, se2, runevent.NewTextMessageContent("m2", "final"))
+	f.emit(t, se2, runevent.NewTextMessageEnd("m2"))
 	f.cut(t, se2)
 	f.endExec(t, se2, execdomain.Outcome{Status: execdomain.Completed})
 
@@ -514,7 +514,7 @@ func TestGenRestartRoundDiscardAndQuestionID(t *testing.T) {
 				discardID = fr.id
 			}
 		}
-		if fr.typ() == "CUSTOM" && fr.name() == agui.AskUserQuestionName && sawDiscard {
+		if fr.typ() == "CUSTOM" && fr.name() == runevent.AskUserQuestionName && sawDiscard {
 			val, _ := fr.ev["value"].(map[string]any)
 			if val["question_id"] == "q_keep_me" && val["tool_call_id"] == "tc_ask" && val["expires_in_ms"] == nil {
 				sawReemitAsk = true
@@ -532,8 +532,8 @@ func TestGenRestartRoundDiscardAndQuestionID(t *testing.T) {
 	t.Run("kept without pending questions keeps id on round_discard", func(t *testing.T) {
 		f2 := newFixture(t)
 		se1 := f2.startRun(t, "o1", "t1", "b1", "r1", "k-kept", agentdomain.ModeAgent, "", "")
-		f2.emit(t, se1, agui.NewTextMessageStart("m1"))
-		f2.emit(t, se1, agui.NewTextMessageContent("m1", "half"))
+		f2.emit(t, se1, runevent.NewTextMessageStart("m1"))
+		f2.emit(t, se1, runevent.NewTextMessageContent("m1", "half"))
 		f2.cut(t, se1)
 		f2.releaseLease(t, se1)
 
@@ -561,11 +561,11 @@ func TestGenRestartRoundDiscardAndQuestionID(t *testing.T) {
 	t.Run("restart with open message and multiple questions stamps id only on final frame", func(t *testing.T) {
 		f3 := newFixture(t)
 		se1 := f3.startRun(t, "o1", "t1", "b1", "r1", "k-multi", agentdomain.ModeAgent, "", "")
-		f3.emit(t, se1, agui.NewTextMessageStart("m1"))
-		f3.emit(t, se1, agui.NewTextMessageContent("m1", "half"))
+		f3.emit(t, se1, runevent.NewTextMessageStart("m1"))
+		f3.emit(t, se1, runevent.NewTextMessageContent("m1", "half"))
 		for _, q := range []struct{ id, call string }{{"q1", "tc1"}, {"q2", "tc2"}} {
-			ev, err := agui.NewCustom(agui.AskUserQuestionName, agui.AskUserQuestion{
-				QuestionID: q.id, ToolCallID: q.call, Status: agui.QuestionPending,
+			ev, err := runevent.NewCustom(runevent.AskUserQuestionName, runevent.AskUserQuestion{
+				QuestionID: q.id, ToolCallID: q.call, Status: runevent.QuestionPending,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -610,18 +610,18 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 	}
 	se := f.startRun(t, "o1", "t1", "b1", "r1", "k-blob", agentdomain.ModeAgent, "", "")
 
-	imgEv, _ := agui.NewCustom("image_content", map[string]any{
+	imgEv, _ := runevent.NewCustom("image_content", map[string]any{
 		"messageId": "m1", "mime_type": "image/png", "url": msg.BlobURL(key),
 	})
-	metaEv, _ := agui.NewCustom(agui.ToolResultMetadataName, map[string]any{
+	metaEv, _ := runevent.NewCustom(runevent.ToolResultMetadataName, map[string]any{
 		"tool_call_id": "tc1",
 		"images":       []map[string]any{{"url": msg.BlobURL(key), "mime_type": "image/png"}},
 	})
-	usageEv, _ := agui.NewCustom(agui.MessageUsageName, agui.MessageUsage{
-		MessageID: "m1", Usage: agui.Usage{Input: 100, CacheRead: 40, Output: 25, Total: 125},
+	usageEv, _ := runevent.NewCustom(runevent.MessageUsageName, runevent.MessageUsage{
+		MessageID: "m1", Usage: runevent.Usage{Input: 100, CacheRead: 40, Output: 25, Total: 125},
 	})
-	inboxEv, _ := agui.NewCustom(agui.InboxDeliveredName, agui.InboxEntry{
-		Item: "it1", Seq: 1, Kind: agui.InboxUserMessage, Key: "sub1", MessageID: "inbox_1",
+	inboxEv, _ := runevent.NewCustom(runevent.InboxDeliveredName, runevent.InboxEntry{
+		Item: "it1", Seq: 1, Kind: runevent.InboxUserMessage, Key: "sub1", MessageID: "inbox_1",
 		Message: json.RawMessage(`{"id":"inbox_1","role":"user","content":"pic"}`),
 		Files:   []string{"image/png;" + key, "data:image/png;base64,abc"},
 	})
@@ -644,16 +644,16 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 		case "image_content":
 			u, _ := val["url"].(string)
 			sawImg = strings.HasPrefix(u, "/api/blob/")
-		case agui.ToolResultMetadataName:
+		case runevent.ToolResultMetadataName:
 			imgs, _ := val["images"].([]any)
 			if len(imgs) == 1 {
 				u, _ := imgs[0].(map[string]any)["url"].(string)
 				sawMeta = strings.HasPrefix(u, "/api/blob/")
 			}
-		case agui.MessageUsageName:
+		case runevent.MessageUsageName:
 			u, _ := val["usage"].(map[string]any)
 			sawUsage = u["input"] == float64(100) && u["cache_read"] == float64(40) && u["output"] == float64(25)
-		case agui.InboxDeliveredName:
+		case runevent.InboxDeliveredName:
 			files, _ := val["files"].([]any)
 			if len(files) == 2 {
 				u0, _ := files[0].(string)
@@ -703,8 +703,8 @@ func TestForegroundSubagentAndTransferProgress(t *testing.T) {
 	xfer := startChild("child-xfer", execdomain.KindTool, "", toolsdomain.ToolCloudPull, "call-pull")
 
 	// Parent opens both calls while children are still running.
-	f.emit(t, parent, agui.NewToolCallStart("call-sub", runapp.AgentTool, "pm1"))
-	f.emit(t, parent, agui.NewToolCallStart("call-pull", toolsdomain.ToolCloudPull, "pm1"))
+	f.emit(t, parent, runevent.NewToolCallStart("call-sub", runapp.AgentTool, "pm1"))
+	f.emit(t, parent, runevent.NewToolCallStart("call-pull", toolsdomain.ToolCloudPull, "pm1"))
 	f.cut(t, parent)
 
 	nw := newNotifyWriter()
@@ -721,10 +721,10 @@ func TestForegroundSubagentAndTransferProgress(t *testing.T) {
 	nw.waitFor(t, `"call-pull"`)
 
 	// Emit sub-agent round completion and cloud_pull transfer progress while live.
-	f.emit(t, sub, agui.NewTextMessageStart("sm1"))
-	f.emit(t, sub, agui.NewTextMessageEnd("sm1"))
+	f.emit(t, sub, runevent.NewTextMessageStart("sm1"))
+	f.emit(t, sub, runevent.NewTextMessageEnd("sm1"))
 	f.cut(t, sub)
-	progEv, _ := agui.NewCustom("tool_progress", tool.Progress{Done: 2, Total: 5, Bytes: 200, TotalBytes: 500})
+	progEv, _ := runevent.NewCustom("tool_progress", tool.Progress{Done: 2, Total: 5, Bytes: 200, TotalBytes: 500})
 	f.emit(t, xfer, progEv)
 	f.cut(t, xfer)
 
@@ -735,8 +735,8 @@ func TestForegroundSubagentAndTransferProgress(t *testing.T) {
 	// exercising TOOL_CALL_END synthesis too).
 	f.endExec(t, sub, execdomain.Outcome{Status: execdomain.Completed})
 	f.endExec(t, xfer, execdomain.Outcome{Status: execdomain.Completed})
-	f.emit(t, parent, agui.NewToolCallResult("pr1", "call-sub", "sub done"))
-	f.emit(t, parent, agui.NewToolCallResult("pr2", "call-pull", "pull done"))
+	f.emit(t, parent, runevent.NewToolCallResult("pr1", "call-sub", "sub done"))
+	f.emit(t, parent, runevent.NewToolCallResult("pr2", "call-pull", "pull done"))
 	f.cut(t, parent)
 	f.endExec(t, parent, execdomain.Outcome{Status: execdomain.Completed})
 	<-done
@@ -765,7 +765,7 @@ func TestForegroundSubagentAndTransferProgress(t *testing.T) {
 func TestDrainAbortsHandler(t *testing.T) {
 	f := newFixture(t)
 	se := f.startRun(t, "o1", "t1", "b1", "r-drain", "k-drain", agentdomain.ModeAgent, "", "")
-	f.emit(t, se, agui.NewTextMessageStart("m1"))
+	f.emit(t, se, runevent.NewTextMessageStart("m1"))
 	f.cut(t, se)
 
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -795,15 +795,15 @@ func TestLostCursorAndMidStreamResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	se := f.startRun(t, "o1", "t1", "b1", "r1", "k-res", agentdomain.ModeAgent, "", "")
-	f.emit(t, se, agui.NewTextMessageStart("m1"))
-	f.emit(t, se, agui.NewTextMessageContent("m1", "first"))
-	wEv, _ := agui.NewCustom(agui.InboxWithdrawnName, []agui.InboxEntry{{
-		Item: "it2", Seq: 2, Kind: agui.InboxUserMessage, Key: "sub2", MessageID: "inbox_2",
+	f.emit(t, se, runevent.NewTextMessageStart("m1"))
+	f.emit(t, se, runevent.NewTextMessageContent("m1", "first"))
+	wEv, _ := runevent.NewCustom(runevent.InboxWithdrawnName, []runevent.InboxEntry{{
+		Item: "it2", Seq: 2, Kind: runevent.InboxUserMessage, Key: "sub2", MessageID: "inbox_2",
 		Files: []string{"image/png;" + key},
 	}})
 	f.emit(t, se, wEv)
-	f.emit(t, se, agui.NewTextMessageContent("m1", "second"))
-	f.emit(t, se, agui.NewTextMessageEnd("m1"))
+	f.emit(t, se, runevent.NewTextMessageContent("m1", "second"))
+	f.emit(t, se, runevent.NewTextMessageEnd("m1"))
 	f.cut(t, se)
 	f.endExec(t, se, execdomain.Outcome{Status: execdomain.Completed})
 
@@ -840,7 +840,7 @@ func TestLostCursorAndMidStreamResume(t *testing.T) {
 			if fr.typ() == "TEXT_MESSAGE_CONTENT" && fr.ev["delta"] == "second" {
 				sawSecond = true
 			}
-			if fr.typ() == "CUSTOM" && fr.name() == agui.InboxWithdrawnName {
+			if fr.typ() == "CUSTOM" && fr.name() == runevent.InboxWithdrawnName {
 				entries, _ := fr.ev["value"].([]any)
 				if len(entries) == 1 {
 					val, _ := entries[0].(map[string]any)
@@ -884,8 +884,8 @@ func TestHeadBeforeWriteAndZeroCursorResume(t *testing.T) {
 	t.Run("purged stream returns 404 before 200 with or without run param", func(t *testing.T) {
 		f := newFixture(t)
 		se := f.startRun(t, "o1", "t1", "b1", "r-purged", "k-purged", agentdomain.ModeAgent, "", "")
-		f.emit(t, se, agui.NewTextMessageStart("m1"))
-		f.emit(t, se, agui.NewTextMessageEnd("m1"))
+		f.emit(t, se, runevent.NewTextMessageStart("m1"))
+		f.emit(t, se, runevent.NewTextMessageEnd("m1"))
 		f.cut(t, se)
 		f.endExec(t, se, execdomain.Outcome{Status: execdomain.Completed})
 		f.releaseLease(t, se)
@@ -908,8 +908,8 @@ func TestHeadBeforeWriteAndZeroCursorResume(t *testing.T) {
 	t.Run("branch resume without cursor on active run emits Resumed liveCursor and replay_end", func(t *testing.T) {
 		f := newFixture(t)
 		se := f.startRun(t, "o1", "t1", "b1", "r-active", "k-active", agentdomain.ModeAgent, "", "")
-		f.emit(t, se, agui.NewTextMessageStart("m1"))
-		f.emit(t, se, agui.NewTextMessageContent("m1", "backlog"))
+		f.emit(t, se, runevent.NewTextMessageStart("m1"))
+		f.emit(t, se, runevent.NewTextMessageContent("m1", "backlog"))
 		f.cut(t, se)
 
 		nw := newNotifyWriter()
@@ -923,8 +923,8 @@ func TestHeadBeforeWriteAndZeroCursorResume(t *testing.T) {
 		}()
 		nw.waitFor(t, `"replay_end"`)
 
-		f.emit(t, se, agui.NewTextMessageContent("m1", " live"))
-		f.emit(t, se, agui.NewTextMessageEnd("m1"))
+		f.emit(t, se, runevent.NewTextMessageContent("m1", " live"))
+		f.emit(t, se, runevent.NewTextMessageEnd("m1"))
 		f.cut(t, se)
 		f.endExec(t, se, execdomain.Outcome{Status: execdomain.Completed})
 		<-done
@@ -979,9 +979,9 @@ func TestHeadBeforeWriteAndZeroCursorResume(t *testing.T) {
 
 		// Fresh Step-2 open (?run=r-full) on a fast-completed run with events replays events + terminal without replay_end.
 		seFull := f.startRun(t, "o1", "t2", "b2", "r-full", "k-full", agentdomain.ModeAgent, "", "")
-		f.emit(t, seFull, agui.NewTextMessageStart("m2"))
-		f.emit(t, seFull, agui.NewTextMessageContent("m2", "fast"))
-		f.emit(t, seFull, agui.NewTextMessageEnd("m2"))
+		f.emit(t, seFull, runevent.NewTextMessageStart("m2"))
+		f.emit(t, seFull, runevent.NewTextMessageContent("m2", "fast"))
+		f.emit(t, seFull, runevent.NewTextMessageEnd("m2"))
 		f.cut(t, seFull)
 		f.endExec(t, seFull, execdomain.Outcome{Status: execdomain.Completed})
 
@@ -1007,10 +1007,10 @@ func TestHeadBeforeWriteAndZeroCursorResume(t *testing.T) {
 func TestSyntheticToolCallEndDoesNotAdvanceCursor(t *testing.T) {
 	f := newFixture(t)
 	se := f.startRun(t, "o1", "t1", "b1", "r-tool", "k-tool", agentdomain.ModeAgent, "", "")
-	f.emit(t, se, agui.NewToolCallStart("m1", "tc1", "search"))
+	f.emit(t, se, runevent.NewToolCallStart("m1", "tc1", "search"))
 	// Emit ToolCallResult directly without a prior ToolCallEnd chunk so the
 	// encoder synthesizes TOOL_CALL_END ahead of TOOL_CALL_RESULT.
-	f.emit(t, se, agui.NewToolCallResult("m1", "tc1", `{"ok":true}`))
+	f.emit(t, se, runevent.NewToolCallResult("m1", "tc1", `{"ok":true}`))
 	f.cut(t, se)
 	f.endExec(t, se, execdomain.Outcome{Status: execdomain.Completed})
 

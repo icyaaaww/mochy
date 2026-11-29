@@ -8,11 +8,11 @@ import (
 	"iter"
 	"slices"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // Native stream CUSTOM event names emitted by run/sse.
@@ -33,7 +33,7 @@ type emitFn func(id string, ev any) error
 
 type heldEvent struct {
 	id string
-	ev agui.Event
+	ev runevent.Event
 }
 
 type encoder struct {
@@ -42,7 +42,7 @@ type encoder struct {
 	sign   func(key string) (string, error)
 	prog   *progress
 
-	asked  []agui.AskUserQuestion
+	asked  []runevent.AskUserQuestion
 	called bool
 	held   *heldEvent
 
@@ -83,7 +83,7 @@ func (h *handler) streamRun(
 		if err := e.flush(true); err != nil {
 			return err
 		}
-		return out.event("", agui.Event{Type: agui.Custom, Name: ReplayEndName})
+		return out.event("", runevent.Event{Type: runevent.Custom, Name: ReplayEndName})
 	}
 	if err := marker(plan.ShowFrom - 1); err != nil {
 		return err
@@ -149,7 +149,7 @@ func (e *encoder) chunk(c execdomain.Chunk, id string) error {
 			if restarting && len(e.asked) > 0 {
 				keptID = ""
 			}
-			if err := e.event(agui.PreservedRound(c.Round, string(c.Kept)), keptID); err != nil {
+			if err := e.event(runevent.PreservedRound(c.Round, string(c.Kept)), keptID); err != nil {
 				return err
 			}
 		}
@@ -167,25 +167,25 @@ func (e *encoder) chunk(c execdomain.Chunk, id string) error {
 }
 
 func (e *encoder) data(payload []byte, id string) error {
-	var ev agui.Event
+	var ev runevent.Event
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		return fmt.Errorf("%w: payload: %w", errUndecodable, err)
 	}
 	return e.event(ev, id)
 }
 
-func (e *encoder) event(ev agui.Event, id string) error {
+func (e *encoder) event(ev runevent.Event, id string) error {
 	switch ev.Type {
-	case agui.ReasoningStart:
+	case runevent.ReasoningStart:
 		e.open(ev.MessageID)
-	case agui.ReasoningMessageStart:
+	case runevent.ReasoningMessageStart:
 		e.reasoning = ev.MessageID
-	case agui.ReasoningMessageEnd, agui.ReasoningEnd:
+	case runevent.ReasoningMessageEnd, runevent.ReasoningEnd:
 		e.reasoning = ""
-	case agui.TextMessageStart:
+	case runevent.TextMessageStart:
 		e.open(ev.MessageID)
 		e.text = true
-	case agui.TextMessageEnd:
+	case runevent.TextMessageEnd:
 		hold := !e.called && !e.silent
 		e.text = false
 		e.settle()
@@ -193,39 +193,39 @@ func (e *encoder) event(ev agui.Event, id string) error {
 			e.held = &heldEvent{id: id, ev: ev}
 			return nil
 		}
-	case agui.ToolCallStart:
+	case runevent.ToolCallStart:
 		e.called = true
 		e.open(ev.ParentID)
 		if !slices.Contains(e.calls, ev.ToolCallID) {
 			e.calls = append(e.calls, ev.ToolCallID)
 		}
-	case agui.ToolCallEnd:
+	case runevent.ToolCallEnd:
 		e.calls = slices.DeleteFunc(e.calls, func(c string) bool { return c == ev.ToolCallID })
 		e.settle()
-	case agui.ToolCallResult:
+	case runevent.ToolCallResult:
 		e.settleAsk(ev.ToolCallID)
 		e.prog.settle(ev.ToolCallID)
 		if slices.Contains(e.calls, ev.ToolCallID) {
 			// Omit id on the synthetic close so a disconnect before the
 			// TOOL_CALL_RESULT frame cannot advance the client's cursor past it.
-			if err := e.out("", agui.NewToolCallEnd(ev.ToolCallID)); err != nil {
+			if err := e.out("", runevent.NewToolCallEnd(ev.ToolCallID)); err != nil {
 				return err
 			}
 			e.calls = slices.DeleteFunc(e.calls, func(c string) bool { return c == ev.ToolCallID })
 		}
-	case agui.Custom:
+	case runevent.Custom:
 		return e.custom(ev, id)
 	}
 	if err := e.out(id, ev); err != nil {
 		return err
 	}
-	if ev.Type == agui.ToolCallStart {
+	if ev.Type == runevent.ToolCallStart {
 		e.prog.open(ev.ToolName, ev.ToolCallID)
 	}
 	return nil
 }
 
-func (e *encoder) custom(ev agui.Event, id string) error {
+func (e *encoder) custom(ev runevent.Event, id string) error {
 	ev, ok, err := e.signCustom(ev)
 	if err != nil || !ok {
 		return err
@@ -233,7 +233,7 @@ func (e *encoder) custom(ev agui.Event, id string) error {
 	switch ev.Name {
 	case toolProgressName, toolOutputName:
 		return nil
-	case agui.RoundResetName:
+	case runevent.RoundResetName:
 		var reset struct {
 			MessageID string `json:"message_id"`
 			Preserved bool   `json:"preserved"`
@@ -250,35 +250,35 @@ func (e *encoder) custom(ev agui.Event, id string) error {
 			return nil
 		}
 		return e.discard(id)
-	case agui.InboxDeliveredName:
-		var v agui.InboxEntry
+	case runevent.InboxDeliveredName:
+		var v runevent.InboxEntry
 		if err := json.Unmarshal(ev.Value, &v); err != nil {
 			return fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 		}
 		return e.customOut(id, ev.Name, e.signInboxEntry(v))
-	case agui.InboxWithdrawnName:
-		var vs []agui.InboxEntry
+	case runevent.InboxWithdrawnName:
+		var vs []runevent.InboxEntry
 		if err := json.Unmarshal(ev.Value, &vs); err != nil {
 			return fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 		}
-		out := make([]agui.InboxEntry, len(vs))
+		out := make([]runevent.InboxEntry, len(vs))
 		for i, v := range vs {
 			out[i] = e.signInboxEntry(v)
 		}
 		return e.customOut(id, ev.Name, out)
-	case agui.MessageUsageName:
-		var v agui.MessageUsage
+	case runevent.MessageUsageName:
+		var v runevent.MessageUsage
 		if err := json.Unmarshal(ev.Value, &v); err != nil {
 			return fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 		}
 		return e.customOut(id, ev.Name, v)
-	case agui.AskUserQuestionName:
-		var v agui.AskUserQuestion
+	case runevent.AskUserQuestionName:
+		var v runevent.AskUserQuestion
 		if err := json.Unmarshal(ev.Value, &v); err != nil {
 			return fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 		}
 		e.settleAsk(v.ToolCallID)
-		if v.Status == agui.QuestionPending {
+		if v.Status == runevent.QuestionPending {
 			e.asked = append(e.asked, v)
 		}
 	}
@@ -302,7 +302,7 @@ func (e *encoder) busy() bool {
 }
 
 func (e *encoder) settleAsk(call string) {
-	e.asked = slices.DeleteFunc(e.asked, func(q agui.AskUserQuestion) bool { return q.ToolCallID == call })
+	e.asked = slices.DeleteFunc(e.asked, func(q runevent.AskUserQuestion) bool { return q.ToolCallID == call })
 }
 
 func (e *encoder) restart(id string) error {
@@ -322,7 +322,7 @@ func (e *encoder) restart(id string) error {
 		if i == len(e.asked)-1 {
 			evID = id
 		}
-		if err := e.customOut(evID, agui.AskUserQuestionName, q); err != nil {
+		if err := e.customOut(evID, runevent.AskUserQuestionName, q); err != nil {
 			return err
 		}
 	}
@@ -352,17 +352,17 @@ func (e *encoder) flush(goesOn bool) error {
 }
 
 func (e *encoder) closeAll() error {
-	var evs []agui.Event
+	var evs []runevent.Event
 	if e.reasoning != "" {
-		evs = append(evs, agui.NewReasoningMessageEnd(e.reasoning), agui.NewReasoningEnd(e.msg))
+		evs = append(evs, runevent.NewReasoningMessageEnd(e.reasoning), runevent.NewReasoningEnd(e.msg))
 	}
 	calls := slices.Clone(e.calls)
 	slices.Sort(calls)
 	for _, c := range calls {
-		evs = append(evs, agui.NewToolCallEnd(c))
+		evs = append(evs, runevent.NewToolCallEnd(c))
 	}
 	if e.text {
-		evs = append(evs, agui.NewTextMessageEnd(e.msg))
+		evs = append(evs, runevent.NewTextMessageEnd(e.msg))
 	}
 	e.reset()
 	for _, ev := range evs {
@@ -379,11 +379,11 @@ func (e *encoder) undecodable(out *writer, err error) error {
 	if cerr := e.closeAll(); cerr != nil {
 		return cerr
 	}
-	return out.event("", agui.NewRunError(agui.FailureInternal, ldomain.FailureText(agui.FailureInternal, "", err.Error())))
+	return out.event("", runevent.NewRunError(runevent.FailureInternal, ldomain.FailureText(runevent.FailureInternal, "", err.Error())))
 }
 
 func (e *encoder) customOut(id, name string, v any) error {
-	ev, err := agui.NewCustom(name, v)
+	ev, err := runevent.NewCustom(name, v)
 	if err != nil {
 		return err
 	}

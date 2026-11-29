@@ -6,9 +6,9 @@ import (
 	"time"
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 type (
@@ -128,16 +128,16 @@ type Placement struct {
 func Completed() execdomain.Outcome { return execdomain.Outcome{Status: execdomain.Completed} }
 func Stopped() execdomain.Outcome   { return execdomain.Outcome{Status: execdomain.Cancelled} }
 func BudgetExhausted() execdomain.Outcome {
-	return Failed(agui.FailureBudgetExhausted)
+	return Failed(runevent.FailureBudgetExhausted)
 }
 
 // TimedOut is a run given up on after its last attempt ran out of time:
 // the root's timed_out (old biz/execution.go:233), shown as the internal
 // failure.
 func TimedOut() execdomain.Outcome {
-	return execdomain.Outcome{Status: execdomain.TimedOut, FailureKind: agui.FailureInternal}
+	return execdomain.Outcome{Status: execdomain.TimedOut, FailureKind: runevent.FailureInternal}
 }
-func Failed(k agui.FailureKind) execdomain.Outcome {
+func Failed(k runevent.FailureKind) execdomain.Outcome {
 	return execdomain.Outcome{Status: execdomain.Failed, FailureKind: k}
 }
 
@@ -154,7 +154,7 @@ func IsFailure(o execdomain.Outcome) bool {
 
 // IsBudgetExhausted reports an outcome that ran out of budget.
 func IsBudgetExhausted(o execdomain.Outcome) bool {
-	return o.Status == execdomain.Failed && o.FailureKind == agui.FailureBudgetExhausted
+	return o.Status == execdomain.Failed && o.FailureKind == runevent.FailureBudgetExhausted
 }
 
 // RunEnded is what run's "run ended" registration point hands on: the

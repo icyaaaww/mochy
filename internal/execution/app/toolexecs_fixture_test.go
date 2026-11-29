@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/app"
 	executiondata "github.com/mochyai/mochy/internal/execution/data"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/tool"
@@ -75,7 +75,7 @@ func (s streams) progress(t *testing.T, exec kernel.ExecID) []tool.Progress {
 	}
 	var out []tool.Progress
 	for _, c := range cs {
-		var ev agui.Event
+		var ev runevent.Event
 		if c.Kind != domain.ChunkData || json.Unmarshal(c.Payload, &ev) != nil || ev.Name != app.ProgressEvent {
 			continue
 		}

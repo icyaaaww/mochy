@@ -7,7 +7,6 @@ import (
 	"time"
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -15,6 +14,7 @@ import (
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
 	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // failedTurn is a run whose user turn reached the branch and which then
@@ -26,7 +26,7 @@ func (r *rig) failedTurn(t *testing.T, id string) loopapp.Write {
 	if _, err := writes(r.fx).ClaimInputs(ctx, w, ldomain.ClaimPlan{Items: pending(t, r.fx, w.Branch, inboxdomain.RoundBoundary)}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.EndRun(ctx, endPlan(t, r.fx, w.Ref.Run, w.Ref.Lease, domain.Failed(agui.FailureInternal))); err != nil {
+	if err := r.EndRun(ctx, endPlan(t, r.fx, w.Ref.Run, w.Ref.Lease, domain.Failed(runevent.FailureInternal))); err != nil {
 		t.Fatal(err)
 	}
 	return w

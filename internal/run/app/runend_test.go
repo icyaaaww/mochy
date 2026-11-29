@@ -5,12 +5,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -49,7 +49,7 @@ func TestRunEndFailedClosesOpenCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.Expected = h
-		p := endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Failed(agui.FailureInternal))
+		p := endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Failed(runevent.FailureInternal))
 		if dangling, err := d.Stores.Conversation.Dangling(ctx, w.Branch, w.Ref.Run); err != nil || len(dangling) != 2 {
 			t.Fatalf("dangling %v, %v, want 2 calls", dangling, err)
 		}
@@ -70,7 +70,7 @@ func TestRunEndFailedClosesOpenCalls(t *testing.T) {
 			}
 		}
 		last := es[1].(wire.Node)
-		if f, ok := es[2].(wire.Failure); !ok || f.OnNode != last.ID || f.Kind != agui.FailureInternal {
+		if f, ok := es[2].(wire.Failure); !ok || f.OnNode != last.ID || f.Kind != runevent.FailureInternal {
 			t.Fatalf("third entry %+v, want failure on %s", es[2], last.ID)
 		}
 		for _, r := range rs {
@@ -79,7 +79,7 @@ func TestRunEndFailedClosesOpenCalls(t *testing.T) {
 			}
 		}
 		root := execution(t, d, rootExec(t, d, w))
-		if root.Outcome().Status != execdomain.Failed || root.Outcome().FailureKind != agui.FailureInternal {
+		if root.Outcome().Status != execdomain.Failed || root.Outcome().FailureKind != runevent.FailureInternal {
 			t.Fatalf("root %+v", root.Outcome())
 		}
 		if q, ok := question(t, d, w, rs[1]); !ok || concluded(t, d, q).Pending() {
@@ -119,7 +119,7 @@ func TestRunEndLostLeaseWritesNothing(t *testing.T) {
 		w, in := claimed(t, d, "1", time.Minute)
 		round(t, d, &w)
 		steal(t, d, in.Lease.Key, "other")
-		p := endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Failed(agui.FailureInternal))
+		p := endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Failed(runevent.FailureInternal))
 		if err := d.Stores.EndRun(ctx, p); !errors.Is(err, store.ErrLeaseLost) {
 			t.Fatalf("Commit = %v, want ErrLeaseLost", err)
 		}

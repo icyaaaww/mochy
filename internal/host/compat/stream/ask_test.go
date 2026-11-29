@@ -3,12 +3,12 @@ package stream
 import (
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
-func ask(status string, expires bool) agui.AskUserQuestion {
-	q := agui.AskUserQuestion{QuestionID: "q1", ToolCallID: "tc1", Status: status}
+func ask(status string, expires bool) runevent.AskUserQuestion {
+	q := runevent.AskUserQuestion{QuestionID: "q1", ToolCallID: "tc1", Status: status}
 	if expires {
 		left := int64(5000)
 		q.ExpiresInMS, q.TimeoutMS = &left, 600000
@@ -20,16 +20,16 @@ func ask(status string, expires bool) agui.AskUserQuestion {
 // answer, settles the call and replies.
 func asked(t *testing.T, settleFirst bool) *log {
 	l := newLog(t).genStart(1, 0).openRound(1, "n0").
-		ev(agui.NewToolCallStart("tc1", "AskUserQuestion", "m1"), agui.NewToolCallArgs("tc1", "{}"),
-			agui.NewToolCallEnd("tc1")).
-		custom(agui.AskUserQuestionName, ask(agui.QuestionPending, true))
+		ev(runevent.NewToolCallStart("tc1", "AskUserQuestion", "m1"), runevent.NewToolCallArgs("tc1", "{}"),
+			runevent.NewToolCallEnd("tc1")).
+		custom(runevent.AskUserQuestionName, ask(runevent.QuestionPending, true))
 	if settleFirst {
-		l.custom(agui.AskUserQuestionName, ask(agui.QuestionCancelled, false))
+		l.custom(runevent.AskUserQuestionName, ask(runevent.QuestionCancelled, false))
 	}
 	return l.genStart(2, 2).
-		custom(agui.AskUserQuestionName, ask(agui.QuestionAnswered, false)).
-		ev(agui.NewToolCallResult("n2", "tc1", "answered")).
-		openRound(2, "n1").ev(agui.NewTextMessageStart("m3"), agui.NewTextMessageEnd("m3")).
+		custom(runevent.AskUserQuestionName, ask(runevent.QuestionAnswered, false)).
+		ev(runevent.NewToolCallResult("n2", "tc1", "answered")).
+		openRound(2, "n1").ev(runevent.NewTextMessageStart("m3"), runevent.NewTextMessageEnd("m3")).
 		seal(completed)
 }
 
@@ -44,10 +44,10 @@ func TestResumedGenReshowsPendingQuestion(t *testing.T) {
 		t.Fatalf("frames\n %s\nwant\n %s", got, want)
 	}
 	again, _ := fs[5].ev["value"].(map[string]any)
-	if len(again) != 2 || again["status"] != agui.QuestionPending || again["tool_call_id"] != "tc1" {
+	if len(again) != 2 || again["status"] != runevent.QuestionPending || again["tool_call_id"] != "tc1" {
 		t.Fatalf("re-shown question %v, want {status:pending tool_call_id:tc1}", again)
 	}
-	if v, _ := fs[6].ev["value"].(map[string]any); v["status"] != agui.QuestionAnswered {
+	if v, _ := fs[6].ev["value"].(map[string]any); v["status"] != runevent.QuestionAnswered {
 		t.Fatalf("after the re-show %v, want answered", v)
 	}
 }
@@ -58,7 +58,7 @@ func TestQuestionShownWithoutItsID(t *testing.T) {
 	fs, _ := serve(t, Fresh(), &follower{l: asked(t, false)})
 	n := 0
 	for _, f := range fs {
-		if !f.is(agui.AskUserQuestionName) {
+		if !f.is(runevent.AskUserQuestionName) {
 			continue
 		}
 		n++
@@ -77,7 +77,7 @@ func TestSettledQuestionNotReshown(t *testing.T) {
 	fs, _ := serve(t, Fresh(), &follower{l: asked(t, true)})
 	n := 0
 	for _, f := range fs {
-		if v, _ := f.ev["value"].(map[string]any); f.is(agui.AskUserQuestionName) && v["status"] == agui.QuestionPending {
+		if v, _ := f.ev["value"].(map[string]any); f.is(runevent.AskUserQuestionName) && v["status"] == runevent.QuestionPending {
 			n++
 		}
 	}
@@ -90,8 +90,8 @@ func TestSettledQuestionNotReshown(t *testing.T) {
 // question of an earlier round.
 func TestTakeoverDiscardsThenReshows(t *testing.T) {
 	l := newLog(t).genStart(1, 0).openRound(1, "n0").
-		custom(agui.AskUserQuestionName, ask(agui.QuestionPending, true)).
-		openRound(2, "n1").ev(agui.NewTextMessageStart("m2")).
+		custom(runevent.AskUserQuestionName, ask(runevent.QuestionPending, true)).
+		openRound(2, "n1").ev(runevent.NewTextMessageStart("m2")).
 		genStart(2, 2).seal(completed)
 	fs, _ := serve(t, Fresh(), &follower{l: l})
 	if got := types(fs); got != "RUN_STARTED ask_user_question#2 TEXT_MESSAGE_START#4 round_discard#5 ask_user_question#5 RUN_FINISHED" {

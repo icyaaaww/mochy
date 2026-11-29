@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // ImageSigner signs a GET of the run owner's stored image key.
@@ -20,8 +20,8 @@ const imageContentName = "image_content"
 // image_content's url and every tool_result_metadata image's. An
 // image_content that cannot be signed is dropped (ok false), as the old
 // encoder skipped an image without a URL; a metadata image keeps no url.
-func (e *encoder) signed(ev agui.Event) (agui.Event, bool, error) {
-	if e.sign == nil || ev.Name != imageContentName && ev.Name != agui.ToolResultMetadataName {
+func (e *encoder) signed(ev runevent.Event) (runevent.Event, bool, error) {
+	if e.sign == nil || ev.Name != imageContentName && ev.Name != runevent.ToolResultMetadataName {
 		return ev, true, nil
 	}
 	var v map[string]any
@@ -43,7 +43,7 @@ func (e *encoder) signed(ev agui.Event) (agui.Event, bool, error) {
 	if !changed {
 		return ev, true, nil
 	}
-	out, err := agui.NewCustom(ev.Name, v)
+	out, err := runevent.NewCustom(ev.Name, v)
 	out.ContentAt, out.PreviousContentAt = ev.ContentAt, ev.PreviousContentAt
 	return out, err == nil, err
 }

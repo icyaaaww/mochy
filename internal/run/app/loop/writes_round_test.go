@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -18,6 +17,7 @@ import (
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	storeapp "github.com/mochyai/mochy/internal/store/app"
 	"github.com/mochyai/mochy/internal/store/query"
@@ -56,11 +56,11 @@ func TestEmitNeedsOpenStream(t *testing.T) {
 	both(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		c := writes(d)
-		if cur := c.Emit(w.Ref, agui.NewTextMessageStart("m")); cur != (kernel.Cursor{Gen: w.Ref.Lease.Gen}) {
+		if cur := c.Emit(w.Ref, runevent.NewTextMessageStart("m")); cur != (kernel.Cursor{Gen: w.Ref.Lease.Gen}) {
 			t.Fatalf("Emit before OpenStream = %+v, want the zero cursor of gen %d", cur, w.Ref.Lease.Gen)
 		}
 		open(t, d, w)
-		cur := c.Emit(w.Ref, agui.NewTextMessageStart("m"))
+		cur := c.Emit(w.Ref, runevent.NewTextMessageStart("m"))
 		if cur.Gen != w.Ref.Lease.Gen || cur.Offset == 0 {
 			t.Fatalf("Emit after OpenStream = %+v", cur)
 		}
@@ -164,7 +164,7 @@ func TestCommitRoundFlushesStream(t *testing.T) {
 		w := write(t, d, "1")
 		open(t, d, w)
 		c := writes(d)
-		for _, ev := range []agui.Event{agui.NewTextMessageStart("m"), agui.NewTextMessageContent("m", "hi"), agui.NewTextMessageEnd("m")} {
+		for _, ev := range []runevent.Event{runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "hi"), runevent.NewTextMessageEnd("m")} {
 			w.StreamUpTo = c.Emit(w.Ref, ev)
 		}
 		h, err := c.CommitRound(ctx, w, assistant(w, "a1"))
@@ -259,7 +259,7 @@ func TestRetryPreservesSingleHeldEvent(t *testing.T) {
 			}
 			n := 0
 			for _, ch := range chunks(t, d, w) {
-				if strings.Contains(string(ch.Payload), agui.InboxDeliveredName) {
+				if strings.Contains(string(ch.Payload), runevent.InboxDeliveredName) {
 					n++
 				}
 			}
@@ -284,7 +284,7 @@ func TestRetryPreservesSingleHeldEvent(t *testing.T) {
 			}
 			n := 0
 			for _, ch := range chunks(t, d, w) {
-				if strings.Contains(string(ch.Payload), agui.AskUserQuestionName) {
+				if strings.Contains(string(ch.Payload), runevent.AskUserQuestionName) {
 					n++
 				}
 			}

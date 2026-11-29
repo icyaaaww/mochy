@@ -5,7 +5,7 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // propertyScript is a run with reasoning, arguments in several fragments,
@@ -14,18 +14,18 @@ import (
 // 2; gen 2 restarts round 2.
 func propertyScript(t *testing.T) *log {
 	return newLog(t).genStart(1, 0).openRound(1, "n0").
-		ev(agui.NewReasoningStart("m1"), agui.NewReasoningMessageStart("r1"),
-			agui.NewReasoningMessageContent("r1", "think "), agui.NewReasoningMessageContent("r1", "hard"),
-			agui.NewReasoningMessageEnd("r1"), agui.NewReasoningEnd("m1"),
-			agui.NewTextMessageStart("m1"), agui.NewTextMessageContent("m1", "calling"),
-			agui.NewToolCallStart("c1", "read", "m1"), agui.NewToolCallArgs("c1", `{"pa`), agui.NewToolCallArgs("c1", `th":"a"}`),
-			agui.NewToolCallStart("c2", "read", "m1"), agui.NewToolCallArgs("c2", `{"path":"b"}`),
-			agui.NewToolCallEnd("c1"), agui.NewToolCallEnd("c2"), agui.NewTextMessageEnd("m1"),
-			agui.NewToolCallResult("c2", "t2", "B"), agui.NewToolCallResult("c1", "t1", "A")).
+		ev(runevent.NewReasoningStart("m1"), runevent.NewReasoningMessageStart("r1"),
+			runevent.NewReasoningMessageContent("r1", "think "), runevent.NewReasoningMessageContent("r1", "hard"),
+			runevent.NewReasoningMessageEnd("r1"), runevent.NewReasoningEnd("m1"),
+			runevent.NewTextMessageStart("m1"), runevent.NewTextMessageContent("m1", "calling"),
+			runevent.NewToolCallStart("c1", "read", "m1"), runevent.NewToolCallArgs("c1", `{"pa`), runevent.NewToolCallArgs("c1", `th":"a"}`),
+			runevent.NewToolCallStart("c2", "read", "m1"), runevent.NewToolCallArgs("c2", `{"path":"b"}`),
+			runevent.NewToolCallEnd("c1"), runevent.NewToolCallEnd("c2"), runevent.NewTextMessageEnd("m1"),
+			runevent.NewToolCallResult("c2", "t2", "B"), runevent.NewToolCallResult("c1", "t1", "A")).
 		openRound(2, "t1").
-		ev(agui.NewTextMessageStart("m2"), agui.NewTextMessageContent("m2", "doomed")).
+		ev(runevent.NewTextMessageStart("m2"), runevent.NewTextMessageContent("m2", "doomed")).
 		genStart(2, 2).openRound(2, "t1").
-		ev(agui.NewTextMessageStart("m3"), agui.NewTextMessageContent("m3", "fine "), agui.NewTextMessageContent("m3", "answer")).
+		ev(runevent.NewTextMessageStart("m3"), runevent.NewTextMessageContent("m3", "fine "), runevent.NewTextMessageContent("m3", "answer")).
 		seal(completed)
 }
 
@@ -34,7 +34,7 @@ func propertyScript(t *testing.T) *log {
 func shown(fs []frame) []frame {
 	var out []frame
 	for _, f := range fs {
-		if !f.is(string(agui.RunStarted)) && !f.is(ReplayEndName) {
+		if !f.is(string(runevent.RunStarted)) && !f.is(ReplayEndName) {
 			out = append(out, f)
 		}
 	}

@@ -17,7 +17,6 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
-	"github.com/mochyai/mochy/internal/agui"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -26,6 +25,7 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -262,7 +262,7 @@ func contextStateHashesOf(t *testing.T, h *harness, exec kernel.ExecID) []string
 	h.mem.mu.Unlock()
 	var out []string
 	for _, c := range streamChunks(t, h.mem.d, exec, gen) {
-		if c.Event.Type != agui.Custom || c.Event.Name != app.ContextStateName {
+		if c.Event.Type != runevent.Custom || c.Event.Name != app.ContextStateName {
 			continue
 		}
 		var cs app.ContextState
@@ -501,8 +501,8 @@ func TestBoundaryEpochCreationAcrossStartStates(t *testing.T) {
 				t.Fatalf("seed OpenStream: %v", err)
 			}
 			app.NewWrites(h.mem.stores()).OpenRound(w.Ref, 1, "")
-			app.NewWrites(h.mem.stores()).Emit(w.Ref, agui.NewTextMessageStart("partial1"))
-			app.NewWrites(h.mem.stores()).Emit(w.Ref, agui.NewTextMessageContent("partial1", "halfway"))
+			app.NewWrites(h.mem.stores()).Emit(w.Ref, runevent.NewTextMessageStart("partial1"))
+			app.NewWrites(h.mem.stores()).Emit(w.Ref, runevent.NewTextMessageContent("partial1", "halfway"))
 			if err := app.NewWrites(h.mem.stores()).FlushStream(t.Context(), w); err != nil {
 				t.Fatalf("FlushStream: %v", err)
 			}

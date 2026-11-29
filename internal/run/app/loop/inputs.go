@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/mochyai/mochy/internal/agui"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -13,6 +12,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // pending reads the inbox items claimable at a round boundary; what
@@ -66,7 +66,7 @@ func (a *attempt) announceAdmitted(ctx context.Context) error {
 		}
 		entry := inboxapp.StreamEntryContinues(it, info.continues)
 		entry.ContentAt = info.at
-		ev, err := agui.NewCustom(agui.InboxDeliveredName, entry)
+		ev, err := runevent.NewCustom(runevent.InboxDeliveredName, entry)
 		if err != nil {
 			return err
 		}

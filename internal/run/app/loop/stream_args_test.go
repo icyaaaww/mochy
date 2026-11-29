@@ -9,8 +9,8 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
@@ -52,7 +52,7 @@ func TestStreamArgsFragmentsVerbatim(t *testing.T) {
 				h.mustDrive(app.Ended)
 				var got strings.Builder
 				for _, c := range h.mem.Chunks() {
-					if c.Event.Type == agui.ToolCallArgs {
+					if c.Event.Type == runevent.ToolCallArgs {
 						got.WriteString(c.Event.Delta)
 					}
 				}

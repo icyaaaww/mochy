@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // Old TestSubagentStatus and TestSubagentSyncResultStatusThroughRun (the
@@ -18,8 +18,8 @@ func TestSubagentStatus(t *testing.T) {
 	}{
 		{"completed", "", SubagentCompleted},
 		{"cancelled", "", SubagentCancelled},
-		{"failed", agui.FailureBudgetExhausted, SubagentMaxIterations},
-		{"failed", agui.FailureUnavailable, SubagentError},
+		{"failed", runevent.FailureBudgetExhausted, SubagentMaxIterations},
+		{"failed", runevent.FailureUnavailable, SubagentError},
 		{"timed_out", "", SubagentError},
 	} {
 		if got := SubagentStatus(c.status, c.failure); got != c.want {

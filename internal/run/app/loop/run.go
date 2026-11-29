@@ -10,8 +10,8 @@ import (
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // runAgent builds a fresh ChatModelAgent over plan's compiled CAS tool
@@ -114,7 +114,7 @@ func (a *attempt) Switched(f modelapp.Fallback) {
 }
 
 func (a *attempt) notice(name string, v any) {
-	ev, err := agui.NewCustom(name, v)
+	ev, err := runevent.NewCustom(name, v)
 	if err != nil {
 		a.d.log.Warn("notice not encodable; not sent", "name", name, "run", a.spec.Run, "err", err)
 		return

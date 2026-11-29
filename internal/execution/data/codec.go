@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -57,7 +57,7 @@ func decodeChunk(r store.Record) (domain.Chunk, error) {
 	c.Round = int(d.varint())
 	_ = d.varint()
 	c.Outcome.Status = domain.Status(d.string())
-	c.Outcome.FailureKind = agui.FailureKind(d.string())
+	c.Outcome.FailureKind = runevent.FailureKind(d.string())
 	c.Outcome.Reason = d.string()
 	if d.bad {
 		return domain.Chunk{}, fmt.Errorf("%w: chunk %d", errCodec, r.Seq)

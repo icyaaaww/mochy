@@ -7,13 +7,13 @@ import (
 	"fmt"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
-	"github.com/mochyai/mochy/internal/agui"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -87,7 +87,7 @@ func (c *Writes) OpenStream(ctx context.Context, w Write, round int, r Resume) (
 
 // Emit writes ev to the stream OpenStream opened. It never blocks or
 // fails: a rejected write returns the gen's zero cursor.
-func (c *Writes) Emit(ref domain.AttemptRef, ev agui.Event) kernel.Cursor {
+func (c *Writes) Emit(ref domain.AttemptRef, ev runevent.Event) kernel.Cursor {
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return kernel.Cursor{Gen: ref.Lease.Gen}

@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // log builds a stream chunk by chunk with consecutive seqs.
@@ -44,7 +44,7 @@ func (l *log) openRound(round int, after kernel.NodeID) *log {
 	return l.add(domain.Chunk{Kind: domain.ChunkRound, After: after})
 }
 
-func (l *log) ev(evs ...agui.Event) *log {
+func (l *log) ev(evs ...runevent.Event) *log {
 	for _, ev := range evs {
 		b, err := json.Marshal(ev)
 		if err != nil {
@@ -56,7 +56,7 @@ func (l *log) ev(evs ...agui.Event) *log {
 }
 
 func (l *log) custom(name string, v any) *log {
-	ev, err := agui.NewCustom(name, v)
+	ev, err := runevent.NewCustom(name, v)
 	if err != nil {
 		l.t.Fatal(err)
 	}

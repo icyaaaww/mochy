@@ -8,17 +8,17 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
 func customs(h *harness, name string) []json.RawMessage {
 	var out []json.RawMessage
 	for _, c := range h.mem.Chunks() {
-		if c.Event.Type == agui.Custom && c.Event.Name == name {
+		if c.Event.Type == runevent.Custom && c.Event.Name == name {
 			out = append(out, c.Event.Value)
 		}
 	}
@@ -28,7 +28,7 @@ func customs(h *harness, name string) []json.RawMessage {
 func texts(h *harness) string {
 	var b strings.Builder
 	for _, c := range h.mem.Chunks() {
-		if c.Event.Type == agui.TextMessageContent {
+		if c.Event.Type == runevent.TextMessageContent {
 			b.WriteString(c.Event.Delta)
 		}
 	}
@@ -87,7 +87,7 @@ func TestToolResultImageStoredOnNode(t *testing.T) {
 				if last.Role != schema.Tool || len(last.UserInputMultiContent) != 1 || *last.UserInputMultiContent[0].Image.URL != *img.URL {
 					t.Fatalf("next call saw %+v", last)
 				}
-				meta := customs(h, agui.ToolResultMetadataName)
+				meta := customs(h, runevent.ToolResultMetadataName)
 				var m struct {
 					Images []struct {
 						URL      string `json:"url"`

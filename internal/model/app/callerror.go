@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // CallError is a model call failure the model context gave up on: failover
@@ -15,7 +15,7 @@ import (
 // Stop, when set, is how the run stopped on its channels.
 type CallError struct {
 	Class     domain.FailureClass
-	Kind      agui.FailureKind
+	Kind      runevent.FailureKind
 	Status    int
 	MidStream bool
 	Stop      *CallStop
@@ -29,9 +29,9 @@ type CallError struct {
 func noChannel(err error) *CallError {
 	var nr *domain.NoReadyError
 	if errors.As(err, &nr) && hasBoundMachineUnavailable(nr.Hops) {
-		return &CallError{Kind: agui.FailureMachineUnavailable, Err: err}
+		return &CallError{Kind: runevent.FailureMachineUnavailable, Err: err}
 	}
-	return &CallError{Kind: agui.FailureNoModelChannel, Err: err}
+	return &CallError{Kind: runevent.FailureNoModelChannel, Err: err}
 }
 
 func hasBoundMachineUnavailable(hops []domain.Hop) bool {
@@ -49,9 +49,9 @@ func hasBoundMachineUnavailable(hops []domain.Hop) bool {
 func startError(err error) *CallError {
 	switch {
 	case errors.Is(err, domain.ErrUnknownChannel):
-		return &CallError{Kind: agui.FailureUnknownChannel, Err: err}
+		return &CallError{Kind: runevent.FailureUnknownChannel, Err: err}
 	case errors.Is(err, domain.ErrNoOtherChannel):
-		return &CallError{Kind: agui.FailureNoOtherChannel, Err: err}
+		return &CallError{Kind: runevent.FailureNoOtherChannel, Err: err}
 	}
 	return &CallError{Class: domain.FailUnavailable, Err: err}
 }
@@ -71,28 +71,28 @@ func (e *CallError) Unwrap() error { return e.Err }
 // Retryable is false: the call already retried and switched channels.
 func (e *CallError) Retryable() bool { return false }
 
-func (e *CallError) FailureKind() agui.FailureKind {
+func (e *CallError) FailureKind() runevent.FailureKind {
 	if e.Kind != "" {
 		return e.Kind
 	}
 	switch e.Class {
 	case domain.FailAuth:
-		return agui.FailureAuth
+		return runevent.FailureAuth
 	case domain.FailRateLimited:
-		return agui.FailureRateLimited
+		return runevent.FailureRateLimited
 	case domain.FailQuota:
-		return agui.FailureQuota
+		return runevent.FailureQuota
 	case domain.FailUnavailable:
-		return agui.FailureUnavailable
+		return runevent.FailureUnavailable
 	case domain.FailBadRequest:
-		return agui.FailureBadRequest
+		return runevent.FailureBadRequest
 	case domain.FailContextOverflow:
-		return agui.FailureContextOverflow
+		return runevent.FailureContextOverflow
 	case domain.FailContentFiltered:
-		return agui.FailureContentFiltered
+		return runevent.FailureContentFiltered
 	case domain.FailInterrupted:
-		return agui.FailureInterrupted
+		return runevent.FailureInterrupted
 	default:
-		return agui.FailureInternal
+		return runevent.FailureInternal
 	}
 }

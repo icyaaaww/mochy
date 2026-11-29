@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -63,7 +63,7 @@ func (e emitter) Output(_ kernel.ExecID, data []byte) error {
 }
 
 func (e emitter) custom(name string, v any) error {
-	ev, err := agui.NewCustom(name, v)
+	ev, err := runevent.NewCustom(name, v)
 	if err != nil {
 		return errors.Join(ErrBadProgress, err)
 	}

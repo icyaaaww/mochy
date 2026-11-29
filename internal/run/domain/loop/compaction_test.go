@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func pathOf(roles ...wire.Role) []PlanNode {
@@ -91,12 +91,12 @@ func TestNextStepOverflow(t *testing.T) {
 		t.Fatalf("step %+v", s)
 	}
 	s = NextStep(v, StepInput{Overflow: &Overflow{Cause: "x", Keep: -1, Compacted: true}})
-	if s.Kind != StepFinish || s.Outcome.Kind != OutcomeFailed || s.Outcome.Failure != agui.FailureContextOverflow ||
+	if s.Kind != StepFinish || s.Outcome.Kind != OutcomeFailed || s.Outcome.Failure != runevent.FailureContextOverflow ||
 		s.Outcome.Reason != TextStillOverflowing+"x" || s.Outcome.Anchor != "u" {
 		t.Fatalf("step %+v", s)
 	}
 	s = NextStep(v, StepInput{Overflow: &Overflow{Cause: "x", Keep: -1}})
-	if s.Outcome.Failure != agui.FailureContextOverflow ||
+	if s.Outcome.Failure != runevent.FailureContextOverflow ||
 		s.Outcome.Reason != "compact context: invalid compaction boundary: no completed request to summarize" {
 		t.Fatalf("nothing to compact: %+v", s.Outcome)
 	}

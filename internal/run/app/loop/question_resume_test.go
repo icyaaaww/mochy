@@ -8,12 +8,12 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 )
@@ -29,8 +29,8 @@ func TestConcludedQuestionResumesOnce(t *testing.T) {
 			o      inboxdomain.Outcome
 			status string
 		}{
-			{"timed out", inboxdomain.TimedOut(), agui.QuestionTimedOut},
-			{"superseded", inboxdomain.Superseded(""), agui.QuestionSuperseded},
+			{"timed out", inboxdomain.TimedOut(), runevent.QuestionTimedOut},
+			{"superseded", inboxdomain.Superseded(""), runevent.QuestionSuperseded},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				h := newHarness(t, turn{calls: []schema.ToolCall{call("q", "ask", `{"q":"color?"}`)}, stop: "tool_calls"})
@@ -48,10 +48,10 @@ func TestConcludedQuestionResumesOnce(t *testing.T) {
 				terminal, results := 0, 0
 				for _, ch := range h.mem.Chunks() {
 					switch {
-					case ch.Event.Type == agui.ToolCallResult:
+					case ch.Event.Type == runevent.ToolCallResult:
 						results++
-					case ch.Event.Name == agui.AskUserQuestionName && string(ch.Event.Value) != "" &&
-						!strings.Contains(string(ch.Event.Value), `"`+agui.QuestionPending+`"`):
+					case ch.Event.Name == runevent.AskUserQuestionName && string(ch.Event.Value) != "" &&
+						!strings.Contains(string(ch.Event.Value), `"`+runevent.QuestionPending+`"`):
 						terminal++
 						if !strings.Contains(string(ch.Event.Value), `"`+c.status+`"`) {
 							t.Fatalf("terminal event %s, want %s", ch.Event.Value, c.status)

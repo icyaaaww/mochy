@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // wrapped checks the model sees a task notice as untrusted data: the
@@ -66,7 +66,7 @@ func failChild(t *testing.T, d fx, child rundomain.Record) {
 	in := claim(t, d, child.ID, time.Minute)
 	w := runWrite(t, d, child.ID, in.Lease)
 	open(t, d, w)
-	p := endPlan(t, d, child.ID, in.Lease, rundomain.Failed(agui.FailureUnavailable))
+	p := endPlan(t, d, child.ID, in.Lease, rundomain.Failed(runevent.FailureUnavailable))
 	if err := d.Stores.EndRun(ctx, p); err != nil {
 		t.Fatal(err)
 	}

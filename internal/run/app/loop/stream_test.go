@@ -7,9 +7,9 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -40,7 +40,7 @@ func events(h *harness) []string {
 	return out
 }
 
-func idsOf(h *harness, types ...agui.EventType) []string {
+func idsOf(h *harness, types ...runevent.EventType) []string {
 	var out []string
 	for _, c := range h.mem.Chunks() {
 		if slices.Contains(types, c.Event.Type) {
@@ -60,10 +60,10 @@ func TestStreamCallIDIsTheCommittedID(t *testing.T) {
 			turn{text: "done", stop: "stop"})
 		h.tool("read", idem, reply("file"))
 		h.mustDrive(app.Ended)
-		if got := idsOf(h, agui.ToolCallStart); !slices.Equal(got, []string{"toolu_1"}) {
+		if got := idsOf(h, runevent.ToolCallStart); !slices.Equal(got, []string{"toolu_1"}) {
 			t.Fatalf("TOOL_CALL_START ids %v", got)
 		}
-		got := idsOf(h, agui.ToolCallArgs, agui.ToolCallEnd, agui.ToolCallResult)
+		got := idsOf(h, runevent.ToolCallArgs, runevent.ToolCallEnd, runevent.ToolCallResult)
 		if !slices.Equal(got, []string{"toolu_1", "toolu_1", "toolu_1", "toolu_1"}) {
 			t.Fatalf("ARGS/END/RESULT ids %v", got)
 		}
@@ -86,15 +86,15 @@ func TestStreamDerivedCallIDs(t *testing.T) {
 		h.mustDrive(app.Ended)
 		node := h.mem.Nodes()[1].ID
 		d := func(i int) string { return domain.DerivedID(domain.CallKey{Node: node, Ordinal: i}) }
-		if got := idsOf(h, agui.ToolCallStart); !slices.Equal(got, []string{d(0), d(1), d(2)}) {
+		if got := idsOf(h, runevent.ToolCallStart); !slices.Equal(got, []string{d(0), d(1), d(2)}) {
 			t.Fatalf("TOOL_CALL_START ids %v", got)
 		}
 		var committed []string
 		for _, c := range h.mem.Nodes()[1].Msg.ToolCalls {
 			committed = append(committed, c.ID)
 		}
-		if !slices.Equal(committed, []string{d(0), d(1), d(2)}) || len(idsOf(h, agui.ToolCallResult)) != 0 {
-			t.Fatalf("committed ids %v, results %v", committed, idsOf(h, agui.ToolCallResult))
+		if !slices.Equal(committed, []string{d(0), d(1), d(2)}) || len(idsOf(h, runevent.ToolCallResult)) != 0 {
+			t.Fatalf("committed ids %v, results %v", committed, idsOf(h, runevent.ToolCallResult))
 		}
 	})
 }
@@ -143,7 +143,7 @@ func TestStreamReasoningClosesFirst(t *testing.T) {
 			t.Fatalf("events\n%v\nwant\n%v", got, want)
 		}
 		for _, c := range h.mem.Chunks() {
-			if c.Event.Type == agui.ReasoningMessageStart && c.Event.Role != "reasoning" {
+			if c.Event.Type == runevent.ReasoningMessageStart && c.Event.Role != "reasoning" {
 				t.Fatalf("reasoning role %q", c.Event.Role)
 			}
 		}

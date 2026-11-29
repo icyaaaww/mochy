@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -17,6 +16,7 @@ import (
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // askedQuestion is a run claimed on d that asked one structured question,
@@ -173,7 +173,7 @@ func TestSendNowSupersedesQuestionOnce(t *testing.T) {
 			t.Fatalf("answer after supersede: %v", err)
 		}
 		s, _, err := resume(t, d, w, r)
-		if err != nil || s.Kind != loopdomain.SettleCancelled || !strings.Contains(string(s.Status), agui.QuestionSuperseded) {
+		if err != nil || s.Kind != loopdomain.SettleCancelled || !strings.Contains(string(s.Status), runevent.QuestionSuperseded) {
 			t.Fatalf("settlement %+v %s, %v", s, s.Status, err)
 		}
 		deliveredOnce(t, d, w, r, q, w.Expected)
@@ -206,7 +206,7 @@ func TestRunEndInterruptsQuestionOnce(t *testing.T) {
 		deliveredOnce(t, d, w, rs[1], q, w.Expected)
 		n := 0
 		for _, e := range askEvents(t, chunks(t, d, w)) {
-			if e.Status == agui.QuestionCancelled {
+			if e.Status == runevent.QuestionCancelled {
 				n++
 			}
 		}

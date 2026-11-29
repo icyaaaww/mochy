@@ -8,11 +8,11 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	runapp "github.com/mochyai/mochy/internal/run/app"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
@@ -241,7 +241,7 @@ func (p *progress) follow(ctx context.Context, call string, f *childFollow) {
 }
 
 func (p *progress) show(call string, round int) bool {
-	ev, err := agui.NewCustom(toolProgressName, roundProgress{ToolCallID: call, Round: round})
+	ev, err := runevent.NewCustom(toolProgressName, roundProgress{ToolCallID: call, Round: round})
 	if err != nil {
 		p.fail("tool_progress", err)
 		return false
@@ -253,8 +253,8 @@ func transferProgress(c execdomain.Chunk) (tool.Progress, bool) {
 	if c.Kind != execdomain.ChunkData {
 		return tool.Progress{}, false
 	}
-	var ev agui.Event
-	if json.Unmarshal(c.Payload, &ev) != nil || ev.Type != agui.Custom || ev.Name != toolProgressName {
+	var ev runevent.Event
+	if json.Unmarshal(c.Payload, &ev) != nil || ev.Type != runevent.Custom || ev.Name != toolProgressName {
 		return tool.Progress{}, false
 	}
 	var v tool.Progress
@@ -265,7 +265,7 @@ func transferProgress(c execdomain.Chunk) (tool.Progress, bool) {
 }
 
 func (p *progress) showTransfer(call string, v tool.Progress) bool {
-	ev, err := agui.NewCustom(toolProgressName, roundProgress{
+	ev, err := runevent.NewCustom(toolProgressName, roundProgress{
 		ToolCallID: call, Done: v.Done, Total: v.Total, Bytes: v.Bytes, TotalBytes: v.TotalBytes,
 	})
 	if err != nil {

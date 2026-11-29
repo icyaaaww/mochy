@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // A model image shows as the old image_content {messageId, mime_type,
@@ -23,7 +23,7 @@ func TestImagesSigned(t *testing.T) {
 	l := newLog(t).genStart(1, 0).openRound(1, "").
 		custom(imageContentName, img("k/a")).
 		custom(imageContentName, img("k/bad")).
-		custom(agui.ToolResultMetadataName, meta).
+		custom(runevent.ToolResultMetadataName, meta).
 		seal(completed)
 	s := started
 	s.Sign = func(_ context.Context, key string) (string, error) {

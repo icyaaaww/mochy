@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	activitydata "github.com/mochyai/mochy/internal/activity/data"
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	executiondata "github.com/mochyai/mochy/internal/execution/data"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/sqlite"
 	"github.com/mochyai/mochy/internal/store/storetest"
@@ -25,7 +25,7 @@ import (
 // streamed is an attempt whose stream OpenStream opened on one root
 // execution of a fresh SQLite store, so its events go through the real
 // writes. events reads what a follower sees live now.
-func streamed(t *testing.T, clock kernel.Clock) (a *attempt, events func() []agui.Event) {
+func streamed(t *testing.T, clock kernel.Clock) (a *attempt, events func() []runevent.Event) {
 	t.Helper()
 	migs := []store.Migrations{workdata.Migrations(), executiondata.Migrations(), activitydata.Migrations()}
 	db, err := sqlite.Open(t.Context(), matrix.Storage(t, store.EngineSQLite, migs), migs)
@@ -67,14 +67,14 @@ func streamed(t *testing.T, clock kernel.Clock) (a *attempt, events func() []agu
 		t.Fatal(err)
 	}
 	a = &attempt{d: d, ref: ref.Ref, round: domain.Open("n1")}
-	events = func() []agui.Event {
+	events = func() []runevent.Event {
 		cs := exec.Hub().After(root, kernel.Cursor{})
-		var out []agui.Event
+		var out []runevent.Event
 		for _, c := range cs {
 			if c.Kind != execdomain.ChunkData {
 				continue
 			}
-			var ev agui.Event
+			var ev runevent.Event
 			if err := json.Unmarshal(c.Payload, &ev); err != nil {
 				t.Fatal(err)
 			}

@@ -3,9 +3,9 @@ package sse
 import (
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func TestParseAndFormatCursor(t *testing.T) {
@@ -106,28 +106,28 @@ func TestResumeRound(t *testing.T) {
 
 func TestTerminalEvents(t *testing.T) {
 	comp := Terminal(execdomain.Outcome{Status: execdomain.Completed}, "t1", "r1")
-	if comp.Type != agui.RunFinished || comp.ThreadID != "t1" || comp.RunID != "r1" {
+	if comp.Type != runevent.RunFinished || comp.ThreadID != "t1" || comp.RunID != "r1" {
 		t.Fatalf("completed = %+v", comp)
 	}
 
 	// Cancelled MUST emit RUN_ERROR(cancelled), never RUN_FINISHED.
 	canc := Terminal(execdomain.Outcome{Status: execdomain.Cancelled, Reason: "user_stop"}, "t1", "r1")
-	if canc.Type != agui.RunError || canc.Code != CodeCancelled || canc.Message != cancelledText {
+	if canc.Type != runevent.RunError || canc.Code != CodeCancelled || canc.Message != cancelledText {
 		t.Fatalf("cancelled = %+v, want RUN_ERROR(cancelled)", canc)
 	}
 
 	intr := Terminal(execdomain.Outcome{Status: execdomain.Interrupted, Reason: "lost"}, "t1", "r1")
-	if intr.Type != agui.RunError || intr.Code != agui.FailureInterrupted || intr.Message != "lost" {
+	if intr.Type != runevent.RunError || intr.Code != runevent.FailureInterrupted || intr.Message != "lost" {
 		t.Fatalf("interrupted = %+v", intr)
 	}
 
-	fail := Terminal(execdomain.Outcome{Status: execdomain.Failed, FailureKind: agui.FailureRateLimited, Reason: "429"}, "t1", "r1")
-	if fail.Type != agui.RunError || fail.Code != agui.FailureRateLimited || fail.Message != "429" {
+	fail := Terminal(execdomain.Outcome{Status: execdomain.Failed, FailureKind: runevent.FailureRateLimited, Reason: "429"}, "t1", "r1")
+	if fail.Type != runevent.RunError || fail.Code != runevent.FailureRateLimited || fail.Message != "429" {
 		t.Fatalf("failed = %+v", fail)
 	}
 
 	defFail := Terminal(execdomain.Outcome{Status: execdomain.Failed, Reason: "oops"}, "t1", "r1")
-	if defFail.Type != agui.RunError || defFail.Code != agui.FailureInternal || defFail.Message != "oops" {
+	if defFail.Type != runevent.RunError || defFail.Code != runevent.FailureInternal || defFail.Message != "oops" {
 		t.Fatalf("default failed = %+v", defFail)
 	}
 }

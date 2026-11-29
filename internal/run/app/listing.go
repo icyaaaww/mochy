@@ -6,12 +6,12 @@ import (
 	"time"
 
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // startedFact is r's start in activity's terms (D-act-11). ClientRun is
@@ -35,7 +35,7 @@ func listOutcome(o execdomain.Outcome) actdomain.RunOutcome {
 		return actdomain.OutcomeCompleted
 	case o.Status == execdomain.Cancelled:
 		return actdomain.OutcomeCancelled
-	case o.FailureKind == agui.FailureInterrupted:
+	case o.FailureKind == runevent.FailureInterrupted:
 		return actdomain.OutcomeInterrupted
 	}
 	return actdomain.OutcomeFailed

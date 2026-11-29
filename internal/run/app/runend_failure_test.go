@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
-func failed(kind agui.FailureKind, reason string) execdomain.Outcome {
+func failed(kind runevent.FailureKind, reason string) execdomain.Outcome {
 	o := rundomain.Failed(kind)
 	o.Reason = reason
 	return o
@@ -29,19 +29,19 @@ func TestRunEndPersistsFailure(t *testing.T) {
 	tests := []struct {
 		name         string
 		outcome      execdomain.Outcome
-		kind         agui.FailureKind
+		kind         runevent.FailureKind
 		text, finish string
 	}{
-		{"upstream", failed(agui.FailureUnavailable, "503 overloaded"), agui.FailureUnavailable, "503 overloaded", ""},
-		{"truncated", failed(agui.FailureOutputTruncated, "输出达到上限被截断"),
-			agui.FailureOutputTruncated, "输出达到上限被截断", "length"},
-		{"internal", failed(agui.FailureInternal, "服务端内部错误：dial tcp 10.0.0.1:5432: connection refused"),
-			agui.FailureInternal, "服务端内部错误：dial tcp 10.0.0.1:5432: connection refused", ""},
-		{"no channel", failed(agui.FailureNoModelChannel, "没有可用的模型渠道，请先在设置中添加"),
-			agui.FailureNoModelChannel, "没有可用的模型渠道，请先在设置中添加", ""},
-		{"subagent capacity without text", rundomain.Failed(agui.FailureSubagentCapacity), agui.FailureSubagentCapacity,
+		{"upstream", failed(runevent.FailureUnavailable, "503 overloaded"), runevent.FailureUnavailable, "503 overloaded", ""},
+		{"truncated", failed(runevent.FailureOutputTruncated, "输出达到上限被截断"),
+			runevent.FailureOutputTruncated, "输出达到上限被截断", "length"},
+		{"internal", failed(runevent.FailureInternal, "服务端内部错误：dial tcp 10.0.0.1:5432: connection refused"),
+			runevent.FailureInternal, "服务端内部错误：dial tcp 10.0.0.1:5432: connection refused", ""},
+		{"no channel", failed(runevent.FailureNoModelChannel, "没有可用的模型渠道，请先在设置中添加"),
+			runevent.FailureNoModelChannel, "没有可用的模型渠道，请先在设置中添加", ""},
+		{"subagent capacity without text", rundomain.Failed(runevent.FailureSubagentCapacity), runevent.FailureSubagentCapacity,
 			"too many sub-agents running in this conversation tree; wait for some to finish or do the task yourself", ""},
-		{"given up without text", rundomain.Failed(agui.FailureInternal), agui.FailureInternal, "服务端内部错误", ""},
+		{"given up without text", rundomain.Failed(runevent.FailureInternal), runevent.FailureInternal, "服务端内部错误", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -70,8 +70,8 @@ func TestRunEndPersistsFailure(t *testing.T) {
 				if seal != want {
 					t.Fatalf("seal outcome %+v, want %+v", seal, want)
 				}
-				live, _ := json.Marshal(agui.NewRunError(want.FailureKind, want.Reason))
-				stored, _ := json.Marshal(agui.NewRunError(seal.FailureKind, seal.Reason))
+				live, _ := json.Marshal(runevent.NewRunError(want.FailureKind, want.Reason))
+				stored, _ := json.Marshal(runevent.NewRunError(seal.FailureKind, seal.Reason))
 				if string(live) != string(stored) {
 					t.Fatalf("RUN_ERROR live %s, stored %s", live, stored)
 				}

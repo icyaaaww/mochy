@@ -10,13 +10,13 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -153,7 +153,7 @@ func (a *attempt) write() Write {
 }
 
 // emit shows ev on the attempt's stream. Caller holds mu.
-func (a *attempt) emit(ev ...agui.Event) {
+func (a *attempt) emit(ev ...runevent.Event) {
 	for _, e := range ev {
 		if substantive(e) {
 			e.ContentAt = a.d.clock.Now().UnixMilli()
@@ -171,7 +171,7 @@ func (a *attempt) emitContextState(instructionsHash string) {
 	if instructionsHash == "" {
 		return
 	}
-	ev, err := agui.NewCustom(ContextStateName, ContextState{InstructionsHash: instructionsHash})
+	ev, err := runevent.NewCustom(ContextStateName, ContextState{InstructionsHash: instructionsHash})
 	if err != nil {
 		a.d.log.Warn("context_state not encodable; not sent", "run", a.spec.Run, "err", err)
 		return

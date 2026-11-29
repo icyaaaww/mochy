@@ -210,7 +210,7 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 
 1. **分层**（`rules_test.go` 的 `rule1`）：跨上下文的 import 只能指向层号更低的上下文，而且只能 import 它的 `app` 或 `domain`；层号 0 的包对外都开放；它自己出了本目录只能 import 层号 0 的包。同一个上下文里，`app`、`domain` 不能 import 自己的 data 层或入口包，`domain` 也不能 import 自己的 `app`。`store/query` 只给 data 层用。`host` 和 `cmd` 合起来算组合根，可以 import 任何包。层号表在 `testkit/layers/layers.go`。
 2. **上下文之间不成环**（`closure_test.go` 的 `unitCycles`）。Go 本身只禁止包之间成环，这一条把范围扩大到上下文。
-3. **domain 纯净**（`rule2`）：`domain` 包，以及 `kernel`、`agui`、`rec`、`tool`、`msg/wire` 这几个纯 Go 包，不管直接还是间接，都不能碰到 eino 或任何第三方包。
+3. **domain 纯净**（`rule2`）：`domain` 包，以及 `kernel`、`runevent`、`rec`、`tool`、`msg/wire` 这几个纯 Go 包，不管直接还是间接，都不能碰到 eino 或任何第三方包。
 4. **第三方白名单**（`rule3`）：eino 只能出现在 `einoPkgs` 列出的包里（模块根、`msg`、`toolrt`、`model/app`、`model/data/protocol`、`run/app/loop`、`tools/app`、`inbox/tool`、`agent/skilltool`、`memory/tool`、`memory/data/llm`、`run/delegatetool`）。pgx 只在 `store/pg` 和 `store/storetest/matrix`，modernc sqlite 只在 `store/sqlite`，yaml 只在 `cmd/server` 和 `agent/app`（Skill front matter），webp 只在 `tools/app`，go-redis 只在 `store/hintbus/redisbus`，miniredis 只在它、`cmd/server` 和 e2e 的测试里。测试里不许用断言库和 mock 库。
 5. **形态提供方只能由 `cmd` 挑**（`rule4`）：`store/pg`、`store/sqlite`、`store/hintbus/redisbus`、`blob/s3`、`identity/local`、`identity/builtin`、`identity/oidc`、`execenv/docker`。`cmd/desktop` 不许链接 `store/pg`、`store/hintbus/redisbus`、`blob/s3`、`identity/oidc`、`execenv/docker`，也不许链接 pgx、go-redis 和 AWS SDK（`aws-sdk-go-v2`，只有 S3 提供方用它）。`cmd/server` 链接 Redis bus 和 go-redis，只在配了 `--hint-bus-url` 时用（D-redis-1）。
 6. **测试专用包只给测试用**（`rule5`）：契约套件、替身、`testkit/`、`e2e`、`archtest`。
@@ -227,6 +227,7 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 16. **时钟和入口规则**（`TestClockLayering`）：worker、httpapi、sse、compat、机器传输等入口也查时钟调用；app 的 `context.WithTimeout` 纳入检查，存量由 `clockDebt` 只减不增。
 17. **纯规则不碰进程环境**（`TestHardBans`）：domain/app 不读环境变量，domain 不打日志，app 不在 `backgroundRoots` 之外自建根 context。
 18. **模型规则**（`TestModelRules`）：默认 HTTP transport 只克隆、不替换；模型层不叠加 eino 重试；渠道名称仅出现在配置预设和它的读取器里（生产代码里不按渠道名分支；`TestTestNamesNameNoChannel` 对测试函数名同样不许带渠道名，预设表和读取器自己的测试文件除外）。格式名称不算渠道名称。
+19. **独立的协议实现只用标准库**（`rules_test.go` 的 `rule6`）：`standalone` 名单里的包（今天只有 `agui`）连同它们的测试，只能 import 标准库和自己目录下的包，`kernel` 也不行。它们实现的是公开规范，给任何程序用，原样搬出本模块就能单独发布。
 
 14、15 和第 10 条用 `types.Implements` 判，参数和返回值类型都要对上，未导出的类型也算，值和指针的方法集都看；测试专用包不算。这三条是硬禁止，没有例外名单：任何一处违规都失败。
 
@@ -467,7 +468,7 @@ scripts/guard/ratchet.sh --baseline process_refs  # 打印某条规则的当前�
 今天三条，规则命令本身失败（工具下载不了、包加载报错）也算这条规则失败：
 
 - `process_refs`：注释里引用内部过程编号（`M12`、`MP-3`、`D-run-17`、`R3b`、`row 4`、`wave 2`）。读代码的人查不到这些编号，做完这件事之后它们也不再有意义；理由直接写进注释。定基线时有 304 个文件。
-- `deadcode`：没有一个二进制到得了的函数。`go run golang.org/x/tools/cmd/deadcode@v0.52.0 ./...`（钉版本、用当前工具链现编，和 staticcheck 一样），根是模块里所有 `main` 包，所以一个没有二进制 import 的包整包都算。测试支撑包（目录名以 `test`、`fake`、`testkit` 结尾）本来就只给测试用，不算。定基线时（a8006e5）103 个文件 337 个函数；`internal/kernel/logicalclock` 只给测试用、名字不合上面的约定，照算。
+- `deadcode`：没有一个二进制到得了的函数。`go run golang.org/x/tools/cmd/deadcode@v0.52.0 ./...`（钉版本、用当前工具链现编，和 staticcheck 一样），根是模块里所有 `main` 包，所以一个没有二进制 import 的包整包都算。测试支撑包（目录名以 `test`、`fake`、`testkit` 结尾）本来就只给测试用，不算。`internal/agui` 也不算：它是独立的协议实现（2.4 节第 19 条），API 就是整份 AG-UI schema，二进制只用到其中一部分，全部由它自己的 fixture 测试覆盖。定基线时（a8006e5）103 个文件 337 个函数；`internal/kernel/logicalclock` 只给测试用、名字不合上面的约定，照算。
 - `single_impl`：只有一个具名类型实现的接口。计数器是嵌套模块 `scripts/guard/singleimpl`（它要 `golang.org/x/tools`，本模块不依赖它）：带测试加载全部包，接口要声明在非测试文件里、有方法、不是类型约束；实现者是模块里任何地方（测试文件也算）声明的非接口具名类型，值或指针的方法集含全部方法且签名相同，泛型类型不算。出站端口的测试替身算第二个实现：有替身的端口是在被测试用，不算空转的间接层；`httpapi/` 和 `host/compat/` 的入口接口只数生产实现，不能靠替换整个用例绕过规则。定基线时 22 个文件 36 个接口；2026-11-11 `host/compat/` 纳入同一规则，该范围内已有的接口另行登记，只许减少。`singleimpl` 自己的测试（`TestFixture`）用 `testdata/fixture` 里埋好的各种情况钉住判法，跑在 `make verify-test` 里。
 
 跨上下文的 data 实现不在这里数，由 archtest 的 `TestNoDataOnlyPorts` 按接口逐条登记（2.4 节）。

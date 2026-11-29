@@ -9,9 +9,9 @@ import (
 
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 
-	"github.com/mochyai/mochy/internal/agui"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // nodeRunError stands in for eino's compose node error: its text carries a
@@ -26,16 +26,16 @@ func (e nodeRunError) Unwrap() error { return e.err }
 // callError is shaped like model/app CallError: a model failure whose
 // text adds the model context's own prefix to Err.
 type callError struct {
-	kind agui.FailureKind
+	kind runevent.FailureKind
 	err  error
 }
 
 func (e callError) Error() string {
 	return "model call failed (" + string(e.kind) + ", status 503): " + e.err.Error()
 }
-func (e callError) Unwrap() error                 { return e.err }
-func (e callError) FailureKind() agui.FailureKind { return e.kind }
-func (e callError) Retryable() bool               { return false }
+func (e callError) Unwrap() error                     { return e.err }
+func (e callError) FailureKind() runevent.FailureKind { return e.kind }
+func (e callError) Retryable() bool                   { return false }
 
 // Ports of the old run_error_text_test cases (03-business-tests-chat rows
 // 8, 45, 62): the run's failure text is the cause without the layers the
@@ -43,20 +43,20 @@ func (e callError) Retryable() bool               { return false }
 func TestFailureReason(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-		overloaded := callError{agui.FailureUnavailable, nodeRunError{errors.New("503 overloaded")}}
+		overloaded := callError{runevent.FailureUnavailable, nodeRunError{errors.New("503 overloaded")}}
 		tests := []struct {
 			name string
 			err  error
-			kind agui.FailureKind
+			kind runevent.FailureKind
 			want string
 		}{
-			{"node error in a call error", overloaded, agui.FailureUnavailable, "503 overloaded"},
-			{"call error in a node error", nodeRunError{callError{agui.FailureRateLimited, errors.New("429 slow down")}},
-				agui.FailureRateLimited, "429 slow down"},
+			{"node error in a call error", overloaded, runevent.FailureUnavailable, "503 overloaded"},
+			{"call error in a node error", nodeRunError{callError{runevent.FailureRateLimited, errors.New("429 slow down")}},
+				runevent.FailureRateLimited, "429 slow down"},
 			{"fixed kind behind a plain wrap", fmt.Errorf("model request: %w: private upstream details",
-				modelFailure{kind: agui.FailureMachineDisconnected}), agui.FailureMachineDisconnected, "电脑连接中断"},
-			{"internal", callError{agui.FailureInternal, errors.New("dial tcp 10.0.0.1:5432: connection refused")},
-				agui.FailureInternal, "服务端内部错误：dial tcp 10.0.0.1:5432: connection refused"},
+				modelFailure{kind: runevent.FailureMachineDisconnected}), runevent.FailureMachineDisconnected, "电脑连接中断"},
+			{"internal", callError{runevent.FailureInternal, errors.New("dial tcp 10.0.0.1:5432: connection refused")},
+				runevent.FailureInternal, "服务端内部错误：dial tcp 10.0.0.1:5432: connection refused"},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -85,7 +85,7 @@ func TestBindFailureReason(t *testing.T) {
 				h := newHarness(t)
 				h.ports = func(p *app.Ports) {
 					p.Models = bindFunc(func() error {
-						var err error = callError{agui.FailureNoModelChannel, errors.New("model: model has no bound channel")}
+						var err error = callError{runevent.FailureNoModelChannel, errors.New("model: model has no bound channel")}
 						if wrapped {
 							err = fmt.Errorf("bind model: %w", err)
 						}
@@ -93,7 +93,7 @@ func TestBindFailureReason(t *testing.T) {
 					})
 				}
 				o := h.mustDrive(app.Ended).Outcome
-				if o.Failure != agui.FailureNoModelChannel || o.Reason != domain.TextNoModelChannel {
+				if o.Failure != runevent.FailureNoModelChannel || o.Reason != domain.TextNoModelChannel {
 					t.Fatalf("outcome = %+v", o)
 				}
 			})

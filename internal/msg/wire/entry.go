@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -151,12 +151,12 @@ type Segment struct {
 // text shown for it, FinishReason the model's when it ended the run, and
 // Stop how the run stopped on its channels, when it did.
 type Failure struct {
-	Run          kernel.RunID     `json:"run"`
-	OnNode       kernel.NodeID    `json:"on_node,omitempty"`
-	Kind         agui.FailureKind `json:"kind"`
-	Message      string           `json:"message,omitempty"`
-	FinishReason string           `json:"finish_reason,omitempty"`
-	Stop         *RunStop         `json:"stop,omitempty"`
+	Run          kernel.RunID         `json:"run"`
+	OnNode       kernel.NodeID        `json:"on_node,omitempty"`
+	Kind         runevent.FailureKind `json:"kind"`
+	Message      string               `json:"message,omitempty"`
+	FinishReason string               `json:"finish_reason,omitempty"`
+	Stop         *RunStop             `json:"stop,omitempty"`
 }
 
 // RunStop is the channel stop a failed run ended with.

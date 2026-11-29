@@ -9,8 +9,8 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/layers"
 )
 
-// The five rules of arch-round2 3.2 and the host/wire rule. Each returns
-// one line per violation.
+// The five rules of arch-round2 3.2, the standalone rule and the host/wire
+// rule. Each returns one line per violation.
 
 // formProviders are the providers chosen per deployment form: only cmd
 // picks them (rule 4).
@@ -113,7 +113,7 @@ func rule2(m *module) []string {
 
 // pureLanguage are the L0 packages written in plain Go.
 func pureLanguage(p string) bool {
-	return slices.Contains([]string{"kernel", "agui", "tool", "msg/wire"}, p)
+	return slices.Contains([]string{"kernel", "runevent", "tool", "msg/wire"}, p)
 }
 
 // einoPkgs are the packages that import eino in production code (rule 3):
@@ -297,6 +297,31 @@ func ruleLayers(m *module) []string {
 	return out
 }
 
+// standalone are packages that implement a public protocol for any
+// program: they and their tests import only the standard library and
+// their own directory, so they can leave the module as they are.
+var standalone = []string{"agui"}
+
+// rule6: a standalone package imports nothing beyond the standard library
+// and its own directory.
+func rule6(m *module) []string {
+	var out []string
+	for p, pk := range m.pkgs {
+		root := top(p)
+		if !slices.Contains(standalone, root) {
+			continue
+		}
+		for _, imps := range []map[imp]bool{pk.prod, pk.test} {
+			for im := range imps {
+				if im.internal && !hasPrefixPath(im.path, root) || !im.internal && !isStdlib(im.path) {
+					out = append(out, fmt.Sprintf("rule 6: %s imports %s; it is standalone", p, show(im.path)))
+				}
+			}
+		}
+	}
+	return out
+}
+
 // check is every rule's violations, sorted.
 func check(m *module) []string {
 	out := append(rule1(m), unitCycles(m)...)
@@ -305,6 +330,7 @@ func check(m *module) []string {
 	out = append(out, rule3(m)...)
 	out = append(out, rule4(m)...)
 	out = append(out, rule5(m)...)
+	out = append(out, rule6(m)...)
 	sort.Strings(out)
 	return out
 }

@@ -9,10 +9,10 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -129,7 +129,7 @@ type Outcome struct {
 	Read    *tool.ProcessRead
 	// Events are custom stream events the run shows right before the
 	// call's result, not kept in history.
-	Events []agui.Event
+	Events []runevent.Event
 	// Release, set on a Resumable's final result, frees what its world
 	// keeps of the call's process (its output and start record). The
 	// caller calls it once the result is durable, or once the call can no

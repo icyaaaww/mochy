@@ -3,7 +3,7 @@ package stream
 import (
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // Ports TestAGUIStreamEncoder_MessageUsageEvent: a round's message_usage
@@ -11,9 +11,9 @@ import (
 // and the old client reads (prompt_tokens, completion_tokens,
 // prompt_token_details.cached_tokens).
 func TestMessageUsageOldShape(t *testing.T) {
-	u := agui.Usage{Input: 350, CacheRead: 300, CacheWrite: 40, Output: 12, Reasoning: 5, Total: 362}
+	u := runevent.Usage{Input: 350, CacheRead: 300, CacheWrite: 40, Output: 12, Reasoning: 5, Total: 362}
 	l := newLog(t).genStart(1, 0).openRound(1, "").
-		custom(agui.MessageUsageName, agui.MessageUsage{MessageID: "msg_1", Usage: u}).
+		custom(runevent.MessageUsageName, runevent.MessageUsage{MessageID: "msg_1", Usage: u}).
 		seal(completed)
 	fs, _ := serve(t, Fresh(), &follower{l: l})
 	if got := types(fs); got != "RUN_STARTED message_usage#2 RUN_FINISHED" {

@@ -8,13 +8,13 @@ import (
 	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 )
@@ -44,10 +44,10 @@ func (m *mem) admitInputs(own *wire.Node) {
 func (h *harness) delivered() []string {
 	var out []string
 	for _, c := range h.mem.Chunks() {
-		if c.Event.Type != agui.Custom || c.Event.Name != agui.InboxDeliveredName {
+		if c.Event.Type != runevent.Custom || c.Event.Name != runevent.InboxDeliveredName {
 			continue
 		}
-		var e agui.InboxEntry
+		var e runevent.InboxEntry
 		b, _ := json.Marshal(c.Event.Value)
 		if err := json.Unmarshal(b, &e); err != nil {
 			h.t.Fatal(err)
@@ -64,7 +64,7 @@ func (h *harness) delivered() []string {
 func TestAdmittedItemsDeliveredOnOpen(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-		h := newHarness(t, turn{err: modelFailure{kind: agui.FailureInternal}}, turn{text: "done", stop: "stop"})
+		h := newHarness(t, turn{err: modelFailure{kind: runevent.FailureInternal}}, turn{text: "done", stop: "stop"})
 		h.mem.AddInput("a", 1)
 		h.mem.AddInput("b", 2)
 		own, err := app.OwnNode("own", "r1", "mine", nil)
@@ -152,10 +152,10 @@ func TestAdmittedReannouncePreservesContinuesRun(t *testing.T) {
 		h.mustDrive(app.Ended)
 		continuesByItem := map[string]bool{}
 		for _, c := range h.mem.Chunks() {
-			if c.Event.Type != agui.Custom || c.Event.Name != agui.InboxDeliveredName {
+			if c.Event.Type != runevent.Custom || c.Event.Name != runevent.InboxDeliveredName {
 				continue
 			}
-			var e agui.InboxEntry
+			var e runevent.InboxEntry
 			b, err := json.Marshal(c.Event.Value)
 			if err != nil {
 				t.Fatal(err)

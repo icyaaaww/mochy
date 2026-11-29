@@ -6,9 +6,9 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // Parallel calls still open when their round ends are closed one
@@ -44,10 +44,10 @@ func TestParallelCallsCloseInArrivalOrder(t *testing.T) {
 // in arrival order, each once.
 func checkCloseOrder(t *testing.T, h *harness, arrival []string) {
 	t.Helper()
-	if got := idsOf(h, agui.ToolCallStart); !slices.Equal(got, arrival) {
+	if got := idsOf(h, runevent.ToolCallStart); !slices.Equal(got, arrival) {
 		t.Fatalf("TOOL_CALL_START ids %v, want %v", got, arrival)
 	}
-	if got := idsOf(h, agui.ToolCallEnd); !slices.Equal(got, arrival) {
+	if got := idsOf(h, runevent.ToolCallEnd); !slices.Equal(got, arrival) {
 		t.Fatalf("TOOL_CALL_END ids %v, want %v", got, arrival)
 	}
 }

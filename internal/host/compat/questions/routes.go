@@ -5,12 +5,12 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	"github.com/mochyai/mochy/internal/identity"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // answerQuestion is POST .../answer: 200 {status: answered}.
@@ -24,7 +24,7 @@ func (d *deps) answerQuestion(w http.ResponseWriter, r *http.Request) {
 		d.fail(w, err)
 		return
 	}
-	kit.JSON(w, http.StatusOK, map[string]string{"status": agui.QuestionAnswered})
+	kit.JSON(w, http.StatusOK, map[string]string{"status": runevent.QuestionAnswered})
 }
 
 // reportPresence is POST .../presence: 204.
@@ -59,7 +59,7 @@ func (d *deps) pending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := d.now()
-	out := make([]agui.AskUserQuestion, 0, len(ws))
+	out := make([]runevent.AskUserQuestion, 0, len(ws))
 	for _, x := range ws {
 		if x.Question.Kind() != inboxdomain.KindQuestion && x.Question.Intent().Approval == nil {
 			continue

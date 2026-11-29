@@ -1,28 +1,28 @@
 package loop
 
 import (
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
-func substantive(e agui.Event) bool {
+func substantive(e runevent.Event) bool {
 	switch e.Type {
-	case agui.TextMessageContent, agui.ReasoningMessageContent:
+	case runevent.TextMessageContent, runevent.ReasoningMessageContent:
 		return e.Delta != ""
-	case agui.ToolCallStart:
+	case runevent.ToolCallStart:
 		return true
-	case agui.Custom:
+	case runevent.Custom:
 		return e.Name == ImageContentName
 	}
 	return false
 }
 
 // recordContent is shared by live production and recovery from durable events.
-func recordContent(t *wire.ContentTiming, e agui.Event) {
+func recordContent(t *wire.ContentTiming, e runevent.Event) {
 	if e.ContentAt == 0 || !substantive(e) {
 		return
 	}
-	if e.Type == agui.ToolCallStart {
+	if e.Type == runevent.ToolCallStart {
 		if t.Tools == nil {
 			t.Tools = map[string]wire.ContentSpan{}
 		}

@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // The channel chain across calls and runs: always from the top, no going
@@ -411,7 +411,7 @@ func TestBindErrors(t *testing.T) {
 func wantNoChannel(t *testing.T, err error) {
 	t.Helper()
 	var ce *CallError
-	if !errors.As(err, &ce) || ce.FailureKind() != agui.FailureNoModelChannel || ce.Retryable() {
+	if !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureNoModelChannel || ce.Retryable() {
 		t.Fatalf("err = %#v, want a CallError of kind no_model_channel", err)
 	}
 }

@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // errRestarted: Follow restarted from zero because the cursor turned
@@ -35,7 +35,7 @@ func run(ctx context.Context, out *sse, s Started, p Plan, follow Follow) error 
 			return err
 		}
 		// No value, as the old marker (events.NewCustomEvent without one).
-		return out.event(noID, agui.Event{Type: agui.Custom, Name: ReplayEndName})
+		return out.event(noID, runevent.Event{Type: runevent.Custom, Name: ReplayEndName})
 	}
 	if err := marker(p.ShowFrom - 1); err != nil {
 		return err
@@ -96,5 +96,5 @@ func (e *encoder) undecodable(out *sse, err error) error {
 	if err := e.closeAll(); err != nil {
 		return err
 	}
-	return out.event(noID, agui.NewRunError(CodeInternal, loop.FailureText(agui.FailureInternal, "", err.Error())))
+	return out.event(noID, runevent.NewRunError(CodeInternal, loop.FailureText(runevent.FailureInternal, "", err.Error())))
 }

@@ -9,12 +9,12 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/testkit"
 )
 
@@ -36,23 +36,23 @@ func TestFinishReasonDecidesMarker(t *testing.T) {
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		tests := []struct {
 			finish  string
-			failure agui.FailureKind // empty: the round is complete
+			failure runevent.FailureKind // empty: the round is complete
 		}{
 			{"stop", ""},
 			{"STOP", ""},
 			{"", ""},
 			{"tool_calls", ""},
 			{"pause_turn", ""},
-			{"length", agui.FailureOutputTruncated},
-			{"LENGTH", agui.FailureOutputTruncated},
-			{"max_tokens", agui.FailureOutputTruncated},
-			{"MAX_TOKENS", agui.FailureOutputTruncated},
-			{"model_context_window_exceeded", agui.FailureOutputTruncated},
-			{"content_filter", agui.FailureContentFiltered},
-			{"Content_Filter", agui.FailureContentFiltered},
-			{"safety", agui.FailureContentFiltered},
-			{"recitation", agui.FailureContentFiltered},
-			{"Refusal", agui.FailureContentFiltered},
+			{"length", runevent.FailureOutputTruncated},
+			{"LENGTH", runevent.FailureOutputTruncated},
+			{"max_tokens", runevent.FailureOutputTruncated},
+			{"MAX_TOKENS", runevent.FailureOutputTruncated},
+			{"model_context_window_exceeded", runevent.FailureOutputTruncated},
+			{"content_filter", runevent.FailureContentFiltered},
+			{"Content_Filter", runevent.FailureContentFiltered},
+			{"safety", runevent.FailureContentFiltered},
+			{"recitation", runevent.FailureContentFiltered},
+			{"Refusal", runevent.FailureContentFiltered},
 		}
 		for _, tt := range tests {
 			t.Run("finish "+tt.finish, func(t *testing.T) {
@@ -87,7 +87,7 @@ func TestLengthKeepsIncompleteCalls(t *testing.T) {
 		h.tool("read", idem, reply("file"))
 		res := h.mustDrive(app.Ended)
 		n := h.assistant(1)
-		if res.Outcome.Failure != agui.FailureOutputTruncated || h.execCount("read") != 0 {
+		if res.Outcome.Failure != runevent.FailureOutputTruncated || h.execCount("read") != 0 {
 			t.Fatalf("outcome %+v, read ran %d", res.Outcome, h.execCount("read"))
 		}
 		if !n.Meta.Incomplete || len(n.Msg.ToolCalls) != 1 || n.Msg.ToolCalls[0].Function.Arguments != `{"pa` || n.Msg.Content != "long" {
@@ -105,10 +105,10 @@ func TestStreamErrorMarksIncompleteAndSkipsTools(t *testing.T) {
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		cut := call("c1", "read", `{"pa`)
 		h := newHarness(t, turn{text: "hello world", calls: []schema.ToolCall{cut},
-			streamErr: modelFailure{kind: agui.FailureUnavailable}})
+			streamErr: modelFailure{kind: runevent.FailureUnavailable}})
 		h.tool("read", idem, reply("file"))
 		res := h.mustDrive(app.Ended)
-		if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Failure != agui.FailureUnavailable {
+		if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Failure != runevent.FailureUnavailable {
 			t.Fatalf("outcome = %+v", res.Outcome)
 		}
 		n := h.assistant(1)
@@ -124,7 +124,7 @@ func TestStreamErrorMarksIncompleteAndSkipsTools(t *testing.T) {
 // liveMessageID is the message id the stream showed text under.
 func liveMessageID(h *harness) string {
 	for _, c := range h.mem.Chunks() {
-		if c.Event.Type == agui.TextMessageStart {
+		if c.Event.Type == runevent.TextMessageStart {
 			return c.Event.MessageID
 		}
 	}
@@ -135,9 +135,9 @@ func liveMessageID(h *harness) string {
 func TestStreamErrorBeforeFirstChunkCommitsNothing(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-		h := newHarness(t, turn{streamErr: modelFailure{kind: agui.FailureUnavailable}})
+		h := newHarness(t, turn{streamErr: modelFailure{kind: runevent.FailureUnavailable}})
 		res := h.mustDrive(app.Ended)
-		if res.Outcome.Failure != agui.FailureUnavailable || len(h.mem.Nodes()) != 1 {
+		if res.Outcome.Failure != runevent.FailureUnavailable || len(h.mem.Nodes()) != 1 {
 			t.Fatalf("outcome %+v, history %v", res.Outcome, h.roles())
 		}
 	})
@@ -181,7 +181,7 @@ func TestTakeoverOfCutRoundDispatchesNothing(t *testing.T) {
 		h.mem.Seed(msg.Node{ID: "a1", Meta: msg.NodeMeta{Kind: wire.RoleAssistant, Origin: wire.Origin{Run: "r1"}, Incomplete: true},
 			Msg: schema.AssistantMessage("x", []schema.ToolCall{call("c1", "read", "{}")})})
 		res := h.mustDrive(app.Ended)
-		if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Failure != agui.FailureInterrupted || res.Outcome.Anchor != "a1" {
+		if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Failure != runevent.FailureInterrupted || res.Outcome.Anchor != "a1" {
 			t.Fatalf("outcome = %+v", res.Outcome)
 		}
 		if h.execCount("read") != 0 || h.model.calls() != 0 || len(h.mem.Nodes()) != 2 {

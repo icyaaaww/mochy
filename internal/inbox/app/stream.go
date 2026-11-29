@@ -4,23 +4,23 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // StreamEntry is item it as the stream's inbox_delivered value and
 // inbox_withdrawn element; the delivered message carries the id the input
 // node's ClientID holds.
-func StreamEntry(it domain.Item) agui.InboxEntry {
+func StreamEntry(it domain.Item) runevent.InboxEntry {
 	return StreamEntryContinues(it, false)
 }
 
 // StreamEntryContinues is StreamEntry with the legacy continuation marker.
-func StreamEntryContinues(it domain.Item, continues bool) agui.InboxEntry {
-	kind := agui.InboxUserMessage
+func StreamEntryContinues(it domain.Item, continues bool) runevent.InboxEntry {
+	kind := runevent.InboxUserMessage
 	if it.Kind() == domain.TaskNotice {
-		kind = agui.InboxTaskNotification
+		kind = runevent.InboxTaskNotification
 	}
 	id := StreamMessageID(it)
 	c := it.Content()
@@ -37,7 +37,7 @@ func StreamEntryContinues(it domain.Item, continues bool) agui.InboxEntry {
 		Content string         `json:"content"`
 		Extra   map[string]any `json:"extra,omitempty"`
 	}{id, "user", c.Text, extra})
-	return agui.InboxEntry{Item: string(it.ID()), Seq: int64(it.Seq()), Kind: kind, Key: string(it.Key()),
+	return runevent.InboxEntry{Item: string(it.ID()), Seq: int64(it.Seq()), Kind: kind, Key: string(it.Key()),
 		MessageID: id, Message: m, Files: slices.Clone(c.Files)}
 }
 
@@ -84,7 +84,7 @@ func NoticeDisplay(it domain.Item) json.RawMessage {
 
 // StreamEvent is the CUSTOM event name carrying value, as stream bytes.
 func StreamEvent(name string, value any) ([]byte, error) {
-	ev, err := agui.NewCustom(name, value)
+	ev, err := runevent.NewCustom(name, value)
 	if err != nil {
 		return nil, err
 	}

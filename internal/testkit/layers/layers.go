@@ -13,7 +13,7 @@ import "strings"
 // database imported into the contexts, sits above every context it
 // restores.
 var table = map[string]int{
-	"kernel": 0, "agui": 0, "tool": 0, "msg": 0, "inject": 0, "toolrt": 0,
+	"kernel": 0, "agui": 0, "runevent": 0, "tool": 0, "msg": 0, "inject": 0, "toolrt": 0,
 	"store": 0, "blob": 0, "execenv": 0, "hostui": 0,
 	"work": 1, "activity": 1,
 	"execution": 2, "files": 2, "usage": 2, "machine": 2,

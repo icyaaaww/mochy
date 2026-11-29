@@ -8,11 +8,11 @@ import (
 
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // runsByID holds runs by id.
@@ -80,7 +80,7 @@ func TestRunListFacts(t *testing.T) {
 		want actdomain.RunOutcome
 	}{
 		{"run stopped", domain.Stopped(), actdomain.OutcomeCancelled},
-		{"run interrupted", domain.Failed(agui.FailureInterrupted), actdomain.OutcomeInterrupted},
+		{"run interrupted", domain.Failed(runevent.FailureInterrupted), actdomain.OutcomeInterrupted},
 		{"budget exhausted", domain.BudgetExhausted(), actdomain.OutcomeFailed},
 		{"completed", domain.Completed(), actdomain.OutcomeCompleted},
 	} {

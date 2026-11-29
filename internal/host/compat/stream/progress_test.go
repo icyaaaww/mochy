@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // feed is a stream the test releases chunk by chunk: Follow yields the
@@ -99,7 +99,7 @@ func (f *feed) follow(ctx context.Context, cur kernel.Cursor) iter.Seq2[execapp.
 func seqOf(t *testing.T, l *log, typ string, n int) int64 {
 	t.Helper()
 	for _, c := range l.cs {
-		var ev agui.Event
+		var ev runevent.Event
 		if c.Kind != domain.ChunkData || json.Unmarshal(c.Payload, &ev) != nil {
 			if string(c.Kind) == typ {
 				if n--; n == 0 {
@@ -108,7 +108,7 @@ func seqOf(t *testing.T, l *log, typ string, n int) int64 {
 			}
 			continue
 		}
-		if string(ev.Type) == typ || ev.Type == agui.Custom && ev.Name == typ {
+		if string(ev.Type) == typ || ev.Type == runevent.Custom && ev.Name == typ {
 			if n--; n == 0 {
 				return c.Seq
 			}
@@ -242,19 +242,19 @@ func waitEnded(t *testing.T, f *feed, what string) {
 // result and answers.
 func parentLog(t *testing.T, tool string) *log {
 	return newLog(t).genStart(1, 1).openRound(1, "u1").
-		ev(agui.NewToolCallStart("call_agent", tool, "m1"), agui.NewToolCallArgs("call_agent", `{"prompt":"p"}`),
-			agui.NewToolCallEnd("call_agent")).
-		genStart(2, 2).ev(agui.NewToolCallResult("n2", "call_agent", "child report")).
-		openRound(2, "n2").ev(agui.NewTextMessageStart("m3"), agui.NewTextMessageContent("m3", "done"), agui.NewTextMessageEnd("m3")).
+		ev(runevent.NewToolCallStart("call_agent", tool, "m1"), runevent.NewToolCallArgs("call_agent", `{"prompt":"p"}`),
+			runevent.NewToolCallEnd("call_agent")).
+		genStart(2, 2).ev(runevent.NewToolCallResult("n2", "call_agent", "child report")).
+		openRound(2, "n2").ev(runevent.NewTextMessageStart("m3"), runevent.NewTextMessageContent("m3", "done"), runevent.NewTextMessageEnd("m3")).
 		seal(completed)
 }
 
 // childLog ends a round with a call, then a text round, then another.
 func childLog(t *testing.T) *log {
 	return newLog(t).genStart(1, 1).openRound(1, "u").
-		ev(agui.NewToolCallStart("sub_1", "Bash", "c1"), agui.NewToolCallEnd("sub_1"), agui.NewToolCallResult("r1", "sub_1", "ok")).
-		openRound(2, "r1").ev(agui.NewTextMessageStart("c2"), agui.NewTextMessageContent("c2", "a�b"), agui.NewTextMessageEnd("c2")).
-		openRound(3, "c2").ev(agui.NewTextMessageStart("c3"), agui.NewTextMessageEnd("c3"))
+		ev(runevent.NewToolCallStart("sub_1", "Bash", "c1"), runevent.NewToolCallEnd("sub_1"), runevent.NewToolCallResult("r1", "sub_1", "ok")).
+		openRound(2, "r1").ev(runevent.NewTextMessageStart("c2"), runevent.NewTextMessageContent("c2", "a�b"), runevent.NewTextMessageEnd("c2")).
+		openRound(3, "c2").ev(runevent.NewTextMessageStart("c3"), runevent.NewTextMessageEnd("c3"))
 }
 
 func subagents(child *feed, d *delegations) *Subagents {
@@ -274,8 +274,8 @@ func TestSubagentRoundProgress(t *testing.T) {
 	pl, cl := parentLog(t, "Agent"), childLog(t)
 	parent, child := newFeed(pl), newFeed(cl)
 	d := &delegations{sets: make(chan []execapp.Delegation, 4)}
-	parent.release(seqOf(t, pl, string(agui.ToolCallEnd), 1))
-	child.release(seqOf(t, cl, string(agui.ToolCallEnd), 1))
+	parent.release(seqOf(t, pl, string(runevent.ToolCallEnd), 1))
+	child.release(seqOf(t, cl, string(runevent.ToolCallEnd), 1))
 	d.sets <- []execapp.Delegation{{Exec: "child", Call: "call_agent"}}
 	ch := liveServe(t, Fresh(), parent, subagents(child, d))
 
@@ -288,10 +288,10 @@ func TestSubagentRoundProgress(t *testing.T) {
 		t.Fatalf("progress not after the call's start: %v", fs)
 	}
 
-	child.release(seqOf(t, cl, string(agui.TextMessageEnd), 1))
+	child.release(seqOf(t, cl, string(runevent.TextMessageEnd), 1))
 	until(t, ch, "round 2", isProgress(2))
 
-	parent.release(seqOf(t, pl, string(agui.ToolCallResult), 1))
+	parent.release(seqOf(t, pl, string(runevent.ToolCallResult), 1))
 	until(t, ch, "the result", func(f frame) bool { return f.typ() == "TOOL_CALL_RESULT" })
 	waitEnded(t, child, "the child after the result")
 	child.release(int64(len(cl.cs)))
@@ -310,7 +310,7 @@ func TestSubagentRoundProgress(t *testing.T) {
 func TestSubagentProgressOnReconnect(t *testing.T) {
 	pl, cl := parentLog(t, "Agent"), childLog(t)
 	parent, child := newFeed(pl), newFeed(cl)
-	end := seqOf(t, pl, string(agui.ToolCallEnd), 1)
+	end := seqOf(t, pl, string(runevent.ToolCallEnd), 1)
 	parent.release(end)
 	child.release(seqOf(t, cl, string(domain.ChunkRound), 3)) // rounds 1 and 2 ended, 3 opened
 	d := &delegations{sets: make(chan []execapp.Delegation, 1)}
@@ -373,8 +373,8 @@ func TestSubagentProgressFollowsForegroundAgentCallsOnly(t *testing.T) {
 	t.Run("moved to the background", func(t *testing.T) {
 		pl, cl := parentLog(t, "Agent"), childLog(t)
 		parent, child := newFeed(pl), newFeed(cl)
-		parent.release(seqOf(t, pl, string(agui.ToolCallEnd), 1))
-		child.release(seqOf(t, cl, string(agui.ToolCallEnd), 1))
+		parent.release(seqOf(t, pl, string(runevent.ToolCallEnd), 1))
+		child.release(seqOf(t, cl, string(runevent.ToolCallEnd), 1))
 		d := &delegations{sets: make(chan []execapp.Delegation, 2)}
 		d.sets <- []execapp.Delegation{{Exec: "child", Call: "call_agent"}}
 		ch := liveServe(t, Fresh(), parent, subagents(child, d))
@@ -400,8 +400,8 @@ func TestSubagentLastRoundWhenTheFollowLags(t *testing.T) {
 		t.Run(stop, func(t *testing.T) {
 			pl, cl := parentLog(t, "Agent"), childLog(t)
 			parent, child := newFeed(pl), newFeed(cl)
-			parent.release(seqOf(t, pl, string(agui.ToolCallEnd), 1))
-			child.release(seqOf(t, cl, string(agui.ToolCallEnd), 1))
+			parent.release(seqOf(t, pl, string(runevent.ToolCallEnd), 1))
+			child.release(seqOf(t, cl, string(runevent.ToolCallEnd), 1))
 			d := &delegations{sets: make(chan []execapp.Delegation, 1)}
 			d.sets <- []execapp.Delegation{{Exec: "child", Call: "call_agent"}}
 			ch := liveServe(t, Fresh(), parent, subagents(child, d))
@@ -411,9 +411,9 @@ func TestSubagentLastRoundWhenTheFollowLags(t *testing.T) {
 			}
 
 			// Round 2 ends in the child; the follow is not woken for it yet.
-			child.publish(seqOf(t, cl, string(agui.TextMessageEnd), 1))
+			child.publish(seqOf(t, cl, string(runevent.TextMessageEnd), 1))
 			if stop == "the result" {
-				parent.release(seqOf(t, pl, string(agui.ToolCallResult), 1))
+				parent.release(seqOf(t, pl, string(runevent.ToolCallResult), 1))
 			} else {
 				d.sets <- nil
 			}
@@ -456,15 +456,15 @@ func TestRoundsRule(t *testing.T) {
 		l    *log
 		want int
 	}{
-		{"nothing ended", newLog(t).genStart(1, 1).openRound(1, "u").ev(agui.NewTextMessageStart("m"), agui.NewTextMessageContent("m", "a")), 0},
-		{"text round committed", newLog(t).genStart(1, 1).openRound(1, "u").ev(agui.NewTextMessageStart("m"), agui.NewTextMessageEnd("m")), 1},
-		{"NUL in the round", newLog(t).genStart(1, 1).openRound(1, "u").ev(agui.NewTextMessageStart("m"), agui.NewTextMessageContent("m", "a�b"), agui.NewTextMessageEnd("m")), 1},
+		{"nothing ended", newLog(t).genStart(1, 1).openRound(1, "u").ev(runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "a")), 0},
+		{"text round committed", newLog(t).genStart(1, 1).openRound(1, "u").ev(runevent.NewTextMessageStart("m"), runevent.NewTextMessageEnd("m")), 1},
+		{"NUL in the round", newLog(t).genStart(1, 1).openRound(1, "u").ev(runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "a�b"), runevent.NewTextMessageEnd("m")), 1},
 		{"reasoning closed before the text", newLog(t).genStart(1, 1).openRound(1, "u").
-			ev(agui.NewReasoningStart("m"), agui.NewReasoningMessageEnd("m:r"), agui.NewReasoningEnd("m"), agui.NewTextMessageStart("m")), 0},
-		{"a call committed", newLog(t).genStart(1, 1).openRound(1, "u").ev(agui.NewToolCallStart("c", "Bash", "m"), agui.NewToolCallEnd("c")), 1},
+			ev(runevent.NewReasoningStart("m"), runevent.NewReasoningMessageEnd("m:r"), runevent.NewReasoningEnd("m"), runevent.NewTextMessageStart("m")), 0},
+		{"a call committed", newLog(t).genStart(1, 1).openRound(1, "u").ev(runevent.NewToolCallStart("c", "Bash", "m"), runevent.NewToolCallEnd("c")), 1},
 		{"the next round's mark", newLog(t).genStart(1, 1).openRound(1, "u").openRound(2, "m"), 1},
 		{"a takeover's GenStart", newLog(t).genStart(1, 1).openRound(1, "u").genStart(2, 3), 2},
-		{"a withdrawn try", newLog(t).genStart(1, 1).openRound(1, "u").ev(agui.NewTextMessageStart("m")).custom(agui.RoundResetName, map[string]int{"round": 1}), 0},
+		{"a withdrawn try", newLog(t).genStart(1, 1).openRound(1, "u").ev(runevent.NewTextMessageStart("m")).custom(runevent.RoundResetName, map[string]int{"round": 1}), 0},
 		{"an undecodable chunk", newLog(t).genStart(1, 1).openRound(1, "u").add(domain.Chunk{Kind: domain.ChunkData, Payload: []byte("{")}), 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -502,7 +502,7 @@ func TestChildrenRounds(t *testing.T) {
 	for _, s := range []struct {
 		upTo int64
 		want int
-	}{{seqOf(t, cl, string(agui.TextMessageContent), 1), 1}, {mark + 1, 2}, {int64(len(cl.cs)), 3}} {
+	}{{seqOf(t, cl, string(runevent.TextMessageContent), 1), 1}, {mark + 1, 2}, {int64(len(cl.cs)), 3}} {
 		child.release(s.upTo)
 		if n, err := c.Rounds(t.Context(), "child"); err != nil || n != s.want {
 			t.Fatalf("through %d: rounds %d %v, want %d", s.upTo, n, err, s.want)

@@ -6,8 +6,8 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // thinkTimer is how long the open round has thought (main #163). It is
@@ -70,7 +70,7 @@ func (a *attempt) emitThinking(id string, ms int64) {
 	if ms <= 0 {
 		return
 	}
-	ev, err := agui.NewCustom(agui.ReasoningDurationName, agui.ReasoningDuration{MessageID: id, DurationMS: ms})
+	ev, err := runevent.NewCustom(runevent.ReasoningDurationName, runevent.ReasoningDuration{MessageID: id, DurationMS: ms})
 	if err != nil {
 		a.d.log.Warn("reasoning_duration not encodable; not sent", "run", a.spec.Run, "err", err)
 		return

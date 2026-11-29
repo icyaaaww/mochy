@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func TestSubagentWakeReportsTerminalOutcomeOnce(t *testing.T) {
@@ -18,8 +18,8 @@ func TestSubagentWakeReportsTerminalOutcomeOnce(t *testing.T) {
 		name, status string
 		outcome      execdomain.Outcome
 	}{
-		{"failed", "error", rundomain.Failed(agui.FailureUnavailable)},
-		{"budget", "max_iterations", rundomain.Failed(agui.FailureBudgetExhausted)},
+		{"failed", "error", rundomain.Failed(runevent.FailureUnavailable)},
+		{"budget", "max_iterations", rundomain.Failed(runevent.FailureBudgetExhausted)},
 		{"cancelled", "cancelled", execdomain.Outcome{Status: execdomain.Cancelled}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -11,7 +11,6 @@ import (
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
@@ -19,6 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // overflowText is a real relay's rejection of an over-long request, in
@@ -193,15 +193,15 @@ func steps(h *harness) string {
 	for _, c := range h.mem.Chunks() {
 		e := c.Event
 		switch {
-		case e.Type == agui.StepStarted && e.StepName == app.ContextCompaction:
+		case e.Type == runevent.StepStarted && e.StepName == app.ContextCompaction:
 			out = append(out, "start")
-		case e.Type == agui.StepFinished && e.StepName == app.ContextCompaction:
+		case e.Type == runevent.StepFinished && e.StepName == app.ContextCompaction:
 			out = append(out, "done")
-		case e.Type == agui.ActivitySnapshot:
+		case e.Type == runevent.ActivitySnapshot:
 			out = append(out, "start@"+string(e.Value))
-		case e.Type == agui.ToolCallResult:
+		case e.Type == runevent.ToolCallResult:
 			out = append(out, "result")
-		case e.Type == agui.TextMessageStart:
+		case e.Type == runevent.TextMessageStart:
 			out = append(out, "text")
 		}
 	}

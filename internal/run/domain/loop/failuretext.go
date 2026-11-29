@@ -1,6 +1,6 @@
 package loop
 
-import "github.com/mochyai/mochy/internal/agui"
+import "github.com/mochyai/mochy/internal/runevent"
 
 // Fixed failure texts, as main 0fe2cfe internal/biz/run_stop.go errorText
 // shows them (M42). They say what happened, to the user and to a parent
@@ -24,14 +24,14 @@ const (
 const budgetCause = "exceeds max iterations"
 
 var fixedTexts = map[FailureKind]string{
-	agui.FailureMachineUnavailable:       TextMachineUnavailable,
-	agui.FailureMachineDisconnected:      TextMachineDisconnected,
-	agui.FailureThinkingSignatureInvalid: TextThinkingSignatureInvalid,
-	agui.FailureCreditsExhausted:         TextCreditsExhausted,
-	agui.FailureNoModelChannel:           TextNoModelChannel,
-	agui.FailureNoOtherChannel:           TextNoOtherChannel,
-	agui.FailureUnknownChannel:           TextUnknownChannel,
-	agui.FailureSubagentCapacity:         TextSubagentCapacity,
+	runevent.FailureMachineUnavailable:       TextMachineUnavailable,
+	runevent.FailureMachineDisconnected:      TextMachineDisconnected,
+	runevent.FailureThinkingSignatureInvalid: TextThinkingSignatureInvalid,
+	runevent.FailureCreditsExhausted:         TextCreditsExhausted,
+	runevent.FailureNoModelChannel:           TextNoModelChannel,
+	runevent.FailureNoOtherChannel:           TextNoOtherChannel,
+	runevent.FailureUnknownChannel:           TextUnknownChannel,
+	runevent.FailureSubagentCapacity:         TextSubagentCapacity,
 }
 
 // FailureText is the one text a run's failure shows: live, on reconnect,
@@ -43,20 +43,20 @@ func FailureText(kind FailureKind, finish, cause string) string {
 		return t
 	}
 	switch kind {
-	case agui.FailureOutputTruncated:
+	case runevent.FailureOutputTruncated:
 		if ClassifyFinish(finish) == FinishWindow {
 			return TextWindowTruncated
 		}
 		return TextOutputTruncated
-	case agui.FailureContentFiltered:
+	case runevent.FailureContentFiltered:
 		if finish != "" {
 			return "输出被提前终止（" + finish + "）"
 		}
 		return upstreamText(cause)
-	case agui.FailureAuth, agui.FailureRateLimited, agui.FailureQuota, agui.FailureUnavailable,
-		agui.FailureBadRequest, agui.FailureContextOverflow, agui.FailureInterrupted:
+	case runevent.FailureAuth, runevent.FailureRateLimited, runevent.FailureQuota, runevent.FailureUnavailable,
+		runevent.FailureBadRequest, runevent.FailureContextOverflow, runevent.FailureInterrupted:
 		return upstreamText(cause)
-	case agui.FailureBudgetExhausted:
+	case runevent.FailureBudgetExhausted:
 		return internalText(budgetCause)
 	}
 	return internalText(cause)

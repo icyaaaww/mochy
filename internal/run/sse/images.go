@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/mochyai/mochy/internal/agui"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 const imageContentName = "image_content"
@@ -14,8 +14,8 @@ const imageContentName = "image_content"
 // signCustom signs blob:<key> URLs inside image_content and
 // tool_result_metadata.images. An image_content whose blob cannot be signed
 // is dropped (ok false); a metadata image drops its url field.
-func (e *encoder) signCustom(ev agui.Event) (agui.Event, bool, error) {
-	if e.sign == nil || ev.Name != imageContentName && ev.Name != agui.ToolResultMetadataName {
+func (e *encoder) signCustom(ev runevent.Event) (runevent.Event, bool, error) {
+	if e.sign == nil || ev.Name != imageContentName && ev.Name != runevent.ToolResultMetadataName {
 		return ev, true, nil
 	}
 	var v map[string]any
@@ -37,7 +37,7 @@ func (e *encoder) signCustom(ev agui.Event) (agui.Event, bool, error) {
 	if !changed {
 		return ev, true, nil
 	}
-	out, err := agui.NewCustom(ev.Name, v)
+	out, err := runevent.NewCustom(ev.Name, v)
 	out.ContentAt, out.PreviousContentAt = ev.ContentAt, ev.PreviousContentAt
 	return out, err == nil, err
 }
@@ -58,7 +58,7 @@ func (e *encoder) signURL(m map[string]any) bool {
 
 // signInboxEntry signs any stored image references in entry.Files into
 // fetchable URLs while keeping inline data URLs intact.
-func (e *encoder) signInboxEntry(entry agui.InboxEntry) agui.InboxEntry {
+func (e *encoder) signInboxEntry(entry runevent.InboxEntry) runevent.InboxEntry {
 	if e.silent || e.sign == nil || len(entry.Files) == 0 {
 		return entry
 	}

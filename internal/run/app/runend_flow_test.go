@@ -5,12 +5,12 @@ import (
 
 	activitydata "github.com/mochyai/mochy/internal/activity/data"
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	workapp "github.com/mochyai/mochy/internal/work/app"
@@ -76,7 +76,7 @@ func TestGiveUpTerminalEndsRun(t *testing.T) {
 			t.Fatalf("End = %v, %v; want Dead", st, err)
 		}
 		status, o := runStatus(t, d, w.Ref.Run)
-		if status != runapp.StatusEnded || o.Status != execdomain.Failed || o.FailureKind != agui.FailureInternal {
+		if status != runapp.StatusEnded || o.Status != execdomain.Failed || o.FailureKind != runevent.FailureInternal {
 			t.Fatalf("run %s %+v, want failed", status, o)
 		}
 		if n := len(entries(t, d, w.Branch, w.Expected)); n != 3 {

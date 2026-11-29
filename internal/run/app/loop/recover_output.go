@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // recoverStream reads only the durable tail of the old generation. The
@@ -35,7 +35,7 @@ func recoverStream(ctx context.Context, log execapp.StreamLog, w Write, r Resume
 		}
 		for _, c := range cs {
 			if c.Gen == h.Gen && c.Kind == execdomain.ChunkData {
-				var ev agui.Event
+				var ev runevent.Event
 				if err := json.Unmarshal(c.Payload, &ev); err != nil {
 					return nil, err
 				}
@@ -85,39 +85,39 @@ func (p *partialOutput) open(id string) {
 	}
 }
 
-func (p *partialOutput) apply(e agui.Event) error {
+func (p *partialOutput) apply(e runevent.Event) error {
 	switch e.Type {
-	case agui.TextMessageStart, agui.ReasoningStart:
+	case runevent.TextMessageStart, runevent.ReasoningStart:
 		p.open(e.MessageID)
-	case agui.TextMessageContent:
+	case runevent.TextMessageContent:
 		p.open(e.MessageID)
 		p.text += e.Delta
-	case agui.ReasoningMessageContent:
+	case runevent.ReasoningMessageContent:
 		p.reasoning += e.Delta
-	case agui.ToolCallStart:
+	case runevent.ToolCallStart:
 		p.open(e.ParentID)
 		p.calls = append(p.calls, wire.ToolCall{CallID: e.ToolCallID, Name: e.ToolName})
-	case agui.ToolCallArgs:
+	case runevent.ToolCallArgs:
 		for i := range p.calls {
 			if p.calls[i].CallID == e.ToolCallID {
 				p.calls[i].Args += e.Delta
 				break
 			}
 		}
-	case agui.Custom:
+	case runevent.Custom:
 		switch e.Name {
-		case agui.RoundResetName:
+		case runevent.RoundResetName:
 			*p = partialOutput{}
-		case agui.MessageUsageName:
-			var u agui.MessageUsage
+		case runevent.MessageUsageName:
+			var u runevent.MessageUsage
 			if err := json.Unmarshal(e.Value, &u); err != nil {
 				return err
 			}
 			if u.MessageID == string(p.id) {
 				p.usage = new(wire.TokenUsage(u.Usage))
 			}
-		case agui.ReasoningDurationName:
-			var d agui.ReasoningDuration
+		case runevent.ReasoningDurationName:
+			var d runevent.ReasoningDuration
 			if err := json.Unmarshal(e.Value, &d); err != nil {
 				return err
 			}

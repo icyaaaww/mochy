@@ -11,10 +11,10 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -178,7 +178,7 @@ func (a *attempt) emitMetadata(n wire.Node) {
 	if len(n.Display) == 0 && len(images) == 0 {
 		return
 	}
-	var m agui.ToolResultMetadata
+	var m runevent.ToolResultMetadata
 	if len(n.Display) > 0 {
 		if err := json.Unmarshal(n.Display, &m); err != nil {
 			a.d.log.Warn("tool result display not an object; metadata not sent", "run", a.spec.Run, "err", err)
@@ -187,7 +187,7 @@ func (a *attempt) emitMetadata(n wire.Node) {
 	}
 	res, _ := n.Result()
 	m.ToolCallID = res.CallID
-	ev, err := agui.NewCustom(agui.ToolResultMetadataName, withImages(m, images))
+	ev, err := runevent.NewCustom(runevent.ToolResultMetadataName, withImages(m, images))
 	if err != nil {
 		a.d.log.Warn("tool_result_metadata not encodable; not sent", "run", a.spec.Run, "err", err)
 		return
@@ -200,7 +200,7 @@ func (a *attempt) emitMetadata(n wire.Node) {
 // an object stays as it is (emitMetadata reports it).
 func backgroundDisplay(d json.RawMessage, exec kernel.ExecID) json.RawMessage {
 	// Strings only: the marshal cannot fail.
-	task, _ := json.Marshal(map[string]agui.BackgroundTask{"background_task": {TaskID: string(exec), Status: agui.TaskRunning}})
+	task, _ := json.Marshal(map[string]runevent.BackgroundTask{"background_task": {TaskID: string(exec), Status: runevent.TaskRunning}})
 	return mergeDisplay(d, task)
 }
 
@@ -239,8 +239,8 @@ func (a *attempt) settledWrite(act domain.Action, text string, isError bool) Res
 // closedQuestion is the display and status of a question the user's stop
 // closed: a cancelled card, as the inbox settles it.
 func closedQuestion(questionID, wire string) (display, status json.RawMessage) {
-	display, _ = json.Marshal(map[string]map[string]string{agui.AskUserQuestionName: {"status": agui.QuestionCancelled}})
-	status, _ = json.Marshal(agui.AskUserQuestion{QuestionID: questionID, ToolCallID: wire, Status: agui.QuestionCancelled})
+	display, _ = json.Marshal(map[string]map[string]string{runevent.AskUserQuestionName: {"status": runevent.QuestionCancelled}})
+	status, _ = json.Marshal(runevent.AskUserQuestion{QuestionID: questionID, ToolCallID: wire, Status: runevent.QuestionCancelled})
 	return display, status // fixed shapes, always marshal
 }
 

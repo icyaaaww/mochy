@@ -5,10 +5,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 )
@@ -123,11 +123,11 @@ func toolOutputText(r store.Record) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var ev agui.Event
+	var ev runevent.Event
 	if err := json.Unmarshal(chunk.Payload, &ev); err != nil {
 		return "", err
 	}
-	if ev.Type != agui.Custom || ev.Name != app.OutputEvent {
+	if ev.Type != runevent.Custom || ev.Name != app.OutputEvent {
 		return "", nil
 	}
 	var text string

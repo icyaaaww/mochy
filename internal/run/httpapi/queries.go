@@ -7,12 +7,12 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 type outcomeJSON struct {
@@ -92,7 +92,7 @@ func outcomeOf(o execdomain.Outcome) *outcomeJSON {
 	case domain.IsFailure(o):
 		f := o.FailureKind
 		if f == "" {
-			f = agui.FailureInternal
+			f = runevent.FailureInternal
 		}
 		return &outcomeJSON{Kind: "failed", Failure: string(f)}
 	}

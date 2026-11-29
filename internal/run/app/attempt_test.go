@@ -9,7 +9,6 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -18,6 +17,7 @@ import (
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
 	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/tool"
@@ -108,7 +108,7 @@ func TestRunAttemptCancel(t *testing.T) {
 	}{
 		{"canceled before claim ends without driving", true, false, "", domain.Stopped()},
 		{"cancel wins over a racing completion", false, true, ldomain.OutcomeDone, domain.Stopped()},
-		{"failure without cancel", false, false, ldomain.OutcomeFailed, domain.Failed(agui.FailureRateLimited)},
+		{"failure without cancel", false, false, ldomain.OutcomeFailed, domain.Failed(runevent.FailureRateLimited)},
 		{"budget", false, false, ldomain.OutcomeBudgetExhausted, domain.BudgetExhausted()},
 	}
 	for _, tt := range tests {
@@ -128,7 +128,7 @@ func TestRunAttemptCancel(t *testing.T) {
 						stopUnseen(t, r, out.Exec)
 					}
 					res := ended(tt.drive)
-					res.Outcome.Failure = agui.FailureRateLimited
+					res.Outcome.Failure = runevent.FailureRateLimited
 					return res, nil
 				}
 				if tt.canceled {

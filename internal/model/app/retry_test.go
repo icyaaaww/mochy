@@ -10,9 +10,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // The retries of one channel, the move to the next and the user's
@@ -551,11 +551,11 @@ func TestBindStartErrors(t *testing.T) {
 	e.spec.Admit = "k2"
 	_, err := e.router.Bind(context.Background(), e.spec)
 	var ce *CallError
-	if !errors.Is(err, domain.ErrNoOtherChannel) || !errors.As(err, &ce) || ce.FailureKind() != agui.FailureNoOtherChannel {
+	if !errors.Is(err, domain.ErrNoOtherChannel) || !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureNoOtherChannel {
 		t.Fatalf("switch away from the only channel: %v", err)
 	}
 	e.states.routes["b1"] = *(&domain.RouteState{Model: "m1", Run: "run-0", Channel: ref("a")}).Switched("k2", "zz")
-	if _, err := e.router.Bind(context.Background(), e.spec); !errors.As(err, &ce) || ce.FailureKind() != agui.FailureUnknownChannel {
+	if _, err := e.router.Bind(context.Background(), e.spec); !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureUnknownChannel {
 		t.Fatalf("switch to an unknown provider: %v", err)
 	}
 }

@@ -9,10 +9,10 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -166,7 +166,7 @@ func TestUnsafeCallTakeoverAtEveryCommit(t *testing.T) {
 					t.Fatalf("drive %+v", res)
 				}
 				results := writeResults(h)
-				if n := strings.Count(strings.Join(idsOf(h, agui.ToolCallResult), ","), "write"); n > 1 {
+				if n := strings.Count(strings.Join(idsOf(h, runevent.ToolCallResult), ","), "write"); n > 1 {
 					t.Fatalf("the stream shows the write result %d times", n)
 				}
 				if len(results) != 1 || h.execCount("write") > 1 {

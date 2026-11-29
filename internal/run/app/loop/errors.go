@@ -7,8 +7,8 @@ package loop
 
 import (
 	"errors"
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 var (
@@ -33,7 +33,7 @@ var (
 // model context gave up on it.
 type ModelFailure interface {
 	error
-	FailureKind() agui.FailureKind
+	FailureKind() runevent.FailureKind
 	Retryable() bool
 }
 

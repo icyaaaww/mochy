@@ -9,13 +9,13 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
@@ -46,7 +46,7 @@ func TestBudget(t *testing.T) {
 			h.tool("read", idem, reply("file"))
 			seedRounds(h, domain.MaxRounds-1)
 			res := h.mustDrive(app.Ended)
-			if res.Outcome.Kind != domain.OutcomeBudgetExhausted || res.Outcome.Failure != agui.FailureBudgetExhausted {
+			if res.Outcome.Kind != domain.OutcomeBudgetExhausted || res.Outcome.Failure != runevent.FailureBudgetExhausted {
 				t.Fatalf("outcome = %+v", res.Outcome)
 			}
 			if h.model.calls() != 1 || h.execCount("read") != 1 {
@@ -59,9 +59,9 @@ func TestBudget(t *testing.T) {
 func TestModelErrors(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-		h := newHarness(t, turn{err: modelFailure{kind: agui.FailureRateLimited}})
+		h := newHarness(t, turn{err: modelFailure{kind: runevent.FailureRateLimited}})
 		res := h.mustDrive(app.Ended)
-		if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Failure != agui.FailureRateLimited || res.Outcome.Anchor != "u0" {
+		if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Failure != runevent.FailureRateLimited || res.Outcome.Anchor != "u0" {
 			t.Fatalf("outcome = %+v", res.Outcome)
 		}
 		h = newHarness(t, turn{err: errInfra})

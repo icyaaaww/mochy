@@ -6,13 +6,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	loop "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func previewField(m map[string]any, k, text string, maxChars int) {
@@ -84,11 +84,11 @@ func appendProgress(items []map[string]any, cs []execdomain.Chunk, outputs bool,
 		if c.Kind != execdomain.ChunkData {
 			continue
 		}
-		var e agui.Event
+		var e runevent.Event
 		if err := json.Unmarshal(c.Payload, &e); err != nil {
 			return nil, err
 		}
-		if round, reset := agui.ResetRound(e); reset && c.Round >= round {
+		if round, reset := runevent.ResetRound(e); reset && c.Round >= round {
 			items = items[:base]
 			clear(indices)
 			clear(parents)
@@ -97,14 +97,14 @@ func appendProgress(items []map[string]any, cs []execdomain.Chunk, outputs bool,
 		}
 		var kind, node, call, field, value string
 		switch e.Type {
-		case agui.TextMessageContent:
+		case runevent.TextMessageContent:
 			kind, node, field, value = "assistant_message", e.MessageID, "text", e.Delta
-		case agui.ToolCallStart, agui.ToolCallArgs:
-			if e.Type == agui.ToolCallStart {
+		case runevent.ToolCallStart, runevent.ToolCallArgs:
+			if e.Type == runevent.ToolCallStart {
 				parents[e.ToolCallID] = e.ParentID
 			}
 			kind, node, call, field, value = "tool_call", parents[e.ToolCallID], e.ToolCallID, "arguments", e.Delta
-		case agui.ToolCallResult:
+		case runevent.ToolCallResult:
 			kind, node, call = "tool_result", e.MessageID, e.ToolCallID
 			if outputs {
 				field, value = "output", e.Content

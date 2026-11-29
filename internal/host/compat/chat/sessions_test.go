@@ -11,19 +11,19 @@ import (
 	"time"
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 var t0 = time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC)
 
 // texts are n text chunks after a TEXT_MESSAGE_START: old ids 2..n+2.
-func texts(n int) []agui.Event {
-	evs := []agui.Event{agui.NewTextMessageStart("m")}
+func texts(n int) []runevent.Event {
+	evs := []runevent.Event{runevent.NewTextMessageStart("m")}
 	for range n {
-		evs = append(evs, agui.NewTextMessageContent("m", "x"))
+		evs = append(evs, runevent.NewTextMessageContent("m", "x"))
 	}
 	return evs
 }
@@ -102,7 +102,7 @@ func TestResumeHostileCursors(t *testing.T) {
 	messages := 0
 	data := func(gen int64, round int) execdomain.Chunk {
 		messages++
-		ev, err := json.Marshal(agui.NewTextMessageStart(fmt.Sprintf("m%d", messages)))
+		ev, err := json.Marshal(runevent.NewTextMessageStart(fmt.Sprintf("m%d", messages)))
 		if err != nil {
 			t.Fatal(err)
 		}

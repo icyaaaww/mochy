@@ -7,9 +7,9 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -54,10 +54,10 @@ func TestCommittedBeforeVisible(t *testing.T) {
 		var text []string
 		results := 0
 		for _, c := range h.mem.Chunks() {
-			if c.Event.Type == agui.TextMessageContent {
+			if c.Event.Type == runevent.TextMessageContent {
 				text = append(text, c.Event.Delta)
 			}
-			if c.Event.Type == agui.ToolCallResult {
+			if c.Event.Type == runevent.ToolCallResult {
 				results++
 			}
 		}

@@ -1,10 +1,6 @@
-package agui
+package runevent
 
 import "encoding/json"
-
-func NewRunStarted(thread, run string) Event {
-	return Event{Type: RunStarted, ThreadID: thread, RunID: run, ProtocolVersion: AGUIVersion}
-}
 
 func NewRunFinished(thread, run string) Event {
 	return Event{Type: RunFinished, ThreadID: thread, RunID: run}

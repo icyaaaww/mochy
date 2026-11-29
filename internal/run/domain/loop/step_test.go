@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func TestNextStep(t *testing.T) {
@@ -111,7 +111,7 @@ func TestClaimOnlyWhenPending(t *testing.T) {
 func TestEmptyCutTurnOutcome(t *testing.T) {
 	v := AttemptView{Run: "r", LastRole: wire.RoleTool, LastRun: "r", LastNode: "t", Started: true}
 	o := NextStep(v, StepInput{EmptyTurn: true, LastStop: StopLength, LastFinish: "length"}).Outcome
-	if o.Kind != OutcomeFailed || o.Failure != agui.FailureOutputTruncated || o.Reason != TextOutputTruncated || o.Anchor != "t" || o.Finish != "length" {
+	if o.Kind != OutcomeFailed || o.Failure != runevent.FailureOutputTruncated || o.Reason != TextOutputTruncated || o.Anchor != "t" || o.Finish != "length" {
 		t.Fatalf("outcome = %+v", o)
 	}
 }
@@ -127,9 +127,9 @@ func TestCutRoundOutcome(t *testing.T) {
 		finish  string
 		reason  string
 	}{
-		{"truncated", StepInput{LastStop: StopLength, LastFinish: "max_tokens"}, agui.FailureOutputTruncated, "max_tokens", "输出达到上限被截断"},
-		{"filtered", StepInput{LastStop: StopFiltered, LastFinish: "SAFETY"}, agui.FailureContentFiltered, "SAFETY", "输出被提前终止（SAFETY）"},
-		{"rebuilt", StepInput{}, agui.FailureInterrupted, "", "服务端内部错误"},
+		{"truncated", StepInput{LastStop: StopLength, LastFinish: "max_tokens"}, runevent.FailureOutputTruncated, "max_tokens", "输出达到上限被截断"},
+		{"filtered", StepInput{LastStop: StopFiltered, LastFinish: "SAFETY"}, runevent.FailureContentFiltered, "SAFETY", "输出被提前终止（SAFETY）"},
+		{"rebuilt", StepInput{}, runevent.FailureInterrupted, "", "服务端内部错误"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

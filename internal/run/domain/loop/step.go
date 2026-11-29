@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -85,7 +85,7 @@ func NextStep(v AttemptView, in StepInput) Step {
 	}
 	if o := in.Overflow; o != nil {
 		if o.Keep < 0 {
-			return Step{Kind: StepFinish, Outcome: Failed(v, agui.FailureContextOverflow, o.Failure())}
+			return Step{Kind: StepFinish, Outcome: Failed(v, runevent.FailureContextOverflow, o.Failure())}
 		}
 		return Step{Kind: StepCompact, Keep: o.Keep}
 	}
@@ -161,8 +161,8 @@ func Failed(v AttemptView, f FailureKind, cause string) AttemptOutcome {
 // BudgetExhausted is the outcome of an attempt out of rounds after the
 // last node of v.
 func BudgetExhausted(v AttemptView) AttemptOutcome {
-	return AttemptOutcome{Kind: OutcomeBudgetExhausted, Stop: StopBudgetExhausted, Failure: agui.FailureBudgetExhausted,
-		Anchor: v.LastNode, Reason: FailureText(agui.FailureBudgetExhausted, "", "")}
+	return AttemptOutcome{Kind: OutcomeBudgetExhausted, Stop: StopBudgetExhausted, Failure: runevent.FailureBudgetExhausted,
+		Anchor: v.LastNode, Reason: FailureText(runevent.FailureBudgetExhausted, "", "")}
 }
 
 func isCut(s StopReason) bool {
@@ -173,7 +173,7 @@ func isCut(s StopReason) bool {
 // cutShort is the outcome of a run whose last round was cut short. A view
 // rebuilt after a crash has no finish reason: the round fails interrupted.
 func cutShort(v AttemptView, in StepInput) AttemptOutcome {
-	o := Failed(v, agui.FailureInterrupted, "")
+	o := Failed(v, runevent.FailureInterrupted, "")
 	if f, ok := cutFailure(in.LastStop); ok {
 		o.Failure, o.Finish, o.Reason = f, in.LastFinish, FailureText(f, in.LastFinish, "")
 	}

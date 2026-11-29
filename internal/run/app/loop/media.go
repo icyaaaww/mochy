@@ -7,12 +7,12 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
-// CUSTOM event names the loop sends besides those agui names.
+// CUSTOM event names the loop sends besides those runevent names.
 const (
 	// ImageContentName carries one image of a model reply (old
 	// internal/api/chat.go image_content).
@@ -99,12 +99,12 @@ func shownImages(n wire.Node) []shownImage {
 }
 
 // withImages adds images to a tool_result_metadata value.
-func withImages(m agui.ToolResultMetadata, images []shownImage) any {
+func withImages(m runevent.ToolResultMetadata, images []shownImage) any {
 	if len(images) == 0 {
 		return m
 	}
 	return struct {
-		agui.ToolResultMetadata
+		runevent.ToolResultMetadata
 		Images []shownImage `json:"images"`
 	}{m, images}
 }
@@ -116,7 +116,7 @@ func (a *attempt) emitImages(id string, m *schema.Message) {
 		if p.Image == nil || p.Image.URL == nil {
 			continue
 		}
-		ev, err := agui.NewCustom(ImageContentName, ImageContent{MessageID: id, MIMEType: p.Image.MIMEType, URL: *p.Image.URL})
+		ev, err := runevent.NewCustom(ImageContentName, ImageContent{MessageID: id, MIMEType: p.Image.MIMEType, URL: *p.Image.URL})
 		if err != nil {
 			a.d.log.Warn("image_content not encodable; not sent", "run", a.spec.Run, "err", err)
 			continue

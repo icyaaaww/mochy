@@ -231,7 +231,7 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用。用户在网页或手
 - **规则**：eino（`github.com/cloudwego/eino`）是主要依赖，直接用，不包一层接缝；模型调用、agent 循环、工具都用 eino 的组件。只在两处保持解耦：持久历史的格式，以及发 HTTP 请求的出网层（egress）。版本写死在 `go.mod`，升级单独提交。
 - **为什么**：为了“少依赖”而绕开 eino，结果是自己造一套 eino 已有的模型适配、循环和工具分发，对 eino 的使用处处受限，还多维护一套重复代码。历史格式自己定，是为了升级或换掉 eino 之后旧历史还能读。
 - **落点**：持久历史用带版本号的 JSON 格式（`msg/wire`），每种记录带类型和版本，旧版本经逐级升级函数转成当前版本；转换只在数据边界做。
-- **怎么检查**：`go test ./internal/archtest` 检查 `domain` 包和纯语言包（`kernel`、`agui`、`rec`、`tool`、`msg/wire`）的传递依赖里没有 eino 和任何第三方，eino 只出现在点名的几个包里；`go test ./internal/msg/wire/` 的 `TestGolden`、`TestUpcastChain` 钉住已存历史的可读性；升级 eino 时必须过 `go test -run TestGoldenRequests ./internal/model/data/protocol/`，保证发给上游的请求不变；还要过 `go test -run TestMessageGolden ./internal/host/compat/kit/`，兼容层原样输出 eino 的消息结构，它的 JSON 键就是 eino 的 tag，这条保证旧前端收到的消息 JSON 不变。
+- **怎么检查**：`go test ./internal/archtest` 检查 `domain` 包和纯语言包（`kernel`、`runevent`、`rec`、`tool`、`msg/wire`）的传递依赖里没有 eino 和任何第三方，eino 只出现在点名的几个包里；`go test ./internal/msg/wire/` 的 `TestGolden`、`TestUpcastChain` 钉住已存历史的可读性；升级 eino 时必须过 `go test -run TestGoldenRequests ./internal/model/data/protocol/`，保证发给上游的请求不变；还要过 `go test -run TestMessageGolden ./internal/host/compat/kit/`，兼容层原样输出 eino 的消息结构，它的 JSON 键就是 eino 的 tag，这条保证旧前端收到的消息 JSON 不变。
 
 ### 4.12 通用 harness，不写应用特判
 
@@ -344,7 +344,7 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用。用户在网页或手
 - **宿主是唯一知道所有提供方的地方。** 按形态选的提供方只由 `cmd/` 引用（`go test ./internal/archtest`）。
 - **同一形态内需要运行时挑选的**（比如出网请求从哪里发出），用带显式 id 的注册表，选择有歧义时报错。
 - **不继承单进程假设**：见 [4.5](#45-先按多实例正确来设计单机是-n1)。
-- **定死的只有两层**：一是语言包（`msg`、`agui`、`tool`、`rec` 等）里的会话和事件词汇，模型能看到的都要能从历史重建；二是 `kernel` 里的并发和身份基本类型（各种 ID 和它们唯一的解析函数、序号、钥匙凭证、写者键的派生规则）。其余只在有第二种实现的轴上可换，上下文本身是具体实现。
+- **定死的只有两层**：一是语言包（`msg`、`runevent`、`tool`、`rec` 等）里的会话和事件词汇，模型能看到的都要能从历史重建；二是 `kernel` 里的并发和身份基本类型（各种 ID 和它们唯一的解析函数、序号、钥匙凭证、写者键的派生规则）。其余只在有第二种实现的轴上可换，上下文本身是具体实现。
 
 ## 7. 什么能自己定，什么必须问
 

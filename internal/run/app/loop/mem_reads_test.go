@@ -8,12 +8,12 @@ import (
 	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 )
@@ -21,7 +21,7 @@ import (
 // chunk is one stream chunk as a follower would read it.
 type chunk struct {
 	Cursor kernel.Cursor
-	Event  agui.Event
+	Event  runevent.Event
 }
 
 // AddInput queues a send-now Turn whose text is id, claimable at a round
@@ -174,7 +174,7 @@ func streamChunks(t *testing.T, d fx, exec kernel.ExecID, gen int64) []chunk {
 		if c.Kind != execdomain.ChunkData || execdomain.Voided(c, h) {
 			continue
 		}
-		var ev agui.Event
+		var ev runevent.Event
 		if err := json.Unmarshal(c.Payload, &ev); err != nil {
 			t.Fatalf("chunk %d: %v", c.Seq, err)
 		}

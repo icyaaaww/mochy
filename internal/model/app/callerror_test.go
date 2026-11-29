@@ -7,24 +7,24 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func TestCallErrorFailureKind(t *testing.T) {
 	cases := []struct {
 		class domain.FailureClass
-		want  agui.FailureKind
+		want  runevent.FailureKind
 	}{
-		{domain.FailAuth, agui.FailureAuth},
-		{domain.FailRateLimited, agui.FailureRateLimited},
-		{domain.FailQuota, agui.FailureQuota},
-		{domain.FailUnavailable, agui.FailureUnavailable},
-		{domain.FailBadRequest, agui.FailureBadRequest},
-		{domain.FailContextOverflow, agui.FailureContextOverflow},
-		{domain.FailContentFiltered, agui.FailureContentFiltered},
-		{domain.FailInterrupted, agui.FailureInterrupted},
-		{"other", agui.FailureInternal},
+		{domain.FailAuth, runevent.FailureAuth},
+		{domain.FailRateLimited, runevent.FailureRateLimited},
+		{domain.FailQuota, runevent.FailureQuota},
+		{domain.FailUnavailable, runevent.FailureUnavailable},
+		{domain.FailBadRequest, runevent.FailureBadRequest},
+		{domain.FailContextOverflow, runevent.FailureContextOverflow},
+		{domain.FailContentFiltered, runevent.FailureContentFiltered},
+		{domain.FailInterrupted, runevent.FailureInterrupted},
+		{"other", runevent.FailureInternal},
 	}
 	for _, c := range cases {
 		e := &CallError{Class: c.class, Err: errFake}

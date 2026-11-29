@@ -10,12 +10,12 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -96,7 +96,7 @@ func TestOverflowCompactsAndRetries(t *testing.T) {
 		var keep app.ContextStart
 		snaps := 0
 		for _, c := range h.mem.Chunks() {
-			if c.Event.Type == agui.ActivitySnapshot {
+			if c.Event.Type == runevent.ActivitySnapshot {
 				snaps++
 				if err := json.Unmarshal(c.Event.Value, &keep); err != nil || c.Event.MessageID != app.ContextCompaction {
 					t.Fatal(err)
@@ -165,7 +165,7 @@ func TestOverflowStillOverflowing(t *testing.T) {
 		windowed(h, m, nil, &purposes)
 		res := h.mustDrive(app.Ended)
 		o := res.Outcome
-		if o.Kind != domain.OutcomeFailed || o.Failure != agui.FailureContextOverflow ||
+		if o.Kind != domain.OutcomeFailed || o.Failure != runevent.FailureContextOverflow ||
 			o.Reason != "context still exceeds the model window after compaction: "+overflowText {
 			t.Fatalf("outcome %+v", o)
 		}
@@ -188,7 +188,7 @@ func TestOverflowWithNothingToCompact(t *testing.T) {
 		var purposes []string
 		windowed(h, m, nil, &purposes)
 		res := h.mustDrive(app.Ended)
-		if o := res.Outcome; o.Failure != agui.FailureContextOverflow ||
+		if o := res.Outcome; o.Failure != runevent.FailureContextOverflow ||
 			o.Reason != "compact context: invalid compaction boundary: no completed request to summarize" {
 			t.Fatalf("outcome %+v", o)
 		}
@@ -297,7 +297,7 @@ func TestCompactionContextStartUID(t *testing.T) {
 					snaps int
 				)
 				for _, c := range h.mem.Chunks() {
-					if c.Event.Type == agui.ActivitySnapshot && c.Event.MessageID == app.ContextCompaction {
+					if c.Event.Type == runevent.ActivitySnapshot && c.Event.MessageID == app.ContextCompaction {
 						snaps++
 						raw = c.Event.Value
 						if err := json.Unmarshal(raw, &keep); err != nil {

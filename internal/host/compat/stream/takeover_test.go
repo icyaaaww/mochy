@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // takeover: gen 1 writes round 1 and opens round 2; gen 2 restarts round 2.
@@ -13,10 +13,10 @@ import (
 // 9 GenStart g2 r2, 10 Round2, 11 TMS m3, 12 delta, 13 Seal.
 func takeover(t *testing.T) *log {
 	return newLog(t).genStart(1, 0).openRound(1, "n0").
-		ev(agui.NewTextMessageStart("m1"), agui.NewTextMessageContent("m1", "a"), agui.NewTextMessageEnd("m1")).
-		openRound(2, "n1").ev(agui.NewTextMessageStart("m2"), agui.NewTextMessageContent("m2", "dead")).
+		ev(runevent.NewTextMessageStart("m1"), runevent.NewTextMessageContent("m1", "a"), runevent.NewTextMessageEnd("m1")).
+		openRound(2, "n1").ev(runevent.NewTextMessageStart("m2"), runevent.NewTextMessageContent("m2", "dead")).
 		genStart(2, 2).openRound(2, "n1").
-		ev(agui.NewTextMessageStart("m3"), agui.NewTextMessageContent("m3", "live")).
+		ev(runevent.NewTextMessageStart("m3"), runevent.NewTextMessageContent("m3", "live")).
 		seal(completed)
 }
 
@@ -42,7 +42,7 @@ func TestTakeoverDiscardsOpenRound(t *testing.T) {
 // nothing: no round_discard with an empty message id (s8).
 func TestNoDiscardAfterCommittedRound(t *testing.T) {
 	l := newLog(t).genStart(1, 0).openRound(1, "").
-		ev(agui.NewTextMessageStart("m1"), agui.NewTextMessageEnd("m1")).
+		ev(runevent.NewTextMessageStart("m1"), runevent.NewTextMessageEnd("m1")).
 		genStart(2, 2).seal(completed)
 	fs, _ := serve(t, Fresh(), &follower{l: l})
 	if got := types(fs); got != "RUN_STARTED TEXT_MESSAGE_START#2 TEXT_MESSAGE_END#3 RUN_FINISHED" {
@@ -59,7 +59,7 @@ func TestResumeRejectsSilentTakeoverStart(t *testing.T) {
 	if !aborted {
 		t.Fatalf("resume did not abort: %s", types(fs))
 	}
-	if len(fs) != 1 || !fs[0].is(string(agui.RunStarted)) {
+	if len(fs) != 1 || !fs[0].is(string(runevent.RunStarted)) {
 		t.Fatalf("frames after invalidated cursor: %s", types(fs))
 	}
 }
@@ -120,14 +120,14 @@ func TestTerminalCodes(t *testing.T) {
 	}{
 		{domain.Outcome{Status: domain.Completed}, "RUN_FINISHED", "", ""},
 		{domain.Outcome{Status: domain.Cancelled}, "RUN_ERROR", "cancelled", "run was cancelled"},
-		{domain.Outcome{Status: domain.Interrupted, FailureKind: agui.FailureInterrupted}, "RUN_ERROR", "internal_error", ""},
-		{domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureAuth, Reason: "r"}, "RUN_ERROR", "upstream_error", "r"},
-		{domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureContextOverflow}, "RUN_ERROR", "upstream_error", ""},
-		{domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureOutputTruncated}, "RUN_ERROR", "output_incomplete", ""},
-		{domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureContentFiltered}, "RUN_ERROR", "output_incomplete", ""},
-		{domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureCreditsExhausted, Reason: "c"}, "RUN_ERROR", "credits_exhausted", "c"},
-		{domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureMachineUnavailable}, "RUN_ERROR", "machine_unavailable", ""},
-		{domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureBudgetExhausted}, "RUN_ERROR", "internal_error", ""},
+		{domain.Outcome{Status: domain.Interrupted, FailureKind: runevent.FailureInterrupted}, "RUN_ERROR", "internal_error", ""},
+		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureAuth, Reason: "r"}, "RUN_ERROR", "upstream_error", "r"},
+		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureContextOverflow}, "RUN_ERROR", "upstream_error", ""},
+		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureOutputTruncated}, "RUN_ERROR", "output_incomplete", ""},
+		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureContentFiltered}, "RUN_ERROR", "output_incomplete", ""},
+		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureCreditsExhausted, Reason: "c"}, "RUN_ERROR", "credits_exhausted", "c"},
+		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureMachineUnavailable}, "RUN_ERROR", "machine_unavailable", ""},
+		{domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureBudgetExhausted}, "RUN_ERROR", "internal_error", ""},
 		{domain.Outcome{Status: domain.TimedOut}, "RUN_ERROR", "internal_error", ""},
 	}
 	for _, c := range cases {

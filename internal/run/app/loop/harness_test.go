@@ -16,7 +16,6 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/inject"
@@ -26,6 +25,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/tool"
@@ -286,7 +286,7 @@ func (h *harness) mustDrive(want app.DriveKind) app.DriveResult {
 func (h *harness) results() []string {
 	var out []string
 	for _, c := range h.mem.Chunks() {
-		if c.Event.Type == agui.ToolCallResult {
+		if c.Event.Type == runevent.ToolCallResult {
 			out = append(out, c.Event.Content)
 		}
 	}

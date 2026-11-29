@@ -6,8 +6,8 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // A provider that sends whole snapshots shows each addition once; a text
@@ -25,7 +25,7 @@ func TestSnapshotShowsOnlyTheAddition(t *testing.T) {
 	}
 	var deltas []string
 	for _, ev := range events() {
-		if ev.Type == agui.TextMessageContent || ev.Type == agui.ReasoningMessageContent || ev.Type == agui.ToolCallArgs {
+		if ev.Type == runevent.TextMessageContent || ev.Type == runevent.ReasoningMessageContent || ev.Type == runevent.ToolCallArgs {
 			deltas = append(deltas, string(ev.Type)+":"+ev.Delta)
 		}
 	}

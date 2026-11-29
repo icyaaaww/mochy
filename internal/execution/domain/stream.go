@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // ChunkKind is one of the chunk kinds the domain knows.
@@ -188,9 +188,9 @@ func AdvanceRounds(n int, c Chunk) int {
 		return max(n, c.Round-1)
 	case ChunkData:
 		var ev struct {
-			Type agui.EventType `json:"type"`
+			Type runevent.EventType `json:"type"`
 		}
-		if json.Unmarshal(c.Payload, &ev) == nil && (ev.Type == agui.TextMessageEnd || ev.Type == agui.ToolCallEnd) {
+		if json.Unmarshal(c.Payload, &ev) == nil && (ev.Type == runevent.TextMessageEnd || ev.Type == runevent.ToolCallEnd) {
 			return max(n, c.Round)
 		}
 	}

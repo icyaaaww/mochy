@@ -8,9 +8,9 @@ import (
 	"time"
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // Started is the run metadata RUN_STARTED carries: Thread is the tree,
@@ -29,19 +29,19 @@ type Started struct {
 }
 
 type runStarted struct {
-	Type            agui.EventType `json:"type"`
-	ThreadID        string         `json:"threadId"`
-	RunID           string         `json:"runId"`
-	SessionID       string         `json:"sessionId,omitempty"`
-	AgentID         string         `json:"agentId,omitempty"`
-	AgentName       string         `json:"agentName,omitempty"`
-	Mode            string         `json:"mode,omitempty"`
-	Model           string         `json:"model,omitempty"`
-	StartedAt       time.Time      `json:"startedAt,omitzero"`
-	ProtocolVersion string         `json:"protocolVersion"`
-	ResumeOffset    *int64         `json:"resumeOffset,omitempty"`
-	LiveOffset      *int64         `json:"liveOffset,omitempty"`
-	RoundAfter      string         `json:"roundAfter,omitempty"`
+	Type            runevent.EventType `json:"type"`
+	ThreadID        string             `json:"threadId"`
+	RunID           string             `json:"runId"`
+	SessionID       string             `json:"sessionId,omitempty"`
+	AgentID         string             `json:"agentId,omitempty"`
+	AgentName       string             `json:"agentName,omitempty"`
+	Mode            string             `json:"mode,omitempty"`
+	Model           string             `json:"model,omitempty"`
+	StartedAt       time.Time          `json:"startedAt,omitzero"`
+	ProtocolVersion string             `json:"protocolVersion"`
+	ResumeOffset    *int64             `json:"resumeOffset,omitempty"`
+	LiveOffset      *int64             `json:"liveOffset,omitempty"`
+	RoundAfter      string             `json:"roundAfter,omitempty"`
 }
 
 // namedPreset reports whether RUN_STARTED names the run's agent: the old
@@ -54,10 +54,14 @@ func (s Started) namedPreset() bool {
 // modeChat is the old chat mode, whose runs never name an agent.
 const modeChat = "chat"
 
+// protocolVersion is what RUN_STARTED declares to the old frontend, fixed
+// with the rest of this wire.
+const protocolVersion = "1.0"
+
 func (s Started) event(p Plan) runStarted {
-	ev := runStarted{Type: agui.RunStarted, ThreadID: s.Thread, RunID: s.Run, SessionID: s.Session,
+	ev := runStarted{Type: runevent.RunStarted, ThreadID: s.Thread, RunID: s.Run, SessionID: s.Session,
 		Mode: s.Mode, Model: s.Model, StartedAt: s.StartedAt,
-		ProtocolVersion: agui.AGUIVersion, RoundAfter: string(p.RoundAfter)}
+		ProtocolVersion: protocolVersion, RoundAfter: string(p.RoundAfter)}
 	if s.namedPreset() {
 		ev.AgentID, ev.AgentName = s.Agent, s.AgentName
 	}

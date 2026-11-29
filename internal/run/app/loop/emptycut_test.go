@@ -6,9 +6,9 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // Port of persistRound (main 910e189 internal/biz/chat_usecase.go:682-701):
@@ -20,18 +20,18 @@ func TestEmptyCutResponseFailsTheRun(t *testing.T) {
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		tests := []struct {
 			finish  string
-			failure agui.FailureKind // empty: the run ends done
+			failure runevent.FailureKind // empty: the run ends done
 			reason  string
 		}{
 			{"stop", "", ""},
 			{"", "", ""},
-			{"length", agui.FailureOutputTruncated, domain.TextOutputTruncated},
-			{"MAX_TOKENS", agui.FailureOutputTruncated, domain.TextOutputTruncated},
-			{"model_context_window_exceeded", agui.FailureOutputTruncated, domain.TextWindowTruncated},
-			{"content_filter", agui.FailureContentFiltered, "输出被提前终止（content_filter）"},
-			{"SAFETY", agui.FailureContentFiltered, "输出被提前终止（SAFETY）"},
-			{"recitation", agui.FailureContentFiltered, "输出被提前终止（recitation）"},
-			{"refusal", agui.FailureContentFiltered, "输出被提前终止（refusal）"},
+			{"length", runevent.FailureOutputTruncated, domain.TextOutputTruncated},
+			{"MAX_TOKENS", runevent.FailureOutputTruncated, domain.TextOutputTruncated},
+			{"model_context_window_exceeded", runevent.FailureOutputTruncated, domain.TextWindowTruncated},
+			{"content_filter", runevent.FailureContentFiltered, "输出被提前终止（content_filter）"},
+			{"SAFETY", runevent.FailureContentFiltered, "输出被提前终止（SAFETY）"},
+			{"recitation", runevent.FailureContentFiltered, "输出被提前终止（recitation）"},
+			{"refusal", runevent.FailureContentFiltered, "输出被提前终止（refusal）"},
 		}
 		for _, tt := range tests {
 			t.Run("finish "+tt.finish, func(t *testing.T) {
@@ -70,7 +70,7 @@ func TestEmptyCutResponseAfterToolsFails(t *testing.T) {
 		res := h.mustDrive(app.Ended)
 		nodes := h.mem.Nodes()
 		last := nodes[len(nodes)-1]
-		if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Failure != agui.FailureOutputTruncated ||
+		if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Failure != runevent.FailureOutputTruncated ||
 			res.Outcome.Anchor != last.ID || last.Msg.Role != schema.Tool {
 			t.Fatalf("outcome = %+v, last node %s (%s)", res.Outcome, last.ID, last.Msg.Role)
 		}

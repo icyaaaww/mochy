@@ -9,11 +9,11 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -75,7 +75,7 @@ type envTool struct {
 type envOut struct {
 	text   string
 	ask    *tool.Deferred
-	events []agui.Event
+	events []runevent.Event
 }
 
 func (t envTool) Info(context.Context) (*schema.ToolInfo, error) { return t.info, nil }
@@ -215,11 +215,11 @@ func useResult(out envapp.UseOutcome) (envOut, error) {
 	info := machineDetail(out.Focused)
 	res := envOut{text: useResultText(info)}
 	if out.Mounted {
-		ev, err := agui.NewCustom(agui.MachineMountName, agui.MachineMount{MachineID: info.ID})
+		ev, err := runevent.NewCustom(runevent.MachineMountName, runevent.MachineMount{MachineID: info.ID})
 		if err != nil {
 			return envOut{}, err
 		}
-		res.events = []agui.Event{ev}
+		res.events = []runevent.Event{ev}
 	}
 	return res, nil
 }

@@ -9,10 +9,10 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/msg"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // paceBy returns a clock and a pace that moves it by gaps[i] before frame
@@ -46,11 +46,11 @@ func thoughtRun(t *testing.T, newHarness harnessFactory, frames []*schema.Messag
 	return h
 }
 
-func durations(t *testing.T, h *harness) []agui.ReasoningDuration {
+func durations(t *testing.T, h *harness) []runevent.ReasoningDuration {
 	t.Helper()
-	var out []agui.ReasoningDuration
-	for _, raw := range customs(h, agui.ReasoningDurationName) {
-		var v agui.ReasoningDuration
+	var out []runevent.ReasoningDuration
+	for _, raw := range customs(h, runevent.ReasoningDurationName) {
+		var v runevent.ReasoningDuration
 		if err := json.Unmarshal(raw, &v); err != nil {
 			t.Fatalf("reasoning_duration value %s: %v", raw, err)
 		}
@@ -99,7 +99,7 @@ func TestReasoningDuration(t *testing.T) {
 				schema.AssistantMessage(" more", nil), finish("stop")},
 				0, 1200*time.Millisecond, 800*time.Millisecond, 5*time.Second, time.Second)
 			node := h.mem.Nodes()[1]
-			if got := durations(t, h); !slices.Equal(got, []agui.ReasoningDuration{{MessageID: string(node.ID), DurationMS: 2000}}) {
+			if got := durations(t, h); !slices.Equal(got, []runevent.ReasoningDuration{{MessageID: string(node.ID), DurationMS: 2000}}) {
 				t.Fatalf("the first answer frame ends the thought at 2000ms, and later frames and round end report nothing: %v", got)
 			}
 			if node.Meta.ReasoningMs != 2000 {
@@ -176,7 +176,7 @@ func kinds(h *harness) []string {
 	var out []string
 	for _, c := range h.mem.Chunks() {
 		k := string(c.Event.Type)
-		if c.Event.Type == agui.Custom {
+		if c.Event.Type == runevent.Custom {
 			k += " " + c.Event.Name
 		}
 		out = append(out, k)
@@ -195,12 +195,12 @@ func TestReasoningDurationAfterReasoningEnd(t *testing.T) {
 	}
 	h := run()
 	ev := kinds(h)
-	end := slices.Index(ev, string(agui.ReasoningEnd))
-	at := slices.Index(ev, "CUSTOM "+agui.ReasoningDurationName)
+	end := slices.Index(ev, string(runevent.ReasoningEnd))
+	at := slices.Index(ev, "CUSTOM "+runevent.ReasoningDurationName)
 	if got := durations(t, h); len(got) != 1 || got[0].MessageID != string(h.mem.Nodes()[1].ID) || got[0].DurationMS != 2300 {
 		t.Fatalf("reasoning_duration %v", got)
 	}
-	if end < 0 || at < end || ev[at-1] != string(agui.TextMessageContent) {
+	if end < 0 || at < end || ev[at-1] != string(runevent.TextMessageContent) {
 		t.Fatalf("want reasoning_duration after REASONING_END and the frame's text, got %v", ev)
 	}
 	if ms(h) != 2300 {
@@ -217,8 +217,8 @@ func TestReasoningDurationAfterReasoningEnd(t *testing.T) {
 func TestReasoningDurationAtRoundEnd(t *testing.T) {
 	h := thoughtRun(t, newMemHarness, []*schema.Message{thinking("only thinking"), withUsage("stop", roundTokens)}, 0, 900*time.Millisecond)
 	ev := kinds(h)
-	want := []string{"CUSTOM " + agui.MessageUsageName, string(agui.ReasoningMessageEnd), string(agui.ReasoningEnd),
-		"CUSTOM " + agui.ReasoningDurationName}
+	want := []string{"CUSTOM " + runevent.MessageUsageName, string(runevent.ReasoningMessageEnd), string(runevent.ReasoningEnd),
+		"CUSTOM " + runevent.ReasoningDurationName}
 	if len(ev) < len(want) || !slices.Equal(ev[len(ev)-len(want):], want) {
 		t.Fatalf("round end events %v, want them to end with %v", ev, want)
 	}
@@ -235,7 +235,7 @@ func TestReasoningDurationOnFailedRound(t *testing.T) {
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		clk, pace := paceBy(0, 1500*time.Millisecond)
 		h := newHarness(t, turn{raw: []*schema.Message{thinking("a"), thinking("b")}, pace: pace,
-			streamErr: modelFailure{kind: agui.FailureUnavailable}})
+			streamErr: modelFailure{kind: runevent.FailureUnavailable}})
 		h.clock = clk
 		h.mustDrive(app.Ended)
 		n := h.assistant(1)

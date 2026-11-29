@@ -1,178 +1,208 @@
-// Package agui is the published language of the execution event stream: the
-// AG-UI events a client renders and the failure kinds a run can end with. It
-// is owned by the execution context. Events encode to the AG-UI JSON wire
-// shape with encoding/json; SSE framing belongs to execution/sse.
+// Package agui is the AG-UI protocol, version 1.0, in Go: a type for every
+// object of the frozen schema, their JSON encoding and decoding, and the
+// HTTP-SSE framing. It imports only the standard library and knows nothing
+// of its users.
+//
+// Encoding is strict by construction. A union is an interface sealed to
+// this package's types, so an event, message, content part, source or
+// outcome cannot carry a member of another kind; required fields are
+// always written, and optional ones only when set. Decoding follows the
+// processing model: properties the schema does not describe are dropped,
+// a union member of an unknown kind is dropped from its list or optional
+// position (or, in a required one, takes its container with it), and an
+// event of an unknown type is ErrUnknown for the caller to drop. Decoding
+// checks JSON types, not values: enums, consts and bounds are the
+// producer's to keep.
+//
+// The schema and its fixtures are in testdata/spec; UPSTREAM.md there
+// names the commit.
 package agui
 
-import "encoding/json"
-
-// ProtocolVersion is the stream protocol this package encodes. Version 2
-// added round_reset, which an older client cannot ignore safely.
-const ProtocolVersion = 2
-
-// AGUIVersion is the AG-UI protocol release RUN_STARTED declares.
-const AGUIVersion = "1.0"
-
-// EventType is the AG-UI "type" field.
-type EventType string
-
-const (
-	RunStarted              EventType = "RUN_STARTED"
-	RunFinished             EventType = "RUN_FINISHED"
-	RunError                EventType = "RUN_ERROR"
-	StepStarted             EventType = "STEP_STARTED"
-	StepFinished            EventType = "STEP_FINISHED"
-	TextMessageStart        EventType = "TEXT_MESSAGE_START"
-	TextMessageContent      EventType = "TEXT_MESSAGE_CONTENT"
-	TextMessageEnd          EventType = "TEXT_MESSAGE_END"
-	ReasoningStart          EventType = "REASONING_START"
-	ReasoningMessageStart   EventType = "REASONING_MESSAGE_START"
-	ReasoningMessageContent EventType = "REASONING_MESSAGE_CONTENT"
-	ReasoningMessageEnd     EventType = "REASONING_MESSAGE_END"
-	ReasoningEnd            EventType = "REASONING_END"
-	ToolCallStart           EventType = "TOOL_CALL_START"
-	ToolCallArgs            EventType = "TOOL_CALL_ARGS"
-	ToolCallEnd             EventType = "TOOL_CALL_END"
-	ToolCallResult          EventType = "TOOL_CALL_RESULT"
-	ActivitySnapshot        EventType = "ACTIVITY_SNAPSHOT"
-	Custom                  EventType = "CUSTOM"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
 )
 
-// FailureKind classifies why a run ended with RUN_ERROR. It travels as the
-// event's code.
-type FailureKind string
+// Version is the protocol version this package speaks, for
+// RunStarted.ProtocolVersion and RunAgentInput.ProtocolVersion.
+const Version = "1.0"
 
-const (
-	FailureAuth            FailureKind = "auth"
-	FailureRateLimited     FailureKind = "rate_limited"
-	FailureQuota           FailureKind = "quota"
-	FailureUnavailable     FailureKind = "unavailable"
-	FailureBadRequest      FailureKind = "bad_request"
-	FailureContextOverflow FailureKind = "context_overflow"
-	FailureContentFiltered FailureKind = "content_filtered"
-	FailureOutputTruncated FailureKind = "output_truncated"
-	FailureBudgetExhausted FailureKind = "budget_exhausted"
-	FailureInterrupted     FailureKind = "interrupted"
-	FailureInternal        FailureKind = "internal"
+// ErrUnknown is a union member of a kind this version does not describe:
+// an event type, message role, content part, source, outcome or patch
+// operation.
+var ErrUnknown = errors.New("agui: unknown kind")
 
-	FailureNoModelChannel           FailureKind = "no_model_channel"
-	FailureUnknownChannel           FailureKind = "unknown_channel"
-	FailureNoOtherChannel           FailureKind = "no_other_channel"
-	FailureCreditsExhausted         FailureKind = "credits_exhausted"
-	FailureMachineUnavailable       FailureKind = "machine_unavailable"
-	FailureMachineDisconnected      FailureKind = "machine_disconnected"
-	FailureThinkingSignatureInvalid FailureKind = "thinking_signature_invalid"
-	FailureSubagentCapacity         FailureKind = "subagent_capacity"
-)
+// Metadata is an open object of application data. Keys are free; one
+// event's metadata merges into the entity it touches key by key.
+type Metadata map[string]any
 
-// Event is one AG-UI event. Only the fields of its Type are set; the
-// constructors below are the supported shapes.
-type Event struct {
-	Type EventType `json:"type"`
-	// ContentAt is when substantive content was produced, preserved on replay.
-	ContentAt         int64  `json:"contentAt,omitzero"`
-	PreviousContentAt int64  `json:"previousContentAt,omitzero"`
-	ThreadID          string `json:"threadId,omitempty"`
-	RunID             string `json:"runId,omitempty"`
-	// ProtocolVersion is set on RUN_STARTED only.
-	ProtocolVersion string      `json:"protocolVersion,omitempty"`
-	StepName        string      `json:"stepName,omitempty"`
-	MessageID       string      `json:"messageId,omitempty"`
-	Role            string      `json:"role,omitempty"`
-	ToolCallID      string      `json:"toolCallId,omitempty"`
-	ToolName        string      `json:"toolCallName,omitempty"`
-	ParentID        string      `json:"parentMessageId,omitempty"`
-	Delta           string      `json:"delta,omitempty"`
-	Content         string      `json:"content,omitempty"`
-	Message         string      `json:"message,omitempty"`
-	Code            FailureKind `json:"code,omitempty"`
-	Name            string      `json:"name,omitempty"`
-	ActivityType    string      `json:"activityType,omitempty"`
-	Replace         bool        `json:"replace,omitempty"`
-	// Value is a CUSTOM event's value, or an ACTIVITY_SNAPSHOT's content,
-	// which travels as "content".
-	Value json.RawMessage `json:"value,omitempty"`
+// Object is an open JSON object in a required position: nil encodes as {}.
+type Object map[string]any
+
+func (o Object) MarshalJSON() ([]byte, error) {
+	if o == nil {
+		return []byte("{}"), nil
+	}
+	return json.Marshal(map[string]any(o))
 }
 
-// eventJSON is Event with "content" taking either form: the text of most
-// events, or an ACTIVITY_SNAPSHOT's JSON content.
-type eventJSON struct {
-	plainEvent
-	Content any     `json:"content,omitempty"`
-	Message *string `json:"message,omitempty"`
+// Base holds the members every event may carry. Timestamp is when the
+// event was created, by convention in milliseconds since the Unix epoch;
+// zero is absent.
+type Base struct {
+	Timestamp int64    `json:"timestamp,omitzero"`
+	RawEvent  any      `json:"rawEvent,omitzero"`
+	Metadata  Metadata `json:"metadata,omitzero"`
 }
 
-type plainEvent Event
+func (Base) event() {}
 
-// MarshalJSON keeps TOOL_CALL_RESULT content and RUN_ERROR message present
-// when empty: clients drop those events without the field.
-func (e Event) MarshalJSON() ([]byte, error) {
-	w := eventJSON{plainEvent: plainEvent(e)}
-	switch {
-	case e.Type == ActivitySnapshot:
-		w.Content, w.plainEvent.Value = e.Value, nil
-	case e.Type == ToolCallResult || e.Content != "":
-		w.Content = &e.Content
-	}
-	if e.Type == RunError || e.Message != "" {
-		w.Message = &e.Message
-	}
-	return json.Marshal(w)
+// Attribution names the subagent invocation an event or entity belongs
+// to; empty is the parent agent.
+type Attribution struct {
+	SubagentRunID string `json:"subagentRunId,omitzero"`
 }
 
-// UnmarshalJSON reads what MarshalJSON writes.
-func (e *Event) UnmarshalJSON(b []byte) error {
-	var w struct {
-		plainEvent
-		Content json.RawMessage `json:"content,omitempty"`
+// Event is one protocol event: a struct of this package, sealed by Base.
+type Event interface {
+	EventType() EventType
+	event()
+}
+
+// Decode reads one event as the package doc describes.
+func Decode(data []byte) (Event, error) {
+	return pick(data, "type", eventKinds)
+}
+
+// tagged encodes v, a struct, with key and value as its first member: the
+// discriminator of a union member.
+func tagged(key, value string, v any) ([]byte, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(b, &w); err != nil {
+	if len(b) < 2 || b[0] != '{' {
+		return nil, fmt.Errorf("agui: %T does not encode to an object", v)
+	}
+	out := make([]byte, 0, len(b)+len(key)+len(value)+8)
+	out = append(out, `{"`+key+`":`+strconv.Quote(value)...)
+	if len(b) > 2 {
+		out = append(out, ',')
+	}
+	return append(out, b[1:]...), nil
+}
+
+// unmarshal decodes one JSON value, keeping numbers exact.
+func unmarshal(data []byte, v any) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	if err := d.Decode(v); err != nil {
 		return err
 	}
-	*e = Event(w.plainEvent)
-	switch {
-	case len(w.Content) == 0:
-	case e.Type == ActivitySnapshot:
-		e.Value = w.Content
-	default:
-		return json.Unmarshal(w.Content, &e.Content)
+	if _, err := d.Token(); err != io.EOF {
+		return errors.New("agui: data after the value")
 	}
 	return nil
 }
 
-// RoundResetName is the CUSTOM event name of a round reset.
-const RoundResetName = "round_reset"
-
-// RoundReset withdraws every chunk of rounds >= round that a client has
-// shown: a new generation restarted from that round.
-func RoundReset(round int) Event {
-	v, _ := json.Marshal(struct {
-		Round int `json:"round"`
-	}{round})
-	return Event{Type: Custom, Name: RoundResetName, Value: v}
+// pick decodes data as the union member its key names.
+func pick[U any](data []byte, key string, kinds map[string]func([]byte) (U, error)) (U, error) {
+	var zero U
+	var head map[string]json.RawMessage
+	if err := json.Unmarshal(data, &head); err != nil {
+		return zero, err
+	}
+	var k string
+	if err := json.Unmarshal(head[key], &k); err != nil {
+		return zero, fmt.Errorf("agui: %s: %w", key, err)
+	}
+	f, ok := kinds[k]
+	if !ok {
+		return zero, fmt.Errorf("%w: %s %q", ErrUnknown, key, k)
+	}
+	return f(data)
 }
 
-// PreservedRound replaces a partial attempt whose content is in history.
-// Generic resync resets keep using RoundReset without a preserved message.
-func PreservedRound(round int, messageID string) Event {
-	v, _ := json.Marshal(struct {
-		Round     int    `json:"round"`
-		MessageID string `json:"message_id"`
-		Preserved bool   `json:"preserved"`
-	}{round, messageID, true})
-	return Event{Type: Custom, Name: RoundResetName, Value: v}
+// pickOptional is pick for an optional position: absent, or a member of
+// an unknown kind, is nil.
+func pickOptional[U any](data json.RawMessage, key string, kinds map[string]func([]byte) (U, error)) (U, error) {
+	var zero U
+	if data == nil {
+		return zero, nil
+	}
+	v, err := pick(data, key, kinds)
+	if errors.Is(err, ErrUnknown) {
+		return zero, nil
+	}
+	return v, err
 }
 
-// ResetRound reports whether e is a round reset and from which round.
-func ResetRound(e Event) (int, bool) {
-	if e.Type != Custom || e.Name != RoundResetName {
-		return 0, false
+// decodeList decodes an array of union members, dropping those of an
+// unknown kind. The result is never nil.
+func decodeList[U any](data []byte, one func([]byte) (U, error)) ([]U, error) {
+	var raws []json.RawMessage
+	if err := json.Unmarshal(data, &raws); err != nil {
+		return nil, err
 	}
-	var v struct {
-		Round *int `json:"round"`
+	out := make([]U, 0, len(raws))
+	for _, r := range raws {
+		v, err := one(r)
+		if errors.Is(err, ErrUnknown) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
 	}
-	if json.Unmarshal(e.Value, &v) != nil || v.Round == nil {
-		return 0, false
+	return out, nil
+}
+
+// as decodes data as V, one member of the union U.
+func as[V any, U any](wrap func(V) U) func([]byte) (U, error) {
+	return func(data []byte) (U, error) {
+		var v V
+		err := unmarshal(data, &v)
+		return wrap(v), err
 	}
-	return *v.Round, true
+}
+
+func ev[V Event](v V) Event { return v }
+
+var eventKinds = map[string]func([]byte) (Event, error){
+	string(EventTextMessageStart):        as(ev[TextMessageStart]),
+	string(EventTextMessageContent):      as(ev[TextMessageContent]),
+	string(EventTextMessageEnd):          as(ev[TextMessageEnd]),
+	string(EventTextMessageChunk):        as(ev[TextMessageChunk]),
+	string(EventToolCallStart):           as(ev[ToolCallStart]),
+	string(EventToolCallArgs):            as(ev[ToolCallArgs]),
+	string(EventToolCallEnd):             as(ev[ToolCallEnd]),
+	string(EventToolCallChunk):           as(ev[ToolCallChunk]),
+	string(EventToolCallResult):          as(ev[ToolCallResult]),
+	string(EventStateSnapshot):           as(ev[StateSnapshot]),
+	string(EventStateDelta):              as(ev[StateDelta]),
+	string(EventMessagesSnapshot):        as(ev[MessagesSnapshot]),
+	string(EventActivitySnapshot):        as(ev[ActivitySnapshot]),
+	string(EventActivityDelta):           as(ev[ActivityDelta]),
+	string(EventRaw):                     as(ev[Raw]),
+	string(EventCustom):                  as(ev[Custom]),
+	string(EventRunStarted):              as(ev[RunStarted]),
+	string(EventRunFinished):             as(ev[RunFinished]),
+	string(EventRunError):                as(ev[RunError]),
+	string(EventStepStarted):             as(ev[StepStarted]),
+	string(EventStepFinished):            as(ev[StepFinished]),
+	string(EventReasoningStart):          as(ev[ReasoningStart]),
+	string(EventReasoningMessageStart):   as(ev[ReasoningMessageStart]),
+	string(EventReasoningMessageContent): as(ev[ReasoningMessageContent]),
+	string(EventReasoningMessageEnd):     as(ev[ReasoningMessageEnd]),
+	string(EventReasoningMessageChunk):   as(ev[ReasoningMessageChunk]),
+	string(EventReasoningEnd):            as(ev[ReasoningEnd]),
+	string(EventReasoningEncryptedValue): as(ev[ReasoningEncryptedValue]),
+	string(EventSubagentStarted):         as(ev[SubagentStarted]),
+	string(EventSubagentFinished):        as(ev[SubagentFinished]),
+	string(EventSubagentError):           as(ev[SubagentError]),
 }

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // errUndecodable: a stored chunk does not decode. A reconnect would read
@@ -35,7 +35,7 @@ type encoder struct {
 
 	// asked holds the questions shown pending and not yet settled, in
 	// ask order, which a new gen re-shows.
-	asked []agui.AskUserQuestion
+	asked []runevent.AskUserQuestion
 	// called: the open round started a tool call. held is the
 	// TEXT_MESSAGE_END of a round without calls, written once the next
 	// chunk shows whether the round ended the run (see hold).
@@ -62,7 +62,7 @@ func (e *encoder) chunk(c domain.Chunk, id int64) error {
 	switch c.Kind {
 	case domain.ChunkGenStart:
 		if c.Kept != "" {
-			if err := e.event(agui.PreservedRound(c.Round, string(c.Kept)), id); err != nil {
+			if err := e.event(runevent.PreservedRound(c.Round, string(c.Kept)), id); err != nil {
 				return err
 			}
 		}
@@ -80,7 +80,7 @@ func (e *encoder) chunk(c domain.Chunk, id int64) error {
 }
 
 func (e *encoder) data(payload []byte, id int64) error {
-	var ev agui.Event
+	var ev runevent.Event
 	if err := json.Unmarshal(payload, &ev); err != nil {
 		return fmt.Errorf("%w: payload: %w", errUndecodable, err)
 	}
@@ -88,18 +88,18 @@ func (e *encoder) data(payload []byte, id int64) error {
 }
 
 // event encodes ev under id.
-func (e *encoder) event(ev agui.Event, id int64) error {
+func (e *encoder) event(ev runevent.Event, id int64) error {
 	switch ev.Type {
-	case agui.ReasoningStart:
+	case runevent.ReasoningStart:
 		e.open(ev.MessageID)
-	case agui.ReasoningMessageStart:
+	case runevent.ReasoningMessageStart:
 		e.reasoning = ev.MessageID
-	case agui.ReasoningMessageEnd, agui.ReasoningEnd:
+	case runevent.ReasoningMessageEnd, runevent.ReasoningEnd:
 		e.reasoning = ""
-	case agui.TextMessageStart:
+	case runevent.TextMessageStart:
 		e.open(ev.MessageID)
 		e.text = true
-	case agui.TextMessageEnd:
+	case runevent.TextMessageEnd:
 		hold := !e.called && !e.silent
 		e.text = false
 		e.settle()
@@ -107,31 +107,31 @@ func (e *encoder) event(ev agui.Event, id int64) error {
 			e.held = &heldEvent{id: id, ev: ev}
 			return nil
 		}
-	case agui.ToolCallStart:
+	case runevent.ToolCallStart:
 		e.called = true
 		e.open(ev.ParentID)
 		if !slices.Contains(e.calls, ev.ToolCallID) {
 			e.calls = append(e.calls, ev.ToolCallID)
 		}
-	case agui.ToolCallEnd:
+	case runevent.ToolCallEnd:
 		e.calls = slices.DeleteFunc(e.calls, func(c string) bool { return c == ev.ToolCallID })
 		e.settle()
-	case agui.ToolCallResult:
+	case runevent.ToolCallResult:
 		e.settleAsk(ev.ToolCallID)
 		e.prog.settle(ev.ToolCallID)
 		if slices.Contains(e.calls, ev.ToolCallID) {
-			if err := e.out(id, agui.NewToolCallEnd(ev.ToolCallID)); err != nil {
+			if err := e.out(id, runevent.NewToolCallEnd(ev.ToolCallID)); err != nil {
 				return err
 			}
 			e.calls = slices.DeleteFunc(e.calls, func(c string) bool { return c == ev.ToolCallID })
 		}
-	case agui.Custom:
+	case runevent.Custom:
 		return e.custom(ev, id)
 	}
 	if err := e.out(id, ev); err != nil {
 		return err
 	}
-	if ev.Type == agui.ToolCallStart {
+	if ev.Type == runevent.ToolCallStart {
 		// Once written, or replayed silently to a client that holds it:
 		// no progress precedes the call it names.
 		e.prog.open(ev.ToolName, ev.ToolCallID)
@@ -157,7 +157,7 @@ func (e *encoder) settle() {
 // heldEvent is an event written later under the id it came with.
 type heldEvent struct {
 	id int64
-	ev agui.Event
+	ev runevent.Event
 }
 
 // flush writes the held TEXT_MESSAGE_END: under its id when the stream

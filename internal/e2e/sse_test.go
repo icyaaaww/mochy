@@ -12,7 +12,7 @@ import (
 )
 
 // event is one SSE frame carrying an AG-UI event. e2e sees the wire only,
-// so it decodes the fields it checks itself instead of importing agui.
+// so it decodes the fields it checks itself instead of importing runevent.
 type event struct {
 	ID    string // "gen.offset"; empty on frames that do not move the cursor
 	Type  string `json:"type"`

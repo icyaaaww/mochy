@@ -21,7 +21,6 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
@@ -31,6 +30,7 @@ import (
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // ProtocolVersion is the native chat SSE protocol declared in RUN_STARTED.
@@ -107,20 +107,20 @@ type startedMeta struct {
 }
 
 type runStartedFrame struct {
-	Type            agui.EventType `json:"type"`
-	ThreadID        string         `json:"threadId"`
-	SessionID       string         `json:"sessionId"`
-	RunID           string         `json:"runId"`
-	ExecID          string         `json:"execId"`
-	AgentID         string         `json:"agentId,omitempty"`
-	AgentName       string         `json:"agentName,omitempty"`
-	Mode            string         `json:"mode,omitempty"`
-	Model           string         `json:"model,omitempty"`
-	StartedAt       time.Time      `json:"startedAt,omitzero"`
-	ProtocolVersion string         `json:"protocolVersion"`
-	ResumeCursor    string         `json:"resumeCursor,omitempty"`
-	LiveCursor      string         `json:"liveCursor,omitempty"`
-	RoundAfter      string         `json:"roundAfter,omitempty"`
+	Type            runevent.EventType `json:"type"`
+	ThreadID        string             `json:"threadId"`
+	SessionID       string             `json:"sessionId"`
+	RunID           string             `json:"runId"`
+	ExecID          string             `json:"execId"`
+	AgentID         string             `json:"agentId,omitempty"`
+	AgentName       string             `json:"agentName,omitempty"`
+	Mode            string             `json:"mode,omitempty"`
+	Model           string             `json:"model,omitempty"`
+	StartedAt       time.Time          `json:"startedAt,omitzero"`
+	ProtocolVersion string             `json:"protocolVersion"`
+	ResumeCursor    string             `json:"resumeCursor,omitempty"`
+	LiveCursor      string             `json:"liveCursor,omitempty"`
+	RoundAfter      string             `json:"roundAfter,omitempty"`
 }
 
 func (m startedMeta) namedPreset() bool {
@@ -129,7 +129,7 @@ func (m startedMeta) namedPreset() bool {
 
 func (m startedMeta) event(p Plan) runStartedFrame {
 	ev := runStartedFrame{
-		Type:            agui.RunStarted,
+		Type:            runevent.RunStarted,
 		ThreadID:        m.Thread,
 		SessionID:       m.Session,
 		RunID:           m.Run,

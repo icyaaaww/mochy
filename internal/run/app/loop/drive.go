@@ -7,11 +7,11 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // Drive runs one attempt (D-int-65): read history once, open the stream,
@@ -113,7 +113,7 @@ func (a *attempt) end(ctx context.Context, err error) (DriveResult, error) {
 	case errors.Is(err, adk.ErrExceedMaxIterations):
 		return a.finish(domain.BudgetExhausted(a.view)), nil
 	case errors.Is(err, errBadOutput):
-		return a.failRound(ctx, agui.FailureInternal, "", err)
+		return a.failRound(ctx, runevent.FailureInternal, "", err)
 	}
 	var cf *compactionFailure
 	if errors.As(err, &cf) {
@@ -130,7 +130,7 @@ func (a *attempt) end(ctx context.Context, err error) (DriveResult, error) {
 // what the open round showed, incomplete. A run that stopped on its
 // channels says how with run_stopped once the round's streams are closed,
 // just before its RUN_ERROR, which shows the same text.
-func (a *attempt) failRound(ctx context.Context, f agui.FailureKind, finish string, err error) (DriveResult, error) {
+func (a *attempt) failRound(ctx context.Context, f runevent.FailureKind, finish string, err error) (DriveResult, error) {
 	cause, stop := causeText(err), channelStop(err)
 	a.mu.Lock()
 	cerr := a.commitPartial(ctx, domain.StopFailed)
@@ -171,7 +171,7 @@ func channelStop(err error) *wire.RunStop {
 
 // emitStop sends run_stopped. Caller holds mu.
 func (a *attempt) emitStop(s wire.RunStop) {
-	ev, err := agui.NewCustom(RunStoppedName, s)
+	ev, err := runevent.NewCustom(RunStoppedName, s)
 	if err != nil {
 		a.d.log.Warn("run_stopped not encodable; not sent", "run", a.spec.Run, "err", err)
 		return

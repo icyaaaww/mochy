@@ -2,7 +2,6 @@
 # only go down; remove a file once it reaches zero. Recorded 2026-11-08 at e0d2ff4 (337 in 103 files).
 internal/activity/domain/fold.go 1
 internal/agent/app/drafts.go 1
-internal/agui/event.go 1
 internal/conversation/domain/fold.go 1
 internal/conversation/domain/view.go 1
 internal/environment/data/sql.go 1

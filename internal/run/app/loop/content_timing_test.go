@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/schema"
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func TestContentTimingSurvivesRecovery(t *testing.T) {
@@ -24,7 +24,7 @@ func TestContentTimingSurvivesRecovery(t *testing.T) {
 	callAt := clk.Now().UnixMilli()
 	clk.AdvanceTo(clk.Now().Add(20 * time.Minute))
 	a.chunk(&schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "c1", Function: schema.FunctionCall{Arguments: "{}"}}}})
-	a.emit(agui.NewToolCallResult("result", "c1", "done"))
+	a.emit(runevent.NewToolCallResult("result", "c1", "done"))
 	timing := a.stream.timing
 	if timing.Body.Start != start || timing.Body.End != end || timing.Tools["c1"].Start != callAt {
 		t.Fatalf("timing includes waiting or missed content: %+v", timing)

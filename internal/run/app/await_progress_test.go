@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/testkit"
 	"github.com/mochyai/mochy/internal/tool"
@@ -43,7 +43,7 @@ func progressOf(t *testing.T, d fx, exec kernel.ExecID) []progressAt {
 	}
 	var out []progressAt
 	for _, c := range cs {
-		var ev agui.Event
+		var ev runevent.Event
 		if c.Kind != execdomain.ChunkData || json.Unmarshal(c.Payload, &ev) != nil || ev.Name != execapp.ProgressEvent {
 			continue
 		}

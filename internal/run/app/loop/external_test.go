@@ -9,10 +9,10 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -53,7 +53,7 @@ func TestToolResultSourcesAndDisplay(t *testing.T) {
 		if err != nil || !slices.Equal(stored.Annotations.Sources, []wire.SourceID{"web:x1"}) {
 			t.Fatalf("stored %+v, %v", stored.Annotations, err)
 		}
-		meta := customs(h, agui.ToolResultMetadataName)
+		meta := customs(h, runevent.ToolResultMetadataName)
 		if len(meta) != 1 || string(meta[0]) != `{"tool_call_id":"c1","web_fetch":{"title":"T","host":"e.x"}}` {
 			t.Fatalf("metadata %s", meta)
 		}
@@ -93,7 +93,7 @@ func TestReceiptNamesItsBackgroundTask(t *testing.T) {
 			return `"background_task":{"task_id":"` + execs[args] + `","status":"running"}`
 		}
 		var got []string
-		for _, m := range customs(h, agui.ToolResultMetadataName) {
+		for _, m := range customs(h, runevent.ToolResultMetadataName) {
 			got = append(got, string(m))
 		}
 		slices.Sort(got)

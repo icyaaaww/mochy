@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -42,11 +42,11 @@ var goldenEntries = []struct {
 		Content: "body", Spill: &tool.SpillRef{Path: "/s/e1", Bytes: 99}}}}},
 	{"node_empty", Node{ID: "n4", Role: RoleInjection}},
 	{"segment", Segment{UpTo: NodeRef{"b1", 9}, Summary: "sum"}},
-	{"failure", Failure{Run: "r1", OnNode: "n2", Kind: agui.FailureOutputTruncated}},
+	{"failure", Failure{Run: "r1", OnNode: "n2", Kind: runevent.FailureOutputTruncated}},
 	{"node_turn_meta", Node{ID: "n5", Role: RoleAssistant, Parts: Parts{Text{"par"}}, Incomplete: true,
 		ClientID: "1791459865651", Usage: &TokenUsage{Input: 10, CacheRead: 4, CacheWrite: 1, Output: 3, Reasoning: 2, Total: 13},
 		Display: json.RawMessage(`{"ask_user_question":{"status":"answered"}}`)}},
-	{"failure_full", Failure{Run: "r1", OnNode: "n2", Kind: agui.FailureCreditsExhausted, Message: "余额不足",
+	{"failure_full", Failure{Run: "r1", OnNode: "n2", Kind: runevent.FailureCreditsExhausted, Message: "余额不足",
 		FinishReason: "length", Stop: &RunStop{Kind: "exhausted", Channel: "ch1", ProviderID: "p1", Error: "402",
 			At: time.Date(2026, 10, 30, 1, 2, 3, 0, time.UTC)}}},
 	// tool.FileState and tool.FileNotice keep their tags in package tool;
@@ -105,15 +105,15 @@ var goldenEntries = []struct {
 		}}},
 }
 
-// failureKinds are every agui.FailureKind; stored failures keep the
+// failureKinds are every runevent.FailureKind; stored failures keep the
 // literal, so each one has a golden line.
-var failureKinds = []agui.FailureKind{
-	agui.FailureAuth, agui.FailureRateLimited, agui.FailureQuota, agui.FailureUnavailable,
-	agui.FailureBadRequest, agui.FailureContextOverflow, agui.FailureContentFiltered,
-	agui.FailureOutputTruncated, agui.FailureBudgetExhausted, agui.FailureInterrupted, agui.FailureInternal,
-	agui.FailureNoModelChannel, agui.FailureUnknownChannel, agui.FailureNoOtherChannel,
-	agui.FailureCreditsExhausted, agui.FailureMachineUnavailable, agui.FailureMachineDisconnected,
-	agui.FailureThinkingSignatureInvalid, agui.FailureSubagentCapacity,
+var failureKinds = []runevent.FailureKind{
+	runevent.FailureAuth, runevent.FailureRateLimited, runevent.FailureQuota, runevent.FailureUnavailable,
+	runevent.FailureBadRequest, runevent.FailureContextOverflow, runevent.FailureContentFiltered,
+	runevent.FailureOutputTruncated, runevent.FailureBudgetExhausted, runevent.FailureInterrupted, runevent.FailureInternal,
+	runevent.FailureNoModelChannel, runevent.FailureUnknownChannel, runevent.FailureNoOtherChannel,
+	runevent.FailureCreditsExhausted, runevent.FailureMachineUnavailable, runevent.FailureMachineDisconnected,
+	runevent.FailureThinkingSignatureInvalid, runevent.FailureSubagentCapacity,
 }
 
 var goldenFacts = []struct {

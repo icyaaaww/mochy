@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // Old CUSTOM names the compat stream writes.
@@ -46,7 +46,7 @@ type messageUsage struct {
 
 // oldEntry is e as the old stream showed it; only a delivered entry names
 // the history message.
-func (enc *encoder) oldEntry(e agui.InboxEntry, delivered bool) (inboxEntry, error) {
+func (enc *encoder) oldEntry(e runevent.InboxEntry, delivered bool) (inboxEntry, error) {
 	var m struct {
 		Content string                     `json:"content"`
 		Extra   map[string]json.RawMessage `json:"extra"`
@@ -71,7 +71,7 @@ func (enc *encoder) oldEntry(e agui.InboxEntry, delivered bool) (inboxEntry, err
 	return out, nil
 }
 
-func (e *encoder) custom(ev agui.Event, id int64) error {
+func (e *encoder) custom(ev runevent.Event, id int64) error {
 	ev, ok, err := e.signed(ev)
 	if err != nil || !ok {
 		return err
@@ -79,7 +79,7 @@ func (e *encoder) custom(ev agui.Event, id int64) error {
 	switch ev.Name {
 	case toolProgressName, toolOutputName:
 		return nil
-	case agui.RoundResetName:
+	case runevent.RoundResetName:
 		var reset struct {
 			MessageID string `json:"message_id"`
 			Preserved bool   `json:"preserved"`
@@ -96,8 +96,8 @@ func (e *encoder) custom(ev agui.Event, id int64) error {
 			return nil
 		}
 		return e.discard(id)
-	case agui.InboxDeliveredName:
-		var v agui.InboxEntry
+	case runevent.InboxDeliveredName:
+		var v runevent.InboxEntry
 		if err := json.Unmarshal(ev.Value, &v); err != nil {
 			return fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 		}
@@ -106,8 +106,8 @@ func (e *encoder) custom(ev agui.Event, id int64) error {
 			return err
 		}
 		return e.customOut(id, ev.Name, old)
-	case agui.InboxWithdrawnName:
-		var vs []agui.InboxEntry
+	case runevent.InboxWithdrawnName:
+		var vs []runevent.InboxEntry
 		if err := json.Unmarshal(ev.Value, &vs); err != nil {
 			return fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 		}
@@ -119,14 +119,14 @@ func (e *encoder) custom(ev agui.Event, id int64) error {
 			}
 		}
 		return e.customOut(id, ev.Name, out)
-	case agui.MessageUsageName:
-		var v agui.MessageUsage
+	case runevent.MessageUsageName:
+		var v runevent.MessageUsage
 		if err := json.Unmarshal(ev.Value, &v); err != nil {
 			return fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 		}
 		return e.customOut(id, ev.Name, messageUsage{MessageID: v.MessageID, Usage: kit.UsageOf(wire.TokenUsage(v.Usage))})
-	case agui.AskUserQuestionName:
-		var v agui.AskUserQuestion
+	case runevent.AskUserQuestionName:
+		var v runevent.AskUserQuestion
 		if err := json.Unmarshal(ev.Value, &v); err != nil {
 			return fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 		}
@@ -134,7 +134,7 @@ func (e *encoder) custom(ev agui.Event, id int64) error {
 		// stream named a question by its call only.
 		v.QuestionID = ""
 		e.settleAsk(v.ToolCallID)
-		if v.Status == agui.QuestionPending {
+		if v.Status == runevent.QuestionPending {
 			e.asked = append(e.asked, v)
 		}
 		return e.customOut(id, ev.Name, v)
@@ -144,7 +144,7 @@ func (e *encoder) custom(ev agui.Event, id int64) error {
 
 // settleAsk forgets the question of call once it is no longer pending.
 func (e *encoder) settleAsk(call string) {
-	e.asked = slices.DeleteFunc(e.asked, func(q agui.AskUserQuestion) bool { return q.ToolCallID == call })
+	e.asked = slices.DeleteFunc(e.asked, func(q runevent.AskUserQuestion) bool { return q.ToolCallID == call })
 }
 
 // restart is a new gen's GenStart, as the old stream showed it: an open
@@ -161,7 +161,7 @@ func (e *encoder) restart(id int64) error {
 	e.reset()
 	for _, q := range e.asked {
 		q.ExpiresInMS, q.TimeoutMS = nil, 0
-		if err := e.customOut(id, agui.AskUserQuestionName, q); err != nil {
+		if err := e.customOut(id, runevent.AskUserQuestionName, q); err != nil {
 			return err
 		}
 	}
@@ -169,7 +169,7 @@ func (e *encoder) restart(id int64) error {
 }
 
 func (e *encoder) customOut(id int64, name string, v any) error {
-	ev, err := agui.NewCustom(name, v)
+	ev, err := runevent.NewCustom(name, v)
 	if err != nil {
 		return err
 	}
@@ -191,17 +191,17 @@ func (e *encoder) reset() {
 // closeAll closes every open stream before a terminal event, in the old
 // order: reasoning, each tool call by id, then the text message.
 func (e *encoder) closeAll() error {
-	var evs []agui.Event
+	var evs []runevent.Event
 	if e.reasoning != "" {
-		evs = append(evs, agui.NewReasoningMessageEnd(e.reasoning), agui.NewReasoningEnd(e.msg))
+		evs = append(evs, runevent.NewReasoningMessageEnd(e.reasoning), runevent.NewReasoningEnd(e.msg))
 	}
 	calls := slices.Clone(e.calls)
 	slices.Sort(calls)
 	for _, c := range calls {
-		evs = append(evs, agui.NewToolCallEnd(c))
+		evs = append(evs, runevent.NewToolCallEnd(c))
 	}
 	if e.text {
-		evs = append(evs, agui.NewTextMessageEnd(e.msg))
+		evs = append(evs, runevent.NewTextMessageEnd(e.msg))
 	}
 	e.reset()
 	for _, ev := range evs {

@@ -8,10 +8,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // onMachine moves the given channels to send from machine m.
@@ -102,7 +102,7 @@ func TestAllMachineChannelsFailTheRun(t *testing.T) {
 	var log noticeLog
 	_, err := e.run(t, &log, false)
 	var ce *CallError
-	if !errors.As(err, &ce) || ce.FailureKind() != agui.FailureMachineUnavailable || ce.Stop != nil {
+	if !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureMachineUnavailable || ce.Stop != nil {
 		t.Fatalf("err = %v", err)
 	}
 	retries, fallbacks := log.snapshot()
@@ -128,7 +128,7 @@ func TestAllMachineChannelsFailMidRunStopsRun(t *testing.T) {
 	switches := 0
 	_, err = agentRun(t, b, false, &switches)
 	var ce *CallError
-	if !errors.As(err, &ce) || ce.FailureKind() != agui.FailureMachineUnavailable || ce.Stop == nil ||
+	if !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureMachineUnavailable || ce.Stop == nil ||
 		ce.Stop.Kind != domain.StopAllChannels {
 		t.Fatalf("err = %v", err)
 	}
@@ -147,7 +147,7 @@ func TestNoReadyBoundMachineVsDisabledMachine(t *testing.T) {
 		e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
 		_, err := e.router.Bind(t.Context(), e.spec)
 		var ce *CallError
-		if !errors.As(err, &ce) || ce.FailureKind() != agui.FailureMachineUnavailable {
+		if !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureMachineUnavailable {
 			t.Fatalf("err = %v, want machine_unavailable", err)
 		}
 	})
@@ -159,7 +159,7 @@ func TestNoReadyBoundMachineVsDisabledMachine(t *testing.T) {
 		e.sender.notOK = map[egress.Location]bool{egress.LocationMachine: true}
 		_, err := e.router.Bind(t.Context(), e.spec)
 		var ce *CallError
-		if !errors.As(err, &ce) || ce.FailureKind() != agui.FailureNoModelChannel {
+		if !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureNoModelChannel {
 			t.Fatalf("err = %v, want no_model_channel", err)
 		}
 	})
@@ -193,7 +193,7 @@ func TestOnlyUnboundMachineChannels(t *testing.T) {
 	e.onMachine("", "a", "b")
 	_, err := e.run(t, nil, false)
 	var ce *CallError
-	if !errors.As(err, &ce) || ce.FailureKind() != agui.FailureNoModelChannel || len(e.sender.channels()) != 0 {
+	if !errors.As(err, &ce) || ce.FailureKind() != runevent.FailureNoModelChannel || len(e.sender.channels()) != 0 {
 		t.Fatalf("err=%v sent=%v", err, e.sender.channels())
 	}
 }

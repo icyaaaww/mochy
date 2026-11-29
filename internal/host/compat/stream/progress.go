@@ -9,11 +9,11 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	runapp "github.com/mochyai/mochy/internal/run/app"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
@@ -79,9 +79,9 @@ func (r *rounds) apply(c domain.Chunk) {
 		r.n = max(r.n, c.Round-1)
 	case domain.ChunkData:
 		var ev struct {
-			Type agui.EventType `json:"type"`
+			Type runevent.EventType `json:"type"`
 		}
-		if json.Unmarshal(c.Payload, &ev) == nil && (ev.Type == agui.TextMessageEnd || ev.Type == agui.ToolCallEnd) {
+		if json.Unmarshal(c.Payload, &ev) == nil && (ev.Type == runevent.TextMessageEnd || ev.Type == runevent.ToolCallEnd) {
 			r.n = max(r.n, c.Round)
 		}
 	}
@@ -352,7 +352,7 @@ func (p *progress) follow(ctx context.Context, call string, f *childFollow) {
 
 // show writes round of call.
 func (p *progress) show(call string, round int) bool {
-	ev, err := agui.NewCustom(toolProgressName, roundProgress{ToolCallID: call, Round: round})
+	ev, err := runevent.NewCustom(toolProgressName, roundProgress{ToolCallID: call, Round: round})
 	if err != nil {
 		p.fail("tool_progress", err)
 		return false
@@ -365,8 +365,8 @@ func transferProgress(c domain.Chunk) (tool.Progress, bool) {
 	if c.Kind != domain.ChunkData {
 		return tool.Progress{}, false
 	}
-	var ev agui.Event
-	if json.Unmarshal(c.Payload, &ev) != nil || ev.Type != agui.Custom || ev.Name != toolProgressName {
+	var ev runevent.Event
+	if json.Unmarshal(c.Payload, &ev) != nil || ev.Type != runevent.Custom || ev.Name != toolProgressName {
 		return tool.Progress{}, false
 	}
 	var v tool.Progress
@@ -378,7 +378,7 @@ func transferProgress(c domain.Chunk) (tool.Progress, bool) {
 
 // showTransfer writes a transfer's progress v on call, in the old shape.
 func (p *progress) showTransfer(call string, v tool.Progress) bool {
-	ev, err := agui.NewCustom(toolProgressName, roundProgress{ToolCallID: call, Done: v.Done, Total: v.Total,
+	ev, err := runevent.NewCustom(toolProgressName, roundProgress{ToolCallID: call, Done: v.Done, Total: v.Total,
 		Bytes: v.Bytes, TotalBytes: v.TotalBytes})
 	if err != nil {
 		p.fail("tool_progress", err)

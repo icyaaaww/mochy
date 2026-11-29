@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
@@ -16,6 +15,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
@@ -54,7 +54,7 @@ func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (
 				continue
 			}
 			if len(r.Status) > 0 {
-				b, err := json.Marshal(agui.Event{Type: agui.Custom, Name: agui.AskUserQuestionName, Value: r.Status})
+				b, err := json.Marshal(runevent.Event{Type: runevent.Custom, Name: runevent.AskUserQuestionName, Value: r.Status})
 				if err != nil {
 					return err
 				}
@@ -122,7 +122,7 @@ func resultEvent(n wire.Node) ([]byte, error) {
 	if !ok {
 		return nil, nil
 	}
-	return json.Marshal(agui.NewToolCallResult(string(n.ID), res.CallID, res.Content))
+	return json.Marshal(runevent.NewToolCallResult(string(n.ID), res.CallID, res.Content))
 }
 
 func allCancelled(rs []ResultWrite) bool {
@@ -272,7 +272,7 @@ func (c *Writes) ask(ctx context.Context, t *roundTx, r ResultWrite) error {
 	}
 	ev := inboxapp.QuestionStatusEvent(w.Question, r.WireID, w.Presence, now)
 	ev.QuestionID = string(w.Question.ID())
-	b, err := inboxapp.StreamEvent(agui.AskUserQuestionName, ev)
+	b, err := inboxapp.StreamEvent(runevent.AskUserQuestionName, ev)
 	if err != nil {
 		return err
 	}

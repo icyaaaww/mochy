@@ -4,13 +4,13 @@ import (
 	"context"
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
 	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 )
@@ -93,7 +93,7 @@ func finish(r loop.DriveResult, canceled bool) (finishPlan, error) {
 	}
 	f := r.Outcome.Failure
 	if f == "" {
-		f = agui.FailureInternal
+		f = runevent.FailureInternal
 	}
 	o := domain.Failed(f)
 	o.Reason = r.Outcome.Reason

@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	executiondata "github.com/mochyai/mochy/internal/execution/data"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/host/wire"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -78,7 +78,7 @@ func TestBackgroundExecsShellOutput(t *testing.T) {
 			if it.Chunk == nil || it.Chunk.Kind != execdomain.ChunkData {
 				continue
 			}
-			var ev agui.Event
+			var ev runevent.Event
 			var s string
 			if json.Unmarshal(it.Chunk.Payload, &ev) == nil && ev.Name == execapp.OutputEvent && json.Unmarshal(ev.Value, &s) == nil {
 				got = append(got, s...)

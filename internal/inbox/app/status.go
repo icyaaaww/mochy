@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // QuestionStatus is the ask_user_question status of a question concluded
@@ -13,23 +13,23 @@ import (
 func QuestionStatus(o domain.Outcome) string {
 	switch o.Kind {
 	case "":
-		return agui.QuestionPending
+		return runevent.QuestionPending
 	case domain.OutcomeAnswered:
-		return agui.QuestionAnswered
+		return runevent.QuestionAnswered
 	case domain.OutcomeTimedOut:
-		return agui.QuestionTimedOut
+		return runevent.QuestionTimedOut
 	case domain.OutcomeSuperseded:
-		return agui.QuestionSuperseded
+		return runevent.QuestionSuperseded
 	}
-	return agui.QuestionCancelled
+	return runevent.QuestionCancelled
 }
 
 // QuestionStatusEvent is the pending question's ask_user_question value at
 // now under presence p: the countdown is set only while nobody watches and
 // the user has not started answering. An approval carries its card, which
 // is not in the tool's arguments.
-func QuestionStatusEvent(q domain.Question, wire string, p domain.Presence, now time.Time) agui.AskUserQuestion {
-	v := agui.AskUserQuestion{ToolCallID: wire, Status: agui.QuestionPending, Engaged: q.Engaged(),
+func QuestionStatusEvent(q domain.Question, wire string, p domain.Presence, now time.Time) runevent.AskUserQuestion {
+	v := runevent.AskUserQuestion{ToolCallID: wire, Status: runevent.QuestionPending, Engaged: q.Engaged(),
 		Prompt: ApprovalCard(q)}
 	if deadline, window, ok := q.Countdown(p, now); ok {
 		left := max(deadline.Sub(now).Milliseconds(), 0)

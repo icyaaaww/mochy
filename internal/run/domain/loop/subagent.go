@@ -5,8 +5,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // ToolAgent is the sub-agent delegation tool's model-facing name.
@@ -34,7 +34,7 @@ func SubagentStatus(status string, failure FailureKind) string {
 		return SubagentCompleted
 	case status == "cancelled":
 		return SubagentCancelled
-	case failure == agui.FailureBudgetExhausted:
+	case failure == runevent.FailureBudgetExhausted:
 		return SubagentMaxIterations
 	}
 	return SubagentError

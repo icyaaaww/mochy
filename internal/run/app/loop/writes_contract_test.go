@@ -6,11 +6,11 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/tool"
@@ -94,7 +94,7 @@ func (f *cfix) round() (kernel.Seq, error) {
 }
 
 func (f *cfix) emit(text string) kernel.Cursor {
-	return f.s.Emit(loopdomain.AttemptRef{Run: "run", Lease: f.l}, agui.NewTextMessageContent("m", text))
+	return f.s.Emit(loopdomain.AttemptRef{Run: "run", Lease: f.l}, runevent.NewTextMessageContent("m", text))
 }
 
 func wantIs(t *testing.T, err, want error) {

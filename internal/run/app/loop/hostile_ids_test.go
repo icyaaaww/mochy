@@ -6,8 +6,8 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func TestHostileToolCallIDs(t *testing.T) {
@@ -44,8 +44,8 @@ func TestHostileToolCallIDs(t *testing.T) {
 			}
 		}
 		check()
-		if !slices.Equal(idsOf(h, agui.ToolCallStart), committed) || len(committed) != 4 || h.execCount("read") != 4 {
-			t.Fatalf("stream IDs %v, committed %v, tool calls %d", idsOf(h, agui.ToolCallStart), committed, h.execCount("read"))
+		if !slices.Equal(idsOf(h, runevent.ToolCallStart), committed) || len(committed) != 4 || h.execCount("read") != 4 {
+			t.Fatalf("stream IDs %v, committed %v, tool calls %d", idsOf(h, runevent.ToolCallStart), committed, h.execCount("read"))
 		}
 	})
 }

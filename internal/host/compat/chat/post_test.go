@@ -8,7 +8,6 @@ import (
 	"time"
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
@@ -16,6 +15,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func send(text string) map[string]any {
@@ -202,7 +202,7 @@ func TestChatStreamsAdmittedRun(t *testing.T) {
 	at := time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC)
 	w.addRun("x1", "b1", "run-1", nil, at)
 	w.stream("x1", execdomain.Outcome{Status: execdomain.Cancelled},
-		agui.NewTextMessageStart("m"), agui.NewTextMessageContent("m", "hel"))
+		runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "hel"))
 	w.admitOut = runapp.AdmitOutput{Run: "x1", Exec: "x1", Tree: "t1", Branch: "b1"}
 	evs := events(t, w.do(http.MethodPost, "/v1/chat", send("hi")))
 	if len(evs) != 5 {
@@ -246,7 +246,7 @@ func TestChatStreamsSavedAgentName(t *testing.T) {
 		Model:  "mdl1",
 		Mode:   agentdomain.ModeAgent,
 	}, nil, at)
-	w.stream("x1", execdomain.Outcome{Status: execdomain.Completed}, agui.NewTextMessageStart("m"), agui.NewTextMessageContent("m", "ok"))
+	w.stream("x1", execdomain.Outcome{Status: execdomain.Completed}, runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "ok"))
 	w.admitOut = runapp.AdmitOutput{Run: "x1", Exec: "x1", Tree: "t1", Branch: "b1"}
 
 	postEvs := events(t, w.do(http.MethodPost, "/v1/chat", map[string]any{
@@ -268,7 +268,7 @@ func TestChatStreamsSavedAgentName(t *testing.T) {
 		Model:  "mdl1",
 		Mode:   agentdomain.ModeAgent,
 	}, nil, at)
-	w.stream("x2", execdomain.Outcome{Status: execdomain.Completed}, agui.NewTextMessageStart("m"))
+	w.stream("x2", execdomain.Outcome{Status: execdomain.Completed}, runevent.NewTextMessageStart("m"))
 	legacy := events(t, w.do(http.MethodGet, "/v1/sessions/b2/events", nil))[0].m
 	if legacy["agentId"] != "agent_legacy" || legacy["agentName"] != "agent_legacy" {
 		t.Fatalf("legacy RUN_STARTED = %v", legacy)

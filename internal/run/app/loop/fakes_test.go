@@ -10,7 +10,7 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -210,8 +210,8 @@ func (f fakeTool) Traits() tool.Traits { return f.traits }
 var _ toolrt.Tool = fakeTool{}
 
 // modelFailure is a final model error.
-type modelFailure struct{ kind agui.FailureKind }
+type modelFailure struct{ kind runevent.FailureKind }
 
-func (e modelFailure) Error() string                 { return "model failed: " + string(e.kind) }
-func (e modelFailure) FailureKind() agui.FailureKind { return e.kind }
-func (e modelFailure) Retryable() bool               { return false }
+func (e modelFailure) Error() string                     { return "model failed: " + string(e.kind) }
+func (e modelFailure) FailureKind() runevent.FailureKind { return e.kind }
+func (e modelFailure) Retryable() bool                   { return false }

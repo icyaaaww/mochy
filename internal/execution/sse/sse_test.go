@@ -13,12 +13,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/execution/sse"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // stream is a fake Follower over one stream "t1" of owner o1. Follow
@@ -94,7 +94,7 @@ func (s *stream) Follow(ctx context.Context, _ kernel.Principal, _ kernel.ExecID
 }
 
 func text(gen int64, round int, delta string) domain.Chunk {
-	b, _ := json.Marshal(agui.NewTextMessageContent("m1", delta))
+	b, _ := json.Marshal(runevent.NewTextMessageContent("m1", delta))
 	return domain.Chunk{Gen: gen, Round: round, Kind: domain.ChunkData, Payload: b}
 }
 
@@ -234,7 +234,7 @@ func TestResumeNoLossNoDup(t *testing.T) {
 func TestGenChangeRoundReset(t *testing.T) {
 	s := newStream()
 	s.add(genStart(1, 1), text(1, 1, "a"), genStart(2, 1), text(2, 1, "b"),
-		seal(2, 1, domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureUnavailable, Reason: "down"}))
+		seal(2, 1, domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureUnavailable, Reason: "down"}))
 	srv := serve(t, s)
 	want := protocolFrame + "2.3|" + resetOf(1) + "\n2.4|" + textB +
 		"\n2.5|" + `{"type":"RUN_ERROR","code":"unavailable","message":"down"}` + "\n"

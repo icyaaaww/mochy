@@ -8,12 +8,12 @@ import (
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // PurposeCompaction is the usage purpose of a summary request.
@@ -36,7 +36,7 @@ type ContextStart struct {
 // client shows as an upstream error with the text bare, as the old system
 // ended it; a summary cut short by Finish ends as that cut round would.
 type compactionFailure struct {
-	Kind   agui.FailureKind
+	Kind   runevent.FailureKind
 	Cause  string
 	Finish string
 }
@@ -70,11 +70,11 @@ func (a *attempt) overflowed(err error) bool {
 // client sees the step end either way.
 func (a *attempt) compact(ctx context.Context, keep int) error {
 	a.mu.Lock()
-	a.emit(agui.NewStepStarted(ContextCompaction))
+	a.emit(runevent.NewStepStarted(ContextCompaction))
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
-		a.emit(agui.NewStepFinished(ContextCompaction))
+		a.emit(runevent.NewStepFinished(ContextCompaction))
 		a.mu.Unlock()
 	}()
 	for cut := keep; ; {
@@ -88,7 +88,7 @@ func (a *attempt) compact(ctx context.Context, keep int) error {
 			cut = domain.PrevCut(path, domain.SegmentAt(path, a.segment), cut)
 			a.mu.Unlock()
 			if cut < 0 {
-				return &compactionFailure{Kind: agui.FailureContextOverflow, Cause: domain.SummaryOverflow(f)}
+				return &compactionFailure{Kind: runevent.FailureContextOverflow, Cause: domain.SummaryOverflow(f)}
 			}
 			continue
 		}
@@ -188,17 +188,17 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 // finish reason fails as such a round would.
 func summaryOf(reply *schema.Message) (string, error) {
 	if reply == nil {
-		return "", &compactionFailure{Kind: agui.FailureContextOverflow, Cause: "summary is empty"}
+		return "", &compactionFailure{Kind: runevent.FailureContextOverflow, Cause: "summary is empty"}
 	}
 	switch domain.ClassifyFinish(finishOf(reply)).Stop() {
 	case domain.StopLength:
-		return "", &compactionFailure{Kind: agui.FailureOutputTruncated, Cause: "summary cut short", Finish: finishOf(reply)}
+		return "", &compactionFailure{Kind: runevent.FailureOutputTruncated, Cause: "summary cut short", Finish: finishOf(reply)}
 	case domain.StopFiltered:
-		return "", &compactionFailure{Kind: agui.FailureContentFiltered, Cause: "summary cut short", Finish: finishOf(reply)}
+		return "", &compactionFailure{Kind: runevent.FailureContentFiltered, Cause: "summary cut short", Finish: finishOf(reply)}
 	}
 	s := domain.SummaryText(reply.Content)
 	if s == "" {
-		return "", &compactionFailure{Kind: agui.FailureContextOverflow, Cause: "summary is empty"}
+		return "", &compactionFailure{Kind: runevent.FailureContextOverflow, Cause: "summary is empty"}
 	}
 	return s, nil
 }
@@ -211,7 +211,7 @@ type direct struct {
 
 func (direct) AfterModelRewriteState(ctx context.Context, st *adk.ChatModelAgentState, _ *adk.ModelContext) (context.Context, *adk.ChatModelAgentState, error) {
 	if m := st.Messages[len(st.Messages)-1]; m != nil && len(m.ToolCalls) > 0 {
-		return ctx, st, &compactionFailure{Kind: agui.FailureContextOverflow, Cause: "summary request called a tool"}
+		return ctx, st, &compactionFailure{Kind: runevent.FailureContextOverflow, Cause: "summary request called a tool"}
 	}
 	return ctx, st, nil
 }
@@ -236,7 +236,7 @@ func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary s
 	if !final {
 		return nil
 	}
-	ev, err := agui.NewActivitySnapshot(ContextCompaction, ContextCompaction, ContextStart{MessageID: no, UID: keepUID})
+	ev, err := runevent.NewActivitySnapshot(ContextCompaction, ContextCompaction, ContextStart{MessageID: no, UID: keepUID})
 	if err != nil {
 		return err
 	}

@@ -3,7 +3,7 @@ package loop
 import (
 	"strings"
 
-	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // FinishClass is what a provider finish reason says about the message.
@@ -53,9 +53,9 @@ func (c FinishClass) Stop() StopReason {
 func cutFailure(s StopReason) (FailureKind, bool) {
 	switch s {
 	case StopLength:
-		return agui.FailureOutputTruncated, true
+		return runevent.FailureOutputTruncated, true
 	case StopFiltered:
-		return agui.FailureContentFiltered, true
+		return runevent.FailureContentFiltered, true
 	}
 	return "", false
 }

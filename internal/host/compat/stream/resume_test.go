@@ -6,16 +6,16 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // script is a stream of n text deltas after a GenStart and a Round, so old
 // id k (k>=2) is delta k-1.
 func script(t *testing.T, n int) *log {
-	l := newLog(t).genStart(1, 0).openRound(1, "n0").ev(agui.NewTextMessageStart("m"))
+	l := newLog(t).genStart(1, 0).openRound(1, "n0").ev(runevent.NewTextMessageStart("m"))
 	for range n {
-		l.ev(agui.NewTextMessageContent("m", "x"))
+		l.ev(runevent.NewTextMessageContent("m", "x"))
 	}
 	return l
 }
@@ -62,9 +62,9 @@ func TestReplayEndFollowsBacklog(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			l := script(t, c.total-3)
 			h := l.head()
-			l.ev(agui.NewTextMessageContent("m", "live"))
+			l.ev(runevent.NewTextMessageContent("m", "live"))
 			for len(l.cs) < int(c.offset)+2 {
-				l.ev(agui.NewTextMessageContent("m", "later"))
+				l.ev(runevent.NewTextMessageContent("m", "later"))
 			}
 			l.seal(completed)
 			p := Resume(h, c.offset)
@@ -94,7 +94,7 @@ func TestReplayEndFollowsBacklog(t *testing.T) {
 func TestReplayEndAfterSilentChunk(t *testing.T) {
 	l := script(t, 4).openRound(2, "n1")
 	h := l.head()
-	l.ev(agui.NewTextMessageStart("m2")).seal(completed)
+	l.ev(runevent.NewTextMessageStart("m2")).seal(completed)
 	fs, _ := serve(t, Resume(h, 4), &follower{l: l})
 	if before, n := replayEnd(t, fs); n != 1 || before != 6 {
 		t.Fatalf("replay_end %d times after id %d, want once after 6: %s", n, before, types(fs))
@@ -148,7 +148,7 @@ func TestResumeContinuesIDs(t *testing.T) {
 }
 
 func TestResumeRoundStart(t *testing.T) {
-	l := script(t, 2).openRound(2, "n9").ev(agui.NewTextMessageStart("m2"))
+	l := script(t, 2).openRound(2, "n9").ev(runevent.NewTextMessageStart("m2"))
 	p := ResumeRound(l.head())
 	l.seal(completed)
 	fs, _ := serve(t, p, &follower{l: l})
@@ -190,7 +190,7 @@ func TestResumeReadsIndependentOfRunLength(t *testing.T) {
 	for _, rounds := range []int{10, 100} {
 		l := newLog(t).genStart(1, 0)
 		for round := 1; round <= rounds; round++ {
-			l.openRound(round, "node").ev(agui.NewTextMessageStart("m"), agui.NewTextMessageContent("m", "reply"), agui.NewTextMessageEnd("m"))
+			l.openRound(round, "node").ev(runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "reply"), runevent.NewTextMessageEnd("m"))
 		}
 		p := Resume(l.head(), int64(len(l.cs)-2))
 		l.seal(completed)

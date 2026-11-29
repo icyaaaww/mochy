@@ -9,7 +9,6 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
-	"github.com/mochyai/mochy/internal/agui"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
@@ -17,6 +16,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -170,7 +170,7 @@ func (r *roundTx) emitDelivered(items []inboxdomain.Item, nodes []wire.Node, at 
 	for i, it := range items {
 		entry := inboxapp.StreamEntryContinues(it, nodes[i].ContinuesRun)
 		entry.ContentAt = at
-		b, err := inboxapp.StreamEvent(agui.InboxDeliveredName, entry)
+		b, err := inboxapp.StreamEvent(runevent.InboxDeliveredName, entry)
 		if err != nil {
 			return err
 		}
@@ -190,7 +190,7 @@ func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (kernel
 	var stop bool
 	err := c.commit(ctx, w, true, func(ctx context.Context, t *roundTx) error {
 		if r.Node.Superseded {
-			b, err := json.Marshal(agui.PreservedRound(r.Round, string(r.Node.ID)))
+			b, err := json.Marshal(runevent.PreservedRound(r.Round, string(r.Node.ID)))
 			if err != nil {
 				return err
 			}

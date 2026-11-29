@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -83,7 +83,7 @@ func settlementOf(k domain.CallKey, q inboxdomain.Question, o inboxdomain.Outcom
 	// right before the result and the settled card sits on the result node.
 	// An approval's card is its own prompt, so both carry it; an approval
 	// sharing another call's card showed none, so it ends none.
-	status := agui.AskUserQuestion{QuestionID: string(q.ID()), ToolCallID: q.WireCall(), Status: inboxapp.QuestionStatus(o)}
+	status := runevent.AskUserQuestion{QuestionID: string(q.ID()), ToolCallID: q.WireCall(), Status: inboxapp.QuestionStatus(o)}
 	switch {
 	case q.Kind() == inboxdomain.KindQuestion:
 		st.Display = inboxapp.Display(nil, o)

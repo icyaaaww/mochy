@@ -9,12 +9,12 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // errBadOutput: the model's response cannot be committed as a round.
@@ -281,8 +281,8 @@ func (a *attempt) emitUsage(n wire.Node) {
 	if u == nil {
 		return
 	}
-	ev, err := agui.NewCustom(agui.MessageUsageName, agui.MessageUsage{MessageID: string(n.ID),
-		Usage: agui.Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Output: u.Output,
+	ev, err := runevent.NewCustom(runevent.MessageUsageName, runevent.MessageUsage{MessageID: string(n.ID),
+		Usage: runevent.Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Output: u.Output,
 			Reasoning: u.Reasoning, Total: u.Total}})
 	if err != nil {
 		a.d.log.Warn("message_usage not encodable; not sent", "run", a.spec.Run, "err", err)

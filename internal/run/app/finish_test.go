@@ -5,12 +5,12 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
 	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 )
@@ -19,14 +19,14 @@ func ended(k ldomain.OutcomeKind) loop.DriveResult {
 	return loop.DriveResult{Kind: loop.Ended, Outcome: ldomain.AttemptOutcome{Kind: k}}
 }
 
-func failedWith(f agui.FailureKind, finish string) loop.DriveResult {
+func failedWith(f runevent.FailureKind, finish string) loop.DriveResult {
 	r := ended(ldomain.OutcomeFailed)
 	r.Outcome.Failure, r.Outcome.Finish, r.Outcome.Reason = f, finish, "loop's own cause"
 	return r
 }
 
 // failure is domain.Failed(f) with the loop's text failedWith gives.
-func failure(f agui.FailureKind) execdomain.Outcome {
+func failure(f runevent.FailureKind) execdomain.Outcome {
 	o := domain.Failed(f)
 	o.Reason = "loop's own cause"
 	return o
@@ -36,7 +36,7 @@ var channelStop = &wire.RunStop{Kind: "all_channels_failed", Channel: "c", Provi
 
 // stoppedOn is a failure that stopped the run on its channels.
 func stoppedOn() loop.DriveResult {
-	r := failedWith(agui.FailureUnavailable, "")
+	r := failedWith(runevent.FailureUnavailable, "")
 	r.Outcome.ChannelStop = channelStop
 	return r
 }
@@ -69,17 +69,17 @@ func TestFinish(t *testing.T) {
 		{"lease lost", loop.DriveResult{Kind: loop.LeaseLost}, false, finishEnd, none, nil, store.ErrLeaseLost},
 		{"cancel wins over completed", ended(ldomain.OutcomeDone), true, finishEnd, ending{outcome: domain.Stopped()}, nil, nil},
 		{"cancel wins over park", askPark(), true, finishEnd, ending{outcome: domain.Stopped()}, nil, nil},
-		{"cancel drops the failure", failedWith(agui.FailureAuth, ""), true, finishEnd, ending{outcome: domain.Stopped()}, nil, nil},
+		{"cancel drops the failure", failedWith(runevent.FailureAuth, ""), true, finishEnd, ending{outcome: domain.Stopped()}, nil, nil},
 		{"stopped", loop.DriveResult{Kind: loop.Stopped}, false, finishEnd, ending{outcome: domain.Stopped()}, nil, nil},
 		{"deleted branch ends stopped", ended(ldomain.OutcomeCancelled), false, finishEnd, ending{outcome: domain.Stopped()}, nil, nil},
 		{"completed", ended(ldomain.OutcomeDone), false, finishEnd, ending{outcome: domain.Completed()}, nil, nil},
 		{"budget", ended(ldomain.OutcomeBudgetExhausted), false, finishEnd, ending{outcome: domain.BudgetExhausted()}, nil, nil},
-		{"failed", failedWith(agui.FailureAuth, ""), false, finishEnd, ending{outcome: failure(agui.FailureAuth)}, nil, nil},
-		{"failed without kind", failedWith("", ""), false, finishEnd, ending{outcome: failure(agui.FailureInternal)}, nil, nil},
-		{"failed keeps its finish", failedWith(agui.FailureOutputTruncated, "length"), false, finishEnd,
-			ending{outcome: failure(agui.FailureOutputTruncated), finishReason: "length"}, nil, nil},
+		{"failed", failedWith(runevent.FailureAuth, ""), false, finishEnd, ending{outcome: failure(runevent.FailureAuth)}, nil, nil},
+		{"failed without kind", failedWith("", ""), false, finishEnd, ending{outcome: failure(runevent.FailureInternal)}, nil, nil},
+		{"failed keeps its finish", failedWith(runevent.FailureOutputTruncated, "length"), false, finishEnd,
+			ending{outcome: failure(runevent.FailureOutputTruncated), finishReason: "length"}, nil, nil},
 		{"failed keeps its channel stop", stoppedOn(), false, finishEnd,
-			ending{outcome: failure(agui.FailureUnavailable), stop: stoppedOn().Outcome.ChannelStop}, nil, nil},
+			ending{outcome: failure(runevent.FailureUnavailable), stop: stoppedOn().Outcome.ChannelStop}, nil, nil},
 		{"park on a question admits nothing", askPark(), false, finishPark, none, nil, nil},
 		{"park on delegations", del, false, finishPark, none, []domain.ToolCallID{"a1#1"}, nil},
 	}

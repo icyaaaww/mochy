@@ -3,8 +3,8 @@ package loop_test
 import (
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // OpenRound marks the round on the run's stream; the round's chunks commit
@@ -17,11 +17,11 @@ func TestOpenRoundNumbersTheRound(t *testing.T) {
 			t.Fatalf("OpenRound before OpenStream = %+v, want the zero cursor", cur)
 		}
 		open(t, d, w)
-		c.Emit(w.Ref, agui.NewTextMessageContent("m", "one"))
+		c.Emit(w.Ref, runevent.NewTextMessageContent("m", "one"))
 		if cur := c.OpenRound(w.Ref, 2, "a1"); cur.Offset == 0 {
 			t.Fatalf("OpenRound = %+v", cur)
 		}
-		w.StreamUpTo = c.Emit(w.Ref, agui.NewTextMessageContent("m", "two"))
+		w.StreamUpTo = c.Emit(w.Ref, runevent.NewTextMessageContent("m", "two"))
 		if err := c.FlushStream(ctx, w); err != nil {
 			t.Fatal(err)
 		}

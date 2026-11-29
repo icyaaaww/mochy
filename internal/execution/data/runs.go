@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 )
@@ -110,7 +110,7 @@ func scanRun(sc scanner) (*app.RunRow, error) {
 	if fgSince != nil {
 		row.ForegroundSince = fgSince.UTC()
 	}
-	row.State, row.Outcome.Status, row.Outcome.FailureKind = domain.State(state), domain.Status(status), agui.FailureKind(failure)
+	row.State, row.Outcome.Status, row.Outcome.FailureKind = domain.State(state), domain.Status(status), runevent.FailureKind(failure)
 	return &row, nil
 }
 

@@ -6,12 +6,12 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 )
@@ -51,7 +51,7 @@ func TestReplacedAttemptKeepsReasoningImageAndRawCalls(t *testing.T) {
 			t.Fatal(got)
 		}
 		for _, c := range h.mem.Chunks() {
-			if c.Event.Type == agui.ToolCallEnd || c.Event.Type == agui.ToolCallResult {
+			if c.Event.Type == runevent.ToolCallEnd || c.Event.Type == runevent.ToolCallResult {
 				t.Fatalf("abandoned call ended: %+v", c.Event)
 			}
 		}
@@ -112,10 +112,10 @@ func TestTakeoverPreservesDurableOutputOnce(t *testing.T) {
 		s := newSubject(t, fresh(t))
 		f := copen(t, s)
 		w := f.w()
-		for _, ev := range []agui.Event{
-			agui.NewReasoningStart("partial"), agui.NewReasoningMessageContent("partial:reasoning", "thought"),
-			agui.NewTextMessageStart("partial"), agui.NewTextMessageContent("partial", "half"),
-			agui.NewToolCallStart("c", "read", "partial"), agui.NewToolCallArgs("c", `{"path":`),
+		for _, ev := range []runevent.Event{
+			runevent.NewReasoningStart("partial"), runevent.NewReasoningMessageContent("partial:reasoning", "thought"),
+			runevent.NewTextMessageStart("partial"), runevent.NewTextMessageContent("partial", "half"),
+			runevent.NewToolCallStart("c", "read", "partial"), runevent.NewToolCallArgs("c", `{"path":`),
 		} {
 			w.StreamUpTo = s.Emit(w.Ref, ev)
 		}

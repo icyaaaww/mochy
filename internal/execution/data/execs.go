@@ -5,10 +5,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store/query"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
@@ -76,7 +76,7 @@ func scanExec(r scanner, extra ...any) (*domain.Execution, error) {
 	s.Kind, s.Delivery, s.State = domain.Kind(kind), domain.Delivery(delivery), domain.State(state)
 	s.Placement = domain.Placement{Owner: kernel.OwnerID(owner), Branch: kernel.BranchID(branch), RootRun: kernel.RunID(run)}
 	s.CancelReason, s.Route = domain.CancelReason(reason), domain.Route(route)
-	s.Outcome.Status, s.Outcome.FailureKind = domain.Status(status), agui.FailureKind(failure)
+	s.Outcome.Status, s.Outcome.FailureKind = domain.Status(status), runevent.FailureKind(failure)
 	if parent != nil {
 		s.Parent = kernel.ExecID(*parent)
 	}

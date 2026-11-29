@@ -5,10 +5,10 @@ import (
 	"errors"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -57,7 +57,7 @@ func (u *Attempts) FailAbandonedRunIn(ctx context.Context, s EndScope, g GiveUp)
 	if err != nil || r.Ended() {
 		return err
 	}
-	o := domain.Failed(agui.FailureInternal)
+	o := domain.Failed(runevent.FailureInternal)
 	if g.TimedOut {
 		o = domain.TimedOut()
 	}

@@ -11,7 +11,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
-	"github.com/mochyai/mochy/internal/agui"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
@@ -19,6 +18,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -130,7 +130,7 @@ func TestCompactionBacksOffWhenSummaryOverflows(t *testing.T) {
 		})
 		res := h.mustDrive(app.Ended)
 		want := "compact context: invalid compaction boundary: no completed request to summarize (summary request: " + overflowText + ")"
-		if o := res.Outcome; o.Failure != agui.FailureContextOverflow || o.Reason != want {
+		if o := res.Outcome; o.Failure != runevent.FailureContextOverflow || o.Reason != want {
 			t.Fatalf("outcome %+v", o)
 		}
 	})
@@ -142,7 +142,7 @@ func TestCompactionBacksOffWhenSummaryOverflows(t *testing.T) {
 		})
 		res := h.mustDrive(app.Ended)
 		want := "compact context: invalid compaction boundary: no completed request to summarize (summary request: " + overflowText + ")"
-		if _, ok := segmentOf(t, h); ok || sizes(reqs) != "[6 4 1]" || res.Outcome.Failure != agui.FailureContextOverflow ||
+		if _, ok := segmentOf(t, h); ok || sizes(reqs) != "[6 4 1]" || res.Outcome.Failure != runevent.FailureContextOverflow ||
 			res.Outcome.Reason != want {
 			t.Fatalf("sizes %s, outcome %+v", sizes(reqs), res.Outcome)
 		}
@@ -208,7 +208,7 @@ func TestCompactionLeavesNoTrace(t *testing.T) {
 			// A summary model failure ends the run with its own kind, an
 			// empty summary as the old upstream error; the others hand the
 			// attempt back.
-			if want := map[string]agui.FailureKind{"empty": agui.FailureContextOverflow, "model-error": agui.FailureUnavailable}[c]; want != "" {
+			if want := map[string]runevent.FailureKind{"empty": runevent.FailureContextOverflow, "model-error": runevent.FailureUnavailable}[c]; want != "" {
 				if err != nil || res.Outcome.Failure != want {
 					t.Fatalf("outcome %+v, %v", res.Outcome, err)
 				}
@@ -232,13 +232,13 @@ func TestCompactionSummaryReply(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		reply  turn
-		kind   agui.FailureKind
+		kind   runevent.FailureKind
 		reason string
 	}{
-		{"tool call", turn{calls: []schema.ToolCall{call("s1", "bulk", `{}`)}}, agui.FailureContextOverflow, "compact context: summary request called a tool"},
-		{"empty", turn{text: "<analysis>notes</analysis>", stop: "stop"}, agui.FailureContextOverflow, "compact context: summary is empty"},
-		{"truncated", turn{text: "<summary>partial", stop: "length"}, agui.FailureOutputTruncated, "输出达到上限被截断"},
-		{"filtered", turn{text: "<summary>partial", stop: "content_filter"}, agui.FailureContentFiltered, "输出被提前终止（content_filter）"},
+		{"tool call", turn{calls: []schema.ToolCall{call("s1", "bulk", `{}`)}}, runevent.FailureContextOverflow, "compact context: summary request called a tool"},
+		{"empty", turn{text: "<analysis>notes</analysis>", stop: "stop"}, runevent.FailureContextOverflow, "compact context: summary is empty"},
+		{"truncated", turn{text: "<summary>partial", stop: "length"}, runevent.FailureOutputTruncated, "输出达到上限被截断"},
+		{"filtered", turn{text: "<summary>partial", stop: "content_filter"}, runevent.FailureContentFiltered, "输出被提前终止（content_filter）"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, _ := refusing(t, func(int, []*schema.Message) turn { return c.reply })
@@ -273,7 +273,7 @@ func TestCompactionSurvivesACrash(t *testing.T) {
 	if string(got) != string(want) {
 		t.Fatalf("rebuilt request\n  %s\nwant\n  %s", got, want)
 	}
-	if o := res.Outcome; o.Failure != agui.FailureContextOverflow || !strings.HasPrefix(o.Reason, domain.TextStillOverflowing) {
+	if o := res.Outcome; o.Failure != runevent.FailureContextOverflow || !strings.HasPrefix(o.Reason, domain.TextStillOverflowing) {
 		t.Fatalf("outcome %+v", o)
 	}
 	if s, _ := segmentOf(t, h); s != "Summary" || len(h.mem.Nodes()) != len(fixture) {

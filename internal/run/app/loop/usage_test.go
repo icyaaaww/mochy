@@ -6,9 +6,9 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // withUsage is the last frame of a stream as model reports it: the
@@ -26,14 +26,14 @@ var roundTokens = schema.TokenUsage{PromptTokens: 350, CompletionTokens: 12, Tot
 var roundUsage = wire.TokenUsage{Input: 350, CacheRead: 300, CacheWrite: 40, Output: 12, Reasoning: 5, Total: 362}
 
 // usageEvents lists the message_usage values on the stream, in order.
-func usageEvents(t *testing.T, h *harness) []agui.MessageUsage {
+func usageEvents(t *testing.T, h *harness) []runevent.MessageUsage {
 	t.Helper()
-	var out []agui.MessageUsage
+	var out []runevent.MessageUsage
 	for _, c := range h.mem.Chunks() {
-		if c.Event.Type != agui.Custom || c.Event.Name != agui.MessageUsageName {
+		if c.Event.Type != runevent.Custom || c.Event.Name != runevent.MessageUsageName {
 			continue
 		}
-		var v agui.MessageUsage
+		var v runevent.MessageUsage
 		if err := json.Unmarshal(c.Event.Value, &v); err != nil {
 			t.Fatalf("message_usage value %s: %v", c.Event.Value, err)
 		}
@@ -42,7 +42,7 @@ func usageEvents(t *testing.T, h *harness) []agui.MessageUsage {
 	return out
 }
 
-func agui2wire(u agui.Usage) wire.TokenUsage {
+func usage2wire(u runevent.Usage) wire.TokenUsage {
 	return wire.TokenUsage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Output: u.Output,
 		Reasoning: u.Reasoning, Total: u.Total}
 }
@@ -87,13 +87,13 @@ func TestRoundUsage(t *testing.T) {
 				if len(got) != len(c.want) {
 					t.Fatalf("%d assistant nodes, want %d", len(got), len(c.want))
 				}
-				var wantEvents []agui.MessageUsage
+				var wantEvents []runevent.MessageUsage
 				for i, w := range c.want {
 					if (got[i] == nil) != (w == nil) || (w != nil && *got[i] != *w) {
 						t.Fatalf("node %s usage %+v, want %+v", nodes[i], got[i], w)
 					}
 					if w != nil {
-						wantEvents = append(wantEvents, agui.MessageUsage{MessageID: nodes[i]})
+						wantEvents = append(wantEvents, runevent.MessageUsage{MessageID: nodes[i]})
 					}
 				}
 				ev := usageEvents(t, h)
@@ -101,7 +101,7 @@ func TestRoundUsage(t *testing.T) {
 					t.Fatalf("message_usage events %+v, want %d", ev, len(wantEvents))
 				}
 				for i, e := range ev {
-					if e.MessageID != wantEvents[i].MessageID || agui2wire(e.Usage) != roundUsage {
+					if e.MessageID != wantEvents[i].MessageID || usage2wire(e.Usage) != roundUsage {
 						t.Fatalf("message_usage %+v, want message %s usage %+v", e, wantEvents[i].MessageID, roundUsage)
 					}
 				}

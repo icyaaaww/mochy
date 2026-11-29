@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 var completed = domain.Outcome{Status: domain.Completed}
@@ -15,15 +15,15 @@ var completed = domain.Outcome{Status: domain.Completed}
 // text and one tool call with its result, then a round of text.
 func priming(t *testing.T) *log {
 	return newLog(t).genStart(1, 0).openRound(1, "n0").
-		ev(agui.NewReasoningStart("m1"), agui.NewReasoningMessageStart("m1:reasoning"),
-			agui.NewReasoningMessageContent("m1:reasoning", "think"),
-			agui.NewReasoningMessageEnd("m1:reasoning"), agui.NewReasoningEnd("m1"),
-			agui.NewTextMessageStart("m1"), agui.NewTextMessageContent("m1", "Hello"),
-			agui.NewToolCallStart("tc1", "search", "m1"), agui.NewToolCallArgs("tc1", `{"q":"x"}`),
-			agui.NewToolCallEnd("tc1"), agui.NewTextMessageEnd("m1"),
-			agui.NewToolCallResult("n2", "tc1", "found")).
+		ev(runevent.NewReasoningStart("m1"), runevent.NewReasoningMessageStart("m1:reasoning"),
+			runevent.NewReasoningMessageContent("m1:reasoning", "think"),
+			runevent.NewReasoningMessageEnd("m1:reasoning"), runevent.NewReasoningEnd("m1"),
+			runevent.NewTextMessageStart("m1"), runevent.NewTextMessageContent("m1", "Hello"),
+			runevent.NewToolCallStart("tc1", "search", "m1"), runevent.NewToolCallArgs("tc1", `{"q":"x"}`),
+			runevent.NewToolCallEnd("tc1"), runevent.NewTextMessageEnd("m1"),
+			runevent.NewToolCallResult("n2", "tc1", "found")).
 		openRound(2, "n2").
-		ev(agui.NewTextMessageStart("m3"), agui.NewTextMessageContent("m3", "Done"), agui.NewTextMessageEnd("m3"))
+		ev(runevent.NewTextMessageStart("m3"), runevent.NewTextMessageContent("m3", "Done"), runevent.NewTextMessageEnd("m3"))
 }
 
 // Ports TestAGUIStreamEncoder_EventIDOnChunks/_NoEventIDOnLifecycle with one
@@ -60,7 +60,7 @@ func TestEventIDsFollowSeq(t *testing.T) {
 }
 
 func TestLiveChunkIDCarriesGen(t *testing.T) {
-	l := newLog(t).genStart(3, 0).ev(agui.NewTextMessageStart("m"), agui.NewTextMessageContent("m", "x")).seal(completed)
+	l := newLog(t).genStart(3, 0).ev(runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "x")).seal(completed)
 	fs, _ := serve(t, Fresh(), &follower{l: l, liveFrom: 3})
 	if got := types(fs); got != "RUN_STARTED TEXT_MESSAGE_START#1 TEXT_MESSAGE_CONTENT#3000000002 TEXT_MESSAGE_END RUN_FINISHED" {
 		t.Fatalf("frames %s", got)
@@ -71,9 +71,9 @@ func TestLiveChunkIDCarriesGen(t *testing.T) {
 // terminal event (code:chat#34): reasoning, tool calls by id, then text.
 func TestClosesOpenStreams(t *testing.T) {
 	l := newLog(t).genStart(1, 0).openRound(1, "").
-		ev(agui.NewTextMessageStart("m"), agui.NewToolCallStart("c", "x", "m"), agui.NewToolCallStart("a", "x", "m"), agui.NewToolCallStart("b", "x", "m"),
-			agui.NewToolCallResult("n", "b", "r"), agui.NewReasoningStart("m"), agui.NewReasoningMessageStart("m:reasoning")).
-		seal(domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureRateLimited, Reason: "slow down"})
+		ev(runevent.NewTextMessageStart("m"), runevent.NewToolCallStart("c", "x", "m"), runevent.NewToolCallStart("a", "x", "m"), runevent.NewToolCallStart("b", "x", "m"),
+			runevent.NewToolCallResult("n", "b", "r"), runevent.NewReasoningStart("m"), runevent.NewReasoningMessageStart("m:reasoning")).
+		seal(domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureRateLimited, Reason: "slow down"})
 	fs, _ := serve(t, Fresh(), &follower{l: l})
 	want := "RUN_STARTED TEXT_MESSAGE_START#2 TOOL_CALL_START#3 TOOL_CALL_START#4 TOOL_CALL_START#5 TOOL_CALL_END#6 TOOL_CALL_RESULT#6 " +
 		"REASONING_START#7 REASONING_MESSAGE_START#8 REASONING_MESSAGE_END REASONING_END TOOL_CALL_END TOOL_CALL_END " +
@@ -113,14 +113,14 @@ func TestToolCallIDsPassThrough(t *testing.T) {
 // one as the step alone. Each frame is the old encoder's JSON, its
 // timestamp aside, under the id of its chunk.
 func TestContextCompactionFrames(t *testing.T) {
-	snap, err := agui.NewActivitySnapshot("context_compaction", "context_compaction",
+	snap, err := runevent.NewActivitySnapshot("context_compaction", "context_compaction",
 		map[string]any{"message_id": 42, "message_uid": "msg_keep"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	l := newLog(t).genStart(1, 0).
-		ev(agui.NewStepStarted("context_compaction"), snap, agui.NewStepFinished("context_compaction"),
-			agui.NewStepStarted("context_compaction"), agui.NewStepFinished("context_compaction")).
+		ev(runevent.NewStepStarted("context_compaction"), snap, runevent.NewStepFinished("context_compaction"),
+			runevent.NewStepStarted("context_compaction"), runevent.NewStepFinished("context_compaction")).
 		seal(completed)
 	fs, _ := serve(t, Fresh(), &follower{l: l})
 	old := []string{

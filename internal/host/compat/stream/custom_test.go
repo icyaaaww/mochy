@@ -9,27 +9,27 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // Ports TestAGUIStreamEncoder_WritesEveryFieldOfAChunk: the writers emit
 // one old chunk's fields as consecutive events, which compat keeps in
 // order; tool_progress is dropped; inbox entries take the old shape.
 func TestCustomEventsInOrder(t *testing.T) {
-	entry := agui.InboxEntry{Item: "it_1", Seq: 7, Kind: agui.InboxUserMessage, Key: "run-q", MessageID: "n5",
+	entry := runevent.InboxEntry{Item: "it_1", Seq: 7, Kind: runevent.InboxUserMessage, Key: "run-q", MessageID: "n5",
 		Message: json.RawMessage(`{"role":"user","content":"hi"}`)}
 	expires := int64(1000)
 	l := newLog(t).genStart(1, 0).openRound(1, "").
 		custom(toolProgressName, map[string]string{"tool_call_id": "tc1"}).
-		custom(agui.AskUserQuestionName, agui.AskUserQuestion{ToolCallID: "tc1", Status: agui.QuestionPending, ExpiresInMS: &expires}).
-		custom(agui.InboxDeliveredName, entry).
+		custom(runevent.AskUserQuestionName, runevent.AskUserQuestion{ToolCallID: "tc1", Status: runevent.QuestionPending, ExpiresInMS: &expires}).
+		custom(runevent.InboxDeliveredName, entry).
 		custom("machine_mount", map[string]string{"machine": "m"}).
-		custom(agui.InboxWithdrawnName, []agui.InboxEntry{entry}).
-		ev(agui.NewToolCallResult("n6", "tc1", "")).
-		custom(agui.ToolResultMetadataName, agui.ToolResultMetadata{ToolCallID: "tc1"}).
-		custom(agui.MessageUsageName, agui.MessageUsage{MessageID: "m", Usage: agui.Usage{Total: 3}}).
+		custom(runevent.InboxWithdrawnName, []runevent.InboxEntry{entry}).
+		ev(runevent.NewToolCallResult("n6", "tc1", "")).
+		custom(runevent.ToolResultMetadataName, runevent.ToolResultMetadata{ToolCallID: "tc1"}).
+		custom(runevent.MessageUsageName, runevent.MessageUsage{MessageID: "m", Usage: runevent.Usage{Total: 3}}).
 		seal(completed)
 	fs, _ := serve(t, Fresh(), &follower{l: l})
 	want := "RUN_STARTED ask_user_question#3 inbox_delivered#4 machine_mount#5 inbox_withdrawn#6 TOOL_CALL_RESULT#7 " +
@@ -84,7 +84,7 @@ func TestUndecodableChunkEndsWithRunError(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			l := newLog(t).genStart(1, 0).openRound(1, "").ev(agui.NewTextMessageStart("m1"))
+			l := newLog(t).genStart(1, 0).openRound(1, "").ev(runevent.NewTextMessageStart("m1"))
 			l.add(domainData(tc.payload))
 			l.seal(completed)
 			fs, aborted := serve(t, Fresh(), &follower{l: l})
@@ -108,9 +108,9 @@ func domainData(b []byte) domain.Chunk { return domain.Chunk{Kind: domain.ChunkD
 // A message queued with no submission id has a generated key: the stream
 // names no submission, as GET inbox does.
 func TestInboxEntryGeneratedKey(t *testing.T) {
-	e := agui.InboxEntry{Seq: 3, Kind: agui.InboxUserMessage, Key: kit.GeneratedKey + "ab",
+	e := runevent.InboxEntry{Seq: 3, Kind: runevent.InboxUserMessage, Key: kit.GeneratedKey + "ab",
 		Message: json.RawMessage(`{"id":"inbox_3","role":"user","content":"q"}`)}
-	l := newLog(t).genStart(1, 0).openRound(1, "").custom(agui.InboxDeliveredName, e).seal(completed)
+	l := newLog(t).genStart(1, 0).openRound(1, "").custom(runevent.InboxDeliveredName, e).seal(completed)
 	fs, _ := serve(t, Fresh(), &follower{l: l})
 	checkEntry(t, fs[1].ev["value"], map[string]any{"inbox_id": float64(3), "kind": "user_message", "message_id": "inbox_3",
 		"message": map[string]any{"role": "user", "content": "q", "extra": map[string]any{
@@ -121,7 +121,7 @@ func TestInboxEntryGeneratedKey(t *testing.T) {
 // it, in place: {message_id, duration_ms}, the frontend reads both.
 func TestReasoningDurationPassesThrough(t *testing.T) {
 	l := newLog(t).genStart(1, 0).openRound(1, "").
-		custom(agui.ReasoningDurationName, agui.ReasoningDuration{MessageID: "n2", DurationMS: 2300}).
+		custom(runevent.ReasoningDurationName, runevent.ReasoningDuration{MessageID: "n2", DurationMS: 2300}).
 		seal(completed)
 	fs, _ := serve(t, Fresh(), &follower{l: l})
 	if got := types(fs); got != "RUN_STARTED reasoning_duration#2 RUN_FINISHED" {
@@ -138,13 +138,13 @@ func TestReasoningDurationPassesThrough(t *testing.T) {
 // retry and the stop pass through in order, run_stopped after the round's
 // streams close and before RUN_ERROR.
 func TestRetriedRoundIsDiscarded(t *testing.T) {
-	failed := domain.Outcome{Status: domain.Failed, FailureKind: agui.FailureUnavailable, Reason: "stream reset"}
+	failed := domain.Outcome{Status: domain.Failed, FailureKind: runevent.FailureUnavailable, Reason: "stream reset"}
 	l := newLog(t).genStart(1, 0).openRound(1, "").
-		ev(agui.NewTextMessageStart("n1"), agui.NewTextMessageContent("n1", "hal")).
-		ev(agui.RoundReset(1)).
+		ev(runevent.NewTextMessageStart("n1"), runevent.NewTextMessageContent("n1", "hal")).
+		ev(runevent.RoundReset(1)).
 		custom("run_retry", map[string]any{"reason": "request_failed", "attempt": 1}).
-		ev(agui.NewTextMessageStart("n2"), agui.NewTextMessageContent("n2", "half")).
-		ev(agui.NewTextMessageEnd("n2")).
+		ev(runevent.NewTextMessageStart("n2"), runevent.NewTextMessageContent("n2", "half")).
+		ev(runevent.NewTextMessageEnd("n2")).
 		custom("run_stopped", map[string]any{"kind": "all_channels_failed", "error": "stream reset"}).
 		seal(failed)
 	fs, _ := serve(t, Fresh(), &follower{l: l})
@@ -166,11 +166,11 @@ func TestRetriedRoundIsDiscarded(t *testing.T) {
 // event, {"machine_id"}, right before the call's result, bytes as the old
 // encoder wrote them (the timestamp aside).
 func TestMachineMountEvent(t *testing.T) {
-	ev, err := agui.NewCustom(agui.MachineMountName, agui.MachineMount{MachineID: "m-1"})
+	ev, err := runevent.NewCustom(runevent.MachineMountName, runevent.MachineMount{MachineID: "m-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newLog(t).genStart(1, 0).openRound(1, "").ev(ev).ev(agui.NewToolCallResult("n6", "tc1", "{}")).seal(completed)
+	l := newLog(t).genStart(1, 0).openRound(1, "").ev(ev).ev(runevent.NewToolCallResult("n6", "tc1", "{}")).seal(completed)
 	rec := httptest.NewRecorder()
 	Serve(rec, httptest.NewRequest(http.MethodGet, "/x", nil), started, Fresh(), (&follower{l: l}).follow)
 	want := `,"type":"CUSTOM","name":"machine_mount","value":{"machine_id":"m-1"}}` + "\n\nid: 3\ndata: "
@@ -186,27 +186,27 @@ func TestMachineMountEvent(t *testing.T) {
 // key through Started.Sign and emit user_input_multi_content for both
 // image-only and mixed text+image turns.
 func TestInboxStreamEntriesPreserveSignedImages(t *testing.T) {
-	mixed := agui.InboxEntry{
+	mixed := runevent.InboxEntry{
 		Item:      "it_8",
 		Seq:       8,
-		Kind:      agui.InboxUserMessage,
+		Kind:      runevent.InboxUserMessage,
 		Key:       "sub-mix",
 		MessageID: "inbox_8",
 		Message:   json.RawMessage(`{"id":"inbox_8","role":"user","content":"look"}`),
 		Files:     []string{"image/png;u/o1/a.png", "image/webp;u/o1/bad.webp"},
 	}
-	imageOnly := agui.InboxEntry{
+	imageOnly := runevent.InboxEntry{
 		Item:      "it_9",
 		Seq:       9,
-		Kind:      agui.InboxUserMessage,
+		Kind:      runevent.InboxUserMessage,
 		Key:       "sub-img",
 		MessageID: "inbox_9",
 		Message:   json.RawMessage(`{"id":"inbox_9","role":"user","content":""}`),
 		Files:     []string{"image/png;u/o1/only.png"},
 	}
 	l := newLog(t).genStart(1, 0).openRound(1, "").
-		custom(agui.InboxDeliveredName, mixed).
-		custom(agui.InboxWithdrawnName, []agui.InboxEntry{imageOnly}).
+		custom(runevent.InboxDeliveredName, mixed).
+		custom(runevent.InboxWithdrawnName, []runevent.InboxEntry{imageOnly}).
 		seal(completed)
 
 	s := started
@@ -285,9 +285,9 @@ func TestInboxStreamEntriesPreserveSignedImages(t *testing.T) {
 }
 
 func TestDeliveredNoticeKeepsTimingAndContinuity(t *testing.T) {
-	entry := agui.InboxEntry{Seq: 7, Kind: agui.InboxTaskNotification, ContentAt: 123456,
+	entry := runevent.InboxEntry{Seq: 7, Kind: runevent.InboxTaskNotification, ContentAt: 123456,
 		Message: json.RawMessage(`{"role":"user","content":"done","extra":{"_continues_run":true,"_display":{"system_reminder":true}}}`)}
-	frames, _ := serve(t, Fresh(), &follower{l: newLog(t).genStart(1, 0).custom(agui.InboxDeliveredName, entry).seal(completed)})
+	frames, _ := serve(t, Fresh(), &follower{l: newLog(t).genStart(1, 0).custom(runevent.InboxDeliveredName, entry).seal(completed)})
 	value := frames[1].ev["value"].(map[string]any)
 	extra := value["message"].(map[string]any)["extra"].(map[string]any)
 	if value["content_at"] != float64(123456) || extra["_continues_run"] != true || extra["_display"] == nil {
@@ -296,9 +296,9 @@ func TestDeliveredNoticeKeepsTimingAndContinuity(t *testing.T) {
 }
 
 func TestContentTimeSurvivesStreamEncoding(t *testing.T) {
-	event := agui.NewTextMessageContent("m1", "answer")
+	event := runevent.NewTextMessageContent("m1", "answer")
 	event.ContentAt, event.PreviousContentAt = 123456, 123000
-	frames, _ := serve(t, Fresh(), &follower{l: newLog(t).genStart(1, 0).ev(agui.NewTextMessageStart("m1")).ev(event).seal(completed)})
+	frames, _ := serve(t, Fresh(), &follower{l: newLog(t).genStart(1, 0).ev(runevent.NewTextMessageStart("m1")).ev(event).seal(completed)})
 	for _, frame := range frames {
 		if frame.ev["type"] == "TEXT_MESSAGE_CONTENT" {
 			if frame.ev["contentAt"] != float64(123456) || frame.ev["previousContentAt"] != float64(123000) {

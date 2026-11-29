@@ -7,8 +7,8 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // timedAttempt is an open round on a real stream, timed by clk; lines
@@ -19,7 +19,7 @@ func timedAttempt(t *testing.T, clk *logicalclock.Clock) (*attempt, func() []str
 		var out []string
 		for _, ev := range events() {
 			line := string(ev.Type)
-			if ev.Type == agui.Custom {
+			if ev.Type == runevent.Custom {
 				line += " " + ev.Name + " " + string(ev.Value)
 			}
 			out = append(out, line)

@@ -2,7 +2,7 @@ package loop
 
 import (
 	"encoding/json"
-	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/runevent"
 
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -101,7 +101,7 @@ type ResultWrite struct {
 	Cancelled bool
 	End       execdomain.Outcome
 	Status    json.RawMessage
-	Events    []agui.Event
+	Events    []runevent.Event
 	Delivers  kernel.ExecID
 	// Read is how far the call read a command's output, committed with
 	// its result.

@@ -6,11 +6,11 @@ import (
 	"github.com/mochyai/mochy/internal/store/storetest"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/execution/app"
 	executiondata "github.com/mochyai/mochy/internal/execution/data"
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 )
@@ -30,7 +30,7 @@ func TestRunningToolSessionOutput(t *testing.T) {
 		a, err := e.svc.OpenAttempt(bg, id, *cl, 0, false, run)
 		must(t, "open tool", err)
 		// Use the emitter's encoding, including progress whose value names output.
-		event, err := agui.NewCustom(app.ProgressEvent, map[string]string{"name": app.OutputEvent})
+		event, err := runevent.NewCustom(app.ProgressEvent, map[string]string{"name": app.OutputEvent})
 		must(t, "construct progress", err)
 		raw, err := json.Marshal(event)
 		must(t, "encode progress", err)

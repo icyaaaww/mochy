@@ -10,11 +10,11 @@ import (
 	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // maxBody bounds a question route's body.
@@ -73,7 +73,7 @@ func (h questionRoutes) view(w app.Watched) questionJSON {
 		RootRun:    string(q.RootRun()),
 		ToolCallID: q.WireCall(),
 		Kind:       q.Kind(),
-		Status:     agui.QuestionPending,
+		Status:     runevent.QuestionPending,
 		Prompts:    in.Prompts,
 		Prompt:     app.ApprovalCard(q),
 		Subject:    in.Subject,

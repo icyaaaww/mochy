@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
@@ -350,9 +350,9 @@ func chunksOf(t *testing.T, d fx, exec kernel.ExecID) []execdomain.Chunk {
 // decodeOutput is the output a chunk payload holds, if it is an output
 // event.
 func decodeOutput(payload []byte) ([]byte, bool) {
-	var ev agui.Event
+	var ev runevent.Event
 	var s string
-	if json.Unmarshal(payload, &ev) != nil || ev.Type != agui.Custom || ev.Name != execapp.OutputEvent ||
+	if json.Unmarshal(payload, &ev) != nil || ev.Type != runevent.Custom || ev.Name != execapp.OutputEvent ||
 		json.Unmarshal(ev.Value, &s) != nil {
 		return nil, false
 	}

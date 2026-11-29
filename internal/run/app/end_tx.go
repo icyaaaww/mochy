@@ -8,7 +8,6 @@ import (
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
@@ -17,6 +16,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/domain"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
@@ -179,11 +179,11 @@ func (s Stores) withdraw(ctx context.Context, l *actapp.Listing, b kernel.Branch
 	if err != nil || len(items) == 0 {
 		return nil, err
 	}
-	entries := make([]agui.InboxEntry, len(items))
+	entries := make([]runevent.InboxEntry, len(items))
 	for i, it := range items {
 		entries[i] = inboxapp.StreamEntry(it)
 	}
-	ev, err := inboxapp.StreamEvent(agui.InboxWithdrawnName, entries)
+	ev, err := inboxapp.StreamEvent(runevent.InboxWithdrawnName, entries)
 	return [][]byte{ev}, err
 }
 

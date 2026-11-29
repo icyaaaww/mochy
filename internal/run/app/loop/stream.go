@@ -6,9 +6,9 @@ import (
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 // streamState is what the open round has shown so far: whether text and
@@ -86,7 +86,7 @@ func (a *attempt) restartRound(ctx context.Context) error {
 			return err
 		}
 	} else {
-		a.emit(agui.RoundReset(a.view.Committed + 1))
+		a.emit(runevent.RoundReset(a.view.Committed + 1))
 	}
 	a.openRound()
 	return nil
@@ -159,19 +159,19 @@ func (a *attempt) show(c *schema.Message) {
 	if c.ReasoningContent != "" {
 		if !s.reasoning {
 			s.reasoning = true
-			a.emit(agui.NewReasoningStart(id), agui.NewReasoningMessageStart(a.reasoningID()))
+			a.emit(runevent.NewReasoningStart(id), runevent.NewReasoningMessageStart(a.reasoningID()))
 		}
 		s.thought += c.ReasoningContent
-		a.emit(agui.NewReasoningMessageContent(a.reasoningID(), c.ReasoningContent))
+		a.emit(runevent.NewReasoningMessageContent(a.reasoningID(), c.ReasoningContent))
 	}
 	if text := replyText(c); text != "" {
 		a.closeReasoning()
 		if !s.text {
 			s.text = true
-			a.emit(agui.NewTextMessageStart(id))
+			a.emit(runevent.NewTextMessageStart(id))
 		}
 		a.partial += text
-		a.emit(agui.NewTextMessageContent(id, text))
+		a.emit(runevent.NewTextMessageContent(id, text))
 	}
 	for i, tc := range c.ToolCalls {
 		idx := indexOf(i, tc)
@@ -184,10 +184,10 @@ func (a *attempt) show(c *schema.Message) {
 			call = a.round.Announce(idx, tc.ID)
 			s.started[idx] = call
 			s.calls = append(s.calls, call)
-			a.emit(agui.NewToolCallStart(call, tc.Function.Name, id))
+			a.emit(runevent.NewToolCallStart(call, tc.Function.Name, id))
 		}
 		if tc.Function.Arguments != "" {
-			a.emit(agui.NewToolCallArgs(call, tc.Function.Arguments))
+			a.emit(runevent.NewToolCallArgs(call, tc.Function.Arguments))
 		}
 	}
 	if len(c.AssistantGenMultiContent) > 0 {
@@ -199,7 +199,7 @@ func (a *attempt) show(c *schema.Message) {
 func (a *attempt) closeReasoning() {
 	if a.stream.reasoning {
 		a.stream.reasoning = false
-		a.emit(agui.NewReasoningMessageEnd(a.reasoningID()), agui.NewReasoningEnd(a.messageID()))
+		a.emit(runevent.NewReasoningMessageEnd(a.reasoningID()), runevent.NewReasoningEnd(a.messageID()))
 	}
 }
 
@@ -209,10 +209,10 @@ func (a *attempt) closeReasoning() {
 func (a *attempt) closeStream() {
 	a.closeReasoning()
 	for _, call := range a.stream.calls {
-		a.emit(agui.NewToolCallEnd(call))
+		a.emit(runevent.NewToolCallEnd(call))
 	}
 	if a.stream.text {
-		a.emit(agui.NewTextMessageEnd(a.messageID()))
+		a.emit(runevent.NewTextMessageEnd(a.messageID()))
 	}
 	a.stream = streamState{}
 }

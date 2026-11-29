@@ -8,13 +8,13 @@ import (
 
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	inboxtool "github.com/mochyai/mochy/internal/inbox/tool"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -31,15 +31,15 @@ func askQuestion(t *testing.T, w loopapp.Write, rs []loopapp.ResultWrite) {
 }
 
 // askEvents are the ask_user_question values in cs.
-func askEvents(t *testing.T, cs []execdomain.Chunk) []agui.AskUserQuestion {
+func askEvents(t *testing.T, cs []execdomain.Chunk) []runevent.AskUserQuestion {
 	t.Helper()
-	var out []agui.AskUserQuestion
+	var out []runevent.AskUserQuestion
 	for _, c := range cs {
-		var ev agui.Event
-		if json.Unmarshal(c.Payload, &ev) != nil || ev.Name != agui.AskUserQuestionName {
+		var ev runevent.Event
+		if json.Unmarshal(c.Payload, &ev) != nil || ev.Name != runevent.AskUserQuestionName {
 			continue
 		}
-		var v agui.AskUserQuestion
+		var v runevent.AskUserQuestion
 		if err := json.Unmarshal(ev.Value, &v); err != nil {
 			t.Fatal(err)
 		}
@@ -67,7 +67,7 @@ func TestRecordAskShowsPending(t *testing.T) {
 		}
 		evs := askEvents(t, chunks(t, d, w))
 		if len(evs) != 1 || evs[0].QuestionID != string(q.ID()) || evs[0].ToolCallID != rs[1].WireID ||
-			evs[0].Status != agui.QuestionPending || evs[0].ExpiresInMS == nil || evs[0].TimeoutMS != 30000 {
+			evs[0].Status != runevent.QuestionPending || evs[0].ExpiresInMS == nil || evs[0].TimeoutMS != 30000 {
 			t.Fatalf("events %+v", evs)
 		}
 	})
@@ -86,7 +86,7 @@ func TestRunEndSettlesQuestionTruthfully(t *testing.T) {
 	}{
 		{"a run the user stopped", execdomain.UserStop, rundomain.Stopped(), "the user stopped the run"},
 		{"a run cancelled otherwise", execdomain.ParentCascade, rundomain.Stopped(), "the run ended before the user answered"},
-		{"a failed run", "", rundomain.Failed(agui.FailureInternal), "the run ended before the user answered"},
+		{"a failed run", "", rundomain.Failed(runevent.FailureInternal), "the run ended before the user answered"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			twoProcs(t, time.Minute, func(t *testing.T, a, b fx) {
@@ -126,7 +126,7 @@ func TestRunEndSettlesQuestionTruthfully(t *testing.T) {
 				cs := chunks(t, a, w)
 				evs := askEvents(t, cs)
 				if len(evs) != 2 || evs[0].QuestionID != string(q.ID()) || evs[1].QuestionID != string(q.ID()) ||
-					evs[1].Status != agui.QuestionCancelled || evs[1].ToolCallID != rs[1].WireID {
+					evs[1].Status != runevent.QuestionCancelled || evs[1].ToolCallID != rs[1].WireID {
 					t.Fatalf("events %+v, want pending then cancelled", evs)
 				}
 				if got := tail(t, cs, 3); got != "CUSTOM ask_user_question,TOOL_CALL_RESULT ,CUSTOM tool_result_metadata" {
@@ -143,11 +143,11 @@ func tail(t *testing.T, cs []execdomain.Chunk, n int) string {
 	t.Helper()
 	var all []string
 	for _, c := range cs {
-		var ev agui.Event
-		if c.Kind != execdomain.ChunkData || json.Unmarshal(c.Payload, &ev) != nil || ev.Name == agui.InboxWithdrawnName {
+		var ev runevent.Event
+		if c.Kind != execdomain.ChunkData || json.Unmarshal(c.Payload, &ev) != nil || ev.Name == runevent.InboxWithdrawnName {
 			continue
 		}
-		if ev.Type == agui.ToolCallResult || ev.Type == agui.Custom {
+		if ev.Type == runevent.ToolCallResult || ev.Type == runevent.Custom {
 			all = append(all, string(ev.Type)+" "+ev.Name)
 		}
 	}
@@ -206,7 +206,7 @@ func TestRunEndSettlesApprovalCard(t *testing.T) {
 		}
 		cs := chunks(t, a, w)
 		evs := askEvents(t, cs)
-		if len(evs) != 2 || evs[1].Status != agui.QuestionCancelled || evs[1].ToolCallID != rs[1].WireID {
+		if len(evs) != 2 || evs[1].Status != runevent.QuestionCancelled || evs[1].ToolCallID != rs[1].WireID {
 			t.Fatalf("events %+v, want pending then cancelled", evs)
 		}
 		if len(evs[0].Prompt) == 0 || string(evs[1].Prompt) != string(evs[0].Prompt) || string(d[inboxtool.CardKey].Prompt) != string(evs[0].Prompt) {

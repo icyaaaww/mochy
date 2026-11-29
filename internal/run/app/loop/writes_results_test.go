@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
-	"github.com/mochyai/mochy/internal/agui"
+	"github.com/mochyai/mochy/internal/runevent"
 
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
@@ -79,11 +79,11 @@ func TestRecordResultStagesToolCallResultWithCommit(t *testing.T) {
 			if c.Kind != execdomain.ChunkData {
 				continue
 			}
-			var ev agui.Event
+			var ev runevent.Event
 			if err := json.Unmarshal(c.Payload, &ev); err != nil {
 				t.Fatal(err)
 			}
-			if ev.Type == agui.ToolCallResult {
+			if ev.Type == runevent.ToolCallResult {
 				if ev.ToolCallID != want.CallID || ev.MessageID != string(rs[0].Node.ID) {
 					t.Fatalf("result event = %+v", ev)
 				}

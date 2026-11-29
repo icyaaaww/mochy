@@ -10,7 +10,6 @@ import (
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 
-	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
@@ -19,6 +18,7 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 )
@@ -69,9 +69,9 @@ func pendingKinds(t *testing.T, d fx, b kernel.BranchID) []inboxdomain.ItemKind 
 func withdrawnOnce(t *testing.T, d fx, w loopapp.Write) {
 	t.Helper()
 	names, _ := customs(t, chunks(t, d, w))
-	n, i := 0, slices.Index(names, agui.InboxWithdrawnName)
+	n, i := 0, slices.Index(names, runevent.InboxWithdrawnName)
 	for _, name := range names {
-		if name == agui.InboxWithdrawnName {
+		if name == runevent.InboxWithdrawnName {
 			n++
 		}
 	}

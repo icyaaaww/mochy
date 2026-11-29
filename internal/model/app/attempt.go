@@ -12,12 +12,12 @@ import (
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
-	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
 )
@@ -153,7 +153,7 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 		// The user's computer cannot send now: nothing is sent and no usage
 		// row opened, as for a key that does not decrypt; it is retried.
 		return nil, a.setupFailed(ctx, domain.Failure{Class: domain.FailUnavailable, Path: domain.ReasonMachineUnavailable},
-			&CallError{Class: domain.FailUnavailable, Kind: agui.FailureMachineUnavailable, Err: err})
+			&CallError{Class: domain.FailUnavailable, Kind: runevent.FailureMachineUnavailable, Err: err})
 	}
 	slot, header := r.models.Slot(cand.Format, t.Location)
 	lease, err := a.beginUsage(a.watched)
@@ -240,7 +240,7 @@ func (a *attempt) beginFailed(ctx context.Context, err error) error {
 		return err
 	case errors.Is(err, usagedomain.ErrCreditsExhausted):
 		return a.setupFailed(ctx, domain.Failure{Class: domain.FailUnavailable, Setup: domain.ReasonCreditsExhausted},
-			&CallError{Class: domain.FailUnavailable, Kind: agui.FailureCreditsExhausted, Err: err})
+			&CallError{Class: domain.FailUnavailable, Kind: runevent.FailureCreditsExhausted, Err: err})
 	}
 	return a.setupFailed(ctx, domain.Failure{Class: domain.FailUnavailable, Infra: true}, err)
 }
@@ -380,14 +380,14 @@ func sendable(ctx context.Context, s egress.Sender, t egress.Target) error {
 
 // pathKind names a failed path the way a run's error does: the computer
 // could not send, or lost the exchange.
-func pathKind(f domain.Failure) agui.FailureKind {
+func pathKind(f domain.Failure) runevent.FailureKind {
 	switch f.Path {
 	case "":
 		return ""
 	case domain.ReasonMachineUnavailable:
-		return agui.FailureMachineUnavailable
+		return runevent.FailureMachineUnavailable
 	}
-	return agui.FailureMachineDisconnected
+	return runevent.FailureMachineDisconnected
 }
 
 func (a *attempt) failure(ctx context.Context, err error) Failure {
