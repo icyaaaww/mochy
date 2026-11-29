@@ -45,6 +45,9 @@ func (r fakeStream) PlanHead(ctx context.Context, id kernel.ExecID) (domain.Stre
 }
 
 func (r fakeStream) ReadRange(_ context.Context, id kernel.ExecID, from int64, limit int) ([]domain.Chunk, error) {
+	if r.u.ranges != nil {
+		r.u.ranges.Add(1)
+	}
 	s, ok := r.u.st.streams[id]
 	if !ok {
 		return nil, ErrNotFound

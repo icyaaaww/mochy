@@ -18,6 +18,9 @@ type FollowItem struct {
 	Round int
 	Chunk *domain.Chunk
 	Live  bool
+	// More: Follow already holds the next item and yields it without waiting
+	// for a write. False says nothing about what comes next.
+	More bool
 }
 
 // Follow streams id's chunks after cursor cur until the Seal, to its owner
@@ -49,6 +52,9 @@ func (s *Service) Follow(ctx context.Context, p kernel.Principal, id kernel.Exec
 		for {
 			var cs []domain.Chunk
 			live := false
+			// tail is the durable tail this step read, 0 when it read none: a
+			// chunk before it has a successor the next step reads at once.
+			var tail int64
 			if liveOnly {
 				var held bool
 				if cs, held = s.hub.Within(id, cur); held {
@@ -70,7 +76,7 @@ func (s *Service) Follow(ctx context.Context, p kernel.Principal, id kernel.Exec
 					yield(FollowItem{}, err)
 					return
 				}
-				liveOnly = false
+				liveOnly, tail = false, h.Tail
 				plan, err := domain.Resume(cur, h)
 				if errors.Is(err, domain.ErrInvalidCursor) {
 					if !yield(FollowItem{Reset: true}, nil) {
@@ -106,7 +112,8 @@ func (s *Service) Follow(ctx context.Context, p kernel.Principal, id kernel.Exec
 			}
 			for i := range cs {
 				c := cs[i]
-				if !yield(FollowItem{Reset: c.Kind == domain.ChunkGenStart, Round: c.Round, Chunk: &c, Live: live}, nil) {
+				more := i+1 < len(cs) || c.Seq < tail
+				if !yield(FollowItem{Reset: c.Kind == domain.ChunkGenStart, Round: c.Round, Chunk: &c, Live: live, More: more}, nil) {
 					return
 				}
 				cur = kernel.Cursor{Gen: c.Gen, Offset: c.Seq}

@@ -79,13 +79,16 @@ func pendingQuestions(t *testing.T, p *proc, branch string) int {
 // with a different answer. One answer is accepted and the other finds the
 // question already settled; the model goes on once, and what it reads is
 // the accepted answer only. Both instances then list nothing pending and
-// show the card answered.
+// show the card answered. B, which did not start the run, follows it in
+// profile 3 from before the answer and gets the answered question as one
+// TOOL_CALL_RESULT carrying its card.
 func TestAskAnsweredOnBothInstances(t *testing.T) {
 	dsn := pgEngine.dsn(t)
 	dir := t.TempDir()
 	a, up, adm, st, ask := askOn(t, "A", dsn, filepath.Join(dir, "a"), answerFlags...)
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), answerFlags...)
 	eventually(t, "the question pending on B", func() bool { return pendingQuestions(t, b, adm.Branch) == 1 })
+	onB := b.follow(adm, "")
 
 	path := "/api/v1/sessions/" + adm.Branch + "/questions/" + ask.ToolCallID + "/answer"
 	got := postTogether(t, []*proc{a, b}, path, []any{answerOf("Postgres", "Auth"), answerOf("MySQL", "Billing")})
@@ -113,6 +116,19 @@ func TestAskAnsweredOnBothInstances(t *testing.T) {
 	es := st.toEnd(t)
 	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "noted" {
 		t.Fatalf("run ended with %s after %s, text %q", end.Raw, types(es), text(es))
+	}
+	esB := onB.toEnd(t)
+	results, metadata := resultsOf(t, esB, ask.ToolCallID)
+	if len(results) != 1 || metadata != 0 {
+		t.Fatalf("B: %d results and %d metadata events for the question, want one result: %s", len(results), metadata, types(esB))
+	}
+	var card struct {
+		Ask struct {
+			Status string `json:"status"`
+		} `json:"ask_user_question"`
+	}
+	if err := json.Unmarshal(results[0].Metadata["mochy.display"], &card); err != nil || card.Ask.Status != "answered" {
+		t.Fatalf("B: the question's result %s, want the answered card in mochy.display", results[0].Raw)
 	}
 	reqs := up.Requests()
 	if len(reqs) != 2 {

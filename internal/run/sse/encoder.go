@@ -8,6 +8,7 @@ import (
 	"iter"
 	"slices"
 
+	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -39,8 +40,11 @@ type heldEvent struct {
 type encoder struct {
 	write  emitFn
 	silent bool
-	sign   func(key string) (string, error)
-	prog   *progress
+	// more is set while the chunk at hand has a successor Follow yields
+	// without waiting (FollowItem.More): only then may a frame wait for it.
+	more bool
+	sign func(key string) (string, error)
+	prog *progress
 
 	asked  []runevent.AskUserQuestion
 	called bool
@@ -78,6 +82,9 @@ func (h *handler) streamRun(
 	if h.files != nil {
 		e.sign = func(key string) (string, error) {
 			s, err := h.files.Sign(ctx, p.Owner, key)
+			if err != nil && ctx.Err() == nil {
+				h.log.WarnContext(ctx, "run/sse: blob not signed; its image is left out", "exec", execID, "err", err)
+			}
 			return s.URL, err
 		}
 	}
@@ -106,7 +113,7 @@ func (h *handler) streamRun(
 		if e.seen && c.Kind == execdomain.ChunkGenStart && c.Gen > e.gen && c.Seq < plan.ShowFrom {
 			return errRestarted
 		}
-		e.silent = c.Seq < plan.ShowFrom
+		e.silent, e.more = c.Seq < plan.ShowFrom, it.More
 		id := FormatCursor(kernel.Cursor{Gen: c.Gen, Offset: c.Seq})
 		if c.Kind == execdomain.ChunkSeal {
 			if err := e.flush(c.Outcome.Status == execdomain.Completed); err != nil {
@@ -139,6 +146,9 @@ func (h *handler) streamRun(
 }
 
 func (e *encoder) chunk(c execdomain.Chunk, id string) error {
+	if e.held != nil && e.held.ev.Type == runevent.ToolCallResult && c.Kind == execdomain.ChunkData {
+		return e.afterResult(c.Payload, id)
+	}
 	if err := e.flush(true); err != nil {
 		return err
 	}
@@ -219,6 +229,12 @@ func (e *encoder) event(ev runevent.Event, id string) error {
 				return err
 			}
 			e.calls = slices.DeleteFunc(e.calls, func(c string) bool { return c == ev.ToolCallID })
+		}
+		if e.p3 && e.more && !e.silent {
+			// Follow holds the next chunk already; when it is the call's
+			// metadata, afterResult writes the two as one frame.
+			e.held = &heldEvent{id: id, ev: ev}
+			return nil
 		}
 	case runevent.Custom:
 		return e.custom(ev, id)
@@ -358,10 +374,59 @@ func (e *encoder) flush(goesOn bool) error {
 		return nil
 	}
 	e.held = nil
-	if !goesOn {
+	if !goesOn && h.ev.Type == runevent.TextMessageEnd {
 		h.id = ""
 	}
 	return e.out(h.id, h.ev)
+}
+
+// afterResult takes the data chunk after a held TOOL_CALL_RESULT. When it
+// is that call's tool_result_metadata, the two go out as one frame under
+// the metadata's id; anything else lets the result out first, under its
+// own id, and goes its usual way. The held result is matched with the next
+// chunk only: a new gen or round comes as a control chunk, which lets the
+// result out before it.
+func (e *encoder) afterResult(payload []byte, id string) error {
+	var ev runevent.Event
+	err := json.Unmarshal(payload, &ev)
+	if err == nil && metadataOf(e.held.ev, ev) {
+		if f, ok := e.merged(ev); ok {
+			r := e.held.ev
+			e.held = nil
+			return e.outAs(id, r, f)
+		}
+	}
+	if ferr := e.flush(true); ferr != nil {
+		return ferr
+	}
+	if err != nil {
+		return fmt.Errorf("%w: payload: %w", errUndecodable, err)
+	}
+	return e.event(ev, id)
+}
+
+// merged is the frame of the held result with m, its call's metadata, its
+// images signed. ok is false when m's value makes none; m then goes its
+// usual way, which reports a value that does not sign.
+func (e *encoder) merged(m runevent.Event) (f agui.ToolCallResult, ok bool) {
+	signed, _, err := e.signCustom(m)
+	if err != nil {
+		return f, false
+	}
+	f, err = result3(e.held.ev, signed.Value)
+	return f, err == nil
+}
+
+// metadataOf reports whether m is the tool_result_metadata of result r's
+// call.
+func metadataOf(r, m runevent.Event) bool {
+	if m.Type != runevent.Custom || m.Name != runevent.ToolResultMetadataName {
+		return false
+	}
+	var v struct {
+		ToolCallID string `json:"tool_call_id"`
+	}
+	return json.Unmarshal(m.Value, &v) == nil && v.ToolCallID == r.ToolCallID
 }
 
 // closeAll closes what is open before the stream ends. Profile 3 closes
@@ -410,9 +475,17 @@ func (e *encoder) customOut(id, name string, v any) error {
 	return e.out(id, ev)
 }
 
-// out writes ev unless the stream still replays silently. A profile 3
-// stream restates what is open before its first shown event.
+// out writes ev as its own frame (see outAs).
 func (e *encoder) out(id string, ev runevent.Event) error {
+	return e.outAs(id, ev, ev)
+}
+
+// outAs is the encoder's one exit: it writes frame f unless the stream
+// still replays silently, and keeps ev, the stored event f shows, for what
+// is open. f is ev itself but for a merged result, which shows the held
+// result. A profile 3 stream restates what is open before its first shown
+// event.
+func (e *encoder) outAs(id string, ev runevent.Event, f any) error {
 	if e.p3 && !e.silent && !e.restated {
 		e.restated = true
 		for _, s := range e.opened {
@@ -427,7 +500,7 @@ func (e *encoder) out(id string, ev runevent.Event) error {
 	if e.silent {
 		return nil
 	}
-	return e.write(id, ev)
+	return e.write(id, f)
 }
 
 // closeOpen closes, in a profile 3 stream, what is still open.

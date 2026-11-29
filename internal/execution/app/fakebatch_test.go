@@ -287,13 +287,20 @@ func (w wallTimer) Stop() bool          { return w.t.Stop() }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessReading(t, 0)
+}
+
+// newHarnessReading is newHarness whose Follow reads up to batch chunks
+// at a time, the default when batch is 0.
+func newHarnessReading(t *testing.T, batch int) *harness {
+	t.Helper()
 	db := newFakeDB()
 	b := newFakeBatcher(db)
 	holds := &fakeHolds{}
 	hints := &fakeHints{}
 	s, err := New(Deps{
 		Tx: db, Bind: db.bind, Leases: fakeLeases{}, Holds: holds, Batcher: b, Tail: db.tail,
-		Hints: hints, Work: fakeWork{}, Clock: fixedClock{},
+		Hints: hints, Work: fakeWork{}, Clock: fixedClock{}, ReadBatch: batch,
 	})
 	if err != nil {
 		t.Fatal(err)

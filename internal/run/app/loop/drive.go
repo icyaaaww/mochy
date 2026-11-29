@@ -187,9 +187,10 @@ func (a *attempt) deleted() DriveResult {
 }
 
 // handOff returns k with the run unfinished. No run end Tx follows to
-// flush the stream (D-alapp-18), and a result shown after its commit may
-// still be queued; the next gen would write over it unseen, so it is made
-// durable here, while the attempt still holds the fence.
+// flush the stream (D-alapp-18), and what a commit shows after it (a
+// reply's image_content, its message_usage) may still be queued; the next
+// gen would write over it unseen, so it is made durable here, while the
+// attempt still holds the fence.
 func (a *attempt) handOff(ctx context.Context, k DriveKind, o domain.AttemptOutcome) (DriveResult, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()

@@ -145,8 +145,20 @@ func (a *attempt) record(ctx context.Context, rs ...ResultWrite) error {
 	return a.recordLocked(ctx, rs...)
 }
 
-// recordLocked is record with a.mu already held by the caller.
+// recordLocked is record with a.mu already held by the caller. Each
+// result's display-only metadata commits in its Tx; a result whose display
+// is not an object commits without metadata, with a warning.
 func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) error {
+	for i := range rs {
+		if rs[i].Node == nil {
+			continue
+		}
+		m, err := resultMetadata(*rs[i].Node)
+		if err != nil {
+			a.d.log.Warn("tool_result_metadata not written", "run", a.spec.Run, "err", err)
+		}
+		rs[i].Metadata = m
+	}
 	head, err := a.d.w.RecordResults(ctx, a.write(), rs)
 	if err != nil {
 		return fmt.Errorf("record results: %w", err)
@@ -165,39 +177,13 @@ func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) error {
 		if err := a.apply(*r.Node, nil); err != nil {
 			return err
 		}
-		a.emitMetadata(*r.Node)
 	}
 	return nil
 }
 
-// emitMetadata streams a tool result's display-only metadata after its
-// TOOL_CALL_RESULT, the old tool_result_metadata (code:inbox#23), with the
-// result's images; a result with neither has none. Caller holds mu.
-func (a *attempt) emitMetadata(n wire.Node) {
-	images := shownImages(n)
-	if len(n.Display) == 0 && len(images) == 0 {
-		return
-	}
-	var m runevent.ToolResultMetadata
-	if len(n.Display) > 0 {
-		if err := json.Unmarshal(n.Display, &m); err != nil {
-			a.d.log.Warn("tool result display not an object; metadata not sent", "run", a.spec.Run, "err", err)
-			return
-		}
-	}
-	res, _ := n.Result()
-	m.ToolCallID = res.CallID
-	ev, err := runevent.NewCustom(runevent.ToolResultMetadataName, withImages(m, images))
-	if err != nil {
-		a.d.log.Warn("tool_result_metadata not encodable; not sent", "run", a.spec.Run, "err", err)
-		return
-	}
-	a.emit(ev)
-}
-
 // backgroundDisplay is display d of a receipt that names task exec, with
 // background_task added, as every old receipt carried it; a d that is not
-// an object stays as it is (emitMetadata reports it).
+// an object stays as it is (recordLocked reports it).
 func backgroundDisplay(d json.RawMessage, exec kernel.ExecID) json.RawMessage {
 	// Strings only: the marshal cannot fail.
 	task, _ := json.Marshal(map[string]runevent.BackgroundTask{"background_task": {TaskID: string(exec), Status: runevent.TaskRunning}})
@@ -206,7 +192,7 @@ func backgroundDisplay(d json.RawMessage, exec kernel.ExecID) json.RawMessage {
 
 // mergeDisplay is display d with the keys of extra added over it, as a
 // granted approval's card joins what the call it resumed wrote; a d that
-// is not an object stays as it is (emitMetadata reports it), and an extra
+// is not an object stays as it is (recordLocked reports it), and an extra
 // that is not one adds nothing.
 func mergeDisplay(d, extra json.RawMessage) json.RawMessage {
 	m := map[string]json.RawMessage{}

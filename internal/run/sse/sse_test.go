@@ -105,6 +105,13 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newFixtureReading(t, 0)
+}
+
+// newFixtureReading is newFixture whose Follow reads up to batch chunks at
+// a time, the default when batch is 0.
+func newFixtureReading(t *testing.T, batch int) *fixture {
+	t.Helper()
 	t0 := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	clk := logicalclock.New(t0)
 	migs := []store.Migrations{
@@ -129,7 +136,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	execSvc, err := execapp.New(execapp.Deps{
 		Tx: db, Bind: es.Bind, Leases: db.Leases(), Holds: db.Process(),
-		Batcher: es.Batcher(), Tail: es, Hints: db.Hints(), Work: q, Clock: clk, Runs: es.Runs(),
+		Batcher: es.Batcher(), Tail: es, Hints: db.Hints(), Work: q, Clock: clk, Runs: es.Runs(), ReadBatch: batch,
 	})
 	if err != nil {
 		t.Fatal(err)

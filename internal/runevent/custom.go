@@ -87,7 +87,9 @@ type AskUserQuestion struct {
 
 // ToolResultMetadata is the value of tool_result_metadata: display-only
 // data of a tool result that never reaches the model. Each optional field
-// holds the metadata its tool writes.
+// holds the metadata its tool writes. The server writes the event in the
+// Tx that commits its result, right after the result's TOOL_CALL_RESULT;
+// an older log may hold it later, with other events in between.
 type ToolResultMetadata struct {
 	ToolCallID      string          `json:"tool_call_id"`
 	AskUserQuestion json.RawMessage `json:"ask_user_question,omitempty"`

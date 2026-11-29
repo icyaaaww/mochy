@@ -29,7 +29,8 @@ type profileStream struct {
 // the same conversation from either profile; the streams pin both to what
 // the server writes. In "stop" the profiles write frame for frame; in the
 // others profile 3 also opens and closes what a connection continues and
-// withdraws.
+// withdraws, and in "tool results" it writes a result and the metadata
+// stored right after it as one TOOL_CALL_RESULT.
 func TestProfileStreamsForTheWebClient(t *testing.T) {
 	var streams []profileStream
 	read := func(f *fixture, name, path, lastID string) {
@@ -75,7 +76,6 @@ func TestProfileStreamsForTheWebClient(t *testing.T) {
 		runevent.NewToolCallArgs("c1", `{"path":"a"}`),
 		runevent.NewToolCallEnd("c1"),
 		runevent.NewToolCallResult("m2", "c1", "ok"),
-		custom(runevent.ToolResultMetadataName, runevent.ToolResultMetadata{ToolCallID: "c1"}),
 		custom(runevent.MessageUsageName, runevent.MessageUsage{MessageID: "m1", Usage: runevent.Usage{Input: 3, Total: 3}}),
 		at(runevent.NewTextMessageStart("m3"), 1300, 1200),
 		at(runevent.NewTextMessageContent("m3", "partial"), 1300, 0),
@@ -128,6 +128,15 @@ func TestProfileStreamsForTheWebClient(t *testing.T) {
 	resumed.endExec(t, se, execdomain.Outcome{Status: execdomain.Completed})
 	streams = append(streams, reconnect(t, resumed))
 
+	results := newFixture(t)
+	se = results.startRun(t, "o1", "t1", "b1", "r1", "admit-1", agentdomain.ModeAgent, "", "")
+	for _, ev := range toolResultEvents(t, custom) {
+		results.emit(t, se, ev)
+	}
+	results.cut(t, se)
+	results.endExec(t, se, execdomain.Outcome{Status: execdomain.Cancelled, Reason: "user_stop"})
+	read(results, "tool results", "/branches/b1/events?run=r1", "")
+
 	got, err := json.MarshalIndent(streams, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -145,6 +154,46 @@ func TestProfileStreamsForTheWebClient(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Errorf("%s is out of date; rerun with -update-streams and run the web tests\ngot:\n%s", streamsFile, got)
 	}
+}
+
+// toolResultEvents are the results of one run's calls as the server
+// stores them: an image with display data, display data alone, neither, a
+// stop closing two questions (each status, result and metadata in turn),
+// and two results of an older log whose metadata comes after both. The
+// image URL is one signing leaves as it is: a signed URL changes with every
+// signing key.
+func toolResultEvents(t *testing.T, custom func(string, any) runevent.Event) []runevent.Event {
+	t.Helper()
+	image := []map[string]string{{"mime_type": "image/png", "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"}}
+	question := func(call, status string) runevent.Event {
+		return custom(runevent.AskUserQuestionName, runevent.AskUserQuestion{QuestionID: "q_" + call, ToolCallID: call, Status: status})
+	}
+	card := func(call string) runevent.Event {
+		return custom(runevent.ToolResultMetadataName, runevent.ToolResultMetadata{ToolCallID: call,
+			AskUserQuestion: json.RawMessage(`{"status":"cancelled"}`)})
+	}
+	evs := []runevent.Event{runevent.NewTextMessageStart("m1"), runevent.NewTextMessageContent("m1", "looking"),
+		runevent.NewTextMessageEnd("m1")}
+	for _, c := range [][2]string{{"c1", "WebFetch"}, {"c2", "Bash"}, {"c3", "Read"}, {"c6", "Read"}, {"c7", "Read"},
+		{"c4", "AskUserQuestion"}, {"c5", "AskUserQuestion"}} {
+		evs = append(evs, runevent.NewToolCallStart(c[0], c[1], "m1"), runevent.NewToolCallArgs(c[0], `{}`), runevent.NewToolCallEnd(c[0]))
+	}
+	return append(evs,
+		runevent.NewToolCallResult("r1", "c1", "# Chart"),
+		custom(runevent.ToolResultMetadataName, map[string]any{"tool_call_id": "c1",
+			"web_fetch": map[string]string{"title": "Chart", "host": "e.x"}, "images": image}),
+		runevent.NewToolCallResult("r2", "c2", "Started in the background"),
+		custom(runevent.ToolResultMetadataName, runevent.ToolResultMetadata{ToolCallID: "c2",
+			BackgroundTask: json.RawMessage(`{"task_id":"ex_7","status":"running"}`)}),
+		runevent.NewToolCallResult("r3", "c3", "ok"),
+		runevent.NewToolCallResult("r6", "c6", "Read image: a.png"),
+		runevent.NewToolCallResult("r7", "c7", "Read image: b.png"),
+		custom(runevent.ToolResultMetadataName, map[string]any{"tool_call_id": "c6", "images": image}),
+		custom(runevent.ToolResultMetadataName, map[string]any{"tool_call_id": "c7", "images": image}),
+		question("c4", runevent.QuestionPending), question("c5", runevent.QuestionPending),
+		question("c4", runevent.QuestionCancelled), runevent.NewToolCallResult("r4", "c4", "The user stopped the run"), card("c4"),
+		question("c5", runevent.QuestionCancelled), runevent.NewToolCallResult("r5", "c5", "The user stopped the run"), card("c5"),
+	)
 }
 
 // reconnect is what one client follows across a reconnect in the middle

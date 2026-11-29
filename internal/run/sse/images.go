@@ -11,7 +11,7 @@ import (
 
 const imageContentName = "image_content"
 
-// signCustom signs blob:<key> URLs inside image_content and
+// signCustom signs mochy-blob:<key> URLs inside image_content and
 // tool_result_metadata.images. An image_content whose blob cannot be signed
 // is dropped (ok false); a metadata image drops its url field.
 func (e *encoder) signCustom(ev runevent.Event) (runevent.Event, bool, error) {

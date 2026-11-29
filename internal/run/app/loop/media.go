@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -96,6 +97,30 @@ func shownImages(n wire.Node) []shownImage {
 		}
 	}
 	return out
+}
+
+// resultMetadata is the tool_result_metadata event of result node n, the
+// display-only data a client shows with the result: n's display with its
+// call's id, and its images. A node with neither has none (nil); a display
+// that is not an object is an error.
+func resultMetadata(n wire.Node) (*runevent.Event, error) {
+	images := shownImages(n)
+	if len(n.Display) == 0 && len(images) == 0 {
+		return nil, nil
+	}
+	var m runevent.ToolResultMetadata
+	if len(n.Display) > 0 {
+		if err := json.Unmarshal(n.Display, &m); err != nil {
+			return nil, fmt.Errorf("tool result display is not an object: %w", err)
+		}
+	}
+	res, _ := n.Result()
+	m.ToolCallID = res.CallID
+	ev, err := runevent.NewCustom(runevent.ToolResultMetadataName, withImages(m, images))
+	if err != nil {
+		return nil, err
+	}
+	return &ev, nil
 }
 
 // withImages adds images to a tool_result_metadata value.

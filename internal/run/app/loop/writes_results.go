@@ -28,7 +28,9 @@ var ErrNoDeferred = errors.New("loop: result has no deferred")
 
 // RecordResults asks the results' questions and shows them pending, then
 // appends the result nodes after w.Expected and applies the other effects
-// in order, all in one Tx. A question is asked before the stream is cut so
+// in order, all in one Tx. Each result streams its status, its events, its
+// TOOL_CALL_RESULT and its metadata, in that order and next to each other,
+// in the cut that commits it. A question is asked before the stream is cut so
 // its pending event is written in this Tx (old chat order); asking is
 // idempotent, and a replay at the old head is ErrSeqConflict
 // before any other effect repeats. Once the run's stop is recorded it writes nothing and returns
@@ -80,6 +82,15 @@ func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (
 			}
 			if err := t.emit(b); err != nil {
 				return err
+			}
+			if r.Metadata != nil {
+				b, err := json.Marshal(r.Metadata)
+				if err != nil {
+					return err
+				}
+				if err := t.emit(b); err != nil {
+					return err
+				}
 			}
 		}
 		if err := t.cut(ctx); err != nil {

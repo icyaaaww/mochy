@@ -85,8 +85,9 @@ const (
 // error node.
 //
 // WireID is the model's id of the call. Status is an ask_user_question
-// value shown right before the result (a settled or closed question), and
-// Events the tool's own events, shown after it.
+// value shown first (a settled or closed question), then Events, the
+// tool's own events, then the result, and right after it Metadata, the
+// result's tool_result_metadata event, if it has one.
 // Delivers is the question execution whose result the node settles: its
 // delivery to the parent is claimed in the same Tx, once.
 type ResultWrite struct {
@@ -102,6 +103,7 @@ type ResultWrite struct {
 	End       execdomain.Outcome
 	Status    json.RawMessage
 	Events    []runevent.Event
+	Metadata  *runevent.Event
 	Delivers  kernel.ExecID
 	// Read is how far the call read a command's output, committed with
 	// its result.

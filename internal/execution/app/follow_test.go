@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/testkit"
 )
 
 // takenOver builds: gen 1 GenStart(r1) a(r1) b(r2) | gen 2 GenStart(r2) c Seal.
@@ -152,4 +154,92 @@ func TestHeadIncludesUnflushedChunks(t *testing.T) {
 	}
 	_, err = h.Head(ctx, kernel.Principal{Owner: "o2"}, "root")
 	wantErr(t, err, ErrNotFound)
+}
+
+// moreSteps follows root from zero and sends each item; next waits for
+// one, at most testkit.Patience, with nothing written meanwhile by the
+// caller.
+func moreSteps(t *testing.T, h *harness) func() FollowItem {
+	t.Helper()
+	got := make(chan FollowItem, 16)
+	go func() {
+		defer close(got)
+		for it, err := range h.Follow(ctx, owner, "root", kernel.Cursor{}) {
+			if err != nil {
+				return
+			}
+			got <- it
+		}
+	}()
+	return func() FollowItem {
+		t.Helper()
+		select {
+		case it := <-got:
+			return it
+		case <-time.After(testkit.Patience):
+			t.Fatal("no item")
+			return FollowItem{}
+		}
+	}
+}
+
+// Chunks written together reach a live reader in one LiveHub batch: each
+// but the last says More, and the next one comes without another write.
+func TestFollowMoreWithinALiveBatch(t *testing.T) {
+	h := newHarness(t)
+	a := h.startRoot(t, "root")
+	h.batch.flush()
+	base := parkedFollowers()
+	next := moreSteps(t, h)
+	if it := next(); it.Chunk.Seq != 1 || it.More {
+		t.Fatalf("first = seq %d more %v, want the GenStart alone", it.Chunk.Seq, it.More)
+	}
+	waitFor(t, "the reader to wait for a write", func() bool { return parkedFollowers() > base })
+	if err := h.Emit(a, 1, payloads("x", "y", "z")); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{true, true, false} {
+		it := next()
+		if it.Chunk.Seq != int64(i+2) || !it.Live || it.More != want {
+			t.Fatalf("live item %d = seq %d live %v more %v, want more %v", i, it.Chunk.Seq, it.Live, it.More, want)
+		}
+	}
+	if err := h.End(ctx, a, domain.Outcome{Status: domain.Completed}, domain.ResultRef{}); err != nil {
+		t.Fatal(err)
+	}
+	if it := next(); it.Chunk.Kind != domain.ChunkSeal {
+		t.Fatalf("after the batch: %+v, want the seal", it.Chunk)
+	}
+}
+
+// A durable read says More up to the tail it read, across its read
+// batches: five durable chunks read two at a time say More on the first
+// four, and finding that out costs no read: one head and one range per
+// batch, as before.
+func TestFollowMoreAcrossDurableBatches(t *testing.T) {
+	h := newHarnessReading(t, 2)
+	a := h.startRoot(t, "root")
+	if err := h.Emit(a, 1, payloads("a", "b", "c", "d")); err != nil {
+		t.Fatal(err)
+	}
+	h.batch.flush()
+	heads, ranges := h.db.heads.Load(), h.db.ranges.Load()
+	var more []bool
+	for it, err := range h.Follow(ctx, owner, "root", kernel.Cursor{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if it.Live || it.Chunk.Seq != int64(len(more)+1) {
+			t.Fatalf("item %d = %+v live %v, want durable seq %d", len(more), it.Chunk, it.Live, len(more)+1)
+		}
+		if more = append(more, it.More); len(more) == 5 {
+			break
+		}
+	}
+	if want := []bool{true, true, true, true, false}; !slices.Equal(more, want) {
+		t.Fatalf("more = %v, want %v", more, want)
+	}
+	if hs, rs := h.db.heads.Load()-heads, h.db.ranges.Load()-ranges; hs != 3 || rs != 3 {
+		t.Fatalf("%d head and %d range reads for 3 batches, want 3 and 3", hs, rs)
+	}
 }

@@ -82,6 +82,7 @@ type fakeDB struct {
 	// went out and before its OnCommit callbacks.
 	hinted func()
 	heads  atomic.Int64 // stream Head reads
+	ranges atomic.Int64 // stream ReadRange reads
 }
 
 var errInjected = errors.New("injected commit failure")
@@ -130,7 +131,7 @@ func (db *fakeDB) onceAs(fn func(u Unit) error, flush bool) error {
 		db.mu.Unlock()
 		return errInjected
 	}
-	u := &fakeUnit{st: db.st.clone(), heads: &db.heads, done: make(chan struct{}), onSave: db.onSave}
+	u := &fakeUnit{st: db.st.clone(), heads: &db.heads, ranges: &db.ranges, done: make(chan struct{}), onSave: db.onSave}
 	defer close(u.done)
 	err := fn(u)
 	if err == nil && db.fails > 0 {
@@ -195,6 +196,7 @@ type fakeUnit struct {
 	st     *fakeState
 	commit []func()
 	heads  *atomic.Int64
+	ranges *atomic.Int64
 	done   chan struct{} // closed when once returns, as a Tx's Done
 	onSave func(kernel.ExecID)
 }

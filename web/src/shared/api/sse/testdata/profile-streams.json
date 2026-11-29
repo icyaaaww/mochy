@@ -104,14 +104,6 @@
         "type": "TOOL_CALL_RESULT"
       },
       {
-        "name": "tool_result_metadata",
-        "timestamp": 1795348800000,
-        "type": "CUSTOM",
-        "value": {
-          "tool_call_id": "c1"
-        }
-      },
-      {
         "name": "message_usage",
         "timestamp": 1795348800000,
         "type": "CUSTOM",
@@ -258,13 +250,6 @@
         "role": "tool",
         "toolCallId": "c1",
         "type": "TOOL_CALL_RESULT"
-      },
-      {
-        "name": "mochy.tool_result_metadata",
-        "type": "CUSTOM",
-        "value": {
-          "tool_call_id": "c1"
-        }
       },
       {
         "name": "mochy.message_usage",
@@ -659,6 +644,645 @@
         "type": "TEXT_MESSAGE_END"
       },
       {
+        "runId": "admit-1",
+        "threadId": "t1",
+        "type": "RUN_FINISHED"
+      }
+    ]
+  },
+  {
+    "name": "tool results",
+    "p2": [
+      {
+        "execId": "r1",
+        "mode": "agent",
+        "model": "claude-native",
+        "protocolVersion": "2.0",
+        "runId": "admit-1",
+        "sessionId": "b1",
+        "startedAt": "2026-11-22T12:00:00Z",
+        "threadId": "t1",
+        "timestamp": 1795348800000,
+        "type": "RUN_STARTED"
+      },
+      {
+        "messageId": "m1",
+        "role": "assistant",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_START"
+      },
+      {
+        "delta": "looking",
+        "messageId": "m1",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "messageId": "m1",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "toolCallName": "WebFetch",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "timestamp": 1795348800000,
+        "toolCallId": "c2",
+        "toolCallName": "Bash",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "timestamp": 1795348800000,
+        "toolCallId": "c2",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "timestamp": 1795348800000,
+        "toolCallId": "c2",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "timestamp": 1795348800000,
+        "toolCallId": "c3",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "timestamp": 1795348800000,
+        "toolCallId": "c3",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "timestamp": 1795348800000,
+        "toolCallId": "c3",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "timestamp": 1795348800000,
+        "toolCallId": "c6",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "timestamp": 1795348800000,
+        "toolCallId": "c6",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "timestamp": 1795348800000,
+        "toolCallId": "c6",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "timestamp": 1795348800000,
+        "toolCallId": "c7",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "timestamp": 1795348800000,
+        "toolCallId": "c7",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "timestamp": 1795348800000,
+        "toolCallId": "c7",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "timestamp": 1795348800000,
+        "toolCallId": "c4",
+        "toolCallName": "AskUserQuestion",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "timestamp": 1795348800000,
+        "toolCallId": "c4",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "timestamp": 1795348800000,
+        "toolCallId": "c4",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "timestamp": 1795348800000,
+        "toolCallId": "c5",
+        "toolCallName": "AskUserQuestion",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "timestamp": 1795348800000,
+        "toolCallId": "c5",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "timestamp": 1795348800000,
+        "toolCallId": "c5",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "content": "# Chart",
+        "messageId": "r1",
+        "role": "tool",
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "name": "tool_result_metadata",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "images": [
+            {
+              "mime_type": "image/png",
+              "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"
+            }
+          ],
+          "tool_call_id": "c1",
+          "web_fetch": {
+            "host": "e.x",
+            "title": "Chart"
+          }
+        }
+      },
+      {
+        "content": "Started in the background",
+        "messageId": "r2",
+        "role": "tool",
+        "timestamp": 1795348800000,
+        "toolCallId": "c2",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "name": "tool_result_metadata",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "background_task": {
+            "status": "running",
+            "task_id": "ex_7"
+          },
+          "tool_call_id": "c2"
+        }
+      },
+      {
+        "content": "ok",
+        "messageId": "r3",
+        "role": "tool",
+        "timestamp": 1795348800000,
+        "toolCallId": "c3",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "content": "Read image: a.png",
+        "messageId": "r6",
+        "role": "tool",
+        "timestamp": 1795348800000,
+        "toolCallId": "c6",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "content": "Read image: b.png",
+        "messageId": "r7",
+        "role": "tool",
+        "timestamp": 1795348800000,
+        "toolCallId": "c7",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "name": "tool_result_metadata",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "images": [
+            {
+              "mime_type": "image/png",
+              "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"
+            }
+          ],
+          "tool_call_id": "c6"
+        }
+      },
+      {
+        "name": "tool_result_metadata",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "images": [
+            {
+              "mime_type": "image/png",
+              "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"
+            }
+          ],
+          "tool_call_id": "c7"
+        }
+      },
+      {
+        "name": "ask_user_question",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "question_id": "q_c4",
+          "status": "pending",
+          "tool_call_id": "c4"
+        }
+      },
+      {
+        "name": "ask_user_question",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "question_id": "q_c5",
+          "status": "pending",
+          "tool_call_id": "c5"
+        }
+      },
+      {
+        "name": "ask_user_question",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "question_id": "q_c4",
+          "status": "cancelled",
+          "tool_call_id": "c4"
+        }
+      },
+      {
+        "content": "The user stopped the run",
+        "messageId": "r4",
+        "role": "tool",
+        "timestamp": 1795348800000,
+        "toolCallId": "c4",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "name": "tool_result_metadata",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "ask_user_question": {
+            "status": "cancelled"
+          },
+          "tool_call_id": "c4"
+        }
+      },
+      {
+        "name": "ask_user_question",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "question_id": "q_c5",
+          "status": "cancelled",
+          "tool_call_id": "c5"
+        }
+      },
+      {
+        "content": "The user stopped the run",
+        "messageId": "r5",
+        "role": "tool",
+        "timestamp": 1795348800000,
+        "toolCallId": "c5",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "name": "tool_result_metadata",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "ask_user_question": {
+            "status": "cancelled"
+          },
+          "tool_call_id": "c5"
+        }
+      },
+      {
+        "code": "cancelled",
+        "message": "run was cancelled",
+        "timestamp": 1795348800000,
+        "type": "RUN_ERROR"
+      }
+    ],
+    "p3": [
+      {
+        "metadata": {
+          "mochy.execId": "r1",
+          "mochy.mode": "agent",
+          "mochy.model": "claude-native",
+          "mochy.profile": 3,
+          "mochy.sessionId": "b1",
+          "mochy.startedAt": "2026-11-22T12:00:00Z"
+        },
+        "protocolVersion": "1.0",
+        "runId": "admit-1",
+        "threadId": "t1",
+        "type": "RUN_STARTED"
+      },
+      {
+        "messageId": "m1",
+        "role": "assistant",
+        "type": "TEXT_MESSAGE_START"
+      },
+      {
+        "delta": "looking",
+        "messageId": "m1",
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "messageId": "m1",
+        "type": "TEXT_MESSAGE_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "toolCallId": "c1",
+        "toolCallName": "WebFetch",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "toolCallId": "c2",
+        "toolCallName": "Bash",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "toolCallId": "c2",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c2",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "toolCallId": "c3",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "toolCallId": "c3",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c3",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "toolCallId": "c6",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "toolCallId": "c6",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c6",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "toolCallId": "c7",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "toolCallId": "c7",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c7",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "toolCallId": "c4",
+        "toolCallName": "AskUserQuestion",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "toolCallId": "c4",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c4",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "parentMessageId": "m1",
+        "toolCallId": "c5",
+        "toolCallName": "AskUserQuestion",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{}",
+        "toolCallId": "c5",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c5",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "content": [
+          {
+            "text": "# Chart",
+            "type": "text"
+          },
+          {
+            "source": {
+              "mimeType": "image/png",
+              "type": "url",
+              "value": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"
+            },
+            "type": "image"
+          }
+        ],
+        "messageId": "r1",
+        "metadata": {
+          "mochy.display": {
+            "web_fetch": {
+              "host": "e.x",
+              "title": "Chart"
+            }
+          }
+        },
+        "role": "tool",
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "content": "Started in the background",
+        "messageId": "r2",
+        "metadata": {
+          "mochy.display": {
+            "background_task": {
+              "status": "running",
+              "task_id": "ex_7"
+            }
+          }
+        },
+        "role": "tool",
+        "toolCallId": "c2",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "content": "ok",
+        "messageId": "r3",
+        "role": "tool",
+        "toolCallId": "c3",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "content": "Read image: a.png",
+        "messageId": "r6",
+        "role": "tool",
+        "toolCallId": "c6",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "content": "Read image: b.png",
+        "messageId": "r7",
+        "role": "tool",
+        "toolCallId": "c7",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "name": "mochy.tool_result_metadata",
+        "type": "CUSTOM",
+        "value": {
+          "images": [
+            {
+              "mime_type": "image/png",
+              "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"
+            }
+          ],
+          "tool_call_id": "c6"
+        }
+      },
+      {
+        "name": "mochy.tool_result_metadata",
+        "type": "CUSTOM",
+        "value": {
+          "images": [
+            {
+              "mime_type": "image/png",
+              "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"
+            }
+          ],
+          "tool_call_id": "c7"
+        }
+      },
+      {
+        "name": "mochy.ask_user_question",
+        "type": "CUSTOM",
+        "value": {
+          "question_id": "q_c4",
+          "status": "pending",
+          "tool_call_id": "c4"
+        }
+      },
+      {
+        "name": "mochy.ask_user_question",
+        "type": "CUSTOM",
+        "value": {
+          "question_id": "q_c5",
+          "status": "pending",
+          "tool_call_id": "c5"
+        }
+      },
+      {
+        "name": "mochy.ask_user_question",
+        "type": "CUSTOM",
+        "value": {
+          "question_id": "q_c4",
+          "status": "cancelled",
+          "tool_call_id": "c4"
+        }
+      },
+      {
+        "content": "The user stopped the run",
+        "messageId": "r4",
+        "metadata": {
+          "mochy.display": {
+            "ask_user_question": {
+              "status": "cancelled"
+            }
+          }
+        },
+        "role": "tool",
+        "toolCallId": "c4",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "name": "mochy.ask_user_question",
+        "type": "CUSTOM",
+        "value": {
+          "question_id": "q_c5",
+          "status": "cancelled",
+          "tool_call_id": "c5"
+        }
+      },
+      {
+        "content": "The user stopped the run",
+        "messageId": "r5",
+        "metadata": {
+          "mochy.display": {
+            "ask_user_question": {
+              "status": "cancelled"
+            }
+          }
+        },
+        "role": "tool",
+        "toolCallId": "c5",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "outcome": {
+          "type": "cancelled"
+        },
         "runId": "admit-1",
         "threadId": "t1",
         "type": "RUN_FINISHED"
