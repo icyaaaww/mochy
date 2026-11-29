@@ -170,3 +170,64 @@ func TestEndTreeStopsAtWorkAndBackground(t *testing.T) {
 		}
 	})
 }
+
+// closeFound closes a's execution as EndTree does once Live has found a,
+// after a stopped: a back in the registry holds open the window between
+// Live and a's lock, in which another Tx's OnCommit stops it.
+func (h *harness) closeFound(a *Attempt) error {
+	h.reg.add(a)
+	return h.closeIn(a.Exec(), a.Lease())
+}
+
+// A replay of an end that committed is a no-op even when it finds the
+// attempt before that end's OnCommit stops it.
+func TestEndTreeReplayFindsAttemptStoppedByItsEnd(t *testing.T) {
+	h := newHarness(t)
+	a := h.startRoot(t, "root")
+	if err := h.closeIn("root", a.Lease()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.closeFound(a); err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	wantKinds(t, h, "root", domain.ChunkGenStart, domain.ChunkSeal)
+	wantInterrupted(t, h, "root", "closed")
+}
+
+// An attempt that stopped for another reason still fails the end of its
+// execution, which stays open and unwritten.
+func TestEndTreeFindsAttemptStoppedOpen(t *testing.T) {
+	t.Run("handed over", func(t *testing.T) {
+		h := newHarness(t)
+		root := h.startRoot(t, "root")
+		tool := h.startTool(t, "t1", root)
+		err := h.SetDelivery(ctx, SetDeliveryCmd{ID: "t1", D: domain.Background, Item: "w-await", Attempt: tool})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-tool.Done()
+		before := kinds(h.chunks("t1"))
+		wantErr(t, h.closeFound(tool), ErrAttemptClosed)
+		if h.exec(t, "t1").IsEnded() {
+			t.Fatal("handed-over execution ended")
+		}
+		wantKinds(t, h, "t1", before...)
+	})
+	t.Run("lease lost", func(t *testing.T) {
+		h := newHarness(t)
+		a := h.startRoot(t, "root")
+		if err := h.Emit(a, 1, payloads("a")); err != nil {
+			t.Fatal(err)
+		}
+		// Another process takes the branch over.
+		h.db.expire(kernel.WriterKey("b1"))
+		h.claim(t, kernel.WriterKey("b1"))
+		h.batch.flush()
+		<-a.Done()
+		wantErr(t, h.closeFound(a), ErrLeaseLost)
+		if h.exec(t, "root").IsEnded() {
+			t.Fatal("execution ended under a lost lease")
+		}
+		wantKinds(t, h, "root", domain.ChunkGenStart)
+	})
+}

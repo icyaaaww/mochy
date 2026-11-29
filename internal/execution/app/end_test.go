@@ -46,7 +46,10 @@ func TestEndSealsAndRoutes(t *testing.T) {
 	if e := h.exec(t, "root"); e.State() != domain.StateDelivered || e.Route() != domain.ToNone {
 		t.Fatalf("root = %s %s", e.State(), e.Route())
 	}
-	wantErr(t, h.End(ctx, root, domain.Outcome{Status: domain.Completed}, domain.ResultRef{}), ErrAttemptClosed)
+	// Ending it again through its closed attempt is a no-op.
+	if err := h.End(ctx, root, domain.Outcome{Status: domain.Completed}, domain.ResultRef{}); err != nil {
+		t.Fatalf("second End: %v", err)
+	}
 }
 
 func TestEndInterruptsLiveChildren(t *testing.T) {

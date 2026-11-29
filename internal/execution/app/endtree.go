@@ -50,19 +50,22 @@ func (s *Service) EndIn(ctx context.Context, u Unit, a *Attempt, o domain.Outcom
 }
 
 // endAttempt ends a's execution; tree walks its foreground subtree after.
+// An execution already ended in u is a no-op, whatever became of a:
+// Abandon may have closed it earlier in u, under the same lease (work's
+// AttemptEnd hook runs before its Terminal hook), or another Tx's end
+// did, whose OnCommit may have stopped a after the caller found it.
+// Otherwise a stopped attempt fails with why it stopped.
 func (s *Service) endAttempt(ctx context.Context, u Unit, a *Attempt, o domain.Outcome, result domain.ResultRef, data [][]byte, tree bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.err != nil {
-		return a.err
-	}
-	// Abandon may have closed the execution earlier in u, under the same
-	// lease (work's AttemptEnd hook runs before its Terminal hook).
 	if e, _, err := u.Executions().Get(ctx, a.exec); err != nil || e.IsEnded() {
 		if err == nil {
 			u.OnCommit(func() { a.stop(ErrAttemptClosed) })
 		}
 		return err
+	}
+	if a.err != nil {
+		return a.err
 	}
 	if err := s.cutIn(ctx, u, a); err != nil {
 		return err
