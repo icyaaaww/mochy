@@ -59,7 +59,7 @@ func (s *Service) ContributeEpoch(ctx context.Context, req inject.EpochReq) ([]s
 	return s.context(ctx, req.Owner, req.HasCloudSpace)
 }
 
-// ToolsAllowed reports whether owner's runs may call the dedicated memories.*
+// ToolsAllowed reports whether owner's runs may call the dedicated memories_*
 // tools right now: the deployment enables UseMemories and DedicatedTools, and
 // the owner's memory switch is on.
 func (s *Service) ToolsAllowed(ctx context.Context, owner kernel.OwnerID) (bool, error) {

@@ -31,7 +31,7 @@ func byName(t *testing.T, tools []einotool.BaseTool, name string) einotool.Invok
 }
 
 // The consolidation agent gets the memory tools over its workspace plus
-// write_file. It pages a large diff completely through memories.read,
+// write_file. It pages a large diff completely through memories_read,
 // names files by the absolute paths its prompt uses, and cannot reach
 // .git or anything outside the root.
 func TestAgentToolsReuseMemoryTools(t *testing.T) {
@@ -51,7 +51,7 @@ func TestAgentToolsReuseMemoryTools(t *testing.T) {
 		}
 		names = append(names, info.Name)
 	}
-	if strings.Join(names, ",") != "memories.list,memories.read,memories.search,memories.add_ad_hoc_note,write_file" {
+	if strings.Join(names, ",") != "memories_list,memories_read,memories_search,memories_add_ad_hoc_note,write_file" {
 		t.Fatalf("tools %v", names)
 	}
 	read := byName(t, tools, Read)

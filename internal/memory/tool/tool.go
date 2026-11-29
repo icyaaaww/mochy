@@ -1,4 +1,4 @@
-// Package tool is memory's tool entry: the four memories.* tools over a
+// Package tool is memory's tool entry: the four memories_* tools over a
 // memory root, as eino tools for the consolidation agent and as run tools
 // gated by the owner's memory setting, and the agent's write_file.
 package tool
@@ -17,15 +17,17 @@ import (
 	"github.com/mochyai/mochy/internal/memory/domain"
 )
 
-// Group is the tool group of the memories.* tools.
+// Group is the tool group of the memories_* tools.
 const Group = "memories"
 
-// The tool names.
+// The tool names are the ones the old system sent upstream in place of its
+// internal memories.* names: most providers reject a dot in a function
+// name, and so does the tool name rule.
 const (
-	List    = "memories.list"
-	Read    = "memories.read"
-	Search  = "memories.search"
-	AddNote = "memories.add_ad_hoc_note"
+	List    = "memories_list"
+	Read    = "memories_read"
+	Search  = "memories_search"
+	AddNote = "memories_add_ad_hoc_note"
 	Write   = "write_file"
 )
 

@@ -75,17 +75,18 @@ type slot struct {
 // cloud_tree), the agent group's Agent, the s3 group's object tools, and
 // the web group's next
 // (WebSearch, WebFetch, and Read and Grep when runner had not brought
-// them); then activate_skill; then the tools every run has: the background
-// tools (TaskStop, write_stdin) and AskUserQuestion last. The run-level
-// tools the old system put after the groups (memory) belong right before
-// activate_skill. A tool not listed follows them all, in name order. The
-// names are spelled here because their owners sit above this package.
+// them); then the run-level tools the old system put after the groups, the
+// memory tools; then activate_skill; then the tools every run has: the
+// background tools (TaskStop, write_stdin) and AskUserQuestion last. A tool
+// not listed follows them all, in name order. The names are spelled here
+// because their owners sit above this package.
 var modelOrder = []slot{
 	{name: ToolExecCommand}, {name: "use_environment"}, {name: "query_environments"},
 	{name: "Read"}, {name: "Edit"}, {name: "Write"}, {name: "Glob"}, {name: "Grep"}, {name: ToolTodoWrite},
 	{name: ToolCloudPull}, {name: ToolCloudPush}, {name: ToolCloudTree}, {name: "Agent"},
 	{name: ToolGetDownloadURL}, {name: ToolGetObjectInfo}, {name: ToolDeleteObject},
 	{name: "WebSearch"}, {name: "WebFetch"}, {name: "Read", viaWeb: true}, {name: "Grep", viaWeb: true},
+	{name: "memories_list"}, {name: "memories_read"}, {name: "memories_search"}, {name: "memories_add_ad_hoc_note"},
 	{name: ToolActivateSkill},
 	{name: ToolTaskStop}, {name: ToolWriteStdin},
 	{name: "AskUserQuestion"},

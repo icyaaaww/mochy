@@ -62,7 +62,7 @@ func TestInternalRunUsesOnlyItsOwnConfiguration(t *testing.T) {
 	}
 	e = newBindEnv(t, "a")
 	if _, err := e.router.RunInternal(context.Background(), []*schema.Message{schema.UserMessage("in")},
-		InternalRun{Spec: e.spec, Name: "memory_consolidation", Tools: []einotool.BaseTool{recordTool{"memories.read"}, recordTool{"write_file"}}}); err != nil {
+		InternalRun{Spec: e.spec, Name: "memory_consolidation", Tools: []einotool.BaseTool{recordTool{"memories_read"}, recordTool{"write_file"}}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range e.chats.inputs[0] {

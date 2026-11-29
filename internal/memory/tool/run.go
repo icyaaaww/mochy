@@ -14,7 +14,7 @@ import (
 
 var errNoScope = errors.New("memory tool called without a scope")
 
-// runTool is one memories.* tool of a run. It acts only when the deployment
+// runTool is one memories_* tool of a run. It acts only when the deployment
 // enables dedicated memory tools and the run owner's memory switch is on;
 // otherwise it tells the caller memory is off.
 type runTool struct {
@@ -22,7 +22,7 @@ type runTool struct {
 	svc *app.Service
 }
 
-// RunTools are the memories.* tools for runs, over svc.
+// RunTools are the memories_* tools for runs, over svc.
 func RunTools(svc *app.Service) []toolrt.Tool {
 	out := make([]toolrt.Tool, 0, len(specs))
 	for _, s := range specs {

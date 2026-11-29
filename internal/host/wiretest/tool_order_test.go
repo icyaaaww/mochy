@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/mochyai/mochy/internal/host/wire"
+	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
@@ -28,7 +29,7 @@ import (
 // configureAskUser after the selected tools, whatever the mode).
 func TestRunToolOrder(t *testing.T) {
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
-		p, up := toolOrderRig(t, db, 10)
+		p, up := toolOrderRig(t, db, 10, memorydomain.Config{})
 		full := []string{"exec_command", "use_environment", "query_environments",
 			"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree", "WebSearch", "WebFetch",
 			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}
@@ -68,12 +69,36 @@ func TestRunToolOrder(t *testing.T) {
 	})
 }
 
+// With the deployment's dedicated memory tools on, the server starts, and a
+// run that chooses the memories group is shown the four memory tools after
+// the groups' tools and right before activate_skill, as the old system
+// placed its run-level tools, under the names the old system sent upstream:
+// letters, digits and underscores, which every provider accepts.
+func TestDedicatedMemoryTools(t *testing.T) {
+	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
+		mem := memorydomain.DefaultConfig()
+		mem.Enabled, mem.DedicatedTools = true, true
+		p, up := toolOrderRig(t, db, 1, mem)
+		p.send(toolSelectionChat("memory-tools", tool.Selection{Mode: "agent", Groups: []string{"web", "memories"}, Skills: []string{"pdf"}}))
+		var got []string
+		for _, tool := range upRequests(t, up)[0].Tools {
+			got = append(got, tool.Function.Name)
+		}
+		want := []string{"WebSearch", "WebFetch", "Read", "Grep",
+			"memories_list", "memories_read", "memories_search", "memories_add_ad_hoc_note",
+			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+}
+
 // Every registered tool's parameter schema is closed at every object level,
 // as the old system's reflected schemas were: a strict model rejects an
 // argument the tool does not declare.
 func TestToolSchemasAreClosed(t *testing.T) {
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
-		p, up := toolOrderRig(t, db, 1)
+		p, up := toolOrderRig(t, db, 1, memorydomain.Config{})
 		var registry struct {
 			Tools []string `json:"tools"`
 		}
@@ -91,7 +116,7 @@ func TestToolSchemasAreClosed(t *testing.T) {
 	})
 }
 
-func toolOrderRig(t *testing.T, db store.DB, n int) (*compatProc, *fakeoai.Server) {
+func toolOrderRig(t *testing.T, db store.DB, n int, mem memorydomain.Config) (*compatProc, *fakeoai.Server) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "pdf"), 0755); err != nil {
@@ -101,7 +126,7 @@ func toolOrderRig(t *testing.T, db store.DB, n int) (*compatProc, *fakeoai.Serve
 		t.Fatal(err)
 	}
 	up := fakeoai.New(t, fakeoai.Times(n, fakeoai.Text("done"))...)
-	p := newCompatProcWith(t, db, wire.Options{Deploy: upDeploy(up), SkillsDirs: dir})
+	p := newCompatProcWith(t, db, wire.Options{Deploy: upDeploy(up), SkillsDirs: dir, Memory: mem})
 	p.start()
 	return p, up
 }
