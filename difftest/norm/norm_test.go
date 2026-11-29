@@ -302,3 +302,39 @@ func TestImageBytesKeptAsIs(t *testing.T) {
 		})
 	}
 }
+
+// history is a history read whose reply names its run and dates its body
+// and its call's card, and a stream frame naming the call.
+func history(run, call, model string, start, end int64) map[string]any {
+	span := map[string]any{"start": json.Number(strconv.FormatInt(start, 10)), "end": json.Number(strconv.FormatInt(end, 10))}
+	return map[string]any{
+		"http": []any{map[string]any{"status": 200, "body": map[string]any{"messages": []any{map[string]any{
+			"role": "assistant", "extra": map[string]any{"_reply_run": run, "_speaker_model": model,
+				"_content_timing": map[string]any{"body": span, "tools": map[string]any{call: span}}}}}}}},
+		"streams": map[string]any{"chat": []any{map[string]any{"event": map[string]any{"type": "TOOL_CALL_START", "toolCallId": call}}}},
+	}
+}
+
+// A reply's run id and its content times differ every run; the model that
+// spoke does not.
+func TestReplyRunAndContentTiming(t *testing.T) {
+	want := encode(t, Transcript(history("x3cb01e237c2fd592dff470836c90c54a", "call_a1b2c3d4", "m1", 1795883109993, 1795883109999)))
+	if got := encode(t, Transcript(history("xfcd216676c0281f744a4e15e00017a5a", "call_e5f6a7b8", "m1", 1795883200000, 1795883200001))); got != want {
+		t.Fatalf("fresh run, call and times differ:\n old %s\n new %s", want, got)
+	}
+	if got := encode(t, Transcript(history("xfcd216676c0281f744a4e15e00017a5a", "call_e5f6a7b8", "m2", 1795883200000, 1795883200001))); got == want {
+		t.Fatal("another speaker model compares equal")
+	}
+	out := Transcript(history("x3cb01e237c2fd592dff470836c90c54a", "call_a1b2c3d4", "m1", 1, 2))
+	msg := out["http"].([]any)[0].(map[string]any)["body"].(map[string]any)["messages"].([]any)[0].(map[string]any)
+	extra := msg["extra"].(map[string]any)
+	call := out["streams"].(map[string]any)["chat"].([]any)[0].(map[string]any)["event"].(map[string]any)["toolCallId"].(string)
+	timing := extra["_content_timing"].(map[string]any)
+	if run, _ := extra["_reply_run"].(string); !strings.HasPrefix(run, "<id") || run == call {
+		t.Fatalf("_reply_run %v", extra["_reply_run"])
+	}
+	tools := timing["tools"].(map[string]any)
+	if body := timing["body"].(map[string]any); body["start"] != "<ts>" || body["end"] != "<ts>" || tools[call] == nil {
+		t.Fatalf("_content_timing %v, call placeholder %s", timing, call)
+	}
+}

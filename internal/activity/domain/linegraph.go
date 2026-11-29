@@ -34,9 +34,7 @@ func newLineGraph(tree map[kernel.BranchID]Entry) *lineGraph {
 		keep[b][no] = true
 	}
 	for b, e := range tree {
-		if e.OwnNodes > 0 {
-			add(b, e.MaxNo)
-		}
+		add(b, e.MaxNo)
 		if len(e.Spans) > 0 {
 			add(b, e.Spans[0].From)
 		}

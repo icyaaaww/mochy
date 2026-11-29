@@ -5,19 +5,23 @@ import (
 	"strings"
 )
 
-// ApplyIntended returns copies of old and new in which every leaf that
-// differs exactly as a registry entry says is made equal: a leaf only one
-// side has is removed from that side, any other is set back to its old
-// value. After each pass both copies have their <idN> placeholders
-// renumbered by first appearance, so an id that only lived in a removed
-// leaf does not shift the numbering of everything after it; a leaf whose
-// placeholders only lined up after that is matched by the next pass. What
-// follows compares what else differs. Both transcripts are normalized
-// ones, as Transcripts takes; neither is changed.
+// ApplyIntended returns copies of old and new with what the registry
+// describes made equal. First every frame or list element an insertion
+// (Intended.inserts) accepts is taken out of new, so what follows it lines
+// up. Then, pass by pass, every leaf that differs exactly as an entry says
+// is aligned: a leaf only one side has is removed from that side, any other
+// is set back to its old value. After each step both copies have their
+// <idN> placeholders renumbered by first appearance, so an id that only
+// lived in a removed frame, element or leaf does not shift the numbering of
+// everything after it; a leaf whose placeholders only lined up after that
+// is matched by the next pass. What still differs is for the comparison.
+// Both transcripts are normalized ones, as Transcripts takes; neither is
+// changed.
 func ApplyIntended(registry []Intended, old, new map[string]any) (map[string]any, map[string]any, []Applied) {
 	oc, _ := clone(old).(map[string]any)
 	nc, _ := clone(new).(map[string]any)
-	var applied []Applied
+	applied := dropInserted(registry, nc)
+	oc, nc = renumber(oc), renumber(nc)
 	for {
 		pass := applyPass(registry, oc, nc)
 		oc, nc = renumber(oc), renumber(nc)
@@ -25,6 +29,89 @@ func ApplyIntended(registry []Intended, old, new map[string]any) (map[string]any
 			return oc, nc, applied
 		}
 		applied = append(applied, pass...)
+	}
+}
+
+// dropInserted takes out of new, in place, what the insertions accept: a
+// whole frame is an element of its channel's list, so one walk serves both.
+func dropInserted(registry []Intended, new map[string]any) []Applied {
+	var applied []Applied
+	for _, ch := range channelNames(new) {
+		frames := channel(new, ch)
+		n := len(frames)
+		for _, r := range registry {
+			if !r.inserts() || !r.onChannel(ch) {
+				continue
+			}
+			if r.Path == "" {
+				accept := func(_ []seg, f any) bool { return r.onType(f) && r.accepts(f) }
+				took := func(keys []seg, f any) {
+					applied = append(applied, Applied{Rule: r, Channel: ch, Index: keys[0].idx, Old: missing, New: show(f)})
+				}
+				frames, _ = dropElems(frames, []string{"*"}, nil, accept, took).([]any)
+				continue
+			}
+			for i, f := range frames {
+				if !r.onType(f) {
+					continue
+				}
+				accept := func(keys []seg, e any) bool { return r.accepts(e) && (r.Where == nil || r.Where(f, keys)) }
+				took := func(keys []seg, e any) {
+					applied = append(applied, Applied{Rule: r, Channel: ch, Index: i, Path: pathString(keys), Old: missing, New: show(e)})
+				}
+				frames[i] = dropElems(f, strings.Split(r.Path, "."), nil, accept, took)
+			}
+		}
+		if len(frames) < n {
+			setChannel(new, ch, frames)
+		}
+	}
+	return applied
+}
+
+// dropElems returns v with the first element of each list at the dotted
+// pattern pat that accept takes taken out, calling took with its keys and
+// value.
+func dropElems(v any, pat []string, prefix []seg, accept func([]seg, any) bool, took func([]seg, any)) any {
+	if len(pat) == 0 {
+		return v
+	}
+	at := func(s seg) []seg { return append(append([]seg(nil), prefix...), s) }
+	switch x := v.(type) {
+	case map[string]any:
+		for _, k := range sortedKeys(x) {
+			if pat[0] == "*" || pat[0] == k {
+				x[k] = dropElems(x[k], pat[1:], at(seg{key: k}), accept, took)
+			}
+		}
+	case []any:
+		if pat[0] != "*" {
+			return v
+		}
+		if len(pat) > 1 {
+			for i, e := range x {
+				x[i] = dropElems(e, pat[1:], at(seg{idx: i, list: true}), accept, took)
+			}
+			return x
+		}
+		for i, e := range x {
+			if keys := at(seg{idx: i, list: true}); accept(keys, e) {
+				took(keys, e)
+				return append(append(make([]any, 0, len(x)-1), x[:i]...), x[i+1:]...)
+			}
+		}
+	}
+	return v
+}
+
+func setChannel(t map[string]any, name string, frames []any) {
+	group, key, nested := strings.Cut(name, "/")
+	if !nested {
+		t[group] = frames
+		return
+	}
+	if m, ok := t[group].(map[string]any); ok {
+		m[key] = frames
 	}
 }
 

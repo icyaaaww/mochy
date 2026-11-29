@@ -1,0 +1,329 @@
+package compare
+
+import (
+	"embed"
+	"encoding/json"
+	"regexp"
+	"strings"
+
+	"github.com/mochyai/difftest/scenario"
+)
+
+// The Same and Where checks of the Registry entries, the exact values they
+// compare that are too long to read inline (files of intended/: what the old
+// system recorded or the new server sends), and where each group of the
+// entries was decided.
+
+//go:embed intended
+var intendedFiles embed.FS
+
+func text(name string) string {
+	b, err := intendedFiles.ReadFile("intended/" + name)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+var (
+	// A leaf as show prints it; json.Marshal escapes < and >.
+	placeholderRE = regexp.MustCompile(`^"\\u003cid\d+\\u003e"$`)
+	// ownerSegRE is the owner segment the new server adds to an object key; owner ids
+	// are 32 lowercase hex digits (identity/app newOwnerID).
+	ownerSegRE = regexp.MustCompile(`\bu/[0-9a-f]{32}/`)
+)
+
+// tsToken is a normalized time as show prints it.
+var tsToken = show("<ts>")
+
+// substantiveEvent reports whether the frame is one the server dates:
+// text or reasoning content, a tool call's start or an image.
+func substantiveEvent(frame any, _ []seg) bool {
+	switch frameType(frame) {
+	case "TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT", "TOOL_CALL_START":
+		return true
+	case "CUSTOM":
+		return customName(frame) == "image_content"
+	}
+	return false
+}
+
+func customName(frame any) string {
+	m, _ := frame.(map[string]any)
+	ev, _ := m["event"].(map[string]any)
+	name, _ := ev["name"].(string)
+	return name
+}
+
+func inCustom(name string) func(any, []seg) bool {
+	return func(frame any, _ []seg) bool { return customName(frame) == name }
+}
+
+var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func sha256Hex(_, n string) bool {
+	var s string
+	return json.Unmarshal([]byte(n), &s) == nil && sha256HexRE.MatchString(s)
+}
+
+// strict decodes s into v, refusing a member v does not name.
+func strict(s string, v any) bool {
+	d := json.NewDecoder(strings.NewReader(s))
+	d.DisallowUnknownFields()
+	return d.Decode(v) == nil
+}
+
+// contextStateFrame reports whether f is a stream frame holding only a
+// context_state event whose value is only an instructions hash.
+func contextStateFrame(_, f string) bool {
+	var frame struct {
+		Event struct {
+			Type, Name, Timestamp string
+			Value                 map[string]string
+		}
+		Offset string
+	}
+	ev := &frame.Event
+	return strict(f, &frame) && ev.Type == "CUSTOM" && ev.Name == "context_state" && len(ev.Value) == 1 &&
+		sha256HexRE.MatchString(ev.Value["instructions_hash"])
+}
+
+// labelExtra reports whether v is what history adds under extra key k for
+// the page's labels: the run that answered (an id), the model that spoke
+// (every scenario's runs use the deployed scenario.Model), when the
+// content was made (normalized times).
+func labelExtra(k string, v any) bool {
+	switch k {
+	case "_reply_run":
+		return placeholderRE.MatchString(show(v))
+	case "_speaker_model":
+		return v == scenario.Model
+	case "_content_timing":
+		return contentTiming(v)
+	}
+	return false
+}
+
+// contentTiming reports whether v is a message's content timing: a body
+// span, tool spans keyed by call id, or both, each span made of times.
+func contentTiming(v any) bool {
+	m, _ := v.(map[string]any)
+	if len(m) == 0 {
+		return false
+	}
+	for k, e := range m {
+		switch k {
+		case "body":
+			if !span(e) {
+				return false
+			}
+		case "tools":
+			calls, _ := e.(map[string]any)
+			for call, s := range calls {
+				if !placeholderRE.MatchString(show(call)) || !span(s) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func span(v any) bool {
+	m, _ := v.(map[string]any)
+	for _, k := range []string{"start", "end"} {
+		if m[k] != "<ts>" {
+			return false
+		}
+	}
+	for k, e := range m {
+		if k != "start" && k != "end" && (k != "previous" || e != "<ts>") {
+			return false
+		}
+	}
+	return true
+}
+
+// labelLeaf is a Same for one label extra the old message did not have.
+func labelLeaf(k string) func(o, n string) bool {
+	return func(o, n string) bool {
+		var v any
+		return o == missing && decodeShown(n, &v) && labelExtra(k, v)
+	}
+}
+
+// labelExtras is a Same for a whole extra the old message did not have:
+// one or more label extras and nothing else.
+func labelExtras(o, n string) bool {
+	var m map[string]any
+	if o != missing || !decodeShown(n, &m) || len(m) == 0 {
+		return false
+	}
+	for k, v := range m {
+		if !labelExtra(k, v) {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeShown(s string, v any) bool {
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	return d.Decode(v) == nil
+}
+
+// jsonFile is the JSON file name of intended/ as show prints it.
+func jsonFile(name string) string {
+	var v any
+	if !decodeShown(text(name), &v) {
+		panic("intended: not JSON: " + name)
+	}
+	return show(v)
+}
+
+// The context epoch's note, as the server composes it
+// (docs/context-construction.md 3.2): its sections in this order, each at
+// most once, then the ambient-context line, in one system-reminder. The
+// skills section is the list and guide the old activate_skill description
+// carried.
+const (
+	skillsGuide = "The skills listed above provide specialized instructions for specific tasks.\n" +
+		"When a task matches a skill's description, call the activate_skill tool\n" +
+		"with the skill's name to load its full instructions.\n" +
+		"When a skill references relative paths, resolve them against the skill's\n" +
+		"directory and use absolute paths in tool calls."
+	cloudSection = "Cloud space: a file_path starting with files:// in Read reads from the user's cloud space."
+	monthSection = "Current month/year for time-sensitive web searches: <month>. " +
+		"Use this year when searching for recent information, documentation, or current events."
+	ambientLine = "This is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request."
+	emptyNote   = "<system-reminder>\n" + ambientLine + "\n</system-reminder>"
+)
+
+var (
+	skillsSection = `<available_skills>\n(?:  <skill>\n    <name>[^<\n]+</name>\n    <description>[^<\n]*</description>\n  </skill>\n)+</available_skills>\n\n` +
+		regexp.QuoteMeta(skillsGuide)
+	skillsSectionRE = regexp.MustCompile("^" + skillsSection + "$")
+	epochNoteRE     = regexp.MustCompile("^" + regexp.QuoteMeta("<system-reminder>\n") +
+		"(?:" + skillsSection + "\n\n)?" +
+		"(?:" + regexp.QuoteMeta(cloudSection) + "\n\n)?" +
+		"(?:" + regexp.QuoteMeta(monthSection) + "\n\n)?" +
+		regexp.QuoteMeta(ambientLine+"\n</system-reminder>") + "$")
+)
+
+// epochNote reports whether n is the user message holding the epoch's note
+// with at least one section.
+func epochNote(_, n string) bool {
+	var m struct{ Role, Text string }
+	return strict(n, &m) && m.Role == "user" && m.Text != emptyNote && epochNoteRE.MatchString(m.Text)
+}
+
+// skillsMoved is a Same for activate_skill's description: the old one is
+// its first line and the skills section, the new one names the context.
+func skillsMoved(o, n string) bool {
+	var ov string
+	if json.Unmarshal([]byte(o), &ov) != nil {
+		return false
+	}
+	block, ok := strings.CutPrefix(ov, "Load the full instructions for a skill.\n\n")
+	return ok && skillsSectionRE.MatchString(block) &&
+		n == show("Load the full instructions for a skill by name. See the available skills listed in the conversation context.")
+}
+
+// skillNames is a Same for activate_skill's name enum the new server no
+// longer has: the old one listed the skills by name.
+func skillNames(o, n string) bool {
+	var names []string
+	if n != missing || json.Unmarshal([]byte(o), &names) != nil || len(names) == 0 {
+		return false
+	}
+	for _, s := range names {
+		if s == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// textEdit is a Same for a string leaf: new is old with from replaced by to,
+// once, and the two differ.
+func textEdit(from, to string) func(o, n string) bool { return textEdits(from, to) }
+
+// textEdits is textEdit for several edits of one leaf, given as from, to
+// pairs and made in order: each from must be in the text the edits before
+// it left.
+func textEdits(pairs ...string) func(o, n string) bool {
+	return func(o, n string) bool {
+		var ov, nv string
+		if json.Unmarshal([]byte(o), &ov) != nil || json.Unmarshal([]byte(n), &nv) != nil {
+			return false
+		}
+		want := ov
+		for i := 0; i+1 < len(pairs); i += 2 {
+			if !strings.Contains(want, pairs[i]) {
+				return false
+			}
+			want = strings.Replace(want, pairs[i], pairs[i+1], 1)
+		}
+		return ov != nv && want == nv
+	}
+}
+
+var invokeLineRE = regexp.MustCompile(`\[(?:Enhanced)?LocalFunc\] failed to invoke tool, toolName=[^,]*, err=`)
+
+// invokeLineOnly reports whether new is the string old with eino's invoke
+// line taken out of it, once, and nothing else changed.
+func invokeLineOnly(o, n string) bool {
+	var ov, nv string
+	if json.Unmarshal([]byte(o), &ov) != nil || json.Unmarshal([]byte(n), &nv) != nil {
+		return false
+	}
+	return invokeLineRE.MatchString(ov) && invokeLineRE.ReplaceAllString(ov, "") == nv
+}
+
+// inToolMessage reports whether the leaf is in a message whose role is
+// tool: the nearest object above it that has a role.
+func inToolMessage(frame any, keys []seg) bool {
+	for i := len(keys); i > 0; i-- {
+		v, ok := lookup(frame, keys[:i])
+		if m, isMap := v.(map[string]any); ok && isMap {
+			if role, has := m["role"]; has {
+				return role == "tool"
+			}
+		}
+	}
+	return false
+}
+
+// ownerSegmentOnly reports whether new is old with an owner segment
+// inserted after each "u/" of an object key, and nothing else changed.
+func ownerSegmentOnly(old, new string) bool {
+	if !strings.HasPrefix(old, `"`) || !ownerSegRE.MatchString(new) {
+		return false
+	}
+	return ownerSegRE.ReplaceAllString(new, "u/") == old
+}
+
+// Where each group of entries was decided.
+const (
+	decidedLabels      = "chat labels (web/docs/behavior/chat-labels.md)"
+	decidedContext     = "context construction (docs/decisions.md 上下文构建读写分离; docs/context-construction.md)"
+	decidedCitations   = "search citations (docs/knowledge/agent-tools-reference.md 搜索来源引用)"
+	decidedEnvironment = "default environment (docs/default-environment.md)"
+	decidedSessions    = "sessions (docs/decisions.md 会话发现、投递与读取; docs/subagent-input.md)"
+	decidedReports     = "sub-agent reports (docs/decisions.md 子代理以会话保留来源; docs/subagent-lifecycle.md)"
+)
+
+// afterUserMessage reports whether the element at keys of frame follows a
+// user message in its list.
+func afterUserMessage(frame any, keys []seg) bool {
+	last := keys[len(keys)-1]
+	if last.idx == 0 {
+		return false
+	}
+	prev, _ := lookup(frame, append(keys[:len(keys)-1:len(keys)-1], seg{idx: last.idx - 1, list: true}))
+	m, _ := prev.(map[string]any)
+	return m["role"] == "user"
+}

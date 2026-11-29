@@ -63,7 +63,7 @@ func marksOn(tree map[kernel.BranchID]Entry, stops []kernel.BranchID, g *lineGra
 		e := tree[b]
 		end := g.root
 		switch {
-		case e.OwnNodes > 0:
+		case e.MaxNo > 0:
 			end = g.node(b, e.MaxNo)
 		case e.ForkNo != 0:
 			end = g.node(e.ForkAt.Branch, e.ForkNo)

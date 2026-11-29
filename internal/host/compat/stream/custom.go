@@ -130,10 +130,14 @@ func (e *encoder) custom(ev agui.Event, id int64) error {
 		if err := json.Unmarshal(ev.Value, &v); err != nil {
 			return fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 		}
+		// The question id addresses the native answer route; the old
+		// stream named a question by its call only.
+		v.QuestionID = ""
 		e.settleAsk(v.ToolCallID)
 		if v.Status == agui.QuestionPending {
 			e.asked = append(e.asked, v)
 		}
+		return e.customOut(id, ev.Name, v)
 	}
 	return e.out(id, ev)
 }

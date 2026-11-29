@@ -152,28 +152,29 @@ func TestActivateSkillClosed(t *testing.T) {
 	}
 }
 
-// Agent's schema is closed (D-sch-1) and its description lacks the old
-// server's seeded common agent (D-agent-1); a description missing any
-// other saved agent, or anything else, is still a difference.
+// Agent's schema is closed (D-sch-1) and its description is the decided
+// one (agent-description); the decided text after any other old one, or
+// any other new text, is still a difference.
 func TestAgentDecided(t *testing.T) {
-	const base = "Delegate a self-contained task."
-	const seeded = "\n\nSaved agents (agent_id: name: description):\n- agent_common: common: Built-in debug agent with all available tools"
+	old, decided := text("agent-description.old.txt"), text("agent-description.new.txt")
 	open := map[string]any{"type": "object", "properties": map[string]any{"prompt": map[string]any{"type": "string"}}}
 	closed := map[string]any{"type": "object", "additionalProperties": false, "properties": open["properties"]}
 	agent := func(desc string, params map[string]any) []def {
 		return []def{{name: "Agent", desc: desc, params: params}}
 	}
+	mine := strings.Replace(old, "- agent_common: common: Built-in debug agent with all available tools", "- a1: mine: Mine", 1)
+	edited := strings.Replace(decided, "Sub-agents nest at most 3 levels deep.", "Sub-agents nest at most 4 levels deep.", 1)
 	for _, tt := range []struct {
 		name     string
 		old, new []def
 		marked   int
 		want     []string
 	}{
-		{"closed, no seeded agent", agent(base+seeded, open), agent(base, closed), 2, nil},
-		{"a saved agent of the user's missing", agent(base+"\n\nSaved agents (agent_id: name: description):\n- a1: mine: Mine", open),
-			agent(base, open), 0, []string{`upstream/main[0] tools.defs.Agent.description: old "Delegate a self-contained task.\n\nSaved agents (agent_id: name: description):\n- a1: mine: Mine", new "Delegate a self-contained task."`}},
-		{"the seeded agent and more text missing", agent(base+seeded, open), agent("Delegate.", open), 0,
-			[]string{`upstream/main[0] tools.defs.Agent.description: old "Delegate a self-contained task.\n\nSaved agents (agent_id: name: description):\n- agent_common: common: Built-in debug agent with all available tools", new "Delegate."`}},
+		{"closed, the decided description", agent(old, open), agent(decided, closed), 2, nil},
+		{"after a description listing a saved agent of the user's", agent(mine, open), agent(decided, open), 0,
+			[]string{`upstream/main[0] tools.defs.Agent.description: old ` + show(mine) + `, new ` + show(decided)}},
+		{"another new text", agent(old, open), agent(edited, open), 0,
+			[]string{`upstream/main[0] tools.defs.Agent.description: old ` + show(old) + `, new ` + show(edited)}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o, n := PairTools(upstreamTools(t, tt.old), upstreamTools(t, tt.new))

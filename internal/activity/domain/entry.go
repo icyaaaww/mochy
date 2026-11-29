@@ -49,7 +49,8 @@ type Entry struct {
 	ForkAt wire.NodeRef
 	ForkNo int64
 	// HeadSeq is the seq of the branch's last own node, OwnNodes how many
-	// it has, MaxNo the largest message number among them, VisibleNo the
+	// it has, MaxNo the largest message number among them except
+	// injections (hidden context history leaves out), VisibleNo the
 	// largest among its visible user and assistant nodes.
 	HeadSeq   kernel.Seq
 	OwnNodes  int
@@ -114,9 +115,11 @@ func (e Entry) tip() wire.BranchTip {
 }
 
 // PathEnd is the last message on the branch's path: its own last, else the
-// one it grows from, else 0 (code:conversation#16).
+// one it grows from, else 0 (code:conversation#16). An injection is never
+// the end: a branch whose own nodes are all injections ends where an empty
+// one does.
 func PathEnd(e Entry) int64 {
-	if e.OwnNodes > 0 {
+	if e.MaxNo > 0 {
 		return e.MaxNo
 	}
 	return e.ForkNo

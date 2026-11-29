@@ -33,7 +33,7 @@ func kindOf(key string) int {
 		return keyID
 	case slices.Contains(hostKeys, lower):
 		return keyHost
-	case lower == "id" || lower == "path_end" || strings.HasSuffix(key, "Id") || strings.HasSuffix(key, "ID") ||
+	case lower == "id" || lower == "path_end" || lower == "_reply_run" || strings.HasSuffix(key, "Id") || strings.HasSuffix(key, "ID") ||
 		strings.HasSuffix(lower, "_id") || strings.HasSuffix(lower, "_ids") || strings.HasSuffix(key, "Ids") ||
 		strings.HasSuffix(lower, "uid"):
 		return keyID
@@ -94,7 +94,10 @@ func (n *Normalizer) walk(key string, v any) any {
 			out["delay_ms"] = d
 		}
 		if key == "activities" {
-			return n.treeKeys(out)
+			return n.idKeys(out)
+		}
+		if key == "_content_timing" {
+			return n.contentTiming(out)
 		}
 		return out
 	case []any:
@@ -176,10 +179,11 @@ func (n *Normalizer) rewrite(s string) string {
 	return b.String()
 }
 
-// treeKeys renames the tree ids that key an activities map to their
-// placeholders. With several trees the numbering follows the raw ids'
-// order, so a scenario that records the list keeps to one tree.
-func (n *Normalizer) treeKeys(m map[string]any) map[string]any {
+// idKeys renames the ids that key a map (the trees of an activities map,
+// the calls of a content timing) to their placeholders. With several the
+// numbering follows the raw ids' order, so a scenario that records the
+// activity list keeps to one tree.
+func (n *Normalizer) idKeys(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for _, k := range sortedKeys(m) {
 		out[n.placeholder(k)] = m[k]
@@ -211,4 +215,26 @@ func (n *Normalizer) inboxValue(v any) any {
 	p := fmt.Sprintf("<inbox%d>", len(n.inbox)+1)
 	n.inbox[raw] = p
 	return p
+}
+
+// contentTiming is a history message's _content_timing: when its body and
+// each tool call's card began and ended, unix milliseconds, the tools
+// keyed by call id.
+func (n *Normalizer) contentTiming(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			if k != "tools" {
+				out[k] = n.contentTiming(e)
+				continue
+			}
+			calls, _ := e.(map[string]any)
+			out[k] = n.contentTiming(n.idKeys(calls))
+		}
+		return out
+	case json.Number:
+		return "<ts>"
+	}
+	return v
 }

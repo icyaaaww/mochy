@@ -190,21 +190,22 @@ func history(role, extra string) string {
 	return `{"http":[{"step":"history","body":{"messages":[{"role":"` + role + `","extra":` + extra + `}]}}]}`
 }
 
-// A run's tool result has no extra in the new server (D-reh-5, M45), where the old one
-// held the eino id and the uid; the same loss on an assistant message, or
-// any other content of a tool result's extra, is still reported.
-func TestToolResultNoExtraIsRegisteredForToolMessagesOnly(t *testing.T) {
-	rule := []Intended{registryRule(t, "tool-result-no-extra")}
+// A run's tool result has no uid in the new server (D-reh-5) and no eino id
+// (M45), where the old one held both; it names its run instead. The same
+// loss on an assistant message, or anything else the old result held, is
+// still reported.
+func TestToolResultNoUIDIsRegisteredForToolMessagesOnly(t *testing.T) {
 	const ids = `{"_eino_msg_id":"<id2>","_message_uid":"<id3>"}`
 	for _, tt := range []struct {
 		name, role, old, new string
 		wantDiffs            int
 		wantMarked           int
 	}{
-		{"tool message", "tool", ids, `null`, 0, 1},
-		{"assistant message", "assistant", ids, `null`, 1, 0},
-		{"another key in a tool result", "tool", `{"_eino_msg_id":"<id2>","_message_uid":"<id3>","x":"y"}`, `null`, 1, 0},
-		{"a tool result that keeps its extra", "tool", ids, `{"_message_uid":"<id3>"}`, 1, 0},
+		{"tool message", "tool", ids, `{"_reply_run":"<id4>"}`, 0, 3},
+		{"assistant message", "assistant", ids, `{"_reply_run":"<id4>"}`, 1, 2},
+		{"another key in a tool result", "tool", `{"_eino_msg_id":"<id2>","_message_uid":"<id3>","x":"y"}`, `{"_reply_run":"<id4>"}`, 1, 3},
+		{"a tool result that keeps its uid", "tool", ids, `{"_message_uid":"<id3>"}`, 0, 1},
+		{"a tool result with no extra at all", "tool", ids, `null`, 1, 0},
 	} {
 		doc := func(extra string) map[string]any {
 			if extra == "null" {
@@ -212,7 +213,7 @@ func TestToolResultNoExtraIsRegisteredForToolMessagesOnly(t *testing.T) {
 			}
 			return decodeTranscript(t, history(tt.role, extra))
 		}
-		o, n, applied := ApplyIntended(rule, doc(tt.old), doc(tt.new))
+		o, n, applied := ApplyIntended(Registry, doc(tt.old), doc(tt.new))
 		if diffs := Transcripts(o, n); len(diffs) != tt.wantDiffs || len(applied) != tt.wantMarked {
 			t.Errorf("%s: %d differences, %d marked: %v", tt.name, len(diffs), len(applied), Report(Transcripts(o, n)))
 		}

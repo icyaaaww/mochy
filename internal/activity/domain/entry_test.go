@@ -177,6 +177,42 @@ func TestBranchEntriesReportPathEnd(t *testing.T) {
 	}
 }
 
+// A context injection is hidden context that history leaves out, so it
+// never ends the path: between the run's epoch and its reply the path ends
+// at the question, a run that fails before replying leaves it there, a
+// tool result still ends it, and a branch whose own nodes are all
+// injections ends where it grows from, as an empty one does.
+func TestHiddenInjectionIsNoPathEnd(t *testing.T) {
+	s := newSim(t)
+	s.fork("b", "", 0, 0)
+	s.fold(MessageCommitted{Branch: "b", Head: 2, At: t0, Nodes: []wire.CommittedNode{
+		{No: 1, Role: wire.RoleUser, Visible: true, Preview: "question"},
+		{No: 2, Role: wire.RoleInjection},
+	}})
+	if got := PathEnd(s.rows["b"]); got != 1 {
+		t.Fatalf("path end before the reply = %d, want the question 1", got)
+	}
+	s.fold(MessageCommitted{Branch: "b", Head: 4, At: t0, Nodes: []wire.CommittedNode{
+		{No: 3, Role: wire.RoleAssistant, Visible: true, Preview: "answer"},
+		{No: 4, Role: wire.RoleTool},
+	}})
+	if got := PathEnd(s.rows["b"]); got != 4 {
+		t.Fatalf("path end after a tool round = %d, want the result 4", got)
+	}
+	s.fork("re", "b", 1, 1)
+	s.fold(MessageCommitted{Branch: "re", Head: 1, At: t0, Nodes: []wire.CommittedNode{{No: 5, Role: wire.RoleInjection}}})
+	if got := PathEnd(s.rows["re"]); got != 1 {
+		t.Fatalf("path end of a branch with only injections = %d, want its fork point 1", got)
+	}
+	empty := maps.Clone(s.rows)
+	e := empty["re"]
+	e.HeadSeq, e.OwnNodes, e.MaxNo, e.Spans = 0, 0, 0, nil
+	empty["re"] = e
+	if got, want := lineMarks(s.rows)["re"], lineMarks(empty)["re"]; got != want || got.group == "" {
+		t.Fatalf("line of a branch with only injections %+v, want an empty one's %+v", got, want)
+	}
+}
+
 // Row 6: tool results, tool-call-only rounds and hidden nodes do not move
 // the preview; it is cut to 200 runes on a rune boundary.
 func TestPreviewSkipsWhatSaysNothing(t *testing.T) {

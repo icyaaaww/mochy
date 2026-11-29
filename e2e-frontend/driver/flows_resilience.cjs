@@ -76,6 +76,15 @@ const offlineMidStream = {
       await control.waitReached(gate)
       await ui.until(async () => (partial = await ui.answerText(p)).length > 0, 'partial text')
     }, 'POST /api/v1/chat')
+    // The frontend fetches highlight.js and KaTeX, scripts and stylesheets,
+    // from a CDN when the page is first idle or a message is first rendered,
+    // whichever comes first (main.ts whenIdle, md-editor's MdPreview mount).
+    // A fetch still pending when the network goes fails like the reads do,
+    // and it is not a request to the server, so the page goes offline only
+    // after all four have loaded.
+    await t.step('the CDN scripts and stylesheets have loaded', () =>
+      p.waitForFunction(() => window.hljs && window.katex &&
+        ['md-editor-hlCss', 'md-editor-katexCss'].every((id) => document.getElementById(id)?.sheet)))
     await t.step('the page keeps trying to resume while offline', async () => {
       await t.context.setOffline(true)
       await net.cutStreams(p)

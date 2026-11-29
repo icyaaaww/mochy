@@ -278,7 +278,7 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
   - 没写 `KnownNewDiff`、结果不一致，或者新系统在某一步停下（`drive.ErrUnsupported`）：失败（**已强制**）。
   - 写了 `KnownNewDiff` 的场景必须同时写 `KnownNewStop`（一个步骤类型，指场景里第一个这种步骤），`TestEveryScenarioIsDocumented` 查两者同在。它放过的只有一种结果：新系统在这一步以“不支持”停下，只记日志（**已强制**）。
   - 写了 `KnownNewStop`，新系统却跑过了这一步：结果一致就失败，提示删掉；不一致也失败，因为差异已经不是这条说明写的那一种，要改写或删掉。停在别的步骤也失败（**已强制**，判法在 `judgeDiff`，`TestJudgeDiff` 逐条钉住）。
-  - 登记在 `compare.Registry` 里的有意差异，先还原再比其余部分，报告里单独列出（**已强制**，第 4 节）。
+  - 登记在 `compare.Registry` 里的有意差异，先还原再比其余部分，报告里单独列出（**已强制**，第 4 节）。只有新系统才发的一整帧或列表里的一个元素（比如流上的 `context_state`、上游请求里压缩纪元的提示消息）登记成“插入”：旧值写 `<missing>`、路径为空（整帧）或以列表的 `*` 结尾，比较前先从新系统一侧拿掉，后面的帧和元素才对得齐。每个通道或列表只拿掉规则认可的第一个，重复的照样报出；纪元提示还必须紧跟在一条用户消息之后，放到历史开头也报出。太长、不便内联的确切文本（改写过的工具描述、新增工具的定义）放在 `difftest/compare/intended/`，按原值比。
   - 新系统跑完了、只是工具定义和旧系统不同的，登记在 `compare.KnownNew`：每条限定路径和新旧值，写明由哪项工作消除；新系统比旧系统多出来的差异是回归，修新系统，不登记，发布门要求这张表是空的。它在 `compare.Registry` 之后还原，报告里以 “known new-server difference” 单独列出。完整跑一遍 `make diff` 后，哪条一处也没用上就失败，提示删掉（**已强制**）。
 - **测试台自己的测试**（**已强制**，都在 `make unit` 里）：
   - `TestEditedGoldenFrameIsReported`：手改录像里的一帧，比较必须恰好报出这一处。
@@ -287,6 +287,7 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
   - `TestGoldensKeepTheOffsetInvariants`：旧系统的录像也要满足 SSE id 的约定。
   - `TestGoldensKeepTheirTools`：录像里的工具按旧系统的顺序；`TestEditedGoldensAreReported` 里把工具改成按名字排、改一处参数描述，都必须被报出来。
   - `TestPairTools`、`TestKnownNew`：配对后顺序、缺失、定义改动各报一处；`compare.KnownNew` 的每类登记各有一个“形状对、值或上下文不对”的样本，必须照样报出。
+  - `compare/checks_test.go`：插入只拿掉规则认可的第一个帧或元素，重复的、位置不对的照样报出，拿掉后 id 重新编号；内容时间、历史附加字段、指令哈希、纪元提示、技能迁移、会话工具、子 agent 说明各有形状对、值或位置不对的样本，必须照样报出。
   - `TestEveryScenarioIsDocumented`：名字不重复，`Assets`、`Steps` 不为空；写了 `OldKnownBug` 就必须同时写 `Intended`。
   - `TestIsolation`、`TestSharedServerIsRefused`。
 - **已知缺口**：

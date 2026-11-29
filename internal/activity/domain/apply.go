@@ -86,7 +86,9 @@ func commit(e Entry, f MessageCommitted) Entry {
 	}
 	e.Spans, e.Turns = slices.Clone(e.Spans), slices.Clone(e.Turns)
 	for _, n := range f.Nodes {
-		e.MaxNo = max(e.MaxNo, n.No)
+		if n.Role != wire.RoleInjection {
+			e.MaxNo = max(e.MaxNo, n.No)
+		}
 		e.Spans = addNo(e.Spans, n.No)
 		if n.Turn {
 			e.Turns = append(e.Turns, TurnMark{No: n.No, Title: lineTitle(n.Preview)})

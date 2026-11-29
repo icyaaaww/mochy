@@ -8,7 +8,7 @@ import (
 )
 
 func ask(status string, expires bool) agui.AskUserQuestion {
-	q := agui.AskUserQuestion{ToolCallID: "tc1", Status: status}
+	q := agui.AskUserQuestion{QuestionID: "q1", ToolCallID: "tc1", Status: status}
 	if expires {
 		left := int64(5000)
 		q.ExpiresInMS, q.TimeoutMS = &left, 600000
@@ -49,6 +49,26 @@ func TestResumedGenReshowsPendingQuestion(t *testing.T) {
 	}
 	if v, _ := fs[6].ev["value"].(map[string]any); v["status"] != agui.QuestionAnswered {
 		t.Fatalf("after the re-show %v, want answered", v)
+	}
+}
+
+// The old stream names a question by its call: no ask_user_question it
+// writes, live or shown again in a new gen, carries the native question id.
+func TestQuestionShownWithoutItsID(t *testing.T) {
+	fs, _ := serve(t, Fresh(), &follower{l: asked(t, false)})
+	n := 0
+	for _, f := range fs {
+		if !f.is(agui.AskUserQuestionName) {
+			continue
+		}
+		n++
+		v, _ := f.ev["value"].(map[string]any)
+		if _, has := v["question_id"]; has || v["tool_call_id"] != "tc1" {
+			t.Fatalf("ask_user_question %v, want tool_call_id tc1 and no question_id", v)
+		}
+	}
+	if n != 3 {
+		t.Fatalf("%d ask_user_question frames, want 3: %s", n, types(fs))
 	}
 }
 
