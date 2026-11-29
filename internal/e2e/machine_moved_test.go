@@ -53,7 +53,7 @@ func TestHintReachesTheComputerAfterItMovedProcess(t *testing.T) {
 	body := message(agent, "hi")
 	var adm admission
 	a.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
-	a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
+	a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	<-reached
 
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), machinesConfig(t, 120)...)

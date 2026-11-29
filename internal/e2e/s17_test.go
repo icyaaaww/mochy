@@ -99,7 +99,7 @@ func TestS17DelegateAcrossInstances(t *testing.T) {
 	body["key"] = key()
 	var stopped admission
 	b.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &stopped)
-	st := b.follow(stopped.Exec, "")
+	st := b.follow(stopped, "")
 	st.until(t, func(e event) bool {
 		return e.Type == "TOOL_CALL_RESULT" && strings.Contains(e.Raw, `"call_6"`)
 	})

@@ -142,7 +142,7 @@ func TestOIDCAdminCannotReadAnotherOwner(t *testing.T) {
 		{http.MethodGet, "/api/runs/" + a.Run},
 		{http.MethodGet, "/api/branches/" + a.Branch + "/history"},
 		{http.MethodGet, "/api/executions/" + a.Exec},
-		{http.MethodGet, "/api/executions/" + a.Exec + "/events"},
+		{http.MethodGet, "/api/branches/" + a.Branch + "/events?run=" + a.Run},
 		{http.MethodGet, "/api/usage/runs/" + a.Run},
 		{http.MethodGet, "/api/usage/trees/" + a.Tree},
 		{http.MethodGet, "/api/v1/sessions/" + a.Branch + "/events"},
@@ -162,7 +162,7 @@ func TestOIDCAdminCannotReadAnotherOwner(t *testing.T) {
 	}
 	o1.do(http.MethodPost, "/api/v1/runs/"+msg["key"].(string)+"/cancel", nil)
 	gate.Release()
-	if end := o2.follow(a.Exec, "").toEnd(t); end[len(end)-1].Type != "RUN_FINISHED" || text(end) != "mine" {
+	if end := o2.follow(a, "").toEnd(t); end[len(end)-1].Type != "RUN_FINISHED" || text(end) != "mine" {
 		t.Fatalf("o2's run after o1's stops: %s %q; want it to finish as sent", end[len(end)-1].Raw, text(end))
 	}
 	o2.waitUsage(a.Tree, start, 1)
@@ -366,7 +366,7 @@ func TestOIDCSessionAcrossInstances(t *testing.T) {
 	<-gate.Reached()
 	cookieOnly := newClient(t, addrA, "")
 	streamReq := func(h map[string]string) *http.Request {
-		req := cookieOnly.request(http.MethodGet, "/api/executions/"+adm.Exec+"/events", nil)
+		req := cookieOnly.request(http.MethodGet, "/api/branches/"+adm.Branch+"/events?run="+adm.Run, nil)
 		req.Header.Del("Authorization")
 		req.AddCookie(session)
 		for k, v := range h {

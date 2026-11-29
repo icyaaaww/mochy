@@ -4,14 +4,14 @@ import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios
 import { ListEnd, Moon, Sun, Zap } from '@/shared/icons'
 import ChatCard from '@/components/chat/ChatCard.vue'
 import { nativeTransport, setTransport } from '@/shared/api/transport'
-import { createAgUiStreamHandler } from '@/features/chat/composables/agUiStreamHandler'
-import type { StreamHandler } from '@/features/chat/composables/agUiStreamHandler'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
+import type { WireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { ImageAttachment, Message } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import type {
-  AgUiEvent,
+  WireEvent,
   InboxDelivery,
   InboxDeliveryRequest,
   InboxEntry,
@@ -170,12 +170,12 @@ function detachTools(): number {
   foreground.clear()
   return n
 }
-let handler: StreamHandler | null = null
+let handler: WireStreamHandler | null = null
 let requestId = 0
 let token = { cancelled: false }
 class Cancelled extends Error {}
 
-const emit = (event: Record<string, unknown>) => handler?.handleEvent(event as unknown as AgUiEvent)
+const emit = (event: Record<string, unknown>) => handler?.handleEvent(event as unknown as WireEvent)
 
 async function tick(ms: number, own: { cancelled: boolean }) {
   await wait(ms)
@@ -265,7 +265,7 @@ async function runAgent({ wake = false } = {}) {
   running.value = true
   runNo++
   requestId = store.beginStreamingRequest(CONV, 'Claude-Sonnet-4.6').requestId
-  handler = createAgUiStreamHandler({
+  handler = createWireStreamHandler({
     getConversationId: () => CONV,
     messagesMap: computed(() => store.messages),
     onRunComplete: () => store.completeStreamingRequest(requestId),

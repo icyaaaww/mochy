@@ -294,7 +294,7 @@ export interface QueuedInput {
   // shown as it was until that turn takes over.
   status: 'sending' | 'queued' | 'withdrawing' | 'uncertain' | 'delivered'
   error?: string
-  content?: import('@/shared/types').RunAgentInputContentPart[]
+  content?: import('@/shared/types').TurnInputContentPart[]
   deliver: InboxDelivery
   // A delivery change in flight.
   changing?: InboxDeliveryRequest

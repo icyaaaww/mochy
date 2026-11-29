@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RunAgentInput } from '@/shared/types'
+import { upcast } from '@/shared/api/sse/mochyProfile'
+import type { TurnInput } from '@/shared/types'
 import { chatApiClient } from '@/shared/api/base'
 import { ApiClientError } from '@/shared/api/errors'
 import { cancelRunAdmission, streamChatMessage } from '@/shared/api/chatApi'
@@ -18,9 +19,14 @@ const sseResponse = (...events: object[]) =>
 const admitted = {
   data: { tree: 'tree-1', branch: 'branch-1', run: 'run-1', queued: false, replayed: false },
 }
-const started = { type: 'RUN_STARTED', threadId: 'tree-1', runId: 'run-1', sessionId: 'branch-1' }
+const started = {
+  type: 'RUN_STARTED' as const,
+  threadId: 'tree-1',
+  runId: 'run-1',
+  sessionId: 'branch-1',
+}
 const finished = { type: 'RUN_FINISHED', threadId: 'tree-1', runId: 'run-1' }
-const operation = (): RunAgentInput => ({
+const operation = (): TurnInput => ({
   runId: 'run-1',
   threadId: 'tree-1',
   sessionId: 'session-1',
@@ -49,7 +55,7 @@ describe('run admission retries', () => {
     ['branch', { branchParentMessageId: 9 }, '/api/trees/tree-1/fork'],
     ['root branch', { branchFromRoot: true }, '/api/trees/tree-1/fork'],
   ])('retries %s with the same frozen payload and run identity', async (_, mode, expectedUrl) => {
-    const input: RunAgentInput = {
+    const input: TurnInput = {
       ...operation(),
       continue: undefined,
       messages: [{ role: 'user', content: 'hi' }],
@@ -77,7 +83,9 @@ describe('run admission retries', () => {
       agent: expect.objectContaining({ model: 'model-1' }),
     })
     expect(fetch).toHaveBeenCalledTimes(1)
-    expect(fetch.mock.calls[0]?.[0]).toBe('http://test-api/api/branches/branch-1/events?run=run-1')
+    expect(fetch.mock.calls[0]?.[0]).toBe(
+      'http://test-api/api/branches/branch-1/events?profile=3&run=run-1'
+    )
     expect(onRetry).toHaveBeenCalledTimes(2)
   })
 
@@ -113,7 +121,7 @@ describe('run admission retries', () => {
     await rejection
     expect(post).toHaveBeenCalledTimes(1)
     expect(fetch).toHaveBeenCalledTimes(2)
-    expect(onEvent).toHaveBeenCalledExactlyOnceWith(started, undefined)
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith(upcast(started), undefined)
     expect(vi.getTimerCount()).toBe(0)
   })
 

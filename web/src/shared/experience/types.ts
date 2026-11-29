@@ -93,10 +93,13 @@ export const bodyText = (event: RecordingEvent): string =>
  * Identity of an API request for recording and replay: method, path and the
  * query from both the URL and axios `params`, sorted. Recording and replay use
  * this one function so they cannot disagree on what "the same request" is.
+ * The event stream's `profile` only picks how its events are written, and the
+ * client reads either, so a recording replays whichever profile it holds.
  */
 export function requestKey(method: string | undefined, url: string, params?: unknown): string {
   const parsed = new URL(url || '/', 'http://recording.local')
   const query = new URLSearchParams(parsed.search)
+  query.delete('profile')
   if (params && typeof params === 'object')
     for (const [key, value] of Object.entries(params as Record<string, unknown>))
       if (value !== undefined && value !== null) query.append(key, String(value))

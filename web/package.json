@@ -30,7 +30,7 @@
     "guard:hygiene": "bash scripts/guard/hygiene.sh --staged"
   },
   "dependencies": {
-    "@ag-ui/core": "^0.0.47",
+    "@ag-ui/core": "^1.0.5",
     "@fontsource-variable/noto-sans-sc": "^5.3.1",
     "@hugeicons/core-free-icons": "^4.3.5",
     "@hugeicons/vue": "^1.0.8",

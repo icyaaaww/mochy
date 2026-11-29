@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { createPinia, setActivePinia } from 'pinia'
 import { toRaw, watch } from 'vue'
 import { useChat } from '@/features/chat/composables/useChat'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
 import { ApiClientError } from '@/shared/api/errors'
-import type { AgUiEvent, SessionMessagesResponse } from '@/shared/types'
+import type { WireEvent, SessionMessagesResponse } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
 import type { Message } from '@/features/chat/types'
 import { useChatStore } from '@/features/chat/stores/chatStore'
@@ -30,7 +31,7 @@ const THREAD = 'session_reconnect'
 // One server run: every event carries its native opaque cursor ("gen.seq").
 // Round 1 = seqs 1..8 (text, tool call streamed over two arg events, END);
 // round 2 starts at 9 (tool result, then the final text).
-type Tagged = [AgUiEvent, string]
+type Tagged = [WireEvent, string]
 const LOG: Tagged[] = [
   [{ type: 'TEXT_MESSAGE_START', messageId: 'msg_a', role: 'assistant' }, '1.1'],
   [{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_a', delta: 'Hel' }, '1.2'],
@@ -47,8 +48,8 @@ const LOG: Tagged[] = [
 const ROUND2_START = 9
 const cursorOf = (seq: number) => (seq > 0 ? `1.${seq}` : '0.0')
 const seqOf = (cursor: string) => Number(cursor.split('.')[1] ?? 0)
-const RUN_STARTED: AgUiEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
-const RUN_FINISHED: AgUiEvent = { type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' }
+const RUN_STARTED: WireEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
+const RUN_FINISHED: WireEvent = { type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' }
 
 const netDown = () => new ApiClientError({ kind: 'network', message: 'net down', retryable: true })
 const aborted = () => new ApiClientError({ kind: 'abort', message: 'aborted', retryable: false })
@@ -59,8 +60,8 @@ const runGone = () =>
 /** POST /branches/:id/messages delivers RUN_STARTED + the first `cut` log events, then drops. */
 const postDropsAfter = (cut: number, onDrop?: () => void) =>
   streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
-    cbs.onEvent?.(RUN_STARTED)
-    for (const [e, id] of LOG.slice(0, cut)) cbs.onEvent?.(e, id)
+    profile2(cbs)(RUN_STARTED)
+    for (const [e, id] of LOG.slice(0, cut)) profile2(cbs)(e, id)
     cbs.onError?.('net down')
     onDrop?.()
     throw netDown()
@@ -77,7 +78,7 @@ interface ServerOpts {
   onReplayEnd?: () => void // after the replay_end marker is applied
 }
 
-const REPLAY_END: AgUiEvent = { type: 'CUSTOM', name: 'replay_end' }
+const REPLAY_END: WireEvent = { type: 'CUSTOM', name: 'replay_end' }
 
 /** GET /branches/:id/events following the native run/sse resume contract. */
 const serverResume = (opts: ServerOpts = {}) =>
@@ -92,13 +93,13 @@ const serverResume = (opts: ServerOpts = {}) =>
     opts.onOpen?.()
     if (lost) {
       // Native run/sse signals an evicted/lost cursor by omitting liveCursor and aborting.
-      cbs.onEvent?.({ ...RUN_STARTED, resumeCursor })
+      profile2(cbs)({ ...RUN_STARTED, resumeCursor })
       cbs.onDone?.()
       return
     }
     const liveSeq = opts.live ?? Math.max(showFrom - 1, 0)
     const liveCursor = opts.omitLive ? undefined : cursorOf(liveSeq)
-    cbs.onEvent?.({
+    profile2(cbs)({
       ...RUN_STARTED,
       resumeCursor,
       ...(liveCursor !== undefined ? { liveCursor } : {}),
@@ -109,7 +110,7 @@ const serverResume = (opts: ServerOpts = {}) =>
     const endBacklog = (appliedSeq: number) => {
       if (!backlog || appliedSeq < liveSeq) return
       backlog = false
-      cbs.onEvent?.(REPLAY_END)
+      profile2(cbs)(REPLAY_END)
       opts.onReplayEnd?.()
     }
     endBacklog(showFrom - 1)
@@ -119,7 +120,7 @@ const serverResume = (opts: ServerOpts = {}) =>
       if (seq < showFrom) continue
       if (opts.idle && seq > liveSeq) break
       if (sent++ === opts.dropAfter) throw netDown()
-      cbs.onEvent?.(e, id)
+      profile2(cbs)(e, id)
       opts.onEvent?.(id)
       endBacklog(seq)
     }
@@ -127,7 +128,7 @@ const serverResume = (opts: ServerOpts = {}) =>
     if (opts.idle) {
       await new Promise((_, reject) => signal?.addEventListener('abort', () => reject(aborted())))
     }
-    cbs.onEvent?.(RUN_FINISHED)
+    profile2(cbs)(RUN_FINISHED)
     cbs.onDone?.()
   })
 
@@ -178,9 +179,9 @@ describe('useChat 断线重连：从游标精确续接', () => {
 
   const runUninterrupted = async () => {
     streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
-      cbs.onEvent?.(RUN_STARTED)
-      for (const [e, id] of LOG) cbs.onEvent?.(e, id)
-      cbs.onEvent?.(RUN_FINISHED)
+      profile2(cbs)(RUN_STARTED)
+      for (const [e, id] of LOG) profile2(cbs)(e, id)
+      profile2(cbs)(RUN_FINISHED)
       cbs.onDone?.()
     })
     dbUnavailable()
@@ -195,9 +196,9 @@ describe('useChat 断线重连：从游标精确续接', () => {
     streamChat.mockImplementationOnce(async (_request, callbacks) => {
       callbacks.onRetry?.()
       expect(store.runTiming(THREAD)?.reconnecting).toBe(true)
-      callbacks.onEvent?.(RUN_STARTED)
+      profile2(callbacks)(RUN_STARTED)
       expect(store.runTiming(THREAD)?.reconnecting).toBeFalsy()
-      callbacks.onEvent?.(RUN_FINISHED)
+      profile2(callbacks)(RUN_FINISHED)
       callbacks.onDone?.()
     })
     dbUnavailable()
@@ -267,11 +268,11 @@ describe('useChat 断线重连：从游标精确续接', () => {
         })
       })
       .mockImplementationOnce(async (_request, callbacks) => {
-        callbacks.onEvent?.(RUN_STARTED)
+        profile2(callbacks)(RUN_STARTED)
         await new Promise<void>((resolve) => {
           finish = resolve
         })
-        callbacks.onEvent?.(RUN_FINISHED)
+        profile2(callbacks)(RUN_FINISHED)
         callbacks.onDone?.()
       })
     dbUnavailable()
@@ -323,10 +324,10 @@ describe('useChat 断线重连：从游标精确续接', () => {
     let finish = () => {}
     streamSession.mockImplementationOnce(async (_id, cbs) => {
       cbs.onOpen?.()
-      cbs.onEvent?.({ ...RUN_STARTED, mode: 'agent', model: 'gpt-4o' })
+      profile2(cbs)({ ...RUN_STARTED, mode: 'agent', model: 'gpt-4o' })
       await new Promise<void>((resolve) => (finish = resolve))
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '任务完成' })
-      cbs.onEvent?.(RUN_FINISHED)
+      profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '任务完成' })
+      profile2(cbs)(RUN_FINISHED)
       cbs.onDone?.()
     })
 
@@ -348,7 +349,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     const chat = setup()
     const store = useChatStore()
     streamChat.mockImplementationOnce(async (_req, cbs) => {
-      cbs.onEvent?.({ ...RUN_STARTED, startedAt })
+      profile2(cbs)({ ...RUN_STARTED, startedAt })
       expect(store.runTiming(THREAD)?.startedAt).toBe(Date.parse(startedAt))
       throw netDown()
     })
@@ -405,15 +406,15 @@ describe('useChat 断线重连：从游标精确续接', () => {
     postDropsAfter(2)
     streamSession.mockImplementationOnce(async (_id, cbs) => {
       cbs.onOpen?.()
-      cbs.onEvent?.({
+      profile2(cbs)({
         ...RUN_STARTED,
         runId: 'run_next',
         resumeCursor: '1.0',
         liveCursor: '1.0',
       })
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'msg_next', role: 'assistant' }, '1.1')
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: 'other' }, '1.2')
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: 'other' }, '1.3')
+      profile2(cbs)({ type: 'TEXT_MESSAGE_START', messageId: 'msg_next', role: 'assistant' }, '1.1')
+      profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: 'other' }, '1.2')
+      profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: 'other' }, '1.3')
       cbs.onDone?.()
     })
     fetchMessages.mockResolvedValue({
@@ -475,13 +476,13 @@ describe('useChat 断线重连：从游标精确续接', () => {
         ],
       })
       streamChat.mockImplementationOnce(async (_req, cbs) => {
-        cbs.onEvent?.(RUN_STARTED)
+        profile2(cbs)(RUN_STARTED)
         for (const [original, id] of LOG) {
           const event =
             original.type === 'TOOL_CALL_START'
               ? { ...original, parentMessageId: 'msg_a' }
               : original
-          cbs.onEvent?.(event, id)
+          profile2(cbs)(event, id)
         }
         rows = chat.messages.value[THREAD]!.filter((m) => m.role === 'assistant')
         tool = rows.find((m) => m.tool_calls)?.tool_calls
@@ -489,7 +490,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
           cbs.onError?.('net down')
           throw netDown()
         }
-        cbs.onEvent?.(RUN_FINISHED)
+        profile2(cbs)(RUN_FINISHED)
       })
       if (disconnected) streamSession.mockRejectedValueOnce(runGone())
       await chat.sendMessage('q')
@@ -508,7 +509,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
       const chat = setup()
       let rows: Message[] = []
       let oldTool: Message['tool_calls']
-      const preserved: AgUiEvent = {
+      const preserved: WireEvent = {
         type: 'CUSTOM',
         name: 'round_discard',
         value: { message_id: 'old', preserved: true },
@@ -531,10 +532,10 @@ describe('useChat 断线重连：从游标精确续接', () => {
         ],
       })
       streamChat.mockImplementationOnce(async (_req, cbs) => {
-        cbs.onEvent?.(RUN_STARTED)
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'old', role: 'assistant' }, '1.1')
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'old', delta: 'half' }, '1.2')
-        cbs.onEvent?.(
+        profile2(cbs)(RUN_STARTED)
+        profile2(cbs)({ type: 'TEXT_MESSAGE_START', messageId: 'old', role: 'assistant' }, '1.1')
+        profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'old', delta: 'half' }, '1.2')
+        profile2(cbs)(
           {
             type: 'TOOL_CALL_START',
             toolCallId: 'call',
@@ -543,19 +544,19 @@ describe('useChat 断线重连：从游标精确续接', () => {
           },
           '1.3'
         )
-        cbs.onEvent?.({ type: 'TOOL_CALL_ARGS', toolCallId: 'call', delta: '{"pa' }, '1.4')
-        if (preservedBeforeDisconnect) cbs.onEvent?.(preserved, '1.5')
+        profile2(cbs)({ type: 'TOOL_CALL_ARGS', toolCallId: 'call', delta: '{"pa' }, '1.4')
+        if (preservedBeforeDisconnect) profile2(cbs)(preserved, '1.5')
         rows = chat.messages.value[THREAD]!.filter((m) => m.sourceMessageId === 'old')
         oldTool = rows.find((m) => m.tool_calls)?.tool_calls
         throw netDown()
       })
       streamSession.mockImplementationOnce(async (_id, cbs) => {
         const cur = preservedBeforeDisconnect ? '1.5' : '1.4'
-        cbs.onEvent?.({ ...RUN_STARTED, resumeCursor: cur, liveCursor: cur })
-        if (!preservedBeforeDisconnect) cbs.onEvent?.(preserved, '1.5')
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'new', role: 'assistant' }, '1.6')
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'new', delta: 'fresh' }, '1.7')
-        cbs.onEvent?.(RUN_FINISHED)
+        profile2(cbs)({ ...RUN_STARTED, resumeCursor: cur, liveCursor: cur })
+        if (!preservedBeforeDisconnect) profile2(cbs)(preserved, '1.5')
+        profile2(cbs)({ type: 'TEXT_MESSAGE_START', messageId: 'new', role: 'assistant' }, '1.6')
+        profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'new', delta: 'fresh' }, '1.7')
+        profile2(cbs)(RUN_FINISHED)
       })
       await chat.sendMessage('q')
       const loaded = chat.messages.value[THREAD]!
@@ -612,13 +613,13 @@ describe('useChat 断线重连：从游标精确续接', () => {
     streamSession.mockImplementationOnce(async (_id, cbs) => {
       cbs.onOpen?.()
       // resumeCursor without liveCursor signals an evicted/lost cursor -> gap.
-      cbs.onEvent?.({ ...RUN_STARTED, resumeCursor: '1.2' })
+      profile2(cbs)({ ...RUN_STARTED, resumeCursor: '1.2' })
       // Aborting fetch cannot retract callbacks already queued from its last read.
-      cbs.onEvent?.(
+      profile2(cbs)(
         { type: 'TEXT_MESSAGE_START', messageId: 'msg_future', role: 'assistant' },
         '1.12'
       )
-      cbs.onEvent?.(
+      profile2(cbs)(
         {
           type: 'TEXT_MESSAGE_CONTENT',
           messageId: 'msg_future',
@@ -829,9 +830,9 @@ describe('useChat 断线重连：从游标精确续接', () => {
   // never keeps retrying on a run that ended.
   const dropsWhileRetrying = (extra: Partial<Message> = {}) =>
     streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
-      cbs.onEvent?.(RUN_STARTED)
-      for (const [e, id] of LOG.slice(0, 4)) cbs.onEvent?.(e, id)
-      cbs.onEvent?.({
+      profile2(cbs)(RUN_STARTED)
+      for (const [e, id] of LOG.slice(0, 4)) profile2(cbs)(e, id)
+      profile2(cbs)({
         type: 'CUSTOM',
         name: 'run_retry',
         value: {
@@ -1302,7 +1303,7 @@ describe('useChat 本轮补发保持', () => {
     let finishSecond!: () => void
     streamSession.mockImplementationOnce(async (_id, cbs) => {
       cbs.onOpen?.()
-      cbs.onEvent?.({
+      profile2(cbs)({
         ...RUN_STARTED,
         resumeCursor: cursorOf(ROUND2_START - 1),
         liveCursor: '1.100',
@@ -1334,14 +1335,14 @@ describe('useChat 本轮补发保持', () => {
       let restored: number | undefined
       streamSession.mockImplementationOnce(async (_id, cbs) => {
         cbs.onOpen?.()
-        cbs.onEvent?.({
+        profile2(cbs)({
           ...RUN_STARTED,
           startedAt,
           resumeCursor: cursorOf(ROUND2_START - 1),
           liveCursor: cursorOf(ROUND2_START - 1),
         })
         restored = store.runTiming(THREAD)?.startedAt
-        cbs.onEvent?.(RUN_FINISHED)
+        profile2(cbs)(RUN_FINISHED)
         cbs.onDone?.()
       })
 
@@ -1366,13 +1367,13 @@ describe('useChat 本轮补发保持', () => {
         cbs.onOpen?.()
         atOpen = store.runTiming(THREAD)
         adopted = store.isConversationStreaming(THREAD)
-        cbs.onEvent?.({
+        profile2(cbs)({
           ...RUN_STARTED,
           resumeCursor: cursorOf(ROUND2_START - 1),
           liveCursor: cursorOf(ROUND2_START - 1),
         })
-        cbs.onEvent?.(REPLAY_END)
-        cbs.onEvent?.(RUN_FINISHED)
+        profile2(cbs)(REPLAY_END)
+        profile2(cbs)(RUN_FINISHED)
         cbs.onDone?.()
       })
 
@@ -1422,9 +1423,9 @@ describe('useChat 本轮补发保持', () => {
     it('按 Last-Event-ID 游标续接并在 resumeCursor 无 liveCursor 时回退 DB + from=round', async () => {
       const chat = setup()
       streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
-        cbs.onEvent?.({ ...RUN_STARTED, protocolVersion: '2.0', execId: 'ex-1' })
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'm_nat', role: 'assistant' }, '1.0')
-        cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm_nat', delta: 'Hel' }, '1.1')
+        profile2(cbs)({ ...RUN_STARTED, protocolVersion: '2.0', execId: 'ex-1' })
+        profile2(cbs)({ type: 'TEXT_MESSAGE_START', messageId: 'm_nat', role: 'assistant' }, '1.0')
+        profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm_nat', delta: 'Hel' }, '1.1')
         throw netDown()
       })
       // 1st resume with '1.1': cursor lost (resumeCursor set, liveCursor absent) -> gap
@@ -1432,7 +1433,7 @@ describe('useChat 本轮补发保持', () => {
         .mockImplementationOnce(async (_id, cbs, _signal, from) => {
           expect(from).toBe('1.1')
           cbs.onOpen?.()
-          cbs.onEvent?.({
+          profile2(cbs)({
             ...RUN_STARTED,
             protocolVersion: '2.0',
             resumeCursor: '1.5',
@@ -1443,16 +1444,16 @@ describe('useChat 本轮补发保持', () => {
         .mockImplementationOnce(async (_id, cbs, _signal, from) => {
           expect(from).toBe('round')
           cbs.onOpen?.()
-          cbs.onEvent?.({
+          profile2(cbs)({
             ...RUN_STARTED,
             protocolVersion: '2.0',
             resumeCursor: '1.5',
             liveCursor: '1.6',
           })
-          cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'm_r2', role: 'assistant' }, '1.5')
-          cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm_r2', delta: 'World' }, '1.6')
-          cbs.onEvent?.(REPLAY_END)
-          cbs.onEvent?.(RUN_FINISHED)
+          profile2(cbs)({ type: 'TEXT_MESSAGE_START', messageId: 'm_r2', role: 'assistant' }, '1.5')
+          profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm_r2', delta: 'World' }, '1.6')
+          profile2(cbs)(REPLAY_END)
+          profile2(cbs)(RUN_FINISHED)
           cbs.onDone?.()
         })
       fetchMessages

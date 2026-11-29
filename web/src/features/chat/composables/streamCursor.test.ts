@@ -4,11 +4,13 @@ import {
   cursorSignature,
   hasCursorGap,
   hasLiveBacklog,
+  hasRoundGap,
   nextResumeFrom,
   recordStreamCursor,
   resetStreamCursor,
 } from './streamCursor'
 import type { AgUiRunStartedEvent } from '@/shared/types'
+import type { Message } from '../types'
 
 const started = (extra: Partial<AgUiRunStartedEvent> = {}): AgUiRunStartedEvent => ({
   type: 'RUN_STARTED',
@@ -56,5 +58,15 @@ describe('streamCursor', () => {
     expect(hasLiveBacklog(started({ resumeCursor: '1.2', liveCursor: '1.2' }))).toBe(false)
     expect(hasLiveBacklog(started({ resumeCursor: '1.2' }))).toBe(false)
     expect(hasLiveBacklog(started())).toBe(false)
+  })
+
+  it('reports a round gap only for a round resume whose last round the list does not hold', () => {
+    const held = [{ id: 'local', sourceMessageId: 'm1' }, { id: 'm2' }] as Message[]
+    expect(hasRoundGap('round', { roundAfter: 'm1' }, held)).toBe(false)
+    expect(hasRoundGap('round', { roundAfter: 'm2' }, held)).toBe(false)
+    expect(hasRoundGap('round', { roundAfter: 'm3' }, held)).toBe(true)
+    expect(hasRoundGap('round', { roundAfter: 'm3' }, undefined)).toBe(true)
+    expect(hasRoundGap('round', {}, held)).toBe(false)
+    expect(hasRoundGap('1.2', { roundAfter: 'm3' }, held)).toBe(false)
   })
 })

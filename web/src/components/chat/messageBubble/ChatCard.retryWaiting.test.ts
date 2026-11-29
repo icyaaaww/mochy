@@ -1,9 +1,9 @@
 import { mount } from '@vue/test-utils'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { createPinia } from 'pinia'
 import { nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from '../ChatCard.vue'
-import { createAgUiStreamHandler } from '@/features/chat/composables/agUiStreamHandler'
 import type { Message } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
@@ -51,7 +51,7 @@ describe('a request retry replaces the waiting dots', () => {
           },
         ],
       })
-      const handler = createAgUiStreamHandler({
+      const handler = createWireStreamHandler({
         getConversationId: () => 'c',
         messagesMap,
         mode: 'agent',

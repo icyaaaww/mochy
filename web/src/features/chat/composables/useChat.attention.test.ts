@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { effectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import type { AgUiEvent } from '@/shared/types'
+import type { WireEvent } from '@/shared/types'
 
 vi.mock('@/features/chat/api/chatApi', () => ({
   streamChatMessage: vi.fn(),
@@ -28,10 +29,10 @@ const notify = vi.mocked(showSystemNotification)
 // question that starts waiting, for the conversation it runs in, while the page is
 // in the background. A run's end is the activity feed's to report, not the stream's.
 const THREAD = 'session_notify'
-const RUN_STARTED: AgUiEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
-const RUN_FINISHED: AgUiEvent = { type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' }
+const RUN_STARTED: WireEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
+const RUN_FINISHED: WireEvent = { type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' }
 // A question notifies once per tab, so each test asks one of its own.
-const question = (id: string): AgUiEvent[] => [
+const question = (id: string): WireEvent[] => [
   { type: 'TOOL_CALL_START', toolCallId: id, toolCallName: 'AskUserQuestion' },
   {
     type: 'TOOL_CALL_ARGS',
@@ -76,9 +77,9 @@ describe('a followed run hands the turn back', () => {
     chat.messages.value[THREAD] = []
     chat.activeConversationId.value = THREAD
     streamChat.mockImplementationOnce(async (_req, cbs) => {
-      cbs.onEvent?.(RUN_STARTED)
-      for (const event of question('q-sent')) cbs.onEvent?.(event)
-      cbs.onEvent?.(RUN_FINISHED)
+      profile2(cbs)(RUN_STARTED)
+      for (const event of question('q-sent')) profile2(cbs)(event)
+      profile2(cbs)(RUN_FINISHED)
       cbs.onDone?.()
     })
     await chat.sendMessage('登录失败了')
@@ -97,10 +98,10 @@ describe('a followed run hands the turn back', () => {
     let ended = false
     streamSession.mockImplementationOnce(async (_id, cbs) => {
       cbs.onOpen?.()
-      cbs.onEvent?.(RUN_STARTED)
-      for (const event of question('q-resumed')) cbs.onEvent?.(event)
+      profile2(cbs)(RUN_STARTED)
+      for (const event of question('q-resumed')) profile2(cbs)(event)
       await new Promise<void>((resolve) => (finish = resolve))
-      cbs.onEvent?.({ type: 'RUN_ERROR', message: '渠道请求失败' })
+      profile2(cbs)({ type: 'RUN_ERROR', message: '渠道请求失败' })
       cbs.onDone?.()
       ended = true
     })

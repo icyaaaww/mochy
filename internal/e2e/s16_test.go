@@ -34,7 +34,7 @@ func TestS16DeleteOnPeerKillsCommand(t *testing.T) {
 	r.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_use", Name: "use_environment", Arguments: useOnce(r.pc.id)}}, Hold: gate},
 		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_fg", Name: "exec_command", Arguments: cmd}}})
 	adm := r.a.newTree(r.preset, "go")
-	st := r.a.follow(adm.Exec, "")
+	st := r.a.follow(adm, "")
 	reached(t, gate)
 	gate.Release()
 	testkit.Eventually(t, "the foreground command running", testkit.Patience, func() bool { return r.pc.alive("fg.pid") })

@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createAgUiStreamHandler, ROUND_DISCARD_EVENT } from './agUiStreamHandler'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
+import { ROUND_DISCARD_EVENT } from './agUiStreamHandler'
 import type { Message } from '../types'
-import type { AgUiEvent } from '@/shared/types'
+import type { WireEvent } from '@/shared/types'
 
 function makeHandler() {
   const messagesMap = { value: {} as Record<string, Message[]> }
-  const handler = createAgUiStreamHandler({
+  const handler = createWireStreamHandler({
     getConversationId: () => 'conv-1',
     messagesMap,
     onRunComplete: vi.fn(),
@@ -27,7 +28,7 @@ beforeEach(() => {
 })
 
 describe(`CUSTOM ${ROUND_DISCARD_EVENT}`, () => {
-  const discard = (messageId: string, preserved = false): AgUiEvent => ({
+  const discard = (messageId: string, preserved = false): WireEvent => ({
     type: 'CUSTOM',
     name: ROUND_DISCARD_EVENT,
     value: { message_id: messageId, preserved },
@@ -70,7 +71,7 @@ describe(`CUSTOM ${ROUND_DISCARD_EVENT}`, () => {
       type: 'CUSTOM',
       name: ROUND_DISCARD_EVENT,
       value: { message_id: 'dead', preserved: true },
-    } as AgUiEvent
+    } as WireEvent
     handler.handleEvent(event)
     handler.handleEvent(event)
     const list = getList(messagesMap, 'conv-1')
@@ -112,7 +113,7 @@ describe(`CUSTOM ${ROUND_DISCARD_EVENT}`, () => {
       const { handler, messagesMap } = makeHandler()
       handler.handleEvent({ type: 'RUN_STARTED', threadId: 'thread-1' })
       deadRound(handler)
-      const retry: AgUiEvent = {
+      const retry: WireEvent = {
         type: 'CUSTOM',
         name: 'run_retry',
         value: { reason: 'request_failed', attempt: 3, max_retries: 10, switchable: true },
@@ -136,7 +137,7 @@ describe(`CUSTOM ${ROUND_DISCARD_EVENT}`, () => {
   it('a later retry that cannot switch withdraws the switch with its hint', () => {
     const { handler, messagesMap } = makeHandler()
     handler.handleEvent({ type: 'RUN_STARTED', threadId: 'thread-1' })
-    const retry = (switchable: boolean): AgUiEvent => ({
+    const retry = (switchable: boolean): WireEvent => ({
       type: 'CUSTOM',
       name: 'run_retry',
       value: { reason: 'request_failed', attempt: 1, max_retries: 10, switchable },

@@ -208,11 +208,11 @@ func TestContextPrefixStableAcrossTurnsRestartsAndFork(t *testing.T) {
 				"agent", []string{"agent", "web"}, []string{"alpha"})
 
 			adm1 := s.newTree(mainPreset, "turn 1")
-			if es := s.follow(adm1.Exec, "").toEnd(t); text(es) != "answer 1" {
+			if es := s.follow(adm1, "").toEnd(t); text(es) != "answer 1" {
 				t.Fatalf("turn 1 = %q after %s", text(es), types(es))
 			}
 			adm2 := s.send(adm1.Branch, mainPreset, "turn 2")
-			if es := s.follow(adm2.Exec, "").toEnd(t); text(es) != "answer 2" {
+			if es := s.follow(adm2, "").toEnd(t); text(es) != "answer 2" {
 				t.Fatalf("turn 2 = %q after %s", text(es), types(es))
 			}
 
@@ -220,7 +220,7 @@ func TestContextPrefixStableAcrossTurnsRestartsAndFork(t *testing.T) {
 			s = startServer(t, "s2", dsn, stateDir, flags...)
 
 			adm3 := s.send(adm1.Branch, mainPreset, "turn 3")
-			if es := s.follow(adm3.Exec, "").toEnd(t); text(es) != "parent done" {
+			if es := s.follow(adm3, "").toEnd(t); text(es) != "parent done" {
 				t.Fatalf("turn 3 = %q after %s", text(es), types(es))
 			}
 
@@ -279,23 +279,23 @@ func TestToolSetMonotonicAcrossModeAndPresetSwitches(t *testing.T) {
 			agentMore, _ := createPreset(s.client, "agent-more", modelID, "More", "", inst, "agent", []string{"shell", "web", "s3"}, nil)
 
 			adm1 := s.newTree(agentFull, "start agent")
-			if es := s.follow(adm1.Exec, "").toEnd(t); text(es) != "ready" {
+			if es := s.follow(adm1, "").toEnd(t); text(es) != "ready" {
 				t.Fatalf("turn 1 = %q after %s", text(es), types(es))
 			}
 			adm2 := s.send(adm1.Branch, chatOnly, "switch to chat")
-			if es := s.follow(adm2.Exec, "").toEnd(t); text(es) != "chat done" {
+			if es := s.follow(adm2, "").toEnd(t); text(es) != "chat done" {
 				t.Fatalf("turn 2 = %q after %s", text(es), types(es))
 			}
 			adm3 := s.send(adm1.Branch, agentFull, "back to agent")
-			if es := s.follow(adm3.Exec, "").toEnd(t); text(es) != "back to agent" {
+			if es := s.follow(adm3, "").toEnd(t); text(es) != "back to agent" {
 				t.Fatalf("turn 3 = %q after %s", text(es), types(es))
 			}
 			adm4 := s.send(adm1.Branch, agentFewer, "switch to fewer")
-			if es := s.follow(adm4.Exec, "").toEnd(t); text(es) != "fewer done" {
+			if es := s.follow(adm4, "").toEnd(t); text(es) != "fewer done" {
 				t.Fatalf("turn 4 = %q after %s", text(es), types(es))
 			}
 			adm5 := s.send(adm1.Branch, agentMore, "switch to more")
-			if es := s.follow(adm5.Exec, "").toEnd(t); text(es) != "more tools" {
+			if es := s.follow(adm5, "").toEnd(t); text(es) != "more tools" {
 				t.Fatalf("turn 5 = %q after %s", text(es), types(es))
 			}
 
@@ -392,7 +392,7 @@ func TestLiveSkillAndPresetEditsSurfaceAsNextRoundDelta(t *testing.T) {
 		"agent", []string{"agent"}, []string{"alpha"})
 
 	adm := s.newTree(mainPreset, "inspect sessions")
-	st := s.follow(adm.Exec, "")
+	st := s.follow(adm, "")
 	reached(t, gate)
 
 	writeSkillFile(t, skillsDir, "alpha", "Alpha v2", "Body v2.")
@@ -470,22 +470,22 @@ func TestCompactionRebakeAndCrashRecovery(t *testing.T) {
 			chatOnly, _ := createPreset(a.client, "chat", modelID, "Chat", "", inst, "chat", nil, nil)
 
 			adm1 := a.newTree(agentFull, "turn 1")
-			if es := a.follow(adm1.Exec, "").toEnd(t); text(es) != "turn 1 ok" {
+			if es := a.follow(adm1, "").toEnd(t); text(es) != "turn 1 ok" {
 				t.Fatalf("turn 1 = %q after %s", text(es), types(es))
 			}
 			adm2 := a.send(adm1.Branch, chatOnly, "turn 2")
-			if es := a.follow(adm2.Exec, "").toEnd(t); text(es) != "turn 2 ok" {
+			if es := a.follow(adm2, "").toEnd(t); text(es) != "turn 2 ok" {
 				t.Fatalf("turn 2 = %q after %s", text(es), types(es))
 			}
 
 			adm3 := a.send(adm1.Branch, chatOnly, "turn 3 overflows")
-			stA := a.follow(adm3.Exec, "")
+			stA := a.follow(adm3, "")
 			stA.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 			reached(t, gate)
 			a.kill()
 
 			b := startServer(t, "B", dsn, stateB, leaseFlags...)
-			esB := b.follow(adm3.Exec, "").toEnd(t)
+			esB := b.follow(adm3, "").toEnd(t)
 			if end := esB[len(esB)-1]; end.Type != "RUN_FINISHED" {
 				t.Fatalf("takeover ended with %s after %s", end.Raw, types(esB))
 			}
@@ -609,7 +609,7 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 	noSkill, _ := createPreset(d.client, "no-skill", modelID, "NoSkill", "", noInst, "agent", []string{"web"}, nil)
 
 	adm1 := d.newTree(withSkill, "hello desktop")
-	es1 := d.follow(adm1.Exec, "").toEnd(t)
+	es1 := d.follow(adm1, "").toEnd(t)
 	if end := es1[len(es1)-1]; end.Type != "RUN_FINISHED" || text(es1) != "desktop with skill" {
 		t.Fatalf("with-skill run = %q (%s)", text(es1), types(es1))
 	}
@@ -647,7 +647,7 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 	}
 
 	adm2 := d.newTree(noSkill, "hello unselected")
-	es2 := d.follow(adm2.Exec, "").toEnd(t)
+	es2 := d.follow(adm2, "").toEnd(t)
 	if end := es2[len(es2)-1]; end.Type != "RUN_FINISHED" || text(es2) != "desktop no skill" {
 		t.Fatalf("no-skill run = %q (%s)", text(es2), types(es2))
 	}
@@ -684,7 +684,7 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 		t.Fatal(err)
 	}
 	adm3 := d.newTree(noSkill, "check my preferences")
-	es3 := d.follow(adm3.Exec, "").toEnd(t)
+	es3 := d.follow(adm3, "").toEnd(t)
 	if end := es3[len(es3)-1]; end.Type != "RUN_FINISHED" || text(es3) != "desktop with local memory" {
 		t.Fatalf("local-memory run = %q (%s)", text(es3), types(es3))
 	}
@@ -801,7 +801,7 @@ func TestSkillProgressiveDedupAndCompactionRecovery(t *testing.T) {
 				"agent", nil, trimSkills)
 
 			adm1 := s.newTree(presetFull, "turn 1 activate skills")
-			if es := s.follow(adm1.Exec, "").toEnd(t); text(es) != "turn 1 done" {
+			if es := s.follow(adm1, "").toEnd(t); text(es) != "turn 1 done" {
 				t.Fatalf("turn 1 = %q after %s", text(es), types(es))
 			}
 
@@ -809,7 +809,7 @@ func TestSkillProgressiveDedupAndCompactionRecovery(t *testing.T) {
 			// delete ephemeral before releasing the overflow response so compaction recovery
 			// skips both revoked and deleted.
 			adm2 := s.send(adm1.Branch, presetTrim, "turn 2 overflows")
-			st2 := s.follow(adm2.Exec, "")
+			st2 := s.follow(adm2, "")
 			reached(t, overflowGate)
 			if err := os.RemoveAll(filepath.Join(skillsDir, "ephemeral")); err != nil {
 				t.Fatal(err)

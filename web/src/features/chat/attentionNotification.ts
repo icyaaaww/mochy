@@ -1,5 +1,7 @@
 import { watch } from 'vue'
-import type { ActivityRun, AgUiEvent } from '@/shared/types'
+import type { ActivityRun } from '@/shared/types'
+import type { AguiEvent } from '@/shared/types/agui'
+import { mochyName } from '@/shared/api/sse/mochyProfile'
 import { showSystemNotification } from '@/shared/services/systemNotification'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import type { ToolCallState } from './types'
@@ -77,10 +79,10 @@ const announcedQuestions = new Set<string>()
  */
 export function announceQuestion(
   conversationId: string,
-  event: AgUiEvent,
+  event: AguiEvent,
   handler: Pick<StreamHandler, 'findTC'>
 ) {
-  if (event.type !== 'CUSTOM' || event.name !== 'ask_user_question') return
+  if (event.type !== 'CUSTOM' || mochyName(event) !== 'ask_user_question') return
   const parsed = parseAskUserEvent(event.value)
   const tc = parsed && handler.findTC(parsed.toolCallId)?.tc
   if (!tc || tc.result !== undefined || tc.meta?.askUser?.status !== 'pending') return

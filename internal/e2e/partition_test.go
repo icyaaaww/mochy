@@ -39,32 +39,6 @@ func linkPG(t *testing.T, dsn string) *pgLink {
 // heal lets the link carry connections again.
 func (l *pgLink) heal() { l.proxy.online(l.target) }
 
-// readThrough reads exec's events from the cursor from to the terminal
-// event as the old client does: a stream that ends without one is opened
-// again from the last cursor seen, retrying a refused open.
-func (c *proc) readThrough(t *testing.T, exec, from string, deadline time.Time) []event {
-	t.Helper()
-	var all []event
-	for {
-		var st *stream
-		testkit.Eventually(t, c.name+" to open the stream", bootTimeout, func() bool {
-			var code int
-			st, code = c.tryFollow(exec, from)
-			return code == http.StatusOK
-		})
-		es, done := st.drain(t, deadline)
-		all = append(all, es...)
-		if done {
-			return all
-		}
-		for _, e := range es {
-			if e.ID != "" {
-				from = e.ID
-			}
-		}
-	}
-}
-
 // leaseFlags make a holder's lease short enough for a test to outwait.
 var leaseFlags = []string{"--lease-ttl", "5s"}
 
@@ -83,7 +57,7 @@ func TestPartitionOneInstanceFromPG(t *testing.T) {
 	a := startServer(t, "A", link.dsn, filepath.Join(dir, "a"), leaseFlags...)
 	preset := a.configure(up)
 	adm := a.newTree(preset, "hi")
-	a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
+	a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	reached(t, gate)
 
 	link.proxy.offline()
@@ -91,7 +65,7 @@ func TestPartitionOneInstanceFromPG(t *testing.T) {
 		return strings.Contains(a.logs(), "store: process stopped")
 	})
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), leaseFlags...)
-	after := b.follow(adm.Exec, "").toEnd(t)
+	after := b.follow(adm, "").toEnd(t)
 	if end := after[len(after)-1]; end.Type != "RUN_FINISHED" || text(after) != "fresh reply" {
 		t.Fatalf("B's stream ended with %s, text %q", end.Raw, text(after))
 	}
@@ -107,7 +81,7 @@ func TestPartitionOneInstanceFromPG(t *testing.T) {
 	})
 	up.Enqueue(fakeoai.Text("after the heal"))
 	again := a.send(adm.Branch, preset, "again")
-	if got := text(a.follow(again.Exec, "").toEnd(t)); got != "after the heal" {
+	if got := text(a.follow(again, "").toEnd(t)); got != "after the heal" {
 		t.Fatalf("A's run after the heal said %q", got)
 	}
 	const want = "hi|fresh reply|again|after the heal"
@@ -138,10 +112,10 @@ func TestStopMissedDuringPartitionReachesHolder(t *testing.T) {
 	body := message(preset, "stop me")
 	var adm admission
 	a.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
-	seenA := a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
+	seenA := a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	reached(t, gate)
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
-	sb := b.follow(adm.Exec, "")
+	sb := b.follow(adm, "")
 
 	link.proxy.offline()
 	testkit.Eventually(t, "A to lose its hint listener", bootTimeout, func() bool {
@@ -151,7 +125,7 @@ func TestStopMissedDuringPartitionReachesHolder(t *testing.T) {
 	link.heal()
 
 	deadline := time.Now().Add(bootTimeout)
-	for _, es := range [][]event{a.readThrough(t, adm.Exec, lastCursor(t, seenA), deadline), sb.toEndBy(t, deadline)} {
+	for _, es := range [][]event{a.resume(adm, lastCursor(t, seenA)).toEndBy(t, deadline), sb.toEndBy(t, deadline)} {
 		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
 			t.Fatalf("a stream ended with %s", end.Raw)
 		}
@@ -183,7 +157,7 @@ func TestPGOutageMidRun(t *testing.T) {
 	a := startServer(t, "A", link.dsn, filepath.Join(dir, "a"), flags...)
 	preset := a.configure(up)
 	adm := a.newTree(preset, "hi")
-	seen := a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
+	seen := a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	reached(t, gate)
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
 
@@ -197,7 +171,7 @@ func TestPGOutageMidRun(t *testing.T) {
 	link.heal()
 	gate.Release()
 
-	es := a.readThrough(t, adm.Exec, lastCursor(t, seen), time.Now().Add(bootTimeout))
+	es := a.resume(adm, lastCursor(t, seen)).toEndBy(t, time.Now().Add(bootTimeout))
 	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
 		t.Fatalf("the run ended with %s", end.Raw)
 	}
@@ -224,7 +198,7 @@ func TestPGOutageMidRun(t *testing.T) {
 	a.call(http.MethodPost, "/api/branches/"+adm.Branch+"/messages", body, http.StatusAccepted, &next)
 	reached(t, gate2)
 	b.signal(syscall.SIGCONT)
-	sn := a.follow(next.Exec, "")
+	sn := a.follow(next, "")
 	sn.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	b.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 	got := sn.toEndBy(t, time.Now().Add(testkit.Patience))

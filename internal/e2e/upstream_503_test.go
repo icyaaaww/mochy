@@ -70,7 +70,7 @@ func TestUpstreamKeeps503(t *testing.T) {
 			s := startServerBin(t, bin, "server", eng.dsn(t), filepath.Join(t.TempDir(), "state"))
 			preset, _, _ := s.configureTwo(first, second)
 			adm := s.newTree(preset, "hello")
-			st := s.follow(adm.Exec, "")
+			st := s.follow(adm, "")
 			es := st.toEnd(t)
 
 			var want []string
@@ -130,7 +130,7 @@ func TestUpstreamKeeps503(t *testing.T) {
 
 			first.Enqueue(fakeoai.Text("back"))
 			again := s.send(adm.Branch, preset, "again")
-			if got := text(s.follow(again.Exec, "").toEnd(t)); got != "back" {
+			if got := text(s.follow(again, "").toEnd(t)); got != "back" {
 				t.Fatalf("the next message got %q, want back", got)
 			}
 		})

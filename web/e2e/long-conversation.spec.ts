@@ -40,7 +40,7 @@ const scrollThroughHistory = async (page: Page, leaveBottom: () => Promise<void>
       return route.fulfill({ json: branchMessages('tree-long', 'tree_tree-long', messages) })
     if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
     if (pathname.endsWith('/events'))
-      return route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
+      return route.fulfill({ status: 404, json: { error: 'run not found' } })
     if (pathname === '/api/activity/stream')
       return route.fulfill({
         contentType: 'text/event-stream',
@@ -214,7 +214,7 @@ test('follows a streaming reply at the bottom of a long conversation', async ({ 
     ]
     return route.fulfill({
       contentType: 'text/event-stream',
-      body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n',
+      body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''),
     })
   })
 
@@ -298,10 +298,7 @@ const remountStreamedReply = async (page: Page, leaveBottom: () => Promise<void>
         { type: 'TEXT_MESSAGE_END', messageId: replyId },
         { type: 'RUN_FINISHED', threadId: 'tree_tree-a', runId },
       ]
-      runEvents.set(
-        runId,
-        events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n'
-      )
+      runEvents.set(runId, events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''))
       return route.fulfill({
         status: 202,
         json: {

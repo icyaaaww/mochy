@@ -108,7 +108,7 @@ const installTerminalApiMocks = async (page: Page) => {
       return
     }
     if (pathname === '/api/branches/e2e-terminal/events') {
-      await route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
+      await route.fulfill({ status: 404, json: { error: 'run not found' } })
       return
     }
     if (pathname === '/api/activity/stream') {

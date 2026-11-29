@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { ApiClientError } from '@/shared/api/errors'
-import type { AgUiEvent, NativeMessageRow } from '@/shared/types'
+import type { WireEvent, NativeMessageRow } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 
@@ -26,8 +27,8 @@ const streamSession = vi.mocked(api.streamSessionEvents)
 const cancelRun = vi.mocked(api.cancelRun)
 
 const THREAD = 'session_stop'
-const RUN_STARTED: AgUiEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
-const STOPPED: AgUiEvent = {
+const RUN_STARTED: WireEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
+const STOPPED: WireEvent = {
   type: 'RUN_ERROR',
   code: 'cancelled',
   message: 'cancelled',
@@ -62,12 +63,12 @@ const startRun = async (chat: ReturnType<typeof useChat>) => {
   )
   const sending = chat.sendMessage('long task')
   await vi.waitFor(() => expect(streamChat).toHaveBeenCalled())
-  callbacks.onEvent?.(RUN_STARTED)
-  callbacks.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' })
-  callbacks.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'working' })
+  profile2(callbacks)(RUN_STARTED)
+  profile2(callbacks)({ type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' })
+  profile2(callbacks)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'working' })
   // The server's end of the run: its terminal event, then the stream closes.
   const serverStops = () => {
-    callbacks.onEvent?.(STOPPED)
+    profile2(callbacks)(STOPPED)
     end()
   }
   return { sending, serverStops }
@@ -220,7 +221,7 @@ describe('stopping a run', () => {
     }
     streamSession.mockImplementationOnce(async (_id, cbs, signal) => {
       cbs.onOpen?.()
-      cbs.onEvent?.({ ...RUN_STARTED, resumeCursor: '1.0', liveCursor: '1.0' })
+      profile2(cbs)({ ...RUN_STARTED, resumeCursor: '1.0', liveCursor: '1.0' })
       await new Promise((_, reject) => signal?.addEventListener('abort', () => reject(aborted())))
     })
     delete chat.messages.value[THREAD]

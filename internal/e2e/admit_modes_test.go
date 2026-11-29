@@ -62,7 +62,7 @@ func (a *admitScenario) ran(path, tree string, body map[string]any, answer strin
 	if got.Queued || got.Run == "" || got.Item != "" {
 		a.t.Fatalf("admission %+v, want a run", got)
 	}
-	if end := a.s.follow(got.Exec, "").toEnd(a.t); end[len(end)-1].Type != "RUN_FINISHED" {
+	if end := a.s.follow(got.admission, "").toEnd(a.t); end[len(end)-1].Type != "RUN_FINISHED" {
 		a.t.Fatalf("run ended with %s", end[len(end)-1].Raw)
 	}
 	want := observed{branches: before.branches, calls: before.calls + 1}
@@ -83,7 +83,7 @@ func (a *admitScenario) busySend() {
 	gate := fakeoai.NewGate()
 	a.up.Enqueue(fakeoai.Text("first answer"), held(gate, "hel", "d ", "answer"), fakeoai.Text("queued answer"))
 	tree := a.s.newTree(a.preset, "first")
-	a.s.follow(tree.Exec, "").toEnd(a.t)
+	a.s.follow(tree, "").toEnd(a.t)
 	before := a.observe(tree.Tree)
 	hold := a.s.send(tree.Branch, a.preset, "hold")
 	<-gate.Reached()
@@ -93,7 +93,7 @@ func (a *admitScenario) busySend() {
 		a.t.Fatalf("admission %+v, want a receipt on %s", got, tree.Branch)
 	}
 	gate.Release()
-	a.s.follow(hold.Exec, "").toEnd(a.t)
+	a.s.follow(hold, "").toEnd(a.t)
 	want := "first|first answer|hold|held answer|later|queued answer"
 	eventually(a.t, "the queued message's answer", func() bool {
 		return texts(a.s.history(tree.Branch)) == want
@@ -121,14 +121,14 @@ func (a *admitScenario) continued() {
 	a.s.call(http.MethodPost, "/api/trees", start, http.StatusAccepted, &tree)
 	<-gate.Reached()
 	a.s.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": start["key"]}, http.StatusNoContent, nil)
-	a.s.follow(tree.Exec, "").toEnd(a.t)
+	a.s.follow(tree.admission, "").toEnd(a.t)
 	before := a.observe(tree.Tree)
 	path, body := "/api/branches/"+tree.Branch+"/continue", map[string]any{"key": key()}
 	got := a.same(a.s.race(path, body))
 	if got.Queued || got.Run == "" || got.Run == tree.Run || got.Branch != tree.Branch {
 		a.t.Fatalf("admission %+v, want a new run on %s", got, tree.Branch)
 	}
-	if end := a.s.follow(got.Exec, "").toEnd(a.t); end[len(end)-1].Type != "RUN_FINISHED" {
+	if end := a.s.follow(got.admission, "").toEnd(a.t); end[len(end)-1].Type != "RUN_FINISHED" {
 		a.t.Fatalf("run ended with %s", end[len(end)-1].Raw)
 	}
 	if after, want := a.observe(tree.Tree), (observed{before.branches, before.calls + 1}); after != want {

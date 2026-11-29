@@ -54,7 +54,7 @@ func TestAskAwayClockRestartsAfterGap(t *testing.T) {
 			time.Sleep(time.Until(asked.Add(window + time.Second)))
 			b := startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
 			booted := time.Now()
-			b.follow(adm.Exec, "").until(t, timedOut(t))
+			b.follow(adm, "").until(t, timedOut(t))
 			if took := time.Since(booted); took < window/2 {
 				t.Fatalf("timed out %s after B booted, inside the fresh %s window", took, window)
 			}

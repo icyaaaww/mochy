@@ -5,12 +5,16 @@ import {
 } from '@/shared/api/sse/agUiAdapter'
 
 describe('createAgUiStreamAdapter', () => {
-  it('收到 [DONE] 时只触发一次 onDone', () => {
+  it('一条流只触发一次 onDone；[DONE] 不是 AG-UI 事件，不结束流', () => {
     const onDone = vi.fn()
     const adapter = createAgUiStreamAdapter({ onDone })
+    const finished = JSON.stringify({ type: 'RUN_FINISHED', threadId: 't', runId: 'r' })
 
     adapter.handleMessage({ data: '[DONE]' })
-    adapter.handleMessage({ data: '[DONE]' })
+    expect(onDone).not.toHaveBeenCalled()
+    expect(() => adapter.ensureCompleted()).toThrow(NON_RECOVERABLE_CHAT_STREAM_MESSAGE)
+    adapter.handleMessage({ data: finished })
+    adapter.handleMessage({ data: finished })
 
     expect(onDone).toHaveBeenCalledTimes(1)
   })

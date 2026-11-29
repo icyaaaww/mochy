@@ -40,7 +40,7 @@ func TestModelRequestsGoThroughTheComputer(t *testing.T) {
 
 	start := time.Now().UTC().Add(-time.Minute)
 	adm := s.newTree(agent, "hi")
-	if es := s.follow(adm.Exec, "").toEnd(t); text(es) != "from the computer" || es[len(es)-1].Type != "RUN_FINISHED" {
+	if es := s.follow(adm, "").toEnd(t); text(es) != "from the computer" || es[len(es)-1].Type != "RUN_FINISHED" {
 		t.Fatalf("reply %q after %s", text(es), types(es))
 	}
 	reqs := up.Requests()

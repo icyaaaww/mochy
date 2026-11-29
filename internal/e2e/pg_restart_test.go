@@ -103,7 +103,7 @@ func TestPGRestartMidRun(t *testing.T) {
 	preset := a.configure(up)
 	adm := a.newTree(preset, "hi")
 	content := func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" }
-	seen := a.follow(adm.Exec, "").until(t, content)
+	seen := a.follow(adm, "").until(t, content)
 	reached(t, gate)
 
 	restarted := make(chan error, 1)
@@ -130,7 +130,7 @@ func TestPGRestartMidRun(t *testing.T) {
 	pg.waitReady(t)
 	gate.Release()
 
-	es := a.readThrough(t, adm.Exec, lastCursor(t, seen), time.Now().Add(bootTimeout))
+	es := a.resume(adm, lastCursor(t, seen)).toEndBy(t, time.Now().Add(bootTimeout))
 	end := es[len(es)-1]
 	stream := append(append([]event(nil), seen...), es...)
 	for _, p := range []*proc{a, b} {
@@ -178,7 +178,7 @@ func TestPGRestartMidRun(t *testing.T) {
 	a.call(http.MethodPost, "/api/branches/"+adm.Branch+"/messages", body, http.StatusAccepted, &second)
 	reached(t, gate2)
 	b.signal(syscall.SIGCONT)
-	sn := a.follow(second.Exec, "")
+	sn := a.follow(second, "")
 	sn.until(t, content)
 	b.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
 	got := sn.toEndBy(t, time.Now().Add(testkit.Patience))

@@ -47,7 +47,7 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 		l.up.Enqueue(fakeoai.Text("hi there"))
 		adm := a.newTree(l.preset, "hello")
 		l.tree, l.branches["main"] = adm.Tree, adm.Branch
-		l.seal(a.follow(adm.Exec, ""))
+		l.seal(a.follow(adm, ""))
 		l.idleNow(adm.Branch, "succeeded")
 		h := a.history(adm.Branch)
 		answer = h[len(h)-1].Body.ID
@@ -67,7 +67,7 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 		hold.Hold = gate
 		l.up.Enqueue(hold, fakeoai.Text("saw the interjection"))
 		adm := a.send(l.branches["main"], l.preset, "work on it")
-		st := a.follow(adm.Exec, "")
+		st := a.follow(adm, "")
 		reached(t, gate)
 		b.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/send-now", message(l.preset, "interject"), http.StatusAccepted, nil)
 		gate.Release()
@@ -85,7 +85,7 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 	on(b, "a question asked on A and answered on B", func() {
 		l.up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_ask", Name: "AskUserQuestion", Arguments: askArgs}}}, fakeoai.Text("noted"))
 		adm := a.send(l.branches["main"], l.preset, "ask me")
-		st := a.follow(adm.Exec, "")
+		st := a.follow(adm, "")
 		st.until(t, func(e event) bool { return e.Type == "CUSTOM" && e.Name == "ask_user_question" })
 		eventually(t, "the question pending on B", func() bool { return pendingQuestions(t, b, l.branches["main"]) == 1 })
 		b.call(http.MethodPost, "/api/v1/sessions/"+l.branches["main"]+"/questions/call_ask/answer", answerOf("Postgres", "Auth"), http.StatusOK, nil)
@@ -103,10 +103,10 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 		t.Cleanup(gate.Release)
 		l.up.Enqueue(held(gate, "dead-a", "dead-b", "dead-c"), fakeoai.Text("recovered after the kill"))
 		adm := a.send(l.branches["main"], l.preset, "long one")
-		a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
+		a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 		reached(t, gate)
 		a.kill()
-		es := l.seal(b.follow(adm.Exec, ""))
+		es := l.seal(b.follow(adm, ""))
 		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "recovered after the kill" {
 			t.Fatalf("the run ended with %s, text %q", end.Raw, text(es))
 		}
@@ -131,7 +131,7 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 		l.up.Enqueue(held(gate, "gone-a", "gone-b", "gone-c"))
 		body := message(l.preset, "stop this one")
 		a2.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/messages", body, http.StatusAccepted, &stopped)
-		sa, sb := a2.follow(stopped.Exec, ""), b.follow(stopped.Exec, "")
+		sa, sb := a2.follow(stopped, ""), b.follow(stopped, "")
 		sa.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 		reached(t, gate)
 		b.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
@@ -148,7 +148,7 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 		l.up.Enqueue(fakeoai.Text("continued"))
 		var adm admission
 		a2.call(http.MethodPost, "/api/branches/"+l.branches["main"]+"/continue", map[string]any{"key": key()}, http.StatusAccepted, &adm)
-		es := l.seal(a2.follow(adm.Exec, ""))
+		es := l.seal(a2.follow(adm, ""))
 		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "continued" {
 			t.Fatalf("the continued run ended with %s, text %q", end.Raw, text(es))
 		}
@@ -161,7 +161,7 @@ func TestLongSessionAcrossKillAndPeer(t *testing.T) {
 		b.call(http.MethodPost, "/api/trees/"+l.tree+"/fork", map[string]any{"from": answer, "key": key(),
 			"message": map[string]any{"content": "go fork"}, "agent": map[string]any{"preset_id": l.preset}}, http.StatusAccepted, &f)
 		l.branches["fork"] = f.Branch
-		if es := l.seal(b.follow(f.Exec, "")); text(es) != "fork done" {
+		if es := l.seal(b.follow(f, "")); text(es) != "fork done" {
 			t.Fatalf("the fork said %q", text(es))
 		}
 		l.idleNow(f.Branch, "succeeded")

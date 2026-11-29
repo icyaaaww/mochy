@@ -20,7 +20,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 )
 
-// Keepalive matches execution/sse.Keepalive: some client network paths
+// Keepalive matches run/sse.Keepalive: some client network paths
 // hold the tail of a response until more bytes follow, and the client
 // declares a stream lost after 6s of silence (code:conversation#36).
 const Keepalive = 2 * time.Second

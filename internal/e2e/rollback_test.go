@@ -56,7 +56,7 @@ func TestRollbackCompat(t *testing.T) {
 	old.preAPI = isPreAPI(old)
 	preset := old.configure(up)
 	first := old.newTree(preset, "hi")
-	old.follow(first.Exec, "").toEnd(t)
+	old.follow(first, "").toEnd(t)
 	oldPC := pairComputer(t, old)
 	old.terminate()
 
@@ -64,7 +64,7 @@ func TestRollbackCompat(t *testing.T) {
 	if got := texts(cur.history(first.Branch)); got != "hi|one" {
 		t.Fatalf("this build reads the previous release's history as %q", got)
 	}
-	cur.follow(cur.send(first.Branch, preset, "again").Exec, "").toEnd(t)
+	cur.follow(cur.send(first.Branch, preset, "again"), "").toEnd(t)
 	curPC := pairComputer(t, cur)
 	if got := machineIDs(cur); !slices.Contains(got, oldPC.id) || !slices.Contains(got, curPC.id) {
 		t.Fatalf("this build lists the machines %v, want %s and %s", got, oldPC.id, curPC.id)
@@ -79,12 +79,12 @@ func TestRollbackCompat(t *testing.T) {
 	if got := machineIDs(back); !slices.Contains(got, oldPC.id) || !slices.Contains(got, curPC.id) {
 		t.Fatalf("after the rollback the machines read %v, want %s and %s", got, oldPC.id, curPC.id)
 	}
-	back.follow(back.send(first.Branch, preset, "back").Exec, "").toEnd(t)
+	back.follow(back.send(first.Branch, preset, "back"), "").toEnd(t)
 	if got := texts(back.history(first.Branch)); got != "hi|one|again|two|back|three" {
 		t.Fatalf("after the rollback's turn the history reads %q", got)
 	}
 	tree := back.newTree(preset, "new")
-	back.follow(tree.Exec, "").toEnd(t)
+	back.follow(tree, "").toEnd(t)
 	if got := texts(back.history(tree.Branch)); got != "new|four" {
 		t.Fatalf("a tree started after the rollback reads %q", got)
 	}

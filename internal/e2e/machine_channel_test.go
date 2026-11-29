@@ -108,7 +108,7 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 	setKey([]byte("broken"))
 	upServer.Enqueue(fakeoai.Text("marked"))
 	mark := s.newTree(preset, "mark")
-	if es := s.follow(mark.Exec, "").toEnd(t); text(es) != "marked" {
+	if es := s.follow(mark, "").toEnd(t); text(es) != "marked" {
 		t.Fatalf("the run that marks the channel = %q", text(es))
 	}
 	setKey(original)
@@ -143,7 +143,7 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 	// The computer leaves for good within this run: the call's retries
 	// find no path and it moves to the server's channel by itself.
 	pc.proxy.offline()
-	es := s.follow(adm.Exec, "").toEndBy(t, time.Now().Add(2*time.Minute))
+	es := s.follow(adm, "").toEndBy(t, time.Now().Add(2*time.Minute))
 	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "server reply" {
 		t.Fatalf("the run ended with %s, text %q", end.Raw, text(es))
 	}
@@ -164,7 +164,7 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 	s.call(http.MethodPut, "/api/routing-policy", map[string]any{"sticky_ttl_sec": 300}, http.StatusOK, nil)
 	upServer.Enqueue(fakeoai.Text("sticky server"))
 	sticky := s.send(mark.Branch, preset, "sticky")
-	stickyGot := s.follow(sticky.Exec, "").toEndBy(t, time.Now().Add(2*time.Minute))
+	stickyGot := s.follow(sticky, "").toEndBy(t, time.Now().Add(2*time.Minute))
 	if end := stickyGot[len(stickyGot)-1]; end.Type != "RUN_FINISHED" || text(stickyGot) != "sticky server" {
 		t.Fatalf("the sticky run ended with %s, text %q", end.Raw, text(stickyGot))
 	}
@@ -180,7 +180,7 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 	s.call(http.MethodPut, "/api/routing-policy", map[string]any{"sticky_ttl_sec": 0}, http.StatusOK, nil)
 	upHome.Enqueue(fakeoai.Text("machine again"))
 	again := s.send(mark.Branch, preset, "again")
-	got := s.follow(again.Exec, "").toEndBy(t, time.Now().Add(2*time.Minute))
+	got := s.follow(again, "").toEndBy(t, time.Now().Add(2*time.Minute))
 	if end := got[len(got)-1]; end.Type != "RUN_FINISHED" || text(got) != "machine again" {
 		t.Fatalf("the next run ended with %s, text %q", end.Raw, text(got))
 	}

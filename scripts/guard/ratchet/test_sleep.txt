@@ -18,7 +18,6 @@ internal/execenv/docker/wait_test.go 2
 internal/execution/data/batch_cut_test.go 4
 internal/execution/data/batch_retry_test.go 1
 internal/execution/data/degraded_test.go 2
-internal/execution/sse/keepalive_test.go 3
 internal/host/compat/activity/events_test.go 2
 internal/host/compat/prefs/stream_test.go 1
 internal/host/compat/stream/writer_test.go 8

@@ -9,6 +9,7 @@
 - `TOOL_CALL_END` 只表示参数流完，执行完看 `TOOL_CALL_RESULT`。
 - 工具失败是 `TOOL_CALL_RESULT` 带 `{"error":"..."}` 结果，不是 `error` 状态；被停止打断的调用没有结果。
 - 直播的 `CUSTOM tool_result_metadata` 和历史里工具结果消息的 `extra._display` 子键相同，前端两边用同一套解析。
+- profile 3 把资料和结果合成一帧时，`TOOL_CALL_RESULT` 的 `metadata["mochy.display"]` 与历史的 `display` 同形，图片是内容里的 image 分片；三处来源共用 `displayMeta` 一个解析函数（`src/features/chat/mappers/displayMetadata.ts`）。
 - `CUSTOM tool_progress` 只在直播里有；`round` 是子 Agent 正在跑的第几轮。
 - 命令类工具（`exec_command`、`write_stdin`、会话的 `TaskStop`）结果的头几行格式是契约，前端逐字匹配。
 - `Grep` 的结果是文本，三种模式各有固定的头尾句子（`internal/tools/domain/grep_text.go` 的 `GrepText`），创建了沙箱的那次结尾再加一行说明（`envnote.go` 的 `CreatedNote`），前端逐字匹配。

@@ -38,7 +38,7 @@ func newHandler(ready bool, routes http.Handler) http.Handler {
 	rest := http.NewServeMux()
 	rest.Handle("GET /x/", text("x"))
 	stream := http.NewServeMux()
-	stream.Handle("GET /executions/{id}/events", text("sse"))
+	stream.Handle("GET /branches/{id}/events", text("sse"))
 	return New(Config{
 		Ready: func() app.Readiness { return app.Readiness{Ready: ready, State: "serving"} },
 		Caps: func() domain.Capabilities {
@@ -67,8 +67,8 @@ func TestRoutes(t *testing.T) {
 		{"api health without compat", "GET", "/api/health", true, nil, 200, "", ""},
 		{"api capabilities public", "GET", "/api/capabilities", true, nil, 200, "", ""},
 		{"rest mount", "GET", "/api/x/1", true, nil, 200, "x", "rest"},
-		{"stream mount", "GET", "/api/executions/e1/events", true, nil, 200, "sse", "stream"},
-		{"stream method mismatch uses rest", "POST", "/api/executions/e1/events", true, nil, 405, "", "rest"},
+		{"stream mount", "GET", "/api/branches/b1/events", true, nil, 200, "sse", "stream"},
+		{"stream method mismatch uses rest", "POST", "/api/branches/b1/events", true, nil, 405, "", "rest"},
 		{"bare native path not found", "GET", "/x/1", true, nil, 404, "", ""},
 		{"no ticket route", "POST", "/auth/ticket", true, nil, 404, "", ""},
 		{"auth routes not bare", "GET", "/auth/login", true, text("auth"), 404, "", ""},

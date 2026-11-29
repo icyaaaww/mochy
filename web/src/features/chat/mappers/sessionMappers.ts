@@ -1,24 +1,10 @@
 import { shouldShowTimeSeparator } from '../utils/conversationLabels'
 import { spanFields, joinedSpan } from '../utils/contentTiming'
-import {
-  displayRecord,
-  imageSrc,
-  parseAskUserMeta,
-  parseBackgroundTaskMeta,
-  parseSystemReminder,
-} from './displayMetadata'
+import { displayMeta, displayRecord, imageSrc, parseSystemReminder } from './displayMetadata'
 import { nodeView } from './nodeView'
 import { responderAvatars } from '@/features/chat/utils/responders'
 import { previewMessage } from '@/features/chat/utils/conversationPreview'
-import type {
-  Conversation,
-  ImageAttachment,
-  Message,
-  SubagentMeta,
-  ToolCallState,
-  ToolOutputMeta,
-  WebFetchMeta,
-} from '@/features/chat/types'
+import type { Conversation, ImageAttachment, Message, ToolCallState } from '@/features/chat/types'
 import { parseTokenUsage } from '../usage'
 import type {
   BranchActivity,
@@ -243,21 +229,8 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
             .map(imageSrc)
             .filter(Boolean)
           if (images.length > 0) tc.images = images
-          const webFetch = displayRecord(display?.web_fetch) as WebFetchMeta | undefined
-          const toolOutput = displayRecord(display?.tool_output) as ToolOutputMeta | undefined
-          const backgroundTask = parseBackgroundTaskMeta(display?.background_task)
-          const askUser = parseAskUserMeta(display?.ask_user_question)
-          const subagent = displayRecord(display?.subagent) as SubagentMeta | undefined
-          if (webFetch || toolOutput || backgroundTask || askUser || subagent) {
-            tc.meta = {
-              ...tc.meta,
-              ...(webFetch ? { webFetch } : {}),
-              ...(toolOutput ? { toolOutput } : {}),
-              ...(backgroundTask ? { backgroundTask } : {}),
-              ...(askUser ? { askUser } : {}),
-              ...(subagent ? { subagent } : {}),
-            }
-          }
+          const meta = displayMeta(display)
+          if (meta) tc.meta = { ...tc.meta, ...meta }
         }
       }
       continue

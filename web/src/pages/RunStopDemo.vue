@@ -5,13 +5,13 @@ import { Moon, Play, Sun } from '@/shared/icons'
 import ChatCard from '@/components/chat/ChatCard.vue'
 import { nativeTransport, setTransport } from '@/shared/api/transport'
 import {
-  createAgUiStreamHandler,
-  type StreamHandler,
-} from '@/features/chat/composables/agUiStreamHandler'
+  createWireStreamHandler,
+  type WireStreamHandler,
+} from '@/features/chat/composables/wireStreamHandler'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { Message } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
-import type { AgUiEvent } from '@/shared/types'
+import type { WireEvent } from '@/shared/types'
 
 // Real ChatCard and AG-UI stream handler. Each scenario replays one event
 // sequence twice and ends it the way the stop used to end (left) and now ends
@@ -20,28 +20,28 @@ const store = useChatStore()
 const preferences = usePreferenceStore()
 
 type Side = 'before' | 'after'
-type Ending = (handler: StreamHandler, list: Message[]) => void
+type Ending = (handler: WireStreamHandler, list: Message[]) => void
 interface Scenario {
   id: string
   title: string
   when: string
-  events: AgUiEvent[]
+  events: WireEvent[]
   end: Record<Side, Ending>
 }
 
-const text = (delta: string): AgUiEvent[] => [
+const text = (delta: string): WireEvent[] => [
   { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' },
   ...delta
     .split(/(?<=，|。)/)
-    .map((d): AgUiEvent => ({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: d })),
+    .map((d): WireEvent => ({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: d })),
 ]
-const bash = (cmd: string): AgUiEvent[] => [
+const bash = (cmd: string): WireEvent[] => [
   { type: 'TOOL_CALL_START', toolCallId: 'tc1', toolCallName: 'exec_command' },
   { type: 'TOOL_CALL_ARGS', toolCallId: 'tc1', delta: JSON.stringify({ cmd }) },
   { type: 'TOOL_CALL_END', toolCallId: 'tc1' },
 ]
-const cancelled: AgUiEvent = { type: 'RUN_ERROR', code: 'cancelled', message: 'run was cancelled' }
-const canceledResult: AgUiEvent = {
+const cancelled: WireEvent = { type: 'RUN_ERROR', code: 'cancelled', message: 'run was cancelled' }
+const canceledResult: WireEvent = {
   type: 'TOOL_CALL_RESULT',
   toolCallId: 'tc1',
   content: '{"error":"context canceled"}',
@@ -165,7 +165,7 @@ const play = async (s: Scenario, side: Side) => {
   ]
   store.activities[id] = { version: 1, running: true, has_unread: false, unread_runs: [] }
   panel.streaming = true
-  const handler = createAgUiStreamHandler({
+  const handler = createWireStreamHandler({
     getConversationId: () => id,
     messagesMap: computed(() => store.messages),
     initialAssistantMsgId: `${id}-a`,

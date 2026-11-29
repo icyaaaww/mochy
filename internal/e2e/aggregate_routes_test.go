@@ -107,7 +107,7 @@ func TestAggregateRoutesThroughUserAndSourceOrder(t *testing.T) {
 				s.call(http.MethodPut, "/api/v1/preferences", map[string]bool{"manual_channel_switch": true}, http.StatusOK, nil)
 			}
 			adm := newAggregateRun(s)
-			events := s.follow(adm.Exec, "").toEnd(t)
+			events := s.follow(adm, "").toEnd(t)
 			checkSourceRequests(t, up, tc.want)
 			if got := modelNotices(t, events); !slices.Equal(got, tc.notices) {
 				t.Fatalf("public notices %v, want %v", got, tc.notices)
@@ -138,7 +138,7 @@ func TestAggregateSourceResponseTimeout(t *testing.T) {
 			up := fakeoai.New(t, fakeoai.Reply{Hold: gate, HoldBefore: tc.hold, Content: []string{"partial", "tail"}}, fakeoai.Text("recovered"))
 			s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", aggregateRouteConfig(t, up, 100, tc.policy))
 			adm := newAggregateRun(s)
-			events := s.follow(adm.Exec, "").toEnd(t)
+			events := s.follow(adm, "").toEnd(t)
 			checkSourceRequests(t, up, []string{"private-a", "private-b"})
 			h := s.history(adm.Branch)
 			if events[len(events)-1].Type != "RUN_FINISHED" || len(modelNotices(t, events)) != 0 || len(h) == 0 || h[len(h)-1].text() != "recovered" {
@@ -164,7 +164,7 @@ func TestStopActiveAggregateSource(t *testing.T) {
 			var adm admission
 			from := time.Now().UTC().Add(-time.Minute)
 			s.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
-			st := s.follow(adm.Exec, "")
+			st := s.follow(adm, "")
 			if phase == "stream" {
 				st.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 			} else if rows := s.waitUsage(adm.Tree, from, 1); rows[0].Status != "failed" {
@@ -228,7 +228,7 @@ func TestPublishedModelsChooseTheirOwnSourceProtocol(t *testing.T) {
 		var agent struct{ ID string }
 		s.call(http.MethodPost, "/api/agents", map[string]any{"id": strings.ToLower(name), "spec": map[string]any{"name": name, "mode": "chat", "model": catalog[at].ID}}, http.StatusCreated, &agent)
 		adm := s.newTree(agent.ID, "hello")
-		events := s.follow(adm.Exec, "").toEnd(t)
+		events := s.follow(adm, "").toEnd(t)
 		if got := text(events); got != strings.ToLower(name) || calls.Load() != int32(i) || len(modelNotices(t, events)) != 0 {
 			t.Fatalf("model %s: answer %q, messages calls %d, events %s", name, got, calls.Load(), types(events))
 		}
@@ -249,7 +249,7 @@ func TestTargetedPublicSwitchDuringSourceBackoff(t *testing.T) {
 		t.Fatalf("first attempt %+v", rows)
 	}
 	s.call(http.MethodPost, "/api/v1/sessions/"+adm.Branch+"/switch-channel", map[string]string{"from_provider_id": "managed:public", "provider_id": "personal"}, http.StatusOK, nil)
-	events := s.follow(adm.Exec, "").toEndBy(t, time.Now().Add(15*time.Second))
+	events := s.follow(adm, "").toEndBy(t, time.Now().Add(15*time.Second))
 	checkSourceRequests(t, up, []string{"private-a", "personal"})
 	if text(events) != "selected" || !slices.Equal(modelNotices(t, events), []string{"fallback:public>personal:skipped"}) {
 		t.Fatalf("answer %q, notices %v", text(events), modelNotices(t, events))

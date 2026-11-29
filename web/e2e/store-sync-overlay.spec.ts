@@ -31,7 +31,7 @@ async function holdCatalogSync(page: Page) {
     }
     if (pathname.endsWith('/tasks')) return route.fulfill({ json: { tasks: [] } })
     if (pathname === '/api/branches/tree-e2e-sync/events') {
-      await route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
+      await route.fulfill({ status: 404, json: { error: 'run not found' } })
       return
     }
     if (pathname === '/api/activity/stream') {

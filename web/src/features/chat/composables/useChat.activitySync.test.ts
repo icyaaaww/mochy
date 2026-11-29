@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { effectScope, ref } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -117,7 +118,7 @@ describe('catching up after a run on a sibling branch', () => {
     await chat.selectConversation('session_2')
     const sending = chat.sendMessage('edited')
     await vi.waitFor(() => expect(streamChat).toHaveBeenCalled())
-    callbacks.onEvent?.({
+    profile2(callbacks)({
       type: 'RUN_STARTED',
       threadId: 'tree_edit',
       sessionId: 'session_2',
@@ -132,7 +133,7 @@ describe('catching up after a run on a sibling branch', () => {
     )
     runEnded('session_2', 2)
     await flushPromises()
-    callbacks.onEvent?.({ type: 'RUN_FINISHED', threadId: 'tree_edit', runId: 'run_session_2' })
+    profile2(callbacks)({ type: 'RUN_FINISHED', threadId: 'tree_edit', runId: 'run_session_2' })
     await flushPromises()
     expect(releaseCatchUp).toBeDefined()
     endStream()

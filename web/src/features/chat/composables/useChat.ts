@@ -57,7 +57,8 @@ import {
 import { debounce } from '@/shared/lib/debounce'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
 import { lastTextPreview, previewMessage } from '@/features/chat/utils/conversationPreview'
-import type { ActivityRun, AgUiEvent, RunAgentInput } from '@/shared/types'
+import type { ActivityRun, AguiEvent, TurnInput } from '@/shared/types'
+import { mochyName, runInfo } from '@/shared/api/sse/mochyProfile'
 import { attachRunStop } from '@/features/chat/utils/runStop'
 import {
   createAgUiStreamHandler,
@@ -68,6 +69,7 @@ import {
   cursorSignature,
   hasCursorGap,
   hasLiveBacklog,
+  hasRoundGap,
   nextResumeFrom,
   recordStreamCursor,
   resetStreamCursor,
@@ -130,7 +132,7 @@ export function useChat() {
   // A run carries machineId only when the mount chip changed since the last
   // load/send, or for a new conversation, its owner's default; omitted means
   // "keep the conversation's current mount".
-  const withMachineMount = (id: string, isNew = false): Pick<RunAgentInput, 'machineId'> => {
+  const withMachineMount = (id: string, isNew = false): Pick<TurnInput, 'machineId'> => {
     const machineId = machineMountHooks()?.pendingMount(id, isNew)
     return machineId === undefined ? {} : { machineId }
   }
@@ -456,15 +458,14 @@ export function useChat() {
     let bound = false
     let boundRunId: string | undefined
     let dbHoldsEarlierRounds = false
-    const applyEvent = (event: AgUiEvent, id?: string) => {
+    const applyEvent = (event: AguiEvent, id?: string) => {
       onApply?.()
       if (event.type === 'RUN_STARTED') {
         bound = true
         boundRunId ??= event.runId
         const requestId = getRequestId()
-        if (requestId !== null && event.startedAt) {
-          chatStore.setRunStartedAt(requestId, Date.parse(event.startedAt))
-        }
+        const startedAt = Date.parse(runInfo(event).startedAt ?? '')
+        if (requestId !== null) chatStore.setRunStartedAt(requestId, startedAt)
         if (requestId !== null && boundRunId) chatStore.bindRunId(requestId, boundRunId)
       }
       handler.handleEvent(event)
@@ -519,7 +520,7 @@ export function useChat() {
             onEvent: (event, id) => {
               // Abort cannot retract events already parsed from the same read.
               if (attempt.signal.aborted) return
-              if (event.type === 'CUSTOM' && event.name === 'replay_end') {
+              if (event.type === 'CUSTOM' && mochyName(event) === 'replay_end') {
                 releaseReplay()
                 return
               }
@@ -529,18 +530,14 @@ export function useChat() {
                   attempt.abort()
                   return
                 }
-                const roundGap =
-                  from === 'round' &&
-                  !!event.roundAfter &&
-                  !messages.value[getConversationId()]?.some(
-                    (m) => (m.sourceMessageId ?? m.id) === event.roundAfter
-                  )
-                if (roundGap || hasCursorGap(bound, from, event)) {
+                const run = runInfo(event)
+                const held = messages.value[getConversationId()]
+                if (hasRoundGap(from, run, held) || hasCursorGap(bound, from, run)) {
                   gap = true
                   attempt.abort()
                   return
                 }
-                if (!hasLiveBacklog(event)) releaseReplay()
+                if (!hasLiveBacklog(run)) releaseReplay()
                 if (bound) return
               }
               applyEvent(event, id)
@@ -975,7 +972,7 @@ export function useChat() {
     target: RunTarget
     aiMessageId?: string
     anchorUserMsgId?: string // 本轮发送的 user 消息，首个 SSE 事件到达时翻为 'sent'
-    runInput: RunAgentInput
+    runInput: TurnInput
     model?: string
     agent?: string
     titleSeed?: string // 仅当会话标题仍是 'New Chat' 时用于生成标题
@@ -985,7 +982,7 @@ export function useChat() {
     // runInput fields still being read; the request goes out with them merged in. The
     // send already runs meanwhile, so a stop ends the wait; nothing reached the server
     // yet, so there is no admission to cancel.
-    lateInput?: Promise<Pick<RunAgentInput, 'machineId'>>
+    lateInput?: Promise<Pick<TurnInput, 'machineId'>>
     // Runs when aborted before streamChatMessage dispatches (e.g. stopped during lateInput).
     onPreDispatchAbort?: () => void
   }) => {
@@ -1537,7 +1534,7 @@ export function useChat() {
       status: 'sending',
       model,
     }
-    const runInput = (fields: Partial<RunAgentInput>): RunAgentInput => ({
+    const runInput = (fields: Partial<TurnInput>): TurnInput => ({
       ...fields,
       runId: newRunId(),
       messages: [{ id: newMessage.id, role: 'user', content: runInputContent }],

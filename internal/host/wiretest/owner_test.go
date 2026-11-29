@@ -122,7 +122,7 @@ func TestOwnerBoundaryAcrossRoutes(t *testing.T) {
 			{"PUT", "/api/v1/sessions/" + branch + "/machine", `{"machine_id":"` + machine + `"}`, 403},
 
 			{"POST", "/api/executions/" + exec + "/cancel", "", 404},
-			{"GET", "/api/executions/" + exec + "/events", "", 404},
+			{"GET", "/api/branches/" + branch + "/events", "", 404},
 			{"PATCH", "/api/v1/machines/" + machine, `{"name":"changed"}`, 404},
 			{"DELETE", "/api/v1/machines/" + machine, "", 404},
 			{"GET", "/api/v1/containers/" + machine, "", 404},

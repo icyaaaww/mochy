@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
-import type { AgUiEvent, NativeMessageRow } from '@/shared/types'
+import type { WireEvent, NativeMessageRow } from '@/shared/types'
 import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({
@@ -117,12 +118,12 @@ describe('上下文压缩：实时', () => {
     localStorage.clear()
   })
 
-  const STARTED: AgUiEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
-  const step = (type: 'STEP_STARTED' | 'STEP_FINISHED'): AgUiEvent => ({
+  const STARTED: WireEvent = { type: 'RUN_STARTED', threadId: THREAD, runId: 'run_1' }
+  const step = (type: 'STEP_STARTED' | 'STEP_FINISHED'): WireEvent => ({
     type,
     stepName: 'context_compaction',
   })
-  const marker = (uid: string): AgUiEvent => ({
+  const marker = (uid: string): WireEvent => ({
     type: 'ACTIVITY_SNAPSHOT',
     messageId: 'context_compaction',
     activityType: 'context_compaction',
@@ -136,20 +137,20 @@ describe('上下文压缩：实时', () => {
     let divided: string[] = []
     streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
       const phase = () => phases.push(useChatStore().runTiming(THREAD)?.phase)
-      cbs.onEvent?.(STARTED)
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'msg_keep', role: 'assistant' })
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_keep', delta: '先读日志' })
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_END', messageId: 'msg_keep' })
+      profile2(cbs)(STARTED)
+      profile2(cbs)({ type: 'TEXT_MESSAGE_START', messageId: 'msg_keep', role: 'assistant' })
+      profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_keep', delta: '先读日志' })
+      profile2(cbs)({ type: 'TEXT_MESSAGE_END', messageId: 'msg_keep' })
       phase()
-      cbs.onEvent?.(step('STEP_STARTED'))
+      profile2(cbs)(step('STEP_STARTED'))
       phase()
-      cbs.onEvent?.(marker('msg_keep'))
-      cbs.onEvent?.(step('STEP_FINISHED'))
+      profile2(cbs)(marker('msg_keep'))
+      profile2(cbs)(step('STEP_FINISHED'))
       phase()
       divided = dividers(chat)
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'msg_next', role: 'assistant' })
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: '继续' })
-      cbs.onEvent?.({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
+      profile2(cbs)({ type: 'TEXT_MESSAGE_START', messageId: 'msg_next', role: 'assistant' })
+      profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg_next', delta: '继续' })
+      profile2(cbs)({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
       cbs.onDone?.()
     })
     await chat.sendMessage('q')
@@ -161,9 +162,9 @@ describe('上下文压缩：实时', () => {
   it('压缩失败（只有开始和结束）不留分隔线；运行中断时运行随之结束（压缩态只在运行中显示）', async () => {
     const chat = setup()
     streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
-      cbs.onEvent?.(STARTED)
-      cbs.onEvent?.(step('STEP_STARTED'))
-      cbs.onEvent?.({ type: 'RUN_ERROR', message: 'compact context: summary is empty' })
+      profile2(cbs)(STARTED)
+      profile2(cbs)(step('STEP_STARTED'))
+      profile2(cbs)({ type: 'RUN_ERROR', message: 'compact context: summary is empty' })
       cbs.onDone?.()
     })
     await chat.sendMessage('q')
@@ -175,10 +176,10 @@ describe('上下文压缩：实时', () => {
     const chat = setup()
     let phase: string | undefined = 'unset'
     streamChat.mockImplementationOnce(async (_req, cbs: StreamChatCallbacks) => {
-      cbs.onEvent?.(STARTED)
-      cbs.onEvent?.({ type: 'STEP_STARTED', stepName: 'planning' })
+      profile2(cbs)(STARTED)
+      profile2(cbs)({ type: 'STEP_STARTED', stepName: 'planning' })
       phase = useChatStore().runTiming(THREAD)?.phase
-      cbs.onEvent?.({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
+      profile2(cbs)({ type: 'RUN_FINISHED', threadId: THREAD, runId: 'run_1' })
       cbs.onDone?.()
     })
     await chat.sendMessage('q')

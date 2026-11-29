@@ -52,6 +52,12 @@ type encoder struct {
 	reasoning string
 	text      bool
 	calls     []string
+
+	// p3 streams track what is open (see opens); restated is set once the
+	// first shown event has restated it.
+	p3       bool
+	opened   opens
+	restated bool
 }
 
 func (h *handler) streamRun(
@@ -66,6 +72,7 @@ func (h *handler) streamRun(
 	e := &encoder{
 		write: out.event,
 		prog:  newProgress(ctx, h.exec, p, execID, out.event, h.log),
+		p3:    out.profile == profile3,
 	}
 	defer e.prog.stop()
 	if h.files != nil {
@@ -112,7 +119,7 @@ func (h *handler) streamRun(
 			if err := e.closeAll(); err != nil {
 				return err
 			}
-			return out.event(id, Terminal(c.Outcome, meta.Thread, meta.Run))
+			return out.terminal(id, c.Outcome, meta.Thread, meta.Run)
 		}
 		if err := e.chunk(c, id); errors.Is(err, errUndecodable) {
 			return e.undecodable(out, err)
@@ -242,6 +249,9 @@ func (e *encoder) custom(ev runevent.Event, id string) error {
 			return fmt.Errorf("%w: round reset: %w", errUndecodable, err)
 		}
 		if reset.Preserved {
+			if err := e.closeOpen(); err != nil {
+				return err
+			}
 			err := e.customOut(id, RoundDiscardName, reset)
 			e.reset()
 			return err
@@ -330,6 +340,9 @@ func (e *encoder) restart(id string) error {
 }
 
 func (e *encoder) discard(id string) error {
+	if err := e.closeOpen(); err != nil {
+		return err
+	}
 	err := e.customOut(id, RoundDiscardName, map[string]string{"message_id": e.msg})
 	e.reset()
 	return err
@@ -348,10 +361,17 @@ func (e *encoder) flush(goesOn bool) error {
 	if !goesOn {
 		h.id = ""
 	}
-	return e.write(h.id, h.ev)
+	return e.out(h.id, h.ev)
 }
 
+// closeAll closes what is open before the stream ends. Profile 3 closes
+// everything its stream opened (see opens); profile 2 closes, in its fixed
+// order, what the encoder follows.
 func (e *encoder) closeAll() error {
+	if e.p3 {
+		e.reset()
+		return e.closeOpen()
+	}
 	var evs []runevent.Event
 	if e.reasoning != "" {
 		evs = append(evs, runevent.NewReasoningMessageEnd(e.reasoning), runevent.NewReasoningEnd(e.msg))
@@ -390,9 +410,35 @@ func (e *encoder) customOut(id, name string, v any) error {
 	return e.out(id, ev)
 }
 
-func (e *encoder) out(id string, ev any) error {
+// out writes ev unless the stream still replays silently. A profile 3
+// stream restates what is open before its first shown event.
+func (e *encoder) out(id string, ev runevent.Event) error {
+	if e.p3 && !e.silent && !e.restated {
+		e.restated = true
+		for _, s := range e.opened {
+			if err := e.write("", s); err != nil {
+				return err
+			}
+		}
+	}
+	if e.p3 {
+		e.opened.observe(ev)
+	}
 	if e.silent {
 		return nil
 	}
 	return e.write(id, ev)
+}
+
+// closeOpen closes, in a profile 3 stream, what is still open.
+func (e *encoder) closeOpen() error {
+	if !e.p3 {
+		return nil
+	}
+	for _, end := range e.opened.ends() {
+		if err := e.out("", end); err != nil {
+			return err
+		}
+	}
+	return nil
 }

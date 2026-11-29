@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { effectScope, nextTick, ref } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -7,7 +8,7 @@ import { useConversationSync } from '@/features/chat/composables/useConversation
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { ApiClientError } from '@/shared/api/errors'
-import type { AgUiEvent, NativeMessageRow, RunAgentInput } from '@/shared/types'
+import type { WireEvent, NativeMessageRow, TurnInput } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
 import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
 
@@ -29,7 +30,7 @@ const histRow = (
   })
 
 interface PendingStream {
-  request: RunAgentInput
+  request: TurnInput
   callbacks: StreamChatCallbacks
   signal?: AbortSignal
   resolve: () => void
@@ -71,7 +72,7 @@ const createAbortError = (): ApiClientError =>
 vi.mock('@/features/chat/api/chatApi', () => {
   return {
     streamChatMessage: vi.fn(
-      (request: RunAgentInput, callbacks: StreamChatCallbacks, signal?: AbortSignal) =>
+      (request: TurnInput, callbacks: StreamChatCallbacks, signal?: AbortSignal) =>
         new Promise<void>((resolve, reject) => {
           let settled = false
           const safeResolve = () => {
@@ -146,9 +147,8 @@ const treeActivity = (
   })),
 })
 
-const emitEvent = (stream: PendingStream, event: AgUiEvent): void => {
-  stream.callbacks.onEvent?.(event)
-}
+const emitEvent = (stream: PendingStream, event: WireEvent): void =>
+  profile2(stream.callbacks)(event)
 
 const getPendingStream = (index: number): PendingStream => {
   const stream = pendingStreams[index]
@@ -593,8 +593,8 @@ describe('useChat', () => {
 
     // 流在跑到一半时以「可重试」网络错误中断（runClosed 仍为 false → 走重连分支）
     vi.mocked(streamChatMessage).mockImplementationOnce(async (_req, cbs) => {
-      cbs.onEvent?.({ type: 'RUN_STARTED', threadId: 'session_netfail', runId: 'run-netfail' })
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '部分' })
+      profile2(cbs)({ type: 'RUN_STARTED', threadId: 'session_netfail', runId: 'run-netfail' })
+      profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '部分' })
       cbs.onError?.('net down')
       throw new ApiClientError({ kind: 'network', message: 'net down', retryable: true })
     })
@@ -1222,11 +1222,11 @@ describe('useChat', () => {
     chat.messages.value.session_cut = []
     chat.activeConversationId.value = 'session_cut'
     vi.mocked(streamChatMessage).mockImplementationOnce(async (_request, callbacks) => {
-      callbacks.onEvent?.({ type: 'RUN_STARTED', threadId: 'session_cut', runId: 'run-cut' })
-      callbacks.onEvent?.({ type: 'REASONING_START', messageId: 'm1' })
-      callbacks.onEvent?.({ type: 'REASONING_MESSAGE_START', messageId: 'r1', role: 'reasoning' })
-      callbacks.onEvent?.({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'r1', delta: '想一下' })
-      callbacks.onEvent?.({
+      profile2(callbacks)({ type: 'RUN_STARTED', threadId: 'session_cut', runId: 'run-cut' })
+      profile2(callbacks)({ type: 'REASONING_START', messageId: 'm1' })
+      profile2(callbacks)({ type: 'REASONING_MESSAGE_START', messageId: 'r1', role: 'reasoning' })
+      profile2(callbacks)({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'r1', delta: '想一下' })
+      profile2(callbacks)({
         type: 'TOOL_CALL_START',
         toolCallId: 'tc-ask',
         toolCallName: 'AskUserQuestion',
@@ -1573,11 +1573,11 @@ describe('useChat', () => {
     let streamedDuringRun: string | undefined
     vi.mocked(streamSessionEvents).mockImplementationOnce(async (_id, cbs) => {
       cbs.onOpen?.()
-      cbs.onEvent?.({ type: 'RUN_STARTED', threadId: remoteId, runId: 'run-active-1' })
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_START', messageId: 'msg-new', role: 'assistant' })
-      cbs.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg-new', delta: '这是新的回复' })
+      profile2(cbs)({ type: 'RUN_STARTED', threadId: remoteId, runId: 'run-active-1' })
+      profile2(cbs)({ type: 'TEXT_MESSAGE_START', messageId: 'msg-new', role: 'assistant' })
+      profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg-new', delta: '这是新的回复' })
       streamedDuringRun = messages.value[remoteId]?.find((m) => m.role === 'assistant')?.content
-      cbs.onEvent?.({ type: 'RUN_FINISHED', threadId: remoteId, runId: 'run-active-1' })
+      profile2(cbs)({ type: 'RUN_FINISHED', threadId: remoteId, runId: 'run-active-1' })
       cbs.onDone?.()
     })
 

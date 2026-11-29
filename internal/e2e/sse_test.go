@@ -6,75 +6,166 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
 
-// event is one SSE frame carrying an AG-UI event. e2e sees the wire only,
-// so it decodes the fields it checks itself instead of importing runevent.
+// event is one SSE frame of the native stream (GET
+// /api/branches/{id}/events in profile 3, AG-UI 1.0), as the web client
+// reads it. e2e sees the wire only, so it decodes the fields it checks
+// itself; the server's CUSTOM events lose their mochy. prefix.
 type event struct {
-	ID    string // "gen.offset"; empty on frames that do not move the cursor
-	Type  string `json:"type"`
-	Name  string `json:"name"`
-	Delta string `json:"delta"`
-	Code  string `json:"code"`
-	Value json.RawMessage
-	Raw   string
+	ID         string                     // "gen.offset"; empty on frames that do not move the cursor
+	Type       string                     `json:"type"`
+	Name       string                     `json:"name"`
+	Delta      string                     `json:"delta"`
+	Code       string                     `json:"code"`
+	MessageID  string                     `json:"messageId"`
+	ToolCallID string                     `json:"toolCallId"`
+	ParentID   string                     `json:"parentMessageId"`
+	Value      json.RawMessage            `json:"value"`
+	Metadata   map[string]json.RawMessage `json:"metadata"`
+	Raw        string
 }
 
-// roundReset reports whether e is round_reset and from which round.
-func (e event) roundReset() (int, bool) {
-	if e.Type != "CUSTOM" || e.Name != "round_reset" {
-		return 0, false
+// discard reports whether e withdraws a round, and the message whose
+// round it is.
+func (e event) discard() (string, bool) {
+	if e.Type != "CUSTOM" || e.Name != "round_discard" {
+		return "", false
 	}
 	var v struct {
-		Round int `json:"round"`
+		MessageID string `json:"message_id"`
 	}
 	_ = json.Unmarshal(e.Value, &v)
-	return v.Round, true
+	return v.MessageID, true
+}
+
+// lostCursor reports whether e opens a resumed stream whose cursor no
+// longer maps to the stream (another holder restarted its round): the
+// server names the cursor it was given and no live one, then ends the
+// stream, and a client follows the round in progress instead.
+func (e event) lostCursor() bool {
+	_, resumed := e.Metadata["mochy.resumeCursor"]
+	_, live := e.Metadata["mochy.liveCursor"]
+	return e.Type == "RUN_STARTED" && resumed && !live
 }
 
 func (e event) terminal() bool { return e.Type == "RUN_FINISHED" || e.Type == "RUN_ERROR" }
 
-// stream is one open GET /api/executions/{id}/events.
+// firstCursor is the id of the first event of es that moves the cursor.
+func firstCursor(es []event) string {
+	for _, e := range es {
+		if e.ID != "" {
+			return e.ID
+		}
+	}
+	return ""
+}
+
+// stream is one open event stream of a run.
 type stream struct {
 	cancel context.CancelFunc
 	events chan event
 	errc   chan error
 }
 
-// follow opens the event stream of exec from lastID ("" for the start).
-func (c *client) follow(exec, lastID string) *stream {
+// follow opens the event stream of a's run from lastID ("" for the start).
+func (c *client) follow(a admission, lastID string) *stream {
 	c.t.Helper()
-	s, code := c.tryFollow(exec, lastID)
-	if s == nil {
-		c.t.Fatalf("follow %s = %d", exec, code)
+	s, err := c.dial(context.Background(), a, "", lastID)
+	if err != nil {
+		c.t.Fatalf("follow %s: %v", a.Run, err)
 	}
+	c.t.Cleanup(s.close)
 	return s
 }
 
-// tryFollow is follow that reports a refused open as its status, with a nil
-// stream, instead of failing the test.
-func (c *client) tryFollow(exec, lastID string) (*stream, int) {
+// resume follows a's run from lastID as the web client does: a stream that
+// ends before the run's terminal event is opened again from the last cursor
+// it showed, and when the server reports that cursor lost, from the round
+// in progress. An open the server refuses, or one to a server not up yet,
+// is tried again.
+func (c *client) resume(a admission, lastID string) *stream {
 	c.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	req := c.request(http.MethodGet, "/api/executions/"+exec+"/events", nil).WithContext(ctx)
+	s := &stream{cancel: cancel, events: make(chan event, 1024), errc: make(chan error, 1)}
+	c.t.Cleanup(s.close)
+	go func() {
+		defer close(s.events)
+		from, last := "", lastID
+		for ctx.Err() == nil {
+			in, err := c.dial(ctx, a, from, last)
+			if err != nil {
+				select {
+				case <-ctx.Done():
+				case <-time.After(100 * time.Millisecond):
+				}
+				continue
+			}
+			lost := false
+			for e := range in.events {
+				if e.lostCursor() {
+					lost = true
+					break
+				}
+				if e.ID != "" {
+					last = e.ID
+				}
+				select {
+				case s.events <- e:
+				case <-ctx.Done():
+				}
+				if e.terminal() {
+					in.close()
+					return
+				}
+			}
+			in.close()
+			from = ""
+			if lost {
+				from, last = "round", ""
+			}
+		}
+	}()
+	return s
+}
+
+// dial opens a's stream in profile 3 under ctx, from the round in progress
+// when from is "round", else from lastID; an open that fails or that the
+// server refuses is an error. The client keeps replay_end, the marker of
+// where a resumed stream turns live, to itself; so does dial.
+func (c *client) dial(ctx context.Context, a admission, from, lastID string) (*stream, error) {
+	q := url.Values{"run": {a.Run}, "profile": {"3"}}
+	if from != "" {
+		q.Set("from", from)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.base+c.translatePath("/api/branches/"+url.PathEscape(a.Branch)+"/events")+"?"+q.Encode(), nil)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
 	if lastID != "" {
 		req.Header.Set("Last-Event-ID", lastID)
 	}
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
 		cancel()
-		c.t.Fatalf("follow %s: %v", exec, err)
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
 		cancel()
-		return nil, resp.StatusCode
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 	s := &stream{cancel: cancel, events: make(chan event, 1024), errc: make(chan error, 1)}
-	c.t.Cleanup(s.close)
 	go func() {
 		defer resp.Body.Close()
 		defer close(s.events)
@@ -89,13 +180,11 @@ func (c *client) tryFollow(exec, lastID string) (*stream, int) {
 				if len(data) > 0 {
 					raw := strings.Join(data, "\n")
 					e := event{ID: id, Raw: raw}
-					var v struct {
-						Value json.RawMessage `json:"value"`
-					}
 					_ = json.Unmarshal([]byte(raw), &e)
-					_ = json.Unmarshal([]byte(raw), &v)
-					e.Value = v.Value
-					s.events <- e
+					e.Name = strings.TrimPrefix(e.Name, "mochy.")
+					if e.Type != "CUSTOM" || e.Name != "replay_end" {
+						s.events <- e
+					}
 				}
 				id, data = "", nil
 			case strings.HasPrefix(line, "id: "):
@@ -106,7 +195,7 @@ func (c *client) tryFollow(exec, lastID string) (*stream, int) {
 		}
 		s.errc <- sc.Err()
 	}()
-	return s, http.StatusOK
+	return s, nil
 }
 
 func (s *stream) close() { s.cancel() }
@@ -211,42 +300,35 @@ func types(es []event) string {
 	return b.String()
 }
 
-// visible is what a client keeps of es: round_reset(r) withdraws every
-// event shown from round r on. The wire carries no round numbers, so the
-// client counts them: a reset names the round it restarts at, and a round
-// ends with its tool results, so the next text or tool call after a result
-// opens the next round. The protocol frame and the resets themselves are
-// dropped.
+// visible is what a client keeps of es: round_discard withdraws the round
+// of the message it names, which is that message's text and reasoning, its
+// tool calls and their results. The discards themselves are dropped.
 func visible(es []event) []event {
 	type shown struct {
-		round int
-		event event
+		message string
+		event   event
 	}
 	var kept []shown
-	round, afterResult := 0, false
+	caller := map[string]string{} // tool call -> the message that made it
+	span := ""                    // the message whose reasoning is open
 	for _, e := range es {
-		if r, ok := e.roundReset(); ok {
-			keep := kept[:0]
-			for _, k := range kept {
-				if k.round < r {
-					keep = append(keep, k)
-				}
-			}
-			kept, round, afterResult = keep, r, false
+		if m, ok := e.discard(); ok {
+			kept = slices.DeleteFunc(kept, func(k shown) bool { return m != "" && k.message == m })
 			continue
 		}
-		if e.Type == "CUSTOM" && e.Name == "protocol" {
-			continue
-		}
+		m := e.MessageID
 		switch e.Type {
-		case "TOOL_CALL_RESULT":
-			afterResult = true
-		case "TEXT_MESSAGE_START", "TOOL_CALL_START":
-			if afterResult {
-				round, afterResult = round+1, false
-			}
+		case "REASONING_START":
+			span = e.MessageID
+		case "REASONING_MESSAGE_START", "REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_END":
+			m = span
+		case "TOOL_CALL_START":
+			caller[e.ToolCallID] = e.ParentID
+			m = e.ParentID
+		case "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT":
+			m = caller[e.ToolCallID]
 		}
-		kept = append(kept, shown{round, e})
+		kept = append(kept, shown{m, e})
 	}
 	out := make([]event, len(kept))
 	for i, k := range kept {

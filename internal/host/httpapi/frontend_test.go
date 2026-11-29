@@ -273,13 +273,13 @@ func TestDrainCancelsStreamMounts(t *testing.T) {
 		cause <- context.Cause(r.Context())
 	})
 	streamMux := http.NewServeMux()
-	streamMux.Handle("GET /executions/{id}/events", stream)
+	streamMux.Handle("GET /branches/{id}/events", stream)
 	h := New(Config{Identity: provider{}, Rest: tag("rest"), Stream: tag("stream"),
 		Drain: drain, NativeStream: streamMux})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serve(h, "GET", "/api/executions/e1/events", true)
+		serve(h, "GET", "/api/branches/b1/events", true)
 	}()
 	<-entered
 	close(drain)
@@ -290,7 +290,7 @@ func TestDrainCancelsStreamMounts(t *testing.T) {
 	var recovered any
 	func() {
 		defer func() { recovered = recover() }()
-		serve(h, "GET", "/api/executions/e1/events", true)
+		serve(h, "GET", "/api/branches/b1/events", true)
 	}()
 	if recovered != http.ErrAbortHandler {
 		t.Fatalf("late native stream recovered %v, want http.ErrAbortHandler", recovered)

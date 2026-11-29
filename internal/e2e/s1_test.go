@@ -30,21 +30,21 @@ func s1(t *testing.T, eng engine) *transcript {
 
 	// The upstream holds after two pieces; the server's stream may trail
 	// it by a delta, so the client drops after the first one.
-	first := s.follow(a.Exec, "")
+	first := s.follow(a, "")
 	before := first.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	<-gate.Reached()
 	first.close()
 	gate.Release()
 
 	last := before[len(before)-1].ID
-	after := s.follow(a.Exec, last).toEnd(t)
+	after := s.follow(a, last).toEnd(t)
 	if got := text(append(before, after...)); got != "Hello world" {
 		t.Fatalf("streamed text = %q, want %q", got, "Hello world")
 	}
-	if after[0].Type != "CUSTOM" || after[0].Name != "protocol" {
-		t.Fatalf("resumed stream starts with %s, want the protocol frame", types(after[:1]))
+	if after[0].Type != "RUN_STARTED" {
+		t.Fatalf("resumed stream starts with %s, want RUN_STARTED", types(after[:1]))
 	}
-	if got, want := after[1].ID, nextID(t, last); got != want {
+	if got, want := firstCursor(after), nextID(t, last); got != want {
 		t.Fatalf("first resumed id = %s, want %s right after %s", got, want, last)
 	}
 	if end := after[len(after)-1]; end.Type != "RUN_FINISHED" {

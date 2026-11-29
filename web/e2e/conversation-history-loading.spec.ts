@@ -53,10 +53,7 @@ test('shows a spinner until uncached conversation history is rendered', async ({
     }
 
     if (pathname === '/api/branches/tree-e2e-history/events') {
-      await route.fulfill({
-        contentType: 'text/event-stream',
-        body: 'data: [DONE]\n\n',
-      })
+      await route.fulfill({ status: 404, json: { error: 'run not found' } })
       return
     }
 
@@ -141,7 +138,7 @@ test('opens an uncached conversation with a finished run without bubble entrance
       return
     }
     if (pathname.endsWith('/events'))
-      return route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
+      return route.fulfill({ status: 404, json: { error: 'run not found' } })
     if (pathname === '/api/activity/stream')
       return route.fulfill({
         contentType: 'text/event-stream',

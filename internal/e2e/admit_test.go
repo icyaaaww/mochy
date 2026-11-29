@@ -36,7 +36,7 @@ func admitSameKey(t *testing.T, eng engine) {
 	s := startServer(t, "server", eng.dsn(t), filepath.Join(t.TempDir(), "state"))
 	a := &admitScenario{t: t, s: s, up: up, preset: s.configure(up)}
 	root := s.newTree(a.preset, "start")
-	s.follow(root.Exec, "").toEnd(t)
+	s.follow(root, "").toEnd(t)
 	h := s.history(root.Branch)
 	answer := h[len(h)-1].Body.ID
 

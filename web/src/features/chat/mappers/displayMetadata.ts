@@ -8,8 +8,11 @@ import {
   type AskUserQuestionOption,
   type AskUserQuestionSpec,
   type BackgroundTaskMeta,
+  type SubagentMeta,
   type SystemReminder,
+  type ToolCallState,
   type ToolOutputMeta,
+  type WebFetchMeta,
 } from '../types'
 
 export const displayRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -251,6 +254,26 @@ export function parseAskUserEvent(
           }
         : {}),
     },
+  }
+}
+
+// A tool result's display metadata as what it adds to its call's meta; undefined when it
+// adds nothing. History's display, the live tool_result_metadata and a profile 3 result's
+// mochy.display are the same object, so all three read here.
+export function displayMeta(display: unknown): ToolCallState['meta'] {
+  const value = displayRecord(display)
+  const webFetch = displayRecord(value?.web_fetch) as WebFetchMeta | undefined
+  const toolOutput = displayRecord(value?.tool_output) as ToolOutputMeta | undefined
+  const backgroundTask = parseBackgroundTaskMeta(value?.background_task)
+  const askUser = parseAskUserMeta(value?.ask_user_question)
+  const subagent = displayRecord(value?.subagent) as SubagentMeta | undefined
+  if (!webFetch && !toolOutput && !backgroundTask && !askUser && !subagent) return undefined
+  return {
+    ...(webFetch ? { webFetch } : {}),
+    ...(toolOutput ? { toolOutput } : {}),
+    ...(backgroundTask ? { backgroundTask } : {}),
+    ...(askUser ? { askUser } : {}),
+    ...(subagent ? { subagent } : {}),
   }
 }
 

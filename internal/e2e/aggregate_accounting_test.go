@@ -54,7 +54,7 @@ func TestAggregatePublicBillMatchesSourceAudit(t *testing.T) {
 					dsn := eng.dsn(t)
 					s := startServer(t, "server", dsn, t.TempDir(), "--deploy-config", aggregateRouteConfig(t, up, tc.grant, policy))
 					adm := newAggregateRun(s)
-					es := s.follow(adm.Exec, "").toEnd(t)
+					es := s.follow(adm, "").toEnd(t)
 					sent := []string{"private-a"}
 					input, output, charge, end, status := 7, 2, 11, "RUN_ERROR", "failed"
 					if tc.recover {

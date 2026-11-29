@@ -58,7 +58,7 @@ func TestSlowTTFTNoticeAndAutoSwitch(t *testing.T) {
 	t.Cleanup(gate1.Release)
 	first.Enqueue(fakeoai.Reply{Content: []string{"from first"}, Hold: gate1, HoldBefore: 0})
 	adm := s.newTree(preset, "slow manual")
-	st := s.follow(adm.Exec, "")
+	st := s.follow(adm, "")
 
 	var retryVal struct {
 		Reason     string `json:"reason"`
@@ -107,7 +107,7 @@ func TestSlowTTFTNoticeAndAutoSwitch(t *testing.T) {
 	first.Enqueue(fakeoai.Reply{Content: []string{"too slow"}, Hold: gate2, HoldBefore: 0})
 	second.Enqueue(fakeoai.Text("from second"))
 	adm2 := s.send(adm.Branch, preset, "slow auto")
-	es2 := s.follow(adm2.Exec, "").toEndBy(t, time.Now().Add(30*time.Second))
+	es2 := s.follow(adm2, "").toEndBy(t, time.Now().Add(30*time.Second))
 	if end := es2[len(es2)-1]; end.Type != "RUN_FINISHED" || text(es2) != "from second" {
 		t.Fatalf("auto slow run ended with %s, text %q", end.Raw, text(es2))
 	}
@@ -164,7 +164,7 @@ func TestFirstFrameTimeoutRedline(t *testing.T) {
 	first.Enqueue(fakeoai.Reply{Content: []string{"hung"}, Hold: gate, HoldBefore: 0})
 	second.Enqueue(fakeoai.Text("rescued"))
 	adm := s.newTree(preset, "redline")
-	es := s.follow(adm.Exec, "").toEndBy(t, time.Now().Add(30*time.Second))
+	es := s.follow(adm, "").toEndBy(t, time.Now().Add(30*time.Second))
 	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "rescued" {
 		t.Fatalf("redline run ended with %s, text %q", end.Raw, text(es))
 	}

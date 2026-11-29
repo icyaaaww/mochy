@@ -79,7 +79,7 @@ func TestSwitchNowOnPeer(t *testing.T) {
 		t.Fatal("the first channel was never called")
 	}
 	b.signal(syscall.SIGCONT)
-	s := a.follow(adm.Exec, "")
+	s := a.follow(adm, "")
 	defer s.close()
 	var out map[string]string
 	b.call(http.MethodPost, "/api/v1/sessions/"+adm.Branch+"/switch-channel", nil, http.StatusOK, &out)

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick } from 'vue'
 import { storeToRefs } from 'pinia'
-import type { ActivityRun, AgUiEvent, BranchActivity } from '@/shared/types'
+import type { ActivityRun, WireEvent, BranchActivity } from '@/shared/types'
 import { showSystemNotification } from '@/shared/services/systemNotification'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { createWireReader } from '@/shared/api/sse/mochyProfile'
 import { createAgUiStreamHandler } from './composables/agUiStreamHandler'
 import { useChatStore } from './stores/chatStore'
 import { announceQuestion, conversationRoutePath, watchRunEnds } from './attentionNotification'
@@ -69,8 +70,11 @@ const followRun = () => {
     messagesMap: storeToRefs(store).messages,
     onRunComplete: vi.fn(),
   })
-  const apply = (...events: AgUiEvent[]) => {
-    for (const event of events) {
+  const read = createWireReader()
+  const apply = (...events: WireEvent[]) => {
+    for (const wire of events) {
+      const event = read(wire)
+      if (!event) continue
       handler.handleEvent(event)
       announceQuestion(CONV, event, handler)
     }
@@ -78,7 +82,7 @@ const followRun = () => {
   apply({ type: 'RUN_STARTED', threadId: CONV, runId: 'run-1' })
   return { apply }
 }
-const tool = (id: string, name: string, args?: string): AgUiEvent[] => [
+const tool = (id: string, name: string, args?: string): WireEvent[] => [
   { type: 'TOOL_CALL_START', toolCallId: id, toolCallName: name },
   ...(args ? [{ type: 'TOOL_CALL_ARGS' as const, toolCallId: id, delta: args }] : []),
   { type: 'TOOL_CALL_END', toolCallId: id },
@@ -87,7 +91,7 @@ const ask = (
   toolCallId: string,
   status: string,
   extra: Record<string, unknown> = {}
-): AgUiEvent => ({
+): WireEvent => ({
   type: 'CUSTOM',
   name: 'ask_user_question',
   value: { tool_call_id: toolCallId, status, ...extra },

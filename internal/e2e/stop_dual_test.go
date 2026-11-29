@@ -32,7 +32,7 @@ func stopOnce(t *testing.T, up *fakeoai.Server, preset string, holder, peer, via
 	<-gate.Reached()
 	peer.signal(syscall.SIGCONT)
 	content := func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" }
-	streams := []*stream{holder.follow(adm.Exec, ""), peer.follow(adm.Exec, "")}
+	streams := []*stream{holder.follow(adm, ""), peer.follow(adm, "")}
 	for _, s := range streams {
 		s.until(t, content)
 	}

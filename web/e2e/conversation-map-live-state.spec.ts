@@ -107,7 +107,7 @@ async function installScenario(page: Page) {
     if (pathname === `/api/branches/${sessionId}/messages`)
       return route.fulfill({ json: branchMessages(sessionId, treeId, rows(state.includeReply)) })
     if (pathname === `/api/branches/${sessionId}/events`)
-      return route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
+      return route.fulfill({ status: 404, json: { error: 'run not found' } })
     if (pathname === '/api/activity/list')
       return route.fulfill({
         json: { trees: { [treeId]: branch(state.status, state.version) } },

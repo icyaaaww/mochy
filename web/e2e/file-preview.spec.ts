@@ -124,10 +124,7 @@ const installApiMocks = async (page: Page) => {
     }
 
     if (pathname === '/api/branches/e2e-file-preview/events') {
-      await route.fulfill({
-        contentType: 'text/event-stream',
-        body: 'data: [DONE]\n\n',
-      })
+      await route.fulfill({ status: 404, json: { error: 'run not found' } })
       return
     }
 

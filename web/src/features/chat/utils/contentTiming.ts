@@ -1,5 +1,6 @@
 import { shouldShowTimeSeparator } from './conversationLabels'
-import type { AgUiEvent } from '@/shared/types'
+import type { AguiEvent } from '@/shared/types/agui'
+import { previousContentAt } from '@/shared/api/sse/mochyProfile'
 import type { Message } from '../types'
 
 export interface ContentSpan {
@@ -32,19 +33,19 @@ export const joinedSpan = (first?: ContentSpan, next?: ContentSpan): ContentSpan
   return { ...first, end: Math.max(first.end ?? first.start, next.end ?? next.start) }
 }
 
-export const touchContent = (msg: Message, event: AgUiEvent, replyRun?: string) => {
-  const at = event.contentAt ?? Date.now()
+export const touchContent = (msg: Message, event: AguiEvent, replyRun?: string) => {
+  const at = event.timestamp ?? Date.now()
   if (!msg.contentEnd) {
     msg.timestamp = at
-    msg.previousContentAt = event.previousContentAt
+    msg.previousContentAt = previousContentAt(event)
   }
   msg.contentEnd = at
   msg.replyRun = replyRun
 }
 
-export const separatesToolPrelude = (message: Message, event: AgUiEvent) =>
+export const separatesToolPrelude = (message: Message, event: AguiEvent) =>
   !!message.reasoning_content &&
   shouldShowTimeSeparator(message, {
-    timestamp: event.contentAt ?? Date.now(),
-    previousContentAt: event.previousContentAt,
+    timestamp: event.timestamp ?? Date.now(),
+    previousContentAt: previousContentAt(event),
   })

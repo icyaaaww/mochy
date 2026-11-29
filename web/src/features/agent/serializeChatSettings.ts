@@ -1,7 +1,7 @@
 import type { ChatRunSettings } from './types'
-import type { RunAgentInput } from '@/shared/types'
+import type { TurnInput } from '@/shared/types'
 
-export function serializeChatSettings(settings: ChatRunSettings): RunAgentInput['forwardedProps'] {
+export function serializeChatSettings(settings: ChatRunSettings): TurnInput['forwardedProps'] {
   const { mode, model, thinking, agent, systemPrompt, agentConfig } = settings
   return {
     ...(mode ? { mode } : {}),

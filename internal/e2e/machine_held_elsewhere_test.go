@@ -32,7 +32,7 @@ func TestComputerHeldOnBStoppedOnB(t *testing.T) {
 	body := message(r.preset, "go")
 	var adm admission
 	r.a.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
-	sa, sb := r.a.follow(adm.Exec, ""), r.b.follow(adm.Exec, "")
+	sa, sb := r.a.follow(adm, ""), r.b.follow(adm, "")
 	reached(t, gate)
 	gate.Release()
 	testkit.Eventually(t, "the foreground command running", testkit.Patience, func() bool { return r.pc.alive("fg.pid") })

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { effectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChat } from './useChat'
@@ -90,9 +91,9 @@ it.each(['原始问题', ''])('首轮失败后重试保留会话名称（标题 
     const opened = chat.conversations.value.find((c) => c.id === 'retry')!
     expect(chat.activeConversationId.value).toBe('retry')
     expect(conversationTitle(opened)).toBe(name)
-    callbacks.onEvent?.({ type: 'RUN_STARTED', threadId: 'tree', runId: 'retry-run' })
+    profile2(callbacks)({ type: 'RUN_STARTED', threadId: 'tree', runId: 'retry-run' })
     expect(conversationTitle(opened)).toBe(name)
-    callbacks.onEvent?.({ type: 'RUN_ERROR', message: '服务暂时不可用' })
+    profile2(callbacks)({ type: 'RUN_ERROR', message: '服务暂时不可用' })
     finish()
     await retry
     expect(conversationTitle(opened)).toBe(name)

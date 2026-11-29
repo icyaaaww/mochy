@@ -9,12 +9,12 @@ import type { DraftConfig } from '@/features/agent/sessionTypes'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
 import type { UserMachine } from '@/features/machines/types'
 import { nativeTransport, setTransport } from '@/shared/api/transport'
-import { createAgUiStreamHandler } from '@/features/chat/composables/agUiStreamHandler'
-import type { StreamHandler } from '@/features/chat/composables/agUiStreamHandler'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
+import type { WireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { ImageAttachment, Message } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
-import type { AgUiEvent } from '@/shared/types'
+import type { WireEvent } from '@/shared/types'
 
 // Real ChatCard, the session panel's capsule and computer list, tool bubbles (incl. the server-prompt gate),
 // chat + machine stores and AG-UI stream handler. Only the backend is simulated:
@@ -306,7 +306,7 @@ function settle(
 class Cancelled extends Error {}
 const running = ref(false)
 const progress = reactive({ checked: false, synced: false })
-let handler: StreamHandler | null = null
+let handler: WireStreamHandler | null = null
 let token = { cancelled: false }
 let seq = 0
 let suggestion = ''
@@ -343,7 +343,7 @@ function describe(event: Record<string, unknown>): string | null {
 }
 
 function emit(event: Record<string, unknown>) {
-  handler?.handleEvent(event as unknown as AgUiEvent)
+  handler?.handleEvent(event as unknown as WireEvent)
   const text = describe(event)
   if (!text) return
   const tone =
@@ -627,7 +627,7 @@ async function runAgent(first: boolean) {
   running.value = true
   suggestion = ''
   const { requestId } = store.beginStreamingRequest(CONV, 'Claude Opus 5.5')
-  handler = createAgUiStreamHandler({
+  handler = createWireStreamHandler({
     getConversationId: () => CONV,
     messagesMap: computed(() => store.messages),
     onRunComplete: () => store.completeStreamingRequest(requestId),

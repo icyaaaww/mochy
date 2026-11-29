@@ -46,7 +46,7 @@ func TestDrainMidSessionHandsOver(t *testing.T) {
 
 	// A run parked on a question.
 	admQ := a.newTree(presetQ, "ask me")
-	stQ := a.follow(admQ.Exec, "")
+	stQ := a.follow(admQ, "")
 	stQ.until(t, func(e event) bool { return e.Type == "CUSTOM" && e.Name == "ask_user_question" })
 
 	// A parent parked on a foreground child, the child's round in flight.
@@ -55,7 +55,7 @@ func TestDrainMidSessionHandsOver(t *testing.T) {
 		Arguments: jsonArgs(map[string]any{"description": "Child", "prompt": "child work", "agent_id": presetChild})}}},
 		fakeoai.Text("child done"))
 	admC := a.newTree(presetC, "delegate")
-	a.follow(admC.Exec, "")
+	a.follow(admC, "")
 	reached(t, delegateCall)
 	delegated := time.Now()
 	delegateCall.Release()
@@ -76,7 +76,7 @@ func TestDrainMidSessionHandsOver(t *testing.T) {
 				"shell": "/bin/sh", "yield_time_ms": 500})}}},
 		fakeoai.Text("started"), fakeoai.Text("saw the command output"))
 	admT := a.newTree(presetT, "run a command")
-	stT := a.follow(admT.Exec, "")
+	stT := a.follow(admT, "")
 	reached(t, mount)
 	mount.Release()
 	if es := stT.toEnd(t); text(es) != "started" {
@@ -109,7 +109,7 @@ func TestDrainMidSessionHandsOver(t *testing.T) {
 	if took := time.Since(childEnded); took >= 2*time.Second {
 		t.Fatalf("the child's conclusion reached the parent %v after it was served", took)
 	}
-	if es := b.follow(admC.Exec, "").toEnd(t); text(es) != "child done" {
+	if es := b.follow(admC, "").toEnd(t); text(es) != "child done" {
 		t.Fatalf("the parent's run = %q", text(es))
 	}
 
@@ -123,7 +123,7 @@ func TestDrainMidSessionHandsOver(t *testing.T) {
 	if took := time.Since(answered); took >= 2*time.Second {
 		t.Fatalf("the answer resumed the run %v after it was posted", took)
 	}
-	if es := b.follow(admQ.Exec, "").toEnd(t); text(es) != "noted" {
+	if es := b.follow(admQ, "").toEnd(t); text(es) != "noted" {
 		t.Fatalf("the answered run = %q", text(es))
 	}
 

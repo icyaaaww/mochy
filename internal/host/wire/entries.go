@@ -15,7 +15,6 @@ import (
 	envhttp "github.com/mochyai/mochy/internal/environment/httpapi"
 	envwsterm "github.com/mochyai/mochy/internal/environment/wsterm"
 	exechttp "github.com/mochyai/mochy/internal/execution/httpapi"
-	"github.com/mochyai/mochy/internal/execution/sse"
 	fileshttp "github.com/mochyai/mochy/internal/files/httpapi"
 	hostuihttp "github.com/mochyai/mochy/internal/hostui/httpapi"
 	identityapp "github.com/mochyai/mochy/internal/identity/app"
@@ -60,7 +59,6 @@ func (s *stack) nativeMuxes() (rest, stream *http.ServeMux) {
 	acthttp.Register(rest, s.activityUseCases())
 
 	s.registerRunEvents(stream)
-	sse.Register(stream, s.Exec)
 	s.registerEnvironmentTerminal(stream)
 	actsse.Register(stream, s.Feed)
 

@@ -1,4 +1,5 @@
-import type { AgUiRunStartedEvent } from '@/shared/types'
+import type { RunInfo } from '@/shared/api/sse/mochyProfile'
+import type { Message } from '../types'
 
 export type ResumeFrom = string | 'round' | undefined
 
@@ -25,15 +26,18 @@ export const nextResumeFrom = (cursor: StreamCursor, dbHoldsEarlierRounds: boole
   return dbHoldsEarlierRounds ? 'round' : undefined
 }
 
-export const hasCursorGap = (
-  bound: boolean,
-  from: ResumeFrom,
-  event: AgUiRunStartedEvent
-): boolean => {
+export const hasCursorGap = (bound: boolean, from: ResumeFrom, run: RunInfo): boolean => {
   if (!bound || from === 'round') return false
   // Native run/sse: resumeCursor without liveCursor signals an evicted/lost cursor.
-  return event.resumeCursor !== undefined && event.liveCursor === undefined
+  return run.resumeCursor !== undefined && run.liveCursor === undefined
 }
 
-export const hasLiveBacklog = (event: AgUiRunStartedEvent): boolean =>
-  event.liveCursor !== undefined && event.liveCursor !== event.resumeCursor
+// A round resume after history that was read before the run's last round ended:
+// the streamed round does not follow what the list holds.
+export const hasRoundGap = (from: ResumeFrom, run: RunInfo, held: Message[] | undefined): boolean =>
+  from === 'round' &&
+  !!run.roundAfter &&
+  !held?.some((m) => (m.sourceMessageId ?? m.id) === run.roundAfter)
+
+export const hasLiveBacklog = (run: RunInfo): boolean =>
+  run.liveCursor !== undefined && run.liveCursor !== run.resumeCursor

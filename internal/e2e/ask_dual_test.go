@@ -164,7 +164,7 @@ func TestLateAnswerAfterRestart(t *testing.T) {
 				t.Fatalf("second answer = %d, want 409", code)
 			}
 
-			es := b.follow(adm.Exec, "").toEnd(t)
+			es := b.follow(adm, "").toEnd(t)
 			if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != "noted" {
 				t.Fatalf("run ended with %s after %s, text %q", end.Raw, types(es), text(es))
 			}

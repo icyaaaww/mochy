@@ -21,8 +21,10 @@ func held(gate *fakeoai.Gate, pieces ...string) fakeoai.Reply {
 }
 
 // S4 part 1: A is SIGKILLed mid-attempt. B, over the same PostgreSQL,
-// takes the writer lease once it expires, with the gen one higher, and
-// the client that resumes on B gets round_reset and then the full reply.
+// takes the writer lease once it expires, with the gen one higher. The
+// client that resumes on B from A's cursor keeps the full reply only: B
+// withdraws the round A had begun, or reports A's cursor lost and the
+// client follows the round in progress.
 func TestS4KillTakeover(t *testing.T) {
 	dsn := pgEngine.dsn(t)
 	gate := fakeoai.NewGate()
@@ -31,31 +33,21 @@ func TestS4KillTakeover(t *testing.T) {
 	a := startServer(t, "A", dsn, filepath.Join(dir, "a"), leaseFlags...)
 	preset := a.configure(up)
 	adm := a.newTree(preset, "hi")
-	seen := a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
+	seen := a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	<-gate.Reached()
 	a.kill()
 
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), leaseFlags...)
 	last := seen[len(seen)-1].ID
-	after := b.follow(adm.Exec, last).toEnd(t)
-	reset := -1
-	for i, e := range after {
-		if _, ok := e.roundReset(); ok {
-			reset = i
-			break
-		}
-	}
-	if reset < 0 {
-		t.Fatalf("resumed stream has no round_reset: %s", types(after))
-	}
-	if g, want := gen(t, after[reset].ID), gen(t, last)+1; g != want {
-		t.Fatalf("B's gen = %d, want %d", g, want)
+	after := b.resume(adm, last).toEnd(t)
+	if g, want := gen(t, lastCursor(t, after)), gen(t, last)+1; g != want {
+		t.Fatalf("B's gen = %d, want %d: %s", g, want, types(after))
 	}
 	if end := after[len(after)-1]; end.Type != "RUN_FINISHED" {
 		t.Fatalf("stream ended with %s", end.Raw)
 	}
 	if got := text(after); got != "full answer" {
-		t.Fatalf("text after round_reset = %q", got)
+		t.Fatalf("text after the takeover = %q", got)
 	}
 	if got := texts(b.history(adm.Branch)); got != "hi|full answer" {
 		t.Fatalf("history = %q", got)
@@ -73,12 +65,12 @@ func TestS4StoppedHolderFenced(t *testing.T) {
 	a := startServer(t, "A", dsn, filepath.Join(dir, "a"), leaseFlags...)
 	preset := a.configure(up)
 	adm := a.newTree(preset, "hi")
-	a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
+	a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	<-gate.Reached()
 	a.signal(syscall.SIGSTOP)
 
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), leaseFlags...)
-	after := b.follow(adm.Exec, "").toEnd(t)
+	after := b.follow(adm, "").toEnd(t)
 	if got := text(after); got != "fresh reply" {
 		t.Fatalf("B's text = %q", got)
 	}

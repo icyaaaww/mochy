@@ -255,3 +255,10 @@
 - **没选什么**：保留 SDK 自带的流解码（缺尾部空行时丢最后一个事件、只发 data 的上游拿到 0 帧，截断和完整在流尾分不开）；升到 SDK 的新版本（这次用不到新类型，新版的 tracing 还要另外关掉）；按条丢弃回放不了的思考（会在历史中间留洞，按文档被拒）。
 - **为什么**：fork 的三处补丁（数据竞争、关重试、web_search）都是因为 eino-ext 的转换层，不是 SDK；官方文档规定思考块被改动、重排、部分丢弃都返回 400，整轮不发是允许的，旧做法把多个块的签名拼在一起。和旧行为相比的变化逐条列在这一行的 PR 描述里，负责人 2026-11-29 确认。
 - **何时重新考虑**：要换成自己写的最小客户端时；升级 SDK 时（构造服务要加 `option.WithoutOpenTelemetry()`）；Anthropic 改变思考块回放规则时。
+
+## 原生事件流按 profile 协商，profile 3 即 AG-UI 1.0
+
+- **选了什么**：`GET /branches/{id}/events?profile=3` 经 `internal/agui` 写出 AG-UI 1.0 的流：RUN_STARTED 声明 `protocolVersion` 为 `1.0`，run 的会话、执行、预设、模型、开始时间和续传游标放进 `mochy.*` metadata，`mochy.profile` 为 3；事件的 `contentAt` 写进标准 `timestamp`，`previousContentAt` 放进 metadata；本服务端自己的 CUSTOM 一律带 `mochy.` 前缀并总带 `value`；用户停止以 `RUN_FINISHED` 的 cancelled outcome 结束。每条连接打开它要接着写的东西、关闭它打开过的东西：续传先补发游标处仍开着的 START，撤回一轮之前先关掉这一轮开着的东西。不带参数仍是 profile 2，字节不变。`image_content` 的值在 profile 3 里用 `message_id` 指它的消息，和其他 CUSTOM 一致。网页请求 profile 3，每条连接一个读取器（`web/src/shared/api/sse/mochyProfile.ts`）：按 RUN_STARTED 判断 profile，profile 2 的事件经 `upcast` 升级成 1.0，再由不认识 Mochy 的通用层（同目录 `agui.ts`）按 1.0 的必填成员校验；流的处理只收 1.0。`internal/run/sse` 的 `TestProfileStreamsForTheWebClient` 写出几条流在两种 profile 下的帧，网页的测试拿它们钉住 `upcast` 和"两种 profile 得到同样的对话"。存储的事件 JSON（`internal/runevent`）和兼容层的旧前端流都不变；没有客户端的 `execution/sse` 删除，e2e 改读分支的流。
+- **没选什么**：先发网页、再整体切换服务端输出；把私有字段留在事件顶层；把逐消息用量、思考耗时、停止原因从 CUSTOM 搬进各结束事件的 metadata；现在开放标准的 POST RunAgentInput 入口；用社区 Go SDK。
+- **为什么**：网页单独部署，旧标签页只在 chunk 加载失败时才刷新，连到新服务端的旧页面是常态，只有按请求协商才能让它们一直拿到原来的字节。1.0 是封闭对象，未知顶层字段会被标准客户端剥掉，带前缀的 metadata 和 CUSTOM 是规范给扩展留的位置；停止不是失败，规范给了 cancelled outcome。1.0 的 HTTP-SSE 绑定不做续传，续传是本服务端的扩展，所以续传的连接自己补齐开闭，标准消费者看到的每条连接都完整。
+- **何时重新考虑**：服务端每条 profile 2 连接记一行 `run/sse: profile 2 stream` 日志；不再出现时，删掉 profile 2 的写法和网页的 `upcast`（旧录制回放仍需要时保留 `upcast`）；要给第三方客户端开放标准入口时，另起 POST RunAgentInput 的绑定。

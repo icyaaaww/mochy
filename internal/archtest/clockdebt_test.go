@@ -20,7 +20,6 @@ var clockDebt = []string{
 	"execenv/docker/wait.go time.Since",
 	"execution/app/tasks.go context.WithTimeout",
 	"execution/app/toolexecs_read.go context.WithTimeout",
-	"execution/sse/frames.go time.Now",
 	"files/app/blobio.go context.WithTimeout",
 	"host/app/boot.go context.WithTimeout",
 	"host/app/drain.go context.WithTimeout",

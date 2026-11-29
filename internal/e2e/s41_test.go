@@ -45,7 +45,7 @@ func TestS41DockerSandboxAutoCreates(t *testing.T) {
 	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(dir, "state"), "--deploy-config", conf)
 	preset := s.configure(up, "shell")
 	adm := s.newTree(preset, "run it")
-	if es := s.follow(adm.Exec, "").toEnd(t); text(es) != "done" {
+	if es := s.follow(adm, "").toEnd(t); text(es) != "done" {
 		t.Fatalf("run = %q after %s", text(es), types(es))
 	}
 	reqs := up.Requests()

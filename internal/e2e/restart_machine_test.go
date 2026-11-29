@@ -71,7 +71,7 @@ func (r *machineRig) startOnA(later []fakeoai.Reply, cmds ...string) (string, []
 		fakeoai.Reply{ToolCalls: calls}, fakeoai.Text("started"))
 	r.up.Enqueue(later...)
 	adm := r.a.newTree(r.preset, "go")
-	st := r.a.follow(adm.Exec, "")
+	st := r.a.follow(adm, "")
 	<-gate.Reached()
 	gate.Release()
 	if es := st.toEnd(t); text(es) != "started" {

@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createAgUiStreamHandler } from './agUiStreamHandler'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { mapSessionMessages } from '../mappers/sessionMappers'
 import { conversationDisplayMessages } from '../utils/conversationDisplayMessages'
 import { buildConversationTree } from '../utils/conversationTree'
 import { systemNoticeLabel } from '../utils/systemNotice'
 import type { Message } from '../types'
-import type { AgUiEvent, NativeMessagePart, NativeMessageRow } from '@/shared/types'
+import type { WireEvent, NativeMessagePart, NativeMessageRow } from '@/shared/types'
 import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 const UID = 'msg_35fd2e59-0dbd-4099-ab71-87b95d68e16c'
@@ -41,12 +41,12 @@ describe('live and persisted message identity', () => {
     'image-tools',
   ])('%s has the same projection after persistence', (scenario) => {
     const map: { value: Record<string, Message[]> } = { value: { c: [] } }
-    const handler = createAgUiStreamHandler({
+    const handler = createWireStreamHandler({
       getConversationId: () => 'c',
       messagesMap: map,
       onRunComplete: vi.fn(),
     })
-    const send = (e: AgUiEvent) => handler.handleEvent(e)
+    const send = (e: WireEvent) => handler.handleEvent(e)
     const parts: NativeMessagePart[] = []
     const toolIds: string[] = []
     send({ type: 'RUN_STARTED', threadId: 'c', mode: 'agent', agentId: 'common' })
@@ -125,12 +125,12 @@ describe('live and persisted message identity', () => {
       },
     }
     const before = [...map.value.c]
-    const handler = createAgUiStreamHandler({
+    const handler = createWireStreamHandler({
       getConversationId: () => 'c',
       messagesMap: map,
       onRunComplete: vi.fn(),
     })
-    const events: AgUiEvent[] = [
+    const events: WireEvent[] = [
       { type: 'REASONING_START', messageId: UID },
       { type: 'REASONING_MESSAGE_CONTENT', messageId: UID + ':reasoning', delta: 'think' },
       { type: 'TEXT_MESSAGE_START', messageId: UID, role: 'assistant' },
@@ -150,7 +150,7 @@ describe('live and persisted message identity', () => {
 
   it('keeps reasoning on its original message when the next message starts with a tool', () => {
     const map: { value: Record<string, Message[]> } = { value: { c: [] } }
-    const handler = createAgUiStreamHandler({
+    const handler = createWireStreamHandler({
       getConversationId: () => 'c',
       messagesMap: map,
       onRunComplete: vi.fn(),
@@ -177,7 +177,7 @@ describe('live and persisted message identity', () => {
 
   it('returns to an existing body across interleaved tool events without changing its identity', () => {
     const map: { value: Record<string, Message[]> } = { value: { c: [] } }
-    const handler = createAgUiStreamHandler({
+    const handler = createWireStreamHandler({
       getConversationId: () => 'c',
       messagesMap: map,
       onRunComplete: vi.fn(),
@@ -201,7 +201,7 @@ describe('live and persisted message identity', () => {
     (status, label) => {
       const display = { system_reminder: true, source: 'background_task:exec-9', status }
       const map: { value: Record<string, Message[]> } = { value: { c: [] } }
-      const handler = createAgUiStreamHandler({
+      const handler = createWireStreamHandler({
         getConversationId: () => 'c',
         messagesMap: map,
         onRunComplete: vi.fn(),

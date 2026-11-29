@@ -29,7 +29,7 @@ sequenceDiagram
   participant Egress as "egress/direct"
   participant Exec as "execution/app"
   participant Conv as "conversation/data"
-  participant SSE as "execution/sse"
+  participant SSE as "run/sse"
   participant Store as "store（pg 或 sqlite）"
 
   Phone->>RunH: "POST /branches/{id}/messages"
@@ -40,7 +40,7 @@ sequenceDiagram
   Host->>Work: "Enqueue(tx, run.attempt)"
   Host->>Store: "提交，OnCommit 发 work.ready Hint"
   RunH-->>Phone: "202 + execID"
-  Phone->>SSE: "GET /v1/executions/{id}/events"
+  Phone->>SSE: "GET /branches/{id}/events?profile=3"
   SSE->>Exec: "Follow(execID, cursor 零值)"
   Work->>Work: "ClaimLoop，Leases.Acquire(WriterKey(branch))"
   Work->>RunW: "AttemptHandler(lease)"
@@ -153,7 +153,7 @@ sequenceDiagram
   participant Conv as "conversation/data"
   participant Exec as "execution/app"
   participant Usage as "usage（AttemptEnd 钩子）"
-  participant Client as "客户端 execution/sse"
+  participant Client as "客户端 run/sse"
 
   P1->>Store: "持有 WriterKey(branch) gen=7；每 TTL/3 只续自己那一行存活记录"
   alt "发版：SIGTERM"
@@ -315,7 +315,7 @@ desktop 被当成退化情形处理。它只有一个进程，但同样走租约
 ```mermaid
 sequenceDiagram
   participant UI as 客户端
-  participant B_SSE as "实例 B execution/sse"
+  participant B_SSE as "实例 B run/sse"
   participant B_Http as "实例 B execution/httpapi"
   participant B_Exec as "实例 B execution/app"
   participant Store as "store/pg（日志、钥匙、存活行、NOTIFY）"
@@ -325,7 +325,7 @@ sequenceDiagram
 
   Note over A_Loop,A_Run: "A 持有 run.attempt 的钥匙，正在 Drive；attempt 开始时在 StopWatch 登记了根执行 id"
   A_Loop->>Store: "批量落盘 Chunk，提交后发 Hint"
-  UI->>B_SSE: "GET /v1/executions/{id}/events"
+  UI->>B_SSE: "GET /branches/{id}/events?profile=3"
   B_SSE->>B_Exec: "Follow(execID, cursor)"
   B_Exec->>Store: "读 StreamLog，再订阅 execution 发的 Hint"
   Store-->>B_Exec: "Hint，再读新块"

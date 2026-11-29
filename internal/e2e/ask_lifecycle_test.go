@@ -121,7 +121,7 @@ func askLifecycle(t *testing.T, dsn string) {
 	a := startServer(t, "A", dsn, filepath.Join(dir, "a"), answerFlags...)
 	preset := a.configure(up, "interaction")
 	adm := a.newTree(preset, "start a project")
-	st := a.follow(adm.Exec, "")
+	st := a.follow(adm, "")
 	st.until(t, askPending("call_ask1"))
 
 	// Two devices watch the question. The first leaves; the second still
@@ -143,7 +143,7 @@ func askLifecycle(t *testing.T, dsn string) {
 
 	// Device B answers the first question on the new process; the run goes
 	// on and asks a second one.
-	next := b.follow(adm.Exec, "")
+	next := b.follow(adm, "")
 	b.call(http.MethodPost, "/api/v1/sessions/"+adm.Branch+"/questions/call_ask1/answer",
 		answerOf("Postgres", "Auth"), http.StatusOK, nil)
 	es := next.until(t, askPending("call_ask2"))

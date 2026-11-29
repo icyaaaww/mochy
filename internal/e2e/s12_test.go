@@ -39,10 +39,10 @@ func s12(t *testing.T, eng engine) *transcript {
 	preset := a.configure(up, "todo")
 	adm := a.newTree(preset, "plan it")
 
-	first := a.follow(adm.Exec, "")
-	before := first.until(t, func(e event) bool {
-		return e.Type == "TEXT_MESSAGE_START" || e.Type == "CUSTOM" && e.Name == "round_reset"
-	})
+	first := a.follow(adm, "")
+	// The first event with a cursor: the attempt has started; its model
+	// call is held.
+	before := first.until(t, func(e event) bool { return e.ID != "" })
 	<-gate.Reached()
 	first.close()
 
@@ -59,7 +59,7 @@ func s12(t *testing.T, eng engine) *transcript {
 	}
 
 	b := startServer(t, "second", dsn, state)
-	after := b.follow(adm.Exec, before[len(before)-1].ID).toEnd(t)
+	after := b.resume(adm, before[len(before)-1].ID).toEnd(t)
 	if end := after[len(after)-1]; end.Type != "RUN_FINISHED" {
 		t.Fatalf("resumed run ended with %s", end.Raw)
 	}

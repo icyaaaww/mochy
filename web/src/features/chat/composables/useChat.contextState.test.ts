@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { createPinia, setActivePinia } from 'pinia'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
-import type { RunAgentInput } from '@/shared/types'
+import type { TurnInput } from '@/shared/types'
 
 vi.mock('@/features/chat/api/chatApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/chat/api/chatApi')>()),
@@ -77,21 +78,21 @@ describe('useChat instructions_hash tracking', () => {
     })
 
     streamChat.mockImplementationOnce(
-      async (_request: RunAgentInput, callbacks: StreamChatCallbacks) => {
-        callbacks.onEvent?.({
+      async (_request: TurnInput, callbacks: StreamChatCallbacks) => {
+        profile2(callbacks)({
           type: 'RUN_STARTED',
           threadId: 'tree_live',
           sessionId: 'sess_live',
           runId: 'run_1',
         })
-        callbacks.onEvent?.({
+        profile2(callbacks)({
           type: 'CUSTOM',
           name: 'context_state',
           value: { instructions_hash: HASH_B },
         })
         markEmitted()
         await streamHold
-        callbacks.onEvent?.({ type: 'RUN_FINISHED', threadId: 'sess_live', runId: 'run_1' })
+        profile2(callbacks)({ type: 'RUN_FINISHED', threadId: 'sess_live', runId: 'run_1' })
         callbacks.onDone?.()
       }
     )

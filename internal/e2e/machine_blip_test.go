@@ -81,7 +81,7 @@ func TestRelayAndExecShareABlip(t *testing.T) {
 	up.Enqueue(fakeoai.Reply{Content: []string{"part-1", "part-2", "part-3"}, Hold: gate, HoldBefore: 1})
 	streamedLabel := key()
 	streamed := s.newTree(preset, streamedLabel)
-	st := s.follow(streamed.Exec, "")
+	st := s.follow(streamed, "")
 	reached(t, gate)
 
 	const fg = `echo x >> starts; echo $$ > fg.pid; echo begin
@@ -89,7 +89,7 @@ while [ ! -e go ]; do sleep 0.05; done; echo end-$((40+2))`
 	up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_fg", Name: "exec_command",
 		Arguments: jsonArgs(map[string]any{"cmd": fg, "shell": "/bin/sh", "yield_time_ms": 600000})}}}, fakeoai.Text("ran it"))
 	exec := s.newTree(preset, "run it")
-	et := s.follow(exec.Exec, "")
+	et := s.follow(exec, "")
 	testkit.Eventually(t, "the foreground command running", testkit.Patience, func() bool { return pc.alive("fg.pid") })
 
 	// Every connection drops and new ones are let through at once: the

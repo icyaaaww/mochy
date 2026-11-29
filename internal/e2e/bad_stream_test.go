@@ -14,7 +14,7 @@ import (
 // never takes the process down. A stream that breaks (a chunk that is not
 // JSON, a connection cut after a chunk) is the model call's failure: it is
 // retried once on its channel, the part already shown is withdrawn with a
-// round_reset, and the run finishes with the good reply, whose text is the
+// round_discard, and the run finishes with the good reply, whose text is the
 // only one in history. A reply that arrived whole with a tool call whose
 // arguments are not JSON is handed to the tool as it came: the tool answers
 // with an error result, the result is sent back to the model, and the run
@@ -40,7 +40,7 @@ func TestBadUpstreamStreams(t *testing.T) {
 			up := fakeoai.New(t, c.bad, fakeoai.Text("good"))
 			s := startServerBin(t, bin, "server", sqliteEngine.dsn(t), filepath.Join(t.TempDir(), "state"))
 			adm := s.newTree(s.configure(up), "hello")
-			es := s.follow(adm.Exec, "").toEnd(t)
+			es := s.follow(adm, "").toEnd(t)
 			if got := strings.Join(modelNotices(t, es), " "); got != "retry:e2e:1" {
 				t.Fatalf("notices %q, want one retry", got)
 			}
@@ -62,7 +62,7 @@ func TestBadUpstreamStreams(t *testing.T) {
 			fakeoai.Text("the tool call failed"))
 		s := startServerBin(t, bin, "server", sqliteEngine.dsn(t), filepath.Join(t.TempDir(), "state"))
 		adm := s.newTree(s.configure(up, "todo"), "hello")
-		es := s.follow(adm.Exec, "").toEnd(t)
+		es := s.follow(adm, "").toEnd(t)
 		if n := strings.Count(types(es), "TOOL_CALL_RESULT"); n != 1 {
 			t.Fatalf("TOOL_CALL_RESULT x%d, want exactly one: %s", n, types(es))
 		}
@@ -109,7 +109,7 @@ func TestBadUpstreamStreams(t *testing.T) {
 			up := fakeoai.New(t, c.bad)
 			s := startServerBin(t, bin, "server", sqliteEngine.dsn(t), filepath.Join(t.TempDir(), "state"))
 			adm := s.newTree(s.configure(up), "hello")
-			es := s.follow(adm.Exec, "").toEnd(t)
+			es := s.follow(adm, "").toEnd(t)
 			if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != c.want {
 				t.Fatalf("the run ended with %.200s, text of %d bytes, want %d", end.Raw, len(text(es)), len(c.want))
 			}

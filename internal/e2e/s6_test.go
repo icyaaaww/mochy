@@ -28,7 +28,7 @@ func s6(t *testing.T, eng engine) *transcript {
 	s := startServer(t, "server", eng.dsn(t), filepath.Join(dir, "state"))
 	preset := s.configure(up)
 	root := s.newTree(preset, "start")
-	s.follow(root.Exec, "").toEnd(t)
+	s.follow(root, "").toEnd(t)
 	h := s.history(root.Branch)
 	answer := h[len(h)-1].Body.ID
 
@@ -45,7 +45,7 @@ func s6(t *testing.T, eng engine) *transcript {
 		t.Fatalf("fork admission %+v, want a new branch of tree %s", r, root.Tree)
 	}
 
-	ls, rs := s.follow(l.Exec, ""), s.follow(r.Exec, "")
+	ls, rs := s.follow(l, ""), s.follow(r, "")
 	right.Release()
 	left.Release()
 	lev, rev := ls.toEnd(t), rs.toEnd(t)
@@ -102,7 +102,7 @@ func stopOneOfTwo(t *testing.T, s *proc, preset string, up *fakeoai.Server, left
 	reached(t, stopGate)
 	ka := s.send(right, preset, "keep this one")
 	reached(t, keepGate)
-	stopSt, keepSt := s.follow(sa.Exec, ""), s.follow(ka.Exec, "")
+	stopSt, keepSt := s.follow(sa, ""), s.follow(ka, "")
 	stopSt.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 
 	s.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": stopMsg["key"]}, http.StatusNoContent, nil)

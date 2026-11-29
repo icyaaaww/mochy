@@ -64,7 +64,7 @@ func TestShutdownPastBudgetExitsAtBudget(t *testing.T) {
 	}
 
 	b := startServer(t, "second", dsn, state, flags...)
-	after := b.follow(adm.Exec, "").toEnd(t)
+	after := b.follow(adm, "").toEnd(t)
 	if end := after[len(after)-1]; end.Type != "RUN_FINISHED" {
 		t.Fatalf("taken-over run ended with %s", end.Raw)
 	}
@@ -113,7 +113,7 @@ func TestDrainSendQueuesForTheNextProcess(t *testing.T) {
 		t.Fatalf("admission %s: %v", body, err)
 	}
 	b := startServer(t, "second", dsn, state)
-	after := b.follow(late.Exec, "").toEnd(t)
+	after := b.follow(late, "").toEnd(t)
 	if end := after[len(after)-1]; end.Type != "RUN_FINISHED" {
 		t.Fatalf("late run ended with %s", end.Raw)
 	}

@@ -300,7 +300,7 @@ export async function installAgentApi(page: Page) {
             execId,
             mode,
             ...(model ? { model } : {}),
-          })}\n\ndata: {"type":"RUN_ERROR","code":"upstream_error","message":"upstream failed"}\n\ndata: [DONE]\n\n`
+          })}\n\ndata: {"type":"RUN_ERROR","code":"upstream_error","message":"upstream failed"}\n\n`
         )
         return route.fulfill({
           status: 202,
@@ -351,10 +351,7 @@ export async function installAgentApi(page: Page) {
         { type: 'TEXT_MESSAGE_END', messageId: replyId },
         { type: 'RUN_FINISHED', threadId: treeId, runId },
       ]
-      pendingRuns.set(
-        runId,
-        events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n'
-      )
+      pendingRuns.set(runId, events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''))
       return route.fulfill({
         status: 202,
         json: { run: runId, exec: execId, tree: treeId, branch: id, queued: false },
@@ -380,7 +377,7 @@ export async function installAgentApi(page: Page) {
         pendingRuns.delete(runParam)
         return route.fulfill({ contentType: 'text/event-stream', body: sseBody })
       }
-      return route.fulfill({ contentType: 'text/event-stream', body: 'data: [DONE]\n\n' })
+      return route.fulfill({ status: 404, json: { error: 'run not found' } })
     }
     if (/^\/trees\/[^/]+\/tasks$/.test(path)) return route.fulfill({ json: { tasks: [] } })
     if (/^\/branches\/[^/]+\/inbox$/.test(path)) return route.fulfill({ json: { items: [] } })

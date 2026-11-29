@@ -185,7 +185,6 @@ async function open(page: Page) {
               await (window as unknown as { __runOver: () => Promise<void> }).__runOver()
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(step.event)}\n\n`))
           }
-          controller.enqueue(encoder.encode('data: [DONE]\n\n'))
           controller.close()
         },
       })

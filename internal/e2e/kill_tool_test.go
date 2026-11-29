@@ -39,8 +39,8 @@ while [ ! -e go ]; do sleep 0.05; done; echo out-$((40+2))`
 	r.pc.proxy.online(r.b.addr())
 	r.a.kill()
 	testkit.Eventually(t, "the computer online on B", bootTimeout, func() bool { return r.b.online(r.pc.id) })
-	st := r.b.follow(adm.Exec, "")
-	st.until(t, func(e event) bool { _, ok := e.roundReset(); return ok })
+	st := r.b.follow(adm, "")
+	st.until(t, func(e event) bool { return e.ID != "" })
 	if err := os.WriteFile(r.pc.path("go"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

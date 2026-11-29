@@ -30,7 +30,7 @@ func TestS10DesktopShellOnTheHost(t *testing.T) {
 	d := startDesktop(t, filepath.Join(t.TempDir(), "state"))
 	preset := d.configure(up, "shell")
 	adm := d.newTree(preset, "run the command")
-	st := d.follow(adm.Exec, "")
+	st := d.follow(adm, "")
 
 	es := st.toEnd(t)
 	if end := es[len(es)-1]; end.Type != "RUN_FINISHED" {
@@ -112,7 +112,7 @@ func TestS10BackgroundCommandSurvivesRestart(t *testing.T) {
 	d := startDesktop(t, state)
 	preset := d.configure(up, "shell")
 	adm := d.newTree(preset, "run both")
-	st := d.follow(adm.Exec, "")
+	st := d.follow(adm, "")
 	<-gate.Reached()
 	gate.Release()
 	if es := st.toEnd(t); text(es) != "started" {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { effectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises } from '@vue/test-utils'
@@ -307,7 +308,7 @@ describe('a question asked by a round the history load missed', () => {
     vi.mocked(api.streamSessionEvents).mockImplementationOnce(async (_id, cbs, signal) => {
       const aborted = () => new DOMException('aborted', 'AbortError')
       cbs.onOpen?.()
-      for (const event of events) cbs.onEvent?.(event as never)
+      for (const event of events) profile2(cbs)(event as never)
       if (signal?.aborted) throw aborted()
       await new Promise((_, reject) => signal?.addEventListener('abort', () => reject(aborted())))
     })

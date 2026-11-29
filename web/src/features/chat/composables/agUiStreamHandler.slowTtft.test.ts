@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  createAgUiStreamHandler,
-  type StreamHandlerConfig,
-} from '@/features/chat/composables/agUiStreamHandler'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
+import { type StreamHandlerConfig } from '@/features/chat/composables/agUiStreamHandler'
 import { keepsWaitingDots } from '@/features/chat/composables/runTroubleState'
 import type { Message } from '@/features/chat/types'
-import type { AgUiEvent } from '@/shared/types'
+import type { WireEvent } from '@/shared/types'
 
 const T0 = new Date('2026-01-01T00:00:00Z').getTime()
 
@@ -13,7 +11,7 @@ function makeHandler(overrides: Partial<StreamHandlerConfig> = {}) {
   const conversationId = { current: 'conv-1' }
   const messagesMap: { value: Record<string, Message[]> } = { value: {} }
   const onRunComplete = vi.fn()
-  const handler = createAgUiStreamHandler({
+  const handler = createWireStreamHandler({
     getConversationId: () => conversationId.current,
     messagesMap,
     onRunComplete,
@@ -29,7 +27,7 @@ const getList = (messagesMap: { value: Record<string, Message[]> }) =>
 const troubled = (messagesMap: { value: Record<string, Message[]> }) =>
   getList(messagesMap).filter((m) => m.trouble)
 
-const slowEvent = (extra: Record<string, unknown> = {}): AgUiEvent => ({
+const slowEvent = (extra: Record<string, unknown> = {}): WireEvent => ({
   type: 'CUSTOM',
   name: 'run_retry',
   value: {
@@ -43,7 +41,7 @@ const slowEvent = (extra: Record<string, unknown> = {}): AgUiEvent => ({
   },
 })
 
-const failedRetry = (attempt: number): AgUiEvent => ({
+const failedRetry = (attempt: number): WireEvent => ({
   type: 'CUSTOM',
   name: 'run_retry',
   value: {
@@ -151,18 +149,18 @@ describe('agUiStreamHandler slow-TTFT trouble handling', () => {
       [
         { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' },
         { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: '你好' },
-      ] as AgUiEvent[],
+      ] as WireEvent[],
     ],
     [
       'reasoning output',
       [
         { type: 'REASONING_START', messageId: 'm1' },
         { type: 'REASONING_MESSAGE_CONTENT', messageId: 'm1:reasoning', delta: '思考中' },
-      ] as AgUiEvent[],
+      ] as WireEvent[],
     ],
     [
       'tool call start',
-      [{ type: 'TOOL_CALL_START', toolCallId: 'c1', toolCallName: 'Read' }] as AgUiEvent[],
+      [{ type: 'TOOL_CALL_START', toolCallId: 'c1', toolCallName: 'Read' }] as WireEvent[],
     ],
   ])(
     'clears a pure slow-TTFT notice on %s instead of turning into 0-retry recovery',
@@ -470,7 +468,7 @@ describe('agUiStreamHandler slow-TTFT trouble handling', () => {
   })
 
   it('attaches post-inbox slow-TTFT, switch, and failure notices to the new waiting row instead of the earlier reply', () => {
-    const inboxNotice: AgUiEvent = {
+    const inboxNotice: WireEvent = {
       type: 'CUSTOM',
       name: 'inbox_delivered',
       value: {

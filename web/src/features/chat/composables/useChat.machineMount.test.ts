@@ -1,22 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { createPinia, setActivePinia } from 'pinia'
-import type { RunAgentInput } from '@/shared/types'
+import type { TurnInput } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
 
 // Each run resolves at once after its 202 (which names session_1) and its events, so
 // the test can inspect exactly which machineId every run carried.
-const runs: RunAgentInput[] = []
+const runs: TurnInput[] = []
 vi.mock('@/features/chat/api/chatApi', () => ({
-  streamChatMessage: vi.fn(async (request: RunAgentInput, callbacks: StreamChatCallbacks) => {
+  streamChatMessage: vi.fn(async (request: TurnInput, callbacks: StreamChatCallbacks) => {
     runs.push(request)
     callbacks.onAccepted?.({ tree: 'tree_1', branch: 'session_1', queued: false })
-    callbacks.onEvent?.({
+    profile2(callbacks)({
       type: 'RUN_STARTED',
       threadId: 'tree_1',
       sessionId: 'session_1',
       runId: 'r',
     })
-    callbacks.onEvent?.({ type: 'RUN_FINISHED', threadId: 'session_1', runId: 'r' })
+    profile2(callbacks)({ type: 'RUN_FINISHED', threadId: 'session_1', runId: 'r' })
     callbacks.onDone?.()
   }),
   streamSessionEvents: vi.fn(async () => {}),
@@ -45,7 +46,7 @@ import { registerMachineMountHooks } from './machineMountHooks'
 import { DEMO_CONVERSATION_ID } from '@/shared/utils/conversationId'
 import { createMachineMountHooks, useMachineStore } from '@/features/machines/stores/machineStore'
 
-const hasMachineId = (run: RunAgentInput | undefined) => !!run && 'machineId' in run
+const hasMachineId = (run: TurnInput | undefined) => !!run && 'machineId' in run
 // A choice of a saved conversation's mount whose PUT is still out: a run sent meanwhile
 // carries it.
 const chooseWhilePut = (conversationId: string, machineId: string) => {
@@ -257,14 +258,14 @@ describe('useChat machine mount', () => {
     const { streamChatMessage } = await import('@/features/chat/api/chatApi')
     vi.mocked(streamChatMessage).mockImplementationOnce(async (request, callbacks) => {
       runs.push(request)
-      callbacks.onEvent?.({
+      profile2(callbacks)({
         type: 'RUN_STARTED',
         threadId: 'tree_1',
         sessionId: 'session_1',
         runId: 'r',
       })
-      callbacks.onEvent?.({ type: 'CUSTOM', name: 'machine_mount', value: { machine_id: 'm-1' } })
-      callbacks.onEvent?.({ type: 'RUN_FINISHED', threadId: 'session_1', runId: 'r' })
+      profile2(callbacks)({ type: 'CUSTOM', name: 'machine_mount', value: { machine_id: 'm-1' } })
+      profile2(callbacks)({ type: 'RUN_FINISHED', threadId: 'session_1', runId: 'r' })
       callbacks.onDone?.()
     })
     const { sendMessage, activeConversationId, conversations } = useChat()

@@ -1,18 +1,22 @@
-import type { AgUiEvent } from '@/shared/types'
+import type { AguiEvent } from '@/shared/types'
 import { ApiClientError } from '@/shared/api/errors'
 import type { SseMessage } from '@/shared/api/sse/types'
 import { parseAgUiEventPayload } from '@/shared/api/sse/guards'
+import { createWireReader } from '@/shared/api/sse/mochyProfile'
 
 export const NON_RECOVERABLE_CHAT_STREAM_MESSAGE =
   '流式连接中断，当前请求无法自动恢复，请重新发送。'
 
 interface AgUiStreamCallbacks {
-  /** `id` is the SSE event id (the server stream offset), when present. */
-  onEvent?: (event: AgUiEvent, id?: string) => void
+  /** One AG-UI 1.0 event; `id` is the SSE event id (the server stream offset), when present. */
+  onEvent?: (event: AguiEvent, id?: string) => void
   onDone?: () => void
 }
 
+// One adapter reads one connection: its RUN_STARTED says which profile it is
+// (mochyProfile), and every event goes on in its AG-UI 1.0 form.
 export const createAgUiStreamAdapter = (callbacks: AgUiStreamCallbacks) => {
+  const read = createWireReader()
   let doneNotified = false
   let invalidPayloadWarned = false
 
@@ -37,21 +41,19 @@ export const createAgUiStreamAdapter = (callbacks: AgUiStreamCallbacks) => {
     const payload = message.data.trim()
     if (!payload) return
 
-    if (payload === '[DONE]') {
-      notifyDone()
-      return
-    }
-
     const parsed = parseAgUiEventPayload(payload, (info) => {
       warnInvalidPayloadOnce(info.kind, info.payload)
     })
-    if (!parsed) {
-      // 非预期 payload：忽略即可（避免流式过程中 UI 被异常数据打断）
+    // 非预期 payload：忽略即可（避免流式过程中 UI 被异常数据打断）
+    if (!parsed) return
+    const event = read(parsed)
+    if (!event) {
+      warnInvalidPayloadOnce('schema_mismatch', payload)
       return
     }
 
-    callbacks.onEvent?.(parsed, message.id)
-    if (parsed.type === 'RUN_FINISHED' || parsed.type === 'RUN_ERROR') {
+    callbacks.onEvent?.(event, message.id)
+    if (event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') {
       notifyDone()
     }
   }

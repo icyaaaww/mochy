@@ -394,10 +394,7 @@ type PurgeStore interface {
 
 ### 入口
 
-- **execution/sse**：`GET /v1/executions/{id}/events`，客户端读事件流的接口。
-  - Last-Event-ID 的格式是 `"gen.offset"`。
-  - 它调 Follow，用 agui 编码输出，Reset 显示成 round-reset。
-  - 遇到 ErrInvalidCursor 时从头重放，并发出 round-reset(0)。
+- execution 不再自带客户端的事件流入口：原先设计的 `execution/sse`（`GET /executions/{id}/events`）已删除。客户端按分支读 run 的流，入口是 run 的 `run/sse`（`GET /branches/{id}/events`），它调 Follow，由 `internal/agui` 写出 AG-UI 1.0（见 `docs/decisions.md` 的"原生事件流按 profile 协商"）。
 - **execution/httpapi**：
   - `GET /v1/executions/{id}` 调 GetStatus。
   - `GET /v1/executions/{id}/lineage` 调 Lineage。
@@ -440,7 +437,6 @@ type PurgeStore interface {
 | execution/app | 用例（含 In 形式）、端口、Settlement、进程内 LiveHub、工具执行流 | stdlib, kernel, store（只用不透明的事务句柄）, work/app, work/domain, execution/domain |
 | execution/data | 对外的存储实现，导出 Bind | stdlib, kernel, store, execution/domain, execution/app |
 | execution/httpapi | REST 入口 | stdlib, kernel, execution/app |
-| execution/sse | AG-UI 事件流入口 | stdlib, kernel, agui, execution/app, execution/domain |
 | execution/job | Purge 处理函数 | stdlib, kernel, execution/app |
 | execution/hook | AttemptEnd 处理函数 | stdlib, kernel, store, execution/app, execution/data（只用 Bind） |
 | execution/worker | 工作项登记、purge 链、AttemptEndHook | stdlib, kernel, store, work/app, work/domain, execution/app, execution/job, execution/hook |
@@ -450,7 +446,6 @@ execution/app 和 execution/worker 直接调 work/app（work 在 L1）。host �
 ```mermaid
 flowchart TB
     subgraph entries["入口"]
-        sse["execution/sse"]
         http["execution/httpapi"]
         job["execution/job"]
         hook["execution/hook"]
@@ -461,7 +456,6 @@ flowchart TB
     store["store<br/>InTx Logs Leases Hints"]
     work["work/app"]
     worker["execution/worker<br/>登记"]
-    sse --> app
     http --> app
     job --> app
     hook --> app

@@ -16,6 +16,7 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	"github.com/mochyai/mochy/internal/agui/aguitest"
 	"github.com/mochyai/mochy/internal/blob/localfs"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	executiondata "github.com/mochyai/mochy/internal/execution/data"
@@ -338,7 +339,30 @@ func (w *notifyWriter) waitFor(t *testing.T, substr string) {
 	}
 }
 
+// get reads a stream in profile 2, and reads it again in profile 3, which
+// must then keep AG-UI 1.0.
 func (f *fixture) get(t *testing.T, path, owner, lastID string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := f.getProfile(t, path, owner, lastID)
+	rec3 := f.getProfile(t, profile3Path(path), owner, lastID)
+	if rec3.Code != rec.Code {
+		t.Fatalf("profile 3 status %d, profile 2 %d", rec3.Code, rec.Code)
+	}
+	if rec3.Code == http.StatusOK {
+		aguitest.CheckStream(t, rec3.Body.Bytes())
+	}
+	return rec
+}
+
+// profile3Path is path asking for profile 3.
+func profile3Path(path string) string {
+	if strings.Contains(path, "?") {
+		return path + "&profile=3"
+	}
+	return path + "?profile=3"
+}
+
+func (f *fixture) getProfile(t *testing.T, path, owner, lastID string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest("GET", path, nil)
 	if owner != "" {

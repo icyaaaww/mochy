@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { createPinia } from 'pinia'
 import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +10,6 @@ import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { Message, ToolCallState } from '@/features/chat/types'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { MOTION } from '@/shared/motion/tokens'
-import { createAgUiStreamHandler } from '@/features/chat/composables/agUiStreamHandler'
 
 vi.mock('@/features/chat/composables/useModelManagement', () => ({
   useModelManagement: () => ({ models: ref([]), getModelById: () => undefined }),
@@ -120,7 +120,7 @@ afterEach(() => {
 describe('停顿提示：出现', () => {
   it.each([false, true])('后台通知后等待首字时显示三点（合并工具：%s）', async (merge) => {
     const messagesMap = ref<Record<string, Message[]>>({ [CONV]: [user('u1')] })
-    const handler = createAgUiStreamHandler({
+    const handler = createWireStreamHandler({
       getConversationId: () => CONV,
       messagesMap,
       mode: 'agent',
@@ -485,7 +485,7 @@ describe('停顿提示：新内容从占位气泡展开', () => {
   // still wait behind the reasoning typing out.
   it('tool calls queued behind reasoning keep the dots, then open from them', async () => {
     const messagesMap = ref<Record<string, Message[]>>({ [CONV]: [user('u1')] })
-    const handler = createAgUiStreamHandler({
+    const handler = createWireStreamHandler({
       getConversationId: () => CONV,
       messagesMap,
       mode: 'agent',

@@ -48,7 +48,7 @@ func TestFirstAttemptRunsWhereAdmitted(t *testing.T) {
 			s, name = b, "B"
 		}
 		adm := s.newTree(preset, fmt.Sprintf("q%d", i))
-		if end := s.follow(adm.Exec, "").toEnd(t); end[len(end)-1].Type != "RUN_FINISHED" {
+		if end := s.follow(adm, "").toEnd(t); end[len(end)-1].Type != "RUN_FINISHED" {
 			t.Fatalf("run %d ended with %s", i, end[len(end)-1].Raw)
 		}
 		ran[name][firstHolder(t, db, items, adm.Run)] = true

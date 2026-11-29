@@ -2,22 +2,21 @@ import { touchContent, separatesToolPrelude } from '../utils/contentTiming'
 import { restoreBodyThinking } from '../utils/streamBody'
 import {
   applyAskUserState,
+  displayMeta,
   parseAskUserEvent,
-  parseAskUserMeta,
   imageSrc,
-  parseBackgroundTaskMeta,
   parseToolImages,
 } from '../mappers/displayMetadata'
 import { toRaw } from 'vue'
-import type { AgUiEvent, AgUiRunStartedEvent, InboxEntry, RunStop } from '@/shared/types'
-import type {
-  Message,
-  RunTrouble,
-  SubagentMeta,
-  ToolCallState,
-  ToolOutputMeta,
-  WebFetchMeta,
-} from '@/features/chat/types'
+import type { AguiEvent, AguiEventOf, InboxEntry, RunStop } from '@/shared/types'
+import { contentImages, contentText, isCancelled } from '@/shared/api/sse/agui'
+import {
+  mochyName,
+  previousContentAt,
+  runInfo,
+  toolResultDisplay,
+} from '@/shared/api/sse/mochyProfile'
+import type { Message, RunTrouble, ToolCallState } from '@/features/chat/types'
 import {
   isToolProgressEvent,
   parseContextCompaction,
@@ -65,7 +64,7 @@ export interface StreamHandlerConfig {
   /** Pre-existing assistant message ID (skip auto-placeholder) */
   initialAssistantMsgId?: string
   /** Extra logic on RUN_STARTED (the run is admitted) */
-  onRunStarted?: (event: AgUiRunStartedEvent) => void
+  onRunStarted?: (event: AguiEventOf<'RUN_STARTED'>) => void
   /** Called when run ends (RUN_FINISHED / RUN_ERROR / stream done) */
   onRunComplete: () => void
   /** The run reported a (non-cancel) error on `message`; fires before onRunComplete. */
@@ -92,7 +91,8 @@ export interface StreamHandlerState {
 }
 
 export interface StreamHandler {
-  handleEvent: (event: AgUiEvent) => void
+  /** One AG-UI 1.0 event; a stream's reader (mochyProfile) gives either profile in that form. */
+  handleEvent: (event: AguiEvent) => void
   handleDone: () => void
   setStreamConnected: (connected: boolean) => void
   findMsg: () => Message | undefined
@@ -323,6 +323,19 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
       if (tc) return { msg: list[i]!, tc }
     }
     return undefined
+  }
+
+  // A tool result's images and display metadata, whether in the result's own frame or in
+  // the tool_result_metadata after it. A settled question is forgotten even with no card
+  // here. Images replace rather than add, so a result read again shows them once.
+  const showToolResult = (toolCallId: string, display: unknown, images: string[]) => {
+    const meta = displayMeta(display)
+    if (meta?.askUser)
+      forgetSettledQuestion(config.getConversationId(), toolCallId, meta.askUser.status)
+    const found = findTC(toolCallId)
+    if (!found) return
+    if (images.length > 0) found.tc.images = images
+    if (meta) found.tc.meta = { ...found.tc.meta, ...meta }
   }
 
   // ---------------------------------------------------------------------------
@@ -574,15 +587,16 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
   const isPersisted = (id: string | undefined): boolean =>
     !!id && !!getList()?.some((m) => m.sourceMessageId === id && m.dbId !== undefined)
 
-  const handleEvent = (event: AgUiEvent) => {
+  const handleEvent = (event: AguiEvent) => {
     if (!streamConnected) setStreamConnected(true)
     switch (event.type) {
       case 'RUN_STARTED': {
-        replyRun = event.execId || event.runId
-        if (event.model) state.streamModel = event.model
-        if (event.mode) state.streamMode = event.mode
-        if (event.mode || event.agentId) state.streamAgent = event.agentId
-        if (event.mode || event.agentName !== undefined) state.streamAgentName = event.agentName
+        const run = runInfo(event)
+        replyRun = run.execId || event.runId
+        if (run.model) state.streamModel = run.model
+        if (run.mode) state.streamMode = run.mode
+        if (run.mode || run.agentId) state.streamAgent = run.agentId
+        if (run.mode || run.agentName !== undefined) state.streamAgentName = run.agentName
         config.onRunStarted?.(event)
 
         // Bind to existing streaming msg or create a placeholder
@@ -614,13 +628,13 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
 
         if (activeMsg) {
           activeMsg.replyRun = replyRun
-          if (event.model) {
-            activeMsg.model = event.model
-            activeMsg.speakerModel = event.model
+          if (run.model) {
+            activeMsg.model = run.model
+            activeMsg.speakerModel = run.model
           }
-          if (event.mode) activeMsg.mode = event.mode
-          if (event.mode || event.agentId) activeMsg.agent = event.agentId
-          if (event.mode || event.agentName !== undefined) activeMsg.agent_name = event.agentName
+          if (run.mode) activeMsg.mode = run.mode
+          if (run.mode || run.agentId) activeMsg.agent = run.agentId
+          if (run.mode || run.agentName !== undefined) activeMsg.agent_name = run.agentName
         }
         break
       }
@@ -713,8 +727,8 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         msg.sourceMessageId = event.parentMessageId
         msg.tool_calls = [
           {
-            contentAt: event.contentAt ?? msg.contentEnd,
-            previousContentAt: event.previousContentAt,
+            contentAt: event.timestamp ?? msg.contentEnd,
+            previousContentAt: previousContentAt(event),
             id: event.toolCallId,
             name: event.toolCallName || 'tool_call',
             status: 'running',
@@ -753,17 +767,19 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         const found = findTC(event.toolCallId)
         if (found) {
           found.tc.awaitingResult = false
-          found.tc.result = event.content
+          found.tc.result = contentText(event.content)
           found.tc.status = 'done'
         }
+        showToolResult(event.toolCallId, toolResultDisplay(event), contentImages(event.content))
         break
       }
 
       case 'CUSTOM': {
-        if (event.name === 'image_content' && event.value) {
+        const name = mochyName(event)
+        if (name === 'image_content' && event.value) {
           const value = event.value as Record<string, string>
-          if (isPersisted(value.messageId)) break
-          const msg = ensureBody(value.messageId, 'text')
+          if (isPersisted(value.message_id)) break
+          const msg = ensureBody(value.message_id, 'text')
           if (msg) {
             outputAgain(msg)
             const src = imageSrc(event.value)
@@ -773,7 +789,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
               msg.images.push(src)
             }
           }
-        } else if (event.name === 'run_retry' && event.value) {
+        } else if (name === 'run_retry' && event.value) {
           const v = event.value as RetryInfo
           // A recovery can follow a completed tool row. Clear the previous hint
           // across segments without creating an empty reply for the clear event.
@@ -790,13 +806,13 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           retryShown = true
           const next = nextRetryTrouble(v, trouble, Date.now())
           if (next) showTrouble(next, row)
-        } else if (event.name === 'provider_fallback' && isProviderFallbackInfo(event.value)) {
+        } else if (name === 'provider_fallback' && isProviderFallbackInfo(event.value)) {
           clearRetries()
           showTrouble(nextFallbackTrouble(event.value, trouble, Date.now()))
-        } else if (event.name === 'run_stopped') {
+        } else if (name === 'run_stopped') {
           // How the run stopped on its channels; its RUN_ERROR follows.
           runStop = parseRunStop(event.value)
-        } else if (event.name === 'tool_progress' && isToolProgressEvent(event.value)) {
+        } else if (name === 'tool_progress' && isToolProgressEvent(event.value)) {
           // 工具进度（仅 live）：传输进度，或子 agent 的轮次。结果已到就不再回退，避免迟到的进度覆盖终态
           const { tool_call_id, done, total, bytes, total_bytes, round } = event.value
           const found = findTC(tool_call_id)
@@ -807,26 +823,26 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
               progress: Number.isFinite(round) ? { ...progress, round } : progress,
             }
           }
-        } else if (event.name === 'ask_user_question') {
+        } else if (name === 'ask_user_question') {
           // Live state only; the settled answers arrive with tool_result_metadata.
           const parsed = parseAskUserEvent(event.value)
           if (parsed)
             forgetSettledQuestion(config.getConversationId(), parsed.toolCallId, parsed.meta.status)
           const found = parsed && findTC(parsed.toolCallId)
           if (found) applyAskUserState(found.tc, parsed.meta)
-        } else if (event.name === 'inbox_delivered' && isInboxEntry(event.value)) {
+        } else if (name === 'inbox_delivered' && isInboxEntry(event.value)) {
           const entry = normalizeInboxEntry(event.value)
           // Insert first: an optional call would skip evaluating its arguments.
           const inserted = deliverInbox(entry)
           config.onInboxDelivered?.(entry, inserted)
-        } else if (event.name === 'message_usage' && event.value) {
+        } else if (name === 'message_usage' && event.value) {
           // A round's tokens, sent as it ends; history carries the same value.
           const v = event.value as { message_id?: unknown; usage?: unknown }
           const usage = parseTokenUsage(v.usage)
           const id = typeof v.message_id === 'string' ? v.message_id : undefined
           const entry = id && getList()?.find((m) => (m.sourceMessageId ?? m.id) === id)
           if (entry && usage) entry.usage = usage
-        } else if (event.name === 'reasoning_duration' && event.value) {
+        } else if (name === 'reasoning_duration' && event.value) {
           // A thought's time, sent as it ends; history carries the same value.
           const v = event.value as { message_id?: unknown; duration_ms?: unknown }
           const id = typeof v.message_id === 'string' ? v.message_id : undefined
@@ -834,55 +850,23 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
             id &&
             getList()?.find((m) => (m.sourceMessageId ?? m.id) === id && !!m.reasoning_content)
           if (entry && typeof v.duration_ms === 'number') entry.reasoningMs = v.duration_ms
-        } else if (event.name === ROUND_DISCARD_EVENT) {
+        } else if (name === ROUND_DISCARD_EVENT) {
           const value = event.value as { message_id?: unknown; preserved?: unknown } | null
           if (typeof value?.message_id === 'string')
             discardRound(value.message_id, value.preserved === true)
-        } else if (event.name === 'machine_mount') {
+        } else if (name === 'machine_mount') {
           const machineId = (event.value as { machine_id?: unknown } | null)?.machine_id
           if (typeof machineId === 'string') config.onMachineMount?.(machineId)
-        } else if (event.name === 'context_state') {
+        } else if (name === 'context_state') {
           const instructionsHash = parseContextStateHash(event.value)
           if (instructionsHash) config.onContextState?.(instructionsHash)
-        } else if (event.name === 'inbox_withdrawn' && Array.isArray(event.value)) {
+        } else if (name === 'inbox_withdrawn' && Array.isArray(event.value)) {
           const entries = event.value.filter(isInboxEntry).map(normalizeInboxEntry)
           if (entries.length > 0) config.onInboxWithdrawn?.(entries)
-        } else if (event.name === 'tool_result_metadata' && event.value) {
-          // Display metadata uses the same contract in live events and persisted messages.
-          const v = event.value as {
-            tool_call_id?: string
-            web_fetch?: WebFetchMeta
-            tool_output?: ToolOutputMeta
-            background_task?: unknown
-            ask_user_question?: unknown
-            subagent?: SubagentMeta
-            images?: unknown
-          }
-          const backgroundTask = parseBackgroundTaskMeta(v.background_task)
-          const askUser = parseAskUserMeta(v.ask_user_question)
-          if (askUser && v.tool_call_id)
-            forgetSettledQuestion(config.getConversationId(), v.tool_call_id, askUser.status)
-          const images = parseToolImages(v.images)
-          if (v.tool_call_id && images.length > 0) {
-            const found = findTC(v.tool_call_id)
-            if (found) found.tc.images = images
-          }
-          if (
-            v.tool_call_id &&
-            (v.web_fetch || v.tool_output || backgroundTask || askUser || v.subagent)
-          ) {
-            const found = findTC(v.tool_call_id)
-            if (found) {
-              found.tc.meta = {
-                ...found.tc.meta,
-                ...(v.web_fetch ? { webFetch: v.web_fetch } : {}),
-                ...(v.tool_output ? { toolOutput: v.tool_output } : {}),
-                ...(backgroundTask ? { backgroundTask } : {}),
-                ...(askUser ? { askUser } : {}),
-                ...(v.subagent ? { subagent: v.subagent } : {}),
-              }
-            }
-          }
+        } else if (name === 'tool_result_metadata' && event.value) {
+          // A result's metadata when the result's own frame did not carry it.
+          const v = event.value as { tool_call_id?: string; images?: unknown }
+          if (v.tool_call_id) showToolResult(v.tool_call_id, v, parseToolImages(v.images))
         }
         break
       }
@@ -903,48 +887,45 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
       }
 
       case 'RUN_FINISHED':
-        closeAllStreaming(true)
+        // Stopped, maybe while it retried: nothing waits any more, the line ends there.
+        if (isCancelled(event)) closeStopped()
+        else closeAllStreaming(true)
         state.runClosed = true
         config.onRunComplete()
         break
 
       case 'RUN_ERROR': {
-        if (event.code === 'cancelled') {
-          // Stopped while it retried: nothing waits any more, the line ends there.
-          closeStopped()
-        } else {
-          // Ensure we have a message to attach the error to
-          if (!activeMsg || activeMsg.status !== 'streaming') {
-            const placeholder = makeAssistantMsg(`stream-${Date.now()}`, {
-              reasoning_content: '',
-              images: [],
-            })
-            const l = ensureList()
-            l.push(placeholder)
-            activeMsg = l[l.length - 1]! // re-read Proxy from reactive array
-            activeKind = 'idle'
-            syncAssistantMsgId()
-          }
-          const errored = activeMsg
-          errored.status = 'error'
-          // The reply's line already says the request failed: the error as the server wrote it.
-          errored.errorText = event.message
-          // A run that ends in error shows it as its trouble's last attempt, on the
-          // row the error is on; how it stopped is what run_stopped said, if anything.
-          const last = stoppedTroubleOf(trouble, runStop)
-          showTrouble(
-            {
-              ...last,
-              attempts: [
-                ...last.attempts,
-                { at: Date.now(), channel: last.channel, error: event.message },
-              ],
-            },
-            errored
-          )
-          closeAllStreaming()
-          config.onRunError?.(errored)
+        // Ensure we have a message to attach the error to
+        if (!activeMsg || activeMsg.status !== 'streaming') {
+          const placeholder = makeAssistantMsg(`stream-${Date.now()}`, {
+            reasoning_content: '',
+            images: [],
+          })
+          const l = ensureList()
+          l.push(placeholder)
+          activeMsg = l[l.length - 1]! // re-read Proxy from reactive array
+          activeKind = 'idle'
+          syncAssistantMsgId()
         }
+        const errored = activeMsg
+        errored.status = 'error'
+        // The reply's line already says the request failed: the error as the server wrote it.
+        errored.errorText = event.message
+        // A run that ends in error shows it as its trouble's last attempt, on the
+        // row the error is on; how it stopped is what run_stopped said, if anything.
+        const last = stoppedTroubleOf(trouble, runStop)
+        showTrouble(
+          {
+            ...last,
+            attempts: [
+              ...last.attempts,
+              { at: Date.now(), channel: last.channel, error: event.message },
+            ],
+          },
+          errored
+        )
+        closeAllStreaming()
+        config.onRunError?.(errored)
 
         state.runClosed = true
         config.onRunComplete()

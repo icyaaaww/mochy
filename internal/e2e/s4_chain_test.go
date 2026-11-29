@@ -81,7 +81,7 @@ func TestReadsDoNotExpireRunsAndCrashRecovers(t *testing.T) {
 	}
 
 	// cur is the fifth server and finds no holder left to take over.
-	st := cur.follow(adm.Exec, "")
+	st := cur.follow(adm, "")
 	eventually(t, "the run given up", func() bool {
 		return !runningOrGivenUp(t, cur, adm.Branch)
 	})
@@ -107,7 +107,7 @@ func TestReadsDoNotExpireRunsAndCrashRecovers(t *testing.T) {
 	if again.Queued {
 		t.Fatalf("the next message was queued behind the dead run: %+v", again)
 	}
-	if got := text(cur.follow(again.Exec, "").toEnd(t)); got != "recovered" {
+	if got := text(cur.follow(again, "").toEnd(t)); got != "recovered" {
 		t.Fatalf("the next message got %q, want recovered", got)
 	}
 	if code, _ := cur.do(http.MethodGet, "/livez", nil); code != http.StatusOK {

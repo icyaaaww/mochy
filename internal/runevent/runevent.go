@@ -3,14 +3,10 @@
 // the CUSTOM payloads the server adds. It is owned by the execution
 // context. Its JSON is what stream chunks store and replay, so a change to
 // it is a storage change; the streams a client reads are written from it
-// by run/sse, execution/sse and host/compat/stream.
+// by run/sse and host/compat/stream.
 package runevent
 
 import "encoding/json"
-
-// ProtocolVersion is the stream protocol this package encodes. Version 2
-// added round_reset, which an older client cannot ignore safely.
-const ProtocolVersion = 2
 
 // EventType is the AG-UI "type" field.
 type EventType string

@@ -1,7 +1,8 @@
 // Package sse is the native chat AG-UI SSE stream entry of run:
 // GET /branches/{id}/events. Every chunk frame carries id "gen.offset", which
 // a reconnecting client sends back as Last-Event-ID (or ?cursor=), or passes
-// ?from=round to resume from the current in-progress round.
+// ?from=round to resume from the current in-progress round. ?profile=3 asks
+// for AG-UI 1.0 (see profile); without it the stream is profile 2.
 package sse
 
 import (
@@ -21,6 +22,7 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	"github.com/mochyai/mochy/internal/agui"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
@@ -32,9 +34,6 @@ import (
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/runevent"
 )
-
-// ProtocolVersion is the native chat SSE protocol declared in RUN_STARTED.
-const ProtocolVersion = "2.0"
 
 // Keepalive is the interval of comment frames written after RUN_STARTED;
 // WriteTimeout bounds each frame write.
@@ -137,7 +136,7 @@ func (m startedMeta) event(p Plan) runStartedFrame {
 		Mode:            m.Mode,
 		Model:           m.Model,
 		StartedAt:       m.StartedAt,
-		ProtocolVersion: ProtocolVersion,
+		ProtocolVersion: profile2Version,
 		RoundAfter:      string(p.RoundAfter),
 	}
 	if m.namedPreset() {
@@ -164,6 +163,11 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	prof, err := parseProfile(q.Get("profile"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	fromRound := q.Get("from") == "round"
 	var cur kernel.Cursor
 	var hasCursor bool
@@ -225,7 +229,11 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 	}
 	plan = settle(r.Context(), plan, head, follow)
 	meta := h.startedOf(r.Context(), p.Owner, rv)
-	out := newWriter(w, h.clk)
+	if prof == profile2 {
+		// Profile 2 is dropped once no client asks for it; these lines count them.
+		h.log.InfoContext(r.Context(), "run/sse: profile 2 stream", "branch", b)
+	}
+	out := newWriter(w, h.clk, prof)
 	if out.event("", meta.event(plan)) != nil {
 		return
 	}
@@ -308,24 +316,67 @@ func lost(ctx context.Context, err error) bool {
 }
 
 type writer struct {
-	mu  sync.Mutex
-	w   io.Writer
-	rc  *http.ResponseController
-	clk kernel.Clock
+	mu      sync.Mutex
+	w       io.Writer
+	rc      *http.ResponseController
+	clk     kernel.Clock
+	profile profile
 }
 
-func newWriter(w http.ResponseWriter, clk kernel.Clock) *writer {
+func newWriter(w http.ResponseWriter, clk kernel.Clock, p profile) *writer {
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("Connection", "keep-alive")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	return &writer{w: w, rc: http.NewResponseController(w), clk: clk}
+	return &writer{w: w, rc: http.NewResponseController(w), clk: clk, profile: p}
 }
 
-// event writes ev as one SSE frame, stamping timestamp via the injected clock.
+// terminal writes the event an execution's outcome ends the stream with. In
+// profile 3 a stop is the cancelled outcome; profile 2 reports it as
+// RUN_ERROR(cancelled).
+func (s *writer) terminal(id string, o execdomain.Outcome, thread, run string) error {
+	if s.profile == profile3 && o.Status == execdomain.Cancelled {
+		return s.event(id, agui.RunFinished{ThreadID: thread, RunID: run, Outcome: agui.CancelledOutcome{}})
+	}
+	return s.event(id, Terminal(o, thread, run))
+}
+
+// event writes ev, a stored event or RUN_STARTED, as one SSE frame of the
+// stream's profile.
 func (s *writer) event(id string, ev any) error {
+	if s.profile == profile3 {
+		return s.event3(id, ev)
+	}
+	return s.event2(id, ev)
+}
+
+func (s *writer) event3(id string, ev any) error {
+	var e agui.Event
+	switch ev := ev.(type) {
+	case runStartedFrame:
+		e = started3(ev)
+	case runevent.Event:
+		var err error
+		if e, err = event3(ev); err != nil {
+			return err
+		}
+	case agui.Event:
+		e = ev
+	default:
+		return fmt.Errorf("run/sse: no profile 3 form for %T", ev)
+	}
+	b, err := agui.AppendFrame(nil, id, e)
+	if err != nil {
+		return err
+	}
+	return s.frame(b)
+}
+
+// event2 writes ev as encoding/json does, stamping timestamp via the
+// injected clock.
+func (s *writer) event2(id string, ev any) error {
 	data, err := json.Marshal(ev)
 	if err != nil {
 		return err

@@ -1,13 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  createAgUiStreamHandler,
-  type StreamHandlerConfig,
-} from '@/features/chat/composables/agUiStreamHandler'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
+import { type StreamHandlerConfig } from '@/features/chat/composables/agUiStreamHandler'
 import { keepsWaitingDots } from '@/features/chat/composables/runTroubleState'
 import type { Message } from '@/features/chat/types'
 import { toolCallDisplayStatus } from '@/features/chat/utils/toolCallDisplayStatus'
 import { questionRecovery } from '@/features/chat/questionRecoveryStorage'
-import type { AgUiEvent } from '@/shared/types'
+import type { Profile2Event, WireEvent } from '@/shared/types'
+import { upcast } from '@/shared/api/sse/mochyProfile'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -37,7 +36,7 @@ function makeConfig(overrides: Partial<StreamHandlerConfig> = {}) {
 
 function makeHandler(overrides: Partial<StreamHandlerConfig> = {}) {
   const ctx = makeConfig(overrides)
-  const handler = createAgUiStreamHandler(ctx.config)
+  const handler = createWireStreamHandler(ctx.config)
   return { ...ctx, handler }
 }
 
@@ -160,7 +159,7 @@ describe('createAgUiStreamHandler', () => {
     it('updates agent metadata, calls onRunStarted, creates placeholder when no initialAssistantMsgId', () => {
       const { handler, messagesMap, onRunStarted } = makeHandler()
 
-      const event: AgUiEvent = {
+      const event: WireEvent = {
         type: 'RUN_STARTED',
         threadId: 'thread-1',
         runId: 'run-1',
@@ -169,8 +168,7 @@ describe('createAgUiStreamHandler', () => {
       }
       handler.handleEvent(event)
 
-      // Callback invoked
-      expect(onRunStarted).toHaveBeenCalledWith(event)
+      expect(onRunStarted).toHaveBeenCalledWith(upcast(event as Profile2Event))
 
       // Placeholder created
       const list = getList(messagesMap, 'conv-1')
@@ -531,7 +529,7 @@ describe('createAgUiStreamHandler', () => {
       handler.handleEvent({
         type: 'TOOL_CALL_START',
         toolCallId: 'tc-3',
-      } as AgUiEvent)
+      } as WireEvent)
 
       const list = getList(messagesMap, 'conv-1')
       // the placeholder became the tc msg
@@ -833,7 +831,7 @@ describe('createAgUiStreamHandler', () => {
   // the last row of the reply that shows something.
   describe('run trouble', () => {
     const T0 = new Date('2026-01-01T00:00:00Z').getTime()
-    const retry = (attempt: number, extra: Record<string, unknown> = {}): AgUiEvent => ({
+    const retry = (attempt: number, extra: Record<string, unknown> = {}): WireEvent => ({
       type: 'CUSTOM',
       name: 'run_retry',
       value: {
@@ -971,7 +969,7 @@ describe('createAgUiStreamHandler', () => {
     })
 
     // Waiting for the user's computer is the same line, in its own words.
-    const machine = (phase: string, extra: Record<string, unknown> = {}): AgUiEvent => ({
+    const machine = (phase: string, extra: Record<string, unknown> = {}): WireEvent => ({
       type: 'CUSTOM',
       name: 'run_retry',
       value: {
@@ -1061,14 +1059,14 @@ describe('createAgUiStreamHandler', () => {
     it.each([
       [
         'a tool call',
-        [{ type: 'TOOL_CALL_START', toolCallId: 'c1', toolCallName: 'Bash' }] as AgUiEvent[],
+        [{ type: 'TOOL_CALL_START', toolCallId: 'c1', toolCallName: 'Bash' }] as WireEvent[],
       ],
       [
         'reasoning',
         [
           { type: 'REASONING_START', messageId: 'm1' },
           { type: 'REASONING_MESSAGE_CONTENT', messageId: 'm1:reasoning', delta: '想想' },
-        ] as AgUiEvent[],
+        ] as WireEvent[],
       ],
     ])('%s after a retry: recovered too, and the dock no longer says it retries', (_, events) => {
       const { handler, messagesMap } = started()
@@ -1095,7 +1093,7 @@ describe('createAgUiStreamHandler', () => {
       expect(getList(messagesMap, 'conv-1').filter((m) => m.retryHint)).toEqual([])
     })
 
-    const stopped = (kind: string, extra: Record<string, unknown> = {}): AgUiEvent => ({
+    const stopped = (kind: string, extra: Record<string, unknown> = {}): WireEvent => ({
       type: 'CUSTOM',
       name: 'run_stopped',
       value: {

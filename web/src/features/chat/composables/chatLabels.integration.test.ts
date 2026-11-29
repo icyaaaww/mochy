@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { createAgUiStreamHandler } from './agUiStreamHandler'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { mapSessionMessages } from '../mappers/sessionMappers'
 import { conversationLabels } from '../utils/conversationLabels'
 import { conversationDisplayMessages } from '../utils/conversationDisplayMessages'
 import type { Message } from '../types'
-import type { AgUiEvent, NativeMessageRow } from '@/shared/types'
+import type { WireEvent, NativeMessageRow } from '@/shared/types'
 import { nativeRow, nativeToolResultRow } from '../__tests__/nativeRowFixture'
 
 const base = new Date('2026-11-16T10:00:00').getTime()
 const minute = 60_000
 const run = { type: 'RUN_STARTED', threadId: 'c', runId: 'r', model: 'model' } as const
-const live = (events: AgUiEvent[]) => {
+const live = (events: WireEvent[]) => {
   const messagesMap = { value: {} as Record<string, Message[]> }
-  const handler = createAgUiStreamHandler({
+  const handler = createWireStreamHandler({
     getConversationId: () => 'c',
     messagesMap,
     onRunComplete: () => {},
@@ -33,7 +33,7 @@ const view = (rows: Message[]) => {
 
 describe('live, replay and history label parity', () => {
   it('keeps tool waits out of content time and matches durable history', () => {
-    const events: AgUiEvent[] = [
+    const events: WireEvent[] = [
       { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'checking', contentAt: base },
       {
         type: 'TOOL_CALL_START',
@@ -93,7 +93,7 @@ describe('live, replay and history label parity', () => {
   })
 
   it('keeps a long thinking-to-tool gap before and after body content arrives', () => {
-    const events: AgUiEvent[] = [
+    const events: WireEvent[] = [
       { type: 'REASONING_START', messageId: 'a' },
       {
         type: 'REASONING_MESSAGE_CONTENT',
@@ -131,7 +131,7 @@ describe('live, replay and history label parity', () => {
     expect(first.rows).toHaveLength(2)
     expect(view(first.rows)).toEqual(view(mapSessionMessages(stored('', base), 'c')))
     expect(conversationLabels(first.rows).map((l) => l.showTime)).toEqual([true, true])
-    const text: AgUiEvent = {
+    const text: WireEvent = {
       type: 'TEXT_MESSAGE_CONTENT',
       messageId: 'a',
       delta: 'answer',
@@ -217,7 +217,7 @@ describe('live, replay and history label parity', () => {
       'c'
     )
     const messagesMap = { value: { c: [...historyRows] } as Record<string, Message[]> }
-    const handler = createAgUiStreamHandler({
+    const handler = createWireStreamHandler({
       getConversationId: () => 'c',
       messagesMap,
       onRunComplete: () => {},

@@ -57,7 +57,7 @@ describe('streamSessionEvents', () => {
     await streamSessionEvents('branch-abc', {}, undefined, '1.42')
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/branch-abc/events',
+      'http://test-api/api/branches/branch-abc/events?profile=3',
       expect.objectContaining({
         method: 'GET',
         headers: { 'Last-Event-ID': '1.42' },
@@ -71,7 +71,7 @@ describe('streamSessionEvents', () => {
     await streamSessionEvents('branch-xyz', {})
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/branch-xyz/events',
+      'http://test-api/api/branches/branch-xyz/events?profile=3',
       { method: 'GET' },
       expect.anything()
     )
@@ -82,7 +82,7 @@ describe('streamSessionEvents', () => {
     await streamSessionEvents('branch-abc', {}, undefined, 'round')
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/branch-abc/events?from=round',
+      'http://test-api/api/branches/branch-abc/events?profile=3&from=round',
       { method: 'GET' },
       expect.anything()
     )
@@ -93,7 +93,7 @@ describe('streamSessionEvents', () => {
     await streamSessionEvents('branch/with spaces', {})
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/branch%2Fwith%20spaces/events',
+      'http://test-api/api/branches/branch%2Fwith%20spaces/events?profile=3',
       { method: 'GET' },
       expect.anything()
     )
@@ -134,18 +134,31 @@ describe('streamChatMessage', () => {
       expect.anything()
     )
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/b1/events?run=r1',
+      'http://test-api/api/branches/b1/events?profile=3&run=r1',
       { method: 'GET' },
       expect.anything()
     )
   })
 
   it.each([
-    ['RUN_ACTIVE', { code: 'RUN_ACTIVE', message: '该会话正在运行，请等待完成或停止后再发送' }],
-    ['not_continuable', { code: 'nothing_to_continue', message: '没有可继续的内容' }],
-    ['run_cancelled', { code: 'cancelled', message: 'run was cancelled' }],
+    [
+      'RUN_ACTIVE',
+      {
+        type: 'RUN_ERROR',
+        code: 'RUN_ACTIVE',
+        message: '该会话正在运行，请等待完成或停止后再发送',
+      },
+    ],
+    [
+      'not_continuable',
+      { type: 'RUN_ERROR', code: 'nothing_to_continue', message: '没有可继续的内容' },
+    ],
+    [
+      'run_cancelled',
+      { type: 'RUN_FINISHED', threadId: 't1', runId: '', outcome: { type: 'cancelled' } },
+    ],
   ] as const)(
-    'translates 409 %s admission conflict to canonical RUN_ERROR + onDone',
+    'ends a turn refused with 409 %s as its stream would, then onDone',
     async (serverCode, expected) => {
       mockStreamSse.mockClear()
       const conflict = Object.assign(new Error('Conflict'), {
@@ -172,7 +185,7 @@ describe('streamChatMessage', () => {
         expect.objectContaining({ key: `run-${serverCode}`, reject_busy: true }),
         expect.anything()
       )
-      expect(onEvent).toHaveBeenCalledWith({ type: 'RUN_ERROR', ...expected })
+      expect(onEvent).toHaveBeenCalledWith(expected)
       expect(onDone).toHaveBeenCalledOnce()
       // A refused turn was never taken: nothing names a branch for it.
       expect(onAccepted).not.toHaveBeenCalled()

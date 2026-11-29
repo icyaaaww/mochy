@@ -50,7 +50,7 @@ func TestDeploymentChannelSwitchesSourcesPrivately(t *testing.T) {
 	conf := aggregateDeploy(t, dir, first, second)
 	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(dir, "state"), "--deploy-config", conf)
 	adm := newAggregateRun(s)
-	events := s.follow(adm.Exec, "").toEnd(t)
+	events := s.follow(adm, "").toEnd(t)
 	if text(events) != "done" || chatCalls(first) != 1 || chatCalls(second) != 1 || len(modelNotices(t, events)) != 0 {
 		t.Fatalf("stream %s, replies %q, calls %d/%d", types(events), text(events), chatCalls(first), chatCalls(second))
 	}
@@ -91,7 +91,7 @@ func testSourceTakeover(t *testing.T, dsn string, disableSecond bool) {
 	flags := append([]string{"--deploy-config", conf}, leaseFlags...)
 	a := startServer(t, "A", dsn, filepath.Join(dir, "a"), flags...)
 	adm := newAggregateRun(a)
-	seen := a.follow(adm.Exec, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
+	seen := a.follow(adm, "").until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
 	a.kill()
 	wantText, wantFirst, wantSecond := "complete", 1, 2
 	if disableSecond {
@@ -99,7 +99,7 @@ func testSourceTakeover(t *testing.T, dsn string, disableSecond bool) {
 		wantText, wantFirst, wantSecond = "new source", 2, 1
 	}
 	b := startServer(t, "B", dsn, filepath.Join(dir, "b"), flags...)
-	events := b.follow(adm.Exec, seen[len(seen)-1].ID).toEnd(t)
+	events := b.resume(adm, seen[len(seen)-1].ID).toEnd(t)
 	if text(events) != wantText || chatCalls(first) != wantFirst || chatCalls(second) != wantSecond || len(modelNotices(t, events)) != 0 {
 		t.Fatalf("resumed stream %s, text %q, calls %d/%d", types(events), text(events), chatCalls(first), chatCalls(second))
 	}
@@ -122,7 +122,7 @@ func TestSourceSwitchAfterPartialOutput(t *testing.T) {
 	dir := t.TempDir()
 	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(dir, "state"), "--deploy-config", aggregateDeploy(t, dir, first, second))
 	adm := newAggregateRun(s)
-	es := s.follow(adm.Exec, "").toEnd(t)
+	es := s.follow(adm, "").toEnd(t)
 	h := s.history(adm.Branch)
 	if es[len(es)-1].Type != "RUN_FINISHED" || len(modelNotices(t, es)) != 0 || len(h) < 3 || h[len(h)-1].text() != "replacement" || !strings.Contains(h[len(h)-2].text(), "partial") {
 		t.Fatalf("events %s; history %+v", types(es), h)
@@ -159,7 +159,7 @@ func TestSkipActiveSourceFromPeer(t *testing.T) {
 	}
 	b.signal(syscall.SIGCONT)
 	b.call(http.MethodPost, "/api/v1/sessions/"+adm.Branch+"/switch-channel", nil, http.StatusOK, nil)
-	es := a.follow(adm.Exec, "").toEnd(t)
+	es := a.follow(adm, "").toEnd(t)
 	gate.Release()
 	if es[len(es)-1].Type != "RUN_FINISHED" || chatCalls(second) != 0 || chatCalls(direct) != 1 {
 		t.Fatalf("end %s, calls %d/%d", types(es), chatCalls(second), chatCalls(direct))
@@ -177,7 +177,7 @@ func TestPartialSourceToolCallIsNeverExecuted(t *testing.T) {
 	var agent struct{ ID string }
 	s.call(http.MethodPost, "/api/agents", map[string]any{"id": "with-todo", "spec": map[string]any{"name": "With todo", "mode": "agent", "tool_groups": []string{"todo"}}}, http.StatusCreated, &agent)
 	adm := s.newTree(agent.ID, "plan it")
-	events := s.follow(adm.Exec, "").toEnd(t)
+	events := s.follow(adm, "").toEnd(t)
 	if events[len(events)-1].Type != "RUN_FINISHED" || len(modelNotices(t, events)) != 0 || chatCalls(first) != 1 || chatCalls(second) != 2 {
 		t.Fatalf("events %s; calls %d/%d", types(events), chatCalls(first), chatCalls(second))
 	}
@@ -215,7 +215,7 @@ func TestSourceSwitchAfterReasoningAndImage(t *testing.T) {
 	cfg := writeSourceDeploy(t, t.TempDir(), first.URL, "google", backup.URL(), false)
 	s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", cfg)
 	adm := newAggregateRun(s)
-	events := s.follow(adm.Exec, "").toEnd(t)
+	events := s.follow(adm, "").toEnd(t)
 	h := s.history(adm.Branch)
 	if events[len(events)-1].Type != "RUN_FINISHED" || len(modelNotices(t, events)) != 0 || chatCalls(backup) != 1 || len(h) < 3 {
 		t.Fatalf("events %s; history %s", types(events), texts(h))

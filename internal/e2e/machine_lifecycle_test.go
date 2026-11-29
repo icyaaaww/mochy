@@ -36,7 +36,7 @@ func (l *lifeSession) run(call fakeoai.ToolCall, end string) []event {
 	if adm.Queued {
 		l.t.Fatalf("turn %d queued behind another run", l.turns+1)
 	}
-	es := l.s.follow(adm.Exec, "").toEndBy(l.t, time.Now().Add(bootTimeout))
+	es := l.s.follow(adm, "").toEndBy(l.t, time.Now().Add(bootTimeout))
 	if got := es[len(es)-1]; got.Type != "RUN_FINISHED" || text(es) != end {
 		l.t.Fatalf("turn %d ended with %s, text %q", l.turns+1, got.Raw, text(es))
 	}
@@ -62,7 +62,7 @@ func computerLifecycle(t *testing.T) *lifeSession {
 	up.Enqueue(fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "mount", Name: "use_environment", Arguments: useOnce(pc.id)}}},
 		fakeoai.Text("mounted"))
 	adm := s.newTree(preset, "mount")
-	st := s.follow(adm.Exec, "")
+	st := s.follow(adm, "")
 	es := st.toEndBy(t, time.Now().Add(bootTimeout))
 	if got := es[len(es)-1]; got.Type != "RUN_FINISHED" || text(es) != "mounted" {
 		t.Fatalf("the mount turn ended with %s, text %q", got.Raw, text(es))

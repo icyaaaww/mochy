@@ -1,13 +1,11 @@
 import { flushPromises, mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { createPinia } from 'pinia'
 import { ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
 import TroubleAttempts from './TroubleAttempts.vue'
-import {
-  createAgUiStreamHandler,
-  ROUND_DISCARD_EVENT,
-} from '@/features/chat/composables/agUiStreamHandler'
+import { ROUND_DISCARD_EVENT } from '@/features/chat/composables/agUiStreamHandler'
 import { mapSessionMessages } from '@/features/chat/mappers/sessionMappers'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 import type { Message, RunTrouble } from '@/features/chat/types'
@@ -280,7 +278,7 @@ describe('no old hint lines under a reply', () => {
 describe('sender labels around interrupted output', () => {
   it('keeps the sender visible when the first reply ends in refusal', async () => {
     const messagesMap = ref<Record<string, Message[]>>({ [CONV]: [user('u1')] })
-    const handler = createAgUiStreamHandler({
+    const handler = createWireStreamHandler({
       getConversationId: () => CONV,
       messagesMap,
       onRunComplete: vi.fn(),

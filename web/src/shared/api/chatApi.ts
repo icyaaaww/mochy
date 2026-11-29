@@ -1,5 +1,5 @@
 import type {
-  AgUiEvent,
+  AguiEvent,
   InboxDelivery,
   InboxDeliveryRequest,
   InboxSnapshotResponse,
@@ -7,8 +7,8 @@ import type {
   NativeTreeMessagesResponse,
   QueuedMessageResponse,
   QueuedTurnResponse,
-  RunAgentInput,
-  RunAgentInputMessage,
+  TurnInput,
+  TurnInputMessage,
   SessionMessage,
   SessionMessageInputPart,
   SessionMessagesResponse,
@@ -26,6 +26,7 @@ import {
   NON_RECOVERABLE_CHAT_STREAM_MESSAGE,
   streamSse,
 } from '@/shared/api/sse'
+import { PROFILE } from '@/shared/api/sse/mochyProfile'
 import { randomUUID } from '@/shared/utils/randomUUID'
 
 // The service is restarting or out of reach; a request it never took can be sent again.
@@ -56,7 +57,7 @@ interface NativeUserMessage {
   >
 }
 
-const toNativeMessage = (msg: RunAgentInputMessage): NativeUserMessage => {
+const toNativeMessage = (msg: TurnInputMessage): NativeUserMessage => {
   if (typeof msg.content === 'string') return { content: msg.content }
   const hasImages = msg.content.some(
     (part) => (part.type === 's3_key' && !!part.s3Key) || (part.type === 'binary' && !!part.data)
@@ -170,19 +171,25 @@ const toNativeAgentSelection = (
   return sel
 }
 
-const ADMISSION_CONFLICT_ERRORS: Record<string, { code: string; message: string }> = {
-  RUN_ACTIVE: {
+// How the stream would have ended the turn a 409 refuses: an error the client shows,
+// or, for a run the user stopped, the stop.
+const ADMISSION_CONFLICTS: Record<string, (threadId: string) => AguiEvent> = {
+  RUN_ACTIVE: () => ({
+    type: 'RUN_ERROR',
     code: 'RUN_ACTIVE',
     message: '该会话正在运行，请等待完成或停止后再发送',
-  },
-  not_continuable: {
+  }),
+  not_continuable: () => ({
+    type: 'RUN_ERROR',
     code: 'nothing_to_continue',
     message: '没有可继续的内容',
-  },
-  run_cancelled: {
-    code: 'cancelled',
-    message: 'run was cancelled',
-  },
+  }),
+  run_cancelled: (threadId) => ({
+    type: 'RUN_FINISHED',
+    threadId,
+    runId: '',
+    outcome: { type: 'cancelled' },
+  }),
 }
 
 interface NativeInboxImage {
@@ -265,7 +272,7 @@ const normalizeInboxItem = (raw: Partial<NativeInboxItemResponse>): QueuedMessag
 }
 
 const buildAdmitRequest = (
-  request: RunAgentInput
+  request: TurnInput
 ): { url: string; key: string; body: Record<string, unknown> } => {
   const key = request.runId || `run_${randomUUID()}`
   const mount = request.machineId !== undefined ? { mount: request.machineId } : {}
@@ -356,8 +363,8 @@ const buildAdmitRequest = (
 
 // Chat API - 2-step native run admission + SSE stream
 export interface StreamChatCallbacks {
-  onEvent?: (event: AgUiEvent, id?: string) => void // 接收到 AG-UI 事件；id 为 SSE 事件 id（游标）
-  onDone?: () => void // 收到 RUN_FINISHED / RUN_ERROR / [DONE]
+  onEvent?: (event: AguiEvent, id?: string) => void // 接收到 AG-UI 1.0 事件；id 为 SSE 事件 id（游标）
+  onDone?: () => void // 收到 RUN_FINISHED / RUN_ERROR
   onError?: (error: string) => void // 发生错误
   onOpen?: () => void // SSE 连接建立成功（HTTP 200 响应头已收到）
   onQueued?: (turn: QueuedTurnResponse) => void
@@ -374,7 +381,7 @@ export interface AdmittedTurn {
 }
 
 export const streamChatMessage = async (
-  request: RunAgentInput,
+  request: TurnInput,
   callbacks: StreamChatCallbacks,
   abortSignal?: AbortSignal
 ): Promise<void> => {
@@ -406,9 +413,9 @@ export const streamChatMessage = async (
     } catch (error) {
       const apiError = normalizeApiError(error, NON_RECOVERABLE_CHAT_STREAM_MESSAGE)
       const conflict =
-        apiError.status === 409 ? ADMISSION_CONFLICT_ERRORS[errorCodeOf(apiError) ?? ''] : undefined
+        apiError.status === 409 ? ADMISSION_CONFLICTS[errorCodeOf(apiError) ?? ''] : undefined
       if (conflict) {
-        callbacks.onEvent?.({ type: 'RUN_ERROR', ...conflict })
+        callbacks.onEvent?.(conflict(request.threadId ?? ''))
         callbacks.onDone?.()
         return
       }
@@ -425,9 +432,10 @@ export const streamChatMessage = async (
       return
     }
 
-    const runQuery = accepted?.run ? `?run=${encodeURIComponent(accepted.run)}` : ''
+    const query = new URLSearchParams({ profile: PROFILE })
+    if (accepted?.run) query.set('run', accepted.run)
     const eventsUrl = getRuntimeApiUrl(
-      `/api/branches/${encodeURIComponent(branch)}/events${runQuery}`
+      `/api/branches/${encodeURIComponent(branch)}/events?${query}`
     )
     let started = false
 
@@ -493,7 +501,9 @@ export const streamSessionEvents = async (
 ): Promise<void> => {
   const isRound = cursor === 'round'
   const lastEventId = !isRound && cursor ? cursor : undefined
-  const path = `/api/branches/${encodeURIComponent(branchId)}/events${isRound ? '?from=round' : ''}`
+  const query = new URLSearchParams({ profile: PROFILE })
+  if (isRound) query.set('from', 'round')
+  const path = `/api/branches/${encodeURIComponent(branchId)}/events?${query}`
   const headers: Record<string, string> = {}
   if (lastEventId) headers['Last-Event-ID'] = lastEventId
 
@@ -760,7 +770,7 @@ export const fetchPendingQuestions = async (
 // Session inbox - 运行中排队一条用户消息，下一个模型调用边界送达（空闲时直接唤醒）
 export const queueMessage = async (
   branchId: string,
-  message: RunAgentInputMessage & { submission_id?: string; deliver?: InboxDelivery }
+  message: TurnInputMessage & { submission_id?: string; deliver?: InboxDelivery }
 ): Promise<QueuedMessageResponse> => {
   const key = message.submission_id || `inbox_${randomUUID()}`
   return requestWithPolicy(

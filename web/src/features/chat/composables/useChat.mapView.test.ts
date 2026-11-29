@@ -5,7 +5,7 @@ import { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { CONVERSATION_CACHE_VERSION } from '@/features/chat/conversationListCache'
 import { writeJsonCache } from '@/shared/lib/storage/jsonCache'
-import type { RunAgentInput, SessionMessagesResponse } from '@/shared/types'
+import type { TurnInput, SessionMessagesResponse } from '@/shared/types'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 
 vi.mock('@/features/chat/api/chatApi', () => ({
@@ -104,7 +104,7 @@ describe('useChat historical map views and selection guards', () => {
 
   it('keeps canonical branch A across sibling map view, list, reload, reopen, and send', async () => {
     vi.useFakeTimers()
-    const sent: RunAgentInput[] = []
+    const sent: TurnInput[] = []
     streamChat.mockImplementation(async (request) => {
       sent.push(request)
     })
@@ -164,7 +164,7 @@ describe('useChat historical map views and selection guards', () => {
   })
 
   it('normalizes stale cached conversationList entries whose sessionId diverged from id', async () => {
-    const sent: RunAgentInput[] = []
+    const sent: TurnInput[] = []
     streamChat.mockImplementation(async (request) => {
       sent.push(request)
     })
@@ -303,7 +303,7 @@ describe('useChat historical map views and selection guards', () => {
   })
 
   it('ignores stale in-flight fetchBranchLeaf and keeps map anchor while canonical loadSessionMessages completes beneath it', async () => {
-    const sent: RunAgentInput[] = []
+    const sent: TurnInput[] = []
     streamChat.mockImplementation(async (request) => {
       sent.push(request)
     })
@@ -362,7 +362,7 @@ describe('useChat historical map views and selection guards', () => {
   })
 
   it('completes reconcileActiveActivity canonical sync beneath the map view when a map node is selected mid-flight', async () => {
-    const sent: RunAgentInput[] = []
+    const sent: TurnInput[] = []
     streamChat.mockImplementation(async (request) => {
       sent.push(request)
     })
@@ -475,7 +475,7 @@ describe('useChat historical map views and selection guards', () => {
   })
 
   it('a send from a node names its entry’s tree as known when sent, not when chosen', async () => {
-    const sent: RunAgentInput[] = []
+    const sent: TurnInput[] = []
     streamChat.mockImplementation(async (request) => {
       sent.push(request)
     })

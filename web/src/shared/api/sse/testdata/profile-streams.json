@@ -1,0 +1,668 @@
+[
+  {
+    "name": "stop",
+    "p2": [
+      {
+        "agentId": "agent_1",
+        "agentName": "Planner",
+        "execId": "r1",
+        "mode": "agent",
+        "model": "claude-native",
+        "protocolVersion": "2.0",
+        "runId": "admit-1",
+        "sessionId": "b1",
+        "startedAt": "2026-11-22T12:00:00Z",
+        "threadId": "t1",
+        "timestamp": 1795348800000,
+        "type": "RUN_STARTED"
+      },
+      {
+        "stepName": "context_compaction",
+        "timestamp": 1795348800000,
+        "type": "STEP_STARTED"
+      },
+      {
+        "activityType": "context_compaction",
+        "content": {
+          "message_id": 4
+        },
+        "messageId": "a1",
+        "replace": true,
+        "timestamp": 1795348800000,
+        "type": "ACTIVITY_SNAPSHOT"
+      },
+      {
+        "stepName": "context_compaction",
+        "timestamp": 1795348800000,
+        "type": "STEP_FINISHED"
+      },
+      {
+        "contentAt": 1000,
+        "messageId": "m1",
+        "previousContentAt": 900,
+        "timestamp": 1795348800000,
+        "type": "REASONING_START"
+      },
+      {
+        "messageId": "m1r",
+        "role": "reasoning",
+        "timestamp": 1795348800000,
+        "type": "REASONING_MESSAGE_START"
+      },
+      {
+        "contentAt": 1100,
+        "delta": "think",
+        "messageId": "m1r",
+        "timestamp": 1795348800000,
+        "type": "REASONING_MESSAGE_CONTENT"
+      },
+      {
+        "messageId": "m1r",
+        "timestamp": 1795348800000,
+        "type": "REASONING_MESSAGE_END"
+      },
+      {
+        "messageId": "m1",
+        "timestamp": 1795348800000,
+        "type": "REASONING_END"
+      },
+      {
+        "name": "reasoning_duration",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "duration_ms": 100,
+          "message_id": "m1"
+        }
+      },
+      {
+        "contentAt": 1200,
+        "parentMessageId": "m1",
+        "previousContentAt": 1100,
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{\"path\":\"a\"}",
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "content": "ok",
+        "messageId": "m2",
+        "role": "tool",
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "name": "tool_result_metadata",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "tool_call_id": "c1"
+        }
+      },
+      {
+        "name": "message_usage",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "message_id": "m1",
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 3,
+            "output": 0,
+            "reasoning": 0,
+            "total": 3
+          }
+        }
+      },
+      {
+        "contentAt": 1300,
+        "messageId": "m3",
+        "previousContentAt": 1200,
+        "role": "assistant",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_START"
+      },
+      {
+        "contentAt": 1300,
+        "delta": "partial",
+        "messageId": "m3",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "contentAt": 1350,
+        "name": "image_content",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "messageId": "m3",
+          "url": "data:image/png;base64,AAAA"
+        }
+      },
+      {
+        "messageId": "m3",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_END"
+      },
+      {
+        "code": "cancelled",
+        "message": "run was cancelled",
+        "timestamp": 1795348800000,
+        "type": "RUN_ERROR"
+      }
+    ],
+    "p3": [
+      {
+        "metadata": {
+          "mochy.agentId": "agent_1",
+          "mochy.agentName": "Planner",
+          "mochy.execId": "r1",
+          "mochy.mode": "agent",
+          "mochy.model": "claude-native",
+          "mochy.profile": 3,
+          "mochy.sessionId": "b1",
+          "mochy.startedAt": "2026-11-22T12:00:00Z"
+        },
+        "protocolVersion": "1.0",
+        "runId": "admit-1",
+        "threadId": "t1",
+        "type": "RUN_STARTED"
+      },
+      {
+        "stepName": "context_compaction",
+        "type": "STEP_STARTED"
+      },
+      {
+        "activityType": "context_compaction",
+        "content": {
+          "message_id": 4
+        },
+        "messageId": "a1",
+        "replace": true,
+        "type": "ACTIVITY_SNAPSHOT"
+      },
+      {
+        "stepName": "context_compaction",
+        "type": "STEP_FINISHED"
+      },
+      {
+        "messageId": "m1",
+        "metadata": {
+          "mochy.previousContentAt": 900
+        },
+        "timestamp": 1000,
+        "type": "REASONING_START"
+      },
+      {
+        "messageId": "m1r",
+        "role": "reasoning",
+        "type": "REASONING_MESSAGE_START"
+      },
+      {
+        "delta": "think",
+        "messageId": "m1r",
+        "timestamp": 1100,
+        "type": "REASONING_MESSAGE_CONTENT"
+      },
+      {
+        "messageId": "m1r",
+        "type": "REASONING_MESSAGE_END"
+      },
+      {
+        "messageId": "m1",
+        "type": "REASONING_END"
+      },
+      {
+        "name": "mochy.reasoning_duration",
+        "type": "CUSTOM",
+        "value": {
+          "duration_ms": 100,
+          "message_id": "m1"
+        }
+      },
+      {
+        "metadata": {
+          "mochy.previousContentAt": 1100
+        },
+        "parentMessageId": "m1",
+        "timestamp": 1200,
+        "toolCallId": "c1",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{\"path\":\"a\"}",
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "content": "ok",
+        "messageId": "m2",
+        "role": "tool",
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "name": "mochy.tool_result_metadata",
+        "type": "CUSTOM",
+        "value": {
+          "tool_call_id": "c1"
+        }
+      },
+      {
+        "name": "mochy.message_usage",
+        "type": "CUSTOM",
+        "value": {
+          "message_id": "m1",
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 3,
+            "output": 0,
+            "reasoning": 0,
+            "total": 3
+          }
+        }
+      },
+      {
+        "messageId": "m3",
+        "metadata": {
+          "mochy.previousContentAt": 1200
+        },
+        "role": "assistant",
+        "timestamp": 1300,
+        "type": "TEXT_MESSAGE_START"
+      },
+      {
+        "delta": "partial",
+        "messageId": "m3",
+        "timestamp": 1300,
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "name": "mochy.image_content",
+        "timestamp": 1350,
+        "type": "CUSTOM",
+        "value": {
+          "message_id": "m3",
+          "url": "data:image/png;base64,AAAA"
+        }
+      },
+      {
+        "messageId": "m3",
+        "type": "TEXT_MESSAGE_END"
+      },
+      {
+        "outcome": {
+          "type": "cancelled"
+        },
+        "runId": "admit-1",
+        "threadId": "t1",
+        "type": "RUN_FINISHED"
+      }
+    ]
+  },
+  {
+    "name": "withdrawn round",
+    "p2": [
+      {
+        "execId": "r1",
+        "mode": "agent",
+        "model": "claude-native",
+        "protocolVersion": "2.0",
+        "runId": "admit-1",
+        "sessionId": "b1",
+        "startedAt": "2026-11-22T12:00:00Z",
+        "threadId": "t1",
+        "timestamp": 1795348800000,
+        "type": "RUN_STARTED"
+      },
+      {
+        "contentAt": 1000,
+        "messageId": "m1",
+        "timestamp": 1795348800000,
+        "type": "REASONING_START"
+      },
+      {
+        "messageId": "m1r",
+        "role": "reasoning",
+        "timestamp": 1795348800000,
+        "type": "REASONING_MESSAGE_START"
+      },
+      {
+        "delta": "lost thought",
+        "messageId": "m1r",
+        "timestamp": 1795348800000,
+        "type": "REASONING_MESSAGE_CONTENT"
+      },
+      {
+        "contentAt": 1100,
+        "parentMessageId": "m1",
+        "previousContentAt": 1000,
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{\"pa",
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "name": "round_discard",
+        "timestamp": 1795348800000,
+        "type": "CUSTOM",
+        "value": {
+          "message_id": "m1"
+        }
+      },
+      {
+        "contentAt": 2000,
+        "messageId": "m2",
+        "role": "assistant",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_START"
+      },
+      {
+        "contentAt": 2000,
+        "delta": "kept",
+        "messageId": "m2",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "messageId": "m2",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_END"
+      },
+      {
+        "runId": "admit-1",
+        "threadId": "t1",
+        "timestamp": 1795348800000,
+        "type": "RUN_FINISHED"
+      }
+    ],
+    "p3": [
+      {
+        "metadata": {
+          "mochy.execId": "r1",
+          "mochy.mode": "agent",
+          "mochy.model": "claude-native",
+          "mochy.profile": 3,
+          "mochy.sessionId": "b1",
+          "mochy.startedAt": "2026-11-22T12:00:00Z"
+        },
+        "protocolVersion": "1.0",
+        "runId": "admit-1",
+        "threadId": "t1",
+        "type": "RUN_STARTED"
+      },
+      {
+        "messageId": "m1",
+        "timestamp": 1000,
+        "type": "REASONING_START"
+      },
+      {
+        "messageId": "m1r",
+        "role": "reasoning",
+        "type": "REASONING_MESSAGE_START"
+      },
+      {
+        "delta": "lost thought",
+        "messageId": "m1r",
+        "type": "REASONING_MESSAGE_CONTENT"
+      },
+      {
+        "metadata": {
+          "mochy.previousContentAt": 1000
+        },
+        "parentMessageId": "m1",
+        "timestamp": 1100,
+        "toolCallId": "c1",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{\"pa",
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "messageId": "m1r",
+        "type": "REASONING_MESSAGE_END"
+      },
+      {
+        "messageId": "m1",
+        "type": "REASONING_END"
+      },
+      {
+        "name": "mochy.round_discard",
+        "type": "CUSTOM",
+        "value": {
+          "message_id": "m1"
+        }
+      },
+      {
+        "messageId": "m2",
+        "role": "assistant",
+        "timestamp": 2000,
+        "type": "TEXT_MESSAGE_START"
+      },
+      {
+        "delta": "kept",
+        "messageId": "m2",
+        "timestamp": 2000,
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "messageId": "m2",
+        "type": "TEXT_MESSAGE_END"
+      },
+      {
+        "runId": "admit-1",
+        "threadId": "t1",
+        "type": "RUN_FINISHED"
+      }
+    ]
+  },
+  {
+    "name": "reconnected mid-call",
+    "p2": [
+      {
+        "execId": "r1",
+        "mode": "agent",
+        "model": "claude-native",
+        "protocolVersion": "2.0",
+        "runId": "admit-1",
+        "sessionId": "b1",
+        "startedAt": "2026-11-22T12:00:00Z",
+        "threadId": "t1",
+        "timestamp": 1795348800000,
+        "type": "RUN_STARTED"
+      },
+      {
+        "contentAt": 1000,
+        "messageId": "m1",
+        "role": "assistant",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_START"
+      },
+      {
+        "contentAt": 1000,
+        "delta": "first",
+        "messageId": "m1",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "contentAt": 1100,
+        "parentMessageId": "m1",
+        "previousContentAt": 1000,
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{\"pa",
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "delta": "th\":\"a\"}",
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "content": "ok",
+        "messageId": "m2",
+        "role": "tool",
+        "timestamp": 1795348800000,
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "contentAt": 1200,
+        "delta": " second",
+        "messageId": "m1",
+        "previousContentAt": 1100,
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "messageId": "m1",
+        "timestamp": 1795348800000,
+        "type": "TEXT_MESSAGE_END"
+      },
+      {
+        "runId": "admit-1",
+        "threadId": "t1",
+        "timestamp": 1795348800000,
+        "type": "RUN_FINISHED"
+      }
+    ],
+    "p3": [
+      {
+        "metadata": {
+          "mochy.execId": "r1",
+          "mochy.mode": "agent",
+          "mochy.model": "claude-native",
+          "mochy.profile": 3,
+          "mochy.sessionId": "b1",
+          "mochy.startedAt": "2026-11-22T12:00:00Z"
+        },
+        "protocolVersion": "1.0",
+        "runId": "admit-1",
+        "threadId": "t1",
+        "type": "RUN_STARTED"
+      },
+      {
+        "messageId": "m1",
+        "role": "assistant",
+        "timestamp": 1000,
+        "type": "TEXT_MESSAGE_START"
+      },
+      {
+        "delta": "first",
+        "messageId": "m1",
+        "timestamp": 1000,
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "metadata": {
+          "mochy.previousContentAt": 1000
+        },
+        "parentMessageId": "m1",
+        "timestamp": 1100,
+        "toolCallId": "c1",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "{\"pa",
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "messageId": "m1",
+        "role": "assistant",
+        "timestamp": 1000,
+        "type": "TEXT_MESSAGE_START"
+      },
+      {
+        "metadata": {
+          "mochy.previousContentAt": 1000
+        },
+        "parentMessageId": "m1",
+        "timestamp": 1100,
+        "toolCallId": "c1",
+        "toolCallName": "Read",
+        "type": "TOOL_CALL_START"
+      },
+      {
+        "delta": "th\":\"a\"}",
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_ARGS"
+      },
+      {
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_END"
+      },
+      {
+        "content": "ok",
+        "messageId": "m2",
+        "role": "tool",
+        "toolCallId": "c1",
+        "type": "TOOL_CALL_RESULT"
+      },
+      {
+        "delta": " second",
+        "messageId": "m1",
+        "metadata": {
+          "mochy.previousContentAt": 1100
+        },
+        "timestamp": 1200,
+        "type": "TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "messageId": "m1",
+        "type": "TEXT_MESSAGE_END"
+      },
+      {
+        "runId": "admit-1",
+        "threadId": "t1",
+        "type": "RUN_FINISHED"
+      }
+    ]
+  }
+]

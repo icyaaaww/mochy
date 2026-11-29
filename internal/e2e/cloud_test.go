@@ -77,7 +77,7 @@ func TestCloudForm(t *testing.T) {
 	// A run on it ends at once: the refusal is the same on every retry.
 	start := time.Now()
 	a := o.newTree(o.configure(up), "hi")
-	end := o.follow(a.Exec, "").toEnd(t)
+	end := o.follow(a, "").toEnd(t)
 	if last := end[len(end)-1]; last.Type != "RUN_ERROR" || !strings.Contains(last.Raw, "private network") {
 		t.Fatalf("run on a loopback channel ended %s, want RUN_ERROR naming the private network", last.Raw)
 	}

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onBeforeUnmount, onMounted, provide } from 'vue'
-import { createAgUiStreamHandler } from '@/features/chat/composables/agUiStreamHandler'
-import type { StreamHandler } from '@/features/chat/composables/agUiStreamHandler'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
+import type { WireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import { groupFriendlyToolCallMessages } from '@/features/chat/groupToolCallMessages'
 import MessageBubble from '@/components/chat/MessageBubble.vue'
 import { webFetchIconCacheBustKey } from '@/components/chat/webFetchIconCache'
 import type { Message } from '@/features/chat/types'
-import type { AgUiEvent } from '@/shared/types'
+import type { WireEvent } from '@/shared/types'
 
 // ---------------------------------------------------------------------------
 // Reactive state
@@ -14,7 +14,7 @@ import type { AgUiEvent } from '@/shared/types'
 
 const CONV_ID = 'debug-conv'
 const messagesMap = ref<Record<string, Message[]>>({ [CONV_ID]: [] })
-const eventLog = ref<{ idx: number; type: string; raw: AgUiEvent }[]>([])
+const eventLog = ref<{ idx: number; type: string; raw: WireEvent }[]>([])
 const autoPlaySpeed = ref(400) // ms between steps
 const isAutoPlaying = ref(false)
 const currentPreset = ref<string | null>(null)
@@ -34,17 +34,17 @@ provide(webFetchIconCacheBustKey, iconCacheBustKey)
 // Handler creation
 // ---------------------------------------------------------------------------
 
-let handler: StreamHandler = createHandler()
+let handler: WireStreamHandler = createHandler()
 
-function createHandler(): StreamHandler {
-  return createAgUiStreamHandler({
+function createHandler(): WireStreamHandler {
+  return createWireStreamHandler({
     getConversationId: () => CONV_ID,
     messagesMap,
     onRunComplete: () => {
       eventLog.value.push({
         idx: ++eventCounter,
         type: '--- onRunComplete ---',
-        raw: { type: 'RUN_FINISHED' } as AgUiEvent,
+        raw: { type: 'RUN_FINISHED' } as WireEvent,
       })
     },
   })
@@ -94,7 +94,7 @@ async function clearDebugIconCache() {
 
 const messageListRef = ref<HTMLElement | null>(null)
 
-function fire(event: AgUiEvent) {
+function fire(event: WireEvent) {
   eventLog.value.push({ idx: ++eventCounter, type: event.type, raw: event })
   handler.handleEvent(event)
   nextTick(() => {
@@ -151,7 +151,7 @@ function fireTCMetadata(meta: { title?: string; url?: string; host?: string; fav
   })
 }
 function fireRunFinished() {
-  fire({ type: 'RUN_FINISHED' } as AgUiEvent)
+  fire({ type: 'RUN_FINISHED' } as WireEvent)
 }
 function fireRetry(attempt: number, error: string) {
   fire({
@@ -171,7 +171,7 @@ function fireRetry(attempt: number, error: string) {
 const LONG_ERROR =
   'Post "https://api.example.com/v1/chat/completions": stream error: stream ID 7; INTERNAL_ERROR; received from peer — upstream closed the connection before the first byte, retrying with backoff'
 function fireRunError(msg = 'something went wrong') {
-  fire({ type: 'RUN_ERROR', message: msg } as AgUiEvent)
+  fire({ type: 'RUN_ERROR', message: msg } as WireEvent)
 }
 
 // ---------------------------------------------------------------------------

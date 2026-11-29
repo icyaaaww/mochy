@@ -57,7 +57,7 @@ func askOn(t *testing.T, name, dsn, stateDir string, extra ...string) (*proc, *f
 		fakeoai.Text("noted"))
 	s := startServer(t, name, dsn, stateDir, extra...)
 	adm := s.newTree(s.configure(up, "interaction"), "start a project")
-	st := s.follow(adm.Exec, "")
+	st := s.follow(adm, "")
 	es := st.until(t, func(e event) bool { return e.Type == "CUSTOM" && e.Name == "ask_user_question" })
 	asks := askStatuses(t, es)
 	if len(asks) != 1 || asks[0].Status != "pending" || asks[0].ToolCallID != "call_ask" || asks[0].ExpiresInMS == nil {

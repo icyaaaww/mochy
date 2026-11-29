@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createAgUiStreamHandler } from './agUiStreamHandler'
+import { createWireStreamHandler } from '@/features/chat/composables/wireStreamHandler'
 import type { Message } from '@/features/chat/types'
 
 describe('agUiStreamHandler context_state custom event', () => {
   it('forwards valid instructions_hash updates and ignores malformed payloads', () => {
     const onContextState = vi.fn()
     const messagesMap = { value: { c1: [] as Message[] } }
-    const handler = createAgUiStreamHandler({
+    const handler = createWireStreamHandler({
       getConversationId: () => 'c1',
       messagesMap,
       onRunComplete: vi.fn(),

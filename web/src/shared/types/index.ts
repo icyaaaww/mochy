@@ -1,3 +1,5 @@
+import type { AguiEvent } from './agui'
+export type { AguiEvent, AguiEventOf } from './agui'
 // JSON 可序列化值（用于收敛 unknown 过宽字段）
 export type JsonPrimitive = string | number | boolean | null
 // 注意：这里刻意不做递归定义（Record<string, JsonValue>）以避免在 Vue/Pinia 的深层类型展开中触发 TS2589。
@@ -12,7 +14,7 @@ export type ThemeMode = 'light' | 'dark' | 'system'
 // Chat 相关类型
 export type ChatMessageRole = 'user' | 'system' | 'assistant' | 'tool'
 
-export interface RunAgentInputContentPart {
+export interface TurnInputContentPart {
   type: 'text' | 'binary' | 's3_key'
   text?: string
   data?: string
@@ -20,15 +22,16 @@ export interface RunAgentInputContentPart {
   s3Key?: string
 }
 
-export interface RunAgentInputMessage {
+export interface TurnInputMessage {
   id?: string
   role: ChatMessageRole
-  content: string | RunAgentInputContentPart[]
+  content: string | TurnInputContentPart[]
   name?: string
   toolCallId?: string
 }
 
-export interface RunAgentInput {
+// What the client sends to start a turn; chatApi turns it into the native admission.
+export interface TurnInput {
   threadId?: string
   sessionId?: string
   runId?: string
@@ -37,7 +40,7 @@ export interface RunAgentInput {
   // User-machine mount: omitted = keep current, "" = unmount, "m-…" = mount.
   machineId?: string
   state?: Record<string, JsonValue>
-  messages: RunAgentInputMessage[]
+  messages: TurnInputMessage[]
   tools?: JsonValue[]
   context?: JsonValue[]
   forwardedProps?: Record<string, JsonValue>
@@ -54,7 +57,7 @@ export interface RunAgentInput {
 }
 
 export interface ChatMessageRequest {
-  // 兼容旧命名，当前等价于 AG-UI RunAgentInput
+  // 兼容旧命名，当前等价于 TurnInput
   threadId?: string
   role: 'user' | 'system' | 'assistant' | 'tool'
   content: string
@@ -93,8 +96,9 @@ export interface ChatMessageResponse {
 }
 
 // --- Event interfaces ---
-// Hand-written to stay compatible with our backend's optional fields (SDK types
-// are stricter, e.g. RunStartedEvent.runId is required in SDK but optional here).
+// Profile 2: the native stream before AG-UI 1.0, which older servers, recordings
+// and tests still deliver. mochyProfile.upcast turns each into its AG-UI 1.0 form
+// (profile 3); the stream handler reads only that.
 
 export interface AgUiRunStartedEvent {
   type: 'RUN_STARTED'
@@ -238,7 +242,7 @@ export interface ContextStart {
   uid?: string
 }
 
-export type AgUiEvent = { contentAt?: number; previousContentAt?: number } & (
+export type Profile2Event = { contentAt?: number; previousContentAt?: number } & (
   | AgUiRunStartedEvent
   | AgUiRunFinishedEvent
   | AgUiRunErrorEvent
@@ -258,6 +262,9 @@ export type AgUiEvent = { contentAt?: number; previousContentAt?: number } & (
   | AgUiStepEvent
   | AgUiActivitySnapshotEvent
 )
+
+/** An event of either profile, as a stream, a recording or a test delivers it. */
+export type WireEvent = Profile2Event | AguiEvent
 
 /**
  * How a run stopped on its model's channels. channel_failed: switching is manual,

@@ -79,7 +79,7 @@ func TestLegacyImportContinuesAndForks(t *testing.T) {
 	// The branch continues as any other.
 	up.Enqueue(fakeoai.Text("continued"))
 	cont := s.send("legacy-branch", preset, "more")
-	if es := s.follow(cont.Exec, "").toEnd(t); text(es) != "continued" {
+	if es := s.follow(cont, "").toEnd(t); text(es) != "continued" {
 		t.Fatalf("the imported branch's next answer = %q", text(es))
 	}
 	hist := s.history("legacy-branch")
@@ -93,7 +93,7 @@ func TestLegacyImportContinuesAndForks(t *testing.T) {
 	s.call(http.MethodPost, "/api/trees/legacy-tree/fork", map[string]any{"from": hist[len(hist)-1].Body.ID, "key": key(),
 		"message": map[string]any{"content": "go fork"}, "agent": map[string]any{"preset_id": preset}},
 		http.StatusAccepted, &f)
-	if es := s.follow(f.Exec, "").toEnd(t); text(es) != "forked answer" {
+	if es := s.follow(f, "").toEnd(t); text(es) != "forked answer" {
 		t.Fatalf("the fork's answer = %q", text(es))
 	}
 	if got := texts(s.history(f.Branch)); got != "hi|legacy hello|more|continued|go fork|forked answer" {

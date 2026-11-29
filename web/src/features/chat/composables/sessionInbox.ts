@@ -15,7 +15,7 @@ import type {
   InboxEntry,
   NativeMessageRow,
   QueuedMessageResponse,
-  RunAgentInputContentPart,
+  TurnInputContentPart,
   SessionMessage,
 } from '@/shared/types'
 
@@ -210,7 +210,7 @@ export function useSessionInbox() {
     threadId: string,
     text: string,
     attachments: ImageAttachment[],
-    content: RunAgentInputContentPart[]
+    content: TurnInputContentPart[]
   ): Promise<void> => {
     if (store.deletedConversationIds.has(id)) return
     if ((store.queuedInputs[id]?.length ?? 0) >= MAX_PENDING) {

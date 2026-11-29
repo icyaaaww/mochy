@@ -48,16 +48,11 @@ func reached(t *testing.T, g *fakeoai.Gate) {
 	}
 }
 
-// streamingRound2 accepts the first piece of text that follows a
-// round_reset, or the first piece of text when wantReset is false.
-func streamingRound2(wantReset bool) func(event) bool {
-	reset := !wantReset
+// streamingRound2 accepts the first piece of text of a gen above after:
+// the holder that gen belongs to is streaming its reply.
+func streamingRound2(t *testing.T, after int) func(event) bool {
 	return func(e event) bool {
-		if _, ok := e.roundReset(); ok {
-			reset = true
-			return false
-		}
-		return reset && e.Type == "TEXT_MESSAGE_CONTENT"
+		return e.Type == "TEXT_MESSAGE_CONTENT" && e.ID != "" && gen(t, e.ID) > after
 	}
 }
 
@@ -89,26 +84,15 @@ func withoutKeptPartials(t *testing.T, h []entry) []entry {
 	return final
 }
 
-// resets counts the round_reset events of es.
-func resets(es []event) int {
-	n := 0
-	for _, e := range es {
-		if _, ok := e.roundReset(); ok {
-			n++
-		}
-	}
-	return n
-}
-
 // One client follows a run through four holders, each of which dies a
 // different death in the middle of the run's second round: SIGKILL, SIGTERM
 // past the drain budget, and SIGSTOP until the lease expired. Round 1 (a
 // tool call) is committed before the first death and is never asked again.
-// Every new holder has the gen one higher and opens its stream with exactly
-// one round_reset; the client resumes from the last cursor it saw each
-// time, and the cursors only move forward. What the client keeps is the last
-// holder's reply once; the history holds that reply and nothing of the
-// holders that died. The stopped holder, resumed after the last one had
+// Every new holder has the gen one higher and restarts round 2; the client
+// resumes from the last cursor it saw each time as the web client does,
+// and the cursors only move forward. What the client keeps is the last
+// holder's reply once and the one tool result; the history holds that
+// reply and nothing of the holders that died. The stopped holder, resumed after the last one had
 // finished, is refused: history does not change (S4, S12).
 func TestTakeoverChainResume(t *testing.T) {
 	const ttl = 5 * time.Second
@@ -128,8 +112,8 @@ func TestTakeoverChainResume(t *testing.T) {
 
 	p0 := boot(0)
 	adm := p0.newTree(p0.configure(up, "todo"), "plan it")
-	st := p0.follow(adm.Exec, "")
-	seg0 := st.until(t, streamingRound2(false))
+	st := p0.follow(adm, "")
+	seg0 := st.until(t, streamingRound2(t, 0))
 	reached(t, gates[0])
 	st.close()
 	p0.kill()
@@ -137,8 +121,8 @@ func TestTakeoverChainResume(t *testing.T) {
 	// P1 takes the run over, is told to stop, and cannot finish its call
 	// within the drain budget: it exits past the deadline, leaving the run.
 	p1 := boot(1)
-	st = p1.follow(adm.Exec, lastCursor(t, seg0))
-	seg1 := st.until(t, streamingRound2(true))
+	st = p1.resume(adm, lastCursor(t, seg0))
+	seg1 := st.until(t, streamingRound2(t, gen(t, lastCursor(t, seg0))))
 	reached(t, gates[1])
 	st.close()
 	p1.signal(syscall.SIGTERM)
@@ -148,15 +132,15 @@ func TestTakeoverChainResume(t *testing.T) {
 
 	// P2 takes it over and is frozen with the call in flight.
 	p2 := boot(2)
-	st = p2.follow(adm.Exec, lastCursor(t, seg1))
-	seg2 := st.until(t, streamingRound2(true))
+	st = p2.resume(adm, lastCursor(t, seg1))
+	seg2 := st.until(t, streamingRound2(t, gen(t, lastCursor(t, seg1))))
 	reached(t, gates[2])
 	st.close()
 	p2.signal(syscall.SIGSTOP)
 
 	// P3 takes it over once P2's lease has lapsed and finishes the run.
 	p3 := boot(3)
-	seg3 := p3.follow(adm.Exec, lastCursor(t, seg2)).toEnd(t)
+	seg3 := p3.resume(adm, lastCursor(t, seg2)).toEnd(t)
 	if end := seg3[len(seg3)-1]; end.Type != "RUN_FINISHED" {
 		t.Fatalf("P3's stream ended with %s", end.Raw)
 	}
@@ -166,27 +150,35 @@ func TestTakeoverChainResume(t *testing.T) {
 	for _, s := range segs {
 		all = append(all, s...)
 	}
-	// One round_reset per new holder, at the gen one above the last seen.
-	last := cursor(t, lastCursor(t, seg0))
+	// Every new holder has the gen one above the last seen and restarts
+	// round 2: round 1 is committed, so its tool call is not made again.
+	last := gen(t, lastCursor(t, seg0))
 	for k, s := range segs[1:] {
-		if n := resets(s); n != 1 {
-			t.Fatalf("P%d's stream has %d round_reset events, want 1: %s", k+1, n, types(s))
+		g := gen(t, lastCursor(t, s))
+		if g != last+1 {
+			t.Fatalf("P%d's gen = %d, want %d: %s", k+1, g, last+1, types(s))
 		}
 		for _, e := range s {
-			if r, ok := e.roundReset(); ok {
-				if g := cursor(t, e.ID)[0]; g != last[0]+1 {
-					t.Fatalf("P%d's gen = %d, want %d", k+1, g, last[0]+1)
-				}
-				if r != 2 {
-					t.Fatalf("P%d restarts at round %d, want 2: round 1 is committed", k+1, r)
-				}
+			if e.Type == "TOOL_CALL_START" && e.ID != "" && gen(t, e.ID) == g {
+				t.Fatalf("P%d makes a tool call again: %s", k+1, types(s))
 			}
 		}
-		last = cursor(t, lastCursor(t, s))
+		last = g
 	}
-	// The cursors the client saw only move forward, across the holders.
+	// Every connection the client opened goes on right after the cursor its
+	// RUN_STARTED names, and its cursors only move forward. A connection
+	// that follows the round in progress names the cursor before the round,
+	// so it replays the round from its start.
 	prev := [2]int{-1, -1}
 	for _, e := range all {
+		if e.Type == "RUN_STARTED" {
+			prev = [2]int{-1, -1}
+			var from string
+			if raw, ok := e.Metadata["mochy.resumeCursor"]; ok && json.Unmarshal(raw, &from) == nil {
+				prev = cursor(t, from)
+			}
+			continue
+		}
 		if e.ID == "" {
 			continue
 		}
@@ -196,12 +188,19 @@ func TestTakeoverChainResume(t *testing.T) {
 		}
 		prev = c
 	}
-	// What the client keeps: round 1 once, round 2 from the last holder only.
-	if got := text(all); got != "the last holder's reply" {
+	// What the client keeps: the last holder's reply, and round 1's one
+	// tool result, whichever stream brought it.
+	if got := text(seg3); got != "the last holder's reply" {
 		t.Fatalf("the client keeps %q", got)
 	}
-	if n := strings.Count(types(visible(all)), "TOOL_CALL_RESULT"); n != 1 {
-		t.Fatalf("the client keeps %d tool results, want 1: %s", n, types(visible(all)))
+	results := map[string]bool{}
+	for _, e := range all {
+		if e.Type == "TOOL_CALL_RESULT" {
+			results[e.ToolCallID] = true
+		}
+	}
+	if len(results) != 1 || !results["call_t1"] {
+		t.Fatalf("the client sees results of %v, want call_t1 only: %s", results, types(all))
 	}
 	sameCallIDs(t, all)
 

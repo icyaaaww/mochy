@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { profile2 } from '@/features/chat/__tests__/profile2'
 import { createPinia, setActivePinia } from 'pinia'
 import { watch } from 'vue'
 import { useChat } from '@/features/chat/composables/useChat'
@@ -7,7 +8,7 @@ import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { ApiClientError } from '@/shared/api/errors'
 import { DEMO_CONVERSATION_ID } from '@/shared/utils/conversationId'
 import type { ImageAttachment } from '@/features/chat/types'
-import type { BranchActivity, RunAgentInput } from '@/shared/types'
+import type { BranchActivity, TurnInput } from '@/shared/types'
 import type { StreamChatCallbacks } from '@/shared/api/chatApi'
 import { fetchSessionMessages } from '@/features/chat/api/chatApi'
 import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
@@ -24,7 +25,7 @@ import { nativeRow } from '@/features/chat/__tests__/nativeRowFixture'
 // a layer over its source, which stays the open entry, see the describe below.
 
 interface Sent {
-  request: RunAgentInput
+  request: TurnInput
   callbacks: StreamChatCallbacks
   settle: () => void
 }
@@ -38,7 +39,7 @@ const cancelRun = vi.hoisted(() => vi.fn(async () => {}))
 const fetchBranchLeaf = vi.hoisted(() => vi.fn(async (id: string) => id))
 vi.mock('@/features/chat/api/chatApi', () => ({
   streamChatMessage: vi.fn(
-    (request: RunAgentInput, callbacks: StreamChatCallbacks, signal?: AbortSignal) =>
+    (request: TurnInput, callbacks: StreamChatCallbacks, signal?: AbortSignal) =>
       new Promise<void>((resolve, reject) => {
         signal?.addEventListener(
           'abort',
@@ -111,12 +112,12 @@ describe('a new conversation’s first message', () => {
 
     // The run's events land on the branch, even with another conversation open.
     const { callbacks } = must(sent[0])
-    callbacks.onEvent?.({ type: 'RUN_STARTED', threadId: 'tree_1', runId: 'run_1' })
-    callbacks.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'first' })
+    profile2(callbacks)({ type: 'RUN_STARTED', threadId: 'tree_1', runId: 'run_1' })
+    profile2(callbacks)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'first' })
     await chat.selectConversation('capability-demo')
-    callbacks.onEvent?.({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: ' second' })
+    profile2(callbacks)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: ' second' })
     expect(chat.messages.value.session_1?.at(-1)?.content).toBe('first second')
-    callbacks.onEvent?.({ type: 'RUN_FINISHED', threadId: 'tree_1', runId: 'run_1' })
+    profile2(callbacks)({ type: 'RUN_FINISHED', threadId: 'tree_1', runId: 'run_1' })
     callbacks.onDone?.()
     must(sent[0]).settle()
     await sending
@@ -133,7 +134,7 @@ describe('a new conversation’s first message', () => {
     expect(store.runTiming('session_1')).toBe(bar)
     expect(bar.reconnecting).toBe(true)
     const { callbacks } = must(sent[0])
-    callbacks.onEvent?.({ type: 'RUN_STARTED', threadId: 'tree_new', runId: 'run_1' })
+    profile2(callbacks)({ type: 'RUN_STARTED', threadId: 'tree_new', runId: 'run_1' })
     expect(bar.reconnecting).toBeUndefined()
     callbacks.onRetry?.()
     expect(store.runTiming('session_1')?.reconnecting).toBe(true)
@@ -154,8 +155,8 @@ describe('a new conversation’s first message', () => {
     accept(0, 'session_1')
     expect(store.isStreaming).toBe(true)
     const { callbacks } = must(sent[0])
-    callbacks.onEvent?.({ type: 'RUN_STARTED', threadId: 'tree_new', runId: 'run_1' })
-    callbacks.onEvent?.({ type: 'RUN_FINISHED', threadId: 'tree_new', runId: 'run_1' })
+    profile2(callbacks)({ type: 'RUN_STARTED', threadId: 'tree_new', runId: 'run_1' })
+    profile2(callbacks)({ type: 'RUN_FINISHED', threadId: 'tree_new', runId: 'run_1' })
     callbacks.onDone?.()
     must(sent[0]).settle()
     await sending
