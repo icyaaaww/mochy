@@ -57,7 +57,7 @@ func (o *Observation) setErr(err error) {
 	o.mu.Unlock()
 }
 
-// RoundTripper wraps s as the HTTPClient.Transport of an eino-ext client.
+// RoundTripper wraps s as the HTTPClient.Transport of a model client.
 // The returned value is one binding and allows one RoundTrip. The client
 // must not follow redirects itself: a 3xx is returned to it as is, and a
 // followed redirect would be a second RoundTrip, which fails.

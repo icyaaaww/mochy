@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -196,12 +197,14 @@ func readRelayed(r *app.Relayed) (string, error) {
 }
 
 // Old TestModelTransport_StreamsResponseBody: the request leaves the
-// machine with its method, body and credential; the status, headers and
-// body come back as the upstream sent them.
+// machine with its method, body, credential and the client's own
+// User-Agent, once; the status, headers and body come back as the
+// upstream sent them.
 func TestRelayStreamsTheResponse(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		if r.Header.Get("Authorization") != "Bearer sk-relay" || string(b) != `{"stream":true}` {
+		if r.Header.Get("Authorization") != "Bearer sk-relay" || string(b) != `{"stream":true}` ||
+			!slices.Equal(r.Header.Values("User-Agent"), []string{"Mochy"}) {
 			http.Error(w, "unexpected request", http.StatusTeapot)
 			return
 		}
@@ -217,7 +220,9 @@ func TestRelayStreamsTheResponse(t *testing.T) {
 	dialDaemon(t, w, a, newExecutor(t), id, allCaps)
 	holdRelayCaller(w)
 
-	r, err := a.Relay(context.Background(), relayTo(id, http.MethodPost, up.URL+"/v1/chat", `{"stream":true}`))
+	call := relayTo(id, http.MethodPost, up.URL+"/v1/chat", `{"stream":true}`)
+	call.Header.Set("User-Agent", "Mochy")
+	r, err := a.Relay(context.Background(), call)
 	if err != nil {
 		t.Fatal(err)
 	}

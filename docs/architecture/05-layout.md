@@ -32,7 +32,7 @@ module 是 `github.com/mochyai/mochy`，在仓库根目录。
 
 ```text
 mochy/
-├── go.mod                         # eino v0.9.21 与 eino-ext 各模型包写死精确版本
+├── go.mod                         # eino 与各家 SDK（openai-go、anthropic-sdk-go、genai）写死精确版本
 ├── cmd/
 │   ├── server/                    # --form=single（新系统只接受这一个值），DSN scheme 选存储
 │   ├── desktop/                   # desktop 形态，不链接 pgx、s3、oidc、execenv/docker

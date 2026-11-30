@@ -54,6 +54,8 @@ func TestRules(t *testing.T) {
 		{"a standalone package imports the kernel", graph("agui -> kernel"),
 			[]string{"rule 6: agui imports kernel"}},
 		{"eino elsewhere", graph("run/app -> " + eino + "/schema"), []string{"rule 3: run/app imports"}},
+		{"eino-ext is no eino", graph("model/data/protocol -> " + eino + "-ext/components/model/gemini"),
+			[]string{"rule 3: model/data/protocol imports " + eino + "-ext/components/model/gemini"}},
 		{"unnamed third party", graph("run/app -> github.com/x/y"), []string{"rule 3: run/app imports github.com/x/y"}},
 		{"provider picked outside cmd", graph("host/wire -> store/pg"), []string{"rule 4: host/wire imports store/pg"}},
 		{"desktop links pg",

@@ -1,6 +1,6 @@
 // Package egress is the definition package of the egress seam: the Sender
 // every model HTTP request leaves through, and the RoundTripper that plugs
-// it into eino-ext clients.
+// it into the model clients.
 package egress
 
 import (

@@ -2,8 +2,8 @@
 // format in a static table, how to build a client and where the key goes.
 // The Chat Completions formats (openai, and deepseek, ollama and newapi,
 // which speak it too), openrouter, openairesponses and anthropic are built
-// on the official SDKs' services, google on an eino-ext client. Other
-// formats return domain.ErrUnsupportedFormat.
+// on the official SDKs' services; google is written with genai's types and
+// sent and read here. Other formats return domain.ErrUnsupportedFormat.
 package protocol
 
 import (

@@ -11,10 +11,10 @@ import (
 )
 
 // A stream ends only at io.EOF itself. A failure whose cause is an EOF (a
-// connection the upstream dropped, as the Gemini client reports it) fails
-// the call, before any chunk or after one, and is not an empty reply.
+// connection the upstream dropped) fails the call, before any chunk or
+// after one, and is not an empty reply.
 func TestWrappedEOFIsAFailure(t *testing.T) {
-	dropped := fmt.Errorf("doRequest: error sending request: egress: unreachable: %w", io.EOF)
+	dropped := fmt.Errorf("send request: egress: unreachable: %w", io.EOF)
 	for _, tt := range []struct {
 		name string
 		body []string

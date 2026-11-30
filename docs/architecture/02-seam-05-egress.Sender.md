@@ -99,7 +99,7 @@ func NotSent(err error) bool
 // Location 未注册时返回 NotReady，不做静默回退。
 func ByLocation(m map[Location]Sender) Sender
 
-// RoundTripper 把 Sender 包装成注入 eino-ext 客户端 HTTPClient.Transport 的 http.RoundTripper。
+// RoundTripper 把 Sender 包装成注入模型客户端 HTTPClient.Transport 的 http.RoundTripper。
 // 一个返回值就是一次绑定，只允许一次 RoundTrip。
 func RoundTripper(s Sender, t Target, tpl RequestTemplate, obs *Observation) http.RoundTripper
 
@@ -118,7 +118,7 @@ type AuthSlot struct {
 	Query  string
 }
 
-const PlaceholderKey = "..." // 常量占位 key，交给 eino-ext 配置，不是凭据
+const PlaceholderKey = "..." // 常量占位 key，交给模型客户端，不是凭据
 
 type Observation struct {
 	Sent       bool
@@ -146,7 +146,7 @@ type Observation struct {
 - **Auth**：唯一装明文凭据的地方，只在 egress 里定义（D-int-13）。
   - 提供方在发出前的最后一步，把 `Header: Prefix+Value` 写进请求头。
   - 头名和前缀与 RequestTemplate.Slot 一致，由 model 组装。
-- **AuthSlot / PlaceholderKey**：eino-ext 客户端只拿到一个常量占位 key，不是真 key。
+- **AuthSlot / PlaceholderKey**：模型客户端只拿到一个常量占位 key，不是真 key。
   - 占位 key 放在 AuthSlot 指定的头或查询参数里。
   - RoundTripper 在 Send 之前删掉占位值。真 key 只经 Auth 出网。
 - **RequestTemplate**：一次绑定用的模板。RoundTripper 用它把 SDK 发来的 `*http.Request` 组装成 Request。
@@ -286,7 +286,7 @@ Sender 接口本身不随形态变。
 **model**：protocol 候选的每次 Generate/Stream，以及 Probe，都按渠道配置的执行位置发出。端口类型直接用 `egress.Sender`。
 
 - Caller：attempt 调用时填它持有的 LeaseRef；Probe 填 nil。
-- protocol 用 RequestTemplate 构造 eino-ext 客户端的 Transport。
+- protocol 用 RequestTemplate 构造模型客户端的 Transport。
 - Auth 由 `model.CredentialSource` 解析出的 `kernel.Secret` 组装。
 - Attempt 填 RunExec（取 CallSpec.RunExec）、CatalogModelID、ChannelID 和 Format。
 - 和位置有关的头（如 `anthropic-dangerous-direct-browser-access`），由 protocol 按 Location 放进 RequestTemplate.Header。
@@ -337,7 +337,7 @@ RoundTripper 的附加保证也要在 egresstest 里各有一个用例：占位�
 下面这些不归 Sender 管：
 
 - 渠道选择、候选排序、故障切换和重试策略：归 model。
-- 线格式编码（eino-ext，经 `model/data/protocol`）、AuthSlot 的具体取值、按 Location 生成的头、响应和错误分类（`model/domain.ClassifyHTTP`）。
+- 线格式编码（`model/data/protocol`）、AuthSlot 的具体取值、按 Location 生成的头、响应和错误分类（`model/domain.ClassifyHTTP`）。
 - 用量记录：usage.Begin/Finish 由 model 调用，MaybeSent 只是它的输入。
 - 密钥解密和密钥从哪来：归 `model.CredentialSource`。
 - 总超时和首字节超时（调用方通过 ctx 控制），以及限流和连接池参数。

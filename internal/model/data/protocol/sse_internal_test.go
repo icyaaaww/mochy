@@ -37,6 +37,10 @@ func TestSSEReaderFramesEvents(t *testing.T) {
 		{"top-level error key is plain data", "data: {\"error\":null,\"type\":\"x\"}\n\n", []string{`{"error":null,"type":"x"}`}},
 		{"empty data field still dispatches", "data:\n\n", []string{""}},
 		{"empty stream", "", nil},
+		{"a byte order mark before the first line is dropped", "\uFEFFdata: a\n\ndata: b\n\n", []string{"a", "b"}},
+		{"a byte order mark only, before the first event's blank line", "\uFEFF\ndata: a\n\n", []string{"a"}},
+		{"only one byte order mark is dropped", "\uFEFF\uFEFFdata: a\n\ndata: b\n\n", []string{"b"}},
+		{"a byte order mark later is part of the line", "data: a\n\n\uFEFFdata: b\n\n", []string{"a"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

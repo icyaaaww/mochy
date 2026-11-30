@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"testing"
 
@@ -236,14 +237,22 @@ func TestClaudeSearchFound(t *testing.T) {
 // A Google search reply's hits are its grounding chunks' web pages, the
 // redirect link as URL and the page's domain as Site, else a title that is
 // a bare host name, though the text is only OK; without grounding it found
-// nothing.
+// nothing. The pages are kept under the row's own key, which the reply
+// leaves without, so history drops nothing.
 func TestGeminiSearchFound(t *testing.T) {
 	grounded := `{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP",` +
 		`"groundingMetadata":{"webSearchQueries":["eino releases"],"groundingChunks":[` +
 		`{"web":{"uri":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/a","title":"cloudwego.io","domain":"cloudwego.io"}},` +
 		`{"web":{"uri":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/b","title":"github.com"}},` +
 		`{"web":{"uri":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/c","title":"Eino docs"}}]}}]}`
-	_, found := searchReply(t, domain.FormatGoogle, false, geminiJSON(grounded))
+	msg, found := searchReply(t, domain.FormatGoogle, false, geminiJSON(grounded))
+	if _, kept := msg.Extra["gemini-search"]; kept {
+		t.Fatalf("the reply kept the row's search key: %v", msg.Extra)
+	}
+	reply := *msg
+	reply.Extra = maps.Clone(msg.Extra)
+	delete(reply.Extra, app.SearchFoundExtra)
+	committed(t, &reply)
 	want := []domain.SearchHit{
 		{Title: "cloudwego.io", URL: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/a", Site: "cloudwego.io"},
 		{Title: "github.com", URL: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/b", Site: "github.com"},

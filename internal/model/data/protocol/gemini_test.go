@@ -2,6 +2,7 @@ package protocol_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -222,11 +223,11 @@ func TestGeminiTextSignatureKept(t *testing.T) {
 	check(t, parts[len(parts)-1].(map[string]any), []field{{[]string{"text"}, "hello"}, {[]string{"thoughtSignature"}, "dHh0"}})
 }
 
-// Old TestGeminiReplyOmitsThoughtImages (code:model#56, #57): an image
-// model is asked through generateContent even when streamed; the reply
-// carries the final image only, its reasoning and caption, and, streamed,
-// is the simulated stream: untimed, the caption and image in one frame,
-// usage on the last.
+// Old TestGeminiReplyOmitsThoughtImages: an image model is asked through
+// generateContent even when streamed; the reply carries the final image
+// only, its reasoning and caption, and, streamed, is the simulated stream:
+// untimed and billed from its first frame, the caption and image in one
+// frame, the finish reason on the last.
 func TestGeminiImageModelSimulatedStream(t *testing.T) {
 	const reply = `{"candidates":[{"content":{"role":"model","parts":[
 	{"text":"**Sketching**","thought":true},
@@ -278,8 +279,9 @@ func TestGeminiImageModelSimulatedStream(t *testing.T) {
 		if !stream {
 			continue
 		}
-		if frames[0].Extra[msg.UntimedStreamKey] != true {
-			t.Fatalf("first frame extra %v", frames[0].Extra)
+		if frames[0].Extra[msg.UntimedStreamKey] != true || frames[0].ResponseMeta == nil ||
+			frames[0].ResponseMeta.Usage.CompletionTokens != 1420 {
+			t.Fatalf("first frame %+v", frames[0])
 		}
 		body := frames[len(frames)-1]
 		if body.Content != "Here is the painting." || len(body.AssistantGenMultiContent) == 0 || body.ResponseMeta == nil {
@@ -310,8 +312,9 @@ func TestGeminiImageModelSkipsTools(t *testing.T) {
 	}
 }
 
-// The google rows of old TestEndpointAddressPerProtocol, and the key in
-// Gemini's header only.
+// The google rows of old TestEndpointAddressPerProtocol, the key in
+// Gemini's header only, and the row's own User-Agent, once and without
+// genai's client header, on both entries through egress.
 func TestGeminiEndpointAddress(t *testing.T) {
 	for _, tt := range []struct {
 		base, endpoint string
@@ -339,8 +342,18 @@ func TestGeminiEndpointAddress(t *testing.T) {
 		if req.Path != tt.want {
 			t.Fatalf("reached %s, want %s", req.Path, tt.want)
 		}
-		if req.Header.Get("X-Goog-Api-Key") != realKey || req.Header.Get("Authorization") != "" {
+		if req.Header.Get("X-Goog-Api-Key") != realKey || req.Header.Get("Authorization") != "" ||
+			!slices.Equal(req.Header.Values("User-Agent"), []string{"Mochy"}) || req.Header.Get("X-Goog-Api-Client") != "" {
 			t.Fatalf("headers %v", req.Header)
 		}
+	}
+}
+
+// A whole reply is its first JSON value: what follows it does not matter.
+func TestGeminiReplyIsItsFirstJSONValue(t *testing.T) {
+	n := newNative(t, geminiJSON(geminiOK+"\n{not json"))
+	got, err := call(t, n.attempt(domain.FormatGoogle, geminiCfg("gemini-3.8-flash", "", false)), false, hi())
+	if err != nil || got.Content != "ok" {
+		t.Fatalf("%v %+v", err, got)
 	}
 }

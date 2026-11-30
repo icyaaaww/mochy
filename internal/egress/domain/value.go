@@ -79,6 +79,6 @@ type AuthSlot struct {
 	Query  string
 }
 
-// PlaceholderKey is the constant key handed to eino-ext clients. It is not
+// PlaceholderKey is the constant key handed to the model clients. It is not
 // a credential; the real one travels only in Auth.
 const PlaceholderKey = "mochy-egress-placeholder-key"

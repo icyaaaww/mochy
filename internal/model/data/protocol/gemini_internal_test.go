@@ -16,44 +16,53 @@ const thoughtImageReply = `{"candidates":[{"content":{"role":"model","parts":[
 	{"text":"Here is the painting."}]},"finishReason":"STOP"}],
 	"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":1120,"thoughtsTokenCount":300,"totalTokenCount":1431}}`
 
-// Old TestDropThoughtImagesKeepsEverythingElse (code:model#56).
-func TestDropThoughtImagesKeepsEverythingElse(t *testing.T) {
-	out, ok := dropThoughtImages([]byte(thoughtImageReply))
-	if !ok {
-		t.Fatal("draft image not dropped")
-	}
-	var resp struct {
-		Candidates []struct {
-			Content struct {
-				Parts []map[string]any `json:"parts"`
-			} `json:"content"`
-			FinishReason string `json:"finishReason"`
-		} `json:"candidates"`
-		UsageMetadata map[string]any `json:"usageMetadata"`
-	}
-	if err := json.Unmarshal(out, &resp); err != nil {
+// readWhole reads body as one whole reply's response object.
+func readWhole(t *testing.T, body string) (geminiChunk, error) {
+	t.Helper()
+	var top geminiTop
+	if err := json.Unmarshal([]byte(body), &top); err != nil {
 		t.Fatal(err)
 	}
-	parts := resp.Candidates[0].Content.Parts
-	if len(parts) != 3 || parts[0]["thought"] != true || parts[1]["thoughtSignature"] != "c2ln" || parts[2]["text"] != "Here is the painting." {
-		t.Fatalf("parts = %v, want thought text, final image with signature, caption", parts)
+	var calls int
+	return readGeminiChunk([]byte(body), &top, &calls)
+}
+
+// Old TestDropThoughtImagesKeepsEverythingElse: a draft image, a thought
+// with an image, is dropped with its signature; the thought text, the
+// final image with its signature, the caption, the finish reason and the
+// usage all stay.
+func TestGeminiDraftImageDropped(t *testing.T) {
+	c, err := readWhole(t, thoughtImageReply)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if resp.Candidates[0].FinishReason != "STOP" || resp.UsageMetadata["totalTokenCount"] != float64(1431) {
-		t.Fatalf("lost candidate fields or usage: %s", out)
+	if c.reasoning != "**Sketching**" || c.content != "Here is the painting." || len(c.parts) != 2 {
+		t.Fatalf("reasoning %q content %q parts %+v", c.reasoning, c.content, c.parts)
+	}
+	img := c.parts[0]
+	if img.Type != schema.ChatMessagePartTypeImageURL || *img.Image.Base64Data != "ZmluYWw=" || string(c.partSigs[0]) != "sig" ||
+		c.partSigs[1] != nil {
+		t.Fatalf("image %+v signatures %q", img, c.partSigs)
+	}
+	if c.finish != "STOP" || c.usage == nil || c.usage.TotalTokens != 1431 {
+		t.Fatalf("finish %q usage %+v", c.finish, c.usage)
 	}
 }
 
-// Old TestDropThoughtImagesLeavesOtherRepliesAlone.
-func TestDropThoughtImagesLeavesOtherRepliesAlone(t *testing.T) {
-	for name, body := range map[string]string{
-		"thought text only": `{"candidates":[{"content":{"parts":[{"text":"hm","thought":true},{"text":"hi"}]}}]}`,
-		"final image only":  `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"ZmluYWw="},"thoughtSignature":"c2ln"}]}}]}`,
-		"no candidates":     `{"promptFeedback":{"blockReason":"SAFETY"}}`,
-		"not json":          `oops`,
-	} {
-		if _, ok := dropThoughtImages([]byte(body)); ok {
-			t.Errorf("%s: body rewritten", name)
-		}
+// Old TestDropThoughtImagesLeavesOtherRepliesAlone: a reply without a
+// draft keeps every part.
+func TestGeminiRepliesWithoutDraftsKeepEveryPart(t *testing.T) {
+	c, err := readWhole(t, `{"candidates":[{"content":{"parts":[{"text":"hm","thought":true},{"text":"hi"}]}}]}`)
+	if err != nil || c.reasoning != "hm" || c.content != "hi" || len(c.parts) != 1 {
+		t.Fatalf("thought text: %+v %v", c, err)
+	}
+	c, err = readWhole(t, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"ZmluYWw="},"thoughtSignature":"c2ln"}]}}]}`)
+	if err != nil || len(c.parts) != 1 || string(c.partSigs[0]) != "sig" {
+		t.Fatalf("final image: %+v %v", c, err)
+	}
+	c, err = readWhole(t, `{"candidates":[{"content":{"parts":[{"inlineData":null,"thought":true,"text":"x"}]}}]}`)
+	if err != nil || c.reasoning != "x" {
+		t.Fatalf("a thought with null inline data is no draft: %+v %v", c, err)
 	}
 }
 
@@ -153,12 +162,14 @@ func TestSplitResponseToChunks_TextAndImageInOneFrame(t *testing.T) {
 }
 
 // Old TestCreateSimulatedStreamReader_MarksUntimed: the first frame only is
-// marked, without touching the reply it was cut from; the reply's usage
-// rides the last frame.
+// marked, without touching the reply it was cut from. The reply's usage
+// rides the first frame, so a reader that stops early still reports what
+// was billed, and its finish reason the last; the reply's own meta is not
+// changed.
 func TestSimulatedStreamMarksUntimed(t *testing.T) {
+	meta := &schema.ResponseMeta{FinishReason: "STOP", Usage: &schema.TokenUsage{CompletionTokens: 7}}
 	resp := &schema.Message{Role: schema.Assistant, ReasoningContent: "a\n\nb", Content: "answer",
-		Extra:        map[string]any{"gemini_thought_signature": []byte("sig")},
-		ResponseMeta: &schema.ResponseMeta{FinishReason: "STOP", Usage: &schema.TokenUsage{CompletionTokens: 7}}}
+		Extra: map[string]any{"gemini_thought_signature": []byte("sig")}, ResponseMeta: meta}
 	chunks := simulatedChunks(resp)
 	if chunks[0].Extra[untimedStreamKey] != true {
 		t.Fatalf("first frame extra %v", chunks[0].Extra)
@@ -171,8 +182,20 @@ func TestSimulatedStreamMarksUntimed(t *testing.T) {
 			t.Fatal("only the first frame carries the mark")
 		}
 	}
-	last := chunks[len(chunks)-1]
-	if last.ResponseMeta == nil || last.ResponseMeta.Usage.CompletionTokens != 7 || last.Extra["gemini_thought_signature"] == nil {
+	first, last := chunks[0], chunks[len(chunks)-1]
+	if first.ResponseMeta == nil || first.ResponseMeta.Usage.CompletionTokens != 7 || first.ResponseMeta.FinishReason != "" {
+		t.Fatalf("first frame meta %+v", first.ResponseMeta)
+	}
+	if last.ResponseMeta == nil || last.ResponseMeta.FinishReason != "STOP" || last.ResponseMeta.Usage != nil ||
+		last.Extra["gemini_thought_signature"] == nil {
 		t.Fatalf("last frame %+v", last)
+	}
+	if resp.ResponseMeta != meta || meta.FinishReason != "STOP" || meta.Usage.CompletionTokens != 7 {
+		t.Fatalf("the reply's meta changed: %+v", resp.ResponseMeta)
+	}
+	one := simulatedChunks(&schema.Message{Role: schema.Assistant, Content: "x", ResponseMeta: meta})
+	if len(one) != 1 || one[0].ResponseMeta.FinishReason != "STOP" || one[0].ResponseMeta.Usage.CompletionTokens != 7 ||
+		one[0].ResponseMeta == meta {
+		t.Fatalf("one frame %+v", one[0].ResponseMeta)
 	}
 }

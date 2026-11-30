@@ -725,7 +725,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
   - 同一 `(format, origin, inline_images_mode)` 内的连续轮次，线级前缀**必须逐字节稳定**。
 - **瞬态标记归一化**：
   - **Anthropic (`claude_request.go`)**：`claudeBreakpoints` 每轮会把 `cache_control: {"type":"ephemeral"}` 从上一轮末尾移到本轮末尾。Layer 2 在做 JSON 规范化时递归剔除所有 `cache_control` 字段，再对 `tools` + `system` + `messages[0..prevWireLen-1]` 计算 sha256。
-  - **Google Gemini (`gemini.go`)**：对 `tools` + `systemInstruction` + `contents[0..prevWireLen-1]` 计算规范 JSON sha256（含 `thoughtSignature` 稳定回传校验）。
+  - **Google Gemini (`gemini_request.go`)**：对 `tools` + `systemInstruction` + `contents[0..prevWireLen-1]` 计算规范 JSON sha256（含 `thoughtSignature` 稳定回传校验）。
   - **OpenAI Chat Completions / DeepSeek / OpenRouter (`chat.go`, `chat_request.go`)**：对 `tools` + `messages[0..prevWireLen-1]` 计算规范 JSON sha256（验证 `hoistModel` 提升历史工具图片时对旧轮次完全确定性、不抖动）。
 - **落地位置**：
   - `internal/model/data/protocol/prefix_guard_test.go`：覆盖全部五种线格式（Anthropic、Google、Chat Completions、OpenRouter、Responses）的多轮、带图、工具调用、工具禁用、工具尾部追加场景；

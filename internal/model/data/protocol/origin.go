@@ -129,6 +129,7 @@ var redundantExtras = []string{
 	chatSearchKey,      // the Chat Completions rows: a search reply's annotations
 	responsesSearchKey, // the Responses row: what a reply's searches did
 	claudeSearchKey,    // the Messages API row: what a reply's searches returned
+	geminiSearchKey,    // the Gemini API row: the pages a reply's grounding cites
 }
 
 func dropRedundant(m *schema.Message) {

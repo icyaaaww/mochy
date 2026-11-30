@@ -26,10 +26,10 @@ model 负责“调模型时走哪条线路”。它管四样东西：
 
 交出的东西有两部分：
 
-- 一个 eino-ext 的 ChatModel。它的 transport（实际发 HTTP 的那一层）是 `egress.RoundTripper`。
+- 一个 eino 的 ChatModel，由 `model/data/protocol` 按格式选的一行实现。它的 transport（实际发 HTTP 的那一层）是 `egress.RoundTripper`。
 - 一份 `adk.ModelFailoverConfig`，告诉 agent 出错时怎么换。
 
-有三件事不归 model 管：请求和响应的格式编解码交给 eino-ext，上下文压缩归 run 的 loop（原 agentloop），用量汇总归 usage。
+请求和响应的格式编解码在 model 自己的 data 层（`model/data/protocol`）。有两件事不归 model 管：上下文压缩归 run 的 loop（原 agentloop），用量汇总归 usage。
 
 ### 层次总览
 
@@ -198,9 +198,9 @@ model 没有日志类聚合（D-model-10）。故障切换体现在 execution �
 | ChannelID / ModelID | 不透明的 ID。ModelID 在 app 边界上和 `kernel.ModelID` 直接互转。它们的字符串形式就是 UsageBegin 和 `egress.Attempt` 里的 ChannelID、CatalogModelID |
 | Scope | `Owner(kernel.OwnerID)` 或 `System` |
 | BaseURL | 规范化后的上游根地址，不含查询串 |
-| Format | 固定的枚举，分别对应 eino-ext 的 openai、deepseek、claude、gemini、ollama。用 `ParseFormat` 解析 |
+| Format | 固定的枚举，每个值对应 `model/data/protocol` 格式表里的一行。用 `ParseFormat` 解析 |
 | FormatTraits | `{ImageURL bool}`，查纯表 `TraitsOf(f)` 得到。加一种格式只要加一行 |
-| DialectParams | 渠道特有的键值对，原样交给 eino-ext 配置 |
+| DialectParams | 渠道特有的键值对，各协议行按顶层键原样写进请求体 |
 | Location | `{Kind server/browser/machine, MachineID}`，app 把它转成 `egress.Target.Location` |
 | CredentialRef | `{Kind Sealed/Env, Ciphertext, Name}`，domain 不解读 |
 | Binding | `{ChannelID, Owner}`，加密 key 时的 AEAD 附加数据。只能由 `Channel.CredBinding()` 得出 |
@@ -365,7 +365,7 @@ run 结束时 model 没有要清理的东西：链留在 `model_routes` 里，�
 
 端口是 app 用接口写下的“我需要什么”，或者对外交出的类型。下面代码里的注释就是每个接口的约定（契约），实现方必须遵守。
 
-代码分五组：model 自己的数据、凭据接缝、eino-ext 适配、其他上下文、对外发布。
+代码分五组：model 自己的数据、凭据接缝、线上协议、其他上下文、对外发布。
 
 ```go
 package app
@@ -581,7 +581,7 @@ type Capabilities struct {
   - 只用 `store.InTx/Read`、`ExpectOne`（做 version CAS）和 `store.Pick`。迁移脚本按数据库引擎分目录。
   - 改写一个用户整组行的写入（重置默认、重排渠道和模型、新模型取位置）先在 PG 上 upsert 该用户的 `model_settings` 行，把它当行锁，同一用户的这些写入排队；SQLite 单写者本来就排队（D-r4b-5）。
   - 一份代码同时支持 PG 和 SQLite。测试用 `storetest/matrix.Run` 在两个引擎上各跑一遍，没配 PG 的 DSN 时跳过（D-model-app-18、D-store-1）。
-- **model/data/protocol**：按 Format 选一行客户端（Chat Completions 系、OpenRouter 建在官方 openai-go 的 chat completions 服务上，Responses 建在它的 responses 服务上，Anthropic 建在官方 anthropic-sdk-go 的 message 服务上，Gemini 建在 eino-ext 上），外面套一层 origin 包装。Slot、列表请求和列表解析都是静态表。还导出 `RegisterExtras`。
+- **model/data/protocol**：按 Format 选一行客户端（Chat Completions 系、OpenRouter 建在官方 openai-go 的 chat completions 服务上，Responses 建在它的 responses 服务上，Anthropic 建在官方 anthropic-sdk-go 的 message 服务上，Gemini 只用 genai 的类型、自己收发），外面套一层 origin 包装。Slot、列表请求和列表解析都是静态表。还导出 `RegisterExtras`。
   - golden 测试保证：同样的输入产出逐字节相同的请求；对话历史追加内容时，只有请求末尾的字节变化。
   - 升级 eino 版本必须先通过这组测试（D-int-60）。
 - **model/data/credsealed**：用 AES-GCM 加密 key，Binding 编码成附加数据。负责 Seal，以及 Sealed 类 ref 的 Resolve。
@@ -597,7 +597,7 @@ type Capabilities struct {
 | model/domain | stdlib、kernel、纯语言包 |
 | model/app | model/domain、kernel、egress、store（只用 Tx）、msg、eino 的 components/model、schema、adk、stdlib；不 import llm |
 | model/data/sql | model/domain、model/app、kernel、store |
-| model/data/protocol | model/domain、model/app、kernel、egress、msg/wire、eino 的 components/model 和 schema、eino-ext 的 components/model/gemini（版本写死）、openai-go（根包）、anthropic-sdk-go |
+| model/data/protocol | model/domain、model/app、kernel、egress、msg/wire、eino 的 components/model 和 schema、genai（只用类型）、openai-go（根包）、anthropic-sdk-go |
 | model/data/credsealed | model/domain、model/app、kernel、stdlib crypto |
 | model/data/credenv | model/domain、model/app、kernel、stdlib os |
 | model/data/credzero | model/domain、model/app、kernel |

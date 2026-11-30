@@ -59,6 +59,7 @@ func TestInternalEffortAndOutputSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(t, n.requests()[0].Body, []field{{[]string{"generationConfig", "thinkingConfig", "thinkingLevel"}, "LOW"},
+		{[]string{"generationConfig", "thinkingConfig", "includeThoughts"}, nil},
 		{[]string{"generationConfig", "responseMimeType"}, "application/json"}})
 	if at(n.requests()[0].Body, "generationConfig", "responseJsonSchema") == nil {
 		t.Fatalf("no reply schema: %s", n.requests()[0].Raw)

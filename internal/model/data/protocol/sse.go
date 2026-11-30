@@ -33,6 +33,8 @@ type sseReader struct {
 	hasData bool
 	max     int
 	err     error
+	// begun: the stream's first line has been read.
+	begun bool
 }
 
 func newSSEReader(body io.Reader) *sseReader {
@@ -77,8 +79,10 @@ func (s *sseReader) Next() ([]byte, error) {
 	}
 }
 
-// line reads one line without its CR, LF or CRLF ending. It returns io.EOF
-// with the final unterminated line, if any.
+// line reads one line without its LF or CRLF ending, the stream's first
+// without a leading UTF-8 byte order mark, as the event stream format
+// strips one there. It returns io.EOF with the final unterminated line, if
+// any.
 func (s *sseReader) line() ([]byte, error) {
 	var buf []byte
 	for {
@@ -94,6 +98,10 @@ func (s *sseReader) line() ([]byte, error) {
 		}
 		buf = bytes.TrimSuffix(buf, []byte("\n"))
 		buf = bytes.TrimSuffix(buf, []byte("\r"))
+		if !s.begun {
+			s.begun = true
+			buf = bytes.TrimPrefix(buf, []byte("\uFEFF"))
+		}
 		return buf, err
 	}
 }

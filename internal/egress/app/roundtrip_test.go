@@ -15,7 +15,7 @@ import (
 const plain = "sk-live-0123456789"
 
 // stack is what host and model assemble: the composed Sender wrapped as
-// one eino-ext transport binding.
+// one model client transport binding.
 func stack(tr *fakeTransport, t egress.Target, slot egress.AuthSlot, obs *egress.Observation) http.RoundTripper {
 	s := ByLocation(map[egress.Location]egress.Sender{
 		egress.LocationServer: NewDirectSender(tr, domain.NetPolicy{}),
@@ -31,7 +31,7 @@ func stack(tr *fakeTransport, t egress.Target, slot egress.AuthSlot, obs *egress
 
 var headerSlot = egress.AuthSlot{Header: "Authorization", Prefix: "Bearer "}
 
-// sdkRequest is what an eino-ext client sends with PlaceholderKey configured.
+// sdkRequest is what a model client sends with PlaceholderKey configured.
 func sdkRequest(t *testing.T, slot egress.AuthSlot) *http.Request {
 	t.Helper()
 	url := "https://api.example.com/v1/chat/completions"

@@ -12,9 +12,9 @@ egress 只管一件事：一个模型 HTTP 请求从哪里发出去，现在能�
 
 很多事不归 egress 管：选哪条渠道、失败了切到哪条、线格式、失败怎么分类、录制回放。egress 只负责把一次尝试原样发出去。然后如实回答一个问题：这个请求有没有可能已经到了上游（`MaybeSent`）。
 
-egress 以 `http.RoundTripper`（Go 里负责“发一个 HTTP 请求”的接口）的形式注入 eino-ext 客户端。
+egress 以 `http.RoundTripper`（Go 里负责“发一个 HTTP 请求”的接口）的形式注入模型客户端（model/data/protocol 的各行）。
 
-凭据的处理方式：模型客户端（eino-ext）手里只有一个占位凭据 `PlaceholderKey`。真的凭据在请求出网前的最后一刻，才由 `egress.Auth` 换进去。
+凭据的处理方式：模型客户端手里只有一个占位凭据 `PlaceholderKey`。真的凭据在请求出网前的最后一刻，才由 `egress.Auth` 换进去。
 
 egress 自己存在数据库里的状态只有两类：
 
@@ -532,7 +532,7 @@ const PlaceholderKey = "..."
 它们是这样接到模型调用上的：
 
 1. host 用 `egress.ByLocation` 把三者组合成一个 Sender，注入 model。
-2. model 每次调用时，用 `egress.RoundTripper` 把组合后的 Sender 包成 eino-ext 的 `HTTPClient.Transport`。
+2. model 每次调用时，用 `egress.RoundTripper` 把组合后的 Sender 包成模型客户端的 `HTTPClient.Transport`。
 3. capture（录制）装饰器包在组合结果外面。
 
 **`egress/ws`：浏览器执行器的 WS 入口**

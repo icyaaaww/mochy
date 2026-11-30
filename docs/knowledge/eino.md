@@ -1,6 +1,6 @@
 # eino 与 eino-ext
 
-eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 eino-ext 的行为事实。路径相对仓库根目录。当前版本见 `go.mod`：eino v0.9.22，eino-ext gemini v0.1.37。Chat Completions 系和 OpenRouter 已改用官方 openai-go，下文 eino-ext openai、openrouter 的条目只作历史参照。
+eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 eino-ext 的行为事实。路径相对仓库根目录。当前版本见 `go.mod`：eino v0.9.22。各协议行都已不用 eino-ext，下文 eino-ext 的条目只作历史参照。
 
 ## adk
 
@@ -55,12 +55,7 @@ eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 e
 
 ## eino-ext
 
-### gemini v0.1.25：同名工具并行调用会合成一个
-
-- 事实：eino-ext gemini v0.1.25 把工具名当作调用 ID。同一轮里并行调用两次同名工具时，流式合并把它们合成一个调用，arguments 是两段 JSON 首尾相接。v0.1.33 改成 UUID 后修复。
-- 后果：这条坏掉的调用存进历史后，这个会话之后每一轮都 unmarshal 失败（毒丸）。升级依赖也救不回已经坏掉的历史。
-- 我们的处理：依赖不得回退到 v0.1.33 之前，当前是 v0.1.37。
-- 适用：eino-ext gemini < v0.1.33。
+已不用。Chat Completions 系、OpenRouter 和 Anthropic 改建在各自的官方 SDK 上；Gemini 行只用 genai 的类型，请求和回复都自己收发（见 [model-protocols.md](model-protocols.md) 的“genai 的客户端和流解码器”）。下面几条记的是当时的坑。
 
 ### gemini：带图回复的文字写两份，草稿图不过滤
 

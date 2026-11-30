@@ -118,11 +118,10 @@ func pureLanguage(p string) bool {
 
 // einoPkgs are the packages that import eino in production code (rule 3):
 // the language that is written over eino, model's calls, run's loop on
-// the ADK runner, and the tools implemented as eino tools. The module root pins
-// planned eino-ext components. memory's tools and model calls are eino's
-// too.
+// the ADK runner, and the tools implemented as eino tools. memory's tools
+// and model calls are eino's too.
 var einoPkgs = []string{
-	"", "msg", "toolrt", "model/app", "model/data/protocol", "run/app/loop",
+	"msg", "toolrt", "model/app", "model/data/protocol", "run/app/loop",
 	"tools/app", "inbox/tool", "agent/skilltool", "memory/tool", "memory/data/llm", "run/delegatetool",
 }
 
@@ -140,14 +139,13 @@ var thirdParty = map[string][]string{
 	// bound their requests and memory with x/sync's group and weighted
 	// semaphore.
 	"tools/app": {"golang.org/x/image/webp", "golang.org/x/net/html", "golang.org/x/sync"},
-	// The Gemini client is built over the genai client it takes, and takes
-	// a reply schema as eino's JSON schema type, as eino's tool parameters
-	// do. The openai-family rows are built on the official SDK: Chat
-	// Completions is only in its root package, which the Responses row
-	// shares; the Messages API row on the Anthropic SDK's message service,
-	// which its root package holds.
-	"model/data/protocol": {"google.golang.org/genai", "github.com/eino-contrib/jsonschema",
-		"github.com/openai/openai-go/v3", "github.com/anthropics/anthropic-sdk-go"},
+	// The Gemini row takes only genai's types, its requests' and the error
+	// value, and sends and reads the API itself. The openai-family rows are
+	// built on the official SDK: Chat Completions is only in its root
+	// package, which the Responses row shares; the Messages API row on the
+	// Anthropic SDK's message service, which its root package holds.
+	"model/data/protocol": {"google.golang.org/genai", "github.com/openai/openai-go/v3",
+		"github.com/anthropics/anthropic-sdk-go"},
 	// Tool parameters close their objects on eino's JSON Schema type, as
 	// memory's tools' do.
 	"toolrt":      {"github.com/eino-contrib/jsonschema"},
@@ -188,7 +186,8 @@ var testThirdParty = map[string][]string{redisBus: {miniredis}, "cmd/server": {m
 
 const eino = "github.com/cloudwego/eino"
 
-func isEino(p string) bool { return hasPrefixPath(p, eino) || strings.HasPrefix(p, eino+"-ext/") }
+// isEino: eino itself; eino-ext, which nothing uses, is any third party.
+func isEino(p string) bool { return hasPrefixPath(p, eino) }
 
 // rule3: eino only in einoPkgs, other third-party code only where
 // thirdParty names it. Tests may also use eino and the drivers their

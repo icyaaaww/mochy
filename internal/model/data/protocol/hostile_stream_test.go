@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cloudwego/eino/schema"
+
 	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
@@ -80,17 +82,61 @@ func TestHostileUpstreamStreams(t *testing.T) {
 			srv := fakeoai.New(t, tt.reply)
 			a := newAttempt(t, srv, newUpstream(srv), app.ModelConfig{})
 			msg, err := call(t, a, true, hi())
-			var out string
-			var tools int
-			var tokens [3]int
-			if msg != nil {
-				out, tools = msg.Content, len(msg.ToolCalls)
-				if msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
-					u := msg.ResponseMeta.Usage
-					tokens = [3]int{u.PromptTokens, u.CompletionTokens, u.TotalTokens}
-				}
-			}
+			out, tools, tokens := hostileResult(msg)
 			tt.check(t, a, out, tools, tokens, err)
 		})
 	}
+	// The Gemini row reads its stream itself, by the same rules.
+	same := map[string]func(t *testing.T, a *attempt, out string, tools int, tokens [3]int, err error){}
+	for _, tt := range tests {
+		same[tt.name] = tt.check
+	}
+	ok := `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`
+	usage := func(p string) string {
+		return `{"usageMetadata":{"promptTokenCount":` + p + `,"candidatesTokenCount":2,"totalTokenCount":9}}`
+	}
+	for _, tt := range []struct {
+		name   string
+		events []string
+		check  func(t *testing.T, a *attempt, out string, tools int, tokens [3]int, err error)
+	}{
+		{"negative usage is not reported", []string{usage("-5"), ok}, same["negative usage is not reported"]},
+		{"usage beyond the integer range ends the stream interrupted", []string{usage("9223372036854775808"), ok}, same["usage beyond the integer range ends the stream interrupted"]},
+		{"parallel calls of one tool stay apart", []string{`{"candidates":[{"content":{"parts":[` +
+			`{"functionCall":{"name":"get_weather","args":{}}},{"functionCall":{"name":"get_weather","args":{}}}]}}]}`, ok},
+			func(t *testing.T, _ *attempt, out string, tools int, _ [3]int, err error) {
+				if err != nil || out != "ok" || tools != 2 {
+					t.Fatalf("err=%v out=%q tools=%d", err, out, tools)
+				}
+			}},
+		{"call args of another shape fail", []string{`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"f","args":[1]}}]}}]}`},
+			func(t *testing.T, _ *attempt, _ string, _ int, _ [3]int, err error) {
+				if err == nil {
+					t.Fatal("the stream passed")
+				}
+			}},
+		{"invalid UTF-8 is replaced", []string{`{"candidates":[{"content":{"parts":[{"text":"a` + "\xff" + `b"}]},"finishReason":"STOP"}]}`},
+			same["invalid UTF-8 is replaced"]},
+		{"one 20 MiB event arrives whole", []string{`{"candidates":[{"content":{"parts":[{"text":"` + big + `"}]},"finishReason":"STOP"}]}`},
+			same["one 20 MiB event arrives whole"]},
+	} {
+		t.Run("gemini/"+tt.name, func(t *testing.T) {
+			n := newNative(t, geminiSSE(tt.events...))
+			a := n.attempt(domain.FormatGoogle, geminiCfg("gemini-3.8-flash", "", false))
+			msg, err := call(t, a, true, hi())
+			out, tools, tokens := hostileResult(msg)
+			tt.check(t, a, out, tools, tokens, err)
+		})
+	}
+}
+
+func hostileResult(msg *schema.Message) (out string, tools int, tokens [3]int) {
+	if msg != nil {
+		out, tools = msg.Content, len(msg.ToolCalls)
+		if msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
+			u := msg.ResponseMeta.Usage
+			tokens = [3]int{u.PromptTokens, u.CompletionTokens, u.TotalTokens}
+		}
+	}
+	return out, tools, tokens
 }

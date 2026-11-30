@@ -10,6 +10,9 @@ This product includes software developed by CloudWeGo Authors:
   internal/model/data/protocol/chat_request.go and chat_stream.go follow the
   message mapping and tool choice of github.com/cloudwego/eino-ext/libs/acl/openai
   (Apache License 2.0).
+  internal/model/data/protocol/gemini_request.go and gemini_stream.go follow
+  the message mapping, tool choice and reply conversion of
+  github.com/cloudwego/eino-ext/components/model/gemini (Apache License 2.0).
 
 This product includes test data from the AG-UI protocol
 (https://github.com/ag-ui-protocol/ag-ui, MIT License):

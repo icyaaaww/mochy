@@ -7,7 +7,7 @@
 - 模型行为变得很快。下面带日期的条目都是当时的观察，用之前要重新确认。
 - “网关”指一切夹在我们和模型厂商之间的服务：聚合网关、中转站、云厂商托管的第三方模型。它们的行为各不相同，同一家网关也会换上游。下面只写成“部分上游会……”，括号里注明观察到的协议家族。我们不按渠道写特判。
 
-当前代码（`model/data/protocol/`）每种格式一行：Chat Completions 系（openai、deepseek、ollama、newapi）和 OpenRouter 建在官方 openai-go 的 chat completions 服务上，OpenAI Responses 建在它的 responses 服务上，Anthropic 建在官方 anthropic-sdk-go 的 message 服务上，Gemini 建在 eino-ext 的客户端上。前三者的流都由我们自己的分帧器读。
+当前代码（`model/data/protocol/`）每种格式一行：Chat Completions 系（openai、deepseek、ollama、newapi）和 OpenRouter 建在官方 openai-go 的 chat completions 服务上，OpenAI Responses 建在它的 responses 服务上，Anthropic 建在官方 anthropic-sdk-go 的 message 服务上，Gemini 只用 genai 的类型、请求和回复自己收发。各行的流都由我们自己的分帧器读。
 
 ## 通用规律
 
@@ -253,7 +253,7 @@
 - 事实：openai-go v3.91 的 `ssestream.Stream` 只要事件 JSON 顶层有 `error` 键（`null` 也算）就提前结束；它的 `Decoder` 在 EOF 时丢掉没有尾随空行的最后一个事件（符合 SSE 规范，但有网关不发尾随空行）。官方流的错误都在 `type:error` 事件或 `response.error` 里。
 - 事实（续）：SDK 的 JSON 解码（基于 gjson）把字符串里的非法 UTF-8 原样保留（`encoding/json` 会换成 U+FFFD），把超出 int64 的整数静默回绕成别的值、仍报告有效（实测 99999999999999999999999 → 200376420520689663）。
 - 后果：发 `"error":null` 的网关一个事件都读不到；缺尾随空行时 `response.completed` 丢失，回复被判成中断。非法 UTF-8 进历史会让 PG 写入失败；回绕的 token 数会被当成真实用量计费。
-- 我们的处理：Responses 行用 SDK 发请求、解码事件类型，分帧用自己的 `sseReader`（EOF 时交出待发事件，不对 error 键做判断）；错误语义由事件状态机决定。事件和非流式回复在交给 SDK 解码前先把非法 UTF-8 换成 U+FFFD；token 数按原始 JSON 校验范围，越界判中断。
+- 我们的处理：四行（Responses、Claude、Chat 系、Gemini）共用自己的分帧器 `sseReader`（EOF 时交出待发事件，不对 error 键做判断），错误语义由各行的事件状态机决定。事件和非流式回复在解码前先把非法 UTF-8 换成 U+FFFD；token 数按原始 JSON 读，四行一套规则（`usageCounts`），越界或不是整数判回复失败。
 - 适用：2026-11 SDK 源码与内存 HTTP 复现。
 
 ### 网关不一定实现了 Responses 协议
@@ -276,9 +276,9 @@ Neon 的输入与输出共用 1,048,576 tokens，支持 low、medium、high、xh
 
 ### 必须走原生协议
 
-- 事实：Gemini 的工具调用往返要把 `thought_signature` 原样传回。通用的 OpenAI 兼容客户端会丢掉这个字段，下一轮返回 400。部分上游返回的 `thoughtSignature` 不是合法的 base64，genai SDK 解码时报错。
+- 事实：Gemini 的工具调用往返要把 `thought_signature` 原样传回。通用的 OpenAI 兼容客户端会丢掉这个字段，下一轮返回 400。部分上游返回的 `thoughtSignature` 不是合法的 base64，解码时报错。
 - 后果：走网关的 OpenAI 兼容路径时，带工具的多轮对话第二轮就失败。
-- 我们的处理：Gemini 只走原生格式（genai SDK），签名搬到消息级 Extra（`gemini_*` 键）里存下、传回（与旧系统相同）。
+- 我们的处理：Gemini 只走原生格式，签名搬到消息级 Extra（`gemini_*` 键）里存下、传回（`gemini_stream.go`、`gemini_request.go`）。写入沿用旧客户端的规则，只是草稿图连同签名丢掉，流式也一样（旧客户端流式时留下）。放回在生产路径上与旧客户端相同：历史里只有这三个消息级键，值依次是 `[]byte`、`[][]byte`、`map[string][]byte`，请求也只读它们；直接输入里调用和 part 自己 Extra 上的签名、base64 字符串形式的消息级签名不再发出。要发回的签名照旧校验 base64，非法就让回复失败。
 - 适用：2026-10 观察。
 
 ### 不要下发 responseModalities
@@ -298,17 +298,40 @@ Neon 的输入与输出共用 1,048,576 tokens，支持 low、medium、high、xh
 ### 出图模型的几个坑
 
 - 事实：
-  - 出图模型（如 Nano Banana 2.1）先返回一张 `thought: true` 的草稿图，再返回成品图。eino-ext gemini（至 v0.1.37 仍如此）不看 Thought 标记，一条回复里出现两张图。
-  - eino-ext gemini 对带图的回复，文字会写两份：一份在 Content，一份在 AssistantGenMultiContent 的 text part。
+  - 出图模型（如 Nano Banana 2.1）先返回一张 `thought: true` 的草稿图，再返回成品图。旧的 eino-ext gemini（至 v0.1.37）不看 Thought 标记，一条回复里出现两张图。
+  - 带图的回复，文字会写两份：一份在 Content，一份在 AssistantGenMultiContent 的 text part（旧客户端如此，Gemini 行照旧）。
   - 出图模型不支持流式，要走非流式再模拟流式。
   - 测出图时别用“画一个红色的圆”这类常见提示词，会被 `IMAGE_RECITATION` 拒绝，返回空回复，看起来像协议坏了。
 - 后果：重复的图、重复的文字、空回复。
-- 我们的处理：旧系统做法：给 genai 的 http client 包一层 transport，在 JSON 响应转换之前删掉 thought 图（只处理 application/json，不碰 SSE）；合并时文字只取一份；能力表登记哪些模型必须非流式。
-- 适用：eino-ext gemini ≤ v0.1.37，2026-11 核对了 v0.1.37 的响应转换。
+- 我们的处理：Gemini 行读回复时，带 `thought: true` 的图片 part 连同它的签名一起丢掉，只看 thought 和 inlineData，数据、签名、文字、调用都不读，流式和非流式都一样（`gemini_stream.go`）；合并时文字只取一份（run 层的 oneBody）；能力表登记哪些模型必须非流式，模拟流在第一帧就带上用量，提前停下也能结算。
+- 适用：2026-11。
 
-### eino-ext gemini v0.1.25 的并行同名工具调用
+### 并行调用：id 自己起，序号贯穿整条流
 
-- 见 [eino.md](eino.md)。
+- 事实：Gemini 的 `functionCall.id` 是可选的，官方 Gemini 3、4 的示例都不带 id，按顺序配对结果。并行调用可以分在几个流块里到达。旧的 eino-ext gemini v0.1.25 曾把工具名当作 id，同名的并行调用被合成一个，存进历史后每一轮都解析失败（毒丸）。
+- 后果：同名的并行调用如果没有各自的 id，或者跨块时序号从 0 重来，界面上的参数会串到别的调用下，提交时 id 也会被改。
+- 我们的处理：每个调用用 crypto/rand 起一个 UUIDv4，序号（Index）在整条流里递增，Generate 也一样；请求里照旧不发 id。测试 `TestGeminiCallArgs`、`TestGeminiParallelCallsAcrossChunks`（run 层，查三张卡片、存下的调用和签名、下一次请求）。
+- 适用：2026-11。
+
+### genai 的客户端和流解码器
+
+- 事实（genai v1.70.0）：
+  - 流里的 `data: {"error":…}` 被转成一个没有候选的响应，原始错误丢了；SSE 注释行和 `event:` 行让整个流失败；没有终因就断开的流当成功；拿不到原始 body。
+  - 每建一次客户端都读 9 个环境变量；base 为空时 `GOOGLE_GEMINI_BASE_URL` 能把请求改道。
+  - 请求体是类型化结构转成 map 再编码：键有序、末尾带换行；数字经过 float64，`1.0` 变成 `1`，大整数丢精度。
+- 后果：错误事件和截断到不了我们的判断，分类也拿不到错误码。
+- 我们的处理：Gemini 行只用 genai 的类型（请求的 Content、Part、配置，回复的 grounding 网页和枚举，错误值 `APIError`），HTTP 和流自己做：
+  - 请求照旧经 map 编码。生产路径上消息映射和思考参数与旧客户端相同，其余差异逐项见 PR 描述；请求体里的数字（包括工具声明和输出的 schema）保留原写法和精度；经 WithTools 绑定时不再隐含 toolConfig AUTO（生产没有调用方）。行自己只设 Content-Type、key 和 `User-Agent: Mochy` 三个头，不再发 genai 的 UA 和 `x-goog-api-client`；base 为空时显式用官方地址，不读环境变量。
+  - 流用共用的分帧器（单个事件上限 64 MiB，计整个事件；2026-11-29 唯一一次流式出图里图的 base64 和它的签名在同一个事件里，事件是原图的约 4.2 倍，比例不变的话装得下约 15 MiB 的单张图，没测过这么大的图；只走 generateContent 的出图模型不受此限；流首的一个 UTF-8 BOM 去掉，否则第一帧会被当成未知字段跳过），读到流尾；见过有效的终因才算完整，之前流断判中断，不发 finishReason 的中转因此每次都失败。200 但不是 `text/event-stream` 的回复报错，缺 MIME 也报错：一个不规范却能用的中转会因此失败。这两条都是新的拒绝。
+  - 每块先单独交出用量，再判错误（带原始 data），再判被拦截的 prompt，最后读第一个候选。HTTP 错误按 genai 的规则构造 `APIError`，各入口都不加前缀；分类读的是 egress 观测到的正文前 64 KiB，不是错误文本，200 里的错误才按错误文本分类。
+- 适用：genai v1.70.0。
+
+### 用量：工具输入算进输入，思考只算一次
+
+- 事实：Gemini 的 `thoughtsTokenCount` 不在 `candidatesTokenCount` 里；搜索等内置工具的输入单列在 `toolUsePromptTokenCount`，也不在 `promptTokenCount` 里，`totalTokenCount` 含两者。每块的 usageMetadata 是到这块为止的累计快照。
+- 后果：只取 prompt 时输入少算；toolUse ≥ thoughts > 0 时，`model/app.billable` 会把思考再加进输出一次。
+- 我们的处理：PromptTokens = prompt + toolUse，CompletionTokens = candidates + thoughts，ReasoningTokens = thoughts（负责人 2026-11-29 确认）。计数按原始 JSON 读，与其他行一套规则。
+- 适用：2026-11。
 
 ### 部分上游上的 Gemini 4 Argon 没有思考摘要
 

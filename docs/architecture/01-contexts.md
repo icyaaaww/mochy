@@ -17,7 +17,7 @@
 | conversation-history | core | 会话树、分支、fork 和压缩段是唯一事实来源。回放、续跑和地图都从它推出来。 |
 | agent-execution | core | 准入、单写者、接管、委派、提问停靠和回合屏障，决定系统在崩溃和多实例下能否做到"像跟真人聊天"。 |
 | agent-capabilities | supporting | 工具、执行环境和用户电脑是 agent 的手脚。规则多，但不构成差异化。 |
-| model-access | supporting | 管渠道、目录、故障切换判定和发送位置。线格式交给 eino-ext。 |
+| model-access | supporting | 管渠道、目录、故障切换判定和发送位置。线格式由 model/data/protocol 的各协议行编解码。 |
 | memory | supporting | 只经三条路接入核心：run 的“运行结束”登记点、向下注册的注入贡献、工具。可以整体关闭。 |
 | activity | supporting | 由写者在自己事务里直接更新的跨设备读视图。 |
 | files | supporting | 用户作用域的 blob 领域，生命周期和对话无关。 |
@@ -259,13 +259,13 @@
 
 - 负责：
   - 从服务端、浏览器标签页或配对电脑发出一个模型 HTTP 请求。
-  - 以 http.RoundTripper 的形式注入 eino-ext。
+  - 以 http.RoundTripper 的形式注入模型客户端（model/data/protocol 的各行）。
   - 出网前把占位凭据换成明文。
   - 在每个进程给出同样的就绪判断。
 - 自己存：浏览器执行器租约和 holder 行。
 - 不管：
   - 渠道选择和故障切换，归 model。
-  - 线格式，归 eino-ext。
+  - 线格式，归 model/data/protocol。
   - 失败分类，归 model。
   - 录制，归 capture。回放已被 M47 删除。
 - 为什么边界在这里：
@@ -292,12 +292,13 @@
 
 ### model（model-access，L4）
 
-结论：管渠道和路由，交出一个能直接用的模型对象。编解码交给 eino-ext。
+结论：管渠道和路由，交出一个能直接用的模型对象。编解码在自己的 data 层 `model/data/protocol`，每种格式一行。
 
 - 负责：
   - 管理渠道、目录和绑定。
   - 解析候选渠道，判定故障切换，跨进程固定 run 用的渠道。
-  - 交出 eino-ext 的 ChatModel，加上 adk.ModelFailoverConfig。
+  - 交出 eino 的 ChatModel（由 model/data/protocol 的一行实现），加上 adk.ModelFailoverConfig。
+  - 按格式编解码线协议：各行建在官方 SDK 上（openai-go、anthropic-sdk-go），Gemini 只用 genai 的类型、自己收发。
 - 自己存：
   - 渠道。
   - 目录条目。
@@ -307,8 +308,7 @@
 - 不管：
   - 压缩和上下文重建，归 run 的 loop。
   - 用量汇总，归 usage。
-  - 线格式编解码，归 eino-ext。
-- 为什么边界在这里：路由、固定、用量和失败分类会随思考级别、图片投递一起变化。编码的变化原因不同，交给 eino-ext。
+- 为什么边界在这里：路由、固定、用量和失败分类会随思考级别、图片投递一起变化。编码的变化原因不同，单独放在 data 层的协议行里。
 
 ### tools（agent-capabilities，L5）
 
@@ -507,7 +507,7 @@ flowchart LR
   model -->|"CS ReleaseRunPinsIn"| run
   usage -->|"CS UsageRecorder"| model
   egress -->|"CS RoundTripper"| model
-  vendor -->|"ACL eino-ext"| model
+  vendor -->|"ACL model/data/protocol"| model
   idp -->|"ACL identity/oidc"| identity
   machine -->|"CS execenv 提供方"| environment
   machine -->|"CS HttpRelay"| egress
@@ -560,7 +560,7 @@ eino 的依赖有三条规矩：
 
 - 纯规则层不见 eino。CI 对每个 `*/domain` 和每个纯语言包跑 `go list -deps`，结果里不得出现 eino。
 - 直接 import eino 的包只限白名单：msg、toolrt、run/app/loop、model/app、model/data/*、tools 的非 domain 包、inbox/tool、run/delegatetool、agent/skilltool、memory/tool。
-- 版本钉死。eino 固定为 v0.9.21。eino-ext 的 openai、deepseek、claude、gemini、ollama 各固定一个精确版本。升级单独提 PR，通过 model/data/protocol 的 golden 测试后才能合入。
+- 版本钉死。eino 和各家 SDK（openai-go、anthropic-sdk-go、genai）各固定一个精确版本，见 go.mod。升级单独提 PR，通过 model/data/protocol 的 golden 测试后才能合入。
 
 ## 每种部署形态的进程拓扑
 

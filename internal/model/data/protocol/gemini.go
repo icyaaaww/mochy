@@ -1,27 +1,32 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"strings"
 
-	"github.com/cloudwego/eino-ext/components/model/gemini"
+	"github.com/cloudwego/eino/callbacks"
+	"github.com/cloudwego/eino/components"
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
-	"github.com/eino-contrib/jsonschema"
 	"google.golang.org/genai"
 
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
-	"github.com/mochyai/mochy/internal/model/domain"
 )
 
-// google is the Gemini API row (old formatFactories "google"): Gemini's
-// own format, the one that carries thought signatures (memory-1#56). A
+// google is the Gemini API row: Gemini's own format, the one that carries
+// thought signatures. Requests are written with genai's types and sent
+// here, and replies, streamed or whole, are read here (geminiChunk), so
+// every event and error the upstream sends reaches the row. A
 // functionResponse carries images itself.
 var google = format{
 	newClient:  newGemini,
@@ -30,13 +35,13 @@ var google = format{
 	found:      geminiFound,
 }
 
-// The Extra keys of a Gemini reply's thought signatures. The client keeps
-// a reply's under geminiSignature on the message only when it has no
-// output parts; otherwise each part keeps its own, and each functionCall
-// its own on its ToolCall. History stores neither a part's nor a call's
-// Extra, so they move onto the message: geminiPartSignatures, one entry
-// per output part that is not reasoning, nil where the part had none, and
-// geminiCallSignatures, by call id.
+// The Extra keys of a Gemini reply's thought signatures, the names history
+// has always stored them by. A streamed reply keeps one signature that came
+// on no call under geminiSignature; a whole one keeps its output parts'
+// under geminiPartSignatures, one entry per output part, nil where the part
+// had none, or, with no output parts, its one under geminiSignature. Every
+// call's goes under geminiCallSignatures, by call id. History keeps neither
+// a part's nor a call's Extra, so all three sit on the message.
 const (
 	geminiSignature      = "gemini_thought_signature"
 	geminiPartSignatures = "gemini_part_signatures"
@@ -47,81 +52,95 @@ const (
 // protocol may not import msg (05-layout), so the value is repeated here.
 const untimedStreamKey = "_untimed_stream"
 
-// newGemini builds a Gemini API client (old newGemini). The genai client
-// reads no environment and does not retry; responses lose their draft
-// images. Thinking is the client's, the channel's params extra body
-// fields. No configuration declares response modalities: Google's default
-// per model holds, and image models still answer with images (commits-2#3).
-// A search request carries the google_search tool.
-func newGemini(ctx context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
-	filtered := *hc
-	filtered.Transport = thoughtImageFilter{base: hc.Transport}
-	opts := genai.HTTPOptions{BaseURL: cfg.BaseURL}
-	if len(cfg.Params) > 0 {
-		opts.ExtraBody = make(map[string]any, len(cfg.Params))
-		for k, v := range cfg.Params {
-			opts.ExtraBody[k] = v
-		}
-	}
-	gc, err := genai.NewClient(ctx, &genai.ClientConfig{APIKey: egress.PlaceholderKey, Backend: genai.BackendGeminiAPI,
-		HTTPClient: &filtered, HTTPOptions: opts})
-	if err != nil {
-		return nil, fmt.Errorf("protocol: gemini client: %w", err)
-	}
-	gcfg := &gemini.Config{Client: gc, Model: cfg.Upstream, ThinkingConfig: geminiThinking(cfg)}
-	if cfg.Effort != "" {
-		gcfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevel(strings.ToUpper(cfg.Effort))}
-	}
-	if cfg.Search != nil {
-		gcfg.EnableGoogleSearch = &genai.GoogleSearch{}
-	}
-	if cfg.Output != nil {
-		gcfg.ResponseJSONSchema = &jsonschema.Schema{}
-		if err := json.Unmarshal(cfg.Output.Schema, gcfg.ResponseJSONSchema); err != nil {
-			return nil, fmt.Errorf("protocol: output schema: %w", err)
-		}
-	}
-	raw, err := gemini.NewChatModel(ctx, gcfg)
+// geminiDefaultBase is the official API, for a channel that names none;
+// geminiAPIVersion the version every request goes to.
+const (
+	geminiDefaultBase = "https://generativelanguage.googleapis.com/"
+	geminiAPIVersion  = "v1beta"
+)
+
+// geminiModel is one attempt's Gemini API client.
+type geminiModel struct {
+	hc  *http.Client
+	cfg app.ModelConfig
+	// base is the channel's address; resource the model's name in the
+	// API's paths.
+	base     *url.URL
+	resource string
+	thinking *genai.ThinkingConfig
+	// schema is the reply's structured output schema, read when the
+	// client is built so a bad one fails over, its numbers as written.
+	schema map[string]any
+	tools  []*schema.ToolInfo
+	// generateOnly: the model must be asked with generateContent, so a
+	// stream is its whole reply cut into frames. noTools: the model has no
+	// function calling.
+	generateOnly, noTools bool
+}
+
+// newGemini builds the client. Nothing is read from the environment, the
+// base is always given, and nothing retries (the call does). Thinking is
+// cfg's level, or its effort; the channel's params are top-level fields of
+// the body. No request declares response modalities: Google's default per
+// model holds, and image models still answer with images.
+func newGemini(_ context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
+	resource, err := geminiResource(cfg.Upstream)
 	if err != nil {
 		return nil, err
 	}
-	return &geminiModel{raw: raw, generateOnly: generateOnly(cfg.Upstream), noTools: gemini2xImage(cfg.Upstream)}, nil
-}
-
-// geminiFound is what a reply's Google searches found: the web pages of
-// its grounding chunks. Their URIs are Google's redirect links, so Site is
-// the page's domain where Google reports it (Vertex AI), else the title
-// when it is a bare host name, as the Gemini API's titles usually are.
-func geminiFound(m *schema.Message) app.SearchFound {
-	var found app.SearchFound
-	if gm := gemini.GetGroundMetadata(m); gm != nil {
-		for _, c := range gm.GroundingChunks {
-			if c != nil && c.Web != nil && c.Web.URI != "" {
-				site := c.Web.Domain
-				if site == "" && !strings.ContainsAny(c.Web.Title, " /:") && strings.Contains(c.Web.Title, ".") {
-					site = c.Web.Title
-				}
-				found.Hits = append(found.Hits, domain.SearchHit{Title: c.Web.Title, URL: c.Web.URI, Site: site})
-			}
+	raw := cfg.BaseURL
+	if raw == "" {
+		raw = geminiDefaultBase
+	}
+	base, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("protocol: gemini base URL: %w", err)
+	}
+	m := &geminiModel{hc: hc, cfg: cfg, base: base, resource: resource, thinking: geminiThinking(cfg),
+		generateOnly: generateOnly(cfg.Upstream), noTools: gemini2xImage(cfg.Upstream)}
+	if cfg.Effort != "" {
+		m.thinking = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevel(strings.ToUpper(cfg.Effort))}
+	}
+	if cfg.Output != nil {
+		if m.schema, err = geminiObject(string(cfg.Output.Schema)); err != nil {
+			return nil, fmt.Errorf("protocol: output schema: %w", err)
+		}
+		if m.schema == nil {
+			return nil, errors.New("protocol: output schema is not an object")
 		}
 	}
-	return found
+	return m, nil
 }
 
-// geminiThinking is the thinking config cfg sends (old
-// injectThinkingConfig, commits-1#7): none unset, as Gemini then thinks
-// dynamically, its default; a level is Gemini's thinking level (its enum
-// is upper case), thoughts shown, or thinking only for a family without
-// effort words. Gemini's ladder is low to high, so off and minimal go as
-// low and nothing above high is sent. Off on a user's ladder is a zero
-// budget, Gemini's own way to stop thinking.
+// geminiResource is the model's name in the API's paths, as the SDK named
+// it: models/ before a bare name. A name that would leave its path segment
+// is refused.
+func geminiResource(model string) (string, error) {
+	switch {
+	case model == "":
+		return "", errors.New("protocol: the Gemini API needs a model")
+	case strings.Contains(model, "?") || strings.Contains(model, "&") || strings.Contains(model, ".."):
+		return "", fmt.Errorf("protocol: gemini model %q is not a valid name", model)
+	case strings.HasPrefix(model, "models/") || strings.HasPrefix(model, "tunedModels/"):
+		return model, nil
+	}
+	return "models/" + model, nil
+}
+
+// geminiThinking is the thinking config cfg sends: none unset, as Gemini
+// then thinks dynamically, its default; a level is Gemini's thinking level
+// (its enum is upper case), thoughts shown, or thinking only for a family
+// without effort words. Gemini's ladder is low to high, so off and minimal
+// go as low and nothing above high is sent. Off on a user's ladder is a
+// zero budget, Gemini's own way to stop thinking.
 func geminiThinking(cfg app.ModelConfig) *genai.ThinkingConfig {
 	level := familyLevel(cfg)
 	switch {
 	case level == "":
 		return nil
 	case level == kernel.ThinkingOff:
-		return &genai.ThinkingConfig{ThinkingBudget: genai.Ptr[int32](0)}
+		var zero int32
+		return &genai.ThinkingConfig{ThinkingBudget: &zero}
 	}
 	c := &genai.ThinkingConfig{IncludeThoughts: true}
 	if cfg.CustomThinking || familyEffort(cfg.Family.Name) {
@@ -130,278 +149,174 @@ func geminiThinking(cfg app.ModelConfig) *genai.ThinkingConfig {
 	return c
 }
 
-// geminiModel keeps the signatures of a reply's calls on the message and
-// gives them back to the calls before a request; a model that only
-// generates is streamed by cutting its whole reply into frames; a 2.x
-// image model is bound no tools.
-type geminiModel struct {
-	raw                   einomodel.ToolCallingChatModel
-	generateOnly, noTools bool
+func (m *geminiModel) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	if _, err := geminiDeclarations(tools); err != nil {
+		return nil, err
+	}
+	c := *m
+	c.tools = tools
+	return &c, nil
 }
 
-func (m *geminiModel) Generate(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
-	out, err := m.raw.Generate(ctx, withSignatures(input), opts...)
+// IsCallbacksEnabled: the client reports its own start and end, once per
+// call, as the SDK clients of the other rows do.
+func (m *geminiModel) IsCallbacksEnabled() bool { return true }
+
+func (m *geminiModel) GetType() string { return "Gemini" }
+
+// Generate asks generateContent and reads the reply's first JSON value as
+// one response object. A reply that fails after billing reports its usage
+// with the error, for the attempt to settle once.
+func (m *geminiModel) Generate(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (out *schema.Message, err error) {
+	ctx = callbacks.EnsureRunInfo(ctx, m.GetType(), components.ComponentOfChatModel)
+	body, cbIn, err := m.request(in, opts)
+	ctx = callbacks.OnStart(ctx, cbIn)
+	defer func() {
+		if err != nil {
+			callbacks.OnError(ctx, err)
+		}
+	}()
 	if err != nil {
 		return nil, err
 	}
-	liftCallSignatures(out)
-	liftPartSignatures(out)
+	raw, err := m.send(ctx, body, false)
+	if err != nil {
+		return nil, err
+	}
+	var top geminiTop
+	data, _, err := jsonReply("gemini", raw, &top)
+	if err != nil {
+		return nil, err
+	}
+	if out, err = m.reply(data, &top); err != nil {
+		return nil, err
+	}
+	callbacks.OnEnd(ctx, callbackOutput(out, cbIn.Config))
 	return out, nil
 }
 
-func (m *geminiModel) Stream(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (
-	*schema.StreamReader[*schema.Message], error) {
+// Stream asks streamGenerateContent and frames the reply itself, so every
+// event reaches the row (geminiStream). A model that only generates is
+// streamed by cutting its whole reply into frames, its one call reporting
+// its own start and end.
+func (m *geminiModel) Stream(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (
+	_ *schema.StreamReader[*schema.Message], err error) {
 	if m.generateOnly {
-		out, err := m.Generate(ctx, input, opts...)
+		out, err := m.Generate(ctx, in, opts...)
 		if err != nil {
 			return nil, err
 		}
 		return schema.StreamReaderFromArray(simulatedChunks(out)), nil
 	}
-	sr, err := m.raw.Stream(ctx, withSignatures(input), opts...)
+	ctx = callbacks.EnsureRunInfo(ctx, m.GetType(), components.ComponentOfChatModel)
+	body, cbIn, err := m.request(in, opts)
+	ctx = callbacks.OnStart(ctx, cbIn)
+	defer func() {
+		if err != nil {
+			callbacks.OnError(ctx, err)
+		}
+	}()
 	if err != nil {
 		return nil, err
 	}
-	signed := false
-	return schema.StreamReaderWithConvert(sr, func(c *schema.Message) (*schema.Message, error) {
-		liftCallSignatures(c)
-		signed = liftChunkSignature(c, signed)
-		return c, nil
-	}), nil
-}
-
-// WithTools binds no tools to a 2.x image model, which has no function
-// calling (old geminiAdapter.WithTools).
-func (m *geminiModel) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
-	if len(tools) == 0 || m.noTools {
-		return m, nil
-	}
-	raw, err := m.raw.WithTools(tools)
+	raw, err := m.send(ctx, body, true)
 	if err != nil {
 		return nil, err
 	}
-	return &geminiModel{raw: raw, generateOnly: m.generateOnly}, nil
+	searching := m.cfg.Search != nil
+	return openStream(ctx, raw, cbIn.Config, "gemini", func(emit func(*schema.Message)) eventRow {
+		s := &geminiStream{emit: emit, searching: searching}
+		return eventRow{handle: s.handle, eof: s.eof}
+	})
 }
 
-// liftCallSignatures moves each call's signature onto m, by call id.
-func liftCallSignatures(m *schema.Message) {
-	if m == nil {
-		return
+// send posts body to the method's address. A reply outside 2xx is read
+// whole into the call's error.
+func (m *geminiModel) send(ctx context.Context, body []byte, stream bool) (*http.Response, error) {
+	method, query := "generateContent", ""
+	if stream {
+		method, query = "streamGenerateContent", "alt=sse"
 	}
-	var sigs map[string][]byte
-	for i := range m.ToolCalls {
-		tc := &m.ToolCalls[i]
-		sig, ok := tc.Extra[geminiSignature].([]byte)
-		if !ok {
-			continue
-		}
-		if sigs == nil {
-			sigs = map[string][]byte{}
-		}
-		sigs[tc.ID] = sig
-		delete(tc.Extra, geminiSignature)
-		if len(tc.Extra) == 0 {
-			tc.Extra = nil
-		}
+	// The base's own path stays in front; its query is the method's, as
+	// the SDK built the address.
+	u := m.base.JoinPath(geminiAPIVersion + "/" + m.resource + ":" + method)
+	u.RawQuery = query
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("protocol: gemini request: %w", err)
 	}
-	if sigs == nil {
-		return
+	// The request names the app that sends it, not genai's client (its UA
+	// would claim to be genai) and not the HTTP library's default, which
+	// tells an upstream nothing about who calls it.
+	req.Header.Set("User-Agent", "Mochy")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", egress.PlaceholderKey)
+	resp, err := m.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("protocol: send gemini request: %w", err)
 	}
-	if m.Extra == nil {
-		m.Extra = map[string]any{}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		defer resp.Body.Close()
+		return nil, geminiHTTPError(resp)
 	}
-	m.Extra[geminiCallSignatures] = sigs
+	return resp, nil
 }
 
-// withCallSignatures gives the calls of each reply their signatures back,
-// copying the messages and calls it changes.
-func withCallSignatures(input []*schema.Message) []*schema.Message {
-	var out []*schema.Message
-	for i, m := range input {
-		if m == nil || len(m.ToolCalls) == 0 {
-			continue
-		}
-		sigs, ok := m.Extra[geminiCallSignatures].(map[string][]byte)
-		if !ok {
-			continue
-		}
-		if out == nil {
-			out = append([]*schema.Message(nil), input...)
-		}
-		c := *m
-		c.ToolCalls = append([]schema.ToolCall(nil), m.ToolCalls...)
-		for j := range c.ToolCalls {
-			tc := &c.ToolCalls[j]
-			if sig, ok := sigs[tc.ID]; ok {
-				tc.Extra = maps.Clone(tc.Extra)
-				if tc.Extra == nil {
-					tc.Extra = map[string]any{}
-				}
-				tc.Extra[geminiSignature] = sig
-			}
-		}
-		out[i] = &c
+// geminiHTTPError is a failed reply as the SDK's error value, by its
+// rules: the body's error object as it is, else the status with the body
+// as the message. Its text is what the failure shows; the failure classes
+// read the body egress observed, as they did under the SDK.
+func geminiHTTPError(resp *http.Response) error {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("protocol: read gemini error reply: %w: %s", err, body)
 	}
-	if out == nil {
-		return input
+	if len(body) == 0 {
+		return genai.APIError{Code: resp.StatusCode, Status: resp.Status}
 	}
-	return out
-}
-
-// withSignatures gives each reply its calls' and its parts' signatures back.
-func withSignatures(input []*schema.Message) []*schema.Message {
-	return withPartSignatures(withCallSignatures(input))
-}
-
-// liftPartSignatures moves the signatures of a whole reply's output parts
-// onto m as geminiPartSignatures. An image round signs several parts, the
-// text and each image, so each part keeps its own place.
-func liftPartSignatures(m *schema.Message) {
-	if m == nil {
-		return
+	var shape struct {
+		Error *genai.APIError `json:"error"`
 	}
-	var sigs [][]byte
-	signed := false
-	for i := range m.AssistantGenMultiContent {
-		p := &m.AssistantGenMultiContent[i]
-		if p.Type == schema.ChatMessagePartTypeReasoning {
-			continue
-		}
-		sig, _ := p.Extra[geminiSignature].([]byte)
-		sigs = append(sigs, sig)
-		if sig != nil {
-			signed = true
-			delete(p.Extra, geminiSignature)
-			if len(p.Extra) == 0 {
-				p.Extra = nil
-			}
-		}
+	if json.Unmarshal(body, &shape) != nil || shape.Error == nil {
+		return genai.APIError{Code: resp.StatusCode, Status: resp.Status, Message: string(body)}
 	}
-	if !signed {
-		return
-	}
-	if m.Extra == nil {
-		m.Extra = map[string]any{}
-	}
-	m.Extra[geminiPartSignatures] = sigs
-}
-
-// liftChunkSignature moves a streamed chunk's part signature onto the
-// chunk as geminiSignature, where the client puts one that came on a part
-// of its own: a streamed reply is text, its parts joined into one when the
-// chunks are, so its signature is the message's either way. signed says an
-// earlier chunk of the reply already carries one; the reply keeps that
-// first, since chunks that each carry one cannot be joined (eino refuses
-// two non-zero values of a key). It returns signed for the next chunk.
-func liftChunkSignature(c *schema.Message, signed bool) bool {
-	if c == nil {
-		return signed
-	}
-	if _, has := c.Extra[geminiSignature]; has {
-		if signed {
-			delete(c.Extra, geminiSignature)
-		}
-		signed = true
-	}
-	for i := range c.AssistantGenMultiContent {
-		p := &c.AssistantGenMultiContent[i]
-		sig, ok := p.Extra[geminiSignature].([]byte)
-		if !ok {
-			continue
-		}
-		delete(p.Extra, geminiSignature)
-		if len(p.Extra) == 0 {
-			p.Extra = nil
-		}
-		if signed {
-			continue
-		}
-		if c.Extra == nil {
-			c.Extra = map[string]any{}
-		}
-		c.Extra[geminiSignature] = sig
-		signed = true
-	}
-	return signed
-}
-
-// withPartSignatures gives the output parts of each reply their
-// signatures back, copying the messages and parts it changes. History may
-// add a text part before the parts (a reply whose parts held none), never
-// after, so the signatures are matched from the last part back. A reply
-// history gives back as plain Content carries its one signature as
-// geminiSignature, which the client sends on that text.
-func withPartSignatures(input []*schema.Message) []*schema.Message {
-	var out []*schema.Message
-	for i, m := range input {
-		if m == nil {
-			continue
-		}
-		sigs, ok := m.Extra[geminiPartSignatures].([][]byte)
-		if !ok || len(sigs) == 0 {
-			continue
-		}
-		if out == nil {
-			out = append([]*schema.Message(nil), input...)
-		}
-		c := *m
-		if len(c.AssistantGenMultiContent) == 0 {
-			c.Extra = maps.Clone(c.Extra)
-			for j := len(sigs) - 1; j >= 0; j-- {
-				if sigs[j] != nil {
-					c.Extra[geminiSignature] = sigs[j]
-					break
-				}
-			}
-			out[i] = &c
-			continue
-		}
-		c.AssistantGenMultiContent = append([]schema.MessageOutputPart(nil), m.AssistantGenMultiContent...)
-		k := len(sigs) - 1
-		for j := len(c.AssistantGenMultiContent) - 1; j >= 0 && k >= 0; j-- {
-			p := &c.AssistantGenMultiContent[j]
-			if p.Type == schema.ChatMessagePartTypeReasoning {
-				continue
-			}
-			if sig := sigs[k]; sig != nil {
-				p.Extra = maps.Clone(p.Extra)
-				if p.Extra == nil {
-					p.Extra = map[string]any{}
-				}
-				p.Extra[geminiSignature] = sig
-			}
-			k--
-		}
-		out[i] = &c
-	}
-	if out == nil {
-		return input
-	}
-	return out
+	return *shape.Error
 }
 
 // simulatedChunks cuts a whole reply into the frames of a stream: the
 // first is marked untimed (its frames arrive back to back, so their gaps
-// time no thinking), the reply's usage and finish reason ride the last;
+// time no thinking) and carries the reply's usage, so a reader that stops
+// early still reports what was billed; the finish reason rides the last.
 // resp itself is not changed.
 func simulatedChunks(resp *schema.Message) []*schema.Message {
 	chunks := splitResponseToChunks(resp)
-	chunks[len(chunks)-1].ResponseMeta = resp.ResponseMeta
 	first := maps.Clone(chunks[0].Extra)
 	if first == nil {
 		first = map[string]any{}
 	}
 	first[untimedStreamKey] = true
 	chunks[0].Extra = first
+	if meta := resp.ResponseMeta; meta != nil {
+		if meta.Usage != nil {
+			u := *meta.Usage
+			chunks[0].ResponseMeta = &schema.ResponseMeta{Usage: &u}
+		}
+		if meta.FinishReason != "" {
+			last := chunks[len(chunks)-1]
+			if last.ResponseMeta == nil {
+				last.ResponseMeta = &schema.ResponseMeta{}
+			}
+			last.ResponseMeta.FinishReason = meta.FinishReason
+		}
+	}
 	return chunks
 }
 
-// splitResponseToChunks is old splitResponseToChunks (code:model#57,
-// commits-1#2): reasoning by paragraph, else by line; the text and the
-// generated parts in one frame, as in a real stream, since the encoder
-// sends a part's text only when its frame has no Content; the calls in a
-// frame of their own; the Extra on the last frame; an empty reply is one
-// empty frame.
+// splitResponseToChunks cuts a reply as the old client did: reasoning by
+// paragraph, else by line; the text and the generated parts in one frame,
+// as in a real stream, since the encoder sends a part's text only when its
+// frame has no Content; the calls in a frame of their own; the Extra on
+// the last frame; an empty reply is one empty frame.
 func splitResponseToChunks(resp *schema.Message) []*schema.Message {
 	var chunks []*schema.Message
 	if resp.ReasoningContent != "" {
@@ -431,9 +346,10 @@ func splitResponseToChunks(resp *schema.Message) []*schema.Message {
 	return chunks
 }
 
-// generateOnlyModels must be asked with generateContent (old capability
-// table, RequiresNonStreaming), the legacy ids kept for catalogs created
-// before the upgrade; matched exactly or as a lowercase substring.
+// generateOnlyModels must be asked with generateContent (the old
+// capability table's non-streaming models), the legacy ids kept for
+// catalogs created before the upgrade; matched exactly or as a lowercase
+// substring.
 var generateOnlyModels = []string{"gemini-3-pro-image", "gemini-nano-banana-2.1", "gemini-3.1-flash-image",
 	"gemini-3-pro-image-preview", "gemini-2.5-flash-image"}
 
@@ -448,8 +364,13 @@ func generateOnly(model string) bool {
 }
 
 // gemini2xImage: a Gemini 2.x image variant (gemini-2.5-flash-image) has
-// no function calling (old isGemini2xImage).
+// no function calling. The name is read in lower case, trimmed, its last
+// path segment (models/ or a relay's provider/ before it); the request
+// still goes to the name as given.
 func gemini2xImage(model string) bool {
-	m := strings.ToLower(model)
-	return strings.HasPrefix(m, "gemini-2") && strings.Contains(m, "image")
+	name := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndexByte(name, '/'); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.HasPrefix(name, "gemini-2") && strings.Contains(name, "image")
 }

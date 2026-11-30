@@ -36,7 +36,7 @@
   落点：cloud 由 N 个相同的进程组成，单机就是 N=1。所有 job、计时器、在场状态和截止时间，都存成持久的 work 项（数据库里的待办任务）或 DB 行（D-p5-1）。
   写入由 `store.Lease(key, gen)` 围栏（D-fence-1、D-fence-2）。租约表示某件事现在归哪个持有者管。gen 是租约的代号，每换一次持有者就加一。围栏指写入时带上代号，代号过时的写入被拒。
 - 要求：KISS/YAGNI，不做推测性抽象。
-  落点：seam 按契约判断：契约能让第二个实现保持正确、预留不多花运行时代价，就设；预留是契约加契约套件，第二个实现不提前写（D-r4b-4，取代 P4 的“已有第二实现才设”）。eino 和 eino-ext 当作具体依赖直接用，锁定精确版本（D-int-60）。
+  落点：seam 按契约判断：契约能让第二个实现保持正确、预留不多花运行时代价，就设；预留是契约加契约套件，第二个实现不提前写（D-r4b-4，取代 P4 的“已有第二实现才设”）。eino 当作具体依赖直接用，锁定精确版本（D-int-60）；线格式由 model/data/protocol 的各行直接用各家官方 SDK，Gemini 只用 genai 的类型。
 
 由这些要求推出几条硬约束：
 
@@ -253,7 +253,7 @@ flowchart TB
     Segr["egress.Sender seam"]
     Pegr["egress/direct、browser、machine"]
     Sllm["llm 线格式"]
-    Pllm["eino-ext 的 openai、deepseek、claude、gemini、ollama"]
+    Pllm["model/data/protocol 的各行：openai-go、anthropic-sdk-go、genai 的类型"]
     Sclk["kernel.Clock"]
     Pclk["wall<br/>logical 只供测试"]
   end

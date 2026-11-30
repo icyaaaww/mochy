@@ -15,7 +15,7 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-// Upgrading eino, an SDK or eino-ext must pass these unchanged: they are the
+// Upgrading eino or an SDK must pass these unchanged: they are the
 // requests the upstreams take.
 var update = flag.Bool("update", false, "rewrite testdata golden files")
 

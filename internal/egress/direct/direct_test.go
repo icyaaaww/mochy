@@ -42,7 +42,7 @@ func TestContract(t *testing.T) {
 }
 
 // chat sends one streaming chat completion to up through the RoundTripper,
-// the way an eino-ext client does, carrying the placeholder key.
+// the way a model client does, carrying the placeholder key.
 func chat(t *testing.T, s egress.Sender, up *fakeoai.Server, obs *egress.Observation) (*http.Response, error) {
 	t.Helper()
 	tpl := egress.RequestTemplate{
