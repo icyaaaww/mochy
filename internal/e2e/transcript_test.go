@@ -123,6 +123,7 @@ type entry struct {
 		Parts []struct {
 			Type string `json:"t"`
 			Text string `json:"text"`
+			Key  string `json:"key"`
 		} `json:"parts"`
 		ToolCalls []struct {
 			Name string `json:"name"`

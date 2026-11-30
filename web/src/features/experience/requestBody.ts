@@ -25,18 +25,21 @@ const isRecord = (v: unknown): v is Record<string, JsonValue> =>
 export function canonicalRunInput(input: Record<string, JsonValue>): Record<string, JsonValue> {
   const out: Record<string, JsonValue> = {}
   if (isRecord(input.message)) {
-    const message: Record<string, JsonValue> = {
-      content: typeof input.message.content === 'string' ? input.message.content : '',
-    }
-    if (
-      Array.isArray(input.message.user_input_multi_content) &&
-      input.message.user_input_multi_content.length > 0
-    ) {
-      message.user_input_multi_content = input.message.user_input_multi_content.map((part) =>
-        isRecord(part)
-          ? Object.fromEntries(Object.entries(part).filter(([, v]) => v !== undefined))
-          : part
-      )
+    // Only what the server reads as nothing is folded: a missing or null content
+    // is "", and missing, null or empty parts are none. Anything else stays as
+    // sent, so a message the server would refuse (a retired field, parts that
+    // are not a list) still shows as a difference.
+    const { content, parts, ...rest } = input.message
+    const message: Record<string, JsonValue> = { ...rest, content: content ?? '' }
+    if (Array.isArray(parts)) {
+      if (parts.length > 0)
+        message.parts = parts.map((part) =>
+          isRecord(part)
+            ? Object.fromEntries(Object.entries(part).filter(([, v]) => v !== undefined))
+            : part
+        )
+    } else if (parts != null) {
+      message.parts = parts
     }
     out.message = message
   }

@@ -93,8 +93,11 @@ const textOfRow = (row: NativeMessageRow | undefined): string =>
 const extractUserText = (msg: any): string => {
   if (!msg) return ''
   if (typeof msg.content === 'string' && msg.content) return msg.content
-  if (Array.isArray(msg.user_input_multi_content))
-    return msg.user_input_multi_content.map((p: any) => p.text || '').join('')
+  if (Array.isArray(msg.parts))
+    return msg.parts
+      .filter((p: any) => p.t === 'text')
+      .map((p: any) => p.text || '')
+      .join('')
   return ''
 }
 

@@ -192,9 +192,9 @@ describe('message rows as their own components', () => {
     Object.defineProperty(drop, 'dataTransfer', { value: { types: ['Files'], files: [file] } })
     wrapper.get('[data-keyboard-scroll]').element.dispatchEvent(drop)
     await flushPromises()
-    expect(editor.text()).toContain('notes.txt：无法识别为图片')
+    expect(editor.text()).toContain('notes.txt：只支持 PNG、JPEG、WebP、GIF 图片')
     const main = wrapper.findAllComponents(ChatInput).find((c) => !c.props('editing'))!
-    expect(main.text()).not.toContain('无法识别为图片')
+    expect(main.text()).not.toContain('只支持')
     wrapper.unmount()
   })
 

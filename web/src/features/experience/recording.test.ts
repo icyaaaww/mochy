@@ -536,12 +536,7 @@ describe('what a turn holds (AI output only)', () => {
           key: 'run-s1',
           body: {
             api_key: secret,
-            message: {
-              content: '',
-              user_input_multi_content: [
-                { type: 'image_url', image: { mime_type: 'image/png', base64data: data } },
-              ],
-            },
+            message: { parts: [{ t: 'image', data, mime: 'image/png' }] },
           },
         })
       }),
@@ -554,10 +549,10 @@ describe('what a turn holds (AI output only)', () => {
       text(events.find((e) => e.kind === 'api_request' && e.meta?.method === 'POST')!)
     ) as {
       api_key: string
-      message: { user_input_multi_content: [{ image: { base64data: string } }] }
+      message: { parts: [{ data: string }] }
     }
     expect(admit.api_key).toBe('[已脱敏]')
-    expect(admit.message.user_input_multi_content[0].image.base64data).toBe(data)
+    expect(admit.message.parts[0].data).toBe(data)
     const snapshot = events.find((e) => e.kind === 'client_snapshot')!
     const held = (snapshot.meta?.api as Array<{ key: string; body: string }>).find(
       (item) => item.key === 'GET /api/branches/s1/messages'

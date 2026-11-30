@@ -1,7 +1,6 @@
 package sse
 
 import (
-	"encoding/json"
 	"fmt"
 
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -9,37 +8,28 @@ import (
 	"github.com/mochyai/mochy/internal/runevent"
 )
 
-const imageContentName = "image_content"
-
-// signCustom signs mochy-blob:<key> URLs inside image_content and
-// tool_result_metadata.images. An image_content whose blob cannot be signed
-// is dropped (ok false); a metadata image drops its url field.
+// signCustom signs the images a run shows (runevent.EditImages) into
+// fetchable URLs. An image_content whose image cannot be signed is dropped
+// (ok false); a metadata image drops its url field.
 func (e *encoder) signCustom(ev runevent.Event) (runevent.Event, bool, error) {
-	if e.sign == nil || ev.Name != imageContentName && ev.Name != runevent.ToolResultMetadataName {
+	if e.sign == nil {
 		return ev, true, nil
 	}
-	var v map[string]any
-	if err := json.Unmarshal(ev.Value, &v); err != nil {
+	lost := false
+	out, _, err := runevent.EditImages(ev, func(img map[string]any) bool {
+		if !e.signURL(img) {
+			return false
+		}
+		lost = lost || img["url"] == nil
+		return true
+	})
+	if err != nil {
 		return ev, false, fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 	}
-	changed := false
-	if ev.Name == imageContentName {
-		if changed = e.signURL(v); changed && v["url"] == nil {
-			return ev, false, nil
-		}
-	} else if images, ok := v["images"].([]any); ok {
-		for _, img := range images {
-			if m, ok := img.(map[string]any); ok && e.signURL(m) {
-				changed = true
-			}
-		}
+	if lost && ev.Name == runevent.ImageContentName {
+		return ev, false, nil
 	}
-	if !changed {
-		return ev, true, nil
-	}
-	out, err := runevent.NewCustom(ev.Name, v)
-	out.ContentAt, out.PreviousContentAt = ev.ContentAt, ev.PreviousContentAt
-	return out, err == nil, err
+	return out, true, nil
 }
 
 func (e *encoder) signURL(m map[string]any) bool {

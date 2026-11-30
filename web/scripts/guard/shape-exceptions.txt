@@ -3,7 +3,7 @@
 # Recorded 2026-11-07 from origin/main 8c9a1d88.
 dir:src/components/chat 121
 src/components/chat/ChatCard.vue 2416
-src/components/chat/ChatInput.vue 1021
+src/components/chat/ChatInput.vue 1014
 src/components/chat/ChatSidebar.vue 1072
 src/components/chat/ConversationMap.vue 2193
 src/components/chat/MessageBubble.layout.test.ts 2776

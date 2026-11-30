@@ -12,7 +12,7 @@ func substantive(e runevent.Event) bool {
 	case runevent.ToolCallStart:
 		return true
 	case runevent.Custom:
-		return e.Name == ImageContentName
+		return e.Name == runevent.ImageContentName
 	}
 	return false
 }

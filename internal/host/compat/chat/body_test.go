@@ -167,8 +167,11 @@ func TestChatImageRetryAdmitsTheSameSentMessage(t *testing.T) {
 			parts := msgMap["user_input_multi_content"].([]any)
 			img := parts[1].(map[string]any)["image"].(map[string]any)
 			if tc.wantBlob {
-				if u, _ := img["url"].(string); u != msg.BlobURL("u/u1/images/1.png") || img["base64data"] != nil {
-					t.Fatalf("replayed image = %#v, want persisted blob URL", img)
+				// The old shape: the key in extra.s3_key, never the server's
+				// internal reference (this fake signs no URL).
+				extra, _ := img["extra"].(map[string]any)
+				if extra["s3_key"] != "u/u1/images/1.png" || img["url"] != nil || img["base64data"] != nil {
+					t.Fatalf("replayed image = %#v, want the persisted key in extra.s3_key", img)
 				}
 			} else {
 				if d, _ := img["base64data"].(string); d != pngB64 || img["url"] != nil {

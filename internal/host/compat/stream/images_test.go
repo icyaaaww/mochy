@@ -21,8 +21,8 @@ func TestImagesSigned(t *testing.T) {
 	}
 	meta := map[string]any{"tool_call_id": "tc1", "images": []map[string]string{{"mime_type": "image/png", "url": msg.BlobURL("k/read")}}}
 	l := newLog(t).genStart(1, 0).openRound(1, "").
-		custom(imageContentName, img("k/a")).
-		custom(imageContentName, img("k/bad")).
+		custom(runevent.ImageContentName, img("k/a")).
+		custom(runevent.ImageContentName, img("k/bad")).
 		custom(runevent.ToolResultMetadataName, meta).
 		seal(completed)
 	s := started

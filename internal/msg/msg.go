@@ -1,8 +1,10 @@
 // Package msg is the in-memory message language bound to eino: aliases of
 // the schema types the agent loop and tools pass around, Node (a message
 // with its history identity), and the conversion to and from the stored
-// format of msg/wire. Conversion happens only in conversation/data, run's
-// loop and host/compat's old-protocol translation, so an eino upgrade
+// format of msg/wire. Conversion happens only in conversation/data,
+// conversation's and legacy's imports, run's loop, run's HTTP input (user
+// parts arrive in the stored shape) and host/compat's old-protocol
+// translation, so an eino upgrade
 // changes ToWire and FromWire and nothing that is stored. Domains never
 // import this package; they use msg/wire.
 package msg
@@ -103,7 +105,12 @@ func StripForeign(m *schema.Message, origin string) *schema.Message {
 
 // BlobScheme prefixes the URL of an image or file stored as a blob key. The
 // model layer replaces such URLs with signed URLs or inline data before a
-// request; history stores only the key.
+// request; history stores only the key. It is the server's own: a client
+// sends a stored object by its key in a wire part and never writes this
+// prefix, and never reads it either, as every read and stream that reaches
+// a client signs such a URL or names the object by its key. It is not the
+// browser's blob: scheme, which names an object held by one page and gone
+// when the page closes.
 const BlobScheme = "mochy-blob:"
 
 func BlobURL(key string) string { return BlobScheme + key }

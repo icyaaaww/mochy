@@ -15,9 +15,6 @@ import (
 
 // CUSTOM event names the loop sends besides those runevent names.
 const (
-	// ImageContentName carries one image of a model reply (old
-	// internal/api/chat.go image_content).
-	ImageContentName = "image_content"
 	// RunRetryName announces a retry of a model request (old run_retry),
 	// ProviderFallbackName a move to another channel (old
 	// provider_fallback), RunStoppedName how the run stopped on its
@@ -35,8 +32,9 @@ type ContextState struct {
 	InstructionsHash string `json:"instructions_hash"`
 }
 
-// ImageContent is the value of image_content. URL is the stored image's
-// blob reference; compat signs it.
+// ImageContent is the value of image_content (runevent.ImageContentName,
+// old internal/api/chat.go). URL is the stored image's internal blob
+// reference; runevent.EditImages has each client stream rewrite it.
 type ImageContent struct {
 	MessageID string `json:"messageId"`
 	MIMEType  string `json:"mime_type"`
@@ -141,7 +139,7 @@ func (a *attempt) emitImages(id string, m *schema.Message) {
 		if p.Image == nil || p.Image.URL == nil {
 			continue
 		}
-		ev, err := runevent.NewCustom(ImageContentName, ImageContent{MessageID: id, MIMEType: p.Image.MIMEType, URL: *p.Image.URL})
+		ev, err := runevent.NewCustom(runevent.ImageContentName, ImageContent{MessageID: id, MIMEType: p.Image.MIMEType, URL: *p.Image.URL})
 		if err != nil {
 			a.d.log.Warn("image_content not encodable; not sent", "run", a.spec.Run, "err", err)
 			continue

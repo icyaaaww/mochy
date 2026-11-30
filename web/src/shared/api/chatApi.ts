@@ -4,6 +4,7 @@ import type {
   InboxDeliveryRequest,
   InboxSnapshotResponse,
   NativeAgentSelection,
+  NativeMessagePart,
   NativeTreeMessagesResponse,
   QueuedMessageResponse,
   QueuedTurnResponse,
@@ -46,15 +47,14 @@ const errorCodeOf = (error: ApiClientError): string | undefined => {
   return undefined
 }
 
+type NativeInputPart = Pick<NativeMessagePart, 't' | 'text' | 'key' | 'data' | 'mime'>
+
+// The server takes user text as content, or text and images as parts in the
+// shape history returns (an image names its stored key or carries inline
+// data), never both.
 interface NativeUserMessage {
-  content: string
-  user_input_multi_content?: Array<
-    | { type: 'text'; text: string }
-    | {
-        type: 'image_url'
-        image: { url?: string; base64data?: string; mime_type?: string }
-      }
-  >
+  content?: string
+  parts?: NativeInputPart[]
 }
 
 const toNativeMessage = (msg: TurnInputMessage): NativeUserMessage => {
@@ -69,30 +69,18 @@ const toNativeMessage = (msg: TurnInputMessage): NativeUserMessage => {
       .join('')
     return { content: text }
   }
-  const parts: NonNullable<NativeUserMessage['user_input_multi_content']> = []
+  const parts: NativeInputPart[] = []
   for (const part of msg.content) {
+    const mime = part.mimeType ? { mime: part.mimeType } : {}
     if (part.type === 'text' && part.text) {
-      parts.push({ type: 'text', text: part.text })
+      parts.push({ t: 'text', text: part.text })
     } else if (part.type === 's3_key' && part.s3Key) {
-      parts.push({
-        type: 'image_url',
-        image: {
-          url: `blob:${part.s3Key}`,
-          ...(part.mimeType ? { mime_type: part.mimeType } : {}),
-        },
-      })
+      parts.push({ t: 'image', key: part.s3Key, ...mime })
     } else if (part.type === 'binary' && part.data) {
-      parts.push({
-        type: 'image_url',
-        image: {
-          base64data: part.data,
-          ...(part.mimeType ? { mime_type: part.mimeType } : {}),
-        },
-      })
+      parts.push({ t: 'image', data: part.data, ...mime })
     }
   }
-  // msg.ToWire rejects content != "" together with non-empty user_input_multi_content.
-  return { content: '', user_input_multi_content: parts }
+  return { parts }
 }
 
 const toNativeAgentSelection = (

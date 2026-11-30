@@ -11,82 +11,91 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/run/domain"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// storeImages validates image parts and returns m with its inline base64
-// images persisted via Files.PutImage, so stored messages reference
-// content-addressed blob keys instead of embedding raw base64 payloads. If
-// PutImage fails transiently, the normalized base64 payload stays inline.
-// m itself is left as the client sent it.
-func (h *handler) storeImages(ctx context.Context, owner kernel.OwnerID, m *msg.Message) (*msg.Message, error) {
-	if m == nil || len(m.UserInputMultiContent) == 0 {
-		return m, nil
+// inputMessage is m as admission takes it. sent is the user message as the
+// client sent it, which admission hashes; stored has each inline image
+// stored through Files.PutImage and named by its key, or, when the store
+// fails, its normalized base64 kept inline. Without an inline image to
+// store the two are one message. A part other than text or an image is
+// refused here, before any image is stored.
+func (h *handler) inputMessage(ctx context.Context, owner kernel.OwnerID, m messageJSON) (sent, stored *msg.Message, err error) {
+	parts := m.Parts
+	switch {
+	case len(parts) == 0:
+		parts = wire.Parts{wire.Text{Text: m.Content}}
+	case m.Content != "":
+		return nil, nil, fmt.Errorf("%w: message: give content or parts, not both", errBadRequest)
 	}
-	var inputs []domain.ImageInput
-	hasBinary := false
-	for _, p := range m.UserInputMultiContent {
-		if p.Type != "image_url" {
-			continue
-		}
-		if p.Image == nil {
-			return nil, fmt.Errorf("%w: image part without image", app.ErrUnsupportedContent)
-		}
-		c := p.Image.MessagePartCommon
-		switch {
-		case c.Base64Data != nil && c.URL != nil:
-			return nil, fmt.Errorf("%w: image part cannot specify both data and url", app.ErrUnsupportedContent)
-		case c.Base64Data != nil:
-			hasBinary = true
-			inputs = append(inputs, domain.ImageInput{Source: domain.ImageBinary, Data: *c.Base64Data, MIME: c.MIMEType})
-		case c.URL != nil:
-			key, ok := msg.BlobKey(*c.URL)
-			if !ok {
-				return nil, fmt.Errorf("%w: image URL is not a stored object", app.ErrUnsupportedContent)
-			}
-			inputs = append(inputs, domain.ImageInput{Source: domain.ImageKey, Key: key, MIME: c.MIMEType})
-		default:
-			return nil, fmt.Errorf("%w: image part without data or key", app.ErrUnsupportedContent)
-		}
-	}
-	if len(inputs) == 0 {
-		return m, nil
+	parts, inputs, inline, err := checkParts(parts)
+	if err != nil {
+		return nil, nil, err
 	}
 	if _, err := domain.CheckImages(inputs); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if h.files == nil || !hasBinary {
-		return m, nil
+	if sent, err = msg.UserInput(parts); err != nil || !inline || h.files == nil {
+		return sent, sent, err
 	}
-	stored := *m
-	stored.UserInputMultiContent = slices.Clone(m.UserInputMultiContent)
-	for i := range stored.UserInputMultiContent {
-		p := &stored.UserInputMultiContent[i]
-		if p.Type != "image_url" || p.Image == nil || p.Image.Base64Data == nil || p.Image.URL != nil {
-			continue
+	storedParts := slices.Clone(parts)
+	for i, p := range storedParts {
+		if img, ok := p.(wire.Image); ok && img.Data != "" {
+			if storedParts[i], err = h.storeImage(ctx, owner, img); err != nil {
+				return nil, nil, err
+			}
 		}
-		data, mime, err := domain.DecodeImage(*p.Image.Base64Data, p.Image.MIMEType)
-		if err != nil {
-			return nil, err
-		}
-		img := *p.Image
-		p.Image = &img
-		key, err := h.files.PutImage(ctx, owner, mime, bytes.NewReader(data))
-		if err != nil {
-			h.log.WarnContext(ctx, "run/httpapi: image store failed, keeping base64", "err", err)
-			encoded := base64.StdEncoding.EncodeToString(data)
-			img.Base64Data = &encoded
-			img.MIMEType = mime
-			continue
-		}
-		u := msg.BlobURL(key)
-		img.Base64Data = nil
-		img.URL = &u
-		img.MIMEType = mime
 	}
-	return &stored, nil
+	stored, err = msg.UserInput(storedParts)
+	return sent, stored, err
+}
+
+// checkParts checks that parts hold only text and images, each image naming
+// exactly one of a stored key and inline data. It returns parts with each key
+// trimmed, the key admission checks access to and so the one history keeps,
+// the images for the admission limits, and whether any is inline.
+func checkParts(parts wire.Parts) (checked wire.Parts, inputs []domain.ImageInput, inline bool, err error) {
+	checked = slices.Clone(parts)
+	for i, p := range checked {
+		switch p := p.(type) {
+		case wire.Text:
+		case wire.Image:
+			p.Key = strings.TrimSpace(p.Key)
+			checked[i] = p
+			switch {
+			case p.Key != "" && p.Data != "":
+				return nil, nil, false, fmt.Errorf("%w: image part cannot give both key and data", app.ErrUnsupportedContent)
+			case p.Data != "":
+				inline = true
+				inputs = append(inputs, domain.ImageInput{Source: domain.ImageBinary, Data: p.Data, MIME: p.Mime})
+			case p.Key != "":
+				inputs = append(inputs, domain.ImageInput{Source: domain.ImageKey, Key: p.Key, MIME: p.Mime})
+			default:
+				return nil, nil, false, fmt.Errorf("%w: image part without key or data", app.ErrUnsupportedContent)
+			}
+		default:
+			return nil, nil, false, fmt.Errorf("%w: only text and image parts", app.ErrUnsupportedContent)
+		}
+	}
+	return checked, inputs, inline, nil
+}
+
+// storeImage names an inline image by the key Files.PutImage stores it
+// under; when the store fails, its normalized base64 stays inline.
+func (h *handler) storeImage(ctx context.Context, owner kernel.OwnerID, img wire.Image) (wire.Image, error) {
+	data, mime, err := domain.DecodeImage(img.Data, img.Mime)
+	if err != nil {
+		return wire.Image{}, err
+	}
+	key, err := h.files.PutImage(ctx, owner, mime, bytes.NewReader(data))
+	if err != nil {
+		h.log.WarnContext(ctx, "run/httpapi: image store failed, keeping base64", "err", err)
+		return wire.Image{Mime: mime, Data: base64.StdEncoding.EncodeToString(data)}, nil
+	}
+	return wire.Image{Key: key, Mime: mime}, nil
 }
 
 // prepareAgent clones sel and normalizes its model reference (key/name -> ID)

@@ -68,25 +68,30 @@ func QueuedMessageWithFiles(seq int64, kind, key, content string, files []string
 		if !ok {
 			mime, objKey, data = "", f, ""
 		}
-		img := &msg.MessageInputImage{
-			MessagePartCommon: msg.MessagePartCommon{MIMEType: mime},
-		}
 		if data != "" {
 			// An image whose store failed shows its bytes, as the old
 			// history kept them.
-			img.Base64Data = &data
+			img := &msg.MessageInputImage{MessagePartCommon: msg.MessagePartCommon{MIMEType: mime, Base64Data: &data}}
 			parts = append(parts, msg.MessageInputPart{Type: "image_url", Image: img})
 			continue
 		}
-		//lint:ignore SA1019 the old wire shape carries s3_key in image.extra
-		img.Extra = map[string]any{extraS3Key: objKey}
-		if sign != nil {
-			if u, err := sign(objKey); err == nil && u != "" {
-				img.URL = &u
-			}
-		}
-		parts = append(parts, msg.MessageInputPart{Type: "image_url", Image: img})
+		parts = append(parts, msg.MessageInputPart{Type: "image_url", Image: StoredImage(mime, objKey, sign)})
 	}
 	m.UserInputMultiContent = parts
 	return m
+}
+
+// StoredImage is a stored image in the old wire shape: its key in
+// extra.s3_key, and a signed GET as its url when sign is non-nil and signs
+// it. The old client never reads the server's internal blob reference.
+func StoredImage(mime, key string, sign func(string) (string, error)) *msg.MessageInputImage {
+	img := &msg.MessageInputImage{MessagePartCommon: msg.MessagePartCommon{MIMEType: mime}}
+	//lint:ignore SA1019 the old wire shape carries s3_key in image.extra
+	img.Extra = map[string]any{extraS3Key: key}
+	if sign != nil {
+		if u, err := sign(key); err == nil && u != "" {
+			img.URL = &u
+		}
+	}
+	return img
 }

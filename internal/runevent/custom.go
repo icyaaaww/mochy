@@ -9,8 +9,10 @@ const (
 	InboxWithdrawnName     = "inbox_withdrawn"
 	AskUserQuestionName    = "ask_user_question"
 	ToolResultMetadataName = "tool_result_metadata"
-	ReasoningDurationName  = "reasoning_duration"
-	MachineMountName       = "machine_mount"
+	// ImageContentName carries one image of a model reply (EditImages).
+	ImageContentName      = "image_content"
+	ReasoningDurationName = "reasoning_duration"
+	MachineMountName      = "machine_mount"
 )
 
 // MachineMount is the value of machine_mount: the machine the agent's

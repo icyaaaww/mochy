@@ -5,8 +5,8 @@
 ## 依赖的后端行为
 
 - `GET /models/{id}/route` 预览下一次请求会走哪个渠道。它和真实发送用同一份候选列表，所以只能预测"连不上"（电脑离线、浏览器执行器未连）；网关 503 这类只能在发送后由切换提示告知。后端没有这个接口时前端什么都不显示。
-- 图片先上传拿到 `s3Key`，消息里只带它。历史里的图片同时给签名 URL 和 `extra.s3_key`：URL 只用于预览，编辑重发必须带 `s3_key`。
-- 出处：旧后端仓库的前端契约文档第 5 节、第 17 节。
+- 图片先上传拿到 `s3Key`，消息里只带它：发送的 `message` 是纯文字的 `{content}`，或带图时的 `{parts}`，图片部分是 `{t:'image', key, mime}`，和历史返回的部分同一种格式。只有没有 key、只有图片数据的历史图重发时才是 `{t:'image', data, mime}`；上传失败的附件留在输入框里等重试，不会发出去。历史里的图片给 `key` 和预览用的签名 URL 或内联数据：预览只用于显示，编辑重发只带 `key`。前后端对拍的样例在 `internal/run/httpapi/testdata/web-messages.json`。
+- 出处：路由预览和“消息里只带 key”来自旧后端仓库的前端契约文档第 5 节、第 17 节；发送的消息格式以 `internal/run/httpapi` 和上面的共享样例为准。
 
 ## 1. 打字与发送
 
@@ -96,6 +96,14 @@ iOS 上一次轻点（未移动超过 10px、500ms 内）在 `touchend` 里取�
 - 为什么：失败时把图丢掉会让用户以为发出去了。Chrome 读不了某些剪贴板文件时也只报 "Network Error"，见 [../knowledge/chrome.md](../knowledge/chrome.md)「上传几毫秒就报 Network Error，其实是读不了文件」。
 - 代码：`ChatInput.vue` 的 `uploadImage`、`canUploadImages`；`src/features/chat/mappers/sessionMappers.ts` 的 `extractUserAttachments`
 - 测试：`src/components/chat/ChatInput.upload.test.ts`「keeps a failed image, shows the original error in ChatNotice, and retries the same file」「retains a failed original and its error across conversation switches and composer remounts」「reads and uploads URL-only history before confirming edits, keeping the original bytes」
+
+### 只收 PNG、JPEG、WebP、GIF，选的时候就拒
+
+消息能带的图片格式只有这四种，和服务端同一条规则（`internal/files/domain` 的 `imageExt`）。选择、粘贴、拖放都按 `chatImages.ts` 判断：有类型的按类型判断（截掉参数、转小写，和服务端读法一样），没有类型的才看扩展名。别的格式（HEIC、HEIF、BMP、SVG 等）选的时候就提示“只支持 PNG、JPEG、WebP、GIF 图片”，不上传。编辑或撤回恢复带回来的别的格式的图，按同一条规则留在框外并显示同一提示，其余内容照常。iPhone 相册经选择器选图时，系统会按 `accept` 转成 JPEG。
+
+- 为什么：以前这些格式能上传，到发送时才被服务端 400 拒掉，用户看不出是格式的问题。不在浏览器里转码：只有 Safari 能解 HEIC。
+- 代码：`src/features/chat/utils/chatImages.ts`；`ChatInput.vue` 的 `addImageFiles`、`handlePaste`、`setText`、`restoreQueuedInput`
+- 测试：`src/features/chat/utils/chatImages.test.ts`（和服务端共读 `internal/files/domain/testdata/chat-image-types.json`）；`ChatInput.upload.test.ts`「refuses image types a message may not carry, typed or named」「pastes an untyped image by its name, and refuses one of another type, saying so」「leaves out an edited image of another type, saying so」「offers the picker only the chat image types」
 
 ## 4. 模型药丸与选择记忆
 

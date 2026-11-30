@@ -6,6 +6,7 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"slices"
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
@@ -193,7 +194,39 @@ func (d *deps) receipt(w http.ResponseWriter, r *http.Request, p kernel.Principa
 			break
 		}
 	}
+	q.Message = d.shownImages(r.Context(), p.Owner, q.Message)
 	kit.JSON(w, http.StatusAccepted, q)
+}
+
+// shownImages is m with each stored image in the old wire shape, as the
+// compat inbox lists a queued turn (kit.StoredImage): extra.s3_key and a
+// signed url, never the server's internal blob reference. Inline images
+// keep their bytes.
+func (d *deps) shownImages(ctx context.Context, owner kernel.OwnerID, m *msg.Message) *msg.Message {
+	if m == nil || len(m.UserInputMultiContent) == 0 {
+		return m
+	}
+	var sign func(string) (string, error)
+	if d.images != nil {
+		sign = func(key string) (string, error) {
+			s, err := d.images.Sign(ctx, owner, key)
+			if err != nil {
+				d.log.WarnContext(ctx, "compat/chat: sign image", "key", key, "err", err)
+			}
+			return s.URL, err
+		}
+	}
+	out := *m
+	out.UserInputMultiContent = slices.Clone(m.UserInputMultiContent)
+	for i, p := range out.UserInputMultiContent {
+		if p.Image == nil || p.Image.URL == nil {
+			continue
+		}
+		if key, ok := msg.BlobKey(*p.Image.URL); ok {
+			out.UserInputMultiContent[i].Image = kit.StoredImage(p.Image.MIMEType, key, sign)
+		}
+	}
+	return &out
 }
 
 // queuedReceiptMessage builds the 202 receipt's message from the persisted

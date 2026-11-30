@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,15 +10,18 @@ import (
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/run/domain"
 )
 
-// messageJSON is the only message shape a client may post: user text and
-// user input parts. Role, tool calls and extras are the server's.
+// messageJSON is the only message shape a client may post: user text as
+// Content, or text and images as Parts in the part shape history reads
+// return (wire.PartJSON, an image by exactly one of its key and inline
+// data), never both. Role, tool calls and extras are the server's.
 type messageJSON struct {
-	Content string          `json:"content"`
-	Parts   json.RawMessage `json:"user_input_multi_content,omitempty"`
+	Content string     `json:"content"`
+	Parts   wire.Parts `json:"parts,omitempty"`
 }
 
 type postJSON struct {
@@ -253,7 +255,7 @@ func (h *handler) regenerate(w http.ResponseWriter, r *http.Request) {
 }
 
 // buildSendInput validates postJSON, ingests any inline base64 images via
-// Files.PutImage, and normalizes the agent selection.
+// Files.PutImage (inputMessage), and normalizes the agent selection.
 func (h *handler) buildSendInput(ctx context.Context, owner kernel.OwnerID, b *postJSON) (app.SendInput, error) {
 	key, err := admitKey(b.Key)
 	if err != nil {
@@ -262,18 +264,8 @@ func (h *handler) buildSendInput(ctx context.Context, owner kernel.OwnerID, b *p
 	if b.Message == nil {
 		return app.SendInput{}, fmt.Errorf("%w: message is required", errBadRequest)
 	}
-	raw, err := json.Marshal(struct {
-		Role string `json:"role"`
-		messageJSON
-	}{"user", *b.Message})
-	if err != nil {
-		return app.SendInput{}, err
-	}
 	in := app.SendInput{Key: key, ClientID: b.ClientID, Mount: trimmedMachine(b.Mount)}
-	if err := json.Unmarshal(raw, &in.Sent); err != nil {
-		return app.SendInput{}, fmt.Errorf("%w: message: %v", errBadRequest, err)
-	}
-	if in.Message, err = h.storeImages(ctx, owner, in.Sent); err != nil {
+	if in.Sent, in.Message, err = h.inputMessage(ctx, owner, *b.Message); err != nil {
 		return app.SendInput{}, err
 	}
 	in.Agent, err = h.prepareAgent(ctx, owner, b.Agent)

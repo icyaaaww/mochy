@@ -19,8 +19,15 @@ func (c *client) configure(up *fakeoai.Server, toolGroups ...string) string {
 
 // configureAt is configure for the preset id: the channel and the catalog
 // model are named after it, so one client can hold several presets. Chat
-// mode without tool groups, agent mode with them.
+// mode without tool groups, agent mode with them. The model takes text.
 func (c *client) configureAt(up *fakeoai.Server, id string, toolGroups ...string) string {
+	c.t.Helper()
+	return c.configureIn(up, id, []string{"text"}, toolGroups...)
+}
+
+// configureIn is configureAt with a catalog model taking the input
+// modalities in.
+func (c *client) configureIn(up *fakeoai.Server, id string, in []string, toolGroups ...string) string {
 	c.t.Helper()
 	var ch struct {
 		ID string `json:"id"`
@@ -35,7 +42,7 @@ func (c *client) configureAt(up *fakeoai.Server, id string, toolGroups ...string
 	}
 	c.call(http.MethodPost, "/api/catalog", map[string]any{
 		"name": "Fake " + id, "capabilities": map[string]any{
-			"in": []string{"text"}, "out": []string{"text"}, "context_window": 128000, "max_output": 8192,
+			"in": in, "out": []string{"text"}, "context_window": 128000, "max_output": 8192,
 		},
 	}, http.StatusCreated, &m)
 	c.call(http.MethodPost, "/api/catalog/"+m.ID+"/bind", map[string]any{

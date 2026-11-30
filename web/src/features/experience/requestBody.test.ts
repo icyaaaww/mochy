@@ -56,29 +56,44 @@ describe('bodyMismatch', () => {
     }
   )
 
-  it('stops at a changed message content or multipart content', () => {
+  it('stops at a changed message content or parts', () => {
     const edited = replayed({ message: { content: '您好' } })
     expect(bodyMismatch(SEND, text(edited), text(admit()))).toBe(
       '.message.content：发送 "您好"，录制 "你好"'
     )
-    const recordedMulti = admit({
-      message: {
-        content: '',
-        user_input_multi_content: [{ type: 'text', text: '你好' }],
-      },
+    const recordedParts = admit({
+      message: { parts: [{ t: 'text', text: '你好' }] },
     })
-    const moreMulti = replayed({
+    const moreParts = replayed({
       message: {
-        content: '',
-        user_input_multi_content: [
-          { type: 'text', text: '你好' },
-          { type: 'text', text: '再来' },
+        parts: [
+          { t: 'text', text: '你好' },
+          { t: 'image', key: 'u/o/images/a.png', mime: 'image/png' },
         ],
       },
     })
-    expect(bodyMismatch(SEND, text(moreMulti), text(recordedMulti))).toBe(
-      '.message.user_input_multi_content.length：发送 2，录制 1'
+    expect(bodyMismatch(SEND, text(moreParts), text(recordedParts))).toBe(
+      '.message.parts.length：发送 2，录制 1'
     )
+    // A recording made before parts keeps its images in a retired field: a replay
+    // that drops them still differs.
+    const recordedRetired = admit({
+      message: {
+        content: '',
+        user_input_multi_content: [{ type: 'image_url', image: { base64data: 'QUJD' } }],
+      },
+    })
+    expect(
+      bodyMismatch(SEND, text(replayed({ message: { content: '' } })), text(recordedRetired))
+    ).toBeDefined()
+    // Parts that are not a list are refused by the server, so they are no empty parts.
+    const notAList = replayed({ message: { content: '', parts: { t: 'image', key: 'k' } } })
+    expect(
+      bodyMismatch(SEND, text(notAList), text(admit({ message: { content: '' } })))
+    ).toBeDefined()
+    // An empty list is what the server reads as none.
+    const emptyList = replayed({ message: { content: '你好', parts: [] } })
+    expect(bodyMismatch(SEND, text(emptyList), text(admit()))).toBeUndefined()
   })
 
   it('stops at changed agent parameters', () => {

@@ -24,13 +24,15 @@ import (
 )
 
 // flakyBlobs is a blob store whose writes fail while failPut is set, as a
-// store that is briefly unavailable.
+// store that is briefly unavailable; puts counts the writes tried.
 type flakyBlobs struct {
 	blob.Store
 	failPut atomic.Bool
+	puts    atomic.Int64
 }
 
 func (b *flakyBlobs) Put(ctx context.Context, key string, r io.Reader, o blob.PutOpts) (blob.Info, error) {
+	b.puts.Add(1)
 	if b.failPut.Load() {
 		return blob.Info{}, errors.New("blob store unavailable")
 	}
@@ -43,8 +45,8 @@ func (b *flakyBlobs) Put(ctx context.Context, key string, r io.Reader, o blob.Pu
 func TestImageRetryIsSameRequestWhetherOrNotStored(t *testing.T) {
 	image := func(s string) string { return base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n" + s)) }
 	body := func(key, extra, data string) string {
-		return fmt.Sprintf(`{"key":%q,%s"message":{"content":"look","user_input_multi_content":[`+
-			`{"type":"image_url","image":{"base64data":%q,"mime_type":"image/png"}}]}}`, key, extra, data)
+		return fmt.Sprintf(`{"key":%q,%s"message":{"parts":[{"t":"text","text":"look"},`+
+			`{"t":"image","data":%q,"mime":"image/png"}]}}`, key, extra, data)
 	}
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
@@ -84,27 +86,32 @@ func TestImageRetryIsSameRequestWhetherOrNotStored(t *testing.T) {
 
 // Inline-image requests replay across release boundaries in both directions
 // for admitted runs and queued receipts: rows written by the previous release
-// carry only the stored blob:// request hash, and rows written by this
-// release keep that same blob:// hash in request_hash while recording the
-// pre-store hash in sent_request_hash for flaky image-store retries.
+// carry only the hash of the request with its image stored (a blob URL), and
+// rows written by this release keep that same hash in request_hash while
+// recording the pre-store hash in sent_request_hash for flaky image-store
+// retries.
 func TestImageRetryAcrossReleaseBoundaries(t *testing.T) {
 	pngA := []byte("\x89PNG\r\n\x1a\na")
 	pngB := []byte("\x89PNG\r\n\x1a\nb")
 	b64A := base64.StdEncoding.EncodeToString(pngA)
 	b64B := base64.StdEncoding.EncodeToString(pngB)
 	body := func(key, data string) string {
-		return fmt.Sprintf(`{"key":%q,"message":{"content":"look","user_input_multi_content":[`+
-			`{"type":"image_url","image":{"base64data":%q,"mime_type":"image/png"}}]}}`, key, data)
+		return fmt.Sprintf(`{"key":%q,"message":{"parts":[{"t":"text","text":"look"},`+
+			`{"t":"image","data":%q,"mime":"image/png"}]}}`, key, data)
 	}
+	// The previous release took the web client's text and image as
+	// user_input_multi_content beside an empty content: the message the
+	// parts above make.
+	look := schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: "look"}
 	storedMsg := func(u string) *msg.Message {
-		return &msg.Message{Role: "user", Content: "look", UserInputMultiContent: []schema.MessageInputPart{
+		return &msg.Message{Role: "user", UserInputMultiContent: []schema.MessageInputPart{look,
 			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
 				MessagePartCommon: schema.MessagePartCommon{URL: &u, MIMEType: "image/png"},
 			}},
 		}}
 	}
 	inlineMsg := func(data string) *msg.Message {
-		return &msg.Message{Role: "user", Content: "look", UserInputMultiContent: []schema.MessageInputPart{
+		return &msg.Message{Role: "user", UserInputMultiContent: []schema.MessageInputPart{look,
 			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
 				MessagePartCommon: schema.MessagePartCommon{Base64Data: &data, MIMEType: "image/png"},
 			}},

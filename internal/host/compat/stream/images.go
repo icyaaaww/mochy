@@ -2,7 +2,6 @@ package stream
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/mochyai/mochy/internal/msg"
@@ -12,40 +11,29 @@ import (
 // ImageSigner signs a GET of the run owner's stored image key.
 type ImageSigner func(ctx context.Context, key string) (string, error)
 
-// imageContentName is the loop's image_content: {messageId, mime_type,
-// url}, url a blob reference the old client cannot load.
-const imageContentName = "image_content"
-
-// signed is ev with each stored image URL replaced by a signed GET:
-// image_content's url and every tool_result_metadata image's. An
-// image_content that cannot be signed is dropped (ok false), as the old
-// encoder skipped an image without a URL; a metadata image keeps no url.
+// signed is ev with each image a run shows (runevent.EditImages) signed
+// into a GET. An image_content that cannot be signed is dropped (ok false),
+// as the old encoder skipped an image without a URL; a metadata image keeps
+// no url.
 func (e *encoder) signed(ev runevent.Event) (runevent.Event, bool, error) {
-	if e.sign == nil || ev.Name != imageContentName && ev.Name != runevent.ToolResultMetadataName {
+	if e.sign == nil {
 		return ev, true, nil
 	}
-	var v map[string]any
-	if err := json.Unmarshal(ev.Value, &v); err != nil {
+	lost := false
+	out, _, err := runevent.EditImages(ev, func(img map[string]any) bool {
+		if !e.signURL(img) {
+			return false
+		}
+		lost = lost || img["url"] == nil
+		return true
+	})
+	if err != nil {
 		return ev, false, fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 	}
-	changed := false
-	if ev.Name == imageContentName {
-		if changed = e.signURL(v); changed && v["url"] == nil {
-			return ev, false, nil
-		}
-	} else if images, ok := v["images"].([]any); ok {
-		for _, img := range images {
-			if m, ok := img.(map[string]any); ok && e.signURL(m) {
-				changed = true
-			}
-		}
+	if lost && ev.Name == runevent.ImageContentName {
+		return ev, false, nil
 	}
-	if !changed {
-		return ev, true, nil
-	}
-	out, err := runevent.NewCustom(ev.Name, v)
-	out.ContentAt, out.PreviousContentAt = ev.ContentAt, ev.PreviousContentAt
-	return out, err == nil, err
+	return out, true, nil
 }
 
 // signURL replaces m's blob url by its signed GET, or removes it when

@@ -60,6 +60,17 @@ describe('clipboard images', () => {
     return event
   }
 
+  it('pastes an untyped image by its name, and refuses one of another type, saying so', async () => {
+    const w = setup()
+    paste([image('IMG_0002.JPG', 16, '')])
+    await w.vm.$nextTick()
+    expect(attempts[0]?.file.type).toBe('image/jpeg')
+    paste([image('IMG_0003.HEIC', 16, '')])
+    await w.vm.$nextTick()
+    expect(w.getComponent(ChatNotice).text()).toContain('IMG_0003.HEIC：只支持')
+    expect(attempts).toHaveLength(1)
+  })
+
   it('previews a pasted screenshot, waits for upload, and sends it with the draft', async () => {
     const w = setup()
     await w.setProps({ showUploadButton: false, enableDropZone: false })
@@ -113,6 +124,7 @@ describe('clipboard images', () => {
     const w = setup()
     expect(paste([], '普通文字').defaultPrevented).toBe(false)
     expect(paste([image('notes.txt', 16, 'text/plain')]).defaultPrevented).toBe(false)
+    expect(paste([image('notes.txt', 16, '')]).defaultPrevented).toBe(false)
     expect(attempts).toHaveLength(0)
     expect(w.find('img.max-h-full').exists()).toBe(false)
     expect(w.findComponent(ChatNotice).exists()).toBe(false)
@@ -316,10 +328,52 @@ describe('image upload feedback', () => {
     expect(w.find('[role=alert]').exists()).toBe(false)
   })
 
+  // A message carries only the server's chat image types: anything else is refused when
+  // chosen, by its type or, untyped, by its name, and never uploaded.
+  it('refuses image types a message may not carry, typed or named', async () => {
+    const w = setup()
+    for (const file of [
+      image('IMG_0001.HEIC', 16, ''),
+      image('scan.bmp', 16, 'image/bmp'),
+      image('photo.png', 16, 'image/heic'),
+    ]) {
+      await w.vm.addImageFiles([file])
+      expect(w.getComponent(ChatNotice).text()).toContain(`${file.name}：只支持`)
+    }
+    expect(attempts).toHaveLength(0)
+  })
+
+  // An edited message's image of another type stays out, refused as when chosen: nothing
+  // to retry or upload, and the rest of the edit goes on.
+  it('leaves out an edited image of another type, saying so', async () => {
+    const w = setup()
+    await w.setProps({ composerKey: undefined, editing: true })
+    w.vm.setText('look', [
+      { mimeType: 'image/heic', data: '', s3Key: 'k', url: 'https://x/k' },
+      { mimeType: 'image/png', data: '', s3Key: 'kept', url: 'https://x/kept' },
+    ])
+    await flushPromises()
+    expect(w.getComponent(ChatNotice).text()).toContain('图片：只支持 PNG、JPEG、WebP、GIF 图片')
+    expect(w.findAll('[aria-label^="重试上传"]')).toHaveLength(0)
+    expect(attempts).toHaveLength(0)
+    await w.get('[aria-label="确认编辑"]').trigger('click')
+    const payload = w.emitted('send')?.[0]?.[0] as { attachments: { s3Key: string }[] }
+    expect(payload.attachments.map((a) => a.s3Key)).toEqual(['kept'])
+  })
+
+  it('offers the picker only the chat image types', () => {
+    const w = setup()
+    expect(w.get('input[type="file"]').attributes('accept')).toBe(
+      'image/png,image/jpeg,image/webp,image/gif'
+    )
+  })
+
   it('reports an invalid selection and the existing four-image count limit', async () => {
     const w = setup()
     await w.vm.addImageFiles([image('notes.txt', 16, 'text/plain')])
-    expect(w.getComponent(ChatNotice).text()).toContain('无法识别为图片')
+    expect(w.getComponent(ChatNotice).text()).toContain(
+      'notes.txt：只支持 PNG、JPEG、WebP、GIF 图片'
+    )
     expect(attempts).toHaveLength(0)
     await w.vm.addImageFiles(Array.from({ length: 5 }, (_, i) => image(`${i}.jpg`)))
     expect(attempts).toHaveLength(4)
@@ -378,6 +432,47 @@ describe('image upload feedback', () => {
     expect(w.getComponent(ChatNotice).text()).toBe('原始图片不可用，请重新选择')
     expect(w.get<HTMLButtonElement>('[aria-label="发送消息"]').element.disabled).toBe(true)
     expect(w.find('button.underline').exists()).toBe(false)
+  })
+
+  it('leaves out unsupported images from a persisted draft on reload, keeping text and valid images', async () => {
+    const store = useChatStore()
+    store.saveInboxComposerDraft('upload', '保留文字', [
+      { mimeType: 'image/heic', data: '', name: 'bad.heic', s3Key: 'k/bad', url: 'https://x/bad' },
+      { mimeType: 'image/png', data: '', name: 'ok.png', s3Key: 'k/ok', url: 'https://x/ok' },
+    ])
+    const w = setup()
+    await flushPromises()
+    expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('保留文字')
+    expect(w.getComponent(ChatNotice).text()).toContain(
+      'bad.heic：只支持 PNG、JPEG、WebP、GIF 图片'
+    )
+    expect(attempts).toHaveLength(0)
+    expect(store.inboxComposerDrafts.upload?.attachments?.map((a) => a.s3Key)).toEqual(['k/ok'])
+    await w.get('[aria-label="发送消息"]').trigger('click')
+    expect(w.emitted('send')?.[0]?.[0]).toMatchObject({
+      text: '保留文字',
+      attachments: [{ s3Key: 'k/ok' }],
+    })
+  })
+
+  it('leaves out unsupported images from a withdrawn turn restored to the composer', async () => {
+    const store = useChatStore()
+    store.restoreToComposer('upload', '撤回内容', [
+      { mimeType: 'image/bmp', data: '', name: 'scan.bmp', s3Key: 'k/bmp', url: 'https://x/bmp' },
+      { mimeType: 'image/webp', data: '', name: 'ok.webp', s3Key: 'k/webp', url: 'https://x/webp' },
+    ])
+    const w = setup()
+    await flushPromises()
+    expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('撤回内容')
+    expect(w.getComponent(ChatNotice).text()).toContain(
+      'scan.bmp：只支持 PNG、JPEG、WebP、GIF 图片'
+    )
+    expect(attempts).toHaveLength(0)
+    await w.get('[aria-label="发送消息"]').trigger('click')
+    expect(w.emitted('send')?.[0]?.[0]).toMatchObject({
+      text: '撤回内容',
+      attachments: [{ s3Key: 'k/webp' }],
+    })
   })
 })
 

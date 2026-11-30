@@ -9,6 +9,7 @@ import { uploadFileToS3 } from '@/shared/composables/useFileUpload'
 import { holdVisualViewport } from '@/shared/composables/useVisualViewport'
 import { normalizeApiError } from '@/shared/api/errors'
 import { randomUUID } from '@/shared/utils/randomUUID'
+import * as chatImages from '@/features/chat/utils/chatImages'
 import ChatNotice from './ChatNotice.vue'
 import { useFlowEnterMotion } from './useFlowEnterMotion'
 import { springDriver, writeLengths, type SpringDriver } from '@/shared/motion/springAnimate'
@@ -18,16 +19,6 @@ import type {
 } from '@/features/chat/types'
 
 const MAX_IMAGE_COUNT = 4
-const IMAGE_MIME_TYPES: Record<string, string> = {
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  webp: 'image/webp',
-  gif: 'image/gif',
-  heic: 'image/heic',
-  heif: 'image/heif',
-  bmp: 'image/bmp',
-}
 
 const props = defineProps<{
   integrated?: boolean
@@ -339,15 +330,12 @@ const addImageFiles = async (files: File[]) => {
       selectionError.value = `最多添加 ${MAX_IMAGE_COUNT} 张图片`
       break
     }
-    const ext = original.name.split('.').pop()?.toLowerCase() || ''
-    const mimeType = original.type || IMAGE_MIME_TYPES[ext]
-    if (!mimeType?.startsWith('image/')) {
-      selectionError.value = `${original.name}：无法识别为图片`
+    const file = chatImages.chatImageFile(original)
+    if (!file) {
+      selectionError.value = `${original.name}：${chatImages.CHAT_IMAGE_REFUSAL}`
       continue
     }
-    const file = original.type
-      ? original
-      : new File([original], original.name, { type: mimeType, lastModified: original.lastModified })
+    const mimeType = file.type
     const imageId = randomUUID()
     selectedImages.value.push({
       id: imageId,
@@ -371,9 +359,7 @@ const handleImageSelect = async (event: Event) => {
 }
 
 const handlePaste = (event: ClipboardEvent) => {
-  const files = Array.from(event.clipboardData?.files || []).filter((file) =>
-    file.type.startsWith('image/')
-  )
+  const files = Array.from(event.clipboardData?.files || []).filter(chatImages.pastedAsImage)
   if (files.length === 0) return
   // Let the textarea paste accompanying text at the current selection as usual.
   if (!event.clipboardData?.getData('text/plain')) event.preventDefault()
@@ -540,9 +526,10 @@ const uploadUrlImages = () => {
 function setText(text: string, attachments?: ImageAttachment[]) {
   if (attachments) {
     abortUploads()
-    selectionError.value = ''
+    const [kept, refusal] = chatImages.admitChatImages(attachments)
+    selectionError.value = refusal
     selectedImages.value.forEach(revokePreviewUrl)
-    selectedImages.value = attachments.map((image, i) => toSelectedImage(image, `fork-${i}`))
+    selectedImages.value = kept.map((image, i) => toSelectedImage(image, `fork-${i}`))
     uploadUrlImages()
   }
   input.value = text
@@ -560,7 +547,8 @@ function restoreQueuedInput() {
   const texts = restores.map((item) => item.text.trim()).filter(Boolean)
   if (input.value.trim()) texts.push(input.value)
   input.value = texts.join('\n')
-  const images = restores.flatMap((item) => item.attachments ?? [])
+  const [images, refusal] = chatImages.admitChatImages(restores.flatMap((r) => r.attachments ?? []))
+  if (refusal) selectionError.value = refusal
   selectedImages.value.push(
     ...images.map((image) => toSelectedImage(image, `restored-${restoredImageSeq++}`))
   )
@@ -582,11 +570,16 @@ watch(
     const images = newId ? chatStore.composerImageDrafts.get(newId) : undefined
     input.value = recovered?.text ?? (newId && chatStore.drafts[newId]) ?? ''
     if (!oldId) selectedImages.value.forEach(revokePreviewUrl)
-    selectedImages.value =
-      images ??
-      (recovered?.attachments ?? []).map((image) =>
+    if (images) {
+      selectedImages.value = images
+    } else {
+      const [kept, refusal] = chatImages.admitChatImages(recovered?.attachments ?? [])
+      if (refusal) selectionError.value = refusal
+      selectedImages.value = kept.map((image) =>
         toSelectedImage(image, `restored-${restoredImageSeq++}`)
       )
+      if (refusal) saveDraft()
+    }
     uploadUrlImages()
     restoreQueuedInput()
     void nextTick(adjustHeight)
@@ -645,7 +638,7 @@ defineExpose({
     <input
       ref="imageInputRef"
       type="file"
-      accept="image/png,image/jpeg,image/webp,image/gif"
+      :accept="chatImages.CHAT_IMAGE_TYPES.join(',')"
       multiple
       class="hidden"
       @change="handleImageSelect"

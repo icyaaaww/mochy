@@ -256,8 +256,8 @@ func TestRejectBusyAndQueueDelivery(t *testing.T) {
 
 func TestInlineImagesAndModelCheck(t *testing.T) {
 	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nfake"))
-	body := `{"key":"img1","queue":true,"message":{"content":"look","user_input_multi_content":[` +
-		`{"type":"image_url","image":{"base64data":"` + png + `","mime_type":"image/png"}}]}}`
+	body := `{"key":"img1","queue":true,"message":{"parts":[{"t":"text","text":"look"},` +
+		`{"t":"image","data":"` + png + `","mime":"image/png"}]}}`
 
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
@@ -276,25 +276,11 @@ func TestInlineImagesAndModelCheck(t *testing.T) {
 			t.Fatalf("image view = %v, want signed /api/blob/ url", img)
 		}
 
-		// Image part carrying both base64data and url is refused before PutImage/ToWire.
-		both := `{"key":"img-both","message":{"content":"x","user_input_multi_content":[` +
-			`{"type":"image_url","image":{"base64data":"` + png + `","url":"blob:u/o2/images/uploaded/x.png","mime_type":"image/png"}}]}}`
-		if r := s.do(t, "POST", "/trees", "o1", both); r.Code != http.StatusBadRequest || r.Body["code"] != "unsupported_content" {
-			t.Fatalf("both data and url = %d %v, want 400 unsupported_content", r.Code, r.Body)
-		}
-
-		// Unsupported MIME returns 400 binary_mime_unsupported.
-		badMIME := `{"key":"img2","message":{"content":"x","user_input_multi_content":[` +
-			`{"type":"image_url","image":{"base64data":"` + png + `","mime_type":"image/svg+xml"}}]}}`
-		if r := s.do(t, "POST", "/trees", "o1", badMIME); r.Code != http.StatusBadRequest || r.Body["code"] != "binary_mime_unsupported" {
-			t.Fatalf("bad mime = %d %v", r.Code, r.Body)
-		}
-
 		// POST /trees/{id}/fork with inline image + client_id succeeds; forwarding mount reaches Admission.prepareMount (403 when unmounted).
 		if r := s.do(t, "POST", "/trees/t1/fork", "o1",
 			`{"key":"fork-img","from":"n1","client_id":"cid-fork",`+
-				`"message":{"content":"forked","user_input_multi_content":[`+
-				`{"type":"image_url","image":{"base64data":"`+png+`","mime_type":"image/png"}}]}}`); r.Code != http.StatusAccepted {
+				`"message":{"parts":[{"t":"text","text":"forked"},`+
+				`{"t":"image","data":"`+png+`","mime":"image/png"}]}}`); r.Code != http.StatusAccepted {
 			t.Fatalf("fork image = %d %v", r.Code, r.Body)
 		}
 		if r := s.do(t, "POST", "/trees/t1/fork", "o1",
@@ -305,8 +291,8 @@ func TestInlineImagesAndModelCheck(t *testing.T) {
 		// New tree with inline image + client_id stores it cleanly; mount reaches prepareMount.
 		if r := s.do(t, "POST", "/trees", "o1",
 			`{"key":"img3","client_id":"cid-new",`+
-				`"message":{"content":"new","user_input_multi_content":[`+
-				`{"type":"image_url","image":{"base64data":"`+png+`","mime_type":"image/png"}}]}}`); r.Code != http.StatusAccepted {
+				`"message":{"parts":[{"t":"text","text":"new"},`+
+				`{"t":"image","data":"`+png+`","mime":"image/png"}]}}`); r.Code != http.StatusAccepted {
 			t.Fatalf("new tree image = %d %v", r.Code, r.Body)
 		}
 		if r := s.do(t, "POST", "/trees", "o1",

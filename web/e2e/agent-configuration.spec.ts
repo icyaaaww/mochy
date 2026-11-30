@@ -627,13 +627,8 @@ test('blocked send retains an uploaded attachment and releases it only after suc
   await chooseModel(page, 'model-a')
   await sendButton(page).click()
   await expect.poll(() => api.requests.length).toBe(1)
-  expect(api.requests[0]!.body.message.user_input_multi_content).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        type: 'image_url',
-        image: expect.objectContaining({ url: 'blob:test/image.png' }),
-      }),
-    ])
+  expect(api.requests[0]!.body.message.parts).toEqual(
+    expect.arrayContaining([expect.objectContaining({ t: 'image', key: 'test/image.png' })])
   )
   await expect(page.locator('.chat-input-integrated img[alt="pixel.png"]')).toHaveCount(0)
 })

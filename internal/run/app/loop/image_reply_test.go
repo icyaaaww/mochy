@@ -17,6 +17,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
+	"github.com/mochyai/mochy/internal/runevent"
 )
 
 func imageChunk(text string) *schema.Message {
@@ -49,7 +50,7 @@ func TestImageReplyTextOnce(t *testing.T) {
 				if got := texts(h); got != "a red circle" {
 					t.Fatalf("text = %q", got)
 				}
-				evs := customs(h, app.ImageContentName)
+				evs := customs(h, runevent.ImageContentName)
 				var v struct {
 					MessageID string `json:"messageId"`
 					MIMEType  string `json:"mime_type"`

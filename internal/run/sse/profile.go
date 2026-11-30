@@ -133,7 +133,7 @@ func event3(ev runevent.Event) (agui.Event, error) {
 		if len(ev.Value) > 0 {
 			value = ev.Value
 		}
-		if ev.Name == imageContentName {
+		if ev.Name == runevent.ImageContentName {
 			v, err := imageValue3(ev.Value)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)

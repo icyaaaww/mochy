@@ -32,21 +32,11 @@ type siblingsJSON struct {
 	Options []siblingOptionJSON `json:"options"`
 }
 
+// messagePartJSON is a part in its stored shape (wire.PartJSON), an image
+// with its preview: a fetchable URL, or its bytes as Data.
 type messagePartJSON struct {
-	T         string          `json:"t"`
-	Text      string          `json:"text,omitempty"`
-	Signature string          `json:"sig,omitempty"`
-	Key       string          `json:"key,omitempty"`
-	URL       string          `json:"url,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Mime      string          `json:"mime,omitempty"`
-	Data      string          `json:"data,omitempty"`
-	CallID    string          `json:"call,omitempty"`
-	Args      string          `json:"args,omitempty"`
-	Index     *int            `json:"idx,omitempty"`
-	Status    wire.ToolStatus `json:"status,omitempty"`
-	Spill     *tool.SpillRef  `json:"spill,omitempty"`
-	File      *tool.FileState `json:"file,omitzero"`
+	wire.PartJSON
+	URL string `json:"url,omitempty"`
 }
 
 // messageNodeJSON is wire.Node.Public() with image parts carrying their
@@ -284,61 +274,47 @@ func viewOf(n wire.Node) nodeViewJSON {
 	return v
 }
 
+// encodePart is p in its stored shape, an image with its preview. Part is a
+// closed set: EncodePart fails only on a type this server does not know,
+// which shows as an empty part.
 func (h *handler) encodePart(ctx context.Context, owner kernel.OwnerID, p wire.Part) messagePartJSON {
-	switch v := p.(type) {
-	case wire.Text:
-		return messagePartJSON{T: "text", Text: v.Text}
-	case wire.Reasoning:
-		return messagePartJSON{T: "reasoning", Text: v.Text, Signature: v.Signature}
-	case wire.Image:
-		return h.encodeImagePart(ctx, owner, v)
-	case wire.File:
-		return messagePartJSON{T: "file", Key: v.Key, Name: v.Name, Mime: v.Mime}
-	case wire.ToolCall:
-		return messagePartJSON{T: "tool_call", CallID: v.CallID, Name: v.Name, Args: v.Args, Index: v.Index}
-	case wire.ToolResult:
-		return messagePartJSON{
-			T:      "tool_result",
-			CallID: v.CallID,
-			Name:   v.Name,
-			Status: v.Status,
-			Text:   v.Content,
-			Spill:  v.Spill,
-			File:   v.File,
-		}
-	default:
+	j, err := wire.EncodePart(p)
+	if err != nil {
+		h.log.WarnContext(ctx, "conversation/httpapi: encode part", "err", err)
 		return messagePartJSON{}
 	}
+	out := messagePartJSON{PartJSON: j}
+	if _, ok := p.(wire.Image); ok {
+		h.previewImage(ctx, owner, &out)
+	}
+	return out
 }
 
-// encodeImagePart keeps the durable blob key and attaches either inline base64
+// previewImage keeps the durable blob key and attaches either inline base64
 // bytes (when the deployment does not serve public signed URLs) or a signed
 // GET URL. An unreadable image falls back to a signed URL; an unsignable image
 // keeps its key without url or data.
-func (h *handler) encodeImagePart(ctx context.Context, owner kernel.OwnerID, img wire.Image) messagePartJSON {
-	key := img.Key
-	if stripped, ok := msg.BlobKey(key); ok {
-		key = stripped
+func (h *handler) previewImage(ctx context.Context, owner kernel.OwnerID, out *messagePartJSON) {
+	if stripped, ok := msg.BlobKey(out.Key); ok {
+		out.Key = stripped
 	}
-	out := messagePartJSON{T: "image", Key: key, Mime: img.Mime, Data: img.Data}
-	if key == "" || h.files == nil {
-		return out
+	if out.Key == "" || h.files == nil {
+		return
 	}
 	out.Data = ""
-	data, err := h.files.HistoryBytes(ctx, owner, key)
+	data, err := h.files.HistoryBytes(ctx, owner, out.Key)
 	if err != nil {
-		h.log.WarnContext(ctx, "conversation/httpapi: inline image", "key", key, "err", err)
+		h.log.WarnContext(ctx, "conversation/httpapi: inline image", "key", out.Key, "err", err)
 	} else if data != nil {
 		out.Data = base64.StdEncoding.EncodeToString(data)
-		return out
+		return
 	}
-	signed, err := h.files.Sign(ctx, owner, key)
+	signed, err := h.files.Sign(ctx, owner, out.Key)
 	if err != nil {
-		h.log.WarnContext(ctx, "conversation/httpapi: sign image", "key", key, "err", err)
-		return out
+		h.log.WarnContext(ctx, "conversation/httpapi: sign image", "key", out.Key, "err", err)
+		return
 	}
 	out.URL = signed.URL
-	return out
 }
 
 func siblingsOf(s *domain.Siblings) *siblingsJSON {

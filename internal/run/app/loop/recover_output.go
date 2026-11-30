@@ -124,7 +124,7 @@ func (p *partialOutput) apply(e runevent.Event) error {
 			if d.MessageID == string(p.id) {
 				p.reasoningMs = d.DurationMS
 			}
-		case ImageContentName:
+		case runevent.ImageContentName:
 			var image ImageContent
 			if err := json.Unmarshal(e.Value, &image); err != nil {
 				return err

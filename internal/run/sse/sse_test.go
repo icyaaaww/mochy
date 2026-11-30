@@ -639,10 +639,17 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherKey, err := f.files.PutImage(context.Background(), "o2", "image/png", bytes.NewReader([]byte("\x89PNG\r\n\x1a\nimg")))
+	if err != nil {
+		t.Fatal(err)
+	}
 	se := f.startRun(t, "o1", "t1", "b1", "r1", "k-blob", agentdomain.ModeAgent, "", "")
 
-	imgEv, _ := runevent.NewCustom("image_content", map[string]any{
+	imgEv, _ := runevent.NewCustom(runevent.ImageContentName, map[string]any{
 		"messageId": "m1", "mime_type": "image/png", "url": msg.BlobURL(key),
+	})
+	badImgEv, _ := runevent.NewCustom(runevent.ImageContentName, map[string]any{
+		"messageId": "m1", "mime_type": "image/png", "url": msg.BlobURL(otherKey),
 	})
 	metaEv, _ := runevent.NewCustom(runevent.ToolResultMetadataName, map[string]any{
 		"tool_call_id": "tc1",
@@ -657,6 +664,7 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 		Files:   []string{"image/png;" + key, "data:image/png;base64,abc"},
 	})
 	f.emit(t, se, imgEv)
+	f.emit(t, se, badImgEv)
 	f.emit(t, se, metaEv)
 	f.emit(t, se, usageEv)
 	f.emit(t, se, inboxEv)
@@ -665,6 +673,7 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 
 	rec := f.get(t, "/branches/b1/events", "o1", "")
 	frames := parseSSE(t, rec.Body)
+	var imgCount int
 	var sawImg, sawMeta, sawUsage, sawInbox bool
 	for _, fr := range frames {
 		if fr.typ() != "CUSTOM" {
@@ -672,7 +681,8 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 		}
 		val, _ := fr.ev["value"].(map[string]any)
 		switch fr.name() {
-		case "image_content":
+		case runevent.ImageContentName:
+			imgCount++
 			u, _ := val["url"].(string)
 			sawImg = strings.HasPrefix(u, "/api/blob/")
 		case runevent.ToolResultMetadataName:
@@ -693,8 +703,34 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 			}
 		}
 	}
-	if !sawImg || !sawMeta || !sawUsage || !sawInbox {
-		t.Fatalf("sawImg=%v sawMeta=%v sawUsage=%v sawInbox=%v frames=%+v", sawImg, sawMeta, sawUsage, sawInbox, frames)
+	if imgCount != 1 || !sawImg || !sawMeta || !sawUsage || !sawInbox {
+		t.Fatalf("profile 2: imgCount=%d sawImg=%v sawMeta=%v sawUsage=%v sawInbox=%v frames=%+v", imgCount, sawImg, sawMeta, sawUsage, sawInbox, frames)
+	}
+
+	rec3 := f.getProfile(t, "/branches/b1/events?profile=3", "o1", "")
+	frames3 := parseSSE(t, rec3.Body)
+	var p3ImgCount int
+	var p3Img, p3Meta bool
+	for _, fr := range frames3 {
+		if fr.typ() != "CUSTOM" {
+			continue
+		}
+		val, _ := fr.ev["value"].(map[string]any)
+		switch fr.name() {
+		case "mochy." + runevent.ImageContentName:
+			p3ImgCount++
+			u, _ := val["url"].(string)
+			p3Img = val["message_id"] == "m1" && strings.HasPrefix(u, "/api/blob/")
+		case "mochy." + runevent.ToolResultMetadataName:
+			imgs, _ := val["images"].([]any)
+			if len(imgs) == 1 {
+				u, _ := imgs[0].(map[string]any)["url"].(string)
+				p3Meta = strings.HasPrefix(u, "/api/blob/")
+			}
+		}
+	}
+	if p3ImgCount != 1 || !p3Img || !p3Meta {
+		t.Fatalf("profile 3: imgCount=%d p3Img=%v p3Meta=%v frames=%+v", p3ImgCount, p3Img, p3Meta, frames3)
 	}
 }
 

@@ -86,15 +86,15 @@ const inboxAdapter: AxiosAdapter = async (config: InternalAxiosRequestConfig) =>
       key?: string
       message?: {
         content?: string
-        user_input_multi_content?: Array<{ type: string; text?: string }>
+        parts?: Array<{ t: string; text?: string }>
       }
     }
     const existing = rows.find((row) => body.key && row.submissionId === body.key)
     if (existing) return respond(202, { tree: CONV, queued: true, ...rowResponse(existing) })
     const text =
       body.message?.content ||
-      (body.message?.user_input_multi_content ?? [])
-        .map((part) => (part.type === 'text' ? part.text : ''))
+      (body.message?.parts ?? [])
+        .map((part) => (part.t === 'text' ? part.text : ''))
         .join('')
         .trim()
     const row = pushRow('user_message', text, body.key)

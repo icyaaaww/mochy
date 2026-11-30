@@ -1,0 +1,102 @@
+[
+  {
+    "name": "text",
+    "input": "look",
+    "message": {
+      "content": "look"
+    }
+  },
+  {
+    "name": "text and an uploaded image",
+    "input": [
+      {
+        "type": "text",
+        "text": "look"
+      },
+      {
+        "type": "s3_key",
+        "s3Key": "u/o1/images/uploaded/sample.png",
+        "mimeType": "image/png"
+      }
+    ],
+    "message": {
+      "parts": [
+        {
+          "t": "text",
+          "text": "look"
+        },
+        {
+          "t": "image",
+          "key": "u/o1/images/uploaded/sample.png",
+          "mime": "image/png"
+        }
+      ]
+    }
+  },
+  {
+    "name": "an uploaded image alone",
+    "input": [
+      {
+        "type": "s3_key",
+        "s3Key": "u/o1/images/uploaded/photo.jpg",
+        "mimeType": "image/jpeg"
+      }
+    ],
+    "message": {
+      "parts": [
+        {
+          "t": "image",
+          "key": "u/o1/images/uploaded/photo.jpg",
+          "mime": "image/jpeg"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a history image with its preview",
+    "input": [
+      {
+        "type": "s3_key",
+        "s3Key": "u/o1/images/uploaded/old.png",
+        "data": "iVBORw0KGgpmYWtl",
+        "mimeType": "image/png"
+      }
+    ],
+    "message": {
+      "parts": [
+        {
+          "t": "image",
+          "key": "u/o1/images/uploaded/old.png",
+          "mime": "image/png"
+        }
+      ]
+    }
+  },
+  {
+    "name": "text and an inline image",
+    "input": [
+      {
+        "type": "text",
+        "text": "look"
+      },
+      {
+        "type": "binary",
+        "data": "iVBORw0KGgpmYWtl",
+        "mimeType": "image/png"
+      }
+    ],
+    "message": {
+      "parts": [
+        {
+          "t": "text",
+          "text": "look"
+        },
+        {
+          "t": "image",
+          "data": "iVBORw0KGgpmYWtl",
+          "mime": "image/png"
+        }
+      ]
+    }
+  }
+]

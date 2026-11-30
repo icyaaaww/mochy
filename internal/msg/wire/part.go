@@ -55,8 +55,13 @@ func (File) part()       {}
 func (ToolCall) part()   {}
 func (ToolResult) part() {}
 
-// partJSON is the stored shape of every part, tagged by T.
-type partJSON struct {
+// PartJSON is the stored shape of every part, tagged by T. It is also the
+// part shape of the server's own HTTP interface: history reads return it,
+// an image with a preview beside its key (a fetchable url, or its bytes as
+// data), and run admission takes user text and images in it, an image by
+// exactly one of its key and inline data. A preview is read-only: a resent
+// image names its key alone.
+type PartJSON struct {
 	T         string          `json:"t"`
 	Text      string          `json:"text,omitempty"`
 	Signature string          `json:"sig,omitempty"`
@@ -72,26 +77,27 @@ type partJSON struct {
 	File      *tool.FileState `json:"file,omitzero"`
 }
 
-func encodePart(p Part) (partJSON, error) {
+// EncodePart is p in its stored shape.
+func EncodePart(p Part) (PartJSON, error) {
 	switch v := p.(type) {
 	case Text:
-		return partJSON{T: "text", Text: v.Text}, nil
+		return PartJSON{T: "text", Text: v.Text}, nil
 	case Reasoning:
-		return partJSON{T: "reasoning", Text: v.Text, Signature: v.Signature}, nil
+		return PartJSON{T: "reasoning", Text: v.Text, Signature: v.Signature}, nil
 	case Image:
-		return partJSON{T: "image", Key: v.Key, Mime: v.Mime, Data: v.Data}, nil
+		return PartJSON{T: "image", Key: v.Key, Mime: v.Mime, Data: v.Data}, nil
 	case File:
-		return partJSON{T: "file", Key: v.Key, Name: v.Name, Mime: v.Mime}, nil
+		return PartJSON{T: "file", Key: v.Key, Name: v.Name, Mime: v.Mime}, nil
 	case ToolCall:
-		return partJSON{T: "tool_call", CallID: v.CallID, Name: v.Name, Args: v.Args, Index: v.Index}, nil
+		return PartJSON{T: "tool_call", CallID: v.CallID, Name: v.Name, Args: v.Args, Index: v.Index}, nil
 	case ToolResult:
-		return partJSON{T: "tool_result", CallID: v.CallID, Name: v.Name, Status: v.Status,
+		return PartJSON{T: "tool_result", CallID: v.CallID, Name: v.Name, Status: v.Status,
 			Text: v.Content, Spill: v.Spill, File: v.File}, nil
 	}
-	return partJSON{}, fmt.Errorf("wire: unknown part %T", p)
+	return PartJSON{}, fmt.Errorf("wire: unknown part %T", p)
 }
 
-func decodePart(j partJSON) (Part, error) {
+func decodePart(j PartJSON) (Part, error) {
 	switch j.T {
 	case "text":
 		return Text{Text: j.Text}, nil
@@ -114,9 +120,9 @@ func decodePart(j partJSON) (Part, error) {
 type Parts []Part
 
 func (ps Parts) MarshalJSON() ([]byte, error) {
-	out := make([]partJSON, len(ps))
+	out := make([]PartJSON, len(ps))
 	for i, p := range ps {
-		j, err := encodePart(p)
+		j, err := EncodePart(p)
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +132,7 @@ func (ps Parts) MarshalJSON() ([]byte, error) {
 }
 
 func (ps *Parts) UnmarshalJSON(b []byte) error {
-	var in []partJSON
+	var in []PartJSON
 	if err := json.Unmarshal(b, &in); err != nil {
 		return err
 	}

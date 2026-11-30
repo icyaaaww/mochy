@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 const { mockStreamSse } = vi.hoisted(() => ({
@@ -50,6 +52,7 @@ import {
 } from '@/shared/api/chatApi'
 import { requestWithPolicy } from '@/shared/api/request'
 import { chatApiClient } from '@/shared/api/base'
+import type { TurnInputMessage } from '@/shared/types'
 
 describe('streamSessionEvents', () => {
   it('sends opaque cursor via Last-Event-ID header', async () => {
@@ -193,43 +196,26 @@ describe('streamChatMessage', () => {
     }
   )
 
-  it('sends empty content alongside user_input_multi_content when images are present', async () => {
+  // The server's own test admits each of these messages; both sides read the one file.
+  const webMessages = JSON.parse(
+    readFileSync(join(process.cwd(), '../internal/run/httpapi/testdata/web-messages.json'), 'utf8')
+  ) as Array<{ name: string; input: TurnInputMessage['content']; message: unknown }>
+  const postedMessage = () =>
+    (vi.mocked(chatApiClient.post).mock.lastCall?.[1] as { message?: unknown }).message
+
+  it.each(webMessages)('sends $name as the server admits it', async ({ input, message }) => {
     mockStreamSse.mockClear()
     vi.mocked(chatApiClient.post).mockResolvedValueOnce({
       data: { tree: 't1', branch: 'b1', run: 'r1', queued: false, replayed: false },
     })
+    await streamChatMessage({ runId: 'run-msg', messages: [{ role: 'user', content: input }] }, {})
+    expect(postedMessage()).toEqual(message)
 
-    await streamChatMessage(
-      {
-        runId: 'run-img',
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: 'look' },
-              { type: 's3_key', s3Key: 'k1', mimeType: 'image/png' },
-              { type: 'binary', data: 'QUJD', mimeType: 'image/jpeg' },
-            ],
-          },
-        ],
-      },
-      {}
-    )
-
-    expect(chatApiClient.post).toHaveBeenLastCalledWith(
-      '/api/trees',
-      expect.objectContaining({
-        message: {
-          content: '',
-          user_input_multi_content: [
-            { type: 'text', text: 'look' },
-            { type: 'image_url', image: { url: 'blob:k1', mime_type: 'image/png' } },
-            { type: 'image_url', image: { base64data: 'QUJD', mime_type: 'image/jpeg' } },
-          ],
-        },
-      }),
-      expect.anything()
-    )
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce({
+      data: { tree: 't1', branch: 'b1', item: 'item-1', queued: true, seq: 1, key: 'sub-1' },
+    })
+    await queueMessage('b1', { role: 'user', content: input, submission_id: 'sub-1' })
+    expect(postedMessage()).toEqual(message)
   })
 })
 
