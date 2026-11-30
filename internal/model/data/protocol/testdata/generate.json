@@ -1,1 +1,1 @@
-{"model":"gpt-test","messages":[{"role":"system","content":"You are terse."},{"role":"user","content":"What is 2+2?"},{"role":"assistant","content":"4","reasoning_content":"add"},{"role":"user","content":"Weather in Paris?"}]}
+{"messages":[{"content":"You are terse.","role":"system"},{"content":"What is 2+2?","role":"user"},{"content":"4","role":"assistant","reasoning_content":"add"},{"content":"Weather in Paris?","role":"user"}],"model":"gpt-test"}

@@ -51,7 +51,6 @@ endif
 
 verify: verify-static verify-test verify-e2e
 
-# third_party is vendored upstream code, kept as its authors wrote it.
 # scripts/guard/singleimpl holds the counters of the single_impl and
 # intx_capture ratchets (singleimpl and singleimpl/intx), a nested module so
 # this one does not depend on golang.org/x/tools.
@@ -62,7 +61,7 @@ SKIPCHECKMOD := go -C scripts/guard/skipcheck
 CHECK_GOOS := linux darwin windows
 
 verify-static:
-	@out=$$(gofmt -l . | grep -v '^third_party/'); \
+	@out=$$(gofmt -l .); \
 	if [ -n "$$out" ]; then echo "gofmt: unformatted files:"; echo "$$out"; exit 1; fi
 	go mod tidy -diff
 	$(SINGLEIMPL) mod tidy -diff

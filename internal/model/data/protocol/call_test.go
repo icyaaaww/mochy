@@ -97,7 +97,7 @@ func TestGenerateUsageAndOrigin(t *testing.T) {
 	}
 }
 
-// eino-ext only ever holds the placeholder; the real key appears only on
+// The SDK client only ever holds the placeholder; the real key appears only on
 // the upstream request, in the slot's header, and never in the body.
 func TestKeyOnlyAtEgress(t *testing.T) {
 	srv := fakeoai.New(t, fakeoai.Text("ok"))

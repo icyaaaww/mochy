@@ -401,6 +401,15 @@ func isAttemptTimeout(err error) bool {
 }
 
 func (a *attempt) responseError(ctx context.Context, err error) error {
+	if cause := a.endedBy(ctx); cause != nil {
+		return cause
+	}
+	return err
+}
+
+// endedBy is the reason the call was ended from outside, a cancel or one
+// of the attempt's own limits, or nil while it was not.
+func (a *attempt) endedBy(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -410,5 +419,5 @@ func (a *attempt) responseError(ctx context.Context, err error) error {
 			return cause
 		}
 	}
-	return err
+	return nil
 }

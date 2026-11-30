@@ -23,7 +23,7 @@ func (u *urlSeen) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, errStop
 }
 
-// An empty base URL leaves the SDK's own default for chat.
+// An empty base URL sends chat to the official API.
 func TestNewEmptyBaseUsesSDKDefault(t *testing.T) {
 	rt := &urlSeen{}
 	c, err := protocol.Models{}.New(context.Background(), domain.FormatOpenAI,

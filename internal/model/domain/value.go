@@ -107,7 +107,8 @@ func (l Location) validate() error {
 	return nil
 }
 
-// DialectParams are channel-specific settings handed to eino-ext as is.
+// DialectParams are channel-specific settings a protocol row sends as they
+// are, each a top-level field of the request.
 type DialectParams map[string]string
 
 func (p DialectParams) clone() DialectParams { return maps.Clone(p) }

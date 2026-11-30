@@ -726,7 +726,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
 - **瞬态标记归一化**：
   - **Anthropic (`claude_request.go`)**：`claudeBreakpoints` 每轮会把 `cache_control: {"type":"ephemeral"}` 从上一轮末尾移到本轮末尾。Layer 2 在做 JSON 规范化时递归剔除所有 `cache_control` 字段，再对 `tools` + `system` + `messages[0..prevWireLen-1]` 计算 sha256。
   - **Google Gemini (`gemini.go`)**：对 `tools` + `systemInstruction` + `contents[0..prevWireLen-1]` 计算规范 JSON sha256（含 `thoughtSignature` 稳定回传校验）。
-  - **OpenAI Chat Completions / DeepSeek / OpenRouter (`openai.go`, `openrouter.go`)**：对 `tools` + `messages[0..prevWireLen-1]` 计算规范 JSON sha256（验证 `hoistModel` 提升历史工具图片时对旧轮次完全确定性、不抖动）。
+  - **OpenAI Chat Completions / DeepSeek / OpenRouter (`chat.go`, `chat_request.go`)**：对 `tools` + `messages[0..prevWireLen-1]` 计算规范 JSON sha256（验证 `hoistModel` 提升历史工具图片时对旧轮次完全确定性、不抖动）。
 - **落地位置**：
   - `internal/model/data/protocol/prefix_guard_test.go`：覆盖全部五种线格式（Anthropic、Google、Chat Completions、OpenRouter、Responses）的多轮、带图、工具调用、工具禁用、工具尾部追加场景；
   - `internal/e2e/`：在 `fakeoai`（及多协议录制断言）上捕获真实 HTTP body，端到端断言完整 `Drive` 跨多轮、跨重启、跨 `fork: true` 的线级前缀 100% 稳定。

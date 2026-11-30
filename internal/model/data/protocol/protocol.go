@@ -1,9 +1,9 @@
 // Package protocol implements model/app.ChatModels: one row per wire
 // format in a static table, how to build a client and where the key goes.
 // The Chat Completions formats (openai, and deepseek, ollama and newapi,
-// which speak it too), openrouter and google are built on eino-ext
-// clients; openairesponses and anthropic on the official SDKs' services.
-// Other formats return domain.ErrUnsupportedFormat.
+// which speak it too), openrouter, openairesponses and anthropic are built
+// on the official SDKs' services, google on an eino-ext client. Other
+// formats return domain.ErrUnsupportedFormat.
 package protocol
 
 import (
@@ -30,14 +30,6 @@ type format struct {
 	// found reads what a reply's search found, for a format with a
 	// built-in search (domain.FormatTraits.Search); nil for one without.
 	found func(*schema.Message) app.SearchFound
-}
-
-// chatCompletions is the row of every format that speaks Chat Completions
-// (old formatFactories: ollama and newapi built the openai client, and
-// DeepSeek goes through it too so images are sent, code:model#44).
-var chatCompletions = format{
-	newClient: newOpenAI,
-	slot:      egress.AuthSlot{Header: "Authorization", Prefix: "Bearer "},
 }
 
 var formats = map[domain.Format]format{

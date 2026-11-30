@@ -13,7 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-// What eino-ext leaves in the Observation is enough for ClassifyHTTP,
+// What a client leaves in the Observation is enough for ClassifyHTTP,
 // which is how model/app classifies a failed attempt.
 func TestFailureClassification(t *testing.T) {
 	tests := []struct {

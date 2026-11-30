@@ -87,7 +87,8 @@ func skipDir(name string) bool {
 }
 
 // nestedModule reports whether dir has its own go.mod; like the go tool, its
-// packages belong to that module (third_party/eino-openai-acl), not this one.
+// packages belong to that module (difftest, scripts/guard/singleimpl), not
+// this one.
 func nestedModule(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "go.mod"))
 	return err == nil

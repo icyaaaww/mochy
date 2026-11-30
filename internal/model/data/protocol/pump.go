@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,13 +15,13 @@ import (
 )
 
 // eventRow is how a row reads its framed stream. handle applies one event:
-// end reports that the reply is over, an error ends the call. whole, when
-// set, reports at the body's clean end whether the reply was already
-// whole, so that end is no interruption; a row without it needs handle to
-// end the reply.
+// end reports that the reply is over, an error ends the call. eof, when
+// set, is called once at the body's clean end and reports whether the
+// reply is whole there, so that end is no interruption; it may send the
+// reply's last chunk first. A row without it needs handle to end the reply.
 type eventRow struct {
 	handle func(data []byte) (end bool, err error)
-	whole  func() bool
+	eof    func() (whole bool)
 }
 
 // pumpEvents reads body's events into sw until the row ends the reply, the
@@ -48,7 +50,7 @@ func pumpEvents(body io.ReadCloser, sw *schema.StreamWriter[*einomodel.CallbackO
 	for !closed {
 		data, err := events.Next()
 		if err == io.EOF {
-			if r.whole == nil || !r.whole() {
+			if r.eof == nil || !r.eof() {
 				sw.Send(nil, fmt.Errorf("protocol: %s stream ended before the reply did", row))
 			}
 			return
@@ -81,39 +83,61 @@ func callbackOutput(m *schema.Message, conf *einomodel.Config) *einomodel.Callba
 	return out
 }
 
-// errUsageRange is a token count outside the integer range: the count
-// cannot be billed, so the reply fails as broken.
-var errUsageRange = errors.New("protocol: usage count is outside the integer range")
-
-// usageCounts reads a reply's token counts. The SDKs decode an integer
-// beyond the int64 range into a wrapped value they still report valid, so
-// a count written as an integer is checked against its raw JSON, and one
-// out of range fails the reply. Counts below zero, which no upstream may
-// report, are left at zero.
-type usageCounts struct{ bad bool }
-
-// count is the count v decoded from raw.
-func (c *usageCounts) count(raw string, v int64) int {
-	if integerLiteral(raw) {
-		if _, err := strconv.ParseInt(raw, 10, 64); err != nil {
-			c.bad = true
-		}
+// streamEvent decodes one event's data into v. Data that is only white
+// space is no event (skip): relays send it as a heartbeat. Invalid UTF-8
+// inside strings becomes U+FFFD, as encoding/json makes it, since the SDK
+// decoders keep it and history cannot store it; replaced reports that, for
+// a row whose replayed data must stay as the upstream signed it. Data that
+// is not JSON fails the call, with its start for the failure text.
+func streamEvent(row string, data []byte, v any) (clean []byte, replaced, skip bool, err error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, false, true, nil
 	}
-	return int(max(v, 0))
+	clean = bytes.ToValidUTF8(data, []byte("\uFFFD"))
+	replaced = !bytes.Equal(clean, data)
+	if err := json.Unmarshal(clean, v); err != nil {
+		return nil, false, false, fmt.Errorf("protocol: %s stream event is not valid JSON: %w: %s",
+			row, err, clean[:min(len(clean), 512)])
+	}
+	return clean, replaced, false, nil
 }
 
-// integerLiteral reports a JSON number written as an integer.
-func integerLiteral(raw string) bool {
-	raw = strings.TrimPrefix(raw, "-")
-	if raw == "" {
-		return false
+// errUsageRange is a token count that is not a whole number in the
+// integer range: the count cannot be billed, so the reply fails as broken.
+var errUsageRange = errors.New("protocol: usage count is not an integer in range")
+
+// usageCounts reads a reply's token counts from their raw JSON, one rule
+// for every row: the SDKs decode an integer beyond the int64 range into a
+// wrapped value they still report valid, and some counts reach a row only
+// as raw JSON. A missing or null count is zero. An integer literal counts
+// as written, up to the int64 range; a number written another way (1e2,
+// 1.0) is read as a float64, exact up to 2^53, far beyond any token count,
+// and must be whole, finite and below 2^63. A whole count below zero,
+// which no upstream may report, is zero. Anything else fails the reply.
+type usageCounts struct{ bad bool }
+
+// count is the count raw holds. Both parsers take time linear in raw's
+// length, whatever its exponent.
+func (c *usageCounts) count(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return 0
 	}
-	for _, r := range raw {
-		if r < '0' || r > '9' {
-			return false
-		}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return int(max(n, 0))
 	}
-	return true
+	f, err := strconv.ParseFloat(raw, 64)
+	switch {
+	case err != nil || f != math.Trunc(f):
+		c.bad = true
+		return 0
+	case f < 0:
+		return 0
+	case f >= 1<<63:
+		c.bad = true
+		return 0
+	}
+	return int(f)
 }
 
 // sum adds counts, each already at least zero; a sum beyond the integer

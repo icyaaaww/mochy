@@ -62,18 +62,12 @@ func (s *claudeStream) whole() bool { return s.settled }
 // handle applies one event. It returns end at the stream's stop and an
 // error for an event that ends the call.
 func (s *claudeStream) handle(data []byte) (end bool, err error) {
-	if len(bytes.TrimSpace(data)) == 0 {
-		return false, nil
-	}
-	// The SDK's decoder keeps invalid UTF-8 inside strings; history
-	// cannot store it, so it becomes U+FFFD here, as encoding/json does.
-	if clean := bytes.ToValidUTF8(data, []byte("�")); !bytes.Equal(clean, data) {
-		data, s.lost = clean, true
-	}
 	var ev anthropic.MessageStreamEventUnion
-	if err := json.Unmarshal(data, &ev); err != nil {
-		return false, fmt.Errorf("protocol: claude stream event is not valid JSON: %w: %s", err, data[:min(len(data), 512)])
+	data, replaced, skip, err := streamEvent("claude", data, &ev)
+	if skip || err != nil {
+		return false, err
 	}
+	s.lost = s.lost || replaced
 	if s.settled {
 		// The reply is whole; only its usage, an error and the stop follow.
 		switch ev.Type {
@@ -100,7 +94,7 @@ func (s *claudeStream) handle(data []byte) (end bool, err error) {
 	case "error":
 		return true, s.streamError(data)
 	case "":
-		if claudeErrorShape(data) {
+		if errorShape(data) {
 			return true, s.streamError(data)
 		}
 	}
@@ -115,15 +109,6 @@ func (s *claudeStream) streamError(data []byte) error {
 		return fmt.Errorf("protocol: claude stream error (request-id %s): %s", s.reqID, bytes.TrimSpace(data))
 	}
 	return fmt.Errorf("protocol: claude stream error: %s", bytes.TrimSpace(data))
-}
-
-// claudeErrorShape reports an event without a type that carries an error
-// object, as some relays send an error.
-func claudeErrorShape(data []byte) bool {
-	var v struct {
-		Error json.RawMessage `json:"error"`
-	}
-	return json.Unmarshal(data, &v) == nil && len(v.Error) > 0 && v.Error[0] == '{'
 }
 
 // start applies message_start: its usage, the blocks it already holds
@@ -145,11 +130,9 @@ func (s *claudeStream) start(m anthropic.Message) error {
 // startUsage sends message_start's usage, when it reports one.
 func (s *claudeStream) startUsage(m anthropic.Message) error {
 	if m.JSON.Usage.Valid() {
-		u, err := claudeUsage(m.Usage.JSON.InputTokens.Raw(), m.Usage.InputTokens,
-			m.Usage.JSON.CacheReadInputTokens.Raw(), m.Usage.CacheReadInputTokens,
-			m.Usage.JSON.CacheCreationInputTokens.Raw(), m.Usage.CacheCreationInputTokens,
-			m.Usage.JSON.OutputTokens.Raw(), m.Usage.OutputTokens,
-			m.Usage.OutputTokensDetails.JSON.ThinkingTokens.Raw(), m.Usage.OutputTokensDetails.ThinkingTokens)
+		u, err := claudeUsage(m.Usage.JSON.InputTokens.Raw(), m.Usage.JSON.CacheReadInputTokens.Raw(),
+			m.Usage.JSON.CacheCreationInputTokens.Raw(), m.Usage.JSON.OutputTokens.Raw(),
+			m.Usage.OutputTokensDetails.JSON.ThinkingTokens.Raw())
 		if err != nil {
 			return err
 		}
@@ -164,11 +147,9 @@ func (s *claudeStream) messageDelta(ev anthropic.MessageStreamEventUnion) error 
 	out := &schema.Message{Role: schema.Assistant}
 	if ev.JSON.Usage.Valid() {
 		u := ev.Usage
-		usage, err := claudeUsage(u.JSON.InputTokens.Raw(), u.InputTokens,
-			u.JSON.CacheReadInputTokens.Raw(), u.CacheReadInputTokens,
-			u.JSON.CacheCreationInputTokens.Raw(), u.CacheCreationInputTokens,
-			u.JSON.OutputTokens.Raw(), u.OutputTokens,
-			u.OutputTokensDetails.JSON.ThinkingTokens.Raw(), u.OutputTokensDetails.ThinkingTokens)
+		usage, err := claudeUsage(u.JSON.InputTokens.Raw(), u.JSON.CacheReadInputTokens.Raw(),
+			u.JSON.CacheCreationInputTokens.Raw(), u.JSON.OutputTokens.Raw(),
+			u.OutputTokensDetails.JSON.ThinkingTokens.Raw())
 		if err != nil {
 			return err
 		}
@@ -389,21 +370,20 @@ func (s *claudeStream) args(st *claudeBlockState, a string) {
 		Function: schema.FunctionCall{Arguments: a}}}})
 }
 
-// claudeUsage is a usage snapshot from its counts as raw JSON and decoded
-// value: input, cache reads, cache writes, output, thinking. The prompt
-// counts all three inputs.
-func claudeUsage(rawIn string, in int64, rawRead string, read int64, rawWrite string, write int64,
-	rawOut string, out int64, rawThink string, think int64) (*schema.TokenUsage, error) {
+// claudeUsage is a usage snapshot from its counts as raw JSON: input,
+// cache reads, cache writes, output, thinking. The prompt counts all three
+// inputs.
+func claudeUsage(rawIn, rawRead, rawWrite, rawOut, rawThink string) (*schema.TokenUsage, error) {
 	var c usageCounts
-	i, r, w := c.count(rawIn, in), c.count(rawRead, read), c.count(rawWrite, write)
-	o := c.count(rawOut, out)
+	i, r, w := c.count(rawIn), c.count(rawRead), c.count(rawWrite)
+	o := c.count(rawOut)
 	prompt := c.sum(i, r, w)
 	u := &schema.TokenUsage{
 		PromptTokens:            prompt,
 		PromptTokenDetails:      schema.PromptTokenDetails{CachedTokens: r, CacheWriteTokens: w},
 		CompletionTokens:        o,
 		TotalTokens:             c.sum(prompt, o),
-		CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: c.count(rawThink, think)},
+		CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: c.count(rawThink)},
 	}
 	if err := c.err(); err != nil {
 		return nil, err

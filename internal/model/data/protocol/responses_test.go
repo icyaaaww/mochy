@@ -623,3 +623,51 @@ func TestResponsesCallbacksOnBuildFailure(t *testing.T) {
 		}
 	}
 }
+
+// An HTTP failure shows the upstream's own message on both entries, as
+// the failure the user sees; the SDK's text names only the status.
+func TestResponsesHTTPFailureShowsUpstreamMessage(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		up := newNative(t, wireReply{Status: 400, Type: "application/json",
+			Body: `{"error":{"code":"context_length_exceeded","message":"prompt too long"}}`})
+		_, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), stream, hi())
+		want := "error, status code: 400, status: 400 Bad Request, message: prompt too long"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("stream=%v: err = %v, want %q", stream, err, want)
+		}
+		up = newNative(t, wireReply{Status: 502, Type: "text/html", Body: "<html>bad gateway</html>"})
+		_, err = call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), stream, hi())
+		want = "error, status code: 502, status: 502 Bad Gateway, body: <html>bad gateway</html>"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("stream=%v: err = %v, want %q", stream, err, want)
+		}
+	}
+}
+
+// A non-streamed reply is read by its content: a JSON reply under another
+// content type, or with bytes after it, is the reply.
+func TestResponsesGenerateReadsJSONByContent(t *testing.T) {
+	body := respReply(false, "ok").Body
+	for _, rep := range []wireReply{{Type: "text/plain", Body: body}, {Type: "application/json", Body: body + "\n<eof>"}} {
+		up := newNative(t, rep)
+		out, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), false, hi())
+		if err != nil || out.Content != "ok" {
+			t.Fatalf("%q: out %v, err %v", rep.Type, out, err)
+		}
+	}
+}
+
+// A streamed call asks for an event stream, and white space a relay sends
+// between events is no event.
+func TestResponsesStreamAcceptAndHeartbeat(t *testing.T) {
+	reply := respText("ok")
+	reply.Body = "data:   \n\n" + reply.Body
+	up := newNative(t, reply)
+	out, err := call(t, up.attempt(domain.FormatOpenAIResponses, app.ModelConfig{}), true, hi())
+	if err != nil || out.Content != "ok" {
+		t.Fatalf("out %v, err %v", out, err)
+	}
+	if got := up.requests()[0].Header.Get("Accept"); got != "text/event-stream" {
+		t.Fatalf("Accept = %q", got)
+	}
+}

@@ -456,3 +456,17 @@ func TestClaudeStreamSearchBlocks(t *testing.T) {
 		t.Fatal("a reply that did not search keeps search results")
 	}
 }
+
+// A relay's error in place of an event, with no type, fails the call with
+// its data whether the error is an object or a string; a null error is no
+// error.
+func TestClaudeStreamTypelessError(t *testing.T) {
+	for _, event := range []string{`{"error":{"type":"overloaded_error","message":"busy"}}`, `{"error":"busy"}`} {
+		if _, err, _ := claudeRun(t, false, cStart, event, cEnd); err == nil || !strings.Contains(err.Error(), "busy") {
+			t.Fatalf("%s: err = %v", event, err)
+		}
+	}
+	if _, err, _ := claudeRun(t, false, cStart, `{"error":null}`, cEnd); err != nil {
+		t.Fatalf("null error: %v", err)
+	}
+}

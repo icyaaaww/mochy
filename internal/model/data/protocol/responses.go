@@ -1,12 +1,7 @@
 package protocol
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
-	"mime"
 	"net/http"
 
 	"github.com/cloudwego/eino/callbacks"
@@ -32,9 +27,6 @@ var openAIResponses = format{
 	found:      responsesFound,
 }
 
-// responsesDefaultBase is the official API, for a channel that names none.
-const responsesDefaultBase = "https://api.openai.com/v1"
-
 // responsesModel is one attempt's Responses client.
 type responsesModel struct {
 	svc    responses.ResponseService
@@ -44,8 +36,8 @@ type responsesModel struct {
 }
 
 // newResponses builds the client. The service is built directly, not
-// through the SDK's client, which reads the environment and would link
-// every other API; the SDK does not retry, and the base is always given.
+// through the SDK's client, which reads the environment; the SDK does not
+// retry, and the base is always given.
 func newResponses(_ context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
 	params, err := responsesParams(cfg)
 	if err != nil {
@@ -53,7 +45,7 @@ func newResponses(_ context.Context, cfg app.ModelConfig, hc *http.Client) (eino
 	}
 	base := cfg.BaseURL
 	if base == "" {
-		base = responsesDefaultBase
+		base = openAIDefaultBase
 	}
 	svc := responses.NewResponseService(option.WithHTTPClient(hc), option.WithBaseURL(base),
 		option.WithAPIKey(egress.PlaceholderKey), option.WithMaxRetries(0))
@@ -87,13 +79,13 @@ func (m *responsesModel) Generate(ctx context.Context, in []*schema.Message, opt
 	var raw *http.Response
 	call := append(append([]option.RequestOption(nil), m.params...), option.WithResponseBodyInto(&raw))
 	if _, err = m.svc.New(ctx, req, call...); err != nil {
+		return nil, openAIFailure(raw, err)
+	}
+	var resp responses.Response
+	if _, _, err = jsonReply("responses", raw, &resp); err != nil {
 		return nil, err
 	}
-	resp, err := responseBody(raw)
-	if err != nil {
-		return nil, err
-	}
-	if out, err = responseMessage(resp, m.cfg.Search != nil); err != nil {
+	if out, err = responseMessage(&resp, m.cfg.Search != nil); err != nil {
 		return nil, err
 	}
 	callbacks.OnEnd(ctx, callbackOutput(out, cbIn.Config))
@@ -117,46 +109,12 @@ func (m *responsesModel) Stream(ctx context.Context, in []*schema.Message, opts 
 		return nil, err
 	}
 	var raw *http.Response
-	call := append(append([]option.RequestOption(nil), m.params...), option.WithJSONSet("stream", true),
-		option.WithResponseBodyInto(&raw))
+	call := append(append([]option.RequestOption(nil), m.params...), streamOptions(&raw)...)
 	if _, err = m.svc.New(ctx, req, call...); err != nil {
-		return nil, err
+		return nil, openAIFailure(raw, err)
 	}
-	if err = eventStream(raw); err != nil {
-		raw.Body.Close()
-		return nil, err
-	}
-	sr, sw := schema.Pipe[*einomodel.CallbackOutput](8)
 	searching := m.cfg.Search != nil
-	go pumpEvents(raw.Body, sw, cbIn.Config, "responses", func(emit func(*schema.Message)) eventRow {
+	return openStream(ctx, raw, cbIn.Config, "responses", func(emit func(*schema.Message)) eventRow {
 		return eventRow{handle: newResponsesStream(emit, searching).handle}
 	})
-	_, sr = callbacks.OnEndWithStreamOutput(ctx, sr)
-	return schema.StreamReaderWithConvert(sr, func(o *einomodel.CallbackOutput) (*schema.Message, error) {
-		return o.Message, nil
-	}), nil
-}
-
-// responseBody reads a non-streamed reply. The body is read here rather
-// than by the SDK so invalid UTF-8 inside strings becomes U+FFFD, as
-// encoding/json makes it, before the SDK's decoder keeps it as is.
-func responseBody(raw *http.Response) (*responses.Response, error) {
-	defer raw.Body.Close()
-	if mt, _, err := mime.ParseMediaType(raw.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		body, rerr := io.ReadAll(io.LimitReader(raw.Body, errBodyLimit))
-		if rerr != nil {
-			return nil, fmt.Errorf("protocol: read non-JSON reply: %w", rerr)
-		}
-		return nil, fmt.Errorf("protocol: upstream answered %q instead of a JSON reply: %s",
-			raw.Header.Get("Content-Type"), bytes.TrimSpace(body))
-	}
-	body, err := io.ReadAll(raw.Body)
-	if err != nil {
-		return nil, fmt.Errorf("protocol: read responses reply: %w", err)
-	}
-	var r responses.Response
-	if err := json.Unmarshal(bytes.ToValidUTF8(body, []byte("\uFFFD")), &r); err != nil {
-		return nil, fmt.Errorf("protocol: responses reply is not valid JSON: %w", err)
-	}
-	return &r, nil
 }

@@ -7,7 +7,7 @@
 - 模型行为变得很快。下面带日期的条目都是当时的观察，用之前要重新确认。
 - “网关”指一切夹在我们和模型厂商之间的服务：聚合网关、中转站、云厂商托管的第三方模型。它们的行为各不相同，同一家网关也会换上游。下面只写成“部分上游会……”，括号里注明观察到的协议家族。我们不按渠道写特判。
 
-当前代码（`model/data/protocol/`）每种格式一行：Chat Completions 系（openai、deepseek、ollama、newapi）、OpenRouter、Gemini 建在 eino-ext 的客户端上，OpenAI Responses 建在官方 openai-go 的 responses 服务上，Anthropic 建在官方 anthropic-sdk-go 的 message 服务上。
+当前代码（`model/data/protocol/`）每种格式一行：Chat Completions 系（openai、deepseek、ollama、newapi）和 OpenRouter 建在官方 openai-go 的 chat completions 服务上，OpenAI Responses 建在它的 responses 服务上，Anthropic 建在官方 anthropic-sdk-go 的 message 服务上，Gemini 建在 eino-ext 的客户端上。前三者的流都由我们自己的分帧器读。
 
 ## 通用规律
 
@@ -147,7 +147,7 @@
 
 - 事实：OpenRouter 对所有模型统一用 `reasoning: {effort | max_tokens | enabled | exclude}`，`GET /api/v1/models` 公开每个模型的 `reasoning.supported_efforts`、`mandatory`、`default_effort`；模型不支持的档位它自己就近映射。Claude 的 effort 它按 max_tokens 的比例换算成 budget（max/xhigh 0.95、high 0.8、medium 0.5、low 0.2、minimal 0.1）。它公开的档位和我们的家族表基本一致。
 - 后果：给 OpenRouter 再按别的协议发一套思考字段是多余的。
-- 我们的处理：`model/data/protocol/openrouter.go` 的 `openRouterReasoning`：档位先落到家族官方档位，off 发 `enabled: false`，没有 effort 词的家族只发 `enabled`。
+- 我们的处理：`model/data/protocol/chat_openrouter.go` 的 `openRouterReasoning`：档位先落到家族官方档位，off 发 `enabled: false`，没有 effort 词的家族只发 `enabled`。
 - 适用：2026-11 文档。
 
 ## Anthropic（Claude）
@@ -231,7 +231,7 @@
 
 - 事实：OpenAI 协议的缓存命中在 `usage.prompt_tokens_details.cached_tokens`；DeepSeek 官方用的是 `prompt_cache_hit_tokens`。部分网关只返回前者。旧版 eino-ext deepseek 客户端（v0.1.2）只读后者。
 - 后果：用只读一种字段的客户端统计，缓存命中率会显示为 0。
-- 我们的处理：DeepSeek 走 OpenAI 客户端（见下文），读 `cached_tokens`。用旧客户端统计的历史数据不能用来评估缓存命中率。
+- 我们的处理：DeepSeek 走 Chat Completions 行（见下文）。标准字段 `cached_tokens` 大于 0 时用它，否则读 `prompt_cache_hit_tokens`：重写用量的网关会在 DeepSeek 的真实命中数旁边写出 `"cached_tokens":0`（new-api 就会），合法的上游不会一边报 0、一边报命中（负责人 2026-11-29 定）。2026-11 之前的历史数据没有读后者，不能用来评估缓存命中率。
 - 适用：2026-10 观察。
 
 ### Responses 无状态调用要自己带回推理
@@ -344,7 +344,7 @@ Neon 的输入与输出共用 1,048,576 tokens，支持 low、medium、high、xh
 
 - 事实：eino-ext deepseek 客户端（v0.1.7）遇到 UserInputMultiContent 里的非文本部分（比如图片）直接返回错误。
 - 后果：图片一旦落进历史，这个会话之后每一轮都失败。
-- 我们的处理：deepseek 格式和 openai 格式共用同一个 Chat Completions 客户端（`model/data/protocol/protocol.go` 的 `chatCompletions`）。
+- 我们的处理：deepseek 格式和 openai 格式共用同一个 Chat Completions 客户端（`model/data/protocol/chat.go` 的 `chatCompletions`）。
 - 适用：eino-ext deepseek v0.1.7。
 
 聚合渠道中，每个来源各自解析协议、endpoint 和上游模型名。公开模型的消息仍按实际来源隔离 provider Extras，避免把一个来源签发的思考签名回传到另一个来源。详见[聚合渠道配置示例](../aggregate-channel-plan.md#9-部署配置示例)。

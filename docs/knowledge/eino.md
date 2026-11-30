@@ -1,6 +1,6 @@
 # eino 与 eino-ext
 
-eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 eino-ext 的行为事实。路径相对仓库根目录。当前版本见 `go.mod`：eino v0.9.22，eino-ext openai v0.1.13、gemini v0.1.37、openrouter v0.1.10。
+eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 eino-ext 的行为事实。路径相对仓库根目录。当前版本见 `go.mod`：eino v0.9.22，eino-ext gemini v0.1.37。Chat Completions 系和 OpenRouter 已改用官方 openai-go，下文 eino-ext openai、openrouter 的条目只作历史参照。
 
 ## adk
 
@@ -72,4 +72,4 @@ eino 框架（`github.com/cloudwego/eino`，主要用 adk）和模型适配库 e
 
 ### 流式用量已返回，下一帧读取失败
 
-Chat Completions 的最后一个用量帧可以只有 token 数。若下一帧损坏，SDK 必须先交付已收到的用量再返回读错误，否则失败尝试会漏扣余额。修正在 `third_party/eino-openai-acl`，来源和移除条件见其 `PATCH.md`。
+Chat Completions 的最后一个用量帧可以只有 token 数。若下一帧损坏，客户端必须先交付已收到的用量再返回读错误，否则失败尝试会漏扣余额。旧的 eino-ext openai 客户端把只有用量的帧缓存起来，读错误时丢掉，当时靠本地 fork 补丁兜住。现在 Chat 行自己分帧，每帧的用量先单独发出，再判错误（`model/data/protocol/chat_stream.go`），fork 已删除。

@@ -69,7 +69,8 @@ func (u *upstream) Send(ctx context.Context, _ egress.Target, r egress.Request) 
 	}}, nil
 }
 
-// sdkSeen records what eino-ext put on the wire before egress took over.
+// sdkSeen records what the SDK client put on the wire before egress took
+// over.
 type sdkSeen struct {
 	next http.RoundTripper
 	auth []string

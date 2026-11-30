@@ -56,8 +56,8 @@ func b64Image(data string) schema.MessageInputPart {
 		MessagePartCommon: schema.MessagePartCommon{Base64Data: &data, MIMEType: "image/png"}}}
 }
 
-// Model row 28: an openai-format channel, a DeepSeek model included, sends
-// an inline image as image_url with its data URL.
+// An openai-format channel, a DeepSeek model included, sends an inline
+// image as image_url with its data URL, as the old system did.
 func TestOpenAISendsImageAsDataURL(t *testing.T) {
 	srv := fakeoai.New(t, fakeoai.Text("red"))
 	a := newAttempt(t, srv, newUpstream(srv), app.ModelConfig{Upstream: "deepseek-v4.1-flash"})

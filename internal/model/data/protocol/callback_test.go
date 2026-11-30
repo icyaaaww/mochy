@@ -3,11 +3,13 @@ package protocol_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
 	"github.com/cloudwego/eino/callbacks"
 	"github.com/cloudwego/eino/components"
+	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
@@ -15,7 +17,7 @@ import (
 )
 
 func TestCallbacksFireOncePerModelCall(t *testing.T) {
-	for _, f := range []domain.Format{domain.FormatOpenAI, domain.FormatAnthropic, domain.FormatGoogle, domain.FormatOpenAIResponses} {
+	for _, f := range []domain.Format{domain.FormatOpenAI, domain.FormatAnthropic, domain.FormatGoogle, domain.FormatOpenAIResponses, domain.FormatOpenRouter} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%v", f, stream), func(t *testing.T) {
 				var a *attempt
@@ -30,6 +32,12 @@ func TestCallbacksFireOncePerModelCall(t *testing.T) {
 					a = newNative(t, response).attempt(f, nativeCfg(f))
 				case domain.FormatOpenAIResponses:
 					a = newNative(t, respReply(stream, "ok")).attempt(f, nativeCfg(f))
+				case domain.FormatOpenRouter:
+					response := chatJSON(chatOK)
+					if stream {
+						response = chatSSE(`{"id":"r1","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`, "[DONE]")
+					}
+					a = newNative(t, response).attempt(f, app.ModelConfig{Upstream: "m"})
 				default:
 					up := fakeoai.New(t, fakeoai.Text("ok"))
 					a = newAttempt(t, up, newUpstream(up), app.ModelConfig{})
@@ -73,6 +81,40 @@ func TestCallbacksFireOncePerModelCall(t *testing.T) {
 					t.Fatalf("content=%q starts=%d ends=%d", msg.Content, starts.Load(), ends.Load())
 				}
 			})
+		}
+	}
+}
+
+// The Chat rows report the request's tools on OnStart: the bound ones, or
+// the call's own in their place.
+func TestChatCallbackTools(t *testing.T) {
+	bound := []*schema.ToolInfo{{Name: "read", Desc: "r"}}
+	own := []*schema.ToolInfo{{Name: "write", Desc: "w"}}
+	for _, f := range []domain.Format{domain.FormatOpenAI, domain.FormatOpenRouter} {
+		for _, c := range []struct {
+			name string
+			opts []model.Option
+			want []*schema.ToolInfo
+		}{{"bound", nil, bound}, {"the call's", []model.Option{model.WithTools(own)}, own}} {
+			up := newNative(t, chatJSON(chatOK))
+			client, err := up.attempt(f, app.ModelConfig{Upstream: "m"}).client.WithTools(bound)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []*schema.ToolInfo
+			handler := callbacks.NewHandlerBuilder().
+				OnStartFn(func(ctx context.Context, info *callbacks.RunInfo, in callbacks.CallbackInput) context.Context {
+					if info.Component == components.ComponentOfChatModel {
+						got = model.ConvCallbackInput(in).Tools
+					}
+					return ctx
+				}).Build()
+			if _, err := client.Generate(callbacks.InitCallbacks(t.Context(), nil, handler), hi(), c.opts...); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("%s %s tools: %+v", f, c.name, got)
+			}
 		}
 	}
 }

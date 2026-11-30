@@ -104,6 +104,13 @@ var Registry = []Intended{
 	// (toolrt.ErrorText).
 	{ID: "tool-error-invoke-line", Decision: "old PR #164 (fix/tool-error-text), not on main 9fe5a2d",
 		Path: "**", Old: "the old text", New: "the old text without eino's invoke line", Same: invokeLineOnly},
+	// The Chat Completions rows frame their stream with the reader the other
+	// protocol rows share, so a stream that breaks while it is read names
+	// the row in front of the cause where the old client wrapped the same
+	// cause in its own words.
+	{ID: "chat-stream-read-error", Decision: "Chat Completions on openai-go (docs/decisions.md)",
+		Channel: "streams/*", Path: "event.value.error", Old: `"failed to receive stream chunk: <cause>"`,
+		New: `"protocol: read chat stream: <cause>"`, Same: sameCause("failed to receive stream chunk: ", "protocol: read chat stream: ")},
 	{ID: "round-discard-preserved", Decision: "interrupted-output (docs/interrupted-output.md; old fix/interrupted-output, not on main 9fe5a2d)",
 		Channel: "streams/*", Type: "CUSTOM", Path: "event.value.preserved", Old: missing, New: "true"},
 	// D-sch-1 closes every object of every tool's schema; the old

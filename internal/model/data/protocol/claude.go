@@ -168,20 +168,11 @@ func (m *claudeModel) Stream(ctx context.Context, in []*schema.Message, opts ...
 	if err = m.svc.NewStreaming(ctx, req, call...).Err(); err != nil {
 		return nil, claudeFit(fmt.Errorf("create new streaming message fail: %w", err))
 	}
-	if err = eventStream(raw); err != nil {
-		raw.Body.Close()
-		return nil, err
-	}
-	sr, sw := schema.Pipe[*einomodel.CallbackOutput](8)
 	searching, reqID := m.cfg.Search != nil, raw.Header.Get("request-id")
-	go pumpEvents(raw.Body, sw, cbIn.Config, "claude", func(emit func(*schema.Message)) eventRow {
+	return openStream(ctx, raw, cbIn.Config, "claude", func(emit func(*schema.Message)) eventRow {
 		s := newClaudeStream(emit, searching, reqID)
-		return eventRow{handle: s.handle, whole: s.whole}
+		return eventRow{handle: s.handle, eof: s.whole}
 	})
-	_, sr = callbacks.OnEndWithStreamOutput(ctx, sr)
-	return schema.StreamReaderWithConvert(sr, func(o *einomodel.CallbackOutput) (*schema.Message, error) {
-		return o.Message, nil
-	}), nil
 }
 
 // claudeThinking sets what a request carries for cfg's thinking (old

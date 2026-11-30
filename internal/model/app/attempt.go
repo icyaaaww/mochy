@@ -462,12 +462,19 @@ func (a *attempt) generate(ctx context.Context, opts []einomodel.Option) (*schem
 	stop := a.responseTimer(false)
 	out, err := a.client.Generate(a.watched, a.input, opts...)
 	stop()
-	mapped := a.responseError(ctx, err)
-	// A reply that billed before it was cancelled or timed out keeps its
-	// usage for the settlement, under the reason that ended it.
-	var billedErr *UsageError
-	if mapped != err && errors.As(err, &billedErr) {
-		return out, &UsageError{Usage: billedErr.Usage, Err: mapped}
+	cause := a.endedBy(ctx)
+	if cause == nil {
+		return out, err
 	}
-	return out, mapped
+	// The call was cancelled or timed out: that reason ends it, and a reply
+	// that billed first, failed or whole, keeps its usage for the
+	// settlement.
+	var billedErr *UsageError
+	switch {
+	case errors.As(err, &billedErr):
+		return out, &UsageError{Usage: billedErr.Usage, Err: cause}
+	case err == nil && out != nil && out.ResponseMeta != nil && out.ResponseMeta.Usage != nil:
+		return out, &UsageError{Usage: *out.ResponseMeta.Usage, Err: cause}
+	}
+	return out, cause
 }

@@ -283,6 +283,20 @@ func invokeLineOnly(o, n string) bool {
 	return invokeLineRE.MatchString(ov) && invokeLineRE.ReplaceAllString(ov, "") == nv
 }
 
+// sameCause reports whether old and new are one cause behind the old and
+// the new prefix.
+func sameCause(oldPrefix, newPrefix string) func(o, n string) bool {
+	return func(o, n string) bool {
+		var ov, nv string
+		if json.Unmarshal([]byte(o), &ov) != nil || json.Unmarshal([]byte(n), &nv) != nil {
+			return false
+		}
+		oc, ok1 := strings.CutPrefix(ov, oldPrefix)
+		nc, ok2 := strings.CutPrefix(nv, newPrefix)
+		return ok1 && ok2 && oc == nc
+	}
+}
+
 // inToolMessage reports whether the leaf is in a message whose role is
 // tool: the nearest object above it that has a role.
 func inToolMessage(frame any, keys []seg) bool {

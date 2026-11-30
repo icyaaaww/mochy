@@ -438,7 +438,7 @@ Go 代码的结构规则放在 archtest 里，其余的检查放在 `scripts/gua
 scripts/guard/shape.sh             # 检查，有违规就退出 1
 ```
 
-- 只查 git 跟踪的 `.go` 文件，`third_party/` 除外。限值写在同目录的 `shape.conf`：
+- 只查 git 跟踪的 `.go` 文件，旁边的工具模块（`difftest/`、`e2e-frontend/`）除外。限值写在同目录的 `shape.conf`：
   - 非测试 `.go` 文件：软上限 400 行（警告），硬上限 800 行（错误）。
   - 测试 `.go` 文件：硬上限 1500 行。
   - 一个目录下直接放的非测试 `.go` 文件数：30 个警告，50 个错误。

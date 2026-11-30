@@ -291,10 +291,20 @@ func TestChatReplyCarriesNoSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := msg.Extra[app.SearchFoundExtra]; ok || msg.Extra["openai-annotations"] != nil {
+	if _, ok := msg.Extra[app.SearchFoundExtra]; ok || msg.Extra["openrouter-search"] != nil {
 		t.Fatalf("chat reply extras %v", msg.Extra)
 	}
 	if body := n.requests()[0].Body; body["plugins"] != nil {
 		t.Fatalf("chat request has plugins: %v", body["plugins"])
+	}
+}
+
+// Annotations of another shape find nothing, and the reply stays.
+func TestOpenRouterMalformedAnnotations(t *testing.T) {
+	for _, ann := range []string{`{"type":"url_citation"}`, `"cited"`, `[{"type":"url_citation","url_citation":"x"}]`} {
+		msg, found := searchReply(t, domain.FormatOpenRouter, false, openRouterReply(`{"role":"assistant","content":"OK","annotations":`+ann+`}`))
+		if msg.Content != "OK" || !sameFound(found, app.SearchFound{}) {
+			t.Errorf("annotations %s: content %q found %+v", ann, msg.Content, found)
+		}
 	}
 }

@@ -8,10 +8,10 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-// A reply loses the Extras that only repeat one of its fields: the
-// openai client's reasoning-content (ReasoningContent) and the claude
-// client's cache-creation count (the usage's CacheWriteTokens). The
-// reasoning and the count are still there, and other Extras stay.
+// A reply carries no Extra that only repeats one of its fields: no
+// reasoning-content beside the Chat row's ReasoningContent, no cache-creation
+// count beside the Messages API row's CacheWriteTokens. The reasoning and the
+// count are there, and the other Extras stay.
 func TestRepeatedExtrasDropped(t *testing.T) {
 	for _, stream := range []bool{true, false} {
 		srv := fakeoai.New(t, fakeoai.Reply{Reasoning: []string{"think"}, Content: []string{"ok"}})

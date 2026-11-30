@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	einomodel "github.com/cloudwego/eino/components/model"
@@ -65,12 +66,18 @@ func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.S
 	stop := a.beginFirstFrameTimers()
 	stopRecv := a.responseTimer(false)
 	in, err := a.client.Stream(a.watched, a.input, opts...)
+	var h head
 	if err != nil {
 		stopRecv()
 		stop()
-		return nil, head{}, a.beginTimeoutError(a.responseError(ctx, err))
+		// A stream that failed before it opened may still have billed (a
+		// row that streams by generating first): that usage settles too.
+		var billedErr *UsageError
+		if errors.As(err, &billedErr) {
+			h.usage, h.reported = billedErr.Usage, true
+		}
+		return nil, h, a.beginTimeoutError(a.responseError(ctx, err))
 	}
-	var h head
 	for {
 		msg, err := in.Recv()
 		stopRecv()

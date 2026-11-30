@@ -81,7 +81,7 @@ model 上下文导出一个用例：在给定模型的路由上发一次带搜�
 |---|---|---|
 | anthropic | `web_search` server tool，限定次数，`allowed_domains`/`blocked_domains` 原样传 | `web_search_tool_result` 里每条结果的标题和 URL；没有摘要（正文是加密的，只有 Claude 自己能读） |
 | google | `google_search` 工具 | grounding chunks 的标题和 URI；没有摘要。标题常常只是域名，URI 是 Google 的跳转链接，能打开，但不是原站地址 |
-| openrouter | `plugins: [{"id":"web"}]` | 回复里 `url_citation` 注解的标题和 URL，有 `content` 就作摘要。需要在 `third_party/eino-openai-acl` 里保留注解 |
+| openrouter | `plugins: [{"id":"web"}]` | 回复里 `url_citation` 注解的标题和 URL，有 `content` 就作摘要。注解由 Chat 行从回复的原始 JSON 里读（`chat_stream.go`），形状不对时记日志、回复照常 |
 | openairesponses | `web_search` 工具，`max_tool_calls: 1`，`filters.allowed_domains` 原样传（工具不收屏蔽名单），`include: web_search_call.action.sources` | 先取回答里 `url_citation` 注解的标题和 URL，再取 `web_search_call` 读过的来源（只有 URL），按 URL 去重；没有摘要。没有跑搜索、或每次搜索都没完成，报失败 |
 | openai、newapi | 不支持：Chat Completions 没有搜索；OpenAI 最新一代模型的搜索走 `openairesponses` | — |
 | deepseek | 暂未接入：官方已为 `deepseek-flash` 提供内置 `deepseek_web_search`，但 Mochy 的 DeepSeek 渠道预设沿用 `openai` 格式、尚未适配该模型协议；本次接入独立 Search & Fetch API（见 5.1、5.2），需在“搜索提供商”里选用 DeepSeek 并配置 key | — |
@@ -171,7 +171,7 @@ model 上下文导出一个用例：在给定模型的路由上发一次带搜�
 
 ## 9. 改动落点
 
-- **model**：内部调用加“带搜索”选项；`protocol` 按协议挂 server tool、取命中；Claude 行解析 `web_search_tool_result` 及其错误块（`claude_search.go`，不涉及引用），`third_party/eino-openai-acl` 保留 `url_citation` 注解（写在它的 `PATCH.md` 里）。
+- **model**：内部调用加“带搜索”选项；`protocol` 按协议挂 server tool、取命中；Claude 行解析 `web_search_tool_result` 及其错误块（`claude_search.go`，不涉及引用），Chat 行在搜索时保留 `url_citation` 注解（`chat_stream.go`）。
 - **tools**：`tools/web/modelsearch` 提供方；`tools/web/brave`、`tools/web/deepseek`、`tools/web/exa`、`tools/web/jina`、`tools/web/tavily` 五个托管提供商（DeepSeek、Exa、Tavily 搜索和抓取都做，Brave 只搜索，Jina 只抓取）；`tools/app` 的设置用例和每次调用的解析；新的 `tools/data`（表 `web_settings`：owner、搜索方式、模型、搜索提供商、抓取方式、抓取提供商；表 `web_keys`：owner、提供商、加密的 key；SQLite 和 PG 各一份迁移）；`tools/httpapi` 的 `GET/PUT /tools/web-settings`（`host/compat` 薄转发为 `/api/v1/tools/web-settings` 供当前前端调用）；`toolrt.Scope` 带上本轮的模型。
 - **host/wire**：派生 `web-cred` 子密钥；把部署默认的搜索、抓取提供商交给解析用例。`cmd/server` 解析 `--fetch-backend` 等新配置；`cmd/desktop` 不改。
 - **web**：设置页加“网页搜索”一节。不可用的选项原地遮住，不让布局跳。

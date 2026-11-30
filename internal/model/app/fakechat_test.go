@@ -43,6 +43,12 @@ type fakeChats struct {
 	generateErr error
 	// beforeErr, when set, runs just before Generate fails with generateErr.
 	beforeErr func()
+	// afterReply, when set, runs just before Generate returns its reply.
+	afterReply func()
+	// streamOpenErr, when set, is what Stream fails with after its
+	// request and before any chunk, as a row that streams by generating
+	// first does.
+	streamOpenErr error
 }
 
 func (f *fakeChats) New(_ context.Context, _ domain.Format, cfg ModelConfig, rt http.RoundTripper) (einomodel.ToolCallingChatModel, error) {
@@ -131,6 +137,9 @@ func (c *fakeClient) Generate(ctx context.Context, input []*schema.Message, _ ..
 			out.Extra = map[string]any{SearchFoundExtra: *f}
 		}
 	}
+	if c.f.afterReply != nil {
+		c.f.afterReply()
+	}
 	return out, nil
 }
 
@@ -139,6 +148,10 @@ func (c *fakeClient) Stream(ctx context.Context, input []*schema.Message, _ ...e
 	resp, err := c.do(ctx, input)
 	if err != nil {
 		return nil, err
+	}
+	if c.f.streamOpenErr != nil {
+		resp.Body.Close()
+		return nil, c.f.streamOpenErr
 	}
 	out, w := schema.Pipe[*schema.Message](0)
 	go func() {

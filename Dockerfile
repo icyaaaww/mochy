@@ -10,9 +10,7 @@ FROM golang:1.26-alpine AS builder
 
 WORKDIR /build
 
-# Module metadata for local SDK replacements is needed during the download.
 COPY go.mod go.sum ./
-COPY third_party/eino-openai-acl/go.mod third_party/eino-openai-acl/go.sum ./third_party/eino-openai-acl/
 RUN go mod download && go mod verify
 
 COPY . .

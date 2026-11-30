@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -84,20 +83,13 @@ func newResponsesStream(emit func(*schema.Message), searching bool) *responsesSt
 	return &responsesStream{emit: emit, searching: searching, byIndex: map[int64]*streamItem{}, byID: map[string]int64{}}
 }
 
-// errStreamEvent is an event that is not JSON.
-func errStreamEvent(err error) error {
-	return fmt.Errorf("protocol: responses stream event is not valid JSON: %w", err)
-}
-
 // handle applies one event. It returns end when the reply is over and an
 // error for an event that ends the call (or a broken stream).
 func (s *responsesStream) handle(data []byte) (end bool, err error) {
-	// The SDK's decoder keeps invalid UTF-8 inside strings; history
-	// cannot store it, so it becomes U+FFFD here, as encoding/json does.
-	data = bytes.ToValidUTF8(data, []byte("\uFFFD"))
 	var ev responses.ResponseStreamEventUnion
-	if err := json.Unmarshal(data, &ev); err != nil {
-		return false, errStreamEvent(err)
+	data, _, skip, err := streamEvent("responses", data, &ev)
+	if skip || err != nil {
+		return false, err
 	}
 	at := s.index(ev)
 	switch ev.Type {

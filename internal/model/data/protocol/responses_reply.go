@@ -210,14 +210,14 @@ func (s *responsesStream) skeleton() ([]responsesItem, bool) {
 func responsesUsage(u responses.ResponseUsage) (*schema.TokenUsage, error) {
 	var c usageCounts
 	out := &schema.TokenUsage{
-		PromptTokens: c.count(u.JSON.InputTokens.Raw(), u.InputTokens),
+		PromptTokens: c.count(u.JSON.InputTokens.Raw()),
 		PromptTokenDetails: schema.PromptTokenDetails{
-			CachedTokens:     c.count(u.InputTokensDetails.JSON.CachedTokens.Raw(), u.InputTokensDetails.CachedTokens),
-			CacheWriteTokens: c.count(u.InputTokensDetails.JSON.CacheWriteTokens.Raw(), u.InputTokensDetails.CacheWriteTokens)},
-		CompletionTokens: c.count(u.JSON.OutputTokens.Raw(), u.OutputTokens),
+			CachedTokens:     c.count(u.InputTokensDetails.JSON.CachedTokens.Raw()),
+			CacheWriteTokens: c.count(u.InputTokensDetails.JSON.CacheWriteTokens.Raw())},
+		CompletionTokens: c.count(u.JSON.OutputTokens.Raw()),
 		CompletionTokensDetails: schema.CompletionTokensDetails{
-			ReasoningTokens: c.count(u.OutputTokensDetails.JSON.ReasoningTokens.Raw(), u.OutputTokensDetails.ReasoningTokens)},
-		TotalTokens: c.count(u.JSON.TotalTokens.Raw(), u.TotalTokens),
+			ReasoningTokens: c.count(u.OutputTokensDetails.JSON.ReasoningTokens.Raw())},
+		TotalTokens: c.count(u.JSON.TotalTokens.Raw()),
 	}
 	if err := c.err(); err != nil {
 		return nil, err

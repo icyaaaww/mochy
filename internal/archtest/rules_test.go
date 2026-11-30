@@ -142,14 +142,12 @@ var thirdParty = map[string][]string{
 	"tools/app": {"golang.org/x/image/webp", "golang.org/x/net/html", "golang.org/x/sync"},
 	// The Gemini client is built over the genai client it takes, and takes
 	// a reply schema as eino's JSON schema type, as eino's tool parameters
-	// do. The Responses API row is built on the official SDK's responses
-	// service (never its root package, which links every API); the
-	// Messages API row on the Anthropic SDK's message service, which its
-	// root package holds.
+	// do. The openai-family rows are built on the official SDK: Chat
+	// Completions is only in its root package, which the Responses row
+	// shares; the Messages API row on the Anthropic SDK's message service,
+	// which its root package holds.
 	"model/data/protocol": {"google.golang.org/genai", "github.com/eino-contrib/jsonschema",
-		"github.com/openai/openai-go/v3/responses", "github.com/openai/openai-go/v3/option",
-		"github.com/openai/openai-go/v3/packages/param", "github.com/openai/openai-go/v3/shared",
-		"github.com/anthropics/anthropic-sdk-go"},
+		"github.com/openai/openai-go/v3", "github.com/anthropics/anthropic-sdk-go"},
 	// Tool parameters close their objects on eino's JSON Schema type, as
 	// memory's tools' do.
 	"toolrt":      {"github.com/eino-contrib/jsonschema"},
