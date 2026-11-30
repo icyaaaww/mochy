@@ -1,5 +1,6 @@
 import { computed, inject, provide, type ComputedRef, type InjectionKey, type Ref } from 'vue'
 import type { ToolCallState } from '@/features/chat/types'
+import { toolUnexecutedLabel } from '@/features/chat/utils/toolCallDisplayStatus'
 
 // Whether a run is active on the conversation tree, provided by the chat card.
 const runActiveKey: InjectionKey<Ref<boolean>> = Symbol('runActive')
@@ -19,18 +20,8 @@ export function useToolAborted(tools: () => ToolCallState[]): ComputedRef<boolea
 /** A discarded model round never released its tool calls for execution. */
 export function useUnexecutedLabel(tools: () => ToolCallState[]): ComputedRef<string | undefined> {
   return computed(() => {
-    const calls = tools().filter((tool) => tool.notExecuted)
-    if (!calls.length) return undefined
-    const unfinished = calls.some((tool) => {
-      if (tool.args === undefined) return true
-      if (typeof tool.args !== 'string') return false
-      try {
-        JSON.parse(tool.args)
-        return false
-      } catch {
-        return true
-      }
-    })
-    return unfinished ? '未执行 · 参数未完成' : '未执行'
+    const labels = tools().map(toolUnexecutedLabel).filter(Boolean)
+    if (!labels.length) return undefined
+    return labels.includes('未执行 · 参数未完成') ? '未执行 · 参数未完成' : '未执行'
   })
 }

@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { storeToRefs } from 'pinia'
 import { ChevronDown, ChevronUp } from '@/shared/icons'
-import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import type { FriendlyCommandView } from './toolCallFriendly'
-import { useRetainedRef } from './retainedState'
 import { useHeightFold } from './useHeightFold'
 import { useAppendedFade } from './useAppendedFade'
+import { useInnerFold } from './useToolAutoDisclosure'
 
 const props = defineProps<{
   command: FriendlyCommandView
@@ -14,17 +12,10 @@ const props = defineProps<{
   flushMode?: 'bubble' | 'term'
 }>()
 
-const { secondaryLongContentAutoCollapse } = storeToRefs(usePreferenceStore())
-// Restored folds render through the classes alone.
-const commandExpanded = useRetainedRef(
-  'command:expanded',
-  () => !secondaryLongContentAutoCollapse.value
-)
+// Restored folds render through the classes alone; outer reopen collapses them back.
+const commandExpanded = useInnerFold('command:expanded')
 const commandContentEl = ref<HTMLElement>()
-const outputExpanded = useRetainedRef(
-  'command:output-expanded',
-  () => !secondaryLongContentAutoCollapse.value
-)
+const outputExpanded = useInnerFold('command:output-expanded')
 const outputContentEl = ref<HTMLElement>()
 const commandFold = useHeightFold(commandContentEl)
 const outputFold = useHeightFold(outputContentEl)

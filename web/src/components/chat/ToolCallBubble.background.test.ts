@@ -84,31 +84,19 @@ describe('ToolCallBubble in the background', () => {
   it.each([
     [{ prompt: 'Review the change', description: 'Review' }, '子 Agent'],
     [{ prompt: 'Also check the tests', session_id: 'session_child' }, '发消息'],
-  ])(
-    'shows the background failure for the operation, including beside its raw receipt',
-    async (args, label) => {
-      const error = 'branch already has an active run'
-      const call = backgroundCall('Agent', args)
-      const tasks = ref([makeTask('running', { tool: 'Agent' })])
-      const wrapper = mountBubble(call, { tasks, cancel: vi.fn() })
-      expect(wrapper.text()).toContain(label)
-      expect(wrapper.text()).not.toContain(error)
-      tasks.value = [makeTask('failed', { tool: 'Agent', failure_reason: error })]
-      await flushPromises()
-      expect(wrapper.text()).toContain('失败')
-      expect(wrapper.text()).toContain(error)
-      await wrapper.get('[aria-label="查看原始数据"]').trigger('click')
-      expect(wrapper.text()).toContain('started in background')
-      expect(wrapper.text()).toContain(error)
-      expect(wrapper.text().split(error)).toHaveLength(2)
-      wrapper.unmount()
-    }
-  )
-
-  it('shows the receipt truthfully in the raw view', async () => {
-    const wrapper = mountBubble(command, { tasks: ref([makeTask('running')]), cancel: vi.fn() })
-    await wrapper.get('[aria-label="查看原始数据"]').trigger('click')
-    expect(wrapper.get('.tool-details').text()).toContain('started in background')
+  ])('shows the background failure once for the operation', async (args, label) => {
+    const error = 'branch already has an active run'
+    const call = backgroundCall('Agent', args)
+    const tasks = ref([makeTask('running', { tool: 'Agent' })])
+    const wrapper = mountBubble(call, { tasks, cancel: vi.fn() })
+    expect(wrapper.text()).toContain(label)
+    expect(wrapper.text()).not.toContain(error)
+    tasks.value = [makeTask('failed', { tool: 'Agent', failure_reason: error })]
+    await flushPromises()
+    expect(wrapper.text()).toContain('失败')
+    expect(wrapper.text()).toContain(error)
+    expect(wrapper.text().split(error)).toHaveLength(2)
+    wrapper.unmount()
   })
 
   it('stops from the header and keeps running until the task exits', async () => {
@@ -222,9 +210,8 @@ describe('ToolCallBubble in the background', () => {
     expect(wrapper.text()).not.toContain('找到 0 条结果')
     expect(wrapper.text()).not.toContain('没有')
     expect(wrapper.find('[aria-label="展开工具详情"]').exists()).toBe(false)
-    expect(wrapper.get('.tool-details').text()).toBe('')
-    // Open but empty details add no bottom inset under the header.
-    expect(isCssEmpty(wrapper.get('.tool-details').element)).toBe(true)
+    // A backgrounded search without domain filters mounts no empty details shell.
+    expect(wrapper.find('[data-tool-details]').exists()).toBe(false)
   })
 
   it('keeps the domains a backgrounded search is limited to', () => {
@@ -265,6 +252,42 @@ describe('ToolCallBubble in the background', () => {
     await flushPromises()
     expect(header()).not.toContain('步')
     expect(header()).toContain('已完成')
+  })
+
+  it('keeps a background failure visible when an unrecognized raw tool card expands', async () => {
+    const call = backgroundCall('custom_plugin', { job: 'index' })
+    const tasks = ref([
+      makeTask('failed', { tool: 'custom_plugin', failure_reason: 'worker exited 137' }),
+    ])
+    const wrapper = mount(ToolCallBubble, {
+      attachTo: document.body,
+      props: { toolCall: call, autoDetails: 'collapsed' },
+      global: {
+        plugins: [createPinia()],
+        provide: {
+          [backgroundTasksKey as symbol]: {
+            tasks,
+            cancel: vi.fn(),
+            running: computed(() => tasks.value.some((t) => t.status === 'running')),
+          },
+        },
+      },
+    })
+    try {
+      expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
+      expect(wrapper.findAll('[role="alert"]').map((row) => row.text())).toEqual([
+        'worker exited 137',
+      ])
+      expect(wrapper.get('[role="alert"]').isVisible()).toBe(true)
+
+      await wrapper.get('[aria-label="展开工具详情"]').trigger('click')
+      expect(wrapper.findAll('[role="alert"]').map((row) => row.text())).toEqual([
+        'worker exited 137',
+      ])
+      expect(wrapper.get('[role="alert"]').isVisible()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })
 

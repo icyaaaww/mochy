@@ -2,7 +2,7 @@
 import { computed, getCurrentInstance, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useToolDetailsMotion } from './useToolDetailsMotion'
 
-const props = defineProps<{ flow?: boolean; contentKey?: unknown }>()
+const props = defineProps<{ flow?: boolean }>()
 const emit = defineEmits<{ afterLeave: [] }>()
 // Keep one Transition and one mounted content node across preference changes.
 const useFlow = ref(props.flow === true)
@@ -14,14 +14,6 @@ watch(
   }
 )
 const instance = getCurrentInstance()
-watch(
-  () => props.contentKey,
-  () => {
-    const element = instance?.subTree.el
-    if (useFlow.value && element instanceof HTMLElement) flowMotion.resize(element)
-  },
-  { flush: 'pre' }
-)
 // Details shown on first render never run an enter hook; track their painted height too.
 onMounted(() => {
   const element = instance?.subTree.el

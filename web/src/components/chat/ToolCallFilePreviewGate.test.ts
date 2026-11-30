@@ -4,18 +4,16 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { nextTick, type Component } from 'vue'
 import type { ToolCallState } from '@/features/chat/types'
 import ToolCallBubble from './ToolCallBubble.vue'
-import ToolCallEditGroupBubble from './ToolCallEditGroupBubble.vue'
-import ToolCallReadGroupBubble from './ToolCallReadGroupBubble.vue'
-import ToolCallWriteGroupBubble from './ToolCallWriteGroupBubble.vue'
+import ToolCallFileGroupBubble, { type FileGroupKind } from './ToolCallFileGroupBubble.vue'
 
 // Requirements: while a file's content is open in place (streamed open, or reopened by
 // the reader), hovering that file does not call up its floating preview. Once the
 // content folds, hovering shows the preview again. Without automatic expansion
 // (history), hovering works as before.
-const groups: [string, Component][] = [
-  ['Read', ToolCallReadGroupBubble],
-  ['Write', ToolCallWriteGroupBubble],
-  ['Edit', ToolCallEditGroupBubble],
+const groups: [string, FileGroupKind][] = [
+  ['Read', 'read'],
+  ['Write', 'write'],
+  ['Edit', 'edit'],
 ]
 
 const file = (name: string, id: string): ToolCallState => ({
@@ -47,9 +45,10 @@ async function hover(wrapper: VueWrapper, index = 0) {
   await nextTick()
 }
 
-describe.each(groups)('%s group', (name, group) => {
+describe.each(groups)('%s group', (name, kind) => {
   it('shows no preview for a file streaming open, and shows it once the file folds', async () => {
-    const wrapper = mountWith(group, {
+    const wrapper = mountWith(ToolCallFileGroupBubble, {
+      kind,
       toolCalls: [file(name, 'f1')],
       autoDetails: 'expanded',
       autoExpandedToolIds: new Set(['f1']),
@@ -65,7 +64,8 @@ describe.each(groups)('%s group', (name, group) => {
   })
 
   it('gates each file by its own pane', async () => {
-    const wrapper = mountWith(group, {
+    const wrapper = mountWith(ToolCallFileGroupBubble, {
+      kind,
       toolCalls: [file(name, 'f1'), file(name, 'f2')],
       autoDetails: 'expanded',
       autoExpandedToolIds: new Set(['f2']),
@@ -78,7 +78,11 @@ describe.each(groups)('%s group', (name, group) => {
   })
 
   it('shows no preview while the reader has the folded group reopened', async () => {
-    const wrapper = mountWith(group, { toolCalls: [file(name, 'f1')], autoDetails: 'collapsed' })
+    const wrapper = mountWith(ToolCallFileGroupBubble, {
+      kind,
+      toolCalls: [file(name, 'f1')],
+      autoDetails: 'collapsed',
+    })
     await wrapper.get('[aria-expanded]').trigger('click')
     expect(paneOpen(wrapper)).toBe(true)
     await hover(wrapper)
@@ -86,7 +90,7 @@ describe.each(groups)('%s group', (name, group) => {
   })
 
   it('shows the preview on hover in history, without automatic expansion', async () => {
-    const wrapper = mountWith(group, { toolCalls: [file(name, 'f1')] })
+    const wrapper = mountWith(ToolCallFileGroupBubble, { kind, toolCalls: [file(name, 'f1')] })
     await hover(wrapper)
     expect(popover()).not.toBeNull()
   })

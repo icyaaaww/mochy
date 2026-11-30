@@ -1,11 +1,21 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { FriendlyStdinView } from './toolCallFriendly'
+import ToolInnerFold from './toolFold/ToolInnerFold.vue'
+import { useInnerFold } from './useToolAutoDisclosure'
 
-defineProps<{
+const props = defineProps<{
   stdin: FriendlyStdinView
   isRunning?: boolean
   flushMode?: 'bubble' | 'term'
 }>()
+
+const inputOpen = useInnerFold('stdin:input')
+// Same threshold as file details and command output: >3 lines (escapeStdin maps newlines to ⏎) or >300 chars.
+const inputCollapsible = computed(
+  () => props.stdin.input.split(/\r?\n|⏎/).length > 3 || props.stdin.input.length > 300
+)
+const INPUT_FOLDED_HEIGHT = 'calc(2.75 * 1.21875rem)'
 </script>
 
 <template>
@@ -16,11 +26,21 @@ defineProps<{
         flushMode === 'bubble' ? '-mx-4 px-4' : flushMode === 'term' ? '-mx-3 px-3' : 'px-2.5',
       ]"
     >
-      <div v-if="stdin.hasInput" class="flex min-w-0 items-start gap-1.5">
-        <span class="shrink-0 text-primary" aria-hidden="true">›</span>
-        <span class="sr-only">输入</span>
-        <span class="min-w-0 flex-1 whitespace-pre-wrap" v-text="stdin.input" />
-      </div>
+      <ToolInnerFold
+        v-if="stdin.hasInput"
+        v-model:open="inputOpen"
+        :collapsible="inputCollapsible"
+        :folded-height="INPUT_FOLDED_HEIGHT"
+      >
+        <div class="flex min-w-0 items-start gap-1.5">
+          <span class="shrink-0 text-primary" aria-hidden="true">›</span>
+          <span class="sr-only">输入</span>
+          <span
+            class="min-w-0 flex-1 whitespace-pre-wrap pr-[var(--fold-reserve,0px)]"
+            v-text="stdin.input"
+          />
+        </div>
+      </ToolInnerFold>
       <div
         v-if="stdin.hasInput && (stdin.output || stdin.exited)"
         aria-hidden="true"

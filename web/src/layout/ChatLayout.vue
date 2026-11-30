@@ -18,21 +18,16 @@ import { useMediaQuery } from '@/shared/composables/useMediaQuery'
 import { useDestinationNav, type SettingsSection } from '@/shared/composables/useDestinationNav'
 import { useConversationRoute } from '@/features/chat/composables/useConversationRoute'
 import { useNativeTraversal } from '@/shared/composables/useNativeTraversal'
-import { useHistoryLayer } from '@/shared/composables/useHistoryLayer'
 import {
   useModelCatalogStore,
   useOfficialChannelStore,
   useProviderStore,
 } from '@/features/provider'
-import {
-  useFilePreviewResize,
-  useFilePreviewStore,
-  useWorkspaceReveal,
-} from '@/features/file-preview'
-import { useContainerTerminalStore } from '@/features/container-terminal'
+import { useFilePreviewResize } from '@/features/file-preview'
 import { springValue } from '@/shared/motion/springValue'
 import { MOTION } from '@/shared/motion/tokens'
 import { useSidebarCapabilities, type SidebarView } from './useSidebarCapabilities'
+import { useWorkspaceSlot } from './useWorkspaceSlot'
 
 // Neither the list nor a conversation renders these on its first screen, so they stay
 // out of the boot chunk (they are precached all the same, see vite.config.ts). Each
@@ -45,6 +40,7 @@ const lazyPanes = {
   containerInspectorSidebar: () => import('@/components/chat/ContainerInspectorSidebar.vue'),
   filePreviewPane: () => import('@/components/file-preview/FilePreviewPane.vue'),
   containerTerminalPane: () => import('@/components/container-terminal/ContainerTerminalPane.vue'),
+  toolSourcePane: () => import('@/components/tool-source/ToolSourcePane.vue'),
 }
 const SettingsView = defineAsyncComponent(lazyPanes.settingsView)
 const SettingsList = defineAsyncComponent(lazyPanes.settingsList)
@@ -52,6 +48,7 @@ const CloudSpaceSidebar = defineAsyncComponent(lazyPanes.cloudSpaceSidebar)
 const ContainerInspectorSidebar = defineAsyncComponent(lazyPanes.containerInspectorSidebar)
 const FilePreviewPane = defineAsyncComponent(lazyPanes.filePreviewPane)
 const ContainerTerminalPane = defineAsyncComponent(lazyPanes.containerTerminalPane)
+const ToolSourcePane = defineAsyncComponent(lazyPanes.toolSourcePane)
 onMounted(() =>
   whenIdle(() => {
     for (const load of Object.values(lazyPanes)) {
@@ -67,36 +64,6 @@ const catalogStore = useModelCatalogStore()
 const providerStore = useProviderStore()
 const officialChannelStore = useOfficialChannelStore()
 const storeInitError = ref(false)
-const filePreviewStore = useFilePreviewStore()
-const { currentFile: previewFile } = storeToRefs(filePreviewStore)
-const terminalStore = useContainerTerminalStore()
-const { hasTabs: hasTerminalTabs, activationToken: terminalActivationToken } =
-  storeToRefs(terminalStore)
-const activeWorkspace = ref<'file' | 'terminal' | null>(null)
-const workspaceOpen = computed(
-  () =>
-    (activeWorkspace.value === 'file' && !!previewFile.value) ||
-    (activeWorkspace.value === 'terminal' && hasTerminalTabs.value)
-)
-
-watch(
-  previewFile,
-  (file) => {
-    if (file) activeWorkspace.value = 'file'
-    else if (activeWorkspace.value === 'file') {
-      activeWorkspace.value = hasTerminalTabs.value ? 'terminal' : null
-    }
-  },
-  { immediate: true }
-)
-watch(terminalActivationToken, () => {
-  if (hasTerminalTabs.value) activeWorkspace.value = 'terminal'
-})
-watch(hasTerminalTabs, (hasTabs) => {
-  if (!hasTabs && activeWorkspace.value === 'terminal') {
-    activeWorkspace.value = previewFile.value ? 'file' : null
-  }
-})
 
 onMounted(async () => {
   try {
@@ -334,6 +301,23 @@ const listEnterDelayBase = computed(() => (isMobile.value ? LIST_SLIDE_MS : 80))
 const displayedConversationId = ref<string | null>(null)
 const displayedDraftKey = ref<string | null>(null)
 const displayedKey = computed(() => displayedConversationId.value ?? displayedDraftKey.value)
+const {
+  activeWorkspace,
+  workspaceOpen,
+  previewClosing,
+  previewFile,
+  hasTerminalTabs,
+  toolSourceRequest,
+  closeFile: handleClosePreview,
+  closeTerminal: handleCloseTerminalPane,
+  closeToolSource: handleCloseToolSource,
+  setRoot: setWorkspaceRoot,
+} = useWorkspaceSlot({
+  isMobile,
+  isDesktop: isPreviewDesktop,
+  conversationId: displayedConversationId,
+  draftKey: displayedDraftKey,
+})
 // Keep expensive first-message/configuration rendering out of the entry slide.
 // Mounting an empty card alone does not warm Markdown/tool views for that chat.
 const initialContentPending = ref(false)
@@ -468,6 +452,20 @@ const displayedMessages = computed(() => {
 // pinning to whichever conversation first triggered a stream.
 const displayedIsRunning = computed(() => isConversationRunning(displayedKey.value))
 const displayedIsStreaming = computed(() => isConversationStreaming(displayedKey.value))
+// Track the branch the open ToolSourcePane was opened from so switching to an idle
+// sibling branch does not flip its still-running call to "已中止".
+const toolSourceKey = ref<string | null>(null)
+watch(
+  toolSourceRequest,
+  (request) => {
+    toolSourceKey.value = request ? displayedKey.value : null
+  },
+  { flush: 'sync', immediate: true }
+)
+const toolSourceRunActive = computed(() =>
+  isConversationRunning(toolSourceKey.value ?? displayedKey.value)
+)
+const mobileWorkspaceOverlay = computed(() => isMobile.value && workspaceOpen.value)
 
 // Continuous sidebar resizing (desktop only). The seam grip drives the width state
 // machine; dragging below the legible minimum flips showChatSidebar to icon-only.
@@ -508,81 +506,6 @@ const {
   shrink: shrinkPreview,
 } = useFilePreviewResize()
 
-// Closing the desktop workspace keeps its pane (and what it shows) until the pane has
-// slid out; `finishPreviewClose` then lets it go. Preview and terminal share it.
-const previewClosing = ref(false)
-// What the closing pane shows: the file, or the terminal tab being closed.
-let closing: { close: () => void; terminal?: string } | null = null
-const cancelPreviewClose = () => {
-  previewClosing.value = false
-  closing = null
-}
-// Let go of the content first: with it gone the workspace stays shut when the flag drops.
-const finishPreviewClose = () => {
-  if (!previewClosing.value) return
-  closing?.close()
-  cancelPreviewClose()
-}
-const holdWorkspaceUntilHidden = (next: NonNullable<typeof closing>) => {
-  if (!isPreviewDesktop.value) {
-    next.close()
-    return
-  }
-  closing = next
-  previewClosing.value = true
-}
-const workspaceReveal = useWorkspaceReveal(finishPreviewClose)
-watch(
-  () => workspaceOpen.value && isPreviewDesktop.value && !previewClosing.value,
-  (shown) =>
-    workspaceReveal.reveal(
-      shown,
-      !isPreviewDesktop.value || window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ),
-  { flush: 'sync', immediate: true }
-)
-
-const handleClosePreview = () => {
-  if (!previewFile.value || previewClosing.value) return
-  if (hasTerminalTabs.value) {
-    filePreviewStore.close()
-    activeWorkspace.value = 'terminal'
-    return
-  }
-  holdWorkspaceUntilHidden({ close: () => filePreviewStore.close() })
-}
-
-// The terminal pane asks to close with its last tab still open, so the shell shows
-// while it slides out.
-const handleCloseTerminalPane = () => {
-  const terminal = terminalStore.activeContainerId
-  if (previewClosing.value || !terminal) return
-  const close = () => terminalStore.close(terminal)
-  if (previewFile.value) close()
-  else holdWorkspaceUntilHidden({ close, terminal })
-}
-
-// On mobile the workspace covers the whole screen, so back does what its close
-// button does: the preview closes, the terminal closes its shown tab.
-useHistoryLayer(
-  'workspace',
-  computed(() => isMobile.value && workspaceOpen.value),
-  () => (activeWorkspace.value === 'file' ? handleClosePreview() : handleCloseTerminalPane())
-)
-
-// Opening something while the pane slides out turns it back in, showing the new
-// content: what was closing goes now, unless it is what was opened again.
-watch(previewFile, (file, previous) => {
-  if (!previewClosing.value || !file || file === previous) return
-  if (closing?.terminal) finishPreviewClose()
-  else cancelPreviewClose()
-})
-watch(terminalActivationToken, () => {
-  if (!previewClosing.value) return
-  if (closing?.terminal === terminalStore.activeContainerId) cancelPreviewClose()
-  else finishPreviewClose()
-})
-
 // The chat yields to the pane by its width and the seam, as far as the pane is in.
 const previewTrackStyle = computed(() => {
   if (!workspaceOpen.value || !isPreviewDesktop.value) return undefined
@@ -600,7 +523,7 @@ const bindRoot = (el: unknown) => {
   const element = (el as HTMLElement) ?? null
   setContainer(element)
   setPreviewRoot(element)
-  workspaceReveal.setRoot(element)
+  setWorkspaceRoot(element)
 }
 
 // Crossing the mobile/desktop breakpoint is a layout-mode switch. Two properties
@@ -758,14 +681,11 @@ onUnmounted(() => {
   clearSettingsExit()
   if (farewellFallback !== undefined) clearTimeout(farewellFallback)
   sidebarEl.value?.removeEventListener('transitionend', onFarewellTransitionEnd)
-  filePreviewStore.close()
-  terminalStore.closeAll()
 })
 
 watch(
   isMobile,
   (mobile) => {
-    if (previewClosing.value) finishPreviewClose()
     if (!mobile) {
       // → desktop: slide IN. Frame 1 parked off-screen (transition suppressed so the
       // jump to -width doesn't animate), then release → margin transitions to 0.
@@ -835,7 +755,8 @@ watch(
       <div
         ref="sidebarEl"
         tabindex="-1"
-        :inert="(mobileConversationStack && contentActive) || undefined"
+        :inert="(mobileConversationStack && contentActive) || mobileWorkspaceOverlay || undefined"
+        :aria-hidden="mobileWorkspaceOverlay || undefined"
         class="w-full shrink-0 h-full relative sidebar-container z-30 flex md:flex-row md:gap-[var(--shell-seam)] md:py-[var(--shell-edge)] md:pl-[var(--shell-edge)] md:pr-0"
         :class="[
           // Farewell: the sidebar stays IN the flex row and slides out via margin (see
@@ -940,7 +861,8 @@ watch(
       <!-- Content Area: chat or settings destination -->
       <div
         ref="conversationSheet"
-        :inert="(!contentActive && !mobileListRevealed) || undefined"
+        :inert="(!contentActive && !mobileListRevealed) || mobileWorkspaceOverlay || undefined"
+        :aria-hidden="mobileWorkspaceOverlay || undefined"
         class="conversation-sheet w-full shrink-0 md:flex-1 md:min-w-0 min-h-0 flex flex-col h-full relative"
         :class="[
           // Outer inset: animated via inline padding below for an active chat so the
@@ -1095,6 +1017,15 @@ watch(
       v-if="previewFile && activeWorkspace === 'file'"
       :closing="previewClosing"
       @close="handleClosePreview"
+    />
+    <ToolSourcePane
+      v-if="toolSourceRequest"
+      v-show="activeWorkspace === 'tool'"
+      :messages="displayedMessages"
+      :mobile="isMobile"
+      :closing="previewClosing"
+      :run-active="toolSourceRunActive"
+      @close="handleCloseToolSource"
     />
     <ContainerTerminalPane
       v-if="hasTerminalTabs"

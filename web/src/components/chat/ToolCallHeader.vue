@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { MOTION } from '@/shared/motion/tokens'
-import { ChevronRight, Code2 } from '@/shared/icons'
+import { ChevronRight } from '@/shared/icons'
 import type { ToolCallIndicatorStatus } from '@/features/chat/utils/toolCallDisplayStatus'
 import BackgroundLayersIcon from './BackgroundLayersIcon.vue'
 
 const props = withDefaults(
   defineProps<{
     status: ToolCallIndicatorStatus
-    raw: boolean
-    canToggleRaw?: boolean
     canToggleDetails?: boolean
     expanded?: boolean
     detailsId?: string
@@ -18,9 +16,9 @@ const props = withDefaults(
     aborted?: boolean
     unexecutedLabel?: string
   }>(),
-  { canToggleRaw: true, background: false, aborted: false }
+  { background: false, aborted: false }
 )
-const emit = defineEmits<{ toggleRaw: []; toggleDetails: [] }>()
+const emit = defineEmits<{ toggleDetails: [] }>()
 // A failure already explains itself.
 const showAborted = computed(
   () => !!props.unexecutedLabel || (props.aborted && props.status !== 'error')
@@ -92,35 +90,21 @@ watch(
     <div class="tool-header-actions">
       <span v-if="showAborted" class="tool-header-time">{{ statusLabel }}</span>
       <button
-        v-if="canToggleRaw !== false"
+        v-if="canToggleDetails"
         type="button"
-        class="tool-header-action"
+        class="tool-header-action tool-disclosure"
         data-share-ui="true"
-        :aria-label="raw ? '查看易读视图' : '查看原始数据'"
-        :title="raw ? '查看易读视图' : '查看原始数据'"
-        :aria-pressed="raw"
-        @click="emit('toggleRaw')"
+        :aria-label="expanded ? '收起工具详情' : '展开工具详情'"
+        :title="expanded ? '收起工具详情' : '展开工具详情'"
+        :aria-expanded="!!expanded"
+        :aria-controls="detailsId"
+        @click="emit('toggleDetails')"
       >
-        <Code2 class="h-3 w-3" />
+        <ChevronRight
+          class="h-3 w-3 transition-transform duration-(--motion-layout-duration) ease-layout"
+          :class="expanded && 'rotate-90'"
+        />
       </button>
-      <!-- Reserve the slot while viewing raw data, without adding a raw collapse. -->
-      <span v-if="canToggleDetails" class="tool-disclosure-slot" data-share-ui="true">
-        <button
-          v-if="!raw"
-          type="button"
-          class="tool-header-action tool-disclosure"
-          :aria-label="expanded ? '收起工具详情' : '展开工具详情'"
-          :title="expanded ? '收起工具详情' : '展开工具详情'"
-          :aria-expanded="!!expanded"
-          :aria-controls="detailsId"
-          @click="emit('toggleDetails')"
-        >
-          <ChevronRight
-            class="h-3 w-3 transition-transform duration-(--motion-layout-duration) ease-layout"
-            :class="expanded && 'rotate-90'"
-          />
-        </button>
-      </span>
     </div>
   </div>
 </template>

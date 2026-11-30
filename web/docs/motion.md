@@ -111,6 +111,7 @@
 - **运行中的工具灯呼吸**：`tool-tick-glow`，1.8s，灯核不动，只有柔光层透明度 0.25↔1（`tool-call.css`）；减少动效时柔光固定 0.6。调用结束时，柔光停在当时那一帧，再缓缓熄灭；刻度自己的透明度变化（比如转成已中止）也缓过去（`ToolCallHeader.vue`）。
 - **+N/−N 翻牌**：每段 `FLIP_DURATION_MS = 300`，翻完停一下再翻下一段，不改成连续滚动。这是机械计分板的拟物意图（`ToolCallFlipCount.vue`）。
 - **消息菜单**：从光标或箭头尖以 `scale 0.6 → 1` 的 pop 长出，透明度走 fade；关闭是立即的，和原生菜单一样（`MessageMenu.vue`）。
+- **工具内层折叠**：长文件面板、搜索结果、Grep、stdin 输入、无摘要 SendMessage 正文通过 `ToolInnerFold.vue` + `useHeightFold.ts` 走 layout 弹簧（Edit 成对折叠同样经 `useHeightFold.ts` 多目标模式同步走一条 `springDriver`），收起时只对被裁切的那半行渐隐，且额外列表行直到弹簧落定才卸载，避免中途跳变。
 - **按压下沉**：只有长按才下沉，轻点和从气泡上起手的滚动都不动它。按住满 `LONG_PRESS_MS = 400` 的那一刻，气泡走 stream 弹簧（最硬的一档，下一帧就看得到）沉下去，菜单同时弹出；手指不离开就一直沉着，抬起或被浏览器接管去滚动时回弹。以手指点为原点缩放，长边最多 8px、不超过 4%（`SINK_DEPTH`、`SINK_SCALE_MIN`，在 `sink.ts`）。回弹走 layout 弹簧，不用 pop，回到原位、不过冲。电脑上右键或 ⋮ 打开菜单时保持下沉，直到菜单关闭（`MessageMenu.vue`）。为什么：按下就开始沉的话，每次轻点、每次滚动起手气泡都会抖一下，误触明显。
 - **会话行左滑**：开合按"位置 + 速度 × 99ms"投射判定，即 iOS 的 0.99/ms 减速（`PROJECTION_MS`，`SwipeConversationRow.vue`）。
 - **AgentSymbol**：关键帧只在 `src/components/chat/agentSymbolMotion.ts` 里改，外部预览页只作设计参考。只动 transform，减少动效时保持静态。换眼一律藏在眨眼里。状态切换顺序是：缓回 `MOTION_SETTLE_MS = 260` → 旧图标拧进螺母 `SWAP_OUT_MS = 140` → 新图标描出 `SWAP_IN_MS = 220`。

@@ -238,7 +238,7 @@ for (const merge of [false, true])
           }
           expect(details(wrapper, 'a').text()).toContain('latest output')
 
-          // A reader-opened input and folded output survive the automatic outer fold.
+          // A reader-opened inner fold collapses again when the outer details next reopen.
           await wrapper.get('[aria-label="展开完整命令"]').trigger('click')
           call.status = 'done'
           await wrapper.setProps({ isStreaming: false })
@@ -246,7 +246,9 @@ for (const merge of [false, true])
           expect(visible(details(wrapper, 'a'))).toBe(false)
           await wrapper.get('.tool-disclosure').trigger('click')
           expect(visible(details(wrapper, 'a'))).toBe(true)
-          expect(wrapper.get('[aria-label="收起命令"]').attributes('aria-expanded')).toBe('true')
+          expect(wrapper.get('[aria-label="展开完整命令"]').attributes('aria-expanded')).toBe(
+            'false'
+          )
           expect(wrapper.get('[aria-label="展开完整输出"]').attributes('aria-expanded')).toBe(
             'false'
           )

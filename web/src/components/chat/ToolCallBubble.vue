@@ -2,6 +2,7 @@
 import {
   toolCallDisplayStatus,
   toolCallIndicatorStatus,
+  type ToolCallIndicatorStatus,
 } from '@/features/chat/utils/toolCallDisplayStatus'
 import { computed, ref, shallowRef, watch, useId } from 'vue'
 import { useRouter } from 'vue-router'
@@ -78,8 +79,12 @@ import ToolCallAgentView from './ToolCallAgentView.vue'
 import ToolCallRawView from './ToolCallRawView.vue'
 import ToolCallFileDetails from './ToolCallFileDetails.vue'
 import ToolCallSessionDetails from './sessionTools/ToolCallSessionDetails.vue'
-import { useToolAutoDisclosure, type ToolAutoDetails } from './useToolAutoDisclosure'
-import { provideRetainedScope, useRetainedRef } from './retainedState'
+import {
+  provideToolInnerFoldExpand,
+  useToolAutoDisclosure,
+  type ToolAutoDetails,
+} from './useToolAutoDisclosure'
+import { provideRetainedScope } from './retainedState'
 import ToolOutputNotice from './ToolOutputNotice.vue'
 import BackgroundToolStatus from './BackgroundToolStatus.vue'
 import {
@@ -89,6 +94,7 @@ import {
 } from '@/features/chat/composables/backgroundTasks'
 import { buildFriendlyToolView, cloudSyncPercent, getToolCallFailure } from './toolCallFriendly'
 import { useToolAborted, useUnexecutedLabel } from './useToolAborted'
+import ToolCallFailureBar from './toolFailure/ToolCallFailureBar.vue'
 
 const props = defineProps<{
   toolCall: ToolCallState
@@ -102,44 +108,24 @@ const props = defineProps<{
 }>()
 
 provideRetainedScope(`tc:${props.toolCall.id}`)
+provideToolInnerFoldExpand(() => !!props.expandDetails)
 const { toolCallCompact } = storeToRefs(usePreferenceStore())
 
 const displayStatus = computed(() => toolCallDisplayStatus(props.toolCall))
 const aborted = useToolAborted(() => [props.toolCall])
 const unexecutedLabel = useUnexecutedLabel(() => [props.toolCall])
-const indicatorStatus = computed(() => toolCallIndicatorStatus(props.toolCall))
-const statusDotClass = computed(() => {
-  switch (indicatorStatus.value) {
-    case 'running':
-      return 'bg-lamp-run tool-status-running'
-    case 'waiting':
-      return 'bg-primary'
-    case 'done':
-      return 'bg-lamp-ok'
-    case 'error':
-      return 'bg-lamp-err'
-    default:
-      return ''
-  }
-})
 
 const parsedArgs = computed(() => parseToolCallPayload(props.toolCall, 'args'))
 const parsedResult = computed(() => parseToolCallPayload(props.toolCall, 'result'))
 const taskId = computed(() => backgroundTaskId(props.toolCall))
 // A backgrounded call keeps its own view; its state is the task's, not the receipt's.
 const backgroundTask = useBackgroundTask(() => taskId.value)
-const headerStatus = computed(() => {
-  if (!taskId.value) return indicatorStatus.value
-  if (backgroundTask.running.value) return 'running'
-  return backgroundTask.task.value?.status === 'completed' ? 'done' : 'error'
-})
 // A server-written prompt (e.g. mount approval on use_environment) gates the
 // call: the gate opens under the call's own view (useToolGateReveal), and its
 // text comes only from the server event, never from the model's arguments.
 const gatePrompt = computed(() => props.toolCall.meta?.askUser?.prompt)
 // One prompt protocol (presence, countdown, answer) per call, owned here so it
-// starts when the prompt arrives and survives its view being swapped (handoff,
-// raw toggle). The views only render it.
+// starts when the prompt arrives and survives a handoff. The views only render it.
 const askUserCard = useAskUserCard({
   toolCallId: computed(() => props.toolCall.id),
   askUser: computed(() => props.toolCall.meta?.askUser),
@@ -270,15 +256,26 @@ const agentView = computed(() => (friendlyView.value?.kind === 'agent' ? friendl
 const sessionView = computed(() =>
   friendlyView.value?.kind === 'session' ? friendlyView.value : null
 )
-const showRawDetails = useRetainedRef('raw', () => false)
 // A background failure belongs to this task; its original result is only a receipt.
-// Keep that error visible beside the raw receipt as well.
 const backgroundError = computed(() => backgroundTask.task.value?.failure_reason || '')
 const failureText = computed(
-  () =>
-    backgroundError.value ||
-    getToolCallFailure(props.toolCall, friendlyView.value ? parsedResult.value : undefined)
+  () => backgroundError.value || getToolCallFailure(props.toolCall, parsedResult.value)
 )
+const headerStatus = computed<ToolCallIndicatorStatus>(() => {
+  if (taskId.value) {
+    if (backgroundTask.running.value) return 'running'
+    return backgroundTask.task.value?.status === 'completed' ? 'done' : 'error'
+  }
+  return toolCallIndicatorStatus(props.toolCall, failureText.value)
+})
+const toolOutputBadge = computed(() => {
+  const output = props.toolCall.meta?.toolOutput
+  if (!output) return null
+  if (output.path && output.environment_id && !output.error) {
+    return { label: '已转存', warn: false }
+  }
+  return { label: '转存失败', warn: true }
+})
 const detailsId = useId()
 // A backgrounded search has only its query, already in the header, unless it limits domains.
 const webSearchHasDetails = computed(() => {
@@ -286,9 +283,10 @@ const webSearchHasDetails = computed(() => {
   if (!search) return false
   return !taskId.value || search.allowedDomains.length + search.blockedDomains.length > 0
 })
-const hasDetails = computed(
+const hasBodyDetails = computed(
   () =>
     !!(
+      props.toolCall.meta?.toolOutput ||
       (props.autoDetails !== undefined && (readView.value || writeView.value || editView.value)) ||
       sessionView.value?.rows.length ||
       todoView.value ||
@@ -308,6 +306,7 @@ const hasDetails = computed(
       agentView.value
     )
 )
+const hasDetails = computed(() => !!(failureText.value || hasBodyDetails.value))
 const canToggleDetails = computed(
   () =>
     hasDetails.value &&
@@ -318,24 +317,25 @@ const canToggleDetails = computed(
 const detailsVisible = computed(
   () => props.expandDetails || autoDetailsVisible.value || askUserPending.value
 )
-// The file's own pane is open: its hover preview would only repeat it.
-const fileDetailsOpen = computed(
-  () => detailsVisible.value && !showRawDetails.value && autoDetailsManaged.value
+// Without a mounted details transition, collapsing finishes immediately so liveContent clears.
+watch(
+  [detailsVisible, hasBodyDetails],
+  ([visible, hasBody]) => {
+    if (!visible && !hasBody) afterDetailsLeave()
+  },
+  { immediate: true, flush: 'sync' }
 )
+// The file's content is open in place (tap to expand if folded): no hover preview.
+const fileDetailsOpen = computed(() => detailsVisible.value && autoDetailsManaged.value)
 const isSingleLine = computed(
-  () => !showRawDetails.value && (!hasDetails.value || !detailsVisible.value) && !failureText.value
+  () => (!hasDetails.value || !detailsVisible.value) && !failureText.value
 )
 useBubbleResizeMotion(toolRoot, [
   () => showGate.value,
   // The gate collapses to one line once answered.
   () => showGate.value && askUserCard.pending.value,
-  () => (!autoDetailsManaged.value ? showRawDetails.value : undefined),
   () => (!autoDetailsManaged.value ? detailsVisible.value : undefined),
 ])
-const toggleRaw = () => {
-  showRawDetails.value = !showRawDetails.value
-  if (showRawDetails.value && props.autoDetails !== undefined) detailsExpanded.value = true
-}
 const toggleDetails = () => {
   if (canToggleDetails.value) toggleAutoDetails()
 }
@@ -343,7 +343,6 @@ watch(
   () => props.toolCall.id,
   () => {
     detailsExpanded.value = false
-    showRawDetails.value = false
   }
 )
 // Leave the answered card open so the settled choices stay in view.
@@ -515,11 +514,9 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
           :background="!!taskId"
           :aborted="aborted"
           :unexecuted-label="unexecutedLabel"
-          :raw="showRawDetails"
           :can-toggle-details="canToggleDetails"
           :expanded="detailsVisible"
           :details-id="detailsId"
-          @toggle-raw="toggleRaw"
           @toggle-details="toggleDetails"
         >
           <ListChecks
@@ -658,130 +655,116 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             v-if="editView"
             :edit="editView"
             :is-running="displayStatus === 'running'"
+            :args-streaming="toolCall.status === 'running' && !toolCall.awaitingResult"
             variant="inline"
             :preview-disabled="fileDetailsOpen"
           />
+          <span
+            v-if="toolOutputBadge && !detailsVisible"
+            class="shrink-0 rounded-sm px-1.5 py-0.5 text-meta font-medium leading-none"
+            :class="toolOutputBadge.warn ? 'bg-warn-soft text-warn-ink' : 'bg-fill-1 text-ink-3'"
+          >
+            {{ toolOutputBadge.label }}
+          </span>
         </ToolCallHeader>
         <ToolCallImages
           v-if="readView && toolCall.images?.length"
           :images="toolCall.images"
           :label="readView.filePath"
         />
+        <ToolCallFailureBar
+          v-if="failureText"
+          :id="hasBodyDetails ? undefined : detailsId"
+          :text="failureText"
+          :expanded="detailsVisible"
+          :class="detailsVisible ? 'mt-2' : 'mt-1.5'"
+        />
         <ToolCallDetailsTransition
+          v-if="hasBodyDetails"
           :flow="autoDetailsManaged"
-          :content-key="showRawDetails"
           @after-leave="afterDetailsLeave"
         >
-          <div
-            v-show="detailsVisible || (autoDetails === undefined && showRawDetails)"
-            :id="detailsId"
-            :class="['tool-details', showRawDetails && 'tool-raw-content']"
-          >
-            <template v-if="!showRawDetails">
-              <ToolCallFileDetails
-                v-if="autoDetailsManaged && (readView || writeView || editView)"
-                :view="(readView || writeView || editView)!"
-                :args="parsedArgs"
-              />
-              <ToolCallSessionDetails v-else-if="sessionView" :view="sessionView" />
-              <ToolCallTodoView
-                v-else-if="todoView"
-                :todos="todoView.todos"
-                :is-streaming="toolCall.status === 'running'"
-              />
-              <ToolCallCommandView
-                v-else-if="commandView"
-                :command="commandView"
-                :is-running="displayStatus === 'running'"
-                :flush-mode="framed ? 'term' : 'bubble'"
-              />
-              <ToolCallStdinView
-                v-else-if="stdinView"
-                :stdin="stdinView"
-                :is-running="displayStatus === 'running'"
-                :flush-mode="framed ? 'term' : 'bubble'"
-              />
-              <ToolCallGrepView
-                v-else-if="grepView"
-                :grep="grepView"
-                :is-running="displayStatus === 'running'"
-                :animate-initial-file-list="animateInitialFileList"
-              />
-              <ToolCallGlobView
-                v-else-if="globView"
-                :glob="globView"
-                :is-running="displayStatus === 'running'"
-                :animate-initial-file-list="animateInitialFileList"
-              />
-              <ToolCallListView
-                v-else-if="listView"
-                :list="listView"
-                :is-running="displayStatus === 'running'"
-                :animate-initial-file-list="animateInitialFileList"
-              />
-              <ToolCallWebFetchView
-                v-else-if="webFetchView"
-                :web-fetch="webFetchView"
-                :is-running="displayStatus === 'running'"
-              />
-              <ToolCallWebSearchView
-                v-else-if="webSearchView && webSearchHasDetails"
-                :web-search="webSearchView"
-                :is-running="displayStatus === 'running'"
-                :animate-initial-file-list="animateInitialFileList"
-              />
-              <ToolCallCloudSyncView
-                v-else-if="cloudSyncView"
-                :sync="cloudSyncView"
-                :is-running="displayStatus === 'running'"
-              />
-              <ToolCallEnvironmentView
-                v-else-if="environmentView?.info"
-                :info="environmentView.info"
-              />
-              <ToolCallEnvironmentListView
-                v-else-if="environmentListView?.hasResult"
-                :list="environmentListView"
-              />
-              <ToolCallSkillView v-else-if="skillView?.hasBundle" :skill="skillView" />
-              <ToolCallCloudObjectView
-                v-else-if="cloudObjectView?.hasResult && cloudObjectView.action !== 'delete'"
-                :object="cloudObjectView"
-              />
-              <ToolCallAskUserView
-                v-else-if="askUserView"
-                :view="askUserView"
-                :card="askUserCard"
-              />
-              <ToolCallAgentView
-                v-else-if="agentView"
-                :agent="agentView"
-                :is-running="displayStatus === 'running'"
-              />
-            </template>
-            <ToolCallRawView
-              v-else
-              :tool-call="toolCall"
-              :framed="false"
-              :tool-call-compact="toolCallCompact"
-              :status-dot-class="statusDotClass"
-              :parsed-args="parsedArgs"
-              :parsed-result="parsedResult"
-              :has-args="hasArgs"
-              :has-result="hasResult"
-              :block-args="blockArgs"
-              :display-inline-args="liveContent ? inlineArgsText : displayInlineArgs"
-              :display-output="liveContent ? formatToolResult(parsedResult) : displayOutput"
-              :args-complete="liveContent || argsComplete"
+          <div v-show="detailsVisible" :id="detailsId" class="tool-details" data-tool-details>
+            <ToolCallFileDetails
+              v-if="autoDetailsManaged && (readView || writeView || editView)"
+              :view="(readView || writeView || editView)!"
+              :args="parsedArgs"
+              :args-streaming="toolCall.status === 'running' && !toolCall.awaitingResult"
             />
+            <ToolCallSessionDetails v-else-if="sessionView" :view="sessionView" />
+            <ToolCallTodoView
+              v-else-if="todoView"
+              :todos="todoView.todos"
+              :is-streaming="toolCall.status === 'running'"
+            />
+            <ToolCallCommandView
+              v-else-if="commandView"
+              :command="commandView"
+              :is-running="displayStatus === 'running'"
+              :flush-mode="framed ? 'term' : 'bubble'"
+            />
+            <ToolCallStdinView
+              v-else-if="stdinView"
+              :stdin="stdinView"
+              :is-running="displayStatus === 'running'"
+              :flush-mode="framed ? 'term' : 'bubble'"
+            />
+            <ToolCallGrepView
+              v-else-if="grepView"
+              :grep="grepView"
+              :is-running="displayStatus === 'running'"
+              :animate-initial-file-list="animateInitialFileList"
+            />
+            <ToolCallGlobView
+              v-else-if="globView"
+              :glob="globView"
+              :is-running="displayStatus === 'running'"
+              :animate-initial-file-list="animateInitialFileList"
+            />
+            <ToolCallListView
+              v-else-if="listView"
+              :list="listView"
+              :is-running="displayStatus === 'running'"
+              :animate-initial-file-list="animateInitialFileList"
+            />
+            <ToolCallWebFetchView
+              v-else-if="webFetchView"
+              :web-fetch="webFetchView"
+              :is-running="displayStatus === 'running'"
+            />
+            <ToolCallWebSearchView
+              v-else-if="webSearchView && webSearchHasDetails"
+              :web-search="webSearchView"
+              :is-running="displayStatus === 'running'"
+              :animate-initial-file-list="animateInitialFileList"
+            />
+            <ToolCallCloudSyncView
+              v-else-if="cloudSyncView"
+              :sync="cloudSyncView"
+              :is-running="displayStatus === 'running'"
+            />
+            <ToolCallEnvironmentView
+              v-else-if="environmentView?.info"
+              :info="environmentView.info"
+            />
+            <ToolCallEnvironmentListView
+              v-else-if="environmentListView?.hasResult"
+              :list="environmentListView"
+            />
+            <ToolCallSkillView v-else-if="skillView?.hasBundle" :skill="skillView" />
+            <ToolCallCloudObjectView
+              v-else-if="cloudObjectView?.hasResult && cloudObjectView.action !== 'delete'"
+              :object="cloudObjectView"
+            />
+            <ToolCallAskUserView v-else-if="askUserView" :view="askUserView" :card="askUserCard" />
+            <ToolCallAgentView
+              v-else-if="agentView"
+              :agent="agentView"
+              :is-running="displayStatus === 'running'"
+            />
+            <ToolOutputNotice v-if="toolCall.meta?.toolOutput" :output="toolCall.meta.toolOutput" />
           </div>
         </ToolCallDetailsTransition>
-        <div
-          v-if="failureText && (!showRawDetails || backgroundError)"
-          class="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs leading-relaxed text-destructive/85"
-        >
-          {{ failureText }}
-        </div>
       </div>
     </template>
 
@@ -792,27 +775,39 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
         :background="!!taskId"
         :aborted="aborted"
         :unexecuted-label="unexecutedLabel"
-        :raw="false"
-        :can-toggle-raw="false"
         :can-toggle-details="detailsMode !== 'expanded' && !expandDetails"
         :expanded="detailsVisible"
         :details-id="detailsId"
         @toggle-details="toggleAutoDetails"
       >
         <Terminal class="h-3 w-3 shrink-0 text-primary" />
-        <span class="truncate text-xs font-medium">{{ toolCall.name }}</span>
+        <span class="min-w-0 flex-1 truncate text-xs font-medium">{{ toolCall.name }}</span>
+        <span
+          v-if="toolOutputBadge && !detailsVisible"
+          class="shrink-0 rounded-sm px-1.5 py-0.5 text-meta font-medium leading-none"
+          :class="toolOutputBadge.warn ? 'bg-warn-soft text-warn-ink' : 'bg-fill-1 text-ink-3'"
+        >
+          {{ toolOutputBadge.label }}
+        </span>
       </ToolCallHeader>
+      <ToolCallFailureBar
+        v-if="autoDetails !== undefined && failureText"
+        :text="failureText"
+        :expanded="detailsVisible"
+        :class="detailsVisible ? 'mt-2' : 'mt-1.5'"
+      />
       <ToolCallDetailsTransition :flow="autoDetailsManaged" @after-leave="afterDetailsLeave">
         <div
           v-show="autoDetails === undefined || detailsVisible"
           :id="detailsId"
           class="tool-details"
+          data-tool-details
         >
           <ToolCallRawView
             :tool-call="toolCall"
             :framed="viewFramed"
             :tool-call-compact="toolCallCompact"
-            :status-dot-class="statusDotClass"
+            :status="headerStatus"
             :parsed-args="parsedArgs"
             :parsed-result="parsedResult"
             :has-args="hasArgs"
@@ -822,13 +817,16 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             :display-output="liveContent ? formatToolResult(parsedResult) : displayOutput"
             :args-complete="liveContent || argsComplete"
           />
+          <ToolCallFailureBar
+            v-if="autoDetails === undefined && failureText"
+            :text="failureText"
+            expanded
+            class="mt-2"
+          />
+          <ToolOutputNotice v-if="toolCall.meta?.toolOutput" :output="toolCall.meta.toolOutput" />
         </div>
       </ToolCallDetailsTransition>
     </template>
-    <!-- Arrives with the result metadata; opens and follows its text like a disclosure. -->
-    <ToolCallDetailsTransition flow>
-      <ToolOutputNotice v-if="toolCall.meta?.toolOutput" :output="toolCall.meta.toolOutput" />
-    </ToolCallDetailsTransition>
     <Transition name="tool-gate">
       <ToolCallGateView v-if="gatePrompt && showGate" :prompt="gatePrompt" :card="askUserCard" />
     </Transition>

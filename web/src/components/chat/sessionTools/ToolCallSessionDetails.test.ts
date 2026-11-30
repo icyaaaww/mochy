@@ -89,4 +89,16 @@ describe('session tool details', () => {
       w.unmount()
     }
   })
+  it('folds a long summary-less SendMessage body and expands it on click', async () => {
+    const longBody = ['line 1', 'line 2', 'line 3', 'line 4', 'line 5'].join('\n')
+    const w = show('SendMessage', { to: 'target', message: longBody })
+    try {
+      const toggle = w.get('[aria-label="展开全部内容"]')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      await toggle.trigger('click')
+      expect(w.get('[aria-label="收起内容"]').attributes('aria-expanded')).toBe('true')
+    } finally {
+      w.unmount()
+    }
+  })
 })

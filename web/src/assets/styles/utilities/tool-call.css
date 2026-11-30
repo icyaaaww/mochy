@@ -205,21 +205,9 @@
   cursor: pointer;
   padding: 0;
 }
-.tool-header-action:hover,
-.tool-header-action[aria-pressed='true'] {
+.tool-header-action:hover {
   background: var(--fill-2);
   color: var(--ink);
-}
-.tool-disclosure-slot {
-  display: block;
-  width: 24px;
-  height: 24px;
-  flex: none;
-}
-.tool-raw-content {
-  padding-top: 8px;
-  margin-top: 6px;
-  border-top: 1px solid var(--line);
 }
 /* Code and terminal output inside an open tool (a command and its output, stdin, file lines,
  * a diff, the raw input and output) sinks into this one well, --surface-code: a shade below

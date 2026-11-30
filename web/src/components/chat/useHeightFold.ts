@@ -1,79 +1,136 @@
 import { nextTick, onUnmounted, ref, type Ref } from 'vue'
-import { springDriver, type SpringDriver } from '@/shared/motion/springAnimate'
+import { springDriver, type Lengths, type SpringDriver } from '@/shared/motion/springAnimate'
 import { layoutSize } from '@/shared/motion/sharedSpring'
 import { layoutSpring } from '@/shared/motion/tokens'
 
+type FoldTarget = Ref<HTMLElement | undefined> | (() => HTMLElement[])
+
 /**
- * A block that folds to a shorter height and back (a long command, its output, an
- * Agent's result), moving its height on the layout spring. A toggle mid-flight bends
- * the motion from the frame on screen, keeping its speed. `openness` runs from 0
- * (folded) to 1 (open) while it moves, for a fade that follows the height; at rest
- * it is undefined and the block's own classes say how it looks.
+ * One or more blocks that fold to a shorter height and back (a long command, its
+ * output, an Agent's result, or a paired Edit diff), moving their heights in lock-step
+ * on a single layout spring. A toggle mid-flight bends every target from the frame on
+ * screen, keeping its speed. `openness` runs from 0 (folded) to 1 (open) while moving,
+ * for a fade that follows the height; at rest it is undefined and the blocks' own
+ * classes say how they look.
  *
- * While it moves the block carries `data-tool-fold`, so the open tool pane around it
+ * While moving each target carries `data-tool-fold`, so the open tool pane around it
  * leaves its height to layout instead of following it on a second spring.
  */
-export function useHeightFold(target: Ref<HTMLElement | undefined>) {
+export function useHeightFold(target: FoldTarget) {
   const moving = ref(false)
   const openness = ref<number>()
-  const media = window.matchMedia('(prefers-reduced-motion: reduce)')
+  const media =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null
   let driver: SpringDriver | undefined
-  let element: HTMLElement | undefined
-  // The two resting heights of this fold, folded first.
+  let activeElements: HTMLElement[] = []
+  // Combined resting height across all tracked targets, folded first.
   let ends: [number, number] = [0, 0]
   let version = 0
+
+  const resolveTargets = (): HTMLElement[] => {
+    const list = typeof target === 'function' ? target() : target.value ? [target.value] : []
+    return list.filter((el) => el.isConnected)
+  }
+
+  const clearElement = (el: HTMLElement) => {
+    Object.assign(el.style, { height: '', maxHeight: '', overflow: '' })
+    delete el.dataset.toolFold
+  }
 
   const rest = () => {
     moving.value = false
     openness.value = undefined
-    if (!element) return
-    Object.assign(element.style, { height: '', maxHeight: '', overflow: '' })
-    delete element.dataset.toolFold
-  }
-  const write = ({ height = 0 }: { height?: number }) => {
-    if (!element) return
-    element.style.height = `${height}px`
-    const [folded, open] = ends
-    openness.value =
-      open > folded ? Math.min(1, Math.max(0, (height - folded) / (open - folded))) : 1
+    for (const el of activeElements) clearElement(el)
+    activeElements = []
   }
 
-  /** Flip the block's state with `apply`; its height follows to the new state's. */
+  const write = (values: Lengths) => {
+    let total = 0
+    for (let i = 0; i < activeElements.length; i++) {
+      const el = activeElements[i]
+      if (!el) continue
+      const h = Math.max(0, values[String(i)] ?? 0)
+      el.style.height = `${h}px`
+      total += h
+    }
+    const [folded, open] = ends
+    openness.value =
+      open > folded ? Math.min(1, Math.max(0, (total - folded) / (open - folded))) : 1
+  }
+
+  const sameTargets = (a: HTMLElement[], b: HTMLElement[]) =>
+    a.length === b.length && a.every((el, idx) => el === b[idx])
+
+  /** Flip the fold state with `apply`; every target's height follows in lock-step. */
   const toggle = async (apply: () => void) => {
-    const el = target.value
-    if (!el || media.matches) {
+    const targets = resolveTargets()
+    if (!targets.length || media?.matches) {
       driver?.stop()
       rest()
       apply()
       return
     }
-    const running = driver?.running && element === el ? driver : undefined
-    const from = running?.state().at.height ?? layoutSize(el).height
+    const running = driver?.running && sameTargets(activeElements, targets) ? driver : undefined
+    const from: Lengths = {}
+    let fromTotal = 0
+    const runningAt = running?.state().at
+    for (let i = 0; i < targets.length; i++) {
+      const el = targets[i]
+      if (!el) continue
+      const key = String(i)
+      const h = runningAt?.[key] ?? layoutSize(el).height
+      from[key] = h
+      fromTotal += h
+    }
+    // Mark moving before apply() so callers that defer unmounting clipped rows while
+    // folding (ToolInnerFold) keep them mounted across the nextTick measurement.
+    moving.value = true
     apply()
     const current = ++version
     await nextTick()
-    if (current !== version || !el.isConnected) return
-    // The new state's resting height, measured with the motion's styles off.
-    Object.assign(el.style, { height: '', maxHeight: '' })
-    const to = layoutSize(el).height
-    if (!running) ends = to < from ? [to, from] : [from, to]
+    if (current !== version) return
+    const liveTargets = targets.filter((el) => el.isConnected)
+    if (liveTargets.length !== targets.length) {
+      driver?.stop()
+      rest()
+      return
+    }
+    // The new state's resting heights, measured with the motion's styles off.
+    const to: Lengths = {}
+    let toTotal = 0
+    for (let i = 0; i < liveTargets.length; i++) {
+      const el = liveTargets[i]
+      if (!el) continue
+      Object.assign(el.style, { height: '', maxHeight: '' })
+      const h = layoutSize(el).height
+      to[String(i)] = h
+      toTotal += h
+    }
+    if (!running) ends = toTotal < fromTotal ? [toTotal, fromTotal] : [fromTotal, toTotal]
     let fold = running
     if (!fold) {
-      if (element !== el) driver?.stop()
-      element = el
+      driver?.stop()
+      for (const el of activeElements) {
+        if (!liveTargets.includes(el)) clearElement(el)
+      }
+      activeElements = liveTargets
       fold = driver = springDriver(write, {
         motion: layoutSpring,
-        from: { height: from },
+        from,
         onRest: rest,
       })
     }
-    el.dataset.toolFold = 'true'
-    // Folded classes cap the height; the spring holds it from here.
-    Object.assign(el.style, { maxHeight: 'none', overflow: 'hidden' })
+    for (const el of activeElements) {
+      el.dataset.toolFold = 'true'
+      // Folded classes cap the height; the spring holds it from here.
+      Object.assign(el.style, { maxHeight: 'none', overflow: 'hidden' })
+    }
     moving.value = true
-    write({ height: from })
+    write(from)
     // Mid-flight it bends from the frame on screen at its speed; from rest it starts here.
-    fold.to({ height: to }, running ? undefined : { height: from })
+    fold.to(to, running ? undefined : from)
   }
 
   onUnmounted(() => {

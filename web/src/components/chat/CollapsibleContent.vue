@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { storeToRefs } from 'pinia'
 import { ChevronDown, ChevronUp } from '@/shared/icons'
-import { usePreferenceStore } from '@/shared/stores/preferenceStore'
-import { useRetainedRef } from './retainedState'
 import { useHeightFold } from './useHeightFold'
 import { useAppendedFade } from './useAppendedFade'
+import { useInnerFold } from './useToolAutoDisclosure'
 
 const props = defineProps<{
   text: string
@@ -15,10 +13,8 @@ const props = defineProps<{
   retainName: string
 }>()
 
-const { secondaryLongContentAutoCollapse } = storeToRefs(usePreferenceStore())
-const initialExpanded = () => !secondaryLongContentAutoCollapse.value
 // A remount renders the restored fold through the classes alone: no inline animation styles.
-const expanded = useRetainedRef(`fold:${props.retainName}`, initialExpanded)
+const expanded = useInnerFold(`fold:${props.retainName}`)
 const contentEl = ref<HTMLElement>()
 // The same fold as a long command's: its height on the layout spring, a toggle
 // mid-flight bending from the frame on screen.

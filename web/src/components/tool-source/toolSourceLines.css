@@ -1,0 +1,79 @@
+/* Shared numbered-line gutter and invisible-character marks for ToolSourceText and ToolSourceJsonRows. */
+.src-line {
+  display: block;
+  position: relative;
+  --gutter-w: calc(var(--gutter-ch, 2) * 1ch + 20px);
+  padding-left: calc(var(--gutter-w) + 12px);
+  padding-right: 12px;
+  min-height: 1.25rem;
+}
+.src-line::before {
+  content: attr(data-no);
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--gutter-w);
+  padding: 0 8px;
+  text-align: right;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  color: var(--ink-3);
+  border-right: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+/* Marks after what does not show: CSS generated content only, never part of the text. */
+.src-mark {
+  position: relative;
+}
+.src-mark-tab::before {
+  content: '→';
+  content: '→' / '';
+  position: absolute;
+  left: 0.15ch;
+  top: 0;
+  text-indent: 0;
+  font-size: var(--text-label-sm);
+  line-height: 1.25rem;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.src-mark-trail::before {
+  content: '·';
+  content: '·' / '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1ch;
+  text-align: center;
+  text-indent: 0;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.src-mark-ctrl,
+.src-mark-hidden {
+  unicode-bidi: isolate;
+}
+.src-mark-ctrl::after,
+.src-mark-hidden::after {
+  content: attr(data-label);
+  display: inline-block;
+  margin: 0 2px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  background-color: var(--warn-soft);
+  color: var(--warn-ink);
+  font-size: var(--text-label-sm);
+  line-height: 1rem;
+  text-indent: 0;
+  vertical-align: baseline;
+  user-select: none;
+}
+.src-mark-hidden::after {
+  content: '‹' attr(data-label) '›';
+}
+@media (forced-colors: active) {
+  .src-mark-ctrl::after,
+  .src-mark-hidden::after {
+    border: 1px solid CanvasText;
+  }
+}

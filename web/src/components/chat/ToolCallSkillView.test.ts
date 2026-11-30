@@ -74,10 +74,32 @@ describe('ToolCallBubble activate_skill', () => {
     expect(wrapper.find('.tool-disclosure').exists()).toBe(true)
   })
 
-  it('keeps a failed activation on one line above its error', () => {
-    const wrapper = mountBubble(JSON.stringify({ error: 'skill "x" not found' }))
-    expect(wrapper.get('.tool-header').text()).toContain('启用技能')
-    expect(wrapper.find('.tool-disclosure').exists()).toBe(false)
-    expect(wrapper.get('.bg-destructive\\/10').text()).toBe('skill "x" not found')
+  it('lights the error lamp, shows a collapsed error strip, and expands once without duplicating', async () => {
+    const wrapper = mount(ToolCallBubble, {
+      attachTo: document.body,
+      props: {
+        toolCall: {
+          id: 's1',
+          name: 'activate_skill',
+          args: { name: 'pdf' },
+          status: 'done',
+          result: JSON.stringify({ error: 'skill "x" not found' }),
+        },
+      },
+      global: { plugins: [createPinia()] },
+    })
+    try {
+      expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
+      expect(wrapper.get('.tool-header').text()).toContain('启用技能')
+      expect(wrapper.findAll('[role="alert"]').map((row) => row.text())).toEqual([
+        'skill "x" not found',
+      ])
+      expect(wrapper.get('[role="alert"]').isVisible()).toBe(true)
+      await wrapper.get('[aria-label="展开工具详情"]').trigger('click')
+      expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
+      expect(wrapper.get('[role="alert"]').text()).toBe('skill "x" not found')
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

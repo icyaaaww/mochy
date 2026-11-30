@@ -98,8 +98,8 @@ describe('ToolCallBubble with a server-written prompt', () => {
     expect(g.find('.gate-rule').exists()).toBe(true)
     expect(g.get('legend').text()).toBe(prompt.question)
     expect(g.text()).toContain(prompt.detail)
-    // The call's own view, arguments included, sits above the gate.
-    const call = wrapper.get('.tool-details')
+    // The call's own view sits above the gate.
+    const call = wrapper.get('.tool-header')
     expect(call.element.compareDocumentPosition(g.element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(wrapper.text()).toContain('切换环境')
     expect(wrapper.text()).toContain('m-1')
@@ -165,9 +165,14 @@ describe('ToolCallBubble with a server-written prompt', () => {
   })
 
   it('folds the open call with its gate once decided; the result does not reopen it', async () => {
+    const gatedCommand = (askUser: AskUserMeta) => ({
+      ...toolCall(askUser),
+      name: 'exec_command',
+      args: { cmd: 'ls' },
+    })
     const wrapper = mount(ToolCallBubble, {
       props: {
-        toolCall: toolCall({ ...pending(), prompt }),
+        toolCall: gatedCommand({ ...pending(), prompt }),
         autoDetails: 'expanded',
       },
       global: { plugins: [createPinia()], provide: { [askUserKey as symbol]: ctx() } },
@@ -177,9 +182,9 @@ describe('ToolCallBubble with a server-written prompt', () => {
     expect(details().style.display).not.toBe('none')
     await wrapper.setProps({
       toolCall: {
-        ...toolCall({ status: 'answered', answers: [{ selected: ['允许'] }], prompt }),
+        ...gatedCommand({ status: 'answered', answers: [{ selected: ['允许'] }], prompt }),
         status: 'done',
-        result: '{"environment_id":"m-1"}',
+        result: 'ok',
       },
     })
     await vi.runAllTimersAsync()
@@ -246,6 +251,7 @@ describe('ToolCallBubble with a server-written prompt', () => {
       })
       await vi.advanceTimersByTimeAsync(1000)
       expect(hasGate(wrapper)).toBe(true)
+      expect(wrapper.text()).toContain('已转存')
       expect(wrapper.text()).toContain('完整结果已保存')
     })
 

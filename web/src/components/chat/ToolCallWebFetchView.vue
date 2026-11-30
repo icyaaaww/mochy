@@ -22,25 +22,31 @@ const pageName = computed(
         :href="webFetch.url"
         target="_blank"
         rel="noreferrer"
-        class="min-w-0 truncate text-ink-soft underline-offset-2 hover:underline"
+        class="truncate text-ink-soft underline-offset-2 hover:underline"
+        :class="webFetch.prompt ? 'max-w-[60%] shrink-0' : 'min-w-0'"
       >
         {{ pageName }}
       </a>
-      <span v-else class="text-ink-3">{{ pageName }}</span>
-    </div>
-
-    <div
-      v-if="webFetch.prompt"
-      class="rounded-sm bg-fill-1 px-2 py-1 text-xs leading-relaxed text-ink-3 [overflow-wrap:anywhere]"
-    >
-      {{ webFetch.prompt }}
+      <span
+        v-else
+        class="truncate text-ink-3"
+        :class="webFetch.prompt ? 'max-w-[60%] shrink-0' : 'min-w-0'"
+      >
+        {{ pageName }}
+      </span>
+      <template v-if="webFetch.prompt">
+        <span class="shrink-0 text-ink-3" aria-hidden="true">·</span>
+        <span class="min-w-0 flex-1 truncate text-ink-3" :title="webFetch.prompt">
+          {{ webFetch.prompt }}
+        </span>
+      </template>
     </div>
 
     <div v-if="webFetch.noContent" class="py-1 text-meta text-ink-3">
       这个网页没有可显示的返回内容。
     </div>
 
-    <div v-else-if="webFetch.excerpt" class="rounded-sm bg-fill-1 px-2 py-1.5">
+    <div v-else-if="webFetch.excerpt" class="rounded-sm bg-fill-1 px-2.5 py-1.5">
       <p class="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed text-ink-soft">
         {{ webFetch.excerpt }}
       </p>

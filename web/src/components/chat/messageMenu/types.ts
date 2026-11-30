@@ -1,3 +1,4 @@
+import type { ToolSourceTarget } from '@/features/chat/stores/toolSourceStore'
 import type { Point } from './placement'
 
 /** What a message offers in its menu (the menu adds 选择文本 to copy, on touch). */
@@ -24,4 +25,8 @@ export interface MessageMenuRequest {
   keyboard: boolean
   /** The part of the bubble's text selected when it opened, which copy copies instead. */
   selection: string
+  /** The tool calls it was asked for on: the card or group pressed, else the bubble's. */
+  toolIds: string[]
+  /** Same targets with each call's originating message ID when known (merged bubbles). */
+  toolTargets: ToolSourceTarget[]
 }

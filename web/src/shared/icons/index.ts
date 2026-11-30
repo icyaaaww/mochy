@@ -47,6 +47,7 @@ import {
   Home03Icon,
   Image01Icon,
   ImageAdd01Icon,
+  InformationCircleIcon,
   KeyboardIcon,
   LaptopIcon,
   Layers01Icon,
@@ -158,6 +159,7 @@ export const GripVertical = createHugeIcon('grip-vertical', DragDropVerticalIcon
 export const Home = createHugeIcon('home', Home03Icon)
 export const Image = createHugeIcon('image', Image01Icon)
 export const ImagePlus = createHugeIcon('image-plus', ImageAdd01Icon)
+export const Info = createHugeIcon('info', InformationCircleIcon)
 export const Keyboard = createHugeIcon('keyboard', KeyboardIcon)
 export const Laptop = createHugeIcon('laptop', LaptopIcon)
 export const Layers = createHugeIcon('layers', Layers01Icon)

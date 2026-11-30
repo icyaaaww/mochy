@@ -59,44 +59,39 @@ function show(toolCall: ToolCallState) {
   })
 }
 describe('session tool bubbles', () => {
-  it.each(calls)(
-    'keeps the $name title and icon while disclosing details or raw data',
-    async (c) => {
-      const w = show({
-        id: c.name,
-        name: c.name,
-        status: 'done',
-        args: c.args,
-        result: JSON.stringify(c.result),
-      })
-      try {
-        expect(w.get(`[data-icon="${c.icon}"]`).attributes('data-icon-library')).toBe(c.library)
-        const disclosure = w.get('[aria-label="展开工具详情"]')
-        const details = () => w.get(`[id="${disclosure.attributes('aria-controls')}"]`)
-        expect(disclosure.attributes('aria-expanded')).toBe('false')
-        expect((details().element as HTMLElement).style.display).toBe('none')
-        expect(
-          w
-            .findAll('span')
-            .filter((span) => span.isVisible())
-            .every((span) => span.text() !== c.detail)
-        ).toBe(true)
-        expect(w.findAll('span').some((span) => span.text() === c.title && span.isVisible())).toBe(
-          true
-        )
-        expect(w.text()).toContain(c.outcome)
-        await w.get('[aria-label="展开工具详情"]').trigger('click')
-        expect(disclosure.attributes('aria-expanded')).toBe('true')
-        expect((details().element as HTMLElement).style.display).not.toBe('none')
-        expect(details().text()).toContain(c.detail)
-        await w.get('[aria-label="查看原始数据"]').trigger('click')
-        expect(w.text()).toContain(c.title)
-        expect(w.find('[aria-label="查看易读视图"]').exists()).toBe(true)
-      } finally {
-        w.unmount()
-      }
+  it.each(calls)('keeps the $name title and icon while disclosing details', async (c) => {
+    const w = show({
+      id: c.name,
+      name: c.name,
+      status: 'done',
+      args: c.args,
+      result: JSON.stringify(c.result),
+    })
+    try {
+      expect(w.get(`[data-icon="${c.icon}"]`).attributes('data-icon-library')).toBe(c.library)
+      const disclosure = w.get('[aria-label="展开工具详情"]')
+      const details = () => w.get(`[id="${disclosure.attributes('aria-controls')}"]`)
+      expect(disclosure.attributes('aria-expanded')).toBe('false')
+      expect((details().element as HTMLElement).style.display).toBe('none')
+      expect(
+        w
+          .findAll('span')
+          .filter((span) => span.isVisible())
+          .every((span) => span.text() !== c.detail)
+      ).toBe(true)
+      expect(w.findAll('span').some((span) => span.text() === c.title && span.isVisible())).toBe(
+        true
+      )
+      expect(w.text()).toContain(c.outcome)
+      await w.get('[aria-label="展开工具详情"]').trigger('click')
+      expect(disclosure.attributes('aria-expanded')).toBe('true')
+      expect((details().element as HTMLElement).style.display).not.toBe('none')
+      expect(details().text()).toContain(c.detail)
+      expect(w.find('[aria-label="查看原始数据"]').exists()).toBe(false)
+    } finally {
+      w.unmount()
     }
-  )
+  })
   it('reads a stored session result from its display preview', () => {
     const preview = JSON.stringify({ sessions: [{ id: 'first', title: '发布' }] })
     const w = show({

@@ -121,10 +121,10 @@
 
 ### 消息操作只在菜单里：电脑右键、手机长按、键盘菜单键
 
-气泡下面不放复制/重试/编辑按钮。触发方式：鼠标右键；触屏长按 `LONG_PRESS_MS`；焦点在气泡上按菜单键或 Shift+F10。菜单项是复制、选择文本（触屏）、重试、编辑、多选（打开分享预览并只选中这条）。没有删除，因为后端没有单条删除。按住 Shift、点在链接上、选区在代码块里时走浏览器原生菜单。菜单开着时列表被流式贴底滚动，菜单跟着气泡走；那条消息消失或换会话时关闭。图片条和以工具卡结尾的回复也是菜单表面（纯图片回复可重试，纯图片的用户消息可编辑，工具卡结尾的回复可重试、不可复制）。
+气泡下面不放复制/重试/编辑按钮。触发方式：鼠标右键；触屏长按 `LONG_PRESS_MS`；焦点在气泡上按菜单键或 Shift+F10。菜单项顺序是复制、选择文本（触屏）、工具原文（气泡内有工具卡时）、重试、编辑、多选（打开分享预览并只选中这条）。没有删除，因为后端没有单条删除。按住 Shift、点在链接上、选区在代码块里时走浏览器原生菜单。菜单开着时列表被流式贴底滚动，菜单跟着气泡走；那条消息消失或换会话时关闭。图片条和以工具卡结尾的回复也是菜单表面（纯图片回复可重试，纯图片的用户消息可编辑，工具卡结尾的回复可看工具原文和重试、不可复制）。点“工具原文”按点取最近的 `[data-tool-ids]`（单卡、文件组内单行或整组），无按点（⋮ 或菜单键）或按在正文上时取气泡内全部工具卡。
 
 - 为什么：按真人 IM 的习惯组织操作，同时保证键盘可达。
-- 代码：`src/components/chat/messageMenu/useMessageMenuTrigger.ts` 的 `useMessageMenuTrigger`、`menuSurfaceAt`；`src/components/chat/messageMenu/MessageMenu.vue`（状态和动作在 ChatCard，气泡只标 `data-message-surface`）
+- 代码：`src/components/chat/messageMenu/useMessageMenuTrigger.ts` 的 `useMessageMenuTrigger`、`menuSurfaceAt`；`src/components/chat/messageMenu/MessageMenu.vue`（“选择文本”与“工具原文”由 `MessageMenu` 自己拥有并处理，其余动作在 `ChatCard`，气泡只标 `data-message-surface`）
 - 测试：`ChatCard.messageMenu.test.ts`「Shift keeps the browser menu, and so does a link inside a bubble」；`e2e/message-menu.spec.ts`「the keyboard reaches it: Tab to a bubble, the menu key, arrows, Escape」
 - 暂缓：手机上常驻的菜单入口没做。
 

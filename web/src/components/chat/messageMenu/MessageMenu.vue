@@ -3,7 +3,8 @@
 // cursor for a right click or the menu key. One for the whole list; it moves with its
 // bubble's row while the list moves under it and closes when the row goes.
 import { computed, h, nextTick, onBeforeUnmount, ref, watch, type FunctionalComponent } from 'vue'
-import { CheckSquare, Copy, Pencil, RotateCcw, TextSelect } from '@/shared/icons'
+import { CheckSquare, Code2, Copy, Pencil, RotateCcw, TextSelect } from '@/shared/icons'
+import { useToolSourceStore } from '@/features/chat/stores/toolSourceStore'
 import { CHECK_SQUARE_CLOSURE, CHECK_SQUARE_MARK } from '@/shared/icons/checkSquareMarks'
 import { useEventListener } from '@/shared/composables/useEventListener'
 import {
@@ -31,22 +32,28 @@ const Multiselect: FunctionalComponent = (_, { attrs }) =>
   ])
 
 // 选择文本 is the menu's own: on touch the bubble is not selectable by holding it, so
-// whatever can be copied can be selected from here, in place.
-type Item = MessageMenuAction | 'select'
+// whatever can be copied can be selected from here, in place. 工具原文 is too: what it
+// shows is the cards the menu was asked for on.
+type Item = MessageMenuAction | 'select' | 'source'
 const ITEMS = {
   copy: { label: '复制', icon: Copy },
   select: { label: '选择文本', icon: TextSelect },
+  source: { label: '工具原文', icon: Code2 },
   retry: { label: '重试', icon: RotateCcw },
   edit: { label: '编辑', icon: Pencil },
   share: { label: '多选', icon: Multiselect },
 } satisfies Record<Item, { label: string; icon: unknown }>
 
 const touch = computed(() => props.request?.mode === 'touch')
-const items = computed(() =>
-  props.actions
-    .flatMap((action): Item[] => (action === 'copy' && touch.value ? [action, 'select'] : [action]))
-    .map((action) => ({ action, ...ITEMS[action] }))
-)
+const items = computed(() => {
+  const own: Item[] = props.actions.flatMap((action): Item[] =>
+    action === 'copy' && touch.value ? [action, 'select'] : [action]
+  )
+  // After copying and selecting, before what acts on the message.
+  if (props.request?.toolIds.length)
+    own.splice(own.filter((a) => a === 'copy' || a === 'select').length, 0, 'source')
+  return own.map((action) => ({ action, ...ITEMS[action] }))
+})
 
 const backdrop = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
@@ -199,6 +206,21 @@ useEventListener(() => window, 'blur', close)
 
 // 选择文本 starts at the point pressed, once the menu is off the text there.
 async function choose(action: Item) {
+  if (action === 'source') {
+    const request = props.request
+    emit('close')
+    if (!request) return
+    // Let the menu unmount and restore focus to the bubble before opening the pane,
+    // so the pane captures the bubble (not the removed menuitem) for return focus.
+    await nextTick()
+    useToolSourceStore().open({
+      anchorId: request.messageId,
+      ids: request.toolIds,
+      targets: request.toolTargets,
+      keyboard: request.keyboard,
+    })
+    return
+  }
   if (action !== 'select') return emit('choose', action)
   const request = props.request
   emit('close')

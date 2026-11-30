@@ -72,7 +72,7 @@ const rawId = useId()
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Same raw-view glyph as the tool card header; one ink up when hovered or open. */
+/* Same code glyph as the tool source menu item; one ink up when hovered or open. */
 .system-notice-icon {
   flex-shrink: 0;
   width: 11px;

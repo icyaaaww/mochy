@@ -805,7 +805,7 @@ describe('MessageBubble layout classes', () => {
     expect(classList(bubble)).not.toContain('py-3')
   })
 
-  it('replaces the TodoWrite checklist with raw details when toggled', async () => {
+  it('renders TodoWrite as a friendly checklist without an inline raw-view toggle', () => {
     const wrapper = mountBubble(
       makeMessage({
         role: 'assistant',
@@ -833,23 +833,7 @@ describe('MessageBubble layout classes', () => {
     expect(wrapper.text()).toContain('实现 TodoWrite 展示')
     expect(wrapper.text()).toContain('补测试')
     expect(wrapper.text()).not.toContain('计划已更新')
-    const rawButton = wrapper.get('button[title="查看原始数据"]')
-    expect(rawButton.classes()).toContain('tool-header-action')
-    expect(classList(rawButton.element.parentElement)).toContain('tool-header-actions')
-
-    const header = wrapper.get('.tool-header').element
-    await rawButton.trigger('click')
-
-    expect(wrapper.get('.tool-header').element).toBe(header)
-    expect(wrapper.get('.tool-header').text()).toContain('更新计划')
-    expect(wrapper.text()).toContain('TodoWrite')
-    expect(wrapper.text()).toContain('计划已更新')
-
-    await wrapper.get('button[title="查看易读视图"]').trigger('click')
-
-    expect(wrapper.text()).toContain('更新计划')
-    expect(wrapper.text()).toContain('实现 TodoWrite 展示')
-    expect(wrapper.text()).not.toContain('计划已更新')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('renders the empty TodoWrite state without a boxed placeholder', () => {
@@ -920,10 +904,10 @@ describe('MessageBubble layout classes', () => {
     expect(wrapper.text()).toContain('friendlyView')
     expect(wrapper.text()).toContain('src/components/chat')
     expect(wrapper.text()).not.toContain('Grep')
-    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(true)
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
-  it('replaces the exec_command view with raw details when toggled', async () => {
+  it('renders exec_command with collapsible output and no inline raw-view toggle', async () => {
     const longStdout = [
       'collecting friendly tool tests',
       '✓ parses TodoWrite args',
@@ -995,17 +979,7 @@ describe('MessageBubble layout classes', () => {
     expect((expandedOutput as HTMLElement).style.transition).toBe('')
     expect((expandedOutput as HTMLElement).style.maxHeight).toBe('')
     expect((expandedOutput as HTMLElement).style.maskImage).toBe('')
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('运行命令')
-    expect(wrapper.text()).toContain('exec_command')
-    expect(wrapper.text()).toContain('Process exited with code 0')
-
-    await wrapper.get('button[title="查看易读视图"]').trigger('click')
-
-    expect(wrapper.text()).toContain('运行命令')
-    expect(wrapper.text()).not.toContain('exec_command')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('keeps short exec_command output expanded without an output collapse control', () => {
@@ -1153,7 +1127,7 @@ describe('MessageBubble layout classes', () => {
     expect(wrapper.find('button[title="展开完整输出"]').exists()).toBe(false)
   })
 
-  it('replaces the Read file preview with raw details when toggled', async () => {
+  it('renders the Read file preview on hover without an inline raw-view toggle', async () => {
     const wrapper = mountBubble(
       makeMessage({
         role: 'assistant',
@@ -1208,13 +1182,7 @@ describe('MessageBubble layout classes', () => {
     await previewTrigger.trigger('mouseleave')
 
     await vi.waitFor(() => expect(wrapper.text()).not.toContain('function normalizeGrepMode'))
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('读取文件')
-    expect(wrapper.text()).toContain('Read')
-    expect(wrapper.text()).toContain('start_line')
-    expect(wrapper.text()).toContain('file_path')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('shows no time on a Read tool header when compact tool style is disabled', async () => {
@@ -1365,13 +1333,7 @@ describe('MessageBubble layout classes', () => {
     await previewTrigger.trigger('mouseleave')
 
     await vi.waitFor(() => expect(wrapper.text()).not.toContain('function normalizeGrepMode'))
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('读取文件')
-    expect((wrapper.text().match(/Read/g) ?? []).length).toBeGreaterThanOrEqual(2)
-    expect(wrapper.text()).toContain('file_path')
-    expect(wrapper.text()).toContain('start_line')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('keeps grouped Read previews out of the bubble after stream-style updates', async () => {
@@ -1458,7 +1420,7 @@ describe('MessageBubble layout classes', () => {
     }
   })
 
-  it('replaces the Write file preview with raw details when toggled', async () => {
+  it('renders the Write file preview on hover without an inline raw-view toggle', async () => {
     const wrapper = mountBubble(
       makeMessage({
         role: 'assistant',
@@ -1502,13 +1464,7 @@ describe('MessageBubble layout classes', () => {
     await nextTick()
 
     await vi.waitFor(() => expect(wrapper.text()).not.toContain('<script setup'))
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('写入文件')
-    expect(wrapper.text()).toContain('Write')
-    expect(wrapper.text()).toContain('file_path')
-    expect(wrapper.text()).toContain('content')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('merges consecutive Write calls into one friendly write card', async () => {
@@ -1571,16 +1527,10 @@ describe('MessageBubble layout classes', () => {
     await nextTick()
 
     await vi.waitFor(() => expect(wrapper.text()).not.toContain('<script setup'))
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('写入文件')
-    expect((wrapper.text().match(/Write|write_file/g) ?? []).length).toBeGreaterThanOrEqual(2)
-    expect(wrapper.text()).toContain('file_path')
-    expect(wrapper.text()).toContain('content')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
-  it('replaces the MultiEdit summary with raw details when toggled', async () => {
+  it('renders the MultiEdit summary and hover preview without an inline raw-view toggle', async () => {
     const wrapper = mountBubble(
       makeMessage({
         role: 'assistant',
@@ -1614,8 +1564,8 @@ describe('MessageBubble layout classes', () => {
 
     expect(wrapper.text()).toContain('编辑文件')
     expect(wrapper.text()).toContain('src/components/chat/ToolCallBubble.vue')
-    expect(wrapper.text()).toContain('+3')
-    expect(wrapper.text()).toContain('-2')
+    expect(wrapper.text()).toContain('+2')
+    expect(wrapper.text()).toContain('-1')
     expect(wrapper.text()).not.toContain('2 处修改')
     expect(wrapper.text()).not.toContain('1 行改为 2 行')
     expect(wrapper.text()).not.toContain('1 行替换')
@@ -1654,13 +1604,7 @@ describe('MessageBubble layout classes', () => {
     await vi.waitFor(() =>
       expect(wrapper.text()).not.toContain('const editView = computed(() => null)')
     )
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('编辑文件')
-    expect(wrapper.text()).toContain('MultiEdit')
-    expect(wrapper.text()).toContain('old_string')
-    expect(wrapper.text()).toContain('new_string')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('renders a single streaming MultiEdit file on the header line', () => {
@@ -1877,13 +1821,7 @@ describe('MessageBubble layout classes', () => {
     expect(wrapper.findAll('[aria-label*="diff 预览"]')).toHaveLength(2)
     expect(wrapper.find('.tool-bubble').exists()).toBe(true)
     expect(wrapper.find('.tool-friendly.tool-term').exists()).toBe(false)
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('编辑文件')
-    expect((wrapper.text().match(/MultiEdit|Edit/g) ?? []).length).toBeGreaterThanOrEqual(2)
-    expect(wrapper.text()).toContain('old_string')
-    expect(wrapper.text()).toContain('new_string')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('flips only the changed edit count digit while edit args stream in', async () => {
@@ -2051,7 +1989,7 @@ describe('MessageBubble layout classes', () => {
     expect(addedDigits.map((digit) => digit.attributes('data-flipping'))).toEqual(['false'])
   })
 
-  it('replaces the Grep search view with raw details when toggled', async () => {
+  it('renders the Grep search view and hover preview without an inline raw-view toggle', async () => {
     const wrapper = mountBubble(
       makeMessage({
         role: 'assistant',
@@ -2119,15 +2057,10 @@ describe('MessageBubble layout classes', () => {
     )
     await vi.waitFor(() => expect(wrapper.text()).not.toContain('output_mode'))
     await vi.waitFor(() => expect(wrapper.text()).not.toContain('Grep'))
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('搜索关键词')
-    expect(wrapper.text()).toContain('Grep')
-    expect(wrapper.text()).toContain('output_mode')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
-  it('renders Glob results as a friendly file list', async () => {
+  it('renders Glob results as a friendly file list', () => {
     const wrapper = mountBubble(
       makeMessage({
         role: 'assistant',
@@ -2161,12 +2094,7 @@ describe('MessageBubble layout classes', () => {
     expect(wrapper.text()).toContain('ToolCallGlobView.vue')
     expect(wrapper.text()).toContain('另有 10 个文件')
     expect(wrapper.text()).not.toContain('files')
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('查找文件')
-    expect(wrapper.text()).toContain('Glob')
-    expect(wrapper.text()).toContain('files')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('does not enable file-list slide animation for completed historical tool calls', () => {
@@ -2363,12 +2291,7 @@ describe('MessageBubble layout classes', () => {
     expect(wrapper.get('[data-tool-call-file-list]').attributes('data-streaming')).toBe('false')
     expect(wrapper.get('[data-tool-call-file-list]').attributes('data-animate')).toBe('false')
     expect(wrapper.get('[data-tool-call-file-list]').attributes('data-appear')).toBe('false')
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('列出目录')
-    expect(wrapper.text()).toContain('LS')
-    expect(wrapper.text()).toContain('entries')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('animates LS file rows when the first directory entries arrive after completion', async () => {
@@ -2442,16 +2365,10 @@ describe('MessageBubble layout classes', () => {
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('HTTP 200')
     expect(wrapper.text()).not.toContain('statusCode')
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('访问网页')
-    expect(wrapper.text()).toContain('WebFetch')
-    expect(wrapper.text()).toContain('code')
-    expect(wrapper.text()).toContain('https://docs.example.com/friendly/tool-calls')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
-  it('renders WebSearch results as a friendly search preview', async () => {
+  it('renders WebSearch results as a friendly search preview', () => {
     const wrapper = mountBubble(
       makeMessage({
         role: 'assistant',
@@ -2488,12 +2405,7 @@ describe('MessageBubble layout classes', () => {
     expect(wrapper.get('[data-tool-call-file-list]').attributes('data-streaming')).toBe('false')
     expect(wrapper.get('[data-tool-call-file-list]').attributes('data-animate')).toBe('false')
     expect(wrapper.get('[data-tool-call-file-list]').attributes('data-appear')).toBe('false')
-
-    await wrapper.get('button[title="查看原始数据"]').trigger('click')
-
-    expect(wrapper.get('.tool-header').text()).toContain('搜索网页')
-    expect(wrapper.text()).toContain('WebSearch')
-    expect(wrapper.text()).toContain('REMINDER')
+    expect(wrapper.find('button[title="查看原始数据"]').exists()).toBe(false)
   })
 
   it('animates WebSearch result rows when the first results arrive after completion', async () => {
@@ -2688,19 +2600,18 @@ describe('tool detail disclosure', () => {
         },
       ],
     })
-  it('starts collapsed, uses a native disclosure button, and keeps errors visible', async () => {
+  it('starts collapsed with a single error strip and shows the error once when expanded', async () => {
     const wrapper = mountBubble(message(), { attachTo: document.body })
     try {
       const toggle = wrapper.get('[aria-label="展开工具详情"]')
       const details = wrapper.get('.tool-details')
-      expect(details.isVisible()).toBe(false)
-      expect(
-        wrapper.findAll('div').some((node) => node.text() === 'Command failed' && node.isVisible())
-      ).toBe(true)
-      expect(toggle.element.tagName).toBe('BUTTON')
+      const alerts = () => wrapper.findAll('[role="alert"]')
+      expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
+      expect([details.isVisible(), toggle.element.tagName]).toEqual([false, 'BUTTON'])
+      expect(alerts().map((n) => [n.isVisible(), n.text()])).toEqual([[true, 'Command failed']])
       await toggle.trigger('click')
-      expect(details.isVisible()).toBe(true)
-      expect(toggle.attributes('aria-expanded')).toBe('true')
+      expect([details.isVisible(), toggle.attributes('aria-expanded')]).toEqual([true, 'true'])
+      expect(alerts().map((n) => [n.isVisible(), n.text()])).toEqual([[true, 'Command failed']])
       await toggle.trigger('click')
       expect(details.isVisible()).toBe(true) // Retain content during the leave transition.
       await vi.waitFor(() => expect(details.isVisible()).toBe(false))

@@ -38,7 +38,7 @@ const cases = [
 
 describe.each([false, true])('tool disclosure with forced expansion = %s', (expandDetails) => {
   it.each(cases)(
-    '$name retains eligibility and header identity through raw mode',
+    '$name keeps its disclosure eligibility and exposes no inline raw-view button',
     async ({ name, args, result, eligible }) => {
       const wrapper = mount(ToolCallBubble, {
         props: {
@@ -48,22 +48,14 @@ describe.each([false, true])('tool disclosure with forced expansion = %s', (expa
         global: { plugins: [createPinia()] },
       })
       try {
-        const header = wrapper.get('.tool-header').element
-        const summary = wrapper.get('.tool-header-summary').element
-        const code = wrapper.get('[aria-label="查看原始数据"]').element
+        expect(wrapper.find('[aria-label="查看原始数据"]').exists()).toBe(false)
+        expect(wrapper.findAll('.tool-header')).toHaveLength(1)
         const shouldDisclose = eligible && !expandDetails
         expect(wrapper.find('.tool-disclosure').exists()).toBe(shouldDisclose)
-        if (shouldDisclose) await wrapper.get('.tool-disclosure').trigger('click')
-        await wrapper.get('[aria-label="查看原始数据"]').trigger('click')
-        expect(wrapper.find('.tool-disclosure').exists()).toBe(false)
-        expect(wrapper.get('.tool-header').element).toBe(header)
-        expect(wrapper.get('.tool-header-summary').element).toBe(summary)
-        expect(wrapper.get('[aria-label="查看易读视图"]').element).toBe(code)
-        expect(wrapper.findAll('.tool-header')).toHaveLength(1)
-        await wrapper.get('[aria-label="查看易读视图"]').trigger('click')
-        expect(wrapper.find('.tool-disclosure').exists()).toBe(shouldDisclose)
-        if (shouldDisclose)
+        if (shouldDisclose) {
+          await wrapper.get('.tool-disclosure').trigger('click')
           expect(wrapper.get('.tool-disclosure').attributes('aria-expanded')).toBe('true')
+        }
       } finally {
         wrapper.unmount()
       }
@@ -86,7 +78,7 @@ it('retains the friendly content until a malformed final result has finished fol
       stubs: {
         ToolCallDetailsTransition: {
           template: '<slot />',
-          props: ['flow', 'contentKey'],
+          props: ['flow'],
           emits: ['afterLeave'],
         },
       },
@@ -167,6 +159,84 @@ describe('exec_command card', () => {
       expect(wrapper.text()).not.toContain('Read or Grep')
     } finally {
       wrapper.unmount()
+    }
+  })
+
+  it('keeps non-zero shell exit codes green while lighting the error lamp on {error} results', () => {
+    const nonZero = mountExec(
+      { cmd: 'false' },
+      'Wall time: 0.0500 seconds\nProcess exited with code 1\nOutput:\nfailed\n'
+    )
+    const toolErr = mountExec({ cmd: 'ls' }, JSON.stringify({ error: 'sandbox down' }))
+    try {
+      expect(nonZero.get('[data-status]').attributes('data-status')).toBe('done')
+      expect(toolErr.get('[data-status]').attributes('data-status')).toBe('error')
+      expect(toolErr.get('[role="alert"]').text()).toBe('sandbox down')
+    } finally {
+      nonZero.unmount()
+      toolErr.unmount()
+    }
+  })
+
+  it('shows a compact saved-output header chip and keeps ToolOutputNotice inside details', async () => {
+    const saved = mount(ToolCallBubble, {
+      attachTo: document.body,
+      props: {
+        toolCall: {
+          id: 'read-overflow',
+          name: 'Read',
+          args: { file_path: '/workspace/huge.log' },
+          status: 'done',
+          result: 'preview',
+          meta: {
+            toolOutput: {
+              path: '/tmp/tool-results/huge.log',
+              environment_id: 'sandbox-1',
+              original_bytes: 90000,
+              saved_bytes: 90000,
+              complete: true,
+              preview: 'preview',
+            },
+          },
+        },
+      },
+      global: { plugins: [createPinia()] },
+    })
+    const failedSave = mount(ToolCallBubble, {
+      props: {
+        toolCall: {
+          id: 'read-overflow-err',
+          name: 'Read',
+          args: { file_path: '/workspace/huge.log' },
+          status: 'done',
+          result: 'preview',
+          meta: {
+            toolOutput: {
+              original_bytes: 90000,
+              saved_bytes: 0,
+              complete: false,
+              preview: 'preview',
+              error: 'disk full',
+            },
+          },
+        },
+      },
+      global: { plugins: [createPinia()] },
+    })
+    try {
+      expect(saved.get('[data-status]').text()).toContain('已转存')
+      const toggle = saved.get('[aria-label="展开工具详情"]')
+      const detailsId = toggle.attributes('aria-controls')
+      expect(detailsId).toBeTruthy()
+      expect(saved.get(`#${detailsId}`).isVisible()).toBe(false)
+      await toggle.trigger('click')
+      expect(saved.get('[data-status]').text()).not.toContain('已转存')
+      expect(saved.get(`#${detailsId}`).isVisible()).toBe(true)
+      expect(saved.get(`#${detailsId}`).text()).toContain('完整结果已保存')
+      expect(failedSave.get('[data-status]').text()).toContain('转存失败')
+    } finally {
+      saved.unmount()
+      failedSave.unmount()
     }
   })
 })

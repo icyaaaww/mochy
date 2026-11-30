@@ -89,13 +89,14 @@ describe('ToolCallBubble query_environments', () => {
     expect(wrapper.get('.tool-header').text()).toContain('全部会话')
     expect(wrapper.get('.tool-header').find('[data-icon="layers"]').exists()).toBe(true)
     expect(wrapper.find('.tool-friendly--single-line').exists()).toBe(true)
-    expect(wrapper.get('.tool-details').text()).toBe('')
+    expect(wrapper.find('[data-tool-details]').exists()).toBe(false)
   })
 
   it('shows a failed query as its error, not as an empty list', () => {
     const wrapper = mountBubble({ scope: 'all' }, { error: 'db down' })
-    expect(wrapper.get('.tool-details').text()).toBe('')
-    expect(wrapper.get('.bg-destructive\\/10').text()).toBe('db down')
+    expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
+    expect(wrapper.find('[data-tool-details]').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toBe('db down')
   })
 
   it('lists the environments in the details', () => {

@@ -104,6 +104,11 @@ export const scenarios = [
     label: '21 · 编辑、重试与分支',
     checks: '分支选择器出现、通过真实接口切换到第二个分支',
   },
+  {
+    id: 'raw',
+    label: '22 · 工具原文与长内容',
+    checks: '长按看工具原文、长输入输出的内层折叠、搜索全部结果',
+  },
 ]
 
 /**
@@ -153,6 +158,24 @@ export function buildScenario(
       240
     )
     event('参数完整', { type: 'TOOL_CALL_ARGS', toolCallId: id, delta: json.slice(half) }, 240)
+    event('参数结束，执行仍在进行', { type: 'TOOL_CALL_END', toolCallId: id }, 180)
+    return id
+  }
+  // Arguments exactly as a model streamed them, not re-encoded.
+  const toolRaw = (name: string, json: string) => {
+    const id = mock.uid('call')
+    event(name + ' 开始', {
+      type: 'TOOL_CALL_START',
+      toolCallId: id,
+      toolCallName: name,
+      parentMessageId: mock.uid('tool-message'),
+    })
+    for (let offset = 0; offset < json.length; offset += 120)
+      event(
+        '参数逐步到达',
+        { type: 'TOOL_CALL_ARGS', toolCallId: id, delta: json.slice(offset, offset + 120) },
+        90
+      )
     event('参数结束，执行仍在进行', { type: 'TOOL_CALL_END', toolCallId: id }, 180)
     return id
   }
@@ -220,9 +243,206 @@ export function buildScenario(
     event('思考结束', { type: 'REASONING_MESSAGE_END', messageId: thought })
     event('思考结束', { type: 'REASONING_END', messageId: answer }, 0)
   }
-  if (['tools', 'files', 'web', 'outputs', 'queue', 'error'].includes(scenario)) {
+  if (['tools', 'files', 'web', 'outputs', 'queue', 'error', 'raw'].includes(scenario)) {
     text('我先运行工具，再整理结果。')
-    if (scenario === 'files') {
+    if (scenario === 'raw') {
+      const source = [
+        "import { sleep } from './time'",
+        '',
+        'export interface RetryOptions {',
+        '\tattempts: number',
+        '\tbaseMs: number',
+        '}',
+        '',
+        '// Full jitter: wait a random time up to the capped exponential step.',
+        'export async function retry<T>(run: () => Promise<T>, options: RetryOptions): Promise<T> {',
+        '\tlet lastError: unknown',
+        '\tfor (let attempt = 0; attempt < options.attempts; attempt++) {',
+        '\t\ttry {',
+        '\t\t\treturn await run()',
+        '\t\t} catch (error) {',
+        '\t\t\tlastError = error',
+        '\t\t\tawait sleep(Math.random() * options.baseMs * 2 ** attempt)',
+        '\t\t}',
+        '\t}',
+        '\tthrow lastError',
+        '}',
+      ]
+      const numbered = source.map((line, index) => `${index + 1}\t${line}`).join('\n')
+      result(
+        toolRaw('Read', '{"file_path":"/workspace/src/retry.ts","limit":20}'),
+        'File: /workspace/src/retry.ts; total lines: 48.\nReturned lines 1-20.\n' +
+          numbered +
+          '\nNext page: Read(file_path="/workspace/src/retry.ts", offset=21, limit=2000).'
+      )
+      const written = source.join('\n').replace("'./time'", "'./clock'") + '\n'
+      result(
+        toolRaw(
+          'Write',
+          `{"file_path": "/workspace/src/retry.ts", "content": ${JSON.stringify(written)}}`
+        ),
+        'File created successfully at: /workspace/src/retry.ts'
+      )
+      result(
+        toolRaw('exec_command', '{"cmd":"docker ps --format \'{{.Names}}\\t{{.Status}}\'"}'),
+        exec('api\tUp 2 hours \nworker\tUp 5 minutes\r\nscheduler\tUp 5 minutes')
+      )
+      const hits = [
+        ['Exponential Backoff And Jitter', 'aws.amazon.com', 'Full jitter spreads retries evenly.'],
+        ['Retry pattern', 'learn.microsoft.com', 'Handle transient faults by retrying.'],
+        ['Backoff (computing)', 'en.wikipedia.org', 'Exponential backoff\u200b doubles the wait.'],
+        ['Timeouts, retries and backoff', 'aws.amazon.com', 'Builders library article.'],
+        ['grpc retry design', 'github.com', 'Retry policy and hedging.'],
+        ['Polly resilience', 'www.pollydocs.org', 'Retry strategies with jitter.'],
+        ['tenacity', 'tenacity.readthedocs.io', 'Retrying library for Python.'],
+        ['Google Cloud retry strategy', 'cloud.google.com', 'Truncated exponential backoff.'],
+        ['Stripe idempotent retries', 'stripe.com', 'Safely retry requests.'],
+        ['Circuit breaker', 'martinfowler.com', 'Stop calling a failing service.'],
+      ].map(([title, host, snippet], index) => ({
+        title,
+        url: `https://${host}/backoff-${index + 1}`,
+        snippet,
+      }))
+      result(
+        toolRaw('WebSearch', '{"query":"exponential backoff jitter"}'),
+        'Web search results for query: "exponential backoff jitter"\n\nLinks: ' +
+          JSON.stringify(hits) +
+          '\n\n\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.'
+      )
+      result(
+        toolRaw(
+          'Grep',
+          '{"pattern":"retry","path":"/workspace/src","output_mode":"content","-n":true}'
+        ),
+        [
+          '/workspace/src/api.ts:12:  return retry(() => fetchUser(id), { attempts: 3, baseMs: 100 })',
+          '/workspace/src/api.ts:31:  await retry(() => save(draft), { attempts: 5, baseMs: 50 })',
+          '/workspace/src/queue.ts:8:    retry(job.run, policy)',
+          '/workspace/src/sync.ts:44:  const result = await retry(pull, options)',
+          '/workspace/src/sync.ts:71:  await retry(push, options)',
+          '/workspace/src/upload.ts:19:  return retry(() => put(part), { attempts: 4, baseMs: 200 })',
+          '/workspace/src/auth.ts:27:  const token = await retry(refresh, { attempts: 2, baseMs: 300 })',
+          "/workspace/src/index.ts:3:export { retry } from './retry'",
+        ].join('\n')
+      )
+      result(
+        toolRaw(
+          'Edit',
+          JSON.stringify({
+            file_path: '/workspace/src/retry.ts',
+            old_string:
+              '\t\t} catch (error) {\n\t\t\tlastError = error\n\t\t\tawait sleep(Math.random() * options.baseMs * 2 ** attempt)\n\t\t}',
+            new_string:
+              '\t\t} catch (error) {\n\t\t\tlastError = error\n\t\t\tif (attempt + 1 === options.attempts) break\n\t\t\tawait sleep(Math.random() * options.baseMs * 2 ** attempt)\n\t\t}',
+          })
+        ),
+        'The file /workspace/src/retry.ts has been updated successfully.'
+      )
+      result(
+        toolRaw('WebFetch', '{"url":"https://docs.example.com/retry","prompt":"提取重试配置"}'),
+        '{"error":"fetch failed: upstream returned HTTP 502 Bad Gateway"}'
+      )
+      result(
+        toolRaw(
+          'Edit',
+          JSON.stringify({
+            file_path: '/workspace/src/config.ts',
+            old_string: 'export const defaults = {\n\ttimeoutMs: 3000,\n\tretries: 2,\n}\n',
+            new_string: 'export const defaults = {\n\ttimeoutMs: 5000,\n\tretries: 2,\n}\n',
+          })
+        ),
+        'The file /workspace/src/config.ts has been updated successfully.'
+      )
+      result(
+        toolRaw(
+          'Edit',
+          JSON.stringify({
+            file_path: '/workspace/src/scheduler.ts',
+            old_string: [
+              'export function schedule(job: Job) {',
+              '\tconst queue = getQueue(job.kind)',
+              '\tconst delay = job.baseMs',
+              '\tconst jitter = delay * 0.1',
+              '\tconst budget = job.maxAttempts',
+              '\tconst deadline = Date.now() + delay',
+              '\tqueue.push({ id: job.id, at: deadline + jitter })',
+              '\tlogScheduled(job.id, budget)',
+              '\treturn queue.length',
+              '}',
+            ].join('\n'),
+            new_string: [
+              'export function schedule(job: Job) {',
+              '\tconst queue = getQueue(job.kind)',
+              '\tconst step = Math.min(job.capMs, job.baseMs * 2 ** job.attempt)',
+              '\tconst delay = Math.floor(Math.random() * step)',
+              '\tconst remaining = job.maxAttempts - job.attempt',
+              '\tconst runAt = Date.now() + delay',
+              '\tqueue.enqueue({ id: job.id, runAt, remaining })',
+              '\tmetrics.recordBackoff(job.kind, delay)',
+              '\treturn queue.length',
+              '}',
+            ].join('\n'),
+          })
+        ),
+        'The file /workspace/src/scheduler.ts has been updated successfully.'
+      )
+      result(
+        toolRaw(
+          'Edit',
+          JSON.stringify({
+            file_path: '/workspace/src/client.ts',
+            old_string: 'fetchWithLegacyRetry(',
+            new_string: 'retryFetch(',
+            replace_all: true,
+          })
+        ),
+        'The file /workspace/src/client.ts has been updated successfully.'
+      )
+      const overflowId = toolRaw('exec_command', '{"cmd":"cat /workspace/logs/trace.log"}')
+      event('溢出元数据', {
+        type: 'CUSTOM',
+        name: 'tool_result_metadata',
+        value: {
+          tool_call_id: overflowId,
+          tool_output: {
+            path: '/tmp/tool-results/trace-log.txt',
+            environment_id: 'sandbox-demo',
+            original_bytes: 184320,
+            saved_bytes: 184320,
+            complete: true,
+            preview: 'Wall time: 0.4120 seconds\nProcess exited with code 0\nOutput:\nline 1\n…',
+          },
+        },
+      })
+      result(
+        overflowId,
+        exec(
+          '2026-11-29T00:00:01Z INFO start\n…184120 bytes omitted…\n2026-11-29T00:01:02Z INFO done'
+        )
+      )
+      const okFetchId = toolRaw(
+        'WebFetch',
+        '{"url":"https://docs.example.com/retry-guide","prompt":"提取指数退避与抖动配置建议"}'
+      )
+      event('网页元数据', {
+        type: 'CUSTOM',
+        name: 'tool_result_metadata',
+        value: {
+          tool_call_id: okFetchId,
+          web_fetch: { title: 'Retry & Backoff Guide', host: 'docs.example.com' },
+        },
+      })
+      result(
+        okFetchId,
+        [
+          '# Retry & Backoff Guide',
+          '',
+          'Use truncated exponential backoff with full jitter to spread retry load evenly across clients.',
+          'Cap attempts at 3-5 for interactive RPCs, keep an explicit baseMs floor, and never retry non-idempotent writes without an idempotency key.',
+          'Attach a deadline budget so slow upstreams fail fast instead of piling up queued workers.',
+        ].join('\n')
+      )
+    } else if (scenario === 'files') {
       const read = tool('Read', { file_path: '/workspace/src/app.ts' })
       const second = tool('Read', { file_path: '/workspace/src/main.ts' })
       result(read, 'export const count = 1')

@@ -1,3 +1,4 @@
+import { splitEditStrings } from './editDiff/editDiff'
 import { buildGrepView, parseGrepResult, type FriendlyGrepView } from './grepTool/grepToolView'
 import { buildSessionToolView, type SessionToolView } from './sessionTools/sessionToolView'
 import {
@@ -1359,15 +1360,7 @@ function compactEditSnippet(value: string): string {
   return text.length > 48 ? `${text.slice(0, 45)}...` : text
 }
 
-function countEditLines(value: string): number {
-  if (!value) return 0
-  return Math.max(1, value.split(/\r?\n/).length)
-}
-
-function buildEditSummary(oldString: string, newString: string): string {
-  const oldLines = countEditLines(oldString)
-  const newLines = countEditLines(newString)
-
+function buildEditSummary(oldLines: number, newLines: number): string {
   if (oldLines > 0 && newLines > 0) {
     return oldLines === newLines ? `${oldLines} 行替换` : `${oldLines} 行改为 ${newLines} 行`
   }
@@ -1376,9 +1369,8 @@ function buildEditSummary(oldString: string, newString: string): string {
   return '修改内容'
 }
 
-function buildEditLines(value: string, startLine: number, prefix: string): FriendlyEditLine[] {
-  if (!value) return []
-  return value.split(/\r?\n/).map((text, index) => ({
+function toEditLines(lines: string[], startLine: number, prefix: string): FriendlyEditLine[] {
+  return lines.map((text, index) => ({
     id: `${prefix}-${index}-${text}`,
     lineNumber: startLine > 0 ? String(startLine + index) : '',
     text,
@@ -1386,8 +1378,10 @@ function buildEditLines(value: string, startLine: number, prefix: string): Frien
 }
 
 function normalizeEditItem(rawEdit: Record<string, unknown>, index: number): FriendlyEditItem {
-  const oldString = getStringField(rawEdit, ['old_string', 'oldString', 'old']).trimEnd()
-  const newString = getStringField(rawEdit, ['new_string', 'newString', 'new']).trimEnd()
+  const oldString = getStringField(rawEdit, ['old_string', 'oldString', 'old'])
+  const newString = getStringField(rawEdit, ['new_string', 'newString', 'new'])
+  const hasNew = ['new_string', 'newString', 'new'].some((key) => typeof rawEdit[key] === 'string')
+  const { oldLines, newLines } = splitEditStrings(oldString, newString, { hasNew })
   const oldPreview = compactEditSnippet(oldString)
   const newPreview = compactEditSnippet(newString)
   const startLine = getNumberField(rawEdit, [
@@ -1404,11 +1398,11 @@ function normalizeEditItem(rawEdit: Record<string, unknown>, index: number): Fri
     startLine,
     oldString,
     newString,
-    oldLines: buildEditLines(oldString || '', startLine, `${index}-old`),
-    newLines: buildEditLines(newString || '', startLine, `${index}-new`),
+    oldLines: toEditLines(oldLines, startLine, `${index}-old`),
+    newLines: toEditLines(newLines, startLine, `${index}-new`),
     oldPreview,
     newPreview,
-    summary: buildEditSummary(oldString, newString),
+    summary: buildEditSummary(oldLines.length, newLines.length),
     replaceAll: getBooleanField(rawEdit, ['replace_all', 'replaceAll']),
   }
 }

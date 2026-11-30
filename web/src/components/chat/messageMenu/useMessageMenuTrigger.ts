@@ -1,4 +1,5 @@
 import type { Ref } from 'vue'
+import type { ToolSourceTarget } from '@/features/chat/stores/toolSourceStore'
 import { useEventListener } from '@/shared/composables/useEventListener'
 import type { Point } from './placement'
 import { rise, sink } from './sink'
@@ -23,7 +24,46 @@ export function menuSurfaceAt(target: EventTarget | null) {
   const row = surface?.closest<HTMLElement>('[data-message-id]')
   const messageId = row?.dataset.messageId
   if (!surface || !row || !messageId || surface.dataset.selecting !== undefined) return null
-  return { surface, row, messageId, kind: surface.dataset.messageSurface as MessageMenuSurface }
+  const toolTargets = toolTargetsAt(target, surface)
+  return {
+    surface,
+    row,
+    messageId,
+    kind: surface.dataset.messageSurface as MessageMenuSurface,
+    toolIds: [...new Set(toolTargets.map((item) => item.id))],
+    toolTargets,
+  }
+}
+
+const leafToolNodes = (root: ParentNode) =>
+  [...root.querySelectorAll<HTMLElement>('[data-tool-ids]')].filter(
+    (el) => !el.querySelector('[data-tool-ids]')
+  )
+
+// The calls a press is on: the nearest card, group or group entry; on the bubble's
+// text, its handle or by the menu key, every card in it.
+function toolTargetsAt(target: Element, surface: HTMLElement): ToolSourceTarget[] {
+  const own = target.closest<HTMLElement>('[data-tool-ids]')
+  const marked = (() => {
+    if (own && surface.contains(own)) {
+      if (own.dataset.toolMessageId) return [own]
+      const nested = leafToolNodes(own)
+      return nested.length ? nested : [own]
+    }
+    return leafToolNodes(surface)
+  })()
+  const seen = new Set<string>()
+  const targets: ToolSourceTarget[] = []
+  for (const el of marked) {
+    const messageId = el.dataset.toolMessageId
+    for (const id of (el.dataset.toolIds ?? '').split(' ').filter(Boolean)) {
+      const key = `${messageId ?? ''}\0${id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      targets.push(messageId ? { id, messageId } : { id })
+    }
+  }
+  return targets
 }
 
 export type MenuSurfaceHit = NonNullable<ReturnType<typeof menuSurfaceAt>>

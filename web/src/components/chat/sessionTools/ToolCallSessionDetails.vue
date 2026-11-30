@@ -3,13 +3,16 @@ import { computed, useId } from 'vue'
 import { Pin, User } from '@/shared/icons'
 import AgentSymbol from '../AgentSymbol.vue'
 import ToolCallDetailsTransition from '../ToolCallDetailsTransition.vue'
-import { useRetainedRef } from '../retainedState'
+import ToolInnerFold from '../toolFold/ToolInnerFold.vue'
+import { useInnerFold } from '../useToolAutoDisclosure'
 import type { SessionToolView } from './sessionToolView'
 
 const props = defineProps<{ view: SessionToolView }>()
 const hasSummary = computed(() => props.view.rows.some((row) => row.field === 'summary'))
-const bodyOpen = useRetainedRef('session-message-open', () => false)
+const bodyOpen = useInnerFold('session-message-open', () => false)
+const plainBodyOpen = useInnerFold('session-message-body')
 const bodyId = useId()
+const isLongBody = (text: string) => text.split(/\r?\n/).length > 3 || text.length > 300
 </script>
 
 <template>
@@ -41,6 +44,23 @@ const bodyId = useId()
           </div>
         </ToolCallDetailsTransition>
       </template>
+      <div
+        v-else-if="view.tool === 'SendMessage' && row.field === 'message'"
+        class="flex items-start gap-2"
+      >
+        <span class="shrink-0 text-ink-3">{{ row.label }}</span>
+        <ToolInnerFold
+          v-model:open="plainBodyOpen"
+          :collapsible="isLongBody(row.value)"
+          folded-height="calc(2.75 * 1rem)"
+          class="min-w-0 flex-1"
+        >
+          <span
+            class="block min-w-0 whitespace-pre-wrap break-words pr-[var(--fold-reserve,0px)] text-ink-soft"
+            >{{ row.value }}</span
+          >
+        </ToolInnerFold>
+      </div>
       <div v-else class="flex items-start gap-2">
         <span v-if="row.role" class="flex shrink-0 items-center text-ink-3" :aria-label="row.label">
           <AgentSymbol v-if="row.role === 'assistant'" :size="12" paused aria-hidden="true" />

@@ -96,8 +96,29 @@ describe('ToolCallBubble cloud objects', () => {
 
   it('keeps a failed delete on its header above the error', () => {
     const wrapper = mountBubble('delete_object', { error: 'access denied' })
+    expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
     expect(wrapper.get('.tool-header').text()).toContain('删除云端文件')
-    expect(wrapper.get('.tool-details').text()).toBe('')
-    expect(wrapper.get('.bg-destructive\\/10').text()).toBe('access denied')
+    expect(wrapper.find('[data-tool-details]').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toBe('access denied')
+  })
+
+  it('points aria-controls directly at the error bar on a collapsed failed delete', () => {
+    const wrapper = mount(ToolCallBubble, {
+      props: {
+        toolCall: {
+          id: 'o2',
+          name: 'delete_object',
+          args: { s3_key: 'u/42/docs/a.pdf' },
+          status: 'done',
+          result: JSON.stringify({ error: 'access denied' }),
+        },
+        autoDetails: 'collapsed',
+      },
+      global: { plugins: [createPinia()] },
+    })
+    expect(wrapper.find('[data-tool-details]').exists()).toBe(false)
+    const alertId = wrapper.get('[role="alert"]').attributes('id')
+    expect(alertId).toBeTruthy()
+    expect(wrapper.get('[aria-expanded]').attributes('aria-controls')).toBe(alertId)
   })
 })

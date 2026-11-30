@@ -8,8 +8,8 @@ import { provideRetainedRow, provideRetainedStateStore } from './retainedState'
 import CollapsibleContent from './CollapsibleContent.vue'
 import ToolCallBubble from './ToolCallBubble.vue'
 import ToolCallCommandView from './ToolCallCommandView.vue'
+import ToolCallFileGroupBubble from './ToolCallFileGroupBubble.vue'
 import ToolCallRawView from './ToolCallRawView.vue'
-import ToolCallReadGroupBubble from './ToolCallReadGroupBubble.vue'
 import type { FriendlyCommandView } from './toolCallFriendly'
 
 let mounted: VueWrapper | undefined
@@ -77,16 +77,6 @@ describe('ToolCallBubble across a remount', () => {
     expect(disclosure(row.wrapper)).toBe('false')
   })
 
-  it('restores the raw view', async () => {
-    const key = ref('r1')
-    const row = mountRow(ToolCallBubble, ref({ toolCall: grep('g1') }), key)
-    await row.wrapper.get('[aria-label="查看原始数据"]').trigger('click')
-    await row.remount()
-    expect(row.wrapper.find('[aria-label="查看易读视图"]').exists()).toBe(true)
-    await row.remount(() => (key.value = 'r2'))
-    expect(row.wrapper.find('[aria-label="查看原始数据"]').exists()).toBe(true)
-  })
-
   it('keeps each tool call of a row apart', async () => {
     setActivePinia(createPinia())
     const shown = ref(true)
@@ -125,24 +115,34 @@ describe('file groups across a remount', () => {
     result: 'ok',
   })
 
-  it('keep their opened details and raw view while the group grows', async () => {
+  it('keeps its opened details and independent per-file inner folds while the group grows', async () => {
     const key = ref('r1')
+    const longRead = (id: string): ToolCallState =>
+      read(id) && {
+        ...read(id),
+        result: Array.from({ length: 8 }, (_, i) => `${i + 1}\tline ${i + 1}`).join('\n'),
+      }
     const props = ref<Record<string, unknown>>({
-      toolCalls: [read('f1'), read('f2')],
+      kind: 'read',
+      toolCalls: [longRead('f1'), longRead('f2')],
       autoDetails: 'collapsed',
     })
-    const row = mountRow(ToolCallReadGroupBubble, props, key)
+    const row = mountRow(ToolCallFileGroupBubble, props, key)
     await row.wrapper.get('.tool-disclosure').trigger('click')
-    await row.wrapper.get('[aria-label="查看原始数据"]').trigger('click')
+    const toggles = () => row.wrapper.findAll('[data-tool-file-details] button')
+    expect(toggles().map((b) => b.attributes('aria-expanded'))).toEqual(['false', 'false'])
+    await toggles()[0]?.trigger('click')
+    expect(toggles().map((b) => b.attributes('aria-expanded'))).toEqual(['true', 'false'])
     await row.remount(() => {
-      props.value = { ...props.value, toolCalls: [read('f1'), read('f2'), read('f3')] }
+      props.value = {
+        ...props.value,
+        toolCalls: [longRead('f1'), longRead('f2'), longRead('f3')],
+      }
     })
-    expect(row.wrapper.find('[aria-label="查看易读视图"]').exists()).toBe(true)
-    await row.wrapper.get('[aria-label="查看易读视图"]').trigger('click')
     expect(disclosure(row.wrapper)).toBe('true')
+    expect(toggles().map((b) => b.attributes('aria-expanded'))).toEqual(['true', 'false', 'false'])
     await row.remount(() => (key.value = 'r2'))
     expect(disclosure(row.wrapper)).toBe('false')
-    expect(row.wrapper.find('[aria-label="查看原始数据"]').exists()).toBe(true)
   })
 })
 
@@ -186,7 +186,7 @@ describe('raw view folds across a remount', () => {
   const rawProps = (id: string, compact: boolean) => ({
     toolCall: { id, name: 'Tool', status: 'done', args: {}, result: longText } as ToolCallState,
     toolCallCompact: compact,
-    statusDotClass: '',
+    status: 'done' as const,
     parsedArgs: { body: longText },
     parsedResult: longText,
     hasArgs: true,

@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { describe, expect, it } from 'vitest'
 import ToolCallFileDetails from './ToolCallFileDetails.vue'
 import { buildFriendlyToolView } from './toolCallFriendly'
@@ -10,24 +11,33 @@ import { buildFriendlyToolView } from './toolCallFriendly'
 type View = NonNullable<ReturnType<typeof buildFriendlyToolView>>
 const view = (name: string, args: unknown, result?: unknown) =>
   buildFriendlyToolView(name, args, result) as Extract<View, { kind: 'read' | 'write' | 'edit' }>
-const mountDetails = (name: string, args: unknown, result?: unknown) =>
-  mount(ToolCallFileDetails, {
+const mountDetails = (name: string, args: unknown, result?: unknown) => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  return mount(ToolCallFileDetails, {
     props: { view: view(name, args, result), args },
-    global: { stubs: { ToolCallDetailsTransition: { template: '<div><slot /></div>' } } },
+    global: {
+      plugins: [pinia],
+      stubs: { ToolCallDetailsTransition: { template: '<div><slot /></div>' } },
+    },
   })
+}
 const pane = (wrapper: ReturnType<typeof mountDetails>) => wrapper.get('[data-tool-file-details]')
 const cells = (row: Element) => [...row.children].map((cell) => cell.textContent?.trim())
-// [side, sign, text] for each diff row, in order.
+// [side, sign, text] for each diff row, in order (handles 2-col compact and 3-col numbered rows).
 const diffRows = (wrapper: ReturnType<typeof mountDetails>) =>
   wrapper.findAll('[data-diff]').flatMap((group) =>
     [...group.element.children].map((row) => {
-      const [, sign, text] = cells(row)
-      return [group.attributes('data-diff'), sign, text]
+      const cols = cells(row)
+      return [group.attributes('data-diff'), cols[cols.length - 2], cols[cols.length - 1]]
     })
   )
 // [number, text] for each numbered line, in order.
 const numberedRows = (wrapper: ReturnType<typeof mountDetails>) =>
-  [...pane(wrapper).element.firstElementChild!.children].map(cells)
+  pane(wrapper)
+    .findAll('span')
+    .filter((span) => span.element.children.length === 2)
+    .map((span) => cells(span.element))
 
 describe('ToolCallFileDetails', () => {
   it('shows an edit as a diff: removed lines red with "-", added lines green with "+"', () => {
@@ -98,5 +108,14 @@ describe('ToolCallFileDetails', () => {
     const wrapper = mountDetails('Edit', { file_path: '/a.ts', old_string: 'a', new_string: 'b' })
     await wrapper.setProps({ expanded: false })
     expect((pane(wrapper).element as HTMLElement).style.display).toBe('none')
+  })
+
+  it('folds long Read content by default and expands it on click', async () => {
+    const longRead = Array.from({ length: 8 }, (_, i) => `${i + 1}\tline ${i + 1}`).join('\n')
+    const wrapper = mountDetails('Read', { file_path: '/a.ts' }, longRead)
+    const toggle = wrapper.get('[aria-label="展开全部内容"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    await toggle.trigger('click')
+    expect(wrapper.get('[aria-label="收起内容"]').attributes('aria-expanded')).toBe('true')
   })
 })

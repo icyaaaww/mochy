@@ -144,3 +144,23 @@ describe('ToolCallWebFetchView favicon loading', () => {
     )
   })
 })
+
+describe('ToolCallWebFetchView layout', () => {
+  it('places pageName and prompt on one line directly above the excerpt', () => {
+    const wrapper = mount(ToolCallWebFetchView, {
+      props: {
+        webFetch: makeWebFetch({
+          title: 'Retry & Backoff Guide',
+          prompt: '提取指数退避与抖动配置建议',
+          excerpt: 'Use truncated exponential backoff with full jitter.',
+        }),
+      },
+    })
+    const link = wrapper.get('a')
+    const prompt = wrapper.get('[title="提取指数退避与抖动配置建议"]')
+    expect(link.text()).toBe('Retry & Backoff Guide')
+    expect(prompt.element.parentElement).toBe(link.element.parentElement)
+    expect(link.element.parentElement?.textContent).toContain('·')
+    expect(wrapper.get('p').text()).toBe('Use truncated exponential backoff with full jitter.')
+  })
+})

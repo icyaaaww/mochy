@@ -17,7 +17,7 @@ const mounted = new Set(props.lines.map((line) => line.id))
     <span class="text-right text-ink-3">
       {{ line.lineNumber || '-' }}
     </span>
-    <span class="whitespace-pre-wrap [overflow-wrap:anywhere]">
+    <span class="whitespace-pre-wrap pr-[var(--fold-reserve,0px)] [overflow-wrap:anywhere]">
       {{ line.text || ' ' }}
     </span>
   </span>

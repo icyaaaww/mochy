@@ -36,12 +36,7 @@ const label = computed(() => ({ running: '运行中', done: '已完成', error: 
       </button>
     </div>
     <section class="preview-card" aria-label="实际尺寸">
-      <ToolCallHeader
-        :status="status"
-        :background="mode === 'background'"
-        :raw="false"
-        :can-toggle-raw="false"
-      >
+      <ToolCallHeader :status="status" :background="mode === 'background'">
         <Terminal class="h-3 w-3 shrink-0 text-primary" />
         <span class="shrink-0 text-xs font-medium">运行命令</span>
         <span class="text-xs text-muted-foreground">{{ label }}</span>

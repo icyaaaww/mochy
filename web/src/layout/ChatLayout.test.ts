@@ -75,6 +75,7 @@ const setupMocks = (
     sandboxes,
     loadCapabilities: vi.fn(async () => {}),
     conversations,
+    activities: ref<Record<string, { running?: boolean }>>({}),
     messages,
     isLoadingMessages,
     isSettings,
@@ -159,6 +160,7 @@ const setupMocks = (
   vi.doMock('@/features/chat', () => ({
     useChatShell: () => ({
       conversations: state.conversations,
+      activities: state.activities,
       messages: state.messages,
       // As useChat's: a draft's exchange, the view over an entry, else its messages.
       displayMessages: (key: string | null) =>
@@ -172,7 +174,9 @@ const setupMocks = (
       selectConversation: state.selectConversation,
       switchMessageBranch: state.switchMessageBranch,
       isConversationStreaming: vi.fn(() => false),
-      isConversationRunning: vi.fn(() => false),
+      isConversationRunning: vi.fn(
+        (id: string | null) => !!id && state.activities.value[id]?.running === true
+      ),
       stopStreaming: state.stopStreaming,
       showChatSidebar: state.showChatSidebar,
       sidebarView: state.sidebarView,
@@ -208,11 +212,10 @@ const setupMocks = (
   return state
 }
 
-const makeStub = (name: string) => ({
+const makeStub = (name: string, props?: string[]) => ({
   name,
-  setup() {
-    return () => h('div')
-  },
+  ...(props ? { props } : {}),
+  setup: () => () => h('div'),
 })
 
 const ChatSidebarCreateStub = {
@@ -1124,12 +1127,14 @@ describe('ChatLayout', () => {
   })
 
   describe('back over the workspace', () => {
-    const mountWorkspace = async (mobile: boolean) => {
+    const mountWorkspace = async (mobile: boolean, realToolSource = false) => {
       const state = setupMocks(mobile)
       const ChatLayout = (await import('./ChatLayout.vue')).default
       const { useFilePreviewStore } = await import('@/features/file-preview')
       const { useContainerTerminalStore } = await import('@/features/container-terminal')
+      const { useToolSourceStore } = await import('@/features/chat/stores/toolSourceStore')
       const wrapper = mount(ChatLayout, {
+        ...(realToolSource ? { attachTo: document.body } : {}),
         global: {
           stubs: {
             ChatCard: ChatCardStub,
@@ -1137,12 +1142,16 @@ describe('ChatLayout', () => {
             SidebarNavBar: makeStub('SidebarNavBar'),
             FilePreviewPane: makeStub('FilePreviewPane'),
             ContainerTerminalPane: makeStub('ContainerTerminalPane'),
+            ...(realToolSource
+              ? {}
+              : { ToolSourcePane: makeStub('ToolSourcePane', ['runActive']) }),
           },
         },
       })
       await flushPromises()
       const preview = useFilePreviewStore()
       const terminal = useContainerTerminalStore()
+      const toolSource = useToolSourceStore()
       const openFile = () =>
         preview.open({
           source: 'cloud-space',
@@ -1155,9 +1164,21 @@ describe('ChatLayout', () => {
           previewable: false,
         })
       const openTerminal = () => terminal.open({ id: 'container-1', state: 'running' })
+      const openToolSource = () =>
+        toolSource.open({ anchorId: 'm-1', ids: ['tc-1'], keyboard: false })
       const layer = state.historyLayers.workspace
       if (!layer) throw new Error('workspace history layer not registered')
-      return { wrapper, layer, preview, terminal, openFile, openTerminal }
+      return {
+        state,
+        wrapper,
+        layer,
+        preview,
+        terminal,
+        toolSource,
+        openFile,
+        openTerminal,
+        openToolSource,
+      }
     }
 
     it.each([true, false])(
@@ -1210,6 +1231,86 @@ describe('ChatLayout', () => {
       expect(layer.open.value).toBe(false)
       wrapper.unmount()
     })
+
+    it('closes a file preview opened over tool source first, then the tool source beneath it', async () => {
+      const { wrapper, layer, preview, toolSource, openFile, openToolSource } =
+        await mountWorkspace(true)
+      const bg = [
+        wrapper.findComponent({ name: 'ChatSidebar' }).element.parentElement,
+        wrapper.get('[data-testid="chat-card"]').element.parentElement?.parentElement,
+      ]
+      openToolSource()
+      await openFile()
+      await flushPromises()
+      expect(layer.open.value).toBe(true)
+      expect(bg.map((el) => [el?.hasAttribute('inert'), el?.getAttribute('aria-hidden')])).toEqual([
+        [true, 'true'],
+        [true, 'true'],
+      ])
+
+      layer.close()
+      await flushPromises()
+      expect(preview.currentFile).toBeNull()
+      expect(toolSource.request).not.toBeNull()
+      expect(layer.open.value).toBe(true)
+
+      layer.close()
+      await flushPromises()
+      expect(toolSource.request).toBeNull()
+      expect(layer.open.value).toBe(false)
+      expect(bg.map((el) => el?.getAttribute('aria-hidden'))).toEqual([null, null])
+      wrapper.unmount()
+    })
+
+    it('keeps tool source open across same-tree branch switches and closes on another tree or draft', async () => {
+      const { state, wrapper, toolSource, openToolSource } = await mountWorkspace(false)
+      const { useChatStore } = await import('@/features/chat/stores/chatStore')
+      const chatStore = useChatStore()
+      chatStore.recordBranchTree('c-1', 'tree-1')
+      chatStore.recordBranchTree('c-1-branch', 'tree-1')
+      chatStore.recordBranchTree('c-2', 'tree-2')
+      state.activities.value = { 'c-1': { running: true }, 'c-1-branch': { running: false } }
+      openToolSource()
+      await flushPromises()
+      state.openConversation('c-1-branch')
+      await flushPromises()
+      expect(toolSource.request).not.toBeNull()
+      expect(wrapper.findComponent({ name: 'ToolSourcePane' }).props('runActive')).toBe(true)
+      state.openConversation('c-2')
+      await flushPromises()
+      expect(toolSource.request).toBeNull()
+      openToolSource()
+      await flushPromises()
+      state.openDraft('draft-1')
+      await flushPromises()
+      expect(toolSource.request).toBeNull()
+      wrapper.unmount()
+    })
+
+    it('returns keyboard focus to the trigger when ToolSourcePane unmounts via v-if', async () => {
+      const { state, wrapper, toolSource } = await mountWorkspace(false, true)
+      await import('@/components/tool-source/ToolSourcePane.vue')
+      const first = state.messages.value['c-1']?.[0]
+      if (first) {
+        first.tool_calls = [{ id: 'tc-1', name: 'Read', status: 'done', args: '{}', result: 'ok' }]
+      }
+      const trigger = document.createElement('button')
+      document.body.appendChild(trigger)
+      try {
+        trigger.focus()
+        toolSource.open({ anchorId: 'm-1', ids: ['tc-1'], keyboard: true })
+        await flushPromises()
+        await flushPromises()
+        expect(document.activeElement).not.toBe(trigger)
+
+        toolSource.close()
+        await flushPromises()
+        expect(document.activeElement).toBe(trigger)
+      } finally {
+        wrapper.unmount()
+        trigger.remove()
+      }
+    })
   })
 
   it('loads the panes its first screen does not show only once idle, then shows them', async () => {
@@ -1221,6 +1322,7 @@ describe('ChatLayout', () => {
       ContainerInspectorSidebar: '@/components/chat/ContainerInspectorSidebar.vue',
       FilePreviewPane: '@/components/file-preview/FilePreviewPane.vue',
       ContainerTerminalPane: '@/components/container-terminal/ContainerTerminalPane.vue',
+      ToolSourcePane: '@/components/tool-source/ToolSourcePane.vue',
     }
     const loaded: string[] = []
     for (const [name, path] of Object.entries(panes)) {

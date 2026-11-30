@@ -7,7 +7,9 @@ import { useTheme } from '@/composables/useTheme'
 import { sanitizeMarkdownHtml } from '@/shared/lib/markdownSanitizer'
 import type { FriendlyAgentView } from './toolCallFriendly'
 import ToolCallDetailsTransition from './ToolCallDetailsTransition.vue'
+import ToolCallFailureBar from './toolFailure/ToolCallFailureBar.vue'
 import { useHeightFold } from './useHeightFold'
+import { useInnerFold } from './useToolAutoDisclosure'
 
 const props = defineProps<{
   agent: FriendlyAgentView
@@ -25,11 +27,11 @@ const { isDark } = useTheme()
 const markdownTheme = computed(() => (isDark.value ? 'dark' : 'light'))
 const previewId = `agent-result-${useId()}`
 // The task prompt opens under its note like the tool's own details.
-const promptOpen = ref(false)
+const promptOpen = useInnerFold('agent:prompt', () => false)
 const promptId = useId()
 // Long results fold to a few lines; the full text is one tap away.
 const resultBox = ref<HTMLElement>()
-const resultOpen = ref(false)
+const resultOpen = useInnerFold('agent:result', () => false)
 const resultOverflows = ref(false)
 const resultFold = useHeightFold(resultBox)
 const toggleResult = () => resultFold.toggle(() => (resultOpen.value = !resultOpen.value))
@@ -86,12 +88,7 @@ onBeforeUnmount(() => measure.disconnect())
       </ToolCallDetailsTransition>
     </div>
 
-    <p
-      v-if="agent.error && !isRunning"
-      class="whitespace-pre-wrap rounded-sm bg-destructive/10 px-2 py-1 leading-relaxed text-destructive/85 [overflow-wrap:anywhere]"
-    >
-      {{ agent.error }}
-    </p>
+    <ToolCallFailureBar v-if="agent.error && !isRunning" :text="agent.error" expanded />
 
     <div
       v-if="agent.result && !isRunning"

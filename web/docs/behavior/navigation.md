@@ -81,11 +81,11 @@
 
 ### 没有自己路由的全屏覆盖层用 `useHistoryLayer`
 
-覆盖层开着时，它在当前 URL 上占一条历史记录（`state[key]`）；系统返回就关掉它，下面的页面不动；应用内关闭用 `backInApp` 退掉这条记录；关掉后还有东西开着，就再压上一条。手机上的文件预览和容器终端共用一层 `workspace`：返回等于点 ×，终端先关当前标签，再关它下面的预览。这类全屏面板的页头在手机上让出顶部安全区。
+覆盖层开着时，它在当前 URL 上占一条历史记录（`state[key]`）；系统返回就关掉它，下面的页面不动；应用内关闭用 `backInApp` 退掉这条记录；关掉后还有东西开着，就再压上一条。文件预览、工具原文和容器终端按打开先后组成工作区栈（`layout/useWorkspaceSlot.ts`），在手机上共用一层 `workspace`：返回等于点 ×，依次关闭栈顶面板并露出下一层（例如在工具原文里点“查看保存内容”打开文件预览，关闭预览回到工具原文；终端先关当前标签），栈空才收起。这类全屏面板在手机上都让出安全区。
 
 - 为什么：只有 store 状态没有历史层时，侧滑会让下面的页面后退，覆盖层退不出去。
-- 代码：`src/shared/composables/useHistoryLayer.ts`；`ChatLayout.vue` 中 `useHistoryLayer('workspace', …)`；`FilePreviewPane.vue`、`ContainerTerminalPane.vue` 的 `padding-top: env(safe-area-inset-top)`
-- 测试：`src/shared/composables/useHistoryLayer.test.ts`「closes on back and leaves the page beneath where it was」「gives the entry back when closed in-app, so back is never a dead step」；`ChatLayout.test.ts`「closes the terminal first, then the preview it was opened over」
+- 代码：`src/shared/composables/useHistoryLayer.ts`；`src/layout/useWorkspaceSlot.ts`（`useHistoryLayer('workspace', …)`）；`FilePreviewPane.vue`、`ToolSourcePane.vue`、`ContainerTerminalPane.vue` 的安全区内边距
+- 测试：`src/shared/composables/useHistoryLayer.test.ts`「closes on back and leaves the page beneath where it was」「gives the entry back when closed in-app, so back is never a dead step」；`src/layout/useWorkspaceSlot.test.ts`；`ChatLayout.test.ts`「closes the terminal first, then the preview it was opened over」「closes a file preview opened over tool source first, then the tool source beneath it」
 
 ## 3. 冷启动
 

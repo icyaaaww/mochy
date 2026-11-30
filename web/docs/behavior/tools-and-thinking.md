@@ -21,11 +21,11 @@
 
 ### 判断工具失败用 `getToolCallFailure`，不只看 `status === 'error'`
 
-先看调用自身的 `error`，否则解析 `{error}` 结果。失败文字放在卡片折叠区之外，收起时也看得见，展开时只出现一次。命令卡也显示这个错误框，不把它当成 stderr 豁免掉。表头状态灯仍按调用的 `status`。
+先看调用自身的 `error`，否则解析 `{error}` 结果。单卡和文件组的表头状态灯遇到 `getToolCallFailure`（或后台任务失败）且当前不在运行/等待中时，统一亮红灯（`失败`）；命令非零退出码不算工具失败，表头仍亮绿灯。所有工具卡（友好单卡、未识别原始单卡，以及友好或降级原始的文件组）都在表头之下、`.tool-details` 之外统一挂一个 `ToolCallFailureBar`（`role="alert"`），收起时为单行截断错误条，展开后原地切换为完整换行错误框（收起动画无重影、DOM 始终最多一个 `role="alert"`）；没有正文详情的纯错误友好卡不挂载空的 `.tool-details`，表头 `aria-controls` 直接指向错误条。带失败信息或转存元数据的卡片总是可展开。超长输出转存提示（`ToolOutputNotice`）放在展开区 `.tool-details` 内（单卡与文件组一致），表头仅在收起态以轻量标签（`已转存` / `转存失败`）交代状态，展开后隐藏以避免重复。命令卡也显示这个错误框，不把它当成 stderr 豁免掉。
 
-- 为什么：生产里流处理和历史映射都把收到结果的调用置为 `done`，只认 `error` 状态的失败展示永远不会触发。
-- 代码：`src/components/chat/toolCallFriendly.ts` 的 `getToolCallFailure`；`src/components/chat/ToolCallBubble.vue` 的 `failureText`
-- 测试：`src/components/chat/ToolCallGroupBubble.error.test.ts`「shows a failure the backend reported as an {error} result while collapsed」；`src/components/chat/ToolCallBubble.cloudTree.test.ts`「shows a command error once, in the error box」
+- 为什么：生产里流处理和历史映射都把收到结果的调用置为 `done`，只认 `error` 状态的失败展示和红灯永远不会触发；收起时保留一行错误摘要让失败原因一眼可读，点开后看完整错误与详情且不重复渲染。
+- 代码：`src/components/chat/toolCallFriendly.ts` 的 `getToolCallFailure`；`src/features/chat/utils/toolCallDisplayStatus.ts` 的 `toolCallIndicatorStatus`、`toolUnexecutedLabel`；`src/components/chat/toolFailure/ToolCallFailureBar.vue`；`src/components/chat/ToolCallBubble.vue`；`src/components/chat/ToolCallFileGroupBubble.vue`
+- 测试：`src/components/chat/ToolCallGroupBubble.error.test.ts`；`src/components/chat/ToolCallBubble.cloudTree.test.ts`；`src/components/chat/ToolCallBubble.disclosure.test.ts`
 
 ### 判定里用 `settled` 的工具，失败时保留自己的卡片：显示输入，不报空结果
 
@@ -55,10 +55,25 @@
 
 ### 文件工具的展开面板和悬停浮框是同一套组件；面板开着时不弹浮框
 
-Edit 显示红绿 diff，Read/Write 显示带行号的行。两处都用 `ToolCallEditDiff.vue` 和 `ToolCallFileLines.vue`，改展示就改这两个组件。面板开着（自动展开或读者重开）时浮框禁用，收起后恢复；历史里悬停照常有浮框。
+Edit 先按行裁剪首尾相同的上下文行、各保留一行中性上下文再渲染红绿 diff（1–4 行成对改动叠一层行内字符高亮，超过 4 行单按钮折叠，支持多块同步弹簧），Read/Write 显示带行号的行。两处都用 `ToolCallEditDiff.vue` 和 `ToolCallFileLines.vue`，改展示就改这两个组件；悬停浮框里的 Edit 保持不折叠，内联面板超长时默认折叠。面板开着（自动展开或读者重开）时浮框禁用，收起后恢复；历史里悬停照常有浮框。
 
-- 代码：`ToolCallBubble.vue` 的 `fileDetailsOpen`（传给 `:preview-disabled`）；`src/components/chat/useToolCallFloatingPreview.ts` 的 `disabled` 选项
-- 测试：`src/components/chat/ToolCallFilePreviewGate.test.ts`「shows no preview for a file streaming open, and shows it once the file folds」「shows no preview while the reader has the folded group reopened」
+- 代码：`ToolCallBubble.vue` 的 `fileDetailsOpen`（传给 `:preview-disabled`）；`src/components/chat/editDiff/editDiff.ts`；`src/components/chat/useToolCallFloatingPreview.ts` 的 `disabled` 选项
+- 测试：`src/components/chat/ToolCallFilePreviewGate.test.ts`「shows no preview for a file streaming open, and shows it once the file folds」「shows no preview while the reader has the folded group reopened」；`src/components/chat/editDiff/editDiff.test.ts`、`ToolCallEditDiff.test.ts`
+
+### 内层折叠：外层只会折起内层，永远不会展开它
+
+工具卡详情里的长内容（Read/Write/Edit 文件面板、Grep 结果、WebSearch 结果、write_stdin 输入、无摘要 SendMessage 正文，以及已有的命令、命令输出、未知工具正文、Agent 任务说明/结果、有摘要 SendMessage 正文）默认按“次要长内容”偏好折叠（Agent 任务说明/结果与有摘要 SendMessage 始终默认折叠）。外层随流自动展开或读者重开外层时，不会展开内层；外层下一次重新打开之前，把内层复位回折叠（偏好为“始终展开”时，读者手动折上的块也不会被外层重开再次展开）。行在虚拟列表卸载重挂期间不算重新打开，读者的选择保留（含 Agent 两处折叠）；文件组内每个文件各自保留独立状态。分享导出时，本次新增的内层折叠全部展开并隐藏开关，命令卡等已有折叠保持现状。
+
+- 为什么：外层随流自动展开时若把几十行文件/搜索内容全摊开会瞬间冲走视野；外层收起再重开时复位避免陈旧展开状态残留。
+- 代码：`src/components/chat/useToolAutoDisclosure.ts` 的 `useInnerFold`、`provideToolInnerFoldExpand`、`useToolInnerFoldForceOpen`；`src/components/chat/toolFold/ToolInnerFold.vue`；`src/components/chat/ToolCallFileDetails.vue`
+- 测试：`src/components/chat/ChatCard.autoTools.test.ts`；`src/components/chat/toolFold/ToolInnerFold.test.ts`；`src/components/chat/ToolCallBubble.retained.test.ts`；`src/components/chat/ChatCard.share.test.ts`
+
+### 工具原文查看器：去掉卡片上的 `</>`，改由消息菜单在工作区打开
+
+卡片和文件组表头不再放置 `</>` 切换按钮，也不在卡内原地切到有损的原始视图（认不出的工具和含未识别成员的组正文仍照旧用 `ToolCallRawView`）。读者在消息右键/长按/键盘菜单选“工具原文”，在工作区（桌面第三栏，手机全屏层）打开忠实排版面板：按点取最近的 `[data-tool-ids]`（单卡、组内文件行或整组），无按点时取气泡内全部调用；多调用用标签条切换，持有的 `ToolCallState` 原地跟随流式增长且不自动跳滚。屏幕上显示的字都是原文里的字（仅规范转义的多行 JSON 字符串展开成解码代码块，逆变换为 `JSON.stringify`），不可见字符以 CSS 生成内容标记，不参与复制，每块右上角“复制”写入精确原文。
+
+- 代码：`src/components/tool-source/sourceLayout.ts`、`ToolSourcePane.vue`、`ToolSourceCall.vue`、`ToolSourceText.vue`、`ToolSourceLegend.vue`；`src/features/chat/stores/toolSourceStore.ts`
+- 测试：`src/components/tool-source/sourceLayout.test.ts`、`ToolSourcePane.test.ts`；`src/components/chat/ChatCard.messageMenu.test.ts`
 
 ### 工具还在排队时，等待三点一直撑到第一个工具出现，由同一个壳形变过去
 
@@ -92,16 +107,16 @@ Edit 显示红绿 diff，Read/Write 显示带行号的行。两处都用 `ToolCa
 - 代码：`src/components/chat/grepTool/grepToolView.ts` 的 `parseGrepResult`、`buildGrepView`
 - 测试：`src/components/chat/grepTool/grepToolView.test.ts`
 
-### WebSearch 的回答里没有 `Links:` 行就是没有结果
+### WebSearch 的回答里没有 `Links:` 行就是没有结果；超过 4 条可展开看全部
 
-现在的回答没有结果时写 `No links found.`；更早的回答只是不写 `Links:` 行。两种都显示"没有找到结果"。
+现在的回答没有结果时写 `No links found.`；更早的回答只是不写 `Links:` 行。两种都显示"没有找到结果"。客户端拿到超过 4 条结果时，默认折到 4 条加第 5 条上半截（静止折叠时只挂前 5 条，避免提前请求其余站点图标），摘要照旧显示 `· +M`；点列表下方“展开 / 收起”查看全部结果，展开后 `· +M` 随未完整显示条数归零消失。
 
-- 代码：`src/components/chat/toolCallFriendly.ts` 的 `resultHasNoWebSearchResults`
-- 测试：`src/components/chat/toolCallFriendly.web.test.ts`「reads an answer without a Links line as no results」
+- 代码：`src/components/chat/toolCallFriendly.ts` 的 `resultHasNoWebSearchResults`；`src/components/chat/ToolCallWebSearchView.vue`
+- 测试：`src/components/chat/toolCallFriendly.web.test.ts`「reads an answer without a Links line as no results」；`src/components/chat/toolFold/ToolInnerFold.test.ts`
 
 ### 会话工具用紧凑列表、角色图标和消息摘要展示详情
 
-`ListSessions` 的会话名左对齐，置顶图钉静态显示在行右侧。`ReadSession` 的助手和用户摘录分别用 Agent、用户图标加冒号标记。`SendMessage` 的目标前加 `@`；没有摘要（含纯空白）时隐藏摘要行、直接显示正文，有摘要时正文默认折叠，可手动展开。摘要和正文原文不截断。
+`ListSessions` 的会话名左对齐，置顶图钉静态显示在行右侧。`ReadSession` 的助手和用户摘录分别用 Agent、用户图标加冒号标记。`SendMessage` 的目标前加 `@`；没有摘要（含纯空白）时隐藏摘要行、直接显示正文（超过 3 行或 300 字时走内层折叠，可手动展开），有摘要时正文默认折叠，可手动展开。摘要和正文原文不截断。
 
 - 代码：`src/components/chat/sessionTools/ToolCallSessionDetails.vue`、`sessionToolView.ts`
 - 测试：`src/components/chat/sessionTools/ToolCallSessionDetails.test.ts`、`ToolCallSessionView.test.ts`
@@ -125,7 +140,7 @@ Edit 显示红绿 diff，Read/Write 显示带行号的行。两处都用 `ToolCa
 
 ### 后台任务卡读任务的真实状态，不看完成通知有没有送达
 
-任务 id 优先取工具结果的 `background_task` 元信息，旧数据才解析回执里的 JSON。拿到 id 后去会话的任务列表里找状态；列表里还没有时当作仍在运行。失败任务的 `failure_reason` 随列表返回，卡片直接显示这次任务的失败原因；切到原始视图仍保留原因，启动回执只表示受理。旧记录没有原因时不猜测。任务列表读失败 3 秒后重试。卡片保留工具自己的视图和输入，不显示任务 id 和回执；停止按钮在表头，停止请求发出后显示"停止中"、不给第二次。
+任务 id 优先取工具结果的 `background_task` 元信息，旧数据才解析回执里的 JSON。拿到 id 后去会话的任务列表里找状态；列表里还没有时当作仍在运行。失败任务的 `failure_reason` 随列表返回，卡片直接显示这次任务的失败原因，启动回执只表示受理。旧记录没有原因时不猜测。任务列表读失败 3 秒后重试。卡片保留工具自己的视图和输入，不显示任务 id 和回执；停止按钮在表头，停止请求发出后显示"停止中"、不给第二次。
 
 - 为什么：完成通知要等下一次模型调用前才送达，比真实完成晚几秒，以它为准卡片和对话会互相矛盾。
 - 代码：`src/features/chat/composables/backgroundTasks.ts` 的 `backgroundTaskId`、`useBackgroundTask`、`useBackgroundTasks`；`ToolCallBubble.vue` 的 `headerStatus`

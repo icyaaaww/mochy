@@ -1,8 +1,9 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
+import { useToolSourceStore } from '@/features/chat/stores/toolSourceStore'
 import type { Message } from '@/features/chat/types'
 import { LONG_PRESS_MS } from './messageMenu/useMessageMenuTrigger'
 import { closeMessageMenu, menuActions, openMessageMenu } from '@/test/messageMenu'
@@ -60,11 +61,13 @@ function setup(
   props: Record<string, unknown> = {},
   { teleport = false } = {}
 ) {
+  const pinia = createPinia()
+  setActivePinia(pinia)
   wrapper = mount(ChatCard, {
     attachTo: document.body,
     props: { messages, conversationId: 'c', isStreaming: false, ...props },
     global: {
-      plugins: [createPinia()],
+      plugins: [pinia],
       stubs: {
         MdPreview: mdPreviewStub,
         ChatInput: ChatInputStub,
@@ -189,7 +192,7 @@ describe('message menu: opening', () => {
     expect(menu(w).exists()).toBe(false)
   })
 
-  it('a reply that ends on a tool card opens its menu on the card: retry, no copy', async () => {
+  it('a reply that ends on a tool card opens its menu on the card: source, retry, share (no copy)', async () => {
     const w = setup([
       msg('u1', 'user'),
       msg('a1', 'assistant', {
@@ -200,7 +203,93 @@ describe('message menu: opening', () => {
     const event = rightClick(w.get('[data-tool-ids="t1"]').element)
     await flushPromises()
     expect(event.defaultPrevented).toBe(true)
-    expect(menuActions(w)).toEqual(['retry', 'share'])
+    expect(menuActions(w)).toEqual(['source', 'retry', 'share'])
+    await item(w, 'source').trigger('click')
+    await flushPromises()
+    expect(menu(w).exists()).toBe(false)
+    expect(useToolSourceStore().request).toMatchObject({
+      anchorId: 'a1',
+      ids: ['t1'],
+      keyboard: false,
+    })
+  })
+
+  it('targets a single file row inside a file group, or the whole bubble from prose', async () => {
+    const w = setup([
+      msg('u1', 'user'),
+      msg('a1', 'assistant', {
+        content: 'done reading',
+        tool_calls: [
+          { id: 'r1', name: 'Read', args: { file_path: '/a.ts' }, status: 'done', result: '1\ta' },
+          { id: 'r2', name: 'Read', args: { file_path: '/b.ts' }, status: 'done', result: '1\tb' },
+        ],
+      }),
+    ])
+    rightClick(w.get('[data-tool-ids="r2"]').element)
+    await flushPromises()
+    expect(menuActions(w)).toEqual(['copy', 'source', 'retry', 'share'])
+    await item(w, 'source').trigger('click')
+    await flushPromises()
+    expect(useToolSourceStore().request?.ids).toEqual(['r2'])
+
+    rightClick(w.get('[data-message-id="a1"] [data-message-text]').element)
+    await flushPromises()
+    await item(w, 'source').trigger('click')
+    await flushPromises()
+    expect(useToolSourceStore().request?.ids).toEqual(['r1', 'r2'])
+  })
+
+  it('disambiguates duplicate tool call IDs across merged messages by originating messageId', async () => {
+    const w = setup([
+      msg('u1', 'user'),
+      msg('m1', 'assistant', {
+        content: '',
+        tool_calls: [
+          {
+            id: 'same',
+            name: 'Read',
+            args: { file_path: '/first.ts' },
+            status: 'done',
+            result: '1\tfirst',
+          },
+        ],
+      }),
+      msg('m2', 'assistant', {
+        content: '',
+        tool_calls: [
+          {
+            id: 'same',
+            name: 'Read',
+            args: { file_path: '/second.ts' },
+            status: 'done',
+            result: '1\tsecond',
+          },
+        ],
+      }),
+    ])
+
+    rightClick(w.get('[data-tool-message-id="m2"]').element)
+    await flushPromises()
+    await item(w, 'source').trigger('click')
+    await flushPromises()
+    expect(useToolSourceStore().request).toMatchObject({
+      anchorId: 'm1',
+      ids: ['same'],
+      targets: [{ id: 'same', messageId: 'm2' }],
+    })
+
+    rightClick(w.get('[data-tool-ids="same same"] [data-status]').element)
+    await flushPromises()
+    await item(w, 'source').trigger('click')
+    await flushPromises()
+    expect(useToolSourceStore().request).toMatchObject({
+      anchorId: 'm1',
+      ids: ['same'],
+      targets: [
+        { id: 'same', messageId: 'm1' },
+        { id: 'same', messageId: 'm2' },
+      ],
+    })
   })
 
   it('a reply of pictures alone opens its menu on them, with retry', async () => {
@@ -327,7 +416,7 @@ describe('message menu: long press', () => {
       }),
     ])
     const card = surface(w, 'a1')
-    const button = w.get('[data-tool-ids="t1"] button').element
+    const button = w.get('[data-tool-ids="t1"] [aria-label="展开工具详情"]').element
     fire(button, 'pointerdown', { ...touch })
     await vi.advanceTimersByTimeAsync(LONG_PRESS_MS)
     await flushPromises()

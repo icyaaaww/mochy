@@ -2,6 +2,8 @@
 import ToolCallPreviewTransition from './ToolCallPreviewTransition.vue'
 import { computed, ref } from 'vue'
 import { FileText } from '@/shared/icons'
+import { useInnerFold } from './useToolAutoDisclosure'
+import ToolInnerFold from './toolFold/ToolInnerFold.vue'
 import type { FriendlyGrepContentMatch, FriendlyGrepView } from './grepTool/grepToolView'
 import ToolCallFileListTransition from './ToolCallFileListTransition.vue'
 import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
@@ -86,6 +88,15 @@ const fileListItemCount = computed(() => {
   if (props.grep.mode === 'count') return props.grep.countEntries.length
   return props.grep.filenames.length
 })
+// More than four rows fold like the search results: four rows whole and an optical half
+// of the fifth (0.75rem clears top leading + bottom fade). Each row is 0.25rem apart and 1rem tall.
+const FOLDED_ROWS = 4
+const FOLDED_HEIGHT = 'calc(4 * 1.25rem + 0.25rem + 0.75rem)'
+const open = useInnerFold('grep')
+const foldable = computed(() => fileListItemCount.value > FOLDED_ROWS)
+// Folded and at rest, the rows past the half one are not mounted.
+const shownRows = <T,>(rows: T[], restingFolded: boolean) =>
+  restingFolded ? rows.slice(0, FOLDED_ROWS + 1) : rows
 const fileListAnimation = useToolCallFileListAnimation({
   itemCount: fileListItemCount,
   isRunning: computed(() => props.isRunning),
@@ -140,110 +151,119 @@ function lineLabel(match: FriendlyGrepContentMatch) {
 
     <div v-if="grep.noMatches" class="py-1 text-meta text-ink-3">没有匹配的文件或内容。</div>
 
-    <ToolCallFileListTransition
-      v-else-if="grep.mode === 'content'"
-      class="space-y-0"
-      :is-running="isRunning"
-      :animate="fileListAnimation.shouldAnimate.value"
-      :appear="fileListAnimation.shouldAppear.value"
-      @settled="fileListAnimation.settled"
+    <ToolInnerFold
+      v-else
+      v-slot="{ restingFolded }"
+      v-model:open="open"
+      :collapsible="foldable"
+      :folded-height="FOLDED_HEIGHT"
+      toggle="below"
     >
-      <div
-        v-for="group in contentGroups"
-        :key="group.file"
-        class="relative mt-1 flex min-w-0 items-center gap-3 rounded-sm px-0.5 py-0 transition-colors hover:bg-fill-1"
+      <ToolCallFileListTransition
+        v-if="grep.mode === 'content'"
+        class="space-y-0"
+        :is-running="isRunning"
+        :animate="fileListAnimation.shouldAnimate.value"
+        :appear="fileListAnimation.shouldAppear.value"
+        @settled="fileListAnimation.settled"
       >
-        <FileText class="h-3 w-3 shrink-0 text-ink-3" />
-        <span class="min-w-0 flex-1 truncate font-mono text-xs leading-4 text-ink-soft">
-          {{ group.file || '匹配内容' }}
-        </span>
-        <span class="flex shrink-0 flex-wrap justify-end gap-1">
-          <span
-            v-for="match in group.matches"
-            :key="match.id"
-            role="button"
-            tabindex="0"
-            class="relative inline-flex h-4 cursor-default items-center rounded-sm bg-fill-1 px-1.5 font-mono text-meta leading-none text-ink-soft outline-none transition-colors hover:bg-accent-fill-1 hover:text-primary"
-            :aria-label="`${group.file || '匹配内容'} ${lineLabel(match)} 预览`"
-            @mouseenter="showPreview(match.id, $event)"
-            @mouseleave="hidePreview(match.id)"
-            @focus="showPreview(match.id, $event)"
-            @blur="hidePreview(match.id)"
-          >
-            {{ lineLabel(match) }}
+        <div
+          v-for="group in shownRows(contentGroups, restingFolded)"
+          :key="group.file"
+          class="relative mt-1 flex min-w-0 items-center gap-3 rounded-sm px-0.5 py-0 transition-colors hover:bg-fill-1"
+        >
+          <FileText class="h-3 w-3 shrink-0 text-ink-3" />
+          <span class="min-w-0 flex-1 truncate font-mono text-xs leading-4 text-ink-soft">
+            {{ group.file || '匹配内容' }}
           </span>
-        </span>
-        <template v-for="match in group.matches" :key="`${match.id}-preview`">
-          <Teleport to="body">
-            <ToolCallPreviewTransition>
-              <span
-                v-if="previewOpen && activePreviewId === match.id"
-                class="pointer-events-none fixed z-50 block rounded-md border border-edge bg-popover p-2 text-left text-ink shadow-2"
-                :style="previewStyle"
-              >
-                <span class="mb-1 block truncate font-mono text-meta text-ink-2">
-                  {{ match.file || group.file || '匹配内容' }}
-                </span>
+          <span class="flex shrink-0 flex-wrap justify-end gap-1">
+            <span
+              v-for="match in group.matches"
+              :key="match.id"
+              role="button"
+              tabindex="0"
+              class="relative inline-flex h-4 cursor-default items-center rounded-sm bg-fill-1 px-1.5 font-mono text-meta leading-none text-ink-soft outline-none transition-colors hover:bg-accent-fill-1 hover:text-primary"
+              :aria-label="`${group.file || '匹配内容'} ${lineLabel(match)} 预览`"
+              @mouseenter="showPreview(match.id, $event)"
+              @mouseleave="hidePreview(match.id)"
+              @focus="showPreview(match.id, $event)"
+              @blur="hidePreview(match.id)"
+            >
+              {{ lineLabel(match) }}
+            </span>
+          </span>
+          <template v-for="match in group.matches" :key="`${match.id}-preview`">
+            <Teleport to="body">
+              <ToolCallPreviewTransition>
                 <span
-                  :ref="setPreviewBodyRef"
-                  class="block overflow-auto tool-code-well py-1"
-                  :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
+                  v-if="previewOpen && activePreviewId === match.id"
+                  class="pointer-events-none fixed z-50 block rounded-md border border-edge bg-popover p-2 text-left text-ink shadow-2"
+                  :style="previewStyle"
                 >
+                  <span class="mb-1 block truncate font-mono text-meta text-ink-2">
+                    {{ match.file || group.file || '匹配内容' }}
+                  </span>
                   <span
-                    v-for="line in match.previewLines"
-                    :key="line.id"
-                    class="grid grid-cols-[2.75rem_minmax(0,1fr)] gap-2 px-2 py-0.5 font-mono text-xs leading-relaxed"
-                    :class="line.isMatch ? 'bg-accent-fill-1 text-ink' : 'text-ink-2'"
+                    :ref="setPreviewBodyRef"
+                    class="block overflow-auto tool-code-well py-1"
+                    :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
                   >
-                    <span class="text-right text-ink-3">
-                      {{ line.lineNumber || '-' }}
-                    </span>
-                    <span class="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                      {{ line.text || ' ' }}
+                    <span
+                      v-for="line in match.previewLines"
+                      :key="line.id"
+                      class="grid grid-cols-[2.75rem_minmax(0,1fr)] gap-2 px-2 py-0.5 font-mono text-xs leading-relaxed"
+                      :class="line.isMatch ? 'bg-accent-fill-1 text-ink' : 'text-ink-2'"
+                    >
+                      <span class="text-right text-ink-3">
+                        {{ line.lineNumber || '-' }}
+                      </span>
+                      <span class="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                        {{ line.text || ' ' }}
+                      </span>
                     </span>
                   </span>
                 </span>
-              </span>
-            </ToolCallPreviewTransition>
-          </Teleport>
-        </template>
-      </div>
-    </ToolCallFileListTransition>
+              </ToolCallPreviewTransition>
+            </Teleport>
+          </template>
+        </div>
+      </ToolCallFileListTransition>
 
-    <ToolCallFileListTransition
-      v-else-if="grep.mode === 'count'"
-      class="space-y-0"
-      :is-running="isRunning"
-      :animate="fileListAnimation.shouldAnimate.value"
-      :appear="fileListAnimation.shouldAppear.value"
-      @settled="fileListAnimation.settled"
-    >
-      <div
-        v-for="entry in grep.countEntries"
-        :key="entry.id"
-        class="mt-1 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-sm px-0.5 py-0 font-mono text-xs leading-4 transition-colors hover:bg-fill-1"
+      <ToolCallFileListTransition
+        v-else-if="grep.mode === 'count'"
+        class="space-y-0"
+        :is-running="isRunning"
+        :animate="fileListAnimation.shouldAnimate.value"
+        :appear="fileListAnimation.shouldAppear.value"
+        @settled="fileListAnimation.settled"
       >
-        <span class="truncate text-ink-soft">{{ entry.file }}</span>
-        <span class="text-ink-2">{{ entry.count }}</span>
-      </div>
-    </ToolCallFileListTransition>
+        <div
+          v-for="entry in shownRows(grep.countEntries, restingFolded)"
+          :key="entry.id"
+          class="mt-1 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-sm px-0.5 py-0 font-mono text-xs leading-4 transition-colors hover:bg-fill-1"
+        >
+          <span class="truncate text-ink-soft">{{ entry.file }}</span>
+          <span class="text-ink-2">{{ entry.count }}</span>
+        </div>
+      </ToolCallFileListTransition>
 
-    <ToolCallFileListTransition
-      v-else
-      class="space-y-0"
-      :is-running="isRunning"
-      :animate="fileListAnimation.shouldAnimate.value"
-      :appear="fileListAnimation.shouldAppear.value"
-      @settled="fileListAnimation.settled"
-    >
-      <div
-        v-for="file in grep.filenames"
-        :key="file"
-        class="mt-1 flex min-w-0 items-center gap-1.5 rounded-sm px-0.5 py-0 font-mono text-xs leading-4 text-ink-soft transition-colors hover:bg-fill-1"
+      <ToolCallFileListTransition
+        v-else
+        class="space-y-0"
+        :is-running="isRunning"
+        :animate="fileListAnimation.shouldAnimate.value"
+        :appear="fileListAnimation.shouldAppear.value"
+        @settled="fileListAnimation.settled"
       >
-        <FileText class="h-3 w-3 shrink-0 text-ink-3" />
-        <span class="truncate">{{ file }}</span>
-      </div>
-    </ToolCallFileListTransition>
+        <div
+          v-for="file in shownRows(grep.filenames, restingFolded)"
+          :key="file"
+          class="mt-1 flex min-w-0 items-center gap-1.5 rounded-sm px-0.5 py-0 font-mono text-xs leading-4 text-ink-soft transition-colors hover:bg-fill-1"
+        >
+          <FileText class="h-3 w-3 shrink-0 text-ink-3" />
+          <span class="truncate">{{ file }}</span>
+        </div>
+      </ToolCallFileListTransition>
+    </ToolInnerFold>
   </div>
 </template>

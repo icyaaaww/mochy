@@ -3,8 +3,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import ToolCallBubble from './ToolCallBubble.vue'
+import ToolCallFileGroupBubble from './ToolCallFileGroupBubble.vue'
 import ToolCallReadFileView from './ToolCallReadFileView.vue'
-import ToolCallReadGroupBubble from './ToolCallReadGroupBubble.vue'
 import { buildFriendlyToolView, type FriendlyReadView } from './toolCallFriendly'
 import type { ToolCallState } from '@/features/chat/types'
 
@@ -56,8 +56,9 @@ describe('a Read of an image', () => {
 
   it('shows each image of a group of Reads under its own row', () => {
     setActivePinia(createPinia())
-    mounted = mount(ToolCallReadGroupBubble, {
+    mounted = mount(ToolCallFileGroupBubble, {
       props: {
+        kind: 'read',
         toolCalls: [read('a'), read('b', { images: undefined, result: '1\tx' })],
         autoDetails: 'collapsed',
       },

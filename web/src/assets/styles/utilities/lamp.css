@@ -32,6 +32,10 @@
 .ms-lamp-err {
   background: var(--lamp-err);
 }
+/* Held on the user, not working: steady accent dot with no run glow. */
+.ms-lamp-waiting {
+  background: var(--accent-color);
+}
 /* Off is a hollow ring, so it reads as off without leaning on colour. */
 .ms-lamp-off {
   box-shadow: inset 0 0 0 1.5px var(--ink-3);
@@ -43,7 +47,8 @@
   .ms-lamp-ok,
   .ms-lamp-run,
   .ms-lamp-warn,
-  .ms-lamp-err {
+  .ms-lamp-err,
+  .ms-lamp-waiting {
     background: CanvasText;
   }
   .ms-lamp-off {

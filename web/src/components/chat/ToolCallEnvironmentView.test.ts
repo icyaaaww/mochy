@@ -152,11 +152,14 @@ describe('ToolCallBubble use_environment', () => {
         status: 'done',
         result: JSON.stringify({ error: 'the user declined' }),
       },
-      true
+      false
     )
+    expect(header(wrapper).attributes('data-status')).toBe('error')
     expect(header(wrapper).text()).toContain('切换环境')
     expect(header(wrapper).text()).toContain('m-1')
-    expect(wrapper.get('.tool-details').text()).toBe('')
-    expect(wrapper.get('.bg-destructive\\/10').text()).toBe('the user declined')
+    expect(wrapper.find('[data-tool-details]').exists()).toBe(false)
+    const alert = wrapper.get('[role="alert"]')
+    expect(alert.text()).toBe('the user declined')
+    expect(wrapper.get('[aria-expanded]').attributes('aria-controls')).toBe(alert.attributes('id'))
   })
 })

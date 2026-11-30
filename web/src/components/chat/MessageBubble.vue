@@ -8,6 +8,7 @@ import {
   provide,
   ref,
   shallowRef,
+  toRaw,
   toRef,
   useId,
   watch,
@@ -31,9 +32,7 @@ import ToolCallBubble from './ToolCallBubble.vue'
 import EnterLeaveGroup from './EnterLeaveGroup'
 import SystemNoticePill from './SystemNoticePill.vue'
 import { systemNoticeLabel } from '@/features/chat/utils/systemNotice'
-import ToolCallEditGroupBubble from './ToolCallEditGroupBubble.vue'
-import ToolCallReadGroupBubble from './ToolCallReadGroupBubble.vue'
-import ToolCallWriteGroupBubble from './ToolCallWriteGroupBubble.vue'
+import ToolCallFileGroupBubble from './ToolCallFileGroupBubble.vue'
 import { isEditToolName, isReadToolName, isWriteToolName } from './toolCallFriendly'
 import type { RunTrouble as RunTroubleRecord, ToolCallState } from '@/features/chat/types'
 import { responderAvatars } from '@/features/chat/utils/responders'
@@ -138,6 +137,27 @@ watch(
   { immediate: true, flush: 'sync' }
 )
 const message = computed(() => pausedMessage.value ?? props.message)
+// Maps each tool call object (including paused clones) back to its originating message ID
+// so merged bubbles keep duplicate toolCall.id entries disambiguated in tool-source lookups.
+const toolCallMessageIds = computed(() => {
+  const map = new Map<object, string>()
+  for (const member of displaySources(props.message).members) {
+    for (const tc of member.tool_calls ?? []) map.set(toRaw(tc), member.id)
+  }
+  const paused = pausedMessage.value?.tool_calls
+  const live = props.message.tool_calls
+  if (paused && live) {
+    for (let i = 0; i < paused.length; i++) {
+      const liveTc = live[i]
+      const pausedTc = paused[i]
+      const id = liveTc ? map.get(toRaw(liveTc)) : undefined
+      if (id && pausedTc) map.set(toRaw(pausedTc), id)
+    }
+  }
+  return map
+})
+const sourceMessageIdOf = (tc: ToolCallState) =>
+  toolCallMessageIds.value.get(toRaw(tc)) ?? props.message.id
 const visibleToolCalls = computed(() => {
   const all = message.value.tool_calls
   if (!sequence || !all?.some((tc) => !sequence.tool(tc.id).revealed)) return all
@@ -785,45 +805,22 @@ const containerClass = computed(() => {
 // Times live in the centred separators now, so nothing trails a tool-only bubble.
 const toolCallsSpacingClass = computed(() => (message.value.content?.trim() ? 'mb-2' : 'mb-0'))
 
+type ToolCallGroupKind = 'edit' | 'read' | 'write'
+
 interface SingleToolCallRenderItem {
   kind: 'single'
   id: string
   toolCall: ToolCallState
 }
 
-interface EditGroupToolCallRenderItem {
-  kind: 'edit-group'
+interface GroupToolCallRenderItem {
+  kind: ToolCallGroupKind
   id: string
   toolCalls: ToolCallState[]
   animateInitialFileList: boolean
 }
 
-interface ReadGroupToolCallRenderItem {
-  kind: 'read-group'
-  id: string
-  toolCalls: ToolCallState[]
-  animateInitialFileList: boolean
-}
-
-interface WriteGroupToolCallRenderItem {
-  kind: 'write-group'
-  id: string
-  toolCalls: ToolCallState[]
-  animateInitialFileList: boolean
-}
-
-type ToolCallRenderItem =
-  | SingleToolCallRenderItem
-  | EditGroupToolCallRenderItem
-  | ReadGroupToolCallRenderItem
-  | WriteGroupToolCallRenderItem
-
-type GroupToolCallRenderItem =
-  | EditGroupToolCallRenderItem
-  | ReadGroupToolCallRenderItem
-  | WriteGroupToolCallRenderItem
-
-type ToolCallGroupKind = GroupToolCallRenderItem['kind']
+type ToolCallRenderItem = SingleToolCallRenderItem | GroupToolCallRenderItem
 
 interface ToolCallRunInput {
   id: string
@@ -832,13 +829,13 @@ interface ToolCallRunInput {
 }
 
 function isGroupToolCallRenderItem(item: ToolCallRenderItem): item is GroupToolCallRenderItem {
-  return item.kind === 'edit-group' || item.kind === 'read-group' || item.kind === 'write-group'
+  return item.kind !== 'single'
 }
 
 function getToolCallGroupKind(toolCall: Pick<ToolCallState, 'name'>): ToolCallGroupKind | null {
-  if (isEditToolName(toolCall.name)) return 'edit-group'
-  if (isReadToolName(toolCall.name)) return 'read-group'
-  if (isWriteToolName(toolCall.name)) return 'write-group'
+  if (isEditToolName(toolCall.name)) return 'edit'
+  if (isReadToolName(toolCall.name)) return 'read'
+  if (isWriteToolName(toolCall.name)) return 'write'
   return null
 }
 
@@ -849,12 +846,8 @@ function autoToolDetails(toolCalls: ToolCallState[]): 'expanded' | 'collapsed' |
     : 'collapsed'
 }
 
-function toolCallGroupId(groupKind: ToolCallGroupKind, firstToolCall: ToolCallState): string {
-  return `${groupKind}-${firstToolCall.id}`
-}
-
 function toolCallRunId(groupKind: ToolCallGroupKind, firstToolCallId: string): string {
-  return `${groupKind}-${firstToolCallId}`
+  return `${groupKind}-group-${firstToolCallId}`
 }
 
 const singleToGroupFileListAppearIds = ref<ReadonlySet<string>>(new Set())
@@ -971,13 +964,13 @@ const baseToolCallRenderItems = computed<ToolCallRenderItem[]>(() => {
       items.push({
         kind: 'single',
         // Keep the outer row mounted when this file becomes a group.
-        id: toolCallGroupId(groupKind, toolCall),
+        id: toolCallRunId(groupKind, toolCall.id),
         toolCall,
       })
     } else {
       items.push({
         kind: groupKind,
-        id: toolCallGroupId(groupKind, toolCall),
+        id: toolCallRunId(groupKind, toolCall.id),
         toolCalls: toolRun,
         animateInitialFileList: false,
       })
@@ -1284,6 +1277,9 @@ watch(
                   ? item.toolCall.id
                   : item.toolCalls.map((tool) => tool.id).join(' ')
               "
+              :data-tool-message-id="
+                item.kind === 'single' ? sourceMessageIdOf(item.toolCall) : undefined
+              "
             >
               <div class="flow-root">
                 <ToolCallBubble
@@ -1293,26 +1289,14 @@ watch(
                   :expand-details="!!themeOverride"
                   :animate-initial-file-list="!!isNew"
                 />
-                <ToolCallEditGroupBubble
-                  v-else-if="item.kind === 'edit-group'"
-                  :tool-calls="item.toolCalls"
-                  :auto-details="autoToolDetails(item.toolCalls)"
-                  :auto-expanded-tool-ids="autoExpandedToolIds"
-                  :animate-initial-file-list="!!isNew || item.animateInitialFileList"
-                />
-                <ToolCallReadGroupBubble
-                  v-else-if="item.kind === 'read-group'"
-                  :tool-calls="item.toolCalls"
-                  :auto-details="autoToolDetails(item.toolCalls)"
-                  :auto-expanded-tool-ids="autoExpandedToolIds"
-                  :animate-initial-file-list="!!isNew || item.animateInitialFileList"
-                />
-                <ToolCallWriteGroupBubble
+                <ToolCallFileGroupBubble
                   v-else
+                  :kind="item.kind"
                   :tool-calls="item.toolCalls"
                   :auto-details="autoToolDetails(item.toolCalls)"
                   :auto-expanded-tool-ids="autoExpandedToolIds"
                   :animate-initial-file-list="!!isNew || item.animateInitialFileList"
+                  :source-message-id="sourceMessageIdOf"
                 />
               </div>
             </div>

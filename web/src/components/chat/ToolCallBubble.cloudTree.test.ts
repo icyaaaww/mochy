@@ -39,7 +39,8 @@ describe('ToolCallBubble cloud_tree', () => {
       status: 'done',
       result: JSON.stringify({ error: 'list cloud files: denied' }),
     })
-    expect(wrapper.get('.bg-destructive\\/10').text()).toBe('list cloud files: denied')
+    expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
+    expect(wrapper.get('[role="alert"]').text()).toBe('list cloud files: denied')
     expect(wrapper.get('.tool-details').text()).not.toContain('共')
   })
 })
@@ -89,15 +90,15 @@ describe('ToolCallBubble TaskStop', () => {
       status: 'done',
       result: JSON.stringify({ error: 'background task not found' }),
     })
+    expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
     expect(wrapper.get('.tool-header').text()).toContain('7c9e6679')
     expect(wrapper.find('.tool-disclosure').exists()).toBe(false)
-    expect(wrapper.get('.bg-destructive\\/10').text()).toBe('background task not found')
+    expect(wrapper.get('[role="alert"]').text()).toBe('background task not found')
   })
 })
 
 describe('ToolCallBubble {error} results', () => {
-  const failure = (wrapper: ReturnType<typeof mountBubble>) =>
-    wrapper.findAll('.bg-destructive\\/10')
+  const failure = (wrapper: ReturnType<typeof mountBubble>) => wrapper.findAll('[role="alert"]')
 
   it('shows a command error once, in the error box', () => {
     const wrapper = mountBubble({
@@ -106,6 +107,7 @@ describe('ToolCallBubble {error} results', () => {
       status: 'done',
       result: JSON.stringify({ error: 'sandbox unavailable' }),
     })
+    expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
     expect(failure(wrapper)).toHaveLength(1)
     expect(wrapper.text().split('sandbox unavailable')).toHaveLength(2)
   })
@@ -127,6 +129,60 @@ describe('ToolCallBubble {error} results', () => {
       status: 'error',
       error: 'stream closed',
     })
+    expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
     expect(failure(wrapper).map((box) => box.text())).toEqual(['stream closed'])
+  })
+
+  it('shows a single visible error strip when collapsed and expands once without duplicating', async () => {
+    const wrapper = mount(ToolCallBubble, {
+      attachTo: document.body,
+      props: {
+        toolCall: {
+          id: 't-opt2',
+          name: 'exec_command',
+          args: { cmd: 'ls' },
+          status: 'done',
+          result: JSON.stringify({ error: 'sandbox unavailable' }),
+        },
+      },
+      global: { plugins: [createPinia()] },
+    })
+    try {
+      expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
+      expect(failure(wrapper)).toHaveLength(1)
+      expect(failure(wrapper)[0]?.isVisible()).toBe(true)
+      expect(failure(wrapper)[0]?.text()).toBe('sandbox unavailable')
+      await wrapper.get('[aria-label="展开工具详情"]').trigger('click')
+      expect(failure(wrapper)).toHaveLength(1)
+      expect(failure(wrapper)[0]?.isVisible()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows a collapsed error strip for an unrecognized failed tool and keeps it visible when raw details open', async () => {
+    const wrapper = mount(ToolCallBubble, {
+      attachTo: document.body,
+      props: {
+        autoDetails: 'collapsed',
+        toolCall: {
+          id: 't-unknown-err',
+          name: 'custom_plugin',
+          args: '{}',
+          status: 'done',
+          result: JSON.stringify({ error: 'plugin rejected request' }),
+        },
+      },
+      global: { plugins: [createPinia()] },
+    })
+    try {
+      expect(wrapper.get('[data-status]').attributes('data-status')).toBe('error')
+      expect(failure(wrapper).map((box) => box.text())).toEqual(['plugin rejected request'])
+      await wrapper.get('[aria-label="展开工具详情"]').trigger('click')
+      expect(failure(wrapper).map((box) => box.text())).toEqual(['plugin rejected request'])
+      expect(failure(wrapper)[0]?.isVisible()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

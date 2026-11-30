@@ -38,7 +38,6 @@ export function useToolDetailsMotion(options: { flow?: () => boolean } = {}) {
   const beginBubbleMotion = inject(toolBubbleMotionKey, () => () => {})
   const captureBottomAnchor = inject(captureBottomAnchorKey, () => () => {})
   const releaseBubble = new Map<HTMLElement, () => void>()
-  let disposed = false
   const active = new Map<HTMLElement, Motion>()
   // Where the next motion of a pane starts: a frame, or the running spring itself
   // (a reversal or a retarget carries its position and speed on).
@@ -226,7 +225,6 @@ export function useToolDetailsMotion(options: { flow?: () => boolean } = {}) {
   media.addEventListener?.('change', settleAll)
   window.addEventListener('resize', settleAll)
   onUnmounted(() => {
-    disposed = true
     heights?.disconnect()
     settleAll()
     for (const release of releaseBubble.values()) release()
@@ -236,16 +234,6 @@ export function useToolDetailsMotion(options: { flow?: () => boolean } = {}) {
   })
   return {
     track,
-    resize: (element: HTMLElement) => {
-      if (!element.isConnected || getComputedStyle(element).display === 'none') return
-      const from = active.get(element)?.driver.running ? 'carry' : frame(element)
-      prepare(element)
-      void nextTick(() => {
-        if (disposed || !element.isConnected) return
-        interrupted.set(element, from)
-        animate(element, () => {}, true)
-      })
-    },
     beforeEnter: prepare,
     beforeLeave: prepare,
     enter: (el: Element, done: () => void) => animate(el, done, true),

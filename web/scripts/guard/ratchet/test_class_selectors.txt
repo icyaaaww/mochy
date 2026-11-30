@@ -47,10 +47,10 @@ src/components/chat/SettingsList.test.ts 2
 src/components/chat/SettingsPanel.test.ts 1
 src/components/chat/SidebarNavBar.test.ts 1
 src/components/chat/ToolCallAgentView.test.ts 1
-src/components/chat/ToolCallAskUserView.test.ts 14
+src/components/chat/ToolCallAskUserView.test.ts 13
 src/components/chat/ToolCallBubble.background.test.ts 11
-src/components/chat/ToolCallBubble.cloudTree.test.ts 3
-src/components/chat/ToolCallBubble.disclosure.test.ts 5
+src/components/chat/ToolCallBubble.cloudTree.test.ts 2
+src/components/chat/ToolCallBubble.disclosure.test.ts 3
 src/components/chat/ToolCallBubble.gate.test.ts 3
 src/components/chat/ToolCallBubble.retained.test.ts 6
 src/components/chat/ToolCallCloudObjectView.test.ts 1
@@ -59,9 +59,8 @@ src/components/chat/ToolCallEnvironmentListView.test.ts 1
 src/components/chat/ToolCallEnvironmentView.test.ts 3
 src/components/chat/ToolCallFilePreviewGate.test.ts 1
 src/components/chat/ToolCallGateView.test.ts 3
-src/components/chat/ToolCallGroupBubble.error.test.ts 2
 src/components/chat/ToolCallReadFileView.image.test.ts 1
-src/components/chat/ToolCallSkillView.test.ts 4
+src/components/chat/ToolCallSkillView.test.ts 3
 src/components/chat/UsageDetails.test.ts 4
 src/components/chat/useToolBubbleWidthMotion.test.ts 2
 src/components/settings/agents/AgentDetailPage.test.ts 1

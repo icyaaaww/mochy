@@ -178,4 +178,23 @@ describe('ToolCallBubble with an Agent call', () => {
     )
     expect(wrapper.find('[data-open-subagent]').exists()).toBe(false)
   })
+
+  it('collapses a reader-opened task prompt when the outer Agent card reopens', async () => {
+    const pinia = createPinia()
+    const store = useChatStore(pinia)
+    store.setConversations([parent, child])
+    store.activeConversationId = parent.id
+    const wrapper = mount(ToolCallBubble, {
+      props: { toolCall: agentCall(), autoDetails: 'collapsed' },
+      global: { plugins: [pinia] },
+    })
+    const disclosure = () => wrapper.get('[aria-label="展开工具详情"], [aria-label="收起工具详情"]')
+    await disclosure().trigger('click')
+    await wrapper.get('[data-agent-prompt-toggle]').trigger('click')
+    expect(wrapper.get('[data-agent-prompt-toggle]').attributes('aria-expanded')).toBe('true')
+    await disclosure().trigger('click')
+    await disclosure().trigger('click')
+    expect(wrapper.get('[data-agent-prompt-toggle]').attributes('aria-expanded')).toBe('false')
+    wrapper.unmount()
+  })
 })

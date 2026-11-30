@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { ToolCallState } from '@/features/chat/types'
+import type { ToolCallIndicatorStatus } from '@/features/chat/utils/toolCallDisplayStatus'
 import CollapsibleContent from './CollapsibleContent.vue'
 import ToolCallSection from './ToolCallSection.vue'
 import { cachedFormatValue, isCollapsible } from './toolCallFormat'
@@ -9,7 +11,7 @@ const props = defineProps<{
   toolCall: ToolCallState
   framed?: boolean
   toolCallCompact: boolean
-  statusDotClass: string
+  status: ToolCallIndicatorStatus
   parsedArgs: unknown
   parsedResult: unknown
   hasArgs: boolean
@@ -22,6 +24,21 @@ const props = defineProps<{
 
 // A group bubble shows one raw view per call: each keeps its own folds.
 provideRetainedScope(`raw:${props.toolCall.id}`)
+
+const statusDotClass = computed(() => {
+  switch (props.status) {
+    case 'running':
+      return 'bg-lamp-run tool-status-running'
+    case 'waiting':
+      return 'bg-primary'
+    case 'done':
+      return 'bg-lamp-ok'
+    case 'error':
+      return 'bg-lamp-err'
+    default:
+      return ''
+  }
+})
 </script>
 
 <template>
@@ -62,13 +79,6 @@ provideRetainedScope(`raw:${props.toolCall.id}`)
         </div>
       </div>
 
-      <div
-        v-if="toolCall.status === 'error' && toolCall.error"
-        class="mt-1.5 pt-1.5 tool-term-divider text-xs text-destructive/80"
-      >
-        {{ toolCall.error }}
-      </div>
-
       <!-- Output: plain text below a hairline divider. Rule 4: stays hidden
            until the input typewriter is view-complete (argsComplete); then it
            appears and types in via the budget-mode channel (displayOutput). -->
@@ -89,15 +99,9 @@ provideRetainedScope(`raw:${props.toolCall.id}`)
       <span :class="['inline-block w-1.5 h-1.5 rounded-full shrink-0', statusDotClass]" />
       <span class="font-mono text-xs text-ink-2">{{ toolCall.name }}</span>
     </div>
-    <div v-if="hasArgs || hasResult || toolCall.error" class="space-y-2">
+    <div v-if="hasArgs || hasResult" class="space-y-2">
       <ToolCallSection v-if="hasArgs" label="Input" :data="parsedArgs" />
       <ToolCallSection v-if="hasResult" label="Output" :data="parsedResult" />
-      <div
-        v-if="toolCall.status === 'error' && toolCall.error"
-        class="text-xs text-destructive/80 ml-0.5"
-      >
-        {{ toolCall.error }}
-      </div>
     </div>
   </template>
 </template>

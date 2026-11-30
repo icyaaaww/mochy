@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { nextTick, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatCard from './ChatCard.vue'
@@ -671,5 +672,80 @@ describe('ChatCard screenshot sharing', () => {
     await startShare(wrapper)
     expect(wrapper.find('.chat-share-shellbar').exists()).toBe(true)
     expect((mountCard([]).vm as unknown as { canShare: () => boolean }).canShare()).toBe(false)
+  })
+
+  it('expands new inner folds and hides their toggle buttons when sharing', async () => {
+    const hits = Array.from({ length: 6 }, (_, i) => ({
+      title: `Result ${i + 1}`,
+      url: `https://example.com/${i + 1}`,
+      snippet: `Snippet ${i + 1}`,
+    }))
+    let exportedText = ''
+    let exportedToggleCount = -1
+    mockedRenderConversationImage.mockImplementationOnce(async (node) => {
+      const root = node as HTMLElement
+      exportedText = root.textContent ?? ''
+      exportedToggleCount = root.querySelectorAll(
+        '[aria-label="展开全部内容"], [aria-label="收起内容"]'
+      ).length
+      return { ok: true, blob: new Blob(['image'], { type: 'image/jpeg' }) }
+    })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(ChatCard, {
+      props: {
+        messages: [
+          makeMessage({
+            id: 'm-search',
+            role: 'assistant',
+            content: '',
+            tool_calls: [
+              {
+                id: 'tc-search',
+                name: 'WebSearch',
+                status: 'done',
+                args: JSON.stringify({ query: 'folds' }),
+                result: `Web search results for query: "folds"\n\nLinks: ${JSON.stringify(hits)}`,
+              },
+            ],
+          }),
+        ],
+        conversationTitle: 'Test Chat',
+        isStreaming: false,
+      },
+      global: {
+        plugins: [pinia],
+        stubs: {
+          ToolCallDetailsTransition: { template: '<div><slot /></div>' },
+          ChatInput: true,
+          ModelAvatar: true,
+          MdPreview: { props: ['modelValue'], template: '<p>{{modelValue}}</p>' },
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      // Outside sharing, opening the WebSearch bubble folds past row 4 with "+2" and a toggle.
+      await wrapper.get('[aria-label="展开工具详情"]').trigger('click')
+      expect(wrapper.text()).toContain('Result 5')
+      expect(wrapper.text()).not.toContain('Result 6')
+      expect(wrapper.text()).toContain('+2')
+      expect(wrapper.find('[aria-label="展开全部内容"]').exists()).toBe(true)
+
+      // In share preview and share export, all 6 results render with no "+2" and no fold toggle.
+      await startShare(wrapper)
+      await flushPromises()
+      expect(wrapper.text()).toContain('Result 6')
+      expect(wrapper.text()).not.toContain('+2')
+      expect(wrapper.find('[aria-label="展开全部内容"]').exists()).toBe(false)
+
+      await wrapper.get('[data-testid="share-download"]').trigger('click')
+      await flushPromises()
+      expect(exportedText).toContain('Result 6')
+      expect(exportedText).not.toContain('+2')
+      expect(exportedToggleCount).toBe(0)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

@@ -119,7 +119,7 @@ export function useBubbleResizeMotion(root: Ref<HTMLElement | null>, sources: Wa
         // opening gate (whose panes would then chase the rewrap on their own spring).
         // The header stays fluid so its existing actions move with the shell.
         details: Array.from(
-          root.value?.querySelectorAll<HTMLElement>('.tool-details, .tool-raw-content, .gate') ?? []
+          root.value?.querySelectorAll<HTMLElement>('.tool-details, .gate') ?? []
         ).filter(
           (element) => element.getClientRects().length > 0 && !element.dataset.toolDetailsLeaving
         ),

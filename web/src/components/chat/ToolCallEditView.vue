@@ -8,17 +8,20 @@ import ToolCallFileListTransition from './ToolCallFileListTransition.vue'
 import ToolCallFlipCount from './ToolCallFlipCount.vue'
 import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
 import { displayFilePath } from './toolFilePath'
+import { countTrimmedEditLines } from './editDiff/editDiff'
 
 const props = withDefaults(
   defineProps<{
     edit: FriendlyEditView
     isRunning?: boolean
+    argsStreaming?: boolean
     animateInitialFileList?: boolean
     variant?: 'inline' | 'row'
     // The diff is open in place: hovering the file must not repeat it.
     previewDisabled?: boolean
   }>(),
   {
+    argsStreaming: false,
     variant: 'row',
   }
 )
@@ -41,12 +44,11 @@ const displayPath = computed(() => {
   return displayFilePath(path)
 })
 
-const addedLineCount = computed(() =>
-  props.edit.edits.reduce((total, item) => total + item.newLines.length, 0)
+const lineCounts = computed(() =>
+  countTrimmedEditLines(props.edit.edits, { trimSuffix: !props.argsStreaming })
 )
-const removedLineCount = computed(() =>
-  props.edit.edits.reduce((total, item) => total + item.oldLines.length, 0)
-)
+const addedLineCount = computed(() => lineCounts.value.added)
+const removedLineCount = computed(() => lineCounts.value.removed)
 </script>
 
 <template>
@@ -139,7 +141,7 @@ const removedLineCount = computed(() =>
           class="overflow-auto p-1.5 pt-0.5"
           :style="{ maxHeight: `${previewBodyMaxHeight}px` }"
         >
-          <ToolCallEditDiff :edits="edit.edits" />
+          <ToolCallEditDiff :edits="edit.edits" :streaming="argsStreaming" />
         </div>
       </div>
     </ToolCallPreviewTransition>

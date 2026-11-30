@@ -105,7 +105,7 @@ const actionsOf = (bundle: RecordingBundle) =>
 
 describe('constructed scenarios are client recordings', () => {
   it('every scenario writes only client recording events, opening with a snapshot', () => {
-    expect(scenarios.scenarios).toHaveLength(25)
+    expect(scenarios.scenarios).toHaveLength(26)
     for (const { id } of scenarios.scenarios) {
       const { bundle, stages } = scenarios.buildScenario(id)
       expect(bundle.schema_version, id).toBe(1)
