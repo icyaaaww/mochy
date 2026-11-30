@@ -309,10 +309,14 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 	}
 	public := c.Candidates[c.At]
 	f.Skipped = f.Skipped || c.skip.take(public.Key)
+	logErr := err
+	var failedSource, failedUpstream string
 	var skippedLeaf *domain.Candidate
 	if c.inner != nil {
-		if !f.Skipped && !f.SlowTTFT && !f.HardTimeout && f.Setup != domain.ReasonCreditsExhausted {
-			slog.WarnContext(ctx, "model source failed", "source", cand.Channel, "upstream", cand.Upstream, "err", err)
+		switch {
+		case !f.Skipped && !f.SlowTTFT && !f.HardTimeout && f.Setup != domain.ReasonCreditsExhausted:
+			src := c.sourceID(public, cand)
+			slog.WarnContext(ctx, "model source failed", "channel", public.Channel, "source", src, "upstream", cand.Upstream, "err", err)
 			d, state := c.judgeSource(cand, f, now)
 			if d.Blame {
 				defer c.markFailed(ctx, cand, now)
@@ -324,12 +328,19 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 				}
 				return publicFailure(err, f.Class)
 			}
+			failedSource, failedUpstream = src, cand.Upstream
 			if !f.Infra && !f.Local && f.Class != domain.FailContextOverflow {
 				f = domain.Failure{Class: domain.FailUnavailable}
 			}
-		} else if f.Skipped && cand.Channel != "" && cand.Channel != public.Channel {
-			leaf := cand
-			skippedLeaf = &leaf
+		case f.Skipped:
+			if cand.Channel != "" && cand.Channel != public.Channel {
+				leaf := cand
+				skippedLeaf = &leaf
+			}
+		case f.SlowTTFT || f.HardTimeout:
+			if src := c.sourceID(public, cand); src != "" {
+				failedSource, failedUpstream = src, cand.Upstream
+			}
 		}
 		if f.SlowTTFT || f.HardTimeout {
 			if ce, ok := errors.AsType[*CallError](err); ok {
@@ -360,7 +371,12 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 		c.lastErr = err
 		c.lastPath = f.Path
 		c.lastInfra = f.Infra
-		slog.WarnContext(ctx, "model call failed", "channel", cand.Channel, "upstream", cand.Upstream, "err", err)
+		if failedSource != "" {
+			slog.WarnContext(ctx, "model call failed", "channel", cand.Channel, "upstream", cand.Upstream,
+				"source", failedSource, "source_upstream", failedUpstream, "err", logErr)
+		} else {
+			slog.WarnContext(ctx, "model call failed", "channel", cand.Channel, "upstream", cand.Upstream, "err", logErr)
+		}
 	}
 	// A failed path takes every channel sent from it along: the next one
 	// is sent from elsewhere (destLocked/advanceLocked still honor an explicit target).

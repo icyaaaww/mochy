@@ -78,9 +78,10 @@ func (c *call) next(ctx context.Context, streaming bool) (domain.Candidate, erro
 			c.mu.Unlock()
 			return leaf, nil
 		}
-		// A skip or timeout between sources interrupts the transition, not the
-		// untouched next source.
-		if d.Verdict == domain.Switch {
+		// A skip between sources or a timeout while waiting (retry backoff or
+		// source transition) interrupts the wait, not an untouched/unsent source.
+		// Only a user skip during retry backoff keeps leaf so it is blamed.
+		if d.Verdict == domain.Switch || !errors.Is(err, errSkipped) {
 			return domain.Candidate{}, err
 		}
 		return leaf, err
@@ -156,4 +157,18 @@ func (c *call) publicCandidate(leaf domain.Candidate) domain.Candidate {
 		return c.Candidates[c.At]
 	}
 	return leaf
+}
+
+// sourceID returns the configured source id for an aggregate leaf candidate,
+// or "" when leaf is absent or already the public channel.
+func (c *call) sourceID(pub, leaf domain.Candidate) string {
+	if leaf.Channel == "" || leaf.Channel == pub.Channel {
+		return ""
+	}
+	if pe := c.r.opts.system.entry(pub.Channel); pe != nil && pe.group != nil {
+		if se := pe.group.sources.entry(leaf.Channel); se != nil {
+			return se.ID
+		}
+	}
+	return string(leaf.Channel)
 }

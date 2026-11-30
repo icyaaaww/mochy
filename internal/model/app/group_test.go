@@ -1,20 +1,27 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 	usageapp "github.com/mochyai/mochy/internal/usage/app"
+	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
 )
 
 func TestGroupIsOnePublicAttempt(t *testing.T) {
@@ -544,4 +551,511 @@ func TestGroupSwitchNowBetweenSourcesDoesNotBlameUntouchedNextSource(t *testing.
 	if slices.Contains(marks, "failed "+keys[1]+"|m1") {
 		t.Fatalf("untouched s2 must not be blamed: marks = %v", marks)
 	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func captureWarnLogs(t *testing.T) *lockedBuffer {
+	t.Helper()
+	buf := &lockedBuffer{}
+	prev := slog.Default()
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+	return buf
+}
+
+func logLines(logs, msg string) []string {
+	var out []string
+	want := fmt.Sprintf("msg=%q", msg)
+	for line := range strings.SplitSeq(logs, "\n") {
+		if strings.Contains(line, want) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func assertPublicMasked(t *testing.T, label string, err error, wantClass domain.FailureClass, wantKind runevent.FailureKind, wantMidStream bool, forbidden ...string) {
+	t.Helper()
+	ce, ok := errors.AsType[*CallError](err)
+	if !ok {
+		t.Fatalf("%s: got %T (%v), want *CallError", label, err, err)
+	}
+	if ce.Status != 0 || ce.Class != wantClass || ce.Kind != wantKind || ce.MidStream != wantMidStream {
+		t.Fatalf("%s: CallError = %+v, want status=0 class=%q kind=%q midStream=%v", label, ce, wantClass, wantKind, wantMidStream)
+	}
+	if ce.Err == nil || ce.Err.Error() != "deployment channel request failed" {
+		t.Fatalf("%s: ce.Err = %v, want masked text", label, ce.Err)
+	}
+	text := err.Error()
+	for _, secret := range forbidden {
+		if strings.Contains(text, secret) {
+			t.Fatalf("%s: public error %q leaked %q", label, text, secret)
+		}
+	}
+}
+
+func newLoggedGroupEnv(t *testing.T, inner, outer domain.RetryPolicy, sources []SystemChannel, userChans ...domain.ChannelID) (*bindEnv, []string) {
+	t.Helper()
+	e := newBindEnv(t, userChans...)
+	s, err := NewSystemChannels([]SystemChannel{{
+		ID:      "public",
+		Models:  []SystemListing{{Model: "m1"}},
+		Retry:   &inner,
+		Sources: sources,
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, e.usage.log(), true,
+		WithSystem(s), WithRetryPolicy(outer), noBackoff)
+	order := append([]domain.ChannelID{"managed:public"}, userChans...)
+	e.routes.order = order
+	return e, s.entries[0].group.sources.Keys()
+}
+
+func TestGroupFailureLogsRealCauseAndMasksPublicErrors(t *testing.T) {
+	sources := []SystemChannel{
+		{ID: "s1", Format: domain.FormatOpenAI, BaseURL: "https://one.example", Key: kernel.NewSecret("k1"), Models: []SystemListing{{Model: "m1", Upstream: "private-s1"}}},
+		{ID: "s2", Format: domain.FormatOpenAI, BaseURL: "https://two.example", Key: kernel.NewSecret("k2"), Models: []SystemListing{{Model: "m1", Upstream: "private-s2"}}},
+	}
+	forbidden := []string{"s1", "s2", "private-", "429", "503", "rate limit", "overloaded", "source:"}
+
+	t.Run("outer retry and fallback keep notices masked while logging real causes", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 1}, sources, "own")
+		e.sender.script[keys[0]] = failing(4, 429, "rate limit exceeded")
+		e.sender.script[keys[1]] = failing(4, 503, "upstream backend overloaded")
+
+		notices := new(noticeLog)
+		got, err := runFailover(t, e, notices, false)
+		if err != nil || got != "ok" {
+			t.Fatalf("reply=%q err=%v", got, err)
+		}
+		retries, fallbacks := notices.snapshot()
+		if len(retries) != 1 {
+			t.Fatalf("retries = %+v, want 1", retries)
+		}
+		assertPublicMasked(t, "retry", retries[0].Err, domain.FailUnavailable, "", false, forbidden...)
+		if len(fallbacks) != 1 {
+			t.Fatalf("fallbacks = %+v, want 1", fallbacks)
+		}
+		assertPublicMasked(t, "fallback", fallbacks[0].Err, domain.FailUnavailable, "", false, forbidden...)
+
+		out := logs.String()
+		srcLines := logLines(out, "model source failed")
+		if len(srcLines) != 4 {
+			t.Fatalf("model source failed lines = %d, want 4:\n%s", len(srcLines), out)
+		}
+		for i, line := range srcLines {
+			if strings.Contains(line, "source=source:") {
+				t.Fatalf("source line %d logged hashed id: %s", i, line)
+			}
+			wantSrc, wantUp, wantCause := "source=s1", "upstream=private-s1", "rate limit exceeded"
+			if i%2 == 1 {
+				wantSrc, wantUp, wantCause = "source=s2", "upstream=private-s2", "upstream backend overloaded"
+			}
+			for _, want := range []string{"channel=managed:public", wantSrc, wantUp, wantCause} {
+				if !strings.Contains(line, want) {
+					t.Fatalf("source line %d missing %q: %s", i, want, line)
+				}
+			}
+		}
+
+		callLines := logLines(out, "model call failed")
+		if len(callLines) != 2 {
+			t.Fatalf("model call failed lines = %d, want 2:\n%s", len(callLines), out)
+		}
+		for i, line := range callLines {
+			for _, want := range []string{"channel=managed:public", "upstream=m1", "source=s2", "source_upstream=private-s2", "status 503", "upstream backend overloaded"} {
+				if !strings.Contains(line, want) {
+					t.Fatalf("call line %d missing %q: %s", i, want, line)
+				}
+			}
+			if strings.Contains(line, "deployment channel request failed") {
+				t.Fatalf("call line %d logged masked text: %s", i, line)
+			}
+		}
+	})
+
+	t.Run("terminal failure without fallback masks returned error and logs real cause", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, sources)
+		e.sender.script[keys[0]] = failing(2, 429, "rate limit exceeded")
+		e.sender.script[keys[1]] = failing(2, 503, "upstream backend overloaded")
+
+		_, err := runFailover(t, e, new(noticeLog), false)
+		assertPublicMasked(t, "terminal", err, domain.FailUnavailable, "", false, forbidden...)
+		ce, _ := errors.AsType[*CallError](err)
+		if ce.Stop == nil || ce.Stop.Kind != domain.StopAllChannels {
+			t.Fatalf("terminal Stop = %+v, want StopAllChannels", ce.Stop)
+		}
+		callLines := logLines(logs.String(), "model call failed")
+		if len(callLines) != 1 || !strings.Contains(callLines[0], "status 503") || !strings.Contains(callLines[0], "upstream backend overloaded") ||
+			!strings.Contains(callLines[0], "source=s2") || !strings.Contains(callLines[0], "source_upstream=private-s2") {
+			t.Fatalf("call lines = %v", callLines)
+		}
+	})
+}
+
+func TestGroupFailureLogsRedactSourceKey(t *testing.T) {
+	const secret = "sk-source-canary-secret"
+	sources := []SystemChannel{
+		{ID: "s1", Format: domain.FormatOpenAI, BaseURL: "https://one.example", Key: kernel.NewSecret(secret), Models: []SystemListing{{Model: "m1", Upstream: "private-s1"}}},
+	}
+
+	t.Run("pre-stream upstream error", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, sources)
+		e.sender.script[keys[0]] = failing(1, 500, "upstream rejected "+secret)
+
+		_, err := runFailover(t, e, new(noticeLog), false)
+		assertPublicMasked(t, "pre-stream", err, domain.FailUnavailable, "", false, secret, "500", "rejected")
+
+		out := logs.String()
+		if strings.Contains(out, secret) {
+			t.Fatalf("logs leaked secret:\n%s", out)
+		}
+		for _, msg := range []string{"model source failed", "model call failed"} {
+			lines := logLines(out, msg)
+			if len(lines) != 1 || !strings.Contains(lines[0], "status 500") || !strings.Contains(lines[0], "upstream rejected [REDACTED]") {
+				t.Fatalf("%s lines = %v", msg, lines)
+			}
+		}
+	})
+
+	t.Run("mid-stream failure preserves MidStream and redacts key", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, sources)
+		e.sender.script[keys[0]] = []reply{{status: 200, body: []string{"partial"}, tailErr: errors.New("stream broke with " + secret)}}
+
+		_, err := runFailover(t, e, new(noticeLog), true)
+		assertPublicMasked(t, "mid-stream", err, domain.FailUnavailable, "", true, secret, "stream broke")
+
+		out := logs.String()
+		if strings.Contains(out, secret) {
+			t.Fatalf("logs leaked secret:\n%s", out)
+		}
+		for _, msg := range []string{"model source failed", "model call failed"} {
+			lines := logLines(out, msg)
+			if len(lines) != 1 || !strings.Contains(lines[0], "stream broke with [REDACTED]") {
+				t.Fatalf("%s lines = %v", msg, lines)
+			}
+		}
+	})
+
+	t.Run("retryable search failure redacts echoed source key", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		searchSources := []SystemChannel{
+			{ID: "s1", Format: domain.FormatAnthropic, BaseURL: "https://one.example", Key: kernel.NewSecret(secret), Models: []SystemListing{{Model: "m1", Upstream: "private-s1"}}},
+		}
+		e, _ := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, searchSources)
+		e.spec.Search = &SearchRequest{}
+		e.chats.found = &SearchFound{Failure: "unavailable, leaked " + secret, FailureClass: domain.FailUnavailable}
+
+		_, err := runFailover(t, e, new(noticeLog), false)
+		assertPublicMasked(t, "search", err, domain.FailUnavailable, "", false, secret, "leaked")
+
+		out := logs.String()
+		if strings.Contains(out, secret) {
+			t.Fatalf("logs leaked secret:\n%s", out)
+		}
+		for _, msg := range []string{"model source failed", "model call failed"} {
+			lines := logLines(out, msg)
+			if len(lines) != 1 || !strings.Contains(lines[0], "unavailable, leaked [REDACTED]") {
+				t.Fatalf("%s lines = %v", msg, lines)
+			}
+		}
+	})
+}
+
+func TestGroupSpecialFailuresLogRealCauseAndMaskPublic(t *testing.T) {
+	sources := []SystemChannel{
+		{ID: "s1", Format: domain.FormatOpenAI, BaseURL: "https://one.example", Key: kernel.NewSecret("k1"), Models: []SystemListing{{Model: "m1", Upstream: "private-s1"}}},
+		{ID: "s2", Format: domain.FormatOpenAI, BaseURL: "https://two.example", Key: kernel.NewSecret("k2"), Models: []SystemListing{{Model: "m1", Upstream: "private-s2"}}},
+	}
+
+	t.Run("credits exhausted logs real cause without source attribution", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e, _ := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, sources)
+		e.usage.beginErr = usagedomain.ErrCreditsExhausted
+
+		_, err := runFailover(t, e, new(noticeLog), false)
+		assertPublicMasked(t, "credits", err, domain.FailUnavailable, runevent.FailureCreditsExhausted, false, usagedomain.ErrCreditsExhausted.Error())
+
+		out := logs.String()
+		if srcLines := logLines(out, "model source failed"); len(srcLines) != 0 {
+			t.Fatalf("unexpected source lines: %v", srcLines)
+		}
+		callLines := logLines(out, "model call failed")
+		if len(callLines) != 1 || !strings.Contains(callLines[0], "channel=managed:public") ||
+			!strings.Contains(callLines[0], usagedomain.ErrCreditsExhausted.Error()) ||
+			strings.Contains(callLines[0], "source=") {
+			t.Fatalf("call lines = %v", callLines)
+		}
+	})
+
+	t.Run("context overflow logs channel and source while masking returned error", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, sources)
+		e.sender.script[keys[0]] = failing(1, 400, "context_length_exceeded: max 128000 tokens")
+
+		_, err := runFailover(t, e, new(noticeLog), false)
+		assertPublicMasked(t, "overflow", err, domain.FailContextOverflow, "", false, "context_length_exceeded", "400", "private-s1")
+
+		out := logs.String()
+		srcLines := logLines(out, "model source failed")
+		if len(srcLines) != 1 || !strings.Contains(srcLines[0], "channel=managed:public") ||
+			!strings.Contains(srcLines[0], "source=s1") || !strings.Contains(srcLines[0], "upstream=private-s1") ||
+			!strings.Contains(srcLines[0], "context_length_exceeded") {
+			t.Fatalf("source lines = %v", srcLines)
+		}
+		if callLines := logLines(out, "model call failed"); len(callLines) != 0 {
+			t.Fatalf("unexpected call lines on inner End: %v", callLines)
+		}
+	})
+
+	t.Run("source client setup failure logs readable source and masks public error", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e, _ := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, sources[:1])
+		e.chats.newErr = errors.New("bad endpoint config")
+
+		_, err := runFailover(t, e, new(noticeLog), false)
+		assertPublicMasked(t, "setup", err, domain.FailUnavailable, "", false, "bad endpoint config", "source:", "s1")
+
+		out := logs.String()
+		for _, msg := range []string{"model source failed", "model call failed"} {
+			lines := logLines(out, msg)
+			if len(lines) != 1 || !strings.Contains(lines[0], "source=s1") || !strings.Contains(lines[0], "bad endpoint config") ||
+				strings.Contains(lines[0], "source=source:") {
+				t.Fatalf("%s lines = %v", msg, lines)
+			}
+		}
+	})
+
+	t.Run("first-frame timeout after 200 headers logs status and source while external zeros status", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		synctest.Test(t, func(t *testing.T) {
+			e, _ := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, sources, "own")
+			e.setPolicy(domain.RoutingPolicy{FirstFrameTimeout: 25 * time.Second})
+			chats := newScriptedStreamChats()
+			chats.scripts["https://one.example"] = []streamStep{
+				{after: time.Minute, msg: &schema.Message{Role: schema.Assistant, Content: "too-late"}},
+			}
+			e.router.models = chats
+
+			notices := new(noticeLog)
+			got, err := runFailover(t, e, notices, true)
+			if err != nil || got != "ok" {
+				t.Fatalf("reply=%q err=%v", got, err)
+			}
+			_, fallbacks := notices.snapshot()
+			if len(fallbacks) != 1 || !errors.Is(fallbacks[0].Err, errFirstFrameTimeout) {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			ce, ok := errors.AsType[*CallError](fallbacks[0].Err)
+			if !ok || ce.Status != 0 || strings.Contains(fallbacks[0].Err.Error(), "status 200") {
+				t.Fatalf("external fallback err = %+v", fallbacks[0].Err)
+			}
+			callLines := logLines(logs.String(), "model call failed")
+			if len(callLines) != 1 {
+				t.Fatalf("call lines = %v", callLines)
+			}
+			for _, want := range []string{"channel=managed:public", "upstream=m1", "source=s1", "source_upstream=private-s1", "status 200", errFirstFrameTimeout.Error()} {
+				if !strings.Contains(callLines[0], want) {
+					t.Fatalf("call line missing %q: %s", want, callLines[0])
+				}
+			}
+		})
+	})
+
+	t.Run("auto slow-TTFT after 200 headers logs status and source while external zeros status", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		synctest.Test(t, func(t *testing.T) {
+			e, _ := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, sources, "own")
+			e.setPolicy(domain.RoutingPolicy{SlowTTFT: 15 * time.Second, SlowTTFTAuto: true, FirstFrameTimeout: 60 * time.Second})
+			chats := newScriptedStreamChats()
+			chats.scripts["https://one.example"] = []streamStep{
+				{after: time.Minute, msg: &schema.Message{Role: schema.Assistant, Content: "too-late"}},
+			}
+			e.router.models = chats
+
+			notices := new(noticeLog)
+			got, err := runFailover(t, e, notices, true)
+			if err != nil || got != "ok" {
+				t.Fatalf("reply=%q err=%v", got, err)
+			}
+			_, fallbacks := notices.snapshot()
+			if len(fallbacks) != 1 || !errors.Is(fallbacks[0].Err, errSlowTTFT) {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			ce, ok := errors.AsType[*CallError](fallbacks[0].Err)
+			if !ok || ce.Status != 0 {
+				t.Fatalf("external fallback err = %+v", fallbacks[0].Err)
+			}
+			callLines := logLines(logs.String(), "model call failed")
+			if len(callLines) != 1 || !strings.Contains(callLines[0], "source=s1") ||
+				!strings.Contains(callLines[0], "status 200") || !strings.Contains(callLines[0], errSlowTTFT.Error()) {
+				t.Fatalf("call lines = %v", callLines)
+			}
+		})
+	})
+
+	t.Run("first-frame timeout during retry backoff omits source attribution", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		synctest.Test(t, func(t *testing.T) {
+			e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 2}, domain.RetryPolicy{MaxRetries: 0}, sources, "own")
+			e.router.opts.backoff = func(int) time.Duration { return time.Minute }
+			e.setPolicy(domain.RoutingPolicy{FirstFrameTimeout: 25 * time.Second})
+			e.sender.script[keys[0]] = failing(2, 503, "first attempt busy")
+
+			notices := new(noticeLog)
+			got, err := runFailover(t, e, notices, true)
+			if err != nil || got != "ok" {
+				t.Fatalf("reply=%q err=%v", got, err)
+			}
+			_, fallbacks := notices.snapshot()
+			if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonFirstFrameTimeout || !errors.Is(fallbacks[0].Err, errFirstFrameTimeout) {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			callLines := logLines(logs.String(), "model call failed")
+			if len(callLines) != 1 || !strings.Contains(callLines[0], "channel=managed:public") ||
+				!strings.Contains(callLines[0], errFirstFrameTimeout.Error()) || strings.Contains(callLines[0], "source=") {
+				t.Fatalf("call lines = %v", callLines)
+			}
+		})
+	})
+
+	t.Run("first-frame timeout during switch transition omits source attribution", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		synctest.Test(t, func(t *testing.T) {
+			e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 0}, sources, "own")
+			e.setPolicy(domain.RoutingPolicy{FirstFrameTimeout: 20 * time.Second})
+			sender := newCustomSender(e.sender)
+			sender.handlers[keys[0]] = func(ctx context.Context, _ egress.Request) (*egress.Response, error) {
+				if err := waitVirtual(ctx, 19*time.Second); err != nil {
+					return nil, err
+				}
+				return &egress.Response{Status: 503, Body: func(yield func([]byte, error) bool) {
+					yield([]byte("slow 503"), nil)
+				}}, nil
+			}
+			u := e.usage.log()
+			u.Finish = finishFunc(func(ctx context.Context, _ usageapp.FinishInput) error {
+				return waitVirtual(ctx, 2*time.Second)
+			})
+			e.router.sender = sender
+			e.router.usage = u
+
+			notices := new(noticeLog)
+			got, err := runFailover(t, e, notices, true)
+			if err != nil || got != "ok" {
+				t.Fatalf("reply=%q err=%v", got, err)
+			}
+			_, fallbacks := notices.snapshot()
+			if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonFirstFrameTimeout || !errors.Is(fallbacks[0].Err, errFirstFrameTimeout) {
+				t.Fatalf("fallbacks = %+v", fallbacks)
+			}
+			callLines := logLines(logs.String(), "model call failed")
+			if len(callLines) != 1 || !strings.Contains(callLines[0], "channel=managed:public") ||
+				!strings.Contains(callLines[0], errFirstFrameTimeout.Error()) || strings.Contains(callLines[0], "source=") {
+				t.Fatalf("call lines = %v", callLines)
+			}
+		})
+	})
+
+	t.Run("skipped aggregate channel does not log model call failed or leak raw error", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 1}, sources[:1], "own")
+		e.sender.hung = make(chan string, 1)
+		e.sender.script[keys[0]] = []reply{{hang: true}}
+		go func() {
+			<-e.sender.hung
+			if err := e.router.SwitchNow(context.Background(), owner, e.spec.Branch, e.spec.Model, "managed:public", ""); err != nil {
+				t.Error(err)
+			}
+		}()
+		notices := new(noticeLog)
+		got, err := runFailover(t, e, notices, true)
+		if err != nil || got != "ok" {
+			t.Fatalf("reply=%q err=%v", got, err)
+		}
+		_, fallbacks := notices.snapshot()
+		if len(fallbacks) != 1 || fallbacks[0].Reason != domain.ReasonSkipped || fallbacks[0].Err != nil {
+			t.Fatalf("fallbacks = %+v", fallbacks)
+		}
+		if callLines := logLines(logs.String(), "model call failed"); len(callLines) != 0 {
+			t.Fatalf("unexpected call lines on skip: %v", callLines)
+		}
+	})
+
+	t.Run("skipped aggregate channel after prior pass keeps masked lastErr without extra failure log", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 1}, sources[:1])
+		e.sender.hung = make(chan string, 1)
+		e.sender.script[keys[0]] = []reply{{status: 503, body: []string{"private backend failure"}}, {hang: true}}
+		go func() {
+			<-e.sender.hung
+			if err := e.router.SwitchNow(context.Background(), owner, e.spec.Branch, e.spec.Model, "managed:public", ""); err != nil {
+				t.Error(err)
+			}
+		}()
+		_, err := runFailover(t, e, new(noticeLog), true)
+		assertPublicMasked(t, "skipped terminal", err, domain.FailUnavailable, "", false, "503", "private backend failure", "s1")
+		callLines := logLines(logs.String(), "model call failed")
+		if len(callLines) != 1 || !strings.Contains(callLines[0], "private backend failure") {
+			t.Fatalf("call lines = %v, want only the pass-1 failure logged", callLines)
+		}
+	})
+
+	t.Run("direct deployment channel logs real error without source fields and keeps external behavior", func(t *testing.T) {
+		logs := captureWarnLogs(t)
+		e := newBindEnv(t)
+		s, err := NewSystemChannels([]SystemChannel{{
+			ID:      "direct",
+			Format:  domain.FormatOpenAI,
+			BaseURL: "https://direct.example",
+			Key:     kernel.NewSecret("k-direct"),
+			Models:  []SystemListing{{Model: "m1"}},
+		}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.router = NewRouter(e.routes, e.states, e.sender, e.chats, NewCredentials(e.creds, nil, s, nil), e.images, e.usage.log(), true,
+			WithSystem(s), WithRetryPolicy(domain.RetryPolicy{MaxRetries: 0}), noBackoff)
+		e.routes.order = []domain.ChannelID{"managed:direct"}
+		e.sender.script["managed:direct"] = failing(1, 503, "direct upstream busy")
+
+		_, err = runFailover(t, e, new(noticeLog), false)
+		ce, ok := errors.AsType[*CallError](err)
+		if !ok || ce.Status != 503 || !strings.Contains(ce.Error(), "direct upstream busy") {
+			t.Fatalf("direct err = %v", err)
+		}
+		callLines := logLines(logs.String(), "model call failed")
+		if len(callLines) != 1 || !strings.Contains(callLines[0], "channel=managed:direct") ||
+			!strings.Contains(callLines[0], "status 503") || !strings.Contains(callLines[0], "direct upstream busy") ||
+			strings.Contains(callLines[0], "source=") || strings.Contains(callLines[0], "source_upstream=") {
+			t.Fatalf("call lines = %v", callLines)
+		}
+	})
 }

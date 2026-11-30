@@ -438,6 +438,7 @@ func (m *candidateModel) Generate(ctx context.Context, input []*schema.Message, 
 	}
 	out = billed(out)
 	if class, serr := retryableSearchFailure(a.c.spec, out); serr != nil {
+		serr = a.redact(serr)
 		return nil, a.failAs(ctx, serr, Failure{Class: class, Status: a.obs.Status, Message: serr.Error()},
 			domain.Failure{}, false, usageOf(out))
 	}
