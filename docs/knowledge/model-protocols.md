@@ -285,8 +285,22 @@ Neon 的输入与输出共用 1,048,576 tokens，支持 low、medium、high、xh
 
 - 事实：Gemini 的工具调用往返要把 `thought_signature` 原样传回。通用的 OpenAI 兼容客户端会丢掉这个字段，下一轮返回 400。部分上游返回的 `thoughtSignature` 不是合法的 base64，解码时报错。
 - 后果：走网关的 OpenAI 兼容路径时，带工具的多轮对话第二轮就失败。
-- 我们的处理：Gemini 只走原生格式，签名搬到消息级 Extra（`gemini_*` 键）里存下、传回（`gemini_stream.go`、`gemini_request.go`）。写入沿用旧客户端的规则，只是草稿图连同签名丢掉，流式也一样（旧客户端流式时留下）。放回在生产路径上与旧客户端相同：历史里只有这三个消息级键，值依次是 `[]byte`、`[][]byte`、`map[string][]byte`，请求也只读它们；直接输入里调用和 part 自己 Extra 上的签名、base64 字符串形式的消息级签名不再发出。要发回的签名照旧校验 base64，非法就让回复失败。
+- 我们的处理：Gemini 只走原生格式，签名搬到消息级 Extra（`gemini_*` 键）里存下、传回（`gemini_stream.go`、`gemini_request.go`）。写入沿用旧客户端的规则，只是草稿图连同签名丢掉，流式也一样（旧客户端流式时留下）。放回在生产路径上与旧客户端相同：历史里只有这三个消息级键，值依次是 `[]byte`、`[][]byte`、`map[string][]byte`，请求也只读它们；直接输入里调用和 part 自己 Extra 上的签名、base64 字符串形式的消息级签名不再发出。每条回复的第一个调用缺签名时另发占位值，见下一节。要发回的签名照旧校验 base64，非法就让回复失败。
 - 适用：2026-10 观察。
+
+### 当前 turn 里每一步的第一个调用都要带签名
+
+- 事实：Gemini 3 和 4 对函数调用强制校验签名。当前 turn 从最近一条带普通内容的 user 消息算起，functionResponse 不开启新 turn；其中每一步的第一个 functionCall 都要带回它自己的签名，缺了返回 400；并行调用只有第一个带签名；更早的 turn 不查有没有签名，但请求里出现的每个签名都会被解码，乱填的值让整条请求 400（Corrupted thought signature）。不是模型自己产出的调用可以带占位值 `skip_thought_signature_validator` 跳过校验，文档称这是最后手段，会降低效果，Gemini 4 文档还说明回复可能以 `MALFORMED_FUNCTION_CALL` 结束。（Gemini API 和 Vertex AI 的 thought signatures 页，2026-11-28 查阅）
+- 后果：同一个 turn 里混进别的来源产出的调用（故障切换、首 token 慢时自动切换、粘在非主渠道、聚合渠道换子渠道、换模型后继续），或者签名丢了（上游漏签、旧系统导入的历史没有 origin），这些调用都不带签名发出，会引发这类 400。2026-11-22 生产上出现过这个报错，那次的具体机制没有定论。
+- 我们的处理：每条回复的第一个调用拿不到自己能发出去的签名时，发占位值的字节，和真签名一样写成 base64（`gemini_request.go` 的 `geminiAssistant`）。只看第一个调用，后面的调用保持原来的签名状态；不判 turn，向同一 origin、同一端点回放时同一条消息在后续请求里字节不变。对 Gemini 行的所有模型统一生效（principles 4.13，负责人 2026-11-29 确认）。
+- 核实（2026-11-29，直连 Google 与一处生产中转；生成每种情形各一次，countTokens 的基本写法跑了两到三次，结果一致）：
+  - gemini-4-neon 的 countTokens（不计费）：删掉签名报 400；字面文本和 base64 都放行，乱填的合法 base64（如 `AAAA`）报 400，所以 Google 认得这两种写法，不只是校验格式；占位退到更早的 turn 仍放行；并行调用只给第一个补就放行。
+  - gemini-4-neon 的生成：删掉签名、乱填的 `AAAA`、字面文本、base64 这四个请求体同时送了 countTokens，两边状态相同（缺签报错里的函数名前缀不同）；占位在更早的 turn 的请求，生成也放行；并行调用只补第一个的情形没在生成上测。补上占位后回答用上了工具结果，模型还能接着调下一个工具；别的来源的回复不发它的签名、首个调用补占位，照常生成；模型自己的真签名在顺序两步和并行调用里原样发回（并行时只有第一个调用带），全程没有占位。
+  - Gemini 3.x 的生成（3.8-flash、3.1-pro-preview、3-flash-preview、3.5-flash，最后一个回复的 modelVersion 是 gemini-3.6-flash）：缺签名都报 400，报错和 neon 相同；带 base64 占位都放行，回答用上了工具结果。它们的 countTokens 不查签名，只能用生成测。
+  - 一处生产中转（gemini-4-hydrogen、gemini-4-carbon，SSE 流式与非流式，各一次）：base64 与字面占位均返回 200，回答用上了工具结果（该中转对缺签名和 `AAAA` 也返回 200）。
+- 推断：Go 的 genai 类型和 Python 的标准 base64 解码器只认标准字母表，都拒字面文本。Google 也按字节解码，但收 URL-safe 写法，字面文本恰好是合法的 URL-safe base64（按 URL-safe 解码再用标准字母表重编码，也放行）。中转若用标准字母表解码这个字段就会拒字面文本，因此固定发 base64。
+- 没核实：其余未测生产中转的放行情况；占位对回答效果的影响（每种情形只跑了一次）；3.x 上的字面文本、真签名往返和占位之后接着调工具；2.x 直连 key 调不到；经 google 格式走的非 Gemini 模型。
+- 适用：Gemini 3、4，2026-11。
 
 ### 不要下发 responseModalities
 
@@ -328,7 +342,7 @@ Neon 的输入与输出共用 1,048,576 tokens，支持 low、medium、high、xh
   - 请求体是类型化结构转成 map 再编码：键有序、末尾带换行；数字经过 float64，`1.0` 变成 `1`，大整数丢精度。
 - 后果：错误事件和截断到不了我们的判断，分类也拿不到错误码。
 - 我们的处理：Gemini 行只用 genai 的类型（请求的 Content、Part、配置，回复的 grounding 网页和枚举，错误值 `APIError`），HTTP 和流自己做：
-  - 请求照旧经 map 编码。生产路径上消息映射和思考参数与旧客户端相同，其余差异逐项见 PR 描述；请求体里的数字（包括工具声明和输出的 schema）保留原写法和精度；经 WithTools 绑定时不再隐含 toolConfig AUTO（生产没有调用方）。行自己只设 Content-Type、key 和 `User-Agent: Mochy` 三个头，不再发 genai 的 UA 和 `x-goog-api-client`；base 为空时显式用官方地址，不读环境变量。
+  - 请求照旧经 map 编码。生产路径上消息映射和思考参数与旧客户端相同，其余差异逐项见 PR 描述，其中包括缺签名的首个调用另带的占位签名（见上文）；请求体里的数字（包括工具声明和输出的 schema）保留原写法和精度；经 WithTools 绑定时不再隐含 toolConfig AUTO（生产没有调用方）。行自己只设 Content-Type、key 和 `User-Agent: Mochy` 三个头，不再发 genai 的 UA 和 `x-goog-api-client`；base 为空时显式用官方地址，不读环境变量。
   - 流用共用的分帧器（单个事件上限 64 MiB，计整个事件；2026-11-29 唯一一次流式出图里图的 base64 和它的签名在同一个事件里，事件是原图的约 4.2 倍，比例不变的话装得下约 15 MiB 的单张图，没测过这么大的图；只走 generateContent 的出图模型不受此限；流首的一个 UTF-8 BOM 去掉，否则第一帧会被当成未知字段跳过），读到流尾；见过有效的终因才算完整，之前流断判中断，不发 finishReason 的中转因此每次都失败。200 但不是 `text/event-stream` 的回复报错，缺 MIME 也报错：一个不规范却能用的中转会因此失败。这两条都是新的拒绝。
   - 每块先单独交出用量，再判错误（带原始 data），再判被拦截的 prompt，最后读第一个候选。HTTP 错误按 genai 的规则构造 `APIError`，各入口都不加前缀；分类读的是 egress 观测到的正文前 64 KiB，不是错误文本，200 里的错误才按错误文本分类。
 - 适用：genai v1.70.0。

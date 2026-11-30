@@ -3,6 +3,7 @@ package protocol_test
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,11 +12,21 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
+	"google.golang.org/genai"
 
+	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
+// skipSignature is the placeholder as it goes on the wire: the standard
+// base64 of "skip_thought_signature_validator", as every signature is written.
+const skipSignature = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
+
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func readCall(id, args string) schema.ToolCall {
+	return schema.ToolCall{ID: id, Function: schema.FunctionCall{Name: "Read", Arguments: args}}
+}
 
 // geminiCall is a reply part calling name with args, signed with sig ("" none).
 func geminiCall(name, args, sig string) string {
@@ -86,7 +97,7 @@ func TestGeminiPartSignaturesReplayed(t *testing.T) {
 				{Type: schema.ChatMessagePartTypeText, Text: "a", Extra: map[string]any{"gemini_thought_signature": []byte("own")}},
 				{Type: schema.ChatMessagePartTypeText, Text: "b"}},
 			ToolCalls: []schema.ToolCall{{ID: "c1", Function: schema.FunctionCall{Name: "a", Arguments: "{}"},
-				Extra: map[string]any{"gemini_thought_signature": []byte("call")}}}}), []string{"", "p2", ""}},
+				Extra: map[string]any{"gemini_thought_signature": []byte("call")}}}}), []string{"", "p2", "skip_thought_signature_validator"}},
 		{"flattened, several signatures", mark(&schema.Message{Role: schema.Assistant, Content: "t",
 			Extra: map[string]any{"gemini_part_signatures": [][]byte{[]byte("p1"), nil, []byte("p3"), nil}}}), []string{"p3"}},
 		{"flattened, the message's own", mark(&schema.Message{Role: schema.Assistant, Content: "t",
@@ -127,10 +138,12 @@ func TestGeminiPartSignaturesReplayed(t *testing.T) {
 	}
 }
 
-// Signatures go back only to the endpoint that made them: a reply of
-// another origin, of the same origin at another address, or of none goes
-// unsigned; one written before addresses were recorded is judged by its
-// origin. Across A, B and A again, each call carries its own origin's.
+// Signatures go back only to the endpoint that made them: a tool-call reply
+// of another origin, of the same origin at another address, or of none loses
+// its foreign signature and carries the placeholder on its first call; one
+// written before addresses were recorded is judged by its origin. Across A,
+// B and A again, each call carries its own origin's signature or the
+// placeholder.
 func TestGeminiSignaturesFollowTheirOrigin(t *testing.T) {
 	cfgA, cfgB := geminiCfg("gemini-3.8-flash", "", false), geminiCfg("gemini-3.8-flash", "", false)
 	cfgA.Origin, cfgB.Origin = "ch-a/gemini-3.8-flash", "ch-b/gemini-3.8-flash"
@@ -150,32 +163,32 @@ func TestGeminiSignaturesFollowTheirOrigin(t *testing.T) {
 	if _, err := call(t, n.attempt(domain.FormatGoogle, cfgA), false, append(append(in2, back2), results(back2, "B")...)); err != nil {
 		t.Fatal(err)
 	}
-	if turns := modelTurns(t, n, 1); turns[0][0]["thoughtSignature"] != nil {
-		t.Fatalf("B was sent A's signature: %v", turns)
+	if turns := modelTurns(t, n, 1); turns[0][0]["thoughtSignature"] != skipSignature {
+		t.Fatalf("B did not get placeholder for A's call: %v", turns)
 	}
 	turns := modelTurns(t, n, 2)
-	if turns[0][0]["thoughtSignature"] != b64("sa") || turns[1][0]["thoughtSignature"] == b64("sb") {
+	if turns[0][0]["thoughtSignature"] != b64("sa") || turns[1][0]["thoughtSignature"] != skipSignature {
 		t.Fatalf("A again: %v", turns)
 	}
 
 	for _, tt := range []struct {
-		name   string
-		extra  map[string]any
-		signed bool
+		name  string
+		extra map[string]any
+		want  string
 	}{
-		{"no origin", map[string]any{}, false},
-		{"another address", map[string]any{"mochy.origin": cfgA.Origin, "protocol_endpoint": "elsewhere"}, false},
-		{"recorded before addresses", map[string]any{"mochy.origin": cfgA.Origin}, true},
+		{"no origin", map[string]any{}, skipSignature},
+		{"another address", map[string]any{"mochy.origin": cfgA.Origin, "protocol_endpoint": "elsewhere"}, skipSignature},
+		{"recorded before addresses", map[string]any{"mochy.origin": cfgA.Origin}, b64("s")},
 	} {
 		n := newNative(t, geminiJSON(geminiOK))
 		tt.extra["gemini_call_signatures"] = map[string][]byte{"c1": []byte("s")}
 		reply := &schema.Message{Role: schema.Assistant, Extra: tt.extra,
-			ToolCalls: []schema.ToolCall{{ID: "c1", Function: schema.FunctionCall{Name: "Read", Arguments: "{}"}}}}
+			ToolCalls: []schema.ToolCall{readCall("c1", `{}`)}}
 		if _, err := call(t, n.attempt(domain.FormatGoogle, cfgA), false, append(append(hi(), reply), results(reply, "A")...)); err != nil {
 			t.Fatal(err)
 		}
-		if got := modelTurns(t, n, 0)[0][0]["thoughtSignature"] == b64("s"); got != tt.signed {
-			t.Fatalf("%s: signed %t", tt.name, got)
+		if got := modelTurns(t, n, 0)[0][0]["thoughtSignature"]; got != tt.want {
+			t.Fatalf("%s: signature %v, want %q", tt.name, got, tt.want)
 		}
 	}
 }
@@ -265,5 +278,155 @@ func TestGeminiImageReplySignaturesBothWays(t *testing.T) {
 	if len(parts) != 2 || parts[0]["text"] != "T" || parts[0]["thoughtSignature"] != b64("st") ||
 		parts[1]["inlineData"] == nil || parts[1]["thoughtSignature"] != b64("si") {
 		t.Fatalf("kept as parts %v", parts)
+	}
+}
+
+// The first call of each reply carries the placeholder signature when it has
+// none of its own to send (missing or empty); later parallel calls keep
+// whatever signature they have (or omit thoughtSignature), and a first call
+// with its own signature keeps it.
+func TestGeminiPlaceholderSignature(t *testing.T) {
+	const origin = "ch-1/gemini-3.8-flash"
+	mine := func(m *schema.Message) *schema.Message {
+		if m.Extra == nil {
+			m.Extra = map[string]any{}
+		}
+		m.Extra["mochy.origin"] = origin
+		return m
+	}
+	for _, tt := range []struct {
+		name  string
+		reply *schema.Message
+		want  []string // each call's wire signature, "" means key omitted
+	}{
+		{"stored without its signature", mine(&schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{readCall("c1", `{}`)}}),
+			[]string{skipSignature}},
+		{"stored with an empty signature", mine(&schema.Message{Role: schema.Assistant, Extra: map[string]any{
+			"gemini_call_signatures": map[string][]byte{"c1": {}}}, ToolCalls: []schema.ToolCall{readCall("c1", `{}`)}}),
+			[]string{skipSignature}},
+		{"parallel, none signed", mine(&schema.Message{Role: schema.Assistant,
+			ToolCalls: []schema.ToolCall{readCall("c1", `{}`), readCall("c2", `{}`)}}), []string{skipSignature, ""}},
+		{"parallel, the first signed", mine(&schema.Message{Role: schema.Assistant, Extra: map[string]any{
+			"gemini_call_signatures": map[string][]byte{"c1": []byte("s")}},
+			ToolCalls: []schema.ToolCall{readCall("c1", `{}`), readCall("c2", `{}`)}}), []string{b64("s"), ""}},
+		{"parallel, only the second signed", mine(&schema.Message{Role: schema.Assistant, Extra: map[string]any{
+			"gemini_call_signatures": map[string][]byte{"c2": []byte("s")}},
+			ToolCalls: []schema.ToolCall{readCall("c1", `{}`), readCall("c2", `{}`)}}), []string{skipSignature, b64("s")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNative(t, geminiJSON(geminiOK))
+			cfg := geminiCfg("gemini-3.8-flash", "", false)
+			cfg.Origin = origin
+			if _, err := call(t, n.attempt(domain.FormatGoogle, cfg), false, append(append(hi(), tt.reply),
+				results(tt.reply, "A", "B")...)); err != nil {
+				t.Fatal(err)
+			}
+			parts := modelTurns(t, n, 0)[0]
+			if len(parts) != len(tt.want) {
+				t.Fatalf("got %d parts, want %d: %s", len(parts), len(tt.want), n.requests()[0].Raw)
+			}
+			for i, want := range tt.want {
+				got, has := parts[i]["thoughtSignature"]
+				if want == "" {
+					if has {
+						t.Fatalf("call %d unexpectedly carries thoughtSignature %v: %s", i, got, n.requests()[0].Raw)
+					}
+					continue
+				}
+				if got != want {
+					t.Fatalf("call %d signature %v, want %q: %s", i, got, want, n.requests()[0].Raw)
+				}
+			}
+		})
+	}
+}
+
+// Every step's first call carries a signature, and a reply sent back to the
+// same origin and endpoint carries the exact same raw bytes in every later
+// request, a turn later too, regardless of model name.
+func TestGeminiPlaceholderOnEveryStepAndTurn(t *testing.T) {
+	rawModelTurns := func(t *testing.T, body []byte) []json.RawMessage {
+		t.Helper()
+		var req struct {
+			Contents []json.RawMessage `json:"contents"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Fatal(err)
+		}
+		var out []json.RawMessage
+		for _, c := range req.Contents {
+			var role struct {
+				Role string `json:"role"`
+			}
+			if err := json.Unmarshal(c, &role); err != nil {
+				t.Fatal(err)
+			}
+			if role.Role == "model" {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	step := func(id string) []*schema.Message {
+		reply := &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{readCall(id, `{"p":"`+id+`"}`)}}
+		return append([]*schema.Message{reply}, results(reply, "R"+id)...)
+	}
+	history := append(append(hi(), step("a")...), step("b")...)
+	for _, model := range []string{"gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-latest", "claude-opus-5-5"} {
+		n := newNative(t, geminiJSON(geminiOK))
+		cfg := app.ModelConfig{Upstream: model}
+		if _, err := call(t, n.attempt(domain.FormatGoogle, cfg), false, history); err != nil {
+			t.Fatal(err)
+		}
+		later := append(append(append([]*schema.Message(nil), history...), schema.AssistantMessage("done", nil)),
+			schema.UserMessage("again"))
+		if _, err := call(t, n.attempt(domain.FormatGoogle, cfg), false, later); err != nil {
+			t.Fatal(err)
+		}
+		first := modelTurns(t, n, 0)
+		firstRaw, secondRaw := rawModelTurns(t, n.requests()[0].Raw), rawModelTurns(t, n.requests()[1].Raw)
+		for i := range 2 {
+			if first[i][0]["thoughtSignature"] != skipSignature {
+				t.Fatalf("%s: step %d %v", model, i, first[i])
+			}
+			if !bytes.Equal(firstRaw[i], secondRaw[i]) {
+				t.Fatalf("%s: step %d changed in a later turn: %s, %s", model, i, firstRaw[i], secondRaw[i])
+			}
+		}
+		if !bytes.Contains(n.requests()[0].Raw, []byte(`"thoughtSignature":"`+skipSignature+`"`)) {
+			t.Fatalf("%s: raw %s", model, n.requests()[0].Raw)
+		}
+	}
+}
+
+// The placeholder goes only into the request: the reply's Extra and call
+// signature map are left as the caller gave them, its text part carries no
+// signature, and the body reads back into genai's own types with the
+// placeholder's bytes and the real signature's as they were.
+func TestGeminiPlaceholderLeavesTheReplyAlone(t *testing.T) {
+	const origin = "ch-1/gemini-3.8-flash"
+	reply := &schema.Message{Role: schema.Assistant, Content: "text",
+		Extra:     map[string]any{"mochy.origin": origin, "gemini_call_signatures": map[string][]byte{"c2": []byte("s")}},
+		ToolCalls: []schema.ToolCall{readCall("c1", `{}`), readCall("c2", `{}`)}}
+	n := newNative(t, geminiJSON(geminiOK))
+	cfg := geminiCfg("gemini-3.8-flash", "", false)
+	cfg.Origin = origin
+	if _, err := call(t, n.attempt(domain.FormatGoogle, cfg), false, append(append(hi(), reply), results(reply, "A", "B")...)); err != nil {
+		t.Fatal(err)
+	}
+	gotSigs, ok := reply.Extra["gemini_call_signatures"].(map[string][]byte)
+	if len(reply.Extra) != 2 || reply.Extra["mochy.origin"] != origin || !ok || len(gotSigs) != 1 || string(gotSigs["c2"]) != "s" {
+		t.Fatalf("the reply's Extra changed: %v", reply.Extra)
+	}
+	var body struct {
+		Contents []*genai.Content `json:"contents"`
+	}
+	if err := json.Unmarshal(n.requests()[0].Raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	parts := body.Contents[1].Parts
+	if len(parts) != 3 || parts[0].Text != "text" || parts[0].ThoughtSignature != nil ||
+		string(parts[1].ThoughtSignature) != "skip_thought_signature_validator" || string(parts[2].ThoughtSignature) != "s" {
+		t.Fatalf("model content %s", n.requests()[0].Raw)
 	}
 }

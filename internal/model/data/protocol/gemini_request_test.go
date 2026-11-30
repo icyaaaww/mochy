@@ -58,7 +58,7 @@ func TestGeminiAssistantSentOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := raw(t, at(req.Body, "contents").([]any)[1]); got != `{"parts":[{"text":"r","thought":true},{"text":"x"},`+
-		`{"functionCall":{"args":{"city":"P"},"name":"get_weather"}}],"role":"model"}` {
+		`{"functionCall":{"args":{"city":"P"},"name":"get_weather"},"thoughtSignature":"c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="}],"role":"model"}` {
 		t.Fatalf("model content %s", got)
 	}
 }

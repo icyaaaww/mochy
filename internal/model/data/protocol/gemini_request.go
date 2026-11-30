@@ -296,7 +296,8 @@ func inputCommon(p schema.MessageInputPart) (common *schema.MessagePartCommon, k
 // geminiAssistant is a reply as the model content it came from: its
 // reasoning first, as a thought; then its output parts, or else its text;
 // then its calls. Each signature goes back to the part it came on, as the
-// reply kept it (geminiSignature).
+// reply kept it (geminiSignature); a first call without one goes with
+// geminiSkipSignature, and the calls after it keep what they have.
 func geminiAssistant(msg *schema.Message) (*genai.Content, error) {
 	c := &genai.Content{Role: "model"}
 	if msg.ReasoningContent != "" {
@@ -324,16 +325,29 @@ func geminiAssistant(msg *schema.Message) (*genai.Content, error) {
 		c.Parts = append(c.Parts, text)
 	}
 	callSigs, _ := msg.Extra[geminiCallSignatures].(map[string][]byte)
-	for _, tc := range msg.ToolCalls {
+	for i, tc := range msg.ToolCalls {
 		args, err := geminiArgs(tc.Function.Arguments)
 		if err != nil {
 			return nil, fmt.Errorf("call %s arguments: %w", tc.Function.Name, err)
 		}
+		sig := nonEmpty(callSigs[tc.ID])
+		if i == 0 && sig == nil {
+			sig = []byte(geminiSkipSignature)
+		}
 		c.Parts = append(c.Parts, &genai.Part{FunctionCall: &genai.FunctionCall{Name: tc.Function.Name, Args: args},
-			ThoughtSignature: nonEmpty(callSigs[tc.ID])})
+			ThoughtSignature: sig})
 	}
 	return c, nil
 }
+
+// geminiSkipSignature is the placeholder signature a reply's first call goes
+// with when it has none of its own to send: a call another origin made, one
+// whose upstream dropped its signature, or one stored before origins were
+// kept. Only the first call is filled and no turn is judged, so a reply sent
+// back to the same origin and endpoint carries the same bytes in every later
+// request. Its bytes go as standard base64, as every signature does, so
+// relays that decode the field as standard base64 accept it.
+const geminiSkipSignature = "skip_thought_signature_validator"
 
 // geminiOutputPart is a reply's part; nil for reasoning, which went first
 // as the reply's thought, and for a part of an unknown type.
