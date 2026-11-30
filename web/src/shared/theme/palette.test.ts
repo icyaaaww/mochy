@@ -271,20 +271,33 @@ describe('palette', () => {
     }
   })
 
-  it('sinks the selector track toward the card and seats the solid thumb above it', () => {
+  it('sinks the selector track as a hueless groove and seats the glass thumb between them', () => {
     for (const preset of ACCENT_PRESETS) {
       for (const scheme of SCHEMES) {
         const t = derivePalette(preset, scheme) as Record<string, string>
         const tag = `${preset.id} ${scheme}`
-        const composer = tripletRgb(t['--card']!)
-        // the track's own color is the card it falls toward
-        const card = over(t['--track']!.replace(/ \/ [\d.]+\)$/, ')'), composer)
+        const composer = oklchRgb(t['--raised-solid']!).rgb
+        // the track is a pure hueless recess beneath the composer
+        const [r = 0, g = 0, b = 0] = t['--track']!.match(/[\d.]+/g)?.map(Number) ?? []
+        expect(r, tag).toBe(g)
+        expect(g, tag).toBe(b)
+        const base = over(t['--track']!.replace(/ \/ [\d.]+\)$/, ')'), composer)
         const track = over(t['--track']!, composer)
-        // the thumb is the opaque raised surface, the composer's own level
-        const thumb = oklchRgb(t['--raised-solid']!).rgb
-        expect(luminance(card), tag).toBeLessThan(luminance(track))
-        expect(luminance(track), tag).toBeLessThan(luminance(composer))
-        expect(luminance(thumb), tag).toBeGreaterThan(luminance(track))
+        // the frosted glass thumb lets the darker groove through, and firms up on hover
+        const thumb = over(t['--thumb']!, track)
+        const thumbHover = over(t['--thumb-hover']!, track)
+        expect(luminance(base), tag).toBeLessThan(luminance(track))
+        expect(luminance(track), tag).toBeLessThan(luminance(thumb))
+        expect(luminance(thumb), tag).toBeLessThan(luminance(thumbHover))
+        expect(luminance(thumbHover), tag).toBeLessThan(luminance(composer))
+        expect(
+          contrastRgb(oklchRgb(t['--ink-3']!).rgb, track),
+          `${tag} track ink-3`
+        ).toBeGreaterThanOrEqual(4.5)
+        expect(
+          contrastRgb(oklchRgb(t['--ink-soft']!).rgb, thumb),
+          `${tag} thumb ink-soft`
+        ).toBeGreaterThanOrEqual(4.5)
       }
     }
   })
@@ -459,11 +472,21 @@ describe('palette', () => {
   })
 
   it('sinks the selector track as a hueless groove lit from the top-left', () => {
-    expect(derivePalette(presetById(DEFAULT_ACCENT), 'light')['--elev-well']).toBe(
-      'inset 0.5px 1px 3px oklch(0 0 0 / 0.14), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.88), inset 0 0 0 0.5px var(--line)'
+    const light = derivePalette(presetById(DEFAULT_ACCENT), 'light')
+    const dark = derivePalette(presetById(DEFAULT_ACCENT), 'dark')
+    expect(light['--elev-well']).toBe(
+      'inset 0.5px 1px 3px oklch(0 0 0 / 0.16), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.88), inset 0 0 0 0.5px var(--line)'
     )
-    expect(derivePalette(presetById(DEFAULT_ACCENT), 'dark')['--elev-well']).toBe(
-      'inset 0.5px 1px 3px oklch(0 0 0 / 0.55), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.10), inset 0 0 0 0.5px var(--line-strong)'
+    expect(dark['--elev-well']).toBe(
+      'inset 0.5px 1px 3px oklch(0 0 0 / 0.62), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.10), inset 0 0 0 0.5px var(--line-strong)'
+    )
+    expect(light['--elev-thumb']).toBe('0 1px 2px oklch(0 0 0 / 0.08)')
+    expect(dark['--elev-thumb']).toBe('0 1px 2px oklch(0 0 0 / 0.30)')
+    expect(light['--thumb-rim']).toBe(
+      'linear-gradient(135deg, oklch(1 0 0 / 0.86) 0%, oklch(1 0 0 / 0.24) 36%, oklch(0 0 0 / 0.03) 70%, oklch(0 0 0 / 0.07) 100%)'
+    )
+    expect(dark['--thumb-rim']).toBe(
+      'linear-gradient(135deg, oklch(1 0 0 / 0.14) 0%, oklch(1 0 0 / 0.045) 42%, oklch(1 0 0 / 0) 76%)'
     )
   })
 

@@ -237,7 +237,7 @@ onBeforeUnmount(() => {
           <MessageSquare :size="13" />
         </button>
         <div
-          class="responder-thumb-wrap"
+          class="responder-thumb-wrap glass-thumb"
           :style="{
             transform: `translateX(${(mode === 'chat' ? slideDistance : 0) + dragOffset}px)`,
           }"
@@ -562,28 +562,23 @@ button.responder-veil:focus-visible {
 }
 /* Flex, so the thumb shrinks with the pill and truncates its label instead of keeping
    its nowrap min-content width and pushing the chevron past the pill's edge.
-   Where the groove sinks with a shaded top-left (--elev-well), the thumb is a solid slab
-   level with the composer (--raised-solid): its top-left edge catches the light and a
-   contact shadow sets it just above the groove's floor. */
+   Surface, chamfer rim, hover fill and fallbacks come from .glass-thumb. */
 .responder-thumb-wrap {
   position: relative;
   display: flex;
   min-width: 0;
   border-radius: 999px;
-  background: var(--raised-solid);
-  box-shadow:
-    inset 0.5px 0.5px 0 var(--rim-light),
-    var(--elev-contact);
-  transition: transform var(--motion-layout-duration) var(--motion-layout);
+  transition:
+    transform var(--motion-layout-duration) var(--motion-layout),
+    background-color var(--motion-fade-duration) var(--motion-fade);
 }
 .is-dragging .responder-thumb-wrap {
   transition: none;
 }
-/* Forced colours drop the fills and shadows that draw the groove and the thumb: an outline drawn
- * inside each keeps both shapes without changing their size. */
+/* Forced colours drop the fills and shadows that draw the groove: an outline drawn inside
+ * keeps its shape without changing its size (.glass-thumb handles the thumb itself). */
 @media (forced-colors: active) {
-  .responder-track,
-  .responder-thumb-wrap {
+  .responder-track {
     outline: 1px solid CanvasText;
     outline-offset: -1px;
   }
@@ -608,8 +603,8 @@ button.responder-veil:focus-visible {
 .responder-label.is-empty {
   color: var(--ink-2);
 }
-/* The whole pill is the button that opens the menu, so hovering anywhere on it lights its label,
-   avatar and chevron; the solid thumb keeps its fill. */
+/* The whole pill is the button that opens the menu, so hovering anywhere on it lights the
+   glass thumb (.glass-thumb:hover) along with its label, avatar and chevron. */
 .thumb-avatar {
   transition: transform 300ms;
 }

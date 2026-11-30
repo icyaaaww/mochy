@@ -117,7 +117,8 @@
    glass sheet; a rim that breaks in the middle reads as two highlights on a lit board. */
 .workspace-material::after,
 .workspace-raised::after,
-.workspace-popover::after {
+.workspace-popover::after,
+.glass-thumb::after {
   content: '';
   box-sizing: border-box;
   position: absolute;
@@ -140,6 +141,22 @@
     linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
+}
+/* A frosted glass thumb seated flush in a recessed track (--track + --elev-well): lets the
+   darker groove show through (--thumb), catches the 135° light on its 1px chamfer (--thumb-rim)
+   without lifting above the composer, and firms up on hover. Pure material only: callers keep
+   control of positioning (relative or absolute) and transitions. */
+.glass-thumb {
+  background: var(--thumb);
+  box-shadow: var(--elev-thumb);
+}
+.glass-thumb::after {
+  background: var(--thumb-rim);
+}
+@media (hover: hover) {
+  .glass-thumb:hover {
+    background: var(--thumb-hover);
+  }
 }
 .workspace-material-flat::after,
 .chat-frame--immersive::after {
@@ -211,10 +228,11 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-  /* A pane falls back to the glass's own centre; the composer and popovers stay the
-     raised tier above it. */
+  /* A pane falls back to the glass's own centre; the composer, popovers and glass thumbs stay
+     solid at the raised tier above it. */
   .workspace-raised,
-  .workspace-popover {
+  .workspace-popover,
+  .glass-thumb {
     background: var(--raised-solid) !important;
   }
   .workspace-material-under::before {
@@ -233,7 +251,8 @@
   .workspace-material-under::before,
   .workspace-material::after,
   .workspace-raised::after,
-  .workspace-popover::after {
+  .workspace-popover::after,
+  .glass-thumb::after {
     content: none;
   }
   .workspace-material,
@@ -244,6 +263,12 @@
     box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
+  }
+  .glass-thumb {
+    background: Canvas !important;
+    box-shadow: none;
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
   }
   /* The composer (the raised material) draws its focus as a box shadow, which forced colours
      drop: it takes the ring every other control shows there, in the system's focus colour. */

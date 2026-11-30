@@ -157,6 +157,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 
 - 玻璃是磨砂，不做透明亚克力：`--glass-filter` 由 `palette.ts` 生成，浅色 `blur(20px) saturate(1.08)`，深色 `blur(20px) saturate(1.04)`，模糊半径是固定像素。玻璃上不叠 dither 纹理。
 - 边缘是一条在 135° 方向受光的连续 1px 亮边，画在 `::after` 上，不用原生 `border`：左上最亮（`--spec-start`，浅色白 0.86，深色白 0.14），到 45% 处降到 `--spec-mid`（0.32 / 0.05），一整圈不断开，右下角是透过玻璃回来的光 `--rim-far`。为什么画在 `::after` 上：原生 border 会把亮边往里推，圆角窗格上会露出第二条轮廓。为什么不断开：连续的一圈亮边读成玻璃板的切面；中段断开时，读成左上和右下两笔高光，更像一块被打了光的板子。
+- 沉在凹槽（`--track` + `--elev-well`）里的可拖动磨砂玻璃滑块走 `.glass-thumb`（同在 `workspace-material.css`）：纯材质类，不抢占调用方的定位（`relative` / `absolute`）与过渡；底色取 `--thumb`（输入层 `--raised-solid` 45% 透底，悬停 `--thumb-hover` 72%），让更暗的无彩凹槽透出来，从而在明暗上落在「凹槽 < 滑块 < 输入栏」之间、呈现齐平的磨砂玻璃感；不加模糊滤镜，共用同一套 `::after` 1px 切边遮罩，渐变取 `--thumb-rim`（左上同为 `--spec-start`，向右下方渐暗隐去，不显凸），配 `--elev-thumb` 贴面影。`prefers-reduced-transparency` 下退回不透明的 `--raised-solid`，强制色下画 1px `CanvasText` 内轮廓。
 - 窗口的光只打在 body 上（`base.css`）：左上一束主光 `--light-key`，右上一层带预设色相的环境光 `--light-ambient`，右下渐暗 `--light-shade`（浅色带同一色相，深色是无色的暗）。所以每个窗格透过玻璃看到的是同一个被照亮的场景。
 - 预设色相放在光里，不放在窗格上的东西里。玻璃透进来的颜色面积大、变化缓，眼睛会把它当成光的颜色；放在窗格上的灰、线、阴影、选中态仍是中性的，色相留给主题色去表示「可点、选中」。graphite 的光没有色相。
 - `prefers-reduced-transparency` 下关掉模糊和 body 的光：窗格退回 `--plate-solid`（和玻璃中心等亮），输入层和浮层退回 `--raised-solid`；浏览器不支持 `backdrop-filter` 时，窗格和浮层按同样的规则退回。`html.no-shadow` 只去掉外投影，焦点环不受影响（见下文「阴影」），亮边和底色不变。
@@ -176,7 +177,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 - 聊天标题栏的毛玻璃只有一层：整条 `.chat-header-backdrop`，用的是在 `:root` 解析的 `--header-glass`。标题栏里的控件（`header-chip`）不自带底。降低透明度、强制色或浏览器不支持 `backdrop-filter` 时，这条带退回它下面那层的实色：聊天框里是 `--plate-solid`，分享预览里是分享卡的画布色（`ChatCard.vue` 的 `--header-solid`）。
 - `prefers-reduced-transparency` 下，`.text-glass` 退回它下面聊天框的实色 `--plate-solid`，和聊天框同色；强制色下退回 `Canvas`。
 
-**阴影**（`--elev-*` 由 `palette.ts` 生成，不带色相，也不画发丝环）：`shadow-0` 是轻微的抬起，`shadow-1` 是面板，`shadow-2` 是浮层，`shadow-bubble` 是气泡，介于接触阴影和抬起层之间。另外还有 `--elev-contact`（贴在表面上、不离开表面的东西）、`--elev-well`（下沉的滑槽）、`--elev-peek`（移动端 sheet 压在列表上时向左投的影）。`html.no-shadow` 把 `--elev-0/card/1/2/bubble/peek` 清成空阴影（`custom-utilities.css`），根上和分享、深色媒体这几个重新声明阴影的调色板作用域（`chat-share-theme-*`、`media-theme-dark`）里都清，直接读这些 token 的地方也跟着没有投影，分享预览的卡片也一样。它只清 token，不在类上写 `box-shadow: none`；用空阴影而不是 `none`，是为了它放在阴影列表里（比如焦点环旁边）时整条声明仍然有效，焦点环照常显示。运行光、`--elev-well`、`--elev-contact` 不受影响。
+**阴影**（`--elev-*` 由 `palette.ts` 生成，不带色相，也不画发丝环）：`shadow-0` 是轻微的抬起，`shadow-1` 是面板，`shadow-2` 是浮层，`shadow-bubble` 是气泡，介于接触阴影和抬起层之间。另外还有 `--elev-contact`（贴在表面上、不离开表面的东西）、`--elev-well`（下沉的滑槽）、`--elev-peek`（移动端 sheet 压在列表上时向左投的影）。`html.no-shadow` 把 `--elev-0/card/1/2/bubble/peek` 清成空阴影（`custom-utilities.css`），根上和分享、深色媒体这几个重新声明阴影的调色板作用域（`chat-share-theme-*`、`media-theme-dark`）里都清，直接读这些 token 的地方也跟着没有投影，分享预览的卡片也一样。它只清 token，不在类上写 `box-shadow: none`；用空阴影而不是 `none`，是为了它放在阴影列表里（比如焦点环旁边）时整条声明仍然有效，焦点环照常显示。运行光、`--elev-well`、`--elev-contact`、`--elev-thumb` 不受影响。
 
 各浏览器在模糊、backdrop root、导出截图上的具体行为，见 [docs/knowledge/webkit.md](./knowledge/webkit.md) 和 [docs/knowledge/chrome.md](./knowledge/chrome.md)。
 
@@ -238,6 +239,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 | 列表行、分组、表单 | `.ms-row` `.ms-group` `.ms-field` 等（`src/components/settings/ui/settings.css`） | 只在设置页：这个文件跟着设置页懒加载，`features/` 也不能引用它。行默认两行高 52px（粗指针 56），单行用 `.ms-row-single` 44px（粗指针 48），添加行（`.ms-action`）和它共用这一条高度规则；组标题 12/16、字重 400，组间 28px，组标题到首行 4px；行与行之间没有线。破坏性操作不做成行，用 `.ms-btn ms-btn-lg ms-btn-danger`，按内容宽，后果说明写在它下面。添加行（`.ms-action-add`）的字用 `accent-ink`。输入框出错（`aria-invalid`）是 1px `danger` 内边；强制色下每个输入框都有 1px 系统色边，出错的改画 2px CanvasText 内描边（不用 Mark：它不随用户的对比主题走，浅色画布上几乎看不见），聚焦时让给焦点环 |
 | 页头 | `src/components/settings/ui/PageHeader.vue` | |
 | 单选分段 | `src/components/chat/PillToggle.vue` | 滑块是不透明的 `--raised-solid` 加 `elev-0`，圆角 6 = 轨道 8 − 内缩 2 |
+| 凹槽玻璃滑块 | `.glass-thumb`（`utilities/workspace-material.css`） | 沉在 `--track` + `--elev-well` 凹槽里的磨砂玻璃滑块（纯材质：`--thumb` / 悬停 `--thumb-hover` + 135° 单层顺光切边 `--thumb-rim` + `--elev-thumb`，定位与过渡由调用方自定），见第 5 节 |
 | 浮层、弹窗 | `.workspace-popover`（第 5 节）、`BaseDialog.vue`、`ConfirmDialog.vue` | 破坏性操作分两步：入口是淡红 `-danger`，它打开的 `ConfirmDialog` 里，确认是实心 `-danger-solid`，取消是 `-quiet`；不破坏数据的确认用 `-primary`。手机上两个按钮纵向叠放，确认在上 |
 | 气泡、工具卡 | `message-bubble-surface.css`、`tool-call.css` | 见第 7 节。工具里的代码和终端输出（命令和它的输出、stdin、文件行、diff、原始输入输出，悬停预览里的也算）一律放进 `.tool-code-well`（`--surface-code`），内距和左右出血由各视图自己定 |
 | 头像 | `AgentAvatar.vue`、`ModelAvatar.vue`、`ChannelAvatar.vue` | 圆形还是方砖由头像组件决定。渠道方砖 `ChannelAvatar` 用 `size`：`sm` 24/6、`md` 32/8、`lg` 48/12 |

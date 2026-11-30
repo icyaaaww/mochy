@@ -367,12 +367,12 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
   const rimLit = dark ? 0.14 : 0.86
   const shBubble = (a: number) => (dark ? `oklch(0 0 0 / ${a})` : `oklch(0.300 0.0000 0 / ${a})`)
 
-  // A selector track sunk into the composer, falling toward its base. Its thumb is the solid
-  // --raised-solid. --thumb and --thumb-hover, a glass thumb and its hover between the track and
-  // the card, have no consumer left; they are still emitted because no emitted key is removed.
-  const track = rgbCss(dark ? toRgb(paneSolid) : toRgb(s.traySolid), 0.78)
-  const thumb = rgbCss(cardRgb, dark ? 0.52 : 0.55)
-  const thumbHover = rgbCss(cardRgb, dark ? 0.8 : 0.82)
+  // A hueless selector track sunk into the composer (light L=0.943, dark L=0.173 at 82%).
+  // Its glass thumb takes the composer's own raised surface at 45% opacity (72% on hover),
+  // letting the darker groove show through so it reads as frosted glass flush with the composer.
+  const track = rgbCss(toRgb({ L: dark ? 0.173 : 0.943, C: 0, H: 0, a: 1 }), 0.82)
+  const thumb = rgbCss(raisedRgb, 0.45)
+  const thumbHover = rgbCss(raisedRgb, 0.72)
 
   // the danger paint is hue-independent (it lives in CSS); only its legacy triplet is emitted here
   const danger: Lch = dark ? { L: 0.68, C: 0.17, H: 25, a: 1 } : { L: 0.56, C: 0.19, H: 25, a: 1 }
@@ -457,16 +457,25 @@ export function derivePalette(preset: AccentPreset, scheme: Scheme): PaletteToke
     // inner edge falls in shadow, its bottom-right lip catches the light, and a hairline ring
     // bevels the rim. Hueless, like the other shadows.
     '--elev-well': dark
-      ? 'inset 0.5px 1px 3px oklch(0 0 0 / 0.55), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.10), inset 0 0 0 0.5px var(--line-strong)'
-      : 'inset 0.5px 1px 3px oklch(0 0 0 / 0.14), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.88), inset 0 0 0 0.5px var(--line)',
+      ? 'inset 0.5px 1px 3px oklch(0 0 0 / 0.62), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.10), inset 0 0 0 0.5px var(--line-strong)'
+      : 'inset 0.5px 1px 3px oklch(0 0 0 / 0.16), inset -0.5px -0.5px 0 oklch(1 0 0 / 0.88), inset 0 0 0 0.5px var(--line)',
     // what rests on a surface without lifting off it: a contact shadow, no hairline ring
     '--elev-contact': `0 1px 2px ${sh(dark ? 0.22 : 0.035)}`,
+    // A translucent glass thumb seated in its groove needs slightly firmer contact grounding
+    // than an opaque surface so its lower arc stays defined without lifting off the composer.
+    '--elev-thumb': dark ? '0 1px 2px oklch(0 0 0 / 0.30)' : '0 1px 2px oklch(0 0 0 / 0.08)',
     // The material's 1px rim, lit at 135°: white alpha at its start, dimmer but unbroken through
     // the middle, and the light that comes back through the glass at the far corner (--rim-far).
     '--spec-start': `${rimLit}`,
     '--spec-mid': dark ? '0.05' : '0.32',
     '--rim-light': `oklch(1 0 0 / ${rimLit})`,
     '--rim-far': dark ? 'oklch(1 0 0 / 0.075)' : 'oklch(1 0 0 / 0.55)',
+    // A glass thumb's 1px directional bevel, lit at the same 135° angle and strength as the
+    // material's rim, fading out toward the bottom-right so it sits flush in its groove.
+    // Dark fades to zero-alpha white (not black) so WebKit does not grey the mid-stop.
+    '--thumb-rim': dark
+      ? `linear-gradient(135deg, oklch(1 0 0 / ${rimLit}) 0%, oklch(1 0 0 / 0.045) 42%, oklch(1 0 0 / 0) 76%)`
+      : `linear-gradient(135deg, oklch(1 0 0 / ${rimLit}) 0%, oklch(1 0 0 / 0.24) 36%, oklch(0 0 0 / 0.03) 70%, oklch(0 0 0 / 0.07) 100%)`,
     // no longer drawn; kept transparent for anything that still reads them
     '--rim-in': 'oklch(0 0 0 / 0)',
     '--rim-shade': 'oklch(0 0 0 / 0)',
