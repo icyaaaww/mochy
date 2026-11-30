@@ -7,6 +7,7 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
@@ -296,26 +297,37 @@ func TestClaudeStreamEnd(t *testing.T) {
 		t.Fatalf("content %q", late.Content)
 	}
 	// Usage after the stop reason still counts, a late start's too.
-	for _, late := range []string{`{"type":"message_delta","delta":{},"usage":{"input_tokens":7,"output_tokens":11}}`,
-		`{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"c","content":[{"type":"text","text":"late"}],"usage":{"input_tokens":7,"output_tokens":11}}}`} {
-		var chunks []*schema.Message
-		s := newClaudeStream(func(m *schema.Message) { chunks = append(chunks, m) }, false, "")
-		for _, e := range []string{cStart, cEnd, late} {
-			if _, err := s.handle([]byte(e)); err != nil {
-				t.Fatal(err)
+	for _, tt := range []struct {
+		name      string
+		events    []string
+		wantIn    int
+		wantOut   int
+		wantTotal int
+	}{
+		{"late delta raises usage", []string{cStart, cEnd, `{"type":"message_delta","delta":{},"usage":{"input_tokens":7,"output_tokens":11}}`}, 7, 11, 18},
+		{"late start raises usage", []string{cStart, cEnd, `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"c","content":[{"type":"text","text":"late"}],"usage":{"input_tokens":7,"output_tokens":11}}}`}, 7, 11, 18},
+		{"late delta revises output down", []string{cStart, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50}}`, `{"type":"message_delta","delta":{},"usage":{"output_tokens":20}}`}, 5, 20, 25},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var chunks []*schema.Message
+			s := newClaudeStream(func(m *schema.Message) { chunks = append(chunks, m) }, false, "")
+			for _, e := range tt.events {
+				if _, err := s.handle([]byte(e)); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-		var u schema.TokenUsage
-		text := ""
-		for _, c := range chunks {
-			text += c.Content
-			if c.ResponseMeta != nil && c.ResponseMeta.Usage != nil {
-				mergeForTest(&u, c.ResponseMeta.Usage)
+			var u schema.TokenUsage
+			text := ""
+			for _, c := range chunks {
+				text += c.Content
+				if c.ResponseMeta != nil && c.ResponseMeta.Usage != nil {
+					app.MergeUsage(&u, c.ResponseMeta.Usage)
+				}
 			}
-		}
-		if u.PromptTokens != 7 || u.CompletionTokens != 11 || text != "" {
-			t.Fatalf("usage %+v text %q", u, text)
-		}
+			if u.PromptTokens != tt.wantIn || u.CompletionTokens != tt.wantOut || u.TotalTokens != tt.wantTotal || text != "" {
+				t.Fatalf("usage %+v text %q", u, text)
+			}
+		})
 	}
 }
 
@@ -346,14 +358,6 @@ func TestClaudeStreamErrorClasses(t *testing.T) {
 			t.Fatalf("%s: class %s, want %s (%v)", tt.data, got, tt.want, err)
 		}
 	}
-}
-
-// mergeForTest is the merge the model layer applies to usage frames.
-func mergeForTest(dst, src *schema.TokenUsage) {
-	if src.PromptTokens > 0 {
-		dst.PromptTokens, dst.PromptTokenDetails = src.PromptTokens, src.PromptTokenDetails
-	}
-	dst.CompletionTokens = max(dst.CompletionTokens, src.CompletionTokens)
 }
 
 // The stream's error keeps the request's id, and an error key that is no

@@ -45,12 +45,72 @@ var usageCases = []struct {
 	{"a negative prompt report is not taken", // it would fail the whole Finish
 		[]*schema.TokenUsage{tokens(40, 30, 0, 2), tokens(-5, 0, 0, 3)},
 		*tokens(40, 30, 0, 3)},
-	{"reasoning takes the largest report",
+	{"later frame revises reasoning down",
 		[]*schema.TokenUsage{
 			{CompletionTokens: 5, CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 4}},
 			{PromptTokens: 10, CompletionTokens: 9, TotalTokens: 19, CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 3}}},
 		schema.TokenUsage{PromptTokens: 10, CompletionTokens: 9, TotalTokens: 19,
-			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 4}}},
+			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 3}}},
+	{"later frame revises output and reasoning down",
+		[]*schema.TokenUsage{
+			{PromptTokens: 8, TotalTokens: 8},
+			{PromptTokens: 8, CompletionTokens: 1120, TotalTokens: 1128,
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 1120}},
+			{PromptTokens: 8, CompletionTokens: 1947, TotalTokens: 1955,
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 1626}},
+			{PromptTokens: 8, CompletionTokens: 768, TotalTokens: 776,
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 447}}},
+		schema.TokenUsage{PromptTokens: 8, CompletionTokens: 768, TotalTokens: 776,
+			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 447}}},
+	{"later frame clears reasoning to zero",
+		[]*schema.TokenUsage{
+			{PromptTokens: 8, CompletionTokens: 1120, TotalTokens: 1128,
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 1120}},
+			{PromptTokens: 8, CompletionTokens: 321, TotalTokens: 329}},
+		schema.TokenUsage{PromptTokens: 8, CompletionTokens: 321, TotalTokens: 329}},
+	{"output-only downward revision drops stale total",
+		[]*schema.TokenUsage{
+			{PromptTokens: 100, CompletionTokens: 1000, TotalTokens: 1100,
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 800}},
+			{CompletionTokens: 400, CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 200}}},
+		schema.TokenUsage{PromptTokens: 100, CompletionTokens: 400, TotalTokens: 500,
+			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 200}}},
+	{"output-only downward revision ignores repeated stale total",
+		[]*schema.TokenUsage{
+			{PromptTokens: 100, CompletionTokens: 1000, TotalTokens: 1100,
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 800}},
+			{CompletionTokens: 400, TotalTokens: 1100,
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 200}}},
+		schema.TokenUsage{PromptTokens: 100, CompletionTokens: 400, TotalTokens: 500,
+			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 200}}},
+	{"trailing empty frame keeps merged usage",
+		[]*schema.TokenUsage{
+			{PromptTokens: 100, CompletionTokens: 25, TotalTokens: 125,
+				PromptTokenDetails:      schema.PromptTokenDetails{CachedTokens: 80},
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 10}},
+			{}},
+		schema.TokenUsage{PromptTokens: 100, CompletionTokens: 25, TotalTokens: 125,
+			PromptTokenDetails:      schema.PromptTokenDetails{CachedTokens: 80},
+			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 10}}},
+	{"trailing prompt-only cache revision keeps output",
+		[]*schema.TokenUsage{
+			{PromptTokens: 100, CompletionTokens: 25, TotalTokens: 125,
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 10}},
+			{PromptTokens: 100, TotalTokens: 100,
+				PromptTokenDetails: schema.PromptTokenDetails{CachedTokens: 80}}},
+		schema.TokenUsage{PromptTokens: 100, CompletionTokens: 25, TotalTokens: 125,
+			PromptTokenDetails:      schema.PromptTokenDetails{CachedTokens: 80},
+			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 10}}},
+	{"a negative output report is not taken",
+		[]*schema.TokenUsage{
+			{PromptTokens: 40, CompletionTokens: 2, TotalTokens: 42,
+				PromptTokenDetails:      schema.PromptTokenDetails{CachedTokens: 30},
+				CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 1}},
+			{PromptTokens: 40, CompletionTokens: -3, TotalTokens: 37,
+				PromptTokenDetails: schema.PromptTokenDetails{CachedTokens: 30}}},
+		schema.TokenUsage{PromptTokens: 40, CompletionTokens: 2, TotalTokens: 42,
+			PromptTokenDetails:      schema.PromptTokenDetails{CachedTokens: 30},
+			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 1}}},
 }
 
 func TestMergeUsage(t *testing.T) {
@@ -362,4 +422,124 @@ func TestStreamFailureAndCancelSettleReportedUsage(t *testing.T) {
 			t.Fatalf("early-close finishes = %+v", u2.finishes)
 		}
 	})
+
+	t.Run("upstream disconnect after downward revision keeps revised usage", func(t *testing.T) {
+		e := newBindEnv(t, "a")
+		u := &usageInputs{}
+		e.router.usage = u.log()
+		peak := reasoned(8, 1947, 1955, 1626)
+		revised := reasoned(8, 768, 776, 447)
+		e.chats.frames = []*schema.TokenUsage{&peak, &revised}
+		e.chats.streamErr = errors.New("upstream stream disconnected")
+		if _, err := streamAll(t, e); err == nil {
+			t.Fatal("expected stream error")
+		}
+		if len(u.finishes) != 1 || u.finishes[0].Failure == nil || u.finishes[0].Failure.Cancelled {
+			t.Fatalf("finishes = %+v", u.finishes)
+		}
+		want := usagedomain.TokenUsage{Known: true, Input: 8, Output: 768, Reasoning: 447}
+		if u.finishes[0].Usage != want {
+			t.Fatalf("usage = %+v, want %+v", u.finishes[0].Usage, want)
+		}
+	})
+}
+
+// Falling and split-reasoning stream frames settle to the billable output
+// both on clean completion and when the stream disconnects after the last
+// frame: non-falling output-only continuations keep an earlier total above
+// prompt plus output, while downward revisions and reasoning-only frames
+// replace the output side whole.
+func TestMergeUsageAndBillableFalling(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		frames []*schema.TokenUsage
+		merged schema.TokenUsage
+		billed schema.TokenUsage
+	}{
+		{"reasoning beside output keeps total on non-falling output-only frame without total",
+			[]*schema.TokenUsage{
+				{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 170,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 20}},
+				{CompletionTokens: 50, CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 20}}},
+			reasoned(100, 50, 170, 20), reasoned(100, 70, 170, 20)},
+		{"reasoning beside output keeps total on non-falling output-only frame with subtotal",
+			[]*schema.TokenUsage{
+				{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 170,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 20}},
+				{CompletionTokens: 50, TotalTokens: 70,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 20}}},
+			reasoned(100, 50, 170, 20), reasoned(100, 70, 170, 20)},
+		{"reasoning beside output keeps total on non-falling output subtotal",
+			[]*schema.TokenUsage{
+				{PromptTokens: 663, CompletionTokens: 200, TotalTokens: 987,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 124}},
+				{CompletionTokens: 200, TotalTokens: 324,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 124}}},
+			reasoned(663, 200, 987, 124), reasoned(663, 324, 987, 124)},
+		{"reasoning-only phase revises down",
+			[]*schema.TokenUsage{
+				{PromptTokens: 100, TotalTokens: 200,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 100}},
+				{PromptTokens: 100, TotalTokens: 160,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 60}}},
+			reasoned(100, 0, 160, 60), reasoned(100, 60, 160, 60)},
+		{"reasoning beside output revises down",
+			[]*schema.TokenUsage{
+				{PromptTokens: 663, CompletionTokens: 50, TotalTokens: 837,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 124}},
+				{PromptTokens: 663, CompletionTokens: 40, TotalTokens: 783,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 80}}},
+			reasoned(663, 40, 783, 80), reasoned(663, 120, 783, 80)},
+		{"reasoning-only frame replaces output side whole",
+			[]*schema.TokenUsage{
+				{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 20}},
+				{CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 60}}},
+			reasoned(100, 0, 100, 60), reasoned(100, 60, 160, 60)},
+		{"output-only reasoning drop clears prior total",
+			[]*schema.TokenUsage{
+				{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 170,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 20}},
+				{CompletionTokens: 50,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 10}}},
+			reasoned(100, 50, 150, 10), reasoned(100, 50, 150, 10)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got schema.TokenUsage
+			for _, f := range c.frames {
+				MergeUsage(&got, f)
+			}
+			if got != c.merged {
+				t.Fatalf("merged = %+v, want %+v", got, c.merged)
+			}
+			if b := billable(got); b != c.billed {
+				t.Fatalf("billable = %+v, want %+v", b, c.billed)
+			}
+
+			e := newBindEnv(t, "a")
+			e.chats.frames = c.frames
+			msg, err := streamAll(t, e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if msg.ResponseMeta == nil || msg.ResponseMeta.Usage == nil || *msg.ResponseMeta.Usage != c.billed {
+				t.Fatalf("stream response usage = %+v, want %+v", msg.ResponseMeta, c.billed)
+			}
+			if len(e.usage.finished) != 1 || e.usage.finished[0] != recorded(c.billed) {
+				t.Fatalf("stream recorded = %+v, want [%+v]", e.usage.finished, recorded(c.billed))
+			}
+
+			e2 := newBindEnv(t, "a")
+			u2 := &usageInputs{}
+			e2.router.usage = u2.log()
+			e2.chats.frames = c.frames
+			e2.chats.streamErr = errors.New("upstream stream disconnected")
+			if _, err := streamAll(t, e2); err == nil {
+				t.Fatal("expected stream error")
+			}
+			if len(u2.finishes) != 1 || u2.finishes[0].Failure == nil || u2.finishes[0].Usage != recorded(c.billed) {
+				t.Fatalf("disconnect finishes = %+v, want [%+v]", u2.finishes, recorded(c.billed))
+			}
+		})
+	}
 }

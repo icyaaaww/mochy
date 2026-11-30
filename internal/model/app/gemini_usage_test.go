@@ -19,6 +19,89 @@ import (
 	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
 )
 
+// A Gemini stream whose final STOP chunk revises thoughts and total down
+// settles on the final snapshot rather than the earlier peak; a stream cut
+// before that final chunk still settles on the last reported snapshot.
+func TestGeminiStreamFallingUsage(t *testing.T) {
+	ev := func(body string) string { return "data: " + body + "\n\n" }
+	preFinal := strings.Join([]string{
+		ev(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"plan"}]}}],"usageMetadata":{"promptTokenCount":8,"totalTokenCount":8}}`),
+		ev(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"step"}]}}],"usageMetadata":{"promptTokenCount":8,"totalTokenCount":8}}`),
+		ev(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"more"}]}}],"usageMetadata":{"promptTokenCount":8,"totalTokenCount":8}}`),
+		ev(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"inlineData":{"mimeType":"image/jpeg","data":"/9j/AA=="}}]}}],"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":1120,"totalTokenCount":1128}}`),
+		ev(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"refine"}]}}],"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":1120,"totalTokenCount":1128}}`),
+		ev(`{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/jpeg","data":"/9j/AA=="},"thoughtSignature":"c2ln"}]}}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":321,"thoughtsTokenCount":1626,"totalTokenCount":1955}}`),
+	}, "")
+	finalEv := ev(`{"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":321,"thoughtsTokenCount":447,"totalTokenCount":776}}`)
+
+	runCompat(t, noDefaults(), func(t *testing.T, e *compatEnv) {
+		for _, tc := range []struct {
+			name     string
+			stream   string
+			wantErr  bool
+			wantLog  usagedomain.TokenUsage
+			wantMeta *schema.TokenUsage
+		}{
+			{"final revision settles lower usage", preFinal + finalEv, false,
+				usagedomain.TokenUsage{Known: true, Input: 8, Output: 768, Reasoning: 447},
+				&schema.TokenUsage{PromptTokens: 8, CompletionTokens: 768, TotalTokens: 776,
+					CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 447}}},
+			{"cut before final revision settles last reported peak", preFinal, true,
+				usagedomain.TokenUsage{Known: true, Input: 8, Output: 1947, Reasoning: 1626}, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				up := &geminiUpstream{stream: tc.stream}
+				srv := httptest.NewServer(up)
+				t.Cleanup(srv.Close)
+				router, usage, m := geminiRouter(t, e, srv.URL, "chat")
+				spec := app.CallSpec{Owner: m.owner, Branch: "b", Run: "run", Root: "run", Purpose: "chat", Model: m.id,
+					Lease: kernel.LeaseRef{Key: "branch:b", Gen: 1}}
+				bound, err := router.Bind(t.Context(), spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer bound.Release()
+				sr, err := bound.Model.Stream(t.Context(), []*schema.Message{schema.UserMessage("hi")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var chunks []*schema.Message
+				var callErr error
+				for {
+					f, err := sr.Recv()
+					if err != nil {
+						if err != io.EOF {
+							callErr = err
+						}
+						break
+					}
+					chunks = append(chunks, f)
+				}
+				sr.Close()
+				if (callErr != nil) != tc.wantErr {
+					t.Fatalf("err = %v, wantErr = %v", callErr, tc.wantErr)
+				}
+				if len(usage.finishes) != 1 {
+					t.Fatalf("finishes = %+v, want 1", usage.finishes)
+				}
+				f := usage.finishes[0]
+				if f.Usage != tc.wantLog || (f.Failure != nil) != tc.wantErr {
+					t.Fatalf("settled %+v (failure %v), want %+v", f.Usage, f.Failure, tc.wantLog)
+				}
+				if tc.wantMeta != nil {
+					msg, err := schema.ConcatMessages(chunks)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if msg.ResponseMeta == nil || msg.ResponseMeta.Usage == nil || *msg.ResponseMeta.Usage != *tc.wantMeta {
+						t.Fatalf("response usage = %+v, want %+v", msg.ResponseMeta, *tc.wantMeta)
+					}
+				}
+			})
+		}
+	})
+}
+
 // geminiBilled is one Gemini reply's usage as reported: a prompt of 10, 3
 // of it cached, a tool use prompt of 7, an answer of 3 and thoughts of 2,
 // 22 in all.

@@ -49,9 +49,13 @@ const responsesThinkingStream = "event: response.output_text.delta\ndata: " +
 	`"usage":{"input_tokens":300,"input_tokens_details":{"cached_tokens":100},"output_tokens":500,` +
 	`"output_tokens_details":{"reasoning_tokens":400},"total_tokens":800}}}` + "\n\n"
 
-// geminiThinkingStream is a Gemini streamGenerateContent reply: thoughts
-// (20) are reported beside the candidates (5) and summed in the total.
-const geminiThinkingStream = "data: " + `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],` +
+// geminiThinkingStream is a Gemini streamGenerateContent reply: an earlier
+// thinking chunk reports a higher interim thoughts count (50) before the
+// final STOP chunk revises thoughts down to 20 beside the candidates (5),
+// summed in the total (125).
+const geminiThinkingStream = "data: " + `{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"plan"}]}}],` +
+	`"usageMetadata":{"promptTokenCount":100,"thoughtsTokenCount":50,"totalTokenCount":150}}` + "\n\n" +
+	"data: " + `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],` +
 	`"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":5,"thoughtsTokenCount":20,"totalTokenCount":125}}` + "\n\n"
 
 // Reasoning is billed as output, counted once, whatever the protocol

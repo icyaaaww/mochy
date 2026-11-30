@@ -8,24 +8,38 @@ import (
 
 // MergeUsage folds one stream frame's usage report into the call's. Frames
 // are snapshots, not deltas, and upstreams do not keep them consistent: a
-// later report may revise the prompt side (relays open with an estimate
-// and send the real split, cache reads included, at the end). So the
-// prompt side is taken whole, with the total, from the latest frame that
-// reports a prompt; a per-field maximum could pair one report's input with
-// another's cache split. Output counts only grow. The total is at least
-// prompt plus output and is kept when an upstream reports more.
+// later report may revise either side (relays open with an estimated prompt
+// and send the real cache split at the end; a stream may revise its output
+// and reasoning counts down at the final frame). So each side is taken whole
+// from the latest frame that reports it — prompt with its cache details and
+// total when PromptTokens > 0, output with its reasoning detail when
+// CompletionTokens > 0 or ReasoningTokens > 0 — so a revision replaces an
+// earlier estimate, an empty or one-sided frame keeps the other side, and
+// counts from two frames are never mixed within a side. When an output-only
+// frame revises output or reasoning down, the prior total belongs to the
+// larger output and is dropped; otherwise a total above prompt plus output
+// is kept.
 func MergeUsage(dst, src *schema.TokenUsage) {
 	if src == nil {
 		return
 	}
-	if src.PromptTokens > 0 {
+	prompt := src.PromptTokens > 0
+	output := src.CompletionTokens > 0 || src.CompletionTokensDetails.ReasoningTokens > 0
+	if !prompt && !output {
+		return
+	}
+	if prompt {
 		dst.PromptTokens = src.PromptTokens
 		dst.PromptTokenDetails = src.PromptTokenDetails
 		dst.TotalTokens = src.TotalTokens
+	} else if src.CompletionTokens < dst.CompletionTokens ||
+		src.CompletionTokensDetails.ReasoningTokens < dst.CompletionTokensDetails.ReasoningTokens {
+		dst.TotalTokens = 0
 	}
-	dst.CompletionTokens = max(dst.CompletionTokens, src.CompletionTokens)
-	dst.CompletionTokensDetails.ReasoningTokens = max(dst.CompletionTokensDetails.ReasoningTokens,
-		src.CompletionTokensDetails.ReasoningTokens)
+	if output {
+		dst.CompletionTokens = src.CompletionTokens
+		dst.CompletionTokensDetails = src.CompletionTokensDetails
+	}
 	dst.TotalTokens = max(dst.TotalTokens, dst.PromptTokens+dst.CompletionTokens)
 }
 

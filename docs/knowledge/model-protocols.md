@@ -81,6 +81,13 @@
 - 我们的处理：渠道上有 `inline_images` 开关，开了就把图片转成 base64 内联发送；一次调用里某个渠道拒绝过链接，之后就改为内联（`model/app/media.go`）。
 - 适用：2026-10 观察。
 
+### 流式用量帧是累计快照，输入、输出和思考都可能向下修订
+
+- 事实：五条协议行的流式用量都不是增量（delta），而是累计快照或终帧全量。网关常在首帧报估算输入、尾帧给真实输入和缓存拆分；部分官方流式也会在终帧向下修订计数（2026-11-29 一次流式出图实测中，`STOP` 终帧将 `thoughtsTokenCount` 从 1626 修订为 447、`totalTokenCount` 从 1955 修订为 776，而 `candidatesTokenCount` 保持 321）。
+- 后果：按字段跨帧取 `max` 会把首帧估算和尾帧缓存拆分拼错位，或在终帧回落时锁死中间峰值、多计输出；无输入帧发生回落时若保留旧的 `TotalTokens`，还可能触发 `model/app.billable` 的 `Total >= prompt + output + reasoning` 条件而重复计一次思考。
+- 我们的处理：`model/app.MergeUsage` 对输入侧与输出侧对称按最新报告整组替换——`PromptTokens > 0` 时整组替换输入、缓存明细和 `TotalTokens`，`CompletionTokens > 0` 或 `ReasoningTokens > 0` 时整组替换输出与思考明细；空帧或单侧帧保留另一侧。仅带输出且不带输入的帧在发生输出或思考向下修订时丢弃陈旧 `TotalTokens`（否则保留高于 `prompt + output` 的总计），最后统一保证 `TotalTokens >= prompt + output`。
+- 适用：2026-11 观察，全部五条协议行（`model/app/usage.go`）。
+
 ### Chat Completions 的工具消息只能带文字
 
 - 事实：Chat Completions 协议里 role=tool 的消息只收文本，不能带图片。
@@ -180,12 +187,12 @@
 - 我们的处理：Claude 行从这条错误里解析出数字（`claudeFit` → `app.OutputTooLong`），把 max_tokens 缩到窗口剩下的空间再重试一次，剩余太少就放弃（与旧系统相同）。
 - 适用：Anthropic Messages API。
 
-### 流式用量以 message_delta 为准
+### 流式用量按输入、输出各取最后一次有效报告
 
-- 事实：Anthropic 流式在 `message_start` 里给输入用量，在 `message_delta` 里给最终的输出用量。部分网关在 `message_start` 里的输入数是估算值，`message_delta` 才给真实数和缓存读写的拆分。部分 SDK 版本的 TotalTokens 停在 `message_start` 时的旧值。
+- 事实：Anthropic 流式在 `message_start` 里给输入用量，在 `message_delta` 里给最终的累计输出用量。部分网关在 `message_start` 里的输入数是估算值，`message_delta` 或晚到的 `message_start` 才给真实数和缓存读写的拆分。部分 SDK 版本的 TotalTokens 停在 `message_start` 时的旧值。
 - 后果：按 `message_start` 记用量和缓存命中率，数字是错的。
-- 我们的处理：旧系统做法：以 `message_delta` 为准，总数由最终的输入和输出计数推出来，不用 SDK 给的 Total。
-- 适用：2026-10 观察。
+- 我们的处理：协议行逐帧如实发出 `message_start` 和 `message_delta` 的用量快照，并由输入与输出之和算出本帧的 `TotalTokens`（`claude_stream.go`）；跨帧合并统一交由 `model/app.MergeUsage` 按输入、输出两侧各取最新有效报告（见「通用规律」），`claudeModel.Generate` 的 `collectStream` 复用同一函数。
+- 适用：2026-10 观察，2026-11 统一至 `MergeUsage`。
 
 ### 一个回复可以有多个思考块，回放要原样
 
@@ -328,9 +335,9 @@ Neon 的输入与输出共用 1,048,576 tokens，支持 low、medium、high、xh
 
 ### 用量：工具输入算进输入，思考只算一次
 
-- 事实：Gemini 的 `thoughtsTokenCount` 不在 `candidatesTokenCount` 里；搜索等内置工具的输入单列在 `toolUsePromptTokenCount`，也不在 `promptTokenCount` 里，`totalTokenCount` 含两者。每块的 usageMetadata 是到这块为止的累计快照。
-- 后果：只取 prompt 时输入少算；toolUse ≥ thoughts > 0 时，`model/app.billable` 会把思考再加进输出一次。
-- 我们的处理：PromptTokens = prompt + toolUse，CompletionTokens = candidates + thoughts，ReasoningTokens = thoughts（负责人 2026-11-29 确认）。计数按原始 JSON 读，与其他行一套规则。
+- 事实：Gemini 的 `thoughtsTokenCount` 不在 `candidatesTokenCount` 里；搜索等内置工具的输入单列在 `toolUsePromptTokenCount`，也不在 `promptTokenCount` 里，`totalTokenCount` 含两者。流式块可携带到当前为止的累计 `usageMetadata`；2026-11-29 一次流式出图实测中，`STOP` 终帧将 `thoughtsTokenCount` 从 1626 向下修订为 447、`totalTokenCount` 从 1955 修订为 776（`candidatesTokenCount` 保持 321）。
+- 后果：只取 prompt 时输入少算；toolUse ≥ thoughts > 0 时，`model/app.billable` 会把思考再加进输出一次；流式合并若对输出取最大值，会按中间帧峰值多计输出。
+- 我们的处理：PromptTokens = prompt + toolUse，CompletionTokens = candidates + thoughts，ReasoningTokens = thoughts（负责人 2026-11-29 确认）；流式终帧修订由 `model/app.MergeUsage` 统一按最新快照结算（见上文「通用规律」）。计数按原始 JSON 读，与其他行一套规则。
 - 适用：2026-11。
 
 ### 部分上游上的 Gemini 4 Argon 没有思考摘要
