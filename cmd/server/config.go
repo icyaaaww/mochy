@@ -312,6 +312,7 @@ func parseConfig(args []string, getenv func(string) string, stderr io.Writer) (c
 		return config{}, err
 	}
 	if file != nil {
+		c.Warnings = append(c.Warnings, retryWarnings(file)...)
 		if err := applyOldSections(file, c.BaseURL, getenv); err != nil {
 			return config{}, err
 		}

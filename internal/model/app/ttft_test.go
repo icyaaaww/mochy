@@ -795,9 +795,8 @@ func TestGenerateDoesNotAttachSlowTTFTOrUserRedline(t *testing.T) {
 }
 
 // Aggregate channels anchor outer slow-TTFT and hard-timeout timers to
-// c.inner.Started (fresh per pass, never route-wide c.Started), fire slow-TTFT
-// at most once across inner sources, and exit c.inner when the outer policy
-// fires.
+// c.innerStarted (fresh per pass), fire slow-TTFT at most once across inner
+// sources, and exit c.inner when the outer policy fires.
 func TestAggregateChannelTTFTAnchoredToInnerStarted(t *testing.T) {
 	newGroupEnv := func(t *testing.T, innerPolicy domain.RetryPolicy, order []domain.ChannelID, chans ...domain.ChannelID) (*bindEnv, []string) {
 		t.Helper()
@@ -1039,107 +1038,6 @@ func TestAggregateChannelTTFTAnchoredToInnerStarted(t *testing.T) {
 				t.Fatalf("marks = %v, want blame on managed:public only", marks)
 			}
 		})
-	})
-
-	t.Run("simultaneous MaxElapsed and FirstFrameTimeout switches immediately without outer retry", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			hang bool
-		}{
-			{"during inner retry backoff", false},
-			{"during active stream begin", true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					inner := domain.RetryPolicy{MaxRetries: 2, MaxElapsed: 25 * time.Second}
-					e, keys := newGroupEnv(t, inner, []domain.ChannelID{"managed:public", "own"}, "own")
-					e.router.opts.policy = domain.RetryPolicy{MaxRetries: 2}
-					e.router.opts.backoff = func(int) time.Duration { return 60 * time.Second }
-					e.setPolicy(domain.RoutingPolicy{
-						SlowTTFT:          0,
-						FirstFrameTimeout: 25 * time.Second,
-					})
-					if tc.hang {
-						e.sender.script[keys[0]] = []reply{{hang: true}}
-					} else {
-						e.sender.script[keys[0]] = failing(2, 503, overloaded)
-					}
-
-					start := time.Now()
-					var log noticeLog
-					got, err := runFailover(t, e, &log, true)
-					elapsed := time.Since(start)
-					retries, fallbacks := log.snapshot()
-					if err != nil || got != "ok" || elapsed != 25*time.Second {
-						t.Fatalf("reply=%q err=%v elapsed=%v, want ok at 25s", got, err, elapsed)
-					}
-					if !slices.Equal(e.sender.channels(), []string{keys[0], "own"}) {
-						t.Fatalf("sends = %v, want [%s own] (no outer retry)", e.sender.channels(), keys[0])
-					}
-					if len(retries) != 0 {
-						t.Fatalf("retries = %+v, want none (no outer retry)", retries)
-					}
-					if len(fallbacks) != 1 || fallbacks[0].From.ID != "managed:public" || fallbacks[0].To != ref("own") ||
-						fallbacks[0].Reason != domain.ReasonFirstFrameTimeout || !errors.Is(fallbacks[0].Err, errFirstFrameTimeout) {
-						t.Fatalf("fallbacks = %+v", fallbacks)
-					}
-					if marks := e.states.markLog(); !slices.Equal(marks, []string{"failed managed:public|m1"}) {
-						t.Fatalf("marks = %v, want blame on managed:public only", marks)
-					}
-				})
-			})
-		}
-	})
-
-	t.Run("simultaneous MaxElapsed and auto SlowTTFT switches immediately without outer retry or blame", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			hang bool
-		}{
-			{"during inner retry backoff", false},
-			{"during active stream begin", true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					inner := domain.RetryPolicy{MaxRetries: 2, MaxElapsed: 15 * time.Second}
-					e, keys := newGroupEnv(t, inner, []domain.ChannelID{"managed:public", "own"}, "own")
-					e.router.opts.policy = domain.RetryPolicy{MaxRetries: 2}
-					e.router.opts.backoff = func(int) time.Duration { return 60 * time.Second }
-					e.setPolicy(domain.RoutingPolicy{
-						SlowTTFT:          15 * time.Second,
-						SlowTTFTAuto:      true,
-						FirstFrameTimeout: 60 * time.Second,
-					})
-					if tc.hang {
-						e.sender.script[keys[0]] = []reply{{hang: true}}
-					} else {
-						e.sender.script[keys[0]] = failing(2, 503, overloaded)
-					}
-
-					start := time.Now()
-					var log noticeLog
-					got, err := runFailover(t, e, &log, true)
-					elapsed := time.Since(start)
-					retries, fallbacks := log.snapshot()
-					if err != nil || got != "ok" || elapsed != 15*time.Second {
-						t.Fatalf("reply=%q err=%v elapsed=%v, want ok at 15s", got, err, elapsed)
-					}
-					if !slices.Equal(e.sender.channels(), []string{keys[0], "own"}) {
-						t.Fatalf("sends = %v, want [%s own] (no outer retry)", e.sender.channels(), keys[0])
-					}
-					if len(retries) != 0 {
-						t.Fatalf("retries = %+v, want none (no outer retry)", retries)
-					}
-					if len(fallbacks) != 1 || fallbacks[0].From.ID != "managed:public" || fallbacks[0].To != ref("own") ||
-						fallbacks[0].Reason != domain.ReasonSlowTTFT || !errors.Is(fallbacks[0].Err, errSlowTTFT) {
-						t.Fatalf("fallbacks = %+v", fallbacks)
-					}
-					if marks := e.states.markLog(); len(marks) != 0 {
-						t.Fatalf("marks = %v, want no blame", marks)
-					}
-				})
-			})
-		}
 	})
 }
 

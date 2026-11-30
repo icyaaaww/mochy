@@ -10,7 +10,6 @@ type RouteCursor struct {
 	Failures       map[string]time.Time
 	At, Calls      int
 	Spent          map[string]bool
-	Started        time.Time
 	Policy         RetryPolicy
 	observed       time.Time
 	Budget         int

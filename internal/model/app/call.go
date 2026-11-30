@@ -51,6 +51,7 @@ type call struct {
 	logicalID         string
 	sequence          int
 	inner             *domain.RouteCursor
+	innerStarted      time.Time
 	innerPending      bool
 	innerDecision     domain.Decision
 	fresh             bool
@@ -252,18 +253,12 @@ func (c *call) before(ctx context.Context, cand domain.Candidate) error {
 }
 
 func (c *call) wait(ctx context.Context, key string, delay time.Duration) error {
-	left, cause := c.remaining()
-	if cause != nil && left <= delay {
-		delay = left
-	} else {
-		cause = nil
-	}
 	t := c.r.opts.clock.NewTimer(delay)
 	defer t.Stop()
 	for {
 		select {
 		case <-t.C():
-			return cause
+			return nil
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		case <-c.skip.ch:
@@ -314,20 +309,6 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 	}
 	public := c.Candidates[c.At]
 	f.Skipped = f.Skipped || c.skip.take(public.Key)
-	if left, cause := c.remaining(); cause != nil && left <= 0 && ctx.Err() == nil {
-		if cause == errRouteTimeout {
-			c.verdict = domain.Decision{}
-			c.mu.Unlock()
-			return &CallError{Class: domain.FailUnavailable, Err: cause}
-		}
-		if !f.Skipped && !f.SlowTTFT && !f.HardTimeout {
-			err = publicFailure(&CallError{Class: domain.FailUnavailable, Err: cause}, domain.FailUnavailable)
-			cand = public
-			c.inner = nil
-			c.claimed = false
-			f = domain.Failure{Class: domain.FailUnavailable}
-		}
-	}
 	var skippedLeaf *domain.Candidate
 	if c.inner != nil {
 		if !f.Skipped && !f.SlowTTFT && !f.HardTimeout && f.Setup != domain.ReasonCreditsExhausted {

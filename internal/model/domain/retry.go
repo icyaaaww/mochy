@@ -35,14 +35,13 @@ type RetryPolicy struct {
 	MaxDelay      time.Duration `yaml:"max_delay"`
 	JitterRatio   float64       `yaml:"jitter_ratio"`
 	SuspectWindow time.Duration `yaml:"suspect_window"`
-	MaxElapsed    time.Duration `yaml:"max_elapsed"`
 }
 
 func DefaultRetryPolicy() RetryPolicy {
 	return RetryPolicy{MaxRetries: MaxRetries, InitialDelay: 500 * time.Millisecond, MaxDelay: 32 * time.Second, JitterRatio: .25, SuspectWindow: SuspectWindow}
 }
 func (p RetryPolicy) Validate() error {
-	if p.MaxRetries < 0 || p.InitialDelay < 0 || p.MaxDelay < p.InitialDelay || p.SuspectWindow < 0 || p.JitterRatio < 0 || p.JitterRatio > 1 || math.IsNaN(p.JitterRatio) || p.MaxElapsed < 0 || p.FirstFrameTimeout < 0 || p.IdleTimeout < 0 {
+	if p.MaxRetries < 0 || p.InitialDelay < 0 || p.MaxDelay < p.InitialDelay || p.SuspectWindow < 0 || p.JitterRatio < 0 || p.JitterRatio > 1 || math.IsNaN(p.JitterRatio) || p.FirstFrameTimeout < 0 || p.IdleTimeout < 0 {
 		return fmt.Errorf("invalid channel retry policy")
 	}
 	return nil

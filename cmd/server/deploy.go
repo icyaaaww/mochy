@@ -128,16 +128,49 @@ func (o *sourceOrderFile) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-type policyFile modeldomain.RetryPolicy
+type policyFile struct {
+	policy        modeldomain.RetryPolicy
+	hadMaxElapsed bool
+}
 
 func (p *policyFile) UnmarshalYAML(n *yaml.Node) error {
-	type plain policyFile
-	v := plain(modeldomain.DefaultRetryPolicy())
-	if err := n.Decode(&v); err != nil {
+	var raw struct {
+		modeldomain.RetryPolicy `yaml:",inline"`
+		// max_elapsed was removed so healthy long streams are never cut by a
+		// whole-call budget; keep accepting old files and warn at startup.
+		MaxElapsed yaml.Node `yaml:"max_elapsed"`
+	}
+	raw.RetryPolicy = modeldomain.DefaultRetryPolicy()
+	if err := n.Decode(&raw); err != nil {
 		return err
 	}
-	*p = policyFile(v)
-	return modeldomain.RetryPolicy(v).Validate()
+	if err := raw.RetryPolicy.Validate(); err != nil {
+		return err
+	}
+	p.policy = raw.RetryPolicy
+	p.hadMaxElapsed = raw.MaxElapsed.Kind != 0 && raw.MaxElapsed.Tag != "!!null"
+	return nil
+}
+
+func (p *policyFile) value() *modeldomain.RetryPolicy {
+	if p == nil {
+		return nil
+	}
+	v := p.policy
+	return &v
+}
+
+func retryWarnings(f *deployFile) []string {
+	var out []string
+	if f.Eino.Retry != nil && f.Eino.Retry.hadMaxElapsed {
+		out = append(out, "eino.retry.max_elapsed is removed and ignored; use first_frame_timeout and idle_timeout")
+	}
+	for _, c := range f.Eino.Channels {
+		if c.Retry != nil && c.Retry.hadMaxElapsed {
+			out = append(out, fmt.Sprintf("eino.channels[%s].retry.max_elapsed is removed and ignored; use first_frame_timeout and idle_timeout", c.ID))
+		}
+	}
+	return out
 }
 
 // layered is getenv with the file's env section below it.
@@ -200,7 +233,7 @@ func loadDeploy(path string) (cfg *wire.DeployConfig, skills string, err error) 
 	if err := out.ValidateChannels(); err != nil {
 		return nil, "", fmt.Errorf("server: deploy config %s: eino.channels: %w", path, err)
 	}
-	out.Retry = (*modeldomain.RetryPolicy)(e.Retry)
+	out.Retry = e.Retry.value()
 	for _, m := range e.DefaultModels {
 		out.DefaultModels = append(out.DefaultModels,
 			wire.DeployModel{ID: m.ID, Name: m.Name, ContextWindow: m.ContextWindow, Description: m.Description})
@@ -243,7 +276,7 @@ func deployChannels(cs []channelFile, getenv func(string) string) ([]wire.Deploy
 				return nil, err
 			}
 		}
-		ch.Retry = (*modeldomain.RetryPolicy)(c.Retry)
+		ch.Retry = c.Retry.value()
 		out = append(out, ch)
 	}
 	return out, nil

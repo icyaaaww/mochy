@@ -34,9 +34,10 @@ func (c *call) restoreInner(saved *domain.RouteState) error {
 	if state == nil || !in.Candidates[in.At].Matches(state.Channel) {
 		c.claimed = false
 	}
-	in.Started = c.r.opts.clock.Now()
-	in.Enter(in.Started)
+	now := c.r.opts.clock.Now()
+	in.Enter(now)
 	c.logicalID = ""
+	c.innerStarted = now
 	c.slowNotified = false
 	c.inner = in
 	return nil
@@ -45,11 +46,10 @@ func (c *call) restoreInner(saved *domain.RouteState) error {
 func (c *call) next(ctx context.Context, streaming bool) (domain.Candidate, error) {
 	c.mu.Lock()
 	if !c.pending && !c.innerPending {
-		c.Started = c.r.opts.clock.Now()
 		c.slowNotified = false
 		if c.inner != nil {
 			c.logicalID = ""
-			c.inner.Started = c.Started
+			c.innerStarted = c.r.opts.clock.Now()
 		}
 	}
 	if c.innerPending {
@@ -66,7 +66,7 @@ func (c *call) next(ctx context.Context, streaming bool) (domain.Candidate, erro
 		}
 		var err error
 		if streaming {
-			err = c.waitInnerStreaming(ctx, pub, in, delay)
+			err = c.waitInnerStreaming(ctx, pub, delay)
 		} else if d.Verdict == domain.Retry {
 			err = c.wait(ctx, pub.Key, delay)
 		} else if c.skip.take(pub.Key) {

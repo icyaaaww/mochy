@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
@@ -85,23 +88,19 @@ func TestGroupIsOnePublicAttempt(t *testing.T) {
 	}
 }
 
-func TestGroupDeadlineBelongsToItsLayer(t *testing.T) {
+func TestGroupAttemptLimits(t *testing.T) {
 	for _, tc := range []struct {
-		name                string
-		frame, inner, outer time.Duration
-		wantCount           int
-		wantErr             bool
-		settlement          time.Duration
+		name   string
+		limits domain.AttemptLimits
+		stall  bool
 	}{
-		{"source waits for first frame", time.Second, 0, 0, 3, false, 0},
-		{"source chain expires", 0, time.Second, 0, 2, false, 0},
-		{"outer deadline cancels source chain", 0, 2 * time.Second, time.Second, 1, true, 0},
-		{"outer expires during settlement", 0, time.Second, 2 * time.Second, 1, true, 2 * time.Second},
+		{"source waits for first frame", domain.AttemptLimits{FirstFrameTimeout: time.Second}, false},
+		{"source stalls mid-stream", domain.AttemptLimits{IdleTimeout: time.Second}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newBindEnv(t, "other")
-				p := domain.RetryPolicy{AttemptLimits: domain.AttemptLimits{FirstFrameTimeout: tc.frame}, MaxElapsed: tc.inner}
+				p := domain.RetryPolicy{AttemptLimits: tc.limits}
 				list := []SystemListing{{Model: "m1"}}
 				s, err := NewSystemChannels([]SystemChannel{{ID: "public", Models: list, Retry: &p, Sources: []SystemChannel{
 					{ID: "s1", Format: domain.FormatOpenAI, BaseURL: "https://one.example", Key: kernel.NewSecret("one"), Models: list},
@@ -111,25 +110,100 @@ func TestGroupDeadlineBelongsToItsLayer(t *testing.T) {
 					t.Fatal(err)
 				}
 				keys := s.entries[0].group.sources.Keys()
-				for _, key := range keys {
-					e.sender.script[key] = []reply{{hang: true}}
+				var chats ChatModels = e.chats
+				if tc.stall {
+					sc := newScriptedStreamChats()
+					stall := []streamStep{
+						{after: 100 * time.Millisecond, msg: &schema.Message{Role: schema.Assistant, Content: "partial"}},
+						{after: time.Minute, msg: &schema.Message{Role: schema.Assistant, Content: "late"}},
+					}
+					sc.scripts["https://one.example"] = stall
+					sc.scripts["https://two.example"] = stall
+					chats = sc
+				} else {
+					for _, key := range keys {
+						e.sender.script[key] = []reply{{hang: true}}
+					}
 				}
-				u := e.usage.log()
-				if tc.settlement > 0 {
-					u.Finish = finishFunc(func(context.Context, usageapp.FinishInput) error {
-						<-time.After(tc.settlement)
-						return nil
-					})
-				}
-				e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, u, true, WithSystem(s), WithRetryPolicy(domain.RetryPolicy{MaxElapsed: tc.outer}))
+				e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, e.usage.log(), true,
+					WithSystem(s), WithRetryPolicy(domain.RetryPolicy{}))
 				e.routes.order = []domain.ChannelID{"managed:public", "other"}
-				notices := new(noticeLog)
-				got, err := e.run(t, notices, true)
-				if tc.settlement > 0 && (len(notices.fallbacks) > 0 || len(notices.retries) > 0 || len(e.states.failing()) > 0) {
-					t.Fatalf("after outer expiry: notices %+v, failures %v", notices, e.states.failing())
+				got, err := runFailover(t, e, new(noticeLog), true)
+				wantSends := []string{keys[0], keys[1], "other"}
+				if err != nil || got != "ok" || !slices.Equal(e.sender.channels(), wantSends) {
+					t.Fatalf("response %q, err %v, sends %v, want %v", got, err, e.sender.channels(), wantSends)
 				}
-				if (err != nil) != tc.wantErr || !tc.wantErr && got != "ok" || len(e.sender.channels()) != tc.wantCount {
-					t.Fatalf("response %q, err %v, sends %v", got, err, e.sender.channels())
+			})
+		})
+	}
+}
+
+func TestLongHealthyStreamNotCutByTotalDuration(t *testing.T) {
+	const chunks = 20
+	const gap = 10 * time.Second
+	steps := make([]streamStep, chunks)
+	for i := range steps {
+		steps[i] = streamStep{
+			after: gap,
+			msg:   &schema.Message{Role: schema.Assistant, Content: "x"},
+		}
+	}
+	want := strings.Repeat("x", chunks)
+	limits := domain.AttemptLimits{
+		FirstFrameTimeout: 15 * time.Second,
+		IdleTimeout:       15 * time.Second,
+	}
+
+	for _, tc := range []struct {
+		name      string
+		aggregate bool
+	}{
+		{"direct channel", false},
+		{"aggregate channel", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				chats := newScriptedStreamChats()
+				var e *bindEnv
+				var wantSend string
+				if tc.aggregate {
+					e = newBindEnv(t, "other")
+					list := []SystemListing{{Model: "m1"}}
+					inner := domain.RetryPolicy{AttemptLimits: limits, MaxRetries: 2}
+					s, err := NewSystemChannels([]SystemChannel{{ID: "public", Models: list, Retry: &inner, Sources: []SystemChannel{
+						{ID: "s1", Format: domain.FormatOpenAI, BaseURL: "https://one.example", Key: kernel.NewSecret("one"), Models: list},
+						{ID: "s2", Format: domain.FormatOpenAI, BaseURL: "https://two.example", Key: kernel.NewSecret("two"), Models: list},
+					}}}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					chats.scripts["https://one.example"] = steps
+					wantSend = s.entries[0].group.sources.Keys()[0]
+					e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, e.usage.log(), true,
+						WithSystem(s), WithRetryPolicy(domain.RetryPolicy{AttemptLimits: limits, MaxRetries: 2}), noBackoff)
+					e.routes.order = []domain.ChannelID{"managed:public", "other"}
+				} else {
+					e = newBindEnv(t, "a", "b")
+					chats.scripts["a"] = steps
+					wantSend = "a"
+					e.router = NewRouter(e.routes, e.states, e.sender, chats, e.creds, e.images, e.usage.log(), true,
+						WithRetryPolicy(domain.RetryPolicy{AttemptLimits: limits, MaxRetries: 2}), noBackoff)
+				}
+				e.setPolicy(domain.RoutingPolicy{
+					SlowTTFT:          12 * time.Second,
+					FirstFrameTimeout: 30 * time.Second,
+				})
+
+				start := time.Now()
+				var notices noticeLog
+				got, err := runFailover(t, e, &notices, true)
+				elapsed := time.Since(start)
+				retries, fallbacks := notices.snapshot()
+				if err != nil || got != want || elapsed != chunks*gap {
+					t.Fatalf("reply=%q err=%v elapsed=%v, want %d chars in %v", got, err, elapsed, chunks, chunks*gap)
+				}
+				if !slices.Equal(e.sender.channels(), []string{wantSend}) || len(retries) != 0 || len(fallbacks) != 0 || len(e.states.markLog()) != 0 {
+					t.Fatalf("sends=%v retries=%+v fallbacks=%+v marks=%v", e.sender.channels(), retries, fallbacks, e.states.markLog())
 				}
 			})
 		})

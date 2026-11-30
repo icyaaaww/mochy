@@ -80,9 +80,6 @@ type attempt struct {
 // usage row, and so is Begin's own (beginFailed).
 func (m *candidateModel) open(ctx context.Context, input []*schema.Message, streaming bool) (*attempt, error) {
 	cand, err := m.c.next(ctx, streaming)
-	if err == errRouteTimeout || err == errSourceTimeout {
-		return nil, m.c.failed(ctx, cand, domain.Failure{Class: domain.FailUnavailable}, err)
-	}
 	if errors.Is(err, errFirstFrameTimeout) {
 		return nil, m.c.failed(ctx, cand, domain.Failure{Class: domain.FailUnavailable, HardTimeout: true},
 			&CallError{Class: domain.FailUnavailable, Err: err})

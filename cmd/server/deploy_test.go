@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mochyai/mochy/internal/host/wire"
 )
@@ -220,4 +222,91 @@ eino:
 			t.Errorf("channel %d key %q, want %q", i, got, want)
 		}
 	}
+}
+
+func TestLoadDeployIgnoresRemovedMaxElapsedWithWarning(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	yamlPath := write("legacy.yaml", `
+eino:
+  retry:
+    max_retries: 2
+    first_frame_timeout: 15s
+    idle_timeout: 45s
+    max_elapsed: 60s
+  channels:
+    - id: public
+      retry:
+        max_retries: 1
+        first_frame_timeout: 8s
+        idle_timeout: 60s
+        max_elapsed: 60s
+      models: [{id: m1}]
+      sources:
+        - id: s1
+          format: openai
+          base_url: https://one.example/v1
+          api_key: k1
+          models: [{id: m1}]
+`)
+	jsonPath := write("legacy.json", `{"eino":{"retry":{"max_retries":2,"first_frame_timeout":"15s","idle_timeout":"45s","max_elapsed":"60s"},
+		"channels":[{"id":"public","retry":{"max_retries":1,"first_frame_timeout":"8s","idle_timeout":"60s","max_elapsed":"60s"},
+		"models":[{"id":"m1"}],"sources":[{"id":"s1","format":"openai","base_url":"https://one.example/v1","api_key":"k1","models":[{"id":"m1"}]}]}]}}`)
+
+	for _, tc := range []struct {
+		name, path string
+	}{
+		{"yaml", yamlPath},
+		{"json", jsonPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := loadDeploy(tc.path)
+			if err != nil {
+				t.Fatalf("loadDeploy: %v", err)
+			}
+			if got.Retry == nil || got.Retry.MaxRetries != 2 || got.Retry.FirstFrameTimeout != 15*time.Second || got.Retry.IdleTimeout != 45*time.Second {
+				t.Fatalf("outer retry = %+v", got.Retry)
+			}
+			chRetry := got.Channels[0].Retry
+			if chRetry == nil || chRetry.MaxRetries != 1 || chRetry.FirstFrameTimeout != 8*time.Second || chRetry.IdleTimeout != 60*time.Second {
+				t.Fatalf("channel retry = %+v", chRetry)
+			}
+			cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", tc.path}, func(string) string { return "" }, io.Discard)
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			wantWarning(t, cfg, "eino.retry.max_elapsed")
+			wantWarning(t, cfg, "eino.channels[public].retry.max_elapsed")
+		})
+	}
+
+	t.Run("no warning without max_elapsed or with null", func(t *testing.T) {
+		for _, body := range []string{
+			"eino:\n  retry:\n    first_frame_timeout: 15s\n    idle_timeout: 60s\n",
+			"eino:\n  retry:\n    idle_timeout: 60s\n    max_elapsed: null\n",
+		} {
+			p := write("clean.yaml", body)
+			cfg, err := parseConfig([]string{"--state-dir", dir, "-conf", p}, func(string) string { return "" }, io.Discard)
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			if len(cfg.Warnings) != 0 {
+				t.Fatalf("unexpected warnings %q", cfg.Warnings)
+			}
+		}
+	})
+
+	t.Run("invalid remaining retry policy is still rejected", func(t *testing.T) {
+		p := write("bad.yaml", "eino:\n  retry:\n    idle_timeout: -1s\n    max_elapsed: 60s\n")
+		if _, _, err := loadDeploy(p); err == nil {
+			t.Fatal("negative idle_timeout loaded")
+		}
+	})
 }

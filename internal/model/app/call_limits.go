@@ -10,62 +10,25 @@ import (
 )
 
 var (
-	errRouteTimeout      = errors.New("channel routing time budget exhausted")
-	errSourceTimeout     = errors.New("source routing time budget exhausted")
 	errResponseTimeout   = errors.New("model response timed out")
 	errSlowTTFT          = errors.New("model first token was slow")
 	errFirstFrameTimeout = errors.New("model first token timed out")
 )
 
-// remaining picks the earliest active layer deadline. A retry starts a fresh
-// source chain only when the outer layer has granted a new attempt.
-func (c *call) remaining() (time.Duration, error) {
-	if c.Policy.MaxElapsed == 0 && (c.inner == nil || c.inner.Policy.MaxElapsed == 0) {
-		return 0, nil
-	}
-	now := c.r.opts.clock.Now()
-	var d time.Duration
-	var cause error
-	if c.Policy.MaxElapsed > 0 {
-		d = c.Policy.MaxElapsed - now.Sub(c.Started)
-		cause = errRouteTimeout
-		if d <= 0 {
-			return d, cause
-		}
-	}
-	if in := c.inner; in != nil && in.Policy.MaxElapsed > 0 {
-		left := in.Policy.MaxElapsed - now.Sub(in.Started)
-		if cause == nil || left < d {
-			d = left
-			cause = errSourceTimeout
-		}
-	}
-	return d, cause
-}
-
 func (a *attempt) watchResponse(ctx context.Context) {
 	watched, end := a.c.skip.watch(ctx, a.public.Key)
-	left, cause := a.c.remaining()
 	p := a.c.Policy
 	if a.c.inner != nil {
 		p = a.c.inner.Policy
 	}
-	if cause == nil && p.FirstFrameTimeout == 0 && p.IdleTimeout == 0 &&
+	if p.FirstFrameTimeout == 0 && p.IdleTimeout == 0 &&
 		a.public.Policy.SlowTTFT == 0 && a.public.Policy.FirstFrameTimeout == 0 {
 		a.watched, a.end = watched, end
 		return
 	}
 	watched, a.cancel = context.WithCancelCause(watched)
-	cancelBudget := func() {}
-	if cause != nil {
-		if left <= 0 {
-			a.cancel(cause)
-		} else {
-			cancelBudget = a.timer(left, cause)
-		}
-	}
 	a.watched = watched
-	a.end = func() bool { skip := end(); cancelBudget(); a.cancel(nil); return skip }
+	a.end = func() bool { skip := end(); a.cancel(nil); return skip }
 }
 
 type firstFrameBudget struct {
@@ -97,7 +60,7 @@ func outerFirstFrameBudget(policy domain.RoutingPolicy, elapsed time.Duration, n
 // beginFirstFrameTimers starts the routing policy's slow-TTFT and hard
 // first-frame timeout timers for a streaming attempt's begin phase; both run
 // until the first output token. For aggregate channels, outer slow-TTFT and
-// hard-timeout durations anchor to c.inner.Started so a fallback into an
+// hard-timeout durations anchor to c.innerStarted so a fallback into an
 // aggregate channel starts with a fresh pass budget while capping total time
 // across inner sources. Stopping waits for the watcher goroutine so no notice
 // or cancellation can race with the first output token.
@@ -106,11 +69,12 @@ func (a *attempt) beginFirstFrameTimers() func() {
 		elapsed  time.Duration
 		notified bool
 	)
-	if in := a.c.inner; in != nil {
-		elapsed = max(a.c.r.opts.clock.Now().Sub(in.Started), 0)
+	if a.c.inner != nil {
 		a.c.mu.Lock()
+		started := a.c.innerStarted
 		notified = a.c.slowNotified
 		a.c.mu.Unlock()
+		elapsed = max(a.c.r.opts.clock.Now().Sub(started), 0)
 	}
 
 	b := outerFirstFrameBudget(a.public.Policy, elapsed, notified)
@@ -234,21 +198,19 @@ func (a *attempt) onSlowTTFT() (switched bool) {
 	return false
 }
 
-// beginTimeoutError resolves a tie when a per-request response timeout or an
-// aggregate's inner MaxElapsed expires at the same instant as the routing
-// policy's first-frame redline or auto-switch slow-TTFT threshold during
-// streaming begin. Caller must have stopped both responseTimer and
-// beginFirstFrameTimers first.
+// beginTimeoutError resolves a tie when a per-request response timeout expires
+// at the same instant as the routing policy's first-frame redline or
+// auto-switch slow-TTFT threshold during streaming begin. Caller must have
+// stopped both responseTimer and beginFirstFrameTimers first.
 func (a *attempt) beginTimeoutError(err error) error {
-	if err != errResponseTimeout && (err != errSourceTimeout || a.c.inner == nil) {
+	if err != errResponseTimeout {
 		return err
 	}
 	anchor := a.startedAt
 	var notified bool
-	if in := a.c.inner; in != nil {
-		anchor = in.Started
+	if a.c.inner != nil {
 		a.c.mu.Lock()
-		notified = a.c.slowNotified
+		anchor, notified = a.c.innerStarted, a.c.slowNotified
 		a.c.mu.Unlock()
 	}
 	elapsed := max(a.c.r.opts.clock.Now().Sub(anchor), 0)
@@ -269,15 +231,15 @@ func (a *attempt) beginTimeoutError(err error) error {
 // waitInnerStreaming waits out an aggregate inner retry backoff (or checks
 // outer streaming deadlines before an inner source switch) while enforcing the
 // outer public channel's FirstFrameTimeout redline and SlowTTFT threshold
-// anchored to in.Started.
-func (c *call) waitInnerStreaming(ctx context.Context, pub domain.Candidate, in *domain.RouteCursor, delay time.Duration) error {
+// anchored to c.innerStarted.
+func (c *call) waitInnerStreaming(ctx context.Context, pub domain.Candidate, delay time.Duration) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	elapsed := max(c.r.opts.clock.Now().Sub(in.Started), 0)
 	c.mu.Lock()
-	notified := c.slowNotified
+	started, notified := c.innerStarted, c.slowNotified
 	c.mu.Unlock()
+	elapsed := max(c.r.opts.clock.Now().Sub(started), 0)
 	b := outerFirstFrameBudget(pub.Policy, elapsed, notified)
 	fireSlow := func() error {
 		if c.triggerSlowTTFT(pub) {
@@ -289,27 +251,13 @@ func (c *call) waitInnerStreaming(ctx context.Context, pub domain.Candidate, in 
 		return nil
 	}
 
-	waitDur := delay
-	var waitCause error
-	if left, cause := c.remaining(); cause != nil && left <= waitDur {
-		waitDur, waitCause = left, cause
-	}
 	if b.hardExpired {
-		if waitCause == errRouteTimeout && waitDur <= 0 {
-			return errRouteTimeout
-		}
 		return errFirstFrameTimeout
 	}
-	if b.hardLeft > 0 && (b.hardLeft < waitDur || (waitCause != errRouteTimeout && b.hardLeft <= waitDur)) {
+	waitDur := delay
+	var waitCause error
+	if b.hardLeft > 0 && b.hardLeft <= waitDur {
 		waitDur, waitCause = b.hardLeft, errFirstFrameTimeout
-	}
-	if waitCause != nil && waitDur <= 0 {
-		if waitCause == errSourceTimeout && b.slowExpired {
-			if err := fireSlow(); err != nil {
-				return err
-			}
-		}
-		return waitCause
 	}
 
 	var slowTimer kernel.Timer
@@ -319,12 +267,12 @@ func (c *call) waitInnerStreaming(ctx context.Context, pub domain.Candidate, in 
 		if err := fireSlow(); err != nil {
 			return err
 		}
-	case b.slowLeft > 0 && (b.slowLeft < waitDur || ((waitCause == nil || waitCause == errSourceTimeout) && b.slowLeft <= waitDur)):
+	case b.slowLeft > 0 && (b.slowLeft < waitDur || (waitCause == nil && b.slowLeft <= waitDur)):
 		slowTimer = c.r.opts.clock.NewTimer(b.slowLeft)
 		defer slowTimer.Stop()
 		slowCh = slowTimer.C()
 	}
-	if waitDur <= 0 && waitCause == nil {
+	if waitDur <= 0 {
 		if c.skip.take(pub.Key) {
 			return errSkipped
 		}
@@ -339,8 +287,8 @@ func (c *call) waitInnerStreaming(ctx context.Context, pub domain.Candidate, in 
 			if ctx.Err() != nil {
 				return context.Cause(ctx)
 			}
-			if (waitCause == nil || waitCause == errSourceTimeout) && slowCh != nil {
-				if pub.Policy.SlowTTFT-max(c.r.opts.clock.Now().Sub(in.Started), 0) <= 0 {
+			if waitCause == nil && slowCh != nil {
+				if pub.Policy.SlowTTFT-max(c.r.opts.clock.Now().Sub(started), 0) <= 0 {
 					if err := fireSlow(); err != nil {
 						return err
 					}
@@ -415,7 +363,7 @@ func (a *attempt) endedBy(ctx context.Context) error {
 	}
 	if a.watched != nil {
 		switch cause := context.Cause(a.watched); cause {
-		case errSlowTTFT, errFirstFrameTimeout, errResponseTimeout, errSourceTimeout, errRouteTimeout:
+		case errSlowTTFT, errFirstFrameTimeout, errResponseTimeout:
 			return cause
 		}
 	}
