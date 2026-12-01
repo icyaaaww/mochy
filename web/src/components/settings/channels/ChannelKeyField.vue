@@ -17,8 +17,11 @@
         ref="keyInput"
         v-model.trim="key"
         class="ms-input surface-input pr-10 font-mono !text-code"
-        :type="showKey ? 'text' : 'password'"
+        :class="!showKey && 'ms-input-secret'"
+        type="text"
         autocomplete="off"
+        autocorrect="off"
+        autocapitalize="off"
         spellcheck="false"
         :placeholder="hasKey ? '输入新的 Key' : placeholder"
       />

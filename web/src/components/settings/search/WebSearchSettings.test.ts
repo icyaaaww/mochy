@@ -107,7 +107,7 @@ const checked = (w: VueWrapper, title: string) =>
 const disabled = (w: VueWrapper, title: string) =>
   (group(w, title).find('fieldset').element as HTMLFieldSetElement).disabled
 const keyInput = (w: VueWrapper, title: string) =>
-  group(w, title).find<HTMLInputElement>('input[type=password]')
+  group(w, title).find<HTMLInputElement>('input[type=text]')
 const button = (w: VueWrapper, title: string, label: string) =>
   found(
     group(w, title)

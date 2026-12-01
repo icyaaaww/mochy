@@ -38,9 +38,11 @@
             <input
               :id="keyId"
               v-model.trim="key"
-              class="ms-input surface-input font-mono !text-code"
-              type="password"
+              class="ms-input ms-input-secret surface-input font-mono !text-code"
+              type="text"
               autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
               spellcheck="false"
               :placeholder="saved ? '输入新的 Key 以更换' : '粘贴 API Key'"
               :disabled="!chosen"
