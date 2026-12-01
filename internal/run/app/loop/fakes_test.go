@@ -10,6 +10,8 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -31,6 +33,10 @@ type turn struct {
 	// pace, when set, runs before raw frame i is delivered (a test clock
 	// moves there); it runs on the reader's goroutine.
 	pace func(i int)
+	// salvage, when set, is returned by Bound.TakeSalvage for this turn.
+	salvage *modelapp.Salvage
+	// routeClear, when set, is returned by Bound.TakeRouteClear for this turn.
+	routeClear *modeldomain.RouteState
 }
 
 func call(id, name, args string) schema.ToolCall {
@@ -42,22 +48,44 @@ var errScriptDone = errors.New("fake model: script exhausted")
 // fakeModel is a hand-written eino ToolCallingChatModel serving turns in
 // order. It records the messages and bound tool definitions of every request.
 type fakeModel struct {
-	mu      sync.Mutex
-	turns   []turn
-	inputs  [][]*schema.Message
-	toolSeq [][]*schema.ToolInfo
+	mu             sync.Mutex
+	turns          []turn
+	inputs         [][]*schema.Message
+	toolSeq        [][]*schema.ToolInfo
+	pendingSalvage *modelapp.Salvage
+	pendingClear   *modeldomain.RouteState
+}
+
+func (m *fakeModel) takeSalvage() *modelapp.Salvage {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.pendingSalvage
+	m.pendingSalvage = nil
+	return s
+}
+
+func (m *fakeModel) takeRouteClear() *modeldomain.RouteState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.pendingClear
+	m.pendingClear = nil
+	return r
 }
 
 func (m *fakeModel) next(in []*schema.Message, tools []*schema.ToolInfo) (turn, error) {
 	m.mu.Lock()
 	m.inputs = append(m.inputs, append([]*schema.Message(nil), in...))
 	m.toolSeq = append(m.toolSeq, slices.Clone(tools))
+	m.pendingSalvage = nil
+	m.pendingClear = nil
 	if len(m.turns) == 0 {
 		m.mu.Unlock()
 		return turn{}, errScriptDone
 	}
 	t := m.turns[0]
 	m.turns = m.turns[1:]
+	m.pendingSalvage = t.salvage
+	m.pendingClear = t.routeClear
 	m.mu.Unlock()
 	if t.hook != nil {
 		t.hook()

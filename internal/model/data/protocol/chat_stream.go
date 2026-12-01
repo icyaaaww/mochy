@@ -45,13 +45,24 @@ type chatStream struct {
 	// lost: some data of the reply was replaced, as invalid UTF-8 or NUL
 	// that history cannot store, so its reasoning details, which the
 	// upstream signed, are not kept to be sent back.
-	lost bool
+	lost           bool
+	filtered       bool
+	filteredReason string
+	settled        bool
+	split          chatSplitState
 }
 
 // handle applies one event: [DONE] ends the reply; anything else is a
 // chunk.
 func (s *chatStream) handle(data []byte) (end bool, err error) {
 	if string(bytes.TrimSpace(data)) == "[DONE]" {
+		if !s.filtered && s.finish == "" && len(s.split.calls) > 0 && !s.split.allCallsCompleteAndContiguous() {
+			s.settled = true
+			if sp := s.split.buildSplit(s.id, true, ""); sp != nil {
+				s.emit(splitOnlyFrame(sp))
+			}
+			return true, errors.New("protocol: chat stream ended before finish_reason with incomplete tool calls")
+		}
 		s.settle()
 		return true, nil
 	}
@@ -67,11 +78,31 @@ func (s *chatStream) handle(data []byte) (end bool, err error) {
 // eof ends a stream that sent no [DONE]: the reply is whole once it gave
 // its finish reason.
 func (s *chatStream) eof() bool {
-	if s.finish == "" {
+	if s.finish == "" && !s.filtered {
 		return false
 	}
 	s.settle()
 	return true
+}
+
+// onAbort runs on read/decode error or premature EOF. If a filtered finish
+// reason was already observed, it finalizes cleanly as that refusal/filter;
+// otherwise it emits any salvageable complete tool prefix before failing.
+func (s *chatStream) onAbort() bool {
+	if s.filtered {
+		if !s.settled {
+			s.settle()
+		}
+		return true
+	}
+	if s.settled {
+		return false
+	}
+	s.settled = true
+	if sp := s.split.buildSplit(s.id, true, ""); sp != nil {
+		s.emit(splitOnlyFrame(sp))
+	}
+	return false
 }
 
 // apply sends what one chunk carries: its usage on its own chunk, even
@@ -89,8 +120,13 @@ func (s *chatStream) apply(data []byte, p chatPiece) error {
 	if out := r.msg; out.Content != "" || out.ReasoningContent != "" || len(out.ToolCalls) > 0 || len(out.AssistantGenMultiContent) > 0 {
 		s.emit(out)
 	}
+	s.split.observe(r.msg, p.finish)
 	if p.finish != "" {
 		s.finish = p.finish
+		if isFilteredFinish(p.finish) && !s.filtered {
+			s.filtered = true
+			s.filteredReason = p.finish
+		}
 	}
 	if p.id != "" {
 		s.id = p.id
@@ -102,11 +138,22 @@ func (s *chatStream) apply(data []byte, p chatPiece) error {
 // reasoning details. The pump ends the stream right after, at [DONE] or at
 // its end, so it runs once.
 func (s *chatStream) settle() {
+	s.settled = true
 	out := &schema.Message{Role: schema.Assistant}
-	if s.finish != "" {
-		out.ResponseMeta = &schema.ResponseMeta{FinishReason: s.finish}
+	finish := s.finish
+	if s.filtered {
+		finish = s.filteredReason
 	}
-	if extra := replyExtra(s.id, s.details, s.lost); len(extra) > 0 {
+	if finish != "" {
+		out.ResponseMeta = &schema.ResponseMeta{FinishReason: finish}
+	}
+	extra := replyExtra(s.id, s.details, s.lost)
+	if !s.filtered && isLengthFinish(finish) {
+		if sp := s.split.buildSplit(s.id, false, finish); sp != nil {
+			extra[app.StreamSplitKey] = sp
+		}
+	}
+	if len(extra) > 0 {
 		out.Extra = extra
 	}
 	if out.ResponseMeta != nil || out.Extra != nil {
@@ -369,6 +416,11 @@ func (m *chatModel) chatMessage(body []byte, reply *openai.ChatCompletion, repla
 	extra := replyExtra(p.id, r.details, replaced || r.nul)
 	if m.cfg.Search != nil {
 		extra[chatSearchKey] = p.annotations
+	}
+	if isLengthFinish(p.finish) && !isFilteredFinish(p.finish) {
+		if sp := chatSplitFromMessage(out, p.id, p.finish); sp != nil {
+			extra[app.StreamSplitKey] = sp
+		}
 	}
 	if len(extra) > 0 {
 		out.Extra = extra

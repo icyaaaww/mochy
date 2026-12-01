@@ -122,10 +122,11 @@ func claimedAnswered(t *testing.T, d fx, id string) (loop.Write, workapp.Attempt
 	if _, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil); err != nil {
 		t.Fatal(err)
 	}
-	var err error
-	if w.Expected, err = c.CommitRound(ctx, w, assistant(w, "a"+id)); err != nil {
+	res, err := c.CommitRound(ctx, w, assistant(w, "a"+id))
+	if err != nil {
 		t.Fatal(err)
 	}
+	w.Expected = res.Head
 	return w, in
 }
 

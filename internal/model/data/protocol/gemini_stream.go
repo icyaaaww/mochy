@@ -54,10 +54,11 @@ type geminiChunk struct {
 	reasoning, content string
 	// parts are the output parts, text and images; partSigs their
 	// signatures, by index.
-	parts    []schema.MessageOutputPart
-	partSigs [][]byte
-	calls    []schema.ToolCall
-	callSigs map[string][]byte
+	parts       []schema.MessageOutputPart
+	partSigs    [][]byte
+	calls       []schema.ToolCall
+	callSigs    map[string][]byte
+	callSigList [][]byte
 	// lastSig is the last signature on a part that is no call.
 	lastSig []byte
 	finish  string
@@ -183,6 +184,7 @@ func (c *geminiChunk) part(raw json.RawMessage, calls *int) error {
 		idx, id := *calls, geminiCallID()
 		*calls++
 		c.calls = append(c.calls, schema.ToolCall{Index: &idx, ID: id, Function: schema.FunctionCall{Name: call.Name, Arguments: args}})
+		c.callSigList = append(c.callSigList, nonEmpty(sig))
 		if len(sig) > 0 {
 			if c.callSigs == nil {
 				c.callSigs = map[string][]byte{}
@@ -329,12 +331,16 @@ func geminiUsage(raw json.RawMessage) (*schema.TokenUsage, error) {
 // reply is whole there once a chunk gave a finish reason, which goes, with
 // a search's pages, on the last chunk.
 type geminiStream struct {
-	emit      func(*schema.Message)
-	searching bool
-	calls     int
-	signed    bool
-	finish    string
-	pages     []genai.GroundingChunkWeb
+	emit           func(*schema.Message)
+	searching      bool
+	calls          int
+	signed         bool
+	finish         string
+	filtered       bool
+	filteredReason string
+	settled        bool
+	pages          []genai.GroundingChunkWeb
+	split          geminiSplitState
 }
 
 func (s *geminiStream) handle(data []byte) (end bool, err error) {
@@ -350,6 +356,7 @@ func (s *geminiStream) handle(data []byte) (end bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	s.split.observeChunk(c)
 	out := &schema.Message{Role: schema.Assistant, ReasoningContent: c.reasoning, Content: c.content,
 		AssistantGenMultiContent: c.parts, ToolCalls: c.calls}
 	extra := map[string]any{}
@@ -368,6 +375,10 @@ func (s *geminiStream) handle(data []byte) (end bool, err error) {
 	}
 	if c.finish != "" {
 		s.finish = c.finish
+		if isFilteredFinish(c.finish) && !s.filtered {
+			s.filtered = true
+			s.filteredReason = c.finish
+		}
 	}
 	s.pages = append(s.pages, c.pages...)
 	return false, nil
@@ -375,15 +386,54 @@ func (s *geminiStream) handle(data []byte) (end bool, err error) {
 
 // eof ends the stream: the reply is whole when a finish reason came.
 func (s *geminiStream) eof() bool {
-	if s.finish == "" {
+	if s.finish == "" && !s.filtered {
 		return false
 	}
-	out := &schema.Message{Role: schema.Assistant, ResponseMeta: &schema.ResponseMeta{FinishReason: s.finish}}
+	s.settled = true
+	finish := s.finish
+	if s.filtered {
+		finish = s.filteredReason
+	}
+	out := &schema.Message{Role: schema.Assistant, ResponseMeta: &schema.ResponseMeta{FinishReason: finish}}
+	extra := map[string]any{}
 	if s.searching {
-		out.Extra = map[string]any{geminiSearchKey: s.pages}
+		extra[geminiSearchKey] = s.pages
+	}
+	if sigs := s.split.allCallSigs(); len(sigs) > 0 {
+		extra[geminiCallSigList] = sigs
+	}
+	if !s.filtered && isLengthFinish(finish) {
+		if sp := s.split.buildSplit(finish); sp != nil {
+			extra[app.StreamSplitKey] = sp
+		}
+	}
+	if len(extra) > 0 {
+		out.Extra = extra
 	}
 	s.emit(out)
 	return true
+}
+
+func (s *geminiStream) onAbort() bool {
+	if s.filtered {
+		if !s.settled {
+			s.settled = true
+			out := &schema.Message{Role: schema.Assistant, ResponseMeta: &schema.ResponseMeta{FinishReason: s.filteredReason}}
+			if s.searching {
+				out.Extra = map[string]any{geminiSearchKey: s.pages}
+			}
+			s.emit(out)
+		}
+		return true
+	}
+	if s.settled {
+		return false
+	}
+	s.settled = true
+	if sp := s.split.buildSplit(""); sp != nil {
+		s.emit(splitOnlyFrame(sp))
+	}
+	return false
 }
 
 // streamSig is the one signature on no call a streamed chunk keeps, as
@@ -428,6 +478,9 @@ func (m *geminiModel) reply(data []byte, top *geminiTop) (*schema.Message, error
 	if len(c.callSigs) > 0 {
 		extra[geminiCallSignatures] = c.callSigs
 	}
+	if slices.ContainsFunc(c.callSigList, func(b []byte) bool { return len(b) > 0 }) {
+		extra[geminiCallSigList] = c.callSigList
+	}
 	switch {
 	case len(c.parts) == 0 && c.lastSig != nil:
 		extra[geminiSignature] = c.lastSig
@@ -436,6 +489,11 @@ func (m *geminiModel) reply(data []byte, top *geminiTop) (*schema.Message, error
 	}
 	if m.cfg.Search != nil {
 		extra[geminiSearchKey] = c.pages
+	}
+	if isLengthFinish(c.finish) && !isFilteredFinish(c.finish) {
+		if sp := geminiSplitFromChunk(c); sp != nil {
+			extra[app.StreamSplitKey] = sp
+		}
 	}
 	if len(extra) > 0 {
 		out.Extra = extra

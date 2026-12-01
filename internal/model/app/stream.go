@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -44,7 +45,46 @@ type head struct {
 	usage    schema.TokenUsage
 	reported bool
 	msg      *schema.Message
+	split    *StreamSplit
 	err      error
+}
+
+func extractStreamSplit(m *schema.Message) (*schema.Message, *StreamSplit) {
+	if m == nil || len(m.Extra) == 0 {
+		return m, nil
+	}
+	raw, ok := m.Extra[StreamSplitKey]
+	if !ok {
+		return m, nil
+	}
+	sp, _ := raw.(*StreamSplit)
+	cp := *m
+	cp.Extra = maps.Clone(m.Extra)
+	delete(cp.Extra, StreamSplitKey)
+	if len(cp.Extra) == 0 {
+		cp.Extra = nil
+	}
+	return &cp, sp
+}
+
+func attachKeepUsage(split *StreamSplit, u schema.TokenUsage) *StreamSplit {
+	if split == nil || split.Keep == nil {
+		return split
+	}
+	if split.Keep.ResponseMeta != nil && split.Keep.ResponseMeta.Usage != nil {
+		return split
+	}
+	cp := *split
+	keep := *split.Keep
+	var rm schema.ResponseMeta
+	if keep.ResponseMeta != nil {
+		rm = *keep.ResponseMeta
+	}
+	uc := u
+	rm.Usage = &uc
+	keep.ResponseMeta = &rm
+	cp.Keep = &keep
+	return &cp
 }
 
 func hasLeadMeta(m *schema.Message) bool {
@@ -81,9 +121,16 @@ func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.S
 	for {
 		msg, err := in.Recv()
 		stopRecv()
-		if err == nil && msg != nil && msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
-			MergeUsage(&h.usage, msg.ResponseMeta.Usage)
-			h.reported = true
+		if err == nil && msg != nil {
+			if msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
+				MergeUsage(&h.usage, msg.ResponseMeta.Usage)
+				h.reported = true
+			}
+			var sp *StreamSplit
+			msg, sp = extractStreamSplit(msg)
+			if sp != nil {
+				h.split = sp
+			}
 		}
 		if err != nil {
 			stop()
@@ -131,6 +178,7 @@ func (a *attempt) pump(ctx context.Context, in *schema.StreamReader[*schema.Mess
 	defer in.Close()
 	defer w.Close()
 	u, reported, output := h.usage, h.reported, false
+	split := h.split
 	for _, lead := range h.lead {
 		if err := a.responseError(ctx, nil); err != nil {
 			w.Send(nil, a.failWithUsage(ctx, err, output, partialUsage(u)))
@@ -154,12 +202,64 @@ func (a *attempt) pump(ctx context.Context, in *schema.StreamReader[*schema.Mess
 				reported = true
 			}
 		}
-		// A timer may have fired while the SDK was delivering already received usage.
-		err = a.responseError(ctx, err)
+		var stripped bool
+		if err == nil && msg != nil {
+			var sp *StreamSplit
+			orig := msg
+			msg, sp = extractStreamSplit(msg)
+			stripped = msg != orig
+			if sp != nil {
+				split = sp
+			}
+		}
+		// A timer may have fired while the SDK was delivering an already received frame.
+		rerr := a.responseError(ctx, err)
+		if err == nil && rerr != nil && !hasOutput(msg) && a.c.spec.AllowSalvage && isAttemptTimeout(rerr) && ctx.Err() == nil {
+			// a.watched was cancelled by the timeout on a non-output frame;
+			// drain to stream end so trailing usage and any abort split are
+			// collected, while vetoing salvage if any unbroadcast output arrives
+			// (so an unannounced tool call never executes).
+			unbroadcast := false
+			for {
+				next, nerr := in.Recv()
+				if nerr != nil {
+					break
+				}
+				if next != nil {
+					if next.ResponseMeta != nil && next.ResponseMeta.Usage != nil {
+						MergeUsage(&u, next.ResponseMeta.Usage)
+						reported = true
+					}
+					cleanNext, sp := extractStreamSplit(next)
+					if sp != nil {
+						split = sp
+					}
+					if hasOutput(cleanNext) {
+						unbroadcast = true
+					}
+				}
+			}
+			if unbroadcast {
+				split = nil
+			}
+		} else if err == nil && rerr != nil && hasOutput(msg) {
+			// The current frame held unbroadcast output when the timeout fired;
+			// never salvage or execute a tool call the client never saw.
+			split = nil
+		}
+		err = rerr
 		if err == io.EOF {
-			a.ended()
-			a.c.served(ctx, a.cand, a.startedAt)
+			ended := a.ended()
 			u = billable(u)
+			var keepUsage *schema.TokenUsage
+			if reported {
+				keepUsage = &u
+			}
+			if a.c.servedOrSkipped(ctx, a.cand, a.public, a.startedAt, split, keepUsage, ended) {
+				w.Send(nil, a.failAs(ctx, errSkipped, Failure{Class: domain.FailInterrupted, Message: errSkipped.Error()},
+					domain.Failure{Skipped: true}, true, usageFrom(&u)))
+				return
+			}
 			a.finish(ctx, usageFrom(&u))
 			if reported {
 				w.Send(usageFrame(u), nil)
@@ -167,8 +267,14 @@ func (a *attempt) pump(ctx context.Context, in *schema.StreamReader[*schema.Mess
 			return
 		}
 		if err != nil {
-			w.Send(nil, a.failWithUsage(ctx, err, output, partialUsage(u)))
+			if split != nil && reported {
+				split = attachKeepUsage(split, billable(u))
+			}
+			w.Send(nil, a.failWithUsageSplit(ctx, err, output, partialUsage(u), split))
 			return
+		}
+		if stripped && !hasOutput(msg) && !hasLeadMeta(msg) && (msg.ResponseMeta == nil || msg.ResponseMeta.Usage == nil) {
+			continue
 		}
 		output = output || hasOutput(msg)
 		if w.Send(withoutUsage(msg), nil) {

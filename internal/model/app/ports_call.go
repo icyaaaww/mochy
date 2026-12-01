@@ -149,6 +149,10 @@ type CallSpec struct {
 	// Search makes the call a search (Router.Search): only candidates whose
 	// format can search are tried, and each request carries it.
 	Search *SearchRequest
+	// AllowSalvage enables partial-stream salvage (preserving a complete tool
+	// prefix on stream interruption or length truncation) for run calls.
+	// Compaction and internal calls leave this false.
+	AllowSalvage bool
 	// Notices, when set, hears each retry of a call on its channel and
 	// each move to another channel. RetrySlowTTFT may fire from the
 	// first-frame timer goroutine while Stream waits for the first output
@@ -211,13 +215,38 @@ type CallStop struct {
 	At      time.Time
 }
 
+// StreamSplitKey is the frame-level Extra key through which protocol streams
+// hand a salvaged prefix/remnant split to model/app. begin, pump and Generate
+// strip it immediately so it never leaves model/app or enters history.
+const StreamSplitKey = "_mochy_stream_split"
+
+// StreamSplit divides an interrupted or length-truncated assistant stream into
+// a reusable complete prefix (Keep, holding at least one complete tool call in
+// canonical execution order with each ToolCall.Index preserving its live stream
+// index) and an optional un-reusable tail (Remnant) for folded display.
+type StreamSplit struct {
+	Keep    *schema.Message
+	Remnant *schema.Message
+}
+
+// Salvage is the model layer's single-owner decision for a round whose stream
+// ended early or at length with at least one complete tool call.
+type Salvage struct {
+	Split     *StreamSplit
+	NextRoute *domain.RouteState
+	Fallback  *Fallback
+	StopErr   *CallError
+}
+
 // Bound is used sequentially by one attempt's ChatModelAgent. Release,
 // when set, is called once the agent is done with it: the call stops
 // taking SwitchNow.
 type Bound struct {
-	Model    einomodel.ToolCallingChatModel
-	Failover *adk.ModelFailoverConfig[*schema.Message]
-	Release  func()
+	Model          einomodel.ToolCallingChatModel
+	Failover       *adk.ModelFailoverConfig[*schema.Message]
+	Release        func()
+	TakeSalvage    func() *Salvage
+	TakeRouteClear func() *domain.RouteState
 }
 
 type Capabilities struct {

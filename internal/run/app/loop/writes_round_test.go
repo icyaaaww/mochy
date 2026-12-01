@@ -167,7 +167,8 @@ func TestCommitRoundFlushesStream(t *testing.T) {
 		for _, ev := range []runevent.Event{runevent.NewTextMessageStart("m"), runevent.NewTextMessageContent("m", "hi"), runevent.NewTextMessageEnd("m")} {
 			w.StreamUpTo = c.Emit(w.Ref, ev)
 		}
-		h, err := c.CommitRound(ctx, w, assistant(w, "a1"))
+		res, err := c.CommitRound(ctx, w, assistant(w, "a1"))
+		h := res.Head
 		if err != nil || h == w.Expected {
 			t.Fatalf("CommitRound = %d, %v", h, err)
 		}

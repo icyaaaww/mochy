@@ -70,6 +70,12 @@ type harness struct {
 	spec func(*app.AttemptSpec)
 	// batches is the send-now registry the driver reads; its own when nil.
 	batches *app.Batches
+	// models, when set, is wired into Stores.Models for atomic RouteState tests.
+	models *modelapp.Router
+	// bindErr, when set, is returned from Bind.
+	bindErr error
+	// bindFn, when set, overrides Bind.
+	bindFn func(context.Context, modelapp.CallSpec) (modelapp.Bound, error)
 }
 
 // harnessFactory builds the harness of one engine's leg of harnesses.
@@ -219,13 +225,26 @@ func (h *harness) worldResolves() int {
 	return h.worldCalls
 }
 
-func (h *harness) Bind(context.Context, modelapp.CallSpec) (modelapp.Bound, error) {
-	return modelapp.Bound{Model: h.model}, nil
+func (h *harness) Bind(ctx context.Context, spec modelapp.CallSpec) (modelapp.Bound, error) {
+	if h.bindFn != nil {
+		return h.bindFn(ctx, spec)
+	}
+	if h.bindErr != nil {
+		return modelapp.Bound{}, h.bindErr
+	}
+	return modelapp.Bound{
+		Model:          h.model,
+		TakeSalvage:    h.model.takeSalvage,
+		TakeRouteClear: h.model.takeRouteClear,
+	}, nil
 }
 
 // stores are the loop's stores, its Tx opener wrapped when the test set db.
 func (h *harness) stores() app.Stores {
 	s := h.mem.stores()
+	if h.models != nil {
+		s.Models = h.models
+	}
 	if h.db != nil {
 		s.Tx = h.db(s.Tx)
 	}

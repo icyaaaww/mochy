@@ -30,9 +30,11 @@ func TestSendAfterRunEndAdmits(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.Expected = got.Head
-		if w.Expected, err = c.CommitRound(ctx, w, assistant(w, "a1")); err != nil {
+		res, err := c.CommitRound(ctx, w, assistant(w, "a1"))
+		if err != nil {
 			t.Fatal(err)
 		}
+		w.Expected = res.Head
 		if err := r.EndRun(ctx, endPlan(t, r.fx, w.Ref.Run, in.Lease, domain.Completed())); err != nil {
 			t.Fatal(err)
 		}

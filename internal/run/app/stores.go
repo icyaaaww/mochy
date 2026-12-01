@@ -10,6 +10,7 @@ import (
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
@@ -40,6 +41,7 @@ type Stores struct {
 	Exec     *execapp.Service
 	Inbox    *inboxapp.Service
 	Work     *workapp.Queue
+	Models   *modelapp.Router
 	// Claim is work's local claim, for the background calls that run in
 	// this process's memory.
 	Claim workapp.ClaimLocal
@@ -86,7 +88,7 @@ func (s Stores) Questions() *inboxapp.Questions {
 // open through the same InTx and CutTx.
 func (s Stores) Loop() loop.Stores {
 	return loop.Stores{Tx: s.Tx, Leases: s.Leases, Clock: s.Clock, Away: s.Away, Conversation: s.Conversation, Exec: s.Exec,
-		Inbox: s.Inbox, Questions: s.Questions(), Work: s.Work, Claim: s.Claim, Activity: s.Activity}
+		Inbox: s.Inbox, Questions: s.Questions(), Work: s.Work, Models: s.Models, Claim: s.Claim, Activity: s.Activity}
 }
 
 // inTx runs fn in one Tx of s.Tx with the Tx's Listing, its list changes

@@ -236,6 +236,7 @@ func TestGeminiSignedCallSurvivesABrokenStream(t *testing.T) {
 	if err != nil || len(partial.ToolCalls) != 1 {
 		t.Fatalf("partial %+v err %v", partial, err)
 	}
+	delete(partial.Extra, app.StreamSplitKey)
 	back := storedAgain(t, partial)
 	next := newRawAttempt(t, &upstream{hc: srv.Client()}, domain.FormatGoogle, cfg)
 	if _, err := call(t, next, false, append(append(hi(), back), results(back, "A")...)); err != nil {

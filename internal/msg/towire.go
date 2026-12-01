@@ -35,7 +35,14 @@ func ToWire(r *wire.Registry, n Node) (wire.Node, error) {
 	if err != nil {
 		return wire.Node{}, fmt.Errorf("node %s: %w", n.ID, err)
 	}
-	extras, err := encodeExtras(r, origin, n.Msg.Extra)
+	var callIDs []string
+	if role == wire.RoleAssistant && len(n.Msg.ToolCalls) > 0 {
+		callIDs = make([]string, len(n.Msg.ToolCalls))
+		for i, tc := range n.Msg.ToolCalls {
+			callIDs[i] = tc.ID
+		}
+	}
+	extras, err := encodeExtras(r, origin, n.Msg.Extra, callIDs)
 	if err != nil {
 		return wire.Node{}, fmt.Errorf("node %s: %w", n.ID, err)
 	}
@@ -67,14 +74,14 @@ func kindOf(n Node) (wire.Role, error) {
 	return kind, nil
 }
 
-func encodeExtras(r *wire.Registry, origin string, extra map[string]any) (wire.Extras, error) {
+func encodeExtras(r *wire.Registry, origin string, extra map[string]any, callIDs []string) (wire.Extras, error) {
 	values := make(map[string]any, len(extra))
 	for k, v := range extra {
 		if k != OriginKey {
 			values[k] = v
 		}
 	}
-	return r.Encode(origin, values)
+	return r.EncodeWithCalls(origin, values, callIDs)
 }
 
 // dropExtra discards the Extras of a part or tool call: only a message's

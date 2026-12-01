@@ -47,8 +47,9 @@ func toolNode(_ *testing.T, id kernel.NodeID, call string) *msgwire.Node {
 }
 
 func (g gen) round(n int, nd msgwire.Node) (kernel.Seq, error) {
-	return g.s.CommitRound(g.t.Context(), g.w(), loopapp.RoundWrite{Round: n,
+	res, err := g.s.CommitRound(g.t.Context(), g.w(), loopapp.RoundWrite{Round: n,
 		Facts: loopdomain.RoundFacts{Node: nd.ID, Stop: loopdomain.StopEndTurn}, Node: nd})
+	return res.Head, err
 }
 
 // durableChunks counts the run's stream chunks in the store.

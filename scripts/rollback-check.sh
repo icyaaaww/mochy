@@ -62,7 +62,11 @@ if [ -n "$ticket_rev" ]; then
 fi
 
 run='^TestRollbackCompat$'
-wants='--- PASS: TestRollbackCompat'
+wants=$(printf '%s\n%s\n%s\n%s' \
+  '--- PASS: TestRollbackCompat' \
+  '--- PASS: TestRollbackCompat/salvage_dual_node_compat' \
+  '--- PASS: TestRollbackCompat/salvage_open_keep_takeover' \
+  '--- PASS: TestRollbackCompat/salvage_deferred_stop_rollback')
 if [ -n "$ticket_server" ]; then
   run='^(TestRollbackCompat|TestRollbackIdentityCompat)$'
   wants=$(printf '%s\n%s' "$wants" '--- PASS: TestRollbackIdentityCompat')

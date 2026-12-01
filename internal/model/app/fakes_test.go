@@ -15,6 +15,7 @@ import (
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/store"
 	usageapp "github.com/mochyai/mochy/internal/usage/app"
 	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
 )
@@ -127,6 +128,10 @@ func (f *fakeStates) SaveRoute(_ context.Context, _ kernel.OwnerID, b kernel.Bra
 		cb(s)
 	}
 	return nil
+}
+
+func (f *fakeStates) SaveRouteIn(ctx context.Context, _ store.Tx, owner kernel.OwnerID, b kernel.BranchID, s domain.RouteState) error {
+	return f.SaveRoute(ctx, owner, b, s, nil)
 }
 
 func (f *fakeStates) savedLog() []string {

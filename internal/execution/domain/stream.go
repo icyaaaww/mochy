@@ -189,8 +189,10 @@ func AdvanceRounds(n int, c Chunk) int {
 	case ChunkData:
 		var ev struct {
 			Type runevent.EventType `json:"type"`
+			Name string             `json:"name"`
 		}
-		if json.Unmarshal(c.Payload, &ev) == nil && (ev.Type == runevent.TextMessageEnd || ev.Type == runevent.ToolCallEnd) {
+		if json.Unmarshal(c.Payload, &ev) == nil && (ev.Type == runevent.TextMessageEnd || ev.Type == runevent.ToolCallEnd ||
+			ev.Type == runevent.Custom && ev.Name == runevent.RoundRemnantName) {
 			return max(n, c.Round)
 		}
 	}

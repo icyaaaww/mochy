@@ -14,6 +14,7 @@ import (
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
@@ -181,15 +182,59 @@ func (r *roundTx) emitDelivered(items []inboxdomain.Item, nodes []wire.Node, at 
 	return nil
 }
 
-// CommitRound flushes the round's chunks and appends its assistant node;
-// it returns the new head. When the root execution is stopping the round
-// still commits (the output up to the stop stands) and the head comes with
-// execdomain.ErrStopped, so none of its calls is dispatched.
-func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (kernel.Seq, error) {
-	var head kernel.Seq
+// PendingStop returns any deferred channel stop recorded for run on branch.
+func (c *Writes) PendingStop(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, run kernel.RunID) (*modelapp.CallError, error) {
+	if c.s.Models == nil {
+		return nil, nil
+	}
+	return c.s.Models.PendingStop(ctx, owner, branch, run)
+}
+
+// CommitRound flushes the round's chunks and appends its assistant node(s)
+// (plus optional NextRoute) in one fenced CutTx; it returns the new head.
+// When the root execution is stopping:
+//   - if FallbackIncomplete is set (salvage commit), CommitRound writes only
+//     FallbackEvents + FallbackIncomplete (skipping PreNodes and NextRoute) and
+//     returns CommitResult{Head, Fallback: true} with execdomain.ErrStopped;
+//   - otherwise (ordinary round), the round still commits and returns with
+//     execdomain.ErrStopped, so none of its calls is dispatched.
+func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (CommitResult, error) {
+	if r.NextRoute != nil && c.s.Models == nil {
+		return CommitResult{}, errors.New("loop: commit round has route state without model router")
+	}
+	var out CommitResult
 	var stop bool
 	err := c.commit(ctx, w, true, func(ctx context.Context, t *roundTx) error {
-		if r.Node.Superseded {
+		if t.stopping && r.FallbackIncomplete != nil {
+			for _, b := range r.FallbackEvents {
+				if err := t.emit(b); err != nil {
+					return err
+				}
+			}
+			if err := t.cut(ctx); err != nil {
+				return err
+			}
+			h, err := c.appendNodes(ctx, t.l, w, []wire.Node{*r.FallbackIncomplete})
+			if err != nil {
+				return err
+			}
+			if err := t.taskChanged(ctx); err != nil {
+				return err
+			}
+			res := CommitResult{Head: h, Fallback: true}
+			t.tx.OnCommit(func() {
+				out = res
+				stop = true
+			})
+			return nil
+		}
+		if len(r.HeldEvents) > 0 {
+			for _, b := range r.HeldEvents {
+				if err := t.emit(b); err != nil {
+					return err
+				}
+			}
+		} else if r.Node.Superseded {
 			b, err := json.Marshal(runevent.PreservedRound(r.Round, string(r.Node.ID)))
 			if err != nil {
 				return err
@@ -201,17 +246,31 @@ func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (kernel
 		if err := t.cut(ctx); err != nil {
 			return err
 		}
-		var err error
-		if head, err = c.appendNodes(ctx, t.l, w, []wire.Node{r.Node}); err != nil {
+		nodes := append(slices.Clone(r.PreNodes), r.Node)
+		h, err := c.appendNodes(ctx, t.l, w, nodes)
+		if err != nil {
 			return err
 		}
-		stop = t.stopping
-		return t.taskChanged(ctx)
+		if r.NextRoute != nil {
+			if err := c.s.Models.SaveRouteIn(ctx, t.tx, w.Owner, w.Branch, *r.NextRoute); err != nil {
+				return err
+			}
+		}
+		if err := t.taskChanged(ctx); err != nil {
+			return err
+		}
+		stopping := t.stopping
+		res := CommitResult{Head: h}
+		t.tx.OnCommit(func() {
+			out = res
+			stop = stopping
+		})
+		return nil
 	})
 	if err == nil && stop {
 		err = fmt.Errorf("%w: run %s", execdomain.ErrStopped, w.Ref.Run)
 	}
-	return head, err
+	return out, err
 }
 
 // FlushStream makes the stream durable up to w.StreamUpTo and writes no

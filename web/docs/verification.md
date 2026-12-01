@@ -287,7 +287,7 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 
 **`scripts/guard/hygiene.sh`：提交卫生。** 只查这次改动新增的内容：本机路径、会话路径、tailnet 主机名、密钥形状的字符串、私钥、凭据文件名、编译出来的可执行文件、超过 1 MiB 的文件；未跟踪的 `hygiene-private.txt` 放在脚本同目录时，另加官方部署的域名、主机和内网地址（这份清单本身就暴露部署，不提交）。CI 里装固定版本的 gitleaks 一起跑。豁免写在 `hygiene-allow.txt`，格式 `规则 路径正则 [行内容正则]`，每条要能说出理由；单行豁免可以在行尾写 `hygiene:allow`。`.env` 和 `.env.production` 已经在仓库里，只有两个非机密的构建开关；新增凭据文件会被拦。
 
-**包体预算。** 不是脚本，是 `vite.config.ts` 里的 `bundleBudget` 插件：构建时统计启动要下载的 JS/CSS（预缓存的启动集合）和全部 JS/CSS 的 gzip 字节，超过 `BUNDLE_BUDGET_KIB` 就让构建失败。定上限时实测启动 587 KiB、全部 1465 KiB，上限是 650 和 1610。CI 的镜像构建里跑 `bun run build`，所以超了 PR 就红。
+**包体预算。** 不是脚本，是 `vite.config.ts` 里的 `bundleBudget` 插件：构建时统计启动要下载的 JS/CSS（预缓存的启动集合）和全部 JS/CSS 的 gzip 字节，超过 `BUNDLE_BUDGET_KIB` 就让构建失败。上限是启动 660 KiB、全部 1610 KiB（初设时实测启动 587 KiB、全部 1465 KiB，后因流残尾就地合并在启动 650 KiB 基线上将启动上限微调至 660 KiB）。CI 的镜像构建里跑 `bun run build`，所以超了 PR 就红。
 
 ## 9. 状态一览
 

@@ -96,6 +96,8 @@ func (e *encoder) custom(ev runevent.Event, id int64) error {
 			return nil
 		}
 		return e.discard(id)
+	case runevent.RoundRemnantName:
+		return e.roundRemnant(ev.Value, id)
 	case runevent.InboxDeliveredName:
 		var v runevent.InboxEntry
 		if err := json.Unmarshal(ev.Value, &v); err != nil {
@@ -209,5 +211,46 @@ func (e *encoder) closeAll() error {
 			return err
 		}
 	}
+	return nil
+}
+
+func (e *encoder) roundRemnant(raw json.RawMessage, id int64) error {
+	var rr runevent.RoundRemnant
+	if err := json.Unmarshal(raw, &rr); err != nil {
+		return fmt.Errorf("%w: round remnant: %w", errUndecodable, err)
+	}
+	if e.prog != nil {
+		for _, cid := range rr.RemnantCallIDs {
+			e.prog.settle(cid)
+		}
+		for _, c := range rr.KeepCalls {
+			e.prog.open(c.Name, c.ID)
+		}
+	}
+	if !e.silent {
+		rr.KeepImages = runevent.SignRemnantImages(rr.KeepImages, e.sign)
+		rr.RemnantImages = runevent.SignRemnantImages(rr.RemnantImages, e.sign)
+	}
+
+	frames, err := runevent.ExpandRemnantLegacy(rr, RoundDiscardName, runevent.ImageContentName,
+		func(msgID string, u runevent.Usage) (runevent.Event, error) {
+			return runevent.NewCustom(runevent.MessageUsageName, messageUsage{
+				MessageID: msgID,
+				Usage:     kit.UsageOf(wire.TokenUsage(u)),
+			})
+		})
+	if err != nil {
+		return err
+	}
+	for i, f := range frames {
+		evID := int64(noID)
+		if i == len(frames)-1 {
+			evID = id
+		}
+		if err := e.out(evID, f); err != nil {
+			return err
+		}
+	}
+	e.reset()
 	return nil
 }

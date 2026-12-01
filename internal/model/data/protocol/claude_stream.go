@@ -9,6 +9,8 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/model/app"
 )
 
 // claudeStream turns Messages API events into message chunks: text into
@@ -38,6 +40,7 @@ type claudeStream struct {
 	// have thought.
 	thought bool
 	settled bool
+	refused bool
 	search  []claudeSearchResult
 }
 
@@ -47,10 +50,17 @@ type claudeBlockState struct {
 	text strings.Builder
 	sig  strings.Builder
 	data string
-	// call is a tool_use block's index among the reply's calls, -1 for
-	// other blocks; sent reports arguments already delivered.
-	call int
-	sent bool
+	id   string
+	name string
+	args strings.Builder
+	// call is a tool_use block's live stream index among the reply's calls, -1
+	// for other blocks; sent reports arguments already delivered.
+	call        int
+	sent        bool
+	closed      bool
+	corrupt     bool
+	lost        bool
+	sawEmptyObj bool
 }
 
 func newClaudeStream(emit func(*schema.Message), searching bool, reqID string) *claudeStream {
@@ -62,12 +72,17 @@ func (s *claudeStream) whole() bool { return s.settled }
 // handle applies one event. It returns end at the stream's stop and an
 // error for an event that ends the call.
 func (s *claudeStream) handle(data []byte) (end bool, err error) {
+	// Attribute invalid UTF-8 replacement after unmarshaling so Remnant-only
+	// corruption does not taint a clean Keep prefix, while inline/block tool
+	// corruption and whole-reply thinking replay loss are both caught.
 	var ev anthropic.MessageStreamEventUnion
-	data, replaced, skip, err := streamEvent("claude", data, &ev)
+	data, badUTF8, skip, err := streamEvent("claude", data, &ev)
 	if skip || err != nil {
+		if badUTF8 {
+			s.lost = true
+		}
 		return false, err
 	}
-	s.lost = s.lost || replaced
 	if s.settled {
 		// The reply is whole; only its usage, an error and the stop follow.
 		switch ev.Type {
@@ -79,12 +94,42 @@ func (s *claudeStream) handle(data []byte) (end bool, err error) {
 	}
 	switch ev.Type {
 	case "message_start":
-		return false, s.start(ev.Message)
+		return false, s.start(ev.Message, badUTF8)
 	case "content_block_start":
-		s.open(ev.Index, startBlock(ev.ContentBlock))
+		s.open(ev.Index, startBlock(ev.ContentBlock), false)
+		if badUTF8 {
+			if st := s.blocks[ev.Index]; st != nil {
+				st.lost = true
+				if st.kind == claudeKindToolUse {
+					st.corrupt = true
+				}
+			} else {
+				s.lost = true
+			}
+		}
 	case "content_block_delta":
 		s.delta(ev.Index, ev.Delta)
+		if badUTF8 {
+			if st := s.blocks[ev.Index]; st != nil {
+				st.lost = true
+				if st.kind == claudeKindToolUse || ev.Delta.Type == "input_json_delta" {
+					st.corrupt = true
+				}
+			} else {
+				s.lost = true
+			}
+		}
+	case "content_block_stop":
+		if st := s.blocks[ev.Index]; st != nil {
+			st.closed = true
+		}
+		if badUTF8 {
+			s.lost = true
+		}
 	case "message_delta":
+		if badUTF8 {
+			s.lost = true
+		}
 		return false, s.messageDelta(ev)
 	case "message_stop":
 		// A stop before the stop reason is read past: the reply's end is
@@ -96,6 +141,10 @@ func (s *claudeStream) handle(data []byte) (end bool, err error) {
 	case "":
 		if errorShape(data) {
 			return true, s.streamError(data)
+		}
+	default:
+		if badUTF8 {
+			s.lost = true
 		}
 	}
 	return false, nil
@@ -114,12 +163,23 @@ func (s *claudeStream) streamError(data []byte) error {
 // start applies message_start: its usage, the blocks it already holds
 // (each whole, at indexes from 0), and a stop reason when it is the whole
 // reply.
-func (s *claudeStream) start(m anthropic.Message) error {
+func (s *claudeStream) start(m anthropic.Message, badUTF8 bool) error {
 	if err := s.startUsage(m); err != nil {
 		return err
 	}
+	if badUTF8 {
+		s.lost = true
+	}
 	for i, b := range m.Content {
-		s.open(int64(i), messageBlock(b))
+		s.open(int64(i), messageBlock(b), true)
+		if badUTF8 {
+			if st := s.blocks[int64(i)]; st != nil {
+				st.lost = true
+				if st.kind == claudeKindToolUse {
+					st.corrupt = true
+				}
+			}
+		}
 	}
 	if m.StopReason != "" {
 		s.settle(&schema.Message{Role: schema.Assistant}, string(m.StopReason))
@@ -169,6 +229,9 @@ func (s *claudeStream) messageDelta(ev anthropic.MessageStreamEventUnion) error 
 // searches leave, once.
 func (s *claudeStream) settle(out *schema.Message, stop string) {
 	s.settled = true
+	if isFilteredFinish(stop) {
+		s.refused = true
+	}
 	if out.ResponseMeta == nil {
 		out.ResponseMeta = &schema.ResponseMeta{}
 	}
@@ -182,7 +245,28 @@ func (s *claudeStream) settle(out *schema.Message, stop string) {
 		}
 		out.Extra[claudeSearchKey] = s.search
 	}
+	if isLengthFinish(stop) && !s.refused {
+		if sp := s.buildSplit(true, stop); sp != nil {
+			if out.Extra == nil {
+				out.Extra = map[string]any{}
+			}
+			out.Extra[app.StreamSplitKey] = sp
+		}
+	}
 	s.emit(out)
+}
+
+func (s *claudeStream) onAbort() bool {
+	if s.refused {
+		return true
+	}
+	if s.settled {
+		return false
+	}
+	if sp := s.buildSplit(false, ""); sp != nil {
+		s.emit(splitOnlyFrame(sp))
+	}
+	return false
 }
 
 // claudeStartBlock is a block as it starts, from content_block_start or
@@ -219,15 +303,21 @@ func messageBlock(u anthropic.ContentBlockUnion) claudeStartBlock {
 
 // open starts the block at index. A second start at one index replaces
 // the first, as before; the reply then lost a block it showed.
-func (s *claudeStream) open(index int64, b claudeStartBlock) {
-	if _, ok := s.blocks[index]; ok {
+func (s *claudeStream) open(index int64, b claudeStartBlock, closed bool) {
+	prev, replaced := s.blocks[index]
+	if replaced {
 		s.lost = true
 	}
-	st := &claudeBlockState{kind: b.typ, call: -1}
+	st := &claudeBlockState{kind: b.typ, call: -1, closed: closed, lost: replaced}
+	if replaced && (prev.kind == claudeKindToolUse || b.typ == claudeKindToolUse) {
+		st.corrupt = true
+	}
 	s.blocks[index] = st
 	switch b.typ {
 	case claudeKindText:
-		s.lost = s.lost || b.citations
+		if b.citations {
+			s.lost, st.lost = true, true
+		}
 		s.text(st, b.text)
 	case claudeKindThinking:
 		s.thought = true
@@ -239,11 +329,17 @@ func (s *claudeStream) open(index int64, b claudeStartBlock) {
 	case claudeKindToolUse:
 		st.call = s.calls
 		s.calls++
-		s.lost = s.lost || strings.ContainsRune(b.id+b.name, 0)
+		st.id, st.name = b.id, b.name
+		if strings.ContainsRune(b.id+b.name, 0) {
+			s.lost, st.lost, st.corrupt = true, true, true
+		}
 		idx := st.call
 		s.emit(&schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{Index: &idx, ID: b.id,
 			Function: schema.FunctionCall{Name: b.name}}}})
 		if in := string(b.input); in != "null" {
+			if strings.TrimSpace(in) == "{}" {
+				st.sawEmptyObj = true
+			}
 			s.args(st, in)
 		}
 	case "server_tool_use":
@@ -292,15 +388,24 @@ func (s *claudeStream) delta(index int64, d anthropic.MessageStreamEventUnionDel
 	want := claudeDeltaKind(d.Type)
 	switch {
 	case d.Type == "citations_delta":
-		s.lost = true
+		s.lost, st.lost = true, true
+		if st.kind == claudeKindToolUse {
+			st.corrupt = true
+		}
 		return
 	case want == "":
 		// A delta the reply cannot keep changes what its blocks were.
-		s.lost = true
+		s.lost, st.lost = true, true
+		if st.kind == claudeKindToolUse {
+			st.corrupt = true
+		}
 		slog.Warn("protocol: claude delta of an unknown type is ignored", "type", d.Type)
 		return
 	case want != st.kind:
-		s.lost = true
+		s.lost, st.lost = true, true
+		if st.kind == claudeKindToolUse || d.Type == "input_json_delta" {
+			st.corrupt = true
+		}
 		slog.Warn("protocol: claude delta of another block's kind is ignored", "type", d.Type, "block", st.kind)
 		return
 	}
@@ -358,13 +463,20 @@ func (s *claudeStream) thinking(st *claudeBlockState, t string) {
 // before any other piece is dropped (an object inside the arguments is
 // kept).
 func (s *claudeStream) args(st *claudeBlockState, a string) {
-	if a == "" || a == "{}" && !st.sent {
+	if a == "" {
+		return
+	}
+	if a == "{}" && !st.sent {
+		st.sawEmptyObj = true
 		return
 	}
 	// History stores arguments with NUL replaced, which would change what
 	// a later thinking block was signed after.
-	s.lost = s.lost || strings.ContainsRune(a, 0)
+	if strings.ContainsRune(a, 0) {
+		s.lost, st.lost, st.corrupt = true, true, true
+	}
 	st.sent = true
+	st.args.WriteString(a)
 	idx := st.call
 	s.emit(&schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{Index: &idx,
 		Function: schema.FunctionCall{Arguments: a}}}})

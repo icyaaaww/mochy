@@ -46,6 +46,7 @@ const (
 	geminiSignature      = "gemini_thought_signature"
 	geminiPartSignatures = "gemini_part_signatures"
 	geminiCallSignatures = "gemini_call_signatures"
+	geminiCallSigList    = "gemini_call_sig_list"
 )
 
 // untimedStreamKey must equal msg.UntimedStreamKey, which the loop reads;
@@ -226,7 +227,7 @@ func (m *geminiModel) Stream(ctx context.Context, in []*schema.Message, opts ...
 	searching := m.cfg.Search != nil
 	return openStream(ctx, raw, cbIn.Config, "gemini", func(emit func(*schema.Message)) eventRow {
 		s := &geminiStream{emit: emit, searching: searching}
-		return eventRow{handle: s.handle, eof: s.eof}
+		return eventRow{handle: s.handle, eof: s.eof, onAbort: s.onAbort}
 	})
 }
 

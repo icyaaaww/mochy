@@ -6,6 +6,7 @@ import (
 
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
@@ -40,11 +41,25 @@ type Claimed struct {
 }
 
 // RoundWrite is one RoundCommitted: the facts and the assistant node
-// trimmed to them.
+// trimmed to them. Salvage commits also carry optional PreNodes (Remnant),
+// atomic HeldEvents, a FallbackIncomplete node + FallbackEvents for concurrent
+// stops under the root lock, and a NextRoute written in the same Tx.
 type RoundWrite struct {
-	Round int
-	Facts domain.RoundFacts
-	Node  wire.Node
+	Round              int
+	Facts              domain.RoundFacts
+	Node               wire.Node
+	PreNodes           []wire.Node
+	HeldEvents         [][]byte
+	FallbackIncomplete *wire.Node
+	FallbackEvents     [][]byte
+	NextRoute          *modeldomain.RouteState
+}
+
+// CommitResult is returned by CommitRound. Fallback is true when a concurrent
+// stop caused CommitRound to persist FallbackIncomplete instead of Node.
+type CommitResult struct {
+	Head     kernel.Seq
+	Fallback bool
 }
 
 // ExecStart is an ordinary call whose execution the attempt takes.

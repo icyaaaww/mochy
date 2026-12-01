@@ -80,8 +80,10 @@ func (r *rounds) apply(c domain.Chunk) {
 	case domain.ChunkData:
 		var ev struct {
 			Type runevent.EventType `json:"type"`
+			Name string             `json:"name"`
 		}
-		if json.Unmarshal(c.Payload, &ev) == nil && (ev.Type == runevent.TextMessageEnd || ev.Type == runevent.ToolCallEnd) {
+		if json.Unmarshal(c.Payload, &ev) == nil && (ev.Type == runevent.TextMessageEnd || ev.Type == runevent.ToolCallEnd ||
+			ev.Type == runevent.Custom && ev.Name == runevent.RoundRemnantName) {
 			r.n = max(r.n, c.Round)
 		}
 	}

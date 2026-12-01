@@ -99,9 +99,9 @@ func TestDeepTreeConcurrentEnds(t *testing.T) {
 
 func mustRound(t *testing.T, d fx, w loop.Write, id string) kernel.Seq {
 	t.Helper()
-	head, err := writes(d).CommitRound(t.Context(), w, assistant(w, id))
+	res, err := writes(d).CommitRound(t.Context(), w, assistant(w, id))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return head
+	return res.Head
 }

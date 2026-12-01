@@ -36,6 +36,12 @@ func (c *call) restoreInner(saved *domain.RouteState) error {
 	}
 	now := c.r.opts.clock.Now()
 	in.Enter(now)
+	if c.spec.AllowSalvage && c.spec.Run != "" && saved != nil && saved.Run == c.spec.Run && !saved.Switch && pub.Matches(saved.Channel) &&
+		saved.Inner != nil && saved.Inner.Model == pub.Group.Model &&
+		in.Candidates[in.At].Matches(saved.Inner.Channel) && saved.Inner.Calls > 0 {
+		in.Calls = saved.Inner.Calls
+		c.hadPersistedCalls = true
+	}
 	c.logicalID = ""
 	c.innerStarted = now
 	c.slowNotified = false

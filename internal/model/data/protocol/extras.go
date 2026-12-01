@@ -26,6 +26,8 @@ const openRouterDetails = "openrouter_reasoning_details"
 // output items, for its replay (responsesItemsKey); and a Claude reply's
 // blocks, when its thinking needs them to go back (claudeBlocksKey).
 func RegisterExtras(r *wire.Registry) error {
+	geminiCallListCodec := wire.RuntimeOnly(wire.JSONCodec[[][]byte]())
+	geminiCallListCodec.SyncCallIDs = syncGeminiCallSignatures
 	for _, e := range []struct {
 		key   string
 		codec wire.Codec
@@ -35,6 +37,7 @@ func RegisterExtras(r *wire.Registry) error {
 		{geminiSignature, wire.JSONCodec[[]byte]()},
 		{geminiPartSignatures, wire.JSONCodec[[][]byte]()},
 		{geminiCallSignatures, wire.JSONCodec[map[string][]byte]()},
+		{geminiCallSigList, geminiCallListCodec},
 		{openRouterDetails, wire.JSONCodec[json.RawMessage]()},
 		{endpointKey, wire.RuntimeOnly(wire.JSONCodec[string]())},
 		{responsesItemsKey, wire.RuntimeOnly(wire.JSONCodec[responsesItems]())},

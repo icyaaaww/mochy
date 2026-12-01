@@ -84,7 +84,7 @@ describe('run admission retries', () => {
     })
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(fetch.mock.calls[0]?.[0]).toBe(
-      'http://test-api/api/branches/branch-1/events?profile=3&run=run-1'
+      'http://test-api/api/branches/branch-1/events?profile=3&remnant=1&run=run-1'
     )
     expect(onRetry).toHaveBeenCalledTimes(2)
   })

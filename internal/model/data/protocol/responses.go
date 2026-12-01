@@ -115,6 +115,7 @@ func (m *responsesModel) Stream(ctx context.Context, in []*schema.Message, opts 
 	}
 	searching := m.cfg.Search != nil
 	return openStream(ctx, raw, cbIn.Config, "responses", func(emit func(*schema.Message)) eventRow {
-		return eventRow{handle: newResponsesStream(emit, searching).handle}
+		rs := newResponsesStream(emit, searching)
+		return eventRow{handle: rs.handle, onAbort: rs.onAbort}
 	})
 }

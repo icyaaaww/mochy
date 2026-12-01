@@ -9,6 +9,7 @@ import (
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
@@ -32,6 +33,7 @@ type Stores struct {
 	// Questions asks a result's question in the round commit.
 	Questions *inboxapp.Questions
 	Work      *workapp.Queue
+	Models    *modelapp.Router
 	// Claim claims, in the moving Tx, the item of a call that went to the
 	// background running in this process's memory.
 	Claim workapp.ClaimLocal

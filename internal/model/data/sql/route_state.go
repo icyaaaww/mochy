@@ -32,6 +32,8 @@ type routeRow struct {
 	Switch   bool               `json:"switch,omitempty"`
 	Target   string             `json:"target,omitempty"`
 	ServedAt int64              `json:"served_at,omitempty"`
+	Calls    int                `json:"calls,omitempty"`
+	Stopped  *domain.RouteStop  `json:"stopped,omitempty"`
 }
 
 func encodeRoute(s domain.RouteState) (string, error) {
@@ -41,7 +43,7 @@ func encodeRoute(s domain.RouteState) (string, error) {
 	}
 	r := routeRow{Inner: s.Inner, Model: string(s.Model), Run: string(s.Run), Admit: s.Admit, Channel: string(s.Channel.ID),
 		Upstream: s.Channel.Upstream, Key: s.Channel.Key, Name: s.Channel.Name, Failed: s.Failed, Chosen: s.Chosen,
-		Switch: s.Switch, Target: s.Target, ServedAt: servedAt}
+		Switch: s.Switch, Target: s.Target, ServedAt: servedAt, Calls: s.Calls, Stopped: s.Stopped}
 	b, err := json.Marshal(r)
 	return string(b), err
 }
@@ -57,7 +59,8 @@ func decodeRoute(raw string) (*domain.RouteState, error) {
 	}
 	s := &domain.RouteState{Inner: r.Inner, Model: domain.ModelID(r.Model), Run: kernel.RunID(r.Run), Admit: r.Admit,
 		Channel: domain.ChannelRef{ID: domain.ChannelID(r.Channel), Upstream: r.Upstream, Key: r.Key, Name: r.Name},
-		Failed:  r.Failed, Chosen: r.Chosen, Switch: r.Switch, Target: r.Target, ServedAt: servedAt}
+		Failed:  r.Failed, Chosen: r.Chosen, Switch: r.Switch, Target: r.Target, ServedAt: servedAt,
+		Calls: r.Calls, Stopped: r.Stopped}
 	return s, nil
 }
 
@@ -92,19 +95,24 @@ func (r *Routes) Route(ctx context.Context, owner kernel.OwnerID, branch kernel.
 // lease is given.
 func (r *Routes) SaveRoute(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, s domain.RouteState,
 	lease *kernel.LeaseRef) error {
-	raw, err := encodeRoute(s)
-	if err != nil {
-		return err
-	}
 	var opts []store.TxOption
 	if lease != nil {
 		opts = append(opts, store.Fenced(*lease))
 	}
 	return write(ctx, r.db, func(tx store.Tx) error {
-		_, err := query.Of(tx).Exec(`INSERT INTO model_routes (owner, branch_id, state) VALUES (?, ?, ?)
-			ON CONFLICT (owner, branch_id) DO UPDATE SET state = excluded.state`, string(owner), string(branch), raw)
-		return err
+		return r.SaveRouteIn(ctx, tx, owner, branch, s)
 	}, opts...)
+}
+
+// SaveRouteIn upserts the branch's chain directly within the caller's Tx.
+func (r *Routes) SaveRouteIn(_ context.Context, tx store.Tx, owner kernel.OwnerID, branch kernel.BranchID, s domain.RouteState) error {
+	raw, err := encodeRoute(s)
+	if err != nil {
+		return err
+	}
+	_, err = query.Of(tx).Exec(`INSERT INTO model_routes (owner, branch_id, state) VALUES (?, ?, ?)
+		ON CONFLICT (owner, branch_id) DO UPDATE SET state = excluded.state`, string(owner), string(branch), raw)
+	return err
 }
 
 // MarkFailed upserts the channel's row; an existing failed_at moves only

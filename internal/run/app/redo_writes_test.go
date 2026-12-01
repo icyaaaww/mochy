@@ -63,7 +63,8 @@ func redoCases() map[string]redoCase {
 		"round": func(t *testing.T, r *rig, ctx context.Context) {
 			w := write(t, r.fx, "1")
 			open(t, r.fx, w)
-			got, err := writes(r.fx).CommitRound(ctx, w, assistant(w, "answer"))
+			res, err := writes(r.fx).CommitRound(ctx, w, assistant(w, "answer"))
+			got := res.Head
 			if err != nil || got != w.Expected+1 {
 				t.Fatalf("round head %d, %v", got, err)
 			}

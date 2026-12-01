@@ -180,9 +180,11 @@ func TestSubagentOtherParentBranchStillReportsToOriginal(t *testing.T) {
 		in := claim(t, r.fx, sibling.Run, time.Minute)
 		w := runWrite(t, r.fx, sibling.Run, in.Lease)
 		open(t, r.fx, w)
-		if w.Expected, err = writes(r.fx).CommitRound(ctx, w, assistant(w, "sibling-answer")); err != nil {
+		res, err := writes(r.fx).CommitRound(ctx, w, assistant(w, "sibling-answer"))
+		if err != nil {
 			t.Fatal(err)
 		}
+		w.Expected = res.Head
 		follow := runapp.DelegationIntent{Task: "more", Session: child.Branch}
 		if err := runapp.NewDelegations(r.Runs, r.Stores.Conversation).Check(ctx, owner, sibling.Run, follow); err != nil {
 			t.Fatal(err)
@@ -229,10 +231,11 @@ func TestSubagentNestedWakeReportsThroughDirectParent(t *testing.T) {
 		in := claim(t, r.fx, wake.ID, time.Minute)
 		w := runWrite(t, r.fx, wake.ID, in.Lease)
 		open(t, r.fx, w)
-		var err error
-		if w.Expected, err = writes(r.fx).CommitRound(ctx, w, assistant(w, "child-progress")); err != nil {
+		res, err := writes(r.fx).CommitRound(ctx, w, assistant(w, "child-progress"))
+		if err != nil {
 			t.Fatal(err)
 		}
+		w.Expected = res.Head
 		grandchild := spawn(t, r, w, runapp.DelegationIntent{Task: "nested work", Title: "Grandchild", Background: true})
 		if err := r.Stores.EndRun(ctx, endPlan(t, r.fx, wake.ID, in.Lease, rundomain.Completed())); err != nil {
 			t.Fatal(err)

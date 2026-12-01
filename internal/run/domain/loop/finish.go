@@ -31,7 +31,7 @@ func ClassifyFinish(reason string) FinishClass {
 		return FinishTruncated
 	case "model_context_window_exceeded":
 		return FinishWindow
-	case "content_filter", "safety", "recitation", "refusal":
+	case "content_filter", "safety", "recitation", "refusal", "blocklist", "prohibited_content", "spii":
 		return FinishStoppedEarly
 	}
 	return FinishComplete

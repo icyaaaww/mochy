@@ -45,28 +45,35 @@ type call struct {
 
 	mu sync.Mutex
 	domain.RouteCursor
-	lastErr           error
-	lastPath          domain.FallbackReason // the current candidate's last non-skipped path failure reason
-	lastInfra         bool                  // the retry backoff currently under way follows a deployment storage failure
-	logicalID         string
-	sequence          int
-	inner             *domain.RouteCursor
-	innerStarted      time.Time
-	innerPending      bool
-	innerDecision     domain.Decision
-	fresh             bool
-	pending           bool
-	verdict           domain.Decision
-	dest              int
-	destUser          bool // dest is the provider a switch named
-	claimed           bool // the branch's row holds this run's chain
-	higherHopSkipped  bool // a bound machine hop ahead of Candidates[0] was skipped
-	servedAt          time.Time
-	savedServedAt     time.Time
-	slowNotified      bool // slow-TTFT notice already emitted for the current aggregate pass
-	machineRetry      bool // a computer path failed and the next retry announces its reconnect phases
-	machineRecovering bool
-	tools             []*schema.ToolInfo
+	lastErr             error
+	lastPath            domain.FallbackReason // the current candidate's last non-skipped path failure reason
+	lastInfra           bool                  // the retry backoff currently under way follows a deployment storage failure
+	logicalID           string
+	sequence            int
+	inner               *domain.RouteCursor
+	innerStarted        time.Time
+	innerPending        bool
+	innerDecision       domain.Decision
+	fresh               bool
+	pending             bool
+	verdict             domain.Decision
+	dest                int
+	destUser            bool // dest is the provider a switch named
+	claimed             bool // the branch's row holds this run's chain
+	higherHopSkipped    bool // a bound machine hop ahead of Candidates[0] was skipped
+	servedAt            time.Time
+	savedServedAt       time.Time
+	slowNotified        bool // slow-TTFT notice already emitted for the current aggregate pass
+	machineRetry        bool // a computer path failed and the next retry announces its reconnect phases
+	machineRecovering   bool
+	tools               []*schema.ToolInfo
+	salvage             *Salvage
+	hadPersistedCalls   bool
+	pendingRouteClear   *domain.RouteState
+	preservedCalls      int
+	preservedCallsChan  domain.ChannelRef
+	preservedInnerCalls int
+	preservedInnerChan  domain.ChannelRef
 
 	media mediaState // has its own lock: media I/O runs outside mu
 }
@@ -83,6 +90,9 @@ func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
 	err = searchRouteErr(spec, in, err)
 	if err != nil && !errors.Is(err, domain.ErrNoCandidate) && !errors.Is(err, domain.ErrNoReadyCandidate) {
 		return Bound{}, err
+	}
+	if spec.Run != "" && in.Route != nil && in.Route.Run == spec.Run && in.Route.Stopped != nil {
+		return Bound{}, routeStopToCallError(in.Route.Stopped)
 	}
 	c := &call{r: r, spec: spec, model: model, skip: newSkip(), fresh: true, higherHopSkipped: higherHopSkipped(route.Hops),
 		RouteCursor: domain.RouteCursor{Candidates: route.Candidates, Manual: in.Manual, Failures: in.Failures, Policy: r.opts.policy}}
@@ -102,6 +112,23 @@ func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
 		}
 	}
 	c.enter(c.r.opts.clock.Now())
+	if spec.Run != "" && in.Route != nil && in.Route.Run == spec.Run && !in.Route.Switch {
+		if spec.AllowSalvage {
+			if sameChannel(in.Route.Channel, c.Candidates[c.At]) && in.Route.Calls > 0 {
+				c.Calls = in.Route.Calls
+				c.hadPersistedCalls = true
+			}
+		} else {
+			if in.Route.Calls > 0 {
+				c.preservedCalls = in.Route.Calls
+				c.preservedCallsChan = in.Route.Channel
+			}
+			if in.Route.Inner != nil && in.Route.Inner.Calls > 0 {
+				c.preservedInnerCalls = in.Route.Inner.Calls
+				c.preservedInnerChan = in.Route.Inner.Channel
+			}
+		}
+	}
 	if err := c.restoreInner(in.Route); err != nil {
 		return Bound{}, err
 	}
@@ -110,6 +137,7 @@ func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
 			Attempt: c.At, Err: &domain.ChannelGoneError{Channel: *st.Gone}})
 	}
 	return Bound{Model: &candidateModel{c: c}, Release: r.live.add(spec, c),
+		TakeSalvage: c.takeSalvage, TakeRouteClear: c.takeRouteClear,
 		Failover: &adk.ModelFailoverConfig[*schema.Message]{MaxRetries: failoverAttempts,
 			ShouldFailover: c.shouldFailover, GetFailoverModel: c.failoverModel}}, nil
 }
@@ -295,12 +323,50 @@ func (c *call) destLocked(skipped bool, gone map[string]bool) (int, bool) {
 	return domain.NextFrom(c.Candidates, c.At, spent), false
 }
 
-// failed judges a failed attempt on cand once (domain.Decide) and keeps
-// the decision for ShouldFailover and GetFailoverModel, which never judge
-// it apart. err is the attempt's error; it returns the one the call ends
-// with when it ends: a skip ends with the channel's own last failure, and
-// a stop carries how the run stopped.
+func (c *call) clearSalvage() {
+	c.mu.Lock()
+	c.salvage = nil
+	c.pendingRouteClear = nil
+	c.mu.Unlock()
+}
+
+func (c *call) takeSalvage() *Salvage {
+	c.mu.Lock()
+	s := c.salvage
+	c.salvage = nil
+	c.mu.Unlock()
+	return s
+}
+
+func (c *call) consumeRouteClearLocked() *domain.RouteState {
+	s := c.pendingRouteClear
+	c.pendingRouteClear = nil
+	if s != nil {
+		c.hadPersistedCalls = false
+		if sameChannel(s.Channel, c.Candidates[c.At]) {
+			c.savedServedAt = s.ServedAt
+		}
+	}
+	return s
+}
+
+func (c *call) takeRouteClear() *domain.RouteState {
+	c.mu.Lock()
+	s := c.consumeRouteClearLocked()
+	c.mu.Unlock()
+	return s
+}
+
 func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failure, err error) error {
+	return c.failedSplit(ctx, cand, f, err, nil)
+}
+
+// failedSplit judges a failed attempt on cand once (domain.Decide) and keeps
+// the decision for ShouldFailover and GetFailoverModel, which never judge
+// it apart. When AllowSalvage is set and split holds at least one complete
+// tool call under a Retry/Switch/Stop verdict, the decision is recorded on
+// c.salvage so CommitRound persists both Keep and NextRoute atomically.
+func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.Failure, err error, split *StreamSplit) error {
 	now := c.r.opts.clock.Now()
 	c.mu.Lock()
 	var transportErr *egress.Error
@@ -311,6 +377,8 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 	f.Skipped = f.Skipped || c.skip.take(public.Key)
 	logErr := err
 	var failedSource, failedUpstream string
+	canSalvage := c.spec.AllowSalvage && split != nil && split.Keep != nil && len(split.Keep.ToolCalls) > 0 &&
+		!f.Skipped && ctx.Err() == nil && f.Class != domain.FailContentFiltered && f.Class != domain.FailCanceled
 	var skippedLeaf *domain.Candidate
 	if c.inner != nil {
 		switch {
@@ -322,6 +390,17 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 				defer c.markFailed(ctx, cand, now)
 			}
 			if d.Verdict != domain.Stop {
+				if canSalvage && (d.Verdict == domain.Retry || d.Verdict == domain.Switch) {
+					c.innerPending = false
+					c.innerDecision = domain.Decision{}
+					if d.Verdict == domain.Retry {
+						s := c.salvageRouteStateLocked()
+						state = &s
+					}
+					c.salvage = &Salvage{Split: split, NextRoute: state}
+					c.mu.Unlock()
+					return publicFailure(err, f.Class)
+				}
 				c.mu.Unlock()
 				if state != nil {
 					c.saveRoute(ctx, *state)
@@ -402,18 +481,35 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 		maps.Copy(c.Spent, path)
 	}
 	var save *domain.RouteState
-	if d.Verdict == domain.Stop {
+	if canSalvage && (d.Verdict == domain.Retry || d.Verdict == domain.Switch || d.Verdict == domain.Stop) {
+		c.verdict = domain.Decision{}
+		switch d.Verdict {
+		case domain.Retry:
+			s := c.salvageRouteStateLocked()
+			c.salvage = &Salvage{Split: split, NextRoute: &s}
+		case domain.Switch:
+			fb := c.advanceLocked(d)
+			s := c.stateLocked()
+			c.salvage = &Salvage{Split: split, NextRoute: &s, Fallback: &fb}
+		case domain.Stop:
+			stopCE := withCallStop(err, f, d.Stop, cand, now)
+			s := c.stopRouteStateLocked(d, cand, callErrorToRouteStop(stopCE))
+			c.salvage = &Salvage{Split: split, NextRoute: &s, StopErr: stopCE}
+			err = stopCE
+		}
+	} else if d.Verdict == domain.Stop {
 		// A run that stops on failure must not stay sticky to the failed
 		// channel on the next automatic run. With no channel left the channel
 		// joins the spent, and continuing starts over from the top; stopped
 		// by hand with channels left it does not, and continuing stays on it.
-		c.servedAt = time.Time{}
-		c.savedServedAt = time.Time{}
-		s := c.stateLocked()
-		if d.Stop == domain.StopChannelFailed {
-			s.Failed = slices.DeleteFunc(s.Failed, func(k string) bool { return k == cand.HealthKey() })
-		}
+		s := c.stopRouteStateLocked(d, cand, nil)
 		save = &s
+		var ce *CallError
+		if errors.As(err, &ce) {
+			cp := *ce
+			cp.Stop = &CallStop{Kind: d.Stop, Channel: cand.Ref(), At: now}
+			err = &cp
+		}
 	}
 	c.mu.Unlock()
 	if giveUp && d.Blame {
@@ -425,19 +521,27 @@ func (c *call) failed(ctx context.Context, cand domain.Candidate, f domain.Failu
 	if save != nil {
 		c.saveRoute(ctx, *save)
 	}
-	var ce *CallError
-	if d.Verdict == domain.Stop && errors.As(err, &ce) {
-		cp := *ce
-		cp.Stop = &CallStop{Kind: d.Stop, Channel: cand.Ref(), At: now}
-		err = &cp
-	}
 	return err
+}
+
+func withCallStop(err error, f domain.Failure, kind domain.StopKind, cand domain.Candidate, at time.Time) *CallError {
+	stop := &CallStop{Kind: kind, Channel: cand.Ref(), At: at}
+	var ce *CallError
+	if errors.As(err, &ce) {
+		cp := *ce
+		cp.Stop = stop
+		return &cp
+	}
+	return &CallError{Class: f.Class, Kind: pathKind(f), Err: err, Stop: stop}
 }
 
 // shouldFailover follows the failed attempt's decision.
 func (c *call) shouldFailover(ctx context.Context, _ *schema.Message, _ error) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.salvage != nil {
+		return false
+	}
 	v := c.verdict.Verdict
 	if c.innerPending {
 		v = c.innerDecision.Verdict
@@ -496,13 +600,19 @@ func (c *call) advanceLocked(d domain.Decision) Fallback {
 	return fb
 }
 
-// served ends the chain's failures with a call cand served: the spent set
-// clears and a suspect channel is forgotten. The branch records the chain
-// when it changed, to claim it for this run, or to keep a non-primary
-// channel's cache-stickiness timestamp fresh (and clear a stale one upon
-// returning to a healthy primary channel).
-func (c *call) served(ctx context.Context, cand domain.Candidate, attemptStart time.Time) {
+// servedOrSkipped atomically decides under c.mu whether a pending user skip
+// intercepts a salvageable length reply or whether cand served the attempt.
+// Checking skip.take(public.Key) and clearing skip under one lock closes the
+// window where SwitchNow arriving between a skip check and served() could be
+// swallowed by skip.take("").
+func (c *call) servedOrSkipped(ctx context.Context, cand, public domain.Candidate, attemptStart time.Time,
+	split *StreamSplit, keepUsage *schema.TokenUsage, ended bool) bool {
 	c.mu.Lock()
+	hasSalvageSplit := c.spec.AllowSalvage && split != nil && split.Keep != nil && len(split.Keep.ToolCalls) > 0
+	if hasSalvageSplit && (ended || c.skip.take(public.Key)) {
+		c.mu.Unlock()
+		return true
+	}
 	var innerMark time.Time
 	leaf := cand
 	if in := c.inner; in != nil {
@@ -530,8 +640,20 @@ func (c *call) served(ctx context.Context, cand domain.Candidate, attemptStart t
 		(nonPrimary && (c.savedServedAt.IsZero() || !attemptStart.Equal(c.savedServedAt))) ||
 		(!nonPrimary && !c.savedServedAt.IsZero())
 	var s domain.RouteState
-	if write {
+	if c.hadPersistedCalls && c.spec.AllowSalvage {
+		// Defer clearing persisted Calls to CommitRound so model_routes only
+		// resets atomically when the successful or length-salvaged round lands.
 		s = c.stateLocked()
+		c.pendingRouteClear = &s
+		write = false
+	} else if write {
+		s = c.stateLocked()
+	}
+	if hasSalvageSplit {
+		if keepUsage != nil {
+			split = attachKeepUsage(split, *keepUsage)
+		}
+		c.salvage = &Salvage{Split: split, NextRoute: c.consumeRouteClearLocked()}
 	}
 	c.mu.Unlock()
 	if !innerMark.IsZero() {
@@ -550,6 +672,7 @@ func (c *call) served(ctx context.Context, cand domain.Candidate, attemptStart t
 	if !mark.IsZero() {
 		c.markServed(ctx, cand, mark)
 	}
+	return false
 }
 
 func hasOutput(m *schema.Message) bool {

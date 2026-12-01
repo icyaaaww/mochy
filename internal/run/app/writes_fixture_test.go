@@ -142,11 +142,11 @@ func round(t *testing.T, d fx, w *loopapp.Write) {
 	for i := range 2 {
 		rw.Node.Parts = append(rw.Node.Parts, wire.ToolCall{CallID: loopdomain.CallID(call(*w, i).Key), Name: "shell", Args: "{}"})
 	}
-	h, err := writes(d).CommitRound(ctx, *w, rw)
+	res, err := writes(d).CommitRound(ctx, *w, rw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Expected = h
+	w.Expected = res.Head
 }
 
 func execution(t *testing.T, d fx, exec kernel.ExecID) *execdomain.Execution {
@@ -265,9 +265,11 @@ func answered(t *testing.T, d fx, id string) loopapp.Write {
 		t.Fatal(err)
 	}
 	w.Expected = got.Head
-	if w.Expected, err = c.CommitRound(ctx, w, assistant(w, "a"+id)); err != nil {
+	res, err := c.CommitRound(ctx, w, assistant(w, "a"+id))
+	if err != nil {
 		t.Fatal(err)
 	}
+	w.Expected = res.Head
 	return w
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 var (
@@ -95,6 +96,7 @@ type RouteRepo interface {
 	Route(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID) (*domain.RouteState, bool, error)
 	SaveRoute(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, s domain.RouteState,
 		lease *kernel.LeaseRef) error
+	SaveRouteIn(ctx context.Context, tx store.Tx, owner kernel.OwnerID, branch kernel.BranchID, s domain.RouteState) error
 	MarkFailed(ctx context.Context, owner kernel.OwnerID, key string, at time.Time) error
 	MarkServed(ctx context.Context, owner kernel.OwnerID, key string, at time.Time) error
 	PublishSwitch(ctx context.Context, s SwitchHint) error

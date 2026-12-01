@@ -38,6 +38,21 @@ type InnerRoute struct {
 	Model   string `json:"model"`
 	Channel ChannelRef
 	Failed  []string
+	Calls   int `json:"calls,omitempty"`
+}
+
+// RouteStop records how a run stopped on its channels so that after salvaged
+// tools finish (including across a park or crash takeover), the run still ends
+// with the original channel stop and error copy.
+type RouteStop struct {
+	Kind        StopKind     `json:"kind"`
+	Channel     ChannelRef   `json:"channel"`
+	At          time.Time    `json:"at"`
+	Class       FailureClass `json:"class,omitempty"`
+	FailureKind string       `json:"failure_kind,omitempty"`
+	Status      int          `json:"status,omitempty"`
+	MidStream   bool         `json:"mid_stream,omitempty"`
+	Message     string       `json:"message,omitempty"`
 }
 
 type RouteState struct {
@@ -61,6 +76,12 @@ type RouteState struct {
 	// successful call on this branch; zero when the primary channel served
 	// or the last run failed without serving.
 	ServedAt time.Time
+	// Calls is the consecutive salvage failure count on the current channel
+	// within Run, persisted only on salvage Retry and cleared on success.
+	Calls int
+	// Stopped records a pending channel stop (StopAllChannels / StopChannelFailed)
+	// deferred until salvaged tools from the stopped round finish executing.
+	Stopped *RouteStop
 }
 
 // Switched is where a continue with a switch away from s starts, admitted

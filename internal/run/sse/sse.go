@@ -168,6 +168,7 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	remnant := q.Get("remnant") == "1"
 	fromRound := q.Get("from") == "round"
 	var cur kernel.Cursor
 	var hasCursor bool
@@ -243,7 +244,7 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stopKeepalive := out.keepalive(ctx)
-	runErr := h.streamRun(ctx, out, p, rv.Exec, meta, plan, follow)
+	runErr := h.streamRun(ctx, out, p, rv.Exec, meta, plan, remnant, follow)
 	stopKeepalive()
 	if lost(r.Context(), runErr) {
 		panic(http.ErrAbortHandler)

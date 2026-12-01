@@ -324,13 +324,21 @@ func geminiAssistant(msg *schema.Message) (*genai.Content, error) {
 		}
 		c.Parts = append(c.Parts, text)
 	}
+	sigList, hasList := msg.Extra[geminiCallSigList].([][]byte)
 	callSigs, _ := msg.Extra[geminiCallSignatures].(map[string][]byte)
 	for i, tc := range msg.ToolCalls {
 		args, err := geminiArgs(tc.Function.Arguments)
 		if err != nil {
 			return nil, fmt.Errorf("call %s arguments: %w", tc.Function.Name, err)
 		}
-		sig := nonEmpty(callSigs[tc.ID])
+		var sig []byte
+		if hasList {
+			if i < len(sigList) {
+				sig = nonEmpty(sigList[i])
+			}
+		} else {
+			sig = nonEmpty(callSigs[tc.ID])
+		}
 		if i == 0 && sig == nil {
 			sig = []byte(geminiSkipSignature)
 		}

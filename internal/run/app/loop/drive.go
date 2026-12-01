@@ -28,6 +28,15 @@ func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) 
 	if err := a.load(ctx); err != nil {
 		return DriveResult{}, err
 	}
+	if a.view.Committed > 0 {
+		stopErr, err := d.w.PendingStop(ctx, a.spec.Owner, a.spec.Branch, a.spec.Run)
+		if err != nil {
+			return DriveResult{}, fmt.Errorf("pending route stop: %w", err)
+		}
+		if stopErr != nil {
+			a.deferredFail = stopErr
+		}
+	}
 	w := a.write()
 	w.Ref = domain.AttemptRef{Run: in.Spec.Run, Lease: in.Spec.Lease}
 	ref, err := d.w.OpenStream(ctx, w, a.view.Committed+1, Resume{After: a.lastRound, By: a.origin()})

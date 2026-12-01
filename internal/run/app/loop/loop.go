@@ -9,6 +9,8 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 )
 
@@ -16,10 +18,12 @@ import (
 // the hooks keep the barrier, the parking and every commit.
 type loop struct {
 	*adk.BaseChatModelAgentMiddleware
-	a         *attempt
-	initial   *domain.CompiledPlan
-	toolsHash [32]byte
-	declared  map[string]bool
+	a              *attempt
+	initial        *domain.CompiledPlan
+	toolsHash      [32]byte
+	declared       map[string]bool
+	takeSalvage    func() *modelapp.Salvage
+	takeRouteClear func() *modeldomain.RouteState
 }
 
 // BeforeModelRewriteState consumes the already-compiled initial plan on the
@@ -66,7 +70,10 @@ func (l *loop) BeforeModelRewriteState(ctx context.Context, st *adk.ChatModelAge
 // cut short ends the agent with errFinished, its calls undispatched.
 func (l *loop) AfterModelRewriteState(ctx context.Context, st *adk.ChatModelAgentState, _ *adk.ModelContext) (context.Context, *adk.ChatModelAgentState, error) {
 	a := l.a
-	out, err := a.commitRound(ctx, st.Messages[len(st.Messages)-1])
+	out, fb, err := a.commitRound(ctx, st.Messages[len(st.Messages)-1], l.takeSalvage, l.takeRouteClear)
+	if fb != nil {
+		a.Switched(*fb)
+	}
 	if err != nil {
 		return ctx, st, err
 	}

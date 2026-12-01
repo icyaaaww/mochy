@@ -44,6 +44,10 @@ type Codec struct {
 	Encode  func(v any) (json.RawMessage, error)
 	Decode  func(b json.RawMessage) (any, error)
 	Runtime bool
+	// SyncCallIDs, when set, runs before encoding an assistant message's Extras
+	// with the message's final committed tool call IDs so companion maps stay
+	// aligned after call ID normalization.
+	SyncCallIDs func(v any, callIDs []string, values map[string]any)
 }
 
 // RuntimeOnly returns c marked runtime-only.
@@ -128,6 +132,31 @@ func (r *Registry) codec(key string) (Codec, bool) {
 
 // Encode stores the registered keys of values; the others are dropped.
 func (r *Registry) Encode(origin string, values map[string]any) (Extras, error) {
+	return r.EncodeWithCalls(origin, values, nil)
+}
+
+// EncodeWithCalls is Encode that first invokes any registered SyncCallIDs
+// hooks with callIDs on a shallow copy of values.
+func (r *Registry) EncodeWithCalls(origin string, values map[string]any, callIDs []string) (Extras, error) {
+	if len(callIDs) > 0 && len(values) > 0 {
+		var synced map[string]any
+		for k, v := range values {
+			c, ok := r.codec(k)
+			if !ok || c.SyncCallIDs == nil {
+				continue
+			}
+			if synced == nil {
+				synced = make(map[string]any, len(values)+1)
+				for ek, ev := range values {
+					synced[ek] = ev
+				}
+			}
+			c.SyncCallIDs(v, callIDs, synced)
+		}
+		if synced != nil {
+			values = synced
+		}
+	}
 	x := Extras{Origin: origin}
 	for k, v := range values {
 		c, ok := r.codec(k)

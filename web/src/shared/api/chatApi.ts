@@ -420,7 +420,7 @@ export const streamChatMessage = async (
       return
     }
 
-    const query = new URLSearchParams({ profile: PROFILE })
+    const query = new URLSearchParams({ profile: PROFILE, remnant: '1' })
     if (accepted?.run) query.set('run', accepted.run)
     const eventsUrl = getRuntimeApiUrl(
       `/api/branches/${encodeURIComponent(branch)}/events?${query}`
@@ -489,7 +489,7 @@ export const streamSessionEvents = async (
 ): Promise<void> => {
   const isRound = cursor === 'round'
   const lastEventId = !isRound && cursor ? cursor : undefined
-  const query = new URLSearchParams({ profile: PROFILE })
+  const query = new URLSearchParams({ profile: PROFILE, remnant: '1' })
   if (isRound) query.set('from', 'round')
   const path = `/api/branches/${encodeURIComponent(branchId)}/events?${query}`
   const headers: Record<string, string> = {}

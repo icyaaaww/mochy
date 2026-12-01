@@ -90,7 +90,8 @@ func (f *cfix) node(role wire.Role) wire.Node {
 
 func (f *cfix) round() (kernel.Seq, error) {
 	n := f.node(wire.RoleAssistant)
-	return f.s.CommitRound(ctx, f.w(), loopapp.RoundWrite{Round: 1, Facts: loopdomain.RoundFacts{Node: n.ID, Stop: loopdomain.StopEndTurn}, Node: n})
+	res, err := f.s.CommitRound(ctx, f.w(), loopapp.RoundWrite{Round: 1, Facts: loopdomain.RoundFacts{Node: n.ID, Stop: loopdomain.StopEndTurn}, Node: n})
+	return res.Head, err
 }
 
 func (f *cfix) emit(text string) kernel.Cursor {

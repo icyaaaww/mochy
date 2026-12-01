@@ -68,9 +68,11 @@ func (k *skip) take(key string) bool {
 func (k *skip) watch(ctx context.Context, key string) (context.Context, func() bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	watchDone := make(chan struct{})
 	var mu sync.Mutex
 	var ended, skipped bool
 	go func() {
+		defer close(watchDone)
 		for {
 			select {
 			case <-k.ch:
@@ -95,13 +97,17 @@ func (k *skip) watch(ctx context.Context, key string) (context.Context, func() b
 	}()
 	return ctx, func() bool {
 		mu.Lock()
-		defer mu.Unlock()
 		if !ended {
 			ended = true
 			close(done)
 			cancel()
 		}
-		return skipped
+		mu.Unlock()
+		<-watchDone
+		mu.Lock()
+		s := skipped
+		mu.Unlock()
+		return s
 	}
 }
 

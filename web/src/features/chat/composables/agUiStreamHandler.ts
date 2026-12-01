@@ -1,4 +1,5 @@
 import { touchContent, separatesToolPrelude } from '../utils/contentTiming'
+import { ROUND_REMNANT_EVENT, reconcileRoundRemnant } from './roundRemnant'
 import { restoreBodyThinking } from '../utils/streamBody'
 import {
   applyAskUserState,
@@ -118,6 +119,7 @@ export interface StreamHandler {
  * died left part of it, and the run generates it again as a new message.
  */
 export const ROUND_DISCARD_EVENT = 'round_discard'
+export { ROUND_REMNANT_EVENT }
 
 // Segment types that the state machine tracks
 type SegmentKind = 'idle' | 'reasoning' | 'text' | 'tool_call'
@@ -580,6 +582,21 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     syncAssistantMsgId()
   }
 
+  const applyRoundRemnant = (raw: unknown) => {
+    if (
+      reconcileRoundRemnant(raw, {
+        list: ensureList(),
+        isPersisted,
+        makeAssistantMsg,
+      })
+    ) {
+      activeMsg = null
+      activeKind = 'idle'
+      reasoningOwnerId = undefined
+      syncAssistantMsgId()
+    }
+  }
+
   // Event handler
 
   // A DB snapshot can overtake the round boundary while reconnecting. These
@@ -720,6 +737,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           syncAssistantMsgId()
           break
         }
+        if (isPersisted(event.parentMessageId)) break
         if (activeMsg && separatesToolPrelude(activeMsg, event)) sealActive()
         const msg = ensureSegment('tool_call')
         touchContent(msg, event, replyRun)
@@ -854,6 +872,8 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           const value = event.value as { message_id?: unknown; preserved?: unknown } | null
           if (typeof value?.message_id === 'string')
             discardRound(value.message_id, value.preserved === true)
+        } else if (name === ROUND_REMNANT_EVENT) {
+          applyRoundRemnant(event.value)
         } else if (name === 'machine_mount') {
           const machineId = (event.value as { machine_id?: unknown } | null)?.machine_id
           if (typeof machineId === 'string') config.onMachineMount?.(machineId)

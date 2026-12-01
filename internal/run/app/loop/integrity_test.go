@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
@@ -74,6 +75,32 @@ func TestFinishReasonDecidesMarker(t *testing.T) {
 					t.Fatalf("outcome = %+v", res.Outcome)
 				}
 			})
+			if tt.failure == runevent.FailureOutputTruncated {
+				t.Run("finish "+tt.finish+" with salvage split", func(t *testing.T) {
+					idx0 := 0
+					keepCall := call("c1", "read", "{}")
+					keepCall.Index = &idx0
+					sal := &modelapp.Salvage{
+						Split: &modelapp.StreamSplit{
+							Keep: &schema.Message{
+								Role:      schema.Assistant,
+								Content:   "x",
+								ToolCalls: []schema.ToolCall{keepCall},
+							},
+						},
+					}
+					h := newHarness(t,
+						turn{text: "x", calls: []schema.ToolCall{call("c1", "read", "{}")}, stop: tt.finish, salvage: sal},
+						turn{text: "done", stop: "stop"})
+					h.tool("read", idem, reply("file"))
+					res := h.mustDrive(app.Ended)
+					a := h.assistant(1)
+					if a.Meta.Incomplete || h.execCount("read") != 1 || res.Outcome.Kind != domain.OutcomeDone || h.model.calls() != 2 {
+						t.Fatalf("salvaged length: incomplete %v, read ran %d, model calls %d, outcome %+v",
+							a.Meta.Incomplete, h.execCount("read"), h.model.calls(), res.Outcome)
+					}
+				})
+			}
 		}
 	})
 }

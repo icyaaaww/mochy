@@ -106,6 +106,38 @@ func (r *Round) SealPartial(shape RoundShape, stop StopReason) RoundFacts {
 	return f
 }
 
+// SealSplit closes an interrupted or length-truncated round into a reusable
+// Keep round (under r.node, StopToolUse, Incomplete=false) and an optional
+// folded Remnant round (under remnantNode, Incomplete=true). Both halves
+// resolve each call's wire ID through r.Announce so live stream IDs are reused.
+func (r *Round) SealSplit(keepShape, remnantShape RoundShape, usage TokenUsage, remnantNode kernel.NodeID) (keepFacts, remnantFacts RoundFacts, err error) {
+	if r.sealed {
+		return RoundFacts{}, RoundFacts{}, ErrRoundSealed
+	}
+	if len(keepShape.Calls) == 0 {
+		return RoundFacts{}, RoundFacts{}, fmt.Errorf("%w: salvaged prefix has no tool calls", ErrIncompleteToolCall)
+	}
+	for i, c := range keepShape.Calls {
+		if !c.Complete {
+			return RoundFacts{}, RoundFacts{}, fmt.Errorf("%w: %s (call %d)", ErrIncompleteToolCall, c.Name, i)
+		}
+	}
+	keepFacts = RoundFacts{Node: r.node, Stop: StopToolUse, Usage: usage}
+	for i, c := range keepShape.Calls {
+		key := CallKey{Node: r.node, Ordinal: i}
+		keepFacts.Calls = append(keepFacts.Calls, CommittedCall{Key: key, WireID: r.Announce(c.Index, c.WireID), Name: c.Name})
+	}
+	if remnantNode != "" {
+		remnantFacts = RoundFacts{Node: remnantNode, Stop: remnantShape.Stop, Finish: remnantShape.Finish, Incomplete: true}
+		for i, c := range remnantShape.Calls {
+			key := CallKey{Node: remnantNode, Ordinal: i}
+			remnantFacts.Calls = append(remnantFacts.Calls, CommittedCall{Key: key, WireID: r.Announce(c.Index, c.WireID), Name: c.Name})
+		}
+	}
+	r.sealed = true
+	return keepFacts, remnantFacts, nil
+}
+
 func (r *Round) facts(shape RoundShape, usage TokenUsage) RoundFacts {
 	f := RoundFacts{Node: r.node, Stop: shape.Stop, Finish: shape.Finish, Usage: usage}
 	for i, c := range shape.Calls {

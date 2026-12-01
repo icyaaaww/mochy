@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -171,4 +172,83 @@ func partText(m *schema.Message) string {
 		}
 	}
 	return b.String()
+}
+
+// storeMedia replaces inline model images with blob references using keyPrefix
+// for idempotency keys (e.g. M1, M2, or M1/fallback), outside the Tx and before
+// it so history never stores raw image bytes.
+func (a *attempt) storeMedia(ctx context.Context, keyPrefix string, m *schema.Message) error {
+	if len(m.AssistantGenMultiContent) == 0 {
+		return nil
+	}
+	parts := append([]schema.MessageOutputPart(nil), m.AssistantGenMultiContent...)
+	for i, p := range parts {
+		if p.Image == nil || p.Image.Base64Data == nil {
+			continue
+		}
+		img := *p.Image
+		key, err := a.putBase64(ctx, fmt.Sprintf("%s/%d", keyPrefix, i), img.MIMEType, *img.Base64Data)
+		if err != nil {
+			return fmt.Errorf("store model image: %w", err)
+		}
+		url := msg.BlobURL(key)
+		img.URL, img.Base64Data = &url, nil
+		parts[i].Image = &img
+	}
+	m.AssistantGenMultiContent = parts
+	return nil
+}
+
+func (a *attempt) putBase64(ctx context.Context, idem, mime, data string) (string, error) {
+	return a.d.p.Attachments.Put(ctx, a.spec.Owner, idem, mime, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
+}
+
+// reuseStoredMedia replaces inline base64 images in dst with blob URLs already
+// stored while preparing Keep/Remnant, avoiding duplicate orphan blob uploads
+// for the concurrent-stop fallback node.
+func reuseStoredMedia(dst, keepRaw, keepStored, remRaw, remStored *schema.Message) {
+	if dst == nil || len(dst.AssistantGenMultiContent) == 0 {
+		return
+	}
+	type imgKey struct{ mime, data string }
+	stored := map[imgKey]string{}
+	collect := func(raw, out *schema.Message) {
+		if raw == nil || out == nil {
+			return
+		}
+		var rawImgs, outImgs []*schema.MessageOutputImage
+		for _, p := range raw.AssistantGenMultiContent {
+			if p.Image != nil {
+				rawImgs = append(rawImgs, p.Image)
+			}
+		}
+		for _, p := range out.AssistantGenMultiContent {
+			if p.Image != nil {
+				outImgs = append(outImgs, p.Image)
+			}
+		}
+		for i := 0; i < len(rawImgs) && i < len(outImgs); i++ {
+			if rawImgs[i].Base64Data != nil && outImgs[i].URL != nil {
+				stored[imgKey{rawImgs[i].MIMEType, *rawImgs[i].Base64Data}] = *outImgs[i].URL
+			}
+		}
+	}
+	collect(keepRaw, keepStored)
+	collect(remRaw, remStored)
+	if len(stored) == 0 {
+		return
+	}
+	parts := append([]schema.MessageOutputPart(nil), dst.AssistantGenMultiContent...)
+	for i, p := range parts {
+		if p.Image == nil || p.Image.Base64Data == nil {
+			continue
+		}
+		if u, ok := stored[imgKey{p.Image.MIMEType, *p.Image.Base64Data}]; ok {
+			img := *p.Image
+			url := u
+			img.URL, img.Base64Data = &url, nil
+			parts[i].Image = &img
+		}
+	}
+	dst.AssistantGenMultiContent = parts
 }

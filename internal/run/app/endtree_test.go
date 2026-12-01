@@ -37,11 +37,11 @@ func delegate(t *testing.T, d fx, parent *level, tag string) level {
 	t.Helper()
 	open(t, d, parent.w)
 	n := kernel.NodeID("n-" + tag)
-	h, err := writes(d).CommitRound(ctx, parent.w, assistant(parent.w, string(n)))
+	res, err := writes(d).CommitRound(ctx, parent.w, assistant(parent.w, string(n)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent.w.Expected = h
+	parent.w.Expected = res.Head
 	pr, err := d.Runs.Get(ctx, parent.w.Ref.Run)
 	if err != nil {
 		t.Fatal(err)

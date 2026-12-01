@@ -79,6 +79,7 @@ type attempt struct {
 // media, transport and client. A failure before Begin is judged without a
 // usage row, and so is Begin's own (beginFailed).
 func (m *candidateModel) open(ctx context.Context, input []*schema.Message, streaming bool) (*attempt, error) {
+	m.c.clearSalvage()
 	cand, err := m.c.next(ctx, streaming)
 	if errors.Is(err, errFirstFrameTimeout) {
 		return nil, m.c.failed(ctx, cand, domain.Failure{Class: domain.FailUnavailable, HardTimeout: true},
@@ -293,6 +294,10 @@ func (a *attempt) fail(ctx context.Context, err error, midStream bool) error {
 }
 
 func (a *attempt) failWithUsage(ctx context.Context, err error, midStream bool, u usagedomain.TokenUsage) error {
+	return a.failWithUsageSplit(ctx, err, midStream, u, nil)
+}
+
+func (a *attempt) failWithUsageSplit(ctx context.Context, err error, midStream bool, u usagedomain.TokenUsage, split *StreamSplit) error {
 	err = a.redact(err)
 	f := a.failure(ctx, err)
 	var df domain.Failure
@@ -309,7 +314,7 @@ func (a *attempt) failWithUsage(ctx context.Context, err error, midStream bool, 
 			}
 		}
 	}
-	return a.failAs(ctx, err, f, df, midStream, u)
+	return a.failAsSplit(ctx, err, f, df, midStream, u, split)
 }
 
 // pathFailure is the send failure among errs that was the location's, not
@@ -349,7 +354,13 @@ func (a *attempt) failClient(ctx context.Context, err error) error {
 // channel changes; a call the user ended is a skip.
 func (a *attempt) failAs(ctx context.Context, err error, f Failure, df domain.Failure, midStream bool,
 	u usagedomain.TokenUsage) error {
-	df.Skipped = a.ended()
+	return a.failAsSplit(ctx, err, f, df, midStream, u, nil)
+}
+
+func (a *attempt) failAsSplit(ctx context.Context, err error, f Failure, df domain.Failure, midStream bool,
+	u usagedomain.TokenUsage, split *StreamSplit) error {
+	ended := a.ended()
+	df.Skipped = df.Skipped || ended
 	if df.Skipped {
 		f.Class = domain.FailInterrupted
 	}
@@ -360,7 +371,7 @@ func (a *attempt) failAs(ctx context.Context, err error, f Failure, df domain.Fa
 	df.Class = f.Class
 	df.Local = df.Local || !isAttemptTimeout(err) && df.Setup == "" && !df.Skipped && !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0
 	df.LinkRefused = a.linkRefused(err)
-	return a.c.failed(ctx, a.cand, df, &CallError{Class: f.Class, Kind: pathKind(df), Status: f.Status, MidStream: midStream, Err: err})
+	return a.c.failedSplit(ctx, a.cand, df, &CallError{Class: f.Class, Kind: pathKind(df), Status: f.Status, MidStream: midStream, Err: err}, split)
 }
 
 // sendable asks a machine target's computer whether it can send now; the
@@ -437,13 +448,21 @@ func (m *candidateModel) Generate(ctx context.Context, input []*schema.Message, 
 		return nil, a.fail(ctx, a.responseError(ctx, err), false)
 	}
 	out = billed(out)
+	out, split := extractStreamSplit(out)
 	if class, serr := retryableSearchFailure(a.c.spec, out); serr != nil {
 		serr = a.redact(serr)
 		return nil, a.failAs(ctx, serr, Failure{Class: class, Status: a.obs.Status, Message: serr.Error()},
 			domain.Failure{}, false, usageOf(out))
 	}
-	a.ended()
-	a.c.served(ctx, a.cand, a.startedAt)
+	ended := a.ended()
+	var keepUsage *schema.TokenUsage
+	if out != nil && out.ResponseMeta != nil && out.ResponseMeta.Usage != nil {
+		keepUsage = out.ResponseMeta.Usage
+	}
+	if a.c.servedOrSkipped(ctx, a.cand, a.public, a.startedAt, split, keepUsage, ended) {
+		return nil, a.failAs(ctx, errSkipped, Failure{Class: domain.FailInterrupted, Message: errSkipped.Error()},
+			domain.Failure{Skipped: true}, false, usageOf(out))
+	}
 	a.finish(ctx, usageOf(out))
 	return out, nil
 }

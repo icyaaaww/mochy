@@ -7,6 +7,8 @@ import (
 
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/model/app"
 )
 
 // originKey is the Extra key naming the endpoint that produced a message.
@@ -50,6 +52,7 @@ func (m *originModel) Generate(ctx context.Context, input []*schema.Message, opt
 		return nil, err
 	}
 	m.mark(out)
+	m.markSplit(out)
 	dropRedundant(out)
 	return out, nil
 }
@@ -64,9 +67,12 @@ func (m *originModel) Stream(ctx context.Context, input []*schema.Message, opts 
 	}
 	first := true
 	return schema.StreamReaderWithConvert(in, func(c *schema.Message) (*schema.Message, error) {
-		if first && c != nil {
-			first = false
-			m.mark(c)
+		if c != nil {
+			m.markSplit(c)
+			if first {
+				first = false
+				m.mark(c)
+			}
 		}
 		dropRedundant(c)
 		return c, nil
@@ -87,6 +93,27 @@ func (m *originModel) mark(out *schema.Message) {
 	}
 	out.Extra[originKey] = m.origin
 	out.Extra[endpointKey] = m.endpoint
+}
+
+func (m *originModel) markSplit(out *schema.Message) {
+	if out == nil || len(out.Extra) == 0 {
+		return
+	}
+	sp, ok := out.Extra[app.StreamSplitKey].(*app.StreamSplit)
+	if !ok || sp == nil {
+		return
+	}
+	if sp.Keep != nil {
+		m.mark(sp.Keep)
+		dropRedundant(sp.Keep)
+	}
+	if sp.Remnant != nil {
+		if sp.Remnant.Extra == nil {
+			sp.Remnant.Extra = map[string]any{}
+		}
+		sp.Remnant.Extra[originKey] = m.origin
+		dropRedundant(sp.Remnant)
+	}
 }
 
 // strip returns input with foreign Extras removed, copying only the

@@ -28,6 +28,14 @@ func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPl
 		if draining(a.in.Drain) {
 			return domain.Step{}, nil, ErrYield
 		}
+		a.mu.Lock()
+		if len(a.view.Open) == 0 && a.deferredFail != nil {
+			err := a.deferredFail
+			a.deferredFail = nil
+			a.mu.Unlock()
+			return domain.Step{}, nil, err
+		}
+		a.mu.Unlock()
 		desiredSnaps, activeTraits := a.selectTools()
 		a.mu.Lock()
 		a.activeTraits = activeTraits

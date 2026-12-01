@@ -60,7 +60,7 @@ describe('streamSessionEvents', () => {
     await streamSessionEvents('branch-abc', {}, undefined, '1.42')
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/branch-abc/events?profile=3',
+      'http://test-api/api/branches/branch-abc/events?profile=3&remnant=1',
       expect.objectContaining({
         method: 'GET',
         headers: { 'Last-Event-ID': '1.42' },
@@ -74,7 +74,7 @@ describe('streamSessionEvents', () => {
     await streamSessionEvents('branch-xyz', {})
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/branch-xyz/events?profile=3',
+      'http://test-api/api/branches/branch-xyz/events?profile=3&remnant=1',
       { method: 'GET' },
       expect.anything()
     )
@@ -85,7 +85,7 @@ describe('streamSessionEvents', () => {
     await streamSessionEvents('branch-abc', {}, undefined, 'round')
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/branch-abc/events?profile=3&from=round',
+      'http://test-api/api/branches/branch-abc/events?profile=3&remnant=1&from=round',
       { method: 'GET' },
       expect.anything()
     )
@@ -96,7 +96,7 @@ describe('streamSessionEvents', () => {
     await streamSessionEvents('branch/with spaces', {})
 
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/branch%2Fwith%20spaces/events?profile=3',
+      'http://test-api/api/branches/branch%2Fwith%20spaces/events?profile=3&remnant=1',
       { method: 'GET' },
       expect.anything()
     )
@@ -137,7 +137,7 @@ describe('streamChatMessage', () => {
       expect.anything()
     )
     expect(mockStreamSse).toHaveBeenCalledWith(
-      'http://test-api/api/branches/b1/events?profile=3&run=r1',
+      'http://test-api/api/branches/b1/events?profile=3&remnant=1&run=r1',
       { method: 'GET' },
       expect.anything()
     )

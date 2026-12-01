@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	modelapp "github.com/mochyai/mochy/internal/model/app"
-	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/schema"
 
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
 )
@@ -43,7 +43,14 @@ func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error
 		Model:               b.Model,
 		ModelFailoverConfig: b.Failover,
 		MaxIterations:       budget,
-		Handlers:            []adk.ChatModelAgentMiddleware{&loop{a: a, initial: plan, toolsHash: plan.ToolsHash, declared: declared}},
+		Handlers: []adk.ChatModelAgentMiddleware{&loop{
+			a:              a,
+			initial:        plan,
+			toolsHash:      plan.ToolsHash,
+			declared:       declared,
+			takeSalvage:    b.TakeSalvage,
+			takeRouteClear: b.TakeRouteClear,
+		}},
 	}
 	cfg.ToolsConfig.Tools = tools
 	// A call to a tool not declared in plan.Tools stays open here; the next
@@ -60,6 +67,18 @@ func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error
 	for {
 		ev, ok := it.Next()
 		if !ok {
+			if last != nil && b.TakeSalvage != nil {
+				if sv := b.TakeSalvage(); sv != nil {
+					fb, cerr := a.commitSalvaged(ctx, sv, nil)
+					if cerr != nil {
+						return cerr
+					}
+					if fb != nil {
+						a.Switched(*fb)
+					}
+					return nil
+				}
+			}
 			return last
 		}
 		if ev.Err != nil {
@@ -77,7 +96,7 @@ func (a *attempt) callSpec(purpose string) modelapp.CallSpec {
 	return modelapp.CallSpec{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch,
 		Run: a.spec.Run, Root: a.spec.RootRun, Parent: a.spec.ParentRun, RunExec: a.spec.Exec, Lease: a.spec.Lease,
 		Admit: a.spec.AdmitKey, Purpose: purpose, Model: modeldomain.ModelID(a.spec.Config.Model),
-		Thinking: a.spec.Config.Thinking, Notices: a}
+		Thinking: a.spec.Config.Thinking, AllowSalvage: purpose == PurposeRun, Notices: a}
 }
 
 func drain(s *schema.StreamReader[*schema.Message]) {

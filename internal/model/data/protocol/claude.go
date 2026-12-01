@@ -171,7 +171,7 @@ func (m *claudeModel) Stream(ctx context.Context, in []*schema.Message, opts ...
 	searching, reqID := m.cfg.Search != nil, raw.Header.Get("request-id")
 	return openStream(ctx, raw, cbIn.Config, "claude", func(emit func(*schema.Message)) eventRow {
 		s := newClaudeStream(emit, searching, reqID)
-		return eventRow{handle: s.handle, eof: s.whole}
+		return eventRow{handle: s.handle, eof: s.whole, onAbort: s.onAbort}
 	})
 }
 

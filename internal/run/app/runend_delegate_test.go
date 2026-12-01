@@ -24,11 +24,11 @@ func delegated(t *testing.T, d fx) (loopapp.Write, workapp.AttemptInput, rundoma
 	t.Helper()
 	w, in := claimed(t, d, "p", time.Minute)
 	open(t, d, w)
-	h, err := writes(d).CommitRound(ctx, w, assistant(w, "a1"))
+	res, err := writes(d).CommitRound(ctx, w, assistant(w, "a1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Expected = h
+	w.Expected = res.Head
 	parent, err := d.Runs.Get(ctx, w.Ref.Run)
 	if err != nil {
 		t.Fatal(err)

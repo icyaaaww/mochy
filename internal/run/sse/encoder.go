@@ -58,8 +58,10 @@ type encoder struct {
 	calls     []string
 
 	// p3 streams track what is open (see opens); restated is set once the
-	// first shown event has restated it.
+	// first shown event has restated it. remnant is set when the client asked
+	// for ?profile=3&remnant=1 and handles mochy.round_remnant directly.
 	p3       bool
+	remnant  bool
 	opened   opens
 	restated bool
 }
@@ -71,12 +73,14 @@ func (h *handler) streamRun(
 	execID kernel.ExecID,
 	meta startedMeta,
 	plan Plan,
+	remnant bool,
 	follow func(context.Context, kernel.Cursor) iter.Seq2[execapp.FollowItem, error],
 ) error {
 	e := &encoder{
-		write: out.event,
-		prog:  newProgress(ctx, h.exec, p, execID, out.event, h.log),
-		p3:    out.profile == profile3,
+		write:   out.event,
+		prog:    newProgress(ctx, h.exec, p, execID, out.event, h.log),
+		p3:      out.profile == profile3,
+		remnant: out.profile == profile3 && remnant,
 	}
 	defer e.prog.stop()
 	if h.files != nil {
@@ -276,6 +280,8 @@ func (e *encoder) custom(ev runevent.Event, id string) error {
 			return nil
 		}
 		return e.discard(id)
+	case runevent.RoundRemnantName:
+		return e.roundRemnant(ev.Value, id)
 	case runevent.InboxDeliveredName:
 		var v runevent.InboxEntry
 		if err := json.Unmarshal(ev.Value, &v); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -20,8 +21,9 @@ import (
 // reply is whole there, so that end is no interruption; it may send the
 // reply's last chunk first. A row without it needs handle to end the reply.
 type eventRow struct {
-	handle func(data []byte) (end bool, err error)
-	eof    func() (whole bool)
+	handle  func(data []byte) (end bool, err error)
+	eof     func() (whole bool)
+	onAbort func() bool
 }
 
 // pumpEvents reads body's events into sw until the row ends the reply, the
@@ -51,16 +53,28 @@ func pumpEvents(body io.ReadCloser, sw *schema.StreamWriter[*einomodel.CallbackO
 		data, err := events.Next()
 		if err == io.EOF {
 			if r.eof == nil || !r.eof() {
+				if r.onAbort != nil && r.onAbort() {
+					slog.Debug("protocol: stream EOF finalized as terminal refusal", "row", row)
+					return
+				}
 				sw.Send(nil, fmt.Errorf("protocol: %s stream ended before the reply did", row))
 			}
 			return
 		}
 		if err != nil {
+			if r.onAbort != nil && r.onAbort() {
+				slog.Debug("protocol: stream read error ignored after terminal refusal", "row", row, "err", err)
+				return
+			}
 			sw.Send(nil, fmt.Errorf("protocol: read %s stream: %w", row, err))
 			return
 		}
 		end, err := r.handle(data)
 		if err != nil {
+			if r.onAbort != nil && r.onAbort() {
+				slog.Debug("protocol: stream event error ignored after terminal refusal", "row", row, "err", err)
+				return
+			}
 			sw.Send(nil, err)
 			return
 		}
@@ -96,7 +110,7 @@ func streamEvent(row string, data []byte, v any) (clean []byte, replaced, skip b
 	clean = bytes.ToValidUTF8(data, []byte("\uFFFD"))
 	replaced = !bytes.Equal(clean, data)
 	if err := json.Unmarshal(clean, v); err != nil {
-		return nil, false, false, fmt.Errorf("protocol: %s stream event is not valid JSON: %w: %s",
+		return nil, replaced, false, fmt.Errorf("protocol: %s stream event is not valid JSON: %w: %s",
 			row, err, clean[:min(len(clean), 512)])
 	}
 	return clean, replaced, false, nil

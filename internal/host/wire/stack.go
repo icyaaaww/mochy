@@ -204,8 +204,8 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	}
 	tx := runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: s.Clock,
 		Away: askPolicy(plan.Timings()), Conversation: s.Conv,
-		Runs: s.Runs, BindRuns: s.Runs.Bind, Exec: s.Exec, Inbox: s.InboxSvc, Work: s.Queue, Claim: s.localClaim(), Env: environmentdata.Bind,
-		Activity: s.Activity.Bind}
+		Runs: s.Runs, BindRuns: s.Runs.Bind, Exec: s.Exec, Inbox: s.InboxSvc, Work: s.Queue, Models: s.Model.Router,
+		Claim: s.localClaim(), Env: environmentdata.Bind, Activity: s.Activity.Bind}
 	if s.Memory != nil {
 		tx.RunEnded = append(tx.RunEnded, s.Memory.OnRunEnded)
 	}

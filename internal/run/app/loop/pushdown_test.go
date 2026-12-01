@@ -70,7 +70,7 @@ func TestModelBoundWithPushedLineage(t *testing.T) {
 		}
 		got.Notices = nil
 		want := modelapp.CallSpec{Owner: "o1", Tree: "t1", Branch: "b1", Run: "r2", Root: "r0", Parent: "r1",
-			RunExec: "rx2", Lease: lease, Admit: "k2", Purpose: app.PurposeRun, Model: "m1", Thinking: "high"}
+			RunExec: "rx2", Lease: lease, Admit: "k2", Purpose: app.PurposeRun, Model: "m1", Thinking: "high", AllowSalvage: true}
 		if got != want {
 			t.Fatalf("call spec = %+v\nwant %+v", got, want)
 		}

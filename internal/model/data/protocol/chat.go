@@ -201,6 +201,6 @@ func (m *chatModel) Stream(ctx context.Context, in []*schema.Message, opts ...ei
 	}
 	return openStream(ctx, raw, cbIn.Config, m.dialect.row, func(emit func(*schema.Message)) eventRow {
 		s := &chatStream{emit: emit, dialect: m.dialect}
-		return eventRow{handle: s.handle, eof: s.eof}
+		return eventRow{handle: s.handle, eof: s.eof, onAbort: s.onAbort}
 	})
 }

@@ -69,6 +69,72 @@ func TestRollbackCompat(t *testing.T) {
 	if got := machineIDs(cur); !slices.Contains(got, oldPC.id) || !slices.Contains(got, curPC.id) {
 		t.Fatalf("this build lists the machines %v, want %s and %s", got, oldPC.id, curPC.id)
 	}
+
+	// Dedicated upstream & preset for salvage rollback scenarios so up's
+	// [one, two, three, four] queue stays strictly aligned with first/tree.
+	const todoArgs = `{"todos":[{"id":"1","content":"check","status":"completed"}]}`
+	salvageUp := fakeoai.New(t,
+		// 1) Completed salvage dual-node [M2, M1] + final reply on cur.
+		fakeoai.Reply{
+			Content: []string{"kept"},
+			ToolCalls: []fakeoai.ToolCall{
+				{ID: "call_ok", Name: "TodoWrite", Arguments: todoArgs},
+				{ID: "call_cut", Name: "TodoWrite", Arguments: `{"todos":[`},
+			},
+			FinishReason: "length",
+		},
+		fakeoai.Text("after-salvage"),
+		// 2) Open Keep parked on AskUserQuestion when cur stops (old binary takes over).
+		fakeoai.Reply{
+			Content: []string{"kept-open"},
+			ToolCalls: []fakeoai.ToolCall{
+				{ID: "call_ask_open", Name: "AskUserQuestion", Arguments: askArgs},
+				{ID: "call_cut_open", Name: "TodoWrite", Arguments: `{"todos":[`},
+			},
+			FinishReason: "length",
+		},
+		// 3) Interrupted salvage whose channel exhausts immediately on a mid-stream
+		//    quota error (persisting RouteState.Stopped) while AskUserQuestion parks;
+		//    old binary takes over after rollback.
+		fakeoai.Reply{
+			Content: []string{"kept-stop"},
+			ToolCalls: []fakeoai.ToolCall{
+				{ID: "call_ask_stop", Name: "AskUserQuestion", Arguments: askArgs},
+				{ID: "call_cut_stop", Name: "TodoWrite", ArgPieces: []string{`{"todos":[`, `]}`}},
+			},
+			Inject:       `{"error":{"type":"insufficient_quota","message":"quota exceeded"}}`,
+			InjectBefore: 4,
+			CutAfter:     4,
+		},
+	)
+	salvagePreset := cur.configureAt(salvageUp, "e2e-salvage", "todo", "interaction")
+
+	salvagedDone := cur.newTree(salvagePreset, "run-salvage")
+	cur.follow(salvagedDone, "").toEnd(t)
+	if got := texts(cur.history(salvagedDone.Branch)); !strings.Contains(got, "kept") || !strings.Contains(got, "after-salvage") {
+		t.Fatalf("this build salvaged history = %q, want kept and after-salvage", got)
+	}
+
+	waitPendingAsk := func(branch string) {
+		t.Helper()
+		var pending struct {
+			Questions []askStatus `json:"questions"`
+		}
+		eventually(t, "pending question on "+branch, func() bool {
+			cur.call(http.MethodGet, "/api/v1/sessions/"+branch+"/questions", nil, http.StatusOK, &pending)
+			return len(pending.Questions) == 1
+		})
+	}
+
+	salvagedOpen := cur.newTree(salvagePreset, "run-salvage-open")
+	openSt := cur.follow(salvagedOpen, "")
+	openSt.until(t, func(e event) bool { return e.Type == "CUSTOM" && e.Name == "ask_user_question" })
+	waitPendingAsk(salvagedOpen.Branch)
+
+	salvagedStop := cur.newTree(salvagePreset, "run-salvage-stop")
+	stopSt := cur.follow(salvagedStop, "")
+	stopSt.until(t, func(e event) bool { return e.Type == "CUSTOM" && e.Name == "ask_user_question" })
+	waitPendingAsk(salvagedStop.Branch)
 	cur.terminate()
 
 	back := startServerBin(t, prev, "rolled back", dsn, filepath.Join(dir, "back"), machines...)
@@ -88,6 +154,55 @@ func TestRollbackCompat(t *testing.T) {
 	if got := texts(back.history(tree.Branch)); got != "new|four" {
 		t.Fatalf("a tree started after the rollback reads %q", got)
 	}
+
+	answerAsk := func(t *testing.T, branch, callID string) {
+		t.Helper()
+		answers := map[string]any{"answers": []any{
+			map[string]any{"selected": []string{"Postgres"}},
+			map[string]any{"selected": []string{"Auth"}},
+		}}
+		var got map[string]string
+		back.call(http.MethodPost, "/api/v1/sessions/"+branch+"/questions/"+callID+"/answer", answers, http.StatusOK, &got)
+		if got["status"] != "answered" {
+			t.Fatalf("answer %s = %v", callID, got)
+		}
+	}
+
+	t.Run("salvage_dual_node_compat", func(t *testing.T) {
+		salvageUp.Enqueue(fakeoai.Text("rollback-continued"))
+		got := texts(back.history(salvagedDone.Branch))
+		if !strings.Contains(got, "kept") || !strings.Contains(got, "after-salvage") {
+			t.Fatalf("after rollback salvaged branch history = %q, want kept and after-salvage", got)
+		}
+		back.follow(back.send(salvagedDone.Branch, salvagePreset, "post-rollback"), "").toEnd(t)
+		gotAfter := texts(back.history(salvagedDone.Branch))
+		if !strings.Contains(gotAfter, "post-rollback") || !strings.Contains(gotAfter, "rollback-continued") {
+			t.Fatalf("after rollback continuation history = %q, want post-rollback and rollback-continued", gotAfter)
+		}
+	})
+
+	t.Run("salvage_open_keep_takeover", func(t *testing.T) {
+		salvageUp.Enqueue(fakeoai.Text("old-took-over"))
+		if got := texts(back.history(salvagedOpen.Branch)); !strings.Contains(got, "kept-open") {
+			t.Fatalf("after rollback open-Keep history = %q, want kept-open", got)
+		}
+		st := back.follow(salvagedOpen, "")
+		answerAsk(t, salvagedOpen.Branch, "call_ask_open")
+		st.toEnd(t)
+		if got := texts(back.history(salvagedOpen.Branch)); !strings.Contains(got, "kept-open") || !strings.Contains(got, "old-took-over") {
+			t.Fatalf("after rollback open-Keep takeover history = %q", got)
+		}
+	})
+
+	t.Run("salvage_deferred_stop_rollback", func(t *testing.T) {
+		salvageUp.Enqueue(fakeoai.Text("rollback-stop-resumed"))
+		st := back.follow(salvagedStop, "")
+		answerAsk(t, salvagedStop.Branch, "call_ask_stop")
+		st.toEnd(t)
+		if got := texts(back.history(salvagedStop.Branch)); !strings.Contains(got, "kept-stop") || !strings.Contains(got, "rollback-stop-resumed") {
+			t.Fatalf("after rollback deferred-stop takeover history = %q", got)
+		}
+	})
 	back.terminate()
 }
 

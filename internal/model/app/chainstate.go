@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/mochyai/mochy/internal/model/domain"
@@ -39,9 +40,42 @@ func (c *call) routeState() domain.RouteState {
 	var inner *domain.InnerRoute
 	if c.inner != nil {
 		inner = &domain.InnerRoute{Model: c.Candidates[c.At].Group.Model, Channel: c.inner.Candidates[c.inner.At].Ref(), Failed: domain.SortedKeys(c.inner.Spent)}
+		if !c.spec.AllowSalvage && c.preservedInnerCalls > 0 && c.inner.Candidates[c.inner.At].Matches(c.preservedInnerChan) {
+			inner.Calls = c.preservedInnerCalls
+		}
 	}
-	return domain.RouteState{Inner: inner, Model: c.model, Run: c.spec.Run, Admit: c.spec.Admit, Channel: c.Candidates[c.At].Ref(),
+	s := domain.RouteState{Inner: inner, Model: c.model, Run: c.spec.Run, Admit: c.spec.Admit, Channel: c.Candidates[c.At].Ref(),
 		Failed: domain.SortedKeys(c.Spent), Chosen: c.Chosen, ServedAt: c.servedAt}
+	if !c.spec.AllowSalvage && c.preservedCalls > 0 && sameChannel(c.preservedCallsChan, c.Candidates[c.At]) {
+		s.Calls = c.preservedCalls
+	}
+	return s
+}
+
+// salvageRouteStateLocked snapshots the chain for a salvage Retry, preserving
+// the consecutive salvage failure counts on both outer and aggregate inner
+// cursors so the next round honors the retry budget. Caller holds mu.
+func (c *call) salvageRouteStateLocked() domain.RouteState {
+	s := c.stateLocked()
+	s.Calls = c.Calls
+	if c.inner != nil && s.Inner != nil {
+		s.Inner.Calls = c.inner.Calls
+	}
+	return s
+}
+
+// stopRouteStateLocked snapshots the chain for a Stop verdict, clearing
+// stickiness and keeping a manually-stopped channel out of Failed so continue
+// stays on it. Caller holds mu.
+func (c *call) stopRouteStateLocked(d domain.Decision, cand domain.Candidate, stop *domain.RouteStop) domain.RouteState {
+	c.servedAt = time.Time{}
+	c.savedServedAt = time.Time{}
+	s := c.stateLocked()
+	if d.Stop == domain.StopChannelFailed {
+		s.Failed = slices.DeleteFunc(s.Failed, func(k string) bool { return k == cand.HealthKey() })
+	}
+	s.Stopped = stop
+	return s
 }
 
 // saveRoute records the chain for the branch under the call's lease; a

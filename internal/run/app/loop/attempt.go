@@ -90,6 +90,8 @@ type attempt struct {
 	// overflow is the last request refused as too long, until a
 	// compaction answers it.
 	overflow *domain.Overflow
+	// deferredFail is a channel stop deferred until salvaged tools finish.
+	deferredFail error
 	// sendNow is the tool batch in progress, nil outside one: a send-now
 	// closes it (Batches).
 	sendNow <-chan struct{}

@@ -96,3 +96,43 @@ func (e *CallError) FailureKind() runevent.FailureKind {
 		return runevent.FailureInternal
 	}
 }
+
+func callErrorToRouteStop(ce *CallError) *domain.RouteStop {
+	if ce == nil || ce.Stop == nil {
+		return nil
+	}
+	msg := ""
+	if ce.Err != nil {
+		msg = ce.Err.Error()
+	}
+	return &domain.RouteStop{
+		Kind:        ce.Stop.Kind,
+		Channel:     ce.Stop.Channel,
+		At:          ce.Stop.At,
+		Class:       ce.Class,
+		FailureKind: string(ce.Kind),
+		Status:      ce.Status,
+		MidStream:   ce.MidStream,
+		Message:     msg,
+	}
+}
+
+func routeStopToCallError(s *domain.RouteStop) *CallError {
+	if s == nil {
+		return nil
+	}
+	var inner error
+	if s.Message != "" {
+		inner = errors.New(s.Message)
+	} else {
+		inner = errors.New(string(s.Kind))
+	}
+	return &CallError{
+		Class:     s.Class,
+		Kind:      runevent.FailureKind(s.FailureKind),
+		Status:    s.Status,
+		MidStream: s.MidStream,
+		Stop:      &CallStop{Kind: s.Kind, Channel: s.Channel, At: s.At},
+		Err:       inner,
+	}
+}

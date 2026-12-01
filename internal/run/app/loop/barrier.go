@@ -2,15 +2,14 @@ package loop
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/cloudwego/eino/schema"
 
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
@@ -99,9 +98,12 @@ func empty(m *schema.Message) bool {
 // and the model never sees it again, until CommitRound has returned. An
 // empty response ends the turn uncommitted; cut short by its finish reason
 // it also ends the agent, and the boundary fails the run (code:chat
-// persistRound judges the finish reason first). A round cut short commits
-// incomplete and returns errFinished, so none of its calls is dispatched.
-func (a *attempt) commitRound(ctx context.Context, m *schema.Message) (*schema.Message, error) {
+// persistRound judges the finish reason first). A length-truncated round with
+// a salvaged complete tool prefix commits the split and continues tool
+// execution; any other round cut short commits incomplete and returns
+// errFinished, so none of its calls is dispatched.
+func (a *attempt) commitRound(ctx context.Context, m *schema.Message,
+	takeSalvage func() *modelapp.Salvage, takeRouteClear func() *modeldomain.RouteState) (*schema.Message, *modelapp.Fallback, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if empty(m) {
@@ -109,28 +111,37 @@ func (a *attempt) commitRound(ctx context.Context, m *schema.Message) (*schema.M
 		a.round, a.partial, a.got, a.emptyTurn = nil, "", nil, true
 		if stop := domain.ClassifyFinish(finishOf(m)).Stop(); stop == domain.StopLength || stop == domain.StopFiltered {
 			a.lastStop, a.lastFinish = stop, finishOf(m)
-			return m, errFinished
+			return m, nil, errFinished
 		}
-		return m, nil
+		return m, nil, nil
+	}
+	if domain.ClassifyFinish(finishOf(m)).Stop() == domain.StopLength && takeSalvage != nil {
+		if sv := takeSalvage(); sv != nil {
+			return a.commitSalvagedLocked(ctx, sv, m)
+		}
 	}
 	usage := usageOf(m)
 	f, err := a.round.Seal(shapeOf(m), sealUsage(usage))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errBadOutput, err)
+		return nil, nil, fmt.Errorf("%w: %w", errBadOutput, err)
+	}
+	var nextRoute *modeldomain.RouteState
+	if takeRouteClear != nil {
+		nextRoute = takeRouteClear()
 	}
 	// A round that only thought ends its thought here; its time follows
 	// the round's message_usage and closed streams.
 	id, thought := f.Node, a.endThinking()
-	out, err := a.commitMessage(ctx, f, m, usage)
+	out, err := a.commitMessageRoute(ctx, f, m, usage, nextRoute)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	a.emitThinking(string(id), thought)
 	a.lastStop, a.lastFinish = f.Stop, f.Finish
 	if f.Incomplete {
-		return out, errFinished
+		return out, nil, errFinished
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 // commitMessage commits m as the round's assistant node, its usage, finish
@@ -139,12 +150,17 @@ func (a *attempt) commitRound(ctx context.Context, m *schema.Message) (*schema.M
 // history; the attempt goes on showing the model the reply itself. Caller
 // holds mu.
 func (a *attempt) commitMessage(ctx context.Context, f domain.RoundFacts, m *schema.Message, usage *wire.TokenUsage) (*schema.Message, error) {
+	return a.commitMessageRoute(ctx, f, m, usage, nil)
+}
+
+func (a *attempt) commitMessageRoute(ctx context.Context, f domain.RoundFacts, m *schema.Message, usage *wire.TokenUsage,
+	nextRoute *modeldomain.RouteState) (*schema.Message, error) {
 	out := trim(m, f)
 	n, err := a.nodeOf(ctx, f, m, out, usage)
 	if err != nil {
 		return nil, err
 	}
-	return out, a.commit(ctx, f, n, out)
+	return out, a.commit(ctx, f, n, out, nextRoute)
 }
 
 // archive commits an attempt the call replaces: what it showed is kept in
@@ -161,7 +177,7 @@ func (a *attempt) archive(ctx context.Context, f domain.RoundFacts, m *schema.Me
 	n.Superseded = true
 	a.emitUsage(n)
 	a.emitThinking(string(n.ID), n.ReasoningMs)
-	err = a.land(ctx, f, n)
+	err = a.land(ctx, f, n, nil)
 	if !landed(err) {
 		return err
 	}
@@ -176,7 +192,7 @@ func (a *attempt) archive(ctx context.Context, f domain.RoundFacts, m *schema.Me
 // reason and thinking time on the node. Caller holds mu.
 func (a *attempt) nodeOf(ctx context.Context, f domain.RoundFacts, m, out *schema.Message, usage *wire.TokenUsage) (wire.Node, error) {
 	oneBody(out)
-	if err := a.storeMedia(ctx, out); err != nil {
+	if err := a.storeMedia(ctx, a.messageID(), out); err != nil {
 		return wire.Node{}, err
 	}
 	a.emitImages(string(f.Node), out)
@@ -238,8 +254,8 @@ func (a *attempt) shown() *schema.Message {
 // commit writes round node n, the reply shown, and folds it in. Caller
 // holds mu. A round that committed under a recorded stop is folded in
 // before execdomain.ErrStopped is returned.
-func (a *attempt) commit(ctx context.Context, f domain.RoundFacts, n wire.Node, shown *schema.Message) error {
-	err := a.land(ctx, f, n)
+func (a *attempt) commit(ctx context.Context, f domain.RoundFacts, n wire.Node, shown *schema.Message, nextRoute *modeldomain.RouteState) error {
+	err := a.land(ctx, f, n, nextRoute)
 	if !landed(err) {
 		return err
 	}
@@ -253,13 +269,13 @@ func (a *attempt) commit(ctx context.Context, f domain.RoundFacts, n wire.Node, 
 
 // land writes round node n and takes the new head. A round that committed
 // under a recorded stop has landed; its error is execdomain.ErrStopped.
-func (a *attempt) land(ctx context.Context, f domain.RoundFacts, n wire.Node) error {
-	head, err := a.d.w.CommitRound(ctx, a.write(), RoundWrite{Round: a.view.Committed + 1, Facts: f, Node: n})
+func (a *attempt) land(ctx context.Context, f domain.RoundFacts, n wire.Node, nextRoute *modeldomain.RouteState) error {
+	res, err := a.d.w.CommitRound(ctx, a.write(), RoundWrite{Round: a.view.Committed + 1, Facts: f, Node: n, NextRoute: nextRoute})
 	if err != nil {
 		err = fmt.Errorf("commit round: %w", err)
 	}
 	if landed(err) {
-		a.head = head
+		a.head = res.Head
 	}
 	return err
 }
@@ -289,32 +305,4 @@ func (a *attempt) emitUsage(n wire.Node) {
 		return
 	}
 	a.emit(ev)
-}
-
-// storeMedia replaces inline model images with blob references, outside
-// the Tx and before it (history never stores bytes).
-func (a *attempt) storeMedia(ctx context.Context, m *schema.Message) error {
-	if len(m.AssistantGenMultiContent) == 0 {
-		return nil
-	}
-	parts := append([]schema.MessageOutputPart(nil), m.AssistantGenMultiContent...)
-	for i, p := range parts {
-		if p.Image == nil || p.Image.Base64Data == nil {
-			continue
-		}
-		img := *p.Image
-		key, err := a.putBase64(ctx, fmt.Sprintf("%s/%d", a.messageID(), i), img.MIMEType, *img.Base64Data)
-		if err != nil {
-			return fmt.Errorf("store model image: %w", err)
-		}
-		url := msg.BlobURL(key)
-		img.URL, img.Base64Data = &url, nil
-		parts[i].Image = &img
-	}
-	m.AssistantGenMultiContent = parts
-	return nil
-}
-
-func (a *attempt) putBase64(ctx context.Context, idem, mime, data string) (string, error) {
-	return a.d.p.Attachments.Put(ctx, a.spec.Owner, idem, mime, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
 }

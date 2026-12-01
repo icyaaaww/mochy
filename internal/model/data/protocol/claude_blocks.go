@@ -8,6 +8,8 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/model/app"
 )
 
 // claudeBlocksKey is where a reply keeps what its thinking needs to go
@@ -56,6 +58,7 @@ func claudeReplay(blocks map[int64]*claudeBlockState, lost, thought bool) (strin
 	order := slices.SortedFunc(maps.Keys(blocks), cmp.Compare[int64])
 	for _, i := range order {
 		b := blocks[i]
+		lost = lost || b.lost
 		switch b.kind {
 		case claudeKindThinking:
 			thought = true
@@ -202,4 +205,143 @@ func claudeIntact(b claudeBlocks, m *schema.Message) bool {
 func claudeLost(m *schema.Message) bool {
 	b, ok := m.Extra[claudeBlocksKey].(claudeBlocks)
 	return ok && !claudeIntact(b, m)
+}
+
+func (b *claudeBlockState) reusable() bool {
+	if !b.closed {
+		return false
+	}
+	switch b.kind {
+	case claudeKindText, claudeKindThinking:
+		return !b.lost
+	case claudeKindRedacted:
+		return !b.lost && b.data != ""
+	case claudeKindServer:
+		return true
+	case claudeKindToolUse:
+		if b.corrupt || b.name == "" {
+			return false
+		}
+		args := b.args.String()
+		return validJSONObject(args) || (args == "" && b.sawEmptyObj)
+	default:
+		return false
+	}
+}
+
+// buildSplit partitions streamed Claude blocks along canonical block index
+// order 0..prefixEnd into a reusable Keep prefix (requiring >= 1 complete
+// tool_use) and an optional un-reusable Remnant tail.
+func (s *claudeStream) buildSplit(settled bool, stop string) *app.StreamSplit {
+	if s.refused || len(s.blocks) == 0 {
+		return nil
+	}
+	order := slices.SortedFunc(maps.Keys(s.blocks), cmp.Compare[int64])
+	maxIdx := order[len(order)-1]
+	prefixEnd := int64(-1)
+	keepTools := 0
+	for idx := int64(0); idx <= maxIdx; idx++ {
+		st, ok := s.blocks[idx]
+		if !ok || !st.reusable() {
+			break
+		}
+		prefixEnd = idx
+		if st.kind == claudeKindToolUse {
+			keepTools++
+		}
+	}
+	if keepTools == 0 {
+		return nil
+	}
+	var keepText, keepReason strings.Builder
+	var keepCalls []schema.ToolCall
+	keepBlocks := map[int64]*claudeBlockState{}
+	prefixLost := false
+	for idx := int64(0); idx <= prefixEnd; idx++ {
+		st := s.blocks[idx]
+		prefixLost = prefixLost || st.lost
+		cp := &claudeBlockState{kind: st.kind, data: st.data, call: -1, closed: st.closed, lost: st.lost}
+		cp.text.WriteString(st.text.String())
+		cp.sig.WriteString(st.sig.String())
+		switch st.kind {
+		case claudeKindText:
+			keepText.WriteString(st.text.String())
+		case claudeKindThinking:
+			if t := st.text.String(); t != "" {
+				if keepReason.Len() > 0 {
+					keepReason.WriteString("\n\n")
+				}
+				keepReason.WriteString(t)
+			}
+		case claudeKindToolUse:
+			args := st.args.String()
+			if args == "" && st.sawEmptyObj {
+				args = "{}"
+			}
+			liveIdx := st.call
+			cp.call = len(keepCalls)
+			keepCalls = append(keepCalls, schema.ToolCall{
+				Index:    &liveIdx,
+				ID:       st.id,
+				Function: schema.FunctionCall{Name: st.name, Arguments: args},
+			})
+		}
+		keepBlocks[idx] = cp
+	}
+	keep := &schema.Message{
+		Role:             schema.Assistant,
+		Content:          keepText.String(),
+		ReasoningContent: keepReason.String(),
+		ToolCalls:        keepCalls,
+	}
+	remnantHasThought := false
+	var remText, remReason strings.Builder
+	var remCalls []schema.ToolCall
+	for _, idx := range order {
+		if idx <= prefixEnd {
+			continue
+		}
+		st := s.blocks[idx]
+		switch st.kind {
+		case claudeKindText:
+			remText.WriteString(st.text.String())
+		case claudeKindThinking:
+			remnantHasThought = true
+			if t := st.text.String(); t != "" {
+				if remReason.Len() > 0 {
+					remReason.WriteString("\n\n")
+				}
+				remReason.WriteString(t)
+			}
+		case claudeKindRedacted:
+			remnantHasThought = true
+		case claudeKindToolUse:
+			liveIdx := st.call
+			remCalls = append(remCalls, schema.ToolCall{
+				Index:    &liveIdx,
+				ID:       st.id,
+				Function: schema.FunctionCall{Name: st.name, Arguments: st.args.String()},
+			})
+		}
+	}
+	if s.thought {
+		if !settled || remnantHasThought || s.lost || prefixLost {
+			keep.Extra = map[string]any{claudeBlocksKey: claudeBlocks{Lost: true}}
+		} else if key, v := claudeReplay(keepBlocks, false, true); key != "" {
+			keep.Extra = map[string]any{key: v}
+		}
+	}
+	var rem *schema.Message
+	if remText.Len() > 0 || remReason.Len() > 0 || len(remCalls) > 0 {
+		rem = &schema.Message{
+			Role:             schema.Assistant,
+			Content:          remText.String(),
+			ReasoningContent: remReason.String(),
+			ToolCalls:        remCalls,
+		}
+		if stop != "" {
+			rem.ResponseMeta = &schema.ResponseMeta{FinishReason: stop}
+		}
+	}
+	return &app.StreamSplit{Keep: keep, Remnant: rem}
 }

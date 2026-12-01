@@ -7,6 +7,7 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
@@ -96,6 +97,50 @@ func TestStreamDerivedCallIDs(t *testing.T) {
 		if !slices.Equal(committed, []string{d(0), d(1), d(2)}) || len(idsOf(h, runevent.ToolCallResult)) != 0 {
 			t.Fatalf("committed ids %v, results %v", committed, idsOf(h, runevent.ToolCallResult))
 		}
+
+		// With salvage split on length: Keep[0] preserves live derived ID d(0) on M1 and runs;
+		// Remnant[1,2] folds onto M2 (Incomplete) and neither runs.
+		t.Run("with salvage split", func(t *testing.T) {
+			sal := &modelapp.Salvage{
+				Split: &modelapp.StreamSplit{
+					Keep: schema.AssistantMessage("", []schema.ToolCall{
+						{Index: ptr(0), Type: "function", Function: schema.FunctionCall{Name: "read", Arguments: `{}`}},
+					}),
+					Remnant: schema.AssistantMessage("", []schema.ToolCall{
+						{Index: ptr(1), Type: "function", Function: schema.FunctionCall{Name: "write", Arguments: `{"x`}},
+						{Index: ptr(2), Type: "function", Function: schema.FunctionCall{Name: "read", Arguments: `{}`}},
+					}),
+				},
+			}
+			hs := newHarness(t,
+				turn{
+					raw:     []*schema.Message{callChunk(0, "", "read", `{}`), callChunk(1, "", "write", `{"x`), callChunk(2, "", "read", `{}`), finish("length")},
+					salvage: sal,
+				},
+				turn{text: "done", stop: "stop"})
+			hs.tool("read", idem, reply("file"))
+			hs.tool("write", idem, reply("w"))
+			res := hs.mustDrive(app.Ended)
+			if res.Outcome.Kind != domain.OutcomeDone {
+				t.Fatalf("outcome = %+v, want done", res.Outcome)
+			}
+			nodes := hs.mem.Nodes()
+			// Path: [user, M2 (Remnant, Incomplete), M1 (Keep, Complete), tool result(d(0)), final assistant]
+			m2, m1 := nodes[1], nodes[2]
+			if !m2.Meta.Incomplete || m1.Meta.Incomplete {
+				t.Fatalf("M2 incomplete=%v M1 incomplete=%v, want true/false", m2.Meta.Incomplete, m1.Meta.Incomplete)
+			}
+			d1 := func(i int) string { return domain.DerivedID(domain.CallKey{Node: m1.ID, Ordinal: i}) }
+			if got := idsOf(hs, runevent.ToolCallStart); !slices.Equal(got, []string{d1(0), d1(1), d1(2)}) {
+				t.Fatalf("TOOL_CALL_START ids %v", got)
+			}
+			if len(m1.Msg.ToolCalls) != 1 || m1.Msg.ToolCalls[0].ID != d1(0) {
+				t.Fatalf("M1 calls = %+v, want [%s]", m1.Msg.ToolCalls, d1(0))
+			}
+			if len(m2.Msg.ToolCalls) != 2 || hs.execCount("read") != 1 || hs.execCount("write") != 0 {
+				t.Fatalf("M2 calls=%d read=%d write=%d", len(m2.Msg.ToolCalls), hs.execCount("read"), hs.execCount("write"))
+			}
+		})
 	})
 }
 

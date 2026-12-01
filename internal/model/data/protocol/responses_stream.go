@@ -37,6 +37,7 @@ type responsesStream struct {
 	// refused and answered: the reply's text included a refusal, and
 	// answer text, as streamed (the settled items say the same).
 	refused, answered bool
+	terminalSent      bool
 }
 
 // The two text fields chunks carry.
@@ -67,7 +68,11 @@ type streamItem struct {
 	warned bool
 	// settled: the item's final form was read, from its done event or the
 	// final output, so the skeleton holds all of it.
-	settled bool
+	settled      bool
+	incomplete   bool
+	corrupt      bool
+	argsDone     bool
+	seenItemDone bool
 }
 
 // streamPart is one text segment: what reached the chunks (sent) and what
@@ -87,11 +92,20 @@ func newResponsesStream(emit func(*schema.Message), searching bool) *responsesSt
 // error for an event that ends the call (or a broken stream).
 func (s *responsesStream) handle(data []byte) (end bool, err error) {
 	var ev responses.ResponseStreamEventUnion
-	data, _, skip, err := streamEvent("responses", data, &ev)
+	data, badUTF8, skip, err := streamEvent("responses", data, &ev)
 	if skip || err != nil {
 		return false, err
 	}
 	at := s.index(ev)
+	markBad := func() {
+		if !badUTF8 {
+			return
+		}
+		if it := s.byIndex[at]; it != nil && (it.item.Type == itemFunctionCall || strings.HasPrefix(ev.Type, "response.function_call")) {
+			it.corrupt = true
+			it.settled = false
+		}
+	}
 	switch ev.Type {
 	case "response.created", "response.in_progress":
 		if s.reqID == "" {
@@ -102,27 +116,45 @@ func (s *responsesStream) handle(data []byte) (end bool, err error) {
 		}
 	case "response.output_item.added":
 		s.added(at, ev.Item)
+		markBad()
 	case "response.output_text.delta":
 		s.answered = s.answered || ev.Delta != ""
 		s.text(at, fieldContent, fmt.Sprint("c", ev.ContentIndex), ev.Delta)
 	case "response.refusal.delta":
-		s.refused = s.refused || ev.Delta != ""
+		s.refused = true
 		s.text(at, fieldContent, fmt.Sprint("c", ev.ContentIndex), ev.Delta)
 	case "response.reasoning_summary_text.delta":
 		s.text(at, fieldReasoning, fmt.Sprint("s", ev.SummaryIndex), ev.Delta)
 	case "response.output_text.done":
 		s.final(at, fieldContent, fmt.Sprint("c", ev.ContentIndex), ev.Text)
 	case "response.refusal.done":
+		s.refused = true
 		s.final(at, fieldContent, fmt.Sprint("c", ev.ContentIndex), ev.Refusal)
 	case "response.reasoning_summary_text.done":
 		s.final(at, fieldReasoning, fmt.Sprint("s", ev.SummaryIndex), ev.Text)
 	case "response.function_call_arguments.delta":
 		s.argsDelta(at, ev.Delta)
+		markBad()
 	case "response.function_call_arguments.done":
 		s.argsFinal(at, ev.Arguments)
+		markBad()
 	case "response.output_item.done":
 		s.itemDone(at, ev.Item)
+		markBad()
 	case "response.completed", "response.incomplete", "response.failed":
+		if badUTF8 {
+			for i, u := range ev.Response.Output {
+				if u.Type == itemFunctionCall {
+					idx := int64(i)
+					if known, ok := s.byID[u.ID]; u.ID != "" && ok {
+						idx = known
+					}
+					it := s.item(idx)
+					it.corrupt = true
+					it.settled = false
+				}
+			}
+		}
 		return true, s.terminal(ev.Response, strings.TrimPrefix(ev.Type, "response."))
 	case "error":
 		code, message := ev.Code, ev.Message
@@ -207,6 +239,9 @@ func (s *responsesStream) added(index int64, u responses.ResponseOutputItemUnion
 		it.known = true
 	case u.Type == itemFunctionCall:
 		it.known, it.callID, it.name = true, u.CallID, u.Name
+		if strings.ContainsRune(u.CallID+u.Name, 0) {
+			it.corrupt = true
+		}
 		s.startCall(it)
 	case u.Type == itemWebSearch && s.searching:
 	default:
@@ -234,6 +269,9 @@ func (s *responsesStream) argsDelta(index int64, delta string) {
 	if it.call < 0 || delta == "" {
 		return
 	}
+	if strings.ContainsRune(delta, 0) {
+		it.corrupt = true
+	}
 	it.args.WriteString(delta)
 	s.sendArgs(it, delta)
 }
@@ -245,6 +283,9 @@ func (s *responsesStream) argsFinal(index int64, full string) {
 	if it.call < 0 {
 		return
 	}
+	if strings.ContainsRune(full, 0) {
+		it.corrupt = true
+	}
 	rest, ok := strings.CutPrefix(full, it.args.String())
 	if !ok {
 		s.broken = fmt.Errorf("protocol: arguments of call %q changed after they were streamed", it.callID)
@@ -254,6 +295,7 @@ func (s *responsesStream) argsFinal(index int64, full string) {
 		it.args.WriteString(rest)
 		s.sendArgs(it, rest)
 	}
+	it.argsDone = true
 }
 
 func (s *responsesStream) sendArgs(it *streamItem, part string) {

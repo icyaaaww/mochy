@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/mochyai/mochy/internal/egress"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // Router resolves routes for RoutePreview and turns a CallSpec into a
@@ -217,4 +219,27 @@ func (r *Router) Preview(ctx context.Context, owner kernel.OwnerID, model domain
 		}
 	}
 	return p, nil
+}
+
+// SaveRouteIn persists a branch's route state inside the caller's transaction
+// so a round commit and its routing decision land atomically.
+func (r *Router) SaveRouteIn(ctx context.Context, tx store.Tx, owner kernel.OwnerID, branch kernel.BranchID, s domain.RouteState) error {
+	if branch == "" || s.Run == "" {
+		slog.WarnContext(ctx, "model: skipping SaveRouteIn with empty branch or run", "branch", branch, "run", s.Run)
+		return nil
+	}
+	return r.states.SaveRouteIn(ctx, tx, owner, branch, s)
+}
+
+// PendingStop returns the deferred channel stop recorded for run on branch, or
+// nil when none is pending.
+func (r *Router) PendingStop(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, run kernel.RunID) (*CallError, error) {
+	if branch == "" || run == "" {
+		return nil, nil
+	}
+	s, _, err := r.states.Route(ctx, owner, branch)
+	if err != nil || s == nil || s.Run != run || s.Stopped == nil {
+		return nil, err
+	}
+	return routeStopToCallError(s.Stopped), nil
 }

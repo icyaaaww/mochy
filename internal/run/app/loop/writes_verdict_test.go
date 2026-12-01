@@ -52,7 +52,8 @@ func TestCommitRoundUnderStop(t *testing.T) {
 			if stopped {
 				stopFrom(t, b, w, execdomain.UserStop)
 			}
-			h, err := writes(a).CommitRound(ctx, w, assistant(w, "a1"))
+			res, err := writes(a).CommitRound(ctx, w, assistant(w, "a1"))
+			h := res.Head
 			if stopped != errors.Is(err, execdomain.ErrStopped) || (!stopped && err != nil) {
 				t.Fatalf("stopped=%v: CommitRound = %v", stopped, err)
 			}
@@ -103,7 +104,8 @@ func TestStopReadAlongsideCommits(t *testing.T) {
 			}
 		}()
 		for i := range 40 {
-			h, err := c.CommitRound(ctx, w, assistant(w, fmt.Sprintf("a%d", i)))
+			res, err := c.CommitRound(ctx, w, assistant(w, fmt.Sprintf("a%d", i)))
+			h := res.Head
 			if err != nil {
 				close(stop)
 				t.Fatalf("CommitRound %d: %v", i, err)

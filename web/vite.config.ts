@@ -159,7 +159,7 @@ function preloadBootRoute(): Plugin {
 // Gzipped bytes a cold start downloads (the boot set above) and the whole app's JS and CSS.
 // Bytes are exact on every machine, unlike load times, so they can fail the build. The
 // ceilings sit about 10% above the size when they were set; lower them when the app shrinks.
-const BUNDLE_BUDGET_KIB = { boot: 650, all: 1610 } // set 2026-11-07 at 587 and 1465
+const BUNDLE_BUDGET_KIB = { boot: 660, all: 1610 } // boot bumped 2026-11-30 from 650 (at 650 baseline) for round_remnant reconciliation; all set 2026-11-07 at 1465
 
 function bundleBudget(): Plugin {
   return {
