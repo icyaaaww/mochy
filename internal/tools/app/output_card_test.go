@@ -28,7 +28,7 @@ func (long) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (long) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: app.GroupTodo}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: app.GroupTodo}
 }
 
 func (l long) InvokableRun(context.Context, string, ...einotool.Option) (string, error) {

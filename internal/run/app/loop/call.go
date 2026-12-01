@@ -10,6 +10,7 @@ import (
 
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
@@ -28,41 +29,43 @@ const TextBackground = "The tool call continues in the background; its result wi
 // runCall dispatches committed call k and records how it ended. It returns
 // the text eino hands the model's state; the next boundary rebuilds the
 // messages from history, so a parked call's empty text is never sent.
-func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (string, error) {
-	a.mu.Lock()
-	c, ok := a.calls[k]
-	exec := a.exec(k)
-	lease, held := a.execLeases[exec]
-	world, sendNow := a.world, a.sendNow
-	rawTraits, active := a.activeTraits[c.Name]
-	var wireNodes []wire.Node
-	if ok && !active {
-		wireNodes = a.wireNodes()
+func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (text string, err error) {
+	g, end := a.takeGate(k)
+	defer func() {
+		if r := recover(); r != nil {
+			a.d.log.ErrorContext(ctx, "runCall panic", "run", a.spec.Run, "call", k,
+				"panic", r, "stack", string(debug.Stack()))
+			err = fmt.Errorf("runCall panic: %v", r)
+		}
+		if err != nil {
+			a.setBatchErr(err)
+		}
+		end()
+	}()
+
+	if err = a.waitGate(ctx, g); err != nil {
+		return "", err
 	}
-	a.mu.Unlock()
+
+	c, ok, rawTraits, active, closedText, isClosed, preAdopted, wireNodes := a.callSetup(k)
 	if !ok {
 		return "", fmt.Errorf("%w: %v", domain.ErrUnknownToolCall, k)
 	}
+	if isClosed {
+		return closedText, nil
+	}
 	if !active {
-		text := TextUnknownTool
-		if domain.FoldContext(wireNodes).HasTool(c.Name) {
-			text = domain.TextToolDisabled
+		return a.runInactive(ctx, k, c, preAdopted, wireNodes)
+	}
+
+	if g != nil {
+		if err = a.adoptSegment(ctx, g.seg); err != nil {
+			return "", err
 		}
-		a.mu.Lock()
-		w := a.resultWrite(k, text, true, nil)
-		a.mu.Unlock()
-		return text, a.record(ctx, w)
 	}
-	defer a.waitTurn(k)()
-	sc := toolrt.Scope{Owner: a.spec.Owner, Run: a.spec.Run, RootRun: a.spec.RootRun, ParentRun: a.spec.ParentRun, RunExec: a.spec.Exec, Branch: a.spec.Branch,
-		Tree: a.spec.Tree, Exec: exec, Pos: k.Pos(), Call: c.WireID, Model: a.spec.Config.Model, Selection: a.spec.Config.Selection,
-		World: envapp.CallWorld(world), Emit: noEmit{}, Files: a.files()}
-	// The exec key is not renewed (D-r2-1): it follows this process's
-	// liveness row, and ctx, derived from the attempt's Hold, ends the call
-	// when the process stops itself.
-	if held {
-		sc.Lease, sc.Emit, sc.YieldNow, sc.Drain = &lease, a.d.p.Execs.Emitter(lease, exec), sendNow, a.in.Drain
-	}
+
+	exec := a.exec(k)
+	sc := a.callScope(k, c, rawTraits, exec)
 	o, err := a.invokeTool(ctx, toolrt.Invocation{Scope: sc, Name: c.Name, Args: c.Args})
 	if err != nil {
 		return "", fmt.Errorf("tool %s: %w", c.Name, err)
@@ -76,12 +79,11 @@ func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (string, error)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()
 	media, err := a.resultMedia(sctx, string(exec), o.Result)
-	var text string
 	if err == nil {
 		text, err = a.settle(sctx, act, o, media)
 	}
 	if o.Release != nil && final(err) {
-		o.Release(sctx)
+		a.releaseTool(sctx, c.Name, exec, o.Release)
 	}
 	if err == nil {
 		return text, nil
@@ -90,6 +92,71 @@ func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (string, error)
 		a.d.p.Tools.AbortDetached(exec)
 	}
 	return "", err
+}
+
+func (a *attempt) callSetup(k domain.CallKey) (c callInfo, ok bool, rawTraits tool.Traits, active bool, closedText string, isClosed bool, preAdopted bool, wireNodes []wire.Node) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c, ok = a.calls[k]
+	if !ok {
+		return
+	}
+	closedText, isClosed = a.preClosed[k]
+	if isClosed {
+		return
+	}
+	rawTraits, active = a.activeTraits[c.Name]
+	if !active {
+		preAdopted = a.preAdopted[k]
+		wireNodes = a.wireNodes()
+	}
+	return
+}
+
+func (a *attempt) runInactive(ctx context.Context, k domain.CallKey, c callInfo, preAdopted bool, wireNodes []wire.Node) (string, error) {
+	text := TextUnknownTool
+	if domain.FoldContext(wireNodes).HasTool(c.Name) {
+		text = domain.TextToolDisabled
+	}
+	if preAdopted {
+		if err := a.adoptExternal(ctx, []ExecStart{{Key: k, Exec: a.exec(k), Name: c.Name, Call: c.WireID}}); err != nil {
+			return "", err
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w := a.resultWrite(k, text, true, nil)
+	return text, a.recordLocked(ctx, w)
+}
+
+func (a *attempt) callScope(k domain.CallKey, c callInfo, rawTraits tool.Traits, exec kernel.ExecID) toolrt.Scope {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	lease, held := a.execLeases[exec]
+	world, sendNow := a.world, a.sendNow
+	if !callNeedsWorld(c.Name, rawTraits, c.Args) && a.priorEnvSwitchUnresolved(k) {
+		world = nil
+	}
+	sc := toolrt.Scope{Owner: a.spec.Owner, Run: a.spec.Run, RootRun: a.spec.RootRun, ParentRun: a.spec.ParentRun, RunExec: a.spec.Exec, Branch: a.spec.Branch,
+		Tree: a.spec.Tree, Exec: exec, Pos: k.Pos(), Call: c.WireID, Model: a.spec.Config.Model, Selection: a.spec.Config.Selection,
+		World: envapp.CallWorld(world), Emit: noEmit{}, Files: a.fileContext()}
+	// The exec key is not renewed: it follows this process's liveness row, and
+	// ctx, derived from the attempt's Hold, ends the call when the process
+	// stops itself.
+	if held {
+		sc.Lease, sc.Emit, sc.YieldNow, sc.Drain = &lease, a.d.p.Execs.Emitter(lease, exec), sendNow, a.in.Drain
+	}
+	return sc
+}
+
+func (a *attempt) releaseTool(ctx context.Context, name string, exec kernel.ExecID, release func(context.Context)) {
+	defer func() {
+		if r := recover(); r != nil {
+			a.d.log.ErrorContext(ctx, "tool release panic", "run", a.spec.Run, "tool", name, "exec", exec,
+				"panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	release(ctx)
 }
 
 // final reports whether a call whose result record ended with err is never
@@ -113,14 +180,6 @@ func (a *attempt) invokeTool(ctx context.Context, inv toolrt.Invocation) (o tool
 	return a.d.exec(ctx, inv)
 }
 
-// files is the read witness as of now, so a call sees the results this
-// round recorded before it started.
-func (a *attempt) files() *tool.FileContext {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.fileContext()
-}
-
 // settle records what a dispatched call ended with, o. The file state the
 // call observed, its display metadata, its external sources and media,
 // the result's stored images, are persisted on its result node; the
@@ -130,11 +189,7 @@ func (a *attempt) settle(ctx context.Context, act domain.Action, o toolrt.Outcom
 	text := textOf(o.Result)
 	switch act.Kind {
 	case domain.ActAsk:
-		a.mu.Lock()
-		wire := a.calls[act.Key].WireID
-		a.mu.Unlock()
-		return "", a.record(ctx, ResultWrite{Key: act.Key, Exec: a.exec(act.Key), WireID: wire, Effect: EffectAsk,
-			Deferred: act.Deferred})
+		return "", a.settleAsk(ctx, act)
 	case domain.ActDelegate:
 		a.mu.Lock()
 		a.dispatched[act.Key] = true
@@ -164,6 +219,64 @@ func (a *attempt) settle(ctx context.Context, act domain.Action, o toolrt.Outcom
 	w.Events = o.Events
 	w.Read = o.Read
 	return text, a.recordLocked(ctx, w)
+}
+
+// settleAsk records an ActAsk deferral. For use_environment, subsequent open
+// world-dependent calls in the same batch are atomically closed with
+// TextEnvSwitchPending in the same RecordResults transaction so they never run
+// against the old environment focus.
+func (a *attempt) settleAsk(ctx context.Context, act domain.Action) error {
+	a.mu.Lock()
+	c := a.calls[act.Key]
+	isEnv := c.Name == toolsdomain.ToolUseEnvironment
+	var toClose []domain.CallKey
+	var toAdopt []ExecStart
+	if isEnv {
+		after := false
+		for _, k2 := range a.batchKeys {
+			if k2 == act.Key {
+				after = true
+				continue
+			}
+			if !after {
+				continue
+			}
+			if _, open := a.view.OpenCall(k2); !open {
+				continue
+			}
+			c2 := a.calls[k2]
+			raw, active := a.activeTraits[c2.Name]
+			if !active || !callNeedsWorld(c2.Name, raw, c2.Args) {
+				continue
+			}
+			toClose = append(toClose, k2)
+			if a.preAdopted[k2] {
+				toAdopt = append(toAdopt, ExecStart{Key: k2, Exec: a.exec(k2), Name: c2.Name, Call: c2.WireID})
+			}
+		}
+	}
+	a.mu.Unlock()
+
+	if len(toAdopt) > 0 {
+		if err := a.adoptExternal(ctx, toAdopt); err != nil {
+			return err
+		}
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rs := make([]ResultWrite, 0, 1+len(toClose))
+	rs = append(rs, ResultWrite{Key: act.Key, Exec: a.exec(act.Key), WireID: c.WireID, Effect: EffectAsk, Deferred: act.Deferred})
+	for _, k2 := range toClose {
+		rs = append(rs, a.resultWrite(k2, domain.TextEnvSwitchPending, true, nil))
+	}
+	if err := a.recordLocked(ctx, rs...); err != nil {
+		return err
+	}
+	for _, k2 := range toClose {
+		a.preClosed[k2] = domain.TextEnvSwitchPending
+	}
+	return nil
 }
 
 // elideSkillResultLocked elides a duplicate activate_skill result against

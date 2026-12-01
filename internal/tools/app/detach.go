@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"sync"
 
+	envapp "github.com/mochyai/mochy/internal/environment/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -184,7 +185,15 @@ func detachable(t toolrt.Tool, tr tool.Traits, inv toolrt.Invocation) bool {
 // call that ends while it is moved hands its end to the attempt. The
 // round's ctx ending first ends the call, as in the foreground. A tool
 // that honours run_in_background, asked to, goes there at once.
-func (c *Catalog) detach(ctx context.Context, inv toolrt.Invocation, run func(context.Context, toolrt.Invocation) (toolrt.Outcome, error)) (toolrt.Outcome, error) {
+func (c *Catalog) detach(ctx context.Context, inv toolrt.Invocation, needsWorld bool, run func(context.Context, toolrt.Invocation) (toolrt.Outcome, error)) (toolrt.Outcome, error) {
+	if needsWorld && inv.World != nil {
+		if err := envapp.PinWorld(ctx, inv.World); err != nil {
+			if ctx.Err() != nil {
+				return toolrt.Outcome{}, context.Cause(ctx)
+			}
+			return settle(ctx, err)
+		}
+	}
 	bg := startsInBackground(tool.ToolName(inv.Name)) && domain.AsksBackground(inv.Args)
 	sw := &switchEmitter{cur: inv.Emit}
 	var lc *leaseCell

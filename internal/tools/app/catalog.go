@@ -121,6 +121,16 @@ func (c *Catalog) Snapshot(name string) (wire.ToolSnapshot, bool) {
 	return s, ok
 }
 
+// Traits returns the registered traits of name from the frozen registry,
+// regardless of per-owner allowlists or round selections.
+func (c *Catalog) Traits(name string) (tool.Traits, bool) {
+	e, ok := c.reg.Lookup(name)
+	if !ok {
+		return tool.Traits{}, false
+	}
+	return e.Traits, true
+}
+
 // ToolEntry is a registered tool as GET /tools lists it.
 type ToolEntry struct {
 	Name  string     `json:"name"`

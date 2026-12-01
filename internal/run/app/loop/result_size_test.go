@@ -23,7 +23,7 @@ func TestLargestUnspilledResultEndsItsCall(t *testing.T) {
 		h := newHarness(t,
 			turn{calls: []schema.ToolCall{call("c1", "Read", `{}`)}},
 			turn{text: "done", stop: "stop"})
-		h.tool("Read", tool.Traits{NoSpill: true}, bulk(toolsdomain.MaxReadContent))
+		h.tool("Read", tool.Traits{NoSpill: true, ConcurrentSafe: tool.Yes}, bulk(toolsdomain.MaxReadContent))
 		res := h.mustDrive(app.Ended)
 		if res.Outcome.Kind != domain.OutcomeDone {
 			t.Fatalf("outcome %+v, want done", res.Outcome)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/mochyai/mochy/internal/tool"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // ActionKind is what to do with one call after it ran or was resumed.
@@ -67,22 +68,44 @@ func ClassifyDispatch(k CallKey, t ToolTraits, o DispatchOutcome) (Action, error
 }
 
 // PlanTakeover decides each open call of a view taken over from an earlier
-// gen (D-al-6). A settled call writes its settlement. A parking call, or an
-// ordinary call whose approval is still asked, is dispatched again by its
-// key. An idempotent call runs again; any other is interrupted.
-func PlanTakeover(v AttemptView, traits func(name string) ToolTraits, settled map[CallKey]Settlement) []Action {
+// gen. Open calls are walked in call order while tracking two barriers:
+//   - interruptedBarrier: an already-adopted non-idempotent barrier call was
+//     interrupted, so subsequent ordinary calls and unadmitted parking calls
+//     must not run on an unknown state;
+//   - envDenied (or priorEnvDenied[c.Key] for an approval denial already
+//     committed earlier in the same assistant turn): an earlier use_environment
+//     call was denied, so subsequent non-parking calls that need the
+//     environment World are interrupted rather than running on the old focus.
+func PlanTakeover(v AttemptView, traits func(name string) ToolTraits, needsWorld func(OpenCall) bool, settled map[CallKey]Settlement, adopted map[CallKey]bool, priorEnvDenied map[CallKey]bool) []Action {
 	out := make([]Action, 0, len(v.Open))
+	interruptedBarrier := false
+	envDenied := false
 	for _, c := range v.Open {
 		t := traits(c.Name)
 		s, ok := settled[c.Key]
 		switch {
 		case ok && s.Kind != "":
-			out = append(out, PlanResume(s))
+			act := PlanResume(s)
+			if c.Name == toolsdomain.ToolUseEnvironment && act.Kind == ActDenied {
+				envDenied = true
+			}
+			out = append(out, act)
 		case t.Parks():
-			out = append(out, Action{Key: c.Key, Kind: ActRedispatch})
-		case t.Idempotent:
+			if !interruptedBarrier || adopted[c.Key] {
+				out = append(out, Action{Key: c.Key, Kind: ActRedispatch})
+			} else {
+				out = append(out, Action{Key: c.Key, Kind: ActInterrupted})
+			}
+		case interruptedBarrier:
+			out = append(out, Action{Key: c.Key, Kind: ActInterrupted})
+		case (envDenied || priorEnvDenied[c.Key]) && needsWorld != nil && needsWorld(c):
+			out = append(out, Action{Key: c.Key, Kind: ActInterrupted})
+		case t.Idempotent || !adopted[c.Key]:
 			out = append(out, Action{Key: c.Key, Kind: ActRedispatch})
 		default:
+			if !t.ConcurrentSafe {
+				interruptedBarrier = true
+			}
 			out = append(out, Action{Key: c.Key, Kind: ActInterrupted})
 		}
 	}

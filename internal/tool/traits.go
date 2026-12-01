@@ -28,13 +28,14 @@ type Needs struct {
 // breaking schema compatibility version (0 is normalized to 1); bump it only
 // on breaking parameter contract changes so active Epochs re-bake.
 type Traits struct {
-	Idempotent    Tri
-	Yieldable     Tri
-	Needs         Needs
-	Group         string
-	Modes         []string
-	Defers        DeferKind
-	NoSpill       bool
-	EveryRun      bool
-	CompatVersion int
+	Idempotent     Tri
+	Yieldable      Tri
+	ConcurrentSafe Tri
+	Needs          Needs
+	Group          string
+	Modes          []string
+	Defers         DeferKind
+	NoSpill        bool
+	EveryRun       bool
+	CompatVersion  int
 }

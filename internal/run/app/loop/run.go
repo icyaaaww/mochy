@@ -33,13 +33,17 @@ func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error
 	budget := a.view.Budget()
 	msgs := a.materialize(plan)
 	a.mu.Unlock()
+	declared := make(map[string]bool, len(plan.Tools))
+	for _, snap := range plan.Tools {
+		declared[snap.Name] = true
+	}
 	cfg := &adk.ChatModelAgentConfig{
 		Name:                "loop",
 		Description:         "one attempt of a run",
 		Model:               b.Model,
 		ModelFailoverConfig: b.Failover,
 		MaxIterations:       budget,
-		Handlers:            []adk.ChatModelAgentMiddleware{&loop{a: a, initial: plan, toolsHash: plan.ToolsHash}},
+		Handlers:            []adk.ChatModelAgentMiddleware{&loop{a: a, initial: plan, toolsHash: plan.ToolsHash, declared: declared}},
 	}
 	cfg.ToolsConfig.Tools = tools
 	// A call to a tool not declared in plan.Tools stays open here; the next

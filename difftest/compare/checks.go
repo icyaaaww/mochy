@@ -328,6 +328,7 @@ const (
 	decidedEnvironment = "default environment (docs/default-environment.md)"
 	decidedSessions    = "sessions (docs/decisions.md 会话发现、投递与读取; docs/subagent-input.md)"
 	decidedReports     = "sub-agent reports (docs/decisions.md 子代理以会话保留来源; docs/subagent-lifecycle.md)"
+	decidedToolBarrier = "call-order write-serial barrier (docs/decisions.md 同轮工具调用按顺序写串行屏障调度)"
 )
 
 // afterUserMessage reports whether the element at keys of frame follows a

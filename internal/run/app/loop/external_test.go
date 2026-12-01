@@ -73,11 +73,11 @@ func TestReceiptNamesItsBackgroundTask(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{calls: []schema.ToolCall{call("c1", "Bg", `{}`), call("c2", "Bg", `{"web":true}`)}}, turn{text: "done"})
-		// The two calls run in parallel: their receipts come in the order they
-		// finish, and both write execs.
+		// Both calls write background receipts; Bg declares ConcurrentSafe: No,
+		// so they settle in call order.
 		var mu sync.Mutex
 		execs := map[string]string{}
-		h.tool("Bg", tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes}, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		h.tool("Bg", tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, ConcurrentSafe: tool.No}, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			o := callOut("receipt", false)
 			o.Deferred = &tool.Deferred{Kind: tool.DeferBackground, Exec: inv.Exec, Pos: inv.Pos, Handle: []byte("h")}
 			mu.Lock()

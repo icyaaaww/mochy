@@ -7,7 +7,7 @@ import (
 	"github.com/mochyai/mochy/internal/tool"
 )
 
-var okTraits = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: "fs"}
+var okTraits = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: "fs"}
 
 func TestValidName(t *testing.T) {
 	for _, tc := range []struct {
@@ -44,12 +44,15 @@ func TestRegister(t *testing.T) {
 		{"ok", "Read", okTraits, ToolShape{}, nil},
 		{"bad name", "bad name", okTraits, ToolShape{}, ErrInvalidToolName},
 		{"duplicate", "Dup", okTraits, ToolShape{}, ErrDuplicateTool},
-		{"idempotent unset", "A", tool.Traits{Yieldable: tool.No, Group: "g"}, ToolShape{}, ErrTraitsUndeclared},
-		{"yieldable unset", "B", tool.Traits{Idempotent: tool.No, Group: "g"}, ToolShape{}, ErrTraitsUndeclared},
-		{"group empty", "C", tool.Traits{Idempotent: tool.No, Yieldable: tool.No}, ToolShape{}, ErrTraitsUndeclared},
+		{"idempotent unset", "A", tool.Traits{Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: "g"}, ToolShape{}, ErrTraitsUndeclared},
+		{"yieldable unset", "B", tool.Traits{Idempotent: tool.No, ConcurrentSafe: tool.Yes, Group: "g"}, ToolShape{}, ErrTraitsUndeclared},
+		{"concurrent safe unset", "G", tool.Traits{Idempotent: tool.No, Yieldable: tool.No, Group: "g"}, ToolShape{}, ErrTraitsUndeclared},
+		{"group empty", "C", tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No}, ToolShape{}, ErrTraitsUndeclared},
 		{"yieldable intent", "D", yieldable, ToolShape{Intent: true}, ErrToolShape},
 		{"yieldable runs", "E", yieldable, ToolShape{}, nil},
 		{"intent not yieldable", "F", okTraits, ToolShape{Intent: true}, nil},
+		{"question concurrent safe", "H", tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Defers: tool.DeferQuestion, Group: "g"}, ToolShape{Intent: true}, ErrToolShape},
+		{"question serial", "I", tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.No, Defers: tool.DeferQuestion, Group: "g"}, ToolShape{Intent: true}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := NewRegistry[string]()
@@ -85,5 +88,27 @@ func TestFreeze(t *testing.T) {
 	}
 	if _, ok := r.Lookup("B"); ok {
 		t.Fatal("frozen registry gained B")
+	}
+}
+
+func TestReadNeedsWorld(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args string
+		want bool
+	}{
+		{"cloud path", `{"file_path":"files://notes.txt"}`, false},
+		{"cloud nested", `{"file_path":"files://a/b/c.md"}`, false},
+		{"local absolute", `{"file_path":"/src/a.go"}`, true},
+		{"local relative", `{"file_path":"src/a.go"}`, true},
+		{"empty path", `{"file_path":""}`, true},
+		{"empty args", ``, true},
+		{"malformed json", `{bad`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ReadNeedsWorld(tc.args); got != tc.want {
+				t.Fatalf("ReadNeedsWorld(%q) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
 	}
 }

@@ -33,9 +33,9 @@ func wantQueuedFollow(t *testing.T, r *rig, p loopapp.DriveResult) {
 	if e == nil || e.Kind() != execdomain.KindTool || !e.IsEnded() || e.Outcome().Status != execdomain.Completed {
 		t.Fatalf("receipt execution: %+v", e)
 	}
-	s, err := (loopapp.Settlements{Exec: r.Exec}).ReadResult(t.Context(), id, tool.DeferDelegation)
-	if err != nil || s.IsError || s.Kind != ldomain.SettleDelegation || len(s.Display) != 0 || !strings.Contains(s.Payload, "status: queued\n") {
-		t.Fatalf("receipt: %+v %v", s, err)
+	s, exists, err := (loopapp.Settlements{Exec: r.Exec}).ReadResult(t.Context(), id, tool.DeferDelegation)
+	if err != nil || !exists || s.IsError || s.Kind != ldomain.SettleDelegation || len(s.Display) != 0 || !strings.Contains(s.Payload, "status: queued\n") {
+		t.Fatalf("receipt: %+v exists=%v %v", s, exists, err)
 	}
 }
 

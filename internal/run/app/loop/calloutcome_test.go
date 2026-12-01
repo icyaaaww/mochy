@@ -84,7 +84,7 @@ func callOut(s string, isError bool) toolrt.Outcome {
 func TestUncommittedBackgroundHandoverAbortsDetached(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-		yieldable := tool.Traits{Idempotent: tool.No, Yieldable: tool.Yes}
+		yieldable := tool.Traits{Idempotent: tool.No, Yieldable: tool.Yes, ConcurrentSafe: tool.No}
 		for _, stopBeforeCommit := range []bool{false, true} {
 			t.Run(map[bool]string{false: "committed", true: "stopped_before_commit"}[stopBeforeCommit], func(t *testing.T) {
 				h := newHarness(t, turn{calls: []schema.ToolCall{call("c", "fetch", "{}")}, stop: "tool_calls"},

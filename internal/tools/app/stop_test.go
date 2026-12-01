@@ -28,7 +28,7 @@ func (waitTool) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (waitTool) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.No, Yieldable: tool.No, Group: app.GroupWeb}
+	return tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: app.GroupWeb}
 }
 
 func (w waitTool) InvokableRun(ctx context.Context, _ string, _ ...einotool.Option) (string, error) {

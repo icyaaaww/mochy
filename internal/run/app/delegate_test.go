@@ -141,9 +141,9 @@ func TestRefusedSubagentSettlesAsToolError(t *testing.T) {
 			if e == nil || e.Kind() != execdomain.KindTool || !e.IsEnded() || e.Outcome().Status != execdomain.Failed {
 				t.Fatalf("rejected child exec = %+v", e)
 			}
-			s, err := loop.Settlements{Exec: r.Exec}.ReadResult(ctx, childExec, tool.DeferDelegation)
-			if err != nil || s.Kind != ldomain.SettleDelegation || !s.IsError || !strings.Contains(s.Payload, `"error":"start sub-agent:`) {
-				t.Fatalf("settlement = %+v, %v", s, err)
+			s, exists, err := loop.Settlements{Exec: r.Exec}.ReadResult(ctx, childExec, tool.DeferDelegation)
+			if err != nil || !exists || s.Kind != ldomain.SettleDelegation || !s.IsError || !strings.Contains(s.Payload, `"error":"start sub-agent:`) {
+				t.Fatalf("settlement = %+v, exists=%v, %v", s, exists, err)
 			}
 			// Redoing the same park is idempotent via ReadResult.
 			if res, err := uc.RunAttempt(ctx, runapp.Attempt{Run: w.Ref.Run, Owner: owner, Lease: w.Ref.Lease}); err != nil || res.Kind != runapp.ResultWait {

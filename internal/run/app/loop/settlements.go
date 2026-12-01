@@ -3,6 +3,7 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	execapp "github.com/mochyai/mochy/internal/execution/app"
@@ -97,25 +98,40 @@ func settlementOf(k domain.CallKey, q inboxdomain.Question, o inboxdomain.Outcom
 	return st
 }
 
-// ReadResult settles a message from its persisted receipt. A child run moved to the
-// background is SettleMoved whether or not it has ended since, its result
-// going to the parent's branch as a notice; a foreground one that ended is
-// its result.
-func (s Settlements) ReadResult(ctx context.Context, exec kernel.ExecID, kind tool.DeferKind) (domain.Settlement, error) {
+// HasExec reports whether an execution row exists for exec.
+func (s Settlements) HasExec(ctx context.Context, exec kernel.ExecID) (bool, error) {
+	_, err := s.Exec.ReadResult(ctx, exec)
+	if errors.Is(err, execapp.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ReadResult settles a message from its persisted receipt and reports whether
+// its execution row exists. A missing row (execapp.ErrNotFound) returns a zero
+// settlement with exists=false. A child run moved to the background is
+// SettleMoved whether or not it has ended since, its result going to the
+// parent's branch as a notice; a foreground one that ended is its result.
+func (s Settlements) ReadResult(ctx context.Context, exec kernel.ExecID, kind tool.DeferKind) (domain.Settlement, bool, error) {
 	st, err := s.Exec.ReadResult(ctx, exec)
 	switch {
+	case errors.Is(err, execapp.ErrNotFound):
+		return domain.Settlement{}, false, nil
 	case err != nil:
-		return domain.Settlement{}, err
+		return domain.Settlement{}, false, err
 	case kind == tool.DeferDelegation && st.Delivery == execdomain.Background:
-		return domain.Settlement{Kind: domain.SettleMoved}, nil
+		return domain.Settlement{Kind: domain.SettleMoved}, true, nil
 	case st.Ended == nil:
-		return domain.Settlement{}, nil
+		return domain.Settlement{}, true, nil
 	}
 	o := st.Ended.Outcome
 	result := domain.Settlement{Kind: domain.SettleDelegation, Payload: string(st.Result.Inline), IsError: o.Status != execdomain.Completed}
 	// A send or queued continuation ends at delivery, without a sub-agent card.
 	if kind == tool.DeferSessionMessage || strings.HasPrefix(result.Payload, "status: queued\n") {
-		return result, nil
+		return result, true, nil
 	}
 	header, _, _ := strings.Cut(result.Payload, "\n\n")
 	result.Display, _ = json.Marshal(map[string]map[string]any{"subagent": { // string and bool fields only
@@ -123,5 +139,5 @@ func (s Settlements) ReadResult(ctx context.Context, exec kernel.ExecID, kind to
 		"run_id":                  string(exec),
 		"background_work_pending": strings.Contains("\n"+header+"\n", "\nbackground_work_pending: true\n"),
 	}})
-	return result, nil
+	return result, true, nil
 }

@@ -96,15 +96,15 @@ func newFixture(t *testing.T) *Fixture {
 }
 
 func sampleTools(st *state) []toolrt.Tool {
-	shell := tool.Traits{Idempotent: tool.No, Yieldable: tool.Yes, Needs: tool.Needs{World: true}}
+	shell := tool.Traits{Idempotent: tool.No, Yieldable: tool.Yes, ConcurrentSafe: tool.No, Needs: tool.Needs{World: true}}
 	return []toolrt.Tool{
 		echoTool{base{Echo, plainTraits}, st},
-		echoTool{base{Movable, tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes}}, st},
-		worldTool{base{NeedsWorld, tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Needs: tool.Needs{World: true}}}, st},
-		intentTool{base{Ask, tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Defers: tool.DeferQuestion}}, st, tool.DeferQuestion},
-		intentTool{base{Delegate, tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Defers: tool.DeferDelegation}}, st, tool.DeferDelegation},
+		echoTool{base{Movable, tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, ConcurrentSafe: tool.Yes}}, st},
+		worldTool{base{NeedsWorld, tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Needs: tool.Needs{World: true}}}, st},
+		intentTool{base{Ask, tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.No, Defers: tool.DeferQuestion}}, st, tool.DeferQuestion},
+		intentTool{base{Delegate, tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Defers: tool.DeferDelegation}}, st, tool.DeferDelegation},
 		shellTool{base{Shell, shell}, st},
-		noteTool{base{Note, tool.Traits{Idempotent: tool.No, Yieldable: tool.No}}, st},
+		noteTool{base{Note, tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No}}, st},
 	}
 }
 

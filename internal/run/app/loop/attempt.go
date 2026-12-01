@@ -54,9 +54,13 @@ type attempt struct {
 	calls        map[domain.CallKey]callInfo
 	byWire       map[string]domain.CallKey
 	dispatched   map[domain.CallKey]bool
-	// turns are the turns of the dispatched calls that may ask the user
-	// (queueAsks).
-	turns map[domain.CallKey]turn
+	// Batch barrier state, reset per batch in scheduleBatch.
+	gates     map[domain.CallKey]*gate
+	batchKeys []domain.CallKey
+	preClosed map[domain.CallKey]string
+	batchErr  error
+	// Takeover state for calls carried over from an earlier attempt.
+	preAdopted map[domain.CallKey]bool
 	// resumed is the settled approval each call takeover runs again
 	// resumes from: that call's result delivers its question execution
 	// and carries its settled card.
@@ -106,7 +110,9 @@ func (d *Driver) newAttempt(in DriveInput) *attempt {
 		calls:        map[domain.CallKey]callInfo{},
 		byWire:       map[string]domain.CallKey{},
 		dispatched:   map[domain.CallKey]bool{},
-		turns:        map[domain.CallKey]turn{},
+		gates:        map[domain.CallKey]*gate{},
+		preClosed:    map[domain.CallKey]string{},
+		preAdopted:   map[domain.CallKey]bool{},
 		resumed:      map[domain.CallKey]domain.Settlement{},
 		execLeases:   map[kernel.ExecID]kernel.LeaseRef{},
 	}
@@ -179,10 +185,20 @@ func (a *attempt) emitContextState(instructionsHash string) {
 	a.emit(ev)
 }
 
-// traits returns the active tool traits for name. Caller holds mu (or owns a
-// alone before concurrent dispatch).
+// traits returns the active tool traits for name, falling back to the frozen
+// catalog registry when the tool was disabled after an earlier attempt so
+// takeover classifies its historical executions accurately. Caller holds mu
+// (or owns a alone before concurrent dispatch).
 func (a *attempt) traits(name string) domain.ToolTraits {
-	return domain.TraitsOf(a.activeTraits[name])
+	if t, ok := a.activeTraits[name]; ok {
+		return domain.TraitsOf(t)
+	}
+	if a.d.p.Tools != nil {
+		if t, ok := a.d.p.Tools.Traits(name); ok {
+			return domain.TraitsOf(t)
+		}
+	}
+	return domain.ToolTraits{}
 }
 
 func (a *attempt) selectTools() ([]wire.ToolSnapshot, map[string]tool.Traits) {

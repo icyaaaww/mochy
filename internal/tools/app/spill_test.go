@@ -22,7 +22,7 @@ func (optional) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (optional) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: app.GroupTodo}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: app.GroupTodo}
 }
 
 func (optional) InvokableRun(_ context.Context, args string, _ ...einotool.Option) (string, error) {

@@ -34,7 +34,7 @@ func (ReadSession) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (ListSessions) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: group}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: group}
 }
 
 func (ReadSession) Traits() tool.Traits { return ListSessions{}.Traits() }

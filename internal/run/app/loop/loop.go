@@ -19,6 +19,7 @@ type loop struct {
 	a         *attempt
 	initial   *domain.CompiledPlan
 	toolsHash [32]byte
+	declared  map[string]bool
 }
 
 // BeforeModelRewriteState consumes the already-compiled initial plan on the
@@ -81,7 +82,7 @@ func (l *loop) AfterModelRewriteState(ctx context.Context, st *adk.ChatModelAgen
 	for i := range out.ToolCalls {
 		keys[i] = domain.CallKey{Node: a.view.LastNode, Ordinal: i}
 	}
-	return ctx, st, a.prepare(ctx, keys)
+	return ctx, st, a.prepare(ctx, keys, l.declared)
 }
 
 func (l *loop) WrapModel(_ context.Context, m einomodel.BaseChatModel, _ *adk.ModelContext) (einomodel.BaseChatModel, error) {

@@ -208,7 +208,11 @@ func (e execResults) ReadResult(_ context.Context, id kernel.ExecID) (execapp.Se
 	if id == "broken" {
 		return execapp.Settlement{}, errBroken
 	}
-	return e[id], nil
+	st, ok := e[id]
+	if !ok {
+		return execapp.Settlement{}, execapp.ErrNotFound
+	}
+	return st, nil
 }
 
 var errBroken = errors.New("broken")
@@ -227,20 +231,26 @@ func TestReadResult(t *testing.T) {
 		"failed":  {Ended: ended(execdomain.Failed), Result: execdomain.ResultRef{Inline: []byte("boom")}},
 	}
 	for _, c := range []struct {
-		exec kernel.ExecID
-		want loopdomain.Settlement
-		err  error
+		exec   kernel.ExecID
+		want   loopdomain.Settlement
+		exists bool
+		err    error
 	}{
-		{"running", loopdomain.Settlement{}, nil},
+		{"missing", loopdomain.Settlement{}, false, nil},
+		{"running", loopdomain.Settlement{}, true, nil},
 		{"done", loopdomain.Settlement{Kind: loopdomain.SettleDelegation, Payload: "ok",
-			Display: json.RawMessage(`{"subagent":{"background_work_pending":false,"run_id":"done","status":"completed"}}`)}, nil},
+			Display: json.RawMessage(`{"subagent":{"background_work_pending":false,"run_id":"done","status":"completed"}}`)}, true, nil},
 		{"failed", loopdomain.Settlement{Kind: loopdomain.SettleDelegation, Payload: "boom", IsError: true,
-			Display: json.RawMessage(`{"subagent":{"background_work_pending":false,"run_id":"failed","status":"error"}}`)}, nil},
-		{"broken", loopdomain.Settlement{}, errBroken},
+			Display: json.RawMessage(`{"subagent":{"background_work_pending":false,"run_id":"failed","status":"error"}}`)}, true, nil},
+		{"broken", loopdomain.Settlement{}, false, errBroken},
 	} {
-		got, err := app.Settlements{Exec: ex}.ReadResult(t.Context(), c.exec, tool.DeferDelegation)
-		if !reflect.DeepEqual(got, c.want) || !errors.Is(err, c.err) {
-			t.Errorf("ReadResult(%s) = %+v, %v; want %+v, %v", c.exec, got, err, c.want, c.err)
+		got, exists, err := app.Settlements{Exec: ex}.ReadResult(t.Context(), c.exec, tool.DeferDelegation)
+		if !reflect.DeepEqual(got, c.want) || exists != c.exists || !errors.Is(err, c.err) {
+			t.Errorf("ReadResult(%s) = %+v, exists=%v, %v; want %+v, exists=%v, %v", c.exec, got, exists, err, c.want, c.exists, c.err)
+		}
+		has, herr := app.Settlements{Exec: ex}.HasExec(t.Context(), c.exec)
+		if has != c.exists || !errors.Is(herr, c.err) {
+			t.Errorf("HasExec(%s) = %v, %v; want %v, %v", c.exec, has, herr, c.exists, c.err)
 		}
 	}
 }
@@ -252,9 +262,9 @@ func TestReadMessageReceipt(t *testing.T) {
 			result = `{"success":false,"error":"unknown session"}`
 		}
 		ex := execResults{"sent": {Ended: ended(status), Result: execdomain.ResultRef{Inline: []byte(result)}}}
-		got, err := (app.Settlements{Exec: ex}).ReadResult(t.Context(), "sent", tool.DeferSessionMessage)
-		if err != nil || got.Kind != loopdomain.SettleDelegation || got.Payload != result || got.IsError != (status == execdomain.Failed) || got.Display != nil {
-			t.Fatalf("%s: result %+v, err %v", status, got, err)
+		got, exists, err := (app.Settlements{Exec: ex}).ReadResult(t.Context(), "sent", tool.DeferSessionMessage)
+		if err != nil || !exists || got.Kind != loopdomain.SettleDelegation || got.Payload != result || got.IsError != (status == execdomain.Failed) || got.Display != nil {
+			t.Fatalf("%s: result %+v, exists=%v, err %v", status, got, exists, err)
 		}
 	}
 }

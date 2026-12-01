@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mochyai/mochy/internal/environment/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -43,25 +44,57 @@ func (b *branchOpener) openCreated(ctx context.Context) (execenv.World, kernel.M
 	if err != nil {
 		return nil, "", nil, err
 	}
+	return b.openTarget(ctx, e, nextOp{machine: m}, true)
+}
+
+// openTarget opens target (e, n). When cache is true (normal foreground open),
+// it updates b's cached machine/world and allows sandbox default fallback;
+// when cache is false (pinned call), it reuses b.world if b already caches
+// n.machine without mutating b's cache, and refuses to silently fall back if
+// a pinned sandbox has disappeared. Any deferred auto-mount (n.pin != nil) is
+// applied under CAS only if the branch still has no focus.
+func (b *branchOpener) openTarget(ctx context.Context, e *domain.BranchEnv, n nextOp, cache bool) (execenv.World, kernel.MachineID, *Created, error) {
+	if n.pin != nil {
+		if err := requireOnline(ctx, b.u.status, e.Owner(), n.pin.Machine); err != nil {
+			return nil, "", nil, err
+		}
+		if err := retryCAS(func() error {
+			cur, v, err := b.u.branches.Get(ctx, b.branch)
+			if err != nil || !cur.Focus().None() {
+				return err
+			}
+			if err := cur.ApplyApproval(*n.pin, b.u.clock.Now()); err != nil {
+				return err
+			}
+			_, err = b.u.branches.Save(ctx, cur, v)
+			return err
+		}); err != nil {
+			return nil, "", nil, err
+		}
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if m == "" {
-		w, c, err := b.u.openSandbox(ctx, e)
+	if n.machine == "" {
+		w, c, err := b.u.openSandbox(ctx, e, cache)
 		if err != nil {
 			return nil, "", nil, err
 		}
-		b.machine, b.world = "", w
+		if cache {
+			b.machine, b.world = "", w
+		}
 		return w, "", c, nil
 	}
-	if b.world != nil && b.machine == m {
-		return b.world, m, nil, nil
+	if b.world != nil && b.machine == n.machine {
+		return b.world, n.machine, nil, nil
 	}
-	opened, err := b.u.openMachine(ctx, b.branch, e.Owner(), m)
+	opened, err := b.u.openMachine(ctx, b.branch, e.Owner(), n.machine)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	b.machine, b.world = m, opened
-	return opened, m, nil, nil
+	if cache {
+		b.machine, b.world = n.machine, opened
+	}
+	return opened, n.machine, nil, nil
 }
 
 func (b *branchOpener) opened() execenv.World {
@@ -76,10 +109,27 @@ func (b *branchOpener) opened() execenv.World {
 type callOpener struct {
 	b *branchOpener
 
-	mu      sync.Mutex
-	world   execenv.World
-	machine kernel.MachineID
-	created *Created
+	mu        sync.Mutex
+	world     execenv.World
+	machine   kernel.MachineID
+	created   *Created
+	pinned    bool
+	pinnedEnv *domain.BranchEnv
+	pinnedOp  nextOp
+}
+
+func (c *callOpener) pin(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.world != nil || c.pinned {
+		return nil
+	}
+	e, n, err := c.b.u.pinTarget(ctx, c.b.branch)
+	if err != nil {
+		return err
+	}
+	c.pinned, c.pinnedEnv, c.pinnedOp = true, e, n
+	return nil
 }
 
 func (c *callOpener) open(ctx context.Context) (execenv.World, error) {
@@ -88,7 +138,17 @@ func (c *callOpener) open(ctx context.Context) (execenv.World, error) {
 	if c.world != nil {
 		return c.world, nil
 	}
-	w, m, created, err := c.b.openCreated(ctx)
+	var (
+		w       execenv.World
+		m       kernel.MachineID
+		created *Created
+		err     error
+	)
+	if c.pinned {
+		w, m, created, err = c.b.openTarget(ctx, c.pinnedEnv, c.pinnedOp, false)
+	} else {
+		w, m, created, err = c.b.openCreated(ctx)
+	}
 	if err == nil {
 		c.world, c.machine, c.created = w, m, created
 	}
@@ -115,6 +175,22 @@ func CallWorld(w execenv.World) execenv.World {
 		return w
 	}
 	return &lazyWorld{o: &callOpener{b: b}}
+}
+
+// PinWorld fixes the target environment of a per-call World before the call
+// moves to the background, so a subsequent environment switch in the same
+// round cannot redirect the background work. Worlds not created by CallWorld
+// pass through with nil.
+func PinWorld(ctx context.Context, w execenv.World) error {
+	l, ok := w.(*lazyWorld)
+	if !ok {
+		return nil
+	}
+	c, ok := l.o.(*callOpener)
+	if !ok {
+		return nil
+	}
+	return c.pin(ctx)
 }
 
 // lazyWorld is a World whose operations run in the world o opens.

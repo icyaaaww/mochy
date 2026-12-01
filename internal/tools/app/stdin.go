@@ -78,7 +78,7 @@ func writeStdin(s Sessions, worlds Worlds, clock kernel.Clock) toolrt.Tool {
 					"set it a little longer than you expect it to keep running."),
 				"max_output_tokens": integer(descMaxOutputTokens),
 			}, "session_id"),
-		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, Group: GroupShell, NoSpill: true, EveryRun: true},
+		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: GroupShell, NoSpill: true, EveryRun: true},
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (toolrt.Outcome, error) {
 			var a stdinArgs
 			if err := decode(args, &a); err != nil {
@@ -255,7 +255,7 @@ func taskStop(s Sessions) toolrt.Tool {
 			"(on Windows, killed at once), and the result is its final output and exit code. "+
 			"For another task the returned status is final only after execution has exited. Repeating is safe.",
 			map[string]*schema.ParameterInfo{"task_id": str("Session ID from exec_command, or background task ID from a receipt")}, "task_id"),
-		traits: tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: GroupShell, NoSpill: true, EveryRun: true},
+		traits: tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: GroupShell, NoSpill: true, EveryRun: true},
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (toolrt.Outcome, error) {
 			var a struct {
 				TaskID string `json:"task_id"`

@@ -63,9 +63,9 @@ func TestSubagentReportsEveryRunToOriginalParent(t *testing.T) {
 				if background {
 					expected = 1
 				} else {
-					st, err := (loopapp.Settlements{Exec: r.Exec}).ReadResult(ctx, child.Exec(), tool.DeferDelegation)
-					if err != nil || st.Kind != ldomain.SettleDelegation || st.Payload != report {
-						t.Fatalf("foreground result: %+v %v", st, err)
+					st, exists, err := (loopapp.Settlements{Exec: r.Exec}).ReadResult(ctx, child.Exec(), tool.DeferDelegation)
+					if err != nil || !exists || st.Kind != ldomain.SettleDelegation || st.Payload != report {
+						t.Fatalf("foreground result: %+v exists=%v %v", st, exists, err)
 					}
 				}
 				if got := len(notices(t, r.fx, parent.Branch)); got != expected {
@@ -195,9 +195,9 @@ func TestSubagentOtherParentBranchStillReportsToOriginal(t *testing.T) {
 		if ns := notices(t, r.fx, sibling.Branch); len(ns) != 0 {
 			t.Fatalf("foreground caller got duplicate report: %+v", ns)
 		}
-		st, err := (loopapp.Settlements{Exec: r.Exec}).ReadResult(ctx, next.Exec(), tool.DeferDelegation)
-		if err != nil || st.Kind != ldomain.SettleDelegation {
-			t.Fatalf("caller result: %+v %v", st, err)
+		st, exists, err := (loopapp.Settlements{Exec: r.Exec}).ReadResult(ctx, next.Exec(), tool.DeferDelegation)
+		if err != nil || !exists || st.Kind != ldomain.SettleDelegation {
+			t.Fatalf("caller result: %+v exists=%v %v", st, exists, err)
 		}
 	})
 }

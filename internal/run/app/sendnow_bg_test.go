@@ -32,18 +32,18 @@ func TestSendNowBackgroundsForeground(t *testing.T) {
 			t.Fatal("send-now did not background the child and wake the parent")
 		}
 		read := loop.Settlements{Exec: r.Exec}
-		s, err := read.ReadResult(ctx, childExec, tool.DeferDelegation)
+		s, exists, err := read.ReadResult(ctx, childExec, tool.DeferDelegation)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.Kind != ldomain.SettleMoved {
-			t.Fatalf("settlement %+v: the parent would park again on a call that went to the background", s)
+		if !exists || s.Kind != ldomain.SettleMoved {
+			t.Fatalf("settlement %+v exists=%v: the parent would park again on a call that went to the background", s, exists)
 		}
 		child := r.run(t, kernel.RunOf(childExec))
 		r.drive = drivesDone
 		r.attempt(t, runapp.Attempt{Run: child.ID, Lease: r.lease(t, child.ID)})
-		if s, err = read.ReadResult(ctx, childExec, tool.DeferDelegation); err != nil || s.Kind != ldomain.SettleMoved {
-			t.Fatalf("after the child's end: %+v, %v", s, err)
+		if s, exists, err = read.ReadResult(ctx, childExec, tool.DeferDelegation); err != nil || !exists || s.Kind != ldomain.SettleMoved {
+			t.Fatalf("after the child's end: %+v, exists=%v, %v", s, exists, err)
 		}
 		if ns := notices(t, r.fx, w.Branch); len(ns) != 1 {
 			t.Fatalf("parent branch notices %d, want 1", len(ns))

@@ -82,7 +82,7 @@ func (t webTool) execute(ctx context.Context, sc toolrt.Scope, args string) (too
 // tools/background.go: WebFetch and WebSearch move after 2 minutes or on
 // send-now, never start there).
 func webTraits() tool.Traits {
-	t := pure(GroupWeb, tool.Needs{})
+	t := pure(GroupWeb, tool.Yes, tool.Needs{})
 	t.Yieldable = tool.Yes
 	return t
 }

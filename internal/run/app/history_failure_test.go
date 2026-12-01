@@ -32,6 +32,7 @@ func (noTools) Select(kernel.OwnerID, tool.Selection) ([]wire.ToolSnapshot, map[
 	return nil, nil
 }
 func (noTools) Snapshot(string) (wire.ToolSnapshot, bool) { return wire.ToolSnapshot{}, false }
+func (noTools) Traits(string) (tool.Traits, bool)         { return tool.Traits{}, false }
 func (noTools) AbortDetached(kernel.ExecID)               {}
 
 func TestHistoryReadKeepsFailing(t *testing.T) {

@@ -302,3 +302,15 @@
 - **没选什么**：保留 `max_elapsed` 并调大默认值；加载旧配置时直接报错拒绝启动。
 - **为什么**：模型生成总时长随输出长度增长，固定总时长上限会把正常输出中的长回答中途截断，重试又从头生成并再次撞墙，甚至耗尽整链预算来不及切换备用来源。真实需要拦截的故障只有两类——迟迟不出首帧（首帧超时）和流中途卡死（每块重置的空闲超时）；正常回答长度已由 `max_output` 兜底。启动时告警并忽略旧键既保住旧配置平滑启动与回滚，又避免运维误以为该限制仍然生效。
 - **何时重新考虑**：若外层调用需要整轮硬截止时间，由调用方通过 context deadline 表达，不用固定总时长截断正常输出的模型流。
+
+## 同轮工具调用按顺序写串行屏障调度
+
+- **选了什么**：在 `tool.Traits` 引入必选三态字段 `ConcurrentSafe`（注册期拒绝 `Unset`，并禁止 `DeferQuestion` 声明 `ConcurrentSafe: Yes`；运行时 `TraitsOf` 对未声明值按 fail-closed 视为不可并发）。`internal/run/app/loop` 用按段划分的调用顺序屏障替代旧的 `queueAsks`：连续的并发安全工具组成并发段继续并行执行；任意非并发安全工具（`Edit`、`Write`、`exec_command`、`write_stdin`、`TaskStop`、`cloud_pull`、`cloud_push`、`delete_object`、`use_environment`、`query_environments`、`AskUserQuestion`、`memories_add_ad_hoc_note`）作为串行屏障，等前一段全部落库后再按调用序独跑并落库，完成后才放行下一段。同步配套五项语义：
+  1. `exec_command` 一律串行，不做命令字符串只读猜测；更新工具描述移除“单条消息并发跑多条独立命令”的旧引导，说明同轮按序执行与 `yield_time_ms` 用法，不升 `CompatVersion` 以保持存量纪元 Prompt Cache 稳定。
+  2. `use_environment` 触发挂载审批（`ActAsk`）时，在同一次 `RecordResults` 事务中将后续开放且依赖环境 World 的调用（含本地 `Read`，不含 `Read("files://...")`）原子关闭为 `TextEnvSwitchPending`；允许继续的非 World 调用在前序 `use_environment` 未解决（开放待批或未成功且无后续成功切换）时拿到空 World，防止超长输出溢写到旧焦点环境；依赖 World 的调用在同步失败（如机器离线）后仍照常在当前焦点执行。接管旧版本已提交拒批结果但仍开放后续 World 调用的批次时，结合持久化审批结论一并阻断后续 World 调用。
+  3. 后台可转交的 World 工具（`cloud_pull`/`cloud_push`）在起后台协程前以只读方式执行 `envapp.PinWorld` 固定目标环境身份（不提前触发默认机器自动挂载或写分支），固定失败即在前台终止，固定沙箱在首次文件操作前已消失时显式报错不静默回退默认沙箱；`use_environment({})` 按 `callExec` 派生确定性容器键保证崩溃重放幂等。
+  4. 执行记录按段惰性接管（`AdoptExecs`），崩溃接管时结合 `HasExec`、合并存在性的 `ReadResult` 与目录级历史特征查询执行六条规则：未触达写屏障的后续调用安全重派，已接管但中断的写屏障阻断后续普通调用与未准入委派，已运行中的委派（即使工具已禁用）继续等待其真实结果。
+  5. 批次进行中触发 `send-now` 时，`sendNow` 通道对整批只关闭一次，后续段中可转后台的调用启动后立即提交后台回执并释放闸门，以免逐条阻塞前台等待 `yield_time_ms`。
+- **没选什么**：保留全部写工具无序并发；靠解析 shell 字符串猜只读命令；按单文件路径加细粒度锁替代调用序屏障；为 `exec_command` 新增 `run_in_background` 参数。
+- **为什么**：同轮 `Edit -> Edit`、`Edit -> Read`、`Edit -> exec_command`、`Write -> Grep`、`query_environments(scope=all) -> query_environments(id)`、`use_environment -> Read/Edit` 与 `cloud_pull(background) -> use_environment` 都存在确定的状态顺序依赖；以 `ConcurrentSafe` 配合分段屏障既保留纯读与多子代理扇出的全部并发度，又保证所有状态写入严格按调用序可见；单工具与纯读并行回合数据库语句数、事务数与 PG 往返数均为 +0。滚动发布或回滚到不支持按段惰性建行的旧版本时，需在切流前排空进行中的多工具开放批次，或先上线具备顺序屏障与接管兼容的过渡版本再开启惰性建行。
+- **何时重新考虑**：若未来引入结构化的只读命令工具或需要跨多个独立沙箱并发跑命令时，可在不破坏同环境调用序的前提下按显式能力另行评估。

@@ -1,19 +1,29 @@
 package app_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	einomodel "github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	activitydata "github.com/mochyai/mochy/internal/activity/data"
+	"github.com/mochyai/mochy/internal/execenv"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store/storetest"
 	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
 )
 
 func sessionReads(d fx) runapp.SessionReads {
@@ -193,4 +203,132 @@ func TestReadSessionPagesForkHistory(t *testing.T) {
 			t.Fatalf("inherited page %s, cursor %q", older, cursor)
 		}
 	})
+}
+
+// TestConcurrentSendMessageLandsInCallOrder verifies end-to-end across
+// loop.Driver -> run/app park() that two concurrent SendMessage calls in one
+// turn finishing in reverse order still enqueue into the target branch's inbox
+// in exact call order ("first", then "second").
+func TestConcurrentSendMessageLandsInCallOrder(t *testing.T) {
+	t.Parallel()
+	rigs(t, func(t *testing.T, r *rig) {
+		target := answered(t, r.fx, "dst")
+		src, srcLease := r.admitOn(t, "src")
+
+		firstArgs, err := json.Marshal(runapp.MessageIntent{To: target.Branch, Message: "first", Call: "c0"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		secondArgs, err := json.Marshal(runapp.MessageIntent{To: target.Branch, Message: "second", Call: "c1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx0, idx1 := 0, 1
+		calls := []schema.ToolCall{
+			{Index: &idx0, ID: "c0", Function: schema.FunctionCall{Name: "SendMessage", Arguments: string(firstArgs)}},
+			{Index: &idx1, ID: "c1", Function: schema.FunctionCall{Name: "SendMessage", Arguments: string(secondArgs)}},
+		}
+
+		snap, err := toolrt.SnapshotOf(&schema.ToolInfo{Name: "SendMessage", Desc: "send peer message"}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		traits := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Defers: tool.DeferSessionMessage}
+		tools := sendMsgTools{snap: snap, traits: traits}
+
+		var entered atomic.Int32
+		bothIn := make(chan struct{})
+		secondDone := make(chan struct{})
+		execFn := func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+			if entered.Add(1) == 2 {
+				close(bothIn)
+			}
+			<-bothIn
+			// Finish in reverse call order: c1 completes before c0.
+			if inv.Pos.Index == 0 {
+				<-secondDone
+			}
+			d := tool.Deferred{Kind: tool.DeferSessionMessage, Exec: inv.Exec, Pos: inv.Pos, Intent: []byte(inv.Args)}
+			if inv.Pos.Index == 1 {
+				close(secondDone)
+			}
+			return toolrt.Outcome{Deferred: &d}, nil
+		}
+
+		var ids atomic.Int32
+		driver := loop.NewDriver(loop.Ports{
+			History:     r.fx.Stores.Conversation,
+			Inputs:      r.fx.Stores.Inbox,
+			Settlements: loop.Settlements{Inbox: r.fx.Stores.Inbox, Exec: r.fx.Exec},
+			Tools:       tools,
+			Worlds:      nilWorldResolver{},
+			Execs:       execapp.NewToolExecs(r.fx.Exec),
+			Models:      oneTurnModel{calls: calls},
+			DB:          r.fx.DB,
+		}, r.fx.Loop(), nil, execFn, loop.Options{
+			NewNodeID: func() kernel.NodeID { return kernel.NodeID(fmt.Sprintf("sm-%d", ids.Add(1))) },
+		})
+		r.drive = func(in loop.DriveInput) (loop.DriveResult, error) {
+			return driver.Drive(ctx, in)
+		}
+
+		res := r.attempt(t, runapp.Attempt{Run: src.Run, Lease: srcLease})
+		if res.Kind != runapp.ResultWait {
+			t.Fatalf("attempt = %+v, want ResultWait", res)
+		}
+
+		items, err := r.fx.Inbox.Queue(ctx, owner, target.Branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 2 {
+			t.Fatalf("target queue len = %d, want 2", len(items))
+		}
+		if got0, got1 := items[0].Content().Text, items[1].Content().Text; got0 != "first" || got1 != "second" {
+			t.Fatalf("target queue order = [%q %q], want [\"first\" \"second\"]", got0, got1)
+		}
+	})
+}
+
+type sendMsgTools struct {
+	snap   wire.ToolSnapshot
+	traits tool.Traits
+}
+
+func (s sendMsgTools) Select(kernel.OwnerID, tool.Selection) ([]wire.ToolSnapshot, map[string]tool.Traits) {
+	return []wire.ToolSnapshot{s.snap}, map[string]tool.Traits{s.snap.Name: s.traits}
+}
+func (s sendMsgTools) Snapshot(name string) (wire.ToolSnapshot, bool) {
+	return s.snap, name == s.snap.Name
+}
+func (s sendMsgTools) Traits(name string) (tool.Traits, bool) {
+	return s.traits, name == s.snap.Name
+}
+func (sendMsgTools) AbortDetached(kernel.ExecID) {}
+
+type nilWorldResolver struct{}
+
+func (nilWorldResolver) Do(context.Context, kernel.BranchID) (execenv.World, error) { return nil, nil }
+
+type oneTurnModel struct{ calls []schema.ToolCall }
+
+func (m oneTurnModel) Bind(context.Context, modelapp.CallSpec) (modelapp.Bound, error) {
+	return modelapp.Bound{Model: m}, nil
+}
+
+func (m oneTurnModel) Generate(context.Context, []*schema.Message, ...einomodel.Option) (*schema.Message, error) {
+	out := schema.AssistantMessage("", m.calls)
+	out.ResponseMeta = &schema.ResponseMeta{FinishReason: "tool_calls"}
+	return out, nil
+}
+func (m oneTurnModel) Stream(context.Context, []*schema.Message, ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	frames := make([]*schema.Message, 0, len(m.calls)+1)
+	for _, c := range m.calls {
+		frames = append(frames, &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{c}})
+	}
+	frames = append(frames, &schema.Message{Role: schema.Assistant, ResponseMeta: &schema.ResponseMeta{FinishReason: "tool_calls"}})
+	return schema.StreamReaderFromArray(frames), nil
+}
+func (m oneTurnModel) WithTools([]*schema.ToolInfo) (einomodel.ToolCallingChatModel, error) {
+	return m, nil
 }

@@ -86,3 +86,8 @@
 ## 会话工具
 
 `SendMessage(to, message, summary?)` 参考 Claude Code 的点对点发送。`to` 为真实 session_id。参考 Codex 的 `ListSessions(mode?, limit?, cursor?)` 默认给出全部置顶和最近 10 个其他会话，history 模式按活动时间向前翻页。`ReadSession(session_id, cursor?, turnLimit?, includeOutputs?, maxOutputCharsPerItem?)` 默认最近 1 轮，工具输出默认关闭，每项输出或参数预览默认最多 2000 字符。
+
+## 同轮并发与写串行屏障
+
+- 事实：Claude Code 按工具声明的并发安全属性把单轮多工具调用划分为连续的并发只读段与独占串行写屏障，确保前序写入落盘并刷新读见证后再执行后续读写或命令。
+- 我们的处理：在 `tool.Traits` 中显式声明 `ConcurrentSafe`（注册期强校验，默认关闭）：`Read`、`Glob`、`Grep`、`WebSearch`、`WebFetch`、`cloud_tree`、`get_download_url`、`get_object_info`、`TodoWrite`、`Agent`、`SendMessage`、`ListSessions`、`ReadSession`、`activate_skill`、`memories_list`、`memories_read`、`memories_search` 可并发；其余 12 个写/状态/提问工具（含 `exec_command`、`query_environments`、`use_environment`）严格按调用序串行。`Agent`/`SendMessage` 的 `Intent` 阶段可并发，进入 `park()` 前按 `(Pos.Round, Pos.Index)` 排序保证确定准入顺序。`send-now` 关闭批次级通道后，后续段的可转后台调用立即提交回执并在后台并发运行。

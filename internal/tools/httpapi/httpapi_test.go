@@ -108,7 +108,7 @@ func (s stubTool) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (s stubTool) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: s.group}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: s.group}
 }
 
 func (stubTool) InvokableRun(context.Context, string, ...einotool.Option) (string, error) {

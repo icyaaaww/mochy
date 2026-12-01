@@ -39,7 +39,7 @@ func globFiles() toolrt.Tool {
 				"IMPORTANT: Omit this field to use the default directory. DO NOT enter 'undefined' or 'null' - simply omit it " +
 				"for the default behavior. Must be a valid directory path if provided."),
 		}, "pattern"),
-		traits: pure(GroupFS, tool.Needs{World: true}),
+		traits: pure(GroupFS, tool.Yes, tool.Needs{World: true}),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
 			var a domain.GlobArgs
 			if err := decode(args, &a); err != nil {

@@ -60,9 +60,10 @@ IMPORTANT: Avoid using this tool to run ` + "`find`" + `, ` + "`grep`" + `, ` + 
  - Always quote file paths that contain spaces with double quotes in your command (e.g., cd "path with spaces/file.txt")
  - Prefer workdir or absolute paths over ` + "`cd`" + `.
  - When issuing multiple commands:
-  - If the commands are independent and can run in parallel, make multiple tool calls in a single message.
-  - If the commands depend on each other and must run sequentially, use a single call with '&&' to chain them together (Windows PowerShell 5.1 has no '&&': use ` + "`cmd1; if ($?) { cmd2 }`" + `).
+  - Multiple exec_command calls in a single message run sequentially in call order (each waits for the previous call to finish or yield).
+  - If commands depend on each other and should stop on failure, prefer a single call chained with '&&' (Windows PowerShell 5.1 has no '&&': use ` + "`cmd1; if ($?) { cmd2 }`" + `).
   - Use ';' only when you need to run commands sequentially but don't care if earlier commands fail.
+  - For long-running commands that do not need to block later work, pass a smaller yield_time_ms so they yield a background session ID early; wait for their exit notifications before running dependent commands.
  - For git commands:
   - Prefer to create a new commit rather than amending an existing commit.
   - Before running destructive operations (e.g., git reset --hard, git push --force, git checkout --), consider whether there is a safer alternative that achieves the same goal. Only use destructive operations when they are truly the best approach.
@@ -103,7 +104,7 @@ func (execCommand) Info(context.Context) (*schema.ToolInfo, error) {
 // Traits: the result fits the output budget on its own, so it is never
 // saved as a whole (NoSpill).
 func (execCommand) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, Group: GroupShell, Needs: tool.Needs{World: true}, NoSpill: true}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, ConcurrentSafe: tool.No, Group: GroupShell, Needs: tool.Needs{World: true}, NoSpill: true}
 }
 
 // InvokableRun exists only to satisfy eino's tool interface; Execute runs

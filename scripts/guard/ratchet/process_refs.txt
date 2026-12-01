@@ -155,7 +155,6 @@ internal/run/app/deletebranch.go 2
 internal/run/app/listing_test.go 2
 internal/run/app/listing.go 1
 internal/run/app/loop/attempt.go 2
-internal/run/app/loop/call.go 1
 internal/run/app/loop/deleted_test.go 1
 internal/run/app/loop/drive.go 3
 internal/run/app/loop/errors.go 3
@@ -175,7 +174,7 @@ internal/run/app/loop/writes.go 2
 internal/run/app/ports.go 3
 internal/run/app/runended.go 2
 internal/run/domain/loop/context.go 1
-internal/run/domain/loop/dispatch.go 3
+internal/run/domain/loop/dispatch.go 2
 internal/run/domain/loop/errors.go 1
 internal/run/domain/loop/failuretext.go 1
 internal/run/domain/loop/step.go 3

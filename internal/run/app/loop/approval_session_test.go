@@ -18,7 +18,7 @@ import (
 )
 
 // noted is a plain tool: it needs no environment and never asks.
-var noted = tool.Traits{Idempotent: tool.No, Yieldable: tool.No}
+var noted = tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No}
 
 // conclude settles the one card the user sees with o, the way the timeout
 // job and a send-now do.

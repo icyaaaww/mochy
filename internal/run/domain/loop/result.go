@@ -13,6 +13,10 @@ const (
 	// remains declared in the active epoch for prefix stability but is
 	// disabled or unavailable in the current turn.
 	TextToolDisabled = "This tool is currently disabled or unavailable and cannot be used."
+	// TextEnvSwitchPending is the error result for subsequent world-dependent
+	// calls in the same turn when an earlier use_environment call parks for
+	// user approval.
+	TextEnvSwitchPending = "The environment switch is awaiting user approval; retry after it is approved."
 )
 
 // ResultOf is the text and error flag of the result an action writes, or

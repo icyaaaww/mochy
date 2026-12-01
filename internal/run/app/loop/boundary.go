@@ -47,14 +47,19 @@ func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPl
 			Overflow:   a.overflow,
 		})
 		if s.Kind == domain.StepDispatch {
-			err = a.prepare(ctx, s.Calls)
+			if len(s.Calls) > 0 {
+				a.sendNow = a.d.batches.begin(a.spec.Exec)
+			}
+			err = a.prepare(ctx, s.Calls, nil)
 		}
 		a.mu.Unlock()
 		switch {
 		case err != nil:
+			a.endBatch()
 			return domain.Step{}, nil, err
 		case s.Kind == domain.StepDispatch:
 			err = a.runAll(ctx, s.Calls)
+			a.endBatch()
 		case s.Kind == domain.StepClaim:
 			err = a.claim(ctx, s.Claim)
 		case s.Kind == domain.StepCall:
@@ -261,8 +266,8 @@ func mergeUnresolvedSkills(resolved, folded []wire.SkillSummary, unresolved []st
 	return out
 }
 
-// runAll dispatches calls in parallel, as eino does a round's; results
-// commit one at a time, and the calls that may ask take turns (queueAsks).
+// runAll dispatches calls on goroutines governed by the batch's segmented
+// concurrency barrier (prepare/waitGate), matching eino's tool dispatch.
 func (a *attempt) runAll(ctx context.Context, keys []domain.CallKey) error {
 	var wg sync.WaitGroup
 	errs := make([]error, len(keys))

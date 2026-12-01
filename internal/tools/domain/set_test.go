@@ -12,7 +12,7 @@ func testRegistry(t *testing.T) *Registry[string] {
 	t.Helper()
 	r := NewRegistry[string]()
 	add := func(name string, tr tool.Traits) {
-		tr.Idempotent, tr.Yieldable = tool.Yes, tool.No
+		tr.Idempotent, tr.Yieldable, tr.ConcurrentSafe = tool.Yes, tool.No, tool.Yes
 		if err := r.Register(name, name, tr, ToolShape{}); err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +83,7 @@ func TestModelOrder(t *testing.T) {
 		r := NewRegistry[string]()
 		for _, n := range order {
 			every := n == "TaskStop" || n == "write_stdin" || n == "AskUserQuestion"
-			tr := tool.Traits{Group: groups[n], Idempotent: tool.Yes, Yieldable: tool.No, Needs: tool.Needs{World: n == "Grep"}, EveryRun: every}
+			tr := tool.Traits{Group: groups[n], Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Needs: tool.Needs{World: n == "Grep"}, EveryRun: every}
 			if err := r.Register(n, n, tr, ToolShape{}); err != nil {
 				t.Fatal(err)
 			}
@@ -130,7 +130,7 @@ func TestEveryRun(t *testing.T) {
 		{"AgentOnly", tool.Traits{Group: "x", Modes: []string{"agent"}, EveryRun: true}},
 		{"NeedsWorld", tool.Traits{Group: "x", Needs: tool.Needs{World: true}, EveryRun: true}},
 	} {
-		e.tr.Idempotent, e.tr.Yieldable = tool.Yes, tool.No
+		e.tr.Idempotent, e.tr.Yieldable, e.tr.ConcurrentSafe = tool.Yes, tool.No, tool.Yes
 		if err := r.Register(e.name, e.name, e.tr, ToolShape{}); err != nil {
 			t.Fatal(err)
 		}

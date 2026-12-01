@@ -32,7 +32,7 @@ type fileFakes struct {
 
 func newFileFakes(h *harness) *fileFakes {
 	f := &fileFakes{seen: map[string]*tool.FileContext{}}
-	tr := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No}
+	tr := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes}
 	h.tool("Read", tr, f.wrap("Read", func(toolrt.Invocation) toolrt.Outcome {
 		s := readState
 		return toolrt.Outcome{Result: textOut("1\tline"), File: &s}

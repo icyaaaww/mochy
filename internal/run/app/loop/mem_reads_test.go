@@ -12,6 +12,7 @@ import (
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
@@ -92,10 +93,18 @@ func (m *mem) Answers(ctx context.Context, run kernel.RunID, calls []domain.Call
 	return out, nil
 }
 
-func (m *mem) ReadResult(_ context.Context, e kernel.ExecID, _ tool.DeferKind) (domain.Settlement, error) {
+func (m *mem) ReadResult(ctx context.Context, e kernel.ExecID, kind tool.DeferKind) (domain.Settlement, bool, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.results[e], nil
+	s, ok := m.results[e]
+	m.mu.Unlock()
+	if ok {
+		return s, true, nil
+	}
+	return app.Settlements{Exec: m.d.Exec}.ReadResult(ctx, e, kind)
+}
+
+func (m *mem) HasExec(ctx context.Context, e kernel.ExecID) (bool, error) {
+	return app.Settlements{Exec: m.d.Exec}.HasExec(ctx, e)
 }
 
 // Put stores media as files would: the same idemKey gives the same key.

@@ -65,7 +65,7 @@ var _ toolrt.Intent = Tool{}
 func New(d *runapp.Delegations) Tool { return Tool{check: d} }
 
 func (Tool) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: group, Defers: tool.DeferDelegation}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: group, Defers: tool.DeferDelegation}
 }
 
 func (Tool) Info(context.Context) (*schema.ToolInfo, error) {

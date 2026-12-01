@@ -54,11 +54,14 @@ func (r *Registry[I]) Register(name string, info I, t tool.Traits, s ToolShape) 
 	if r.frozen {
 		return ErrRegistryFrozen
 	}
-	if t.Idempotent == tool.Unset || t.Yieldable == tool.Unset || t.Group == "" {
+	if t.Idempotent == tool.Unset || t.Yieldable == tool.Unset || t.ConcurrentSafe == tool.Unset || t.Group == "" {
 		return fmt.Errorf("%w: %q", ErrTraitsUndeclared, name)
 	}
 	if t.Yieldable == tool.Yes && s.Intent {
 		return fmt.Errorf("%w: %q is yieldable but only encodes an intent", ErrToolShape, name)
+	}
+	if t.Defers == tool.DeferQuestion && t.ConcurrentSafe == tool.Yes {
+		return fmt.Errorf("%w: %q defers a question and must not be concurrent-safe", ErrToolShape, name)
 	}
 	r.entries[n] = Entry[I]{Name: n, Info: info, Traits: t, Shape: s}
 	return nil

@@ -346,7 +346,7 @@ func TestSharedBoundaryReadSnapshotAndConditionalPresets(t *testing.T) {
 		})
 		t.Run("Agent active shares one DB.Read snapshot and skips StepClaim", func(t *testing.T) {
 			h := newHarness(t, turn{text: "hi", stop: "stop"})
-			h.tool("Agent", tool.Traits{Defers: tool.DeferDelegation}, reply("ok"))
+			h.tool("Agent", tool.Traits{ConcurrentSafe: tool.Yes, Defers: tool.DeferDelegation}, reply("ok"))
 			cat := &fakeLiveCatalog{presets: []wire.PresetSummary{{ID: "p1", Name: "Coder", Description: "codes"}}}
 			h.catalog = cat
 			// Queued input forces StepClaim before StepCall: boundary runs
@@ -533,8 +533,8 @@ func TestSchemeADisabledToolIsolation(t *testing.T) {
 			turn{calls: []schema.ToolCall{call("c1", "shell", "{}")}, stop: "tool_calls"},
 			turn{text: "run1 done", stop: "stop"},
 		)
-		h.tool("shell", tool.Traits{Needs: tool.Needs{World: true}, Idempotent: tool.Yes}, reply("ran"))
-		h.tool("ask", tool.Traits{Defers: tool.DeferQuestion}, reply("asked"))
+		h.tool("shell", tool.Traits{Needs: tool.Needs{World: true}, Idempotent: tool.Yes, ConcurrentSafe: tool.No}, reply("ran"))
+		h.tool("ask", tool.Traits{ConcurrentSafe: tool.No, Defers: tool.DeferQuestion}, reply("asked"))
 		h.mustDrive(app.Ended)
 
 		worldBefore := h.worldResolves()
@@ -608,7 +608,7 @@ func TestMidRunEditsInstructionsAndCloudSpaceMigration(t *testing.T) {
 		h.spec = func(s *app.AttemptSpec) {
 			s.Config.Selection.Skills = []string{"deploy"}
 		}
-		h.tool("Agent", tool.Traits{Defers: tool.DeferDelegation}, reply("ok"))
+		h.tool("Agent", tool.Traits{ConcurrentSafe: tool.Yes, Defers: tool.DeferDelegation}, reply("ok"))
 		h.tool("activate_skill", idem, reply("ok"))
 		h.tool("Read", idem, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			// User edits skill description and adds a saved preset mid-run.
@@ -791,7 +791,7 @@ func TestCASImmutabilityAndCompatVersionAndPolicyRebake(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{text: "r1", stop: "stop"})
-		h.toolWithDesc("read", "v1 description", tool.Traits{CompatVersion: 1}, reply("ok"))
+		h.toolWithDesc("read", "v1 description", tool.Traits{CompatVersion: 1, ConcurrentSafe: tool.Yes}, reply("ok"))
 		h.mustDrive(app.Ended)
 		if got := h.model.toolsAt(0)[0].Desc; got != "v1 description" {
 			t.Fatalf("run 1 tool desc = %q, want v1 description", got)
@@ -799,7 +799,7 @@ func TestCASImmutabilityAndCompatVersionAndPolicyRebake(t *testing.T) {
 
 		// Rolling deploy tweaks description without bumping CompatVersion: CAS
 		// keeps the active Epoch byte-identical.
-		h.toolWithDesc("read", "v1 tweaked", tool.Traits{CompatVersion: 1}, reply("ok"))
+		h.toolWithDesc("read", "v1 tweaked", tool.Traits{CompatVersion: 1, ConcurrentSafe: tool.Yes}, reply("ok"))
 		h.mem.Seed(msg.Node{ID: "u2", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("second")})
 		h.model.turns = []turn{{text: "r2", stop: "stop"}}
 		if _, err := h.driveRun(t.Context(), "r2", false); err != nil {
@@ -810,7 +810,7 @@ func TestCASImmutabilityAndCompatVersionAndPolicyRebake(t *testing.T) {
 		}
 
 		// Breaking schema upgrade bumps CompatVersion -> triggers compat_version Re-bake.
-		h.toolWithDesc("read", "v2 breaking", tool.Traits{CompatVersion: 2}, reply("ok"))
+		h.toolWithDesc("read", "v2 breaking", tool.Traits{CompatVersion: 2, ConcurrentSafe: tool.Yes}, reply("ok"))
 		h.mem.Seed(msg.Node{ID: "u3", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("third")})
 		h.model.turns = []turn{{text: "r3", stop: "stop"}}
 		if _, err := h.driveRun(t.Context(), "r3", false); err != nil {

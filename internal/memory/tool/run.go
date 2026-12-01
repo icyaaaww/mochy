@@ -36,7 +36,7 @@ func (t runTool) Traits() tool.Traits {
 	if t.s.name == AddNote {
 		idem = tool.No
 	}
-	return tool.Traits{Idempotent: idem, Yieldable: tool.No, Group: Group}
+	return tool.Traits{Idempotent: idem, Yieldable: tool.No, ConcurrentSafe: t.s.concurrent, Group: Group}
 }
 
 func (t runTool) Info(context.Context) (*schema.ToolInfo, error) { return info(t.s) }

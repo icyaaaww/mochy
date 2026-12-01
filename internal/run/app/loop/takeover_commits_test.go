@@ -63,7 +63,7 @@ func TestTakeoverAtEveryLoopCommit(t *testing.T) {
 			h.tool("read", idem, reply("file"))
 			h.tool("ask", asker, deferring(tool.DeferQuestion))
 			h.tool("delegate", delegator, deferring(tool.DeferDelegation))
-			h.tool("background", tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes}, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+			h.tool("background", tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, ConcurrentSafe: tool.No}, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 				return toolrt.Outcome{Result: callOut("background started", false).Result, Deferred: &tool.Deferred{Kind: tool.DeferBackground, Exec: inv.Exec, Pos: inv.Pos, Handle: []byte("handle")}}, nil
 			})
 			var commits atomic.Int32

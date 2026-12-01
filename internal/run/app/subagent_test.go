@@ -105,9 +105,9 @@ func TestBackgroundSubagentWakesTheParentAtOnce(t *testing.T) {
 		if execution(t, r.fx, child.Exec()).Delivery() != execdomain.Background || attemptItem(t, r.fx, w.Ref.Run).WaitGen <= gen {
 			t.Fatal("background child not admitted in the background, or the parent not woken")
 		}
-		s, err := loop.Settlements{Exec: r.Exec}.ReadResult(ctx, child.Exec(), tool.DeferDelegation)
-		if err != nil || s.Kind != ldomain.SettleMoved {
-			t.Fatalf("settlement %+v %v", s, err)
+		s, exists, err := loop.Settlements{Exec: r.Exec}.ReadResult(ctx, child.Exec(), tool.DeferDelegation)
+		if err != nil || !exists || s.Kind != ldomain.SettleMoved {
+			t.Fatalf("settlement %+v exists=%v %v", s, exists, err)
 		}
 	})
 }

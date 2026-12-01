@@ -57,7 +57,7 @@ func CloudTools(d CloudDeps) []toolrt.Tool {
 // files again), and a slow one goes to the background, where it runs on
 // in this process, or starts there when asked (old tools/background.go).
 func cloudTraits() tool.Traits {
-	t := pure(GroupFS, tool.Needs{World: true})
+	t := pure(GroupFS, tool.No, tool.Needs{World: true})
 	t.Yieldable = tool.Yes
 	return t
 }
@@ -175,7 +175,7 @@ func cloudPrefix(p string) (filesdomain.Path, error) {
 }
 
 func cloudTree(d CloudDeps) fn {
-	t := pure(GroupFS, tool.Needs{})
+	t := pure(GroupFS, tool.Yes, tool.Needs{})
 	t.NoSpill = true // the tree bounds itself, as the old tool's did
 	return fn{
 		info: info(domain.ToolCloudTree, cloudTreeDesc, map[string]*schema.ParameterInfo{
@@ -211,8 +211,8 @@ func cloudTree(d CloudDeps) fn {
 
 // objectTraits are an object tool's: in the s3 group, needing no execution
 // world; results are small, never saved to the environment.
-func objectTraits() tool.Traits {
-	t := pure(domain.GroupS3, tool.Needs{})
+func objectTraits(concurrent tool.Tri) tool.Traits {
+	t := pure(domain.GroupS3, concurrent, tool.Needs{})
 	t.NoSpill = true
 	return t
 }
@@ -235,7 +235,7 @@ func getDownloadURL(d CloudDeps) fn {
 		info: info(domain.ToolGetDownloadURL, "Generate a presigned download URL for an S3 file", map[string]*schema.ParameterInfo{
 			"s3_key": str("file path in cloud storage (e.g. test.txt or images/photo.png). User prefix is auto-added if missing."),
 		}, "s3_key"),
-		traits: objectTraits(),
+		traits: objectTraits(tool.Yes),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
 			var a s3KeyArgs
 			if err := decode(args, &a); err != nil {
@@ -263,7 +263,7 @@ func getObjectInfo(d CloudDeps) fn {
 		info: info(domain.ToolGetObjectInfo, "Get metadata (size, content type, modification time) for an S3 object", map[string]*schema.ParameterInfo{
 			"s3_key": str("file path in cloud storage to inspect. User prefix is auto-added if missing."),
 		}, "s3_key"),
-		traits: objectTraits(),
+		traits: objectTraits(tool.Yes),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
 			var a s3KeyArgs
 			if err := decode(args, &a); err != nil {
@@ -296,7 +296,7 @@ func deleteObject(d CloudDeps) fn {
 		info: info(domain.ToolDeleteObject, "Delete an object from S3 storage", map[string]*schema.ParameterInfo{
 			"s3_key": str("file path in cloud storage to delete. User prefix is auto-added if missing."),
 		}, "s3_key"),
-		traits: objectTraits(),
+		traits: objectTraits(tool.No),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
 			var a s3KeyArgs
 			if err := decode(args, &a); err != nil {

@@ -76,8 +76,9 @@ type TokenUsage struct {
 
 // ToolTraits are the traits the loop reads, projected from tool.Traits.
 type ToolTraits struct {
-	Idempotent bool
-	Defers     tool.DeferKind
+	Idempotent     bool
+	ConcurrentSafe bool
+	Defers         tool.DeferKind
 }
 
 // Parks reports whether a call of this tool may park the run.
@@ -85,9 +86,14 @@ func (t ToolTraits) Parks() bool {
 	return t.Defers == tool.DeferQuestion || t.Defers == tool.DeferDelegation || t.Defers == tool.DeferSessionMessage
 }
 
-// TraitsOf projects tool traits.
+// TraitsOf projects tool traits. ConcurrentSafe defaults to false when unset
+// (fail-closed).
 func TraitsOf(t tool.Traits) ToolTraits {
-	return ToolTraits{Idempotent: t.Idempotent.Bool(), Defers: t.Defers}
+	return ToolTraits{
+		Idempotent:     t.Idempotent.Bool(),
+		ConcurrentSafe: t.ConcurrentSafe.Bool(),
+		Defers:         t.Defers,
+	}
 }
 
 // DispatchOutcome is what a tool call ended with, without its content.

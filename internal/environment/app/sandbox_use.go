@@ -109,13 +109,15 @@ func (u *Sandboxes) describe(ctx context.Context, s domain.SandboxScope, id stri
 }
 
 // Create makes a new sandbox world for p's branch b and focuses it (the
-// agent's use_environment with no ID).
-func (u *Sandboxes) Create(ctx context.Context, p kernel.Principal, b kernel.BranchID) (SandboxView, error) {
+// agent's use_environment with no ID). When callExec is non-empty, its
+// WorldKey is derived deterministically from callExec so a crash replay of
+// the same call reuses the same sandbox instead of creating a duplicate.
+func (u *Sandboxes) Create(ctx context.Context, p kernel.Principal, b kernel.BranchID, callExec kernel.ExecID) (SandboxView, error) {
 	e, _, err := ownBranch(ctx, u.branches, p, b)
 	if err != nil {
 		return SandboxView{}, err
 	}
-	key := newSandboxKey()
+	key := newSandboxKey(callExec)
 	ref, err := u.p.Ensure(ctx, key, sandboxSpec(e))
 	if err != nil {
 		return SandboxView{}, err
@@ -130,7 +132,10 @@ func (u *Sandboxes) Create(ctx context.Context, p kernel.Principal, b kernel.Bra
 	return u.withWorkDir(ctx, viewOf(d))
 }
 
-func newSandboxKey() execenv.WorldKey {
+func newSandboxKey(callExec kernel.ExecID) execenv.WorldKey {
+	if callExec != "" {
+		return execenv.WorldKey("new/" + string(callExec))
+	}
 	b := make([]byte, 12)
 	rand.Read(b) // never fails (crypto/rand)
 	return execenv.WorldKey("new/" + hex.EncodeToString(b))

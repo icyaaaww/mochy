@@ -40,7 +40,7 @@ func TestSendNowMovesTheWholeBatch(t *testing.T) {
 			defer mu.Unlock()
 			execs[name] = inv.Exec
 		}
-		slow := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes}
+		slow := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, ConcurrentSafe: tool.Yes}
 		h.tool("Slow", slow, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			seen(inv.Args, inv)
 			if inv.Args == `{"n":1}` {
@@ -58,7 +58,7 @@ func TestSendNowMovesTheWholeBatch(t *testing.T) {
 			o.Deferred = &d
 			return o, nil
 		})
-		h.tool("Quick", tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes}, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		h.tool("Quick", tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, ConcurrentSafe: tool.Yes}, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			seen("quick", inv)
 			select {
 			case <-inv.YieldNow:

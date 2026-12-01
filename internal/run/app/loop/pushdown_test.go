@@ -41,8 +41,8 @@ func TestContributorSeesAttemptTools(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{text: "done", stop: "stop"})
-		h.tool("TodoWrite", tool.Traits{}, reply("ok"))
-		h.tool("Bash", tool.Traits{}, reply("ok"))
+		h.tool("TodoWrite", tool.Traits{ConcurrentSafe: tool.No}, reply("ok"))
+		h.tool("Bash", tool.Traits{ConcurrentSafe: tool.No}, reply("ok"))
 		var req inject.Req
 		h.contrib = []inject.Contributor{lastReq{got: &req}}
 		h.mustDrive(app.Ended)
@@ -86,7 +86,7 @@ func TestToolScopeCarriesRootRun(t *testing.T) {
 			turn{calls: []schema.ToolCall{{ID: "c1", Function: schema.FunctionCall{Name: "probe", Arguments: "{}"}}}, stop: "tool_calls"},
 			turn{text: "done", stop: "stop"})
 		var got toolrt.Scope
-		h.tool("probe", tool.Traits{}, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		h.tool("probe", tool.Traits{ConcurrentSafe: tool.Yes}, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 			got = inv.Scope
 			return reply("ok")(context.Background(), inv)
 		})

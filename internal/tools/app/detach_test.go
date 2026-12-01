@@ -392,7 +392,7 @@ func (sleeper) Info(context.Context) (*schema.ToolInfo, error) {
 	return &schema.ToolInfo{Name: "Sleep"}, nil
 }
 func (sleeper) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: app.GroupWeb}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: app.GroupWeb}
 }
 func (sleeper) InvokableRun(context.Context, string, ...einotool.Option) (string, error) {
 	time.Sleep(3 * domain.AutoBackgroundAfter)
@@ -574,7 +574,7 @@ func (chunkTool) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (chunkTool) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, Group: app.GroupWeb}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, ConcurrentSafe: tool.Yes, Group: app.GroupWeb}
 }
 
 func (c chunkTool) InvokableRun(_ context.Context, _ string, opts ...einotool.Option) (string, error) {
@@ -639,7 +639,7 @@ func (leaseTool) Info(context.Context) (*schema.ToolInfo, error) {
 }
 
 func (leaseTool) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, Group: app.GroupWeb}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, ConcurrentSafe: tool.Yes, Group: app.GroupWeb}
 }
 
 func (l leaseTool) InvokableRun(ctx context.Context, _ string, opts ...einotool.Option) (string, error) {

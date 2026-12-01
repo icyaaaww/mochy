@@ -208,6 +208,14 @@ var Registry = []Intended{
 		Path: "tools.defs.ReadSession", Old: missing, New: jsonFile("readsession.json")},
 	{ID: "send-message-tool", Decision: decidedSessions, Channel: "upstream/*",
 		Path: "tools.defs.SendMessage", Old: missing, New: jsonFile("sendmessage.json")},
+
+	// Multiple exec_command calls in one response run serially in call order
+	// (each waiting for the previous one to finish or yield), so its description
+	// no longer asks the model to issue independent commands in parallel in one
+	// message and explains yield_time_ms for long commands.
+	{ID: "exec-command-description", Decision: decidedToolBarrier, Channel: "upstream/*",
+		Path: "tools.defs.exec_command.description",
+		Old:  show(text("exec-command-description.old.txt")), New: show(text("exec-command-description.new.txt"))},
 }
 
 func (r Intended) matches(ch string, oldFrame, newFrame any, keys []seg, o, n string) bool {

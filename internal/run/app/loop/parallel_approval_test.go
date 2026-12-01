@@ -159,7 +159,7 @@ func switching(h approvals) toolFunc {
 	}
 }
 
-var switcher = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Defers: tool.DeferQuestion}
+var switcher = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.No, Defers: tool.DeferQuestion}
 
 // Port of TestDifferentMachineApprovalsAreDeferredUntilPriorToolResult and
 // TestMountApprovalIntegration_DeferredMachinesRestoreSerially: two calls

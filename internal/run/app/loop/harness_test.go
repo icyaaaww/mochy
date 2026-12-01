@@ -36,14 +36,15 @@ type toolFunc func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, 
 
 // harness is one branch on a real store (mem) with fake tools and model.
 type harness struct {
-	t        *testing.T
-	mem      *mem
-	model    *fakeModel
-	snaps    []wire.ToolSnapshot
-	allSnaps map[string]wire.ToolSnapshot
-	traits   map[string]tool.Traits
-	run      map[string]toolFunc
-	ids      atomic.Int64
+	t         *testing.T
+	mem       *mem
+	model     *fakeModel
+	snaps     []wire.ToolSnapshot
+	allSnaps  map[string]wire.ToolSnapshot
+	traits    map[string]tool.Traits
+	allTraits map[string]tool.Traits
+	run       map[string]toolFunc
+	ids       atomic.Int64
 
 	mu         sync.Mutex
 	execs      []string
@@ -99,8 +100,10 @@ func newHarnessOn(t *testing.T, db store.DB, turns ...turn) *harness {
 // time tests set a clock of their own.
 func harnessOnMem(t *testing.T, m *mem, turns ...turn) *harness {
 	h := &harness{t: t, mem: m, model: &fakeModel{turns: turns},
-		allSnaps: map[string]wire.ToolSnapshot{},
-		traits:   map[string]tool.Traits{}, run: map[string]toolFunc{}, clock: logicalclock.New(time.Unix(1000, 0))}
+		allSnaps:  map[string]wire.ToolSnapshot{},
+		traits:    map[string]tool.Traits{},
+		allTraits: map[string]tool.Traits{},
+		run:       map[string]toolFunc{}, clock: logicalclock.New(time.Unix(1000, 0))}
 	h.mem.Seed(msg.Node{ID: "u0", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("hello")})
 	return h
 }
@@ -111,6 +114,9 @@ func (h *harness) tool(name string, tr tool.Traits, fn toolFunc) {
 
 func (h *harness) toolWithDesc(name, desc string, tr tool.Traits, fn toolFunc) {
 	h.t.Helper()
+	if tr.ConcurrentSafe == tool.Unset {
+		h.t.Fatalf("tool %s registered without ConcurrentSafe", name)
+	}
 	snap, err := toolrt.SnapshotOf(&schema.ToolInfo{Name: name, Desc: desc}, tr.CompatVersion)
 	if err != nil {
 		h.t.Fatalf("SnapshotOf(%s): %v", name, err)
@@ -124,6 +130,7 @@ func (h *harness) toolWithDesc(name, desc string, tr tool.Traits, fn toolFunc) {
 	}
 	h.allSnaps[name] = snap
 	h.traits[name] = tr
+	h.allTraits[name] = tr
 	h.run[name] = fn
 }
 
@@ -178,6 +185,13 @@ func (h *harness) Snapshot(name string) (wire.ToolSnapshot, bool) {
 	defer h.mu.Unlock()
 	snap, ok := h.allSnaps[name]
 	return snap, ok
+}
+
+func (h *harness) Traits(name string) (tool.Traits, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	tr, ok := h.allTraits[name]
+	return tr, ok
 }
 
 func (h *harness) AbortDetached(exec kernel.ExecID) {

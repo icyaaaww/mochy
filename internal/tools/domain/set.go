@@ -17,6 +17,9 @@ const GroupSkills = "skills"
 // ToolActivateSkill is the skill activation tool's model-facing name.
 const ToolActivateSkill = "activate_skill"
 
+// ToolUseEnvironment is the environment switching tool's model-facing name.
+const ToolUseEnvironment = "use_environment"
+
 // ToolSet is the tools of one round in model order (modelOrder), so the
 // same input always gives the same order and the prompt cache stays stable.
 type ToolSet[I any] struct {
@@ -81,7 +84,7 @@ type slot struct {
 // not listed follows them all, in name order. The names are spelled here
 // because their owners sit above this package.
 var modelOrder = []slot{
-	{name: ToolExecCommand}, {name: "use_environment"}, {name: "query_environments"},
+	{name: ToolExecCommand}, {name: ToolUseEnvironment}, {name: "query_environments"},
 	{name: "Read"}, {name: "Edit"}, {name: "Write"}, {name: "Glob"}, {name: "Grep"}, {name: ToolTodoWrite},
 	{name: ToolCloudPull}, {name: ToolCloudPush}, {name: ToolCloudTree}, {name: "Agent"},
 	{name: ToolGetDownloadURL}, {name: ToolGetObjectInfo}, {name: ToolDeleteObject},

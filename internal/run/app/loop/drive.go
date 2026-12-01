@@ -1,9 +1,11 @@
 package loop
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/cloudwego/eino/adk"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
+	"github.com/mochyai/mochy/internal/tool"
 )
 
 // Drive runs one attempt (D-int-65): read history once, open the stream,
@@ -212,7 +215,14 @@ func (a *attempt) result(k DriveKind, o domain.AttemptOutcome) DriveResult {
 	defer a.mu.Unlock()
 	o.HeadSeq = a.head
 	if k == Parked {
-		o.Delegations = a.delegs
+		delegs := slices.Clone(a.delegs)
+		slices.SortStableFunc(delegs, func(x, y tool.Deferred) int {
+			if c := cmp.Compare(x.Pos.Round, y.Pos.Round); c != 0 {
+				return c
+			}
+			return cmp.Compare(x.Pos.Index, y.Pos.Index)
+		})
+		o.Delegations = delegs
 	}
 	return DriveResult{Kind: k, Outcome: o, Head: a.head, StreamUpTo: a.cursor}
 }

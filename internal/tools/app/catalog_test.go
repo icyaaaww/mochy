@@ -71,7 +71,7 @@ func TestCatalogSelect(t *testing.T) {
 	// AllowTool filters per owner in both Select and Execute, and custom
 	// CompatVersion is reflected in the precomputed snapshot.
 	other := kernel.OwnerID("owner-2")
-	v2 := named{name: "CustomV2", traits: tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: app.GroupFS, CompatVersion: 2}}
+	v2 := named{name: "CustomV2", traits: tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: app.GroupFS, CompatVersion: 2}}
 	gated := newEnvWith(t, app.Deps{
 		Clock: wallClock{},
 		AllowTool: func(o kernel.OwnerID, name tool.ToolName) bool {
@@ -211,8 +211,8 @@ func (namedIntent) Intent(context.Context, toolrt.Scope, string) (tool.Deferred,
 }
 
 func TestRegisterToolsErrors(t *testing.T) {
-	ok := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: "g"}
-	yieldable := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, Group: "g"}
+	ok := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: "g"}
+	yieldable := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.Yes, ConcurrentSafe: tool.Yes, Group: "g"}
 	for _, tc := range []struct {
 		name  string
 		tools []toolrt.Tool

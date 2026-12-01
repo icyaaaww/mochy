@@ -41,7 +41,7 @@ func editFile() toolrt.Tool {
 			"new_string":  str("The replacement text (must differ from old_string)"),
 			"replace_all": boolean("Replace all occurrences (default false)"),
 		}, "file_path", "old_string", "new_string"),
-		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, Group: GroupFS, Needs: tool.Needs{World: true}},
+		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: GroupFS, Needs: tool.Needs{World: true}},
 		run: textOnly(func(ctx context.Context, sc toolrt.Scope, args string) (string, *tool.FileState, error) {
 			var a editArgs
 			if err := decode(args, &a); err != nil {

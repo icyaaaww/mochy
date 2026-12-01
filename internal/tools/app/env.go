@@ -155,9 +155,10 @@ func machineInfo(v envapp.MachineView) environmentInfo {
 }
 
 // useEnvironment switches the branch's active environment or creates a new
-// sandbox container when environment_id is omitted. Creating a container is
-// not replay-safe because a replay spins up another container, so it is not
-// idempotent.
+// sandbox container when environment_id is omitted. Container creation derives
+// a deterministic WorldKey from sc.Exec so crash replays reuse the same
+// container, while Idempotent stays No so an interrupted mid-switch call is
+// not silently retried without inspection.
 func useEnvironment(u *envapp.UseMachine, sb *envapp.Sandboxes) envTool {
 	return envTool{
 		info: info("use_environment",
@@ -165,7 +166,7 @@ func useEnvironment(u *envapp.UseMachine, sb *envapp.Sandboxes) envTool {
 			map[string]*schema.ParameterInfo{
 				"environment_id": str("environment ID to switch to; omit to create a new container"),
 			}),
-		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, Group: GroupShell, Defers: tool.DeferQuestion},
+		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: GroupShell, Defers: tool.DeferQuestion},
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (envOut, error) {
 			var in struct {
 				EnvironmentID string `json:"environment_id"`
@@ -178,7 +179,7 @@ func useEnvironment(u *envapp.UseMachine, sb *envapp.Sandboxes) envTool {
 				if sb == nil {
 					return envOut{}, envapp.ErrNoSandbox
 				}
-				v, err := sb.Create(ctx, p, sc.Branch)
+				v, err := sb.Create(ctx, p, sc.Branch, sc.Exec)
 				if err != nil {
 					return envOut{}, err
 				}
@@ -232,7 +233,7 @@ func queryEnvironments(l *envapp.ListMachines, sb *envapp.Sandboxes, cur *envapp
 				"environment_id": str("specific environment ID to inspect"),
 				"scope":          str("visibility scope: session (default) shows current session environments only; all shows all user environments"),
 			}),
-		traits: pure(GroupShell, tool.Needs{}),
+		traits: pure(GroupShell, tool.No, tool.Needs{}),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
 			var in struct {
 				EnvironmentID string `json:"environment_id"`

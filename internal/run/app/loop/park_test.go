@@ -19,8 +19,8 @@ import (
 )
 
 var (
-	asker     = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Defers: tool.DeferQuestion}
-	delegator = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Defers: tool.DeferDelegation}
+	asker     = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.No, Defers: tool.DeferQuestion}
+	delegator = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Defers: tool.DeferDelegation}
 )
 
 // deferring defers the call as kind with its args as intent; a question

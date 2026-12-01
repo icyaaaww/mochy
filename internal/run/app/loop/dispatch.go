@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	envdomain "github.com/mochyai/mochy/internal/environment/domain"
-	"github.com/mochyai/mochy/internal/execenv"
 	"maps"
+	"sync"
 
 	"github.com/cloudwego/eino/schema"
 
+	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
@@ -18,84 +19,202 @@ import (
 	"github.com/mochyai/mochy/internal/tool"
 )
 
-// ordinary lists the keys whose calls run as executions: active tools in the
-// current selection that do not park. Disabled scheme-A tools are absent from
-// activeTraits and never resolve a World or adopt executions.
-func (a *attempt) ordinary(keys []domain.CallKey) []ExecStart {
-	var starts []ExecStart
-	for _, k := range keys {
-		c := a.calls[k]
-		if t, active := a.activeTraits[c.Name]; active && domain.TraitsOf(t).Defers == "" {
-			starts = append(starts, ExecStart{Key: k, Exec: a.exec(k), Name: c.Name, Call: c.WireID})
-		}
-	}
-	return starts
+// segment is one schedulable unit of a tool batch: either a maximal run of
+// consecutive concurrent-safe calls, or a single serial barrier call.
+type segment struct {
+	after    []chan struct{}
+	starts   []ExecStart
+	adoptMu  sync.Mutex
+	adopted  bool
+	adoptErr error
 }
 
-// prepare resolves the world once for the ordinary calls among keys and
-// takes their executions, then queues the calls that may ask. Caller holds
-// mu.
-func (a *attempt) prepare(ctx context.Context, keys []domain.CallKey) error {
-	if err := a.resolve(ctx, keys); err != nil {
-		return err
+// gate tracks one call's segment and completion signal in the active batch.
+type gate struct {
+	seg  *segment
+	done chan struct{}
+}
+
+// scheduleBatch partitions keys in call order into alternating concurrent-safe
+// segments and single-call serial barriers. Calls absent from declared (when
+// non-nil) are routed to eino's UnknownToolsHandler and get no gate. Caller
+// holds mu.
+func (a *attempt) scheduleBatch(keys []domain.CallKey, declared map[string]bool) []*segment {
+	a.gates = make(map[domain.CallKey]*gate, len(keys))
+	a.batchKeys = a.batchKeys[:0]
+	a.preClosed = map[domain.CallKey]string{}
+	a.batchErr = nil
+
+	var (
+		segs     []*segment
+		curSeg   *segment
+		prevDone []chan struct{}
+	)
+	for _, k := range keys {
+		c := a.calls[k]
+		if declared != nil && !declared[c.Name] {
+			continue
+		}
+		a.batchKeys = append(a.batchKeys, k)
+		t, active := a.activeTraits[c.Name]
+		safe := !active || domain.TraitsOf(t).ConcurrentSafe
+		done := make(chan struct{})
+		var start *ExecStart
+		if active && domain.TraitsOf(t).Defers == "" {
+			s := ExecStart{Key: k, Exec: a.exec(k), Name: c.Name, Call: c.WireID}
+			start = &s
+		}
+		if safe {
+			if curSeg == nil {
+				curSeg = &segment{after: prevDone}
+				segs = append(segs, curSeg)
+				prevDone = nil
+			}
+			if start != nil {
+				curSeg.starts = append(curSeg.starts, *start)
+			}
+			prevDone = append(prevDone, done)
+			a.gates[k] = &gate{seg: curSeg, done: done}
+		} else {
+			curSeg = nil
+			seg := &segment{after: prevDone}
+			if start != nil {
+				seg.starts = append(seg.starts, *start)
+			}
+			segs = append(segs, seg)
+			prevDone = []chan struct{}{done}
+			a.gates[k] = &gate{seg: seg, done: done}
+		}
 	}
-	a.queueAsks(keys)
+	return segs
+}
+
+// prepare schedules the batch, resolves the world once when any segment has an
+// ordinary call, and adopts only segment 0 upfront so later segments remain
+// unadopted until prior barriers settle. Caller holds mu.
+func (a *attempt) prepare(ctx context.Context, keys []domain.CallKey, declared map[string]bool) error {
+	segs := a.scheduleBatch(keys, declared)
+	if len(segs) == 0 {
+		return nil
+	}
+	hasOrdinary := false
+	for _, seg := range segs {
+		if len(seg.starts) > 0 {
+			hasOrdinary = true
+			break
+		}
+	}
+	if hasOrdinary {
+		w, err := resolveWorld(ctx, a.d.p.Worlds, a.spec.Branch)
+		if err != nil {
+			return fmt.Errorf("resolve world: %w", err)
+		}
+		a.world = w
+	}
+	if len(segs[0].starts) > 0 {
+		if err := a.adopt(ctx, segs[0].starts); err != nil {
+			return err
+		}
+	}
+	// No worker goroutine can see segs[0] before prepare returns, so setting
+	// adopted here avoids nesting adoptMu inside a.mu.
+	segs[0].adopted = true
 	return nil
 }
 
-// resolve is prepare's world and executions. Caller holds mu.
-func (a *attempt) resolve(ctx context.Context, keys []domain.CallKey) error {
-	starts := a.ordinary(keys)
+// takeGate removes and returns call k's gate and an idempotent closer for it.
+func (a *attempt) takeGate(k domain.CallKey) (*gate, func()) {
+	a.mu.Lock()
+	g, ok := a.gates[k]
+	delete(a.gates, k)
+	a.mu.Unlock()
+	if !ok {
+		return nil, func() {}
+	}
+	var once sync.Once
+	return g, func() { once.Do(func() { close(g.done) }) }
+}
+
+// waitGate blocks until every call in the previous segment has finished, then
+// rechecks ctx cancellation and any earlier batch error.
+func (a *attempt) waitGate(ctx context.Context, g *gate) error {
+	if g != nil {
+		for _, ch := range g.seg.after {
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				return context.Cause(ctx)
+			}
+		}
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	err := a.batchErr
+	a.mu.Unlock()
+	return err
+}
+
+// setBatchErr records the first infrastructure error of the batch so
+// downstream segments stop instead of running past a failed barrier.
+func (a *attempt) setBatchErr(err error) {
+	if err == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.batchErr == nil {
+		a.batchErr = err
+	}
+	a.mu.Unlock()
+}
+
+// adoptSegment lazily adopts the ordinary calls of seg once, serialized by
+// seg.adoptMu so concurrent readers in the same segment share one AdoptExecs
+// transaction.
+func (a *attempt) adoptSegment(ctx context.Context, seg *segment) error {
+	if seg == nil {
+		return nil
+	}
+	seg.adoptMu.Lock()
+	defer seg.adoptMu.Unlock()
+	if seg.adopted {
+		return seg.adoptErr
+	}
+	seg.adoptErr = a.adoptExternal(ctx, seg.starts)
+	seg.adopted = true
+	return seg.adoptErr
+}
+
+// adoptExternal adopts unheld, unclosed executions outside a.mu and records
+// their leases.
+func (a *attempt) adoptExternal(ctx context.Context, starts []ExecStart) error {
 	if len(starts) == 0 {
 		return nil
 	}
-	w, err := resolveWorld(ctx, a.d.p.Worlds, a.spec.Branch)
-	if err != nil {
-		return fmt.Errorf("resolve world: %w", err)
-	}
-	a.world = w
-	return a.adopt(ctx, starts)
-}
-
-// turn is one asking call's place in its batch: it may ask once after is
-// closed, and closes done when it has recorded how it ended.
-type turn struct{ after, done chan struct{} }
-
-// queueAsks gives the calls among keys that may ask a turn each, in call
-// order: eino runs a batch's calls on goroutines of their own, and each
-// asks after the one before it was recorded, so it reads what that one
-// asked (inbox's AskIn shares or holds back an approval) and the user is asked in the order the model
-// called. Caller holds mu.
-func (a *attempt) queueAsks(keys []domain.CallKey) {
-	prev := make(chan struct{})
-	close(prev)
-	for _, k := range keys {
-		if a.mayAsk(k) {
-			t := turn{after: prev, done: make(chan struct{})}
-			a.turns[k], prev = t, t.done
+	a.mu.Lock()
+	w := a.write()
+	var pending []ExecStart
+	for _, s := range starts {
+		if _, closed := a.preClosed[s.Key]; closed {
+			continue
+		}
+		if _, held := a.execLeases[s.Exec]; !held {
+			pending = append(pending, s)
 		}
 	}
-}
-
-// waitTurn waits for call k's turn, if it has one, and returns what ends
-// it. Each turn is taken once.
-func (a *attempt) waitTurn(k domain.CallKey) (end func()) {
-	a.mu.Lock()
-	t, ok := a.turns[k]
-	delete(a.turns, k)
 	a.mu.Unlock()
-	if !ok {
-		return func() {}
+	if len(pending) == 0 {
+		return nil
 	}
-	<-t.after
-	return func() { close(t.done) }
-}
-
-// mayAsk reports whether call k may ask the user: an active question tool.
-// Caller holds mu.
-func (a *attempt) mayAsk(k domain.CallKey) bool {
-	t, active := a.activeTraits[a.calls[k].Name]
-	return active && domain.TraitsOf(t).Defers == tool.DeferQuestion
+	leases, err := a.d.w.AdoptExecs(ctx, w, pending)
+	if err != nil {
+		return fmt.Errorf("adopt execs: %w", err)
+	}
+	a.mu.Lock()
+	maps.Copy(a.execLeases, leases)
+	a.mu.Unlock()
+	return nil
 }
 
 // resolveWorld is b's world; a branch with no focus has none.

@@ -34,10 +34,13 @@ type InputSource interface {
 
 // SettlementReader returns persisted settlements only: Settlements reads
 // them from inbox and execution. Answers is keyed by (run, call);
-// ReadResult has an empty Kind while exec has no result.
+// ReadResult has an empty Kind while exec has no result and reports whether
+// the execution row exists; HasExec reports whether an ordinary call's
+// execution row exists.
 type SettlementReader interface {
 	Answers(ctx context.Context, run kernel.RunID, calls []domain.CallKey) ([]domain.Settlement, error)
-	ReadResult(ctx context.Context, exec kernel.ExecID, kind tool.DeferKind) (domain.Settlement, error)
+	ReadResult(ctx context.Context, exec kernel.ExecID, kind tool.DeferKind) (domain.Settlement, bool, error)
+	HasExec(ctx context.Context, exec kernel.ExecID) (bool, error)
 }
 
 // ToolCatalog queries the in-process registry for content-addressed tool
@@ -46,6 +49,7 @@ type SettlementReader interface {
 type ToolCatalog interface {
 	Select(owner kernel.OwnerID, sel tool.Selection) ([]wire.ToolSnapshot, map[string]tool.Traits)
 	Snapshot(name string) (wire.ToolSnapshot, bool)
+	Traits(name string) (tool.Traits, bool)
 	AbortDetached(exec kernel.ExecID)
 }
 

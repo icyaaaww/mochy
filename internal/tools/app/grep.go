@@ -64,7 +64,7 @@ func grepParams() map[string]*schema.ParameterInfo {
 func grepFiles() toolrt.Tool {
 	return fn{
 		info:   info(ToolGrep, grepDesc, grepParams(), "pattern"),
-		traits: pure(GroupFS, tool.Needs{World: true}),
+		traits: pure(GroupFS, tool.Yes, tool.Needs{World: true}),
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (string, error) {
 			var a domain.GrepArgs
 			if err := decode(args, &a); err != nil {

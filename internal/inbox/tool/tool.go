@@ -55,7 +55,7 @@ type AskUser struct{ Policy domain.AwayPolicy }
 var _ toolrt.Intent = AskUser{}
 
 func (AskUser) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: Group, Defers: tool.DeferQuestion, EveryRun: true}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: Group, Defers: tool.DeferQuestion, EveryRun: true}
 }
 
 func (t AskUser) Info(context.Context) (*schema.ToolInfo, error) {

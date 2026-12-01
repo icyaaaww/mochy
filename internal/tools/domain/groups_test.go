@@ -26,7 +26,7 @@ func aliasRegistry(t *testing.T) *Registry[string] {
 	t.Helper()
 	reg := NewRegistry[string]()
 	add := func(name string, tr tool.Traits) {
-		tr.Idempotent, tr.Yieldable = tool.Yes, tool.No
+		tr.Idempotent, tr.Yieldable, tr.ConcurrentSafe = tool.Yes, tool.No, tool.Yes
 		if err := reg.Register(name, name, tr, ToolShape{}); err != nil {
 			t.Fatal(err)
 		}

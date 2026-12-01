@@ -42,8 +42,8 @@ func TestOverflowCompactsAndRetries(t *testing.T) {
 		h := newHarness(t)
 		seedPath(h, "u:"+big)
 		h.system = "SYS"
-		h.tool("bulk", tool.Traits{}, bulk(35000))
-		h.tool("small", tool.Traits{}, reply("ok"))
+		h.tool("bulk", tool.Traits{ConcurrentSafe: tool.Yes}, bulk(35000))
+		h.tool("small", tool.Traits{ConcurrentSafe: tool.Yes}, reply("ok"))
 		m := &windowModel{window: 50000, replies: []turn{
 			{calls: []schema.ToolCall{call("c1", "bulk", `{}`)}},
 			{calls: []schema.ToolCall{call("c2", "small", `{}`)}},
@@ -118,7 +118,7 @@ func TestCompactionReportsProgress(t *testing.T) {
 		t.Run("committed", func(t *testing.T) {
 			h := newHarness(t)
 			seedPath(h, "u:"+strings.Repeat("u", 30000))
-			h.tool("bulk", tool.Traits{}, bulk(35000))
+			h.tool("bulk", tool.Traits{ConcurrentSafe: tool.Yes}, bulk(35000))
 			m := &windowModel{window: 50000, replies: []turn{{calls: []schema.ToolCall{call("c1", "bulk", `{}`)}}, {text: "finished"}}}
 			var purposes []string
 			windowed(h, m, nil, &purposes)
@@ -138,7 +138,7 @@ func TestCompactionReportsProgress(t *testing.T) {
 			h := newHarness(t)
 			seedPath(h, "u:"+strings.Repeat("u", 600), "a:ok", "u:"+strings.Repeat("v", 600))
 			m := &windowModel{window: 1000, summaries: []turn{{calls: []schema.ToolCall{call("s1", "bulk", `{}`)}}}}
-			h.tool("bulk", tool.Traits{}, bulk(1))
+			h.tool("bulk", tool.Traits{ConcurrentSafe: tool.Yes}, bulk(1))
 			var purposes []string
 			windowed(h, m, nil, &purposes)
 			res := h.mustDrive(app.Ended)

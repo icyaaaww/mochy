@@ -15,8 +15,8 @@ import (
 )
 
 var (
-	idem   = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No}
-	unsafe = tool.Traits{Idempotent: tool.No, Yieldable: tool.No}
+	idem   = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes}
+	unsafe = tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No}
 )
 
 func TestCommittedBeforeVisible(t *testing.T) {

@@ -24,7 +24,7 @@ const readDesc = `Read a file from the active environment. Returns content using
 // readFile is Read. It bounds its own result, so it is never saved to a
 // file: reading a saved result cannot save it again.
 func readFile(images ImageStore, cloud CloudReader) toolrt.Tool {
-	traits := pure(GroupFS, tool.Needs{})
+	traits := pure(GroupFS, tool.Yes, tool.Needs{})
 	traits.NoSpill = true
 	return fileTool{
 		info: info(ToolReadFile, readDesc, map[string]*schema.ParameterInfo{

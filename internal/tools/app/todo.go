@@ -28,7 +28,7 @@ func todoWrite() toolrt.Tool {
 		info: info(domain.ToolTodoWrite, todoPrompt, map[string]*schema.ParameterInfo{
 			"todos": {Type: schema.Array, ElemInfo: item, Desc: "The updated todo list"},
 		}, "todos"),
-		traits: pure(GroupTodo, tool.Needs{}),
+		traits: pure(GroupTodo, tool.Yes, tool.Needs{}),
 		run: func(_ context.Context, _ toolrt.Scope, args string) (string, error) {
 			var a domain.TodoArgs
 			if err := decode(args, &a); err != nil {

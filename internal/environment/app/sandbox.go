@@ -48,19 +48,21 @@ func sandboxSpec(e *domain.BranchEnv) execenv.Spec {
 }
 
 // openSandbox ensures and opens branch e's sandbox world: the focused one,
-// or the default. A focused world that is gone, or no longer the owner's,
-// is replaced by the default one, as the old runner made a new container
-// for a focus it could not use. When the world opened is not the one the
-// branch last used, the focus moves to it, and the caller whose move
-// landed gets the Created note.
-func (u *ResolveWorld) openSandbox(ctx context.Context, e *domain.BranchEnv) (execenv.World, *Created, error) {
+// or the default. When allowFallback is true, a focused world that is gone,
+// or no longer the owner's, is replaced by the default one, as the old runner
+// made a new container for a focus it could not use; pinned background calls
+// pass allowFallback=false so a missing pinned sandbox fails explicitly
+// instead of silently redirecting to the default sandbox. When the world
+// opened is not the one the branch last used, the focus moves to it, and the
+// caller whose move landed gets the Created note.
+func (u *ResolveWorld) openSandbox(ctx context.Context, e *domain.BranchEnv, allowFallback bool) (execenv.World, *Created, error) {
 	from := e.Focus().Sandbox
 	f := from
 	if f == (domain.SandboxFocus{}) {
 		f = defaultSandbox(e.Branch())
 	}
 	w, err := u.openFocus(ctx, e, f)
-	if errors.Is(err, execenv.ErrNotFound) && f.Key != defaultSandbox(e.Branch()).Key {
+	if allowFallback && errors.Is(err, execenv.ErrNotFound) && f.Key != defaultSandbox(e.Branch()).Key {
 		f = defaultSandbox(e.Branch())
 		w, err = u.openFocus(ctx, e, f)
 	}

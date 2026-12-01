@@ -15,6 +15,7 @@ import (
 	"github.com/eino-contrib/jsonschema"
 
 	"github.com/mochyai/mochy/internal/memory/domain"
+	coretool "github.com/mochyai/mochy/internal/tool"
 )
 
 // Group is the tool group of the memories_* tools.
@@ -31,7 +32,10 @@ const (
 	Write   = "write_file"
 )
 
-type spec struct{ name, desc, schema string }
+type spec struct {
+	name, desc, schema string
+	concurrent         coretool.Tri
+}
 
 var specs = func() []spec {
 	nullableString := `{"type":["string","null"]}`
@@ -41,10 +45,10 @@ var specs = func() []spec {
 	}
 	matchMode := `{"anyOf":[{"type":"null"},{"type":"object","properties":{"type":{"const":"any"}},"required":["type"]},{"type":"object","properties":{"type":{"const":"all_on_same_line"}},"required":["type"]},{"type":"object","properties":{"type":{"const":"all_within_lines"},"line_count":{"type":"integer","minimum":1}},"required":["type","line_count"]}]}`
 	return []spec{
-		{List, "List immediate files and directories under a path in the Codex memories store.", props(`"path":`+nullableString+`,"cursor":`+nullableString+`,"max_results":`+positive, "")},
-		{Read, "Read a Codex memory file by relative path, optionally starting at a 1-indexed line offset and limiting the number of lines returned.", props(`"path":{"type":"string"},"line_offset":`+positive+`,"max_lines":`+positive, `"path"`)},
-		{Search, "Search Codex memory files for substring matches, optionally normalizing separators or requiring all query substrings on the same line or within a line window.", props(`"queries":{"type":"array","items":{"type":"string"},"minItems":1},"match_mode":`+matchMode+`,"path":`+nullableString+`,"cursor":`+nullableString+`,"context_lines":{"type":["integer","null"],"minimum":0},"case_sensitive":{"type":["boolean","null"]},"normalized":{"type":["boolean","null"]},"max_results":`+positive, `"queries"`)},
-		{AddNote, "Create one append-only ad-hoc memory note after the user explicitly asks Codex to remember, forget, or update something.", props(`"filename":{"type":"string","minLength":24,"maxLength":128,"pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-z0-9][a-z0-9-]{0,79}[.]md$"},"note":{"type":"string","minLength":1}`, `"filename","note"`)},
+		{List, "List immediate files and directories under a path in the Codex memories store.", props(`"path":`+nullableString+`,"cursor":`+nullableString+`,"max_results":`+positive, ""), coretool.Yes},
+		{Read, "Read a Codex memory file by relative path, optionally starting at a 1-indexed line offset and limiting the number of lines returned.", props(`"path":{"type":"string"},"line_offset":`+positive+`,"max_lines":`+positive, `"path"`), coretool.Yes},
+		{Search, "Search Codex memory files for substring matches, optionally normalizing separators or requiring all query substrings on the same line or within a line window.", props(`"queries":{"type":"array","items":{"type":"string"},"minItems":1},"match_mode":`+matchMode+`,"path":`+nullableString+`,"cursor":`+nullableString+`,"context_lines":{"type":["integer","null"],"minimum":0},"case_sensitive":{"type":["boolean","null"]},"normalized":{"type":["boolean","null"]},"max_results":`+positive, `"queries"`), coretool.Yes},
+		{AddNote, "Create one append-only ad-hoc memory note after the user explicitly asks Codex to remember, forget, or update something.", props(`"filename":{"type":"string","minLength":24,"maxLength":128,"pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[a-z0-9][a-z0-9-]{0,79}[.]md$"},"note":{"type":"string","minLength":1}`, `"filename","note"`), coretool.No},
 	}
 }()
 
@@ -116,8 +120,12 @@ func (t agentTool) InvokableRun(ctx context.Context, raw string, _ ...einotool.O
 type writeTool struct{ w *domain.Workspace }
 
 func (writeTool) Info(context.Context) (*schema.ToolInfo, error) {
-	return info(spec{Write, "Create or replace a file in the memory workspace.",
-		`{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the memory root or an absolute path within it"},"content":{"type":"string"}},"required":["path","content"]}`})
+	return info(spec{
+		name:       Write,
+		desc:       "Create or replace a file in the memory workspace.",
+		schema:     `{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the memory root or an absolute path within it"},"content":{"type":"string"}},"required":["path","content"]}`,
+		concurrent: coretool.No,
+	})
 }
 
 func (t writeTool) InvokableRun(ctx context.Context, raw string, _ ...einotool.Option) (string, error) {

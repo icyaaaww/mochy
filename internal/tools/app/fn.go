@@ -77,9 +77,10 @@ func boolean(desc string) *schema.ParameterInfo {
 	return &schema.ParameterInfo{Type: schema.Boolean, Desc: desc}
 }
 
-// pure are the traits of a tool that may be rerun on takeover.
-func pure(group string, needs tool.Needs) tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: group, Needs: needs}
+// pure are the traits of a tool that may be rerun on takeover; callers must
+// declare ConcurrentSafe explicitly so write tools cannot accidentally opt in.
+func pure(group string, concurrent tool.Tri, needs tool.Needs) tool.Traits {
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: concurrent, Group: group, Needs: needs}
 }
 
 var _ einotool.InvokableTool = fn{}

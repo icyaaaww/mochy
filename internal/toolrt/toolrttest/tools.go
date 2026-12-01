@@ -73,7 +73,7 @@ func (b base) Info(context.Context) (*schema.ToolInfo, error) {
 
 func (b base) Traits() tool.Traits { return b.traits }
 
-var plainTraits = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No}
+var plainTraits = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes}
 
 type echoTool struct {
 	base

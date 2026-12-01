@@ -69,7 +69,7 @@ func writeFile() toolrt.Tool {
 			"file_path": str("The absolute path to the file to write (must be absolute, not relative)"),
 			"content":   str("The content to write to the file"),
 		}, "file_path", "content"),
-		traits: pure(GroupFS, tool.Needs{World: true}),
+		traits: pure(GroupFS, tool.No, tool.Needs{World: true}),
 		run: textOnly(func(ctx context.Context, sc toolrt.Scope, args string) (string, *tool.FileState, error) {
 			var a writeArgs
 			if err := decode(args, &a); err != nil {

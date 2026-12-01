@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // FilesScheme prefixes a reference to an object in the user's cloud space.
 const FilesScheme = "files://"
@@ -19,4 +22,15 @@ func ResolveRef(path string) FileRef {
 		return FileRef{Cloud: true, Key: key}
 	}
 	return FileRef{Path: path}
+}
+
+// ReadNeedsWorld reports whether a Read call with JSON arguments args targets
+// the environment's World rather than the cloud file space. Malformed JSON or
+// a missing file_path defaults to true (fail-closed).
+func ReadNeedsWorld(args string) bool {
+	var a ReadArgs
+	if err := json.Unmarshal([]byte(CallArgs(args)), &a); err != nil {
+		return true
+	}
+	return !ResolveRef(a.FilePath).Cloud
 }

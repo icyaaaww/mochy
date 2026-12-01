@@ -217,12 +217,22 @@ func TestSandboxFocusHeals(t *testing.T) {
 // works there and notes nothing.
 func TestSandboxCreateFocuses(t *testing.T) {
 	h := newSandboxHarness(t, true)
-	v, err := h.sb.Create(context.Background(), me, root)
+	v, err := h.sb.Create(context.Background(), me, root, "exec-1")
 	if err != nil || v.WorkDir == "" || v.Image != "img" {
 		t.Fatalf("Create = %+v, %v", v, err)
 	}
 	if w, c := h.call(t, root); c != nil || ShortID(w.Ref().Handle) != v.ID {
 		t.Fatalf("after Create: %v %+v, want %s", w.Ref(), c, v.ID)
+	}
+	// Replaying Create with the same callExec reuses the deterministic WorldKey.
+	v2, err := h.sb.Create(context.Background(), me, root, "exec-1")
+	if err != nil || v2.ID != v.ID {
+		t.Fatalf("replay Create = %+v, %v; want same ID %s", v2, err, v.ID)
+	}
+	// A distinct callExec creates a separate sandbox.
+	v3, err := h.sb.Create(context.Background(), me, root, "exec-2")
+	if err != nil || v3.ID == v.ID {
+		t.Fatalf("distinct Create = %+v, %v; want new ID != %s", v3, err, v.ID)
 	}
 }
 

@@ -38,7 +38,7 @@ var _ einotool.InvokableTool = Tool{}
 func New(a *app.ActivateSkill) Tool { return Tool{activate: a} }
 
 func (Tool) Traits() tool.Traits {
-	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, Group: group}
+	return tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes, Group: group}
 }
 
 func (Tool) Info(context.Context) (*schema.ToolInfo, error) {

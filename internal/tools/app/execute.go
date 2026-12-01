@@ -61,7 +61,7 @@ func (c *Catalog) Execute(ctx context.Context, inv toolrt.Invocation) (toolrt.Ou
 		return noteCreated(e.Name, inv.World, o), nil
 	}
 	if detachable(t, e.Traits, inv) {
-		return c.detach(ctx, inv, run)
+		return c.detach(ctx, inv, e.Traits.Needs.World, run)
 	}
 	return run(ctx, inv)
 }

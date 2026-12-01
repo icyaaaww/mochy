@@ -105,6 +105,22 @@ func (u *ResolveWorld) target(ctx context.Context, b kernel.BranchID) (*domain.B
 	return env, machine, err
 }
 
+// pinTarget reads branch b's current target environment without modifying the
+// branch or checking machine online status, so pinning before a detachable
+// call that never touches the filesystem leaves the branch unchanged. Any
+// deferred auto-mount/focus (n.pin != nil) happens on first actual World use.
+func (u *ResolveWorld) pinTarget(ctx context.Context, b kernel.BranchID) (*domain.BranchEnv, nextOp, error) {
+	e, _, err := u.branches.Get(ctx, b)
+	if err != nil {
+		return nil, nextOp{}, err
+	}
+	n, err := u.next(ctx, e)
+	if err != nil {
+		return nil, nextOp{}, err
+	}
+	return e, n, nil
+}
+
 // nextOp is where a branch's next operation runs: a machine, focused or
 // still to be focused (pin), or the sandbox.
 type nextOp struct {
