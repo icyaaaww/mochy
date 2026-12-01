@@ -87,6 +87,11 @@ var (
 	// ErrUnavailable: temporarily impossible, retryable (offline past grace,
 	// daemon down, file in use).
 	ErrUnavailable = errors.New("execenv: unavailable")
+	// ErrOffline comes with ErrUnavailable when a world's host is offline past
+	// its reconnect grace, so the operation was never sent and had no effect.
+	// Optional: only providers that distinguish a confirmed offline host
+	// return it.
+	ErrOffline = errors.New("execenv: offline")
 	// ErrVersionConflict: a Guard did not hold.
 	ErrVersionConflict = errors.New("execenv: version conflict")
 	// ErrOutsideRoot: a path normalizes outside the root of a world that

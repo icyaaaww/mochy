@@ -349,6 +349,38 @@ func TestCloudPullPinWorldFailureAbortsForeground(t *testing.T) {
 		}
 	})
 
+	t.Run("PinWorld returns ErrUnavailable", func(t *testing.T) {
+		branches, rw, _, fsB := newPinEnv(t)
+		base := newMemSpace()
+		base.data["a.txt"] = []byte("data")
+		space := &gatingSpace{memSpace: base, entered: make(chan struct{}), release: make(chan struct{})}
+		close(space.release)
+		cat := registerGatingCloud(t, space)
+
+		roundW, err := rw.Do(t.Context(), "b1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		branches.onGet = func(context.Context) error { return execenv.ErrUnavailable }
+
+		inv := cloudCall(domain.ToolCloudPull, `{"dest":"/cloud","run_in_background":true}`, envapp.CallWorld(roundW), nil, make(chan struct{}))
+		o, err := cat.Execute(t.Context(), inv)
+		if err != nil {
+			t.Fatalf("expected error outcome, got err=%v", err)
+		}
+		if !o.IsError || o.Deferred != nil || !strings.Contains(text(o), "temporarily unreachable") {
+			t.Fatalf("outcome = %+v (text=%q); want foreground unreachable error with no receipt", o, text(o))
+		}
+		select {
+		case <-space.entered:
+			t.Fatal("background goroutine ran despite PinWorld ErrUnavailable")
+		default:
+		}
+		if fsB.reads.Load() != 0 || fsB.writes.Load() != 0 {
+			t.Fatalf("B was touched: reads=%d writes=%d", fsB.reads.Load(), fsB.writes.Load())
+		}
+	})
+
 	t.Run("cancelled context inside PinWorld", func(t *testing.T) {
 		branches, rw, _, fsB := newPinEnv(t)
 		base := newMemSpace()

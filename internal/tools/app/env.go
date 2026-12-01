@@ -11,11 +11,13 @@ import (
 
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/execenv"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // The agent-facing values of an environment's kind and of a machine's meta.
@@ -336,6 +338,10 @@ func envErrorText(err error) string {
 		return "environment not found: use query_environments to list the environments you can use"
 	case errors.Is(err, envapp.ErrMountRefused):
 		return "the user did not allow this conversation to use that computer; stay where you are or ask the user"
+	case errors.Is(err, domain.ErrWorldOffline) && errors.Is(err, execenv.ErrOffline):
+		return "the active environment is offline: ask the user to reconnect it, or use use_environment to switch to another environment"
+	case errors.Is(err, domain.ErrWorldOffline):
+		return "the active environment is temporarily unreachable; retry shortly or ask the user to check its connection"
 	}
 	return ""
 }

@@ -13,10 +13,12 @@ import (
 
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	machinedomain "github.com/mochyai/mochy/internal/machine/domain"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
+	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // Port of TestDescribeEnvError_MachineOutcomes and
@@ -34,6 +36,10 @@ func TestEnvErrorText(t *testing.T) {
 			[]string{"m-1", "unmounted", "use_environment"}},
 		{"unknown", fmt.Errorf("%w: m-9", envapp.ErrUnknownEnvironment), []string{"not found", "query_environments"}},
 		{"refused", envapp.ErrMountRefused, []string{"did not allow"}},
+		{"bare execenv offline", fmt.Errorf("%w: %w: %w", domain.ErrWorldOffline, execenv.ErrOffline, execenv.ErrUnavailable),
+			[]string{"offline", "reconnect", "use_environment"}},
+		{"transient world unreachable", fmt.Errorf("%w: %w", domain.ErrWorldOffline, execenv.ErrUnavailable),
+			[]string{"temporarily unreachable", "retry"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := errorOutcome(tc.err)
@@ -64,6 +70,12 @@ func TestEnvErrorText(t *testing.T) {
 	}
 	if got := resultText(errorOutcome(errors.New("docker down")).Result); got != `{"error":"docker down"}` {
 		t.Fatalf("plain error = %q", got)
+	}
+	// A write that was not confirmed keeps its own warning even when its
+	// underlying cause is an offline or unavailable environment.
+	nc := &domain.NotConfirmedError{Path: "a.go", Err: fmt.Errorf("%w: %w", execenv.ErrOffline, execenv.ErrUnavailable)}
+	if got := resultText(errorOutcome(nc).Result); !strings.Contains(got, "Write not confirmed for a.go; use Read to verify before retrying") {
+		t.Fatalf("not confirmed = %s", got)
 	}
 }
 

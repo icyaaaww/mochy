@@ -60,10 +60,19 @@ func (c *Catalog) Execute(ctx context.Context, inv toolrt.Invocation) (toolrt.Ou
 		}
 		return noteCreated(e.Name, inv.World, o), nil
 	}
+	var o toolrt.Outcome
 	if detachable(t, e.Traits, inv) {
-		return c.detach(ctx, inv, e.Traits.Needs.World, run)
+		o, err = c.detach(ctx, inv, e.Traits.Needs.World, run)
+	} else {
+		o, err = run(ctx, inv)
 	}
-	return run(ctx, inv)
+	// Foreground calls turn an unreachable world into an error result so the
+	// run continues; background AwaitCall keeps ErrWorldOffline for work to
+	// reschedule.
+	if err != nil && ctx.Err() == nil && errors.Is(err, domain.ErrWorldOffline) {
+		return errorOutcome(err), nil
+	}
+	return o, err
 }
 
 func (c *Catalog) run(ctx context.Context, t toolrt.Tool, tr tool.Traits, inv toolrt.Invocation) (toolrt.Outcome, error) {

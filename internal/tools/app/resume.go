@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
@@ -56,6 +57,16 @@ func (c *Catalog) resume(ctx context.Context, t toolrt.Resumable, tr tool.Traits
 		return errorOutcome(domain.ErrNeedsWorld), nil
 	}
 	key, err := t.Start(ctx, inv.Scope, inv.Args)
+	if err != nil && key != "" && ctx.Err() == nil && errors.Is(err, execenv.ErrUnavailable) && !errors.Is(err, execenv.ErrOffline) {
+		var key2 execenv.StartKey
+		key2, err = t.Start(ctx, inv.Scope, inv.Args)
+		if key2 != "" {
+			key = key2
+		}
+		if err != nil && ctx.Err() == nil && errors.Is(err, execenv.ErrUnavailable) && inv.World.Ref() != (execenv.Ref{}) {
+			return abandonUnconfirmedStart(ctx, t, inv, key, err), nil
+		}
+	}
 	if err != nil {
 		// A start cut off by a stop may still have reached the process's
 		// host: the stop leaves no redispatch to find it, so its key is
@@ -84,6 +95,27 @@ func (c *Catalog) resume(ctx context.Context, t toolrt.Resumable, tr tool.Traits
 		return c.background(ctx, t, inv, key, entryOf(context.Cause(actx)), toolrt.Outcome{})
 	}
 	return settle(actx, err)
+}
+
+func abandonUnconfirmedStart(ctx context.Context, t toolrt.Resumable, inv toolrt.Invocation, key execenv.StartKey, err error) toolrt.Outcome {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace)
+	defer cancel()
+	stopErr := t.Stop(dctx, inv.Scope, key)
+	var msg string
+	switch {
+	case stopErr == nil:
+		msg = "the environment did not respond in time to start the command; the command was cancelled, but its side effects are uncertain — check before retrying"
+	case errors.Is(stopErr, execenv.ErrDeferred):
+		msg = "the environment did not respond in time to start the command; if it started, it will be terminated when the environment reconnects — check its effects before retrying"
+	default:
+		slog.WarnContext(ctx, "tools: cancel unconfirmed start failed", "tool", inv.Name, "exec", inv.Exec, "key", key, "err", stopErr)
+		msg = "the environment did not respond in time to start the command and cancellation could not be confirmed; its state is unknown — check before retrying"
+	}
+	o := errorOutcome(&agentError{msg: msg, err: err})
+	if stopErr == nil {
+		o.Release = func(ctx context.Context) { release(ctx, inv.World.Process(), key) }
+	}
+	return o
 }
 
 // yieldCtx derives the attempt's wait. It ends with errYield once YieldDue

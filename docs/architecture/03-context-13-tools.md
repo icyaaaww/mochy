@@ -117,7 +117,7 @@ stateDiagram-v2
 | `ErrDuplicateTool` / `ErrRegistryFrozen` / `ErrInvalidToolName` / `ErrTraitsUndeclared` / `ErrToolShape` | main 组装注册表时出错 | 启动失败 |
 | `ErrToolNotInSet` / `ErrInvalidArgs` | 模型调了本轮集合外的工具，或参数不合法 | 作为 IsError 返回给模型 |
 | `ErrNeedsWorld` | 工具需要执行环境，本 round 没有 World | 终态，不重试 |
-| `ErrWorldOffline` | 有 World，但提供方暂时连不上（`execenv.ErrUnavailable`） | 可以重试 |
+| `ErrWorldOffline` | 有 World，但提供方暂时连不上（`execenv.ErrUnavailable`） | 后台（`AwaitCall`）返回错误由 work 重排；前台（`Execute`）转为 IsError 交给模型 |
 | `ErrWorldGone` | 执行环境已销毁（`execenv.ErrNotFound`） | 终态 |
 | `ErrBadHandle` | Handle 解不出来 | 终态 |
 | `ErrWebUnavailable` | 没有配置搜索后端 | 终态 |

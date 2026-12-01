@@ -212,7 +212,7 @@ func TestMalformedDaemonRepliesAreErrorsNamingTheOp(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.op.kind) {
 				t.Fatalf("error %q does not name %s", err, tc.op.kind)
 			}
-			for _, class := range []error{execenv.ErrNotFound, execenv.ErrUnavailable, execenv.ErrDeferred} {
+			for _, class := range []error{execenv.ErrNotFound, execenv.ErrUnavailable, execenv.ErrOffline, execenv.ErrDeferred} {
 				if errors.Is(err, class) {
 					t.Fatalf("error %q reads as %v", err, class)
 				}
@@ -237,18 +237,19 @@ func TestReplyBodyIsJoinedAcrossChunks(t *testing.T) {
 // the machine's side, or the error the machine context itself returns.
 func TestCallEndingsMapToTheProviderVocabulary(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		reply reply
-		want  error // nil: any error carrying the text, none of the classes
-		text  string
+		name    string
+		reply   reply
+		want    error // nil: any error carrying the text, none of the classes
+		offline bool
+		text    string
 	}{
 		{name: "op failed", reply: ends(domain.OpFailed("disk on fire")), text: "disk on fire"},
 		{name: "revoked", reply: ends(domain.Failed(domain.FailureRevoked)), want: execenv.ErrNotFound},
-		{name: "offline", reply: ends(domain.Failed(domain.FailureOffline)), want: execenv.ErrUnavailable},
+		{name: "offline", reply: ends(domain.Failed(domain.FailureOffline)), want: execenv.ErrUnavailable, offline: true},
 		{name: "timed out", reply: ends(domain.TimedOut()), want: execenv.ErrUnavailable},
 		{name: "lost with its holder", reply: ends(domain.Lost()), want: execenv.ErrUnavailable},
 		{name: "no outcome", reply: silent(), want: execenv.ErrUnavailable},
-		{name: "machine offline", reply: fails(domain.ErrMachineOffline), want: execenv.ErrUnavailable},
+		{name: "machine offline", reply: fails(domain.ErrMachineOffline), want: execenv.ErrUnavailable, offline: true},
 		{name: "stale epoch", reply: fails(domain.ErrStaleEpoch), want: execenv.ErrUnavailable},
 		{name: "connection closed", reply: fails(app.ErrConnClosed), want: execenv.ErrUnavailable},
 		{name: "lease lost", reply: fails(app.ErrLeaseLost), want: execenv.ErrUnavailable},
@@ -268,11 +269,14 @@ func TestCallEndingsMapToTheProviderVocabulary(t *testing.T) {
 			if tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("error %q, want %v", err, tc.want)
 			}
+			if got := errors.Is(err, execenv.ErrOffline); got != tc.offline {
+				t.Fatalf("error %q ErrOffline = %v, want %v", err, got, tc.offline)
+			}
 			if tc.text != "" {
 				if !strings.Contains(err.Error(), tc.text) {
 					t.Fatalf("error %q lost the daemon's text %q", err, tc.text)
 				}
-				for _, class := range []error{execenv.ErrNotFound, execenv.ErrUnavailable} {
+				for _, class := range []error{execenv.ErrNotFound, execenv.ErrUnavailable, execenv.ErrOffline} {
 					if errors.Is(err, class) {
 						t.Fatalf("a failed op reads as %v: %q", class, err)
 					}

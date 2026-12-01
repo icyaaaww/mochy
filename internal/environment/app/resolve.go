@@ -162,7 +162,9 @@ func (u *ResolveWorld) next(ctx context.Context, e *domain.BranchEnv) (nextOp, e
 
 // openMachine ensures and opens m's world for owner o. ErrNotFound from
 // Ensure means the machine was revoked or changed owner: its mount is
-// dropped from branch b and the branch has no focus.
+// dropped from branch b and the branch has no focus. ErrOffline is mapped
+// through requireOnline so callers get *ErrMachineOffline with the machine's
+// name and origin when it is still offline.
 func (u *ResolveWorld) openMachine(ctx context.Context, b kernel.BranchID, o kernel.OwnerID, m kernel.MachineID) (execenv.World, error) {
 	ref, err := u.machine.Ensure(ctx, MachineKey(m), machineSpec(o))
 	if errors.Is(err, execenv.ErrNotFound) {
@@ -172,9 +174,24 @@ func (u *ResolveWorld) openMachine(ctx context.Context, b kernel.BranchID, o ker
 		return nil, domain.ErrNoFocus
 	}
 	if err != nil {
-		return nil, err
+		return nil, u.offlineErr(ctx, o, m, err)
 	}
-	return u.machine.Open(ctx, ref)
+	w, err := u.machine.Open(ctx, ref)
+	if err != nil {
+		return nil, u.offlineErr(ctx, o, m, err)
+	}
+	return w, nil
+}
+
+func (u *ResolveWorld) offlineErr(ctx context.Context, o kernel.OwnerID, m kernel.MachineID, err error) error {
+	if !errors.Is(err, execenv.ErrOffline) {
+		return err
+	}
+	var offline *ErrMachineOffline
+	if rerr := requireOnline(ctx, u.status, o, m); errors.As(rerr, &offline) {
+		return rerr
+	}
+	return err
 }
 
 func (u *ResolveWorld) revoke(ctx context.Context, b kernel.BranchID, m kernel.MachineID) error {

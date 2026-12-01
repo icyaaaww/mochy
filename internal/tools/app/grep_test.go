@@ -158,12 +158,13 @@ func TestGrepUsesWorldSearch(t *testing.T) {
 	}
 	fs.res, fs.err = execenv.GrepResult{}, errors.New("invalid regex: missing closing )")
 	wantExact(t, s.callIn(t, w, args("pattern", "(")), true, errText("search failed: invalid regex: missing closing )"))
-	// An unreachable machine stays retryable, as every world call is.
+	// Foreground Grep turns an unreachable world into an error result for the
+	// model, keeping ErrUnavailable on the outcome's error chain.
 	fs.err = execenv.ErrUnavailable
-	inv := s.e.inv(app.ToolGrep, jsonArgs(args("pattern", "x")))
-	inv.World = w
-	if _, err := s.e.cat.Execute(testCtx(t), inv); !errors.Is(err, execenv.ErrUnavailable) {
-		t.Fatalf("unavailable: %v", err)
+	o = s.callIn(t, w, args("pattern", "x"))
+	wantText(t, o, true, "temporarily unreachable")
+	if !errors.Is(o.Err, execenv.ErrUnavailable) {
+		t.Fatalf("unavailable outcome err = %v, want ErrUnavailable", o.Err)
 	}
 	// A Searcher that has no search after all leaves it to the processes.
 	fs.err = execenv.ErrUnsupported

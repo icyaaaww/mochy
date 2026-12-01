@@ -103,14 +103,17 @@ func newCallID() domain.CallID {
 }
 
 // outcomeErr: only Completed carries a reply. A call that could not finish
-// (offline, timed out, lost with its holder) is retryable; a revoked
-// machine is gone for good.
+// (offline, timed out, lost with its holder) is retryable; an offline
+// failure also marks ErrOffline because the call was never dispatched. A
+// revoked machine is gone for good.
 func outcomeErr(kind domain.OpKind, o domain.Outcome) error {
 	switch {
 	case o.Kind == domain.OutcomeCompleted:
 		return nil
 	case o.Kind == domain.OutcomeFailed && o.Failure == domain.FailureRevoked:
 		return fmt.Errorf("%w: machine revoked", execenv.ErrNotFound)
+	case o.Kind == domain.OutcomeFailed && o.Failure == domain.FailureOffline:
+		return fmt.Errorf("%w: %w: %s machine offline", execenv.ErrOffline, execenv.ErrUnavailable, kind)
 	case o.Kind == domain.OutcomeFailed && o.Failure == domain.FailureOp:
 		return fmt.Errorf("machine: %s failed: %s", kind, o.Detail)
 	}
@@ -124,7 +127,9 @@ func mapErr(err error) error {
 		return nil
 	case errors.Is(err, domain.ErrNotOwner), errors.Is(err, domain.ErrMachineRevoked), errors.Is(err, app.ErrNotFound):
 		return fmt.Errorf("%w: %w", execenv.ErrNotFound, err)
-	case errors.Is(err, domain.ErrMachineOffline), errors.Is(err, domain.ErrStaleEpoch),
+	case errors.Is(err, domain.ErrMachineOffline):
+		return fmt.Errorf("%w: %w: %w", execenv.ErrOffline, execenv.ErrUnavailable, err)
+	case errors.Is(err, domain.ErrStaleEpoch),
 		errors.Is(err, app.ErrConnClosed), errors.Is(err, app.ErrLeaseLost):
 		return fmt.Errorf("%w: %w", execenv.ErrUnavailable, err)
 	case errors.Is(err, domain.ErrCapabilityMissing):

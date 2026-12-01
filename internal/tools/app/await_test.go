@@ -6,12 +6,14 @@ import (
 	"context"
 
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/execenv"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/tool"
@@ -67,6 +69,37 @@ func TestAwaitCallErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantText(t, o, true, domain.ErrWorldGone.Error())
+}
+
+type failingWorlds struct{ err error }
+
+func (f failingWorlds) Open(context.Context, execenv.Ref) (execenv.World, error) { return nil, f.err }
+
+// Background AwaitCall keeps ErrWorldOffline as a returned Go error (both for
+// transient ErrUnavailable and confirmed ErrOffline) so tools.await reschedules
+// instead of failing the background task.
+func TestAwaitCallKeepsWorldOfflineForReschedule(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"unavailable", execenv.ErrUnavailable},
+		{"offline", fmt.Errorf("%w: %w", execenv.ErrOffline, execenv.ErrUnavailable)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cat, err := app.RegisterTools(testCtx(t), app.Deps{Clock: wallClock{}, Worlds: failingWorlds{tc.err}},
+				app.GeneralTools(app.GeneralDeps{Clock: wallClock{}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := domain.AwaitHandle{Tool: app.ToolExecCommand, Provider: "fake", RefHandle: "r1", StartKey: "k1", Args: execArgs("echo hi")}
+			d := tool.Deferred{Kind: tool.DeferBackground, Exec: "x1", Handle: domain.EncodeHandle(h)}
+			o, err := cat.AwaitCall(testCtx(t), toolrt.AwaitScope{Owner: "o1", Run: "r1", Exec: "x1"}, d, &recorder{})
+			if !errors.Is(err, domain.ErrWorldOffline) || o.Result != nil {
+				t.Fatalf("AwaitCall(%s) = %+v, %v; want ErrWorldOffline and nil Result", tc.name, o, err)
+			}
+		})
+	}
 }
 
 // liveStops is execution's stop path for a call: stopped, when set, is the

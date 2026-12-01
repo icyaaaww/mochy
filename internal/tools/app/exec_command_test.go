@@ -396,19 +396,362 @@ type startFailProcess struct {
 
 func (p startFailProcess) Start(context.Context, execenv.StartKey, execenv.Cmd) error { return p.err }
 
-// Port of 910e189 TestExecCommandStartFailure: an environment that is
-// unreachable for now is retried, not a result; one that no longer exists
-// is an error result.
+// Port of legacy TestExecCommandStartFailure + wrapToolErrors: on foreground
+// Execute, an unreachable or offline environment becomes an error result for
+// the model rather than failing the run; a gone world is an error result too.
 func TestExecCommandStartFailure(t *testing.T) {
 	e := frozenEnv(t)
 	inv := e.inv(app.ToolExecCommand, execArgs("echo hi"))
 	inv.World = startFailWorld{e.world, execenv.ErrUnavailable}
-	if o, err := e.cat.Execute(testCtx(t), inv); !errors.Is(err, domain.ErrWorldOffline) || o.Result != nil {
-		t.Fatalf("offline world: outcome %+v, err %v", o, err)
-	}
+	wantText(t, e.exec(t, inv), true, "did not respond in time")
+
+	inv = e.inv(app.ToolExecCommand, execArgs("echo hi"))
+	inv.World = startFailWorld{e.world, fmt.Errorf("%w: %w", execenv.ErrOffline, execenv.ErrUnavailable)}
+	wantText(t, e.exec(t, inv), true, "offline")
+
 	inv = e.inv(app.ToolExecCommand, execArgs("echo hi"))
 	inv.World = startFailWorld{e.world, execenv.ErrNotFound}
 	wantText(t, e.exec(t, inv), true, "no longer exists")
+}
+
+// scriptedStartWorld wraps a World so a test can script Start, Kill, and Ref.
+type scriptedStartWorld struct {
+	execenv.World
+	ref   *execenv.Ref
+	start func(ctx context.Context, key execenv.StartKey, c execenv.Cmd) error
+	kill  func(ctx context.Context, key execenv.StartKey, grace time.Duration) error
+}
+
+func (w scriptedStartWorld) Ref() execenv.Ref {
+	if w.ref != nil {
+		return *w.ref
+	}
+	return w.World.Ref()
+}
+
+func (w scriptedStartWorld) Process() execenv.Process {
+	return scriptedStartProcess{w.World.Process(), w.start, w.kill}
+}
+
+type scriptedStartProcess struct {
+	execenv.Process
+	start func(ctx context.Context, key execenv.StartKey, c execenv.Cmd) error
+	kill  func(ctx context.Context, key execenv.StartKey, grace time.Duration) error
+}
+
+func (p scriptedStartProcess) Start(ctx context.Context, key execenv.StartKey, c execenv.Cmd) error {
+	if p.start != nil {
+		return p.start(ctx, key, c)
+	}
+	return p.Process.Start(ctx, key, c)
+}
+
+func (p scriptedStartProcess) Kill(ctx context.Context, key execenv.StartKey, grace time.Duration) error {
+	if p.kill != nil {
+		return p.kill(ctx, key, grace)
+	}
+	return p.Process.Kill(ctx, key, grace)
+}
+
+// TestExecCommandStartRetryAndAbandon verifies how foreground exec_command
+// handles unconfirmed Start failures:
+//   - a lost start reply retries once with the same StartKey (at-most-once)
+//     and attaches to the running command;
+//   - a repeated unreachable failure on an opened world stops or defers the
+//     key and reports the outcome to the model;
+//   - an unopened world (zero Ref, e.g. Ensure failed) skips Stop;
+//   - an immediate ErrOffline never retries and never calls Stop;
+//   - a transient first failure followed by ErrOffline on retry still stops
+//     an opened world because the first start may have reached the host.
+func TestExecCommandStartRetryAndAbandon(t *testing.T) {
+	offlineErr := fmt.Errorf("%w: %w", execenv.ErrOffline, execenv.ErrUnavailable)
+
+	t.Run("lost start reply retries once and runs command once", func(t *testing.T) {
+		e := frozenEnv(t)
+		starts := 0
+		kills := 0
+		inv := e.inv(app.ToolExecCommand, execArgs(`printf x >> ran.log; echo ok`))
+		inv.World = scriptedStartWorld{
+			World: e.world,
+			start: func(ctx context.Context, key execenv.StartKey, c execenv.Cmd) error {
+				starts++
+				if err := e.world.Process().Start(ctx, key, c); err != nil {
+					return err
+				}
+				if starts == 1 {
+					// Command started on host, but the reply was lost.
+					return execenv.ErrUnavailable
+				}
+				return nil
+			},
+			kill: func(ctx context.Context, key execenv.StartKey, grace time.Duration) error {
+				kills++
+				return e.world.Process().Kill(ctx, key, grace)
+			},
+		}
+		o := e.exec(t, inv)
+		wantText(t, o, false, "Process exited with code 0")
+		if !strings.Contains(text(o), "ok") {
+			t.Fatalf("result %q lacks command output", text(o))
+		}
+		if starts != 2 || kills != 0 {
+			t.Fatalf("starts=%d kills=%d, want starts=2 kills=0", starts, kills)
+		}
+		if got := readWorldFile(t, e.env, "ran.log"); got != "x" {
+			t.Fatalf("ran.log = %q, want single execution %q", got, "x")
+		}
+	})
+
+	for _, tc := range []struct {
+		name        string
+		firstErr    error
+		secondErr   error
+		zeroRef     bool
+		killErr     error
+		wantStarts  int
+		wantKills   int
+		wantRelease bool
+		wantSubstr  string
+	}{
+		{
+			name:        "retry fails and Stop cancels on reachable host",
+			firstErr:    execenv.ErrUnavailable,
+			secondErr:   execenv.ErrUnavailable,
+			wantStarts:  2,
+			wantKills:   1,
+			wantRelease: true,
+			wantSubstr:  "command was cancelled",
+		},
+		{
+			name:        "retry fails and Stop defers release when offline",
+			firstErr:    execenv.ErrUnavailable,
+			secondErr:   execenv.ErrUnavailable,
+			killErr:     fmt.Errorf("%w: %w", execenv.ErrDeferred, execenv.ErrUnavailable),
+			wantStarts:  2,
+			wantKills:   1,
+			wantRelease: false,
+			wantSubstr:  "terminated when the environment reconnects",
+		},
+		{
+			name:        "retry fails and Stop returns unexpected error",
+			firstErr:    execenv.ErrUnavailable,
+			secondErr:   execenv.ErrUnavailable,
+			killErr:     errors.New("defer store down"),
+			wantStarts:  2,
+			wantKills:   1,
+			wantRelease: false,
+			wantSubstr:  "cancellation could not be confirmed",
+		},
+		{
+			name:        "unopened world skips Stop",
+			firstErr:    execenv.ErrUnavailable,
+			secondErr:   execenv.ErrUnavailable,
+			zeroRef:     true,
+			wantStarts:  2,
+			wantKills:   0,
+			wantRelease: false,
+			wantSubstr:  "temporarily unreachable",
+		},
+		{
+			name:        "immediate ErrOffline skips retry and Stop",
+			firstErr:    offlineErr,
+			wantStarts:  1,
+			wantKills:   0,
+			wantRelease: false,
+			wantSubstr:  "offline",
+		},
+		{
+			name:        "transient first failure then ErrOffline still calls Stop",
+			firstErr:    execenv.ErrUnavailable,
+			secondErr:   offlineErr,
+			killErr:     fmt.Errorf("%w: %w", execenv.ErrDeferred, execenv.ErrUnavailable),
+			wantStarts:  2,
+			wantKills:   1,
+			wantRelease: false,
+			wantSubstr:  "terminated when the environment reconnects",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := frozenEnv(t)
+			starts := 0
+			var killed []execenv.StartKey
+			w := scriptedStartWorld{
+				World: e.world,
+				start: func(context.Context, execenv.StartKey, execenv.Cmd) error {
+					starts++
+					if starts == 1 {
+						return tc.firstErr
+					}
+					return tc.secondErr
+				},
+				kill: func(ctx context.Context, key execenv.StartKey, grace time.Duration) error {
+					killed = append(killed, key)
+					if tc.killErr != nil {
+						return tc.killErr
+					}
+					return e.world.Process().Kill(ctx, key, grace)
+				},
+			}
+			if tc.zeroRef {
+				zero := execenv.Ref{}
+				w.ref = &zero
+			}
+			inv := e.inv(app.ToolExecCommand, execArgs("echo hi"))
+			inv.World = w
+			o := e.exec(t, inv)
+			wantText(t, o, true, tc.wantSubstr)
+			if starts != tc.wantStarts {
+				t.Fatalf("starts = %d, want %d", starts, tc.wantStarts)
+			}
+			if len(killed) != tc.wantKills {
+				t.Fatalf("kills = %d (%v), want %d", len(killed), killed, tc.wantKills)
+			}
+			if tc.wantKills > 0 && killed[0] != execenv.StartKey(inv.Exec) {
+				t.Fatalf("killed key = %q, want %q", killed[0], inv.Exec)
+			}
+			if (o.Release != nil) != tc.wantRelease {
+				t.Fatalf("Release set = %v, want %v", o.Release != nil, tc.wantRelease)
+			}
+			if tc.wantKills > 0 && tc.killErr == nil {
+				// Confirm the key was fenced on the real world.
+				c, err := e.world.Process().Read(testCtx(t), killed[0], 0, 1024)
+				if err != nil || c.Exit == nil || !c.Exit.Aborted {
+					t.Fatalf("fenced key Read = %+v, %v; want Aborted exit", c, err)
+				}
+			}
+		})
+	}
+
+	t.Run("workdir unavailable skips Start retry and Stop", func(t *testing.T) {
+		e := frozenEnv(t)
+		resolves := 0
+		starts := 0
+		kills := 0
+		baseFS := e.world.FS()
+		w := scriptedStartWorld{
+			World: failResolveWorld{World: e.world, fs: countFailFS{FS: baseFS, onResolve: func() error {
+				resolves++
+				return execenv.ErrUnavailable
+			}}},
+			start: func(context.Context, execenv.StartKey, execenv.Cmd) error {
+				starts++
+				return nil
+			},
+			kill: func(context.Context, execenv.StartKey, time.Duration) error {
+				kills++
+				return nil
+			},
+		}
+		inv := e.inv(app.ToolExecCommand, execArgs("echo hi", "workdir", "sub"))
+		inv.World = w
+		wantText(t, e.exec(t, inv), true, "temporarily unreachable")
+		if resolves != 1 || starts != 0 || kills != 0 {
+			t.Fatalf("resolves=%d starts=%d kills=%d, want resolves=1 starts=0 kills=0", resolves, starts, kills)
+		}
+	})
+}
+
+type failResolveWorld struct {
+	execenv.World
+	fs execenv.FS
+}
+
+func (w failResolveWorld) FS() execenv.FS { return w.fs }
+
+type countFailFS struct {
+	execenv.FS
+	onResolve func() error
+}
+
+func (f countFailFS) Resolve(ctx context.Context, path string) (execenv.Target, error) {
+	if err := f.onResolve(); err != nil {
+		return execenv.Target{}, err
+	}
+	return f.FS.Resolve(ctx, path)
+}
+
+// failFSWorld fails every FS operation with err.
+type failFSWorld struct {
+	execenv.World
+	err error
+}
+
+func (w failFSWorld) FS() execenv.FS { return failFS{err: w.err} }
+
+type failFS struct{ err error }
+
+func (f failFS) Resolve(context.Context, string) (execenv.Target, error) {
+	return execenv.Target{}, f.err
+}
+func (f failFS) Stat(context.Context, execenv.Target) (execenv.Info, error) {
+	return execenv.Info{}, f.err
+}
+func (f failFS) Read(context.Context, execenv.Target, int64, int64) ([]byte, execenv.Version, error) {
+	return nil, "", f.err
+}
+func (f failFS) Write(context.Context, execenv.Target, []byte, execenv.Guard) (execenv.Version, error) {
+	return "", f.err
+}
+func (f failFS) Remove(context.Context, execenv.Target, execenv.Guard) error { return f.err }
+func (f failFS) ReadDir(context.Context, execenv.Target) ([]execenv.Info, error) {
+	return nil, f.err
+}
+
+// TestForegroundToolsReturnErrorResultWhenWorldUnreachable verifies that
+// foreground Read, Edit, Glob, and write_stdin return model-facing error
+// results when the environment is offline or temporarily unreachable, and
+// Edit leaves the underlying file unchanged.
+func TestForegroundToolsReturnErrorResultWhenWorldUnreachable(t *testing.T) {
+	offlineErr := fmt.Errorf("%w: %w", execenv.ErrOffline, execenv.ErrUnavailable)
+	for _, tc := range []struct {
+		name       string
+		err        error
+		wantSubstr string
+	}{
+		{"unavailable", execenv.ErrUnavailable, "temporarily unreachable"},
+		{"offline", offlineErr, "offline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := frozenEnv(t)
+			writeWorldFile(t, e.env, "note.txt", "before")
+
+			readInv := e.inv(app.ToolReadFile, `{"file_path":"note.txt"}`)
+			readInv.World = failFSWorld{e.world, tc.err}
+			wantText(t, e.exec(t, readInv), true, tc.wantSubstr)
+
+			editInv := e.inv(app.ToolEditFile, `{"file_path":"note.txt","old_string":"before","new_string":"after"}`)
+			editInv.World = failFSWorld{e.world, tc.err}
+			wantText(t, e.exec(t, editInv), true, tc.wantSubstr)
+			if got := readWorldFile(t, e.env, "note.txt"); got != "before" {
+				t.Fatalf("note.txt after failed Edit = %q, want %q", got, "before")
+			}
+
+			globInv := e.inv(app.ToolGlob, `{"pattern":"*.txt"}`)
+			globInv.World = failFSWorld{e.world, tc.err}
+			wantText(t, e.exec(t, globInv), true, tc.wantSubstr)
+
+			// write_stdin against a running session whose world cannot be opened.
+			bgInv, _ := e.background(t, "sleep 30", "yield_time_ms", 250)
+			eOff := newEnvWith(t, app.Deps{Clock: wallClock{}}, app.GeneralTools(app.GeneralDeps{
+				Sessions: e.s, Reads: e.s, Worlds: failingWorlds{tc.err}, Clock: wallClock{},
+			}))
+			stdinInv := eOff.inv(app.ToolWriteStdin, fmt.Sprintf(`{"session_id":%q,"chars":"hi\n"}`, bgInv.Exec))
+			wantText(t, eOff.exec(t, stdinInv), true, tc.wantSubstr)
+		})
+	}
+}
+
+func readWorldFile(t *testing.T, e *env, path string) string {
+	t.Helper()
+	tg, err := e.world.FS().Resolve(testCtx(t), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := execenv.ReadFile(testCtx(t), e.world.FS(), tg, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // Port of 910e189 TestExecCommandHintsOnlyInBackground: only a terminal
