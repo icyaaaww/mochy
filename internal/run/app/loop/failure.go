@@ -201,18 +201,25 @@ func (a *attempt) commitSalvagedLocked(ctx context.Context, sv *modelapp.Salvage
 	}
 	a.head = res.Head
 	a.stream = streamState{}
+	want := len(preNodes) + 1
 	if res.Fallback {
-		if aerr := a.fold(fbNode, fbOut); aerr != nil {
+		want = 1
+	}
+	if len(res.Refs) != want {
+		return nil, nil, fmt.Errorf("loop: salvaged round committed %d nodes, want %d", len(res.Refs), want)
+	}
+	if res.Fallback {
+		if aerr := a.fold(res.Refs[0], fbNode, fbOut); aerr != nil {
 			return nil, nil, aerr
 		}
 		return nil, nil, err
 	}
 	if remNodeID != "" {
-		if aerr := a.apply(remNode, nil); aerr != nil {
+		if aerr := a.apply(res.Refs[0], remNode, nil); aerr != nil {
 			return nil, nil, aerr
 		}
 	}
-	if aerr := a.fold(keepNode, keepOut); aerr != nil {
+	if aerr := a.fold(res.Refs[len(res.Refs)-1], keepNode, keepOut); aerr != nil {
 		return nil, nil, aerr
 	}
 	a.lastStop, a.lastFinish = domain.StopToolUse, ""

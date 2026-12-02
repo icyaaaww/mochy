@@ -105,10 +105,10 @@ func (g *randTree) turn(t *testing.T) {
 }
 
 // closedNodes are the nodes on b's path a segment or fork may end at.
-func (g *randTree) closedNodes(t *testing.T, b kernel.BranchID) []wire.PathNode {
-	var out []wire.PathNode
-	for _, n := range g.f.fold(t, b).Nodes {
-		if !slices.ContainsFunc(n.Node.Parts, func(p wire.Part) bool { _, ok := p.(wire.ToolCall); return ok }) {
+func (g *randTree) closedNodes(t *testing.T, b kernel.BranchID) []wire.PathEntry {
+	var out []wire.PathEntry
+	for _, n := range g.f.fold(t, b).Entries {
+		if !slices.ContainsFunc(n.Entry.(wire.Node).Parts, func(p wire.Part) bool { _, ok := p.(wire.ToolCall); return ok }) {
 			out = append(out, n)
 		}
 	}
@@ -140,17 +140,15 @@ func (g *randTree) fork(t *testing.T) {
 	ns := g.closedNodes(t, parent)
 	switch {
 	case kind == wire.BranchDelegate:
-		// a delegate forks at its parent's last closed node
-		v := g.f.fold(t, parent)
-		i := slices.IndexFunc(v.Nodes, func(n wire.PathNode) bool { return n.Ref == v.LastClosed })
-		if i < 0 {
+		// a delegate forks at its parent's last closed entry; a parent
+		// closed nowhere past its genesis has none
+		if v := g.f.fold(t, parent); v.LastClosed.Seq <= 1 {
 			return
 		}
-		in.At = v.Nodes[i].Node.ID
 	case len(ns) == 0 || g.rng.IntN(8) == 0:
 		in.FromRoot = true
 	default:
-		in.At = ns[g.rng.IntN(len(ns))].Node.ID
+		in.At = ns[g.rng.IntN(len(ns))].Entry.(wire.Node).ID
 	}
 	g.f.do(t, func(r app.Repos) error {
 		_, _, err := app.NewForkBranch().Do(context.Background(), r, in)

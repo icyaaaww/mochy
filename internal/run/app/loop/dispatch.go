@@ -278,11 +278,12 @@ func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) error {
 		}
 		rs[i].Metadata = m
 	}
-	head, err := a.d.w.RecordResults(ctx, a.write(), rs)
+	rec, err := a.d.w.RecordResults(ctx, a.write(), rs)
 	if err != nil {
 		return fmt.Errorf("record results: %w", err)
 	}
-	a.head = head
+	a.head = rec.Head
+	refs := rec.Refs
 	for _, r := range rs {
 		if r.Effect == EffectEnd || r.Effect == EffectBackground {
 			delete(a.execLeases, r.Exec)
@@ -293,9 +294,13 @@ func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) error {
 		if r.Node == nil {
 			continue
 		}
-		if err := a.apply(*r.Node, nil); err != nil {
+		if len(refs) == 0 {
+			return fmt.Errorf("loop: result %s committed at no ref", r.Node.ID)
+		}
+		if err := a.apply(refs[0], *r.Node, nil); err != nil {
 			return err
 		}
+		refs = refs[1:]
 	}
 	return nil
 }

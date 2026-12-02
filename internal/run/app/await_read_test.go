@@ -44,7 +44,7 @@ func TestReadCommitsWithItsResult(t *testing.T) {
 		if r := execution(t, d, bg.Exec).Read(); r.Offset != 9 || r.Exit {
 			t.Fatalf("after a failed commit: %+v", r)
 		}
-		w.Expected = head
+		w.Expected = head.Head
 		if _, err := writes(d).RecordResults(ctx, w, rs[1:]); err != nil {
 			t.Fatal(err)
 		}

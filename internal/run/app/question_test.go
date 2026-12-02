@@ -98,7 +98,7 @@ func TestRunEndSettlesQuestionTruthfully(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				w.Expected = h
+				w.Expected = h.Head
 				if c.reason != "" {
 					stopFrom(t, b, w, c.reason)
 				}
@@ -180,7 +180,7 @@ func TestRunEndSettlesApprovalCard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.Expected = h
+		w.Expected = h.Head
 		stopFrom(t, b, w, execdomain.UserStop)
 		if err := a.Stores.EndRun(ctx, endPlan(t, a, w.Ref.Run, claim.Lease, rundomain.Stopped())); err != nil {
 			t.Fatal(err)

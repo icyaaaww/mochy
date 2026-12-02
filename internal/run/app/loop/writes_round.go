@@ -78,18 +78,38 @@ func (r *roundTx) taskChanged(ctx context.Context) error {
 	return nil
 }
 
-// appendNodes appends nodes after w.Expected under w's lease; a moved head
-// is ErrSeqConflict.
-func (c *Writes) appendNodes(ctx context.Context, l *actapp.Listing, w Write, nodes []wire.Node) (kernel.Seq, error) {
+// appendNodes appends nodes after w.Expected under w's lease and returns
+// the committed entries (as sanitized and persisted) and the head; a moved
+// head is ErrSeqConflict.
+func (c *Writes) appendNodes(ctx context.Context, l *actapp.Listing, w Write, nodes []wire.Node) ([]wire.Committed, kernel.Seq, error) {
 	if len(nodes) == 0 {
-		return w.Expected, nil
+		return nil, w.Expected, nil
 	}
 	lease := w.Ref.Lease
-	head, err := c.s.AppendMessages(ctx, l, w.Branch, w.Expected, &lease, nodes)
+	committed, head, err := c.s.AppendEntries(ctx, l, w.Branch, w.Expected, &lease, NodeEntries(nodes))
 	if errors.Is(err, wire.ErrSeqConflict) {
-		return 0, fmt.Errorf("%w: %w", ErrSeqConflict, err)
+		return nil, 0, fmt.Errorf("%w: %w", ErrSeqConflict, err)
 	}
-	return head, err
+	if err != nil {
+		return nil, 0, err
+	}
+	return committed, head, nil
+}
+
+func refsOf(committed []wire.Committed) []wire.NodeRef {
+	refs := make([]wire.NodeRef, len(committed))
+	for i, cm := range committed {
+		refs[i] = cm.Ref
+	}
+	return refs
+}
+
+func pathEntriesOf(committed []wire.Committed) []wire.PathEntry {
+	entries := make([]wire.PathEntry, len(committed))
+	for i, cm := range committed {
+		entries[i] = wire.PathEntry{Ref: cm.Ref, Entry: cm.Entry}
+	}
+	return entries
 }
 
 // ClaimInputs claims the items p planned at a round boundary, appends one
@@ -144,11 +164,11 @@ func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan
 				return err
 			}
 		}
-		head, err := c.appendNodes(ctx, r.l, w, nodes)
+		appended, head, err := c.appendNodes(ctx, r.l, w, nodes)
 		if err != nil {
 			return err
 		}
-		committed := Claimed{Head: head, Nodes: nodes}
+		committed := Claimed{Head: head, Entries: pathEntriesOf(appended)}
 		r.tx.OnCommit(func() { out = committed })
 		return nil
 	})
@@ -214,14 +234,14 @@ func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (Commit
 			if err := t.cut(ctx); err != nil {
 				return err
 			}
-			h, err := c.appendNodes(ctx, t.l, w, []wire.Node{*r.FallbackIncomplete})
+			committed, h, err := c.appendNodes(ctx, t.l, w, []wire.Node{*r.FallbackIncomplete})
 			if err != nil {
 				return err
 			}
 			if err := t.taskChanged(ctx); err != nil {
 				return err
 			}
-			res := CommitResult{Head: h, Fallback: true}
+			res := CommitResult{Head: h, Fallback: true, Refs: refsOf(committed)}
 			t.tx.OnCommit(func() {
 				out = res
 				stop = true
@@ -247,7 +267,7 @@ func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (Commit
 			return err
 		}
 		nodes := append(slices.Clone(r.PreNodes), r.Node)
-		h, err := c.appendNodes(ctx, t.l, w, nodes)
+		committed, h, err := c.appendNodes(ctx, t.l, w, nodes)
 		if err != nil {
 			return err
 		}
@@ -260,7 +280,7 @@ func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (Commit
 			return err
 		}
 		stopping := t.stopping
-		res := CommitResult{Head: h}
+		res := CommitResult{Head: h, Refs: refsOf(committed)}
 		t.tx.OnCommit(func() {
 			out = res
 			stop = stopping

@@ -110,9 +110,9 @@ func TestRunEndBackgroundChildNotice(t *testing.T) {
 					t.Fatal(err)
 				}
 				// The parent's own next_call turn joins at the boundary too.
-				last := got.Nodes[len(got.Nodes)-1]
-				if len(got.Nodes) != len(items) || last.Role != wire.RoleUser || len(last.Parts) != 1 {
-					t.Fatalf("claimed %+v, want the notice last", got.Nodes)
+				last, _ := got.Entries[len(got.Entries)-1].Entry.(wire.Node)
+				if len(got.Entries) != len(items) || last.Role != wire.RoleUser || len(last.Parts) != 1 {
+					t.Fatalf("claimed %+v, want the notice last", got.Entries)
 				}
 				wrapped(t, last.Parts[0].(wire.Text).Text, tc.output, source, tc.status)
 			})

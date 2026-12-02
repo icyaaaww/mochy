@@ -8,6 +8,7 @@ package wire
 
 import (
 	"errors"
+	"strconv"
 
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -30,6 +31,15 @@ var (
 type NodeRef struct {
 	Branch kernel.BranchID `json:"branch"`
 	Seq    kernel.Seq      `json:"seq"`
+}
+
+// FormatRef is r as text, "branch:seq", or "" for the zero ref: the form a
+// segment id and an error message name a position in.
+func FormatRef(r NodeRef) string {
+	if r == (NodeRef{}) {
+		return ""
+	}
+	return string(r.Branch) + ":" + strconv.FormatInt(int64(r.Seq), 10)
 }
 
 // BranchKind tells a user branch from the branch of a delegated sub-agent.

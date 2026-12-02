@@ -329,9 +329,9 @@ func (a *attempt) priorEnvSwitchUnresolved(k domain.CallKey) bool {
 }
 
 func (a *attempt) resultNodeByWire(wireID string) (wire.Node, bool) {
-	for i := len(a.nodes) - 1; i >= 0; i-- {
-		n := a.nodes[i].Node
-		if n.Role != wire.RoleTool {
+	for i := len(a.entries) - 1; i >= 0; i-- {
+		n, ok := a.entries[i].Entry.(wire.Node)
+		if !ok || n.Role != wire.RoleTool {
 			continue
 		}
 		if r, ok := n.Result(); ok && r.CallID == wireID {

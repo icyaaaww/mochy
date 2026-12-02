@@ -20,7 +20,7 @@ type PrefixLog struct {
 
 // FoldPath folds the prefixes of a path in order. The segment comes only
 // from the last branch, its own last Segment entry; ancestor logs
-// contribute nodes only.
+// contribute nodes and context entries only.
 func FoldPath(prefixes []PrefixLog) (PathState, error) {
 	var s PathState
 	for i, p := range prefixes {
@@ -39,7 +39,7 @@ func FoldPath(prefixes []PrefixLog) (PathState, error) {
 				return PathState{}, err
 			}
 			if _, ok := e.(wire.Node); ok && j < len(p.Nos) {
-				s.Nodes[len(s.Nodes)-1].No = p.Nos[j]
+				s.Entries[len(s.Entries)-1].No = p.Nos[j]
 			}
 		}
 	}
@@ -61,8 +61,13 @@ func foldEntry(s *PathState, ref NodeRef, e wire.Entry, last bool) error {
 			s.LastClosed = e.At
 		}
 	case wire.Node:
-		s.Nodes = append(s.Nodes, wire.PathNode{Ref: ref, Node: e})
+		s.Entries = append(s.Entries, wire.PathEntry{Ref: ref, Entry: e})
 		s.OpenCalls = settleCalls(s.OpenCalls, ref, e)
+		if len(s.OpenCalls) == 0 {
+			s.LastClosed = ref
+		}
+	case wire.ContextEpochEntry, wire.ContextDeltaEntry:
+		s.Entries = append(s.Entries, wire.PathEntry{Ref: ref, Entry: e})
 		if len(s.OpenCalls) == 0 {
 			s.LastClosed = ref
 		}

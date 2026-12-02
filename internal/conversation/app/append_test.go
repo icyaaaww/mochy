@@ -121,11 +121,11 @@ func TestTwoBranchesAppendIndependently(t *testing.T) {
 	}
 	pa, _ := NewFoldBranch(f.read().Branches()).Do(context.Background(), "a")
 	pb, _ := NewFoldBranch(f.read().Branches()).Do(context.Background(), "b")
-	if pa.Head != 7 || len(pa.Nodes) != 6 || pb.Head != 6 || len(pb.Nodes) != 6 {
-		t.Errorf("a head %d nodes %d, b head %d nodes %d", pa.Head, len(pa.Nodes), pb.Head, len(pb.Nodes))
+	if pa.Head != 7 || len(pa.Entries) != 6 || pb.Head != 6 || len(pb.Entries) != 6 {
+		t.Errorf("a head %d nodes %d, b head %d nodes %d", pa.Head, len(pa.Entries), pb.Head, len(pb.Entries))
 	}
-	if pb.Nodes[0].Node.ID != "n1" || pb.Nodes[1].Node.ID != "b0" {
-		t.Errorf("b path = %v, %v", pb.Nodes[0].Node.ID, pb.Nodes[1].Node.ID)
+	if pb.Entries[0].Entry.(wire.Node).ID != "n1" || pb.Entries[1].Entry.(wire.Node).ID != "b0" {
+		t.Errorf("b path = %v, %v", pb.Entries[0].Entry.(wire.Node).ID, pb.Entries[1].Entry.(wire.Node).ID)
 	}
 }
 

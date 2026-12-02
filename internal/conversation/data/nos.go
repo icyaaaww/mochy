@@ -71,6 +71,22 @@ func (r branches) PointByNo(_ context.Context, no int64) (app.NodePoint, error) 
 	return scanPoint(r.q.QueryRow(pointCols+"num = ?", no))
 }
 
+// LastNodeAt reads b's last indexed node at or before upTo.
+func (r branches) LastNodeAt(_ context.Context, b kernel.BranchID, upTo kernel.Seq) (kernel.Seq, int64, bool, error) {
+	var (
+		seq kernel.Seq
+		no  int64
+	)
+	err := r.q.QueryRow("SELECT seq, num FROM conv_nodes WHERE branch = ? AND seq <= ? ORDER BY seq DESC LIMIT 1", b, upTo).Scan(&seq, &no)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, 0, false, nil
+	}
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return seq, no, true, nil
+}
+
 func scanPoint(row query.Row) (app.NodePoint, error) {
 	var p app.NodePoint
 	err := row.Scan(&p.ID, &p.Ref.Branch, &p.Ref.Seq, &p.No, &p.Closed)

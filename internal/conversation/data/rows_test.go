@@ -48,7 +48,7 @@ func testNosIncrease(t *testing.T, f *fixture) {
 	var maxNo int64
 	for _, b := range []kernel.BranchID{root, child} {
 		var last int64
-		for _, nd := range f.fold(t, b).Nodes {
+		for _, nd := range f.fold(t, b).Entries {
 			if nd.Ref.Branch == b && nd.No <= last {
 				t.Errorf("%s: No %d after %d", b, nd.No, last)
 			}
@@ -68,8 +68,8 @@ func testNosIncrease(t *testing.T, f *fixture) {
 	if _, err := f.append(root, 2+2*n, &la, user(after, "z")); err != nil {
 		t.Fatal(err)
 	}
-	if v := f.fold(t, root); v.Nodes[len(v.Nodes)-1].No <= maxNo {
-		t.Errorf("a later commit got No %d, not above %d", v.Nodes[len(v.Nodes)-1].No, maxNo)
+	if v := f.fold(t, root); v.Entries[len(v.Entries)-1].No <= maxNo {
+		t.Errorf("a later commit got No %d, not above %d", v.Entries[len(v.Entries)-1].No, maxNo)
 	}
 }
 
@@ -108,8 +108,8 @@ func testGenesisFork(t *testing.T, f *fixture) {
 			t.Errorf("%s: %+v", id, r)
 		}
 	}
-	if v := f.fold(t, edit); len(v.Nodes) != 1 || v.Nodes[0].Node.ID != f.node("edited") {
-		t.Errorf("edit path = %+v", v.Nodes)
+	if v := f.fold(t, edit); len(v.Entries) != 1 || v.Entries[0].Entry.(wire.Node).ID != f.node("edited") {
+		t.Errorf("edit path = %+v", v.Entries)
 	}
 	if byID[f.node("edited")].Branch != edit || byID[f.node("a1")].ParentNo != byID[f.node("first")].No {
 		t.Errorf("rows = %+v", byID)

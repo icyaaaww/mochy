@@ -32,12 +32,12 @@ func byteAt(raw []byte, i int) byte {
 // text, or of another run. An assistant's results come in call order,
 // reversed, short of the last call, or not at all, so about half of the
 // paths are well formed.
-func historyOf(raw []byte) ([]PlanNode, []kernel.RunID) {
-	var path []PlanNode
+func historyOf(raw []byte) ([]PlanItem, []kernel.RunID) {
+	var path []PlanItem
 	var runs []kernel.RunID
 	for i := 0; i < len(raw); i++ {
 		b := raw[i]
-		n := PlanNode{ID: kernel.NodeID(fmt.Sprintf("n%d", len(path))), Superseded: b>>3&7 == 0, HasText: b&0x40 != 0}
+		n := PlanItem{ID: kernel.NodeID(fmt.Sprintf("n%d", len(path))), Superseded: b>>3&7 == 0, HasText: b&0x40 != 0}
 		run := kernel.RunID("r")
 		if b&0x80 != 0 {
 			run = "other"
@@ -63,7 +63,7 @@ func historyOf(raw []byte) ([]PlanNode, []kernel.RunID) {
 			path = append(path, n)
 			runs = append(runs, nodeRun)
 			for _, id := range answersTo(n.Calls, spec>>2&3) {
-				path = append(path, PlanNode{ID: kernel.NodeID(fmt.Sprintf("n%d", len(path))), Role: wire.RoleTool, Answers: id, Superseded: n.Superseded})
+				path = append(path, PlanItem{ID: kernel.NodeID(fmt.Sprintf("n%d", len(path))), Role: wire.RoleTool, Answers: id, Superseded: n.Superseded})
 				runs = append(runs, "")
 			}
 			continue
@@ -91,7 +91,7 @@ func answersTo(calls []string, mode byte) []string {
 }
 
 // entriesOf is the committed form of path: one wire node per plan node.
-func entriesOf(path []PlanNode, runs []kernel.RunID) []wire.Entry {
+func entriesOf(path []PlanItem, runs []kernel.RunID) []wire.Entry {
 	out := make([]wire.Entry, len(path))
 	for i, n := range path {
 		var run kernel.RunID
@@ -115,13 +115,13 @@ func entriesOf(path []PlanNode, runs []kernel.RunID) []wire.Entry {
 
 // skippedInjection is a metadata-only injection with empty Parts; it is
 // omitted from the request body so no empty user message is emitted.
-func skippedInjection(n PlanNode) bool {
+func skippedInjection(n PlanItem) bool {
 	return n.Role == wire.RoleInjection && n.EmptyInjection
 }
 
 // userReplies reports whether the first node after from that is neither a
 // result nor an injection is a user turn.
-func userReplies(path []PlanNode, from int) bool {
+func userReplies(path []PlanItem, from int) bool {
 	for _, n := range path[from+1:] {
 		if n.Superseded || n.Role == wire.RoleTool || n.Role == wire.RoleInjection {
 			continue
@@ -156,7 +156,7 @@ func checkHistory(t *testing.T, raw []byte) seen {
 // checkRequest checks the request over path: the nodes it lists in Body,
 // every call answered once and in order, and a request that is its own fixed
 // point and a valid history.
-func checkRequest(t *testing.T, path []PlanNode) (texts, aborts int) {
+func checkRequest(t *testing.T, path []PlanItem) (texts, aborts int) {
 	t.Helper()
 	m := PlanModel(path, nil)
 	checkListed(t, path, m.Body)
@@ -177,7 +177,7 @@ func checkRequest(t *testing.T, path []PlanNode) (texts, aborts int) {
 // nodes in path order (skipping empty metadata-only injections). An
 // incomplete assistant shows only its text, and only when a user turn
 // answers it; any other incomplete one is gone.
-func checkListed(t *testing.T, path []PlanNode, req []Shown) {
+func checkListed(t *testing.T, path []PlanItem, req []Shown) {
 	t.Helper()
 	var want, got []Shown
 	for i, n := range path {
@@ -205,7 +205,7 @@ func checkListed(t *testing.T, path []PlanNode, req []Shown) {
 // call, in call order: the call's own result or a stand-in. A result shows
 // at most once, only for a call it names, and only when nothing but results
 // and skipped empty injections lie between it and its round.
-func checkRounds(t *testing.T, path []PlanNode, req []Shown) {
+func checkRounds(t *testing.T, path []PlanItem, req []Shown) {
 	t.Helper()
 	round, next := -1, 0
 	var calls []string
@@ -246,15 +246,15 @@ func checkRounds(t *testing.T, path []PlanNode, req []Shown) {
 
 // replanned is the path a request becomes once it is committed: each
 // stand-in a result node, each shown text a whole assistant node.
-func replanned(path []PlanNode, req []Shown) []PlanNode {
-	out := make([]PlanNode, len(req))
+func replanned(path []PlanItem, req []Shown) []PlanItem {
+	out := make([]PlanItem, len(req))
 	for i, s := range req {
 		n := path[s.Index]
 		switch s.Kind {
 		case ShowText:
 			n.Incomplete, n.Calls = false, nil
 		case ShowAborted:
-			n = PlanNode{ID: kernel.NodeID(fmt.Sprintf("%s#%d", n.ID, s.Call)), Role: wire.RoleTool, Answers: n.Calls[s.Call]}
+			n = PlanItem{ID: kernel.NodeID(fmt.Sprintf("%s#%d", n.ID, s.Call)), Role: wire.RoleTool, Answers: n.Calls[s.Call]}
 		}
 		out[i] = n
 	}
@@ -263,7 +263,7 @@ func replanned(path []PlanNode, req []Shown) []PlanNode {
 
 // checkReplanned: planning a request again shows the same entries, and the
 // request is a history the wire formats accept, with no call left open.
-func checkReplanned(t *testing.T, path []PlanNode, req []Shown) {
+func checkReplanned(t *testing.T, path []PlanItem, req []Shown) {
 	t.Helper()
 	again := replanned(path, req)
 	m := PlanModel(again, nil)
@@ -294,12 +294,12 @@ type foldModel struct {
 	malformed bool
 	committed int
 	open      []string
-	round     PlanNode
+	round     PlanItem
 	cut       kernel.RunID
 	last      wire.Role
 }
 
-func modelFold(path []PlanNode, runs []kernel.RunID, run kernel.RunID) foldModel {
+func modelFold(path []PlanItem, runs []kernel.RunID, run kernel.RunID) foldModel {
 	var m foldModel
 	pending := map[string]int{}
 	for i, n := range path {
@@ -346,7 +346,7 @@ func modelFold(path []PlanNode, runs []kernel.RunID, run kernel.RunID) foldModel
 // checkFold: Fold refuses exactly the histories that break the wire rules,
 // at the same prefix as the model, and otherwise reports what the model
 // does; entries other than nodes change nothing.
-func checkFold(t *testing.T, path []PlanNode, runs []kernel.RunID) {
+func checkFold(t *testing.T, path []PlanItem, runs []kernel.RunID) {
 	t.Helper()
 	es := entriesOf(path, runs)
 	for k := range len(es) + 1 {

@@ -70,7 +70,7 @@ func testImportTree(t *testing.T, f *fixture) {
 		t.Fatalf("first import: %+v", first)
 	}
 	v := f.fold(t, first.Branch)
-	if v.Head != 3 || len(v.Nodes) != 2 || v.Nodes[1].Node.Parts[0] != (wire.Text{Text: "hello"}) {
+	if v.Head != 3 || len(v.Entries) != 2 || v.Entries[1].Entry.(wire.Node).Parts[0] != (wire.Text{Text: "hello"}) {
 		t.Fatalf("imported path: %+v", v)
 	}
 	log := f.log(t, first.Branch)
@@ -177,7 +177,7 @@ func testImportAppend(t *testing.T, f *fixture) {
 		t.Fatalf("append %v, import %+v", appendErr, imported)
 	}
 	v := f.fold(t, root)
-	if v.Head != 4 || len(v.Nodes) != 3 {
+	if v.Head != 4 || len(v.Entries) != 3 {
 		t.Fatalf("path %+v, want the append and both imported nodes", v)
 	}
 }

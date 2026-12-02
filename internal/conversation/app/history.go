@@ -13,8 +13,8 @@ import (
 // History is a branch path folded in one snapshot: Segment is the segment
 // in effect (SegmentOf), nil for none, View.Head the expected seq of
 // the next append, and Snapshots holds every content-addressed ToolSnapshot
-// referenced by any ContextEpoch or ContextDelta node on the path. Its nodes
-// are as stored; a reader that shows them to a model converts them itself.
+// referenced by any context entry on the path. Its entries are as stored;
+// a reader that shows them to a model converts them itself.
 type History struct {
 	View      wire.PathView
 	Segment   *domain.SegmentView
@@ -83,8 +83,12 @@ func (s *Service) Range(ctx context.Context, owner kernel.OwnerID, b kernel.Bran
 			yield(wire.Node{}, err)
 			return
 		}
-		for _, n := range view.Nodes {
-			if !yield(n.Node, nil) {
+		for _, e := range view.Entries {
+			n, ok := e.Entry.(wire.Node)
+			if !ok {
+				continue
+			}
+			if !yield(n, nil) {
 				return
 			}
 		}
@@ -182,7 +186,7 @@ func (s *Service) history(ctx context.Context, r Reads, b kernel.BranchID) (Hist
 		return History{}, err
 	}
 	var snaps map[string]wire.ToolSnapshot
-	if hashes := collectSnapshotHashes(v.Nodes); len(hashes) > 0 {
+	if hashes := collectSnapshotHashes(v.Entries); len(hashes) > 0 {
 		snaps, err = r.Snapshots().Get(ctx, hashes)
 		if err != nil {
 			return History{}, err

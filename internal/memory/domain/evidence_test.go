@@ -25,6 +25,25 @@ func TestSupersededOutputIsNotMemoryEvidence(t *testing.T) {
 	}
 }
 
+// An epoch or delta is the harness's environment directory, not anything
+// said: no evidence in the stored form older history uses, while other
+// injections, such as a todo reminder, stay harness context.
+func TestContextEntriesAreNotMemoryEvidence(t *testing.T) {
+	epoch := text(wire.RoleInjection, "<system-reminder>skills: deploy</system-reminder>")
+	epoch.ContextEpoch = &wire.ContextEpoch{Reason: wire.EpochReasonInitial}
+	delta := text(wire.RoleInjection, "<system-reminder>tools added</system-reminder>")
+	delta.ContextDelta = &wire.ContextDelta{AddTools: []wire.ToolRef{{Name: "Grep", Hash: "h"}}}
+	for _, n := range []wire.Node{epoch, delta} {
+		if got := MessageEvidence(n); len(got) != 0 {
+			t.Fatalf("evidence of %+v = %+v", n, got)
+		}
+	}
+	reminder := MessageEvidence(text(wire.RoleInjection, "<todo_reminder>\nkeep going\n</todo_reminder>"))
+	if len(reminder) != 1 || reminder[0].tier != contextTier {
+		t.Fatalf("todo reminder evidence = %+v, want one harness context item", reminder)
+	}
+}
+
 func evidenceOf(nodes ...wire.Node) []Evidence {
 	var out []Evidence
 	for _, n := range nodes {

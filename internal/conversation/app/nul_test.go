@@ -15,8 +15,8 @@ func foldedTexts(t *testing.T, f *fake, b kernel.BranchID) []string {
 		t.Fatal(err)
 	}
 	var out []string
-	for _, n := range pv.Nodes {
-		for _, p := range n.Node.Parts {
+	for _, n := range pv.Entries {
+		for _, p := range n.Entry.(wire.Node).Parts {
 			if x, ok := p.(wire.Text); ok {
 				out = append(out, x.Text)
 			}

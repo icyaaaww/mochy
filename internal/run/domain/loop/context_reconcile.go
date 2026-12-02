@@ -28,7 +28,7 @@ func NoRebake(RebakeInput) (string, bool) { return "", false }
 // ReconcileInput is everything the pure-domain Reconciler needs to decide
 // whether to open a new ContextEpoch, append a ContextDelta, or do nothing.
 type ReconcileInput struct {
-	Nodes        []wire.Node
+	Entries      []wire.PathEntry
 	Segment      *convdomain.SegmentView
 	Snapshots    map[string]wire.ToolSnapshot
 	DesiredTools []wire.ToolSnapshot
@@ -46,7 +46,18 @@ type ReconcileInput struct {
 	// DesiredTools and has no prior Epoch/Delta ToolRef.
 	LookupFallback func(name string) (wire.ToolSnapshot, bool)
 	Policy         RebakePolicy
-	Run            kernel.RunID
+}
+
+// sanitizeReconcileInput replaces NUL in the live values the reconciler
+// compares with stored state, by the rule wire.SanitizedEntry stores an
+// entry with: a NUL in a skill description, a preset or the instructions is
+// then no change at every boundary. It runs before skill descriptions are
+// truncated, as storing does. MemoryFragments are left to SanitizedEntry:
+// they are frozen into a new epoch, never compared.
+func sanitizeReconcileInput(in ReconcileInput) ReconcileInput {
+	in.Instructions = kernel.SanitizeText(in.Instructions)
+	in.Env = wire.SanitizedEnv(in.Env)
+	return in
 }
 
 // ReconcileKind describes what Reconcile decided to commit.
@@ -59,13 +70,13 @@ const (
 )
 
 // ReconcileResult is the pure output of Reconcile. When Kind != ReconcileNoop,
-// Node is the RoleInjection wire.Node (with empty ID for the caller to mint)
-// and NewSnapshots are the ToolSnapshots that must be persisted to the CAS in
-// the same boundary transaction.
+// Entry is the wire.ContextEpochEntry or wire.ContextDeltaEntry to commit and
+// NewSnapshots are the ToolSnapshots that must be persisted to the CAS in the
+// same boundary transaction.
 type ReconcileResult struct {
 	Kind         ReconcileKind
 	Reason       string
-	Node         *wire.Node
+	Entry        wire.Entry
 	NewSnapshots []wire.ToolSnapshot
 	Folded       FoldedState
 }
@@ -75,27 +86,28 @@ type ReconcileResult struct {
 // NeedsEpoch before querying Epoch-only live state (MemoryFragments), and
 // invoke OpenEpoch or PlanDelta directly.
 func NeedsEpoch(folded FoldedState, in ReconcileInput) (string, bool) {
-	activeSeg, _ := activeSegmentOf(in.Nodes, in.Segment)
+	activeSeg, _ := activeSegmentOf(in.Entries, in.Segment)
 	return needsEpoch(folded, activeSeg, in)
 }
 
-// OpenEpoch builds a new ContextEpoch node for reason against folded and in.
+// OpenEpoch builds a new ContextEpoch entry for reason against folded and in.
 func OpenEpoch(folded FoldedState, reason string, in ReconcileInput) ReconcileResult {
-	activeSeg, segIdx := activeSegmentOf(in.Nodes, in.Segment)
+	in = sanitizeReconcileInput(in)
+	activeSeg, segIdx := activeSegmentOf(in.Entries, in.Segment)
 	return openEpoch(folded, activeSeg, segIdx, reason, in)
 }
 
 // PlanDelta diffs live state in in against folded within the active
 // ContextEpoch, returning ReconcileNoop when nothing drifted.
 func PlanDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
-	return reconcileDelta(folded, in)
+	return reconcileDelta(folded, sanitizeReconcileInput(in))
 }
 
-func activeSegmentOf(nodes []wire.Node, seg *convdomain.SegmentView) (*convdomain.SegmentView, int) {
-	if seg == nil {
+func activeSegmentOf(entries []wire.PathEntry, seg *convdomain.SegmentView) (*convdomain.SegmentView, int) {
+	if seg == nil || seg.UpTo == (wire.NodeRef{}) {
 		return nil, -1
 	}
-	idx := slices.IndexFunc(nodes, func(n wire.Node) bool { return n.ID == seg.UpTo })
+	idx := slices.IndexFunc(entries, func(e wire.PathEntry) bool { return e.Ref == seg.UpTo })
 	if idx < 0 {
 		return nil, -1
 	}
@@ -104,7 +116,7 @@ func activeSegmentOf(nodes []wire.Node, seg *convdomain.SegmentView) (*convdomai
 
 func needsEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, in ReconcileInput) (string, bool) {
 	if !folded.HasEpoch {
-		if hasPriorModelTurn(in.Nodes) {
+		if hasPriorModelTurn(in.Entries) {
 			return wire.EpochReasonLegacyBaseline, true
 		}
 		return wire.EpochReasonInitial, true
@@ -123,12 +135,13 @@ func needsEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, in Reconc
 		return wire.EpochReasonCompatVersion, true
 	}
 	if in.Policy != nil {
+		clean := sanitizeReconcileInput(in)
 		if reason, ok := in.Policy(RebakeInput{
 			Folded:       folded,
 			Segment:      activeSeg,
-			DesiredTools: in.DesiredTools,
-			Instructions: in.Instructions,
-			Env:          in.Env,
+			DesiredTools: clean.DesiredTools,
+			Instructions: clean.Instructions,
+			Env:          clean.Env,
 		}); ok {
 			if reason == "" {
 				reason = "policy"
@@ -139,9 +152,10 @@ func needsEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, in Reconc
 	return "", false
 }
 
-func hasPriorModelTurn(nodes []wire.Node) bool {
-	for _, n := range nodes {
-		if n.Superseded {
+func hasPriorModelTurn(entries []wire.PathEntry) bool {
+	for _, e := range entries {
+		n, ok := e.Entry.(wire.Node)
+		if !ok || n.Superseded {
 			continue
 		}
 		if n.Role == wire.RoleAssistant || n.Role == wire.RoleTool {
@@ -209,7 +223,7 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 
 	// Preserve any tool called in visible history that is not in DesiredTools
 	// at the tail of Tools and mark it disabled, avoiding orphan tool_use 400s.
-	keptCalls := visibleToolCallNames(in.Nodes[start:])
+	keptCalls := visibleToolCallNames(in.Entries[start:])
 	var disabledTools []string
 	for _, name := range keptCalls {
 		if inDesired[name] {
@@ -266,7 +280,7 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		wireRecovered    []wire.RecoveredSkill
 	)
 	if reason == wire.EpochReasonCompaction && inDesired[toolsdomain.ToolActivateSkill] && len(in.CompactedSkills) > 0 {
-		plannedRecovered, omittedRecovered = PlanRecoveredSkills(in.Nodes[start:], in.CompactedSkills)
+		plannedRecovered, omittedRecovered = PlanRecoveredSkills(in.Entries[start:], in.CompactedSkills)
 		if len(plannedRecovered) > 0 {
 			wireRecovered = make([]wire.RecoveredSkill, len(plannedRecovered))
 			for i, s := range plannedRecovered {
@@ -290,19 +304,12 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		RecoveredSkills:  wireRecovered,
 	}
 	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, folded.CloudSpace, inDesired[toolsdomain.ToolRead], cloudActive)
-	node := wire.Node{
-		Role:         wire.RoleInjection,
-		Origin:       wire.Origin{Run: in.Run},
-		Parts:        textParts(rendered),
-		ContextEpoch: &ep,
-	}
-	nextFolded := foldWithNext(folded, node, len(in.Nodes))
 	return ReconcileResult{
 		Kind:         ReconcileEpoch,
 		Reason:       reason,
-		Node:         &node,
+		Entry:        wire.ContextEpochEntry{ContextEpoch: ep, Text: rendered},
 		NewSnapshots: newSnaps,
-		Folded:       nextFolded,
+		Folded:       foldWithNext(folded, ep, len(in.Entries)),
 	}
 }
 
@@ -369,22 +376,17 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 	applyContextDelta(&nextFolded, delta)
 	needReadCloudHint := !folded.ReadCloudHinted && desired[toolsdomain.ToolRead] && nextFolded.CloudSpace.Available
 	rendered := renderDeltaText(delta, folded.CloudSpace, desired[toolsdomain.ToolRead], needReadCloudHint)
-	node := wire.Node{
-		Role:         wire.RoleInjection,
-		Origin:       wire.Origin{Run: in.Run},
-		Parts:        textParts(rendered),
-		ContextDelta: &delta,
-	}
 	return ReconcileResult{
 		Kind:         ReconcileDelta,
-		Node:         &node,
+		Entry:        wire.ContextDeltaEntry{ContextDelta: delta, Text: rendered},
 		NewSnapshots: newSnaps,
 		Folded:       nextFolded,
 	}
 }
 
-func foldWithNext(prev FoldedState, epNode wire.Node, idx int) FoldedState {
-	ep := epNode.ContextEpoch
+// foldWithNext is the state after the epoch ep, not yet committed, joins
+// the timeline at index idx.
+func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int) FoldedState {
 	disabled := map[string]bool{}
 	for _, name := range ep.DisabledTools {
 		disabled[name] = true
@@ -398,7 +400,6 @@ func foldWithNext(prev FoldedState, epNode wire.Node, idx int) FoldedState {
 	}
 	st := FoldedState{
 		HasEpoch:         true,
-		EpochID:          epNode.ID,
 		EpochIndex:       idx,
 		SegmentID:        ep.SegmentID,
 		Tools:            slices.Clone(ep.Tools),
@@ -417,12 +418,13 @@ func foldWithNext(prev FoldedState, epNode wire.Node, idx int) FoldedState {
 }
 
 // visibleToolCallNames returns the sorted, deduplicated tool names called by
-// complete, non-superseded assistant nodes in nodes.
-func visibleToolCallNames(nodes []wire.Node) []string {
+// complete, non-superseded assistant nodes in entries.
+func visibleToolCallNames(entries []wire.PathEntry) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, n := range nodes {
-		if n.Superseded || n.Role != wire.RoleAssistant || n.Incomplete {
+	for _, e := range entries {
+		n, ok := e.Entry.(wire.Node)
+		if !ok || n.Superseded || n.Role != wire.RoleAssistant || n.Incomplete {
 			continue
 		}
 		for _, p := range n.Parts {

@@ -251,3 +251,129 @@ func TestHistoryInstructionsHashReadsBackToTheEpoch(t *testing.T) {
 		})
 	}
 }
+
+// Raw /branches/{id}/history exposes native context_epoch and context_delta
+// kinds verbatim and resolves instructions_hash across native, legacy, and
+// mixed paths (ignoring superseded legacy deltas and hashing empty
+// instructions as sha256("")).
+func TestHistoryNativeContextEntriesJSON(t *testing.T) {
+	encode := func(e wire.Entry) wire.RawEntry {
+		t.Helper()
+		raw, err := wire.Encode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	empty := ""
+	updated := "be brief"
+	supersededInstr := "abandoned"
+	f := newFake()
+	f.logs = map[kernel.BranchID][]wire.RawEntry{
+		"r": {
+			encode(wire.Root{}),
+			encode(wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "hi"}}}),
+			encode(wire.ContextEpochEntry{
+				Text: "<system-reminder>\nenv\n</system-reminder>",
+				ContextEpoch: wire.ContextEpoch{
+					Instructions:     "be helpful",
+					InstructionsHash: wire.InstructionsHash("be helpful"),
+					Reason:           wire.EpochReasonInitial,
+				},
+			}),
+			encode(wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "ok"}}}),
+			encode(wire.ContextDeltaEntry{
+				Text: "<system-reminder>\ndelta\n</system-reminder>",
+				ContextDelta: wire.ContextDelta{
+					SetInstructions:  &updated,
+					InstructionsHash: wire.InstructionsHash(updated),
+				},
+			}),
+			encode(wire.Node{
+				ID:         "d_sup",
+				Role:       wire.RoleInjection,
+				Superseded: true,
+				ContextDelta: &wire.ContextDelta{
+					SetInstructions:  &supersededInstr,
+					InstructionsHash: wire.InstructionsHash(supersededInstr),
+				},
+			}),
+		},
+		"c": {
+			encode(wire.Root{}),
+			encode(wire.Node{
+				ID:   "e_leg",
+				Role: wire.RoleInjection,
+				ContextEpoch: &wire.ContextEpoch{
+					Instructions:     "legacy",
+					InstructionsHash: wire.InstructionsHash("legacy"),
+					Reason:           wire.EpochReasonInitial,
+				},
+			}),
+			encode(wire.ContextDeltaEntry{
+				ContextDelta: wire.ContextDelta{
+					SetInstructions: &empty,
+				},
+			}),
+		},
+	}
+	rv := f.views["r"]
+	rv.Head = 6
+	rv.Path = domain.Path{{Branch: "r", UpTo: 6}}
+	f.views["r"] = rv
+
+	rec := serve(f, "o", "GET", "/branches/r/history?limit=10", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Entries []struct {
+			Ref  refJSON         `json:"ref"`
+			Kind string          `json:"kind"`
+			V    int             `json:"v"`
+			Body json.RawMessage `json:"body"`
+		} `json:"entries"`
+		InstructionsHash string `json:"instructions_hash"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.InstructionsHash != wire.InstructionsHash(updated) {
+		t.Fatalf("instructions_hash = %q, want %q", got.InstructionsHash, wire.InstructionsHash(updated))
+	}
+	if len(got.Entries) != 5 {
+		t.Fatalf("entries = %d, want 5", len(got.Entries))
+	}
+	if got.Entries[1].Kind != wire.KindContextEpoch || got.Entries[1].V != 1 {
+		t.Fatalf("epoch entry = %+v body=%s", got.Entries[1], got.Entries[1].Body)
+	}
+	var gotEp wire.ContextEpochEntry
+	if err := json.Unmarshal(got.Entries[1].Body, &gotEp); err != nil || gotEp.Text != "<system-reminder>\nenv\n</system-reminder>" {
+		t.Errorf("epoch body = %+v, err=%v", gotEp, err)
+	}
+	if got.Entries[3].Kind != wire.KindContextDelta || got.Entries[3].V != 1 {
+		t.Fatalf("delta entry = %+v body=%s", got.Entries[3], got.Entries[3].Body)
+	}
+	var gotDelta wire.ContextDeltaEntry
+	if err := json.Unmarshal(got.Entries[3].Body, &gotDelta); err != nil || gotDelta.SetInstructions == nil || *gotDelta.SetInstructions != updated {
+		t.Errorf("delta body = %+v, err=%v", gotDelta, err)
+	}
+
+	// Mixed: legacy epoch + native delta setting explicit empty instructions
+	// resolves to sha256("").
+	cv := f.views["c"]
+	cv.Head = 3
+	cv.Path = domain.Path{{Branch: "c", UpTo: 3}}
+	f.views["c"] = cv
+	recMix := serve(f, "o", "GET", "/branches/c/history?limit=10", "")
+	if recMix.Code != http.StatusOK {
+		t.Fatalf("mixed status = %d, body = %s", recMix.Code, recMix.Body.String())
+	}
+	var gotMix historyJSON
+	if err := json.Unmarshal(recMix.Body.Bytes(), &gotMix); err != nil {
+		t.Fatal(err)
+	}
+	if gotMix.InstructionsHash != wire.InstructionsHash("") {
+		t.Fatalf("mixed empty instructions_hash = %q, want %q", gotMix.InstructionsHash, wire.InstructionsHash(""))
+	}
+}

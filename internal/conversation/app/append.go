@@ -75,23 +75,18 @@ func appendTo(ctx context.Context, r Repos, v domain.WriteView, expected kernel.
 	return committed, next.Head, nil
 }
 
-// AppendSegment commits a compaction of b's path through node upTo after
+// AppendSegment commits a compaction of b's path through entry upTo after
 // expected, inside the caller's Tx and under its lease, and returns the
 // head and the message number of keep, the first node the compaction
-// leaves raw. upTo must be a closed node on b's path before the head and
-// past the segment in effect (domain.ErrSegmentRange otherwise); a node not
-// committed is domain.ErrForkPointInvalid.
+// leaves raw. upTo must be a closed node or a context entry on b's path
+// before the head and past the segment in effect (domain.ErrSegmentRange
+// otherwise); a keep not committed is domain.ErrForkPointInvalid.
 func AppendSegment(ctx context.Context, r Repos, b kernel.BranchID, expected kernel.Seq, lease *kernel.LeaseRef,
-	upTo, keep kernel.NodeID, summary string) (kernel.Seq, int64, error) {
-	br := r.Branches()
-	end, err := br.Point(ctx, upTo)
+	upTo wire.NodeRef, keep kernel.NodeID, summary string) (kernel.Seq, int64, error) {
+	kept, err := r.Branches().Point(ctx, keep)
 	if err != nil {
 		return 0, 0, err
 	}
-	kept, err := br.Point(ctx, keep)
-	if err != nil {
-		return 0, 0, err
-	}
-	_, head, err := NewAppendEntries().Do(ctx, r, b, expected, lease, []wire.Entry{wire.Segment{UpTo: end.Ref, Summary: summary}})
+	_, head, err := NewAppendEntries().Do(ctx, r, b, expected, lease, []wire.Entry{wire.Segment{UpTo: upTo, Summary: summary}})
 	return head, kept.No, err
 }

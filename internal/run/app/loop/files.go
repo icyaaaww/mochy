@@ -27,13 +27,16 @@ const FileNoticeHeading = "File change notice (only recently used files are chec
 // holds mu.
 func (a *attempt) fileContext() *tool.FileContext {
 	var rs []tool.FileResult
-	c := a.context(len(a.nodes))
+	c := a.context(len(a.entries))
 	for _, s := range c.Body {
 		if s.Kind != domain.ShowNode {
 			continue
 		}
-		n := a.nodes[s.Index]
-		if r, ok := n.Node.Result(); ok && r.File != nil {
+		n, ok := a.entries[s.Index].Entry.(wire.Node)
+		if !ok {
+			continue
+		}
+		if r, ok := n.Result(); ok && r.File != nil {
 			rs = append(rs, tool.FileResult{CallID: string(n.ID), State: r.File})
 		}
 		if len(n.Notices) > 0 {

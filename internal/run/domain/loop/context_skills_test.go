@@ -81,7 +81,7 @@ func TestSkillDescriptionTruncationAndUpdatedWording(t *testing.T) {
 	activateSnap := makeSnap(toolsdomain.ToolActivateSkill, "activate skill", 1)
 
 	in := ReconcileInput{
-		Nodes:        []wire.Node{userNode("u1", "hi")},
+		Entries:      timeline(userNode("u1", "hi")),
 		DesiredTools: []wire.ToolSnapshot{activateSnap},
 		Instructions: "sys",
 		Env: wire.EnvState{
@@ -92,21 +92,20 @@ func TestSkillDescriptionTruncationAndUpdatedWording(t *testing.T) {
 				{Name: "over-emoji", Description: overEmoji},
 			},
 		},
-		Run: "r1",
 	}
 
-	folded := FoldContext(in.Nodes)
+	folded := FoldContext(in.Entries)
 	reason, open := NeedsEpoch(folded, in)
 	if !open || reason != wire.EpochReasonInitial {
 		t.Fatalf("NeedsEpoch = (%q, %v), want (initial, true)", reason, open)
 	}
 	res := OpenEpoch(folded, reason, in)
-	if res.Kind != ReconcileEpoch || res.Node == nil || res.Node.ContextEpoch == nil {
+	if res.Kind != ReconcileEpoch || res.Entry == nil {
 		t.Fatalf("OpenEpoch = %+v, want ReconcileEpoch", res)
 	}
 
 	byName := map[string]string{}
-	for _, s := range res.Node.ContextEpoch.Env.Skills {
+	for _, s := range epochOf(t, res).Env.Skills {
 		byName[s.Name] = s.Description
 	}
 	if byName["exact"] != exactASCII {
@@ -137,16 +136,20 @@ func TestSkillDescriptionTruncationAndUpdatedWording(t *testing.T) {
 	}
 
 	// Re-reconciling the exact same over-long live descriptions must be a Noop
-	// (no drift between FoldContext, openEpoch, and PlanDelta).
-	epNode := *res.Node
-	epNode.ID = "e1"
-	nodes := append(slices.Clone(in.Nodes), epNode)
+	// (no drift between FoldContext, openEpoch, and PlanDelta), whether the
+	// epoch is stored as an entry of its own or as an older injection node.
+	nodes := push(slices.Clone(in.Entries), res.Entry)
+	legacy := push(slices.Clone(in.Entries), legacyNode(t, "e1", res.Entry))
+	for _, es := range [][]wire.PathEntry{nodes, legacy} {
+		inEs := in
+		inEs.Entries = es
+		if d := PlanDelta(FoldContext(es), inEs); d.Kind != ReconcileNoop {
+			t.Fatalf("PlanDelta with identical over-long descriptions = %+v, want ReconcileNoop", d)
+		}
+	}
 	folded2 := FoldContext(nodes)
 	in2 := in
-	in2.Nodes = nodes
-	if d := PlanDelta(folded2, in2); d.Kind != ReconcileNoop {
-		t.Fatalf("PlanDelta with identical over-long descriptions = %+v, want ReconcileNoop", d)
-	}
+	in2.Entries = nodes
 
 	// Editing a skill description produces SkillsUpdated with the re-call guidance
 	// and truncates the updated description in both the delta struct and prose.
@@ -158,16 +161,16 @@ func TestSkillDescriptionTruncationAndUpdatedWording(t *testing.T) {
 		{Name: "over-emoji", Description: overEmoji},
 	}
 	deltaRes := PlanDelta(folded2, in3)
-	if deltaRes.Kind != ReconcileDelta || deltaRes.Node == nil || deltaRes.Node.ContextDelta == nil {
+	if deltaRes.Kind != ReconcileDelta || deltaRes.Entry == nil {
 		t.Fatalf("PlanDelta after edit = %+v, want ReconcileDelta", deltaRes)
 	}
-	if len(deltaRes.Node.ContextDelta.SkillsUpdated) != 1 || deltaRes.Node.ContextDelta.SkillsUpdated[0].Name != "over-ascii" {
-		t.Fatalf("SkillsUpdated = %+v, want [over-ascii]", deltaRes.Node.ContextDelta.SkillsUpdated)
+	if len(deltaOf(t, deltaRes).SkillsUpdated) != 1 || deltaOf(t, deltaRes).SkillsUpdated[0].Name != "over-ascii" {
+		t.Fatalf("SkillsUpdated = %+v, want [over-ascii]", deltaOf(t, deltaRes).SkillsUpdated)
 	}
-	if got := deltaRes.Node.ContextDelta.SkillsUpdated[0].Description; len(got) > maxBytes || !strings.HasSuffix(got, "…") {
+	if got := deltaOf(t, deltaRes).SkillsUpdated[0].Description; len(got) > maxBytes || !strings.HasSuffix(got, "…") {
 		t.Fatalf("updated description not bounded: len=%d", len(got))
 	}
-	prose := nodeText(*deltaRes.Node)
+	prose := wire.ContextText(deltaRes.Entry)
 	const wantHeader = "Skills updated (instructions may have changed; re-call activate_skill if you need the latest full instructions):"
 	if !strings.Contains(prose, wantHeader) {
 		t.Fatalf("delta prose missing updated wording %q:\n%s", wantHeader, prose)
@@ -192,9 +195,9 @@ func TestSkillDescriptionTruncationAndUpdatedWording(t *testing.T) {
 			SkillsAdded: []wire.SkillSummary{{Name: "added", Description: overASCII}},
 		},
 	}
-	legacyNodes := []wire.Node{userNode("u1", "hi"), legacyEpoch, legacyDelta}
+	legacyNodes := timeline(userNode("u1", "hi"), legacyEpoch, legacyDelta)
 	legacyIn := ReconcileInput{
-		Nodes:        legacyNodes,
+		Entries:      legacyNodes,
 		DesiredTools: []wire.ToolSnapshot{activateSnap},
 		Instructions: "sys",
 		Env: wire.EnvState{
@@ -215,20 +218,20 @@ func TestElideDuplicateSkill(t *testing.T) {
 	other := skillContent("review", "Review every diff carefully.")
 
 	t.Run("match 1: byte-identical prior ToolResult elides", func(t *testing.T) {
-		nodes := []wire.Node{
+		nodes := timeline(
 			userNode("u1", "deploy"),
 			activateCallNode("a1", wire.ToolCall{CallID: "c1", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
 			activateResultNode("t1", "c1", v1, wire.ToolOK),
 			activateCallNode("a2", wire.ToolCall{CallID: "c2", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"review"}`}),
 			activateResultNode("t2", "c2", other, wire.ToolOK),
-		}
+		)
 		got := ElideDuplicateSkill(nodes, nil, "deploy", v1)
 		want := `Skill "deploy" is already loaded above; instructions unchanged.`
 		if got != want {
 			t.Fatalf("ElideDuplicateSkill = %q, want %q", got, want)
 		}
 		// A third call after an already-elided second call still elides.
-		nodes = append(nodes,
+		nodes = push(nodes,
 			activateCallNode("a3", wire.ToolCall{CallID: "c3", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
 			activateResultNode("t3", "c3", want, wire.ToolOK),
 		)
@@ -238,11 +241,11 @@ func TestElideDuplicateSkill(t *testing.T) {
 	})
 
 	t.Run("match 2: hash-identical untruncated RecoveredSkills entry gives NEW invocation override", func(t *testing.T) {
-		seg := &convdomain.SegmentView{ID: "b1:3", UpTo: "t0", Summary: "sum"}
-		nodes := []wire.Node{
+		seg := &convdomain.SegmentView{ID: "b1:3", Summary: "sum"}
+		nodes := timeline(
 			userNode("u0", "old"),
 			activateResultNode("t0", "c0", v1, wire.ToolOK),
-			{
+			wire.Node{
 				ID:   "e2",
 				Role: wire.RoleInjection,
 				ContextEpoch: &wire.ContextEpoch{
@@ -253,7 +256,8 @@ func TestElideDuplicateSkill(t *testing.T) {
 					},
 				},
 			},
-		}
+		)
+		seg.UpTo = refOf(t, nodes, "t0")
 		got := ElideDuplicateSkill(nodes, seg, "deploy", v1)
 		want := `Skill "deploy" was loaded earlier (see the recovered-skills reminder above); this is a NEW invocation — follow those instructions now, including any setup steps.`
 		if got != want {
@@ -262,11 +266,11 @@ func TestElideDuplicateSkill(t *testing.T) {
 	})
 
 	t.Run("RecoveredSkills of an epoch bound to a segment not in effect are not consulted", func(t *testing.T) {
-		seg := &convdomain.SegmentView{ID: "b1:7", UpTo: "t0", Summary: "sum"}
-		nodes := []wire.Node{
+		seg := &convdomain.SegmentView{ID: "b1:7", Summary: "sum"}
+		nodes := timeline(
 			userNode("u0", "old"),
 			activateResultNode("t0", "c0", v1, wire.ToolOK),
-			{
+			wire.Node{
 				ID:   "e2",
 				Role: wire.RoleInjection,
 				ContextEpoch: &wire.ContextEpoch{
@@ -277,18 +281,19 @@ func TestElideDuplicateSkill(t *testing.T) {
 					},
 				},
 			},
-		}
+		)
+		seg.UpTo = refOf(t, nodes, "t0")
 		if got := ElideDuplicateSkill(nodes, seg, "deploy", v1); got != v1 {
 			t.Fatalf("ElideDuplicateSkill(epoch of another segment) = %q, want the full body", got)
 		}
 	})
 
 	t.Run("match 3: truncated RecoveredSkills returns full content with reinvocation prefix, then subsequent call elides", func(t *testing.T) {
-		seg := &convdomain.SegmentView{ID: "b1:3", UpTo: "t0", Summary: "sum"}
-		nodes := []wire.Node{
+		seg := &convdomain.SegmentView{ID: "b1:3", Summary: "sum"}
+		nodes := timeline(
 			userNode("u0", "old"),
 			activateResultNode("t0", "c0", v1, wire.ToolOK),
-			{
+			wire.Node{
 				ID:   "e2",
 				Role: wire.RoleInjection,
 				ContextEpoch: &wire.ContextEpoch{
@@ -299,7 +304,8 @@ func TestElideDuplicateSkill(t *testing.T) {
 					},
 				},
 			},
-		}
+		)
+		seg.UpTo = refOf(t, nodes, "t0")
 		got := ElideDuplicateSkill(nodes, seg, "deploy", v1)
 		wantPrefix := `(Re-invocation of "deploy" — the previously loaded copy was truncated by compaction; the full instructions follow.)` + "\n\n"
 		if got != wantPrefix+v1 {
@@ -308,7 +314,7 @@ func TestElideDuplicateSkill(t *testing.T) {
 
 		// Once that full reinvocation result is committed, the NEXT call sees
 		// the full copy and elides with Match 1 instead of repeating Match 3.
-		nodes = append(nodes,
+		nodes = push(nodes,
 			activateCallNode("a2", wire.ToolCall{CallID: "c2", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
 			activateResultNode("t2", "c2", got, wire.ToolOK),
 		)
@@ -320,23 +326,23 @@ func TestElideDuplicateSkill(t *testing.T) {
 	})
 
 	t.Run("external SKILL.md edit returns full new content", func(t *testing.T) {
-		nodes := []wire.Node{
+		nodes := timeline(
 			userNode("u1", "deploy"),
 			activateResultNode("t1", "c1", v1, wire.ToolOK),
-		}
+		)
 		if got := ElideDuplicateSkill(nodes, nil, "deploy", v2); got != v2 {
 			t.Fatalf("after edit ToolResult: got %q, want full v2", got)
 		}
 		// Reverting v1 -> v2 -> v1 must NOT elide against Turn 1's stale v1 when Turn 2 showed v2.
-		nodes = append(nodes, activateResultNode("t2", "c2", v2, wire.ToolOK))
+		nodes = push(nodes, activateResultNode("t2", "c2", v2, wire.ToolOK))
 		if got := ElideDuplicateSkill(nodes, nil, "deploy", v1); got != v1 {
 			t.Fatalf("after v1->v2->v1 revert: got %q, want full v1", got)
 		}
 		// Edit after untruncated RecoveredSkills also returns full new content.
-		seg := &convdomain.SegmentView{ID: "b1:2", UpTo: "u0", Summary: "sum"}
-		recNodes := []wire.Node{
+		seg := &convdomain.SegmentView{ID: "b1:2", Summary: "sum"}
+		recNodes := timeline(
 			userNode("u0", "old"),
-			{
+			wire.Node{
 				ID:   "e2",
 				Role: wire.RoleInjection,
 				ContextEpoch: &wire.ContextEpoch{
@@ -344,25 +350,26 @@ func TestElideDuplicateSkill(t *testing.T) {
 					RecoveredSkills: []wire.RecoveredSkill{{Name: "deploy", ContentHash: wire.SkillContentHash(v1)}},
 				},
 			},
-		}
+		)
+		seg.UpTo = refOf(t, recNodes, "u0")
 		if got := ElideDuplicateSkill(recNodes, seg, "deploy", v2); got != v2 {
 			t.Fatalf("after edit over RecoveredSkills: got %q, want full v2", got)
 		}
 	})
 
 	t.Run("compacted away and omitted, superseded, or error returns full content", func(t *testing.T) {
-		seg := &convdomain.SegmentView{ID: "b1:3", UpTo: "t0", Summary: "sum"}
-		nodes := []wire.Node{
+		seg := &convdomain.SegmentView{ID: "b1:3", Summary: "sum"}
+		nodes := timeline(
 			userNode("u0", "old"),
 			activateResultNode("t0", "c0", v1, wire.ToolOK),
-			{
+			wire.Node{
 				ID:   "e2",
 				Role: wire.RoleInjection,
 				ContextEpoch: &wire.ContextEpoch{
 					SegmentID: seg.ID,
 				},
 			},
-			{
+			wire.Node{
 				ID:         "t_sup",
 				Role:       wire.RoleTool,
 				Superseded: true,
@@ -371,7 +378,8 @@ func TestElideDuplicateSkill(t *testing.T) {
 				}},
 			},
 			activateResultNode("t_err", "c_err", v1, wire.ToolError),
-		}
+		)
+		seg.UpTo = refOf(t, nodes, "t0")
 		if got := ElideDuplicateSkill(nodes, seg, "deploy", v1); got != v1 {
 			t.Fatalf("compacted+omitted/superseded/error = %q, want full v1", got)
 		}
@@ -382,20 +390,20 @@ func TestElideDuplicateSkill(t *testing.T) {
 		preview := toolsdomain.UnsavedText(toolsdomain.ToolActivateSkill, huge, toolsdomain.UnsavedNoWorld)
 
 		// Even if an identical preview appeared earlier, it is NOT elided as unchanged.
-		prevNodes := []wire.Node{
+		prevNodes := timeline(
 			userNode("u1", "load huge"),
 			activateResultNode("t1", "c1", preview, wire.ToolOK),
-		}
+		)
 		if got := ElideDuplicateSkill(prevNodes, nil, "huge", preview); got != preview {
 			t.Fatalf("unsaved preview after prior preview was mutated:\ngot  %q\nwant %q", got, preview)
 		}
 
 		// After a truncated RecoveredSkills entry, an unsaved preview must NOT
 		// receive the "the full instructions follow" prefix.
-		seg := &convdomain.SegmentView{ID: "b1:2", UpTo: "u0", Summary: "sum"}
-		recNodes := []wire.Node{
+		seg := &convdomain.SegmentView{ID: "b1:2", Summary: "sum"}
+		recNodes := timeline(
 			userNode("u0", "old"),
-			{
+			wire.Node{
 				ID:   "e2",
 				Role: wire.RoleInjection,
 				ContextEpoch: &wire.ContextEpoch{
@@ -404,7 +412,8 @@ func TestElideDuplicateSkill(t *testing.T) {
 					RecoveredSkills: []wire.RecoveredSkill{{Name: "huge", Truncated: true}},
 				},
 			},
-		}
+		)
+		seg.UpTo = refOf(t, recNodes, "u0")
 		if got := ElideDuplicateSkill(recNodes, seg, "huge", preview); got != preview {
 			t.Fatalf("unsaved preview after truncated recovery was mutated:\ngot  %q\nwant %q", got, preview)
 		}
@@ -413,7 +422,7 @@ func TestElideDuplicateSkill(t *testing.T) {
 
 func TestCollectCompactedSkillNames(t *testing.T) {
 	t.Run("recency order, elided calls, error/superseded/incomplete filtering, and reused call IDs", func(t *testing.T) {
-		nodes := []wire.Node{
+		nodes := timeline(
 			userNode("u1", "start"),
 			// Turn 1: alpha + failed gamma (reused CallID "call_1").
 			activateCallNode("a1",
@@ -425,7 +434,7 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 			// Turn 2: beta (reuses CallID "call_1") + superseded delta.
 			activateCallNode("a2", wire.ToolCall{CallID: "call_1", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"beta"}`}),
 			activateResultNode("t2", "call_1", skillContent("beta", "B"), wire.ToolOK),
-			{
+			wire.Node{
 				ID:         "t_sup",
 				Role:       wire.RoleTool,
 				Superseded: true,
@@ -434,7 +443,7 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 				}},
 			},
 			// Incomplete assistant node does not clobber or produce activations.
-			{
+			wire.Node{
 				ID:         "a_inc",
 				Role:       wire.RoleAssistant,
 				Incomplete: true,
@@ -446,8 +455,8 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 			// Post-segment kept tail: zeta invoked after seg.UpTo must NOT be collected.
 			activateCallNode("a4", wire.ToolCall{CallID: "call_4", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"zeta"}`}),
 			activateResultNode("t4", "call_4", skillContent("zeta", "Z"), wire.ToolOK),
-		}
-		seg := &convdomain.SegmentView{ID: "b1:10", UpTo: "t3", Summary: "sum"}
+		)
+		seg := &convdomain.SegmentView{ID: "b1:10", UpTo: refOf(t, nodes, "t3"), Summary: "sum"}
 		got := CollectCompactedSkillNames(nodes, seg)
 		want := []string{"alpha", "beta"}
 		if !slices.Equal(got, want) {
@@ -457,7 +466,7 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 		if none := CollectCompactedSkillNames(nodes, nil); len(none) != 0 {
 			t.Fatalf("nil segment = %v, want nil", none)
 		}
-		if none := CollectCompactedSkillNames(nodes, &convdomain.SegmentView{ID: "b1:99", UpTo: "missing"}); len(none) != 0 {
+		if none := CollectCompactedSkillNames(nodes, &convdomain.SegmentView{ID: "b1:99", UpTo: wire.NodeRef{Branch: testBranch, Seq: 99}}); len(none) != 0 {
 			t.Fatalf("missing segment = %v, want nil", none)
 		}
 	})
@@ -466,14 +475,14 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 		// Compaction #1 summarized Turn 1 (alpha), kept Turn 2 (beta) in keptTail,
 		// and appended E2 (RecoveredSkills: [alpha]) AFTER Turn 2 (beta).
 		// When Compaction #2 sets Seg2.UpTo = E2, true recency must still be ["beta", "alpha"].
-		nodes := []wire.Node{
+		nodes := timeline(
 			userNode("u1", "turn 1"),
 			activateCallNode("a1", wire.ToolCall{CallID: "c1", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"alpha"}`}),
 			activateResultNode("t1", "c1", skillContent("alpha", "A"), wire.ToolOK),
 			// Seg1.UpTo was t1; keptTail starts at a2 (beta).
 			activateCallNode("a2", wire.ToolCall{CallID: "c2", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"beta"}`}),
 			activateResultNode("t2", "c2", skillContent("beta", "B"), wire.ToolOK),
-			{
+			wire.Node{
 				ID:   "e2",
 				Role: wire.RoleInjection,
 				ContextEpoch: &wire.ContextEpoch{
@@ -485,8 +494,8 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 				},
 			},
 			userNode("u3", "kept for seg2"),
-		}
-		seg2 := &convdomain.SegmentView{ID: "b1:6", UpTo: "e2", Summary: "sum2"}
+		)
+		seg2 := &convdomain.SegmentView{ID: "b1:6", UpTo: refOf(t, nodes, "e2"), Summary: "sum2"}
 		got := CollectCompactedSkillNames(nodes, seg2)
 		want := []string{"beta", "alpha"}
 		if !slices.Equal(got, want) {
@@ -500,21 +509,21 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 		// In Compaction #2, CollectCompactedSkillNames still finds "early" from the
 		// append-only path; once the saturating skills are no longer loaded/selected,
 		// PlanRecoveredSkills recovers "early".
-		nodes := []wire.Node{
+		nodes := timeline(
 			userNode("u1", "start"),
 			activateCallNode("a_early", wire.ToolCall{CallID: "c0", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"early"}`}),
 			activateResultNode("t_early", "c0", skillContent("early", "EARLY"), wire.ToolOK),
-		}
+		)
 		for i := 1; i <= 5; i++ {
 			name := fmt.Sprintf("sat%d", i)
 			cid := fmt.Sprintf("c%d", i)
-			nodes = append(nodes,
+			nodes = push(nodes,
 				activateCallNode(kernel.NodeID(fmt.Sprintf("a%d", i)), wire.ToolCall{CallID: cid, Name: toolsdomain.ToolActivateSkill, Args: fmt.Sprintf(`{"name":%q}`, name)}),
 				activateResultNode(kernel.NodeID(fmt.Sprintf("t%d", i)), cid, skillContent(name, strings.Repeat("S", 19000)), wire.ToolOK),
 			)
 		}
 		// Compaction #1 Epoch E2 had sat5..sat1 (25K) and omitted "early".
-		nodes = append(nodes,
+		nodes = push(nodes,
 			wire.Node{
 				ID:   "e2",
 				Role: wire.RoleInjection,
@@ -533,7 +542,7 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 			userNode("u_after", "later turn"),
 		)
 
-		seg2 := &convdomain.SegmentView{ID: "b1:20", UpTo: "e2", Summary: "sum2"}
+		seg2 := &convdomain.SegmentView{ID: "b1:20", UpTo: refOf(t, nodes, "e2"), Summary: "sum2"}
 		names := CollectCompactedSkillNames(nodes, seg2)
 		wantNames := []string{"sat5", "sat4", "sat3", "sat2", "sat1", "early"}
 		if !slices.Equal(names, wantNames) {
@@ -549,22 +558,22 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 	})
 
 	t.Run("kept-tail elided re-invocation refreshes priority without including tail-only skills", func(t *testing.T) {
-		nodes := []wire.Node{
+		nodes := timeline(
 			userNode("u1", "start"),
 			activateCallNode("a_early", wire.ToolCall{CallID: "c0", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"early"}`}),
 			activateResultNode("t_early", "c0", skillContent("early", "EARLY"), wire.ToolOK),
-		}
+		)
 		for i := 1; i <= 5; i++ {
 			name := fmt.Sprintf("sat%d", i)
 			cid := fmt.Sprintf("c%d", i)
-			nodes = append(nodes,
+			nodes = push(nodes,
 				activateCallNode(kernel.NodeID(fmt.Sprintf("a%d", i)), wire.ToolCall{CallID: cid, Name: toolsdomain.ToolActivateSkill, Args: fmt.Sprintf(`{"name":%q}`, name)}),
 				activateResultNode(kernel.NodeID(fmt.Sprintf("t%d", i)), cid, skillContent(name, strings.Repeat("S", 19000)), wire.ToolOK),
 			)
 		}
 		// Compaction cuts after t5; kept tail has an elided re-invocation of "early"
 		// plus a brand-new "tail-only" skill never invoked before seg.UpTo.
-		nodes = append(nodes,
+		nodes = push(nodes,
 			activateCallNode("a_tail",
 				wire.ToolCall{CallID: "c_early_dup", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"early"}`},
 				wire.ToolCall{CallID: "c_tail_only", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"tail-only"}`},
@@ -573,7 +582,7 @@ func TestCollectCompactedSkillNames(t *testing.T) {
 			activateResultNode("t_tail_only", "c_tail_only", skillContent("tail-only", "TAIL"), wire.ToolOK),
 		)
 
-		seg := &convdomain.SegmentView{ID: "b1:13", UpTo: "t5", Summary: "sum"}
+		seg := &convdomain.SegmentView{ID: "b1:13", UpTo: refOf(t, nodes, "t5"), Summary: "sum"}
 		got := CollectCompactedSkillNames(nodes, seg)
 		want := []string{"early", "sat5", "sat4", "sat3", "sat2", "sat1"}
 		if !slices.Equal(got, want) {
@@ -589,11 +598,11 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 		staleOld := skillContent("edited-tail", "old body")
 		staleLive := skillContent("edited-tail", "new live body")
 
-		tail := []wire.Node{
+		tail := timeline(
 			activateResultNode("t1", "c1", inTailBody, wire.ToolOK),
 			activateResultNode("t2", "c2", `Skill "elided-tail" is already loaded above; instructions unchanged.`, wire.ToolOK),
 			activateResultNode("t3", "c3", staleOld, wire.ToolOK),
-		}
+		)
 		cands := []CompactedSkill{
 			{Name: "in-tail", BasePath: "/skills/in-tail", Content: inTailBody},
 			{Name: "elided-tail", BasePath: "/skills/elided-tail", Content: elidedBody},
@@ -686,7 +695,7 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 		noPathBody := skillContent("review", "Inspect all error paths.")
 		bigTruncBody := skillContent("huge", strings.Repeat("X", 22000))
 
-		seg := &convdomain.SegmentView{ID: "b1:3", UpTo: "u1", Summary: "sum"}
+		seg := &convdomain.SegmentView{ID: "b1:3", Summary: "sum"}
 		e1 := wire.Node{
 			ID:   "e1",
 			Role: wire.RoleInjection,
@@ -696,9 +705,10 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 				InstructionsHash: wire.InstructionsHash("sys"),
 			},
 		}
-		nodes := []wire.Node{userNode("u0", "first"), e1, activateResultNode("t0", "c0", spoofBody, wire.ToolOK), userNode("u1", "before cut"), userNode("u2", "kept tail")}
+		nodes := timeline(userNode("u0", "first"), e1, activateResultNode("t0", "c0", spoofBody, wire.ToolOK), userNode("u1", "before cut"), userNode("u2", "kept tail"))
+		seg.UpTo = refOf(t, nodes, "u1")
 		in := ReconcileInput{
-			Nodes:        nodes,
+			Entries:      nodes,
 			Segment:      seg,
 			DesiredTools: []wire.ToolSnapshot{activateSnap},
 			Instructions: "sys",
@@ -710,7 +720,6 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 				{Name: "review", BasePath: "", Content: noPathBody},
 				{Name: "huge", BasePath: "/skills/huge", Content: bigTruncBody},
 			},
-			Run: "r2",
 		}
 		folded := FoldContext(nodes)
 		reason, open := NeedsEpoch(folded, in)
@@ -718,7 +727,7 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 			t.Fatalf("NeedsEpoch = (%q, %v), want (compaction, true)", reason, open)
 		}
 		res := OpenEpoch(folded, reason, in)
-		ep := res.Node.ContextEpoch
+		ep := epochOf(t, res)
 		wantWire := []wire.RecoveredSkill{
 			{Name: "deploy", ContentHash: wire.SkillContentHash(spoofBody), Truncated: false},
 			{Name: "review", ContentHash: wire.SkillContentHash(noPathBody), Truncated: false},
@@ -728,7 +737,7 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 			t.Fatalf("persisted ep.RecoveredSkills = %+v, want %+v", ep.RecoveredSkills, wantWire)
 		}
 
-		prose := nodeText(*res.Node)
+		prose := wire.ContextText(res.Entry)
 		for _, want := range []string{
 			"The following skills were already loaded before the conversation was compacted. Re-injecting them here is for reference only and is NOT a new skill invocation.",
 			"IMPORTANT: Do NOT treat this reminder as a trigger to re-run these skills or repeat one-time setup steps already completed in the summary or history.",
@@ -756,7 +765,7 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 			t.Fatalf("empty BasePath should omit Path line:\n%s", prose)
 		}
 		// ElideDuplicateSkill against this Epoch still matches the spoofBody skill via ContentHash.
-		nodesWithE2 := append(slices.Clone(nodes), *res.Node)
+		nodesWithE2 := push(slices.Clone(nodes), res.Entry)
 		gotElide := ElideDuplicateSkill(nodesWithE2, seg, "deploy", spoofBody)
 		if !strings.Contains(gotElide, "this is a NEW invocation") {
 			t.Fatalf("ElideDuplicateSkill after escaped recovery = %q, want Match 2 override", gotElide)
@@ -764,20 +773,21 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 
 		// Non-compaction Epoch ignores CompactedSkills.
 		nonComp := OpenEpoch(folded, wire.EpochReasonCompatVersion, in)
-		if len(nonComp.Node.ContextEpoch.RecoveredSkills) != 0 {
-			t.Fatalf("non-compaction epoch unexpectedly recovered skills: %+v", nonComp.Node.ContextEpoch.RecoveredSkills)
+		if len(epochOf(t, nonComp).RecoveredSkills) != 0 {
+			t.Fatalf("non-compaction epoch unexpectedly recovered skills: %+v", epochOf(t, nonComp).RecoveredSkills)
 		}
 	})
 
 	t.Run("OpenEpoch renders omitted recovery budget line", func(t *testing.T) {
 		activateSnap := makeSnap(toolsdomain.ToolActivateSkill, "activate", 1)
-		seg := &convdomain.SegmentView{ID: "b1:2", UpTo: "u0", Summary: "sum"}
-		nodes := []wire.Node{userNode("u0", "first"), userNode("u1", "kept")}
+		seg := &convdomain.SegmentView{ID: "b1:2", Summary: "sum"}
+		nodes := timeline(userNode("u0", "first"), userNode("u1", "kept"))
+		seg.UpTo = refOf(t, nodes, "u0")
 		mk := func(name string, tokens int) CompactedSkill {
 			return CompactedSkill{Name: name, Content: strings.Repeat("z", tokens*toolsdomain.BytesPerToken)}
 		}
 		in := ReconcileInput{
-			Nodes:        nodes,
+			Entries:      nodes,
 			Segment:      seg,
 			DesiredTools: []wire.ToolSnapshot{activateSnap},
 			Instructions: "sys",
@@ -787,7 +797,7 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 			},
 		}
 		res := OpenEpoch(FoldContext(nodes), wire.EpochReasonCompaction, in)
-		prose := nodeText(*res.Node)
+		prose := wire.ContextText(res.Entry)
 		wantLine := "Previously invoked skills omitted due to recovery budget (call activate_skill to reload): dropped-a, dropped-b."
 		if !strings.Contains(prose, wantLine) {
 			t.Fatalf("epoch prose missing omitted line %q:\n%s", wantLine, prose)
@@ -810,35 +820,41 @@ func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
 	body := skillContent("deploy", "deploy steps")
 	edited := skillContent("deploy", "deploy steps, then verify")
 
-	nodes := []wire.Node{userNode("u1", "start")}
-	nodes = commitReconcile(t, "e1", nodes, snaps, reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog, Run: "r1",
+	// labels names the context entries committed below, which carry no id.
+	labels := map[wire.NodeRef]kernel.NodeID{}
+	nodes := timeline(userNode("u1", "start"))
+	nodes = commitReconcile(t, nodes, snaps, reconcile(ReconcileInput{
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog,
 	}))
-	nodes = append(nodes,
+	labels[lastRef(nodes)] = "e1"
+	nodes = push(nodes,
 		activateCallNode("a1", wire.ToolCall{CallID: "c1", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
 		activateResultNode("t1", "c1", body, wire.ToolOK),
 		wAsst("a2", "deployed"),
 	)
-	seg := &convdomain.SegmentView{ID: "parent:5", UpTo: "t1", Summary: "Deployed the service."}
+	seg := &convdomain.SegmentView{ID: "parent:5", UpTo: refOf(t, nodes, "t1"), Summary: "Deployed the service."}
 	r2 := reconcile(ReconcileInput{
-		Nodes: nodes, Segment: seg, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog,
-		CompactedSkills: []CompactedSkill{{Name: "deploy", BasePath: "/skills/deploy", Content: edited}}, Run: "r1",
+		Entries: nodes, Segment: seg, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog,
+		CompactedSkills: []CompactedSkill{{Name: "deploy", BasePath: "/skills/deploy", Content: edited}},
 	})
-	if r2.Reason != wire.EpochReasonCompaction || !strings.Contains(nodeText(*r2.Node), "before the conversation was compacted") {
-		t.Fatalf("parent compaction epoch = %q %q, want recovered-skill framing", r2.Reason, nodeText(*r2.Node))
+	if r2.Reason != wire.EpochReasonCompaction || !strings.Contains(wire.ContextText(r2.Entry), "before the conversation was compacted") {
+		t.Fatalf("parent compaction epoch = %q %q, want recovered-skill framing", r2.Reason, wire.ContextText(r2.Entry))
 	}
-	nodes = commitReconcile(t, "e2", nodes, snaps, r2)
-	nodes = append(nodes, userNode("u2", "next"), wAsst("a3", "sure"))
+	nodes = commitReconcile(t, nodes, snaps, r2)
+	labels[lastRef(nodes)] = "e2"
+	nodes = push(nodes, userNode("u2", "next"), wAsst("a3", "sure"))
 
-	shownIDs := func(nodes []wire.Node, seg *convdomain.SegmentView) []kernel.NodeID {
+	shownIDs := func(nodes []wire.PathEntry, seg *convdomain.SegmentView) []kernel.NodeID {
 		t.Helper()
-		plan, err := CompileContext(CompileInput{Nodes: nodes, Segment: seg, Snapshots: snaps})
+		plan, err := CompileContext(CompileInput{Entries: nodes, Segment: seg, Snapshots: snaps})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids := make([]kernel.NodeID, len(plan.Body))
 		for i, s := range plan.Body {
-			ids[i] = nodes[s.Index].ID
+			if ids[i] = idOf(nodes[s.Index]); ids[i] == "" {
+				ids[i] = labels[nodes[s.Index].Ref]
+			}
 		}
 		return ids
 	}
@@ -848,14 +864,15 @@ func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
 
 	// Fork before parent re-activates: child hides e2, sees t1 (v1), and does
 	// not elide edited v2 against the hidden epoch.
-	childBefore := append(slices.Clone(nodes), userNode("u3", "forked question"))
+	childBefore := push(slices.Clone(nodes), userNode("u3", "forked question"))
 	rBefore := reconcile(ReconcileInput{
-		Nodes: childBefore, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog, Run: "r-child-before",
+		Entries: childBefore, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog,
 	})
 	if rBefore.Reason != wire.EpochReasonForkUncompacted {
 		t.Fatalf("childBefore epoch reason = %q, want fork_uncompacted", rBefore.Reason)
 	}
-	childBefore = commitReconcile(t, "e3", childBefore, snaps, rBefore)
+	childBefore = commitReconcile(t, childBefore, snaps, rBefore)
+	labels[lastRef(childBefore)] = "e3"
 	if got, want := shownIDs(childBefore, nil), []kernel.NodeID{"u1", "e1", "a1", "t1", "a2", "u2", "a3", "u3", "e3"}; !slices.Equal(got, want) {
 		t.Fatalf("childBefore body = %v, want %v", got, want)
 	}
@@ -873,7 +890,7 @@ func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
 	if parentReinvoke != edited {
 		t.Fatalf("parent re-activation of edited recovered skill = %q, want full body", parentReinvoke)
 	}
-	nodes = append(nodes,
+	nodes = push(nodes,
 		activateCallNode("a4", wire.ToolCall{CallID: "c2", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
 		activateResultNode("t2", "c2", parentReinvoke, wire.ToolOK),
 	)
@@ -884,26 +901,26 @@ func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
 
 	// Fork after committing t2: child drops the compaction segment and hides e2,
 	// yet retains t2 with the full edited instructions.
-	child := append(slices.Clone(nodes), userNode("u4", "forked after re-activation"))
+	child := push(slices.Clone(nodes), userNode("u4", "forked after re-activation"))
 	r3 := reconcile(ReconcileInput{
-		Nodes: child, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog, Run: "r-child",
+		Entries: child, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{activateSnap}, Env: catalog,
 	})
 	if r3.Reason != wire.EpochReasonForkUncompacted {
 		t.Fatalf("child epoch reason = %q, want fork_uncompacted", r3.Reason)
 	}
-	child = commitReconcile(t, "e4", child, snaps, r3)
+	child = commitReconcile(t, child, snaps, r3)
+	labels[lastRef(child)] = "e4"
 	want := []kernel.NodeID{"u1", "e1", "a1", "t1", "a2", "u2", "a3", "a4", "t2", "u4", "e4"}
 	if got := shownIDs(child, nil); !slices.Equal(got, want) {
 		t.Fatalf("child body = %v, want %v", got, want)
 	}
-	plan, err := CompileContext(CompileInput{Nodes: child, Snapshots: snaps})
+	plan, err := CompileContext(CompileInput{Entries: child, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
 	foundEdited := false
 	for _, s := range plan.Body {
-		n := child[s.Index]
-		if n.ID == "t2" {
+		if n, ok := child[s.Index].Entry.(wire.Node); ok && n.ID == "t2" {
 			if tr, ok := n.Parts[0].(wire.ToolResult); ok && tr.Content == edited {
 				foundEdited = true
 			}
@@ -925,15 +942,15 @@ func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
 	// t_tail to t1): otherwise a fork hiding e2 would see t_tail(v2) as the
 	// latest full copy above the stub.
 	t.Run("kept-tail newer version prevents eliding reverted recovery across fork", func(t *testing.T) {
-		kNodes := []wire.Node{
+		kNodes := timeline(
 			userNode("ku1", "start"),
 			activateCallNode("ka1", wire.ToolCall{CallID: "kc1", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
 			activateResultNode("kt1", "kc1", body, wire.ToolOK),
 			activateCallNode("ka_tail", wire.ToolCall{CallID: "kc_tail", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
 			activateResultNode("kt_tail", "kc_tail", edited, wire.ToolOK),
-		}
-		kSeg := &convdomain.SegmentView{ID: "parent:3", UpTo: "kt1", Summary: "sum"}
-		kNodes = append(kNodes, wire.Node{
+		)
+		kSeg := &convdomain.SegmentView{ID: "parent:3", UpTo: refOf(t, kNodes, "kt1"), Summary: "sum"}
+		kNodes = push(kNodes, wire.Node{
 			ID:   "ke2",
 			Role: wire.RoleInjection,
 			ContextEpoch: &wire.ContextEpoch{
@@ -948,7 +965,7 @@ func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
 		if got != body {
 			t.Fatalf("post-compaction activation of reverted v1 after kept-tail v2 = %q, want full v1 body", got)
 		}
-		kNodes = append(kNodes,
+		kNodes = push(kNodes,
 			activateCallNode("ka2", wire.ToolCall{CallID: "kc2", Name: toolsdomain.ToolActivateSkill, Args: `{"name":"deploy"}`}),
 			activateResultNode("kt2", "kc2", got, wire.ToolOK),
 		)

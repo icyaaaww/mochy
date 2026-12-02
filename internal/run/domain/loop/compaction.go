@@ -67,14 +67,14 @@ type Overflow struct {
 // request still overflowing; never compacted, a request with nothing
 // before it to summarize. A crash after a compaction committed answers the
 // same, from history alone.
-func PlanOverflow(path []PlanNode, seg int, cause string) Overflow {
+func PlanOverflow(path []PlanItem, seg int, cause string) Overflow {
 	return Overflow{Cause: cause, Keep: PrevCut(path, seg, len(path)), Compacted: seg >= 0}
 }
 
 // PrevCut is the start of the latest assistant reply before before that
 // still has a node no segment covers ahead of it, so summarizing up to it
 // takes in something new; -1 when there is none (old previousAssistantStart).
-func PrevCut(path []PlanNode, seg, before int) int {
+func PrevCut(path []PlanItem, seg, before int) int {
 	for i := before - 1; i > seg+1; i-- {
 		if path[i].Role == wire.RoleAssistant && !path[i].Superseded {
 			return i

@@ -71,13 +71,14 @@ func (r *TodoReminder) Contribute(ctx context.Context, req inject.Req) ([]wire.N
 // state folds the run's history, the path the attempt already read.
 func (r *TodoReminder) state(req inject.Req) domain.TodoState {
 	var f domain.TodoFold
-	for _, n := range req.Nodes {
-		if n.Superseded {
+	for _, e := range req.Entries {
+		n, ok := e.Entry.(wire.Node)
+		if !ok || n.Superseded {
 			continue
 		}
 		switch n.Role {
 		case wire.RoleInjection:
-			if n.ContextEpoch == nil && n.ContextDelta == nil && domain.IsTodoReminderText(soleText(n.Parts)) {
+			if !wire.IsContextEntry(n) && domain.IsTodoReminderText(soleText(n.Parts)) {
 				f.Reminder()
 			}
 		case wire.RoleAssistant:

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
@@ -35,6 +36,9 @@ func (s Stores) fork(ctx context.Context, conv convapp.Repos, p AdmissionPlan) (
 	_, _, err = convapp.NewForkBranch().Do(ctx, conv, convapp.ForkInput{Owner: r.Owner,
 		Parent: site.Parent, At: site.At, FromRoot: site.FromRoot, Kind: kind, Child: p.Branch, Run: r.ID,
 		Time: s.Clock.Now()})
+	if errors.Is(err, convdomain.ErrNoClosedForkPoint) {
+		return "", fmt.Errorf("%w: branch %s has no closed point to fork", domain.ErrForbidden, site.Parent)
+	}
 	return site.Parent, err
 }
 
@@ -46,7 +50,9 @@ func (s Stores) siteOf(ctx context.Context, conv convapp.Repos, owner kernel.Own
 	br := conv.Branches()
 	switch {
 	case t.Kind == domain.TargetFork && t.Branch != "":
-		return delegateSite(ctx, br, t.Branch)
+		// A sub-agent's fork: conversation forks a delegate branch at the
+		// parent's last closed entry, before the turn whose call delegates.
+		return forkSite{Parent: t.Branch}, nil
 	case t.Kind == domain.TargetFork && t.FromRoot:
 		b, err := convapp.LastActiveBranchIn(ctx, conv, owner, p.Tree)
 		return forkSite{Parent: b, FromRoot: true}, err
@@ -64,23 +70,6 @@ func (s Stores) siteOf(ctx context.Context, conv convapp.Repos, owner kernel.Own
 		return inTree(ctx, br, p.Tree, pt, t.Branch)
 	}
 	return lastUser(ctx, conv, owner, p.Tree, t.Branch)
-}
-
-// delegateSite is where a fork of b for a sub-agent starts: b's last
-// closed point, before the turn whose call delegates: that turn is still
-// open, and conversation forks a delegate branch only there.
-// A parent whose path is closed nowhere has no such point (ErrForbidden).
-func delegateSite(ctx context.Context, br convapp.BranchRepo, b kernel.BranchID) (forkSite, error) {
-	v, err := convapp.NewFoldBranch(br).Do(ctx, b)
-	if err != nil {
-		return forkSite{}, err
-	}
-	for _, n := range v.Nodes {
-		if n.Ref == v.LastClosed {
-			return forkSite{Parent: b, At: n.Node.ID}, nil
-		}
-	}
-	return forkSite{}, fmt.Errorf("%w: branch %s has no closed point to fork", domain.ErrForbidden, b)
 }
 
 // inTree is the site of node pt of tree. Its own branch is the parent;

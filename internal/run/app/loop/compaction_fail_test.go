@@ -179,7 +179,11 @@ func TestCompactionLeavesNoTrace(t *testing.T) {
 							return err
 						}
 						lease := h.mem.lease
-						_, _, err = convapp.AppendSegment(ctx, h.mem.conv(l), "b1", v.Head, &lease, "s5", "s6", "Winning summary")
+						path, err := convapp.NewFoldBranch(h.mem.conv(l).Branches()).Do(ctx, "b1")
+						if err != nil {
+							return err
+						}
+						_, _, err = convapp.AppendSegment(ctx, h.mem.conv(l), "b1", v.Head, &lease, refOf(path.Entries, "s5"), "s6", "Winning summary")
 						return err
 					})
 				case "database-error":

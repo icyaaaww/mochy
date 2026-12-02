@@ -132,10 +132,11 @@ func (r ImportReceipt) Match(k ImportKey) error {
 // follows. What only the server may write is cleared or refused: untagged
 // injection nodes (or injections carrying file notices or both epoch and delta)
 // are malformed, while RoleInjection nodes carrying ContextEpoch or
-// ContextDelta are preserved for native cross-deployment sync; Origin.Run,
-// which names a run of another history, Extras and every reasoning signature,
-// which only the provider that produced them may receive back, are cleared.
-// Annotations are kept.
+// ContextDelta are preserved for native cross-deployment sync (context
+// entries of their own kind are refused: this release only reads them);
+// Origin.Run, which names a run of another history, Extras and every
+// reasoning signature, which only the provider that produced them may
+// receive back, are cleared. Annotations are kept.
 func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID func(i int) kernel.NodeID) ([]wire.Entry, error) {
 	ids := map[kernel.NodeID]kernel.NodeID{}
 	lastSegID := ""
@@ -175,7 +176,7 @@ func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID
 			}
 			out[i] = e
 		case wire.Segment:
-			lastSegID = fmt.Sprintf("%s:%d", b, head+1+kernel.Seq(i))
+			lastSegID = wire.FormatRef(wire.NodeRef{Branch: b, Seq: head + 1 + kernel.Seq(i)})
 			e.UpTo = wire.NodeRef{Branch: b, Seq: e.UpTo.Seq + head - 1}
 			out[i] = e
 		default:

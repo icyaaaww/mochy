@@ -43,16 +43,6 @@ func toolNames(snaps []wire.ToolSnapshot) []string {
 	return out
 }
 
-func nodeText(n wire.Node) string {
-	var b strings.Builder
-	for _, p := range n.Parts {
-		if t, ok := p.(wire.Text); ok {
-			b.WriteString(t.Text)
-		}
-	}
-	return b.String()
-}
-
 func wUser(id, text string) wire.Node {
 	return wire.Node{ID: kernel.NodeID(id), Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: text}}}
 }
@@ -81,63 +71,43 @@ func wTool(id, callID, name, content string) wire.Node {
 	}
 }
 
-func reconcile(in ReconcileInput) ReconcileResult {
-	folded := FoldContext(in.Nodes)
-	if reason, ok := NeedsEpoch(folded, in); ok {
-		return OpenEpoch(folded, reason, in)
-	}
-	return PlanDelta(folded, in)
-}
-
-func commitReconcile(t *testing.T, id string, nodes []wire.Node, snaps map[string]wire.ToolSnapshot, res ReconcileResult) []wire.Node {
-	t.Helper()
-	addSnaps(snaps, res.NewSnapshots...)
-	if res.Node == nil {
-		return nodes
-	}
-	n := *res.Node
-	n.ID = kernel.NodeID(id)
-	return append(nodes, n)
-}
-
-func TestOpenEpochInitialAndEmptyPartsSkipped(t *testing.T) {
+func TestOpenEpochInitialAndEmptyTextSkipped(t *testing.T) {
 	readSnap := snapOf("Read", "Read files", `{"type":"object"}`, 1)
 	snaps := map[string]wire.ToolSnapshot{}
-	nodes := []wire.Node{wUser("u1", "hi")}
+	nodes := timeline(wUser("u1", "hi"))
 
 	in := ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: []wire.ToolSnapshot{readSnap},
 		Instructions: "",
 		Env:          wire.EnvState{WebMonth: "November 2026"}, // WebSearch inactive -> must not appear
-		Run:          "r1",
 	}
-	reason, need := NeedsEpoch(FoldContext(in.Nodes), in)
+	reason, need := NeedsEpoch(FoldContext(in.Entries), in)
 	if !need || reason != wire.EpochReasonInitial {
 		t.Fatalf("NeedsEpoch = (%q, %v), want (%q, true)", reason, need, wire.EpochReasonInitial)
 	}
 	res := reconcile(in)
-	if res.Kind != ReconcileEpoch || res.Reason != wire.EpochReasonInitial || res.Node == nil {
+	if res.Kind != ReconcileEpoch || res.Reason != wire.EpochReasonInitial || res.Entry == nil {
 		t.Fatalf("Reconcile = %+v", res)
 	}
-	if len(res.Node.Parts) != 0 {
-		t.Fatalf("empty initial epoch Parts = %+v, want nil", res.Node.Parts)
+	if wire.ContextText(res.Entry) != "" {
+		t.Fatalf("empty initial epoch Text = %q, want empty", wire.ContextText(res.Entry))
 	}
-	if res.Node.ContextEpoch.InstructionsHash != wire.InstructionsHash("") {
-		t.Fatalf("empty instructions hash = %q, want sha256('')", res.Node.ContextEpoch.InstructionsHash)
+	if epochOf(t, res).InstructionsHash != wire.InstructionsHash("") {
+		t.Fatalf("empty instructions hash = %q, want sha256('')", epochOf(t, res).InstructionsHash)
 	}
-	if res.Node.ContextEpoch.Env.WebMonth != "" {
-		t.Fatalf("WebMonth = %q when WebSearch inactive, want empty", res.Node.ContextEpoch.Env.WebMonth)
+	if epochOf(t, res).Env.WebMonth != "" {
+		t.Fatalf("WebMonth = %q when WebSearch inactive, want empty", epochOf(t, res).Env.WebMonth)
 	}
-	nodes = commitReconcile(t, "e1", nodes, snaps, res)
+	nodes = commitReconcile(t, nodes, snaps, res)
 
-	plan, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	plan, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatalf("CompileContext: %v", err)
 	}
-	if plan.EpochID != "e1" || len(plan.Body) != 1 || nodes[plan.Body[0].Index].ID != "u1" {
-		t.Fatalf("compiled body = %+v (epoch=%s), want only [u1] skipping empty epoch", plan.Body, plan.EpochID)
+	if plan.EpochID != lastRef(nodes) || len(plan.Body) != 1 || idOf(nodes[plan.Body[0].Index]) != "u1" {
+		t.Fatalf("compiled body = %+v (epoch=%v), want only [u1] skipping empty epoch", plan.Body, plan.EpochID)
 	}
 
 	// Rich initial epoch with skills (XML-escaped), saved agents, cloud space, WebSearch, and memory.
@@ -145,10 +115,10 @@ func TestOpenEpochInitialAndEmptyPartsSkipped(t *testing.T) {
 	skillSnap := snapOf("activate_skill", "Activate skill", `{"type":"object"}`, 1)
 	agentSnap := snapOf("Agent", "Delegate agent", `{"type":"object"}`, 1)
 	richTools := []wire.ToolSnapshot{readSnap, webSnap, skillSnap, agentSnap}
-	richNodes := []wire.Node{wUser("u1", "search")}
+	richNodes := timeline(wUser("u1", "search"))
 	richSnaps := map[string]wire.ToolSnapshot{}
 	richRes := reconcile(ReconcileInput{
-		Nodes:           richNodes,
+		Entries:         richNodes,
 		Snapshots:       richSnaps,
 		DesiredTools:    richTools,
 		Instructions:    "Be helpful.",
@@ -165,12 +135,11 @@ func TestOpenEpochInitialAndEmptyPartsSkipped(t *testing.T) {
 			CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"},
 			WebMonth:   "November 2026",
 		},
-		Run: "r1",
 	})
-	if richRes.Kind != ReconcileEpoch || len(richRes.Node.Parts) != 1 {
+	if richRes.Kind != ReconcileEpoch || wire.ContextText(richRes.Entry) == "" {
 		t.Fatalf("rich epoch = %+v", richRes)
 	}
-	prose := nodeText(*richRes.Node)
+	prose := wire.ContextText(richRes.Entry)
 	for _, want := range []string{
 		"<available_skills>",
 		"<name>a-skill</name>",
@@ -185,13 +154,13 @@ func TestOpenEpochInitialAndEmptyPartsSkipped(t *testing.T) {
 		}
 	}
 	if strings.Contains(prose, "User prefers Go.") {
-		t.Error("memory fragments belong in System, not Node.Parts")
+		t.Error("memory fragments belong in System, not the epoch's Text")
 	}
-	richNodes = commitReconcile(t, "e1", richNodes, richSnaps, richRes)
+	richNodes = commitReconcile(t, richNodes, richSnaps, richRes)
 
 	// Re-reconciling with identical state in reversed slice order must be a noop.
 	noopRes := reconcile(ReconcileInput{
-		Nodes:        richNodes,
+		Entries:      richNodes,
 		Snapshots:    richSnaps,
 		DesiredTools: richTools,
 		Instructions: "Be helpful.",
@@ -207,7 +176,6 @@ func TestOpenEpochInitialAndEmptyPartsSkipped(t *testing.T) {
 			CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"},
 			WebMonth:   "December 2026", // month rollover inside epoch must not emit a delta
 		},
-		Run: "r1",
 	})
 	if noopRes.Kind != ReconcileNoop {
 		t.Fatalf("unchanged reconcile = %+v, want ReconcileNoop", noopRes)
@@ -223,17 +191,17 @@ func TestSchemeAMonotonicityAndRoundTripSwitching(t *testing.T) {
 	webFetchSnap := snapOf("WebFetch", "Fetch", `{"type":"object"}`, 1)
 
 	snaps := map[string]wire.ToolSnapshot{}
-	nodes := []wire.Node{wUser("u1", "start")}
+	nodes := timeline(wUser("u1", "start"))
 	cloudA := wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}}
 
 	// Round 1: Cloud Agent mode.
 	r1 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps,
+		Entries: nodes, Snapshots: snaps,
 		DesiredTools: []wire.ToolSnapshot{execSnap, readSnap, cloudSnap, askSnap},
-		Instructions: "sys", Env: cloudA, Run: "r1",
+		Instructions: "sys", Env: cloudA,
 	})
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
-	p1, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r1)
+	p1, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,17 +211,17 @@ func TestSchemeAMonotonicityAndRoundTripSwitching(t *testing.T) {
 	}
 
 	// Round 2: Switch Agent -> Chat (shrinks desired tools to AskUserQuestion only).
-	nodes = append(nodes, wAsst("a1", "ok"), wUser("u2", "chat now"))
+	nodes = push(nodes, wAsst("a1", "ok"), wUser("u2", "chat now"))
 	r2 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps,
+		Entries: nodes, Snapshots: snaps,
 		DesiredTools: []wire.ToolSnapshot{askSnap},
-		Instructions: "sys", Env: cloudA, Run: "r2",
+		Instructions: "sys", Env: cloudA,
 	})
-	if r2.Kind != ReconcileDelta || !slices.Equal(r2.Node.ContextDelta.DisableTools, []string{"exec_command", "Read", "cloud_pull"}) {
+	if r2.Kind != ReconcileDelta || !slices.Equal(deltaOf(t, r2).DisableTools, []string{"exec_command", "Read", "cloud_pull"}) {
 		t.Fatalf("Agent->Chat delta = %+v", r2)
 	}
-	nodes = commitReconcile(t, "d1", nodes, snaps, r2)
-	p2, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r2)
+	p2, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,17 +236,17 @@ func TestSchemeAMonotonicityAndRoundTripSwitching(t *testing.T) {
 	}
 
 	// Round 3: Switch Chat -> Agent (re-enables at original indices, zero tools[] change).
-	nodes = append(nodes, wAsst("a2", "sure"), wUser("u3", "agent again"))
+	nodes = push(nodes, wAsst("a2", "sure"), wUser("u3", "agent again"))
 	r3 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps,
+		Entries: nodes, Snapshots: snaps,
 		DesiredTools: []wire.ToolSnapshot{execSnap, readSnap, cloudSnap, askSnap},
-		Instructions: "sys", Env: cloudA, Run: "r3",
+		Instructions: "sys", Env: cloudA,
 	})
-	if r3.Kind != ReconcileDelta || !slices.Equal(r3.Node.ContextDelta.EnableTools, []string{"exec_command", "Read", "cloud_pull"}) || len(r3.Node.ContextDelta.AddTools) != 0 {
+	if r3.Kind != ReconcileDelta || !slices.Equal(deltaOf(t, r3).EnableTools, []string{"exec_command", "Read", "cloud_pull"}) || len(deltaOf(t, r3).AddTools) != 0 {
 		t.Fatalf("Chat->Agent delta = %+v", r3)
 	}
-	nodes = commitReconcile(t, "d2", nodes, snaps, r3)
-	p3, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r3)
+	p3, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,27 +257,27 @@ func TestSchemeAMonotonicityAndRoundTripSwitching(t *testing.T) {
 	// Round 4: Non-breaking description tweak on Read (same CompatVersion=1) keeps old CAS hash.
 	readTweaked := snapOf("Read", "Read file (updated phrasing)", `{"type":"object"}`, 1)
 	r4 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps,
+		Entries: nodes, Snapshots: snaps,
 		DesiredTools: []wire.ToolSnapshot{execSnap, readTweaked, cloudSnap, askSnap},
-		Instructions: "sys", Env: cloudA, Run: "r4",
+		Instructions: "sys", Env: cloudA,
 	})
 	if r4.Kind != ReconcileNoop {
 		t.Fatalf("non-breaking description edit triggered %+v, want ReconcileNoop", r4)
 	}
 
 	// Round 5: First-time addition of WebSearch & WebFetch appends strictly at tail.
-	nodes = append(nodes, wAsst("a3", "done"), wUser("u4", "search web"))
+	nodes = push(nodes, wAsst("a3", "done"), wUser("u4", "search web"))
 	r5 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps,
+		Entries: nodes, Snapshots: snaps,
 		DesiredTools: []wire.ToolSnapshot{execSnap, readSnap, cloudSnap, askSnap, webSearchSnap, webFetchSnap},
-		Instructions: "sys", Env: cloudA, Run: "r5",
+		Instructions: "sys", Env: cloudA,
 	})
-	if r5.Kind != ReconcileDelta || len(r5.Node.ContextDelta.AddTools) != 2 ||
-		r5.Node.ContextDelta.AddTools[0].Name != "WebSearch" || r5.Node.ContextDelta.AddTools[1].Name != "WebFetch" {
+	if r5.Kind != ReconcileDelta || len(deltaOf(t, r5).AddTools) != 2 ||
+		deltaOf(t, r5).AddTools[0].Name != "WebSearch" || deltaOf(t, r5).AddTools[1].Name != "WebFetch" {
 		t.Fatalf("tail add delta = %+v", r5)
 	}
-	nodes = commitReconcile(t, "d3", nodes, snaps, r5)
-	p5, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r5)
+	p5, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,14 +290,14 @@ func TestSchemeAMonotonicityAndRoundTripSwitching(t *testing.T) {
 	}
 
 	// Round 6: Disabling WebSearch & WebFetch after adding keeps prefix 100% stable.
-	nodes = append(nodes, wAsst("a4", "found"), wUser("u5", "no web"))
+	nodes = push(nodes, wAsst("a4", "found"), wUser("u5", "no web"))
 	r6 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps,
+		Entries: nodes, Snapshots: snaps,
 		DesiredTools: []wire.ToolSnapshot{execSnap, readSnap, cloudSnap, askSnap},
-		Instructions: "sys", Env: cloudA, Run: "r6",
+		Instructions: "sys", Env: cloudA,
 	})
-	nodes = commitReconcile(t, "d4", nodes, snaps, r6)
-	p6, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r6)
+	p6, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,40 +312,38 @@ func TestCompactionRebakeAndSummarizePrefixReuse(t *testing.T) {
 	execSnap := snapOf("exec_command", "Exec", `{"type":"object"}`, 1)
 	snaps := map[string]wire.ToolSnapshot{}
 
-	nodes := []wire.Node{wUser("u1", "work")}
+	nodes := timeline(wUser("u1", "work"))
 	r1 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps,
+		Entries: nodes, Snapshots: snaps,
 		DesiredTools:    []wire.ToolSnapshot{execSnap, readSnap, cloudSnap},
 		Instructions:    "old-instructions",
 		MemoryFragments: []string{"old-memory"},
-		Run:             "r1",
 	})
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
+	nodes = commitReconcile(t, nodes, snaps, r1)
 	// Round 1 calls cloud_pull (will be summarized away); Round 2 calls exec_command (kept raw after compaction).
-	nodes = append(nodes,
+	nodes = push(nodes,
 		wAsst("a1", "pulling", wire.ToolCall{CallID: "c1", Name: "cloud_pull", Args: "{}"}),
 		wTool("t1", "c1", "cloud_pull", "ok"),
 		wAsst("a2", "running", wire.ToolCall{CallID: "c2", Name: "exec_command", Args: "{}"}),
 		wTool("t2", "c2", "exec_command", "done"),
 	)
-	preOverflow, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	preOverflow, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Simulate an instruction change after cut (index 4 = a2) right before overflow.
 	cut := 4 // nodes[:4] = [u1, e1, a1, t1]
-	nodes = append(nodes, wUser("u2", "more"))
+	nodes = push(nodes, wUser("u2", "more"))
 	rDelta := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps,
+		Entries: nodes, Snapshots: snaps,
 		DesiredTools: []wire.ToolSnapshot{readSnap},
 		Instructions: "new-instructions",
-		Run:          "r2",
 	})
-	nodes = commitReconcile(t, "d1", nodes, snaps, rDelta)
+	nodes = commitReconcile(t, nodes, snaps, rDelta)
 
 	// summarize(cut) compiles nodes[:cut] -> must match pre-overflow prefix 100% (old instructions & old tools).
-	sumPlan, err := CompileContext(CompileInput{Nodes: nodes[:cut], Snapshots: snaps})
+	sumPlan, err := CompileContext(CompileInput{Entries: nodes[:cut], Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,37 +355,36 @@ func TestCompactionRebakeAndSummarizePrefixReuse(t *testing.T) {
 	}
 
 	// Commit compaction segment up to t1 (index 3); kept tail starts at a2 (calls exec_command).
-	seg := &convdomain.SegmentView{ID: "b1:9", UpTo: "t1", Summary: "Earlier we pulled from cloud."}
+	seg := &convdomain.SegmentView{ID: "b1:9", UpTo: refOf(t, nodes, "t1"), Summary: "Earlier we pulled from cloud."}
 	reconcileAfterCompact := ReconcileInput{
-		Nodes:           nodes,
+		Entries:         nodes,
 		Segment:         seg,
 		Snapshots:       snaps,
 		DesiredTools:    []wire.ToolSnapshot{readSnap},
 		Instructions:    "new-instructions",
 		MemoryFragments: []string{"fresh-memory"},
-		Run:             "r2",
 	}
-	reason, need := NeedsEpoch(FoldContext(reconcileAfterCompact.Nodes), reconcileAfterCompact)
+	reason, need := NeedsEpoch(FoldContext(reconcileAfterCompact.Entries), reconcileAfterCompact)
 	if !need || reason != wire.EpochReasonCompaction {
 		t.Fatalf("NeedsEpoch after compaction = (%q, %v), want compaction", reason, need)
 	}
 	r2 := reconcile(reconcileAfterCompact)
-	if r2.Kind != ReconcileEpoch || r2.Node.ContextEpoch.SegmentID != "b1:9" {
+	if r2.Kind != ReconcileEpoch || epochOf(t, r2).SegmentID != "b1:9" {
 		t.Fatalf("post-compaction Reconcile = %+v", r2)
 	}
 	// Zombie cloud_pull must be cleaned; kept-tail exec_command must remain at tail & disabled!
-	if got := r2.Node.ContextEpoch.Tools; len(got) != 2 || got[0].Name != "Read" || got[1].Name != "exec_command" || got[1].Hash != execSnap.Hash {
+	if got := epochOf(t, r2).Tools; len(got) != 2 || got[0].Name != "Read" || got[1].Name != "exec_command" || got[1].Hash != execSnap.Hash {
 		t.Fatalf("post-compaction tools = %+v, want [Read, exec_command(original hash)]", got)
 	}
-	if !slices.Equal(r2.Node.ContextEpoch.DisabledTools, []string{"exec_command"}) {
-		t.Fatalf("post-compaction disabled = %v, want [exec_command]", r2.Node.ContextEpoch.DisabledTools)
+	if !slices.Equal(epochOf(t, r2).DisabledTools, []string{"exec_command"}) {
+		t.Fatalf("post-compaction disabled = %v, want [exec_command]", epochOf(t, r2).DisabledTools)
 	}
-	if !slices.Equal(r2.Node.ContextEpoch.MemoryFragments, []string{"fresh-memory"}) {
-		t.Fatalf("post-compaction memory = %v, want [fresh-memory]", r2.Node.ContextEpoch.MemoryFragments)
+	if !slices.Equal(epochOf(t, r2).MemoryFragments, []string{"fresh-memory"}) {
+		t.Fatalf("post-compaction memory = %v, want [fresh-memory]", epochOf(t, r2).MemoryFragments)
 	}
-	nodes = commitReconcile(t, "e2", nodes, snaps, r2)
+	nodes = commitReconcile(t, nodes, snaps, r2)
 
-	afterCompact, err := CompileContext(CompileInput{Nodes: nodes, Segment: seg, Snapshots: snaps})
+	afterCompact, err := CompileContext(CompileInput{Entries: nodes, Segment: seg, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,48 +399,47 @@ func TestForkUncompactedRecoversHistoricalCAS(t *testing.T) {
 	snaps := map[string]wire.ToolSnapshot{}
 
 	// Parent opens E1 with Read + cloud_pull, calls cloud_pull, compacts, and opens E2 pruning cloud_pull.
-	nodes := []wire.Node{wUser("u1", "start")}
-	r1 := reconcile(ReconcileInput{Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap}, Run: "r1"})
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
-	nodes = append(nodes,
+	nodes := timeline(wUser("u1", "start"))
+	r1 := reconcile(ReconcileInput{Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap}})
+	nodes = commitReconcile(t, nodes, snaps, r1)
+	nodes = push(nodes,
 		wAsst("a1", "pulling", wire.ToolCall{CallID: "c1", Name: "cloud_pull", Args: "{}"}),
 		wTool("t1", "c1", "cloud_pull", "ok"),
 		wAsst("a2", "all done"),
 	)
-	parentSeg := &convdomain.SegmentView{ID: "parent:8", UpTo: "t1", Summary: "Pulled cloud file."}
-	r2 := reconcile(ReconcileInput{Nodes: nodes, Segment: parentSeg, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Run: "r1"})
-	nodes = commitReconcile(t, "e2", nodes, snaps, r2)
-	if len(r2.Node.ContextEpoch.Tools) != 1 || r2.Node.ContextEpoch.Tools[0].Name != "Read" {
-		t.Fatalf("parent E2 should have pruned cloud_pull: %+v", r2.Node.ContextEpoch.Tools)
+	parentSeg := &convdomain.SegmentView{ID: "parent:8", UpTo: refOf(t, nodes, "t1"), Summary: "Pulled cloud file."}
+	r2 := reconcile(ReconcileInput{Entries: nodes, Segment: parentSeg, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}})
+	nodes = commitReconcile(t, nodes, snaps, r2)
+	if len(epochOf(t, r2).Tools) != 1 || epochOf(t, r2).Tools[0].Name != "Read" {
+		t.Fatalf("parent E2 should have pruned cloud_pull: %+v", epochOf(t, r2).Tools)
 	}
 
 	// Child forks from parent: FoldPath drops ancestor Segment -> child has Segment == nil!
 	// Furthermore, child runs on offline desktop where cloud_pull is NOT registered (not in DesiredTools, not in FallbackSnapshots).
-	childNodes := append(slices.Clone(nodes), wUser("u2", "forked question"))
+	childNodes := push(slices.Clone(nodes), wUser("u2", "forked question"))
 	in := ReconcileInput{
-		Nodes:        childNodes,
+		Entries:      childNodes,
 		Segment:      nil,
 		Snapshots:    snaps, // loaded from CAS across all epochs/deltas on path
 		DesiredTools: []wire.ToolSnapshot{readSnap},
-		Run:          "r-child",
 	}
-	reason, need := NeedsEpoch(FoldContext(in.Nodes), in)
+	reason, need := NeedsEpoch(FoldContext(in.Entries), in)
 	if !need || reason != wire.EpochReasonForkUncompacted {
 		t.Fatalf("forked child NeedsEpoch = (%q, %v), want fork_uncompacted", reason, need)
 	}
 	r3 := reconcile(in)
-	if r3.Kind != ReconcileEpoch || r3.Reason != wire.EpochReasonForkUncompacted || r3.Node.ContextEpoch.SegmentID != "" {
+	if r3.Kind != ReconcileEpoch || r3.Reason != wire.EpochReasonForkUncompacted || epochOf(t, r3).SegmentID != "" {
 		t.Fatalf("forked child Reconcile = %+v", r3)
 	}
-	if got := r3.Node.ContextEpoch.Tools; len(got) != 2 || got[0].Name != "Read" || got[1].Name != "cloud_pull" || got[1].Hash != cloudSnap.Hash {
+	if got := epochOf(t, r3).Tools; len(got) != 2 || got[0].Name != "Read" || got[1].Name != "cloud_pull" || got[1].Hash != cloudSnap.Hash {
 		t.Fatalf("fork_uncompacted failed to recover cloud_pull from historical CAS: %+v", got)
 	}
-	if !slices.Equal(r3.Node.ContextEpoch.DisabledTools, []string{"cloud_pull"}) {
-		t.Fatalf("fork_uncompacted disabled = %v, want [cloud_pull]", r3.Node.ContextEpoch.DisabledTools)
+	if !slices.Equal(epochOf(t, r3).DisabledTools, []string{"cloud_pull"}) {
+		t.Fatalf("fork_uncompacted disabled = %v, want [cloud_pull]", epochOf(t, r3).DisabledTools)
 	}
-	childNodes = commitReconcile(t, "e3", childNodes, snaps, r3)
+	childNodes = commitReconcile(t, childNodes, snaps, r3)
 
-	compiled, err := CompileContext(CompileInput{Nodes: childNodes, Segment: nil, Snapshots: snaps})
+	compiled, err := CompileContext(CompileInput{Entries: childNodes, Segment: nil, Snapshots: snaps})
 	if err != nil {
 		t.Fatalf("CompileContext on fork_uncompacted child: %v", err)
 	}
@@ -487,26 +451,26 @@ func TestForkUncompactedRecoversHistoricalCAS(t *testing.T) {
 func TestUncompactedForkZeroDiffAndGenesisNewEpoch(t *testing.T) {
 	readSnap := snapOf("Read", "Read", `{"type":"object"}`, 1)
 	snaps := map[string]wire.ToolSnapshot{}
-	nodes := []wire.Node{wUser("u1", "hi")}
+	nodes := timeline(wUser("u1", "hi"))
 	r1 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "sys", Run: "r1",
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "sys",
 	})
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
-	nodes = append(nodes, wAsst("a1", "hello"))
-	parentPlan, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r1)
+	nodes = push(nodes, wAsst("a1", "hello"))
+	parentPlan, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Uncompacted fork: same config -> ReconcileNoop and 100% shared prefix!
-	forkNodes := append(slices.Clone(nodes), wUser("u2", "subtask"))
+	forkNodes := push(slices.Clone(nodes), wUser("u2", "subtask"))
 	rFork := reconcile(ReconcileInput{
-		Nodes: forkNodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "sys", Run: "r-sub",
+		Entries: forkNodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "sys",
 	})
 	if rFork.Kind != ReconcileNoop {
 		t.Fatalf("uncompacted fork with same config = %+v, want ReconcileNoop", rFork)
 	}
-	forkPlan, err := CompileContext(CompileInput{Nodes: forkNodes, Snapshots: snaps})
+	forkPlan, err := CompileContext(CompileInput{Entries: forkNodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,11 +479,11 @@ func TestUncompactedForkZeroDiffAndGenesisNewEpoch(t *testing.T) {
 	}
 
 	// Genesis / regenerate at first user message (no prior epoch on branch).
-	genNodes := []wire.Node{wUser("u1-edit", "new prompt")}
+	genNodes := timeline(wUser("u1-edit", "new prompt"))
 	rGen := reconcile(ReconcileInput{
-		Nodes: genNodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "new-sys", Run: "r-gen",
+		Entries: genNodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "new-sys",
 	})
-	if rGen.Kind != ReconcileEpoch || rGen.Reason != wire.EpochReasonInitial || rGen.Node.ContextEpoch.Instructions != "new-sys" {
+	if rGen.Kind != ReconcileEpoch || rGen.Reason != wire.EpochReasonInitial || epochOf(t, rGen).Instructions != "new-sys" {
 		t.Fatalf("genesis reconcile = %+v", rGen)
 	}
 }
@@ -531,28 +495,27 @@ func TestLegacyBaselinePreEpochHistory(t *testing.T) {
 
 	incompleteAsst := wAsst("a-cut", "partial", wire.ToolCall{CallID: "c-cut", Name: "abandoned_tool", Args: "{}"})
 	incompleteAsst.Incomplete = true
-	nodes := []wire.Node{
+	nodes := timeline(
 		wUser("u1", "old"),
 		wAsst("a1", "", wire.ToolCall{CallID: "c1", Name: "legacy_tool", Args: "{}"}),
 		wTool("t1", "c1", "legacy_tool", "ok"),
 		incompleteAsst,
 		wUser("u2", "continue"),
-	}
+	)
 	fallback := map[string]wire.ToolSnapshot{
 		"legacy_tool":    legacySnap,
 		"abandoned_tool": incompleteSnap,
 	}
 	in := ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    map[string]wire.ToolSnapshot{},
 		DesiredTools: []wire.ToolSnapshot{readSnap},
 		LookupFallback: func(name string) (wire.ToolSnapshot, bool) {
 			snap, ok := fallback[name]
 			return snap, ok
 		},
-		Run: "r-next",
 	}
-	reason, need := NeedsEpoch(FoldContext(in.Nodes), in)
+	reason, need := NeedsEpoch(FoldContext(in.Entries), in)
 	if !need || reason != wire.EpochReasonLegacyBaseline {
 		t.Fatalf("legacy NeedsEpoch = (%q, %v), want legacy_baseline", reason, need)
 	}
@@ -561,11 +524,11 @@ func TestLegacyBaselinePreEpochHistory(t *testing.T) {
 		t.Fatalf("legacy Reconcile = %+v", res)
 	}
 	// legacy_tool preserved from LookupFallback; incomplete abandoned_tool NOT preserved.
-	if got := res.Node.ContextEpoch.Tools; len(got) != 2 || got[0].Name != "Read" || got[1].Name != "legacy_tool" {
+	if got := epochOf(t, res).Tools; len(got) != 2 || got[0].Name != "Read" || got[1].Name != "legacy_tool" {
 		t.Fatalf("legacy baseline tools = %+v, want [Read legacy_tool]", got)
 	}
-	if !slices.Equal(res.Node.ContextEpoch.DisabledTools, []string{"legacy_tool"}) {
-		t.Fatalf("legacy disabled = %v", res.Node.ContextEpoch.DisabledTools)
+	if !slices.Equal(epochOf(t, res).DisabledTools, []string{"legacy_tool"}) {
+		t.Fatalf("legacy disabled = %v", epochOf(t, res).DisabledTools)
 	}
 }
 
@@ -574,12 +537,12 @@ func TestBreakingCompatVersionAndCustomRebakePolicy(t *testing.T) {
 	execV2 := snapOf("exec_command", "Exec v2", `{"type":"object","required":["cmd"]}`, 2)
 	readV1 := snapOf("Read", "Read v1", `{"type":"object"}`, 1)
 	snaps := map[string]wire.ToolSnapshot{}
-	nodes := []wire.Node{wUser("u1", "hi")}
+	nodes := timeline(wUser("u1", "hi"))
 
 	r1 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{execV1, readV1}, Run: "r1",
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{execV1, readV1},
 	})
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
+	nodes = commitReconcile(t, nodes, snaps, r1)
 
 	// NoRebake never forces an extra re-bake.
 	if reason, ok := NoRebake(RebakeInput{}); ok || reason != "" {
@@ -588,59 +551,58 @@ func TestBreakingCompatVersionAndCustomRebakePolicy(t *testing.T) {
 
 	// CompatVersion bump on an active tool triggers Re-bake.
 	inV2 := ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{execV2, readV1}, Run: "r2",
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{execV2, readV1},
 	}
-	if reason, need := NeedsEpoch(FoldContext(inV2.Nodes), inV2); !need || reason != wire.EpochReasonCompatVersion {
+	if reason, need := NeedsEpoch(FoldContext(inV2.Entries), inV2); !need || reason != wire.EpochReasonCompatVersion {
 		t.Fatalf("compat bump NeedsEpoch = (%q, %v), want compat_version", reason, need)
 	}
 	r2 := reconcile(inV2)
-	if r2.Kind != ReconcileEpoch || r2.Reason != wire.EpochReasonCompatVersion || r2.Node.ContextEpoch.Tools[0].Hash != execV2.Hash {
+	if r2.Kind != ReconcileEpoch || r2.Reason != wire.EpochReasonCompatVersion || epochOf(t, r2).Tools[0].Hash != execV2.Hash {
 		t.Fatalf("compat bump Reconcile = %+v", r2)
 	}
-	if !strings.Contains(nodeText(*r2.Node), "Tool schemas have been updated") {
-		t.Fatalf("compat bump prose missing update note: %q", nodeText(*r2.Node))
+	if !strings.Contains(wire.ContextText(r2.Entry), "Tool schemas have been updated") {
+		t.Fatalf("compat bump prose missing update note: %q", wire.ContextText(r2.Entry))
 	}
-	nodes = commitReconcile(t, "e2", nodes, snaps, r2)
+	nodes = commitReconcile(t, nodes, snaps, r2)
 
 	// Custom RebakePolicy triggers OpenEpoch with custom reason.
 	rPolicy := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{execV2, readV1},
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{execV2, readV1},
 		Policy: func(RebakeInput) (string, bool) { return "idle_ttl", true },
-		Run:    "r3",
 	})
 	if rPolicy.Kind != ReconcileEpoch || rPolicy.Reason != "idle_ttl" {
 		t.Fatalf("policy rebake = %+v, want idle_ttl", rPolicy)
 	}
 }
 
-func TestSetInstructionsOnlyDeltaHasNilPartsAndSkippedByCompiler(t *testing.T) {
+func TestSetInstructionsOnlyDeltaHasEmptyTextAndSkippedByCompiler(t *testing.T) {
 	readSnap := snapOf("Read", "Read", `{"type":"object"}`, 1)
 	snaps := map[string]wire.ToolSnapshot{}
-	nodes := []wire.Node{wUser("u1", "hi")}
+	nodes := timeline(wUser("u1", "hi"))
 
 	r1 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "", Run: "r1",
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "",
 	})
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
-	p1, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r1)
+	p1, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	nodes = append(nodes, wAsst("a1", "hello"), wUser("u2", "be brief"))
+	nodes = push(nodes, wAsst("a1", "hello"), wUser("u2", "be brief"))
 	r2 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "Be brief.", Run: "r2",
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap}, Instructions: "Be brief.",
 	})
-	if r2.Kind != ReconcileDelta || r2.Node.Parts != nil {
-		t.Fatalf("SetInstructions-only delta must have nil Parts: %+v", r2.Node)
+	if r2.Kind != ReconcileDelta || wire.ContextText(r2.Entry) != "" {
+		t.Fatalf("SetInstructions-only delta must have empty Text: %+v", r2.Entry)
 	}
-	if r2.Node.ContextDelta.SetInstructions == nil || *r2.Node.ContextDelta.SetInstructions != "Be brief." ||
-		r2.Node.ContextDelta.InstructionsHash != wire.InstructionsHash("Be brief.") {
-		t.Fatalf("SetInstructions delta fields wrong: %+v", r2.Node.ContextDelta)
+	if deltaOf(t, r2).SetInstructions == nil || *deltaOf(t, r2).SetInstructions != "Be brief." ||
+		deltaOf(t, r2).InstructionsHash != wire.InstructionsHash("Be brief.") {
+		t.Fatalf("SetInstructions delta fields wrong: %+v", deltaOf(t, r2))
 	}
-	nodes = commitReconcile(t, "d1", nodes, snaps, r2)
+	nodes = commitReconcile(t, nodes, snaps, r2)
 
-	p2, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	p2, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,7 +612,7 @@ func TestSetInstructionsOnlyDeltaHasNilPartsAndSkippedByCompiler(t *testing.T) {
 	// Body must contain ONLY u1, a1, u2 (skipping both empty e1 and SetInstructions-only d1).
 	var ids []kernel.NodeID
 	for _, s := range p2.Body {
-		ids = append(ids, nodes[s.Index].ID)
+		ids = append(ids, idOf(nodes[s.Index]))
 	}
 	if !slices.Equal(ids, []kernel.NodeID{"u1", "a1", "u2"}) {
 		t.Fatalf("compiled body IDs = %v, want [u1 a1 u2]", ids)
@@ -666,43 +628,41 @@ func TestSkillsAndSavedAgentsLiveDelta(t *testing.T) {
 	agentSnap := snapOf("Agent", "Delegate", `{"type":"object"}`, 1)
 	activeTools := []wire.ToolSnapshot{readSnap, skillSnap, agentSnap}
 	snaps := map[string]wire.ToolSnapshot{}
-	nodes := []wire.Node{wUser("u1", "hi")}
+	nodes := timeline(wUser("u1", "hi"))
 
 	r1 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: activeTools,
+		Entries: nodes, Snapshots: snaps, DesiredTools: activeTools,
 		Env: wire.EnvState{
 			Skills:      []wire.SkillSummary{{Name: "go", Description: "v1"}},
 			SavedAgents: []wire.PresetSummary{{ID: "p1", Name: "Reviewer", Description: "v1"}},
 		},
-		Run: "r1",
 	})
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
-	p1, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r1)
+	p1, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Update skill desc, add new skill, update agent, add new agent.
 	r2 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: activeTools,
+		Entries: nodes, Snapshots: snaps, DesiredTools: activeTools,
 		Env: wire.EnvState{
 			Skills:      []wire.SkillSummary{{Name: "go", Description: "v2"}, {Name: "sql", Description: "pg"}},
 			SavedAgents: []wire.PresetSummary{{ID: "p1", Name: "Reviewer", Description: "v2"}, {ID: "p2", Name: "Docs", Description: "docs"}},
 		},
-		Run: "r1",
 	})
 	if r2.Kind != ReconcileDelta {
 		t.Fatalf("expected delta, got %+v", r2)
 	}
-	d := r2.Node.ContextDelta
+	d := deltaOf(t, r2)
 	if len(d.SkillsAdded) != 1 || d.SkillsAdded[0].Name != "sql" ||
 		len(d.SkillsUpdated) != 1 || d.SkillsUpdated[0].Description != "v2" ||
 		len(d.AgentsAdded) != 1 || d.AgentsAdded[0].ID != "p2" ||
 		len(d.AgentsUpdated) != 1 || d.AgentsUpdated[0].Description != "v2" {
 		t.Fatalf("unexpected delta: %+v", d)
 	}
-	nodes = commitReconcile(t, "d1", nodes, snaps, r2)
-	p2, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r2)
+	p2, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -712,18 +672,17 @@ func TestSkillsAndSavedAgentsLiveDelta(t *testing.T) {
 
 	// Remove skill and agent while tools remain active, then verify folded state matches.
 	r3 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: activeTools,
+		Entries: nodes, Snapshots: snaps, DesiredTools: activeTools,
 		Env: wire.EnvState{
 			Skills:      []wire.SkillSummary{{Name: "sql", Description: "pg"}},
 			SavedAgents: []wire.PresetSummary{{ID: "p2", Name: "Docs", Description: "docs"}},
 		},
-		Run: "r1",
 	})
-	if r3.Kind != ReconcileDelta || !slices.Equal(r3.Node.ContextDelta.SkillsRemoved, []string{"go"}) ||
-		!slices.Equal(r3.Node.ContextDelta.AgentsRemoved, []string{"p1"}) {
+	if r3.Kind != ReconcileDelta || !slices.Equal(deltaOf(t, r3).SkillsRemoved, []string{"go"}) ||
+		!slices.Equal(deltaOf(t, r3).AgentsRemoved, []string{"p1"}) {
 		t.Fatalf("removal delta = %+v", r3)
 	}
-	nodes = commitReconcile(t, "d2", nodes, snaps, r3)
+	nodes = commitReconcile(t, nodes, snaps, r3)
 	folded := FoldContext(nodes)
 	if len(folded.Skills) != 1 || folded.Skills[0].Name != "sql" || len(folded.SavedAgents) != 1 || folded.SavedAgents[0].ID != "p2" {
 		t.Fatalf("folded after remove = %+v / %+v", folded.Skills, folded.SavedAgents)
@@ -733,45 +692,42 @@ func TestSkillsAndSavedAgentsLiveDelta(t *testing.T) {
 	// Skills/SavedAgents; must emit ONLY DisableTools and NO false SkillsRemoved
 	// or AgentsRemoved deltas.
 	rChat := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap},
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap},
 		Env: wire.EnvState{},
-		Run: "r2",
 	})
-	if rChat.Kind != ReconcileDelta || len(rChat.Node.ContextDelta.SkillsRemoved) != 0 || len(rChat.Node.ContextDelta.AgentsRemoved) != 0 {
-		t.Fatalf("Agent->Chat emitted false catalog removals: %+v", rChat.Node.ContextDelta)
+	if rChat.Kind != ReconcileDelta || len(deltaOf(t, rChat).SkillsRemoved) != 0 || len(deltaOf(t, rChat).AgentsRemoved) != 0 {
+		t.Fatalf("Agent->Chat emitted false catalog removals: %+v", deltaOf(t, rChat))
 	}
-	if !slices.Equal(rChat.Node.ContextDelta.DisableTools, []string{"activate_skill", "Agent"}) {
-		t.Fatalf("Agent->Chat DisableTools = %v, want [activate_skill Agent]", rChat.Node.ContextDelta.DisableTools)
+	if !slices.Equal(deltaOf(t, rChat).DisableTools, []string{"activate_skill", "Agent"}) {
+		t.Fatalf("Agent->Chat DisableTools = %v, want [activate_skill Agent]", deltaOf(t, rChat).DisableTools)
 	}
-	nodes = commitReconcile(t, "d3", nodes, snaps, rChat)
+	nodes = commitReconcile(t, nodes, snaps, rChat)
 
 	// Switching back Chat -> Agent with unchanged catalogs emits ONLY EnableTools
 	// (no bogus re-add); changes made while disabled diff cleanly on re-enable.
 	rBack := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: activeTools,
+		Entries: nodes, Snapshots: snaps, DesiredTools: activeTools,
 		Env: wire.EnvState{
 			Skills:      []wire.SkillSummary{{Name: "sql", Description: "pg"}},
 			SavedAgents: []wire.PresetSummary{{ID: "p2", Name: "Docs", Description: "docs"}},
 		},
-		Run: "r3",
 	})
-	if rBack.Kind != ReconcileDelta || len(rBack.Node.ContextDelta.SkillsAdded) != 0 || len(rBack.Node.ContextDelta.AgentsAdded) != 0 ||
-		!slices.Equal(rBack.Node.ContextDelta.EnableTools, []string{"activate_skill", "Agent"}) {
-		t.Fatalf("Chat->Agent delta = %+v, want EnableTools only", rBack.Node.ContextDelta)
+	if rBack.Kind != ReconcileDelta || len(deltaOf(t, rBack).SkillsAdded) != 0 || len(deltaOf(t, rBack).AgentsAdded) != 0 ||
+		!slices.Equal(deltaOf(t, rBack).EnableTools, []string{"activate_skill", "Agent"}) {
+		t.Fatalf("Chat->Agent delta = %+v, want EnableTools only", deltaOf(t, rBack))
 	}
 	rBackChanged := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: activeTools,
+		Entries: nodes, Snapshots: snaps, DesiredTools: activeTools,
 		Env: wire.EnvState{
 			Skills:      []wire.SkillSummary{{Name: "rust", Description: "cargo"}},
 			SavedAgents: []wire.PresetSummary{{ID: "p3", Name: "Sec", Description: "audit"}},
 		},
-		Run: "r3",
 	})
-	if rBackChanged.Kind != ReconcileDelta || !slices.Equal(rBackChanged.Node.ContextDelta.SkillsRemoved, []string{"sql"}) ||
-		len(rBackChanged.Node.ContextDelta.SkillsAdded) != 1 || rBackChanged.Node.ContextDelta.SkillsAdded[0].Name != "rust" ||
-		!slices.Equal(rBackChanged.Node.ContextDelta.AgentsRemoved, []string{"p2"}) ||
-		len(rBackChanged.Node.ContextDelta.AgentsAdded) != 1 || rBackChanged.Node.ContextDelta.AgentsAdded[0].ID != "p3" {
-		t.Fatalf("Chat->Agent with catalog changes = %+v", rBackChanged.Node.ContextDelta)
+	if rBackChanged.Kind != ReconcileDelta || !slices.Equal(deltaOf(t, rBackChanged).SkillsRemoved, []string{"sql"}) ||
+		len(deltaOf(t, rBackChanged).SkillsAdded) != 1 || deltaOf(t, rBackChanged).SkillsAdded[0].Name != "rust" ||
+		!slices.Equal(deltaOf(t, rBackChanged).AgentsRemoved, []string{"p2"}) ||
+		len(deltaOf(t, rBackChanged).AgentsAdded) != 1 || deltaOf(t, rBackChanged).AgentsAdded[0].ID != "p3" {
+		t.Fatalf("Chat->Agent with catalog changes = %+v", deltaOf(t, rBackChanged))
 	}
 }
 
@@ -781,73 +737,68 @@ func TestCloudSpaceCrossDeploymentTransitions(t *testing.T) {
 	snaps := map[string]wire.ToolSnapshot{}
 
 	// 1. Start on Cloud A -> offline Desktop -> Cloud B (must detect switch!).
-	nodes := []wire.Node{wUser("u1", "hi")}
+	nodes := timeline(wUser("u1", "hi"))
 	rA := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap},
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap},
 		Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
-		Run: "r1",
 	})
-	if strings.Contains(nodeText(*rA.Node), "switched") || !strings.Contains(nodeText(*rA.Node), "files://") {
-		t.Fatalf("initial Cloud A prose unexpected: %q", nodeText(*rA.Node))
+	if strings.Contains(wire.ContextText(rA.Entry), "switched") || !strings.Contains(wire.ContextText(rA.Entry), "files://") {
+		t.Fatalf("initial Cloud A prose unexpected: %q", wire.ContextText(rA.Entry))
 	}
-	nodes = commitReconcile(t, "e1", nodes, snaps, rA)
+	nodes = commitReconcile(t, nodes, snaps, rA)
 
 	// Move to offline Desktop: LastSpaceID must stay "space-A".
 	rDesk := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap},
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap},
 		Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: false}},
-		Run: "r2",
 	})
-	if rDesk.Kind != ReconcileDelta || rDesk.Node.ContextDelta.CloudSpace == nil ||
-		rDesk.Node.ContextDelta.CloudSpace.Available || rDesk.Node.ContextDelta.CloudSpace.SpaceID != "" ||
-		rDesk.Node.ContextDelta.CloudSpace.LastSpaceID != "space-A" {
+	if rDesk.Kind != ReconcileDelta || deltaOf(t, rDesk).CloudSpace == nil ||
+		deltaOf(t, rDesk).CloudSpace.Available || deltaOf(t, rDesk).CloudSpace.SpaceID != "" ||
+		deltaOf(t, rDesk).CloudSpace.LastSpaceID != "space-A" {
 		t.Fatalf("A->Desktop delta wrong: %+v", rDesk)
 	}
-	nodes = commitReconcile(t, "d-desk", nodes, snaps, rDesk)
+	nodes = commitReconcile(t, nodes, snaps, rDesk)
+	dDesk := lastRef(nodes)
 
 	// Branch 1: Desktop -> Cloud B (switched!).
 	nodesB := slices.Clone(nodes)
 	rB := reconcile(ReconcileInput{
-		Nodes: nodesB, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap},
+		Entries: nodesB, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap},
 		Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-B"}},
-		Run: "r3",
 	})
-	if rB.Kind != ReconcileDelta || rB.Node.ContextDelta.CloudSpace.LastSpaceID != "space-B" ||
-		!strings.Contains(nodeText(*rB.Node), "switched") {
-		t.Fatalf("A->Desktop->B must warn of switch: delta=%+v prose=%q", rB.Node.ContextDelta, nodeText(*rB.Node))
+	if rB.Kind != ReconcileDelta || deltaOf(t, rB).CloudSpace.LastSpaceID != "space-B" ||
+		!strings.Contains(wire.ContextText(rB.Entry), "switched") {
+		t.Fatalf("A->Desktop->B must warn of switch: delta=%+v prose=%q", deltaOf(t, rB), wire.ContextText(rB.Entry))
 	}
 
 	// Branch 2: Desktop -> Cloud A (same space restored, NO false switch warning!).
 	nodesBackA := slices.Clone(nodes)
 	rBackA := reconcile(ReconcileInput{
-		Nodes: nodesBackA, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap},
+		Entries: nodesBackA, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap},
 		Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
-		Run: "r3",
 	})
-	if rBackA.Kind != ReconcileDelta || strings.Contains(nodeText(*rBackA.Node), "switched") ||
-		!strings.Contains(nodeText(*rBackA.Node), "available again") {
-		t.Fatalf("A->Desktop->A must not warn of switch: prose=%q", nodeText(*rBackA.Node))
+	if rBackA.Kind != ReconcileDelta || strings.Contains(wire.ContextText(rBackA.Entry), "switched") ||
+		!strings.Contains(wire.ContextText(rBackA.Entry), "available again") {
+		t.Fatalf("A->Desktop->A must not warn of switch: prose=%q", wire.ContextText(rBackA.Entry))
 	}
 
 	// Branch 3: Desktop compacts (opens E2 while offline) -> then moves to Cloud B (LastSpaceID survives compaction!).
-	nodesComp := append(slices.Clone(nodes), wAsst("a1", "offline reply"), wUser("u2", "next"))
-	seg := &convdomain.SegmentView{ID: "desk:5", UpTo: "d-desk", Summary: "summary"}
+	nodesComp := push(slices.Clone(nodes), wAsst("a1", "offline reply"), wUser("u2", "next"))
+	seg := &convdomain.SegmentView{ID: "desk:5", UpTo: dDesk, Summary: "summary"}
 	rDeskEpoch := reconcile(ReconcileInput{
-		Nodes: nodesComp, Segment: seg, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap},
+		Entries: nodesComp, Segment: seg, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap},
 		Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: false}},
-		Run: "r3",
 	})
-	if rDeskEpoch.Kind != ReconcileEpoch || rDeskEpoch.Node.ContextEpoch.Env.CloudSpace.LastSpaceID != "space-A" {
-		t.Fatalf("offline compaction epoch dropped LastSpaceID: %+v", rDeskEpoch.Node.ContextEpoch.Env.CloudSpace)
+	if rDeskEpoch.Kind != ReconcileEpoch || epochOf(t, rDeskEpoch).Env.CloudSpace.LastSpaceID != "space-A" {
+		t.Fatalf("offline compaction epoch dropped LastSpaceID: %+v", epochOf(t, rDeskEpoch).Env.CloudSpace)
 	}
-	nodesComp = commitReconcile(t, "e2", nodesComp, snaps, rDeskEpoch)
+	nodesComp = commitReconcile(t, nodesComp, snaps, rDeskEpoch)
 	rCompToB := reconcile(ReconcileInput{
-		Nodes: nodesComp, Segment: seg, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap},
+		Entries: nodesComp, Segment: seg, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap},
 		Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-B"}},
-		Run: "r4",
 	})
-	if rCompToB.Kind != ReconcileDelta || !strings.Contains(nodeText(*rCompToB.Node), "switched") {
-		t.Fatalf("A->Desktop(compacted)->B lost switch detection: %q", nodeText(*rCompToB.Node))
+	if rCompToB.Kind != ReconcileDelta || !strings.Contains(wire.ContextText(rCompToB.Entry), "switched") {
+		t.Fatalf("A->Desktop(compacted)->B lost switch detection: %q", wire.ContextText(rCompToB.Entry))
 	}
 }
 
@@ -865,23 +816,25 @@ func TestLayer1PrefixGuardDetectsUnexpectedDriftsAndInPlaceInjections(t *testing
 	}
 
 	snaps := map[string]wire.ToolSnapshot{}
-	nodes := []wire.Node{wUser("u1", "hello")}
+	nodes := timeline(wUser("u1", "hello"))
 	r1 := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap1},
-		Instructions: "sys", MemoryFragments: []string{"m1"}, Run: "r1",
+		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap1},
+		Instructions: "sys", MemoryFragments: []string{"m1"},
 	})
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
-	p1, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r1)
+	p1, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Transient metadata changes (Timing, Display, Usage, ClientID, FinishReason) must not drift hash.
 	noisyNodes := slices.Clone(nodes)
-	noisyNodes[0].ClientID = "c-999"
-	noisyNodes[0].Display = json.RawMessage(`{"ui":true}`)
-	noisyNodes[0].Timing = wire.ContentTiming{Body: wire.ContentSpan{Start: 100, End: 200}}
-	pNoisy, err := CompileContext(CompileInput{Nodes: noisyNodes, Snapshots: snaps})
+	noisy := nodeAt(t, noisyNodes, 0)
+	noisy.ClientID = "c-999"
+	noisy.Display = json.RawMessage(`{"ui":true}`)
+	noisy.Timing = wire.ContentTiming{Body: wire.ContentSpan{Start: 100, End: 200}}
+	noisyNodes[0].Entry = noisy
+	pNoisy, err := CompileContext(CompileInput{Entries: noisyNodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,12 +843,12 @@ func TestLayer1PrefixGuardDetectsUnexpectedDriftsAndInPlaceInjections(t *testing
 	}
 
 	// Appending in-place TodoReminder / FileNotice across runs keeps prefix 100% stable.
-	nodes = append(nodes,
+	nodes = push(nodes,
 		wAsst("a1", "working"),
 		wire.Node{ID: "todo1", Role: wire.RoleInjection, Origin: wire.Origin{Run: "r2"}, Parts: wire.Parts{wire.Text{Text: "Todo reminder"}}},
 		wUser("u2", "next"),
 	)
-	p2, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	p2, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -978,8 +931,8 @@ func TestLayer1PrefixGuardDetectsUnexpectedDriftsAndInPlaceInjections(t *testing
 
 	// 6. Editing an earlier message inside same Epoch.
 	editedNodes := slices.Clone(nodes)
-	editedNodes[0] = wUser("u1", "tampered")
-	pEdited, err := CompileContext(CompileInput{Nodes: editedNodes, Snapshots: snaps})
+	editedNodes[0].Entry = wUser("u1", "tampered")
+	pEdited, err := CompileContext(CompileInput{Entries: editedNodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -988,51 +941,51 @@ func TestLayer1PrefixGuardDetectsUnexpectedDriftsAndInPlaceInjections(t *testing
 	}
 
 	// 7. Missing CAS snapshot must fail loudly with ErrMissingToolSnapshot.
-	if _, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: map[string]wire.ToolSnapshot{}}); !errors.Is(err, ErrMissingToolSnapshot) {
+	if _, err := CompileContext(CompileInput{Entries: nodes, Snapshots: map[string]wire.ToolSnapshot{}}); !errors.Is(err, ErrMissingToolSnapshot) {
 		t.Fatalf("missing snapshot err = %v, want ErrMissingToolSnapshot", err)
 	}
 }
 
-func TestPlanNodeOf(t *testing.T) {
+func TestPlanItemOf(t *testing.T) {
 	// Empty RoleInjection sets EmptyInjection=true; non-empty sets false.
-	emptyInj := PlanNodeOf(wire.Node{ID: "i0", Role: wire.RoleInjection, ContextDelta: &wire.ContextDelta{}})
+	emptyInj := PlanItemOf(wire.PathEntry{Entry: wire.Node{ID: "i0", Role: wire.RoleInjection, ContextDelta: &wire.ContextDelta{}}})
 	if !emptyInj.EmptyInjection || emptyInj.HasText {
-		t.Fatalf("empty injection PlanNodeOf = %+v", emptyInj)
+		t.Fatalf("empty injection PlanItemOf = %+v", emptyInj)
 	}
-	nonEmptyInj := PlanNodeOf(wire.Node{ID: "i1", Role: wire.RoleInjection, Parts: wire.Parts{wire.Text{Text: "note"}}})
+	nonEmptyInj := PlanItemOf(wire.PathEntry{Entry: wire.Node{ID: "i1", Role: wire.RoleInjection, Parts: wire.Parts{wire.Text{Text: "note"}}}})
 	if nonEmptyInj.EmptyInjection || !nonEmptyInj.HasText {
-		t.Fatalf("non-empty injection PlanNodeOf = %+v", nonEmptyInj)
+		t.Fatalf("non-empty injection PlanItemOf = %+v", nonEmptyInj)
 	}
 
 	// Assistant with unsigned reasoning + text + tool calls has HasText=true and Calls extracted.
-	asstSimple := PlanNodeOf(wire.Node{
+	asstSimple := PlanItemOf(wire.PathEntry{Entry: wire.Node{
 		ID: "a1", Role: wire.RoleAssistant,
 		Parts: wire.Parts{
 			wire.Reasoning{Text: "think"},
 			wire.Text{Text: "answer"},
 			wire.ToolCall{CallID: "c1", Name: "Read", Args: "{}"},
 		},
-	})
+	}})
 	if !asstSimple.HasText || !slices.Equal(asstSimple.Calls, []string{"c1"}) {
-		t.Fatalf("simple assistant PlanNodeOf = %+v", asstSimple)
+		t.Fatalf("simple assistant PlanItemOf = %+v", asstSimple)
 	}
 
 	// Assistant with signed reasoning (multi-content in msg.FromWire) has HasText=false.
-	asstSigned := PlanNodeOf(wire.Node{
+	asstSigned := PlanItemOf(wire.PathEntry{Entry: wire.Node{
 		ID: "a2", Role: wire.RoleAssistant,
 		Parts: wire.Parts{
 			wire.Reasoning{Text: "think", Signature: "sig"},
 			wire.Text{Text: "answer"},
 		},
-	})
+	}})
 	if asstSigned.HasText {
 		t.Fatalf("signed reasoning assistant should not report flat HasText: %+v", asstSigned)
 	}
 
 	// Tool result extracts Answers and HasText.
-	toolNode := PlanNodeOf(wTool("t1", "c1", "Read", "file body"))
+	toolNode := PlanItemOf(wire.PathEntry{Entry: wTool("t1", "c1", "Read", "file body")})
 	if toolNode.Answers != "c1" || !toolNode.HasText {
-		t.Fatalf("tool PlanNodeOf = %+v", toolNode)
+		t.Fatalf("tool PlanItemOf = %+v", toolNode)
 	}
 }
 
@@ -1043,10 +996,10 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 	snaps := map[string]wire.ToolSnapshot{}
 
 	// 1. Pure chat turn on Server A: neither CloudSpace nor WebMonth is tracked
-	// when no active tool uses them; Parts == nil so zero extra user messages are emitted.
-	nodes := []wire.Node{wUser("u1", "hello")}
+	// when no active tool uses them; Text is empty so zero extra user messages are emitted.
+	nodes := timeline(wUser("u1", "hello"))
 	r1 := reconcile(ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: nil,
 		Instructions: "Chat cleanly.",
@@ -1054,48 +1007,45 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 			CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"},
 			WebMonth:   "November 2026",
 		},
-		Run: "r1",
 	})
-	if r1.Kind != ReconcileEpoch || len(r1.Node.Parts) != 0 {
-		t.Fatalf("pure chat epoch Parts = %+v, want nil", r1.Node.Parts)
+	if r1.Kind != ReconcileEpoch || wire.ContextText(r1.Entry) != "" {
+		t.Fatalf("pure chat epoch Text = %q, want empty", wire.ContextText(r1.Entry))
 	}
-	if r1.Node.ContextEpoch.Env.CloudSpace != (wire.CloudSpaceState{}) {
-		t.Fatalf("pure chat epoch CloudSpace = %+v, want zero", r1.Node.ContextEpoch.Env.CloudSpace)
+	if epochOf(t, r1).Env.CloudSpace != (wire.CloudSpaceState{}) {
+		t.Fatalf("pure chat epoch CloudSpace = %+v, want zero", epochOf(t, r1).Env.CloudSpace)
 	}
-	if r1.Node.ContextEpoch.Env.WebMonth != "" {
-		t.Fatalf("pure chat epoch WebMonth = %q, want empty", r1.Node.ContextEpoch.Env.WebMonth)
+	if epochOf(t, r1).Env.WebMonth != "" {
+		t.Fatalf("pure chat epoch WebMonth = %q, want empty", epochOf(t, r1).Env.WebMonth)
 	}
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
-	p1, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r1)
+	p1, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p1.Body) != 1 || nodes[p1.Body[0].Index].ID != "u1" {
+	if len(p1.Body) != 1 || idOf(nodes[p1.Body[0].Index]) != "u1" {
 		t.Fatalf("pure chat compiled body = %+v, want only [u1]", p1.Body)
 	}
 
 	// 1b. Pure chat moving across Desktop (offline) and Server B produces NO
 	// empty CloudSpace deltas and never contaminates LastSpaceID.
 	if rOff := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, Instructions: "Chat cleanly.",
+		Entries: nodes, Snapshots: snaps, Instructions: "Chat cleanly.",
 		Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: false}, WebMonth: "November 2026"},
-		Run: "r1b",
 	}); rOff.Kind != ReconcileNoop {
 		t.Fatalf("pure chat across offline desktop = %+v, want Noop", rOff)
 	}
 	if rSrvB := reconcile(ReconcileInput{
-		Nodes: nodes, Snapshots: snaps, Instructions: "Chat cleanly.",
+		Entries: nodes, Snapshots: snaps, Instructions: "Chat cleanly.",
 		Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-B"}, WebMonth: "November 2026"},
-		Run: "r1c",
 	}); rSrvB.Kind != ReconcileNoop {
 		t.Fatalf("pure chat across server B = %+v, want Noop", rSrvB)
 	}
 
 	// 2. Switching to Agent on Server B (adding Read + WebSearch mid-Epoch)
 	// reports cloud space "now available" (NOT a false switch from space-A) and WebMonth.
-	nodes = append(nodes, wAsst("a1", "hi"), wUser("u2", "search and read"))
+	nodes = push(nodes, wAsst("a1", "hi"), wUser("u2", "search and read"))
 	r2 := reconcile(ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: []wire.ToolSnapshot{readSnap, webSnap},
 		Instructions: "Chat cleanly.",
@@ -1103,23 +1053,22 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 			CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-B"},
 			WebMonth:   "November 2026",
 		},
-		Run: "r2",
 	})
-	if r2.Kind != ReconcileDelta || r2.Node.ContextDelta.WebMonth != "November 2026" {
-		t.Fatalf("mid-epoch add Read+WebSearch = %+v, want WebMonth delta", r2.Node)
+	if r2.Kind != ReconcileDelta || deltaOf(t, r2).WebMonth != "November 2026" {
+		t.Fatalf("mid-epoch add Read+WebSearch = %+v, want WebMonth delta", r2.Entry)
 	}
-	prose2 := nodeText(*r2.Node)
+	prose2 := wire.ContextText(r2.Entry)
 	if !strings.Contains(prose2, "now available") || !strings.Contains(prose2, "files://") || !strings.Contains(prose2, "November 2026") {
 		t.Fatalf("mid-epoch add Read+WebSearch prose = %q, want now available, files://, and November 2026", prose2)
 	}
 	if strings.Contains(prose2, "switched to a different cloud space") {
 		t.Fatalf("pure chat -> first Agent on server B must not falsely report switch: %q", prose2)
 	}
-	nodes = commitReconcile(t, "d1", nodes, snaps, r2)
+	nodes = commitReconcile(t, nodes, snaps, r2)
 
 	// 3. Subsequent turn in December 2026 keeps folded WebMonth (NOOP).
 	r3 := reconcile(ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: []wire.ToolSnapshot{readSnap, webSnap},
 		Instructions: "Chat cleanly.",
@@ -1127,7 +1076,6 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 			CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-B"},
 			WebMonth:   "December 2026",
 		},
-		Run: "r3",
 	})
 	if r3.Kind != ReconcileNoop {
 		t.Fatalf("steady WebSearch turn across month change = %+v, want Noop", r3)
@@ -1136,7 +1084,7 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 	// 4. Disable Read then re-enable Read on the SAME cloud space does NOT
 	// repeatedly inject the files:// guidance.
 	r4 := reconcile(ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: []wire.ToolSnapshot{webSnap},
 		Instructions: "Chat cleanly.",
@@ -1144,11 +1092,10 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 			CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-B"},
 			WebMonth:   "December 2026",
 		},
-		Run: "r4",
 	})
-	nodes = commitReconcile(t, "d2", nodes, snaps, r4)
+	nodes = commitReconcile(t, nodes, snaps, r4)
 	r5 := reconcile(ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: []wire.ToolSnapshot{readSnap, webSnap},
 		Instructions: "Chat cleanly.",
@@ -1156,80 +1103,76 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 			CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-B"},
 			WebMonth:   "December 2026",
 		},
-		Run: "r5",
 	})
-	if r5.Kind != ReconcileDelta || strings.Contains(nodeText(*r5.Node), "files://") {
-		t.Fatalf("re-enabling Read on same cloud space must not repeat files:// guidance: %q", nodeText(*r5.Node))
+	if r5.Kind != ReconcileDelta || strings.Contains(wire.ContextText(r5.Entry), "files://") {
+		t.Fatalf("re-enabling Read on same cloud space must not repeat files:// guidance: %q", wire.ContextText(r5.Entry))
 	}
 
 	// 5. Dedicated cloud tool delete_object tracks CloudSpace and emits switch
 	// notice on space change; adding Read onto a delete_object-only Epoch emits
 	// files:// guidance once.
-	delNodes := []wire.Node{wUser("u0", "manage cloud")}
+	delNodes := timeline(wUser("u0", "manage cloud"))
 	delSnaps := map[string]wire.ToolSnapshot{}
 	rd1 := reconcile(ReconcileInput{
-		Nodes:        delNodes,
+		Entries:      delNodes,
 		Snapshots:    delSnaps,
 		DesiredTools: []wire.ToolSnapshot{delSnap},
 		Instructions: "sys",
 		Env:          wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
-		Run:          "rd1",
 	})
-	if rd1.Node.ContextEpoch.Env.CloudSpace.SpaceID != "space-A" {
-		t.Fatalf("delete_object should track CloudSpace, got %+v", rd1.Node.ContextEpoch.Env.CloudSpace)
+	if epochOf(t, rd1).Env.CloudSpace.SpaceID != "space-A" {
+		t.Fatalf("delete_object should track CloudSpace, got %+v", epochOf(t, rd1).Env.CloudSpace)
 	}
-	delNodes = commitReconcile(t, "ed1", delNodes, delSnaps, rd1)
+	delNodes = commitReconcile(t, delNodes, delSnaps, rd1)
 	rd2 := reconcile(ReconcileInput{
-		Nodes:        delNodes,
+		Entries:      delNodes,
 		Snapshots:    delSnaps,
 		DesiredTools: []wire.ToolSnapshot{delSnap, readSnap},
 		Instructions: "sys",
 		Env:          wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
-		Run:          "rd2",
 	})
-	if rd2.Kind != ReconcileDelta || !strings.Contains(nodeText(*rd2.Node), "files://") {
-		t.Fatalf("first AddTools(Read) onto cloud-tool Epoch should emit files:// guidance, got %q", nodeText(*rd2.Node))
+	if rd2.Kind != ReconcileDelta || !strings.Contains(wire.ContextText(rd2.Entry), "files://") {
+		t.Fatalf("first AddTools(Read) onto cloud-tool Epoch should emit files:// guidance, got %q", wire.ContextText(rd2.Entry))
 	}
-	delNodes = commitReconcile(t, "dd1", delNodes, delSnaps, rd2)
+	delNodes = commitReconcile(t, delNodes, delSnaps, rd2)
 	rd3 := reconcile(ReconcileInput{
-		Nodes:        delNodes,
+		Entries:      delNodes,
 		Snapshots:    delSnaps,
 		DesiredTools: []wire.ToolSnapshot{delSnap},
 		Instructions: "sys",
 		Env:          wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-C"}},
-		Run:          "rd3",
 	})
-	if rd3.Kind != ReconcileDelta || !strings.Contains(nodeText(*rd3.Node), "switched to a different cloud space") {
-		t.Fatalf("delete_object cloud space switch notice missing: %q", nodeText(*rd3.Node))
+	if rd3.Kind != ReconcileDelta || !strings.Contains(wire.ContextText(rd3.Entry), "switched to a different cloud space") {
+		t.Fatalf("delete_object cloud space switch notice missing: %q", wire.ContextText(rd3.Entry))
 	}
 
 	// 6. Offline Desktop (Read active, CloudSpace unavailable) -> Cloud A with
 	// delete_object only (Read disabled, CloudSpace becomes available without
 	// files:// hint) -> Cloud A re-enabling Read via EnableTools must emit the
 	// files:// guidance once!
-	offNodes := []wire.Node{wUser("u-off", "local")}
+	offNodes := timeline(wUser("u-off", "local"))
 	offSnaps := map[string]wire.ToolSnapshot{}
 	ro1 := reconcile(ReconcileInput{
-		Nodes: offNodes, Snapshots: offSnaps, DesiredTools: []wire.ToolSnapshot{readSnap},
-		Instructions: "sys", Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: false}}, Run: "ro1",
+		Entries: offNodes, Snapshots: offSnaps, DesiredTools: []wire.ToolSnapshot{readSnap},
+		Instructions: "sys", Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: false}},
 	})
-	offNodes = commitReconcile(t, "eo1", offNodes, offSnaps, ro1)
+	offNodes = commitReconcile(t, offNodes, offSnaps, ro1)
 	ro2 := reconcile(ReconcileInput{
-		Nodes: offNodes, Snapshots: offSnaps, DesiredTools: []wire.ToolSnapshot{delSnap},
-		Instructions: "sys", Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}}, Run: "ro2",
+		Entries: offNodes, Snapshots: offSnaps, DesiredTools: []wire.ToolSnapshot{delSnap},
+		Instructions: "sys", Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
 	})
-	if strings.Contains(nodeText(*ro2.Node), "files://") {
-		t.Fatalf("cloud-only turn with Read disabled must not emit Read files:// guidance: %q", nodeText(*ro2.Node))
+	if strings.Contains(wire.ContextText(ro2.Entry), "files://") {
+		t.Fatalf("cloud-only turn with Read disabled must not emit Read files:// guidance: %q", wire.ContextText(ro2.Entry))
 	}
-	offNodes = commitReconcile(t, "do1", offNodes, offSnaps, ro2)
+	offNodes = commitReconcile(t, offNodes, offSnaps, ro2)
 	ro3 := reconcile(ReconcileInput{
-		Nodes: offNodes, Snapshots: offSnaps, DesiredTools: []wire.ToolSnapshot{readSnap, delSnap},
-		Instructions: "sys", Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}}, Run: "ro3",
+		Entries: offNodes, Snapshots: offSnaps, DesiredTools: []wire.ToolSnapshot{readSnap, delSnap},
+		Instructions: "sys", Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
 	})
-	if ro3.Kind != ReconcileDelta || !slices.Equal(ro3.Node.ContextDelta.EnableTools, []string{"Read"}) ||
-		!strings.Contains(nodeText(*ro3.Node), "files://") {
+	if ro3.Kind != ReconcileDelta || !slices.Equal(deltaOf(t, ro3).EnableTools, []string{"Read"}) ||
+		!strings.Contains(wire.ContextText(ro3.Entry), "files://") {
 		t.Fatalf("re-enabling Read on newly-available cloud space must emit files:// guidance: delta=%+v prose=%q",
-			ro3.Node.ContextDelta, nodeText(*ro3.Node))
+			deltaOf(t, ro3), wire.ContextText(ro3.Entry))
 	}
 }
 
@@ -1238,27 +1181,26 @@ func TestCompileContextWithCutReusesActiveHeader(t *testing.T) {
 	writeSnap := snapOf("Write", "Write", `{"type":"object"}`, 1)
 	snaps := map[string]wire.ToolSnapshot{}
 	// Case 1: Legacy pre-Epoch history where baseline Epoch sits at the tail after cut.
-	nodes := []wire.Node{wUser("u1", "q1"), wAsst("a1", "ans1"), wUser("u2", "q2")}
+	nodes := timeline(wUser("u1", "q1"), wAsst("a1", "ans1"), wUser("u2", "q2"))
 	r1 := reconcile(ReconcileInput{
-		Nodes:           nodes,
+		Entries:         nodes,
 		Snapshots:       snaps,
 		DesiredTools:    []wire.ToolSnapshot{readSnap},
 		Instructions:    "Legacy sys",
 		MemoryFragments: []string{"mem1"},
-		Run:             "r1",
 	})
-	nodes = commitReconcile(t, "e_legacy", nodes, snaps, r1)
+	nodes = commitReconcile(t, nodes, snaps, r1)
 
-	full, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	full, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sumPlan, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps, Cut: 2})
+	sumPlan, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps, Cut: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sumPlan.EpochID != full.EpochID || sumPlan.Instructions != "Legacy sys" || sumPlan.HeaderHash != full.HeaderHash {
-		t.Fatalf("Cut summary plan header mismatch: got (%s, %q, %x), want (%s, Legacy sys, %x)",
+		t.Fatalf("Cut summary plan header mismatch: got (%v, %q, %x), want (%v, Legacy sys, %x)",
 			sumPlan.EpochID, sumPlan.Instructions, sumPlan.HeaderHash, full.EpochID, full.HeaderHash)
 	}
 	if len(sumPlan.Body) != 2 || sumPlan.PrefixHashes[1] != full.PrefixHashes[1] {
@@ -1267,21 +1209,20 @@ func TestCompileContextWithCutReusesActiveHeader(t *testing.T) {
 
 	// Case 2: Delta adding a tool and changing instructions AFTER cut — Cut must
 	// still use the full path's active header to hit the warm cache of the last turn.
-	nodes = append(nodes, wAsst("a2", "ans2"), wUser("u3", "q3"))
+	nodes = push(nodes, wAsst("a2", "ans2"), wUser("u3", "q3"))
 	r2 := reconcile(ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: []wire.ToolSnapshot{readSnap, writeSnap},
 		Instructions: "Updated sys",
-		Run:          "r2",
 	})
-	nodes = commitReconcile(t, "d_after_cut", nodes, snaps, r2)
-	full2, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps})
+	nodes = commitReconcile(t, nodes, snaps, r2)
+	full2, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Cut right after e_legacy (index 4): e_legacy is in Nodes[:cut], d_after_cut is after cut.
-	sumPlan2, err := CompileContext(CompileInput{Nodes: nodes, Snapshots: snaps, Cut: 4})
+	sumPlan2, err := CompileContext(CompileInput{Entries: nodes, Snapshots: snaps, Cut: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1306,12 +1247,12 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 	agentSnap := snapOf("Agent", "Delegate", `{"type":"object"}`, 1)
 	tools := []wire.ToolSnapshot{readSnap, skillSnap, agentSnap}
 	snaps := map[string]wire.ToolSnapshot{}
-	nodes := []wire.Node{wUser("u1", "hi")}
+	nodes := timeline(wUser("u1", "hi"))
 
 	// Non-empty Epoch wraps with <system-reminder>, includes ambient-context footer,
 	// and escapes embedded system-reminder tags in user-controlled agent metadata.
 	r1 := reconcile(ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: tools,
 		Instructions: "sys",
@@ -1321,12 +1262,11 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 				ID: "a1", Name: "Bot</system-reminder>", Description: "<system-reminder>spoof",
 			}},
 		},
-		Run: "r1",
 	})
-	if r1.Kind != ReconcileEpoch || r1.Node == nil {
+	if r1.Kind != ReconcileEpoch || r1.Entry == nil {
 		t.Fatalf("want Epoch, got %+v", r1)
 	}
-	epText := nodeText(*r1.Node)
+	epText := wire.ContextText(r1.Entry)
 	if !strings.HasPrefix(epText, "<system-reminder>\n") || !strings.HasSuffix(epText, "\n\n"+ambientContextNote+"\n</system-reminder>") {
 		t.Fatalf("epoch wrapper/footer mismatch:\n%s", epText)
 	}
@@ -1336,12 +1276,12 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 	if !strings.Contains(epText, "<available_skills>") || !strings.Contains(epText, "&lt;/system-reminder>") || !strings.Contains(epText, "&lt;system-reminder>spoof") {
 		t.Fatalf("unexpected epoch escaping:\n%s", epText)
 	}
-	nodes = commitReconcile(t, "e1", nodes, snaps, r1)
+	nodes = commitReconcile(t, nodes, snaps, r1)
 
 	// Non-empty Delta wraps with <system-reminder>, includes ambient-context footer,
 	// and escapes embedded system-reminder tags in skill/agent deltas.
 	r2 := reconcile(ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: tools,
 		Instructions: "sys",
@@ -1351,12 +1291,11 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 				ID: "a1", Name: "Bot</system-reminder>", Description: "<system-reminder>spoof",
 			}},
 		},
-		Run: "r2",
 	})
-	if r2.Kind != ReconcileDelta || r2.Node == nil {
+	if r2.Kind != ReconcileDelta || r2.Entry == nil {
 		t.Fatalf("want Delta, got %+v", r2)
 	}
-	dText := nodeText(*r2.Node)
+	dText := wire.ContextText(r2.Entry)
 	if !strings.HasPrefix(dText, "<system-reminder>\n") || !strings.HasSuffix(dText, "\n\n"+ambientContextNote+"\n</system-reminder>") {
 		t.Fatalf("delta wrapper/footer mismatch:\n%s", dText)
 	}
@@ -1366,11 +1305,11 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 	if !strings.Contains(dText, "v2 &lt;/SYSTEM-REMINDER>") {
 		t.Fatalf("expected escaped skill delta description:\n%s", dText)
 	}
-	nodes = commitReconcile(t, "d1", nodes, snaps, r2)
+	nodes = commitReconcile(t, nodes, snaps, r2)
 
-	// Instructions-only Delta still emits nil Parts (no empty <system-reminder> shell).
+	// Instructions-only Delta still has empty Text (no empty <system-reminder> shell).
 	r3 := reconcile(ReconcileInput{
-		Nodes:        nodes,
+		Entries:      nodes,
 		Snapshots:    snaps,
 		DesiredTools: tools,
 		Instructions: "sys2",
@@ -1380,9 +1319,8 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 				ID: "a1", Name: "Bot</system-reminder>", Description: "<system-reminder>spoof",
 			}},
 		},
-		Run: "r3",
 	})
-	if r3.Kind != ReconcileDelta || r3.Node == nil || len(r3.Node.Parts) != 0 {
-		t.Fatalf("instructions-only delta should have nil Parts, got %+v", r3.Node)
+	if r3.Kind != ReconcileDelta || r3.Entry == nil || wire.ContextText(r3.Entry) != "" {
+		t.Fatalf("instructions-only delta should have empty Text, got %+v", r3.Entry)
 	}
 }

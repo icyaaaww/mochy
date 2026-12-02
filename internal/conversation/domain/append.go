@@ -55,11 +55,9 @@ func (v WriteView) AppendNumbered(expected kernel.Seq, lease *kernel.LeaseRef, e
 			return v, nil, nil, err
 		}
 		c := next.apply(ref, e)
-		if _, ok := e.(wire.Node); ok {
-			known[ref] = c.Closed
-			if len(nos) > 0 {
-				c.No, nos = nos[0], nos[1:]
-			}
+		known[ref] = c.Closed
+		if _, ok := e.(wire.Node); ok && len(nos) > 0 {
+			c.No, nos = nos[0], nos[1:]
 		}
 		if s, ok := e.(wire.Segment); ok {
 			facts = append(facts, wire.SegmentCommitted{Tree: v.Tree, Branch: v.Branch, Seq: ref.Seq, UpTo: s.UpTo})
@@ -78,7 +76,7 @@ func (v WriteView) check(e wire.Entry, known map[NodeRef]bool) error {
 		return v.checkNode(e)
 	case wire.Segment:
 		return v.checkSegment(e, known)
-	case wire.Failure:
+	case wire.Failure, wire.ContextEpochEntry, wire.ContextDeltaEntry:
 		if len(v.OpenCalls) > 0 {
 			return ErrToolCallOpen
 		}

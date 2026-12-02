@@ -35,7 +35,7 @@ func askTwo(t *testing.T, d *fx) (*logicalclock.Clock, loopapp.Write, inboxdomai
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Expected = h
+	w.Expected = h.Head
 	a, _ := question(t, *d, w, rs[1])
 	b, _ := question(t, *d, w, rs[0])
 	return clock, w, a, b
@@ -215,7 +215,7 @@ func TestLatestApprovalSkipsVoid(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w.Expected = h
+			w.Expected = h.Head
 			asked[i], _ = question(t, d, w, rs[i])
 		}
 		u := questions(d)

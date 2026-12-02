@@ -86,7 +86,7 @@ func (g *listedRig) stateOf(t *testing.T, owner kernel.OwnerID, tree kernel.Tree
 	t.Helper()
 	ctx := t.Context()
 	v := g.fold(t, b)
-	s := convState{head: v.Head, nodes: len(v.Nodes)}
+	s := convState{head: v.Head, nodes: len(v.Entries)}
 	g.do(t, func(r app.Repos) error {
 		m, err := r.Metas().Get(ctx, b)
 		if err == nil && m.Title() != nil {

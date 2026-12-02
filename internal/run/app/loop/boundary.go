@@ -11,6 +11,7 @@ import (
 
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/inject"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
@@ -174,17 +175,17 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	webMonth := a.d.clock.Now().Format("January 2006")
 
 	a.mu.Lock()
-	wireNodes := a.wireNodes()
+	timeline := a.timeline()
 	seg := a.segment
 	snaps := maps.Clone(a.snapshots)
 	a.mu.Unlock()
 
-	folded := domain.FoldContext(wireNodes)
+	folded := domain.FoldContext(timeline)
 	if len(unresolvedSkills) > 0 {
 		skills = mergeUnresolvedSkills(skills, folded.Skills, unresolvedSkills)
 	}
 	recIn := domain.ReconcileInput{
-		Nodes:        wireNodes,
+		Entries:      timeline,
 		Segment:      seg,
 		Snapshots:    snaps,
 		DesiredTools: desiredSnaps,
@@ -196,7 +197,6 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 			WebMonth:    webMonth,
 		},
 		Policy: a.d.rebake,
-		Run:    a.spec.Run,
 	}
 	var res domain.ReconcileResult
 	if reason, open := domain.NeedsEpoch(folded, recIn); open {
@@ -205,7 +205,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 			recIn.LookupFallback = a.d.p.Tools.Snapshot
 		}
 		if reason == wire.EpochReasonCompaction && hasToolSnapshot(desiredSnaps, toolsdomain.ToolActivateSkill) {
-			recIn.CompactedSkills = a.loadCompactedSkills(ctx, wireNodes, seg)
+			recIn.CompactedSkills = a.loadCompactedSkills(ctx, timeline, seg)
 		}
 		res = domain.OpenEpoch(folded, reason, recIn)
 	} else {
@@ -213,15 +213,13 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	}
 
 	var extra []wire.Node
-	if res.Kind != domain.ReconcileNoop && res.Node != nil {
-		n := *res.Node
-		n.ID = a.d.newNode()
-		extra = append(extra, n)
+	if res.Kind != domain.ReconcileNoop && res.Entry != nil {
+		extra = append(extra, compatContextEntry(res.Entry, a.d.newNode(), a.spec.Run))
 	}
 	if noticeNode, ok := a.checkFileNotices(ctx); ok {
 		extra = append(extra, noticeNode)
 	}
-	contribNodes := a.firstBoundaryContrib(ctx, res.Folded.ActiveTools(), wireNodes)
+	contribNodes := a.firstBoundaryContrib(ctx, res.Folded.ActiveTools(), timeline)
 	extra = append(extra, contribNodes...)
 
 	if len(extra) > 0 || len(res.NewSnapshots) > 0 {
@@ -236,14 +234,11 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		a.head = got.Head
 		a.pendingContrib = nil
 		a.mergeSnapshots(res.NewSnapshots)
-		for _, n := range got.Nodes {
-			if err := a.apply(n, nil); err != nil {
-				a.mu.Unlock()
-				return domain.CompiledPlan{}, err
-			}
+		if err := a.applyAll(got.Entries); err != nil {
+			a.mu.Unlock()
+			return domain.CompiledPlan{}, err
 		}
-		if res.Kind == domain.ReconcileEpoch ||
-			(res.Kind == domain.ReconcileDelta && res.Node != nil && res.Node.ContextDelta != nil && res.Node.ContextDelta.SetInstructions != nil) {
+		if d, ok := wire.ContextDeltaOf(res.Entry); res.Kind == domain.ReconcileEpoch || ok && d.SetInstructions != nil {
 			a.emitContextState(res.Folded.InstructionsHash)
 		}
 		a.mu.Unlock()
@@ -251,7 +246,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 
 	a.mu.Lock()
 	plan, err := domain.CompileContext(domain.CompileInput{
-		Nodes:     a.wireNodes(),
+		Entries:   a.timeline(),
 		Segment:   a.segment,
 		Snapshots: a.snapshots,
 	})
@@ -300,28 +295,34 @@ func (a *attempt) claim(ctx context.Context, p domain.ClaimPlan) error {
 		return fmt.Errorf("claim inputs: %w", err)
 	}
 	a.head = got.Head
-	for _, n := range got.Nodes {
-		if err := a.apply(n, nil); err != nil {
-			return err
-		}
-	}
-	return nil
+	return a.applyAll(got.Entries)
 }
 
-// wireNodes is the attempt's committed path as domain functions and
-// contributors read it. Caller holds mu (or owns a alone).
-func (a *attempt) wireNodes() []wire.Node {
-	out := make([]wire.Node, len(a.nodes))
-	for i := range a.nodes {
-		out[i] = a.nodes[i].Node
+// compatContextEntry is context entry e as this release stores it: the
+// RoleInjection node the previous release reads, carrying e's payload with
+// e's text as its one text part, id its id and run its run. The next
+// release stores e itself.
+func compatContextEntry(e wire.Entry, id kernel.NodeID, run kernel.RunID) wire.Node {
+	n := wire.Node{ID: id, Role: wire.RoleInjection, Origin: wire.Origin{Run: run}}
+	text := ""
+	switch c := e.(type) {
+	case wire.ContextEpochEntry:
+		ep := c.ContextEpoch
+		n.ContextEpoch, text = &ep, c.Text
+	case wire.ContextDeltaEntry:
+		d := c.ContextDelta
+		n.ContextDelta, text = &d, c.Text
 	}
-	return out
+	if text != "" {
+		n.Parts = wire.Parts{wire.Text{Text: text}}
+	}
+	return n
 }
 
 // firstBoundaryContrib evaluates run-start contributors (such as TodoReminder)
 // at most once per run, caching un-committed nodes across ErrInputsChanged
 // retries so contributors are never invoked twice for the same run.
-func (a *attempt) firstBoundaryContrib(ctx context.Context, activeTools []wire.ToolRef, wireNodes []wire.Node) []wire.Node {
+func (a *attempt) firstBoundaryContrib(ctx context.Context, activeTools []wire.ToolRef, timeline []wire.PathEntry) []wire.Node {
 	if len(a.d.contrib) == 0 {
 		return nil
 	}
@@ -336,7 +337,7 @@ func (a *attempt) firstBoundaryContrib(ctx context.Context, activeTools []wire.T
 	if checked {
 		return cached
 	}
-	nodes := a.contribute(ctx, activeToolNames(activeTools), wireNodes)
+	nodes := a.contribute(ctx, activeToolNames(activeTools), timeline)
 	a.mu.Lock()
 	a.todoChecked = true
 	a.pendingContrib = nodes
@@ -346,9 +347,9 @@ func (a *attempt) firstBoundaryContrib(ctx context.Context, activeTools []wire.T
 
 // contribute asks every injector for in-place boundary nodes. A contributor
 // that fails is logged and skipped.
-func (a *attempt) contribute(ctx context.Context, toolNames []string, wireNodes []wire.Node) []wire.Node {
+func (a *attempt) contribute(ctx context.Context, toolNames []string, timeline []wire.PathEntry) []wire.Node {
 	req := inject.Req{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch, Run: a.spec.Run, RunExec: a.spec.Exec,
-		FirstOfRun: true, Tools: toolNames, Nodes: wireNodes}
+		FirstOfRun: true, Tools: toolNames, Entries: timeline}
 	var contrib []wire.Node
 	for _, c := range a.d.contrib {
 		ns, err := c.Contribute(ctx, req)

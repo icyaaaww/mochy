@@ -47,36 +47,41 @@ func (v AttemptView) First() bool { return v.Run != "" && !v.Started }
 // Budget is the number of rounds Run may still commit.
 func (v AttemptView) Budget() int { return max(0, MaxRounds-v.Committed) }
 
-// Fold folds a path for run. Entries other than nodes do not change the view.
+// Fold folds a path for run. Entries other than nodes and context entries
+// do not change the view.
 func Fold(run kernel.RunID, entries []wire.Entry) (AttemptView, error) {
 	v := AttemptView{Run: run}
 	for _, e := range entries {
-		n, ok := e.(wire.Node)
-		if !ok {
-			continue
-		}
 		var err error
-		if v, err = v.Apply(n); err != nil {
+		if v, err = v.Apply(e); err != nil {
 			return AttemptView{}, err
 		}
 	}
 	return v, nil
 }
 
-// Apply folds one more committed node into v. A tool result must answer an
+// Apply folds one more committed entry into v. A tool result must answer an
 // open call, and no other node may follow while a call is open: the wire
-// formats require every call to be followed by its result.
-func (v AttemptView) Apply(n wire.Node) (AttemptView, error) {
+// formats require every call to be followed by its result. Context entries
+// (ContextEpoch and ContextDelta, of their own kind or on an older injection
+// node) are context-construction metadata: they cannot appear while a call
+// is open either, but they do not shift turn boundaries, failure anchors or
+// run-start detection. Other entries do not change the view.
+func (v AttemptView) Apply(e wire.Entry) (AttemptView, error) {
+	n, ok := e.(wire.Node)
+	if !ok {
+		if wire.IsContextEntry(e) && len(v.Open) > 0 {
+			return v, fmt.Errorf("%w: %s entry after open call %s", ErrMalformedHistory, e.Type().Kind, v.Open[0].WireID)
+		}
+		return v, nil
+	}
 	if n.Superseded {
 		return v, nil
 	}
 	if n.Role != wire.RoleTool && len(v.Open) > 0 {
 		return v, fmt.Errorf("%w: %s node %s after open call %s", ErrMalformedHistory, n.Role, n.ID, v.Open[0].WireID)
 	}
-	// ContextEpoch and ContextDelta are internal context-construction metadata
-	// nodes: they still cannot appear while a tool call is open, but they do
-	// not shift turn boundaries, failure anchors, or run-start detection.
-	if n.ContextEpoch != nil || n.ContextDelta != nil {
+	if wire.IsContextEntry(n) {
 		return v, nil
 	}
 	switch n.Role {

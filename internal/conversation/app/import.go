@@ -92,13 +92,6 @@ func (u *Import) one(ctx context.Context, owner kernel.OwnerID, source string, i
 	if err != nil {
 		return ImportResult{Err: err}
 	}
-	probe, err := domain.RekeyImport(entries, "import", 1, func(int) kernel.NodeID { return newID[kernel.NodeID]() })
-	if err == nil {
-		err = domain.ValidateImport("import", probe)
-	}
-	if err != nil {
-		return ImportResult{Err: err}
-	}
 	branch := c.Target
 	if branch == "" {
 		branch = newID[kernel.BranchID]()
@@ -120,10 +113,13 @@ func (u *Import) one(ctx context.Context, owner kernel.OwnerID, source string, i
 	return res
 }
 
-// write is one item's Tx: a receipt found answers it; else the target is
-// made or checked, its writer key taken, the entries appended at the times
-// they record, the key released and the receipt written. A receipt another
-// Tx wrote first is errImportRace, and the rerun finds it.
+// write is one item's Tx: a receipt found answers it; else the content is
+// checked, the target made or checked, its writer key taken, the entries
+// appended at the times they record, the key released and the receipt
+// written. A receipt another Tx wrote first is errImportRace, and the rerun
+// finds it. The receipt is looked up before the content is checked: an
+// import a later release accepted and wrote is answered with its receipt
+// after a rollback, even when this release would not accept it anew.
 func (u *Import) write(ctx context.Context, r Repos, owner kernel.OwnerID, ik domain.ImportKey, c domain.ImportContent,
 	branch kernel.BranchID, entries []wire.Entry) (ImportResult, error) {
 	rc, found, err := r.Imports().Find(ctx, owner, ik.Source(), ik.Key())
@@ -135,6 +131,13 @@ func (u *Import) write(ctx context.Context, r Repos, owner kernel.OwnerID, ik do
 			return ImportResult{}, err
 		}
 		return ImportResult{Tree: rc.Tree, Branch: rc.Branch, Nos: rc.Nos, Duplicate: true}, nil
+	}
+	probe, err := domain.RekeyImport(entries, "import", 1, func(int) kernel.NodeID { return newID[kernel.NodeID]() })
+	if err != nil {
+		return ImportResult{}, err
+	}
+	if err := domain.ValidateImport("import", probe); err != nil {
+		return ImportResult{}, err
 	}
 	now := u.deps.Clock.Now()
 	tree, err := u.target(ctx, r, owner, c, branch, now)

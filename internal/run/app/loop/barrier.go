@@ -177,11 +177,11 @@ func (a *attempt) archive(ctx context.Context, f domain.RoundFacts, m *schema.Me
 	n.Superseded = true
 	a.emitUsage(n)
 	a.emitThinking(string(n.ID), n.ReasoningMs)
-	err = a.land(ctx, f, n, nil)
+	at, err := a.land(ctx, f, n, nil)
 	if !landed(err) {
 		return err
 	}
-	if aerr := a.fold(n, out); aerr != nil {
+	if aerr := a.fold(at, n, out); aerr != nil {
 		return aerr
 	}
 	return err
@@ -255,39 +255,45 @@ func (a *attempt) shown() *schema.Message {
 // holds mu. A round that committed under a recorded stop is folded in
 // before execdomain.ErrStopped is returned.
 func (a *attempt) commit(ctx context.Context, f domain.RoundFacts, n wire.Node, shown *schema.Message, nextRoute *modeldomain.RouteState) error {
-	err := a.land(ctx, f, n, nextRoute)
+	at, err := a.land(ctx, f, n, nextRoute)
 	if !landed(err) {
 		return err
 	}
 	a.emitUsage(n)
 	a.closeStream()
-	if aerr := a.fold(n, shown); aerr != nil {
+	if aerr := a.fold(at, n, shown); aerr != nil {
 		return aerr
 	}
 	return err
 }
 
-// land writes round node n and takes the new head. A round that committed
-// under a recorded stop has landed; its error is execdomain.ErrStopped.
-func (a *attempt) land(ctx context.Context, f domain.RoundFacts, n wire.Node, nextRoute *modeldomain.RouteState) error {
+// land writes round node n, takes the new head and returns where n was
+// committed. A round that committed under a recorded stop has landed; its
+// error is execdomain.ErrStopped.
+func (a *attempt) land(ctx context.Context, f domain.RoundFacts, n wire.Node, nextRoute *modeldomain.RouteState) (wire.NodeRef, error) {
 	res, err := a.d.w.CommitRound(ctx, a.write(), RoundWrite{Round: a.view.Committed + 1, Facts: f, Node: n, NextRoute: nextRoute})
 	if err != nil {
 		err = fmt.Errorf("commit round: %w", err)
 	}
-	if landed(err) {
-		a.head = res.Head
+	if !landed(err) {
+		return wire.NodeRef{}, err
 	}
-	return err
+	a.head = res.Head
+	if len(res.Refs) != 1 {
+		return wire.NodeRef{}, fmt.Errorf("loop: round committed %d nodes, want 1", len(res.Refs))
+	}
+	return res.Refs[0], err
 }
 
 // landed reports whether the round was written: it was, unless err is a
 // failure other than the stop it committed under.
 func landed(err error) bool { return err == nil || errors.Is(err, execdomain.ErrStopped) }
 
-// fold ends the open round and folds its committed node into the attempt.
-func (a *attempt) fold(n wire.Node, shown *schema.Message) error {
+// fold ends the open round and folds its node, committed at ref, into the
+// attempt.
+func (a *attempt) fold(ref wire.NodeRef, n wire.Node, shown *schema.Message) error {
 	a.round, a.partial, a.got = nil, "", nil
-	return a.apply(n, shown)
+	return a.apply(ref, n, shown)
 }
 
 // emitUsage sends the committed round's usage as message_usage, before the

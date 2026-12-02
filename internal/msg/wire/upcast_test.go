@@ -96,7 +96,7 @@ func TestCurrentVersions(t *testing.T) {
 			t.Errorf("%s: Type v%d, table v%d", c.name, got, want)
 		}
 	}
-	if len(entries) != 5 || len(facts) != 7 {
+	if len(entries) != 7 || len(facts) != 7 {
 		t.Errorf("tables have %d entry and %d fact kinds; cover new kinds in the golden test", len(entries), len(facts))
 	}
 }

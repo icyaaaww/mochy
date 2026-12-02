@@ -182,23 +182,30 @@ func TestToolSnapshotJSONRoundTrip(t *testing.T) {
 	}
 }
 
-func TestNodeInstructionsHashAndWebMonthSanitize(t *testing.T) {
+func TestEntryInstructionsHashAndWebMonthSanitize(t *testing.T) {
 	empty := ""
 	next := "be concise"
-	if h, ok := (Node{Role: RoleInjection, ContextEpoch: &ContextEpoch{Instructions: ""}}).InstructionsHash(); !ok || h != InstructionsHash("") {
-		t.Fatalf("empty epoch InstructionsHash = (%q, %v), want (%q, true)", h, ok, InstructionsHash(""))
+	cases := []struct {
+		name string
+		e    Entry
+		hash string
+		ok   bool
+	}{
+		{"empty legacy epoch", Node{Role: RoleInjection, ContextEpoch: &ContextEpoch{Instructions: ""}}, InstructionsHash(""), true},
+		{"empty native epoch", ContextEpochEntry{}, InstructionsHash(""), true},
+		{"empty SetInstructions delta", Node{Role: RoleInjection, ContextDelta: &ContextDelta{SetInstructions: &empty}}, InstructionsHash(""), true},
+		{"pinned native delta", ContextDeltaEntry{ContextDelta: ContextDelta{SetInstructions: &next, InstructionsHash: "pinned"}}, "pinned", true},
+		{"delta without SetInstructions", ContextDeltaEntry{ContextDelta: ContextDelta{InstructionsHash: "stray"}}, "", false},
+		// The extractor only reads the payload: a folder skips superseded
+		// nodes itself.
+		{"superseded legacy epoch", Node{Role: RoleInjection, Superseded: true, ContextEpoch: &ContextEpoch{Instructions: "old"}}, InstructionsHash("old"), true},
+		{"payload on a non-injection node", Node{Role: RoleUser, ContextEpoch: &ContextEpoch{Instructions: "old"}}, "", false},
+		{"segment", Segment{}, "", false},
 	}
-	if h, ok := (Node{Role: RoleInjection, ContextDelta: &ContextDelta{SetInstructions: &empty}}).InstructionsHash(); !ok || h != InstructionsHash("") {
-		t.Fatalf("empty SetInstructions delta = (%q, %v), want (%q, true)", h, ok, InstructionsHash(""))
-	}
-	if h, ok := (Node{Role: RoleInjection, ContextDelta: &ContextDelta{SetInstructions: &next, InstructionsHash: "pinned"}}).InstructionsHash(); !ok || h != "pinned" {
-		t.Fatalf("pinned SetInstructions delta = (%q, %v), want (pinned, true)", h, ok)
-	}
-	if h, ok := (Node{Role: RoleInjection, ContextDelta: &ContextDelta{InstructionsHash: "stray"}}).InstructionsHash(); ok || h != "" {
-		t.Fatalf("delta without SetInstructions = (%q, %v), want (\"\", false)", h, ok)
-	}
-	if h, ok := (Node{Role: RoleInjection, Superseded: true, ContextEpoch: &ContextEpoch{Instructions: "old"}}).InstructionsHash(); ok || h != "" {
-		t.Fatalf("superseded epoch = (%q, %v), want (\"\", false)", h, ok)
+	for _, c := range cases {
+		if h, ok := EntryInstructionsHash(c.e); ok != c.ok || h != c.hash {
+			t.Errorf("%s: EntryInstructionsHash = (%q, %v), want (%q, %v)", c.name, h, ok, c.hash, c.ok)
+		}
 	}
 	clean := Sanitized(Node{
 		ID:           "d1",

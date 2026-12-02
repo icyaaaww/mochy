@@ -37,7 +37,7 @@ func askedQuestionOn(t *testing.T, d fx, id string) (loopapp.Write, loopapp.Resu
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Expected = h
+	w.Expected = h.Head
 	q, ok := question(t, d, w, rs[1])
 	if !ok {
 		t.Fatal("no question")
@@ -61,7 +61,7 @@ func resume(t *testing.T, d fx, w loopapp.Write, r loopapp.ResultWrite) (loopdom
 	n.Display, n.Parts[0] = s.Display, res
 	h, err := writes(d).RecordResults(ctx, w, []loopapp.ResultWrite{{Key: r.Key, Exec: r.Exec, WireID: r.WireID,
 		Node: n, Status: s.Status, Delivers: s.Child}})
-	return s, h, err
+	return s, h.Head, err
 }
 
 // deliveredOnce checks that q's result went to its parent exactly once:
@@ -195,7 +195,7 @@ func TestRunEndInterruptsQuestionOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.Expected = h
+		w.Expected = h.Head
 		q, _ := question(t, d, w, rs[1])
 		if err := d.Stores.EndRun(ctx, endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Completed())); err != nil {
 			t.Fatal(err)

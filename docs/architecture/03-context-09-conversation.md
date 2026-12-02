@@ -66,7 +66,8 @@ Tree 的命令：
 - seq=1 必须是 genesis，取值为 `Root` 或 `Forked{Parent, At NodeRef, Kind, Inherited []Segment}`。
 - 只有 expectedSeq == Head 时才能追加，也就是写者以为的位置必须和实际位置一致。
 - expectedSeq=0 的 genesis 不需要 LeaseRef（租约凭据）。其余追加都必须带 LeaseRef，且 `lease.Key == kernel.WriterKey(branch)`。LeaseRef 是否仍然有效，由 store 在同一事务内校验。
-- 工具配对：每个 ToolResult 必须对应路径上唯一一个未结算的 ToolCall。有未结算调用时，只能追加 ToolResult。Failure 只能在全部调用结算后追加。
+- 工具配对：每个 ToolResult 必须对应路径上唯一一个未结算的 ToolCall。有未结算调用时，只能追加 ToolResult。Failure、ContextEpoch、ContextDelta 只能在全部调用结算后追加。
+- 上下文条目（`context_epoch`、`context_delta`）是闭合的控制条目：不占消息编号 No、不进节点索引、不移动叶节点、不发 MessageCommitted，写入后推进 LastClosed。旧历史里同样的内容存在 `RoleInjection` 节点的 `context_epoch` / `context_delta` 字段上，永久可读。
 - 跨 run 的残留调用：一个 run 写入第一个普通节点之前，路径上不能留着其他 run 的未结算调用。新 attempt 必须在自己的 fence 下用 CloseDangling 关掉这些残留调用。
 - 条目永不改写，也不删除。压缩只追加 Segment，只遮蔽旧内容，不改写旧内容。
 - Segment（压缩段）的端点是路径坐标：NodeRef，按 PathOrd 排序。段可以覆盖祖先前缀。要求：
@@ -75,14 +76,14 @@ Tree 的命令：
   - To 是闭合点；
   - 路径上的全部段（继承的加上本分支的）两两之间只能嵌套或不相交。
 - 段的继承：Forked.Inherited 是父分支在 fork 时满足 To ≤ At 的那部分段，在 genesis 里一次复制。父分支在 fork 之后新增的段不再继承。
-- fork 点：delegate 分支（委派子 agent 用的分支）的 At 必须等于父分支的 LastClosed。user 分支的 At 必须是父分支路径上的闭合点。
+- fork 点：delegate 分支（委派子 agent 用的分支）的 At 必须等于父分支的 LastClosed，而且晚于 genesis（LastClosed 为零或 seq 1 时报 ErrNoClosedForkPoint）；LastClosed 可以是上下文条目。user 分支的 At 只需在父分支路径上（允许落在未闭合节点上，子分支随之继承该节点的未结算调用）。BranchForked 事实里的 At / AtNo 命名“分叉点及之前最后一个消息节点”和它的编号；分叉点本身是上下文条目时，日志里的 Forked.At 比事实里的 At 晚。
 - 图片和文件只存 blob key，不内联字节。
 - 条目格式：日志条目一律用 msg/wire 的版本化格式 `wire.Entry`，带 (Kind, Version)。读取时经 wire.Upcast 升到当前版本，遇到更高的未知版本直接报错。domain 只接触 wire 类型，不接触 eino 的 `schema.Message`。
 
 BranchLog 的命令：
 
 - `NewRootLog(b) wire.Entry`：生成 Root genesis。
-- `Fork(parent BranchState, at NodeRef, closed bool, kind, child, run) (wire.Entry, BranchForked, error)`：校验 at 在父分支路径上，而且是闭合点。kind=delegate 时还要求 at == LastClosed。genesis 里带上过滤后的 Inherited。
+- `Fork(parent BranchState, at NodeRef, closed bool, kind, child, run) (wire.Entry, BranchForked, error)`：校验 at 在父分支路径上；kind=delegate 时还要求 at == LastClosed 且晚于 genesis。genesis 里带上过滤后的 Inherited。
 - `(s BranchState) Append(expected, lease, entries, points []PathPoint) ([]Committed, []Event, error)`：依次校验 seq、LeaseRef 是否带了且 Key 是否匹配、条目是否合法、工具配对、跨 run 残留调用、Failure 前提和段规则。points 由调用方预先解析好，用来判断段端点是否在路径上、是否闭合。
 - `(s BranchState) Apply(e) BranchState`：把一条已提交的条目折叠进状态。
 
@@ -121,7 +122,7 @@ TreeMap 的查询：
 - `PathOrd{Prefix int, Seq}`：节点在一条路径上的先后位置（全序），用来比较段端点。
 - `PathPoint{Ref, Closed}`：调用方从节点索引预先查好的端点信息。
 - `PrefixRef{Branch, UpTo}`：路径上的一段祖先前缀。
-- `wire.Entry`：取值为 Root | Forked | Node | Segment | Failure 之一，带 `EntryType{Kind, Version}`。`wire.RawEntry` 是还没升级的原始条目。
+- `wire.Entry`：取值为 Root | Forked | Node | Segment | Failure | ContextEpochEntry | ContextDeltaEntry 之一，带 `EntryType{Kind, Version}`。`wire.RawEntry` 是还没升级的原始条目。两种上下文条目本版只读：能解码、能折叠，但还没有写入方（两阶段发布，见 [上下文构建](../context-construction.md) 4.1）。
 - `wire.Node{ID, Role, Parts, Origin, Annotations, Extras}`：Role 取 user | assistant | tool | injection。Extras 是按 origin 登记的不透明扩展，domain 不解释。
 - `wire.Part`：取值为以下之一：Text、`Reasoning{Text, Signature}`、`Image{Key, Mime}`、`File{Key, Name}`、`ToolCall{CallID, Name, Args}`、`ToolResult{CallID, Status, Content, SpillRef}`。
 - `ToolStatus`：ok | error | interrupted | cancelled。cancelled 表示用户停止。interrupted 表示接管、崩溃或残留。
@@ -158,7 +159,8 @@ TreeMap 的查询：
   - 一棵子树全部已删除、而且不再被活分支的前缀引用时，列为可清理。
   - 所有 user 分支都删除时，计划里附带删除整棵树。
 - `NewImportKey(source, key, content)`：先 Upcast，再对目标分支、标题、规范化编码的条目和客户端给的时间一起求哈希。不采信客户端传来的哈希。
-- `RekeyImport(entries, branch, head, newID)`：把条目放到 branch 的 head 之后，给每个节点重新签发 NodeID，同时重映射 Failure.OnNode 和段端点。injection 节点判为 ErrImportMalformed；清空 Origin.Run、Extras 和所有思考签名（D-mp23-4）。Annotations 保留。
+- `RekeyImport(entries, branch, head, newID)`：把条目放到 branch 的 head 之后，给每个节点重新签发 NodeID，同时重映射 Failure.OnNode 和段端点。不带上下文载荷的 injection 节点判为 ErrImportMalformed；带 `context_epoch` / `context_delta` 的旧格式节点原样保留；上下文条目这一种 kind 本版拒收；清空 Origin.Run、Extras 和所有思考签名（D-mp23-4）。Annotations 保留。
+- 导入先在写事务里查回执，命中就原样返回，没命中才校验内容（RekeyImport + ValidateImport）后写入：后一版接受并写入过的导入，回滚到本版后重试仍拿到原回执。
 - `ImportTimes(given, n, base)`：客户端给了时间的条目用它，没给的用 base 加下标微秒（旧规则）。
 - `ValidateImport(entries)`：用同一套 BranchLog 不变量校验导入内容。只接受单分支、不含 Forked，并要求工具调用全部闭合。
 - Upcast 定义在 msg/wire（`wire.Upcast(raw) (wire.Entry, error)`），domain 直接调用，不再自己留一份。

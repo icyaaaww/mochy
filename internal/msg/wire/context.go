@@ -78,8 +78,9 @@ type EnvState struct {
 	WebMonth    string          `json:"web_month,omitempty"`
 }
 
-// ContextEpoch is the immutable prefix baseline of one compaction epoch,
-// stored on a RoleInjection Node. SegmentID binds the epoch to the Segment in
+// ContextEpoch is the immutable prefix baseline of one compaction epoch:
+// the payload of a ContextEpochEntry, or of a RoleInjection Node in older
+// history. SegmentID binds the epoch to the Segment in
 // effect when it opened (empty when uncompacted).
 type ContextEpoch struct {
 	SegmentID        string           `json:"segment_id,omitempty"`
@@ -94,8 +95,9 @@ type ContextEpoch struct {
 }
 
 // ContextDelta is an append-only structured state patch committed at the tail
-// of a branch on a RoleInjection Node. The corresponding model-visible prose
-// is frozen in Node.Parts (nil when only SetInstructions changed).
+// of a branch: the payload of a ContextDeltaEntry, or of a RoleInjection Node
+// in older history, whose Parts freeze the prose (nil when only
+// SetInstructions changed).
 type ContextDelta struct {
 	AddTools         []ToolRef        `json:"add_tools,omitempty"`
 	DisableTools     []string         `json:"disable_tools,omitempty"`
@@ -112,6 +114,23 @@ type ContextDelta struct {
 	WebMonth         string           `json:"web_month,omitempty"`
 }
 
+// ContextEpochEntry is a ContextEpoch stored as a log entry of its own: a
+// closed control entry that takes no message number, does not move the
+// branch leaf and is written only when no tool call is open. Text is the
+// frozen model-visible text it adds at its position (empty: none).
+type ContextEpochEntry struct {
+	ContextEpoch
+	Text string `json:"text,omitempty"`
+}
+
+// ContextDeltaEntry is a ContextDelta stored as a log entry of its own, a
+// closed control entry like ContextEpochEntry. Text is the frozen prose
+// (empty when only SetInstructions changed).
+type ContextDeltaEntry struct {
+	ContextDelta
+	Text string `json:"text,omitempty"`
+}
+
 // InstructionsHash returns the hex sha256 digest of system instructions.
 func InstructionsHash(instructions string) string {
 	sum := sha256.Sum256([]byte(instructions))
@@ -124,24 +143,72 @@ func SkillContentHash(content string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// InstructionsHash resolves the effective instructions digest defined by n (a
-// non-superseded ContextEpoch, or a non-superseded ContextDelta with
-// SetInstructions != nil). ok is false for all other nodes.
-func (n Node) InstructionsHash() (string, bool) {
-	if n.Superseded {
-		return "", false
-	}
-	if n.ContextEpoch != nil {
-		if n.ContextEpoch.InstructionsHash != "" {
-			return n.ContextEpoch.InstructionsHash, true
+// ContextEpochOf reads the epoch e carries: a ContextEpochEntry, or the
+// payload of an older RoleInjection node. It only recognizes the payload;
+// a caller folding live history skips superseded nodes itself.
+func ContextEpochOf(e Entry) (ContextEpoch, bool) {
+	switch e := e.(type) {
+	case ContextEpochEntry:
+		return e.ContextEpoch, true
+	case Node:
+		if e.Role == RoleInjection && e.ContextEpoch != nil {
+			return *e.ContextEpoch, true
 		}
-		return InstructionsHash(n.ContextEpoch.Instructions), true
 	}
-	if n.ContextDelta != nil && n.ContextDelta.SetInstructions != nil {
-		if n.ContextDelta.InstructionsHash != "" {
-			return n.ContextDelta.InstructionsHash, true
+	return ContextEpoch{}, false
+}
+
+// ContextDeltaOf reads the delta e carries, as ContextEpochOf does.
+func ContextDeltaOf(e Entry) (ContextDelta, bool) {
+	switch e := e.(type) {
+	case ContextDeltaEntry:
+		return e.ContextDelta, true
+	case Node:
+		if e.Role == RoleInjection && e.ContextDelta != nil {
+			return *e.ContextDelta, true
 		}
-		return InstructionsHash(*n.ContextDelta.SetInstructions), true
+	}
+	return ContextDelta{}, false
+}
+
+// IsContextEntry reports whether e carries an epoch or a delta.
+func IsContextEntry(e Entry) bool {
+	if _, ok := ContextEpochOf(e); ok {
+		return true
+	}
+	_, ok := ContextDeltaOf(e)
+	return ok
+}
+
+// ContextText is the frozen text a native context entry adds, "" for any
+// other entry (including older RoleInjection nodes, whose text lives in
+// their Parts).
+func ContextText(e Entry) string {
+	switch c := e.(type) {
+	case ContextEpochEntry:
+		return c.Text
+	case ContextDeltaEntry:
+		return c.Text
+	}
+	return ""
+}
+
+// EntryInstructionsHash resolves the instructions digest e defines: an
+// epoch's, or a delta's that sets instructions; a stored hash wins, and a
+// missing one is computed. ok is false for every other entry. Like
+// ContextEpochOf it does not look at Superseded.
+func EntryInstructionsHash(e Entry) (string, bool) {
+	if ep, ok := ContextEpochOf(e); ok {
+		if ep.InstructionsHash != "" {
+			return ep.InstructionsHash, true
+		}
+		return InstructionsHash(ep.Instructions), true
+	}
+	if d, ok := ContextDeltaOf(e); ok && d.SetInstructions != nil {
+		if d.InstructionsHash != "" {
+			return d.InstructionsHash, true
+		}
+		return InstructionsHash(*d.SetInstructions), true
 	}
 	return "", false
 }

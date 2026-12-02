@@ -36,8 +36,8 @@ var ErrNoDeferred = errors.New("loop: result has no deferred")
 // before any other effect repeats. Once the run's stop is recorded it writes nothing and returns
 // execdomain.ErrStopped unless every result is the stop's own close (code:
 // execution#40): a result arriving after the stop is not committed.
-func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (kernel.Seq, error) {
-	var head kernel.Seq
+func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (Recorded, error) {
+	var out Recorded
 	cancelled := allCancelled(rs)
 	err := c.commit(ctx, w, !cancelled, func(ctx context.Context, t *roundTx) error {
 		if !cancelled && t.stopping {
@@ -102,10 +102,12 @@ func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (
 				nodes = append(nodes, *r.Node)
 			}
 		}
-		var err error
-		if head, err = c.appendNodes(ctx, t.l, w, nodes); err != nil {
+		committed, head, err := c.appendNodes(ctx, t.l, w, nodes)
+		if err != nil {
 			return err
 		}
+		rec := Recorded{Head: head, Refs: refsOf(committed)}
+		t.tx.OnCommit(func() { out = rec })
 		for _, r := range rs {
 			if err := c.effect(ctx, t, r); err != nil {
 				return fmt.Errorf("exec %s: %w", r.Exec, err)
@@ -125,7 +127,7 @@ func (c *Writes) RecordResults(ctx context.Context, w Write, rs []ResultWrite) (
 		}
 		return nil
 	})
-	return head, err
+	return out, err
 }
 
 func resultEvent(n wire.Node) ([]byte, error) {

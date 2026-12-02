@@ -38,6 +38,9 @@ var (
 	ErrImportMalformed   = errors.New("conversation: import malformed")
 	// ErrMetaVersionConflict is returned by MetaRepo.Save on a lost CAS.
 	ErrMetaVersionConflict = errors.New("conversation: branch meta version conflict")
+	// ErrNoClosedForkPoint: a delegate fork of a branch closed nowhere past
+	// its genesis.
+	ErrNoClosedForkPoint = errors.New("conversation: branch has no closed point to fork")
 	// ErrEntryMisplaced: a genesis entry outside seq 1, or a non-genesis at seq 1.
 	ErrEntryMisplaced = errors.New("conversation: entry misplaced in log")
 )

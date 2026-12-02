@@ -79,7 +79,7 @@ func (h *handler) history(w http.ResponseWriter, r *http.Request) {
 			out.Entries[i] = entryJSON{Ref: refOf(e.Ref), Kind: t.Kind, V: t.Version, Body: e.Entry}
 		}
 		if next != nil {
-			out.Next = fmt.Sprintf("%s:%d", next.Branch, next.Seq)
+			out.Next = wire.FormatRef(*next)
 		}
 		if cursor != nil {
 			hash, err := cursor.InstructionsHash(ctx, entries, next != nil)

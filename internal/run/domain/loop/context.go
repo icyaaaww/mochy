@@ -46,7 +46,7 @@ type ModelContext struct {
 // user message is emitted. An epoch bound to a compaction segment that is not
 // the one in effect is skipped too: its prose frames a compacted view this
 // path does not show, as on a fork child that dropped the ancestor's segment.
-func PlanModel(path []PlanNode, seg *convdomain.SegmentView) ModelContext {
+func PlanModel(path []PlanItem, seg *convdomain.SegmentView) ModelContext {
 	p := BuildPlan(path, seg)
 	inEffect := ""
 	if p.Segment != nil {
@@ -78,7 +78,7 @@ func epochShown(epochSeg, inEffect string) bool {
 //     gets TextAborted, and a result that answers no call of its round is
 //     dropped. Parallel results commit as they finish, but the live request
 //     listed them in call order and the rebuilt one must match it.
-func normalise(path []PlanNode, idx []int) []Shown {
+func normalise(path []PlanItem, idx []int) []Shown {
 	var out []Shown
 	round, open := -1, []int(nil) // the round's node and the result index of each call, -1 for none
 	closeRound := func() {
@@ -118,7 +118,7 @@ func normalise(path []PlanNode, idx []int) []Shown {
 
 // openCall is the first call of round with this wire id still waiting for
 // its result; ids repeat when a client derived them from the tool name.
-func openCall(path []PlanNode, round int, open []int, id string) int {
+func openCall(path []PlanItem, round int, open []int, id string) int {
 	if round < 0 || id == "" {
 		return -1
 	}
@@ -132,7 +132,7 @@ func openCall(path []PlanNode, round int, open []int, id string) int {
 
 // repliedByUser reports whether the first of idx that is neither a result
 // nor an injection is a user turn.
-func repliedByUser(path []PlanNode, idx []int) bool {
+func repliedByUser(path []PlanItem, idx []int) bool {
 	for _, i := range idx {
 		switch path[i].Role {
 		case wire.RoleTool, wire.RoleInjection:

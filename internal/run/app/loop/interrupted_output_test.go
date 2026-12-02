@@ -128,7 +128,7 @@ func TestTakeoverPreservesDurableOutputOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n := h.View.Nodes[len(h.View.Nodes)-1].Node
+		n := h.View.Entries[len(h.View.Entries)-1].Entry.(wire.Node)
 		if h.View.Head != before+1 || n.ID != "partial" || !n.Superseded || !n.Incomplete || len(h.View.OpenCalls) != 0 {
 			t.Fatalf("recovered history: %+v", h.View)
 		}

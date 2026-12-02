@@ -29,8 +29,8 @@ func TestRecordEndAndAsk(t *testing.T) {
 		w := write(t, d, "1")
 		rs := endAsk(t, d, &w)
 		h, err := writes(d).RecordResults(ctx, w, rs)
-		if err != nil || h == w.Expected {
-			t.Fatalf("RecordResults = %d, %v", h, err)
+		if err != nil || h.Head == w.Expected {
+			t.Fatalf("RecordResults = %+v, %v", h, err)
 		}
 		e := execution(t, d, rs[0].Exec)
 		if !e.IsEnded() || e.Outcome().Status != execdomain.Completed {
@@ -249,10 +249,11 @@ func TestRecordApprovalsOneAtATime(t *testing.T) {
 			t.Fatalf("same machine after the answer: %+v, %v; want it to share the decision", q, ok)
 		}
 		rs[0].Effect, rs[0].Node, rs[0].Delivers = loopapp.EffectEnd, result(w, rs[0], "done", false), inboxapp.QuestionExec(first.ID())
-		var err error
-		if w.Expected, err = c.RecordResults(ctx, w, rs[0:1]); err != nil {
+		rec, err := c.RecordResults(ctx, w, rs[0:1])
+		if err != nil {
 			t.Fatal(err)
 		}
+		w.Expected = rec.Head
 		if _, err := c.RecordResults(ctx, w, rs[2:3]); err != nil {
 			t.Fatal(err)
 		}

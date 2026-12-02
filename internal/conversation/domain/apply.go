@@ -39,6 +39,11 @@ func (v *WriteView) apply(ref NodeRef, e wire.Entry) wire.Committed {
 			c.Closed = true
 			v.LastClosed = ref
 		}
+	case wire.ContextEpochEntry, wire.ContextDeltaEntry:
+		// check admits a context entry only with no call open: it closes
+		// the path without moving the leaf, which names a message.
+		c.Closed = true
+		v.LastClosed = ref
 	case wire.Segment:
 		v.Segment = &wire.PathSegment{Ref: ref, Segment: e}
 	}

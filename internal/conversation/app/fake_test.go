@@ -79,8 +79,9 @@ type fake struct {
 	forkRaces     int
 	failAppends   map[int]error
 	appends       int
-	// views counts WriteView reads.
-	views int
+	// views counts WriteView reads, lastNodeAt LastNodeAt reads.
+	views      int
+	lastNodeAt int
 }
 
 func newFake() *fake {

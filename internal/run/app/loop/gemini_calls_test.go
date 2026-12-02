@@ -19,6 +19,7 @@ import (
 	"github.com/mochyai/mochy/internal/model/data/protocol"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -161,8 +162,8 @@ func TestGeminiParallelCallsAcrossChunks(t *testing.T) {
 	}
 	var reply *msg.Node
 	results := map[string]string{}
-	for _, n := range h.mem.History().View.Nodes {
-		mn, err := msg.FromWire(h.mem.d.Registry, n.Node)
+	for _, n := range h.mem.History().View.Entries {
+		mn, err := msg.FromWire(h.mem.d.Registry, n.Entry.(wire.Node))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -286,8 +287,8 @@ func TestGeminiCutCallIsKeptNotReplayed(t *testing.T) {
 		t.Fatalf("outcome %+v", res.Outcome)
 	}
 	var cut *msg.Node
-	for _, n := range h.mem.History().View.Nodes {
-		mn, err := msg.FromWire(h.mem.d.Registry, n.Node)
+	for _, n := range h.mem.History().View.Entries {
+		mn, err := msg.FromWire(h.mem.d.Registry, n.Entry.(wire.Node))
 		if err != nil {
 			t.Fatal(err)
 		}

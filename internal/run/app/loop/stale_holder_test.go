@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mochyai/mochy/internal/msg/wire"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
@@ -124,10 +125,10 @@ func TestStaleHolderWritesNothing(t *testing.T) {
 		{"commit segment", func(t *testing.T, d fx) (loopapp.Write, staleCall) {
 			w := answered(t, d, "1")
 			h, err := d.Stores.Conversation.ReadMessages(ctx, w.Branch)
-			if err != nil || len(h.View.Nodes) < 2 {
-				t.Fatalf("history %+v, %v", h.View.Nodes, err)
+			if err != nil || len(h.View.Entries) < 2 {
+				t.Fatalf("history %+v, %v", h.View.Entries, err)
 			}
-			s := loopapp.SegmentWrite{UpTo: h.View.Nodes[0].Node.ID, Keep: h.View.Nodes[1].Node.ID, Summary: "sum"}
+			s := loopapp.SegmentWrite{UpTo: h.View.Entries[0].Ref, Keep: h.View.Entries[1].Entry.(wire.Node).ID, Summary: "sum"}
 			return w, func() error { _, _, err := writes(d).CommitSegment(ctx, w, s); return err }
 		}},
 	}

@@ -77,8 +77,8 @@ func redoCases() map[string]redoCase {
 			rs := adopted(t, r.fx, &w, 1)
 			rs[0].Effect, rs[0].Node = loop.EffectEnd, result(w, rs[0], "done", false)
 			h, err := writes(r.fx).RecordResults(ctx, w, rs)
-			if err != nil || h != w.Expected+1 {
-				t.Fatalf("result head %d, %v", h, err)
+			if err != nil || h.Head != w.Expected+1 {
+				t.Fatalf("result head %d, %v", h.Head, err)
 			}
 			if e := execution(t, r.fx, rs[0].Exec); !e.IsEnded() || e.Outcome().Status != execdomain.Completed {
 				t.Fatalf("tool end %+v", e)
@@ -105,8 +105,8 @@ func redoCases() map[string]redoCase {
 			rs[0].Effect, rs[0].Node = loop.EffectBackground, result(w, rs[0], "background", false)
 			rs[0].Deferred = &tool.Deferred{Kind: tool.DeferBackground, Exec: rs[0].Exec, Pos: rs[0].Key.Pos(), Handle: []byte("handle")}
 			h, err := writes(r.fx).RecordResults(ctx, w, rs)
-			if err != nil || h != w.Expected+1 {
-				t.Fatalf("background head %d, %v", h, err)
+			if err != nil || h.Head != w.Expected+1 {
+				t.Fatalf("background head %d, %v", h.Head, err)
 			}
 			it, _, err := r.Work.Get(t.Context(), workapp.RefKey(toolsapp.KindAwait, workdomain.DedupeKey(rs[0].Exec)))
 			if err != nil || it.State() != workdomain.Scheduled {

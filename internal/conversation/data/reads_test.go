@@ -111,14 +111,20 @@ func testLeaf(t *testing.T, f *fixture) {
 }
 
 // testHistorySegments: ReadMessages resolves the segment in effect's end
-// to its node id.
+// to the entry on the timeline it names.
 func testHistorySegments(t *testing.T, f *fixture) {
 	root := readsFixture(t, f)
 	h, err := f.conv.ReadMessages(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &domain.SegmentView{ID: string(root) + ":6", UpTo: f.node("t0"), Summary: "sum"}
+	var upTo wire.NodeRef
+	for _, e := range h.View.Entries {
+		if n, ok := e.Entry.(wire.Node); ok && n.ID == f.node("t0") {
+			upTo = e.Ref
+		}
+	}
+	want := &domain.SegmentView{ID: string(root) + ":6", UpTo: upTo, Summary: "sum"}
 	if !reflect.DeepEqual(h.Segment, want) {
 		t.Fatalf("Segment = %+v, want %+v", h.Segment, want)
 	}
@@ -164,8 +170,8 @@ func testRange(t *testing.T, f *fixture) {
 		}
 		got = append(got, n)
 	}
-	for _, n := range h.View.Nodes {
-		want = append(want, n.Node)
+	for _, n := range h.View.Entries {
+		want = append(want, n.Entry.(wire.Node))
 	}
 	if len(want) == 0 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("Range yielded %d nodes, want the %d of ReadMessages", len(got), len(want))

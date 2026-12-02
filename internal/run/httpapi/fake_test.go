@@ -24,6 +24,7 @@ import (
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	msgwire "github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/app"
+	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest"
@@ -122,7 +123,7 @@ func (w *world) seed(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if _, err = w.Loop().AppendMessages(ctx, l, s.b, v.Head, &lease, s.nodes); err != nil {
+			if _, _, err = w.Loop().AppendEntries(ctx, l, s.b, v.Head, &lease, loopapp.NodeEntries(s.nodes)); err != nil {
 				return err
 			}
 			return w.DB.Leases().Release(tx, lease)

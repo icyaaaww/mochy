@@ -75,9 +75,12 @@ func displayOf(n wire.Node) display {
 
 // MessageEvidence maps a stored node to response items, keeping call ids
 // and dropping reasoning and provider internals. A task notification is
-// another agent's word, never the user's.
+// another agent's word, never the user's. An epoch or delta is the
+// environment, tool and skill directory the harness showed, not anything
+// said in the conversation, so it is no evidence, in whatever form history
+// stores it.
 func MessageEvidence(n wire.Node) []Evidence {
-	if n.Superseded {
+	if n.Superseded || wire.IsContextEntry(n) {
 		return nil
 	}
 	d := displayOf(n)

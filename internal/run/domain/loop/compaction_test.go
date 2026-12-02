@@ -10,10 +10,10 @@ import (
 	"github.com/mochyai/mochy/internal/runevent"
 )
 
-func pathOf(roles ...wire.Role) []PlanNode {
-	out := make([]PlanNode, len(roles))
+func pathOf(roles ...wire.Role) []PlanItem {
+	out := make([]PlanItem, len(roles))
 	for i, r := range roles {
-		out[i] = PlanNode{ID: kernel.NodeID(fmt.Sprint("n", i)), Role: r}
+		out[i] = PlanItem{ID: kernel.NodeID(fmt.Sprint("n", i)), Role: r}
 	}
 	return out
 }
@@ -55,7 +55,7 @@ func TestPlanOverflow(t *testing.T) {
 	cause := "context_length_exceeded"
 	tests := []struct {
 		name    string
-		path    []PlanNode
+		path    []PlanItem
 		seg     int
 		keep    int
 		failure string

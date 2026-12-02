@@ -31,16 +31,31 @@ func TestForkPoint(t *testing.T) {
 		{"off path", ClosedSite(ref("z", 2), 1), wire.BranchUser, ErrForkPointInvalid},
 		{"beyond head", ClosedSite(ref("a", 9), 1), wire.BranchUser, ErrForkPointInvalid},
 		{"delegate at last closed", ClosedSite(ref("a", 2), 1), wire.BranchDelegate, nil},
-		{"delegate elsewhere", ClosedSite(ref("a", 1), 0), wire.BranchDelegate, ErrForkPointInvalid},
+		{"delegate elsewhere", open, wire.BranchDelegate, ErrForkPointInvalid},
+		{"delegate at genesis of a closed parent", GenesisSite("a"), wire.BranchDelegate, ErrForkPointInvalid},
 	}
 	for _, c := range cases {
 		_, _, fact, err := Fork(v, c.site, c.kind, "b", "r2")
 		if !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
 		}
-		if err == nil && fact.AtNo != c.site.No {
-			t.Errorf("%s: AtNo = %d, want %d", c.name, fact.AtNo, c.site.No)
+		if err == nil && (fact.AtNo != c.site.No || fact.At != c.site.Numbered) {
+			t.Errorf("%s: fact at %v No %d, want %v No %d", c.name, fact.At, fact.AtNo, c.site.Numbered, c.site.No)
 		}
+	}
+
+	// A delegate fork of a parent closed nowhere past its genesis fails with
+	// ErrNoClosedForkPoint, whether LastClosed is zero or the root genesis.
+	_, emptyRoot := NewRootLog("o", "t", "r")
+	if _, _, _, err := Fork(emptyRoot, ForkSite{}, wire.BranchDelegate, "d1", "r2"); !errors.Is(err, ErrNoClosedForkPoint) {
+		t.Errorf("delegate of empty root: err = %v, want %v", err, ErrNoClosedForkPoint)
+	}
+	_, emptyChild, _, err := Fork(v, GenesisSite("a"), wire.BranchUser, "c", "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := Fork(emptyChild, GenesisSite("a"), wire.BranchDelegate, "d2", "r2"); !errors.Is(err, ErrNoClosedForkPoint) {
+		t.Errorf("delegate of empty genesis child: err = %v, want %v", err, ErrNoClosedForkPoint)
 	}
 }
 

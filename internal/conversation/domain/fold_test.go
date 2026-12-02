@@ -34,8 +34,8 @@ func TestFoldPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []kernel.NodeID
-	for _, n := range s.Nodes {
-		ids = append(ids, n.Node.ID)
+	for _, n := range s.Entries {
+		ids = append(ids, n.Entry.(wire.Node).ID)
 	}
 	if !reflect.DeepEqual(ids, []kernel.NodeID{"n1", "n2", "m1", "m2"}) {
 		t.Errorf("nodes = %v", ids)

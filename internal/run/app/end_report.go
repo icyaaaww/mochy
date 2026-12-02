@@ -24,8 +24,8 @@ func (s Stores) subagentReport(ctx context.Context, l *actapp.Listing, r domain.
 	}
 	res := ldomain.SubagentResult{Status: ldomain.SubagentStatus(string(o.Status), o.FailureKind),
 		Run: r.ID, Branch: r.Branch, Tree: r.Tree, Error: o.Reason}
-	for i := len(v.Nodes) - 1; i >= 0 && res.Text == ""; i-- {
-		if n := v.Nodes[i].Node; n.Origin.Run == r.ID {
+	for i := len(v.Entries) - 1; i >= 0 && res.Text == ""; i-- {
+		if n, ok := v.Entries[i].Entry.(wire.Node); ok && n.Origin.Run == r.ID {
 			res.Text = answerText(n)
 		}
 	}

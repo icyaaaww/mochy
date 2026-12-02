@@ -47,8 +47,12 @@ func (a *attempt) announceAdmitted(ctx context.Context) error {
 		continues bool
 	}
 	moved := map[inboxdomain.ItemID]deliveredInfo{}
-	for _, n := range a.nodes {
-		if id, ok := itemOf(n.Node); ok && n.Origin.Run == a.spec.Run {
+	for _, e := range a.entries {
+		n, isNode := e.Entry.(wire.Node)
+		if !isNode {
+			continue
+		}
+		if id, ok := itemOf(n); ok && n.Origin.Run == a.spec.Run {
 			moved[id] = deliveredInfo{at: n.Timing.Body.Start, continues: n.ContinuesRun}
 		}
 	}
@@ -102,11 +106,11 @@ func (a *attempt) liveSkills(ctx context.Context) (skills []wire.SkillSummary, u
 // before or at seg.UpTo (most recently invoked first). LoadSkills enforces
 // Selection.Skills so revoked or deleted skills are skipped; on transient
 // errors any resolved skills are still recovered and the error is logged.
-func (a *attempt) loadCompactedSkills(ctx context.Context, nodes []wire.Node, seg *convdomain.SegmentView) []domain.CompactedSkill {
+func (a *attempt) loadCompactedSkills(ctx context.Context, timeline []wire.PathEntry, seg *convdomain.SegmentView) []domain.CompactedSkill {
 	if a.d.p.Catalog == nil || len(a.spec.Config.Selection.Skills) == 0 {
 		return nil
 	}
-	names := domain.CollectCompactedSkillNames(nodes, seg)
+	names := domain.CollectCompactedSkillNames(timeline, seg)
 	if len(names) == 0 {
 		return nil
 	}

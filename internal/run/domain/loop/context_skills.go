@@ -141,7 +141,7 @@ func matchSkillToolNode(n wire.Node, header, reinvoke, expected string) skillToo
 //   - Otherwise (not visible post-segment, recovered only by an epoch the
 //     request does not show or without a fork-safe copy, omitted by compaction
 //     budget, or SKILL.md edited so content differs) -> rendered unchanged.
-func ElideDuplicateSkill(nodes []wire.Node, seg *convdomain.SegmentView, name, rendered string) string {
+func ElideDuplicateSkill(entries []wire.PathEntry, seg *convdomain.SegmentView, name, rendered string) string {
 	if name == "" || rendered == "" {
 		return rendered
 	}
@@ -150,24 +150,26 @@ func ElideDuplicateSkill(nodes []wire.Node, seg *convdomain.SegmentView, name, r
 		return rendered
 	}
 	start, inEffect := 0, ""
-	if activeSeg, segIdx := activeSegmentOf(nodes, seg); activeSeg != nil && segIdx >= 0 {
+	if activeSeg, segIdx := activeSegmentOf(entries, seg); activeSeg != nil && segIdx >= 0 {
 		start, inEffect = segIdx+1, activeSeg.ID
 	}
 	reinvoke := truncatedReinvokePrefix(name)
 	var renderedHash string
-	for i := len(nodes) - 1; i >= start; i-- {
-		n := nodes[i]
-		if n.Superseded {
+	for i := len(entries) - 1; i >= start; i-- {
+		e := entries[i].Entry
+		if superseded(e) {
 			continue
 		}
-		switch matchSkillToolNode(n, header, reinvoke, rendered) {
-		case skillToolExact:
-			return fmt.Sprintf("Skill %q is already loaded above; instructions unchanged.", name)
-		case skillToolDifferent:
-			return rendered
+		if n, ok := e.(wire.Node); ok {
+			switch matchSkillToolNode(n, header, reinvoke, rendered) {
+			case skillToolExact:
+				return fmt.Sprintf("Skill %q is already loaded above; instructions unchanged.", name)
+			case skillToolDifferent:
+				return rendered
+			}
 		}
-		if n.Role == wire.RoleInjection && n.ContextEpoch != nil && epochShown(n.ContextEpoch.SegmentID, inEffect) {
-			for _, rs := range n.ContextEpoch.RecoveredSkills {
+		if ep, ok := wire.ContextEpochOf(e); ok && epochShown(ep.SegmentID, inEffect) {
+			for _, rs := range ep.RecoveredSkills {
 				if rs.Name != name {
 					continue
 				}
@@ -176,7 +178,7 @@ func ElideDuplicateSkill(nodes []wire.Node, seg *convdomain.SegmentView, name, r
 						renderedHash = wire.SkillContentHash(rendered)
 					}
 					if rs.ContentHash != "" && rs.ContentHash == renderedHash {
-						if n.ContextEpoch.SegmentID == "" || hasExactSkillInTail(nodes[:i], name, rendered) {
+						if ep.SegmentID == "" || hasExactSkillInTail(entries[:i], name, rendered) {
 							return fmt.Sprintf("Skill %q was loaded earlier (see the recovered-skills reminder above); this is a NEW invocation — follow those instructions now, including any setup steps.", name)
 						}
 					}
@@ -196,17 +198,18 @@ func ElideDuplicateSkill(nodes []wire.Node, seg *convdomain.SegmentView, name, r
 // Because branch paths are append-only from seq 1 across compactions, scanning
 // real non-superseded activate_skill calls preserves true invocation recency
 // across multiple compactions without inverting kept-tail order against prior
-// ContextEpoch nodes.
-func CollectCompactedSkillNames(nodes []wire.Node, seg *convdomain.SegmentView) []string {
-	activeSeg, segIdx := activeSegmentOf(nodes, seg)
+// ContextEpoch entries.
+func CollectCompactedSkillNames(entries []wire.PathEntry, seg *convdomain.SegmentView) []string {
+	activeSeg, segIdx := activeSegmentOf(entries, seg)
 	if activeSeg == nil || segIdx < 0 {
 		return nil
 	}
 	var activeCalls map[string]string
 	var invoked []string
 	compacted := make(map[string]bool)
-	for i, n := range nodes {
-		if n.Superseded {
+	for i, e := range entries {
+		n, ok := e.Entry.(wire.Node)
+		if !ok || n.Superseded {
 			continue
 		}
 		switch n.Role {
@@ -262,7 +265,7 @@ func CollectCompactedSkillNames(nodes []wire.Node, seg *convdomain.SegmentView) 
 // applies the per-skill 5K-token rune-safe truncation cap, and greedily packs
 // candidates into the 25K-token total recovery budget (continuing past oversize
 // candidates so smaller earlier skills can still fit).
-func PlanRecoveredSkills(keptTail []wire.Node, candidates []CompactedSkill) (planned []PlannedRecoveredSkill, omitted []string) {
+func PlanRecoveredSkills(keptTail []wire.PathEntry, candidates []CompactedSkill) (planned []PlannedRecoveredSkill, omitted []string) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -304,11 +307,15 @@ func PlanRecoveredSkills(keptTail []wire.Node, candidates []CompactedSkill) (pla
 	return planned, omitted
 }
 
-func hasExactSkillInTail(tail []wire.Node, name, content string) bool {
+func hasExactSkillInTail(tail []wire.PathEntry, name, content string) bool {
 	header := skillContentHeader(name)
 	reinvoke := truncatedReinvokePrefix(name)
 	for i := len(tail) - 1; i >= 0; i-- {
-		switch matchSkillToolNode(tail[i], header, reinvoke, content) {
+		n, ok := tail[i].Entry.(wire.Node)
+		if !ok {
+			continue
+		}
+		switch matchSkillToolNode(n, header, reinvoke, content) {
 		case skillToolExact:
 			return true
 		case skillToolDifferent:

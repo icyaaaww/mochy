@@ -82,17 +82,27 @@ func (s Stores) AppendAtHead(ctx context.Context, l *actapp.Listing, b kernel.Br
 	if err != nil {
 		return 0, err
 	}
-	return s.AppendMessages(ctx, l, b, v.Head, &lease, nodes)
+	_, head, err := s.AppendEntries(ctx, l, b, v.Head, &lease, NodeEntries(nodes))
+	return head, err
 }
 
-// AppendMessages appends nodes to b after expected through the listed
+// AppendEntries appends entries to b after expected through the listed
 // Repos of l's Tx: the MessageCommitted goes to the listing too. Each is
-// stored sanitized (wire.Sanitized); the caller's nodes are left alone.
-func (s Stores) AppendMessages(ctx context.Context, l *actapp.Listing, b kernel.BranchID, expected kernel.Seq, lease *kernel.LeaseRef, nodes []wire.Node) (kernel.Seq, error) {
-	entries := make([]wire.Entry, len(nodes))
-	for i, n := range nodes {
-		entries[i] = wire.Sanitized(n)
+// stored sanitized (wire.SanitizedEntry); the caller's entries are left
+// alone. It returns the entries as committed, with their refs.
+func (s Stores) AppendEntries(ctx context.Context, l *actapp.Listing, b kernel.BranchID, expected kernel.Seq, lease *kernel.LeaseRef, entries []wire.Entry) ([]wire.Committed, kernel.Seq, error) {
+	stored := make([]wire.Entry, len(entries))
+	for i, e := range entries {
+		stored[i] = wire.SanitizedEntry(e)
 	}
-	_, head, err := convapp.NewAppendEntries().Do(ctx, s.conv(l), b, expected, lease, entries)
-	return head, err
+	return convapp.NewAppendEntries().Do(ctx, s.conv(l), b, expected, lease, stored)
+}
+
+// NodeEntries is nodes as log entries.
+func NodeEntries(nodes []wire.Node) []wire.Entry {
+	out := make([]wire.Entry, len(nodes))
+	for i, n := range nodes {
+		out[i] = n
+	}
+	return out
 }

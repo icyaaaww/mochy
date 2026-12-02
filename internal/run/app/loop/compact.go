@@ -55,7 +55,7 @@ func (a *attempt) overflowed(err error) bool {
 	defer a.mu.Unlock()
 	a.closeStream()
 	a.round, a.partial, a.got = nil, "", nil
-	path := a.path(len(a.nodes))
+	path := a.path(len(a.entries))
 	o := domain.PlanOverflow(path, domain.SegmentAt(path, a.segment), causeText(err))
 	a.overflow = &o
 	return true
@@ -84,7 +84,7 @@ func (a *attempt) compact(ctx context.Context, keep int) error {
 		summary, err := a.summarize(ctx, cut)
 		if f, ok := overflowFailure(err); ok {
 			a.mu.Lock()
-			path := a.path(len(a.nodes))
+			path := a.path(len(a.entries))
 			cut = domain.PrevCut(path, domain.SegmentAt(path, a.segment), cut)
 			a.mu.Unlock()
 			if cut < 0 {
@@ -133,7 +133,7 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 	}
 	a.mu.Lock()
 	plan, err := domain.CompileContext(domain.CompileInput{
-		Nodes:     a.wireNodes(),
+		Entries:   a.timeline(),
 		Segment:   a.segment,
 		Snapshots: a.snapshots,
 		Cut:       cut,
@@ -219,11 +219,18 @@ func (direct) AfterModelRewriteState(ctx context.Context, st *adk.ChatModelAgent
 // commitSegment commits summary in place of the path before cut, appended
 // after w's head, the one the summary was planned at, and once the last
 // segment of a compaction commits (final) shows where the context now
-// starts. cut starts a reply, so nodes are on both sides of it.
+// starts. cut starts a reply, so entries are on both sides of it and the
+// one at cut is a node.
 func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary string, final bool) error {
 	a.mu.Lock()
-	s := SegmentWrite{UpTo: a.nodes[cut-1].ID, Keep: a.nodes[cut].ID, Summary: summary}
-	keepUID := wire.NodeUID(a.nodes[cut].Node)
+	keep, ok := a.entries[cut].Entry.(wire.Node)
+	if !ok {
+		ref := a.entries[cut].Ref
+		a.mu.Unlock()
+		return fmt.Errorf("loop: compaction keeps from a context entry at %s", wire.FormatRef(ref))
+	}
+	s := SegmentWrite{UpTo: a.entries[cut-1].Ref, Keep: keep.ID, Summary: summary}
+	keepUID := wire.NodeUID(keep)
 	a.mu.Unlock()
 	head, no, err := a.d.w.CommitSegment(ctx, w, s)
 	if err != nil {
@@ -232,7 +239,7 @@ func (a *attempt) commitSegment(ctx context.Context, w Write, cut int, summary s
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.head = head
-	a.segment = &convdomain.SegmentView{ID: fmt.Sprintf("%s:%d", a.spec.Branch, head), UpTo: s.UpTo, Summary: summary}
+	a.segment = &convdomain.SegmentView{ID: wire.FormatRef(wire.NodeRef{Branch: a.spec.Branch, Seq: head}), UpTo: s.UpTo, Summary: summary}
 	if !final {
 		return nil
 	}

@@ -107,15 +107,18 @@ func TestReadWitnessFollowsRetainedContext(t *testing.T) {
 	})
 }
 
-// segmented is the branch's history with one committed compaction.
+// segmented is the branch's history with one committed compaction, which
+// ends at node upTo.
 type segmented struct {
 	app.HistoryReader
-	seg *convdomain.SegmentView
+	upTo kernel.NodeID
 }
 
 func (s segmented) ReadMessages(ctx context.Context, b kernel.BranchID) (convapp.History, error) {
 	h, err := s.HistoryReader.ReadMessages(ctx, b)
-	h.Segment = s.seg
+	if s.upTo != "" {
+		h.Segment = &convdomain.SegmentView{ID: "s1", UpTo: refOf(h.View.Entries, s.upTo), Summary: "summary: the file was read"}
+	}
 	return h, err
 }
 
@@ -126,11 +129,11 @@ func TestReadWitnessExpiresBehindSegment(t *testing.T) {
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		for _, c := range []struct {
 			name    string
-			seg     *convdomain.SegmentView
+			upTo    kernel.NodeID
 			wantErr bool
 		}{
-			{"read visible", nil, false},
-			{"read compacted", &convdomain.SegmentView{ID: "s1", UpTo: "a1", Summary: "summary: the file was read"}, true},
+			{"read visible", "", false},
+			{"read compacted", "a1", true},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				h := newHarness(t, turn{calls: []schema.ToolCall{call("c3", "Edit", `{}`)}}, turn{text: "done"})
@@ -144,7 +147,7 @@ func TestReadWitnessExpiresBehindSegment(t *testing.T) {
 						Msg: schema.AssistantMessage("read", nil)},
 					msg.Node{ID: "u1", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("now edit")})
 				newFileFakes(h)
-				h.ports = func(p *app.Ports) { p.History = segmented{HistoryReader: h.mem.d.Stores.Conversation, seg: c.seg} }
+				h.ports = func(p *app.Ports) { p.History = segmented{HistoryReader: h.mem.d.Stores.Conversation, upTo: c.upTo} }
 				h.mustDrive(app.Ended)
 				edit := h.toolNodes()["Edit"]
 				if edit.Meta.IsError != c.wantErr {

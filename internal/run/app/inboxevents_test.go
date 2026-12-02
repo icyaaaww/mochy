@@ -11,6 +11,7 @@ import (
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
@@ -58,8 +59,8 @@ func TestClaimEmitsInboxDelivered(t *testing.T) {
 		open(t, d, w)
 		c := writes(d)
 		h, err := d.Stores.Conversation.ReadMessages(ctx, w.Branch)
-		if ns := h.View.Nodes; err != nil || len(ns) != 1 || ns[0].Node.ClientID != "" || ns[0].Node.Origin.Model != "" {
-			t.Fatalf("history %+v, %v; want the own message untagged", h.View.Nodes, err)
+		if ns := h.View.Entries; err != nil || len(ns) != 1 || ns[0].Entry.(wire.Node).ClientID != "" || ns[0].Entry.(wire.Node).Origin.Model != "" {
+			t.Fatalf("history %+v, %v; want the own message untagged", h.View.Entries, err)
 		}
 		result, _ := json.Marshal(runevent.Event{Type: runevent.ToolCallResult, ToolCallID: "c1", Content: "out"})
 		if _, err := d.Exec.EmitEvent(w.Ref.Lease, result); err != nil {
@@ -71,8 +72,12 @@ func TestClaimEmitsInboxDelivered(t *testing.T) {
 		}
 		items := pending(t, d, w.Branch, inboxdomain.RoundBoundary)
 		got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil)
-		if err != nil || len(got.Nodes) != 1 || got.Nodes[0].Origin.Model != "m1" {
-			t.Fatalf("round claim %+v, %v; want the delivered node on model m1", got.Nodes, err)
+		var n0 wire.Node
+		if len(got.Entries) == 1 {
+			n0, _ = got.Entries[0].Entry.(wire.Node)
+		}
+		if err != nil || len(got.Entries) != 1 || n0.Origin.Model != "m1" {
+			t.Fatalf("round claim %+v, %v; want the delivered node on model m1", got.Entries, err)
 		}
 		names, values := customs(t, chunks(t, d, w))
 		want := []string{string(runevent.ToolCallResult), runevent.InboxDeliveredName}
@@ -83,9 +88,9 @@ func TestClaimEmitsInboxDelivered(t *testing.T) {
 		if err := json.Unmarshal(values[runevent.InboxDeliveredName], &e); err != nil {
 			t.Fatal(err)
 		}
-		if e.Item != q.Item || e.Kind != runevent.InboxUserMessage || e.Key != "k-q" || e.MessageID != got.Nodes[0].ClientID ||
+		if e.Item != q.Item || e.Kind != runevent.InboxUserMessage || e.Key != "k-q" || e.MessageID != n0.ClientID ||
 			e.MessageID != "inbox_"+itoa(e.Seq) {
-			t.Fatalf("entry %+v, node client id %q", e, got.Nodes[0].ClientID)
+			t.Fatalf("entry %+v, node client id %q", e, n0.ClientID)
 		}
 	})
 }
@@ -115,11 +120,13 @@ func TestClaimContinuesRunMatchesDeliveredNode(t *testing.T) {
 		}
 		items := pending(t, d, w.Branch, inboxdomain.RoundBoundary)
 		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil)
-		if err != nil || len(got.Nodes) != 2 {
-			t.Fatalf("ClaimInputs = %+v, %v; want 2 nodes", got.Nodes, err)
+		if err != nil || len(got.Entries) != 2 {
+			t.Fatalf("ClaimInputs = %+v, %v; want 2 entries", got.Entries, err)
 		}
-		if got.Nodes[0].ContinuesRun || !got.Nodes[1].ContinuesRun {
-			t.Fatalf("persisted ContinuesRun = [%v, %v], want [false, true]", got.Nodes[0].ContinuesRun, got.Nodes[1].ContinuesRun)
+		n0, _ := got.Entries[0].Entry.(wire.Node)
+		n1, _ := got.Entries[1].Entry.(wire.Node)
+		if n0.ContinuesRun || !n1.ContinuesRun {
+			t.Fatalf("persisted ContinuesRun = [%v, %v], want [false, true]", n0.ContinuesRun, n1.ContinuesRun)
 		}
 		var delivered []runevent.InboxEntry
 		for _, ch := range chunks(t, d, w) {
@@ -223,8 +230,8 @@ func TestClaimRetryEmitsInboxDeliveredOnce(t *testing.T) {
 		items := pending(t, d, w.Branch, inboxdomain.RoundBoundary)
 		db := &lostCASOnce{DB: d.DB, armed: true}
 		d.Tx = db
-		if got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil); err != nil || len(got.Nodes) != 1 {
-			t.Fatalf("round claim %+v, %v", got.Nodes, err)
+		if got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil); err != nil || len(got.Entries) != 1 {
+			t.Fatalf("round claim %+v, %v", got.Entries, err)
 		}
 		if db.armed {
 			t.Fatal("the claim Tx was not rerun")

@@ -48,7 +48,7 @@ func TestRunEndFailedClosesOpenCalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.Expected = h
+		w.Expected = h.Head
 		p := endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Failed(runevent.FailureInternal))
 		if dangling, err := d.Stores.Conversation.Dangling(ctx, w.Branch, w.Ref.Run); err != nil || len(dangling) != 2 {
 			t.Fatalf("dangling %v, %v, want 2 calls", dangling, err)

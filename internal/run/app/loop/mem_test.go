@@ -4,6 +4,7 @@ import (
 	"context"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -233,7 +234,7 @@ func (m *mem) Seed(ns ...msg.Node) {
 	}
 	m.tx(func(ctx context.Context, _ store.Tx, li *actapp.Listing) error {
 		var err error
-		m.seeded, err = m.stores().AppendMessages(ctx, li, m.branch, h.View.Head, &l, m.wireNodes(ns...))
+		_, m.seeded, err = m.stores().AppendEntries(ctx, li, m.branch, h.View.Head, &l, app.NodeEntries(m.wireNodes(ns...)))
 		return err
 	})
 }
@@ -268,9 +269,9 @@ func (m *mem) History() convapp.History {
 func (m *mem) RawNodes() []wire.Node {
 	m.t.Helper()
 	h := m.History()
-	out := make([]wire.Node, len(h.View.Nodes))
-	for i, n := range h.View.Nodes {
-		out[i] = n.Node
+	out := make([]wire.Node, len(h.View.Entries))
+	for i, n := range h.View.Entries {
+		out[i] = n.Entry.(wire.Node)
 	}
 	return out
 }
@@ -285,11 +286,11 @@ func (m *mem) Nodes() []msg.Node {
 		m.t.Fatal(err)
 	}
 	var out []msg.Node
-	for _, n := range h.View.Nodes {
-		if n.Node.ContextEpoch != nil || n.Node.ContextDelta != nil {
+	for _, n := range h.View.Entries {
+		if n.Entry.(wire.Node).ContextEpoch != nil || n.Entry.(wire.Node).ContextDelta != nil {
 			continue
 		}
-		mn, err := msg.FromWire(reg, n.Node)
+		mn, err := msg.FromWire(reg, n.Entry.(wire.Node))
 		if err != nil {
 			m.t.Fatal(err)
 		}
@@ -305,13 +306,32 @@ func messagesOf(t *testing.T, h convapp.History) []msg.Node {
 	if err := reg.Register("sig", wire.JSONCodec[string]()); err != nil {
 		t.Fatal(err)
 	}
-	out := make([]msg.Node, len(h.View.Nodes))
-	for i, n := range h.View.Nodes {
-		m, err := msg.FromWire(reg, n.Node)
+	out := make([]msg.Node, len(h.View.Entries))
+	for i, n := range h.View.Entries {
+		m, err := msg.FromWire(reg, n.Entry.(wire.Node))
 		if err != nil {
 			t.Fatal(err)
 		}
 		out[i] = m
 	}
 	return out
+}
+
+// refOf is where node id was committed on the timeline entries, the zero
+// ref when it is not there.
+func refOf(entries []wire.PathEntry, id kernel.NodeID) wire.NodeRef {
+	for _, e := range entries {
+		if n, ok := e.Entry.(wire.Node); ok && n.ID == id {
+			return e.Ref
+		}
+	}
+	return wire.NodeRef{}
+}
+
+// nodeIndex is the index of node id on the timeline entries, -1 for none.
+func nodeIndex(entries []wire.PathEntry, id kernel.NodeID) int {
+	return slices.IndexFunc(entries, func(e wire.PathEntry) bool {
+		n, ok := e.Entry.(wire.Node)
+		return ok && n.ID == id
+	})
 }

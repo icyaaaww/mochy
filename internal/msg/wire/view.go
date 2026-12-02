@@ -18,18 +18,14 @@ type Committed struct {
 	At     time.Time
 }
 
-// PathEntry is one raw history entry on a path, segments and failures
-// included, as ReadHistory returns it.
+// PathEntry is one log entry on a branch path with its physical ref. From
+// ReadHistory it is a raw stored entry (segments and failures included) and
+// No is 0. In PathView.Entries it is the timeline a context is compiled
+// from: nodes and context entries, No set on nodes only.
 type PathEntry struct {
 	Ref   NodeRef
 	Entry Entry
-}
-
-// PathNode is a node on a folded path; No is its global message number.
-type PathNode struct {
-	Ref  NodeRef
-	Node Node
-	No   int64
+	No    int64
 }
 
 // PathSegment is a segment on a path with the ref of its own entry.
@@ -46,15 +42,15 @@ type OpenCall struct {
 	Run    kernel.RunID
 }
 
-// PathView is a branch path folded from root to head: every node in path
-// order, the segment in effect (the branch's last, which reaches furthest:
-// each segment it commits reaches past the one before), nil when none,
-// and the calls still open.
+// PathView is a branch path folded from root to head: every node and
+// context entry in path order, the segment in effect (the branch's last,
+// which reaches furthest: each segment it commits reaches past the one
+// before), nil when none, and the calls still open.
 type PathView struct {
 	Branch     kernel.BranchID
 	Head       kernel.Seq
 	LastClosed NodeRef
-	Nodes      []PathNode
+	Entries    []PathEntry
 	Segment    *PathSegment
 	OpenCalls  []OpenCall
 }
@@ -65,8 +61,10 @@ func (v PathView) Apply(c Committed) PathView {
 	v.Head = c.Ref.Seq
 	switch e := c.Entry.(type) {
 	case Node:
-		v.Nodes = append(v.Nodes, PathNode{Ref: c.Ref, Node: e, No: c.No})
+		v.Entries = append(v.Entries, PathEntry{Ref: c.Ref, Entry: e, No: c.No})
 		v.OpenCalls = settle(v.OpenCalls, c.Ref, e)
+	case ContextEpochEntry, ContextDeltaEntry:
+		v.Entries = append(v.Entries, PathEntry{Ref: c.Ref, Entry: e})
 	case Segment:
 		v.Segment = &PathSegment{Ref: c.Ref, Segment: e}
 	}

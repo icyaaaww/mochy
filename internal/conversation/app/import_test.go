@@ -63,8 +63,8 @@ func TestImportNewTree(t *testing.T) {
 		t.Fatalf("first = %+v", first)
 	}
 	pv, err := NewFoldBranch(f.read().Branches()).Do(context.Background(), first.Branch)
-	if err != nil || len(pv.Nodes) != 3 {
-		t.Fatalf("folded %d nodes, %v", len(pv.Nodes), err)
+	if err != nil || len(pv.Entries) != 3 {
+		t.Fatalf("folded %d nodes, %v", len(pv.Entries), err)
 	}
 	if m := f.st.metas[first.Branch]; m.Title == nil || *m.Title != (domain.Title{Text: "imported", Source: wire.TitleUser}) {
 		t.Errorf("meta = %+v", m)
@@ -138,8 +138,8 @@ func TestImportAppend(t *testing.T) {
 		t.Fatalf("append = %+v", r)
 	}
 	pv, err := NewFoldBranch(f.read().Branches()).Do(context.Background(), "b")
-	if err != nil || len(pv.Nodes) != 3 {
-		t.Fatalf("folded %d nodes, %v", len(pv.Nodes), err)
+	if err != nil || len(pv.Entries) != 3 {
+		t.Fatalf("folded %d nodes, %v", len(pv.Entries), err)
 	}
 	if r := importOne(t, imp, kernel.Principal{Owner: "o2"}, item("x", "b", exported(t, 1))); !errors.Is(r.Err, domain.ErrForbidden) {
 		t.Errorf("other owner: %+v", r)

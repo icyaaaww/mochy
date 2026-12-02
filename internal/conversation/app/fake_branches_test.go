@@ -195,3 +195,17 @@ func (r branches) NodeIndex(_ context.Context, t kernel.TreeID) ([]domain.IndexN
 	}
 	return out, nil
 }
+
+func (r branches) LastNodeAt(_ context.Context, b kernel.BranchID, upTo kernel.Seq) (kernel.Seq, int64, bool, error) {
+	r.f.lastNodeAt++
+	var (
+		seq kernel.Seq
+		no  int64
+	)
+	for _, x := range r.st.nodes {
+		if x.ref.Branch == b && x.ref.Seq <= upTo && x.ref.Seq > seq {
+			seq, no = x.ref.Seq, x.no
+		}
+	}
+	return seq, no, seq > 0, nil
+}

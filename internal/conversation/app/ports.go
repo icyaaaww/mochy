@@ -85,6 +85,8 @@ type TreeRepo interface {
 //     allocated again.
 //   - Point and PointByNo locate a node by id or by No; an unknown one is
 //     ErrForkPointInvalid.
+//   - LastNodeAt finds b's last node at or before seq upTo in the node
+//     index, with its No; ok is false when there is none.
 //   - ReadLog reads seqs from..to inclusive with each entry's No and
 //     write time.
 //   - NodeIndex reads every committed node of the tree's branches from the
@@ -103,6 +105,7 @@ type BranchRepo interface {
 	ReserveNos(ctx context.Context, no int64) error
 	Point(ctx context.Context, n kernel.NodeID) (NodePoint, error)
 	PointByNo(ctx context.Context, no int64) (NodePoint, error)
+	LastNodeAt(ctx context.Context, b kernel.BranchID, upTo kernel.Seq) (seq kernel.Seq, no int64, ok bool, err error)
 	ReadLog(ctx context.Context, b kernel.BranchID, from, to kernel.Seq) ([]domain.LogEntry, error)
 	NodeIndex(ctx context.Context, t kernel.TreeID) ([]domain.IndexNode, error)
 }

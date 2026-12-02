@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/mochyai/mochy/internal/inject"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/tools/app"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -86,7 +87,7 @@ func TestTodoReminder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := tc.req
-			req.Nodes = tc.h
+			req.Entries = timelineOf(tc.h)
 			nodes, err := app.NewTodoReminder().Contribute(testCtx(t), req)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
@@ -120,7 +121,7 @@ func TestTodoReminderRepeats(t *testing.T) {
 	n := domain.TodoReminderTurnTrigger
 	req := inject.Req{Owner: owner, Branch: "b", Run: "r", FirstOfRun: true, Tools: []string{domain.ToolTodoWrite}}
 	h := branch(runTestsArgs, n, n)
-	req.Nodes = h
+	req.Entries = timelineOf(h)
 	nodes, err := app.NewTodoReminder().Contribute(testCtx(t), req)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("first reminder: %v, %d nodes", err, len(nodes))
@@ -128,7 +129,7 @@ func TestTodoReminderRepeats(t *testing.T) {
 	h = append(h, nodes[0])
 	for i := range n {
 		h = append(h, turns(1)...)
-		req.Nodes = h
+		req.Entries = timelineOf(h)
 		got, err := app.NewTodoReminder().Contribute(testCtx(t), req)
 		if err != nil {
 			t.Fatal(err)
@@ -148,8 +149,9 @@ func TestTodoReminderTakeoverIdempotency(t *testing.T) {
 	rem := app.NewTodoReminder()
 	req := inject.Req{Owner: owner, Branch: "b", Run: "r1", FirstOfRun: true, Tools: []string{domain.ToolTodoWrite}}
 
-	// ContextEpoch / ContextDelta nodes in Body do not suppress a due reminder,
-	// even if their rendered text were to start with <todo_reminder>\n.
+	// ContextEpoch / ContextDelta entries in Body, legacy nodes and native
+	// entries alike, do not suppress a due reminder, even if their rendered
+	// text were to start with <todo_reminder>\n.
 	h := append(branch(runTestsArgs, n, n),
 		wire.Node{
 			Role:         wire.RoleInjection,
@@ -164,7 +166,12 @@ func TestTodoReminderTakeoverIdempotency(t *testing.T) {
 			Parts:        wire.Parts{wire.Text{Text: "<todo_reminder>\ndelta text\n</todo_reminder>"}},
 		},
 	)
-	req.Nodes = h
+	native := []wire.PathEntry{
+		{Ref: wire.NodeRef{Branch: "b", Seq: 900}, Entry: wire.ContextEpochEntry{Text: "<todo_reminder>\nnot a todo reminder\n</todo_reminder>",
+			ContextEpoch: wire.ContextEpoch{Reason: wire.EpochReasonInitial}}},
+		{Ref: wire.NodeRef{Branch: "b", Seq: 901}, Entry: wire.ContextDeltaEntry{Text: "<todo_reminder>\ndelta text\n</todo_reminder>"}},
+	}
+	req.Entries = append(timelineOf(h), native...)
 	nodes, err := rem.Contribute(testCtx(t), req)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("initial boundary: err=%v nodes=%d, want 1", err, len(nodes))
@@ -176,7 +183,7 @@ func TestTodoReminderTakeoverIdempotency(t *testing.T) {
 	// committed since).
 	committed := nodes[0]
 	committed.Origin = wire.Origin{Run: "r1"}
-	req.Nodes = append(h, committed)
+	req.Entries = timelineOf(append(h, committed))
 	req.Run = "r1"
 	again, err := rem.Contribute(testCtx(t), req)
 	if err != nil {
@@ -185,4 +192,14 @@ func TestTodoReminderTakeoverIdempotency(t *testing.T) {
 	if len(again) != 0 {
 		t.Fatalf("takeover emitted %d duplicate reminder(s), want 0", len(again))
 	}
+}
+
+// timelineOf is h as the loop hands it to a contributor, each node at its
+// own ref.
+func timelineOf(h []wire.Node) []wire.PathEntry {
+	out := make([]wire.PathEntry, len(h))
+	for i, n := range h {
+		out[i] = wire.PathEntry{Ref: wire.NodeRef{Branch: "b", Seq: kernel.Seq(i + 2)}, Entry: n}
+	}
+	return out
 }

@@ -47,7 +47,7 @@ func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (text string, e
 		return "", err
 	}
 
-	c, ok, rawTraits, active, closedText, isClosed, preAdopted, wireNodes := a.callSetup(k)
+	c, ok, rawTraits, active, closedText, isClosed, preAdopted, timeline := a.callSetup(k)
 	if !ok {
 		return "", fmt.Errorf("%w: %v", domain.ErrUnknownToolCall, k)
 	}
@@ -55,7 +55,7 @@ func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (text string, e
 		return closedText, nil
 	}
 	if !active {
-		return a.runInactive(ctx, k, c, preAdopted, wireNodes)
+		return a.runInactive(ctx, k, c, preAdopted, timeline)
 	}
 
 	if g != nil {
@@ -94,7 +94,7 @@ func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (text string, e
 	return "", err
 }
 
-func (a *attempt) callSetup(k domain.CallKey) (c callInfo, ok bool, rawTraits tool.Traits, active bool, closedText string, isClosed bool, preAdopted bool, wireNodes []wire.Node) {
+func (a *attempt) callSetup(k domain.CallKey) (c callInfo, ok bool, rawTraits tool.Traits, active bool, closedText string, isClosed bool, preAdopted bool, timeline []wire.PathEntry) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	c, ok = a.calls[k]
@@ -108,14 +108,14 @@ func (a *attempt) callSetup(k domain.CallKey) (c callInfo, ok bool, rawTraits to
 	rawTraits, active = a.activeTraits[c.Name]
 	if !active {
 		preAdopted = a.preAdopted[k]
-		wireNodes = a.wireNodes()
+		timeline = a.timeline()
 	}
 	return
 }
 
-func (a *attempt) runInactive(ctx context.Context, k domain.CallKey, c callInfo, preAdopted bool, wireNodes []wire.Node) (string, error) {
+func (a *attempt) runInactive(ctx context.Context, k domain.CallKey, c callInfo, preAdopted bool, timeline []wire.PathEntry) (string, error) {
 	text := TextUnknownTool
-	if domain.FoldContext(wireNodes).HasTool(c.Name) {
+	if domain.FoldContext(timeline).HasTool(c.Name) {
 		text = domain.TextToolDisabled
 	}
 	if preAdopted {
@@ -295,5 +295,5 @@ func (a *attempt) elideSkillResultLocked(k domain.CallKey, o toolrt.Outcome, tex
 	if name == "" {
 		return text
 	}
-	return domain.ElideDuplicateSkill(a.wireNodes(), a.segment, name, text)
+	return domain.ElideDuplicateSkill(a.timeline(), a.segment, name, text)
 }

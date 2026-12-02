@@ -33,11 +33,12 @@ type Write struct {
 	Model      string
 }
 
-// Claimed is what ClaimInputs appended: the input nodes made from the
-// claimed items followed by the contributed nodes.
+// Claimed is what ClaimInputs or CommitBoundary appended: the sanitized
+// committed entries (input nodes made from claimed items followed by
+// contributed/extra entries), each paired with the ref it was committed at.
 type Claimed struct {
-	Head  kernel.Seq
-	Nodes []wire.Node
+	Head    kernel.Seq
+	Entries []wire.PathEntry
 }
 
 // RoundWrite is one RoundCommitted: the facts and the assistant node
@@ -57,9 +58,19 @@ type RoundWrite struct {
 
 // CommitResult is returned by CommitRound. Fallback is true when a concurrent
 // stop caused CommitRound to persist FallbackIncomplete instead of Node.
+// Refs are where the nodes it wrote were committed, in order: PreNodes then
+// Node, or FallbackIncomplete alone.
 type CommitResult struct {
 	Head     kernel.Seq
 	Fallback bool
+	Refs     []wire.NodeRef
+}
+
+// Recorded is returned by RecordResults: the head after it and the ref
+// each result node was committed at, in order.
+type Recorded struct {
+	Head kernel.Seq
+	Refs []wire.NodeRef
 }
 
 // ExecStart is an ordinary call whose execution the attempt takes.

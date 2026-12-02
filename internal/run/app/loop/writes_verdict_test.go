@@ -23,7 +23,7 @@ func TestResultsAfterStopRecordedElsewhereAreNotCommitted(t *testing.T) {
 		rs[0].Effect, rs[0].Node = loopapp.EffectEnd, result(w, rs[0], "deployed", false)
 		h, err := writes(a).RecordResults(ctx, w, rs)
 		if !errors.Is(err, execdomain.ErrStopped) {
-			t.Fatalf("RecordResults after a stop elsewhere = %d, %v; want ErrStop", h, err)
+			t.Fatalf("RecordResults after a stop elsewhere = %+v, %v; want ErrStop", h, err)
 		}
 		if got := entries(t, a, w.Branch, w.Expected); len(got) != 0 {
 			t.Fatalf("refused results wrote %d entries", len(got))
@@ -33,8 +33,8 @@ func TestResultsAfterStopRecordedElsewhereAreNotCommitted(t *testing.T) {
 		}
 
 		rs[0].Cancelled, rs[0].Node = true, result(w, rs[0], loopdomain.TextCancelled, true)
-		if h, err = writes(a).RecordResults(ctx, w, rs); err != nil || h == w.Expected {
-			t.Fatalf("cancelled close = %d, %v", h, err)
+		if h, err = writes(a).RecordResults(ctx, w, rs); err != nil || h.Head == w.Expected {
+			t.Fatalf("cancelled close = %+v, %v", h, err)
 		}
 		if got := entries(t, a, w.Branch, w.Expected); len(got) != 1 {
 			t.Fatalf("cancelled close wrote %d entries, want 1", len(got))

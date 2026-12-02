@@ -90,8 +90,8 @@ func wantResultOnce(t *testing.T, r *rig, w loopapp.Write, call string) {
 		t.Fatal(err)
 	}
 	var got []wire.ToolStatus
-	for _, n := range h.View.Nodes {
-		for _, p := range n.Node.Parts {
+	for _, n := range h.View.Entries {
+		for _, p := range n.Entry.(wire.Node).Parts {
 			if res, ok := p.(wire.ToolResult); ok && res.CallID == call {
 				got = append(got, res.Status)
 			}

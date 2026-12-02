@@ -59,7 +59,8 @@ func (OpenRoot) open(ctx context.Context, r Repos, owner kernel.OwnerID, tree ke
 }
 
 // ForkInput names a fork: Child forks Parent at node At, or before the
-// tree's first node when FromRoot is set (a root edit; At is unused).
+// tree's first node when FromRoot is set (a root edit; At is unused). A
+// delegate branch forks at the parent's last closed entry; At is unused.
 type ForkInput struct {
 	Owner    kernel.OwnerID
 	Parent   kernel.BranchID
@@ -88,7 +89,14 @@ func (ForkBranch) Do(ctx context.Context, r Repos, in ForkInput) (wire.BranchFor
 		return wire.BranchForked{}, false, err
 	}
 	site := domain.GenesisSite(parent.Path[0].Branch)
-	if !in.FromRoot {
+	switch {
+	case in.Kind == wire.BranchDelegate:
+		at := domain.DelegateForkPoint(parent)
+		site = domain.ForkSite{At: at, LastClosed: at}
+		if site.Numbered, site.No, err = lastNodeOnPath(ctx, br, parent.Path, at); err != nil {
+			return wire.BranchForked{}, false, err
+		}
+	case !in.FromRoot:
 		p, err := br.Point(ctx, in.At)
 		if err != nil {
 			return wire.BranchForked{}, false, err
@@ -133,7 +141,35 @@ func forkSite(ctx context.Context, br BranchRepo, base domain.WriteView, p NodeP
 	if err != nil {
 		return domain.ForkSite{}, err
 	}
-	return domain.ForkSite{At: p.Ref, No: p.No, Open: s.OpenCalls, LastClosed: s.LastClosed}, nil
+	return domain.ForkSite{At: p.Ref, Numbered: p.Ref, No: p.No, Open: s.OpenCalls, LastClosed: s.LastClosed}, nil
+}
+
+// lastNodeOnPath is the last node at or before ref on path, and its No:
+// the prefix holding ref is searched up to ref, then each ancestor prefix
+// up to where the path leaves it. With no node on the way, or a ref that is
+// off the path or at a genesis, it is the root's genesis and 0, the shape
+// of a fork at the genesis; domain.Fork decides whether that is a legal
+// site, and a ref off the path or at a genesis is answered without a read.
+func lastNodeOnPath(ctx context.Context, br BranchRepo, path domain.Path, ref wire.NodeRef) (wire.NodeRef, int64, error) {
+	genesis := wire.NodeRef{Branch: path[0].Branch, Seq: 1}
+	ord, on := path.Ord(ref)
+	if !on || ref.Seq <= 1 {
+		return genesis, 0, nil
+	}
+	for i := ord.Prefix; i >= 0; i-- {
+		upTo := path[i].UpTo
+		if i == ord.Prefix {
+			upTo = ref.Seq
+		}
+		seq, no, ok, err := br.LastNodeAt(ctx, path[i].Branch, upTo)
+		if err != nil {
+			return wire.NodeRef{}, 0, err
+		}
+		if ok {
+			return wire.NodeRef{Branch: path[i].Branch, Seq: seq}, no, nil
+		}
+	}
+	return genesis, 0, nil
 }
 
 // writable authorizes owner on v's tree and returns v's meta when both

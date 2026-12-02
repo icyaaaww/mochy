@@ -26,11 +26,13 @@ type callInfo struct {
 	Name, Args, WireID string
 }
 
-// node is a committed node as the attempt holds it: the wire node the
-// view folds, and Msg, the message the model is shown for it.
-type node struct {
-	wire.Node
-	Msg *schema.Message
+// timelineEntry is a committed node or context entry as the attempt holds
+// it: where it was committed, the entry the view folds, and Msg, the
+// message the model is shown for it (nil for a context entry with no text).
+type timelineEntry struct {
+	Ref   wire.NodeRef
+	Entry wire.Entry
+	Msg   *schema.Message
 }
 
 // attempt is the in-memory state of one Drive. History is read once; after
@@ -44,7 +46,7 @@ type attempt struct {
 
 	mu           sync.Mutex
 	ref          domain.AttemptRef
-	nodes        []node
+	entries      []timelineEntry
 	view         domain.AttemptView
 	head         kernel.Seq
 	cursor       kernel.Cursor
@@ -120,25 +122,32 @@ func (d *Driver) newAttempt(in DriveInput) *attempt {
 	}
 }
 
-// apply folds a committed node into the attempt. shown is the reply the
-// model gave, for the round's own assistant node; nil for every other
-// node, whose message is converted from n, as a later attempt reading it
-// from history converts it. Caller holds mu, or owns the attempt alone.
-func (a *attempt) apply(n wire.Node, shown *schema.Message) error {
-	if shown == nil {
+// apply folds an entry committed at ref into the attempt. shown is the
+// reply the model gave, for the round's own assistant node; nil for every
+// other entry, whose message is converted from it, as a later attempt
+// reading it from history converts it. Caller holds mu, or owns the
+// attempt alone.
+func (a *attempt) apply(ref wire.NodeRef, e wire.Entry, shown *schema.Message) error {
+	n, isNode := e.(wire.Node)
+	if shown == nil && isNode {
 		m, err := msg.FromWire(a.d.registry, n)
 		if err != nil {
 			return err
 		}
 		shown = m.Msg
 	}
-	v, err := a.view.Apply(n)
+	if !isNode {
+		if text := wire.ContextText(e); text != "" {
+			shown = schema.UserMessage(text)
+		}
+	}
+	v, err := a.view.Apply(e)
 	if err != nil {
 		return err
 	}
 	a.view, a.emptyTurn = v, false
-	a.nodes = append(a.nodes, node{Node: n, Msg: shown})
-	if n.Role == wire.RoleAssistant {
+	a.entries = append(a.entries, timelineEntry{Ref: ref, Entry: e, Msg: shown})
+	if isNode && n.Role == wire.RoleAssistant {
 		if n.Origin.Run == a.spec.Run {
 			a.lastRound = n.ID
 		}
@@ -149,6 +158,17 @@ func (a *attempt) apply(n wire.Node, shown *schema.Message) error {
 			key := domain.CallKey{Node: n.ID, Ordinal: i}
 			a.calls[key] = callInfo{Name: c.Function.Name, Args: c.Function.Arguments, WireID: c.ID}
 			a.byWire[c.ID] = key
+		}
+	}
+	return nil
+}
+
+// applyAll folds committed entries into the attempt, in order. Caller holds
+// mu, or owns the attempt alone.
+func (a *attempt) applyAll(entries []wire.PathEntry) error {
+	for _, e := range entries {
+		if err := a.apply(e.Ref, e.Entry, nil); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -264,7 +284,7 @@ func (a *attempt) checkPrefix(ctx context.Context, p *domain.CompiledPlan) {
 			} else {
 				a.d.log.WarnContext(ctx, "unexpected Layer-1 prefix drift",
 					"branch", a.spec.Branch, "run", a.spec.Run, "round", a.view.Committed+1,
-					"epoch_id", p.EpochID, "reason", chk.Reason,
+					"epoch_id", wire.FormatRef(p.EpochID), "reason", chk.Reason,
 					"prev_len", chk.PrevLen, "curr_len", chk.CurrLen,
 					"prev_hash", hex.EncodeToString(chk.PrevHash[:]),
 					"curr_hash", hex.EncodeToString(chk.CurrHash[:]))
@@ -277,7 +297,7 @@ func (a *attempt) checkPrefix(ctx context.Context, p *domain.CompiledPlan) {
 func (a *attempt) render(ss []domain.Shown) []*schema.Message {
 	out := make([]*schema.Message, 0, len(ss))
 	for _, s := range ss {
-		m := a.nodes[s.Index].Msg
+		m := a.entries[s.Index].Msg
 		switch s.Kind {
 		case domain.ShowText:
 			m = &schema.Message{Role: schema.Assistant, Content: m.Content, Name: m.Name}
@@ -290,29 +310,40 @@ func (a *attempt) render(ss []domain.Shown) []*schema.Message {
 	return out
 }
 
-// context plans the request over the first n committed nodes. Caller
+// context plans the request over the first n timeline entries. Caller
 // holds mu.
 func (a *attempt) context(n int) domain.ModelContext {
 	return domain.PlanModel(a.path(n), a.segment)
 }
 
-// path is the plan's view of the first n committed nodes. Caller holds mu.
-func (a *attempt) path(n int) []domain.PlanNode {
-	path := make([]domain.PlanNode, n)
-	for i, nd := range a.nodes[:n] {
-		path[i] = domain.PlanNodeOf(nd.Node)
+// path is the plan's view of the first n timeline entries. Caller holds mu.
+func (a *attempt) path(n int) []domain.PlanItem {
+	path := make([]domain.PlanItem, n)
+	for i, e := range a.entries[:n] {
+		path[i] = domain.PlanItemOf(wire.PathEntry{Ref: e.Ref, Entry: e.Entry})
 	}
 	return path
 }
 
-// load reads the branch path once and folds its nodes and CAS tool snapshots.
+// timeline is the attempt's committed path as domain functions and
+// contributors read it. Caller holds mu (or owns a alone).
+func (a *attempt) timeline() []wire.PathEntry {
+	out := make([]wire.PathEntry, len(a.entries))
+	for i, e := range a.entries {
+		out[i] = wire.PathEntry{Ref: e.Ref, Entry: e.Entry}
+	}
+	return out
+}
+
+// load reads the branch path once and folds its timeline and CAS tool
+// snapshots.
 func (a *attempt) load(ctx context.Context) error {
 	h, err := a.d.p.History.ReadMessages(ctx, a.spec.Branch)
 	if err != nil {
 		return fmt.Errorf("read history: %w", err)
 	}
-	for _, n := range h.View.Nodes {
-		if err := a.apply(n.Node, nil); err != nil {
+	for _, e := range h.View.Entries {
+		if err := a.apply(e.Ref, e.Entry, nil); err != nil {
 			return fmt.Errorf("fold history: %w", err)
 		}
 	}

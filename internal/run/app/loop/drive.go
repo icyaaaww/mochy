@@ -51,7 +51,7 @@ func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) 
 	}
 	a.ref, a.head = ref.Ref, ref.Head
 	if ref.Recovered != nil {
-		if err := a.apply(*ref.Recovered, nil); err != nil {
+		if err := a.apply(ref.RecoveredAt, *ref.Recovered, nil); err != nil {
 			return DriveResult{}, err
 		}
 	}

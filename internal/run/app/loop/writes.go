@@ -42,9 +42,10 @@ func fenced(err error) error {
 // StreamStart is the opened generation and any interrupted output recovered
 // into history before that generation replaced the old stream.
 type StreamStart struct {
-	Ref       domain.AttemptRef
-	Head      kernel.Seq
-	Recovered *wire.Node
+	Ref         domain.AttemptRef
+	Head        kernel.Seq
+	Recovered   *wire.Node
+	RecoveredAt wire.NodeRef
 }
 
 // Resume is what recovering an old generation's output needs: the run's
@@ -70,11 +71,11 @@ func (c *Writes) OpenStream(ctx context.Context, w Write, round int, r Resume) (
 		start := StreamStart{Ref: w.Ref, Head: w.Expected, Recovered: n}
 		var kept kernel.NodeID
 		if n != nil {
-			start.Head, err = c.appendNodes(ctx, l, w, []wire.Node{*n})
+			committed, head, err := c.appendNodes(ctx, l, w, []wire.Node{*n})
 			if err != nil {
 				return err
 			}
-			kept = n.ID
+			start.Head, start.RecoveredAt, kept = head, committed[0].Ref, n.ID
 		}
 		if _, err := c.s.Exec.OpenAttemptIn(ctx, u, w.Exec, w.Ref.Lease, round, false, nil, kept); err != nil {
 			return err
@@ -155,8 +156,9 @@ func (c *Writes) root(w Write) (*execapp.Attempt, error) {
 // SegmentWrite is one compaction: Summary stands in for the path through
 // UpTo, and Keep, the node after it, is where the path stays raw.
 type SegmentWrite struct {
-	UpTo, Keep kernel.NodeID
-	Summary    string
+	UpTo    wire.NodeRef
+	Keep    kernel.NodeID
+	Summary string
 }
 
 // CommitSegment appends s after w.Expected, the head the summary was

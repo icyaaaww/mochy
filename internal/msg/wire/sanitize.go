@@ -24,6 +24,21 @@ func Sanitized(n Node) Node {
 	return n
 }
 
+// SanitizedEntry is e as it is stored: a Node as Sanitized makes it, a
+// context entry with NUL replaced in every text, Text included. Other
+// entries are returned as they are.
+func SanitizedEntry(e Entry) Entry {
+	switch e := e.(type) {
+	case Node:
+		return Sanitized(e)
+	case ContextEpochEntry:
+		return ContextEpochEntry{ContextEpoch: *sanitizeContextEpoch(&e.ContextEpoch), Text: kernel.SanitizeText(e.Text)}
+	case ContextDeltaEntry:
+		return ContextDeltaEntry{ContextDelta: *sanitizeContextDelta(&e.ContextDelta), Text: kernel.SanitizeText(e.Text)}
+	}
+	return e
+}
+
 func sanitizeParts(in Parts) Parts {
 	if in == nil {
 		return nil
@@ -113,7 +128,7 @@ func sanitizeContextEpoch(e *ContextEpoch) *ContextEpoch {
 	c.Instructions = kernel.SanitizeText(c.Instructions)
 	c.InstructionsHash = kernel.SanitizeText(c.InstructionsHash)
 	c.MemoryFragments = sanitizeStrings(c.MemoryFragments)
-	c.Env = sanitizeEnvState(c.Env)
+	c.Env = SanitizedEnv(c.Env)
 	c.Reason = kernel.SanitizeText(c.Reason)
 	c.RecoveredSkills = sanitizeRecoveredSkills(c.RecoveredSkills)
 	return &c
@@ -146,7 +161,10 @@ func sanitizeContextDelta(d *ContextDelta) *ContextDelta {
 	return &c
 }
 
-func sanitizeEnvState(e EnvState) EnvState {
+// SanitizedEnv is e as an epoch stores it, NUL replaced in every text. The
+// reconciler cleans the live environment with it before comparing it with
+// the stored one, so a NUL in a live value is not a change.
+func SanitizedEnv(e EnvState) EnvState {
 	return EnvState{
 		Skills:      sanitizeSkillSummaries(e.Skills),
 		SavedAgents: sanitizePresetSummaries(e.SavedAgents),

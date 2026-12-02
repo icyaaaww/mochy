@@ -102,7 +102,7 @@ func (s Stores) settleQuestions(ctx context.Context, l *actapp.Listing, p RunEnd
 		return nil, nil
 	}
 	lease := p.Lease
-	if _, err := s.Loop().AppendMessages(ctx, l, r.Branch, v.Head, &lease, nodes); err != nil {
+	if _, _, err := s.Loop().AppendEntries(ctx, l, r.Branch, v.Head, &lease, loop.NodeEntries(nodes)); err != nil {
 		return nil, err
 	}
 	return events, nil

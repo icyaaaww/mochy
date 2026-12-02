@@ -13,6 +13,7 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
@@ -130,7 +131,11 @@ func TestClaimQueuedTurnNotAtRoundBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := kernel.NodeID("in-" + item.ID)
-		if len(got.Nodes) != 1 || got.Nodes[0].ID != want || got.Head == w.Expected {
+		var first wire.Node
+		if len(got.Entries) == 1 {
+			first, _ = got.Entries[0].Entry.(wire.Node)
+		}
+		if len(got.Entries) != 1 || first.ID != want || got.Head == w.Expected {
 			t.Fatalf("Claimed = %+v, want one node %s past %d", got, want, w.Expected)
 		}
 		h, err := d.Stores.Conversation.ReadMessages(ctx, w.Branch)
@@ -255,8 +260,8 @@ func TestRetryPreservesSingleHeldEvent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if armed.Load() || len(got.Nodes) != 1 {
-				t.Fatalf("armed=%v nodes=%d", armed.Load(), len(got.Nodes))
+			if armed.Load() || len(got.Entries) != 1 {
+				t.Fatalf("armed=%v entries=%d", armed.Load(), len(got.Entries))
 			}
 			n := 0
 			for _, ch := range chunks(t, d, w) {

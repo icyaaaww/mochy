@@ -30,9 +30,9 @@ func (f *fixture) appendMessages(st *conversationdata.Store, b kernel.BranchID, 
 // messagesOf is h's path converted with reg, as the loop converts it.
 func messagesOf(t *testing.T, reg *wire.Registry, h app.History) []msg.Node {
 	t.Helper()
-	out := make([]msg.Node, len(h.View.Nodes))
-	for i, n := range h.View.Nodes {
-		m, err := msg.FromWire(reg, n.Node)
+	out := make([]msg.Node, len(h.View.Entries))
+	for i, n := range h.View.Entries {
+		m, err := msg.FromWire(reg, n.Entry.(wire.Node))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,8 +77,8 @@ func testMessagesRoundTrip(t *testing.T, f *fixture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.View.Head != 5 || len(h.View.Nodes) != len(want) || len(h.View.OpenCalls) != 0 {
-		t.Fatalf("view: head %d, %d nodes, %d open", h.View.Head, len(h.View.Nodes), len(h.View.OpenCalls))
+	if h.View.Head != 5 || len(h.View.Entries) != len(want) || len(h.View.OpenCalls) != 0 {
+		t.Fatalf("view: head %d, %d nodes, %d open", h.View.Head, len(h.View.Entries), len(h.View.OpenCalls))
 	}
 	got := messagesOf(t, reg, h)
 	for i := range want {
@@ -103,8 +103,8 @@ func testMessagesAllOrNothing(t *testing.T, f *fixture) {
 	if !errors.Is(err, msg.ErrUnsupported) {
 		t.Fatalf("err = %v, want ErrUnsupported", err)
 	}
-	if v := f.fold(t, root); v.Head != 1 || len(v.Nodes) != 0 {
-		t.Fatalf("after a failed batch: head %d, %d nodes", v.Head, len(v.Nodes))
+	if v := f.fold(t, root); v.Head != 1 || len(v.Entries) != 0 {
+		t.Fatalf("after a failed batch: head %d, %d nodes", v.Head, len(v.Entries))
 	}
 }
 

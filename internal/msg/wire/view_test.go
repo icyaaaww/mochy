@@ -28,7 +28,7 @@ func TestPathViewApply(t *testing.T) {
 	v = v.Apply(Committed{Ref: ref(6), Entry: Failure{Run: "r"}, Closed: true})
 
 	want := PathView{Branch: "b", Head: 6, LastClosed: ref(6),
-		Nodes:   []PathNode{{Ref: ref(2), Node: call}, {Ref: ref(3), Node: res1}, {Ref: ref(4), Node: res2}},
+		Entries: []PathEntry{{Ref: ref(2), Entry: call}, {Ref: ref(3), Entry: res1}, {Ref: ref(4), Entry: res2}},
 		Segment: &PathSegment{ref(5), seg}}
 	if !reflect.DeepEqual(v, want) {
 		t.Fatalf("view = %+v\nwant %+v", v, want)
@@ -45,5 +45,23 @@ func TestPathViewApplyDoesNotAlias(t *testing.T) {
 	}
 	if len(closed.OpenCalls) != 1 || closed.OpenCalls[0].CallID != "c2" {
 		t.Fatalf("closed = %+v", closed.OpenCalls)
+	}
+}
+
+// Context entries join the timeline with no number and close the path
+// like a closed node does.
+func TestPathViewApplyContextEntries(t *testing.T) {
+	ref := func(s int64) NodeRef { return NodeRef{"b", kernel.Seq(s)} }
+	user := Node{ID: "u", Role: RoleUser, Parts: Parts{Text{"hi"}}}
+	ep := ContextEpochEntry{Text: "env", ContextEpoch: ContextEpoch{InstructionsHash: "h"}}
+	d := ContextDeltaEntry{Text: "more"}
+	v := PathView{Branch: "b", Head: 1, LastClosed: ref(1)}
+	v = v.Apply(Committed{Ref: ref(2), Entry: user, Closed: true, No: 7})
+	v = v.Apply(Committed{Ref: ref(3), Entry: ep, Closed: true})
+	v = v.Apply(Committed{Ref: ref(4), Entry: d, Closed: true})
+	want := PathView{Branch: "b", Head: 4, LastClosed: ref(4),
+		Entries: []PathEntry{{Ref: ref(2), Entry: user, No: 7}, {Ref: ref(3), Entry: ep}, {Ref: ref(4), Entry: d}}}
+	if !reflect.DeepEqual(v, want) {
+		t.Fatalf("view = %+v\nwant %+v", v, want)
 	}
 }

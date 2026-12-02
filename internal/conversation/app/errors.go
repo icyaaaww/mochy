@@ -48,8 +48,9 @@ func newID[T kernel.IDType]() T {
 	return T(hex.EncodeToString(b[:]))
 }
 
-// pointAt resolves ref to a PathPoint through the node index. ok is false
-// when ref does not hold a node.
+// pointAt resolves ref to a PathPoint: a node through the node index, a
+// context entry as the closed point it always is. ok is false when ref
+// holds neither.
 func pointAt(ctx context.Context, br BranchRepo, ref wire.NodeRef) (domain.PathPoint, bool, error) {
 	raw, err := br.ReadRange(ctx, ref.Branch, ref.Seq, ref.Seq)
 	if err != nil || len(raw) != 1 {
@@ -59,8 +60,13 @@ func pointAt(ctx context.Context, br BranchRepo, ref wire.NodeRef) (domain.PathP
 	if err != nil {
 		return domain.PathPoint{}, false, err
 	}
-	n, ok := e.(wire.Node)
-	if !ok {
+	var n wire.Node
+	switch e := e.(type) {
+	case wire.Node:
+		n = e
+	case wire.ContextEpochEntry, wire.ContextDeltaEntry:
+		return domain.PathPoint{Ref: ref, Closed: true}, true, nil
+	default:
 		return domain.PathPoint{}, false, nil
 	}
 	got, closed, err := br.ForkPoint(ctx, n.ID)

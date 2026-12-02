@@ -9,14 +9,17 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
-// PlanNode is what the plan needs of one path node: EmptyInjection marks an
-// injection node carrying structured metadata only (empty Parts, such as an
-// empty-prose ContextEpoch or SetInstructions-only ContextDelta) that must be
-// skipped rather than emitted as an empty user message; EpochSegment is the
-// compaction segment a ContextEpoch node is bound to, empty for none;
-// HasText marks non-blank text; Calls are the wire ids of an assistant's
-// calls in order; Answers is the call a tool result answers.
-type PlanNode struct {
+// PlanItem is what the plan needs of one timeline entry, a node or a
+// context entry: Ref is its position; EmptyInjection marks an entry the
+// model is shown nothing of (an injection node with empty Parts, or a
+// context entry with empty Text, such as an empty-prose ContextEpoch or a
+// SetInstructions-only ContextDelta), skipped rather than emitted as an
+// empty user message; EpochSegment is the compaction segment a ContextEpoch
+// is bound to, empty for none; HasText marks non-blank text; Calls are the
+// wire ids of an assistant's calls in order; Answers is the call a tool
+// result answers. A context entry plans as an injection with no ID.
+type PlanItem struct {
+	Ref            wire.NodeRef
 	ID             kernel.NodeID
 	Role           wire.Role
 	Incomplete     bool
@@ -28,18 +31,29 @@ type PlanNode struct {
 	Answers        string
 }
 
-// PlanNodeOf projects a committed wire.Node into a PlanNode without eino.
-// HasText matches the text Content that msg.FromWire exposes on a message.
-func PlanNodeOf(n wire.Node) PlanNode {
-	p := PlanNode{
+// PlanItemOf projects a committed timeline entry into a PlanItem without
+// eino. HasText matches the text Content that msg.FromWire exposes on a
+// message.
+func PlanItemOf(e wire.PathEntry) PlanItem {
+	n, ok := e.Entry.(wire.Node)
+	if !ok {
+		text := wire.ContextText(e.Entry)
+		p := PlanItem{Ref: e.Ref, Role: wire.RoleInjection, EmptyInjection: text == "", HasText: strings.TrimSpace(text) != ""}
+		if ep, ok := wire.ContextEpochOf(e.Entry); ok {
+			p.EpochSegment = ep.SegmentID
+		}
+		return p
+	}
+	p := PlanItem{
+		Ref:            e.Ref,
 		ID:             n.ID,
 		Role:           n.Role,
 		Incomplete:     n.Incomplete,
 		Superseded:     n.Superseded,
 		EmptyInjection: n.Role == wire.RoleInjection && len(n.Parts) == 0,
 	}
-	if n.ContextEpoch != nil {
-		p.EpochSegment = n.ContextEpoch.SegmentID
+	if ep, ok := wire.ContextEpochOf(n); ok {
+		p.EpochSegment = ep.SegmentID
 	}
 	switch n.Role {
 	case wire.RoleAssistant:
@@ -72,7 +86,7 @@ func PlanNodeOf(n wire.Node) PlanNode {
 
 // ContextPlan is what one request shows the model: the summary of Segment
 // (when set) in place of the nodes it covers, then the nodes at Visible.
-// It only ever names committed nodes (C066).
+// It only ever names committed entries.
 type ContextPlan struct {
 	Segment *convdomain.SegmentView
 	Visible []int
@@ -80,7 +94,7 @@ type ContextPlan struct {
 
 // BuildPlan shows seg, the segment in effect, in place of the path through
 // its end, then the rest. A segment whose end is not on path is ignored.
-func BuildPlan(path []PlanNode, seg *convdomain.SegmentView) ContextPlan {
+func BuildPlan(path []PlanItem, seg *convdomain.SegmentView) ContextPlan {
 	start := 0
 	if at := SegmentAt(path, seg); at >= 0 {
 		start = at + 1
@@ -97,9 +111,9 @@ func BuildPlan(path []PlanNode, seg *convdomain.SegmentView) ContextPlan {
 }
 
 // SegmentAt is the index of seg's end on path, -1 for none.
-func SegmentAt(path []PlanNode, seg *convdomain.SegmentView) int {
-	if seg == nil {
+func SegmentAt(path []PlanItem, seg *convdomain.SegmentView) int {
+	if seg == nil || seg.UpTo == (wire.NodeRef{}) {
 		return -1
 	}
-	return slices.IndexFunc(path, func(n PlanNode) bool { return n.ID == seg.UpTo })
+	return slices.IndexFunc(path, func(n PlanItem) bool { return n.Ref == seg.UpTo })
 }

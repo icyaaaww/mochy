@@ -157,8 +157,8 @@ func forkBetweenReadAndMark(t *testing.T, f *fixture) {
 	if !slices.Equal(del.Branches, []kernel.BranchID{tail}) {
 		t.Fatalf("the rerun tombstoned %v, want only tail: the new child keeps main", del.Branches)
 	}
-	if v := f.fold(t, kid); len(v.Nodes) != 4 {
-		t.Fatalf("the new child reads %d nodes, want main's three and its own", len(v.Nodes))
+	if v := f.fold(t, kid); len(v.Entries) != 4 {
+		t.Fatalf("the new child reads %d nodes, want main's three and its own", len(v.Entries))
 	}
 }
 

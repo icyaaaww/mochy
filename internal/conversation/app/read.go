@@ -145,7 +145,7 @@ func (c *HistoryCursor) InstructionsHash(ctx context.Context, newestPage []wire.
 	var scan domain.InstructionsHashScan
 	scanPage := func(entries []wire.PathEntry) bool {
 		for _, e := range slices.Backward(entries) {
-			if n, ok := e.Entry.(wire.Node); ok && scan.Step(n) {
+			if scan.Step(e.Entry) {
 				return true
 			}
 		}
@@ -237,9 +237,9 @@ func DanglingOf(ctx context.Context, r Reads, b kernel.BranchID, run kernel.RunI
 		if c.Run != run {
 			continue
 		}
-		p, ok := callPos(v.Nodes, c)
+		p, ok := callPos(v.Entries, c)
 		if !ok {
-			return nil, fmt.Errorf("conversation: open call %q at %s:%d has no calling node", c.CallID, c.At.Branch, c.At.Seq)
+			return nil, fmt.Errorf("conversation: open call %q at %s has no calling node", c.CallID, wire.FormatRef(c.At))
 		}
 		out = append(out, p)
 	}
@@ -247,12 +247,16 @@ func DanglingOf(ctx context.Context, r Reads, b kernel.BranchID, run kernel.RunI
 	return out, nil
 }
 
-func callPos(nodes []wire.PathNode, c wire.OpenCall) (kernel.Pos, bool) {
-	i := slices.IndexFunc(nodes, func(n wire.PathNode) bool { return n.Ref == c.At })
+func callPos(entries []wire.PathEntry, c wire.OpenCall) (kernel.Pos, bool) {
+	i := slices.IndexFunc(entries, func(e wire.PathEntry) bool { return e.Ref == c.At })
 	if i < 0 {
 		return kernel.Pos{}, false
 	}
-	return nodeCallPos(nodes[i].Node, c.CallID)
+	n, ok := entries[i].Entry.(wire.Node)
+	if !ok {
+		return kernel.Pos{}, false
+	}
+	return nodeCallPos(n, c.CallID)
 }
 
 // nodeCallPos is call's Pos in n: n's id and the call's ordinal among n's
@@ -277,16 +281,15 @@ func comparePos(a, b kernel.Pos) int {
 }
 
 // SegmentOf is v's segment in effect, nil when there is none or its end is
-// no node on the path.
+// no entry of the path's timeline.
 func SegmentOf(v wire.PathView) *domain.SegmentView {
 	s := v.Segment
 	if s == nil {
 		return nil
 	}
-	for _, n := range v.Nodes {
-		if n.Ref == s.Segment.UpTo {
-			return &domain.SegmentView{ID: fmt.Sprintf("%s:%d", s.Ref.Branch, s.Ref.Seq), UpTo: n.Node.ID,
-				Summary: s.Segment.Summary}
+	for _, e := range v.Entries {
+		if e.Ref == s.Segment.UpTo {
+			return &domain.SegmentView{ID: wire.FormatRef(s.Ref), UpTo: e.Ref, Summary: s.Segment.Summary}
 		}
 	}
 	return nil

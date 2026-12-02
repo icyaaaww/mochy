@@ -53,9 +53,9 @@ func testCloseRun(t *testing.T, f *fixture) {
 	if len(v.OpenCalls) != 0 {
 		t.Errorf("open calls left: %v", v.OpenCalls)
 	}
-	ends := v.Nodes[len(v.Nodes)-2:]
+	ends := v.Entries[len(v.Entries)-2:]
 	for i, id := range []kernel.NodeID{f.node("end") + "-1", f.node("end")} {
-		n := ends[i].Node
+		n := ends[i].Entry.(wire.Node)
 		if n.ID != id || n.Role != wire.RoleTool || len(n.Parts) != 1 {
 			t.Fatalf("closing node %d = %+v, want %s with one result", i, n, id)
 		}

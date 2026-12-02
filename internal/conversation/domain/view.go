@@ -43,18 +43,24 @@ func NewRootLog(owner kernel.OwnerID, tree kernel.TreeID, b kernel.BranchID) (wi
 	}
 }
 
-// ForkSite is a fork point as the caller resolved it: the node At (the
-// root's genesis for a fork from the root), its No (0 at the genesis), the
-// calls still open there and the last closed point at or before it.
+// ForkSite is a fork point as the caller resolved it: the entry At (the
+// root's genesis for a fork from the root), the calls still open there and
+// the last closed point at or before it. Numbered is the last node at or
+// before At on the parent's path and No its number (the root's genesis and
+// 0 when there is none): At itself unless At is a context entry. The
+// BranchForked fact names Numbered, so a fact's At is always a message.
 type ForkSite struct {
 	At         NodeRef
+	Numbered   NodeRef
 	No         int64
 	Open       []wire.OpenCall
 	LastClosed NodeRef
 }
 
-// ClosedSite is a fork point with no call open.
-func ClosedSite(at NodeRef, no int64) ForkSite { return ForkSite{At: at, No: no, LastClosed: at} }
+// ClosedSite is a fork point at node at with no call open.
+func ClosedSite(at NodeRef, no int64) ForkSite {
+	return ForkSite{At: at, Numbered: at, No: no, LastClosed: at}
+}
 
 // GenesisSite is the fork point before the first node of the tree whose
 // root branch is root; a fork there starts a sibling of the first node.
@@ -72,16 +78,23 @@ func CutPath(p Path, r NodeRef) (Path, bool) {
 // Fork checks that site is a legal fork point of parent and returns the
 // child's genesis, its view and the BranchForked fact. Calls open at the
 // site stay open on the child. A delegate branch forks exactly at the
-// parent's LastClosed.
+// parent's LastClosed, which must be past the genesis: a sub-agent forks
+// a conversation, not an empty path.
 func Fork(parent WriteView, site ForkSite, kind BranchKind, child kernel.BranchID, run kernel.RunID) (wire.Entry, WriteView, wire.BranchForked, error) {
 	if parent.Deleted {
 		return nil, WriteView{}, wire.BranchForked{}, ErrBranchDeleted
 	}
+	if kind == wire.BranchDelegate {
+		at := DelegateForkPoint(parent)
+		if at.Branch == "" || at.Seq <= 1 {
+			return nil, WriteView{}, wire.BranchForked{}, ErrNoClosedForkPoint
+		}
+		if site.At != at {
+			return nil, WriteView{}, wire.BranchForked{}, ErrForkPointInvalid
+		}
+	}
 	ord, ok := parent.Path.Ord(site.At)
 	if !ok {
-		return nil, WriteView{}, wire.BranchForked{}, ErrForkPointInvalid
-	}
-	if kind == wire.BranchDelegate && site.At != DelegateForkPoint(parent) {
 		return nil, WriteView{}, wire.BranchForked{}, ErrForkPointInvalid
 	}
 	genesis := wire.Forked{Parent: parent.Branch, At: site.At, Kind: kind, Run: run}
@@ -91,7 +104,7 @@ func Fork(parent WriteView, site ForkSite, kind BranchKind, child kernel.BranchI
 		origin = wire.ForkDelegation
 	}
 	fact := wire.BranchForked{Owner: parent.Owner, Tree: parent.Tree, Branch: child,
-		Parent: parent.Branch, At: site.At, AtNo: site.No, Kind: kind, Origin: origin, Run: run}
+		Parent: parent.Branch, At: site.Numbered, AtNo: site.No, Kind: kind, Origin: origin, Run: run}
 	return genesis, v, fact, nil
 }
 
@@ -128,5 +141,6 @@ func (v WriteView) Authorize(owner kernel.OwnerID) error {
 	return nil
 }
 
-// DelegateForkPoint is where a delegate branch forks: the last closed node.
+// DelegateForkPoint is where a delegate branch forks: the last closed
+// entry, a node or a context entry.
 func DelegateForkPoint(v WriteView) NodeRef { return v.LastClosed }

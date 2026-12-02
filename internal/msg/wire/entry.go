@@ -11,7 +11,8 @@ import (
 	"github.com/mochyai/mochy/internal/tool"
 )
 
-// Entry is one branch log entry: Root, Forked, Node, Segment or Failure.
+// Entry is one branch log entry: Root, Forked, Node, Segment, Failure,
+// ContextEpochEntry or ContextDeltaEntry.
 // Go values are always the current version; older stored versions are
 // lifted by Upcast.
 type Entry interface{ Type() EntryType }
@@ -38,10 +39,10 @@ type Forked struct {
 // long that round thought, in milliseconds (0: it did not, or it could not
 // be timed); Display is UI-only metadata that is never sent to a model.
 // Superseded keeps an abandoned attempt for display only. ContextEpoch and
-// ContextDelta, on RoleInjection nodes only, carry the structured prefix
-// baseline and append-only state patches for deterministic context compilation;
-// they are optional fields on KindNode v1 so the previous release ignores them
-// on rollback.
+// ContextDelta, on RoleInjection nodes only, are the stored form of context
+// entries from before they became kinds of their own (the frozen text is
+// the node's Parts): history keeps them forever and ContextEpochOf /
+// ContextDeltaOf read them.
 type Node struct {
 	ID           kernel.NodeID     `json:"id"`
 	Role         Role              `json:"role"`
@@ -174,6 +175,9 @@ const (
 	KindNode    = "node"
 	KindSegment = "segment"
 	KindFailure = "failure"
+
+	KindContextEpoch = "context_epoch"
+	KindContextDelta = "context_delta"
 )
 
 func (Root) Type() EntryType    { return EntryType{KindRoot, 1} }
@@ -181,6 +185,9 @@ func (Forked) Type() EntryType  { return EntryType{KindForked, 1} }
 func (Node) Type() EntryType    { return EntryType{KindNode, 1} }
 func (Segment) Type() EntryType { return EntryType{KindSegment, 1} }
 func (Failure) Type() EntryType { return EntryType{KindFailure, 1} }
+
+func (ContextEpochEntry) Type() EntryType { return EntryType{KindContextEpoch, 1} }
+func (ContextDeltaEntry) Type() EntryType { return EntryType{KindContextDelta, 1} }
 
 func entryAs[V Entry](v V) Entry { return v }
 
@@ -202,6 +209,9 @@ var entries = codecTable[Entry]{
 	KindNode:    {current: 2, write: 1, ups: []Upcaster{identityUpcaster}, decode: decodeAs[Node](entryAs[Node])},
 	KindSegment: {current: 1, decode: decodeAs[Segment](entryAs[Segment])},
 	KindFailure: {current: 1, decode: decodeAs[Failure](entryAs[Failure])},
+	// Read-only for one release: nothing writes these kinds yet.
+	KindContextEpoch: {current: 1, decode: decodeAs[ContextEpochEntry](entryAs[ContextEpochEntry])},
+	KindContextDelta: {current: 1, decode: decodeAs[ContextDeltaEntry](entryAs[ContextDeltaEntry])},
 }
 
 // Encode stores e as its kind's write version: a reader may accept newer

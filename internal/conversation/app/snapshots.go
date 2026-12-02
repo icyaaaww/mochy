@@ -25,13 +25,14 @@ func PutSnapshots(ctx context.Context, r Repos, snaps []wire.ToolSnapshot, now t
 }
 
 // collectSnapshotHashes returns the deduplicated, sorted list of every tool
-// snapshot hash referenced by any ContextEpoch or ContextDelta node on nodes.
-// Collecting across the entire path ensures Reconciler can recover pre-compaction
-// CAS snapshots on fork_uncompacted or compaction Re-bake.
-func collectSnapshotHashes(nodes []wire.PathNode) []string {
+// snapshot hash referenced by any context entry on the timeline, superseded
+// nodes included: what is stored references them. Collecting across the
+// entire path ensures Reconciler can recover pre-compaction CAS snapshots on
+// fork_uncompacted or compaction Re-bake.
+func collectSnapshotHashes(entries []wire.PathEntry) []string {
 	seen := map[string]struct{}{}
-	for _, pn := range nodes {
-		addNodeSnapshotHashes(seen, pn.Node)
+	for _, e := range entries {
+		addSnapshotHashes(seen, e.Entry)
 	}
 	return sortedHashSet(seen)
 }
@@ -39,22 +40,20 @@ func collectSnapshotHashes(nodes []wire.PathNode) []string {
 func collectSnapshotHashesFromEntries(entries []wire.Entry) []string {
 	seen := map[string]struct{}{}
 	for _, e := range entries {
-		if n, ok := e.(wire.Node); ok {
-			addNodeSnapshotHashes(seen, n)
-		}
+		addSnapshotHashes(seen, e)
 	}
 	return sortedHashSet(seen)
 }
 
-func addNodeSnapshotHashes(seen map[string]struct{}, n wire.Node) {
-	if ep := n.ContextEpoch; ep != nil {
+func addSnapshotHashes(seen map[string]struct{}, e wire.Entry) {
+	if ep, ok := wire.ContextEpochOf(e); ok {
 		for _, ref := range ep.Tools {
 			if ref.Hash != "" {
 				seen[ref.Hash] = struct{}{}
 			}
 		}
 	}
-	if d := n.ContextDelta; d != nil {
+	if d, ok := wire.ContextDeltaOf(e); ok {
 		for _, ref := range d.AddTools {
 			if ref.Hash != "" {
 				seen[ref.Hash] = struct{}{}

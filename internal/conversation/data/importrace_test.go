@@ -93,8 +93,8 @@ func testImportSameKeyOtherContentRace(t *testing.T, f *fixture) {
 	if n := f.count(t, "SELECT COUNT(*) FROM conv_imports WHERE owner = ?", string(owner)); n != 1 {
 		t.Errorf("%d receipts for the owner, want 1", n)
 	}
-	if v := f.fold(t, imported.Branch); v.Head != 2 || len(v.Nodes) != 1 {
-		t.Errorf("imported branch head %d with %d nodes, want the winner's one node", v.Head, len(v.Nodes))
+	if v := f.fold(t, imported.Branch); v.Head != 2 || len(v.Entries) != 1 {
+		t.Errorf("imported branch head %d with %d nodes, want the winner's one node", v.Head, len(v.Entries))
 	}
 }
 

@@ -14,7 +14,7 @@ func TestSupersededOutputIsDisplayOnly(t *testing.T) {
 	if err != nil || v.Committed != 1 || len(v.Open) != 0 || v.CutRun != "" || v.LastNode != "done" {
 		t.Fatalf("fold = %+v, %v", v, err)
 	}
-	path := []PlanNode{
+	path := []PlanItem{
 		{ID: "u", Role: wire.RoleUser},
 		{ID: "done", Role: wire.RoleAssistant, HasText: true},
 		{ID: "abandoned", Role: wire.RoleAssistant, Superseded: true, Incomplete: true, HasText: true, Calls: []string{"never-executed"}},

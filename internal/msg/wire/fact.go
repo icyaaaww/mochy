@@ -20,7 +20,8 @@ const (
 )
 
 // BranchForked is published for every new branch, the root included (it
-// has no Parent).
+// has no Parent). At names the message node the branch grows from; the
+// log's Forked.At may be a context entry after it.
 type BranchForked struct {
 	Owner  kernel.OwnerID  `json:"owner"`
 	Tree   kernel.TreeID   `json:"tree"`

@@ -202,9 +202,9 @@ func result(w loopapp.Write, r loopapp.ResultWrite, text string, isErr bool) *wi
 // messagesOf is h's path as messages, read as a model would be shown it.
 func messagesOf(t *testing.T, h convapp.History) []msg.Node {
 	t.Helper()
-	out := make([]msg.Node, len(h.View.Nodes))
-	for i, n := range h.View.Nodes {
-		m, err := msg.FromWire(wire.NewRegistry(), n.Node)
+	out := make([]msg.Node, len(h.View.Entries))
+	for i, n := range h.View.Entries {
+		m, err := msg.FromWire(wire.NewRegistry(), n.Entry.(wire.Node))
 		if err != nil {
 			t.Fatal(err)
 		}

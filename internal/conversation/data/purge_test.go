@@ -129,7 +129,7 @@ func testPurgeAfterRetention(t *testing.T, f *fixture) {
 		}
 		return nil
 	})
-	if h := f.fold(t, root); len(h.Nodes) != 2 {
+	if h := f.fold(t, root); len(h.Entries) != 2 {
 		t.Errorf("the live root lost its history: %+v", h)
 	}
 	f.deleteBranch(t, root)

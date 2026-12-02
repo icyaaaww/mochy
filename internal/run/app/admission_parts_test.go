@@ -104,7 +104,7 @@ func TestAdmitStoredImages(t *testing.T) {
 		}
 		open(t, d, w)
 		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil)
-		if err != nil || len(got.Nodes) != 1 {
+		if err != nil || len(got.Entries) != 1 {
 			t.Fatalf("Claimed %+v, %v", got, err)
 		}
 		h, err := d.Stores.Conversation.ReadMessages(ctx, w.Branch)
@@ -154,7 +154,7 @@ func TestAdmitInlineImageKeepsBase64(t *testing.T) {
 		}
 		open(t, d, w)
 		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil)
-		if err != nil || len(got.Nodes) != 1 {
+		if err != nil || len(got.Entries) != 1 {
 			t.Fatalf("Claimed %+v, %v", got, err)
 		}
 		h, err := d.Stores.Conversation.ReadMessages(ctx, w.Branch)

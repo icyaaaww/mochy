@@ -5,17 +5,17 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // FoldedState is the structured context state folded from the latest active
-// ContextEpoch and all subsequent non-superseded ContextDelta nodes on a
-// branch path.
+// ContextEpoch and all subsequent non-superseded ContextDelta entries on a
+// branch path. EpochID is the epoch's position, zero before it commits;
+// EpochIndex its index on the timeline folded.
 type FoldedState struct {
 	HasEpoch         bool
-	EpochID          kernel.NodeID
+	EpochID          wire.NodeRef
 	EpochIndex       int
 	SegmentID        string
 	Tools            []wire.ToolRef
@@ -65,23 +65,24 @@ func (f FoldedState) ActiveTools() []wire.ToolRef {
 }
 
 // FoldContext folds the active ContextEpoch and all subsequent ContextDelta
-// nodes on nodes, while also collecting the most recent ToolRef per tool name
-// across every non-superseded Epoch and Delta on the full path.
-func FoldContext(nodes []wire.Node) FoldedState {
+// entries on the timeline, while also collecting the most recent ToolRef per
+// tool name across every non-superseded Epoch and Delta on the full path.
+func FoldContext(entries []wire.PathEntry) FoldedState {
 	hist := map[string]wire.ToolRef{}
 	epochIdx := -1
-	for i, n := range nodes {
-		if n.Superseded || n.Role != wire.RoleInjection {
+	var ep wire.ContextEpoch
+	for i, e := range entries {
+		if superseded(e.Entry) {
 			continue
 		}
-		if n.ContextEpoch != nil {
-			for _, ref := range n.ContextEpoch.Tools {
+		if x, ok := wire.ContextEpochOf(e.Entry); ok {
+			for _, ref := range x.Tools {
 				hist[ref.Name] = ref
 			}
-			epochIdx = i
+			epochIdx, ep = i, x
 		}
-		if n.ContextDelta != nil {
-			for _, ref := range n.ContextDelta.AddTools {
+		if d, ok := wire.ContextDeltaOf(e.Entry); ok {
+			for _, ref := range d.AddTools {
 				hist[ref.Name] = ref
 			}
 		}
@@ -93,16 +94,14 @@ func FoldContext(nodes []wire.Node) FoldedState {
 			HistoricalTools: hist,
 		}
 	}
-	epNode := nodes[epochIdx]
-	ep := epNode.ContextEpoch
-	instrHash, _ := epNode.InstructionsHash()
+	instrHash, _ := wire.EntryInstructionsHash(entries[epochIdx].Entry)
 	disabled := map[string]bool{}
 	for _, name := range ep.DisabledTools {
 		disabled[name] = true
 	}
 	st := FoldedState{
 		HasEpoch:         true,
-		EpochID:          epNode.ID,
+		EpochID:          entries[epochIdx].Ref,
 		EpochIndex:       epochIdx,
 		SegmentID:        ep.SegmentID,
 		Tools:            slices.Clone(ep.Tools),
@@ -117,14 +116,21 @@ func FoldContext(nodes []wire.Node) FoldedState {
 		HistoricalTools:  hist,
 	}
 	st.ReadCloudHinted = st.CloudSpace.Available && st.HasTool(toolsdomain.ToolRead) && !st.DisabledTools[toolsdomain.ToolRead]
-	for i := epochIdx + 1; i < len(nodes); i++ {
-		n := nodes[i]
-		if n.Superseded || n.Role != wire.RoleInjection || n.ContextDelta == nil {
+	for _, e := range entries[epochIdx+1:] {
+		if superseded(e.Entry) {
 			continue
 		}
-		applyContextDelta(&st, *n.ContextDelta)
+		if d, ok := wire.ContextDeltaOf(e.Entry); ok {
+			applyContextDelta(&st, d)
+		}
 	}
 	return st
+}
+
+// superseded reports whether e is a node kept for display only.
+func superseded(e wire.Entry) bool {
+	n, ok := e.(wire.Node)
+	return ok && n.Superseded
 }
 
 func applyContextDelta(st *FoldedState, d wire.ContextDelta) {

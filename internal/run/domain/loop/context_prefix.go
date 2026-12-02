@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
@@ -17,7 +16,7 @@ import (
 // rolling message prefix hashes) so the next round can mechanically verify
 // every invariant even across allowed tool additions or instruction switches.
 type PrefixState struct {
-	EpochID          kernel.NodeID
+	EpochID          wire.NodeRef
 	ToolHashes       [][32]byte
 	InstructionsHash string
 	MemoryHash       [32]byte
@@ -83,7 +82,7 @@ var msgPrefixSeed = sha256.Sum256([]byte("v1|msgs"))
 // over Tools + System (Instructions, MemoryFragments) and the independent
 // rolling message hashes H(0..N-1) over Handoff (when Segment != nil) followed
 // by the normalized Body entries, hashing only model-visible stable fields.
-func CanonicalPrefixHash(plan CompiledPlan, nodes []wire.Node) (header [32]byte, rolling [][32]byte) {
+func CanonicalPrefixHash(plan CompiledPlan, entries []wire.PathEntry) (header [32]byte, rolling [][32]byte) {
 	toolsHash := plan.ToolsHash
 	if toolsHash == ([32]byte{}) {
 		toolsHash = HashTools(plan.Tools)
@@ -115,7 +114,7 @@ func CanonicalPrefixHash(plan CompiledPlan, nodes []wire.Node) (header [32]byte,
 		step(canonicalMessage{Role: string(wire.RoleUser), Handoff: Handoff(plan.Segment.Summary)})
 	}
 	for _, s := range plan.Body {
-		step(canonicalShownMessage(nodes, s))
+		step(canonicalShownMessage(entries, s))
 	}
 	return header, rolling
 }
@@ -285,8 +284,13 @@ type canonicalExtras struct {
 	Values []canonicalExtraKV `json:"values,omitempty"`
 }
 
-func canonicalShownMessage(nodes []wire.Node, s Shown) canonicalMessage {
-	n := nodes[s.Index]
+func canonicalShownMessage(entries []wire.PathEntry, s Shown) canonicalMessage {
+	n, ok := entries[s.Index].Entry.(wire.Node)
+	if !ok {
+		// A context entry shows as the user message of its text, as an
+		// injection node holding that one text part does.
+		return canonicalMessage{Role: string(wire.RoleUser), Parts: canonicalParts(textParts(wire.ContextText(entries[s.Index].Entry)))}
+	}
 	switch s.Kind {
 	case ShowText:
 		var body wire.Parts

@@ -1,12 +1,10 @@
 package domain
 
-import "github.com/mochyai/mochy/internal/kernel"
-
-// SegmentView is the committed compaction in effect on a folded path, its
-// end as a node id: Summary stands in for the path from its start through
-// UpTo. ID is "branch:seq" of the segment's own entry.
+// SegmentView is the committed compaction in effect on a folded path:
+// Summary stands in for the path from its start through UpTo, a node or a
+// context entry. ID is "branch:seq" of the segment's own entry.
 type SegmentView struct {
 	ID      string
-	UpTo    kernel.NodeID
+	UpTo    NodeRef
 	Summary string
 }

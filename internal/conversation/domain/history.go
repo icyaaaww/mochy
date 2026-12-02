@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -13,7 +14,7 @@ import (
 // message the model still sees raw (old ContextStart); 0 when there is
 // none. InstructionsHash is the hex sha256 of the effective system
 // instructions folded from the latest ContextEpoch and subsequent
-// ContextDelta nodes on the path, or empty when the branch has no Epoch.
+// ContextDelta entries on the path, or empty when the branch has no Epoch.
 type History struct {
 	Rows             []Row
 	ContextStart     int64
@@ -42,9 +43,41 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 	x.index(idx)
 	path := x.paths[b]
 	bodies := map[NodeRef]bodyNode{}
-	for _, pr := range path {
-		if err := decodeNodes(pr.Branch, logs[pr.Branch], pr.UpTo, bodies); err != nil {
-			return History{}, err
+	var (
+		hasEpoch  bool
+		instrHash string
+		seg       *wire.Segment
+	)
+	for i, pr := range path {
+		es := logs[pr.Branch]
+		if kernel.Seq(len(es)) < pr.UpTo {
+			return History{}, fmt.Errorf("%w: %s has %d entries, want %d", wire.ErrMalformedEntry, pr.Branch, len(es), pr.UpTo)
+		}
+		for _, le := range es[:pr.UpTo] {
+			e, err := wire.Upcast(le.Raw)
+			if err != nil {
+				return History{}, err
+			}
+			switch e := e.(type) {
+			case wire.Node:
+				bodies[NodeRef{Branch: pr.Branch, Seq: le.Seq}] = bodyNode{no: le.No, at: le.At, node: e}
+				if e.Superseded {
+					continue
+				}
+			case wire.Segment:
+				if i == len(path)-1 {
+					seg = &e
+				}
+				continue
+			}
+			if _, isEpoch := wire.ContextEpochOf(e); isEpoch {
+				hasEpoch = true
+				instrHash, _ = wire.EntryInstructionsHash(e)
+			} else if hasEpoch {
+				if h, set := wire.EntryInstructionsHash(e); set {
+					instrHash = h
+				}
+			}
 		}
 	}
 	var h History
@@ -61,10 +94,13 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 		oc, _ := path.Ord(c.Ref)
 		return oa.Compare(oc)
 	})
-	h.InstructionsHash = activeInstructionsHash(path, bodies)
-	upTo, ok, err := segmentEnd(path, logs[b])
-	if err != nil || !ok {
-		return h, err
+	h.InstructionsHash = instrHash
+	if seg == nil {
+		return h, nil
+	}
+	upTo, ok := path.Ord(seg.UpTo)
+	if !ok {
+		return h, nil
 	}
 	for _, row := range h.Rows {
 		if o, _ := path.Ord(row.Ref); o.Compare(upTo) > 0 {
@@ -76,9 +112,9 @@ func BranchHistory(m TreeMap, logs map[kernel.BranchID][]LogEntry, idx []IndexNo
 }
 
 // InstructionsHashScan folds the active instructions_hash by scanning committed
-// nodes backwards from newest to oldest. A ContextDelta only applies when an
+// entries backwards from newest to oldest. A ContextDelta only applies when an
 // older ContextEpoch exists on the path; Done becomes true as soon as the
-// latest ContextEpoch is reached.
+// latest ContextEpoch is reached. Superseded nodes are skipped.
 type InstructionsHashScan struct {
 	deltaHash string
 	haveDelta bool
@@ -86,23 +122,23 @@ type InstructionsHashScan struct {
 	done      bool
 }
 
-// Step consumes the next older node on the path and reports whether scanning
+// Step consumes the next older entry on the path and reports whether scanning
 // can stop (the latest ContextEpoch has been resolved).
-func (s *InstructionsHashScan) Step(n wire.Node) bool {
-	if s.done || n.Superseded || n.Role != wire.RoleInjection {
+func (s *InstructionsHashScan) Step(e wire.Entry) bool {
+	if n, ok := e.(wire.Node); s.done || ok && n.Superseded {
 		return s.done
 	}
-	if n.ContextEpoch != nil {
+	if _, ok := wire.ContextEpochOf(e); ok {
 		if s.haveDelta {
 			s.hash = s.deltaHash
 		} else {
-			s.hash, _ = n.InstructionsHash()
+			s.hash, _ = wire.EntryInstructionsHash(e)
 		}
 		s.done = true
 		return true
 	}
-	if !s.haveDelta && n.ContextDelta != nil {
-		if h, set := n.InstructionsHash(); set {
+	if !s.haveDelta {
+		if h, set := wire.EntryInstructionsHash(e); set {
 			s.deltaHash, s.haveDelta = h, true
 		}
 	}
@@ -111,38 +147,3 @@ func (s *InstructionsHashScan) Step(n wire.Node) bool {
 
 // Hash returns the resolved instructions hash, or "" when no ContextEpoch was seen.
 func (s *InstructionsHashScan) Hash() string { return s.hash }
-
-// activeInstructionsHash resolves the effective instructions hash on path via
-// InstructionsHashScan. Returns "" when the path has no ContextEpoch.
-func activeInstructionsHash(path Path, bodies map[NodeRef]bodyNode) string {
-	var scan InstructionsHashScan
-	for i := len(path) - 1; i >= 0; i-- {
-		pr := path[i]
-		for seq := pr.UpTo; seq >= 1; seq-- {
-			bn, ok := bodies[NodeRef{Branch: pr.Branch, Seq: seq}]
-			if !ok {
-				continue
-			}
-			if scan.Step(bn.node) {
-				return scan.Hash()
-			}
-		}
-	}
-	return scan.Hash()
-}
-
-// segmentEnd is where the segment in effect ends: the UpTo of b's last
-// Segment entry.
-func segmentEnd(path Path, own []LogEntry) (PathOrd, bool, error) {
-	for i := len(own) - 1; i >= 0; i-- {
-		e, err := wire.Upcast(own[i].Raw)
-		if err != nil {
-			return PathOrd{}, false, err
-		}
-		if s, ok := e.(wire.Segment); ok {
-			o, on := path.Ord(s.UpTo)
-			return o, on, nil
-		}
-	}
-	return PathOrd{}, false, nil
-}

@@ -27,8 +27,8 @@ func testOpenRootReplay(t *testing.T, f *fixture) {
 		_, _, err := app.NewAppendEntries().Do(context.Background(), r, root, 1, &lease, []wire.Entry{user(f.node("u1"), "hi")})
 		return err
 	})
-	if v := f.fold(t, root); v.Head != 2 || len(v.Nodes) != 1 {
-		t.Fatalf("after replay: head %d, %d nodes; want 2, 1", v.Head, len(v.Nodes))
+	if v := f.fold(t, root); v.Head != 2 || len(v.Entries) != 1 {
+		t.Fatalf("after replay: head %d, %d nodes; want 2, 1", v.Head, len(v.Entries))
 	}
 }
 
@@ -63,8 +63,8 @@ func testFencedAppend(t *testing.T, f *fixture) {
 	if err != nil || head != 3 {
 		t.Fatalf("append with the current gen: head %d, %v", head, err)
 	}
-	if v := f.fold(t, root); len(v.Nodes) != 2 || v.Nodes[1].Node.ID != f.node("a1") {
-		t.Fatalf("log = %+v, want u1, a1", v.Nodes)
+	if v := f.fold(t, root); len(v.Entries) != 2 || v.Entries[1].Entry.(wire.Node).ID != f.node("a1") {
+		t.Fatalf("log = %+v, want u1, a1", v.Entries)
 	}
 }
 
@@ -113,11 +113,11 @@ func testConcurrentBranches(t *testing.T, f *fixture) {
 	for err := range errs {
 		t.Error(err)
 	}
-	if v := f.fold(t, root); v.Head != 2+n || len(v.Nodes) != 1+n {
-		t.Errorf("root: head %d, %d nodes", v.Head, len(v.Nodes))
+	if v := f.fold(t, root); v.Head != 2+n || len(v.Entries) != 1+n {
+		t.Errorf("root: head %d, %d nodes", v.Head, len(v.Entries))
 	}
-	if v := f.fold(t, child); v.Head != 1+n || len(v.Nodes) != 1+n || v.Nodes[0].Node.ID != f.node("u0") {
-		t.Errorf("child: head %d, %d nodes", v.Head, len(v.Nodes))
+	if v := f.fold(t, child); v.Head != 1+n || len(v.Entries) != 1+n || v.Entries[0].Entry.(wire.Node).ID != f.node("u0") {
+		t.Errorf("child: head %d, %d nodes", v.Head, len(v.Entries))
 	}
 }
 
@@ -141,7 +141,7 @@ func testForkDuringRun(t *testing.T, f *fixture) {
 	if v := f.fold(t, root); len(v.OpenCalls) != 0 || v.LastClosed.Seq != 4 {
 		t.Fatalf("root after result: %+v", v)
 	}
-	if v := f.fold(t, child); v.Head != 1 || len(v.Nodes) != 1 {
-		t.Fatalf("child: head %d, %d nodes", v.Head, len(v.Nodes))
+	if v := f.fold(t, child); v.Head != 1 || len(v.Entries) != 1 {
+		t.Fatalf("child: head %d, %d nodes", v.Head, len(v.Entries))
 	}
 }

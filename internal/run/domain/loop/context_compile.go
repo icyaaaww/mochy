@@ -5,18 +5,18 @@ import (
 	"slices"
 
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
 // CompileInput is the sole input to the pure CompileContext compiler.
 // Structurally it holds no Catalog, World, DB, Presets, Skills, or Clock.
-// Cut, when positive and less than len(Nodes), compiles the historical body
-// over Nodes[:Cut] (for compaction summarization) while always compiling the
+// Entries is the timeline: the path's nodes and context entries. Cut, when
+// positive and less than len(Entries), compiles the historical body over
+// Entries[:Cut] (for compaction summarization) while always compiling the
 // header from the full path's active Epoch/Deltas so the summary request aligns
 // with the warm prefix cache of the overflowing turn.
 type CompileInput struct {
-	Nodes     []wire.Node
+	Entries   []wire.PathEntry
 	Segment   *convdomain.SegmentView
 	Snapshots map[string]wire.ToolSnapshot
 	Cut       int
@@ -25,7 +25,7 @@ type CompileInput struct {
 // CompiledPlan is the deterministic, pure-Go request plan compiled from
 // committed history and content-addressed tool snapshots.
 type CompiledPlan struct {
-	EpochID          kernel.NodeID
+	EpochID          wire.NodeRef
 	Instructions     string
 	InstructionsHash string
 	MemoryFragments  []string
@@ -37,16 +37,16 @@ type CompiledPlan struct {
 	PrefixHashes     [][32]byte
 }
 
-// CompileContext is a 100% pure compiler over committed branch nodes, the
+// CompileContext is a 100% pure compiler over the committed timeline, the
 // active compaction segment (if any), and CAS tool snapshots. Setting Cut
 // compiles the exact historical context at Cut for compaction summarization
 // with full prefix cache reuse and consistent HeaderHash/PrefixHashes.
 func CompileContext(in CompileInput) (CompiledPlan, error) {
-	bodyNodes := in.Nodes
-	if in.Cut > 0 && in.Cut < len(in.Nodes) {
-		bodyNodes = in.Nodes[:in.Cut]
+	body := in.Entries
+	if in.Cut > 0 && in.Cut < len(in.Entries) {
+		body = in.Entries[:in.Cut]
 	}
-	folded := FoldContext(in.Nodes)
+	folded := FoldContext(in.Entries)
 	tools := make([]wire.ToolSnapshot, 0, len(folded.Tools))
 	for _, ref := range folded.Tools {
 		snap, ok := in.Snapshots[ref.Hash]
@@ -55,11 +55,11 @@ func CompileContext(in CompileInput) (CompiledPlan, error) {
 		}
 		tools = append(tools, snap)
 	}
-	planNodes := make([]PlanNode, len(bodyNodes))
-	for i, n := range bodyNodes {
-		planNodes[i] = PlanNodeOf(n)
+	items := make([]PlanItem, len(body))
+	for i, e := range body {
+		items[i] = PlanItemOf(e)
 	}
-	mc := PlanModel(planNodes, in.Segment)
+	mc := PlanModel(items, in.Segment)
 	plan := CompiledPlan{
 		EpochID:          folded.EpochID,
 		Instructions:     folded.Instructions,
@@ -70,6 +70,6 @@ func CompileContext(in CompileInput) (CompiledPlan, error) {
 		Segment:          mc.Segment,
 		Body:             mc.Body,
 	}
-	plan.HeaderHash, plan.PrefixHashes = CanonicalPrefixHash(plan, bodyNodes)
+	plan.HeaderHash, plan.PrefixHashes = CanonicalPrefixHash(plan, body)
 	return plan, nil
 }

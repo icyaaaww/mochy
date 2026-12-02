@@ -5,6 +5,7 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 )
@@ -19,18 +20,19 @@ func TestUnansweredCallIsShownTheAbortedText(t *testing.T) {
 	call := func(id string) schema.ToolCall {
 		return schema.ToolCall{ID: id, Function: schema.FunctionCall{Name: "read", Arguments: "{}"}}
 	}
-	a := &attempt{nodes: []node{
-		{Node: wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "go"}}}, Msg: schema.UserMessage("go")},
-		{Node: wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{
+	ref := func(seq kernel.Seq) wire.NodeRef { return wire.NodeRef{Branch: "b", Seq: seq} }
+	a := &attempt{entries: []timelineEntry{
+		{Ref: ref(2), Entry: wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "go"}}}, Msg: schema.UserMessage("go")},
+		{Ref: ref(3), Entry: wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{
 			wire.ToolCall{CallID: "done", Name: "read", Args: "{}"},
 			wire.ToolCall{CallID: "lost", Name: "read", Args: "{}"},
 		}}, Msg: schema.AssistantMessage("", []schema.ToolCall{call("done"), call("lost")})},
-		{Node: wire.Node{ID: "r1", Role: wire.RoleTool, Parts: wire.Parts{
+		{Ref: ref(4), Entry: wire.Node{ID: "r1", Role: wire.RoleTool, Parts: wire.Parts{
 			wire.ToolResult{CallID: "done", Name: "read", Status: wire.ToolOK, Content: "file"},
 		}}, Msg: schema.ToolMessage("file", "done", schema.WithToolName("read"))},
-		{Node: wire.Node{ID: "u2", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "next"}}}, Msg: schema.UserMessage("next")},
+		{Ref: ref(5), Entry: wire.Node{ID: "u2", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "next"}}}, Msg: schema.UserMessage("next")},
 	}}
-	shown := a.render(a.context(len(a.nodes)).Body)
+	shown := a.render(a.context(len(a.entries)).Body)
 	if len(shown) != 5 {
 		t.Fatalf("%d messages shown, want the user turn, the round, two results and the next turn", len(shown))
 	}
