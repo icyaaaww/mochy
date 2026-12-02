@@ -398,9 +398,10 @@ func TestBoundaryEpochCreationAcrossStartStates(t *testing.T) {
 			if got := counter.committed.Load(); got != 3 {
 				t.Fatalf("committed writer Txs = %d, want 3 (OpenStream, CommitBoundary, CommitRound)", got)
 			}
-			raw := h.mem.RawNodes()
-			if len(raw) != 3 || raw[1].ContextEpoch == nil || raw[1].ContextEpoch.Reason != wire.EpochReasonInitial {
-				t.Fatalf("raw nodes = %+v, want [u0, initial Epoch, assistant]", raw)
+			raw := h.mem.RawEntries()
+			ep, ok := raw[1].Entry.(wire.ContextEpochEntry)
+			if len(raw) != 3 || !ok || ep.Reason != wire.EpochReasonInitial || raw[1].No != 0 {
+				t.Fatalf("raw entries = %+v, want [u0, native initial Epoch (No=0), assistant]", raw)
 			}
 			wantHash := wire.InstructionsHash("be concise")
 			if hashes := contextStateHashes(t, h); !slices.Equal(hashes, []string{wantHash}) {
@@ -422,14 +423,20 @@ func TestBoundaryEpochCreationAcrossStartStates(t *testing.T) {
 				Msg:  schema.AssistantMessage("", []schema.ToolCall{call("c1", "read", "{}")}),
 			})
 			h.mustDrive(app.Ended)
-			raw := h.mem.RawNodes()
+			raw := h.mem.RawEntries()
 			// Order must be: u0, a_open, tool result, legacy_baseline Epoch, final assistant.
-			epochIdx := slices.IndexFunc(raw, func(n wire.Node) bool { return n.ContextEpoch != nil })
-			toolIdx := slices.IndexFunc(raw, func(n wire.Node) bool { return n.Role == wire.RoleTool })
+			epochIdx := slices.IndexFunc(raw, func(e wire.PathEntry) bool {
+				_, ok := e.Entry.(wire.ContextEpochEntry)
+				return ok
+			})
+			toolIdx := slices.IndexFunc(raw, func(e wire.PathEntry) bool {
+				n, ok := e.Entry.(wire.Node)
+				return ok && n.Role == wire.RoleTool
+			})
 			if epochIdx < 0 || toolIdx < 0 || epochIdx < toolIdx {
 				t.Fatalf("expected Epoch after tool result, got epochIdx=%d toolIdx=%d", epochIdx, toolIdx)
 			}
-			if got := raw[epochIdx].ContextEpoch.Reason; got != wire.EpochReasonLegacyBaseline {
+			if got := raw[epochIdx].Entry.(wire.ContextEpochEntry).Reason; got != wire.EpochReasonLegacyBaseline {
 				t.Fatalf("epoch reason = %q, want %q", got, wire.EpochReasonLegacyBaseline)
 			}
 		})
@@ -462,9 +469,12 @@ func TestBoundaryEpochCreationAcrossStartStates(t *testing.T) {
 			if res, err := h.driver().Drive(t.Context(), app.DriveInput{Spec: spec}); err != nil || res.Kind != app.Ended {
 				t.Fatalf("Drive b2 = %+v, %v", res, err)
 			}
-			raw := h.mem.RawNodes()
-			if len(raw) != 3 || raw[0].Role != wire.RoleUser || raw[1].ContextEpoch == nil || raw[2].Role != wire.RoleAssistant {
-				t.Fatalf("raw nodes on queued-only root = %+v, want [claimed user, Epoch, assistant]", raw)
+			raw := h.mem.RawEntries()
+			n0, ok0 := raw[0].Entry.(wire.Node)
+			_, ok1 := raw[1].Entry.(wire.ContextEpochEntry)
+			n2, ok2 := raw[2].Entry.(wire.Node)
+			if len(raw) != 3 || !ok0 || n0.Role != wire.RoleUser || !ok1 || !ok2 || n2.Role != wire.RoleAssistant {
+				t.Fatalf("raw entries on queued-only root = %+v, want [claimed user, native Epoch, assistant]", raw)
 			}
 		})
 
@@ -478,9 +488,9 @@ func TestBoundaryEpochCreationAcrossStartStates(t *testing.T) {
 				Msg:  schema.AssistantMessage("already answered", nil),
 			})
 			h.mustDrive(app.Ended)
-			for _, n := range h.mem.RawNodes() {
-				if n.ContextEpoch != nil {
-					t.Fatalf("unexpected ContextEpoch written for already-finished run: %+v", n)
+			for _, e := range h.mem.RawEntries() {
+				if _, ok := wire.ContextEpochOf(e.Entry); ok {
+					t.Fatalf("unexpected ContextEpoch written for already-finished run: %+v", e)
 				}
 			}
 			if got := epochCalls.Load(); got != 0 {
@@ -513,9 +523,12 @@ func TestBoundaryEpochCreationAcrossStartStates(t *testing.T) {
 			if res.Outcome.Kind != domain.OutcomeDone {
 				t.Fatalf("outcome = %+v, want OutcomeDone after recovery and replacement round", res.Outcome)
 			}
-			raw := h.mem.RawNodes()
-			if len(raw) != 4 || raw[1].ID != "partial1" || !raw[1].Superseded || raw[2].ContextEpoch == nil || raw[3].Role != wire.RoleAssistant {
-				t.Fatalf("raw nodes = %+v, want [u0, partial1(Superseded), Epoch, replacement assistant]", raw)
+			raw := h.mem.RawEntries()
+			n1, ok1 := raw[1].Entry.(wire.Node)
+			_, ok2 := raw[2].Entry.(wire.ContextEpochEntry)
+			n3, ok3 := raw[3].Entry.(wire.Node)
+			if len(raw) != 4 || !ok1 || n1.ID != "partial1" || !n1.Superseded || !ok2 || !ok3 || n3.Role != wire.RoleAssistant {
+				t.Fatalf("raw entries = %+v, want [u0, partial1(Superseded), native Epoch, replacement assistant]", raw)
 			}
 		})
 	})
@@ -737,10 +750,9 @@ func TestCompactionRebakeAndCrashTakeover(t *testing.T) {
 			t.Fatalf("first attempt = %v, want errGiveUp after CommitSegment", err)
 		}
 		// Segment committed, no compaction Epoch yet.
-		rawMid := h.mem.RawNodes()
 		epochsBefore := 0
-		for _, n := range rawMid {
-			if n.ContextEpoch != nil {
+		for _, e := range h.mem.RawEntries() {
+			if _, ok := e.Entry.(wire.ContextEpochEntry); ok {
 				epochsBefore++
 			}
 		}
@@ -753,9 +765,9 @@ func TestCompactionRebakeAndCrashTakeover(t *testing.T) {
 		h.mustDrive(app.Ended)
 
 		var epochs []wire.ContextEpoch
-		for _, n := range h.mem.RawNodes() {
-			if n.ContextEpoch != nil {
-				epochs = append(epochs, *n.ContextEpoch)
+		for _, e := range h.mem.RawEntries() {
+			if ep, ok := e.Entry.(wire.ContextEpochEntry); ok {
+				epochs = append(epochs, ep.ContextEpoch)
 			}
 		}
 		if len(epochs) != 2 {
@@ -834,9 +846,9 @@ func TestCASImmutabilityAndCompatVersionAndPolicyRebake(t *testing.T) {
 			t.Fatalf("driveRun r4: %v", err)
 		}
 		var reasons []string
-		for _, n := range h.mem.RawNodes() {
-			if n.ContextEpoch != nil {
-				reasons = append(reasons, n.ContextEpoch.Reason)
+		for _, e := range h.mem.RawEntries() {
+			if ep, ok := e.Entry.(wire.ContextEpochEntry); ok {
+				reasons = append(reasons, ep.Reason)
 			}
 		}
 		wantReasons := []string{wire.EpochReasonInitial, wire.EpochReasonCompatVersion, "idle_ttl"}
@@ -1062,10 +1074,10 @@ func TestCompactionSkillRecoveryAndPostCompactionDedupInLoop(t *testing.T) {
 		}
 
 		// Inspect compaction Epoch E2.
-		var epochs []wire.Node
-		for _, n := range h.mem.RawNodes() {
-			if n.ContextEpoch != nil {
-				epochs = append(epochs, n)
+		var epochs []wire.ContextEpochEntry
+		for _, e := range h.mem.RawEntries() {
+			if ep, ok := e.Entry.(wire.ContextEpochEntry); ok {
+				epochs = append(epochs, ep)
 			}
 		}
 		if len(epochs) != 2 {
@@ -1089,12 +1101,7 @@ func TestCompactionSkillRecoveryAndPostCompactionDedupInLoop(t *testing.T) {
 		if !slices.Equal(e2.RecoveredSkills, wantE2) {
 			t.Fatalf("E2.RecoveredSkills = %+v, want %+v", e2.RecoveredSkills, wantE2)
 		}
-		e2Text := ""
-		for _, p := range epochs[1].Parts {
-			if tx, ok := p.(wire.Text); ok {
-				e2Text += tx.Text
-			}
-		}
+		e2Text := epochs[1].Text
 		for _, want := range []string{"NOT a new skill invocation", "### Skill: deploy\nPath: /skills/deploy", "### Skill: big-skill\nPath: /skills/big-skill"} {
 			if !strings.Contains(e2Text, want) {
 				t.Fatalf("E2 prose missing %q:\n%s", want, e2Text)
@@ -1138,9 +1145,9 @@ func TestCompactionSkillRecoveryAndPostCompactionDedupInLoop(t *testing.T) {
 			t.Fatalf("driveRun r3: %v", err)
 		}
 		var epochs3 []wire.ContextEpoch
-		for _, n := range h.mem.RawNodes() {
-			if n.ContextEpoch != nil {
-				epochs3 = append(epochs3, *n.ContextEpoch)
+		for _, e := range h.mem.RawEntries() {
+			if ep, ok := e.Entry.(wire.ContextEpochEntry); ok {
+				epochs3 = append(epochs3, ep.ContextEpoch)
 			}
 		}
 		if len(epochs3) != 3 {
@@ -1207,8 +1214,11 @@ func TestSkillListingFailureKeepsFoldedCatalog(t *testing.T) {
 			if !strings.Contains(r2, "v1 deploy") || strings.Contains(r2, "v2 deploy") || strings.Contains(r2, "Skills removed") {
 				t.Fatalf("round 2 after a failed listing must keep the folded catalog:\n%s", r2)
 			}
-			if slices.ContainsFunc(h.mem.RawNodes(), func(n wire.Node) bool { return n.ContextDelta != nil }) {
-				t.Fatal("failed listing committed a ContextDelta node")
+			if slices.ContainsFunc(h.mem.RawEntries(), func(e wire.PathEntry) bool {
+				_, ok := wire.ContextDeltaOf(e.Entry)
+				return ok
+			}) {
+				t.Fatal("failed listing committed a ContextDelta entry")
 			}
 			if got := logs.String(); !strings.Contains(got, "list skills failed") || !strings.Contains(got, listErr.Error()) {
 				t.Fatalf("listing failure not logged: %q", got)
@@ -1258,9 +1268,9 @@ func TestSkillListingFailureKeepsFoldedCatalog(t *testing.T) {
 			if r1 := strings.Join(render(h.model.input(0)), "\n"); strings.Contains(r1, "v1 deploy") {
 				t.Fatalf("round 1 shows a catalog the failed listing never read:\n%s", r1)
 			}
-			for _, n := range h.mem.RawNodes() {
-				if n.ContextEpoch != nil && len(n.ContextEpoch.Env.Skills) != 0 {
-					t.Fatalf("epoch skills = %+v, want none", n.ContextEpoch.Env.Skills)
+			for _, e := range h.mem.RawEntries() {
+				if ep, ok := e.Entry.(wire.ContextEpochEntry); ok && len(ep.Env.Skills) != 0 {
+					t.Fatalf("epoch skills = %+v, want none", ep.Env.Skills)
 				}
 			}
 		})

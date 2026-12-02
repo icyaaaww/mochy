@@ -87,9 +87,10 @@ func TestPartialSkillListingUpdatesReadableSkillsAndKeepsUnresolvedFolded(t *tes
 				t.Fatalf("round 3 must remove disabled readable alpha while keeping unreadable beta:\n%s", r3)
 			}
 			var lastDelta *wire.ContextDelta
-			for _, n := range h.mem.RawNodes() {
-				if n.ContextDelta != nil {
-					lastDelta = n.ContextDelta
+			for _, e := range h.mem.RawEntries() {
+				if d, ok := e.Entry.(wire.ContextDeltaEntry); ok {
+					cp := d.ContextDelta
+					lastDelta = &cp
 				}
 			}
 			if lastDelta == nil || !slices.Equal(lastDelta.SkillsRemoved, []string{"alpha"}) {

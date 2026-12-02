@@ -78,15 +78,15 @@ func (r *roundTx) taskChanged(ctx context.Context) error {
 	return nil
 }
 
-// appendNodes appends nodes after w.Expected under w's lease and returns
+// appendEntries appends entries after w.Expected under w's lease and returns
 // the committed entries (as sanitized and persisted) and the head; a moved
 // head is ErrSeqConflict.
-func (c *Writes) appendNodes(ctx context.Context, l *actapp.Listing, w Write, nodes []wire.Node) ([]wire.Committed, kernel.Seq, error) {
-	if len(nodes) == 0 {
+func (c *Writes) appendEntries(ctx context.Context, l *actapp.Listing, w Write, entries []wire.Entry) ([]wire.Committed, kernel.Seq, error) {
+	if len(entries) == 0 {
 		return nil, w.Expected, nil
 	}
 	lease := w.Ref.Lease
-	committed, head, err := c.s.AppendEntries(ctx, l, w.Branch, w.Expected, &lease, NodeEntries(nodes))
+	committed, head, err := c.s.AppendEntries(ctx, l, w.Branch, w.Expected, &lease, entries)
 	if errors.Is(err, wire.ErrSeqConflict) {
 		return nil, 0, fmt.Errorf("%w: %w", ErrSeqConflict, err)
 	}
@@ -94,6 +94,13 @@ func (c *Writes) appendNodes(ctx context.Context, l *actapp.Listing, w Write, no
 		return nil, 0, err
 	}
 	return committed, head, nil
+}
+
+// appendNodes appends nodes after w.Expected under w's lease and returns
+// the committed entries (as sanitized and persisted) and the head; a moved
+// head is ErrSeqConflict.
+func (c *Writes) appendNodes(ctx context.Context, l *actapp.Listing, w Write, nodes []wire.Node) ([]wire.Committed, kernel.Seq, error) {
+	return c.appendEntries(ctx, l, w, NodeEntries(nodes))
 }
 
 func refsOf(committed []wire.Committed) []wire.NodeRef {
@@ -119,16 +126,16 @@ func pathEntriesOf(committed []wire.Committed) []wire.PathEntry {
 // between the claimable batch and p, an item withdrawn or already claimed,
 // is ErrInputsChanged.
 func (c *Writes) ClaimInputs(ctx context.Context, w Write, p domain.ClaimPlan, contrib []wire.Node) (Claimed, error) {
-	return c.CommitBoundary(ctx, w, p, contrib, nil)
+	return c.CommitBoundary(ctx, w, p, NodeEntries(contrib), nil)
 }
 
 // CommitBoundary claims the items p planned at a round boundary (or asserts
 // that the claimable batch is empty when p.Items is empty), persists any new
-// CAS tool snapshots, appends delivered user nodes followed by extra nodes
-// (Epoch/Delta, FileNotice, TodoReminder), and flushes the stream in one
-// fenced CutTx. Any change to the claimable inbox batch returns
+// CAS tool snapshots, appends delivered user nodes followed by extra entries
+// (ContextEpoch/ContextDelta, FileNotice, TodoReminder), and flushes the stream
+// in one fenced CutTx. Any change to the claimable inbox batch returns
 // ErrInputsChanged.
-func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan, extra []wire.Node, snaps []wire.ToolSnapshot) (Claimed, error) {
+func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan, extra []wire.Entry, snaps []wire.ToolSnapshot) (Claimed, error) {
 	var out Claimed
 	err := c.commit(ctx, w, false, func(ctx context.Context, r *roundTx) error {
 		items, err := inboxapp.ClaimIn(ctx, c.s.inbox(r.l), w.Branch, w.Ref.Run, inboxdomain.RoundBoundary)
@@ -149,11 +156,10 @@ func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan
 		for i := range nodes {
 			nodes[i].Timing.Body = wire.ContentSpan{Start: at, End: at}
 		}
-		nodes = append(nodes, extra...)
 		// After the tool results the stream already holds, and cut with
 		// them in this Tx.
 		markContinuesRun(nodes)
-		if err := r.emitDelivered(items, nodes[:len(items)], at); err != nil {
+		if err := r.emitDelivered(items, nodes, at); err != nil {
 			return err
 		}
 		if err := r.cut(ctx); err != nil {
@@ -164,7 +170,16 @@ func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan
 				return err
 			}
 		}
-		appended, head, err := c.appendNodes(ctx, r.l, w, nodes)
+		entries := make([]wire.Entry, 0, len(nodes)+len(extra))
+		entries = append(entries, NodeEntries(nodes)...)
+		for _, e := range extra {
+			if n, ok := e.(wire.Node); ok {
+				markContinuesRunNode(&n)
+				e = n
+			}
+			entries = append(entries, e)
+		}
+		appended, head, err := c.appendEntries(ctx, r.l, w, entries)
 		if err != nil {
 			return err
 		}

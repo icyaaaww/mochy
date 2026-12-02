@@ -11,7 +11,6 @@ import (
 
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/inject"
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
@@ -212,15 +211,15 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		res = domain.PlanDelta(folded, recIn)
 	}
 
-	var extra []wire.Node
+	var extra []wire.Entry
 	if res.Kind != domain.ReconcileNoop && res.Entry != nil {
-		extra = append(extra, compatContextEntry(res.Entry, a.d.newNode(), a.spec.Run))
+		extra = append(extra, res.Entry)
 	}
 	if noticeNode, ok := a.checkFileNotices(ctx); ok {
 		extra = append(extra, noticeNode)
 	}
 	contribNodes := a.firstBoundaryContrib(ctx, res.Folded.ActiveTools(), timeline)
-	extra = append(extra, contribNodes...)
+	extra = append(extra, NodeEntries(contribNodes)...)
 
 	if len(extra) > 0 || len(res.NewSnapshots) > 0 {
 		a.mu.Lock()
@@ -296,27 +295,6 @@ func (a *attempt) claim(ctx context.Context, p domain.ClaimPlan) error {
 	}
 	a.head = got.Head
 	return a.applyAll(got.Entries)
-}
-
-// compatContextEntry is context entry e as this release stores it: the
-// RoleInjection node the previous release reads, carrying e's payload with
-// e's text as its one text part, id its id and run its run. The next
-// release stores e itself.
-func compatContextEntry(e wire.Entry, id kernel.NodeID, run kernel.RunID) wire.Node {
-	n := wire.Node{ID: id, Role: wire.RoleInjection, Origin: wire.Origin{Run: run}}
-	text := ""
-	switch c := e.(type) {
-	case wire.ContextEpochEntry:
-		ep := c.ContextEpoch
-		n.ContextEpoch, text = &ep, c.Text
-	case wire.ContextDeltaEntry:
-		d := c.ContextDelta
-		n.ContextDelta, text = &d, c.Text
-	}
-	if text != "" {
-		n.Parts = wire.Parts{wire.Text{Text: text}}
-	}
-	return n
 }
 
 // firstBoundaryContrib evaluates run-start contributors (such as TodoReminder)

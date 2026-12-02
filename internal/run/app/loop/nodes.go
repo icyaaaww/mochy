@@ -58,9 +58,13 @@ func DeliveredNodes(run kernel.RunID, model string, items []inboxdomain.Item) ([
 
 func markContinuesRun(nodes []wire.Node) {
 	for i := range nodes {
-		if nodes[i].Role == wire.RoleUser && wire.IsNotice(nodes[i].Display) {
-			nodes[i].ContinuesRun = true
-		}
+		markContinuesRunNode(&nodes[i])
+	}
+}
+
+func markContinuesRunNode(n *wire.Node) {
+	if n.Role == wire.RoleUser && wire.IsNotice(n.Display) {
+		n.ContinuesRun = true
 	}
 }
 

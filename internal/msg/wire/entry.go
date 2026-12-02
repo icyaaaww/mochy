@@ -204,12 +204,11 @@ func entryAs[V Entry](v V) Entry { return v }
 // stays at the old one; the first version bump adds that to the codec.
 // The fact table below follows the same rule.
 var entries = codecTable[Entry]{
-	KindRoot:    {current: 1, decode: decodeAs[Root](entryAs[Root])},
-	KindForked:  {current: 1, decode: decodeAs[Forked](entryAs[Forked])},
-	KindNode:    {current: 2, write: 1, ups: []Upcaster{identityUpcaster}, decode: decodeAs[Node](entryAs[Node])},
-	KindSegment: {current: 1, decode: decodeAs[Segment](entryAs[Segment])},
-	KindFailure: {current: 1, decode: decodeAs[Failure](entryAs[Failure])},
-	// Read-only for one release: nothing writes these kinds yet.
+	KindRoot:         {current: 1, decode: decodeAs[Root](entryAs[Root])},
+	KindForked:       {current: 1, decode: decodeAs[Forked](entryAs[Forked])},
+	KindNode:         {current: 2, write: 1, ups: []Upcaster{identityUpcaster}, decode: decodeAs[Node](entryAs[Node])},
+	KindSegment:      {current: 1, decode: decodeAs[Segment](entryAs[Segment])},
+	KindFailure:      {current: 1, decode: decodeAs[Failure](entryAs[Failure])},
 	KindContextEpoch: {current: 1, decode: decodeAs[ContextEpochEntry](entryAs[ContextEpochEntry])},
 	KindContextDelta: {current: 1, decode: decodeAs[ContextDeltaEntry](entryAs[ContextDeltaEntry])},
 }

@@ -457,10 +457,11 @@ func testRowsKeepNumbersAroundContextEntries(t *testing.T, f *fixture) {
 	}
 }
 
-// testImportContextEntries: legacy context nodes import as before; a
-// native context entry is refused as malformed and writes nothing; a
-// receipt a later release wrote for such content still answers a retry of
-// it as a repeat, and other content under its key conflicts.
+// testImportContextEntries: legacy context nodes and native context entries
+// both import verbatim (validating tool refs and CAS snapshots, remapping
+// SegmentID, assigning Nos only to Node entries, and returning Duplicate+Nos on
+// retry); receipts are checked before first-write validation and conflicts
+// return ErrImportKeyConflict.
 func testImportContextEntries(t *testing.T, f *fixture) {
 	ctx := context.Background()
 	owner := kernel.OwnerID(f.id + "-o")
@@ -518,36 +519,149 @@ func testImportContextEntries(t *testing.T, f *fixture) {
 		t.Errorf("retry with clean payload after extra-text first write = %+v, want duplicate %v", again, firstExtra.Nos)
 	}
 
-	native := encodeAll(t, user("y1", "q"), ctxEpoch("a"), assistant("y2", "r"))
-	nativeDelta := encodeAll(t, user("z1", "q"), ctxDelta(strPtr("b")), assistant("z2", "r"))
+	// Native import with missing CAS snapshot or malformed ToolRef is refused
+	// and writes no tree or receipt.
+	snapRead := wire.ToolSnapshot{Hash: f.id + "-imp-read", Name: "Read", Desc: "read", ParamsJSON: json.RawMessage(`{}`), CompatVersion: 1}
+	snapWrite := wire.ToolSnapshot{Hash: f.id + "-imp-write", Name: "Write", Desc: "write", ParamsJSON: json.RawMessage(`{}`), CompatVersion: 1}
+	readRef := wire.ToolRef{Name: snapRead.Name, Hash: snapRead.Hash}
+	writeRef := wire.ToolRef{Name: snapWrite.Name, Hash: snapWrite.Hash}
 	nt, nr := trees(), receipts()
-	for name, raw := range map[string][]wire.RawEntry{"epoch": native, "delta": nativeDelta} {
-		if r := f.importAs(owner, f.importItem("native-"+name, "", raw)); !errors.Is(r.Err, domain.ErrImportMalformed) {
-			t.Errorf("native %s in a new tree: %+v, want %v", name, r, domain.ErrImportMalformed)
+	for name, raw := range map[string][]wire.RawEntry{
+		"missing-cas-epoch": encodeAll(t, user("m1", "q"), ctxEpoch("a", readRef), assistant("m2", "r")),
+		"missing-cas-delta": encodeAll(t, user("m3", "q"), ctxDelta(strPtr("b"), writeRef), assistant("m4", "r")),
+		"bad-epoch-ref":     encodeAll(t, user("m5", "q"), ctxEpoch("a", wire.ToolRef{Name: "Read"})),
+		"bad-delta-ref":     encodeAll(t, user("m6", "q"), ctxDelta(nil, wire.ToolRef{Hash: "h1"})),
+	} {
+		if r := f.importAs(owner, f.importItem("bad-"+name, "", raw)); !errors.Is(r.Err, domain.ErrImportMalformed) {
+			t.Errorf("%s: %+v, want %v", name, r, domain.ErrImportMalformed)
 		}
 	}
 	if trees() != nt || receipts() != nr {
-		t.Errorf("a refused import wrote: %d trees (was %d), %d receipts (was %d)", trees(), nt, receipts(), nr)
-	}
-	target := first.Branch
-	headBefore := f.fold(t, target).Head
-	for name, raw := range map[string][]wire.RawEntry{"epoch": native, "delta": nativeDelta} {
-		if r := f.importAs(owner, f.importItem("native-onto-"+name, target, raw)); !errors.Is(r.Err, domain.ErrImportMalformed) {
-			t.Errorf("native %s onto a branch: %+v, want %v", name, r, domain.ErrImportMalformed)
-		}
-	}
-	if got := f.fold(t, target).Head; got != headBefore || receipts() != nr {
-		t.Errorf("a refused import wrote: head %d (was %d), %d receipts", got, headBefore, receipts())
+		t.Errorf("refused native imports wrote: %d trees (was %d), %d receipts (was %d)", trees(), nt, receipts(), nr)
 	}
 
-	later := f.importItem("later", "", native)
+	// Native import verbatim onto a new tree: bundled CAS snapshots persist,
+	// SegmentID remaps after Segment (empty stays empty, missing-segment
+	// non-empty stays as-is), only Node entries consume Nos, and retry returns
+	// Duplicate + identical Nos.
+	nativeEntries := encodeAll(t,
+		user("y1", "q1"),
+		wire.ContextEpochEntry{
+			ContextEpoch: wire.ContextEpoch{
+				SegmentID:        "missing-src:9",
+				Tools:            []wire.ToolRef{readRef},
+				Instructions:     "a",
+				InstructionsHash: wire.InstructionsHash("a"),
+				Reason:           wire.EpochReasonCompaction,
+			},
+			Text: "env-a",
+		},
+		assistant("y2", "r1"),
+		ctxDelta(strPtr("b"), writeRef),
+		user("y3", "q2"),
+		wire.Segment{UpTo: wire.NodeRef{Branch: "src", Seq: 5}, Summary: "sum"},
+		wire.ContextEpochEntry{
+			ContextEpoch: wire.ContextEpoch{
+				SegmentID:        "src:7",
+				Tools:            []wire.ToolRef{readRef},
+				Instructions:     "c",
+				InstructionsHash: wire.InstructionsHash("c"),
+				Reason:           wire.EpochReasonCompaction,
+			},
+			Text: "env-c",
+		},
+		wire.ContextEpochEntry{
+			ContextEpoch: wire.ContextEpoch{
+				Instructions:     "d",
+				InstructionsHash: wire.InstructionsHash("d"),
+				Reason:           wire.EpochReasonCompatVersion,
+			},
+			Text: "env-d",
+		},
+		assistant("y4", "r2"),
+	)
+	nativeItem := f.importItem("native-tree", "", nativeEntries)
+	nativeItem.ToolSnapshots = []wire.ToolSnapshot{snapRead, snapWrite}
+	gotNative := f.importAs(owner, nativeItem)
+	if gotNative.Err != nil || gotNative.Duplicate || len(gotNative.Nos) != 4 {
+		t.Fatalf("native import = %+v, want 4 Nos for 4 Node entries", gotNative)
+	}
+	nv := f.fold(t, gotNative.Branch)
+	if len(nv.Entries) != 8 {
+		t.Fatalf("native imported timeline len = %d, want 8 (4 nodes + 4 context entries)", len(nv.Entries))
+	}
+	if ep0, ok := nv.Entries[1].Entry.(wire.ContextEpochEntry); !ok || ep0.SegmentID != "missing-src:9" || ep0.Text != "env-a" || nv.Entries[1].No != 0 {
+		t.Errorf("native entry 1 = %+v, want verbatim epoch preserving missing-src:9 with No=0", nv.Entries[1])
+	}
+	if d1, ok := nv.Entries[3].Entry.(wire.ContextDeltaEntry); !ok || d1.Text != "changed" || nv.Entries[3].No != 0 {
+		t.Errorf("native entry 3 = %+v, want verbatim delta with No=0", nv.Entries[3])
+	}
+	wantSegRef := wire.NodeRef{Branch: gotNative.Branch, Seq: 7}
+	if nv.Segment == nil || nv.Segment.Ref != wantSegRef || nv.Segment.Segment.UpTo != (wire.NodeRef{Branch: gotNative.Branch, Seq: 5}) {
+		t.Errorf("native imported segment = %+v, want ref=%v upTo=%s:5", nv.Segment, wantSegRef, gotNative.Branch)
+	}
+	if ep2, ok := nv.Entries[5].Entry.(wire.ContextEpochEntry); !ok || ep2.SegmentID != wire.FormatRef(wantSegRef) || ep2.Text != "env-c" {
+		t.Errorf("native entry 5 = %+v, want SegmentID remapped to %s", nv.Entries[5], wire.FormatRef(wantSegRef))
+	}
+	if ep3, ok := nv.Entries[6].Entry.(wire.ContextEpochEntry); !ok || ep3.SegmentID != "" || ep3.Text != "env-d" {
+		t.Errorf("native entry 6 = %+v, want empty SegmentID preserved", nv.Entries[6])
+	}
+	if got := f.ctxRows(t, owner, gotNative.Branch).InstructionsHash; got != wire.InstructionsHash("d") {
+		t.Errorf("native imported hash = %q, want %q", got, wire.InstructionsHash("d"))
+	}
+	if again := f.importAs(owner, nativeItem); again.Err != nil || !again.Duplicate || !slices.Equal(again.Nos, gotNative.Nos) {
+		t.Errorf("native repeat = %+v, want duplicate %v", again, gotNative.Nos)
+	}
+	if conflict := f.importAs(owner, f.importItem("native-tree", "", encodeAll(t, user("z", "different")))); !errors.Is(conflict.Err, domain.ErrImportKeyConflict) {
+		t.Errorf("native key conflict = %+v, want %v", conflict, domain.ErrImportKeyConflict)
+	}
+
+	// Native import appended onto an existing branch shifts Segment.UpTo and
+	// SegmentID past the target's head.
+	target := first.Branch
+	headBefore := f.fold(t, target).Head
+	appendItem := f.importItem("native-onto-branch", target, encodeAll(t,
+		user("a1", "more"),
+		ctxDelta(strPtr("e"), writeRef),
+		user("a2", "kept"),
+		wire.Segment{UpTo: wire.NodeRef{Branch: "src", Seq: 3}, Summary: "sum2"},
+		wire.ContextEpochEntry{
+			ContextEpoch: wire.ContextEpoch{
+				SegmentID:        "src:5",
+				Tools:            []wire.ToolRef{readRef},
+				Instructions:     "f",
+				InstructionsHash: wire.InstructionsHash("f"),
+				Reason:           wire.EpochReasonCompaction,
+			},
+			Text: "env-f",
+		},
+		assistant("a3", "reply"),
+	))
+	gotAppend := f.importAs(owner, appendItem)
+	if gotAppend.Err != nil || gotAppend.Duplicate || len(gotAppend.Nos) != 3 {
+		t.Fatalf("native append onto branch = %+v, want 3 Nos", gotAppend)
+	}
+	av := f.fold(t, target)
+	wantAppendSeg := wire.NodeRef{Branch: target, Seq: headBefore + 4}
+	if av.Segment == nil || av.Segment.Ref != wantAppendSeg || av.Segment.Segment.UpTo != (wire.NodeRef{Branch: target, Seq: headBefore + 2}) {
+		t.Errorf("appended segment = %+v, want ref=%v upTo=%s:%d", av.Segment, wantAppendSeg, target, headBefore+2)
+	}
+	if ep, ok := av.Entries[len(av.Entries)-2].Entry.(wire.ContextEpochEntry); !ok || ep.SegmentID != wire.FormatRef(wantAppendSeg) {
+		t.Errorf("appended epoch = %+v, want SegmentID %s", av.Entries[len(av.Entries)-2], wire.FormatRef(wantAppendSeg))
+	}
+
+	// Receipt lookup runs before first-write format validation: a stored receipt
+	// answers an identical retry with Duplicate+Nos even if the content would be
+	// rejected on first write, and mismatched content returns ErrImportKeyConflict.
+	badRaw := encodeAll(t, user("r1", "q"), ctxEpoch("a", wire.ToolRef{Name: "Read"}))
+	later := f.importItem("later", "", badRaw)
 	ik, _, err := domain.NewImportKey("src", later.Key, later.ImportContent)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tree, root := f.tree("later"), f.branch("later")
 	f.openRoot(t, tree, root)
-	nos := []int64{41, 42}
+	nos := []int64{41}
 	f.do(t, func(r app.Repos) error {
 		_, err := r.Imports().Insert(ctx, domain.ImportReceipt{Key: ik, Owner: owner, Tree: tree, Branch: root, Nos: nos})
 		return err

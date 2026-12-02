@@ -95,7 +95,7 @@
 | 多实例与 PG 并发正确（原则 4.5、4.8 / 红线 3） | 符合 | CAS 写入用 `ON CONFLICT (hash) DO NOTHING`；`space_id` 用 `ON CONFLICT (owner) DO NOTHING`；分支追加继续受 `WriterKey` 租约围栏与 `expected_seq` 保护；进程内缓存仅缓存不可变内容（sha256 / `EntryView.Token` / 不可变 `space_id`），多实例天然一致。 |
 | 依赖方向等于调用方向（原则 5 / 红线 4、5、6） | 符合 | CAS 归 L2 `conversation`；工具快照编解码归 L0 `toolrt`；记忆经 L0 `inject` 接缝接入 L7 `run`；不新增顶层上下文，不新增 `registrationPoints`，`host/wire` 零适配器。 |
 | crash-only（原则 4.9） | 符合 | Epoch 与 Delta 均随分支日志原子提交；压缩后崩溃接管时，下一轮 `boundary` 从日志折叠出 `Segment` 尚未开新 Epoch 并自动补开，无进程内存必须抢救状态。 |
-| 回滚兼容（原则 4.15 / 红线 13） | 符合 | 仅做扩展式 SQL 迁移，不删旧列。Epoch/Delta 最初作为可选字段承载于既有 `KindNode` v1 (`RoleInjection`)；现已升为日志自己的 kind（`context_epoch` / `context_delta`），按两阶段发布：只读版能解码、折叠新 kind，但模型循环仍经 `compatContextEntry` 写旧格式节点、导入拒收新 kind，因此对上一版跑 `scripts/rollback-check.sh` 照样通过；待所有在运行的服务端实例和实际回滚镜像均已包含只读版、且桌面端已单独发布只读版 tag 之后，下一版才开启原生写入（见 4.1）。 |
+| 回滚兼容（原则 4.15 / 红线 13） | 符合 | 仅做扩展式 SQL 迁移，不删旧列。Epoch/Delta 最初作为可选字段承载于既有 `KindNode` v1 (`RoleInjection`)，经两阶段发布升为日志自己的 kind（`context_epoch` / `context_delta`）：只读版先上线读路径，本版切换为直接写入原生条目并原样导入，同时永久保留旧 `RoleInjection` 节点的读取与导入，对只读版跑 `scripts/rollback-check.sh` 验证读写兼容（见 4.1）。 |
 | 不擅自改变已有业务行为（原则 4.14 / 红线 11） | 符合（有意变更有界并列出） | 第 10 节逐条列出所有用户可见或协议可见的行为变化（均为已确认需求或必然推论）。 |
 | 代价与性能预算（原则 4.16 / 红线 3） | 符合 | 详见第 12 节核算：删去准入期 `presets.List` 并引入不可变缓存后，稳态每轮 SQL/事务/RTT 均落在 `budget.json` 1% 容忍度内。 |
 
@@ -187,13 +187,13 @@ Reconciler 位于 `run/app/loop`（核心状态折叠与 diff 规则为纯 Go �
    - **OpenEpoch**：
      - 计算可见历史起点 `start`（`a.segment == nil` 时 `start = 0`；否则为 `a.segment.UpTo` 之后的首个条目），扫描 `a.entries[start:]` 中所有非 `Superseded` 节点的 `wire.ToolCall.Name` 得到 `keptCallNames`。
      - `newTools = desiredTools`（按 `modelOrder` 排序），再把 `keptCallNames \ desiredTools` 追加到尾部并记入 `DisabledTools`：**优先扫描整条路径上所有历史 `ContextEpoch` / `ContextDelta` 找回该工具原 `ToolRef` CAS 哈希（取最近一次引用）**，这样即使该工具在本部署根本未注册（如云端同步到离线桌面或跨发版下线，或从已压缩父分支分叉重新暴露早期工具调用），也能完整还原其原始 CAS 快照；仅当历史无任何 Epoch（旧分支补建）时才回退到活 `Catalog` 取当前快照。彻底杜绝任何路径上的 Anthropic/Gemini 400。
-     - 生成冻结的初始环境文本（`<available_skills>`、已保存 Agent 列表、云空间 `files://` 指南、`DisabledTools` 提示、当前搜索年月提示——按需分段拼接；非空时在末尾附背景上下文禁述提示并以 `<system-reminder>...</system-reminder>` 包裹，同时转义内部 `<system-reminder` / `</system-reminder` 标签防逃逸；全部为空时 `Parts` 为 `nil`）。
-     - 构造一条原生条目 `wire.ContextEpochEntry{ContextEpoch: epoch, Text: rendered}`（只读版提交前经 `compatContextEntry` 包回 `wire.Node{Role: wire.RoleInjection, Origin: {Run: a.spec.Run}, ContextEpoch: &epoch, Parts: textParts(rendered)}`，见 4.1）。
+     - 生成冻结的初始环境文本（`<available_skills>`、已保存 Agent 列表、云空间 `files://` 指南、`DisabledTools` 提示、当前搜索年月提示——按需分段拼接；非空时在末尾附背景上下文禁述提示并以 `<system-reminder>...</system-reminder>` 包裹，同时转义内部 `<system-reminder` / `</system-reminder` 标签防逃逸；全部为空时原生条目的 `Text` 为空字符串，旧格式节点对应 `Parts` 为 `nil`）。
+     - 构造一条原生条目 `wire.ContextEpochEntry{ContextEpoch: epoch, Text: rendered}` 直接提交（见 4.1）。
    - **ReconcileDelta**：
      - 对 `Tools` 执行方案 A 单调 diff（`AddTools` 仅追加尾部、`DisableTools` / `EnableTools` 仅改禁用集合，绝不删除 `Tools` 元素）。
      - 对 `Instructions`、`Skills`、`SavedAgents`、`CloudSpace` 做结构化 diff。
      - 若全部无变化：**不生成任何节点，0 写事务**。
-     - 若有变化：生成结构化 `wire.ContextDelta` 和冻结的增减说明文本 `Text`（非空时同样追加背景上下文禁述提示并经 `WrapSystemReminder` 包裹与转义；无用户可见变更段时——例如仅 `SetInstructions` 变化——原生条目的 `Text` 为空字符串，旧格式节点对应 `Parts` 为 `nil`），构造一条原生条目 `wire.ContextDeltaEntry{ContextDelta: delta, Text: rendered}`（只读版同样经 `compatContextEntry` 包回 `RoleInjection` 节点）。
+     - 若有变化：生成结构化 `wire.ContextDelta` 和冻结的增减说明文本 `Text`（非空时同样追加背景上下文禁述提示并经 `WrapSystemReminder` 包裹与转义；无用户可见变更段时——例如仅 `SetInstructions` 变化——原生条目的 `Text` 为空字符串，旧格式节点对应 `Parts` 为 `nil`），构造一条原生条目 `wire.ContextDeltaEntry{ContextDelta: delta, Text: rendered}` 直接提交。
    - **事务合并与顺序（守住 `budget.json`、`StepClaim` 顺序与重试幂等性）**：
      - 边界循环先处理 `StepClaim`（若有待领取的收件箱排队输入，先完成 `ClaimInputs` 提交，确保用户排队消息进入 `a.entries`），随后进入 `StepCall`。
      - `TodoReminder` 不再挂在 `StepClaim` 的 `a.lead` 上（彻底删除 `attempt.lead`、`attempt.injected` 与 `StepInput.Injected`），改为在 `StepCall` 前（仅 `a.view.Committed == 0` 且 `TodoWrite` 处于当前活跃工具集时）与 `Reconciler`、`FileNotice` 一起求值；`FileNotice` 同样经 `WrapSystemReminder` 包裹 `<system-reminder>...</system-reminder>` 并转义路径/文本内嵌标签。**重试幂等性双保险**：单次 attempt 内若因 `ErrInputsChanged` 重跑边界，由 attempt 级 `todoChecked` 标志保证不重复计算；若提交后发生崩溃并由新 attempt 接管（此时 `a.view.Committed` 仍为 0），`TodoReminder` 折叠已提交历史中的 `TodoReminder` 节点并调用 `TodoFold.Reminder()` 将轮次计数归零，绝不重复追加提醒。
@@ -378,7 +378,7 @@ type ContextDelta struct {
 **不变量与关键约束**：
 
 1. **闭合的控制条目**：原生条目不占消息编号 No、不进节点索引 `conv_nodes`、不移动叶节点、不发 `MessageCommitted`，写入后推进 `LastClosed`；模型可见的渲染文本冻结在 `Text` 中（旧格式冻结在 `RoleInjection` 节点的 `Parts`，`Origin.Run` 为写入它的 run，`Notices` 为空），后续代码升级模板文案绝不重写历史条目。编译时原生条目物化为 `schema.UserMessage(Text)`，与只含这一段文本的旧节点逐字节等价；`Text` 为空时跳过。
-   - **两阶段发布**：只读版（当前）里模型循环由 Reconciler 产出原生条目，经 `compatContextEntry` 包回旧格式节点后交由 `Stores.AppendEntries` 统一 `wire.SanitizedEntry` 清洗并落盘，提交返回的 `Claimed.Entries` 把清洗后的条目回填内存，保证内存与落盘持有同一个值；导入的 `RekeyImport` 拒收原生 kind。待所有在运行的服务端实例和实际回滚镜像均已包含只读版、且桌面端已单独发布只读版 tag 之后，下一版才删除 `compatContextEntry` 直接写原生条目、导入原样接收原生条目。
+   - **原生写入与旧格式共存**：模型循环由 Reconciler 直接产出原生 `wire.ContextEpochEntry` / `wire.ContextDeltaEntry`，经 `Writes.CommitBoundary` 与 `Stores.AppendEntries` 统一做 `wire.SanitizedEntry` 清洗并落盘，提交返回的 `Claimed.Entries` 把清洗后的条目回填内存，保证内存与落盘持有同一个值；导入的 `RekeyImport` 原样接收原生条目。只读版上线后本版开启原生写入，回滚到只读版仍可完整读取并续跑；历史里既有的旧格式 `RoleInjection` 上下文节点永久可读、可原样导入。
 2. **永远不在 `tool_use` 与 `tool_result` 之间**：`boundary()` 仅在所有 `OpenCalls` 结清后才进入 `StepCall`；存储侧 `conversation/domain/append.go` 的 `check` / `checkPairing` 机械保证 `len(v.OpenCalls) > 0` 时写入原生上下文条目或任何非 `RoleTool` 节点（`Superseded` 节点除外）均返回 `ErrToolCallOpen`。
 3. **对 UI 与 `ReadSession` 完全隐藏**：原生条目不是节点，`/messages`、`/trees/{id}/messages`、`/v1/sessions/{id}` 本来就不返回；旧格式节点由 `conversation/domain/rows.go` 的 `visible(RoleInjection) == false` 与 `run/app/session_read.go:147` 自动隐藏所有 `RoleInjection` 节点，无需修改任何前端消息列表过滤逻辑。
 4. **分支继承语义**：因为 `ContextEpoch` 和 `ContextDelta` 是分支日志中的条目，分叉按物理坐标继承它们。委派分叉（`fork: true`）一律以父分支 `LastClosed` 为日志分叉点，所以 `LastClosed` 是上下文条目时子分支路径也包含它；`BranchForked` 事实命名其前最后一个消息节点（ref + No），activity 只看消息坐标。压缩段的 `UpTo` 可以落在上下文条目上，`cut-1` 是 Delta 时恰好把它覆盖：
@@ -386,22 +386,20 @@ type ContextDelta struct {
    - **已压缩父分支上的分叉（用户分叉或 `fork: true`）**：`conversation/domain/fold.go:21-23,69-72` 会在子分支丢弃祖先 `Segment`，使子分支 `a.segment == nil` 而可见路径重新包含压缩前的原始节点（含早期 `tool_use`）。此时子分支首轮检测到 `activeEpoch.SegmentID != ""`（不等于 `currentSegID == ""`），自动触发 `OpenEpoch`（`Reason: "fork_uncompacted"`）并从整条路径上的早期 Epoch/Delta 找回所有可见 `tool_use` 的原始 CAS 快照，确保**绝不触发 Anthropic/Gemini 400**（代价是已压缩父分支的子分支首轮重建一次前缀）。子分支上，父分支压缩时开的那个 Epoch 绑定的是被丢弃的段：它的“压缩前已加载的技能”说明、找回的技能正文和目录都不再渲染，重复激活技能的省略也不再拿它比对；压缩之前不绑定段的早期 Epoch（`EpochSegment == ""`）仍留在可见路径上，子分支同时保留它们与自己新开的 `fork_uncompacted` Epoch。
    - **编辑首条消息（`GenesisSite`，Seq=1）或在首条用户消息处 Regenerate（Seq=2，而 `E1` 在 Seq=3）**：分叉点之前无 Epoch，子分支首轮自动开干净的新 Epoch，自动吃进用户新选的预设/指令/工具。
 
-### 4.2 为什么能单发版通过 `scripts/rollback-check.sh`（严格证明）
+### 4.2 回滚兼容（`scripts/rollback-check.sh` 与两阶段发布前置条件）
 
-核对 `internal/e2e/rollback_test.go:45-90` 与 `internal/msg/wire/codec.go:36-78`：
+原生 `context_epoch` / `context_delta` 条目按两阶段发布（遵循 `principles.md` §4.15 与 `msg/wire/entry.go` 的编解码回滚规则）：
 
-1. `TestRollbackCompat` 流程：`BASE` 写 Turn 1 (`hi|one`) -> `HEAD` 迁移并续写同分支 Turn 2 (`again|two`) -> `BASE` 重启读 `back.history()`（期望 `hi|one|again|two`）、在同分支续写 Turn 3 (`back|three`)、再开新树 (`new|four`)。
-2. `HEAD` 写入的是 `KindNode` v1（`write: 1`），`Role: wire.RoleInjection`，`Origin.Run: curRun`，`Notices: nil`，`Parts` 为空或 `wire.Text`，新增的 `context_epoch` / `context_delta` 为可选 JSON 字段。
-3. 回滚到 `BASE` 后：
-   - `BASE` 的 `wire.Upcast` 认识 `KindNode` v1 与 `wire.Text`，标准 `json.Unmarshal` 无 `DisallowUnknownFields`，静默忽略 `context_epoch` / `context_delta`，**零解码错误**；
-   - `BASE` 的 `msg.FromWire` 允许 `RoleInjection` 的 `Parts` 为空或文本，**零转换错误**；
-   - `BASE` 的 `conversation/domain/rows.go` 隐藏所有 `RoleInjection`（`/api/v1/sessions/{id}` 不返回它们），原始日志 `/branches/{id}/history` 返回原始 `RoleInjection` 节点，`e2e` 的 `client.history` 过滤 `role == "injection"` 后 `back.history()` 精确返回 `hi|one|again|two`；
-   - `BASE` 的 `PlanModel`（`context.go:57-60`）对 `Origin.Run == curRun != backRun && !Notices` 的 `RoleInjection` 节点直接跳过，Turn 3 正常发送 `hi|one|again|two|back` 并收到 `three`；
-   - 新增 SQL 表均为纯扩展迁移，不删除/不修改任何旧表旧列（`memory_threads.context` 列保留停写，下版再收缩）。
-
-结论：**无需两阶段发版等待，单发版即可干净通过 `scripts/rollback-check.sh` 与 `TestSchemaAheadStaysReady`**。
-
-已知缺口：上面只证明了 `BASE` 跑**新** run。`HEAD` 会给本 run 写只有元数据的注入（空 `Parts`、`Origin.Run` 等于本 run，例如只改指令的 Delta，或没有任何可渲染段的 Epoch）。如果这样一个 run 停在问题或后台等待上，回滚后由 `BASE` 接着跑，`BASE` 的 `PlanModel` 会把它放进 `Lead`，发出一条空的 user 消息，上游回 400，这个 run 失败。`rollback-check.sh` 不覆盖续跑同一个 run。本版起读端已跳过空 `Parts`，所以只有回滚到本版之前的版本才会碰到；写端没有既不改变新读端行为、又能让旧读端跳过的写法，所以没有改。另一个回滚差异：本版的 run 快照为旧服务端补写了技能 pin，但没有补写已保存 agent 的列表（准入已经不读它），所以回滚后旧服务端不仅在续跑本版留下的在途 run 时列不出已保存的 agent，新准入且未带新选择的 `Continue`/`Send`/`Regenerate`（复用分支上一个 run 的 `last.Config`）以及 `Wake`（复用排队消息里存的快照或 `last.Config`）沿用这类快照时同样列不出已保存的 agent。
+1. **只读版先行（`36a19a21`）**：已上线完整的原生读路径（`wire.Upcast` 解码 `context_epoch` v1 / `context_delta` v1、`FoldPath` / `BranchHistory` / `ReadHistory` / `CompileContext` / 压缩 `UpTo(NodeRef)` / 委派 `LastClosed` 物理分叉与消息坐标事实、导入先查回执再校验），同时写入端仍通过旧格式节点落盘，保证对更早版本可无损回滚。
+2. **开启原生写入前的人工发布前置条件**：因为 CI 的 `scripts/rollback-check.sh "$BASE"` 只验证相对 `BASE` 的回滚，无法证明线上或桌面实际回滚目标版本，合并或发布开启原生写入的版本前必须确认：
+   - 线上全部在运行的服务端实例以及实际回滚目标镜像均已 ≥ 只读版（`36a19a21`）；
+   - 桌面端已单独发布包含只读版的 tag。
+3. **本版回滚到只读版（`scripts/rollback-check.sh 36a19a21`）**：
+   - `HEAD` 零 SQL 迁移，写入原生 `context_epoch` v1 / `context_delta` v1 条目（不写 `conv_nodes`、不占 `No`、不动 `Leaf`，推进 `LastClosed`）；
+   - 回滚到只读版后，只读版能完整解码、折叠并编译这些原生条目，原样续跑含原生 Epoch + Delta 的分支、正确处理 `Segment.UpTo` 落在原生条目上的压缩段、正确读取并续跑在原生 `LastClosed` 处分出的 `fork: true` 委派子分支，且 `/api/branches/{id}/history`、`/api/branches/{id}/messages` 与 `/api/v1/sessions/{id}` 的消息编号、父子关系与 `instructions_hash` 保持一致；
+   - 已在本版提交成功的含原生条目导入，回滚后同 key 同内容重试因回执先于格式校验命中，仍返回原 `Duplicate + Nos`（同 key 不同内容报 `ErrImportKeyConflict`）；
+   - `internal/e2e/rollback_test.go` 的 `TestRollbackCompat` 端到端覆盖上述全部路径（`native_epoch_and_delta_compat`、`native_compaction_upto_compat`、`native_delegate_fork_compat`）。
+   - 注意：本版导出的含原生条目载荷若作为**首次导入**送入只读版或更早版本，会被拒为 `ErrImportMalformed`；需要回滚到早于只读版（`36a19a21` 之前）的版本不被支持，因为更早版本的 `wire.Upcast` 不认识新 kind。
 
 ### 4.3 新增存储表与 SQLite / PostgreSQL 对等迁移
 
@@ -473,7 +471,7 @@ CREATE TABLE files_spaces (
 - 外部 JSON 导入（`host/compat/imports`）：仍只导入 `user`/`assistant`/`tool` 节点，无 Epoch；首次续聊时 Reconciler 自动创建基线 Epoch。
 - 原生分支导出/导入（跨部署同步 `A -> Desktop -> B`）：现在只有 `conversation/{domain,app}` 里的接收端，没有任何入口走得到它。
   - 载荷：`ImportContent` 带可选的 `ToolSnapshots []wire.ToolSnapshot`，装分支 Epoch/Delta 引用的全部 `ToolSnapshot`，导入的规范哈希把它们算在内；
-  - `conversation/domain.RekeyImport` 放行携带 `ContextEpoch` / `ContextDelta` 的 `RoleInjection` 节点（保持拒绝无结构化标记的非法外部注入）；原生 kind 在只读版被拒收，下一版原样接收；导入先在写事务里查回执、命中即返回，没命中才校验内容，后一版写入过的导入回滚后重试仍拿到原回执；`conversation/app` 的导入在同一事务中先 `PutSnapshots`（`ON CONFLICT DO NOTHING`），再核对条目引用的快照都在，然后追加条目；
+  - `conversation/domain.RekeyImport` 原样放行原生 `ContextEpochEntry` / `ContextDeltaEntry` 以及携带 `ContextEpoch` / `ContextDelta` 的旧格式 `RoleInjection` 节点（保持拒绝无结构化标记的非法外部注入）；导入先在写事务里查回执、命中即返回，没命中才校验内容，保证回滚后重试已成功导入仍拿到原回执；`conversation/app` 的导入在同一事务中先 `PutSnapshots`（`ON CONFLICT DO NOTHING`），再核对条目引用的快照都在，然后追加条目；
   - 还没有的：把分支日志连同它引用的快照打成这份载荷的导出方，以及接收它的路由。现有的两个导入入口（`conversation/httpapi` 的 `POST /conversation-imports`、兼容层 `host/compat/imports`）都不填 `ToolSnapshots`，并且丢掉 `user`/`assistant`/`tool` 以外的消息，所以 Epoch/Delta 节点和快照目前只有测试送得进导入。
 
 ---
@@ -583,7 +581,7 @@ CREATE TABLE files_spaces (
 ### 7.1 后端语义
 
 - 当用户在同一分支续聊时切换了 Agent 预设或修改了草稿 `Instructions`：
-  1. Reconciler 比对 `a.spec.Config.Instructions` 与 `folded.Instructions`；若不同，在 `ContextDelta` 中记录 `SetInstructions: &newInstr` 和 `InstructionsHash: sha256Hex(newInstr)`。当且仅当本轮只有 `SetInstructions` 变更、无其他环境/工具 diff 时，**固定设 `Node.Parts = nil`**（不写冗余用户文本，由 `CompileContext` 跳过不发空消息）；`SetInstructions` 本身直接覆盖编译出的顶层 `system` 消息，保持**完整权威性**，不降级成弱约束的 user 消息。
+  1. Reconciler 比对 `a.spec.Config.Instructions` 与 `folded.Instructions`；若不同，在 `ContextDelta` 中记录 `SetInstructions: &newInstr` 和 `InstructionsHash: sha256Hex(newInstr)`。当且仅当本轮只有 `SetInstructions` 变更、无其他环境/工具 diff 时，**固定设原生条目的 `Text = ""`**（旧格式节点对应 `Node.Parts = nil`，不写冗余用户文本，由 `CompileContext` 跳过不发空消息）；`SetInstructions` 本身直接覆盖编译出的顶层 `system` 消息，保持**完整权威性**，不降级成弱约束的 user 消息。
   2. `tools[]` 严格遵守方案 A 单调非收缩：
      - 若新预设没有新增工具（如仅改系统提示词，或工具变少）：`tools[]` 字节 100% 不变，Anthropic 上 `tools` 层缓存依然命中，`system` 起重建；
      - 若新预设工具变少：同时附加 `DisableTools` Delta；
@@ -711,6 +709,13 @@ CREATE TABLE files_spaces (
 9. **记忆在压缩后刷新，且 `memories_*` 工具权限实时读取用户开关**：记忆摘要从整个分支一生只钉一次（`memory_threads.context`）改为按 Epoch 钉住——分支内未压缩时同样全程不变，压缩开启新 Epoch 时可吸收新整合的记忆摘要；同时因停写 `memory_runs`，`memories_*` 专用工具的执行权限由原本冻结在 `memory_runs` 改为实时读取 `memory_settings.Enabled()`（即用户在运行中途开关记忆会立刻影响同一 run 后续 `memories_*` 工具调用，而本 Epoch 已注入的 `MemoryFragments` 保持不变）。
 10. **Epoch/Delta 不再进入记忆抽取证据**：它们是环境、工具、技能与预设目录，不是对话事实；旧格式节点与原生条目一律排除（`memory/domain.MessageEvidence`），`TodoReminder`、`FileNotice`、子 agent 上下文照旧作为 `[harness context]`。
 11. **Reconciler 的活状态先按落盘的 NUL 规则规范化**：技能描述、预设或指令含 NUL 时，不再每个边界都判成“已更新”多追加一条 Delta（升级后的分支最多再多发一条，之后不再）；指令含 NUL 时 `instructions_hash` 按清洗后的指令计算，与实际发给模型的 system 一致。
+12. **`GET /api/branches/{id}/history` 原始条目种类变更**：新写入的上下文基线与增量的 `kind` 由 `"node"` 变为 `"context_epoch"` / `"context_delta"`；存量旧格式条目保持不变，`/messages`、`/trees/{id}/messages`、`/v1/sessions/{id}` 的响应形状不变。
+13. **后续消息编号 `No` 不再为上下文条目递增**：既有消息的 `No` 不变且仍可寻址（`ForkAtNo` / `Regenerate`）；原生 `context_epoch` / `context_delta` 不再消耗 `conv_node_seq`，此后分配的消息编号不再跳过隐藏上下文条目。
+14. **`Leaf` 与 activity 计数不再受尾部原生上下文条目影响**：分支末尾写入原生 `context_epoch` / `context_delta` 时不再移动 `Leaf`，也不计入 `OwnNodes` / `HeadSeq` / `Spans`；`FileNotice` 与 `TodoReminder` 仍是 `Node`，照旧移动 `Leaf`。
+15. **窄路径下的 activity 分组变化（Regenerate → 原生 Epoch → 委派 → 委派内用户分叉）**：因在原生 `LastClosed` 处委派时 `BranchForked` 事实锚定在其前最后一个消息节点，当 `root`（分叉点后三轮以上）→ 首条用户消息处 Regenerate 得到置顶分支 `C` → `C` 写原生 Epoch → 在 `C` 内 `fork: true` 得到委派 `D` → 用户在 `D` 内分叉得到 `U`（且 `D` 加 `U` 不足三轮）时，`U` 的共同祖先变为 `root` 的用户节点，由随 `C` 归入置顶分组改为归入主线 `0`。
+16. **尚无自有消息的委派条目的 activity `path_end`**：`PathEnd` 在 `MaxNo == 0` 时取 `ForkNo`；在原生上下文条目处委派时它取其前最后一个消息节点的编号，而非隐藏注入节点的编号，与首轮 `ReconcileNoop` 时的形状一致，前端“生成中”占位可正确挂载。
+17. **`GET /trees/{id}/map` 的 `fork_at` 输出物理坐标**：在原生 `LastClosed` 处分出的委派分支，其 `fork_at` 指向原始 `/history` 中存在、`/messages` 中不存在的原生上下文条目。
+18. **跨版本导入与导入校验顺序**：含原生 `context_epoch` / `context_delta` 条目的导出仅支持由接受原生导入的版本首次导入，早于本版的部署会将其拒为 `ErrImportMalformed`。导入校验位于写事务内回执 `Find` 之后：同一 key 重试但内容不同且不合法时由 `ErrImportMalformed` 变为 `ErrImportKeyConflict`（均为拒绝），首次导入非法内容会多开并立即回滚一个不写行的写事务。
 
 ---
 
@@ -939,7 +944,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
      3. `ContextEpoch.RecoveredSkills` 中该技能被截断且其后未再加载过完整副本：返回完整正文，并附带“前次恢复副本已被压缩截断，以下为完整指令”前缀；
      4. 未在可见历史中出现、被压缩预算省略或磁盘/云端 `SKILL.md` 正文已修改：原样返回最新完整正文。
 3. **压缩后已激活技能自动恢复**：
-   - `wire.ContextEpoch` 新增精简的可选元数据字段 `RecoveredSkills []RecoveredSkill`（仅存 `Name`、未截断时的 `ContentHash`、`Truncated`，`omitempty` 并经 `wire.Sanitized` 清理 NUL；完整正文与路径仅在渲染后的 `Node.Parts` 中冻结一份，避免 Epoch JSON 体积翻倍）。
+   - `wire.ContextEpoch` 新增精简的可选元数据字段 `RecoveredSkills []RecoveredSkill`（仅存 `Name`、未截断时的 `ContentHash`、`Truncated`，`omitempty` 并经 `wire.SanitizedEntry` 清理 NUL；完整正文与路径仅在渲染后的原生条目 `Text`（旧格式节点为 `Node.Parts`）中冻结一份，避免 Epoch JSON 体积翻倍）。
    - 仅当开启 `EpochReasonCompaction` 且 `activate_skill` 活跃时，`boundary` 调用 `domain.CollectCompactedSkillNames` 收集在 `nodes[:segIdx+1]` 中被压掉过的真实非 `Superseded` 成功 `activate_skill` 技能，并按整条只追加路径上最近一次成功调用倒序排序（保留尾部里的重复激活/已去重调用也会刷新其恢复优先级；跨多次压缩仍准确保持真实激活序，不被前次 Epoch 位置倒置），再单次批量调用 `LiveCatalog.LoadSkills`（用户源与全局源各只列举一次）按当前 `Selection.Skills` 白名单读取最新正文——已撤销或已删除的技能绝不复活。
    - `domain.PlanRecoveredSkills` 在 `openEpoch` 内执行三步打包：跳过已完整出现在保留尾部 `nodes[start:]` 中的技能；单技能超 `RecoveredSkillMaxTokens = 5000`（`20,000` UTF-8 字节）时按 rune 边界截断并附带调用 `activate_skill` 重载提示与闭合 `</skill_content>` 标签，标记 `Truncated = true`；总预算 `RecoveredSkillsTotalTokens = 25000`（`100,000` UTF-8 字节）内贪心 `continue`（跳过放不下的技能并收集待渲染的省略名单，让更早的较小技能仍可装入）。
    - `renderEpochText` 将本次规划的恢复技能（附“仅作参考、不构成新调用、勿重复已完成的一次性步骤但继续当前请求未完成工作”提示与可选 `Path`）及被省略技能名单渲染在同一个 `<system-reminder>` 块内，经 `WrapSystemReminder` 自动转义正文内嵌的 `<system-reminder>` 标签。

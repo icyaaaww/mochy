@@ -264,20 +264,15 @@ func (m *mem) History() convapp.History {
 	return h
 }
 
-// RawNodes returns every committed wire.Node on the branch path including
-// ContextEpoch and ContextDelta metadata nodes.
-func (m *mem) RawNodes() []wire.Node {
+// RawEntries returns every committed timeline entry on the branch path
+// including native ContextEpochEntry and ContextDeltaEntry entries.
+func (m *mem) RawEntries() []wire.PathEntry {
 	m.t.Helper()
-	h := m.History()
-	out := make([]wire.Node, len(h.View.Entries))
-	for i, n := range h.View.Entries {
-		out[i] = n.Entry.(wire.Node)
-	}
-	return out
+	return m.History().View.Entries
 }
 
 // Nodes returns the committed conversation/message nodes (excluding internal
-// ContextEpoch and ContextDelta metadata nodes).
+// ContextEpoch and ContextDelta metadata entries).
 func (m *mem) Nodes() []msg.Node {
 	m.t.Helper()
 	h := m.History()
@@ -286,11 +281,12 @@ func (m *mem) Nodes() []msg.Node {
 		m.t.Fatal(err)
 	}
 	var out []msg.Node
-	for _, n := range h.View.Entries {
-		if n.Entry.(wire.Node).ContextEpoch != nil || n.Entry.(wire.Node).ContextDelta != nil {
+	for _, e := range h.View.Entries {
+		n, ok := e.Entry.(wire.Node)
+		if !ok || wire.IsContextEntry(e.Entry) {
 			continue
 		}
-		mn, err := msg.FromWire(reg, n.Entry.(wire.Node))
+		mn, err := msg.FromWire(reg, n)
 		if err != nil {
 			m.t.Fatal(err)
 		}
@@ -306,13 +302,17 @@ func messagesOf(t *testing.T, h convapp.History) []msg.Node {
 	if err := reg.Register("sig", wire.JSONCodec[string]()); err != nil {
 		t.Fatal(err)
 	}
-	out := make([]msg.Node, len(h.View.Entries))
-	for i, n := range h.View.Entries {
-		m, err := msg.FromWire(reg, n.Entry.(wire.Node))
+	out := make([]msg.Node, 0, len(h.View.Entries))
+	for _, e := range h.View.Entries {
+		n, ok := e.Entry.(wire.Node)
+		if !ok {
+			continue
+		}
+		m, err := msg.FromWire(reg, n)
 		if err != nil {
 			t.Fatal(err)
 		}
-		out[i] = m
+		out = append(out, m)
 	}
 	return out
 }

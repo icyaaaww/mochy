@@ -265,12 +265,116 @@ func TestBranchHistoryContextStartAfterContextEntry(t *testing.T) {
 	}
 }
 
-// RekeyImport refuses native context entries while this release only reads them.
-func TestRekeyImportRefusesNativeContextEntries(t *testing.T) {
-	for _, e := range []wire.Entry{nativeEpoch("sys"), nativeDelta(strp("next"))} {
-		if _, err := RekeyImport([]wire.Entry{text("s1", "q"), e}, "root", 1, newID); !errors.Is(err, ErrImportMalformed) {
-			t.Errorf("%s: err = %v, want %v", e.Type().Kind, err, ErrImportMalformed)
+// RekeyImport preserves native context entries verbatim, validates their tool
+// refs, and remaps ContextEpochEntry.SegmentID using the same rule as legacy
+// nodes: empty stays empty, non-empty without a preceding segment stays as-is,
+// and non-empty after a segment remaps to the rekeyed segment ref.
+func TestRekeyImportPreservesNativeContextEntries(t *testing.T) {
+	src := []wire.Entry{
+		text("s1", "q"),
+		wire.ContextEpochEntry{
+			ContextEpoch: wire.ContextEpoch{
+				SegmentID:        "orphan:9",
+				Tools:            []wire.ToolRef{{Name: "Read", Hash: "h1"}},
+				Instructions:     "sys0",
+				InstructionsHash: wire.InstructionsHash("sys0"),
+				Reason:           wire.EpochReasonCompaction,
+			},
+			Text: "env0",
+		},
+		asst("s2", "a"),
+		wire.ContextDeltaEntry{
+			ContextDelta: wire.ContextDelta{
+				AddTools:         []wire.ToolRef{{Name: "Write", Hash: "h2"}},
+				SetInstructions:  strp("sys1"),
+				InstructionsHash: wire.InstructionsHash("sys1"),
+			},
+			Text: "delta1",
+		},
+		text("s3", "kept"),        // index 4 -> source seq 6 (kept tail after UpTo)
+		seg(ref("src", 5), "sum"), // index 5 -> target seq head+6; UpTo lands on native delta at source seq 5
+		wire.ContextEpochEntry{
+			ContextEpoch: wire.ContextEpoch{
+				SegmentID:        "src:7",
+				Tools:            []wire.ToolRef{{Name: "Read", Hash: "h1"}},
+				Instructions:     "sys2",
+				InstructionsHash: wire.InstructionsHash("sys2"),
+				Reason:           wire.EpochReasonCompaction,
+			},
+			Text: "env2",
+		},
+		wire.ContextEpochEntry{
+			ContextEpoch: wire.ContextEpoch{
+				Instructions:     "sys3",
+				InstructionsHash: wire.InstructionsHash("sys3"),
+				Reason:           wire.EpochReasonCompatVersion,
+			},
+			Text: "env3",
+		},
+		wire.Failure{Run: "r1", OnNode: "s2", Kind: "unavailable"},
+	}
+
+	out, err := RekeyImport(src, "target", 10, newID)
+	if err != nil {
+		t.Fatalf("RekeyImport: %v", err)
+	}
+	ep0, ok := out[1].(wire.ContextEpochEntry)
+	if !ok || ep0.SegmentID != "orphan:9" || ep0.Text != "env0" {
+		t.Fatalf("entry 1 = %#v, want verbatim native epoch preserving orphan SegmentID", out[1])
+	}
+	d1, ok := out[3].(wire.ContextDeltaEntry)
+	if !ok || d1.Text != "delta1" || d1.SetInstructions == nil || *d1.SetInstructions != "sys1" {
+		t.Fatalf("entry 3 = %#v, want verbatim native delta", out[3])
+	}
+	rekeyedSeg := out[5].(wire.Segment)
+	if rekeyedSeg.UpTo != ref("target", 14) {
+		t.Fatalf("rekeyed segment UpTo = %v, want target:14", rekeyedSeg.UpTo)
+	}
+	ep2, ok := out[6].(wire.ContextEpochEntry)
+	if !ok || ep2.SegmentID != "target:16" || ep2.Text != "env2" {
+		t.Fatalf("entry 6 = %#v, want SegmentID remapped to target:16", out[6])
+	}
+	if src[6].(wire.ContextEpochEntry).SegmentID != "src:7" {
+		t.Fatalf("input ContextEpochEntry mutated: %q", src[6].(wire.ContextEpochEntry).SegmentID)
+	}
+	ep3, ok := out[7].(wire.ContextEpochEntry)
+	if !ok || ep3.SegmentID != "" || ep3.Text != "env3" {
+		t.Fatalf("entry 7 = %#v, want empty SegmentID preserved", out[7])
+	}
+	fail, ok := out[8].(wire.Failure)
+	if !ok || fail.OnNode != out[2].(wire.Node).ID {
+		t.Fatalf("failure OnNode = %q, want rekeyed s2 %q", fail.OnNode, out[2].(wire.Node).ID)
+	}
+
+	fresh, err := RekeyImport(src, "root", 1, newID)
+	if err != nil {
+		t.Fatalf("RekeyImport(root): %v", err)
+	}
+	if err := ValidateImport("root", fresh); err != nil {
+		t.Fatalf("ValidateImport: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		e    wire.Entry
+	}{
+		{"epoch tool missing name", wire.ContextEpochEntry{ContextEpoch: wire.ContextEpoch{Tools: []wire.ToolRef{{Hash: "h1"}}}}},
+		{"epoch tool missing hash", wire.ContextEpochEntry{ContextEpoch: wire.ContextEpoch{Tools: []wire.ToolRef{{Name: "Read"}}}}},
+		{"delta tool missing name", wire.ContextDeltaEntry{ContextDelta: wire.ContextDelta{AddTools: []wire.ToolRef{{Hash: "h1"}}}}},
+		{"delta tool missing hash", wire.ContextDeltaEntry{ContextDelta: wire.ContextDelta{AddTools: []wire.ToolRef{{Name: "Read"}}}}},
+	} {
+		if _, err := RekeyImport([]wire.Entry{text("s1", "q"), tc.e}, "root", 1, newID); !errors.Is(err, ErrImportMalformed) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, ErrImportMalformed)
 		}
+	}
+
+	openCall := []wire.Entry{text("u1", "q"), call("a1", "c1", "r1"), nativeEpoch("sys")}
+	rekeyedOpen, err := RekeyImport(openCall, "root", 1, newID)
+	if err != nil {
+		t.Fatalf("RekeyImport(open): %v", err)
+	}
+	if err := ValidateImport("root", rekeyedOpen); !errors.Is(err, ErrImportMalformed) {
+		t.Errorf("native epoch over open call: err = %v, want %v", err, ErrImportMalformed)
 	}
 }
 

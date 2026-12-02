@@ -24,6 +24,7 @@ import (
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
@@ -157,10 +158,10 @@ func TestReconcilerNULNormalizationNoSpuriousDelta(t *testing.T) {
 				t.Fatalf("run 1 model calls = %d, want 2", h.model.calls())
 			}
 			hist1 := h.mem.History()
-			if got := countContextEntries(hist1.View.Entries); got != (contextCounts{legacyEpochs: 1}) {
-				t.Fatalf("after run 1 context counts = %+v, want 1 legacy epoch and 0 deltas", got)
+			if got := countContextEntries(hist1.View.Entries); got != (contextCounts{nativeEpochs: 1}) {
+				t.Fatalf("after run 1 context counts = %+v, want 1 native epoch and 0 deltas", got)
 			}
-			ep, ok := findFirstLegacyEpoch(hist1.View.Entries)
+			ep, ok := findFirstNativeEpoch(hist1.View.Entries)
 			if !ok || len(ep.Env.Skills) != 1 || ep.Env.Skills[0].Description != "deploy\uFFFDto\uFFFDprod" {
 				t.Fatalf("epoch skills = %+v, want sanitized description", ep.Env.Skills)
 			}
@@ -174,8 +175,8 @@ func TestReconcilerNULNormalizationNoSpuriousDelta(t *testing.T) {
 			if res, err := h.driveRun(t.Context(), "r2", false); err != nil || res.Kind != app.Ended {
 				t.Fatalf("driveRun r2 = %+v, %v", res, err)
 			}
-			if got := countContextEntries(h.mem.History().View.Entries); got != (contextCounts{legacyEpochs: 1}) {
-				t.Fatalf("after run 2 context counts = %+v, want 1 legacy epoch and 0 deltas", got)
+			if got := countContextEntries(h.mem.History().View.Entries); got != (contextCounts{nativeEpochs: 1}) {
+				t.Fatalf("after run 2 context counts = %+v, want 1 native epoch and 0 deltas", got)
 			}
 		})
 
@@ -205,10 +206,10 @@ func TestReconcilerNULNormalizationNoSpuriousDelta(t *testing.T) {
 				t.Fatalf("run 1 model calls = %d, want 2", h.model.calls())
 			}
 			hist1 := h.mem.History()
-			if got := countContextEntries(hist1.View.Entries); got != (contextCounts{legacyEpochs: 1}) {
-				t.Fatalf("after run 1 context counts = %+v, want 1 legacy epoch and 0 deltas", got)
+			if got := countContextEntries(hist1.View.Entries); got != (contextCounts{nativeEpochs: 1}) {
+				t.Fatalf("after run 1 context counts = %+v, want 1 native epoch and 0 deltas", got)
 			}
-			ep, ok := findFirstLegacyEpoch(hist1.View.Entries)
+			ep, ok := findFirstNativeEpoch(hist1.View.Entries)
 			if !ok || len(ep.Env.Skills) != 2 {
 				t.Fatalf("epoch skills = %+v, want 2 truncated skills", ep.Env.Skills)
 			}
@@ -225,8 +226,8 @@ func TestReconcilerNULNormalizationNoSpuriousDelta(t *testing.T) {
 			if res, err := h.driveRun(t.Context(), "r2", false); err != nil || res.Kind != app.Ended {
 				t.Fatalf("driveRun r2 = %+v, %v", res, err)
 			}
-			if got := countContextEntries(h.mem.History().View.Entries); got != (contextCounts{legacyEpochs: 1}) {
-				t.Fatalf("after run 2 context counts = %+v, want 1 legacy epoch and 0 deltas", got)
+			if got := countContextEntries(h.mem.History().View.Entries); got != (contextCounts{nativeEpochs: 1}) {
+				t.Fatalf("after run 2 context counts = %+v, want 1 native epoch and 0 deltas", got)
 			}
 		})
 
@@ -247,10 +248,10 @@ func TestReconcilerNULNormalizationNoSpuriousDelta(t *testing.T) {
 				t.Fatalf("run 1 model calls = %d, want 2", h.model.calls())
 			}
 			hist1 := h.mem.History()
-			if got := countContextEntries(hist1.View.Entries); got != (contextCounts{legacyEpochs: 1}) {
-				t.Fatalf("after run 1 context counts = %+v, want 1 legacy epoch and 0 deltas", got)
+			if got := countContextEntries(hist1.View.Entries); got != (contextCounts{nativeEpochs: 1}) {
+				t.Fatalf("after run 1 context counts = %+v, want 1 native epoch and 0 deltas", got)
 			}
-			ep, ok := findFirstLegacyEpoch(hist1.View.Entries)
+			ep, ok := findFirstNativeEpoch(hist1.View.Entries)
 			if !ok || len(ep.Env.SavedAgents) != 1 || ep.Env.SavedAgents[0].Name != "Code\uFFFDReviewer" {
 				t.Fatalf("epoch saved agents = %+v, want sanitized preset name", ep.Env.SavedAgents)
 			}
@@ -260,8 +261,8 @@ func TestReconcilerNULNormalizationNoSpuriousDelta(t *testing.T) {
 			if res, err := h.driveRun(t.Context(), "r2", false); err != nil || res.Kind != app.Ended {
 				t.Fatalf("driveRun r2 = %+v, %v", res, err)
 			}
-			if got := countContextEntries(h.mem.History().View.Entries); got != (contextCounts{legacyEpochs: 1}) {
-				t.Fatalf("after run 2 context counts = %+v, want 1 legacy epoch and 0 deltas", got)
+			if got := countContextEntries(h.mem.History().View.Entries); got != (contextCounts{nativeEpochs: 1}) {
+				t.Fatalf("after run 2 context counts = %+v, want 1 native epoch and 0 deltas", got)
 			}
 		})
 
@@ -278,12 +279,12 @@ func TestReconcilerNULNormalizationNoSpuriousDelta(t *testing.T) {
 				t.Fatalf("run 1 model calls = %d, want 2", h.model.calls())
 			}
 			hist1 := h.mem.History()
-			if got := countContextEntries(hist1.View.Entries); got != (contextCounts{legacyEpochs: 1}) {
-				t.Fatalf("after run 1 context counts = %+v, want 1 legacy epoch and 0 deltas", got)
+			if got := countContextEntries(hist1.View.Entries); got != (contextCounts{nativeEpochs: 1}) {
+				t.Fatalf("after run 1 context counts = %+v, want 1 native epoch and 0 deltas", got)
 			}
 			wantSys := "be\uFFFDconcise"
 			wantHash := wire.InstructionsHash(wantSys)
-			ep, ok := findFirstLegacyEpoch(hist1.View.Entries)
+			ep, ok := findFirstNativeEpoch(hist1.View.Entries)
 			if !ok || ep.Instructions != wantSys || ep.InstructionsHash != wantHash {
 				t.Fatalf("epoch instructions = (%q, %q), want (%q, %q)", ep.Instructions, ep.InstructionsHash, wantSys, wantHash)
 			}
@@ -299,17 +300,26 @@ func TestReconcilerNULNormalizationNoSpuriousDelta(t *testing.T) {
 			if res, err := h.driveRun(t.Context(), "r2", false); err != nil || res.Kind != app.Ended {
 				t.Fatalf("driveRun r2 = %+v, %v", res, err)
 			}
-			if got := countContextEntries(h.mem.History().View.Entries); got != (contextCounts{legacyEpochs: 1}) {
-				t.Fatalf("after run 2 context counts = %+v, want 1 legacy epoch and 0 deltas", got)
+			if got := countContextEntries(h.mem.History().View.Entries); got != (contextCounts{nativeEpochs: 1}) {
+				t.Fatalf("after run 2 context counts = %+v, want 1 native epoch and 0 deltas", got)
 			}
 		})
 	})
 }
 
-func findFirstLegacyEpoch(entries []wire.PathEntry) (wire.ContextEpoch, bool) {
+func findFirstNativeEpoch(entries []wire.PathEntry) (wire.ContextEpoch, bool) {
 	for _, pe := range entries {
-		if n, ok := pe.Entry.(wire.Node); ok && n.Role == wire.RoleInjection && n.ContextEpoch != nil {
-			return *n.ContextEpoch, true
+		if ep, ok := pe.Entry.(wire.ContextEpochEntry); ok {
+			return ep.ContextEpoch, true
+		}
+	}
+	return wire.ContextEpoch{}, false
+}
+
+func findLastNativeEpoch(entries []wire.PathEntry) (wire.ContextEpoch, bool) {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if ep, ok := entries[i].Entry.(wire.ContextEpochEntry); ok {
+			return ep.ContextEpoch, true
 		}
 	}
 	return wire.ContextEpoch{}, false
@@ -515,7 +525,10 @@ func TestCompactionUpToNativeContextDelta(t *testing.T) {
 		if !hasContent(retry, domain.Handoff("compacted native delta")) || !hasContent(retry, "kept reply") || !hasContent(retry, "continue") {
 			t.Fatalf("post-compaction request missing handoff or kept tail: %v", render(retry))
 		}
-		ep, ok := findFirstLegacyEpoch(hist.View.Entries)
+		if got := countContextEntries(hist.View.Entries); got != (contextCounts{nativeEpochs: 2, nativeDeltas: 1}) {
+			t.Fatalf("post-compaction context counts = %+v, want 2 native epochs, 1 native delta, 0 legacy", got)
+		}
+		ep, ok := findLastNativeEpoch(hist.View.Entries)
 		if !ok || ep.Reason != wire.EpochReasonCompaction || ep.SegmentID != hist.Segment.ID {
 			t.Fatalf("post-compaction epoch = %+v (ok=%v), want reason=%q segment_id=%q",
 				ep, ok, wire.EpochReasonCompaction, hist.Segment.ID)
@@ -805,6 +818,69 @@ func TestReadHistoryNativeContextEntriesWireEncode(t *testing.T) {
 			}
 			if roundTripped.Type() != raw.Type {
 				t.Fatalf("Upcast type = %+v, want %+v", roundTripped.Type(), raw.Type)
+			}
+		}
+	})
+}
+
+// The model loop writes only native ContextEpochEntry and ContextDeltaEntry
+// across initial epoch, mid-run delta, instructions-only delta, and compaction
+// re-bake: zero wire.Node carrying ContextEpoch or ContextDelta is emitted.
+func TestLoopWritesNativeContextEntriesOnly(t *testing.T) {
+	t.Parallel()
+	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		cat := &fakeLiveCatalog{
+			skills: []wire.SkillSummary{{Name: "deploy", Description: "v1 deploy"}},
+		}
+		h := newHarness(t,
+			turn{calls: []schema.ToolCall{call("c1", "read", "{}")}, stop: "tool_calls"},
+			turn{text: "run1 done", stop: "stop"},
+		)
+		h.system = "sys v1"
+		h.catalog = cat
+		h.spec = func(s *app.AttemptSpec) { s.Config.Selection.Skills = []string{"deploy"} }
+		h.tool("activate_skill", idem, reply("ok"))
+		h.tool("read", idem, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+			h.tool("write", idem, reply("written"))
+			cat.setSkills([]wire.SkillSummary{{Name: "deploy", Description: "v2 deploy"}})
+			return reply("read ok")(ctx, inv)
+		})
+		h.mustDrive(app.Ended)
+
+		// Run 2 changes instructions only -> text-free native ContextDeltaEntry.
+		h.system = "sys v2"
+		h.mem.Seed(msg.Node{ID: "u2", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("second")})
+		h.model.turns = []turn{{text: "run2 done", stop: "stop"}}
+		if res, err := h.driveRun(t.Context(), "r2", false); err != nil || res.Kind != app.Ended {
+			t.Fatalf("driveRun r2 = %+v, %v", res, err)
+		}
+
+		// Run 3 overflows -> compaction Segment + native compaction ContextEpochEntry.
+		h.mem.Seed(msg.Node{ID: "u3", Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("compact me")})
+		h.model.turns = []turn{
+			{err: overflow()},
+			{text: "<summary>compact summary</summary>", stop: "stop"},
+			{text: "run3 done", stop: "stop"},
+		}
+		if res, err := h.driveRun(t.Context(), "r3", false); err != nil || res.Kind != app.Ended {
+			t.Fatalf("driveRun r3 = %+v, %v", res, err)
+		}
+
+		hist := h.mem.History()
+		counts := countContextEntries(hist.View.Entries)
+		if counts != (contextCounts{nativeEpochs: 2, nativeDeltas: 2}) {
+			t.Fatalf("context counts = %+v, want 2 native epochs, 2 native deltas, 0 legacy", counts)
+		}
+		for _, pe := range hist.View.Entries {
+			switch e := pe.Entry.(type) {
+			case wire.ContextEpochEntry, wire.ContextDeltaEntry:
+				if pe.No != 0 {
+					t.Fatalf("native context entry %T at %v got No=%d, want 0", e, pe.Ref, pe.No)
+				}
+			case wire.Node:
+				if e.ContextEpoch != nil || e.ContextDelta != nil {
+					t.Fatalf("loop emitted legacy context node at %v: %+v", pe.Ref, e)
+				}
 			}
 		}
 	})

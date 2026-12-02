@@ -122,7 +122,7 @@ TreeMap 的查询：
 - `PathOrd{Prefix int, Seq}`：节点在一条路径上的先后位置（全序），用来比较段端点。
 - `PathPoint{Ref, Closed}`：调用方从节点索引预先查好的端点信息。
 - `PrefixRef{Branch, UpTo}`：路径上的一段祖先前缀。
-- `wire.Entry`：取值为 Root | Forked | Node | Segment | Failure | ContextEpochEntry | ContextDeltaEntry 之一，带 `EntryType{Kind, Version}`。`wire.RawEntry` 是还没升级的原始条目。两种上下文条目本版只读：能解码、能折叠，但还没有写入方（两阶段发布，见 [上下文构建](../context-construction.md) 4.1）。
+- `wire.Entry`：取值为 Root | Forked | Node | Segment | Failure | ContextEpochEntry | ContextDeltaEntry 之一，带 `EntryType{Kind, Version}`。`wire.RawEntry` 是还没升级的原始条目。模型循环直接写入 `ContextEpochEntry` / `ContextDeltaEntry`，旧历史里挂在 `RoleInjection` 节点上的同样载荷永久可读（见 [上下文构建](../context-construction.md) 4.1）。
 - `wire.Node{ID, Role, Parts, Origin, Annotations, Extras}`：Role 取 user | assistant | tool | injection。Extras 是按 origin 登记的不透明扩展，domain 不解释。
 - `wire.Part`：取值为以下之一：Text、`Reasoning{Text, Signature}`、`Image{Key, Mime}`、`File{Key, Name}`、`ToolCall{CallID, Name, Args}`、`ToolResult{CallID, Status, Content, SpillRef}`。
 - `ToolStatus`：ok | error | interrupted | cancelled。cancelled 表示用户停止。interrupted 表示接管、崩溃或残留。
@@ -159,8 +159,8 @@ TreeMap 的查询：
   - 一棵子树全部已删除、而且不再被活分支的前缀引用时，列为可清理。
   - 所有 user 分支都删除时，计划里附带删除整棵树。
 - `NewImportKey(source, key, content)`：先 Upcast，再对目标分支、标题、规范化编码的条目和客户端给的时间一起求哈希。不采信客户端传来的哈希。
-- `RekeyImport(entries, branch, head, newID)`：把条目放到 branch 的 head 之后，给每个节点重新签发 NodeID，同时重映射 Failure.OnNode 和段端点。不带上下文载荷的 injection 节点判为 ErrImportMalformed；带 `context_epoch` / `context_delta` 的旧格式节点原样保留；上下文条目这一种 kind 本版拒收；清空 Origin.Run、Extras 和所有思考签名（D-mp23-4）。Annotations 保留。
-- 导入先在写事务里查回执，命中就原样返回，没命中才校验内容（RekeyImport + ValidateImport）后写入：后一版接受并写入过的导入，回滚到本版后重试仍拿到原回执。
+- `RekeyImport(entries, branch, head, newID)`：把条目放到 branch 的 head 之后，给每个节点重新签发 NodeID，同时重映射 Failure.OnNode、段端点与 `ContextEpoch.SegmentID`。不带上下文载荷的 injection 节点判为 ErrImportMalformed；原生 `context_epoch` / `context_delta` 条目与带 `context_epoch` / `context_delta` 的旧格式节点均原样保留并校验 `ToolRef`；清空 Origin.Run、Extras 和所有思考签名（D-mp23-4）。Annotations 保留。
+- 导入先在写事务里查回执，命中就原样返回，没命中才校验内容（RekeyImport + ValidateImport）后写入：确保回滚后重试已成功导入仍拿到原回执。
 - `ImportTimes(given, n, base)`：客户端给了时间的条目用它，没给的用 base 加下标微秒（旧规则）。
 - `ValidateImport(entries)`：用同一套 BranchLog 不变量校验导入内容。只接受单分支、不含 Forked，并要求工具调用全部闭合。
 - Upcast 定义在 msg/wire（`wire.Upcast(raw) (wire.Entry, error)`），domain 直接调用，不再自己留一份。

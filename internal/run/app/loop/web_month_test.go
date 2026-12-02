@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
@@ -20,15 +21,16 @@ func TestEpochRecordsTheSearchMonthInLocalTime(t *testing.T) {
 		h.clock = logicalclock.New(time.Date(2026, time.November, 30, 23, 0, 0, 0, west))
 		h.tool(toolsdomain.ToolWebSearch, idem, reply("results"))
 		h.mustDrive(app.Ended)
-		for _, n := range h.mem.RawNodes() {
-			if n.ContextEpoch == nil {
+		for _, e := range h.mem.RawEntries() {
+			ep, ok := e.Entry.(wire.ContextEpochEntry)
+			if !ok {
 				continue
 			}
-			if got := n.ContextEpoch.Env.WebMonth; got != "November 2026" {
+			if got := ep.Env.WebMonth; got != "November 2026" {
 				t.Fatalf("epoch web month = %q, want %q", got, "November 2026")
 			}
 			return
 		}
-		t.Fatal("no ContextEpoch written")
+		t.Fatal("no ContextEpochEntry written")
 	})
 }

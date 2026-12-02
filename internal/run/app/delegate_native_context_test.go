@@ -235,19 +235,26 @@ func TestDelegateForkFromNativeContextEntry(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read child history after run: %v", err)
 				}
-				var childEpochs, childDeltas int
+				var childEpochs, childDeltas, legacyContextNodes int
 				var gotDelta wire.ContextDelta
 				for _, e := range afterChild.View.Entries {
 					if e.Ref.Branch != child.Branch {
 						continue
 					}
-					if _, ok := wire.ContextEpochOf(e.Entry); ok {
+					switch ce := e.Entry.(type) {
+					case wire.ContextEpochEntry:
 						childEpochs++
-					}
-					if d, ok := wire.ContextDeltaOf(e.Entry); ok {
+					case wire.ContextDeltaEntry:
 						childDeltas++
-						gotDelta = d
+						gotDelta = ce.ContextDelta
+					case wire.Node:
+						if ce.ContextEpoch != nil || ce.ContextDelta != nil {
+							legacyContextNodes++
+						}
 					}
+				}
+				if legacyContextNodes != 0 {
+					t.Fatalf("child emitted %d legacy context nodes, want 0", legacyContextNodes)
 				}
 				if childEpochs != 0 || childDeltas != tc.wantDeltas {
 					t.Fatalf("child context entries: epochs=%d deltas=%d, want 0/%d", childEpochs, childDeltas, tc.wantDeltas)

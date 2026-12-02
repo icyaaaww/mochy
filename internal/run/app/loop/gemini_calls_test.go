@@ -163,7 +163,11 @@ func TestGeminiParallelCallsAcrossChunks(t *testing.T) {
 	var reply *msg.Node
 	results := map[string]string{}
 	for _, n := range h.mem.History().View.Entries {
-		mn, err := msg.FromWire(h.mem.d.Registry, n.Entry.(wire.Node))
+		wn, ok := n.Entry.(wire.Node)
+		if !ok {
+			continue
+		}
+		mn, err := msg.FromWire(h.mem.d.Registry, wn)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -288,7 +292,11 @@ func TestGeminiCutCallIsKeptNotReplayed(t *testing.T) {
 	}
 	var cut *msg.Node
 	for _, n := range h.mem.History().View.Entries {
-		mn, err := msg.FromWire(h.mem.d.Registry, n.Entry.(wire.Node))
+		wn, ok := n.Entry.(wire.Node)
+		if !ok {
+			continue
+		}
+		mn, err := msg.FromWire(h.mem.d.Registry, wn)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -10,12 +10,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mochyai/mochy/internal/identity/oidc/oidctest"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/pg"
 	"github.com/mochyai/mochy/internal/store/query"
@@ -135,6 +137,60 @@ func TestRollbackCompat(t *testing.T) {
 	stopSt := cur.follow(salvagedStop, "")
 	stopSt.until(t, func(e event) bool { return e.Type == "CUSTOM" && e.Name == "ask_user_question" })
 	waitPendingAsk(salvagedStop.Branch)
+
+	// Dedicated upstream & presets for native context_epoch / context_delta
+	// rollback scenarios (native epoch + delta, compaction UpTo native delta,
+	// and delegate fork:true at native LastClosed).
+	const (
+		rbInstrA = "rollback native instructions A"
+		rbInstrB = "rollback native instructions B"
+	)
+	wantHashA := wire.InstructionsHash(rbInstrA)
+	wantHashB := wire.InstructionsHash(rbInstrB)
+	ctxUp := fakeoai.New(t,
+		// 1) Native epoch + native delta branch on cur.
+		fakeoai.Text("native-1"),
+		fakeoai.Text("native-2"),
+		// 2) Compaction whose Segment.UpTo lands on a native context_delta entry.
+		fakeoai.Text("compact-1"),
+		fakeoai.Text("compact-2"),
+		fakeoai.Fail(400, "This model's maximum context length is 4096 tokens"),
+		fakeoai.Text("Summary covering native delta."),
+		fakeoai.Text("compact-3-ok"),
+		// 3) Delegate fork:true whose parent LastClosed is a native context_epoch.
+		fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{
+			ID:        "rb_fork",
+			Name:      "Agent",
+			Arguments: `{"description":"Rollback fork","prompt":"do rollback fork","fork":true}`,
+		}}},
+		fakeoai.Text("fork-child-done"),
+		fakeoai.Text("fork-parent-done"),
+	)
+	ctxModel := configureModel(cur.client, ctxUp, "rollback-ctx")
+	ctxPresetA, _ := createPreset(cur.client, "rb-ctx-a", ctxModel, "CtxA", "", rbInstrA, "agent", []string{"agent", "web"}, nil)
+	ctxPresetB, _ := createPreset(cur.client, "rb-ctx-b", ctxModel, "CtxB", "", rbInstrB, "chat", nil, nil)
+
+	nativeCtx := cur.newTree(ctxPresetA, "native turn 1")
+	cur.follow(nativeCtx, "").toEnd(t)
+	cur.follow(cur.send(nativeCtx.Branch, ctxPresetB, "native turn 2"), "").toEnd(t)
+	checkNativeEpochAndDelta(t, cur.client, nativeCtx.Branch, wantHashB, true)
+	nativeMsgsBefore := branchMessages(t, cur.client, nativeCtx.Branch, wantHashB)
+
+	compactCtx := cur.newTree(ctxPresetA, "compact turn 1")
+	cur.follow(compactCtx, "").toEnd(t)
+	cur.follow(cur.send(compactCtx.Branch, ctxPresetB, "compact turn 2"), "").toEnd(t)
+	cur.follow(cur.send(compactCtx.Branch, ctxPresetB, "compact turn 3"), "").toEnd(t)
+	compactDeltaRef := checkCompactionUpToNativeDelta(t, cur.client, compactCtx.Branch, wantHashB)
+	compactMsgsBefore := branchMessages(t, cur.client, compactCtx.Branch, wantHashB)
+	if compactMsgsBefore.ContextStart == nil || compactMsgsBefore.ContextStart.No == 0 {
+		t.Fatalf("compacted branch /messages missing context_start: %+v", compactMsgsBefore)
+	}
+
+	forkParent := cur.newTree(ctxPresetA, "fork parent turn 1")
+	cur.follow(forkParent, "").toEnd(t)
+	forkParentEpochRef, forkChildBranch := checkDelegateForkAtNativeEpoch(t, cur.client, forkParent.Tree, forkParent.Branch, wantHashA)
+	forkParentMsgsBefore := branchMessages(t, cur.client, forkParent.Branch, wantHashA)
+	forkChildMsgsBefore := branchMessages(t, cur.client, forkChildBranch, wantHashA)
 	cur.terminate()
 
 	back := startServerBin(t, prev, "rolled back", dsn, filepath.Join(dir, "back"), machines...)
@@ -203,7 +259,354 @@ func TestRollbackCompat(t *testing.T) {
 			t.Fatalf("after rollback deferred-stop takeover history = %q", got)
 		}
 	})
+
+	t.Run("native_epoch_and_delta_compat", func(t *testing.T) {
+		checkNativeEpochAndDelta(t, back.client, nativeCtx.Branch, wantHashB, false)
+		if got := branchMessages(t, back.client, nativeCtx.Branch, wantHashB); !reflect.DeepEqual(got, nativeMsgsBefore) {
+			t.Fatalf("after rollback /messages = %+v, want %+v", got, nativeMsgsBefore)
+		}
+		if got := texts(back.history(nativeCtx.Branch)); got != "native turn 1|native-1|native turn 2|native-2" {
+			t.Fatalf("after rollback native epoch+delta visible history = %q", got)
+		}
+		before := len(ctxUp.ChatRequests())
+		ctxUp.Enqueue(fakeoai.Text("back-native-3"))
+		back.follow(back.send(nativeCtx.Branch, ctxPresetB, "native turn 3"), "").toEnd(t)
+		reqs := ctxUp.ChatRequests()[before:]
+		if len(reqs) != 1 {
+			t.Fatalf("native epoch+delta continuation requests = %d, want 1", len(reqs))
+		}
+		if gotSys := wireSystemText(t, reqs[0].Body); gotSys != rbInstrB {
+			t.Fatalf("native epoch+delta continuation system = %q, want %q", gotSys, rbInstrB)
+		}
+		if bodyText := wireMessagesText(t, reqs[0].Body); !strings.Contains(bodyText, "native turn 1") ||
+			!strings.Contains(bodyText, "native-2") || !strings.Contains(bodyText, "native turn 3") {
+			t.Fatalf("native epoch+delta continuation missing expected messages: %s", bodyText)
+		}
+		if got := texts(back.history(nativeCtx.Branch)); got != "native turn 1|native-1|native turn 2|native-2|native turn 3|back-native-3" {
+			t.Fatalf("after rollback native epoch+delta continuation = %q", got)
+		}
+		if got := sessionInstructionsHash(t, back.client, nativeCtx.Branch); got != wantHashB {
+			t.Fatalf("after rollback continuation session instructions_hash = %q, want %q", got, wantHashB)
+		}
+		afterMsgs := branchMessages(t, back.client, nativeCtx.Branch, wantHashB)
+		if len(afterMsgs.Messages) != len(nativeMsgsBefore.Messages)+2 {
+			t.Fatalf("after continuation /messages count = %d, want %d", len(afterMsgs.Messages), len(nativeMsgsBefore.Messages)+2)
+		}
+	})
+
+	t.Run("native_compaction_upto_compat", func(t *testing.T) {
+		gotRef := checkCompactionUpToNativeDelta(t, back.client, compactCtx.Branch, wantHashB)
+		if gotRef != compactDeltaRef {
+			t.Fatalf("after rollback segment UpTo ref = %+v, want %+v", gotRef, compactDeltaRef)
+		}
+		if got := branchMessages(t, back.client, compactCtx.Branch, wantHashB); !reflect.DeepEqual(got, compactMsgsBefore) {
+			t.Fatalf("after rollback compacted /messages = %+v, want %+v", got, compactMsgsBefore)
+		}
+		before := len(ctxUp.ChatRequests())
+		ctxUp.Enqueue(fakeoai.Text("back-compact-4"))
+		back.follow(back.send(compactCtx.Branch, ctxPresetB, "compact turn 4"), "").toEnd(t)
+		reqs := ctxUp.ChatRequests()[before:]
+		if len(reqs) != 1 {
+			t.Fatalf("compacted continuation requests = %d, want 1", len(reqs))
+		}
+		if gotSys := wireSystemText(t, reqs[0].Body); gotSys != rbInstrB {
+			t.Fatalf("compacted continuation system = %q, want %q", gotSys, rbInstrB)
+		}
+		msgText := wireMessagesText(t, reqs[0].Body)
+		for _, want := range []string{"Summary covering native delta.", "compact-2", "compact turn 3", "compact-3-ok", "compact turn 4"} {
+			if !strings.Contains(msgText, want) {
+				t.Fatalf("compacted continuation missing %q: %s", want, msgText)
+			}
+		}
+		for _, hidden := range []string{"compact turn 1", "compact-1", "compact turn 2"} {
+			if strings.Contains(msgText, hidden) {
+				t.Fatalf("compacted continuation leaked pre-compaction prefix %q: %s", hidden, msgText)
+			}
+		}
+		if got := texts(back.history(compactCtx.Branch)); !strings.Contains(got, "compact-3-ok|compact turn 4|back-compact-4") {
+			t.Fatalf("after rollback compacted continuation history = %q", got)
+		}
+	})
+
+	t.Run("native_delegate_fork_compat", func(t *testing.T) {
+		gotEpochRef, gotChild := checkDelegateForkAtNativeEpoch(t, back.client, forkParent.Tree, forkParent.Branch, wantHashA)
+		if gotEpochRef != forkParentEpochRef || gotChild != forkChildBranch {
+			t.Fatalf("after rollback delegate fork = (%+v, %s), want (%+v, %s)", gotEpochRef, gotChild, forkParentEpochRef, forkChildBranch)
+		}
+		if got := branchMessages(t, back.client, forkParent.Branch, wantHashA); !reflect.DeepEqual(got, forkParentMsgsBefore) {
+			t.Fatalf("after rollback fork parent /messages = %+v, want %+v", got, forkParentMsgsBefore)
+		}
+		if got := branchMessages(t, back.client, forkChildBranch, wantHashA); !reflect.DeepEqual(got, forkChildMsgsBefore) {
+			t.Fatalf("after rollback fork child /messages = %+v, want %+v", got, forkChildMsgsBefore)
+		}
+		beforeParent := len(ctxUp.ChatRequests())
+		ctxUp.Enqueue(fakeoai.Text("back-fork-parent-2"))
+		back.follow(back.send(forkParent.Branch, ctxPresetA, "parent follow-up"), "").toEnd(t)
+		parentReqs := ctxUp.ChatRequests()[beforeParent:]
+		if len(parentReqs) != 1 || wireSystemText(t, parentReqs[0].Body) != rbInstrA {
+			t.Fatalf("fork parent continuation reqs = %d, system = %q, want 1 / %q",
+				len(parentReqs), wireSystemText(t, parentReqs[0].Body), rbInstrA)
+		}
+		if got := texts(back.history(forkParent.Branch)); !strings.Contains(got, "parent follow-up|back-fork-parent-2") {
+			t.Fatalf("after rollback fork parent continuation = %q", got)
+		}
+		beforeChild := len(ctxUp.ChatRequests())
+		ctxUp.Enqueue(fakeoai.Text("back-fork-child-2"), fakeoai.Text("back-fork-parent-notified"))
+		back.follow(back.send(forkChildBranch, ctxPresetA, "child follow-up"), "").toEnd(t)
+		eventually(t, "fork parent notified and idle after child continuation", func() bool {
+			return strings.Contains(texts(back.history(forkParent.Branch)), "back-fork-parent-notified") &&
+				!back.activity()[forkParent.Branch].Running
+		})
+		childReqs := ctxUp.ChatRequests()[beforeChild:]
+		if len(childReqs) < 2 {
+			t.Fatalf("fork child continuation + parent wake requests = %d, want >= 2", len(childReqs))
+		}
+		if gotSys := wireSystemText(t, childReqs[0].Body); gotSys != rbInstrA {
+			t.Fatalf("fork child continuation system = %q, want %q", gotSys, rbInstrA)
+		}
+		if childBody := wireMessagesText(t, childReqs[0].Body); !strings.Contains(childBody, "fork parent turn 1") ||
+			!strings.Contains(childBody, "child follow-up") {
+			t.Fatalf("fork child continuation missing inherited turn or prompt: %s", childBody)
+		}
+		if got := texts(back.history(forkChildBranch)); !strings.Contains(got, "child follow-up|back-fork-child-2") {
+			t.Fatalf("after rollback fork child continuation = %q", got)
+		}
+	})
 	back.terminate()
+}
+
+type rawRef struct {
+	Branch string `json:"branch"`
+	Seq    int64  `json:"seq"`
+}
+
+type rawHistoryEntry struct {
+	Ref  rawRef          `json:"ref"`
+	Kind string          `json:"kind"`
+	V    int             `json:"v"`
+	Body json.RawMessage `json:"body"`
+}
+
+type rawHistoryResp struct {
+	Entries          []rawHistoryEntry `json:"entries"`
+	InstructionsHash string            `json:"instructions_hash"`
+}
+
+func rawHistory(t *testing.T, c *client, branch string) rawHistoryResp {
+	t.Helper()
+	var out rawHistoryResp
+	c.call(http.MethodGet, "/api/branches/"+branch+"/history", nil, http.StatusOK, &out)
+	return out
+}
+
+func sessionInstructionsHash(t *testing.T, c *client, branch string) string {
+	t.Helper()
+	var out struct {
+		InstructionsHash string `json:"instructions_hash"`
+	}
+	c.call(http.MethodGet, "/api/v1/sessions/"+branch, nil, http.StatusOK, &out)
+	return out.InstructionsHash
+}
+
+type branchMsgRow struct {
+	No       int64 `json:"no"`
+	ParentNo int64 `json:"parent_no"`
+	Node     struct {
+		ID    string `json:"id"`
+		Role  string `json:"role"`
+		Parts []struct {
+			Type string `json:"t"`
+			Text string `json:"text"`
+		} `json:"parts"`
+	} `json:"node"`
+}
+
+type branchMessagesResp struct {
+	Messages     []branchMsgRow `json:"messages"`
+	ContextStart *struct {
+		No int64 `json:"no"`
+	} `json:"context_start"`
+	InstructionsHash string `json:"instructions_hash"`
+}
+
+func branchMessages(t *testing.T, c *client, branch, wantHash string) branchMessagesResp {
+	t.Helper()
+	var out branchMessagesResp
+	c.call(http.MethodGet, "/api/branches/"+branch+"/messages", nil, http.StatusOK, &out)
+	if out.InstructionsHash != wantHash {
+		t.Fatalf("branch %s /messages instructions_hash = %q, want %q", branch, out.InstructionsHash, wantHash)
+	}
+	if len(out.Messages) == 0 {
+		t.Fatalf("branch %s /messages returned 0 rows", branch)
+	}
+	var prevNo int64
+	for i, row := range out.Messages {
+		if row.No == 0 || row.ParentNo != prevNo {
+			t.Fatalf("branch %s /messages row %d has no=%d parent_no=%d, want non-zero no and parent_no=%d",
+				branch, i, row.No, row.ParentNo, prevNo)
+		}
+		prevNo = row.No
+	}
+	return out
+}
+
+func wireSystemText(t *testing.T, body []byte) string {
+	t.Helper()
+	var req struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content any    `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decode wire messages: %v", err)
+	}
+	var parts []string
+	for _, m := range req.Messages {
+		if m.Role != "system" {
+			continue
+		}
+		if s, ok := m.Content.(string); ok {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func checkNativeEpochAndDelta(t *testing.T, c *client, branch, wantHash string, forbidLegacy bool) {
+	t.Helper()
+	h := rawHistory(t, c, branch)
+	var sawEpoch, sawDelta bool
+	for _, e := range h.Entries {
+		switch e.Kind {
+		case wire.KindContextEpoch:
+			sawEpoch = true
+		case wire.KindContextDelta:
+			sawDelta = true
+		case wire.KindNode:
+			if forbidLegacy {
+				var body struct {
+					ContextEpoch json.RawMessage `json:"context_epoch"`
+					ContextDelta json.RawMessage `json:"context_delta"`
+				}
+				if err := json.Unmarshal(e.Body, &body); err != nil {
+					t.Fatalf("decode node body %s: %v", e.Body, err)
+				}
+				if len(body.ContextEpoch) > 0 || len(body.ContextDelta) > 0 {
+					t.Fatalf("branch %s emitted legacy context node: %s", branch, e.Body)
+				}
+			}
+		}
+	}
+	if !sawEpoch || !sawDelta {
+		t.Fatalf("branch %s raw history sawEpoch=%v sawDelta=%v, want both", branch, sawEpoch, sawDelta)
+	}
+	if h.InstructionsHash != wantHash {
+		t.Fatalf("branch %s /history instructions_hash = %q, want %q", branch, h.InstructionsHash, wantHash)
+	}
+	if got := sessionInstructionsHash(t, c, branch); got != wantHash {
+		t.Fatalf("branch %s /v1/sessions instructions_hash = %q, want %q", branch, got, wantHash)
+	}
+}
+
+func checkCompactionUpToNativeDelta(t *testing.T, c *client, branch, wantHash string) rawRef {
+	t.Helper()
+	h := rawHistory(t, c, branch)
+	deltas := map[rawRef]bool{}
+	var segUpTo rawRef
+	var sawSeg, sawCompactEpoch bool
+	for _, e := range h.Entries {
+		switch e.Kind {
+		case wire.KindContextDelta:
+			deltas[e.Ref] = true
+		case wire.KindSegment:
+			var seg struct {
+				UpTo rawRef `json:"up_to"`
+			}
+			if err := json.Unmarshal(e.Body, &seg); err != nil {
+				t.Fatalf("decode segment body %s: %v", e.Body, err)
+			}
+			sawSeg, segUpTo = true, seg.UpTo
+		case wire.KindContextEpoch:
+			var ep struct {
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(e.Body, &ep); err != nil {
+				t.Fatalf("decode epoch body %s: %v", e.Body, err)
+			}
+			if ep.Reason == wire.EpochReasonCompaction {
+				sawCompactEpoch = true
+			}
+		}
+	}
+	if !sawSeg || !deltas[segUpTo] {
+		t.Fatalf("branch %s compaction segment sawSeg=%v upTo=%+v not in native deltas %v", branch, sawSeg, segUpTo, deltas)
+	}
+	if !sawCompactEpoch {
+		t.Fatalf("branch %s missing native compaction context_epoch", branch)
+	}
+	if h.InstructionsHash != wantHash {
+		t.Fatalf("branch %s /history instructions_hash = %q, want %q", branch, h.InstructionsHash, wantHash)
+	}
+	if got := sessionInstructionsHash(t, c, branch); got != wantHash {
+		t.Fatalf("branch %s /v1/sessions instructions_hash = %q, want %q", branch, got, wantHash)
+	}
+	return segUpTo
+}
+
+func checkDelegateForkAtNativeEpoch(t *testing.T, c *client, tree, parentBranch, wantHash string) (rawRef, string) {
+	t.Helper()
+	parentHist := rawHistory(t, c, parentBranch)
+	var epochRef rawRef
+	for _, e := range parentHist.Entries {
+		if e.Kind == wire.KindContextEpoch {
+			epochRef = e.Ref
+			break
+		}
+	}
+	if epochRef.Branch == "" {
+		t.Fatalf("parent %s missing native context_epoch in raw history", parentBranch)
+	}
+	var treeMap struct {
+		Branches []struct {
+			ID     string  `json:"id"`
+			Parent string  `json:"parent"`
+			ForkAt *rawRef `json:"fork_at"`
+			Kind   string  `json:"kind"`
+		} `json:"branches"`
+	}
+	c.call(http.MethodGet, "/api/trees/"+tree+"/map", nil, http.StatusOK, &treeMap)
+	var childBranch string
+	for _, b := range treeMap.Branches {
+		if b.Kind == "delegate" && b.Parent == parentBranch {
+			if b.ForkAt == nil || *b.ForkAt != epochRef {
+				t.Fatalf("delegate branch %s fork_at = %+v, want parent native epoch %+v", b.ID, b.ForkAt, epochRef)
+			}
+			childBranch = b.ID
+			break
+		}
+	}
+	if childBranch == "" {
+		t.Fatalf("tree %s map missing delegate child of %s: %+v", tree, parentBranch, treeMap.Branches)
+	}
+	childHist := rawHistory(t, c, childBranch)
+	sawInherited := false
+	for _, e := range childHist.Entries {
+		if e.Kind == wire.KindContextEpoch && e.Ref == epochRef {
+			sawInherited = true
+			break
+		}
+	}
+	if !sawInherited {
+		t.Fatalf("delegate child %s raw history missing inherited native epoch %+v", childBranch, epochRef)
+	}
+	if childHist.InstructionsHash != wantHash {
+		t.Fatalf("delegate child %s /history instructions_hash = %q, want %q", childBranch, childHist.InstructionsHash, wantHash)
+	}
+	if got := sessionInstructionsHash(t, c, childBranch); got != wantHash {
+		t.Fatalf("delegate child %s /v1/sessions instructions_hash = %q, want %q", childBranch, got, wantHash)
+	}
+	return epochRef, childBranch
 }
 
 // TestRollbackIdentityCompat: the release before the login rewrite still

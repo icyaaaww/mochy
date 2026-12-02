@@ -41,7 +41,7 @@ func (k ImportKey) ContentHash() string { return k.hash }
 // new tree titled Title when Target is empty. At is each entry's time as
 // the client gave it, zero where it gave none; nil gives none. ToolSnapshots
 // optionally bundles content-addressed tool declarations referenced by
-// ContextEpoch/ContextDelta nodes in Raw (for cross-deployment sync/export).
+// ContextEpoch/ContextDelta entries in Raw (for cross-deployment sync/export).
 type ImportContent struct {
 	Target        kernel.BranchID
 	Title         string
@@ -131,12 +131,11 @@ func (r ImportReceipt) Match(k ImportKey) error {
 // head-1 and takes b as branch. Every node gets newID(i) and Failure.OnNode
 // follows. What only the server may write is cleared or refused: untagged
 // injection nodes (or injections carrying file notices or both epoch and delta)
-// are malformed, while RoleInjection nodes carrying ContextEpoch or
-// ContextDelta are preserved for native cross-deployment sync (context
-// entries of their own kind are refused: this release only reads them);
-// Origin.Run, which names a run of another history, Extras and every
-// reasoning signature, which only the provider that produced them may
-// receive back, are cleared. Annotations are kept.
+// are malformed, while native ContextEpochEntry/ContextDeltaEntry and legacy
+// RoleInjection nodes carrying ContextEpoch or ContextDelta are preserved
+// verbatim for cross-deployment sync; Origin.Run, which names a run of another
+// history, Extras and every reasoning signature, which only the provider that
+// produced them may receive back, are cleared. Annotations are kept.
 func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID func(i int) kernel.NodeID) ([]wire.Entry, error) {
 	ids := map[kernel.NodeID]kernel.NodeID{}
 	lastSegID := ""
@@ -166,6 +165,19 @@ func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID
 				e.ContextEpoch = &ep
 			}
 			out[i] = e
+		case wire.ContextEpochEntry:
+			if err := checkToolRefs("epoch", e.Tools); err != nil {
+				return nil, fmt.Errorf("%w: entry %d: %w", ErrImportMalformed, i, err)
+			}
+			if e.SegmentID != "" && lastSegID != "" {
+				e.SegmentID = lastSegID
+			}
+			out[i] = e
+		case wire.ContextDeltaEntry:
+			if err := checkToolRefs("delta", e.AddTools); err != nil {
+				return nil, fmt.Errorf("%w: entry %d: %w", ErrImportMalformed, i, err)
+			}
+			out[i] = e
 		case wire.Failure:
 			if e.OnNode != "" {
 				id, ok := ids[e.OnNode]
@@ -188,17 +200,22 @@ func RekeyImport(entries []wire.Entry, b kernel.BranchID, head kernel.Seq, newID
 
 func checkContextToolRefs(n wire.Node) error {
 	if n.ContextEpoch != nil {
-		for _, ref := range n.ContextEpoch.Tools {
-			if ref.Name == "" || ref.Hash == "" {
-				return fmt.Errorf("epoch tool ref missing name or hash")
-			}
+		if err := checkToolRefs("epoch", n.ContextEpoch.Tools); err != nil {
+			return err
 		}
 	}
 	if n.ContextDelta != nil {
-		for _, ref := range n.ContextDelta.AddTools {
-			if ref.Name == "" || ref.Hash == "" {
-				return fmt.Errorf("delta tool ref missing name or hash")
-			}
+		if err := checkToolRefs("delta", n.ContextDelta.AddTools); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkToolRefs(kind string, refs []wire.ToolRef) error {
+	for _, ref := range refs {
+		if ref.Name == "" || ref.Hash == "" {
+			return fmt.Errorf("%s tool ref missing name or hash", kind)
 		}
 	}
 	return nil

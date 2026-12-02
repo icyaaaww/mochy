@@ -230,9 +230,9 @@
 
 ## 上下文纪元与增量是日志的一等条目
 
-- **选了什么**：`ContextEpoch`、`ContextDelta` 升为 `conv_log` 自己的条目种类 `context_epoch` / `context_delta`（`wire.ContextEpochEntry` / `wire.ContextDeltaEntry`，载荷加冻结文本 `Text`），和 `Segment`、`Failure` 一样是不占消息编号、不进节点索引、不动叶节点的控制条目；它们闭合路径（推进 `LastClosed`），开着调用时拒写。旧历史里挂在 `RoleInjection` 节点上的同样载荷永久可读，读方一律经 `wire.ContextEpochOf` / `ContextDeltaOf` / `EntryInstructionsHash`。委派分叉取父分支 `LastClosed` 作日志分叉点，`BranchForked` 事实仍命名其前最后一个消息节点。两阶段发布：本版只读新 kind，模型循环经 `compatContextEntry` 仍写旧格式节点、导入拒收新 kind；下一版需待所有在运行的服务端实例和实际回滚镜像均已包含只读版、且桌面端已单独发布只读版 tag 后才开启原生写入。
-- **没选什么**：继续把上下文控制数据塞在消息节点上（每条都占编号、写节点索引、发消息事实、移动叶节点）；把 `FileNotice`、`TodoReminder` 也升为独立 kind（它们是带内纯文本，经通用接缝产出）；在 `Text` 上做 UTF-8 规范化或改动 ADK 返回路径。
-- **为什么**：Epoch/Delta 是上下文构造的控制面，不是对话消息；放在节点上要在折叠、编号、叶节点、记忆证据、待办提醒等处逐个特判。日志早已承载非节点控制条目，`Forked.At` 和 `Segment.UpTo` 本来就是物理坐标，提升后只有读侧统一走提取器。上一版拒收未知 kind，所以必须先发只读版。
+- **选了什么**：`ContextEpoch`、`ContextDelta` 是 `conv_log` 自己的条目种类 `context_epoch` / `context_delta`（`wire.ContextEpochEntry` / `wire.ContextDeltaEntry`，载荷加冻结文本 `Text`），和 `Segment`、`Failure` 一样是不占消息编号、不进节点索引、不动叶节点的控制条目；它们闭合路径（推进 `LastClosed`），开着调用时拒写。模型循环直接写入原生条目，导入（`RekeyImport`）原样接收原生条目；旧历史里挂在 `RoleInjection` 节点上的同样载荷永久可读、可原样导入，读方一律经 `wire.ContextEpochOf` / `ContextDeltaOf` / `EntryInstructionsHash`。委派分叉取父分支 `LastClosed` 作日志分叉点，`BranchForked` 事实仍命名其前最后一个消息节点。
+- **没选什么**：继续把上下文控制数据塞在消息节点上（每条都占编号、写节点索引、发消息事实、移动叶节点）；把 `FileNotice`、`TodoReminder` 也升为独立 kind（它们是带内纯文本，经通用接缝产出）；在 `Text` 上做 UTF-8 规范化或改动 ADK 返回路径；在导入时将旧格式节点强行提升为原生条目。
+- **为什么**：Epoch/Delta 是上下文构造的控制面，不是对话消息；放在节点上要在折叠、编号、叶节点、记忆证据、待办提醒等处逐个特判。日志早已承载非节点控制条目，`Forked.At` 和 `Segment.UpTo` 本来就是物理坐标，提升后读侧统一走提取器。按两阶段发布（先上线只读版，再开启原生写入与导入），确保回滚窗口内上一版仍能完整读取并续跑。
 - **何时重新考虑**：需要按上下文条目单独统计或建索引时；或者 Prompt Cache 不再要求冻结文本留在提交时的位置时。
 
 ## 手动切渠道标记不健康、快速重试收口为固定静默探活

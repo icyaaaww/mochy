@@ -632,11 +632,31 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 	}
 
 	var nativeHist struct {
+		Entries []struct {
+			Kind string `json:"kind"`
+			Body struct {
+				Role         string          `json:"role"`
+				ContextEpoch json.RawMessage `json:"context_epoch"`
+				ContextDelta json.RawMessage `json:"context_delta"`
+			} `json:"body"`
+		} `json:"entries"`
 		InstructionsHash string `json:"instructions_hash"`
 	}
 	d.call(http.MethodGet, "/api/branches/"+adm1.Branch+"/history", nil, http.StatusOK, &nativeHist)
 	if nativeHist.InstructionsHash != wantHash {
 		t.Fatalf("GET /api/branches/%s/history instructions_hash = %q, want %q", adm1.Branch, nativeHist.InstructionsHash, wantHash)
+	}
+	var sawNativeEpoch bool
+	for _, e := range nativeHist.Entries {
+		if e.Kind == wire.KindContextEpoch {
+			sawNativeEpoch = true
+		}
+		if e.Kind == wire.KindNode && (len(e.Body.ContextEpoch) > 0 || len(e.Body.ContextDelta) > 0) {
+			t.Fatalf("GET /api/branches/%s/history emitted legacy context node: %+v", adm1.Branch, e)
+		}
+	}
+	if !sawNativeEpoch {
+		t.Fatalf("GET /api/branches/%s/history missing native %q entry: %+v", adm1.Branch, wire.KindContextEpoch, nativeHist.Entries)
 	}
 	var compatHist struct {
 		InstructionsHash string `json:"instructions_hash"`
