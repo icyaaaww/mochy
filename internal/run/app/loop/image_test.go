@@ -35,11 +35,11 @@ func texts(h *harness) string {
 	return b.String()
 }
 
-func readResult(img schema.MessagePartCommon) toolFunc {
+func readResult(part schema.ToolOutputPart) toolFunc {
 	return func(context.Context, toolrt.Invocation) (toolrt.Outcome, error) {
 		return toolrt.Outcome{Result: &schema.ToolResult{Parts: []schema.ToolOutputPart{
 			{Type: schema.ToolPartTypeText, Text: "Read image: /a.png"},
-			{Type: schema.ToolPartTypeImage, Image: &schema.ToolOutputImage{MessagePartCommon: img}},
+			part,
 		}}}, nil
 	}
 }
@@ -51,19 +51,19 @@ func readResult(img schema.MessagePartCommon) toolFunc {
 func TestToolResultImageStoredOnNode(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
-		stored := msg.BlobURL("u/o1/images/a")
 		data := "AAAA"
 		for _, c := range []struct {
 			name    string
-			img     schema.MessagePartCommon
+			part    schema.ToolOutputPart
 			wantKey string
 		}{
-			{"stored by the tool", schema.MessagePartCommon{URL: &stored, MIMEType: "image/png"}, "u/o1/images/a"},
-			{"inline from the tool", schema.MessagePartCommon{Base64Data: &data, MIMEType: "image/png"}, "blob-"},
+			{"stored by the tool", msg.ToolImagePart("u/o1/images/a", "image/png"), "u/o1/images/a"},
+			{"inline from the tool", schema.ToolOutputPart{Type: schema.ToolPartTypeImage,
+				Image: &schema.ToolOutputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &data, MIMEType: "image/png"}}}, "blob-"},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				h := newHarness(t, turn{calls: []schema.ToolCall{call("c1", "Read", `{}`)}}, turn{text: "a dot"})
-				h.tool("Read", idem, readResult(c.img))
+				h.tool("Read", idem, readResult(c.part))
 				h.mustDrive(app.Ended)
 				var res *msg.Node
 				for _, n := range h.mem.Nodes() {
@@ -74,28 +74,33 @@ func TestToolResultImageStoredOnNode(t *testing.T) {
 				if res == nil || res.Msg.Content != "Read image: /a.png" || len(res.Msg.UserInputMultiContent) != 1 {
 					t.Fatalf("result node = %+v", res)
 				}
-				img := res.Msg.UserInputMultiContent[0].Image
-				key, ok := msg.BlobKey(*img.URL)
-				if !ok || !strings.HasPrefix(key, c.wantKey) || img.Base64Data != nil || img.MIMEType != "image/png" {
-					t.Fatalf("image = %+v", img.MessagePartCommon)
+				resPart := res.Msg.UserInputMultiContent[0]
+				img := resPart.Image
+				key, ok := msg.InputBlobKey(resPart)
+				if !ok || !strings.HasPrefix(key, c.wantKey) || img.URL != nil || img.Base64Data != nil || img.MIMEType != "image/png" {
+					t.Fatalf("image = %+v", resPart)
 				}
 				if _, err := msg.ToWire(wire.NewRegistry(), *res); err != nil {
 					t.Fatalf("node not storable: %v", err)
 				}
 				next := h.model.input(1)
 				last := next[len(next)-1]
-				if last.Role != schema.Tool || len(last.UserInputMultiContent) != 1 || *last.UserInputMultiContent[0].Image.URL != *img.URL {
+				if last.Role != schema.Tool || len(last.UserInputMultiContent) != 1 {
 					t.Fatalf("next call saw %+v", last)
+				}
+				if nextKey, ok := msg.InputBlobKey(last.UserInputMultiContent[0]); !ok || nextKey != key || last.UserInputMultiContent[0].Image.URL != nil {
+					t.Fatalf("next call image = %+v, want key %q", last.UserInputMultiContent[0], key)
 				}
 				meta := customs(h, runevent.ToolResultMetadataName)
 				var m struct {
 					Images []struct {
+						Key      string `json:"key"`
 						URL      string `json:"url"`
 						MIMEType string `json:"mime_type"`
 					} `json:"images"`
 				}
-				if len(meta) != 1 || json.Unmarshal(meta[0], &m) != nil || len(m.Images) != 1 || m.Images[0].URL != *img.URL ||
-					m.Images[0].MIMEType != "image/png" {
+				if len(meta) != 1 || json.Unmarshal(meta[0], &m) != nil || len(m.Images) != 1 || m.Images[0].Key != key ||
+					m.Images[0].URL != "" || m.Images[0].MIMEType != "image/png" {
 					t.Fatalf("metadata = %s", meta)
 				}
 			})

@@ -19,6 +19,7 @@ import (
 	"github.com/mochyai/mochy/internal/execenv/fake"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg"
 	msgwire "github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
@@ -179,7 +180,8 @@ func TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		if oImg.IsError || !slices.ContainsFunc(oImg.Result.Parts, func(pt schema.ToolOutputPart) bool {
-			return pt.Type == schema.ToolPartTypeImage && pt.Image != nil && pt.Image.URL != nil
+			key, ok := msg.ToolBlobKey(pt)
+			return pt.Type == schema.ToolPartTypeImage && pt.Image != nil && pt.Image.URL == nil && ok && key != ""
 		}) {
 			t.Fatalf("Read(pic.png) with DisableCloudSpace = %+v (isErr=%v), want stored image part", oImg.Result, oImg.IsError)
 		}

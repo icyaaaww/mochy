@@ -29,7 +29,6 @@ import (
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
-	"github.com/mochyai/mochy/internal/msg"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/run/sse"
@@ -646,14 +645,14 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 	se := f.startRun(t, "o1", "t1", "b1", "r1", "k-blob", agentdomain.ModeAgent, "", "")
 
 	imgEv, _ := runevent.NewCustom(runevent.ImageContentName, map[string]any{
-		"messageId": "m1", "mime_type": "image/png", "url": msg.BlobURL(key),
+		"messageId": "m1", "mime_type": "image/png", "key": key,
 	})
 	badImgEv, _ := runevent.NewCustom(runevent.ImageContentName, map[string]any{
-		"messageId": "m1", "mime_type": "image/png", "url": msg.BlobURL(otherKey),
+		"messageId": "m1", "mime_type": "image/png", "key": otherKey,
 	})
 	metaEv, _ := runevent.NewCustom(runevent.ToolResultMetadataName, map[string]any{
 		"tool_call_id": "tc1",
-		"images":       []map[string]any{{"url": msg.BlobURL(key), "mime_type": "image/png"}},
+		"images":       []map[string]any{{"key": key, "mime_type": "image/png"}},
 	})
 	usageEv, _ := runevent.NewCustom(runevent.MessageUsageName, runevent.MessageUsage{
 		MessageID: "m1", Usage: runevent.Usage{Input: 100, CacheRead: 40, Output: 25, Total: 125},
@@ -684,12 +683,15 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 		case runevent.ImageContentName:
 			imgCount++
 			u, _ := val["url"].(string)
-			sawImg = strings.HasPrefix(u, "/api/blob/")
+			_, hasKey := val["key"]
+			sawImg = strings.HasPrefix(u, "/api/blob/") && !hasKey
 		case runevent.ToolResultMetadataName:
 			imgs, _ := val["images"].([]any)
 			if len(imgs) == 1 {
-				u, _ := imgs[0].(map[string]any)["url"].(string)
-				sawMeta = strings.HasPrefix(u, "/api/blob/")
+				im, _ := imgs[0].(map[string]any)
+				u, _ := im["url"].(string)
+				_, hasKey := im["key"]
+				sawMeta = strings.HasPrefix(u, "/api/blob/") && !hasKey
 			}
 		case runevent.MessageUsageName:
 			u, _ := val["usage"].(map[string]any)
@@ -720,12 +722,15 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 		case "mochy." + runevent.ImageContentName:
 			p3ImgCount++
 			u, _ := val["url"].(string)
-			p3Img = val["message_id"] == "m1" && strings.HasPrefix(u, "/api/blob/")
+			_, hasKey := val["key"]
+			p3Img = val["message_id"] == "m1" && strings.HasPrefix(u, "/api/blob/") && !hasKey
 		case "mochy." + runevent.ToolResultMetadataName:
 			imgs, _ := val["images"].([]any)
 			if len(imgs) == 1 {
-				u, _ := imgs[0].(map[string]any)["url"].(string)
-				p3Meta = strings.HasPrefix(u, "/api/blob/")
+				im, _ := imgs[0].(map[string]any)
+				u, _ := im["url"].(string)
+				_, hasKey := im["key"]
+				p3Meta = strings.HasPrefix(u, "/api/blob/") && !hasKey
 			}
 		}
 	}

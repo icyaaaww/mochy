@@ -112,13 +112,14 @@ func TestAttemptToolsReachFailover(t *testing.T) {
 }
 
 func blobMessages() []*schema.Message {
-	u := msg.BlobURL("img1")
 	ext := "https://elsewhere/x.png"
+	stored := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+		MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"}}}
+	msg.SetInputBlobKey(&stored, "img1")
 	return []*schema.Message{
 		{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
 			{Type: schema.ChatMessagePartTypeText, Text: "look"},
-			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
-				MessagePartCommon: schema.MessagePartCommon{URL: &u, MIMEType: "image/png"}}},
+			stored,
 			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
 				MessagePartCommon: schema.MessagePartCommon{URL: &ext}}},
 		}},
@@ -150,11 +151,14 @@ func TestMediaInlineOrSigned(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if *in[0].UserInputMultiContent[1].Image.URL != msg.BlobURL("img1") {
+			if k, ok := msg.InputBlobKey(in[0].UserInputMultiContent[1]); !ok || k != "img1" || in[0].UserInputMultiContent[1].Image.URL != nil {
 				t.Fatal("input mutated")
 			}
 			if out[1] != in[1] {
 				t.Fatal("message without blobs was copied")
+			}
+			if _, leaked := msg.InputBlobKey(out[0].UserInputMultiContent[1]); leaked {
+				t.Fatalf("internal blob key leaked to upstream part: %+v", out[0].UserInputMultiContent[1].Extra)
 			}
 			p := out[0].UserInputMultiContent[1].Image
 			if c.wantB64 != (p.Base64Data != nil && p.URL == nil) || (!c.wantB64 && !strings.HasPrefix(*p.URL, "https://files.example/img1")) {
@@ -171,11 +175,14 @@ func TestMediaInlineOrSigned(t *testing.T) {
 			}
 		})
 	}
-	// Another owner's image is not read: it goes out unresolved.
+	// Another owner's image is not read: it goes out unresolved with its internal key stripped.
 	cl := &call{r: &Router{images: &fakeImages{}}, spec: CallSpec{Owner: "mallory"}}
 	out, _, err := cl.prepare(context.Background(), domain.Candidate{Format: domain.FormatOpenAI}, blobMessages())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, leaked := msg.InputBlobKey(out[0].UserInputMultiContent[1]); leaked {
+		t.Fatalf("unresolved part leaked internal blob key: %+v", out[0].UserInputMultiContent[1].Extra)
 	}
 	if p := out[0].UserInputMultiContent[1].Image; p.URL != nil || p.Base64Data != nil {
 		t.Fatalf("another owner's image was resolved: %+v", p.MessagePartCommon)

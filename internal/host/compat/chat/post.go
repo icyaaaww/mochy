@@ -219,11 +219,12 @@ func (d *deps) shownImages(ctx context.Context, owner kernel.OwnerID, m *msg.Mes
 	out := *m
 	out.UserInputMultiContent = slices.Clone(m.UserInputMultiContent)
 	for i, p := range out.UserInputMultiContent {
-		if p.Image == nil || p.Image.URL == nil {
+		if p.Image == nil {
 			continue
 		}
-		if key, ok := msg.BlobKey(*p.Image.URL); ok {
+		if key, ok := msg.InputBlobKey(p); ok {
 			out.UserInputMultiContent[i].Image = kit.StoredImage(p.Image.MIMEType, key, sign)
+			msg.ClearInputBlobKey(&out.UserInputMultiContent[i])
 		}
 	}
 	return &out
@@ -294,6 +295,9 @@ func (d *deps) signer(owner kernel.OwnerID) stream.ImageSigner {
 	}
 	return func(ctx context.Context, key string) (string, error) {
 		s, err := d.images.Sign(ctx, owner, key)
+		if err != nil && ctx.Err() == nil {
+			d.log.WarnContext(ctx, "compat/chat: blob not signed; its image is left out", "key", key, "err", err)
+		}
 		return s.URL, err
 	}
 }

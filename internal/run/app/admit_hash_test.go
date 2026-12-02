@@ -54,20 +54,26 @@ func TestRequestHashGolden(t *testing.T) {
 	}
 }
 
-// The stored request hash covers Message (preserving cross-release
-// compatibility), while SentHash covers Sent when storing images rewrote it
-// so retries match whether or not either attempt stored the image.
+// The stored request hash covers Message as stored (its images by blob
+// key), while SentHash covers Sent when storing images rewrote it so
+// retries match whether or not either attempt stored the image.
 func TestRequestHashCoversStoredAndSentMessage(t *testing.T) {
 	t.Parallel()
-	image := func(c schema.MessagePartCommon) *msg.Message {
+	inlineImage := func(data string) *msg.Message {
 		return &msg.Message{Role: "user", UserInputMultiContent: []schema.MessageInputPart{
-			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: c}}}}
+			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+				MessagePartCommon: schema.MessagePartCommon{Base64Data: &data, MIMEType: "image/png"}}}}}
 	}
-	data, other, url, otherURL := "aGk=", "b3RoZXI=", msg.BlobURL("u/o1/images/x.png"), msg.BlobURL("u/o1/images/y.png")
-	sent := image(schema.MessagePartCommon{Base64Data: &data, MIMEType: "image/png"})
-	stored := image(schema.MessagePartCommon{URL: &url, MIMEType: "image/png"})
-	otherSent := image(schema.MessagePartCommon{Base64Data: &other, MIMEType: "image/png"})
-	otherStored := image(schema.MessagePartCommon{URL: &otherURL, MIMEType: "image/png"})
+	storedImage := func(key string) *msg.Message {
+		part := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+			MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"}}}
+		msg.SetInputBlobKey(&part, key)
+		return &msg.Message{Role: "user", UserInputMultiContent: []schema.MessageInputPart{part}}
+	}
+	sent := inlineImage("aGk=")
+	stored := storedImage("u/o1/images/x.png")
+	otherSent := inlineImage("b3RoZXI=")
+	otherStored := storedImage("u/o1/images/y.png")
 	hashes := func(m, s *msg.Message) ([]byte, []byte) {
 		h, sh, err := requestHashes(sendAdmission(kernel.Principal{Owner: "o1"}, SendInput{Branch: "b1", Key: "k", Message: m, Sent: s}))
 		if err != nil {
@@ -76,27 +82,35 @@ func TestRequestHashCoversStoredAndSentMessage(t *testing.T) {
 		return h, sh
 	}
 	storedH, storedSH := hashes(stored, sent)
-	legacyBlobH, legacyBlobSH := hashes(stored, nil)
+	keyOnlyH, keyOnlySH := hashes(stored, nil)
 	inlineH, inlineSH := hashes(sent, sent)
-	if !bytes.Equal(storedH, legacyBlobH) || legacyBlobSH != nil {
-		t.Fatalf("stored hash must match single-message blob hash: got (%x, %x), legacy (%x, %x)", storedH, storedSH, legacyBlobH, legacyBlobSH)
+	if !bytes.Equal(storedH, keyOnlyH) || keyOnlySH != nil {
+		t.Fatalf("stored hash must match the key-only hash: got (%x, %x), key-only (%x, %x)", storedH, storedSH, keyOnlyH, keyOnlySH)
 	}
 	if !bytes.Equal(storedSH, inlineH) || inlineSH != nil {
 		t.Fatalf("sent hash must match inline message hash and stay nil when identical: storedSH=%x inline=(%x, %x)", storedSH, inlineH, inlineSH)
 	}
-	// Stored dual-hash matches retries when image storage fails or succeeds,
-	// and matches a previous-release reader comparing only RequestHash.
+	// Both hashes are stored with the key and outlive a release. The inline
+	// hash is the previous release's, so an inline retry across the release
+	// still matches through it; the stored-key hash changed with this
+	// release, which no longer writes the key into the image URL, so a
+	// key-only retry across it may conflict.
+	const wantStored, wantInline = "8dc2179ed778c97c7d2c962d4c6cb5823fada6924645f53a1168f5ec8dc3bebf", "25c098d14eefeade180a4407711b173ea170906b7a130da80c3b6b394b1920e3"
+	if hex.EncodeToString(storedH) != wantStored || hex.EncodeToString(inlineH) != wantInline {
+		t.Fatalf("stored hash %x, inline hash %x; want %s, %s", storedH, inlineH, wantStored, wantInline)
+	}
+	// Stored dual-hash matches retries when image storage fails or succeeds.
 	rec := &domain.Record{ID: "r1", RequestHash: storedH, SentHash: storedSH}
 	if _, err := domain.MatchAdmitKey(rec, domain.AdmitRequest{RequestHash: inlineH, SentHash: inlineSH}); err != nil {
 		t.Fatalf("succeed->fail retry conflicted: %v", err)
 	}
-	if _, err := domain.MatchAdmitKey(rec, domain.AdmitRequest{RequestHash: legacyBlobH}); err != nil {
-		t.Fatalf("rollback single-hash retry conflicted: %v", err)
+	if _, err := domain.MatchAdmitKey(rec, domain.AdmitRequest{RequestHash: keyOnlyH}); err != nil {
+		t.Fatalf("key-only retry conflicted: %v", err)
 	}
-	// Previous-release blob-only row matches a current dual-hash retry.
-	legacyRec := &domain.Record{ID: "r0", RequestHash: legacyBlobH}
-	if _, err := domain.MatchAdmitKey(legacyRec, domain.AdmitRequest{RequestHash: storedH, SentHash: storedSH}); err != nil {
-		t.Fatalf("upgrade dual-hash retry conflicted: %v", err)
+	// A key-only row matches a dual-hash retry.
+	keyOnlyRec := &domain.Record{ID: "r0", RequestHash: keyOnlyH}
+	if _, err := domain.MatchAdmitKey(keyOnlyRec, domain.AdmitRequest{RequestHash: storedH, SentHash: storedSH}); err != nil {
+		t.Fatalf("dual-hash retry of a key-only row conflicted: %v", err)
 	}
 	// A different image under the same key still conflicts.
 	otherH, otherSH := hashes(otherStored, otherSent)

@@ -70,8 +70,8 @@ type AdmitOutput struct {
 // queueing into the inbox; Deliver picks when a queued turn reaches the
 // model (default next_call). Sent, when set, is Message as the client sent
 // it, before the server rewrote it (stored its inline images); admission
-// hashes both Message (for cross-release compatibility) and Sent (so a
-// retry is the same request whether or not its images could be stored).
+// hashes both Message (the request as stored) and Sent (so a retry is the
+// same request whether or not its images could be stored).
 type SendInput struct {
 	Branch     kernel.BranchID
 	Key        domain.AdmitKey
@@ -408,8 +408,8 @@ func replayed(r *domain.Record) AdmitOutput {
 }
 
 // requestHashes covers the client input only, never the resolved snapshot:
-// stored covers Message (matching what the previous release persists), and
-// sent covers Sent when it differs from Message (before inline images were
+// stored covers Message as stored (its images by blob key), and sent
+// covers Sent when it differs from Message (before inline images were
 // stored).
 func requestHashes(in admission) (stored, sent []byte, err error) {
 	stored, err = hashRequestMessage(in, in.message)

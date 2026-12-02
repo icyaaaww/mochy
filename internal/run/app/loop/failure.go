@@ -271,14 +271,11 @@ func (a *attempt) closingHeldEvents(n wire.Node, m *schema.Message, thoughtMs in
 		out = append(out, b)
 		return nil
 	}
-	for _, p := range m.AssistantGenMultiContent {
-		if p.Image == nil || p.Image.URL == nil {
-			continue
-		}
-		ev, err := runevent.NewCustom(runevent.ImageContentName, ImageContent{MessageID: string(n.ID), MIMEType: p.Image.MIMEType, URL: *p.Image.URL})
-		if err != nil {
-			return nil, err
-		}
+	imgEvs, err := imageContentEvents(string(n.ID), m)
+	if err != nil {
+		return nil, err
+	}
+	for _, ev := range imgEvs {
 		if err := appendEv(ev); err != nil {
 			return nil, err
 		}

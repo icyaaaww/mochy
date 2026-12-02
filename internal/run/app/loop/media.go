@@ -34,19 +34,19 @@ type ContextState struct {
 }
 
 // ImageContent is the value of image_content (runevent.ImageContentName,
-// old internal/api/chat.go). URL is the stored image's internal blob
-// reference; runevent.EditImages has each client stream rewrite it.
+// old internal/api/chat.go). Key is the stored image's internal blob key;
+// runevent.SignImages rewrites it to a fetchable url on each client stream.
 type ImageContent struct {
 	MessageID string `json:"messageId"`
 	MIMEType  string `json:"mime_type"`
-	URL       string `json:"url"`
+	Key       string `json:"key"`
 }
 
 // shownImage is one image of tool_result_metadata.images (old
 // toolResultImagePayload).
 type shownImage struct {
 	MIMEType string `json:"mime_type"`
-	URL      string `json:"url"`
+	Key      string `json:"key"`
 }
 
 // resultMedia stores the images of a tool result by key and returns them
@@ -64,9 +64,9 @@ func (a *attempt) resultMedia(ctx context.Context, exec string, r *schema.ToolRe
 		}
 		img := p.Image.MessagePartCommon
 		var key string
-		switch {
-		case img.URL != nil && isBlob(*img.URL):
-			key, _ = msg.BlobKey(*img.URL)
+		switch k, ok := msg.ToolBlobKey(p); {
+		case ok:
+			key = k
 		case img.Base64Data != nil:
 			k, err := a.putBase64(ctx, fmt.Sprintf("%s/%d", exec, i), img.MIMEType, *img.Base64Data)
 			if err != nil {
@@ -82,17 +82,12 @@ func (a *attempt) resultMedia(ctx context.Context, exec string, r *schema.ToolRe
 	return out, nil
 }
 
-func isBlob(u string) bool {
-	_, ok := msg.BlobKey(u)
-	return ok
-}
-
 // shownImages lists a result node's images for its metadata.
 func shownImages(n wire.Node) []shownImage {
 	var out []shownImage
 	for _, p := range n.Parts {
 		if img, ok := p.(wire.Image); ok {
-			out = append(out, shownImage{MIMEType: img.Mime, URL: msg.BlobURL(img.Key)})
+			out = append(out, shownImage{MIMEType: img.Mime, Key: img.Key})
 		}
 	}
 	return out
@@ -133,18 +128,39 @@ func withImages(m runevent.ToolResultMetadata, images []shownImage) any {
 	}{m, images}
 }
 
+// imageContentEvents builds one image_content event per stored image of m.
+func imageContentEvents(msgID string, m *schema.Message) ([]runevent.Event, error) {
+	var out []runevent.Event
+	for _, p := range m.AssistantGenMultiContent {
+		if p.Image == nil {
+			continue
+		}
+		key, ok := msg.OutputBlobKey(p)
+		if !ok {
+			continue
+		}
+		ev, err := runevent.NewCustom(runevent.ImageContentName, ImageContent{
+			MessageID: msgID,
+			MIMEType:  p.Image.MIMEType,
+			Key:       key,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, nil
+}
+
 // emitImages sends one image_content per image of the committed reply m,
 // whose images are stored by now. Caller holds mu.
 func (a *attempt) emitImages(id string, m *schema.Message) {
-	for _, p := range m.AssistantGenMultiContent {
-		if p.Image == nil || p.Image.URL == nil {
-			continue
-		}
-		ev, err := runevent.NewCustom(runevent.ImageContentName, ImageContent{MessageID: id, MIMEType: p.Image.MIMEType, URL: *p.Image.URL})
-		if err != nil {
-			a.d.log.Warn("image_content not encodable; not sent", "run", a.spec.Run, "err", err)
-			continue
-		}
+	evs, err := imageContentEvents(id, m)
+	if err != nil {
+		a.d.log.Warn("image_content not encodable; not sent", "run", a.spec.Run, "err", err)
+		return
+	}
+	for _, ev := range evs {
 		a.emit(ev)
 	}
 }
@@ -174,7 +190,7 @@ func partText(m *schema.Message) string {
 	return b.String()
 }
 
-// storeMedia replaces inline model images with blob references using keyPrefix
+// storeMedia replaces inline model images with blob keys using keyPrefix
 // for idempotency keys (e.g. M1, M2, or M1/fallback), outside the Tx and before
 // it so history never stores raw image bytes.
 func (a *attempt) storeMedia(ctx context.Context, keyPrefix string, m *schema.Message) error {
@@ -191,9 +207,9 @@ func (a *attempt) storeMedia(ctx context.Context, keyPrefix string, m *schema.Me
 		if err != nil {
 			return fmt.Errorf("store model image: %w", err)
 		}
-		url := msg.BlobURL(key)
-		img.URL, img.Base64Data = &url, nil
+		img.URL, img.Base64Data = nil, nil
 		parts[i].Image = &img
+		msg.SetOutputBlobKey(&parts[i], key)
 	}
 	m.AssistantGenMultiContent = parts
 	return nil
@@ -203,7 +219,7 @@ func (a *attempt) putBase64(ctx context.Context, idem, mime, data string) (strin
 	return a.d.p.Attachments.Put(ctx, a.spec.Owner, idem, mime, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data)))
 }
 
-// reuseStoredMedia replaces inline base64 images in dst with blob URLs already
+// reuseStoredMedia replaces inline base64 images in dst with blob keys already
 // stored while preparing Keep/Remnant, avoiding duplicate orphan blob uploads
 // for the concurrent-stop fallback node.
 func reuseStoredMedia(dst, keepRaw, keepStored, remRaw, remStored *schema.Message) {
@@ -216,7 +232,8 @@ func reuseStoredMedia(dst, keepRaw, keepStored, remRaw, remStored *schema.Messag
 		if raw == nil || out == nil {
 			return
 		}
-		var rawImgs, outImgs []*schema.MessageOutputImage
+		var rawImgs []*schema.MessageOutputImage
+		var outParts []schema.MessageOutputPart
 		for _, p := range raw.AssistantGenMultiContent {
 			if p.Image != nil {
 				rawImgs = append(rawImgs, p.Image)
@@ -224,12 +241,12 @@ func reuseStoredMedia(dst, keepRaw, keepStored, remRaw, remStored *schema.Messag
 		}
 		for _, p := range out.AssistantGenMultiContent {
 			if p.Image != nil {
-				outImgs = append(outImgs, p.Image)
+				outParts = append(outParts, p)
 			}
 		}
-		for i := 0; i < len(rawImgs) && i < len(outImgs); i++ {
-			if rawImgs[i].Base64Data != nil && outImgs[i].URL != nil {
-				stored[imgKey{rawImgs[i].MIMEType, *rawImgs[i].Base64Data}] = *outImgs[i].URL
+		for i := 0; i < len(rawImgs) && i < len(outParts); i++ {
+			if key, ok := msg.OutputBlobKey(outParts[i]); ok && rawImgs[i].Base64Data != nil {
+				stored[imgKey{rawImgs[i].MIMEType, *rawImgs[i].Base64Data}] = key
 			}
 		}
 	}
@@ -243,11 +260,11 @@ func reuseStoredMedia(dst, keepRaw, keepStored, remRaw, remStored *schema.Messag
 		if p.Image == nil || p.Image.Base64Data == nil {
 			continue
 		}
-		if u, ok := stored[imgKey{p.Image.MIMEType, *p.Image.Base64Data}]; ok {
+		if key, ok := stored[imgKey{p.Image.MIMEType, *p.Image.Base64Data}]; ok {
 			img := *p.Image
-			url := u
-			img.URL, img.Base64Data = &url, nil
+			img.URL, img.Base64Data = nil, nil
 			parts[i].Image = &img
+			msg.SetOutputBlobKey(&parts[i], key)
 		}
 	}
 	dst.AssistantGenMultiContent = parts

@@ -38,15 +38,27 @@ func (c *converter) signImages(ctx context.Context, m *msg.Message) {
 		m.Content = joinedText(m)
 	}
 	for i := range m.UserInputMultiContent {
-		if img := m.UserInputMultiContent[i].Image; img != nil {
+		p := &m.UserInputMultiContent[i]
+		key, ok := msg.InputBlobKey(*p)
+		if !ok {
+			continue
+		}
+		msg.ClearInputBlobKey(p)
+		if p.Image != nil {
 			//lint:ignore SA1019 the old wire shape carries s3_key in image.extra
-			c.sign(ctx, &img.URL, &img.Extra, &img.Base64Data)
+			c.sign(ctx, key, &p.Image.URL, &p.Image.Extra, &p.Image.Base64Data)
 		}
 	}
 	for i := range m.AssistantGenMultiContent {
-		if img := m.AssistantGenMultiContent[i].Image; img != nil {
+		p := &m.AssistantGenMultiContent[i]
+		key, ok := msg.OutputBlobKey(*p)
+		if !ok {
+			continue
+		}
+		msg.ClearOutputBlobKey(p)
+		if p.Image != nil {
 			//lint:ignore SA1019 the old wire shape carries s3_key in image.extra
-			c.sign(ctx, &img.URL, &img.Extra, &img.Base64Data)
+			c.sign(ctx, key, &p.Image.URL, &p.Image.Extra, &p.Image.Base64Data)
 		}
 	}
 }
@@ -54,14 +66,7 @@ func (c *converter) signImages(ctx context.Context, m *msg.Message) {
 // sign records a blob image's key in Extra and shows it by its bytes when
 // the deployment inlines (old downloadSingle sets no URL), else by its
 // signed GET; an image that cannot be read falls back to the GET.
-func (c *converter) sign(ctx context.Context, url **string, extra *map[string]any, b64 **string) {
-	if *url == nil {
-		return
-	}
-	key, ok := msg.BlobKey(**url)
-	if !ok {
-		return
-	}
+func (c *converter) sign(ctx context.Context, key string, url **string, extra *map[string]any, b64 **string) {
 	*url = nil
 	*extra = map[string]any{extraS3Key: key}
 	if data := c.inlined(ctx, key); data != nil {

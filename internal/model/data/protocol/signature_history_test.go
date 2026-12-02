@@ -34,9 +34,9 @@ func committed(t *testing.T, reply *schema.Message) *schema.Message {
 	for i := range c.AssistantGenMultiContent {
 		if img := c.AssistantGenMultiContent[i].Image; img != nil && img.Base64Data != nil {
 			cp := *img
-			url := msg.BlobURL(fmt.Sprintf("o/%d", i))
-			cp.URL, cp.Base64Data = &url, nil
+			cp.URL, cp.Base64Data = nil, nil
 			c.AssistantGenMultiContent[i].Image = &cp
+			msg.SetOutputBlobKey(&c.AssistantGenMultiContent[i], fmt.Sprintf("o/%d", i))
 		}
 	}
 	return storedAgain(t, &c)
@@ -97,6 +97,16 @@ func TestGeminiImageReplyPartSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	back := committed(t, got)
+	for i := range back.AssistantGenMultiContent {
+		p := &back.AssistantGenMultiContent[i]
+		if key, ok := msg.OutputBlobKey(*p); ok && p.Image != nil {
+			u := "https://files.example/" + key
+			img := *p.Image
+			img.URL = &u
+			p.Image = &img
+			msg.ClearOutputBlobKey(p)
+		}
+	}
 	if _, err := call(t, n.attempt(domain.FormatGoogle, cfg), false, append(hi(), back, schema.UserMessage("bluer"))); err != nil {
 		t.Fatal(err)
 	}

@@ -118,15 +118,97 @@ func TestStripForeign(t *testing.T) {
 	}
 }
 
-func TestBlobKey(t *testing.T) {
+func TestBlobKeyHelpers(t *testing.T) {
+	shared := map[string]any{"keep": 1}
+	in := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Extra: shared}
+	if k, ok := InputBlobKey(in); ok || k != "" {
+		t.Fatalf("empty InputBlobKey = %q, %v", k, ok)
+	}
+	SetInputBlobKey(&in, "o/k")
+	if _, mutated := shared[BlobKeyExtra]; mutated {
+		t.Fatal("SetInputBlobKey mutated shared Extra map")
+	}
+	if k, ok := InputBlobKey(in); !ok || k != "o/k" || in.Extra["keep"] != 1 {
+		t.Fatalf("InputBlobKey = %q, %v, extra=%v", k, ok, in.Extra)
+	}
+	inCopy := in
+	ClearInputBlobKey(&inCopy)
+	if k, ok := InputBlobKey(inCopy); ok || k != "" || inCopy.Extra["keep"] != 1 {
+		t.Fatalf("after ClearInputBlobKey = %q, %v, extra=%v", k, ok, inCopy.Extra)
+	}
+	if k, ok := InputBlobKey(in); !ok || k != "o/k" {
+		t.Fatalf("ClearInputBlobKey mutated original: %q, %v", k, ok)
+	}
+
+	only := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL}
+	SetInputBlobKey(&only, "o/only")
+	ClearInputBlobKey(&only)
+	if only.Extra != nil {
+		t.Fatalf("ClearInputBlobKey left non-nil Extra: %#v", only.Extra)
+	}
+
+	out := schema.MessageOutputPart{Type: schema.ChatMessagePartTypeImageURL, Extra: shared}
+	SetOutputBlobKey(&out, "o/out")
+	if _, mutated := shared[BlobKeyExtra]; mutated {
+		t.Fatal("SetOutputBlobKey mutated shared Extra map")
+	}
+	if k, ok := OutputBlobKey(out); !ok || k != "o/out" {
+		t.Fatalf("OutputBlobKey = %q, %v", k, ok)
+	}
+	ClearOutputBlobKey(&out)
+	if k, ok := OutputBlobKey(out); ok || k != "" || out.Extra["keep"] != 1 {
+		t.Fatalf("after ClearOutputBlobKey = %q, %v, extra=%v", k, ok, out.Extra)
+	}
+
+	tp := ToolImagePart("o/tool", "image/png")
+	if tp.Type != schema.ToolPartTypeImage || tp.Image == nil || tp.Image.URL != nil || tp.Image.MIMEType != "image/png" {
+		t.Fatalf("ToolImagePart = %#v", tp)
+	}
+	if k, ok := ToolBlobKey(tp); !ok || k != "o/tool" {
+		t.Fatalf("ToolBlobKey = %q, %v", k, ok)
+	}
+	if k, ok := ToolBlobKey(schema.ToolOutputPart{}); ok || k != "" {
+		t.Fatalf("empty ToolBlobKey = %q, %v", k, ok)
+	}
+}
+
+func TestToWireRejectsURLAndDualMedia(t *testing.T) {
+	r := newRegistry(t)
+	u := "https://example.com/a.png"
+	b64 := "aGk="
+	withKey := func(p schema.MessageInputPart) schema.MessageInputPart {
+		SetInputBlobKey(&p, "o/k")
+		return p
+	}
 	cases := []struct {
-		url, key string
-		ok       bool
-	}{{BlobURL("o/k"), "o/k", true}, {BlobScheme, "", false}, {"https://x/y", "", false}}
+		name string
+		n    Node
+	}{
+		{"input image URL", Node{ID: "n", Msg: &schema.Message{Role: schema.User,
+			UserInputMultiContent: []schema.MessageInputPart{{Type: schema.ChatMessagePartTypeImageURL,
+				Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: &u, MIMEType: "image/png"}}}}}}},
+		{"input image URL and key", Node{ID: "n", Msg: &schema.Message{Role: schema.User,
+			UserInputMultiContent: []schema.MessageInputPart{withKey(schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,
+				Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: &u, MIMEType: "image/png"}}})}}}},
+		{"input image base64 and key", Node{ID: "n", Msg: &schema.Message{Role: schema.User,
+			UserInputMultiContent: []schema.MessageInputPart{withKey(schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,
+				Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &b64, MIMEType: "image/png"}}})}}}},
+		{"input file URL", Node{ID: "n", Msg: &schema.Message{Role: schema.User,
+			UserInputMultiContent: []schema.MessageInputPart{{Type: schema.ChatMessagePartTypeFileURL,
+				File: &schema.MessageInputFile{MessagePartCommon: schema.MessagePartCommon{URL: &u, MIMEType: "application/pdf"}}}}}}},
+		{"output image URL", Node{ID: "n", Msg: &schema.Message{Role: schema.Assistant,
+			AssistantGenMultiContent: []schema.MessageOutputPart{{Type: schema.ChatMessagePartTypeImageURL,
+				Image: &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{URL: &u, MIMEType: "image/png"}}}}}}},
+		{"output image base64", Node{ID: "n", Msg: &schema.Message{Role: schema.Assistant,
+			AssistantGenMultiContent: []schema.MessageOutputPart{{Type: schema.ChatMessagePartTypeImageURL,
+				Image: &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &b64, MIMEType: "image/png"}}}}}}},
+	}
 	for _, c := range cases {
-		if k, ok := BlobKey(c.url); k != c.key || ok != c.ok {
-			t.Errorf("BlobKey(%q) = %q, %v", c.url, k, ok)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := ToWire(r, c.n); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("ToWire = %v, want ErrUnsupported", err)
+			}
+		})
 	}
 }
 

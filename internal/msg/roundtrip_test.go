@@ -26,8 +26,25 @@ func newRegistry(t *testing.T) *wire.Registry {
 
 func ptr(s string) *string { return &s }
 
-func img(key string) *schema.MessageInputImage {
-	return &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: ptr(BlobURL(key)), MIMEType: "image/png"}}
+func imgPart(key string) schema.MessageInputPart {
+	p := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,
+		Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"}}}
+	SetInputBlobKey(&p, key)
+	return p
+}
+
+func filePart(key, name, mime string) schema.MessageInputPart {
+	p := schema.MessageInputPart{Type: schema.ChatMessagePartTypeFileURL,
+		File: &schema.MessageInputFile{Name: name, MessagePartCommon: schema.MessagePartCommon{MIMEType: mime}}}
+	SetInputBlobKey(&p, key)
+	return p
+}
+
+func outImgPart(key, mime string) schema.MessageOutputPart {
+	p := schema.MessageOutputPart{Type: schema.ChatMessagePartTypeImageURL,
+		Image: &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: mime}}}
+	SetOutputBlobKey(&p, key)
+	return p
 }
 
 func call(id, name, args string) schema.ToolCall {
@@ -59,9 +76,8 @@ var roundTrips = []struct {
 	{"user multimodal", Node{ID: "u2", Meta: NodeMeta{Kind: wire.RoleUser}, Msg: &schema.Message{Role: schema.User,
 		UserInputMultiContent: []schema.MessageInputPart{
 			{Type: schema.ChatMessagePartTypeText, Text: "look"},
-			{Type: schema.ChatMessagePartTypeImageURL, Image: img("o/img1")},
-			{Type: schema.ChatMessagePartTypeFileURL, File: &schema.MessageInputFile{Name: "a.pdf",
-				MessagePartCommon: schema.MessagePartCommon{URL: ptr(BlobURL("o/f1")), MIMEType: "application/pdf"}}},
+			imgPart("o/img1"),
+			filePart("o/f1", "a.pdf", "application/pdf"),
 		}}}},
 	// An image whose store failed is kept inline as base64 (old
 	// UploadForStorage), beside a stored one.
@@ -69,7 +85,7 @@ var roundTrips = []struct {
 		UserInputMultiContent: []schema.MessageInputPart{
 			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
 				MessagePartCommon: schema.MessagePartCommon{Base64Data: ptr("aGk="), MIMEType: "image/png"}}},
-			{Type: schema.ChatMessagePartTypeImageURL, Image: img("o/img2")},
+			imgPart("o/img2"),
 		}}}},
 	{"injection", Node{ID: "i1", Meta: NodeMeta{Kind: wire.RoleInjection,
 		Annotations: wire.Annotations{Sources: []wire.SourceID{"mem:1"}}},
@@ -90,14 +106,13 @@ var roundTrips = []struct {
 		AssistantGenMultiContent: []schema.MessageOutputPart{
 			{Type: schema.ChatMessagePartTypeReasoning, Reasoning: &schema.MessageOutputReasoning{Text: "t", Signature: "sig"}},
 			{Type: schema.ChatMessagePartTypeText, Text: "here"},
-			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageOutputImage{
-				MessagePartCommon: schema.MessagePartCommon{URL: ptr(BlobURL("o/gen1")), MIMEType: "image/webp"}}},
+			outImgPart("o/gen1", "image/webp"),
 		}}}},
 	{"tool ok spilled", Node{ID: "t1", Meta: NodeMeta{Kind: wire.RoleTool, Spill: &tool.SpillRef{Path: "/s/e", Bytes: 70000}},
 		Msg: &schema.Message{Role: schema.Tool, Content: "preview", ToolCallID: "c1", ToolName: "Read"}}},
 	{"tool error with image", Node{ID: "t2", Meta: NodeMeta{Kind: wire.RoleTool, IsError: true},
 		Msg: &schema.Message{Role: schema.Tool, Content: "partial", ToolCallID: "c2", ToolName: "Read",
-			UserInputMultiContent: []schema.MessageInputPart{{Type: schema.ChatMessagePartTypeImageURL, Image: img("o/shot")}}}}},
+			UserInputMultiContent: []schema.MessageInputPart{imgPart("o/shot")}}}},
 }
 
 func TestRoundTrip(t *testing.T) {
@@ -167,12 +182,11 @@ func TestRoundTripThroughStorage(t *testing.T) {
 // whose stored form is the same again, through the stored bytes too.
 func TestReasoningBeforeGeneratedParts(t *testing.T) {
 	r := newRegistry(t)
-	image := &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{URL: ptr(BlobURL("o/gen2")), MIMEType: "image/png"}}
 	n := Node{ID: "a7", Meta: NodeMeta{Kind: wire.RoleAssistant}, Msg: &schema.Message{Role: schema.Assistant,
 		ReasoningContent: "plan the picture",
 		AssistantGenMultiContent: []schema.MessageOutputPart{
 			{Type: schema.ChatMessagePartTypeText, Text: "a red circle"},
-			{Type: schema.ChatMessagePartTypeImageURL, Image: image},
+			outImgPart("o/gen2", "image/png"),
 		},
 		ToolCalls: []schema.ToolCall{call("c9", "Save", `{}`)}}}
 	w, err := ToWire(r, n)

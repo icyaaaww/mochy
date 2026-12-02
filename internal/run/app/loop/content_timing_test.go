@@ -31,7 +31,7 @@ func TestContentTimingSurvivesRecovery(t *testing.T) {
 	}
 	var recovered partialOutput
 	for _, event := range events() {
-		if err := recovered.apply(event); err != nil {
+		if err := recovered.apply(t.Context(), event); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -49,5 +49,28 @@ func TestContentTimingSurvivesRecovery(t *testing.T) {
 	}
 	if !reflect.DeepEqual(restored.Meta.Timing, timing) {
 		t.Fatalf("history timing %+v, want %+v", restored.Meta.Timing, timing)
+	}
+}
+
+// A keyless image_content left by the previous release is skipped whole on
+// recovery: it opens no message, adds no image and does not extend the
+// round's content timing.
+func TestRecoverySkipsKeylessImageWhole(t *testing.T) {
+	text := runevent.NewTextMessageContent("m1", "answer")
+	text.ContentAt = 10
+	legacy, err := runevent.NewCustom(runevent.ImageContentName, map[string]any{
+		"messageId": "m2", "mime_type": "image/png", "url": "legacy-scheme:u/o1/old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy.ContentAt = 20
+	var p partialOutput
+	for _, e := range []runevent.Event{text, legacy} {
+		if err := p.apply(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.id != "m1" || p.text != "answer" || len(p.images) != 0 || p.timing.Body.End != 10 {
+		t.Fatalf("recovered %+v, want m1's text alone ending at 10", p)
 	}
 }

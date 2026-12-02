@@ -85,9 +85,13 @@ func encodeExtras(r *wire.Registry, origin string, extra map[string]any, callIDs
 }
 
 // dropExtra discards the Extras of a part or tool call: only a message's
-// own Extras are stored.
+// own Extras are stored. BlobKeyExtra is the server's internal blob key on
+// media parts and is encoded into wire.Image/wire.File rather than dropped.
 func dropExtra(r *wire.Registry, origin string, m map[string]any) {
 	for k := range m {
+		if k == BlobKeyExtra {
+			continue
+		}
 		r.DropWritten(origin, k)
 	}
 }
@@ -136,7 +140,7 @@ func outputPart(p schema.MessageOutputPart) (wire.Part, error) {
 	case p.Type == schema.ChatMessagePartTypeReasoning && p.Reasoning != nil:
 		return wire.Reasoning{Text: p.Reasoning.Text, Signature: p.Reasoning.Signature}, nil
 	case p.Type == schema.ChatMessagePartTypeImageURL && p.Image != nil:
-		key, err := blobOf(p.Image.MessagePartCommon)
+		key, err := blobOf(p.Image.MessagePartCommon, p.Extra)
 		return wire.Image{Key: key, Mime: p.Image.MIMEType}, err
 	}
 	return nil, fmt.Errorf("%w: output part %q", ErrUnsupported, p.Type)
@@ -207,27 +211,28 @@ func inputPart(p schema.MessageInputPart) (wire.Part, error) {
 	case p.Type == schema.ChatMessagePartTypeText:
 		return wire.Text{Text: p.Text}, nil
 	case p.Type == schema.ChatMessagePartTypeImageURL && p.Image != nil:
-		if c := p.Image.MessagePartCommon; c.Base64Data != nil && c.URL == nil && *c.Base64Data != "" {
+		_, keyed := blobKeyFrom(p.Extra)
+		if c := p.Image.MessagePartCommon; c.Base64Data != nil && c.URL == nil && !keyed && *c.Base64Data != "" {
 			return wire.Image{Mime: c.MIMEType, Data: *c.Base64Data}, nil
 		}
-		key, err := blobOf(p.Image.MessagePartCommon)
+		key, err := blobOf(p.Image.MessagePartCommon, p.Extra)
 		return wire.Image{Key: key, Mime: p.Image.MIMEType}, err
 	case p.Type == schema.ChatMessagePartTypeFileURL && p.File != nil:
-		key, err := blobOf(p.File.MessagePartCommon)
+		key, err := blobOf(p.File.MessagePartCommon, p.Extra)
 		return wire.File{Key: key, Name: p.File.Name, Mime: p.File.MIMEType}, err
 	}
 	return nil, fmt.Errorf("%w: input part %q", ErrUnsupported, p.Type)
 }
 
-// blobOf returns the blob key of a part; history never stores foreign
+// blobOf returns the blob key a part's extra records; history never stores
 // URLs, and bytes only as an input image whose store failed (inputPart).
-func blobOf(c schema.MessagePartCommon) (string, error) {
-	if c.Base64Data != nil || c.URL == nil {
-		return "", fmt.Errorf("%w: media is not a blob reference", ErrUnsupported)
-	}
-	key, ok := BlobKey(*c.URL)
-	if !ok {
+func blobOf(c schema.MessagePartCommon, extra map[string]any) (string, error) {
+	if c.URL != nil {
 		return "", fmt.Errorf("%w: media URL %q is not a blob reference", ErrUnsupported, *c.URL)
+	}
+	key, ok := blobKeyFrom(extra)
+	if c.Base64Data != nil || !ok {
+		return "", fmt.Errorf("%w: media is not a blob reference", ErrUnsupported)
 	}
 	return key, nil
 }

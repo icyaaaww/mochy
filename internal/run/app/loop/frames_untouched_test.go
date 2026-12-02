@@ -64,7 +64,11 @@ func TestCommitLeavesTheFramesTheModelServedAlone(t *testing.T) {
 				t.Fatalf("committed calls %+v: the rewrite this test guards did not happen", n.Msg.ToolCalls)
 			}
 			i := slices.IndexFunc(n.Msg.AssistantGenMultiContent, func(p schema.MessageOutputPart) bool { return p.Image != nil })
-			if img := n.Msg.AssistantGenMultiContent[max(i, 0)].Image; i < 0 || img.Base64Data != nil || img.URL == nil {
+			if i < 0 {
+				t.Fatalf("committed parts %+v: missing image", n.Msg.AssistantGenMultiContent)
+			}
+			imgPart := n.Msg.AssistantGenMultiContent[i]
+			if key, ok := msg.OutputBlobKey(imgPart); imgPart.Image.Base64Data != nil || imgPart.Image.URL != nil || !ok || key == "" {
 				t.Fatalf("committed parts %+v: the image was not stored by key", n.Msg.AssistantGenMultiContent)
 			}
 		})

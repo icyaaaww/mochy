@@ -44,7 +44,7 @@ func TestReceiptShowsStoredImagesTheOldWay(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, url string
-	}{{"signed", "https://signed/a"}, {"unsigned", ""}} {
+	}{{"signed", "https://signed/a"}, {"localfs", "/api/blob/u/u1/images/a.png?sig=1"}, {"unsigned", ""}} {
 		d := &deps{images: signingImages{url: c.url}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 		out := d.shownImages(t.Context(), "u1", m)
 		stored, inline := out.UserInputMultiContent[1].Image, out.UserInputMultiContent[2].Image
@@ -52,6 +52,9 @@ func TestReceiptShowsStoredImagesTheOldWay(t *testing.T) {
 		extra := stored.Extra
 		if extra["s3_key"] != "u/u1/images/a.png" {
 			t.Errorf("%s: stored image extra = %v, want its key", c.name, extra)
+		}
+		if _, leaked := msg.InputBlobKey(out.UserInputMultiContent[1]); leaked {
+			t.Errorf("%s: receipt kept internal blob key on part Extra: %v", c.name, out.UserInputMultiContent[1].Extra)
 		}
 		if got := stored.URL; c.url == "" && got != nil || c.url != "" && (got == nil || *got != c.url) {
 			t.Errorf("%s: stored image url = %v, want %q", c.name, got, c.url)
@@ -63,12 +66,12 @@ func TestReceiptShowsStoredImagesTheOldWay(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: marshal receipt: %v", c.name, err)
 		}
-		if strings.Contains(string(b), msg.BlobScheme) {
-			t.Errorf("%s: receipt message %s shows the internal reference", c.name, b)
+		if strings.Contains(string(b), msg.BlobKeyExtra) {
+			t.Errorf("%s: receipt message %s shows the internal blob key", c.name, b)
 		}
 	}
-	if u := m.UserInputMultiContent[1].Image.URL; u == nil || !strings.HasPrefix(*u, msg.BlobScheme) {
-		t.Fatalf("the message itself was changed: %v", u)
+	if k, ok := msg.InputBlobKey(m.UserInputMultiContent[1]); !ok || k != "u/u1/images/a.png" || m.UserInputMultiContent[1].Image.URL != nil {
+		t.Fatalf("the message itself was changed: %+v", m.UserInputMultiContent[1])
 	}
 }
 
@@ -89,8 +92,8 @@ func TestQueuedReceiptFallbackShowsTheKey(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), msg.BlobScheme) {
-		t.Fatalf("receipt %s shows the internal reference", rec.Body.String())
+	if strings.Contains(rec.Body.String(), msg.BlobKeyExtra) {
+		t.Fatalf("receipt %s shows the internal blob key", rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), `"s3_key":"u/u1/images/1.png"`) {
 		t.Fatalf("receipt %s does not name the stored image by its key", rec.Body.String())

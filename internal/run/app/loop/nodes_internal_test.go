@@ -25,9 +25,10 @@ import (
 func TestBuiltNodesStoreAsTheirMessages(t *testing.T) {
 	const nul = "a\x00b"
 	img := func(key, mime string) schema.MessageInputPart {
-		u := msg.BlobURL(key)
-		return schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,
-			Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{URL: &u, MIMEType: mime}}}
+		p := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,
+			Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: mime}}}
+		msg.SetInputBlobKey(&p, key)
+		return p
 	}
 	user := func(id kernel.NodeID, run kernel.RunID, m *schema.Message) msg.Node {
 		return msg.Node{ID: id, Meta: msg.NodeMeta{Kind: wire.RoleUser, Origin: wire.Origin{Run: run}}, Msg: m}

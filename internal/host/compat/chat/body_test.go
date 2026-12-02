@@ -118,9 +118,10 @@ func TestChatImageRetryAdmitsTheSameSentMessage(t *testing.T) {
 						text = p.Text
 					case p.Image != nil && p.Image.Base64Data != nil:
 						files = append(files, inboxdomain.InlineImage(p.Image.MIMEType, *p.Image.Base64Data))
-					case p.Image != nil && p.Image.URL != nil:
-						key, _ := msg.BlobKey(*p.Image.URL)
-						files = append(files, p.Image.MIMEType+";"+key)
+					case p.Image != nil:
+						if key, ok := msg.InputBlobKey(p); ok {
+							files = append(files, p.Image.MIMEType+";"+key)
+						}
 					}
 				}
 				it, err := inboxdomain.RestoreItem(inboxdomain.ItemSnapshot{

@@ -81,10 +81,11 @@ func keyed(t *testing.T, key string) msg.MessageInputPart { return keyedAs(t, ke
 func keyedAs(t *testing.T, key, mime string) msg.MessageInputPart {
 	t.Helper()
 	var p msg.MessageInputPart
-	b := []byte(`{"type":"image_url","image":{"url":"` + msg.BlobURL(key) + `","mime_type":"` + mime + `"}}`)
+	b := []byte(`{"type":"image_url","image":{"mime_type":"` + mime + `"}}`)
 	if err := json.Unmarshal(b, &p); err != nil {
 		t.Fatal(err)
 	}
+	msg.SetInputBlobKey(&p, key)
 	return p
 }
 
@@ -119,7 +120,8 @@ func TestAdmitStoredImages(t *testing.T) {
 		}
 		for i, k := range keys {
 			img := ps[i+1].Image
-			if img == nil || img.URL == nil || *img.URL != msg.BlobURL(k) || img.MIMEType != "image/png" {
+			gotKey, ok := msg.InputBlobKey(ps[i+1])
+			if img == nil || img.URL != nil || !ok || gotKey != k || img.MIMEType != "image/png" {
 				t.Fatalf("part %d = %+v, want image %s", i+1, ps[i+1], k)
 			}
 		}
@@ -169,8 +171,11 @@ func TestAdmitInlineImageKeepsBase64(t *testing.T) {
 		if img := ps[1].Image; img == nil || img.URL != nil || img.Base64Data == nil || *img.Base64Data != "aGk=" || img.MIMEType != "image/png" {
 			t.Fatalf("inline part = %+v", ps[1])
 		}
-		if img := ps[2].Image; img == nil || img.URL == nil || *img.URL != msg.BlobURL(stored) {
+		if img := ps[2].Image; img == nil || img.URL != nil {
 			t.Fatalf("stored part = %+v", ps[2])
+		}
+		if gotKey, ok := msg.InputBlobKey(ps[2]); !ok || gotKey != stored {
+			t.Fatalf("stored part key = %q (%v), want %q", gotKey, ok, stored)
 		}
 	})
 }

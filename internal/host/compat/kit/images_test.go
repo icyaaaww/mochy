@@ -115,12 +115,19 @@ func TestContentMessage(t *testing.T) {
 	if m.Content != "" || len(m.UserInputMultiContent) != 4 {
 		t.Fatalf("message = %+v", m)
 	}
-	want := []string{"text hello ", "image_url image/png " + msg.BlobURL("u/u1/images/uploaded/5-104"),
-		"image_url image/png " + msg.BlobURL("u/u1/images/uploaded/a.png"), "text world"}
+	want := []string{"text hello ", "image_url image/png u/u1/images/uploaded/5-104",
+		"image_url image/png u/u1/images/uploaded/a.png", "text world"}
 	for i, p := range m.UserInputMultiContent {
 		got := string(p.Type) + " " + p.Text
 		if p.Image != nil {
-			got = string(p.Type) + " " + p.Image.MIMEType + " " + *p.Image.URL
+			if p.Image.URL != nil {
+				t.Fatalf("part %d has non-nil URL %q", i, *p.Image.URL)
+			}
+			key, ok := msg.InputBlobKey(p)
+			if !ok {
+				t.Fatalf("part %d missing blob key: %+v", i, p)
+			}
+			got = string(p.Type) + " " + p.Image.MIMEType + " " + key
 		}
 		if got != want[i] {
 			t.Errorf("part %d = %q, want %q", i, got, want[i])
@@ -172,7 +179,7 @@ func TestContentSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"text hello ", "image_url  data data:image/png;base64,aGVsbG8=", "image_url image/png data aGk",
-		"image_url image/png url " + msg.BlobURL("u/u1/images/uploaded/a.png")}
+		"image_url image/png key u/u1/images/uploaded/a.png"}
 	if m.Content != "" || len(m.UserInputMultiContent) != len(want) {
 		t.Fatalf("sent = %+v", m)
 	}
@@ -181,8 +188,12 @@ func TestContentSent(t *testing.T) {
 		switch {
 		case p.Image != nil && p.Image.Base64Data != nil:
 			got = string(p.Type) + " " + p.Image.MIMEType + " data " + *p.Image.Base64Data
-		case p.Image != nil && p.Image.URL != nil:
-			got = string(p.Type) + " " + p.Image.MIMEType + " url " + *p.Image.URL
+		case p.Image != nil:
+			key, ok := msg.InputBlobKey(p)
+			if !ok || p.Image.URL != nil {
+				t.Fatalf("part %d = %+v, want blob key with nil URL", i, p)
+			}
+			got = string(p.Type) + " " + p.Image.MIMEType + " key " + key
 		}
 		if got != want[i] {
 			t.Errorf("part %d = %q, want %q", i, got, want[i])
@@ -222,10 +233,12 @@ func TestOneImageStoreFailureKeepsBase64(t *testing.T) {
 	if err != nil || len(m.UserInputMultiContent) != 2 {
 		t.Fatalf("message = %+v, %v", m, err)
 	}
-	stored := m.UserInputMultiContent[0].Image
-	if stored == nil || stored.URL == nil || *stored.URL != msg.BlobURL("u/u1/images/uploaded/2-104") ||
+	storedPart := m.UserInputMultiContent[0]
+	stored := storedPart.Image
+	storedKey, ok := msg.InputBlobKey(storedPart)
+	if stored == nil || stored.URL != nil || !ok || storedKey != "u/u1/images/uploaded/2-104" ||
 		stored.Base64Data != nil || stored.MIMEType != "image/png" {
-		t.Fatalf("first image = %+v, want the stored key", stored)
+		t.Fatalf("first image = %+v, want the stored key", storedPart)
 	}
 	inline := m.UserInputMultiContent[1].Image
 	if inline == nil || inline.URL != nil || inline.Base64Data == nil || *inline.Base64Data != "aGVsbG8=" ||

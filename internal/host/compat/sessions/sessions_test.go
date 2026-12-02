@@ -360,6 +360,25 @@ func TestHistoryImagesSigned(t *testing.T) {
 	if len(out) != 2 || string(out[1]) != wantOut {
 		t.Fatalf("assistant parts = %s, want image %s", out, wantOut)
 	}
+
+	// Desktop / single-node localfs returns relative /api/blob/... URLs, which
+	// must be preserved verbatim with no mochy.blob_key leaked.
+	w.signPrefix = "/api/blob/"
+	raw = struct {
+		Messages []struct {
+			Content string            `json:"content"`
+			In      []json.RawMessage `json:"user_input_multi_content"`
+			Out     []json.RawMessage `json:"assistant_output_multi_content"`
+		} `json:"messages"`
+	}{}
+	if code := w.do(http.MethodGet, "/v1/sessions/b1", "", &raw); code != http.StatusOK || len(raw.Messages) != 2 {
+		t.Fatalf("GET localfs = %d %+v", code, raw)
+	}
+	wantLocalIn := `{"type":"image_url","image":{"url":"/api/blob/u/u1/images/uploaded/a.png","mime_type":"image/png","extra":{"s3_key":"u/u1/images/uploaded/a.png"}}}`
+	wantLocalOut := `{"type":"image_url","image":{"url":"/api/blob/u/u1/files/gen","mime_type":"image/webp","extra":{"s3_key":"u/u1/files/gen"}}}`
+	if string(raw.Messages[0].In[1]) != wantLocalIn || string(raw.Messages[1].Out[1]) != wantLocalOut {
+		t.Fatalf("localfs parts = in:%s out:%s", raw.Messages[0].In[1], raw.Messages[1].Out[1])
+	}
 }
 
 // Old SignForDisplay without a public presign endpoint (canSign false,

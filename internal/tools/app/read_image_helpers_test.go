@@ -89,13 +89,13 @@ func readImage(t *testing.T, s *session, files *imageFiles, name string) (toolrt
 	if o.IsError {
 		t.Fatalf("Read %s: %s", name, text(o))
 	}
-	if len(o.Result.Parts) != 2 || o.Result.Parts[1].Image == nil || o.Result.Parts[1].Image.URL == nil {
-		t.Fatalf("Read %s gave no image: %+v", name, o.Result.Parts)
+	if len(o.Result.Parts) != 2 || o.Result.Parts[1].Image == nil || o.Result.Parts[1].Image.URL != nil {
+		t.Fatalf("Read %s gave unexpected image part: %+v", name, o.Result.Parts)
 	}
 	img := o.Result.Parts[1].Image
-	key, ok := msg.BlobKey(*img.URL)
+	key, ok := msg.ToolBlobKey(o.Result.Parts[1])
 	if !ok || img.Base64Data != nil {
-		t.Fatalf("image part is not a stored reference: %+v", img.MessagePartCommon)
+		t.Fatalf("image part is not a stored reference: %+v", o.Result.Parts[1])
 	}
 	files.mu.Lock()
 	data, mime := files.stored[key], files.mimes[key]

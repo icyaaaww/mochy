@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
@@ -666,6 +669,132 @@ func TestSalvageCommitRoundAtomicRollbackAndRetry(t *testing.T) {
 		saved, _, err := routes.Route(t.Context(), "o1", h.mem.branch)
 		if err != nil || saved == nil || saved.Calls != 1 {
 			t.Fatalf("model_routes after commit = %+v, %v; want Calls=1", saved, err)
+		}
+	})
+}
+
+type countingAttachments struct {
+	base app.Attachments
+	puts atomic.Int32
+}
+
+func (c *countingAttachments) Put(ctx context.Context, owner kernel.OwnerID, idemKey, mime string, r io.Reader) (string, error) {
+	c.puts.Add(1)
+	return c.base.Put(ctx, owner, idemKey, mime, r)
+}
+
+// closingHeldEvents emits image_content with a structured blob key (and no URL)
+// on both salvage paths: Keep with nil Remnant, and concurrent-stop fallback
+// (where reuseStoredMedia avoids uploading the same image a second time).
+func TestSalvageClosingHeldEventsImages(t *testing.T) {
+	t.Parallel()
+	checkImageEvent := func(t *testing.T, h *harness, wantNode kernel.NodeID) string {
+		t.Helper()
+		evs := customs(h, runevent.ImageContentName)
+		var v struct {
+			MessageID string `json:"messageId"`
+			MIMEType  string `json:"mime_type"`
+			Key       string `json:"key"`
+			URL       string `json:"url"`
+		}
+		if len(evs) != 1 || json.Unmarshal(evs[0], &v) != nil {
+			t.Fatalf("image_content events = %s, want 1", evs)
+		}
+		if v.MessageID != string(wantNode) || v.MIMEType != "image/png" || v.URL != "" || !strings.HasPrefix(v.Key, "blob-") {
+			t.Fatalf("image_content = %+v, want messageId=%s mime=image/png key=blob-* url=''", v, wantNode)
+		}
+		return v.Key
+	}
+
+	t.Run("Keep with nil Remnant emits keyed image_content", func(t *testing.T) {
+		keep := imageChunk("drawn")
+		keep.ToolCalls = []schema.ToolCall{
+			{Index: ptr(0), ID: "c0", Type: "function", Function: schema.FunctionCall{Name: "Read", Arguments: `{}`}},
+		}
+		keep.ResponseMeta = &schema.ResponseMeta{FinishReason: "length"}
+		sal := &modelapp.Salvage{Split: &modelapp.StreamSplit{Keep: keep}}
+		h := newMemHarness(t,
+			turn{raw: []*schema.Message{imageChunk("drawn"), callChunk(0, "c0", "Read", `{}`), finish("length")}, salvage: sal},
+			turn{text: "done", stop: "stop"})
+		h.tool("Read", safeRead, reply("res"))
+		res := h.mustDrive(app.Ended)
+		if res.Outcome.Kind != domain.OutcomeDone {
+			t.Fatalf("outcome = %+v, want done", res.Outcome)
+		}
+		if remnantEventOf(t, h) != nil {
+			t.Fatal("nil Remnant must not emit round_remnant")
+		}
+		n := h.mem.Nodes()[1]
+		wantKey := checkImageEvent(t, h, n.ID)
+		imgIdx := slices.IndexFunc(n.Msg.AssistantGenMultiContent, func(p schema.MessageOutputPart) bool { return p.Image != nil })
+		if imgIdx < 0 {
+			t.Fatalf("committed Keep parts = %+v, want stored image", n.Msg.AssistantGenMultiContent)
+		}
+		gotKey, ok := msg.OutputBlobKey(n.Msg.AssistantGenMultiContent[imgIdx])
+		if !ok || gotKey != wantKey || n.Msg.AssistantGenMultiContent[imgIdx].Image.URL != nil {
+			t.Fatalf("committed Keep image = %+v, want key %q with nil URL", n.Msg.AssistantGenMultiContent[imgIdx], wantKey)
+		}
+	})
+
+	t.Run("concurrent user stop fallback reuses stored key and emits keyed image_content", func(t *testing.T) {
+		repo := newMemRouteRepo()
+		keep := imageChunk("drawn")
+		keep.ToolCalls = []schema.ToolCall{
+			{Index: ptr(0), ID: "c0", Type: "function", Function: schema.FunctionCall{Name: "Read", Arguments: `{}`}},
+		}
+		sal := &modelapp.Salvage{
+			Split: &modelapp.StreamSplit{
+				Keep: keep,
+				Remnant: schema.AssistantMessage("tail", []schema.ToolCall{
+					{Index: ptr(1), ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "Write", Arguments: `{"x`}},
+				}),
+			},
+			NextRoute: &modeldomain.RouteState{Run: "r1", Calls: 1},
+		}
+		var h *harness
+		var puts *countingAttachments
+		h = newMemHarness(t, turn{
+			raw:       []*schema.Message{imageChunk("drawn"), callChunk(0, "c0", "Read", `{}`), callChunk(1, "c1", "Write", `{"x`)},
+			streamErr: modelFailure{kind: runevent.FailureUnavailable},
+			salvage:   sal,
+			pace: func(i int) {
+				if i == 0 {
+					if _, err := h.mem.d.Exec.Cancel(t.Context(), execapp.CancelCmd{Owner: "o1", ID: "rx1", Reason: execdomain.UserStop}); err != nil {
+						t.Errorf("Cancel: %v", err)
+					}
+				}
+			},
+		})
+		h.ports = func(p *app.Ports) {
+			puts = &countingAttachments{base: p.Attachments}
+			p.Attachments = puts
+		}
+		h.models = newTestModelRouter(repo)
+		h.tool("Read", safeRead, reply("res"))
+		h.tool("Write", serialWrite, reply("w"))
+
+		res := h.mustDrive(app.Stopped)
+		if res.Outcome.Kind != domain.OutcomeCancelled {
+			t.Fatalf("outcome = %+v, want Cancelled", res.Outcome)
+		}
+		if remnantEventOf(t, h) != nil {
+			t.Fatal("concurrent stop fallback must not emit round_remnant")
+		}
+		if got := puts.puts.Load(); got != 1 {
+			t.Fatalf("attachment puts = %d, want 1 (reuseStoredMedia should avoid duplicate upload)", got)
+		}
+		n := h.mem.Nodes()[1]
+		if !n.Meta.Incomplete {
+			t.Fatalf("fallback node should be incomplete: %+v", n.Meta)
+		}
+		wantKey := checkImageEvent(t, h, n.ID)
+		imgIdx := slices.IndexFunc(n.Msg.AssistantGenMultiContent, func(p schema.MessageOutputPart) bool { return p.Image != nil })
+		if imgIdx < 0 {
+			t.Fatalf("fallback parts = %+v, want stored image", n.Msg.AssistantGenMultiContent)
+		}
+		gotKey, ok := msg.OutputBlobKey(n.Msg.AssistantGenMultiContent[imgIdx])
+		if !ok || gotKey != wantKey || n.Msg.AssistantGenMultiContent[imgIdx].Image.URL != nil {
+			t.Fatalf("fallback image = %+v, want key %q with nil URL", n.Msg.AssistantGenMultiContent[imgIdx], wantKey)
 		}
 	})
 }

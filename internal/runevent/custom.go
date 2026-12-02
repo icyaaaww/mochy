@@ -9,7 +9,7 @@ const (
 	InboxWithdrawnName     = "inbox_withdrawn"
 	AskUserQuestionName    = "ask_user_question"
 	ToolResultMetadataName = "tool_result_metadata"
-	// ImageContentName carries one image of a model reply (EditImages).
+	// ImageContentName carries one image of a model reply (SignImages).
 	ImageContentName      = "image_content"
 	ReasoningDurationName = "reasoning_duration"
 	MachineMountName      = "machine_mount"

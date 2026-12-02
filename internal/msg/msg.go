@@ -12,7 +12,7 @@ package msg
 import (
 	"encoding/json"
 	"errors"
-	"strings"
+	"maps"
 
 	"github.com/cloudwego/eino/schema"
 
@@ -103,23 +103,85 @@ func StripForeign(m *schema.Message, origin string) *schema.Message {
 	return &c
 }
 
-// BlobScheme prefixes the URL of an image or file stored as a blob key. The
-// model layer replaces such URLs with signed URLs or inline data before a
-// request; history stores only the key. It is the server's own: a client
-// sends a stored object by its key in a wire part and never writes this
-// prefix, and never reads it either, as every read and stream that reaches
-// a client signs such a URL or names the object by its key. It is not the
-// browser's blob: scheme, which names an object held by one page and gone
-// when the page closes.
-const BlobScheme = "mochy-blob:"
+// BlobKeyExtra is the part-level Extra key holding the server's internal
+// object key for a stored image or file. MessagePartCommon.URL always holds
+// a fetchable URL (never an internal key); model/app and client-facing
+// encoders clear this key before emitting or sending parts externally.
+const BlobKeyExtra = "mochy.blob_key"
 
-func BlobURL(key string) string { return BlobScheme + key }
+// InputBlobKey returns the stored blob key recorded on an input part.
+func InputBlobKey(p schema.MessageInputPart) (string, bool) {
+	return blobKeyFrom(p.Extra)
+}
 
-// BlobKey returns the blob key of a BlobURL.
-func BlobKey(url string) (string, bool) {
-	k, ok := strings.CutPrefix(url, BlobScheme)
+// SetInputBlobKey sets the stored blob key on an input part without mutating
+// any previously shared Extra map.
+func SetInputBlobKey(p *schema.MessageInputPart, key string) {
+	p.Extra = setBlobKeyExtra(p.Extra, key)
+}
+
+// ClearInputBlobKey removes the stored blob key from an input part without
+// mutating any previously shared Extra map.
+func ClearInputBlobKey(p *schema.MessageInputPart) {
+	p.Extra = clearBlobKeyExtra(p.Extra)
+}
+
+// OutputBlobKey returns the stored blob key recorded on an output part.
+func OutputBlobKey(p schema.MessageOutputPart) (string, bool) {
+	return blobKeyFrom(p.Extra)
+}
+
+// SetOutputBlobKey sets the stored blob key on an output part without mutating
+// any previously shared Extra map.
+func SetOutputBlobKey(p *schema.MessageOutputPart, key string) {
+	p.Extra = setBlobKeyExtra(p.Extra, key)
+}
+
+// ClearOutputBlobKey removes the stored blob key from an output part without
+// mutating any previously shared Extra map.
+func ClearOutputBlobKey(p *schema.MessageOutputPart) {
+	p.Extra = clearBlobKeyExtra(p.Extra)
+}
+
+// ToolImagePart builds a tool output image part referencing a stored blob key.
+func ToolImagePart(key, mime string) schema.ToolOutputPart {
+	return schema.ToolOutputPart{
+		Type:  schema.ToolPartTypeImage,
+		Image: &schema.ToolOutputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: mime}},
+		Extra: map[string]any{BlobKeyExtra: key},
+	}
+}
+
+// ToolBlobKey returns the stored blob key recorded on a tool output part.
+func ToolBlobKey(p schema.ToolOutputPart) (string, bool) {
+	return blobKeyFrom(p.Extra)
+}
+
+func blobKeyFrom(extra map[string]any) (string, bool) {
+	k, ok := extra[BlobKeyExtra].(string)
 	if !ok || k == "" {
 		return "", false
 	}
 	return k, true
+}
+
+func setBlobKeyExtra(extra map[string]any, key string) map[string]any {
+	out := maps.Clone(extra)
+	if out == nil {
+		out = map[string]any{}
+	}
+	out[BlobKeyExtra] = key
+	return out
+}
+
+func clearBlobKeyExtra(extra map[string]any) map[string]any {
+	if _, ok := extra[BlobKeyExtra]; !ok {
+		return extra
+	}
+	if len(extra) == 1 {
+		return nil
+	}
+	out := maps.Clone(extra)
+	delete(out, BlobKeyExtra)
+	return out
 }

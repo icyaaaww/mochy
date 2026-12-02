@@ -39,16 +39,15 @@ func imagesOf(m *msg.Message) ([]domain.ImageInput, error) {
 			return nil, fmt.Errorf("%w: image part without image", ErrUnsupportedContent)
 		}
 		c := p.Image.MessagePartCommon
+		key, hasKey := msg.InputBlobKey(p)
 		switch {
-		case c.Base64Data != nil && c.URL != nil:
-			return nil, fmt.Errorf("%w: image part cannot specify both data and url", ErrUnsupportedContent)
+		case c.URL != nil:
+			return nil, fmt.Errorf("%w: image URL is not a stored object", ErrUnsupportedContent)
+		case c.Base64Data != nil && hasKey:
+			return nil, fmt.Errorf("%w: image part cannot specify both data and key", ErrUnsupportedContent)
 		case c.Base64Data != nil:
 			out = append(out, domain.ImageInput{Source: domain.ImageBinary, Data: *c.Base64Data, MIME: c.MIMEType})
-		case c.URL != nil:
-			key, ok := msg.BlobKey(*c.URL)
-			if !ok {
-				return nil, fmt.Errorf("%w: image URL is not a stored object", ErrUnsupportedContent)
-			}
+		case hasKey:
 			out = append(out, domain.ImageInput{Source: domain.ImageKey, Key: key, MIME: c.MIMEType})
 		default:
 			return nil, fmt.Errorf("%w: image part without data or key", ErrUnsupportedContent)

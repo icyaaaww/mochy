@@ -54,6 +54,7 @@ func TestImageReplyTextOnce(t *testing.T) {
 				var v struct {
 					MessageID string `json:"messageId"`
 					MIMEType  string `json:"mime_type"`
+					Key       string `json:"key"`
 					URL       string `json:"url"`
 				}
 				if len(evs) != 1 || json.Unmarshal(evs[0], &v) != nil {
@@ -61,15 +62,14 @@ func TestImageReplyTextOnce(t *testing.T) {
 				}
 				nodes := h.mem.Nodes()
 				n := nodes[len(nodes)-1]
-				key, ok := msg.BlobKey(v.URL)
-				if v.MessageID != string(n.ID) || v.MIMEType != "image/png" || !ok || !strings.HasPrefix(key, "blob-") {
+				if v.MessageID != string(n.ID) || v.MIMEType != "image/png" || v.URL != "" || !strings.HasPrefix(v.Key, "blob-") {
 					t.Fatalf("image_content = %+v, node %s", v, n.ID)
 				}
 				w, err := msg.ToWire(wire.NewRegistry(), n)
 				if err != nil {
 					t.Fatalf("node not storable: %v", err)
 				}
-				if len(w.Parts) != 2 || w.Parts[0] != (wire.Text{Text: "a red circle"}) || w.Parts[1] != (wire.Image{Key: key, Mime: "image/png"}) {
+				if len(w.Parts) != 2 || w.Parts[0] != (wire.Text{Text: "a red circle"}) || w.Parts[1] != (wire.Image{Key: v.Key, Mime: "image/png"}) {
 					t.Fatalf("parts = %+v", w.Parts)
 				}
 			})

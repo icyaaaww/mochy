@@ -205,9 +205,8 @@ func TestResultMetadataFollowsItsResult(t *testing.T) {
 		h := newHarness(t, turn{calls: []schema.ToolCall{call("c1", "Fetch", `{}`), call("c2", "Plain", `{}`), call("c3", "Odd", `{}`)}},
 			turn{text: "done"})
 		h.log = slog.New(slog.NewTextHandler(logs, nil))
-		stored := msg.BlobURL("u/o1/images/a")
 		h.tool("Fetch", idem, func(context.Context, toolrt.Invocation) (toolrt.Outcome, error) {
-			o, err := readResult(schema.MessagePartCommon{URL: &stored, MIMEType: "image/png"})(ctx, toolrt.Invocation{})
+			o, err := readResult(msg.ToolImagePart("u/o1/images/a", "image/png"))(ctx, toolrt.Invocation{})
 			o.Display = json.RawMessage(`{"web_fetch":{"host":"e.x"}}`)
 			return o, err
 		})
@@ -234,7 +233,7 @@ func TestResultMetadataFollowsItsResult(t *testing.T) {
 			}
 		}
 		want := `{"type":"CUSTOM","name":"tool_result_metadata","value":{"tool_call_id":"c1","web_fetch":{"host":"e.x"},` +
-			`"images":[{"mime_type":"image/png","url":"mochy-blob:u/o1/images/a"}]}}`
+			`"images":[{"mime_type":"image/png","key":"u/o1/images/a"}]}}`
 		if after["c1"] != want {
 			t.Fatalf("after c1's result: %s\nwant %s", after["c1"], want)
 		}

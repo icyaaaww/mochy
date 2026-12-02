@@ -47,9 +47,11 @@ type world struct {
 	models   []modelapp.ModelEntry
 	lookups  int
 	listings int
-	// signed counts Sign calls; a key in unsignable fails.
+	// signed counts Sign calls; a key in unsignable fails. signPrefix defaults
+	// to "https://signed/" when empty.
 	signed     int
 	unsignable map[string]bool
+	signPrefix string
 	// display holds the bytes HistoryBytes returns; nil leaves the inline
 	// port unset, as for a deployment whose signed URLs are public.
 	display map[string][]byte
@@ -110,6 +112,9 @@ func (f fakeSigner) Sign(_ context.Context, o kernel.OwnerID, key string) (files
 	f.w.signed++
 	if f.w.unsignable[key] {
 		return filesapp.Signed{}, errors.New("cannot sign")
+	}
+	if f.w.signPrefix != "" {
+		return filesapp.Signed{URL: f.w.signPrefix + key}, nil
 	}
 	return filesapp.Signed{URL: "https://signed/" + string(o) + "/" + key}, nil
 }

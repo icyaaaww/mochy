@@ -91,11 +91,17 @@ func (h *handler) buildImportContent(ctx context.Context, owner kernel.OwnerID, 
 	return out, nil
 }
 
-// storeImportInputs rejects URL-referenced media (history stores blob keys
-// owned by the caller only) and persists inline base64 images via files.Keys.
+// storeImportInputs rejects client-supplied internal blob keys and media
+// named only by URL (history stores blob keys owned by the caller only) and
+// persists inline base64 images via files.Keys; an image's inline bytes win
+// over a URL it also names.
 func (h *handler) storeImportInputs(ctx context.Context, owner kernel.OwnerID, in []msg.MessageInputPart) ([]msg.MessageInputPart, error) {
 	out := slices.Clone(in)
 	for i, p := range out {
+		if _, has := p.Extra[msg.BlobKeyExtra]; has {
+			return nil, importInvalid("an imported part cannot reference a stored blob key")
+		}
+		out[i].Extra = nil
 		if p.File != nil && p.File.URL != nil {
 			return nil, importInvalid("a file named by URL is not kept in history")
 		}
@@ -109,12 +115,13 @@ func (h *handler) storeImportInputs(ctx context.Context, owner kernel.OwnerID, i
 			continue
 		}
 		img := *p.Image
-		u, mime, err := h.storeImportImage(ctx, owner, *img.Base64Data, img.MIMEType)
+		key, mime, err := h.storeImportImage(ctx, owner, *img.Base64Data, img.MIMEType)
 		if err != nil {
 			return nil, err
 		}
-		img.Base64Data, img.URL, img.MIMEType = nil, &u, mime
+		img.Base64Data, img.URL, img.MIMEType = nil, nil, mime
 		out[i].Image = &img
+		msg.SetInputBlobKey(&out[i], key)
 	}
 	return out, nil
 }
@@ -122,6 +129,10 @@ func (h *handler) storeImportInputs(ctx context.Context, owner kernel.OwnerID, i
 func (h *handler) storeImportOutputs(ctx context.Context, owner kernel.OwnerID, in []msg.MessageOutputPart) ([]msg.MessageOutputPart, error) {
 	out := slices.Clone(in)
 	for i, p := range out {
+		if _, has := p.Extra[msg.BlobKeyExtra]; has {
+			return nil, importInvalid("an imported part cannot reference a stored blob key")
+		}
+		out[i].Extra = nil
 		if p.Image == nil {
 			continue
 		}
@@ -132,12 +143,13 @@ func (h *handler) storeImportOutputs(ctx context.Context, owner kernel.OwnerID, 
 			continue
 		}
 		img := *p.Image
-		u, mime, err := h.storeImportImage(ctx, owner, *img.Base64Data, img.MIMEType)
+		key, mime, err := h.storeImportImage(ctx, owner, *img.Base64Data, img.MIMEType)
 		if err != nil {
 			return nil, err
 		}
-		img.Base64Data, img.URL, img.MIMEType = nil, &u, mime
+		img.Base64Data, img.URL, img.MIMEType = nil, nil, mime
 		out[i].Image = &img
+		msg.SetOutputBlobKey(&out[i], key)
 	}
 	return out, nil
 }
@@ -145,7 +157,7 @@ func (h *handler) storeImportOutputs(ctx context.Context, owner kernel.OwnerID, 
 // storeImportImage decodes inline base64 bytes with kernel.DecodeBase64,
 // persists them under owner via files.Keys.PutImage (defaulting an undeclared
 // MIME type to application/octet-stream in storage while preserving the
-// declared value in history), and returns the blob URL.
+// declared value in history), and returns the bare blob key.
 func (h *handler) storeImportImage(ctx context.Context, owner kernel.OwnerID, b64, mime string) (string, string, error) {
 	data, err := kernel.DecodeBase64(b64)
 	if err != nil {
@@ -162,5 +174,5 @@ func (h *handler) storeImportImage(ctx context.Context, owner kernel.OwnerID, b6
 	if err != nil {
 		return "", "", fmt.Errorf("conversation/httpapi: store imported image: %w", err)
 	}
-	return msg.BlobURL(key), mime, nil
+	return key, mime, nil
 }

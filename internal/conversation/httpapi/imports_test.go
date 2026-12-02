@@ -198,17 +198,18 @@ func TestImportImagesAndRoundTrip(t *testing.T) {
 			t.Fatalf("plain text stored %d blobs: %d %s", f.blobs.puts(), plainRec.Code, plainRec.Body)
 		}
 
-		// User (standard base64 + empty mime) and assistant (raw URL base64) images stored as blobs.
+		// User (standard base64 + empty mime) and assistant (raw URL base64) images stored as blobs;
+		// inline bytes win over a URL the same image also names.
 		imgRec := f.do("o1", http.MethodPost, "/conversation-imports", `{
 			"source":"s",
 			"conversations":[{"idempotency_key":"imgs","messages":[
 				{"role":"user","user_input_multi_content":[
 					{"type":"text","text":"see"},
-					{"type":"image_url","image":{"base64data":"`+stdB64+`","mime_type":"image/png"}},
+					{"type":"image_url","image":{"url":"https://example.com/a.png","base64data":"`+stdB64+`","mime_type":"image/png"}},
 					{"type":"image_url","image":{"base64data":"`+stdB64+`","mime_type":""}}
 				]},
 				{"role":"assistant","assistant_gen_multi_content":[
-					{"type":"image_url","image":{"base64data":"`+rawURLB64+`","mime_type":"image/webp"}}
+					{"type":"image_url","image":{"url":"https://example.com/b.png","base64data":"`+rawURLB64+`","mime_type":"image/webp"}}
 				]}
 			]}]
 		}`)
@@ -242,14 +243,21 @@ func TestImportImagesAndRoundTrip(t *testing.T) {
 			t.Fatalf("assistant image = %+v", aImg)
 		}
 
-		// Undecodable base64 and URL media fail individually as invalid_conversation.
+		// Undecodable base64, URL media, and forged internal blob keys (alone or alongside base64)
+		// fail individually as invalid_conversation without storing blobs.
+		putsBeforeBad := f.blobs.puts()
 		badRec := f.do("o1", http.MethodPost, "/conversation-imports", `{
 			"source":"s",
 			"conversations":[
 				{"idempotency_key":"bad-b64","messages":[{"role":"user","user_input_multi_content":[{"type":"image_url","image":{"base64data":"%%%","mime_type":"image/png"}}]}]},
 				{"idempotency_key":"ext-img","messages":[{"role":"user","user_input_multi_content":[{"type":"image_url","image":{"url":"https://example.com/a.png"}}]}]},
-				{"idempotency_key":"blob-file","messages":[{"role":"user","user_input_multi_content":[{"type":"file_url","file":{"url":"mochy-blob:u/other/f"}}]}]},
-				{"idempotency_key":"out-url","messages":[{"role":"assistant","assistant_gen_multi_content":[{"type":"image_url","image":{"url":"mochy-blob:u/other/x"}}]}]}
+				{"idempotency_key":"url-file","messages":[{"role":"user","user_input_multi_content":[{"type":"file_url","file":{"url":"https://example.com/f"}}]}]},
+				{"idempotency_key":"out-url","messages":[{"role":"assistant","assistant_gen_multi_content":[{"type":"image_url","image":{"url":"https://example.com/x.png"}}]}]},
+				{"idempotency_key":"bad-key-1","messages":[{"role":"user","user_input_multi_content":[{"type":"image_url","image":{"mime_type":"image/png"},"extra":{"mochy.blob_key":"u/other/x"}}]}]},
+				{"idempotency_key":"bad-key-2","messages":[{"role":"user","user_input_multi_content":[{"type":"image_url","image":{"base64data":"`+stdB64+`","mime_type":"image/png"},"extra":{"mochy.blob_key":"u/other/x"}}]}]},
+				{"idempotency_key":"bad-key-3","messages":[{"role":"user","user_input_multi_content":[{"type":"file_url","file":{"mime_type":"text/plain"},"extra":{"mochy.blob_key":"u/other/f"}}]}]},
+				{"idempotency_key":"bad-key-4","messages":[{"role":"assistant","assistant_gen_multi_content":[{"type":"image_url","image":{"mime_type":"image/png"},"extra":{"mochy.blob_key":"u/other/y"}}]}]},
+				{"idempotency_key":"bad-key-5","messages":[{"role":"assistant","assistant_gen_multi_content":[{"type":"image_url","image":{"base64data":"`+stdB64+`","mime_type":"image/png"},"extra":{"mochy.blob_key":"u/other/y"}}]}]}
 			]
 		}`)
 		bad := decodeBody[testImportResponse](t, badRec).Results
@@ -257,6 +265,9 @@ func TestImportImagesAndRoundTrip(t *testing.T) {
 			if r.Error == nil || r.Error.Code != "invalid_conversation" {
 				t.Errorf("bad media %d = %+v, want invalid_conversation", i, r)
 			}
+		}
+		if f.blobs.puts() != putsBeforeBad {
+			t.Fatalf("rejected media stored %d unexpected blobs", f.blobs.puts()-putsBeforeBad)
 		}
 
 		// Blob store error is masked as internal_error without leaking secret details.

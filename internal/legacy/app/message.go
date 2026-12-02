@@ -260,22 +260,32 @@ func (c *converter) media(ctx context.Context, m *msg.Message) error {
 		if p.Image == nil {
 			continue
 		}
-		if ok, err := c.image(ctx, &p.Image.MessagePartCommon); err != nil {
+		key, mime, ok, err := c.image(ctx, &p.Image.MessagePartCommon)
+		if err != nil {
 			return err
-		} else if !ok {
-			*p = msg.MessageInputPart{Type: "text", Text: missingImage}
 		}
+		if !ok {
+			*p = msg.MessageInputPart{Type: "text", Text: missingImage}
+			continue
+		}
+		p.Image.MessagePartCommon = msg.MessagePartCommon{MIMEType: mime}
+		msg.SetInputBlobKey(p, key)
 	}
 	for i := range m.AssistantGenMultiContent {
 		p := &m.AssistantGenMultiContent[i]
 		if p.Image == nil {
 			continue
 		}
-		if ok, err := c.image(ctx, &p.Image.MessagePartCommon); err != nil {
+		key, mime, ok, err := c.image(ctx, &p.Image.MessagePartCommon)
+		if err != nil {
 			return err
-		} else if !ok {
-			*p = msg.MessageOutputPart{Type: "text", Text: missingImage}
 		}
+		if !ok {
+			*p = msg.MessageOutputPart{Type: "text", Text: missingImage}
+			continue
+		}
+		p.Image.MessagePartCommon = msg.MessagePartCommon{MIMEType: mime}
+		msg.SetOutputBlobKey(p, key)
 	}
 	return nil
 }
@@ -329,9 +339,9 @@ func hasText(ps []msg.MessageInputPart) bool {
 	return false
 }
 
-// image stores the part's bytes and points it at the blob; false when it
-// has none to store.
-func (c *converter) image(ctx context.Context, p *msg.MessagePartCommon) (bool, error) {
+// image stores the part's bytes and returns the stored blob key and MIME type;
+// ok is false when it has no bytes to store.
+func (c *converter) image(ctx context.Context, p *msg.MessagePartCommon) (string, string, bool, error) {
 	var data []byte
 	mime := p.MIMEType
 	//lint:ignore SA1019 the old messages name a stored image in extra
@@ -341,29 +351,29 @@ func (c *converter) image(ctx context.Context, p *msg.MessagePartCommon) (bool, 
 		b, err := rundomain.DecodeBase64(*p.Base64Data)
 		if err != nil {
 			c.report.MissingImages++
-			return false, nil
+			return "", "", false, nil
 		}
 		data = b
 	case key != "":
 		b, err := c.blobs.Get(ctx, key)
 		if errors.Is(err, fs.ErrNotExist) {
 			c.report.MissingImages++
-			return false, nil
+			return "", "", false, nil
 		}
 		if err != nil {
-			return false, err
+			return "", "", false, err
 		}
 		data = b
 	case p.URL != nil && strings.HasPrefix(*p.URL, "data:"):
 		b, m, err := rundomain.DecodeImage(*p.URL, mime)
 		if err != nil {
 			c.report.MissingImages++
-			return false, nil
+			return "", "", false, nil
 		}
 		data, mime = b, m
 	default:
 		c.report.MissingImages++
-		return false, nil
+		return "", "", false, nil
 	}
 	stored := mime
 	if stored == "" {
@@ -371,10 +381,8 @@ func (c *converter) image(ctx context.Context, p *msg.MessagePartCommon) (bool, 
 	}
 	k, err := c.images.PutImage(ctx, c.owner, stored, bytes.NewReader(data))
 	if err != nil {
-		return false, fmt.Errorf("legacy: store image: %w", err)
+		return "", "", false, fmt.Errorf("legacy: store image: %w", err)
 	}
-	url := msg.BlobURL(k)
-	*p = msg.MessagePartCommon{URL: &url, MIMEType: mime}
 	c.report.Images++
-	return true, nil
+	return k, mime, true, nil
 }

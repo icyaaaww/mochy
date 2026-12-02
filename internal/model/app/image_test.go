@@ -7,6 +7,7 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
 )
@@ -16,9 +17,10 @@ func textPart(s string) schema.MessageInputPart {
 }
 
 func blobImage(key string) schema.MessageInputPart {
-	u := msg.BlobURL(key)
-	return schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
-		MessagePartCommon: schema.MessagePartCommon{URL: &u, MIMEType: "image/png"}}}
+	p := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+		MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"}}}
+	msg.SetInputBlobKey(&p, key)
+	return p
 }
 
 func b64(key string) string { return base64.StdEncoding.EncodeToString([]byte("img:" + key)) }
@@ -85,7 +87,7 @@ func TestInlineImagesReadOncePerCall(t *testing.T) {
 			}
 		}
 	}
-	if u := history[0].UserInputMultiContent[1].Image.URL; u == nil || *u != msg.BlobURL("a.png") {
+	if k, ok := msg.InputBlobKey(history[0].UserInputMultiContent[1]); !ok || k != "a.png" || history[0].UserInputMultiContent[1].Image.URL != nil {
 		t.Fatal("history rewritten")
 	}
 }
@@ -145,5 +147,70 @@ func TestSignFailureInlines(t *testing.T) {
 	}
 	if buf.Len() != 0 {
 		t.Fatalf("an inlined image was reported unresolved: %q", buf.String())
+	}
+}
+
+// AssistantGenMultiContent images are also detected by hasBlob and resolved
+// by rewrite; in all cases (signed, inlined, or unresolved) the internal
+// blob key is stripped from the copy without mutating the input.
+func TestRewriteAssistantOutputClearsBlobKey(t *testing.T) {
+	makeMsg := func(key string) *schema.Message {
+		part := schema.MessageOutputPart{
+			Type:  schema.ChatMessagePartTypeImageURL,
+			Image: &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"}},
+			Extra: map[string]any{"keep": "ok"},
+		}
+		msg.SetOutputBlobKey(&part, key)
+		return &schema.Message{
+			Role:                     schema.Assistant,
+			AssistantGenMultiContent: []schema.MessageOutputPart{{Type: schema.ChatMessagePartTypeText, Text: "drawn"}, part},
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		owner   kernel.OwnerID
+		inline  bool
+		canLink bool
+		wantURL bool
+		wantB64 bool
+	}{
+		{"signed url", owner, false, true, true, false},
+		{"inline base64", owner, true, false, false, true},
+		{"unresolved foreign owner", "mallory", false, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := makeMsg("gen1")
+			if !hasBlob(in) {
+				t.Fatal("hasBlob = false for AssistantGenMultiContent blob key")
+			}
+			cl := &call{r: &Router{images: &fakeImages{}, publicURL: tc.canLink}, spec: CallSpec{Owner: tc.owner}}
+			u := &userMedia{c: cl, inline: tc.inline, canLink: tc.canLink}
+			out, err := rewrite(in, u.resolve(context.Background()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Input must stay untouched.
+			if k, ok := msg.OutputBlobKey(in.AssistantGenMultiContent[1]); !ok || k != "gen1" || in.AssistantGenMultiContent[1].Image.URL != nil {
+				t.Fatalf("input mutated: %+v", in.AssistantGenMultiContent[1])
+			}
+			// Output must strip mochy.blob_key while preserving unrelated Extra.
+			gotPart := out.AssistantGenMultiContent[1]
+			if _, leaked := msg.OutputBlobKey(gotPart); leaked {
+				t.Fatalf("output leaked internal blob key: %+v", gotPart.Extra)
+			}
+			if gotPart.Extra["keep"] != "ok" {
+				t.Fatalf("unrelated Extra lost: %+v", gotPart.Extra)
+			}
+			if tc.wantURL && (gotPart.Image.URL == nil || gotPart.Image.Base64Data != nil) {
+				t.Fatalf("want signed URL, got %+v", gotPart.Image.MessagePartCommon)
+			}
+			if tc.wantB64 && (gotPart.Image.Base64Data == nil || *gotPart.Image.Base64Data != b64("gen1") || gotPart.Image.URL != nil) {
+				t.Fatalf("want inline base64, got %+v", gotPart.Image.MessagePartCommon)
+			}
+			if !tc.wantURL && !tc.wantB64 && (gotPart.Image.URL != nil || gotPart.Image.Base64Data != nil) {
+				t.Fatalf("want unresolved image, got %+v", gotPart.Image.MessagePartCommon)
+			}
+		})
 	}
 }

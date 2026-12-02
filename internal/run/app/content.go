@@ -27,10 +27,10 @@ func content(m *msg.Message) (inboxdomain.Content, error) {
 				return inboxdomain.Content{}, fmt.Errorf("run: %w: %w: %s", ErrUnsupportedContent, domain.ErrImageMIME, p.Image.MIMEType)
 			}
 			files = append(files, inboxdomain.InlineImage(bare, *p.Image.Base64Data))
-		case p.Type == "image_url" && p.Image != nil && p.Image.Base64Data == nil && p.Image.URL != nil:
-			key, ok := msg.BlobKey(*p.Image.URL)
+		case p.Type == "image_url" && p.Image != nil && p.Image.Base64Data == nil && p.Image.URL == nil:
+			key, ok := msg.InputBlobKey(p)
 			if !ok {
-				return inboxdomain.Content{}, fmt.Errorf("run: %w: image URL", ErrUnsupportedContent)
+				return inboxdomain.Content{}, fmt.Errorf("run: %w: image without data or key", ErrUnsupportedContent)
 			}
 			f, err := imageFile(p.Image.MIMEType, key)
 			if err != nil {

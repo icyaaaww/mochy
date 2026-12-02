@@ -17,7 +17,6 @@ import (
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/run/sse"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
@@ -46,14 +45,14 @@ func (f *fixture) commit(t *testing.T, se startedExec, evs ...runevent.Event) {
 }
 
 // image stores a PNG of owner whose bytes end in body and returns its
-// stored reference: different bodies are different images.
+// stored blob key: different bodies are different images.
 func (f *fixture) image(t *testing.T, owner kernel.OwnerID, body string) string {
 	t.Helper()
 	key, err := f.files.PutImage(context.Background(), owner, "image/png", bytes.NewReader([]byte("\x89PNG\r\n\x1a\n"+body)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return msg.BlobURL(key)
+	return key
 }
 
 // call opens and closes tool call id of message m1, as the model streams it.
@@ -74,8 +73,8 @@ func metadata(t *testing.T, call string, d map[string]any, images ...string) run
 	}
 	if len(images) > 0 {
 		var list []map[string]string
-		for _, u := range images {
-			list = append(list, map[string]string{"mime_type": "image/png", "url": u})
+		for _, k := range images {
+			list = append(list, map[string]string{"mime_type": "image/png", "key": k})
 		}
 		v["images"] = list
 	}
@@ -277,11 +276,7 @@ func TestProfile3MergedResultShapes(t *testing.T) {
 				return
 			}
 			var want []string
-			for _, ref := range images {
-				key, ok := msg.BlobKey(ref)
-				if !ok {
-					t.Fatalf("stored reference %q", ref)
-				}
+			for _, key := range images {
 				s, err := f.files.Sign(context.Background(), "o1", key)
 				if err != nil {
 					t.Fatal(err)

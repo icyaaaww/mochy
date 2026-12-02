@@ -153,3 +153,74 @@ func TestTakeoverPreservesDurableOutputOnce(t *testing.T) {
 		}
 	})
 }
+
+// Takeover recovers keyed image_content events into wire.Image and skips any
+// legacy keyless image_content frame instead of rolling back
+// OpenStream and losing the round's text or tool calls.
+func TestTakeoverRecoversKeyedImageAndSkipsLegacyKeylessImage(t *testing.T) {
+	matrix.Fresh(t, migrations, func(t *testing.T, fresh func(*testing.T) store.DB) {
+		s := newSubject(t, fresh(t))
+		f := copen(t, s)
+		w := f.w()
+		legacyEv, err := runevent.NewCustom(runevent.ImageContentName, map[string]any{
+			"messageId": "partial", "mime_type": "image/png", "url": "legacy-scheme:u/o1/old",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyedEv, err := runevent.NewCustom(runevent.ImageContentName, app.ImageContent{
+			MessageID: "partial", MIMEType: "image/png", Key: "u/o1/new",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range []runevent.Event{
+			runevent.NewReasoningStart("partial"), runevent.NewReasoningMessageContent("partial:reasoning", "thought"),
+			runevent.NewTextMessageStart("partial"), runevent.NewTextMessageContent("partial", "half"),
+			runevent.NewToolCallStart("c", "read", "partial"), runevent.NewToolCallArgs("c", `{"path":`),
+			legacyEv,
+			keyedEv,
+		} {
+			w.StreamUpTo = s.Emit(w.Ref, ev)
+		}
+		if err := s.FlushStream(t.Context(), w); err != nil {
+			t.Fatal(err)
+		}
+
+		before := f.head()
+		f = copen(t, s)
+		h, err := s.ReadMessages(t.Context(), s.Branch())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := h.View.Entries[len(h.View.Entries)-1].Entry.(wire.Node)
+		wantParts := wire.Parts{
+			wire.Reasoning{Text: "thought"},
+			wire.Text{Text: "half"},
+			wire.ToolCall{CallID: "c", Name: "read", Args: `{"path":`},
+			wire.Image{Key: "u/o1/new", Mime: "image/png"},
+		}
+		if h.View.Head != before+1 || n.ID != "partial" || !slices.Equal(n.Parts, wantParts) {
+			t.Fatalf("recovered node = %+v, want parts %+v", n, wantParts)
+		}
+
+		// A round whose only stream event is a legacy keyless image_content
+		// succeeds without error and commits no empty node.
+		w2 := f.w()
+		onlyLegacy, err := runevent.NewCustom(runevent.ImageContentName, map[string]any{
+			"messageId": "legacy-only", "mime_type": "image/png", "url": "legacy-scheme:u/o1/only",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w2.StreamUpTo = s.Emit(w2.Ref, onlyLegacy)
+		if err := s.FlushStream(t.Context(), w2); err != nil {
+			t.Fatal(err)
+		}
+		headBefore := f.head()
+		f = copen(t, s)
+		if f.head() != headBefore {
+			t.Fatalf("head advanced from %d to %d for empty legacy-only image round", headBefore, f.head())
+		}
+	})
+}

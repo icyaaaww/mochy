@@ -58,8 +58,8 @@ func TestAskWithImageResultResumes(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{calls: []schema.ToolCall{call("image", "read", "{}"), call("q", "ask", "{}")}}, turn{text: "answer"})
-		url := msg.BlobURL("u/o1/images/read")
-		h.tool("read", idem, readResult(schema.MessagePartCommon{URL: &url, MIMEType: "image/png"}))
+		const wantKey = "u/o1/images/read"
+		h.tool("read", idem, readResult(msg.ToolImagePart(wantKey, "image/png")))
 		h.tool("ask", asker, deferring(tool.DeferQuestion))
 		h.mustDrive(app.Parked)
 		key := domain.CallKey{Node: h.mem.Nodes()[1].ID, Ordinal: 1}
@@ -71,7 +71,8 @@ func TestAskWithImageResultResumes(t *testing.T) {
 				continue
 			}
 			for _, part := range m.UserInputMultiContent {
-				if part.Image != nil && part.Image.URL != nil && *part.Image.URL == url && part.Image.MIMEType == "image/png" {
+				gotKey, ok := msg.InputBlobKey(part)
+				if part.Image != nil && part.Image.URL == nil && ok && gotKey == wantKey && part.Image.MIMEType == "image/png" {
 					images++
 				}
 			}

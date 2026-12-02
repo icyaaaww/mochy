@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/runevent"
 )
 
@@ -17,9 +16,9 @@ import (
 // the events pass unchanged.
 func TestImagesSigned(t *testing.T) {
 	img := func(key string) map[string]string {
-		return map[string]string{"messageId": "n1", "mime_type": "image/png", "url": msg.BlobURL(key)}
+		return map[string]string{"messageId": "n1", "mime_type": "image/png", "key": key}
 	}
-	meta := map[string]any{"tool_call_id": "tc1", "images": []map[string]string{{"mime_type": "image/png", "url": msg.BlobURL("k/read")}}}
+	meta := map[string]any{"tool_call_id": "tc1", "images": []map[string]string{{"mime_type": "image/png", "key": "k/read"}}}
 	l := newLog(t).genStart(1, 0).openRound(1, "").
 		custom(runevent.ImageContentName, img("k/a")).
 		custom(runevent.ImageContentName, img("k/bad")).
@@ -44,12 +43,13 @@ func TestImagesSigned(t *testing.T) {
 	}
 	m, _ := fs[2].ev["value"].(map[string]any)
 	images, _ := m["images"].([]any)
-	if len(images) != 1 || images[0].(map[string]any)["url"] != "/api/blob/k/read?sig=x" || m["tool_call_id"] != "tc1" {
+	img0, _ := images[0].(map[string]any)
+	if len(images) != 1 || img0["url"] != "/api/blob/k/read?sig=x" || img0["key"] != nil || m["tool_call_id"] != "tc1" {
 		t.Fatalf("tool_result_metadata = %v", m)
 	}
 
 	fs, _ = serve(t, Fresh(), &follower{l: l})
-	if v, _ := fs[1].ev["value"].(map[string]any); v["url"] != msg.BlobURL("k/a") {
+	if v, _ := fs[1].ev["value"].(map[string]any); v["key"] != "k/a" {
 		t.Fatalf("unsigned image_content = %v", v)
 	}
 }

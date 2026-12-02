@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/cloudwego/eino/schema"
-
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/tool"
@@ -39,10 +37,10 @@ func readWorldImage(ctx context.Context, images ImageStore, sc toolrt.Scope, f w
 	if err != nil {
 		return fileOutput{}, nil, fmt.Errorf("store image: %w", err)
 	}
-	url := msg.BlobURL(key)
+	part := msg.ToolImagePart(key, img.mime)
 	out := fileOutput{
 		text:  imageSummary(f.t.DisplayPath, img, orig, int64(len(b))),
-		image: &schema.ToolOutputImage{MessagePartCommon: schema.MessagePartCommon{URL: &url, MIMEType: img.mime}},
+		image: &part,
 	}
 	return out, f.state(v), nil
 }

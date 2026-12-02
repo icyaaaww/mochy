@@ -116,12 +116,8 @@ type userMedia struct {
 // failed signing inlines instead (model row 65). An image neither way
 // resolves is logged and sent with neither link nor data: the model is
 // called anyway, as the old system did.
-func (u *userMedia) resolve(ctx context.Context) func(*schema.MessagePartCommon) error {
-	return func(p *schema.MessagePartCommon) error {
-		key, ok := blobKey(p)
-		if !ok {
-			return nil
-		}
+func (u *userMedia) resolve(ctx context.Context) func(string, *schema.MessagePartCommon) error {
+	return func(key string, p *schema.MessagePartCommon) error {
 		err := u.place(ctx, p, key)
 		if err != nil {
 			slog.WarnContext(ctx, "model: image left unresolved", "key", key, "err", err)
@@ -184,7 +180,7 @@ func (c *call) toolShape(ctx context.Context, m *schema.Message) *schema.Message
 		case p.Image == nil:
 			continue
 		default:
-			key, ok := blobKey(&p.Image.MessagePartCommon)
+			key, ok := msg.InputBlobKey(p)
 			if !ok {
 				images = append(images, p)
 				continue
@@ -206,48 +202,66 @@ func (c *call) toolShape(ctx context.Context, m *schema.Message) *schema.Message
 	return &s
 }
 
-func blobKey(p *schema.MessagePartCommon) (string, bool) {
-	if p == nil || p.URL == nil {
-		return "", false
-	}
-	return msg.BlobKey(*p.URL)
-}
-
 func hasBlob(m *schema.Message) bool {
 	for _, p := range m.UserInputMultiContent {
-		if p.Image != nil {
-			if _, ok := blobKey(&p.Image.MessagePartCommon); ok {
-				return true
-			}
+		if _, ok := msg.InputBlobKey(p); ok {
+			return true
 		}
-		if p.File != nil {
-			if _, ok := blobKey(&p.File.MessagePartCommon); ok {
-				return true
-			}
+	}
+	for _, p := range m.AssistantGenMultiContent {
+		if _, ok := msg.OutputBlobKey(p); ok {
+			return true
 		}
 	}
 	return false
 }
 
-// rewrite copies m deep enough that resolve may change its media parts.
-func rewrite(m *schema.Message, resolve func(*schema.MessagePartCommon) error) (*schema.Message, error) {
+// rewrite copies m deep enough that resolve may change its media parts,
+// clearing internal blob keys on both input and output parts before resolving
+// so they can never leak to an upstream model.
+func rewrite(m *schema.Message, resolve func(string, *schema.MessagePartCommon) error) (*schema.Message, error) {
 	c := *m
-	c.UserInputMultiContent = slices.Clone(m.UserInputMultiContent)
-	for i := range c.UserInputMultiContent {
-		p := &c.UserInputMultiContent[i]
-		if p.Image != nil {
-			img := *p.Image
-			if err := resolve(&img.MessagePartCommon); err != nil {
-				return nil, err
+	if len(m.UserInputMultiContent) > 0 {
+		c.UserInputMultiContent = slices.Clone(m.UserInputMultiContent)
+		for i := range c.UserInputMultiContent {
+			p := &c.UserInputMultiContent[i]
+			key, ok := msg.InputBlobKey(*p)
+			if !ok {
+				continue
 			}
-			p.Image = &img
+			msg.ClearInputBlobKey(p)
+			if p.Image != nil {
+				img := *p.Image
+				if err := resolve(key, &img.MessagePartCommon); err != nil {
+					return nil, err
+				}
+				p.Image = &img
+			}
+			if p.File != nil {
+				file := *p.File
+				if err := resolve(key, &file.MessagePartCommon); err != nil {
+					return nil, err
+				}
+				p.File = &file
+			}
 		}
-		if p.File != nil {
-			file := *p.File
-			if err := resolve(&file.MessagePartCommon); err != nil {
-				return nil, err
+	}
+	if len(m.AssistantGenMultiContent) > 0 {
+		c.AssistantGenMultiContent = slices.Clone(m.AssistantGenMultiContent)
+		for i := range c.AssistantGenMultiContent {
+			p := &c.AssistantGenMultiContent[i]
+			key, ok := msg.OutputBlobKey(*p)
+			if !ok {
+				continue
 			}
-			p.File = &file
+			msg.ClearOutputBlobKey(p)
+			if p.Image != nil {
+				img := *p.Image
+				if err := resolve(key, &img.MessagePartCommon); err != nil {
+					return nil, err
+				}
+				p.Image = &img
+			}
 		}
 	}
 	return &c, nil

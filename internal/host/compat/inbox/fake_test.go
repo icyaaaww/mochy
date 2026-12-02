@@ -70,8 +70,8 @@ func (f *fake) Send(_ context.Context, _ kernel.Principal, in runapp.SendInput) 
 		switch {
 		case p.Type == "text" && p.Text != "":
 			texts = append(texts, p.Text)
-		case p.Type == "image_url" && p.Image != nil && p.Image.URL != nil:
-			if k, ok := msg.BlobKey(*p.Image.URL); ok {
+		case p.Type == "image_url" && p.Image != nil:
+			if k, ok := msg.InputBlobKey(p); ok {
 				c.Files = append(c.Files, p.Image.MIMEType+";"+k)
 			}
 		}

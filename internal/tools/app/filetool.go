@@ -24,7 +24,7 @@ type fileTool struct {
 // fileOutput is a file tool's text and, for Read of an image, the image.
 type fileOutput struct {
 	text  string
-	image *schema.ToolOutputImage
+	image *schema.ToolOutputPart
 }
 
 // textOnly adapts a file tool whose result is text.
@@ -68,7 +68,7 @@ func (f fileTool) execute(ctx context.Context, sc toolrt.Scope, args string) (to
 	}
 	o := textOutcome(out.text)
 	if out.image != nil {
-		o.Result.Parts = append(o.Result.Parts, schema.ToolOutputPart{Type: schema.ToolPartTypeImage, Image: out.image})
+		o.Result.Parts = append(o.Result.Parts, *out.image)
 	}
 	o.File = state
 	return o, nil

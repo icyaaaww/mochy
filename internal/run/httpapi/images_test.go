@@ -84,12 +84,10 @@ func TestImageRetryIsSameRequestWhetherOrNotStored(t *testing.T) {
 	})
 }
 
-// Inline-image requests replay across release boundaries in both directions
-// for admitted runs and queued receipts: rows written by the previous release
-// carry only the hash of the request with its image stored (a blob URL), and
-// rows written by this release keep that same hash in request_hash while
-// recording the pre-store hash in sent_request_hash for flaky image-store
-// retries.
+// Inline-image requests replay for admitted runs and queued receipts
+// whether a row carries only request_hash (the request with its image
+// stored by key, as a release without sent hashes wrote it) or also the
+// pre-store hash in sent_request_hash for flaky image-store retries.
 func TestImageRetryAcrossReleaseBoundaries(t *testing.T) {
 	pngA := []byte("\x89PNG\r\n\x1a\na")
 	pngB := []byte("\x89PNG\r\n\x1a\nb")
@@ -103,12 +101,12 @@ func TestImageRetryAcrossReleaseBoundaries(t *testing.T) {
 	// user_input_multi_content beside an empty content: the message the
 	// parts above make.
 	look := schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: "look"}
-	storedMsg := func(u string) *msg.Message {
-		return &msg.Message{Role: "user", UserInputMultiContent: []schema.MessageInputPart{look,
-			{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
-				MessagePartCommon: schema.MessagePartCommon{URL: &u, MIMEType: "image/png"},
-			}},
+	storedMsg := func(key string) *msg.Message {
+		part := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+			MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"},
 		}}
+		msg.SetInputBlobKey(&part, key)
+		return &msg.Message{Role: "user", UserInputMultiContent: []schema.MessageInputPart{look, part}}
 	}
 	inlineMsg := func(data string) *msg.Message {
 		return &msg.Message{Role: "user", UserInputMultiContent: []schema.MessageInputPart{look,
@@ -138,10 +136,9 @@ func TestImageRetryAcrossReleaseBoundaries(t *testing.T) {
 			t.Fatalf("send-now receipt = %d %v", sendNowFirst.Code, sendNowFirst.Body)
 		}
 
-		// 2. Rollback direction: verify persisted rows carry the previous
-		// release's blob:// request_hash alongside non-empty sent_request_hash,
-		// and a previous-release single-hash replay (Sent == nil) matches while
-		// a different image conflicts.
+		// 2. Persisted rows carry the stored-key request_hash alongside a
+		// non-empty sent_request_hash; a single-hash replay (Sent == nil)
+		// matches while a different image conflicts.
 		keyA, err := s.files.PutImage(ctx, "o1", "image/png", bytes.NewReader(pngA))
 		if err != nil {
 			t.Fatal(err)
@@ -150,24 +147,22 @@ func TestImageRetryAcrossReleaseBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		blobA, blobB := msg.BlobURL(keyA), msg.BlobURL(keyB)
-
 		rec, err := s.w.runs.ByAdmitKey(ctx, "o1", "run-k")
 		if err != nil || rec == nil || len(rec.RequestHash) == 0 || len(rec.SentHash) == 0 || bytes.Equal(rec.RequestHash, rec.SentHash) {
 			t.Fatalf("stored run hashes = (%x, %x), err=%v", rec.RequestHash, rec.SentHash, err)
 		}
-		rollbackRun, err := admission.Send(ctx, p, app.SendInput{Branch: "b1", Key: "run-k", Message: storedMsg(blobA)})
+		rollbackRun, err := admission.Send(ctx, p, app.SendInput{Branch: "b1", Key: "run-k", Message: storedMsg(keyA)})
 		if err != nil || !rollbackRun.Replayed || string(rollbackRun.Run) != runFirst.Body["run"] {
 			t.Fatalf("rollback run replay = %+v, %v", rollbackRun, err)
 		}
-		if _, err := admission.Send(ctx, p, app.SendInput{Branch: "b1", Key: "run-k", Message: storedMsg(blobB)}); !errors.Is(err, domain.ErrIdempotencyConflict) {
+		if _, err := admission.Send(ctx, p, app.SendInput{Branch: "b1", Key: "run-k", Message: storedMsg(keyB)}); !errors.Is(err, domain.ErrIdempotencyConflict) {
 			t.Fatalf("rollback run different image err = %v, want ErrIdempotencyConflict", err)
 		}
-		rollbackQueue, err := admission.Send(ctx, p, app.SendInput{Branch: "b1", Key: "queue-k", Message: storedMsg(blobA)})
+		rollbackQueue, err := admission.Send(ctx, p, app.SendInput{Branch: "b1", Key: "queue-k", Message: storedMsg(keyA)})
 		if err != nil || !rollbackQueue.Queued || !rollbackQueue.Replayed || rollbackQueue.Item != queueFirst.Body["item"] {
 			t.Fatalf("rollback queue replay = %+v, %v", rollbackQueue, err)
 		}
-		if _, err := admission.Send(ctx, p, app.SendInput{Branch: "b1", Key: "queue-k", Message: storedMsg(blobB)}); !errors.Is(err, domain.ErrIdempotencyConflict) {
+		if _, err := admission.Send(ctx, p, app.SendInput{Branch: "b1", Key: "queue-k", Message: storedMsg(keyB)}); !errors.Is(err, domain.ErrIdempotencyConflict) {
 			t.Fatalf("rollback queue different image err = %v, want ErrIdempotencyConflict", err)
 		}
 		// True succeed -> fail retry (image stays inline on retry): SentHash matches.
@@ -180,8 +175,8 @@ func TestImageRetryAcrossReleaseBoundaries(t *testing.T) {
 			t.Fatalf("succeed->fail queue retry = %+v, %v", flakyQueue, err)
 		}
 
-		// 3. Upgrade direction: clear sent_request_hash to simulate rows written
-		// by the previous release (blob:// RequestHash only), then replay via HTTP.
+		// 3. Clear sent_request_hash to simulate rows that carry only the
+		// stored-key request_hash, then replay via HTTP.
 		if err := db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 			if _, err := query.Of(tx).Exec(`UPDATE execution_runs SET sent_request_hash = ?`, []byte{}); err != nil {
 				return err

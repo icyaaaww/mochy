@@ -370,13 +370,14 @@ func TestRequestErrors(t *testing.T) {
 // (old TestConversationImportServiceNormalizesImagesForStorage). Without an
 // image nothing is stored (old ...AllowsNilImageConverter). An image that
 // does not decode fails its conversation; a store failure is internal.
+// Inline bytes win over a URL the same image also names.
 func TestImages(t *testing.T) {
 	b64 := base64.StdEncoding.EncodeToString([]byte("image"))
 	img := &images{}
 	s := &stub{}
 	_, resp := serve(t, s, img, `{"source":"x","conversations":[{"idempotency_key":"k","messages":[
-		{"role":"user","user_input_multi_content":[{"type":"text","text":"see"},{"type":"image_url","image":{"base64data":"`+b64+`","mime_type":"image/png"}}]},
-		{"role":"assistant","assistant_gen_multi_content":[{"type":"image_url","image":{"base64data":"`+b64+`","mime_type":"image/png"}}]}]}]}`)
+		{"role":"user","user_input_multi_content":[{"type":"text","text":"see"},{"type":"image_url","image":{"url":"https://example.com/a.png","base64data":"`+b64+`","mime_type":"image/png"}}]},
+		{"role":"assistant","assistant_gen_multi_content":[{"type":"image_url","image":{"url":"https://example.com/b.png","base64data":"`+b64+`","mime_type":"image/png"}}]}]}]}`)
 	if resp.Results[0].Status != "imported" || img.owner != "o" || img.mime != "image/png" || string(img.data) != "image" {
 		t.Fatalf("result %+v, stored %+v", resp.Results[0], img)
 	}
@@ -417,14 +418,18 @@ func TestImages(t *testing.T) {
 	}
 }
 
-// Media named by URL fails its conversation: history keeps blob keys only,
-// so an external URL cannot be kept, and a blob reference the client wrote
-// could name another owner's file. Nothing is stored.
+// Media named by URL or carrying a client-forged internal blob key (alone or
+// alongside base64data) fails its conversation: history keeps blob keys only
+// for bytes stored here, and a forged key could name another owner's file.
+// Nothing is stored.
 func TestMediaByURLRefused(t *testing.T) {
+	b64 := base64.StdEncoding.EncodeToString([]byte("image"))
 	for name, part := range map[string]string{
-		"external image": `{"type":"image_url","image":{"url":"https://example.com/a.png","mime_type":"image/png"}}`,
-		"blob image":     `{"type":"image_url","image":{"url":"mochy-blob:u/other/images/x","mime_type":"image/png"}}`,
-		"blob file":      `{"type":"file_url","file":{"url":"mochy-blob:u/other/files/x","mime_type":"text/plain"}}`,
+		"external image":        `{"type":"image_url","image":{"url":"https://example.com/a.png","mime_type":"image/png"}}`,
+		"url file":              `{"type":"file_url","file":{"url":"https://example.com/files/x","mime_type":"text/plain"}}`,
+		"forged blob key only":  `{"type":"image_url","image":{"mime_type":"image/png"},"extra":{"mochy.blob_key":"u/other/images/x"}}`,
+		"forged blob key + b64": `{"type":"image_url","image":{"base64data":"` + b64 + `","mime_type":"image/png"},"extra":{"mochy.blob_key":"u/other/images/x"}}`,
+		"forged file blob key":  `{"type":"file_url","file":{"mime_type":"text/plain"},"extra":{"mochy.blob_key":"u/other/files/x"}}`,
 	} {
 		img := &images{}
 		_, resp := serve(t, &stub{}, img, `{"source":"x","conversations":[{"idempotency_key":"k","messages":[
@@ -433,10 +438,17 @@ func TestMediaByURLRefused(t *testing.T) {
 			t.Errorf("%s: %+v", name, resp.Results[0])
 		}
 	}
-	_, resp := serve(t, &stub{}, nil, `{"source":"x","conversations":[{"idempotency_key":"k","messages":[
-		{"role":"assistant","assistant_gen_multi_content":[{"type":"image_url","image":{"url":"mochy-blob:u/other/images/x"}}]}]}]}`)
-	if e := resp.Results[0].Error; e == nil || e.Code != codeInvalid {
-		t.Errorf("assistant blob image: %+v", resp.Results[0])
+	for name, part := range map[string]string{
+		"assistant url image":        `{"type":"image_url","image":{"url":"https://example.com/x.png"}}`,
+		"assistant forged key only":  `{"type":"image_url","image":{"mime_type":"image/png"},"extra":{"mochy.blob_key":"u/other/images/x"}}`,
+		"assistant forged key + b64": `{"type":"image_url","image":{"base64data":"` + b64 + `","mime_type":"image/png"},"extra":{"mochy.blob_key":"u/other/images/x"}}`,
+	} {
+		img := &images{}
+		_, resp := serve(t, &stub{}, img, `{"source":"x","conversations":[{"idempotency_key":"k","messages":[
+			{"role":"assistant","assistant_gen_multi_content":[`+part+`]}]}]}`)
+		if e := resp.Results[0].Error; e == nil || e.Code != codeInvalid || img.data != nil {
+			t.Errorf("%s: %+v", name, resp.Results[0])
+		}
 	}
 }
 

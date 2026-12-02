@@ -89,11 +89,22 @@ func inputMultiOf(parts wire.Parts) ([]schema.MessageInputPart, error) {
 		case wire.Text:
 			out = append(out, schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: p.Text})
 		case wire.Image:
-			out = append(out, schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,
-				Image: &schema.MessageInputImage{MessagePartCommon: imagePart(p)}})
+			ip := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,
+				Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: p.Mime}}}
+			if p.Data != "" {
+				data := p.Data
+				ip.Image.Base64Data = &data
+			} else if p.Key != "" {
+				SetInputBlobKey(&ip, p.Key)
+			}
+			out = append(out, ip)
 		case wire.File:
-			out = append(out, schema.MessageInputPart{Type: schema.ChatMessagePartTypeFileURL,
-				File: &schema.MessageInputFile{MessagePartCommon: blobPart(p.Key, p.Mime), Name: p.Name}})
+			ip := schema.MessageInputPart{Type: schema.ChatMessagePartTypeFileURL,
+				File: &schema.MessageInputFile{MessagePartCommon: schema.MessagePartCommon{MIMEType: p.Mime}, Name: p.Name}}
+			if p.Key != "" {
+				SetInputBlobKey(&ip, p.Key)
+			}
+			out = append(out, ip)
 		default:
 			return nil, fmt.Errorf("%w: %T in input content", ErrUnsupported, p)
 		}
@@ -132,24 +143,12 @@ func assistantMessage(parts wire.Parts) (*schema.Message, error) {
 				Reasoning: &schema.MessageOutputReasoning{Text: p.Text, Signature: p.Signature}}
 		case wire.Image:
 			op = schema.MessageOutputPart{Type: schema.ChatMessagePartTypeImageURL,
-				Image: &schema.MessageOutputImage{MessagePartCommon: blobPart(p.Key, p.Mime)}}
+				Image: &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: p.Mime}}}
+			if p.Key != "" {
+				SetOutputBlobKey(&op, p.Key)
+			}
 		}
 		m.AssistantGenMultiContent = append(m.AssistantGenMultiContent, op)
 	}
 	return m, nil
-}
-
-// imagePart is an input image as its blob reference, or its inline bytes
-// when its store failed.
-func imagePart(p wire.Image) schema.MessagePartCommon {
-	if p.Data != "" {
-		data := p.Data
-		return schema.MessagePartCommon{Base64Data: &data, MIMEType: p.Mime}
-	}
-	return blobPart(p.Key, p.Mime)
-}
-
-func blobPart(key, mime string) schema.MessagePartCommon {
-	u := BlobURL(key)
-	return schema.MessagePartCommon{URL: &u, MIMEType: mime}
 }

@@ -79,11 +79,17 @@ func content(ctx context.Context, s kit.ImageStore, reg *wire.Registry, owner ke
 }
 
 // History names media only by the blob of bytes stored here, so a part
-// that names its media by URL fails its conversation: an external URL
-// cannot be kept, and a blob reference may name another owner's file.
+// carrying an internal blob key or naming its media only by URL fails its
+// conversation: an external URL cannot be kept, and a client-supplied blob
+// key could name another owner's file. An image's inline bytes win over a
+// URL it also names.
 func storeInputs(ctx context.Context, s kit.ImageStore, owner kernel.OwnerID, in []msg.MessageInputPart) ([]msg.MessageInputPart, error) {
 	out := slices.Clone(in)
 	for i, p := range out {
+		if _, has := p.Extra[msg.BlobKeyExtra]; has {
+			return nil, invalid("an imported part cannot reference a stored blob key")
+		}
+		out[i].Extra = nil
 		if p.File != nil && p.File.URL != nil {
 			return nil, invalid("a file named by URL is not kept in history")
 		}
@@ -97,12 +103,13 @@ func storeInputs(ctx context.Context, s kit.ImageStore, owner kernel.OwnerID, in
 			continue
 		}
 		img := *p.Image
-		url, mime, err := storeImage(ctx, s, owner, *img.Base64Data, img.MIMEType)
+		key, mime, err := storeImage(ctx, s, owner, *img.Base64Data, img.MIMEType)
 		if err != nil {
 			return nil, err
 		}
-		img.Base64Data, img.URL, img.MIMEType = nil, &url, mime
+		img.Base64Data, img.URL, img.MIMEType = nil, nil, mime
 		out[i].Image = &img
+		msg.SetInputBlobKey(&out[i], key)
 	}
 	return out, nil
 }
@@ -110,6 +117,10 @@ func storeInputs(ctx context.Context, s kit.ImageStore, owner kernel.OwnerID, in
 func storeOutputs(ctx context.Context, s kit.ImageStore, owner kernel.OwnerID, in []msg.MessageOutputPart) ([]msg.MessageOutputPart, error) {
 	out := slices.Clone(in)
 	for i, p := range out {
+		if _, has := p.Extra[msg.BlobKeyExtra]; has {
+			return nil, invalid("an imported part cannot reference a stored blob key")
+		}
+		out[i].Extra = nil
 		if p.Image == nil {
 			continue
 		}
@@ -120,18 +131,19 @@ func storeOutputs(ctx context.Context, s kit.ImageStore, owner kernel.OwnerID, i
 			continue
 		}
 		img := *p.Image
-		url, mime, err := storeImage(ctx, s, owner, *img.Base64Data, img.MIMEType)
+		key, mime, err := storeImage(ctx, s, owner, *img.Base64Data, img.MIMEType)
 		if err != nil {
 			return nil, err
 		}
-		img.Base64Data, img.URL, img.MIMEType = nil, &url, mime
+		img.Base64Data, img.URL, img.MIMEType = nil, nil, mime
 		out[i].Image = &img
+		msg.SetOutputBlobKey(&out[i], key)
 	}
 	return out, nil
 }
 
 // storeImage stores an inline image by content, with the MIME type it
-// declares, and returns its blob URL and that type. As the old upload
+// declares, and returns its bare blob key and that type. As the old upload
 // did, the type is not checked; storage needs one, so an undeclared type
 // is stored as octet-stream and history keeps it undeclared.
 func storeImage(ctx context.Context, s kit.ImageStore, owner kernel.OwnerID, b64, mime string) (string, string, error) {
@@ -147,5 +159,5 @@ func storeImage(ctx context.Context, s kit.ImageStore, owner kernel.OwnerID, b64
 	if err != nil {
 		return "", "", fmt.Errorf("compat: store imported image: %w", err)
 	}
-	return msg.BlobURL(key), mime, nil
+	return key, mime, nil
 }

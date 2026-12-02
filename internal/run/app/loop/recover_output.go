@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/runevent"
 )
@@ -39,7 +39,7 @@ func recoverStream(ctx context.Context, log execapp.StreamLog, w Write, r Resume
 				if err := json.Unmarshal(c.Payload, &ev); err != nil {
 					return nil, err
 				}
-				if err := p.apply(ev); err != nil {
+				if err := p.apply(ctx, ev); err != nil {
 					return nil, err
 				}
 			}
@@ -85,7 +85,7 @@ func (p *partialOutput) open(id string) {
 	}
 }
 
-func (p *partialOutput) apply(e runevent.Event) error {
+func (p *partialOutput) apply(ctx context.Context, e runevent.Event) error {
 	switch e.Type {
 	case runevent.TextMessageStart, runevent.ReasoningStart:
 		p.open(e.MessageID)
@@ -129,12 +129,12 @@ func (p *partialOutput) apply(e runevent.Event) error {
 			if err := json.Unmarshal(e.Value, &image); err != nil {
 				return err
 			}
-			p.open(image.MessageID)
-			key, ok := msg.BlobKey(image.URL)
-			if !ok {
-				return fmt.Errorf("recover output: image has no blob reference")
+			if image.Key == "" {
+				slog.WarnContext(ctx, "recover output: skipping legacy image_content without blob key", "message_id", image.MessageID)
+				return nil
 			}
-			p.images = append(p.images, wire.Image{Key: key, Mime: image.MIMEType})
+			p.open(image.MessageID)
+			p.images = append(p.images, wire.Image{Key: image.Key, Mime: image.MIMEType})
 		}
 	}
 	recordContent(&p.timing, e)

@@ -4,46 +4,18 @@ import (
 	"fmt"
 
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
-	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/runevent"
 )
 
-// signCustom signs the images a run shows (runevent.EditImages) into
+// signCustom signs the images a run shows (runevent.SignImages) into
 // fetchable URLs. An image_content whose image cannot be signed is dropped
 // (ok false); a metadata image drops its url field.
 func (e *encoder) signCustom(ev runevent.Event) (runevent.Event, bool, error) {
-	if e.sign == nil {
-		return ev, true, nil
-	}
-	lost := false
-	out, _, err := runevent.EditImages(ev, func(img map[string]any) bool {
-		if !e.signURL(img) {
-			return false
-		}
-		lost = lost || img["url"] == nil
-		return true
-	})
+	out, ok, err := runevent.SignImages(ev, e.sign)
 	if err != nil {
 		return ev, false, fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 	}
-	if lost && ev.Name == runevent.ImageContentName {
-		return ev, false, nil
-	}
-	return out, true, nil
-}
-
-func (e *encoder) signURL(m map[string]any) bool {
-	u, _ := m["url"].(string)
-	key, ok := msg.BlobKey(u)
-	if !ok {
-		return false
-	}
-	if s, err := e.sign(key); err == nil {
-		m["url"] = s
-	} else {
-		delete(m, "url")
-	}
-	return true
+	return out, ok, nil
 }
 
 // signInboxEntry signs any stored image references in entry.Files into
@@ -65,12 +37,6 @@ func (e *encoder) signInboxEntry(entry runevent.InboxEntry) runevent.InboxEntry 
 				}
 				continue
 			}
-		}
-		if key, ok := msg.BlobKey(f); ok {
-			if u, err := e.sign(key); err == nil && u != "" {
-				out = append(out, u)
-			}
-			continue
 		}
 		out = append(out, f)
 	}

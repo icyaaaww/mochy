@@ -11,7 +11,6 @@ import (
 	"github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/tool"
 )
@@ -295,9 +294,6 @@ func (h *handler) encodePart(ctx context.Context, owner kernel.OwnerID, p wire.P
 // GET URL. An unreadable image falls back to a signed URL; an unsignable image
 // keeps its key without url or data.
 func (h *handler) previewImage(ctx context.Context, owner kernel.OwnerID, out *messagePartJSON) {
-	if stripped, ok := msg.BlobKey(out.Key); ok {
-		out.Key = stripped
-	}
 	if out.Key == "" || h.files == nil {
 		return
 	}
