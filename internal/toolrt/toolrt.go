@@ -69,12 +69,16 @@ type Scope struct {
 	LeaseSource kernel.LeaseSource
 	// Model is the catalog model id of the call's round, empty for the
 	// deployment default: whose built-in search WebSearch may use.
-	Model      string
-	Selection  tool.Selection
-	World      execenv.World
-	Emit       Emitter
-	YieldAfter time.Duration
-	YieldNow   <-chan struct{}
+	Model     string
+	Selection tool.Selection
+	// ImageGenUsed is the number of generate_image calls already recorded in
+	// this run (committed history plus earlier calls in the current round),
+	// supplied by the loop so the per-run cap survives takeovers and restarts.
+	ImageGenUsed int
+	World        execenv.World
+	Emit         Emitter
+	YieldAfter   time.Duration
+	YieldNow     <-chan struct{}
 	// Drain closes when this process begins to drain. A wait on a World
 	// process ends as its yield would, so the call's result commits here
 	// and the next process reads the same process on; a call running in

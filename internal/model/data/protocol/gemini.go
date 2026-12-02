@@ -83,7 +83,9 @@ type geminiModel struct {
 // base is always given, and nothing retries (the call does). Thinking is
 // cfg's level, or its effort; the channel's params are top-level fields of
 // the body. No request declares response modalities: Google's default per
-// model holds, and image models still answer with images.
+// model holds, and image models still answer with images. A model whose
+// output includes images is asked with generateContent, and every reply
+// body is bounded to maxImageResponseBytes.
 func newGemini(_ context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
 	resource, err := geminiResource(cfg.Upstream)
 	if err != nil {
@@ -97,8 +99,9 @@ func newGemini(_ context.Context, cfg app.ModelConfig, hc *http.Client) (einomod
 	if err != nil {
 		return nil, fmt.Errorf("protocol: gemini base URL: %w", err)
 	}
-	m := &geminiModel{hc: hc, cfg: cfg, base: base, resource: resource, thinking: geminiThinking(cfg),
-		generateOnly: generateOnly(cfg.Upstream), noTools: gemini2xImage(cfg.Upstream)}
+	m := &geminiModel{hc: boundedClient(hc, maxImageResponseBytes), cfg: cfg, base: base, resource: resource, thinking: geminiThinking(cfg),
+		generateOnly: cfg.Caps.OutputsImage() || generateOnly(cfg.Upstream),
+		noTools:      gemini2xImage(cfg.Upstream) || !cfg.Caps.ToolsSupported()}
 	if cfg.Effort != "" {
 		m.thinking = &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevel(strings.ToUpper(cfg.Effort))}
 	}
@@ -184,10 +187,18 @@ func (m *geminiModel) Generate(ctx context.Context, in []*schema.Message, opts .
 	if err != nil {
 		return nil, err
 	}
+	if err := readWholeReply(raw); err != nil {
+		return nil, err
+	}
 	var top geminiTop
 	data, _, err := jsonReply("gemini", raw, &top)
 	if err != nil {
 		return nil, err
+	}
+	if m.cfg.Caps.OutputsImage() {
+		if err := checkGeminiImageBlocked(data); err != nil {
+			return nil, err
+		}
 	}
 	if out, err = m.reply(data, &top); err != nil {
 		return nil, err

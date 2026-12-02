@@ -66,6 +66,10 @@ func (db *fakeDB) HasRun(_ context.Context, o kernel.OwnerID, id kernel.RunID) (
 	return false, nil
 }
 
+func (db *fakeDB) RunRequests(context.Context, kernel.OwnerID, kernel.RunID, string) (domain.Counts, error) {
+	return domain.Counts{}, nil
+}
+
 func (db *fakeDB) SiteHourly(_ context.Context, from, to time.Time) ([]SiteRow, error) {
 	sums := map[[2]string]*SiteRow{}
 	for k, r := range db.rows {

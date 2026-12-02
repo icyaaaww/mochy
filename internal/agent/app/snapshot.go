@@ -8,6 +8,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -24,6 +25,9 @@ type snapshotWire struct {
 	Name         string               `json:"name,omitempty"`
 	Instructions string               `json:"instructions,omitempty"`
 	Model        string               `json:"model"`
+	ModelFacts   factsWire            `json:"model_facts,omitzero"`
+	ImageModel   string               `json:"image_model,omitempty"`
+	ImageParams  *domain.ImageParams  `json:"image_params,omitempty"`
 	Thinking     kernel.ThinkingLevel `json:"thinking"`
 	Mode         string               `json:"mode"`
 	ToolGroups   []string             `json:"tool_groups,omitempty"`
@@ -33,6 +37,48 @@ type snapshotWire struct {
 	// server that reads only these still offers the selected skills. The
 	// writing can go once no older server runs.
 	LegacySkills []legacyPinWire `json:"skills,omitempty"`
+}
+
+// factsWire is domain.ModelFacts as stored; a snapshot written before the
+// facts were frozen has none, which decodes to the zero facts.
+type factsWire struct {
+	Key           string                 `json:"key,omitempty"`
+	Name          string                 `json:"name,omitempty"`
+	In            []modeldomain.Modality `json:"in,omitempty"`
+	Out           []modeldomain.Modality `json:"out,omitempty"`
+	SupportsTools *bool                  `json:"supports_tools,omitempty"`
+	Image         *imageWire             `json:"image,omitempty"`
+}
+
+// imageWire is what a run decides on of its model's image capabilities, as
+// stored: what admission checks image_params and image input against. The
+// hints that shape a provider's request are not frozen; the model context
+// reads them from the catalog at each call.
+type imageWire struct {
+	AspectRatios   []string `json:"aspect_ratios,omitempty"`
+	Resolutions    []string `json:"resolutions,omitempty"`
+	Qualities      []string `json:"qualities,omitempty"`
+	Backgrounds    []string `json:"backgrounds,omitempty"`
+	MaxN           int      `json:"max_n,omitempty"`
+	MaxInputImages int      `json:"max_input_images,omitempty"`
+}
+
+func factsWireOf(f domain.ModelFacts) factsWire {
+	w := factsWire{Key: f.Key, Name: f.Name, In: f.In, Out: f.Out, SupportsTools: f.SupportsTools}
+	if c := f.Image; c != nil {
+		w.Image = &imageWire{AspectRatios: c.AspectRatios, Resolutions: c.Resolutions, Qualities: c.Qualities,
+			Backgrounds: c.Backgrounds, MaxN: c.MaxN, MaxInputImages: c.MaxInputImages}
+	}
+	return w
+}
+
+func (w factsWire) facts() domain.ModelFacts {
+	f := domain.ModelFacts{Key: w.Key, Name: w.Name, In: w.In, Out: w.Out, SupportsTools: w.SupportsTools}
+	if c := w.Image; c != nil {
+		f.Image = &modeldomain.ImageCapabilities{AspectRatios: c.AspectRatios, Resolutions: c.Resolutions,
+			Qualities: c.Qualities, Backgrounds: c.Backgrounds, MaxN: c.MaxN, MaxInputImages: c.MaxInputImages}
+	}
+	return f
 }
 
 type refWire struct {
@@ -55,11 +101,17 @@ type legacyPinWire struct {
 // selected skill found in catalog, the skills c was resolved against, is
 // also pinned, as an older server reads it.
 func EncodeRunConfig(c domain.RunConfig, catalog []domain.Skill) ([]byte, error) {
+	var imgParams *domain.ImageParams
+	if c.ImageParams != nil && !c.ImageParams.IsZero() {
+		cp := *c.ImageParams
+		imgParams = &cp
+	}
 	w := snapshotWire{
 		V:            snapshotVersion,
 		Source:       refWire{Kind: string(c.Source.Kind), ID: string(c.Source.ID), Version: c.Source.Version},
 		Name:         c.Name,
-		Instructions: c.Instructions, Model: string(c.Model), Thinking: c.Thinking,
+		Instructions: c.Instructions, Model: string(c.Model), ModelFacts: factsWireOf(c.ModelFacts),
+		ImageModel: string(c.ImageModel), ImageParams: imgParams, Thinking: c.Thinking,
 		Mode: string(c.Mode), ToolGroups: c.ToolGroups,
 	}
 	for _, n := range c.SkillNames {
@@ -107,10 +159,16 @@ func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
 	if err := json.Unmarshal(snapshot, &w); err != nil {
 		return domain.RunConfig{}, fmt.Errorf("%w: %w", ErrInvalidSnapshot, err)
 	}
+	var imgParams *domain.ImageParams
+	if w.ImageParams != nil && !w.ImageParams.IsZero() {
+		cp := *w.ImageParams
+		imgParams = &cp
+	}
 	c := domain.RunConfig{
 		Source:       domain.PresetRef{Kind: domain.RefKind(w.Source.Kind), ID: domain.PresetID(w.Source.ID), Version: w.Source.Version},
 		Name:         w.Name,
-		Instructions: w.Instructions, Model: domain.CatalogModelID(w.Model), Thinking: w.Thinking,
+		Instructions: w.Instructions, Model: domain.CatalogModelID(w.Model), ModelFacts: w.ModelFacts.facts(),
+		ImageModel: domain.CatalogModelID(w.ImageModel), ImageParams: imgParams, Thinking: w.Thinking,
 		Mode: domain.Mode(w.Mode), ToolGroups: w.ToolGroups,
 	}
 	switch {
@@ -132,10 +190,16 @@ func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
 	return c, nil
 }
 
-// SelectionOf maps the tool-facing part of a RunConfig into tool.Selection.
+// SelectionOf maps the tool-facing part of a RunConfig into tool.Selection,
+// with whether its model's frozen facts take image input.
 // Selected skill names are sorted so equivalent selections compare equal.
 func SelectionOf(c domain.RunConfig) tool.Selection {
-	sel := tool.Selection{Mode: string(c.Mode), Groups: slices.Clone(c.ToolGroups)}
+	sel := tool.Selection{
+		Mode:              string(c.Mode),
+		Groups:            slices.Clone(c.ToolGroups),
+		MainAcceptsImages: c.ModelFacts.Capabilities().AcceptsImage(),
+		ImageModel:        string(c.ImageModel),
+	}
 	if len(c.SkillNames) == 0 {
 		return sel
 	}

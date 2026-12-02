@@ -101,6 +101,9 @@ func draining(ch <-chan struct{}) bool {
 // snapshot when pending is empty, NextStep is StepCall, and the Agent tool is
 // active, live saved-agent presets (zero extra transactions).
 func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnapshot) ([]domain.InputItem, []wire.PresetSummary, error) {
+	if a.isPureImage() {
+		return nil, nil, nil
+	}
 	needPresets := a.d.p.Catalog != nil && hasToolSnapshot(desiredSnaps, domain.ToolAgent)
 	if a.d.p.DB == nil {
 		pending, err := a.pending(ctx)
@@ -154,6 +157,13 @@ func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnap
 // new CAS tool snapshots into one fenced boundary Tx, then compiles the pure
 // model request plan from committed history alone.
 func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnapshot, presets []wire.PresetSummary) (domain.CompiledPlan, error) {
+	if a.isPureImage() {
+		a.mu.Lock()
+		path := a.path(len(a.entries))
+		a.mu.Unlock()
+		mc := domain.PlanModel(path, nil)
+		return domain.CompiledPlan{Body: mc.Body}, nil
+	}
 	var skills []wire.SkillSummary
 	var unresolvedSkills []string
 	if hasToolSnapshot(desiredSnaps, toolsdomain.ToolActivateSkill) {
@@ -197,7 +207,8 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 			CloudSpace:  cloudSpace,
 			WebMonth:    webMonth,
 		},
-		Policy: a.d.rebake,
+		ReadCloudOff: !toolsdomain.HasGroup(a.spec.Config.Selection, toolsdomain.GroupFS),
+		Policy:       a.d.rebake,
 	}
 	var res domain.ReconcileResult
 	if reason, open := domain.NeedsEpoch(folded, recIn); open {
@@ -263,6 +274,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	if err != nil {
 		return domain.CompiledPlan{}, fmt.Errorf("compile context: %w", err)
 	}
+	a.warmImageSizes(ctx, &plan)
 	return plan, nil
 }
 

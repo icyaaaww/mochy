@@ -7,6 +7,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/tool"
 )
@@ -51,7 +52,7 @@ func (u *ResolveRunConfig) Do(ctx context.Context, owner kernel.OwnerID, choice 
 	if err != nil {
 		return Resolved{}, err
 	}
-	caps := domain.ModelCaps{ThinkingLevels: c.Thinking.Levels, ThinkingDefault: c.Thinking.Default}
+	caps := domain.ModelCaps{ThinkingLevels: c.Thinking.Levels, ThinkingDefault: c.Thinking.Default, Facts: FactsOf(c)}
 	catalog, err := u.skills.catalogOf(ctx, owner, spec.Skills)
 	if err != nil {
 		return Resolved{}, err
@@ -70,6 +71,14 @@ func (u *ResolveRunConfig) Do(ctx context.Context, owner kernel.OwnerID, choice 
 		return Resolved{}, err
 	}
 	return Resolved{Selection: SelectionOf(cfg), Snapshot: snap}, nil
+}
+
+// FactsOf are the facts of a model a run decides on, as its catalog entry
+// c reports them: what resolution freezes, and what a check of the catalog
+// as it is now compares against.
+func FactsOf(c modelapp.Capabilities) domain.ModelFacts {
+	tools := c.SupportsTools
+	return domain.ModelFacts{Key: c.Key, Name: c.Name, In: c.In, Out: c.Out, SupportsTools: &tools, Image: c.Image}
 }
 
 // source reads the chosen agent: a preset, a tree's draft and its base, or

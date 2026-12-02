@@ -26,7 +26,7 @@ type ModelView struct {
 func modelViewOf(m *domain.CatalogModel) ModelView {
 	return ModelView{ID: m.ID(), Key: m.ClientKey(), Scope: m.Scope(), Name: m.Name(),
 		Description: m.Description(), ContextWindow: m.ContextWindow(), Bindings: m.Bindings(), Priority: m.Priority(),
-		Caps: m.Capabilities(), Version: m.Version()}
+		Caps: m.EffectiveCapabilities(), Version: m.Version()}
 }
 
 // Catalog holds the catalog model commands and queries.
@@ -130,6 +130,7 @@ func (s *Catalog) List(ctx context.Context, owner kernel.OwnerID) ([]ModelEntry,
 	es, err := s.listing.Models(ctx, owner)
 	for i, e := range es {
 		es[i].Available = e.Available || s.opts.system.serves(e.Key)
+		es[i].Caps = domain.EffectiveCapabilities(e.Key, e.Caps)
 	}
 	return es, err
 }
@@ -150,9 +151,11 @@ func (s *Catalog) Capabilities(ctx context.Context, owner kernel.OwnerID, id dom
 	if err != nil {
 		return Capabilities{}, err
 	}
-	c := m.Capabilities()
-	out := Capabilities{In: c.Modalities.In, Out: c.Modalities.Out,
-		ContextWindow: c.Limits.ContextWindow, MaxOutput: c.Limits.MaxOutput}
+	c := m.EffectiveCapabilities()
+	out := Capabilities{Key: m.ClientKey(), Name: m.Name(),
+		In: c.Modalities.In, Out: c.Modalities.Out,
+		ContextWindow: c.Limits.ContextWindow, MaxOutput: c.Limits.MaxOutput,
+		SupportsTools: c.ToolsSupported(), Image: c.Image}
 	t := m.Thinking()
 	out.Thinking.Levels, out.Thinking.Default = t.Levels, t.Default
 	return out, nil

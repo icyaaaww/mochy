@@ -24,6 +24,8 @@ type loop struct {
 	declared       map[string]bool
 	takeSalvage    func() *modelapp.Salvage
 	takeRouteClear func() *modeldomain.RouteState
+	// linksImages is the bound model's LinksImages.
+	linksImages bool
 }
 
 // BeforeModelRewriteState consumes the already-compiled initial plan on the
@@ -59,9 +61,16 @@ func (l *loop) BeforeModelRewriteState(ctx context.Context, st *adk.ChatModelAge
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.checkPrefix(ctx, plan)
+	if !a.isPureImage() {
+		a.checkPrefix(ctx, plan)
+	}
 	a.openRound()
-	st.Messages = a.materialize(plan)
+	msgs, oversized, err := a.materialize(plan, l.linksImages)
+	if err != nil {
+		return ctx, st, err
+	}
+	a.oversized = oversized
+	st.Messages = msgs
 	return ctx, st, nil
 }
 

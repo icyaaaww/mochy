@@ -10,6 +10,7 @@ import (
 	"github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
@@ -168,8 +169,8 @@ func TestTakeoverRecoversKeyedImageAndSkipsLegacyKeylessImage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keyedEv, err := runevent.NewCustom(runevent.ImageContentName, app.ImageContent{
-			MessageID: "partial", MIMEType: "image/png", Key: "u/o1/new",
+		keyedEv, err := runevent.NewCustom(runevent.ImageContentName, runevent.ImageContent{
+			MessageID: "partial", ShownImage: runevent.ShownImage{MIMEType: "image/png", Key: "u/o1/new"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -221,6 +222,53 @@ func TestTakeoverRecoversKeyedImageAndSkipsLegacyKeylessImage(t *testing.T) {
 		f = copen(t, s)
 		if f.head() != headBefore {
 			t.Fatalf("head advanced from %d to %d for empty legacy-only image round", headBefore, f.head())
+		}
+	})
+}
+
+// Takeover recovers a model image with its reference and the reply's
+// display metadata from the stream into the recovered node.
+func TestTakeoverPreservesImageAndMessageDisplay(t *testing.T) {
+	matrix.Fresh(t, migrations, func(t *testing.T, fresh func(*testing.T) store.DB) {
+		s := newSubject(t, fresh(t))
+		f := copen(t, s)
+		w := f.w()
+		imgEv, err := runevent.NewCustom(runevent.ImageContentName, runevent.ImageContent{
+			MessageID: "img-partial",
+			ShownImage: runevent.ShownImage{MIMEType: "image/png", Key: "u/o1/out0.png",
+				Attach: resourceuri.AttachmentRef{Node: "img-partial", Index: 0}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dispEv, err := runevent.NewCustom(runevent.MessageDisplayName, runevent.MessageDisplay{
+			MessageID: "img-partial",
+			ImageGen:  []byte(`{"model":"img-a","prompt":"fox","revised_prompt":"arctic fox"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.StreamUpTo = s.Emit(w.Ref, imgEv)
+		w.StreamUpTo = s.Emit(w.Ref, dispEv)
+		if err := s.FlushStream(t.Context(), w); err != nil {
+			t.Fatal(err)
+		}
+		before := f.head()
+		copen(t, s)
+		h, err := s.ReadMessages(t.Context(), s.Branch())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := h.View.Entries[len(h.View.Entries)-1].Entry.(wire.Node)
+		if h.View.Head != before+1 || n.ID != "img-partial" || len(n.Parts) != 1 {
+			t.Fatalf("recovered node = %+v", n)
+		}
+		if img, ok := n.Parts[0].(wire.Image); !ok || img.Key != "u/o1/out0.png" {
+			t.Fatalf("recovered image part = %+v", n.Parts[0])
+		}
+		wantDisplay := `{"image_gen":{"model":"img-a","prompt":"fox","revised_prompt":"arctic fox"}}`
+		if string(n.Display) != wantDisplay {
+			t.Fatalf("recovered Display = %s, want %s", n.Display, wantDisplay)
 		}
 	})
 }

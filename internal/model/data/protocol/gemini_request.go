@@ -26,9 +26,17 @@ type geminiRequest struct {
 	Contents          []*genai.Content `json:"contents"`
 	SystemInstruction *genai.Content   `json:"systemInstruction,omitempty"`
 	// GenerationConfig is sent even empty, as the SDK always sent it.
-	GenerationConfig *genai.GenerationConfig `json:"generationConfig"`
+	GenerationConfig *geminiGenerationConfig `json:"generationConfig"`
 	Tools            []*genai.Tool           `json:"tools,omitempty"`
 	ToolConfig       *genai.ToolConfig       `json:"toolConfig,omitempty"`
+}
+
+// geminiGenerationConfig is genai's GenerationConfig with the image
+// configuration the API reads inside it, which genai types only on its own
+// request config.
+type geminiGenerationConfig struct {
+	*genai.GenerationConfig
+	ImageConfig *genai.ImageConfig `json:"imageConfig,omitempty"`
 }
 
 // request is the body for in. The callback input comes back even when the
@@ -63,7 +71,10 @@ func (m *geminiModel) build(in []*schema.Message, o *einomodel.Options, conf *ei
 	if m.schema != nil {
 		gc.ResponseMIMEType, gc.ResponseJsonSchema = "application/json", m.schema
 	}
-	r := &geminiRequest{GenerationConfig: gc}
+	r := &geminiRequest{GenerationConfig: &geminiGenerationConfig{GenerationConfig: gc}}
+	if ip := m.cfg.ImageParams; m.cfg.Caps.OutputsImage() && (ip.AspectRatio != "" || ip.Resolution != "") {
+		r.GenerationConfig.ImageConfig = &genai.ImageConfig{AspectRatio: ip.AspectRatio, ImageSize: ip.Resolution}
+	}
 	// A leading system message is the system instruction when more
 	// follows; any other stays a system content where it is.
 	if len(in) > 1 && in[0] != nil && in[0].Role == schema.System {

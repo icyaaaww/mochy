@@ -132,13 +132,15 @@ func NodeUID(n Node) string {
 }
 
 // TokenUsage is the token usage of one round. Input includes cached input.
+// GeneratedImages counts images produced in the round and is omitted when zero.
 type TokenUsage struct {
-	Input      int64 `json:"input"`
-	CacheRead  int64 `json:"cache_read"`
-	CacheWrite int64 `json:"cache_write"`
-	Output     int64 `json:"output"`
-	Reasoning  int64 `json:"reasoning"`
-	Total      int64 `json:"total"`
+	Input           int64 `json:"input"`
+	CacheRead       int64 `json:"cache_read"`
+	CacheWrite      int64 `json:"cache_write"`
+	Output          int64 `json:"output"`
+	Reasoning       int64 `json:"reasoning"`
+	Total           int64 `json:"total"`
+	GeneratedImages int   `json:"generated_images,omitempty"`
 }
 
 // Segment is a compaction: Summary stands in for the path from its start

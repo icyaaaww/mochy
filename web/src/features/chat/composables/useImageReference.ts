@@ -1,0 +1,94 @@
+import { inject, provide, type InjectionKey } from 'vue'
+import type { ImageAttachment } from '@/features/chat/types'
+import type { MessageImageItem } from '@/shared/models/imageCapabilities'
+import { canonicalAttachmentRef } from '../utils/imageQuote'
+
+export interface ImageReferenceResult {
+  ok: boolean
+  notice?: string
+}
+
+export interface ImageReferenceHost {
+  insertReference: (item: MessageImageItem) => ImageReferenceResult
+}
+
+export const IMAGE_REFERENCE_KEY: InjectionKey<ImageReferenceHost> = Symbol('image-reference')
+
+export function provideImageReference(host: ImageReferenceHost): void {
+  provide(IMAGE_REFERENCE_KEY, host)
+}
+
+export function injectImageReference(): ImageReferenceHost | undefined {
+  return inject(IMAGE_REFERENCE_KEY, undefined)
+}
+
+/**
+ * The attachment a quote of this image names, canonical; undefined when it cannot be
+ * quoted. The one test of whether an image can be quoted: an image without a stored key
+ * has no reference, and a Read of an attachment quotes the original it was scaled from.
+ */
+export function quotableAttachmentRef(
+  item: Pick<MessageImageItem, 'ref' | 'sourceRef'> | undefined
+): string | undefined {
+  return canonicalAttachmentRef(item?.sourceRef || item?.ref)
+}
+
+/** Finds an image of the branch by its attachment reference, for its preview. */
+export type AttachmentPreviewLookup = (ref: string) => MessageImageItem | undefined
+
+/**
+ * The composer attachment quoting this image, or undefined when it cannot be quoted. It
+ * names no stored key: the server resolves what it quotes. A Read copy previews as the
+ * original when the branch holds it.
+ */
+export function toReferenceAttachment(
+  item: MessageImageItem,
+  previewByRef?: AttachmentPreviewLookup
+): ImageAttachment | undefined {
+  const quotedRef = quotableAttachmentRef(item)
+  if (!quotedRef) return undefined
+  const original = item.sourceRef ? previewByRef?.(quotedRef) : undefined
+  return {
+    mimeType: original?.mimeType || item.mimeType || 'image/png',
+    data: '',
+    url: original?.src || item.src,
+    name: item.alt || '参考图',
+    quotedRef,
+  }
+}
+
+export interface ComposerReferenceTarget {
+  addReferenceImage: (attachment: ImageAttachment) => ImageReferenceResult
+  focus: () => void
+}
+
+/** Quotes an image from the conversation or lightbox into the composer. */
+export function useImageReference(options: {
+  target: () => ComposerReferenceTarget | null | undefined
+  maxImages: () => number
+  previewByRef?: AttachmentPreviewLookup
+  onNotice?: (message: string, kind?: 'error' | 'success') => void
+}): ImageReferenceHost {
+  const refuse = (notice: string): ImageReferenceResult => {
+    options.onNotice?.(notice, 'error')
+    return { ok: false, notice }
+  }
+
+  const insertReference = (item: MessageImageItem): ImageReferenceResult => {
+    if (options.maxImages() <= 0) return refuse('当前模型不支持参考图，请先切换到支持图生图的模型')
+    const attachment = toReferenceAttachment(item, options.previewByRef)
+    if (!attachment) return refuse('这张图片没有保存在对话里，无法引用')
+    const composer = options.target()
+    if (!composer) return refuse('输入框暂不可用')
+    const result = composer.addReferenceImage(attachment)
+    if (result.ok) {
+      composer.focus()
+      options.onNotice?.('已引作参考图', 'success')
+    } else if (result.notice) {
+      options.onNotice?.(result.notice, 'error')
+    }
+    return result
+  }
+
+  return { insertReference }
+}

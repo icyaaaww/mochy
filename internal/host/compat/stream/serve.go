@@ -23,25 +23,27 @@ type Started struct {
 	Thread, Run, Session   string
 	Agent, AgentName, Mode string
 	Model                  string
+	ImageParams            *runevent.ImageParams
 	StartedAt              time.Time
 	Sign                   ImageSigner
 	Subagents              *Subagents
 }
 
 type runStarted struct {
-	Type            runevent.EventType `json:"type"`
-	ThreadID        string             `json:"threadId"`
-	RunID           string             `json:"runId"`
-	SessionID       string             `json:"sessionId,omitempty"`
-	AgentID         string             `json:"agentId,omitempty"`
-	AgentName       string             `json:"agentName,omitempty"`
-	Mode            string             `json:"mode,omitempty"`
-	Model           string             `json:"model,omitempty"`
-	StartedAt       time.Time          `json:"startedAt,omitzero"`
-	ProtocolVersion string             `json:"protocolVersion"`
-	ResumeOffset    *int64             `json:"resumeOffset,omitempty"`
-	LiveOffset      *int64             `json:"liveOffset,omitempty"`
-	RoundAfter      string             `json:"roundAfter,omitempty"`
+	Type            runevent.EventType    `json:"type"`
+	ThreadID        string                `json:"threadId"`
+	RunID           string                `json:"runId"`
+	SessionID       string                `json:"sessionId,omitempty"`
+	AgentID         string                `json:"agentId,omitempty"`
+	AgentName       string                `json:"agentName,omitempty"`
+	Mode            string                `json:"mode,omitempty"`
+	Model           string                `json:"model,omitempty"`
+	ImageParams     *runevent.ImageParams `json:"imageParams,omitempty"`
+	StartedAt       time.Time             `json:"startedAt,omitzero"`
+	ProtocolVersion string                `json:"protocolVersion"`
+	ResumeOffset    *int64                `json:"resumeOffset,omitempty"`
+	LiveOffset      *int64                `json:"liveOffset,omitempty"`
+	RoundAfter      string                `json:"roundAfter,omitempty"`
 }
 
 // namedPreset reports whether RUN_STARTED names the run's agent: the old
@@ -60,7 +62,7 @@ const protocolVersion = "1.0"
 
 func (s Started) event(p Plan) runStarted {
 	ev := runStarted{Type: runevent.RunStarted, ThreadID: s.Thread, RunID: s.Run, SessionID: s.Session,
-		Mode: s.Mode, Model: s.Model, StartedAt: s.StartedAt,
+		Mode: s.Mode, Model: s.Model, ImageParams: s.ImageParams, StartedAt: s.StartedAt,
 		ProtocolVersion: protocolVersion, RoundAfter: string(p.RoundAfter)}
 	if s.namedPreset() {
 		ev.AgentID, ev.AgentName = s.Agent, s.AgentName

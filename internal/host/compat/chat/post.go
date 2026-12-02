@@ -126,10 +126,11 @@ func (d *deps) refuse(w http.ResponseWriter, r *http.Request, err error) {
 		kit.Error(w, d.log, kit.CodeRunConflict, err)
 	case errors.Is(err, runapp.ErrUnsupportedContent):
 		kit.JSON(w, http.StatusBadRequest, map[string]string{"code": kit.CodeUnsupportedPart, "error": err.Error()})
-	case errors.Is(err, rundomain.ErrImageKeyForbidden), errors.Is(err, rundomain.ErrModelImageUnsupported):
-		ie, _ := kit.ImageInput(err)
-		kit.JSON(w, http.StatusBadRequest, map[string]string{"code": ie.Code, "error": ie.Msg})
 	default:
+		if ie, ok := kit.ImageInput(err); ok {
+			kit.JSON(w, http.StatusBadRequest, map[string]string{"code": ie.Code, "error": ie.Msg})
+			return
+		}
 		stream.WriteOnly(w, d.runError(r.Context(), err))
 	}
 }
@@ -167,13 +168,15 @@ func oldInternal(err error) runevent.Event {
 // queuedTurn is the old 202 body of a queued message: id is the inbox
 // seq, submission_id the client's runId.
 type queuedTurn struct {
-	ThreadID     string       `json:"threadId"`
-	SessionID    string       `json:"sessionId"`
-	ID           int64        `json:"id"`
-	Message      *msg.Message `json:"message,omitempty"`
-	SubmissionID string       `json:"submission_id"`
-	Deliver      string       `json:"deliver"`
-	Status       string       `json:"status"`
+	ThreadID     string              `json:"threadId"`
+	SessionID    string              `json:"sessionId"`
+	ID           int64               `json:"id"`
+	Message      *msg.Message        `json:"message,omitempty"`
+	SubmissionID string              `json:"submission_id"`
+	Deliver      string              `json:"deliver"`
+	Status       string              `json:"status"`
+	Model        string              `json:"model,omitempty"`
+	ImageParams  *kernel.ImageParams `json:"image_params,omitempty"`
 }
 
 // receipt answers 202 with the queued turn, a next_call turn under the
@@ -189,8 +192,12 @@ func (d *deps) receipt(w http.ResponseWriter, r *http.Request, p kernel.Principa
 	}
 	for _, it := range items {
 		if string(it.Key()) == string(rq.key) {
+			c := it.Content()
 			q.ID = int64(it.Seq())
-			q.Message = queuedReceiptMessage(it.Content(), rq.message)
+			q.Deliver = string(it.Delivery())
+			q.Message = queuedReceiptMessage(c, rq.message)
+			q.Model = c.Model
+			q.ImageParams = c.ImageParams
 			break
 		}
 	}
@@ -284,6 +291,9 @@ func (d *deps) started(ctx context.Context, models []modelapp.ModelEntry, run ru
 	}
 	if m := modelapp.FindModel(models, string(cfg.Model)); m != nil {
 		s.Model = m.Key
+	}
+	if cfg.ImageParams != nil {
+		s.ImageParams = runevent.ImageParamsOf(*cfg.ImageParams)
 	}
 	return s
 }

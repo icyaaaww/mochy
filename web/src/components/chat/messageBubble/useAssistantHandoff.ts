@@ -100,6 +100,7 @@ export function useAssistantHandoff(options: {
     firstText = undefined
     deadline = undefined
     active.value = false
+    if (shell) delete shell.dataset.morphing
     const spring = shell && sharedSpring(shell, 'width')
     shell = undefined
     spring?.release(self)
@@ -216,6 +217,9 @@ export function useAssistantHandoff(options: {
       if (!bubble?.animate) return
       deadline = undefined
       shell = bubble
+      // The morph heads for what renders in the shell now: content opening on its own
+      // motion (a picture's place, ChatImages) waits until it is over.
+      bubble.dataset.morphing = 'true'
       sharedSpring(bubble, 'width').takeOver(self)
       active.value = true
       firstShape = shape(bubble)

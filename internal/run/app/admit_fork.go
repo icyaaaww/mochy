@@ -25,7 +25,7 @@ type forkSite struct {
 // branch it inherits from.
 func (s Stores) fork(ctx context.Context, conv convapp.Repos, p AdmissionPlan) (kernel.BranchID, error) {
 	r := p.Run
-	site, err := s.siteOf(ctx, conv, r.Owner, p)
+	site, err := siteOf(ctx, conv, r.Owner, p.Tree, p.Target)
 	if err != nil {
 		return "", err
 	}
@@ -42,11 +42,10 @@ func (s Stores) fork(ctx context.Context, conv convapp.Repos, p AdmissionPlan) (
 	return site.Parent, err
 }
 
-// siteOf resolves the plan's fork point. A node of another tree is
-// domain.ErrForbidden; a root fork hangs under, and inherits from, the
-// tree's last active branch.
-func (s Stores) siteOf(ctx context.Context, conv convapp.Repos, owner kernel.OwnerID, p AdmissionPlan) (forkSite, error) {
-	t := p.Target
+// siteOf resolves the fork point of target t, which writes a new branch
+// of tree. A node of another tree is domain.ErrForbidden; a root fork hangs
+// under, and inherits from, the tree's last active branch.
+func siteOf(ctx context.Context, conv convapp.Reads, owner kernel.OwnerID, tree kernel.TreeID, t domain.AdmitTarget) (forkSite, error) {
 	br := conv.Branches()
 	switch {
 	case t.Kind == domain.TargetFork && t.Branch != "":
@@ -54,22 +53,22 @@ func (s Stores) siteOf(ctx context.Context, conv convapp.Repos, owner kernel.Own
 		// parent's last closed entry, before the turn whose call delegates.
 		return forkSite{Parent: t.Branch}, nil
 	case t.Kind == domain.TargetFork && t.FromRoot:
-		b, err := convapp.LastActiveBranchIn(ctx, conv, owner, p.Tree)
+		b, err := convapp.LastActiveBranchIn(ctx, conv, owner, tree)
 		return forkSite{Parent: b, FromRoot: true}, err
 	case t.AtNo != 0:
 		pt, err := br.PointByNo(ctx, t.AtNo)
 		if err != nil {
 			return forkSite{}, err
 		}
-		return inTree(ctx, br, p.Tree, pt, t.Branch)
+		return inTree(ctx, br, tree, pt, t.Branch)
 	case t.Kind == domain.TargetFork:
 		pt, err := br.Point(ctx, t.FromNode)
 		if err != nil {
 			return forkSite{}, err
 		}
-		return inTree(ctx, br, p.Tree, pt, t.Branch)
+		return inTree(ctx, br, tree, pt, t.Branch)
 	}
-	return lastUser(ctx, conv, owner, p.Tree, t.Branch)
+	return lastUser(ctx, conv, owner, tree, t.Branch)
 }
 
 // inTree is the site of node pt of tree. Its own branch is the parent;
@@ -124,7 +123,7 @@ func livePast(ctx context.Context, br convapp.BranchRepo, tree kernel.TreeID, re
 // lastUserMessageID); none is domain.ErrNoUserMessage. A node on an
 // ancestor of b forks under its own branch, or under b once that is
 // deleted (inTree).
-func lastUser(ctx context.Context, conv convapp.Repos, owner kernel.OwnerID, tree kernel.TreeID, b kernel.BranchID) (forkSite, error) {
+func lastUser(ctx context.Context, conv convapp.Reads, owner kernel.OwnerID, tree kernel.TreeID, b kernel.BranchID) (forkSite, error) {
 	h, err := convapp.NewReadBranchRows(conv.Branches()).Do(ctx, owner, b)
 	if err != nil {
 		return forkSite{}, err

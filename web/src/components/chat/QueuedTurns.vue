@@ -1,21 +1,38 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowDownToLine, ListEnd, Loader2, RefreshCw, Zap } from '@/shared/icons'
+import { ArrowDownToLine, Image, ListEnd, Loader2, RefreshCw, Zap } from '@/shared/icons'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { injectChatActions } from '@/features/chat/composables/chatActions'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import type { QueuedInput } from '@/features/chat/types'
+import { attachmentSrc } from '@/features/chat/utils/imageQuote'
 import { useFlowEnterMotion } from './useFlowEnterMotion'
 import { USER_BUBBLE_WIDTH_CLASS } from './messageBubble/bubbleWidth'
+import { scaledUp } from './image/imageShape'
 import { FLOW_EASING, MOTION } from '@/shared/motion/tokens'
 import { springDriver, type SpringDriver } from '@/shared/motion/springAnimate'
+import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
+import { formatImageParamsSummary } from '@/shared/models/imageCapabilities'
 
 const props = defineProps<{
   conversationId: string
   // The conversation already shows a turn from this queued input. Asked of the
   // messages, not the DOM: the list is virtualized and that row may be unmounted.
   delivered: (inboxId: number) => boolean
+  /** A pure-image run is active: it has no step to deliver a turn at before it ends. */
+  hideSendNow?: boolean
 }>()
+
+const modelCatalog = useModelCatalogStore()
+const ISOLATED_NOTE = '生图消息单独运行，本轮结束后发送'
+const IMAGE_RUN_NOTE = '生图运行中途无法送达，本轮结束后发送'
+const frozenSummary = (item: QueuedInput): string => {
+  const parts: string[] = []
+  if (item.model) parts.push(modelCatalog.modelName(item.model))
+  const params = formatImageParamsSummary(item.imageParams)
+  if (params) parts.push(params)
+  return parts.join(' · ')
+}
 
 const chatStore = useChatStore()
 // Recorded controls: the chat shell's one action instance, which replay also
@@ -190,8 +207,11 @@ const label = (item: QueuedInput) => {
   return item.deliver === 'run_end' ? '本轮结束后发送' : '下一步送达'
 }
 const settled = (item: QueuedInput) => item.status === 'queued' && !item.changing
-const previewOf = (image: NonNullable<QueuedInput['attachments']>[number]) =>
-  image.url || `data:${image.mimeType};base64,${image.data}`
+// Pictures the tile would scale up to fill it: shown at their own size instead.
+const smallPreviews = reactive(new Set<string>())
+const onPreviewLoad = (src: string, event: Event) => {
+  if (scaledUp(event.target as HTMLImageElement)) smallPreviews.add(src)
+}
 
 const sendNow = (item: QueuedInput) =>
   void actions.setQueuedDelivery(props.conversationId, item.localId, 'now')
@@ -256,13 +276,26 @@ const withdraw = (item: QueuedInput) =>
               v-if="item.attachments?.length"
               class="mb-1 flex flex-wrap justify-end gap-1 opacity-70"
             >
-              <img
-                v-for="(image, i) in item.attachments"
-                :key="i"
-                :src="previewOf(image)"
-                :alt="image.name || '排队图片'"
-                class="h-12 w-12 rounded-md object-cover grayscale-[40%]"
-              />
+              <template v-for="(image, i) in item.attachments" :key="i">
+                <img
+                  v-if="attachmentSrc(image)"
+                  :src="attachmentSrc(image)"
+                  :alt="image.name || '排队图片'"
+                  class="h-12 w-12 rounded-md grayscale-[40%]"
+                  :class="smallPreviews.has(attachmentSrc(image)) ? 'object-none' : 'object-cover'"
+                  @load="onPreviewLoad(attachmentSrc(image), $event)"
+                />
+                <!-- A picture whose link could not be signed: it is still sent. -->
+                <span
+                  v-else
+                  data-testid="queued-image-missing"
+                  class="flex h-12 w-12 items-center justify-center rounded-md bg-fill-1"
+                  role="img"
+                  :aria-label="image.name || '排队图片'"
+                >
+                  <Image :size="16" class="text-ink-3" aria-hidden="true" />
+                </span>
+              </template>
             </div>
             <div
               v-if="item.text"
@@ -278,6 +311,13 @@ const withdraw = (item: QueuedInput) =>
             <p v-if="item.error" class="mt-1 max-w-full text-xs text-destructive" role="alert">
               {{ item.error }}
             </p>
+            <p
+              v-if="frozenSummary(item)"
+              data-testid="queued-turn-meta"
+              class="mr-1 mt-1 max-w-full truncate text-meta text-ink-3"
+            >
+              {{ frozenSummary(item) }}
+            </p>
             <div class="mr-1 mt-1 flex items-center justify-end gap-1 text-ink-2">
               <span class="mr-1 text-xs text-ink-2" role="status">
                 {{ label(item) }}
@@ -292,12 +332,21 @@ const withdraw = (item: QueuedInput) =>
               >
                 <RefreshCw class="h-3.5 w-3.5" />
               </button>
+              <!-- A control with nothing to offer stays in place, disabled, its title saying
+                   why: an isolated turn waits for the run to end (the server refuses any
+                   other delivery), and a pure-image run has no step to send a turn at. -->
               <button
                 type="button"
                 aria-label="立即发送排队消息"
-                title="立即发送：正在运行的工具转到后台继续跑"
+                :title="
+                  item.isolated
+                    ? ISOLATED_NOTE
+                    : hideSendNow
+                      ? IMAGE_RUN_NOTE
+                      : '立即发送：正在运行的工具转到后台继续跑'
+                "
                 class="grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-accent-fill-1 hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
-                :disabled="!settled(item)"
+                :disabled="!settled(item) || item.isolated || hideSendNow"
                 @click="sendNow(item)"
               >
                 <Loader2 v-if="item.changing === 'now'" class="h-3.5 w-3.5 animate-spin" />
@@ -308,7 +357,11 @@ const withdraw = (item: QueuedInput) =>
                 aria-label="本轮结束后发送"
                 :aria-pressed="item.deliver === 'run_end'"
                 :title="
-                  item.deliver === 'run_end' ? '改回下次模型调用前送达' : '延后到本轮运行结束后发送'
+                  item.isolated
+                    ? ISOLATED_NOTE
+                    : item.deliver === 'run_end'
+                      ? '改回下次模型调用前送达'
+                      : '延后到本轮运行结束后发送'
                 "
                 class="grid h-7 w-7 place-items-center rounded-full transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
                 :class="
@@ -316,7 +369,7 @@ const withdraw = (item: QueuedInput) =>
                     ? 'bg-accent-fill-1 hover:bg-accent-fill-2 text-ink'
                     : 'hover:bg-accent-fill-1'
                 "
-                :disabled="!settled(item)"
+                :disabled="!settled(item) || item.isolated"
                 @click="toggleRunEnd(item)"
               >
                 <ListEnd class="h-3.5 w-3.5" />

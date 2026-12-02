@@ -22,19 +22,22 @@ import (
 // the web group's (WebSearch whatever backend the deployment has),
 // activate_skill, the background tools, AskUserQuestion. The
 // order the groups are named in does not change it. Web without runner
-// still brings Read and Grep, after its own tools. TaskStop, write_stdin
+// still brings Read and Grep, after its own tools; an agent whose model
+// sees images gets Read in that same place for its attachment references,
+// with no file tools. TaskStop, write_stdin
 // and AskUserQuestion are in every run, without the shell or interaction
 // group and in chat mode, which has no other tool and no skill (old
 // biz/chat_usecase.go buildAgent: configureBackgroundTools and
 // configureAskUser after the selected tools, whatever the mode).
 func TestRunToolOrder(t *testing.T) {
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
-		p, up := toolOrderRig(t, db, 10, memorydomain.Config{})
+		p, up := toolOrderRig(t, db, 11, memorydomain.Config{})
 		full := []string{"exec_command", "use_environment", "query_environments",
 			"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree", "WebSearch", "WebFetch",
 			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}
 		withS3 := slices.Insert(slices.Clone(full), slices.Index(full, "WebSearch"), "get_download_url", "get_object_info")
 		every := []string{"TaskStop", "write_stdin", "AskUserQuestion"}
+		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion"}
 		pdf := []string{"pdf"}
 		for i, tc := range []struct {
 			sel  tool.Selection
@@ -45,15 +48,17 @@ func TestRunToolOrder(t *testing.T) {
 			{tool.Selection{Mode: "agent", Groups: []string{"runner", "web"}, Skills: pdf}, full},
 			{tool.Selection{Mode: "agent", Groups: []string{"web", "s3", "runner"}, Skills: pdf}, withS3},
 			{tool.Selection{Mode: "agent", Groups: []string{"s3"}},
-				[]string{"get_download_url", "get_object_info", "TaskStop", "write_stdin", "AskUserQuestion"}},
+				[]string{"get_download_url", "get_object_info", "Read", "TaskStop", "write_stdin", "AskUserQuestion"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"web"}, Skills: pdf},
 				[]string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"shell"}},
-				[]string{"exec_command", "use_environment", "query_environments", "TaskStop", "write_stdin", "AskUserQuestion"}},
+				[]string{"exec_command", "use_environment", "query_environments", "Read", "TaskStop", "write_stdin", "AskUserQuestion"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"fs", "todo"}},
 				[]string{"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree",
 					"TaskStop", "write_stdin", "AskUserQuestion"}},
-			{tool.Selection{Mode: "agent", Groups: []string{}}, every},
+			{tool.Selection{Mode: "agent", Groups: []string{"image"}},
+				[]string{"Read", "generate_image", "TaskStop", "write_stdin", "AskUserQuestion"}},
+			{tool.Selection{Mode: "agent", Groups: []string{}}, everyAgent},
 			{tool.Selection{Mode: "chat", Groups: []string{}}, every},
 		} {
 			p.send(toolSelectionChat(fmt.Sprintf("tools-%d", i), tc.sel))

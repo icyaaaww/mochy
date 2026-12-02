@@ -4,7 +4,7 @@
   <BaseDialog :is-open="open" max-width="md:max-w-sm" :labelledby="titleId" @close="$emit('close')">
     <div class="flex max-h-[80vh] flex-col">
       <div class="px-5 pt-3 pb-3">
-        <h3 :id="titleId" class="text-base font-medium text-ink">选择模型</h3>
+        <h3 :id="titleId" class="text-base font-medium text-ink">{{ title || '选择模型' }}</h3>
         <div class="relative mt-3">
           <Search
             :size="14"
@@ -39,6 +39,9 @@
             <span class="ms-row-main">
               <span class="ms-row-title"
                 ><span>{{ emptyLabel }}</span></span
+              >
+              <span v-if="emptyHint" class="ms-row-sub"
+                ><span>{{ emptyHint }}</span></span
               >
             </span>
             <Check v-if="modelValue === ''" :size="16" class="text-primary" />
@@ -78,6 +81,7 @@ import { computed, ref, useId, watch } from 'vue'
 import { AlertCircle, Check, Search } from '@/shared/icons'
 import BaseDialog from '@/components/chat/BaseDialog.vue'
 import AgentAvatar from '@/components/chat/agent/AgentAvatar.vue'
+import type { CatalogModel } from '@/features/provider'
 import { sendProblem, type ModelWorld } from '@/features/settings/models/modelRules'
 import { rovingKey } from '../ui/roving'
 import '../ui/settings.css'
@@ -86,8 +90,12 @@ const props = defineProps<{
   open: boolean
   modelValue: string
   world: ModelWorld
+  title?: string
   /** Offers a first row picking '' (no model chosen), named by this. */
   emptyLabel?: string
+  /** A line under the empty row saying what '' does. */
+  emptyHint?: string
+  filter?: (model: CatalogModel) => boolean
 }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'update:modelValue', id: string): void }>()
 
@@ -100,7 +108,8 @@ watch(
 const problemOf = (id: string) => sendProblem(props.world, id)
 const matches = computed(() => {
   const q = query.value.trim().toLowerCase()
-  return props.world.catalog.filter(
+  const base = props.filter ? props.world.catalog.filter(props.filter) : props.world.catalog
+  return base.filter(
     (m) => !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
   )
 })

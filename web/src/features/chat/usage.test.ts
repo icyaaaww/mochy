@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseImageGenMeta } from './mappers/displayMetadata'
 import type { Message } from './types'
 import { formatTokens, parseTokenUsage, summarizeUsage, type TokenUsage } from './usage'
 
@@ -83,6 +84,70 @@ describe('summarizeUsage', () => {
 
   it('has no cache rate before any input', () => {
     expect(at(0).cacheRate).toBeUndefined()
+  })
+
+  // A pure-image round as the server stamps its display; its upstream still reports tokens.
+  const imageRound = (generatedImages: number) =>
+    msg('assistant', {
+      imageGen: parseImageGenMeta({ model: 'img', pure_image: true }),
+      usage: { prompt: 12, completion: 100, cached: 0, generatedImages },
+    })
+
+  it('keeps the context of the latest round that read the conversation after image rounds', () => {
+    const s = summarizeUsage(
+      [
+        msg('user'),
+        msg('assistant', { usage: u(149_000, 120_000, 1_000) }),
+        msg('user'),
+        imageRound(2),
+        msg('user'),
+        imageRound(1),
+      ],
+      200_000
+    )
+    expect(s).toMatchObject({
+      context: 150_000,
+      share: 0.75,
+      input: 149_024,
+      output: 1_200,
+      rounds: 3,
+    })
+    expect(s).not.toHaveProperty('generatedImages')
+    expect(
+      summarizeUsage([msg('assistant', { usage: u(170_000, 0, 0) }), imageRound(1)], 200_000)?.warn
+    ).toBe(true)
+  })
+
+  it('takes no context from an image round that reported no tokens', () => {
+    const s = summarizeUsage(
+      [
+        msg('assistant', { usage: u(100_000, 0, 0) }),
+        msg('assistant', { usage: { prompt: 0, completion: 0, cached: 0, generatedImages: 1 } }),
+      ],
+      200_000
+    )
+    expect(s).toMatchObject({ context: 100_000, share: 0.5, rounds: 2 })
+  })
+
+  it('has no context figure when every round only generated images, billed by tokens', () => {
+    const s = summarizeUsage([msg('user'), imageRound(1), msg('user'), imageRound(4)], 200_000)
+    expect(s).toMatchObject({ input: 24, output: 200, cacheRate: 0, rounds: 2, warn: false })
+    expect(s?.context).toBeUndefined()
+    expect(s?.share).toBeUndefined()
+  })
+
+  it('is undefined when the rounds only generated images and counted no tokens', () => {
+    const noTokens = (generatedImages: number) =>
+      msg('assistant', { usage: { prompt: 0, completion: 0, cached: 0, generatedImages } })
+    expect(summarizeUsage([msg('user'), noTokens(2), noTokens(1)], 200_000)).toBeUndefined()
+  })
+
+  it('still summarizes rounds that counted no tokens and generated no images', () => {
+    expect(summarizeUsage([msg('assistant', { usage: u(0, 0, 0) })])).toMatchObject({
+      input: 0,
+      output: 0,
+      rounds: 1,
+    })
   })
 })
 

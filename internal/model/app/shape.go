@@ -7,14 +7,14 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-// shapeForModel gives every message the one shape it is sent in (chat row
-// 56, old 447485f prepareMessagesForModel): a user message with a non-text
-// part sends its parts and no Content; one with text parts only sends them
-// joined as Content; any other role but a tool result sends input parts as
-// text, and an assistant reply with an image (which no wire format takes
-// back) sends its text and reasoning only. A message never carries both
-// Content and parts. Changed messages are
-// copies; input is not modified.
+// shapeForModel gives every message the one shape it is sent in: a user
+// message with a non-text part sends its parts and no Content; one with text
+// parts only sends them joined as Content; any other role but a tool result
+// sends input parts as text; an assistant reply carrying images preserves its
+// AssistantGenMultiContent so media.go resolves blob URLs and the protocol
+// adapter handles same-origin preservation vs hoisting. A message never
+// carries both Content and parts. Changed messages are copies; input is not
+// modified.
 func shapeForModel(input []*schema.Message) []*schema.Message {
 	out := input
 	copied := false
@@ -50,9 +50,20 @@ func shapeMessage(m *schema.Message) (*schema.Message, bool) {
 		c := *m
 		c.Content, c.UserInputMultiContent = joinInput(m), nil
 		return &c, true
-	case slices.ContainsFunc(m.AssistantGenMultiContent, func(p schema.MessageOutputPart) bool { return p.Image != nil }):
+	case m.Role == schema.Assistant && slices.ContainsFunc(m.AssistantGenMultiContent, func(p schema.MessageOutputPart) bool { return p.Image != nil }):
+		if m.Content == "" {
+			return m, false
+		}
 		c := *m
-		c.Content, c.ReasoningContent, c.AssistantGenMultiContent = joinOutput(m), reasoningOf(m), nil
+		hasText := slices.ContainsFunc(m.AssistantGenMultiContent, func(p schema.MessageOutputPart) bool {
+			return p.Type == schema.ChatMessagePartTypeText && p.Text != ""
+		})
+		if !hasText {
+			c.AssistantGenMultiContent = append([]schema.MessageOutputPart{
+				{Type: schema.ChatMessagePartTypeText, Text: m.Content},
+			}, m.AssistantGenMultiContent...)
+		}
+		c.Content = ""
 		return &c, true
 	}
 	return m, false
@@ -71,32 +82,6 @@ func joinInput(m *schema.Message) string {
 	for _, p := range m.UserInputMultiContent {
 		if p.Type == schema.ChatMessagePartTypeText {
 			b.WriteString(p.Text)
-		}
-	}
-	return b.String()
-}
-
-func joinOutput(m *schema.Message) string {
-	if m.Content != "" {
-		return m.Content
-	}
-	var b strings.Builder
-	for _, p := range m.AssistantGenMultiContent {
-		if p.Type == schema.ChatMessagePartTypeText {
-			b.WriteString(p.Text)
-		}
-	}
-	return b.String()
-}
-
-func reasoningOf(m *schema.Message) string {
-	if m.ReasoningContent != "" {
-		return m.ReasoningContent
-	}
-	var b strings.Builder
-	for _, p := range m.AssistantGenMultiContent {
-		if p.Reasoning != nil {
-			b.WriteString(p.Reasoning.Text)
 		}
 	}
 	return b.String()

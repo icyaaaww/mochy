@@ -132,7 +132,7 @@ func renderDeltaText(d wire.ContextDelta, prevCS wire.CloudSpaceState, readActiv
 			sections = append(sections, s)
 		}
 	} else if needReadCloudHint {
-		sections = append(sections, "Cloud space: Read, Write, Edit and Glob take a space:/ reference to the user's cloud space; Grep does not.")
+		sections = append(sections, readCloudHint)
 	}
 	if d.WebMonth != "" {
 		sections = append(sections, renderWebMonth(d.WebMonth))
@@ -258,13 +258,16 @@ func renderAgentsDelta(added, updated []wire.PresetSummary, removed []string) st
 	return strings.Join(parts, "\n")
 }
 
+// readCloudHint tells the model which file tools take the user's cloud space.
+const readCloudHint = "Cloud space: Read, Write, Edit and Glob take a space:/ reference to the user's cloud space; Grep does not."
+
 func renderEpochCloudSpace(cur, prev wire.CloudSpaceState, readActive, cloudActive bool) string {
 	if !cloudActive {
 		return ""
 	}
 	if cur.Available {
 		if readActive {
-			base := "Cloud space: Read, Write, Edit and Glob take a space:/ reference to the user's cloud space; Grep does not."
+			base := readCloudHint
 			if cloudSpaceSwitched(cur, prev) {
 				return base + " Note: the mounted cloud space has changed since earlier turns; prior space:/ references belonged to another cloud space and may not exist or may differ here."
 			}
@@ -293,6 +296,9 @@ func renderCloudSpaceDelta(next, prev wire.CloudSpaceState, readActive bool) str
 	}
 	if !readActive {
 		return ""
+	}
+	if prev.Available && prev.ReadCloudOff {
+		return readCloudHint
 	}
 	if prev.LastSpaceID != "" && !prev.Available {
 		return "Cloud space update: the cloud space is available again; Read, Write, Edit and Glob take a space:/ reference to the user's cloud space; Grep does not."

@@ -620,6 +620,7 @@ func TestMidRunEditsInstructionsAndCloudSpaceMigration(t *testing.T) {
 		h.cloudSpace = cs
 		h.spec = func(s *app.AttemptSpec) {
 			s.Config.Selection.Skills = []string{"deploy"}
+			s.Config.Selection.Groups = []string{"fs"} // Read reaches space:/ only with the file tools
 		}
 		h.tool("Agent", tool.Traits{ConcurrentSafe: tool.Yes, Defers: tool.DeferDelegation}, reply("ok"))
 		h.tool("activate_skill", idem, reply("ok"))

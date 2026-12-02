@@ -1,162 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, inject, nextTick, ref, shallowRef, type Ref } from 'vue'
-import { mount } from '@vue/test-utils'
+import { nextTick, ref } from 'vue'
+import { computeAtBottom } from './useStickToBottom'
 import {
-  captureBottomAnchorKey,
-  computeAtBottom,
-  useStickToBottom,
-  type UseStickToBottomResult,
-} from './useStickToBottom'
+  flushFrame,
+  makeEl,
+  mountStickToBottom,
+  useManualFrames,
+  type FakeEl,
+} from '@/test/stickToBottom'
 
-// ---------------------------------------------------------------------------
-// Controllable RAF — tests drive frames manually.
-// ---------------------------------------------------------------------------
-let rafCallbacks = new Map<number, (ts: number) => void>()
-let nextRafId = 0
-let clock = 0
-
-const flushFrame = () => {
-  clock += 16
-  const pending = rafCallbacks
-  rafCallbacks = new Map()
-  pending.forEach((cb) => cb(clock))
-}
-
-beforeEach(() => {
-  rafCallbacks = new Map()
-  nextRafId = 0
-  clock = 0
-  globalThis.requestAnimationFrame = ((cb: (ts: number) => void) => {
-    const id = ++nextRafId
-    rafCallbacks.set(id, cb)
-    return id
-  }) as typeof requestAnimationFrame
-  globalThis.cancelAnimationFrame = (id) => {
-    rafCallbacks.delete(id)
-  }
-})
-
-afterEach(() => {
-  rafCallbacks.clear()
-  vi.unstubAllGlobals()
-})
-
-// ---------------------------------------------------------------------------
-// Fake scrollable element: tracks scrollTop writes and a scroll listener.
-// ---------------------------------------------------------------------------
-interface FakeEl {
-  scrollTop: number
-  scrollHeight: number
-  clientHeight: number
-  scrollRangeFraction: number
-  style: { overflowY: string }
-  writes: number[]
-  scrollToCalls: Array<{ top: number; behavior?: string }>
-  _listener: (() => void) | null
-  inputListeners: Map<string, Set<(event: Event) => void>>
-  addEventListener: (type: string, fn: (event: Event) => void) => void
-  removeEventListener: (type: string, fn: (event: Event) => void) => void
-  scrollTo: (o: { top: number; behavior?: string }) => void
-  /** Simulate the browser firing a scroll event for the current scrollTop. */
-  fireScroll: () => void
-  /** Simulate a user input event (wheel, touchstart, pointerdown...) on `target`. */
-  fireInput: (type: string, target?: unknown, init?: Record<string, unknown>) => void
-  /** Simulate a manual scroll: input event first, then the resulting scroll. */
-  userScroll: (top: number) => void
-}
-
-function makeEl(scrollHeight = 1000, clientHeight = 500, scrollTop = 500): FakeEl {
-  const el: FakeEl = {
-    scrollTop,
-    scrollHeight,
-    clientHeight,
-    scrollRangeFraction: 0,
-    style: { overflowY: '' },
-    writes: [],
-    scrollToCalls: [],
-    _listener: null,
-    inputListeners: new Map(),
-    addEventListener(type, fn) {
-      if (type === 'scroll') this._listener = fn as () => void
-      else this.inputListeners.set(type, (this.inputListeners.get(type) ?? new Set()).add(fn))
-    },
-    removeEventListener(type, fn) {
-      if (type === 'scroll') this._listener = null
-      else this.inputListeners.get(type)?.delete(fn)
-    },
-    fireInput(type, target = el, init = {}) {
-      const event = {
-        type,
-        target,
-        pointerType: 'mouse',
-        button: 0,
-        pointerId: 1,
-        clientX: 0,
-        clientY: 100,
-        touches: [{ clientY: 100 }],
-        ...init,
-      } as unknown as Event
-      this.inputListeners.get(type)?.forEach((fn) => fn(event))
-    },
-    userScroll(top) {
-      this.fireInput('wheel', el, { deltaY: top - this.scrollTop || 1 })
-      this.scrollTop = top
-      this.fireScroll()
-    },
-    scrollTo(o) {
-      this.scrollToCalls.push(o)
-      this.scrollTop = o.top
-    },
-    fireScroll() {
-      this._listener?.()
-    },
-  }
-  // Intercept scrollTop assignments to record programmatic writes.
-  let _top = scrollTop
-  Object.defineProperty(el, 'scrollTop', {
-    get: () => _top,
-    set: (v: number) => {
-      _top = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight + el.scrollRangeFraction))
-      el.writes.push(_top)
-    },
-  })
-  return el
-}
-
-function setup(
-  el: FakeEl,
-  isGenerating: Ref<boolean>,
-  isMobile: Ref<boolean>,
-  followRoom = 0,
-  followsGrowth?: () => boolean,
-  followRows?: () => ArrayLike<Element>
-) {
-  let api!: UseStickToBottomResult
-  let captureAnchor!: () => () => void
-  const Child = defineComponent({
-    setup() {
-      captureAnchor = inject(captureBottomAnchorKey, () => () => {})
-      return () => null
-    },
-  })
-  const Comp = defineComponent({
-    setup() {
-      // A template ref holds the raw element (DOM nodes are never proxied).
-      const scrollRef = shallowRef(el as unknown as HTMLElement)
-      api = useStickToBottom({
-        scrollRef,
-        isGenerating,
-        isMobile,
-        followRoom,
-        followsGrowth,
-        followRows,
-      })
-      return () => h(Child)
-    },
-  })
-  const wrapper = mount(Comp)
-  return { api, wrapper, captureAnchor }
-}
+useManualFrames()
 
 describe('computeAtBottom', () => {
   it('true at exact bottom', () => {
@@ -186,7 +39,7 @@ describe('useStickToBottom', () => {
     it('a programmatic write does NOT mark the user as scrolling', () => {
       const el = makeEl(1000, 500, 500) // at bottom
       const gen = ref(true)
-      const { api } = setup(el, gen, ref(false))
+      const { api } = mountStickToBottom(el, gen, ref(false))
       api.start()
 
       // content grows → pin schedules a write
@@ -206,7 +59,7 @@ describe('useStickToBottom', () => {
 
     it('keeps following a new tool after the previous tool shrinks and clamps the viewport', () => {
       const el = makeEl(1100, 500, 600)
-      const { api, wrapper } = setup(el, ref(true), ref(false))
+      const { api, wrapper } = mountStickToBottom(el, ref(true), ref(false))
       api.start()
       api.pin()
       flushFrame()
@@ -232,7 +85,7 @@ describe('useStickToBottom', () => {
 
     it('recognizes a native shrink event delivered before the resize observer', () => {
       const el = makeEl(1100, 500, 600)
-      const { api, wrapper } = setup(el, ref(false), ref(false))
+      const { api, wrapper } = mountStickToBottom(el, ref(false), ref(false))
       api.start()
       api.pin({ requireGenerating: false })
       flushFrame()
@@ -254,7 +107,7 @@ describe('useStickToBottom', () => {
 
     it('coalesced programmatic events cannot swallow the next user scroll', () => {
       const el = makeEl(1000, 500, 500)
-      const { api, wrapper } = setup(el, ref(true), ref(false))
+      const { api, wrapper } = mountStickToBottom(el, ref(true), ref(false))
       api.start()
       el.scrollHeight = 1100
       api.pin()
@@ -277,7 +130,7 @@ describe('useStickToBottom', () => {
     it('a genuine user scroll sets isScrolling and blocks pin', () => {
       const el = makeEl(2000, 500, 1500) // at bottom (2000-1500-500=0)
       const gen = ref(true)
-      const { api } = setup(el, gen, ref(false))
+      const { api } = mountStickToBottom(el, gen, ref(false))
       api.start()
 
       // user scrolls up to 400 (distance 1100 > 200) — NOT a programmatic write
@@ -297,7 +150,7 @@ describe('useStickToBottom', () => {
       try {
         const el = makeEl(1000, 500, 500) // at bottom
         const gen = ref(true)
-        const { api } = setup(el, gen, ref(false))
+        const { api } = mountStickToBottom(el, gen, ref(false))
         api.start()
 
         // user scroll while still within threshold → isScrolling=true, atBottom stays true
@@ -322,7 +175,7 @@ describe('useStickToBottom', () => {
   describe('layout measurement anchor', () => {
     it('restores bottom before paint after measuring a collapsed tool, without pausing following', () => {
       const el = makeEl(1400, 500, 800)
-      const { api, wrapper, captureAnchor } = setup(el, ref(false), ref(false))
+      const { api, wrapper, captureAnchor } = mountStickToBottom(el, ref(false), ref(false))
       api.start()
       api.forceToBottom()
       el.fireScroll()
@@ -353,7 +206,7 @@ describe('useStickToBottom', () => {
       'does not capture a history position even inside the near-bottom threshold (%s)',
       (top) => {
         const el = makeEl(1400, 500, top)
-        const { api, wrapper, captureAnchor } = setup(el, ref(false), ref(false))
+        const { api, wrapper, captureAnchor } = mountStickToBottom(el, ref(false), ref(false))
         api.start()
         const restore = captureAnchor()
         el.scrollHeight = 1450
@@ -385,7 +238,7 @@ describe('useStickToBottom', () => {
         vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce') }))
       const el = makeEl(1000, 500, 500)
       const content = document.createElement('div')
-      const { api, wrapper } = setup(el, ref(true), ref(false), ROOM, options.still)
+      const { api, wrapper } = mountStickToBottom(el, ref(true), ref(false), ROOM, options.still)
       api.start()
       api.observeContent(content)
       // Pinned by a first re-pin, as a conversation is by the time it streams.
@@ -562,7 +415,14 @@ describe('useStickToBottom', () => {
       ;(el as unknown as HTMLElement).getBoundingClientRect = () => ({ top: 0 }) as DOMRect
       const content = document.createElement('div')
       content.getBoundingClientRect = () => ({ top: -el.scrollTop }) as DOMRect
-      const { api, wrapper } = setup(el, ref(true), ref(false), ROOM, undefined, () => rows)
+      const { api, wrapper } = mountStickToBottom(
+        el,
+        ref(true),
+        ref(false),
+        ROOM,
+        undefined,
+        () => rows
+      )
       api.start()
       api.observeContent(content)
       api.pin()
@@ -586,7 +446,7 @@ describe('useStickToBottom', () => {
   describe('pin gate', () => {
     it('follows subpixel growth even when rounded scroll metrics do not change', () => {
       const el = makeEl(1000, 500, 500)
-      const { api, wrapper } = setup(el, ref(true), ref(false))
+      const { api, wrapper } = mountStickToBottom(el, ref(true), ref(false))
       api.start()
       el.scrollRangeFraction = 0.375
       api.pin()
@@ -602,7 +462,7 @@ describe('useStickToBottom', () => {
 
     it('no-op when not at bottom', () => {
       const el = makeEl(2000, 500, 0) // far from bottom
-      const { api } = setup(el, ref(true), ref(false))
+      const { api } = mountStickToBottom(el, ref(true), ref(false))
       api.start() // recomputes atBottom → false
       api.pin()
       flushFrame()
@@ -611,7 +471,7 @@ describe('useStickToBottom', () => {
 
     it('no-op when not generating (default requireGenerating)', () => {
       const el = makeEl(1000, 500, 500)
-      const { api } = setup(el, ref(false), ref(false))
+      const { api } = mountStickToBottom(el, ref(false), ref(false))
       api.start()
       el.scrollHeight = 1100
       api.pin()
@@ -621,7 +481,7 @@ describe('useStickToBottom', () => {
 
     it('coalesces many pin() calls into one write per frame', () => {
       const el = makeEl(1000, 500, 500)
-      const { api } = setup(el, ref(true), ref(false))
+      const { api } = mountStickToBottom(el, ref(true), ref(false))
       api.start()
       el.scrollHeight = 1100
       api.pin()
@@ -644,7 +504,7 @@ describe('useStickToBottom', () => {
         }
       )
       const el = makeEl(1000, 500, 500)
-      const { api, wrapper } = setup(el, ref(false), ref(false))
+      const { api, wrapper } = mountStickToBottom(el, ref(false), ref(false))
       api.start()
       api.observeContent(document.createElement('div'))
       el.scrollHeight = 1100
@@ -676,7 +536,7 @@ describe('useStickToBottom', () => {
         }
       )
       const el = makeEl(1000, 500, top)
-      const { api, wrapper } = setup(el, ref(false), ref(true))
+      const { api, wrapper } = mountStickToBottom(el, ref(false), ref(true))
       api.start()
       api.observeContent(document.createElement('div'))
       expect(observed).toContainEqual(el)
@@ -721,7 +581,7 @@ describe('useStickToBottom', () => {
             bottom: rawBottom + (parseFloat(content.style.top) || 0),
           }) as DOMRect
       )
-      const { api, wrapper } = setup(el, ref(true), ref(false))
+      const { api, wrapper } = mountStickToBottom(el, ref(true), ref(false))
       try {
         api.start()
         api.observeContent(content)
@@ -778,7 +638,7 @@ describe('useStickToBottom', () => {
         position: 'relative',
         transform: node === content && shift ? `matrix(1, 0, 0, 1, 0, ${shift})` : 'none',
       }))
-      const { api, wrapper } = setup(el, ref(false), ref(true))
+      const { api, wrapper } = mountStickToBottom(el, ref(false), ref(true))
       try {
         api.start()
         api.observeContent(content)
@@ -816,7 +676,7 @@ describe('useStickToBottom', () => {
         }
       )
       const el = makeEl(1000, 500, 500)
-      const { api, wrapper } = setup(el, ref(true), ref(false))
+      const { api, wrapper } = mountStickToBottom(el, ref(true), ref(false))
       api.start()
       api.observeContent(document.createElement('div'))
       // Still within the bottom threshold, but actively scrolling by hand.
@@ -829,12 +689,43 @@ describe('useStickToBottom', () => {
       expect(el.writes).toEqual([])
       wrapper.unmount()
     })
+
+    it('leaves following when the reader opens something where it stands: what grows there extends the page', () => {
+      let resize!: () => void
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resize = callback
+          }
+          observe() {}
+          disconnect() {}
+        }
+      )
+      const el = makeEl(1000, 500, 500)
+      const { api, wrapper, detach } = mountStickToBottom(el, ref(true), ref(false))
+      api.start()
+      api.observeContent(document.createElement('div'))
+      // A send's settle onto the bottom is still running when the reader opens a pile.
+      api.forceToBottom()
+      el.writes = []
+      detach()
+      expect(api.atBottom.value).toBe(false)
+      el.scrollHeight = 1800
+      resize()
+      api.pin()
+      flushFrame()
+      flushFrame()
+      expect(el.scrollTop).toBe(500)
+      expect(el.writes).toEqual([])
+      wrapper.unmount()
+    })
   })
 
   describe('forceToBottom', () => {
     it('instant write + sets atBottom true (no smooth scrollTo)', () => {
       const el = makeEl(1000, 500, 0)
-      const { api } = setup(el, ref(false), ref(false))
+      const { api } = mountStickToBottom(el, ref(false), ref(false))
       api.start()
       expect(api.atBottom.value).toBe(false)
       api.forceToBottom()
@@ -845,7 +736,7 @@ describe('useStickToBottom', () => {
 
     it('settles: re-pins to the bottom as content height grows over frames', () => {
       const el = makeEl(1000, 500, 0)
-      const { api } = setup(el, ref(false), ref(false))
+      const { api } = mountStickToBottom(el, ref(false), ref(false))
       api.start()
       api.forceToBottom() // writes to 500 now
       expect(el.writes).toContain(500)
@@ -857,7 +748,7 @@ describe('useStickToBottom', () => {
 
     it('settle aborts if the user scrolls away mid-follow', () => {
       const el = makeEl(1000, 500, 0)
-      const { api } = setup(el, ref(false), ref(false))
+      const { api } = mountStickToBottom(el, ref(false), ref(false))
       api.start()
       api.forceToBottom() // writes to 500, arms the programmatic counter
       // The browser first fires the scroll event for our own programmatic write
@@ -875,7 +766,7 @@ describe('useStickToBottom', () => {
   describe('cleanup', () => {
     it('removes the scroll listener on unmount', () => {
       const el = makeEl(1000, 500, 500)
-      const { api, wrapper } = setup(el, ref(true), ref(false))
+      const { api, wrapper } = mountStickToBottom(el, ref(true), ref(false))
       api.start()
       expect(el._listener).not.toBeNull()
       wrapper.unmount()
@@ -887,7 +778,7 @@ describe('useStickToBottom', () => {
 describe('smooth return and strict arrival', () => {
   it('scrolls through intermediate positions, follows growth and only clears on arrival', () => {
     const el = makeEl(4000, 500, 300)
-    const { api, wrapper } = setup(el, ref(true), ref(false))
+    const { api, wrapper } = mountStickToBottom(el, ref(true), ref(false))
     api.start()
     expect(api.arrivedBottom.value).toBe(false)
     api.smoothToBottom()
@@ -909,7 +800,7 @@ describe('smooth return and strict arrival', () => {
   })
   it('cancels without snapping and distinguishes near-bottom from arrived', () => {
     const el = makeEl(2000, 500, 1400)
-    const { api, wrapper } = setup(el, ref(false), ref(false))
+    const { api, wrapper } = mountStickToBottom(el, ref(false), ref(false))
     api.start()
     expect(api.atBottom.value).toBe(true)
     expect(api.arrivedBottom.value).toBe(false)
@@ -950,7 +841,7 @@ describe('user intent from input, not scroll events', () => {
   const mountPinned = (generating = true, mobile = false) => {
     const el = makeEl(1000, 500, 500)
     const isGenerating = ref(generating)
-    const ctx = setup(el, isGenerating, ref(mobile))
+    const ctx = mountStickToBottom(el, isGenerating, ref(mobile))
     ctx.api.start()
     ctx.api.observeContent(document.createElement('div'))
     return { el, isGenerating, ...ctx }

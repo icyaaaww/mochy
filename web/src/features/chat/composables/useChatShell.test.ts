@@ -35,8 +35,19 @@ vi.mock('@/features/chat/composables/useChat', () => ({
   isEphemeralConversationId: (id: string) => id === 'capability-demo',
 }))
 
+const resolveBranchAttachments = vi.fn()
+vi.mock('@/shared/api/chatApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/shared/api/chatApi')>()),
+  resolveBranchAttachments: (...args: unknown[]) => resolveBranchAttachments(...args),
+}))
+
 import { useChatShell } from '@/features/chat/composables/useChatShell'
+import {
+  injectSessionImageRefresh,
+  type SessionImageRefreshHost,
+} from '@/features/chat/composables/imageRefreshContext'
 import { readAppStorage } from '@/shared/lib/storage/appStorage'
+import { useChatStore } from '@/features/chat/stores/chatStore'
 import {
   readLastConversationMessages,
   writeLastConversationMessages,
@@ -117,5 +128,75 @@ describe('useChatShell — open conversation', () => {
     expect(loadSessions).toHaveBeenCalledTimes(1)
     expect(selectConversation).not.toHaveBeenCalled()
     expect(activeConversationId.value).toBeNull()
+  })
+})
+
+describe('useChatShell — attachment resolution', () => {
+  // The shell provides the host; a descendant injects it as the message views do.
+  function mountWithChild() {
+    let host: SessionImageRefreshHost | undefined
+    const Child = defineComponent({
+      setup() {
+        host = injectSessionImageRefresh()
+        return () => h('span')
+      },
+    })
+    const Host = defineComponent({
+      setup() {
+        useChatShell()
+        return () => h(Child)
+      },
+    })
+    mount(Host)
+    return () => host!
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    activeConversationId.value = null
+    resolveBranchAttachments.mockReset()
+  })
+
+  it('resolves references on the named branch, else the open one', async () => {
+    const resolved = { 'attachment:/n1/0': { key: 'k', mime: 'image/png', origin_key: 'o' } }
+    resolveBranchAttachments.mockResolvedValue(resolved)
+    const host = mountWithChild()
+    activeConversationId.value = 'branch-open'
+
+    await expect(host().resolveAttachments('branch-1', ['attachment:/n1/0'])).resolves.toEqual(
+      resolved
+    )
+    expect(resolveBranchAttachments).toHaveBeenLastCalledWith('branch-1', ['attachment:/n1/0'])
+    await host().resolveAttachments(undefined, ['attachment:/n1/0'])
+    expect(resolveBranchAttachments).toHaveBeenLastCalledWith('branch-open', ['attachment:/n1/0'])
+  })
+
+  it("resolves a map node's references on the branch it shows, not the entry's", async () => {
+    resolveBranchAttachments.mockResolvedValue({})
+    const host = mountWithChild()
+    useChatStore().showView({ sourceId: 'entry-a', session: 'branch-b', path: [], messages: [] })
+
+    await host().resolveAttachments('entry-a', ['attachment:/n1/0'])
+    expect(resolveBranchAttachments).toHaveBeenLastCalledWith('branch-b', ['attachment:/n1/0'])
+    await host().resolveAttachments('entry-c', ['attachment:/n1/0'])
+    expect(resolveBranchAttachments).toHaveBeenLastCalledWith('entry-c', ['attachment:/n1/0'])
+  })
+
+  it('asks the server nothing for no references or a conversation it does not hold', async () => {
+    const host = mountWithChild()
+    await expect(host().resolveAttachments('branch-1', [])).resolves.toEqual({})
+    await expect(
+      host().resolveAttachments('capability-demo', ['attachment:/n/0'])
+    ).resolves.toEqual({})
+    await expect(host().resolveAttachments(null, ['attachment:/n/0'])).resolves.toEqual({})
+    expect(resolveBranchAttachments).not.toHaveBeenCalled()
+  })
+
+  it('lets a failed request reach the caller', async () => {
+    resolveBranchAttachments.mockRejectedValue(new Error('offline'))
+    const host = mountWithChild()
+    await expect(host().resolveAttachments('branch-1', ['attachment:/n/0'])).rejects.toThrow(
+      'offline'
+    )
   })
 })

@@ -9,8 +9,10 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/runevent"
 )
 
@@ -31,22 +33,6 @@ const (
 // ContextState is the value of context_state.
 type ContextState struct {
 	InstructionsHash string `json:"instructions_hash"`
-}
-
-// ImageContent is the value of image_content (runevent.ImageContentName,
-// old internal/api/chat.go). Key is the stored image's internal blob key;
-// runevent.SignImages rewrites it to a fetchable url on each client stream.
-type ImageContent struct {
-	MessageID string `json:"messageId"`
-	MIMEType  string `json:"mime_type"`
-	Key       string `json:"key"`
-}
-
-// shownImage is one image of tool_result_metadata.images (old
-// toolResultImagePayload).
-type shownImage struct {
-	MIMEType string `json:"mime_type"`
-	Key      string `json:"key"`
 }
 
 // resultMedia stores the images of a tool result by key and returns them
@@ -77,17 +63,33 @@ func (a *attempt) resultMedia(ctx context.Context, exec string, r *schema.ToolRe
 			a.d.log.Warn("tool image is not stored; dropped", "run", a.spec.Run, "exec", exec)
 			continue
 		}
-		out = append(out, wire.Image{Key: key, Mime: img.MIMEType})
+		out = append(out, wire.Image{Key: key, Mime: img.MIMEType, SourceRef: msg.ToolSourceRef(p)})
 	}
 	return out, nil
 }
 
-// shownImages lists a result node's images for its metadata.
-func shownImages(n wire.Node) []shownImage {
-	var out []shownImage
-	for _, p := range n.Parts {
-		if img, ok := p.(wire.Image); ok {
-			out = append(out, shownImage{MIMEType: img.Mime, Key: img.Key})
+// shownImage is img, attachment idx of node, as a stream stores it. A
+// scaled copy also records its original's blob key, which origin finds on
+// the run's path, so a client merges the two.
+func shownImage(node kernel.NodeID, idx int, img wire.Image,
+	origin func(resourceuri.AttachmentRef) (string, bool)) runevent.ShownImage {
+	s := runevent.ShownImage{MIMEType: img.Mime, Key: img.Key,
+		Attach: resourceuri.AttachmentRef{Node: node, Index: idx}, Source: img.SourceRef}
+	if !img.SourceRef.IsZero() && origin != nil {
+		if key, ok := origin(img.SourceRef); ok {
+			s.OriginBlobKey = key
+		}
+	}
+	return s
+}
+
+// shownImages lists a result node's stored images for its metadata.
+func shownImages(n wire.Node, origin func(resourceuri.AttachmentRef) (string, bool)) []runevent.ShownImage {
+	var out []runevent.ShownImage
+	attach := wire.AttachmentIndices(n.Parts)
+	for i, p := range n.Parts {
+		if img, ok := p.(wire.Image); ok && img.Key != "" {
+			out = append(out, shownImage(n.ID, attach[i], img, origin))
 		}
 	}
 	return out
@@ -95,10 +97,10 @@ func shownImages(n wire.Node) []shownImage {
 
 // resultMetadata is the tool_result_metadata event of result node n, the
 // display-only data a client shows with the result: n's display with its
-// call's id, and its images. A node with neither has none (nil); a display
-// that is not an object is an error.
-func resultMetadata(n wire.Node) (*runevent.Event, error) {
-	images := shownImages(n)
+// call's id, and its images (shownImages). A node with neither has none
+// (nil); a display that is not an object is an error.
+func resultMetadata(n wire.Node, origin func(resourceuri.AttachmentRef) (string, bool)) (*runevent.Event, error) {
+	images := shownImages(n, origin)
 	if len(n.Display) == 0 && len(images) == 0 {
 		return nil, nil
 	}
@@ -118,51 +120,58 @@ func resultMetadata(n wire.Node) (*runevent.Event, error) {
 }
 
 // withImages adds images to a tool_result_metadata value.
-func withImages(m runevent.ToolResultMetadata, images []shownImage) any {
+func withImages(m runevent.ToolResultMetadata, images []runevent.ShownImage) any {
 	if len(images) == 0 {
 		return m
 	}
 	return struct {
 		runevent.ToolResultMetadata
-		Images []shownImage `json:"images"`
+		Images []runevent.ShownImage `json:"images"`
 	}{m, images}
 }
 
-// imageContentEvents builds one image_content event per stored image of m.
-func imageContentEvents(msgID string, m *schema.Message) ([]runevent.Event, error) {
-	var out []runevent.Event
-	for _, p := range m.AssistantGenMultiContent {
-		if p.Image == nil {
+// roundMediaEvents are the image_content and message_display events of the
+// final assistant node n, which CommitRound stages in the round's Tx so they
+// commit with the node: no client sees them before it, and a retried commit
+// never repeats them. A stored image is shown with its place among the
+// node's attachments, at the time the body ended.
+func roundMediaEvents(n wire.Node) ([]runevent.Event, error) {
+	var evs []runevent.Event
+	attach := wire.AttachmentIndices(n.Parts)
+	for i, p := range n.Parts {
+		img, ok := p.(wire.Image)
+		if !ok || img.Key == "" {
 			continue
 		}
-		key, ok := msg.OutputBlobKey(p)
-		if !ok {
-			continue
-		}
-		ev, err := runevent.NewCustom(runevent.ImageContentName, ImageContent{
-			MessageID: msgID,
-			MIMEType:  p.Image.MIMEType,
-			Key:       key,
+		ev, err := runevent.NewCustom(runevent.ImageContentName, runevent.ImageContent{
+			MessageID:  string(n.ID),
+			ShownImage: shownImage(n.ID, attach[i], img, nil),
 		})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("encode image_content: %w", err)
 		}
-		out = append(out, ev)
+		if n.Timing.Body.End != 0 {
+			ev.ContentAt = n.Timing.Body.End
+			ev.PreviousContentAt = n.Timing.Body.Previous
+		}
+		evs = append(evs, ev)
 	}
-	return out, nil
-}
-
-// emitImages sends one image_content per image of the committed reply m,
-// whose images are stored by now. Caller holds mu.
-func (a *attempt) emitImages(id string, m *schema.Message) {
-	evs, err := imageContentEvents(id, m)
-	if err != nil {
-		a.d.log.Warn("image_content not encodable; not sent", "run", a.spec.Run, "err", err)
-		return
+	if len(n.Display) > 0 {
+		var env struct {
+			ImageGen json.RawMessage `json:"image_gen"`
+		}
+		if err := json.Unmarshal(n.Display, &env); err == nil && len(env.ImageGen) > 0 && string(env.ImageGen) != "null" {
+			ev, err := runevent.NewCustom(runevent.MessageDisplayName, runevent.MessageDisplay{
+				MessageID: string(n.ID),
+				ImageGen:  env.ImageGen,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("encode message_display: %w", err)
+			}
+			evs = append(evs, ev)
+		}
 	}
-	for _, ev := range evs {
-		a.emit(ev)
-	}
+	return evs, nil
 }
 
 // oneBody gives a reply with output parts one body: a provider that sends

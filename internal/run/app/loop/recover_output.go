@@ -66,7 +66,7 @@ func recoverStream(ctx context.Context, log execapp.StreamLog, w Write, r Resume
 	origin := r.By
 	origin.Run = w.Ref.Run
 	return &wire.Node{ID: p.id, Role: wire.RoleAssistant, Origin: origin, Parts: parts,
-		Incomplete: true, Superseded: true, Usage: p.usage, ReasoningMs: p.reasoningMs, Timing: p.timing}, nil
+		Incomplete: true, Superseded: true, Usage: p.usage, ReasoningMs: p.reasoningMs, Timing: p.timing, Display: p.display}, nil
 }
 
 type partialOutput struct {
@@ -77,6 +77,7 @@ type partialOutput struct {
 	usage           *wire.TokenUsage
 	reasoningMs     int64
 	timing          wire.ContentTiming
+	display         json.RawMessage
 }
 
 func (p *partialOutput) open(id string) {
@@ -125,7 +126,7 @@ func (p *partialOutput) apply(ctx context.Context, e runevent.Event) error {
 				p.reasoningMs = d.DurationMS
 			}
 		case runevent.ImageContentName:
-			var image ImageContent
+			var image runevent.ImageContent
 			if err := json.Unmarshal(e.Value, &image); err != nil {
 				return err
 			}
@@ -134,7 +135,22 @@ func (p *partialOutput) apply(ctx context.Context, e runevent.Event) error {
 				return nil
 			}
 			p.open(image.MessageID)
-			p.images = append(p.images, wire.Image{Key: image.Key, Mime: image.MIMEType})
+			p.images = append(p.images, wire.Image{Key: image.Key, Mime: image.MIMEType, SourceRef: image.Source})
+		case runevent.MessageDisplayName:
+			var md runevent.MessageDisplay
+			if err := json.Unmarshal(e.Value, &md); err != nil {
+				return err
+			}
+			if md.MessageID != "" {
+				p.open(md.MessageID)
+			}
+			if len(md.ImageGen) > 0 && string(md.ImageGen) != "null" {
+				raw, err := json.Marshal(map[string]json.RawMessage{"image_gen": md.ImageGen})
+				if err != nil {
+					return err
+				}
+				p.display = raw
+			}
 		}
 	}
 	recordContent(&p.timing, e)

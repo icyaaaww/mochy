@@ -346,8 +346,8 @@ func TestHistoryImagesSigned(t *testing.T) {
 	}
 	in, out := raw.Messages[0].In, raw.Messages[1].Out
 	wantIn := []string{`{"type":"text","text":"look"}`,
-		`{"type":"image_url","image":{"url":"https://signed/u1/u/u1/images/uploaded/a.png","mime_type":"image/png","extra":{"s3_key":"u/u1/images/uploaded/a.png"}}}`,
-		`{"type":"image_url","image":{"mime_type":"image/png","extra":{"s3_key":"u/u1/images/uploaded/bad.png"}}}`}
+		`{"type":"image_url","image":{"url":"https://signed/u1/u/u1/images/uploaded/a.png","mime_type":"image/png","extra":{"ref":"attachment:/n1/0","s3_key":"u/u1/images/uploaded/a.png"}}}`,
+		`{"type":"image_url","image":{"mime_type":"image/png","extra":{"ref":"attachment:/n1/1","s3_key":"u/u1/images/uploaded/bad.png"}}}`}
 	if len(in) != len(wantIn) {
 		t.Fatalf("user parts = %s", in)
 	}
@@ -356,7 +356,7 @@ func TestHistoryImagesSigned(t *testing.T) {
 			t.Errorf("user part %d = %s, want %s", i, in[i], wantIn[i])
 		}
 	}
-	wantOut := `{"type":"image_url","image":{"url":"https://signed/u1/u/u1/files/gen","mime_type":"image/webp","extra":{"s3_key":"u/u1/files/gen"}}}`
+	wantOut := `{"type":"image_url","image":{"url":"https://signed/u1/u/u1/files/gen","mime_type":"image/webp","extra":{"ref":"attachment:/n2/0","s3_key":"u/u1/files/gen"}}}`
 	if len(out) != 2 || string(out[1]) != wantOut {
 		t.Fatalf("assistant parts = %s, want image %s", out, wantOut)
 	}
@@ -374,8 +374,8 @@ func TestHistoryImagesSigned(t *testing.T) {
 	if code := w.do(http.MethodGet, "/v1/sessions/b1", "", &raw); code != http.StatusOK || len(raw.Messages) != 2 {
 		t.Fatalf("GET localfs = %d %+v", code, raw)
 	}
-	wantLocalIn := `{"type":"image_url","image":{"url":"/api/blob/u/u1/images/uploaded/a.png","mime_type":"image/png","extra":{"s3_key":"u/u1/images/uploaded/a.png"}}}`
-	wantLocalOut := `{"type":"image_url","image":{"url":"/api/blob/u/u1/files/gen","mime_type":"image/webp","extra":{"s3_key":"u/u1/files/gen"}}}`
+	wantLocalIn := `{"type":"image_url","image":{"url":"/api/blob/u/u1/images/uploaded/a.png","mime_type":"image/png","extra":{"ref":"attachment:/n1/0","s3_key":"u/u1/images/uploaded/a.png"}}}`
+	wantLocalOut := `{"type":"image_url","image":{"url":"/api/blob/u/u1/files/gen","mime_type":"image/webp","extra":{"ref":"attachment:/n2/0","s3_key":"u/u1/files/gen"}}}`
 	if string(raw.Messages[0].In[1]) != wantLocalIn || string(raw.Messages[1].Out[1]) != wantLocalOut {
 		t.Fatalf("localfs parts = in:%s out:%s", raw.Messages[0].In[1], raw.Messages[1].Out[1])
 	}
@@ -402,9 +402,9 @@ func TestHistoryImagesInline(t *testing.T) {
 		t.Fatalf("GET = %d %+v", code, raw)
 	}
 	want := []string{`{"type":"text","text":"look"}`,
-		`{"type":"image_url","image":{"base64data":"cG5nIQ==","mime_type":"image/png","extra":{"s3_key":"u/u1/pixel.png"}}}`,
-		`{"type":"image_url","image":{"url":"https://signed/u1/u/u1/gone.png","mime_type":"image/png","extra":{"s3_key":"u/u1/gone.png"}}}`,
-		`{"type":"image_url","image":{"url":"https://signed/u1/u/u1/public.png","mime_type":"image/png","extra":{"s3_key":"u/u1/public.png"}}}`}
+		`{"type":"image_url","image":{"base64data":"cG5nIQ==","mime_type":"image/png","extra":{"ref":"attachment:/n1/0","s3_key":"u/u1/pixel.png"}}}`,
+		`{"type":"image_url","image":{"url":"https://signed/u1/u/u1/gone.png","mime_type":"image/png","extra":{"ref":"attachment:/n1/1","s3_key":"u/u1/gone.png"}}}`,
+		`{"type":"image_url","image":{"url":"https://signed/u1/u/u1/public.png","mime_type":"image/png","extra":{"ref":"attachment:/n1/2","s3_key":"u/u1/public.png"}}}`}
 	in := raw.Messages[0].In
 	if len(in) != len(want) {
 		t.Fatalf("parts = %s", in)

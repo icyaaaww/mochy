@@ -14,24 +14,31 @@ import (
 // the domain field names.
 
 type specJSON struct {
-	Name         string   `json:"name"`
-	Description  string   `json:"description"`
-	Instructions string   `json:"instructions"`
-	Model        string   `json:"model"`
-	ModelKey     string   `json:"model_key,omitempty"`
-	Thinking     string   `json:"thinking"`
-	Mode         string   `json:"mode"`
-	ToolGroups   []string `json:"tool_groups"`
-	Skills       []string `json:"skills"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description"`
+	Instructions  string   `json:"instructions"`
+	Model         string   `json:"model"`
+	ModelKey      string   `json:"model_key,omitempty"`
+	ImageModel    string   `json:"image_model,omitempty"`
+	ImageModelKey string   `json:"image_model_key,omitempty"`
+	Thinking      string   `json:"thinking"`
+	Mode          string   `json:"mode"`
+	ToolGroups    []string `json:"tool_groups"`
+	Skills        []string `json:"skills"`
 }
 
 func specOut(s domain.Spec, entries []modelapp.ModelEntry, clientGroups []string) specJSON {
 	out := specJSON{Name: s.Name, Description: s.Description, Instructions: s.Instructions,
-		Model: string(s.Model), Thinking: string(s.Thinking), Mode: string(s.Mode),
+		Model: string(s.Model), ImageModel: string(s.ImageModel), Thinking: string(s.Thinking), Mode: string(s.Mode),
 		ToolGroups: toolsdomain.SwitchableGroups(s.ToolGroups, clientGroups), Skills: []string{}}
 	if s.Model != "" {
 		if e := findModel(entries, string(s.Model)); e != nil {
 			out.ModelKey = e.Key
+		}
+	}
+	if s.ImageModel != "" {
+		if e := findModel(entries, string(s.ImageModel)); e != nil {
+			out.ImageModelKey = e.Key
 		}
 	}
 	for _, n := range s.Skills {
@@ -47,8 +54,14 @@ func (j specJSON) spec(entries []modelapp.ModelEntry) domain.Spec {
 			model = domain.CatalogModelID(e.ID)
 		}
 	}
+	imageModel := domain.CatalogModelID(j.ImageModel)
+	if j.ImageModel != "" {
+		if e := findModel(entries, j.ImageModel); e != nil {
+			imageModel = domain.CatalogModelID(e.ID)
+		}
+	}
 	s := domain.Spec{Name: j.Name, Description: j.Description, Instructions: j.Instructions,
-		Model: model, Thinking: kernel.ThinkingLevel(j.Thinking),
+		Model: model, ImageModel: imageModel, Thinking: kernel.ThinkingLevel(j.Thinking),
 		Mode: domain.Mode(j.Mode), ToolGroups: j.ToolGroups}
 	for _, n := range j.Skills {
 		s.Skills = append(s.Skills, domain.SkillName(n))
@@ -105,12 +118,14 @@ func agentOut(v domain.PresetView, entries []modelapp.ModelEntry, clientGroups [
 }
 
 type defaultConfigJSON struct {
-	Model        string   `json:"model"`
-	ModelKey     string   `json:"model_key,omitempty"`
-	Thinking     string   `json:"thinking"`
-	Instructions string   `json:"instructions"`
-	ToolGroups   []string `json:"tool_groups"`
-	Skills       []string `json:"skills"`
+	Model         string   `json:"model"`
+	ModelKey      string   `json:"model_key,omitempty"`
+	ImageModel    string   `json:"image_model,omitempty"`
+	ImageModelKey string   `json:"image_model_key,omitempty"`
+	Thinking      string   `json:"thinking"`
+	Instructions  string   `json:"instructions"`
+	ToolGroups    []string `json:"tool_groups"`
+	Skills        []string `json:"skills"`
 }
 
 type agentsListJSON struct {
@@ -121,6 +136,7 @@ type agentsListJSON struct {
 func defaultConfigOut(s domain.Spec, defaultModel string, clientGroups []string, entries []modelapp.ModelEntry) *defaultConfigJSON {
 	out := &defaultConfigJSON{
 		Model:        defaultModel,
+		ImageModel:   string(s.ImageModel),
 		Thinking:     string(s.Thinking),
 		Instructions: s.Instructions,
 		ToolGroups:   toolsdomain.SwitchableGroups(s.ToolGroups, clientGroups),
@@ -133,6 +149,11 @@ func defaultConfigOut(s domain.Spec, defaultModel string, clientGroups []string,
 		}
 	} else if defaultModel != "" {
 		out.ModelKey = defaultModel
+	}
+	if s.ImageModel != "" {
+		if e := findModel(entries, string(s.ImageModel)); e != nil {
+			out.ImageModelKey = e.Key
+		}
 	}
 	for _, k := range s.Skills {
 		out.Skills = append(out.Skills, string(k))

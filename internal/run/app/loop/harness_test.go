@@ -76,6 +76,8 @@ type harness struct {
 	models *modelapp.Router
 	// bindErr, when set, is returned from Bind.
 	bindErr error
+	// linksImages is the bound model's LinksImages.
+	linksImages bool
 	// bindFn, when set, overrides Bind.
 	bindFn func(context.Context, modelapp.CallSpec) (modelapp.Bound, error)
 }
@@ -238,6 +240,7 @@ func (h *harness) Bind(ctx context.Context, spec modelapp.CallSpec) (modelapp.Bo
 		Model:          h.model,
 		TakeSalvage:    h.model.takeSalvage,
 		TakeRouteClear: h.model.takeRouteClear,
+		LinksImages:    h.linksImages,
 	}, nil
 }
 

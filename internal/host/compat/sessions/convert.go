@@ -8,6 +8,7 @@ import (
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/host/compat/kit"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -36,11 +37,12 @@ type converter struct {
 	listed  bool
 	// callModel is the model of the reply that made each call seen so far:
 	// a result is shown under it, as the old history did.
-	callModel map[string]string
+	callModel       map[string]string
+	inlineRemaining int64
 }
 
 func (d *deps) converter(p kernel.Principal) *converter {
-	return &converter{d: d, p: p, names: map[string]string{}, callModel: map[string]string{}}
+	return &converter{d: d, p: p, names: map[string]string{}, callModel: map[string]string{}, inlineRemaining: filesapp.HistoryInlineBudget}
 }
 
 func (c *converter) messages(ctx context.Context, rows []convdomain.Row) ([]message, error) {
@@ -65,7 +67,7 @@ func (c *converter) message(ctx context.Context, row convdomain.Row) (message, e
 	if row.Node.Role == wire.RoleAssistant {
 		oldBody(m)
 	}
-	c.signImages(ctx, m)
+	c.signImages(ctx, row.Node, m)
 	out := message{StartsBranch: row.StartsBranch, Message: m, ID: row.No, Mode: row.Node.Origin.Mode,
 		Session: string(row.Branch), Branch: switcher(row.Siblings), CreatedAt: row.At}
 	if row.ParentNo != 0 {

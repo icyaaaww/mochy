@@ -123,6 +123,7 @@ func TestListToolsGroups(t *testing.T) {
 		stubTool{name: "Delegate", group: "delegation"},
 		stubTool{name: "WebSearch", group: "web"},
 		stubTool{name: "GetObject", group: "s3"},
+		stubTool{name: "GenerateImage", group: "image"},
 		stubTool{name: "ActivateSkill", group: "skills"},
 		stubTool{name: "AskUser", group: "interaction"},
 	}
@@ -140,7 +141,7 @@ func TestListToolsGroups(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := []string{"agent", "runner", "s3", "web"}
+	want := []string{"agent", "image", "runner", "s3", "web"}
 	if !slices.Equal(body.Groups, want) {
 		t.Fatalf("groups = %v, want %v", body.Groups, want)
 	}

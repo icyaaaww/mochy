@@ -38,7 +38,7 @@ func StreamEntryContinues(it domain.Item, continues bool) runevent.InboxEntry {
 		Extra   map[string]any `json:"extra,omitempty"`
 	}{id, "user", c.Text, extra})
 	return runevent.InboxEntry{Item: string(it.ID()), Seq: int64(it.Seq()), Kind: kind, Key: string(it.Key()),
-		MessageID: id, Message: m, Files: slices.Clone(c.Files)}
+		MessageID: id, Message: m, Files: slices.Clone(c.Files), Quoted: slices.Clone(c.Quoted)}
 }
 
 // StreamMessageID is the client's id of a delivered item, the ClientID of

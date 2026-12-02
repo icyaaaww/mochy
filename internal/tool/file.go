@@ -32,32 +32,49 @@ type FileNotice struct {
 
 // FileContext is what the model can currently see of files: the states of
 // the file tool results still in its context, in call order, the call ids
-// of those results, and the notices delivered.
+// of those results, the notices delivered, and the files the results it
+// sees were saved to, each with the tool that saved it.
 type FileContext struct {
 	States  []FileState
 	Visible map[string]bool
 	Notices []FileNotice
+	Saved   map[string]ToolName
 }
 
-// FileResult is one visible file tool result: its call id, the state it
-// recorded, if any, and the notices it delivered.
+// SavedBy is the tool whose result the model sees was saved to path, empty
+// when none was.
+func (fc *FileContext) SavedBy(path string) ToolName {
+	if fc == nil {
+		return ""
+	}
+	return fc.Saved[path]
+}
+
+// FileResult is one visible tool result: its call id, the state it
+// recorded, if any, the notices it delivered, and, for a result saved to a
+// file, the tool and the file's path.
 type FileResult struct {
 	CallID  string
 	State   *FileState
 	Notices []FileNotice
+	Tool    ToolName
+	Saved   string
 }
 
 // Collect builds a FileContext from results given in call order. Parallel
 // calls keep that order whatever order they completed in. A result with no
 // CallID contributes only its notices.
 func Collect(results []FileResult) *FileContext {
-	fc := &FileContext{Visible: make(map[string]bool)}
+	fc := &FileContext{Visible: make(map[string]bool), Saved: make(map[string]ToolName)}
 	for _, r := range results {
 		fc.Notices = append(fc.Notices, r.Notices...)
 		if r.CallID == "" {
 			continue
 		}
 		fc.Visible[r.CallID] = true
+		if r.Saved != "" {
+			fc.Saved[r.Saved] = r.Tool
+		}
 		if r.State != nil {
 			s := *r.State
 			s.Source = r.CallID

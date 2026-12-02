@@ -46,7 +46,11 @@ func (d *DirectSender) Send(ctx context.Context, t egress.Target, r egress.Reque
 	if err := domain.ValidateRequest(r); err != nil {
 		return nil, err
 	}
-	resp, reached, err := d.transport.Do(ctx, r, d.policy)
+	pol := d.policy
+	if r.BlockPrivateNetworks {
+		pol.BlockPrivateNetworks = true
+	}
+	resp, reached, err := d.transport.Do(ctx, r, pol)
 	if err != nil {
 		return nil, classify(reached, err)
 	}

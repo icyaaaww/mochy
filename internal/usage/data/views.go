@@ -113,6 +113,19 @@ func (v views) HasRun(ctx context.Context, o kernel.OwnerID, r kernel.RunID) (bo
 	return n > 0, err
 }
 
+func (v views) RunRequests(ctx context.Context, o kernel.OwnerID, r kernel.RunID, purpose string) (domain.Counts, error) {
+	var c domain.Counts
+	err := v.read(ctx, "run requests", func(q query.Q) error {
+		return q.QueryRow(`SELECT
+ COALESCE(SUM(CASE WHEN status='open' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN status='interrupted' THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END),0)
+ FROM usage_records WHERE owner = ? AND run_id = ? AND purpose = ?`, string(o), string(r), purpose).
+			Scan(&c.Open, &c.Interrupted, &c.Completed, &c.Failed, &c.Cancelled)
+	})
+	return c, err
+}
+
 // SiteHourly reads across owners, for the admin's site summary only.
 func (v views) SiteHourly(ctx context.Context, from, to time.Time) ([]app.SiteRow, error) {
 	var out []app.SiteRow

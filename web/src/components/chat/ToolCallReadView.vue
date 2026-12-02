@@ -7,6 +7,7 @@ defineProps<{
   isRunning?: boolean
   previewDisabled?: boolean
   images?: string[]
+  hasImages?: boolean
 }>()
 </script>
 
@@ -15,6 +16,7 @@ defineProps<{
     :read="read"
     :is-running="isRunning"
     :images="images"
+    :has-images="hasImages"
     :preview-disabled="previewDisabled"
   />
 </template>

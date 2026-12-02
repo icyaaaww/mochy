@@ -3,9 +3,11 @@
 package domain
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 )
 
 // Mode is chat (no tools, skills or environment) or agent (all three).
@@ -41,12 +43,17 @@ type ContentHash string
 // means not specified.
 type CatalogModelID string
 
+// ImageParams holds per-request image-generation options frozen on a run.
+// Aliases kernel.ImageParams so all contexts share one value type.
+type ImageParams = kernel.ImageParams
+
 // Spec is the full editable content of an agent.
 type Spec struct {
 	Name         string
 	Description  string
 	Instructions string
 	Model        CatalogModelID
+	ImageModel   CatalogModelID
 	Thinking     kernel.ThinkingLevel
 	Mode         Mode
 	ToolGroups   []string
@@ -93,9 +100,11 @@ type PresetView struct {
 // thinking, without its tools, skills or identity (old resolveRunConfig in
 // chat mode).
 type RunOverrides struct {
-	Model    *CatalogModelID
-	Thinking *kernel.ThinkingLevel
-	Chat     bool
+	Model       *CatalogModelID
+	ImageModel  *CatalogModelID
+	ImageParams *ImageParams
+	Thinking    *kernel.ThinkingLevel
+	Chat        bool
 }
 
 // AgentChoice selects the agent of a run: a preset, the draft of a tree, or
@@ -110,10 +119,39 @@ type AgentChoice struct {
 }
 
 // ModelCaps is what resolution needs from a model. ThinkingDefault is the
-// level used when no spec sets one.
+// level used when no spec sets one; Facts are frozen into the RunConfig.
 type ModelCaps struct {
 	ThinkingLevels  []kernel.ThinkingLevel
 	ThinkingDefault kernel.ThinkingLevel
+	Facts           ModelFacts
+}
+
+// ModelFacts are what a run decides on about its model, read from the
+// catalog once when its config is resolved: its admission, the turns
+// queued behind it and its attempts decide on them however the catalog
+// changes meanwhile, except that images sent later on the same config must
+// also suit the catalog as it is then. Image is nil for a model declaring
+// no image capabilities. The zero value is a model declaring nothing, which
+// Capabilities decides on by the model context's rules: text out, images
+// in, tools with text out, and no image capabilities.
+type ModelFacts struct {
+	Key, Name     string
+	In, Out       []modeldomain.Modality
+	SupportsTools *bool
+	Image         *modeldomain.ImageCapabilities
+}
+
+// Frozen reports whether resolution recorded f. Resolution always records
+// tool support, so facts without it are those of a snapshot an older server
+// wrote before facts were frozen: what depends on that run's model reads
+// the catalog as it is now.
+func (f ModelFacts) Frozen() bool { return f.SupportsTools != nil }
+
+// Capabilities are f as the model context's capabilities, whose rules
+// (pure image, tool support, image input) decide on them.
+func (f ModelFacts) Capabilities() modeldomain.Capabilities {
+	return modeldomain.Capabilities{Modalities: modeldomain.Modalities{In: f.In, Out: f.Out},
+		SupportsTools: f.SupportsTools, Image: f.Image}
 }
 
 // Skill is one parsed, visible skill. AllowedTools is the manifest's
@@ -138,13 +176,25 @@ type Skill struct {
 // one, empty for an inline config and for snapshots written before it existed.
 // SkillNames holds the selected skill allowlist; live skill catalogs and saved
 // agent presets are reconciled at round boundaries rather than frozen here.
+// ModelFacts are Model's, as resolution read them.
 type RunConfig struct {
 	Source       PresetRef
 	Name         string
 	Instructions string
 	Model        CatalogModelID
+	ModelFacts   ModelFacts
+	ImageModel   CatalogModelID
+	ImageParams  *ImageParams
 	Thinking     kernel.ThinkingLevel
 	Mode         Mode
 	ToolGroups   []string
 	SkillNames   []SkillName
 }
+
+// ModelKey names the run's model as clients key it: its client key, else
+// its catalog ID.
+func (c RunConfig) ModelKey() string { return cmp.Or(c.ModelFacts.Key, string(c.Model)) }
+
+// ModelName names the run's model to its owner: its catalog name, else
+// ModelKey.
+func (c RunConfig) ModelName() string { return cmp.Or(c.ModelFacts.Name, c.ModelKey()) }

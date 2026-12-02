@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
@@ -157,5 +159,77 @@ func TestAskUserQuestionJSON(t *testing.T) {
 	}
 	if bytes.Contains(b, []byte("question_id")) {
 		t.Fatalf("empty question_id was not omitted: %s", b)
+	}
+}
+
+func TestImageFieldsAdditiveJSON(t *testing.T) {
+	if got := ImageParamsOf(kernel.ImageParams{}); got != nil {
+		t.Fatalf("ImageParamsOf(zero) = %+v, want nil", got)
+	}
+	params := ImageParamsOf(kernel.ImageParams{
+		AspectRatio: "16:9",
+		Resolution:  "2K",
+		Quality:     "high",
+		Background:  "opaque",
+		N:           2,
+	})
+	b, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantParams := `{"aspectRatio":"16:9","resolution":"2K","quality":"high","background":"opaque","n":2}`
+	if string(b) != wantParams {
+		t.Fatalf("imageParams = %s, want %s", b, wantParams)
+	}
+
+	u := MessageUsage{MessageID: "m1", Usage: Usage{Input: 10, Total: 10, GeneratedImages: 3}}
+	ub, err := json.Marshal(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(ub, []byte(`"generated_images":3`)) {
+		t.Fatalf("message_usage = %s, want generated_images", ub)
+	}
+	var gotUsage MessageUsage
+	if err := json.Unmarshal(ub, &gotUsage); err != nil {
+		t.Fatal(err)
+	}
+	if gotUsage != u {
+		t.Fatalf("usage round-trip = %+v, want %+v", gotUsage, u)
+	}
+
+	meta := ToolResultMetadata{ToolCallID: "c1", ImageGen: json.RawMessage(`{"model":"img-1"}`)}
+	mb, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(mb, []byte(`"image_gen":{"model":"img-1"}`)) {
+		t.Fatalf("tool_result_metadata = %s, want image_gen", mb)
+	}
+	emptyMeta, err := json.Marshal(ToolResultMetadata{ToolCallID: "c1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(emptyMeta, []byte("image_gen")) {
+		t.Fatalf("empty image_gen was not omitted: %s", emptyMeta)
+	}
+}
+
+// The image_gen display names the model, prompt and parameters in the
+// stored snake_case shape, and leaves out parameters a run did not set.
+func TestImageGenDisplayJSON(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   ImageGen
+		want string
+	}{
+		{"no parameters", ImageGen{Model: "img", Prompt: "fox"}, `{"model":"img","prompt":"fox"}`},
+		{"parameters set", ImageGen{Model: "img", ModelName: "Img", Params: kernel.ImageParams{AspectRatio: "16:9", N: 2}, RevisedPrompt: "a fox"},
+			`{"model":"img","model_name":"Img","params":{"aspect_ratio":"16:9","n":2},"revised_prompt":"a fox"}`},
+	} {
+		b, err := json.Marshal(c.in)
+		if err != nil || string(b) != c.want {
+			t.Fatalf("%s: %s, %v; want %s", c.name, b, err, c.want)
+		}
 	}
 }

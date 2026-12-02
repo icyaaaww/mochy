@@ -12,18 +12,33 @@ import {
 } from '../rememberedSelection'
 import type { Model } from '@/features/chat/composables/useModelManagement'
 import { findModelByRef } from '@/shared/lib/modelRef'
+import {
+  getImageCapabilities,
+  isPureImageModel,
+  outputsImage,
+  sanitizeImageParams,
+  supportsAgentTools,
+  type ImageParams,
+} from '@/shared/models/imageCapabilities'
 import { readThinking } from '../thinking'
 
 export const TEMPORARY_ID = 'temporary'
+export interface ModeSwitchResult {
+  ok: boolean
+  switchedModel?: Model
+  reason?: 'no_agent_model'
+}
 const toConfiguration = (d: DraftConfig): AgentConfiguration => ({
   model: d.model,
+  ...(d.imageModel ? { image_model: d.imageModel } : {}),
   thinking: d.thinking,
   system_prompt: d.instruction,
   tools: [...d.tools],
   skills: [...d.skills],
 })
 // The temporary Agent's model is a choice of its own, not an edit to its defaults.
-const abilities = (d: DraftConfig) => JSON.stringify({ ...toConfiguration(d), model: '' })
+const abilities = (d: DraftConfig) =>
+  JSON.stringify({ ...toConfiguration(d), model: '', image_model: '' })
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
 /**
  * The chat's Agent selector. `models` is the model list; `firstUsable` names the model a
@@ -43,13 +58,37 @@ export function useAgentSession(
   const activeId = ref(TEMPORARY_ID)
   let sessionVersion = 0
   let remembered: RememberedSelection = readRememberedSelection()
+  const imageParamsByModel = ref<Record<string, ImageParams>>(
+    clone(remembered.imageParamsByModel ?? {})
+  )
+  const rememberedImageModel = ref<string>(remembered.imageModelId ?? '')
   // A model ref from history or saved config may be a canonical key or server catalogId (mdl_...).
   const resolveModelKey = (id: string | undefined): string | undefined =>
     findModelByRef(models.value, id)?.id
+  const findAgentModel = (): Model | undefined => {
+    const byLast = remembered.lastAgentModelId
+      ? models.value.find((m) => m.id === remembered.lastAgentModelId && supportsAgentTools(m))
+      : undefined
+    if (byLast) return byLast
+    const usableId = firstUsable()
+    const byUsable = usableId
+      ? models.value.find((m) => m.id === usableId && supportsAgentTools(m))
+      : undefined
+    if (byUsable) return byUsable
+    return models.value.find((m) => supportsAgentTools(m))
+  }
   // The remembered model while the list still has it, else the first that can send.
-  const startingModel = () => findRememberedModel(remembered, models.value)?.id || firstUsable()
+  const startingModel = (forMode: WorkMode = remembered.mode) => {
+    const candidate = findRememberedModel(remembered, models.value)?.id || firstUsable()
+    if (forMode === 'agent') {
+      const m = models.value.find((item) => item.id === candidate)
+      if (m && !supportsAgentTools(m)) return findAgentModel()?.id || candidate
+    }
+    return candidate
+  }
   const defaultDraft = (): DraftConfig => ({
     model: startingModel(),
+    ...(store.defaultConfig?.image_model ? { imageModel: store.defaultConfig.image_model } : {}),
     tools: [...(store.defaultConfig?.tools ?? [])],
     skills: [...(store.defaultConfig?.skills ?? [])],
     thinking: readThinking(store.defaultConfig?.thinking),
@@ -58,6 +97,7 @@ export function useAgentSession(
   const fromSaved = (a: Agent): DraftConfig => ({
     // One saved before models were required starts where a new conversation would.
     model: a.model || firstUsable(),
+    ...(a.image_model ? { imageModel: a.image_model } : {}),
     tools: [...(a.tools || [])],
     skills: [...(a.skills || [])],
     thinking: readThinking(a.thinking),
@@ -145,11 +185,24 @@ export function useAgentSession(
   )
   function remember() {
     const { model, ...temporary } = copies.value[TEMPORARY_ID]!
+    const activeModel = copies.value[activeId.value]?.model ?? model
+    const activeObj = models.value.find((m) => m.id === activeModel)
+    const lastAgentModelId =
+      mode.value === 'agent' && activeObj && supportsAgentTools(activeObj)
+        ? activeObj.id
+        : remembered.lastAgentModelId
+    const cleanedParams: Record<string, ImageParams> = {}
+    for (const [id, params] of Object.entries(imageParamsByModel.value)) {
+      if (params && Object.keys(params).length > 0) cleanedParams[id] = clone(params)
+    }
     remembered = {
       mode: mode.value,
       agentId: activeId.value === TEMPORARY_ID ? undefined : activeId.value,
       modelId: model,
       modelName: models.value.find((m) => m.id === model)?.name,
+      ...(lastAgentModelId ? { lastAgentModelId } : {}),
+      ...(rememberedImageModel.value ? { imageModelId: rememberedImageModel.value } : {}),
+      ...(Object.keys(cleanedParams).length > 0 ? { imageParamsByModel: cleanedParams } : {}),
       temporary: isModified(TEMPORARY_ID) ? clone(temporary) : undefined,
       copies: Object.fromEntries(
         Object.entries(copies.value)
@@ -158,6 +211,56 @@ export function useAgentSession(
       ),
     }
     writeRememberedSelection(remembered)
+  }
+  const currentImageParams = computed<ImageParams>({
+    get: () => imageParamsByModel.value[draft.value.model] ?? {},
+    set: (next) => setImageParams(draft.value.model, next),
+  })
+  function setImageParams(modelId: string, next: ImageParams) {
+    if (!modelId) return
+    const target = models.value.find((m) => m.id === modelId)
+    const sanitized = target
+      ? sanitizeImageParams(next, getImageCapabilities(target))
+      : Object.keys(next).length > 0
+        ? clone(next)
+        : undefined
+    if (sanitized) {
+      imageParamsByModel.value = { ...imageParamsByModel.value, [modelId]: sanitized }
+    } else if (modelId in imageParamsByModel.value) {
+      const rest = { ...imageParamsByModel.value }
+      delete rest[modelId]
+      imageParamsByModel.value = rest
+    }
+    remember()
+  }
+  const effectiveImageModel = computed(() => {
+    const candidate = draft.value.imageModel || rememberedImageModel.value || ''
+    if (!candidate) return ''
+    if (models.value.length === 0) return candidate
+    const resolved = findModelByRef(models.value, candidate)
+    return resolved && outputsImage(resolved) ? resolved.id : ''
+  })
+  function setImageModel(modelId: string) {
+    draft.value.imageModel = modelId || undefined
+    if (modelId) rememberedImageModel.value = modelId
+    remember()
+  }
+  function switchMode(nextMode: WorkMode): ModeSwitchResult {
+    if (nextMode === mode.value) return { ok: true }
+    if (nextMode === 'chat') {
+      mode.value = 'chat'
+      return { ok: true }
+    }
+    const current = models.value.find((m) => m.id === draft.value.model)
+    if (!current || supportsAgentTools(current)) {
+      mode.value = 'agent'
+      return { ok: true }
+    }
+    const fallback = findAgentModel()
+    if (!fallback) return { ok: false, reason: 'no_agent_model' }
+    mode.value = 'agent'
+    draft.value.model = fallback.id
+    return { ok: true, switchedModel: fallback }
   }
   // A remembered preset can be chosen once the presets have loaded.
   let pendingAgent: string | undefined
@@ -205,6 +308,8 @@ export function useAgentSession(
   function newSession() {
     sessionVersion++
     remembered = readRememberedSelection()
+    imageParamsByModel.value = clone(remembered.imageParamsByModel ?? {})
+    rememberedImageModel.value = remembered.imageModelId ?? ''
     touched = false
     pendingModel = undefined
     quietly(() => {
@@ -258,10 +363,24 @@ export function useAgentSession(
   }
   function settings(): ChatRunSettings {
     const config = clone(draft.value)
+    const activeModel = models.value.find((m) => m.id === config.model)
+    const pureImage = isPureImageModel(activeModel)
+    const imageParams = outputsImage(activeModel)
+      ? sanitizeImageParams(
+          imageParamsByModel.value[config.model],
+          getImageCapabilities(activeModel)
+        )
+      : undefined
+    const imageModel =
+      mode.value === 'agent' && config.tools.includes('image') && effectiveImageModel.value
+        ? effectiveImageModel.value
+        : undefined
     return {
       mode: mode.value,
       model: config.model || undefined,
-      thinking: config.thinking,
+      ...(pureImage ? {} : { thinking: config.thinking }),
+      ...(imageParams ? { imageParams } : {}),
+      ...(imageModel ? { imageModel } : {}),
       ...(mode.value === 'agent'
         ? {
             agent: activeSaved.value?.id,
@@ -294,6 +413,12 @@ export function useAgentSession(
     modified,
     instances,
     tools,
+    imageParamsByModel,
+    currentImageParams,
+    setImageParams,
+    effectiveImageModel,
+    setImageModel,
+    switchMode,
     select,
     save,
     resetCurrent,

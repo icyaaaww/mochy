@@ -22,9 +22,11 @@ import {
 } from '@tanstack/vue-virtual'
 import { Menu, Moon, Sun, Share2, Copy, Download, Loader2 } from '@/shared/icons'
 import type { ImageAttachment, Message } from '@/features/chat'
-import type { AvatarItem, ContinueOptions } from '@/features/chat/types'
+import type { AvatarItem, ComposerLimits, ContinueOptions } from '@/features/chat/types'
 import MessageBubble from './MessageBubble.vue'
 import ChatMessageRow from './ChatMessageRow.vue'
+import { useCardComposers } from './composer/cardComposers'
+import { provideLatestTurn } from './image/imageFold'
 import ShareCheckMark from './ShareCheckMark.vue'
 import { EnterGroup } from './EnterGroup'
 import MessageTimeSeparator from './MessageTimeSeparator.vue'
@@ -60,14 +62,7 @@ import ModelAvatar from './ModelAvatar.vue'
 import ContextFootnote from './ContextFootnote.vue'
 import { summarizeUsage } from '@/features/chat/usage'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
-import {
-  copyConversationImage,
-  createConversationImageFilename,
-  downloadConversationImage,
-  downloadErrorMessage,
-  renderConversationImage,
-  type ConversationImageExportError,
-} from '@/features/chat/share/exportConversationImage'
+import { useShareImageExport } from '@/features/chat/share/useShareImageExport'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { switchChannel } from '@/shared/api/chatApi'
 import { RUN_TROUBLE } from './runTrouble'
@@ -88,6 +83,9 @@ import MessageMenuHandle from './messageMenu/MessageMenuHandle.vue'
 import type { MessageMenuAction, MessageMenuRequest } from './messageMenu/types'
 import { useMessageMenuTrigger } from './messageMenu/useMessageMenuTrigger'
 import type { SettingsSection } from '@/shared/composables/useDestinationNav'
+import { useImageLightboxHost } from './image/useImageLightboxHost'
+import { useCardImageDrop } from './image/useCardImageDrop'
+import type { ImageReferenceResult } from '@/features/chat/composables/useImageReference'
 
 const props = defineProps<{
   messages: Message[]
@@ -115,6 +113,8 @@ const props = defineProps<{
   route?: NextRoute | null
   /** A newer route for the draft is being checked (the model changed under it). */
   routeChecking?: boolean
+  composerPlaceholder?: string
+  composerLimits?: ComposerLimits
 }>()
 
 const emit = defineEmits<{
@@ -130,7 +130,10 @@ const emit = defineEmits<{
   (e: 'stop'): void
   (e: 'back'): void
   (e: 'draft', hasDraft: boolean): void
+  (e: 'attachments-count', count: number): void
 }>()
+
+const { lightbox, lightboxBindings } = useImageLightboxHost()
 
 const scrollAreaRef = ref<HTMLDivElement | null>(null)
 const contentRef = ref<HTMLDivElement | null>(null)
@@ -550,14 +553,12 @@ const handleSend = (payload: { text: string; attachments?: ImageAttachment[] }) 
 const handleRetry = (messageId: string) => emit('regenerate', { messageId })
 const handleContinue = (options: ContinueOptions = {}) => emit('continue', options)
 
-const editingMessageId = ref<string | null>(null)
-// The row being edited opens the composer in its place, holding the message; it is
-// kept here, by row, for what is dropped on the card.
-const editingInputs = new Map<string, ChatInputExpose>()
-const holdEditingInput = (messageId: string, composer: ChatInputExpose | null) => {
-  if (composer) editingInputs.set(messageId, composer)
-  else editingInputs.delete(messageId)
-}
+const {
+  main: chatInputRef,
+  editingId: editingMessageId,
+  holdEditor: holdEditingInput,
+  active: activeComposer,
+} = useCardComposers()
 
 const startEdit = (messageId: string) => {
   if (props.messages.some((m) => m.id === messageId && m.role === 'user'))
@@ -621,14 +622,6 @@ const canRetryMessage = (msg: Message, idx: number) =>
 
 const canEditMessage = (msg: Message) => !props.sendDisabled && msg.role === 'user' && !msg.hidden
 
-interface ChatInputExpose {
-  setText: (text: string, attachments?: ImageAttachment[]) => void
-  openImagePicker: () => void
-  addImageFiles: (files: File[]) => Promise<void>
-  focus: () => void
-}
-
-const chatInputRef = ref<ChatInputExpose | null>(null)
 const dockRef = ref<HTMLElement | null>(null)
 const scrollViewportRef = ref<HTMLElement | null>(null)
 useFloatingDock(
@@ -641,6 +634,9 @@ useFloatingDock(
 defineExpose({
   setComposerText: (text: string, attachments?: ImageAttachment[]) =>
     chatInputRef.value?.setText(text, attachments),
+  addReferenceImage: (attachment: ImageAttachment): ImageReferenceResult =>
+    activeComposer()?.addReferenceImage(attachment) ?? { ok: false, notice: '输入框暂不可用' },
+  focus: () => activeComposer()?.focus(),
   /** Opens the share preview with every message chosen; while it is open, nothing. */
   startShare: () => {
     if (!showSharePreview.value) toggleSharePreview()
@@ -648,37 +644,9 @@ defineExpose({
   /** There is a message to share. */
   canShare: () => hasShareMessages.value,
 })
-const isDragOverCard = ref(false)
-
-const triggerImageUpload = () => {
-  chatInputRef.value?.openImagePicker()
-}
-
-const handleCardDragOver = (event: DragEvent) => {
-  if (!event.dataTransfer?.types.includes('Files')) return
-  event.preventDefault()
-  isDragOverCard.value = true
-}
-
-const handleCardDragLeave = (event: DragEvent) => {
-  if (!event.currentTarget) return
-  const currentTarget = event.currentTarget as HTMLElement
-  const relatedTarget = event.relatedTarget as Node | null
-  if (!relatedTarget || !currentTarget.contains(relatedTarget)) isDragOverCard.value = false
-}
-
-const handleCardDrop = async (event: DragEvent) => {
-  if (!event.dataTransfer?.types.includes('Files')) return
-  event.preventDefault()
-  isDragOverCard.value = false
-
-  const files = Array.from(event.dataTransfer?.files || [])
-  if (files.length === 0) return
-  const target = editingMessageId.value
-    ? editingInputs.get(editingMessageId.value)
-    : chatInputRef.value
-  await target?.addImageFiles(files)
-}
+const triggerImageUpload = () => chatInputRef.value?.openImagePicker()
+const { isDragOverCard, handleCardDragOver, handleCardDragLeave, handleCardDrop } =
+  useCardImageDrop(activeComposer)
 
 // Streaming replaces a temporary message ID when TEXT_MESSAGE_START arrives.
 // Keep the mounted bubble (and its reasoning disclosure) attached to the source
@@ -783,6 +751,8 @@ const supersededFolded = (idx: number) => {
 const rowKey = (msg: Message) => String(messageRenderKeys.value.get(msg.id))
 const isLiveRow = (msg: Message) =>
   displaySources(msg).members.some((member) => liveSources.has(toRaw(member)))
+// The latest turn's images open unfolded, earlier turns' folded; a live turn folds them in view.
+provideLatestTurn(() => displayMessages.value, isLiveRow)
 const holdsAskUser = (msg: Message) =>
   displaySources(msg).members.some((member) =>
     member.tool_calls?.some((tc) => tc.meta?.askUser?.status === 'pending')
@@ -1069,11 +1039,15 @@ const stallSnap = computed(
 // Never shown while the reader is asked something or the dock says why it waits
 // (retry, compaction). Arriving while they show, that is the run's next output:
 // they leave like for any other.
+const isPureImageRunActive = computed(
+  () => runTiming.value?.activityKind === 'image' && runTiming.value?.finishedAt === undefined
+)
 const stallBlocked = computed(() => {
   const hint = retryHintMessage.value
   return (
     (!!hint && !keepsWaitingDots(hint)) ||
     runTiming.value?.phase === 'compacting' ||
+    isPureImageRunActive.value ||
     awaitingUser.value
   )
 })
@@ -1194,14 +1168,21 @@ useConversationReadReceipt({
   bubblesPending,
   renderPending: sequence.pending,
 })
-type ShareExportState = 'idle' | 'rendering' | 'copied' | 'downloaded' | 'error'
-type ShareSaveState = ShareExportState | 'shared'
 type ShareExportTheme = 'light' | 'dark'
 const shareSelectedIds = ref<Set<string>>(new Set())
 const shareExportAreaRef = ref<HTMLElement | null>(null)
-const shareExportState = ref<ShareSaveState>('idle')
-const shareErrorMessage = ref('')
-const isShareExporting = ref(false)
+const {
+  state: shareExportState,
+  errorMessage: shareErrorMessage,
+  exporting: isShareExporting,
+  canExport: canExportShareImage,
+  reset: resetShareStatus,
+  download: handleShareDownload,
+  copy: handleShareCopy,
+} = useShareImageExport({
+  area: shareExportAreaRef,
+  selectedCount: () => selectedShareCount.value,
+})
 const shareExportTheme = ref<ShareExportTheme>('light')
 const shareExportThemeClass = computed(() => `chat-share-theme-${shareExportTheme.value}`)
 // The retries on the way (retrying, recovered, a switch) are left out unless asked
@@ -1227,9 +1208,6 @@ const selectedShareCount = computed(() => selectedShareMessages.value.length)
 const allShareSelected = computed(
   () => hasShareMessages.value && selectedShareCount.value === displayMessages.value.length
 )
-const canExportShareImage = computed(
-  () => selectedShareCount.value > 0 && shareExportState.value !== 'rendering'
-)
 const shareStatusText = computed(() => {
   if (shareExportState.value === 'rendering') return '正在生成 JPG...'
   if (shareExportState.value === 'copied') return 'JPG 已复制到剪贴板'
@@ -1241,11 +1219,6 @@ const shareStatusText = computed(() => {
   const summary = `已选择 ${selectedShareCount.value} / ${displayMessages.value.length} 条`
   return props.isStreaming ? `${summary} · 当前会使用已经显示的内容` : summary
 })
-
-const resetShareStatus = () => {
-  shareExportState.value = 'idle'
-  shareErrorMessage.value = ''
-}
 
 const setShareExportTheme = (theme: ShareExportTheme) => {
   shareExportTheme.value = theme
@@ -1269,80 +1242,6 @@ const toggleShareMessage = (messageId: string) => {
   if (!next.delete(messageId)) next.add(messageId)
   shareSelectedIds.value = next
   resetShareStatus()
-}
-
-const mapShareExportError = (error: ConversationImageExportError): string => {
-  switch (error) {
-    case 'empty-selection':
-      return '请至少选择一条消息'
-    case 'clipboard-unsupported':
-      return '当前浏览器不支持复制 JPG 图片，请使用下载'
-    case 'clipboard-write-failed':
-      return '复制失败，请使用下载'
-    case 'render-failed':
-    default:
-      return '生成 JPG 失败，请稍后重试'
-  }
-}
-
-const createShareImageBlob = async (): Promise<Blob | null> => {
-  shareExportState.value = 'rendering'
-  shareErrorMessage.value = ''
-  isShareExporting.value = true
-  await nextTick()
-
-  // The card paints itself with --background; the surrounding mat (and the crop's top
-  // filler strip) is painted by this single backgroundColor, so it uses the greyer
-  // --muted family to read as the faint backdrop the card floats on.
-  const exportRoot = shareExportAreaRef.value
-  const exportStyle = exportRoot
-    ? getComputedStyle(exportRoot)
-    : getComputedStyle(document.documentElement)
-  const mat = exportStyle.getPropertyValue('--muted')
-  const result = await renderConversationImage(shareExportAreaRef.value, {
-    backgroundColor: mat.trim() ? `hsl(${mat})` : '#ffffff',
-    pixelRatio: 4,
-    quality: 0.95,
-  })
-  isShareExporting.value = false
-
-  if (!result.ok || !result.blob) {
-    shareExportState.value = 'error'
-    shareErrorMessage.value = mapShareExportError(result.ok ? 'render-failed' : result.error)
-    return null
-  }
-
-  return result.blob
-}
-
-const handleShareDownload = async () => {
-  if (!canExportShareImage.value) return
-  const blob = await createShareImageBlob()
-  if (!blob) return
-
-  const result = await downloadConversationImage(blob, createConversationImageFilename())
-  if (!result.ok) {
-    shareExportState.value = 'error'
-    shareErrorMessage.value = downloadErrorMessage(result.error)
-    return
-  }
-
-  shareExportState.value = result.method === 'file-share' ? 'shared' : 'downloaded'
-}
-
-const handleShareCopy = async () => {
-  if (!canExportShareImage.value) return
-  const blob = await createShareImageBlob()
-  if (!blob) return
-
-  const result = await copyConversationImage(blob)
-  if (!result.ok) {
-    shareExportState.value = 'error'
-    shareErrorMessage.value = mapShareExportError(result.error)
-    return
-  }
-
-  shareExportState.value = 'copied'
 }
 
 const toggleSharePreview = () => {
@@ -1614,7 +1513,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
             <div
               ref="contentRef"
               data-keyboard-content
-              class="relative mx-auto w-full max-w-[1440px] flow-root space-y-6"
+              class="@container relative mx-auto w-full max-w-[1440px] flow-root space-y-6"
               :class="showSharePreview ? shareExportThemeClass : ''"
             >
               <MessageMenuHandle
@@ -1694,6 +1593,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                       :heads-superseded="supersededRunHeads[row.idx] === row.msg.id"
                       :folded="supersededFolded(row.idx)"
                       :editing="editingMessageId === row.msg.id"
+                      :edit-limits="editingMessageId === row.msg.id ? composerLimits : undefined"
                       :send-disabled="sendDisabled"
                       :is-new="popsIn(row.msg)"
                       :auto-expanded-tool-ids="autoExpandedToolIds"
@@ -1741,6 +1641,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
               <QueuedTurns
                 v-if="shownEntry && !showSharePreview"
                 :conversation-id="shownEntry"
+                :hide-send-now="isPureImageRunActive"
                 :delivered="(inboxId) => messages.some((message) => message.inboxId === inboxId)"
               />
               <!-- Where the next bubble lands: the channel it goes through. -->
@@ -1890,10 +1791,13 @@ const chooseMenuAction = (action: MessageMenuAction) => {
             :enable-drop-zone="false"
             :composer-key="draftKey ?? conversationId"
             :can-continue="canContinue"
+            :placeholder="composerPlaceholder"
+            v-bind="composerLimits"
             @send="handleSend"
             @stop="handleStop"
             @continue="handleContinue()"
             @draft="emit('draft', $event)"
+            @attachments-count="emit('attachments-count', $event)"
           >
             <template #toolbar>
               <slot name="composer-toolbar" :upload="triggerImageUpload" />
@@ -1902,6 +1806,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
         </div>
       </div>
       <slot name="overlay" />
+      <component :is="lightbox" v-if="lightbox" v-bind="lightboxBindings" />
     </div>
 
     <footer
@@ -2358,7 +2263,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
   display: none;
 }
 
-.chat-share-export-root.is-share-exporting [data-share-ui='true'] {
+.chat-share-export-root.is-share-exporting :deep([data-share-ui='true']) {
   display: none;
 }
 

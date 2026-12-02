@@ -1,6 +1,7 @@
 package loop_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
+	"github.com/mochyai/mochy/internal/toolrt"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
@@ -34,6 +36,33 @@ func TestLargestUnspilledResultEndsItsCall(t *testing.T) {
 		}
 		if got := n.Msg.Content; got != strings.Repeat("r", toolsdomain.MaxReadContent) {
 			t.Fatalf("Read result is %d bytes, want %d", len(got), toolsdomain.MaxReadContent)
+		}
+	})
+}
+
+// A result saved to a file names that file, and the tool that saved it, to
+// every later call that sees the result: a web run without the file tools
+// may Read exactly the files its web results went to.
+func TestSavedResultReachesLaterCalls(t *testing.T) {
+	t.Parallel()
+	const saved = "/tmp/tool-results/e_fetch.txt"
+	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		h := newHarness(t,
+			turn{calls: []schema.ToolCall{call("c1", "WebFetch", `{}`)}},
+			turn{calls: []schema.ToolCall{call("c2", "Read", `{}`)}},
+			turn{text: "done", stop: "stop"})
+		h.tool("WebFetch", tool.Traits{NoSpill: true, ConcurrentSafe: tool.Yes}, func(context.Context, toolrt.Invocation) (toolrt.Outcome, error) {
+			return toolrt.Outcome{Result: &schema.ToolResult{Parts: []schema.ToolOutputPart{{Type: schema.ToolPartTypeText, Text: "preview"}}},
+				Spill: &tool.SpillRef{Path: saved, Bytes: 9}}, nil
+		})
+		var seen tool.ToolName
+		h.tool("Read", tool.Traits{NoSpill: true, ConcurrentSafe: tool.Yes}, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+			seen = inv.Files.SavedBy(saved)
+			return toolrt.Outcome{Result: &schema.ToolResult{Parts: []schema.ToolOutputPart{{Type: schema.ToolPartTypeText, Text: "ok"}}}}, nil
+		})
+		h.mustDrive(app.Ended)
+		if seen != "WebFetch" {
+			t.Fatalf("Read saw %q as the tool that saved %s, want WebFetch", seen, saved)
 		}
 	})
 }

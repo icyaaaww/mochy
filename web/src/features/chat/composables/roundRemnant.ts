@@ -1,5 +1,6 @@
 import { hasMessageBody, toolMessageId } from '@/features/chat/messageIdentity'
 import type { Message, ToolCallState } from '@/features/chat/types'
+import { parseToolImageItems } from '../mappers/displayMetadata'
 import { parseTokenUsage } from '../usage'
 import { joinedSpan, spanFields, type ContentSpan } from '../utils/contentTiming'
 import { shouldShowTimeSeparator } from '../utils/conversationLabels'
@@ -18,10 +19,14 @@ export interface RoundRemnantCall {
   previous_content_at?: number
 }
 
+// An image as the event signs it: without url when signing failed, its identity kept.
 export interface RoundRemnantImage {
-  key?: string
+  s3_key?: string
   mime_type?: string
   url?: string
+  ref?: string
+  source_ref?: string
+  origin_key?: string
 }
 
 export interface RoundRemnantPayload {
@@ -47,10 +52,12 @@ export interface RoundRemnantContext {
   makeAssistantMsg: (id: string, extra?: Partial<Message>) => Message
 }
 
-const imageUrls = (imgs?: RoundRemnantImage[]): string[] =>
-  (imgs ?? [])
-    .map((img) => img.url)
-    .filter((u): u is string => typeof u === 'string' && u.length > 0)
+// A salvaged round's images as a message holds them: the signed URLs, and the items that
+// keep an unsigned image's place by its storage key.
+const roundImages = (imgs?: RoundRemnantImage[]) => {
+  const items = parseToolImageItems(imgs)
+  return { urls: items.map((item) => item.src).filter(Boolean), items }
+}
 
 const callSpan = (c: RoundRemnantCall): ContentSpan | undefined =>
   c.content_at
@@ -104,7 +111,7 @@ export function reconcileRoundRemnant(raw: unknown, ctx: RoundRemnantContext): b
     if (m.sourceMessageId === keepId || m.id === keepId) list.splice(i, 1)
   }
 
-  const keepImages = imageUrls(v.keep_images)
+  const keepImages = roundImages(v.keep_images)
   const keepUsage = v.keep_usage ? parseTokenUsage(v.keep_usage) : undefined
   const keepCalls = v.keep_calls ?? []
   const keepText = v.keep_text ?? ''
@@ -128,8 +135,7 @@ export function reconcileRoundRemnant(raw: unknown, ctx: RoundRemnantContext): b
       timestamp: firstKeepCall.content_at,
       previousContentAt: firstKeepCall.previous_content_at,
     })
-  const hasKeepBody =
-    hasMessageBody(keepText, keepImages.length > 0 ? keepImages : undefined) || separateThought
+  const hasKeepBody = hasMessageBody(keepText, keepImages.urls, keepImages.items) || separateThought
 
   const keptToolRows: Message[] = keepCalls.map((kc, i) => {
     const row =
@@ -189,7 +195,8 @@ export function reconcileRoundRemnant(raw: unknown, ctx: RoundRemnantContext): b
     bodyRow.reasoning_content = keepReasoning
     bodyRow.reasoningStatus = keepReasoning ? 'done' : undefined
     bodyRow.reasoningMs = keepReasoningMs
-    bodyRow.images = keepImages
+    bodyRow.images = keepImages.urls
+    bodyRow.imageItems = keepImages.items.length > 0 ? keepImages.items : undefined
     bodyRow.usage = keepUsage
     bodyRow.contentStreamEnded = true
     bodyRow.status = 'sent'
@@ -203,16 +210,17 @@ export function reconcileRoundRemnant(raw: unknown, ctx: RoundRemnantContext): b
   if (!hasRemnant) {
     const remText = v.remnant_text ?? ''
     const remReasoning = v.remnant_reasoning ?? ''
-    const remImages = imageUrls(v.remnant_images)
+    const remImages = roundImages(v.remnant_images)
     const remCalls = v.remnant_calls ?? []
-    const hasRemBody = hasMessageBody(remText, remImages.length > 0 ? remImages : undefined)
+    const hasRemBody = hasMessageBody(remText, remImages.urls, remImages.items)
     const makeRemnantBody = () =>
       makeAssistantMsg(remnantId, {
         sourceMessageId: remnantId,
         content: remText,
         reasoning_content: remReasoning,
         reasoningStatus: remReasoning ? 'done' : undefined,
-        images: remImages,
+        images: remImages.urls,
+        ...(remImages.items.length > 0 ? { imageItems: remImages.items } : {}),
         status: 'sent',
         streamConnected: false,
         contentStreamEnded: true,

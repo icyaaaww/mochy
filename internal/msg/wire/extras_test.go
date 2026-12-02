@@ -101,3 +101,44 @@ func TestRegistryErrors(t *testing.T) {
 		t.Error("Decode of a bad body succeeded")
 	}
 }
+
+// A message whose parts were rewritten keeps its origin and every value
+// not bound to those parts; a part-bound value is dropped, or takes the
+// value its codec declares for unbound parts, in Values and Runtime alike.
+// An unregistered key is not the registry's to judge and stays.
+func TestDropPartBound(t *testing.T) {
+	r := NewRegistry()
+	for key, c := range map[string]Codec{
+		"call_sig":   JSONCodec[string](),
+		"part_sigs":  PartBoundTo(JSONCodec[[]string](), nil),
+		"blocks":     PartBoundTo(RuntimeOnly(JSONCodec[map[string]bool]()), json.RawMessage(`{"lost":true}`)),
+		"items":      PartBoundTo(RuntimeOnly(JSONCodec[[]string]()), nil),
+		"print":      RuntimeOnly(JSONCodec[string]()),
+		"never_used": PartBoundTo(JSONCodec[string](), json.RawMessage(`"x"`)),
+	} {
+		if err := r.Register(key, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := Extras{Origin: "ch-1/m",
+		Values: map[string]json.RawMessage{"call_sig": json.RawMessage(`"c"`), "part_sigs": json.RawMessage(`["a","b"]`),
+			"unknown": json.RawMessage(`1`)},
+		Runtime: map[string]json.RawMessage{"blocks": json.RawMessage(`{"blocks":[]}`), "items": json.RawMessage(`["i"]`),
+			"print": json.RawMessage(`"p"`)}}
+	got := r.DropPartBound(in)
+	want := Extras{Origin: "ch-1/m",
+		Values:  map[string]json.RawMessage{"call_sig": json.RawMessage(`"c"`), "unknown": json.RawMessage(`1`)},
+		Runtime: map[string]json.RawMessage{"blocks": json.RawMessage(`{"lost":true}`), "print": json.RawMessage(`"p"`)}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("DropPartBound = %#v, want %#v", got, want)
+	}
+	if len(in.Values) != 3 || len(in.Runtime) != 3 {
+		t.Fatalf("input modified: %#v", in)
+	}
+	if got := r.DropPartBound(Extras{Origin: "o", Values: map[string]json.RawMessage{"part_sigs": json.RawMessage(`[]`)}}); !reflect.DeepEqual(got, Extras{Origin: "o"}) {
+		t.Fatalf("only part-bound values = %#v, want the origin alone", got)
+	}
+	if got := r.DropPartBound(Extras{}); !reflect.DeepEqual(got, Extras{}) {
+		t.Fatalf("empty = %#v", got)
+	}
+}

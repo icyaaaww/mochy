@@ -35,13 +35,17 @@ type Deferred struct {
 	Intent []byte        `json:"intent,omitempty"`
 }
 
-// Selection is the tool choice of a run: Mode, enabled Groups, and the
-// explicit Skills allowlist. Live skill catalogs and saved agent presets are
-// reconciled at round boundaries rather than frozen here.
+// Selection is the tool choice of a run: Mode, enabled Groups, the
+// explicit Skills allowlist, whether the main model accepts image inputs
+// (an agent run whose model does gets Read for attachment:/ references),
+// and the frozen image generation model for the image group. Live skill catalogs and saved agent
+// presets are reconciled at round boundaries rather than frozen here.
 type Selection struct {
-	Mode   string   `json:"mode,omitempty"`
-	Groups []string `json:"groups,omitempty"`
-	Skills []string `json:"skills,omitempty"`
+	Mode              string   `json:"mode,omitempty"`
+	Groups            []string `json:"groups,omitempty"`
+	Skills            []string `json:"skills,omitempty"`
+	MainAcceptsImages bool     `json:"main_accepts_images,omitempty"`
+	ImageModel        string   `json:"image_model,omitempty"`
 }
 
 // Progress is a running tool's transfer progress. A zero Total or

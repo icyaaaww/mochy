@@ -6,23 +6,27 @@ import (
 )
 
 // Effective is the Spec a run uses. The draft, when present, replaces the
-// preset's Spec; Model and Thinking then take the first non-empty value of
-// override, draft, preset. A Chat override makes it a chat Spec.
+// preset's Spec; Model, ImageModel and Thinking then take the first non-empty
+// value of override, draft, preset. A Chat override makes it a chat Spec.
 func Effective(base PresetView, draft *Draft, ov RunOverrides) Spec {
 	s := base.Spec.clone()
 	if draft != nil {
 		s = draft.Spec()
 		s.Model = firstNonEmpty(s.Model, base.Spec.Model)
+		s.ImageModel = firstNonEmpty(s.ImageModel, base.Spec.ImageModel)
 		s.Thinking = firstNonEmpty(s.Thinking, base.Spec.Thinking)
 	}
 	if ov.Model != nil {
 		s.Model = firstNonEmpty(*ov.Model, s.Model)
 	}
+	if ov.ImageModel != nil {
+		s.ImageModel = firstNonEmpty(*ov.ImageModel, s.ImageModel)
+	}
 	if ov.Thinking != nil {
 		s.Thinking = firstNonEmpty(*ov.Thinking, s.Thinking)
 	}
 	if ov.Chat {
-		s.Mode, s.ToolGroups, s.Skills = ModeChat, []string{}, []SkillName{}
+		s.Mode, s.ToolGroups, s.Skills, s.ImageModel = ModeChat, []string{}, []SkillName{}, ""
 	}
 	return s
 }
@@ -58,9 +62,10 @@ func Source(base PresetView, draft *Draft, ov RunOverrides) PresetRef {
 	return base.Ref
 }
 
-// Resolve freezes the effective Spec into a RunConfig. Thinking takes the
-// first set value of override, draft, preset, model default, and stays
-// unset when none is set, so the model thinks as its vendor's default does.
+// Resolve freezes the effective Spec, and the facts of its model, into a
+// RunConfig. Thinking takes the first set value of override, draft, preset,
+// model default, and stays unset when none is set, so the model thinks as
+// its vendor's default does.
 // The frozen level is the choice, not the wire level: model routing moves
 // it onto the model's ladder as it is at each call (main #13) and refuses
 // only a level with nothing near there.
@@ -88,8 +93,14 @@ func Resolve(base PresetView, draft *Draft, ov RunOverrides, caps ModelCaps, cat
 	if src.ID != "" {
 		name = s.Name
 	}
+	var imgParams *ImageParams
+	if ov.ImageParams != nil && !ov.ImageParams.IsZero() {
+		cp := *ov.ImageParams
+		imgParams = &cp
+	}
 	return RunConfig{
-		Source: src, Name: name, Instructions: s.Instructions, Model: s.Model,
+		Source: src, Name: name, Instructions: s.Instructions, Model: s.Model, ModelFacts: caps.Facts,
+		ImageModel: s.ImageModel, ImageParams: imgParams,
 		Thinking: s.Thinking, Mode: s.Mode, ToolGroups: s.ToolGroups, SkillNames: names,
 	}, nil
 }

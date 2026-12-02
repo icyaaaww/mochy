@@ -141,6 +141,9 @@ var imageErrorCodes = []struct {
 	{err: domain.ErrImageFormat, code: "invalid_content", strip: true},
 	{err: domain.ErrImageKeyForbidden, code: "forbidden"},
 	{err: domain.ErrModelImageUnsupported, code: "model_image_unsupported", strip: true},
+	{err: domain.ErrModelAgentUnsupported, code: "model_agent_unsupported", strip: true},
+	{err: domain.ErrInvalidImageParams, code: "invalid_image_params", strip: true},
+	{err: modeldomain.ErrInvalidImageParams, code: "invalid_image_params", strip: true},
 }
 
 func imageErrorInfo(err error) (code, msg string, ok bool) {
@@ -251,6 +254,10 @@ func decodeLimit(r *http.Request, limit int64, v any, allowEmpty bool) error {
 	if err := dec.Decode(v); err != nil {
 		if allowEmpty && errors.Is(err, io.EOF) {
 			return nil
+		}
+		var ute *json.UnmarshalTypeError
+		if errors.As(err, &ute) && (strings.Contains(ute.Field, "image_params") || strings.Contains(ute.Field, "ImageParams")) {
+			return fmt.Errorf("%w: %v", domain.ErrInvalidImageParams, err)
 		}
 		return fmt.Errorf("%w: body: %v", errBadRequest, err)
 	}

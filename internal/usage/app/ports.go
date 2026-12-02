@@ -93,6 +93,9 @@ type Views interface {
 	// HasRun reports whether o has a Self row of r: a run of o's that made
 	// a request.
 	HasRun(ctx context.Context, o kernel.OwnerID, r kernel.RunID) (bool, error)
+	// RunRequests counts by status the records of r's requests for
+	// purpose, every attempt of a logical request on its own.
+	RunRequests(ctx context.Context, o kernel.OwnerID, r kernel.RunID, purpose string) (domain.Counts, error)
 	// SiteHourly sums every owner's hourly rows in [from, to) per owner and
 	// catalog model; only the admin's site summary reads across owners.
 	SiteHourly(ctx context.Context, from, to time.Time) ([]SiteRow, error)

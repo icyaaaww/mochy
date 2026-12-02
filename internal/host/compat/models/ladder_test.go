@@ -103,8 +103,15 @@ func TestLaddersOut(t *testing.T) {
 		{"user ladder, no family", view("mine", "off", "high"), []kernel.ThinkingLevel{"off", "high"}, nil},
 		{"user ladder equal to the family's", view("qwen3.8-max", "off", "high"), []kernel.ThinkingLevel{"off", "high"},
 			[]kernel.ThinkingLevel{"off", "high"}},
+		{"pure image ignores family ladder", modelapp.ModelView{
+			Key: "glm-image",
+			Caps: domain.Capabilities{
+				Modalities: domain.Modalities{In: []domain.Modality{domain.ModalityText}, Out: []domain.Modality{domain.ModalityImage}},
+				Thinking:   domain.ThinkingSupport{Levels: []kernel.ThinkingLevel{"low", "high"}},
+			},
+		}, nil, nil},
 	} {
-		user, official := laddersOut(c.v)
+		user, official := laddersOut(c.v.Key, domain.EffectiveCapabilities(c.v.Key, c.v.Caps))
 		if !slices.Equal(user, c.user) || (user == nil) != (c.user == nil) ||
 			!slices.Equal(official, c.official) || (official == nil) != (c.official == nil) {
 			t.Errorf("%s: %v %v", c.name, user, official)

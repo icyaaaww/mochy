@@ -84,6 +84,7 @@ describe('a new agent', () => {
       description: '',
       system_prompt: '你是一个有帮助的助手。',
       model: 'claude',
+      image_model: '',
       thinking: 'medium',
       tools: ['web', 'runner'],
       skills: [],
@@ -114,6 +115,7 @@ describe('an existing agent', () => {
       description: '读代码',
       system_prompt: '先读代码再动手。',
       model: 'claude',
+      image_model: '',
       thinking: 'auto',
       tools: ['runner'],
       skills: ['review'],
@@ -136,9 +138,22 @@ describe('an existing agent', () => {
 })
 
 describe('saving', () => {
-  it('sends the name trimmed and every field', () => {
+  it('sends the name trimmed and every field, leaving an empty image model out', () => {
     const d = { ...draftOf(world(), agent(), defaults), name: '  代码助手 2 ' }
-    expect(requestOf(d)).toEqual({ ...d, name: '代码助手 2' })
+    expect(requestOf(d)).toEqual({
+      name: '代码助手 2',
+      description: d.description,
+      system_prompt: d.system_prompt,
+      model: d.model,
+      thinking: d.thinking,
+      tools: d.tools,
+      skills: d.skills,
+    })
+  })
+
+  it('sends a chosen image model', () => {
+    const d = { ...draftOf(world(), agent(), defaults), image_model: 'gpt-image' }
+    expect(requestOf(d).image_model).toBe('gpt-image')
   })
 
   it('needs a name, unique among the agents but its own', () => {

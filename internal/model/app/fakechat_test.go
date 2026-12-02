@@ -34,6 +34,8 @@ type fakeChats struct {
 	fit int
 	// streamErr, when set, ends a stream after its body instead of the end.
 	streamErr error
+	// genErr, when set, is returned by Generate after the HTTP 2xx round-trip.
+	genErr error
 	// found, when set, is what a client asked to search reports on its
 	// Generate reply. foundFor, when set, overrides found per attempt.
 	found    *SearchFound
@@ -113,6 +115,9 @@ func (c *fakeClient) Generate(ctx context.Context, input []*schema.Message, _ ..
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if c.f.genErr != nil {
+		return nil, c.f.genErr
+	}
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err

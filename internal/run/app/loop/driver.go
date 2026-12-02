@@ -10,6 +10,7 @@ import (
 	"github.com/mochyai/mochy/internal/inject"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
@@ -20,13 +21,18 @@ import (
 // AttemptConfig is the run's frozen configuration, mapped field by field
 // by the host from the run's ConfigSnapshot; the loop never reads run.
 // Agent is the preset id and Mode the agent mode, stamped with Model on
-// every assistant node.
+// every assistant node. ModelKey and ModelName name Model as clients key it
+// and as its owner reads it; the host sets both.
 type AttemptConfig struct {
 	Agent        string
 	Mode         string
 	Model        string
+	ModelKey     string
+	ModelName    string
 	Thinking     kernel.ThinkingLevel
 	Instructions string
+	ImageParams  modeldomain.ImageParams
+	Caps         modeldomain.Capabilities
 	Selection    tool.Selection
 	// FgWindow is how long a delegated child stays in the foreground.
 	FgWindow time.Duration
@@ -59,7 +65,10 @@ type AttemptSpec struct {
 	AdmitKey   string
 	Lease      kernel.LeaseRef
 	Canceled   bool
-	Config     AttemptConfig
+	// AllowHistoricalAnchor is true for regenerate and continue runs, whose
+	// user prompt node was committed by an earlier run.
+	AllowHistoricalAnchor bool
+	Config                AttemptConfig
 	// AutoBackground are the delegated children this attempt moved to the
 	// background because their foreground window ran out; their calls get
 	// the auto-background receipt.
@@ -120,6 +129,9 @@ type Ports struct {
 	// CloudSpace identifies the deployment's cloud space; nil means cloud
 	// space is disabled on this deployment.
 	CloudSpace CloudSpace
+	// Usage reads the run's request records when an image-output run is
+	// taken over; nil disables that double-billing guard.
+	Usage RunRequests
 }
 
 // PrefixDrift reports an unexpected Layer-1 prefix change detected between

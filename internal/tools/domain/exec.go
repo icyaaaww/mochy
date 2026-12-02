@@ -114,7 +114,7 @@ func UnsavedNote(reason string) string { return "Full output could not be saved:
 // ExecSpillPath is where the output a read of session took from offset
 // from is saved: one file per read, the same on a rerun.
 func ExecSpillPath(session string, from int64) string {
-	return fmt.Sprintf("/tmp/tool-results/%s-%d.txt", session, from)
+	return fmt.Sprintf("%s%s-%d.txt", spillDir, session, from)
 }
 
 // TruncateMiddle keeps the head and tail of text within limit bytes, cut

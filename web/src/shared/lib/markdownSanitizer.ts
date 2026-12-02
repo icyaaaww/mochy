@@ -1,6 +1,11 @@
 import createDOMPurify, { type Config } from 'dompurify'
 import JSON5 from 'json5'
 import type { Mermaid } from 'mermaid'
+import {
+  formatAttachmentUri,
+  mayHoldAttachmentUri,
+  parseAttachmentUri,
+} from '@/shared/uri/resourceUri'
 
 /**
  * md-editor renders model and user Markdown with raw HTML enabled and an identity
@@ -14,9 +19,32 @@ const purify = createDOMPurify(window)
 const CODE_TAB_ONCLICK =
   /^this\.getRootNode\(\)\.querySelectorAll\('\.md-editor-codetab-[\w-]+'\)\.forEach\(e => e\.click\(\)\)$/
 
+export interface SanitizeOptions {
+  /**
+   * The address an image's attachment:/ reference shows from, by its canonical form;
+   * undefined while unknown, and the image keeps no source.
+   */
+  resolveAttachmentSrc?: (canonicalRef: string) => string | undefined
+}
+
+// What a resolved attachment may show from: a link, the server's blob path, or inline bytes.
+const ATTACHMENT_SRC = /^(?:https?:\/\/|\/api\/blob\/|data:image\/)/i
+// The resolver of the sanitize call in progress (sanitizing is synchronous).
+let resolveAttachmentSrc: SanitizeOptions['resolveAttachmentSrc']
+
 purify.addHook('uponSanitizeAttribute', (node, data) => {
   if (data.attrName === 'onclick' && node.nodeName === 'LABEL')
     data.forceKeepAttr = CODE_TAB_ONCLICK.test(data.attrValue)
+  // An attachment:/ image takes the address it resolves to before DOMPurify judges the
+  // source; an unresolved one is left to DOMPurify, which drops the unknown scheme.
+  if (data.attrName !== 'src' || node.nodeName !== 'IMG' || !resolveAttachmentSrc) return
+  const ref = parseAttachmentUri(data.attrValue)
+  if (!ref) return
+  const canonical = formatAttachmentUri(ref)
+  const src = resolveAttachmentSrc(canonical)
+  if (!src || !ATTACHMENT_SRC.test(src)) return
+  data.attrValue = src
+  node.setAttribute('data-attachment-ref', canonical)
 })
 
 const CONFIG: Config & { RETURN_DOM: true } = {
@@ -88,16 +116,22 @@ function neutralizeCharts(root: HTMLElement) {
 }
 
 /** Sanitized body for callers that edit the DOM before serializing it once. */
-export function sanitizeMarkdownDom(html: string | Node): HTMLElement {
-  // RETURN_DOM hands back the parsed document's body.
-  const body = purify.sanitize(html, CONFIG) as HTMLElement
+export function sanitizeMarkdownDom(html: string | Node, options?: SanitizeOptions): HTMLElement {
+  resolveAttachmentSrc = options?.resolveAttachmentSrc
+  let body: HTMLElement
+  try {
+    // RETURN_DOM hands back the parsed document's body.
+    body = purify.sanitize(html, CONFIG) as HTMLElement
+  } finally {
+    resolveAttachmentSrc = undefined
+  }
   for (const style of body.querySelectorAll('style')) keepDiagramRules(style)
   neutralizeCharts(body)
   return body
 }
 
-export function sanitizeMarkdownHtml(html: string): string {
-  return sanitizeMarkdownDom(html).innerHTML
+export function sanitizeMarkdownHtml(html: string, options?: SanitizeOptions): string {
+  return sanitizeMarkdownDom(html, options).innerHTML
 }
 
 /**
@@ -131,7 +165,10 @@ export interface SanitizedBlock {
  * reuses its sanitized HTML and `textOf` result, and a streaming chunk only pays for
  * the blocks it touched.
  */
-export function createStreamingSanitizer(textOf: (block: Node) => string) {
+export function createStreamingSanitizer(
+  textOf: (block: Node) => string,
+  options?: SanitizeOptions
+) {
   let cache = new Map<string, SanitizedBlock>()
   return (html: string): SanitizedBlock[] => {
     // Parsing into an inert document runs nothing; only the sanitized copy is kept.
@@ -141,9 +178,11 @@ export function createStreamingSanitizer(textOf: (block: Node) => string) {
     for (const block of blocks) {
       const key =
         block instanceof Element ? block.outerHTML : `${block.nodeType}:${block.textContent}`
-      let clean = next.get(key) ?? cache.get(key)
+      // A block naming an attachment shows what it resolves to now, which may have changed.
+      const reusable = !options?.resolveAttachmentSrc || !mayHoldAttachmentUri(key)
+      let clean = next.get(key) ?? (reusable ? cache.get(key) : undefined)
       if (!clean) {
-        const body = sanitizeMarkdownDom(block)
+        const body = sanitizeMarkdownDom(block, options)
         // Frozen: the entry is shared by every later render that reuses the block.
         clean = Object.freeze({ html: body.innerHTML, text: textOf(body) })
       }

@@ -768,9 +768,9 @@ func TestUserCancelNotMaskedByTTFTOrRedline(t *testing.T) {
 	})
 }
 
-// Non-streaming Generate waits for a full response and does not attach
+// A non-streamed text call waits for its full response and does not attach
 // slow-TTFT notices or the user first-frame timeout redline.
-func TestGenerateDoesNotAttachSlowTTFTOrUserRedline(t *testing.T) {
+func TestTextGenerateDoesNotAttachSlowTTFTOrUserRedline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newBindEnv(t, "a", "b")
 		e.setPolicy(domain.RoutingPolicy{

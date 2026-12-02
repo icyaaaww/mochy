@@ -1,6 +1,14 @@
 import { shouldShowTimeSeparator } from '../utils/conversationLabels'
 import { spanFields, joinedSpan } from '../utils/contentTiming'
-import { displayMeta, displayRecord, imageSrc, parseSystemReminder } from './displayMetadata'
+import {
+  displayMeta,
+  displayRecord,
+  parseImageGenMeta,
+  parseImageItem,
+  parseSystemReminder,
+} from './displayMetadata'
+import type { MessageImageItem } from '@/shared/models/imageCapabilities'
+import { quoteOf } from '../utils/imageQuote'
 import { nodeView } from './nodeView'
 import { responderAvatars } from '@/features/chat/utils/responders'
 import { previewMessage } from '@/features/chat/utils/conversationPreview'
@@ -63,6 +71,8 @@ export const extractUserAttachments = (msg: SessionMessage): ImageAttachment[] =
       url: part.image?.url,
       // The signed URL is only a preview; edits must resend the durable storage key.
       s3Key: part.image?.extra?.s3_key,
+      ...(part.image?.extra?.ref ? { ref: part.image.extra.ref } : {}),
+      ...quoteOf(part.image?.extra?.quoted_ref),
     }))
 }
 
@@ -224,11 +234,16 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
               .filter((part) => part.t === 'text')
               .map((part) => part.text ?? '')
               .join('')
-          const images = parts
-            .filter((part) => part.t === 'image')
-            .map(imageSrc)
-            .filter(Boolean)
-          if (images.length > 0) tc.images = images
+          const imageItems: MessageImageItem[] = []
+          for (const part of parts) {
+            const item = part.t === 'image' ? parseImageItem(part) : undefined
+            if (item) imageItems.push(item)
+          }
+          if (imageItems.length > 0) {
+            const srcs = imageItems.map((item) => item.src).filter(Boolean)
+            if (srcs.length > 0) tc.images = srcs
+            tc.imageItems = imageItems
+          }
           const meta = displayMeta(display)
           if (meta) tc.meta = { ...tc.meta, ...meta }
         }
@@ -249,13 +264,17 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
       const textParts: string[] = []
       const reasoningParts: string[] = []
       const images: string[] = []
+      const imageItems: MessageImageItem[] = []
       const calls: Array<{ id: string; name: string; args: string }> = []
       for (const part of parts) {
         if (part.t === 'text' && part.text) textParts.push(part.text)
         else if (part.t === 'reasoning' && part.text) reasoningParts.push(part.text)
         else if (part.t === 'image') {
-          const src = imageSrc(part)
-          if (src) images.push(src)
+          const item = parseImageItem(part)
+          if (item) {
+            if (item.src) images.push(item.src)
+            imageItems.push(item)
+          }
         } else if (part.t === 'tool_call' && part.call) {
           calls.push({ id: part.call, name: part.name ?? '', args: part.args ?? '' })
         }
@@ -267,6 +286,7 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
           ? node.reasoning_ms
           : undefined
       const usage = parseTokenUsage(node.usage)
+      const imageGen = parseImageGenMeta(display?.image_gen)
       const body: Message = {
         id:
           uid ||
@@ -282,6 +302,9 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
         reasoningStatus: reasoningContent ? 'done' : undefined,
         reasoningMs,
         images: images.length > 0 ? images : undefined,
+        ...(imageItems.length > 0 ? { imageItems } : {}),
+        ...(view.resolved_attachments ? { resolvedAttachments: view.resolved_attachments } : {}),
+        ...(imageGen ? { imageGen } : {}),
         timestamp: ts,
         ...spanFields(node.timing?.body),
         speakerModel: origin.speakerModel,
@@ -308,7 +331,8 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
             timestamp: firstCall.start,
             previousContentAt: firstCall.previous,
           })
-        const hasBody = hasMessageBody(body.content, body.images) || separateThought
+        const hasBody =
+          hasMessageBody(body.content, body.images, body.imageItems) || separateThought
         if (hasBody) result.push(body)
 
         for (let i = 0; i < calls.length; i++) {
@@ -368,18 +392,22 @@ export function mapSessionMessages(rows: NativeMessageRow[], conversationId: str
 
     // user / system → 直接映射
     const role: Message['role'] = node.role === 'system' ? 'system' : 'user'
-    const attachments: ImageAttachment[] =
-      role === 'user'
-        ? parts
-            .filter((part) => part.t === 'image' && (part.url || part.data || part.key))
-            .map((part) => ({
-              mimeType: part.mime || 'image/png',
-              data: part.data || '',
-              url: part.url,
-              // The signed URL is only a preview; edits must resend the durable storage key.
-              s3Key: part.key,
-            }))
-        : []
+    const attachments: ImageAttachment[] = []
+    if (role === 'user') {
+      for (const part of parts) {
+        if (part.t !== 'image' || (!part.url && !part.data && !part.key)) continue
+        attachments.push({
+          mimeType: part.mime || 'image/png',
+          data: part.data || '',
+          url: part.url,
+          // The signed URL is only a preview; edits must resend the durable storage key.
+          s3Key: part.key,
+          ...(part.ref ? { ref: part.ref } : {}),
+          // Only an explicit quote names what it quotes; an upload reusing a key does not.
+          ...quoteOf(part.quoted_ref),
+        })
+      }
+    }
     const text = parts
       .filter((part) => part.t === 'text')
       .map((part) => part.text ?? '')

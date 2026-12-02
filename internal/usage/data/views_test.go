@@ -46,6 +46,47 @@ func testOwnerIsolation(t *testing.T, db store.DB) {
 	}
 }
 
+// testRunRequests counts one run's requests of one purpose by status, each
+// physical record on its own; other runs, purposes and owners stay out.
+func testRunRequests(t *testing.T, db store.DB) {
+	u := wire(db)
+	ctx := t.Context()
+	ref := acquire(t, db, "rr/lease")
+	for _, r := range []struct {
+		id, owner, purpose string
+		run                kernel.RunID
+		end                *app.FinishInput
+	}{
+		{"rr-done", "o-rr", "run", "rr-run", &app.FinishInput{Usage: known(1, 1)}},
+		{"rr-failed", "o-rr", "run", "rr-run", &app.FinishInput{Failure: &app.Failure{}}},
+		{"rr-cancelled", "o-rr", "run", "rr-run", &app.FinishInput{Failure: &app.Failure{Cancelled: true}}},
+		{"rr-open", "o-rr", "run", "rr-run", nil},
+		{"rr-summary", "o-rr", "compaction", "rr-run", &app.FinishInput{Usage: known(1, 1)}},
+		{"rr-other-run", "o-rr", "run", "rr-other", &app.FinishInput{Usage: known(1, 1)}},
+		{"rr-other-owner", "o-rr-b", "run", "rr-run", &app.FinishInput{Usage: known(1, 1)}},
+	} {
+		a := runAttr(r.owner, ref, r.run, r.run, "")
+		a.Purpose = r.purpose
+		id := domain.RequestID(r.id)
+		must(t, "begin "+r.id, u.begin.Do(ctx, app.BeginInput{RequestID: id, Lease: ref, Attribution: a}))
+		if r.end != nil {
+			r.end.RequestID = id
+			must(t, "finish "+r.id, u.finish.Do(ctx, *r.end))
+		}
+	}
+	runs := app.NewRunUsage(u.st)
+	got, err := runs.Requests(ctx, "o-rr", "rr-run", "run")
+	must(t, "requests", err)
+	if want := (domain.Counts{Open: 1, Completed: 1, Failed: 1, Cancelled: 1}); got != want {
+		t.Fatalf("run requests = %+v, want %+v", got, want)
+	}
+	got, err = runs.Requests(ctx, "o-rr", "rr-none", "run")
+	must(t, "requests of a run with none", err)
+	if got != (domain.Counts{}) {
+		t.Fatalf("run with no requests = %+v, want zero", got)
+	}
+}
+
 func testRequestsPaging(t *testing.T, db store.DB) {
 	u := wire(db)
 	ctx := t.Context()

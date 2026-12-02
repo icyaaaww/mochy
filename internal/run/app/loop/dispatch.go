@@ -14,6 +14,7 @@ import (
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/tool"
@@ -271,11 +272,20 @@ func (a *attempt) record(ctx context.Context, rs ...ResultWrite) error {
 // result's display-only metadata commits in its Tx; a result whose display
 // is not an object commits without metadata, with a warning.
 func (a *attempt) recordLocked(ctx context.Context, rs ...ResultWrite) error {
+	// A copy's original is on the path the attempt has applied; the path
+	// is copied and indexed once, and only when a result shows a copy.
+	var lookup func(resourceuri.AttachmentRef) (string, bool)
+	origin := func(ref resourceuri.AttachmentRef) (string, bool) {
+		if lookup == nil {
+			lookup = wire.OriginLookup(a.timeline())
+		}
+		return lookup(ref)
+	}
 	for i := range rs {
 		if rs[i].Node == nil {
 			continue
 		}
-		m, err := resultMetadata(*rs[i].Node)
+		m, err := resultMetadata(*rs[i].Node, origin)
 		if err != nil {
 			a.d.log.Warn("tool_result_metadata not written", "run", a.spec.Run, "err", err)
 		}

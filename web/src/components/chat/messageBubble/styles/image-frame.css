@@ -23,3 +23,13 @@
   width: auto;
   object-fit: cover;
 }
+
+/* A picture shorter than the frame keeps its own size, centred: nothing is scaled up. */
+.generated-image-frame.is-small {
+  display: grid;
+  place-items: center;
+}
+.generated-image.is-small {
+  height: auto;
+  min-width: 0;
+}

@@ -1,6 +1,11 @@
 package runevent
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/resourceuri"
+)
 
 // CUSTOM event names a run stream carries besides round_reset.
 const (
@@ -10,11 +15,22 @@ const (
 	AskUserQuestionName    = "ask_user_question"
 	ToolResultMetadataName = "tool_result_metadata"
 	// ImageContentName carries one image of a model reply (SignImages).
-	ImageContentName      = "image_content"
+	ImageContentName = "image_content"
+	// MessageDisplayName carries a committed assistant reply's display
+	// metadata (MessageDisplay).
+	MessageDisplayName    = "message_display"
 	ReasoningDurationName = "reasoning_duration"
 	MachineMountName      = "machine_mount"
 	RoundRemnantName      = "round_remnant"
 )
+
+// MessageDisplay is the value of message_display: what a client shows with
+// an assistant reply beside its content, such as the image generation that
+// made it.
+type MessageDisplay struct {
+	MessageID string          `json:"messageId"`
+	ImageGen  json.RawMessage `json:"image_gen,omitempty"`
+}
 
 // RemnantCall is one tool call entry inside a RoundRemnant snapshot.
 type RemnantCall struct {
@@ -25,12 +41,12 @@ type RemnantCall struct {
 	PreviousContentAt int64  `json:"previous_content_at,omitzero"`
 }
 
-// RemnantImage is one stored image inside a RoundRemnant snapshot. The stored
-// stream carries Key and MIMEType; SSE/compat encoders sign Key into URL.
+// RemnantImage is one stored image inside a RoundRemnant snapshot. The
+// stream stores its ShownImage; SignRemnantImages replaces that with its
+// ExitImage on each client stream.
 type RemnantImage struct {
-	Key      string `json:"key,omitempty"`
-	MIMEType string `json:"mime_type"`
-	URL      string `json:"url,omitempty"`
+	ShownImage
+	ExitImage
 }
 
 // RemnantBodySpan mirrors wire.ContentSpan for the kept assistant body timing
@@ -67,14 +83,50 @@ type MachineMount struct {
 	MachineID string `json:"machine_id"`
 }
 
-// Usage is the token usage of one round.
+// Usage is the token usage of one round. GeneratedImages counts images
+// produced in the round and is omitted when zero.
 type Usage struct {
-	Input      int64 `json:"input"`
-	CacheRead  int64 `json:"cache_read"`
-	CacheWrite int64 `json:"cache_write"`
-	Output     int64 `json:"output"`
-	Reasoning  int64 `json:"reasoning"`
-	Total      int64 `json:"total"`
+	Input           int64 `json:"input"`
+	CacheRead       int64 `json:"cache_read"`
+	CacheWrite      int64 `json:"cache_write"`
+	Output          int64 `json:"output"`
+	Reasoning       int64 `json:"reasoning"`
+	Total           int64 `json:"total"`
+	GeneratedImages int   `json:"generated_images,omitempty"`
+}
+
+// ImageGen is the image_gen display every node an image model made
+// carries, a generate_image result or the reply of a model that outputs
+// images: the model, its prompt and parameters. Each kind adds its own
+// fields beside it.
+type ImageGen struct {
+	Model         string             `json:"model,omitempty"`
+	ModelName     string             `json:"model_name,omitempty"`
+	Prompt        string             `json:"prompt,omitempty"`
+	Params        kernel.ImageParams `json:"params,omitzero"`
+	RevisedPrompt string             `json:"revised_prompt,omitempty"`
+}
+
+// ImageParams are a run's frozen image-generation parameters as RUN_STARTED
+// carries them, so a client can show aspect-matched placeholders while the
+// images are being made: kernel.ImageParams with the frame's camelCase
+// keys. Its fields must stay kernel.ImageParams' own, which ImageParamsOf's
+// conversion enforces.
+type ImageParams struct {
+	AspectRatio string `json:"aspectRatio,omitempty"`
+	Resolution  string `json:"resolution,omitempty"`
+	Quality     string `json:"quality,omitempty"`
+	Background  string `json:"background,omitempty"`
+	N           int    `json:"n,omitempty"`
+}
+
+// ImageParamsOf is p in the RUN_STARTED shape, nil when p is zero.
+func ImageParamsOf(p kernel.ImageParams) *ImageParams {
+	if p.IsZero() {
+		return nil
+	}
+	out := ImageParams(p)
+	return &out
 }
 
 // MessageUsage is the value of message_usage: the usage history returns for
@@ -100,16 +152,22 @@ const (
 
 // InboxEntry is the value of inbox_delivered; inbox_withdrawn carries a
 // list of them. Message is the delivered message in the history shape;
-// Files holds any stored image attachments ("<mime>;<key>").
+// Files holds any stored image attachments ("<mime>;<key>"). Quoted, as
+// the stream stores it, lines up with Files: the attachment an image
+// quotes, nil for an upload, absent when none quotes one. A client reads
+// it as QuotedRefs instead, the same places written as attachment:/
+// references, "" for an upload, which the stream never stores.
 type InboxEntry struct {
-	ContentAt int64           `json:"content_at,omitzero"`
-	Item      string          `json:"item"`
-	Seq       int64           `json:"seq"`
-	Kind      string          `json:"kind"`
-	Key       string          `json:"key,omitempty"`
-	MessageID string          `json:"message_id,omitempty"`
-	Message   json.RawMessage `json:"message,omitempty"`
-	Files     []string        `json:"files,omitempty"`
+	ContentAt  int64                        `json:"content_at,omitzero"`
+	Item       string                       `json:"item"`
+	Seq        int64                        `json:"seq"`
+	Kind       string                       `json:"kind"`
+	Key        string                       `json:"key,omitempty"`
+	MessageID  string                       `json:"message_id,omitempty"`
+	Message    json.RawMessage              `json:"message,omitempty"`
+	Files      []string                     `json:"files,omitempty"`
+	Quoted     []*resourceuri.AttachmentRef `json:"quoted,omitempty"`
+	QuotedRefs []string                     `json:"quoted_refs,omitempty"`
 }
 
 // Question statuses of ask_user_question.
@@ -145,6 +203,7 @@ type ToolResultMetadata struct {
 	Subagent        json.RawMessage `json:"subagent,omitempty"`
 	WebFetch        json.RawMessage `json:"web_fetch,omitempty"`
 	ToolOutput      json.RawMessage `json:"tool_output,omitempty"`
+	ImageGen        json.RawMessage `json:"image_gen,omitempty"`
 }
 
 // TaskRunning is the status of a BackgroundTask a receipt names.

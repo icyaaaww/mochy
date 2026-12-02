@@ -20,25 +20,37 @@ import (
 type Drive func(ctx context.Context, in loop.DriveInput) (loop.DriveResult, error)
 
 // driveIn is the loop's input for one attempt of r under lease: the run's
-// frozen config field by field and its lineage, pushed down so the loop
-// never reads the run back.
-func driveIn(r domain.Record, lease kernel.LeaseRef, canceled bool, auto []kernel.ExecID, drain <-chan struct{}) (loop.DriveInput, error) {
+// frozen config field by field, with the facts its run drives with
+// (drivenBy), and its lineage, pushed down so the loop never reads the run
+// back.
+func (u *Attempts) driveIn(ctx context.Context, r domain.Record, lease kernel.LeaseRef, canceled bool, auto []kernel.ExecID) (loop.DriveInput, error) {
 	cfg, err := agentapp.DecodeRunConfig(r.Config.Body)
 	if err != nil {
 		return loop.DriveInput{}, err
+	}
+	if cfg, err = drivenBy(ctx, u.models, r.Owner, cfg); err != nil {
+		return loop.DriveInput{}, err
+	}
+	caps := cfg.ModelFacts.Capabilities()
+	var imgParams kernel.ImageParams
+	if cfg.ImageParams != nil {
+		imgParams = *cfg.ImageParams
 	}
 	lin := r.Lineage
 	spec := loop.AttemptSpec{Run: r.ID, Exec: r.Exec(), Owner: r.Owner, Tree: r.Tree, Branch: r.Branch,
 		Kind: string(r.Kind), Maintenance: r.Kind == domain.KindMemoryMaintenance,
 		RootRun: lin.Root, RootBranch: lin.RootBranch, AdmitKey: string(r.AdmitKey), Lease: lease, Canceled: canceled,
-		AutoBackground: auto,
+		AllowHistoricalAnchor: r.Kind == domain.KindRegenerate || r.Kind == domain.KindContinue,
+		AutoBackground:        auto,
 		Config: loop.AttemptConfig{Agent: string(cfg.Source.ID), Mode: string(cfg.Mode),
-			Model: string(cfg.Model), Thinking: cfg.Thinking, Instructions: cfg.Instructions,
+			Model: string(cfg.Model), ModelKey: cfg.ModelKey(), ModelName: cfg.ModelName(),
+			Thinking: cfg.Thinking, Instructions: cfg.Instructions,
+			ImageParams: imgParams, Caps: caps,
 			Selection: agentapp.SelectionOf(cfg), FgWindow: r.Config.FgWindow}}
 	if lin.Parent != nil {
 		spec.ParentRun = *lin.Parent
 	}
-	return loop.DriveInput{Spec: spec, Drain: drain}, nil
+	return loop.DriveInput{Spec: spec, Drain: u.drain}, nil
 }
 
 type finishKind int

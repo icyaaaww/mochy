@@ -48,6 +48,7 @@ const (
 	metaAgentName         = "mochy.agentName"
 	metaMode              = "mochy.mode"
 	metaModel             = "mochy.model"
+	metaImageParams       = "mochy.imageParams"
 	metaStartedAt         = "mochy.startedAt"
 	metaResumeCursor      = "mochy.resumeCursor"
 	metaLiveCursor        = "mochy.liveCursor"
@@ -56,6 +57,9 @@ const (
 	// metaDisplay holds a tool result's display data, the object the
 	// history shows as the result node's display.
 	metaDisplay = "mochy.display"
+	// metaImages holds a tool result's images, each as clients see it
+	// (runevent.ExitImage) with its MIME type.
+	metaImages = "mochy.images"
 )
 
 // started3 is RUN_STARTED in profile 3; the metadata keys are set when
@@ -71,6 +75,9 @@ func started3(f runStartedFrame) agui.RunStarted {
 	set(metaAgentName, f.AgentName)
 	set(metaMode, f.Mode)
 	set(metaModel, f.Model)
+	if f.ImageParams != nil {
+		m[metaImageParams] = f.ImageParams
+	}
 	if !f.StartedAt.IsZero() {
 		m[metaStartedAt] = f.StartedAt.Format(time.RFC3339Nano)
 	}
@@ -133,7 +140,7 @@ func event3(ev runevent.Event) (agui.Event, error) {
 		if len(ev.Value) > 0 {
 			value = ev.Value
 		}
-		if ev.Name == runevent.ImageContentName {
+		if ev.Name == runevent.ImageContentName || ev.Name == runevent.MessageDisplayName {
 			v, err := imageValue3(ev.Value)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
@@ -147,19 +154,18 @@ func event3(ev runevent.Event) (agui.Event, error) {
 
 // result3 is TOOL_CALL_RESULT r in profile 3 with meta, the signed value
 // of its call's tool_result_metadata. Each image with a URL is an image
-// part after the result's text, in the node's order; one that signing left
-// without a URL is left out, and with no image part the content stays the
-// text. The value's keys other than tool_call_id and images are the
-// display, under metaDisplay; with none, the frame has no metadata.
+// part after the result's text, in the node's order, carrying only its URL
+// and MIME type; with no image part the content stays the text. The images
+// themselves, each with its identity and in order, an image that signing
+// left without a URL included, are metaImages: the one place a client reads
+// them from. The value's keys other than tool_call_id and images are the
+// display, under metaDisplay. With neither, the frame has no metadata.
 func result3(r runevent.Event, meta json.RawMessage) (agui.ToolCallResult, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(meta, &m); err != nil {
 		return agui.ToolCallResult{}, err
 	}
-	var images []struct {
-		URL      string `json:"url"`
-		MIMEType string `json:"mime_type"`
-	}
+	var images []json.RawMessage
 	if raw, ok := m["images"]; ok {
 		if err := json.Unmarshal(raw, &images); err != nil {
 			return agui.ToolCallResult{}, err
@@ -173,7 +179,14 @@ func result3(r runevent.Event, meta json.RawMessage) (agui.ToolCallResult, error
 	}
 	out := e.(agui.ToolCallResult)
 	var parts []agui.ContentPart
-	for _, img := range images {
+	for _, raw := range images {
+		var img struct {
+			URL      string `json:"url"`
+			MIMEType string `json:"mime_type"`
+		}
+		if err := json.Unmarshal(raw, &img); err != nil {
+			return agui.ToolCallResult{}, err
+		}
 		if img.URL != "" {
 			parts = append(parts, agui.ImagePart{Source: agui.URLSource{Value: img.URL, MimeType: img.MIMEType}})
 		}
@@ -184,17 +197,20 @@ func result3(r runevent.Event, meta json.RawMessage) (agui.ToolCallResult, error
 		}
 		out.Content = agui.PartsContent(parts...)
 	}
+	if (len(m) > 0 || len(images) > 0) && out.Metadata == nil {
+		out.Metadata = agui.Metadata{}
+	}
 	if len(m) > 0 {
-		if out.Metadata == nil {
-			out.Metadata = agui.Metadata{}
-		}
 		out.Metadata[metaDisplay] = m
+	}
+	if len(images) > 0 {
+		out.Metadata[metaImages] = images
 	}
 	return out, nil
 }
 
-// imageValue3 is image_content's value in profile 3, which names its
-// message message_id as the server's other CUSTOM values do.
+// imageValue3 is image_content's or message_display's value in profile 3,
+// which names its message message_id as the server's other CUSTOM values do.
 func imageValue3(raw json.RawMessage) (map[string]any, error) {
 	var v map[string]any
 	if err := decodeExact(raw, &v); err != nil {

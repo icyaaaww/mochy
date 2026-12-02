@@ -224,7 +224,7 @@ function stubShell(source: Partial<ShellActions> = {}): ShellActions {
   const sessionOf = (id: string) => store.conversations.find((c) => c.id === id)?.sessionId
   const treeOf = (id: string) => store.conversations.find((c) => c.id === id)?.treeId
   const stub = {
-    sendMessage: vi.fn(async (content: string) => {
+    sendMessage: vi.fn(async ({ text: content }: { text: string }) => {
       const id = store.activeConversationId!
       const sessionId = sessionOf(id)
       await chatRun({
@@ -353,7 +353,7 @@ describe('I/O seam', () => {
       seam.setTransport(impl)
       if (order !== 'recording first') uninstall = recorder.installRecording()
       recorder.setRecordingConsent(true)
-      await (await shell()).sendMessage('hi')
+      await (await shell()).sendMessage({ text: 'hi' })
       await settle()
       expect(kinds(accepted()[0]!.body.events)).toEqual(
         expect.arrayContaining(['api_request', 'api_response', 'stream_open', 'stream_chunk'])
@@ -388,7 +388,7 @@ describe('I/O seam', () => {
         )
       }),
     })
-    await actions.sendMessage('hi')
+    await actions.sendMessage({ text: 'hi' })
     await settle()
     const events = accepted()[0]!.body.events
     const chunks = events.filter((event) => event.kind === 'stream_chunk')
@@ -438,7 +438,7 @@ describe('what a turn holds (AI output only)', () => {
     recorder.setRecordingConsent(true)
     const { chatApiClient } = await import('@/shared/api/base')
     const actions = await shell()
-    const turn = actions.sendMessage('hi')
+    const turn = actions.sendMessage({ text: 'hi' })
     await settle()
     live.push(started('run-s1'))
     await settle()
@@ -498,7 +498,7 @@ describe('what a turn holds (AI output only)', () => {
     recorder.setRecordingConsent(true)
     const actions = await import('@/features/experience/actions')
     expect('recordNavigations' in actions).toBe(false)
-    await (await shell()).sendMessage('hi')
+    await (await shell()).sendMessage({ text: 'hi' })
     await settle()
     for (const kind of kinds(accepted()[0]!.body.events))
       expect(['navigation', 'api_error', 'activity_identity', 'recording_start']).not.toContain(
@@ -541,7 +541,7 @@ describe('what a turn holds (AI output only)', () => {
         })
       }),
     })
-    await actions.sendMessage('hi')
+    await actions.sendMessage({ text: 'hi' })
     await settle()
     const events = accepted()[0]!.body.events
     expect(events.map((e) => text(e) + JSON.stringify(e.meta)).join('\n')).not.toContain(secret)
@@ -572,13 +572,13 @@ describe('a turn: an entry call until it settles', () => {
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
     const actions = await shell()
-    await actions.sendMessage('hi', 'glm-5')
+    await actions.sendMessage({ text: 'hi', model: 'glm-5' })
     await actions.regenerateMessage('s1', 'a1', settings)
     await actions.continueRun('s1', settings)
     await actions.editMessage('s1', 'u1', 'again', settings)
     await settle()
     expect(accepted().map((put) => put.body.events[1]?.meta)).toEqual([
-      { action: 'sendMessage', args: ['hi', 'glm-5'] },
+      { action: 'sendMessage', args: [{ text: 'hi', model: 'glm-5' }] },
       { action: 'regenerateMessage', args: ['s1', 'a1', settings] },
       { action: 'continueRun', args: ['s1', settings] },
       { action: 'editMessage', args: ['s1', 'u1', 'again', settings] },
@@ -643,21 +643,24 @@ describe('a turn: an entry call until it settles', () => {
         await chatRun({ sessionId: 's1', key: `run-${++n}` })
       }),
     })
-    await actions.sendMessage('queued')
+    await actions.sendMessage({ text: 'queued' })
     mode = 'busy'
-    await expect(actions.sendMessage('busy')).rejects.toThrow()
+    await expect(actions.sendMessage({ text: 'busy' })).rejects.toThrow()
     mode = '202'
-    await actions.sendMessage('accepted later')
+    await actions.sendMessage({ text: 'accepted later' })
     mode = 'fail'
-    await expect(actions.sendMessage('failed')).rejects.toThrow('Failed to fetch')
+    await expect(actions.sendMessage({ text: 'failed' })).rejects.toThrow('Failed to fetch')
     await settle()
     expect(puts).toEqual([])
     // Nothing left claimed: the next send binds its own run.
     mode = 'ok'
-    await actions.sendMessage('ok')
+    await actions.sendMessage({ text: 'ok' })
     await settle()
     expect(accepted()).toHaveLength(1)
-    expect(accepted()[0]!.body.events[1]?.meta).toEqual({ action: 'sendMessage', args: ['ok'] })
+    expect(accepted()[0]!.body.events[1]?.meta).toEqual({
+      action: 'sendMessage',
+      args: [{ text: 'ok' }],
+    })
   })
 
   it('claims admission retries under the same key onto the same open turn', async () => {
@@ -686,7 +689,7 @@ describe('a turn: an entry call until it settles', () => {
         await chatRun({ sessionId: 's1', key: 'run-retry' })
       }),
     })
-    await actions.sendMessage('hi')
+    await actions.sendMessage({ text: 'hi' })
     await settle()
     expect(accepted()).toHaveLength(1)
     const events = accepted()[0]!.body.events
@@ -704,9 +707,9 @@ describe('a turn: an entry call until it settles', () => {
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
     const actions = await shell()
-    const first = actions.sendMessage('one')
+    const first = actions.sendMessage({ text: 'one' })
     store.activeConversationId = 's2'
-    const second = actions.sendMessage('two')
+    const second = actions.sendMessage({ text: 'two' })
     await settle()
     lives['run-s2'].push(started('run-s2', { threadId: 'tree_s2', sessionId: 's2' }))
     lives['run-s1'].push(started('run-s1'))
@@ -760,7 +763,7 @@ describe('a turn: an entry call until it settles', () => {
         await read(await seam.transportFetch('http://h/api/branches/s1/events?cursor=1.1'))
       }),
     })
-    const turn = actions.sendMessage('hi')
+    const turn = actions.sendMessage({ text: 'hi' })
     await settle()
     firstStream.push(started('run-s1'))
     await settle()
@@ -810,7 +813,7 @@ describe('a turn: an entry call until it settles', () => {
           await chatApiClient.get('/api/branches/s1/history')
         }),
       })
-    ).sendMessage('hi')
+    ).sendMessage({ text: 'hi' })
     await settle()
     const events = accepted()[0]!.body.events
     expect(kinds(events).slice(-5)).toEqual([
@@ -874,7 +877,7 @@ describe('a turn: an entry call until it settles', () => {
       },
     })
     const w = mount(Shell, { global: { plugins: [pinia] }, attachTo: document.body })
-    const turn = actions!.sendMessage('pick one')
+    const turn = actions!.sendMessage({ text: 'pick one' })
     await settle()
     live.push(started('run-s1'))
     await settle()
@@ -889,7 +892,7 @@ describe('a turn: an entry call until it settles', () => {
     const events = accepted()[0]!.body.events
     const answers = [{ selected: ['MySQL'] }]
     expect(events.filter((e) => e.kind === 'ui_action').map((e) => e.meta)).toEqual([
-      { action: 'sendMessage', args: ['pick one'] },
+      { action: 'sendMessage', args: [{ text: 'pick one' }] },
       { action: 'answerQuestion', args: ['s1', 'call_1', answers] },
     ])
     // The card's own answer POST is not recorded: replay drives the card by the action.
@@ -903,7 +906,7 @@ describe('a turn: an entry call until it settles', () => {
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
     const actions = await shell()
-    const turn = actions.sendMessage('hi')
+    const turn = actions.sendMessage({ text: 'hi' })
     await settle()
     live.push(started('run-s1'))
     await settle()
@@ -952,7 +955,7 @@ describe('a turn on a new conversation’s draft', () => {
       }),
     })
     const { key } = await openDraft()
-    const sending = actions.sendMessage('first', 'glm-5')
+    const sending = actions.sendMessage({ text: 'first', model: 'glm-5' })
     actions.stopStreaming(key)
     // Another conversation's stop is not this turn's.
     actions.stopStreaming('s2')
@@ -962,7 +965,7 @@ describe('a turn on a new conversation’s draft', () => {
     expect(accepted()).toHaveLength(1)
     const put = accepted().at(0)
     expect(actionsOf(put)).toEqual([
-      { action: 'sendMessage', args: ['first', 'glm-5'] },
+      { action: 'sendMessage', args: [{ text: 'first', model: 'glm-5' }] },
       { action: 'stopStreaming', args: [RECORDED_DRAFT_KEY] },
     ])
     expect(JSON.stringify(put?.body)).not.toContain(key)
@@ -989,7 +992,7 @@ describe('how a turn ends', () => {
         while (!(await reader.read()).done);
       }),
     })
-    const turn = actions.sendMessage('hi')
+    const turn = actions.sendMessage({ text: 'hi' })
     await settle()
     live.push(started('run-s1'))
     await settle()
@@ -1032,12 +1035,12 @@ describe('consent', () => {
     seam.setTransport(network(runs()))
     uninstall = recorder.installRecording()
     const actions = await shell()
-    await actions.sendMessage('unknown')
+    await actions.sendMessage({ text: 'unknown' })
     recorder.setRecordingConsent(false)
-    await actions.sendMessage('off')
+    await actions.sendMessage({ text: 'off' })
     recorder.setRecordingConsent(true)
     user = 'bob'
-    await actions.sendMessage('another account')
+    await actions.sendMessage({ text: 'another account' })
     await settle()
     expect(puts).toEqual([])
   })
@@ -1048,7 +1051,7 @@ describe('consent', () => {
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
     const actions = await shell()
-    const turn = actions.sendMessage('hi')
+    const turn = actions.sendMessage({ text: 'hi' })
     await settle()
     live.push(started('run-s1'))
     await settle()
@@ -1088,7 +1091,7 @@ describe('size', () => {
     )
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
-    await (await shell()).sendMessage('hi')
+    await (await shell()).sendMessage({ text: 'hi' })
     await settle()
     const events = accepted()[0]!.body.events
     const size = events.reduce((sum, e) => sum + encoder.encode(JSON.stringify(e)).byteLength, 0)
@@ -1144,7 +1147,7 @@ describe('state reads', () => {
     ])
       await chatApiClient.get(`/api/${path}`)
     recorder.setRecordingConsent(true)
-    await (await shell()).sendMessage('hi')
+    await (await shell()).sendMessage({ text: 'hi' })
     await settle()
     const api = accepted()[0]!.body.events[0]!.meta?.api as Array<{ key: string; body: string }>
     expect(api.map((item) => item.key)).toEqual(['GET /api/branches/s1/messages'])
@@ -1170,7 +1173,7 @@ describe('state reads', () => {
     const { useDraftStore } = await import('@/features/chat/stores/draftStore')
     const drafts = useDraftStore()
     drafts.open(drafts.ensureEmptyDraft().key)
-    await actions.sendMessage('first')
+    await actions.sendMessage({ text: 'first' })
     await actions.editMessage('s1', 'u1', 'branch', {})
     await settle()
     const keys = accepted().map((put) =>
@@ -1249,7 +1252,7 @@ describe('state reads', () => {
     // x0, read first, is gone; x1 is the oldest kept.
     for (const id of ['x1', 'x0']) {
       store.activeConversationId = id
-      await actions.sendMessage(id)
+      await actions.sendMessage({ text: id })
     }
     await settle()
     const keys = accepted().map((put) =>
@@ -1275,7 +1278,7 @@ describe('upload', () => {
     seam.setTransport(network(runs()))
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
-    await (await shell()).sendMessage('hi')
+    await (await shell()).sendMessage({ text: 'hi' })
     await settle()
   }
 
@@ -1395,7 +1398,7 @@ describe('chat actions and replay', () => {
         await chatRun({ sessionId: 's1', key: 'run-s1' })
       }),
     })
-    await actions.sendMessage('hi')
+    await actions.sendMessage({ text: 'hi' })
     await settle()
     const actionsOf = accepted()[0]!.body.events.filter((e) => e.kind === 'ui_action')
     expect(actionsOf.map((e) => e.meta?.action)).toEqual(['sendMessage'])
@@ -1424,7 +1427,7 @@ describe('chat actions and replay', () => {
     )
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
-    await (await shell()).sendMessage('hi')
+    await (await shell()).sendMessage({ text: 'hi' })
     await settle()
     const { events } = accepted()[0]!.body
     const { createReplayTransport } = await import('@/features/experience/replayTransport')
@@ -1463,7 +1466,7 @@ describe('chat actions and replay', () => {
       headers: {},
     } as InternalAxiosRequestConfig)
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(sent).toEqual([['sendMessage', ['hi']]])
+    expect(sent).toEqual([['sendMessage', [{ text: 'hi' }]]])
     await expect(reply).resolves.toBe(
       decoder.decode(started('run-s1')) + decoder.decode(finished('run-s1'))
     )
@@ -1478,7 +1481,7 @@ describe('chat actions and replay', () => {
     uninstall = recorder.installRecording()
     recorder.disableRecordingForReplay()
     recorder.setRecordingConsent(true)
-    await (await shell()).sendMessage('hi')
+    await (await shell()).sendMessage({ text: 'hi' })
     await settle()
     expect(puts).toEqual([])
   })

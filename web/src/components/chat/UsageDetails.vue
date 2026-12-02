@@ -6,7 +6,7 @@ defineProps<{ usage: ConversationUsage }>()
 
 <template>
   <div class="usage-details" :class="{ 'is-warn': usage.warn }">
-    <div class="usage-context">
+    <div v-if="usage.context !== undefined" class="usage-context">
       <span>上下文</span>
       <strong
         >{{ formatTokens(usage.context)
@@ -20,7 +20,7 @@ defineProps<{ usage: ConversationUsage }>()
       <span :style="{ width: `${usage.share * 100}%` }" />
     </div>
     <p v-if="usage.warn" class="usage-note">接近上限，超出时会压缩较早的对话。</p>
-    <p v-else-if="usage.share === undefined" class="usage-note">
+    <p v-else-if="usage.context !== undefined && usage.share === undefined" class="usage-note">
       这个模型没有登记上下文窗口，可在模型管理里填写。
     </p>
     <dl class="usage-stats">

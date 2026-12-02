@@ -1,0 +1,47 @@
+{
+  "doc_url": "https://openrouter.ai/docs/features/multimodal/image-generation",
+  "doc_date": "2026-11",
+  "protocol": "P2 OpenRouter (a) /chat/completions with modalities+image_config for Out=[text,image], and (b) /images for Out=[image] with aspect_ratio/resolution/quality/background/n/input_references",
+  "multimodal_response": {
+    "id": "gen-fixture-mm-1",
+    "object": "chat.completion",
+    "model": "google/gemini-nano-banana-2.1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Painted the requested sunset.",
+          "images": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+              }
+            }
+          ]
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 18,
+      "completion_tokens": 256,
+      "total_tokens": 274
+    }
+  },
+  "pure_image_response": {
+    "data": [
+      {
+        "url": "https://cdn.example.com/fixtures/or-cabin.webp",
+        "revised_prompt": "a cozy timber cabin in winter snow"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 10,
+      "completion_tokens": 20,
+      "total_tokens": 30,
+      "generated_images": 2
+    }
+  }
+}

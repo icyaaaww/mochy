@@ -215,6 +215,11 @@ type admission struct {
 	config *domain.ConfigSnapshot
 	// wokenFor is the newest pending inbox Seq a wake admits for.
 	wokenFor int64
+	// wakeHead, wakeSeq, wakeConfig record the planned wake head so admission
+	// rolls back and replans if the queue head was withdrawn or changed before Tx.
+	wakeHead   inboxdomain.ItemID
+	wakeSeq    inboxdomain.Seq
+	wakeConfig []byte
 	// mount is the machine the request mounts on the run's branch: nil
 	// keeps the mount, "" unmounts. sendMount, when set, is a mount change
 	// already prepared when the turn was queued.
@@ -227,7 +232,11 @@ type admission struct {
 // admit retries once, in every mode, when a concurrent admission won the
 // key or the slot: the second pass replays the winner, queues behind it,
 // or, when another run holds the slot, reports it busy. A waiting item the
-// admission claimed but another Tx changed meanwhile retries too.
+// admission claimed but another Tx changed meanwhile retries too. The
+// request is hashed as the client sent it, before any quoted image is
+// resolved (resolveQuotes), so a retry is the same request whatever the
+// quote resolves to, and a retry of an admitted request replays it before
+// anything else is checked.
 func (a *Admission) admit(ctx context.Context, in admission) (AdmitOutput, error) {
 	hash, sentHash, err := requestHashes(in)
 	if err != nil {
@@ -241,10 +250,6 @@ func (a *Admission) admit(ctx context.Context, in admission) (AdmitOutput, error
 }
 
 func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash []byte) (AdmitOutput, error) {
-	hasImage, err := a.checkImages(ctx, in.owner, in.message)
-	if err != nil {
-		return AdmitOutput{}, err
-	}
 	req := domain.AdmitRequest{Owner: in.owner, Target: in.target, AdmitKey: in.key, RequestHash: hash, SentHash: sentHash,
 		Kind: in.kind, WokenFor: in.wokenFor}
 	existing, err := a.runs.ByAdmitKey(ctx, in.owner, in.key)
@@ -258,8 +263,17 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 	if err != nil {
 		return AdmitOutput{}, err
 	}
+	message, err := a.resolveQuotes(ctx, in.owner, in.target, in.message)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	imageCount, err := a.checkImages(ctx, in.owner, message)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
 	plan := AdmissionPlan{Owner: in.owner, Branch: at.Branch, Tree: at.Tree, Key: in.key, RequestHash: hash, SentHash: sentHash,
-		Target: in.target, Message: in.message, ClientID: in.clientID, QueueIfBusy: in.queueIfBusy, First: a.first}
+		Target: in.target, Message: message, ClientID: in.clientID, QueueIfBusy: in.queueIfBusy, First: a.first,
+		WakeHead: in.wakeHead, WakeSeq: in.wakeSeq, WakeConfig: in.wakeConfig}
 	if in.deliver != "" {
 		if plan.Mode, err = inboxdomain.ModeOf(in.deliver); err != nil {
 			return AdmitOutput{}, err
@@ -285,12 +299,25 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 	if req.Config, err = a.configOf(ctx, in, configBranch(in.target, at.Branch), active); err != nil {
 		return AdmitOutput{}, err
 	}
-	if hasImage {
-		if err := a.checkModel(ctx, in.owner, req.Config); err != nil {
-			return AdmitOutput{}, err
-		}
+	// A request naming no agent reuses a stored config (configOf).
+	run, err := a.validateRun(ctx, in.owner, req.Config, imageCount, in.agent == nil)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	anchorNo, err := a.checkRegenerateAnchor(ctx, in.owner, in.target, run)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	if in.target.Kind == domain.TargetRegenerate && in.target.AtNo == 0 && anchorNo > 0 {
+		plan.Target.AtNo = anchorNo
 	}
 	plan.Config = req.Config
+	plan.PureImage = run.pure
+	// A pure-image turn runs alone, and a pure-image run has no round
+	// boundary to deliver at: either way a queued turn waits for a run end.
+	if plan.PureImage || active != nil && pureImage(active.Config) {
+		plan.Mode = inboxdomain.Queued
+	}
 	if d == domain.SendEnqueue || in.queue {
 		return a.commitQueued(ctx, plan)
 	}

@@ -8,9 +8,17 @@ import { useConversationSync } from '@/features/chat/composables/useConversation
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { ApiClientError } from '@/shared/api/errors'
-import type { WireEvent, NativeMessageRow, TurnInput } from '@/shared/types'
-import type { StreamChatCallbacks } from '@/shared/api/chatApi'
+import type { NativeMessageRow } from '@/shared/types'
 import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
+import {
+  abortError as createAbortError,
+  accept,
+  admission,
+  emitEvent,
+  getPendingStream,
+  pendingStreams,
+  resetPendingStreams,
+} from '@/features/chat/__tests__/manualChatStream'
 
 const HIST_TS = '2026-10-02T00:00:00Z'
 const histRow = (
@@ -29,82 +37,16 @@ const histRow = (
     created_at: HIST_TS,
   })
 
-interface PendingStream {
-  request: TurnInput
-  callbacks: StreamChatCallbacks
-  signal?: AbortSignal
-  resolve: () => void
-}
-
-const pendingStreams: PendingStream[] = []
-// The 202 comes with the request unless a test holds it back: a turn on a branch names
-// that branch; a new tree or a fork names a new one.
-const admission: { held: boolean; next?: string } = { held: false }
-const accept = (stream: PendingStream, branch?: string, tree?: string) => {
-  const { request } = stream
-  const opens =
-    !request.continue &&
-    (!request.sessionId ||
-      !!request.regenerate ||
-      !!request.branchFromRoot ||
-      request.branchParentMessageId !== undefined)
-  stream.callbacks.onAccepted?.({
-    tree: tree ?? request.threadId ?? `tree_new_${pendingStreams.length}`,
-    branch:
-      branch ??
-      (opens ? (admission.next ?? `branch_new_${pendingStreams.length}`) : request.sessionId!),
-    queued: false,
-  })
-}
 // A new conversation: the empty draft, on screen.
 const openNewDraft = () => {
   const drafts = useDraftStore()
   drafts.open(drafts.ensureEmptyDraft().key)
 }
 
-const createAbortError = (): ApiClientError =>
-  new ApiClientError({
-    kind: 'abort',
-    message: 'Request aborted',
-    retryable: false,
-  })
-
-vi.mock('@/features/chat/api/chatApi', () => {
+vi.mock('@/features/chat/api/chatApi', async () => {
+  const { manualStreamChatMessage } = await import('@/features/chat/__tests__/manualChatStream')
   return {
-    streamChatMessage: vi.fn(
-      (request: TurnInput, callbacks: StreamChatCallbacks, signal?: AbortSignal) =>
-        new Promise<void>((resolve, reject) => {
-          let settled = false
-          const safeResolve = () => {
-            if (settled) return
-            settled = true
-            resolve()
-          }
-          const safeReject = (error: Error) => {
-            if (settled) return
-            settled = true
-            callbacks.onError?.(error.message)
-            reject(error)
-          }
-
-          if (signal?.aborted) {
-            safeReject(createAbortError())
-            return
-          }
-
-          signal?.addEventListener(
-            'abort',
-            () => {
-              safeReject(createAbortError())
-            },
-            { once: true }
-          )
-
-          const stream = { request, callbacks, signal, resolve: safeResolve }
-          pendingStreams.push(stream)
-          if (!admission.held) accept(stream)
-        })
-    ),
+    streamChatMessage: vi.fn(manualStreamChatMessage),
     streamSessionEvents: vi.fn(async () => {}),
     fetchSessionMessages: vi.fn(async () => ({ messages: [] })),
     fetchBranchLeaf: vi.fn(async (id: string) => id),
@@ -147,24 +89,11 @@ const treeActivity = (
   })),
 })
 
-const emitEvent = (stream: PendingStream, event: WireEvent): void =>
-  profile2(stream.callbacks)(event)
-
-const getPendingStream = (index: number): PendingStream => {
-  const stream = pendingStreams[index]
-  if (!stream) {
-    throw new Error(`pending stream ${index} not found`)
-  }
-  return stream
-}
-
 describe('useChat', () => {
   let consoleErrorSpy: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
-    pendingStreams.splice(0, pendingStreams.length)
-    admission.held = false
-    admission.next = undefined
+    resetPendingStreams()
     setActivePinia(createPinia())
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
   })
@@ -178,7 +107,7 @@ describe('useChat', () => {
     const chat = useChat()
     openNewDraft()
     const attachments = [{ mimeType: 'image/png', data: '', s3Key: 'images/photo.png' }]
-    const sending = chat.sendMessage('', 'model-a', 'off', attachments)
+    const sending = chat.sendMessage({ text: '', model: 'model-a', thinking: 'off', attachments })
     const user = chat.messages.value[chat.activeConversationId.value ?? '']?.find(
       (message) => message.role === 'user'
     )
@@ -195,16 +124,12 @@ describe('useChat', () => {
     const { sendMessage } = useChat()
     openNewDraft()
     const config = { system_prompt: 'short', tools: ['web'], skills: [] }
-    const first = sendMessage(
-      'agent',
-      'model-a',
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      config,
-      'agent'
-    )
+    const first = sendMessage({
+      text: 'agent',
+      model: 'model-a',
+      agentConfig: config,
+      mode: 'agent',
+    })
     expect(getPendingStream(0).request.forwardedProps).toMatchObject({
       mode: 'agent',
       agent_config: config,
@@ -212,16 +137,7 @@ describe('useChat', () => {
     getPendingStream(0).callbacks.onDone?.()
     getPendingStream(0).resolve()
     await first
-    const second = sendMessage(
-      'chat',
-      'model-a',
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      'chat'
-    )
+    const second = sendMessage({ text: 'chat', model: 'model-a', mode: 'chat' })
     expect(getPendingStream(1).request.forwardedProps?.mode).toBe('chat')
     expect(getPendingStream(1).request.forwardedProps).not.toHaveProperty('agent_config')
     expect(getPendingStream(1).request.forwardedProps).not.toHaveProperty('agent')
@@ -267,7 +183,7 @@ describe('useChat', () => {
     const { sendMessage, selectConversation, activeConversationId, messages } = useChat()
 
     openNewDraft()
-    const sendPromise = sendMessage('hello')
+    const sendPromise = sendMessage({ text: 'hello' })
     const streamConversationId = activeConversationId.value as string
     expect(pendingStreams).toHaveLength(1)
     const stream = getPendingStream(0)
@@ -302,7 +218,7 @@ describe('useChat', () => {
     const chatStore = useChatStore()
 
     openNewDraft()
-    const firstSendPromise = sendMessage('first')
+    const firstSendPromise = sendMessage({ text: 'first' })
     const first = activeConversationId.value as string
     expect(pendingStreams).toHaveLength(1)
     const firstStream = getPendingStream(0)
@@ -316,7 +232,7 @@ describe('useChat', () => {
     })
     messages.value['session_other'] = []
     activeConversationId.value = 'session_other'
-    const secondSendPromise = sendMessage('second')
+    const secondSendPromise = sendMessage({ text: 'second' })
     expect(pendingStreams).toHaveLength(2)
     const secondStream = getPendingStream(1)
 
@@ -340,7 +256,7 @@ describe('useChat', () => {
     const { sendMessage, activeConversationId, messages } = useChat()
 
     openNewDraft()
-    const sendPromise = sendMessage('think')
+    const sendPromise = sendMessage({ text: 'think' })
     const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
 
@@ -373,7 +289,7 @@ describe('useChat', () => {
     const { sendMessage, activeConversationId, messages } = useChat()
 
     openNewDraft()
-    const sendPromise = sendMessage('tool test')
+    const sendPromise = sendMessage({ text: 'tool test' })
     const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
 
@@ -404,7 +320,7 @@ describe('useChat', () => {
     const { sendMessage, stopStreaming, activeConversationId, messages } = useChat()
 
     openNewDraft()
-    const sendPromise = sendMessage('stop stream')
+    const sendPromise = sendMessage({ text: 'stop stream' })
     const conversationId = activeConversationId.value as string
     expect(pendingStreams).toHaveLength(1)
 
@@ -421,7 +337,7 @@ describe('useChat', () => {
     const { sendMessage, stopStreaming, activeConversationId, messages } = useChat()
 
     openNewDraft()
-    const sendPromise = sendMessage('stop stream')
+    const sendPromise = sendMessage({ text: 'stop stream' })
     const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
     emitEvent(stream, { type: 'REASONING_START', messageId: 'r1' })
@@ -440,7 +356,7 @@ describe('useChat', () => {
     const { sendMessage, stopStreaming, activeConversationId, messages } = useChat()
 
     openNewDraft()
-    const sendPromise = sendMessage('stop stream')
+    const sendPromise = sendMessage({ text: 'stop stream' })
     const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
     emitEvent(stream, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' })
@@ -459,7 +375,7 @@ describe('useChat', () => {
     const { sendMessage, activeConversationId, messages } = useChat()
 
     openNewDraft()
-    const sendPromise = sendMessage('multi delta tool')
+    const sendPromise = sendMessage({ text: 'multi delta tool' })
     const conversationId = activeConversationId.value as string
     const stream = getPendingStream(0)
 
@@ -556,7 +472,7 @@ describe('useChat', () => {
     messages.value[sessionConvId] = []
     activeConversationId.value = sessionConvId
 
-    const sendPromise = sendMessage('hello reconnect')
+    const sendPromise = sendMessage({ text: 'hello reconnect' })
     expect(pendingStreams).toHaveLength(1)
     const stream = getPendingStream(0)
 
@@ -639,7 +555,7 @@ describe('useChat', () => {
     messages.value[id] = []
     activeConversationId.value = id
 
-    const p = sendMessage('问题')
+    const p = sendMessage({ text: '问题' })
     // 冲刷退避定时器（500 + 1000ms）与其间的微任务
     await vi.advanceTimersByTimeAsync(2000)
     await p
@@ -741,7 +657,7 @@ describe('useChat', () => {
     const chat = useChat()
     openNewDraft()
     admission.next = 'session_search_error'
-    const sending = chat.sendMessage('搜索一下')
+    const sending = chat.sendMessage({ text: '搜索一下' })
     const stream = getPendingStream(0)
     emitEvent(stream, {
       type: 'RUN_STARTED',
@@ -798,7 +714,7 @@ describe('useChat', () => {
     const store = useChatStore()
     openNewDraft()
     admission.held = true
-    const sending = chat.sendMessage('稍后处理')
+    const sending = chat.sendMessage({ text: '稍后处理' })
     const stream = getPendingStream(0)
     stream.callbacks.onAccepted?.({ tree: 'tree-queued', branch: 'session-queued', queued: true })
     stream.callbacks.onQueued?.({
@@ -825,7 +741,7 @@ describe('useChat', () => {
     const chat = useChat()
     openNewDraft()
     admission.held = true
-    const sending = chat.sendMessage('查一下')
+    const sending = chat.sendMessage({ text: '查一下' })
     const stream = getPendingStream(0)
     emitEvent(stream, { type: 'TOOL_CALL_START', toolCallId: 'tc', toolCallName: 'WebSearch' })
     emitEvent(stream, { type: 'TOOL_CALL_END', toolCallId: 'tc' })
@@ -849,7 +765,7 @@ describe('useChat', () => {
     const chat = useChat()
     openNewDraft()
     admission.held = true
-    const sending = chat.sendMessage('写一段')
+    const sending = chat.sendMessage({ text: '写一段' })
     const stream = getPendingStream(0)
     emitEvent(stream, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a1', delta: '第一段' })
     stream.callbacks.onError?.('Load failed')
@@ -866,7 +782,7 @@ describe('useChat', () => {
     const chat = useChat()
     openNewDraft()
     admission.next = 'session_first_send'
-    const sending = chat.sendMessage('你好')
+    const sending = chat.sendMessage({ text: '你好' })
     const stream = getPendingStream(0)
     const userId = stream.request.messages[0]?.id
     // The run failed before any reply, so only the user turn is persisted, under
@@ -1239,7 +1155,7 @@ describe('useChat', () => {
         retryable: false,
       })
     })
-    await chat.sendMessage('你好')
+    await chat.sendMessage({ text: '你好' })
     const assistant = (chat.messages.value.session_cut || []).filter((m) => m.role === 'assistant')
     expect(assistant.length).toBeGreaterThan(0)
     expect(assistant.some((m) => m.status === 'error')).toBe(true)
@@ -1269,7 +1185,7 @@ describe('useChat', () => {
     vi.mocked(streamChatMessage).mockRejectedValueOnce(
       new ApiClientError({ kind: 'http', message: 'bad gateway', status: 502, retryable: false })
     )
-    await chat.sendMessage('你好')
+    await chat.sendMessage({ text: '你好' })
     const list = () => chat.messages.value.session_rejected || []
     const userId = list()[0]?.id
     expect(list().at(-1)).toMatchObject({
@@ -1636,7 +1552,7 @@ describe('useChat', () => {
     expect(resumeAborted).toBe(false)
 
     // 发送消息 → 应取消 resume
-    const sendPromise = sendMessage('hello after resume')
+    const sendPromise = sendMessage({ text: 'hello after resume' })
     await new Promise((r) => setTimeout(r, 0))
     expect(resumeAborted).toBe(true)
 
@@ -1662,7 +1578,7 @@ describe('useChat', () => {
     const { sendMessage, messages, activeConversationId } = useChat()
     openNewDraft()
     admission.next = 'session_queue'
-    const first = sendMessage('first')
+    const first = sendMessage({ text: 'first' })
     const stream = getPendingStream(0)
     const threadId = 'session_queue'
     emitEvent(stream, {
@@ -1676,13 +1592,15 @@ describe('useChat', () => {
     const store = useChatStore()
 
     mockedQueue.mockResolvedValueOnce({ id: 42, message: { role: 'user', content: 'also B' } })
-    await sendMessage('also B')
+    await sendMessage({ text: 'also B' })
     expect(pendingStreams).toHaveLength(1)
     expect(stream.signal?.aborted).toBe(false)
     expect(mockedQueue).toHaveBeenCalledWith(threadId, {
       role: 'user',
       content: [{ type: 'text', text: 'also B' }],
       submission_id: expect.any(String),
+      deliver: 'next_call',
+      forwardedProps: {},
     })
     expect(store.queuedInputs[convId]).toMatchObject([{ inboxId: 42, status: 'queued' }])
 
@@ -1724,7 +1642,7 @@ describe('useChat', () => {
     const store = useChatStore()
     openNewDraft()
     admission.next = 'session_after'
-    const first = sendMessage('first')
+    const first = sendMessage({ text: 'first' })
     const stream = getPendingStream(0)
     emitEvent(stream, {
       type: 'RUN_STARTED',
@@ -1739,7 +1657,7 @@ describe('useChat', () => {
     const id = activeConversationId.value!
     expect(store.isConversationRunning(id)).toBe(false)
 
-    void sendMessage('second')
+    void sendMessage({ text: 'second' })
     expect(queueMessage).not.toHaveBeenCalled()
     expect(pendingStreams).toHaveLength(2)
     // A late update still naming the ended run keeps the entry idle; a new run shows.
@@ -1756,7 +1674,7 @@ describe('useChat', () => {
     const store = useChatStore()
     openNewDraft()
     admission.next = 'session_busy'
-    const first = sendMessage('first')
+    const first = sendMessage({ text: 'first' })
     const stream = getPendingStream(0)
     emitEvent(stream, {
       type: 'RUN_STARTED',
@@ -1771,7 +1689,7 @@ describe('useChat', () => {
 
     // Another tab (or a wake) started a run this tab has not heard of.
     mockedQueue.mockResolvedValueOnce({ id: 7, message: { role: 'user', content: 'second' } })
-    const second = sendMessage('second')
+    const second = sendMessage({ text: 'second' })
     const refused = getPendingStream(1)
     emitEvent(refused, {
       type: 'RUN_ERROR',
@@ -1785,6 +1703,8 @@ describe('useChat', () => {
       role: 'user',
       content: [{ type: 'text', text: 'second' }],
       submission_id: expect.any(String),
+      deliver: 'next_call',
+      forwardedProps: {},
     })
     expect(store.queuedInputs[id]).toMatchObject([{ inboxId: 7, text: 'second', status: 'queued' }])
     // The turn is the queued item now, not a bubble that the next history load drops.
@@ -1800,7 +1720,7 @@ describe('useChat', () => {
     const { sendMessage, activeConversationId } = useChat()
     openNewDraft()
     admission.next = 'session_fail'
-    const first = sendMessage('first')
+    const first = sendMessage({ text: 'first' })
     const stream = getPendingStream(0)
     emitEvent(stream, {
       type: 'RUN_STARTED',
@@ -1808,7 +1728,7 @@ describe('useChat', () => {
       sessionId: 'session_fail',
       runId: 'run-1',
     })
-    await sendMessage('lost?')
+    await sendMessage({ text: 'lost?' })
     const store = useChatStore()
     const convId = activeConversationId.value!
     expect(store.queuedInputs[convId]).toMatchObject([{ text: 'lost?', status: 'uncertain' }])
@@ -1872,7 +1792,7 @@ describe('useChat', () => {
     const store = useChatStore()
     openNewDraft()
     admission.held = true
-    const sending = sendMessage('帮我看看部署脚本')
+    const sending = sendMessage({ text: '帮我看看部署脚本' })
     const stream = getPendingStream(0)
     store.applyActivities({
       tree: treeActivity(1, { session: 'session_named', title: '帮我看看部署脚本' }),
@@ -1893,7 +1813,7 @@ describe('useChat', () => {
     const store = useChatStore()
     openNewDraft()
     admission.held = true
-    const sending = sendMessage('hello')
+    const sending = sendMessage({ text: 'hello' })
     const stream = getPendingStream(0)
     const tree = treeActivity(1, { session: 'session_grouped', title: 'hello' })
     tree.branches = tree.branches.map((b) => ({
@@ -2161,9 +2081,12 @@ describe('useChat', () => {
           anchor: anchor ?? undefined,
           branch: true,
         })
-        const promise = chat.sendMessage('新的方向', 'model-a', 'off', [
-          { mimeType: 'image/png', data: '', s3Key: 'fork/image.png' },
-        ])
+        const promise = chat.sendMessage({
+          text: '新的方向',
+          model: 'model-a',
+          thinking: 'off',
+          attachments: [{ mimeType: 'image/png', data: '', s3Key: 'fork/image.png' }],
+        })
         const stream = getPendingStream(0)
         expect(stream.request.branchParentMessageId).toBe(anchor ?? undefined)
         expect(stream.request.branchFromRoot).toBe(anchor === null)
@@ -2250,8 +2173,8 @@ describe('useChat', () => {
           retryable: false,
         })
       )
-      await chat.sendMessage('新的方向', 'invalid-model')
-      const retry = chat.sendMessage('新的方向', 'valid-model')
+      await chat.sendMessage({ text: '新的方向', model: 'invalid-model' })
+      const retry = chat.sendMessage({ text: '新的方向', model: 'valid-model' })
       const request = getPendingStream(0).request
       getPendingStream(0).resolve()
       await retry
@@ -2277,7 +2200,7 @@ describe('useChat', () => {
       vi.mocked(streamChatMessage).mockRejectedValueOnce(
         new ApiClientError({ kind: 'http', message: 'rejected', status: 400, retryable: false })
       )
-      await chat.sendMessage('新的方向', 'invalid-model')
+      await chat.sendMessage({ text: '新的方向', model: 'invalid-model' })
       expect(chat.activeConversationId.value).toBe(id)
       expect(store.viewOf(id)).toBeDefined()
       expect(useDraftStore().rows).toEqual([])
@@ -2303,14 +2226,14 @@ describe('useChat', () => {
         branch: true,
       })
       admission.held = true
-      const sending = chat.sendMessage('新的方向')
+      const sending = chat.sendMessage({ text: '新的方向' })
       vi.mocked(fetchSessionMessages).mockClear()
       chat.stopStreaming()
       await sending
       expect(fetchSessionMessages).not.toHaveBeenCalled()
       expect(useChatStore().viewOf(id)?.pending).toBeUndefined()
       expect(chat.displayMessages(id)?.map((m) => m.content)).toEqual(['原始问题', '新的方向'])
-      const retry = chat.sendMessage('新的方向')
+      const retry = chat.sendMessage({ text: '新的方向' })
       const request = getPendingStream(1).request
       getPendingStream(1).resolve()
       await retry
@@ -2358,7 +2281,7 @@ describe('useChat', () => {
       await chat.loadSessionMessages(id, { force: true })
       expect(chat.messages.value[id]!.at(-1)!.dbId).toBe(102)
       expect(chat.displayMessages(id)!.map((m) => m.dbId)).toEqual([101])
-      const send = chat.sendMessage('branch from selected node')
+      const send = chat.sendMessage({ text: 'branch from selected node' })
       const request = getPendingStream(0).request
       getPendingStream(0).resolve()
       await send
@@ -2380,7 +2303,7 @@ describe('useChat', () => {
         branch: true,
       })
       admission.held = true
-      const sending = chat.sendMessage('new branch')
+      const sending = chat.sendMessage({ text: 'new branch' })
       expect(chat.activeConversationId.value).toBe(id)
       expect(chat.displayMessages(id)?.map((m) => m.content)).toEqual(['原始问题', 'new branch'])
       // The node's view carries the send: the entry keeps its own branch underneath.
@@ -2403,7 +2326,7 @@ describe('useChat', () => {
       first.resolve()
       await sending
       admission.held = false
-      const next = chat.sendMessage('continue new session')
+      const next = chat.sendMessage({ text: 'continue new session' })
       expect(getPendingStream(1).request.sessionId).toBe('session_new')
       expect(getPendingStream(1).request.branchParentMessageId).toBeUndefined()
       getPendingStream(1).resolve()
@@ -2426,7 +2349,7 @@ describe('useChat', () => {
       vi.mocked(streamChatMessage).mockRejectedValueOnce(
         new ApiClientError({ kind: 'http', message: 'rejected', status: 400, retryable: false })
       )
-      await chat.sendMessage('new branch')
+      await chat.sendMessage({ text: 'new branch' })
       // The rejected start stays in the fork, which still branches at 101.
       const failed = chat.displayMessages(id)?.at(-1)
       expect(failed?.role).toBe('assistant')
@@ -2460,7 +2383,7 @@ describe('useChat', () => {
       expect(chat.activeConversationId.value).toBe('session_leaf')
       expect(useChatStore().viewOf(id)).toBeUndefined()
       expect(chat.displayMessages(id)?.map((m) => m.dbId)).toEqual([101, 102])
-      const promise = chat.sendMessage('继续')
+      const promise = chat.sendMessage({ text: '继续' })
       expect(getPendingStream(0).request.branchParentMessageId).toBeUndefined()
       expect(getPendingStream(0).request.branchFromRoot).toBeUndefined()
       expect(getPendingStream(0).request.sessionId).toBe('session_leaf')
@@ -3197,9 +3120,7 @@ describe('useChat', () => {
 
 describe('entries streaming side by side', () => {
   beforeEach(() => {
-    pendingStreams.splice(0, pendingStreams.length)
-    admission.held = false
-    admission.next = undefined
+    resetPendingStreams()
     setActivePinia(createPinia())
     sessionStorage.clear()
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -3229,9 +3150,9 @@ describe('entries streaming side by side', () => {
     entry(chat, 'session_a')
     entry(chat, 'session_b')
     chat.activeConversationId.value = 'session_a'
-    const a = chat.sendMessage('a')
+    const a = chat.sendMessage({ text: 'a' })
     chat.activeConversationId.value = 'session_b'
-    const b = chat.sendMessage('b')
+    const b = chat.sendMessage({ text: 'b' })
     expect(pendingStreams).toHaveLength(2)
     vi.mocked(cancelRunAdmission).mockRejectedValueOnce(new Error('offline'))
     chat.stopStreaming('session_a')
@@ -3253,9 +3174,9 @@ describe('entries streaming side by side', () => {
     entry(chat, 'session_a')
     entry(chat, 'session_b')
     chat.activeConversationId.value = 'session_a'
-    const a = chat.sendMessage('a')
+    const a = chat.sendMessage({ text: 'a' })
     await chat.selectConversation('session_b')
-    const b = chat.sendMessage('b')
+    const b = chat.sendMessage({ text: 'b' })
     emitEvent(getPendingStream(0), {
       type: 'TEXT_MESSAGE_START',
       messageId: 'ma',

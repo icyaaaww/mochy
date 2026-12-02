@@ -1,5 +1,6 @@
 import { computed } from 'vue'
 import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
+import type { ImageCapabilities, ModelModalities } from '@/shared/models/imageCapabilities'
 
 export interface Model {
   id: string
@@ -8,6 +9,9 @@ export interface Model {
   description: string
   /** Context window in tokens, unset when unknown. */
   contextWindow?: number
+  modalities?: ModelModalities | null
+  supportsTools?: boolean
+  officialImageCapabilities?: ImageCapabilities | null
 }
 
 export function useModelManagement() {
@@ -20,6 +24,11 @@ export function useModelManagement() {
       name: cm.name,
       description: cm.description,
       contextWindow: cm.contextWindow,
+      ...(cm.modalities !== undefined ? { modalities: cm.modalities } : {}),
+      ...(cm.supportsTools !== undefined ? { supportsTools: cm.supportsTools } : {}),
+      ...(cm.officialImageCapabilities !== undefined
+        ? { officialImageCapabilities: cm.officialImageCapabilities }
+        : {}),
     }))
   )
 

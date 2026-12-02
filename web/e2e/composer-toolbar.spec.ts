@@ -30,11 +30,12 @@ async function open(page: Page) {
 
 // Overlapping control pairs, the spread of their vertical centres, and how far the model
 // pill's chevron sits inside the pill (negative = pushed out).
-const geometry = (page: Page) =>
-  page.evaluate(() => {
+const geometry = (page: Page, extraSelectors: string[] = []) =>
+  page.evaluate((extra) => {
     const rects = [
       '[data-testid=responder]',
       '[data-testid=thinking]',
+      ...extra,
       '[aria-label=上传图片]',
       '[aria-label=发送消息]',
     ].map((s) => document.querySelector(s)!.getBoundingClientRect())
@@ -61,7 +62,7 @@ const geometry = (page: Page) =>
       rowSpread: Math.round(rowSpread),
       chevronInset: Math.round(chevronInset),
     }
-  })
+  }, extraSelectors)
 
 test('one row without overlap at every width', async ({ page }) => {
   await open(page)
@@ -101,4 +102,58 @@ test('the hints step out as the chat window narrows; the model pill keeps its ch
   }
   await expect(page.getByTestId('capabilities')).toHaveCount(0)
   await expect(page.getByTestId('machine-mount')).toHaveCount(0)
+})
+
+test('stays one row with both thinking and image-params controls across 320..1440px', async ({
+  page,
+}) => {
+  await installAgentApi(page)
+  await page.route('**/api/models', (r) =>
+    r.fulfill({
+      json: [
+        {
+          id: 'model-a',
+          key: 'model-a',
+          name: 'Gemini 3.1 Flash Image Preview Ultra Long Display Name',
+          description: '',
+          position: 0,
+          version: 1,
+          priority: { enabled: false },
+          thinking_levels: ['off', 'low', 'medium', 'high'],
+          modalities: { in: ['text', 'image'], out: ['text', 'image'] },
+          supports_tools: false,
+          official_image_capabilities: {
+            aspect_ratios: ['1:1', '16:9', '9:16'],
+            resolutions: ['1K', '2K'],
+            max_n: 4,
+            max_input_images: 4,
+          },
+        },
+      ],
+    })
+  )
+  await page.goto('/chat/c/tree-a')
+  await expect(page.getByTestId('responder')).toBeEnabled()
+
+  // Switch to Chat mode where the multimodal image model mounts both ThinkingControl and ImageParamsControl.
+  await page.getByRole('button', { name: '切换为 Chat' }).click()
+  await expect(page.getByTestId('thinking')).toBeVisible()
+  await expect(page.getByTestId('image-params')).toBeVisible()
+
+  const edges = [359, 360, 607, 608, 737, 738]
+  for (const width of [320, 390, 768, 1024, 1440, ...edges]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect
+      .poll(() => geometry(page, ['[data-testid=image-params]']), { message: `${width}px` })
+      .toMatchObject({ clear: true, oneRow: true, chevronInside: true })
+  }
+
+  // Below 360px container width, ImageParamsControl collapses to a 28x28 circular icon trigger.
+  await page.setViewportSize({ width: 320, height: 800 })
+  await expect
+    .poll(async () => {
+      const box = await page.getByTestId('image-params').boundingBox()
+      return box ? { w: Math.round(box.width), h: Math.round(box.height) } : null
+    })
+    .toEqual({ w: 28, h: 28 })
 })

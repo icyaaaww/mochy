@@ -10,6 +10,7 @@ import (
 
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/runevent"
 )
 
@@ -161,10 +162,14 @@ func TestProfileStreamsForTheWebClient(t *testing.T) {
 // stop closing two questions (each status, result and metadata in turn),
 // and two results of an older log whose metadata comes after both. The
 // image URL is one signing leaves as it is: a signed URL changes with every
-// signing key.
+// signing key. A stored image is shown by its identity: one of another
+// owner, which never signs, a scaled copy that names its original.
 func toolResultEvents(t *testing.T, custom func(string, any) runevent.Event) []runevent.Event {
 	t.Helper()
 	image := []map[string]string{{"mime_type": "image/png", "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"}}
+	stored := []any{image[0], runevent.ShownImage{MIMEType: "image/jpeg", Key: "u/o2/images/copy.jpg",
+		Attach: resourceuri.AttachmentRef{Node: "r6", Index: 0}, Source: resourceuri.AttachmentRef{Node: "m0", Index: 1},
+		OriginBlobKey: "u/o2/images/original.png"}}
 	question := func(call, status string) runevent.Event {
 		return custom(runevent.AskUserQuestionName, runevent.AskUserQuestion{QuestionID: "q_" + call, ToolCallID: call, Status: status})
 	}
@@ -188,7 +193,7 @@ func toolResultEvents(t *testing.T, custom func(string, any) runevent.Event) []r
 		runevent.NewToolCallResult("r3", "c3", "ok"),
 		runevent.NewToolCallResult("r6", "c6", "Read image: a.png"),
 		runevent.NewToolCallResult("r7", "c7", "Read image: b.png"),
-		custom(runevent.ToolResultMetadataName, map[string]any{"tool_call_id": "c6", "images": image}),
+		custom(runevent.ToolResultMetadataName, map[string]any{"tool_call_id": "c6", "images": stored}),
 		custom(runevent.ToolResultMetadataName, map[string]any{"tool_call_id": "c7", "images": image}),
 		question("c4", runevent.QuestionPending), question("c5", runevent.QuestionPending),
 		question("c4", runevent.QuestionCancelled), runevent.NewToolCallResult("r4", "c4", "The user stopped the run"), card("c4"),

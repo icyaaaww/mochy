@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -81,8 +82,10 @@ func (c *call) read(ctx context.Context, key string) (inlined, error) {
 // sent. Changed messages are copies; input is never mutated.
 func (c *call) prepare(ctx context.Context, cand domain.Candidate, input []*schema.Message) (
 	out []*schema.Message, linked bool, err error) {
-	canLink := !domain.InlineImage(c.r.publicURL, domain.TraitsOf(cand.Format).ImageURL)
-	inline := cand.InlineImages || !canLink || c.media.refusedBy(cand.Channel)
+	canLink := c.r.linksImages(cand)
+	multipartPure := c.caps.IsPureImage() && domain.TraitsOf(cand.Format).PureImageInlineRef
+	inline := cand.InlineImages || !canLink || multipartPure || c.media.refusedBy(cand.Channel)
+	strict := c.caps.IsPureImage()
 	out = shapeForModel(input)
 	copied := false
 	for i, m := range out {
@@ -96,7 +99,7 @@ func (c *call) prepare(ctx context.Context, cand domain.Candidate, input []*sche
 			out[i] = c.toolShape(ctx, m)
 			continue
 		}
-		u := &userMedia{c: c, inline: inline, canLink: canLink}
+		u := &userMedia{c: c, inline: inline, canLink: canLink, strict: strict}
 		if out[i], err = rewrite(m, u.resolve(ctx)); err != nil {
 			return nil, false, err
 		}
@@ -105,21 +108,32 @@ func (c *call) prepare(ctx context.Context, cand domain.Candidate, input []*sche
 	return out, linked, nil
 }
 
+// linksImages reports whether cand can send a user's stored image as a
+// signed link: the deployment's URLs are public and the format takes image
+// URLs. Only so does an image too large to inline reach the upstream.
+func (r *Router) linksImages(cand domain.Candidate) bool {
+	return !domain.InlineImage(r.publicURL, domain.TraitsOf(cand.Format).ImageURL)
+}
+
 type userMedia struct {
-	c               *call
-	inline, canLink bool
-	linked          bool
+	c                       *call
+	inline, canLink, strict bool
+	linked                  bool
 }
 
 // resolve inlines or signs one part. A failed read keeps a link when one
 // is possible (old TestInlineImages_KeepsTheLinkWhenTheDownloadFails); a
-// failed signing inlines instead (model row 65). An image neither way
-// resolves is logged and sent with neither link nor data: the model is
-// called anyway, as the old system did.
+// failed signing inlines instead (model row 65). For pure-image edits (strict),
+// an unreadable reference image fails immediately so an edit is never silently
+// downgraded into text-to-image or missing a reference. For other models, an
+// image neither way resolves is logged and sent with neither link nor data.
 func (u *userMedia) resolve(ctx context.Context) func(string, *schema.MessagePartCommon) error {
 	return func(key string, p *schema.MessagePartCommon) error {
 		err := u.place(ctx, p, key)
 		if err != nil {
+			if u.strict {
+				return fmt.Errorf("model: load reference image %s: %w", key, err)
+			}
 			slog.WarnContext(ctx, "model: image left unresolved", "key", key, "err", err)
 			p.URL = nil
 		}
@@ -131,7 +145,7 @@ func (u *userMedia) resolve(ctx context.Context) func(string, *schema.MessagePar
 func (u *userMedia) place(ctx context.Context, p *schema.MessagePartCommon, key string) error {
 	var rerr error
 	if u.inline || !u.canLink {
-		if rerr = u.inlinePart(ctx, p, key); rerr == nil || !u.canLink {
+		if rerr = u.inlinePart(ctx, p, key); rerr == nil || !u.canLink || u.strict {
 			return rerr
 		}
 	}

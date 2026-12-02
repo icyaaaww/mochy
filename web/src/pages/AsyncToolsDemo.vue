@@ -37,20 +37,18 @@ const INTERACTIVE_PROMPT =
 const send = async (text: string, systemPrompt = DEFAULT_PROMPT) => {
   error.value = ''
   try {
-    await chat.sendMessage(
+    await chat.sendMessage({
       text,
-      model.value,
-      'off',
-      [],
-      undefined,
-      undefined,
-      {
+      model: model.value,
+      thinking: 'off',
+      attachments: [],
+      agentConfig: {
         tools: ['runner'],
         skills: [],
         system_prompt: systemPrompt,
       },
-      'agent'
-    )
+      mode: 'agent',
+    })
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : String(reason)
   }

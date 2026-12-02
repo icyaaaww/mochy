@@ -495,14 +495,7 @@ export function createScenarioWriter() {
   }
   const action = (name: string, args: unknown[]) => push('ui_action', { action: name, args })
   const sendArgs = (content: string, attachments?: ImageAttachment[]) => [
-    content,
-    MODEL,
-    false,
-    attachments,
-    undefined,
-    undefined,
-    undefined,
-    'agent',
+    { text: content, model: MODEL, thinking: false, attachments, mode: 'agent' },
   ]
   // The user sends through the real composer path; idle, that admits a run via
   // POST /api/branches/{id}/messages (202) and opens GET /api/branches/{id}/events.

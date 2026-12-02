@@ -2,12 +2,23 @@ import { splitEditStrings } from './editDiff/editDiff'
 import { buildGrepView, parseGrepResult, type FriendlyGrepView } from './grepTool/grepToolView'
 import { buildSessionToolView, type SessionToolView } from './sessionTools/sessionToolView'
 import {
+  buildImageToolView,
+  type FriendlyImageGenView,
+  type ImageGenMeta,
+} from './image/imageToolView'
+import {
   formatValue,
   getBooleanField,
   getNumberField,
   getStringField,
   isPlainObject,
 } from './toolCallFormat'
+import {
+  getUrlHost,
+  getWebSearchResultsFromObject,
+  getWebSearchResultsFromString,
+  type FriendlyWebSearchResult,
+} from './webSearch/webSearchResults'
 import type {
   AskUserQuestionSpec,
   BackgroundTaskStatus,
@@ -165,14 +176,6 @@ export interface FriendlyWebFetchView {
   noContent: boolean
 }
 
-export interface FriendlyWebSearchResult {
-  id: string
-  title: string
-  url: string
-  host: string
-  snippet: string
-}
-
 export interface FriendlyWebSearchView {
   kind: 'web-search'
   displayName: '搜索网页'
@@ -319,6 +322,8 @@ export interface FriendlyAgentView {
   error: string
 }
 
+export type { FriendlyWebSearchResult }
+
 export type FriendlyToolView =
   | SessionToolView
   | FriendlyTodoWriteView
@@ -340,6 +345,7 @@ export type FriendlyToolView =
   | FriendlyTaskStopView
   | FriendlyAskUserView
   | FriendlyAgentView
+  | FriendlyImageGenView
 
 export interface FriendlyToolBuildOptions {
   status?: 'running' | 'done' | 'error' | string
@@ -353,6 +359,7 @@ export interface FriendlyToolBuildOptions {
   subagentMeta?: SubagentMeta
   // A server prompt (a mount approval) gated the call; a text result is the prompt's answer.
   gated?: boolean
+  imageGenMeta?: ImageGenMeta
 }
 
 const TODO_WRITE_TOOL_NAMES = new Set(['todowrite', 'todo_write', 'todo-write', 'todo.write'])
@@ -844,15 +851,6 @@ function buildCloudTreeView(parsedArgs: unknown, parsedResult: unknown): Friendl
   return view
 }
 
-function getUrlHost(url: string): string {
-  if (!url) return ''
-  try {
-    return new URL(url).host
-  } catch {
-    return url.replace(/^https?:\/\//i, '').split(/[/?#]/)[0] ?? ''
-  }
-}
-
 function compactWebContent(value: string): string {
   return value
     .split(/\r?\n/)
@@ -894,126 +892,6 @@ function getWebSearchQuery(parsedArgs: unknown, parsedResult: unknown): string {
   if (typeof parsedResult !== 'string') return ''
   const match = /^Web search results for query:\s*"([^"]+)"/im.exec(parsedResult)
   return match?.[1]?.trim() ?? ''
-}
-
-function getWebSearchHitFromObject(
-  item: Record<string, unknown>,
-  index: number
-): FriendlyWebSearchResult | null {
-  const url = getStringField(item, ['url', 'href', 'link']).trim()
-  if (!url) return null
-
-  const title =
-    getStringField(item, ['title', 'name']).trim() || getUrlHost(url) || `搜索结果 ${index + 1}`
-  const snippet = getStringField(item, [
-    'snippet',
-    'description',
-    'summary',
-    'content',
-    'text',
-    'body',
-  ]).trim()
-
-  return {
-    id: `${index}-${url}`,
-    title,
-    url,
-    host: getUrlHost(url),
-    snippet,
-  }
-}
-
-function appendWebSearchHitsFromArray(items: unknown[], results: FriendlyWebSearchResult[]): void {
-  for (const item of items) {
-    if (typeof item === 'string') {
-      const url = item.trim()
-      if (!url) continue
-      results.push({
-        id: `${results.length}-${url}`,
-        title: getUrlHost(url) || url,
-        url,
-        host: getUrlHost(url),
-        snippet: '',
-      })
-      continue
-    }
-
-    if (!isPlainObject(item)) continue
-    const hit = getWebSearchHitFromObject(item, results.length)
-    if (hit) results.push(hit)
-  }
-}
-
-function appendWebSearchHitsFromBlocks(
-  blocks: unknown[],
-  results: FriendlyWebSearchResult[]
-): void {
-  for (const block of blocks) {
-    if (Array.isArray(block)) {
-      appendWebSearchHitsFromArray(block, results)
-      continue
-    }
-
-    if (!isPlainObject(block)) continue
-    for (const key of ['content', 'hits', 'results', 'items', 'links']) {
-      const value = block[key]
-      if (Array.isArray(value)) appendWebSearchHitsFromArray(value, results)
-    }
-  }
-}
-
-function getWebSearchResultsFromObject(
-  parsedResult: Record<string, unknown>
-): FriendlyWebSearchResult[] {
-  const results: FriendlyWebSearchResult[] = []
-
-  for (const key of ['results', 'hits', 'items', 'links', 'web']) {
-    const value = parsedResult[key]
-    if (!Array.isArray(value)) continue
-
-    if (value.some((item) => isPlainObject(item) && Array.isArray(item.content))) {
-      appendWebSearchHitsFromBlocks(value, results)
-    } else {
-      appendWebSearchHitsFromArray(value, results)
-    }
-  }
-
-  return dedupeWebSearchResults(results)
-}
-
-function getWebSearchResultsFromString(parsedResult: string): FriendlyWebSearchResult[] {
-  const results: FriendlyWebSearchResult[] = []
-  const linkPattern = /^Links:\s*(\[[^\n]+\])\s*$/gim
-  let match: RegExpExecArray | null
-
-  while ((match = linkPattern.exec(parsedResult))) {
-    const links = match[1]
-    if (!links) continue
-    try {
-      const parsedLinks = JSON.parse(links) as unknown
-      if (Array.isArray(parsedLinks)) appendWebSearchHitsFromArray(parsedLinks, results)
-    } catch {
-      // Ignore malformed link blocks and let the caller fall back to raw details.
-    }
-  }
-
-  return dedupeWebSearchResults(results)
-}
-
-function dedupeWebSearchResults(results: FriendlyWebSearchResult[]): FriendlyWebSearchResult[] {
-  const seen = new Set<string>()
-  const deduped: FriendlyWebSearchResult[] = []
-
-  for (const result of results) {
-    if (seen.has(result.url)) continue
-    seen.add(result.url)
-    deduped.push({
-      ...result,
-      id: `${deduped.length}-${result.url}`,
-    })
-  }
-
-  return deduped
 }
 
 function resultHasNoWebSearchResults(parsedResult: unknown): boolean {
@@ -1885,5 +1763,8 @@ export function buildFriendlyToolView(
     return view
   }
 
-  return buildSessionToolView(toolName, parsedArgs, parsedResult)
+  return (
+    buildImageToolView(toolName, parsedArgs, parsedResult, options.imageGenMeta) ??
+    buildSessionToolView(toolName, parsedArgs, parsedResult)
+  )
 }

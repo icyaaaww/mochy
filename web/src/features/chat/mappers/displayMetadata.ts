@@ -1,4 +1,9 @@
 import {
+  normalizeRunStartedImageParams,
+  type ImageGenMeta,
+  type MessageImageItem,
+} from '@/shared/models/imageCapabilities'
+import {
   isAskUserStatus,
   type AskUserAnswer,
   type AskUserKind,
@@ -51,6 +56,96 @@ export function imageSrc(image: unknown): string {
 // A tool result's images in the live event, shaped like image_content.
 export function parseToolImages(value: unknown): string[] {
   return Array.isArray(value) ? value.map(imageSrc).filter(Boolean) : []
+}
+
+const optionalString = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.length > 0 ? v : undefined
+
+// Reads a native wire.Image part or live image_content / tool_result_metadata image item.
+// Keeps failed-sign items (empty src) when durable s3Key or ref is present so the UI can
+// render a neutral expired placeholder + Refresh button instead of silently dropping them.
+// The references are the server's: an image without a stored key has no ref, and the
+// client never numbers one itself.
+export function parseImageItem(image: unknown): MessageImageItem | undefined {
+  const value = displayRecord(image)
+  const src = imageSrc(image)
+  const extra = displayRecord(value?.extra)
+  const s3Key =
+    optionalString(value?.s3_key) ?? optionalString(value?.key) ?? optionalString(extra?.s3_key)
+  const mimeType = optionalString(value?.mime_type) ?? optionalString(value?.mime)
+  const ref = optionalString(value?.ref) ?? optionalString(extra?.ref)
+  const sourceRef = optionalString(value?.source_ref) ?? optionalString(extra?.source_ref)
+  const originKey = optionalString(value?.origin_key)
+  if (!src && !s3Key && !ref) return undefined
+  return {
+    src,
+    ...(s3Key ? { s3Key } : {}),
+    ...(mimeType ? { mimeType } : {}),
+    ...(ref ? { ref } : {}),
+    ...(sourceRef ? { sourceRef } : {}),
+    ...(originKey ? { originKey } : {}),
+  }
+}
+
+export function parseToolImageItems(value: unknown): MessageImageItem[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((item) => parseImageItem(item))
+    .filter((item): item is MessageImageItem => !!item)
+}
+
+export function resolveImageItems(
+  images?: readonly string[],
+  imageItems?: readonly MessageImageItem[]
+): MessageImageItem[] {
+  if (imageItems && imageItems.length > 0) return [...imageItems]
+  return (images ?? []).map((src) => ({ src }))
+}
+
+export function parseImageGenMeta(value: unknown): ImageGenMeta | undefined {
+  const meta = displayRecord(value)
+  if (!meta) return undefined
+  const model = optionalString(meta.model)
+  const modelName = optionalString(meta.model_name)
+  const params = normalizeRunStartedImageParams(meta.params)
+  const revisedPrompt = optionalString(meta.revised_prompt)
+  const oversizedCount =
+    typeof meta.oversized_count === 'number' && Number.isFinite(meta.oversized_count)
+      ? meta.oversized_count
+      : undefined
+  const blockedCount =
+    typeof meta.blocked_count === 'number' && Number.isFinite(meta.blocked_count)
+      ? meta.blocked_count
+      : undefined
+  const requestedCount =
+    typeof meta.requested_count === 'number' && Number.isFinite(meta.requested_count)
+      ? meta.requested_count
+      : undefined
+  const pureImage = meta.pure_image === true
+  const needsModel = meta.needs_model === true
+  if (
+    !model &&
+    !modelName &&
+    !params &&
+    !revisedPrompt &&
+    oversizedCount === undefined &&
+    blockedCount === undefined &&
+    requestedCount === undefined &&
+    !pureImage &&
+    !needsModel
+  )
+    return undefined
+  return {
+    ...(model ? { model } : {}),
+    ...(modelName ? { model_name: modelName } : {}),
+    ...(params ? { params } : {}),
+    ...(revisedPrompt ? { revised_prompt: revisedPrompt } : {}),
+    ...(oversizedCount !== undefined ? { oversized_count: oversizedCount } : {}),
+    ...(blockedCount !== undefined ? { blocked_count: blockedCount } : {}),
+    ...(requestedCount !== undefined ? { requested_count: requestedCount } : {}),
+    ...(pureImage ? { pure_image: true } : {}),
+    ...(needsModel ? { needs_model: true } : {}),
+  }
 }
 
 function parseOutputRef(value: unknown): ToolOutputMeta | undefined {
@@ -267,13 +362,16 @@ export function displayMeta(display: unknown): ToolCallState['meta'] {
   const backgroundTask = parseBackgroundTaskMeta(value?.background_task)
   const askUser = parseAskUserMeta(value?.ask_user_question)
   const subagent = displayRecord(value?.subagent) as SubagentMeta | undefined
-  if (!webFetch && !toolOutput && !backgroundTask && !askUser && !subagent) return undefined
+  const imageGen = parseImageGenMeta(value?.image_gen)
+  if (!webFetch && !toolOutput && !backgroundTask && !askUser && !subagent && !imageGen)
+    return undefined
   return {
     ...(webFetch ? { webFetch } : {}),
     ...(toolOutput ? { toolOutput } : {}),
     ...(backgroundTask ? { backgroundTask } : {}),
     ...(askUser ? { askUser } : {}),
     ...(subagent ? { subagent } : {}),
+    ...(imageGen ? { imageGen } : {}),
   }
 }
 

@@ -7,39 +7,54 @@ import (
 	"github.com/mochyai/mochy/internal/runevent"
 )
 
-// signCustom signs the images a run shows (runevent.SignImages) into
-// fetchable URLs. An image_content whose image cannot be signed is dropped
-// (ok false); a metadata image drops its url field.
-func (e *encoder) signCustom(ev runevent.Event) (runevent.Event, bool, error) {
-	out, ok, err := runevent.SignImages(ev, e.sign)
+// signCustom writes the images a run shows as clients see them
+// (runevent.SignImages). An image whose key does not sign keeps its
+// identity without a url, an image_content's as a metadata image's.
+func (e *encoder) signCustom(ev runevent.Event) (runevent.Event, error) {
+	out, _, err := runevent.SignImages(ev, e.sign)
 	if err != nil {
-		return ev, false, fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
+		return ev, fmt.Errorf("%w: %s: %w", errUndecodable, ev.Name, err)
 	}
-	return out, ok, nil
+	return out, nil
 }
 
-// signInboxEntry signs any stored image references in entry.Files into
-// fetchable URLs while keeping inline data URLs intact.
+// signInboxEntry is entry as a client reads it: each stored image in
+// Files signed into a fetchable URL, inline data URLs kept, and Quoted
+// written out as QuotedRefs at the same places. A key that does not sign
+// keeps its stored "<mime>;<key>" form, the image's identity without a
+// URL, so every image stays at its place, as a silent replay sends them.
 func (e *encoder) signInboxEntry(entry runevent.InboxEntry) runevent.InboxEntry {
-	if e.silent || e.sign == nil || len(entry.Files) == 0 {
-		return entry
+	sign := e.sign
+	if e.silent {
+		sign = nil
 	}
-	out := make([]string, 0, len(entry.Files))
-	for _, f := range entry.Files {
-		if _, key, data, ok := inboxdomain.ParseFile(f); ok {
-			if data != "" {
-				out = append(out, f)
-				continue
-			}
-			if key != "" {
-				if u, err := e.sign(key); err == nil && u != "" {
-					out = append(out, u)
-				}
-				continue
-			}
+	if len(entry.Files) > 0 {
+		files := make([]string, len(entry.Files))
+		for i, f := range entry.Files {
+			files[i] = signInboxFile(f, sign)
 		}
-		out = append(out, f)
+		entry.Files = files
 	}
-	entry.Files = out
+	if len(entry.Quoted) > 0 {
+		quoted := inboxdomain.Quotes(entry.Quoted)
+		entry.QuotedRefs = make([]string, len(entry.Files))
+		for i := range entry.QuotedRefs {
+			entry.QuotedRefs[i] = quoted.At(i).Format()
+		}
+	}
+	entry.Quoted = nil
 	return entry
+}
+
+// signInboxFile is Files entry f as a client reads it: a stored image's
+// URL when sign signs its key, else f as it is.
+func signInboxFile(f string, sign func(string) (string, error)) string {
+	_, key, data, ok := inboxdomain.ParseFile(f)
+	if sign == nil || !ok || data != "" || key == "" {
+		return f
+	}
+	if u, err := sign(key); err == nil && u != "" {
+		return u
+	}
+	return f
 }

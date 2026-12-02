@@ -37,7 +37,7 @@
 .config-chip-lamp {
   display: none;
 }
-@container (max-width: 607px) {
+@container chat-window (max-width: 607px) {
   .config-chip-text {
     display: none;
   }
@@ -47,7 +47,7 @@
 }
 /* 320pt (iPhone SE with display zoom): the chevrons go too, or the model pill can't
  * keep its own avatar and chevron inside. The chip fill still marks them as menus. */
-@container (max-width: 359px) {
+@container chat-window (max-width: 359px) {
   .config-chip > svg:last-child {
     display: none;
   }

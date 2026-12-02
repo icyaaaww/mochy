@@ -1,0 +1,15 @@
+{
+  "doc_url": "https://platform.openai.com/docs/api-reference/images/createEdit",
+  "doc_date": "2026-11",
+  "protocol": "P3 OpenAI/NewAPI POST /images/edits (multipart/form-data with singular image or plural image[] parts, explicit image/* MIME per part, deduplicated fields, and b64_json or URL response)",
+  "ok_response": {
+    "created": 1795478401,
+    "output_format": "webp",
+    "data": [
+      {
+        "b64_json": "UklGRhAAAABXRUJQVlA4IAgAAAAwAQCdASoBAA==",
+        "revised_prompt": "merged collage with clean edges"
+      }
+    ]
+  }
+}

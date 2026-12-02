@@ -1,23 +1,32 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 )
 
 // TestSnapshotGolden pins the stored bytes of a run config snapshot: the
-// skill names, and next to them the "skills" pins an older server reads,
-// every field under that server's name. Legacy v1 snapshots carrying only
-// pins and "presets" still decode their skill names cleanly.
+// model facts with the image capabilities a run decides on, the skill
+// names, and next to them the "skills" pins an older server reads, every
+// field under that server's name. Legacy v1 snapshots carrying only pins
+// and "presets" still decode their skill names cleanly.
 func TestSnapshotGolden(t *testing.T) {
+	tools := true
+	textImage := []modeldomain.Modality{modeldomain.ModalityText, modeldomain.ModalityImage}
 	c := domain.RunConfig{
 		Source: domain.PresetRef{Kind: domain.RefDraft, ID: "p1", Version: 3}, Instructions: "i",
 		Model: "m1", Thinking: kernel.ThinkingHigh, Mode: domain.ModeAgent, ToolGroups: []string{"fs"},
 		SkillNames: []domain.SkillName{"pdf"},
+		ModelFacts: domain.ModelFacts{Key: "m1-key", Name: "M One", In: textImage, Out: textImage, SupportsTools: &tools,
+			Image: &modeldomain.ImageCapabilities{AspectRatios: []string{"1:1", "16:9"}, Resolutions: []string{"1K"},
+				Qualities: []string{"high"}, Backgrounds: []string{"opaque"}, MaxN: 2, MaxInputImages: 4}},
 	}
 	catalog := []domain.Skill{
 		{Name: "pdf", Description: "d", Source: domain.SourceUser, Hash: "abc",
@@ -25,6 +34,9 @@ func TestSnapshotGolden(t *testing.T) {
 		{Name: "sql", Description: "unselected", Source: domain.SourceGlobal, Hash: "def"},
 	}
 	const want = `{"v":1,"source":{"kind":"draft","id":"p1","version":3},"instructions":"i","model":"m1",` +
+		`"model_facts":{"key":"m1-key","name":"M One","in":["text","image"],"out":["text","image"],"supports_tools":true,` +
+		`"image":{"aspect_ratios":["1:1","16:9"],"resolutions":["1K"],"qualities":["high"],"backgrounds":["opaque"],` +
+		`"max_n":2,"max_input_images":4}},` +
 		`"thinking":"high","mode":"agent","tool_groups":["fs"],"skill_names":["pdf"],` +
 		`"skills":[{"name":"pdf","description":"d","source":"user","hash":"abc",` +
 		`"allowed_tools":"Read Bash(git:*)","no_model_invocation":true,"body":"b"}]}`
@@ -44,9 +56,11 @@ func TestSnapshotGolden(t *testing.T) {
 		`"thinking":"high","mode":"agent","tool_groups":["fs"],` +
 		`"skills":[{"name":"pdf","description":"d","source":"user","hash":"abc"}],` +
 		`"presets":[{"id":"p2","name":"Reviewer","description":"reviews"}]}`
+	unfrozen := c
+	unfrozen.ModelFacts = domain.ModelFacts{}
 	fromLegacy, err := DecodeRunConfig([]byte(legacy))
-	if err != nil || !reflect.DeepEqual(fromLegacy, c) {
-		t.Fatalf("decode legacy = %+v %v, want %+v", fromLegacy, err, c)
+	if err != nil || !reflect.DeepEqual(fromLegacy, unfrozen) {
+		t.Fatalf("decode legacy = %+v %v, want %+v", fromLegacy, err, unfrozen)
 	}
 }
 
@@ -126,5 +140,128 @@ func TestAdmissionPinsSelectedSkillsForOlderServers(t *testing.T) {
 	}
 	if _, ok := raw["skills"]; ok {
 		t.Errorf("snapshot without skills = %s, want no pins", r.Snapshot)
+	}
+}
+
+func TestSnapshotImageModelAndParamsRoundTrip(t *testing.T) {
+	c := domain.RunConfig{
+		Source:     domain.PresetRef{Kind: domain.RefUser, ID: "p1", Version: 1},
+		Name:       "Painter",
+		Model:      "m1",
+		ImageModel: "img-m1",
+		ImageParams: &domain.ImageParams{
+			AspectRatio: "16:9",
+			Resolution:  "2K",
+			Quality:     "high",
+			Background:  "transparent",
+			N:           2,
+		},
+		Mode:       domain.ModeAgent,
+		ToolGroups: []string{"image"},
+	}
+	b, err := EncodeRunConfig(c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodeRunConfig(b)
+	if err != nil || !reflect.DeepEqual(got, c) {
+		t.Fatalf("round-trip = %+v %v, want %+v", got, err, c)
+	}
+	if sel := SelectionOf(got); sel.ImageModel != "img-m1" || sel.Mode != "agent" {
+		t.Fatalf("SelectionOf = %+v", sel)
+	}
+	// Snapshot version stays 1 for N-1 rollback compatibility.
+	var hdr struct {
+		V int `json:"v"`
+	}
+	if err := json.Unmarshal(b, &hdr); err != nil || hdr.V != 1 {
+		t.Fatalf("snapshot version = %d, err = %v, want 1", hdr.V, err)
+	}
+}
+
+// oneModel is a catalog whose every model is the entry it holds.
+type oneModel modelapp.Capabilities
+
+func (m oneModel) Capabilities(context.Context, kernel.OwnerID, modeldomain.ModelID) (modelapp.Capabilities, error) {
+	return modelapp.Capabilities(m), nil
+}
+
+// Resolution freezes the facts of the model it reads into the snapshot,
+// under model_facts: its image capabilities with them, all but the hints
+// that shape a provider's request, which the model context reads at each
+// call.
+func TestResolveFreezesModelFacts(t *testing.T) {
+	e := newEnv()
+	c := modelapp.Capabilities{Key: "img-1", Name: "Image One",
+		In:  []modeldomain.Modality{modeldomain.ModalityText, modeldomain.ModalityImage},
+		Out: []modeldomain.Modality{modeldomain.ModalityImage}, ContextWindow: 1000,
+		Image: &modeldomain.ImageCapabilities{AspectRatios: []string{"1:1"}, Qualities: []string{"low", "high"}, MaxN: 2,
+			MaxInputImages: 3, MaxInputImageBytes: 10 << 20, OmitOutputFormat: true, SizeSpec: &modeldomain.ImageSizeSpec{Step: 16}}}
+	resolver := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, oneModel(c), e.groups, e.global, e.user)
+	in := domain.Spec{Mode: domain.ModeChat, Model: "img"}
+	r, err := resolver.Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DecodeRunConfig(r.Snapshot)
+	noTools := false
+	want := domain.ModelFacts{Key: "img-1", Name: "Image One", In: c.In, Out: c.Out, SupportsTools: &noTools,
+		Image: &modeldomain.ImageCapabilities{AspectRatios: []string{"1:1"}, Qualities: []string{"low", "high"}, MaxN: 2, MaxInputImages: 3}}
+	if err != nil || !reflect.DeepEqual(cfg.ModelFacts, want) || !cfg.ModelFacts.Frozen() {
+		t.Fatalf("frozen facts = %+v, %v; want %+v", cfg.ModelFacts, err, want)
+	}
+	var stored struct {
+		Facts json.RawMessage `json:"model_facts"`
+	}
+	if err := json.Unmarshal(r.Snapshot, &stored); err != nil {
+		t.Fatal(err)
+	}
+	const wantStored = `{"key":"img-1","name":"Image One","in":["text","image"],"out":["image"],"supports_tools":false,` +
+		`"image":{"aspect_ratios":["1:1"],"qualities":["low","high"],"max_n":2,"max_input_images":3}}`
+	if string(stored.Facts) != wantStored {
+		t.Fatalf("stored model_facts = %s, want %s", stored.Facts, wantStored)
+	}
+}
+
+// A snapshot an older server wrote has no model facts: they decode as not
+// frozen, so what depends on its model reads the catalog, and the snapshot
+// re-encodes unchanged. The zero facts decide as a model declaring nothing
+// (text out, images and tools taken, no pure-image run), which is what a
+// model the catalog cannot show is taken for.
+func TestSnapshotWithoutModelFacts(t *testing.T) {
+	const older = `{"v":1,"source":{"kind":"user","id":"p1","version":1},"model":"m1","thinking":"high","mode":"agent"}`
+	cfg, err := DecodeRunConfig([]byte(older))
+	if err != nil || !reflect.DeepEqual(cfg.ModelFacts, domain.ModelFacts{}) || cfg.ModelFacts.Frozen() {
+		t.Fatalf("facts = %+v, %v; want none, not frozen", cfg.ModelFacts, err)
+	}
+	caps := cfg.ModelFacts.Capabilities()
+	if !caps.OutputsText() || !caps.AcceptsImage() || !caps.ToolsSupported() || caps.IsPureImage() {
+		t.Fatalf("zero facts decide as %+v", caps)
+	}
+	if b, err := EncodeRunConfig(cfg, nil); err != nil || string(b) != older {
+		t.Fatalf("re-encoded = %s, %v; want %s", b, err, older)
+	}
+}
+
+// SelectionOf states whether the run's model takes image input from its
+// frozen facts, whatever the mode: the tool set decides what that means
+// for each mode.
+func TestSelectionOfCarriesImageInput(t *testing.T) {
+	text := []modeldomain.Modality{modeldomain.ModalityText}
+	textImage := []modeldomain.Modality{modeldomain.ModalityText, modeldomain.ModalityImage}
+	for _, tc := range []struct {
+		name string
+		mode domain.Mode
+		in   []modeldomain.Modality
+		want bool
+	}{
+		{"vision agent", domain.ModeAgent, textImage, true},
+		{"vision chat", domain.ModeChat, textImage, true},
+		{"text agent", domain.ModeAgent, text, false},
+	} {
+		c := domain.RunConfig{Mode: tc.mode, ModelFacts: domain.ModelFacts{In: tc.in, Out: text}}
+		if got := SelectionOf(c).MainAcceptsImages; got != tc.want {
+			t.Errorf("%s: MainAcceptsImages = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

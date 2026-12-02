@@ -122,6 +122,15 @@ func (q *RunUsage) Do(ctx context.Context, o kernel.OwnerID, r kernel.RunID, s d
 	return RunTotals{}, fmt.Errorf("%w: scope %q", ErrInvalidQuery, s)
 }
 
+// Requests counts by status the requests run r of o's sent for purpose,
+// every attempt of a logical request on its own.
+func (q *RunUsage) Requests(ctx context.Context, o kernel.OwnerID, r kernel.RunID, purpose string) (domain.Counts, error) {
+	if err := checkOwner(o); err != nil {
+		return domain.Counts{}, err
+	}
+	return q.views.RunRequests(ctx, o, r, purpose)
+}
+
 // ListRequests pages through an owner's records.
 type ListRequests struct{ views Views }
 

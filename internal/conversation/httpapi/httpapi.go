@@ -1,6 +1,7 @@
 // Package httpapi is the REST entry of conversation: the tree map, the
-// history and visible messages of a branch or tree, the branch title and pin
-// commands, and batch conversation imports.
+// history and visible messages of a branch or tree, what attachment
+// references resolve to on a branch, the branch title and pin commands, and
+// batch conversation imports.
 // Forking a branch from a message and deleting a branch are not here: both
 // go through run, which admits the fork and stops the deleted branch's
 // runs.
@@ -21,23 +22,27 @@ import (
 )
 
 // Config supplies optional collaborators for message image signing and
-// batch conversation imports.
+// batch conversation imports. MaxInlineBytes is the raw image bytes one
+// messages response inlines, filesapp.HistoryInlineBudget when zero.
 type Config struct {
-	Files    *filesapp.Keys
-	Imports  *app.Import
-	Registry *wire.Registry
-	Clock    kernel.Clock
-	Log      *slog.Logger
+	Files          *filesapp.Keys
+	Imports        *app.Import
+	Registry       *wire.Registry
+	Clock          kernel.Clock
+	Log            *slog.Logger
+	MaxInlineBytes int64
 }
 
 type handler struct {
-	reads     *app.Service
-	setTitle  app.SetTitle
-	setPinned app.SetPinned
-	files     *filesapp.Keys
-	imports   *app.Import
-	registry  *wire.Registry
-	log       *slog.Logger
+	reads          *app.Service
+	setTitle       app.SetTitle
+	setPinned      app.SetPinned
+	files          *filesapp.Keys
+	imports        *app.Import
+	registry       *wire.Registry
+	clock          kernel.Clock
+	log            *slog.Logger
+	maxInlineBytes int64
 }
 
 // Register adds the conversation routes to mux. Reads come from reads; the
@@ -55,19 +60,26 @@ func Register(mux *http.ServeMux, reads *app.Service, d app.Deps, cfg Config) {
 	if reg == nil {
 		reg = wire.NewRegistry()
 	}
+	maxInline := cfg.MaxInlineBytes
+	if maxInline <= 0 {
+		maxInline = filesapp.HistoryInlineBudget
+	}
 	h := &handler{
-		reads:     reads,
-		setTitle:  app.NewSetTitle(d),
-		setPinned: app.NewSetPinned(d),
-		files:     cfg.Files,
-		imports:   cfg.Imports,
-		registry:  reg,
-		log:       log,
+		reads:          reads,
+		setTitle:       app.NewSetTitle(d),
+		setPinned:      app.NewSetPinned(d),
+		files:          cfg.Files,
+		imports:        cfg.Imports,
+		registry:       reg,
+		clock:          d.Clock,
+		log:            log,
+		maxInlineBytes: maxInline,
 	}
 	mux.HandleFunc("GET /trees/{id}/map", h.treeMap)
 	mux.HandleFunc("GET /trees/{id}/messages", h.treeMessages)
 	mux.HandleFunc("GET /branches/{id}/history", h.history)
 	mux.HandleFunc("GET /branches/{id}/messages", h.branchMessages)
+	mux.HandleFunc("POST /branches/{id}/attachments/resolve", h.resolveAttachments)
 	mux.HandleFunc("PATCH /branches/{id}", h.patchBranch)
 	if h.imports != nil {
 		mux.HandleFunc("POST /conversation-imports", h.importConversations)

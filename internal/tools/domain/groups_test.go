@@ -64,10 +64,10 @@ func TestSelectThroughAliases(t *testing.T) {
 
 func TestSwitchableGroups(t *testing.T) {
 	got := SwitchableGroups(
-		[]string{"delegation", "fs", "interaction", "s3", "shell", "skills", "todo", "web"},
+		[]string{"delegation", "fs", "image", "interaction", "s3", "shell", "skills", "todo", "web"},
 		[]string{"interaction"},
 	)
-	want := []string{"agent", "runner", "s3", "web"}
+	want := []string{"agent", "image", "runner", "s3", "web"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("SwitchableGroups = %v, want %v", got, want)
 	}

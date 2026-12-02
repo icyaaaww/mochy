@@ -79,6 +79,7 @@ type specCol struct {
 	Description  string   `json:"description,omitempty"`
 	Instructions string   `json:"instructions,omitempty"`
 	Model        string   `json:"model,omitempty"`
+	ImageModel   string   `json:"image_model,omitempty"`
 	Thinking     string   `json:"thinking,omitempty"`
 	Mode         string   `json:"mode"`
 	ToolGroups   []string `json:"tool_groups,omitempty"`
@@ -87,7 +88,7 @@ type specCol struct {
 
 func encodeSpec(s domain.Spec) (string, error) {
 	c := specCol{Name: s.Name, Description: s.Description, Instructions: s.Instructions,
-		Model: string(s.Model), Thinking: string(s.Thinking), Mode: string(s.Mode), ToolGroups: s.ToolGroups}
+		Model: string(s.Model), ImageModel: string(s.ImageModel), Thinking: string(s.Thinking), Mode: string(s.Mode), ToolGroups: s.ToolGroups}
 	for _, n := range s.Skills {
 		c.Skills = append(c.Skills, string(n))
 	}
@@ -101,8 +102,9 @@ func decodeSpec(text string) (domain.Spec, error) {
 		return domain.Spec{}, fmt.Errorf("agent: stored spec: %w", err)
 	}
 	s := domain.Spec{Name: c.Name, Description: c.Description, Instructions: c.Instructions,
-		Model: domain.CatalogModelID(c.Model), Thinking: kernel.ThinkingLevel(c.Thinking),
-		Mode: domain.Mode(c.Mode), ToolGroups: c.ToolGroups}
+		Model: domain.CatalogModelID(c.Model), ImageModel: domain.CatalogModelID(c.ImageModel),
+		Thinking: kernel.ThinkingLevel(c.Thinking),
+		Mode:     domain.Mode(c.Mode), ToolGroups: c.ToolGroups}
 	for _, n := range c.Skills {
 		s.Skills = append(s.Skills, domain.SkillName(n))
 	}

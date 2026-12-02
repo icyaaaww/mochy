@@ -54,9 +54,12 @@ func (h *handler) inputMessage(ctx context.Context, owner kernel.OwnerID, m mess
 }
 
 // checkParts checks that parts hold only text and images, each image naming
-// exactly one of a stored key and inline data. It returns parts with each key
-// trimmed, the key admission checks access to and so the one history keeps,
-// the images for the admission limits, and whether any is inline.
+// exactly one of a stored key, inline data and an attachment it quotes
+// (QuotedRef). A quote's key and type are the server's to fill in from what
+// it quotes, and SourceRef is the server's alone (a copy a tool made). It
+// returns parts with each key trimmed, the key admission checks access to
+// and so the one history keeps, the images for the admission limits, and
+// whether any is inline.
 func checkParts(parts wire.Parts) (checked wire.Parts, inputs []domain.ImageInput, inline bool, err error) {
 	checked = slices.Clone(parts)
 	for i, p := range checked {
@@ -65,22 +68,38 @@ func checkParts(parts wire.Parts) (checked wire.Parts, inputs []domain.ImageInpu
 		case wire.Image:
 			p.Key = strings.TrimSpace(p.Key)
 			checked[i] = p
-			switch {
-			case p.Key != "" && p.Data != "":
-				return nil, nil, false, fmt.Errorf("%w: image part cannot give both key and data", app.ErrUnsupportedContent)
-			case p.Data != "":
-				inline = true
-				inputs = append(inputs, domain.ImageInput{Source: domain.ImageBinary, Data: p.Data, MIME: p.Mime})
-			case p.Key != "":
-				inputs = append(inputs, domain.ImageInput{Source: domain.ImageKey, Key: p.Key, MIME: p.Mime})
-			default:
-				return nil, nil, false, fmt.Errorf("%w: image part without key or data", app.ErrUnsupportedContent)
+			in, err := imageInput(p)
+			if err != nil {
+				return nil, nil, false, err
 			}
+			inline = inline || in.Source == domain.ImageBinary
+			inputs = append(inputs, in)
 		default:
 			return nil, nil, false, fmt.Errorf("%w: only text and image parts", app.ErrUnsupportedContent)
 		}
 	}
 	return checked, inputs, inline, nil
+}
+
+// imageInput is image part p for the admission limits.
+func imageInput(p wire.Image) (domain.ImageInput, error) {
+	switch {
+	case !p.SourceRef.IsZero():
+		return domain.ImageInput{}, fmt.Errorf("%w: image part cannot name a source", app.ErrUnsupportedContent)
+	case !p.QuotedRef.IsZero() && (p.Key != "" || p.Data != ""):
+		return domain.ImageInput{}, fmt.Errorf("%w: a quoted image part cannot give a key or data", app.ErrUnsupportedContent)
+	case !p.QuotedRef.IsZero() && !p.QuotedRef.Valid():
+		return domain.ImageInput{}, fmt.Errorf("%w: quoted image %q is not an attachment", app.ErrUnsupportedContent, p.QuotedRef.Format())
+	case !p.QuotedRef.IsZero():
+		return domain.ImageInput{Source: domain.ImageQuote}, nil
+	case p.Key != "" && p.Data != "":
+		return domain.ImageInput{}, fmt.Errorf("%w: image part cannot give both key and data", app.ErrUnsupportedContent)
+	case p.Data != "":
+		return domain.ImageInput{Source: domain.ImageBinary, Data: p.Data, MIME: p.Mime}, nil
+	case p.Key != "":
+		return domain.ImageInput{Source: domain.ImageKey, Key: p.Key, MIME: p.Mime}, nil
+	}
+	return domain.ImageInput{}, fmt.Errorf("%w: image part without key or data", app.ErrUnsupportedContent)
 }
 
 // storeImage names an inline image by the key Files.PutImage stores it
@@ -114,13 +133,26 @@ func (h *handler) prepareAgent(ctx context.Context, owner kernel.OwnerID, sel *a
 		}
 		cp.Inline = &in
 	}
-	if cp.Model != "" && h.models != nil {
+	needCatalog := cp.Model != "" || cp.ImageModel != "" || (cp.Inline != nil && cp.Inline.ImageModel != "")
+	if needCatalog && h.models != nil {
 		entries, err := h.models.List(ctx, owner)
 		if err != nil {
 			return nil, err
 		}
-		if m := modelapp.FindModel(entries, cp.Model); m != nil {
-			cp.Model = string(m.ID)
+		if cp.Model != "" {
+			if m := modelapp.FindModel(entries, cp.Model); m != nil {
+				cp.Model = string(m.ID)
+			}
+		}
+		if cp.ImageModel != "" {
+			if m := modelapp.FindModel(entries, cp.ImageModel); m != nil {
+				cp.ImageModel = string(m.ID)
+			}
+		}
+		if cp.Inline != nil && cp.Inline.ImageModel != "" {
+			if m := modelapp.FindModel(entries, cp.Inline.ImageModel); m != nil {
+				cp.Inline.ImageModel = string(m.ID)
+			}
 		}
 	}
 	return &cp, nil

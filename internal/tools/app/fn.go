@@ -14,12 +14,13 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// Groups of the general tools.
+// Groups of the general and built-in tools.
 const (
-	GroupFS    = "fs"
+	GroupFS    = domain.GroupFS
 	GroupShell = "shell"
 	GroupTodo  = "todo"
 	GroupWeb   = domain.GroupWeb
+	GroupImage = domain.GroupImage
 )
 
 var errNoScope = errors.New("tools: called outside the agent loop")

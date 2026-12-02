@@ -5,12 +5,14 @@ import {
   applyAskUserState,
   displayMeta,
   parseAskUserEvent,
-  imageSrc,
-  parseToolImages,
+  parseToolImageItems,
 } from '../mappers/displayMetadata'
+import * as imageEvents from './agUiImageEvents'
+import { normalizeRunStartedImageParams, type ImageParams } from '@/shared/models/imageCapabilities'
+import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 import { toRaw } from 'vue'
 import type { AguiEvent, AguiEventOf, InboxEntry, RunStop } from '@/shared/types'
-import { contentImages, contentText, isCancelled } from '@/shared/api/sse/agui'
+import { contentText, isCancelled } from '@/shared/api/sse/agui'
 import {
   mochyName,
   previousContentAt,
@@ -89,6 +91,7 @@ export interface StreamHandlerState {
   streamAgent: string | undefined
   streamMode: Message['mode']
   streamAgentName: string | undefined
+  streamImageParams: ImageParams | undefined
 }
 
 export interface StreamHandler {
@@ -136,6 +139,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     streamAgent: config.agent,
     streamAgentName: config.agentName,
     streamMode: config.mode,
+    streamImageParams: undefined,
   }
 
   // Internal segment state
@@ -196,6 +200,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     agent: state.streamAgent,
     agent_name: state.streamAgentName,
     mode: state.streamMode,
+    ...(state.streamImageParams ? { runImageParams: state.streamImageParams } : {}),
     ...extra,
   })
 
@@ -255,7 +260,8 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
 
     if (kind === 'tool_call' && activeMsg?.status === 'streaming') {
       const hasPayload =
-        hasMessageBody(activeMsg.content, activeMsg.images) || activeMsg.tool_calls?.length
+        hasMessageBody(activeMsg.content, activeMsg.images, activeMsg.imageItems) ||
+        activeMsg.tool_calls?.length
       if (!hasPayload) {
         // TC claims the empty placeholder like text does: the waiting row on screen
         // (dots, reasoning) stays the row its tool call opens in, reasoning included.
@@ -329,14 +335,14 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
 
   // A tool result's images and display metadata, whether in the result's own frame or in
   // the tool_result_metadata after it. A settled question is forgotten even with no card
-  // here. Images replace rather than add, so a result read again shows them once.
-  const showToolResult = (toolCallId: string, display: unknown, images: string[]) => {
+  // here.
+  const showToolResult = (toolCallId: string, display: unknown, images: MessageImageItem[]) => {
     const meta = displayMeta(display)
     if (meta?.askUser)
       forgetSettledQuestion(config.getConversationId(), toolCallId, meta.askUser.status)
     const found = findTC(toolCallId)
     if (!found) return
-    if (images.length > 0) found.tc.images = images
+    imageEvents.applyToolImages(found.tc, images)
     if (meta) found.tc.meta = { ...found.tc.meta, ...meta }
   }
 
@@ -416,9 +422,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         activeMsg &&
         activeMsg !== existing &&
         !activeMsg.sourceMessageId &&
-        !hasMessageBody(activeMsg.content, activeMsg.images) &&
-        !activeMsg.reasoning_content &&
-        !activeMsg.tool_calls?.length
+        isEmptySegment(activeMsg)
       ) {
         removeFromList(activeMsg)
       }
@@ -447,7 +451,9 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
   }
 
   const isEmptySegment = (msg: Message) =>
-    !hasMessageBody(msg.content, msg.images) && !msg.reasoning_content && !msg.tool_calls?.length
+    !hasMessageBody(msg.content, msg.images, msg.imageItems) &&
+    !msg.reasoning_content &&
+    !msg.tool_calls?.length
 
   // A delivered inbox turn joins between rounds (or before a wake run's first
   // round). Replays and DB snapshots already hold it under the same id.
@@ -574,7 +580,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
     if (!activeMsg || activeMsg.status !== 'streaming' || !list.includes(activeMsg)) {
       list.push(makeAssistantMsg(`stream-${Date.now()}`, { reasoning_content: '', images: [] }))
       activeMsg = list[list.length - 1]!
-    }
+    } else imageEvents.clearMessageImageFields(activeMsg)
     if (retryHint) activeMsg.retryHint = retryHint
     // A removed or folded row hands the run's trouble line to its replacement.
     if (trouble && (!lineRow() || troubleRow?.superseded)) showTrouble(trouble, activeMsg)
@@ -614,6 +620,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         if (run.mode) state.streamMode = run.mode
         if (run.mode || run.agentId) state.streamAgent = run.agentId
         if (run.mode || run.agentName !== undefined) state.streamAgentName = run.agentName
+        state.streamImageParams = normalizeRunStartedImageParams(run.imageParams)
         config.onRunStarted?.(event)
 
         // Bind to existing streaming msg or create a placeholder
@@ -652,6 +659,7 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           if (run.mode) activeMsg.mode = run.mode
           if (run.mode || run.agentId) activeMsg.agent = run.agentId
           if (run.mode || run.agentName !== undefined) activeMsg.agent_name = run.agentName
+          if (state.streamImageParams) activeMsg.runImageParams = state.streamImageParams
         }
         break
       }
@@ -788,7 +796,11 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           found.tc.result = contentText(event.content)
           found.tc.status = 'done'
         }
-        showToolResult(event.toolCallId, toolResultDisplay(event), contentImages(event.content))
+        showToolResult(
+          event.toolCallId,
+          toolResultDisplay(event),
+          imageEvents.resultImageItems(event)
+        )
         break
       }
 
@@ -800,12 +812,8 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
           const msg = ensureBody(value.message_id, 'text')
           if (msg) {
             outputAgain(msg)
-            const src = imageSrc(event.value)
-            if (src) {
+            if (imageEvents.applyImageContentEvent(msg, event.value))
               touchContent(msg, event, replyRun)
-              if (!msg.images) msg.images = []
-              msg.images.push(src)
-            }
           }
         } else if (name === 'run_retry' && event.value) {
           const v = event.value as RetryInfo
@@ -883,10 +891,12 @@ export function createAgUiStreamHandler(config: StreamHandlerConfig): StreamHand
         } else if (name === 'inbox_withdrawn' && Array.isArray(event.value)) {
           const entries = event.value.filter(isInboxEntry).map(normalizeInboxEntry)
           if (entries.length > 0) config.onInboxWithdrawn?.(entries)
+        } else if (name === 'message_display' && event.value) {
+          imageEvents.applyMessageDisplayEvent(getList(), activeMsg, event.value)
         } else if (name === 'tool_result_metadata' && event.value) {
           // A result's metadata when the result's own frame did not carry it.
           const v = event.value as { tool_call_id?: string; images?: unknown }
-          if (v.tool_call_id) showToolResult(v.tool_call_id, v, parseToolImages(v.images))
+          if (v.tool_call_id) showToolResult(v.tool_call_id, v, parseToolImageItems(v.images))
         }
         break
       }

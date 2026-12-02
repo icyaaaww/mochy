@@ -150,3 +150,29 @@ func TestCatalogDescription(t *testing.T) {
 		}
 	}
 }
+
+// How many images one request may carry: none to a model that takes no
+// image, the cap a model declares, none to a model that only makes images
+// and declares no cap, and no cap of the model's own otherwise, a chat
+// model whose image capabilities describe its outputs included.
+func TestInputImageLimit(t *testing.T) {
+	in := func(m ...Modality) Modalities { return Modalities{In: m, Out: []Modality{ModalityImage}} }
+	for _, c := range []struct {
+		name string
+		caps Capabilities
+		want int
+	}{
+		{"text input only", Capabilities{Modalities: in(ModalityText), Image: &ImageCapabilities{MaxInputImages: 3}}, 0},
+		{"declared cap", Capabilities{Modalities: in(ModalityText, ModalityImage), Image: &ImageCapabilities{MaxInputImages: 3}}, 3},
+		{"image-only model declaring none", Capabilities{Modalities: in(ModalityText, ModalityImage), Image: &ImageCapabilities{MaxN: 1}}, 0},
+		{"undeclared input takes images", Capabilities{Modalities: Modalities{Out: []Modality{ModalityImage}}, Image: &ImageCapabilities{}}, 0},
+		{"chat model with image output", Capabilities{Modalities: Modalities{In: []Modality{ModalityText, ModalityImage},
+			Out: []Modality{ModalityText, ModalityImage}}, Image: &ImageCapabilities{MaxN: 1}}, UnlimitedImages},
+		{"vision chat model", Capabilities{Modalities: Modalities{In: []Modality{ModalityText, ModalityImage}}}, UnlimitedImages},
+		{"image-only model without image capabilities", Capabilities{Modalities: in(ModalityText, ModalityImage)}, UnlimitedImages},
+	} {
+		if got := c.caps.InputImageLimit(); got != c.want {
+			t.Errorf("%s: InputImageLimit = %d, want %d", c.name, got, c.want)
+		}
+	}
+}

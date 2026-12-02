@@ -7,6 +7,7 @@ import (
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/execenv"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
@@ -15,6 +16,7 @@ import (
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
+	usagedomain "github.com/mochyai/mochy/internal/usage/domain"
 )
 
 // HistoryReader is conversation's store: ReadMessages is the branch path
@@ -124,8 +126,17 @@ type ModelBinder interface {
 	Bind(ctx context.Context, s modelapp.CallSpec) (modelapp.Bound, error)
 }
 
-// Attachments stores model output media outside a Tx, before CommitRound.
-// The same idemKey returns the same key. Satisfied by files.
+// Attachments stores model output media outside a Tx, before CommitRound,
+// and stats stored keys for Vision Chat payload size budgets without reading
+// object bytes. The same idemKey returns the same key. Satisfied by files.
 type Attachments interface {
 	Put(ctx context.Context, owner kernel.OwnerID, idemKey, mime string, r io.Reader) (string, error)
+	Stat(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.ObjectMeta, error)
+}
+
+// RunRequests counts by status the upstream requests a run sent for one
+// purpose: every request opens its usage record before it is sent.
+// Satisfied by usage/app.RunUsage.
+type RunRequests interface {
+	Requests(ctx context.Context, owner kernel.OwnerID, run kernel.RunID, purpose string) (usagedomain.Counts, error)
 }

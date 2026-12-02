@@ -23,6 +23,7 @@ import (
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 	"github.com/mochyai/mochy/internal/tools/web/httpfetch"
 	"github.com/mochyai/mochy/internal/tools/web/modelsearch"
+	usageapp "github.com/mochyai/mochy/internal/usage/app"
 	"golang.org/x/net/http/httpproxy"
 )
 
@@ -49,7 +50,8 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	if !opt.DisableCloudSpace {
 		cloudSpace = s.Files.Space
 	}
-	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudSpace: cloudSpace, Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock})
+	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudSpace: cloudSpace, Conversation: s.Conv,
+		Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock})
 	if !opt.DisableCloudSpace {
 		tools = append(tools, toolsapp.CloudTools(toolsapp.CloudDeps{Space: s.Files.Space, Clock: s.Clock, MaxFileSize: plan.Cfg.MaxFileSize})...)
 	}
@@ -58,6 +60,14 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	tools = append(tools, delegatetool.ListSessions{Reads: reads}, delegatetool.ReadSession{Reads: reads}, inboxtool.AskUser{Policy: askPolicy(plan.Timings())}, s.AgentCfg.skillTool(),
 		delegatetool.New(runapp.NewDelegations(s.Runs, s.Conv)), delegatetool.SendMessage{})
 	tools = append(tools, toolsapp.EnvTools(env)...)
+	tools = append(tools, toolsapp.ImageTools(toolsapp.ImageDeps{
+		Images:       s.Files.Keys,
+		CloudSpace:   cloudSpace,
+		Conversation: s.Conv,
+		Models:       s.Model.Models,
+		Runner:       s.Model.Router,
+		Clock:        s.Clock,
+	})...)
 	if s.Memory != nil {
 		tools = append(tools, memorytool.MaintenanceTools(s.Memory)...)
 	}
@@ -85,6 +95,7 @@ func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopa
 		DB:          s.DB,
 		Catalog:     agentapp.NewLiveCatalog(s.Agents, s.AgentCfg.Global, s.AgentCfg.User),
 		CloudSpace:  cloudSpace,
+		Usage:       usageapp.NewRunUsage(s.Model.Usage),
 	}
 	opts := loopapp.Options{
 		Registry:          s.Registry,

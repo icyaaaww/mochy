@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import {
   Check,
   ChevronDown,
   Code2,
   FileText,
   Globe2,
+  Image,
   Loader2,
   Square,
   TerminalSquare,
@@ -27,11 +28,17 @@ const props = defineProps<{
   conversationId?: string | null
   tools: ToolOption[]
   skills: { name: string; description: string }[]
+  imageModels?: { id: string; name: string }[]
+  selectedImageModel?: string
   usage?: ConversationUsage
   running: SessionResource[]
   ended: SessionResource[]
 }>()
-const emit = defineEmits<{ stop: [item: SessionResource]; open: [item: SessionResource] }>()
+const emit = defineEmits<{
+  stop: [item: SessionResource]
+  open: [item: SessionResource]
+  'select-image-model': [modelId: string]
+}>()
 
 const machines = useMachineStore()
 const {
@@ -65,6 +72,19 @@ const kindIcon: Record<SessionResource['kind'], unknown> = {
   agent: AgentSymbol,
 }
 const showEnded = ref(false)
+const imageModelMenuOpen = ref(false)
+const activeImageModelId = computed(() => props.selectedImageModel ?? draft.value.imageModel ?? '')
+const activeImageModelName = computed(() => {
+  const id = activeImageModelId.value
+  if (!id) return '未选择'
+  return props.imageModels?.find((m) => m.id === id)?.name ?? id
+})
+function chooseImageModel(id: string) {
+  imageModelMenuOpen.value = false
+  emit('select-image-model', id)
+}
+const toolIcon = (id: string) =>
+  id === 'web' ? Globe2 : id === 's3' ? FileText : id === 'image' ? Image : Code2
 </script>
 
 <template>
@@ -132,27 +152,71 @@ const showEnded = ref(false)
 
   <!-- Capabilities -->
   <div v-else-if="section === 'tools'" class="section-list">
-    <button
-      v-for="tool in tools"
-      :key="tool.id"
-      type="button"
-      role="switch"
-      class="row"
-      :data-cap="tool.id"
-      :aria-checked="draft.tools.includes(tool.id)"
-      @click="toggleTool(tool.id)"
-    >
-      <component
-        :is="tool.id === 'web' ? Globe2 : tool.id === 's3' ? FileText : Code2"
-        :size="16"
-        class="row-icon"
-      />
-      <span class="row-main"
-        ><strong>{{ tool.name }}</strong
-        ><small>{{ tool.description }}</small></span
+    <template v-for="tool in tools" :key="tool.id">
+      <button
+        type="button"
+        role="switch"
+        class="row"
+        :data-cap="tool.id"
+        :aria-checked="draft.tools.includes(tool.id)"
+        @click="toggleTool(tool.id)"
       >
-      <span class="ui-switch ui-switch--sm" aria-hidden="true" />
-    </button>
+        <component :is="toolIcon(tool.id)" :size="16" class="row-icon" />
+        <span class="row-main"
+          ><strong>{{ tool.name }}</strong
+          ><small>{{ tool.description }}</small></span
+        >
+        <span class="ui-switch ui-switch--sm" aria-hidden="true" />
+      </button>
+      <div
+        v-if="tool.id === 'image' && draft.tools.includes('image')"
+        class="pl-7 pr-1 pb-1"
+        data-testid="session-image-model"
+      >
+        <button
+          type="button"
+          class="row !min-h-9"
+          data-testid="session-image-model-trigger"
+          :aria-expanded="imageModelMenuOpen"
+          aria-label="选择画图模型"
+          @click="imageModelMenuOpen = !imageModelMenuOpen"
+        >
+          <span class="row-main">
+            <strong>画图模型 · {{ activeImageModelName }}</strong>
+          </span>
+          <ChevronDown
+            :size="14"
+            class="row-icon transition-transform"
+            :class="{ 'rotate-180': imageModelMenuOpen }"
+          />
+        </button>
+        <Collapse :open="imageModelMenuOpen" lazy>
+          <div
+            v-if="imageModels?.length"
+            class="section-list pt-0.5"
+            role="radiogroup"
+            aria-label="可用画图模型"
+          >
+            <button
+              v-for="m in imageModels"
+              :key="m.id"
+              type="button"
+              role="radio"
+              class="row !min-h-9"
+              :data-image-model="m.id"
+              :aria-checked="activeImageModelId === m.id"
+              @click="chooseImageModel(m.id)"
+            >
+              <span class="row-main"
+                ><strong>{{ m.name }}</strong></span
+              >
+              <Check v-if="activeImageModelId === m.id" :size="14" class="row-check" />
+            </button>
+          </div>
+          <p v-else class="note">还没有可用的画图模型，请先在模型设置中启用。</p>
+        </Collapse>
+      </div>
+    </template>
   </div>
 
   <!-- Skills -->

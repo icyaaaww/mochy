@@ -112,6 +112,70 @@ describe('round_remnant live reconciliation', () => {
     expect(m1Tool?.tool_calls?.[0]?.result).toBe('file-a')
   })
 
+  it('keeps every image of a salvaged round with its identity, an unsigned one in its place', () => {
+    const { handler, messagesMap } = makeHandler()
+    handler.handleEvent({ type: 'RUN_STARTED', threadId: 't1', runId: 'r1' })
+    handler.handleEvent({ type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' })
+    handler.handleEvent({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'two pictures' })
+    handler.handleEvent({ type: 'TEXT_MESSAGE_END', messageId: 'm1' })
+    const unsigned = {
+      s3_key: 'u/o1/images/a.png',
+      mime_type: 'image/png',
+      ref: 'attachment:/m1/0',
+      origin_key: 'key:u/o1/images/a.png',
+    }
+    const signed = {
+      url: '/api/blob/b?sig=1',
+      s3_key: 'u/o1/images/b.png',
+      mime_type: 'image/png',
+      ref: 'attachment:/m1/1',
+      source_ref: 'attachment:/n0/0',
+      origin_key: 'key:u/o1/images/src.png',
+    }
+    handler.handleEvent({
+      type: 'CUSTOM',
+      name: 'round_remnant',
+      value: {
+        keep_id: 'm1',
+        remnant_id: 'm2',
+        keep_text: 'two pictures',
+        keep_images: [unsigned, signed],
+        remnant_images: [{ ...unsigned, ref: 'attachment:/m2/0' }],
+      },
+    })
+
+    const list = getList(messagesMap)
+    const keep = list.find((m) => m.sourceMessageId === 'm1' && !m.tool_calls?.length)
+    expect(keep?.images).toEqual(['/api/blob/b?sig=1'])
+    expect(keep?.imageItems).toEqual([
+      {
+        src: '',
+        s3Key: 'u/o1/images/a.png',
+        mimeType: 'image/png',
+        ref: 'attachment:/m1/0',
+        originKey: 'key:u/o1/images/a.png',
+      },
+      {
+        src: '/api/blob/b?sig=1',
+        s3Key: 'u/o1/images/b.png',
+        mimeType: 'image/png',
+        ref: 'attachment:/m1/1',
+        sourceRef: 'attachment:/n0/0',
+        originKey: 'key:u/o1/images/src.png',
+      },
+    ])
+    const remnant = list.find((m) => m.sourceMessageId === 'm2' && !m.tool_calls?.length)
+    expect(remnant?.imageItems).toEqual([
+      {
+        src: '',
+        s3Key: 'u/o1/images/a.png',
+        mimeType: 'image/png',
+        ref: 'attachment:/m2/0',
+        originKey: 'key:u/o1/images/a.png',
+      },
+    ])
+  })
+
   it('reorders keep_calls B,A -> A,B with authoritative args and migrates reasoning/usage cleanly without duplication', () => {
     const { handler, messagesMap } = makeHandler()
     handler.handleEvent({ type: 'RUN_STARTED', threadId: 't1', runId: 'r1' })

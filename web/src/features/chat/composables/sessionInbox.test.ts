@@ -170,6 +170,16 @@ describe('useSessionInbox', () => {
     expect(store.inboxComposerDrafts[CONV]?.text).toBe('withdrawn')
   })
 
+  it('rebuilds an isolated pending turn from the snapshot as isolated', async () => {
+    snapshotApi.mockResolvedValue({
+      items: [
+        { id: 7, message: stored('draw'), status: 'pending', deliver: 'run_end', isolated: true },
+      ],
+    })
+    await inbox.reconcile(CONV)
+    expect(queued()).toMatchObject([{ inboxId: 7, deliver: 'run_end', isolated: true }])
+  })
+
   it('does not restore old withdrawals when opening a conversation on a new tab', async () => {
     snapshotApi.mockResolvedValueOnce({
       items: [{ id: 8, message: stored('old withdrawn input'), status: 'withdrawn' }],
@@ -203,6 +213,47 @@ describe('useSessionInbox', () => {
     await inbox.reconcile(CONV)
     expect(store.inboxComposerDrafts[CONV]?.attachments?.[0]?.url).toBe('https://signed/preview')
     expect(store.takeComposerRestores(CONV)).toEqual([])
+  })
+
+  it('refreshes a quoted image preview by the attachment it quotes, keeping its quote', async () => {
+    const quote = {
+      mimeType: 'image/png',
+      data: '',
+      url: 'https://old/quote',
+      quotedRef: 'attachment:/n1/0',
+    }
+    const upload = { mimeType: 'image/png', data: '', s3Key: 'u/new.png', url: 'https://old/new' }
+    store.saveInboxComposerDraft(CONV, '', [upload, quote])
+    snapshotApi.mockResolvedValueOnce({
+      items: [
+        {
+          id: 9,
+          status: 'withdrawn',
+          message: {
+            role: 'user',
+            content: '',
+            user_input_multi_content: [
+              {
+                type: 'image_url',
+                image: { url: 'https://signed/new', extra: { s3_key: 'u/new.png' } },
+              },
+              {
+                type: 'image_url',
+                image: {
+                  url: 'https://signed/quote',
+                  extra: { s3_key: 'u/orig.png', quoted_ref: 'attachment:/n1/0' },
+                },
+              },
+            ],
+          },
+        },
+      ],
+    })
+    await inbox.reconcile(CONV)
+    expect(store.inboxComposerDrafts[CONV]?.attachments).toEqual([
+      { ...upload, url: 'https://signed/new' },
+      { ...quote, url: 'https://signed/quote' },
+    ])
   })
 
   it('does not revive a terminal entry from a stale snapshot', async () => {
@@ -242,11 +293,28 @@ describe('useSessionInbox', () => {
         role: 'user',
         content,
         submission_id: expect.any(String),
+        deliver: 'next_call',
       })
       post.resolve({ id: 7, message: stored('hi') })
       await pending
       expect(queued()).toMatchObject([
         { text: 'hi', status: 'queued', inboxId: 7, deliver: 'next_call' },
+      ])
+    })
+
+    it('marks the turn isolated when the server says it runs alone', async () => {
+      queueApi.mockResolvedValueOnce({
+        id: 7,
+        message: stored('draw'),
+        deliver: 'run_end',
+        isolated: true,
+      })
+      await inbox.queue(CONV, CONV, 'draw', [], content)
+      queueApi.mockResolvedValueOnce({ id: 8, message: stored('hi') })
+      await inbox.queue(CONV, CONV, 'hi', [], content)
+      expect(queued().map(({ deliver, isolated }) => ({ deliver, isolated }))).toEqual([
+        { deliver: 'run_end', isolated: true },
+        { deliver: 'next_call', isolated: undefined },
       ])
     })
 

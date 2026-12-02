@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	"github.com/mochyai/mochy/internal/kernel"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 )
@@ -34,11 +36,28 @@ func (u *SendNow) once(ctx context.Context, p kernel.Principal, in SendInput) (A
 	if active == nil {
 		return u.admission.Send(ctx, p, in)
 	}
-	// The message joins the active run, so its model is the one to check.
-	if hasImage, err := u.admission.checkImages(ctx, p.Owner, in.Message); err != nil {
+	// A pure-image run has no round boundary to deliver at, and a pure-image
+	// turn runs alone under its own config: either way the message is queued
+	// for a run end, as Send queues it.
+	pure, err := u.pureImage(ctx, p, in, active)
+	if err != nil {
 		return AdmitOutput{}, err
-	} else if hasImage {
-		if err := u.admission.checkModel(ctx, p.Owner, active.Config); err != nil {
+	}
+	if pure {
+		queued := in
+		queued.Queue = true
+		return u.admission.Send(ctx, p, queued)
+	}
+	// The message joins the active run, reusing its config: its model is
+	// the one to check. It is hashed as sent and stored as resolved.
+	joined, err := u.admission.resolveQuotes(ctx, p.Owner, domain.ExistingBranch(in.Branch), in.Message)
+	if err != nil {
+		return AdmitOutput{}, err
+	}
+	if imageCount, err := u.admission.checkImages(ctx, p.Owner, joined); err != nil {
+		return AdmitOutput{}, err
+	} else if imageCount > 0 {
+		if _, err := u.admission.validateRun(ctx, p.Owner, active.Config, imageCount, true); err != nil {
 			return AdmitOutput{}, err
 		}
 	}
@@ -46,11 +65,30 @@ func (u *SendNow) once(ctx context.Context, p kernel.Principal, in SendInput) (A
 	if err != nil {
 		return AdmitOutput{}, err
 	}
-	rp := ReleasePlan{Run: *active, Branch: in.Branch, Message: in.Message, Key: in.Key, RequestHash: hash, SentHash: sentHash}
+	rp := ReleasePlan{Run: *active, Branch: in.Branch, Message: joined, Key: in.Key, RequestHash: hash, SentHash: sentHash}
 	if err := u.admission.stores.release(ctx, rp); err != nil {
 		return AdmitOutput{}, err
 	}
 	return AdmitOutput{Run: active.ID, Exec: active.Exec(), Tree: active.Tree, Branch: in.Branch, Queued: true}, nil
+}
+
+// pureImage reports whether in, sent while active runs, is queued instead
+// of joining: active's model or the model in switches to makes images only.
+// Only a switch to another model reads the catalog; one it cannot show
+// makes no images, and the message joins as the selection is otherwise
+// ignored when joining.
+func (u *SendNow) pureImage(ctx context.Context, p kernel.Principal, in SendInput, active *domain.Record) (bool, error) {
+	if pureImage(active.Config) {
+		return true, nil
+	}
+	if in.Agent == nil || in.Agent.Model == "" {
+		return false, nil
+	}
+	if cfg, err := agentapp.DecodeRunConfig(active.Config.Body); err == nil && string(cfg.Model) == in.Agent.Model {
+		return false, nil
+	}
+	f, err := factsNow(ctx, u.admission.models, p.Owner, modeldomain.ModelID(in.Agent.Model))
+	return f.Capabilities().IsPureImage(), err
 }
 
 // TakeOver is send-now for a turn already queued on b and set to deliver
@@ -70,6 +108,10 @@ func (u *SendNow) takeOver(ctx context.Context, p kernel.Principal, b kernel.Bra
 	active, err := u.active(ctx, p, b)
 	if err != nil || active == nil {
 		return err
+	}
+	// A pure-image run has no boundary for the turn to take over at.
+	if pureImage(active.Config) {
+		return nil
 	}
 	return u.admission.stores.release(ctx, ReleasePlan{Run: *active, Branch: b})
 }

@@ -90,7 +90,7 @@ const textOfRow = (row: NativeMessageRow | undefined): string =>
     .map((p) => p.text ?? '')
     .join('')
 
-const extractUserText = (msg: any): string => {
+export const extractUserText = (msg: any): string => {
   if (!msg) return ''
   if (typeof msg.content === 'string' && msg.content) return msg.content
   if (Array.isArray(msg.parts))
@@ -515,5 +515,7 @@ export async function installAgentApi(page: Page) {
     ws.send(JSON.stringify({ type: 'ready' }))
     ws.send(Buffer.from('ready\r\n$ '))
   })
-  return state
+  // histories is what the history reads serve. A spec that admits runs itself appends
+  // its turns there, as the server stores them, because the client re-reads at run end.
+  return Object.assign(state, { histories })
 }

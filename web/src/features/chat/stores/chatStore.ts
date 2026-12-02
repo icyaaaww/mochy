@@ -634,6 +634,17 @@ export const useChatStore = defineStore('chat', () => {
     if (timing) timing.phase = phase
   }
 
+  const setActivityKind = (
+    timing: LocalRunTiming | undefined,
+    activityKind: LocalRunTiming['activityKind']
+  ): void => {
+    if (timing && timing.finishedAt === undefined) timing.activityKind = activityKind
+  }
+  const setRunActivityKind = (
+    requestId: number,
+    activityKind: LocalRunTiming['activityKind']
+  ): void => setActivityKind(liveTiming(requestId), activityKind)
+
   // Marks the run the entry shows, owned or still probed, as stopping. The stop is
   // kept by the server's run id, so the same run followed again (after a client
   // fallback, or a page load) still shows as stopping; a newer run does not.
@@ -845,6 +856,8 @@ export const useChatStore = defineStore('chat', () => {
     setRunStartedAt,
     setRunActorName,
     setRunPhase,
+    setActivityKind,
+    setRunActivityKind,
     setRunStopping,
     bindRunId,
     setReconnecting,

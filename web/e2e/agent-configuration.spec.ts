@@ -29,6 +29,9 @@ async function choosePreset(p: Page, id: string) {
 }
 async function chooseModel(p: Page, id: string) {
   await responder(p).click()
+  await expect(p.getByTestId('settings-entry')).toBeVisible()
+  const entry = p.getByTestId('agent-model-entry')
+  if (await entry.isVisible()) await entry.click()
   await p.locator(`[data-model="${id}"]`).click()
 }
 // Retry and edit are in a message's menu: a right click on its bubble.

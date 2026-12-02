@@ -218,11 +218,12 @@
   background-color: var(--surface-code);
 }
 /* The chat viewport has a definite flex width. Do not contain the shrink-to-fit
- * bubble itself, which would erase its intrinsic width. Full args stay in code. */
+ * bubble itself, which would erase its intrinsic width. Full args stay in code. Named,
+ * as the message column inside it is a container too (for its images' size). */
 .chat-window-core {
-  container-type: inline-size;
+  container: chat-window / inline-size;
 }
-@container (max-width: 420px) {
+@container chat-window (max-width: 420px) {
   .tool-header-summary > .relative.inline-flex > span.inline-flex {
     display: none;
   }

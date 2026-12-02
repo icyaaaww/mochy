@@ -38,3 +38,32 @@ describe('a Read of a space reference', () => {
     }
   })
 })
+
+describe('a Read of an attachment reference', () => {
+  it('names the attachment by its whole canonical reference, not by its index', () => {
+    setActivePinia(createPinia())
+    for (const [filePath, name] of [
+      ['attachment:/n_1/0', 'attachment:/n_1/0'],
+      ['Attachment:/N-2/12', 'attachment:/N-2/12'],
+    ] as const) {
+      const wrapper = mount(ToolCallReadFileView, {
+        props: { read: readOf(filePath), variant: 'inline' },
+        attachTo: document.body,
+      })
+      mounted = wrapper
+      expect(wrapper.find(`[title="${filePath}"]`).text()).toBe(name)
+      wrapper.unmount()
+      mounted = undefined
+    }
+  })
+
+  it('keeps a malformed attachment reference as written', () => {
+    setActivePinia(createPinia())
+    const wrapper = mount(ToolCallReadFileView, {
+      props: { read: readOf('attachment:/n1/01'), variant: 'inline' },
+      attachTo: document.body,
+    })
+    mounted = wrapper
+    expect(wrapper.find('[title="attachment:/n1/01"]').exists()).toBe(true)
+  })
+})

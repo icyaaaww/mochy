@@ -37,3 +37,25 @@ func SelectClaimable(items []Item, at Boundary) []int {
 	}
 	return idx
 }
+
+// SelectClaimableAdmission selects pending items at run admission in Seq order.
+// When stopBeforeIsolated is true, claiming stops immediately before the first
+// isolated turn (so a normal run never absorbs a queued pure-image turn). When
+// limit > 0, at most limit items are returned (limit=1 for an isolated run).
+func SelectClaimableAdmission(items []Item, limit int, stopBeforeIsolated bool) []int {
+	idx := SelectClaimable(items, Admission)
+	if len(idx) == 0 {
+		return nil
+	}
+	out := idx[:0]
+	for _, i := range idx {
+		if stopBeforeIsolated && items[i].content.Isolated {
+			break
+		}
+		out = append(out, i)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}

@@ -76,8 +76,11 @@ func (Models) New(ctx context.Context, f domain.Format, cfg app.ModelConfig, rt 
 	if cfg.Search != nil {
 		inner = &searchModel{inner: inner, found: row.found}
 	}
-	if !row.toolImages {
-		inner = &hoistModel{inner: inner}
+	if !cfg.Caps.IsPureImage() {
+		if !row.toolImages {
+			inner = &hoistModel{inner: inner}
+		}
+		inner = &assistantImageModel{inner: inner, format: f, origin: cfg.Origin}
 	}
 	return &originModel{inner: inner, origin: cfg.Origin, endpoint: endpointPrint(string(f), cfg.BaseURL, cfg.Endpoint)}, nil
 }

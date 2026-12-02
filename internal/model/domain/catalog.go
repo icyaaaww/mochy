@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -44,9 +45,11 @@ type Limits struct{ ContextWindow, MaxOutput int }
 
 // Capabilities are what a catalog model can do.
 type Capabilities struct {
-	Modalities Modalities
-	Thinking   ThinkingSupport
-	Limits     Limits
+	Modalities    Modalities
+	Thinking      ThinkingSupport
+	Limits        Limits
+	SupportsTools *bool
+	Image         *ImageCapabilities
 }
 
 func (c Capabilities) validate() error {
@@ -61,6 +64,9 @@ func (c Capabilities) validate() error {
 		return fmt.Errorf("%w: input must include text", ErrInvalidCapabilities)
 	}
 	t := c.Thinking
+	if !c.OutputsText() && (len(t.Levels) > 0 || t.Default != "") {
+		return fmt.Errorf("%w: pure image model cannot declare thinking levels", ErrInvalidCapabilities)
+	}
 	if t.FollowsFamily() {
 		if t.Default != "" {
 			return fmt.Errorf("%w: a family ladder takes no default", ErrInvalidCapabilities)
@@ -69,6 +75,14 @@ func (c Capabilities) validate() error {
 		return fmt.Errorf("%w: %w", ErrInvalidCapabilities, err)
 	} else if t.Default != "" && !slices.Contains(t.Levels, t.Default) {
 		return fmt.Errorf("%w: thinking levels must include the default", ErrInvalidCapabilities)
+	}
+	if c.Image != nil {
+		if !c.OutputsImage() {
+			return fmt.Errorf("%w: image capabilities require image output modality", ErrInvalidCapabilities)
+		}
+		if err := c.Image.validate(); err != nil {
+			return err
+		}
 	}
 	if c.Limits.ContextWindow <= 0 || c.Limits.MaxOutput <= 0 || c.Limits.MaxOutput > c.Limits.ContextWindow {
 		return fmt.Errorf("%w: limits", ErrInvalidCapabilities)
@@ -84,6 +98,56 @@ func (c Capabilities) Accepts(m Modality) bool {
 	return len(c.Modalities.In) == 0 || slices.Contains(c.Modalities.In, m)
 }
 
+// AcceptsImage reports whether the model accepts image inputs.
+func (c Capabilities) AcceptsImage() bool { return c.Accepts(ModalityImage) }
+
+// UnlimitedImages is the InputImageLimit of a model that sets no cap of
+// its own.
+const UnlimitedImages = math.MaxInt
+
+// InputImageLimit is how many images one request to the model may carry:
+// none when it takes no image input; the cap its image capabilities
+// declare; none when it only makes images and declares no cap, since its
+// image requests then take a prompt alone; else UnlimitedImages.
+func (c Capabilities) InputImageLimit() int {
+	switch {
+	case !c.AcceptsImage():
+		return 0
+	case c.Image != nil && c.Image.MaxInputImages > 0:
+		return c.Image.MaxInputImages
+	case c.Image != nil && c.IsPureImage():
+		return 0
+	}
+	return UnlimitedImages
+}
+
+// Outputs reports whether the model can produce modality m. Empty Out defaults
+// to [ModalityText] for backward compatibility with existing catalog rows.
+func (c Capabilities) Outputs(m Modality) bool {
+	if len(c.Modalities.Out) == 0 {
+		return m == ModalityText
+	}
+	return slices.Contains(c.Modalities.Out, m)
+}
+
+// OutputsText reports whether the model produces text output.
+func (c Capabilities) OutputsText() bool { return c.Outputs(ModalityText) }
+
+// OutputsImage reports whether the model produces image output.
+func (c Capabilities) OutputsImage() bool { return c.Outputs(ModalityImage) }
+
+// IsPureImage reports whether the model produces images only (no text output).
+func (c Capabilities) IsPureImage() bool { return !c.OutputsText() && c.OutputsImage() }
+
+// ToolsSupported reports whether the model supports Agent tool calling.
+// Explicit SupportsTools overrides the default (OutputsText()).
+func (c Capabilities) ToolsSupported() bool {
+	if c.SupportsTools != nil {
+		return *c.SupportsTools
+	}
+	return c.OutputsText()
+}
+
 func (c Capabilities) clone() Capabilities {
 	c.Modalities.In = slices.Clone(c.Modalities.In)
 	c.Modalities.Out = slices.Clone(c.Modalities.Out)
@@ -91,6 +155,11 @@ func (c Capabilities) clone() Capabilities {
 	if len(c.Thinking.Levels) == 0 {
 		c.Thinking.Levels = nil
 	}
+	if c.SupportsTools != nil {
+		v := *c.SupportsTools
+		c.SupportsTools = &v
+	}
+	c.Image = c.Image.Clone()
 	return c
 }
 

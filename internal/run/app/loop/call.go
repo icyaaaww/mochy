@@ -70,6 +70,9 @@ func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (text string, e
 	}
 	exec := a.exec(k)
 	sc := a.callScope(k, c, rawTraits, exec)
+	if c.Name == toolsdomain.ToolGenerateImage {
+		defer a.endImageGen(k)
+	}
 	sc.PathPolicy = policy
 	o, err := a.invokeTool(ctx, toolrt.Invocation{Scope: sc, Name: c.Name, Args: c.Args})
 	if err != nil {
@@ -145,6 +148,11 @@ func (a *attempt) callScope(k domain.CallKey, c callInfo, rawTraits tool.Traits,
 	sc := toolrt.Scope{Owner: a.spec.Owner, Run: a.spec.Run, RootRun: a.spec.RootRun, ParentRun: a.spec.ParentRun, RunExec: a.spec.Exec, Branch: a.spec.Branch,
 		Tree: a.spec.Tree, Exec: exec, Pos: k.Pos(), Call: c.WireID, Model: a.spec.Config.Model, Selection: a.spec.Config.Selection,
 		World: envapp.CallWorld(world), Emit: noEmit{}, Files: a.fileContext()}
+	if c.Name == toolsdomain.ToolGenerateImage {
+		// The run's cap counts the calls in flight beside this one.
+		sc.ImageGenUsed = a.imageGenUsedLocked()
+		a.inFlightImageGen[k] = true
+	}
 	// The exec key is not renewed: it follows this process's liveness row, and
 	// ctx, derived from the attempt's Hold, ends the call when the process
 	// stops itself.
@@ -183,6 +191,31 @@ func (a *attempt) invokeTool(ctx context.Context, inv toolrt.Invocation) (o tool
 		}
 	}()
 	return a.d.exec(ctx, inv)
+}
+
+// imageGenUsedLocked counts committed generate_image tool results already
+// recorded for this run plus any concurrent in-flight generate_image calls in
+// the current round, giving multi-instance crash-exact per-run cap enforcement.
+// Caller holds mu.
+func (a *attempt) imageGenUsedLocked() int {
+	n := len(a.inFlightImageGen)
+	for _, e := range a.entries {
+		nd, ok := e.Entry.(wire.Node)
+		if !ok || nd.Role != wire.RoleTool || nd.Origin.Run != a.spec.Run {
+			continue
+		}
+		if res, ok := nd.Result(); ok && res.Name == toolsdomain.ToolGenerateImage {
+			n++
+		}
+	}
+	return n
+}
+
+// endImageGen takes generate_image call k out of flight.
+func (a *attempt) endImageGen(k domain.CallKey) {
+	a.mu.Lock()
+	delete(a.inFlightImageGen, k)
+	a.mu.Unlock()
 }
 
 // resolvePathPolicy computes the per-run PathPolicy placed on toolrt.Scope.
@@ -236,6 +269,12 @@ func (a *attempt) settle(ctx context.Context, act domain.Action, o toolrt.Outcom
 		text = a.elideSkillResultLocked(act.Key, o, text)
 	}
 	w := a.resultWrite(act.Key, text, act.Outcome.IsError, act.Outcome.Spill)
+	if a.calls[act.Key].Name == toolsdomain.ToolGenerateImage {
+		if resolved := wire.ResolvePendingAttachmentRefs(text, w.Node.ID); resolved != text {
+			text = resolved
+			setResult(w.Node, func(r *wire.ToolResult) { r.Content = text })
+		}
+	}
 	setResult(w.Node, func(r *wire.ToolResult) { r.File = o.File })
 	w.Node.Display = mergeDisplay(o.Display, w.Node.Display)
 	if act.Kind == domain.ActBackground {
@@ -247,7 +286,11 @@ func (a *attempt) settle(ctx context.Context, act domain.Action, o toolrt.Outcom
 	w.End = toolsapp.CallOutcome(o)
 	w.Events = o.Events
 	w.Read = o.Read
-	return text, a.recordLocked(ctx, w)
+	err := a.recordLocked(ctx, w)
+	if err == nil {
+		delete(a.inFlightImageGen, act.Key)
+	}
+	return text, err
 }
 
 // settleAsk records an ActAsk deferral. For use_environment, subsequent open

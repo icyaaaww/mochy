@@ -17,6 +17,8 @@ interface ApiAgentSpec {
   instructions: string
   model?: string
   model_key?: string
+  image_model?: string
+  image_model_key?: string
   thinking?: string
   mode: 'agent' | 'chat'
   tool_groups?: string[]
@@ -36,6 +38,8 @@ interface ApiAgent {
 interface ApiDefaultConfig {
   model?: string
   model_key?: string
+  image_model?: string
+  image_model_key?: string
   thinking?: string
   instructions?: string
   tool_groups?: string[]
@@ -62,24 +66,30 @@ interface ApiSkillsResponse {
   skills?: ApiSkill[]
 }
 
-const agentFromApi = (a: ApiAgent): Agent => ({
-  id: a.id,
-  version: a.version,
-  name: a.spec.name,
-  description: a.spec.description ?? '',
-  system_prompt: a.spec.instructions ?? '',
-  model: a.spec.model_key || a.spec.model || '',
-  thinking: ((a.spec.thinking ?? '') || null) as ThinkingLevel | null,
-  tools: [...(a.spec.tool_groups ?? [])],
-  skills: [...(a.spec.skills ?? [])],
-  created_at: a.created_at ?? '',
-  updated_at: a.updated_at ?? '',
-})
+const agentFromApi = (a: ApiAgent): Agent => {
+  const imageModel = a.spec.image_model_key || a.spec.image_model || ''
+  return {
+    id: a.id,
+    version: a.version,
+    name: a.spec.name,
+    description: a.spec.description ?? '',
+    system_prompt: a.spec.instructions ?? '',
+    model: a.spec.model_key || a.spec.model || '',
+    ...(imageModel ? { image_model: imageModel } : {}),
+    thinking: ((a.spec.thinking ?? '') || null) as ThinkingLevel | null,
+    tools: [...(a.spec.tool_groups ?? [])],
+    skills: [...(a.spec.skills ?? [])],
+    created_at: a.created_at ?? '',
+    updated_at: a.updated_at ?? '',
+  }
+}
 
 const defaultConfigFromApi = (c?: ApiDefaultConfig): AgentConfiguration | undefined => {
   if (!c) return undefined
+  const imageModel = c.image_model_key || c.image_model || ''
   return {
     model: c.model_key || c.model || '',
+    ...(imageModel ? { image_model: imageModel } : {}),
     thinking: ((c.thinking ?? '') || null) as ThinkingLevel | null,
     system_prompt: c.instructions ?? '',
     tools: [...(c.tool_groups ?? [])],
@@ -92,6 +102,7 @@ const specToApi = (req: CreateAgentRequest | UpdateAgentRequest): ApiAgentSpec =
   description: req.description ?? '',
   instructions: req.system_prompt,
   model: req.model ?? '',
+  ...(req.image_model ? { image_model: req.image_model } : {}),
   thinking: req.thinking ?? '',
   mode: 'agent',
   tool_groups: [...(req.tools ?? [])],

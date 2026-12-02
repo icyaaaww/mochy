@@ -125,17 +125,22 @@ func ResolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []Ch
 func resolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []ChannelID, system []ModelBinding,
 	ready map[Location]Readiness, owner kernel.OwnerID, want kernel.ThinkingLevel,
 	groups map[BindingRef]*SourceRoute, userPolicy RoutingPolicy, search bool) (Route, error) {
-	accept := Servable
-	if search {
-		accept = Searchable
+	eff := m.EffectiveCapabilities()
+	prefer, accept := formatPolicy(eff, search)
+	var (
+		thinking kernel.ThinkingLevel
+		fam      Family
+		custom   bool
+	)
+	if eff.OutputsText() {
+		thinking = ResolveThinking(want, m.Thinking())
+		fam, _ = FamilyOf(m.clientKey)
+		custom = !eff.Thinking.FollowsFamily()
 	}
-	thinking := ResolveThinking(want, m.Thinking())
 	if len(m.bindings)+len(system) == 0 {
 		return Route{}, ErrNoCandidate
 	}
 	r := Route{Thinking: thinking}
-	fam, _ := FamilyOf(m.clientKey)
-	custom := !m.caps.Thinking.FollowsFamily()
 	hasSearchable := false
 	for _, b := range WithSystem(m.TryOrder(order), system, order) {
 		var c Candidate
@@ -152,7 +157,7 @@ func resolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []Ch
 			}
 			b.Upstream = c.Upstream
 		} else {
-			c, reason = candidateOf(m, b, chans[b.Channel], ready, owner, userPolicy, accept)
+			c, reason = candidateOf(m, b, chans[b.Channel], ready, owner, userPolicy, prefer, accept)
 			if search && c.Format != "" && reason != SkipDeleted && reason != SkipMissing && reason != SkipScope {
 				hasSearchable = true
 			}
@@ -176,11 +181,11 @@ func resolveWithGroups(m *CatalogModel, chans map[ChannelID]*Channel, order []Ch
 }
 
 func candidateOf(m *CatalogModel, b ModelBinding, c *Channel, ready map[Location]Readiness,
-	owner kernel.OwnerID, userPolicy RoutingPolicy, accept func(Format) bool) (Candidate, SkipReason) {
+	owner kernel.OwnerID, userPolicy RoutingPolicy, prefer, accept func(Format) bool) (Candidate, SkipReason) {
 	if c == nil {
 		return Candidate{}, SkipMissing
 	}
-	f, servable := effectiveFormat(c.formats, b.Formats, accept)
+	f, servable := effectiveFormat(c.formats, b.Formats, prefer, accept)
 	base, full := c.Address(f)
 	cand := Candidate{Channel: c.id, Upstream: b.Upstream, Key: c.ClientKey(), Name: c.Name(), ModelKey: m.clientKey, BaseURL: base, Endpoint: full, ChannelBaseURL: c.baseURL, Format: f,
 		Params: c.params.clone(), Location: c.loc, Cred: c.cred.Ref, Binding: c.CredBinding(),

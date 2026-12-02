@@ -100,6 +100,9 @@ export function useConversationActivity() {
     // A new SSE connection includes its initial snapshot; do not also issue GET.
     void connect()
   }
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) refresh()
+  }
   /** Reconnects now; resolves once the new connection delivers its snapshot or fails. */
   const sync = () => {
     const synced = new Promise<void>((resolve) => waiters.push(resolve))
@@ -116,6 +119,7 @@ export function useConversationActivity() {
     void connect()
     document.addEventListener('visibilitychange', refresh)
     window.addEventListener('online', refresh)
+    window.addEventListener('pageshow', onPageShow)
   })
   onScopeDispose(() => {
     disposed = true
@@ -126,6 +130,7 @@ export function useConversationActivity() {
     settle()
     document.removeEventListener('visibilitychange', refresh)
     window.removeEventListener('online', refresh)
+    window.removeEventListener('pageshow', onPageShow)
   })
   return { state: readonly(state), snapshots: readonly(snapshots), sync }
 }

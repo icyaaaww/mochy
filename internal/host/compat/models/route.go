@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -77,8 +78,7 @@ func (d *deps) route(w http.ResponseWriter, r *http.Request) {
 
 // thinking is GET /v1/models/{id}/thinking (old route_preview.go
 // ThinkingLevels): the levels the next request can choose from, least
-// first: the user's ladder when set, else the family's on the first
-// candidate's protocol, else none; {levels: []}, never null.
+// first; {levels: []}, never null.
 func (d *deps) thinking(w http.ResponseWriter, r *http.Request) {
 	owner, ok := d.owner(w, r)
 	if !ok {
@@ -92,18 +92,33 @@ func (d *deps) thinking(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		d.internal(w, r, err)
 		return
-	case !v.Caps.Thinking.FollowsFamily():
-		levels = append(levels, v.Caps.Thinking.Levels...)
 	default:
-		p, err := d.router.Preview(r.Context(), owner, v.ID, "", "")
-		if err != nil && !errors.Is(err, domain.ErrNoCandidate) {
+		next, err := d.nextLadder(r.Context(), owner, v)
+		if err != nil {
 			d.internal(w, r, err)
 			return
 		}
-		if len(p.Candidates) > 0 {
-			family, _ := domain.FamilyOf(v.Key)
-			levels = append(levels, family.Levels(p.Candidates[0].Format)...)
-		}
+		levels = append(levels, next...)
 	}
 	kit.JSON(w, http.StatusOK, map[string][]kernel.ThinkingLevel{"levels": levels})
+}
+
+// nextLadder is v's ladder as the catalog gives it (laddersOut): the
+// user's when set, else the family's on the first candidate's protocol,
+// none while no channel would serve v. A model that does not output text
+// has neither, whatever family its key reads as.
+func (d *deps) nextLadder(ctx context.Context, owner kernel.OwnerID, v modelapp.ModelView) ([]kernel.ThinkingLevel, error) {
+	user, official := laddersOut(v.Key, domain.EffectiveCapabilities(v.Key, v.Caps))
+	if user != nil || official == nil {
+		return user, nil
+	}
+	p, err := d.router.Preview(ctx, owner, v.ID, "", "")
+	if err != nil && !errors.Is(err, domain.ErrNoCandidate) {
+		return nil, err
+	}
+	if len(p.Candidates) == 0 {
+		return nil, nil
+	}
+	family, _ := domain.FamilyOf(v.Key)
+	return family.Levels(p.Candidates[0].Format), nil
 }

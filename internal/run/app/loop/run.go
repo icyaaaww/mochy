@@ -31,8 +31,11 @@ func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error
 	}
 	a.mu.Lock()
 	budget := a.view.Budget()
-	msgs := a.materialize(plan)
+	msgs, _, err := a.materialize(plan, b.LinksImages)
 	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	declared := make(map[string]bool, len(plan.Tools))
 	for _, snap := range plan.Tools {
 		declared[snap.Name] = true
@@ -46,6 +49,7 @@ func (a *attempt) runAgent(ctx context.Context, plan *domain.CompiledPlan) error
 		Handlers: []adk.ChatModelAgentMiddleware{&loop{
 			a:              a,
 			initial:        plan,
+			linksImages:    b.LinksImages,
 			toolsHash:      plan.ToolsHash,
 			declared:       declared,
 			takeSalvage:    b.TakeSalvage,
@@ -96,7 +100,7 @@ func (a *attempt) callSpec(purpose string) modelapp.CallSpec {
 	return modelapp.CallSpec{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch,
 		Run: a.spec.Run, Root: a.spec.RootRun, Parent: a.spec.ParentRun, RunExec: a.spec.Exec, Lease: a.spec.Lease,
 		Admit: a.spec.AdmitKey, Purpose: purpose, Model: modeldomain.ModelID(a.spec.Config.Model),
-		Thinking: a.spec.Config.Thinking, AllowSalvage: purpose == PurposeRun, Notices: a}
+		Thinking: a.spec.Config.Thinking, AllowSalvage: purpose == PurposeRun, ImageParams: a.spec.Config.ImageParams, Notices: a}
 }
 
 func drain(s *schema.StreamReader[*schema.Message]) {

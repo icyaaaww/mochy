@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,20 +15,25 @@ import (
 	"github.com/mochyai/mochy/internal/conversation/httpapi"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/store"
 )
 
 type testPart struct {
-	T      string `json:"t"`
-	Text   string `json:"text"`
-	Key    string `json:"key"`
-	URL    string `json:"url"`
-	Mime   string `json:"mime"`
-	Data   string `json:"data"`
-	CallID string `json:"call"`
-	Name   string `json:"name"`
-	Args   string `json:"args"`
-	Index  *int   `json:"idx"`
+	T         string `json:"t"`
+	Text      string `json:"text"`
+	Key       string `json:"key"`
+	URL       string `json:"url"`
+	Mime      string `json:"mime"`
+	Data      string `json:"data"`
+	Ref       string `json:"ref"`
+	SourceRef string `json:"source_ref"`
+	QuotedRef string `json:"quoted_ref"`
+	OriginKey string `json:"origin_key"`
+	CallID    string `json:"call"`
+	Name      string `json:"name"`
+	Args      string `json:"args"`
+	Index     *int   `json:"idx"`
 }
 
 type testNode struct {
@@ -275,11 +281,13 @@ func TestMessagesImageSigningAndInlineFallback(t *testing.T) {
 					},
 				},
 				wire.Node{
-					ID:   "tr1",
-					Role: wire.RoleTool,
+					ID:      "tr1",
+					Role:    wire.RoleTool,
+					Display: json.RawMessage(`{"image_gen":{"model":"img-1"}}`),
+					Usage:   &wire.TokenUsage{Input: 1, Total: 1, GeneratedImages: 1},
 					Parts: wire.Parts{
 						wire.ToolResult{CallID: "c1", Name: "view", Status: wire.ToolOK, Content: "ok"},
-						wire.Image{Key: toolKey, Mime: "image/webp"},
+						wire.Image{Key: toolKey, Mime: "image/webp", SourceRef: resourceuri.AttachmentRef{Node: "u1", Index: 0}},
 					},
 				},
 			)
@@ -290,18 +298,23 @@ func TestMessagesImageSigningAndInlineFallback(t *testing.T) {
 			}
 			got := decodeBody[testBranchMessages](t, rec)
 			uParts := got.Messages[0].Node.Parts
-			if uParts[1].Key != goodKey || !strings.HasPrefix(uParts[1].URL, "/api/blob/") || uParts[1].Data != "" {
+			if uParts[1].Key != goodKey || !strings.HasPrefix(uParts[1].URL, "/api/blob/") || uParts[1].Data != "" || uParts[1].Ref != "attachment:/u1/0" {
 				t.Fatalf("good image = %+v", uParts[1])
 			}
-			if uParts[2].Key != badKey || uParts[2].URL != "" || uParts[2].Data != "" {
+			if uParts[2].Key != badKey || uParts[2].URL != "" || uParts[2].Data != "" || uParts[2].Ref != "attachment:/u1/1" {
 				t.Fatalf("unsignable image = %+v", uParts[2])
 			}
-			if uParts[3].Key != "" || uParts[3].Data != "R0lGOD==" || uParts[3].URL != "" {
+			if uParts[3].Key != "" || uParts[3].Data != "R0lGOD==" || uParts[3].URL != "" || uParts[3].Ref != "" {
 				t.Fatalf("inline fallback image = %+v", uParts[3])
 			}
-			tParts := got.Messages[2].Node.Parts
-			if len(tParts) != 2 || tParts[1].Key != toolKey || !strings.HasPrefix(tParts[1].URL, "/api/blob/") {
+			tNode := got.Messages[2].Node
+			tParts := tNode.Parts
+			if len(tParts) != 2 || tParts[1].Key != toolKey || !strings.HasPrefix(tParts[1].URL, "/api/blob/") ||
+				tParts[1].Ref != "attachment:/tr1/0" || tParts[1].SourceRef != "attachment:/u1/0" || tParts[1].OriginKey != "key:"+goodKey {
 				t.Fatalf("tool image = %+v", tParts)
+			}
+			if tNode.Usage == nil || tNode.Usage.GeneratedImages != 1 || string(tNode.Display) != `{"image_gen":{"model":"img-1"}}` {
+				t.Fatalf("tool node image_gen/usage = %+v", tNode)
 			}
 		})
 
@@ -344,6 +357,92 @@ func TestMessagesImageSigningAndInlineFallback(t *testing.T) {
 			noFiles.ServeHTTP(nfRec, req)
 			if nfRec.Code != http.StatusOK {
 				t.Fatalf("nil files status %d: %s", nfRec.Code, nfRec.Body)
+			}
+		})
+
+		t.Run("non-public enforces response-level inline byte budget", func(t *testing.T) {
+			f := newConvFixture(t, db, false, 100)
+			f.openTree("o1", "t-bud", "b-bud")
+			k1 := f.putImage("o1", "image/png", []byte("aaaaaa"))      // 6B -> fits (rem=6)
+			kBig := f.putImage("o1", "image/png", []byte("123456789")) // 9B -> exceeds rem=6, signed without Get
+			k2 := f.putImage("o1", "image/png", []byte("bbbbbb"))      // 6B -> fits (rem=0)
+			k3 := f.putImage("o1", "image/png", []byte("cccc"))        // 4B -> budget exhausted, signed without Get
+			k4 := f.putImage("o1", "image/png", []byte("ddddd"))       // 5B on sibling branch -> budget exhausted in tree response
+
+			f.appendEntries("b-bud", wire.Node{
+				ID:   "u-bud-1",
+				Role: wire.RoleUser,
+				Parts: wire.Parts{
+					wire.Image{Key: k1, Mime: "image/png"},
+					wire.Image{Key: kBig, Mime: "image/png"},
+					wire.Image{Key: k2, Mime: "image/png"},
+					wire.Image{Key: k3, Mime: "image/png"},
+				},
+			})
+			f.fork("o1", "b-bud", "u-bud-1", "b-bud-2", wire.BranchUser)
+			f.appendEntries("b-bud-2", wire.Node{
+				ID:   "a-bud-2",
+				Role: wire.RoleAssistant,
+				Parts: wire.Parts{
+					wire.Image{Key: k4, Mime: "image/png"},
+				},
+			})
+
+			mux := http.NewServeMux()
+			httpapi.Register(mux, f.svc, f.deps, httpapi.Config{
+				Files:          f.keys,
+				Imports:        f.imp,
+				Registry:       f.reg,
+				Clock:          f.clock,
+				Log:            slog.New(slog.DiscardHandler),
+				MaxInlineBytes: 12,
+			})
+			doBudget := func(path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req = req.WithContext(withPrincipal(req.Context(), "o1"))
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET %s status %d: %s", path, rec.Code, rec.Body)
+				}
+				return rec
+			}
+
+			// Branch endpoint: k1 and k2 inline (12B total); kBig and k3 fall back to signed URL without Get.
+			branchGot := decodeBody[testBranchMessages](t, doBudget("/branches/b-bud/messages"))
+			ps := branchGot.Messages[0].Node.Parts
+			if ps[0].Data != base64.StdEncoding.EncodeToString([]byte("aaaaaa")) || ps[0].URL != "" {
+				t.Fatalf("k1 = %+v, want inline", ps[0])
+			}
+			if ps[1].Data != "" || !strings.HasPrefix(ps[1].URL, "/api/blob/") {
+				t.Fatalf("kBig = %+v, want signed URL fallback", ps[1])
+			}
+			if ps[2].Data != base64.StdEncoding.EncodeToString([]byte("bbbbbb")) || ps[2].URL != "" {
+				t.Fatalf("k2 = %+v, want inline", ps[2])
+			}
+			if ps[3].Data != "" || !strings.HasPrefix(ps[3].URL, "/api/blob/") {
+				t.Fatalf("k3 = %+v, want signed URL fallback", ps[3])
+			}
+			if f.blobs.gets(kBig) != 0 || f.blobs.gets(k3) != 0 {
+				t.Fatalf("over-budget blobs were read via Get: kBig=%d k3=%d", f.blobs.gets(kBig), f.blobs.gets(k3))
+			}
+
+			// Tree endpoint: budget applies across all branches in the response, so b-bud-2's k4 falls back to signed URL.
+			treeGot := decodeBody[testTreeMessages](t, doBudget("/trees/t-bud/messages"))
+			if len(treeGot.Branches) != 2 {
+				t.Fatalf("tree branches = %+v, want 2", treeGot.Branches)
+			}
+			var b2Part testPart
+			for _, br := range treeGot.Branches {
+				if br.BranchID == "b-bud-2" {
+					b2Part = br.Messages[0].Node.Parts[0]
+				}
+			}
+			if b2Part.Key != k4 || b2Part.Data != "" || !strings.HasPrefix(b2Part.URL, "/api/blob/") {
+				t.Fatalf("b-bud-2 k4 = %+v, want signed URL fallback", b2Part)
+			}
+			if f.blobs.gets(k4) != 0 {
+				t.Fatalf("k4 read via Get %d times after budget exhausted, want 0", f.blobs.gets(k4))
 			}
 		})
 	})

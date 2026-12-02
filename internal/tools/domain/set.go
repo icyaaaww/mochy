@@ -14,6 +14,9 @@ import (
 // names at least one skill, not by naming the group.
 const GroupSkills = "skills"
 
+// GroupImage is the image-generation tool group.
+const GroupImage = "image"
+
 // GroupInternal is the group of internal background maintenance tools, hidden
 // from client tool registries and ordinary foreground selections.
 const GroupInternal = "internal"
@@ -23,6 +26,9 @@ const ToolActivateSkill = "activate_skill"
 
 // ToolUseEnvironment is the environment switching tool's model-facing name.
 const ToolUseEnvironment = "use_environment"
+
+// ToolGenerateImage is the image-generation tool's model-facing name.
+const ToolGenerateImage = "generate_image"
 
 // ToolSet is the tools of one round in model order (modelOrder), so the
 // same input always gives the same order and the prompt cache stays stable.
@@ -61,18 +67,36 @@ func Selected(t tool.Traits, sel tool.Selection) bool {
 }
 
 // GroupWeb is the web tools' group, which also brings the readers marked
-// viaWeb in modelOrder.
+// brought in modelOrder.
 const GroupWeb = "web"
+
+// GroupFS is the file tools' group: Read of an environment path or a
+// space:/ reference needs it.
+const GroupFS = "fs"
+
+// HasGroup reports whether sel selects group, directly or through an old
+// name in GroupAliases.
+func HasGroup(sel tool.Selection, group string) bool {
+	return slices.Contains(ExpandGroups(sel.Groups), group)
+}
+
+// AgentReadsAttachments reports whether an agent run gets Read for its
+// attachment:/ references without the file tools: its main model sees
+// images, or it generates them and checks the results.
+func AgentReadsAttachments(sel tool.Selection) bool {
+	return sel.Mode == "agent" && (sel.MainAcceptsImages || HasGroup(sel, GroupImage))
+}
 
 // GroupDelegation is the group of the sub-agent tool (old "agent").
 const GroupDelegation = "delegation"
 
-// slot is a place in modelOrder. viaWeb marks a reader the web group
-// brings when the selection does not choose it itself, so the model can
-// read a web result saved to the environment.
+// slot is a place in modelOrder. brought marks a reader that comes with
+// the selection when it does not choose the reader itself: the web group
+// brings Read and Grep so the model can read a web result saved to the
+// environment, and AgentReadsAttachments brings Read.
 type slot struct {
-	name   tool.ToolName
-	viaWeb bool
+	name    tool.ToolName
+	brought bool
 }
 
 // modelOrder is the order the old system gave the model its tools in, as
@@ -82,27 +106,29 @@ type slot struct {
 // cloud_tree), the agent group's Agent, the s3 group's object tools, and
 // the web group's next
 // (WebSearch, WebFetch, and Read and Grep when runner had not brought
-// them); then activate_skill; then the tools every run has: the
-// background tools (TaskStop, write_stdin) and AskUserQuestion last. A tool
-// not listed follows them all, in name order. The names are spelled here
-// because their owners sit above this package.
+// them); then generate_image; then activate_skill; then the tools every
+// run has: the background tools (TaskStop, write_stdin) and AskUserQuestion
+// last. A tool not listed follows them all, in name order. The names are
+// spelled here because their owners sit above this package.
 var modelOrder = []slot{
 	{name: ToolExecCommand}, {name: ToolUseEnvironment}, {name: "query_environments"},
 	{name: "Read"}, {name: "Edit"}, {name: "Write"}, {name: "Glob"}, {name: "Grep"}, {name: ToolTodoWrite},
 	{name: ToolCloudPull}, {name: ToolCloudPush}, {name: ToolCloudTree}, {name: "Agent"},
 	{name: ToolGetDownloadURL}, {name: ToolGetObjectInfo}, {name: ToolDeleteObject},
-	{name: "WebSearch"}, {name: "WebFetch"}, {name: "Read", viaWeb: true}, {name: "Grep", viaWeb: true},
+	{name: "WebSearch"}, {name: "WebFetch"}, {name: "Read", brought: true}, {name: "Grep", brought: true},
+	{name: ToolGenerateImage},
 	{name: ToolActivateSkill},
 	{name: ToolTaskStop}, {name: ToolWriteStdin},
 	{name: "AskUserQuestion"},
 }
 
-// Select returns the tools sel chooses, and the readers its web group brings,
-// in modelOrder. It ignores Needs: execution checks world availability at call
+// Select returns the tools sel chooses, and the readers it brings, in
+// modelOrder. It ignores Needs: execution checks world availability at call
 // time.
 func Select[I any](reg *Registry[I], sel tool.Selection) ToolSet[I] {
 	all := reg.All()
 	web := slices.ContainsFunc(all, func(e Entry[I]) bool { return e.Traits.Group == GroupWeb && Selected(e.Traits, sel) })
+	attach := AgentReadsAttachments(sel)
 	type ranked struct {
 		e    Entry[I]
 		rank int
@@ -110,9 +136,9 @@ func Select[I any](reg *Registry[I], sel tool.Selection) ToolSet[I] {
 	var picked []ranked
 	for _, e := range all {
 		direct := Selected(e.Traits, sel)
-		viaWeb := !direct && web && slices.Contains(modelOrder, slot{e.Name, true})
-		if direct || viaWeb {
-			picked = append(picked, ranked{e, modelRank(slot{e.Name, viaWeb})})
+		brought := !direct && slices.Contains(modelOrder, slot{e.Name, true}) && (web || (attach && e.Name == ToolRead))
+		if direct || brought {
+			picked = append(picked, ranked{e, modelRank(slot{e.Name, brought})})
 		}
 	}
 	slices.SortStableFunc(picked, func(a, b ranked) int { return cmp.Compare(a.rank, b.rank) })

@@ -6,6 +6,7 @@ import type {
   RouteHop,
   RouteHopReason,
 } from '@/features/provider/types'
+import type { ImageCapabilities, ModelModalities } from '@/shared/models/imageCapabilities'
 import { chatApiClient } from '@/shared/api/base'
 import { normalizeApiError } from '@/shared/api/errors'
 
@@ -31,6 +32,9 @@ interface ApiCatalogModel {
   context_window?: number
   thinking_levels?: string[] | null
   official_thinking_levels?: string[] | null
+  modalities?: ModelModalities | null
+  supports_tools?: boolean
+  official_image_capabilities?: ImageCapabilities | null
   priority?: ApiPriority
   position?: number
   version?: number
@@ -57,6 +61,11 @@ const fromApi = (m: ApiCatalogModel): CatalogModel => ({
   contextWindow: m.context_window || undefined,
   thinkingLevels: m.thinking_levels ?? null,
   officialThinkingLevels: m.official_thinking_levels ?? null,
+  ...(m.modalities !== undefined ? { modalities: m.modalities } : {}),
+  ...(typeof m.supports_tools === 'boolean' ? { supportsTools: m.supports_tools } : {}),
+  ...(m.official_image_capabilities !== undefined
+    ? { officialImageCapabilities: m.official_image_capabilities }
+    : {}),
   position: m.position ?? 0,
   createdAt: '',
   updatedAt: '',
@@ -229,6 +238,9 @@ interface ApiModelPreset {
   description: string
   context_window?: number
   official_thinking_levels?: string[] | null
+  modalities?: ModelModalities | null
+  supports_tools?: boolean
+  official_image_capabilities?: ImageCapabilities | null
 }
 
 /** The server's built-in catalog, in its order. */
@@ -240,5 +252,10 @@ export const fetchModelPresets = async (): Promise<ModelPreset[]> => {
     description: m.description,
     contextWindow: m.context_window || undefined,
     officialThinkingLevels: m.official_thinking_levels ?? null,
+    ...(m.modalities !== undefined ? { modalities: m.modalities } : {}),
+    ...(typeof m.supports_tools === 'boolean' ? { supportsTools: m.supports_tools } : {}),
+    ...(m.official_image_capabilities !== undefined
+      ? { officialImageCapabilities: m.official_image_capabilities }
+      : {}),
   }))
 }

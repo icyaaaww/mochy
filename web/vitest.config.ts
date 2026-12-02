@@ -30,6 +30,7 @@ export default defineConfig({
         'src/**/*.test.ts',
         'src/**/*.spec.ts',
         'src/test/**',
+        'src/dev/**',
         'src/main.ts',
         'src/vite-env.d.ts',
         'src/**/*.d.ts',

@@ -8,11 +8,11 @@ import (
 )
 
 // A Nano Banana 2.1 reply: thought summary, a draft image, the final image
-// (with signature) and its caption. PNG bytes are base64 "draft"/"final".
+// (with signature) and its caption. The draft is base64 "draft"; the final image is a PNG header.
 const thoughtImageReply = `{"candidates":[{"content":{"role":"model","parts":[
 	{"text":"**Sketching**","thought":true},
 	{"inlineData":{"mimeType":"image/png","data":"ZHJhZnQ="},"thought":true},
-	{"inlineData":{"mimeType":"image/png","data":"ZmluYWw="},"thoughtSignature":"c2ln"},
+	{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUg=="},"thoughtSignature":"c2ln"},
 	{"text":"Here is the painting."}]},"finishReason":"STOP"}],
 	"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":1120,"thoughtsTokenCount":300,"totalTokenCount":1431}}`
 
@@ -40,7 +40,7 @@ func TestGeminiDraftImageDropped(t *testing.T) {
 		t.Fatalf("reasoning %q content %q parts %+v", c.reasoning, c.content, c.parts)
 	}
 	img := c.parts[0]
-	if img.Type != schema.ChatMessagePartTypeImageURL || *img.Image.Base64Data != "ZmluYWw=" || string(c.partSigs[0]) != "sig" ||
+	if img.Type != schema.ChatMessagePartTypeImageURL || *img.Image.Base64Data != "iVBORw0KGgoAAAANSUhEUg==" || string(c.partSigs[0]) != "sig" ||
 		c.partSigs[1] != nil {
 		t.Fatalf("image %+v signatures %q", img, c.partSigs)
 	}
@@ -56,7 +56,7 @@ func TestGeminiRepliesWithoutDraftsKeepEveryPart(t *testing.T) {
 	if err != nil || c.reasoning != "hm" || c.content != "hi" || len(c.parts) != 1 {
 		t.Fatalf("thought text: %+v %v", c, err)
 	}
-	c, err = readWhole(t, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"ZmluYWw="},"thoughtSignature":"c2ln"}]}}]}`)
+	c, err = readWhole(t, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUg=="},"thoughtSignature":"c2ln"}]}}]}`)
 	if err != nil || len(c.parts) != 1 || string(c.partSigs[0]) != "sig" {
 		t.Fatalf("final image: %+v %v", c, err)
 	}

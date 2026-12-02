@@ -81,6 +81,13 @@ describe('application icons', () => {
     expect(wrapper.find('path.mark').exists()).toBe(true)
   })
 
+  it('draws the quote mark as the Hugeicons opening quote, never a glyph', () => {
+    const wrapper = mount(icons.Quote, { props: { size: 16 } })
+    expect(wrapper.element.tagName.toLowerCase()).toBe('svg')
+    expect(wrapper.attributes('data-icon-library')).toBe('hugeicons')
+    expect(wrapper.text()).toBe('')
+  })
+
   it('exports no Lucide icon', () => {
     expect('Bot' in icons).toBe(false)
     for (const icon of Object.values(icons)) {

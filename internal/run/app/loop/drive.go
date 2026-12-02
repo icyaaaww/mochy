@@ -65,6 +65,9 @@ func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) 
 	if err := a.takeover(ctx); err != nil {
 		return a.end(ctx, err)
 	}
+	if err := a.checkImageTakeover(ctx); err != nil {
+		return a.end(ctx, err)
+	}
 	for {
 		s, plan, err := a.boundary(ctx)
 		if err != nil {
@@ -124,8 +127,12 @@ func (a *attempt) end(ctx context.Context, err error) (DriveResult, error) {
 		return DriveResult{}, fmt.Errorf("loop: attempt given up: %w", cause)
 	case errors.Is(err, adk.ErrExceedMaxIterations):
 		return a.finish(domain.BudgetExhausted(a.view)), nil
-	case errors.Is(err, errBadOutput):
+	case errors.Is(err, errBadOutput), errors.Is(err, errImageAlreadyBilled), errors.Is(err, domain.ErrMissingPureImageTurn):
 		return a.failRound(ctx, runevent.FailureInternal, "", err)
+	}
+	var deliveryErr *imageDeliveryError
+	if errors.As(err, &deliveryErr) {
+		return a.failRound(ctx, runevent.FailureInternal, "", deliveryErr)
 	}
 	var cf *compactionFailure
 	if errors.As(err, &cf) {

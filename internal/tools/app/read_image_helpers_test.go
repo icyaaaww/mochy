@@ -5,21 +5,25 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"math"
 	"math/rand/v2"
 	"sync"
 	"testing"
 
+	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
 )
 
-// imageFiles stores images in memory for ImageStore without providing CloudReader.
+// imageFiles stores images in memory for ImageStore without providing CloudSpace.
 type imageFiles struct {
 	mu     sync.Mutex
 	stored map[string][]byte // key → bytes
@@ -38,6 +42,24 @@ func (f *imageFiles) PutImage(_ context.Context, o kernel.OwnerID, mime string, 
 	key := "u/" + string(o) + "/images/" + string(rune('a'+len(f.stored)))
 	f.stored[key], f.mimes[key] = b, mime
 	return key, nil
+}
+
+func (f *imageFiles) ReadBounded(_ context.Context, _ kernel.OwnerID, key string, limit int64) ([]byte, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.stored[key]
+	switch {
+	case !ok:
+		return nil, "", errors.New("image not found")
+	case int64(len(b)) > limit:
+		return nil, "", filesdomain.ErrTooLarge
+	}
+	return b, f.mimes[key], nil
+}
+
+func (f *imageFiles) Stat(ctx context.Context, o kernel.OwnerID, key string) (filesapp.ObjectMeta, error) {
+	b, mime, err := f.ReadBounded(ctx, o, key, math.MaxInt64)
+	return filesapp.ObjectMeta{Key: key, MediaType: mime, Size: int64(len(b))}, err
 }
 
 func newImageSession(t *testing.T) (*session, *imageFiles) {

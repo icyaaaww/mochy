@@ -125,6 +125,17 @@ func TestPresetBodies(t *testing.T) {
 	if first["kind"] != "builtin" || first["read_only"] != true || last["id"] != "p1" {
 		t.Fatalf("list = %v, want built-ins first and p1 last", list)
 	}
+
+	// Preset with image_model round-trips image_model on create and get.
+	imgBody := `{"id":"p-img","spec":{"name":"Artist","mode":"agent","model":"m1","image_model":"img-1","tool_groups":["fs"]}}`
+	created := call(t, h, step{"create image preset", "POST", "/agents", imgBody, 201, ""}, true)
+	if created["spec"].(map[string]any)["image_model"] != "img-1" {
+		t.Fatalf("created image preset = %v", created)
+	}
+	fetched := call(t, h, step{"get image preset", "GET", "/agents/p-img", "", 200, ""}, true)
+	if fetched["spec"].(map[string]any)["image_model"] != "img-1" {
+		t.Fatalf("fetched image preset = %v", fetched)
+	}
 }
 
 // Agent row 39: reorder takes every preset id; an empty or partial list is

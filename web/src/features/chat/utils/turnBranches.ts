@@ -1,9 +1,9 @@
 import type { Message, MessageBranchInfo } from '../types'
+import { startsTurn } from './turns'
 
 /**
  * The branch switcher of each turn, by the id of every assistant message in it: the
- * first message of the turn that has siblings (branch.total > 1). A turn runs from a
- * user message to the next one that does not continue the run.
+ * first message of the turn that has siblings (branch.total > 1).
  */
 export function turnBranches(messages: readonly Message[]): Map<string, MessageBranchInfo> {
   const branches = new Map<string, MessageBranchInfo>()
@@ -15,7 +15,7 @@ export function turnBranches(messages: readonly Message[]): Map<string, MessageB
     branch = undefined
   }
   for (const message of messages) {
-    if (message.role === 'user' && !message.continuesRun) close()
+    if (startsTurn(message)) close()
     if (message.role !== 'assistant') continue
     turn.push(message.id)
     if (!branch && message.branch && message.branch.total > 1) branch = message.branch

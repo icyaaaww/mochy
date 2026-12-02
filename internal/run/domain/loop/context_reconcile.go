@@ -51,6 +51,9 @@ type ReconcileInput struct {
 	// NeedsEpoch before querying Epoch-only contributors.
 	MemoryFragments []string
 	Env             wire.EnvState
+	// ReadCloudOff: Read, when it is among DesiredTools, cannot read space:/
+	// in this run (it lacks the file tools), so no space:/ guidance is given.
+	ReadCloudOff bool
 	// CompactedSkills are live-loaded candidate skills (most recently invoked
 	// first) considered for recovery when opening a compaction ContextEpoch.
 	CompactedSkills []CompactedSkill
@@ -257,9 +260,10 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 	}
 
 	cloudActive := hasActiveCloudSurface(inDesired)
+	readCloud := inDesired[toolsdomain.ToolRead] && !in.ReadCloudOff
 	var cs wire.CloudSpaceState
 	if cloudActive {
-		cs = nextCloudSpace(in.Env.CloudSpace, folded.CloudSpace)
+		cs = nextCloudSpace(in.Env.CloudSpace, folded.CloudSpace, inDesired[toolsdomain.ToolRead] && in.ReadCloudOff)
 	} else if folded.CloudSpace.LastSpaceID != "" || in.Env.CloudSpace.HostScope != "" {
 		cs = wire.CloudSpaceState{
 			LastSpaceID: folded.CloudSpace.LastSpaceID,
@@ -319,7 +323,7 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		Reason:           reason,
 		RecoveredSkills:  wireRecovered,
 	}
-	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, folded.CloudSpace, inDesired[toolsdomain.ToolRead], cloudActive)
+	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, folded.CloudSpace, readCloud, cloudActive)
 	return ReconcileResult{
 		Kind:         ReconcileEpoch,
 		Reason:       reason,
@@ -374,8 +378,9 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 		delta.AgentsAdded, delta.AgentsUpdated, delta.AgentsRemoved = diffPresets(folded.SavedAgents, normalizePresets(in.Env.SavedAgents))
 	}
 
+	readCloud := desired[toolsdomain.ToolRead] && !in.ReadCloudOff
 	if hasActiveCloudSurface(desired) {
-		nextCS := nextCloudSpace(in.Env.CloudSpace, folded.CloudSpace)
+		nextCS := nextCloudSpace(in.Env.CloudSpace, folded.CloudSpace, desired[toolsdomain.ToolRead] && in.ReadCloudOff)
 		if nextCS != folded.CloudSpace {
 			csCopy := nextCS
 			delta.CloudSpace = &csCopy
@@ -390,8 +395,8 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 	}
 	nextFolded := cloneFolded(folded)
 	applyContextDelta(&nextFolded, delta)
-	needReadCloudHint := !folded.ReadCloudHinted && desired[toolsdomain.ToolRead] && nextFolded.CloudSpace.Available
-	rendered := renderDeltaText(delta, folded.CloudSpace, desired[toolsdomain.ToolRead], needReadCloudHint)
+	needReadCloudHint := !folded.ReadCloudHinted && readCloud && nextFolded.CloudSpace.Available
+	rendered := renderDeltaText(delta, folded.CloudSpace, readCloud, needReadCloudHint)
 	return ReconcileResult{
 		Kind:         ReconcileDelta,
 		Entry:        wire.ContextDeltaEntry{ContextDelta: delta, Text: rendered},
@@ -429,7 +434,7 @@ func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int) FoldedState {
 		WebMonth:         ep.Env.WebMonth,
 		HistoricalTools:  hist,
 	}
-	st.ReadCloudHinted = st.CloudSpace.Available && st.HasTool(toolsdomain.ToolRead) && !st.DisabledTools[toolsdomain.ToolRead]
+	st.ReadCloudHinted = epochReadCloudHinted(st)
 	return st
 }
 

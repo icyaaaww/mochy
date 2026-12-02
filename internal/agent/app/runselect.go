@@ -16,6 +16,8 @@ type RunSelection struct {
 	PresetID     string                `json:"preset_id,omitempty"`
 	UseDraft     kernel.TreeID         `json:"use_draft,omitempty"`
 	Model        string                `json:"model,omitempty"`
+	ImageModel   string                `json:"image_model,omitempty"`
+	ImageParams  *domain.ImageParams   `json:"image_params,omitempty"`
 	Thinking     *kernel.ThinkingLevel `json:"thinking,omitempty"`
 	Inline       *InlineAgent          `json:"inline,omitempty"`
 	SystemPrompt string                `json:"system_prompt,omitempty"`
@@ -28,6 +30,7 @@ type RunSelection struct {
 // a fallback.
 type InlineAgent struct {
 	Instructions string   `json:"instructions"`
+	ImageModel   string   `json:"image_model,omitempty"`
 	Tools        []string `json:"tools"`
 	Skills       []string `json:"skills"`
 }
@@ -41,10 +44,14 @@ type RunConfig struct {
 
 // ForRun freezes the agent sel chooses for one of owner's runs.
 func (u *ResolveRunConfig) ForRun(ctx context.Context, owner kernel.OwnerID, sel RunSelection) (RunConfig, error) {
-	ov := domain.RunOverrides{Thinking: sel.Thinking, Chat: sel.Chat}
+	ov := domain.RunOverrides{Thinking: sel.Thinking, ImageParams: sel.ImageParams, Chat: sel.Chat}
 	if sel.Model != "" {
 		m := domain.CatalogModelID(sel.Model)
 		ov.Model = &m
+	}
+	if sel.ImageModel != "" {
+		im := domain.CatalogModelID(sel.ImageModel)
+		ov.ImageModel = &im
 	}
 	res, err := u.Do(ctx, owner, choiceOf(sel), ov)
 	if err != nil {
@@ -65,8 +72,8 @@ func choiceOf(sel RunSelection) domain.AgentChoice {
 	c := domain.AgentChoice{PresetID: domain.PresetID(sel.PresetID), UseDraft: sel.UseDraft}
 	switch {
 	case sel.Inline != nil:
-		s := domain.Spec{Instructions: sel.Inline.Instructions, Mode: domain.ModeAgent,
-			ToolGroups: append([]string{}, sel.Inline.Tools...), Skills: []domain.SkillName{}}
+		s := domain.Spec{Instructions: sel.Inline.Instructions, ImageModel: domain.CatalogModelID(sel.Inline.ImageModel),
+			Mode: domain.ModeAgent, ToolGroups: append([]string{}, sel.Inline.Tools...), Skills: []domain.SkillName{}}
 		for _, k := range sel.Inline.Skills {
 			s.Skills = append(s.Skills, domain.SkillName(k))
 		}

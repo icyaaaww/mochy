@@ -1,6 +1,7 @@
 // Package kernel is the shared kernel: the values every context must compute
 // and compare the same way (IDs, fence keys, concurrency tokens, Principal,
-// Secret, ThinkingLevel and the application Clock). It imports only stdlib.
+// Secret, ThinkingLevel, the image formats the server accepts and the
+// application Clock). It imports only stdlib.
 package kernel
 
 import (

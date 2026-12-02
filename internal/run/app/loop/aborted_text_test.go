@@ -32,7 +32,10 @@ func TestUnansweredCallIsShownTheAbortedText(t *testing.T) {
 		}}, Msg: schema.ToolMessage("file", "done", schema.WithToolName("read"))},
 		{Ref: ref(5), Entry: wire.Node{ID: "u2", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "next"}}}, Msg: schema.UserMessage("next")},
 	}}
-	shown := a.render(a.context(len(a.entries)).Body)
+	shown, _, err := a.materialize(&domain.CompiledPlan{Body: a.context(len(a.entries)).Body}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(shown) != 5 {
 		t.Fatalf("%d messages shown, want the user turn, the round, two results and the next turn", len(shown))
 	}

@@ -198,6 +198,69 @@ describe('message rows as their own components', () => {
     wrapper.unmount()
   })
 
+  it('a picture referenced while editing goes to the composer being edited, as a drop does', async () => {
+    setChatLayout({ viewport: 800, row: 100 })
+    const { mixin } = tracking()
+    const wrapper = mountList([message(0), message(1)], mixin)
+    await flushPromises()
+    await chooseFromMessageMenu(wrapper, 'm0', 'edit')
+    const card = wrapper.vm as unknown as {
+      addReferenceImage: (a: {
+        mimeType: string
+        data: string
+        url: string
+        name: string
+        s3Key: string
+      }) => { ok: boolean }
+    }
+
+    const result = card.addReferenceImage({
+      mimeType: 'image/png',
+      data: '',
+      url: 'https://signed.example.test/ref.png',
+      name: '第 1 张生成图',
+      s3Key: 'images/generated/ref.png',
+    })
+    await flushPromises()
+    expect(result.ok).toBe(true)
+    const editor = wrapper.findAllComponents(ChatInput).find((c) => c.props('editing'))!
+    const main = wrapper.findAllComponents(ChatInput).find((c) => !c.props('editing'))!
+    // The tray names a picture in its preview button, not in visible text.
+    const held = (input: typeof editor) =>
+      input.find('button[aria-label="预览 第 1 张生成图"]').exists()
+    expect(held(editor)).toBe(true)
+    expect(held(main)).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('the composer being edited sends under the same model limits as the main one', async () => {
+    setChatLayout({ viewport: 800, row: 100 })
+    const { updates, mixin } = tracking()
+    const wrapper = mountList([message(0), message(1), message(2)], mixin)
+    await wrapper.setProps({ composerLimits: { maxImages: 1, requireText: true } })
+    await flushPromises()
+    await chooseFromMessageMenu(wrapper, 'm0', 'edit')
+    const composers = () => wrapper.findAllComponents(ChatInput)
+    const editor = composers().find((c) => c.props('editing'))!
+    const main = composers().find((c) => !c.props('editing'))!
+    for (const input of [editor, main]) {
+      expect(input.props('maxImages')).toBe(1)
+      expect(input.props('requireText')).toBe(true)
+    }
+
+    // A model switch reaches the open editor, and no row that is not being edited.
+    for (const key of Object.keys(updates)) delete updates[key]
+    await wrapper.setProps({ composerLimits: { maxImages: 0, requireText: false } })
+    await flushPromises()
+    expect(
+      composers()
+        .find((c) => c.props('editing'))!
+        .props('maxImages')
+    ).toBe(0)
+    expect(updates.ChatMessageRow ?? 0).toBe(1)
+    wrapper.unmount()
+  })
+
   it('editing another message moves the composer there, with that message in it', async () => {
     setChatLayout({ viewport: 800, row: 100 })
     const { mixin } = tracking()

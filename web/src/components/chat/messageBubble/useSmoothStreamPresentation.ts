@@ -1,5 +1,9 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
-import { createStreamingSanitizer, sanitizeMarkdownHtml } from '@/shared/lib/markdownSanitizer'
+import {
+  createStreamingSanitizer,
+  sanitizeMarkdownHtml,
+  type SanitizeOptions,
+} from '@/shared/lib/markdownSanitizer'
 import { arcAt, useCursorFollowMotion, type CaretPoint } from './useCursorFollowMotion'
 import { BATCH_STAGGER_CAP_MS, BATCH_STAGGER_MS } from '../batchEntrance'
 
@@ -171,6 +175,8 @@ export function useSmoothStreamPresentation(options: {
   handOff?: () => void
   /** The caret moved (each frame it travels). */
   onCaretMove?: () => void
+  /** How the rendered HTML is sanitized (attachment pictures it shows). */
+  sanitize?: SanitizeOptions
 }) {
   const positioned = ref(false)
   const fading = ref(false)
@@ -569,14 +575,14 @@ export function useSmoothStreamPresentation(options: {
     // Re-renders of a growing document re-sanitize only the blocks they touched;
     // history and settled renders sanitize once.
     if (options.live.value || animate || reveals.length)
-      sanitizeStreaming ??= createStreamingSanitizer(plainText)
+      sanitizeStreaming ??= createStreamingSanitizer(plainText, options.sanitize)
     else sanitizeStreaming = undefined
     const blocks = sanitizeStreaming?.(html)
     // Nothing fading: skip the text walk entirely.
     if (!blocks || (!animate && !reveals.length)) {
       previousHtml = blocks
         ? blocks.map((block) => block.html).join('')
-        : sanitizeMarkdownHtml(html)
+        : sanitizeMarkdownHtml(html, options.sanitize)
       previousText = undefined
       holdFade(now)
       return previousHtml

@@ -98,11 +98,11 @@ func withdrawnItems(t *testing.T, d fx, b kernel.BranchID) int {
 
 func wakeable(t *testing.T, d fx, b kernel.BranchID) bool {
 	t.Helper()
-	newest, _, err := d.Stores.Inbox.PendingWake(ctx, b)
+	items, err := d.Stores.Inbox.Pending(ctx, b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newest != 0
+	return len(items) > 0
 }
 
 // A turn queued while A runs; B records the user's stop; A's stopped end

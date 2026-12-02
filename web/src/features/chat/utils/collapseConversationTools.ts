@@ -1,9 +1,14 @@
 import type { ConversationMapNode } from './conversationMapLayout'
 
+const hasToolImages = (node: ConversationMapNode) =>
+  !!node.message.tool_calls?.some((tool) => !!tool.images?.length || !!tool.imageItems?.length)
+
 const isToolOnly = (node: ConversationMapNode) =>
   node.message.role === 'assistant' &&
   !node.message.content.trim() &&
   !node.message.images?.length &&
+  !node.message.imageItems?.length &&
+  !hasToolImages(node) &&
   !!node.message.tool_calls?.length
 const failed = (node: ConversationMapNode) =>
   node.message.status === 'error' ||
@@ -27,7 +32,13 @@ export function collapseConversationTools(nodes: ConversationMapNode[]): Convers
       // Use the earliest continuation, independently of the selected branch.
       // Other children retain parentSourceId and connect to the corresponding back card.
       const child = children.get(end.id)?.[0]
-      if (!child || child.message.role !== 'assistant' || failed(child) || owners.has(child.id))
+      if (
+        !child ||
+        child.message.role !== 'assistant' ||
+        failed(child) ||
+        hasToolImages(child) ||
+        owners.has(child.id)
+      )
         break
       group.push(child)
       end = child

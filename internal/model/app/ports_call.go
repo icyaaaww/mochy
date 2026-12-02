@@ -75,7 +75,68 @@ type ModelConfig struct {
 	// request (domain.FormatTraits.Search) and has the client report what
 	// it found on the reply (SearchFoundExtra).
 	Search *SearchRequest
+	// Caps and ImageParams carry the model's effective capabilities (including
+	// Modalities, SupportsTools, and Image) and per-request image controls.
+	Caps        domain.Capabilities
+	ImageParams domain.ImageParams
+	// FetchImage downloads a temporary upstream image URL over server-only
+	// public egress (LocationServer, BlockPrivateNetworks=true, empty Auth).
+	// Nil for LocationMachine candidates, which must return inline bytes.
+	// A client calls it only once the reply is read in full: the first call
+	// may end deadlines that cover reading the reply.
+	FetchImage func(ctx context.Context, rawURL string) (data []byte, mime string, err error)
 }
+
+// PurposeImageTool names an image-generation tool call in usage records.
+const PurposeImageTool = "image_tool"
+
+// ImageReplyExtra is the reply Extra key carrying generated image count and
+// optional revised prompt on pure-image responses. Registered in
+// protocol.RegisterExtras so history conversion keeps it cleanly.
+const ImageReplyExtra = "mochy.image_reply"
+
+// ImageReplyMeta carries per-reply image generation metadata.
+type ImageReplyMeta struct {
+	GeneratedImages int    `json:"generated_images,omitempty"`
+	RevisedPrompt   string `json:"revised_prompt,omitempty"`
+}
+
+// ImageReplyOf reads generated image count and revised prompt from a model
+// reply, covering both pure-image responses carrying ImageReplyExtra and
+// multimodal replies carrying image parts in AssistantGenMultiContent.
+func ImageReplyOf(m *schema.Message) ImageReplyMeta {
+	if m == nil {
+		return ImageReplyMeta{}
+	}
+	var meta ImageReplyMeta
+	if raw, ok := m.Extra[ImageReplyExtra]; ok {
+		switch v := raw.(type) {
+		case ImageReplyMeta:
+			meta = v
+		case *ImageReplyMeta:
+			if v != nil {
+				meta = *v
+			}
+		}
+	}
+	if meta.GeneratedImages == 0 {
+		for _, p := range m.AssistantGenMultiContent {
+			if p.Image != nil {
+				meta.GeneratedImages++
+			}
+		}
+	}
+	return meta
+}
+
+// ProtocolError is a failure identified by a protocol adapter inside an HTTP
+// 200 payload (e.g. image safety finish reason or envelope business error).
+type ProtocolError struct {
+	Class   domain.FailureClass
+	Message string
+}
+
+func (e *ProtocolError) Error() string { return e.Message }
 
 // OutputSchema is a strict reply schema. Formats that label the schema on
 // the wire send Name; Schema is the JSON schema itself.
@@ -153,6 +214,9 @@ type CallSpec struct {
 	// prefix on stream interruption or length truncation) for run calls.
 	// Compaction and internal calls leave this false.
 	AllowSalvage bool
+	// ImageParams are the per-request image generation options (zero for
+	// non-image calls or "auto" defaults). Comparable so CallSpec stays comparable.
+	ImageParams domain.ImageParams
 	// Notices, when set, hears each retry of a call on its channel and
 	// each move to another channel. RetrySlowTTFT may fire from the
 	// first-frame timer goroutine while Stream waits for the first output
@@ -247,13 +311,20 @@ type Bound struct {
 	Release        func()
 	TakeSalvage    func() *Salvage
 	TakeRouteClear func() *domain.RouteState
+	// LinksImages: every candidate of the call can send a user's stored
+	// image as a signed link, so one too large to inline still reaches the
+	// model, whichever channel serves it.
+	LinksImages bool
 }
 
 type Capabilities struct {
+	Key, Name                string
 	In, Out                  []domain.Modality
 	ContextWindow, MaxOutput int
 	Thinking                 struct {
 		Levels  []kernel.ThinkingLevel
 		Default kernel.ThinkingLevel
 	}
+	SupportsTools bool
+	Image         *domain.ImageCapabilities
 }

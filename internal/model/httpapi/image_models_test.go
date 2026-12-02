@@ -1,0 +1,130 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/model/domain"
+)
+
+func TestModelPresetsAndListExposeImageCapabilitiesAndSuppressPureImageThinking(t *testing.T) {
+	f := newFakes()
+	h := f.handler()
+
+	// GET /models/presets exposes all built-in image models with modalities,
+	// supports_tools, official_image_capabilities, and null official_thinking_levels
+	// for pure-image models.
+	rec := do(t, h, alice, "GET", "/models/presets", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /models/presets = %d %s", rec.Code, rec.Body.String())
+	}
+	var presets []struct {
+		ID                     string   `json:"id"`
+		OfficialThinkingLevels []string `json:"official_thinking_levels"`
+		Modalities             struct {
+			In  []domain.Modality `json:"in"`
+			Out []domain.Modality `json:"out"`
+		} `json:"modalities"`
+		SupportsTools             bool                      `json:"supports_tools"`
+		OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &presets); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]int{}
+	for i, p := range presets {
+		byID[p.ID] = i
+	}
+	// Pure-image models must have null official_thinking_levels even when their key matches a text family regex.
+	for _, key := range []string{"gpt-image-2.6-sunburst", "minimax-h3-image", "glm-image", "doubao-seedream-5-5", "qwen-image-3.0-pro"} {
+		i, ok := byID[key]
+		if !ok {
+			t.Fatalf("preset %q missing from GET /models/presets", key)
+		}
+		p := presets[i]
+		if p.OfficialThinkingLevels != nil {
+			t.Errorf("%s: official_thinking_levels = %v, want null", key, p.OfficialThinkingLevels)
+		}
+		if p.SupportsTools {
+			t.Errorf("%s: supports_tools = true, want false", key)
+		}
+		if p.OfficialImageCapabilities == nil || len(p.Modalities.Out) != 1 || p.Modalities.Out[0] != domain.ModalityImage {
+			t.Errorf("%s: modalities=%+v image_caps=%+v", key, p.Modalities, p.OfficialImageCapabilities)
+		}
+	}
+	// Multimodal image model keeps thinking levels, sets supports_tools=false, and exposes image capabilities.
+	if i, ok := byID["gemini-nano-banana-2.1"]; !ok {
+		t.Fatal("gemini-nano-banana-2.1 missing from presets")
+	} else {
+		p := presets[i]
+		if len(p.OfficialThinkingLevels) == 0 || p.SupportsTools || p.OfficialImageCapabilities == nil {
+			t.Errorf("gemini-nano-banana-2.1 preset = %+v", p)
+		}
+	}
+	// Normal LLM has supports_tools=true and official_image_capabilities=null.
+	if i, ok := byID["claude-opus-5-5"]; !ok {
+		t.Fatal("claude-opus-5-5 missing from presets")
+	} else {
+		p := presets[i]
+		if !p.SupportsTools || p.OfficialImageCapabilities != nil || len(p.Modalities.Out) != 1 || p.Modalities.Out[0] != domain.ModalityText {
+			t.Errorf("claude-opus-5-5 preset = %+v", p)
+		}
+	}
+
+	// Create a legacy-shaped multimodal image model (stored Out=["text"]) and verify
+	// GET /models and GET /models/{id}/capabilities return overlaid image capabilities.
+	create := do(t, h, alice, "POST", "/catalog", `{"key":"gemini-nano-banana-2.1","name":"Nano Banana 2.1"}`)
+	if create.Code != http.StatusCreated {
+		t.Fatalf("POST /catalog = %d %s", create.Code, create.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	list := do(t, h, alice, "GET", "/models", "")
+	if list.Code != http.StatusOK {
+		t.Fatalf("GET /models = %d %s", list.Code, list.Body.String())
+	}
+	var listed []struct {
+		Key        string `json:"key"`
+		Modalities struct {
+			In  []domain.Modality `json:"in"`
+			Out []domain.Modality `json:"out"`
+		} `json:"modalities"`
+		SupportsTools             bool                      `json:"supports_tools"`
+		OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].SupportsTools || listed[0].OfficialImageCapabilities == nil || len(listed[0].Modalities.Out) != 2 {
+		t.Fatalf("GET /models = %+v", listed)
+	}
+
+	capRec := do(t, h, alice, "GET", "/models/"+created.ID+"/capabilities", "")
+	if capRec.Code != http.StatusOK {
+		t.Fatalf("GET /models/{id}/capabilities = %d %s", capRec.Code, capRec.Body.String())
+	}
+	var capOut struct {
+		SupportsTools             bool                      `json:"supports_tools"`
+		OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
+	}
+	if err := json.Unmarshal(capRec.Body.Bytes(), &capOut); err != nil {
+		t.Fatal(err)
+	}
+	if capOut.SupportsTools || capOut.OfficialImageCapabilities == nil || capOut.OfficialImageCapabilities.MaxInputImages != 14 {
+		t.Fatalf("capabilities = %+v", capOut)
+	}
+
+	// Verify ErrInvalidImageParams maps to HTTP 400 invalid_image_params.
+	errRec := httptest.NewRecorder()
+	writeError(errRec, nil, nil, domain.ErrInvalidImageParams)
+	if errRec.Code != http.StatusBadRequest || errorOf(t, errRec).Code != "invalid_image_params" {
+		t.Fatalf("writeError(ErrInvalidImageParams) = (%d, %+v), want (400, invalid_image_params)", errRec.Code, errorOf(t, errRec))
+	}
+}

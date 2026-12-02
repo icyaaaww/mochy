@@ -1,12 +1,18 @@
 import { useAgentStore } from '@/features/agent/stores/agentStore'
 import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogStore'
+import {
+  buildQueueOptions,
+  buildRunInputContent,
+  createOptimisticUserMessage,
+  runActivityKindForModel,
+} from '@/features/chat/composables/chatRunHelpers'
 import { machineMountHooks } from '@/features/chat/composables/machineMountHooks'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { randomUUID } from '@/shared/utils/randomUUID'
 import { runActorName } from '@/features/chat/utils/runActorName'
 import type { ConversationTreeTarget } from '@/features/chat/utils/conversationTree'
 import { serializeChatSettings } from '@/features/agent/serializeChatSettings'
-import type { RuntimeAgentConfig, ChatRunSettings, WorkMode } from '@/features/agent/types'
+import type { ChatRunSettings, WorkMode } from '@/features/agent/types'
 import { watch, onScopeDispose } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
@@ -25,6 +31,7 @@ import { useDraftStore, type Draft } from '@/features/chat/stores/draftStore'
 import { heldOn, shownMessages } from '@/features/chat/shownKey'
 import type { AdmittedTurn } from '@/shared/api/chatApi'
 import type {
+  ChatSend,
   ContinueOptions,
   Conversation,
   EntryView,
@@ -80,7 +87,6 @@ import {
   createLocalDemoConversations,
   createLocalDemoMessages,
 } from '@/features/chat/demoConversation'
-import type { ThinkingLevel } from '@/features/agent/thinking'
 
 export type { Conversation, ImageAttachment, Message, ToolCallState, User }
 
@@ -685,6 +691,7 @@ export function useChat() {
               mode: handler.state.streamMode,
             })
           )
+          chatStore.setRunActivityKind(requestId, runActivityKind(handler.state.streamModel))
         }
       },
       onRunComplete: () => {
@@ -1011,6 +1018,7 @@ export function useChat() {
     // The run's working bar, one object throughout: a held send's carries on as the
     // branch's run's from the 202.
     const timing = started?.timing ?? chatStore.newRunTiming(actor)
+    if (model) chatStore.setActivityKind(timing, runActivityKind(model))
     if (held) {
       held.pending = { controller: abortController }
       held.timing = timing
@@ -1159,6 +1167,7 @@ export function useChat() {
               mode: handler.state.streamMode,
             })
           )
+          chatStore.setActivityKind(timing, runActivityKind(handler.state.streamModel ?? model))
         }),
       onRunComplete: () => {
         clearCancelTimeout(streamConversationId)
@@ -1399,14 +1408,9 @@ export function useChat() {
     }
   }
 
-  const buildRunInputContent = (text: string, attachments: ImageAttachment[]) => [
-    ...(text.trim() ? [{ type: 'text' as const, text: text.trim() }] : []),
-    ...attachments.map((attachment) =>
-      attachment.s3Key
-        ? { type: 's3_key' as const, s3Key: attachment.s3Key, mimeType: attachment.mimeType }
-        : { type: 'binary' as const, mimeType: attachment.mimeType, data: attachment.data }
-    ),
-  ]
+  // What the run's working bar says it is doing, by the model it runs on.
+  const runActivityKind = (modelId?: string) =>
+    runActivityKindForModel(modelId ? modelCatalogStore.getModelById(modelId) : undefined)
 
   const newRunId = () => `run_${randomUUID()}`
 
@@ -1495,16 +1499,8 @@ export function useChat() {
   // A send from the composer: from the draft on screen, else from the open entry: from the
   // view over it (a map node's, or one whose send failed or stopped, again from where it
   // branches), from a new view when the entry is the demo, else on its own branch.
-  const sendMessage = async (
-    text: string,
-    model?: string,
-    thinking?: ThinkingLevel,
-    attachments?: ImageAttachment[],
-    agent?: string,
-    systemPrompt?: string,
-    agentConfig?: RuntimeAgentConfig,
-    mode?: WorkMode
-  ) => {
+  const sendMessage = async ({ text, attachments, ...settings }: ChatSend) => {
+    const { model, agent } = settings
     const source = activeConversationId.value
     const draft = source ? undefined : drafts.get(drafts.openKey)
     const view = source ? (chatStore.viewOf(source) ?? demoView(source)) : undefined
@@ -1512,28 +1508,19 @@ export function useChat() {
     const normalizedText = text.trim()
     const attachmentCopies = (attachments ?? []).map((attachment) => ({ ...attachment }))
     const runInputContent = buildRunInputContent(normalizedText, attachmentCopies)
-    const forwardedProps = serializeChatSettings({
-      model,
-      thinking,
-      agent,
-      systemPrompt,
-      agentConfig,
-      mode,
-    })
+    const { forwardedProps, queueOpts } = buildQueueOptions(
+      settings,
+      model ? modelCatalogStore.getModelById(model) : undefined
+    )
     // 用户消息保持 'sending'：从"发出"到"后端回传首个 SSE 事件"这段(Phase A，消息在路上 /
     // 后端预处理)用气泡上的淡灰转圈表达。executeStream 在收到首个事件时翻为 'sent'(并在
     // 终止/错误路径兜底翻转，避免转圈悬挂)。
-    const newMessage: Message = {
-      id: Date.now().toString(),
-      conversationId: source ?? '',
-      role: 'user',
-      content: normalizedText,
-      inputText: normalizedText,
-      attachments: attachmentCopies.length > 0 ? attachmentCopies : undefined,
-      timestamp: Date.now(),
-      status: 'sending',
-      model,
-    }
+    const newMessage = createOptimisticUserMessage(
+      source ?? '',
+      normalizedText,
+      attachmentCopies,
+      model
+    )
     const runInput = (fields: Partial<TurnInput>): TurnInput => ({
       ...fields,
       runId: newRunId(),
@@ -1573,7 +1560,7 @@ export function useChat() {
     // A running conversation takes the turn at its next step instead of a new
     // run, and the stream (or resume probe) following that run keeps going.
     const queue = () =>
-      inbox.queue(source, source, normalizedText, attachmentCopies, runInputContent)
+      inbox.queue(source, source, normalizedText, attachmentCopies, runInputContent, queueOpts)
     if (chatStore.isConversationRunning(source)) return queue()
 
     // 取消可能存在的 resume 流，避免其 catch 清理误删 send 的占位消息
@@ -1630,7 +1617,7 @@ export function useChat() {
     if (userIdx < 0) return // 没有可继续的用户消息，放弃
     const userMsg = msgList[userIdx]!
 
-    const { model, thinking, agent, systemPrompt, agentConfig, mode } = settings
+    const { model, agent } = settings
 
     if (isEphemeralConversationId(conversationId) || !userMsg.dbId) {
       // 未落库的消息（演示会话、草稿或视图里的、发送失败的）无法走后端 regenerate：回到这条
@@ -1638,7 +1625,7 @@ export function useChat() {
       const text = userMsg.inputText ?? userMsg.content
       const attachments = userMsg.attachments?.map((a) => ({ ...a }))
       reopenForResend(conversationId, msgList, userIdx)
-      await sendMessage(text, model, thinking, attachments, agent, systemPrompt, agentConfig, mode)
+      await sendMessage({ ...settings, text, attachments })
       return
     }
 
@@ -1674,14 +1661,7 @@ export function useChat() {
             content: [{ type: 'text' as const, text: userMsg.content }],
           },
         ],
-        forwardedProps: serializeChatSettings({
-          model,
-          thinking,
-          agent,
-          systemPrompt,
-          agentConfig,
-          mode,
-        }),
+        forwardedProps: serializeChatSettings(settings),
       },
       model,
       agent,
@@ -1764,16 +1744,7 @@ export function useChat() {
       (!original.dbId && original.parentDbId === undefined)
     ) {
       reopenForResend(conversationId, msgList, userIdx)
-      await sendMessage(
-        normalizedText,
-        settings.model,
-        settings.thinking,
-        attachments,
-        settings.agent,
-        settings.systemPrompt,
-        settings.agentConfig,
-        settings.mode
-      )
+      await sendMessage({ ...settings, text: normalizedText, attachments })
       return
     }
 

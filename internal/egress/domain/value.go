@@ -48,6 +48,10 @@ type Request struct {
 	Body    []byte
 	Auth    Auth
 	Attempt Attempt
+	// BlockPrivateNetworks, when true, forces private/loopback/metadata
+	// IP blocking on LocationServer regardless of the deployment's base
+	// NetPolicy (used for server-only public image downloads).
+	BlockPrivateNetworks bool
 }
 
 // Auth is the only plaintext credential carrier. The zero value means no

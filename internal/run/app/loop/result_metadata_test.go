@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -233,8 +234,9 @@ func TestResultMetadataFollowsItsResult(t *testing.T) {
 			}
 		}
 		want := `{"type":"CUSTOM","name":"tool_result_metadata","value":{"tool_call_id":"c1","web_fetch":{"host":"e.x"},` +
-			`"images":[{"mime_type":"image/png","key":"u/o1/images/a"}]}}`
-		if after["c1"] != want {
+			`"images":[{"mime_type":"image/png","key":"u/o1/images/a","attach":{"node":"<node>","idx":0}}]}}`
+		// The place names the result node, whose id the run mints.
+		if got := refNode.ReplaceAllString(after["c1"], `"attach":{"node":"<node>","idx":0}`); got != want {
 			t.Fatalf("after c1's result: %s\nwant %s", after["c1"], want)
 		}
 		if metas != 1 {
@@ -248,3 +250,5 @@ func TestResultMetadataFollowsItsResult(t *testing.T) {
 		}
 	})
 }
+
+var refNode = regexp.MustCompile(`"attach":\{"node":"[A-Za-z0-9_-]+","idx":0\}`)

@@ -228,3 +228,15 @@ func TestDirectSendNilBody(t *testing.T) {
 		t.Fatalf("Send = %+v, %v; want 204 with nil body", resp, err)
 	}
 }
+
+func TestDirectSendRequestBlockPrivateNetworksOverridesOpenPolicy(t *testing.T) {
+	tr := &fakeTransport{resp: okResp("ok")}
+	req := directReq()
+	req.BlockPrivateNetworks = true
+	if _, err := NewDirectSender(tr, domain.NetPolicy{BlockPrivateNetworks: false}).Send(t.Context(), server, req); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if !tr.gotPol.BlockPrivateNetworks {
+		t.Fatalf("policy = %+v, want BlockPrivateNetworks=true", tr.gotPol)
+	}
+}

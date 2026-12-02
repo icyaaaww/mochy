@@ -98,5 +98,58 @@
         }
       ]
     }
+  },
+  {
+    "name": "text, uploads and a quoted history image in the order sent",
+    "input": [
+      {
+        "type": "text",
+        "text": "compare"
+      },
+      {
+        "type": "s3_key",
+        "s3Key": "u/o1/images/uploaded/before.png",
+        "mimeType": "image/png"
+      },
+      {
+        "type": "image_quote",
+        "quoted": {
+          "node": "q4",
+          "idx": 1
+        },
+        "quotedRef": "attachment:/q4/1",
+        "mimeType": "image/jpeg"
+      },
+      {
+        "type": "s3_key",
+        "s3Key": "u/o1/images/uploaded/after.png",
+        "mimeType": "image/png"
+      }
+    ],
+    "message": {
+      "parts": [
+        {
+          "t": "text",
+          "text": "compare"
+        },
+        {
+          "t": "image",
+          "key": "u/o1/images/uploaded/before.png",
+          "mime": "image/png"
+        },
+        {
+          "t": "image",
+          "quoted": {
+            "node": "q4",
+            "idx": 1
+          }
+        },
+        {
+          "t": "image",
+          "key": "u/o1/images/uploaded/after.png",
+          "mime": "image/png"
+        }
+      ]
+    }
   }
 ]

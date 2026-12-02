@@ -5,9 +5,10 @@ import type { Message, ToolCallState } from '@/features/chat/types'
 import type { AguiEvent, AguiEventOf } from '@/shared/types/agui'
 
 // A tool result in profile 3 reaches the client in one of two forms, written by hand here
-// as AG-UI 1.0 frames: one TOOL_CALL_RESULT carrying its images as content parts and its
-// display metadata under mochy.display, or a TOOL_CALL_RESULT with the text alone followed
-// by CUSTOM mochy.tool_result_metadata. Both must leave the same card.
+// as AG-UI 1.0 frames: one TOOL_CALL_RESULT carrying its images as content parts, their
+// items under mochy.images and its display metadata under mochy.display, or a
+// TOOL_CALL_RESULT with the text alone followed by CUSTOM mochy.tool_result_metadata.
+// Both must leave the same card.
 
 interface Case {
   name: string
@@ -98,7 +99,16 @@ const merged = (c: Case): AguiEvent[] => [
     role: 'tool',
     content:
       c.images.length > 0 ? [{ type: 'text', text: c.text }, ...c.images.map(urlPart)] : c.text,
-    ...(c.display ? { metadata: { 'mochy.display': c.display } } : {}),
+    ...(c.display || c.images.length > 0
+      ? {
+          metadata: {
+            ...(c.display ? { 'mochy.display': c.display } : {}),
+            ...(c.images.length > 0
+              ? { 'mochy.images': c.images.map((url) => ({ mime_type: 'image/png', url })) }
+              : {}),
+          },
+        }
+      : {}),
   },
 ]
 

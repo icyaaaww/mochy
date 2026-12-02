@@ -186,6 +186,15 @@
   --color-terminal: var(--terminal);
 }
 
+/* A chat image fits a square of this side: 240px, or 80% of the message column when that
+   is narrower. A folded pile is its first picture, so it is this size too. The column
+   (the chat card's content wrapper) is an inline-size container, so it is measured as it
+   is, however a sidebar or preview narrows it. Unregistered on purpose, so cqw resolves
+   at each image; outside a chat card it falls back to the viewport. */
+:root {
+  --chat-image-box: min(240px, 80cqw);
+}
+
 :root,
 .chat-share-theme-light {
   /* Status lamps are emissive: full saturation, the same in both schemes. */

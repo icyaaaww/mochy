@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -20,8 +21,20 @@ type Reasoning struct{ Text, Signature string }
 
 // Image is a stored image by Key, or, when storing it failed, its bytes
 // inline as standard base64 Data and no Key (old ImageURLConverter kept
-// the base64 then).
-type Image struct{ Key, Mime, Data string }
+// the base64 then). An inline-only image has no attachment reference.
+//
+// SourceRef, on a scaled copy a tool made to look at an attachment, names
+// the original that copy was made from, always the root original. QuotedRef,
+// on a user image the user quoted from the conversation, names the quoted
+// original; the image then carries that original's Key and Mime. Both are
+// stored as {node, idx}, never as an attachment:/ string.
+type Image struct {
+	Key       string
+	Mime      string
+	Data      string
+	SourceRef resourceuri.AttachmentRef
+	QuotedRef resourceuri.AttachmentRef
+}
 
 type File struct{ Key, Name, Mime string }
 
@@ -60,21 +73,25 @@ func (ToolResult) part() {}
 // an image with a preview beside its key (a fetchable url, or its bytes as
 // data), and run admission takes user text and images in it, an image by
 // exactly one of its key and inline data. A preview is read-only: a resent
-// image names its key alone.
+// image names its key alone. Source and Quoted are an image's stored
+// references (Image.SourceRef, Image.QuotedRef); history reads show them as
+// attachment:/ references instead.
 type PartJSON struct {
-	T         string          `json:"t"`
-	Text      string          `json:"text,omitempty"`
-	Signature string          `json:"sig,omitempty"`
-	Key       string          `json:"key,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Mime      string          `json:"mime,omitempty"`
-	Data      string          `json:"data,omitempty"`
-	CallID    string          `json:"call,omitempty"`
-	Args      string          `json:"args,omitempty"`
-	Index     *int            `json:"idx,omitempty"`
-	Status    ToolStatus      `json:"status,omitempty"`
-	Spill     *tool.SpillRef  `json:"spill,omitempty"`
-	File      *tool.FileState `json:"file,omitzero"`
+	T         string                    `json:"t"`
+	Text      string                    `json:"text,omitempty"`
+	Signature string                    `json:"sig,omitempty"`
+	Key       string                    `json:"key,omitempty"`
+	Name      string                    `json:"name,omitempty"`
+	Mime      string                    `json:"mime,omitempty"`
+	Data      string                    `json:"data,omitempty"`
+	Source    resourceuri.AttachmentRef `json:"source,omitzero"`
+	Quoted    resourceuri.AttachmentRef `json:"quoted,omitzero"`
+	CallID    string                    `json:"call,omitempty"`
+	Args      string                    `json:"args,omitempty"`
+	Index     *int                      `json:"idx,omitempty"`
+	Status    ToolStatus                `json:"status,omitempty"`
+	Spill     *tool.SpillRef            `json:"spill,omitempty"`
+	File      *tool.FileState           `json:"file,omitzero"`
 }
 
 // EncodePart is p in its stored shape.
@@ -85,7 +102,7 @@ func EncodePart(p Part) (PartJSON, error) {
 	case Reasoning:
 		return PartJSON{T: "reasoning", Text: v.Text, Signature: v.Signature}, nil
 	case Image:
-		return PartJSON{T: "image", Key: v.Key, Mime: v.Mime, Data: v.Data}, nil
+		return PartJSON{T: "image", Key: v.Key, Mime: v.Mime, Data: v.Data, Source: v.SourceRef, Quoted: v.QuotedRef}, nil
 	case File:
 		return PartJSON{T: "file", Key: v.Key, Name: v.Name, Mime: v.Mime}, nil
 	case ToolCall:
@@ -104,7 +121,7 @@ func decodePart(j PartJSON) (Part, error) {
 	case "reasoning":
 		return Reasoning{Text: j.Text, Signature: j.Signature}, nil
 	case "image":
-		return Image{Key: j.Key, Mime: j.Mime, Data: j.Data}, nil
+		return Image{Key: j.Key, Mime: j.Mime, Data: j.Data, SourceRef: j.Source, QuotedRef: j.Quoted}, nil
 	case "file":
 		return File{Key: j.Key, Name: j.Name, Mime: j.Mime}, nil
 	case "tool_call":

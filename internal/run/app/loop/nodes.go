@@ -25,10 +25,10 @@ func itemOf(n wire.Node) (inboxdomain.ItemID, bool) {
 }
 
 // OwnNode is a run's own message as its user node: text, then an image
-// part per stored image ("<mime>;<key>"). It carries no ClientID: it is
-// the client's input, not an inbox delivery.
-func OwnNode(id kernel.NodeID, run kernel.RunID, text string, files []string) (wire.Node, error) {
-	parts, err := turnParts(text, files)
+// part per image of c (turnParts). It carries no ClientID: it is the
+// client's input, not an inbox delivery.
+func OwnNode(id kernel.NodeID, run kernel.RunID, text string, c inboxdomain.Content) (wire.Node, error) {
+	parts, err := turnParts(text, c)
 	return wire.Node{ID: id, Role: wire.RoleUser, Origin: wire.Origin{Run: run}, Parts: parts}, err
 }
 
@@ -45,7 +45,7 @@ func ContextNode(id kernel.NodeID, text string) wire.Node {
 func DeliveredNodes(run kernel.RunID, model string, items []inboxdomain.Item) ([]wire.Node, error) {
 	out := make([]wire.Node, 0, len(items))
 	for _, it := range items {
-		n, err := OwnNode(InputNodeID(it.ID()), run, it.ModelText(), it.Content().Files)
+		n, err := OwnNode(InputNodeID(it.ID()), run, it.ModelText(), it.Content())
 		if err != nil {
 			return nil, err
 		}
@@ -97,15 +97,19 @@ func textParts(text string) wire.Parts {
 	return wire.Parts{wire.Text{Text: text}}
 }
 
-// turnParts is the content of a turn: its text, then its images.
-func turnParts(text string, files []string) (wire.Parts, error) {
+// turnParts is the content of a turn: text, then the images of c in
+// order, each stored image ("<mime>;<key>") with the attachment it quotes
+// when it quotes one (Content.Quoted). A run's own message and a queued
+// turn delivered later both become their node here, so a quote is kept the
+// same either way.
+func turnParts(text string, c inboxdomain.Content) (wire.Parts, error) {
 	parts := textParts(text)
-	for _, f := range files {
+	for i, f := range c.Files {
 		mime, key, data, ok := inboxdomain.ParseFile(f)
 		if !ok {
 			return nil, fmt.Errorf("loop: inbox file %q is not an image", f)
 		}
-		parts = append(parts, wire.Image{Key: key, Mime: mime, Data: data})
+		parts = append(parts, wire.Image{Key: key, Mime: mime, Data: data, QuotedRef: c.Quoted.At(i)})
 	}
 	return parts, nil
 }

@@ -228,8 +228,8 @@ func (e *encoder) roundRemnant(raw json.RawMessage, id int64) error {
 		}
 	}
 	if !e.silent {
-		rr.KeepImages = runevent.SignRemnantImages(rr.KeepImages, e.sign)
-		rr.RemnantImages = runevent.SignRemnantImages(rr.RemnantImages, e.sign)
+		rr.KeepImages = shownRemnantImages(rr.KeepImages, e.sign)
+		rr.RemnantImages = shownRemnantImages(rr.RemnantImages, e.sign)
 	}
 
 	frames, err := runevent.ExpandRemnantLegacy(rr, RoundDiscardName, runevent.ImageContentName,

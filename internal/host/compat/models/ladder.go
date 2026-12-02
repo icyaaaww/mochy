@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/mochyai/mochy/internal/kernel"
-	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
@@ -64,14 +63,12 @@ func thinkingOf(levels []kernel.ThinkingLevel) domain.ThinkingSupport {
 }
 
 // laddersOut are the old thinking_levels (the user's ladder, null while
-// the model follows its family) and official_thinking_levels (the family's,
-// null for none).
-func laddersOut(v modelapp.ModelView) (user, official []kernel.ThinkingLevel) {
-	if f, ok := domain.FamilyOf(v.Key); ok {
-		official = f.Official()
-	}
-	if !v.Caps.Thinking.FollowsFamily() {
-		user = slices.Clone(v.Caps.Thinking.Levels)
+// the model follows its family or does not output text) and
+// official_thinking_levels (the family's, null for none or non-text models).
+func laddersOut(key string, eff domain.Capabilities) (user, official []kernel.ThinkingLevel) {
+	official = domain.OfficialThinkingFor(key, eff)
+	if eff.OutputsText() && !eff.Thinking.FollowsFamily() {
+		user = slices.Clone(eff.Thinking.Levels)
 	}
 	return user, official
 }

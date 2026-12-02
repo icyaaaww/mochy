@@ -69,6 +69,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlayIcon,
+  QuoteUpIcon,
   ReloadIcon,
   Remove01Icon,
   ScanIcon,
@@ -206,6 +207,7 @@ export const Pin = createHugeIcon('pin', PinIcon)
 export const PinOff = createHugeIcon('pin-off', PinOffIcon)
 export const Play = createHugeIcon('play', PlayIcon)
 export const Plus = createHugeIcon('plus', Add01Icon)
+export const Quote = createHugeIcon('quote', QuoteUpIcon)
 export const RefreshCw = createHugeIcon('refresh-cw', ReloadIcon)
 export const RotateCcw = createHugeIcon('rotate-ccw', ReloadIcon)
 export const RotateCw = createHugeIcon('rotate-cw', ReloadIcon)

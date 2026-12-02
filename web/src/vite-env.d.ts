@@ -13,3 +13,10 @@ declare module '*.vue' {
   const component: DefineComponent<object, object, unknown>
   export default component
 }
+
+// markdown-it's own inline image rule, which its type package does not declare.
+declare module 'markdown-it/lib/rules_inline/image.mjs' {
+  import type { RuleInline } from 'markdown-it/lib/parser_inline.mjs'
+  const image: RuleInline
+  export default image
+}

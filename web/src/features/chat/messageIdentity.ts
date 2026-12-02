@@ -8,5 +8,8 @@ export const messageUid = (extra?: Record<string, unknown>): string | undefined 
 export const toolMessageId = (messageId: string | undefined, toolCallId: string): string =>
   messageId ? `${messageId}:tc:${toolCallId}` : `tc-${toolCallId}`
 
-export const hasMessageBody = (content?: string, images?: string[]): boolean =>
-  !!content?.trim() || !!images?.length
+export const hasMessageBody = (
+  content?: string,
+  images?: readonly string[],
+  imageItems?: readonly unknown[]
+): boolean => !!content?.trim() || !!images?.length || !!imageItems?.length

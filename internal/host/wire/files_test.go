@@ -115,11 +115,11 @@ func TestFilePorts(t *testing.T) {
 		if err != nil || string(data) != string(png) || mime != "image/png" {
 			t.Fatalf("Images.Read = %q %q %v", data, mime, err)
 		}
-		if b, err := x.HistoryBytes(ctx, "o1", k1); err != nil || string(b) != string(png) {
-			t.Fatalf("HistoryBytes on a private store = %q, %v", b, err)
+		if b, err := x.HistoryBytesBounded(ctx, "o1", k1, filesapp.HistoryInlineBudget); err != nil || string(b) != string(png) {
+			t.Fatalf("HistoryBytesBounded on a private store = %q, %v", b, err)
 		}
-		if _, err := x.HistoryBytes(ctx, "o2", k1); !errors.Is(err, filesdomain.ErrForbiddenKey) {
-			t.Fatalf("another owner's HistoryBytes = %v, want ErrForbiddenKey", err)
+		if _, err := x.HistoryBytesBounded(ctx, "o2", k1, filesapp.HistoryInlineBudget); !errors.Is(err, filesdomain.ErrForbiddenKey) {
+			t.Fatalf("another owner's HistoryBytesBounded = %v, want ErrForbiddenKey", err)
 		}
 		if _, _, err := x.Read(ctx, "o2", k1); !errors.Is(err, filesdomain.ErrForbiddenKey) {
 			t.Fatalf("another owner's Read = %v, want ErrForbiddenKey", err)

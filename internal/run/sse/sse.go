@@ -94,32 +94,34 @@ func ParseCursor(s string) (kernel.Cursor, error) {
 func FormatCursor(c kernel.Cursor) string { return fmt.Sprintf("%d.%d", c.Gen, c.Offset) }
 
 type startedMeta struct {
-	Thread    string
-	Session   string
-	Run       string
-	Exec      string
-	Agent     string
-	AgentName string
-	Mode      string
-	Model     string
-	StartedAt time.Time
+	Thread      string
+	Session     string
+	Run         string
+	Exec        string
+	Agent       string
+	AgentName   string
+	Mode        string
+	Model       string
+	ImageParams *runevent.ImageParams
+	StartedAt   time.Time
 }
 
 type runStartedFrame struct {
-	Type            runevent.EventType `json:"type"`
-	ThreadID        string             `json:"threadId"`
-	SessionID       string             `json:"sessionId"`
-	RunID           string             `json:"runId"`
-	ExecID          string             `json:"execId"`
-	AgentID         string             `json:"agentId,omitempty"`
-	AgentName       string             `json:"agentName,omitempty"`
-	Mode            string             `json:"mode,omitempty"`
-	Model           string             `json:"model,omitempty"`
-	StartedAt       time.Time          `json:"startedAt,omitzero"`
-	ProtocolVersion string             `json:"protocolVersion"`
-	ResumeCursor    string             `json:"resumeCursor,omitempty"`
-	LiveCursor      string             `json:"liveCursor,omitempty"`
-	RoundAfter      string             `json:"roundAfter,omitempty"`
+	Type            runevent.EventType    `json:"type"`
+	ThreadID        string                `json:"threadId"`
+	SessionID       string                `json:"sessionId"`
+	RunID           string                `json:"runId"`
+	ExecID          string                `json:"execId"`
+	AgentID         string                `json:"agentId,omitempty"`
+	AgentName       string                `json:"agentName,omitempty"`
+	Mode            string                `json:"mode,omitempty"`
+	Model           string                `json:"model,omitempty"`
+	ImageParams     *runevent.ImageParams `json:"imageParams,omitempty"`
+	StartedAt       time.Time             `json:"startedAt,omitzero"`
+	ProtocolVersion string                `json:"protocolVersion"`
+	ResumeCursor    string                `json:"resumeCursor,omitempty"`
+	LiveCursor      string                `json:"liveCursor,omitempty"`
+	RoundAfter      string                `json:"roundAfter,omitempty"`
 }
 
 func (m startedMeta) namedPreset() bool {
@@ -135,6 +137,7 @@ func (m startedMeta) event(p Plan) runStartedFrame {
 		ExecID:          m.Exec,
 		Mode:            m.Mode,
 		Model:           m.Model,
+		ImageParams:     m.ImageParams,
 		StartedAt:       m.StartedAt,
 		ProtocolVersion: profile2Version,
 		RoundAfter:      string(p.RoundAfter),
@@ -291,6 +294,9 @@ func (h *handler) startedOf(ctx context.Context, owner kernel.OwnerID, rv runapp
 		m.AgentName = b.Spec.Name
 	} else if m.AgentName == "" {
 		m.AgentName = m.Agent
+	}
+	if cfg.ImageParams != nil {
+		m.ImageParams = runevent.ImageParamsOf(*cfg.ImageParams)
 	}
 	if h.models != nil && cfg.Model != "" {
 		entries, err := h.models.List(ctx, owner)

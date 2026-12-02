@@ -10,6 +10,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -106,4 +107,45 @@ func TestToolResultImageStoredOnNode(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A Read copy of an image on the run's path names, in its
+// tool_result_metadata, the original's blob key, so the client merges the
+// two; a copy of an image off the path names none.
+func TestToolResultCopyNamesItsOriginal(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		ref  resourceuri.AttachmentRef
+		want string
+	}{
+		{"original on the path", resourceuri.AttachmentRef{Node: "u1", Index: 0}, "u/o1/images/orig"},
+		{"original off the path", resourceuri.AttachmentRef{Node: "elsewhere", Index: 0}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newMemHarness(t, turn{calls: []schema.ToolCall{call("c1", "Read", `{}`), call("c2", "Read", `{}`)}}, turn{text: "same picture"})
+			orig := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL,
+				Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"}}}
+			msg.SetInputBlobKey(&orig, "u/o1/images/orig")
+			h.mem.Seed(msg.Node{ID: "u1", Meta: msg.NodeMeta{Kind: wire.RoleUser, Origin: wire.Origin{Run: "r1"}},
+				Msg: &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{orig}}})
+			copyPart := msg.ToolImagePart("u/o1/images/copy", "image/jpeg")
+			msg.SetToolSourceRef(&copyPart, c.ref)
+			h.tool("Read", idem, readResult(copyPart))
+			h.mustDrive(app.Ended)
+			meta := customs(h, runevent.ToolResultMetadataName)
+			if len(meta) != 2 {
+				t.Fatalf("metadata = %s, want one per result", meta)
+			}
+			for _, raw := range meta {
+				var m struct {
+					Images []runevent.ShownImage `json:"images"`
+				}
+				if err := json.Unmarshal(raw, &m); err != nil || len(m.Images) != 1 || m.Images[0].OriginBlobKey != c.want {
+					t.Fatalf("metadata = %s, want origin %q", raw, c.want)
+				}
+			}
+		})
+	}
 }

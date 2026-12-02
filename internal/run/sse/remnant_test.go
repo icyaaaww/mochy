@@ -9,6 +9,7 @@ import (
 	"github.com/mochyai/mochy/internal/agui"
 	"github.com/mochyai/mochy/internal/agui/aguitest"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/runevent"
 )
 
@@ -39,7 +40,7 @@ func seedSalvagedRound(t *testing.T, f *fixture, withTakeover bool) {
 		RemnantCalls: []runevent.RemnantCall{
 			{ID: "c1", Name: "Write", Args: `{"p":`},
 		},
-		RemnantImages:  []runevent.RemnantImage{{Key: imgKey, MIMEType: "image/png"}},
+		RemnantImages:  []runevent.RemnantImage{{ShownImage: runevent.ShownImage{Key: imgKey, MIMEType: "image/png", Attach: resourceuri.AttachmentRef{Node: "m2", Index: 0}}}},
 		RemnantCallIDs: []string{"c1"},
 	})
 	if err != nil {

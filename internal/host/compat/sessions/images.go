@@ -8,6 +8,8 @@ import (
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 )
 
 // signer signs a GET of the owner's attachment key (kit.Files), reusing a
@@ -18,57 +20,102 @@ type signer interface {
 
 // inliner reads the bytes history shows inline (old ImageURLConverter
 // with canSign false): nil bytes when the deployment's signed URLs are
-// public, and history then shows URLs only. Files implements it when it
-// can; without it history shows URLs only.
+// public or maxBytes is exceeded, and history then shows URLs only. Files
+// implements it when it can; without it history shows URLs only.
 type inliner interface {
-	HistoryBytes(ctx context.Context, owner kernel.OwnerID, key string) ([]byte, error)
+	HistoryBytesBounded(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64) ([]byte, error)
 }
 
-// extraS3Key is the old image Extra key naming the stored object.
-const extraS3Key = "s3_key"
+// Image Extra keys naming the stored object, its logical ref, and an
+// inspection copy's origin ref.
+const (
+	extraS3Key     = "s3_key"
+	extraRef       = "ref"
+	extraSourceRef = "source_ref"
+)
 
 // signImages shows each stored image of m as the old history did, and a
 // user message's text parts also as its content, as the old one kept both:
-// {type: image_url, image: {url: a signed GET, extra: {s3_key}}} (fe
-// sessionInbox.test.ts:186, old ImageURLConverter.SignForDisplay), with
-// base64data too when the deployment inlines (s15 golden). An image that
-// cannot be signed or read keeps its s3_key without that field.
-func (c *converter) signImages(ctx context.Context, m *msg.Message) {
+// {type: image_url, image: {url: a signed GET, extra: {s3_key, ref, ...}}},
+// with base64data too when the deployment inlines. An image that cannot be
+// signed or read keeps its metadata without a URL. node is the stored node m
+// was restored from: m's k-th image is its k-th Image part, which alone
+// carries its place among the node's attachments and a scaled copy's source.
+func (c *converter) signImages(ctx context.Context, node wire.Node, m *msg.Message) {
 	if m.Role == "user" && m.Content == "" {
 		m.Content = joinedText(m)
 	}
+	images := storedImages(node)
+	imgIdx := 0
 	for i := range m.UserInputMultiContent {
 		p := &m.UserInputMultiContent[i]
-		key, ok := msg.InputBlobKey(*p)
-		if !ok {
-			continue
-		}
+		key, stored := msg.InputBlobKey(*p)
 		msg.ClearInputBlobKey(p)
 		if p.Image != nil {
-			//lint:ignore SA1019 the old wire shape carries s3_key in image.extra
-			c.sign(ctx, key, &p.Image.URL, &p.Image.Extra, &p.Image.Base64Data)
+			//lint:ignore SA1019 the old wire shape carries image metadata in image.extra
+			c.sign(ctx, node.ID, images, imgIdx, key, stored, &p.Image.URL, &p.Image.Extra, &p.Image.Base64Data)
+			imgIdx++
 		}
 	}
 	for i := range m.AssistantGenMultiContent {
 		p := &m.AssistantGenMultiContent[i]
-		key, ok := msg.OutputBlobKey(*p)
-		if !ok {
-			continue
-		}
+		key, stored := msg.OutputBlobKey(*p)
 		msg.ClearOutputBlobKey(p)
 		if p.Image != nil {
-			//lint:ignore SA1019 the old wire shape carries s3_key in image.extra
-			c.sign(ctx, key, &p.Image.URL, &p.Image.Extra, &p.Image.Base64Data)
+			//lint:ignore SA1019 the old wire shape carries image metadata in image.extra
+			c.sign(ctx, node.ID, images, imgIdx, key, stored, &p.Image.URL, &p.Image.Extra, &p.Image.Base64Data)
+			imgIdx++
 		}
 	}
 }
 
-// sign records a blob image's key in Extra and shows it by its bytes when
-// the deployment inlines (old downloadSingle sets no URL), else by its
-// signed GET; an image that cannot be read falls back to the GET.
-func (c *converter) sign(ctx context.Context, key string, url **string, extra *map[string]any, b64 **string) {
+// nodeImage is an Image part of a node with its place among the node's
+// attachments.
+type nodeImage struct {
+	attach int
+	img    wire.Image
+}
+
+// storedImages are n's Image parts in order.
+func storedImages(n wire.Node) []nodeImage {
+	var out []nodeImage
+	attach := wire.AttachmentIndices(n.Parts)
+	for i, p := range n.Parts {
+		if img, ok := p.(wire.Image); ok {
+			out = append(out, nodeImage{attach[i], img})
+		}
+	}
+	return out
+}
+
+// sign merges s3_key, ref, and source_ref into Extra (preserving any existing
+// keys) and shows a stored image (key, when stored) by its bytes when the
+// deployment inlines, else by its signed GET; an image that cannot be read
+// falls back to the GET. images[imgIdx] is the image's stored part; one kept
+// only inline has no ref.
+func (c *converter) sign(ctx context.Context, node kernel.NodeID, images []nodeImage, imgIdx int, key string, stored bool, url **string, extra *map[string]any, b64 **string) {
+	var ref, source string
+	if imgIdx < len(images) && images[imgIdx].img.Key != "" {
+		ref = resourceuri.FormatAttachment(node, images[imgIdx].attach)
+		source = images[imgIdx].img.SourceRef.Format()
+	}
+	if ref != "" {
+		if *extra == nil {
+			*extra = map[string]any{}
+		}
+		(*extra)[extraRef] = ref
+		if source != "" {
+			(*extra)[extraSourceRef] = source
+		}
+	}
+	if !stored {
+		return
+	}
 	*url = nil
-	*extra = map[string]any{extraS3Key: key}
+	if *extra == nil {
+		*extra = map[string]any{}
+	}
+	(*extra)[extraS3Key] = key
 	if data := c.inlined(ctx, key); data != nil {
 		enc := base64.StdEncoding.EncodeToString(data)
 		*b64 = &enc
@@ -81,15 +128,19 @@ func (c *converter) sign(ctx context.Context, key string, url **string, extra *m
 	}
 }
 
-// inlined is the image's bytes when the deployment inlines, else nil.
+// inlined is the image's bytes when the deployment inlines within the
+// per-response byte budget, else nil.
 func (c *converter) inlined(ctx context.Context, key string) []byte {
-	if c.d.inline == nil {
+	if c.d.inline == nil || c.inlineRemaining <= 0 {
 		return nil
 	}
-	data, err := c.d.inline.HistoryBytes(ctx, c.p.Owner, key)
+	data, err := c.d.inline.HistoryBytesBounded(ctx, c.p.Owner, key, c.inlineRemaining)
 	if err != nil {
 		c.d.log.WarnContext(ctx, "compat/sessions: inline image", "key", key, "err", err)
 		return nil
+	}
+	if data != nil {
+		c.inlineRemaining -= int64(len(data))
 	}
 	return data
 }

@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -16,36 +18,49 @@ import (
 // stored, and history never holds bytes.
 var errNoImageStore = errors.New("images cannot be read here: the cloud space is not available")
 
-// readWorldImage fits an image to the limits and stores it through files
-// before it is returned, so the model, the display and the store hold the
-// same compressed copy (memory-1#82). The result is the summary text and
-// the image as a blob reference; the file state lets a later Write
-// overwrite it.
+// readWorldImage is Read of an environment image; the file state lets a
+// later Write overwrite it.
 func readWorldImage(ctx context.Context, images ImageStore, sc toolrt.Scope, f worldFile, b []byte, v execenv.Version) (
 	fileOutput, *tool.FileState, error) {
-	return readImageBytes(ctx, images, sc, f.t.DisplayPath, f.state(v), b)
+	out, err := fitAndStoreImage(ctx, images, sc.Owner, f.t.DisplayPath, b)
+	if err != nil {
+		return fileOutput{}, nil, err
+	}
+	return out, f.state(v), nil
 }
 
-func readImageBytes(ctx context.Context, images ImageStore, sc toolrt.Scope, display string, state *tool.FileState, b []byte) (
-	fileOutput, *tool.FileState, error) {
-	if err := checkImage(display, b); err != nil {
-		return fileOutput{}, nil, err
+// fitAndStoreImage fits raw to the limits and stores it through files
+// before it is returned, so the model, the display and the store hold the
+// same compressed copy (memory-1#82). The result is the summary text and
+// the image as a blob reference.
+func fitAndStoreImage(ctx context.Context, images ImageStore, owner kernel.OwnerID, display string, raw []byte) (fileOutput, error) {
+	if err := checkImage(display, raw); err != nil {
+		return fileOutput{}, err
 	}
-	img, orig, err := fitImage(b)
+	img, orig, err := fitImage(raw)
 	if err != nil {
-		return fileOutput{}, nil, err
+		return fileOutput{}, err
 	}
 	if images == nil {
-		return fileOutput{}, nil, errNoImageStore
+		return fileOutput{}, errNoImageStore
 	}
-	key, err := images.PutImage(ctx, sc.Owner, img.mime, bytes.NewReader(img.data))
+	key, err := images.PutImage(ctx, owner, img.mime, bytes.NewReader(img.data))
 	if err != nil {
-		return fileOutput{}, nil, fmt.Errorf("store image: %w", err)
+		return fileOutput{}, fmt.Errorf("store image: %w", err)
 	}
 	part := msg.ToolImagePart(key, img.mime)
-	out := fileOutput{
-		text:  imageSummary(display, img, orig, int64(len(b))),
-		image: &part,
+	return fileOutput{text: imageSummary(display, img, orig, int64(len(raw))), image: &part}, nil
+}
+
+// readBounded reads r whole, failing with tooLarge past limit bytes rather
+// than holding more of it.
+func readBounded(r io.Reader, limit int64, tooLarge error) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
 	}
-	return out, state, nil
+	if int64(len(b)) > limit {
+		return nil, tooLarge
+	}
+	return b, nil
 }

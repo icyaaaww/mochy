@@ -41,6 +41,7 @@ type call struct {
 	r     *Router
 	spec  CallSpec
 	model domain.ModelID
+	caps  domain.Capabilities
 	skip  *skip
 
 	mu sync.Mutex
@@ -94,7 +95,14 @@ func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
 	if spec.Run != "" && in.Route != nil && in.Route.Run == spec.Run && in.Route.Stopped != nil {
 		return Bound{}, routeStopToCallError(in.Route.Stopped)
 	}
-	c := &call{r: r, spec: spec, model: model, skip: newSkip(), fresh: true, higherHopSkipped: higherHopSkipped(route.Hops),
+	var effCaps domain.Capabilities
+	if in.Model != nil {
+		effCaps = in.Model.EffectiveCapabilities()
+		if verr := domain.ValidateImageParams(spec.ImageParams, effCaps.Image); verr != nil {
+			return Bound{}, verr
+		}
+	}
+	c := &call{r: r, spec: spec, model: model, caps: effCaps, skip: newSkip(), fresh: true, higherHopSkipped: higherHopSkipped(route.Hops),
 		RouteCursor: domain.RouteCursor{Candidates: route.Candidates, Manual: in.Manual, Failures: in.Failures, Policy: r.opts.policy}}
 	st, serr := c.place(in.Route)
 	var goneErr *domain.ChannelGoneError
@@ -138,6 +146,7 @@ func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
 	}
 	return Bound{Model: &candidateModel{c: c}, Release: r.live.add(spec, c),
 		TakeSalvage: c.takeSalvage, TakeRouteClear: c.takeRouteClear,
+		LinksImages: !slices.ContainsFunc(c.Candidates, func(cand domain.Candidate) bool { return !r.linksImages(cand) }),
 		Failover: &adk.ModelFailoverConfig[*schema.Message]{MaxRetries: failoverAttempts,
 			ShouldFailover: c.shouldFailover, GetFailoverModel: c.failoverModel}}, nil
 }
@@ -221,6 +230,9 @@ func (c *call) reload(ctx context.Context) error {
 		return err
 	}
 	c.mu.Lock()
+	if in.Model != nil {
+		c.caps = in.Model.EffectiveCapabilities()
+	}
 	prev := c.Candidates[c.At]
 	st := c.routeState()
 	c.Candidates, c.Manual, c.Failures = route.Candidates, in.Manual, in.Failures
@@ -409,7 +421,10 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 			}
 			failedSource, failedUpstream = src, cand.Upstream
 			if !f.Infra && !f.Local && f.Class != domain.FailContextOverflow {
-				f = domain.Failure{Class: domain.FailUnavailable}
+				// Inner judgeSource only reaches Stop when every tried source
+				// failed without risking double billing (End already returned
+				// above). Clear Sent so the outer channel chain can fail over.
+				f = domain.Failure{Class: domain.FailUnavailable, NonIdempotent: f.NonIdempotent}
 			}
 		case f.Skipped:
 			if cand.Channel != "" && cand.Channel != public.Channel {

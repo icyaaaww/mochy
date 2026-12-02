@@ -31,16 +31,18 @@ import (
 )
 
 // richConfig encodes a real agentdomain.RunConfig snapshot so switch-channel
-// and GET /runs/{id} decode model, agent_id, agent_name and mode cleanly.
+// and GET /runs/{id} decode model, agent_id, agent_name and mode cleanly. Like
+// resolution, it freezes the model's facts as the server's catalog has them.
 type richConfig struct {
 	model     string
 	agentID   agentdomain.PresetID
 	agentName string
 	mode      agentdomain.Mode
 	lastSel   *app.AgentSelection
+	models    imgModels
 }
 
-func (c *richConfig) Resolve(_ context.Context, _ kernel.OwnerID, _ kernel.BranchID, sel *app.AgentSelection) (domain.ConfigSnapshot, error) {
+func (c *richConfig) Resolve(ctx context.Context, o kernel.OwnerID, _ kernel.BranchID, sel *app.AgentSelection) (domain.ConfigSnapshot, error) {
 	c.lastSel = sel
 	mode := c.mode
 	if mode == "" {
@@ -50,11 +52,16 @@ func (c *richConfig) Resolve(_ context.Context, _ kernel.OwnerID, _ kernel.Branc
 	if sel != nil && sel.Model != "" {
 		modelID = sel.Model
 	}
+	caps, err := c.models.Capabilities(ctx, o, modeldomain.ModelID(modelID))
+	if err != nil {
+		return domain.ConfigSnapshot{}, err
+	}
 	rc := agentdomain.RunConfig{
-		Source: agentdomain.PresetRef{ID: c.agentID},
-		Name:   c.agentName,
-		Mode:   mode,
-		Model:  agentdomain.CatalogModelID(modelID),
+		Source:     agentdomain.PresetRef{ID: c.agentID},
+		Name:       c.agentName,
+		Mode:       mode,
+		Model:      agentdomain.CatalogModelID(modelID),
+		ModelFacts: agentapp.FactsOf(caps),
 	}
 	body, err := agentapp.EncodeRunConfig(rc, nil)
 	if err != nil {
@@ -123,8 +130,8 @@ func newRichServer(t *testing.T, db store.DB, acceptImages bool) *richServer {
 		t.Fatal(err)
 	}
 
-	rcfg := &richConfig{model: string(mv.ID), agentID: "agent_custom", agentName: "Coder", mode: agentdomain.ModeAgent}
 	imgModel := imgModels{accept: acceptImages}
+	rcfg := &richConfig{model: string(mv.ID), agentID: "agent_custom", agentName: "Coder", mode: agentdomain.ModeAgent, models: imgModel}
 	admission := app.NewAdmission(w.runs, w.Stores.Conversation, rcfg, w.Stores, fkeys, imgModel, app.WithRouter(router))
 	sendNow := app.NewSendNow(admission)
 	queries := app.NewQueries(w.runs)
@@ -167,8 +174,22 @@ func newRichServer(t *testing.T, db store.DB, acceptImages bool) *richServer {
 
 type imgModels struct{ accept bool }
 
-func (m imgModels) AcceptsImages(_ context.Context, _ kernel.OwnerID, id modeldomain.ModelID) (string, bool, error) {
-	return string(id), m.accept, nil
+// pureImageModel only outputs images, so the turns it answers run isolated.
+const pureImageModel = "img-only"
+
+func (m imgModels) Capabilities(_ context.Context, _ kernel.OwnerID, id modeldomain.ModelID) (modelapp.Capabilities, error) {
+	if id == pureImageModel {
+		return modelapp.Capabilities{In: []modeldomain.Modality{modeldomain.ModalityText}, Out: []modeldomain.Modality{modeldomain.ModalityImage}}, nil
+	}
+	c := modelapp.Capabilities{Out: []modeldomain.Modality{modeldomain.ModalityText}, SupportsTools: true}
+	if !m.accept {
+		c.In = []modeldomain.Modality{modeldomain.ModalityText}
+	}
+	return c, nil
+}
+
+func (m imgModels) List(_ context.Context, _ kernel.OwnerID) ([]modelapp.ModelEntry, error) {
+	return nil, nil
 }
 
 type stubSender struct{}
@@ -250,6 +271,39 @@ func TestRejectBusyAndQueueDelivery(t *testing.T) {
 		}
 		if foreign := s.do(t, "PATCH", "/inbox/"+itemID+"/delivery", "o2", `{"deliver":"run_end"}`); foreign.Code != http.StatusNotFound {
 			t.Fatalf("foreign patch delivery = %d %v, want 404", foreign.Code, foreign.Body)
+		}
+	})
+}
+
+func TestQueuedTurnViewCarriesIsolation(t *testing.T) {
+	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
+		s := newRichServer(t, db, true)
+		s.cfg.mode = agentdomain.ModeChat
+		pure := s.do(t, "POST", "/branches/b2/messages", "o1",
+			`{"key":"q-pure","queue":true,"message":{"content":"draw a cat"},"agent":{"model":"`+pureImageModel+`"}}`)
+		if pure.Code != http.StatusAccepted || pure.Body["queued"] != true ||
+			pure.Body["isolated"] != true || pure.Body["deliver"] != "run_end" {
+			t.Fatalf("queued pure-image turn = %d %v, want isolated run_end", pure.Code, pure.Body)
+		}
+		itemID := pure.Body["item"].(string)
+		kept := s.do(t, "PATCH", "/inbox/"+itemID+"/delivery", "o1", `{"deliver":"run_end"}`)
+		if kept.Code != http.StatusOK || kept.Body["isolated"] != true {
+			t.Fatalf("delivery view of isolated turn = %d %v, want isolated", kept.Code, kept.Body)
+		}
+		for _, deliver := range []string{"next_call", "now"} {
+			moved := s.do(t, "PATCH", "/inbox/"+itemID+"/delivery", "o1", `{"deliver":"`+deliver+`"}`)
+			if moved.Code != http.StatusBadRequest || moved.Body["code"] != "invalid_inbox_item" {
+				t.Fatalf("isolated turn to %s = %d %v, want 400 invalid_inbox_item", deliver, moved.Code, moved.Body)
+			}
+		}
+
+		text := s.do(t, "POST", "/branches/b2/messages", "o1",
+			`{"key":"q-text","queue":true,"message":{"content":"and a summary"}}`)
+		if text.Code != http.StatusAccepted || text.Body["queued"] != true {
+			t.Fatalf("queued text turn = %d %v", text.Code, text.Body)
+		}
+		if _, ok := text.Body["isolated"]; ok {
+			t.Fatalf("queued text turn = %v, want no isolated field", text.Body)
 		}
 	})
 }
@@ -428,6 +482,13 @@ func TestCancelSwitchChannelLeafContinueAndRunView(t *testing.T) {
 		b, _ := json.Marshal(map[string]string{"key": "admit-k1"})
 		if r := s.do(t, "POST", "/runs/stop", "o1", string(b)); r.Code != http.StatusNoContent {
 			t.Fatalf("stop existing key = %d %v", r.Code, r.Body)
+		}
+
+		// Invalid JSON type inside agent.image_params maps to 400 invalid_image_params (compat parity).
+		badImgParams := s.do(t, "POST", "/trees", "o1",
+			`{"key":"bad-ip","message":{"content":"draw"},"agent":{"model":"gpt-test","image_params":{"n":"two"}}}`)
+		if badImgParams.Code != http.StatusBadRequest || badImgParams.Body["code"] != "invalid_image_params" {
+			t.Fatalf("bad image_params type = %d %v, want 400 invalid_image_params", badImgParams.Code, badImgParams.Body)
 		}
 	})
 }

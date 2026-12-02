@@ -282,3 +282,45 @@ it('past the entrance window, content still growing joins the row at once and th
     vi.unstubAllGlobals()
   }
 })
+
+it('clips a picture below while its row opens, leaving its sides, and marks the row as opening', () => {
+  vi.spyOn(window, 'matchMedia').mockReturnValue({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  } as unknown as MediaQueryList)
+  let motion: ReturnType<typeof useFlowEnterMotion> | undefined
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        motion = useFlowEnterMotion()
+        return () => null
+      },
+    })
+  )
+  const shell = document.createElement('div')
+  const card = document.createElement('div')
+  const pictures = document.createElement('div')
+  pictures.dataset.flowClip = 'y'
+  card.append(pictures)
+  shell.append(card)
+  shell.animate = vi.fn(
+    () => ({ finished: new Promise(() => {}), cancel: vi.fn() }) as unknown as Animation
+  )
+  try {
+    motion?.beforeEnter(shell)
+    expect(shell.style.overflow).not.toBe('clip')
+    expect(shell.style.overflowX).not.toBe('clip')
+    expect(shell.style.overflowY).toBe('clip')
+    expect(shell.dataset.flowEntering).toBe('true')
+    motion?.enter(shell, vi.fn())
+    expect(shell.style.overflowY).toBe('clip')
+    expect(shell.dataset.flowEntering).toBe('true')
+    motion?.cancel(shell)
+    expect(shell.style.overflowY).toBe('')
+    expect(shell.dataset.flowEntering).toBeUndefined()
+  } finally {
+    wrapper.unmount()
+    vi.restoreAllMocks()
+  }
+})

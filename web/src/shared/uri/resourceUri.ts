@@ -15,6 +15,7 @@ export type ParsedResourceUri =
 
 const SPACE = 'space'
 const ATTACHMENT = 'attachment'
+export const SCHEME_ATTACHMENT = ATTACHMENT
 // Schemes an earlier release wrote, and the scheme that replaced each.
 const RETIRED = new Map([
   ['files', SPACE],
@@ -111,3 +112,30 @@ function parseAttachment(rest: string): ParsedResourceUri {
   }
   return { kind: 'attachment', node, idx: Number(n) }
 }
+
+/** A conversation attachment: the idx-th binary part (0-based) of message node `node`. */
+export interface AttachmentRef {
+  node: string
+  idx: number
+}
+
+/** The attachment a reference names, or undefined when it is not a valid attachment:/ reference. */
+export function parseAttachmentUri(raw: string | undefined): AttachmentRef | undefined {
+  if (!raw) return undefined
+  const parsed = parseResourceUri(raw)
+  return parsed.kind === 'attachment' ? { node: parsed.node, idx: parsed.idx } : undefined
+}
+
+export const isAttachmentUri = (raw: string | undefined): boolean => !!parseAttachmentUri(raw)
+
+const ATTACHMENT_SCHEME = new RegExp(`${ATTACHMENT}:`, 'i')
+
+/**
+ * Whether text may hold an attachment reference somewhere: a quick test ahead of parsing
+ * it, which reads the scheme in any case as parsing does.
+ */
+export const mayHoldAttachmentUri = (text: string): boolean => ATTACHMENT_SCHEME.test(text)
+
+/** The canonical reference of an attachment, as the server writes it. */
+export const formatAttachmentUri = (ref: AttachmentRef): string =>
+  `${SCHEME_ATTACHMENT}:/${ref.node}/${ref.idx}`

@@ -90,7 +90,7 @@ describe('useChat machine mount', () => {
   it('omits machineId for a new conversation while the owner has no default machine', async () => {
     const { sendMessage } = useChat()
     openNewDraft()
-    await sendMessage('hi')
+    await sendMessage({ text: 'hi' })
     expect(hasMachineId(runs[0])).toBe(false)
   })
 
@@ -100,13 +100,13 @@ describe('useChat machine mount', () => {
     openNewDraft()
     await machines.chooseDefault('m-1')
 
-    await sendMessage('first')
+    await sendMessage({ text: 'first' })
     expect(runs[0]?.machineId).toBe('m-1')
     // The draft became session_1 at the 202, which took the mount.
     expect(activeConversationId.value).toBe('session_1')
     expect(machines.mountOf('session_1')).toBe('m-1')
 
-    await sendMessage('second')
+    await sendMessage({ text: 'second' })
     expect(hasMachineId(runs[1])).toBe(false)
   })
 
@@ -116,7 +116,7 @@ describe('useChat machine mount', () => {
     await machines.chooseDefault('m-1')
     await machines.chooseDefault('')
     openNewDraft()
-    await sendMessage('no machine')
+    await sendMessage({ text: 'no machine' })
     expect(hasMachineId(runs[0])).toBe(false)
   })
 
@@ -133,7 +133,7 @@ describe('useChat machine mount', () => {
     openNewDraft()
     void machines.loadDefault()
 
-    const sending = sendMessage('hi fast')
+    const sending = sendMessage({ text: 'hi fast' })
     expect(runs).toHaveLength(0)
     resolveDefault({ machineId: 'm-default', hostId: '', sandbox: true })
     await sending
@@ -160,7 +160,7 @@ describe('useChat machine mount', () => {
     const release = holdDefaultRead()
     const image = { mimeType: 'image/png', data: 'AA==' }
 
-    const sending = chat.sendMessage('hi', undefined, undefined, [image])
+    const sending = chat.sendMessage({ text: 'hi', attachments: [image] })
     expect(drafts.get(key)?.pending).toBeDefined()
     chat.stopStreaming()
     await sending
@@ -179,7 +179,7 @@ describe('useChat machine mount', () => {
     await chat.selectConversation(DEMO_CONVERSATION_ID)
     const release = holdDefaultRead()
 
-    const sending = chat.sendMessage('hi')
+    const sending = chat.sendMessage({ text: 'hi' })
     expect(store.viewOf(DEMO_CONVERSATION_ID)?.pending).toBeDefined()
     chat.stopStreaming()
     await sending
@@ -205,7 +205,7 @@ describe('useChat machine mount', () => {
     openNewDraft()
     const release = holdDefaultRead()
 
-    const sending = chat.sendMessage('hi')
+    const sending = chat.sendMessage({ text: 'hi' })
     await release()
     await vi.waitFor(() => expect(runs).toHaveLength(1))
     expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function))
@@ -220,8 +220,8 @@ describe('useChat machine mount', () => {
     const key = openNewDraft()
     const release = holdDefaultRead()
 
-    const first = chat.sendMessage('first')
-    await chat.sendMessage('second')
+    const first = chat.sendMessage({ text: 'first' })
+    await chat.sendMessage({ text: 'second' })
     expect(store.composerRestores[key]?.map((r) => r.text)).toEqual(['second'])
 
     await release()
@@ -239,18 +239,18 @@ describe('useChat machine mount', () => {
     activeConversationId.value = 'session_1'
     await machines.loadMount('session_1')
 
-    await sendMessage('keep')
+    await sendMessage({ text: 'keep' })
     expect(hasMachineId(runs[0])).toBe(false)
 
     chooseWhilePut('session_1', '')
-    await sendMessage('unmount')
+    await sendMessage({ text: 'unmount' })
     expect(runs[1]?.machineId).toBe('')
 
-    await sendMessage('still unmounted')
+    await sendMessage({ text: 'still unmounted' })
     expect(hasMachineId(runs[2])).toBe(false)
 
     chooseWhilePut('session_1', 'm-2')
-    await sendMessage('switch')
+    await sendMessage({ text: 'switch' })
     expect(runs[3]?.machineId).toBe('m-2')
   })
 
@@ -273,9 +273,9 @@ describe('useChat machine mount', () => {
     conversations.value.push({ id: 'session_1', title: 't', updatedAt: 0, unreadCount: 0 })
     activeConversationId.value = 'session_1'
 
-    await sendMessage('use my mac')
+    await sendMessage({ text: 'use my mac' })
     expect(machines.mountOf('session_1')).toBe('m-1')
-    await sendMessage('next')
+    await sendMessage({ text: 'next' })
     expect(hasMachineId(runs[1])).toBe(false)
   })
 
@@ -287,7 +287,7 @@ describe('useChat machine mount', () => {
     activeConversationId.value = 'session_1'
     chooseWhilePut('session_1', 'm-1')
 
-    await sendMessage('fails').catch(() => {})
+    await sendMessage({ text: 'fails' }).catch(() => {})
     expect(runs[0]?.machineId).toBe('m-1')
     expect(machines.pendingMount('session_1')).toBe('m-1')
   })
@@ -327,7 +327,7 @@ describe('useChat machine mount', () => {
 
     chooseWhilePut('c1', 'm-2')
     expect(machines.mountOf('c1')).toBe('m-2')
-    await chat.sendMessage('asked again')
+    await chat.sendMessage({ text: 'asked again' })
     expect(runs[1]).toMatchObject({ sessionId: 'c1', machineId: 'm-2' })
     expect(machines.defaultMachineId).toBe('m-default')
   })

@@ -662,9 +662,9 @@ describe('停顿提示：最短显示 600ms，积压等它离场', () => {
     await untilDots(wrapper)
     reply.images!.push('data:image/png;base64,AAAA')
     await advance(STALL_MIN_SHOW_MS / 2)
-    expect(wrapper.find('.generated-image').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-image-list"] img').exists()).toBe(false)
     await advance(STALL_MIN_SHOW_MS)
-    expect(wrapper.find('.generated-image').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-image-list"] img').exists()).toBe(true)
     expect(pills(wrapper)).toHaveLength(0)
   })
 

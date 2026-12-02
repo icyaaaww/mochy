@@ -102,9 +102,15 @@ describe('ComposerResponder label', () => {
     const w = mountResponder()
     const size = pill(w).getComponent(AgentIcon).props('size')
     await pill(w).trigger('click')
-    const rows = w.findAll('[data-instance], [data-model]')
-    expect(rows.length).toBe(4)
-    rows.forEach((row) => expect(row.getComponent(AgentIcon).props('size')).toBe(size))
+    const instanceRows = w.findAll('[data-instance]')
+    expect(instanceRows.length).toBe(2)
+    instanceRows.forEach((row) => expect(row.getComponent(AgentIcon).props('size')).toBe(size))
+    const entry = w.get('[data-testid="agent-model-entry"]')
+    expect(entry.getComponent(AgentIcon).props('size')).toBe(size)
+    await entry.trigger('click')
+    const modelRows = w.findAll('[data-model]')
+    expect(modelRows.length).toBe(2)
+    modelRows.forEach((row) => expect(row.getComponent(AgentIcon).props('size')).toBe(size))
   })
 
   // No sender yet: a gray slot with the mode's own icon, never the colored sender avatar.
@@ -305,8 +311,8 @@ describe('ComposerResponder mode switching', () => {
 })
 
 describe('ComposerResponder menu', () => {
-  it('Agent mode lists presets, then the models the current preset uses', async () => {
-    const w = mountResponder({ activeId: 'reviewer', currentName: 'Reviewer' })
+  it('Agent mode with saved presets shows presets on page 0 and drills into models via bottom entry', async () => {
+    const w = mountResponder({ activeId: 'reviewer', currentName: 'Reviewer', modified: true })
     await pill(w).trigger('click')
     expect(w.findAll('[data-instance]').map((e) => e.attributes('data-instance'))).toEqual([
       TEMPORARY_ID,
@@ -314,15 +320,80 @@ describe('ComposerResponder menu', () => {
     ])
     expect(w.get('[data-instance="reviewer"]').attributes('aria-selected')).toBe('true')
     expect(w.get(`[data-instance="${TEMPORARY_ID}"]`).text()).toContain('默认配置')
-    expect(w.get('.menu-section-divided').text()).toContain('Reviewer 使用')
-    expect(w.findAll('[data-model]')).toHaveLength(2)
-    expect(w.find('.menu-hint').exists()).toBe(false)
+    expect(w.findAll('[data-model]')).toHaveLength(0)
+    expect(w.find('[data-testid="agent-empty-hint"]').exists()).toBe(false)
+
+    // Pinned bottom drill-in row shows 使用模型 + chosen model name, never a modified dot.
+    const entry = w.get('[data-testid="agent-model-entry"]')
+    expect(entry.text()).toContain('使用模型')
+    expect(entry.text()).toContain('Claude 3.5')
+    expect(entry.find('[aria-label="有未保存修改"]').exists()).toBe(false)
+
+    // Drilling in unmounts page 0 and mounts only page 1 with settings-only footer.
+    await entry.trigger('click')
+    await w.vm.$nextTick()
+    expect(menuOpen(w)).toBe(true)
+    expect(w.findAll('[data-instance]')).toHaveLength(0)
+    expect(w.find('[data-testid="agent-model-entry"]').exists()).toBe(false)
+    expect(w.find('[data-testid="save-agent-menu"]').exists()).toBe(false)
+    expect(w.find('[data-testid="reset-agent-menu"]').exists()).toBe(false)
+    expect(w.find('[data-testid="settings-entry"]').exists()).toBe(true)
+
+    const backBtn = w.get('[data-testid="agent-model-back"]')
+    expect(backBtn.text()).toContain('Reviewer')
+    expect(document.activeElement).toBe(backBtn.element)
+    expect(w.findAll('[data-model]').map((e) => e.attributes('data-model'))).toEqual([
+      'claude-3-5-sonnet',
+      'gpt-4o',
+    ])
+
+    // Clicking back returns to page 0 and focuses the model entry row.
+    await backBtn.trigger('click')
+    await w.vm.$nextTick()
+    expect(w.findAll('[data-instance]')).toHaveLength(2)
+    expect(document.activeElement).toBe(w.get('[data-testid="agent-model-entry"]').element)
+
+    // Picking a model from page 1 updates model and closes; reopening starts on page 0.
+    await w.get('[data-testid="agent-model-entry"]').trigger('click')
+    await w.get('[data-model="gpt-4o"]').trigger('click')
+    expect(w.emitted('update:model')).toEqual([['gpt-4o']])
+    expect(menuOpen(w)).toBe(false)
+
+    await pill(w).trigger('click')
+    expect(w.findAll('[data-instance]')).toHaveLength(2)
+    expect(w.get('[data-testid="agent-model-entry"]').text()).toContain('GPT-4o')
   })
 
-  it('hints at saving when there is no saved preset yet', async () => {
+  it('shows emptyLabel without an avatar on the Agent model entry when no valid model is chosen', async () => {
+    const emptyW = mountResponder({ model: '' })
+    await pill(emptyW).trigger('click')
+    const emptyEntry = emptyW.get('[data-testid="agent-model-entry"]')
+    expect(emptyEntry.text()).toContain('选择模型')
+    expect(emptyEntry.findComponent(AgentIcon).exists()).toBe(false)
+    emptyW.unmount()
+
+    const goneW = mountResponder({ model: 'removed-model' })
+    await pill(goneW).trigger('click')
+    const goneEntry = goneW.get('[data-testid="agent-model-entry"]')
+    expect(goneEntry.text()).toContain('--')
+    expect(goneEntry.findComponent(AgentIcon).exists()).toBe(false)
+  })
+
+  it('skips the Agent list and shows hint + models directly when only the temporary Agent exists', async () => {
     const w = mountResponder({ instances: [temporary] })
     await pill(w).trigger('click')
-    expect(w.get('.menu-hint').text()).toContain('还没有保存的 Agent')
+    expect(w.findAll('[data-instance]')).toHaveLength(0)
+    expect(w.find('[data-testid="agent-model-entry"]').exists()).toBe(false)
+    expect(w.find('[data-testid="agent-model-back"]').exists()).toBe(false)
+    expect(w.get('[data-testid="agent-empty-hint"]').text()).toContain('还没有保存的 Agent')
+    expect(w.text()).toContain('临时 Agent 使用')
+    expect(w.findAll('[data-model]').map((e) => e.attributes('data-model'))).toEqual([
+      'claude-3-5-sonnet',
+      'gpt-4o',
+    ])
+    expect(w.find('[data-testid="save-agent-menu"]').exists()).toBe(true)
+    expect(w.find('[data-testid="reset-agent-menu"]').exists()).toBe(true)
+    expect(w.find('[data-testid="settings-entry"]').exists()).toBe(true)
   })
 
   it('Chat mode lists models only, with no preset actions', async () => {
@@ -378,22 +449,78 @@ describe('ComposerResponder menu', () => {
     expect(menuOpen(w)).toBe(false)
   })
 
-  it('Escape and an outside click close the menu; a click inside does not', async () => {
+  it('Escape steps back from Agent drill-in first, then closes and returns focus only when focus was inside', async () => {
     const w = mountResponder()
     await pill(w).trigger('click')
-    await w.get('.menu-section').trigger('click')
+    await w.get('[data-testid="agent-model-entry"]').trigger('click')
+    await w.vm.$nextTick()
+    expect(document.activeElement).toBe(w.get('[data-testid="agent-model-back"]').element)
+
+    // First Escape exits drill-in back to page 0 and restores focus to agent-model-entry.
+    const backEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    document.dispatchEvent(backEsc)
+    expect(backEsc.defaultPrevented).toBe(true)
+    await w.vm.$nextTick()
+    await w.vm.$nextTick()
     expect(menuOpen(w)).toBe(true)
-    // Closing consumes the press (it does not count toward the double-Esc stop);
-    // with nothing open, Escape is left alone.
+    expect(document.activeElement).toBe(w.get('[data-testid="agent-model-entry"]').element)
+
+    // Second Escape closes the popover and returns focus to the trigger pill.
     const closing = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
     document.dispatchEvent(closing)
     expect(closing.defaultPrevented).toBe(true)
     await w.vm.$nextTick()
     expect(menuOpen(w)).toBe(false)
+    expect(document.activeElement).toBe(pill(w).element)
+
+    // With nothing open, Escape is left alone.
     const idle = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
     document.dispatchEvent(idle)
     expect(idle.defaultPrevented).toBe(false)
+
+    // When focus lives outside the popover, Escape closes without stealing focus.
+    const external = document.createElement('input')
+    document.body.appendChild(external)
+    try {
+      await pill(w).trigger('click')
+      external.focus()
+      expect(document.activeElement).toBe(external)
+      const outsideFocusEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+      document.dispatchEvent(outsideFocusEsc)
+      await w.vm.$nextTick()
+      expect(menuOpen(w)).toBe(false)
+      expect(document.activeElement).toBe(external)
+    } finally {
+      external.remove()
+    }
+  })
+
+  it('keeps the menu open on inside click or drag-out release, and closes on the next outside click', async () => {
+    const w = mountResponder()
     await pill(w).trigger('click')
+    await w.get('[role="listbox"]').trigger('click')
+    expect(menuOpen(w)).toBe(true)
+
+    // Drag-out: pointerdown starts inside, click lands outside on document.body -> stays open.
+    w.get('[data-testid="agent-model-entry"]').element.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, composed: true })
+    )
+    document.body.click()
+    await w.vm.$nextTick()
+    expect(menuOpen(w)).toBe(true)
+
+    // Next outside click closes immediately.
+    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true }))
+    document.body.click()
+    await w.vm.$nextTick()
+    expect(menuOpen(w)).toBe(false)
+
+    // A stale pressInside with no click is refreshed by the next outside pointerdown.
+    await pill(w).trigger('click')
+    w.get('[data-testid="agent-model-entry"]').element.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, composed: true })
+    )
+    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true }))
     document.body.click()
     await w.vm.$nextTick()
     expect(menuOpen(w)).toBe(false)

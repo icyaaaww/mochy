@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -36,11 +37,15 @@ func webMessages(t *testing.T) []webMessage {
 
 // Every message the web client posts is admitted, and history keeps it as
 // sent, each image by a stored key: an uploaded image by its own, an inline
-// one by the key it was stored under.
+// one by the key it was stored under, a quoted one by the key of the image
+// it quotes. A message that quotes is sent where there is history to quote
+// from: a fork of seedQuotes' tree after its last node, whose ids the
+// samples name.
 func TestWebMessagesAreAdmitted(t *testing.T) {
 	cases := webMessages(t)
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
+		seedQuotes(t, s.w)
 		for i, c := range cases {
 			var want struct {
 				Content string     `json:"content"`
@@ -52,7 +57,11 @@ func TestWebMessagesAreAdmitted(t *testing.T) {
 			if len(want.Parts) == 0 {
 				want.Parts = wire.Parts{wire.Text{Text: want.Content}}
 			}
-			got := s.do(t, "POST", "/trees", "o1", fmt.Sprintf(`{"key":"web-%d","message":%s}`, i, c.Message))
+			path, at := "/trees", ""
+			if slices.ContainsFunc(want.Parts, quotesImage) {
+				path, at = "/trees/tq/fork", `"from":"q6",`
+			}
+			got := s.do(t, "POST", path, "o1", fmt.Sprintf(`{%s"key":"web-%d","message":%s}`, at, i, c.Message))
 			if got.Code != http.StatusAccepted {
 				t.Fatalf("%s: %d %v", c.Name, got.Code, got.Body)
 			}
@@ -87,28 +96,44 @@ func TestImageKeyIsKeptTrimmed(t *testing.T) {
 }
 
 // sameStoredPart is whether history keeps sent as got: text as it is, an
-// image with its type and a key, its own when it named one.
+// image with its type and a key, its own when it named one; a quote with
+// the type and key of what it quotes, still quoting it.
 func sameStoredPart(got, sent wire.Part) bool {
 	img, isImage := sent.(wire.Image)
 	if !isImage {
 		return got == sent
 	}
 	g, ok := got.(wire.Image)
-	return ok && g.Data == "" && g.Mime == img.Mime && g.Key != "" && (img.Key == "" || g.Key == img.Key)
+	if !ok || g.Data != "" || g.Key == "" || g.QuotedRef != img.QuotedRef {
+		return false
+	}
+	if quotesImage(img) {
+		return g.Mime != ""
+	}
+	return g.Mime == img.Mime && (img.Key == "" || g.Key == img.Key)
 }
 
+func quotesImage(p wire.Part) bool {
+	img, ok := p.(wire.Image)
+	return ok && !img.QuotedRef.IsZero()
+}
+
+// userParts is the content of the last user node on b's path.
 func userParts(t *testing.T, s *richServer, b kernel.BranchID) wire.Parts {
 	t.Helper()
+	var last wire.Parts
 	for n, err := range s.w.Conversation.Range(t.Context(), "o1", b) {
 		if err != nil {
 			t.Fatal(err)
 		}
 		if n.Role == wire.RoleUser {
-			return n.Parts
+			last = n.Parts
 		}
 	}
-	t.Fatalf("branch %s has no user node", b)
-	return nil
+	if last == nil {
+		t.Fatalf("branch %s has no user node", b)
+	}
+	return last
 }
 
 // A message is either content or parts of text and images, each image

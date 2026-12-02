@@ -54,7 +54,7 @@ func TestCompatAgentDefaults(t *testing.T) {
 			tools *[]string
 			want  []string
 		}{
-			{"unset", nil, []string{"agent", "runner", "s3", "web"}},
+			{"unset", nil, []string{"agent", "image", "runner", "s3", "web"}},
 			{"explicit", &[]string{"runner", "s3", "agent"}, []string{"agent", "runner", "s3"}},
 			{"none", &[]string{}, nil},
 		} {
@@ -73,7 +73,7 @@ func TestCompatAgentDefaults(t *testing.T) {
 				len(r.obj["agents"].([]any)) != 0 {
 				t.Fatalf("%s: list %s", c.name, r.raw)
 			}
-			if got := strs(g.do(t, "alice", http.MethodGet, "/v1/registry/tools", nil).obj["tools"]); !slices.Equal(got, []string{"agent", "runner", "s3", "web"}) {
+			if got := strs(g.do(t, "alice", http.MethodGet, "/v1/registry/tools", nil).obj["tools"]); !slices.Equal(got, []string{"agent", "image", "runner", "s3", "web"}) {
 				t.Fatalf("%s: registry %v", c.name, got)
 			}
 		}

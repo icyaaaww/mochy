@@ -40,6 +40,8 @@ func TestCheckImagesLimits(t *testing.T) {
 		{"data url not base64", []ImageInput{{Source: ImageBinary, Data: "data:image/png,AAAA"}}, nil, ErrImageFormat},
 		{"mime case", []ImageInput{bin(1, " IMAGE/PNG ")}, nil, nil},
 		{"no source", []ImageInput{{}}, nil, ErrImageFormat},
+		{"quotes need no key or type", []ImageInput{{Source: ImageQuote}, key("a"), {Source: ImageQuote}}, []string{"a"}, nil},
+		{"a quote is a fifth image", []ImageInput{key("a"), key("b"), key("c"), key("d"), {Source: ImageQuote}}, nil, ErrImageTooMany},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

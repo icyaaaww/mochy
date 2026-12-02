@@ -116,7 +116,7 @@ describe('catching up after a run on a sibling branch', () => {
     // The edit's branch is its own entry and runs there.
     chat.messages.value.session_2 = []
     await chat.selectConversation('session_2')
-    const sending = chat.sendMessage('edited')
+    const sending = chat.sendMessage({ text: 'edited' })
     await vi.waitFor(() => expect(streamChat).toHaveBeenCalled())
     profile2(callbacks)({
       type: 'RUN_STARTED',

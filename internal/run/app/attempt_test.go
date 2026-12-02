@@ -13,6 +13,7 @@ import (
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/domain"
@@ -250,9 +251,14 @@ func TestRunAttemptParkWithoutCall(t *testing.T) {
 func TestDriveInMapsTheRun(t *testing.T) {
 	t.Parallel()
 	rigs(t, func(t *testing.T, r *rig) {
+		tools := true
+		textOnly := []modeldomain.Modality{modeldomain.ModalityText}
+		img := &modeldomain.ImageCapabilities{AspectRatios: []string{"1:1"}, MaxN: 1}
 		cfg := agentdomain.RunConfig{Model: "m1", Thinking: kernel.ThinkingLevel("high"), Instructions: "be brief",
 			Mode: agentdomain.ModeAgent, ToolGroups: []string{"fs"},
-			Source: agentdomain.PresetRef{Kind: agentdomain.RefUser, ID: "writer", Version: 2}}
+			Source: agentdomain.PresetRef{Kind: agentdomain.RefUser, ID: "writer", Version: 2},
+			ModelFacts: agentdomain.ModelFacts{Key: "m1-key", Name: "M1", In: textOnly, Out: textOnly, SupportsTools: &tools,
+				Image: img}}
 		body, err := agentapp.EncodeRunConfig(cfg, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -270,7 +276,10 @@ func TestDriveInMapsTheRun(t *testing.T) {
 		s := r.run(t, out.Run)
 		want := loop.AttemptSpec{Run: out.Run, Exec: out.Exec, Owner: s.Owner, Tree: s.Tree, Branch: out.Branch, Kind: string(domain.KindUser), RootRun: out.Run,
 			RootBranch: out.Branch, AdmitKey: string(s.AdmitKey), Lease: lease,
-			Config: loop.AttemptConfig{Agent: "writer", Mode: "agent", Model: "m1", Thinking: "high", Instructions: "be brief",
+			Config: loop.AttemptConfig{Agent: "writer", Mode: "agent", Model: "m1", ModelKey: "m1-key", ModelName: "M1",
+				Thinking: "high", Instructions: "be brief",
+				Caps: modeldomain.Capabilities{Modalities: modeldomain.Modalities{In: textOnly, Out: textOnly},
+					SupportsTools: &tools, Image: img},
 				Selection: tool.Selection{Mode: "agent", Groups: []string{"fs"}}, FgWindow: time.Minute}}
 		if !reflect.DeepEqual(got.Spec, want) || got.Drain != (<-chan struct{})(drain) {
 			t.Fatalf("spec = %+v\nwant %+v", got.Spec, want)

@@ -82,7 +82,7 @@ describe('a followed run hands the turn back', () => {
       profile2(cbs)(RUN_FINISHED)
       cbs.onDone?.()
     })
-    await chat.sendMessage('登录失败了')
+    await chat.sendMessage({ text: '登录失败了' })
     expect(notify).toHaveBeenCalledTimes(1)
     expect(notify).toHaveBeenCalledWith({
       title: '修复登录',

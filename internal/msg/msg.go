@@ -18,6 +18,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -78,6 +79,58 @@ var ErrUnsupported = errors.New("msg: content not representable in history")
 // OriginKey is the Extra key naming the model endpoint that produced a
 // message. Provider Extras travel back only to that origin.
 const OriginKey = "mochy.origin"
+
+// toolSourceRefKey is the Extra key on a tool output's image part naming
+// the root original a scaled copy was made from. It only carries that
+// reference from the tool to the run loop, which stores it as
+// wire.Image.SourceRef on the result node it builds. The codec never uses
+// it: ToWire drops it like any part Extra, so no message or import can
+// declare one, and FromWire does not set it, so readers that show it take
+// it from the stored node.
+const toolSourceRefKey = "mochy.source_ref"
+
+// SetToolSourceRef records on a tool output image part the original it
+// is a copy of.
+func SetToolSourceRef(p *schema.ToolOutputPart, ref resourceuri.AttachmentRef) {
+	out := maps.Clone(p.Extra)
+	if out == nil {
+		out = map[string]any{}
+	}
+	out[toolSourceRefKey] = ref
+	p.Extra = out
+}
+
+// ToolSourceRef is the original a tool output image part is a copy of,
+// zero when it is none.
+func ToolSourceRef(p schema.ToolOutputPart) resourceuri.AttachmentRef {
+	ref, _ := p.Extra[toolSourceRefKey].(resourceuri.AttachmentRef)
+	return ref
+}
+
+// inputQuotedRefKey is the Extra key on a user input image part naming
+// the attachment the image quotes (wire.Image.QuotedRef). Like
+// toolSourceRefKey it only carries the reference through admission, from
+// UserInput to the user node the run stores; the codec never reads or
+// writes it, and FromWire does not set it.
+const inputQuotedRefKey = "mochy.quoted_ref"
+
+// SetInputQuotedRef records on a user input image part the attachment it
+// quotes, without mutating any previously shared Extra map.
+func SetInputQuotedRef(p *schema.MessageInputPart, ref resourceuri.AttachmentRef) {
+	out := maps.Clone(p.Extra)
+	if out == nil {
+		out = map[string]any{}
+	}
+	out[inputQuotedRefKey] = ref
+	p.Extra = out
+}
+
+// InputQuotedRef is the attachment a user input image part quotes, zero
+// when it quotes none.
+func InputQuotedRef(p schema.MessageInputPart) resourceuri.AttachmentRef {
+	ref, _ := p.Extra[inputQuotedRefKey].(resourceuri.AttachmentRef)
+	return ref
+}
 
 // UntimedStreamKey, in the first frame's Extra, marks a stream cut from a
 // whole reply after the fact: the gaps between its frames say nothing about

@@ -1,0 +1,50 @@
+{
+  "doc_url": "https://ai.google.dev/gemini-api/docs/image-generation",
+  "doc_date": "2026-11",
+  "protocol": "P1 Google Gemini generateContent (non-streaming multimodal image generation with imageConfig, thought draft filtering, thoughtSignature preservation, and HTTP 200 IMAGE_SAFETY finishReason)",
+  "expected_request_fields": {
+    "generationConfig.imageConfig.aspectRatio": "16:9",
+    "generationConfig.imageConfig.imageSize": "2K"
+  },
+  "ok_response": {
+    "candidates": [
+      {
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "thought": true,
+              "inlineData": {
+                "mimeType": "image/png",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+              }
+            },
+            {
+              "text": "Here is the requested landscape."
+            },
+            {
+              "inlineData": {
+                "mimeType": "image/png",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+              },
+              "thoughtSignature": "c2lnLWZpbmFs"
+            }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 14,
+      "candidatesTokenCount": 1290,
+      "totalTokenCount": 1304
+    }
+  },
+  "image_safety_response": {
+    "candidates": [
+      {
+        "finishReason": "IMAGE_SAFETY"
+      }
+    ]
+  }
+}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/resourceuri"
 )
 
 type ItemKind string
@@ -46,12 +47,36 @@ type PeerSource struct {
 // Content holds text and images: Files are stored images "<mime>;<key>",
 // and an image whose store failed is its bytes inline (InlineImage). A
 // TaskNotice carries the outcome of its execution as Text and which task
-// ended how as Notice.
+// ended how as Notice. Model, ImageParams, and Isolated carry frozen turn
+// metadata when a queued turn targets an isolated single-turn model (such
+// as pure image generation).
+//
+// Quoted lines up with Files: Quoted[i], when set, is the attachment
+// Files[i] quotes, the image already in the conversation it names, and is
+// nil for an image the user uploaded. It is absent when no image quotes
+// one. Files alone still holds every image, so a reader that knows nothing
+// of Quoted (the previous server) delivers each one, only as an upload.
 type Content struct {
-	Peer   *PeerSource `json:"peer,omitempty"`
-	Text   string      `json:"text,omitempty"`
-	Files  []string    `json:"files,omitempty"`
-	Notice Notice      `json:"notice,omitzero"`
+	Peer        *PeerSource         `json:"peer,omitempty"`
+	Text        string              `json:"text,omitempty"`
+	Files       []string            `json:"files,omitempty"`
+	Quoted      Quotes              `json:"quoted,omitempty"`
+	Notice      Notice              `json:"notice,omitzero"`
+	Model       string              `json:"model,omitempty"`
+	ImageParams *kernel.ImageParams `json:"image_params,omitempty"`
+	Isolated    bool                `json:"isolated,omitempty"`
+}
+
+// Quotes lines up with a list of images (Content.Quoted): the attachment
+// each quotes, nil for an upload; an image past its end is an upload too.
+type Quotes []*resourceuri.AttachmentRef
+
+// At is the attachment image i quotes, zero for an upload.
+func (q Quotes) At(i int) resourceuri.AttachmentRef {
+	if i < 0 || i >= len(q) || q[i] == nil {
+		return resourceuri.AttachmentRef{}
+	}
+	return *q[i]
 }
 
 // InlineImage is the Files entry of an image whose store failed: a base64

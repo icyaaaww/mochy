@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	einomodel "github.com/cloudwego/eino/components/model"
@@ -72,6 +73,8 @@ type attempt struct {
 	startedAt    time.Time
 	slowSwitched bool
 	end          func() bool
+	resultMu     sync.Mutex
+	resultTimers []func() // untilResult
 }
 
 // open runs the per-attempt steps up to the model call: the candidate (a
@@ -169,13 +172,21 @@ func (m *candidateModel) start(ctx context.Context, cand domain.Candidate, input
 		Auth: egress.Auth{Header: slot.Header, Prefix: slot.Prefix, Value: key}, Slot: slot, Header: header}, a.obs)
 	rt = withHeader(rt, presetHeader(cand.ChannelBaseURL, r.opts.site))
 	rt = system.transport(rt, cand.Channel, c.spec.Owner)
+	var fetchImage func(context.Context, string) ([]byte, string, error)
+	if t.Location == egress.LocationServer {
+		fetchImage = func(dctx context.Context, rawURL string) ([]byte, string, error) {
+			a.resultInHand()
+			return egress.DownloadPublicImage(dctx, r.sender, rawURL)
+		}
+	}
 	cfg := ModelConfig{BaseURL: cand.BaseURL, Endpoint: cand.Endpoint, Upstream: cand.Upstream, Params: cand.Params,
 		Thinking: cand.Thinking, Family: cand.Family, CustomThinking: cand.CustomThinking, Origin: a.origin(),
-		MaxOutput: maxOutput, Effort: c.spec.Effort, Output: c.spec.Output, Search: c.spec.Search}
+		MaxOutput: maxOutput, Effort: c.spec.Effort, Output: c.spec.Output, Search: c.spec.Search,
+		Caps: c.caps, ImageParams: c.spec.ImageParams, FetchImage: fetchImage}
 	if a.client, err = r.models.New(a.watched, cand.Format, cfg, rt); err != nil {
 		return nil, a.failClient(ctx, err)
 	}
-	if len(m.tools) > 0 {
+	if len(m.tools) > 0 && c.caps.ToolsSupported() {
 		if a.client, err = a.client.WithTools(m.tools); err != nil {
 			return nil, a.fail(ctx, a.responseError(ctx, err), false)
 		}
@@ -369,6 +380,8 @@ func (a *attempt) failAsSplit(ctx context.Context, err error, f Failure, df doma
 		return err
 	}
 	df.Class = f.Class
+	df.NonIdempotent = a.c.caps.OutputsImage()
+	df.Sent = a.obs.Sent
 	df.Local = df.Local || !isAttemptTimeout(err) && df.Setup == "" && !df.Skipped && !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0
 	df.LinkRefused = a.linkRefused(err)
 	return a.c.failedSplit(ctx, a.cand, df, &CallError{Class: f.Class, Kind: pathKind(df), Status: f.Status, MidStream: midStream, Err: err}, split)
@@ -401,20 +414,25 @@ func pathKind(f domain.Failure) runevent.FailureKind {
 func (a *attempt) failure(ctx context.Context, err error) Failure {
 	class := domain.FailCanceled
 	if ctx.Err() == nil {
-		body := a.obs.ErrBody
-		if a.obs.Status/100 == 2 {
-			// A stream that broke after a 2xx head carries the upstream's
-			// error event in err, not in a body (a Responses stream reports
-			// context_length_exceeded so).
-			body = []byte(err.Error())
-		}
-		class = domain.ClassifyHTTP(a.obs.Status, a.obs.RetryAfter, body, !a.obs.Sent)
-		if isAttemptTimeout(err) {
-			class = domain.FailUnavailable
-		} else if !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0 {
-			// Failed before any round trip (media, SDK request building):
-			// switching to another channel does not help.
-			class = domain.FailBadRequest
+		var pe *ProtocolError
+		if errors.As(err, &pe) && pe.Class != "" {
+			class = pe.Class
+		} else {
+			body := a.obs.ErrBody
+			if a.obs.Status/100 == 2 {
+				// A stream that broke after a 2xx head carries the upstream's
+				// error event in err, not in a body (a Responses stream reports
+				// context_length_exceeded so).
+				body = []byte(err.Error())
+			}
+			class = domain.ClassifyHTTPFor(a.obs.Status, a.obs.RetryAfter, body, !a.obs.Sent, a.c.caps.OutputsImage())
+			if isAttemptTimeout(err) {
+				class = domain.FailUnavailable
+			} else if !a.obs.Sent && a.obs.Err() == nil && a.obs.Status == 0 {
+				// Failed before any round trip (media, SDK request building):
+				// switching to another channel does not help.
+				class = domain.FailBadRequest
+			}
 		}
 	}
 	msg := err.Error()
@@ -441,11 +459,17 @@ func (m *candidateModel) Generate(ctx context.Context, input []*schema.Message, 
 		out, err = a.generate(ctx, opts)
 	}
 	if err != nil {
+		cause := a.responseError(ctx, err)
+		if a.c.caps.OutputsImage() {
+			// The two limits of an image reply can end it together; the
+			// failure names the one generate resolved the tie to.
+			cause = a.beginTimeoutError(cause)
+		}
 		var billedErr *UsageError
 		if errors.As(err, &billedErr) {
-			return nil, a.failWithUsage(ctx, a.responseError(ctx, err), false, partialUsage(billedErr.Usage))
+			return nil, a.failWithUsage(ctx, cause, false, partialUsage(billedErr.Usage))
 		}
-		return nil, a.fail(ctx, a.responseError(ctx, err), false)
+		return nil, a.fail(ctx, cause, false)
 	}
 	out = billed(out)
 	out, split := extractStreamSplit(out)
@@ -474,14 +498,29 @@ func usageOf(m *schema.Message) usagedomain.TokenUsage {
 	return usageFrom(m.ResponseMeta.Usage)
 }
 
+// generate bounds the reply by the per-request first-frame limit. An
+// image-output reply is its first frame, so the channel's hard first-frame
+// timeout bounds it too, as it bounds a streamed one, until the result is in
+// hand; a tie between the two resolves as in begin.
 func (a *attempt) generate(ctx context.Context, opts []einomodel.Option) (*schema.Message, error) {
 	a.startedAt = a.c.r.opts.clock.Now()
+	image := a.c.caps.OutputsImage()
+	stopFirst := func() {}
+	if image {
+		stopFirst = a.beginFirstFrameTimers()
+		a.untilResult(stopFirst)
+	}
 	stop := a.responseTimer(false)
+	a.untilResult(stop)
 	out, err := a.client.Generate(a.watched, a.input, opts...)
 	stop()
+	stopFirst()
 	cause := a.endedBy(ctx)
 	if cause == nil {
 		return out, err
+	}
+	if image {
+		cause = a.beginTimeoutError(cause)
 	}
 	// The call was cancelled or timed out: that reason ends it, and a reply
 	// that billed first, failed or whole, keeps its usage for the

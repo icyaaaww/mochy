@@ -66,8 +66,10 @@ func UnsavedOutput(name tool.ToolName, text, reason string) Output {
 // output_storage.go:180-201), outside the user's working directory. It
 // depends on exec alone, so a rerun overwrites the same file.
 func SpillPath(exec kernel.ExecID) string {
-	return "/tmp/tool-results/" + string(exec) + ".txt"
+	return spillDir + string(exec) + ".txt"
 }
+
+const spillDir = "/tmp/tool-results/"
 
 // ShapeText is a result of tool name over ResultLimit saved to
 // SpillPath(exec): the model gets a preview and the old <persisted-output>

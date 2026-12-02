@@ -103,11 +103,14 @@ func (h modelRoutes) list(r *http.Request, c caller) (int, any, error) {
 }
 
 type modelPresetJSON struct {
-	ID                     string                 `json:"id"`
-	Name                   string                 `json:"name"`
-	Description            string                 `json:"description"`
-	ContextWindow          int                    `json:"context_window,omitempty"`
-	OfficialThinkingLevels []kernel.ThinkingLevel `json:"official_thinking_levels"`
+	ID                        string                    `json:"id"`
+	Name                      string                    `json:"name"`
+	Description               string                    `json:"description"`
+	ContextWindow             int                       `json:"context_window,omitempty"`
+	OfficialThinkingLevels    []kernel.ThinkingLevel    `json:"official_thinking_levels"`
+	Modalities                modalitiesJSON            `json:"modalities"`
+	SupportsTools             bool                      `json:"supports_tools"`
+	OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
 }
 
 func (h modelRoutes) presets(*http.Request, caller) (int, any, error) {
@@ -116,9 +119,16 @@ func (h modelRoutes) presets(*http.Request, caller) (int, any, error) {
 		if h.official[m.ID] {
 			continue
 		}
-		p := modelPresetJSON{ID: m.ID, Name: m.Name, Description: m.Description, ContextWindow: m.ContextWindow}
-		if f, ok := domain.FamilyOf(m.ID); ok {
-			p.OfficialThinkingLevels = f.Official()
+		eff := domain.EffectiveCapabilities(m.ID, m.Caps)
+		p := modelPresetJSON{
+			ID:                        m.ID,
+			Name:                      m.Name,
+			Description:               m.Description,
+			ContextWindow:             m.ContextWindow,
+			OfficialThinkingLevels:    domain.OfficialThinkingFor(m.ID, eff),
+			Modalities:                modalitiesOut(eff.Modalities),
+			SupportsTools:             eff.ToolsSupported(),
+			OfficialImageCapabilities: eff.Image,
 		}
 		out = append(out, p)
 	}
@@ -188,6 +198,12 @@ func (h modelRoutes) preview(r *http.Request, c caller) (int, any, error) {
 	return http.StatusOK, out, nil
 }
 
+type capabilitiesOutJSON struct {
+	capsJSON
+	SupportsTools             bool                      `json:"supports_tools"`
+	OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
+}
+
 func (h modelRoutes) capabilities(r *http.Request, c caller) (int, any, error) {
 	id := modelID(r)
 	cp, err := h.catalog.Capabilities(r.Context(), c.owner, id)
@@ -199,8 +215,12 @@ func (h modelRoutes) capabilities(r *http.Request, c caller) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, capsJSON{In: cp.In, Out: cp.Out, ThinkingLevels: cp.Thinking.Levels,
-		ThinkingDefault: cp.Thinking.Default, ContextWindow: cp.ContextWindow, MaxOutput: cp.MaxOutput}, nil
+	return http.StatusOK, capabilitiesOutJSON{
+		capsJSON: capsJSON{In: cp.In, Out: cp.Out, ThinkingLevels: cp.Thinking.Levels,
+			ThinkingDefault: cp.Thinking.Default, ContextWindow: cp.ContextWindow, MaxOutput: cp.MaxOutput},
+		SupportsTools:             cp.SupportsTools,
+		OfficialImageCapabilities: cp.Image,
+	}, nil
 }
 
 type adminRoutes struct {

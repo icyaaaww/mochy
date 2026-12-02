@@ -5,20 +5,21 @@ import { cn } from '@/shared/lib/utils'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { useEventListener } from '@/shared/composables/useEventListener'
-import { uploadFileToS3 } from '@/shared/composables/useFileUpload'
 import { holdVisualViewport } from '@/shared/composables/useVisualViewport'
-import { normalizeApiError } from '@/shared/api/errors'
-import { randomUUID } from '@/shared/utils/randomUUID'
+import { MAX_IMAGE_COUNT } from '@/shared/models/imageCapabilities'
 import * as chatImages from '@/features/chat/utils/chatImages'
+import { isSameAttachment } from '@/features/chat/utils/imageQuote'
 import ChatNotice from './ChatNotice.vue'
 import { useFlowEnterMotion } from './useFlowEnterMotion'
 import { springDriver, writeLengths, type SpringDriver } from '@/shared/motion/springAnimate'
-import type {
-  ImageAttachment,
-  ComposerImageAttachment as SelectedImage,
-} from '@/features/chat/types'
-
-const MAX_IMAGE_COUNT = 4
+import ComposerImageTray from './image/ComposerImageTray.vue'
+import {
+  revokePreviewUrl,
+  toImageAttachment,
+  toSelectedImage,
+  useComposerAttachments,
+} from './image/useComposerAttachments'
+import type { ImageAttachment } from '@/features/chat/types'
 
 const props = defineProps<{
   integrated?: boolean
@@ -33,6 +34,11 @@ const props = defineProps<{
   editing?: boolean
   // The branch ended short and nothing runs: an empty composer offers to continue it.
   canContinue?: boolean
+  placeholder?: string
+  /** Pure-image models require prompt text even when reference images are attached. */
+  requireText?: boolean
+  /** Dynamic per-model attachment cap (0..4). */
+  maxImages?: number
 }>()
 
 const emit = defineEmits<{
@@ -40,8 +46,10 @@ const emit = defineEmits<{
   (e: 'stop'): void
   (e: 'continue'): void
   (e: 'cancel'): void
-  /** Whether the composer holds something to send. */
+  /** Whether the composer holds text or images, sendable to this model or not. */
   (e: 'draft', hasDraft: boolean): void
+  /** Number of attached images currently in the composer. */
+  (e: 'attachments-count', count: number): void
 }>()
 
 const input = ref('')
@@ -117,12 +125,20 @@ const handleTouchEnd = (event: TouchEvent) => {
 }
 
 const imageInputRef = ref<HTMLInputElement | null>(null)
-const selectedImages = ref<SelectedImage[]>([])
-const selectionError = ref('')
-const uploads = new Map<string, AbortController>()
-const imageError = computed(
-  () => selectionError.value || selectedImages.value.find((image) => image.uploadError)?.uploadError
-)
+const {
+  selectedImages,
+  selectionError,
+  imageLimitError,
+  imageError,
+  canUploadImages,
+  abortUploads,
+  uploadImage,
+  uploadUrlImages,
+  addImageFiles,
+  addReferenceImage,
+  moveImage,
+  removeImage,
+} = useComposerAttachments({ maxImages: () => props.maxImages })
 const isDragOver = ref(false)
 // 输入法组合态:由 compositionstart/end 维护,作为 keyCode 229 / isComposing 之外的兜底
 const isComposing = ref(false)
@@ -148,24 +164,22 @@ const saveDraft = (key?: string | null) => {
     chatStore.saveInboxComposerDraft(
       id,
       input.value,
-      selectedImages.value.map(({ mimeType, data, name, s3Key, previewUrl }) => ({
-        mimeType,
-        data,
-        name,
-        s3Key,
-        url: previewUrl,
-      }))
+      selectedImages.value.map((image) => toImageAttachment(image, image.previewUrl))
     )
   }
 }
 
 onBeforeUnmount(() => saveDraft())
 
-const isValid = computed(() => input.value.trim().length > 0 || selectedImages.value.length > 0)
+const hasText = computed(() => input.value.trim().length > 0)
+// Holding anything keeps Send in the action slot and counts as a draft; whether this
+// model accepts it (a pure-image model needs a prompt) only enables Send.
+const hasContent = computed(() => hasText.value || selectedImages.value.length > 0)
 const canSend = computed(
   () =>
-    isValid.value &&
+    (props.requireText ? hasText.value : hasContent.value) &&
     !props.sendDisabled &&
+    !imageLimitError.value &&
     !selectedImages.value.some((image) => image.uploading || image.uploadError)
 )
 
@@ -237,14 +251,6 @@ const handleInput = () => {
   adjustHeight()
 }
 
-const formatImageSize = (size: number) => {
-  if (size < 1024) return `${size} B`
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`
-}
-
-const canUploadImages = () => selectedImages.value.length < MAX_IMAGE_COUNT
-
 // The picker always settles with change or cancel; the composer stays under its menu until then.
 let releaseViewport: (() => void) | undefined
 const settleImagePicker = () => {
@@ -258,96 +264,11 @@ const openImagePicker = () => {
   imageInputRef.value.click()
 }
 
-const abortUploads = () => {
-  for (const image of selectedImages.value) {
-    if (!image.uploading) continue
-    image.uploading = false
-    image.uploadError = '上传已中断，请重试'
-  }
-  for (const controller of uploads.values()) controller.abort()
-  uploads.clear()
-}
-
 onBeforeUnmount(() => {
   abortUploads()
   if (props.editing) selectedImages.value.forEach(revokePreviewUrl)
   settleImagePicker()
 })
-
-const uploadImage = async (imageId: string) => {
-  const image = selectedImages.value.find((item) => item.id === imageId)
-  if (!image || (!image.file && !image.url) || image.uploading) return
-  image.uploading = true
-  image.uploadProgress = 0
-  image.uploadError = undefined
-  const controller = new AbortController()
-  uploads.set(imageId, controller)
-  try {
-    // Legacy history can contain a URL without a durable key or inline bytes.
-    // Read its original bytes before resending through the same upload path.
-    if (!image.file) {
-      const response = await fetch(image.url!, { signal: controller.signal })
-      if (!response.ok) throw new Error(`读取原图失败（HTTP ${response.status}）`)
-      const blob = await response.blob()
-      if (controller.signal.aborted) return
-      image.file = new File([blob], image.name || 'image', { type: image.mimeType })
-      image.size = image.file.size
-      image.previewUrl = URL.createObjectURL(image.file)
-    }
-    const ext = image.file.name.split('.').pop() || 'bin'
-    image.previewUrl ||= URL.createObjectURL(image.file)
-    const { s3Key } = await uploadFileToS3(image.file, 'images/uploaded', `${imageId}.${ext}`, {
-      signal: controller.signal,
-      onProgress: (percent) => {
-        if (!controller.signal.aborted) image.uploadProgress = percent
-      },
-    })
-    if (!controller.signal.aborted) image.s3Key = s3Key
-  } catch (error) {
-    if (!controller.signal.aborted) {
-      image.uploadError = `${image.name || '图片'}：${normalizeApiError(error, '上传失败').message}`
-    }
-  } finally {
-    if (uploads.get(imageId) === controller) {
-      image.uploading = false
-      uploads.delete(imageId)
-    }
-  }
-}
-
-const uploadLabel = (image: SelectedImage) => {
-  if (!image.file) return '正在读取…'
-  if (image.uploadProgress === 100) return '正在确认…'
-  if (image.uploadProgress == null) return '正在上传…'
-  return `上传 ${image.uploadProgress}%`
-}
-
-const addImageFiles = async (files: File[]) => {
-  if (files.length === 0) return
-  selectionError.value = ''
-  for (const original of files) {
-    if (!canUploadImages()) {
-      selectionError.value = `最多添加 ${MAX_IMAGE_COUNT} 张图片`
-      break
-    }
-    const file = chatImages.chatImageFile(original)
-    if (!file) {
-      selectionError.value = `${original.name}：${chatImages.CHAT_IMAGE_REFUSAL}`
-      continue
-    }
-    const mimeType = file.type
-    const imageId = randomUUID()
-    selectedImages.value.push({
-      id: imageId,
-      name: file.name,
-      mimeType,
-      data: '',
-      size: file.size,
-      file,
-    })
-    void uploadImage(imageId)
-  }
-}
 
 const handleImageSelect = async (event: Event) => {
   settleImagePicker()
@@ -396,38 +317,21 @@ const handleDrop = async (event: DragEvent) => {
   await addImageFiles(files)
 }
 
-const revokePreviewUrl = (img: SelectedImage) => {
-  if (img.file && img.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(img.previewUrl)
-}
-
-const removeImage = (id: string) => {
-  uploads.get(id)?.abort()
-  uploads.delete(id)
-  const img = selectedImages.value.find((item) => item.id === id)
-  if (img) revokePreviewUrl(img)
-  selectedImages.value = selectedImages.value.filter((item) => item.id !== id)
-  selectionError.value = ''
-}
-
 const handleSend = () => {
   if (!canSend.value) return
   emit('send', {
     text: input.value,
-    attachments: selectedImages.value.map(({ mimeType, data, name, s3Key, previewUrl }) => ({
-      mimeType,
-      data,
-      name,
-      s3Key,
-      // Keep previewUrl as display URL for s3_key images (no base64 data).
-      // Session reload will use backend-provided presigned URL instead.
-      ...(s3Key && previewUrl ? { url: previewUrl } : {}),
-    })),
+    // A stored or quoted image keeps its preview as the display URL (it has no bytes);
+    // a session reload uses the server's signed URL instead.
+    attachments: selectedImages.value.map((image) =>
+      toImageAttachment(image, image.s3Key || image.quotedRef ? image.previewUrl : undefined)
+    ),
   })
   input.value = ''
   selectionError.value = ''
   // Only revoke ObjectURLs for images NOT sent with s3Key (those need previewUrl for display)
   selectedImages.value.forEach((img) => {
-    if (!img.s3Key) revokePreviewUrl(img)
+    if (!img.s3Key && !img.quotedRef) revokePreviewUrl(img)
   })
   selectedImages.value = []
   if (props.composerKey) {
@@ -506,23 +410,6 @@ const handleStopKeydown = (e: KeyboardEvent) => {
 
 useEventListener(window, 'keydown', handleStopKeydown)
 
-const toSelectedImage = (image: ImageAttachment, id: string): SelectedImage => ({
-  ...image,
-  id,
-  size: 0,
-  previewUrl: image.url || (image.data ? `data:${image.mimeType};base64,${image.data}` : undefined),
-  uploadError:
-    !image.s3Key && !image.data && (!image.url || image.url.startsWith('blob:'))
-      ? '原始图片不可用，请重新选择'
-      : undefined,
-})
-
-const uploadUrlImages = () => {
-  for (const image of selectedImages.value) {
-    if (image.url && !image.s3Key && !image.data && !image.uploadError) void uploadImage(image.id)
-  }
-}
-
 function setText(text: string, attachments?: ImageAttachment[]) {
   if (attachments) {
     abortUploads()
@@ -537,7 +424,9 @@ function setText(text: string, attachments?: ImageAttachment[]) {
   void nextTick(adjustHeight)
 }
 
-// Withdrawn or unsent turns come back ahead of whatever is typed now.
+// Withdrawn or unsent turns come back ahead of whatever is typed now. Always reserve
+// up to MAX_IMAGE_COUNT (never the current model's lower cap) so switching to a
+// text-only / maxImages=0 model never drops withdrawn attachments.
 let restoredImageSeq = 0
 function restoreQueuedInput() {
   if (!props.composerKey) return
@@ -589,18 +478,21 @@ watch(
 
 watch([input, selectedImages], () => saveDraft(), { deep: true })
 // Report after restoration, including switches between two conversations with drafts.
-watch([isValid, () => props.composerKey], ([hasDraft]) => emit('draft', hasDraft), {
+watch([hasContent, () => props.composerKey], ([hasDraft]) => emit('draft', hasDraft), {
   immediate: true,
 })
+watch(
+  () => selectedImages.value.length,
+  (count) => emit('attachments-count', count),
+  { immediate: true }
+)
 
 watch(
   () => props.composerKey && chatStore.inboxComposerDrafts[props.composerKey]?.attachments,
   (attachments) => {
     if (!attachments) return
     for (const image of selectedImages.value) {
-      const recovered = image.s3Key
-        ? attachments.find((item) => item.s3Key === image.s3Key)
-        : undefined
+      const recovered = attachments.find((item) => isSameAttachment(image, item))
       if (recovered?.url && recovered.url !== image.previewUrl) image.previewUrl = recovered.url
     }
   },
@@ -616,6 +508,7 @@ defineExpose({
   setText,
   openImagePicker,
   addImageFiles,
+  addReferenceImage,
   focus: () => {
     const textarea = textareaRef.value
     textarea?.focus({ preventScroll: true })
@@ -679,67 +572,14 @@ defineExpose({
       @leave="flow.leave"
     >
       <div v-if="selectedImages.length > 0" class="flow-root">
-        <div class="mb-2 flex flex-wrap gap-2">
-          <div
-            v-for="image in selectedImages"
-            :key="image.id"
-            class="relative max-w-full overflow-hidden rounded-md border border-edge bg-fill-1"
-            :class="editing ? 'w-32' : 'w-36'"
-          >
-            <div class="relative flex h-24 w-full items-center justify-center bg-black/5 px-1 py-1">
-              <img
-                v-if="image.previewUrl || image.data"
-                :src="image.previewUrl || `data:${image.mimeType};base64,${image.data}`"
-                :alt="image.name || '待发送图片'"
-                class="max-h-full max-w-full object-contain"
-                :class="image.uploading ? 'blur-sm' : ''"
-              />
-              <span v-else class="text-xs text-ink-2">图片暂时无法预览</span>
-              <div
-                v-if="image.uploading"
-                class="absolute inset-0 flex items-center justify-center bg-media-scrim"
-                role="progressbar"
-                :aria-label="`${image.name || '图片'} 上传进度`"
-                :aria-valuenow="image.uploadProgress ?? undefined"
-                :aria-valuetext="uploadLabel(image)"
-                aria-valuemin="0"
-                aria-valuemax="100"
-              >
-                <span
-                  class="image-upload-clock media-theme-dark text-ink-3"
-                  :class="{ 'image-upload-clock--indeterminate': image.uploadProgress == null }"
-                  :style="{ '--upload-progress': `${image.uploadProgress ?? 25}%` }"
-                  aria-hidden="true"
-                />
-              </div>
-            </div>
-            <div class="px-2 py-1">
-              <p class="truncate text-xs text-ink-soft">{{ image.name || '图片' }}</p>
-              <p v-if="image.size" class="text-xs text-ink-2">
-                {{ formatImageSize(image.size) }}
-              </p>
-              <button
-                v-if="
-                  image.uploadError && (image.file || (image.url && !image.url.startsWith('blob:')))
-                "
-                type="button"
-                class="mt-1 text-xs text-primary underline"
-                :aria-label="`重试上传 ${image.name || '图片'}`"
-                @click="uploadImage(image.id)"
-              >
-                重试上传
-              </button>
-            </div>
-            <button
-              type="button"
-              :aria-label="`移除 ${image.name || '图片'}`"
-              class="absolute right-1 top-1 rounded-full bg-black/50 p-1 text-white hover:bg-black/70"
-              @click="removeImage(image.id)"
-            >
-              <X class="h-3 w-3" />
-            </button>
-          </div>
-        </div>
+        <ComposerImageTray
+          :images="selectedImages"
+          :editing="editing"
+          class="mb-2"
+          @remove="removeImage"
+          @move="moveImage"
+          @retry="uploadImage"
+        />
       </div>
     </Transition>
 
@@ -772,7 +612,7 @@ defineExpose({
         :enterkeyhint="editing ? 'enter' : 'send'"
         class="flex-1 rounded-md px-3 py-2 text-sm text-ink placeholder:text-ink-3 resize-none max-h-40 min-h-[36px] leading-relaxed scrollbar-hide"
         :class="!integrated ? 'surface-input' : ''"
-        placeholder="输入消息"
+        :placeholder="placeholder || '输入消息'"
         @touchstart="handleTouchStart"
         @touchmove="handleTouchMove"
         @touchcancel="cancelFocusTap"
@@ -803,7 +643,7 @@ defineExpose({
           <X class="w-4 h-4" />
         </button>
         <button
-          v-if="canStop && !isValid"
+          v-if="canStop && !hasContent"
           type="button"
           class="chat-input-button bg-destructive text-destructive-foreground hover:bg-destructive/90"
           aria-label="停止生成"
@@ -813,7 +653,7 @@ defineExpose({
           <Square class="w-4 h-4" />
         </button>
         <button
-          v-else-if="canContinue && !isValid"
+          v-else-if="canContinue && !hasContent"
           type="button"
           class="chat-input-button bg-ok text-on-ok hover:bg-ok-hover"
           data-testid="continue-run"
@@ -873,24 +713,6 @@ defineExpose({
 </template>
 
 <style scoped>
-.image-upload-clock {
-  display: block;
-  width: 32px;
-  height: 32px;
-  padding: 3px;
-  border: 2px solid currentColor;
-  border-radius: 50%;
-  background: conic-gradient(currentColor var(--upload-progress), transparent 0);
-  background-clip: content-box;
-}
-.image-upload-clock--indeterminate {
-  animation: image-upload-clock-spin 1.2s linear infinite;
-}
-@keyframes image-upload-clock-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .chat-input-content textarea {
   transition:
     border-color 180ms ease,
@@ -988,7 +810,7 @@ defineExpose({
   }
 }
 /* The hints go first when the chat window (the container) can't fit the full toolbar. */
-@container (max-width: 737px) {
+@container chat-window (max-width: 737px) {
   .chat-input-shortcut {
     display: none;
   }
@@ -1003,9 +825,6 @@ defineExpose({
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .image-upload-clock--indeterminate {
-    animation: none;
-  }
   .chat-input-content textarea,
   .chat-input-integrated {
     transition: none;

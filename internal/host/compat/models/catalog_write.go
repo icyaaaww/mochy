@@ -118,9 +118,8 @@ func (d *deps) updateModel(w http.ResponseWriter, r *http.Request) {
 		in := modelapp.UpdateModelInput{Scope: v.Scope, ID: v.ID, Version: v.Version, Name: b.Name,
 			Description: b.Description, ContextWindow: b.ContextWindow}
 		if set {
-			caps := v.Caps
-			caps.Thinking = thinkingOf(ladder)
-			in.Caps = &caps
+			t := thinkingOf(ladder)
+			in.Thinking = &t
 		}
 		if b.ProviderPriorityEnabled != nil || b.ProviderPriority != nil {
 			p := v.Priority

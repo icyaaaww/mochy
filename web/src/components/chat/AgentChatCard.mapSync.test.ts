@@ -13,6 +13,13 @@ import { useModelCatalogStore } from '@/features/provider/stores/modelCatalogSto
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+// The map's code loads on its first opening; with `fails` set, that load rejects as a chunk
+// that cannot be fetched does.
+const mapCode = vi.hoisted(() => ({ fails: false }))
+vi.mock('./ConversationMap.vue', async (importOriginal) => {
+  if (mapCode.fails) throw new Error('Failed to fetch dynamically imported module')
+  return importOriginal()
+})
 vi.mock('@/features/chat', () => ({
   useModelManagement: () => ({ models: ref([]) }),
 }))
@@ -147,7 +154,9 @@ function setup(props: Record<string, unknown> = {}) {
 const toggle = (w: VueWrapper) => w.get('[data-map-toggle]')
 const nodeIds = (w: VueWrapper) =>
   (w.findComponent(MapStub).props('nodes') as Array<{ id: string }>).map((node) => node.id)
+// The map's code loads on the first opening.
 const flush = async (ms = 0) => {
+  await vi.dynamicImportSettled()
   await vi.advanceTimersByTimeAsync(ms)
   await nextTick()
 }
@@ -160,6 +169,43 @@ describe('AgentChatCard conversation map sync', () => {
     open.mockClear()
   })
   afterEach(() => vi.useRealTimers())
+
+  // First: nothing has loaded the map's code yet.
+  it('offers a click to retry when the map cannot load, and opens on that click', async () => {
+    fetchTree.mockResolvedValue(persisted(1))
+    const w = setup()
+    expect(w.findComponent(MapStub).exists()).toBe(false)
+    mapCode.fails = true
+    try {
+      await toggle(w).trigger('click')
+      await flush()
+    } finally {
+      mapCode.fails = false
+    }
+    expect(open).not.toHaveBeenCalled()
+    expect(w.findComponent(MapStub).exists()).toBe(false)
+    expect(toggle(w).attributes('title')).toBe('地图加载失败，点击重试')
+    expect(toggle(w).attributes('disabled')).toBeUndefined()
+
+    await toggle(w).trigger('click')
+    await flush()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(toggle(w).attributes('title')).toBe('会话地图')
+  })
+
+  it('opens the map only once both its code and its tree are here', async () => {
+    const tree = deferred()
+    fetchTree.mockReturnValueOnce(tree.promise)
+    const w = setup()
+    await toggle(w).trigger('click')
+    await flush()
+    expect(w.findComponent(MapStub).exists()).toBe(true)
+    expect(open).not.toHaveBeenCalled()
+    tree.resolve(persisted(1))
+    await flush()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(nodeIds(w)).toEqual(['child-1'])
+  })
 
   it('keeps the map button available while the branch is running', () => {
     const button = toggle(setup({ isRunning: true }))

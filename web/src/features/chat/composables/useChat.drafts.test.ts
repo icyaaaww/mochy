@@ -90,7 +90,7 @@ describe('a new conversation’s first message', () => {
 
   it('shows in the draft until the 202, then the draft is the branch: one entry, its stream on the real id', async () => {
     const { chat, drafts, store, key } = setup()
-    const sending = chat.sendMessage('replace id')
+    const sending = chat.sendMessage({ text: 'replace id' })
     // Before the 202 nothing is an entry: the bubble is the draft's and nothing streams.
     expect(chat.activeConversationId.value).toBeNull()
     expect(drafts.get(key)?.messages.map((m) => m.content)).toEqual(['replace id'])
@@ -126,7 +126,7 @@ describe('a new conversation’s first message', () => {
 
   it('carries its working bar on as the branch’s run: one object, its start and retries kept', async () => {
     const { chat, drafts, store, key } = setup()
-    const sending = chat.sendMessage('first')
+    const sending = chat.sendMessage({ text: 'first' })
     const bar = must(drafts.get(key)?.timing)
     must(sent[0]).callbacks.onRetry?.()
     expect(bar.reconnecting).toBe(true)
@@ -150,7 +150,7 @@ describe('a new conversation’s first message', () => {
       (on) => seen.push(on),
       { flush: 'sync' }
     )
-    const sending = chat.sendMessage('first')
+    const sending = chat.sendMessage({ text: 'first' })
     expect(store.isStreaming).toBe(true)
     accept(0, 'session_1')
     expect(store.isStreaming).toBe(true)
@@ -165,7 +165,7 @@ describe('a new conversation’s first message', () => {
 
   it('keeps what is typed meanwhile, which moves to the branch', async () => {
     const { chat, store, key } = setup()
-    const sending = chat.sendMessage('first')
+    const sending = chat.sendMessage({ text: 'first' })
     store.setDraft(key, 'and then')
     accept(0, 'session_1')
     expect(store.drafts).toEqual({ session_1: 'and then' })
@@ -176,7 +176,7 @@ describe('a new conversation’s first message', () => {
   it('a draft left before its 202 becomes its branch without taking the screen back', async () => {
     const { chat, drafts, key } = setup()
     chat.conversations.value.push({ id: 'other', title: 'o', updatedAt: 0, unreadCount: 0 })
-    const sending = chat.sendMessage('first')
+    const sending = chat.sendMessage({ text: 'first' })
     drafts.close()
     await chat.selectConversation('other')
     accept(0, 'session_1')
@@ -189,7 +189,7 @@ describe('a new conversation’s first message', () => {
 
   it('stopped once sent, cancels it by its key and keeps the message in the draft', async () => {
     const { chat, drafts, key } = setup()
-    const sending = chat.sendMessage('stop me')
+    const sending = chat.sendMessage({ text: 'stop me' })
     const runId = must(sent[0]).request.runId
     chat.stopStreaming()
     expect(drafts.get(key)?.timing?.stopping).toBe(true)
@@ -205,7 +205,7 @@ describe('a new conversation’s first message', () => {
   it('stopped once sent, shows a stop the server has not confirmed', async () => {
     cancelRunAdmission.mockRejectedValueOnce(new Error('offline'))
     const { chat, drafts, key } = setup()
-    const sending = chat.sendMessage('stop me')
+    const sending = chat.sendMessage({ text: 'stop me' })
     chat.stopStreaming()
     await sending
     expect(drafts.get(key)?.messages.at(-1)).toMatchObject({ role: 'assistant', status: 'error' })
@@ -214,7 +214,7 @@ describe('a new conversation’s first message', () => {
 
   it('a 202 that comes after the stop is still adopted, its run showing stopped', async () => {
     const { chat, drafts, store, key } = setup()
-    const sending = chat.sendMessage('stop me')
+    const sending = chat.sendMessage({ text: 'stop me' })
     chat.stopStreaming()
     accept(0, 'session_1')
     expect(drafts.adopted[key]).toBe('session_1')
@@ -226,7 +226,7 @@ describe('a new conversation’s first message', () => {
 
   it('rejected, stays a draft with a row; a retry resends it in full', async () => {
     const { chat, drafts, key } = setup()
-    const sending = chat.sendMessage('本地问题')
+    const sending = chat.sendMessage({ text: '本地问题' })
     must(sent[0]).callbacks.onError?.('Load failed')
     must(sent[0]).settle()
     await sending
@@ -389,7 +389,7 @@ describe('a branch run before its 202', () => {
 
   it('a send while it still awaits its 202 goes back to the source’s composer', async () => {
     const { chat, store, editing } = await editSource()
-    await chat.sendMessage('meanwhile')
+    await chat.sendMessage({ text: 'meanwhile' })
     expect(sent).toHaveLength(1)
     expect(store.composerRestores.source?.map((r) => r.text)).toEqual(['meanwhile'])
     expect(shown(chat)).toEqual(['asked again'])
@@ -499,7 +499,7 @@ describe('a branch run before its 202', () => {
     await editing
     expect(store.viewOf('source')?.pending).toBeUndefined()
     expect(shown(chat)).toEqual(['asked again'])
-    const resend = chat.sendMessage('asked again')
+    const resend = chat.sendMessage({ text: 'asked again' })
     expect(must(sent[1]).request).toMatchObject({ sessionId: 'source', branchFromRoot: true })
     must(sent[1]).settle()
     await resend
@@ -546,7 +546,7 @@ describe('a branch run before its 202', () => {
       anchor: 2,
       branch: true,
     })
-    const sending = opened.chat.sendMessage('from the node')
+    const sending = opened.chat.sendMessage({ text: 'from the node' })
     expect(must(sent[0]).request).toMatchObject({
       sessionId: 'session_old',
       branchParentMessageId: 2,
@@ -621,7 +621,7 @@ describe('a branch run before its 202', () => {
     const chat = useChat()
     await chat.selectConversation(DEMO_CONVERSATION_ID)
     const demo = chat.messages.value[DEMO_CONVERSATION_ID]?.length ?? 0
-    const sending = chat.sendMessage('hi')
+    const sending = chat.sendMessage({ text: 'hi' })
     // The demo's path is shown, never sent.
     expect(must(sent[0]).request.sessionId).toBeUndefined()
     expect(must(sent[0]).request.messages).toHaveLength(1)
@@ -639,7 +639,7 @@ describe('a branch run before its 202', () => {
     await chat.selectConversation(DEMO_CONVERSATION_ID)
     const demo = chat.messages.value[DEMO_CONVERSATION_ID] ?? []
     const question = must(demo[0])
-    const sending = chat.sendMessage('hi')
+    const sending = chat.sendMessage({ text: 'hi' })
     reject(0)
     await sending
     const retry = chat.regenerateMessage(DEMO_CONVERSATION_ID, must(demo.at(-1)).id, {})
@@ -657,7 +657,7 @@ describe('a branch run before its 202', () => {
     await chat.selectConversation(DEMO_CONVERSATION_ID)
     const demo = chat.messages.value[DEMO_CONVERSATION_ID] ?? []
     const question = must(demo.find((m) => m.role === 'user'))
-    const sending = chat.sendMessage('hi')
+    const sending = chat.sendMessage({ text: 'hi' })
     reject(0)
     await sending
     const edit = chat.editMessage(DEMO_CONVERSATION_ID, question.id, 'asked of the demo', {})

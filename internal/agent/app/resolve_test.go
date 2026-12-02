@@ -82,7 +82,8 @@ func TestResolveRunConfig(t *testing.T) {
 		cfg.Source != (domain.PresetRef{Kind: domain.RefUser, ID: "p1", Version: 1}) {
 		t.Fatalf("cfg = %+v", cfg)
 	}
-	wantSel := tool.Selection{Mode: "agent", Groups: []string{"fs"}, Skills: []string{"pdf"}}
+	// m1 declares no input modalities, so it takes images.
+	wantSel := tool.Selection{Mode: "agent", Groups: []string{"fs"}, Skills: []string{"pdf"}, MainAcceptsImages: true}
 	if !reflect.DeepEqual(r.Selection, wantSel) {
 		t.Fatalf("Selection = %+v, want %+v", r.Selection, wantSel)
 	}

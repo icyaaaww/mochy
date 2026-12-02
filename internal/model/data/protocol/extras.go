@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 
+	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
@@ -24,10 +25,24 @@ const openRouterDetails = "openrouter_reasoning_details"
 // and of its calls; OpenRouter's reasoning details; the
 // endpoint print every reply carries (originModel); a Responses reply's
 // output items, for its replay (responsesItemsKey); and a Claude reply's
-// blocks, when its thinking needs them to go back (claudeBlocksKey).
+// blocks, when its thinking needs them to go back (claudeBlocksKey); and
+// what a reply's generated images were (app.ImageReplyExtra).
+//
+// Three of them are bound to the reply's parts (wire.Codec.PartBound), so
+// a reply whose parts history rewrote does not send them back: Gemini's
+// part signatures, matched to the parts by place; a Responses reply's
+// items and a Claude reply's blocks, which carry its text and would send
+// it back unrewritten. A Claude reply whose blocks no longer hold is lost
+// (claudeBlocks.Lost), so neither it nor an earlier reply sends thinking
+// and the thinking kept leaves no gap; the call signatures and the plain
+// thinking signature go with the calls and the thinking, which stay.
 func RegisterExtras(r *wire.Registry) error {
 	geminiCallListCodec := wire.RuntimeOnly(wire.JSONCodec[[][]byte]())
 	geminiCallListCodec.SyncCallIDs = syncGeminiCallSignatures
+	claudeLost, err := json.Marshal(claudeBlocks{Lost: true})
+	if err != nil {
+		return err
+	}
 	for _, e := range []struct {
 		key   string
 		codec wire.Codec
@@ -35,13 +50,14 @@ func RegisterExtras(r *wire.Registry) error {
 		{extraRequestID, wire.JSONCodec[string]()},
 		{claudeSignature, wire.JSONCodec[string]()},
 		{geminiSignature, wire.JSONCodec[[]byte]()},
-		{geminiPartSignatures, wire.JSONCodec[[][]byte]()},
+		{geminiPartSignatures, wire.PartBoundTo(wire.JSONCodec[[][]byte](), nil)},
 		{geminiCallSignatures, wire.JSONCodec[map[string][]byte]()},
 		{geminiCallSigList, geminiCallListCodec},
 		{openRouterDetails, wire.JSONCodec[json.RawMessage]()},
 		{endpointKey, wire.RuntimeOnly(wire.JSONCodec[string]())},
-		{responsesItemsKey, wire.RuntimeOnly(wire.JSONCodec[responsesItems]())},
-		{claudeBlocksKey, wire.RuntimeOnly(wire.JSONCodec[claudeBlocks]())},
+		{responsesItemsKey, wire.PartBoundTo(wire.RuntimeOnly(wire.JSONCodec[responsesItems]()), nil)},
+		{claudeBlocksKey, wire.PartBoundTo(wire.RuntimeOnly(wire.JSONCodec[claudeBlocks]()), claudeLost)},
+		{app.ImageReplyExtra, wire.JSONCodec[app.ImageReplyMeta]()},
 	} {
 		if err := r.Register(e.key, e.codec); err != nil {
 			return err

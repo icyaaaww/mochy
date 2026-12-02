@@ -260,6 +260,99 @@ describe('streaming sanitizer', () => {
   })
 })
 
+describe('markdown sanitizer: attachment images', () => {
+  const img = (html: string, resolve?: (ref: string) => string | undefined) =>
+    parse(sanitizeMarkdownHtml(html, resolve && { resolveAttachmentSrc: resolve })).querySelector(
+      'img'
+    )
+
+  it('shows an attachment image from the address its canonical reference resolves to', () => {
+    const asked: string[] = []
+    const image = img('<img src="attachment:/n1/0" alt="a">', (ref) => {
+      asked.push(ref)
+      return 'https://cdn.test/n1-0.png?sig=1'
+    })
+    expect(asked).toEqual(['attachment:/n1/0'])
+    expect(image?.getAttribute('src')).toBe('https://cdn.test/n1-0.png?sig=1')
+    expect(image?.getAttribute('data-attachment-ref')).toBe('attachment:/n1/0')
+    expect(image?.getAttribute('alt')).toBe('a')
+  })
+
+  it.each([
+    ['a plain link', 'http://cdn.test/a.png'],
+    ["the server's blob path", '/api/blob/k1'],
+    ['inline bytes', 'data:image/png;base64,AAAA'],
+  ])('accepts %s', (_, src) => {
+    expect(img('<img src="attachment:/n1/2">', () => src)?.getAttribute('src')).toBe(src)
+  })
+
+  it.each([
+    ['unresolved', undefined],
+    ['a script URL', 'javascript:alert(1)'],
+    ['an HTML data URL', 'data:text/html,<script>alert(1)</script>'],
+    ['a blob URL', 'blob:https://app.test/1'],
+  ])('leaves no source for an attachment that is %s', (_, src) => {
+    const image = img('<img src="attachment:/n1/0">', () => src)
+    expect(image?.hasAttribute('src')).toBe(false)
+    expect(image?.hasAttribute('data-attachment-ref')).toBe(false)
+  })
+
+  it('resolves nothing without a resolver, for a malformed reference or a link', () => {
+    expect(img('<img src="attachment:/n1/0">')?.hasAttribute('src')).toBe(false)
+    const resolve = vi.fn(() => 'https://cdn.test/x.png')
+    expect(img('<img src="attachment:/n1/01">', resolve)?.hasAttribute('src')).toBe(false)
+    const link = parse(
+      sanitizeMarkdownHtml('<a href="attachment:/n1/0">x</a>', { resolveAttachmentSrc: resolve })
+    ).querySelector('a')
+    expect(link?.hasAttribute('href')).toBe(false)
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('keeps the resolver to its own call', () => {
+    img('<img src="attachment:/n1/0">', () => 'https://cdn.test/x.png')
+    expect(img('<img src="attachment:/n1/0">')?.hasAttribute('src')).toBe(false)
+  })
+
+  it('shows what a reference resolves to now in a growing document', () => {
+    const resolved: { src?: string } = {}
+    const sanitize = createStreamingSanitizer((node) => node.textContent ?? '', {
+      resolveAttachmentSrc: () => resolved.src,
+    })
+    const html = '<p>a</p><blockquote><p><img src="attachment:/n1/0"></p></blockquote>'
+    expect(
+      parse(
+        sanitize(html)
+          .map((b) => b.html)
+          .join('')
+      ).querySelector('img[src]')
+    ).toBeNull()
+    resolved.src = 'https://cdn.test/x.png'
+    const image = parse(
+      sanitize(html)
+        .map((b) => b.html)
+        .join('')
+    ).querySelector('img')
+    expect(image?.getAttribute('src')).toBe('https://cdn.test/x.png')
+  })
+
+  it('reads a reference again however its scheme is cased', () => {
+    const resolved: { src?: string } = {}
+    const sanitize = createStreamingSanitizer((node) => node.textContent ?? '', {
+      resolveAttachmentSrc: () => resolved.src,
+    })
+    const html = '<blockquote><p><img src="ATTACHMENT:/n1/0"></p></blockquote>'
+    const shown = () =>
+      parse(
+        sanitize(html)
+          .map((b) => b.html)
+          .join('')
+      ).querySelector('img')
+    expect(shown()?.hasAttribute('src')).toBe(false)
+    resolved.src = 'https://cdn.test/x.png'
+    expect(shown()?.getAttribute('src')).toBe('https://cdn.test/x.png')
+  })
+})
+
 describe('MdPreview with the sanitizer', () => {
   let wrapper: VueWrapper | null = null
   afterEach(() => {

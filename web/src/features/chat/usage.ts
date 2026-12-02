@@ -8,6 +8,8 @@ export interface TokenUsage {
   completion: number
   /** Input tokens read from the provider's prompt cache. */
   cached: number
+  /** Number of images generated in this round (for per-image or hybrid billed models). */
+  generatedImages?: number
 }
 
 interface RawTokenUsage {
@@ -17,6 +19,7 @@ interface RawTokenUsage {
   output?: number
   reasoning?: number
   total?: number
+  generated_images?: number
 }
 
 const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
@@ -25,17 +28,20 @@ const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v 
 export function parseTokenUsage(raw: unknown): TokenUsage | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const u = raw as RawTokenUsage
+  const generatedImages = count(u.generated_images)
   const usage: TokenUsage = {
     prompt: count(u.input),
     completion: count(u.output),
     cached: count(u.cache_read),
+    ...(generatedImages > 0 ? { generatedImages } : {}),
   }
-  return usage.prompt === 0 && usage.completion === 0 ? undefined : usage
+  return usage.prompt === 0 && usage.completion === 0 && generatedImages === 0 ? undefined : usage
 }
 
 export interface ConversationUsage {
-  /** What the latest round filled: its input plus its output, thinking included. */
-  context: number
+  /** What the latest round that read the conversation filled: its input plus its output,
+   * thinking included. Absent when no such round reported tokens. */
+  context?: number
   input: number
   output: number
   cached: number
@@ -55,29 +61,38 @@ const WARN_AT = 0.8
 
 /** One entry per model call: a call split into several entries (one per tool
  * call) carries its usage on the first of them only. */
-const rounds = (messages: readonly Message[]): TokenUsage[] =>
-  messages.flatMap((m) => (m.role === 'assistant' && m.usage ? [m.usage] : []))
+const rounds = (messages: readonly Message[]) =>
+  messages.filter((m): m is Message & { usage: TokenUsage } => m.role === 'assistant' && !!m.usage)
 
-/** Everything the conversation's usage displays read, derived once. */
+/** Everything the conversation's usage displays read, derived once; undefined when no round
+ * reported usage, or when the rounds only generated images and counted no tokens. */
 export function summarizeUsage(
   messages: readonly Message[],
   window?: number
 ): ConversationUsage | undefined {
   const list = rounds(messages)
-  const latest = list.at(-1)
-  if (!latest) return undefined
+  if (!list.length) return undefined
   let input = 0
   let output = 0
   let cached = 0
-  for (const u of list) {
+  let generatedImages = 0
+  for (const { usage: u } of list) {
     input += u.prompt
     output += u.completion
     cached += u.cached
+    generatedImages += u.generatedImages ?? 0
   }
-  const context = latest.prompt + latest.completion
-  const share = window ? Math.min(1, context / window) : undefined
+  // Images are not shown as usage; image rounds alone leave nothing to show.
+  if (input === 0 && output === 0 && cached === 0 && generatedImages > 0) return undefined
+  // The next request sends what the latest round that read the conversation filled. A
+  // pure-image round reads only its own prompt; a round without token counts measured nothing.
+  const latest = list.findLast(
+    (m) => !m.imageGen?.pure_image && m.usage.prompt + m.usage.completion > 0
+  )?.usage
+  const context = latest && latest.prompt + latest.completion
+  const share = context !== undefined && window ? Math.min(1, context / window) : undefined
   return {
-    context,
+    ...(context !== undefined ? { context } : {}),
     input,
     output,
     cached,

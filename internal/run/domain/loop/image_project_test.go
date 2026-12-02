@@ -1,0 +1,551 @@
+package loop
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
+)
+
+func shownOf(nodes []wire.Node) []Shown {
+	out := make([]Shown, len(nodes))
+	for i := range nodes {
+		out[i] = Shown{Kind: ShowNode, Index: i}
+	}
+	return out
+}
+
+func imagePartsOf(n wire.Node) []wire.Image {
+	var out []wire.Image
+	for _, p := range n.Parts {
+		if img, ok := p.(wire.Image); ok {
+			out = append(out, img)
+		}
+	}
+	return out
+}
+
+func textOf(n wire.Node) string {
+	var b strings.Builder
+	for _, p := range n.Parts {
+		if t, ok := p.(wire.Text); ok {
+			b.WriteString(t.Text)
+		}
+	}
+	return b.String()
+}
+
+func TestProjectPureImageDropsHistory(t *testing.T) {
+	t.Parallel()
+	nodes := []wire.Node{
+		{ID: "u1", Role: wire.RoleUser, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{wire.Text{Text: "old prompt"}}},
+		{ID: "a1", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{wire.Image{Key: "u/o1/old.png", Mime: "image/png"}}},
+		{ID: "u2", Role: wire.RoleUser, Origin: wire.Origin{Run: "r2"}, Parts: wire.Parts{
+			wire.Text{Text: "paint a lighthouse"},
+			wire.Image{Key: "u/o1/ref.png", Mime: "image/png"},
+		}},
+		{ID: "u3", Role: wire.RoleUser, Origin: wire.Origin{Run: "r2"}, Display: json.RawMessage(`{"system_reminder":true}`),
+			Parts: wire.Parts{wire.Text{Text: "system notice"}}},
+	}
+	res := ProjectContextImages(ImageProjectionInput{
+		Mode:       ProjectPureImage,
+		CurrentRun: "r2",
+		Entries:    timeline(nodes...),
+		Body:       shownOf(nodes),
+	})
+	if res.Err != nil || len(res.Entries) != 1 || res.Entries[0].Shown.Index != 2 || res.Entries[0].Modified {
+		t.Fatalf("pure image entries = %+v, err=%v, want only unmodified current-run user index 2", res.Entries, res.Err)
+	}
+
+	// Without a user node belonging to CurrentRun (e.g., TaskNotice-only wake),
+	// projectPureImage refuses to redraw an earlier turn's prompt.
+	missing := ProjectContextImages(ImageProjectionInput{
+		Mode:       ProjectPureImage,
+		CurrentRun: "r3",
+		Entries:    timeline(nodes...),
+		Body:       shownOf(nodes),
+	})
+	if !errors.Is(missing.Err, ErrMissingPureImageTurn) {
+		t.Fatalf("missing current-run user turn err = %v, want ErrMissingPureImageTurn", missing.Err)
+	}
+
+	// Regenerate/continue explicitly opts into historical anchor resolution.
+	regen := ProjectContextImages(ImageProjectionInput{
+		Mode:                  ProjectPureImage,
+		CurrentRun:            "r3",
+		AllowHistoricalAnchor: true,
+		Entries:               timeline(nodes...),
+		Body:                  shownOf(nodes),
+	})
+	if regen.Err != nil || len(regen.Entries) != 1 || regen.Entries[0].Shown.Index != 2 {
+		t.Fatalf("regenerate anchor entries = %+v, err=%v", regen.Entries, regen.Err)
+	}
+}
+
+func TestProjectTextOnlyFoldsAllImages(t *testing.T) {
+	t.Parallel()
+	disp, err := json.Marshal(map[string]any{
+		"image_gen": map[string]any{
+			"model":  "img-gen-model",
+			"prompt": "red fox in snow",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := []wire.Node{
+		{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{
+			wire.Text{Text: "describe this"},
+			wire.Image{Key: "u/o1/u.png", Mime: "image/png"},
+		}},
+		{ID: "a1", Role: wire.RoleAssistant, Display: disp, Parts: wire.Parts{
+			wire.Image{Key: "u/o1/g.png", Mime: "image/png"},
+		}},
+		{ID: "t_gen", Role: wire.RoleTool, Parts: wire.Parts{
+			wire.ToolResult{CallID: "c1", Name: toolsdomain.ToolGenerateImage, Content: "Generated attachment:/t_gen/0", Status: wire.ToolOK},
+			wire.Image{Key: "u/o1/tool_gen.png", Mime: "image/png"},
+		}},
+		{ID: "t_insp", Role: wire.RoleTool, Parts: wire.Parts{
+			wire.ToolResult{CallID: "c2", Name: toolsdomain.ToolRead, Content: "Inspected image", Status: wire.ToolOK},
+			wire.Image{Key: "u/o1/insp.png", Mime: "image/png", SourceRef: resourceuri.AttachmentRef{Node: "a1", Index: 0}},
+		}},
+	}
+	res := ProjectContextImages(ImageProjectionInput{
+		Mode:    ProjectTextOnly,
+		Entries: timeline(nodes...),
+		Body:    shownOf(nodes),
+	})
+	for i, e := range res.Entries {
+		if !e.Modified {
+			t.Fatalf("entry %d should be modified", i)
+		}
+		if imgs := imagePartsOf(e.Node); len(imgs) != 0 {
+			t.Fatalf("entry %d still carries %d image(s)", i, len(imgs))
+		}
+	}
+	if got := textOf(res.Entries[0].Node); !strings.Contains(got, "attachment:/u1/0") || !strings.Contains(got, "describe this") {
+		t.Fatalf("user node projected text = %q", got)
+	}
+	if got := textOf(res.Entries[1].Node); !strings.Contains(got, "attachment:/a1/0") || !strings.Contains(got, "img-gen-model") || !strings.Contains(got, "red fox in snow") {
+		t.Fatalf("assistant node projected text = %q", got)
+	}
+	if r, ok := res.Entries[2].Node.Result(); !ok || r.Content != "Generated attachment:/t_gen/0" {
+		t.Fatalf("display-only generate_image tool result = %+v", r)
+	}
+	if r, ok := res.Entries[3].Node.Result(); !ok || !strings.Contains(r.Content, "attachment:/t_insp/0") || !strings.Contains(r.Content, "copy of attachment:/a1/0") {
+		t.Fatalf("Read copy tool result = %+v", r)
+	}
+}
+
+func TestProjectAgentLazyRead(t *testing.T) {
+	t.Parallel()
+	pureDisp, err := json.Marshal(map[string]any{
+		"image_gen": map[string]any{"model": "pure-img", "prompt": "castle", "pure_image": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := []wire.Node{
+		// Historical user attachment on a pure-image run, marked so at its
+		// admission: folded to ref.
+		{ID: "u_pure", Role: wire.RoleUser, Origin: wire.Origin{Run: "r_pure"}, Display: json.RawMessage(`{"pure_image":true}`), Parts: wire.Parts{
+			wire.Text{Text: "edit this"},
+			wire.Image{Key: "u/o1/ref.png", Mime: "image/png"},
+		}},
+		// Historical pure-image assistant reply: folded to ref.
+		{ID: "a_pure", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r_pure"}, Display: pureDisp, Parts: wire.Parts{
+			wire.Image{Key: "u/o1/out.png", Mime: "image/png"},
+		}},
+		// Historical conversational/Agent user attachment: pixels kept.
+		{ID: "u_chat", Role: wire.RoleUser, Origin: wire.Origin{Run: "r_chat"}, Parts: wire.Parts{
+			wire.Text{Text: "normal upload"},
+			wire.Image{Key: "u/o1/upload.png", Mime: "image/png"},
+		}},
+		// generate_image tool node: display-only pixels stripped.
+		{ID: "t_gen", Role: wire.RoleTool, Origin: wire.Origin{Run: "r_agent"}, Parts: wire.Parts{
+			wire.ToolResult{CallID: "c1", Name: toolsdomain.ToolGenerateImage, Content: "Saved attachment:/t_gen/0", Status: wire.ToolOK},
+			wire.Image{Key: "u/o1/gen.png", Mime: "image/png"},
+		}},
+		// Read copy: pixels kept.
+		{ID: "t_insp", Role: wire.RoleTool, Origin: wire.Origin{Run: "r_agent"}, Parts: wire.Parts{
+			wire.ToolResult{CallID: "c2", Name: toolsdomain.ToolRead, Content: "Loaded", Status: wire.ToolOK},
+			wire.Image{Key: "u/o1/insp.png", Mime: "image/png", SourceRef: resourceuri.AttachmentRef{Node: "t_gen", Index: 0}},
+		}},
+		// Current-turn user attachment: pixels kept.
+		{ID: "u_cur", Role: wire.RoleUser, Origin: wire.Origin{Run: "r_agent"}, Parts: wire.Parts{
+			wire.Text{Text: "compare"},
+			wire.Image{Key: "u/o1/cur.png", Mime: "image/png"},
+		}},
+	}
+	res := ProjectContextImages(ImageProjectionInput{
+		Mode:       ProjectAgentLazyRead,
+		CurrentRun: "r_agent",
+		Entries:    timeline(nodes...),
+		Body:       shownOf(nodes),
+	})
+	if !res.Entries[0].Modified || len(imagePartsOf(res.Entries[0].Node)) != 0 || !strings.Contains(textOf(res.Entries[0].Node), "attachment:/u_pure/0") {
+		t.Fatalf("pure-image user ref should fold: %+v", res.Entries[0])
+	}
+	if !res.Entries[1].Modified || len(imagePartsOf(res.Entries[1].Node)) != 0 || !strings.Contains(textOf(res.Entries[1].Node), "attachment:/a_pure/0") {
+		t.Fatalf("assistant image should fold: %+v", res.Entries[1])
+	}
+	if got := partsOf(nodes, res.Entries[2]); !slices.Equal(got, []string{"text: normal upload",
+		"text: [image attachment:/u_chat/0 | user attachment | image/png]", "image: u/o1/upload.png"}) {
+		t.Fatalf("conversational user attachment should keep its pixels behind its label: %q", got)
+	}
+	if !res.Entries[3].Modified || len(imagePartsOf(res.Entries[3].Node)) != 0 {
+		t.Fatalf("generate_image tool pixels must be stripped: %+v", res.Entries[3])
+	}
+	if r, ok := res.Entries[4].Node.Result(); len(imagePartsOf(res.Entries[4].Node)) != 1 || !ok ||
+		r.Content != "Loaded\n[image attachment:/t_insp/0 | copy of attachment:/t_gen/0]" {
+		t.Fatalf("Read copy should keep its pixels, labelled in its text: %+v", res.Entries[4].Node)
+	}
+	if len(imagePartsOf(projectedNode(nodes, res.Entries[5]))) != 1 {
+		t.Fatalf("current-turn user attachment must keep its pixels: %+v", res.Entries[5])
+	}
+}
+
+func TestProjectAgentLazyReadDetectsFailedCustomPureImageTurn(t *testing.T) {
+	t.Parallel()
+	// Custom pure-image model whose turn failed before committing an assistant
+	// reply still carries Display {"pure_image":true} on its user node.
+	nodes := []wire.Node{
+		{
+			ID:      "u_failed_pure",
+			Role:    wire.RoleUser,
+			Origin:  wire.Origin{Run: "r_custom_pure", Model: "custom-img-model"},
+			Display: json.RawMessage(`{"pure_image":true}`),
+			Parts: wire.Parts{
+				wire.Text{Text: "edit this"},
+				wire.Image{Key: "u/o1/ref.png", Mime: "image/png"},
+			},
+		},
+		{
+			ID:     "u_agent",
+			Role:   wire.RoleUser,
+			Origin: wire.Origin{Run: "r_agent"},
+			Parts:  wire.Parts{wire.Text{Text: "try again with agent"}},
+		},
+	}
+	res := ProjectContextImages(ImageProjectionInput{
+		Mode:       ProjectAgentLazyRead,
+		CurrentRun: "r_agent",
+		Entries:    timeline(nodes...),
+		Body:       shownOf(nodes),
+	})
+	if !res.Entries[0].Modified || len(imagePartsOf(res.Entries[0].Node)) != 0 ||
+		!strings.Contains(textOf(res.Entries[0].Node), "attachment:/u_failed_pure/0") {
+		t.Fatalf("failed custom pure-image user ref should fold: %+v", res.Entries[0])
+	}
+}
+
+// sentImageCount counts the image parts the projected request carries.
+// projectedNode is the node an entry sends: its rewrite, or else the original.
+func projectedNode(nodes []wire.Node, e ProjectedEntry) wire.Node {
+	if e.Modified {
+		return e.Node
+	}
+	return nodes[e.Shown.Index]
+}
+
+func sentImageCount(nodes []wire.Node, res ImageProjectionResult) int {
+	n := 0
+	for _, e := range res.Entries {
+		n += len(imagePartsOf(projectedNode(nodes, e)))
+	}
+	return n
+}
+
+// inspectCopy is a historical Read result whose resized copy names the
+// image it was derived from.
+func inspectCopy(id kernel.NodeID, key string, sourceRef resourceuri.AttachmentRef) wire.Node {
+	return wire.Node{ID: id, Role: wire.RoleTool, Origin: wire.Origin{Run: "r_agent"}, Parts: wire.Parts{
+		wire.ToolResult{CallID: "call_" + string(id), Name: toolsdomain.ToolRead, Content: "inspected", Status: wire.ToolOK},
+		wire.Image{Key: key, Mime: "image/jpeg", SourceRef: sourceRef},
+	}}
+}
+
+func projectVision(nodes []wire.Node) ImageProjectionResult {
+	return ProjectContextImages(ImageProjectionInput{
+		Mode:       ProjectVisionChat,
+		CurrentRun: "r_cur",
+		Entries:    timeline(nodes...),
+		Body:       shownOf(nodes),
+	})
+}
+
+func TestProjectVisionChatDedupsByOriginalBlob(t *testing.T) {
+	t.Parallel()
+	gen := wire.Node{ID: "a_gen", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r_old"}, Parts: wire.Parts{
+		wire.Image{Key: "u/o1/gen.png", Mime: "image/png"},
+	}}
+	insp := inspectCopy("t_insp", "u/o1/resized.jpg", resourceuri.AttachmentRef{Node: "a_gen", Index: 0})
+	reattach := wire.Node{ID: "u_cur", Role: wire.RoleUser, Origin: wire.Origin{Run: "r_cur"}, Parts: wire.Parts{
+		wire.Text{Text: "make the sky darker"},
+		wire.Image{Key: "u/o1/gen.png", Mime: "image/png"},
+	}}
+	ask := wire.Node{ID: "u_ask", Role: wire.RoleUser, Origin: wire.Origin{Run: "r_cur"}, Parts: wire.Parts{
+		wire.Text{Text: "what color is the hat?"},
+	}}
+
+	t.Run("inspection copy replaces its original", func(t *testing.T) {
+		nodes := []wire.Node{gen, insp, ask}
+		res := projectVision(nodes)
+		if !res.Entries[0].Modified || !strings.Contains(textOf(res.Entries[0].Node), "attachment:/a_gen/0") ||
+			len(imagePartsOf(projectedNode(nodes, res.Entries[1]))) != 1 {
+			t.Fatalf("original should fold behind its newer inspection copy: %+v", res.Entries)
+		}
+		if got := sentImageCount(nodes, res); got != 1 {
+			t.Fatalf("sent %d images, want 1", got)
+		}
+	})
+
+	t.Run("re-attached historical image sends only the current pixels", func(t *testing.T) {
+		nodes := []wire.Node{gen, reattach}
+		res := projectVision(nodes)
+		if !res.Entries[0].Modified || !strings.Contains(textOf(res.Entries[0].Node), "attachment:/a_gen/0") {
+			t.Fatalf("historical copy should fold to its ref: %+v", res.Entries[0])
+		}
+		if len(imagePartsOf(projectedNode(nodes, res.Entries[1]))) != 1 || sentImageCount(nodes, res) != 1 {
+			t.Fatalf("current turn should carry the only pixels: %+v", res.Entries[1])
+		}
+	})
+
+	t.Run("original, inspection copy and re-attachment send one copy", func(t *testing.T) {
+		nodes := []wire.Node{gen, insp, reattach}
+		res := projectVision(nodes)
+		if !res.Entries[0].Modified || !res.Entries[1].Modified || len(imagePartsOf(projectedNode(nodes, res.Entries[2]))) != 1 {
+			t.Fatalf("both historical copies should fold behind the current re-attachment: %+v", res.Entries)
+		}
+		if got := sentImageCount(nodes, res); got != 1 {
+			t.Fatalf("sent %d images, want 1", got)
+		}
+	})
+
+	t.Run("current turn keeps a repeated attachment as sent", func(t *testing.T) {
+		twice := wire.Node{ID: "u_twice", Role: wire.RoleUser, Origin: wire.Origin{Run: "r_cur"}, Parts: wire.Parts{
+			wire.Image{Key: "u/o1/gen.png", Mime: "image/png"},
+			wire.Text{Text: "before and after"},
+			wire.Image{Key: "u/o1/gen.png", Mime: "image/png"},
+		}}
+		nodes := []wire.Node{gen, twice}
+		res := projectVision(nodes)
+		if !res.Entries[0].Modified || len(imagePartsOf(projectedNode(nodes, res.Entries[1]))) != 2 || sentImageCount(nodes, res) != 2 {
+			t.Fatalf("history should fold and the current turn stay as sent: %+v", res.Entries)
+		}
+	})
+
+	// An inline-only image has no reference, so nothing can name it as an
+	// original: a copy claiming it does not merge with it.
+	t.Run("keyless original merges with nothing by reference", func(t *testing.T) {
+		inline := wire.Node{ID: "a_inline", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r_old"}, Parts: wire.Parts{
+			wire.Image{Mime: "image/png", Data: "iVBORw0KGgo="},
+		}}
+		nodes := []wire.Node{inline, inspectCopy("t_inline", "u/o1/inline.jpg", resourceuri.AttachmentRef{Node: "a_inline", Index: 0}), ask}
+		res := projectVision(nodes)
+		if res.Entries[0].Modified || sentImageCount(nodes, res) != 2 {
+			t.Fatalf("keyless original should stay apart from the copy: %+v", res.Entries)
+		}
+	})
+}
+
+func TestProjectVisionChatUnresolvableSourceRefStaysDistinct(t *testing.T) {
+	t.Parallel()
+	nodes := []wire.Node{
+		{ID: "a1", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r_old"}, Parts: wire.Parts{
+			wire.Image{Key: "u/o1/a1.png", Mime: "image/png"},
+		}},
+		// Blob keys spelled like the dangling SourceRefs below name other images.
+		{ID: "a2", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r_old"}, Parts: wire.Parts{
+			wire.Image{Key: "attachment:/gone/0", Mime: "image/png"},
+			wire.Image{Key: "not-a-ref", Mime: "image/png"},
+			wire.Image{Key: "attachment:/a1/3", Mime: "image/png"},
+		}},
+		inspectCopy("t_gone", "u/o1/c1.jpg", resourceuri.AttachmentRef{Node: "gone", Index: 0}),
+		inspectCopy("t_range", "u/o1/c2.jpg", resourceuri.AttachmentRef{Node: "a1", Index: 3}),
+		inspectCopy("t_bad", "u/o1/c3.jpg", resourceuri.AttachmentRef{Node: "not-a-ref", Index: -1}),
+		{ID: "u_ask", Role: wire.RoleUser, Origin: wire.Origin{Run: "r_cur"}, Parts: wire.Parts{
+			wire.Text{Text: "compare them"},
+		}},
+	}
+	res := projectVision(nodes)
+	for i, e := range res.Entries[:2] {
+		if e.Modified {
+			t.Fatalf("entry %d folded; an unresolvable SourceRef must not merge with another image", i)
+		}
+	}
+	if got := sentImageCount(nodes, res); got != 7 {
+		t.Fatalf("sent %d images, want all 7", got)
+	}
+}
+
+// visionBudgetFixture builds hist single-image historical nodes of histRaw
+// bytes each, oldest first, then one current-turn user node carrying cur
+// images of curRaw bytes each.
+func visionBudgetFixture(hist int, histRaw int64, cur int, curRaw int64) ([]wire.Node, map[string]int64) {
+	var nodes []wire.Node
+	sizes := make(map[string]int64)
+	for i := range hist {
+		key := fmt.Sprintf("u/o1/h%d.png", i)
+		sizes[key] = histRaw
+		nodes = append(nodes, wire.Node{
+			ID:     kernel.NodeID(fmt.Sprintf("a%d", i)),
+			Role:   wire.RoleAssistant,
+			Origin: wire.Origin{Run: "r_old"},
+			Parts:  wire.Parts{wire.Image{Key: key, Mime: "image/png"}},
+		})
+	}
+	parts := wire.Parts{wire.Text{Text: "compare"}}
+	for i := range cur {
+		key := fmt.Sprintf("u/o1/c%d.png", i)
+		sizes[key] = curRaw
+		parts = append(parts, wire.Image{Key: key, Mime: "image/png"})
+	}
+	nodes = append(nodes, wire.Node{ID: "u_cur", Role: wire.RoleUser, Origin: wire.Origin{Run: "r_cur"}, Parts: parts})
+	return nodes, sizes
+}
+
+func TestProjectVisionChatBudgetFoldsOnlyHistory(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		hist       int
+		histRaw    int64
+		cur        int
+		curRaw     int64
+		wantFolded int
+	}{
+		// 18 + 2 images exceed VisionMaxImages; one batch brings it to 12.
+		{"image count", 18, 100 << 10, 2, 100 << 10, VisionBatchFold},
+		// 5 x 3 MiB is 20 MiB of base64, over the payload budget.
+		{"history payload", 5, 3 << 20, 0, 0, 5},
+		// Two 5 MiB photos leave room for the newest 4 of 12 300 KiB images.
+		{"shared payload", 12, 300 << 10, 2, 5 << 20, VisionBatchFold},
+		// Three 5 MiB photos exceed the budget alone: every batch folds and
+		// the round still goes out with all three.
+		{"current turn alone over payload", 10, 100 << 10, 3, 5 << 20, 10},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			nodes, sizes := visionBudgetFixture(c.hist, c.histRaw, c.cur, c.curRaw)
+			res := ProjectContextImages(ImageProjectionInput{
+				Mode:       ProjectVisionChat,
+				CurrentRun: "r_cur",
+				Entries:    timeline(nodes...),
+				Body:       shownOf(nodes),
+				ImageSizes: sizes,
+			})
+			if res.Err != nil {
+				t.Fatalf("err = %v, want nil", res.Err)
+			}
+			for i := range c.hist {
+				folded := res.Entries[i].Modified && len(imagePartsOf(res.Entries[i].Node)) == 0
+				if folded != (i < c.wantFolded) {
+					t.Fatalf("historical entry %d folded=%v, want the oldest %d folded", i, folded, c.wantFolded)
+				}
+			}
+			if got := len(imagePartsOf(projectedNode(nodes, res.Entries[c.hist]))); got != c.cur {
+				t.Fatalf("current turn sent %d images, want all %d", got, c.cur)
+			}
+		})
+	}
+}
+
+func TestProjectVisionChatOversizedSingleImage(t *testing.T) {
+	t.Parallel()
+	nodes := []wire.Node{
+		{ID: "a_big", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{
+			wire.Image{Key: "u/o1/huge.png", Mime: "image/png"},
+		}},
+		{ID: "a_ok", Role: wire.RoleAssistant, Origin: wire.Origin{Run: "r2"}, Parts: wire.Parts{
+			wire.Image{Key: "u/o1/small.png", Mime: "image/png"},
+		}},
+		{ID: "u_cur", Role: wire.RoleUser, Origin: wire.Origin{Run: "r3"}, Parts: wire.Parts{
+			wire.Text{Text: "look"},
+		}},
+	}
+	sizes := map[string]int64{
+		"u/o1/huge.png":  11 << 20, // over the 10 MiB inline limit
+		"u/o1/small.png": 500 << 10,
+	}
+
+	// Without public URLs the historical image degrades to an explanatory ref.
+	inlineRes := ProjectContextImages(ImageProjectionInput{
+		Mode:       ProjectVisionChat,
+		CurrentRun: "r3",
+		Entries:    timeline(nodes...),
+		Body:       shownOf(nodes),
+		ImageSizes: sizes,
+	})
+	if inlineRes.OversizedCount != 1 {
+		t.Fatalf("OversizedCount = %d, want 1", inlineRes.OversizedCount)
+	}
+	if !inlineRes.Entries[0].Modified || len(imagePartsOf(inlineRes.Entries[0].Node)) != 0 ||
+		!strings.Contains(textOf(inlineRes.Entries[0].Node), "attachment:/a_big/0") ||
+		!strings.Contains(textOf(inlineRes.Entries[0].Node), "10 MiB") {
+		t.Fatalf("oversized image should degrade gracefully: %+v", inlineRes.Entries[0])
+	}
+	if inlineRes.Entries[1].Modified {
+		t.Fatalf("normal-sized image must stay unmodified")
+	}
+
+	// A model that takes links gets the same image by URL, untouched.
+	pubRes := ProjectContextImages(ImageProjectionInput{
+		Mode:        ProjectVisionChat,
+		CurrentRun:  "r3",
+		LinksImages: true,
+		Entries:     timeline(nodes...),
+		Body:        shownOf(nodes),
+		ImageSizes:  sizes,
+	})
+	if pubRes.OversizedCount != 0 || pubRes.Entries[0].Modified {
+		t.Fatalf("a model that links images should not lose the oversized one: count=%d mod=%v", pubRes.OversizedCount, pubRes.Entries[0].Modified)
+	}
+
+	// A current-turn photo over the limit goes out as sent, adding no notice
+	// of its own; only the historical image degrades.
+	photoNodes := []wire.Node{nodes[0], {ID: "u_photo", Role: wire.RoleUser, Origin: wire.Origin{Run: "r3"}, Parts: wire.Parts{
+		wire.Text{Text: "what is this?"},
+		wire.Image{Key: "u/o1/photo.jpg", Mime: "image/jpeg"},
+	}}}
+	photoRes := ProjectContextImages(ImageProjectionInput{
+		Mode:       ProjectVisionChat,
+		CurrentRun: "r3",
+		Entries:    timeline(photoNodes...),
+		Body:       shownOf(photoNodes),
+		ImageSizes: map[string]int64{"u/o1/huge.png": 11 << 20, "u/o1/photo.jpg": 12 << 20},
+	})
+	if photoRes.Err != nil || photoRes.OversizedCount != 1 || !photoRes.Entries[0].Modified ||
+		len(imagePartsOf(projectedNode(photoNodes, photoRes.Entries[1]))) != 1 {
+		t.Fatalf("current-turn photo should be kept, history degraded: err=%v count=%d entries=%+v",
+			photoRes.Err, photoRes.OversizedCount, photoRes.Entries)
+	}
+
+	// Tool images always inline, so one over the limit degrades even with
+	// public URLs.
+	toolNodes := []wire.Node{
+		{ID: "t_big", Role: wire.RoleTool, Origin: wire.Origin{Run: "r1"}, Parts: wire.Parts{
+			wire.ToolResult{CallID: "c1", Name: toolsdomain.ToolRead, Content: "loaded", Status: wire.ToolOK},
+			wire.Image{Key: "u/o1/tool_big.png", Mime: "image/png"},
+		}},
+		{ID: "u_next", Role: wire.RoleUser, Origin: wire.Origin{Run: "r2"}, Parts: wire.Parts{wire.Text{Text: "next"}}},
+	}
+	toolRes := ProjectContextImages(ImageProjectionInput{
+		Mode:        ProjectVisionChat,
+		CurrentRun:  "r2",
+		LinksImages: true,
+		Entries:     timeline(toolNodes...),
+		Body:        shownOf(toolNodes),
+		ImageSizes:  map[string]int64{"u/o1/tool_big.png": 11 << 20},
+	})
+	if toolRes.OversizedCount != 1 || !toolRes.Entries[0].Modified {
+		t.Fatalf("oversized tool image degrades even when the model links images: %+v", toolRes)
+	}
+}

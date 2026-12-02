@@ -1,0 +1,29 @@
+{
+  "doc_url": "https://platform.openai.com/docs/api-reference/images/create",
+  "doc_date": "2026-11",
+  "protocol": "P3 OpenAI/NewAPI POST /images/generations (JSON request with deterministic size, optional output_format=webp, zero response_format; response carries b64_json, revised_prompt, usage)",
+  "ok_response": {
+    "created": 1795478400,
+    "output_format": "webp",
+    "data": [
+      {
+        "b64_json": "UklGRhAAAABXRUJQVlA4IAgAAAAwAQCdASoBAA==",
+        "revised_prompt": "a snow-dusted mountain peak at dawn"
+      }
+    ],
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 100,
+      "total_tokens": 112,
+      "input_tokens_details": {
+        "cached_tokens": 0
+      }
+    }
+  },
+  "envelope_safety_error": {
+    "base_resp": {
+      "status_code": 1,
+      "status_msg": "output blocked by safety filter"
+    }
+  }
+}

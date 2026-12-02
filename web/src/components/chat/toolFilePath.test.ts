@@ -24,6 +24,11 @@ describe('displayFilePath', () => {
     expect(displayFilePath('space:/')).toBe('space:/')
   })
 
+  it('shows an attachment reference whole, never as a workspace file or its last segment', () => {
+    expect(displayFilePath('attachment:/n_1/0')).toBe('attachment:/n_1/0')
+    expect(displayFilePath('attachment:/workspace/3')).toBe('attachment:/workspace/3')
+  })
+
   it('keeps a malformed or retired reference as written rather than as a workspace file', () => {
     expect(displayFilePath('files://workspace/a.txt')).toBe('files://workspace/a.txt')
     expect(displayFilePath('space://workspace/a.txt')).toBe('space://workspace/a.txt')

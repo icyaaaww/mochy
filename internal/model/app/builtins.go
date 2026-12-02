@@ -77,6 +77,12 @@ func builtinCatalog() []DefaultModel {
 	m := func(id, name, desc string, window int) DefaultModel {
 		return DefaultModel{ID: id, Name: name, Description: desc, ContextWindow: window}
 	}
+	img := func(id, name, desc string, window int) DefaultModel {
+		caps := domain.EffectiveCapabilities(id, domain.Capabilities{
+			Limits: domain.Limits{ContextWindow: 65_536, MaxOutput: 8192},
+		})
+		return DefaultModel{ID: id, Name: name, Description: desc, ContextWindow: window, Caps: caps}
+	}
 	return []DefaultModel{
 		m("deepseek-v4-pro", "DeepSeek V4 Pro", "Advanced reasoning model", 1_000_000),
 		m("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "Fast DeepSeek with thinking mode", 1_000_000),
@@ -93,8 +99,15 @@ func builtinCatalog() []DefaultModel {
 		m("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Fast reasoning for everyday coding and agents", 1_048_576),
 		m("gemini-4-argon", "Gemini 4 Argon", "Google flagship model", 1_048_576),
 		m("gemini-3.8-flash", "Gemini 3.8 Flash", "Fast frontier intelligence", 1_048_576),
-		m("gemini-3-pro-image", "Nano Banana Pro", "Gemini 3 Pro image generation", 65_536),
-		m("gemini-nano-banana-2.1", "Nano Banana 2.1", "Fast Gemini image generation", 65_536),
+		img("gemini-3-pro-image", "Nano Banana Pro", "Gemini 3 Pro image generation", 65_536),
+		img("gemini-nano-banana-2.1", "Nano Banana 2.1", "Fast Gemini image generation", 65_536),
+		img("gpt-image-2.6-sunburst", "GPT Image 2.6 Sunburst", "High-precision image generation and editing", 0),
+		img("gpt-image-2.6-flare", "GPT Image 2.6 Flare", "Fast image generation and editing", 0),
+		img("minimax-h3-image", "MiniMax H3 Image", "High-resolution image generation and editing", 0),
+		img("minimax-h3-image-highspeed", "MiniMax H3 Image Highspeed", "High-speed image generation and editing", 0),
+		img("glm-image", "GLM-Image", "Text-to-image generation", 0),
+		img("doubao-seedream-5-5", "Seedream 5.5", "High-precision image generation and editing", 0),
+		img("qwen-image-3.0-pro", "Qwen-Image 3.0 Pro", "Long-prompt image generation and editing", 0),
 		m("grok-4.7", "Grok 4.7", "xAI's most intelligent and fastest model", 500_000),
 		m("qwen4-max", "Qwen4 Max", "Multimodal reasoning for coding and complex agents", 1_000_000),
 		m("glm-5.3", "GLM 5.3", "Advanced ChatGLM model", 1_048_576),

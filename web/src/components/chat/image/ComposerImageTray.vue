@@ -1,0 +1,364 @@
+<script setup lang="ts">
+import { ChevronLeft, ChevronRight, Image, Quote, RefreshCw, X } from '@/shared/icons'
+import type { MessageImageItem } from '@/shared/models/imageCapabilities'
+import type { ComposerImageAttachment } from '@/features/chat/types'
+import { injectImageLightbox } from './imageLightboxContext'
+import { formatImageSize, uploadLabel } from './useComposerAttachments'
+
+// The composer's images in the order they are sent: new uploads and quoted images share
+// one row, each where it was added or moved to.
+const props = defineProps<{
+  images: readonly ComposerImageAttachment[]
+  editing?: boolean
+}>()
+
+const emit = defineEmits<{
+  remove: [id: string]
+  move: [id: string, delta: -1 | 1]
+  retry: [id: string]
+}>()
+
+const lightbox = injectImageLightbox()
+
+const srcOf = (image: ComposerImageAttachment) =>
+  image.previewUrl || (image.data ? `data:${image.mimeType};base64,${image.data}` : '')
+
+const nameOf = (image: ComposerImageAttachment) =>
+  image.name || (image.quotedRef ? '引用的图片' : '图片')
+
+const titleOf = (image: ComposerImageAttachment) =>
+  image.quotedRef
+    ? '引用的图片'
+    : [image.name || '待发送图片', image.size ? formatImageSize(image.size) : '']
+        .filter(Boolean)
+        .join(' · ')
+
+// A failed upload can be tried again while its bytes are still reachable.
+const retryable = (image: ComposerImageAttachment) =>
+  !!image.uploadError && !!(image.file || (image.url && !image.url.startsWith('blob:')))
+
+function preview(index: number) {
+  const shown = props.images.map((image, i) => ({ image, i })).filter(({ image }) => srcOf(image))
+  const at = shown.findIndex(({ i }) => i === index)
+  if (at < 0) return
+  const items: MessageImageItem[] = shown.map(({ image }) => ({
+    src: srcOf(image),
+    mimeType: image.mimeType,
+    alt: nameOf(image),
+  }))
+  lightbox?.open({ items, index: at, source: 'composer' })
+}
+</script>
+
+<template>
+  <div class="composer-image-tray" :class="{ 'is-editing': editing }">
+    <ol class="composer-image-list" aria-label="待发送图片">
+      <li
+        v-for="(image, index) in images"
+        :key="image.id"
+        data-testid="composer-image"
+        class="composer-tile"
+        :class="{ 'is-quote': image.quotedRef }"
+      >
+        <button
+          type="button"
+          class="composer-tile-open"
+          :title="titleOf(image)"
+          :aria-label="`预览 ${nameOf(image)}`"
+          @click="preview(index)"
+        >
+          <img
+            v-if="srcOf(image)"
+            data-testid="composer-image-preview"
+            :src="srcOf(image)"
+            :alt="nameOf(image)"
+            class="composer-tile-img"
+            :class="{ 'is-uploading': image.uploading }"
+          />
+          <Image v-else :size="20" class="text-ink-3" aria-label="图片暂时无法预览" />
+        </button>
+
+        <span
+          v-if="images.length >= 2"
+          data-testid="composer-image-order"
+          class="composer-tile-order media-theme-dark tabular-nums"
+          aria-hidden="true"
+        >
+          {{ index + 1 }}
+        </span>
+        <span
+          v-if="image.quotedRef"
+          data-testid="composer-image-quote"
+          class="composer-tile-quote"
+          role="img"
+          aria-label="引用"
+        >
+          <Quote :size="12" aria-hidden="true" />
+        </span>
+
+        <div
+          v-if="image.uploading"
+          class="composer-tile-cover"
+          role="progressbar"
+          :aria-label="`${image.name || '图片'} 上传进度`"
+          :aria-valuenow="image.uploadProgress ?? undefined"
+          :aria-valuetext="uploadLabel(image)"
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <span
+            data-testid="upload-clock"
+            class="image-upload-clock media-theme-dark text-ink-3"
+            :class="{ 'image-upload-clock--indeterminate': image.uploadProgress == null }"
+            :style="{ '--upload-progress': `${image.uploadProgress ?? 25}%` }"
+            aria-hidden="true"
+          />
+        </div>
+        <button
+          v-else-if="retryable(image)"
+          type="button"
+          class="composer-tile-cover composer-tile-retry media-theme-dark"
+          :aria-label="`重试上传 ${image.name || '图片'}`"
+          @click="emit('retry', image.id)"
+        >
+          <RefreshCw :size="14" aria-hidden="true" />
+          <span>重试</span>
+        </button>
+
+        <button
+          type="button"
+          class="composer-tile-control composer-tile-remove media-theme-dark"
+          :aria-label="`移除 ${image.name || '图片'}`"
+          @click="emit('remove', image.id)"
+        >
+          <X :size="12" />
+        </button>
+        <div v-if="images.length >= 2" class="composer-tile-control composer-tile-reorder">
+          <button
+            v-if="index > 0"
+            type="button"
+            class="media-theme-dark"
+            :aria-label="`前移 ${nameOf(image)}`"
+            @click="emit('move', image.id, -1)"
+          >
+            <ChevronLeft :size="12" />
+          </button>
+          <button
+            v-if="index < images.length - 1"
+            type="button"
+            class="media-theme-dark"
+            :aria-label="`后移 ${nameOf(image)}`"
+            @click="emit('move', image.id, 1)"
+          >
+            <ChevronRight :size="12" />
+          </button>
+        </div>
+      </li>
+    </ol>
+    <!-- Editing a sent message: a picture quoted from the page lands here, not in the main
+         composer. Otherwise, several pictures: the text can name them by their place. Only
+         where there is room. -->
+    <span
+      v-if="editing || images.length >= 2"
+      data-testid="composer-image-hint"
+      class="ml-auto hidden pr-1 text-meta sm:inline"
+      :class="editing ? 'text-accent-ink' : 'text-ink-3'"
+    >
+      {{
+        editing ? '编辑中 · 引用将注入此处' : `共 ${images.length} 张 · 正文可直接写“图 1 / 图 2”`
+      }}
+    </span>
+  </div>
+</template>
+
+<style scoped>
+.composer-image-tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.composer-image-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* A glass card the picture covers; a quoted one keeps the accent rim and wash. */
+.composer-tile {
+  position: relative;
+  flex-shrink: 0;
+  width: 64px;
+  height: 64px;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line-strong);
+  background: var(--fill-1);
+  box-shadow: var(--elev-thumb);
+}
+.is-editing .composer-tile {
+  width: 54px;
+  height: 54px;
+  border-radius: var(--radius-md);
+}
+.composer-tile.is-quote {
+  border-color: color-mix(in oklab, var(--accent-color) 52%, var(--line-strong));
+  background: var(--accent-fill-1);
+}
+.composer-tile-open {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+.composer-tile-open:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: -2px;
+}
+.composer-tile-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.composer-tile-img.is-uploading {
+  filter: blur(4px);
+}
+/* Corner marks: the place among several on the media scrim, top left; a quote in the
+   accent, bottom left. */
+.composer-tile-order,
+.composer-tile-quote {
+  position: absolute;
+  left: 4px;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-label-sm);
+  line-height: 1;
+  font-weight: 600;
+  pointer-events: none;
+}
+.composer-tile-order {
+  top: 4px;
+  background: var(--color-media-scrim);
+  color: var(--ink);
+}
+.composer-tile-quote {
+  bottom: 4px;
+  padding: 0 2px;
+  background: var(--accent-color);
+  color: var(--on-accent);
+}
+.composer-tile-cover {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-media-scrim);
+}
+.composer-tile-retry {
+  flex-direction: column;
+  gap: 2px;
+  border: 0;
+  color: var(--ink);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  cursor: pointer;
+}
+.composer-tile-retry:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: -2px;
+}
+/* Remove (top right) and reorder (bottom right) come with the pointer or focus; a touch
+   screen has no hover, so there they stay. */
+.composer-tile-control {
+  position: absolute;
+  right: 4px;
+  opacity: 0;
+  transition: opacity var(--motion-fade-duration) var(--motion-fade);
+}
+.composer-tile:is(:hover, :focus-within) .composer-tile-control {
+  opacity: 1;
+}
+@media (hover: none) {
+  .composer-tile-control {
+    opacity: 1;
+  }
+}
+.composer-tile-remove,
+.composer-tile-reorder button {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: var(--color-media-scrim);
+  color: var(--ink);
+  cursor: pointer;
+  transition: background-color var(--motion-fade-duration) var(--motion-fade);
+}
+.composer-tile-remove {
+  top: 4px;
+  border-radius: var(--radius-lg);
+}
+.composer-tile-remove:hover {
+  background: var(--danger);
+}
+/* One pill split in two, narrow enough to sit beside the quote mark on an editing card. */
+.composer-tile-reorder {
+  bottom: 4px;
+  display: flex;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+}
+.composer-tile-reorder button {
+  width: 14px;
+}
+.composer-tile-reorder button:hover {
+  background: var(--accent-color);
+  color: var(--on-accent);
+}
+.composer-tile-remove:focus-visible,
+.composer-tile-reorder button:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 1px;
+}
+.image-upload-clock {
+  display: block;
+  width: 24px;
+  height: 24px;
+  padding: 2px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  background: conic-gradient(currentColor var(--upload-progress), transparent 0);
+  background-clip: content-box;
+}
+.image-upload-clock--indeterminate {
+  animation: image-upload-clock-spin 1.2s linear infinite;
+}
+@keyframes image-upload-clock-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-upload-clock--indeterminate {
+    animation: none;
+  }
+  .composer-tile-control,
+  .composer-tile-remove,
+  .composer-tile-reorder button {
+    transition: none;
+  }
+}
+</style>

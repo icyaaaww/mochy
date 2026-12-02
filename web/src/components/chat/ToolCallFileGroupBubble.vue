@@ -40,6 +40,8 @@ import ToolCallReadFileView from './ToolCallReadFileView.vue'
 import ToolCallWriteFileView from './ToolCallWriteFileView.vue'
 import ToolOutputNotice from './ToolOutputNotice.vue'
 import ToolCallFailureBar from './toolFailure/ToolCallFailureBar.vue'
+import { resolveImageItems } from '@/features/chat/mappers/displayMetadata'
+import { injectToolImageRepeats, shownToolImages } from './image/turnToolImageDedup'
 
 export type FileGroupKind = 'read' | 'write' | 'edit'
 type FriendlyFileView = FriendlyReadView | FriendlyWriteView | FriendlyEditView
@@ -87,6 +89,17 @@ const fileDetailsOpen = (id: string) =>
   autoDetailsManaged.value &&
   (!!props.autoExpandedToolIds?.has(id) ||
     (props.autoDetails === 'collapsed' && detailsVisible.value))
+
+// A row leaves out the pictures an earlier tool of its turn shows, unless its file
+// details are open: those show every picture.
+const imageRepeats = injectToolImageRepeats()
+const rowImages = (toolCall: ToolCallState) => {
+  const all = resolveImageItems(toolCall.images, toolCall.imageItems)
+  const shown = fileDetailsOpen(toolCall.id)
+    ? all
+    : shownToolImages(all, imageRepeats.value.get(toolCall.id))
+  return { all, shown, repeated: all.length - shown.length }
+}
 
 const groupOutputBadge = computed(() => {
   const outputs = props.toolCalls
@@ -161,6 +174,7 @@ const friendlyEntries = computed(() =>
           parsedArgs: entry.parsedArgs,
           argsStreaming: entry.argsStreaming,
           view,
+          images: rowImages(entry.toolCall),
         }
       : null
   })
@@ -243,6 +257,7 @@ const groupStatus = computed<ToolCallState['status']>(() => {
                 :read="entry.view"
                 :is-running="toolCallDisplayStatus(entry.toolCall) === 'running'"
                 :images="entry.toolCall.images"
+                :has-images="!!(entry.toolCall.images?.length || entry.toolCall.imageItems?.length)"
                 variant="row"
                 :preview-disabled="fileDetailsOpen(entry.id)"
               />
@@ -261,8 +276,10 @@ const groupStatus = computed<ToolCallState['status']>(() => {
                 :preview-disabled="fileDetailsOpen(entry.id)"
               />
               <ToolCallImages
-                v-if="entry.view.kind === 'read' && entry.toolCall.images?.length"
-                :images="entry.toolCall.images"
+                v-if="entry.view.kind === 'read' && entry.images.all.length"
+                :images="entry.images.shown.map((item) => item.src)"
+                :image-items="entry.images.shown"
+                :repeated="entry.images.repeated"
                 :label="entry.view.filePath"
               />
               <ToolCallFileDetails

@@ -1,0 +1,299 @@
+<script setup lang="ts">
+import { computed, reactive, watch } from 'vue'
+import { Image, Quote } from '@/shared/icons'
+import type { MessageImageItem } from '@/shared/models/imageCapabilities'
+import type { ImageAttachment } from '@/features/chat/types'
+import { attachmentSrc } from '@/features/chat/utils/imageQuote'
+import ChatImages from './ChatImages.vue'
+import { injectImageLightbox } from './imageLightboxContext'
+
+// A user's images as sent, in their order. New pictures alone show as pictures; quoted
+// pictures alone fold into one compact strip, since the reader has seen them before; a
+// mix keeps its order in one row of small cells, the quoted ones marked.
+const props = defineProps<{
+  attachments: readonly ImageAttachment[]
+  conversationId?: string | null
+}>()
+
+const lightbox = injectImageLightbox()
+
+// A quote stands for the stored image it quotes: until the message is read back with its
+// own reference (just sent, or delivered from the queue), it is named by that one.
+const items = computed<MessageImageItem[]>(() =>
+  props.attachments.map((attachment, index) => ({
+    src: attachmentSrc(attachment),
+    s3Key: attachment.s3Key,
+    mimeType: attachment.mimeType,
+    ref: attachment.ref || attachment.quotedRef,
+    alt: attachment.name || `第 ${index + 1} 张附图`,
+  }))
+)
+
+const quoted = computed(() => props.attachments.map((attachment) => !!attachment.quotedRef))
+const layout = computed(() => {
+  if (quoted.value.every(Boolean)) return 'quotes'
+  return quoted.value.some(Boolean) ? 'band' : 'uploads'
+})
+const numbered = computed(() => items.value.length >= 2)
+
+// A link that failed to load (expired) shows a placeholder; the lightbox can refresh it.
+const failed = reactive(new Set<string>())
+watch(
+  () => items.value.map((item) => item.src),
+  (srcs) => {
+    for (const src of failed) if (!srcs.includes(src)) failed.delete(src)
+  }
+)
+const shows = (item: MessageImageItem) => !!item.src && !failed.has(item.src)
+
+function open(index: number) {
+  lightbox?.open({
+    items: () => items.value,
+    index,
+    source: 'user',
+    conversationId: props.conversationId,
+  })
+}
+</script>
+
+<template>
+  <ChatImages
+    v-if="layout === 'uploads'"
+    :items="items"
+    source="user"
+    numbered
+    :conversation-id="conversationId"
+  />
+
+  <div
+    v-else-if="layout === 'quotes'"
+    data-testid="sent-quote-strip"
+    class="sent-quote-strip"
+    @click="open(0)"
+  >
+    <button
+      v-for="(item, index) in items"
+      :key="index"
+      type="button"
+      data-message-press
+      data-testid="sent-quote-thumb"
+      class="sent-quote-thumb"
+      :aria-label="`查看引用的第 ${index + 1} 张图片`"
+      @click.stop="open(index)"
+    >
+      <img
+        v-if="shows(item)"
+        :src="item.src"
+        :alt="item.alt"
+        class="sent-cell-img"
+        @error="failed.add(item.src)"
+      />
+      <Image v-else :size="14" class="text-ink-3" aria-hidden="true" />
+      <span v-if="numbered" class="sent-order media-theme-dark tabular-nums" aria-hidden="true">
+        {{ index + 1 }}
+      </span>
+    </button>
+    <button type="button" data-message-press class="sent-quote-meta" @click.stop="open(0)">
+      <span class="sent-quote-title">
+        <Quote :size="14" class="sent-quote-mark" aria-hidden="true" />
+        {{ items.length > 1 ? `引用 ${items.length} 张图片` : '引用图片' }}
+      </span>
+      <span class="sent-quote-sub">点击查看完整原图</span>
+    </button>
+  </div>
+
+  <ol v-else data-testid="sent-ordered-band" class="sent-ordered-band" aria-label="发送的图片">
+    <li v-for="(item, index) in items" :key="index">
+      <button
+        type="button"
+        data-message-press
+        data-testid="sent-band-cell"
+        class="sent-band-cell"
+        :class="{ 'is-quote': quoted[index] }"
+        :aria-label="`查看第 ${index + 1} 张图片${quoted[index] ? '（引用）' : ''}`"
+        @click.stop="open(index)"
+      >
+        <img
+          v-if="shows(item)"
+          :src="item.src"
+          :alt="item.alt"
+          class="sent-cell-img"
+          @error="failed.add(item.src)"
+        />
+        <Image v-else :size="20" class="text-ink-3" aria-hidden="true" />
+        <span class="sent-order media-theme-dark tabular-nums" aria-hidden="true">
+          {{ index + 1 }}
+        </span>
+        <span
+          v-if="quoted[index]"
+          data-testid="sent-band-quote"
+          class="sent-band-quote"
+          aria-hidden="true"
+        >
+          <Quote :size="12" />
+          <span>引用</span>
+        </span>
+      </button>
+    </li>
+  </ol>
+</template>
+
+<style scoped>
+.sent-cell-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.sent-order {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  background: var(--color-media-scrim);
+  color: var(--ink);
+  font-size: var(--text-label-sm);
+  line-height: 1;
+  font-weight: 600;
+  pointer-events: none;
+}
+:is(.sent-quote-thumb, .sent-band-cell, .sent-quote-meta):focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: 2px;
+}
+
+/* Quoted pictures alone: small thumbs and what they are, on one quiet strip. */
+.sent-quote-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 12px 4px 4px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--edge);
+  background: var(--fill-1);
+  cursor: zoom-in;
+  transition:
+    background-color var(--motion-fade-duration) var(--motion-fade),
+    border-color var(--motion-fade-duration) var(--motion-fade);
+}
+.sent-quote-strip:hover {
+  background: var(--fill-2);
+  border-color: color-mix(in oklab, var(--accent-color) 36%, var(--edge));
+}
+.sent-quote-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--fill-1);
+  cursor: zoom-in;
+}
+.sent-quote-thumb .sent-order {
+  top: 0;
+  left: 0;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 2px;
+  border-radius: 0 0 var(--radius-sm) 0;
+}
+.sent-quote-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: zoom-in;
+}
+.sent-quote-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.sent-quote-mark {
+  color: var(--accent-ink);
+}
+.sent-quote-sub {
+  color: var(--ink-3);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  white-space: nowrap;
+}
+
+/* New and quoted pictures together: one row in the order sent, scrolling sideways when
+   the column is narrower. */
+.sent-ordered-band {
+  display: flex;
+  gap: 4px;
+  max-width: 100%;
+  margin: 0;
+  padding: 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  list-style: none;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--edge);
+  background: var(--fill-1);
+  scrollbar-width: none;
+}
+.sent-ordered-band::-webkit-scrollbar {
+  display: none;
+}
+.sent-band-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 68px;
+  height: 68px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--fill-1);
+  cursor: zoom-in;
+}
+.sent-band-cell.is-quote {
+  border-color: color-mix(in oklab, var(--accent-color) 52%, var(--line-strong));
+}
+.sent-band-quote {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+  padding: 0 4px 0 2px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-color);
+  color: var(--on-accent);
+  font-size: var(--text-label-sm);
+  line-height: 1;
+  font-weight: 500;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sent-quote-strip {
+    transition: none;
+  }
+}
+</style>

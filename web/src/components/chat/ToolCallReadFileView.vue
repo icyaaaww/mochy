@@ -6,7 +6,7 @@ import { FileText } from '@/shared/icons'
 import type { FriendlyReadView } from './toolCallFriendly'
 import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
 import { displayFilePath } from './toolFilePath'
-import { parseResourceUri } from '@/shared/uri/resourceUri'
+import { formatAttachmentUri, parseResourceUri } from '@/shared/uri/resourceUri'
 
 const props = withDefaults(
   defineProps<{
@@ -17,6 +17,8 @@ const props = withDefaults(
     previewDisabled?: boolean
     // Images the result shows (a Read of an image); the preview shows them.
     images?: string[]
+    // The result carries images, shown or not: its text only names the file then.
+    hasImages?: boolean
   }>(),
   {
     variant: 'inline',
@@ -49,6 +51,8 @@ const displayFileName = computed(() => {
   if (!path) return '正在读取文件路径...'
   const ref = parseResourceUri(path)
   if (ref.kind === 'space') return ref.path.split('/').at(-1) || path
+  // An attachment's segments are a node and an index; only the whole reference names it.
+  if (ref.kind === 'attachment') return formatAttachmentUri(ref)
   const parts = path.split(/[\\/]+/).filter(Boolean)
   return parts.at(-1) || path
 })
@@ -63,7 +67,9 @@ const displayPath = computed(() => {
 const previewLabel = computed(() => `${props.read.filePath || '读取内容'} 预览`)
 
 // A Read of an image shows its image in the card; its text only names the file.
-const previewable = computed(() => !!props.read.content && !props.images?.length)
+const previewable = computed(
+  () => !!props.read.content && !props.hasImages && !props.images?.length
+)
 
 function showPreview() {
   void showFloatingPreview()

@@ -86,6 +86,7 @@ func (s *SystemChannels) resolveGroups(model *domain.CatalogModel, bs []domain.M
 		}
 		bindings, channels := e.group.sources.bindings(b.Upstream)
 		snap := model.Snapshot()
+		snap.Caps = model.EffectiveCapabilities()
 		snap.ClientKey = b.Upstream
 		snap.Bindings = bindings
 		snap.Priority = domain.Priority{Enabled: true, Order: e.group.orders[model.ClientKey()]}

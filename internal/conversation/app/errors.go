@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -24,6 +25,13 @@ var (
 	ErrLeaseHeld = errors.New("conversation: lease held")
 	// ErrBadCursor: a history cursor is not on the branch path.
 	ErrBadCursor = errors.New("conversation: cursor not on path")
+	// ErrImageNotFound: the requested image reference does not exist on the
+	// branch's visible path or has no stored blob key.
+	ErrImageNotFound = errors.New("conversation: image not found")
+	// ErrAttachmentNotImage: the reference names a file attachment where an
+	// image is wanted. It is an ErrImageNotFound, so callers that only ask
+	// for images need not tell the two apart.
+	ErrAttachmentNotImage = fmt.Errorf("%w: the attachment is a file", ErrImageNotFound)
 
 	errImportRace = errors.New("conversation: concurrent import won")
 )

@@ -1,3 +1,4 @@
+import type { ImageParams, WireRunStartedImageParams } from '@/shared/models/imageCapabilities'
 import type { AguiEvent } from './agui'
 export type { AguiEvent, AguiEventOf } from './agui'
 // JSON 可序列化值（用于收敛 unknown 过宽字段）
@@ -15,11 +16,14 @@ export type ThemeMode = 'light' | 'dark' | 'system'
 export type ChatMessageRole = 'user' | 'system' | 'assistant' | 'tool'
 
 export interface TurnInputContentPart {
-  type: 'text' | 'binary' | 's3_key'
+  // image_quote: an image already in the conversation, named by its attachment:/
+  // reference; the server resolves its stored key and type.
+  type: 'text' | 'binary' | 's3_key' | 'image_quote'
   text?: string
   data?: string
   mimeType?: string
   s3Key?: string
+  quotedRef?: string
 }
 
 export interface TurnInputMessage {
@@ -110,6 +114,7 @@ export interface AgUiRunStartedEvent {
   mode?: 'agent' | 'chat'
   agentName?: string
   model?: string
+  imageParams?: WireRunStartedImageParams
   protocolVersion?: string
   /** Original run start time (RFC 3339), unchanged on resume. */
   startedAt?: string
@@ -390,7 +395,7 @@ export interface SessionMessageImagePart {
   base64data?: string
   url?: string
   mime_type?: string
-  extra?: { s3_key?: string }
+  extra?: { s3_key?: string; ref?: string; quoted_ref?: string }
 }
 
 export interface SessionMessageInputPart {
@@ -430,6 +435,8 @@ export interface NativeAgentSelection {
   inline?: NativeInlineAgent
   system_prompt?: string
   chat?: boolean
+  image_params?: ImageParams
+  image_model?: string
 }
 
 export interface NativeMessagePart {
@@ -438,6 +445,14 @@ export interface NativeMessagePart {
   sig?: string
   key?: string
   url?: string
+  // An image's own attachment reference; absent for an image without a stored key.
+  ref?: string
+  // A Read of an attachment: the original it was scaled from.
+  source_ref?: string
+  // A user's explicit quote: the attachment it quotes.
+  quoted_ref?: string
+  // The one key every copy of the same picture shares.
+  origin_key?: string
   name?: string
   mime?: string
   data?: string
@@ -473,6 +488,7 @@ export interface NativeTokenUsage {
   output?: number
   reasoning?: number
   total?: number
+  generated_images?: number
 }
 
 export interface NativeMessageExtras {
@@ -485,6 +501,21 @@ export interface NativeMessageView {
   uid?: string
   notice?: boolean
   inbox_seq?: number
+  // The attachment:/ references an assistant's text shows, resolved on this branch.
+  resolved_attachments?: Record<string, ResolvedAttachment>
+}
+
+// An attachment:/ reference resolved by the server: in history's view and from
+// POST /api/branches/{id}/attachments/resolve.
+export interface ResolvedAttachment {
+  key: string
+  mime: string
+  url?: string
+  // Inline bytes (base64) where the server sends no link, as on the desktop.
+  data?: string
+  source_ref?: string
+  origin_key: string
+  expires_in?: number
 }
 
 export interface NativeMessageNode {
@@ -577,6 +608,9 @@ export interface QueuedMessageResponse {
   submission_id?: string
   status?: 'pending' | 'queued' | 'delivered' | 'withdrawn'
   message_id?: string
+  model?: string
+  image_params?: ImageParams
+  isolated?: boolean
 }
 
 export interface InboxSnapshotResponse {
@@ -599,6 +633,8 @@ export interface InboxEntry {
   message_id?: string
   message?: SessionMessage
   files?: string[]
+  // Aligned with files: the attachment a file quotes, '' for an upload.
+  quoted_refs?: string[]
 }
 
 // 认证类型

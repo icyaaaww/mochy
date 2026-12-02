@@ -160,7 +160,7 @@ export function recordChatActions(source: ShellActions): ChatActions {
       'sendMessage',
       source.sendMessage,
       () => shown(),
-      (text, model) => ({
+      ({ text, model }) => ({
         preview: preview(text),
         model,
       })
@@ -213,6 +213,28 @@ export function recordChatActions(source: ShellActions): ChatActions {
   return actions
 }
 
+// A recording made while a send took its fields one by one holds them in this order, the
+// last argument holding the image settings; it replays as the one send it was.
+const POSITIONAL_SEND = [
+  'text',
+  'model',
+  'thinking',
+  'attachments',
+  'agent',
+  'systemPrompt',
+  'agentConfig',
+  'mode',
+] as const
+const recordedSend = (args: unknown[]): unknown[] =>
+  typeof args[0] === 'string'
+    ? [
+        {
+          ...Object.fromEntries(POSITIONAL_SEND.map((field, i) => [field, args[i]])),
+          ...(args[8] as object | undefined),
+        },
+      ]
+    : args
+
 export function replayChatAction(
   slot: ShallowRef<ChatActions | undefined>,
   name: string,
@@ -223,5 +245,5 @@ export function replayChatAction(
   if (!(RECORDED_CHAT_ACTIONS as readonly string[]).includes(name))
     throw new Error(`未知聊天操作：${name}`)
   const action = actions[name as RecordedChatAction] as (...a: unknown[]) => unknown
-  return action(...args)
+  return action(...(name === 'sendMessage' ? recordedSend(args) : args))
 }

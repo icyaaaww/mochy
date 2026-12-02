@@ -4,6 +4,7 @@ import QueuedTurns from './QueuedTurns.vue'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { chatActionsKey, type ChatActions } from '@/features/chat/composables/chatActions'
 import { FLOW_EASING, MOTION } from '@/shared/motion/tokens'
+import { sizeImage } from '@/test/imageSize'
 
 const inbox = vi.hoisted(() => ({
   setDelivery: vi.fn(async () => {}),
@@ -189,6 +190,96 @@ describe('queued turns in the conversation', () => {
     w.unmount()
   })
 
+  it('keeps the delivery controls of a turn the server runs isolated in place, disabled', () => {
+    const store = useChatStore()
+    store.addQueuedInput('q-isolated', {
+      localId: 'image',
+      text: 'draw a cat',
+      status: 'queued',
+      inboxId: 1,
+      deliver: 'run_end',
+      isolated: true,
+    })
+    store.addQueuedInput('q-isolated', {
+      localId: 'text',
+      text: 'then summarize',
+      status: 'queued',
+      inboxId: 2,
+      deliver: 'next_call',
+    })
+    const w = mount(QueuedTurns, {
+      props: { conversationId: 'q-isolated', delivered: () => false },
+    })
+    const enabled = (li: ReturnType<typeof w.find>, selector: string) =>
+      li.get(selector).attributes('disabled') === undefined
+    const controls = w.findAll('[aria-label="排队消息"] li').map((li) => ({
+      label: li.get('[role="status"]').text(),
+      sendNow: enabled(li, '[aria-label="立即发送排队消息"]'),
+      deliveryToggle: enabled(li, 'button[aria-label="本轮结束后发送"]'),
+      withdraw: enabled(li, '[aria-label="撤回排队消息"]'),
+    }))
+    expect(controls).toEqual([
+      { label: '本轮结束后发送', sendNow: false, deliveryToggle: false, withdraw: true },
+      { label: '下一步送达', sendNow: true, deliveryToggle: true, withdraw: true },
+    ])
+    w.unmount()
+  })
+
+  it('veils send now in place while a pure-image run is active, and offers it once the run ends', async () => {
+    const store = useChatStore()
+    store.addQueuedInput('q-image-run', {
+      localId: 'next',
+      text: 'next call',
+      status: 'queued',
+      inboxId: 1,
+      deliver: 'next_call',
+    })
+    store.addQueuedInput('q-image-run', {
+      localId: 'end',
+      text: 'deferred',
+      status: 'queued',
+      inboxId: 2,
+      deliver: 'run_end',
+    })
+    store.addQueuedInput('q-image-run', {
+      localId: 'image',
+      text: 'draw a cat',
+      status: 'queued',
+      inboxId: 3,
+      deliver: 'run_end',
+      isolated: true,
+    })
+    const w = mount(QueuedTurns, {
+      props: { conversationId: 'q-image-run', delivered: () => false, hideSendNow: true },
+    })
+    const controls = () =>
+      w.findAll('[aria-label="排队消息"] li').map((li) => {
+        const now = li.get<HTMLButtonElement>('[aria-label="立即发送排队消息"]')
+        const withdraw = li.get<HTMLButtonElement>('[aria-label="撤回排队消息"]')
+        return {
+          sendNow: !now.element.disabled,
+          reason: now.attributes('title'),
+          withdraw: !withdraw.element.disabled,
+        }
+      })
+    const imageRun = '生图运行中途无法送达，本轮结束后发送'
+    const isolated = '生图消息单独运行，本轮结束后发送'
+    expect(controls()).toEqual([
+      { sendNow: false, reason: imageRun, withdraw: true },
+      { sendNow: false, reason: imageRun, withdraw: true },
+      { sendNow: false, reason: isolated, withdraw: true },
+    ])
+
+    await w.setProps({ hideSendNow: false })
+    const offered = '立即发送：正在运行的工具转到后台继续跑'
+    expect(controls()).toEqual([
+      { sendNow: true, reason: offered, withdraw: true },
+      { sendNow: true, reason: offered, withdraw: true },
+      { sendNow: false, reason: isolated, withdraw: true },
+    ])
+    w.unmount()
+  })
+
   it('shows queued images without text', () => {
     const store = useChatStore()
     store.addQueuedInput('q-image', {
@@ -202,6 +293,51 @@ describe('queued turns in the conversation', () => {
     const w = mount(QueuedTurns, { props: { conversationId: 'q-image', delivered: () => false } })
     expect(w.findAll('li img')).toHaveLength(1)
     expect(w.find('.queued-turn-bubble').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('shows a placeholder, never an empty data: link, for a queued picture with no link or bytes', () => {
+    const store = useChatStore()
+    store.addQueuedInput('q-unsigned', {
+      localId: 'a',
+      text: 'look',
+      attachments: [{ mimeType: 'image/png', data: '', s3Key: 'u/a.png' }],
+      status: 'queued',
+      inboxId: 1,
+      deliver: 'next_call',
+    })
+    const w = mount(QueuedTurns, {
+      props: { conversationId: 'q-unsigned', delivered: () => false },
+    })
+    expect(w.find('li img').exists()).toBe(false)
+    expect(w.find('li [data-testid="queued-image-missing"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('shows a queued picture smaller than its tile at its own size, a larger one filling it', async () => {
+    const store = useChatStore()
+    store.addQueuedInput('q-small-image', {
+      localId: 'a',
+      text: '',
+      attachments: [
+        { mimeType: 'image/png', data: 'AA==' },
+        { mimeType: 'image/png', data: 'BB==' },
+      ],
+      status: 'queued',
+      inboxId: 1,
+      deliver: 'next_call',
+    })
+    const w = mount(QueuedTurns, {
+      props: { conversationId: 'q-small-image', delivered: () => false },
+    })
+    const icon = w.get('li img:first-child')
+    const photo = w.get('li img:last-child')
+    sizeImage(icon.element, [20, 20], [48, 48])
+    sizeImage(photo.element, [1024, 768], [48, 48])
+    await icon.trigger('load')
+    await photo.trigger('load')
+    expect(icon.classes()).toContain('object-none')
+    expect(photo.classes()).toContain('object-cover')
     w.unmount()
   })
 

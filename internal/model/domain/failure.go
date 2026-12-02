@@ -42,8 +42,24 @@ var bodyRules = []struct {
 // Unavailable, other statuses BadRequest. retryAfter does not change the
 // class: a 429 is RateLimited with or without it.
 func ClassifyHTTP(status int, retryAfter string, body []byte, notSent bool) FailureClass {
+	return ClassifyHTTPFor(status, retryAfter, body, notSent, false)
+}
+
+// ClassifyHTTPFor classifies a failed HTTP attempt like ClassifyHTTP, but when
+// nonIdempotent is true and the request was sent, 5xx and broken-2xx responses
+// classify by status before inspecting body rules so gateway/upstream 502/504
+// bodies mentioning quota or rate limits cannot trigger a double-billed retry.
+func ClassifyHTTPFor(status int, retryAfter string, body []byte, notSent, nonIdempotent bool) FailureClass {
 	if notSent || status == 0 {
 		return FailInterrupted
+	}
+	if nonIdempotent {
+		switch {
+		case status >= 500:
+			return FailUnavailable
+		case status >= 200 && status < 300:
+			return FailInterrupted
+		}
 	}
 	b := strings.ToLower(string(body))
 	for _, r := range bodyRules {

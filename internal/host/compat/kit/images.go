@@ -12,6 +12,7 @@ import (
 
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
@@ -152,6 +153,9 @@ var imageCodes = []struct {
 	{err: rundomain.ErrImageFormat, code: CodeInvalidContent, strip: true},
 	{err: rundomain.ErrImageKeyForbidden, code: CodeForbidden},
 	{err: rundomain.ErrModelImageUnsupported, code: "model_image_unsupported", strip: true},
+	{err: rundomain.ErrModelAgentUnsupported, code: "model_agent_unsupported", strip: true},
+	{err: rundomain.ErrInvalidImageParams, code: "invalid_image_params", strip: true},
+	{err: modeldomain.ErrInvalidImageParams, code: "invalid_image_params", strip: true},
 }
 
 // ImageInput maps an image error, of parsing or of admission, to its old

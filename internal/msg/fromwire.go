@@ -44,10 +44,21 @@ func FromWire(r *wire.Registry, n wire.Node) (Node, error) {
 }
 
 // UserInput is the user message of input content: text, images and
-// files, as FromWire restores a user node holding it. Input carries no
-// provider Extras, so it needs no registry.
+// files, as FromWire restores a user node holding it, except that an image
+// quoting an attachment carries that reference (InputQuotedRef) for
+// admission to resolve. Input carries no provider Extras, so it needs no
+// registry.
 func UserInput(parts wire.Parts) (*schema.Message, error) {
-	return inputMessage(schema.User, parts)
+	m, err := inputMessage(schema.User, parts)
+	if err != nil || len(m.UserInputMultiContent) != len(parts) {
+		return m, err
+	}
+	for i, p := range parts {
+		if img, ok := p.(wire.Image); ok && !img.QuotedRef.IsZero() {
+			SetInputQuotedRef(&m.UserInputMultiContent[i], img.QuotedRef)
+		}
+	}
+	return m, nil
 }
 
 func inputMessage(role schema.RoleType, parts wire.Parts) (*schema.Message, error) {

@@ -64,11 +64,18 @@ type PresetSummary struct {
 // (A -> offline desktop -> B) are detected when returning online. HostScope
 // optionally identifies an unsynced host-local storage scope so scope switches
 // can trigger an Epoch re-bake while staying rollback-compatible.
+//
+// ReadCloudOff marks a run whose Read cannot reach space:/ (it has Read for
+// attachment references but not the file tools), so the model was not told
+// about space:/ paths there and is told once Read can reach them again. It
+// is set only while the space is available. An old epoch without it had a
+// Read that always reached the space.
 type CloudSpaceState struct {
-	Available   bool   `json:"available"`
-	SpaceID     string `json:"space_id,omitempty"`
-	LastSpaceID string `json:"last_space_id,omitempty"`
-	HostScope   string `json:"host_scope,omitempty"`
+	Available    bool   `json:"available"`
+	SpaceID      string `json:"space_id,omitempty"`
+	LastSpaceID  string `json:"last_space_id,omitempty"`
+	HostScope    string `json:"host_scope,omitempty"`
+	ReadCloudOff bool   `json:"read_cloud_off,omitempty"`
 }
 
 // EnvState is the structured environment snapshot folded across an Epoch and

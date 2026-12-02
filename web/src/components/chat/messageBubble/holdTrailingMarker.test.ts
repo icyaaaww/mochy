@@ -50,6 +50,29 @@ describe('holdTrailingMarker', () => {
     expect(holdTrailingMarker('```md\nx\n```\n[a](b', true)).toBe('```md\nx\n```\na')
   })
 
+  it('shows an image by reference as nothing while its label is still arriving', () => {
+    expect(holdTrailingMarker('见图：![架构][fig', true)).toBe('见图：')
+    expect(holdTrailingMarker('见图：![架构][', true)).toBe('见图：')
+    expect(holdTrailingMarker('见图：![架构][fig]', true)).toBe('见图：![架构][fig]')
+  })
+
+  it('holds an image that has its alt and waits for what names it', () => {
+    expect(holdTrailingMarker('见图：![架构]', true)).toBe('见图：')
+    expect(holdTrailingMarker('见图：![]', true)).toBe('见图：')
+  })
+
+  it('never holds text that only looks like an image start', () => {
+    expect(holdTrailingMarker('Great![1] 是脚注', true)).toBe('Great![1] 是脚注')
+    expect(holdTrailingMarker('Great![1', true)).toBe('Great![1')
+    expect(holdTrailingMarker('Great![1]', false)).toBe('Great![1]')
+    expect(holdTrailingMarker('a[1][2', true)).toBe('a[1][2')
+  })
+
+  it('leaves image references in code alone', () => {
+    expect(holdTrailingMarker('运行 `![a][b', true)).toBe('运行 `![a][b')
+    expect(holdTrailingMarker('```md\n![a]', true)).toBe('```md\n![a]')
+  })
+
   it('shows everything once no more text is coming', () => {
     expect(holdTrailingMarker('```go\nx\n``', false)).toBe('```go\nx\n``')
     expect(holdTrailingMarker('标题\n==', false)).toBe('标题\n==')
@@ -71,5 +94,16 @@ describe('heldLinkDestination', () => {
     expect(heldLinkDestination('运行 `[a](b', queue('c)'))).toBe(0)
     expect(heldLinkDestination('[a](b', queue(' c)'))).toBe(0)
     expect(heldLinkDestination('[a](b', [])).toBe(0)
+  })
+
+  it('releases a held image reference up to its "]"', () => {
+    expect(heldLinkDestination('![图][fi', queue('g] 后文'))).toBe(2)
+    expect(heldLinkDestination('![图][', queue('fig'))).toBe(3)
+  })
+
+  it('releases what names an image waiting after its alt, or nothing', () => {
+    expect(heldLinkDestination('![图]', queue('(attachment:/n1/0) 后'))).toBe(18)
+    expect(heldLinkDestination('![图]', queue('[fig] 后'))).toBe(5)
+    expect(heldLinkDestination('Great![1]', queue(' 是脚注'))).toBe(0)
   })
 })

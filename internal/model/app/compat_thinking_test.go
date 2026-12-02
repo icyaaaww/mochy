@@ -1,11 +1,13 @@
 package app_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
+	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
@@ -56,20 +58,18 @@ func TestResetRestoresFamilyThinking(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lunaCaps := luna.Caps
-		lunaCaps.Thinking = domain.ThinkingSupport{Levels: []kernel.ThinkingLevel{"low", "max"}, Default: "low"}
+		lunaLadder := domain.ThinkingSupport{Levels: []kernel.ThinkingLevel{"low", "max"}, Default: "low"}
 		if _, err := e.catalog.UpdateModel(ctx, app.UpdateModelInput{Scope: scope, ID: luna.ID, Version: luna.Version,
-			Caps: &lunaCaps}); err != nil {
+			Thinking: &lunaLadder}); err != nil {
 			t.Fatal(err)
 		}
 		mine, err := e.catalog.CreateModel(ctx, app.CreateModelInput{Scope: scope, Key: "mine", Name: "mine"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		mineCaps := mine.Caps
-		mineCaps.Thinking = domain.ThinkingSupport{Levels: []kernel.ThinkingLevel{"off", "high"}, Default: "off"}
+		mineLadder := domain.ThinkingSupport{Levels: []kernel.ThinkingLevel{"off", "high"}, Default: "off"}
 		if mine, err = e.catalog.UpdateModel(ctx, app.UpdateModelInput{Scope: scope, ID: mine.ID, Version: mine.Version,
-			Caps: &mineCaps}); err != nil {
+			Thinking: &mineLadder}); err != nil {
 			t.Fatal(err)
 		}
 		bind(t, e, o, mine, own.ID, "m")
@@ -81,8 +81,51 @@ func TestResetRestoresFamilyThinking(t *testing.T) {
 			t.Errorf("luna after reset %+v", luna.Caps.Thinking)
 		}
 		got, err := e.settings.ModelByKey(ctx, o, "mine")
-		if err != nil || !slices.Equal(got.Caps.Thinking.Levels, mineCaps.Thinking.Levels) {
+		if err != nil || !slices.Equal(got.Caps.Thinking.Levels, mineLadder.Levels) {
 			t.Errorf("mine after reset %+v %v", got.Caps.Thinking, err)
+		}
+	})
+}
+
+// Setting a ladder changes only the ladder stored: capabilities the model's
+// key reads as from the registry are shown, never written back, so later
+// registry corrections still reach the model.
+func TestLadderUpdateKeepsStoredCapabilities(t *testing.T) {
+	runCompat(t, deployWith(nil, nil), func(t *testing.T, e *compatEnv) {
+		ctx, o := t.Context(), newOwner()
+		scope := domain.OwnerScope(o)
+		if _, err := e.settings.ModelByKey(ctx, o, "gemini-nano-banana-2.1"); err != nil {
+			t.Fatal(err)
+		}
+		// A row that declares no modalities, as rows stored before they existed.
+		before, err := domain.NewCatalogModel("mdl_banana", scope, "banana", domain.Capabilities{Limits: domain.Limits{ContextWindow: 10, MaxOutput: 1}})
+		if err == nil {
+			err = before.SetClientKey("google/gemini-nano-banana-2.1")
+		}
+		repo := modelsql.NewCatalog(e.db)
+		if err == nil {
+			err = repo.Save(ctx, before)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := e.settings.ModelByKey(ctx, o, "google/gemini-nano-banana-2.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ladder := domain.ThinkingSupport{Levels: []kernel.ThinkingLevel{"low", "high"}}
+		v, err = e.catalog.UpdateModel(ctx, app.UpdateModelInput{Scope: scope, ID: v.ID, Version: v.Version, Thinking: &ladder})
+		if err != nil || !v.Caps.OutputsImage() || !slices.Equal(v.Caps.Thinking.Levels, ladder.Levels) {
+			t.Fatalf("updated view %+v %v; want the registry's image output and the new ladder", v.Caps, err)
+		}
+		after, err := repo.Get(ctx, scope, v.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := before.Capabilities()
+		want.Thinking = ladder
+		if got := after.Capabilities(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("stored caps %+v; want %+v", got, want)
 		}
 	})
 }

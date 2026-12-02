@@ -61,7 +61,7 @@
 | `followLayout.ts` | 布局一步到位以后，把元素画在原处，再用 WAAPI transform（采样成 `linear` 缓动的关键帧）在合成器上带回新位置 | 键盘开合（`useVisualViewport.ts`）、消息行展开（`ChatCard.vue`）。每个元素只有一个 follower，第二次移动会从当前画到的位置弯过去。被跟随的元素自身不能带 `rotate`、`scale`：CSS 把 `transform` 排在它们之后，倾斜的元素会沿倾斜的轴走（-12° 时竖直位移约五分之一偏到侧面），倾斜和缩放放到子元素上；自身的 `translate` 只是和跟随的位移相加，不受影响 |
 | `Collapse.vue` | 展开/收起：grid rows `0fr ⇄ 1fr`，走 layout 弹簧，边走边裁；关闭时内容是 inert 的。有 `lazy`、`hold`、`reveal` 三个选项 | 表单、详情的折叠 |
 | `MotionList.vue` | keyed 列表：离开的行立刻退出文档流、原地淡出；移动的行从屏幕上的位置滑到新位置；新行升起入场，同批错开 50ms，最多 5 档；列表自身高度跟随 | 设置页、设备等列表 |
-| `useFollowHeight.ts` | 盒子跟随唯一子元素的高度，走 layout 弹簧 | 内容会换的容器 |
+| `useFollowHeight.ts` | 盒子跟随唯一子元素的高度，走 layout 弹簧；`opens` 时挂载即收起、从 0 打开 | 内容会换的容器；回复中到达的图片区 |
 | `useFlowEnterMotion.ts` | 聊天新行的开行：走 layout 弹簧，内容边长边弯 | 消息列表里的行 |
 
 实现上的几条硬规则：
@@ -101,13 +101,14 @@
 
 - **消息表面从尾角长出**：`scale(0.4)` 起，走 `--motion-flow-pop`（过冲约 2% 后落定），透明度走更快的 `--motion-flow-fade`。用户气泡的 `transform-origin` 是 `bottom right`，AI 气泡和工具卡是 `top left`。看 `messageBubble/styles/text-entry.css` 和 `animations.css` 的 `.ai-bubble-animate`。
 - **行展开时，内容长高会弯曲当前的运动**，带着速度去追新高度（`useFlowEnterMotion.ts`）。折叠时只淡出最后 `FOLD_FADE_PX = 120`px（块矮于 120px 时取它自己的高度）。
-- **黏底只跟着长高，不跟着缩短**：文字长高时逐帧用临界阻尼跟随；内容里有等待三点时不跟随，以免它跟着每一行跳动。用户意图只认真实输入（wheel、touchmove、导航键、滚动条上的 pointerdown），不从 scroll 事件推断。下滑到离底部 `REATTACH_SLACK = 48`px 以内就重新吸附（`useStickToBottom.ts`）。
+- **黏底只跟着长高，不跟着缩短**：文字长高时逐帧用临界阻尼跟随；内容里有等待三点时不跟随，以免它跟着每一行跳动。用户意图只认真实输入（wheel、touchmove、导航键、滚动条上的 pointerdown），不从 scroll 事件推断；读者点开一摞图也算离开底部（`detachFromBottomKey`），一摞从原地往下展开，不被推上去。下滑到离底部 `REATTACH_SLACK = 48`px 以内就重新吸附（`useStickToBottom.ts`）。
 - **列表进出场**（`MotionList.vue`）：离开的行原地淡出，后面的行在同一帧开始上移；新行错开 50ms，最多 5 档。
 - **空会话开始对话**：第一条消息的气泡照常从尾角长出；问候和水印在同一帧原地淡出，走 fade（`ChatCard.vue` 的 `.chat-empty-leave-active`）。这里用 CSS animation，不用 transition：transition 要等两帧后加上 leave-to 才开始，这期间气泡长在还没变淡的标题上。减少动效时直接移除。键盘开合时问候和水印不动，只有 dock 跟随，见 [behavior/composer.md](behavior/composer.md)「空会话的问候和水印不随键盘移动」。测试：`e2e/empty-screen-keyboard.spec.ts`。
 - **历史里的标记**（如压缩分割线）只在直播时入场：标签先淡入，线再从它向两侧画出；刷新和加载历史时静态显示，减少动效时不播（`compactionDividerMotion.ts`，由 `ChatCard.vue` 的行入场钩子调用）。
 
 ### 单个组件
 
+- **多张图叠起和展开**：一摞就是这些图本身，展开和叠起是同一组元素在两种布局之间移动。整块的高度是唯一走弹簧的长度，用的是 layout 弹簧本身，不按距离拉长：负责人判断拉长后太慢（4 张图约 1.35s 才停稳，改后约 0.43s）。代价是它推着下方内容走时，起步的加速度最高约为 80px 位移时的 d/80 倍。张开程度 `--unfold` 由高度换算，每张图按它在一摞里的位置和列表里的位置之间插值，垫底两张的斜度随之摆正，藏在下面的图跟着淡入，「N 张」随之淡出、淡入，第一张旁边的切换按钮也跟着一起滑过去，所以各部分和高度同步；只有一摞的阴影不跟高度走，动起来时按 fade 淡入，摊开落定后淡出。时钟在换布局的那一帧画出来之后才起步；动到一半再点，从屏幕上当前的位置和速度折返。只播读者自己点的，和读者看着开始的新一轮带来的自动叠起；不在屏幕上、历史加载、减少动效时直接到终态；动的过程中图片或窗口尺寸变了，也直接到终态（`useImageFoldMotion.ts`，样式在 `ChatImages.vue`）。
 - **运行中的工具灯呼吸**：`tool-tick-glow`，1.8s，灯核不动，只有柔光层透明度 0.25↔1（`tool-call.css`）；减少动效时柔光固定 0.6。调用结束时，柔光停在当时那一帧，再缓缓熄灭；刻度自己的透明度变化（比如转成已中止）也缓过去（`ToolCallHeader.vue`）。
 - **+N/−N 翻牌**：每段 `FLIP_DURATION_MS = 300`，翻完停一下再翻下一段，不改成连续滚动。这是机械计分板的拟物意图（`ToolCallFlipCount.vue`）。
 - **消息菜单**：从光标或箭头尖以 `scale 0.6 → 1` 的 pop 长出，透明度走 fade；关闭是立即的，和原生菜单一样（`MessageMenu.vue`）。

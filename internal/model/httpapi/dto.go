@@ -226,20 +226,36 @@ type priorityInJSON struct {
 	Order   []priorityEntryIn `json:"order"`
 }
 
+type modalitiesJSON struct {
+	In  []domain.Modality `json:"in"`
+	Out []domain.Modality `json:"out"`
+}
+
+func modalitiesOut(m domain.Modalities) modalitiesJSON {
+	out := m.Out
+	if len(out) == 0 {
+		out = []domain.Modality{domain.ModalityText}
+	}
+	return modalitiesJSON{In: m.In, Out: out}
+}
+
 type modelJSON struct {
-	ID                     domain.ModelID         `json:"id"`
-	Scope                  string                 `json:"scope"`
-	Name                   string                 `json:"name"`
-	Description            string                 `json:"description"`
-	Bindings               []bindingJSON          `json:"bindings"`
-	Priority               priorityJSON           `json:"priority"`
-	Caps                   capsJSON               `json:"capabilities"`
-	ThinkingLevels         []kernel.ThinkingLevel `json:"thinking_levels"`
-	OfficialThinkingLevels []kernel.ThinkingLevel `json:"official_thinking_levels"`
-	Version                int                    `json:"version"`
-	Key                    string                 `json:"key"`
-	ContextWindow          int                    `json:"context_window"`
-	Position               int                    `json:"position"`
+	ID                        domain.ModelID            `json:"id"`
+	Scope                     string                    `json:"scope"`
+	Name                      string                    `json:"name"`
+	Description               string                    `json:"description"`
+	Bindings                  []bindingJSON             `json:"bindings"`
+	Priority                  priorityJSON              `json:"priority"`
+	Caps                      capsJSON                  `json:"capabilities"`
+	ThinkingLevels            []kernel.ThinkingLevel    `json:"thinking_levels"`
+	OfficialThinkingLevels    []kernel.ThinkingLevel    `json:"official_thinking_levels"`
+	Modalities                modalitiesJSON            `json:"modalities"`
+	SupportsTools             bool                      `json:"supports_tools"`
+	OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
+	Version                   int                       `json:"version"`
+	Key                       string                    `json:"key"`
+	ContextWindow             int                       `json:"context_window"`
+	Position                  int                       `json:"position"`
 }
 
 type channelKeysMap struct {
@@ -287,9 +303,7 @@ func priorityIn(modelKey string, entries []priorityEntryIn, ck channelKeysMap) [
 }
 
 func laddersOut(key string, caps domain.Capabilities) (user, official []kernel.ThinkingLevel) {
-	if f, ok := domain.FamilyOf(key); ok {
-		official = f.Official()
-	}
+	official = domain.OfficialThinkingFor(key, caps)
 	if !caps.Thinking.FollowsFamily() {
 		user = slices.Clone(caps.Thinking.Levels)
 	}
@@ -301,12 +315,15 @@ func modelWithMeta(v app.ModelView, pos int, ck channelKeysMap) modelJSON {
 	for i, b := range v.Bindings {
 		bs[i] = bindingJSON{Channel: b.Channel, Upstream: b.Upstream, Formats: b.Formats.Formats()}
 	}
-	userLadder, officialLadder := laddersOut(v.Key, v.Caps)
+	eff := domain.EffectiveCapabilities(v.Key, v.Caps)
+	userLadder, officialLadder := laddersOut(v.Key, eff)
 	return modelJSON{
 		ID: v.ID, Scope: scopeName(v.Scope), Name: v.Name, Description: v.Description,
-		Bindings: bs, Priority: priorityOut(v.Priority, ck), Caps: capsOf(v.Caps),
+		Bindings: bs, Priority: priorityOut(v.Priority, ck), Caps: capsOf(eff),
 		ThinkingLevels: userLadder, OfficialThinkingLevels: officialLadder,
-		Version: v.Version, Key: v.Key, ContextWindow: v.ContextWindow, Position: pos,
+		Modalities: modalitiesOut(eff.Modalities), SupportsTools: eff.ToolsSupported(),
+		OfficialImageCapabilities: eff.Image,
+		Version:                   v.Version, Key: v.Key, ContextWindow: v.ContextWindow, Position: pos,
 	}
 }
 

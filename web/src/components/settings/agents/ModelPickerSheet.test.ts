@@ -18,7 +18,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-const open = (props: { modelValue: string; emptyLabel?: string }) => {
+const open = (props: { modelValue: string; emptyLabel?: string; emptyHint?: string }) => {
   wrapper = mount(ModelPickerSheet, {
     props: { open: true, world, ...props },
     attachTo: document.body,
@@ -42,6 +42,12 @@ describe('the model picker’s empty row', () => {
     await w.vm.$nextTick()
     expect(w.emitted('update:modelValue')).toEqual([['']])
     expect(w.emitted('close')).toHaveLength(1)
+  })
+
+  it('says under the label what the empty choice does, when told', () => {
+    open({ modelValue: '', emptyLabel: '跟随上次选用', emptyHint: '使用最近选择的模型' })
+    expect(options()[0]!.textContent).toContain('使用最近选择的模型')
+    expect(options()[1]!.textContent).not.toContain('使用最近选择的模型')
   })
 
   it('is the chosen row, and the tab stop, while the value is empty', () => {

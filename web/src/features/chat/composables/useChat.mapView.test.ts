@@ -156,7 +156,7 @@ describe('useChat historical map views and selection guards', () => {
     await reloaded.selectConversation('A')
     expect(fetchHistory).toHaveBeenCalledWith('A')
 
-    await reloaded.sendMessage('continue branch A')
+    await reloaded.sendMessage({ text: 'continue branch A' })
     expect(sent).toHaveLength(1)
     expect(sent[0]?.sessionId).toBe('A')
     expect(sent[0]?.branchParentMessageId).toBeUndefined()
@@ -190,7 +190,7 @@ describe('useChat historical map views and selection guards', () => {
     await chat.selectConversation('A')
     expect(fetchHistory).toHaveBeenCalledWith('A')
 
-    await chat.sendMessage('canonical follow-up')
+    await chat.sendMessage({ text: 'canonical follow-up' })
     expect(sent[0]?.sessionId).toBe('A')
     expect(sent[0]?.branchParentMessageId).toBeUndefined()
   })
@@ -353,7 +353,7 @@ describe('useChat historical map views and selection guards', () => {
     expect(store.viewOf('A')?.anchor).toBe(101)
     expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
 
-    await chat.sendMessage('fork from 101')
+    await chat.sendMessage({ text: 'fork from 101' })
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({
       sessionId: 'A',
@@ -432,7 +432,7 @@ describe('useChat historical map views and selection guards', () => {
     expect(store.viewOf('A')?.anchor).toBe(101)
     expect(chat.displayMessages('A')?.map((m) => m.dbId)).toEqual([101])
 
-    await chat.sendMessage('fork from 101 after sync')
+    await chat.sendMessage({ text: 'fork from 101 after sync' })
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({
       sessionId: 'A',
@@ -467,7 +467,7 @@ describe('useChat historical map views and selection guards', () => {
     expect(cancelRun).toHaveBeenCalledWith('A')
 
     streamChat.mockReturnValueOnce(deferred<undefined>().promise)
-    void chat.sendMessage('from the node')
+    void chat.sendMessage({ text: 'from the node' })
     expect(store.viewOf('A')?.pending).toBeDefined()
     cancelRun.mockClear()
     chat.stopStreaming()
@@ -491,7 +491,7 @@ describe('useChat historical map views and selection guards', () => {
     chat.selectMapTarget('A', { sessionId: 'B', messages: [], anchor: 101, branch: true })
     // Its history, read after the node was chosen, names the tree.
     store.recordBranchTree('A', 'tree_late')
-    await chat.sendMessage('from the node')
+    await chat.sendMessage({ text: 'from the node' })
     expect(sent[0]).toMatchObject({
       threadId: 'tree_late',
       sessionId: 'B',

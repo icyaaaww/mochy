@@ -38,6 +38,7 @@ func TestRepository(t *testing.T) {
 			{"OwnerIsolation", testOwnerIsolation},
 			{"SiteHourly", testSiteHourly},
 			{"RequestsPaging", testRequestsPaging},
+			{"RunRequests", testRunRequests},
 			{"ConcurrentRollups", testConcurrentRollups},
 			{"BalanceChargesThroughRecords", testBalanceChargesThroughRecords},
 			{"BalanceConcurrency", testBalanceConcurrency},

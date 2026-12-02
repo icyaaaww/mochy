@@ -7,6 +7,7 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
+	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
@@ -196,9 +197,10 @@ func (s Stores) stoppedEarly(ctx context.Context, tx store.Tx, ref StopRef) (boo
 	return false, fmt.Errorf("%w: exec %s", domain.ErrRunCancelled, ref.Exec)
 }
 
-// queueTurn writes the message as a next_call Turn carrying the config its
-// request resolved; inserted is false when (owner, key) already had an
-// item, which it returns.
+// queueTurn writes the message as a Turn of the plan's mode (next_call when
+// unset), isolated when it is a pure-image turn, carrying the config its
+// request resolved; inserted is false when (owner, key) already had an item,
+// which it returns.
 func (s Stores) queueTurn(ctx context.Context, l *actapp.Listing, p AdmissionPlan) (inboxdomain.Item, bool, error) {
 	body, err := content(p.Message)
 	if err != nil {
@@ -212,7 +214,15 @@ func (s Stores) queueTurn(ctx context.Context, l *actapp.Listing, p AdmissionPla
 		if config, err = domain.EncodeTurnConfig(p.Config, mountIDOf(p.Mount)); err != nil {
 			return inboxdomain.Item{}, false, err
 		}
+		if cfg, derr := agentapp.DecodeRunConfig(p.Config.Body); derr == nil {
+			body.Model = cfg.ModelKey()
+			if cfg.ImageParams != nil && !cfg.ImageParams.IsZero() {
+				cp := *cfg.ImageParams
+				body.ImageParams = &cp
+			}
+		}
 	}
+	body.Isolated = p.PureImage
 	mode := p.Mode
 	if mode == "" {
 		mode = inboxdomain.NextCall

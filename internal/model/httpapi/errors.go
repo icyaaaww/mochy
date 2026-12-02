@@ -53,6 +53,7 @@ var statusOf = []struct {
 	{domain.ErrBadOrder, http.StatusBadRequest, "bad_order"},
 	{domain.ErrInvalidUpstream, http.StatusBadRequest, "invalid_upstream"},
 	{domain.ErrInvalidCapabilities, http.StatusBadRequest, "invalid_capabilities"},
+	{domain.ErrInvalidImageParams, http.StatusBadRequest, "invalid_image_params"},
 	{domain.ErrInvalidWindow, http.StatusBadRequest, "invalid_context_window"},
 	{domain.ErrNameRequired, http.StatusBadRequest, "name_required"},
 	{domain.ErrInvalidClientKey, http.StatusBadRequest, "invalid_id"},

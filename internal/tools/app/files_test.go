@@ -57,7 +57,7 @@ func TestFileTools(t *testing.T) {
 		{"read retired files scheme", app.ToolReadFile, map[string]any{"file_path": "files://notes.txt"}, true, true, "use space:/notes.txt"},
 		{"read space with authority", app.ToolReadFile, map[string]any{"file_path": "space://notes.txt"}, true, true, "use space:/notes.txt"},
 		{"read unknown scheme", app.ToolReadFile, map[string]any{"file_path": "notes:v2.md"}, true, true, "unknown resource URI scheme"},
-		{"read attachment not yet", app.ToolReadFile, map[string]any{"file_path": "attachment:/n1/0"}, true, true, "attachment:/"},
+		{"read attachment without a conversation", app.ToolReadFile, map[string]any{"file_path": "attachment:/n1/0"}, true, true, "cannot be read here"},
 		{"read world without world", app.ToolReadFile, map[string]any{"file_path": "src/a.go"}, true, true, domain.ErrNeedsWorld.Error()},
 		{"write attachment refused", app.ToolWriteFile, map[string]any{"file_path": "attachment:/n1/0", "content": "y"}, false, true, "cannot be written"},
 		{"write retired scheme refused", app.ToolWriteFile, map[string]any{"file_path": "files://x", "content": "y"}, false, true, "use space:/x"},

@@ -40,6 +40,8 @@ const props = defineProps<{
   mode: WorkMode
   tools: ToolOption[]
   skills: { name: string; description: string }[]
+  imageModels?: { id: string; name: string }[]
+  selectedImageModel?: string
   running: SessionResource[]
   ended: SessionResource[]
   /** The 管理 button's text, naming what it opens: 管理 Agent, 管理模型. */
@@ -52,6 +54,7 @@ const emit = defineEmits<{
   manage: []
   stop: [item: SessionResource]
   open: [item: SessionResource]
+  'select-image-model': [modelId: string]
 }>()
 
 const machines = useMachineStore()
@@ -100,11 +103,12 @@ const tiles = computed(() => ({
   usage: {
     icon: BarChart3,
     label: '上下文',
-    value: !props.usage
-      ? '—'
-      : props.usage.share === undefined
-        ? formatTokens(props.usage.context)
-        : `${formatTokens(props.usage.context)} · ${formatPercent(props.usage.share)}`,
+    value:
+      props.usage?.context === undefined
+        ? '—'
+        : props.usage.share === undefined
+          ? formatTokens(props.usage.context)
+          : `${formatTokens(props.usage.context)} · ${formatPercent(props.usage.share)}`,
     on: false,
   },
 }))
@@ -112,6 +116,8 @@ const sectionProps = computed(() => ({
   conversationId: props.conversationId,
   tools: props.tools,
   skills: props.skills,
+  imageModels: props.imageModels,
+  selectedImageModel: props.selectedImageModel,
   usage: props.usage,
   running: props.running,
   ended: props.ended,
@@ -226,6 +232,12 @@ useEventListener(
     if (props.layout === 'tiles' && props.open && !inside(event)) emit('close')
   }
 )
+defineExpose({
+  openSection(section: 'machine' | 'tools' | 'skills') {
+    if (props.layout === 'drawer') expanded.value = section
+    else page.value = section
+  },
+})
 </script>
 
 <template>
@@ -269,6 +281,7 @@ useEventListener(
                     v-model="draft"
                     :section="held"
                     v-bind="sectionProps"
+                    @select-image-model="emit('select-image-model', $event)"
                   />
                 </Transition>
               </div>
@@ -377,6 +390,7 @@ useEventListener(
                   v-bind="sectionProps"
                   @stop="emit('stop', $event)"
                   @open="emit('open', $event)"
+                  @select-image-model="emit('select-image-model', $event)"
                 />
               </div>
             </div>

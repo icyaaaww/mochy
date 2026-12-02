@@ -174,7 +174,10 @@ func TestContextEntriesMaterializeIdenticallyAcrossProtocols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s CompileContext: %v", v.name, err)
 		}
-		msgs := a.materialize(&plan)
+		msgs, _, err := a.materialize(&plan, false)
+		if err != nil {
+			t.Fatalf("%s materialize: %v", v.name, err)
+		}
 		baseTools, err := compiledTools(plan.Tools)
 		if err != nil {
 			t.Fatalf("%s compiledTools: %v", v.name, err)
@@ -343,7 +346,10 @@ func TestLegacyMultiPartAndEmptyTextInjectionPreserved(t *testing.T) {
 	if len(plan.Body) != 3 {
 		t.Fatalf("Body len = %d, want 3 (u + multi + single empty-text part)", len(plan.Body))
 	}
-	msgs := a.materialize(&plan)
+	msgs, _, err := a.materialize(&plan, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// System + 3 body messages.
 	if len(msgs) != 4 {
 		t.Fatalf("materialized msgs = %d, want 4", len(msgs))

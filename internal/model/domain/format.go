@@ -109,21 +109,48 @@ type FormatTraits struct {
 	// Completions has none; OpenAI's latest models search only through
 	// the Responses API.
 	Search bool
+	// MultimodalImage: the format serves native multimodal image-output models
+	// (Out=[text, image]).
+	MultimodalImage bool
+	// PureImage: the format serves pure image-generation models (Out=[image]).
+	PureImage bool
+	// PureImageInlineRef: pure-image edits on this format upload multipart file
+	// bytes rather than URLs, so reference blobs must be inlined even when a
+	// deployment has a public signed URL.
+	PureImageInlineRef bool
 }
 
 var traits = map[Format]FormatTraits{
-	FormatOpenAI:    {ImageURL: true, Chat: true},
+	FormatOpenAI:    {ImageURL: true, Chat: true, PureImage: true, PureImageInlineRef: true},
 	FormatDeepSeek:  {ImageURL: false, Chat: true},
 	FormatAnthropic: {ImageURL: true, Search: true},
-	FormatGoogle:    {ImageURL: false, Search: true},
+	FormatGoogle:    {ImageURL: false, Search: true, MultimodalImage: true},
 	FormatOllama:    {ImageURL: false, Chat: true},
-	FormatNewAPI:    {ImageURL: true, Chat: true},
+	FormatNewAPI:    {ImageURL: true, Chat: true, PureImage: true, PureImageInlineRef: true},
 	// OpenRouter fetches image URLs for the models it routes, as OpenAI does.
-	FormatOpenRouter: {ImageURL: true, Search: true},
+	FormatOpenRouter: {ImageURL: true, Search: true, MultimodalImage: true, PureImage: true},
 	// The Responses API fetches image URLs as Chat Completions does and
 	// searches with its web_search tool; it is not Chat Completions, so
 	// families keep their official ladder.
 	FormatOpenAIResponses: {ImageURL: true, Search: true},
+}
+
+// formatPolicy returns the preferred and accepted format predicates for
+// caps.Modalities.Out (or Searchable for built-in web search calls).
+// Pure-image models strictly require PureImage formats; multimodal image models
+// prioritize MultimodalImage formats (google, openrouter) and fall back to any
+// Servable format so existing openai/newapi bindings continue serving.
+func formatPolicy(caps Capabilities, search bool) (prefer, accept func(Format) bool) {
+	switch {
+	case search:
+		return nil, Searchable
+	case caps.IsPureImage():
+		return nil, func(f Format) bool { return traits[f].PureImage }
+	case caps.OutputsImage():
+		return func(f Format) bool { return traits[f].MultimodalImage }, Servable
+	default:
+		return nil, Servable
+	}
 }
 
 // ParseFormat reads a Format name.
@@ -135,10 +162,11 @@ func ParseFormat(s string) (Format, error) {
 	return "", fmt.Errorf("%w: %q", ErrInvalidFormat, s)
 }
 
-// effectiveFormat is the format a binding calls through: the first format
-// in the binding's subset (or in all channel formats when the subset shares
-// none with the channel) that accept admits.
-func effectiveFormat(channel []Format, subset FormatSet, accept func(Format) bool) (Format, bool) {
+// effectiveFormat is the format a binding calls through: the first format in
+// the binding's subset (or in all channel formats when the subset shares none
+// with the channel) that prefer+accept admits, falling back to the first format
+// that accept admits.
+func effectiveFormat(channel []Format, subset FormatSet, prefer, accept func(Format) bool) (Format, bool) {
 	pick := channel
 	if subset != 0 {
 		var in []Format
@@ -149,6 +177,13 @@ func effectiveFormat(channel []Format, subset FormatSet, accept func(Format) boo
 		}
 		if len(in) > 0 {
 			pick = in
+		}
+	}
+	if prefer != nil {
+		for _, f := range pick {
+			if prefer(f) && accept(f) {
+				return f, true
+			}
 		}
 	}
 	for _, f := range pick {

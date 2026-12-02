@@ -1,0 +1,341 @@
+package httpapi_test
+
+import (
+	"encoding/base64"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mochyai/mochy/internal/conversation/httpapi"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
+	"github.com/mochyai/mochy/internal/store"
+)
+
+type testResolved struct {
+	Key       string `json:"key"`
+	Mime      string `json:"mime"`
+	URL       string `json:"url"`
+	Data      string `json:"data"`
+	SourceRef string `json:"source_ref"`
+	OriginKey string `json:"origin_key"`
+	ExpiresIn *int   `json:"expires_in"`
+}
+
+type testResolvedRow struct {
+	BranchID string `json:"branch_id"`
+	Node     struct {
+		ID   string `json:"id"`
+		View struct {
+			Resolved map[string]testResolved `json:"resolved_attachments"`
+		} `json:"view"`
+	} `json:"node"`
+}
+
+type testResolveResponse struct {
+	Resolved map[string]testResolved `json:"resolved"`
+}
+
+// ancestry is a tree of o1 whose branches b-x and b-y fork side by side
+// from u4, beside a tree of o2:
+//
+//	b-root: u1 [image k1]; a1 [file, image kA]; a2 [call]; t3 [result, copy of a1/1]; u4 [inline-only image]
+//	b-x:    ux [image kx]; ax "attachment:/ux/0"
+//	b-y:    uy "attachment:/u1/0"; ay (every reference below); z9 [image kz], after ay
+//	o2:     f1 [image kf]
+type ancestry struct {
+	*convFixture
+	k1, kA, kCopy, kx string
+}
+
+// ayText references what ay reaches (u1/0, a1/1, t3/0) and what it does
+// not: a file, an inline-only image, a sibling's node, another owner's,
+// a node after it and one that does not exist.
+const ayText = "look ![a](attachment:/u1/0) and attachment:/a1/1, the copy (attachment:/t3/0); " +
+	"not attachment:/a1/0 attachment:/u4/0 attachment:/ux/0 attachment:/f1/0 attachment:/z9/0 attachment:/nope/0"
+
+func newAncestry(t *testing.T, db store.DB, publicURLs bool) ancestry {
+	f := newConvFixture(t, db, publicURLs, 100)
+	a := ancestry{convFixture: f}
+	f.openTree("o1", "t-anc", "b-root")
+	f.openTree("o2", "t-o2", "b-o2")
+	a.k1 = f.putImage("o1", "image/png", []byte("k1-bytes"))
+	a.kA = f.putImage("o1", "image/png", []byte("kA-bytes"))
+	a.kCopy = f.putImage("o1", "image/jpeg", []byte("copy"))
+	a.kx = f.putImage("o1", "image/webp", []byte("kx"))
+	kz := f.putImage("o1", "image/png", []byte("kz"))
+	kf := f.putImage("o2", "image/png", []byte("kf"))
+	f.appendEntries("b-root",
+		wire.Node{ID: "u1", Role: wire.RoleUser, Parts: wire.Parts{wire.Image{Key: a.k1, Mime: "image/png"}}},
+		wire.Node{ID: "a1", Role: wire.RoleAssistant, Parts: wire.Parts{
+			wire.File{Key: "u/o1/doc", Name: "a.pdf", Mime: "application/pdf"},
+			wire.Image{Key: a.kA, Mime: "image/png"},
+		}},
+		wire.Node{ID: "a2", Role: wire.RoleAssistant, Parts: wire.Parts{wire.ToolCall{CallID: "c1", Name: "Read", Args: `{}`}}},
+		wire.Node{ID: "t3", Role: wire.RoleTool, Parts: wire.Parts{
+			wire.ToolResult{CallID: "c1", Name: "Read", Status: wire.ToolOK, Content: "ok"},
+			wire.Image{Key: a.kCopy, Mime: "image/jpeg", SourceRef: resourceuri.AttachmentRef{Node: "a1", Index: 1}},
+		}},
+		wire.Node{ID: "u4", Role: wire.RoleUser, Parts: wire.Parts{wire.Image{Mime: "image/gif", Data: "R0lGOD=="}}},
+	)
+	f.fork("o1", "b-root", "u4", "b-x", wire.BranchUser)
+	f.appendEntries("b-x",
+		wire.Node{ID: "ux", Role: wire.RoleUser, Parts: wire.Parts{wire.Image{Key: a.kx, Mime: "image/webp"}}},
+		wire.Node{ID: "ax", Role: wire.RoleAssistant, Parts: wire.Parts{wire.Text{Text: "mine: attachment:/ux/0"}}},
+	)
+	f.fork("o1", "b-root", "u4", "b-y", wire.BranchUser)
+	f.appendEntries("b-y",
+		wire.Node{ID: "uy", Role: wire.RoleUser, Parts: wire.Parts{wire.Text{Text: "attachment:/u1/0"}}},
+		wire.Node{ID: "ay", Role: wire.RoleAssistant, Parts: wire.Parts{
+			wire.Reasoning{Text: "attachment:/ux/0"},
+			wire.Text{Text: ayText},
+		}},
+		wire.Node{ID: "z9", Role: wire.RoleUser, Parts: wire.Parts{wire.Image{Key: kz, Mime: "image/png"}}},
+	)
+	f.appendEntries("b-o2", wire.Node{ID: "f1", Role: wire.RoleUser, Parts: wire.Parts{wire.Image{Key: kf, Mime: "image/png"}}})
+	return a
+}
+
+// checkAyResolved checks what ay's references resolve to: exactly the three
+// on its own path, each with a fresh URL, and the copy with its original.
+func (a ancestry) checkAyResolved(t *testing.T, where string, got map[string]testResolved) {
+	t.Helper()
+	want := []string{"attachment:/a1/1", "attachment:/t3/0", "attachment:/u1/0"}
+	if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, want) {
+		t.Fatalf("%s: resolved %v, want %v", where, keys, want)
+	}
+	for ref, r := range got {
+		if !strings.HasPrefix(r.URL, "/api/blob/") || r.Data != "" || r.ExpiresIn == nil || *r.ExpiresIn != 300 {
+			t.Errorf("%s: %s = %+v, want a fresh URL good for 300s", where, ref, r)
+		}
+	}
+	check := func(ref, key, mime, source, origin string) {
+		t.Helper()
+		r := got[ref]
+		if r.Key != key || r.Mime != mime || r.SourceRef != source || r.OriginKey != origin {
+			t.Errorf("%s: %s = %+v, want key %q mime %q source_ref %q origin_key %q", where, ref, r, key, mime, source, origin)
+		}
+	}
+	check("attachment:/u1/0", a.k1, "image/png", "", "key:"+a.k1)
+	check("attachment:/a1/1", a.kA, "image/png", "", "key:"+a.kA)
+	check("attachment:/t3/0", a.kCopy, "image/jpeg", "attachment:/a1/1", "key:"+a.kA)
+}
+
+func resolvedByNode(rows []testResolvedRow) map[string]map[string]testResolved {
+	out := map[string]map[string]testResolved{}
+	for _, r := range rows {
+		if r.Node.View.Resolved != nil {
+			out[r.Node.ID] = r.Node.View.Resolved
+		}
+	}
+	return out
+}
+
+// History resolves the references in an assistant node's text against its
+// own ancestors only: the branch view along the branch's path, the tree view
+// up each row's parents, so a node the branches share resolves and a
+// sibling branch's, another owner's, a later one's or a missing one never
+// does, nor a file or an inline-only image. A user node's references are
+// not resolved.
+func TestMessagesResolveAncestorAttachments(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		a := newAncestry(t, db, true)
+
+		rec := a.do("o1", http.MethodGet, "/branches/b-y/messages", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("branch messages: %d %s", rec.Code, rec.Body)
+		}
+		byNode := resolvedByNode(decodeBody[struct {
+			Messages []testResolvedRow `json:"messages"`
+		}](t, rec).Messages)
+		if len(byNode) != 1 {
+			t.Fatalf("branch view resolves on %v, want ay alone", slices.Sorted(maps.Keys(byNode)))
+		}
+		a.checkAyResolved(t, "branch view", byNode["ay"])
+
+		rec = a.do("o1", http.MethodGet, "/trees/t-anc/messages", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("tree messages: %d %s", rec.Code, rec.Body)
+		}
+		var rows []testResolvedRow
+		for _, br := range decodeBody[struct {
+			Branches []struct {
+				Messages []testResolvedRow `json:"messages"`
+			} `json:"branches"`
+		}](t, rec).Branches {
+			rows = append(rows, br.Messages...)
+		}
+		byNode = resolvedByNode(rows)
+		if keys := slices.Sorted(maps.Keys(byNode)); !slices.Equal(keys, []string{"ax", "ay"}) {
+			t.Fatalf("tree view resolves on %v, want ax and ay", keys)
+		}
+		a.checkAyResolved(t, "tree view", byNode["ay"])
+		if ax := byNode["ax"]; len(ax) != 1 || ax["attachment:/ux/0"].Key != a.kx {
+			t.Fatalf("tree view ax = %+v, want its own branch's ux/0", ax)
+		}
+	})
+}
+
+// On a store without public URLs a resolved image is inlined within the
+// response's budget, which the parts shown before it share, and signed once
+// the budget is spent.
+func TestMessagesResolvedAttachmentsShareTheInlineBudget(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		a := newAncestry(t, db, false)
+		get := func(budget int64) map[string]testResolved {
+			t.Helper()
+			mux := http.NewServeMux()
+			httpapi.Register(mux, a.svc, a.deps, httpapi.Config{
+				Files: a.keys, Registry: a.reg, Clock: a.clock, Log: slog.New(slog.DiscardHandler), MaxInlineBytes: budget,
+			})
+			req := httptest.NewRequest(http.MethodGet, "/branches/b-y/messages", nil)
+			req = req.WithContext(withPrincipal(req.Context(), "o1"))
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+			return resolvedByNode(decodeBody[struct {
+				Messages []testResolvedRow `json:"messages"`
+			}](t, rec).Messages)["ay"]
+		}
+
+		got := get(0)
+		if r := got["attachment:/u1/0"]; r.Data != base64.StdEncoding.EncodeToString([]byte("k1-bytes")) || r.URL != "" || r.ExpiresIn != nil {
+			t.Fatalf("within the budget u1/0 = %+v, want its bytes inline", r)
+		}
+
+		// The parts before ay (k1, kA, the copy: 8+8+4 bytes) spend the budget.
+		got = get(20)
+		for ref, r := range got {
+			if r.Data != "" || !strings.HasPrefix(r.URL, "/api/blob/") || r.ExpiresIn == nil {
+				t.Errorf("over the budget %s = %+v, want a signed URL", ref, r)
+			}
+		}
+		if len(got) != 3 {
+			t.Fatalf("over the budget resolved %d, want 3", len(got))
+		}
+	})
+}
+
+func refsBody(refs ...string) string {
+	return `{"refs":["` + strings.Join(refs, `","`) + `"]}`
+}
+
+// The resolve endpoint takes 1..64 references of the caller's live branch:
+// a body it cannot read is 400, a branch that is missing, deleted or
+// malformed 404, and another owner's 403.
+func TestResolveAttachmentsStatus(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		a := newAncestry(t, db, true)
+		a.openTree("o1", "t-del", "b-del")
+		a.deleteBranch("o1", "b-del")
+		many := make([]string, 65)
+		for i := range many {
+			many[i] = fmt.Sprintf("attachment:/u1/%d", i)
+		}
+		ok := refsBody("attachment:/u1/0")
+		cases := []struct {
+			name         string
+			owner        kernel.OwnerID
+			branch, body string
+			status       int
+		}{
+			{"unauthenticated", "", "b-y", ok, http.StatusUnauthorized},
+			{"ok", "o1", "b-y", ok, http.StatusOK},
+			{"64 refs", "o1", "b-y", refsBody(many[:64]...), http.StatusOK},
+			{"65 refs", "o1", "b-y", refsBody(many...), http.StatusBadRequest},
+			{"empty refs", "o1", "b-y", `{"refs":[]}`, http.StatusBadRequest},
+			{"no refs", "o1", "b-y", `{}`, http.StatusBadRequest},
+			{"bad JSON", "o1", "b-y", `{"refs":`, http.StatusBadRequest},
+			{"refs not strings", "o1", "b-y", `{"refs":[1]}`, http.StatusBadRequest},
+			{"unknown field", "o1", "b-y", `{"refs":["attachment:/u1/0"],"x":1}`, http.StatusBadRequest},
+			{"foreign branch", "o2", "b-y", ok, http.StatusForbidden},
+			{"missing branch", "o1", "missing", ok, http.StatusNotFound},
+			{"deleted branch", "o1", "b-del", ok, http.StatusNotFound},
+			{"malformed branch", "o1", "a:b", ok, http.StatusNotFound},
+		}
+		for _, c := range cases {
+			rec := a.do(c.owner, http.MethodPost, "/branches/"+c.branch+"/attachments/resolve", c.body)
+			if rec.Code != c.status {
+				t.Errorf("%s: status %d %s, want %d", c.name, rec.Code, rec.Body, c.status)
+			}
+		}
+	})
+}
+
+// A reference that does not resolve on the branch is left out of a 200,
+// whatever the reason: a sibling's node, another owner's, a missing one, a
+// file, an inline-only image, or no attachment reference at all. What
+// resolves is keyed by the reference written lower case, each once. The
+// branch's whole path counts, so its node after ay resolves here; a
+// sibling's node resolves on its own branch only.
+func TestResolveAttachmentsLeavesOutWhatDoesNotResolve(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		a := newAncestry(t, db, true)
+		raw := []string{"ATTACHMENT:/u1/0", "not a reference", "space:/a.png", "attachment:/a1/1", ""}
+		for _, r := range resourceuri.FindAttachments(ayText) {
+			if r.Node != "z9" {
+				raw = append(raw, r.Format())
+			}
+		}
+		rec := a.do("o1", http.MethodPost, "/branches/b-y/attachments/resolve", refsBody(raw...))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body)
+		}
+		a.checkAyResolved(t, "resolve", decodeBody[testResolveResponse](t, rec).Resolved)
+
+		rec = a.do("o1", http.MethodPost, "/branches/b-y/attachments/resolve", refsBody("attachment:/z9/0"))
+		if got := decodeBody[testResolveResponse](t, rec).Resolved; rec.Code != http.StatusOK || len(got) != 1 {
+			t.Fatalf("b-y resolve of its last node = %d %s, want it resolved", rec.Code, rec.Body)
+		}
+
+		rec = a.do("o1", http.MethodPost, "/branches/b-x/attachments/resolve", refsBody("attachment:/ux/0", "attachment:/uy/0"))
+		got := decodeBody[testResolveResponse](t, rec).Resolved
+		if rec.Code != http.StatusOK || len(got) != 1 || got["attachment:/ux/0"].Key != a.kx {
+			t.Fatalf("b-x resolve = %d %+v, want ux/0 alone", rec.Code, got)
+		}
+
+		rec = a.do("o1", http.MethodPost, "/branches/b-y/attachments/resolve", refsBody("attachment:/f1/0", "attachment:/u4/0"))
+		if got := decodeBody[testResolveResponse](t, rec).Resolved; rec.Code != http.StatusOK || got == nil || len(got) != 0 {
+			t.Fatalf("nothing resolves = %d %s, want 200 and an empty map", rec.Code, rec.Body)
+		}
+	})
+}
+
+// expires_in is what the URL handed out still has: a URL reused from the
+// cache counts down, and a fresh one is signed once 80% of its life is gone.
+func TestResolveAttachmentsExpiresIn(t *testing.T) {
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		a := newAncestry(t, db, true)
+		resolve := func() testResolved {
+			t.Helper()
+			rec := a.do("o1", http.MethodPost, "/branches/b-y/attachments/resolve", refsBody("attachment:/u1/0"))
+			r, ok := decodeBody[testResolveResponse](t, rec).Resolved["attachment:/u1/0"]
+			if rec.Code != http.StatusOK || !ok || r.ExpiresIn == nil {
+				t.Fatalf("resolve = %d %s", rec.Code, rec.Body)
+			}
+			return r
+		}
+		first := resolve()
+		if *first.ExpiresIn != 300 {
+			t.Fatalf("fresh URL expires_in = %d, want 300", *first.ExpiresIn)
+		}
+		a.clock.AdvanceTo(baseTime.Add(2*time.Minute + 30*time.Second))
+		cached := resolve()
+		if cached.URL != first.URL || *cached.ExpiresIn != 150 {
+			t.Fatalf("cached URL = %q expires_in %d, want %q with 150", cached.URL, *cached.ExpiresIn, first.URL)
+		}
+		a.clock.AdvanceTo(baseTime.Add(4*time.Minute + time.Second))
+		if again := resolve(); *again.ExpiresIn != 300 {
+			t.Fatalf("after 80%% of its life expires_in = %d, want a fresh 300", *again.ExpiresIn)
+		}
+	})
+}

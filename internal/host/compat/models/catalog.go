@@ -22,6 +22,19 @@ type priorityEntry struct {
 	APIModelID string `json:"api_model_id"`
 }
 
+type modalitiesOut struct {
+	In  []domain.Modality `json:"in"`
+	Out []domain.Modality `json:"out"`
+}
+
+func modalitiesJSONOf(m domain.Modalities) modalitiesOut {
+	out := m.Out
+	if len(out) == 0 {
+		out = []domain.Modality{domain.ModalityText}
+	}
+	return modalitiesOut{In: m.In, Out: out}
+}
+
 // modelOut is the old CatalogModelResponse.
 type modelOut struct {
 	ID                      string          `json:"id"`
@@ -32,11 +45,14 @@ type modelOut struct {
 	ContextWindow           int             `json:"context_window,omitempty"`
 	// ThinkingLevels is the user's ladder, null while the model follows
 	// its family; OfficialThinkingLevels is the family's, null for none.
-	ThinkingLevels         []kernel.ThinkingLevel `json:"thinking_levels"`
-	OfficialThinkingLevels []kernel.ThinkingLevel `json:"official_thinking_levels"`
-	Position               int                    `json:"position"`
-	CreatedAt              string                 `json:"created_at"`
-	UpdatedAt              string                 `json:"updated_at"`
+	ThinkingLevels            []kernel.ThinkingLevel    `json:"thinking_levels"`
+	OfficialThinkingLevels    []kernel.ThinkingLevel    `json:"official_thinking_levels"`
+	Modalities                modalitiesOut             `json:"modalities"`
+	SupportsTools             bool                      `json:"supports_tools"`
+	OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
+	Position                  int                       `json:"position"`
+	CreatedAt                 string                    `json:"created_at"`
+	UpdatedAt                 string                    `json:"updated_at"`
 }
 
 // keys maps the owner's channels both ways between id and client key.
@@ -73,9 +89,12 @@ func overrideOf(model, upstream string) string {
 }
 
 func modelOutOf(v modelapp.ModelView, pos int, k keys) modelOut {
+	eff := domain.EffectiveCapabilities(v.Key, v.Caps)
 	out := modelOut{ID: v.Key, Name: v.Name, Description: v.Description, ProviderPriorityEnabled: v.Priority.Enabled,
-		ContextWindow: v.ContextWindow, Position: pos, CreatedAt: noTime, UpdatedAt: noTime}
-	out.ThinkingLevels, out.OfficialThinkingLevels = laddersOut(v)
+		ContextWindow: v.ContextWindow, Modalities: modalitiesJSONOf(eff.Modalities),
+		SupportsTools: eff.ToolsSupported(), OfficialImageCapabilities: eff.Image,
+		Position: pos, CreatedAt: noTime, UpdatedAt: noTime}
+	out.ThinkingLevels, out.OfficialThinkingLevels = laddersOut(v.Key, eff)
 	if v.Priority.Order != nil {
 		out.ProviderPriority = make([]priorityEntry, 0, len(v.Priority.Order))
 	}

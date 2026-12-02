@@ -101,6 +101,13 @@ type AdmissionPlan struct {
 	QueueIfBusy bool
 	// Mode is the inbox mode of a queued Message; empty defaults to NextCall.
 	Mode inboxdomain.Mode
+	// PureImage marks an isolated single-turn pure-image run or queued turn.
+	PureImage bool
+	// WakeHead, WakeSeq, and WakeConfig carry the expected head item and turn
+	// config planned by WakeOnFacts so admission verifies them inside the Tx.
+	WakeHead   inboxdomain.ItemID
+	WakeSeq    inboxdomain.Seq
+	WakeConfig []byte
 	// ToolCall is the parent's call a delegated Run answers; the parent's
 	// park admits it in a Tx fenced by the parent attempt's lease.
 	ToolCall domain.ToolCallID

@@ -2,10 +2,13 @@ import { recordChatActions } from '@/features/experience/actions'
 import { provideChatActions } from './chatActions'
 import { useConversationSync } from './useConversationSync'
 import { useConversationActivity } from './useConversationActivity'
+import { provideSessionImageRefresh } from './imageRefreshContext'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useNavButton } from '@/shared/composables/useNavButton'
 import { useChat, isEphemeralConversationId } from '@/features/chat/composables/useChat'
 import { writeAppStorage, removeAppStorage } from '@/shared/lib/storage/appStorage'
+import { resolveBranchAttachments } from '@/shared/api/chatApi'
+import { useChatStore } from '@/features/chat/stores/chatStore'
 
 export function useChatShell() {
   const chat = useChat()
@@ -40,8 +43,27 @@ export function useChatShell() {
     isConversationRunning,
   } = chat
 
+  const chatStore = useChatStore()
   const activityFeed = useConversationActivity()
   useConversationSync(syncActiveActivity, activityFeed.snapshots)
+  const onServer = (id?: string | null) => {
+    const target = id ?? activeConversationId.value
+    return target && !isEphemeralConversationId(target) ? target : undefined
+  }
+  const refreshes = ref(0)
+  const refreshSessionImages = async (id?: string | null) => {
+    refreshes.value++
+    const target = onServer(id)
+    if (target) await chat.loadSessionMessages(target, { force: true })
+  }
+  // On the branch the entry shows: a map node's view shows a path on another branch of
+  // its tree, whose replies may name only what that branch holds, never a sibling's.
+  const resolveAttachments = async (id: string | null | undefined, refs: readonly string[]) => {
+    const target = onServer(id)
+    const branch = target && (chatStore.viewOf(target)?.session ?? target)
+    return branch && refs.length > 0 ? resolveBranchAttachments(branch, refs) : {}
+  }
+  provideSessionImageRefresh({ refreshSessionImages, refreshes, resolveAttachments })
 
   const { isExpanded, handleMouseEnter, handleMouseLeave } = useNavButton()
   const showChatSidebar = ref(true)

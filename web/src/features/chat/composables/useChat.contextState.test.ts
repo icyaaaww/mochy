@@ -102,7 +102,7 @@ describe('useChat instructions_hash tracking', () => {
       instructions_hash: HASH_B,
     })
 
-    const sendPromise = sendMessage('next')
+    const sendPromise = sendMessage({ text: 'next' })
     await emitted
     expect(store.instructionsHashes['sess_live']).toBe(HASH_B)
 

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
@@ -15,14 +16,49 @@ var (
 	errFirstFrameTimeout = errors.New("model first token timed out")
 )
 
+// imageTimeFloor is the least time a positive first-frame limit grants an
+// image-output call; zero stays no limit. Such a call is one paid request
+// that renders for minutes before it returns anything, so a slow first
+// token says nothing about the channel either: it gets no slow-TTFT notice
+// or switch. routingTiming and retryTiming apply this where an attempt's
+// timers are armed.
+const imageTimeFloor = 180 * time.Second
+
+func (c *call) routingTiming(p domain.RoutingPolicy) domain.RoutingPolicy {
+	if c.caps.OutputsImage() {
+		p.SlowTTFT, p.SlowTTFTAuto = 0, false
+		p.FirstFrameTimeout = imageLimit(p.FirstFrameTimeout)
+	}
+	return p
+}
+
+func (c *call) retryTiming(p domain.RetryPolicy) domain.RetryPolicy {
+	if c.caps.OutputsImage() {
+		p.FirstFrameTimeout = imageLimit(p.FirstFrameTimeout)
+	}
+	return p
+}
+
+func imageLimit(d time.Duration) time.Duration {
+	if d > 0 {
+		return max(d, imageTimeFloor)
+	}
+	return d
+}
+
+// requestLimits are the per-request limits an attempt runs under: the
+// aggregate source chain's inside one, else the call's.
+func (c *call) requestLimits() domain.RetryPolicy {
+	if c.inner != nil {
+		return c.retryTiming(c.inner.Policy)
+	}
+	return c.retryTiming(c.Policy)
+}
+
 func (a *attempt) watchResponse(ctx context.Context) {
 	watched, end := a.c.skip.watch(ctx, a.public.Key)
-	p := a.c.Policy
-	if a.c.inner != nil {
-		p = a.c.inner.Policy
-	}
-	if p.FirstFrameTimeout == 0 && p.IdleTimeout == 0 &&
-		a.public.Policy.SlowTTFT == 0 && a.public.Policy.FirstFrameTimeout == 0 {
+	p, pub := a.c.requestLimits(), a.c.routingTiming(a.public.Policy)
+	if p.FirstFrameTimeout == 0 && p.IdleTimeout == 0 && pub.SlowTTFT == 0 && pub.FirstFrameTimeout == 0 {
 		a.watched, a.end = watched, end
 		return
 	}
@@ -58,12 +94,14 @@ func outerFirstFrameBudget(policy domain.RoutingPolicy, elapsed time.Duration, n
 }
 
 // beginFirstFrameTimers starts the routing policy's slow-TTFT and hard
-// first-frame timeout timers for a streaming attempt's begin phase; both run
-// until the first output token. For aggregate channels, outer slow-TTFT and
-// hard-timeout durations anchor to c.innerStarted so a fallback into an
-// aggregate channel starts with a fresh pass budget while capping total time
-// across inner sources. Stopping waits for the watcher goroutine so no notice
-// or cancellation can race with the first output token.
+// first-frame timeout timers for a streaming attempt's begin phase or a
+// non-streamed image-output reply; both run until the first output token.
+// For aggregate channels, outer slow-TTFT and hard-timeout durations anchor
+// to c.innerStarted so a fallback into an aggregate channel starts with a
+// fresh pass budget while capping total time across inner sources. Stopping
+// waits for the watcher goroutine so no notice or cancellation can race with
+// the first output token. The stop is idempotent: one registered with
+// untilResult also runs where it was armed.
 func (a *attempt) beginFirstFrameTimers() func() {
 	var (
 		elapsed  time.Duration
@@ -77,7 +115,7 @@ func (a *attempt) beginFirstFrameTimers() func() {
 		elapsed = max(a.c.r.opts.clock.Now().Sub(started), 0)
 	}
 
-	b := outerFirstFrameBudget(a.public.Policy, elapsed, notified)
+	b := outerFirstFrameBudget(a.c.routingTiming(a.public.Policy), elapsed, notified)
 	if b.hardExpired {
 		a.cancel(errFirstFrameTimeout)
 		return func() {}
@@ -132,7 +170,7 @@ func (a *attempt) beginFirstFrameTimers() func() {
 			}
 		}
 	}()
-	return func() {
+	return sync.OnceFunc(func() {
 		close(stop)
 		if slowTimer != nil {
 			slowTimer.Stop()
@@ -141,7 +179,7 @@ func (a *attempt) beginFirstFrameTimers() func() {
 			hardTimer.Stop()
 		}
 		<-done
-	}
+	})
 }
 
 func (c *call) canAutoSlowTTFTLocked(pub domain.Candidate) bool {
@@ -200,8 +238,9 @@ func (a *attempt) onSlowTTFT() (switched bool) {
 
 // beginTimeoutError resolves a tie when a per-request response timeout expires
 // at the same instant as the routing policy's first-frame redline or
-// auto-switch slow-TTFT threshold during streaming begin. Caller must have
-// stopped both responseTimer and beginFirstFrameTimers first.
+// auto-switch slow-TTFT threshold, wherever beginFirstFrameTimers runs.
+// Caller must have stopped both responseTimer and beginFirstFrameTimers
+// first.
 func (a *attempt) beginTimeoutError(err error) error {
 	if err != errResponseTimeout {
 		return err
@@ -214,7 +253,7 @@ func (a *attempt) beginTimeoutError(err error) error {
 		a.c.mu.Unlock()
 	}
 	elapsed := max(a.c.r.opts.clock.Now().Sub(anchor), 0)
-	b := outerFirstFrameBudget(a.public.Policy, elapsed, notified)
+	b := outerFirstFrameBudget(a.c.routingTiming(a.public.Policy), elapsed, notified)
 	if b.hardExpired {
 		return errFirstFrameTimeout
 	}
@@ -240,7 +279,8 @@ func (c *call) waitInnerStreaming(ctx context.Context, pub domain.Candidate, del
 	started, notified := c.innerStarted, c.slowNotified
 	c.mu.Unlock()
 	elapsed := max(c.r.opts.clock.Now().Sub(started), 0)
-	b := outerFirstFrameBudget(pub.Policy, elapsed, notified)
+	policy := c.routingTiming(pub.Policy)
+	b := outerFirstFrameBudget(policy, elapsed, notified)
 	fireSlow := func() error {
 		if c.triggerSlowTTFT(pub) {
 			return errSlowTTFT
@@ -288,7 +328,7 @@ func (c *call) waitInnerStreaming(ctx context.Context, pub domain.Candidate, del
 				return context.Cause(ctx)
 			}
 			if waitCause == nil && slowCh != nil {
-				if pub.Policy.SlowTTFT-max(c.r.opts.clock.Now().Sub(started), 0) <= 0 {
+				if policy.SlowTTFT-max(c.r.opts.clock.Now().Sub(started), 0) <= 0 {
 					if err := fireSlow(); err != nil {
 						return err
 					}
@@ -316,13 +356,10 @@ func (c *call) waitInnerStreaming(ctx context.Context, pub domain.Candidate, del
 // A timer belongs to one outstanding receive. Stop synchronizes with a
 // firing callback so it cannot cancel the next receive.
 func (a *attempt) responseTimer(idle bool) func() {
-	policy := a.c.Policy
-	if a.c.inner != nil {
-		policy = a.c.inner.Policy
-	}
-	d := policy.FirstFrameTimeout
+	p := a.c.requestLimits()
+	d := p.FirstFrameTimeout
 	if idle {
-		d = policy.IdleTimeout
+		d = p.IdleTimeout
 	}
 	if d == 0 {
 		return func() {}
@@ -330,6 +367,8 @@ func (a *attempt) responseTimer(idle bool) func() {
 	return a.timer(d, errResponseTimeout)
 }
 
+// timer's stop is idempotent: one registered with untilResult also runs
+// where it was armed.
 func (a *attempt) timer(d time.Duration, cause error) func() {
 	timer := a.c.r.opts.clock.NewTimer(d)
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -341,7 +380,33 @@ func (a *attempt) timer(d time.Duration, cause error) func() {
 			a.cancel(cause)
 		}
 	}()
-	return func() { close(stop); timer.Stop(); <-done }
+	return sync.OnceFunc(func() { close(stop); timer.Stop(); <-done })
+}
+
+// untilResult registers the stop of a timer that bounds an image-output call
+// only until its paid result is in hand (resultInHand). Other calls stop
+// their timers only where they were armed.
+func (a *attempt) untilResult(stop func()) {
+	if !a.c.caps.OutputsImage() {
+		return
+	}
+	a.resultMu.Lock()
+	a.resultTimers = append(a.resultTimers, stop)
+	a.resultMu.Unlock()
+}
+
+// resultInHand stops the timers registered with untilResult: the reply was
+// read in full and the result is paid for, so failing it over or cutting it
+// off would only lose it. Downloading its image URLs is bounded by the
+// download's own timeout and a stop. Later calls do nothing.
+func (a *attempt) resultInHand() {
+	a.resultMu.Lock()
+	stops := a.resultTimers
+	a.resultTimers = nil
+	a.resultMu.Unlock()
+	for _, stop := range stops {
+		stop()
+	}
 }
 
 func isAttemptTimeout(err error) bool {

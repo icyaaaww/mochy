@@ -252,7 +252,7 @@ func TestGeminiSignedCallSurvivesABrokenStream(t *testing.T) {
 // as its parts, which history does not keep, each part carries its own.
 func TestGeminiImageReplySignaturesBothWays(t *testing.T) {
 	reply := geminiReply(`{"text":"T","thoughtSignature":"`+b64("st")+`"}`,
-		`{"inlineData":{"mimeType":"image/png","data":"aGVsbG8="},"thoughtSignature":"`+b64("si")+`"}`)
+		`{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUg=="},"thoughtSignature":"`+b64("si")+`"}`)
 	n := newNative(t, geminiJSON(reply), geminiJSON(geminiOK))
 	cfg := geminiCfg("gemini-nano-banana-2.1", "", false)
 	cfg.Origin = "ch-1/gemini-nano-banana-2.1"

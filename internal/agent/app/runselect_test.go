@@ -85,3 +85,32 @@ func TestForRunRequestedThinkingBeatsSaved(t *testing.T) {
 		}
 	}
 }
+
+func TestForRunFreezesImageModelAndParams(t *testing.T) {
+	e := newEnv()
+	s := spec("Painter")
+	s.ImageModel = "img-preset"
+	e.create(t, "p1", s)
+	r := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, e.global, e.user)
+
+	// Preset image_model carries through when request leaves it empty.
+	rc, err := r.ForRun(ctx, "alice", RunSelection{PresetID: "p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DecodeRunConfig(rc.Body)
+	if err != nil || cfg.ImageModel != "img-preset" || cfg.ImageParams != nil {
+		t.Fatalf("preset cfg = %+v, %v", cfg, err)
+	}
+
+	// Request image_model & image_params override preset.
+	params := &domain.ImageParams{AspectRatio: "1:1", Resolution: "4K", N: 3}
+	rc, err = r.ForRun(ctx, "alice", RunSelection{PresetID: "p1", ImageModel: "img-override", ImageParams: params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = DecodeRunConfig(rc.Body)
+	if err != nil || cfg.ImageModel != "img-override" || cfg.ImageParams == nil || *cfg.ImageParams != *params {
+		t.Fatalf("override cfg = %+v, %v", cfg, err)
+	}
+}

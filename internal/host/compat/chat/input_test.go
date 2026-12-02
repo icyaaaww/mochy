@@ -129,4 +129,11 @@ func TestParseAgentConfig(t *testing.T) {
 	if err := prompt.props(map[string]any{"system_prompt": "S"}); err != nil || prompt.systemPrompt != "S" {
 		t.Fatalf("system_prompt: %+v %v", prompt, err)
 	}
+	for _, raw := range []any{123, true, []any{"img"}, map[string]any{"id": "img"}} {
+		if err := (&request{}).props(map[string]any{"image_model": raw}); err == nil {
+			t.Errorf("accepted non-string image_model %#v", raw)
+		} else if _, ok := kit.AsInput(err); !ok {
+			t.Errorf("image_model %#v: %v is not a 400", raw, err)
+		}
+	}
 }

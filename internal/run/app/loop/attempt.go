@@ -105,22 +105,36 @@ type attempt struct {
 	stream  streamState
 	partial string
 	got     []*schema.Message
+
+	// oversized counts the history images the open round's request left
+	// out as too large to inline (materialize); every reply to that request
+	// reports it.
+	oversized int
+
+	// inFlightImageGen tracks generate_image calls currently executing in this
+	// round so concurrent calls see accurate per-run quota before committing.
+	// imageSizes caches raw byte sizes of stored attachment keys for Vision
+	// Chat payload budgeting.
+	inFlightImageGen map[domain.CallKey]bool
+	imageSizes       map[string]int64
 }
 
 func (d *Driver) newAttempt(in DriveInput) *attempt {
 	return &attempt{d: d, spec: in.Spec, in: in,
-		view:         domain.AttemptView{Run: in.Spec.Run},
-		snapshots:    map[string]wire.ToolSnapshot{},
-		activeTraits: map[string]tool.Traits{},
-		calls:        map[domain.CallKey]callInfo{},
-		byWire:       map[string]domain.CallKey{},
-		dispatched:   map[domain.CallKey]bool{},
-		gates:        map[domain.CallKey]*gate{},
-		preClosed:    map[domain.CallKey]string{},
-		preAdopted:   map[domain.CallKey]bool{},
-		resumed:      map[domain.CallKey]domain.Settlement{},
-		execLeases:   map[kernel.ExecID]kernel.LeaseRef{},
-		contribSeen:  -1,
+		view:             domain.AttemptView{Run: in.Spec.Run},
+		snapshots:        map[string]wire.ToolSnapshot{},
+		activeTraits:     map[string]tool.Traits{},
+		calls:            map[domain.CallKey]callInfo{},
+		byWire:           map[string]domain.CallKey{},
+		dispatched:       map[domain.CallKey]bool{},
+		gates:            map[domain.CallKey]*gate{},
+		preClosed:        map[domain.CallKey]string{},
+		preAdopted:       map[domain.CallKey]bool{},
+		resumed:          map[domain.CallKey]domain.Settlement{},
+		execLeases:       map[kernel.ExecID]kernel.LeaseRef{},
+		inFlightImageGen: map[domain.CallKey]bool{},
+		imageSizes:       map[string]int64{},
+		contribSeen:      -1,
 	}
 }
 
@@ -226,7 +240,7 @@ func (a *attempt) traits(name string) domain.ToolTraits {
 }
 
 func (a *attempt) selectTools() ([]wire.ToolSnapshot, map[string]tool.Traits) {
-	if a.d.p.Tools == nil {
+	if !a.spec.Config.Caps.ToolsSupported() || a.d.p.Tools == nil {
 		return nil, map[string]tool.Traits{}
 	}
 	snaps, traits := a.d.p.Tools.Select(a.spec.Owner, a.spec.Config.Selection)
@@ -267,10 +281,29 @@ func (a *attempt) mergeSnapshots(snaps []wire.ToolSnapshot) {
 
 func (a *attempt) exec(k domain.CallKey) kernel.ExecID { return domain.ExecOf(a.spec.Run, k) }
 
-// materialize builds the model request messages from a pure CompiledPlan:
-// [System(Instructions)?, System(MemoryFragments...)..., User(Handoff)?, Body...].
-// Caller holds mu.
-func (a *attempt) materialize(p *domain.CompiledPlan) []*schema.Message {
+// materialize builds the model request messages from a pure CompiledPlan,
+// applying Stage 1 stateless read-time image projection over Body; links
+// is the bound model's LinksImages. It also returns how many history
+// images the request leaves out as too large to inline. Pure-image runs
+// emit only the admitted user message with zero system prompt. Caller
+// holds mu.
+func (a *attempt) materialize(p *domain.CompiledPlan, links bool) ([]*schema.Message, int, error) {
+	mode := a.projectionMode()
+	proj := domain.ProjectContextImages(domain.ImageProjectionInput{
+		Mode:                  mode,
+		CurrentRun:            a.spec.Run,
+		AllowHistoricalAnchor: a.spec.AllowHistoricalAnchor,
+		LinksImages:           links,
+		Entries:               a.timeline(),
+		Body:                  p.Body,
+		ImageSizes:            a.imageSizes,
+	})
+	if proj.Err != nil {
+		return nil, 0, proj.Err
+	}
+	if mode == domain.ProjectPureImage {
+		return a.renderProjected(proj.Entries), 0, nil
+	}
 	var out []*schema.Message
 	if p.Instructions != "" {
 		out = append(out, schema.SystemMessage(p.Instructions))
@@ -283,7 +316,7 @@ func (a *attempt) materialize(p *domain.CompiledPlan) []*schema.Message {
 	if p.Segment != nil {
 		out = append(out, schema.UserMessage(domain.Handoff(p.Segment.Summary)))
 	}
-	return append(out, a.render(p.Body)...)
+	return append(out, a.renderProjected(proj.Entries)...), proj.OversizedCount, nil
 }
 
 // checkPrefix verifies Layer-1 rolling prefix invariance against the previous
@@ -306,22 +339,6 @@ func (a *attempt) checkPrefix(ctx context.Context, p *domain.CompiledPlan) {
 		}
 	}
 	a.prevPrefix = &curr
-}
-
-func (a *attempt) render(ss []domain.Shown) []*schema.Message {
-	out := make([]*schema.Message, 0, len(ss))
-	for _, s := range ss {
-		m := a.entries[s.Index].Msg
-		switch s.Kind {
-		case domain.ShowText:
-			m = &schema.Message{Role: schema.Assistant, Content: m.Content, Name: m.Name}
-		case domain.ShowAborted:
-			c := m.ToolCalls[s.Call]
-			m = schema.ToolMessage(domain.TextAborted, c.ID, schema.WithToolName(c.Function.Name))
-		}
-		out = append(out, m)
-	}
-	return out
 }
 
 // context plans the request over the first n timeline entries. Caller

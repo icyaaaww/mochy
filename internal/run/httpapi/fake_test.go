@@ -20,6 +20,7 @@ import (
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/wallclock"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	msgwire "github.com/mochyai/mochy/internal/msg/wire"
@@ -98,41 +99,39 @@ func newWorld(t *testing.T, db store.DB) *world {
 // tree t3.
 func (w *world) seed(t *testing.T) {
 	t.Helper()
-	for _, s := range []struct {
-		tree  kernel.TreeID
-		b     kernel.BranchID
-		nodes []msgwire.Node
-	}{
-		{"t1", "b1", []msgwire.Node{userNode("n1"), {ID: "n2", Role: msgwire.RoleAssistant,
-			Parts: msgwire.Parts{msgwire.Text{Text: "ok"}}}}},
-		{"t2", "b2", []msgwire.Node{userNode("n3")}},
-		{"t3", "gone", []msgwire.Node{userNode("n4")}},
-	} {
-		err := w.Loop().InTx(context.Background(), func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
-			repos := w.Conversation.Bind(tx, convapp.Listed{List: l, Clock: w.Clock})
-			if err := convapp.NewOpenRoot().Do(ctx, repos, "o1", s.tree, s.b, time.Now()); err != nil {
-				return err
-			}
-			v, err := repos.Branches().WriteView(ctx, s.b)
-			if err != nil {
-				return err
-			}
-			// The seed writes as a run would: under the branch's writer key,
-			// released again so the runs the test admits can take it.
-			lease, err := storetest.Take(t, w.DB, tx, kernel.WriterKey(s.b))
-			if err != nil {
-				return err
-			}
-			if _, _, err = w.Loop().AppendEntries(ctx, l, s.b, v.Head, &lease, loopapp.NodeEntries(s.nodes)); err != nil {
-				return err
-			}
-			return w.DB.Leases().Release(tx, lease)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	w.open(t, "t1", "b1", userNode("n1"), msgwire.Node{ID: "n2", Role: msgwire.RoleAssistant,
+		Parts: msgwire.Parts{msgwire.Text{Text: "ok"}}})
+	w.open(t, "t2", "b2", userNode("n3"))
+	w.open(t, "t3", "gone", userNode("n4"))
 	if _, err := app.NewDeleteBranch(w.DeleteDeps()).Do(context.Background(), "o1", "gone"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// open opens o1's tree with branch b holding nodes, written as a run would:
+// under the branch's writer key, released again so the runs the test admits
+// can take it.
+func (w *world) open(t *testing.T, tree kernel.TreeID, b kernel.BranchID, nodes ...msgwire.Node) {
+	t.Helper()
+	err := w.Loop().InTx(context.Background(), func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
+		repos := w.Conversation.Bind(tx, convapp.Listed{List: l, Clock: w.Clock})
+		if err := convapp.NewOpenRoot().Do(ctx, repos, "o1", tree, b, time.Now()); err != nil {
+			return err
+		}
+		v, err := repos.Branches().WriteView(ctx, b)
+		if err != nil {
+			return err
+		}
+		lease, err := storetest.Take(t, w.DB, tx, kernel.WriterKey(b))
+		if err != nil {
+			return err
+		}
+		if _, _, err = w.Loop().AppendEntries(ctx, l, b, v.Head, &lease, loopapp.NodeEntries(nodes)); err != nil {
+			return err
+		}
+		return w.DB.Leases().Release(tx, lease)
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -154,9 +153,11 @@ type images struct{}
 
 func (images) Allowed(context.Context, kernel.OwnerID, string) (bool, error) { return true, nil }
 
-func (images) AcceptsImages(context.Context, kernel.OwnerID, modeldomain.ModelID) (string, bool, error) {
-	return "", true, nil
+func (images) Capabilities(context.Context, kernel.OwnerID, modeldomain.ModelID) (modelapp.Capabilities, error) {
+	return modelapp.Capabilities{Out: []modeldomain.Modality{modeldomain.ModalityText}, SupportsTools: true}, nil
 }
+
+func (images) List(context.Context, kernel.OwnerID) ([]modelapp.ModelEntry, error) { return nil, nil }
 
 // end ends run id with outcome o under its attempt's lease.
 func (w *world) end(t *testing.T, id kernel.RunID, o execdomain.Outcome) {

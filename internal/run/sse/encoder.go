@@ -253,8 +253,8 @@ func (e *encoder) event(ev runevent.Event, id string) error {
 }
 
 func (e *encoder) custom(ev runevent.Event, id string) error {
-	ev, ok, err := e.signCustom(ev)
-	if err != nil || !ok {
+	ev, err := e.signCustom(ev)
+	if err != nil {
 		return err
 	}
 	switch ev.Name {
@@ -415,7 +415,7 @@ func (e *encoder) afterResult(payload []byte, id string) error {
 // images signed. ok is false when m's value makes none; m then goes its
 // usual way, which reports a value that does not sign.
 func (e *encoder) merged(m runevent.Event) (f agui.ToolCallResult, ok bool) {
-	signed, _, err := e.signCustom(m)
+	signed, err := e.signCustom(m)
 	if err != nil {
 		return f, false
 	}

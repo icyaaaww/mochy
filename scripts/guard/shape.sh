@@ -39,7 +39,11 @@ printf '%s\n' "$counts" | awk -v test_re="$SHAPE_TEST" \
       if (n > dir_error)        { printf "FAIL %s/: %d files, limit %d\n", d, n, dir_error; bad++ }
       else if (n > dir_warn)    { printf "warn %s/: %d files, soft limit %d\n", d, n, dir_warn }
     }
-    if (bad) { printf "shape: %d violation(s)\n", bad; exit 1 }
+    if (bad) {
+      printf "shape: %d violation(s)\n", bad
+      print "shape: over a size limit, move a cohesive part out: an abstraction, or a sub-domain with a clear boundary. Do not squeeze natural code to fit (AGENTS.md section 6)."
+      exit 1
+    }
     print "shape: ok"
   }
 '

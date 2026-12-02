@@ -1,3 +1,5 @@
+import type { ImageCapabilities, ModelModalities } from '@/shared/models/imageCapabilities'
+
 export interface ProviderPriorityEntry {
   providerId: string
   apiModelId: string
@@ -19,6 +21,12 @@ export interface CatalogModel {
   thinkingLevels: string[] | null
   /** The family's official ladder, read-only; null for a family the server does not know. */
   officialThinkingLevels: string[] | null
+  /** Input/output modalities declared by the server; omitted means legacy text/vision LLM. */
+  modalities?: ModelModalities | null
+  /** Whether the model supports Agent tool calling; undefined defaults by modality. */
+  supportsTools?: boolean
+  /** Official image generation capabilities when output includes image; null otherwise. */
+  officialImageCapabilities?: ImageCapabilities | null
   position: number
   createdAt: string
   updatedAt: string
@@ -31,6 +39,9 @@ export interface ModelPreset {
   description: string
   contextWindow?: number
   officialThinkingLevels: string[] | null
+  modalities?: ModelModalities | null
+  supportsTools?: boolean
+  officialImageCapabilities?: ImageCapabilities | null
 }
 
 export interface ProviderModelBinding {

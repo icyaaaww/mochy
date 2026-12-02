@@ -29,6 +29,7 @@ import (
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/run/sse"
@@ -661,6 +662,7 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 		Item: "it1", Seq: 1, Kind: runevent.InboxUserMessage, Key: "sub1", MessageID: "inbox_1",
 		Message: json.RawMessage(`{"id":"inbox_1","role":"user","content":"pic"}`),
 		Files:   []string{"image/png;" + key, "data:image/png;base64,abc"},
+		Quoted:  []*resourceuri.AttachmentRef{{Node: "n1", Index: 1}, nil},
 	})
 	f.emit(t, se, imgEv)
 	f.emit(t, se, badImgEv)
@@ -673,7 +675,7 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 	rec := f.get(t, "/branches/b1/events", "o1", "")
 	frames := parseSSE(t, rec.Body)
 	var imgCount int
-	var sawImg, sawMeta, sawUsage, sawInbox bool
+	var sawImg, sawUnsigned, sawMeta, sawUsage, sawInbox bool
 	for _, fr := range frames {
 		if fr.typ() != "CUSTOM" {
 			continue
@@ -684,7 +686,13 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 			imgCount++
 			u, _ := val["url"].(string)
 			_, hasKey := val["key"]
-			sawImg = strings.HasPrefix(u, "/api/blob/") && !hasKey
+			_, hasURL := val["url"]
+			switch val["s3_key"] {
+			case key:
+				sawImg = strings.HasPrefix(u, "/api/blob/") && !hasKey
+			case otherKey:
+				sawUnsigned = !hasURL && !hasKey
+			}
 		case runevent.ToolResultMetadataName:
 			imgs, _ := val["images"].([]any)
 			if len(imgs) == 1 {
@@ -701,12 +709,16 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 			if len(files) == 2 {
 				u0, _ := files[0].(string)
 				u1, _ := files[1].(string)
-				sawInbox = strings.HasPrefix(u0, "/api/blob/") && u1 == "data:image/png;base64,abc"
+				refs, _ := val["quoted_refs"].([]any)
+				_, stored := val["quoted"]
+				sawInbox = strings.HasPrefix(u0, "/api/blob/") && u1 == "data:image/png;base64,abc" &&
+					len(refs) == 2 && refs[0] == "attachment:/n1/1" && refs[1] == "" && !stored
 			}
 		}
 	}
-	if imgCount != 1 || !sawImg || !sawMeta || !sawUsage || !sawInbox {
-		t.Fatalf("profile 2: imgCount=%d sawImg=%v sawMeta=%v sawUsage=%v sawInbox=%v frames=%+v", imgCount, sawImg, sawMeta, sawUsage, sawInbox, frames)
+	if imgCount != 2 || !sawImg || !sawUnsigned || !sawMeta || !sawUsage || !sawInbox {
+		t.Fatalf("profile 2: imgCount=%d sawImg=%v sawUnsigned=%v sawMeta=%v sawUsage=%v sawInbox=%v frames=%+v",
+			imgCount, sawImg, sawUnsigned, sawMeta, sawUsage, sawInbox, frames)
 	}
 
 	rec3 := f.getProfile(t, "/branches/b1/events?profile=3", "o1", "")
@@ -723,7 +735,9 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 			p3ImgCount++
 			u, _ := val["url"].(string)
 			_, hasKey := val["key"]
-			p3Img = val["message_id"] == "m1" && strings.HasPrefix(u, "/api/blob/") && !hasKey
+			if val["s3_key"] == key {
+				p3Img = val["message_id"] == "m1" && strings.HasPrefix(u, "/api/blob/") && !hasKey
+			}
 		case "mochy." + runevent.ToolResultMetadataName:
 			imgs, _ := val["images"].([]any)
 			if len(imgs) == 1 {
@@ -734,7 +748,7 @@ func TestBlobSigningNativeUsageAndInbox(t *testing.T) {
 			}
 		}
 	}
-	if p3ImgCount != 1 || !p3Img || !p3Meta {
+	if p3ImgCount != 2 || !p3Img || !p3Meta {
 		t.Fatalf("profile 3: imgCount=%d p3Img=%v p3Meta=%v frames=%+v", p3ImgCount, p3Img, p3Meta, frames3)
 	}
 }

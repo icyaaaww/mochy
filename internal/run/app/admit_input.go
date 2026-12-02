@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -82,18 +84,54 @@ func (s Stores) inputNodes(ctx context.Context, l *actapp.Listing, p AdmissionPl
 			return nil, err
 		}
 		id := loop.InputNodeID(inboxdomain.ItemIDFor(r.Owner, inboxdomain.IdempotencyKey(p.Key)))
-		n, err := loop.OwnNode(id, r.ID, c.Text, c.Files)
+		n, err := loop.OwnNode(id, r.ID, c.Text, c)
 		if err != nil {
 			return nil, err
+		}
+		if p.PureImage {
+			n.Display = markPureImageDisplay(n.Display)
 		}
 		nodes = append(nodes, n)
 	}
 	if p.Target.Kind != domain.TargetExisting {
 		return nodes, nil
 	}
-	items, err := inboxapp.ClaimIn(ctx, s.inbox(l), p.Branch, r.ID, inboxdomain.Admission)
-	if err != nil || len(items) == 0 {
-		return nodes, err
+	var items []inboxdomain.Item
+	var err error
+	if p.PureImage {
+		if p.Message != nil || r.Kind != domain.KindWake {
+			return nodes, nil
+		}
+		if p.WakeHead != "" {
+			items, err = inboxapp.ClaimItemIn(ctx, s.inbox(l), p.Branch, r.ID, p.WakeHead, p.WakeSeq)
+		} else {
+			items, err = inboxapp.ClaimAdmissionIn(ctx, s.inbox(l), p.Branch, r.ID, 1, false)
+		}
+	} else {
+		items, err = inboxapp.ClaimAdmissionIn(ctx, s.inbox(l), p.Branch, r.ID, 0, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.Kind == domain.KindWake {
+		if len(items) == 0 {
+			if p.PureImage {
+				return nil, errWakeHeadChanged
+			}
+			return nil, errWakeNothingClaimed
+		}
+		if p.PureImage && items[0].Kind() != inboxdomain.Turn {
+			return nil, errWakeHeadChanged
+		}
+		if p.WakeHead != "" && (items[0].ID() != p.WakeHead || items[0].Seq() != p.WakeSeq) {
+			return nil, errWakeHeadChanged
+		}
+		if !bytes.Equal(earliestTurnConfig(items), p.WakeConfig) {
+			return nil, errWakeHeadChanged
+		}
+	}
+	if len(items) == 0 {
+		return nodes, nil
 	}
 	cfg, err := agentapp.DecodeRunConfig(r.Config.Body)
 	if err != nil {
@@ -103,8 +141,36 @@ func (s Stores) inputNodes(ctx context.Context, l *actapp.Listing, p AdmissionPl
 	for i := range delivered {
 		at := r.AdmittedAt.UnixMilli()
 		delivered[i].Timing.Body = wire.ContentSpan{Start: at, End: at}
+		if p.PureImage && delivered[i].Role == wire.RoleUser && !wire.IsNotice(delivered[i].Display) {
+			delivered[i].Display = markPureImageDisplay(delivered[i].Display)
+		}
 	}
 	return append(nodes, delivered...), err
+}
+
+func markPureImageDisplay(existing json.RawMessage) json.RawMessage {
+	if len(existing) == 0 {
+		return json.RawMessage(`{"pure_image":true}`)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(existing, &m); err != nil || m == nil {
+		return json.RawMessage(`{"pure_image":true}`)
+	}
+	m["pure_image"] = true
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return json.RawMessage(`{"pure_image":true}`)
+	}
+	return raw
+}
+
+func earliestTurnConfig(items []inboxdomain.Item) []byte {
+	for _, it := range items {
+		if it.Kind() == inboxdomain.Turn && len(it.Config()) > 0 {
+			return it.Config()
+		}
+	}
+	return nil
 }
 
 // subagentContext is the hidden note a new sub-agent's history starts

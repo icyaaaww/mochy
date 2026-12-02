@@ -34,6 +34,12 @@ import SystemNoticePill from './SystemNoticePill.vue'
 import { systemNoticeLabel } from '@/features/chat/utils/systemNotice'
 import ToolCallFileGroupBubble from './ToolCallFileGroupBubble.vue'
 import { isEditToolName, isReadToolName, isWriteToolName } from './toolCallFriendly'
+import {
+  groupToolCalls,
+  singleToGroupRunIds,
+  type ToolCallRenderItem,
+  type ToolCallRunInput,
+} from './messageBubble/toolCallRenderItems'
 import type { RunTrouble as RunTroubleRecord, ToolCallState } from '@/features/chat/types'
 import { responderAvatars } from '@/features/chat/utils/responders'
 import { useBubbleResizeMotion } from './useBubbleResizeMotion'
@@ -72,6 +78,13 @@ import { provideRetainedRow, useRetainedRef } from './retainedState'
 import { FLOW_EASING, MOTION, layoutDuration } from '@/shared/motion/tokens'
 import { toolBubbleEnteringKey } from './useToolAutoDisclosure'
 import StreamWaitingDots from './StreamWaitingDots.vue'
+import ChatImages from './image/ChatImages.vue'
+import MessageUserImages from './image/MessageUserImages.vue'
+import { provideMessageTurn } from './image/imageFold'
+import { useMessageImages } from './image/useMessageImages'
+import AssistantMarkdownSegments from './messageBubble/AssistantMarkdownSegments.vue'
+import { useMarkdownAttachments } from './messageBubble/useMarkdownAttachments'
+import { useReplySplit } from './messageBubble/replySplit'
 
 const { isDark } = useTheme()
 const { getModelById, resolveModelKey } = useModelManagement()
@@ -108,6 +121,7 @@ const props = defineProps<{
 }>()
 
 if (props.retainKey) provideRetainedRow(props.retainKey)
+provideMessageTurn(() => props.message.id)
 
 const emit = defineEmits<{
   'render-state': [state: { units: string[]; pending: boolean }]
@@ -130,6 +144,7 @@ watch(
       ? {
           ...live,
           images: live.images && [...live.images],
+          imageItems: live.imageItems && [...live.imageItems],
           tool_calls: live.tool_calls?.map((tc) => ({ ...tc })),
         }
       : undefined
@@ -226,10 +241,9 @@ watch(hasToolCalls, (hasTools, hadTools) => {
   if (hadTools && !hasTools) retainingTools.value = true
   if (hasTools) retainingTools.value = false
 })
-const hasBubbleContent = computed(() => {
-  const hasContent = !!message.value.content?.trim()
-  return hasContent || hasToolCalls.value || retainingTools.value
-})
+const hasBubbleContent = computed(
+  () => !!bubbleText.value.trim() || hasToolCalls.value || retainingTools.value
+)
 // 思考区域是否折叠
 const { secondaryLongContentAutoCollapse, reasoningShowHeader, toolCallCompact, mergeToolCalls } =
   storeToRefs(usePreferenceStore())
@@ -251,7 +265,7 @@ const { secondaryLongContentAutoCollapse, reasoningShowHeader, toolCallCompact, 
 const isMergedToolBubble = computed(() => {
   if (!hasToolCalls.value) return false
   if (mergeToolCalls.value) return true
-  return (visibleToolCalls.value?.length ?? 0) > 1 || !!message.value.content?.trim()
+  return (visibleToolCalls.value?.length ?? 0) > 1 || !!bubbleText.value.trim()
 })
 const isLoneCompactToolBubble = computed(
   () => hasToolCalls.value && toolCallCompact.value && !isMergedToolBubble.value
@@ -265,7 +279,7 @@ const isFriendlyGroupOnlyToolBubble = computed(() => {
     toolCallCompact.value &&
     toolCalls.length > 1 &&
     (allEditTools || allReadTools || allWriteTools) &&
-    !message.value.content?.trim()
+    !bubbleText.value.trim()
   )
 })
 
@@ -338,10 +352,34 @@ const {
 const contentLive = computed(() => isStreaming.value || contentPending.value)
 const reasoningLive = computed(() => isStreaming.value || reasoningPending.value)
 const displayContent = computed(() => holdTrailingMarker(streamedContent.value, contentLive.value))
+// A reply showing attachment pictures at its top level splits around them: the first
+// bubble keeps the tools and the text before the first picture, the rest follow it.
+const {
+  segments: contentSegments,
+  imagesOf,
+  sanitize: attachmentSanitize,
+  textVersion: attachmentTextVersion,
+  live: picturesLive,
+} = useMarkdownAttachments({
+  // Only a reply shows its pictures: a turn or hidden context keeps its text as written.
+  markdown: computed(() => (isUser.value || message.value.hidden ? '' : displayContent.value)),
+  message,
+})
+const { tailSegments, bubbleText, bubbleMarkdown, leadIsLast } = useReplySplit({
+  segments: contentSegments,
+  markdown: displayContent,
+  rawText: () => message.value.content ?? '',
+})
+const leadStreamRef = ref<HTMLElement>()
+const tailStreamRef = ref<HTMLElement>()
+const setTailStream = (el: unknown) =>
+  (tailStreamRef.value = (el as HTMLElement | null) ?? undefined)
+const contentStreamRef = computed(() =>
+  leadIsLast.value ? leadStreamRef.value : tailStreamRef.value
+)
 const displayReasoning = computed(() =>
   holdTrailingMarker(streamedReasoning.value, reasoningLive.value)
 )
-const contentStreamRef = ref<HTMLElement>()
 const reasoningStreamRef = ref<HTMLElement>()
 // Reasoning's caret element, and whether the reply's caret has taken over from it.
 const reasoningCaretEl = ref<HTMLElement>()
@@ -365,6 +403,7 @@ const contentPresentation = useSmoothStreamPresentation({
       ? reasoningCaretEl.value
       : undefined,
   handOff: () => (reasoningCaretHanded.value = true),
+  sanitize: attachmentSanitize,
 })
 const reasoningPresentation = useSmoothStreamPresentation({
   root: reasoningStreamRef,
@@ -469,7 +508,10 @@ onMounted(() => (holdingPill.value = false))
 const toolsQueued = computed(
   () => (message.value.tool_calls?.length ?? 0) > (visibleToolCalls.value?.length ?? 0)
 )
+const assistantImages = useMessageImages({ message, isUser, isStreaming, isError, getModelById })
+const { showImageSkeletons, assistantPreviewImages, showAssistantImageGrid } = assistantImages
 const isWaitingForFirstToken = computed(() => {
+  if (showImageSkeletons.value) return false
   if (holdingPill.value) return true
   return (
     !hasVisiblePayload.value &&
@@ -493,6 +535,27 @@ const contentCursor = useStreamCursor({
     () => contentView.value?.fastForward === true && sequence?.snapping.value !== true
   ),
 })
+const liveSanitize = (html: string) =>
+  contentCursor.trackRenderedHtml(contentPresentation.renderHtml(html))
+const restingSanitize = (html: string) => sanitizeMarkdownHtml(html, attachmentSanitize)
+const contentCursorShown = computed(
+  () => contentCursor.visible.value && contentPresentation.positioned.value
+)
+const contentCursorClass = computed(() => ({
+  'is-typing': contentCursor.typing.value,
+  'is-stalled': contentCursor.stalled.value,
+  'is-exiting': contentCursor.exiting.value,
+  'is-handing-off': contentCursor.handingOff.value,
+}))
+const contentPreviewProps = computed(() => ({
+  theme: markdownTheme.value,
+  language: 'zh-CN',
+  showCodeRowNumber: true,
+  codeTheme: 'github',
+  previewTheme: 'default',
+  customIcon: markdownIcons,
+  codeFoldable: false,
+}))
 const reasoningCursor = useStreamCursor({
   motionPending: reasoningPresentation.pending,
   receiving: computed(() => streamConnected.value && isThinking.value),
@@ -764,6 +827,17 @@ const senderAvatars = computed(() =>
 
 const BUBBLE_BASE_CLASS = 'relative px-4 py-2 text-sm shadow-bubble'
 
+// A text part after a picture: the reply's text bubble, holding its text alone.
+const partBubbleClass = computed(() =>
+  cn(
+    BUBBLE_BASE_CLASS,
+    ASSISTANT_BUBBLE_WIDTH_CLASS,
+    'border text-ink rounded-lg rounded-tl-sm bubble-text',
+    'message-bubble-surface message-bubble-surface--assistant',
+    isStreaming.value && 'streaming-bubble'
+  )
+)
+
 const assistantBubbleClass = computed(() => {
   return cn(
     BUBBLE_BASE_CLASS,
@@ -776,10 +850,7 @@ const assistantBubbleClass = computed(() => {
     // Tool headers share the outer bubble surface.
     (isLoneCompactToolBubble.value || isFriendlyGroupOnlyToolBubble.value) && 'tool-bubble',
     isStreaming.value && 'streaming-bubble',
-    retainingTools.value &&
-      !hasToolCalls.value &&
-      !message.value.content?.trim() &&
-      'tool-bubble-leaving'
+    retainingTools.value && !hasToolCalls.value && !bubbleText.value.trim() && 'tool-bubble-leaving'
   )
 })
 
@@ -803,41 +874,7 @@ const containerClass = computed(() => {
 })
 
 // Times live in the centred separators now, so nothing trails a tool-only bubble.
-const toolCallsSpacingClass = computed(() => (message.value.content?.trim() ? 'mb-2' : 'mb-0'))
-
-type ToolCallGroupKind = 'edit' | 'read' | 'write'
-
-interface SingleToolCallRenderItem {
-  kind: 'single'
-  id: string
-  toolCall: ToolCallState
-}
-
-interface GroupToolCallRenderItem {
-  kind: ToolCallGroupKind
-  id: string
-  toolCalls: ToolCallState[]
-  animateInitialFileList: boolean
-}
-
-type ToolCallRenderItem = SingleToolCallRenderItem | GroupToolCallRenderItem
-
-interface ToolCallRunInput {
-  id: string
-  name: string
-  status: ToolCallState['status']
-}
-
-function isGroupToolCallRenderItem(item: ToolCallRenderItem): item is GroupToolCallRenderItem {
-  return item.kind !== 'single'
-}
-
-function getToolCallGroupKind(toolCall: Pick<ToolCallState, 'name'>): ToolCallGroupKind | null {
-  if (isEditToolName(toolCall.name)) return 'edit'
-  if (isReadToolName(toolCall.name)) return 'read'
-  if (isWriteToolName(toolCall.name)) return 'write'
-  return null
-}
+const toolCallsSpacingClass = computed(() => (bubbleText.value.trim() ? 'mb-2' : 'mb-0'))
 
 function autoToolDetails(toolCalls: ToolCallState[]): 'expanded' | 'collapsed' | undefined {
   if (!props.autoExpandedToolIds) return undefined
@@ -846,148 +883,26 @@ function autoToolDetails(toolCalls: ToolCallState[]): 'expanded' | 'collapsed' |
     : 'collapsed'
 }
 
-function toolCallRunId(groupKind: ToolCallGroupKind, firstToolCallId: string): string {
-  return `${groupKind}-group-${firstToolCallId}`
-}
-
+// A file tool run that was one card and became a group lists its files as appearing.
 const singleToGroupFileListAppearIds = ref<ReadonlySet<string>>(new Set())
-const previousToolCallRunInputs = ref<ToolCallRunInput[] | null>(null)
-
-function getSingleFileToolRunIds(toolCalls: ToolCallRunInput[]): Set<string> {
-  const ids = new Set<string>()
-  let index = 0
-
-  while (index < toolCalls.length) {
-    const toolCall = toolCalls[index]
-    if (!toolCall) break
-    const groupKind = getToolCallGroupKind(toolCall)
-    if (!groupKind) {
-      index++
-      continue
-    }
-
-    const start = index
-    while (index < toolCalls.length) {
-      const currentToolCall = toolCalls[index]
-      if (!currentToolCall || getToolCallGroupKind(currentToolCall) !== groupKind) break
-      index++
-    }
-
-    if (index - start === 1) {
-      ids.add(toolCallRunId(groupKind, toolCall.id))
-    }
-  }
-
-  return ids
-}
-
-function getSingleToGroupFileListAppearIds(
-  toolCalls: ToolCallRunInput[],
-  previousToolCalls: ToolCallRunInput[]
-): Set<string> {
-  const previousSingleRunIds = getSingleFileToolRunIds(previousToolCalls)
-  const appearIds = new Set<string>()
-  let index = 0
-
-  while (index < toolCalls.length) {
-    const toolCall = toolCalls[index]
-    if (!toolCall) break
-    const groupKind = getToolCallGroupKind(toolCall)
-    if (!groupKind) {
-      index++
-      continue
-    }
-
-    const start = index
-    while (index < toolCalls.length) {
-      const currentToolCall = toolCalls[index]
-      if (!currentToolCall || getToolCallGroupKind(currentToolCall) !== groupKind) break
-      index++
-    }
-
-    const groupId = toolCallRunId(groupKind, toolCall.id)
-    if (index - start > 1 && previousSingleRunIds.has(groupId)) {
-      appearIds.add(groupId)
-    }
-  }
-
-  return appearIds
-}
-
+let previousToolCallRuns: ToolCallRunInput[] | undefined
 watch(
-  () =>
-    (visibleToolCalls.value ?? []).map((toolCall) => ({
-      id: toolCall.id,
-      name: toolCall.name,
-      status: toolCall.status,
-    })),
+  () => (visibleToolCalls.value ?? []).map(({ id, name, status }) => ({ id, name, status })),
   (toolCalls) => {
-    const previousToolCalls = previousToolCallRunInputs.value ?? toolCalls
-    singleToGroupFileListAppearIds.value = getSingleToGroupFileListAppearIds(
+    singleToGroupFileListAppearIds.value = singleToGroupRunIds(
       toolCalls,
-      previousToolCalls
+      previousToolCallRuns ?? toolCalls
     )
-    previousToolCallRunInputs.value = toolCalls
+    previousToolCallRuns = toolCalls
   },
   { flush: 'sync', immediate: true }
 )
-
-const baseToolCallRenderItems = computed<ToolCallRenderItem[]>(() => {
-  const toolCalls = visibleToolCalls.value ?? []
-  const items: ToolCallRenderItem[] = []
-  let index = 0
-
-  while (index < toolCalls.length) {
-    const toolCall = toolCalls[index]
-    if (!toolCall) break
-    const groupKind = getToolCallGroupKind(toolCall)
-
-    if (!groupKind) {
-      items.push({
-        kind: 'single',
-        id: toolCall.id,
-        toolCall,
-      })
-      index++
-      continue
-    }
-
-    const toolRun: ToolCallState[] = []
-    while (index < toolCalls.length) {
-      const currentToolCall = toolCalls[index]
-      if (!currentToolCall || getToolCallGroupKind(currentToolCall) !== groupKind) break
-      toolRun.push(currentToolCall)
-      index++
-    }
-
-    if (toolRun.length === 1) {
-      items.push({
-        kind: 'single',
-        // Keep the outer row mounted when this file becomes a group.
-        id: toolCallRunId(groupKind, toolCall.id),
-        toolCall,
-      })
-    } else {
-      items.push({
-        kind: groupKind,
-        id: toolCallRunId(groupKind, toolCall.id),
-        toolCalls: toolRun,
-        animateInitialFileList: false,
-      })
-    }
-  }
-
-  return items
-})
-
 const toolCallRenderItems = computed<ToolCallRenderItem[]>(() =>
-  baseToolCallRenderItems.value.map((item) => {
-    if (!isGroupToolCallRenderItem(item)) return item
-    return {
-      ...item,
-      animateInitialFileList: singleToGroupFileListAppearIds.value.has(item.id),
-    }
-  })
+  groupToolCalls(visibleToolCalls.value ?? []).map((item) =>
+    item.kind === 'single'
+      ? item
+      : { ...item, animateInitialFileList: singleToGroupFileListAppearIds.value.has(item.id) }
+  )
 )
 
 // Regrouping changes the contents of an existing row. Resize its shell without
@@ -996,22 +911,6 @@ watch(toolCallRenderItems, (items, previous) => {
   if (items.some((item) => previous.some((old) => old.id === item.id && old.kind !== item.kind))) {
     toolLayoutVersion.value++
   }
-})
-
-const userPreviewImages = computed(() =>
-  (message.value.attachments || []).map((attachment, index) => ({
-    id: `${attachment.name || 'attachment'}-${index}`,
-    src: attachment.url || `data:${attachment.mimeType};base64,${attachment.data}`,
-    alt: attachment.name || `Uploaded image ${index + 1}`,
-  }))
-)
-
-const assistantPreviewImages = computed(() => {
-  return (message.value.images || []).map((src, index) => ({
-    id: `assistant-image-${index}`,
-    src,
-    alt: `Generated image ${index + 1}`,
-  }))
 })
 
 const hasBranches = computed(() => (props.branchInfo?.total ?? 0) > 1)
@@ -1044,6 +943,8 @@ watch(
         hasToolCalls.value ||
         displayContent.value.trim() ||
         message.value.images?.length ||
+        message.value.imageItems?.length ||
+        showImageSkeletons.value ||
         isError.value
       )
         units.push('body')
@@ -1214,13 +1115,14 @@ watch(
     </Transition>
 
     <div
-      v-if="isUser && userPreviewImages.length > 0"
+      v-if="isUser && message.attachments?.length"
       v-bind="surfaceAttrs('user')"
-      :class="['images-container mb-2', shouldAnimateUser ? 'image-strip-animate' : '']"
+      :class="['images-container', shouldAnimateUser ? 'image-strip-animate' : '']"
     >
-      <div v-for="image in userPreviewImages" :key="image.id" class="generated-image-frame">
-        <img :src="image.src" :alt="image.alt" class="generated-image" />
-      </div>
+      <MessageUserImages
+        :attachments="message.attachments"
+        :conversation-id="message.conversationId"
+      />
     </div>
 
     <div
@@ -1228,7 +1130,7 @@ watch(
       class="message-surface-group flex w-full flex-col items-start"
       :class="{
         'message-surface-enter message-surface-enter--assistant':
-          shouldAnimateAI && !hasToolCalls && !isError,
+          shouldAnimateAI && !hasToolCalls && !isError && !assistantImages.isPureImageMessage.value,
       }"
     >
       <div
@@ -1303,34 +1205,22 @@ watch(
           </EnterLeaveGroup>
 
           <div
-            v-if="message.content?.trim()"
-            ref="contentStreamRef"
+            v-if="bubbleText.trim()"
+            ref="leadStreamRef"
             class="smooth-stream-text"
             data-message-text
           >
             <MdPreview
+              :key="attachmentTextVersion"
               :editor-id="previewId"
-              :model-value="displayContent"
-              :sanitize="
-                (html) => contentCursor.trackRenderedHtml(contentPresentation.renderHtml(html))
-              "
-              :theme="markdownTheme"
-              language="zh-CN"
-              :show-code-row-number="true"
-              code-theme="github"
-              preview-theme="default"
-              :custom-icon="markdownIcons"
-              :code-foldable="false"
+              :model-value="bubbleMarkdown"
+              :sanitize="leadIsLast ? liveSanitize : restingSanitize"
+              v-bind="contentPreviewProps"
             />
             <span
-              v-show="contentCursor.visible.value && contentPresentation.positioned.value"
+              v-show="leadIsLast && contentCursorShown"
               class="stream-cursor"
-              :class="{
-                'is-typing': contentCursor.typing.value,
-                'is-stalled': contentCursor.stalled.value,
-                'is-exiting': contentCursor.exiting.value,
-                'is-handing-off': contentCursor.handingOff.value,
-              }"
+              :class="contentCursorClass"
               :style="cursorExitStyle"
               aria-hidden="true"
               ><span class="stream-cursor-ink"
@@ -1338,6 +1228,55 @@ watch(
           </div>
         </div>
       </div>
+
+      <!-- The rest of a reply split at its pictures: text bubbles and bare piles. -->
+      <AssistantMarkdownSegments
+        v-if="tailSegments.length"
+        :segments="tailSegments"
+        :images-of="imagesOf"
+      >
+        <template #text="{ markdown, partKey, last }">
+          <div
+            v-bind="surfaceAttrs('assistant')"
+            :class="['ai-bubble expanded-state', partBubbleClass]"
+          >
+            <div class="markdown-content assistant-content">
+              <div
+                :ref="last ? setTailStream : undefined"
+                class="smooth-stream-text"
+                data-message-text
+              >
+                <MdPreview
+                  :key="attachmentTextVersion"
+                  :editor-id="`${previewId}-${partKey}`"
+                  :model-value="markdown"
+                  :sanitize="last ? liveSanitize : restingSanitize"
+                  v-bind="contentPreviewProps"
+                />
+                <span
+                  v-if="last"
+                  v-show="contentCursorShown"
+                  class="stream-cursor"
+                  :class="contentCursorClass"
+                  :style="cursorExitStyle"
+                  aria-hidden="true"
+                  ><span class="stream-cursor-ink"
+                /></span>
+              </div>
+            </div>
+          </div>
+        </template>
+        <template #images="{ items }">
+          <div data-message-chrome v-bind="surfaceAttrs('assistant')" class="images-container">
+            <ChatImages
+              :items="items"
+              source="assistant"
+              :is-streaming="picturesLive"
+              :conversation-id="message.conversationId"
+            />
+          </div>
+        </template>
+      </AssistantMarkdownSegments>
 
       <!-- Assistant images: part of the reply, right after its bubble and before any
            error or actions (the group's entrance carries it when the group pops). -->
@@ -1347,22 +1286,24 @@ watch(
         @enter="lateEntry.enter"
         @enter-cancelled="lateEntry.cancel"
       >
-        <div v-if="!isUser && assistantPreviewImages.length > 0" class="flow-root w-full">
+        <div v-if="showAssistantImageGrid" class="flow-root w-full">
           <div
             data-message-chrome
             v-bind="surfaceAttrs('assistant')"
             :class="[
-              'images-container mt-2',
+              'images-container',
               shouldAnimateAI && (hasToolCalls || isError) ? 'image-strip-animate' : '',
             ]"
           >
-            <div
-              v-for="image in assistantPreviewImages"
-              :key="image.id"
-              class="generated-image-frame"
-            >
-              <img :src="image.src" :alt="image.alt" class="generated-image" />
-            </div>
+            <ChatImages
+              :items="assistantPreviewImages"
+              source="assistant"
+              :is-streaming="isStreaming"
+              :expect-generating="showImageSkeletons"
+              :generating-params="message.runImageParams"
+              :image-gen="message.imageGen"
+              :conversation-id="message.conversationId"
+            />
           </div>
         </div>
       </Transition>

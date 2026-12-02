@@ -2,9 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
 import { AlertCircle, MessageSquare, ImagePlus, MapPinned, Loader2 } from '@/shared/icons'
 import { sha256Hex } from '@/shared/lib/sha256'
+import { lazyComponent } from '@/shared/lib/lazyComponent'
 import SubagentParentLink from './SubagentParentLink.vue'
 import ChatCard from './ChatCard.vue'
-import ConversationMap from './ConversationMap.vue'
+import type ConversationMap from './ConversationMap.vue'
 import { fetchConversationTree } from '@/features/chat/api/chatApi'
 import {
   addLiveRunPlaceholders,
@@ -27,11 +28,22 @@ import { useChatStore } from '@/features/chat/stores/chatStore'
 import { goesOnAs, shownOn } from '@/features/chat/shownKey'
 
 import AgentSymbol from './AgentSymbol.vue'
+import ChatNotice from './ChatNotice.vue'
 import ComposerResponder from './agent/ComposerResponder.vue'
 import ThinkingControl from './agent/ThinkingControl.vue'
+import ImageParamsControl from './image/ImageParamsControl.vue'
+import { useAgentComposerImage } from './image/useAgentComposerImage'
+import { provideSessionToolsAction } from './image/imageLightboxContext'
+import { provideBranchAttachments } from './image/branchAttachments'
+import { provideToolImageRepeats } from './image/turnToolImageDedup'
+import {
+  provideImageReference,
+  useImageReference,
+} from '@/features/chat/composables/useImageReference'
 import SaveAgentDialog from './agent/SaveAgentDialog.vue'
 import SessionCapsule from './sessionPanel/SessionCapsule.vue'
 import SessionPanel from './sessionPanel/SessionPanel.vue'
+import type { WorkMode } from '@/features/agent/sessionTypes'
 import { useSessionResources } from './sessionPanel/useSessionResources'
 import type { SessionResource } from './sessionPanel/sessionResources'
 import { useAgentSession } from '@/features/agent/composables/useAgentSession'
@@ -86,6 +98,9 @@ const emit = defineEmits<{
 const card = ref<InstanceType<typeof ChatCard>>()
 const surface = ref<HTMLElement>()
 const map = ref<InstanceType<typeof ConversationMap>>()
+// The map's code loads with its first tree, not with the app.
+const mapView = lazyComponent(() => import('./ConversationMap.vue'))
+const MapView = mapView.component
 const preferences = usePreferenceStore()
 const catalog = useModelCatalogStore()
 const tree = shallowRef<ConversationTree>({ nodes: [], targets: {} })
@@ -286,10 +301,11 @@ async function toggleMap() {
   mapLoading.value = true
   mapError.value = ''
   persistedTree = undefined
-  await syncMap()
+  const [loaded] = await Promise.all([mapView.load().then(Boolean, () => false), syncMap()])
   if (conversationId !== props.conversationId) return
   mapLoading.value = false
-  if (!persistedTree) return
+  if (!loaded) mapError.value = '地图加载失败，点击重试'
+  if (!loaded || !persistedTree) return
   await nextTick()
   if (surface.value) await map.value?.open(surface.value)
   // Open now: keep following the runs it shows.
@@ -354,6 +370,10 @@ const {
   instances,
   tools,
   skills,
+  currentImageParams,
+  effectiveImageModel,
+  setImageModel,
+  switchMode,
   select,
   save,
   resetCurrent,
@@ -362,6 +382,34 @@ const {
   settings,
   load,
 } = useAgentSession(models, () => firstUsableModel(modelWorld.value))
+const composerImage = useAgentComposerImage({ models, activeModelId: () => draft.value.model })
+const sessionPanel = ref<InstanceType<typeof SessionPanel>>()
+// One index of the branch's images serves the message views below and quoting.
+const branchAttachments = provideBranchAttachments(() => props.messages)
+// A tool shows a picture its turn already showed in an earlier tool as a one-line note.
+provideToolImageRepeats(() => props.messages)
+provideImageReference(
+  useImageReference({
+    target: () => card.value,
+    maxImages: () => composerImage.maxImages.value,
+    previewByRef: (ref) => branchAttachments.value.get(ref),
+    onNotice: composerImage.showNotice,
+  })
+)
+provideSessionToolsAction({
+  openImageModelPicker: () => {
+    panelOpen.value = true
+    void nextTick(() => sessionPanel.value?.openSection('tools'))
+  },
+})
+function handleModeChange(nextMode: WorkMode) {
+  const result = switchMode(nextMode)
+  if (result.switchedModel) {
+    composerImage.showNotice(`已切换至 ${result.switchedModel.name} 进入 Agent 模式`, 'success')
+  } else if (!result.ok) {
+    composerImage.showNotice('当前没有支持 Agent 模式的模型', 'error')
+  }
+}
 const saveDialog = ref<InstanceType<typeof SaveAgentDialog>>()
 const saving = ref(false)
 const saveError = ref('')
@@ -529,7 +577,17 @@ async function saveCurrent(name: string, update: boolean) {
 }
 const panelOpen = ref(false)
 const thinkingOpen = ref(false)
-watch(mode, () => (thinkingOpen.value = false))
+const imageParamsOpen = ref(false)
+watch(thinkingOpen, (open) => {
+  if (open) imageParamsOpen.value = false
+})
+watch(imageParamsOpen, (open) => {
+  if (open) thinkingOpen.value = false
+})
+watch([mode, () => draft.value.model], () => {
+  thinkingOpen.value = false
+  imageParamsOpen.value = false
+})
 const usage = computed(() => summarizeUsage(props.messages, contextWindow.value))
 // The branch's background tasks and sub-agents; the tool cards below read the same list.
 const resources = useSessionResources({
@@ -590,7 +648,10 @@ function manageFromPanel() {
         :context-window="contextWindow"
         :route="draftRoute"
         :route-checking="routeChecking"
+        :composer-placeholder="composerImage.placeholder.value"
+        :composer-limits="composerImage.limits.value"
         @draft="handleDraft"
+        @attachments-count="composerImage.attachmentCount.value = $event"
         @send="send"
         @regenerate="regenerate"
         @continue="continueRun"
@@ -627,7 +688,9 @@ function manageFromPanel() {
           />
         </template>
         <template #overlay>
-          <ConversationMap
+          <component
+            :is="MapView"
+            v-if="MapView"
             :key="mapVersion"
             ref="map"
             :nodes="tree.nodes"
@@ -654,6 +717,13 @@ function manageFromPanel() {
           <component :is="mode === 'agent' ? AgentSymbol : MessageSquare" />
         </template>
         <template #composer-notice>
+          <ChatNotice
+            v-if="composerImage.transientNotice.value"
+            data-testid="composer-transient-notice"
+            :message="composerImage.transientNotice.value.message"
+            :kind="composerImage.transientNotice.value.kind"
+            class="pointer-events-auto mx-4 mb-1"
+          />
           <div
             v-if="showCacheRebuildNotice"
             data-testid="instructions-cache-notice"
@@ -679,7 +749,7 @@ function manageFromPanel() {
                 :instances="instances"
                 :state="responderState"
                 :settings-label="entry.label"
-                @mode-change="mode = $event"
+                @mode-change="handleModeChange"
                 @select="select"
                 @save="openSave"
                 @reset="resetCurrent"
@@ -688,17 +758,28 @@ function manageFromPanel() {
               />
               <fieldset class="contents" :disabled="!ready">
                 <ThinkingControl
+                  v-if="composerImage.showThinking.value"
                   v-model="draft.thinking"
                   v-model:open="thinkingOpen"
                   :supported="supportedThinking"
-                  :model-name="models.find((m) => m.id === draft.model)?.name"
+                  :model-name="composerImage.activeModel.value?.name"
+                />
+                <ImageParamsControl
+                  v-if="
+                    composerImage.showImageParams.value && composerImage.imageCapabilities.value
+                  "
+                  v-model="currentImageParams"
+                  v-model:open="imageParamsOpen"
+                  :capabilities="composerImage.imageCapabilities.value"
+                  :model-name="composerImage.activeModel.value?.name"
                 />
               </fieldset>
             </div>
             <button
               class="p-1.5 rounded-md text-ink-2 hover:text-ink disabled:opacity-40"
               aria-label="上传图片"
-              :disabled="isRunning || isStreaming"
+              :title="composerImage.maxImages.value === 0 ? '当前模型不支持上传图片' : '上传图片'"
+              :disabled="isRunning || isStreaming || composerImage.maxImages.value === 0"
               @click="upload"
             >
               <ImagePlus :size="16" />
@@ -708,6 +789,7 @@ function manageFromPanel() {
       </ChatCard>
     </div>
     <SessionPanel
+      ref="sessionPanel"
       v-model="draft"
       :layout="preferences.sessionPanelLayout"
       :usage="usage"
@@ -719,6 +801,8 @@ function manageFromPanel() {
       :mode="mode"
       :tools="tools"
       :skills="skills"
+      :image-models="composerImage.imageModels.value"
+      :selected-image-model="effectiveImageModel"
       :manage-label="entry.short"
       @close="panelOpen = false"
       @share="shareFromPanel"
@@ -726,6 +810,7 @@ function manageFromPanel() {
       @manage="manageFromPanel"
       @stop="resources.stop"
       @open="openFromPanel"
+      @select-image-model="setImageModel"
     />
   </div>
   <SaveAgentDialog

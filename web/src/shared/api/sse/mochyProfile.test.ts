@@ -103,16 +103,22 @@ describe('upcast', () => {
     })
   })
 
-  it('names image_content’s message message_id', () => {
-    const image = upcast({
+  it.each([
+    ['image_content', { url: 'u', ref: 'attachment:/m/0' }],
+    ['message_display', { image_gen: { model: 'gpt-image' } }],
+  ])('names %s’s message message_id', (name, rest) => {
+    expect(upcast({ type: 'CUSTOM', name, value: { messageId: 'm', ...rest } })).toEqual({
       type: 'CUSTOM',
-      name: 'image_content',
-      value: { messageId: 'm', url: 'u' },
+      name: `mochy.${name}`,
+      value: { message_id: 'm', ...rest },
     })
-    expect(image).toEqual({
+  })
+
+  it('leaves the value of another CUSTOM event as sent', () => {
+    expect(upcast({ type: 'CUSTOM', name: 'message_usage', value: { messageId: 'm' } })).toEqual({
       type: 'CUSTOM',
-      name: 'mochy.image_content',
-      value: { message_id: 'm', url: 'u' },
+      name: 'mochy.message_usage',
+      value: { messageId: 'm' },
     })
   })
 })

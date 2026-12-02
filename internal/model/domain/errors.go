@@ -23,6 +23,7 @@ var (
 	ErrBadOrder                = errors.New("model: order is not a permutation of the bindings")
 	ErrInvalidUpstream         = errors.New("model: upstream model name required")
 	ErrInvalidCapabilities     = errors.New("model: invalid capabilities")
+	ErrInvalidImageParams      = errors.New("model: invalid image params")
 	ErrNoCandidate             = errors.New("model: model has no bound channel")
 	ErrNoReadyCandidate        = errors.New("model: no ready candidate")
 	ErrNoSearchCandidate       = errors.New("model: no channel with built-in search")

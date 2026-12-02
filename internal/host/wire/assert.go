@@ -24,6 +24,7 @@ import (
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 	toolsdata "github.com/mochyai/mochy/internal/tools/data"
 	"github.com/mochyai/mochy/internal/tools/web/modelsearch"
+	usageapp "github.com/mochyai/mochy/internal/usage/app"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 )
 
@@ -79,6 +80,7 @@ var (
 	_ toolsapp.ModelCatalog     = (*modelapp.Catalog)(nil)
 	_ toolsapp.ModelSearch      = modelsearch.Provider{}
 	_ toolsapp.WebRepo          = (*toolsdata.Web)(nil)
+	_ loopapp.RunRequests       = (*usageapp.RunUsage)(nil)
 )
 
 // Job use cases: every field of Jobs takes its owner's use case.

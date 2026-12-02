@@ -521,4 +521,26 @@ describe('ToolSourcePane', () => {
     expect(wrapper.text()).toContain('second.ts')
     wrapper.unmount()
   })
+
+  it('counts every image a Read result carries, one that failed to sign included', async () => {
+    const call = makeCall({
+      id: 'c-read',
+      name: 'Read',
+      args: '{"file_path": "attachment:/n1/0"}',
+      result: 'Read image',
+      images: ['https://s3.example.test/a.png'],
+      imageItems: [
+        { src: 'https://s3.example.test/a.png', ref: 'attachment:/t1/0' },
+        { src: '', s3Key: 'u/o1/images/b.png', ref: 'attachment:/t1/1' },
+      ],
+    })
+    const store = useToolSourceStore()
+    store.open({ anchorId: 'm-r', ids: [call.id], keyboard: false })
+    const wrapper = mount(ToolSourcePane, {
+      props: { messages: [makeMessage('m-r', [call])] },
+    })
+    await nextTick()
+    expect(wrapper.get('section[aria-label="图片"]').text()).toContain('2 张')
+    wrapper.unmount()
+  })
 })

@@ -88,3 +88,26 @@ func TestListAtSharedSnapshotAndTx(t *testing.T) {
 		}
 	})
 }
+
+func TestPresetImageModelPersists(t *testing.T) {
+	matrix.Run(t, []store.Migrations{agentsql.Migrations()}, func(t *testing.T, db store.DB) {
+		ctx := t.Context()
+		s := agentsql.New(db, wallclock.Clock{})
+		p, _, err := domain.NewPreset("o1", "p-img", domain.Spec{
+			Name: "Artist", Mode: domain.ModeAgent, Model: "m1", ImageModel: "img-1", ToolGroups: []string{"image"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Create(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Get(ctx, "o1", "p-img")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Spec().ImageModel != "img-1" {
+			t.Fatalf("stored ImageModel = %q, want img-1", got.Spec().ImageModel)
+		}
+	})
+}

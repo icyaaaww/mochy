@@ -16,6 +16,7 @@ import (
 
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
@@ -681,6 +682,10 @@ type countingAttachments struct {
 func (c *countingAttachments) Put(ctx context.Context, owner kernel.OwnerID, idemKey, mime string, r io.Reader) (string, error) {
 	c.puts.Add(1)
 	return c.base.Put(ctx, owner, idemKey, mime, r)
+}
+
+func (c *countingAttachments) Stat(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.ObjectMeta, error) {
+	return c.base.Stat(ctx, owner, key)
 }
 
 // closingHeldEvents emits image_content with a structured blob key (and no URL)

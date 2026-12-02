@@ -297,20 +297,23 @@ func firstErr(errs ...error) error {
 }
 
 type admitJSON struct {
-	Run       kernel.RunID              `json:"run,omitempty"`
-	Exec      kernel.ExecID             `json:"exec,omitempty"`
-	Tree      kernel.TreeID             `json:"tree"`
-	Branch    kernel.BranchID           `json:"branch"`
-	Item      string                    `json:"item,omitempty"`
-	Queued    bool                      `json:"queued"`
-	Replayed  bool                      `json:"replayed"`
-	Seq       int64                     `json:"seq,omitempty"`
-	Deliver   string                    `json:"deliver,omitempty"`
-	Status    string                    `json:"status,omitempty"`
-	Key       string                    `json:"key,omitempty"`
-	MessageID string                    `json:"message_id,omitempty"`
-	Message   *inboxapp.TurnMessageView `json:"message,omitempty"`
-	QueuedAt  time.Time                 `json:"queued_at,omitzero"`
+	Run         kernel.RunID              `json:"run,omitempty"`
+	Exec        kernel.ExecID             `json:"exec,omitempty"`
+	Tree        kernel.TreeID             `json:"tree"`
+	Branch      kernel.BranchID           `json:"branch"`
+	Item        string                    `json:"item,omitempty"`
+	Queued      bool                      `json:"queued"`
+	Replayed    bool                      `json:"replayed"`
+	Seq         int64                     `json:"seq,omitempty"`
+	Deliver     string                    `json:"deliver,omitempty"`
+	Status      string                    `json:"status,omitempty"`
+	Key         string                    `json:"key,omitempty"`
+	MessageID   string                    `json:"message_id,omitempty"`
+	Message     *inboxapp.TurnMessageView `json:"message,omitempty"`
+	QueuedAt    time.Time                 `json:"queued_at,omitzero"`
+	Model       string                    `json:"model,omitempty"`
+	ImageParams *kernel.ImageParams       `json:"image_params,omitempty"`
+	Isolated    bool                      `json:"isolated,omitempty"`
 }
 
 // respondAdmit writes 202 Accepted for an admission; when queued and inbox
@@ -332,6 +335,7 @@ func (h *handler) respondAdmit(w http.ResponseWriter, r *http.Request, p kernel.
 			v := inboxapp.TurnViewOf(r.Context(), h.files, p.Owner, items[0])
 			resp.Item, resp.Seq, resp.Deliver, resp.Status = v.Item, v.Seq, v.Deliver, v.Status
 			resp.Key, resp.MessageID, resp.Message, resp.QueuedAt = v.Key, v.MessageID, &v.Message, v.QueuedAt
+			resp.Model, resp.ImageParams, resp.Isolated = v.Model, v.ImageParams, v.Isolated
 		}
 	}
 	writeJSON(w, http.StatusAccepted, resp)

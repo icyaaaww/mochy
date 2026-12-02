@@ -125,11 +125,17 @@ func (m *CatalogModel) Reorder(order []ChannelID) error {
 	return nil
 }
 
+// EffectiveCapabilities returns the model's capabilities with the read-time
+// official image model overlay applied.
+func (m *CatalogModel) EffectiveCapabilities() Capabilities {
+	return EffectiveCapabilities(m.clientKey, m.caps)
+}
+
 // SetCapabilities does not touch thinking levels frozen by admitted runs;
 // the next Bind moves such a level to the nearest one (ResolveThinking).
-// Thinking is the ladder the model routes with (EffectiveThinking).
+// Thinking is the ladder the model routes with (EffectiveThinkingFor).
 func (m *CatalogModel) Thinking() ThinkingSupport {
-	return EffectiveThinking(m.clientKey, m.caps.Thinking)
+	return EffectiveThinkingFor(m.clientKey, m.caps)
 }
 
 func (m *CatalogModel) SetCapabilities(caps Capabilities) error {

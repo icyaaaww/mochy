@@ -31,10 +31,10 @@ func TestListPresets(t *testing.T) {
 		{"configured order", []modelapp.DefaultModel{
 			{ID: "z-model", Name: "Z"},
 			{ID: "deepseek-v4-pro", Name: "DeepSeek V4 Pro", Description: "Advanced reasoning model", ContextWindow: 1_000_000},
-		}, nil, `[{"id":"z-model","name":"Z","description":"","official_thinking_levels":null},` +
-			`{"id":"deepseek-v4-pro","name":"DeepSeek V4 Pro","description":"Advanced reasoning model","context_window":1000000,"official_thinking_levels":["off","low","high","max"]}]`},
+		}, nil, `[{"id":"z-model","name":"Z","description":"","official_thinking_levels":null,"modalities":{"in":null,"out":["text"]},"supports_tools":true,"official_image_capabilities":null},` +
+			`{"id":"deepseek-v4-pro","name":"DeepSeek V4 Pro","description":"Advanced reasoning model","context_window":1000000,"official_thinking_levels":["off","low","high","max"],"modalities":{"in":null,"out":["text"]},"supports_tools":true,"official_image_capabilities":null}]`},
 		{"official models left out", []modelapp.DefaultModel{{ID: "a", Name: "A"}, {ID: "only-official", Name: "only-official"}},
-			[]string{"only-official"}, `[{"id":"a","name":"A","description":"","official_thinking_levels":null}]`},
+			[]string{"only-official"}, `[{"id":"a","name":"A","description":"","official_thinking_levels":null,"modalities":{"in":null,"out":["text"]},"supports_tools":true,"official_image_capabilities":null}]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

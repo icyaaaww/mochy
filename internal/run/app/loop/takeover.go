@@ -20,6 +20,34 @@ import (
 // on a detached ctx.
 const stopTimeout = 10 * time.Second
 
+// errImageAlreadyBilled stops a taken-over image-output run whose earlier
+// attempt got, or may have got, a reply that never committed: sending the
+// request again could bill the images twice.
+var errImageAlreadyBilled = errors.New("image generation request was already sent in an earlier attempt; please verify results before retrying")
+
+// checkImageTakeover lets an image-output run call upstream again only when
+// every request of its own that may have reached upstream is a committed
+// round. A request still open, interrupted or completed may have been
+// billed; one that failed or was cancelled got no reply, and the model
+// retries those itself. A failover or a round that already committed is
+// therefore no reason to stop.
+func (a *attempt) checkImageTakeover(ctx context.Context) error {
+	if !a.outputsImage() || a.d.p.Usage == nil {
+		return nil
+	}
+	if a.view.LastRole == wire.RoleAssistant && a.view.LastRun == a.spec.Run {
+		return nil
+	}
+	c, err := a.d.p.Usage.Requests(ctx, a.spec.Owner, a.spec.Run, PurposeRun)
+	if err != nil {
+		return fmt.Errorf("read run requests: %w", err)
+	}
+	if c.Open+c.Interrupted+c.Completed > int64(a.view.Committed) {
+		return errImageAlreadyBilled
+	}
+	return nil
+}
+
 // takeover settles the calls an earlier gen left open (D-al-6): results
 // for settled, denied and interrupted calls are written here; calls to run
 // again stay open for the first boundary to dispatch. The calls of a round

@@ -39,6 +39,8 @@ type rig struct {
 	resolved []resolved
 	resolve  func() // called on every Resolve, outside the lock
 	drive    func(in loop.DriveInput) (loop.DriveResult, error)
+	// models is the catalog the rig's attempts read.
+	models runapp.ImageModels
 }
 
 // enqueueNotice queues a completed background task's notice, which carries
@@ -90,7 +92,7 @@ type resolved struct {
 func newRig(t *testing.T, d fx) *rig {
 	t.Helper()
 	return &rig{fx: d, config: rundomain.ConfigSnapshot{Body: snapshot("cfg"), Mode: agentdomain.ModeAgent,
-		FgWindow: time.Minute}}
+		FgWindow: time.Minute}, models: textOnly{}}
 }
 
 // rigs runs fn on a rig on each engine.
@@ -128,7 +130,7 @@ func (r *rig) attempts() *runapp.Attempts { return runapp.NewAttempts(r.attemptD
 
 func (r *rig) attemptDeps() runapp.AttemptsDeps {
 	return runapp.AttemptsDeps{Runs: r.Runs,
-		Branches: r.Stores.Conversation, Config: r, Drive: r.Drive, Stores: r.Stores, Stops: r.Exec, Clock: r.Clock,
+		Branches: r.Stores.Conversation, Config: r, Models: r.models, Drive: r.Drive, Stores: r.Stores, Stops: r.Exec, Clock: r.Clock,
 		BranchesIn: func(tx store.Tx) runapp.BranchReader { return convapp.BranchReads{R: r.Conversation.ReadBind(tx)} }}
 }
 

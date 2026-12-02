@@ -21,12 +21,14 @@ const META = {
   agentName: 'mochy.agentName',
   mode: 'mochy.mode',
   model: 'mochy.model',
+  imageParams: 'mochy.imageParams',
   startedAt: 'mochy.startedAt',
   resumeCursor: 'mochy.resumeCursor',
   liveCursor: 'mochy.liveCursor',
   roundAfter: 'mochy.roundAfter',
   previousContentAt: 'mochy.previousContentAt',
   display: 'mochy.display',
+  images: 'mochy.images',
 } as const
 
 /** What RUN_STARTED tells about the run beyond the protocol's ids. */
@@ -37,6 +39,8 @@ export interface RunInfo {
   agentName?: string
   mode?: 'agent' | 'chat'
   model?: string
+  /** Image-generation parameters the user chose for the run, as the server sent them. */
+  imageParams?: unknown
   /** Original run start time (RFC 3339), unchanged on resume. */
   startedAt?: string
   /** Resume streams: the cursor ("gen.offset") the server resumes from. */
@@ -62,6 +66,7 @@ export const runInfo = (event: AguiEventOf<'RUN_STARTED'>): RunInfo => {
     agentName: str(m[META.agentName]),
     mode: mode === 'agent' || mode === 'chat' ? mode : undefined,
     model: str(m[META.model]),
+    imageParams: m[META.imageParams],
     startedAt: str(m[META.startedAt]),
     resumeCursor: str(m[META.resumeCursor]),
     liveCursor: str(m[META.liveCursor]),
@@ -85,6 +90,10 @@ export const toolResultDisplay = (
   return isObject(display) ? display : undefined
 }
 
+/** A tool result's image items with their storage keys and refs; its content carries only URLs. */
+export const toolResultImages = (event: AguiEventOf<'TOOL_CALL_RESULT'>): unknown =>
+  event.metadata?.[META.images]
+
 const isProfile3 = (event: WireEvent): boolean =>
   (event as { metadata?: Record<string, unknown> }).metadata?.[META.profile] === Number(PROFILE)
 
@@ -104,9 +113,10 @@ const filled = (event: Record<string, unknown>): AguiEvent => {
   return event as AguiEvent
 }
 
-// image_content names its message message_id in profile 3, as the server's
-// other CUSTOM values do.
-const imageValue = (value: unknown): unknown => {
+// image_content and message_display name their message message_id in profile 3,
+// as the server's other CUSTOM values do.
+const MESSAGE_ID_VALUES = new Set(['image_content', 'message_display'])
+const messageIdValue = (value: unknown): unknown => {
   if (!isObject(value) || !('messageId' in value)) return value
   const { messageId, ...rest } = value
   return { ...rest, message_id: messageId }
@@ -129,7 +139,8 @@ export const upcast = (
   delete (rest as { timestamp?: unknown }).timestamp
   switch (rest.type) {
     case 'RUN_STARTED': {
-      const { sessionId, execId, agentId, agentName, mode, model, startedAt, ...run } = rest
+      const { sessionId, execId, agentId, agentName, mode, model, imageParams, startedAt, ...run } =
+        rest
       const { resumeCursor, liveCursor, roundAfter, protocolVersion: _protocol, ...ids } = run
       return filled({
         ...ids,
@@ -143,6 +154,7 @@ export const upcast = (
           [META.agentName]: agentName,
           [META.mode]: mode,
           [META.model]: model,
+          [META.imageParams]: imageParams,
           [META.startedAt]: startedAt,
           [META.resumeCursor]: resumeCursor,
           [META.liveCursor]: liveCursor,
@@ -155,7 +167,7 @@ export const upcast = (
         return { type: 'RUN_FINISHED', ...ids, outcome: { type: 'cancelled' }, ...base }
       return filled({ ...rest, ...base })
     case 'CUSTOM': {
-      const value = rest.name === 'image_content' ? imageValue(rest.value) : rest.value
+      const value = MESSAGE_ID_VALUES.has(rest.name) ? messageIdValue(rest.value) : rest.value
       return filled({ ...rest, name: PREFIX + rest.name, value: value ?? {}, ...base })
     }
     default:

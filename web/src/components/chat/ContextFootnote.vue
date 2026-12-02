@@ -5,16 +5,19 @@ import { Database } from '@/shared/icons'
 
 const props = defineProps<{ usage?: ConversationUsage }>()
 
-// Icons and numbers only on screen; the words go to assistive tech and the tooltip.
+// Icons and numbers only on screen; the words go to assistive tech and the tooltip. The
+// line is about the context: without a context figure it shows nothing.
 const label = computed(() => {
   const u = props.usage
-  if (!u) return ''
+  if (!u || u.context === undefined) return ''
   const used = formatTokens(u.context)
-  const context =
+  const parts = [
     u.share !== undefined && u.window
       ? `上下文已用 ${used} / ${formatTokens(u.window)}（${formatPercent(u.share)}）`
-      : `上下文已用 ${used}`
-  return u.cacheRate !== undefined ? `${context}，缓存命中 ${formatPercent(u.cacheRate)}` : context
+      : `上下文已用 ${used}`,
+  ]
+  if (u.cacheRate !== undefined) parts.push(`缓存命中 ${formatPercent(u.cacheRate)}`)
+  return parts.join('，')
 })
 const R = 4.75
 const C = 2 * Math.PI * R
@@ -23,9 +26,18 @@ const C = 2 * Math.PI * R
 <template>
   <!-- Details live in the header's "more" panel. -->
   <div class="context-footnote" :class="{ 'is-warn': usage?.warn }">
-    <p v-if="usage" class="footnote-line text-glass" data-testid="context-footnote" :title="label">
+    <p
+      v-if="usage && label"
+      class="footnote-line text-glass"
+      data-testid="context-footnote"
+      :title="label"
+    >
       <span class="sr-only">{{ label }}</span>
-      <span class="footnote-item footnote-context" aria-hidden="true">
+      <span
+        v-if="usage.context !== undefined"
+        class="footnote-item footnote-context"
+        aria-hidden="true"
+      >
         <!-- No window: a dashed ring, since an empty one would read as 0%. -->
         <svg
           class="footnote-ring"

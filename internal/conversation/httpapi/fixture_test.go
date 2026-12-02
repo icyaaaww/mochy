@@ -42,13 +42,17 @@ type noopFacts struct{}
 
 func (noopFacts) Publish(context.Context, ...wire.Fact) error { return nil }
 
-// hookBlobs wraps localfs.Store so tests can inject deterministic blob failures.
+// hookBlobs wraps localfs.Store so tests can inject deterministic blob
+// failures. A signed URL expires by clock, the server's, as a store that
+// shares the server's time would sign it; localfs signs by the wall clock.
 type hookBlobs struct {
 	*localfs.Store
+	clock    *logicalclock.Clock
 	mu       sync.Mutex
 	failPut  error
 	failGet  map[string]error
 	failSign map[string]error
+	getCount map[string]int
 	putCount int
 }
 
@@ -65,6 +69,7 @@ func (b *hookBlobs) Put(ctx context.Context, key string, r io.Reader, opts blob.
 
 func (b *hookBlobs) Get(ctx context.Context, key string, opts blob.GetOpts) (io.ReadCloser, blob.Info, error) {
 	b.mu.Lock()
+	b.getCount[key]++
 	err := b.failGet[key]
 	b.mu.Unlock()
 	if err != nil {
@@ -80,13 +85,23 @@ func (b *hookBlobs) SignedURL(ctx context.Context, key string, opts blob.SignOpt
 	if err != nil {
 		return blob.Signed{}, err
 	}
-	return b.Store.SignedURL(ctx, key, opts)
+	s, err := b.Store.SignedURL(ctx, key, opts)
+	if err == nil {
+		s.ExpiresAt = b.clock.Now().Add(opts.TTL)
+	}
+	return s, err
 }
 
 func (b *hookBlobs) puts() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.putCount
+}
+
+func (b *hookBlobs) gets(key string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.getCount[key]
 }
 
 type convFixture struct {
@@ -115,8 +130,8 @@ func newConvFixture(t *testing.T, db store.DB, publicURLs bool, perMinute int) *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = lfs.Close() })
-	hb := &hookBlobs{Store: lfs, failGet: map[string]error{}, failSign: map[string]error{}}
 	clk := logicalclock.New(baseTime)
+	hb := &hookBlobs{Store: lfs, clock: clk, failGet: map[string]error{}, failSign: map[string]error{}, getCount: map[string]int{}}
 	fcfg, err := filesapp.DeploymentConfig(20<<20, 15*time.Minute)
 	if err != nil {
 		t.Fatal(err)

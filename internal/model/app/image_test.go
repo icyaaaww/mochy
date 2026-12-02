@@ -25,16 +25,17 @@ func blobImage(key string) schema.MessageInputPart {
 
 func b64(key string) string { return base64.StdEncoding.EncodeToString([]byte("img:" + key)) }
 
-// Chat row 56 (old 447485f prepareMessagesForModel): a user message with
-// an image goes out as parts with no Content, one with text parts only as
-// their joined Content; other roles go out as text; a tool result keeps
-// its parts. The stored messages are not changed.
+// A user message with an image goes out as parts with no Content, one with
+// text parts only as their joined Content; an assistant message with images
+// preserves its AssistantGenMultiContent so media.go resolves blob URLs and
+// protocol adapters decide same-origin preservation vs hoisting; a tool result
+// keeps its parts. Stored messages are never mutated.
 func TestShapeForModel(t *testing.T) {
 	mixed := &schema.Message{Role: schema.User, Content: "look", UserInputMultiContent: []schema.MessageInputPart{
 		textPart("look"), blobImage("k")}}
 	texts := &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
 		textPart("a"), textPart("b")}}
-	gen := &schema.Message{Role: schema.Assistant, AssistantGenMultiContent: []schema.MessageOutputPart{
+	gen := &schema.Message{Role: schema.Assistant, Content: "drawn", AssistantGenMultiContent: []schema.MessageOutputPart{
 		{Type: schema.ChatMessagePartTypeText, Text: "drawn"},
 		{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageOutputImage{}}}}
 	plain := schema.UserMessage("hi")
@@ -46,13 +47,13 @@ func TestShapeForModel(t *testing.T) {
 	if out[1].Content != "ab" || out[1].UserInputMultiContent != nil {
 		t.Fatalf("user [text, text] = %+v", out[1])
 	}
-	if out[2].Content != "drawn" || out[2].AssistantGenMultiContent != nil {
+	if out[2].Content != "" || len(out[2].AssistantGenMultiContent) != 2 {
 		t.Fatalf("assistant parts = %+v", out[2])
 	}
 	if out[3] != plain {
 		t.Fatal("a plain message was copied")
 	}
-	if mixed.Content != "look" || len(texts.UserInputMultiContent) != 2 || len(gen.AssistantGenMultiContent) != 2 {
+	if mixed.Content != "look" || len(texts.UserInputMultiContent) != 2 || gen.Content != "drawn" || len(gen.AssistantGenMultiContent) != 2 {
 		t.Fatal("stored messages changed")
 	}
 }
@@ -210,6 +211,38 @@ func TestRewriteAssistantOutputClearsBlobKey(t *testing.T) {
 			}
 			if !tc.wantURL && !tc.wantB64 && (gotPart.Image.URL != nil || gotPart.Image.Base64Data != nil) {
 				t.Fatalf("want unresolved image, got %+v", gotPart.Image.MessagePartCommon)
+			}
+		})
+	}
+}
+
+// A bound call links images only when every channel it may serve on can
+// take a stored image as a link: the deployment's URLs are public and the
+// channel's format fetches image URLs. Otherwise an image too large to
+// inline cannot reach the model, whichever channel the call fails over to.
+func TestBoundLinksImagesOnlyWhenEveryChannelCan(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		public bool
+		second domain.Format
+		want   bool
+	}{
+		{"every channel takes links", true, domain.FormatOpenAI, true},
+		{"a fallback channel must inline", true, domain.FormatGoogle, false},
+		{"no public URLs", false, domain.FormatOpenAI, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newBindEnv(t, "a", "b")
+			second := e.routes.chans["b"]
+			second.Format, second.Formats = c.second, []domain.Format{c.second}
+			e.routes.chans["b"] = second
+			e.router = NewRouter(e.routes, e.states, e.sender, e.chats, e.creds, e.images, e.usage.log(), c.public, noBackoff)
+			b, err := e.router.Bind(context.Background(), e.spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b.LinksImages != c.want {
+				t.Fatalf("LinksImages = %v, want %v", b.LinksImages, c.want)
 			}
 		})
 	}

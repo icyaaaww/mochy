@@ -17,6 +17,7 @@ type Attempts struct {
 	runs       RunStore
 	branches   BranchReader
 	config     ConfigResolver
+	models     ImageModels
 	drive      Drive
 	drain      <-chan struct{}
 	stores     Stores
@@ -29,6 +30,9 @@ type AttemptsDeps struct {
 	Runs     RunStore
 	Branches BranchReader
 	Config   ConfigResolver
+	// Models is the catalog an attempt reads its model's facts from when
+	// the run's config froze none (drivenBy).
+	Models ImageModels
 	// Drive is loop.Driver's Drive; Drain closes when the process starts
 	// draining, and the attempt then yields at its next boundary.
 	Drive Drive
@@ -43,7 +47,7 @@ type AttemptsDeps struct {
 }
 
 func NewAttempts(d AttemptsDeps) *Attempts {
-	return &Attempts{runs: d.Runs, branches: d.Branches, config: d.Config, drive: d.Drive, drain: d.Drain,
+	return &Attempts{runs: d.Runs, branches: d.Branches, config: d.Config, models: d.Models, drive: d.Drive, drain: d.Drain,
 		stores: d.Stores, branchesIn: d.BranchesIn, stops: d.Stops, clock: d.Clock}
 }
 
@@ -134,7 +138,7 @@ func (u *Attempts) driveRun(ctx context.Context, r domain.Record, a Attempt) (At
 			return AttemptResult{}, err
 		}
 	}
-	in, err := driveIn(r, a.Lease, a.Canceled, auto, u.drain)
+	in, err := u.driveIn(ctx, r, a.Lease, a.Canceled, auto)
 	if err != nil {
 		return AttemptResult{}, err
 	}

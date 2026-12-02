@@ -115,7 +115,7 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 		WebMonth:         ep.Env.WebMonth,
 		HistoricalTools:  hist,
 	}
-	st.ReadCloudHinted = st.CloudSpace.Available && st.HasTool(toolsdomain.ToolRead) && !st.DisabledTools[toolsdomain.ToolRead]
+	st.ReadCloudHinted = epochReadCloudHinted(st)
 	for _, e := range entries[epochIdx+1:] {
 		if superseded(e.Entry) {
 			continue
@@ -199,14 +199,24 @@ func applyContextDelta(st *FoldedState, d wire.ContextDelta) {
 		}
 		st.CloudSpace = cs
 	}
-	if !st.CloudSpace.Available {
+	switch {
+	case !st.CloudSpace.Available, st.CloudSpace.ReadCloudOff:
 		st.ReadCloudHinted = false
-	} else if st.HasTool(toolsdomain.ToolRead) && !st.DisabledTools[toolsdomain.ToolRead] {
+	case st.HasTool(toolsdomain.ToolRead) && !st.DisabledTools[toolsdomain.ToolRead]:
 		st.ReadCloudHinted = true
 	}
 	if d.WebMonth != "" {
 		st.WebMonth = d.WebMonth
 	}
+}
+
+// epochReadCloudHinted is whether an epoch told the model that Read reads
+// space:/: the space was available and Read was active and reached it. The
+// hint stays told across a Delta that disables Read, since the text is
+// still in the context; it is lost when the space or Read's reach to it is.
+func epochReadCloudHinted(st FoldedState) bool {
+	return st.CloudSpace.Available && !st.CloudSpace.ReadCloudOff &&
+		st.HasTool(toolsdomain.ToolRead) && !st.DisabledTools[toolsdomain.ToolRead]
 }
 
 func cloneFolded(f FoldedState) FoldedState {
@@ -287,17 +297,20 @@ func normalizeCloudSpace(cs wire.CloudSpaceState) wire.CloudSpaceState {
 	return cs
 }
 
-func nextCloudSpace(live, prev wire.CloudSpaceState) wire.CloudSpaceState {
+// nextCloudSpace is the space state to record from live; readOff is
+// whether this run's Read cannot reach the space.
+func nextCloudSpace(live, prev wire.CloudSpaceState, readOff bool) wire.CloudSpaceState {
 	if live.Available {
 		last := live.SpaceID
 		if last == "" {
 			last = prev.LastSpaceID
 		}
 		return wire.CloudSpaceState{
-			Available:   true,
-			SpaceID:     live.SpaceID,
-			LastSpaceID: last,
-			HostScope:   live.HostScope,
+			Available:    true,
+			SpaceID:      live.SpaceID,
+			LastSpaceID:  last,
+			HostScope:    live.HostScope,
+			ReadCloudOff: readOff,
 		}
 	}
 	return wire.CloudSpaceState{

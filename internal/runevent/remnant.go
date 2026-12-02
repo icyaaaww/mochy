@@ -1,27 +1,16 @@
 package runevent
 
-import "log/slog"
-
-// SignRemnantImages signs stored image keys in a RoundRemnant snapshot using
-// sign, logging and omitting images that fail to sign. When sign is nil, in is
-// returned unchanged.
+// SignRemnantImages is SignImages for the images of a RoundRemnant
+// snapshot: each stored image gives way to its ExitImage, an image whose
+// key does not sign keeping its identity without a url. An image of an
+// older snapshot keeps its url, and one with neither is left out.
 func SignRemnantImages(in []RemnantImage, sign func(string) (string, error)) []RemnantImage {
-	if len(in) == 0 || sign == nil {
-		return in
-	}
-	out := make([]RemnantImage, 0, len(in))
+	var out []RemnantImage
 	for _, img := range in {
-		if img.Key != "" {
-			u, err := sign(img.Key)
-			if err != nil {
-				slog.Warn("runevent: sign remnant image failed", "key", img.Key, "err", err)
-				continue
-			}
-			if u != "" {
-				img.URL = u
-				out = append(out, img)
-			}
-		} else if img.URL != "" {
+		switch {
+		case img.Key != "":
+			out = append(out, RemnantImage{ShownImage: ShownImage{MIMEType: img.MIMEType}, ExitImage: img.exit(sign)})
+		case img.URL != "":
 			out = append(out, img)
 		}
 	}
@@ -91,12 +80,14 @@ func appendRemnantMessage(out *[]Event, imageName, msgID, reasoning string, reas
 		)
 	}
 	for _, img := range images {
-		if img.URL == "" {
+		if img.URL == "" && img.Ref == "" {
 			continue
 		}
-		ev, err := NewCustom(imageName, map[string]any{
-			"messageId": msgID, "mime_type": img.MIMEType, "url": img.URL,
-		})
+		ev, err := NewCustom(imageName, struct {
+			MessageID string `json:"messageId"`
+			MIMEType  string `json:"mime_type"`
+			ExitImage
+		}{msgID, img.MIMEType, img.ExitImage})
 		if err != nil {
 			return err
 		}

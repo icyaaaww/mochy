@@ -58,6 +58,8 @@ type request struct {
 	mount       *kernel.MachineID
 	agent, mode string
 	model       string
+	imageModel  string
+	imageParams *agentdomain.ImageParams
 	// thinking is the requested level word, nil when none is chosen.
 	thinking     *kernel.ThinkingLevel
 	systemPrompt string
@@ -122,17 +124,29 @@ func parseRequest(body []byte, owner kernel.OwnerID) (request, error) {
 	return rq, nil
 }
 
-// props reads forwardedProps: agent (a preset id), mode, model, thinking,
-// system_prompt and agent_config.
+// props reads forwardedProps: agent (a preset id), mode, model, image_model,
+// image_params, thinking, system_prompt and agent_config.
 func (rq *request) props(p map[string]any) error {
 	rq.agent, _ = p["agent"].(string)
 	rq.model, _ = p["model"].(string)
+	if raw, ok := p["image_model"]; ok && raw != nil {
+		s, isStr := raw.(string)
+		if !isStr {
+			return kit.BadInput("", "image_model must be a string")
+		}
+		rq.imageModel = s
+	}
 	rq.systemPrompt, _ = p["system_prompt"].(string)
 	cfg, err := parseAgentConfig(p)
 	if err != nil {
 		return err
 	}
 	rq.config = cfg
+	ip, err := parseImageParams(p)
+	if err != nil {
+		return err
+	}
+	rq.imageParams = ip
 	if raw, ok := p["mode"]; ok {
 		m, isStr := raw.(string)
 		if !isStr || (m != string(agentdomain.ModeAgent) && m != string(agentdomain.ModeChat)) {
@@ -148,6 +162,32 @@ func (rq *request) props(p map[string]any) error {
 		rq.thinking = &t
 	}
 	return nil
+}
+
+// parseImageParams decodes top-level forwardedProps.image_params strictly.
+// image_params lives beside agent_config (never inside strict agent_config).
+func parseImageParams(p map[string]any) (*agentdomain.ImageParams, error) {
+	raw, ok := p["image_params"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	if _, isObj := raw.(map[string]any); !isObj {
+		return nil, kit.BadInput("invalid_image_params", "image_params must be an object")
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, kit.BadInput("invalid_image_params", "invalid image_params: %v", err)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	var ip agentdomain.ImageParams
+	if err := dec.Decode(&ip); err != nil {
+		return nil, kit.BadInput("invalid_image_params", "invalid image_params: %v", err)
+	}
+	if ip.IsZero() {
+		return nil, nil
+	}
+	return &ip, nil
 }
 
 // parseAgentConfig decodes agent_config strictly, as old

@@ -887,6 +887,13 @@
             {
               "mime_type": "image/png",
               "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"
+            },
+            {
+              "mime_type": "image/jpeg",
+              "origin_key": "key:u/o2/images/original.png",
+              "ref": "attachment:/r6/0",
+              "s3_key": "u/o2/images/copy.jpg",
+              "source_ref": "attachment:/m0/1"
             }
           ],
           "tool_call_id": "c6"
@@ -1147,7 +1154,13 @@
               "host": "e.x",
               "title": "Chart"
             }
-          }
+          },
+          "mochy.images": [
+            {
+              "mime_type": "image/png",
+              "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"
+            }
+          ]
         },
         "role": "tool",
         "toolCallId": "c1",
@@ -1197,6 +1210,13 @@
             {
               "mime_type": "image/png",
               "url": "/api/blob/u%2Fo1%2Fimages%2Fchart?sig=fixed"
+            },
+            {
+              "mime_type": "image/jpeg",
+              "origin_key": "key:u/o2/images/original.png",
+              "ref": "attachment:/r6/0",
+              "s3_key": "u/o2/images/copy.jpg",
+              "source_ref": "attachment:/m0/1"
             }
           ],
           "tool_call_id": "c6"

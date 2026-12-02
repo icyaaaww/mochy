@@ -87,11 +87,40 @@ func PromoteIn(ctx context.Context, r Repos, id domain.ItemID) error {
 // ClaimIn hands run the batch claimable at the boundary, in Seq order. A
 // version conflict fails the whole Tx for the caller to retry.
 func ClaimIn(ctx context.Context, r Repos, b kernel.BranchID, run kernel.RunID, at domain.Boundary) ([]domain.Item, error) {
+	return claimSelected(ctx, r, b, run, at, func(items []domain.Item) []int {
+		return domain.SelectClaimable(items, at)
+	})
+}
+
+// ClaimAdmissionIn claims pending items at run admission with optional item
+// limit (limit=1 for isolated pure-image runs) and stop-before-isolated cutoff
+// (for normal runs so they never absorb queued isolated turns).
+func ClaimAdmissionIn(ctx context.Context, r Repos, b kernel.BranchID, run kernel.RunID, limit int, stopBeforeIsolated bool) ([]domain.Item, error) {
+	return claimSelected(ctx, r, b, run, domain.Admission, func(items []domain.Item) []int {
+		return domain.SelectClaimableAdmission(items, limit, stopBeforeIsolated)
+	})
+}
+
+// ClaimItemIn claims a single planned pending Turn identified by (id, seq) at
+// run admission, leaving unrelated items (such as pending TaskNotices) intact.
+// Returns nil when the planned item is no longer pending.
+func ClaimItemIn(ctx context.Context, r Repos, b kernel.BranchID, run kernel.RunID, id domain.ItemID, seq domain.Seq) ([]domain.Item, error) {
+	return claimSelected(ctx, r, b, run, domain.Admission, func(items []domain.Item) []int {
+		for i, it := range items {
+			if it.Kind() == domain.Turn && it.ID() == id && it.Seq() == seq && domain.Claimable(it, domain.Admission) {
+				return []int{i}
+			}
+		}
+		return nil
+	})
+}
+
+func claimSelected(ctx context.Context, r Repos, b kernel.BranchID, run kernel.RunID, at domain.Boundary, sel func([]domain.Item) []int) ([]domain.Item, error) {
 	pending, err := r.Items.Pending(ctx, b)
 	if err != nil {
 		return nil, err
 	}
-	idx := domain.SelectClaimable(itemsOf(pending), at)
+	idx := sel(itemsOf(pending))
 	if len(idx) == 0 {
 		return nil, nil
 	}

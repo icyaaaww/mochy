@@ -15,6 +15,8 @@ const props = defineProps<{
 }>()
 
 const status = computed(() => resolveToolSourceStatus(props.call, props.runActive))
+// Every image the result carries, an unsigned one included, as the model received them.
+const imageCount = computed(() => props.call.imageItems?.length || props.call.images?.length || 0)
 
 const rawArgs = computed(() =>
   typeof props.call.args === 'string'
@@ -256,14 +258,18 @@ const copyAriaLabel = (part: Part) => {
       </section>
 
       <!-- Model-visible images section in matching recessed well -->
-      <section v-if="call.images?.length" aria-label="图片">
+      <section v-if="imageCount" aria-label="图片">
         <div class="tool-source-well tool-code-well overflow-hidden rounded-lg">
           <div class="flex items-center gap-2 border-b border-line px-3 py-2">
             <span class="text-xs font-medium text-ink">图片</span>
-            <span class="ms-chip tabular-nums">{{ call.images.length }} 张</span>
+            <span class="ms-chip tabular-nums">{{ imageCount }} 张</span>
           </div>
           <div class="px-3 pb-3 pt-1">
-            <ToolCallImages :images="call.images" :label="`图片 · ${call.images.length}`" />
+            <ToolCallImages
+              :images="call.images ?? []"
+              :image-items="call.imageItems"
+              :label="`图片 · ${imageCount}`"
+            />
           </div>
         </div>
       </section>

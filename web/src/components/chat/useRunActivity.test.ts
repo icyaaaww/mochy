@@ -135,4 +135,18 @@ describe('local run activity', () => {
     expect(formatRunElapsed(3599999)).toBe('59:59')
     expect(formatRunElapsed(3600000)).toBe('1:00:00')
   })
+
+  it('uses the dedicated image-generation verb when activityKind is image', () => {
+    const state = setup()
+    state.timing.value = {
+      runId: 3,
+      requestId: 3,
+      conversationId: 'a',
+      startedAt: Date.now(),
+      actorName: 'GPT Image',
+      activityKind: 'image',
+    }
+    expect(state.verb.value).toBe('画图')
+    expect(state.label.value).toBe('GPT Image 正在画图...')
+  })
 })

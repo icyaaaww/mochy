@@ -271,7 +271,7 @@ func (a *attempt) closingHeldEvents(n wire.Node, m *schema.Message, thoughtMs in
 		out = append(out, b)
 		return nil
 	}
-	imgEvs, err := imageContentEvents(string(n.ID), m)
+	imgEvs, err := roundMediaEvents(n)
 	if err != nil {
 		return nil, err
 	}
@@ -286,6 +286,7 @@ func (a *attempt) closingHeldEvents(n wire.Node, m *schema.Message, thoughtMs in
 			Usage: runevent.Usage{
 				Input: n.Usage.Input, CacheRead: n.Usage.CacheRead, CacheWrite: n.Usage.CacheWrite,
 				Output: n.Usage.Output, Reasoning: n.Usage.Reasoning, Total: n.Usage.Total,
+				GeneratedImages: n.Usage.GeneratedImages,
 			},
 		})
 		if err != nil {
@@ -354,11 +355,7 @@ func (a *attempt) roundRemnantEvent(keepNode wire.Node, keepOut *schema.Message,
 			ContentAt: sp.Start, PreviousContentAt: sp.Previous,
 		})
 	}
-	for _, p := range keepNode.Parts {
-		if img, ok := p.(wire.Image); ok {
-			rr.KeepImages = append(rr.KeepImages, runevent.RemnantImage{Key: img.Key, MIMEType: img.Mime})
-		}
-	}
+	rr.KeepImages = remnantImages(keepNode)
 	for _, tc := range remOut.ToolCalls {
 		sp := a.stream.timing.Tools[tc.ID]
 		rr.RemnantCalls = append(rr.RemnantCalls, runevent.RemnantCall{
@@ -372,14 +369,20 @@ func (a *attempt) roundRemnantEvent(keepNode wire.Node, keepOut *schema.Message,
 			rr.RemnantCallIDs = append(rr.RemnantCallIDs, liveID)
 		}
 	}
-	for _, p := range remNode.Parts {
-		if img, ok := p.(wire.Image); ok {
-			rr.RemnantImages = append(rr.RemnantImages, runevent.RemnantImage{Key: img.Key, MIMEType: img.Mime})
-		}
-	}
+	rr.RemnantImages = remnantImages(remNode)
 	ev, err := runevent.NewCustom(runevent.RoundRemnantName, rr)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(ev)
+}
+
+// remnantImages are the stored images of n for a RoundRemnant, each with
+// its place among n's attachments.
+func remnantImages(n wire.Node) []runevent.RemnantImage {
+	var out []runevent.RemnantImage
+	for _, s := range shownImages(n, nil) {
+		out = append(out, runevent.RemnantImage{ShownImage: s})
+	}
+	return out
 }

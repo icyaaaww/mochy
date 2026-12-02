@@ -13,12 +13,9 @@ package resourceuri
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // The registered schemes, lower case. A scheme is matched case-insensitively
@@ -36,12 +33,6 @@ const (
 	KindSpace                  // space:/<path>
 	KindAttachment             // attachment:/<node_id>/<n>
 )
-
-// AttachmentRef is the n-th binary attachment part of a node, from 0.
-type AttachmentRef struct {
-	Node  kernel.NodeID
-	Index int
-}
 
 // Parsed is one reference.
 type Parsed struct {
@@ -240,26 +231,4 @@ func unhex(s string, i int) int {
 		return int(c-'A') + 10
 	}
 	return -1
-}
-
-// parseAttachment reads "/<node_id>/<n>": a kernel ID and a decimal index
-// without leading zeros that fits a signed 32-bit int.
-func parseAttachment(raw, rest string) (Parsed, error) {
-	body, ok := strings.CutPrefix(rest, "/")
-	if !ok {
-		return Parsed{}, malformed(raw, SchemeAttachment, rest)
-	}
-	node, n, ok := strings.Cut(body, "/")
-	if !ok {
-		return Parsed{}, fmt.Errorf("%w %q: want attachment:/<node_id>/<n>", ErrMalformedURI, raw)
-	}
-	id, err := kernel.ParseID[kernel.NodeID](node)
-	if err != nil {
-		return Parsed{}, fmt.Errorf("%w %q: %v", ErrMalformedURI, raw, err)
-	}
-	idx, err := strconv.ParseUint(n, 10, 31)
-	if err != nil || n != "0" && n[0] == '0' {
-		return Parsed{}, fmt.Errorf("%w %q: index %q", ErrMalformedURI, raw, n)
-	}
-	return Parsed{Kind: KindAttachment, Attachment: AttachmentRef{Node: id, Index: int(idx)}}, nil
 }

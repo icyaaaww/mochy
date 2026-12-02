@@ -9,6 +9,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 )
 
 // TestToWireNormalizes covers inputs that are not in canonical form: they
@@ -170,6 +171,23 @@ func TestBlobKeyHelpers(t *testing.T) {
 	if k, ok := ToolBlobKey(schema.ToolOutputPart{}); ok || k != "" {
 		t.Fatalf("empty ToolBlobKey = %q, %v", k, ok)
 	}
+
+	// A copy's original rides beside its key without touching a shared map.
+	src := resourceuri.AttachmentRef{Node: "n1", Index: 1}
+	before := tp.Extra
+	SetToolSourceRef(&tp, src)
+	if got := ToolSourceRef(tp); got != src {
+		t.Fatalf("ToolSourceRef = %+v, want %+v", got, src)
+	}
+	if _, mutated := before[toolSourceRefKey]; mutated {
+		t.Fatal("SetToolSourceRef mutated the shared Extra map")
+	}
+	if k, ok := ToolBlobKey(tp); !ok || k != "o/tool" {
+		t.Fatalf("ToolBlobKey after SetToolSourceRef = %q, %v", k, ok)
+	}
+	if got := ToolSourceRef(schema.ToolOutputPart{}); !got.IsZero() {
+		t.Fatalf("empty ToolSourceRef = %+v", got)
+	}
 }
 
 func TestToWireRejectsURLAndDualMedia(t *testing.T) {
@@ -216,5 +234,39 @@ func TestConversionErrorsAreValues(t *testing.T) {
 	_, err := ToWire(newRegistry(t), Node{ID: "n"})
 	if !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A user's quote rides on its input part from UserInput to admission, the
+// shared Extra map untouched; history read back (FromWire) never carries
+// it, and a part quoting nothing reads as quoting nothing.
+func TestUserInputCarriesQuotes(t *testing.T) {
+	q := resourceuri.AttachmentRef{Node: "n1", Index: 1}
+	m, err := UserInput(wire.Parts{wire.Text{Text: "look"}, wire.Image{Key: "u/k", Mime: "image/png"}, wire.Image{QuotedRef: q}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := m.UserInputMultiContent
+	if len(in) != 3 || !InputQuotedRef(in[0]).IsZero() || !InputQuotedRef(in[1]).IsZero() || InputQuotedRef(in[2]) != q {
+		t.Fatalf("parts %#v, want only the last quoting %v", in, q)
+	}
+	if _, keyed := InputBlobKey(in[2]); keyed || in[2].Type != schema.ChatMessagePartTypeImageURL {
+		t.Fatalf("quote part %#v, want an image part with no key until admission resolves it", in[2])
+	}
+
+	shared := map[string]any{"keep": 1}
+	p := schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Extra: shared}
+	SetInputQuotedRef(&p, q)
+	if _, mutated := shared[inputQuotedRefKey]; mutated || p.Extra["keep"] != 1 {
+		t.Fatalf("SetInputQuotedRef shared %v, own %v", shared, p.Extra)
+	}
+
+	n, err := FromWire(wire.NewRegistry(), wire.Node{ID: "u1", Role: wire.RoleUser,
+		Parts: wire.Parts{wire.Image{Key: "u/k", Mime: "image/png", QuotedRef: q}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := InputQuotedRef(n.Msg.UserInputMultiContent[0]); !got.IsZero() {
+		t.Fatalf("FromWire carried quote %v", got)
 	}
 }

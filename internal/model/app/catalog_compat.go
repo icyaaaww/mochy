@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
@@ -44,9 +43,17 @@ func newKeyedModel(scope domain.Scope, key, name string, window int, caps domain
 		return nil, fmt.Errorf("%w: id and name are required", ErrInvalid)
 	}
 	if caps.Limits == (domain.Limits{}) {
-		t := caps.Thinking
+		t, mod, st, img := caps.Thinking, caps.Modalities, caps.SupportsTools, caps.Image
 		caps = UndeclaredCaps(key, window)
 		caps.Thinking = t
+		if len(mod.In) > 0 {
+			caps.Modalities.In = mod.In
+		}
+		if len(mod.Out) > 0 {
+			caps.Modalities.Out = mod.Out
+		}
+		caps.SupportsTools = st
+		caps.Image = img
 	}
 	m, err := domain.NewCatalogModel(domain.ModelID(mintID("mdl")), scope, name, caps)
 	if err != nil {
@@ -103,7 +110,9 @@ type UpdateModelInput struct {
 	Description   *string
 	ContextWindow *int
 	Priority      *domain.Priority
-	Caps          *domain.Capabilities
+	// Thinking replaces the stored ladder; the rest of the stored
+	// capabilities stay as declared, the registry overlay unwritten.
+	Thinking *domain.ThinkingSupport
 }
 
 func (s *Catalog) UpdateModel(ctx context.Context, in UpdateModelInput) (ModelView, error) {
@@ -122,8 +131,10 @@ func (s *Catalog) UpdateModel(ctx context.Context, in UpdateModelInput) (ModelVi
 		if in.Priority != nil {
 			m.SetPriority(*in.Priority)
 		}
-		if in.Caps != nil {
-			return m.SetCapabilities(*in.Caps)
+		if in.Thinking != nil {
+			caps := m.Capabilities()
+			caps.Thinking = *in.Thinking
+			return m.SetCapabilities(caps)
 		}
 		return nil
 	})
@@ -177,34 +188,4 @@ func FindModel(entries []ModelEntry, s string) *ModelEntry {
 		}
 	}
 	return nil
-}
-
-// AcceptsImages reports whether the owner's model id takes image input,
-// and its catalog name for a refusal. A model the catalog cannot show is
-// left to the run: it accepts.
-func (s *Catalog) AcceptsImages(ctx context.Context, owner kernel.OwnerID, id domain.ModelID) (string, bool, error) {
-	ok, err := s.Accepts(ctx, owner, id, domain.ModalityImage)
-	if errors.Is(err, ErrNotFound) || err == nil && ok {
-		return string(id), true, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	name := string(id)
-	if entries, err := s.List(ctx, owner); err == nil {
-		if e := FindModel(entries, name); e != nil {
-			name = e.Name
-		}
-	}
-	return name, false, nil
-}
-
-// Accepts reports whether the model takes input of modality md; a model
-// with no declared input takes image (old SupportsModality).
-func (s *Catalog) Accepts(ctx context.Context, owner kernel.OwnerID, id domain.ModelID, md domain.Modality) (bool, error) {
-	m, err := s.models.GetVisible(ctx, owner, id)
-	if err != nil {
-		return false, err
-	}
-	return m.Capabilities().Accepts(md), nil
 }

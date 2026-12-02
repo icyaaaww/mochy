@@ -181,7 +181,8 @@ func TestPriorityOverride(t *testing.T) {
 }
 
 // Old capability.go: undeclared input modalities accept image; declared
-// [text] rejects it.
+// [text] rejects it. The run reads the rule off the input modalities
+// Capabilities reports, so a stored model must report them as declared.
 func TestImageModality(t *testing.T) {
 	runCompat(t, noDefaults(), func(t *testing.T, e *compatEnv) {
 		ctx, o := t.Context(), newOwner()
@@ -197,8 +198,10 @@ func TestImageModality(t *testing.T) {
 			id   domain.ModelID
 			want bool
 		}{{undeclared.ID, true}, {textOnly.ID, false}} {
-			if ok, err := e.catalog.Accepts(ctx, o, c.id, domain.ModalityImage); err != nil || ok != c.want {
-				t.Fatalf("Accepts(%s, image) = %v %v", c.id, ok, err)
+			got, err := e.catalog.Capabilities(ctx, o, c.id)
+			in := domain.Capabilities{Modalities: domain.Modalities{In: got.In}}
+			if err != nil || in.AcceptsImage() != c.want {
+				t.Fatalf("Capabilities(%s).In = %v %v, want accepts image %v", c.id, got.In, err, c.want)
 			}
 		}
 	})

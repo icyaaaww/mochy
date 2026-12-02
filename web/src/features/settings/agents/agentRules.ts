@@ -11,6 +11,7 @@ export interface AgentDraft {
   description: string
   system_prompt: string
   model: string
+  image_model: string
   thinking: string
   tools: string[]
   skills: string[]
@@ -30,6 +31,7 @@ export const draftOf = (
   description: agent?.description ?? '',
   system_prompt: agent ? agent.system_prompt : (defaults?.system_prompt ?? ''),
   model: agent ? (agent.model ?? '') : firstUsableModel(world),
+  image_model: agent ? (agent.image_model ?? '') : (defaults?.image_model ?? ''),
   thinking: readThinking(agent ? agent.thinking : defaults?.thinking),
   tools: [...((agent ? agent.tools : defaults?.tools) ?? [])],
   skills: [...((agent ? agent.skills : defaults?.skills) ?? [])],
@@ -37,8 +39,12 @@ export const draftOf = (
 
 /** What the server is sent: the draft, its name trimmed. */
 export const requestOf = (d: AgentDraft): CreateAgentRequest => ({
-  ...d,
   name: d.name.trim(),
+  description: d.description,
+  system_prompt: d.system_prompt,
+  model: d.model,
+  ...(d.image_model ? { image_model: d.image_model } : {}),
+  thinking: d.thinking,
   tools: [...d.tools],
   skills: [...d.skills],
 })

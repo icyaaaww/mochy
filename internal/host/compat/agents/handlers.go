@@ -51,6 +51,12 @@ func (d *deps) defaultConfig(entries []modelapp.ModelEntry) configOut {
 			c.Model = e.Key
 		}
 	}
+	if s.ImageModel != "" {
+		c.ImageModel = string(s.ImageModel)
+		if e, ok := modelByKey(entries, string(s.ImageModel)); ok {
+			c.ImageModel = e.Key
+		}
+	}
 	for _, k := range s.Skills {
 		c.Skills = append(c.Skills, string(k))
 	}

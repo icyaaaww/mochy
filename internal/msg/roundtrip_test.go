@@ -113,6 +113,10 @@ var roundTrips = []struct {
 	{"tool error with image", Node{ID: "t2", Meta: NodeMeta{Kind: wire.RoleTool, IsError: true},
 		Msg: &schema.Message{Role: schema.Tool, Content: "partial", ToolCallID: "c2", ToolName: "Read",
 			UserInputMultiContent: []schema.MessageInputPart{imgPart("o/shot")}}}},
+	{"assistant generated images usage", Node{ID: "a8", Meta: NodeMeta{Kind: wire.RoleAssistant,
+		Usage: &wire.TokenUsage{Input: 20, Output: 0, Total: 20, GeneratedImages: 2}},
+		Msg: &schema.Message{Role: schema.Assistant,
+			AssistantGenMultiContent: []schema.MessageOutputPart{outImgPart("o/gen2", "image/webp")}}}},
 }
 
 func TestRoundTrip(t *testing.T) {

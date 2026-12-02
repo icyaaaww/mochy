@@ -1,0 +1,217 @@
+package loop
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/cloudwego/eino/schema"
+
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/runevent"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
+)
+
+func (a *attempt) isPureImage() bool {
+	return a.spec.Config.Caps.IsPureImage()
+}
+
+func (a *attempt) outputsImage() bool {
+	return a.spec.Config.Caps.OutputsImage()
+}
+
+func (a *attempt) acceptsImage() bool {
+	return a.spec.Config.Caps.AcceptsImage()
+}
+
+// hasAttachmentRead reports whether the model can look at a history image
+// itself: it sees images and Read takes attachment:/ references.
+func (a *attempt) hasAttachmentRead() bool {
+	_, ok := a.activeTraits[toolsdomain.ToolRead]
+	return a.acceptsImage() && ok
+}
+
+// projectionMode returns the Stage 1 image projection strategy for this run.
+// Caller holds mu (or owns a alone).
+func (a *attempt) projectionMode() domain.ImageProjectionMode {
+	switch {
+	case a.isPureImage():
+		return domain.ProjectPureImage
+	case !a.acceptsImage():
+		return domain.ProjectTextOnly
+	case a.hasAttachmentRead():
+		return domain.ProjectAgentLazyRead
+	default:
+		return domain.ProjectVisionChat
+	}
+}
+
+// warmImageSizes reads and caches raw byte sizes for any uncached stored image
+// keys referenced by plan.Body in Vision Chat mode, outside a.mu.
+func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan) {
+	if a.d.p.Attachments == nil || plan == nil {
+		return
+	}
+	a.mu.Lock()
+	mode := a.projectionMode()
+	if mode != domain.ProjectVisionChat {
+		a.mu.Unlock()
+		return
+	}
+	var keys []string
+	seen := make(map[string]bool)
+	for _, s := range plan.Body {
+		if s.Kind != domain.ShowNode {
+			continue
+		}
+		n, ok := a.entries[s.Index].Entry.(wire.Node)
+		if !ok {
+			continue
+		}
+		for _, p := range n.Parts {
+			img, ok := p.(wire.Image)
+			if !ok || img.Key == "" || seen[img.Key] {
+				continue
+			}
+			if _, cached := a.imageSizes[img.Key]; cached {
+				continue
+			}
+			seen[img.Key] = true
+			keys = append(keys, img.Key)
+		}
+	}
+	a.mu.Unlock()
+
+	if len(keys) == 0 {
+		return
+	}
+	sizes := make(map[string]int64, len(keys))
+	for _, key := range keys {
+		meta, err := a.d.p.Attachments.Stat(ctx, a.spec.Owner, key)
+		if err != nil {
+			a.d.log.WarnContext(ctx, "loop: stat image size failed; skipping size budget for key",
+				"run", a.spec.Run, "key", key, "err", err)
+			continue
+		}
+		sizes[key] = meta.Size
+	}
+	if len(sizes) == 0 {
+		return
+	}
+	a.mu.Lock()
+	for k, sz := range sizes {
+		a.imageSizes[k] = sz
+	}
+	a.mu.Unlock()
+}
+
+// renderProjected materializes Stage 1 projected Body entries into eino
+// messages. Unmodified entries reuse cached decoded messages verbatim so
+// provider Extras (such as part signatures) remain intact; a rewritten one
+// keeps those not bound to the parts it changed. Caller holds mu.
+func (a *attempt) renderProjected(entries []domain.ProjectedEntry) []*schema.Message {
+	out := make([]*schema.Message, 0, len(entries))
+	for _, e := range entries {
+		if !e.Modified {
+			out = append(out, a.renderOne(e.Shown))
+			continue
+		}
+		e.Node.Extras = a.d.registry.DropPartBound(e.Node.Extras)
+		converted, err := msg.FromWire(a.d.registry, e.Node)
+		if err != nil {
+			a.d.log.Warn("loop: projected node conversion failed; falling back to original",
+				"run", a.spec.Run, "node", e.Node.ID, "err", err)
+			out = append(out, a.renderOne(e.Shown))
+			continue
+		}
+		out = append(out, converted.Msg)
+	}
+	return out
+}
+
+func (a *attempt) renderOne(s domain.Shown) *schema.Message {
+	m := a.entries[s.Index].Msg
+	switch s.Kind {
+	case domain.ShowText:
+		return &schema.Message{Role: schema.Assistant, Content: m.Content, Name: m.Name}
+	case domain.ShowAborted:
+		c := m.ToolCalls[s.Call]
+		return schema.ToolMessage(domain.TextAborted, c.ID, schema.WithToolName(c.Function.Name))
+	default:
+		return m
+	}
+}
+
+// replyImageGen is the image_gen display of an assistant reply: the image
+// model's, and the history images its request left out for size.
+type replyImageGen struct {
+	runevent.ImageGen
+	RequestedCount int  `json:"requested_count,omitempty"`
+	OversizedCount int  `json:"oversized_count,omitempty"`
+	PureImage      bool `json:"pure_image,omitempty"`
+}
+
+// assistantDisplay builds Node.Display metadata for direct image generation
+// replies and for a reply whose request left history images out as too
+// large to inline (their count; the client words it). Caller holds mu.
+func (a *attempt) assistantDisplay(m *schema.Message) json.RawMessage {
+	meta := modelapp.ImageReplyOf(m)
+	if !a.outputsImage() && meta.GeneratedImages == 0 && a.oversized == 0 {
+		return nil
+	}
+	disp := replyImageGen{OversizedCount: a.oversized}
+	if a.outputsImage() || meta.GeneratedImages > 0 {
+		disp.ImageGen = runevent.ImageGen{Model: a.spec.Config.ModelKey, ModelName: a.spec.Config.ModelName,
+			Prompt: a.lastUserPromptLocked(), Params: a.spec.Config.ImageParams, RevisedPrompt: meta.RevisedPrompt}
+		disp.PureImage = a.isPureImage()
+		delivered := countOutputImages(m)
+		if delivered == 0 {
+			delivered = meta.GeneratedImages
+		}
+		if a.spec.Config.ImageParams.N > 1 && delivered > 0 && delivered < a.spec.Config.ImageParams.N {
+			disp.RequestedCount = a.spec.Config.ImageParams.N
+		}
+	}
+	raw, err := json.Marshal(map[string]replyImageGen{"image_gen": disp})
+	if err != nil {
+		a.d.log.Warn("loop: encode assistant image_gen display", "run", a.spec.Run, "err", err)
+		return nil
+	}
+	return raw
+}
+
+func countOutputImages(m *schema.Message) int {
+	if m == nil {
+		return 0
+	}
+	n := 0
+	for _, p := range m.AssistantGenMultiContent {
+		if p.Image != nil {
+			n++
+		}
+	}
+	return n
+}
+
+func (a *attempt) lastUserPromptLocked() string {
+	for i := len(a.entries) - 1; i >= 0; i-- {
+		n, ok := a.entries[i].Entry.(wire.Node)
+		if !ok || n.Role != wire.RoleUser || wire.IsNotice(n.Display) {
+			continue
+		}
+		var b strings.Builder
+		for _, p := range n.Parts {
+			if t, ok := p.(wire.Text); ok && t.Text != "" {
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(t.Text)
+			}
+		}
+		return strings.TrimSpace(b.String())
+	}
+	return ""
+}

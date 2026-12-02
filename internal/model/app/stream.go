@@ -98,13 +98,18 @@ func hasLeadMeta(m *schema.Message) bool {
 // token (or io.EOF). The routing policy's slow-TTFT and first-frame timeout
 // timers stay active across empty heartbeats and leading usage/metadata
 // frames; the deployment's per-request limits bound opening the stream and
-// its first frame of any kind, then each later receive. Only a failure is
-// returned as err; an empty stream is a head of io.EOF. A stream ends at
-// io.EOF itself: an error that wraps one is a failure (a dropped connection).
+// its first frame of any kind, then each later receive. An image-output
+// client may read its whole reply and download the image URLs before its
+// first frame, so both first-frame timers also stop once the result is in
+// hand (untilResult). Only a failure is returned as err; an empty stream is a
+// head of io.EOF. A stream ends at io.EOF itself: an error that wraps one is
+// a failure (a dropped connection).
 func (a *attempt) begin(ctx context.Context, opts []einomodel.Option) (*schema.StreamReader[*schema.Message], head, error) {
 	a.startedAt = a.c.r.opts.clock.Now()
 	stop := a.beginFirstFrameTimers()
+	a.untilResult(stop)
 	stopRecv := a.responseTimer(false)
+	a.untilResult(stopRecv)
 	in, err := a.client.Stream(a.watched, a.input, opts...)
 	var h head
 	if err != nil {

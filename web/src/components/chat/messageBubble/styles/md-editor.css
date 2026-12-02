@@ -123,7 +123,18 @@
   color: var(--ink) !important;
 }
 
+/* A quote typed as "> " in the user's own bubble: an accent bar on a soft accent wash.
+   Its paragraphs take the quote's ink rather than the bubble's. */
 .user-content :deep(.md-editor-preview blockquote) {
+  margin: 4px 0 !important;
+  padding: 4px 12px !important;
+  border-left: 2.5px solid color-mix(in oklab, var(--accent-color) 65%, transparent) !important;
+  border-radius: 0 var(--radius-md) var(--radius-md) 0 !important;
+  background: var(--accent-fill-1) !important;
+  color: var(--ink-2) !important;
+}
+.user-content :deep(.md-editor-preview blockquote :is(p, li)) {
+  margin: 0 !important;
   color: var(--ink-2) !important;
 }
 
@@ -469,8 +480,8 @@
 /* 图片 */
 .markdown-content :deep(.md-editor-preview img) {
   border-radius: 0.5rem;
-  max-width: min(320px, 100%);
-  max-height: 240px;
+  max-width: var(--chat-image-box);
+  max-height: var(--chat-image-box);
   width: auto;
   height: auto;
   object-fit: contain;
@@ -490,7 +501,9 @@
   flex-wrap: wrap;
   gap: 0.5rem;
   padding: 6px 6px 8px;
-  margin: -4px -4px -2px;
+  /* The padding is room for the message-menu surface; the margins give it back, so an
+     image sits 4px from its own text bubble, above or below. */
+  margin: -2px -4px -4px;
 }
 
 .image-strip-animate {

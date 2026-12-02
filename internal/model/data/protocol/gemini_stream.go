@@ -14,6 +14,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 	"google.golang.org/genai"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/domain"
 )
@@ -234,8 +235,8 @@ func partFields(raw json.RawMessage) []string {
 	return slices.Sorted(maps.Keys(f))
 }
 
-// inline applies inline data: an image with its data is an output part;
-// other media, or an image without data, is skipped.
+// inline applies inline data: an image with its data is an output part,
+// typed by its bytes; other media, or an image without data, is skipped.
 func (c *geminiChunk) inline(raw json.RawMessage, sig []byte) error {
 	var blob struct {
 		MIMEType string          `json:"mimeType"`
@@ -256,9 +257,16 @@ func (c *geminiChunk) inline(raw json.RawMessage, sig []byte) error {
 	if err := json.Unmarshal(blob.Data, &data); err != nil {
 		return fmt.Errorf("protocol: gemini reply image is not base64: %w", err)
 	}
+	// The bytes name the image's type: later layers store it under that
+	// type, and a payload that is no image the server accepts fails the
+	// reply.
+	mime := kernel.SniffImage(data)
+	if mime == "" {
+		return &app.ProtocolError{Class: domain.FailUnavailable, Message: "upstream returned non-image payload"}
+	}
 	b64 := base64.StdEncoding.EncodeToString(data)
 	c.parts = append(c.parts, schema.MessageOutputPart{Type: schema.ChatMessagePartTypeImageURL,
-		Image: &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &b64, MIMEType: blob.MIMEType}}})
+		Image: &schema.MessageOutputImage{MessagePartCommon: schema.MessagePartCommon{Base64Data: &b64, MIMEType: mime}}})
 	c.partSigs = append(c.partSigs, sig)
 	return nil
 }

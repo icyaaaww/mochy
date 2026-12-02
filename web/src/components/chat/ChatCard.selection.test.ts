@@ -112,6 +112,8 @@ describe('Agent chat configuration ownership', () => {
     expect(w.get('[data-testid="responder-label"]').text()).toBe('Second Model')
     expect(fetchAgents).toHaveBeenCalledTimes(1)
     await w.get('[data-testid="responder"]').trigger('click')
+    await vi.dynamicImportSettled()
+    await w.get('[data-testid="agent-model-entry"]').trigger('click')
     await w.get('[data-model="first-model"]').trigger('click')
     expect(JSON.parse(readAppStorage('lastManualChatSelection')!)).toMatchObject({
       modelId: 'first-model',

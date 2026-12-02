@@ -47,6 +47,13 @@ import { MOTION } from '@/shared/motion/tokens'
 export const captureBottomAnchorKey: InjectionKey<() => (follow?: boolean) => void> =
   Symbol('captureBottomAnchor')
 
+/**
+ * The reader opened something where it stands (a pile of pictures above the bottom):
+ * stop following, as a scroll up does, so what grows there extends the page downward
+ * instead of being pushed up to a pinned bottom.
+ */
+export const detachFromBottomKey: InjectionKey<() => void> = Symbol('detachFromBottom')
+
 export interface UseStickToBottomOptions {
   /** The scrollable element. */
   scrollRef: Ref<HTMLElement | null>
@@ -212,6 +219,12 @@ export function useStickToBottom(opts: UseStickToBottomOptions): UseStickToBotto
   let lastPinnedPosition: { top: number; range: number } | null = null
   // The anchor row and its top on screen as last pinned, in layout (no follow translate).
   let anchorAt: { el: Element; top: number } | null = null
+  // The reader moved: where the view was last pinned, and on what, no longer holds.
+  const forgetPin = () => {
+    lastPinnedPosition = null
+    anchorAt = null
+    releasePaintOffset()
+  }
   // Laid out within the content, less the scroll: a row opening paints the content off
   // its layout (followLayout), which must not count as the row moving.
   const anchorTop = (el: HTMLElement, row: Element) =>
@@ -304,9 +317,7 @@ export function useStickToBottom(opts: UseStickToBottomOptions): UseStickToBotto
         atBottom.value = arrivedBottom.value
       }
       markScrolling()
-      lastPinnedPosition = null
-      anchorAt = null
-      releasePaintOffset()
+      forgetPin()
       return
     }
 
@@ -490,14 +501,28 @@ export function useStickToBottom(opts: UseStickToBottomOptions): UseStickToBotto
     smoothRaf = null
   }
 
-  const beginInput = (intent: InputIntent) => {
-    inputIntent = intent
-    flinging = false
+  // The reader takes over: no way back to the bottom is left waiting to write.
+  const stopReturning = () => {
     cancelSmooth()
     if (settleRaf != null && hasRaf) cancelAnimationFrame(settleRaf)
     settleRaf = null
     if (rafId != null && hasRaf) cancelAnimationFrame(rafId)
     rafId = null
+  }
+
+  // What a scroll up does to following, without the scroll: a follow motion already
+  // running still plays to its end.
+  const detach = () => {
+    stopReturning()
+    atBottom.value = false
+    forgetPin()
+  }
+  provide(detachFromBottomKey, detach)
+
+  const beginInput = (intent: InputIntent) => {
+    inputIntent = intent
+    flinging = false
+    stopReturning()
     markScrolling()
   }
 

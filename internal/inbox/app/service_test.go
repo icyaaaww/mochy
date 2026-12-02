@@ -43,14 +43,13 @@ func (*fakeSnapshot) CallQuestions(context.Context, kernel.RunID, []string) ([]d
 }
 
 // TestServiceClaimReads: Claimable and ClaimableAt take what a claim at the
-// boundary would, in Seq order; PendingWake is the newest pending Seq and the
-// earliest pending Turn's config.
+// boundary would, in Seq order; Pending returns all pending items in Seq order.
 func TestServiceClaimReads(t *testing.T) {
 	db := newFakeDB()
 	snap := &fakeSnapshot{db: db}
 	s := NewService(nil, snap)
-	if newest, cfg, err := s.PendingWake(ctx, "b1"); err != nil || newest != 0 || cfg != nil {
-		t.Fatalf("empty branch PendingWake = %d %q, %v", newest, cfg, err)
+	if items, err := s.Pending(ctx, "b1"); err != nil || len(items) != 0 {
+		t.Fatalf("empty branch Pending = %v, %v", items, err)
 	}
 	queued, _ := enqueue(t, db, "b1", domain.Turn, domain.Queued, "k1")
 	now, _ := enqueue(t, db, "b1", domain.Turn, domain.Queued, "k2")
@@ -97,8 +96,8 @@ func TestServiceClaimReads(t *testing.T) {
 		t.Errorf("ClaimableAt error = %v, want %v", err, snap.errAt)
 	}
 	snap.errAt = nil
-	newest, cfg, err := s.PendingWake(ctx, "b1")
-	if err != nil || newest != notice.Seq() || cfg != nil {
-		t.Errorf("PendingWake = %d %q, %v; want the notice's seq %d and no config", newest, cfg, err, notice.Seq())
+	items, err := s.Pending(ctx, "b1")
+	if err != nil || len(items) != 3 || items[len(items)-1].Seq() != notice.Seq() {
+		t.Errorf("Pending = %v, %v; want 3 items ending at %d", items, err, notice.Seq())
 	}
 }

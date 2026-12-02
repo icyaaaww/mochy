@@ -152,6 +152,24 @@ func metadataFrames(fs []frame3) int {
 }
 
 // display is the mochy.display of r, re-encoded for comparison.
+// metaImages is r's mochy.images.
+func metaImages(t *testing.T, r agui.ToolCallResult) []map[string]any {
+	t.Helper()
+	v, ok := r.Metadata["mochy.images"]
+	if !ok {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]any
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func display(t *testing.T, r agui.ToolCallResult) string {
 	t.Helper()
 	d, ok := r.Metadata["mochy.display"]
@@ -233,9 +251,10 @@ func TestProfile3MergesAResultWithItsMetadata(t *testing.T) {
 }
 
 // What the metadata holds decides the frame: display alone keeps the text
-// content and adds mochy.display; images alone make parts without
-// metadata; metadata with only the call's id is a plain result frame,
-// still under the metadata's id.
+// content and adds mochy.display; images alone make URL-only parts and
+// list the images, with their identities, under mochy.images alone;
+// metadata with only the call's id is a plain result frame, still under
+// the metadata's id.
 func TestProfile3MergedResultShapes(t *testing.T) {
 	bg := map[string]any{"background_task": map[string]string{"task_id": "ex_7", "status": "running"}}
 	for _, c := range []struct {
@@ -266,8 +285,11 @@ func TestProfile3MergedResultShapes(t *testing.T) {
 				t.Fatalf("results %+v, %d metadata frames; want one frame under the metadata's id", got, metadataFrames(fs))
 			}
 			r := got[0].ev.(agui.ToolCallResult)
-			if d := display(t, r); d != c.want || (c.want == "" && r.Metadata != nil) {
+			if d := display(t, r); d != c.want {
 				t.Fatalf("metadata %v, want display %q", r.Metadata, c.want)
+			}
+			if want := len(images); len(metaImages(t, r)) != want || c.want == "" && want == 0 && r.Metadata != nil {
+				t.Fatalf("metadata %v, want %d images", r.Metadata, want)
 			}
 			if !c.parts {
 				if r.Content.Parts != nil || r.Content.Text != "receipt" {
@@ -285,6 +307,11 @@ func TestProfile3MergedResultShapes(t *testing.T) {
 			}
 			if text, urls := parts(t, r); len(text) != 1 || !slices.Equal(urls, want) || urls[0] == urls[1] {
 				t.Fatalf("content %#v, want the text, then images %v in their order", r.Content, want)
+			}
+			for i, img := range metaImages(t, r) {
+				if img["url"] != want[i] || img["s3_key"] != images[i] || img["origin_key"] != "key:"+images[i] || img["key"] != nil {
+					t.Fatalf("mochy.images[%d] = %v, want %s under %s", i, img, images[i], want[i])
+				}
 			}
 		})
 	}
@@ -328,6 +355,10 @@ func TestProfile3LeavesOutImagesThatDoNotSign(t *testing.T) {
 			}
 			if display(t, r) != `{"web_fetch":{"host":"e.x"}}` {
 				t.Fatalf("display %v", r.Metadata)
+			}
+			listed := metaImages(t, r)
+			if len(listed) != len(images) || listed[0]["s3_key"] != images[0] || listed[0]["url"] != nil {
+				t.Fatalf("mochy.images %v, want every image in order, the unsigned one without a url", listed)
 			}
 			if !strings.Contains(logs.String(), "blob not signed") {
 				t.Fatalf("the refused signing is not logged: %q", logs.String())

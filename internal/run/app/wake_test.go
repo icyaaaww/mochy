@@ -140,11 +140,11 @@ func TestQueuedSendCarriesConfig(t *testing.T) {
 		if !out.Queued {
 			t.Fatalf("send on a busy branch = %+v", out)
 		}
-		_, cfg, err := r.Stores.Inbox.PendingWake(ctx, b)
-		if err != nil || cfg == nil {
-			t.Fatalf("pending config %q, %v", cfg, err)
+		items, err := r.Stores.Inbox.Pending(ctx, b)
+		if err != nil || len(items) == 0 || items[0].Config() == nil {
+			t.Fatalf("pending items %v, %v", items, err)
 		}
-		got, _, err := domain.DecodeTurnConfig(cfg)
+		got, _, err := domain.DecodeTurnConfig(items[0].Config())
 		if err != nil || !bytes.Equal(got.Body, snapshot("queued")) {
 			t.Fatalf("queued config = %+v, %v", got, err)
 		}

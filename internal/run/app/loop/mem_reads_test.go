@@ -9,6 +9,7 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -120,6 +121,10 @@ func (m *mem) Put(_ context.Context, _ kernel.OwnerID, idem, _ string, r io.Read
 	k := "blob-" + idem
 	m.blobs[idem] = k
 	return k, nil
+}
+
+func (m *mem) Stat(_ context.Context, _ kernel.OwnerID, key string) (filesapp.ObjectMeta, error) {
+	return filesapp.ObjectMeta{Key: key}, nil
 }
 
 // Asks counts the inbox questions of call k of run r1.

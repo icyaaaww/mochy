@@ -147,8 +147,8 @@ func testClaimableAtSharedSnapshot(t *testing.T, h *harness) {
 
 // wakeable is what a wake asks: whether b has a pending item.
 func (h *harness) wakeable(b kernel.BranchID) (bool, error) {
-	newest, _, err := h.svc.PendingWake(context.Background(), b)
-	return newest != 0, err
+	items, err := h.svc.Pending(context.Background(), b)
+	return len(items) > 0, err
 }
 
 func testWakeableSnapshot(t *testing.T, h *harness) {
@@ -167,8 +167,8 @@ func testWakeableSnapshot(t *testing.T, h *harness) {
 	if w, err := h.wakeable("b1"); err != nil || w {
 		t.Fatalf("Wakeable after ClaimIn = %v, %v", w, err)
 	}
-	if seq, cfg, err := h.svc.PendingWake(ctx, "b1"); err != nil || seq != 0 || cfg != nil {
-		t.Fatalf("PendingWake after ClaimIn = %d %q, %v", seq, cfg, err)
+	if items, err := h.svc.Pending(ctx, "b1"); err != nil || len(items) != 0 {
+		t.Fatalf("Pending after ClaimIn = %v, %v", items, err)
 	}
 	first, _ := h.enqueue(turn("o1", "b1", "k0"))
 	if m, err := h.st.ClaimedMax(ctx, "run-1"); err != nil || m >= first.Seq() {
@@ -182,9 +182,17 @@ func testWakeableSnapshot(t *testing.T, h *harness) {
 	h.enqueue(c1)
 	h.enqueue(c2)
 	n, _ := h.enqueue(taskNotice("o1", "b1", "x1"))
-	seq, cfg, err := h.svc.PendingWake(ctx, "b1")
+	items, err := h.svc.Pending(ctx, "b1")
+	var seq domain.Seq
+	var cfg []byte
+	for _, it := range items {
+		seq = max(seq, it.Seq())
+		if cfg == nil && it.Kind() == domain.Turn && len(it.Config()) > 0 {
+			cfg = it.Config()
+		}
+	}
 	if err != nil || seq != n.Seq() || string(cfg) != `{"model":"q1"}` {
-		t.Fatalf("PendingWake = %d %s, %v; want the notice's seq %d and the earliest receipt's config", seq, cfg, err, n.Seq())
+		t.Fatalf("Pending = %d %s, %v; want the notice's seq %d and the earliest receipt's config", seq, cfg, err, n.Seq())
 	}
 }
 

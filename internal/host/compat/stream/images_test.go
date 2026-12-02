@@ -13,7 +13,8 @@ import (
 // A model image shows as the old image_content {messageId, mime_type,
 // url} with a signed URL (chat row 48); one that cannot be signed is not
 // sent; tool_result_metadata's images are signed too. Without a signer
-// the events pass unchanged.
+// nothing signs, so no image_content is sent, and a stored key shows only
+// as s3_key.
 func TestImagesSigned(t *testing.T) {
 	img := func(key string) map[string]string {
 		return map[string]string{"messageId": "n1", "mime_type": "image/png", "key": key}
@@ -38,18 +39,25 @@ func TestImagesSigned(t *testing.T) {
 		t.Fatalf("frames %s", got)
 	}
 	v, _ := fs[1].ev["value"].(map[string]any)
-	if len(v) != 3 || v["messageId"] != "n1" || v["mime_type"] != "image/png" || v["url"] != "/api/blob/k/a?sig=x" {
+	if len(v) != 5 || v["messageId"] != "n1" || v["mime_type"] != "image/png" || v["s3_key"] != "k/a" ||
+		v["url"] != "/api/blob/k/a?sig=x" || v["origin_key"] != "key:k/a" {
 		t.Fatalf("image_content = %v", v)
 	}
 	m, _ := fs[2].ev["value"].(map[string]any)
 	images, _ := m["images"].([]any)
 	img0, _ := images[0].(map[string]any)
-	if len(images) != 1 || img0["url"] != "/api/blob/k/read?sig=x" || img0["key"] != nil || m["tool_call_id"] != "tc1" {
+	if len(images) != 1 || img0["url"] != "/api/blob/k/read?sig=x" || img0["key"] != nil || img0["s3_key"] != "k/read" || m["tool_call_id"] != "tc1" {
 		t.Fatalf("tool_result_metadata = %v", m)
 	}
 
 	fs, _ = serve(t, Fresh(), &follower{l: l})
-	if v, _ := fs[1].ev["value"].(map[string]any); v["key"] != "k/a" {
-		t.Fatalf("unsigned image_content = %v", v)
+	if got := types(fs); got != "RUN_STARTED tool_result_metadata#4 RUN_FINISHED" {
+		t.Fatalf("unsigned frames %s", got)
+	}
+	m, _ = fs[1].ev["value"].(map[string]any)
+	images, _ = m["images"].([]any)
+	img0, _ = images[0].(map[string]any)
+	if img0["key"] != nil || img0["url"] != nil || img0["s3_key"] != "k/read" {
+		t.Fatalf("unsigned tool_result_metadata = %v", m)
 	}
 }

@@ -188,7 +188,11 @@ func readCloudSpace(ctx context.Context, images ImageStore, space CloudSpace, sc
 		return fileOutput{}, nil, domain.FileTooLargeError(int64(len(b)))
 	}
 	if isImagePath(f.path.String(), b) {
-		return readImageBytes(ctx, images, sc, f.display, f.state(v.Token), b)
+		out, err := fitAndStoreImage(ctx, images, sc.Owner, f.display, b)
+		if err != nil {
+			return fileOutput{}, nil, err
+		}
+		return out, f.state(v.Token), nil
 	}
 	text, err := readable(f.display, b, limit)
 	if err != nil {

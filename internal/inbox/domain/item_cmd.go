@@ -96,6 +96,9 @@ func (it *Item) setMode(m Mode) (bool, error) {
 	if it.kind != Turn {
 		return false, fmt.Errorf("%w: kind %s", ErrNotPromotable, it.kind)
 	}
+	if it.content.Isolated && m != Queued {
+		return false, fmt.Errorf("%w: isolated turn stays queued", ErrNotPromotable)
+	}
 	if err := it.pendingErr(); err != nil {
 		return false, err
 	}

@@ -62,23 +62,9 @@ func selectClaimable(items []domain.Item, at domain.Boundary) []domain.Item {
 	return out
 }
 
-// PendingWake is what a wake of b needs: the Seq of its newest pending item
-// (0 when none is pending) and the config of its earliest pending Turn
-// that carries one (nil when none does).
-func (s *Service) PendingWake(ctx context.Context, b kernel.BranchID) (domain.Seq, []byte, error) {
-	items, err := s.snap.Pending(ctx, b)
-	if err != nil {
-		return 0, nil, err
-	}
-	var newest domain.Seq
-	var config []byte
-	for _, it := range items {
-		newest = max(newest, it.Seq())
-		if config == nil && it.Kind() == domain.Turn && len(it.Config()) > 0 {
-			config = it.Config()
-		}
-	}
-	return newest, config, nil
+// Pending returns b's pending inbox items in Seq order.
+func (s *Service) Pending(ctx context.Context, b kernel.BranchID) ([]domain.Item, error) {
+	return s.snap.Pending(ctx, b)
 }
 
 // Claimed returns the items run claimed, in Seq order.

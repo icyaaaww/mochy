@@ -30,22 +30,28 @@ var (
 	ErrImageFormat           = errors.New("invalid content format")
 	ErrImageKeyForbidden     = errors.New("invalid s3 key")
 	ErrModelImageUnsupported = errors.New("model does not support image input")
+	ErrModelAgentUnsupported = errors.New("model does not support agent mode")
+	ErrInvalidImageParams    = errors.New("invalid image parameters")
 )
 
 // ImageMIME is the bare type of m and whether it may be an input image:
 // files' chat image rule (files/domain.ImageMediaType).
 func ImageMIME(m string) (string, bool) { return filesdomain.ImageMediaType(m) }
 
-// ImageSource tells inline bytes from a stored object.
+// ImageSource tells inline bytes from a stored object, and both from an
+// image quoted from the conversation, which admission resolves to the
+// stored object it names.
 type ImageSource int
 
 const (
 	ImageBinary ImageSource = iota + 1
 	ImageKey
+	ImageQuote
 )
 
 // ImageInput is one image part of a message: Data is the base64 of a
-// binary part (a data URL included), Key the object key of a stored one.
+// binary part (a data URL included), Key the object key of a stored one;
+// a quote carries neither until admission resolves it.
 type ImageInput struct {
 	Source ImageSource
 	Data   string
@@ -55,8 +61,8 @@ type ImageInput struct {
 
 // CheckImages applies the admission limits to a message's image parts, in
 // order, and returns the keys the files key-access check must pass.
-// Binary and key parts count together toward MaxImages; only binary parts
-// count toward the byte limits.
+// Binary, key and quote parts count together toward MaxImages; only binary
+// parts count toward the byte limits.
 func CheckImages(images []ImageInput) ([]string, error) {
 	var keys []string
 	total := 0
@@ -74,6 +80,7 @@ func CheckImages(images []ImageInput) ([]string, error) {
 				return nil, fmt.Errorf("%w: %s", ErrImageMIME, img.MIME)
 			}
 			keys = append(keys, key)
+		case ImageQuote:
 		case ImageBinary:
 			n, err := binarySize(img)
 			if err != nil {

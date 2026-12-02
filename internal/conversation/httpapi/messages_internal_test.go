@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -52,7 +53,7 @@ func TestViewOfEachNodeKind(t *testing.T) {
 			nodeViewJSON{UID: "inbox_9"}},
 	}
 	for _, c := range cases {
-		if got := viewOf(c.node); got != c.want {
+		if got := viewOf(c.node); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: view = %+v, want %+v", c.name, got, c.want)
 		}
 	}

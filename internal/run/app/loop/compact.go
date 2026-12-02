@@ -47,6 +47,9 @@ func (e *compactionFailure) Error() string { return domain.CompactFailure(e.Caus
 // which is no round: the open round is dropped unshown, and the next
 // boundary compacts the path or ends the run (domain.PlanOverflow).
 func (a *attempt) overflowed(err error) bool {
+	if a.isPureImage() {
+		return false
+	}
 	var ce *modelapp.CallError
 	if !errors.As(err, &ce) || ce.Class != modeldomain.FailContextOverflow || ce.MidStream {
 		return false
@@ -69,6 +72,9 @@ func (a *attempt) overflowed(err error) bool {
 // failure writes nothing beyond the segments already committed; the
 // client sees the step end either way.
 func (a *attempt) compact(ctx context.Context, keep int) error {
+	if a.isPureImage() {
+		return &compactionFailure{Kind: runevent.FailureContextOverflow, Cause: "image generation model does not support context compaction"}
+	}
 	a.mu.Lock()
 	a.emit(runevent.NewStepStarted(ContextCompaction))
 	a.mu.Unlock()
@@ -140,7 +146,11 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 	})
 	var msgs []*schema.Message
 	if err == nil {
-		msgs = append(a.materialize(&plan), schema.UserMessage(domain.CompactionPrompt))
+		var base []*schema.Message
+		base, _, err = a.materialize(&plan, b.LinksImages)
+		if err == nil {
+			msgs = append(base, schema.UserMessage(domain.CompactionPrompt))
+		}
 	}
 	budget := a.view.Budget()
 	a.mu.Unlock()

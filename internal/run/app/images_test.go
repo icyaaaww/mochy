@@ -8,6 +8,7 @@ import (
 	"errors"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"testing"
 
@@ -32,8 +33,12 @@ func (k ownKeys) Allowed(_ context.Context, o kernel.OwnerID, key string) (bool,
 // declared is set, and nothing otherwise.
 type textOnly struct{ declared bool }
 
-func (m textOnly) AcceptsImages(context.Context, kernel.OwnerID, modeldomain.ModelID) (string, bool, error) {
-	return "m-text", !m.declared, nil
+func (m textOnly) Capabilities(context.Context, kernel.OwnerID, modeldomain.ModelID) (modelapp.Capabilities, error) {
+	c := modelapp.Capabilities{Key: "m-text", Name: "m-text", Out: []modeldomain.Modality{modeldomain.ModalityText}, SupportsTools: true}
+	if m.declared {
+		c.In = []modeldomain.Modality{modeldomain.ModalityText}
+	}
+	return c, nil
 }
 
 // withModel makes the rig resolve configs that name model m-text.

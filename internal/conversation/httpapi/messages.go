@@ -12,6 +12,7 @@ import (
 	"github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -32,10 +33,21 @@ type siblingsJSON struct {
 }
 
 // messagePartJSON is a part in its stored shape (wire.PartJSON), an image
-// with its preview: a fetchable URL, or its bytes as Data.
+// with its preview (a fetchable URL, or its bytes as Data) and its
+// references written out: the stored source and quoted objects are never
+// shown as they are stored.
 type messagePartJSON struct {
 	wire.PartJSON
 	URL string `json:"url,omitempty"`
+	// Ref is a stored image's own attachment reference, none for an image
+	// kept only inline.
+	Ref string `json:"ref,omitempty"`
+	// SourceRef is the original a scaled copy was made from, QuotedRef the
+	// image a user quoted.
+	SourceRef string `json:"source_ref,omitempty"`
+	QuotedRef string `json:"quoted_ref,omitempty"`
+	// OriginKey merges every occurrence of one picture (wire.ImageOriginKey).
+	OriginKey string `json:"origin_key,omitempty"`
 }
 
 // messageNodeJSON is wire.Node.Public() with image parts carrying their
@@ -65,11 +77,14 @@ type messageNodeJSON struct {
 
 // nodeViewJSON is how a client shows a node: UID is the id it knows the
 // message by, Notice marks a delivered notice, shown as a notice and not
-// as a message, and InboxSeq the inbox item a user node delivered.
+// as a message, InboxSeq the inbox item a user node delivered, and
+// ResolvedAttachments what the attachment references in an assistant
+// node's text show, by reference (app.RowAttachments).
 type nodeViewJSON struct {
-	UID      string `json:"uid,omitempty"`
-	Notice   bool   `json:"notice,omitempty"`
-	InboxSeq int64  `json:"inbox_seq,omitempty"`
+	UID                 string                            `json:"uid,omitempty"`
+	Notice              bool                              `json:"notice,omitempty"`
+	InboxSeq            int64                             `json:"inbox_seq,omitempty"`
+	ResolvedAttachments map[string]resolvedAttachmentJSON `json:"resolved_attachments,omitempty"`
 }
 
 type rowJSON struct {
@@ -215,8 +230,17 @@ func (h *handler) treeMessages(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// encodeRows is rows as history shows them, each assistant row with what
+// the references in its text reach (app.RowAttachments).
 func (h *handler) encodeRows(ctx context.Context, owner kernel.OwnerID, rows []domain.Row) []rowJSON {
 	out := make([]rowJSON, len(rows))
+	remaining := h.maxInlineBytes
+	entries := make([]wire.PathEntry, len(rows))
+	for i, row := range rows {
+		entries[i] = wire.PathEntry{Entry: row.Node}
+	}
+	origin := wire.OriginLookup(entries)
+	reached := app.RowAttachments(rows)
 	for i, row := range rows {
 		out[i] = rowJSON{
 			No:           row.No,
@@ -225,19 +249,28 @@ func (h *handler) encodeRows(ctx context.Context, owner kernel.OwnerID, rows []d
 			CreatedAt:    formatRowTime(row.At),
 			StartsBranch: row.StartsBranch,
 			Siblings:     siblingsOf(row.Siblings),
-			Node:         h.encodeNode(ctx, owner, row.Node),
+			Node:         h.encodeNode(ctx, owner, row.Node, &remaining, origin),
 		}
+		out[i].Node.View.ResolvedAttachments = h.resolvedByRef(ctx, owner, reached[i], &remaining)
 	}
 	return out
 }
 
-func (h *handler) encodeNode(ctx context.Context, owner kernel.OwnerID, n wire.Node) messageNodeJSON {
+// encodeNode is n as history shows it; origin finds the originals of its
+// scaled copies among the rows shown with it.
+func (h *handler) encodeNode(ctx context.Context, owner kernel.OwnerID, n wire.Node, inlineRemaining *int64,
+	origin func(resourceuri.AttachmentRef) (string, bool)) messageNodeJSON {
 	pub := n.Public()
 	var parts []messagePartJSON
 	if len(pub.Parts) > 0 {
 		parts = make([]messagePartJSON, 0, len(pub.Parts))
-		for _, p := range pub.Parts {
-			parts = append(parts, h.encodePart(ctx, owner, p))
+		attach := wire.AttachmentIndices(pub.Parts)
+		for i, p := range pub.Parts {
+			out := h.encodePart(ctx, owner, p, inlineRemaining)
+			if img, ok := p.(wire.Image); ok {
+				imageRefs(&out, pub.ID, attach[i], img, origin)
+			}
+			parts = append(parts, out)
 		}
 	}
 	return messageNodeJSON{
@@ -261,6 +294,20 @@ func (h *handler) encodeNode(ctx context.Context, owner kernel.OwnerID, n wire.N
 	}
 }
 
+// imageRefs writes out the references of img, attachment idx of node, in
+// place of its stored ones. An image kept only inline has none.
+func imageRefs(out *messagePartJSON, node kernel.NodeID, idx int, img wire.Image,
+	origin func(resourceuri.AttachmentRef) (string, bool)) {
+	out.Source, out.Quoted = resourceuri.AttachmentRef{}, resourceuri.AttachmentRef{}
+	if img.Key == "" {
+		return
+	}
+	out.Ref = resourceuri.FormatAttachment(node, idx)
+	out.SourceRef = img.SourceRef.Format()
+	out.QuotedRef = img.QuotedRef.Format()
+	out.OriginKey = wire.ImageOriginKey(node, idx, img, origin)
+}
+
 // viewOf is the view of n by the server's rules.
 func viewOf(n wire.Node) nodeViewJSON {
 	v := nodeViewJSON{UID: wire.NodeUID(n)}
@@ -276,7 +323,7 @@ func viewOf(n wire.Node) nodeViewJSON {
 // encodePart is p in its stored shape, an image with its preview. Part is a
 // closed set: EncodePart fails only on a type this server does not know,
 // which shows as an empty part.
-func (h *handler) encodePart(ctx context.Context, owner kernel.OwnerID, p wire.Part) messagePartJSON {
+func (h *handler) encodePart(ctx context.Context, owner kernel.OwnerID, p wire.Part, inlineRemaining *int64) messagePartJSON {
 	j, err := wire.EncodePart(p)
 	if err != nil {
 		h.log.WarnContext(ctx, "conversation/httpapi: encode part", "err", err)
@@ -284,33 +331,56 @@ func (h *handler) encodePart(ctx context.Context, owner kernel.OwnerID, p wire.P
 	}
 	out := messagePartJSON{PartJSON: j}
 	if _, ok := p.(wire.Image); ok {
-		h.previewImage(ctx, owner, &out)
+		h.previewImage(ctx, owner, &out, inlineRemaining)
 	}
 	return out
 }
 
-// previewImage keeps the durable blob key and attaches either inline base64
-// bytes (when the deployment does not serve public signed URLs) or a signed
-// GET URL. An unreadable image falls back to a signed URL; an unsignable image
-// keeps its key without url or data.
-func (h *handler) previewImage(ctx context.Context, owner kernel.OwnerID, out *messagePartJSON) {
+// previewImage keeps the durable blob key and attaches its preview.
+func (h *handler) previewImage(ctx context.Context, owner kernel.OwnerID, out *messagePartJSON, inlineRemaining *int64) {
 	if out.Key == "" || h.files == nil {
 		return
 	}
-	out.Data = ""
-	data, err := h.files.HistoryBytes(ctx, owner, out.Key)
-	if err != nil {
-		h.log.WarnContext(ctx, "conversation/httpapi: inline image", "key", out.Key, "err", err)
-	} else if data != nil {
-		out.Data = base64.StdEncoding.EncodeToString(data)
-		return
+	p := h.preview(ctx, owner, out.Key, inlineRemaining)
+	out.Data, out.URL = p.data, p.url
+}
+
+// preview is how a client shows a stored image: its bytes, or a signed URL
+// and the whole seconds it still has (none when the store does not say).
+type preview struct {
+	data, url string
+	expiresIn *int
+}
+
+// preview inlines the image at key as base64 when the deployment does not
+// serve public signed URLs and it fits the response's remaining inline
+// budget (nil: inline nothing), and signs a GET URL otherwise. An unreadable
+// or over-budget image falls back to a signed URL; an unsignable image has
+// neither.
+func (h *handler) preview(ctx context.Context, owner kernel.OwnerID, key string, inlineRemaining *int64) preview {
+	if key == "" || h.files == nil {
+		return preview{}
 	}
-	signed, err := h.files.Sign(ctx, owner, out.Key)
-	if err != nil {
-		h.log.WarnContext(ctx, "conversation/httpapi: sign image", "key", out.Key, "err", err)
-		return
+	if inlineRemaining != nil && *inlineRemaining > 0 {
+		data, err := h.files.HistoryBytesBounded(ctx, owner, key, *inlineRemaining)
+		if err != nil {
+			h.log.WarnContext(ctx, "conversation/httpapi: inline image", "key", key, "err", err)
+		} else if data != nil {
+			*inlineRemaining -= int64(len(data))
+			return preview{data: base64.StdEncoding.EncodeToString(data)}
+		}
 	}
-	out.URL = signed.URL
+	signed, err := h.files.Sign(ctx, owner, key)
+	if err != nil {
+		h.log.WarnContext(ctx, "conversation/httpapi: sign image", "key", key, "err", err)
+		return preview{}
+	}
+	p := preview{url: signed.URL}
+	if h.clock != nil && !signed.ExpiresAt.IsZero() {
+		left := int(max(0, signed.ExpiresAt.Sub(h.clock.Now()).Seconds()))
+		p.expiresIn = &left
+	}
+	return p
 }
 
 func siblingsOf(s *domain.Siblings) *siblingsJSON {

@@ -79,7 +79,7 @@ describe('clipboard images', () => {
     expect(paste([screenshot]).defaultPrevented).toBe(true)
     await w.vm.$nextTick()
     expect(attempts[0]!.file).toBe(screenshot)
-    expect(w.findAll('img.max-h-full')).toHaveLength(1)
+    expect(w.findAll('[data-testid="composer-image-preview"]')).toHaveLength(1)
     expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('看看这张截图')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(w.emitted('send')).toBeUndefined()
@@ -91,7 +91,7 @@ describe('clipboard images', () => {
       text: '看看这张截图',
       attachments: [{ mimeType: 'image/png', name: 'image.png', s3Key: 'images/pasted.png' }],
     })
-    expect(w.find('img.max-h-full').exists()).toBe(false)
+    expect(w.find('[data-testid="composer-image-preview"]').exists()).toBe(false)
   })
 
   it('adds multiple pasted images after existing attachments within the four-image limit', async () => {
@@ -105,7 +105,7 @@ describe('clipboard images', () => {
       'second.jpg',
       'third.jpg',
     ])
-    expect(w.findAll('img.max-h-full')).toHaveLength(4)
+    expect(w.findAll('[data-testid="composer-image-preview"]')).toHaveLength(4)
     expect(w.getComponent(ChatNotice).text()).toBe('最多添加 4 张图片')
     paste([image('still-full.jpg')])
     expect(attempts).toHaveLength(4)
@@ -117,7 +117,7 @@ describe('clipboard images', () => {
     expect(paste([file], '图片说明').defaultPrevented).toBe(false)
     await w.vm.$nextTick()
     expect(attempts[0]!.file).toBe(file)
-    expect(w.findAll('img.max-h-full')).toHaveLength(1)
+    expect(w.findAll('[data-testid="composer-image-preview"]')).toHaveLength(1)
   })
 
   it('leaves text and non-image clipboard content to the textarea', () => {
@@ -126,7 +126,7 @@ describe('clipboard images', () => {
     expect(paste([image('notes.txt', 16, 'text/plain')]).defaultPrevented).toBe(false)
     expect(paste([image('notes.txt', 16, '')]).defaultPrevented).toBe(false)
     expect(attempts).toHaveLength(0)
-    expect(w.find('img.max-h-full').exists()).toBe(false)
+    expect(w.find('[data-testid="composer-image-preview"]').exists()).toBe(false)
     expect(w.findComponent(ChatNotice).exists()).toBe(false)
   })
 })
@@ -139,7 +139,7 @@ describe('image upload feedback', () => {
     Object.defineProperty(input.element, 'files', { value: files, configurable: true })
     await input.trigger('change')
     expect(attempts.map((a) => a.file)).toEqual(files)
-    expect(w.findAll('img.max-h-full')).toHaveLength(2)
+    expect(w.findAll('[data-testid="composer-image-preview"]')).toHaveLength(2)
     expect(w.findAll('[role=progressbar]')).toHaveLength(2)
     expect(w.find('[role=alert]').exists()).toBe(false)
     expect(input.element.value).toBe('')
@@ -151,7 +151,9 @@ describe('image upload feedback', () => {
     attempts[0]!.options.onProgress?.(37)
     await w.vm.$nextTick()
     expect(w.get('[role=progressbar]').attributes('aria-valuenow')).toBe('37')
-    expect(w.get('.image-upload-clock').attributes('style')).toContain('--upload-progress: 37%')
+    expect(w.get('[data-testid="upload-clock"]').attributes('style')).toContain(
+      '--upload-progress: 37%'
+    )
     expect(w.text()).not.toContain('上传 37%')
     expect(w.get<HTMLButtonElement>('[aria-label="发送消息"]').element.disabled).toBe(true)
     attempts[0]!.options.onProgress?.(100)
@@ -252,7 +254,7 @@ describe('image upload feedback', () => {
     expect(w.get('img').attributes('src')).toBe('https://history/image.png')
     expect(w.get<HTMLButtonElement>('[aria-label="确认编辑"]').element.disabled).toBe(true)
     expect(attempts).toHaveLength(0)
-    await w.get('button.underline').trigger('click')
+    await w.get('[aria-label^="重试上传"]').trigger('click')
     await flushPromises()
     expect(attempts).toHaveLength(1)
     attempts[0]!.resolve({ s3Key: 'retried-history', method: 'direct' })
@@ -266,7 +268,9 @@ describe('image upload feedback', () => {
     attempts[0]!.options.onProgress?.(null)
     await w.vm.$nextTick()
     expect(w.get('[role=progressbar]').attributes('aria-valuenow')).toBeUndefined()
-    expect(w.find('.image-upload-clock--indeterminate').exists()).toBe(true)
+    expect(w.get('[data-testid="upload-clock"]').classes()).toContain(
+      'image-upload-clock--indeterminate'
+    )
     expect(w.get('[role=progressbar]').attributes('aria-valuetext')).toBe('正在上传…')
     expect(w.text()).not.toContain('%')
   })
@@ -275,15 +279,15 @@ describe('image upload feedback', () => {
     const w = setup()
     const file = image()
     await w.vm.addImageFiles([file])
-    const preview = w.get('img.max-h-full').attributes('src')
+    const preview = w.get('[data-testid="composer-image-preview"]').attributes('src')
     attempts[0]!.reject(new Error('file too large: max 10485760 bytes'))
     await flushPromises()
     expect(w.getComponent(ChatNotice).text()).toBe('photo.jpg：file too large: max 10485760 bytes')
-    expect(w.get('img.max-h-full').attributes('src')).toBe(preview)
+    expect(w.get('[data-testid="composer-image-preview"]').attributes('src')).toBe(preview)
     expect(w.get<HTMLButtonElement>('[aria-label="发送消息"]').element.disabled).toBe(true)
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(w.emitted('send')).toBeUndefined()
-    await w.get('button.underline').trigger('click')
+    await w.get('[aria-label^="重试上传"]').trigger('click')
     expect(attempts[1]!.file).toBe(file)
     expect(w.find('[role=alert]').exists()).toBe(false)
     attempts[1]!.resolve({ s3Key: 'retry.jpg', method: 'proxy' })
@@ -301,7 +305,7 @@ describe('image upload feedback', () => {
     attempts[1]!.options.onProgress?.(25)
     await flushPromises()
     expect(w.find('[role=alert]').exists()).toBe(false)
-    expect(w.findAll('img.max-h-full')).toHaveLength(1)
+    expect(w.findAll('[data-testid="composer-image-preview"]')).toHaveLength(1)
     expect(w.get('[role=progressbar]').attributes('aria-valuenow')).toBe('25')
     expect(URL.revokeObjectURL).toHaveBeenCalledOnce()
   })
@@ -315,7 +319,7 @@ describe('image upload feedback', () => {
     await flushPromises()
     expect(w.find('[role=progressbar]').exists()).toBe(false)
     expect(w.find('[role=alert]').exists()).toBe(false)
-    expect(w.find('img.max-h-full').exists()).toBe(false)
+    expect(w.find('[data-testid="composer-image-preview"]').exists()).toBe(false)
   })
 
   it('infers a missing JPEG MIME type while preserving the original bytes', async () => {
@@ -393,7 +397,7 @@ describe('image upload feedback', () => {
     expect(w.getComponent(ChatNotice).text()).toContain('照片暂时无法读取')
     expect(w.text()).toContain('photo.jpg')
     expect(attempts).toHaveLength(0)
-    await w.get('button.underline').trigger('click')
+    await w.get('[aria-label^="重试上传"]').trigger('click')
     expect(attempts[0]!.file).toBe(file)
     attempts[0]!.resolve({ s3Key: 'read-retry.jpg', method: 'direct' })
     await flushPromises()
@@ -416,7 +420,7 @@ describe('image upload feedback', () => {
     w.unmount()
     const restored = setup()
     expect(restored.getComponent(ChatNotice).text()).toBe('photo.jpg：storage unavailable')
-    await restored.get('button.underline').trigger('click')
+    await restored.get('[aria-label^="重试上传"]').trigger('click')
     expect(attempts[1]!.file).toBe(file)
     attempts[1]!.resolve({ s3Key: 'restored.jpg', method: 'direct' })
     await flushPromises()
@@ -431,7 +435,7 @@ describe('image upload feedback', () => {
     const w = setup()
     expect(w.getComponent(ChatNotice).text()).toBe('原始图片不可用，请重新选择')
     expect(w.get<HTMLButtonElement>('[aria-label="发送消息"]').element.disabled).toBe(true)
-    expect(w.find('button.underline').exists()).toBe(false)
+    expect(w.find('[aria-label^="重试上传"]').exists()).toBe(false)
   })
 
   it('leaves out unsupported images from a persisted draft on reload, keeping text and valid images', async () => {

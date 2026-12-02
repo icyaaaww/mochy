@@ -5,16 +5,21 @@ import (
 
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/msg"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/run/domain"
 )
 
 // content of m as the inbox stores it: Text is m's Content, or else its
 // text parts joined (domain.JoinText); Files holds each stored image as
 // imageFile and each inline one (its store failed) as
-// inboxdomain.InlineImage. Any other part is rejected.
+// inboxdomain.InlineImage. Quoted names, for each image at the same
+// place in Files, the attachment it quotes (msg.InputQuotedRef), and is
+// nil when no image quotes one. Any other part is rejected.
 func content(m *msg.Message) (inboxdomain.Content, error) {
 	texts := make([]string, 0, len(m.UserInputMultiContent))
 	var files []string
+	var quoted []*resourceuri.AttachmentRef
+	anyQuoted := false
 	for _, p := range m.UserInputMultiContent {
 		switch {
 		case p.Type == "text": // eino ChatMessagePartTypeText; run/app links no eino
@@ -27,6 +32,7 @@ func content(m *msg.Message) (inboxdomain.Content, error) {
 				return inboxdomain.Content{}, fmt.Errorf("run: %w: %w: %s", ErrUnsupportedContent, domain.ErrImageMIME, p.Image.MIMEType)
 			}
 			files = append(files, inboxdomain.InlineImage(bare, *p.Image.Base64Data))
+			quoted = append(quoted, nil)
 		case p.Type == "image_url" && p.Image != nil && p.Image.Base64Data == nil && p.Image.URL == nil:
 			key, ok := msg.InputBlobKey(p)
 			if !ok {
@@ -37,11 +43,19 @@ func content(m *msg.Message) (inboxdomain.Content, error) {
 				return inboxdomain.Content{}, err
 			}
 			files = append(files, f)
+			var q *resourceuri.AttachmentRef
+			if ref := msg.InputQuotedRef(p); !ref.IsZero() {
+				q, anyQuoted = &ref, true
+			}
+			quoted = append(quoted, q)
 		default:
 			return inboxdomain.Content{}, fmt.Errorf("run: %w: %q", ErrUnsupportedContent, p.Type)
 		}
 	}
-	c := inboxdomain.Content{Text: m.Content, Files: files}
+	if !anyQuoted {
+		quoted = nil
+	}
+	c := inboxdomain.Content{Text: m.Content, Files: files, Quoted: quoted}
 	if c.Text == "" {
 		c.Text = domain.JoinText(texts)
 	}

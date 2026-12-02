@@ -8,7 +8,9 @@ import type {
   NativeTreeMessagesResponse,
   QueuedMessageResponse,
   QueuedTurnResponse,
+  ResolvedAttachment,
   TurnInput,
+  TurnInputContentPart,
   TurnInputMessage,
   SessionMessage,
   SessionMessageInputPart,
@@ -28,7 +30,9 @@ import {
   streamSse,
 } from '@/shared/api/sse'
 import { PROFILE } from '@/shared/api/sse/mochyProfile'
+import { normalizeRunStartedImageParams, type ImageParams } from '@/shared/models/imageCapabilities'
 import { randomUUID } from '@/shared/utils/randomUUID'
+import { parseAttachmentUri, type AttachmentRef } from '@/shared/uri/resourceUri'
 
 // The service is restarting or out of reach; a request it never took can be sent again.
 const isServiceRecovering = (error: ApiClientError): boolean =>
@@ -47,20 +51,31 @@ const errorCodeOf = (error: ApiClientError): string | undefined => {
   return undefined
 }
 
-type NativeInputPart = Pick<NativeMessagePart, 't' | 'text' | 'key' | 'data' | 'mime'>
+// quoted: an image already in the conversation, named by its attachment; the server
+// resolves its key and type.
+type NativeInputPart = Pick<NativeMessagePart, 't' | 'text' | 'key' | 'data' | 'mime'> & {
+  quoted?: AttachmentRef
+}
 
 // The server takes user text as content, or text and images as parts in the
-// shape history returns (an image names its stored key or carries inline
-// data), never both.
+// shape history returns (an image names its stored key, carries inline data or
+// quotes an attachment), never both.
 interface NativeUserMessage {
   content?: string
   parts?: NativeInputPart[]
 }
 
+// The attachment a quote part names, as the native {node, idx}.
+const quotedOf = (part: TurnInputContentPart): AttachmentRef | undefined =>
+  part.type === 'image_quote' ? parseAttachmentUri(part.quotedRef) : undefined
+
 const toNativeMessage = (msg: TurnInputMessage): NativeUserMessage => {
   if (typeof msg.content === 'string') return { content: msg.content }
   const hasImages = msg.content.some(
-    (part) => (part.type === 's3_key' && !!part.s3Key) || (part.type === 'binary' && !!part.data)
+    (part) =>
+      (part.type === 's3_key' && !!part.s3Key) ||
+      (part.type === 'binary' && !!part.data) ||
+      !!quotedOf(part)
   )
   if (!hasImages) {
     const text = msg.content
@@ -72,12 +87,15 @@ const toNativeMessage = (msg: TurnInputMessage): NativeUserMessage => {
   const parts: NativeInputPart[] = []
   for (const part of msg.content) {
     const mime = part.mimeType ? { mime: part.mimeType } : {}
+    const quoted = quotedOf(part)
     if (part.type === 'text' && part.text) {
       parts.push({ t: 'text', text: part.text })
     } else if (part.type === 's3_key' && part.s3Key) {
       parts.push({ t: 'image', key: part.s3Key, ...mime })
     } else if (part.type === 'binary' && part.data) {
       parts.push({ t: 'image', data: part.data, ...mime })
+    } else if (quoted) {
+      parts.push({ t: 'image', quoted })
     }
   }
   return { parts }
@@ -92,6 +110,11 @@ const toNativeAgentSelection = (
   const model = typeof props.model === 'string' ? props.model.trim() : ''
   const agent = typeof props.agent === 'string' ? props.agent.trim() : ''
   const systemPrompt = typeof props.system_prompt === 'string' ? props.system_prompt : ''
+  const imageParams = normalizeRunStartedImageParams(props.image_params)
+  const imageModel =
+    typeof props.image_model === 'string' && props.image_model.trim()
+      ? props.image_model.trim()
+      : undefined
   const rawThinking = props.thinking
   const thinking =
     typeof rawThinking === 'string' && rawThinking.trim()
@@ -123,7 +146,17 @@ const toNativeAgentSelection = (
       }
     : undefined
 
-  if (forContinue && !mode && !model && !agent && !systemPrompt && !thinking && !agentConfig) {
+  if (
+    forContinue &&
+    !mode &&
+    !model &&
+    !agent &&
+    !systemPrompt &&
+    !thinking &&
+    !agentConfig &&
+    !imageParams &&
+    !imageModel
+  ) {
     return undefined
   }
 
@@ -156,6 +189,8 @@ const toNativeAgentSelection = (
   }
   if (model) sel.model = model
   if (thinking) sel.thinking = thinking
+  if (imageParams) sel.image_params = imageParams
+  if (imageModel) sel.image_model = imageModel
   return sel
 }
 
@@ -185,6 +220,8 @@ interface NativeInboxImage {
   url?: string
   data?: string
   mime_type?: string
+  // A quote: the attachment it quotes; key is then the original's.
+  quoted_ref?: string
 }
 
 interface NativeInboxMessage {
@@ -202,6 +239,10 @@ interface NativeInboxItemResponse {
   message_id?: string
   message?: NativeInboxMessage
   queued_at?: string
+  model?: string
+  image_params?: ImageParams
+  isolated?: boolean
+  agent?: NativeAgentSelection
 }
 
 interface NativeAdmitResponse extends Partial<NativeInboxItemResponse> {
@@ -238,7 +279,14 @@ const buildInboxSessionMessage = (message?: NativeInboxMessage): SessionMessage 
         ...(img.url ? { url: img.url } : {}),
         ...(img.data ? { base64data: img.data } : {}),
         ...(img.mime_type ? { mime_type: img.mime_type } : {}),
-        ...(img.key ? { extra: { s3_key: img.key } } : {}),
+        ...(img.key || img.quoted_ref
+          ? {
+              extra: {
+                ...(img.key ? { s3_key: img.key } : {}),
+                ...(img.quoted_ref ? { quoted_ref: img.quoted_ref } : {}),
+              },
+            }
+          : {}),
       },
     })
   }
@@ -248,6 +296,8 @@ const buildInboxSessionMessage = (message?: NativeInboxMessage): SessionMessage 
 const normalizeInboxItem = (raw: Partial<NativeInboxItemResponse>): QueuedMessageResponse => {
   const status = normalizeInboxStatus(raw.status)
   const deliver = normalizeInboxDelivery(raw.deliver)
+  const model = raw.model || raw.agent?.model
+  const imageParams = normalizeRunStartedImageParams(raw.image_params ?? raw.agent?.image_params)
   return {
     id: typeof raw.seq === 'number' ? raw.seq : 0,
     ...(raw.item ? { item: raw.item } : {}),
@@ -256,6 +306,9 @@ const normalizeInboxItem = (raw: Partial<NativeInboxItemResponse>): QueuedMessag
     ...(raw.key ? { submission_id: raw.key } : {}),
     ...(status ? { status } : {}),
     ...(raw.message_id ? { message_id: raw.message_id } : {}),
+    ...(model ? { model } : {}),
+    ...(imageParams ? { image_params: imageParams } : {}),
+    ...(raw.isolated ? { isolated: true } : {}),
   }
 }
 
@@ -539,6 +592,39 @@ export const fetchBranchLeaf = async (id: string): Promise<string> =>
     { retryCount: 1, timeoutMs: 10000 }
   )
 
+// The server resolves at most this many references in one request.
+export const RESOLVE_ATTACHMENTS_BATCH = 64
+
+// Resolves attachment:/ references on a branch to fresh links (or inline bytes). A
+// reference the branch cannot see is left out of the result.
+export const resolveBranchAttachments = async (
+  branchId: string,
+  refs: readonly string[]
+): Promise<Record<string, ResolvedAttachment>> => {
+  const unique = [...new Set(refs)]
+  const batches: string[][] = []
+  for (let i = 0; i < unique.length; i += RESOLVE_ATTACHMENTS_BATCH)
+    batches.push(unique.slice(i, i + RESOLVE_ATTACHMENTS_BATCH))
+  const results = await Promise.all(
+    batches.map((batch) =>
+      requestWithPolicy(
+        async (signal) => {
+          const response = await chatApiClient.post<{
+            resolved?: Record<string, ResolvedAttachment>
+          }>(
+            `/api/branches/${encodeURIComponent(branchId)}/attachments/resolve`,
+            { refs: batch },
+            { signal }
+          )
+          return response.data?.resolved ?? {}
+        },
+        { retryCount: 1, timeoutMs: 10000 }
+      )
+    )
+  )
+  return Object.assign({}, ...results) as Record<string, ResolvedAttachment>
+}
+
 // Branch messages API - 获取分支可见消息历史
 export const fetchSessionMessages = async (branchId: string): Promise<SessionMessagesResponse> => {
   return requestWithPolicy(
@@ -758,9 +844,16 @@ export const fetchPendingQuestions = async (
 // Session inbox - 运行中排队一条用户消息，下一个模型调用边界送达（空闲时直接唤醒）
 export const queueMessage = async (
   branchId: string,
-  message: TurnInputMessage & { submission_id?: string; deliver?: InboxDelivery }
+  message: TurnInputMessage & {
+    submission_id?: string
+    deliver?: InboxDelivery
+    forwardedProps?: Record<string, unknown>
+  }
 ): Promise<QueuedMessageResponse> => {
   const key = message.submission_id || `inbox_${randomUUID()}`
+  const agent = message.forwardedProps
+    ? toNativeAgentSelection(message.forwardedProps, true)
+    : undefined
   return requestWithPolicy(
     async (signal) => {
       const response = await chatApiClient.post<NativeAdmitResponse>(
@@ -770,6 +863,7 @@ export const queueMessage = async (
           queue: true,
           deliver: message.deliver ?? 'next_call',
           message: toNativeMessage(message),
+          ...(agent ? { agent } : {}),
         },
         { signal }
       )

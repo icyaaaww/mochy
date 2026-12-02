@@ -2,17 +2,11 @@
 // Who answers the next turn: one pill names it, sliding it switches Agent/Chat, and its
 // menu shows the containment: Agent presets, then the model the current preset uses.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import {
-  Bookmark,
-  MessageSquare,
-  Check,
-  ChevronUp,
-  Loader2,
-  RotateCcw,
-  Settings,
-} from '@/shared/icons'
+import { MessageSquare, ChevronUp, Loader2, RotateCcw } from '@/shared/icons'
+import { supportsAgentTools, type ModelCapabilityLike } from '@/shared/models/imageCapabilities'
 import AgentSymbol from '../AgentSymbol.vue'
 import ModelAvatar from '../ModelAvatar.vue'
+import ComposerResponderMenu from './ComposerResponderMenu.vue'
 import { TEMPORARY_ID } from '@/features/agent/composables/useAgentSession'
 import type { WorkMode } from '@/features/agent/sessionTypes'
 import { responderAvatars } from '@/features/chat/utils/responders'
@@ -23,7 +17,7 @@ const props = defineProps<{
   currentName: string
   mode: WorkMode
   modified: boolean
-  models: { id: string; name: string }[]
+  models: ({ id: string; name: string } & ModelCapabilityLike)[]
   instances: { id: string; name: string; status: string; model: string }[]
   /** Why the pill can't be used now; a frosted veil over it says so in place of text. */
   state?: 'loading' | 'failed'
@@ -41,7 +35,11 @@ const emit = defineEmits<{
 const open = ref(false)
 const root = ref<HTMLElement>()
 const thumb = ref<HTMLButtonElement>()
+const menu = ref<InstanceType<typeof ComposerResponderMenu>>()
 const chosen = computed(() => props.models.find((m) => m.id === model.value))
+const agentMuted = computed(
+  () => props.mode === 'chat' && !!chosen.value && !supportsAgentTools(chosen.value)
+)
 // The pill's avatar is the next reply's sender, by the message sender's rule. With no model
 // chosen there is no sender yet: an empty slot with the mode's icon in gray, like the label.
 const avatars = computed(() =>
@@ -191,21 +189,34 @@ function openSettings() {
   open.value = false
   emit('open-settings')
 }
+// A click closes the menu only if its press was outside too: a drag released past the
+// popover ends in a click out there, and a page-switch button unmounts before document click.
+let pressInside = false
+function pressed(e: PointerEvent) {
+  pressInside = !!root.value && e.composedPath().includes(root.value)
+}
 function outside(e: MouseEvent) {
-  if (!root.value?.contains(e.target as Node)) open.value = false
+  const inside = pressInside
+  pressInside = false
+  if (!inside && (!root.value || !e.composedPath().includes(root.value))) open.value = false
 }
 function escape(e: KeyboardEvent) {
   if (e.key !== 'Escape' || !open.value) return
   // Consumed: closing this is not the first press of the double-Esc stop.
   e.preventDefault()
+  if (menu.value?.back()) return
+  const hadFocus = !!root.value?.contains(document.activeElement)
   open.value = false
+  if (hadFocus) thumb.value?.focus()
 }
+document.addEventListener('pointerdown', pressed, true)
 document.addEventListener('click', outside)
 document.addEventListener('keydown', escape)
 onBeforeUnmount(() => {
   sizes?.disconnect()
   contents?.disconnect()
   clearTimeout(effectTimer)
+  document.removeEventListener('pointerdown', pressed, true)
   document.removeEventListener('click', outside)
   document.removeEventListener('keydown', escape)
 })
@@ -220,8 +231,9 @@ onBeforeUnmount(() => {
       <fieldset class="contents" :disabled="!!state">
         <button
           class="track-icon track-agent"
+          :class="{ 'is-muted': agentMuted }"
           aria-label="切换为 Agent"
-          title="切换为 Agent"
+          :title="agentMuted ? '切换为 Agent（将自动切回兼容模型）' : '切换为 Agent'"
           :tabindex="mode === 'chat' ? 0 : -1"
           @click="changeMode('agent')"
         >
@@ -346,125 +358,23 @@ onBeforeUnmount(() => {
         v-if="open"
         class="absolute bottom-full left-0 mb-3 w-64 workspace-popover rounded-xl overflow-hidden origin-bottom-left z-[120]"
       >
-        <!-- Agent mode carries the Agent menu's content too, so it takes that menu's height cap. -->
-        <div class="flex flex-col" :class="mode === 'agent' ? 'max-h-[65dvh]' : 'max-h-[48vh]'">
-          <div class="min-h-0 overflow-y-auto p-1 space-y-0.5">
-            <template v-if="mode === 'agent'">
-              <div class="menu-section">Agent</div>
-              <div role="listbox" aria-label="Agent 实例" class="space-y-0.5">
-                <button
-                  v-for="instance in instances"
-                  :key="instance.id"
-                  class="w-full px-3 py-1.5 text-left rounded-lg transition-all duration-200 group"
-                  :class="
-                    instance.id === activeId
-                      ? 'bg-accent-fill-1 hover:bg-accent-fill-2'
-                      : 'hover:bg-fill-1'
-                  "
-                  role="option"
-                  :aria-selected="instance.id === activeId"
-                  :data-instance="instance.id"
-                  @click="select(instance.id)"
-                >
-                  <div class="flex items-center gap-2.5">
-                    <ModelAvatar
-                      :avatars="[{ type: 'agent', id: instance.id, modelId: instance.model }]"
-                      size="message"
-                      class="shrink-0 group-hover:scale-105 transition-transform duration-300"
-                    />
-                    <div class="flex-1 min-w-0">
-                      <div class="flex items-center justify-between">
-                        <span
-                          class="text-xs font-medium truncate"
-                          :class="instance.id === activeId ? 'text-accent-ink' : 'text-ink'"
-                          >{{ instance.name }}</span
-                        >
-                        <Check v-if="instance.id === activeId" class="w-3 h-3 text-accent-ink" />
-                      </div>
-                      <div class="text-label-sm text-ink-3 truncate">
-                        {{ instance.status }}
-                      </div>
-                    </div>
-                  </div>
-                </button>
-              </div>
-              <p v-if="instances.length === 1" class="menu-hint">
-                还没有保存的 Agent。先用，合适了再保存。
-              </p>
-              <div class="menu-section menu-section-divided">
-                模型<span>{{ currentName }} 使用</span>
-              </div>
-            </template>
-            <div role="listbox" aria-label="模型" class="space-y-0.5">
-              <button
-                v-for="item in models"
-                :key="item.id"
-                class="w-full px-3 py-1.5 text-left rounded-lg transition-all duration-200 group"
-                :class="
-                  item.id === model ? 'bg-accent-fill-1 hover:bg-accent-fill-2' : 'hover:bg-fill-1'
-                "
-                role="option"
-                :aria-selected="item.id === model"
-                :data-model="item.id"
-                @click="chooseModel(item.id)"
-              >
-                <div class="flex items-center gap-2.5">
-                  <ModelAvatar
-                    :avatars="[{ type: 'model', id: item.id }]"
-                    size="message"
-                    class="shrink-0 group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div class="flex-1 min-w-0">
-                    <div class="flex items-center justify-between">
-                      <span
-                        class="text-xs font-medium truncate"
-                        :class="item.id === model ? 'text-accent-ink' : 'text-ink'"
-                        >{{ item.name }}</span
-                      >
-                      <Check v-if="item.id === model" class="w-3 h-3 text-accent-ink" />
-                    </div>
-                  </div>
-                </div>
-              </button>
-            </div>
-          </div>
-          <div class="shrink-0 mx-2 border-t border-edge py-1.5">
-            <template v-if="mode === 'agent'">
-              <button
-                data-testid="save-agent-menu"
-                class="footer-action w-full px-3 py-2 rounded-lg hover:bg-fill-1 text-xs font-medium flex items-center justify-center gap-2 transition-colors duration-200"
-                @click="save"
-              >
-                <Bookmark class="w-3.5 h-3.5" />{{
-                  activeId === TEMPORARY_ID
-                    ? '保存为具名 Agent'
-                    : modified
-                      ? '保存当前修改'
-                      : '另存为新 Agent'
-                }}
-              </button>
-              <button
-                v-if="modified || activeId === TEMPORARY_ID"
-                data-testid="reset-agent-menu"
-                class="footer-action w-full px-3 py-2 rounded-lg hover:bg-fill-1 text-xs font-medium flex items-center justify-center gap-2 transition-colors duration-200 text-ink-2"
-                @click="reset"
-              >
-                <RotateCcw class="w-3.5 h-3.5" />{{
-                  activeId === TEMPORARY_ID ? '恢复默认配置' : '恢复已保存配置'
-                }}
-              </button>
-            </template>
-            <button
-              data-testid="settings-entry"
-              class="footer-action w-full px-3 py-2 rounded-lg hover:bg-fill-1 text-xs font-medium flex items-center justify-center gap-2 transition-colors duration-200"
-              @click="openSettings"
-            >
-              <Settings class="w-3.5 h-3.5 shrink-0" /><span class="truncate">{{
-                settingsLabel
-              }}</span>
-            </button>
-          </div>
-        </div>
+        <ComposerResponderMenu
+          ref="menu"
+          :model="model"
+          :active-id="activeId"
+          :current-name="currentName"
+          :mode="mode"
+          :modified="modified"
+          :models="models"
+          :instances="instances"
+          :empty-label="emptyLabel"
+          :settings-label="settingsLabel"
+          @select="select"
+          @choose-model="chooseModel"
+          @save="save"
+          @reset="reset"
+          @open-settings="openSettings"
+        />
       </div>
     </Transition>
   </div>
@@ -555,6 +465,9 @@ button.responder-veil:focus-visible {
 .is-chat .track-agent {
   opacity: 1;
   pointer-events: auto;
+}
+.is-chat .track-agent.is-muted {
+  opacity: 0.45;
 }
 .is-chat .track-chat {
   opacity: 0;
@@ -818,37 +731,6 @@ button.responder-veil:focus-visible {
   to {
     opacity: 1;
   }
-}
-.menu-section {
-  padding: 8px 12px 4px;
-  font-size: var(--text-meta);
-  font-weight: 500;
-  color: var(--ink-2);
-  line-height: var(--text-meta--line-height);
-}
-.menu-section-divided {
-  display: flex;
-  justify-content: space-between;
-  margin: 4px 4px 0;
-  padding: 8px 8px 4px;
-  border-top: 1px solid var(--edge);
-}
-.menu-section-divided > span {
-  font-size: var(--text-label-sm);
-  font-weight: 400;
-  color: var(--ink-3);
-  line-height: var(--text-label-sm--line-height);
-}
-.menu-hint {
-  padding: 8px 12px;
-  font-size: var(--text-label-sm);
-  line-height: 1.25rem;
-  color: var(--ink-3);
-}
-/* Several actions read as a list: left-align them on the row avatar column. */
-.footer-action:not(:only-child) {
-  justify-content: flex-start;
-  padding-inline: 8px;
 }
 button:focus-visible {
   outline: 2px solid hsl(var(--primary) / 0.45);

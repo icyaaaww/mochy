@@ -61,7 +61,7 @@ const startRun = async (chat: ReturnType<typeof useChat>) => {
         signal?.addEventListener('abort', () => reject(aborted()), { once: true })
       })
   )
-  const sending = chat.sendMessage('long task')
+  const sending = chat.sendMessage({ text: 'long task' })
   await vi.waitFor(() => expect(streamChat).toHaveBeenCalled())
   profile2(callbacks)(RUN_STARTED)
   profile2(callbacks)({ type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' })

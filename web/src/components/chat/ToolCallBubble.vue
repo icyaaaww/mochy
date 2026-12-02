@@ -25,6 +25,7 @@ import {
   FolderTree,
   Globe,
   Cloud,
+  Image,
   Keyboard,
   Laptop,
   Layers,
@@ -79,6 +80,11 @@ import ToolCallAgentView from './ToolCallAgentView.vue'
 import ToolCallRawView from './ToolCallRawView.vue'
 import ToolCallFileDetails from './ToolCallFileDetails.vue'
 import ToolCallSessionDetails from './sessionTools/ToolCallSessionDetails.vue'
+import ChatImages from './image/ChatImages.vue'
+import ToolCallImageGenView from './image/ToolCallImageGenView.vue'
+import { injectSessionToolsAction } from './image/imageLightboxContext'
+import { injectToolImageRepeats, shownToolImages } from './image/turnToolImageDedup'
+import { resolveImageItems } from '@/features/chat/mappers/displayMetadata'
 import {
   provideToolInnerFoldExpand,
   useToolAutoDisclosure,
@@ -177,6 +183,7 @@ const resolvedFriendlyView = computed(() =>
           progress: props.toolCall.meta?.progress,
           subagentMeta: props.toolCall.meta?.subagent,
           gated: !!gatePrompt.value,
+          imageGenMeta: props.toolCall.meta?.imageGen,
         }
       )
 )
@@ -256,6 +263,22 @@ const agentView = computed(() => (friendlyView.value?.kind === 'agent' ? friendl
 const sessionView = computed(() =>
   friendlyView.value?.kind === 'session' ? friendlyView.value : null
 )
+const imageGenView = computed(() =>
+  friendlyView.value?.kind === 'image-gen' ? friendlyView.value : null
+)
+const toolImageItems = computed(() =>
+  resolveImageItems(props.toolCall.images, props.toolCall.imageItems)
+)
+// Pictures an earlier tool of the turn shows stay out of the inline thumbnails; the
+// details and the count still hold every one.
+const imageRepeats = injectToolImageRepeats()
+const shownToolImageItems = computed(() =>
+  shownToolImages(toolImageItems.value, imageRepeats.value.get(props.toolCall.id))
+)
+const repeatedImageCount = computed(
+  () => toolImageItems.value.length - shownToolImageItems.value.length
+)
+const sessionToolsAction = injectSessionToolsAction()
 // A background failure belongs to this task; its original result is only a receipt.
 const backgroundError = computed(() => backgroundTask.task.value?.failure_reason || '')
 const failureText = computed(
@@ -288,6 +311,7 @@ const hasBodyDetails = computed(
     !!(
       props.toolCall.meta?.toolOutput ||
       (props.autoDetails !== undefined && (readView.value || writeView.value || editView.value)) ||
+      (readView.value && repeatedImageCount.value > 0) ||
       sessionView.value?.rows.length ||
       todoView.value ||
       commandView.value ||
@@ -303,7 +327,12 @@ const hasBodyDetails = computed(
       skillView.value?.hasBundle ||
       (cloudObjectView.value?.hasResult && cloudObjectView.value.action !== 'delete') ||
       askUserView.value ||
-      agentView.value
+      agentView.value ||
+      (imageGenView.value &&
+        (imageGenView.value.prompt ||
+          imageGenView.value.revisedPrompt ||
+          imageGenView.value.params ||
+          imageGenView.value.referenceImages.length > 0))
     )
 )
 const hasDetails = computed(() => !!(failureText.value || hasBodyDetails.value))
@@ -328,7 +357,10 @@ watch(
 // The file's content is open in place (tap to expand if folded): no hover preview.
 const fileDetailsOpen = computed(() => detailsVisible.value && autoDetailsManaged.value)
 const isSingleLine = computed(
-  () => (!hasDetails.value || !detailsVisible.value) && !failureText.value
+  () =>
+    (!hasDetails.value || !detailsVisible.value) &&
+    !failureText.value &&
+    !(imageGenView.value && (toolImageItems.value.length > 0 || displayStatus.value === 'running'))
 )
 useBubbleResizeMotion(toolRoot, [
   () => showGate.value,
@@ -373,6 +405,8 @@ const headerInlineQuery = computed(
     taskStopLabel.value ||
     (askUserView.value?.questions.length === 1 ? askUserView.value.questions[0]?.question : '') ||
     agentView.value?.description ||
+    imageGenView.value?.modelName ||
+    imageGenView.value?.prompt ||
     ''
 )
 const headerProgress = computed(() => {
@@ -589,6 +623,7 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             v-else-if="sessionView?.tool === 'SendMessage'"
             class="h-3 w-3 shrink-0 text-primary"
           />
+          <Image v-else-if="imageGenView" class="h-3 w-3 shrink-0 text-primary" />
           <Search v-else class="h-3 w-3 shrink-0 text-primary" />
           <span class="shrink-0 text-xs font-medium leading-tight text-ink">
             {{ friendlyView.displayName }}
@@ -643,6 +678,7 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             :read="readView"
             :is-running="displayStatus === 'running'"
             :images="toolCall.images"
+            :has-images="toolImageItems.length > 0"
             :preview-disabled="fileDetailsOpen"
           />
           <ToolCallWriteView
@@ -668,10 +704,35 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
           </span>
         </ToolCallHeader>
         <ToolCallImages
-          v-if="readView && toolCall.images?.length"
-          :images="toolCall.images"
+          v-if="readView && toolImageItems.length"
+          :images="shownToolImageItems.map((item) => item.src)"
+          :image-items="shownToolImageItems"
+          :repeated="repeatedImageCount"
           :label="readView.filePath"
+          :conversation-id="activeConversationId"
         />
+        <div
+          v-if="
+            imageGenView &&
+            (toolImageItems.length > 0 ||
+              displayStatus === 'running' ||
+              toolCall.meta?.imageGen?.blocked_count)
+          "
+          class="pt-2"
+          data-testid="tool-image-gen-images"
+        >
+          <ChatImages
+            :items="shownToolImageItems"
+            :generated-count="toolImageItems.length"
+            source="tool_gen"
+            :is-streaming="displayStatus === 'running'"
+            :expect-generating="displayStatus === 'running'"
+            :generating-params="imageGenView.params"
+            :image-gen="toolCall.meta?.imageGen"
+            :conversation-id="activeConversationId"
+            :label="imageGenView.modelName || '生成图片'"
+          />
+        </div>
         <ToolCallFailureBar
           v-if="failureText"
           :id="hasBodyDetails ? undefined : detailsId"
@@ -679,12 +740,29 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
           :expanded="detailsVisible"
           :class="detailsVisible ? 'mt-2' : 'mt-1.5'"
         />
+        <button
+          v-if="failureText && imageGenView?.needsModelConfig && sessionToolsAction"
+          type="button"
+          data-testid="pick-image-model-action"
+          class="mt-1.5 inline-flex items-center gap-1 rounded-md bg-fill-1 px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:bg-fill-2"
+          @click.stop="sessionToolsAction.openImageModelPicker()"
+        >
+          选择画图模型
+        </button>
         <ToolCallDetailsTransition
           v-if="hasBodyDetails"
           :flow="autoDetailsManaged"
           @after-leave="afterDetailsLeave"
         >
           <div v-show="detailsVisible" :id="detailsId" class="tool-details" data-tool-details>
+            <ToolCallImages
+              v-if="readView && repeatedImageCount > 0"
+              data-testid="tool-images-full"
+              :images="toolImageItems.map((item) => item.src)"
+              :image-items="toolImageItems"
+              :label="readView.filePath"
+              :conversation-id="activeConversationId"
+            />
             <ToolCallFileDetails
               v-if="autoDetailsManaged && (readView || writeView || editView)"
               :view="(readView || writeView || editView)!"
@@ -762,6 +840,7 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
               :agent="agentView"
               :is-running="displayStatus === 'running'"
             />
+            <ToolCallImageGenView v-else-if="imageGenView" :view="imageGenView" />
             <ToolOutputNotice v-if="toolCall.meta?.toolOutput" :output="toolCall.meta.toolOutput" />
           </div>
         </ToolCallDetailsTransition>

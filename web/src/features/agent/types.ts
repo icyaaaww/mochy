@@ -1,3 +1,4 @@
+import type { ImageParams } from '@/shared/models/imageCapabilities'
 import type { ThinkingLevel } from './thinking'
 
 export interface Agent {
@@ -7,6 +8,7 @@ export interface Agent {
   description?: string
   system_prompt: string
   model?: string
+  image_model?: string
   thinking?: ThinkingLevel | null
   tools?: string[]
   skills?: string[]
@@ -19,6 +21,7 @@ export interface CreateAgentRequest {
   description?: string
   system_prompt: string
   model?: string
+  image_model?: string
   thinking?: ThinkingLevel | null
   tools?: string[]
   skills?: string[]
@@ -30,6 +33,7 @@ export interface UpdateAgentRequest {
   description?: string
   system_prompt: string
   model?: string
+  image_model?: string
   thinking?: ThinkingLevel | null
   tools?: string[]
   skills?: string[]
@@ -61,6 +65,7 @@ export interface RuntimeAgentConfig {
 
 export interface AgentConfiguration {
   model: string
+  image_model?: string
   thinking: ThinkingLevel | null
   system_prompt: string
   tools: string[]
@@ -74,4 +79,6 @@ export interface ChatRunSettings {
   agent?: string
   systemPrompt?: string
   agentConfig?: RuntimeAgentConfig
+  imageParams?: ImageParams
+  imageModel?: string
 }

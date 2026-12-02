@@ -100,10 +100,13 @@ type (
 	fakeInline  struct{ w *world }
 )
 
-func (f fakeInline) HistoryBytes(_ context.Context, _ kernel.OwnerID, key string) ([]byte, error) {
+func (f fakeInline) HistoryBytesBounded(_ context.Context, _ kernel.OwnerID, key string, maxBytes int64) ([]byte, error) {
 	data, ok := f.w.display[key]
 	if !ok {
 		return nil, errors.New("cannot read")
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		return nil, nil
 	}
 	return data, nil
 }

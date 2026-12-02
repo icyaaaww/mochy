@@ -137,6 +137,28 @@
         </button>
       </div>
       <p v-else class="ms-group-note">暂无可用工具。</p>
+      <div v-if="draft.tools.includes('image')" class="mt-3">
+        <div class="ms-rows">
+          <button
+            type="button"
+            class="ms-row"
+            data-testid="agent-image-model-row"
+            aria-haspopup="dialog"
+            @click="pickingImageModel = true"
+          >
+            <span class="ms-row-main">
+              <span class="ms-row-title"><span>画图模型</span></span>
+              <span class="ms-row-sub">
+                <span>{{
+                  draft.image_model ? modelNameOf(world, draft.image_model) : '跟随上次选用'
+                }}</span>
+              </span>
+            </span>
+            <span class="ms-row-value">{{ draft.image_model ? '更换' : '选择' }}</span>
+            <ChevronRight :size="16" class="ms-chevron" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
     </section>
 
     <section class="ms-group" aria-labelledby="agent-skills">
@@ -195,7 +217,23 @@
       @save="save"
       @cancel="creating ? cancel() : reset()"
     />
-    <ModelPickerSheet v-model="draft.model" :open="picking" :world="world" @close="closePicker" />
+    <ModelPickerSheet
+      v-model="draft.model"
+      :open="picking"
+      :world="world"
+      :filter="isAgentPrimaryModel"
+      @close="closePicker"
+    />
+    <ModelPickerSheet
+      v-model="draft.image_model"
+      :open="pickingImageModel"
+      :world="world"
+      title="选择画图模型"
+      empty-label="跟随上次选用"
+      empty-hint="使用会话能力面板最近选择的画图模型"
+      :filter="outputsImage"
+      @close="pickingImageModel = false"
+    />
   </div>
 
   <div v-else class="ms-body">
@@ -212,7 +250,8 @@ import { AlertCircle, Check, ChevronRight, Trash2 } from '@/shared/icons'
 import AgentAvatar from '@/components/chat/agent/AgentAvatar.vue'
 import ThinkingControl from '@/components/chat/agent/ThinkingControl.vue'
 import { useAgentManagement, useAgentStore } from '@/features/agent'
-import { ladderOf } from '@/features/provider'
+import { ladderOf, type CatalogModel } from '@/features/provider'
+import { outputsImage, supportsAgentTools } from '@/shared/models/imageCapabilities'
 import { isApiClientError } from '@/shared/api/errors'
 import { settingsLocation } from '@/shared/composables/useDestinationNav'
 import { sendProblem, sendableRoutes } from '@/features/settings/models/modelRules'
@@ -255,6 +294,8 @@ const agent = computed(() => agents.value.find((a) => a.id === props.id))
 // The model picker. A link opens it by address (<id>/model), kept while it is open;
 // closing it returns to the Agent's own address.
 const picking = ref(false)
+const pickingImageModel = ref(false)
+const isAgentPrimaryModel = (m: CatalogModel) => supportsAgentTools(m) || m.id === draft.value.model
 watch(
   () => nav.sheet.value[0] === 'model',
   (asked) => {

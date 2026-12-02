@@ -28,6 +28,14 @@
 - 代码：`useStickToBottom.ts`（`followMove`、`followsGrowth` 选项）；`src/components/chat/ChatCard.vue` 传入的 `followRoom`、`followsGrowth`、`followRows`。
 - 测试：`useStickToBottom.test.ts`「lands the scroll at once and carries the content up from where it was」「never trails growth by more than the room under the last line」「does not follow a shrink: what is below a folding block stays put」「keeps what stands below the growth still: no trailing while the dots show」「follows what rose on screen, not a row above the viewport settling its size」。
 
+### 回复中到达的图片：解码后再落位，槽位在原地展开，像素不进输入框下方
+
+回复进行中到达的图片（纯画图、多模态回复、Agent 的 `generate_image` 卡片）先在后台取完并解码，拿到真实尺寸后才放进去；在此之前，出过占位格的地方占位格留在原位（运行先结束也不收），没有占位格的（多模态）不显示，后面的图也不越过它；多模态的图 1.5 秒还没解码好就照常边加载边显示。图片区的高度只有一个写入者：整行一次打开时（新的纯画图行、自成一行的工具卡）图片区从 0 展开，外层行只搬运头像那一行；之后的变化（第二张图、占位格换成另一比例的图）都在原地沿 layout 弹簧过渡。图片区所在的行自己在展开时（工具卡进入已有气泡、多模态的图片条出现）由那一行的展开唯一负责，并在纵向裁剪。历史里的图不经过这些，照旧原生懒加载。
+
+- 为什么：图在字节到达前排版，会先按 48px 小框出现再一帧跳到真实高度；占位格在运行结束时收起、图片还没加载，会先塌 194px 再弹回；新行带着 250px 的图一次打开时，整块会先压在输入框玻璃下停两帧。贴底时这些都表现为画面卡一下、图片短暂越过安全区。
+- 代码：`src/components/chat/image/liveImagePreload.ts`；`ChatImages.vue` 的到达判定与跟随（`useFollowHeight` 的 `opens`）；`useFlowEnterMotion.ts` 对 `data-flow-clip="y"` 的纵向裁剪和 `data-flow-entering` 标记。
+- 测试：`liveImagePreload.test.ts`；`ChatImages.test.ts`「pictures arriving while the reply is made」一组；`useFollowHeight.test.ts`；`useFlowEnterMotion.test.ts`「clips a picture below while its row opens」。
+
 ### 显式回到底部要等内容高度稳定
 
 `forceToBottom`（打开会话、切会话、点按钮）先写一次，再在接下来几帧里持续贴底，直到 scrollHeight 不再增长（最多 `SETTLE_MAX_FRAMES` 帧）；中途用户滚走就停。

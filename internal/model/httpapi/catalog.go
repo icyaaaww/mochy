@@ -142,32 +142,28 @@ func (h catalogRoutes) update(r *http.Request, c caller) (int, any, error) {
 		Scope: c.scope, ID: id, Version: in.Version,
 		Name: in.Name, Description: in.Description, ContextWindow: in.ContextWindow,
 	}
+	if setLadder {
+		u.Thinking = &domain.ThinkingSupport{Levels: ladder}
+	}
 	var loaded *channelKeysMap
-	if setLadder || in.Priority != nil {
+	if in.Priority != nil {
 		cur, err := h.svc.Get(r.Context(), c.scope, id)
 		if err != nil {
 			return 0, nil, err
 		}
-		if setLadder {
-			caps := cur.Caps
-			caps.Thinking = domain.ThinkingSupport{Levels: ladder}
-			u.Caps = &caps
+		p := cur.Priority
+		if in.Priority.Enabled != nil {
+			p.Enabled = *in.Priority.Enabled
 		}
-		if in.Priority != nil {
-			p := cur.Priority
-			if in.Priority.Enabled != nil {
-				p.Enabled = *in.Priority.Enabled
+		if in.Priority.Order != nil {
+			ck, err := loadChannelKeys(r.Context(), h.channels, c.scope)
+			if err != nil {
+				return 0, nil, err
 			}
-			if in.Priority.Order != nil {
-				ck, err := loadChannelKeys(r.Context(), h.channels, c.scope)
-				if err != nil {
-					return 0, nil, err
-				}
-				loaded = &ck
-				p.Order = priorityIn(cur.Key, in.Priority.Order, ck)
-			}
-			u.Priority = &p
+			loaded = &ck
+			p.Order = priorityIn(cur.Key, in.Priority.Order, ck)
 		}
+		u.Priority = &p
 	}
 	v, err := h.svc.UpdateModel(r.Context(), u)
 	return h.modelResult(r.Context(), c, http.StatusOK, v, loaded, err)

@@ -57,6 +57,10 @@ func (v *views) HasRun(_ context.Context, o kernel.OwnerID, r kernel.RunID) (boo
 	return ok, v.err
 }
 
+func (v *views) RunRequests(context.Context, kernel.OwnerID, kernel.RunID, string) (domain.Counts, error) {
+	return domain.Counts{}, v.err
+}
+
 func (v *views) SiteHourly(_ context.Context, from, to time.Time) ([]app.SiteRow, error) {
 	var out []app.SiteRow
 	for o, d := range v.data {

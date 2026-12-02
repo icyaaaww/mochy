@@ -269,6 +269,8 @@ func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (Commit
 					return err
 				}
 			}
+		} else if err := t.emitRoundMedia(r.Node); err != nil {
+			return err
 		} else if r.Node.Superseded {
 			b, err := json.Marshal(runevent.PreservedRound(r.Round, string(r.Node.ID)))
 			if err != nil {
@@ -306,6 +308,26 @@ func (c *Writes) CommitRound(ctx context.Context, w Write, r RoundWrite) (Commit
 		err = fmt.Errorf("%w: run %s", execdomain.ErrStopped, w.Ref.Run)
 	}
 	return out, err
+}
+
+// emitRoundMedia stages the media events of the committed assistant node n
+// (roundMediaEvents) as held frames of the CommitRound Tx. Held events of a
+// salvaged round carry their own.
+func (r *roundTx) emitRoundMedia(n wire.Node) error {
+	evs, err := roundMediaEvents(n)
+	if err != nil {
+		return err
+	}
+	for _, ev := range evs {
+		b, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		if err := r.emit(b); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // FlushStream makes the stream durable up to w.StreamUpTo and writes no

@@ -17,7 +17,11 @@ export const BUBBLE_ENTRANCE_MS = 600
  * opens on the layout spring; content that grows while it opens bends the motion
  * toward the new height, keeping its speed. Rows whose content pops in on its own
  * stay unclipped while they open; `clip` suits content without its own entrance,
- * so it can't paint over what follows.
+ * so it can't paint over what follows. Content marked `data-flow-clip="y"` (a picture or
+ * its placeholder, hundreds of pixels tall) is clipped below in any row it opens in, so
+ * it never paints past the row's bottom, under the composer; its sides stay unclipped.
+ * While it opens, the row is marked `data-flow-entering`: content inside it leaves its
+ * opening to the row instead of opening again on its own.
  */
 export function useFlowEnterMotion(
   options: {
@@ -25,7 +29,13 @@ export function useFlowEnterMotion(
     clip?: boolean
   } = {}
 ) {
-  const enterOverflow = options.clip ? 'clip' : 'visible'
+  // overflowY after overflow: the shorthand resets it.
+  const enterOverflow = (el: HTMLElement) =>
+    options.clip
+      ? { overflow: 'clip' }
+      : el.querySelector('[data-flow-clip="y"]')
+        ? { overflow: 'visible', overflowY: 'clip' }
+        : { overflow: 'visible' }
   const media = window.matchMedia('(prefers-reduced-motion: reduce)')
   const entries = new Map<
     Element,
@@ -54,14 +64,21 @@ export function useFlowEnterMotion(
       height: el.style.height,
       minHeight: el.style.minHeight,
       overflow: el.style.overflow,
+      overflowY: el.style.overflowY,
       marginTop: el.style.marginTop,
       marginBottom: el.style.marginBottom,
     }
-    entries.set(el, { restore: () => Object.assign(el.style, saved) })
+    entries.set(el, {
+      restore: () => {
+        Object.assign(el.style, saved)
+        delete el.dataset.flowEntering
+      },
+    })
+    el.dataset.flowEntering = 'true'
     Object.assign(el.style, {
       height: '0px',
       minHeight: '0px',
-      overflow: enterOverflow,
+      ...enterOverflow(el),
       marginTop: '0px',
       marginBottom: '0px',
     })
@@ -77,6 +94,7 @@ export function useFlowEnterMotion(
     }
     state.done = done
     state.restore()
+    el.dataset.flowEntering = 'true'
     const natural = getComputedStyle(el)
     const margins = {
       marginTop: parseFloat(natural.marginTop) || 0,
@@ -85,7 +103,7 @@ export function useFlowEnterMotion(
     Object.assign(el.style, {
       height: '0px',
       minHeight: '0px',
-      overflow: enterOverflow,
+      ...enterOverflow(el),
       marginTop: '0px',
       marginBottom: '0px',
     })

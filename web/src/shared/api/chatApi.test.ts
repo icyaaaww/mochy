@@ -353,6 +353,24 @@ describe('session inbox', () => {
     )
   })
 
+  it("carries the server's isolation of a queued turn", async () => {
+    runOperation()
+    const item = { branch: 'b1', status: 'queued', message: { text: 'x' } }
+    vi.mocked(chatApiClient.get).mockResolvedValueOnce({
+      data: {
+        items: [
+          { ...item, item: 'i1', seq: 1, deliver: 'run_end', isolated: true },
+          { ...item, item: 'i2', seq: 2, deliver: 'next_call' },
+        ],
+      },
+    })
+    const { items } = await fetchSessionInbox('b1')
+    expect(items.map(({ id, isolated }) => ({ id, isolated }))).toEqual([
+      { id: 1, isolated: true },
+      { id: 2, isolated: undefined },
+    ])
+  })
+
   it('queues a turn via POST /api/branches/{id}/messages with queue: true without retrying', async () => {
     const request = runOperation()
     vi.mocked(chatApiClient.post).mockResolvedValueOnce({

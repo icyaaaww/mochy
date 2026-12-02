@@ -1,11 +1,14 @@
 import type { TokenUsage } from './usage'
+import type { ImageGenMeta, ImageParams, MessageImageItem } from '@/shared/models/imageCapabilities'
 import type {
   JsonValue,
   InboxDelivery,
+  ResolvedAttachment,
   InboxDeliveryRequest,
   RunStopKind,
   SessionOrigin,
 } from '@/shared/types'
+import type { ChatRunSettings } from '@/features/agent/types'
 
 export interface User {
   id: string
@@ -19,6 +22,21 @@ export interface ImageAttachment {
   url?: string
   name?: string
   s3Key?: string
+  ref?: string
+  // An explicit quote of an image already in the conversation: the attachment it quotes,
+  // as its canonical attachment:/ reference (quoteOf). It is sent by that reference
+  // instead of by key or bytes; an image with it is a quote, one without is not.
+  quotedRef?: string
+}
+
+/** A send from the composer: its text and images, and the run settings it goes with. */
+export type ChatSend = ChatRunSettings & { text: string; attachments?: ImageAttachment[] }
+
+/** What the composer, and one open on a message being edited, admit under the chosen model. */
+export interface ComposerLimits {
+  /** A pure-image model draws from the text: images alone cannot be sent. */
+  requireText: boolean
+  maxImages: number | undefined
 }
 
 /** Local composer state; original Files stay in memory, outside persisted message payloads. */
@@ -202,6 +220,8 @@ export interface LocalRunTiming {
   finishedAt?: number
   /** A non-generating phase inside the run (STEP_STARTED .. STEP_FINISHED). */
   phase?: 'compacting'
+  /** Distinct verb in the activity row when the run generates images directly. */
+  activityKind?: 'image'
   /** A stop was sent; the run shows as stopping until its end (or the stop's receipt). */
   stopping?: boolean
   /** The server's id of the run it times, once its stream says (RUN_STARTED). */
@@ -272,6 +292,8 @@ export interface ToolCallState {
   result?: string
   // Images the result shows the model (a Read of an image), as img srcs.
   images?: string[]
+  // Structured image items with durable s3Key, ref, and sourceRef metadata.
+  imageItems?: MessageImageItem[]
   meta?: {
     webFetch?: WebFetchMeta
     toolOutput?: ToolOutputMeta
@@ -279,6 +301,7 @@ export interface ToolCallState {
     backgroundTask?: BackgroundTaskMeta
     askUser?: AskUserMeta
     subagent?: SubagentMeta
+    imageGen?: ImageGenMeta
   }
 }
 
@@ -298,6 +321,12 @@ export interface QueuedInput {
   deliver: InboxDelivery
   // A delivery change in flight.
   changing?: InboxDeliveryRequest
+  // Frozen run settings for pure-image queued turns.
+  model?: string
+  imageParams?: ImageParams
+  forwardedProps?: Record<string, JsonValue>
+  // The server runs this turn alone after the current run; its delivery never changes.
+  isolated?: boolean
 }
 
 export interface Message {
@@ -329,6 +358,12 @@ export interface Message {
   /** How long the round thought, in ms (extra._reasoning_ms, or live reasoning_duration). */
   reasoningMs?: number
   images?: string[]
+  imageItems?: MessageImageItem[]
+  /** The attachment:/ references this reply's text shows, as history resolved them. */
+  resolvedAttachments?: Record<string, ResolvedAttachment>
+  imageGen?: ImageGenMeta
+  /** Image generation parameters reported by RUN_STARTED while streaming. */
+  runImageParams?: ImageParams
   attachments?: ImageAttachment[]
   tool_calls?: ToolCallState[]
   hidden?: boolean

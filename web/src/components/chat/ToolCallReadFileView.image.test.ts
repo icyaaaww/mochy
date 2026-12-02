@@ -77,6 +77,29 @@ describe('a Read of an image', () => {
   })
 })
 
+describe('a Read whose images are not shown in its row', () => {
+  it.each(['row', 'inline'] as const)(
+    'still has no text preview to hover when it carries images (%s)',
+    (variant) => {
+      const wrapper = mount(ToolCallReadFileView, {
+        props: { read: readView(imageResult), hasImages: true, variant },
+        attachTo: document.body,
+      })
+      mounted = wrapper
+      expect(wrapper.find('[role="button"]').exists()).toBe(false)
+    }
+  )
+
+  it('keeps the text preview when it carries no images', () => {
+    const wrapper = mount(ToolCallReadFileView, {
+      props: { read: readView('1\tconst a = 1'), hasImages: false, variant: 'row' },
+      attachTo: document.body,
+    })
+    mounted = wrapper
+    expect(wrapper.find('[role="button"]').exists()).toBe(true)
+  })
+})
+
 describe.each(['row', 'inline'] as const)('a text Read (%s)', (variant) => {
   it('keeps its line preview and shows no image', async () => {
     const wrapper = mount(ToolCallReadFileView, {

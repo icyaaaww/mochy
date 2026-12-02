@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	_ "golang.org/x/image/webp" // registers the WebP decoder (910e189 internal/tools/read_image.go:16)
+
+	"github.com/mochyai/mochy/internal/kernel"
 )
 
 // The Read image limits follow Claude Code's Read (memory-1#82): what every
@@ -41,22 +43,7 @@ func fileExt(p string) string { return strings.ToLower(path.Ext(strings.ReplaceA
 // or no extension and image magic bytes.
 func isImagePath(p string, head []byte) bool {
 	ext := fileExt(p)
-	return imageExtensions[ext] || (ext == "" && sniffImage(head) != "")
-}
-
-// sniffImage names the format by its magic bytes, "" for none Read takes.
-func sniffImage(data []byte) string {
-	switch {
-	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
-		return "image/png"
-	case bytes.HasPrefix(data, []byte{0xFF, 0xD8, 0xFF}):
-		return "image/jpeg"
-	case bytes.HasPrefix(data, []byte("GIF87a")), bytes.HasPrefix(data, []byte("GIF89a")):
-		return "image/gif"
-	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
-		return "image/webp"
-	}
-	return ""
+	return imageExtensions[ext] || (ext == "" && kernel.SniffImage(head) != "")
 }
 
 // describeContent names what a file that should be an image holds.
@@ -83,7 +70,7 @@ func checkImage(display string, data []byte) error {
 	switch {
 	case len(data) == 0:
 		return fmt.Errorf("image file is empty: %s", display)
-	case sniffImage(data) == "":
+	case kernel.SniffImage(data) == "":
 		return fmt.Errorf("file has an image extension but its content is not a valid PNG/JPEG/GIF/WebP. Detected: %s",
 			describeContent(data))
 	}
@@ -104,7 +91,7 @@ func fitImage(data []byte) (readImage, image.Config, error) {
 		return readImage{}, cfg, fmt.Errorf("image is %dx%d; the largest Read accepts is %dx%d",
 			cfg.Width, cfg.Height, maxImageDecodeDim, maxImageDecodeDim)
 	}
-	mime := sniffImage(data)
+	mime := kernel.SniffImage(data)
 	if (mime == "image/png" || mime == "image/jpeg") && len(data) <= maxImageBytes &&
 		cfg.Width <= maxImageSide && cfg.Height <= maxImageSide {
 		return readImage{mime: mime, data: data, width: cfg.Width, height: cfg.Height}, cfg, nil

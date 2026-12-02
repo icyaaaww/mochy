@@ -63,10 +63,17 @@ type chatModel struct {
 	tools []*schema.ToolInfo
 }
 
+// newChat builds a Chat Completions client; a model whose output is only
+// images gets the dialect's image API client instead (newPureImage), and an
+// OpenRouter model whose output includes images is asked whole
+// (chatImageModel).
 func newChat(d chatDialect) func(context.Context, app.ModelConfig, *http.Client) (einomodel.ToolCallingChatModel, error) {
 	return func(_ context.Context, cfg app.ModelConfig, hc *http.Client) (einomodel.ToolCallingChatModel, error) {
 		if cfg.Upstream == "" {
 			return nil, errors.New("protocol: a chat completions model needs its upstream name")
+		}
+		if cfg.Caps.IsPureImage() {
+			return newPureImage(cfg, hc, d)
 		}
 		extras, effort, err := chatExtras(cfg, d)
 		if err != nil {
@@ -76,9 +83,17 @@ func newChat(d chatDialect) func(context.Context, app.ModelConfig, *http.Client)
 		if base == "" {
 			base = d.base
 		}
+		image := d.openRouter && cfg.Caps.OutputsImage()
+		if image {
+			hc = boundedClient(hc, maxImageResponseBytes)
+		}
 		svc := openai.NewChatCompletionService(option.WithHTTPClient(hc), option.WithBaseURL(base),
 			option.WithAPIKey(egress.PlaceholderKey), option.WithMaxRetries(0))
-		return &chatModel{svc: svc, cfg: cfg, dialect: d, effort: effort, extras: extras}, nil
+		m := &chatModel{svc: svc, cfg: cfg, dialect: d, effort: effort, extras: extras}
+		if image {
+			return &chatImageModel{inner: m, fetch: cfg.FetchImage, maxImages: batchImageLimit(cfg)}, nil
+		}
+		return m, nil
 	}
 }
 
@@ -86,7 +101,8 @@ func newChat(d chatDialect) func(context.Context, app.ModelConfig, *http.Client)
 // the reasoning effort that is one of them. The channel's params are the
 // operator's, so they win over the family's thinking fields and the output
 // schema; on OpenRouter the reasoning object, when the level asks for one,
-// and the web plugin of a search win over them.
+// the web plugin of a search and the image output of a model that makes
+// images win over them.
 func chatExtras(cfg app.ModelConfig, d chatDialect) (map[string]any, string, error) {
 	extras := map[string]any{}
 	effort := ""
@@ -114,6 +130,9 @@ func chatExtras(cfg app.ModelConfig, d chatDialect) (map[string]any, string, err
 		}
 		if cfg.Search != nil {
 			extras["plugins"] = []any{map[string]any{"id": "web"}}
+		}
+		if cfg.Caps.OutputsImage() {
+			openRouterImageExtras(cfg, extras)
 		}
 	}
 	return extras, effort, nil

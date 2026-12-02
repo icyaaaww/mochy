@@ -106,7 +106,7 @@ const THREAD = 'tree_motion_lab'
 function queueingShell(): ShellActions {
   const inbox = useSessionInbox()
   let sends = 0
-  const send = (text: string) =>
+  const send = ({ text }: { text: string }) =>
     ++sends === 1
       ? void chatApiClient.post(`/api/branches/${THREAD}/messages`)
       : inbox.queue(THREAD, THREAD, text, [], [{ type: 'text', text }])

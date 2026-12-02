@@ -7,17 +7,20 @@ import {
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { extractUserAttachments } from '@/features/chat/mappers/sessionMappers'
 import { nodeView } from '@/features/chat/mappers/nodeView'
+import { isSameAttachment } from '@/features/chat/utils/imageQuote'
 import type { ImageAttachment, Message, QueuedInput } from '@/features/chat/types'
 import { isApiClientError } from '@/shared/api/errors'
 import { recordedValue } from '@/shared/experience/recorder'
 import type {
   InboxDeliveryRequest,
   InboxEntry,
+  JsonValue,
   NativeMessageRow,
   QueuedMessageResponse,
   TurnInputContentPart,
   SessionMessage,
 } from '@/shared/types'
+import type { ImageParams } from '@/shared/models/imageCapabilities'
 
 const MAX_PENDING = 32
 const userText = (message: SessionMessage) =>
@@ -44,9 +47,9 @@ export function useSessionInbox() {
     const signedAttachments = extractUserAttachments(reply.message)
     const refreshAttachments = (attachments?: ImageAttachment[]) => {
       for (const image of attachments ?? []) {
-        const signed =
-          image.s3Key &&
-          signedAttachments.find((candidate) => candidate.s3Key === image.s3Key && candidate.url)
+        const signed = signedAttachments.find(
+          (candidate) => !!candidate.url && isSameAttachment(image, candidate)
+        )
         if (signed) image.url = signed.url
       }
     }
@@ -74,6 +77,9 @@ export function useSessionInbox() {
         item.inboxId = reply.id
         item.status = 'queued'
         item.deliver = reply.deliver ?? 'next_call'
+        if (reply.model) item.model = reply.model
+        if (reply.image_params) item.imageParams = reply.image_params
+        if (reply.isolated) item.isolated = true
         item.error = undefined
       } else {
         store.addQueuedInput(id, {
@@ -85,6 +91,9 @@ export function useSessionInbox() {
           attachments: extractUserAttachments(reply.message),
           status: 'queued',
           deliver: reply.deliver ?? 'next_call',
+          ...(reply.model ? { model: reply.model } : {}),
+          ...(reply.image_params ? { imageParams: reply.image_params } : {}),
+          ...(reply.isolated ? { isolated: true } : {}),
         })
       }
       return
@@ -178,6 +187,8 @@ export function useSessionInbox() {
         role: 'user',
         content: item.content ?? [],
         submission_id: item.submissionId,
+        deliver: item.deliver,
+        ...(item.forwardedProps ? { forwardedProps: item.forwardedProps } : {}),
       })
       if (!valid(id, generation)) return
       apply(id, { ...reply, submission_id: reply.submission_id ?? item.submissionId })
@@ -210,7 +221,13 @@ export function useSessionInbox() {
     threadId: string,
     text: string,
     attachments: ImageAttachment[],
-    content: TurnInputContentPart[]
+    content: TurnInputContentPart[],
+    options?: {
+      model?: string
+      imageParams?: ImageParams
+      forwardedProps?: Record<string, JsonValue>
+      deliver?: QueuedInput['deliver']
+    }
   ): Promise<void> => {
     if (store.deletedConversationIds.has(id)) return
     if ((store.queuedInputs[id]?.length ?? 0) >= MAX_PENDING) {
@@ -231,7 +248,10 @@ export function useSessionInbox() {
       attachments: attachments.length ? attachments : undefined,
       content,
       status: 'sending',
-      deliver: 'next_call',
+      deliver: options?.deliver ?? 'next_call',
+      ...(options?.model ? { model: options.model } : {}),
+      ...(options?.imageParams ? { imageParams: options.imageParams } : {}),
+      ...(options?.forwardedProps ? { forwardedProps: options.forwardedProps } : {}),
     }
     store.addQueuedInput(id, item)
     const queued = store.findQueuedInput(id, item.localId)

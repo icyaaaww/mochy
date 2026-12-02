@@ -40,10 +40,18 @@ type Extras struct {
 // Decode turns it back into the value the provider adapter expects.
 // Runtime marks a key only the model runtime replays: it is stored in
 // Extras.Runtime and left out of client copies (Node.Public).
+//
+// PartBound marks a value bound to the message's parts as the model
+// returned them, by their places or their content: once a read-time
+// projection rewrites those parts, the value no longer describes them
+// (Registry.DropPartBound). Unbound is the encoded value such a key takes
+// then; nil drops it.
 type Codec struct {
-	Encode  func(v any) (json.RawMessage, error)
-	Decode  func(b json.RawMessage) (any, error)
-	Runtime bool
+	Encode    func(v any) (json.RawMessage, error)
+	Decode    func(b json.RawMessage) (any, error)
+	Runtime   bool
+	PartBound bool
+	Unbound   json.RawMessage
 	// SyncCallIDs, when set, runs before encoding an assistant message's Extras
 	// with the message's final committed tool call IDs so companion maps stay
 	// aligned after call ID normalization.
@@ -53,6 +61,13 @@ type Codec struct {
 // RuntimeOnly returns c marked runtime-only.
 func RuntimeOnly(c Codec) Codec {
 	c.Runtime = true
+	return c
+}
+
+// PartBoundTo returns c marked part-bound, taking unbound (nil: none) once
+// the parts it was bound to are rewritten.
+func PartBoundTo(c Codec, unbound json.RawMessage) Codec {
+	c.PartBound, c.Unbound = true, unbound
 	return c
 }
 
@@ -202,4 +217,29 @@ func (r *Registry) Decode(x Extras) (map[string]any, error) {
 		}
 	}
 	return out, nil
+}
+
+// DropPartBound is e for a message whose parts a projection rewrote: each
+// part-bound value (Codec.PartBound) is dropped, or replaced by its Unbound
+// value; Origin and every other value, registered or not, stay as they
+// are. e itself is not modified.
+func (r *Registry) DropPartBound(e Extras) Extras {
+	return Extras{Origin: e.Origin, Values: r.unbind(e.Values), Runtime: r.unbind(e.Runtime)}
+}
+
+func (r *Registry) unbind(values map[string]json.RawMessage) map[string]json.RawMessage {
+	var out map[string]json.RawMessage
+	for k, b := range values {
+		if c, ok := r.codec(k); ok && c.PartBound {
+			if c.Unbound == nil {
+				continue
+			}
+			b = c.Unbound
+		}
+		if out == nil {
+			out = make(map[string]json.RawMessage, len(values))
+		}
+		out[k] = b
+	}
+	return out
 }

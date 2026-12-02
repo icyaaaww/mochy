@@ -4,11 +4,16 @@ import (
 	"context"
 	"io"
 
+	"github.com/cloudwego/eino/schema"
+
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -54,11 +59,17 @@ type Reads interface {
 	ReadOf(ctx context.Context, exec kernel.ExecID) (execapp.ReadState, bool, error)
 }
 
-// ImageStore persists images Read decodes from the active environment, checked
-// by owner. PutImage only creates, by content: the same bytes give the same
-// key; an object nothing commits a reference to is reclaimed by files.
+// ImageStore holds the owner's images by blob key. PutImage stores what Read
+// and generate_image produce, only creating, by content: the same bytes give
+// the same key; an object nothing commits a reference to is reclaimed by
+// files. ReadBounded reads a stored image whole for Read of an attachment,
+// refusing one over the caller's limit with files' ErrTooLarge; Stat is a
+// stored image's size and media type, for generate_image's reference
+// images, which pass on by key. files/app.Keys satisfies it in every form.
 type ImageStore interface {
 	PutImage(ctx context.Context, owner kernel.OwnerID, mime string, r io.Reader) (string, error)
+	ReadBounded(ctx context.Context, owner kernel.OwnerID, key string, limit int64) ([]byte, string, error)
+	Stat(ctx context.Context, owner kernel.OwnerID, key string) (filesapp.ObjectMeta, error)
 }
 
 // CloudSpace is the owner's file space as Read, Write, Edit and Glob reach
@@ -74,12 +85,31 @@ type CloudSpace interface {
 		check func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
 }
 
+// ConversationImages resolves an attachment:/<node_id>/<n> reference to the
+// stored image it names on the caller's branch path, enforcing owner and
+// ancestor-branch visibility; the image's SourceRef names the root original
+// when it is itself a scaled copy. A file attachment is
+// conversation/app.ErrAttachmentNotImage. conversation/app.Service
+// satisfies it.
+type ConversationImages interface {
+	ResolveAttachment(ctx context.Context, owner kernel.OwnerID, branch kernel.BranchID, node kernel.NodeID, idx int) (wire.Image, error)
+}
+
+// ImageModelRunner invokes an image-capable model through model routing.
+// model/app.Router satisfies it.
+type ImageModelRunner interface {
+	RunInternal(ctx context.Context, messages []*schema.Message, r modelapp.InternalRun) ([]*schema.Message, error)
+}
+
 // Compile-time checks that the base functions and ports keep the signatures
 // their consumers and providers use.
 var (
-	_ Worlds           = execenv.Provisioner(nil)
-	_ ImageStore       = (*filesapp.Keys)(nil)
-	_ CloudSpace       = (*filesapp.Space)(nil)
-	_ toolrt.Exec      = (&Catalog{}).Execute
-	_ toolrt.AwaitFunc = (&Catalog{}).AwaitCall
+	_ Worlds             = execenv.Provisioner(nil)
+	_ ImageStore         = (*filesapp.Keys)(nil)
+	_ CloudSpace         = (*filesapp.Space)(nil)
+	_ ConversationImages = (*convapp.Service)(nil)
+	_ ImageModelRunner   = (*modelapp.Router)(nil)
+	_ ModelCatalog       = (*modelapp.Catalog)(nil)
+	_ toolrt.Exec        = (&Catalog{}).Execute
+	_ toolrt.AwaitFunc   = (&Catalog{}).AwaitCall
 )

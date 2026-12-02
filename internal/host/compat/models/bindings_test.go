@@ -210,12 +210,26 @@ func TestModelRouteSessionIDAndSticky(t *testing.T) {
 
 // Old route_preview.go ThinkingLevels: the user's ladder when set, else
 // the family's when a channel would serve the model, else none; an unknown
-// model has none. Always {levels: [...]}, never null.
+// model has none, and so does a model that does not output text, though
+// its key reads as a family's. Always {levels: [...]}, never null.
 func TestModelThinking(t *testing.T) {
 	a := newAPI(t)
-	a.s.models["gpt-6-luna"] = newModel(t, "gpt-6-luna", nil)
+	for _, key := range []string{"gpt-6-luna", "glm-5", "gemini-nano-banana-2.1",
+		"minimax-h3-image", "qwen-image-3.0-pro", "doubao-seedream-5-5"} {
+		a.s.models[key] = newModel(t, key, nil)
+	}
+	// A pure-image model stored with a ladder of its own, and one its user
+	// declares image-only under a key that reads as a text family's.
+	a.s.models["glm-image"] = newModel(t, "glm-image", []kernel.ThinkingLevel{"off", "high"})
+	pic := newModel(t, "glm-pic-mine", nil)
+	if err := pic.SetCapabilities(domain.Capabilities{Limits: domain.Limits{ContextWindow: 10, MaxOutput: 1},
+		Modalities: domain.Modalities{Out: []domain.Modality{domain.ModalityImage}}}); err != nil {
+		t.Fatal(err)
+	}
+	a.s.models["glm-pic-mine"] = pic
 	a.s.models["mine"] = newModel(t, "mine", []kernel.ThinkingLevel{"off", "fast", "deep"})
 	a.s.models["gpt-6-luna-custom"] = newModel(t, "gpt-6-luna-custom", []kernel.ThinkingLevel{"low", "max"})
+	a.s.models["glm-5-custom"] = newModel(t, "glm-5-custom", []kernel.ThinkingLevel{"off", "high"})
 	for _, c := range []struct {
 		key     string
 		formats []domain.Format
@@ -227,6 +241,15 @@ func TestModelThinking(t *testing.T) {
 		{"gpt-6-luna", []domain.Format{domain.FormatNewAPI}, `{"levels":["off","low","medium","high","xhigh"]}`},
 		{"gpt-6-luna", nil, `{"levels":[]}`},
 		{"gpt-6-luna-custom", []domain.Format{domain.FormatOpenAI}, `{"levels":["low","max"]}`},
+		{"glm-5", []domain.Format{domain.FormatOpenAI}, `{"levels":["low","high","max"]}`},
+		{"glm-5-custom", []domain.Format{domain.FormatOpenAI}, `{"levels":["off","high"]}`},
+		{"gemini-nano-banana-2.1", []domain.Format{domain.FormatOpenAI}, `{"levels":["low","medium","high"]}`},
+		{"glm-image", []domain.Format{domain.FormatOpenAI}, `{"levels":[]}`},
+		{"glm-image", []domain.Format{domain.FormatOpenRouter}, `{"levels":[]}`},
+		{"glm-pic-mine", []domain.Format{domain.FormatOpenAI}, `{"levels":[]}`},
+		{"minimax-h3-image", []domain.Format{domain.FormatOpenAI}, `{"levels":[]}`},
+		{"qwen-image-3.0-pro", []domain.Format{domain.FormatOpenAI}, `{"levels":[]}`},
+		{"doubao-seedream-5-5", []domain.Format{domain.FormatOpenAI}, `{"levels":[]}`},
 		{"plain", []domain.Format{domain.FormatOpenAI}, `{"levels":[]}`},
 		{"nope", []domain.Format{domain.FormatOpenAI}, `{"levels":[]}`},
 	} {

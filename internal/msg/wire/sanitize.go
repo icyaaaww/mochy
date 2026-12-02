@@ -175,10 +175,11 @@ func SanitizedEnv(e EnvState) EnvState {
 
 func sanitizeCloudSpace(cs CloudSpaceState) CloudSpaceState {
 	return CloudSpaceState{
-		Available:   cs.Available,
-		SpaceID:     kernel.SanitizeText(cs.SpaceID),
-		LastSpaceID: kernel.SanitizeText(cs.LastSpaceID),
-		HostScope:   kernel.SanitizeText(cs.HostScope),
+		Available:    cs.Available,
+		SpaceID:      kernel.SanitizeText(cs.SpaceID),
+		LastSpaceID:  kernel.SanitizeText(cs.LastSpaceID),
+		HostScope:    kernel.SanitizeText(cs.HostScope),
+		ReadCloudOff: cs.ReadCloudOff,
 	}
 }
 

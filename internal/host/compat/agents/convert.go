@@ -18,6 +18,7 @@ type agentIn struct {
 	Description  string          `json:"description"`
 	SystemPrompt string          `json:"system_prompt"`
 	Model        string          `json:"model"`
+	ImageModel   string          `json:"image_model"`
 	Thinking     json.RawMessage `json:"thinking"`
 	Tools        []string        `json:"tools"`
 	Skills       []string        `json:"skills"`
@@ -32,6 +33,7 @@ type agentOut struct {
 	Description  string   `json:"description,omitempty"`
 	SystemPrompt string   `json:"system_prompt"`
 	Model        string   `json:"model,omitempty"`
+	ImageModel   string   `json:"image_model,omitempty"`
 	Thinking     *string  `json:"thinking"`
 	Tools        []string `json:"tools,omitempty"`
 	Skills       []string `json:"skills,omitempty"`
@@ -42,6 +44,7 @@ type agentOut struct {
 // configOut is the old default_config: a whole agent configuration.
 type configOut struct {
 	Model        string   `json:"model"`
+	ImageModel   string   `json:"image_model,omitempty"`
 	Thinking     *string  `json:"thinking"`
 	SystemPrompt string   `json:"system_prompt"`
 	Tools        []string `json:"tools"`
@@ -98,12 +101,16 @@ func spec(in agentIn, entries []modelapp.ModelEntry) (domain.Spec, error) {
 		return domain.Spec{}, err
 	}
 	s := domain.Spec{Name: in.Name, Description: in.Description, Instructions: in.SystemPrompt, Mode: domain.ModeAgent,
-		Thinking: level, ToolGroups: unique(in.Tools), Model: domain.CatalogModelID(in.Model)}
+		Thinking: level, ToolGroups: unique(in.Tools), Model: domain.CatalogModelID(in.Model),
+		ImageModel: domain.CatalogModelID(in.ImageModel)}
 	for _, k := range unique(in.Skills) {
 		s.Skills = append(s.Skills, domain.SkillName(k))
 	}
 	if e, ok := modelByKey(entries, in.Model); ok && in.Model != "" {
 		s.Model = domain.CatalogModelID(e.ID)
+	}
+	if e, ok := modelByKey(entries, in.ImageModel); ok && in.ImageModel != "" {
+		s.ImageModel = domain.CatalogModelID(e.ID)
 	}
 	return s, nil
 }
@@ -138,6 +145,12 @@ func (d *deps) out(v domain.PresetView, entries []modelapp.ModelEntry) agentOut 
 		o.Model = string(s.Model)
 		if e, ok := modelByKey(entries, string(s.Model)); ok {
 			o.Model = e.Key
+		}
+	}
+	if s.ImageModel != "" {
+		o.ImageModel = string(s.ImageModel)
+		if e, ok := modelByKey(entries, string(s.ImageModel)); ok {
+			o.ImageModel = e.Key
 		}
 	}
 	for _, k := range s.Skills {

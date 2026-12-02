@@ -232,7 +232,7 @@ func TestGeminiImageModelSimulatedStream(t *testing.T) {
 	const reply = `{"candidates":[{"content":{"role":"model","parts":[
 	{"text":"**Sketching**","thought":true},
 	{"inlineData":{"mimeType":"image/png","data":"ZHJhZnQ="},"thought":true},
-	{"inlineData":{"mimeType":"image/png","data":"ZmluYWw="},"thoughtSignature":"c2ln"},
+	{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUg=="},"thoughtSignature":"c2ln"},
 	{"text":"Here is the painting."}]},"finishReason":"STOP"}],
 	"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":1120,"thoughtsTokenCount":300,"totalTokenCount":1431}}`
 	for _, stream := range []bool{false, true} {

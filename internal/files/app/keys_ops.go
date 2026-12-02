@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
+	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -96,13 +98,20 @@ func (k *Keys) Allowed(ctx context.Context, owner kernel.OwnerID, key string) (b
 	return err == nil, err
 }
 
-// Read inlines the owner's image key; a key the owner may not use is
-// ErrForbiddenKey.
+// Read inlines the owner's image key at the model boundary, within
+// MaxInlineBytes.
 func (k *Keys) Read(ctx context.Context, owner kernel.OwnerID, key string) ([]byte, string, error) {
+	return k.ReadBounded(ctx, owner, key, MaxInlineBytes)
+}
+
+// ReadBounded reads the owner's image key whole; one over limit bytes is
+// domain.ErrTooLarge, refused from its recorded size before its bytes are
+// read when it has one. A key the owner may not use is ErrForbiddenKey.
+func (k *Keys) ReadBounded(ctx context.Context, owner kernel.OwnerID, key string, limit int64) ([]byte, string, error) {
 	var data []byte
 	var m ObjectMeta
 	err := k.committed(ctx, owner, key, func() (err error) {
-		data, m, err = k.bytes.Do(ctx, owner, key, MaxInlineBytes)
+		data, m, err = k.bytes.Do(ctx, owner, key, limit)
 		return err
 	})
 	if err != nil {
@@ -111,12 +120,72 @@ func (k *Keys) Read(ctx context.Context, owner kernel.OwnerID, key string) ([]by
 	return data, m.MediaType, nil
 }
 
-// HistoryBytes is history's inline image (old ImageURLConverter with
-// canSign false): nil when upstreams can fetch the signed URL.
-func (k *Keys) HistoryBytes(ctx context.Context, owner kernel.OwnerID, key string) ([]byte, error) {
-	if k.public {
+// HistoryInlineBudget bounds the raw image bytes one history response
+// inlines (HistoryBytesBounded); the images past it show by signed URL.
+const HistoryInlineBudget int64 = 8 << 20
+
+// HistoryBytesBounded inlines an owner's image key for history responses when
+// the deployment does not serve public signed URLs and the image fits within
+// maxBytes, what is left of the response's HistoryInlineBudget (old
+// ImageURLConverter with canSign false). It returns nil, nil on public
+// deployments or when the image exceeds maxBytes so callers can fall back
+// to a signed GET URL without reading oversized bytes into memory.
+func (k *Keys) HistoryBytesBounded(ctx context.Context, owner kernel.OwnerID, key string, maxBytes int64) ([]byte, error) {
+	if k.public || maxBytes <= 0 {
 		return nil, nil
 	}
-	data, _, err := k.Read(ctx, owner, key)
-	return data, err
+	limit := min(maxBytes, int64(MaxInlineBytes))
+	var data []byte
+	err := k.committed(ctx, owner, key, func() error {
+		var rerr error
+		data, _, rerr = k.bytes.Do(ctx, owner, key, limit)
+		return rerr
+	})
+	if errors.Is(err, domain.ErrTooLarge) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, forbidden(err)
+	}
+	return data, nil
+}
+
+// Stat is the size and media type of the owner's attachment key without
+// reading it whole: a recorded object's from its row, an unrecorded legacy
+// key's from its blob, sniffed from the blob's first bytes when the blob
+// names no type.
+func (k *Keys) Stat(ctx context.Context, owner kernel.OwnerID, key string) (ObjectMeta, error) {
+	m, err := k.access(ctx, owner, key)
+	if err != nil {
+		return ObjectMeta{}, forbidden(err)
+	}
+	if m.ID != "" {
+		return m, nil
+	}
+	info, err := k.blobs.Stat(ctx, key)
+	if err != nil {
+		return ObjectMeta{}, err
+	}
+	m = ObjectMeta{Key: key, MediaType: info.ContentType, Size: info.Size}
+	if m.MediaType == "" {
+		m.MediaType, err = k.sniff(ctx, key)
+	}
+	return m, err
+}
+
+// sniffBytes is as much of a blob as kernel.SniffImage needs.
+const sniffBytes = 512
+
+// sniff is the image media type key's first bytes name, empty for none.
+func (k *Keys) sniff(ctx context.Context, key string) (string, error) {
+	rc, err := open(ctx, k.blobs, key, 0, blob.Whole.Length, k.cfg.policy.ReadDeadline)
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	head, err := io.ReadAll(io.LimitReader(rc, sniffBytes))
+	if err != nil {
+		return "", err
+	}
+	return kernel.SniffImage(head), nil
 }

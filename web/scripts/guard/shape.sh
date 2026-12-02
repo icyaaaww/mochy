@@ -70,7 +70,11 @@ printf '%s\n' "$counts" | awk -v mode="$mode" -v exfile="$exceptions" -v test_re
     }
     if (mode == "baseline") exit 0
     for (k in ceil) if (!(k in used)) { printf "FAIL %s: exception for a path that no longer exists; delete it\n", k; bad++ }
-    if (bad) { printf "shape: %d violation(s)\n", bad; exit 1 }
+    if (bad) {
+      printf "shape: %d violation(s)\n", bad
+      print "shape: over a size limit, move a cohesive part out: an abstraction, or a sub-domain with a clear boundary. Do not squeeze natural code to fit (AGENTS.md section 7)."
+      exit 1
+    }
     print "shape: ok"
   }
 '

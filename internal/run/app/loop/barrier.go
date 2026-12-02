@@ -19,6 +19,31 @@ import (
 // errBadOutput: the model's response cannot be committed as a round.
 var errBadOutput = errors.New("loop: model output not committable")
 
+// imageDeliveryAttempts bounds in-memory retries of storeMedia and CommitRound
+// after upstream already returned generated images, so transient storage blips
+// recover without re-running the paid attempt.
+const imageDeliveryAttempts = 3
+
+// imageDeliveryError wraps a delivery failure after upstream already returned
+// generated images; Drive settles it via failRound rather than returning an
+// error to work to re-run the paid attempt.
+type imageDeliveryError struct{ err error }
+
+func (e *imageDeliveryError) Error() string { return e.err.Error() }
+func (e *imageDeliveryError) Unwrap() error { return e.err }
+
+func hasOutputImages(m *schema.Message) bool {
+	if m == nil {
+		return false
+	}
+	for _, p := range m.AssistantGenMultiContent {
+		if p.Image != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func shapeOf(m *schema.Message) domain.RoundShape {
 	var s domain.RoundShape
 	s.Stop = domain.StopEndTurn
@@ -36,15 +61,22 @@ func shapeOf(m *schema.Message) domain.RoundShape {
 }
 
 // usageOf is the round's usage as model reported it (merged over the
-// stream's frames), nil when the upstream reported none.
+// stream's frames), including generated image count; nil when the upstream
+// reported neither token usage nor generated images.
 func usageOf(m *schema.Message) *wire.TokenUsage {
-	if m.ResponseMeta == nil || m.ResponseMeta.Usage == nil {
+	meta := modelapp.ImageReplyOf(m)
+	if (m.ResponseMeta == nil || m.ResponseMeta.Usage == nil) && meta.GeneratedImages == 0 {
 		return nil
 	}
-	u := m.ResponseMeta.Usage
-	return &wire.TokenUsage{Input: int64(u.PromptTokens), CacheRead: int64(u.PromptTokenDetails.CachedTokens),
-		CacheWrite: int64(u.PromptTokenDetails.CacheWriteTokens), Output: int64(u.CompletionTokens),
-		Reasoning: int64(u.CompletionTokensDetails.ReasoningTokens), Total: int64(u.TotalTokens)}
+	var out wire.TokenUsage
+	if m.ResponseMeta != nil && m.ResponseMeta.Usage != nil {
+		u := m.ResponseMeta.Usage
+		out = wire.TokenUsage{Input: int64(u.PromptTokens), CacheRead: int64(u.PromptTokenDetails.CachedTokens),
+			CacheWrite: int64(u.PromptTokenDetails.CacheWriteTokens), Output: int64(u.CompletionTokens),
+			Reasoning: int64(u.CompletionTokensDetails.ReasoningTokens), Total: int64(u.TotalTokens)}
+	}
+	out.GeneratedImages = meta.GeneratedImages
+	return &out
 }
 
 // finishOf is the finish reason model reported, "" when it gave none.
@@ -146,9 +178,9 @@ func (a *attempt) commitRound(ctx context.Context, m *schema.Message,
 
 // commitMessage commits m as the round's assistant node, its usage, finish
 // reason and thinking time on the node; its images are stored first and
-// shown as image_content. The reply is the one message converted back to
-// history; the attempt goes on showing the model the reply itself. Caller
-// holds mu.
+// shown as image_content. For paid image replies, storeMedia and CommitRound
+// retry finitely in-memory and settle as imageDeliveryError on persistent
+// failure so work never re-runs the paid upstream call. Caller holds mu.
 func (a *attempt) commitMessage(ctx context.Context, f domain.RoundFacts, m *schema.Message, usage *wire.TokenUsage) (*schema.Message, error) {
 	return a.commitMessageRoute(ctx, f, m, usage, nil)
 }
@@ -156,11 +188,64 @@ func (a *attempt) commitMessage(ctx context.Context, f domain.RoundFacts, m *sch
 func (a *attempt) commitMessageRoute(ctx context.Context, f domain.RoundFacts, m *schema.Message, usage *wire.TokenUsage,
 	nextRoute *modeldomain.RouteState) (*schema.Message, error) {
 	out := trim(m, f)
-	n, err := a.nodeOf(ctx, f, m, out, usage)
-	if err != nil {
-		return nil, err
+	paid := a.outputsImage() || hasOutputImages(m)
+	if !paid {
+		n, err := a.nodeOf(ctx, f, m, out, usage)
+		if err != nil {
+			return nil, err
+		}
+		return out, a.commit(ctx, f, n, out, nextRoute)
 	}
-	return out, a.commit(ctx, f, n, out, nextRoute)
+	n, err := a.nodeOfWithRetry(ctx, f, m, out, usage)
+	if err != nil {
+		return nil, a.deliveryErr(ctx, err)
+	}
+	if err := a.commitWithRetry(ctx, f, n, out, nextRoute); err != nil {
+		return nil, a.deliveryErr(ctx, err)
+	}
+	return out, nil
+}
+
+func (a *attempt) deliveryErr(ctx context.Context, err error) error {
+	if err == nil || errors.Is(err, ErrFenced) || errors.Is(err, ErrBranchDeleted) ||
+		errors.Is(err, execdomain.ErrStopped) || ctx.Err() != nil {
+		return err
+	}
+	// Clear open round state so failRound does not re-run the same failing storeMedia.
+	a.round, a.partial, a.got = nil, "", nil
+	return &imageDeliveryError{err: err}
+}
+
+func (a *attempt) nodeOfWithRetry(ctx context.Context, f domain.RoundFacts, m, out *schema.Message, usage *wire.TokenUsage) (wire.Node, error) {
+	oneBody(out)
+	var err error
+	for range imageDeliveryAttempts {
+		if ctx.Err() != nil {
+			return wire.Node{}, context.Cause(ctx)
+		}
+		if err = a.storeMedia(ctx, a.messageID(), out); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return wire.Node{}, err
+	}
+	return a.finishNodeOf(f, m, out, usage)
+}
+
+func (a *attempt) commitWithRetry(ctx context.Context, f domain.RoundFacts, n wire.Node, shown *schema.Message,
+	nextRoute *modeldomain.RouteState) error {
+	var err error
+	for range imageDeliveryAttempts {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		err = a.commit(ctx, f, n, shown, nextRoute)
+		if err == nil || errors.Is(err, ErrFenced) || errors.Is(err, ErrBranchDeleted) || errors.Is(err, execdomain.ErrStopped) {
+			return err
+		}
+	}
+	return err
 }
 
 // archive commits an attempt the call replaces: what it showed is kept in
@@ -187,23 +272,51 @@ func (a *attempt) archive(ctx context.Context, f domain.RoundFacts, m *schema.Me
 	return err
 }
 
-// nodeOf stores the images of out (m trimmed for history), shows them as
-// image_content and returns the round's assistant node: usage, finish
-// reason and thinking time on the node. Caller holds mu.
+// nodeOf stores the images of out (m trimmed for history) and returns the
+// round's assistant node: usage, finish reason, thinking time and display on
+// the node. CommitRound shows its images as image_content. Caller holds mu.
 func (a *attempt) nodeOf(ctx context.Context, f domain.RoundFacts, m, out *schema.Message, usage *wire.TokenUsage) (wire.Node, error) {
 	oneBody(out)
 	if err := a.storeMedia(ctx, a.messageID(), out); err != nil {
 		return wire.Node{}, err
 	}
-	a.emitImages(string(f.Node), out)
+	return a.finishNodeOf(f, m, out, usage)
+}
+
+func (a *attempt) finishNodeOf(f domain.RoundFacts, m, out *schema.Message, usage *wire.TokenUsage) (wire.Node, error) {
+	a.recordImageTiming(out)
 	a.endThinking()
 	n, err := msg.ToWire(a.d.registry, msg.Node{ID: f.Node, Meta: msg.NodeMeta{Kind: wire.RoleAssistant,
 		Origin: a.responderOrigin(out), Incomplete: f.Incomplete, Usage: usage, FinishReason: finishOf(m),
-		ReasoningMs: a.stream.think.totalMs, Timing: a.stream.timing}, Msg: out})
+		ReasoningMs: a.stream.think.totalMs, Timing: a.stream.timing, Display: a.assistantDisplay(m)}, Msg: out})
 	if err != nil {
 		return wire.Node{}, fmt.Errorf("commit round: %w", err)
 	}
 	return n, nil
+}
+
+// recordImageTiming records substantive content timing for stored assistant
+// images before CommitRound stages their image_content events atomically.
+// Caller holds mu.
+func (a *attempt) recordImageTiming(m *schema.Message) {
+	hasStored := false
+	for _, p := range m.AssistantGenMultiContent {
+		if _, ok := msg.OutputBlobKey(p); ok && p.Image != nil {
+			hasStored = true
+			break
+		}
+	}
+	if !hasStored {
+		return
+	}
+	now := a.d.clock.Now().UnixMilli()
+	prev := a.lastContentAt
+	a.lastContentAt = now
+	if a.stream.timing.Body.Start == 0 {
+		a.stream.timing.Body.Start = now
+		a.stream.timing.Body.Previous = prev
+	}
+	a.stream.timing.Body.End = now
 }
 
 // responderOrigin is the Origin of assistant node m of this attempt: the
@@ -305,7 +418,7 @@ func (a *attempt) emitUsage(n wire.Node) {
 	}
 	ev, err := runevent.NewCustom(runevent.MessageUsageName, runevent.MessageUsage{MessageID: string(n.ID),
 		Usage: runevent.Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Output: u.Output,
-			Reasoning: u.Reasoning, Total: u.Total}})
+			Reasoning: u.Reasoning, Total: u.Total, GeneratedImages: u.GeneratedImages}})
 	if err != nil {
 		a.d.log.Warn("message_usage not encodable; not sent", "run", a.spec.Run, "err", err)
 		return

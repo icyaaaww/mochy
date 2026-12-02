@@ -67,7 +67,7 @@ func TestAdmittedItemsDeliveredOnOpen(t *testing.T) {
 		h := newHarness(t, turn{err: modelFailure{kind: runevent.FailureInternal}}, turn{text: "done", stop: "stop"})
 		h.mem.AddInput("a", 1)
 		h.mem.AddInput("b", 2)
-		own, err := app.OwnNode("own", "r1", "mine", nil)
+		own, err := app.OwnNode("own", "r1", "mine", inboxdomain.Content{})
 		if err != nil {
 			t.Fatal(err)
 		}

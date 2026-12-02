@@ -71,7 +71,8 @@ func SwitchableGroups(groups, client []string) []string {
 }
 
 // Groups returns the distinct groups of the registered tools in name
-// order, leaving out GroupSkills and GroupInternal.
+// order, leaving out GroupSkills, which a run gets by naming skills, and
+// GroupInternal.
 func (r *Registry[I]) Groups() []string {
 	var out []string
 	for _, e := range r.All() {

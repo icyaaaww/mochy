@@ -16,7 +16,7 @@ import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 
 // Bump when the cached CatalogModel shape changes, so stale-schema entries written
 // by older code are discarded instead of seeding partial objects into the UI.
-export const MODEL_CATALOG_CACHE_VERSION = 3
+export const MODEL_CATALOG_CACHE_VERSION = 4
 
 export const useModelCatalogStore = defineStore('modelCatalog', () => {
   // Stale-while-revalidate: seed from last-known catalog so the UI renders

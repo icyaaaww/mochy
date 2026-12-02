@@ -10,7 +10,7 @@
 // carries them, so the item must be an element for the row inside it to be skipped.
 import { useTemplateRef, watch } from 'vue'
 import { ChevronDown, ChevronUp } from '@/shared/icons'
-import type { ImageAttachment, Message, MessageBranchInfo } from '@/features/chat'
+import type { ComposerLimits, ImageAttachment, Message, MessageBranchInfo } from '@/features/chat'
 import ChatInput from './ChatInput.vue'
 import CompactionDivider from './CompactionDivider.vue'
 import MessageBubble from './MessageBubble.vue'
@@ -33,6 +33,8 @@ const props = defineProps<{
   folded?: boolean
   /** The message is being edited: the composer opens in its place, holding it. */
   editing?: boolean
+  /** The chosen model's limits, which the edited message is sent under; given only while editing. */
+  editLimits?: ComposerLimits
   sendDisabled?: boolean
   // The bubble's own, as ChatCard derives them for this row.
   isNew?: boolean
@@ -112,6 +114,7 @@ const FOLDED_STYLE = { display: 'none' } as const
     <div v-if="editing && !sharing" class="flex w-full justify-end">
       <ChatInput
         ref="composer-input"
+        v-bind="editLimits"
         editing
         integrated
         show-upload-button

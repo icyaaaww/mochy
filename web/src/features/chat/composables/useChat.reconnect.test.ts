@@ -186,7 +186,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     })
     dbUnavailable()
     const chat = setup()
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
     return view(chat.messages.value[THREAD]!)
   }
 
@@ -356,7 +356,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     serverResume()
     dbUnavailable()
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
 
     expect(streamSession).toHaveBeenCalledTimes(1)
     expect(store.runTiming(THREAD)?.startedAt).toBe(Date.parse(startedAt))
@@ -381,7 +381,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
       })
       dbUnavailable()
 
-      await chat.sendMessage('q')
+      await chat.sendMessage({ text: 'q' })
 
       // Requested the last applied opaque cursor (undefined when nothing was applied yet).
       const lastId = cut > 0 ? LOG[cut - 1]![1] : undefined
@@ -444,7 +444,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
       { flush: 'sync', deep: true }
     )
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
     stop()
 
     const shown = chat.messages.value[THREAD]!
@@ -493,7 +493,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
         profile2(cbs)(RUN_FINISHED)
       })
       if (disconnected) streamSession.mockRejectedValueOnce(runGone())
-      await chat.sendMessage('q')
+      await chat.sendMessage({ text: 'q' })
       const loaded = chat.messages.value[THREAD]!.filter((m) => m.role === 'assistant')
       expect(loaded).toHaveLength(rows.length)
       rows.forEach((row, i) => expect(loaded[i]).toBe(row))
@@ -558,7 +558,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
         profile2(cbs)({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'new', delta: 'fresh' }, '1.7')
         profile2(cbs)(RUN_FINISHED)
       })
-      await chat.sendMessage('q')
+      await chat.sendMessage({ text: 'q' })
       const loaded = chat.messages.value[THREAD]!
       expect(loaded.filter((m) => m.sourceMessageId === 'old')).toHaveLength(2)
       rows.forEach((row, i) => expect(loaded[i]).toBe(row))
@@ -595,7 +595,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     })
     dbUnavailable()
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
 
     expect(duringRetry).toBe(true)
     expect(atReopen).toBe(false)
@@ -643,7 +643,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
         }
       })
       .mockRejectedValue(new Error('end refresh unavailable'))
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
     expect(chat.messages.value[THREAD]?.some((m) => m.content.includes('must not appear'))).toBe(
       false
     )
@@ -693,7 +693,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
       })
       .mockRejectedValue(new Error('db down'))
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
 
     expect(loadingDuringResync).toBe(false)
     expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['1.2', 'round'])
@@ -719,7 +719,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     serverResume() // succeeds
     dbUnavailable()
 
-    const sending = chat.sendMessage('q')
+    const sending = chat.sendMessage({ text: 'q' })
     await vi.advanceTimersByTimeAsync(5000)
     await sending
 
@@ -744,7 +744,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     streamSession.mockRejectedValue(netDown())
     dbUnavailable()
 
-    const sending = chat.sendMessage('q')
+    const sending = chat.sendMessage({ text: 'q' })
     await vi.advanceTimersByTimeAsync(30_000)
     const before = streamSession.mock.calls.length
     await vi.advanceTimersByTimeAsync(20_000)
@@ -777,7 +777,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     serverResume({ onOpen: () => (atSecondReopen = reconnecting()) })
     dbUnavailable()
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
 
     expect(duringSecondOutage).toBe(true)
     expect(atSecondReopen).toBe(false)
@@ -791,7 +791,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     streamSession.mockRejectedValue(netDown())
     dbUnavailable()
 
-    const sending = chat.sendMessage('q')
+    const sending = chat.sendMessage({ text: 'q' })
     // Into the capped 4s wait.
     await vi.advanceTimersByTimeAsync(8_000)
     const before = streamSession.mock.calls.length
@@ -816,7 +816,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
       ],
     })
 
-    await chat.sendMessage('q') // no timers advanced: settles without any backoff wait
+    await chat.sendMessage({ text: 'q' }) // no timers advanced: settles without any backoff wait
 
     expect(streamSession).toHaveBeenCalledTimes(1)
     const list = chat.messages.value[THREAD]!
@@ -876,7 +876,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
         ],
       })
 
-      await chat.sendMessage('q')
+      await chat.sendMessage({ text: 'q' })
 
       expect(lineOf(chat)?.state).toBe(state)
       expect(lineOf(chat)?.nextAt).toBeUndefined()
@@ -889,7 +889,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     streamSession.mockRejectedValueOnce(runGone())
     dbUnavailable()
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
 
     expect(lineOf(chat)?.state).toBe('stopped')
   })
@@ -900,7 +900,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     streamSession.mockRejectedValueOnce(runGone())
     dbUnavailable()
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
 
     const list = chat.messages.value[THREAD]!
     expect(list.find((m) => m.role === 'user')?.content).toBe('q')
@@ -1082,7 +1082,7 @@ describe('useChat 本轮补发保持', () => {
     serverResume({ live: 7, onEvent: track.onEvent })
     dbUnavailable()
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
 
     expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['1.3'])
     expect(sending).toEqual([null])
@@ -1182,7 +1182,7 @@ describe('useChat 本轮补发保持', () => {
       })
       .mockRejectedValue(new Error('db down'))
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
 
     expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['1.2', 'round'])
     expect(atResync).toEqual([THREAD])
@@ -1207,7 +1207,7 @@ describe('useChat 本轮补发保持', () => {
     serverResume({ live: 9 }) // from=round
     fetchMessages.mockResolvedValueOnce(DB_ROUND1).mockRejectedValue(new Error('db down'))
 
-    await chat.sendMessage('q')
+    await chat.sendMessage({ text: 'q' })
     stop()
 
     // Released once, during the round replay (its replay_end); never between attempts.
@@ -1221,7 +1221,7 @@ describe('useChat 本轮补发保持', () => {
     let answer: ((value: SessionMessagesResponse) => void) | undefined
     fetchMessages.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
 
-    const sending = chat.sendMessage('q')
+    const sending = chat.sendMessage({ text: 'q' })
     await vi.waitFor(() => expect(answer).toBeDefined())
     expect(held()).toBe(THREAD)
     useChatStore().abortStreamingRequest(THREAD)
@@ -1238,7 +1238,7 @@ describe('useChat 本轮补发保持', () => {
     fetchMessages.mockRejectedValue(new Error('db down'))
     streamSession.mockRejectedValue(netDown())
 
-    const sending = chat.sendMessage('q')
+    const sending = chat.sendMessage({ text: 'q' })
     await vi.advanceTimersByTimeAsync(10)
     expect(fetchMessages).toHaveBeenCalled()
     expect(held()).toBeNull()
@@ -1465,7 +1465,7 @@ describe('useChat 本轮补发保持', () => {
         })
         .mockRejectedValue(new Error('end refresh unavailable'))
 
-      await chat.sendMessage('q')
+      await chat.sendMessage({ text: 'q' })
 
       expect(streamSession.mock.calls.map((c) => c[3])).toEqual(['1.1', 'round'])
       expect(chat.messages.value[THREAD]!.map((m) => m.content)).toEqual(['q', 'Hello', 'World'])

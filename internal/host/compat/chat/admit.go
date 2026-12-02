@@ -35,8 +35,8 @@ var (
 // which routing maps onto the model's ladder. A continue choosing nothing
 // keeps the last run's config.
 func (d *deps) selection(ctx context.Context, owner kernel.OwnerID, rq request) (*runapp.AgentSelection, error) {
-	if rq.cont && rq.agent == "" && rq.mode == "" && rq.model == "" && rq.thinking == nil &&
-		rq.config == nil && rq.systemPrompt == "" {
+	if rq.cont && rq.agent == "" && rq.mode == "" && rq.model == "" && rq.imageModel == "" &&
+		rq.imageParams == nil && rq.thinking == nil && rq.config == nil && rq.systemPrompt == "" {
 		return nil, nil
 	}
 	sel := &runapp.AgentSelection{}
@@ -57,16 +57,25 @@ func (d *deps) selection(ctx context.Context, owner kernel.OwnerID, rq request) 
 	if sel.Inline == nil && sel.PresetID == "" && sel.SystemPrompt == "" {
 		sel.PresetID = agentdomain.BuiltinPrefix + string(agentdomain.ModeChat)
 	}
-	if rq.model != "" {
+	if rq.model != "" || rq.imageModel != "" {
 		entries, err := d.models.List(ctx, owner)
 		if err != nil {
 			return nil, err
 		}
-		sel.Model = rq.model
-		if m := modelapp.FindModel(entries, rq.model); m != nil {
-			sel.Model = string(m.ID)
+		if rq.model != "" {
+			sel.Model = rq.model
+			if m := modelapp.FindModel(entries, rq.model); m != nil {
+				sel.Model = string(m.ID)
+			}
+		}
+		if rq.imageModel != "" {
+			sel.ImageModel = rq.imageModel
+			if m := modelapp.FindModel(entries, rq.imageModel); m != nil {
+				sel.ImageModel = string(m.ID)
+			}
 		}
 	}
+	sel.ImageParams = rq.imageParams
 	sel.Thinking = rq.thinking
 	return sel, nil
 }

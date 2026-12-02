@@ -182,3 +182,50 @@ func TestCallArgs(t *testing.T) {
 		}
 	}
 }
+
+// Read is the one reader of attachment:/ references: an agent whose main
+// model sees images, or that generates images, gets it without the file
+// tools, in the slot the web group brings it to. A text-only agent with
+// neither keeps the tool list it had, and chat mode gets none of them.
+func TestAgentBringsReadForAttachments(t *testing.T) {
+	r := NewRegistry[string]()
+	plain := tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes}
+	for name, group := range map[string]string{"Read": GroupFS, "Grep": GroupFS, "WebSearch": GroupWeb} {
+		tr := plain
+		tr.Group = group
+		if err := r.Register(name, name, tr, ToolShape{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Register(ToolGenerateImage, ToolGenerateImage, tool.Traits{
+		Group: GroupImage, Modes: []string{"agent"}, Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.Yes, NoSpill: true,
+	}, ToolShape{}); err != nil {
+		t.Fatal(err)
+	}
+	r.Freeze()
+
+	cases := []struct {
+		name string
+		sel  tool.Selection
+		want []string
+	}{
+		{"vision agent without groups gets Read", tool.Selection{Mode: "agent", MainAcceptsImages: true}, []string{"Read"}},
+		{"vision agent with image group", tool.Selection{Mode: "agent", Groups: []string{GroupImage}, MainAcceptsImages: true}, []string{"Read", ToolGenerateImage}},
+		{"text-only agent with image group", tool.Selection{Mode: "agent", Groups: []string{GroupImage}}, []string{"Read", ToolGenerateImage}},
+		{"text-only agent without fs or image", tool.Selection{Mode: "agent"}, nil},
+		{"text-only agent with web keeps its order", tool.Selection{Mode: "agent", Groups: []string{GroupWeb}}, []string{"WebSearch", "Read", "Grep"}},
+		{"vision agent with web gets Read once", tool.Selection{Mode: "agent", Groups: []string{GroupWeb}, MainAcceptsImages: true}, []string{"WebSearch", "Read", "Grep"}},
+		{"vision agent with fs reads directly", tool.Selection{Mode: "agent", Groups: []string{"runner"}, MainAcceptsImages: true}, []string{"Read", "Grep"}},
+		{"vision chat gets none", tool.Selection{Mode: "chat", Groups: []string{GroupImage}, MainAcceptsImages: true}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := names(Select(r, tc.sel)); !slices.Equal(got, tc.want) {
+				t.Fatalf("Select(%+v) = %v, want %v", tc.sel, got, tc.want)
+			}
+		})
+	}
+	if got := r.Groups(); !slices.Equal(got, []string{GroupFS, GroupImage, GroupWeb}) {
+		t.Fatalf("Groups() = %v, want [fs image web]", got)
+	}
+}

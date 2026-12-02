@@ -32,14 +32,27 @@ const fileToInputPart = (file: string): SessionMessageInputPart | undefined => {
   return undefined
 }
 
+// A file that quotes an attachment names it beside its stored key, as history does.
+const quotedFilePart = (file: string, quotedRef: string | undefined) => {
+  const part = fileToInputPart(file)
+  if (!part?.image || !quotedRef) return part
+  return {
+    ...part,
+    image: { ...part.image, extra: { ...part.image.extra, quoted_ref: quotedRef } },
+  }
+}
+
 const attachFilesToMessage = (
   message: SessionMessage | undefined,
-  files: string[] | undefined
+  files: string[] | undefined,
+  quotedRefs: string[] | undefined
 ): SessionMessage | undefined => {
   if (!message || !files?.length || message.user_input_multi_content?.length) return message
-  const imageParts = files
-    .map(fileToInputPart)
-    .filter((part): part is SessionMessageInputPart => !!part)
+  // quoted_refs is aligned with files, so it is read by position before any file is dropped.
+  const imageParts = files.flatMap((file, i) => {
+    const part = quotedFilePart(file, quotedRefs?.[i])
+    return part ? [part] : []
+  })
   if (!imageParts.length) return message
   const parts: SessionMessageInputPart[] = []
   if (message.content) parts.push({ type: 'text', text: message.content })
@@ -47,9 +60,9 @@ const attachFilesToMessage = (
   return { ...message, user_input_multi_content: parts }
 }
 
-/** Attaches native agui.InboxEntry `files` onto `entry.message` for rendering. */
+/** Attaches native agui.InboxEntry `files` (and what they quote) onto `entry.message` for rendering. */
 export const normalizeInboxEntry = (entry: InboxEntry): InboxEntry => {
-  const message = attachFilesToMessage(entry.message, entry.files)
+  const message = attachFilesToMessage(entry.message, entry.files, entry.quoted_refs)
   return {
     ...entry,
     ...(message ? { message } : {}),

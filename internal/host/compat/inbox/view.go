@@ -36,12 +36,14 @@ const (
 // view is the old QueuedMessage: id is the item's seq; a delivered item
 // carries the message_id its history message has.
 type view struct {
-	ID           int64        `json:"id"`
-	Message      *msg.Message `json:"message"`
-	Deliver      string       `json:"deliver,omitempty"`
-	SubmissionID string       `json:"submission_id,omitempty"`
-	Status       string       `json:"status,omitempty"`
-	MessageID    string       `json:"message_id,omitempty"`
+	ID           int64               `json:"id"`
+	Message      *msg.Message        `json:"message"`
+	Deliver      string              `json:"deliver,omitempty"`
+	SubmissionID string              `json:"submission_id,omitempty"`
+	Status       string              `json:"status,omitempty"`
+	MessageID    string              `json:"message_id,omitempty"`
+	Model        string              `json:"model,omitempty"`
+	ImageParams  *kernel.ImageParams `json:"image_params,omitempty"`
 }
 
 var statuses = map[inboxdomain.ItemState]string{
@@ -69,8 +71,10 @@ func (d *deps) viewOf(ctx context.Context, owner kernel.OwnerID, it inboxdomain.
 		}
 	}
 	v := view{ID: int64(it.Seq()), Deliver: string(it.Delivery()), SubmissionID: kit.SubmissionOf(string(it.Key())),
-		Status:  statuses[it.State()],
-		Message: kit.QueuedMessageWithFiles(int64(it.Seq()), kindUserMessage, string(it.Key()), c.Text, c.Files, claimed, sign)}
+		Status:      statuses[it.State()],
+		Message:     kit.QueuedMessageWithFiles(int64(it.Seq()), kindUserMessage, string(it.Key()), c.Text, c.Files, claimed, sign),
+		Model:       c.Model,
+		ImageParams: c.ImageParams}
 	if claimed {
 		v.MessageID = inboxapp.StreamMessageID(it)
 	}
@@ -115,8 +119,8 @@ func (d *deps) fail(w http.ResponseWriter, err error) {
 	code := kit.CodeInternal
 	switch {
 	case errors.Is(err, errInvalidItem), errors.Is(err, inboxdomain.ErrItemTooLarge),
-		errors.Is(err, inboxdomain.ErrInvalidDelivery), errors.Is(err, runapp.ErrUnsupportedContent),
-		errors.Is(err, inboxdomain.ErrEmptyContent):
+		errors.Is(err, inboxdomain.ErrInvalidDelivery), errors.Is(err, inboxdomain.ErrNotPromotable),
+		errors.Is(err, runapp.ErrUnsupportedContent), errors.Is(err, inboxdomain.ErrEmptyContent):
 		code = kit.CodeInvalidInboxItem
 	case errors.Is(err, inboxdomain.ErrInboxFull):
 		code = kit.CodeInboxCapacity

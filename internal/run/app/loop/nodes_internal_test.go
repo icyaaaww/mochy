@@ -13,6 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/tool"
 )
@@ -34,7 +35,7 @@ func TestBuiltNodesStoreAsTheirMessages(t *testing.T) {
 		return msg.Node{ID: id, Meta: msg.NodeMeta{Kind: wire.RoleUser, Origin: wire.Origin{Run: run}}, Msg: m}
 	}
 	own := func(text string, files ...string) wire.Node {
-		n, err := OwnNode("in-1", "r1", text, files)
+		n, err := OwnNode("in-1", "r1", text, inboxdomain.Content{Files: files})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,5 +132,34 @@ func TestResultNodeReads(t *testing.T) {
 	}
 	if got := resultText(ResultNode("t", "r", "c", "Read", "body", false)); got != "body" {
 		t.Fatalf("resultText = %q", got)
+	}
+}
+
+// A quote is the same image whichever way its turn reaches history: as a
+// run's own message (OwnNode) or as a queued turn delivered later
+// (DeliveredNodes), each image keeps its place and what it quotes, and an
+// upload quotes nothing.
+func TestQuotedTurnIsTheSameOwnOrDelivered(t *testing.T) {
+	q := resourceuri.AttachmentRef{Node: "n1", Index: 1}
+	c := inboxdomain.Content{Text: "look", Files: []string{"image/png;u/o/up", "image/jpeg;u/o/orig"},
+		Quoted: []*resourceuri.AttachmentRef{nil, &q}}
+	want := wire.Parts{wire.Text{Text: "look"}, wire.Image{Key: "u/o/up", Mime: "image/png"},
+		wire.Image{Key: "u/o/orig", Mime: "image/jpeg", QuotedRef: q}}
+	own, err := OwnNode("in-1", "r1", c.Text, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, _, err := inboxdomain.NewItem("i1", "b", "o", inboxdomain.Turn, inboxdomain.Queued, c, "key", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivered, err := DeliveredNodes("r1", "m1", []inboxdomain.Item{it})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]wire.Parts{"own": own.Parts, "delivered": delivered[0].Parts} {
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s turn %#v, want %#v", name, got, want)
+		}
 	}
 }

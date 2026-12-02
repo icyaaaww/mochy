@@ -83,10 +83,10 @@ const {
   activities,
   displayMessages,
   activeConversationId,
-  sendMessage,
   regenerateMessage,
   continueRun,
   editMessage,
+  sendMessage,
   switchMessageBranch,
   selectMapTarget,
   pinConversation,
@@ -927,19 +927,7 @@ watch(
               (target) =>
                 displayedConversationId && selectMapTarget(displayedConversationId, target)
             "
-            @send="
-              ({ text, model, thinking, attachments, agent, systemPrompt, agentConfig, mode }) =>
-                sendMessage(
-                  text,
-                  model,
-                  thinking,
-                  attachments,
-                  agent,
-                  systemPrompt,
-                  agentConfig,
-                  mode
-                )
-            "
+            @send="sendMessage"
             @regenerate="
               ({ messageId, ...settings }) =>
                 displayedKey && regenerateMessage(displayedKey, messageId, settings)

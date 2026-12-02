@@ -109,6 +109,30 @@ func EffectiveThinking(key string, t ThinkingSupport) ThinkingSupport {
 	return ThinkingSupport{}
 }
 
+// OfficialThinkingFor returns the official thinking ladder for a catalog model
+// with key and capabilities caps. Models that do not output text (pure-image
+// models) never expose a thinking ladder, eliminating family regex collisions.
+func OfficialThinkingFor(key string, caps Capabilities) []kernel.ThinkingLevel {
+	if !EffectiveCapabilities(key, caps).OutputsText() {
+		return nil
+	}
+	if f, ok := FamilyOf(key); ok {
+		return f.Official()
+	}
+	return nil
+}
+
+// EffectiveThinkingFor is the unified capability-gated thinking ladder helper:
+// returns an empty ThinkingSupport whenever the effective capabilities do not
+// output text, and otherwise delegates to EffectiveThinking.
+func EffectiveThinkingFor(key string, caps Capabilities) ThinkingSupport {
+	eff := EffectiveCapabilities(key, caps)
+	if !eff.OutputsText() {
+		return ThinkingSupport{}
+	}
+	return EffectiveThinking(key, eff.Thinking)
+}
+
 // Nearest is the level of ladder to send for l (old thinking.Level.Within):
 // l itself when on it, else the nearest canonical level, the stronger on a
 // tie; off is not a degree, so a level that thinks never lands on it. ""

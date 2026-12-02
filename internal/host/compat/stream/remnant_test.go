@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/mochyai/mochy/internal/execution/domain"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/runevent"
 )
 
@@ -23,7 +24,7 @@ func TestCompatRemnantTranslationSignedIDsAndTakeoverSafety(t *testing.T) {
 		RemnantCalls: []runevent.RemnantCall{
 			{ID: "c1", Name: "Write", Args: `{"p":`},
 		},
-		RemnantImages:  []runevent.RemnantImage{{Key: "k/tail.png", MIMEType: "image/png"}},
+		RemnantImages:  []runevent.RemnantImage{{ShownImage: runevent.ShownImage{Key: "k/tail.png", MIMEType: "image/png", Attach: resourceuri.AttachmentRef{Node: "m2", Index: 0}}}},
 		RemnantCallIDs: []string{"c1"},
 	}
 

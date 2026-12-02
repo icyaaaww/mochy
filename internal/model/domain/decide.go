@@ -89,6 +89,13 @@ type Failure struct {
 	// HardTimeout is a first-frame timeout redline expiry; the channel is
 	// given up without retrying and blamed unless a path failure explains it.
 	HardTimeout bool
+	// NonIdempotent marks a call that may bill or cause side effects once sent
+	// upstream (such as image generation). Bad requests, content filtering, and
+	// ambiguous failures after Sent end immediately with no retry or failover.
+	NonIdempotent bool
+	// Sent reports that the request may have reached upstream (egress
+	// Observation.Sent). Evaluated with NonIdempotent to prevent double billing.
+	Sent bool
 }
 
 // Chain is the call's place on its channels when it failed.
@@ -138,6 +145,21 @@ type Decision struct {
 func Decide(f Failure, c Chain) Decision {
 	if f.Class == FailCanceled || f.Class == FailContextOverflow || f.Local {
 		return Decision{Verdict: End}
+	}
+	if f.NonIdempotent {
+		if f.Sent && f.Skipped {
+			return Decision{Verdict: End}
+		}
+		switch f.Class {
+		case FailBadRequest, FailContentFiltered:
+			return Decision{Verdict: End}
+		case FailAuth, FailQuota, FailRateLimited:
+			// Explicitly unbilled upstream refusal: normal retry/switch applies.
+		default:
+			if f.Sent {
+				return Decision{Verdict: End}
+			}
+		}
 	}
 	if !f.Skipped && f.Setup == "" && !f.SlowTTFT && !f.HardTimeout && c.Calls <= c.Budget {
 		return Decision{Verdict: Retry, Inline: f.LinkRefused}

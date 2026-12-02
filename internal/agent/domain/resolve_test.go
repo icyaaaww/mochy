@@ -163,3 +163,63 @@ func TestResolveThinkingPrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveImageModelAndParams(t *testing.T) {
+	base := userView("m1", "high")
+	base.Spec.ImageModel = "img-preset"
+	drSpec := agentSpec()
+	drSpec.ImageModel = "img-draft"
+	dr, _, err := StartDraft("o1", "t1", PresetRef{RefUser, "p1", 4}, drSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := []Skill{{Name: "pdf", Description: "d", Source: SourceUser, Hash: "h1"}}
+
+	// Draft overrides preset.
+	cfg, err := Resolve(base, &dr, RunOverrides{}, caps, catalog)
+	if err != nil || cfg.ImageModel != "img-draft" || cfg.ImageParams != nil {
+		t.Fatalf("draft resolve = %+v, %v", cfg, err)
+	}
+
+	// Override wins over draft, and ImageParams are cloned.
+	inParams := ImageParams{AspectRatio: "16:9", Resolution: "2K", Quality: "high", Background: "opaque", N: 2}
+	cfg, err = Resolve(base, &dr, RunOverrides{ImageModel: ptr[CatalogModelID]("img-ov"), ImageParams: &inParams}, caps, catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inParams.AspectRatio = "1:1"
+	if cfg.ImageModel != "img-ov" || cfg.ImageParams == nil || cfg.ImageParams.AspectRatio != "16:9" || cfg.ImageParams.N != 2 {
+		t.Fatalf("override resolve = %+v", cfg)
+	}
+
+	// Zero ImageParams stay nil; Chat override drops ImageModel but keeps ImageParams.
+	zeroParams := ImageParams{}
+	cfg, err = Resolve(base, &dr, RunOverrides{Chat: true, ImageParams: &zeroParams}, caps, nil)
+	if err != nil || cfg.ImageModel != "" || cfg.ImageParams != nil {
+		t.Fatalf("chat zero params = %+v, %v", cfg, err)
+	}
+	chatParams := ImageParams{AspectRatio: "3:4", N: 1}
+	cfg, err = Resolve(base, &dr, RunOverrides{Chat: true, ImageModel: ptr[CatalogModelID]("img-ov"), ImageParams: &chatParams}, caps, nil)
+	if err != nil || cfg.ImageModel != "" || cfg.ImageParams == nil || *cfg.ImageParams != chatParams {
+		t.Fatalf("chat with params = %+v, %v", cfg, err)
+	}
+}
+
+// A run's model is shown by its catalog name, else its client key, else
+// its catalog ID; clients key it by its client key, else its catalog ID.
+func TestRunConfigModelNames(t *testing.T) {
+	cases := []struct {
+		facts     ModelFacts
+		key, name string
+	}{
+		{ModelFacts{Key: "k1", Name: "Model One"}, "k1", "Model One"},
+		{ModelFacts{Key: "k1"}, "k1", "k1"},
+		{ModelFacts{}, "m1", "m1"},
+	}
+	for _, c := range cases {
+		cfg := RunConfig{Model: "m1", ModelFacts: c.facts}
+		if cfg.ModelKey() != c.key || cfg.ModelName() != c.name {
+			t.Errorf("facts %+v name the model %q / %q, want %q / %q", c.facts, cfg.ModelKey(), cfg.ModelName(), c.key, c.name)
+		}
+	}
+}

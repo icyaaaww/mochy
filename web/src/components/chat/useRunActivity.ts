@@ -101,6 +101,7 @@ export function useRunActivity(timing: () => LocalRunTiming | null, retryHint: (
     if (run.stopping) return '停止'
     if (retryHint()) return '重连'
     if (compacting.value) return '压缩上下文'
+    if (run.activityKind === 'image') return '画图'
     return waitingPhrase.value
   })
   const label = computed(() =>

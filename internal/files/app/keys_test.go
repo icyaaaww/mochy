@@ -1,10 +1,15 @@
 package app_test
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
+	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/files/domain"
 )
@@ -63,11 +68,14 @@ func TestKeysRefuseAndDedupe(t *testing.T) {
 		if _, err := k.SignedURL(f.ctx, other.Owner, k1, 0); !errors.Is(err, domain.ErrForbiddenKey) {
 			t.Fatalf("another owner's SignedURL = %v, want ErrForbiddenKey", err)
 		}
-		if b, err := k.HistoryBytes(f.ctx, user.Owner, k1); err != nil || string(b) != "img" {
-			t.Fatalf("HistoryBytes on a private store = %q, %v", b, err)
+		if b, err := k.HistoryBytesBounded(f.ctx, user.Owner, k1, app.HistoryInlineBudget); err != nil || string(b) != "img" {
+			t.Fatalf("HistoryBytesBounded on a private store = %q, %v", b, err)
 		}
-		if b, err := f.keys(true).HistoryBytes(f.ctx, user.Owner, k1); err != nil || b != nil {
-			t.Fatalf("HistoryBytes on public URLs = %q, %v; want nil", b, err)
+		if b, err := f.keys(true).HistoryBytesBounded(f.ctx, user.Owner, k1, app.HistoryInlineBudget); err != nil || b != nil {
+			t.Fatalf("HistoryBytesBounded on public URLs = %q, %v; want nil", b, err)
+		}
+		if _, err := k.HistoryBytesBounded(f.ctx, other.Owner, k1, app.HistoryInlineBudget); !errors.Is(err, domain.ErrForbiddenKey) {
+			t.Fatalf("another owner's HistoryBytesBounded = %v, want ErrForbiddenKey", err)
 		}
 		if b, mime, err := k.Read(f.ctx, user.Owner, k1); err != nil || string(b) != "img" || mime != "image/png" {
 			t.Fatalf("Read = %q %q, %v", b, mime, err)
@@ -119,4 +127,99 @@ func TestKeysReadNamedKeys(t *testing.T) {
 			})
 		})
 	}
+}
+
+type noGetBlobs struct {
+	app.Blobs
+	gets int
+}
+
+func (b *noGetBlobs) Get(ctx context.Context, key string, o blob.GetOpts) (io.ReadCloser, blob.Info, error) {
+	b.gets++
+	return b.Blobs.Get(ctx, key, o)
+}
+
+func TestKeysStatAndHistoryBytesBounded(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		cb := &noGetBlobs{Blobs: f.blobs}
+		k := app.NewKeys(f.db, f.bind, cb, false, f.clock, f.cfg)
+		k1, err := k.PutImage(f.ctx, user.Owner, "image/webp", strings.NewReader("0123456789"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Recorded attachment: Stat serves from DB without reading the blob stream.
+		m, err := k.Stat(f.ctx, user.Owner, k1)
+		if err != nil || m.Size != 10 || m.MediaType != "image/webp" || m.Key != k1 {
+			t.Fatalf("Stat(recorded) = %+v, %v", m, err)
+		}
+		if cb.gets != 0 {
+			t.Fatalf("Stat(recorded) called Get %d times, want 0", cb.gets)
+		}
+		// Foreign owner is denied.
+		if _, err := k.Stat(f.ctx, other.Owner, k1); !errors.Is(err, domain.ErrNotFound) && !errors.Is(err, domain.ErrForbiddenKey) {
+			t.Fatalf("Stat(foreign) = %v, want refusal", err)
+		}
+		// HistoryBytesBounded skips reading when budget < Size without calling Get.
+		b, err := k.HistoryBytesBounded(f.ctx, user.Owner, k1, 5)
+		if err != nil || b != nil {
+			t.Fatalf("HistoryBytesBounded(under size) = %q, %v; want nil, nil", b, err)
+		}
+		if cb.gets != 0 {
+			t.Fatalf("HistoryBytesBounded(under size) called Get %d times, want 0", cb.gets)
+		}
+		b, err = k.HistoryBytesBounded(f.ctx, user.Owner, k1, 10)
+		if err != nil || string(b) != "0123456789" || cb.gets != 1 {
+			t.Fatalf("HistoryBytesBounded(exact) = %q, %v, gets=%d", b, err, cb.gets)
+		}
+		if b, err := f.keys(true).HistoryBytesBounded(f.ctx, user.Owner, k1, 10); err != nil || b != nil {
+			t.Fatalf("HistoryBytesBounded(public) = %q, %v; want nil, nil", b, err)
+		}
+
+		// Legacy unrecorded blob under owner prefix falls back to blobs.Stat (never Get).
+		const legacyKey = "u/u1/legacy/stat.png"
+		if _, err := f.blobs.Put(context.Background(), legacyKey, strings.NewReader("legacy"),
+			blob.PutOpts{ContentType: "image/png", Size: 6, SHA256: sha256.Sum256([]byte("legacy"))}); err != nil {
+			t.Fatal(err)
+		}
+		m, err = k.Stat(f.ctx, user.Owner, legacyKey)
+		if err != nil || m.Size != 6 || m.MediaType != "image/png" || m.Key != legacyKey {
+			t.Fatalf("Stat(legacy) = %+v, %v", m, err)
+		}
+		if cb.gets != 1 {
+			t.Fatalf("Stat(legacy) called Get (total=%d), want 1", cb.gets)
+		}
+	})
+}
+
+// A caller reads an image within the bound it states, not the model
+// boundary's MaxInlineBytes: a legacy blob just past that bound is refused
+// by Read and by a smaller stated bound, and read whole under a larger one.
+// Stat names an untyped legacy blob by its first bytes.
+func TestKeysReadBoundedIsTheCallersLimit(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		const key = "u/u1/legacy/big.png"
+		data := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, app.MaxInlineBytes)...)
+		if _, err := f.blobs.Put(context.Background(), key, bytes.NewReader(data),
+			blob.PutOpts{Size: int64(len(data)), SHA256: sha256.Sum256(data)}); err != nil {
+			t.Fatal(err)
+		}
+		k := f.keys(false)
+		if _, _, err := k.Read(f.ctx, user.Owner, key); !errors.Is(err, domain.ErrTooLarge) {
+			t.Fatalf("Read past MaxInlineBytes = %v, want ErrTooLarge", err)
+		}
+		if _, _, err := k.ReadBounded(f.ctx, user.Owner, key, int64(len(data))-1); !errors.Is(err, domain.ErrTooLarge) {
+			t.Fatalf("ReadBounded under the size = %v, want ErrTooLarge", err)
+		}
+		got, _, err := k.ReadBounded(f.ctx, user.Owner, key, 20<<20)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("ReadBounded(20 MiB) = %d bytes, %v; want the whole image", len(got), err)
+		}
+		if _, _, err := k.ReadBounded(f.ctx, other.Owner, key, 20<<20); !errors.Is(err, domain.ErrNotFound) && !errors.Is(err, domain.ErrForbiddenKey) {
+			t.Fatalf("ReadBounded(foreign) = %v, want refusal", err)
+		}
+		m, err := k.Stat(f.ctx, user.Owner, key)
+		if err != nil || m.MediaType != "image/png" || m.Size != int64(len(data)) {
+			t.Fatalf("Stat(untyped legacy) = %+v, %v; want image/png sniffed", m, err)
+		}
+	})
 }

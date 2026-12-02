@@ -14,7 +14,8 @@ export const LONG_PRESS_SLOP = 10
 // What keeps its own native menu inside a bubble: a link (open it, copy its address).
 const NATIVE = 'a[href]'
 // A control inside a bubble (a tool card's buttons, a question's options): a press on
-// it is the control's own, not the bubble's.
+// it is the control's own, not the bubble's. One marked data-message-press (a picture's
+// zoom button) only takes the tap; a long press on it is the message's, as anywhere.
 const CONTROL = 'button, [role="button"], input, label'
 
 /** The bubble a menu would open for at `target`, unless that spot keeps the native one. */
@@ -140,7 +141,8 @@ export function useMessageMenuTrigger(
       return
     }
     release()
-    const onControl = event.target instanceof Element && !!event.target.closest(CONTROL)
+    const control = event.target instanceof Element ? event.target.closest(CONTROL) : null
+    const onControl = !!control && !control.hasAttribute('data-message-press')
     const hit = enabled() && event.isPrimary && !onControl ? menuSurfaceAt(event.target) : null
     if (!hit) return
     const start = { x: event.clientX, y: event.clientY }

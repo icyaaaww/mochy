@@ -88,7 +88,7 @@ func TestGeminiPartSignatureKeptThroughHistory(t *testing.T) {
 func TestGeminiImageReplyPartSignatures(t *testing.T) {
 	const reply = `{"candidates":[{"content":{"role":"model","parts":[
 	{"text":"Here it is.","thoughtSignature":"YQ=="},
-	{"inlineData":{"mimeType":"image/png","data":"ZmluYWw="},"thoughtSignature":"Yg=="}]},"finishReason":"STOP"}]}`
+	{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUg=="},"thoughtSignature":"Yg=="}]},"finishReason":"STOP"}]}`
 	n := newNative(t, geminiJSON(reply), geminiJSON(geminiOK))
 	cfg := geminiCfg("gemini-nano-banana-2.1", "", false)
 	cfg.Origin = "ch-1/gemini-nano-banana-2.1"

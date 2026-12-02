@@ -1,17 +1,85 @@
 <script setup lang="ts">
-// The images a tool result shows the model (a Read of an image), shown in the
-// card like a message's images.
-defineProps<{
+// The images a tool result shows the model (a Read of an image, or of an attachment's scaled copy),
+// clickable to open the unified lightbox with clear scaled-preview metadata.
+import { computed, reactive } from 'vue'
+import { Image } from '@/shared/icons'
+import { resolveImageItems } from '@/features/chat/mappers/displayMetadata'
+import type { MessageImageItem } from '@/shared/models/imageCapabilities'
+import { injectImageLightbox } from './image/imageLightboxContext'
+import { scaledUp } from './image/imageShape'
+
+const props = defineProps<{
   images: string[]
+  imageItems?: MessageImageItem[]
   label: string
+  conversationId?: string | null
+  // How many of the tool's pictures an earlier tool of its turn already shows: they
+  // fold into one grey line here, and the tool's details show them in full.
+  repeated?: number
 }>()
+
+const lightbox = injectImageLightbox()
+const items = computed(() => resolveImageItems(props.images, props.imageItems))
+// Links that failed to load, as an expired signed URL does; a re-signed link is a new
+// src and shows again.
+const failedSrcs = reactive(new Set<string>())
+// Pictures the frame would scale up to fill it: shown at their own size instead.
+const smallSrcs = reactive(new Set<string>())
+
+function onImageLoad(src: string, event: Event) {
+  if (scaledUp(event.target as HTMLImageElement)) smallSrcs.add(src)
+}
+
+function openPreview(index: number) {
+  if (!items.value.length) return
+  lightbox?.open({
+    items: () => items.value,
+    index,
+    source: 'tool_read',
+    conversationId: props.conversationId,
+    label: props.label,
+  })
+}
 </script>
 
 <template>
   <div class="flex flex-wrap gap-2 px-0.5 pb-1 pt-2">
-    <div v-for="(src, index) in images" :key="index" class="generated-image-frame">
-      <img :src="src" :alt="`${label || '图片'} 预览`" class="generated-image" />
-    </div>
+    <button
+      v-for="(item, index) in items"
+      :key="item.ref || index"
+      type="button"
+      class="generated-image-frame cursor-zoom-in"
+      :class="{ 'is-small': smallSrcs.has(item.src) }"
+      :aria-label="`查看 ${label || '图片'} 预览`"
+      @click.stop="openPreview(index)"
+    >
+      <img
+        v-if="item.src && !failedSrcs.has(item.src)"
+        :src="item.src"
+        :alt="`${label || '图片'} 预览`"
+        loading="lazy"
+        decoding="async"
+        class="generated-image"
+        :class="{ 'is-small': smallSrcs.has(item.src) }"
+        @load="onImageLoad(item.src, $event)"
+        @error="failedSrcs.add(item.src)"
+      />
+      <span
+        v-else
+        class="flex h-20 w-20 flex-col items-center justify-center gap-1 bg-fill-1 px-2 text-meta text-ink-3"
+      >
+        <Image :size="16" aria-hidden="true" />
+        <span>已过期</span>
+      </span>
+    </button>
+    <span
+      v-if="repeated"
+      data-testid="tool-image-repeated"
+      class="inline-flex items-center gap-1 self-start rounded-md bg-fill-1 px-2 py-1 text-meta text-ink-3"
+    >
+      <Image :size="12" aria-hidden="true" />
+      <span>图片已在上方显示</span>
+    </span>
   </div>
 </template>
 

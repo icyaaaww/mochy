@@ -81,7 +81,7 @@ func TestChatAdmissionStatusesBeforeStream(t *testing.T) {
 	t.Run("queued", func(t *testing.T) {
 		w := newWorld(t)
 		it, err := inboxdomain.RestoreItem(inboxdomain.ItemSnapshot{ID: "it_q", Owner: owner, Branch: "b1",
-			Kind: inboxdomain.Turn, Mode: inboxdomain.Queued, Content: inboxdomain.Content{Text: "hi"},
+			Kind: inboxdomain.Turn, Mode: inboxdomain.NextCall, Content: inboxdomain.Content{Text: "hi"},
 			Key: "run-1", Seq: 12, State: inboxdomain.StatePending})
 		if err != nil {
 			t.Fatal(err)
@@ -93,6 +93,22 @@ func TestChatAdmissionStatusesBeforeStream(t *testing.T) {
 		if rec.Code != http.StatusAccepted || b["threadId"] != "t1" || b["sessionId"] != "b1" || b["id"] != float64(12) ||
 			b["submission_id"] != "run-1" || b["status"] != "pending" || b["deliver"] != "next_call" {
 			t.Fatalf("%d %v, want the 202 receipt", rec.Code, b)
+		}
+	})
+	t.Run("queued isolated run_end", func(t *testing.T) {
+		w := newWorld(t)
+		it, err := inboxdomain.RestoreItem(inboxdomain.ItemSnapshot{ID: "it_iso", Owner: owner, Branch: "b1",
+			Kind: inboxdomain.Turn, Mode: inboxdomain.Queued, Content: inboxdomain.Content{Text: "draw", Isolated: true},
+			Key: "run-1", Seq: 13, State: inboxdomain.StatePending})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.items = []inboxdomain.Item{it}
+		w.admitOut = runapp.AdmitOutput{Tree: "t1", Branch: "b1", Item: "it_iso", Queued: true}
+		rec := w.do(http.MethodPost, "/v1/chat", send("draw"))
+		b := jsonBody(t, rec)
+		if rec.Code != http.StatusAccepted || b["id"] != float64(13) || b["deliver"] != "run_end" {
+			t.Fatalf("%d %v, want isolated 202 run_end receipt", rec.Code, b)
 		}
 	})
 }
