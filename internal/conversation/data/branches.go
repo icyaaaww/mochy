@@ -111,7 +111,15 @@ func (r branches) Genesis(_ context.Context, row domain.BranchRow, e wire.Entry,
 		"head, leaf, deleted, child_epoch, view) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
 		row.Branch, row.Tree, row.Parent, row.ForkAt.Branch, row.ForkAt.Seq, row.Kind, row.CreatedAt,
 		v.Head, v.Leaf, v.Deleted, view)
-	return false, err
+	if err != nil {
+		return false, err
+	}
+	if row.Parent != "" && row.ForkAt.Branch != "" && row.ForkAt.Seq > 1 {
+		if err := inheritBranchEpisode(tx, row.Branch, row.ForkAt.Branch, row.ForkAt.Seq); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 func (r branches) BumpChildEpoch(_ context.Context, parent kernel.BranchID) error {

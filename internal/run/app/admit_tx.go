@@ -122,6 +122,9 @@ func (s Stores) replay(ctx context.Context, l *actapp.Listing, conv convapp.Repo
 // before any node is written.
 func (s Stores) startRun(ctx context.Context, l *actapp.Listing, conv convapp.Repos, p AdmissionPlan) error {
 	tx, r := l.Tx(), *p.Run
+	if r.Kind == domain.KindMemoryMaintenance {
+		l.TagBranchOrigin(p.Branch, actdomain.OriginMemoryMaintenance)
+	}
 	parentBranch, err := s.genesis(ctx, conv, p)
 	if err != nil {
 		return err

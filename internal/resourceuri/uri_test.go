@@ -117,3 +117,28 @@ func TestSpaceRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// CutSpace takes any reference written in the space scheme and returns its
+// rest as written; anything else, a double slash included, is not one.
+func TestCutSpace(t *testing.T) {
+	for _, tc := range []struct {
+		raw, rest string
+		ok        bool
+	}{
+		{"space:/", "", true},
+		{"space:/a/**/*.md", "a/**/*.md", true},
+		{"SPACE:/a%23b?", "a%23b?", true},
+		{"space://a", "", false},
+		{"space:a", "", false},
+		{"files://a", "", false},
+		{"attachment:/n1/0", "", false},
+		{"/space:/a", "", false},
+		{"a/space:/b", "", false},
+		{"", "", false},
+	} {
+		rest, ok := CutSpace(tc.raw)
+		if rest != tc.rest || ok != tc.ok {
+			t.Errorf("CutSpace(%q) = (%q, %v), want (%q, %v)", tc.raw, rest, ok, tc.rest, tc.ok)
+		}
+	}
+}

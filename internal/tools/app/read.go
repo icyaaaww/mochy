@@ -3,12 +3,9 @@ package app
 import (
 	"context"
 	"errors"
-	"io"
 
 	"github.com/cloudwego/eino/schema"
 
-	filesapp "github.com/mochyai/mochy/internal/files/app"
-	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
@@ -26,7 +23,7 @@ const readDesc = `Read a file from the active environment. Returns content using
 
 // readFile is Read. It bounds its own result, so it is never saved to a
 // file: reading a saved result cannot save it again.
-func readFile(images ImageStore, cloud CloudReader) toolrt.Tool {
+func readFile(images ImageStore, space CloudSpace) toolrt.Tool {
 	traits := pure(GroupFS, tool.Yes, tool.Needs{})
 	traits.NoSpill = true
 	return fileTool{
@@ -52,12 +49,7 @@ func readFile(images ImageStore, cloud CloudReader) toolrt.Tool {
 			case ref.Kind == resourceuri.KindAttachment:
 				return fileOutput{}, nil, errAttachmentRead
 			case ref.Kind == resourceuri.KindSpace:
-				text, err := readSpace(ctx, cloud, sc, a.FilePath, ref, limit)
-				if err != nil {
-					return fileOutput{}, nil, err
-				}
-				p, err := domain.RenderPage(a.FilePath, text, offset, limit)
-				return fileOutput{text: p.Text}, nil, err
+				return readCloudSpace(ctx, images, space, sc, a.FilePath, ref, offset, limit)
 			}
 			return readWorldFile(ctx, images, sc, ref.Path, offset, limit)
 		},
@@ -83,7 +75,7 @@ func readable(display string, b []byte, limit int) (string, error) {
 // image is read whole, whatever offset and limit say.
 func readWorldFile(ctx context.Context, images ImageStore, sc toolrt.Scope, path string, offset, limit int) (
 	fileOutput, *tool.FileState, error) {
-	f, unlock, err := openWorldFile(ctx, sc, path)
+	f, unlock, err := openWorldFile(ctx, sc, path, toolrt.PathRead)
 	if err != nil {
 		return fileOutput{}, nil, err
 	}
@@ -129,31 +121,3 @@ func readWorldFile(ctx context.Context, images ImageStore, sc toolrt.Scope, path
 // errAttachmentRead refuses an attachment reference, which Read does not
 // resolve yet; it is never a path.
 var errAttachmentRead = errors.New("an attachment:/ reference cannot be read yet")
-
-// readSpace reads the file ref names in the owner's space, by its path
-// alone: an attachment key is not a space path.
-func readSpace(ctx context.Context, cloud CloudReader, sc toolrt.Scope, display string, ref resourceuri.Parsed, limit int) (string, error) {
-	if cloud == nil {
-		return "", errors.New("the cloud space is not available")
-	}
-	if ref.Dir {
-		return "", domain.SpaceDirError(display, ref.Path)
-	}
-	p, err := filesdomain.ParsePath(ref.Path)
-	if err != nil {
-		return "", err
-	}
-	v, rc, err := cloud.Read(ctx, sc.Owner, p, 0, filesapp.WholeFile)
-	if err != nil {
-		return "", err
-	}
-	defer rc.Close()
-	if v.Size > domain.MaxFileBytes {
-		return "", domain.FileTooLargeError(v.Size)
-	}
-	b, err := io.ReadAll(io.LimitReader(rc, domain.MaxFileBytes+1))
-	if err != nil {
-		return "", err
-	}
-	return readable(display, b, limit)
-}

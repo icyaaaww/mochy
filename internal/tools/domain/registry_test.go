@@ -91,31 +91,43 @@ func TestFreeze(t *testing.T) {
 	}
 }
 
-func TestReadNeedsWorld(t *testing.T) {
+func TestFileCallNeedsWorld(t *testing.T) {
 	for _, tc := range []struct {
 		name string
+		tool string
 		args string
 		want bool
 	}{
-		{"space path", `{"file_path":"space:/notes.txt"}`, false},
-		{"space nested", `{"file_path":"space:/a/b/c.md"}`, false},
-		{"space root", `{"file_path":"space:/"}`, false},
-		{"attachment", `{"file_path":"attachment:/n1/0"}`, false},
-		// Read refuses these before reaching any World.
-		{"retired files scheme", `{"file_path":"files://notes.txt"}`, false},
-		{"unknown scheme", `{"file_path":"notes:v2.md"}`, false},
-		{"malformed space", `{"file_path":"space://notes.txt"}`, false},
-		{"local with colon", `{"file_path":"./notes:v2.md"}`, true},
-		{"windows drive", `{"file_path":"C:/Users/a.txt"}`, true},
-		{"local absolute", `{"file_path":"/src/a.go"}`, true},
-		{"local relative", `{"file_path":"src/a.go"}`, true},
-		{"empty path", `{"file_path":""}`, true},
-		{"empty args", ``, true},
-		{"malformed json", `{bad`, true},
+		{"space path", ToolRead, `{"file_path":"space:/notes.txt"}`, false},
+		{"space nested", ToolRead, `{"file_path":"space:/a/b/c.md"}`, false},
+		{"space root", ToolRead, `{"file_path":"space:/"}`, false},
+		{"attachment", ToolRead, `{"file_path":"attachment:/n1/0"}`, false},
+		// The tool refuses these before reaching any World.
+		{"retired files scheme", ToolRead, `{"file_path":"files://notes.txt"}`, false},
+		{"unknown scheme", ToolRead, `{"file_path":"notes:v2.md"}`, false},
+		{"malformed space", ToolRead, `{"file_path":"space://notes.txt"}`, false},
+		{"local with colon", ToolRead, `{"file_path":"./notes:v2.md"}`, true},
+		{"windows drive", ToolRead, `{"file_path":"C:/Users/a.txt"}`, true},
+		{"local absolute", ToolRead, `{"file_path":"/src/a.go"}`, true},
+		{"local relative", ToolRead, `{"file_path":"src/a.go"}`, true},
+		{"empty path", ToolRead, `{"file_path":""}`, true},
+		{"empty args", ToolRead, ``, true},
+		{"malformed json", ToolRead, `{bad`, true},
+		{"write space", ToolWrite, `{"file_path":"space:/a.md","content":"x"}`, false},
+		{"write local", ToolWrite, `{"file_path":"/a.md","content":"x"}`, true},
+		{"edit space", ToolEdit, `{"file_path":"space:/a.md","old_string":"a","new_string":"b"}`, false},
+		{"edit local", ToolEdit, `{"file_path":"a.md","old_string":"a","new_string":"b"}`, true},
+		{"glob space pattern", ToolGlob, `{"pattern":"space:/**/*.md"}`, false},
+		{"glob space path", ToolGlob, `{"pattern":"*.md","path":"space:/docs"}`, false},
+		{"glob local", ToolGlob, `{"pattern":"**/*.go"}`, true},
+		{"glob local path", ToolGlob, `{"pattern":"*.go","path":"src"}`, true},
+		{"glob retired path", ToolGlob, `{"pattern":"*.go","path":"files://a"}`, false},
+		{"glob malformed json", ToolGlob, `{bad`, true},
+		{"other tool", "Grep", `{"pattern":"a","path":"/src"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ReadNeedsWorld(tc.args); got != tc.want {
-				t.Fatalf("ReadNeedsWorld(%q) = %v, want %v", tc.args, got, tc.want)
+			if got := FileCallNeedsWorld(tc.tool, tc.args); got != tc.want {
+				t.Fatalf("FileCallNeedsWorld(%s, %q) = %v, want %v", tc.tool, tc.args, got, tc.want)
 			}
 		})
 	}

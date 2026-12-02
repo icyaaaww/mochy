@@ -94,6 +94,7 @@ func (r purges) Drop(ctx context.Context, t kernel.TreeID, bs []kernel.BranchID)
 		"DELETE FROM " + logTable + "_heads WHERE key IN " + in,
 		"DELETE FROM conv_nodes WHERE branch IN " + in,
 		"DELETE FROM conv_metas WHERE branch IN " + in,
+		"DELETE FROM branch_episodes WHERE branch_id IN " + in,
 		"DELETE FROM conv_branches WHERE id IN " + in,
 	} {
 		if _, err := q.Exec(s, args...); err != nil {

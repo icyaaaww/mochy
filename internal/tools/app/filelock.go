@@ -9,6 +9,14 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
+// cloudWorldPrefix distinguishes a cloud-space FileState.World ("space:<id>")
+// from an execenv.World Ref ("<provider>:<handle>").
+const cloudWorldPrefix = "space:"
+
+func cloudWorldKey(spaceID string) string { return cloudWorldPrefix + spaceID }
+
+func isCloudWorld(world string) bool { return strings.HasPrefix(world, cloudWorldPrefix) }
+
 // worldKey names a world in a FileState: the Ref that reopens it, or ""
 // for a world that is not addressable.
 func worldKey(w execenv.World) string {
@@ -91,9 +99,9 @@ type seenFile struct {
 	text    domain.SeenText
 }
 
-// saw records that the file holds text, normalized, at version v.
-func (f worldFile) saw(v execenv.Version, text string) {
-	key := f.world + "\x00" + domain.CleanPath(f.t.Path)
+// recordSeen remembers that (world, p) holds normalized text at version.
+func recordSeen(world, p, version, text string) {
+	key := world + "\x00" + domain.CleanPath(p)
 	seenFiles.Lock()
 	defer seenFiles.Unlock()
 	if _, ok := seenFiles.m[key]; !ok {
@@ -103,17 +111,28 @@ func (f worldFile) saw(v execenv.Version, text string) {
 		}
 		seenFiles.order = append(seenFiles.order, key)
 	}
-	seenFiles.m[key] = seenFile{version: string(v), text: domain.Seen(text)}
+	seenFiles.m[key] = seenFile{version: version, text: domain.Seen(text)}
+}
+
+// lookupSeen returns the text recorded for (world, p) at version, nil when
+// absent.
+func lookupSeen(world, p, version string) *domain.SeenText {
+	seenFiles.Lock()
+	defer seenFiles.Unlock()
+	s, ok := seenFiles.m[world+"\x00"+domain.CleanPath(p)]
+	if !ok || version == "" || s.version != version {
+		return nil
+	}
+	return &s.text
+}
+
+// saw records that the file holds text, normalized, at version v.
+func (f worldFile) saw(v execenv.Version, text string) {
+	recordSeen(f.world, f.t.Path, string(v), text)
 }
 
 // seenAt is the text recorded for the file at version v, nil when there is
 // none.
 func (f worldFile) seenAt(v string) *domain.SeenText {
-	seenFiles.Lock()
-	defer seenFiles.Unlock()
-	s, ok := seenFiles.m[f.world+"\x00"+domain.CleanPath(f.t.Path)]
-	if !ok || v == "" || s.version != v {
-		return nil
-	}
-	return &s.text
+	return lookupSeen(f.world, f.t.Path, v)
 }

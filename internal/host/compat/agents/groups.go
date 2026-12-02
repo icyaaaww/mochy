@@ -46,6 +46,9 @@ func (g groupNames) names(groups []string) []string {
 	var out []string
 	for _, a := range aliases() {
 		xs := toolsdomain.GroupAliases[a]
+		if len(xs) == 0 {
+			continue
+		}
 		if !slices.ContainsFunc(xs, func(x string) bool { return !slices.Contains(have, x) || shown[x] }) {
 			out = append(out, a)
 			for _, x := range xs {
@@ -54,7 +57,7 @@ func (g groupNames) names(groups []string) []string {
 		}
 	}
 	for _, x := range have {
-		if !shown[x] && x != toolsdomain.GroupSkills {
+		if !shown[x] && x != toolsdomain.GroupSkills && x != toolsdomain.GroupInternal {
 			out = append(out, x)
 			shown[x] = true
 		}

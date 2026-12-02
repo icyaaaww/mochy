@@ -3,45 +3,57 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
-	"path"
 	"slices"
-	"strings"
+	"sync/atomic"
+	"time"
 
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
+	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
+	runapp "github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 )
 
-// Deps are what the memory use cases run on.
+// Deps are what the Memory v2 use cases run on. Cross-context dependencies are
+// concrete exported app types (Red Line 5 & single_impl compliance).
 type Deps struct {
-	DB      store.DB
-	Bind    Binder
-	Work    *workapp.Queue
-	Cloud   Cloud
-	Sources Sources
-	Models  Models
-	Clock   kernel.Clock
-	Log     *slog.Logger
+	DB           store.DB
+	Bind         Binder
+	Work         *workapp.Queue
+	Cloud        Cloud
+	Vectors      domain.VectorIndex
+	Conv         *convapp.Service
+	Models       *modelapp.Catalog
+	Admission    *runapp.Admission
+	Runs         *runapp.Runs
+	Exec         *execapp.Service
+	DeleteBranch *runapp.DeleteBranch
+	Clock        kernel.Clock
+	Log          *slog.Logger
 }
 
-// Service is memory in one process; it exists only where memory is on.
-// Every operation runs on the shared store, so any process serves any
-// owner.
+// Service is the Memory v2 service in one process. Every durable transition
+// lives in the shared database, so any instance can serve any owner.
 type Service struct {
-	cfg domain.Config
-	d   Deps
-	tx  txRepos
+	cfg      domain.Config
+	d        Deps
+	tx       txRepos
+	batchSeq atomic.Int64
 }
 
-// New is the memory service of cfg, which must have Enabled.
+// New constructs the Memory v2 service for cfg.
 func New(cfg domain.Config, d Deps) *Service {
 	if d.Log == nil {
 		d.Log = slog.Default()
+	}
+	if d.Vectors == nil {
+		d.Vectors = domain.NoopVectorIndex{}
 	}
 	return &Service{cfg: cfg, d: d, tx: txRepos{d.DB, d.Bind}}
 }
@@ -49,128 +61,211 @@ func New(cfg domain.Config, d Deps) *Service {
 // Config is the deployment's memory configuration.
 func (s *Service) Config() domain.Config { return s.cfg }
 
-func (s *Service) now() int64 { return s.d.Clock.Now().Unix() }
+// DefaultModel is the deployment's memory model for owners who chose none.
+func (s *Service) DefaultModel() string { return s.cfg.DefaultMemoryModel() }
 
-// inTx runs fn in a Tx holding o's user lock.
-func (s *Service) inTx(ctx context.Context, o kernel.OwnerID, fn func(tx store.Tx, r StateRepo) error, opts ...store.TxOption) error {
+// FitsMemory reports whether name can run memory maintenance for o: a model
+// of o's catalog that writes text.
+func (s *Service) FitsMemory(ctx context.Context, o kernel.OwnerID, name string) (bool, error) {
+	return s.isTextToolModel(ctx, o, name)
+}
+
+// Wake ends o's failure backoff and brings maintenance forward to the next
+// due branch: the owner just changed what maintenance runs with.
+func (s *Service) Wake(ctx context.Context, o kernel.OwnerID) error {
+	const scope = domain.DefaultScopeID
 	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
-		r := s.d.Bind(tx).State
-		if err := r.LockUser(o); err != nil {
+		v2 := s.d.Bind(tx).V2
+		if err := v2.LockScope(o, scope); err != nil {
 			return err
 		}
-		return fn(tx, r)
-	}, opts...)
-}
-
-// read runs fn in a Tx without the user lock.
-func (s *Service) read(ctx context.Context, fn func(r StateRepo) error) error {
-	return s.tx.do(ctx, func(r Repos) error { return fn(r.State) })
-}
-
-// cloudFiles is the owner's memory root as domain.Files.
-type cloudFiles struct {
-	c Cloud
-	o kernel.OwnerID
-}
-
-// Files is o's memory root in its cloud space.
-func (s *Service) Files(o kernel.OwnerID) domain.Files { return cloudFiles{s.d.Cloud, o} }
-
-func (f cloudFiles) Read(ctx context.Context, p string) ([]byte, error) {
-	p, err := domain.ScopedPath(p)
-	if err != nil {
-		return nil, err
-	}
-	b, _, err := f.c.Read(ctx, f.o, p)
-	return b, err
-}
-
-func (f cloudFiles) List(ctx context.Context, p string) ([]domain.Entry, error) {
-	p, err := domain.ScopedPath(p)
-	if err != nil {
-		return nil, err
-	}
-	all, err := f.c.List(ctx, f.o)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := all[p]; ok && p != "" {
-		return []domain.Entry{{Path: p, Type: "file"}}, nil
-	}
-	prefix := ""
-	if p != "" {
-		prefix = p + "/"
-	}
-	seen := map[string]string{}
-	for key := range all {
-		rest, ok := strings.CutPrefix(key, prefix)
-		if !ok {
-			continue
+		st, _, err := v2.GetState(o, scope)
+		if err != nil {
+			return err
 		}
-		name, deeper, dir := strings.Cut(rest, "/")
-		if strings.HasPrefix(name, ".") || deeper == "" && dir {
-			continue
+		if err := v2.RecordRunSuccess(o, scope, s.d.Clock.Now()); err != nil {
+			return err
 		}
-		kind := "file"
-		if dir {
-			kind = "directory"
+		minDue, err := v2.MinDueAt(o, scope)
+		if err != nil || minDue == nil {
+			return err
 		}
-		seen[path.Join(p, name)] = kind
-	}
-	if len(seen) == 0 && p != "" {
-		return nil, fmt.Errorf("list %s: %w", p, fs.ErrNotExist)
-	}
-	out := []domain.Entry{}
-	for _, k := range slices.Sorted(maps.Keys(seen)) {
-		out = append(out, domain.Entry{Path: k, Type: seen[k]})
-	}
-	return out, nil
+		return s.scheduleMaintainTx(ctx, tx, o, scope, st.ResetEpoch, *minDue)
+	})
 }
 
-func (f cloudFiles) Create(ctx context.Context, p string, data []byte) error {
-	p, err := domain.ScopedPath(p)
-	if err != nil {
+// RetryAt is when maintenance next tries after o's librarian runs failed, or
+// nil when it is not backing off.
+func (s *Service) RetryAt(ctx context.Context, o kernel.OwnerID) (*time.Time, error) {
+	var st domain.MemoryState
+	if err := s.tx.do(ctx, func(r Repos) (err error) {
+		st, _, err = r.V2.GetState(o, domain.DefaultScopeID)
 		return err
+	}); err != nil {
+		return nil, err
 	}
-	err = f.c.Write(ctx, f.o, p, data, "")
-	if errors.Is(err, ErrConflict) {
-		return fmt.Errorf("ad-hoc note already exists: %w", fs.ErrExist)
+	if st.BackoffUntil == nil || !st.BackoffUntil.After(s.d.Clock.Now()) {
+		return nil, nil
 	}
-	return err
+	return st.BackoffUntil, nil
 }
 
-// Backend is the memory tools over o's memory root.
-func (s *Service) Backend(o kernel.OwnerID) domain.Backend { return domain.Backend{Files: s.Files(o)} }
+// SetAdmission binds the run admission use case after stack assembly resolves
+// the tools -> admission dependency order.
+func (s *Service) SetAdmission(a *runapp.Admission) { s.d.Admission = a }
 
-// Readiness is whether o's memory is ready: a valid summary and one
-// consolidation of at least minimum sources.
+// LocalRoot returns the local host memory directory path, or "" when backed by
+// cloud space.
+func (s *Service) LocalRoot() string {
+	if s.d.Cloud == nil {
+		return ""
+	}
+	return s.d.Cloud.LocalRoot()
+}
+
+// Readiness reports whether the owner has a valid summary (v2 _global/summary.md
+// or legacy memory_summary.md) and at least minimum learned sources/cards.
 func (s *Service) Readiness(ctx context.Context, o kernel.OwnerID, minimum int) (domain.Readiness, error) {
 	var out domain.Readiness
-	summary, _, err := s.d.Cloud.Read(ctx, o, domain.SummaryFile)
+	summary, _, err := s.d.Cloud.Read(ctx, o, domain.GlobalSummaryRelPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		summary, _, err = s.d.Cloud.Read(ctx, o, domain.SummaryFile)
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return out, err
 	}
-	out.ValidSummary = domain.ValidSummary(string(summary))
-	err = s.read(ctx, func(r StateRepo) (err error) {
-		out.MaxThreadCount, err = r.MaxThreadCount(o)
-		return err
-	})
-	out.Ready = out.ValidSummary && out.MaxThreadCount >= minimum
-	return out, err
-}
+	out.ValidSummary = domain.ValidV2Summary(string(summary))
 
-// RecordUsage counts the sources a reply cites, whatever the run's use of
-// memory, as upstream does while its state store is available.
-func (s *Service) RecordUsage(ctx context.Context, o kernel.OwnerID, text string) error {
-	ids := domain.CitationThreadIDs(text)
-	if len(ids) == 0 {
-		return nil
+	listed, err := s.d.Cloud.List(ctx, o)
+	if err != nil {
+		return out, err
 	}
-	return s.inTx(ctx, o, func(_ store.Tx, r StateRepo) error { return r.RecordUsage(o, ids, s.now()) })
+	cardCount := 0
+	for p := range listed {
+		if domain.IsCardRelPath(p) {
+			cardCount++
+		}
+	}
+	var legacyMax int
+	if err := s.tx.do(ctx, func(r Repos) error {
+		legacyMax = 0
+		var readErr error
+		legacyMax, readErr = r.State.MaxThreadCount(o)
+		return readErr
+	}); err != nil {
+		return out, err
+	}
+	out.MaxThreadCount = max(cardCount, legacyMax)
+	out.Ready = out.ValidSummary && out.MaxThreadCount >= minimum
+	return out, nil
 }
 
-// emptyRoot deletes every file of o's memory root. Repeating it after a
-// partial run completes it.
+// writeFenced publishes bytes to relPath fenced by memory_state.reset_epoch ==
+// expectedEpoch. On cloud deployments PrepareWrite + ApplyIn verifies the epoch
+// inside the same metadata commit transaction so a concurrent Reset blocks even
+// empty-Expected creates.
+// inEpoch runs fn in a Tx holding o's scope lock, only while the reset epoch
+// is still epoch: what a reset overtook is dropped, not written into the
+// emptied scope.
+func (s *Service) inEpoch(ctx context.Context, o kernel.OwnerID, scopeID string, epoch int64, fn func(context.Context, store.Tx, Repos) error) error {
+	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		r := s.d.Bind(tx)
+		if err := r.V2.LockScope(o, scopeID); err != nil {
+			return err
+		}
+		st, _, err := r.V2.GetState(o, scopeID)
+		if err != nil || st.ResetEpoch != epoch {
+			return err
+		}
+		return fn(ctx, tx, r)
+	})
+}
+
+func (s *Service) writeFenced(ctx context.Context, o kernel.OwnerID, scopeID, relPath string, data []byte, expected string, expectedEpoch int64) error {
+	publish, err := s.d.Cloud.PrepareWrite(ctx, o, relPath, data, expected)
+	if err != nil {
+		return err
+	}
+	return s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		v2 := s.d.Bind(tx).V2
+		if err := v2.LockScope(o, scopeID); err != nil {
+			return err
+		}
+		st, _, err := v2.GetState(o, scopeID)
+		if err != nil {
+			return err
+		}
+		if st.ResetEpoch != expectedEpoch {
+			return domain.ErrEpochMismatch
+		}
+		return publish(ctx, tx)
+	})
+}
+
+// modelFit is what the catalog says of a model for memory maintenance.
+type modelFit int
+
+const (
+	modelUnknown modelFit = iota // not named, or no longer in the catalog
+	modelText                    // its outputs include text
+	modelNoText                  // it writes no text, like an image model
+)
+
+// fitOf asks the catalog about modelName; a catalog that cannot answer is an
+// error, for a retry.
+func (s *Service) fitOf(ctx context.Context, o kernel.OwnerID, modelName string) (modelFit, error) {
+	if modelName == "" {
+		return modelUnknown, nil
+	}
+	if s.d.Models == nil {
+		return modelText, nil
+	}
+	caps, err := s.d.Models.Capabilities(ctx, o, s.resolveModelID(ctx, o, modelName))
+	if errors.Is(err, modelapp.ErrNotFound) {
+		return modelUnknown, nil
+	}
+	if err != nil {
+		return modelUnknown, err
+	}
+	if len(caps.Out) == 0 || slices.Contains(caps.Out, modeldomain.ModalityText) {
+		return modelText, nil
+	}
+	return modelNoText, nil
+}
+
+// isTextToolModel reports whether modelName may run memory maintenance.
+func (s *Service) isTextToolModel(ctx context.Context, o kernel.OwnerID, modelName string) (bool, error) {
+	fit, err := s.fitOf(ctx, o, modelName)
+	return fit == modelText, err
+}
+
+func (s *Service) modelWindow(ctx context.Context, o kernel.OwnerID, modelName string) int {
+	if modelName == "" || s.d.Models == nil {
+		return 0
+	}
+	id := s.resolveModelID(ctx, o, modelName)
+	caps, err := s.d.Models.Capabilities(ctx, o, id)
+	if err != nil {
+		return 0
+	}
+	return caps.ContextWindow
+}
+
+func (s *Service) resolveModelID(ctx context.Context, o kernel.OwnerID, name string) modeldomain.ModelID {
+	if s.d.Models == nil || name == "" {
+		return modeldomain.ModelID(name)
+	}
+	entries, err := s.d.Models.List(ctx, o)
+	if err != nil {
+		return modeldomain.ModelID(name)
+	}
+	if e := modelapp.FindModel(entries, name); e != nil {
+		return e.ID
+	}
+	return modeldomain.ModelID(name)
+}
+
+// emptyRoot deletes every file of o's memory root.
 func (s *Service) emptyRoot(ctx context.Context, o kernel.OwnerID) error {
 	all, err := s.d.Cloud.List(ctx, o)
 	if err != nil {

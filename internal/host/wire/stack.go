@@ -93,7 +93,9 @@ type stack struct {
 	Files    *filesStack
 	Capture  *captureStack
 	// Memory is nil where the deployment has memory off.
-	Memory *memoryapp.Service
+	Memory           *memoryapp.Service
+	maintenanceWorld execenv.World
+	memoryDir        string
 
 	Admission *runapp.Admission
 	// Imports is conversation's import, at the deployment's limit.
@@ -199,13 +201,15 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 	if s.web, err = toolsdata.New(db, keys.KeyID, keys.WebCred); err != nil {
 		return nil, err
 	}
-	if err = s.buildMemory(plan, opt.Memory, opt.MemoryDir, terminal); err != nil {
-		return nil, err
-	}
 	tx := runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: s.Clock,
 		Away: askPolicy(plan.Timings()), Conversation: s.Conv,
 		Runs: s.Runs, BindRuns: s.Runs.Bind, Exec: s.Exec, Inbox: s.InboxSvc, Work: s.Queue, Models: s.Model.Router,
 		Claim: s.localClaim(), Env: environmentdata.Bind, Activity: s.Activity.Bind}
+	s.deleteBranch = BranchDelete{Tx: runapp.NewDeleteBranch(tx.DeleteDeps())}
+	s.memoryDir = opt.MemoryDir
+	if err = s.buildMemory(plan, opt.Memory, opt.MemoryDir, terminal); err != nil {
+		return nil, err
+	}
 	if s.Memory != nil {
 		tx.RunEnded = append(tx.RunEnded, s.Memory.OnRunEnded)
 	}

@@ -91,6 +91,9 @@ func lastNotified(notices []tool.FileNotice, s tool.FileState) string {
 
 // currentVersion stats the file of s in its world.
 func (c *Catalog) currentVersion(ctx context.Context, s tool.FileState) (string, bool) {
+	if isCloudWorld(s.World) {
+		return "", false
+	}
 	ref, ok := refOf(s.World)
 	if !ok {
 		return "", false

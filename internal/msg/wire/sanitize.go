@@ -178,6 +178,7 @@ func sanitizeCloudSpace(cs CloudSpaceState) CloudSpaceState {
 		Available:   cs.Available,
 		SpaceID:     kernel.SanitizeText(cs.SpaceID),
 		LastSpaceID: kernel.SanitizeText(cs.LastSpaceID),
+		HostScope:   kernel.SanitizeText(cs.HostScope),
 	}
 }
 

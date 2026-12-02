@@ -48,6 +48,8 @@ type EpochReq struct {
 	Branch        kernel.BranchID
 	Run           kernel.RunID
 	HasCloudSpace bool
+	// Tools are the names of the tools the Epoch opens with.
+	Tools []string
 }
 
 // EpochContributor returns static system instruction fragments to pin into a

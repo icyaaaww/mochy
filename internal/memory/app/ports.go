@@ -1,35 +1,39 @@
-// Package app is memory's use cases: the switch, the epoch context
-// contributor and live tool gate, the pipeline's four work kinds (generate,
-// stage 1, consolidate, reset) and their scheduling on work, the memory
-// tools' backend, citations, readiness and reset.
+// Package app implements Memory v2 use cases: Epoch L0 summary assembly,
+// optional L1 vector pre-recall, per-run PathPolicy resolution, RunEnded
+// dual-segment cursor updates, single-owner background librarian dispatch,
+// markerless manual-edit absorption, taint retraction, reset epoch fencing,
+// and idempotent legacy migration / restore bridging.
 package app
 
 import (
 	"context"
 	"errors"
-	"iter"
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
-	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 )
 
 var (
 	// ErrVersionConflict is a lost switch CAS.
 	ErrVersionConflict = errors.New("memory: version conflict")
-	// ErrBusy is a reset refused while a consolidation or another reset of
-	// the owner runs.
-	ErrBusy = errors.New("memory consolidation is running")
-	// ErrOff is a memory tool called by a run that does not use memory.
+	// ErrBusy is a reset refused while another reset of the owner runs.
+	ErrBusy = errors.New("memory reset is already running")
+	// ErrOff is a memory operation invoked when memory is disabled.
 	ErrOff = errors.New("memory is off for this run")
+	// ErrConflict is a cloud write whose expected token no longer holds.
+	ErrConflict = errors.New("memory: cloud entry changed")
+	// ErrUnauthorizedSlice is returned when a maintenance slice read targets an
+	// unauthorized run, branch, or sequence range.
+	ErrUnauthorizedSlice = errors.New("memory: unauthorized conversation slice")
 )
 
 // Repos are memory's tables bound to one Tx.
 type Repos struct {
 	Settings SettingsRepo
 	State    StateRepo
+	V2       V2Repo
 }
 
 // Binder returns the Repos bound to tx; memory/data's Binder is one.
@@ -52,11 +56,8 @@ type SettingsRepo interface {
 	Save(ctx context.Context, s domain.MemorySettings, base uint64) error
 }
 
-// Thread is the memory state of one session (branch): its source id, the
-// mode fixed when memory first meets it ("enabled", "disabled" or
-// "polluted"), and its kind. Context is kept only for legacy restore; new
-// threads leave memory_threads.context NULL because context is pinned in
-// ContextEpoch nodes.
+// Thread is the legacy memory_threads row kept during Release 1 for rollback
+// compatibility, taint inheritance on upgrade, and legacy restore.
 type Thread struct {
 	Owner    kernel.OwnerID
 	Branch   kernel.BranchID
@@ -66,61 +67,64 @@ type Thread struct {
 	Context  []string
 }
 
-// The thread modes.
+// Legacy thread modes.
 const (
 	ModeEnabled  = "enabled"
 	ModeDisabled = "disabled"
 	ModePolluted = "polluted"
 )
 
-// StateRepo is the pipeline state in one Tx. Times are unix seconds of the
-// caller's clock. Every write of an owner's pipeline state holds LockUser
-// first, so they run one at a time per owner on both engines.
+// StateRepo holds the Release 1 legacy compatibility queries (kept so rollback
+// to the previous binary and idempotent upgrade/restore work cleanly).
 type StateRepo interface {
 	LockUser(o kernel.OwnerID) error
-	// Epoch is the owner's reset count: work queued under an older one
-	// ends without writing.
-	Epoch(o kernel.OwnerID) (int64, error)
-	Watermark(o kernel.OwnerID, thread string) (int64, bool, error)
-	CompleteStage1(o kernel.OwnerID, thread string, watermark int64, out *domain.Stage1Result, now int64) error
-	MarkStage1(o kernel.OwnerID, thread string, watermark int64) error
-	CompletePhase2(o kernel.OwnerID, selected []domain.Stage1Key, cooldown time.Duration, now int64) error
-	DelayPhase2(o kernel.OwnerID, d time.Duration, now int64) error
-	NotBefore(o kernel.OwnerID) (int64, error)
-	Selected(o kernel.OwnerID, thread string) (bool, error)
-	// SelectKeys are the keys of at most limit eligible outputs used or
-	// updated since cutoff, by usage, from offset; Output reads one exact
-	// version, false when it changed.
-	SelectKeys(o kernel.OwnerID, cutoff int64, limit, offset int) ([]domain.Stage1Key, error)
-	Output(o kernel.OwnerID, k domain.Stage1Key) (domain.Stage1Output, bool, error)
-	Prune(o kernel.OwnerID, cutoff int64, limit int) (int64, error)
-	RecordUsage(o kernel.OwnerID, threads []string, now int64) error
 	MaxThreadCount(o kernel.OwnerID) (int, error)
-	// Clear removes the owner's outputs, watermarks, count, pacing and
-	// baseline and advances the epoch.
 	Clear(o kernel.OwnerID) error
-	// Baseline is the memory root as the last consolidation published it,
-	// nil before any.
-	Baseline(o kernel.OwnerID) (map[string][]byte, error)
-	SaveBaseline(o kernel.OwnerID, files map[string][]byte) error
 	Thread(o kernel.OwnerID, b kernel.BranchID) (Thread, bool, error)
-	ThreadBySource(o kernel.OwnerID, source string) (Thread, bool, error)
-	// AddThread inserts t unless the branch has a row and returns the row
-	// as stored.
-	AddThread(t Thread) (Thread, error)
 	Pollute(o kernel.OwnerID, b kernel.BranchID) error
-	// Restore inserts s's rows as given; a row already stored is an error.
 	Restore(s RestoredState) error
+	ListLegacyOutputs(o kernel.OwnerID) ([]domain.Stage1Output, error)
+	ListLegacyThreads(o kernel.OwnerID) ([]Thread, error)
 }
 
-// Cloud is the owner's memory root: whole-file reads, conditional writes and
-// deletes by entry token ("" is absent), a recursive listing of every entry
-// with its token, and LocalRoot (the local directory path when backed by disk,
-// or "" when backed by cloud space). Read and Delete report a missing file as
-// fs.ErrNotExist; a lost condition is ErrConflict. CloudWrite publishes
-// prepared bytes in the caller's transaction.
+// V2Repo is the transactional Memory v2 lightweight state repository bound to
+// one store.Tx. memory/data.V2Store is its production implementation.
+type V2Repo interface {
+	LockScope(o kernel.OwnerID, scopeID string) error
+	GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState, bool, error)
+	EnsureEnabledAt(o kernel.OwnerID, scopeID string, at time.Time) (time.Time, error)
+	TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, expectedEpoch int64) (bool, error)
+	ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, at time.Time) (bool, error)
+	SetLastToolModel(o kernel.OwnerID, scopeID, model string) error
+	SaveSummaryBaselines(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string) error
+	RecordRunSuccess(o kernel.OwnerID, scopeID string, at time.Time) error
+	RecordRunFailure(o kernel.OwnerID, scopeID string, backoffUntil, at time.Time) (int64, error)
+	ResetScope(o kernel.OwnerID, scopeID string) (int64, error)
+	GetCursor(o kernel.OwnerID, scopeID string, branchID kernel.BranchID) (domain.Cursor, bool, error)
+	InitForkCursor(o kernel.OwnerID, scopeID string, childBranch, forkBranch kernel.BranchID, forkSeq kernel.Seq) (domain.Cursor, error)
+	ScheduleBranchDue(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, dueAt time.Time, lastRunModel string) (*time.Time, error)
+	AdvanceCursor(o kernel.OwnerID, scopeID string, branchID kernel.BranchID, newBranchUpToSeq kernel.Seq, nextDueAt *time.Time, expectedEpoch int64) (*time.Time, error)
+	MarkCursorTainted(o kernel.OwnerID, scopeID string, branchID kernel.BranchID) (*time.Time, error)
+	MarkCursorClosed(o kernel.OwnerID, scopeID string, branchID kernel.BranchID) (*time.Time, error)
+	MinDueAt(o kernel.OwnerID, scopeID string) (*time.Time, error)
+	ListDueCursors(o kernel.OwnerID, scopeID string, asOf time.Time, oldestFirst bool, limit int) ([]domain.Cursor, error)
+	RecordCardRead(o kernel.OwnerID, scopeID, relPath string, runID kernel.RunID, callID string, at time.Time) (bool, error)
+	RecordCardCitation(o kernel.OwnerID, scopeID, relPath string, at time.Time) error
+	SetFrontpageHidden(o kernel.OwnerID, scopeID, relPath string, hidden bool, at time.Time) error
+	GetCardStats(o kernel.OwnerID, scopeID, relPath string) (domain.CardStats, bool, error)
+	ListCardStats(o kernel.OwnerID, scopeID string) ([]domain.CardStats, error)
+	DeleteCardStats(o kernel.OwnerID, scopeID, relPath string) error
+	PruneReadDedup(o kernel.OwnerID, scopeID string, before time.Time) (int64, error)
+	Migrated(o kernel.OwnerID, scopeID, key string) (bool, error)
+	MarkMigrated(o kernel.OwnerID, scopeID, key string, at time.Time) (bool, error)
+}
+
+// CloudWrite publishes prepared bytes inside the caller's fenced transaction.
 type CloudWrite func(context.Context, store.Tx) error
 
+// Cloud is the owner's memory root: whole-file reads, conditional writes and
+// deletes by entry token ("" is absent), recursive listing, and LocalRoot (the
+// host directory path when backed by local disk, or "" when backed by cloud space).
 type Cloud interface {
 	LocalRoot() string
 	PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (CloudWrite, error)
@@ -128,60 +132,4 @@ type Cloud interface {
 	Read(ctx context.Context, o kernel.OwnerID, p string) ([]byte, string, error)
 	Write(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) error
 	Delete(ctx context.Context, o kernel.OwnerID, p string, expected string) error
-}
-
-// ErrConflict is a cloud write whose expected token no longer holds.
-var ErrConflict = errors.New("memory: cloud entry changed")
-
-// Sources is the conversation store as memory reads it.
-type Sources interface {
-	// Records yields b's stored nodes along its path newest first,
-	// omitting any larger than domain.MaxRecordBytes; the caller stops
-	// the walk once it has enough. A deleted branch yields
-	// ErrSourceGone.
-	Records(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) iter.Seq2[wire.Node, error]
-	// Lineage is b's place in its tree: whether b is a delegate branch and its
-	// non-delegate ancestors from parent toward root, stopping before any
-	// delegate branch.
-	Lineage(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, b kernel.BranchID) (Lineage, error)
-	// Alive reports whether b exists and is not deleted.
-	Alive(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) (bool, error)
-	// Recent are o's live user sessions but except whose last activity
-	// is within [from, to], newest first, at most limit.
-	Recent(ctx context.Context, o kernel.OwnerID, except kernel.BranchID, from, to time.Time, limit int) ([]Activity, error)
-}
-
-// Activity is a session and the time of its last activity.
-type Activity struct {
-	Branch kernel.BranchID
-	At     time.Time
-}
-
-// Lineage is a branch's place in its tree. Ancestors lists non-delegate
-// ancestors from parent toward root, stopping before any delegate ancestor
-// (nil for roots and delegate branches).
-type Lineage struct {
-	Delegate  bool
-	Ancestors []kernel.BranchID
-}
-
-// ErrSourceGone is a source branch that was deleted.
-var ErrSourceGone = errors.New("memory: source deleted")
-
-// Models runs the pipeline's model calls on the owner's model route, each
-// fenced by lease. Consolidate returns only once its agent and tools have
-// stopped writing w.
-type Models interface {
-	// ContextWindow is the model's window in tokens, 0 when unknown.
-	ContextWindow(ctx context.Context, o kernel.OwnerID, model string) int
-	// Extract makes one stage-1 call and returns the reply text.
-	Extract(ctx context.Context, c Call, instruction string, inputs []string) (string, error)
-	Consolidate(ctx context.Context, c Call, w *domain.Workspace, prompt string) error
-}
-
-// Call is who a pipeline model call is for and under which lease.
-type Call struct {
-	Owner kernel.OwnerID
-	Model string
-	Lease kernel.LeaseRef
 }

@@ -569,7 +569,7 @@ CREATE TABLE files_spaces (
    - 云空间 `space:/` 读取说明迁入 `ContextEpoch` / `ContextDelta`（仅在 `CloudSpace.Available == true` 时输出）。
    - 拆分 `tools/app/ports.go` 的 `Files` 接口：
      - `ImageStore`（`PutImage`）：始终接线到 `s.Files.Keys`，保证桌面端无云空间时 `Read` 读图和聊天图片附件照常工作；
-     - `CloudReader`（`files.Space` 的 `Read`，只按空间路径读，不认附件键）：云空间关闭时传 `nil`，使 `Read("space:/...")` 明确返回 `"the cloud space is not available"`。
+     - `CloudSpace`（`files.Space`，`Read`、`Write`、`Edit`、`Glob` 按空间路径访问，不认附件键）：云空间关闭时传 `nil`，使这些工具收到 `space:/` 时明确返回 `"the cloud space is not available"`。
 5. **`RunConfig` 停止冻结易变快照**：
    - `agent/app/resolve.go` 的 `ResolveRunConfig.Do` 不再调用 `u.catalog`（`presets.List`），也不再把 `SkillPin` 的正文/描述/哈希冻进 `RunConfig`；当 `len(spec.Skills) > 0` 时仅借助已缓存的 `skilldir`/`userskills` 校验所选技能名存在（保留准入期 `domain.ErrUnknownSkill` 拒绝行为，且无技能配置时 0 I/O 0 SQL）。
    - `RunConfig` 仅保存技能名列表（`SkillNames []SkillName`）与工具组名；`snapshotWire`（`agent/app/snapshot.go`）新增 `skill_names` 字段并继续兼容读取旧版快照里的 `skills` 字段提取名称，保证存量排队任务与回滚期无缝解码。
@@ -612,7 +612,7 @@ CREATE TABLE files_spaces (
 | **存储轴（DB & Blob）** | SQLite + `blob/localfs`；`conv_tool_snapshots` 落本地 SQLite；附件与 `Read` 读图共用 `s.Files.Keys` | SQLite 或 PG + `blob/localfs` 或 `blob/s3`；`conv_tool_snapshots` & `files_spaces` 落主库 | PG + `blob/s3`；`conv_tool_snapshots` & `files_spaces` 落共享 PG，多实例并发幂等 |
 | **执行环境轴** | 本机 `inproc` + `hostexec`（无 Docker 沙箱，`sandbox: false`） | 可选 Docker 沙箱 + 配对电脑 | Docker 沙箱 + 配对电脑 |
 | **进程拓扑轴** | 单进程；不可变缓存仅本进程 | 单进程（或 PG 多进程）；不可变缓存天然多实例安全 | N 进程无状态；`CAS` / `userskills Token` / `space_id` 均为不可变键缓存，零跨进程一致性状态 |
-| **云空间** | **未同步时关闭**（`DisableCloudSpace: true`）：不注册 `CloudTools`、不挂云空间路由、`Read` 拒 `space:/`、`UserSkills=nil`、前端隐藏云空间页、`SpaceID=""` | **开启**（默认）：注册 `CloudTools`、挂云空间路由、`files_spaces` 持久化 `space_id` | **开启**：同 `single`，多实例共享 PG 中同一 `space_id` |
+| **云空间** | **未同步时关闭**（`DisableCloudSpace: true`）：不注册 `CloudTools`、不挂云空间路由、`Read`、`Write`、`Edit`、`Glob` 拒 `space:/`、`UserSkills=nil`、前端隐藏云空间页、`SpaceID=""` | **开启**（默认）：注册 `CloudTools`、挂云空间路由、`files_spaces` 持久化 `space_id` | **开启**：同 `single`，多实例共享 PG 中同一 `space_id` |
 | **技能目录** | `~/.agents/skills`（`skilldir` 实时 `(mtime, size)` 缓存，目录不存在也持续观察） | `SKILLS_DIRS`（`skilldir` 实时缓存）+ 云空间 `.agents/skills`（`userskills` Token 缓存） | 同 `single`（全局 `SKILLS_DIRS` + 各自云空间 `.agents/skills`） |
 | **容器页** | `sandbox == false` -> 前端隐藏容器导航与面板 | 按是否配置 `--sandbox=docker` 决定 `sandbox` 事实，前端据此显隐 | `sandbox == true` -> 前端显示容器页 |
 | **记忆** | 默认启用本机记忆（`Memory.Enabled = true`，`MemoryDir = ~/.agents/memories`，由 `memory/data.Local` 读写本机 Markdown；用户开关 `memory_enabled` 默认关），Epoch 直接注入本机路径、不输出 `cloud_pull`/`cloud_push` | 按部署 YAML `memories.enabled` 开关，走统一 Epoch 钉住 | 同 `single` |
@@ -621,7 +621,7 @@ CREATE TABLE files_spaces (
 
 1. **云空间关闭（无 `FormDesktop` 业务分支）**：
    - `host/wire/options.go` 增加 `DisableCloudSpace bool`（零值 false = 开启，兼容现有 `cmd/server` 与测试）；`cmd/desktop/desktop.go` 显式传入 `DisableCloudSpace: true`。
-   - `host/wire/stack_loop.go` 的 `buildTools`：仅在 `!opt.DisableCloudSpace` 时注册 `toolsapp.CloudTools(...)` 并传入 `GeneralDeps.CloudFiles = s.Files.Keys`；始终传入 `GeneralDeps.Images = s.Files.Keys`。
+   - `host/wire/stack_loop.go` 的 `buildTools`：仅在 `!opt.DisableCloudSpace` 时注册 `toolsapp.CloudTools(...)` 并传入 `GeneralDeps.CloudSpace = s.Files.Space`；始终传入 `GeneralDeps.Images = s.Files.Keys`。
    - `host/wire/stack.go`：仅在 `!opt.DisableCloudSpace` 时构造 `s.AgentCfg.User = s.Files.userSkills()`，否则为 `nil`（`agent/app` 将 `nil` `UserSkills` 视为空目录，0 SQL）。
    - `host/wire/compat.go`：`!opt.DisableCloudSpace` 时 `kit.Services.Space = s.Files.Space`，否则 `nil`；同时修补 `host/compat/cloudspace/cloudspace.go:59-64` 的 `Signed(s)`，在 `s.Space == nil` 时返回 `nil`（不挂载 `/api/signed/cloud-space/*`）。
    - `host/domain/capabilities.go` 与 `host/httpapi/httpapi.go`：`Capabilities` 新增 `CloudSpace bool`（JSON 字段 `"cloud_space"`），由 `hostdomain.Optional{WebSearch, CloudSpace: !opt.DisableCloudSpace}` 派生。
@@ -702,7 +702,7 @@ CREATE TABLE files_spaces (
 2. **运行中修改技能/预设即时生效（`sel.Skills` 维持白名单）**：用户修改本会话 `sel.Skills` 白名单内的本地/云端 `SKILL.md` 描述（或删除/恢复）或增删改已保存 Agent 预设，不再需要等下一条消息重新准入，在正在运行的会话**下一轮模型调用前**即通过尾部 Delta 生效；新建的未选中技能不会自动注入未选择它的 Agent，选入预设/会话后即生效。
 3. **`activate_skill` 与 `Agent` 的工具声明精简**：`activate_skill` 移除 `<available_skills>` 与参数 `name` 的 `Enum` 约束，改为普通字符串校验；`Agent` 移除工具描述末尾的 `Saved agents` 列表；两份目录改由会话上下文中的 Epoch/Delta 注入。
 4. **`TodoReminder` 位置变更**：从每次运行动态抬升到消息最前部的 `Lead`（且下个 run 消失），改为在触发的轮次边界原地追加到 `Body` 尾部并永久留在历史中。
-5. **桌面端云空间与容器页**：未开启云同步的桌面版不再暴露云空间工具（`cloud_pull`/`cloud_push`/`cloud_tree`/`get_download_url`/`get_object_info`）、不再挂载 `/api/v1/cloud-space/*` 与 `/api/signed/cloud-space/*`、拒绝 `Read("space:/...")`、前端隐藏云空间页与容器页（当 `sandbox == false`）。聊天图片附件与 `Read` 读取本地图片保持不变。
+5. **桌面端云空间与容器页**：未开启云同步的桌面版不再暴露云空间工具（`cloud_pull`/`cloud_push`/`cloud_tree`/`get_download_url`/`get_object_info`）、不再挂载 `/api/v1/cloud-space/*` 与 `/api/signed/cloud-space/*`、拒绝 `Read`、`Write`、`Edit`、`Glob` 的 `space:/`、前端隐藏云空间页与容器页（当 `sandbox == false`）。聊天图片附件与 `Read` 读取本地图片保持不变。
 6. **桌面端默认加载 `~/.agents/skills`**：此前 `cmd/desktop` 传空 `SkillsDirs` 导致本地技能不生效；现在默认加载并实时感知 `~/.agents/skills`。
 7. **`Read` 与 `WebSearch` 描述中立化**：`Read` 静态描述不再硬编码 `space:/`（改由有云空间时的 EnvState 说明）；`WebSearch` 静态描述不再硬编码启动年月（改由 EnvState 说明）。
 8. **中途改提示词/切预设的非阻塞前端提示**：在有历史消息的分支上切换预设或修改指令时，输入区显示非阻塞缓存重建提示；后端直接替换顶层 `system` 保持与旧行为一致。
@@ -818,7 +818,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
 1. **`tools` 收敛与双门控**（`internal/tools/domain/`, `internal/tools/app/`）：
    - `Catalog.Select` 仅按注册工具 + `sel` 排序，不依赖 `World`；
    - `Catalog.Execute` 门控 1（未注册工具 / 不在 `sel` 中的已禁用工具返回明确错误）与门控 2（`Needs.World` 缺 `World` 返回 `ErrNeedsWorld`，缺 `FS` 或 `Process` 半边透传 `execenv.ErrUnsupported`）；
-   - `Read` 静态描述不含 `space:/`；`CloudFiles == nil` 时 `Read("space:/...")` 报错但 `Read("/path/a.png")` 仍正常经 `ImageStore.PutImage` 返回图片；
+   - `Read` 静态描述不含 `space:/`；`CloudSpace == nil` 时 `Read("space:/...")` 报错但 `Read("/path/a.png")` 仍正常经 `ImageStore.PutImage` 返回图片；
    - `WebSearch` 在不同启动时间下产出的 `ToolSnapshot.Hash` 逐字节一致。
 2. **缓存与活目录**（`internal/agent/data/skilldir/`, `internal/agent/data/userskills/`, `internal/files/app/`, `internal/conversation/data/`）：
    - `skilldir`：未修改时二次 `List` 断言 **0 次 `ReadFile`**；修改 mtime/size 后立即刷新；启动时不存在的目录在运行中新建后立即被发现；

@@ -8,10 +8,13 @@ import (
 // GroupAliases maps the old system's tool group names to the native groups they
 // became, so presets and requests saved with the old names keep working:
 // runner held the file, shell and todo tools (the cloud transfer tools
-// with them), agent the sub-agent tool. web and s3 kept their names.
+// with them), agent the sub-agent tool, and memories the dedicated memory
+// tools the general file tools replaced, so it selects nothing more. web and
+// s3 kept their names.
 var GroupAliases = map[string][]string{
-	"runner": {"fs", "shell", "todo"},
-	"agent":  {GroupDelegation},
+	"runner":   {"fs", "shell", "todo"},
+	"agent":    {GroupDelegation},
+	"memories": nil,
 }
 
 // ExpandGroups is groups with each alias replaced by its native groups, in
@@ -47,6 +50,9 @@ func SwitchableGroups(groups, client []string) []string {
 	out := []string{}
 	for _, a := range aliases {
 		xs := GroupAliases[a]
+		if len(xs) == 0 {
+			continue
+		}
 		if !slices.ContainsFunc(xs, func(x string) bool { return !slices.Contains(have, x) || shown[x] }) {
 			out = append(out, a)
 			for _, x := range xs {
@@ -55,7 +61,7 @@ func SwitchableGroups(groups, client []string) []string {
 		}
 	}
 	for _, x := range have {
-		if !shown[x] && x != GroupSkills {
+		if !shown[x] && x != GroupSkills && x != GroupInternal {
 			out = append(out, x)
 			shown[x] = true
 		}
@@ -65,11 +71,11 @@ func SwitchableGroups(groups, client []string) []string {
 }
 
 // Groups returns the distinct groups of the registered tools in name
-// order, leaving out GroupSkills, which a run gets by pinning a skill.
+// order, leaving out GroupSkills and GroupInternal.
 func (r *Registry[I]) Groups() []string {
 	var out []string
 	for _, e := range r.All() {
-		if e.Traits.Group != GroupSkills && !slices.Contains(out, e.Traits.Group) {
+		if e.Traits.Group != GroupSkills && e.Traits.Group != GroupInternal && !slices.Contains(out, e.Traits.Group) {
 			out = append(out, e.Traits.Group)
 		}
 	}

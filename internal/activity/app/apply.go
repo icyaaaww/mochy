@@ -53,7 +53,8 @@ func (a *Apply) Do(ctx context.Context, r Repos, changes []domain.Fact) error {
 }
 
 func foldTree(ctx context.Context, r Repos, o kernel.OwnerID, t kernel.TreeID, facts []domain.Fact) error {
-	if _, err := r.Trees.Lock(ctx, o, t); err != nil {
+	hadTree, err := r.Trees.Lock(ctx, o, t)
+	if err != nil {
 		return err
 	}
 	rows, err := r.Entries.ListByTree(ctx, t)
@@ -61,7 +62,7 @@ func foldTree(ctx context.Context, r Repos, o kernel.OwnerID, t kernel.TreeID, f
 		return err
 	}
 	cs := domain.FoldAll(rows, facts)
-	gone := treeGone(facts)
+	gone := treeGone(facts) && (len(cs) > 0 || hadTree)
 	if len(cs) == 0 && !gone && !tasksChanged(facts) {
 		return nil
 	}
@@ -117,6 +118,9 @@ func treeOf(ctx context.Context, r Repos, trees map[kernel.BranchID]kernel.TreeI
 	case domain.TreeDeleted:
 		return f.Tree, f.Owner, true, nil
 	case domain.BranchForked:
+		if f.Origin == domain.OriginMemoryMaintenance {
+			return "", "", false, nil
+		}
 		trees[f.Branch] = f.Tree
 		return f.Tree, f.Owner, true, nil
 	}

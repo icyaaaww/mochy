@@ -181,7 +181,7 @@ export function createScenarioWriter() {
     '/api/machines': { machines: [] },
     '/api/machines/host': { pairing: true, host: null },
     '/api/environment/default': { machine_id: '', host_id: '', sandbox: true },
-    '/api/memory/settings': { enabled: false },
+    '/api/memory/settings': { enabled: false, model: '' },
     '/api/experience/consent': { enabled: false },
     '/api/model/settings': { manual_channel_switch: false },
     [branchPath() + '/environment']: { mounts: [] },

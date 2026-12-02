@@ -106,6 +106,9 @@ func (q *Queries) ListActiveRuns(ctx context.Context, p kernel.Principal, tree *
 	}
 	out := make([]RunView, 0, len(rs))
 	for _, r := range rs {
+		if r.Kind == domain.KindMemoryMaintenance {
+			continue
+		}
 		if tree == nil || r.Tree == *tree {
 			out = append(out, view(r))
 		}

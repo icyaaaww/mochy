@@ -27,6 +27,9 @@ const (
 	// KindRegenerate reruns a branch from a user node on a fork of its own,
 	// appending no message.
 	KindRegenerate RunKind = "regenerate"
+	// KindMemoryMaintenance is an internal background run that maintains
+	// memory files on a temporary hidden branch.
+	KindMemoryMaintenance RunKind = "memory_maintenance"
 )
 
 // ConfigSnapshot is the frozen agent configuration of a run. Body is opaque
@@ -158,12 +161,14 @@ func IsBudgetExhausted(o execdomain.Outcome) bool {
 }
 
 // RunEnded is what run's "run ended" registration point hands on: the
-// identities a context above run needs, the run's kind and the model its
-// config ran, empty when the config does not decode.
+// identities a context above run needs, the run's kind, whether it completed
+// successfully, and the model its config ran, empty when the config does not
+// decode.
 type RunEnded struct {
-	Run    kernel.RunID
-	Owner  kernel.OwnerID
-	Branch kernel.BranchID
-	Kind   RunKind
-	Model  string
+	Run       kernel.RunID
+	Owner     kernel.OwnerID
+	Branch    kernel.BranchID
+	Kind      RunKind
+	Model     string
+	Succeeded bool
 }

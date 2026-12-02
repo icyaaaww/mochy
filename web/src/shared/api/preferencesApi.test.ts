@@ -12,7 +12,8 @@ beforeEach(() => {
 describe('preferencesApi', () => {
   it('reads all three native endpoints in parallel for wildcard topic', async () => {
     api.get.mockImplementation(async (url: string) => {
-      if (url === '/api/memory/settings') return { data: { enabled: true } }
+      if (url === '/api/memory/settings')
+        return { data: { enabled: true, model: 'claude-opus-5-5', default_model: '' } }
       if (url === '/api/experience/consent') return { data: { enabled: true } }
       if (url === '/api/model/settings') return { data: { manual_channel_switch: false } }
       throw new Error(`unexpected url ${url}`)
@@ -20,6 +21,9 @@ describe('preferencesApi', () => {
 
     await expect(prefs.getPreferences()).resolves.toEqual({
       memory_enabled: true,
+      memory_model: 'claude-opus-5-5',
+      memory_default_model: '',
+      memory_retry_at: '',
       experience_improvement_enabled: true,
       manual_channel_switch: false,
     })
@@ -30,7 +34,8 @@ describe('preferencesApi', () => {
 
   it('preserves consent safety on partial failure by omitting failed domains', async () => {
     api.get.mockImplementation(async (url: string) => {
-      if (url === '/api/memory/settings') return { data: { enabled: true } }
+      if (url === '/api/memory/settings')
+        return { data: { enabled: true, model: 'claude-opus-5-5', default_model: '' } }
       if (url === '/api/experience/consent') throw new Error('consent unavailable')
       if (url === '/api/model/settings') return { data: { manual_channel_switch: true } }
       throw new Error(`unexpected url ${url}`)
@@ -39,6 +44,9 @@ describe('preferencesApi', () => {
     const result = await prefs.getPreferences('*')
     expect(result).toEqual({
       memory_enabled: true,
+      memory_model: 'claude-opus-5-5',
+      memory_default_model: '',
+      memory_retry_at: '',
       manual_channel_switch: true,
     })
     expect('experience_improvement_enabled' in result).toBe(false)
@@ -56,9 +64,44 @@ describe('preferencesApi', () => {
     await expect(prefs.getModelSettings()).rejects.toThrow('must be a boolean')
   })
 
-  it('reads a single topic from only its owner endpoint', async () => {
+  it('reads the deployment default and the retry time with the memory topic', async () => {
+    api.get.mockResolvedValueOnce({
+      data: {
+        enabled: true,
+        model: '',
+        default_model: 'grok-5',
+        retry_at: '2026-12-01T10:30:00Z',
+      },
+    })
+    await expect(prefs.getPreferences('memory')).resolves.toEqual({
+      memory_enabled: true,
+      memory_model: '',
+      memory_default_model: 'grok-5',
+      memory_retry_at: '2026-12-01T10:30:00Z',
+    })
+  })
+
+  it('leaves the model fields out for a server that does not send them, keeping the switch', async () => {
     api.get.mockResolvedValueOnce({ data: { enabled: true } })
-    await expect(prefs.getPreferences('memory')).resolves.toEqual({ memory_enabled: true })
+    await expect(prefs.getPreferences('memory')).resolves.toEqual({
+      memory_enabled: true,
+      memory_retry_at: '',
+    })
+    api.put.mockResolvedValueOnce({ data: { enabled: false } })
+    await expect(prefs.updatePreferences({ memory_enabled: false })).resolves.toEqual({
+      memory_enabled: false,
+      memory_retry_at: '',
+    })
+  })
+
+  it('reads a single topic from only its owner endpoint', async () => {
+    api.get.mockResolvedValueOnce({ data: { enabled: true, model: '', default_model: '' } })
+    await expect(prefs.getPreferences('memory')).resolves.toEqual({
+      memory_enabled: true,
+      memory_model: '',
+      memory_default_model: '',
+      memory_retry_at: '',
+    })
     expect(api.get).toHaveBeenLastCalledWith('/api/memory/settings')
 
     api.get.mockResolvedValueOnce({ data: { enabled: false } })
@@ -75,9 +118,12 @@ describe('preferencesApi', () => {
   })
 
   it('writes each switch directly to its owner endpoint', async () => {
-    api.put.mockResolvedValueOnce({ data: { enabled: true } })
+    api.put.mockResolvedValueOnce({ data: { enabled: true, model: 'm1', default_model: '' } })
     await expect(prefs.updatePreferences({ memory_enabled: true })).resolves.toEqual({
       memory_enabled: true,
+      memory_model: 'm1',
+      memory_default_model: '',
+      memory_retry_at: '',
     })
     expect(api.put).toHaveBeenLastCalledWith('/api/memory/settings', { enabled: true })
 
@@ -94,5 +140,37 @@ describe('preferencesApi', () => {
     expect(api.put).toHaveBeenLastCalledWith('/api/model/settings', {
       manual_channel_switch: true,
     })
+  })
+
+  it('writes the memory model through the memory endpoint, sending only the fields given', async () => {
+    api.put.mockResolvedValueOnce({ data: { enabled: true, model: 'claude-opus-5-5' } })
+    await expect(prefs.updatePreferences({ memory_model: 'claude-opus-5-5' })).resolves.toEqual({
+      memory_enabled: true,
+      memory_model: 'claude-opus-5-5',
+      memory_retry_at: '',
+    })
+    expect(api.put).toHaveBeenLastCalledWith('/api/memory/settings', { model: 'claude-opus-5-5' })
+
+    // '' clears the choice: memory takes the deployment default.
+    api.put.mockResolvedValueOnce({ data: { enabled: true, model: '' } })
+    await expect(prefs.updatePreferences({ memory_model: '' })).resolves.toEqual({
+      memory_enabled: true,
+      memory_model: '',
+      memory_retry_at: '',
+    })
+    expect(api.put).toHaveBeenLastCalledWith('/api/memory/settings', { model: '' })
+
+    api.put.mockResolvedValueOnce({ data: { enabled: false, model: 'm2' } })
+    await prefs.updatePreferences({ memory_enabled: false, memory_model: 'm2' })
+    expect(api.put).toHaveBeenCalledTimes(3)
+    expect(api.put).toHaveBeenLastCalledWith('/api/memory/settings', {
+      enabled: false,
+      model: 'm2',
+    })
+  })
+
+  it('rejects a failed memory write', async () => {
+    api.put.mockRejectedValueOnce(new Error('500'))
+    await expect(prefs.updatePreferences({ memory_model: 'm1' })).rejects.toThrow('500')
   })
 })

@@ -1,0 +1,334 @@
+package data
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/memory/domain"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
+)
+
+// V2Store provides transactional access to the Memory v2 lightweight state
+// tables (memory_state, memory_cursors, memory_card_stats, memory_card_read_dedup)
+// inside one store.Tx. All per-(owner, scope_id) state transitions serialize on
+// memory_state via LockScope so PostgreSQL READ COMMITTED transactions never
+// race on min(due_at), active_run_id, or reset_epoch.
+type V2Store struct {
+	tx     store.Tx
+	engine store.Engine
+}
+
+// NewV2Store binds a V2Store to tx on engine.
+func NewV2Store(tx store.Tx, engine store.Engine) *V2Store {
+	return &V2Store{tx: tx, engine: engine}
+}
+
+func (s *V2Store) q() query.Q { return query.Of(s.tx) }
+
+// LockScope seeds the (owner, scope_id) row in memory_state if absent and takes
+// a row-level FOR UPDATE lock on PostgreSQL (SQLite serializes writers natively).
+func (s *V2Store) LockScope(o kernel.OwnerID, scopeID string) error {
+	sc := domain.NormalizeScopeID(scopeID)
+	if _, err := s.q().Exec(
+		`INSERT INTO memory_state (owner, scope_id) VALUES (?, ?) ON CONFLICT (owner, scope_id) DO NOTHING`,
+		string(o), sc,
+	); err != nil {
+		return wrap("seed memory state", err)
+	}
+	var one int64
+	err := s.q().QueryRow(
+		`SELECT 1 FROM memory_state WHERE owner = ? AND scope_id = ?`+query.Pick(s.engine, " FOR UPDATE", ""),
+		string(o), sc,
+	).Scan(&one)
+	return wrap("lock memory scope", err)
+}
+
+// GetState reads the memory_state row for (owner, scope_id). When absent,
+// found is false and the returned state carries zero defaults for that key.
+func (s *V2Store) GetState(o kernel.OwnerID, scopeID string) (domain.MemoryState, bool, error) {
+	sc := domain.NormalizeScopeID(scopeID)
+	st := domain.MemoryState{Owner: o, ScopeID: sc}
+	var (
+		activeRun     string
+		activeBranch  string
+		tokensJSON    string
+		summariesJSON string
+	)
+	err := s.q().QueryRow(`SELECT enabled_at, reset_epoch, active_run_id, active_branch, active_to_seq, last_tool_model,
+	last_tokens_json, last_generated_summaries_json, backoff_until, fail_count, last_run_at
+FROM memory_state WHERE owner = ? AND scope_id = ?`, string(o), sc).Scan(
+		&st.EnabledAt, &st.ResetEpoch, &activeRun, &activeBranch, &st.Active.ToSeq, &st.LastToolModel,
+		&tokensJSON, &summariesJSON, &st.BackoffUntil, &st.FailCount, &st.LastRunAt,
+	)
+	if errors.Is(err, store.ErrNotFound) {
+		return st, false, nil
+	}
+	if err != nil {
+		return domain.MemoryState{}, false, wrap("read memory state", err)
+	}
+	st.ActiveRunID = kernel.RunID(activeRun)
+	st.Active.Branch = kernel.BranchID(activeBranch)
+	if tokensJSON != "" && tokensJSON != "{}" {
+		st.LastTokens = map[string]string{}
+		if err := json.Unmarshal([]byte(tokensJSON), &st.LastTokens); err != nil {
+			return domain.MemoryState{}, false, wrap("decode last_tokens_json", err)
+		}
+	}
+	if summariesJSON != "" && summariesJSON != "{}" {
+		st.LastGeneratedSummaries = map[string]string{}
+		if err := json.Unmarshal([]byte(summariesJSON), &st.LastGeneratedSummaries); err != nil {
+			return domain.MemoryState{}, false, wrap("decode last_generated_summaries_json", err)
+		}
+	}
+	return st, true, nil
+}
+
+// EnsureEnabledAt records the first time memory was enabled for (owner, scope_id)
+// without overwriting an existing enabled_at timestamp, returning the stored value.
+func (s *V2Store) EnsureEnabledAt(o kernel.OwnerID, scopeID string, at time.Time) (time.Time, error) {
+	sc := domain.NormalizeScopeID(scopeID)
+	if err := s.LockScope(o, sc); err != nil {
+		return time.Time{}, err
+	}
+	if _, err := s.q().Exec(
+		`UPDATE memory_state SET enabled_at = COALESCE(enabled_at, ?) WHERE owner = ? AND scope_id = ?`,
+		at, string(o), sc,
+	); err != nil {
+		return time.Time{}, wrap("ensure enabled_at", err)
+	}
+	var enabledAt time.Time
+	if err := s.q().QueryRow(
+		`SELECT enabled_at FROM memory_state WHERE owner = ? AND scope_id = ?`,
+		string(o), sc,
+	).Scan(&enabledAt); err != nil {
+		return time.Time{}, wrap("read enabled_at", err)
+	}
+	return enabledAt, nil
+}
+
+// TryAcquireActiveRun atomically claims active_run_id = runID with target when
+// no librarian run is active and reset_epoch matches expectedEpoch. Returns
+// acquired=false without error when another run holds the slot or the epoch
+// moved.
+func (s *V2Store) TryAcquireActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, target domain.ActiveTarget, expectedEpoch int64) (bool, error) {
+	if runID == "" {
+		return false, fmt.Errorf("memory: acquire active run: empty run id")
+	}
+	sc := domain.NormalizeScopeID(scopeID)
+	if _, err := s.q().Exec(
+		`INSERT INTO memory_state (owner, scope_id) VALUES (?, ?) ON CONFLICT (owner, scope_id) DO NOTHING`,
+		string(o), sc,
+	); err != nil {
+		return false, wrap("seed memory state", err)
+	}
+	return s.affected("acquire active run", `UPDATE memory_state SET active_run_id = ?, active_branch = ?, active_to_seq = ?
+WHERE owner = ? AND scope_id = ? AND active_run_id = '' AND reset_epoch = ?`,
+		string(runID), string(target.Branch), int64(target.ToSeq), string(o), sc, expectedEpoch)
+}
+
+func (s *V2Store) affected(what, stmt string, args ...any) (bool, error) {
+	res, err := s.q().Exec(stmt, args...)
+	if err != nil {
+		return false, wrap(what, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, wrap(what+" rows", err)
+	}
+	return n == 1, nil
+}
+
+// ReleaseActiveRun clears active_run_id when it still matches runID and updates
+// last_run_at. Returns released=true if runID held the slot.
+func (s *V2Store) ReleaseActiveRun(o kernel.OwnerID, scopeID string, runID kernel.RunID, at time.Time) (bool, error) {
+	return s.affected("release active run", `UPDATE memory_state SET active_run_id = '', active_branch = '', active_to_seq = 0, last_run_at = ?
+WHERE owner = ? AND scope_id = ? AND active_run_id = ?`,
+		at, string(o), domain.NormalizeScopeID(scopeID), string(runID))
+}
+
+// SetLastToolModel records the most recent successful text+tool-capable model
+// for consolidation fallback. Empty model names are ignored.
+func (s *V2Store) SetLastToolModel(o kernel.OwnerID, scopeID, model string) error {
+	if model == "" {
+		return nil
+	}
+	sc := domain.NormalizeScopeID(scopeID)
+	_, err := s.q().Exec(`INSERT INTO memory_state (owner, scope_id, last_tool_model) VALUES (?, ?, ?)
+ON CONFLICT (owner, scope_id) DO UPDATE SET last_tool_model = excluded.last_tool_model`,
+		string(o), sc, model)
+	return wrap("set last tool model", err)
+}
+
+// SaveSummaryBaselines updates last_tokens_json and last_generated_summaries_json
+// fenced by reset_epoch == expectedEpoch. Every key must be a valid relative path.
+func (s *V2Store) SaveSummaryBaselines(o kernel.OwnerID, scopeID string, expectedEpoch int64, tokens, summaries map[string]string) error {
+	for p := range tokens {
+		if err := domain.ValidateRelPath(p); err != nil {
+			return fmt.Errorf("memory: baseline token path %q: %w", p, err)
+		}
+	}
+	for p := range summaries {
+		if err := domain.ValidateRelPath(p); err != nil {
+			return fmt.Errorf("memory: baseline summary path %q: %w", p, err)
+		}
+	}
+	if tokens == nil {
+		tokens = map[string]string{}
+	}
+	if summaries == nil {
+		summaries = map[string]string{}
+	}
+	tokBytes, err := json.Marshal(tokens)
+	if err != nil {
+		return wrap("encode last_tokens_json", err)
+	}
+	sumBytes, err := json.Marshal(summaries)
+	if err != nil {
+		return wrap("encode last_generated_summaries_json", err)
+	}
+	sc := domain.NormalizeScopeID(scopeID)
+	if err := s.LockScope(o, sc); err != nil {
+		return err
+	}
+	res, err := s.q().Exec(
+		`UPDATE memory_state SET last_tokens_json = ?, last_generated_summaries_json = ?
+WHERE owner = ? AND scope_id = ? AND reset_epoch = ?`,
+		string(tokBytes), string(sumBytes), string(o), sc, expectedEpoch,
+	)
+	if err != nil {
+		return wrap("save summary baselines", err)
+	}
+	if err := query.ExpectOne(res); err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			return domain.ErrEpochMismatch
+		}
+		return wrap("save summary baselines", err)
+	}
+	return nil
+}
+
+// RecordRunSuccess clears failure backoff counters and records last_run_at.
+func (s *V2Store) RecordRunSuccess(o kernel.OwnerID, scopeID string, at time.Time) error {
+	sc := domain.NormalizeScopeID(scopeID)
+	_, err := s.q().Exec(`INSERT INTO memory_state (owner, scope_id, fail_count, backoff_until, last_run_at)
+VALUES (?, ?, 0, NULL, ?)
+ON CONFLICT (owner, scope_id) DO UPDATE SET
+	fail_count = 0,
+	backoff_until = NULL,
+	last_run_at = excluded.last_run_at`,
+		string(o), sc, at)
+	return wrap("record run success", err)
+}
+
+// RecordRunFailure increments fail_count, sets backoff_until and last_run_at,
+// and returns the new fail_count.
+func (s *V2Store) RecordRunFailure(o kernel.OwnerID, scopeID string, backoffUntil, at time.Time) (int64, error) {
+	sc := domain.NormalizeScopeID(scopeID)
+	if err := s.LockScope(o, sc); err != nil {
+		return 0, err
+	}
+	if _, err := s.q().Exec(
+		`UPDATE memory_state SET fail_count = fail_count + 1, backoff_until = ?, last_run_at = ? WHERE owner = ? AND scope_id = ?`,
+		backoffUntil, at, string(o), sc,
+	); err != nil {
+		return 0, wrap("record run failure", err)
+	}
+	var count int64
+	if err := s.q().QueryRow(
+		`SELECT fail_count FROM memory_state WHERE owner = ? AND scope_id = ?`,
+		string(o), sc,
+	).Scan(&count); err != nil {
+		return 0, wrap("read fail_count", err)
+	}
+	return count, nil
+}
+
+// ResetScope atomically advances reset_epoch, clears active_run_id, baselines,
+// and backoff state, wipes card stats, read dedup entries, vectors, and
+// untainted cursors for (owner, scope_id), and resets progress on tainted
+// cursors while preserving tainted=true so polluted branches stay gated after
+// reset. Returns the new reset_epoch.
+func (s *V2Store) ResetScope(o kernel.OwnerID, scopeID string) (int64, error) {
+	sc := domain.NormalizeScopeID(scopeID)
+	if err := s.LockScope(o, sc); err != nil {
+		return 0, err
+	}
+	if _, err := s.q().Exec(`UPDATE memory_state
+SET reset_epoch = reset_epoch + 1,
+	active_run_id = '',
+	active_branch = '',
+	active_to_seq = 0,
+	last_tokens_json = '{}',
+	last_generated_summaries_json = '{}',
+	backoff_until = NULL,
+	fail_count = 0
+WHERE owner = ? AND scope_id = ?`, string(o), sc); err != nil {
+		return 0, wrap("advance reset_epoch", err)
+	}
+	var epoch int64
+	if err := s.q().QueryRow(
+		`SELECT reset_epoch FROM memory_state WHERE owner = ? AND scope_id = ?`,
+		string(o), sc,
+	).Scan(&epoch); err != nil {
+		return 0, wrap("read reset_epoch", err)
+	}
+	if _, err := s.q().Exec(
+		`DELETE FROM memory_cursors WHERE owner = ? AND scope_id = ? AND tainted = ?`,
+		string(o), sc, false,
+	); err != nil {
+		return 0, wrap("clear untainted cursors", err)
+	}
+	if _, err := s.q().Exec(
+		`UPDATE memory_cursors SET inherited_up_to_seq = 0, branch_up_to_seq = 0, due_at = NULL, reset_epoch = ?
+WHERE owner = ? AND scope_id = ? AND tainted = ?`,
+		epoch, string(o), sc, true,
+	); err != nil {
+		return 0, wrap("reset tainted cursors", err)
+	}
+	for _, stmt := range []string{
+		`DELETE FROM memory_card_stats WHERE owner = ? AND scope_id = ?`,
+		`DELETE FROM memory_card_read_dedup WHERE owner = ? AND scope_id = ?`,
+		`DELETE FROM memory_vectors WHERE owner = ? AND scope_id = ?`,
+		`DELETE FROM memory_migrated WHERE owner = ? AND scope_id = ?`,
+	} {
+		if _, err := s.q().Exec(stmt, string(o), sc); err != nil {
+			return 0, wrap("clear v2 scope tables", err)
+		}
+	}
+	return epoch, nil
+}
+
+// MarkMigrated records that the legacy item key became a card; it reports
+// whether key was new, so a caller migrates each item once.
+func (s *V2Store) MarkMigrated(o kernel.OwnerID, scopeID, key string, at time.Time) (bool, error) {
+	return s.affected("mark migrated", `INSERT INTO memory_migrated (owner, scope_id, source_key, migrated_at)
+VALUES (?, ?, ?, ?) ON CONFLICT (owner, scope_id, source_key) DO NOTHING`,
+		string(o), domain.NormalizeScopeID(scopeID), key, at)
+}
+
+// Migrated reports whether the legacy item key was already migrated.
+func (s *V2Store) Migrated(o kernel.OwnerID, scopeID, key string) (bool, error) {
+	var one int64
+	err := s.q().QueryRow(`SELECT 1 FROM memory_migrated WHERE owner = ? AND scope_id = ? AND source_key = ?`,
+		string(o), domain.NormalizeScopeID(scopeID), key).Scan(&one)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, wrap("read migrated", err)
+}
+
+func (s *V2Store) currentEpoch(o kernel.OwnerID, scopeID string) (int64, error) {
+	var epoch int64
+	err := s.q().QueryRow(
+		`SELECT reset_epoch FROM memory_state WHERE owner = ? AND scope_id = ?`,
+		string(o), scopeID,
+	).Scan(&epoch)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, nil
+	}
+	return epoch, wrap("read reset_epoch", err)
+}

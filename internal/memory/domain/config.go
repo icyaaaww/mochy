@@ -1,39 +1,33 @@
-// Package domain is Codex memory v2 (openai/codex@6ae8b8aa7c608730d4315d59c5c081897ae02780,
-// Apache-2.0, LICENSE.codex) as pure rules: the five templates and two
-// extension blocks verbatim, extraction evidence and its budgets, secret
-// redaction, the stage-1 output contract, the summary check, the memory
-// files and tools over a Files store, the consolidation workspace and its
-// diff, and the deployment configuration with upstream's defaults.
+// Package domain is memory's pure rules: the memory root's layout, topic
+// cards and their frontmatter, deterministic summary selection and markerless
+// edit classification, token budgets, increment scheduling, and the
+// deployment configuration. Extraction evidence and secret redaction keep
+// Codex memory's rules (openai/codex@6ae8b8aa7c608730d4315d59c5c081897ae02780,
+// Apache-2.0, LICENSE.codex).
 package domain
 
-import "time"
-
-// The memory root and its fixed layout, relative to the owner's cloud
-// space; the read path names it under /cloud.
+// The memory root, relative to the owner's cloud space, and the files the
+// previous release kept there, read when migrating.
 const (
-	CloudRoot        = ".agents/memories"
-	SummaryFile      = "memory_summary.md"
-	NotesDir         = "extensions/ad_hoc/notes"
-	InstructionsFile = "extensions/ad_hoc/instructions.md"
-	DiffFile         = "phase2_workspace_diff.md"
-	// SuccessCooldown paces consolidations after one that produced
-	// content; RetryDelay is the wait after one out of retries.
-	SuccessCooldown    = 6 * time.Hour
-	RetryDelay         = time.Hour
+	CloudRoot          = ".agents/memories"
+	SummaryFile        = "memory_summary.md"
+	NotesDir           = "extensions/ad_hoc/notes"
 	ScanLimit          = 5000
-	PruneBatchSize     = 200
 	ReadinessThreshold = 20
 )
 
-// Config keeps upstream's defaults. Enabled is the deployment switch;
-// GenerateMemories selects new sessions' eligibility, not whether old ones
-// run.
+// Config holds memory deployment settings. Enabled is the deployment switch;
+// GenerateMemories selects new sessions' eligibility. ExtractModel and
+// ConsolidationModel, the previous release's memory models, are the
+// deployment's default memory model, used when the owner chose none;
+// DedicatedTools remains decoded for existing deploy configs.
 type Config struct {
 	Enabled                        bool
 	GenerateMemories               bool
 	UseMemories                    bool
 	DedicatedTools                 bool
 	DisableOnExternalContext       bool
+	VectorPreRecall                bool
 	MaxRolloutsPerStartup          int
 	MaxRolloutAgeDays              int
 	MinRolloutIdleHours            int
@@ -42,6 +36,15 @@ type Config struct {
 	MaxUnusedDays                  int
 	ExtractModel                   string
 	ConsolidationModel             string
+}
+
+// DefaultMemoryModel is the deployment's memory model for owners who chose
+// none: the previous release's consolidation model, else its extract model.
+func (c Config) DefaultMemoryModel() string {
+	if c.ConsolidationModel != "" {
+		return c.ConsolidationModel
+	}
+	return c.ExtractModel
 }
 
 // DefaultConfig is upstream's configuration with memory off.

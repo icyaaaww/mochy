@@ -23,6 +23,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	app "github.com/mochyai/mochy/internal/run/app/loop"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
@@ -336,7 +337,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 			return callOut("wrote", false), nil
 		})
 		h.tool(toolsdomain.ToolRead, safeRead, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
-			if toolsdomain.ReadNeedsWorld(inv.Args) {
+			if toolsdomain.FileCallNeedsWorld(toolsdomain.ToolRead, inv.Args) {
 				t.Errorf("local Read(%s) should have been atomically pre-closed", inv.Args)
 			}
 			return callOut("cloud-notes", false), nil
@@ -551,7 +552,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 			turn{text: "done", stop: "stop"})
 		var all []toolrt.Tool
 		all = append(all, toolsapp.GeneralTools(toolsapp.GeneralDeps{
-			CloudFiles: stubCloudReader{"notes.txt": "hello from cloud"},
+			CloudSpace: stubSpace{"notes.txt": "hello from cloud"},
 			Clock:      h.clock,
 		})...)
 		all = append(all, apptest.WebTools(nil, stubWebFetcher{body: strings.Repeat("a", 35000)})...)
@@ -883,14 +884,34 @@ func TestBarrierEdgeCasesCancelErrorPanicDeclared(t *testing.T) {
 	})
 }
 
-type stubCloudReader map[string]string
+// stubSpace is a read-only space of files by path.
+type stubSpace map[string]string
 
-func (s stubCloudReader) Read(_ context.Context, _ kernel.OwnerID, p filesdomain.Path, _, _ int64) (filesdomain.EntryView, io.ReadCloser, error) {
+func (stubSpace) SpaceID(context.Context, kernel.OwnerID) (string, error) { return "space-1", nil }
+
+func (stubSpace) Walk(context.Context, kernel.OwnerID, filesdomain.Path, func(filesdomain.EntryView) error) error {
+	return nil
+}
+
+func (s stubSpace) Stat(_ context.Context, _ kernel.OwnerID, p filesdomain.Path) (filesdomain.EntryView, error) {
 	body, ok := s[p.String()]
 	if !ok {
-		return filesdomain.EntryView{}, nil, errors.New("not found")
+		return filesdomain.EntryView{}, filesdomain.ErrNotFound
 	}
-	return filesdomain.EntryView{Path: p, Size: int64(len(body)), MediaType: "text/plain"}, io.NopCloser(strings.NewReader(body)), nil
+	return filesdomain.EntryView{Path: p, Size: int64(len(body)), MediaType: "text/plain", Token: "t1"}, nil
+}
+
+func (s stubSpace) Read(ctx context.Context, o kernel.OwnerID, p filesdomain.Path, _, _ int64) (filesdomain.EntryView, io.ReadCloser, error) {
+	v, err := s.Stat(ctx, o, p)
+	if err != nil {
+		return v, nil, err
+	}
+	return v, io.NopCloser(strings.NewReader(s[p.String()])), nil
+}
+
+func (stubSpace) PutExpected(context.Context, kernel.OwnerID, filesdomain.Path, []byte, string, filesdomain.EntryToken,
+	func(context.Context, store.Tx) error) (filesdomain.EntryView, error) {
+	return filesdomain.EntryView{}, errors.New("read-only space")
 }
 
 type stubWebFetcher struct{ body string }

@@ -2,8 +2,6 @@ package domain
 
 import (
 	"encoding/json"
-	"iter"
-	"slices"
 	"strings"
 
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -166,50 +164,6 @@ func textOf(n wire.Node) string {
 		}
 	}
 	return b.String()
-}
-
-// RecentEvidence keeps the newest response items that fit MaxRolloutBytes:
-// it walks records newest first, stops at the first item that does not fit
-// and restores source order (rollout_input.rs).
-func RecentEvidence(records iter.Seq2[wire.Node, error]) ([]Evidence, error) {
-	remaining := MaxRolloutBytes
-	var selected []Evidence
-	for record, err := range records {
-		if err != nil {
-			return nil, err
-		}
-		items := MessageEvidence(record)
-		for i := len(items) - 1; i >= 0; i-- {
-			encoded, _ := json.Marshal(items[i].Item) // strings and string maps only
-			if len(encoded) > remaining {
-				slices.Reverse(selected)
-				return selected, nil
-			}
-			remaining -= len(encoded)
-			selected = append(selected, items[i])
-		}
-	}
-	slices.Reverse(selected)
-	return selected, nil
-}
-
-const (
-	// effectiveContextWindowPercent is ModelInfo.effective_context_window_percent's
-	// serde default, which every bundled model keeps.
-	effectiveContextWindowPercent = 95
-	// rolloutContextWindowPercent and defaultRolloutTokenLimit are
-	// stage_one's CONTEXT_WINDOW_PERCENT and DEFAULT_ROLLOUT_TOKEN_LIMIT.
-	rolloutContextWindowPercent = 70
-	defaultRolloutTokenLimit    = 150000
-)
-
-// RolloutTokenLimit is 70% of the model's effective window, the fallback
-// when the window is unknown.
-func RolloutTokenLimit(contextWindow int) int {
-	if contextWindow <= 0 {
-		return defaultRolloutTokenLimit
-	}
-	return max(contextWindow*effectiveContextWindowPercent/100*rolloutContextWindowPercent/100, 1)
 }
 
 // SerializeEvidence orders items by provenance tier, selects newest first

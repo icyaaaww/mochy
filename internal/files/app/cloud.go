@@ -21,6 +21,7 @@ type Space struct {
 	read    *ReadEntry
 	stat    *StatEntry
 	put     *PutEntry
+	write   *WriteEntry
 	del     *DeleteEntry
 	tree    *DeleteTree
 	folder  *MakeFolder
@@ -36,8 +37,10 @@ type Space struct {
 // NewSpace builds Space; grantKey signs the put grants of a server upload
 // plan, which live grantTTL.
 func NewSpace(t Transactor, bind Binder, b Blobs, c Clock, cfg Config, grantKey []byte, grantTTL time.Duration) *Space {
+	write := NewWriteEntry(t, bind, b, c, cfg)
+	stat := NewStatEntry(t, bind, cfg)
 	return &Space{list: NewListSpace(t, bind, cfg), browse: NewBrowseSpace(t, bind, cfg),
-		read: NewReadEntry(t, bind, b, cfg), stat: NewStatEntry(t, bind, cfg), put: NewPutEntry(t, bind, b, c, cfg),
+		read: NewReadEntry(t, bind, b, cfg), stat: stat, put: &PutEntry{write: write, stat: stat}, write: write,
 		del: NewDeleteEntry(t, bind, c, cfg), tree: NewDeleteTree(t, bind, c, cfg), folder: NewMakeFolder(t, bind, cfg),
 		url: NewEntryURL(t, bind, b, cfg), grants: NewPutGrants(grantKey, grantTTL, t, bind, b, c, cfg),
 		attach: NewUploadAttachment(t, bind, b, c, cfg),
@@ -69,6 +72,14 @@ func (s *Space) Stat(ctx context.Context, owner kernel.OwnerID, p domain.Path) (
 // Put writes data to p over whatever it holds.
 func (s *Space) Put(ctx context.Context, owner kernel.OwnerID, p domain.Path, data []byte, mediaType string) (domain.EntryView, error) {
 	return s.put.Do(ctx, WriteRequest{Actor: userOf(owner), Path: p, Data: data, MediaType: mediaType})
+}
+
+// PutExpected writes data to p only when p currently holds expected token
+// ("" requires p to be absent). Unlike Put, it never retries on conflict;
+// a concurrent modification fails with domain.ErrVersionConflict.
+func (s *Space) PutExpected(ctx context.Context, owner kernel.OwnerID, p domain.Path, data []byte, mediaType string, expected domain.EntryToken,
+	check func(context.Context, store.Tx) error) (domain.EntryView, error) {
+	return s.write.Do(ctx, WriteRequest{Actor: userOf(owner), Path: p, Data: data, MediaType: mediaType, Expected: expected, Check: check})
 }
 
 // Delete removes the entry at p whatever it holds; a missing entry is

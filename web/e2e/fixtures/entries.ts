@@ -87,7 +87,7 @@ export const activityStreamBody = (snapshot: { trees: Record<string, unknown> })
 export const isApiRequest = (url: URL) => url.pathname.startsWith('/api/')
 
 export const preferenceResponses: Record<string, unknown> = {
-  '/api/memory/settings': { enabled: false },
+  '/api/memory/settings': { enabled: false, model: '' },
   '/api/experience/consent': { enabled: false },
   '/api/model/settings': { manual_channel_switch: false },
 }

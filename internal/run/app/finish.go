@@ -29,6 +29,7 @@ func driveIn(r domain.Record, lease kernel.LeaseRef, canceled bool, auto []kerne
 	}
 	lin := r.Lineage
 	spec := loop.AttemptSpec{Run: r.ID, Exec: r.Exec(), Owner: r.Owner, Tree: r.Tree, Branch: r.Branch,
+		Kind: string(r.Kind), Maintenance: r.Kind == domain.KindMemoryMaintenance,
 		RootRun: lin.Root, RootBranch: lin.RootBranch, AdmitKey: string(r.AdmitKey), Lease: lease, Canceled: canceled,
 		AutoBackground: auto,
 		Config: loop.AttemptConfig{Agent: string(cfg.Source.ID), Mode: string(cfg.Mode),

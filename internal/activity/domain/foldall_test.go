@@ -84,3 +84,18 @@ func TestDiff(t *testing.T) {
 		})
 	}
 }
+
+func TestFoldSkipsMemoryMaintenanceOrigin(t *testing.T) {
+	facts := []Fact{
+		BranchForked{Branch: "m1", Owner: "alice", Tree: "tm", Origin: OriginMemoryMaintenance, At: t0},
+		RunStarted{Branch: "m1", Run: "r1", At: t0},
+		MessageCommitted{Branch: "m1", Head: 1, At: t0,
+			Nodes: []wire.CommittedNode{{No: 1, Role: wire.RoleUser, Visible: true, Preview: "extract", Turn: true}}},
+		TitleSet{Branch: "m1", Title: "hidden"},
+		RunEnded{Branch: "m1", Run: "r1", Outcome: OutcomeCompleted},
+		BranchDeleted{Branch: "m1"},
+	}
+	if cs := FoldAll(nil, facts); len(cs) != 0 {
+		t.Fatalf("FoldAll for memory maintenance produced %+v, want none", cs)
+	}
+}

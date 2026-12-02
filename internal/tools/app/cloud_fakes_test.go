@@ -23,6 +23,7 @@ import (
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/app"
@@ -260,28 +261,99 @@ func writeEntry(tw *tar.Writer, name string, data []byte) {
 // memSpace is an owner's cloud space in memory: Path → bytes. getErr fails
 // reads of a path, putErr every write.
 type memSpace struct {
-	mu     sync.Mutex
-	data   map[string][]byte
-	getErr map[string]error
-	putErr error
-	gets   atomic.Int32
-	puts   atomic.Int32
+	mu                sync.Mutex
+	spaceID           string
+	spaceIDErr        error
+	seq               int64
+	data              map[string][]byte
+	tokens            map[string]filesdomain.EntryToken
+	mtimes            map[string]time.Time
+	getErr            map[string]error
+	putErr            error
+	failAfterPut      bool
+	beforePutExpected func()
+	beforeRead        func()
+	gets              atomic.Int32
+	puts              atomic.Int32
+	walks             atomic.Int32
 	// read, when set, answers every read instead (a store that blocks).
 	read func(ctx context.Context) error
 }
 
-func newMemSpace() *memSpace { return &memSpace{data: map[string][]byte{}, getErr: map[string]error{}} }
+var (
+	_ app.Space      = (*memSpace)(nil)
+	_ app.CloudSpace = (*memSpace)(nil)
+)
 
-func (s *memSpace) seed(p, content string) { s.data[p] = []byte(content) }
+func newMemSpace() *memSpace {
+	return &memSpace{
+		spaceID: "space-1",
+		data:    map[string][]byte{},
+		tokens:  map[string]filesdomain.EntryToken{},
+		mtimes:  map[string]time.Time{},
+		getErr:  map[string]error{},
+	}
+}
+
+func (s *memSpace) nextToken() filesdomain.EntryToken {
+	s.seq++
+	return filesdomain.EntryToken(fmt.Sprintf("tok-%d", s.seq))
+}
+
+func (s *memSpace) seed(p, content string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[p] = []byte(content)
+	s.tokens[p] = s.nextToken()
+}
+
+func (s *memSpace) seedAt(p, content string, mod time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[p] = []byte(content)
+	s.tokens[p] = s.nextToken()
+	s.mtimes[p] = mod
+}
+
+func (s *memSpace) setSpaceID(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.spaceID = id
+}
+
+func (s *memSpace) contentOf(p string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.data[p]
+	return string(b), ok
+}
+
+func (s *memSpace) SpaceID(_ context.Context, _ kernel.OwnerID) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.spaceIDErr != nil {
+		return "", s.spaceIDErr
+	}
+	return s.spaceID, nil
+}
 
 func (s *memSpace) view(p string) filesdomain.EntryView {
 	b := s.data[p]
 	fp, _ := filesdomain.ParsePath(p)
-	return filesdomain.EntryView{Owner: owner, Path: fp, Token: filesdomain.EntryToken("t-" + p), Size: int64(len(b)),
-		Hash: filesdomain.HashOf(b), MediaType: "text/plain", Modified: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}
+	tok := s.tokens[p]
+	if tok == "" {
+		tok = filesdomain.EntryToken("t-" + p)
+	}
+	mod := s.mtimes[p]
+	if mod.IsZero() {
+		mod = time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	return filesdomain.EntryView{Owner: owner, Path: fp, Token: tok, Size: int64(len(b)),
+		Hash: filesdomain.HashOf(b), MediaType: "text/plain", Modified: mod}
 }
 
 func (s *memSpace) Walk(_ context.Context, o kernel.OwnerID, p filesdomain.Path, fn func(filesdomain.EntryView) error) error {
+	s.walks.Add(1)
 	if o != owner {
 		return nil
 	}
@@ -309,6 +381,12 @@ func (s *memSpace) Read(ctx context.Context, _ kernel.OwnerID, p filesdomain.Pat
 		return filesdomain.EntryView{}, nil, s.read(ctx)
 	}
 	s.mu.Lock()
+	hook := s.beforeRead
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.getErr[p.String()]; err != nil {
 		return filesdomain.EntryView{}, nil, err
@@ -317,7 +395,7 @@ func (s *memSpace) Read(ctx context.Context, _ kernel.OwnerID, p filesdomain.Pat
 	if !ok {
 		return filesdomain.EntryView{}, nil, filesdomain.ErrNotFound
 	}
-	return s.view(p.String()), io.NopCloser(bytes.NewReader(b)), nil
+	return s.view(p.String()), io.NopCloser(bytes.NewReader(bytes.Clone(b))), nil
 }
 
 func (s *memSpace) Stat(_ context.Context, _ kernel.OwnerID, p filesdomain.Path) (filesdomain.EntryView, error) {
@@ -337,6 +415,42 @@ func (s *memSpace) Put(_ context.Context, _ kernel.OwnerID, p filesdomain.Path, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.data[p.String()] = bytes.Clone(data)
+	s.tokens[p.String()] = s.nextToken()
+	return s.view(p.String()), nil
+}
+
+func (s *memSpace) PutExpected(ctx context.Context, _ kernel.OwnerID, p filesdomain.Path, data []byte, _ string, expected filesdomain.EntryToken,
+	check func(context.Context, store.Tx) error) (filesdomain.EntryView, error) {
+	if check != nil {
+		if err := check(ctx, nil); err != nil {
+			return filesdomain.EntryView{}, err
+		}
+	}
+	s.mu.Lock()
+	hook := s.beforePutExpected
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	s.puts.Add(1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.putErr != nil && !s.failAfterPut {
+		return filesdomain.EntryView{}, s.putErr
+	}
+	cur := s.tokens[p.String()]
+	if cur != expected {
+		return filesdomain.EntryView{}, filesdomain.ErrVersionConflict
+	}
+	s.data[p.String()] = bytes.Clone(data)
+	s.tokens[p.String()] = s.nextToken()
+	if s.failAfterPut {
+		err := s.putErr
+		if err == nil {
+			err = errConnLost
+		}
+		return filesdomain.EntryView{}, err
+	}
 	return s.view(p.String()), nil
 }
 
@@ -347,6 +461,8 @@ func (s *memSpace) Delete(_ context.Context, _ kernel.OwnerID, p filesdomain.Pat
 		return filesdomain.ErrNotFound
 	}
 	delete(s.data, p.String())
+	delete(s.tokens, p.String())
+	delete(s.mtimes, p.String())
 	return nil
 }
 

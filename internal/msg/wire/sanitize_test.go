@@ -29,7 +29,7 @@ func nulNode() Node {
 			Env: EnvState{
 				Skills:      []SkillSummary{{Name: nul, Description: nul}},
 				SavedAgents: []PresetSummary{{ID: nul, Name: nul, Description: nul}},
-				CloudSpace:  CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul},
+				CloudSpace:  CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul, HostScope: nul},
 				WebMonth:    nul,
 			},
 			Reason: nul,
@@ -49,7 +49,7 @@ func nulNode() Node {
 			AgentsAdded:      []PresetSummary{{ID: nul, Name: nul, Description: nul}},
 			AgentsUpdated:    []PresetSummary{{ID: nul, Name: nul, Description: nul}},
 			AgentsRemoved:    []string{nul},
-			CloudSpace:       &CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul},
+			CloudSpace:       &CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul, HostScope: nul},
 		},
 	}
 }

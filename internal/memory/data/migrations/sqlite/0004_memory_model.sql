@@ -1,0 +1,1 @@
+ALTER TABLE memory_settings ADD COLUMN model TEXT NOT NULL DEFAULT '';

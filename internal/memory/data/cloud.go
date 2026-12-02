@@ -6,18 +6,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"iter"
 	"strings"
-	"time"
 
-	convapp "github.com/mochyai/mochy/internal/conversation/app"
-	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/app"
 	"github.com/mochyai/mochy/internal/memory/domain"
-	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -51,7 +46,7 @@ func cloudErr(p string, err error) error {
 	return err
 }
 
-// List walks the root's directories, every file with its token.
+// List walks the root's directories, returning every file with its token.
 func (c Cloud) List(ctx context.Context, o kernel.OwnerID) (map[string]string, error) {
 	root, err := filesdomain.ParseDir(domain.CloudRoot)
 	if err != nil {
@@ -96,7 +91,6 @@ func (c Cloud) Read(ctx context.Context, o kernel.OwnerID, p string) ([]byte, st
 	return b, string(v.Token), err
 }
 
-// writeRequest is the files write of data to the memory file p.
 func writeRequest(o kernel.OwnerID, p string, data []byte, expected string) (filesapp.WriteRequest, error) {
 	ep, err := entryPath(p)
 	if err != nil {
@@ -136,138 +130,4 @@ func (c Cloud) Delete(ctx context.Context, o kernel.OwnerID, p string, expected 
 		return err
 	}
 	return cloudErr(p, c.Deleter.Do(ctx, actor(o), ep, filesdomain.EntryToken(expected)))
-}
-
-// Sources is app.Sources on conversation's read use cases, each read in
-// one snapshot View opens.
-type Sources struct {
-	View func(ctx context.Context, fn func(ctx context.Context, r convapp.Reads) error) error
-}
-
-var _ app.Sources = Sources{}
-
-// historyPage is how many entries one backward read takes.
-const historyPage = 200
-
-func gone(err error) error {
-	if errors.Is(err, convdomain.ErrBranchDeleted) || errors.Is(err, convdomain.ErrBranchNotFound) || errors.Is(err, convdomain.ErrTreeNotFound) {
-		return app.ErrSourceGone
-	}
-	return err
-}
-
-// Records pages the branch's raw history backwards; segments (the model's
-// compacted context) are never read, and nodes are only the stored ones.
-func (s Sources) Records(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) iter.Seq2[wire.Node, error] {
-	return func(yield func(wire.Node, error) bool) {
-		var before wire.NodeRef
-		for {
-			var (
-				page []wire.PathEntry
-				next *wire.NodeRef
-			)
-			err := s.View(ctx, func(ctx context.Context, r convapp.Reads) (err error) {
-				page, next, err = convapp.NewReadHistory(r.Branches()).Do(ctx, o, b, before, historyPage)
-				return err
-			})
-			if err != nil {
-				yield(wire.Node{}, gone(err))
-				return
-			}
-			for i := len(page) - 1; i >= 0; i-- {
-				n, ok := page[i].Entry.(wire.Node)
-				if !ok || nodeSize(n) > domain.MaxRecordBytes {
-					continue
-				}
-				if !yield(n, nil) {
-					return
-				}
-			}
-			if next == nil {
-				return
-			}
-			before = *next
-		}
-	}
-}
-
-// nodeSize is the node's text size, the part a record's limit bounds.
-func nodeSize(n wire.Node) int {
-	size := 0
-	for _, p := range n.Parts {
-		switch p := p.(type) {
-		case wire.Text:
-			size += len(p.Text)
-		case wire.ToolResult:
-			size += len(p.Content)
-		case wire.ToolCall:
-			size += len(p.Args)
-		}
-	}
-	return size
-}
-
-func (s Sources) Lineage(ctx context.Context, o kernel.OwnerID, tree kernel.TreeID, b kernel.BranchID) (app.Lineage, error) {
-	var m convdomain.TreeMap
-	err := s.View(ctx, func(ctx context.Context, r convapp.Reads) (err error) {
-		t := tree
-		if t == "" {
-			v, err := r.Branches().WriteView(ctx, b)
-			if err != nil {
-				return err
-			}
-			if err := v.Authorize(o); err != nil {
-				return err
-			}
-			t = v.Tree
-		}
-		m, err = convapp.NewGetTreeMap(r.Trees(), r.Branches()).Do(ctx, o, t)
-		return err
-	})
-	if err != nil {
-		return app.Lineage{}, gone(err)
-	}
-	row, ok := m.Rows[b]
-	if !ok {
-		return app.Lineage{}, app.ErrSourceGone
-	}
-	if row.Kind == wire.BranchDelegate {
-		return app.Lineage{Delegate: true}, nil
-	}
-	var ancestors []kernel.BranchID
-	seen := map[kernel.BranchID]bool{b: true}
-	for cur := row.Parent; cur != "" && !seen[cur]; {
-		seen[cur] = true
-		ar, ok := m.Rows[cur]
-		if !ok || ar.Kind == wire.BranchDelegate {
-			break
-		}
-		ancestors = append(ancestors, cur)
-		cur = ar.Parent
-	}
-	return app.Lineage{Ancestors: ancestors}, nil
-}
-
-func (s Sources) Alive(ctx context.Context, o kernel.OwnerID, b kernel.BranchID) (bool, error) {
-	err := s.View(ctx, func(ctx context.Context, r convapp.Reads) error {
-		_, err := convapp.NewResolveLeaf(r.Branches()).Do(ctx, o, b, nil)
-		return err
-	})
-	if errors.Is(gone(err), app.ErrSourceGone) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
-func (s Sources) Recent(ctx context.Context, o kernel.OwnerID, except kernel.BranchID, from, to time.Time, limit int) ([]app.Activity, error) {
-	var got []convdomain.BranchActivity
-	err := s.View(ctx, func(ctx context.Context, r convapp.Reads) (err error) {
-		got, err = convapp.NewRecentBranches(r.Trees()).Do(ctx, o, except, from, to, limit)
-		return err
-	})
-	out := make([]app.Activity, len(got))
-	for i, a := range got {
-		out[i] = app.Activity{Branch: a.Branch, At: a.At}
-	}
-	return out, err
 }

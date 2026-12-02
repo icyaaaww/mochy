@@ -23,7 +23,12 @@ var errNoImageStore = errors.New("images cannot be read here: the cloud space is
 // overwrite it.
 func readWorldImage(ctx context.Context, images ImageStore, sc toolrt.Scope, f worldFile, b []byte, v execenv.Version) (
 	fileOutput, *tool.FileState, error) {
-	if err := checkImage(f.t.DisplayPath, b); err != nil {
+	return readImageBytes(ctx, images, sc, f.t.DisplayPath, f.state(v), b)
+}
+
+func readImageBytes(ctx context.Context, images ImageStore, sc toolrt.Scope, display string, state *tool.FileState, b []byte) (
+	fileOutput, *tool.FileState, error) {
+	if err := checkImage(display, b); err != nil {
 		return fileOutput{}, nil, err
 	}
 	img, orig, err := fitImage(b)
@@ -39,8 +44,8 @@ func readWorldImage(ctx context.Context, images ImageStore, sc toolrt.Scope, f w
 	}
 	part := msg.ToolImagePart(key, img.mime)
 	out := fileOutput{
-		text:  imageSummary(f.t.DisplayPath, img, orig, int64(len(b))),
+		text:  imageSummary(display, img, orig, int64(len(b))),
 		image: &part,
 	}
-	return out, f.state(v), nil
+	return out, state, nil
 }

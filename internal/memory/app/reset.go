@@ -6,58 +6,79 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
-// resetTakeover is when a reset whose request did not finish it is
-// completed by memory.reset, the old reset task's lease.
+// resetTakeover is the takeover delay for a memory.reset item if the request
+// process dies before finishing root deletion.
 const resetTakeover = 45 * time.Second
 
-// Reset empties the owner's memory root and clears the pipeline state
-// (outputs, watermarks, readiness count, pacing, baseline), keeping every
-// conversation and session mode, so eligible sessions are learned again.
-// It shares the owner's consolidation lane: a running consolidation or
-// another reset makes it ErrBusy. A queued consolidation is ended, and
-// every job queued before it ends without writing. The state is cleared
-// even when emptying fails, so the request can be repeated at once; a
-// memory.reset item queued with it completes a reset whose request did not
-// finish.
+// Reset cancels any active librarian maintenance run, atomically increments
+// reset_epoch (fencing all in-flight writes), wipes v2 & legacy pipeline state
+// while preserving tainted branch gates, clears vector embeddings, and empties
+// the owner's memory root.
 func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 	ctx = context.WithoutCancel(ctx)
-	var item workdomain.ItemID
-	err := s.inTx(ctx, o, func(tx store.Tx, r StateRepo) error {
-		if busy, err := s.lane(ctx, tx, o); err != nil || busy {
+	const scope = domain.DefaultScopeID
+	var (
+		item      workdomain.ItemID
+		activeRun kernel.RunID
+	)
+	err := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		item, activeRun = "", ""
+		repos := s.d.Bind(tx)
+		if err := repos.V2.LockScope(o, scope); err != nil {
+			return err
+		}
+		if err := repos.State.LockUser(o); err != nil {
+			return err
+		}
+		if busy, err := s.resetBusy(ctx, tx, o); err != nil || busy {
 			if err == nil {
 				err = ErrBusy
 			}
 			return err
 		}
-		if err := r.Clear(o); err != nil {
-			return err
-		}
-		e, err := r.Epoch(o)
+		st, found, err := repos.V2.GetState(o, scope)
 		if err != nil {
 			return err
 		}
-		payload, err := encode(Task{Owner: o, Epoch: e})
+		if found {
+			activeRun = st.ActiveRunID
+		}
+		epoch, err := repos.V2.ResetScope(o, scope)
 		if err != nil {
 			return err
 		}
-		item, _, err = s.d.Work.EnqueueTx(ctx, tx, workapp.EnqueueReq{Kind: KindReset, Key: ownerKey(o), Payload: payload,
-			Due: s.d.Clock.Now().Add(resetTakeover)})
+		if err := repos.State.Clear(o); err != nil {
+			return err
+		}
+		if s.d.Work == nil {
+			return nil
+		}
+		payload, err := encodeTask(Task{Owner: o, ScopeID: scope, Epoch: epoch})
+		if err != nil {
+			return err
+		}
+		item, _, err = s.d.Work.EnqueueTx(ctx, tx, workapp.EnqueueReq{
+			Kind:    KindReset,
+			Key:     ownerKey(o),
+			Payload: payload,
+			Due:     s.d.Clock.Now().Add(resetTakeover),
+		})
 		return err
 	})
 	if err != nil {
 		return err
 	}
+	s.cancelRun(ctx, o, activeRun)
+	vecErr := s.d.Vectors.DeleteScope(ctx, o, scope)
 	emptied := s.emptyRoot(ctx, o)
-	err = s.inTx(ctx, o, func(tx store.Tx, r StateRepo) error {
-		if err := r.Clear(o); err != nil {
-			return err
-		}
-		if emptied != nil {
+	voidErr := s.d.DB.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		if emptied != nil || vecErr != nil || item == "" || s.d.Work == nil {
 			return nil
 		}
 		err := s.d.Work.VoidTx(ctx, tx, workapp.ItemRef{ID: item})
@@ -66,70 +87,75 @@ func (s *Service) Reset(ctx context.Context, o kernel.OwnerID) error {
 		}
 		return err
 	})
-	return errors.Join(emptied, err)
+	return errors.Join(vecErr, emptied, voidErr)
 }
 
-// lane reports the owner's lane busy, ending a queued consolidation that
-// never started; one waiting to retry ends on the epoch the reset moves.
-func (s *Service) lane(ctx context.Context, tx store.Tx, o kernel.OwnerID) (bool, error) {
-	if busy, err := s.live(ctx, tx, KindReset, o); err != nil || busy {
-		return busy, err
+func (s *Service) resetBusy(ctx context.Context, tx store.Tx, o kernel.OwnerID) (bool, error) {
+	if s.d.Work == nil {
+		return false, nil
 	}
-	items, err := s.d.Work.LiveTx(ctx, tx, KindConsolidate, string(o))
+	items, err := s.d.Work.LiveTx(ctx, tx, KindReset, string(o))
 	if err != nil {
 		return false, err
 	}
 	for _, it := range items {
-		if it.Key != ownerKey(o) {
-			continue
-		}
-		if it.Running {
+		if it.Key == ownerKey(o) {
 			return true, nil
-		}
-		if !it.Started {
-			if err := s.d.Work.VoidTx(ctx, tx, workapp.ItemRef{ID: it.ID}); err != nil && !errors.Is(err, workdomain.ErrNotVoidable) {
-				return false, err
-			}
 		}
 	}
 	return false, nil
 }
 
-func (s *Service) live(ctx context.Context, tx store.Tx, kind workdomain.KindName, o kernel.OwnerID) (bool, error) {
-	items, err := s.d.Work.LiveTx(ctx, tx, kind, string(o))
-	for _, it := range items {
-		if it.Key == ownerKey(o) {
-			return true, err
-		}
-	}
-	return false, err
-}
-
-// ResetItem completes a reset whose request did not finish: it empties the
-// root again and clears the state, fenced by the item's lease.
+// ResetItem completes a reset whose request process did not finish emptying the root.
 func (s *Service) ResetItem(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
 	t, err := ParseTask(in.Payload)
 	if err != nil {
-		return invalid
+		return invalidOutcome
 	}
+	vecErr := s.d.Vectors.DeleteScope(ctx, t.Owner, t.ScopeID)
 	emptied := s.emptyRoot(ctx, t.Owner)
-	err = s.inTx(ctx, t.Owner, func(_ store.Tx, r StateRepo) error { return r.Clear(t.Owner) }, store.Fenced(in.Lease))
-	if err = errors.Join(emptied, err); err != nil {
-		return fail(err)
+	stateErr := s.d.DB.InTx(ctx, func(_ context.Context, tx store.Tx) error {
+		repos := s.d.Bind(tx)
+		if err := repos.V2.LockScope(t.Owner, t.ScopeID); err != nil {
+			return err
+		}
+		st, _, err := repos.V2.GetState(t.Owner, t.ScopeID)
+		if err != nil {
+			return err
+		}
+		if st.ResetEpoch == t.Epoch {
+			if err := repos.State.LockUser(t.Owner); err != nil {
+				return err
+			}
+			return repos.State.Clear(t.Owner)
+		}
+		return nil
+	}, store.Fenced(in.Lease))
+	if err := errors.Join(vecErr, emptied, stateErr); err != nil {
+		return s.failed(ctx, err)
 	}
-	return succeeded
+	return succeededOutcome
 }
 
-// ResetEnded is the end of a reset out of retries, in the Tx that ends
-// it: the state is cleared whatever the root holds.
+// ResetEnded is the end of a reset item, voided by the reset that finished or
+// out of retries, in the Tx that ends it. The reset's own Tx already advanced
+// reset_epoch and cleared the v2 state; this clears the previous release's
+// state whatever the root holds, unless a later reset has taken over.
 func (s *Service) ResetEnded(_ context.Context, tx store.Tx, payload []byte) error {
 	t, err := ParseTask(payload)
 	if err != nil {
 		return err
 	}
-	r := s.d.Bind(tx).State
-	if err := r.LockUser(t.Owner); err != nil {
+	repos := s.d.Bind(tx)
+	if err := repos.V2.LockScope(t.Owner, t.ScopeID); err != nil {
 		return err
 	}
-	return r.Clear(t.Owner)
+	st, _, err := repos.V2.GetState(t.Owner, t.ScopeID)
+	if err != nil || st.ResetEpoch != t.Epoch {
+		return err
+	}
+	if err := repos.State.LockUser(t.Owner); err != nil {
+		return err
+	}
+	return repos.State.Clear(t.Owner)
 }

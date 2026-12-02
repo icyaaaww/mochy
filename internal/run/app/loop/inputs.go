@@ -137,19 +137,19 @@ func (a *attempt) loadCompactedSkills(ctx context.Context, timeline []wire.PathE
 
 func (a *attempt) liveCloudSpace(ctx context.Context) (wire.CloudSpaceState, error) {
 	if a.d.p.CloudSpace == nil {
-		return wire.CloudSpaceState{Available: false}, nil
+		return wire.CloudSpaceState{Available: false, HostScope: a.d.hostScope}, nil
 	}
 	id, err := a.d.p.CloudSpace.SpaceID(ctx, a.spec.Owner)
 	if err != nil {
 		return wire.CloudSpaceState{}, fmt.Errorf("cloud space id: %w", err)
 	}
-	return wire.CloudSpaceState{Available: true, SpaceID: id}, nil
+	return wire.CloudSpaceState{Available: true, SpaceID: id, HostScope: a.d.hostScope}, nil
 }
 
 // epochFragments asks every EpochContributor for static system fragments to
 // freeze into a newly opened ContextEpoch. One that fails is logged and
 // skipped so a transient memory outage does not block the conversation.
-func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool) []string {
+func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool, tools []string) []string {
 	if len(a.d.epochContrib) == 0 {
 		return nil
 	}
@@ -159,6 +159,7 @@ func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool) []stri
 		Branch:        a.spec.Branch,
 		Run:           a.spec.Run,
 		HasCloudSpace: hasCloudSpace,
+		Tools:         tools,
 	}
 	var out []string
 	for _, ec := range a.d.epochContrib {

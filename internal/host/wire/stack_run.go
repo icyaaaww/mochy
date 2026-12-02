@@ -55,6 +55,9 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 	s.Admission = runapp.NewAdmission(s.Runs, branches, cfg, tx, s.Files.Keys, s.Model.Models,
 		runapp.WithFirstAttempt(s.localClaim()), runapp.WithMounts(envapp.NewSessionMachine(s.Env, machines, s.Clock)),
 		runapp.WithRouter(s.Model.Router))
+	if s.Memory != nil {
+		s.Memory.SetAdmission(s.Admission)
+	}
 	attempts := runapp.NewAttempts(runapp.AttemptsDeps{Runs: s.Runs, Branches: branches, Config: cfg,
 		Drive: s.buildDriver(tx, world).Drive, Drain: s.drain,
 		Stores: tx, BranchesIn: branchesIn(s.Conversation), Stops: s.Exec, Clock: s.Clock})
@@ -76,7 +79,6 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 		Memory:    s.Memory,
 		Machine:   s.Machine.kinds(s.Clock),
 	}
-	s.deleteBranch = BranchDelete{Tx: runapp.NewDeleteBranch(tx.DeleteDeps())}
 	s.fillWork(attempts, awaits, terminal)
 	return nil
 }

@@ -15,24 +15,23 @@ import (
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-var errNotNativePath = errors.New("this tool takes a native path of the environment; a space:/ or attachment:/ reference is for Read only")
-
 type writeArgs struct {
 	FilePath string `json:"file_path"`
 	Content  string `json:"content"`
 }
 
-// worldPath is path as a native path of the World: only Read takes a space
-// or attachment reference.
-func worldPath(path string) (string, error) {
-	p, err := resourceuri.Parse(path)
-	switch {
-	case err != nil:
-		return "", err
-	case p.Kind != resourceuri.KindPath:
-		return "", errNotNativePath
+// errAttachmentWrite refuses an attachment reference in Write or Edit: an
+// attachment never changes.
+var errAttachmentWrite = errors.New("an attachment:/ reference cannot be written; write a space:/ reference or a native path")
+
+// writeRef reads the file_path of Write or Edit: a space reference, or a
+// native path of the World.
+func writeRef(path string) (resourceuri.Parsed, error) {
+	ref, err := resourceuri.Parse(path)
+	if err == nil && ref.Kind == resourceuri.KindAttachment {
+		err = errAttachmentWrite
 	}
-	return p.Path, nil
+	return ref, err
 }
 
 // conflict reports a write the guard refused: the file changed, or went
@@ -45,12 +44,13 @@ func conflict(err error) bool {
 // have landed but was not confirmed returns a NotConfirmedError with an
 // Invalid state, which voids every earlier baseline of the file.
 func (f worldFile) put(ctx context.Context, data []byte, g execenv.Guard, create bool) (*tool.FileState, error) {
-	v, err := f.fs.Write(ctx, f.t, data, g)
+	v, err := f.fs.Write(execenv.WithCommitCheck(ctx, f.commit), f.t, data, g)
 	switch {
 	case err == nil:
 		f.saw(v, domain.NormalizeText(string(data)))
 		return f.state(v), nil
-	case conflict(err):
+	case conflict(err), errors.Is(err, toolrt.ErrPathDenied):
+		// A definite refusal: nothing landed, earlier baselines stand.
 		return nil, err
 	}
 	s := f.state("")
@@ -68,19 +68,29 @@ Usage:
 - NEVER create documentation files (*.md) or README files unless explicitly requested by the User.
 - Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.`
 
-func writeFile() toolrt.Tool {
+func writeFile(cloud CloudSpace) toolrt.Tool {
 	return fileTool{
 		info: info(ToolWriteFile, writeDesc, map[string]*schema.ParameterInfo{
 			"file_path": str("The absolute path to the file to write (must be absolute, not relative)"),
 			"content":   str("The content to write to the file"),
 		}, "file_path", "content"),
-		traits: pure(GroupFS, tool.No, tool.Needs{World: true}),
+		traits: pure(GroupFS, tool.No, tool.Needs{}),
 		run: textOnly(func(ctx context.Context, sc toolrt.Scope, args string) (string, *tool.FileState, error) {
 			var a writeArgs
 			if err := decode(args, &a); err != nil {
 				return "", nil, err
 			}
-			f, _, _, unlock, err := openWritable(ctx, sc, a.FilePath)
+			if a.FilePath == "" {
+				return "", nil, domain.ErrNoFilePath
+			}
+			ref, err := writeRef(a.FilePath)
+			if err != nil {
+				return "", nil, err
+			}
+			if ref.Kind == resourceuri.KindSpace {
+				return writeCloud(ctx, cloud, sc, a.FilePath, ref, domain.NormalizeText(a.Content))
+			}
+			f, _, _, unlock, err := openWritable(ctx, sc, ref.Path)
 			if err != nil {
 				return "", nil, err
 			}
@@ -96,11 +106,7 @@ func openWritable(ctx context.Context, sc toolrt.Scope, filePath string) (worldF
 	if filePath == "" {
 		return worldFile{}, execenv.Info{}, false, nil, domain.ErrNoFilePath
 	}
-	p, err := worldPath(filePath)
-	if err != nil {
-		return worldFile{}, execenv.Info{}, false, nil, err
-	}
-	f, unlock, err := openWorldFile(ctx, sc, p)
+	f, unlock, err := openWorldFile(ctx, sc, filePath, toolrt.PathWrite)
 	if err != nil {
 		return worldFile{}, execenv.Info{}, false, nil, err
 	}

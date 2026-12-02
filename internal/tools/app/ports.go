@@ -9,6 +9,7 @@ import (
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
 
@@ -60,11 +61,17 @@ type ImageStore interface {
 	PutImage(ctx context.Context, owner kernel.OwnerID, mime string, r io.Reader) (string, error)
 }
 
-// CloudReader reads a file of the owner's space for Read of a space
-// reference, as the owner. It is nil when the deployment has cloud space
-// disabled.
-type CloudReader interface {
+// CloudSpace is the owner's file space as Read, Write, Edit and Glob reach
+// it for a space:/ reference, without an execution environment. It is nil
+// when the deployment has cloud space disabled.
+type CloudSpace interface {
+	SpaceID(ctx context.Context, owner kernel.OwnerID) (string, error)
+	Walk(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, fn func(filesdomain.EntryView) error) error
 	Read(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, offset, length int64) (filesdomain.EntryView, io.ReadCloser, error)
+	Stat(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path) (filesdomain.EntryView, error)
+	// PutExpected runs check, when set, in the Tx that publishes the entry.
+	PutExpected(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, data []byte, mediaType string, expected filesdomain.EntryToken,
+		check func(context.Context, store.Tx) error) (filesdomain.EntryView, error)
 }
 
 // Compile-time checks that the base functions and ports keep the signatures
@@ -72,7 +79,7 @@ type CloudReader interface {
 var (
 	_ Worlds           = execenv.Provisioner(nil)
 	_ ImageStore       = (*filesapp.Keys)(nil)
-	_ CloudReader      = (*filesapp.Space)(nil)
+	_ CloudSpace       = (*filesapp.Space)(nil)
 	_ toolrt.Exec      = (&Catalog{}).Execute
 	_ toolrt.AwaitFunc = (&Catalog{}).AwaitCall
 )

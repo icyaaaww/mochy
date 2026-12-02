@@ -15,6 +15,9 @@ type WriteRequest struct {
 	MediaType string
 	// Expected is the entry's present token; "" requires the path empty.
 	Expected domain.EntryToken
+	// Check, when set, runs in the transaction that publishes the entry,
+	// before it does; an error leaves the entry unpublished.
+	Check func(context.Context, store.Tx) error
 }
 
 // WriteEntry writes bytes to a path: pending row first, then the blob,
@@ -46,7 +49,14 @@ func (u *WriteEntry) Do(ctx context.Context, r WriteRequest) (domain.EntryView, 
 	if err != nil {
 		return domain.EntryView{}, err
 	}
-	err = u.tx.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error { return w.ApplyIn(ctx, tx) })
+	err = u.tx.t.InTx(ctx, func(ctx context.Context, tx store.Tx) error {
+		if r.Check != nil {
+			if err := r.Check(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return w.ApplyIn(ctx, tx)
+	})
 	if err != nil {
 		return domain.EntryView{}, err
 	}

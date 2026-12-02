@@ -52,7 +52,6 @@ skip internal/inbox/data TestConcurrentEnqueueAtBoundAndClaimEachItemOncePG/sqli
 skip internal/execution/data TestFollowResyncAfterLostHint/sqlite always PG only: SQLite takes one process per state directory
 skip internal/execution/data TestBatchFlushSkipsLockedStream/sqlite always PG only: SQLite's one writer serializes every write Tx by design
 skip internal/execution/data Test(BackgroundToolLifecycle|FollowReadersParkedReadNothing|StopReachesHolderAfterPeerExpiry)/sqlite always PG only: these cases need a second process sharing the store, which one state directory forbids
-skip internal/memory/data TestUserWritesRunOneAtATime/sqlite always SQLite runs one writer at a time by construction
 skip internal/run/app TestDeleteBranchKillsSleepOnPeer/sqlite always SQLite runs one process per state directory
 skip internal/run/app TestParentStopRacesChildEnd/sqlite always PG only: SQLite's one writer cannot deadlock
 skip internal/store/sqlite TestContract/(RetryableClassified|HintResync|FailedAcquireNoLock|LeaseCheckBatchSkipsLocked) always PG-only cases of the store contract: SQLite has no second writer, no second process and no bus connection to lose

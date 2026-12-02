@@ -69,24 +69,20 @@ func TestRunToolOrder(t *testing.T) {
 	})
 }
 
-// With the deployment's dedicated memory tools on, the server starts, and a
-// run that chooses the memories group is shown the four memory tools after
-// the groups' tools and right before activate_skill, as the old system
-// placed its run-level tools, under the names the old system sent upstream:
-// letters, digits and underscores, which every provider accepts.
-func TestDedicatedMemoryTools(t *testing.T) {
+// A run whose preset still names the retired memories group runs: the group
+// selects nothing, and no dedicated memory tool or internal maintenance tool
+// is offered.
+func TestRetiredMemoriesGroupStillRuns(t *testing.T) {
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		mem := memorydomain.DefaultConfig()
-		mem.Enabled, mem.DedicatedTools = true, true
+		mem.Enabled = true
 		p, up := toolOrderRig(t, db, 1, mem)
 		p.send(toolSelectionChat("memory-tools", tool.Selection{Mode: "agent", Groups: []string{"web", "memories"}, Skills: []string{"pdf"}}))
 		var got []string
 		for _, tool := range upRequests(t, up)[0].Tools {
 			got = append(got, tool.Function.Name)
 		}
-		want := []string{"WebSearch", "WebFetch", "Read", "Grep",
-			"memories_list", "memories_read", "memories_search", "memories_add_ad_hoc_note",
-			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}
+		want := []string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("got %v, want %v", got, want)
 		}

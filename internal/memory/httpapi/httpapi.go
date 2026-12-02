@@ -1,5 +1,5 @@
 // Package httpapi is memory's HTTP entry: GET/PUT /memory/settings for the
-// caller's memory switch (always mounted), and GET /memory/readiness plus
+// caller's memory switch and memory model (always mounted), and GET /memory/readiness plus
 // DELETE /memory when the memory pipeline service is enabled.
 package httpapi
 
@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -52,8 +53,36 @@ func Register(mux *http.ServeMux, s Services) {
 	}
 }
 
+// settingsResponse is the owner's switch and model, the deployment's default
+// model used when none is chosen ("" for the conversation's own), and when a
+// backing-off maintenance tries again, so the client can say memory is paused.
 type settingsResponse struct {
-	Enabled bool `json:"enabled"`
+	Enabled      bool       `json:"enabled"`
+	Model        string     `json:"model"`
+	DefaultModel string     `json:"default_model"`
+	RetryAt      *time.Time `json:"retry_at,omitempty"`
+}
+
+func (h *handler) settingsView(r *http.Request, p kernel.Principal, st memorydomain.MemorySettings) (settingsResponse, error) {
+	v := settingsResponse{Enabled: st.Enabled(), Model: st.Model()}
+	if h.svc == nil {
+		return v, nil
+	}
+	v.DefaultModel = h.svc.DefaultModel()
+	var err error
+	v.RetryAt, err = h.svc.RetryAt(r.Context(), p.Owner)
+	return v, err
+}
+
+// writeSettings answers with st, or a 500 when its status cannot be read.
+func (h *handler) writeSettings(w http.ResponseWriter, r *http.Request, p kernel.Principal, st memorydomain.MemorySettings) {
+	v, err := h.settingsView(r, p, st)
+	if err != nil {
+		h.log.ErrorContext(r.Context(), "memory: read maintenance status", "owner", p.Owner, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (h *handler) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +96,7 @@ func (h *handler) getSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	writeJSON(w, http.StatusOK, settingsResponse{Enabled: st.Enabled()})
+	h.writeSettings(w, r, p, st)
 }
 
 func (h *handler) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -76,23 +105,32 @@ func (h *handler) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Enabled *bool `json:"enabled"`
+		Enabled *bool   `json:"enabled"`
+		Model   *string `json:"model"`
 	}
 	if err := decodeStrict(w, r.Body, maxSettingsBytes, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid memory settings: "+err.Error())
 		return
 	}
-	if body.Enabled == nil {
-		writeError(w, http.StatusBadRequest, "invalid memory settings: enabled is required")
+	if body.Enabled == nil && body.Model == nil {
+		writeError(w, http.StatusBadRequest, "invalid memory settings: enabled or model is required")
 		return
 	}
-	st, err := h.settings.SetEnabled(r.Context(), p, *body.Enabled)
+	set := h.settings.Set
+	if h.svc != nil {
+		set = h.svc.SetSettings
+	}
+	st, err := set(r.Context(), p, body.Enabled, body.Model)
+	if errors.Is(err, memoryapp.ErrUnfitModel) {
+		writeError(w, http.StatusBadRequest, "invalid memory settings: the model is not in the catalog or writes no text")
+		return
+	}
 	if err != nil {
 		h.log.ErrorContext(r.Context(), "memory: save settings", "owner", p.Owner, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	writeJSON(w, http.StatusOK, settingsResponse{Enabled: st.Enabled()})
+	h.writeSettings(w, r, p, st)
 }
 
 // readiness answers whether the caller's memory summary is valid and at least

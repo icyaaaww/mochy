@@ -1,5 +1,6 @@
 <template>
-  <!-- Pick an agent's model by name; a model that cannot send now says why. -->
+  <!-- Pick a model by name; a model that cannot send now says why. Given an
+       empty-label, a first row under that label picks ''. -->
   <BaseDialog :is-open="open" max-width="md:max-w-sm" :labelledby="titleId" @close="$emit('close')">
     <div class="flex max-h-[80vh] flex-col">
       <div class="px-5 pt-3 pb-3">
@@ -26,6 +27,23 @@
       >
         <div class="ms-rows">
           <button
+            v-if="showEmpty"
+            type="button"
+            role="option"
+            class="ms-row"
+            :aria-selected="modelValue === ''"
+            :tabindex="tabStop === '' ? 0 : -1"
+            @click="pick('')"
+          >
+            <AgentAvatar size="lg" :mark="false" />
+            <span class="ms-row-main">
+              <span class="ms-row-title"
+                ><span>{{ emptyLabel }}</span></span
+              >
+            </span>
+            <Check v-if="modelValue === ''" :size="16" class="text-primary" />
+          </button>
+          <button
             v-for="m in matches"
             :key="m.id"
             type="button"
@@ -47,7 +65,7 @@
             <Check v-if="modelValue === m.id" :size="16" class="text-primary" />
           </button>
         </div>
-        <p v-if="!matches.length" class="px-3 py-8 text-center text-xs text-ink-3">
+        <p v-if="!matches.length && !showEmpty" class="px-3 py-8 text-center text-xs text-ink-3">
           {{ query.trim() ? '没有匹配的模型' : '还没有模型。' }}
         </p>
       </div>
@@ -62,8 +80,15 @@ import BaseDialog from '@/components/chat/BaseDialog.vue'
 import AgentAvatar from '@/components/chat/agent/AgentAvatar.vue'
 import { sendProblem, type ModelWorld } from '@/features/settings/models/modelRules'
 import { rovingKey } from '../ui/roving'
+import '../ui/settings.css'
 
-const props = defineProps<{ open: boolean; modelValue: string; world: ModelWorld }>()
+const props = defineProps<{
+  open: boolean
+  modelValue: string
+  world: ModelWorld
+  /** Offers a first row picking '' (no model chosen), named by this. */
+  emptyLabel?: string
+}>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'update:modelValue', id: string): void }>()
 
 const titleId = useId()
@@ -79,10 +104,13 @@ const matches = computed(() => {
     (m) => !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
   )
 })
-// One tab stop for the list: the chosen model when it is shown, else the first.
-const tabStop = computed(() =>
-  matches.value.some((m) => m.id === props.modelValue) ? props.modelValue : matches.value[0]?.id
-)
+// One tab stop for the list: the chosen row when it is shown, else the first.
+// The empty choice is not a model: a search lists models only.
+const showEmpty = computed(() => props.emptyLabel !== undefined && !query.value.trim())
+const tabStop = computed(() => {
+  const ids = [...(showEmpty.value ? [''] : []), ...matches.value.map((m) => m.id)]
+  return ids.includes(props.modelValue) ? props.modelValue : ids[0]
+})
 const pick = (id: string) => {
   emit('update:modelValue', id)
   emit('close')

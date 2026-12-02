@@ -127,13 +127,13 @@ type memoryFake struct{ f *fake }
 
 func (m memoryFake) Get(_ context.Context, p kernel.Principal) (memorydomain.MemorySettings, error) {
 	v, err := m.f.value(p.Owner)
-	s := memorydomain.RestoreSettings(p.Owner, v.MemoryEnabled)
+	s := memorydomain.RestoreSettings(p.Owner, v.MemoryEnabled, "")
 	return s, err
 }
 
 func (m memoryFake) SetEnabledIn(_ context.Context, _ store.Tx, p kernel.Principal, on bool) (memorydomain.MemorySettings, error) {
 	err := m.f.change(p.Owner, "memory", func(v *Preferences) { v.MemoryEnabled = on })
-	s := memorydomain.RestoreSettings(p.Owner, on)
+	s := memorydomain.RestoreSettings(p.Owner, on, "")
 	return s, err
 }
 

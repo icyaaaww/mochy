@@ -171,6 +171,32 @@ func (a *Admission) ContinueRun(ctx context.Context, p kernel.Principal, b kerne
 	return a.ContinueWith(ctx, p, ContinueInput{Branch: b, Key: key})
 }
 
+// AdmitMaintenanceInput starts an internal background maintenance run on a
+// fresh hidden tree (zero rows written to activity_entries). Config is the
+// pre-built frozen run configuration (model, instructions, tool selection).
+type AdmitMaintenanceInput struct {
+	Key     domain.AdmitKey
+	Message *msg.Message
+	Config  domain.ConfigSnapshot
+}
+
+// AdmitMaintenance admits a KindMemoryMaintenance root run on a new hidden
+// tree. It skips activity projection, session listings and parent delivery.
+func (a *Admission) AdmitMaintenance(ctx context.Context, p kernel.Principal, in AdmitMaintenanceInput) (AdmitOutput, error) {
+	if in.Key == "" || len(in.Config.Body) == 0 {
+		return AdmitOutput{}, fmt.Errorf("%w: maintenance admission requires key and config", domain.ErrInvalidRun)
+	}
+	cfg := in.Config
+	return a.admit(ctx, admission{
+		owner:   p.Owner,
+		target:  domain.NewTree(),
+		kind:    domain.KindMemoryMaintenance,
+		key:     in.Key,
+		message: in.Message,
+		config:  &cfg,
+	})
+}
+
 type admission struct {
 	owner       kernel.OwnerID
 	target      domain.AdmitTarget

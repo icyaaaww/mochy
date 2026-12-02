@@ -170,6 +170,8 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		if err != nil {
 			return domain.CompiledPlan{}, err
 		}
+	} else if a.d.hostScope != "" {
+		cloudSpace = wire.CloudSpaceState{HostScope: a.d.hostScope}
 	}
 	webMonth := a.d.clock.Now().Format("January 2006")
 
@@ -199,7 +201,13 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	}
 	var res domain.ReconcileResult
 	if reason, open := domain.NeedsEpoch(folded, recIn); open {
-		recIn.MemoryFragments = a.epochFragments(ctx, a.d.p.CloudSpace != nil)
+		if !a.spec.Maintenance {
+			names := make([]string, 0, len(desiredSnaps))
+			for _, sn := range desiredSnaps {
+				names = append(names, sn.Name)
+			}
+			recIn.MemoryFragments = a.epochFragments(ctx, a.d.p.CloudSpace != nil, names)
+		}
 		if a.d.p.Tools != nil {
 			recIn.LookupFallback = a.d.p.Tools.Snapshot
 		}
@@ -218,8 +226,10 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	if noticeNode, ok := a.checkFileNotices(ctx); ok {
 		extra = append(extra, noticeNode)
 	}
-	contribNodes := a.firstBoundaryContrib(ctx, res.Folded.ActiveTools(), timeline)
-	extra = append(extra, NodeEntries(contribNodes)...)
+	if !a.spec.Maintenance {
+		contribNodes := a.boundaryContrib(ctx, res.Folded.ActiveTools(), timeline)
+		extra = append(extra, NodeEntries(contribNodes)...)
+	}
 
 	if len(extra) > 0 || len(res.NewSnapshots) > 0 {
 		a.mu.Lock()
@@ -297,37 +307,55 @@ func (a *attempt) claim(ctx context.Context, p domain.ClaimPlan) error {
 	return a.applyAll(got.Entries)
 }
 
-// firstBoundaryContrib evaluates run-start contributors (such as TodoReminder)
-// at most once per run, caching un-committed nodes across ErrInputsChanged
-// retries so contributors are never invoked twice for the same run.
-func (a *attempt) firstBoundaryContrib(ctx context.Context, activeTools []wire.ToolRef, timeline []wire.PathEntry) []wire.Node {
+// boundaryContrib asks boundary contributors with FirstOfRun=true at the
+// run's first boundary, and with FirstOfRun=false at a later boundary where
+// user turns grew since the last ask. A boundary retried on ErrInputsChanged
+// reuses the cached nodes instead of asking twice.
+func (a *attempt) boundaryContrib(ctx context.Context, activeTools []wire.ToolRef, timeline []wire.PathEntry) []wire.Node {
 	if len(a.d.contrib) == 0 {
 		return nil
 	}
+	users := countUserTurns(timeline)
 	a.mu.Lock()
-	first := a.view.First()
-	checked := a.todoChecked
+	first, seen := a.view.First(), a.contribSeen
 	cached := slices.Clone(a.pendingContrib)
 	a.mu.Unlock()
-	if !first {
-		return nil
-	}
-	if checked {
+	switch {
+	case seen < 0 && !first, seen >= 0 && first:
+		// An attempt resuming past round 1 takes the turns so far as seen;
+		// so does a retried first boundary for the turns it claimed, which
+		// arrived before the first model call.
+		a.mu.Lock()
+		a.contribSeen = users
+		a.mu.Unlock()
+		return cached
+	case !first && users <= seen:
 		return cached
 	}
-	nodes := a.contribute(ctx, activeToolNames(activeTools), timeline)
+	nodes := a.contribute(ctx, first, activeToolNames(activeTools), timeline)
 	a.mu.Lock()
-	a.todoChecked = true
+	a.contribSeen = users
 	a.pendingContrib = nodes
 	a.mu.Unlock()
 	return nodes
 }
 
+func countUserTurns(timeline []wire.PathEntry) int {
+	n := 0
+	for _, e := range timeline {
+		nd, ok := e.Entry.(wire.Node)
+		if ok && !nd.Superseded && nd.Role == wire.RoleUser && !wire.IsNotice(nd.Display) {
+			n++
+		}
+	}
+	return n
+}
+
 // contribute asks every injector for in-place boundary nodes. A contributor
 // that fails is logged and skipped.
-func (a *attempt) contribute(ctx context.Context, toolNames []string, timeline []wire.PathEntry) []wire.Node {
+func (a *attempt) contribute(ctx context.Context, firstOfRun bool, toolNames []string, timeline []wire.PathEntry) []wire.Node {
 	req := inject.Req{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch, Run: a.spec.Run, RunExec: a.spec.Exec,
-		FirstOfRun: true, Tools: toolNames, Entries: timeline}
+		FirstOfRun: firstOfRun, Tools: toolNames, Entries: timeline}
 	var contrib []wire.Node
 	for _, c := range a.d.contrib {
 		ns, err := c.Contribute(ctx, req)

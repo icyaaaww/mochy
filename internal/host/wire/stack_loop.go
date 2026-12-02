@@ -17,6 +17,7 @@ import (
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/delegatetool"
+	loopdomain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
@@ -44,11 +45,11 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 		return err
 	}
 	bg := execapp.NewToolExecs(s.Exec)
-	var cloudFiles toolsapp.CloudReader
+	var cloudSpace toolsapp.CloudSpace
 	if !opt.DisableCloudSpace {
-		cloudFiles = s.Files.Space
+		cloudSpace = s.Files.Space
 	}
-	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudFiles: cloudFiles, Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock})
+	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudSpace: cloudSpace, Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock})
 	if !opt.DisableCloudSpace {
 		tools = append(tools, toolsapp.CloudTools(toolsapp.CloudDeps{Space: s.Files.Space, Clock: s.Clock, MaxFileSize: plan.Cfg.MaxFileSize})...)
 	}
@@ -57,16 +58,15 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	tools = append(tools, delegatetool.ListSessions{Reads: reads}, delegatetool.ReadSession{Reads: reads}, inboxtool.AskUser{Policy: askPolicy(plan.Timings())}, s.AgentCfg.skillTool(),
 		delegatetool.New(runapp.NewDelegations(s.Runs, s.Conv)), delegatetool.SendMessage{})
 	tools = append(tools, toolsapp.EnvTools(env)...)
-	if s.Memory != nil && s.Memory.Config().DedicatedTools {
-		tools = append(tools, memorytool.RunTools(s.Memory)...)
+	if s.Memory != nil {
+		tools = append(tools, memorytool.MaintenanceTools(s.Memory)...)
 	}
 	s.Tools, err = toolsapp.RegisterTools(ctx, toolsapp.Deps{Clock: s.Clock, Worlds: s.Worlds, YieldAfter: toolsdomain.ExecYieldDefault}, tools)
 	return err
 }
 
 // buildDriver is run's loop Driver on the lower services and its writes
-// on tx's stores, with the todo reminder as its only contributor. The tool
-// catalog checks for file changes before each model call.
+// on tx's stores. The tool catalog checks for file changes before each model call.
 func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopapp.Driver {
 	var cloudSpace loopapp.CloudSpace
 	if !s.disableCloudSpace {
@@ -86,14 +86,28 @@ func (s *stack) buildDriver(tx runapp.Stores, world *envapp.ResolveWorld) *loopa
 		Catalog:     agentapp.NewLiveCatalog(s.Agents, s.AgentCfg.Global, s.AgentCfg.User),
 		CloudSpace:  cloudSpace,
 	}
-	return loopapp.NewDriver(p, tx.Loop(), s.contributors(), toolrt.Exec(s.Tools.Execute),
-		loopapp.Options{Registry: s.Registry, Clock: s.Clock, Batches: s.Batches, EpochContributors: s.epochContributors()})
+	opts := loopapp.Options{
+		Registry:          s.Registry,
+		Clock:             s.Clock,
+		Batches:           s.Batches,
+		EpochContributors: s.epochContributors(),
+		MaintenanceWorld:  s.maintenanceWorld,
+		HostScope:         s.memoryDir,
+	}
+	if s.Memory != nil {
+		opts.PathPolicy = s.Memory
+		opts.RebakePolicy = loopdomain.ScopeRebakePolicy
+	}
+	return loopapp.NewDriver(p, tx.Loop(), s.contributors(), toolrt.Exec(s.Tools.Execute), opts)
 }
 
-// contributors is the todo reminder alone, gated on the run's tools.
+// contributors are the todo reminder and (when memory is on) optional vector pre-recall.
 func (s *stack) contributors() []inject.Contributor {
-	r := toolsapp.NewTodoReminder()
-	return []inject.Contributor{r}
+	out := []inject.Contributor{toolsapp.NewTodoReminder()}
+	if s.Memory != nil {
+		out = append(out, s.Memory)
+	}
+	return out
 }
 
 // epochContributors are memory's static epoch fragments where memory is on.

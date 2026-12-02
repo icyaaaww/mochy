@@ -14,6 +14,10 @@ import (
 // names at least one skill, not by naming the group.
 const GroupSkills = "skills"
 
+// GroupInternal is the group of internal background maintenance tools, hidden
+// from client tool registries and ordinary foreground selections.
+const GroupInternal = "internal"
+
 // ToolActivateSkill is the skill activation tool's model-facing name.
 const ToolActivateSkill = "activate_skill"
 
@@ -78,8 +82,7 @@ type slot struct {
 // cloud_tree), the agent group's Agent, the s3 group's object tools, and
 // the web group's next
 // (WebSearch, WebFetch, and Read and Grep when runner had not brought
-// them); then the run-level tools the old system put after the groups, the
-// memory tools; then activate_skill; then the tools every run has: the
+// them); then activate_skill; then the tools every run has: the
 // background tools (TaskStop, write_stdin) and AskUserQuestion last. A tool
 // not listed follows them all, in name order. The names are spelled here
 // because their owners sit above this package.
@@ -89,7 +92,6 @@ var modelOrder = []slot{
 	{name: ToolCloudPull}, {name: ToolCloudPush}, {name: ToolCloudTree}, {name: "Agent"},
 	{name: ToolGetDownloadURL}, {name: ToolGetObjectInfo}, {name: ToolDeleteObject},
 	{name: "WebSearch"}, {name: "WebFetch"}, {name: "Read", viaWeb: true}, {name: "Grep", viaWeb: true},
-	{name: "memories_list"}, {name: "memories_read"}, {name: "memories_search"}, {name: "memories_add_ad_hoc_note"},
 	{name: ToolActivateSkill},
 	{name: ToolTaskStop}, {name: ToolWriteStdin},
 	{name: "AskUserQuestion"},

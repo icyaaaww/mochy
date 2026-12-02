@@ -61,6 +61,11 @@ export const usePreferenceStore = defineStore('preference', () => {
   // whatever this says (externalLinks).
   const openLinksInNewTab = ref(true)
   const memoryEnabled = ref(false)
+  // '' takes memoryDefaultModel, and an empty one each conversation's own model.
+  const memoryModel = ref('')
+  const memoryDefaultModel = ref('')
+  // RFC3339 time memory upkeep resumes after failures; '' while not paused.
+  const memoryRetryAt = ref('')
   const experienceImprovementEnabled = ref(false)
   const manualChannelSwitch = ref(false)
   const memoryLoaded = ref(false)
@@ -308,6 +313,20 @@ export const usePreferenceStore = defineStore('preference', () => {
     capture: false,
     model: false,
   }
+  // One memory answer carries the switch and the model, and a newer write may set
+  // only one of them: a dropped older answer can hold the other's latest value,
+  // so the topic is read once the writes settle. A one-field topic's latest
+  // answer stands for the field, and its dropped answers stay dropped.
+  const rereadOnDroppedWrite: Record<ServerPreferenceTopic, boolean> = {
+    memory: true,
+    capture: false,
+    model: false,
+  }
+  const droppedWrite: Record<ServerPreferenceTopic, boolean> = {
+    memory: false,
+    capture: false,
+    model: false,
+  }
 
   const applyMemoryEnabled = (enabled: boolean): void => {
     memoryEnabled.value = enabled
@@ -327,6 +346,10 @@ export const usePreferenceStore = defineStore('preference', () => {
     if (topic === 'memory') {
       if (prefs.memory_enabled === undefined) return false
       applyMemoryEnabled(prefs.memory_enabled)
+      if (prefs.memory_model !== undefined) memoryModel.value = prefs.memory_model
+      if (prefs.memory_default_model !== undefined)
+        memoryDefaultModel.value = prefs.memory_default_model
+      if (prefs.memory_retry_at !== undefined) memoryRetryAt.value = prefs.memory_retry_at
       return true
     }
     if (topic === 'capture') {
@@ -347,8 +370,12 @@ export const usePreferenceStore = defineStore('preference', () => {
       latestWriteSeq[t]++
       inFlightWrites[t] = 0
       pendingRecovery[t] = false
+      droppedWrite[t] = false
     }
     memoryEnabled.value = false
+    memoryModel.value = ''
+    memoryDefaultModel.value = ''
+    memoryRetryAt.value = ''
     experienceImprovementEnabled.value = false
     manualChannelSwitch.value = false
     memoryLoaded.value = false
@@ -403,6 +430,8 @@ export const usePreferenceStore = defineStore('preference', () => {
       if (epoch === accountEpoch && writeId === latestWriteSeq[topic]) {
         pendingRecovery[topic] = false
         applyTopicPreference(topic, confirmed)
+      } else if (epoch === accountEpoch && rereadOnDroppedWrite[topic]) {
+        droppedWrite[topic] = true
       }
     } catch (error) {
       failed = true
@@ -414,8 +443,9 @@ export const usePreferenceStore = defineStore('preference', () => {
       if (epoch === accountEpoch) {
         inFlightWrites[topic] = Math.max(0, inFlightWrites[topic] - 1)
         topicSeq[topic]++
-        if (inFlightWrites[topic] === 0 && pendingRecovery[topic]) {
+        if (inFlightWrites[topic] === 0 && (pendingRecovery[topic] || droppedWrite[topic])) {
           pendingRecovery[topic] = false
+          droppedWrite[topic] = false
           await reloadPreferenceTopic(topic)
         }
       }
@@ -424,6 +454,8 @@ export const usePreferenceStore = defineStore('preference', () => {
   }
   const setMemoryEnabled = (value: boolean): Promise<void> =>
     updateServerPreference('memory', { memory_enabled: value })
+  const setMemoryModel = (model: string): Promise<void> =>
+    updateServerPreference('memory', { memory_model: model })
   const setExperienceImprovementEnabled = (value: boolean): Promise<void> =>
     updateServerPreference('capture', { experience_improvement_enabled: value })
   const setManualChannelSwitch = (value: boolean): Promise<void> =>
@@ -453,6 +485,9 @@ export const usePreferenceStore = defineStore('preference', () => {
     systemNotifications,
     openLinksInNewTab,
     memoryEnabled,
+    memoryModel,
+    memoryDefaultModel,
+    memoryRetryAt,
     manualChannelSwitch,
     initTheme,
     loadServerPreferences,
@@ -476,6 +511,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     setSystemNotifications,
     setOpenLinksInNewTab,
     setMemoryEnabled,
+    setMemoryModel,
     setManualChannelSwitch,
   }
 })

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mochyai/mochy/internal/activity/app"
 	"github.com/mochyai/mochy/internal/activity/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
@@ -144,6 +145,39 @@ func TestActivitySnapshotCarriesBranchOrigin(t *testing.T) {
 		}
 		if got, ok := items["parent"]; !ok || got.Spawn != nil {
 			t.Fatalf("user entry %+v listed %v", got, ok)
+		}
+	})
+}
+
+// TestMemoryMaintenanceWritesZeroActivityRows verifies that maintenance branches
+// leave zero rows in activity_entries so both new and rolled-back session
+// listings (SessionEntries) never expose them.
+func TestMemoryMaintenanceWritesZeroActivityRows(t *testing.T) {
+	engines(t, func(t *testing.T, h *harness) {
+		ctx := t.Context()
+		h.project(
+			domain.BranchForked{Branch: "m1", Owner: "alice", Tree: "tm", Origin: domain.OriginMemoryMaintenance, At: t0},
+			domain.RunStarted{Branch: "m1", Run: "r1", At: t0},
+			domain.MessageCommitted{Branch: "m1", Head: 1, At: t0,
+				Nodes: []wire.CommittedNode{{No: 1, Role: wire.RoleUser, Visible: true, Preview: "extract memory", Turn: true}}},
+			domain.RunEnded{Branch: "m1", Run: "r1", Outcome: domain.OutcomeCompleted},
+		)
+		if items := h.items(); len(items) != 0 {
+			t.Fatalf("activity list contains maintenance branch: %+v", items)
+		}
+		if v := h.treeVersion("tm"); v != 0 {
+			t.Fatalf("maintenance tree version = %d, want 0", v)
+		}
+		var sessions []app.SessionEntry
+		if err := h.db.Read(ctx, func(_ context.Context, sn store.Snapshot) error {
+			var err error
+			sessions, err = h.s.SessionEntries(sn, app.SessionPage{Owner: "alice", Limit: 10})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(sessions) != 0 {
+			t.Fatalf("SessionEntries returned maintenance rows: %+v", sessions)
 		}
 	})
 }

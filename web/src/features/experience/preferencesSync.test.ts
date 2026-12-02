@@ -24,11 +24,17 @@ import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
 const on: UserPreferences = {
   memory_enabled: true,
+  memory_model: '',
+  memory_default_model: '',
+  memory_retry_at: '',
   experience_improvement_enabled: true,
   manual_channel_switch: true,
 }
 const off: UserPreferences = {
   memory_enabled: false,
+  memory_model: '',
+  memory_default_model: '',
+  memory_retry_at: '',
   experience_improvement_enabled: false,
   manual_channel_switch: false,
 }

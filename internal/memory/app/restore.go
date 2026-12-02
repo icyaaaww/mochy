@@ -6,27 +6,21 @@ import (
 	"slices"
 
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
 )
 
-// RestoredState is one owner's pipeline state as another system kept it:
-// the sessions' memory rows, with their source ids, and the stage-1 and
-// consolidation progress, times in unix seconds.
+// RestoredState is one owner's legacy pipeline state imported from v0.
 type RestoredState struct {
-	Owner   kernel.OwnerID
-	Threads []Thread
-	Outputs []RestoredOutput
-	// Watermarks are the stage-1 progress of each thread id.
-	Watermarks map[string]int64
-	// MaxThreadCount and NotBefore are the consolidation's readiness count
-	// and pacing; no baseline is kept, so the next consolidation diffs
-	// against the memory root as it finds it.
+	Owner                     kernel.OwnerID
+	Threads                   []Thread
+	Outputs                   []RestoredOutput
+	Watermarks                map[string]int64
 	MaxThreadCount, NotBefore int64
-	// Files are the memory root's files by their path under it.
-	Files map[string][]byte
+	Files                     map[string][]byte
 }
 
-// RestoredOutput is a stage-1 output row column for column.
+// RestoredOutput is one legacy stage-1 output row.
 type RestoredOutput struct {
 	ThreadID                string
 	SourceUpdatedAt         int64
@@ -38,8 +32,10 @@ type RestoredOutput struct {
 	SelectedSourceUpdatedAt *int64
 }
 
-// Restore writes restored pipeline states, each in one Tx under the
-// owner's lock, then the memory root's files.
+// Restore writes restored legacy states and files as the previous release
+// keeps them, and gates their polluted branches in memory_cursors. The next
+// maintenance pass migrates the legacy files into _global/ (MigrateLegacy), the
+// one owner of that rule.
 type Restore struct {
 	tx    txRepos
 	cloud Cloud
@@ -50,11 +46,26 @@ func NewRestore(db store.DB, b Binder, c Cloud) *Restore {
 }
 
 func (u *Restore) Do(ctx context.Context, s RestoredState) error {
+	const scope = domain.DefaultScopeID
 	err := u.tx.do(ctx, func(r Repos) error {
+		// The scope lock comes first, as in Reset, so the two never deadlock.
+		if err := r.V2.LockScope(s.Owner, scope); err != nil {
+			return err
+		}
 		if err := r.State.LockUser(s.Owner); err != nil {
 			return err
 		}
-		return r.State.Restore(s)
+		if err := r.State.Restore(s); err != nil {
+			return err
+		}
+		for _, th := range s.Threads {
+			if legacyGated(th) {
+				if _, err := r.V2.MarkCursorTainted(s.Owner, scope, th.Branch); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err

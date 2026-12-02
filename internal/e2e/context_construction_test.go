@@ -688,19 +688,18 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 	}
 
 	// Local memory at ~/.agents/memories: disabled until memory_enabled is on,
-	// seeds instructions.md on disk after a run, injects the real local path
-	// (no cloud_pull / /cloud/), and clears on DELETE /api/v1/memories.
+	// then the run's epoch carries the host summary with no cloud guidance,
+	// and DELETE /api/v1/memories empties the host directory.
 	memDir := filepath.Join(home, ".agents", "memories")
 	if _, err := os.Stat(memDir); !os.IsNotExist(err) {
 		t.Fatalf("~/.agents/memories created while memory_enabled is off: %v", err)
 	}
 	d.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
-	if err := os.MkdirAll(memDir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(memDir, "_global"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	summaryPath := filepath.Join(memDir, "memory_summary.md")
-	const localSummary = "v1\n\n## User Profile\nDesktop E2E.\n## User preferences\nPrefer local memory.\n## General Tips\nVerify.\n## What's in Memory\nSeeded.\n"
-	if err := os.WriteFile(summaryPath, []byte(localSummary), 0o600); err != nil {
+	summaryPath := filepath.Join(memDir, "_global", "summary.md")
+	if err := os.WriteFile(summaryPath, []byte("- Prefer local memory.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	adm3 := d.newTree(noSkill, "check my preferences")
@@ -710,32 +709,25 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 	}
 	reqs = up.ChatRequests()
 	body2 := wireMessagesText(t, reqs[len(reqs)-1].Body)
-	if !strings.Contains(body2, "Prefer local memory.") || !strings.Contains(body2, memDir+"/rollout_summaries/") {
-		t.Fatalf("desktop local memory request missing summary or local base_path %q: %s", memDir, body2)
+	if !strings.Contains(body2, "Prefer local memory.") {
+		t.Fatalf("desktop local memory request missing the host summary: %s", body2)
 	}
-	if strings.Contains(body2, "cloud_pull") || strings.Contains(body2, "/cloud/.agents/memories") {
+	if strings.Contains(body2, "cloud_pull") || strings.Contains(body2, "space:/") {
 		t.Fatalf("desktop local memory request leaked cloud guidance: %s", body2)
 	}
-	instrPath := filepath.Join(memDir, "extensions", "ad_hoc", "instructions.md")
-	testkit.EventuallyNoError(t, "desktop local memory seeds instructions.md", testkit.Patience, func() error {
-		_, err := os.Stat(instrPath)
-		return err
-	})
 	testkit.EventuallyNoError(t, "desktop DELETE /api/v1/memories succeeds", testkit.Patience, func() error {
 		code, body := d.do(http.MethodDelete, "/api/v1/memories", nil)
 		if code == http.StatusNoContent {
 			return nil
 		}
 		if code == http.StatusConflict {
-			return os.ErrInvalid // consolidation still committing; retry
+			return os.ErrInvalid // a reset still finishing; retry
 		}
 		t.Fatalf("DELETE /api/v1/memories = %d %s, want 204", code, body)
 		return nil
 	})
-	for _, gone := range []string{summaryPath, instrPath} {
-		if _, err := os.Stat(gone); !os.IsNotExist(err) {
-			t.Fatalf("desktop memory file %s survived reset: %v", gone, err)
-		}
+	if _, err := os.Stat(summaryPath); !os.IsNotExist(err) {
+		t.Fatalf("desktop memory file %s survived reset: %v", summaryPath, err)
 	}
 }
 

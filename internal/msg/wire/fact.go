@@ -14,9 +14,10 @@ type Fact interface{ Type() EntryType }
 type ForkOrigin string
 
 const (
-	ForkUser       ForkOrigin = "user"
-	ForkDelegation ForkOrigin = "delegation"
-	ForkImport     ForkOrigin = "import"
+	ForkUser              ForkOrigin = "user"
+	ForkDelegation        ForkOrigin = "delegation"
+	ForkImport            ForkOrigin = "import"
+	ForkMemoryMaintenance ForkOrigin = "memory_maintenance"
 )
 
 // BranchForked is published for every new branch, the root included (it

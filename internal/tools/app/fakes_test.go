@@ -4,14 +4,9 @@ package app_test
 
 import (
 	"context"
-	"io"
 	"strings"
 
-	filesdomain "github.com/mochyai/mochy/internal/files/domain"
-
-	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
-	"github.com/mochyai/mochy/internal/tools/app"
 	"github.com/mochyai/mochy/internal/tools/web"
 )
 
@@ -58,18 +53,6 @@ func (fakeFetcher) Fetch(_ context.Context, r web.FetchRequest) (web.FetchRespon
 		return web.FetchResponse{}, &web.Error{Kind: web.KindBlocked}
 	}
 	return resp, nil
-}
-
-type fakeFiles map[string]string
-
-var _ app.CloudReader = fakeFiles(nil)
-
-func (f fakeFiles) Read(_ context.Context, o kernel.OwnerID, p filesdomain.Path, _, _ int64) (filesdomain.EntryView, io.ReadCloser, error) {
-	body, ok := f[string(o)+"/"+p.String()]
-	if !ok {
-		return filesdomain.EntryView{}, nil, filesdomain.ErrNotFound
-	}
-	return filesdomain.EntryView{Path: p, MediaType: "text/plain", Size: int64(len(body))}, io.NopCloser(strings.NewReader(body)), nil
 }
 
 type fakeHistory []wire.Node

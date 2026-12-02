@@ -97,6 +97,22 @@ func Parse(raw string) (Parsed, error) {
 	return Parsed{}, fmt.Errorf("%w %q in %q", ErrUnknownScheme, name, raw)
 }
 
+// CutSpace reports whether raw is written in the space scheme, in any
+// case, and returns what follows "<scheme>:/" as written, still escaped.
+// It does not read the rest, so a caller may take it as more than a path,
+// as Glob takes a pattern; Parse is the check of a reference.
+func CutSpace(raw string) (rest string, ok bool) {
+	scheme, after, ok := splitScheme(raw)
+	if !ok || !strings.EqualFold(scheme, SchemeSpace) {
+		return "", false
+	}
+	rest, ok = strings.CutPrefix(after, "/")
+	if !ok || strings.HasPrefix(rest, "/") {
+		return "", false
+	}
+	return rest, true
+}
+
 // FormatSpace writes the space path rel ("" for the root, one trailing '/'
 // for a directory) as a space reference. rel must be a valid space path
 // (files/domain.Path); Parse reads the result back to it.

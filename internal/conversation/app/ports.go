@@ -108,6 +108,9 @@ type BranchRepo interface {
 	LastNodeAt(ctx context.Context, b kernel.BranchID, upTo kernel.Seq) (seq kernel.Seq, no int64, ok bool, err error)
 	ReadLog(ctx context.Context, b kernel.BranchID, from, to kernel.Seq) ([]domain.LogEntry, error)
 	NodeIndex(ctx context.Context, t kernel.TreeID) ([]domain.IndexNode, error)
+	GetEpisode(ctx context.Context, b kernel.BranchID) (domain.BranchEpisode, bool, error)
+	UpsertEpisode(ctx context.Context, ep domain.BranchEpisode) error
+	ReadPhysicalRange(ctx context.Context, owner kernel.OwnerID, b kernel.BranchID, from, to kernel.Seq) (domain.PhysicalSlice, error)
 }
 
 // PurgeRepo is the purge of deleted branches, in the Repos Tx.

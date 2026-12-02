@@ -216,3 +216,49 @@ func TestEntryInstructionsHashAndWebMonthSanitize(t *testing.T) {
 		t.Fatalf("sanitized WebMonth = %q", clean.ContextDelta.WebMonth)
 	}
 }
+
+func TestForkMemoryMaintenanceAndHostScopeRoundTrip(t *testing.T) {
+	f := BranchForked{
+		Owner:  "o1",
+		Tree:   "t1",
+		Branch: "b1",
+		Kind:   BranchUser,
+		Origin: ForkMemoryMaintenance,
+		Run:    "r1",
+	}
+	raw, err := EncodeFact(f)
+	if err != nil {
+		t.Fatalf("EncodeFact: %v", err)
+	}
+	back, err := UpcastFact(raw)
+	if err != nil {
+		t.Fatalf("UpcastFact: %v", err)
+	}
+	if !reflect.DeepEqual(back, f) {
+		t.Fatalf("BranchForked roundtrip = %#v, want %#v", back, f)
+	}
+
+	ep := Node{
+		ID:     "e-host",
+		Role:   RoleInjection,
+		Origin: Origin{Run: "r2"},
+		ContextEpoch: &ContextEpoch{
+			InstructionsHash: "ih",
+			Env: EnvState{
+				CloudSpace: CloudSpaceState{Available: false, HostScope: "host-scope-1"},
+			},
+			Reason: EpochReasonInitial,
+		},
+	}
+	rawEp, err := Encode(ep)
+	if err != nil {
+		t.Fatalf("Encode epoch: %v", err)
+	}
+	backEp, err := Upcast(rawEp)
+	if err != nil {
+		t.Fatalf("Upcast epoch: %v", err)
+	}
+	if !reflect.DeepEqual(backEp, ep) {
+		t.Fatalf("epoch roundtrip = %#v, want %#v", backEp, ep)
+	}
+}

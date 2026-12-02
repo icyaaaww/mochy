@@ -66,8 +66,16 @@ func TestSelect(t *testing.T) {
 	if s := traits[app.ToolExecCommand]; !s.Needs.World || s.Group != app.GroupShell || !s.NoSpill {
 		t.Fatalf("exec_command traits = %+v", s)
 	}
-	if s := traits[app.ToolEditFile]; !s.Needs.World || s.Group != app.GroupFS || s.Idempotent != tool.No || s.Yieldable != tool.No {
+	for _, name := range []string{app.ToolReadFile, app.ToolWriteFile, app.ToolEditFile, app.ToolGlob} {
+		if s := traits[name]; s.Needs.World || s.Group != app.GroupFS {
+			t.Fatalf("%s traits = %+v, want Needs.World=false in GroupFS", name, s)
+		}
+	}
+	if s := traits[app.ToolEditFile]; s.Idempotent != tool.No || s.Yieldable != tool.No {
 		t.Fatalf("Edit traits = %+v", s)
+	}
+	if s := traits[app.ToolGrep]; !s.Needs.World || s.Group != app.GroupFS {
+		t.Fatalf("Grep traits = %+v, want Needs.World=true in GroupFS", s)
 	}
 	if s := traits[app.ToolWriteStdin]; s.Needs.World || s.Idempotent != tool.No || !s.NoSpill {
 		t.Fatalf("write_stdin traits = %+v", s)
@@ -101,6 +109,7 @@ func TestKnownGroups(t *testing.T) {
 	}{
 		{"none", nil, false},
 		{"registered", []string{app.GroupFS, app.GroupShell, app.GroupTodo, app.GroupWeb}, false},
+		{"retired", []string{app.GroupFS, "memories"}, false},
 		{"unknown", []string{app.GroupFS, "nope"}, true},
 		{"empty name", []string{""}, true},
 	} {

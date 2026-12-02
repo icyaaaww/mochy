@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/mochyai/mochy/internal/activity/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 var t0 = time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
@@ -155,5 +157,40 @@ func TestApplyErrorRollsBack(t *testing.T) {
 	mustProject(t, s, fork("o", "t", "b", domain.OriginUser))
 	if s.version("o", "t") != 1 {
 		t.Fatalf("retry version = %d", s.version("o", "t"))
+	}
+}
+
+// A memory maintenance branch is never projected into activity_entries or
+// activity_trees and publishes no tree hints across its entire lifecycle.
+func TestApplySkipsMemoryMaintenanceBranch(t *testing.T) {
+	s := newFakeStore()
+	mustProject(t, s,
+		fork("o", "tm", "m1", domain.OriginMemoryMaintenance),
+		domain.RunStarted{Branch: "m1", Run: "r1", At: t0},
+		say("m1", 1, "user", "maintain", t0),
+		domain.TitleSet{Branch: "m1", Title: "internal"},
+		domain.RunEnded{Branch: "m1", Run: "r1", Outcome: domain.OutcomeCompleted},
+	)
+	if len(s.entries) != 0 || len(s.trees) != 0 || len(s.hints) != 0 {
+		t.Fatalf("maintenance projection wrote state: entries=%v trees=%v hints=%v", s.entries, s.trees, s.hints)
+	}
+	mustProject(t, s, domain.BranchDeleted{Branch: "m1"}, domain.TreeDeleted{Tree: "tm", Owner: "o"})
+	if len(s.entries) != 0 || len(s.trees) != 0 || len(s.hints) != 0 {
+		t.Fatalf("maintenance deletion wrote state: entries=%v trees=%v hints=%v", s.entries, s.trees, s.hints)
+	}
+
+	// Listing.TagBranchOrigin rewrites a user-origin fork in the same Tx so
+	// root creation on a hidden maintenance tree writes zero rows.
+	err := s.InTx(t.Context(), func(ctx context.Context, tx store.Tx) error {
+		l := Binder(s.Bind).Begin(tx)
+		l.TagBranchOrigin("m2", domain.OriginMemoryMaintenance)
+		l.Add(fork("o", "tm2", "m2", domain.OriginUser), say("m2", 1, "user", "hidden", t0))
+		return l.Flush(ctx)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.entries) != 0 || len(s.trees) != 0 || len(s.hints) != 0 {
+		t.Fatalf("tagged maintenance branch wrote state: entries=%v trees=%v hints=%v", s.entries, s.trees, s.hints)
 	}
 }

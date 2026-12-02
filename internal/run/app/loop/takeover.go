@@ -286,7 +286,7 @@ func (a *attempt) settledApprovals(ctx context.Context, keys []domain.CallKey) e
 }
 
 func callNeedsWorld(name string, tr tool.Traits, args string) bool {
-	return tr.Needs.World || (name == toolsdomain.ToolRead && toolsdomain.ReadNeedsWorld(args))
+	return tr.Needs.World || toolsdomain.FileCallNeedsWorld(name, args)
 }
 
 // openCallNeedsWorld reports whether open call c needs the environment's World.

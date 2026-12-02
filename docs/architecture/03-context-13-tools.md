@@ -77,7 +77,7 @@ stateDiagram-v2
 - `Shaped{Text, Spill *tool.SpillRef, Truncated}`：`ShapeText` 的输出。
 - `SpillPath`：结果太长时写出去的溢出文件，在 World 里的路径。只由 exec id 决定，重跑时覆盖同一个文件。（exec：给 run、工具调用、命令起的持久编号。）
 - `Preview`：溢出时给模型看的前 N 字节，加一句截断说明。
-- 资源引用：`space:/<路径>` 指云空间里的文件（只按空间路径读，见 `docs/decisions.md` 的资源 URI 登记表），其余没有 scheme 的路径都指 World 的文件系统（World FS），未登记的 scheme 报错。
+- 资源引用：`space:/<路径>` 指云空间里的文件（只按空间路径访问；`Read`、`Write`、`Edit`、`Glob` 直接收，`Grep` 不收，见 `docs/decisions.md` 的资源 URI 登记表），其余没有 scheme 的路径都指 World 的文件系统（World FS），未登记的 scheme 报错。
 - `TodoItem{ID, Content, ActiveForm, Status}`。
 - tool 纯值包里的类型（`Pos`、`Deferred`、`DeferKind`、`Selection`、`Progress`、`SpillRef`、`Traits`、`ToolName`）由 domain 直接使用，这里不重复定义。
 

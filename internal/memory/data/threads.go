@@ -1,8 +1,6 @@
 package data
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 
@@ -10,16 +8,6 @@ import (
 	"github.com/mochyai/mochy/internal/memory/app"
 	"github.com/mochyai/mochy/internal/store"
 )
-
-// newSource is a session's memory source id: a random UUID, the form
-// citations name sources by.
-func newSource() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:]) // never fails
-	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
-	h := hex.EncodeToString(b[:])
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
-}
 
 const threadCols = `owner, branch, source, mode, delegate, context`
 
@@ -40,20 +28,29 @@ func scanThread(sc interface{ Scan(...any) error }) (app.Thread, error) {
 	return t, nil
 }
 
-func (r state) thread(where string, args ...any) (app.Thread, bool, error) {
-	t, err := scanThread(r.q().QueryRow(`SELECT `+threadCols+` FROM memory_threads WHERE `+where, args...))
+func (r state) Thread(o kernel.OwnerID, b kernel.BranchID) (app.Thread, bool, error) {
+	t, err := scanThread(r.q().QueryRow(`SELECT `+threadCols+` FROM memory_threads WHERE owner = ? AND branch = ?`, string(o), string(b)))
 	if errors.Is(err, store.ErrNotFound) {
 		return app.Thread{}, false, nil
 	}
 	return t, err == nil, wrap("read thread", err)
 }
 
-func (r state) Thread(o kernel.OwnerID, b kernel.BranchID) (app.Thread, bool, error) {
-	return r.thread(`owner = ? AND branch = ?`, string(o), string(b))
-}
-
-func (r state) ThreadBySource(o kernel.OwnerID, source string) (app.Thread, bool, error) {
-	return r.thread(`owner = ? AND source = ?`, string(o), source)
+func (r state) ListLegacyThreads(o kernel.OwnerID) ([]app.Thread, error) {
+	rows, err := r.q().Query(`SELECT `+threadCols+` FROM memory_threads WHERE owner = ? ORDER BY branch ASC`, string(o))
+	if err != nil {
+		return nil, wrap("list legacy threads", err)
+	}
+	defer rows.Close()
+	var out []app.Thread
+	for rows.Next() {
+		t, err := scanThread(rows)
+		if err != nil {
+			return nil, wrap("scan legacy thread", err)
+		}
+		out = append(out, t)
+	}
+	return out, wrap("list legacy threads", rows.Err())
 }
 
 func contextJSON(c []string) (any, error) {
@@ -62,15 +59,6 @@ func contextJSON(c []string) (any, error) {
 	}
 	b, err := json.Marshal(c)
 	return string(b), err
-}
-
-func (r state) AddThread(t app.Thread) (app.Thread, error) {
-	if _, err := r.q().Exec(`INSERT INTO memory_threads (owner, branch, source, mode, delegate) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-		string(t.Owner), string(t.Branch), newSource(), t.Mode, t.Delegate); err != nil {
-		return t, wrap("add thread", err)
-	}
-	got, _, err := r.Thread(t.Owner, t.Branch)
-	return got, err
 }
 
 func (r state) Pollute(o kernel.OwnerID, b kernel.BranchID) error {

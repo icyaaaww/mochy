@@ -92,6 +92,9 @@
                   @update:model-value="item.setter($event as boolean)"
                 />
               </div>
+              <div v-if="item.key === 'memory'" class="features-row">
+                <MemoryModelSetting @save="saveFeature" />
+              </div>
               <RoutingPolicySection v-if="item.key === 'channelSwitch'" />
             </template>
             <!-- A row pads only 4px below its content; the notice adds 8px so it reads as a
@@ -323,6 +326,7 @@ import PillToggle from './PillToggle.vue'
 import type { PillOption } from './PillToggle.vue'
 import SettingsPages from '@/components/settings/SettingsPages.vue'
 import RoutingPolicySection from '@/components/settings/RoutingPolicySection.vue'
+import MemoryModelSetting from '@/components/settings/MemoryModelSetting.vue'
 import StoreSyncOverlay from './StoreSyncOverlay.vue'
 import UsageStatsView from './UsageStatsView.vue'
 import DevicesView from '@/features/machines/components/DevicesView.vue'

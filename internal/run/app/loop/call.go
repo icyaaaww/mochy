@@ -64,8 +64,13 @@ func (a *attempt) runCall(ctx context.Context, k domain.CallKey) (text string, e
 		}
 	}
 
+	policy, err := a.resolvePathPolicy(ctx)
+	if err != nil {
+		return "", fmt.Errorf("resolve path policy: %w", err)
+	}
 	exec := a.exec(k)
 	sc := a.callScope(k, c, rawTraits, exec)
+	sc.PathPolicy = policy
 	o, err := a.invokeTool(ctx, toolrt.Invocation{Scope: sc, Name: c.Name, Args: c.Args})
 	if err != nil {
 		return "", fmt.Errorf("tool %s: %w", c.Name, err)
@@ -178,6 +183,30 @@ func (a *attempt) invokeTool(ctx context.Context, inv toolrt.Invocation) (o tool
 		}
 	}()
 	return a.d.exec(ctx, inv)
+}
+
+// resolvePathPolicy computes the per-run PathPolicy placed on toolrt.Scope.
+// An explicit policy on AttemptSpec takes precedence; otherwise the Driver's
+// PathPolicyResolver is consulted with committed branch nodes (fail-closed on
+// error).
+func (a *attempt) resolvePathPolicy(ctx context.Context) (*toolrt.PathPolicy, error) {
+	if a.spec.PathPolicy != nil {
+		return a.spec.PathPolicy, nil
+	}
+	if a.d.pathPolicy == nil {
+		return nil, nil
+	}
+	a.mu.Lock()
+	timeline := a.timeline()
+	a.mu.Unlock()
+	return a.d.pathPolicy.ResolvePathPolicy(ctx, toolrt.PathPolicyReq{
+		Owner:   a.spec.Owner,
+		Tree:    a.spec.Tree,
+		Branch:  a.spec.Branch,
+		Run:     a.spec.Run,
+		RunKind: a.spec.Kind,
+		Entries: timeline,
+	})
 }
 
 // settle records what a dispatched call ended with, o. The file state the

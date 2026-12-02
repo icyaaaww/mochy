@@ -14,6 +14,7 @@ func TestExpandGroups(t *testing.T) {
 		{[]string{"runner", "web"}, []string{"fs", "shell", "todo", "web"}},
 		{[]string{"fs", "s3", "runner"}, []string{"fs", "s3", "shell", "todo"}},
 		{[]string{"agent"}, []string{"delegation"}},
+		{[]string{"memories", "web"}, []string{"web"}},
 	}
 	for _, c := range cases {
 		if got := ExpandGroups(c.in); !reflect.DeepEqual(got, c.want) {

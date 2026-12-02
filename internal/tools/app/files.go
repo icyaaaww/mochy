@@ -8,6 +8,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -16,12 +17,28 @@ import (
 // Names of the file tools, as Claude Code names them.
 const (
 	ToolReadFile  = domain.ToolRead
-	ToolWriteFile = "Write"
-	ToolEditFile  = "Edit"
+	ToolWriteFile = domain.ToolWrite
+	ToolEditFile  = domain.ToolEdit
 )
 
+// errNotNativePath refuses a resource reference where a tool takes only a
+// native path of the environment.
+var errNotNativePath = errors.New("this takes a native path of the environment, not a space:/ or attachment:/ reference")
+
+// worldPath is path as a native path of the World.
+func worldPath(path string) (string, error) {
+	p, err := resourceuri.Parse(path)
+	switch {
+	case err != nil:
+		return "", err
+	case p.Kind != resourceuri.KindPath:
+		return "", errNotNativePath
+	}
+	return p.Path, nil
+}
+
 func worldFS(sc toolrt.Scope) (execenv.FS, error) {
-	if sc.World == nil {
+	if !hasWorld(sc.World) {
 		return nil, domain.ErrNeedsWorld
 	}
 	return sc.World.FS(), nil
@@ -34,11 +51,14 @@ type worldFile struct {
 	world string
 	run   kernel.RunID
 	op    *fileOp
+	// commit publishes this file's writes under the run's commit check.
+	commit func(ctx context.Context, publish func() error) error
 }
 
-// openWorldFile resolves path and takes its operation lock; the caller
-// calls unlock. The key is read after Resolve, which opens a lazy world.
-func openWorldFile(ctx context.Context, sc toolrt.Scope, path string) (worldFile, func(), error) {
+// openWorldFile resolves path, checks the run's PathPolicy for op, and takes
+// its operation lock; the caller calls unlock. The key is read after Resolve,
+// which opens a lazy world.
+func openWorldFile(ctx context.Context, sc toolrt.Scope, path string, opKind toolrt.PathOp) (worldFile, func(), error) {
 	fsys, err := worldFS(sc)
 	if err != nil {
 		return worldFile{}, nil, err
@@ -47,7 +67,11 @@ func openWorldFile(ctx context.Context, sc toolrt.Scope, path string) (worldFile
 	if err != nil {
 		return worldFile{}, nil, err
 	}
-	f := worldFile{fs: fsys, t: t, world: worldKey(sc.World), run: sc.Run}
+	if err := sc.PathPolicy.Check(toolrt.PathSpaceWorld, opKind, t.Path); err != nil {
+		return worldFile{}, nil, err
+	}
+	f := worldFile{fs: fsys, t: t, world: worldKey(sc.World), run: sc.Run,
+		commit: sc.PathPolicy.CommitAround}
 	op, unlock := lockFile(f.world, t.Path)
 	f.op = op
 	return f, unlock, nil
@@ -63,30 +87,43 @@ func (f worldFile) witness(sc toolrt.Scope) (tool.FileState, error) {
 	return domain.Witness(sc.Files, f.world, f.t.Path)
 }
 
+// writeBaseOf is the version a Write or Edit must find for (world, p): the
+// witness's, or, when a sibling call of the same run already wrote the file
+// from that version under op's lock, the version that sibling wrote.
+func writeBaseOf(sc toolrt.Scope, world, p string, run kernel.RunID, op *fileOp) (tool.FileState, error) {
+	w, err := domain.Witness(sc.Files, world, p)
+	if err == nil && op.last.run == run && op.last.from == w.Version {
+		w.Version = op.last.to
+	}
+	return w, err
+}
+
+// recordWrite records a write from base under op's lock; a failed one clears
+// the record, since what the file holds is no longer known.
+func recordWrite(op *fileOp, run kernel.RunID, base tool.FileState, s *tool.FileState, err error) {
+	prev := op.last
+	op.last = fileWrite{}
+	if err != nil || s == nil || s.Invalid {
+		return
+	}
+	from := base.Version
+	if prev.run == run && prev.to == from {
+		from = prev.from // the chain still starts at the siblings' witness
+	}
+	op.last = fileWrite{run: run, from: from, to: s.Version}
+}
+
 // writeBase is the version a Write or Edit must find: the witness's, or,
 // when a sibling call of the same run already wrote the file from that
 // version under this lock, the version that sibling wrote.
 func (f worldFile) writeBase(sc toolrt.Scope) (tool.FileState, error) {
-	w, err := f.witness(sc)
-	if err == nil && f.op.last.run == f.run && f.op.last.from == w.Version {
-		w.Version = f.op.last.to
-	}
-	return w, err
+	return writeBaseOf(sc, f.world, f.t.Path, f.run, f.op)
 }
 
 // wrote records a write from base under the lock; a failed one clears the
 // record, since what the file holds is no longer known.
 func (f worldFile) wrote(base tool.FileState, s *tool.FileState, err error) {
-	prev := f.op.last
-	f.op.last = fileWrite{}
-	if err != nil || s == nil || s.Invalid {
-		return
-	}
-	from := base.Version
-	if prev.run == f.run && prev.to == from {
-		from = prev.from // the chain still starts at the siblings' witness
-	}
-	f.op.last = fileWrite{run: f.run, from: from, to: s.Version}
+	recordWrite(f.op, f.run, base, s, err)
 }
 
 // stat describes the file; exists is false for a missing one.

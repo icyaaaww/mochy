@@ -17,6 +17,7 @@ vi.mock('@/shared/experience/recorder', () => ({
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import type { UserPreferences } from '@/shared/api/preferencesApi'
 import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
 
 const installMatchMediaMock = (matches: boolean): void => {
@@ -462,6 +463,175 @@ describe('usePreferenceStore', () => {
     expect(apiMocks.getPreferences).toHaveBeenCalledWith('capture')
     expect(store.experienceImprovementEnabled).toBe(true)
     expect(apiMocks.setRecordingConsent).toHaveBeenLastCalledWith(true)
+  })
+
+  describe('memory model', () => {
+    it('reads the memory model with the memory topic, as a wildcard or on its own', async () => {
+      const store = usePreferenceStore()
+      expect(store.memoryModel).toBe('')
+      apiMocks.getPreferences.mockResolvedValueOnce({
+        memory_enabled: true,
+        memory_model: 'claude-opus-5-5',
+        memory_default_model: 'grok-5',
+        memory_retry_at: '2026-12-01T10:30:00Z',
+        experience_improvement_enabled: false,
+        manual_channel_switch: false,
+      })
+      await expect(store.loadServerPreferences()).resolves.toBe(true)
+      expect(store.memoryModel).toBe('claude-opus-5-5')
+      expect(store.memoryDefaultModel).toBe('grok-5')
+      expect(store.memoryRetryAt).toBe('2026-12-01T10:30:00Z')
+
+      // A change hint for the memory topic re-reads every memory field.
+      apiMocks.getPreferences.mockResolvedValueOnce({
+        memory_enabled: true,
+        memory_model: '',
+        memory_default_model: '',
+        memory_retry_at: '',
+      })
+      await expect(store.reloadPreferenceTopic('memory')).resolves.toBe(true)
+      expect(apiMocks.getPreferences).toHaveBeenLastCalledWith('memory')
+      expect(store.memoryModel).toBe('')
+      expect(store.memoryDefaultModel).toBe('')
+      expect(store.memoryRetryAt).toBe('')
+      expect(store.memoryEnabled).toBe(true)
+    })
+
+    it('shows a chosen model only once the server confirms it, clearing with an empty id', async () => {
+      const store = usePreferenceStore()
+      let resolvePut!: (value: { memory_enabled: boolean; memory_model: string }) => void
+      apiMocks.updatePreferences.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolvePut = resolve
+        })
+      )
+      const saving = store.setMemoryModel('claude-opus-5-5')
+      expect(apiMocks.updatePreferences).toHaveBeenCalledWith({ memory_model: 'claude-opus-5-5' })
+      expect(store.memoryModel).toBe('')
+      resolvePut({ memory_enabled: true, memory_model: 'claude-opus-5-5' })
+      await saving
+      expect(store.memoryModel).toBe('claude-opus-5-5')
+
+      apiMocks.updatePreferences.mockResolvedValueOnce({ memory_enabled: true, memory_model: '' })
+      await store.setMemoryModel('')
+      expect(apiMocks.updatePreferences).toHaveBeenLastCalledWith({ memory_model: '' })
+      expect(store.memoryModel).toBe('')
+    })
+
+    it('rejects a failed save and keeps the model it had', async () => {
+      const store = usePreferenceStore()
+      apiMocks.updatePreferences.mockResolvedValueOnce({
+        memory_enabled: true,
+        memory_model: 'grok-5',
+      })
+      await store.setMemoryModel('grok-5')
+
+      apiMocks.updatePreferences.mockRejectedValueOnce(new Error('500'))
+      apiMocks.getPreferences.mockRejectedValueOnce(new Error('offline'))
+      await expect(store.setMemoryModel('claude-opus-5-5')).rejects.toThrow('500')
+      expect(store.memoryModel).toBe('grok-5')
+      // The answer may be lost after the commit, so the topic is read once to correct it.
+      expect(apiMocks.getPreferences).toHaveBeenCalledWith('memory')
+    })
+
+    it('drops a memory read started while a model write is in flight', async () => {
+      const store = usePreferenceStore()
+      let resolveRead!: (value: { memory_enabled: boolean; memory_model: string }) => void
+      apiMocks.getPreferences.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveRead = resolve
+        })
+      )
+      apiMocks.updatePreferences.mockResolvedValueOnce({
+        memory_enabled: true,
+        memory_model: 'claude-opus-5-5',
+      })
+      const reading = store.reloadPreferenceTopic('memory')
+      await store.setMemoryModel('claude-opus-5-5')
+      resolveRead({ memory_enabled: true, memory_model: 'grok-5' })
+      await expect(reading).resolves.toBe(false)
+      expect(store.memoryModel).toBe('claude-opus-5-5')
+    })
+
+    it('converges on the server when an older memory write’s answer is dropped', async () => {
+      const store = usePreferenceStore()
+      let resolveModel!: (value: Partial<UserPreferences>) => void
+      let resolveSwitch!: (value: Partial<UserPreferences>) => void
+      apiMocks.updatePreferences
+        .mockReturnValueOnce(new Promise((resolve) => (resolveModel = resolve)))
+        .mockReturnValueOnce(new Promise((resolve) => (resolveSwitch = resolve)))
+      const model = store.setMemoryModel('grok-5')
+      const off = store.setMemoryEnabled(false)
+      // The server took the switch first: its answer still has the old model, and
+      // the model write's answer, now older, is dropped.
+      resolveSwitch({ memory_enabled: false, memory_model: '' })
+      await off
+      expect(store.memoryModel).toBe('')
+      apiMocks.getPreferences.mockResolvedValueOnce({
+        memory_enabled: false,
+        memory_model: 'grok-5',
+      })
+      resolveModel({ memory_enabled: false, memory_model: 'grok-5' })
+      await model
+      expect(apiMocks.getPreferences).toHaveBeenCalledTimes(1)
+      expect(apiMocks.getPreferences).toHaveBeenCalledWith('memory')
+      expect(store.memoryModel).toBe('grok-5')
+      expect(store.memoryEnabled).toBe(false)
+    })
+
+    it('reads once more even when the latest memory write answers after a dropped one', async () => {
+      const store = usePreferenceStore()
+      let resolveModel!: (value: Partial<UserPreferences>) => void
+      let resolveSwitch!: (value: Partial<UserPreferences>) => void
+      apiMocks.updatePreferences
+        .mockReturnValueOnce(new Promise((resolve) => (resolveModel = resolve)))
+        .mockReturnValueOnce(new Promise((resolve) => (resolveSwitch = resolve)))
+      const model = store.setMemoryModel('grok-5')
+      const off = store.setMemoryEnabled(false)
+      resolveModel({ memory_enabled: true, memory_model: 'grok-5' })
+      await model
+      expect(apiMocks.getPreferences).not.toHaveBeenCalled()
+      apiMocks.getPreferences.mockResolvedValueOnce({
+        memory_enabled: false,
+        memory_model: 'grok-5',
+      })
+      resolveSwitch({ memory_enabled: false, memory_model: '' })
+      await off
+      expect(apiMocks.getPreferences).toHaveBeenCalledWith('memory')
+      expect(store.memoryModel).toBe('grok-5')
+    })
+
+    it('keeps the switch working with a server that sends no model fields', async () => {
+      const store = usePreferenceStore()
+      apiMocks.getPreferences.mockResolvedValueOnce({ memory_enabled: true, memory_retry_at: '' })
+      await expect(store.reloadPreferenceTopic('memory')).resolves.toBe(true)
+      expect(store.memoryEnabled).toBe(true)
+      expect(store.memoryModel).toBe('')
+      expect(store.memoryDefaultModel).toBe('')
+
+      apiMocks.updatePreferences.mockResolvedValueOnce({
+        memory_enabled: false,
+        memory_retry_at: '',
+      })
+      await store.setMemoryEnabled(false)
+      expect(store.memoryEnabled).toBe(false)
+      expect(store.memoryModel).toBe('')
+    })
+
+    it('forgets the previous account’s memory settings on an account switch', async () => {
+      const store = usePreferenceStore()
+      apiMocks.updatePreferences.mockResolvedValueOnce({
+        memory_enabled: true,
+        memory_model: 'grok-5',
+        memory_default_model: 'claude-opus-5-5',
+        memory_retry_at: '2026-12-01T10:30:00Z',
+      })
+      await store.setMemoryModel('grok-5')
+      store.resetServerPreferences()
+      expect(store.memoryModel).toBe('')
+      expect(store.memoryDefaultModel).toBe('')
+      expect(store.memoryRetryAt).toBe('')
+    })
   })
 })
 

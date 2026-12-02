@@ -8,6 +8,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -33,7 +34,7 @@ type editArgs struct {
 // replay after a write whose commit was lost would apply the replacement a
 // second time whenever new_string still contains old_string, so it is not
 // idempotent.
-func editFile() toolrt.Tool {
+func editFile(cloud CloudSpace) toolrt.Tool {
 	return fileTool{
 		info: info(ToolEditFile, editDesc, map[string]*schema.ParameterInfo{
 			"file_path":   str("The absolute path to the file inside the environment to modify"),
@@ -41,7 +42,7 @@ func editFile() toolrt.Tool {
 			"new_string":  str("The replacement text (must differ from old_string)"),
 			"replace_all": boolean("Replace all occurrences (default false)"),
 		}, "file_path", "old_string", "new_string"),
-		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: GroupFS, Needs: tool.Needs{World: true}},
+		traits: tool.Traits{Idempotent: tool.No, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: GroupFS, Needs: tool.Needs{}},
 		run: textOnly(func(ctx context.Context, sc toolrt.Scope, args string) (string, *tool.FileState, error) {
 			var a editArgs
 			if err := decode(args, &a); err != nil {
@@ -50,7 +51,17 @@ func editFile() toolrt.Tool {
 			if a.FilePath != "" && a.OldString == a.NewString {
 				return "", nil, domain.ErrEditNoop
 			}
-			f, info, exists, unlock, err := openWritable(ctx, sc, a.FilePath)
+			if a.FilePath == "" {
+				return "", nil, domain.ErrNoFilePath
+			}
+			ref, err := writeRef(a.FilePath)
+			if err != nil {
+				return "", nil, err
+			}
+			if ref.Kind == resourceuri.KindSpace {
+				return editCloud(ctx, cloud, sc, a, ref)
+			}
+			f, info, exists, unlock, err := openWritable(ctx, sc, ref.Path)
 			if err != nil {
 				return "", nil, err
 			}

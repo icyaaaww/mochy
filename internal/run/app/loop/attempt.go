@@ -74,10 +74,11 @@ type attempt struct {
 	lastFinish string
 	// emptyTurn: the last response held nothing and was not committed.
 	emptyTurn bool
-	// todoChecked guards run-start contributors against duplicate evaluation
-	// when a boundary Tx retries on ErrInputsChanged; pendingContrib holds
-	// their un-committed nodes across that retry.
-	todoChecked    bool
+	// contribSeen is the user turn count at the last boundary contributors
+	// were asked, -1 before the attempt's first boundary; pendingContrib
+	// holds their uncommitted nodes for a boundary retried on
+	// ErrInputsChanged.
+	contribSeen    int
 	pendingContrib []wire.Node
 	// prevPrefix tracks the previous compiled model request's Layer-1 rolling
 	// prefix state within this attempt for prefix-invariance verification.
@@ -119,6 +120,7 @@ func (d *Driver) newAttempt(in DriveInput) *attempt {
 		preAdopted:   map[domain.CallKey]bool{},
 		resumed:      map[domain.CallKey]domain.Settlement{},
 		execLeases:   map[kernel.ExecID]kernel.LeaseRef{},
+		contribSeen:  -1,
 	}
 }
 
@@ -231,7 +233,19 @@ func (a *attempt) selectTools() ([]wire.ToolSnapshot, map[string]tool.Traits) {
 	if traits == nil {
 		traits = map[string]tool.Traits{}
 	}
-	return snaps, traits
+	if !a.spec.Maintenance {
+		return snaps, traits
+	}
+	// A hidden maintenance run has no user to ask, no background tasks to
+	// steer and no process to run: it gets only what its selection names,
+	// without EveryRun tools or tools that need a world.
+	kept, keptTraits := make([]wire.ToolSnapshot, 0, len(snaps)), make(map[string]tool.Traits, len(traits))
+	for _, snap := range snaps {
+		if tr := traits[snap.Name]; !tr.EveryRun && !tr.Needs.World {
+			kept, keptTraits[snap.Name] = append(kept, snap), tr
+		}
+	}
+	return kept, keptTraits
 }
 
 // mergeSnapshots inserts committed CAS snapshots into the attempt's snapshot

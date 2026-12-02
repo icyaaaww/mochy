@@ -17,9 +17,10 @@ type Fact interface{ fact() }
 type Origin string
 
 const (
-	OriginUser       Origin = "user"
-	OriginDelegation Origin = "delegation"
-	OriginImport     Origin = "import"
+	OriginUser              Origin = "user"
+	OriginDelegation        Origin = "delegation"
+	OriginImport            Origin = "import"
+	OriginMemoryMaintenance Origin = "memory_maintenance"
 )
 
 // QuestionID names one inbox question; InputID one pending user_message

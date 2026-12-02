@@ -6,13 +6,13 @@ import (
 )
 
 // GeneralDeps are the ports the general tools use. Images stores images Read
-// decodes from the active environment; CloudFiles reads space:/ references and
-// may be nil when the cloud space is not enabled. Sessions and Worlds reach
-// the conversation's background tasks, Reads how far the model read a
-// command; Clock times the shell tools.
+// decodes from the active environment; CloudSpace serves Read, Write, Edit and
+// Glob on space:/ references and is nil when the cloud space is not enabled.
+// Sessions and Worlds reach the conversation's background tasks, Reads how far
+// the model read a command; Clock times the shell tools.
 type GeneralDeps struct {
 	Images     ImageStore
-	CloudFiles CloudReader
+	CloudSpace CloudSpace
 	Sessions   Sessions
 	Reads      Reads
 	Worlds     Worlds
@@ -24,7 +24,7 @@ type GeneralDeps struct {
 // TaskStop, and the todo list. main registers them with RegisterTools.
 func GeneralTools(d GeneralDeps) []toolrt.Tool {
 	return []toolrt.Tool{
-		readFile(d.Images, d.CloudFiles), writeFile(), editFile(), globFiles(), grepFiles(), todoWrite(),
+		readFile(d.Images, d.CloudSpace), writeFile(d.CloudSpace), editFile(d.CloudSpace), globFiles(d.CloudSpace), grepFiles(), todoWrite(),
 		execCommand{reads: d.Reads, clock: d.Clock}, writeStdin(d.Sessions, d.Worlds, d.Clock), taskStop(d.Sessions),
 	}
 }

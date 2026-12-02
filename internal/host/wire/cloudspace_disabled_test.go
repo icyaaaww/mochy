@@ -259,7 +259,7 @@ func TestReadSpaceReferenceReadsSpacePathsOnly(t *testing.T) {
 			want    string
 		}{
 			{"space:/docs/a b%231.md", false, "1\tspace body"},
-			{"space:/" + key, true, "not found"},
+			{"space:/" + key, true, "File does not exist"},
 		} {
 			o, err := s.Tools.Execute(t.Context(), toolrt.Invocation{
 				Scope: scope, Name: toolsapp.ToolReadFile, Args: `{"file_path":"` + c.path + `"}`,

@@ -160,13 +160,16 @@ func (c *Catalog) Groups() []string { return c.reg.Groups() }
 
 // KnownGroups reports the first of groups that no registered tool belongs
 // to. An old group name (domain.GroupAliases) is known when any group it
-// stands for is registered.
+// stands for is registered, or when it was retired and stands for none.
 func (c *Catalog) KnownGroups(groups []string) error {
 	known := map[string]bool{}
 	for _, e := range c.reg.All() {
 		known[e.Traits.Group] = true
 	}
 	for _, g := range groups {
+		if xs, alias := domain.GroupAliases[g]; alias && len(xs) == 0 {
+			continue
+		}
 		if !slices.ContainsFunc(domain.ExpandGroups([]string{g}), func(x string) bool { return known[x] }) {
 			return fmt.Errorf("%w: %s", domain.ErrUnknownToolGroup, g)
 		}

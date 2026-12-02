@@ -235,6 +235,54 @@ func TestSettingsRoutesAndStrictJSON(t *testing.T) {
 	}
 }
 
+type settingsBody struct {
+	Enabled bool   `json:"enabled"`
+	Model   string `json:"model"`
+}
+
+func settingsOK(t *testing.T, w *httptest.ResponseRecorder, what string, want settingsBody) {
+	t.Helper()
+	var got map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("%s = %d %s; want 200", what, w.Code, w.Body)
+	}
+	if len(got) != 3 || got["enabled"] != want.Enabled || got["model"] != want.Model || got["default_model"] != "" {
+		t.Fatalf("%s body = %s; want %+v", what, w.Body, want)
+	}
+}
+
+func TestSettingsCarryMemoryModel(t *testing.T) {
+	_, h := newEnv(t, false)
+
+	settingsOK(t, do(h, http.MethodGet, "/memory/settings", "", "alice"), "initial GET", settingsBody{})
+
+	// Model alone keeps the switch; the name is trimmed.
+	settingsOK(t, do(h, http.MethodPut, "/memory/settings", `{"model":" mem-a "}`, "alice"), "PUT model", settingsBody{Model: "mem-a"})
+	settingsOK(t, do(h, http.MethodGet, "/memory/settings", "", "alice"), "GET after model", settingsBody{Model: "mem-a"})
+
+	// Enabled alone keeps the model.
+	settingsOK(t, do(h, http.MethodPut, "/memory/settings", `{"enabled":true}`, "alice"), "PUT enabled", settingsBody{Enabled: true, Model: "mem-a"})
+
+	// Both fields apply together.
+	settingsOK(t, do(h, http.MethodPut, "/memory/settings", `{"enabled":false,"model":"mem-b"}`, "alice"), "PUT both", settingsBody{Model: "mem-b"})
+	settingsOK(t, do(h, http.MethodGet, "/memory/settings", "", "alice"), "GET after both", settingsBody{Model: "mem-b"})
+
+	// Owners are isolated.
+	settingsOK(t, do(h, http.MethodGet, "/memory/settings", "", "bob"), "bob GET", settingsBody{})
+
+	// An empty string clears the model.
+	settingsOK(t, do(h, http.MethodPut, "/memory/settings", `{"model":""}`, "alice"), "PUT clear", settingsBody{})
+	settingsOK(t, do(h, http.MethodGet, "/memory/settings", "", "alice"), "GET after clear", settingsBody{})
+
+	// A body naming neither field, or a non-string model, is rejected and stores nothing.
+	for _, bad := range []string{``, `{}`, `{"model":null}`, `{"model":1}`, `{"model":"x","other":1}`} {
+		if w := do(h, http.MethodPut, "/memory/settings", bad, "alice"); w.Code != http.StatusBadRequest {
+			t.Fatalf("bad body %q: got %d; want 400", bad, w.Code)
+		}
+	}
+	settingsOK(t, do(h, http.MethodGet, "/memory/settings", "", "alice"), "GET after bad PUTs", settingsBody{})
+}
+
 // When Service is nil, settings routes stay available while readiness and reset are 404.
 func TestServiceNilMountsSettingsOnly(t *testing.T) {
 	_, h := newEnv(t, false)
@@ -272,25 +320,11 @@ func TestReadinessValidationStatusAndErrors(t *testing.T) {
 		}
 	}
 
-	// Seed a valid summary and 5 consolidated threads to verify bounds and readiness.
-	e.cloud.put("alice", memorydomain.SummaryFile, []byte(validSummary))
-	err := e.db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		r := memorydata.Binder(e.db)(tx).State
-		if err := r.LockUser("alice"); err != nil {
-			return err
-		}
-		var keys []memorydomain.Stage1Key
-		for i := range 5 {
-			id := "t" + string(rune('1'+i))
-			if err := r.CompleteStage1("alice", id, 1, &memorydomain.Stage1Result{Summary: "s", Slug: "slug"}, e.clock.Now().Unix()); err != nil {
-				return err
-			}
-			keys = append(keys, memorydomain.Stage1Key{ThreadID: id, SourceUpdatedAt: 1})
-		}
-		return r.CompletePhase2("alice", keys, time.Minute, e.clock.Now().Unix())
-	})
-	if err != nil {
-		t.Fatal(err)
+	// Seed a valid v2 summary and 5 topic cards to verify bounds and readiness.
+	e.cloud.put("alice", memorydomain.GlobalSummaryRelPath, []byte(validSummary))
+	for i := range 5 {
+		name := memorydomain.GlobalCardsPrefix + "card-" + string(rune('1'+i)) + ".md"
+		e.cloud.put("alice", name, []byte("---\nid: \"c"+string(rune('1'+i))+"\"\ntitle: \"Card\"\nsummary: \"Sum\"\norigin: \"background\"\n---\nbody\n"))
 	}
 
 	// Default threshold (20): valid summary and max_thread_count=5, not yet ready.
@@ -361,5 +395,41 @@ func TestResetSuccessBusyAndUnavailable(t *testing.T) {
 	if w := do(h, http.MethodDelete, "/memory", "", "bob"); w.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(w.Body.String(), "memory service unavailable") || strings.Contains(w.Body.String(), "cloud down") {
 		t.Fatalf("reset cloud failure = %d %s; want 503 generic message", w.Code, w.Body)
+	}
+}
+
+// While maintenance backs off after failed librarian runs, the settings say
+// when it tries again, so the client can tell the owner memory is paused; a
+// settings change with memory on wakes it.
+func TestSettingsSayWhenMaintenanceRetries(t *testing.T) {
+	e, h := newEnv(t, true)
+	o := kernel.OwnerID("alice")
+	var got map[string]any
+	w := do(h, http.MethodGet, "/memory/settings", "", "alice")
+	if json.Unmarshal(w.Body.Bytes(), &got) != nil || got["retry_at"] != nil {
+		t.Fatalf("settings without a backoff = %s", w.Body)
+	}
+	retry := e.clock.Now().Add(10 * time.Minute)
+	if err := e.db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
+		_, err := memorydata.NewV2Store(tx, e.db.Engine()).RecordRunFailure(o, memorydomain.DefaultScopeID, retry, e.clock.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w = do(h, http.MethodGet, "/memory/settings", "", "alice")
+	got = nil
+	if json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("settings = %s", w.Body)
+	}
+	if at, _ := got["retry_at"].(string); at != retry.Format(time.RFC3339) {
+		t.Fatalf("retry_at = %v, want %s", got["retry_at"], retry.Format(time.RFC3339))
+	}
+
+	// Choosing a model, with memory on, ends the backoff at once.
+	do(h, http.MethodPut, "/memory/settings", `{"enabled":true}`, "alice")
+	w = do(h, http.MethodPut, "/memory/settings", `{"model":"mem-a"}`, "alice")
+	got = nil
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got["retry_at"] != nil {
+		t.Fatalf("settings after choosing a model = %d %s, want no retry_at", w.Code, w.Body)
 	}
 }

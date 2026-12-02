@@ -18,9 +18,12 @@ func jsonArgs(v map[string]any) string {
 }
 
 func TestFileTools(t *testing.T) {
-	files := fakeFiles{string(owner) + "/notes.txt": "cloud line\n", string(owner) + "/docs/c#100%.md": "escaped line\n",
-		string(owner) + "/big.bin": strings.Repeat("x", 17<<20)}
-	e := newEnv(t, generalTools(app.GeneralDeps{CloudFiles: files}))
+	files := map[string]string{"notes.txt": "cloud line\n", "docs/c#100%.md": "escaped line\n", "big.bin": strings.Repeat("x", 17<<20)}
+	sp := newMemSpace()
+	for p, body := range files {
+		sp.seed(p, body)
+	}
+	e := newEnv(t, generalTools(app.GeneralDeps{CloudSpace: sp}))
 	var seen []tool.FileResult
 	steps := []struct {
 		name     string
@@ -48,7 +51,7 @@ func TestFileTools(t *testing.T) {
 		{"read space", app.ToolReadFile, map[string]any{"file_path": "space:/notes.txt"}, true, false, "1\tcloud line"},
 		{"read space escaped name", app.ToolReadFile, map[string]any{"file_path": "space:/docs/c%23100%25.md"}, true, false, "1\tescaped line"},
 		{"read space too large by its size", app.ToolReadFile, map[string]any{"file_path": "space:/big.bin"}, true, true, "(17.0MB) exceeds"},
-		{"read space missing", app.ToolReadFile, map[string]any{"file_path": "space:/nope.txt"}, true, true, "not found"},
+		{"read space missing", app.ToolReadFile, map[string]any{"file_path": "space:/nope.txt"}, true, true, "File does not exist: space:/nope.txt"},
 		{"read space root", app.ToolReadFile, map[string]any{"file_path": "space:/"}, true, true, "directory"},
 		{"read space directory", app.ToolReadFile, map[string]any{"file_path": "space:/docs/"}, true, true, "Use cloud_tree with path"},
 		{"read retired files scheme", app.ToolReadFile, map[string]any{"file_path": "files://notes.txt"}, true, true, "use space:/notes.txt"},
@@ -56,13 +59,13 @@ func TestFileTools(t *testing.T) {
 		{"read unknown scheme", app.ToolReadFile, map[string]any{"file_path": "notes:v2.md"}, true, true, "unknown resource URI scheme"},
 		{"read attachment not yet", app.ToolReadFile, map[string]any{"file_path": "attachment:/n1/0"}, true, true, "attachment:/"},
 		{"read world without world", app.ToolReadFile, map[string]any{"file_path": "src/a.go"}, true, true, domain.ErrNeedsWorld.Error()},
-		{"write space refused", app.ToolWriteFile, map[string]any{"file_path": "space:/x", "content": "y"}, false, true, "for Read only"},
-		{"write attachment refused", app.ToolWriteFile, map[string]any{"file_path": "attachment:/n1/0", "content": "y"}, false, true, "for Read only"},
-		{"write unknown scheme refused", app.ToolWriteFile, map[string]any{"file_path": "files://x", "content": "y"}, false, true, "use space:/x"},
-		{"edit space refused", app.ToolEditFile, map[string]any{"file_path": "space:/notes.txt", "old_string": "a", "new_string": "b"}, false, true, "for Read only"},
-		{"grep space refused", app.ToolGrep, map[string]any{"pattern": "a", "path": "space:/docs"}, false, true, "for Read only"},
-		{"glob space refused", app.ToolGlob, map[string]any{"pattern": "*.md", "path": "space:/docs"}, false, true, "for Read only"},
+		{"write attachment refused", app.ToolWriteFile, map[string]any{"file_path": "attachment:/n1/0", "content": "y"}, false, true, "cannot be written"},
+		{"write retired scheme refused", app.ToolWriteFile, map[string]any{"file_path": "files://x", "content": "y"}, false, true, "use space:/x"},
+		{"edit attachment refused", app.ToolEditFile, map[string]any{"file_path": "attachment:/n1/0", "old_string": "a", "new_string": "b"}, false, true, "cannot be written"},
+		{"grep space refused", app.ToolGrep, map[string]any{"pattern": "a", "path": "space:/docs"}, false, true, "not the space"},
 		{"glob unknown scheme refused", app.ToolGlob, map[string]any{"pattern": "*.md", "path": "memory:/a"}, false, true, "unknown resource URI scheme"},
+		{"glob retired pattern under a space path refused", app.ToolGlob, map[string]any{"pattern": "files://*.md", "path": "space:/docs"}, false, true, "unknown resource URI scheme"},
+		{"glob retired pattern refused", app.ToolGlob, map[string]any{"pattern": "files://docs/*.md"}, false, true, "unknown resource URI scheme"},
 		{"outside root", app.ToolWriteFile, map[string]any{"file_path": "../escape", "content": "y"}, false, false, "File created successfully"},
 	}
 	for _, s := range steps {
@@ -79,14 +82,15 @@ func TestFileTools(t *testing.T) {
 	}
 }
 
-// CloudFiles left nil refuses space references while Images still lets
+// CloudSpace left nil refuses space references while Images still lets
 // Read decode and store local images from the active environment.
 func TestReadFileWithoutCloud(t *testing.T) {
 	s, images := newImageSession(t)
 	wantText(t, s.call(t, app.ToolReadFile, args("file_path", "space:/x")), true, "the cloud space is not available")
+	wantText(t, s.call(t, app.ToolWriteFile, args("file_path", "space:/x", "content", "y")), true, "the cloud space is not available")
 	s.put(t, "a.png", encodePNG(t, solid(8, 8)))
 	_, img := readImage(t, s, images, "a.png")
 	if img.w != 8 || img.h != 8 || img.mime != "image/png" {
-		t.Fatalf("local image read failed with nil CloudFiles: %+v", img)
+		t.Fatalf("local image read failed with nil CloudSpace: %+v", img)
 	}
 }

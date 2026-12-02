@@ -195,8 +195,14 @@ func cloudTree(d CloudDeps) fn {
 			if err != nil {
 				return "", err
 			}
+			if err := sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathRead, p.String()); err != nil {
+				return "", err
+			}
 			var files []domain.CloudFile
 			err = d.Space.Walk(ctx, sc.Owner, p, func(e filesdomain.EntryView) error {
+				if err := sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathRead, e.Path.String()); err != nil {
+					return nil
+				}
 				files = append(files, domain.CloudFile{Path: e.Path.String(), Size: e.Size})
 				return nil
 			})
@@ -304,6 +310,9 @@ func deleteObject(d CloudDeps) fn {
 			}
 			p, err := objectPath(sc.Owner, a.S3Key)
 			if err != nil {
+				return "", err
+			}
+			if err := sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, p.String()); err != nil {
 				return "", err
 			}
 			if err := d.Space.Delete(ctx, sc.Owner, p); err != nil {

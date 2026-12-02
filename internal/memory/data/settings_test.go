@@ -13,6 +13,7 @@ import (
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	"github.com/mochyai/mochy/internal/memory/domain"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/store/storetest"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
 )
@@ -32,6 +33,10 @@ func TestSettings(t *testing.T) {
 			{"ConcurrentSetsConverge", testConcurrentSetsConverge},
 			{"HintOnChangeOnly", testHintOnChangeOnly},
 			{"StoredWithoutReadiness", testStoredWithoutReadiness},
+			{"ModelRoundTripAndCAS", testModelRoundTripAndCAS},
+			{"ModelIsPerOwnerAndKeepsSwitch", testModelIsPerOwnerAndKeepsSwitch},
+			{"UnchangedModelWritesNothing", testUnchangedModelWritesNothing},
+			{"RowWrittenWithoutModelReadsBlank", testRowWrittenWithoutModelReadsBlank},
 		} {
 			t.Run(c.name, func(t *testing.T) { c.fn(t, db) })
 		}
@@ -126,5 +131,88 @@ func testConcurrentSetsConverge(t *testing.T, db store.DB) {
 	}
 	if _, v := get(t, db, alice); v != 1 {
 		t.Fatalf("alice version = %d; want 1 (one real change)", v)
+	}
+}
+
+func testModelRoundTripAndCAS(t *testing.T, db store.DB) {
+	o := newOwner()
+	if s, _ := get(t, db, o); s.Model() != "" {
+		t.Fatalf("missing row model = %q; want blank", s.Model())
+	}
+	named, _ := domain.NewSettings(o).SetModel("  gpt-mem  ")
+	must(t, "create", save(db, named, 0))
+	if got, v := get(t, db, o); v != 1 || got.Model() != "gpt-mem" || got.Enabled() {
+		t.Fatalf("created: %+v v%d; want model gpt-mem, off, v1", got, v)
+	}
+	renamed, _ := named.SetModel("claude-mem")
+	must(t, "rename", save(db, renamed, 1))
+	if err := save(db, renamed, 1); !errors.Is(err, app.ErrVersionConflict) {
+		t.Fatalf("stale save: err = %v; want ErrVersionConflict", err)
+	}
+	cleared, _ := renamed.SetModel("")
+	must(t, "clear", save(db, cleared, 2))
+	if got, v := get(t, db, o); v != 3 || got.Model() != "" {
+		t.Fatalf("cleared: %+v v%d; want blank model v3", got, v)
+	}
+}
+
+func testModelIsPerOwnerAndKeepsSwitch(t *testing.T, db store.DB) {
+	svc := app.NewSettingsService(db, memorydata.Binder(db))
+	alice, bob := kernel.Principal{Owner: newOwner()}, kernel.Principal{Owner: newOwner()}
+	_, err := svc.SetEnabled(context.Background(), alice, true)
+	must(t, "enable alice", err)
+	st, err := svc.Set(context.Background(), alice, nil, new(string("mem-a")))
+	must(t, "model alice", err)
+	if !st.Enabled() || st.Model() != "mem-a" {
+		t.Fatalf("alice after SetModel: enabled=%v model=%q; want true, mem-a", st.Enabled(), st.Model())
+	}
+	_, err = svc.Set(context.Background(), bob, nil, new(string("mem-b")))
+	must(t, "model bob", err)
+	for p, want := range map[kernel.Principal]string{alice: "mem-a", bob: "mem-b"} {
+		got, err := svc.Get(context.Background(), p)
+		must(t, "get", err)
+		if got.Model() != want {
+			t.Fatalf("%s model = %q; want %q", p.Owner, got.Model(), want)
+		}
+	}
+	if got, _ := svc.Get(context.Background(), bob); got.Enabled() {
+		t.Fatal("bob enabled by setting a model; want the switch untouched")
+	}
+}
+
+func testUnchangedModelWritesNothing(t *testing.T, db store.DB) {
+	svc := app.NewSettingsService(db, memorydata.Binder(db))
+	p := kernel.Principal{Owner: newOwner()}
+	if _, err := svc.Set(context.Background(), p, nil, new(string(""))); err != nil {
+		t.Fatal(err)
+	}
+	if _, v := get(t, db, p.Owner); v != 0 {
+		t.Fatalf("blank model on missing row wrote version %d; want no row", v)
+	}
+	_, err := svc.Set(context.Background(), p, nil, new(string("mem")))
+	must(t, "set", err)
+	_, err = svc.Set(context.Background(), p, nil, new(string(" mem ")))
+	must(t, "same name", err)
+	if _, v := get(t, db, p.Owner); v != 1 {
+		t.Fatalf("version = %d; want 1 (one real change)", v)
+	}
+}
+
+// The previous release inserts rows without the model column; they read as
+// no model and still take a model afterwards.
+func testRowWrittenWithoutModelReadsBlank(t *testing.T, db store.DB) {
+	o := newOwner()
+	must(t, "legacy insert", db.InTx(context.Background(), func(_ context.Context, tx store.Tx) error {
+		_, err := query.Of(tx).Exec(`INSERT INTO memory_settings (owner, enabled, epoch, reset_at, reset_head, version) VALUES (?, ?, 0, NULL, 0, 1)`, string(o), true)
+		return err
+	}))
+	got, v := get(t, db, o)
+	if v != 1 || !got.Enabled() || got.Model() != "" {
+		t.Fatalf("legacy row: enabled=%v model=%q v%d; want true, blank, v1", got.Enabled(), got.Model(), v)
+	}
+	named, _ := got.SetModel("mem")
+	must(t, "set model", save(db, named, v))
+	if got, _ := get(t, db, o); got.Model() != "mem" || !got.Enabled() {
+		t.Fatalf("after set: enabled=%v model=%q; want true, mem", got.Enabled(), got.Model())
 	}
 }

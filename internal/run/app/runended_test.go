@@ -8,8 +8,10 @@ import (
 
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
 	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
+	execdomain "github.com/mochyai/mochy/internal/execution/domain"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/runevent"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -57,7 +59,7 @@ func TestRunEndedReactions(t *testing.T) {
 		if len(calls) != 2 || calls[0] != "a" || calls[1] != "b" {
 			t.Fatalf("reactions ran %v, want a then b", calls)
 		}
-		want := rundomain.RunEnded{Run: w.Ref.Run, Owner: owner, Branch: w.Branch, Kind: rundomain.KindUser, Model: "m1"}
+		want := rundomain.RunEnded{Run: w.Ref.Run, Owner: owner, Branch: w.Branch, Kind: rundomain.KindUser, Model: "m1", Succeeded: true}
 		if got[0] != want {
 			t.Fatalf("reaction got %+v, want %+v", got[0], want)
 		}
@@ -70,4 +72,43 @@ func TestRunEndedReactions(t *testing.T) {
 			t.Fatalf("a replayed end ran %v", calls)
 		}
 	})
+}
+
+func TestRunEndedSucceededReflectsOutcome(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		outcome   execdomain.Outcome
+		succeeded bool
+	}{
+		{"completed", rundomain.Completed(), true},
+		{"failed", rundomain.Failed(runevent.FailureInternal), false},
+		{"stopped", rundomain.Stopped(), false},
+		{"timed_out", rundomain.TimedOut(), false},
+		{"budget_exhausted", rundomain.BudgetExhausted(), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			both(t, func(t *testing.T, d fx) {
+				w, in := claimed(t, d, "1", time.Minute)
+				var got rundomain.RunEnded
+				var called bool
+				d.RunEnded = []runapp.OnRunEnded{func(_ context.Context, _ store.Tx, e rundomain.RunEnded) error {
+					got, called = e, true
+					return nil
+				}}
+				p := endPlan(t, d, w.Ref.Run, in.Lease, tc.outcome)
+				if err := d.EndRun(ctx, p); err != nil {
+					t.Fatal(err)
+				}
+				if !called {
+					t.Fatal("RunEnded reaction not called")
+				}
+				if got.Succeeded != tc.succeeded {
+					t.Fatalf("Succeeded = %v, want %v (event=%+v)", got.Succeeded, tc.succeeded, got)
+				}
+			})
+		})
+	}
 }

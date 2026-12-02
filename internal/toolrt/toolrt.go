@@ -81,6 +81,9 @@ type Scope struct {
 	// this process's memory ignores it, for it cannot move.
 	Drain <-chan struct{}
 	Files *tool.FileContext
+	// PathPolicy constrains which world or cloud-space paths file tools may
+	// read or write for this run; nil imposes no extra restriction.
+	PathPolicy *PathPolicy
 	// Hint reports, in a background continuation, that the command may be
 	// waiting for input, quoting its latest output; nil elsewhere.
 	Hint func(tail string)

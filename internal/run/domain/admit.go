@@ -58,9 +58,12 @@ func UserRootExec(owner kernel.OwnerID, k AdmitKey) kernel.ExecID {
 	return kernel.ExecID("x" + hex.EncodeToString(h.Sum(nil)[:16]))
 }
 
-// ClientKeyed reports whether a run of kind k is admitted under a key the
-// client chose, and so has a UserRootExec.
-func ClientKeyed(k RunKind) bool { return k == KindUser || k == KindContinue || k == KindRegenerate }
+// ClientKeyed reports whether a run of kind k is admitted under a key its
+// admitter chose (a client, or memory for its maintenance runs), and so has
+// a UserRootExec its admitter knows before the run exists.
+func ClientKeyed(k RunKind) bool {
+	return k == KindUser || k == KindContinue || k == KindRegenerate || k == KindMemoryMaintenance
+}
 
 // CheckOwner is the admission's ownership rule: a caller admits only on
 // a branch or tree it owns; another owner's is ErrForbidden (old

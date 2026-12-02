@@ -61,11 +61,14 @@ type PresetSummary struct {
 // CloudSpaceState tracks whether the user's cloud space is available and which
 // deployment space identity is mounted. LastSpaceID retains the most recent
 // non-empty SpaceID across offline periods so cross-deployment switches
-// (A -> offline desktop -> B) are detected when returning online.
+// (A -> offline desktop -> B) are detected when returning online. HostScope
+// optionally identifies an unsynced host-local storage scope so scope switches
+// can trigger an Epoch re-bake while staying rollback-compatible.
 type CloudSpaceState struct {
 	Available   bool   `json:"available"`
 	SpaceID     string `json:"space_id,omitempty"`
 	LastSpaceID string `json:"last_space_id,omitempty"`
+	HostScope   string `json:"host_scope,omitempty"`
 }
 
 // EnvState is the structured environment snapshot folded across an Epoch and

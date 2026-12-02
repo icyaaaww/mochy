@@ -25,6 +25,19 @@ type RebakePolicy func(RebakeInput) (reason string, ok bool)
 // NoRebake is the default RebakePolicy: it never forces an extra re-bake.
 func NoRebake(RebakeInput) (string, bool) { return "", false }
 
+// ScopeRebakePolicy triggers an Epoch re-bake when the active memory/storage
+// scope changes (HostScope changes or mounted cloud SpaceID switches).
+func ScopeRebakePolicy(in RebakeInput) (string, bool) {
+	prev, live := in.Folded.CloudSpace, in.Env.CloudSpace
+	if prev.HostScope != live.HostScope {
+		return "memory_scope_changed", true
+	}
+	if live.Available && live.SpaceID != "" && prev.LastSpaceID != "" && prev.LastSpaceID != live.SpaceID {
+		return "memory_scope_changed", true
+	}
+	return "", false
+}
+
 // ReconcileInput is everything the pure-domain Reconciler needs to decide
 // whether to open a new ContextEpoch, append a ContextDelta, or do nothing.
 type ReconcileInput struct {
@@ -247,8 +260,11 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 	var cs wire.CloudSpaceState
 	if cloudActive {
 		cs = nextCloudSpace(in.Env.CloudSpace, folded.CloudSpace)
-	} else if folded.CloudSpace.LastSpaceID != "" {
-		cs = wire.CloudSpaceState{LastSpaceID: folded.CloudSpace.LastSpaceID}
+	} else if folded.CloudSpace.LastSpaceID != "" || in.Env.CloudSpace.HostScope != "" {
+		cs = wire.CloudSpaceState{
+			LastSpaceID: folded.CloudSpace.LastSpaceID,
+			HostScope:   in.Env.CloudSpace.HostScope,
+		}
 	}
 	webMonth := ""
 	if inDesired[toolsdomain.ToolWebSearch] {

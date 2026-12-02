@@ -23,7 +23,6 @@ internal/host/compat/sessions/machine.go 1
 internal/host/compat/sessions/sessions.go 4
 internal/host/compat/stream/progress.go 1
 internal/host/compat/tasks/tasks.go 1
-internal/memory/app/ports.go 2
 internal/run/app/config.go 1
 internal/store/db.go 1
 internal/store/hints.go 1

@@ -119,6 +119,10 @@ func (r branches) MarkDeleted(ctx context.Context, b kernel.BranchID, ifEpoch in
 		return err
 	}
 	if err := onlyRow(res, errMissed); !errors.Is(err, errMissed) {
+		if err != nil {
+			return err
+		}
+		_, err = query.Of(tx).Exec("DELETE FROM branch_episodes WHERE branch_id = ?", b)
 		return err
 	}
 	if _, err := r.WriteView(ctx, b); err != nil {

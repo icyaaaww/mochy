@@ -297,12 +297,14 @@ func nextCloudSpace(live, prev wire.CloudSpaceState) wire.CloudSpaceState {
 			Available:   true,
 			SpaceID:     live.SpaceID,
 			LastSpaceID: last,
+			HostScope:   live.HostScope,
 		}
 	}
 	return wire.CloudSpaceState{
 		Available:   false,
 		SpaceID:     "",
 		LastSpaceID: prev.LastSpaceID,
+		HostScope:   live.HostScope,
 	}
 }
 

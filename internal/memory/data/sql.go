@@ -1,8 +1,7 @@
-// Package data stores memory's switch and pipeline state on the store
-// seam, publishing the account-pref-changed Hint with each switch change,
-// and adapts the cloud space and the conversation store to memory's
-// ports. Its SQL is written once and runs unchanged on both engines; only
-// the migrations differ.
+// Package data stores memory's switch, v2 lightweight state tables, optional
+// BLOB vectors, and Release 1 legacy compatibility queries on the store seam,
+// publishing the account-pref-changed Hint with each switch change. Its SQL is
+// written once and runs unchanged on both engines; only the migrations differ.
 package data
 
 import (
@@ -51,6 +50,10 @@ func publish(h store.Hints, tx store.Tx, o kernel.OwnerID) error {
 // transaction, whose Hints go out after commit.
 func Binder(db store.DB) app.Binder {
 	return func(tx store.Tx) app.Repos {
-		return app.Repos{Settings: settings{tx: tx, hints: db.Hints()}, State: state{tx: tx, engine: db.Engine()}}
+		return app.Repos{
+			Settings: settings{tx: tx, hints: db.Hints()},
+			State:    state{tx: tx, engine: db.Engine()},
+			V2:       NewV2Store(tx, db.Engine()),
+		}
 	}
 }

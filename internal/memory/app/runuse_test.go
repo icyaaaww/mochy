@@ -4,13 +4,17 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/mochyai/mochy/internal/inject"
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/memory/domain"
+	"github.com/mochyai/mochy/internal/msg/wire"
+	rundomain "github.com/mochyai/mochy/internal/run/domain"
+	"github.com/mochyai/mochy/internal/toolrt"
 )
 
-// fakeEpochContributor is a test implementation of inject.EpochContributor
-// so the L0 seam has both production and test implementations.
+// fakeEpochContributor is a test implementation of inject.EpochContributor.
 type fakeEpochContributor func(context.Context, inject.EpochReq) ([]string, error)
 
 func (f fakeEpochContributor) ContributeEpoch(ctx context.Context, r inject.EpochReq) ([]string, error) {
@@ -19,9 +23,113 @@ func (f fakeEpochContributor) ContributeEpoch(ctx context.Context, r inject.Epoc
 
 var _ inject.EpochContributor = fakeEpochContributor(nil)
 
-// Service implements inject.EpochContributor and ToolsAllowed short-circuits
-// when either UseMemories or DedicatedTools is disabled in deployment config.
-func TestEpochContributorAndToolsAllowedConfigGates(t *testing.T) {
+// Outbound port test fakes for SettingsRepo, StateRepo, and V2Repo.
+type fakeSettingsRepo struct{}
+
+func (fakeSettingsRepo) Get(context.Context, kernel.OwnerID) (domain.MemorySettings, uint64, error) {
+	return domain.NewSettings(""), 0, nil
+}
+func (fakeSettingsRepo) Save(context.Context, domain.MemorySettings, uint64) error { return nil }
+
+type fakeStateRepo struct{}
+
+func (fakeStateRepo) LockUser(kernel.OwnerID) error              { return nil }
+func (fakeStateRepo) MaxThreadCount(kernel.OwnerID) (int, error) { return 0, nil }
+func (fakeStateRepo) Clear(kernel.OwnerID) error                 { return nil }
+func (fakeStateRepo) Thread(kernel.OwnerID, kernel.BranchID) (Thread, bool, error) {
+	return Thread{}, false, nil
+}
+func (fakeStateRepo) Pollute(kernel.OwnerID, kernel.BranchID) error { return nil }
+func (fakeStateRepo) Restore(RestoredState) error                   { return nil }
+func (fakeStateRepo) ListLegacyOutputs(kernel.OwnerID) ([]domain.Stage1Output, error) {
+	return nil, nil
+}
+func (fakeStateRepo) ListLegacyThreads(kernel.OwnerID) ([]Thread, error) { return nil, nil }
+
+type fakeV2Repo struct{}
+
+func (fakeV2Repo) LockScope(kernel.OwnerID, string) error { return nil }
+func (fakeV2Repo) GetState(kernel.OwnerID, string) (domain.MemoryState, bool, error) {
+	return domain.MemoryState{}, false, nil
+}
+func (fakeV2Repo) EnsureEnabledAt(kernel.OwnerID, string, time.Time) (time.Time, error) {
+	return time.Time{}, nil
+}
+func (fakeV2Repo) TryAcquireActiveRun(kernel.OwnerID, string, kernel.RunID, domain.ActiveTarget, int64) (bool, error) {
+	return true, nil
+}
+func (fakeV2Repo) ReleaseActiveRun(kernel.OwnerID, string, kernel.RunID, time.Time) (bool, error) {
+	return true, nil
+}
+func (fakeV2Repo) SetLastToolModel(kernel.OwnerID, string, string) error { return nil }
+func (fakeV2Repo) SaveSummaryBaselines(kernel.OwnerID, string, int64, map[string]string, map[string]string) error {
+	return nil
+}
+func (fakeV2Repo) RecordRunSuccess(kernel.OwnerID, string, time.Time) error { return nil }
+func (fakeV2Repo) RecordRunFailure(kernel.OwnerID, string, time.Time, time.Time) (int64, error) {
+	return 1, nil
+}
+func (fakeV2Repo) ResetScope(kernel.OwnerID, string) (int64, error) { return 1, nil }
+func (fakeV2Repo) GetCursor(kernel.OwnerID, string, kernel.BranchID) (domain.Cursor, bool, error) {
+	return domain.Cursor{}, false, nil
+}
+func (fakeV2Repo) InitForkCursor(kernel.OwnerID, string, kernel.BranchID, kernel.BranchID, kernel.Seq) (domain.Cursor, error) {
+	return domain.Cursor{}, nil
+}
+func (fakeV2Repo) ScheduleBranchDue(kernel.OwnerID, string, kernel.BranchID, time.Time, string) (*time.Time, error) {
+	return nil, nil
+}
+func (fakeV2Repo) AdvanceCursor(kernel.OwnerID, string, kernel.BranchID, kernel.Seq, *time.Time, int64) (*time.Time, error) {
+	return nil, nil
+}
+func (fakeV2Repo) MarkCursorTainted(kernel.OwnerID, string, kernel.BranchID) (*time.Time, error) {
+	return nil, nil
+}
+func (fakeV2Repo) MarkCursorClosed(kernel.OwnerID, string, kernel.BranchID) (*time.Time, error) {
+	return nil, nil
+}
+func (fakeV2Repo) MinDueAt(kernel.OwnerID, string) (*time.Time, error) { return nil, nil }
+func (fakeV2Repo) ListDueCursors(kernel.OwnerID, string, time.Time, bool, int) ([]domain.Cursor, error) {
+	return nil, nil
+}
+func (fakeV2Repo) RecordCardRead(kernel.OwnerID, string, string, kernel.RunID, string, time.Time) (bool, error) {
+	return true, nil
+}
+func (fakeV2Repo) RecordCardCitation(kernel.OwnerID, string, string, time.Time) error { return nil }
+func (fakeV2Repo) SetFrontpageHidden(kernel.OwnerID, string, string, bool, time.Time) error {
+	return nil
+}
+func (fakeV2Repo) GetCardStats(kernel.OwnerID, string, string) (domain.CardStats, bool, error) {
+	return domain.CardStats{}, false, nil
+}
+func (fakeV2Repo) ListCardStats(kernel.OwnerID, string) ([]domain.CardStats, error) { return nil, nil }
+func (fakeV2Repo) DeleteCardStats(kernel.OwnerID, string, string) error             { return nil }
+func (fakeV2Repo) Migrated(kernel.OwnerID, string, string) (bool, error)            { return false, nil }
+func (fakeV2Repo) MarkMigrated(kernel.OwnerID, string, string, time.Time) (bool, error) {
+	return true, nil
+}
+func (fakeV2Repo) PruneReadDedup(kernel.OwnerID, string, time.Time) (int64, error) { return 0, nil }
+
+var (
+	_ SettingsRepo = fakeSettingsRepo{}
+	_ StateRepo    = fakeStateRepo{}
+	_ V2Repo       = fakeV2Repo{}
+)
+
+type fakeCloud struct{ local string }
+
+func (c fakeCloud) LocalRoot() string { return c.local }
+func (fakeCloud) PrepareWrite(context.Context, kernel.OwnerID, string, []byte, string) (CloudWrite, error) {
+	return nil, nil
+}
+func (fakeCloud) List(context.Context, kernel.OwnerID) (map[string]string, error) { return nil, nil }
+func (fakeCloud) Read(context.Context, kernel.OwnerID, string) ([]byte, string, error) {
+	return nil, "", nil
+}
+func (fakeCloud) Write(context.Context, kernel.OwnerID, string, []byte, string) error { return nil }
+func (fakeCloud) Delete(context.Context, kernel.OwnerID, string, string) error        { return nil }
+
+func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 	var c inject.EpochContributor = fakeEpochContributor(func(_ context.Context, r inject.EpochReq) ([]string, error) {
 		return []string{"epoch:" + string(r.Branch)}, nil
 	})
@@ -30,26 +138,40 @@ func TestEpochContributorAndToolsAllowedConfigGates(t *testing.T) {
 		t.Fatalf("fake contributor = %q %v", got, err)
 	}
 
-	// Verify ToolsAllowed returns false without touching the store when config
-	// disables UseMemories or DedicatedTools.
-	for _, tc := range []struct {
-		name           string
-		use, dedicated bool
-	}{
-		{"use off", false, true},
-		{"dedicated off", true, false},
-		{"both off", false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := domain.DefaultConfig()
-			cfg.Enabled = true
-			cfg.UseMemories = tc.use
-			cfg.DedicatedTools = tc.dedicated
-			svc := New(cfg, Deps{})
-			allowed, err := svc.ToolsAllowed(t.Context(), "o1")
-			if err != nil || allowed {
-				t.Fatalf("ToolsAllowed = (%v, %v), want (false, nil)", allowed, err)
-			}
-		})
+	cfg := domain.DefaultConfig()
+	cfg.Enabled = true
+	cfg.DisableOnExternalContext = true
+	svc := New(cfg, Deps{Cloud: fakeCloud{}})
+
+	// Pre-recall defaults off and short-circuits without touching DB.
+	nodes, err := svc.Contribute(t.Context(), inject.Req{Owner: "o1", Branch: "b1"})
+	if err != nil || len(nodes) != 0 {
+		t.Fatalf("default Contribute = (%v, %v), want empty", nodes, err)
+	}
+
+	// Librarian run gets strict AllowOnly jail on cloud .agents/memories.
+	pol, err := svc.ResolvePathPolicy(t.Context(), toolrt.PathPolicyReq{
+		Owner: "o1", Branch: "b-maint", RunKind: string(rundomain.KindMemoryMaintenance),
+	})
+	if err != nil || pol == nil {
+		t.Fatalf("maintenance ResolvePathPolicy = (%v, %v)", pol, err)
+	}
+	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathRead, "notes/secret.txt"); err == nil {
+		t.Fatal("maintenance jail allowed reading outside memory root")
+	}
+	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/_global/summary.md"); err != nil {
+		t.Fatalf("maintenance jail rejected writing inside memory root: %v", err)
+	}
+
+	// Foreground run with external source node gets DenyWrite on .agents/memories.
+	taintedPol, err := svc.ResolvePathPolicy(t.Context(), toolrt.PathPolicyReq{
+		Owner: "o1", Branch: "b1", RunKind: string(rundomain.KindUser),
+		Entries: []wire.PathEntry{{Entry: wire.Node{Role: wire.RoleTool, Annotations: wire.Annotations{Sources: []wire.SourceID{"web:https://example.com"}}}}},
+	})
+	if err != nil || taintedPol == nil {
+		t.Fatalf("tainted ResolvePathPolicy = (%v, %v)", taintedPol, err)
+	}
+	if err := taintedPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/_global/cards/x.md"); err == nil {
+		t.Fatal("tainted foreground policy allowed writing to memory root")
 	}
 }

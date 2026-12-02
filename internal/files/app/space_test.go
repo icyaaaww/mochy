@@ -289,3 +289,46 @@ func TestSpacePresignWithoutSizeOrHash(t *testing.T) {
 		}
 	})
 }
+
+// PutExpected writes conditionally on the entry token without retry-overwrite:
+// empty expected creates only if absent, a matching token advances the entry,
+// and any mismatch fails with ErrVersionConflict leaving the current bytes intact.
+func TestSpacePutExpected(t *testing.T) {
+	runStore(t, func(t *testing.T, f *fx) {
+		sp := app.NewSpace(f.db, f.bind, f.blobs, f.clock, f.cfg, []byte("secret"), time.Minute)
+		p := path(t, "notes/a.md")
+
+		v1, err := sp.PutExpected(f.ctx, user.Owner, p, []byte("one"), "text/markdown", "", nil)
+		must(t, err)
+		if v1.Token == "" || v1.Hash != domain.HashOf([]byte("one")) {
+			t.Fatalf("create view = %+v", v1)
+		}
+
+		// Creating again with empty expected token conflicts instead of overwriting.
+		if _, err := sp.PutExpected(f.ctx, user.Owner, p, []byte("dup"), "text/markdown", "", nil); !errors.Is(err, domain.ErrVersionConflict) {
+			t.Fatalf("duplicate create = %v, want ErrVersionConflict", err)
+		}
+
+		// Updating with matching token succeeds and mints a new token.
+		v2, err := sp.PutExpected(f.ctx, user.Owner, p, []byte("two"), "text/markdown", v1.Token, nil)
+		must(t, err)
+		if v2.Token == "" || v2.Token == v1.Token || v2.Hash != domain.HashOf([]byte("two")) {
+			t.Fatalf("update view = %+v (prev %q)", v2, v1.Token)
+		}
+
+		// Reusing the stale token fails with ErrVersionConflict and leaves v2 intact.
+		if _, err := sp.PutExpected(f.ctx, user.Owner, p, []byte("stale"), "text/markdown", v1.Token, nil); !errors.Is(err, domain.ErrVersionConflict) {
+			t.Fatalf("stale update = %v, want ErrVersionConflict", err)
+		}
+		cur, err := sp.Stat(f.ctx, user.Owner, p)
+		must(t, err)
+		if cur.Token != v2.Token || cur.Hash != domain.HashOf([]byte("two")) {
+			t.Fatalf("current view = %+v, want %+v", cur, v2)
+		}
+
+		// Protected prefixes are still enforced.
+		if _, err := sp.PutExpected(f.ctx, user.Owner, path(t, ".memory/x.md"), []byte("x"), "text/markdown", "", nil); !errors.Is(err, domain.ErrProtectedPrefix) {
+			t.Fatalf("protected prefix = %v, want ErrProtectedPrefix", err)
+		}
+	})
+}

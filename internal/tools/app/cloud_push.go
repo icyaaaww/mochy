@@ -14,6 +14,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/execenv"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
@@ -31,6 +32,9 @@ func (x *transfer) push(src, dest string) (PushOutput, error) {
 	if err != nil {
 		return PushOutput{}, err
 	}
+	if err := x.sc.PathPolicy.Check(toolrt.PathSpaceWorld, toolrt.PathRead, t.Path); err != nil {
+		return PushOutput{}, err
+	}
 	st, err := x.fs.Stat(x.ctx, t)
 	if err != nil {
 		return PushOutput{}, fmt.Errorf("stat %s: %w", src, err)
@@ -41,6 +45,9 @@ func (x *transfer) push(src, dest string) (PushOutput, error) {
 	}
 	if !st.IsDir && destDir.IsRoot() {
 		return PushOutput{}, fmt.Errorf("%w: a file needs a cloud path", filesdomain.ErrInvalidPath)
+	}
+	if err := x.sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, destDir.String()); err != nil {
+		return PushOutput{}, err
 	}
 	remotes := map[string]filesdomain.EntryView{}
 	err = x.d.Space.Walk(x.ctx, x.sc.Owner, destDir, func(e filesdomain.EntryView) error {
@@ -74,6 +81,9 @@ func cloudPath(dest, rel string) (filesdomain.Path, error) {
 
 // put uploads data to the cloud path p, recording it.
 func (x *transfer) put(ctx context.Context, p filesdomain.Path, name string, data []byte, update bool) error {
+	if err := x.sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, p.String()); err != nil {
+		return err
+	}
 	if _, err := x.d.Space.Put(ctx, x.sc.Owner, p, data, domain.UploadMediaType(name, data)); err != nil {
 		return fmt.Errorf("upload %s: %w", p, err)
 	}
@@ -150,6 +160,9 @@ func (x *transfer) streamPush(tr execenv.Trees, t execenv.Target, st execenv.Inf
 			p, err := cloudPath(dest, rel)
 			if err != nil {
 				return fmt.Errorf("upload %s: %w", domain.JoinCloud(dest, rel), err)
+			}
+			if err := x.sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, p.String()); err != nil {
+				return err
 			}
 			if hdr.Typeflag == tar.TypeLink {
 				links = append(links, struct {
@@ -249,6 +262,9 @@ func (x *transfer) batchPush(t execenv.Target, st execenv.Info, dest string, rem
 		p, err := cloudPath(dest, rel)
 		if err != nil {
 			return fmt.Errorf("upload %s: %w", domain.JoinCloud(dest, rel), err)
+		}
+		if err := x.sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, p.String()); err != nil {
+			return err
 		}
 		items = append(items, uploadItem{local: l, path: p})
 		total += l.size

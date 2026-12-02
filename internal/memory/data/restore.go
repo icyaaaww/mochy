@@ -34,7 +34,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, o, x.ThreadID, x.SourceUpdatedAt, noN
 	}
 	sort.Strings(threads)
 	for _, t := range threads {
-		if err := r.MarkStage1(s.Owner, t, s.Watermarks[t]); err != nil {
+		if err := r.markStage1(s.Owner, t, s.Watermarks[t]); err != nil {
 			return err
 		}
 	}

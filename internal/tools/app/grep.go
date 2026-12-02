@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -86,9 +87,19 @@ func grepFiles() toolrt.Tool {
 	}
 }
 
+// errGrepSpace refuses a space reference in Grep and points the model at
+// copying the directory into the active environment with cloud_pull first.
+//
+//lint:ignore ST1005 model-facing guidance text, worded as the model reads it
+var errGrepSpace = fmt.Errorf("Grep only searches files inside the active environment, not the space. "+
+	"Use %s to copy the space directory into the environment, then run Grep on the copied path.", domain.ToolCloudPull)
+
 // searchDir is path as the World's processes see it: relative to the
 // World root, where they start.
 func searchDir(ctx context.Context, sc toolrt.Scope, p string) (string, error) {
+	if ref, err := resourceuri.Parse(p); err == nil && ref.Kind == resourceuri.KindSpace {
+		return "", errGrepSpace
+	}
 	p, err := worldPath(p)
 	if err != nil {
 		return "", err
@@ -97,10 +108,22 @@ func searchDir(ctx context.Context, sc toolrt.Scope, p string) (string, error) {
 		return "", domain.ErrNeedsWorld
 	}
 	if p == "" {
+		if sc.PathPolicy != nil {
+			t, err := sc.World.FS().Resolve(ctx, ".")
+			if err != nil {
+				return "", err
+			}
+			if err := sc.PathPolicy.Check(toolrt.PathSpaceWorld, toolrt.PathRead, t.Path); err != nil {
+				return "", err
+			}
+		}
 		return ".", nil
 	}
 	t, err := sc.World.FS().Resolve(ctx, p)
 	if err != nil {
+		return "", err
+	}
+	if err := sc.PathPolicy.Check(toolrt.PathSpaceWorld, toolrt.PathRead, t.Path); err != nil {
 		return "", err
 	}
 	if t.DisplayPath == "" {

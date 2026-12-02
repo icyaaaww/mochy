@@ -2,12 +2,14 @@ package wire
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	memorydomain "github.com/mochyai/mochy/internal/memory/domain"
@@ -60,132 +62,276 @@ func TestCompatMemoryReadinessAndReset(t *testing.T) {
 	})
 }
 
-// With memory on and the switch on, a chat run records its thread under the
-// Epoch contributor (without writing memory_runs or memory_threads.context)
-// and its end queues memory.generate, which runs on the process's worker: the
-// pipeline's kinds are registered and the instructions are seeded in the
-// owner's cloud space. Auth is the single-tenant local identity.
-func TestMemoryGenerateRunsOnWorker(t *testing.T) {
+// memoryCard is a valid topic card whose body is body, sourced from branch.
+func memoryCard(t *testing.T, id, title, body string) string {
+	t.Helper()
+	raw, err := memorydomain.FormatCard(memorydomain.Card{ID: id, Title: title, Summary: title,
+		Origin: memorydomain.OriginBackground, UpdatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// librarianWrite is a librarian reply writing content at path, then its
+// final reply, the source conversation's episode.
+func librarianWrite(t *testing.T, path, content, episode string) []fakeoai.Reply {
+	t.Helper()
+	args, err := json.Marshal(map[string]string{"file_path": path, "content": content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []fakeoai.Reply{{ToolCalls: []fakeoai.ToolCall{{ID: "call_write", Name: "Write", Arguments: string(args)}}},
+		fakeoai.Text(episode)}
+}
+
+// longTurn is a user message past the immediate-extraction threshold, so the
+// chat's end makes its branch due at once.
+func longTurn(fact string) string {
+	return fact + "\n" + strings.Repeat("context line for the increment. ", memorydomain.ImmediateDueTokens/6)
+}
+
+type memoryProgress struct {
+	upTo, episodes, maintTrees, liveMaint int64
+	episode                               string
+}
+
+func readMemoryProgress(db store.DB) (memoryProgress, error) {
+	var m memoryProgress
+	err := db.Read(context.Background(), func(_ context.Context, h store.Snapshot) error {
+		q := query.Of(h)
+		if err := q.QueryRow(`SELECT COALESCE(MAX(branch_up_to_seq), 0) FROM memory_cursors`).Scan(&m.upTo); err != nil {
+			return err
+		}
+		if err := q.QueryRow(`SELECT count(*), COALESCE(MAX(summary_text), '') FROM branch_episodes`).Scan(&m.episodes, &m.episode); err != nil {
+			return err
+		}
+		if err := q.QueryRow(`SELECT count(*) FROM activity_trees`).Scan(&m.maintTrees); err != nil {
+			return err
+		}
+		return q.QueryRow(`SELECT count(*) FROM conv_branches WHERE deleted = ?`, false).Scan(&m.liveMaint)
+	})
+	return m, err
+}
+
+// A chat long enough to be due at once is extracted by one hidden librarian
+// run on the worker: the run gets the conversation increment and the memory
+// root's file tools (no question tool, the slice reader on top), writes a
+// card with Write straight into cloud space, and its final reply becomes the
+// source branch's episode. The cursor moves to the increment's end, the global
+// summary routes to the card, and the librarian's tree is listed nowhere and
+// deleted after the run.
+func TestMemoryLibrarianExtractsOnWorker(t *testing.T) {
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
-		up := fakeoai.New(t, fakeoai.Text("hello"))
+		cardPath := "space:/" + memorydomain.CloudRoot + "/" + memorydomain.GlobalCardsPrefix + "indent.md"
+		up := fakeoai.New(t, fakeoai.Text("noted"))
+		up.Enqueue(librarianWrite(t, cardPath, memoryCard(t, "c-indent", "Indentation", "The user indents with tabs."),
+			"The user stated an indentation preference.")...)
 		p := newCompatProcWith(t, db, memoryOn())
 		p.start()
 		p.configure(up)
 		p.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
-		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-mem", "", "remember tabs"))).rest()
-		testkit.EventuallyNoError(t, "memory generation to settle", testkit.Patience, func() error {
-			var runs, threads, nonEmptyCtx, generate, seeded int64
+		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-mem", "", longTurn("I always indent with tabs.")))).rest()
+
+		testkit.EventuallyNoError(t, "the librarian run to settle", testkit.Patience, func() error {
+			m, err := readMemoryProgress(db)
+			if err != nil {
+				return err
+			}
+			if m.upTo < 2 || m.episodes != 1 || m.liveMaint != 1 {
+				return fmt.Errorf("progress %+v, want the cursor moved, one episode and only the user's branch left\n%s", m, memoryDiagnostics(db))
+			}
+			if m.maintTrees != 1 || !strings.Contains(m.episode, "indentation preference") {
+				return fmt.Errorf("progress %+v, want one listed tree and the final reply as the episode", m)
+			}
+			return nil
+		})
+		reqs := up.ChatRequests()
+		if len(reqs) != 3 {
+			t.Fatalf("upstream requests = %d, want chat + two librarian rounds", len(reqs))
+		}
+		lib := string(reqs[1].Body)
+		for _, want := range []string{"I always indent with tabs.", `"name":"Write"`, `"name":"memory_read_slice"`, "memory librarian"} {
+			if !strings.Contains(lib, want) {
+				t.Fatalf("librarian request lacks %q: %.2000s", want, lib)
+			}
+		}
+		if strings.Contains(lib, "AskUserQuestion") || strings.Contains(lib, `"name":"exec_command"`) {
+			t.Fatalf("librarian request offers a tool a hidden run cannot use: %.2000s", lib)
+		}
+		testkit.EventuallyNoError(t, "the card and the summary routing to it", testkit.Patience, func() error {
+			var cards, summaries int64
 			err := db.Read(context.Background(), func(_ context.Context, h store.Snapshot) error {
 				q := query.Of(h)
-				if err := q.QueryRow(`SELECT count(*) FROM memory_runs`).Scan(&runs); err != nil {
+				if err := q.QueryRow(`SELECT count(*) FROM files_entries WHERE path = ?`,
+					memorydomain.CloudRoot+"/"+memorydomain.GlobalCardsPrefix+"indent.md").Scan(&cards); err != nil {
 					return err
 				}
-				if err := q.QueryRow(`SELECT count(*) FROM memory_threads`).Scan(&threads); err != nil {
-					return err
-				}
-				if err := q.QueryRow(`SELECT count(*) FROM memory_threads WHERE context <> ''`).Scan(&nonEmptyCtx); err != nil {
-					return err
-				}
-				if err := q.QueryRow(`SELECT count(*) FROM work_items WHERE kind = 'memory.generate' AND state = 4`).Scan(&generate); err != nil {
-					return err
-				}
-				return q.QueryRow(`SELECT count(*) FROM files_entries WHERE path = ?`, memorydomain.CloudRoot+"/"+memorydomain.InstructionsFile).Scan(&seeded)
+				return q.QueryRow(`SELECT count(*) FROM files_entries WHERE path = ?`,
+					memorydomain.CloudRoot+"/"+memorydomain.GlobalSummaryRelPath).Scan(&summaries)
 			})
 			if err != nil {
 				return err
 			}
-			if runs != 0 || nonEmptyCtx != 0 {
-				return fmt.Errorf("legacy memory_runs=%d non_empty_thread_context=%d, want 0", runs, nonEmptyCtx)
+			if cards != 1 || summaries != 1 {
+				return fmt.Errorf("card %d summary %d, want 1 and 1", cards, summaries)
 			}
-			if threads > 1 || generate > 1 || seeded > 1 {
-				return fmt.Errorf("threads %d, generate succeeded %d, instructions %d; duplicate work", threads, generate, seeded)
-			}
-			if threads == 1 && generate == 1 && seeded == 1 {
-				return nil
-			}
-			return fmt.Errorf("threads %d, generate succeeded %d, instructions %d", threads, generate, seeded)
+			return nil
 		})
 	})
 }
 
-// With MemoryDir set and cloud space disabled, memory writes directly to local
-// disk (zero files_entries rows), injects the local path without cloud_pull/
-// cloud_push guidance, and empties the local directory on DELETE /v1/memories.
-// Authenticated (multi-user) deployments refuse a flat local MemoryDir.
+// A memory model the owner picks by its catalog name runs the librarian
+// under the model's catalog id; a model the catalog lacks is refused.
+func TestMemoryModelChosenByNameRunsTheLibrarian(t *testing.T) {
+	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+		cardPath := "space:/" + memorydomain.CloudRoot + "/" + memorydomain.GlobalCardsPrefix + "tabs.md"
+		up := fakeoai.New(t, fakeoai.Text("noted"))
+		up.Enqueue(librarianWrite(t, cardPath, memoryCard(t, "c-tabs", "Tabs", "The user indents with tabs."),
+			"The user stated an indentation preference.")...)
+		p := newCompatProcWith(t, db, memoryOn())
+		p.start()
+		p.configure(up)
+		p.call(http.MethodPut, "/api/memory/settings", map[string]any{"model": "no-such-model"}, http.StatusBadRequest, nil)
+		var got struct {
+			Model string `json:"model"`
+		}
+		p.call(http.MethodPut, "/api/memory/settings", map[string]any{"enabled": true, "model": "Fake"}, http.StatusOK, &got)
+		if got.Model != "Fake" {
+			t.Fatalf("saved model = %q, want the name as chosen", got.Model)
+		}
+		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-name", "", longTurn("I always indent with tabs.")))).rest()
+		testkit.EventuallyNoError(t, "the librarian run to settle", testkit.Patience, func() error {
+			m, err := readMemoryProgress(db)
+			if err != nil {
+				return err
+			}
+			if m.upTo < 2 || m.episodes != 1 {
+				return fmt.Errorf("progress %+v, want the cursor moved and one episode\n%s", m, memoryDiagnostics(db))
+			}
+			return nil
+		})
+	})
+}
+
+// With MemoryDir set and cloud space disabled, the memory root is the host
+// directory: the chat's epoch carries its global summary and host path with no
+// cloud guidance, the librarian writes its card there through the confined
+// host world (no files_entries rows), DELETE /v1/memories empties it, and an
+// authenticated (multi-user) deployment refuses a flat host directory.
 func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		memDir := filepath.Join(t.TempDir(), "memories")
-		if err := os.MkdirAll(memDir, 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(memDir, memorydomain.GlobalDir), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		summaryPath := filepath.Join(memDir, memorydomain.SummaryFile)
-		summary := "v1\n\n## User Profile\nLocal user.\n## User preferences\nPrefer spaces.\n## General Tips\nVerify.\n## What's in Memory\nLocal test.\n"
-		if err := os.WriteFile(summaryPath, []byte(summary), 0o600); err != nil {
+		summaryPath := filepath.Join(memDir, memorydomain.GlobalSummaryRelPath)
+		if err := os.WriteFile(summaryPath, []byte("Prefer spaces.\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-
+		cardPath := filepath.Join(memDir, memorydomain.GlobalCardsPrefix+"indent.md")
 		cfg := memorydomain.DefaultConfig()
 		cfg.Enabled = true
 		up := fakeoai.New(t, fakeoai.Text("local reply"))
+		up.Enqueue(librarianWrite(t, cardPath, memoryCard(t, "c-indent", "Indentation", "The user indents with tabs."),
+			"The user stated an indentation preference.")...)
 		p := newCompatProcWith(t, db, Options{Memory: cfg, MemoryDir: memDir, DisableCloudSpace: true})
 		p.start()
 		p.configure(up)
 		p.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
-		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-local-1", "", "hello local"))).rest()
+		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-local-1", "", longTurn("I always indent with tabs.")))).rest()
 
-		// The upstream prompt received the local summary with memDir as base_path
-		// and zero cloud_pull/cloud_push or /cloud/ guidance.
-		reqs := up.ChatRequests()
-		if len(reqs) != 1 {
-			t.Fatalf("upstream requests = %d, want 1", len(reqs))
+		// A chat-mode run has no file tools: it reads the summary and is told
+		// memory is read-only for it.
+		body := string(up.ChatRequests()[0].Body)
+		if !strings.Contains(body, "Prefer spaces.") || !strings.Contains(body, "read-only in this mode") {
+			t.Fatalf("local memory epoch lacks the host summary or the read-only note: %.2000s", body)
 		}
-		body := string(reqs[0].Body)
-		if !strings.Contains(body, memDir+"/rollout_summaries/") || !strings.Contains(body, "Prefer spaces.") {
-			t.Fatalf("local memory prompt missing %q or summary: %s", memDir, body)
+		if strings.Contains(body, "cloud_pull") || strings.Contains(body, "space:/") {
+			t.Fatalf("local memory epoch leaked cloud guidance: %.2000s", body)
 		}
-		if strings.Contains(body, "cloud_pull") || strings.Contains(body, "/cloud/.agents/memories") {
-			t.Fatalf("local memory prompt leaked cloud guidance: %s", body)
-		}
-
-		// Background worker seeds instructions.md on local disk and finishes the
-		// no-op consolidation without writing any rows to files_entries.
-		instrPath := filepath.Join(memDir, memorydomain.InstructionsFile)
-		testkit.EventuallyNoError(t, "local memory instructions and consolidation settle", testkit.Patience, func() error {
-			if _, err := os.Stat(instrPath); err != nil {
+		testkit.EventuallyNoError(t, "the librarian's card on the host", testkit.Patience, func() error {
+			if _, err := os.Stat(cardPath); err != nil {
 				return err
 			}
-			var cloudRows, doneConsolidate int64
+			m, err := readMemoryProgress(db)
+			if err != nil {
+				return err
+			}
+			if m.upTo < 2 || m.episodes != 1 {
+				return fmt.Errorf("progress %+v, want the cursor moved and one episode", m)
+			}
+			var cloudRows int64
 			if err := db.Read(context.Background(), func(_ context.Context, h store.Snapshot) error {
-				q := query.Of(h)
-				if err := q.QueryRow(`SELECT count(*) FROM files_entries`).Scan(&cloudRows); err != nil {
-					return err
-				}
-				return q.QueryRow(`SELECT count(*) FROM work_items WHERE kind = 'memory.consolidate' AND state = 4`).Scan(&doneConsolidate)
+				return query.Of(h).QueryRow(`SELECT count(*) FROM files_entries`).Scan(&cloudRows)
 			}); err != nil {
 				return err
 			}
 			if cloudRows != 0 {
 				return fmt.Errorf("files_entries = %d, want 0 when MemoryDir is set", cloudRows)
 			}
-			if doneConsolidate != 1 {
-				return fmt.Errorf("memory.consolidate succeeded = %d, want 1", doneConsolidate)
-			}
 			return nil
 		})
 
-		// DELETE /api/v1/memories empties the local memory directory.
 		p.call(http.MethodDelete, "/api/v1/memories", nil, http.StatusNoContent, nil)
-		for _, gone := range []string{instrPath, summaryPath} {
+		for _, gone := range []string{cardPath, summaryPath} {
 			if _, err := os.Stat(gone); !os.IsNotExist(err) {
 				t.Fatalf("file %s still exists after reset: %v", gone, err)
 			}
 		}
 
-		// Multi-user (authenticated) deployment refuses a flat local MemoryDir.
 		authPlan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "compat-root")
 		authPlan.Identity = hostdomain.IdentityOIDC
 		if _, err := buildStack(t.Context(), db, testKeys(t), authPlan, catalogWith(nil), Options{Memory: cfg, MemoryDir: memDir}); err == nil {
 			t.Fatal("buildStack accepted MemoryDir with authenticated identity, want error")
 		}
 	})
+}
+
+// memoryDiagnostics lists memory's work items, cursors and state, for a
+// failure message.
+func memoryDiagnostics(db store.DB) string {
+	var b strings.Builder
+	err := db.Read(context.Background(), func(_ context.Context, h store.Snapshot) error {
+		q := query.Of(h)
+		rows, err := q.Query(`SELECT kind, state, due, failures, payload FROM work_items WHERE kind LIKE 'memory.%' ORDER BY seq`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var kind string
+			var state, due, failures int64
+			var payload []byte
+			if err := rows.Scan(&kind, &state, &due, &failures, &payload); err != nil {
+				return err
+			}
+			fmt.Fprintf(&b, "item %s state=%d due=%d fail=%d %s\n", kind, state, due, failures, payload)
+		}
+		rows.Close()
+		rows, err = q.Query(`SELECT branch_id, branch_up_to_seq, last_run_model, COALESCE(due_at,0), tainted, closed FROM memory_cursors`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var br, model string
+			var up, due, tainted, closed int64
+			if err := rows.Scan(&br, &up, &model, &due, &tainted, &closed); err != nil {
+				return err
+			}
+			fmt.Fprintf(&b, "cursor %s up=%d model=%s due=%d t=%d c=%d\n", br, up, model, due, tainted, closed)
+		}
+		rows.Close()
+		var active, lastTool string
+		var fail int64
+		if err := q.QueryRow(`SELECT active_run_id, last_tool_model, fail_count FROM memory_state`).Scan(&active, &lastTool, &fail); err != nil {
+			fmt.Fprintf(&b, "state err %v\n", err)
+		} else {
+			fmt.Fprintf(&b, "state active=%q lastTool=%q fail=%d\n", active, lastTool, fail)
+		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(&b, "debug err %v", err)
+	}
+	return b.String()
 }

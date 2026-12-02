@@ -15,6 +15,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/execenv"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
@@ -38,11 +39,17 @@ func (x *transfer) pull(src, dest string) (PullOutput, error) {
 	if err != nil {
 		return PullOutput{}, err
 	}
+	if err := x.sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathRead, prefix.String()); err != nil {
+		return PullOutput{}, err
+	}
 	if dest == "" {
 		dest = domain.CloudDir
 	}
 	var remotes []pullItem
 	err = x.d.Space.Walk(x.ctx, x.sc.Owner, prefix, func(e filesdomain.EntryView) error {
+		if err := x.sc.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathRead, e.Path.String()); err != nil {
+			return err
+		}
 		remotes = append(remotes, pullItem{entry: e, rel: domain.PullRel(prefix.String(), e.Path.String())})
 		return nil
 	})
@@ -58,6 +65,14 @@ func (x *transfer) pull(src, dest string) (PullOutput, error) {
 	root, err := x.fs.Resolve(x.ctx, dest)
 	if err != nil {
 		return PullOutput{}, err
+	}
+	if err := x.sc.PathPolicy.Check(toolrt.PathSpaceWorld, toolrt.PathWrite, root.Path); err != nil {
+		return PullOutput{}, err
+	}
+	for _, r := range remotes {
+		if err := x.sc.PathPolicy.Check(toolrt.PathSpaceWorld, toolrt.PathWrite, child(root, r.rel).Path); err != nil {
+			return PullOutput{}, err
+		}
 	}
 	locals, trees, err := x.listed(root)
 	if err != nil {

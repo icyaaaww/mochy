@@ -104,7 +104,10 @@ func (a *attempt) prepare(ctx context.Context, keys []domain.CallKey, declared m
 			break
 		}
 	}
-	if hasOrdinary {
+	switch {
+	case hasOrdinary && a.spec.Maintenance:
+		a.world = a.d.maintenanceWorld
+	case hasOrdinary:
 		w, err := resolveWorld(ctx, a.d.p.Worlds, a.spec.Branch)
 		if err != nil {
 			return fmt.Errorf("resolve world: %w", err)

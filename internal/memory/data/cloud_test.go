@@ -1,0 +1,156 @@
+package data_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
+	"maps"
+	"sync"
+	"testing"
+
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/memory/app"
+	memorydata "github.com/mochyai/mochy/internal/memory/data"
+	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/store/storetest/matrix"
+	workdata "github.com/mochyai/mochy/internal/work/data"
+)
+
+var migrations = []store.Migrations{memorydata.Migrations(), workdata.Migrations()}
+
+func runMatrix(t *testing.T, fn func(t *testing.T, db store.DB), opts ...matrix.Option) {
+	matrix.Run(t, migrations, fn, opts...)
+}
+
+// cloud is app.Cloud in memory with the files' token rule: a token is the
+// content's hash plus a write counter, "" is absent.
+type cloud struct {
+	mu      sync.Mutex
+	files   map[string][]byte
+	tokens  map[string]string
+	n       int
+	fail    func(op, p string) error
+	written []string
+}
+
+func newCloud() *cloud { return &cloud{files: map[string][]byte{}, tokens: map[string]string{}} }
+
+// clouds is app.Cloud over one cloud per owner, as the files service keeps
+// each owner's space apart: a call for an owner reaches only that owner's
+// files.
+type clouds struct {
+	mu     sync.Mutex
+	owners map[kernel.OwnerID]*cloud
+}
+
+func newClouds() *clouds { return &clouds{owners: map[kernel.OwnerID]*cloud{}} }
+
+func (c *clouds) of(o kernel.OwnerID) *cloud {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.owners[o] == nil {
+		c.owners[o] = newCloud()
+	}
+	return c.owners[o]
+}
+
+func (c *clouds) LocalRoot() string { return "" }
+
+func (c *clouds) List(ctx context.Context, o kernel.OwnerID) (map[string]string, error) {
+	return c.of(o).List(ctx, o)
+}
+
+func (c *clouds) Read(ctx context.Context, o kernel.OwnerID, p string) ([]byte, string, error) {
+	return c.of(o).Read(ctx, o, p)
+}
+
+func (c *clouds) PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, error) {
+	return c.of(o).PrepareWrite(ctx, o, p, data, expected)
+}
+
+func (c *clouds) Write(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) error {
+	return c.of(o).Write(ctx, o, p, data, expected)
+}
+
+func (c *clouds) Delete(ctx context.Context, o kernel.OwnerID, p string, expected string) error {
+	return c.of(o).Delete(ctx, o, p, expected)
+}
+
+func (c *cloud) check(op, p string) error {
+	if c.fail != nil {
+		return c.fail(op, p)
+	}
+	return nil
+}
+
+func (c *cloud) LocalRoot() string { return "" }
+
+func (c *cloud) List(context.Context, kernel.OwnerID) (map[string]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.check("list", ""); err != nil {
+		return nil, err
+	}
+	return maps.Clone(c.tokens), nil
+}
+
+func (c *cloud) Read(_ context.Context, _ kernel.OwnerID, p string) ([]byte, string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.check("read", p); err != nil {
+		return nil, "", err
+	}
+	b, ok := c.files[p]
+	if !ok {
+		return nil, "", fs.ErrNotExist
+	}
+	return b, c.tokens[p], nil
+}
+
+func (c *cloud) PrepareWrite(ctx context.Context, o kernel.OwnerID, p string, data []byte, expected string) (app.CloudWrite, error) {
+	return func(ctx context.Context, _ store.Tx) error { return c.Write(ctx, o, p, data, expected) }, nil
+}
+
+func (c *cloud) Write(_ context.Context, _ kernel.OwnerID, p string, data []byte, expected string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.check("write", p); err != nil {
+		return err
+	}
+	if c.tokens[p] != expected {
+		return app.ErrConflict
+	}
+	c.put(p, data)
+	c.written = append(c.written, p)
+	return nil
+}
+
+func (c *cloud) put(p string, data []byte) {
+	c.n++
+	sum := sha256.Sum256(data)
+	c.files[p], c.tokens[p] = data, fmt.Sprintf("%s-%d", hex.EncodeToString(sum[:4]), c.n)
+}
+
+func (c *cloud) Delete(_ context.Context, _ kernel.OwnerID, p string, expected string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.check("delete", p); err != nil {
+		return err
+	}
+	if _, ok := c.files[p]; !ok {
+		return fs.ErrNotExist
+	}
+	if c.tokens[p] != expected {
+		return app.ErrConflict
+	}
+	delete(c.files, p)
+	delete(c.tokens, p)
+	return nil
+}
+
+// sources is app.Sources over branches the test writes. A session written
+// through session() belongs to its owner; asking for it as another owner is
+// a crossing the service must never make, counted in crossed. Recent lists
+// only the asking owner's sessions.

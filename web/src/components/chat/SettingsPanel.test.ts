@@ -4,6 +4,8 @@ import { expect, it, vi } from 'vitest'
 import SettingsPanel from './SettingsPanel.vue'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { hostUi } from '@/shared/services/hostUi'
+import { useModelCatalogStore } from '@/features/provider'
+import { model } from '@/components/settings/agents/agentPages.testkit'
 
 vi.mock('@/features/provider/api/providerApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/provider/api/providerApi')>()),
@@ -13,6 +15,11 @@ vi.mock('@/features/provider/api/providerApi', async (importOriginal) => ({
     slowTtftAuto: false,
     firstFrameTimeoutSec: 120,
   }),
+  fetchOfficialChannels: async () => [],
+}))
+vi.mock('@/features/machines/api/machineApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/machines/api/machineApi')>()),
+  fetchMachines: async () => [],
 }))
 
 it('refreshes grouped display toggles on entry and re-entry without runtime errors', async () => {
@@ -182,6 +189,47 @@ it('reports a failed channel switching save', async () => {
     expect(wrapper.get('[role="alert"]').text()).toBe('设置保存失败，请重试')
   } finally {
     wrapper.unmount()
+  }
+})
+
+it('puts the memory model under the memory switch and reports a failed save, keeping its value', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = usePreferenceStore()
+  store.memoryEnabled = true
+  store.memoryModel = 'grok-5'
+  useModelCatalogStore().models = [
+    model('grok-5', 'Grok 5'),
+    model('claude-opus-5-5', 'Claude Opus 5.5'),
+  ]
+  const save = vi.spyOn(store, 'setMemoryModel').mockRejectedValue(new Error('offline'))
+  const wrapper = mount(SettingsPanel, {
+    props: { section: 'features' },
+    global: { plugins: [pinia] },
+    attachTo: document.body,
+  })
+  try {
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text.indexOf('Agent 记忆')).toBeLessThan(text.indexOf('记忆模型'))
+    expect(text.indexOf('记忆模型')).toBeLessThan(text.indexOf('渠道切换'))
+    const value = wrapper.get(
+      'button[aria-haspopup="dialog"][aria-labelledby~="memory-model-label"]'
+    )
+    expect(value.text()).toBe('Grok 5')
+
+    await value.trigger('click')
+    const pick = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) =>
+      o.textContent?.includes('Claude Opus 5.5')
+    )
+    pick!.click()
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith('claude-opus-5-5')
+    expect(wrapper.get('[role="alert"]').text()).toBe('设置保存失败，请重试')
+    expect(value.text()).toBe('Grok 5')
+  } finally {
+    wrapper.unmount()
+    document.body.innerHTML = ''
   }
 })
 

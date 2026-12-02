@@ -155,7 +155,13 @@ func (s Stores) endIn(ctx context.Context, l *actapp.Listing, p RunEndPlan) erro
 			return err
 		}
 	}
-	ev := domain.RunEnded{Run: r.ID, Owner: r.Owner, Branch: r.Branch, Kind: r.Kind}
+	ev := domain.RunEnded{
+		Run:       r.ID,
+		Owner:     r.Owner,
+		Branch:    r.Branch,
+		Kind:      r.Kind,
+		Succeeded: o.Status == execdomain.Completed,
+	}
 	if c, err := agentapp.DecodeRunConfig(r.Config.Body); err == nil {
 		ev.Model = string(c.Model)
 	}
