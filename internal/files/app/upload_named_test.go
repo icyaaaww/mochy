@@ -3,7 +3,6 @@ package app_test
 import (
 	"context"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -198,14 +197,8 @@ func TestUploadLongFilenameOnLocalFS(t *testing.T) {
 		if m1.Name != longName {
 			t.Fatalf("meta Name = %q, want full %q", m1.Name, longName)
 		}
-		rc, _, err := k.Open(f.ctx, user.Owner, m1.Key)
-		if err != nil {
-			t.Fatalf("Open(%q): %v", m1.Key, err)
-		}
-		got, _ := io.ReadAll(rc)
-		rc.Close()
-		if string(got) != "first" {
-			t.Fatalf("Open body = %q, want first", got)
+		if got, _, err := k.Read(f.ctx, user.Owner, m1.Key); err != nil || string(got) != "first" {
+			t.Fatalf("Read(%q) = %q, %v; want first", m1.Key, got, err)
 		}
 		if v, err := sp.Stat(f.ctx, user.Owner, path(t, "files/"+longName)); err != nil || v.Size != 5 {
 			t.Fatalf("space Stat(%q) = %+v, %v", "files/"+longName, v, err)
@@ -222,14 +215,8 @@ func TestUploadLongFilenameOnLocalFS(t *testing.T) {
 		if m2.Key == m1.Key || m2.Name != longName {
 			t.Fatalf("step-aside meta = %+v, first key %q", m2, m1.Key)
 		}
-		rc2, _, err := k.Open(f.ctx, user.Owner, m2.Key)
-		if err != nil {
-			t.Fatalf("Open stepped-aside %q: %v", m2.Key, err)
-		}
-		got2, _ := io.ReadAll(rc2)
-		rc2.Close()
-		if string(got2) != "second" {
-			t.Fatalf("stepped-aside body = %q, want second", got2)
+		if got2, _, err := k.Read(f.ctx, user.Owner, m2.Key); err != nil || string(got2) != "second" {
+			t.Fatalf("stepped-aside Read(%q) = %q, %v; want second", m2.Key, got2, err)
 		}
 	})
 }

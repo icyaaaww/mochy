@@ -132,7 +132,7 @@ func renderDeltaText(d wire.ContextDelta, prevCS wire.CloudSpaceState, readActiv
 			sections = append(sections, s)
 		}
 	} else if needReadCloudHint {
-		sections = append(sections, "Cloud space: a file_path starting with files:// in Read reads from the user's cloud space.")
+		sections = append(sections, "Cloud space: a file_path starting with space:/ in Read reads from the user's cloud space.")
 	}
 	if d.WebMonth != "" {
 		sections = append(sections, renderWebMonth(d.WebMonth))
@@ -264,9 +264,9 @@ func renderEpochCloudSpace(cur, prev wire.CloudSpaceState, readActive, cloudActi
 	}
 	if cur.Available {
 		if readActive {
-			base := "Cloud space: a file_path starting with files:// in Read reads from the user's cloud space."
+			base := "Cloud space: a file_path starting with space:/ in Read reads from the user's cloud space."
 			if cloudSpaceSwitched(cur, prev) {
-				return base + " Note: the mounted cloud space has changed since earlier turns; prior files:// references belonged to another cloud space and may not exist or may differ here."
+				return base + " Note: the mounted cloud space has changed since earlier turns; prior space:/ references belonged to another cloud space and may not exist or may differ here."
 			}
 			return base
 		}
@@ -276,18 +276,18 @@ func renderEpochCloudSpace(cur, prev wire.CloudSpaceState, readActive, cloudActi
 		return ""
 	}
 	if prev.LastSpaceID != "" {
-		return "Cloud space is currently unavailable in this environment; files:// paths from earlier turns cannot be read."
+		return "Cloud space is currently unavailable in this environment; space:/ references from earlier turns cannot be read."
 	}
 	return ""
 }
 
 func renderCloudSpaceDelta(next, prev wire.CloudSpaceState, readActive bool) string {
 	if !next.Available {
-		return "Cloud space update: the cloud space is currently unavailable; files:// paths from earlier turns cannot be read."
+		return "Cloud space update: the cloud space is currently unavailable; space:/ references from earlier turns cannot be read."
 	}
 	if cloudSpaceSwitched(next, prev) {
 		if readActive {
-			return "Cloud space update: the mounted cloud space has switched to a different cloud space. Prior files:// references belonged to another cloud space and may not exist or may differ here. A file_path starting with files:// in Read reads from the current cloud space."
+			return "Cloud space update: the mounted cloud space has switched to a different cloud space. Prior space:/ references belonged to another cloud space and may not exist or may differ here. A file_path starting with space:/ in Read reads from the current cloud space."
 		}
 		return "Cloud space update: the mounted cloud space has switched to a different cloud space. Prior cloud space references belonged to another cloud space and may not exist or may differ here."
 	}
@@ -295,9 +295,9 @@ func renderCloudSpaceDelta(next, prev wire.CloudSpaceState, readActive bool) str
 		return ""
 	}
 	if prev.LastSpaceID != "" && !prev.Available {
-		return "Cloud space update: the cloud space is available again; a file_path starting with files:// in Read reads from the user's cloud space."
+		return "Cloud space update: the cloud space is available again; a file_path starting with space:/ in Read reads from the user's cloud space."
 	}
-	return "Cloud space update: the cloud space is now available; a file_path starting with files:// in Read reads from the user's cloud space."
+	return "Cloud space update: the cloud space is now available; a file_path starting with space:/ in Read reads from the user's cloud space."
 }
 
 func cloudSpaceSwitched(cur, prev wire.CloudSpaceState) bool {

@@ -185,7 +185,7 @@ func TestLiveCatalogLoadSkills(t *testing.T) {
 				{
 					Name:      "pdf",
 					Content:   []byte("---\nname: pdf\ndescription: user pdf\n---\nUSER PDF BODY"),
-					BasePath:  "files://.agents/skills/pdf",
+					BasePath:  "space:/.agents/skills/pdf",
 					Resources: []string{"assets/guide.md"},
 				},
 				{
@@ -239,11 +239,11 @@ func TestLiveCatalogLoadSkills(t *testing.T) {
 		},
 		{
 			Name:     "pdf",
-			BasePath: "files://.agents/skills/pdf",
+			BasePath: "space:/.agents/skills/pdf",
 			Content: FormatSkillContent(Activation{
 				Name:      "pdf",
 				Body:      "USER PDF BODY",
-				BasePath:  "files://.agents/skills/pdf",
+				BasePath:  "space:/.agents/skills/pdf",
 				Resources: []string{"assets/guide.md"},
 			}),
 		},

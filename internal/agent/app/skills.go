@@ -9,6 +9,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 )
 
@@ -213,9 +214,15 @@ func FormatSkillContent(a Activation) string {
 		b.WriteString("\nRelative paths in this skill are relative to the skill directory.")
 	}
 	if len(a.Resources) > 0 {
+		// Under a space reference the model appends a resource after '/', so
+		// it is listed escaped as that reference's path.
+		rel := func(r string) string { return r }
+		if p, err := resourceuri.Parse(a.BasePath); err == nil && p.Kind == resourceuri.KindSpace {
+			rel = resourceuri.EscapeSpacePath
+		}
 		b.WriteString("\n\n<skill_resources>\n")
 		for _, r := range a.Resources {
-			b.WriteString("  <file>" + xmlEscape(r) + "</file>\n")
+			b.WriteString("  <file>" + xmlEscape(rel(r)) + "</file>\n")
 		}
 		b.WriteString("</skill_resources>")
 	}

@@ -59,8 +59,8 @@ func TestSelect(t *testing.T) {
 	}
 	snaps, traits := e.cat.Select(owner, allGroups)
 	for _, s := range snaps {
-		if s.Name == app.ToolReadFile && strings.Contains(s.Desc, "files://") {
-			t.Fatalf("Read description must stay form-neutral (no files://): %q", s.Desc)
+		if s.Name == app.ToolReadFile && strings.Contains(s.Desc, "space:/") {
+			t.Fatalf("Read description must stay form-neutral (no space:/): %q", s.Desc)
 		}
 	}
 	if s := traits[app.ToolExecCommand]; !s.Needs.World || s.Group != app.GroupShell || !s.NoSpill {

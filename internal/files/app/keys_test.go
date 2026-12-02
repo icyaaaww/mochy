@@ -1,14 +1,10 @@
 package app_test
 
 import (
-	"context"
-	"crypto/sha256"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/files/domain"
 )
@@ -73,14 +69,8 @@ func TestKeysRefuseAndDedupe(t *testing.T) {
 		if b, err := f.keys(true).HistoryBytes(f.ctx, user.Owner, k1); err != nil || b != nil {
 			t.Fatalf("HistoryBytes on public URLs = %q, %v; want nil", b, err)
 		}
-		rc, m, err := k.Open(f.ctx, user.Owner, k1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(rc)
-		rc.Close()
-		if string(b) != "img" || m.MediaType != "image/png" || m.Size != 3 {
-			t.Fatalf("Open = %q %+v", b, m)
+		if b, mime, err := k.Read(f.ctx, user.Owner, k1); err != nil || string(b) != "img" || mime != "image/png" {
+			t.Fatalf("Read = %q %q, %v", b, mime, err)
 		}
 	})
 }
@@ -96,7 +86,8 @@ func TestKeysPutBound(t *testing.T) {
 	})
 }
 
-func TestKeysOpenNamedAndOwnedKeys(t *testing.T) {
+// An upload under a name reads back by its key, as its owner only.
+func TestKeysReadNamedKeys(t *testing.T) {
 	for _, c := range []struct {
 		dir, name string
 	}{
@@ -115,52 +106,17 @@ func TestKeysOpenNamedAndOwnedKeys(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				rc, got, err := k.Open(f.ctx, user.Owner, m.Key)
-				if err != nil {
-					t.Fatalf("Open(%q): %v", m.Key, err)
+				if b, _, err := k.Read(f.ctx, user.Owner, m.Key); err != nil || string(b) != "hello" {
+					t.Fatalf("Read(%q) = %q, %v; want hello", m.Key, b, err)
 				}
-				b, rerr := io.ReadAll(rc)
-				rc.Close()
-				if rerr != nil || string(b) != "hello" || got.ID != m.ID || got.Name != domain.SanitizeFilename(c.name) {
-					t.Fatalf("Open(%q) = %q %+v (err %v), want hello %+v", m.Key, b, got, rerr, m)
+				got, err := app.NewKeyAccess(f.db, f.bind).Do(f.ctx, user.Owner, m.Key)
+				if err != nil || got.ID != m.ID || got.Name != domain.SanitizeFilename(c.name) {
+					t.Fatalf("KeyAccess(%q) = %+v, %v; want %+v", m.Key, got, err, m)
 				}
-				if _, _, err := k.Open(f.ctx, other.Owner, m.Key); !errors.Is(err, domain.ErrNotFound) {
-					t.Fatalf("foreign Open(%q) = %v, want ErrNotFound", m.Key, err)
+				if _, _, err := k.Read(f.ctx, other.Owner, m.Key); !errors.Is(err, domain.ErrForbiddenKey) {
+					t.Fatalf("foreign Read(%q) = %v, want ErrForbiddenKey", m.Key, err)
 				}
 			})
 		})
 	}
-
-	// Owned keys without an attachment row resolve cloud-space entries first
-	// and fall back to legacy unrecorded blobs under the owner's prefix.
-	t.Run("owned keys fall back to entries and legacy blobs", func(t *testing.T) {
-		runStore(t, func(t *testing.T, f *fx) {
-			k := f.keys(false)
-			f.mustWrite(user, "docs/space.txt", "space-body", "")
-			rc, m, err := k.Open(f.ctx, user.Owner, "u/u1/docs/space.txt")
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, _ := io.ReadAll(rc)
-			rc.Close()
-			if string(b) != "space-body" || m.Size != 10 {
-				t.Fatalf("space key Open = %q %+v", b, m)
-			}
-
-			const legacyKey = "u/u1/legacy/raw.txt"
-			if _, err := f.blobs.Put(context.Background(), legacyKey, strings.NewReader("raw"),
-				blob.PutOpts{ContentType: "text/plain", Size: 3, SHA256: sha256.Sum256([]byte("raw"))}); err != nil {
-				t.Fatal(err)
-			}
-			rc, m, err = k.Open(f.ctx, user.Owner, legacyKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, _ = io.ReadAll(rc)
-			rc.Close()
-			if string(b) != "raw" || m.MediaType != "text/plain" || m.Size != 3 {
-				t.Fatalf("legacy key Open = %q %+v", b, m)
-			}
-		})
-	})
 }

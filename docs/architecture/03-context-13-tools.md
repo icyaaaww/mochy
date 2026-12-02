@@ -77,7 +77,7 @@ stateDiagram-v2
 - `Shaped{Text, Spill *tool.SpillRef, Truncated}`：`ShapeText` 的输出。
 - `SpillPath`：结果太长时写出去的溢出文件，在 World 里的路径。只由 exec id 决定，重跑时覆盖同一个文件。（exec：给 run、工具调用、命令起的持久编号。）
 - `Preview`：溢出时给模型看的前 N 字节，加一句截断说明。
-- `FileRef`：带 `files://` 前缀的引用指向云空间对象键，其余路径都指 World 的文件系统（World FS）。
+- 资源引用：`space:/<路径>` 指云空间里的文件（只按空间路径读，见 `docs/decisions.md` 的资源 URI 登记表），其余没有 scheme 的路径都指 World 的文件系统（World FS），未登记的 scheme 报错。
 - `TodoItem{ID, Content, ActiveForm, Status}`。
 - tool 纯值包里的类型（`Pos`、`Deferred`、`DeferKind`、`Selection`、`Progress`、`SpillRef`、`Traits`、`ToolName`）由 domain 直接使用，这里不重复定义。
 
@@ -395,7 +395,7 @@ flowchart TB
 - **D-tools-5**：没有 World 时截断结果，不写进云空间。这种情况只出现在 web 结果这类工具上，截断已经够用。
 - **D-tools-6**：`Idempotent` 和 `Yieldable` 分成两个标志。前者回答“接管时能不能重跑”，后者回答“超时后能不能转后台”。
 - **D-tools-7**：tools 只判定 `YieldDue` 并给出回执，交付模式由 execution 持有。
-- **D-tools-8**：用显式的 `files://` 前缀区分云空间文件和执行环境里的文件。
+- **D-tools-8**：用显式的前缀区分云空间文件和执行环境里的文件；前缀起初是 `files://`，现在是 `space:/`（`docs/decisions.md`“全站资源 URI”）。
 - **D-tools-36**：焦点每个 round 只确定一次，同一 round 的挑工具和执行共用这一个。焦点变了，下一个 round 才生效。
 - **D-tools-48**：Execute 用 Scope 里的 Selection 和 World 重新挑一遍工具集来做 `Admit`，不另外传 ToolSet。
 - **D-tools-40**：exec_command 声明 `Idempotent=true`。依据是：按 StartKey 重新派发时，会重连已有的进程，而不是把命令重跑一遍。D-tools-6 的理由里写着"shell 不能重跑"，与这里冲突，请 owner 复核。write_stdin 重跑会把输入再打一遍，声明 `Idempotent=false`。

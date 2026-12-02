@@ -114,6 +114,10 @@ func glob(ctx context.Context, fsys execenv.FS, a domain.GlobArgs) ([]string, bo
 // starts in: it must exist and be a directory, and any other failure of
 // asking is returned as it is.
 func searchRoot(ctx context.Context, fsys execenv.FS, dir string) (execenv.Target, error) {
+	dir, err := worldPath(dir)
+	if err != nil {
+		return execenv.Target{}, err
+	}
 	root, err := fsys.Resolve(ctx, dir)
 	if err != nil {
 		return execenv.Target{}, fmt.Errorf("glob search failed: %w", err)

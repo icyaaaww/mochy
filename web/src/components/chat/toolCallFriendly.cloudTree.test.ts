@@ -11,7 +11,7 @@ function treeView(...args: Parameters<typeof buildFriendlyToolView>): FriendlyLi
 
 // What doCloudTree renders: root, sorted entries, a blank line, then the totals.
 const tree = [
-  'cloud:/',
+  'space:/',
   '├── docs/',
   '│   ├── drafts/',
   '│   │   └── v1.md  (812 B)',
@@ -49,11 +49,22 @@ describe('cloud_tree friendly view', () => {
     expect(view).toMatchObject({ entryCount: 5, noEntries: false, summary: '3 个文件 · 1.2 MB' })
   })
 
+  it('still reads a tree an older server rooted at cloud:/', () => {
+    const view = treeView('cloud_tree', {}, tree.replace('space:/', 'cloud:/'), done)
+    expect(view.entries.map((entry) => entry.name)).toEqual([
+      'docs',
+      'drafts',
+      'v1.md',
+      'plan.md',
+      'photo.png',
+    ])
+  })
+
   it('keeps file names that contain spaces and parentheses', () => {
     const view = treeView(
       'cloud_tree',
       {},
-      'cloud:/\n└── report (final).pdf  (10 B)\n\n1 files, 10 B total',
+      'space:/\n└── report (final).pdf  (10 B)\n\n1 files, 10 B total',
       done
     )
     expect(view.entries[0]).toMatchObject({ name: 'report (final).pdf', size: '10 B' })
@@ -61,7 +72,7 @@ describe('cloud_tree friendly view', () => {
 
   it('counts lines cut by the line cap as hidden entries', () => {
     const capped = [
-      'cloud:/',
+      'space:/',
       '├── a.txt  (1 B)',
       '... 2400 more lines (narrow with path or depth)',
       '',
@@ -74,12 +85,12 @@ describe('cloud_tree friendly view', () => {
   })
 
   it('reports an empty space as having no entries', () => {
-    const view = treeView('cloud_tree', {}, 'cloud:/\n\n0 files, 0 B total', done)
+    const view = treeView('cloud_tree', {}, 'space:/\n\n0 files, 0 B total', done)
     expect(view).toMatchObject({ entries: [], noEntries: true, summary: '0 个文件 · 0 B' })
   })
 
   it('still lists the entries of a preview cut before the totals line', () => {
-    const view = treeView('cloud_tree', {}, 'cloud:/\n├── a.txt  (1 B)\n├── b.t', done)
+    const view = treeView('cloud_tree', {}, 'space:/\n├── a.txt  (1 B)\n├── b.t', done)
     expect(view.entries.map((entry) => entry.name)).toEqual(['a.txt'])
     expect(view).toMatchObject({ noEntries: false, summary: '' })
   })
@@ -95,7 +106,7 @@ describe('cloud_tree friendly view', () => {
   })
 
   it('falls back to the raw view for a result that is not a tree', () => {
-    for (const result of ['no files', { tree: 'cloud:/' }]) {
+    for (const result of ['no files', { tree: 'space:/' }]) {
       expect(buildFriendlyToolView('cloud_tree', {}, result, done)).toBeNull()
     }
   })

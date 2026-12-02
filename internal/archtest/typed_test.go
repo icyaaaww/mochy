@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -31,7 +32,13 @@ type typed struct {
 	ifaces map[string][]*types.TypeName
 	// paths are the logical paths of the module's packages.
 	paths map[*types.Package]string
+	// strs are the string constants of production code, concatenations and
+	// named constants evaluated, at each expression that has one.
+	strs []strConst
 }
+
+// strConst is a constant string expression of a package.
+type strConst struct{ pkg, pos, val string }
 
 // listed is the part of `go list -json` the loader reads.
 type listed struct {
@@ -148,7 +155,7 @@ func (c *checker) Import(path string) (*types.Package, error) {
 		}
 		files = append(files, f)
 	}
-	info := &types.Info{Defs: map[*ast.Ident]types.Object{}}
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Types: map[ast.Expr]types.TypeAndValue{}}
 	p, err := (&types.Config{Importer: c}).Check(path, c.fset, files, info)
 	if err != nil {
 		return nil, fmt.Errorf("archtest: type-check %s: %w", path, err)
@@ -184,6 +191,13 @@ func (c *checker) record(lp string, p *types.Package, info *types.Info) {
 			c.out.types[lp] = append(c.out.types[lp], tn)
 		case tn.Parent() == p.Scope() && it.NumMethods() > 0 && it.IsMethodSet():
 			c.out.ifaces[lp] = append(c.out.ifaces[lp], tn)
+		}
+	}
+	for e, tv := range info.Types {
+		if tv.Value != nil && tv.Value.Kind() == constant.String {
+			pos := c.fset.Position(e.Pos())
+			at := fmt.Sprintf("%s/%s:%d:%d", lp, filepath.Base(pos.Filename), pos.Line, pos.Column)
+			c.out.strs = append(c.out.strs, strConst{lp, at, constant.StringVal(tv.Value)})
 		}
 	}
 	byPos := func(s []*types.TypeName) {

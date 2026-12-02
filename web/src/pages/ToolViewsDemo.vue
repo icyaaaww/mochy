@@ -68,7 +68,7 @@ const container = (id: string, image: string) => ({
 })
 
 const cloudTree = [
-  'cloud:/',
+  'space:/',
   '├── docs/',
   '│   ├── drafts/',
   '│   │   └── v1.md  (812 B)',
@@ -658,7 +658,7 @@ const environmentGroups: DemoGroup[] = [
       { title: '整个云端', toolCall: call('cloud_tree', {}, cloudTree) },
       {
         title: '空目录',
-        toolCall: call('cloud_tree', { path: 'empty/' }, 'cloud:/\n\n0 files, 0 B total'),
+        toolCall: call('cloud_tree', { path: 'empty/' }, 'space:/\n\n0 files, 0 B total'),
       },
       {
         title: '失败',

@@ -158,12 +158,12 @@ SpaceListing 用来列目录。它按 (Owner, Path 前缀) 查出 SpaceEntry 的
 | DeleteEntry | command | Actor, Path, expected EntryToken | 无 | Atomic, Clock |
 | AttachEntry | command | Actor, Path | 复制出的 attachment ObjectID（D-files-7） | Atomic, Blobs, Clock |
 | CheckAttachments | query | owner, []ObjectID | []ObjectMeta；任一项缺失或未提交时返回 error | Atomic |
-| OpenObject | query | Actor, ObjectID, offset, length | ObjectMeta, io.ReadCloser | Atomic, Blobs |
-| ObjectURL | query | Actor, ObjectID | 签名 GET URL, ExpiresAt, ObjectMeta | Atomic, Blobs |
 | ReadEntry | query | Actor, Path, offset, length | EntryView, io.ReadCloser | Atomic, Blobs |
 | EntryURL | query | Actor, Path | 签名 GET URL（带下载文件名）, ExpiresAt, EntryView | Atomic, Blobs |
 | ListSpace | query | Actor, dir, cursor, limit | []EntryView, 子目录, nextCursor | Atomic |
 | ReclaimObject | job | `files.reclaim{owner, objectID, stage}` | 完成，或带 at 的重试 | Atomic, Blobs, Clock |
+
+按对象 ID 读取和签名的 OpenObject、ObjectURL 已删除（前者只被混认附件键和空间路径的 `Keys.Open` 用到，后者没有调用方）：读附件走附件键（`Keys`），读空间走路径（ReadEntry）。
 
 要点：
 
@@ -248,7 +248,6 @@ Blobs 的方法签名以 seams 节的 blob 为准，上面只是转述。`kernel
   | `POST /files/uploads` | BeginUpload |
   | `POST /files/uploads/plan` | PlanUpload |
   | `POST /files/uploads/{id}/commit` | CommitUpload |
-  | `GET /files/objects/{id}` | ObjectURL，返回 JSON `{url}` |
   | `GET /files/space` | ListSpace |
   | `GET /files/space/content` | EntryURL，返回 JSON `{url}` |
   | `DELETE /files/space` | DeleteEntry |
@@ -268,13 +267,13 @@ Blobs 的方法签名以 seams 节的 blob 为准，上面只是转述。`kernel
   | 调用方 | 用到的用例与约定 |
   |---|---|
   | run 的 loop | 经 `Attachments.Put` 调 CreateAttachment，时机见下 |
-  | tools | CreateAttachment、ReadEntry、OpenObject、ListSpace |
+  | tools | CreateAttachment、ReadEntry、ListSpace（`Read` 的 `space:/` 只按空间路径读，不按对象 ID 或附件键读） |
   | conversation 导入 | CreateAttachment，idemKey 为来源节点 id 加序号 |
   | identity | WriteEntry、ReadEntry |
   | memory | WriteEntry、ReadEntry、ListSpace、DeleteEntry |
   | agent | ReadEntry、ListSpace |
-  | model | OpenObject、ObjectURL |
-  | environment | ReadEntry、OpenObject |
+  | model | 经附件键读图、签名（`Keys`） |
+  | environment | ReadEntry |
   | run、inbox | CheckAttachments |
 
   run 的 loop 的调用发生在一轮（round）封口之后、CommitRound 之前。idemKey（防重复用的键）由 WriterKey、Gen、Round、Index 拼成。

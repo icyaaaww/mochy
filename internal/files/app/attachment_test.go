@@ -5,6 +5,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/files/domain"
 )
@@ -70,7 +71,7 @@ func TestAttachEntryCopies(t *testing.T) {
 			t.Fatal("attachment shares the entry object")
 		}
 		f.mustWrite(user, "docs/pic", "replaced", v.Token)
-		_, rc, err := app.NewOpenObject(f.db, f.bind, f.blobs, f.cfg).Do(f.ctx, user, id, 0, -1)
+		rc, _, err := f.blobs.Get(f.ctx, f.key(user.Owner, id), blob.Whole)
 		if err != nil {
 			t.Fatal(err)
 		}

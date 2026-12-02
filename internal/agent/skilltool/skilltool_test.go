@@ -41,7 +41,7 @@ func (u users) List(_ context.Context, o kernel.OwnerID) ([]app.SkillFile, error
 	for n, c := range u[o] {
 		f := app.SkillFile{Name: n, Content: c}
 		if n == "user-only" {
-			f.BasePath, f.Resources = "files://.agents/skills/user-only", []string{"references/r.md"}
+			f.BasePath, f.Resources = "space:/.agents/skills/user-only", []string{"references/r.md"}
 		}
 		out = append(out, f)
 	}
@@ -171,7 +171,7 @@ func TestContentEscapesAndListsResources(t *testing.T) {
 		}
 	}
 	out, err = call(t, tl, selection(t, g, u, "user-only"), `{"name":"user-only"}`)
-	want := "<skill_content name=\"user-only\">\nUSER_only_BODY\n\nSkill directory: files://.agents/skills/user-only\n" +
+	want := "<skill_content name=\"user-only\">\nUSER_only_BODY\n\nSkill directory: space:/.agents/skills/user-only\n" +
 		"Relative paths in this skill are relative to the skill directory.\n\n<skill_resources>\n  <file>references/r.md</file>\n" +
 		"</skill_resources>\n</skill_content>"
 	if err != nil || out != want {
@@ -184,7 +184,7 @@ func TestContentEscapesAndListsResources(t *testing.T) {
 	// LiveCatalog.LoadSkills must produce byte-for-byte identical output to activate_skill.
 	lc := app.NewLiveCatalog(nil, g, u)
 	loaded, err := lc.LoadSkills(context.Background(), "alice", selection(t, g, u, "user-only").Skills, []string{"user-only"})
-	if err != nil || len(loaded) != 1 || loaded[0].Name != "user-only" || loaded[0].BasePath != "files://.agents/skills/user-only" || loaded[0].Content != out {
+	if err != nil || len(loaded) != 1 || loaded[0].Name != "user-only" || loaded[0].BasePath != "space:/.agents/skills/user-only" || loaded[0].Content != out {
 		t.Fatalf("LiveCatalog.LoadSkills = (%+v, %v), want content %q", loaded, err, out)
 	}
 }

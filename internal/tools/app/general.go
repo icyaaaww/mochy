@@ -6,7 +6,7 @@ import (
 )
 
 // GeneralDeps are the ports the general tools use. Images stores images Read
-// decodes from the active environment; CloudFiles reads files:// paths and
+// decodes from the active environment; CloudFiles reads space:/ references and
 // may be nil when the cloud space is not enabled. Sessions and Worlds reach
 // the conversation's background tasks, Reads how far the model read a
 // command; Clock times the shell tools.

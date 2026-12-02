@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
@@ -129,5 +130,19 @@ func TestActivateSkill(t *testing.T) {
 				t.Fatalf("body = %q, want %q", body, c.body)
 			}
 		})
+	}
+}
+
+// A resource under a space reference is listed as it goes after that
+// reference and '/'; under a native directory it is listed as named.
+func TestFormatSkillContentResourcePaths(t *testing.T) {
+	for _, c := range []struct{ base, want string }{
+		{"space:/.agents/skills/pdf", "<file>references/a%231 100%25.md</file>"},
+		{"/home/u/.agents/skills/pdf", "<file>references/a#1 100%.md</file>"},
+	} {
+		got := FormatSkillContent(Activation{Name: "pdf", Body: "b", BasePath: c.base, Resources: []string{"references/a#1 100%.md"}})
+		if !strings.Contains(got, c.want) {
+			t.Errorf("FormatSkillContent under %s = %q, want %s", c.base, got, c.want)
+		}
 	}
 }

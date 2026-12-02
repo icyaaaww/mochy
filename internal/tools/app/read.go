@@ -7,6 +7,9 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 
+	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
@@ -42,15 +45,21 @@ func readFile(images ImageStore, cloud CloudReader) toolrt.Tool {
 			if err != nil {
 				return fileOutput{}, nil, err
 			}
-			if ref := domain.ResolveRef(a.FilePath); ref.Cloud {
-				text, err := readCloud(ctx, cloud, sc, a.FilePath, ref.Key, limit)
+			ref, err := resourceuri.Parse(a.FilePath)
+			switch {
+			case err != nil:
+				return fileOutput{}, nil, err
+			case ref.Kind == resourceuri.KindAttachment:
+				return fileOutput{}, nil, errAttachmentRead
+			case ref.Kind == resourceuri.KindSpace:
+				text, err := readSpace(ctx, cloud, sc, a.FilePath, ref, limit)
 				if err != nil {
 					return fileOutput{}, nil, err
 				}
 				p, err := domain.RenderPage(a.FilePath, text, offset, limit)
 				return fileOutput{text: p.Text}, nil, err
 			}
-			return readWorldFile(ctx, images, sc, domain.ResolveRef(a.FilePath).Path, offset, limit)
+			return readWorldFile(ctx, images, sc, ref.Path, offset, limit)
 		},
 	}
 }
@@ -117,18 +126,34 @@ func readWorldFile(ctx context.Context, images ImageStore, sc toolrt.Scope, path
 	return fileOutput{text: p.Text}, s, nil
 }
 
-func readCloud(ctx context.Context, cloud CloudReader, sc toolrt.Scope, path, key string, limit int) (string, error) {
+// errAttachmentRead refuses an attachment reference, which Read does not
+// resolve yet; it is never a path.
+var errAttachmentRead = errors.New("an attachment:/ reference cannot be read yet")
+
+// readSpace reads the file ref names in the owner's space, by its path
+// alone: an attachment key is not a space path.
+func readSpace(ctx context.Context, cloud CloudReader, sc toolrt.Scope, display string, ref resourceuri.Parsed, limit int) (string, error) {
 	if cloud == nil {
 		return "", errors.New("the cloud space is not available")
 	}
-	rc, _, err := cloud.Open(ctx, sc.Owner, key)
+	if ref.Dir {
+		return "", domain.SpaceDirError(display, ref.Path)
+	}
+	p, err := filesdomain.ParsePath(ref.Path)
+	if err != nil {
+		return "", err
+	}
+	v, rc, err := cloud.Read(ctx, sc.Owner, p, 0, filesapp.WholeFile)
 	if err != nil {
 		return "", err
 	}
 	defer rc.Close()
+	if v.Size > domain.MaxFileBytes {
+		return "", domain.FileTooLargeError(v.Size)
+	}
 	b, err := io.ReadAll(io.LimitReader(rc, domain.MaxFileBytes+1))
 	if err != nil {
 		return "", err
 	}
-	return readable(path, b, limit)
+	return readable(display, b, limit)
 }

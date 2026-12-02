@@ -795,7 +795,7 @@ const CLOUD_TREE_FILE_PATTERN = /^(.*\S) {2}\((.+)\)$/
 const CLOUD_TREE_TOTAL_PATTERN = /^(\d+) files, (.+) total$/
 const CLOUD_TREE_CAP_PATTERN = /^\.\.\. (\d+) more lines/
 
-// The result is the text doCloudTree renders: a "cloud:/" root, one ├──/└── line per
+// The result is the text doCloudTree renders: a "space:/" root ("cloud:/" in older results), one ├──/└── line per
 // entry (files as "name  (size)", directories as "name/"), an optional
 // "... N more lines" cap, then "N files, X total". Anything else yields no entries.
 function buildCloudTreeView(parsedArgs: unknown, parsedResult: unknown): FriendlyListView {
@@ -811,7 +811,7 @@ function buildCloudTreeView(parsedArgs: unknown, parsedResult: unknown): Friendl
     summary: '',
   }
   const lines = typeof parsedResult === 'string' ? parsedResult.trimEnd().split('\n') : []
-  if (lines[0] !== 'cloud:/') return view
+  if (lines[0] !== 'space:/' && lines[0] !== 'cloud:/') return view
   // An externalized result's preview may stop before the totals line, cutting its
   // last line short; that line is dropped rather than shown as a partial name.
   const total = lines.at(-1)?.match(CLOUD_TREE_TOTAL_PATTERN)

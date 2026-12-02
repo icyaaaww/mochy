@@ -2,7 +2,6 @@ package data_test
 
 import (
 	"bytes"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ var (
 // A presign without a declared size or hash is measured from the bytes the
 // client PUTs to the staging key; the committed attachment and the space
 // entry both carry the measured size and hash.
-func TestUnmeasuredPresignAndOpen(t *testing.T) {
+func TestUnmeasuredPresignAndRead(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		ctx := t.Context()
@@ -35,15 +34,15 @@ func TestUnmeasuredPresignAndOpen(t *testing.T) {
 		_, err = f.blobs.Put(ctx, blob.StagingKey(gp.Key), bytes.NewReader(data), blob.PutOpts{ContentType: "text/plain", Size: int64(len(data)), SHA256: blob.SHA256(domain.HashOf(data))})
 		must(t, "direct PUT", err)
 
-		// Read back from SQLite/PG via Keys.Open and KeyAccess to verify size,
+		// Read back from SQLite/PG via Keys.Read and KeyAccess to verify size,
 		// hash, media type and state were persisted by the CAS update.
-		rc, m, err := k.Open(ctx, u1.Owner, gp.Key)
-		must(t, "open presigned attachment", err)
-		body, rerr := io.ReadAll(rc)
-		rc.Close()
-		if rerr != nil || string(body) != "persisted body" || m.Size != int64(len("persisted body")) ||
+		body, mime, err := k.Read(ctx, u1.Owner, gp.Key)
+		must(t, "read presigned attachment", err)
+		m, err := app.NewKeyAccess(f.db, f.bind).Do(ctx, u1.Owner, gp.Key)
+		must(t, "key access", err)
+		if string(body) != "persisted body" || mime != "text/plain" || m.Size != int64(len("persisted body")) ||
 			m.Hash != domain.HashOf([]byte("persisted body")) || m.Name != longName {
-			t.Fatalf("Open(%q) = %q %+v (err %v)", gp.Key, body, m, rerr)
+			t.Fatalf("Read(%q) = %q %q %+v", gp.Key, body, mime, m)
 		}
 		p, err := domain.ParsePath("docs/" + longName)
 		must(t, "parse space path", err)

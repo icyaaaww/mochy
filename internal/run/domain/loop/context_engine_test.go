@@ -146,7 +146,7 @@ func TestOpenEpochInitialAndEmptyTextSkipped(t *testing.T) {
 		"use a &lt; b &amp; c &gt; d",
 		"Saved agents (agent_id: name: description):",
 		"- p1: Coder: Writes Go",
-		"files://",
+		"space:/",
 		"November 2026",
 	} {
 		if !strings.Contains(prose, want) {
@@ -742,7 +742,7 @@ func TestCloudSpaceCrossDeploymentTransitions(t *testing.T) {
 		Entries: nodes, Snapshots: snaps, DesiredTools: []wire.ToolSnapshot{readSnap, cloudSnap},
 		Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
 	})
-	if strings.Contains(wire.ContextText(rA.Entry), "switched") || !strings.Contains(wire.ContextText(rA.Entry), "files://") {
+	if strings.Contains(wire.ContextText(rA.Entry), "switched") || !strings.Contains(wire.ContextText(rA.Entry), "space:/") {
 		t.Fatalf("initial Cloud A prose unexpected: %q", wire.ContextText(rA.Entry))
 	}
 	nodes = commitReconcile(t, nodes, snaps, rA)
@@ -1058,8 +1058,8 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 		t.Fatalf("mid-epoch add Read+WebSearch = %+v, want WebMonth delta", r2.Entry)
 	}
 	prose2 := wire.ContextText(r2.Entry)
-	if !strings.Contains(prose2, "now available") || !strings.Contains(prose2, "files://") || !strings.Contains(prose2, "November 2026") {
-		t.Fatalf("mid-epoch add Read+WebSearch prose = %q, want now available, files://, and November 2026", prose2)
+	if !strings.Contains(prose2, "now available") || !strings.Contains(prose2, "space:/") || !strings.Contains(prose2, "November 2026") {
+		t.Fatalf("mid-epoch add Read+WebSearch prose = %q, want now available, space:/, and November 2026", prose2)
 	}
 	if strings.Contains(prose2, "switched to a different cloud space") {
 		t.Fatalf("pure chat -> first Agent on server B must not falsely report switch: %q", prose2)
@@ -1082,7 +1082,7 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 	}
 
 	// 4. Disable Read then re-enable Read on the SAME cloud space does NOT
-	// repeatedly inject the files:// guidance.
+	// repeatedly inject the space:/ guidance.
 	r4 := reconcile(ReconcileInput{
 		Entries:      nodes,
 		Snapshots:    snaps,
@@ -1104,13 +1104,13 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 			WebMonth:   "December 2026",
 		},
 	})
-	if r5.Kind != ReconcileDelta || strings.Contains(wire.ContextText(r5.Entry), "files://") {
-		t.Fatalf("re-enabling Read on same cloud space must not repeat files:// guidance: %q", wire.ContextText(r5.Entry))
+	if r5.Kind != ReconcileDelta || strings.Contains(wire.ContextText(r5.Entry), "space:/") {
+		t.Fatalf("re-enabling Read on same cloud space must not repeat space:/ guidance: %q", wire.ContextText(r5.Entry))
 	}
 
 	// 5. Dedicated cloud tool delete_object tracks CloudSpace and emits switch
 	// notice on space change; adding Read onto a delete_object-only Epoch emits
-	// files:// guidance once.
+	// space:/ guidance once.
 	delNodes := timeline(wUser("u0", "manage cloud"))
 	delSnaps := map[string]wire.ToolSnapshot{}
 	rd1 := reconcile(ReconcileInput{
@@ -1131,8 +1131,8 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 		Instructions: "sys",
 		Env:          wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
 	})
-	if rd2.Kind != ReconcileDelta || !strings.Contains(wire.ContextText(rd2.Entry), "files://") {
-		t.Fatalf("first AddTools(Read) onto cloud-tool Epoch should emit files:// guidance, got %q", wire.ContextText(rd2.Entry))
+	if rd2.Kind != ReconcileDelta || !strings.Contains(wire.ContextText(rd2.Entry), "space:/") {
+		t.Fatalf("first AddTools(Read) onto cloud-tool Epoch should emit space:/ guidance, got %q", wire.ContextText(rd2.Entry))
 	}
 	delNodes = commitReconcile(t, delNodes, delSnaps, rd2)
 	rd3 := reconcile(ReconcileInput{
@@ -1148,8 +1148,8 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 
 	// 6. Offline Desktop (Read active, CloudSpace unavailable) -> Cloud A with
 	// delete_object only (Read disabled, CloudSpace becomes available without
-	// files:// hint) -> Cloud A re-enabling Read via EnableTools must emit the
-	// files:// guidance once!
+	// space:/ hint) -> Cloud A re-enabling Read via EnableTools must emit the
+	// space:/ guidance once!
 	offNodes := timeline(wUser("u-off", "local"))
 	offSnaps := map[string]wire.ToolSnapshot{}
 	ro1 := reconcile(ReconcileInput{
@@ -1161,8 +1161,8 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 		Entries: offNodes, Snapshots: offSnaps, DesiredTools: []wire.ToolSnapshot{delSnap},
 		Instructions: "sys", Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
 	})
-	if strings.Contains(wire.ContextText(ro2.Entry), "files://") {
-		t.Fatalf("cloud-only turn with Read disabled must not emit Read files:// guidance: %q", wire.ContextText(ro2.Entry))
+	if strings.Contains(wire.ContextText(ro2.Entry), "space:/") {
+		t.Fatalf("cloud-only turn with Read disabled must not emit Read space:/ guidance: %q", wire.ContextText(ro2.Entry))
 	}
 	offNodes = commitReconcile(t, offNodes, offSnaps, ro2)
 	ro3 := reconcile(ReconcileInput{
@@ -1170,8 +1170,8 @@ func TestPureChatOmitsCloudProseAndMidEpochToolAdditionsPropagateProseAndWebMont
 		Instructions: "sys", Env: wire.EnvState{CloudSpace: wire.CloudSpaceState{Available: true, SpaceID: "space-A"}},
 	})
 	if ro3.Kind != ReconcileDelta || !slices.Equal(deltaOf(t, ro3).EnableTools, []string{"Read"}) ||
-		!strings.Contains(wire.ContextText(ro3.Entry), "files://") {
-		t.Fatalf("re-enabling Read on newly-available cloud space must emit files:// guidance: delta=%+v prose=%q",
+		!strings.Contains(wire.ContextText(ro3.Entry), "space:/") {
+		t.Fatalf("re-enabling Read on newly-available cloud space must emit space:/ guidance: delta=%+v prose=%q",
 			deltaOf(t, ro3), wire.ContextText(ro3.Entry))
 	}
 }

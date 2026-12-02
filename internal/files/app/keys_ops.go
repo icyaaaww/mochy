@@ -2,12 +2,9 @@ package app
 
 import (
 	"context"
-	"errors"
 	"io"
-	"strings"
 	"time"
 
-	"github.com/mochyai/mochy/internal/blob"
 	"github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -122,38 +119,4 @@ func (k *Keys) HistoryBytes(ctx context.Context, owner kernel.OwnerID, key strin
 	}
 	data, _, err := k.Read(ctx, owner, key)
 	return data, err
-}
-
-// Open reads an attachment key of the owner or else a path of the owner's
-// cloud space.
-func (k *Keys) Open(ctx context.Context, owner kernel.OwnerID, key string) (io.ReadCloser, ObjectMeta, error) {
-	a := domain.Actor{Owner: owner}
-	if domain.OwnsKey(owner, key) {
-		m, err := k.access(ctx, owner, key)
-		if err != nil {
-			return nil, ObjectMeta{}, err
-		}
-		if m.ID != "" {
-			m, rc, err := NewOpenObject(k.tx, k.bind, k.blobs, k.cfg).Do(ctx, a, m.ID, 0, WholeFile)
-			return rc, m, err
-		}
-		rel := strings.TrimPrefix(key, domain.OwnerPrefix(owner))
-		if p, perr := domain.ParsePath(rel); perr == nil {
-			v, rc, rerr := NewReadEntry(k.tx, k.bind, k.blobs, k.cfg).Do(ctx, a, p, 0, WholeFile)
-			if !errors.Is(rerr, domain.ErrNotFound) {
-				return rc, ObjectMeta{Key: key, MediaType: v.MediaType, Size: v.Size}, rerr
-			}
-		}
-		rc, info, err := openInfo(ctx, k.blobs, key, 0, blob.Whole.Length, k.cfg.policy.ReadDeadline)
-		if err != nil {
-			return nil, ObjectMeta{}, err
-		}
-		return rc, ObjectMeta{Key: key, MediaType: info.ContentType, Size: info.Size}, nil
-	}
-	p, err := domain.ParsePath(key)
-	if err != nil {
-		return nil, ObjectMeta{}, err
-	}
-	v, rc, err := NewReadEntry(k.tx, k.bind, k.blobs, k.cfg).Do(ctx, a, p, 0, WholeFile)
-	return rc, ObjectMeta{MediaType: v.MediaType, Size: v.Size}, err
 }

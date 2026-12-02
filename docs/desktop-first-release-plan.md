@@ -86,7 +86,7 @@
 
 - 现状：桌面端尚未接通云空间同步、也不配置容器沙箱，却仍注册云空间工具、挂载云空间路由，且前端一直显示云空间和容器标签页；本机技能目录也没有默认接通 `~/.agents/skills`。
 - 进度：已实现，见 `docs/context-construction.md`。
-  - **云空间关闭**：`cmd/desktop` 通过 `wire.Options.DisableCloudSpace: true` 装配，不注册云空间工具、不挂 `/api/cloud-space/*`、`/api/v1/cloud-space/*` 与 `/api/signed/cloud-space/*`、`Read` 拒绝 `files://` 同时保留本地图片读取、`UserSkills` 置空；`/api/capabilities`（及 `/capabilities`）暴露 `"cloud_space": false`，业务代码零形态分支。
+  - **云空间关闭**：`cmd/desktop` 通过 `wire.Options.DisableCloudSpace: true` 装配，不注册云空间工具、不挂 `/api/cloud-space/*`、`/api/v1/cloud-space/*` 与 `/api/signed/cloud-space/*`、`Read` 拒绝 `space:/` 同时保留本地图片读取、`UserSkills` 置空；`/api/capabilities`（及 `/capabilities`）暴露 `"cloud_space": false`，业务代码零形态分支。
   - **前端按能力显隐**：侧边导航和布局根据 `/api/capabilities` 的 `cloud_space` 与 `sandboxes` 事实分别隐藏云空间和容器入口，命中已禁用视图时自动回退到对话页。
   - **本机技能实时发现**：`cmd/desktop` 默认将 `SkillsDirs` 指向 `~/.agents/skills`（可用 `--skills-dirs` / `SKILLS_DIRS` 覆盖），运行中新增或修改技能无需重启即可被 `GET /api/skills` 发现，并在预设或会话选中后按纪元增量注入。
 

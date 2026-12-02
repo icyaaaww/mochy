@@ -22,6 +22,7 @@ func TestTextsMatchOldSource(t *testing.T) {
 		{"read_file.go:93", ErrNegativeOffset.Error(), "offset must not be negative"},
 		{"read_file.go:96", ErrLimitTooSmall.Error(), "limit must be at least 1"},
 		{"read_file.go:114 (exec_command)", ReadDirError("d").Error(), "d is a directory, not a file. Use exec_command with ls to list directory contents"},
+		{"space directory", SpaceDirError("space:/docs/", "docs").Error(), `space:/docs/ is a directory, not a file. Use cloud_tree with path "docs" to list its files`},
 		{"read_file.go:118 (exec_command)", FileTooLargeError(17 << 20).Error(),
 			"File content (17.0MB) exceeds maximum allowed size (16.0MB). Use exec_command with sed or head to read portions."},
 		{"read_file.go:137", ReadBinaryError("a.dat").Error(), "This tool cannot read binary files. The file appears to be a binary .dat file. " +

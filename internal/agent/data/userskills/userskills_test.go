@@ -19,7 +19,6 @@ import (
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
-	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 type fakeFile struct {
@@ -132,7 +131,7 @@ func TestTokenCacheZeroBlobReadsAndRefreshOnNewToken(t *testing.T) {
 		t.Fatalf("initial reads = %d, want 2", fs.reads.Load())
 	}
 	if len(got) != 2 || got[0].Name != "pdf" || got[0].Parsed == nil || got[0].Parsed.Description != "PDF v1" ||
-		got[0].BasePath != toolsdomain.FilesScheme+".agents/skills/pdf" || !reflect.DeepEqual(got[0].Resources, []string{"scripts/run.sh"}) {
+		got[0].BasePath != "space:/.agents/skills/pdf" || !reflect.DeepEqual(got[0].Resources, []string{"scripts/run.sh"}) {
 		t.Fatalf("first List = %+v", got)
 	}
 

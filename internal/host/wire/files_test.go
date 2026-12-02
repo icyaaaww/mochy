@@ -15,7 +15,6 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
-	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // filesOn is the stack's files on db, its work kinds registered.
@@ -73,10 +72,10 @@ func TestUserSkills(t *testing.T) {
 		}
 		pdf := byName["pdf"]
 		if len(fs) != 3 || string(pdf.Content) != "---\nname: pdf\n---\nbody" ||
-			pdf.BasePath != toolsdomain.FilesScheme+".agents/skills/pdf" || !slices.Equal(pdf.Resources, []string{"scripts/run.sh"}) {
+			pdf.BasePath != "space:/.agents/skills/pdf" || !slices.Equal(pdf.Resources, []string{"scripts/run.sh"}) {
 			t.Fatalf("List = %+v", fs)
 		}
-		if d := byName["Docs Helper"]; !strings.HasSuffix(string(d.Content), "second") || d.BasePath != toolsdomain.FilesScheme+".agents/skills/docs2" {
+		if d := byName["Docs Helper"]; !strings.HasSuffix(string(d.Content), "second") || d.BasePath != "space:/.agents/skills/docs2" {
 			t.Fatalf("declared name = %+v", d)
 		}
 		if p, ok := byName["plain"]; !ok || string(p.Content) != "no front matter" {
@@ -87,8 +86,7 @@ func TestUserSkills(t *testing.T) {
 
 // files' Keys as model, tools and the loop use them: the same bytes or
 // idemKey are one key; Read inlines a stored image and refuses another
-// owner's key as ErrForbiddenKey; Open opens an attachment key or a cloud
-// path.
+// owner's key as ErrForbiddenKey; the space reads a path, never a key.
 func TestFilePorts(t *testing.T) {
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		ctx := t.Context()
@@ -133,20 +131,33 @@ func TestFilePorts(t *testing.T) {
 			t.Fatalf("Allowed(o2) = %v, %v", ok, err)
 		}
 
+		// Read's space port takes a space path only: an attachment key names
+		// no space entry, and another owner's path is not found.
 		write(t, fs, "o1", "docs/a.md", "# a")
-		for _, c := range []struct{ key, want, mime string }{{k1, string(png), "image/png"}, {"docs/a.md", "# a", "text/markdown"}} {
-			rc, m, err := x.Open(ctx, "o1", c.key)
+		for _, c := range []struct {
+			owner kernel.OwnerID
+			path  string
+			want  string
+		}{{"o1", "docs/a.md", "# a"}, {"o1", k1, ""}, {"o2", "docs/a.md", ""}} {
+			p, err := filesdomain.ParsePath(c.path)
 			if err != nil {
-				t.Fatalf("Open(%s): %v", c.key, err)
+				t.Fatal(err)
+			}
+			v, rc, err := fs.Space.Read(ctx, c.owner, p, 0, filesapp.WholeFile)
+			if c.want == "" {
+				if !errors.Is(err, filesdomain.ErrNotFound) {
+					t.Errorf("Space.Read(%s, %s) = %v, want ErrNotFound", c.owner, c.path, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("Space.Read(%s): %v", c.path, err)
 			}
 			b, _ := io.ReadAll(rc)
 			rc.Close()
-			if string(b) != c.want || m.MediaType != c.mime || m.Size != int64(len(c.want)) {
-				t.Errorf("Open(%s) = %q %+v", c.key, b, m)
+			if string(b) != c.want || v.MediaType != "text/markdown" {
+				t.Errorf("Space.Read(%s) = %q %+v", c.path, b, v)
 			}
-		}
-		if _, _, err := x.Open(ctx, "o2", "docs/a.md"); !errors.Is(err, filesdomain.ErrNotFound) {
-			t.Errorf("another owner's path = %v", err)
 		}
 	})
 }

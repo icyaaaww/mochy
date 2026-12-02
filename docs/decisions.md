@@ -314,7 +314,7 @@
 
 - **选了什么**：在 `tool.Traits` 引入必选三态字段 `ConcurrentSafe`（注册期拒绝 `Unset`，并禁止 `DeferQuestion` 声明 `ConcurrentSafe: Yes`；运行时 `TraitsOf` 对未声明值按 fail-closed 视为不可并发）。`internal/run/app/loop` 用按段划分的调用顺序屏障替代旧的 `queueAsks`：连续的并发安全工具组成并发段继续并行执行；任意非并发安全工具（`Edit`、`Write`、`exec_command`、`write_stdin`、`TaskStop`、`cloud_pull`、`cloud_push`、`delete_object`、`use_environment`、`query_environments`、`AskUserQuestion`、`memories_add_ad_hoc_note`）作为串行屏障，等前一段全部落库后再按调用序独跑并落库，完成后才放行下一段。同步配套五项语义：
   1. `exec_command` 一律串行，不做命令字符串只读猜测；更新工具描述移除“单条消息并发跑多条独立命令”的旧引导，说明同轮按序执行与 `yield_time_ms` 用法，不升 `CompatVersion` 以保持存量纪元 Prompt Cache 稳定。
-  2. `use_environment` 触发挂载审批（`ActAsk`）时，在同一次 `RecordResults` 事务中将后续开放且依赖环境 World 的调用（含本地 `Read`，不含 `Read("files://...")`）原子关闭为 `TextEnvSwitchPending`；允许继续的非 World 调用在前序 `use_environment` 未解决（开放待批或未成功且无后续成功切换）时拿到空 World，防止超长输出溢写到旧焦点环境；依赖 World 的调用在同步失败（如机器离线）后仍照常在当前焦点执行。接管旧版本已提交拒批结果但仍开放后续 World 调用的批次时，结合持久化审批结论一并阻断后续 World 调用。
+  2. `use_environment` 触发挂载审批（`ActAsk`）时，在同一次 `RecordResults` 事务中将后续开放且依赖环境 World 的调用（含本地 `Read`，不含 `Read("space:/...")`）原子关闭为 `TextEnvSwitchPending`；允许继续的非 World 调用在前序 `use_environment` 未解决（开放待批或未成功且无后续成功切换）时拿到空 World，防止超长输出溢写到旧焦点环境；依赖 World 的调用在同步失败（如机器离线）后仍照常在当前焦点执行。接管旧版本已提交拒批结果但仍开放后续 World 调用的批次时，结合持久化审批结论一并阻断后续 World 调用。
   3. 后台可转交的 World 工具（`cloud_pull`/`cloud_push`）在起后台协程前以只读方式执行 `envapp.PinWorld` 固定目标环境身份（不提前触发默认机器自动挂载或写分支），固定失败即在前台终止，固定沙箱在首次文件操作前已消失时显式报错不静默回退默认沙箱；`use_environment({})` 按 `callExec` 派生确定性容器键保证崩溃重放幂等。
   4. 执行记录按段惰性接管（`AdoptExecs`），崩溃接管时结合 `HasExec`、合并存在性的 `ReadResult` 与目录级历史特征查询执行六条规则：未触达写屏障的后续调用安全重派，已接管但中断的写屏障阻断后续普通调用与未准入委派，已运行中的委派（即使工具已禁用）继续等待其真实结果。
   5. 批次进行中触发 `send-now` 时，`sendNow` 通道对整批只关闭一次，后续段中可转后台的调用启动后立即提交后台回执并释放闸门，以免逐条阻塞前台等待 `yield_time_ms`。
@@ -329,3 +329,20 @@
 - **为什么**：长工具调用轮次（如连续生成多个文件写入/编辑调用）在最后一条调用或尾部文本断流/触顶 `max_output_tokens` 时，前缀已完成调用已消耗大量生成 token 且语义完整；按 `[M2, M1]` 提交既无需改表结构、让现有历史上下文投影自然跳过 `M2` 并保持 `M1 -> tool results` 紧邻，又复用 Part 1 写串行屏障保证执行序安全；正常轮次与静默重试成功路径数据库语句数、事务数均为 +0。Chat 协议无 `finish_reason` 提前断流时将 `arguments == ""` 判为未开始传参（须收到 `{}` 才视为完整零参调用），是对旧行为的显式安全收紧。
 - **回滚与发布边界**：零新表/零迁移，已提交的 `[M2, M1]` 分支与双写后的 Gemini 签名对上一版服务端完全只读与续写兼容（已纳入 `TestRollbackCompat`）。存在两处无数据损坏的已知回滚降级边界：（1）若某轮处于“渠道已停但工具仍在执行/停泊（如等待审批/提问）”期间切回旧版本，旧版本不认识 `RouteState.Stopped`——自动全渠道耗尽（`StopAllChannels`）时旧版 `StartChain` 会清空 `Failed` 并从候选链首位（candidate 0）重新发起请求，手动单渠道停止（`StopChannelFailed`）时旧版会对原渠道再次重试；（2）切回旧版本瞬间仍在消费新流 `round_remnant` 块的旧版 SSE 编码器不认识该事件，换代时可能误发 `round_discard(M1)` 或在 `?from=round` 续传时找不到结清点，待刷新/重读历史后恢复正常展示。发布上可选：选项 A 切回旧版本前排空活跃与停泊中的运行（或接受上述极窄窗口下的非破坏性降级）；选项 B 分两步发布——先上线后端与前端只读/解码兼容层（识别 `RouteState.Stopped`、`round_remnant`、`gemini_call_sig_list`）稳定一个周期，再打开 `AllowSalvage` 生产路径。
 - **何时重新考虑**：若未来支持纯文本半截回复（无工具调用）的无缝续写，或客户端全面升级到 `?profile=3&remnant=1` 后可清理旧版 `round_discard` 翻译分支时。
+
+## 全站资源 URI：一个寻址根一个 scheme，单斜杠、无 authority
+
+- **选了什么**：模型、工具结果、前端和导出里出现的平台资源引用统一写成 `<scheme>:/<path>`。scheme 是小写 ASCII 单数名词，大小写无关识别、统一输出小写；不写 `//`，免得节点 ID 或首段目录落进 RFC 3986 大小写不敏感的 host 位。语法只有一份，在 L0 纯语言包 `internal/resourceuri`（`Parse`、`FormatSpace`），前端 `web/src/shared/uri/resourceUri.ts` 按同样三步解析，两边共读 `internal/resourceuri/testdata/cases.json`。登记表：
+
+  | 写法 | 归属 | 怎么落到字节 | 边界 |
+  |---|---|---|---|
+  | 原生 OS 路径（无 scheme） | 当前执行环境的磁盘 | 原样交给执行环境 | 工作区文件；未同步桌面宿主机上的 `~/.agents/skills`、`~/.agents/memories`。Windows 盘符（`C:/a`、`C:foo`）、冒号前有 `/` 或 `.` 开头的路径（`./notes:v2.md`）都是路径 |
+  | `space:/<path>` | 用户的文件空间（`files.Space`） | 只按空间路径和 owner 授权读，`SpaceEntry` → 对象；不认附件键 | 树根写 `space:/`，目录可带一个尾 `/`；段内 `%`、`#`、`?` 百分号转义；含 `space:/.agents/skills/...` 和云端、单机的 `space:/.agents/memories/...`。未同步桌面（`DisableCloudSpace: true`）不提供 `space:/`，聊天附件和本地图片照常可用，不把本地目录伪装成 `space:/` |
+  | `attachment:/<node_id>/<n>` | 对话节点的不可变附件 | 校验 owner 与当前分支祖先 → 节点第 `n` 个二进制附件 part 的键 → blob | `<n>` 从 0 数，跨 Image、File 等所有二进制 part；不加 `image/` 目录、不拼扩展名。语法已登记；在接入读取之前，`Read` 遇到它明确报错，不当成路径 |
+
+  规则：只有拥有独立寻址方式、权限边界和生命周期的一组资源才登记 scheme；不按模态造 scheme（不要 `image:`、`audio:`），不为已有空间的子目录另起域（不要 `memory:`、`skill:`），不带产品名（不要 `mochy:`），不占用 `file:`、`http(s):`、`data:`、`blob:`。收到 `x://...` 一律报错，已登记或已退役的 scheme 同时给出规范写法（`files://a` → `use space:/a`，`image://n/0` → `use attachment:/n/0`）；未登记的 scheme 报错，绝不回落成磁盘路径。跨工具族的入口（`Read`，以后的 `generate_image` 引用图、正文呈图、导出）收完整 URI；只管一个域的工具按参数定义，空间路径参数收裸相对路径，执行环境路径参数（`cloud_pull` 的 `dest`、`cloud_push` 的 `path`）收原生路径。数据库行、对象存储、事件流只存结构化字段，不存伪 URI。
+- **没选什么**：用 `file://` 统一表示云空间和本地文件；一种模态一个 scheme；品牌前缀；给记忆、技能各开一个域；`x://` 带 authority 的写法；对 `files://` 留兼容分支。
+- **为什么**：同一份字节只该有一个地址，否则模型分不清两条路径是不是同一个文件，跨部署时还会悄悄指错；导出的对话要中立，不带产品名；`file://` 在 RFC 里指本机磁盘，拿来表示云空间会和执行环境的真实路径撞在一起。一个寻址根一个 scheme 时，权限和生命周期跟着 scheme 走，模态交给 part 类型和 MIME。老会话里冻结的 `files://` 靠报错里的规范写法自己改过来，负责人确认过不做向后兼容。
+- **怎么守**：archtest `TestResourceURIConstants` 对服务端 `internal/` 生产包里每个求值后的字符串常量检查两条：退役写法 `files://`、`image://`、`mochy-blob:`、`memory:/`、`cloud:/` 不许出现；`space:/`、`attachment:/` 开头的常量只许在 `internal/resourceuri` 里（句中提到不算），引用都经它解析和生成。
+- **已改变的行为**：`Read("files://...")` 改为报错并提示 `space:/`；`Read("space:/<path>")` 只按空间路径读，聊天附件的键和空间外的旧 blob 不再能经它读到；冒号前是合法 scheme 字符的裸相对路径（`notes:v2.md`）改为报未登记 scheme，本地这类文件写成 `./notes:v2.md`；`cloud_tree` 的树根从 `cloud:/` 改为 `space:/`（前端两种都认）。工具名 `cloud_*` 和执行环境里的 `/cloud` 目录这次不改。
+- **何时重新考虑**：出现一组新的、有独立寻址根和权限边界的资源时，在这张表里登记新 scheme，同时更新 `resourceuri`、前端解析器和夹具。

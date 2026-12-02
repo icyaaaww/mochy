@@ -5,10 +5,9 @@ package app_test
 import (
 	"context"
 	"io"
-	"io/fs"
 	"strings"
 
-	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
@@ -65,12 +64,12 @@ type fakeFiles map[string]string
 
 var _ app.CloudReader = fakeFiles(nil)
 
-func (f fakeFiles) Open(_ context.Context, o kernel.OwnerID, key string) (io.ReadCloser, filesapp.ObjectMeta, error) {
-	body, ok := f[string(o)+"/"+key]
+func (f fakeFiles) Read(_ context.Context, o kernel.OwnerID, p filesdomain.Path, _, _ int64) (filesdomain.EntryView, io.ReadCloser, error) {
+	body, ok := f[string(o)+"/"+p.String()]
 	if !ok {
-		return nil, filesapp.ObjectMeta{}, fs.ErrNotExist
+		return filesdomain.EntryView{}, nil, filesdomain.ErrNotFound
 	}
-	return io.NopCloser(strings.NewReader(body)), filesapp.ObjectMeta{MediaType: "text/plain", Size: int64(len(body))}, nil
+	return filesdomain.EntryView{Path: p, MediaType: "text/plain", Size: int64(len(body))}, io.NopCloser(strings.NewReader(body)), nil
 }
 
 type fakeHistory []wire.Node

@@ -23,7 +23,7 @@ describe('ToolCallBubble cloud_tree', () => {
       args: {},
       status: 'done',
       result:
-        'cloud:/\n├── docs/\n│   └── plan.md  (2.4 KB)\n└── a.png  (1.2 MB)\n\n2 files, 1.2 MB total',
+        'space:/\n├── docs/\n│   └── plan.md  (2.4 KB)\n└── a.png  (1.2 MB)\n\n2 files, 1.2 MB total',
     })
     const details = wrapper.get('.tool-details').text()
     expect(details).toContain('plan.md')

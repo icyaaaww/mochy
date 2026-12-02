@@ -335,7 +335,7 @@ func TestActivateSkillLocationAndAllowedTools(t *testing.T) {
 		res:        map[domain.SkillName][]string{"ops": {"scripts/run.sh"}},
 		onLoad:     func() { lazyCalls++ },
 	}
-	user := locatedUser{fakeUser: e.user, base: "files://u", res: map[domain.SkillName][]string{"pdf": {"references/r.md"}}}
+	user := locatedUser{fakeUser: e.user, base: "space:/u", res: map[domain.SkillName][]string{"pdf": {"references/r.md"}}}
 	in := domain.Spec{Mode: domain.ModeAgent, Model: "m1", ToolGroups: []string{"fs"}, Skills: []domain.SkillName{"ops", "pdf"}}
 	r, err := NewResolveRunConfig(fakePresets{e.w}, fakeAtomic{e.w}, fakeAtomic{e.w}.bind, e.models, e.groups, dirs, user).Do(ctx, "alice", domain.AgentChoice{Inline: &in}, domain.RunOverrides{})
 	if err != nil {
@@ -352,7 +352,7 @@ func TestActivateSkillLocationAndAllowedTools(t *testing.T) {
 		want Activation
 	}{
 		{"ops", Activation{Name: "ops", Body: "run it", BasePath: "/skills/ops", Resources: []string{"scripts/run.sh"}}},
-		{"pdf", Activation{Name: "pdf", Body: "body of my pdf", BasePath: "files://u/pdf", Resources: []string{"references/r.md"}}},
+		{"pdf", Activation{Name: "pdf", Body: "body of my pdf", BasePath: "space:/u/pdf", Resources: []string{"references/r.md"}}},
 	} {
 		a, err := NewActivateSkill(dirs, user).Load(ctx, "alice", r.Selection, c.name)
 		if err != nil || !reflect.DeepEqual(a, c.want) {

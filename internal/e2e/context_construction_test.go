@@ -680,8 +680,8 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 	if !strings.Contains(body0, "live-demo") || !strings.Contains(body0, "Live desktop skill") {
 		t.Fatalf("with-skill request missing selected skill in epoch: %s", body0)
 	}
-	if strings.Contains(body0, "files://") {
-		t.Fatalf("desktop request with cloud space disabled leaked files:// guidance: %s", body0)
+	if strings.Contains(body0, "space:/") {
+		t.Fatalf("desktop request with cloud space disabled leaked space:/ guidance: %s", body0)
 	}
 	if strings.Contains(string(reqs[1].Body), "live-demo") {
 		t.Fatalf("no-skill request unexpectedly injected unselected skill: %s", reqs[1].Body)

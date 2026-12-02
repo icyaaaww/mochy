@@ -16,7 +16,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
-	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
@@ -304,7 +304,7 @@ func (r *staticResolver) Do(context.Context, kernel.BranchID) (execenv.World, er
 //   - use_environment(B) -> ActAsk atomically closes subsequent World-dependent
 //     calls (Write, local Read) with TextEnvSwitchPending in one RecordResults
 //     Tx without invoking them or writing to A;
-//   - cloud Read("files://...") still succeeds;
+//   - cloud Read("space:/...") still succeeds;
 //   - WebFetch(>30KB) receives sc.World == nil so it spills as UnsavedNoWorld
 //     without writing to A;
 //   - note executes normally and the attempt parks;
@@ -319,7 +319,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 				call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
 				call("wr", "Write", `{"file_path":"/tmp/x.txt","content":"bad"}`),
 				call("rd_local", toolsdomain.ToolRead, `{"file_path":"/src/a.go"}`),
-				call("rd_cloud", toolsdomain.ToolRead, `{"file_path":"files://notes.txt"}`),
+				call("rd_cloud", toolsdomain.ToolRead, `{"file_path":"space:/notes.txt"}`),
 				call("wf", "WebFetch", `{"url":"https://example.com"}`),
 				call("nt", "note", `{"text":"remember"}`),
 			}, stop: "tool_calls"},
@@ -545,7 +545,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 				call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
 				call("wr", "Write", `{"file_path":"/tmp/x.txt","content":"bad"}`),
 				call("rd_local", toolsdomain.ToolRead, `{"file_path":"/src/a.go"}`),
-				call("rd_cloud", toolsdomain.ToolRead, `{"file_path":"files://notes.txt"}`),
+				call("rd_cloud", toolsdomain.ToolRead, `{"file_path":"space:/notes.txt"}`),
 				call("wf", "WebFetch", `{"url":"https://example.com"}`),
 			}, stop: "tool_calls"},
 			turn{text: "done", stop: "stop"})
@@ -885,12 +885,12 @@ func TestBarrierEdgeCasesCancelErrorPanicDeclared(t *testing.T) {
 
 type stubCloudReader map[string]string
 
-func (s stubCloudReader) Open(_ context.Context, _ kernel.OwnerID, key string) (io.ReadCloser, filesapp.ObjectMeta, error) {
-	body, ok := s[key]
+func (s stubCloudReader) Read(_ context.Context, _ kernel.OwnerID, p filesdomain.Path, _, _ int64) (filesdomain.EntryView, io.ReadCloser, error) {
+	body, ok := s[p.String()]
 	if !ok {
-		return nil, filesapp.ObjectMeta{}, errors.New("not found")
+		return filesdomain.EntryView{}, nil, errors.New("not found")
 	}
-	return io.NopCloser(strings.NewReader(body)), filesapp.ObjectMeta{Size: int64(len(body)), MediaType: "text/plain"}, nil
+	return filesdomain.EntryView{Path: p, Size: int64(len(body)), MediaType: "text/plain"}, io.NopCloser(strings.NewReader(body)), nil
 }
 
 type stubWebFetcher struct{ body string }

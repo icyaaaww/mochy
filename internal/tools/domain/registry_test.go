@@ -97,8 +97,16 @@ func TestReadNeedsWorld(t *testing.T) {
 		args string
 		want bool
 	}{
-		{"cloud path", `{"file_path":"files://notes.txt"}`, false},
-		{"cloud nested", `{"file_path":"files://a/b/c.md"}`, false},
+		{"space path", `{"file_path":"space:/notes.txt"}`, false},
+		{"space nested", `{"file_path":"space:/a/b/c.md"}`, false},
+		{"space root", `{"file_path":"space:/"}`, false},
+		{"attachment", `{"file_path":"attachment:/n1/0"}`, false},
+		// Read refuses these before reaching any World.
+		{"retired files scheme", `{"file_path":"files://notes.txt"}`, false},
+		{"unknown scheme", `{"file_path":"notes:v2.md"}`, false},
+		{"malformed space", `{"file_path":"space://notes.txt"}`, false},
+		{"local with colon", `{"file_path":"./notes:v2.md"}`, true},
+		{"windows drive", `{"file_path":"C:/Users/a.txt"}`, true},
 		{"local absolute", `{"file_path":"/src/a.go"}`, true},
 		{"local relative", `{"file_path":"src/a.go"}`, true},
 		{"empty path", `{"file_path":""}`, true},

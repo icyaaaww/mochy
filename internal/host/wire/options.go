@@ -65,7 +65,7 @@ type Options struct {
 	// Machines turns user machines on; nil leaves them off.
 	Machines *Machines
 	// DisableCloudSpace turns off cloud space tools, routes, user skills, and
-	// files:// reads while keeping chat attachments and local image reads
+	// space:/ reads while keeping chat attachments and local image reads
 	// working. Zero value (false) leaves cloud space enabled.
 	DisableCloudSpace bool
 }

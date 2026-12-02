@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/tool"
@@ -17,7 +18,8 @@ func jsonArgs(v map[string]any) string {
 }
 
 func TestFileTools(t *testing.T) {
-	files := fakeFiles{string(owner) + "/notes.txt": "cloud line\n"}
+	files := fakeFiles{string(owner) + "/notes.txt": "cloud line\n", string(owner) + "/docs/c#100%.md": "escaped line\n",
+		string(owner) + "/big.bin": strings.Repeat("x", 17<<20)}
 	e := newEnv(t, generalTools(app.GeneralDeps{CloudFiles: files}))
 	var seen []tool.FileResult
 	steps := []struct {
@@ -43,9 +45,24 @@ func TestFileTools(t *testing.T) {
 		{"search in dir", app.ToolGrep, map[string]any{"pattern": "three", "path": "src", "output_mode": "content"}, false, false, "src/a.go:4:three"},
 		{"search none", app.ToolGrep, map[string]any{"pattern": "zzz"}, false, false, "No files found"},
 		{"search bad regex", app.ToolGrep, map[string]any{"pattern": "("}, false, true, `{"error":"search failed: `},
-		{"read cloud", app.ToolReadFile, map[string]any{"file_path": "files://notes.txt"}, true, false, "1\tcloud line"},
+		{"read space", app.ToolReadFile, map[string]any{"file_path": "space:/notes.txt"}, true, false, "1\tcloud line"},
+		{"read space escaped name", app.ToolReadFile, map[string]any{"file_path": "space:/docs/c%23100%25.md"}, true, false, "1\tescaped line"},
+		{"read space too large by its size", app.ToolReadFile, map[string]any{"file_path": "space:/big.bin"}, true, true, "(17.0MB) exceeds"},
+		{"read space missing", app.ToolReadFile, map[string]any{"file_path": "space:/nope.txt"}, true, true, "not found"},
+		{"read space root", app.ToolReadFile, map[string]any{"file_path": "space:/"}, true, true, "directory"},
+		{"read space directory", app.ToolReadFile, map[string]any{"file_path": "space:/docs/"}, true, true, "Use cloud_tree with path"},
+		{"read retired files scheme", app.ToolReadFile, map[string]any{"file_path": "files://notes.txt"}, true, true, "use space:/notes.txt"},
+		{"read space with authority", app.ToolReadFile, map[string]any{"file_path": "space://notes.txt"}, true, true, "use space:/notes.txt"},
+		{"read unknown scheme", app.ToolReadFile, map[string]any{"file_path": "notes:v2.md"}, true, true, "unknown resource URI scheme"},
+		{"read attachment not yet", app.ToolReadFile, map[string]any{"file_path": "attachment:/n1/0"}, true, true, "attachment:/"},
 		{"read world without world", app.ToolReadFile, map[string]any{"file_path": "src/a.go"}, true, true, domain.ErrNeedsWorld.Error()},
-		{"write cloud refused", app.ToolWriteFile, map[string]any{"file_path": "files://x", "content": "y"}, false, true, "read-only"},
+		{"write space refused", app.ToolWriteFile, map[string]any{"file_path": "space:/x", "content": "y"}, false, true, "for Read only"},
+		{"write attachment refused", app.ToolWriteFile, map[string]any{"file_path": "attachment:/n1/0", "content": "y"}, false, true, "for Read only"},
+		{"write unknown scheme refused", app.ToolWriteFile, map[string]any{"file_path": "files://x", "content": "y"}, false, true, "use space:/x"},
+		{"edit space refused", app.ToolEditFile, map[string]any{"file_path": "space:/notes.txt", "old_string": "a", "new_string": "b"}, false, true, "for Read only"},
+		{"grep space refused", app.ToolGrep, map[string]any{"pattern": "a", "path": "space:/docs"}, false, true, "for Read only"},
+		{"glob space refused", app.ToolGlob, map[string]any{"pattern": "*.md", "path": "space:/docs"}, false, true, "for Read only"},
+		{"glob unknown scheme refused", app.ToolGlob, map[string]any{"pattern": "*.md", "path": "memory:/a"}, false, true, "unknown resource URI scheme"},
 		{"outside root", app.ToolWriteFile, map[string]any{"file_path": "../escape", "content": "y"}, false, false, "File created successfully"},
 	}
 	for _, s := range steps {
@@ -62,11 +79,11 @@ func TestFileTools(t *testing.T) {
 	}
 }
 
-// CloudFiles left nil refuses files:// paths while Images still lets Read
-// decode and store local images from the active environment.
+// CloudFiles left nil refuses space references while Images still lets
+// Read decode and store local images from the active environment.
 func TestReadFileWithoutCloud(t *testing.T) {
 	s, images := newImageSession(t)
-	wantText(t, s.call(t, app.ToolReadFile, args("file_path", "files://x")), true, "the cloud space is not available")
+	wantText(t, s.call(t, app.ToolReadFile, args("file_path", "space:/x")), true, "the cloud space is not available")
 	s.put(t, "a.png", encodePNG(t, solid(8, 8)))
 	_, img := readImage(t, s, images, "a.png")
 	if img.w != 8 || img.h != 8 || img.mime != "image/png" {

@@ -591,10 +591,10 @@ func TestCloudTree(t *testing.T) {
 	if n := strings.Count(tree, "\n"); n > domain.MaxTreeLines+3 {
 		t.Fatalf("%d lines", n)
 	}
-	if got := text(runCloud(t, cat, domain.ToolCloudTree, `{"path":"a"}`, nil, nil)); got != "cloud:/\n└── a/\n    └── b.txt  (2 B)\n\n1 files, 2 B total" {
+	if got := text(runCloud(t, cat, domain.ToolCloudTree, `{"path":"a"}`, nil, nil)); got != "space:/\n└── a/\n    └── b.txt  (2 B)\n\n1 files, 2 B total" {
 		t.Fatalf("prefix tree = %q", got)
 	}
-	if got := text(runCloud(t, cat, domain.ToolCloudTree, ``, nil, nil)); !strings.HasPrefix(got, "cloud:/") {
+	if got := text(runCloud(t, cat, domain.ToolCloudTree, ``, nil, nil)); !strings.HasPrefix(got, "space:/") {
 		t.Fatalf("blank arguments = %q", got)
 	}
 }

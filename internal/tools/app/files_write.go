@@ -9,25 +9,30 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-var errCloudReadOnly = errors.New("files:// paths are read-only")
+var errNotNativePath = errors.New("this tool takes a native path of the environment; a space:/ or attachment:/ reference is for Read only")
 
 type writeArgs struct {
 	FilePath string `json:"file_path"`
 	Content  string `json:"content"`
 }
 
-// worldPath rejects a cloud path: tools only read the cloud space.
+// worldPath is path as a native path of the World: only Read takes a space
+// or attachment reference.
 func worldPath(path string) (string, error) {
-	ref := domain.ResolveRef(path)
-	if ref.Cloud {
-		return "", errCloudReadOnly
+	p, err := resourceuri.Parse(path)
+	switch {
+	case err != nil:
+		return "", err
+	case p.Kind != resourceuri.KindPath:
+		return "", errNotNativePath
 	}
-	return ref.Path, nil
+	return p.Path, nil
 }
 
 // conflict reports a write the guard refused: the file changed, or went

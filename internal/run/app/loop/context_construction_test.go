@@ -636,7 +636,7 @@ func TestMidRunEditsInstructionsAndCloudSpaceMigration(t *testing.T) {
 
 		// Round 1 input contains initial Epoch env text (skills, agents, cloud space).
 		r1Text := strings.Join(render(h.model.input(0)), "\n")
-		for _, want := range []string{"system:sys A", "v1 deploy", "Reviewer", "files://"} {
+		for _, want := range []string{"system:sys A", "v1 deploy", "Reviewer", "space:/"} {
 			if !strings.Contains(r1Text, want) {
 				t.Fatalf("round 1 missing %q:\n%s", want, r1Text)
 			}

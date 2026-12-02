@@ -63,7 +63,7 @@ var (
 	_ runapp.ImageKeys        = (*filesapp.Keys)(nil)
 	_ runapp.ImageModels      = (*modelapp.Catalog)(nil)
 	_ toolsapp.ImageStore     = (*filesapp.Keys)(nil)
-	_ toolsapp.CloudReader    = (*filesapp.Keys)(nil)
+	_ toolsapp.CloudReader    = (*filesapp.Space)(nil)
 	_ loopapp.LiveCatalog     = (*agentapp.LiveCatalog)(nil)
 	_ loopapp.CloudSpace      = (*filesapp.Space)(nil)
 	_ inject.EpochContributor = (*memoryapp.Service)(nil)

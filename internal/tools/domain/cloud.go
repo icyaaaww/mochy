@@ -6,6 +6,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/mochyai/mochy/internal/resourceuri"
 )
 
 // Names of the cloud tools and of the object tools (old tools.go and
@@ -182,12 +184,12 @@ type treeNode struct {
 	children map[string]*treeNode
 }
 
-// CloudTree is cloud_tree's text: the tree of files below "cloud:/", up to
+// CloudTree is cloud_tree's text: the tree of files below the space root, up to
 // depth levels (0: all), folders before files, each by name, capped at
 // MaxTreeLines with a note of how many lines it left out, then the count
 // and total size.
 func CloudTree(files []CloudFile, depth int) (tree string, total int64) {
-	root := &treeNode{name: "cloud:/", children: map[string]*treeNode{}}
+	root := &treeNode{name: resourceuri.FormatSpace(""), children: map[string]*treeNode{}}
 	for _, f := range files {
 		total += f.Size
 		cur := root

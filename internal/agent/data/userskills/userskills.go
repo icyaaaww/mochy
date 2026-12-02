@@ -18,7 +18,7 @@ import (
 	filesapp "github.com/mochyai/mochy/internal/files/app"
 	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
-	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
+	"github.com/mochyai/mochy/internal/resourceuri"
 )
 
 // userSkillsDir is where an owner's skills live in the cloud space.
@@ -42,8 +42,8 @@ type cachedManifest struct {
 }
 
 // Skills lists the owner's skills. A skill's name is the one its SKILL.md
-// declares, else its directory's; BasePath is its directory's files:// path,
-// so the model reads a resource with Read.
+// declares, else its directory's; BasePath is its directory's space
+// reference, so the model reads a resource with Read.
 type Skills struct {
 	listFn func(ctx context.Context, a filesdomain.Actor, dir filesdomain.Path, cursor string, limit int) (filesapp.Listing, error)
 	readFn func(ctx context.Context, a filesdomain.Actor, p filesdomain.Path, offset, length int64) (filesdomain.EntryView, io.ReadCloser, error)
@@ -104,7 +104,7 @@ func (u *Skills) List(ctx context.Context, owner kernel.OwnerID) ([]agentapp.Ski
 			d := byDir[dir]
 			if d == nil {
 				d = &dirEntry{
-					file: &agentapp.SkillFile{BasePath: toolsdomain.FilesScheme + userSkillsDir + "/" + dir},
+					file: &agentapp.SkillFile{BasePath: resourceuri.FormatSpace(userSkillsDir + "/" + dir)},
 				}
 				byDir[dir] = d
 				dirs = append(dirs, dir)

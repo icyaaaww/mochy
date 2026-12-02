@@ -113,7 +113,7 @@ func rule2(m *module) []string {
 
 // pureLanguage are the L0 packages written in plain Go.
 func pureLanguage(p string) bool {
-	return slices.Contains([]string{"kernel", "runevent", "tool", "msg/wire"}, p)
+	return slices.Contains([]string{"kernel", "runevent", "tool", "msg/wire", "resourceuri"}, p)
 }
 
 // einoPkgs are the packages that import eino in production code (rule 3):

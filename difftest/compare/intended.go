@@ -158,7 +158,7 @@ var Registry = []Intended{
 	// What changes during a conversation is no longer in the tool
 	// definitions but in the epoch's note to the model, appended after the
 	// user message that opened the epoch, never at the head of the
-	// history: the skills list of activate_skill, Read's files:// line
+	// history: the skills list of activate_skill, Read's space:/ line
 	// (D-tools-8, moved, so Read's description is the old one again) and
 	// WebSearch's month.
 	{ID: "epoch-note", Decision: decidedContext, Channel: "upstream/*",

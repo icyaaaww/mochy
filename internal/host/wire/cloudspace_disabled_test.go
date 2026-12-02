@@ -4,6 +4,7 @@ package wire
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/execenv/fake"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg"
@@ -42,8 +44,8 @@ func tinyPNG(t *testing.T) []byte {
 // TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead verifies that setting
 // Options.DisableCloudSpace turns off cloud space cleanly across capabilities,
 // routes (/api/v1/cloud-space/* and /api/signed/cloud-space/*), tool
-// registration, and Read(files://...), while keeping local image reads via
-// ImageStore working.
+// registration, and Read of a space reference, while keeping local image
+// reads via ImageStore working.
 func TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead(t *testing.T) {
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProcWith(t, db, Options{DisableCloudSpace: true})
@@ -131,25 +133,10 @@ func TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead(t *testing.T) {
 			t.Fatalf("/api/v1/registry/tools = %v, should omit s3 when DisableCloudSpace", regResp.Tools)
 		}
 
-		// 4. Read("files://...") is refused while Read("pic.png") succeeds via ImageStore.
-		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "compat-root")
-		s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), Options{DisableCloudSpace: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := RegisterKinds(s.Kinds, s.Jobs, nil); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(s.releaseBlob)
-		fb := fake.NewBackend(t.TempDir())
-		ref, err := fb.New().Ensure(t.Context(), "w", execenv.Spec{Owner: "o1", Label: "t"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		w, err := fb.New().Open(t.Context(), ref)
-		if err != nil {
-			t.Fatal(err)
-		}
+		// 4. Read of a space reference is refused, a retired files:// one names
+		// the form to use, and Read("pic.png") succeeds via ImageStore.
+		s, scope := toolStack(t, db, Options{DisableCloudSpace: true})
+		w := scope.World
 		target, err := w.FS().Resolve(t.Context(), "pic.png")
 		if err != nil {
 			t.Fatal(err)
@@ -157,21 +144,20 @@ func TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead(t *testing.T) {
 		if err := os.WriteFile(target.Path, tinyPNG(t), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		pos := tool.Pos{Path: "t", Round: 1}
-		scope := toolrt.Scope{
-			Owner: "o1", Run: "r1", RunExec: "x1", Branch: "b1",
-			Exec: kernel.DeriveExecID("x1", pos), Pos: pos,
-			Selection: tool.Selection{Mode: "agent", Groups: []string{toolsapp.GroupFS}},
-			World:     w,
-		}
-		oCloud, err := s.Tools.Execute(t.Context(), toolrt.Invocation{
-			Scope: scope, Name: toolsapp.ToolReadFile, Args: `{"file_path":"files://notes/a.txt"}`,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !oCloud.IsError || len(oCloud.Result.Parts) == 0 || !strings.Contains(oCloud.Result.Parts[0].Text, "cloud space is not available") {
-			t.Fatalf("Read(files://...) = %+v (isErr=%v), want cloud space unavailable error", oCloud.Result, oCloud.IsError)
+		for _, c := range []struct{ path, want string }{
+			{"space:/notes/a.txt", "cloud space is not available"},
+			{"space:/", "cloud space is not available"},
+			{"files://notes/a.txt", "use space:/notes/a.txt"},
+		} {
+			o, err := s.Tools.Execute(t.Context(), toolrt.Invocation{
+				Scope: scope, Name: toolsapp.ToolReadFile, Args: `{"file_path":"` + c.path + `"}`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !o.IsError || len(o.Result.Parts) == 0 || !strings.Contains(o.Result.Parts[0].Text, c.want) {
+				t.Fatalf("Read(%s) = %+v (isErr=%v), want %q", c.path, o.Result, o.IsError, c.want)
+			}
 		}
 		oImg, err := s.Tools.Execute(t.Context(), toolrt.Invocation{
 			Scope: scope, Name: toolsapp.ToolReadFile, Args: `{"file_path":"pic.png"}`,
@@ -184,6 +170,106 @@ func TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead(t *testing.T) {
 			return pt.Type == schema.ToolPartTypeImage && pt.Image != nil && pt.Image.URL == nil && ok && key != ""
 		}) {
 			t.Fatalf("Read(pic.png) with DisableCloudSpace = %+v (isErr=%v), want stored image part", oImg.Result, oImg.IsError)
+		}
+	})
+}
+
+// toolStack is a stack built with opt and a tool scope of owner o1 on a
+// fake World, in the agent mode with the fs group on.
+func toolStack(t *testing.T, db store.DB, opt Options) (*stack, toolrt.Scope) {
+	t.Helper()
+	plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "compat-root")
+	s, err := buildStack(t.Context(), db, testKeys(t), plan, catalogWith(nil), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterKinds(s.Kinds, s.Jobs, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.releaseBlob)
+	fb := fake.NewBackend(t.TempDir())
+	ref, err := fb.New().Ensure(t.Context(), "w", execenv.Spec{Owner: "o1", Label: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := fb.New().Open(t.Context(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := tool.Pos{Path: "t", Round: 1}
+	return s, toolrt.Scope{
+		Owner: "o1", Run: "r1", RunExec: "x1", Branch: "b1",
+		Exec: kernel.DeriveExecID("x1", pos), Pos: pos,
+		Selection: tool.Selection{Mode: "agent", Groups: []string{toolsapp.GroupFS}},
+		World:     w,
+	}
+}
+
+// With the cloud space off, a chat attachment still uploads through the
+// presigned PUT and reaches the model with the message.
+func TestDisableCloudSpaceKeepsChatAttachments(t *testing.T) {
+	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"a dot"}})
+		p := newCompatProcWith(t, db, Options{DisableCloudSpace: true})
+		p.start()
+		p.configureModel(up, []string{"text", "image"})
+		data := testPNG(t, 120)
+		var pre struct {
+			UploadURL string `json:"upload_url"`
+			S3Key     string `json:"s3_key"`
+		}
+		p.call(http.MethodPost, filesAPI+"presign-upload", map[string]any{"filename": "dot.png", "content_type": "image/png"}, http.StatusOK, &pre)
+		put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, p.srv.URL+pre.UploadURL, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		put.Header.Set("Content-Type", "image/png")
+		p.do(put, http.StatusCreated, nil)
+
+		fs := p.open(p.request(http.MethodPost, "/api/v1/chat", p.imageChat("run-img", "what is it", s3Part(pre.S3Key)))).rest()
+		if end := fs[len(fs)-1]; end.typ() != "RUN_FINISHED" {
+			t.Fatalf("chat ended %v (%v)", end.ev, types(fs))
+		}
+		want := "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
+		if urls := dataURLs(t, up); len(urls) != 1 || urls[0] != want {
+			t.Fatalf("upstream image URLs = %.80q, want the attachment inline", urls)
+		}
+	})
+}
+
+// Read of a space reference reads the owner's space by path, never an
+// attachment key: the key of a stored chat image is no space path.
+func TestReadSpaceReferenceReadsSpacePathsOnly(t *testing.T) {
+	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+		s, scope := toolStack(t, db, Options{})
+		p, err := filesdomain.ParsePath("docs/a b#1.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Files.Space.Put(t.Context(), "o1", p, []byte("space body\n"), "text/markdown"); err != nil {
+			t.Fatal(err)
+		}
+		key, err := s.Files.Keys.PutImage(t.Context(), "o1", "image/png", bytes.NewReader(tinyPNG(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			path    string
+			isError bool
+			want    string
+		}{
+			{"space:/docs/a b%231.md", false, "1\tspace body"},
+			{"space:/" + key, true, "not found"},
+		} {
+			o, err := s.Tools.Execute(t.Context(), toolrt.Invocation{
+				Scope: scope, Name: toolsapp.ToolReadFile, Args: `{"file_path":"` + c.path + `"}`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.IsError != c.isError || len(o.Result.Parts) == 0 || !strings.Contains(o.Result.Parts[0].Text, c.want) {
+				t.Fatalf("Read(%s) = %+v (isErr=%v), want %q", c.path, o.Result, o.IsError, c.want)
+			}
 		}
 	})
 }

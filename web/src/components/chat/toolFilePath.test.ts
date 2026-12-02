@@ -19,6 +19,16 @@ describe('displayFilePath', () => {
     expect(displayFilePath('C:\\Users\\me\\app.ts')).toBe('C:\\Users\\me\\app.ts')
   })
 
+  it('shows a space reference as written, even one under a workspace directory', () => {
+    expect(displayFilePath('space:/workspace/a.txt')).toBe('space:/workspace/a.txt')
+    expect(displayFilePath('space:/')).toBe('space:/')
+  })
+
+  it('keeps a malformed or retired reference as written rather than as a workspace file', () => {
+    expect(displayFilePath('files://workspace/a.txt')).toBe('files://workspace/a.txt')
+    expect(displayFilePath('space://workspace/a.txt')).toBe('space://workspace/a.txt')
+  })
+
   it('keeps a path made only of slashes rather than showing nothing', () => {
     expect(displayFilePath('/')).toBe('/')
   })

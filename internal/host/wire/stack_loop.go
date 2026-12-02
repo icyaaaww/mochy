@@ -46,7 +46,7 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 	bg := execapp.NewToolExecs(s.Exec)
 	var cloudFiles toolsapp.CloudReader
 	if !opt.DisableCloudSpace {
-		cloudFiles = s.Files.Keys
+		cloudFiles = s.Files.Space
 	}
 	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudFiles: cloudFiles, Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock})
 	if !opt.DisableCloudSpace {

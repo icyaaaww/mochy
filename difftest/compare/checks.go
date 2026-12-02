@@ -195,7 +195,7 @@ const (
 		"with the skill's name to load its full instructions.\n" +
 		"When a skill references relative paths, resolve them against the skill's\n" +
 		"directory and use absolute paths in tool calls."
-	cloudSection = "Cloud space: a file_path starting with files:// in Read reads from the user's cloud space."
+	cloudSection = "Cloud space: a file_path starting with space:/ in Read reads from the user's cloud space."
 	monthSection = "Current month/year for time-sensitive web searches: <month>. " +
 		"Use this year when searching for recent information, documentation, or current events."
 	ambientLine = "This is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request."

@@ -141,8 +141,8 @@ func TestCompatChatRequestConfig(t *testing.T) {
 				t.Fatalf("%s: system message %v, want %q", c.name, got.Messages[0].Content, c.system)
 			}
 			if c.name == "prompt with skill" {
-				if envMsg := fmt.Sprint(got.Messages[len(got.Messages)-1].Content); !strings.Contains(envMsg, "demo") || strings.Contains(envMsg, "files://") {
-					t.Fatalf("%s: expected skill epoch message without files:// guidance, got %q", c.name, envMsg)
+				if envMsg := fmt.Sprint(got.Messages[len(got.Messages)-1].Content); !strings.Contains(envMsg, "demo") || strings.Contains(envMsg, "space:/") {
+					t.Fatalf("%s: expected skill epoch message without space:/ guidance, got %q", c.name, envMsg)
 				}
 			}
 		}

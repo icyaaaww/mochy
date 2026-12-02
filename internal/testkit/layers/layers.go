@@ -14,7 +14,7 @@ import "strings"
 // restores.
 var table = map[string]int{
 	"kernel": 0, "agui": 0, "runevent": 0, "tool": 0, "msg": 0, "inject": 0, "toolrt": 0,
-	"store": 0, "blob": 0, "execenv": 0, "hostui": 0,
+	"store": 0, "blob": 0, "execenv": 0, "hostui": 0, "resourceuri": 0,
 	"work": 1, "activity": 1,
 	"execution": 2, "files": 2, "usage": 2, "machine": 2,
 	"conversation": 3, "identity": 3, "egress": 3, "inbox": 3,

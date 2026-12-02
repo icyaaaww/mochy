@@ -11,9 +11,8 @@ import (
 	"github.com/mochyai/mochy/internal/store"
 )
 
-// Keys is files as the other contexts name it: by blob key. A key is an
-// attachment key (u/<owner>/...) or, for Open, a path of the owner's cloud
-// space. A presigned attachment is committed the first time its key is
+// Keys is files as the other contexts name it: by blob key, an attachment
+// key (u/<owner>/...). A presigned attachment is committed the first time its key is
 // used: the old client PUTs and then names the key, with no commit call.
 type Keys struct {
 	tx       Transactor

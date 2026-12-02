@@ -9,7 +9,6 @@ internal/execution/domain/lifecycle.go 1
 internal/execution/domain/values.go 1
 internal/files/app/attachment.go 3
 internal/files/app/keyurl.go 1
-internal/files/app/object.go 2
 internal/files/app/upload.go 2
 internal/files/domain/plan.go 1
 internal/identity/domain/builtin.go 10

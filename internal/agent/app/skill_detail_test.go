@@ -16,7 +16,7 @@ func TestGetSkill(t *testing.T) {
 	e := newEnv()
 	e.global["ops"] = "---\nname: ops\ndescription: ops skill\nlicense: MIT\ncompatibility: unix\nmetadata:\n  team: infra\n  tier: \"2\"\nallowed-tools: Read Bash(git:*)\n---\nrun it"
 	dirs := locatedGlobal{fakeGlobal: e.global, base: "/skills", res: map[domain.SkillName][]string{"ops": {"scripts/run.sh"}}}
-	user := locatedUser{fakeUser: e.user, base: "files://u", res: map[domain.SkillName][]string{"pdf": {"assets/a.png"}}}
+	user := locatedUser{fakeUser: e.user, base: "space:/u", res: map[domain.SkillName][]string{"pdf": {"assets/a.png"}}}
 	uc := NewListSkills(dirs, user)
 	got, err := uc.Get(ctx, alice, "ops")
 	want := SkillDetail{Name: "ops", Description: "ops skill", Instruction: "run it", BasePath: "/skills/ops", License: "MIT",
@@ -26,7 +26,7 @@ func TestGetSkill(t *testing.T) {
 		t.Fatalf("Get(ops) = %+v, %v\nwant %+v", got, err, want)
 	}
 	got, err = uc.Get(ctx, alice, "pdf")
-	if err != nil || got.Description != "my pdf" || got.Instruction != "body of my pdf" || got.BasePath != "files://u/pdf" ||
+	if err != nil || got.Description != "my pdf" || got.Instruction != "body of my pdf" || got.BasePath != "space:/u/pdf" ||
 		!reflect.DeepEqual(got.Resources, []string{"assets/a.png"}) {
 		t.Fatalf("Get(pdf), user shadowing global = %+v, %v", got, err)
 	}

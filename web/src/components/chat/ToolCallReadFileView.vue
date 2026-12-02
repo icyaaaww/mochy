@@ -6,6 +6,7 @@ import { FileText } from '@/shared/icons'
 import type { FriendlyReadView } from './toolCallFriendly'
 import { useToolCallFloatingPreview } from './useToolCallFloatingPreview'
 import { displayFilePath } from './toolFilePath'
+import { parseResourceUri } from '@/shared/uri/resourceUri'
 
 const props = withDefaults(
   defineProps<{
@@ -46,6 +47,8 @@ const filters = computed(() => {
 const displayFileName = computed(() => {
   const path = props.read.filePath.trim()
   if (!path) return '正在读取文件路径...'
+  const ref = parseResourceUri(path)
+  if (ref.kind === 'space') return ref.path.split('/').at(-1) || path
   const parts = path.split(/[\\/]+/).filter(Boolean)
   return parts.at(-1) || path
 })

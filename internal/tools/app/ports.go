@@ -2,11 +2,12 @@ package app
 
 import (
 	"context"
-	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"io"
 
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
+	filesapp "github.com/mochyai/mochy/internal/files/app"
+	filesdomain "github.com/mochyai/mochy/internal/files/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/toolrt"
 )
@@ -59,10 +60,11 @@ type ImageStore interface {
 	PutImage(ctx context.Context, owner kernel.OwnerID, mime string, r io.Reader) (string, error)
 }
 
-// CloudReader reads objects from the user's cloud space for Read("files://..."),
-// checked by owner. It is nil when the deployment has cloud space disabled.
+// CloudReader reads a file of the owner's space for Read of a space
+// reference, as the owner. It is nil when the deployment has cloud space
+// disabled.
 type CloudReader interface {
-	Open(ctx context.Context, owner kernel.OwnerID, key string) (io.ReadCloser, filesapp.ObjectMeta, error)
+	Read(ctx context.Context, owner kernel.OwnerID, p filesdomain.Path, offset, length int64) (filesdomain.EntryView, io.ReadCloser, error)
 }
 
 // Compile-time checks that the base functions and ports keep the signatures
@@ -70,7 +72,7 @@ type CloudReader interface {
 var (
 	_ Worlds           = execenv.Provisioner(nil)
 	_ ImageStore       = (*filesapp.Keys)(nil)
-	_ CloudReader      = (*filesapp.Keys)(nil)
+	_ CloudReader      = (*filesapp.Space)(nil)
 	_ toolrt.Exec      = (&Catalog{}).Execute
 	_ toolrt.AwaitFunc = (&Catalog{}).AwaitCall
 )

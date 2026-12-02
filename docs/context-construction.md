@@ -187,7 +187,7 @@ Reconciler 位于 `run/app/loop`（核心状态折叠与 diff 规则为纯 Go �
    - **OpenEpoch**：
      - 计算可见历史起点 `start`（`a.segment == nil` 时 `start = 0`；否则为 `a.segment.UpTo` 之后的首个条目），扫描 `a.entries[start:]` 中所有非 `Superseded` 节点的 `wire.ToolCall.Name` 得到 `keptCallNames`。
      - `newTools = desiredTools`（按 `modelOrder` 排序），再把 `keptCallNames \ desiredTools` 追加到尾部并记入 `DisabledTools`：**优先扫描整条路径上所有历史 `ContextEpoch` / `ContextDelta` 找回该工具原 `ToolRef` CAS 哈希（取最近一次引用）**，这样即使该工具在本部署根本未注册（如云端同步到离线桌面或跨发版下线，或从已压缩父分支分叉重新暴露早期工具调用），也能完整还原其原始 CAS 快照；仅当历史无任何 Epoch（旧分支补建）时才回退到活 `Catalog` 取当前快照。彻底杜绝任何路径上的 Anthropic/Gemini 400。
-     - 生成冻结的初始环境文本（`<available_skills>`、已保存 Agent 列表、云空间 `files://` 指南、`DisabledTools` 提示、当前搜索年月提示——按需分段拼接；非空时在末尾附背景上下文禁述提示并以 `<system-reminder>...</system-reminder>` 包裹，同时转义内部 `<system-reminder` / `</system-reminder` 标签防逃逸；全部为空时原生条目的 `Text` 为空字符串，旧格式节点对应 `Parts` 为 `nil`）。
+     - 生成冻结的初始环境文本（`<available_skills>`、已保存 Agent 列表、云空间 `space:/` 指南、`DisabledTools` 提示、当前搜索年月提示——按需分段拼接；非空时在末尾附背景上下文禁述提示并以 `<system-reminder>...</system-reminder>` 包裹，同时转义内部 `<system-reminder` / `</system-reminder` 标签防逃逸；全部为空时原生条目的 `Text` 为空字符串，旧格式节点对应 `Parts` 为 `nil`）。
      - 构造一条原生条目 `wire.ContextEpochEntry{ContextEpoch: epoch, Text: rendered}` 直接提交（见 4.1）。
    - **ReconcileDelta**：
      - 对 `Tools` 执行方案 A 单调 diff（`AddTools` 仅追加尾部、`DisableTools` / `EnableTools` 仅改禁用集合，绝不删除 `Tools` 元素）。
@@ -566,10 +566,10 @@ CREATE TABLE files_spaces (
    - 已保存 Agent 目录整体迁入 `ContextEpoch` 初始 `EnvState`（及后续 `ContextDelta`），仅在 `Agent` 工具活跃时由 Reconciler 查询。
 4. **`Read` 工具描述保持形态中立 + 拆分图片存储与云空间读取**：
    - `tools/app/read.go`：`readDesc` 移除 `- A file_path starting with files:// reads the user's cloud space.`，使桌面版与服务端 `Read` 的 CAS 工具定义完全一致。
-   - 云空间 `files://` 读取说明迁入 `ContextEpoch` / `ContextDelta`（仅在 `CloudSpace.Available == true` 时输出）。
+   - 云空间 `space:/` 读取说明迁入 `ContextEpoch` / `ContextDelta`（仅在 `CloudSpace.Available == true` 时输出）。
    - 拆分 `tools/app/ports.go` 的 `Files` 接口：
      - `ImageStore`（`PutImage`）：始终接线到 `s.Files.Keys`，保证桌面端无云空间时 `Read` 读图和聊天图片附件照常工作；
-     - `CloudReader`（`Open`）：云空间关闭时传 `nil`，使 `Read("files://...")` 明确返回 `"the cloud space is not available"`。
+     - `CloudReader`（`files.Space` 的 `Read`，只按空间路径读，不认附件键）：云空间关闭时传 `nil`，使 `Read("space:/...")` 明确返回 `"the cloud space is not available"`。
 5. **`RunConfig` 停止冻结易变快照**：
    - `agent/app/resolve.go` 的 `ResolveRunConfig.Do` 不再调用 `u.catalog`（`presets.List`），也不再把 `SkillPin` 的正文/描述/哈希冻进 `RunConfig`；当 `len(spec.Skills) > 0` 时仅借助已缓存的 `skilldir`/`userskills` 校验所选技能名存在（保留准入期 `domain.ErrUnknownSkill` 拒绝行为，且无技能配置时 0 I/O 0 SQL）。
    - `RunConfig` 仅保存技能名列表（`SkillNames []SkillName`）与工具组名；`snapshotWire`（`agent/app/snapshot.go`）新增 `skill_names` 字段并继续兼容读取旧版快照里的 `skills` 字段提取名称，保证存量排队任务与回滚期无缝解码。
@@ -612,7 +612,7 @@ CREATE TABLE files_spaces (
 | **存储轴（DB & Blob）** | SQLite + `blob/localfs`；`conv_tool_snapshots` 落本地 SQLite；附件与 `Read` 读图共用 `s.Files.Keys` | SQLite 或 PG + `blob/localfs` 或 `blob/s3`；`conv_tool_snapshots` & `files_spaces` 落主库 | PG + `blob/s3`；`conv_tool_snapshots` & `files_spaces` 落共享 PG，多实例并发幂等 |
 | **执行环境轴** | 本机 `inproc` + `hostexec`（无 Docker 沙箱，`sandbox: false`） | 可选 Docker 沙箱 + 配对电脑 | Docker 沙箱 + 配对电脑 |
 | **进程拓扑轴** | 单进程；不可变缓存仅本进程 | 单进程（或 PG 多进程）；不可变缓存天然多实例安全 | N 进程无状态；`CAS` / `userskills Token` / `space_id` 均为不可变键缓存，零跨进程一致性状态 |
-| **云空间** | **未同步时关闭**（`DisableCloudSpace: true`）：不注册 `CloudTools`、不挂云空间路由、`Read` 拒 `files://`、`UserSkills=nil`、前端隐藏云空间页、`SpaceID=""` | **开启**（默认）：注册 `CloudTools`、挂云空间路由、`files_spaces` 持久化 `space_id` | **开启**：同 `single`，多实例共享 PG 中同一 `space_id` |
+| **云空间** | **未同步时关闭**（`DisableCloudSpace: true`）：不注册 `CloudTools`、不挂云空间路由、`Read` 拒 `space:/`、`UserSkills=nil`、前端隐藏云空间页、`SpaceID=""` | **开启**（默认）：注册 `CloudTools`、挂云空间路由、`files_spaces` 持久化 `space_id` | **开启**：同 `single`，多实例共享 PG 中同一 `space_id` |
 | **技能目录** | `~/.agents/skills`（`skilldir` 实时 `(mtime, size)` 缓存，目录不存在也持续观察） | `SKILLS_DIRS`（`skilldir` 实时缓存）+ 云空间 `.agents/skills`（`userskills` Token 缓存） | 同 `single`（全局 `SKILLS_DIRS` + 各自云空间 `.agents/skills`） |
 | **容器页** | `sandbox == false` -> 前端隐藏容器导航与面板 | 按是否配置 `--sandbox=docker` 决定 `sandbox` 事实，前端据此显隐 | `sandbox == true` -> 前端显示容器页 |
 | **记忆** | 默认启用本机记忆（`Memory.Enabled = true`，`MemoryDir = ~/.agents/memories`，由 `memory/data.Local` 读写本机 Markdown；用户开关 `memory_enabled` 默认关），Epoch 直接注入本机路径、不输出 `cloud_pull`/`cloud_push` | 按部署 YAML `memories.enabled` 开关，走统一 Epoch 钉住 | 同 `single` |
@@ -630,9 +630,9 @@ CREATE TABLE files_spaces (
 2. **跨部署云空间身份（`A -> Desktop -> B`）**：
    - 同步本身尚无入口（见 4.3 第 3 小节）。同一部署里 `Available` 由启动配置定、`SpaceID` 每个用户一旦生成就不变，所以下面几种切换今天碰不到；这里写的是 Reconciler 收到跨部署同步来的日志后的反应，由 `run/domain/loop` 的 `TestCloudSpaceCrossDeploymentTransitions` 覆盖。
    - `EnvState.CloudSpace` 记录 `{Available, SpaceID, LastSpaceID}`：
-     - 首次在云端 A：`Available=true, SpaceID=A, LastSpaceID=A` -> 初始 EnvState 输出 `files://` 用法指南。
-     - 同步到离线桌面：`Available=false, SpaceID=""`（保留 `LastSpaceID=A`！）-> Delta 禁用 `CloudTools` 并声明云空间当前不可用、历史 `files://` 路径无法读取。
-     - 同步到云端 B（`SpaceID=B != A`）：`Available=true, SpaceID=B, LastSpaceID=B` -> Delta 恢复 `CloudTools` 并明确告知模型“当前云空间已切换，此前对话中的 `files://` 引用属于另一个云空间，可能不存在或内容不一致”。
+     - 首次在云端 A：`Available=true, SpaceID=A, LastSpaceID=A` -> 初始 EnvState 输出 `space:/` 用法指南。
+     - 同步到离线桌面：`Available=false, SpaceID=""`（保留 `LastSpaceID=A`！）-> Delta 禁用 `CloudTools` 并声明云空间当前不可用、历史 `space:/` 路径无法读取。
+     - 同步到云端 B（`SpaceID=B != A`）：`Available=true, SpaceID=B, LastSpaceID=B` -> Delta 恢复 `CloudTools` 并明确告知模型“当前云空间已切换，此前对话中的 `space:/` 引用属于另一个云空间，可能不存在或内容不一致”。
      - 同步回云端 A（`SpaceID=A == LastSpaceID`）：恢复 `CloudTools` 与正常云空间可用提示，不误报切换。
 3. **桌面本地技能（`~/.agents/skills`）**：
    - `cmd/desktop/desktop.go` 解析 `os.UserHomeDir()` 后，若用户未显式配置 `SkillsDirs`，默认设为 `filepath.Join(home, ".agents", "skills")`。
@@ -702,9 +702,9 @@ CREATE TABLE files_spaces (
 2. **运行中修改技能/预设即时生效（`sel.Skills` 维持白名单）**：用户修改本会话 `sel.Skills` 白名单内的本地/云端 `SKILL.md` 描述（或删除/恢复）或增删改已保存 Agent 预设，不再需要等下一条消息重新准入，在正在运行的会话**下一轮模型调用前**即通过尾部 Delta 生效；新建的未选中技能不会自动注入未选择它的 Agent，选入预设/会话后即生效。
 3. **`activate_skill` 与 `Agent` 的工具声明精简**：`activate_skill` 移除 `<available_skills>` 与参数 `name` 的 `Enum` 约束，改为普通字符串校验；`Agent` 移除工具描述末尾的 `Saved agents` 列表；两份目录改由会话上下文中的 Epoch/Delta 注入。
 4. **`TodoReminder` 位置变更**：从每次运行动态抬升到消息最前部的 `Lead`（且下个 run 消失），改为在触发的轮次边界原地追加到 `Body` 尾部并永久留在历史中。
-5. **桌面端云空间与容器页**：未开启云同步的桌面版不再暴露云空间工具（`cloud_pull`/`cloud_push`/`cloud_tree`/`get_download_url`/`get_object_info`）、不再挂载 `/api/v1/cloud-space/*` 与 `/api/signed/cloud-space/*`、拒绝 `Read("files://...")`、前端隐藏云空间页与容器页（当 `sandbox == false`）。聊天图片附件与 `Read` 读取本地图片保持不变。
+5. **桌面端云空间与容器页**：未开启云同步的桌面版不再暴露云空间工具（`cloud_pull`/`cloud_push`/`cloud_tree`/`get_download_url`/`get_object_info`）、不再挂载 `/api/v1/cloud-space/*` 与 `/api/signed/cloud-space/*`、拒绝 `Read("space:/...")`、前端隐藏云空间页与容器页（当 `sandbox == false`）。聊天图片附件与 `Read` 读取本地图片保持不变。
 6. **桌面端默认加载 `~/.agents/skills`**：此前 `cmd/desktop` 传空 `SkillsDirs` 导致本地技能不生效；现在默认加载并实时感知 `~/.agents/skills`。
-7. **`Read` 与 `WebSearch` 描述中立化**：`Read` 静态描述不再硬编码 `files://`（改由有云空间时的 EnvState 说明）；`WebSearch` 静态描述不再硬编码启动年月（改由 EnvState 说明）。
+7. **`Read` 与 `WebSearch` 描述中立化**：`Read` 静态描述不再硬编码 `space:/`（改由有云空间时的 EnvState 说明）；`WebSearch` 静态描述不再硬编码启动年月（改由 EnvState 说明）。
 8. **中途改提示词/切预设的非阻塞前端提示**：在有历史消息的分支上切换预设或修改指令时，输入区显示非阻塞缓存重建提示；后端直接替换顶层 `system` 保持与旧行为一致。
 9. **记忆在压缩后刷新，且 `memories_*` 工具权限实时读取用户开关**：记忆摘要从整个分支一生只钉一次（`memory_threads.context`）改为按 Epoch 钉住——分支内未压缩时同样全程不变，压缩开启新 Epoch 时可吸收新整合的记忆摘要；同时因停写 `memory_runs`，`memories_*` 专用工具的执行权限由原本冻结在 `memory_runs` 改为实时读取 `memory_settings.Enabled()`（即用户在运行中途开关记忆会立刻影响同一 run 后续 `memories_*` 工具调用，而本 Epoch 已注入的 `MemoryFragments` 保持不变）。
 10. **Epoch/Delta 不再进入记忆抽取证据**：它们是环境、工具、技能与预设目录，不是对话事实；旧格式节点与原生条目一律排除（`memory/domain.MessageEvidence`），`TodoReminder`、`FileNotice`、子 agent 上下文照旧作为 `[harness context]`。
@@ -818,7 +818,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
 1. **`tools` 收敛与双门控**（`internal/tools/domain/`, `internal/tools/app/`）：
    - `Catalog.Select` 仅按注册工具 + `sel` 排序，不依赖 `World`；
    - `Catalog.Execute` 门控 1（未注册工具 / 不在 `sel` 中的已禁用工具返回明确错误）与门控 2（`Needs.World` 缺 `World` 返回 `ErrNeedsWorld`，缺 `FS` 或 `Process` 半边透传 `execenv.ErrUnsupported`）；
-   - `Read` 静态描述不含 `files://`；`CloudFiles == nil` 时 `Read("files://...")` 报错但 `Read("/path/a.png")` 仍正常经 `ImageStore.PutImage` 返回图片；
+   - `Read` 静态描述不含 `space:/`；`CloudFiles == nil` 时 `Read("space:/...")` 报错但 `Read("/path/a.png")` 仍正常经 `ImageStore.PutImage` 返回图片；
    - `WebSearch` 在不同启动时间下产出的 `ToolSnapshot.Hash` 逐字节一致。
 2. **缓存与活目录**（`internal/agent/data/skilldir/`, `internal/agent/data/userskills/`, `internal/files/app/`, `internal/conversation/data/`）：
    - `skilldir`：未修改时二次 `List` 断言 **0 次 `ReadFile`**；修改 mtime/size 后立即刷新；启动时不存在的目录在运行中新建后立即被发现；
@@ -851,7 +851,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
   - `TEST_DATABASE_DSN=postgres://... scripts/rollback-check.sh origin/main`（真双二进制回滚验证）；
   - `make -C difftest budget`（确认不超 `budget.json` 1% 预算）与 `make -C difftest diff`（确认无未预期协议回归）。
 - **桌面专项测试**：
-  - `cmd/desktop` 无云空间启动：`/capabilities` 返回 `cloud_space: false, sandboxes: []`；`/api/v1/cloud-space/*` 与 `/api/signed/cloud-space/*` 返回 404；`GET /tools` 不含云空间工具；`Read` 读本地图片成功、读 `files://` 被拒；在临时 HOME 的 `.agents/skills` 新建技能后无需重启即可由 `ListSkills` 发现，选入预设/会话 `spec.Skills` 后即可激活（未选入的 Agent 不自动注入）。
+  - `cmd/desktop` 无云空间启动：`/capabilities` 返回 `cloud_space: false, sandboxes: []`；`/api/v1/cloud-space/*` 与 `/api/signed/cloud-space/*` 返回 404；`GET /tools` 不含云空间工具；`Read` 读本地图片成功、读 `space:/` 被拒；在临时 HOME 的 `.agents/skills` 新建技能后无需重启即可由 `ListSkills` 发现，选入预设/会话 `spec.Skills` 后即可激活（未选入的 Agent 不自动注入）。
 - **前端测试**（`web/` 下 `npm test` / `vitest`）：
   - `SidebarNavBar.test.ts` & `ChatLayout.test.ts`：按 `capabilitiesStore.cloudSpace` 与 `capabilitiesStore.sandboxes.length > 0` 分别显隐云空间与容器导航及侧边栏，禁用视图自动回退 `conversations`；
   - `AgentChatCard` / `ComposerResponder` 测试：有历史分支切换预设或改指令触发非阻塞缓存重建提示，新会话或指令哈希一致时不显示，发送不阻塞。
