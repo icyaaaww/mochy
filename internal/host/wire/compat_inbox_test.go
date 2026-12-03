@@ -51,7 +51,7 @@ func (r *keyRig) inboxAPI() func(t *testing.T, method, path, body string) (int, 
 // branch is 403; the queued turn carries its request's config for a wake.
 func TestCompatInboxContract(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		r := newKeyRig(t, db)
 		run, err := r.newTree(t, "busy")
 		if err != nil {

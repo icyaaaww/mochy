@@ -5,7 +5,6 @@ package e2e
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,9 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/store"
-	"github.com/mochyai/mochy/internal/store/pg"
-	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
@@ -113,31 +109,7 @@ func TestManualStopContinueOverHTTP(t *testing.T) {
 
 	// The first channel's stored key no longer opens: the call gives the
 	// channel up without a round trip, which is a spent channel at once.
-	db, err := pg.Open(t.Context(), dsn, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	var original []byte
-	err = db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		return query.Of(tx).QueryRow(`SELECT key_payload FROM model_channels WHERE id = ?`, firstKey).Scan(&original)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = db.InTx(context.Background(), func(_ context.Context, tx store.Tx) error {
-			_, err := query.Of(tx).Exec(`UPDATE model_channels SET key_payload = ? WHERE id = ?`, original, firstKey)
-			return err
-		})
-	})
-	err = db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		_, err := query.Of(tx).Exec(`UPDATE model_channels SET key_payload = ? WHERE id = ?`, []byte("broken"), firstKey)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	restoreKey := corruptChannelKey(t, dsn, firstKey)
 
 	// The via process is frozen while the run is admitted, so the holder
 	// runs it; it is let go once the run has stopped.
@@ -220,12 +192,7 @@ func TestManualStopContinueOverHTTP(t *testing.T) {
 	// recently served non-primary channel within its cache TTL; turning
 	// stickiness off makes the next run start from the top once its key is
 	// restored.
-	if err := db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		_, err := query.Of(tx).Exec(`UPDATE model_channels SET key_payload = ? WHERE id = ?`, original, firstKey)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	restoreKey()
 	via.call(http.MethodPut, "/api/v1/preferences", map[string]any{"manual_channel_switch": false}, http.StatusOK, nil)
 	second.Enqueue(fakeoai.Text("sticky second"))
 	sticky := via.oldChat(map[string]any{"runId": key(), "threadId": tree, "sessionId": branch,

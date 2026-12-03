@@ -442,7 +442,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 	})
 
 	t.Run("single-Tx rollback commits neither inbox question nor pre-closed result", func(t *testing.T) {
-		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 			h := withApprovals(newHarness(t,
 				turn{calls: []schema.ToolCall{
 					call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),

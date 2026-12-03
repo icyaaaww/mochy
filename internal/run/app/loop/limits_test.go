@@ -143,7 +143,7 @@ func TestDrainYieldsAtBoundary(t *testing.T) {
 // sees it, and the next gen does not run the tool again.
 func TestYieldKeepsResultShownAfterCommit(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{calls: []schema.ToolCall{call("c1", "read", "{}")}, stop: "tool_calls"})
 		drain := make(chan struct{})
 		h.tool("read", idem, func(ctx context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {

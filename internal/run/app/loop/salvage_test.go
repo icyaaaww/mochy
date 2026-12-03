@@ -105,7 +105,7 @@ func TestSalvageInterruptedRetrySwitchAndDeferredStop(t *testing.T) {
 	t.Parallel()
 
 	t.Run("interrupted Retry commits [M2, M1] atomically with NextRoute, runs Keep, and continues", func(t *testing.T) {
-		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 			repo := newMemRouteRepo()
 			sal := &modelapp.Salvage{
 				Split: &modelapp.StreamSplit{
@@ -216,7 +216,7 @@ func TestSalvageInterruptedRetrySwitchAndDeferredStop(t *testing.T) {
 	})
 
 	t.Run("deferred channel stop runs Keep tools first across inbox and crash takeover then stops with original error", func(t *testing.T) {
-		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 			repo := newMemRouteRepo()
 			origErr := &modelapp.CallError{
 				Class:     modeldomain.FailUnavailable,
@@ -432,7 +432,7 @@ func TestSalvageCombinedWithPart1WriteBarrierAndTakeover(t *testing.T) {
 	t.Parallel()
 
 	t.Run("salvage [Read, Edit, exec_command] preserves write-serial order and crash takeover", func(t *testing.T) {
-		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 			repo := newMemRouteRepo()
 			sal := &modelapp.Salvage{
 				Split: &modelapp.StreamSplit{
@@ -511,7 +511,7 @@ func TestSalvageCombinedWithPart1WriteBarrierAndTakeover(t *testing.T) {
 	})
 
 	t.Run("salvage [Read, Agent] crash during Read dispatches Agent on takeover via ReadResult(ErrNotFound)", func(t *testing.T) {
-		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 			sal := &modelapp.Salvage{
 				Split: &modelapp.StreamSplit{
 					Keep: schema.AssistantMessage("delegating", []schema.ToolCall{
@@ -558,7 +558,7 @@ func TestSalvageCombinedWithPart1WriteBarrierAndTakeover(t *testing.T) {
 	})
 
 	t.Run("salvage [Read, Edit, exec_command] crash during Edit interrupts Edit and exec_command", func(t *testing.T) {
-		harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 			sal := &modelapp.Salvage{
 				Split: &modelapp.StreamSplit{
 					Keep: schema.AssistantMessage("editing", []schema.ToolCall{
@@ -605,7 +605,7 @@ func TestSalvageCombinedWithPart1WriteBarrierAndTakeover(t *testing.T) {
 
 func TestSalvageCommitRoundAtomicRollbackAndRetry(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t)
 		routes := modelsql.NewRoutes(h.mem.d.DB)
 		h.models = modelapp.NewRouter(nil, routes, nil, nil, nil, nil, modelapp.UsageLog{}, false)

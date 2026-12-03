@@ -1,0 +1,1 @@
+# Empty: the live_e2e_no_stub rule is a plain ban in this repository.

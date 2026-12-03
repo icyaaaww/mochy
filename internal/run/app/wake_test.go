@@ -42,7 +42,7 @@ func TestWakeOnFacts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				b := r.idle(t, "1").Branch
 				if tt.active {
 					r.send(t, b, "busy")
@@ -78,7 +78,7 @@ func TestWakeOnFacts(t *testing.T) {
 func TestWakeFailedRunDoesNotRewake(t *testing.T) {
 	t.Parallel()
 	for _, newer := range []bool{false, true} {
-		rigs(t, func(t *testing.T, r *rig) {
+		oneRig(t, func(t *testing.T, r *rig) {
 			b := r.idle(t, "1").Branch
 			job := r.queued(t, b, "q1")
 			before := r.runCount(t)
@@ -111,7 +111,7 @@ func TestWakeFailedRunDoesNotRewake(t *testing.T) {
 // config wins over an earlier run's.
 func TestWakeConfig(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		b := r.idle(t, "1").Branch
 		r.config = domain.ConfigSnapshot{Body: snapshot("receipt"), Mode: agentdomain.ModeChat, FgWindow: time.Second}
 		job := r.queued(t, b, "q1")
@@ -130,7 +130,7 @@ func TestWakeConfig(t *testing.T) {
 // delivers it starts with it.
 func TestQueuedSendCarriesConfig(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		b := r.idle(t, "1").Branch
 		r.config = domain.ConfigSnapshot{Body: snapshot("queued"), Mode: agentdomain.ModeAgent, FgWindow: time.Minute}
 		if out := r.send(t, b, "k2"); out.Queued {
@@ -180,7 +180,7 @@ func (c *countingRuns) Last(ctx context.Context, b kernel.BranchID) (*domain.Rec
 func TestWakeOnFactsReadsRunsOnlyWhenPending(t *testing.T) {
 	t.Parallel()
 	for _, pending := range []bool{false, true} {
-		rigs(t, func(t *testing.T, r *rig) {
+		oneRig(t, func(t *testing.T, r *rig) {
 			b := r.idle(t, "1").Branch
 			job := runapp.WakeJob{Kind: runapp.WakeBranch, Owner: owner, Branch: b}
 			if pending {
@@ -202,7 +202,7 @@ func TestWakeOnFactsReadsRunsOnlyWhenPending(t *testing.T) {
 // decides, and a rejection takes no slot.
 func TestContinueRun(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		answered := r.idle(t, "1")
 		before := r.runCount(t)
 		if _, err := r.admission().ContinueRun(ctx, p1, answered.Branch, "c1"); !errors.Is(err, domain.ErrNotContinuable) ||

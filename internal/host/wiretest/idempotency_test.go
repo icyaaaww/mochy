@@ -53,7 +53,7 @@ func TestCompatRunIDIdempotency(t *testing.T) {
 	var branch string
 	for i, reply := range replies {
 		fs := frames(t, reply)
-		if statuses[i] != 200 || len(fs) == 0 || fs[0]["type"] != "RUN_STARTED" || fs[0]["runId"] != "same-key" {
+		if statuses[i] != 200 || len(fs) == 0 || fs[0]["type"] != "RUN_STARTED" || fs[0]["runId"] != "same-key" || fs[len(fs)-1]["type"] != "RUN_FINISHED" {
 			t.Fatalf("request %d: %d %s", i, statuses[i], reply)
 		}
 		if i == 0 {
@@ -78,7 +78,7 @@ func TestCompatRunIDIdempotency(t *testing.T) {
 	assertSingle()
 	r := c.request(http.MethodPost, "/api/v1/chat", body, token)
 	fs := frames(t, r.Body.String())
-	if r.Code != 200 || len(fs) == 0 || fs[len(fs)-1]["type"] != "RUN_FINISHED" {
+	if r.Code != 200 || len(fs) == 0 || fs[0]["type"] != "RUN_STARTED" || fs[len(fs)-1]["type"] != "RUN_FINISHED" {
 		t.Fatalf("replay: %d %s", r.Code, r.Body.String())
 	}
 	assertSingle()
@@ -144,7 +144,9 @@ func TestCompatRunKeysAreScopedToOwner(t *testing.T) {
 		a := first.request(http.MethodPost, "/api/v1/chat", first.chat("shared-key", "first question"), token)
 		b := second.request(http.MethodPost, "/api/v1/chat", second.chat("shared-key", "second question"), otherToken)
 		fa, fb := frames(t, a.Body.String()), frames(t, b.Body.String())
-		if a.Code != 200 || b.Code != 200 || len(fa) == 0 || len(fb) == 0 {
+		if a.Code != 200 || b.Code != 200 || len(fa) == 0 || len(fb) == 0 ||
+			fa[0]["type"] != "RUN_STARTED" || fa[len(fa)-1]["type"] != "RUN_FINISHED" ||
+			fb[0]["type"] != "RUN_STARTED" || fb[len(fb)-1]["type"] != "RUN_FINISHED" {
 			t.Fatalf("chat statuses %d %s / %d %s", a.Code, a.Body.String(), b.Code, b.Body.String())
 		}
 		if fa[0]["sessionId"] == fb[0]["sessionId"] || len(up.Requests()) != 2 {

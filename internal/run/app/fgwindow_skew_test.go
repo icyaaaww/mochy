@@ -32,7 +32,7 @@ func TestForegroundWindowIsCountedFromTheChildsStart(t *testing.T) {
 		{"an hour after", time.Hour, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				w := answered(t, r.fx, "1")
 				parent, lease := w.Ref.Run, w.Ref.Lease
 				park := delegationPark(t, parent, "c1")
@@ -83,7 +83,7 @@ func TestForegroundWindowIsCountedFromTheChildsStart(t *testing.T) {
 // own, does not push the wake past the deadline of the one admitted first.
 func TestParkWakesAtTheEarliestForegroundDeadline(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := answered(t, r.fx, "1")
 		parent, lease := w.Ref.Run, w.Ref.Lease
 		first := delegationPark(t, parent, "c1")

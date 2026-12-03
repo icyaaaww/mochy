@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -16,11 +15,7 @@ import (
 	"testing"
 	"time"
 
-	identitydata "github.com/mochyai/mochy/internal/identity/data"
 	"github.com/mochyai/mochy/internal/identity/oidc/oidctest"
-	"github.com/mochyai/mochy/internal/store"
-	"github.com/mochyai/mochy/internal/store/pg"
-	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
@@ -415,20 +410,7 @@ func TestOIDCSessionAcrossInstances(t *testing.T) {
 	if code, _ := newClient(t, addrA, other.Value).do(http.MethodGet, "/api/auth/userinfo", nil); code != http.StatusOK {
 		t.Fatalf("u2 before the row is deleted = %d", code)
 	}
-	db, err := pg.Open(t.Context(), dsn, []store.Migrations{identitydata.Migrations()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		_, err := query.Of(tx).Exec(`DELETE FROM identity_sessions WHERE subject = 'u2'`)
-		return err
-	})
-	if cerr := db.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	deleteIdentitySession(t, dsn, "u2")
 	if code, _ := newClient(t, addrA, other.Value).do(http.MethodGet, "/api/auth/userinfo", nil); code != http.StatusUnauthorized {
 		t.Fatalf("u2 after an operator deleted its session row = %d; want 401", code)
 	}

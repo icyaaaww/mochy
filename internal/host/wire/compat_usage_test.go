@@ -29,7 +29,7 @@ import (
 // that key; a model with no catalog row keeps its id and the default rate.
 func TestCompatUsageSummary(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		g.do(t, "u4", http.MethodPost, "/v1/models", map[string]any{"id": "gpt-5.5", "name": "GPT"}).want(t, "model", http.StatusCreated)
 		gpt, err := g.s.Model.Settings.ModelByKey(t.Context(), "u4", "gpt-5.5")

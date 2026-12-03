@@ -47,7 +47,7 @@ func spawn(t *testing.T, r *rig, w loop.Write, in runapp.DelegationIntent) rundo
 func TestSubagentBranchStartsWithoutEnvironment(t *testing.T) {
 	t.Parallel()
 	for _, fork := range []bool{false, true} {
-		rigs(t, func(t *testing.T, r *rig) {
+		oneRig(t, func(t *testing.T, r *rig) {
 			w := answered(t, r.fx, "1")
 			focus(t, r.fx, w.Branch, "m1")
 			child := spawn(t, r, w, runapp.DelegationIntent{Task: "find it", Title: "Explore", Fork: fork, Call: "call_1"})
@@ -75,7 +75,7 @@ func TestSubagentBranchStartsWithoutEnvironment(t *testing.T) {
 func TestSendNowBeforeParkMovesTheChildrenAtPark(t *testing.T) {
 	t.Parallel()
 	for _, sent := range []bool{true, false} {
-		rigs(t, func(t *testing.T, r *rig) {
+		oneRig(t, func(t *testing.T, r *rig) {
 			w := answered(t, r.fx, "1")
 			if sent {
 				if _, err := r.sendNow().Do(ctx, p1, runapp.SendInput{Branch: w.Branch, Key: "now", Message: text("now")}); err != nil {
@@ -98,7 +98,7 @@ func TestSendNowBeforeParkMovesTheChildrenAtPark(t *testing.T) {
 // once, which settles the call with the started receipt.
 func TestBackgroundSubagentWakesTheParentAtOnce(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := answered(t, r.fx, "1")
 		gen := attemptItem(t, r.fx, w.Ref.Run).WaitGen
 		child := spawn(t, r, w, runapp.DelegationIntent{Task: "slow", Title: "Slow", Background: true})
@@ -117,7 +117,7 @@ func TestBackgroundSubagentWakesTheParentAtOnce(t *testing.T) {
 // levels, counted along the run that delegates; a fork may not fork.
 func TestDelegationsCheckTheSpawnTree(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		check := runapp.NewDelegations(r.Runs, r.Stores.Conversation)
 		w := answered(t, r.fx, "1")
 		fresh := runapp.DelegationIntent{Task: "p", Title: "Deeper"}
@@ -161,7 +161,7 @@ func TestDelegationsCheckTheSpawnTree(t *testing.T) {
 // accepts a direct sub-agent whether it is running or idle.
 func TestDelegationsCheckTheSession(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		check := runapp.NewDelegations(r.Runs, r.Stores.Conversation)
 		w := answered(t, r.fx, "1")
 		child := spawn(t, r, w, runapp.DelegationIntent{Task: "p", Title: "Worker"})
@@ -188,7 +188,7 @@ func TestDelegationsCheckTheSession(t *testing.T) {
 // follow-up as its message, the earlier run as it ended.
 func TestSubagentFollowUpRunsTheChildsBranchAgain(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := answered(t, r.fx, "1")
 		first := spawn(t, r, w, runapp.DelegationIntent{Task: "first", Title: "Worker"})
 		r.drive = drivesDone
@@ -221,7 +221,7 @@ func TestSubagentFollowUpRunsTheChildsBranchAgain(t *testing.T) {
 // its own, so deleting the parent's branch leaves it.
 func TestDeletingTheParentKeepsTheSubagent(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := answered(t, r.fx, "1")
 		child := spawn(t, r, w, runapp.DelegationIntent{Task: "p", Title: "Kept"})
 		r.drive = drivesDone

@@ -100,6 +100,12 @@ func rigs(t *testing.T, fn func(t *testing.T, r *rig)) {
 	both(t, func(t *testing.T, d fx) { fn(t, newRig(t, d)) })
 }
 
+// oneRig runs fn on a rig on the single engine selected by matrix.One.
+func oneRig(t *testing.T, fn func(t *testing.T, r *rig)) {
+	t.Helper()
+	one(t, func(t *testing.T, d fx) { fn(t, newRig(t, d)) })
+}
+
 func (r *rig) Resolve(_ context.Context, _ kernel.OwnerID, b kernel.BranchID, sel *runapp.AgentSelection) (rundomain.ConfigSnapshot, error) {
 	if r.resolve != nil {
 		r.resolve()

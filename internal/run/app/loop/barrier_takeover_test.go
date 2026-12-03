@@ -346,7 +346,7 @@ func TestBarrierDisabledRunningAgentDeliversRealResult(t *testing.T) {
 // without deadlocking, moving a serial batch to background on send-now.
 func TestBarrierTakeoverStepDispatchSendNow(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{text: "done", stop: "stop"})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()

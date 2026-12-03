@@ -1,0 +1,23 @@
+# <file> <count> for the test_utility_class_asserts rule in ratchet.conf. A count may only go down;
+# remove a file once it reaches zero. Recorded 2026-12-03 from origin/main 064cdff4.
+e2e/conversation-history-loading.spec.ts 1
+src/components/chat/ChatCard.backToBottom.test.ts 1
+src/components/chat/ChatCard.rowSkip.test.ts 3
+src/components/chat/ChatCard.share.test.ts 1
+src/components/chat/ChatCard.virtual.test.ts 1
+src/components/chat/ChatSidebar.test.ts 4
+src/components/chat/DraftRouteHint.test.ts 1
+src/components/chat/MessageBubble.layout.test.ts 12
+src/components/chat/MessageBubble.retained.test.ts 5
+src/components/chat/ModelAvatar.test.ts 2
+src/components/chat/QueuedTurns.test.ts 5
+src/components/chat/RunTrouble.test.ts 3
+src/components/chat/SidebarNavBar.test.ts 5
+src/components/chat/ToolCallFileDetails.test.ts 2
+src/components/chat/TroubleAttempts.test.ts 3
+src/components/chat/agent/AgentAvatar.test.ts 2
+src/components/container-terminal/ContainerTerminalPane.test.ts 1
+src/components/file-preview/FilePreviewPane.test.ts 1
+src/layout/ChatLayout.test.ts 2
+src/shared/icons/icons.test.ts 2
+src/shared/ui/Collapse.test.ts 2

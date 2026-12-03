@@ -21,7 +21,7 @@ import (
 
 // testPGImage is the database the restart test owns: a container of its own,
 // never the shared test server, so restarting it drops every connection.
-const testPGImage = "postgres:17-alpine"
+const testPGImage = "postgres:17"
 
 // dockerPG is a PostgreSQL container the test may restart and remove.
 type dockerPG struct {

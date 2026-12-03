@@ -23,7 +23,7 @@ import (
 // TestSendNowElsewhereDetachesTheRunningTool through the commit's Hint).
 func TestSendNowMovesTheWholeBatch(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t,
 			turn{calls: []schema.ToolCall{call("c1", "Slow", `{"n":1}`), call("c2", "Slow", `{"n":2}`)}, stop: "tool_calls"},
 			turn{calls: []schema.ToolCall{call("c3", "Quick", `{}`)}, stop: "tool_calls"},

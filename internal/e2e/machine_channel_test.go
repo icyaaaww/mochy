@@ -86,41 +86,31 @@ func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
 	// Make the machine channel suspect the fast way: its stored key stops
 	// opening, one run gives it up for the server's channel, and the key is
 	// put back.
-	db, err := pg.Open(t.Context(), dsn, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	var original []byte
-	if err := db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		return query.Of(tx).QueryRow(`SELECT key_payload FROM model_channels WHERE id = ?`, homeKey).Scan(&original)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	setKey := func(payload []byte) {
-		t.Helper()
-		if err := db.InTx(context.Background(), func(_ context.Context, tx store.Tx) error {
-			_, err := query.Of(tx).Exec(`UPDATE model_channels SET key_payload = ? WHERE id = ?`, payload, homeKey)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setKey([]byte("broken"))
+	restoreKey := corruptChannelKey(t, dsn, homeKey)
 	upServer.Enqueue(fakeoai.Text("marked"))
 	mark := s.newTree(preset, "mark")
 	if es := s.follow(mark, "").toEnd(t); text(es) != "marked" {
 		t.Fatalf("the run that marks the channel = %q", text(es))
 	}
-	setKey(original)
-	t.Cleanup(func() { setKey(original) })
-	// The mark run blamed the machine channel; a failed path must not
-	// touch that record.
+	restoreKey()
+	// Named exception: no public HTTP API exposes model_channel_failures.failed_at
+	// yet; keep this direct check so the test still proves a failed machine path
+	// does not overwrite the mark run's failure timestamp.
+	db, err := pg.Open(t.Context(), dsn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	homeFailureKey := homeKey + "|" + upstreamModel
 	failureAt := func() int64 {
 		t.Helper()
 		var at int64
-		if err := db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-			return query.Of(tx).QueryRow(`SELECT COALESCE(MAX(failed_at), 0) FROM model_channel_failures`).Scan(&at)
+		if err := db.Read(t.Context(), func(_ context.Context, snap store.Snapshot) error {
+			return query.Of(snap).QueryRow(`SELECT COALESCE(MAX(failed_at), 0) FROM model_channel_failures WHERE channel = ?`, homeFailureKey).Scan(&at)
 		}); err != nil {
 			t.Fatal(err)
 		}

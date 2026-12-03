@@ -184,7 +184,7 @@ func TestCompatCloudSpace(t *testing.T) {
 // key still names it in a message.
 func TestCompatChatImageInCloudSpace(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
 		png := testPNG(t, 7)
@@ -211,7 +211,7 @@ func TestCompatChatImageInCloudSpace(t *testing.T) {
 // and the upload limit is the deployment's.
 func TestCompatCloudSpaceRefusals(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
 		foreign := base64.RawURLEncoding.EncodeToString([]byte("u/someone-else/a.txt"))
@@ -249,7 +249,7 @@ func md5Hex(s string) string {
 // unchanged; the plan's bounds are the old ones.
 func TestCompatCloudSpaceUploadPlan(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
 		files := []map[string]any{

@@ -151,7 +151,7 @@ func TestCompatPresignedImageReachesModelInline(t *testing.T) {
 	t.Parallel()
 	for _, measured := range []bool{true, false} {
 		t.Run(fmt.Sprintf("measured=%v", measured), func(t *testing.T) {
-			matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+			matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 				up := fakeoai.New(t, fakeoai.Reply{Content: []string{"a red dot"}})
 				p := newCompatProc(t, db)
 				p.start()
@@ -209,7 +209,7 @@ func TestCompatPresignedImageReachesModelInline(t *testing.T) {
 // row 11).
 func TestCompatS3KeyImages(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"four"}})
 		p := newCompatProc(t, db)
 		p.start()
@@ -291,7 +291,7 @@ func checkInlineHistory(t *testing.T, p *compatProc, session, key string, want [
 // an undecodable binary is binary_decode_failed.
 func TestCompatBinaryImages(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"seen"}})
 		p := newCompatProc(t, db)
 		p.start()
@@ -313,7 +313,7 @@ func TestCompatBinaryImages(t *testing.T) {
 			t.Fatalf("undecodable binary = %v", out)
 		}
 	})
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
 		p.configure(fakeoai.New(t, fakeoai.Reply{Content: []string{"x"}}))

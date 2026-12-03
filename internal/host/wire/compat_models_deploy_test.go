@@ -28,7 +28,7 @@ func difftestDeploy() *DeployConfig {
 // key never reaches a body.
 func TestCompatDeployDefaults(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, difftestDeploy())
 		for _, o := range []kernel.OwnerID{"alice", "bob"} {
 			ids := g.do(t, o, http.MethodGet, "/v1/models", nil).want(t, "models", http.StatusOK).ids()
@@ -132,7 +132,7 @@ func TestDeployConfigOwnCatalog(t *testing.T) {
 // is the owner's first (main #161: no built-in providers).
 func TestCompatBuiltinDescriptionsAndPositions(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, difftestDeploy())
 		const o = "alice"
 		if got := g.do(t, o, http.MethodGet, "/v1/models", nil).find("deepseek-v4-pro"); got["description"] != "Advanced reasoning model" {

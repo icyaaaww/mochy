@@ -84,7 +84,7 @@ func notices(t *testing.T, d fx, b kernel.BranchID) []inboxdomain.Item {
 
 func TestRunEndBackgroundChildNotifiesParent(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, _, child := delegated(t, d)
 		err := d.Exec.SetDelivery(ctx, execapp.SetDeliveryCmd{ID: child.Exec(), D: execdomain.Background})
 		if err != nil {
@@ -113,7 +113,7 @@ func TestRunEndBackgroundChildNotifiesParent(t *testing.T) {
 
 func TestRunEndForegroundChildWakesParent(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, in, child := delegated(t, d)
 		before := itemOf(t, d, in).WaitGen
 		endChild(t, d, child)

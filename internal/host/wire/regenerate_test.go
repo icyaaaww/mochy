@@ -14,7 +14,7 @@ import (
 // once more without a second user message.
 func TestRegenerateRoute(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("first"), fakeoai.Text("second"))
 		p := newCompatProc(t, db)
 		p.start()

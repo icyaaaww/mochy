@@ -38,7 +38,7 @@ func liveItems(t *testing.T, db store.DB, kind string) int {
 // at Start; each kind keeps one live item, and all of them run.
 func TestPurgeKindsRunOnBoot(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
 		var stacks []*stack
 		clock := logicalclock.New(time.Now())

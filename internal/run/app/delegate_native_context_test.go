@@ -108,7 +108,7 @@ func TestDelegateForkFromNativeContextEntry(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				parent := answered(t, r.fx, "parent-native")
 
 				// Append a native ContextEpochEntry followed by an open assistant

@@ -173,7 +173,7 @@ func TestEachBoundaryWithNewUserTurnsAsksOnce(t *testing.T) {
 // the nodes the contributors gave instead of asking them again.
 func TestRetriedMidRunBoundaryReusesNodes(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t)
 		h.tool("read", idem, reply("file"))
 		h.model.turns = []turn{

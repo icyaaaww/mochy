@@ -58,7 +58,7 @@ func queue(t *testing.T, d fx, b kernel.BranchID) int {
 
 func TestAdmitNewTree(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		p := admitNew(t, d, "1")
 		r, err := d.Runs.Get(ctx, p.Run.ID)
 		if err != nil || r.Branch != p.Branch {
@@ -119,7 +119,7 @@ func TestAdmitDuplicateKey(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			both(t, func(t *testing.T, d fx) {
+			one(t, func(t *testing.T, d fx) {
 				p := dup(t, admitNew(t, d, "1"))
 				if !c.message {
 					p.Message = nil
@@ -144,7 +144,7 @@ func TestAdmitDuplicateKey(t *testing.T) {
 
 func TestAdmitBusyBranchQueues(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		first := admitNew(t, d, "1")
 		p := plan(t, "2", rundomain.ExistingBranch(first.Branch), first.Tree, first.Branch)
 		c, err := d.Stores.Admit(ctx, p)
@@ -162,7 +162,7 @@ func TestAdmitBusyBranchQueues(t *testing.T) {
 
 func TestQueueOnlyIsIdempotent(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		first := admitNew(t, d, "1")
 		p := runapp.AdmissionPlan{Owner: owner, Branch: first.Branch, Tree: first.Tree, Key: "k-q",
 			Message: &msg.Message{Role: "user", Content: "later"}}

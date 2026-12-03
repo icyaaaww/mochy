@@ -8,7 +8,7 @@
 - **【已有·不在 CI】**：命令或脚本存在，但没人自动跑，结果靠自觉。
 - **【规划中】**：规则已定，脚本或用例还没写。
 
-CI 只有一个 workflow：`.github/workflows/ci-cd.yml`。分支保护是否要求这些 job 通过才能合并：待核实。
+前端 CI 由根目录的 `.github/workflows/web.yml` 管（护栏、lint、单测与覆盖率、镜像构建与发布），真前后端浏览器联调由无 `paths` 过滤的 `.github/workflows/live.yml` 管（同一提交的 `web/dist` 与真 `cmd/server`，禁打桩、零重试）。分支保护是否要求这些 job 通过才能合并：待核实。
 
 ## 1. 原则
 
@@ -23,7 +23,7 @@ CI 只有一个 workflow：`.github/workflows/ci-cd.yml`。分支保护是否要
 - jsdom 没有布局，也不加载 SFC 样式，几何类结论必须到真实浏览器里量；
 - 模拟器在 load 前就出帧，真机不会；冷启动、帧时序、iOS 视口类结论只认真机。
 
-**形同虚设的门禁要么进 CI，要么删。** 看起来在保护、实际不跑的检查比没有更糟，因为它让人以为有保护。覆盖率阈值原来是 30/25/20/30、CI 又不跑，等于没有；现在 CI 跑 `bun run test:coverage`，阈值贴着实测值（见 3.5）。Playwright 整体不在 CI，它是手动验收工具，不是门禁，文档里也不把它算作保护。
+**形同虚设的门禁要么进 CI，要么删。** 看起来在保护、实际不跑的检查比没有更糟，因为它让人以为有保护。覆盖率阈值原来是 30/25/20/30、CI 又不跑，等于没有；现在 CI 跑 `bun run test:coverage`，按架构层对核心逻辑通配设硬地板（见 3.5）。真前后端浏览器联调（`e2e/live/`）已独立接入 `.github/workflows/live.yml` 并做 fail-closed 核验；其余依赖 mock 的 Playwright spec 仍在 CI 外，只作手动验收工具，不计作门禁保护。
 
 **门禁只用确定性的计数，耗时只报告。** 耗时受机器负载影响，拿来判失败会天天误报。能当门禁的是字节数、调用次数、挂载行数、坐标差这类同输入必同输出的量。耗时数据只用于前后对比的报告。
 
@@ -92,13 +92,14 @@ ESLint（`eslint.config.js`）另有两组 `no-restricted-imports`：兼容层�
 
 这类问题 dev server 永远看不到。改入口、分包、新增 HTML 入口时，要在生产构建产物上验证，不能只看 dev。
 
-### 3.4 Playwright 【已有·不在 CI】
+### 3.4 Playwright（live 在 CI，其余手动验收）
 
-| 配置 | 用途 | 跑法 |
-|---|---|---|
-| `playwright.config.ts` | `e2e/*.spec.ts`，单个 chromium project（Desktop Chrome，1280×720），webServer 起 dev server 在 5173；CI 环境下重试 2 次、1 个 worker | `bun run e2e` |
-| `playwright.agent.config.ts` | 同一批 spec 跑 desktop（1280×800）和 mobile（390×844，触屏）两个 project；2 个 worker，不重试，屏蔽 Service Worker，baseURL 5199；不起 webServer，要自己先起 preview | `bunx playwright test --config=playwright.agent.config.ts`（没有 package script） |
-| `e2e/background-tasks.cdp.mjs` | 后台工具的 8 个场景，跑真实后端和真实模型 | `bun run e2e:background <场景>` |
+| 配置 | 用途 | 跑法 | 状态 |
+|---|---|---|---|
+| `playwright.live.config.ts` | `e2e/live/**/*.live.ts`，单 worker、`retries: 0`，拉起同提交的 `-race` `cmd/server` + 生产 `web/dist` + 本地假模型上游，覆盖主干流式发送与无缓存落盘复访、中途停止、活动流断线重连，零浏览器路由打桩 | `bun run test:e2e:live && node scripts/verify-live-report.mjs` | 在 `.github/workflows/live.yml` 自动运行（无 `paths` 过滤，fail-closed 核验具名用例、零重试及真实 `/api/*` 与上游流量；当前不阻断 `web.yml` 镜像发布） |
+| `playwright.config.ts` | `e2e/*.spec.ts`，单个 chromium project（Desktop Chrome，1280×720），webServer 起 dev server 在 5173；CI 环境下重试 2 次、1 个 worker | `bun run e2e` | 【已有·不在 CI】 |
+| `playwright.agent.config.ts` | 同一批 spec 跑 desktop（1280×800）和 mobile（390×844，触屏）两个 project；2 个 worker，不重试，屏蔽 Service Worker，baseURL 5199；不起 webServer，要自己先起 preview | `bunx playwright test --config=playwright.agent.config.ts`（没有 package script） | 【已有·不在 CI】 |
+| `e2e/background-tasks.cdp.mjs` | 后台工具的 8 个场景，跑真实后端和真实模型 | `bun run e2e:background <场景>` | 【已有·不在 CI】 |
 
 要点：
 
@@ -112,7 +113,15 @@ ESLint（`eslint.config.js`）另有两组 `no-restricted-imports`：兼容层�
 
 ### 3.5 覆盖率 【已强制】
 
-CI 的单测步骤跑 `bun run test:coverage`。阈值在 `vitest.config.ts`：lines 85 / functions 79 / branches 85 / statements 85，比定阈值时的实测（87.7 / 81.7 / 88.0 / 87.7）低 2–3 个点。它挡的是一次加进大量没测的代码；覆盖率涨了就把阈值跟着调高，不调低。
+CI 的单测步骤跑 `bun run test:coverage`。`vitest.config.ts` 不再使用单一全局硬线，而是按架构层对全部核心逻辑（含未来新增 feature）设置 8 组通配防滑坡地板：
+
+- 流式传输与 AG-UI 状态机：`src/shared/api/sse/**`（90 / 90 / 85 / 90）、`src/features/chat/composables/agUiStreamHandler.ts`（90 / 90 / 88 / 90）；
+- Feature 领域逻辑：`src/features/*/{stores,composables,mappers,utils,lib}/**`（90 / 85 / 82 / 90）、`src/features/*/api/**`（90 / 90 / 50 / 90）、`src/features/**/*.ts`（90 / 85 / 80 / 90）；
+- 共享底座：`src/shared/{api,stores,composables,motion,theme,uri,services,lib,utils,models,experience}/**`（90 / 85 / 78 / 90）；
+- 组件与布局纯 TypeScript 逻辑：`src/{components,layout}/**/*.ts`（95 / 93 / 84 / 95）；
+- 路由：`src/router/**`（90 / 35 / 85 / 90，懒加载箭头拉低函数率）。
+
+以上四项依次为 lines / functions / branches / statements。`*.vue` 视图文件继续留在覆盖率报告里供观测，但不设硬阈值，避免为凑覆盖率写浅挂载凑数测试。覆盖率稳步提升后跟着调高对应地板，不随意调低。
 
 ### 3.6 verify 脚本 【已有·不在 CI】
 
@@ -263,7 +272,7 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 
 ## 8. 防腐脚本 【已强制】
 
-入口：`bun run guard`（形状和存量计数）、`bun run guard:hygiene`（提交卫生，查暂存区）。CI 的 `guard` job 三个都跑，`promote` 依赖它。提交前检查用仓库里的钩子：在 worktree 里执行一次 `git config core.hooksPath .githooks`。
+入口：`bun run guard`（形状和存量计数）、`bun run guard:hygiene`（提交卫生，查暂存区）。CI（`web.yml`）的 `lint` job 三个都跑，`promote` 依赖它。提交前检查用仓库里的钩子：在 worktree 里执行一次 `git config core.hooksPath .githooks`。
 
 **`scripts/guard/shape.sh`：文件和目录形状。**
 
@@ -277,10 +286,12 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 
 1000 行的硬上限按"agent 一次能读完一个文件"来定。存量不要求立刻拆，只要求不再变大。
 
-**`scripts/guard/ratchet.sh`：只降不升的存量计数。** 规则写在 `scripts/guard/ratchet.conf`，每条规则按文件统计命中数，记录在 `scripts/guard/ratchet/<规则>.txt`。没登记的文件必须为 0；登记的文件不许变多；降到 0 必须删掉这一行。清单为空的规则就是硬禁止。今天三条：
+**`scripts/guard/ratchet.sh`：只降不升的存量计数。** 规则写在 `scripts/guard/ratchet.conf`，每条规则按文件统计命中数，记录在 `scripts/guard/ratchet/<规则>.txt`。没登记的文件必须为 0；登记的文件不许变多；降到 0 必须删掉这一行。清单为空的规则就是硬禁止。今天五条：
 
 - `tokens`：散落的颜色字面量（纯黑、纯白加透明度不算，它们是遮罩和阴影）、`px` 写死的字号、非 hugeicons 的图标 import。token 和主题的源文件不计，注释行不计。
 - `test_class_selectors`：测试里按 CSS 类名定位元素（`querySelector('.x')`、`find('.x')`、`locator('.x')` 等）。
+- `test_utility_class_asserts`：测试里对 Tailwind 工具类做断言（`.classes()`、`.attributes('class')`、`toHaveClass()`、`classList.contains()` 参数内的 `bg-*`、`text-*`、`hidden`、`inline-flex` 等工具类字面量），按平衡括号收窄到当前断言调用，不误计语义类名或同行后续语句。
+- `live_e2e_no_stub`：`e2e/live/` 下禁止 `.route(` / `.routeFromHAR(` / `.routeWebSocket(` / `.fulfill(` 路由打桩和非零 `retries`，且 `playwright.live.config.ts` 必须保持 `retries: 0`。基线为空，硬禁止。
 - `process_refs`：注释里写工单、PR 编号（`UI#123`、`#211`）。今天为 0，所以是硬禁止。
 
 `scripts/guard/ratchet.sh --baseline <规则>` 打印当前计数。
@@ -297,12 +308,13 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 | ESLint（含两组 import 限制） | `bun run lint` | 【已强制】只扫 `src`，warning 不挡 |
 | vue-tsc | `bun run type-check` | 【已强制】不含 e2e、scripts、测试配置 |
 | 锁文件 | `bun install --frozen-lockfile` | 【已强制】 |
-| Vitest 全量与覆盖率阈值 | `bun run test:coverage` | 【已强制】 |
+| Vitest 全量与覆盖率阈值 | `bun run test:coverage` | 【已强制】8 组核心逻辑通配地板，`*.vue` 不设硬线 |
 | 架构测试、生成物比对、dev 隔离 | 随 vitest | 【已强制】feature 间依赖登记成只减不增的名单 |
 | 构建期断言 | `bun run build`（CI 在 Docker 里） | 【已强制】 |
 | 计数类性能断言（挂载行数、高亮次数、录制体积） | 随 vitest | 【已强制】 |
 | 单元级差分测试 | 随 vitest | 【已强制】只有固定切点 |
 | Trivy 镜像扫描 | CI security scan job | 推送到 main 触发前端工作流或在 main 手动补发时运行，不挡发布 |
+| Playwright live 联调 | `bun run test:e2e:live && node scripts/verify-live-report.mjs`（`.github/workflows/live.yml`） | 在 CI 运行（无 `paths` 过滤、fail-closed 核验），当前不阻断 `web.yml` 发布 |
 | 改过的测试推送前先跑 | `bunx vitest run <文件>` | 约定，不在 CI |
 | Playwright 默认配置 | `bun run e2e` | 【已有·不在 CI】，手动验收用，不算门禁 |
 | Playwright agent 矩阵 | `bunx playwright test --config=playwright.agent.config.ts` | 【已有·不在 CI】 |
@@ -314,7 +326,7 @@ UI 类脚本只用内置演示会话，不发消息、不保存配置，结束�
 | 渲染次数、长任务个数 | — | 【规划中】 |
 | 随机切点差分、流式 reducer 对重放 | — | 【规划中】 |
 | 动效采样门禁 | — | 【规划中】 |
-| 形状、存量计数（token、测试类名、注释编号）、提交卫生 | `bun run guard`、`bun run guard:hygiene`、CI `guard` job | 【已强制】 |
+| 形状、存量计数（token、测试类名、工具类断言、live 禁桩、注释编号）、提交卫生 | `bun run guard`、`bun run guard:hygiene`、`web.yml` `lint` job | 【已强制】 |
 | WebKit / 真机 | XCUITest、人眼 | 不进门禁 |
 
 

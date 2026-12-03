@@ -21,7 +21,7 @@ import (
 // none.
 func TestRunEndedReactions(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, in := claimed(t, d, "1", time.Minute)
 		var calls []string
 		var got []rundomain.RunEnded
@@ -90,7 +90,7 @@ func TestRunEndedSucceededReflectsOutcome(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			both(t, func(t *testing.T, d fx) {
+			one(t, func(t *testing.T, d fx) {
 				w, in := claimed(t, d, "1", time.Minute)
 				var got rundomain.RunEnded
 				var called bool

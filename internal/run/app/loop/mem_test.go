@@ -47,15 +47,9 @@ type mem struct {
 	seeded kernel.Seq
 }
 
-// newMem is a mem on a fresh store of the engine the test run selects: SQLite
-// normally, PG when the test server's DSN is set, so the cases that open one
-// store instead of taking both legs still meet PG's visibility and lock rules.
+// newMem is a mem on a fresh store of matrix.OneEngine.
 func newMem(t *testing.T) *mem {
-	e := store.EngineSQLite
-	if os.Getenv(matrix.DSNEnv) != "" {
-		e = store.EnginePG
-	}
-	return newMemOf(t, e)
+	return newMemOf(t, matrix.OneEngine())
 }
 
 // The single-store harness opens the engine the test run selects: PG when the

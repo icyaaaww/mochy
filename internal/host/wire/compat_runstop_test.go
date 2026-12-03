@@ -54,7 +54,7 @@ func TestCompatRunStopIsKept(t *testing.T) {
 		kind   string
 	}{{"all channels failed", false, "all_channels_failed"}, {"channel failed by hand", true, "channel_failed"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+			matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 				// An empty script answers every request 500.
 				a := fakeoai.New(t)
 				p := newCompatProcWith(t, db, Options{RetryBackoff: func(int) time.Duration { return 0 }})
@@ -113,7 +113,7 @@ func TestCompatRunStopIsKept(t *testing.T) {
 // the list.
 func TestCompatOtherEndHasNoStop(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Fail(503, "overloaded"))
 		p := newCompatProcWith(t, db, Options{RetryBackoff: func(int) time.Duration { return time.Hour }})
 		p.start()

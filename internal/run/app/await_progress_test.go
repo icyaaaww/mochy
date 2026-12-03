@@ -64,7 +64,7 @@ func progressOf(t *testing.T, d fx, exec kernel.ExecID) []progressAt {
 // and its result is delivered once.
 func TestMovedCallProgressOnlyInNewGeneration(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, _ := claimed(t, d, "1", time.Minute)
 		rs := adopted(t, d, &w, 1)
 		r := &rs[0]

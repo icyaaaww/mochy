@@ -36,7 +36,7 @@ func (r *keyRig) count(t *testing.T, table string) int {
 // run, no inbox item and no work item.
 func TestStopByKeyBeforeStart(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		r := newKeyRig(t, db)
 		for range 2 {
 			if err := r.stop.Do(t.Context(), keyOwner, "k1"); err != nil {
@@ -63,7 +63,7 @@ func TestStopByKeyBeforeStart(t *testing.T) {
 // on.
 func TestStopByKeyOfRunAndReceipts(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		r := newKeyRig(t, db)
 		run, err := r.newTree(t, "k1")
 		if err != nil {

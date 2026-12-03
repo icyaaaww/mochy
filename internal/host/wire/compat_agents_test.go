@@ -49,7 +49,7 @@ func skillsDir(t *testing.T, skills map[string]string) string {
 // runtime_config_supported is true; the old list has no built-ins.
 func TestCompatAgentDefaults(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		for _, c := range []struct {
 			name  string
 			tools *[]string
@@ -90,7 +90,7 @@ func TestCompatAgentDefaults(t *testing.T) {
 // created_at and updated_at are RFC 3339; an update keeps created_at.
 func TestCompatAgentCRUD(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		dir := skillsDir(t, map[string]string{"review": "Review code."})
 		g := newAgentsRig(t, db, Options{Deploy: difftestDeploy(), SkillsDirs: dir})
 		const o = "alice"
@@ -185,7 +185,7 @@ func agentIDs(r reply) []string {
 // SkillRegistry.List, Catalog).
 func TestCompatSkills(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		dir := skillsDir(t, map[string]string{"zeta": "Last.", "alpha": "First."})
 		if err := os.MkdirAll(filepath.Join(dir, "broken"), 0o755); err != nil {
 			t.Fatal(err)

@@ -108,7 +108,7 @@ func TestAdmitImageLimits(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				withModel(t, r)
 				b := r.idle(t, "1").Branch
 				before := r.runCount(t)
@@ -129,7 +129,7 @@ func TestAdmitImageLimits(t *testing.T) {
 func TestAdmitImageKeysPort(t *testing.T) {
 	t.Parallel()
 	m := withImages(keyImage("u/other/images/uploaded/a.png"))
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		b := r.idle(t, "1").Branch
 		if _, err := r.admission().Send(ctx, p1, runapp.SendInput{Branch: b, Key: "k", Message: m}); !errors.Is(err, domain.ErrImageKeyForbidden) {
 			t.Fatalf("refused key: err = %v, want ErrImageKeyForbidden", err)
@@ -146,7 +146,7 @@ func TestAdmitImageKeysPort(t *testing.T) {
 // model.
 func TestSendNowImageChecked(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		withModel(t, r)
 		a := r.imageAdmission(ownKeys{}, textOnly{declared: true})
 		out, err := a.AdmitRun(ctx, p1, runapp.AdmitRunInput{Target: domain.NewTree(), Key: "k0", Message: text("hi")})
@@ -173,7 +173,7 @@ func TestSendNowImageChecked(t *testing.T) {
 // them, an empty tool list included.
 func TestInlineSelectionPassesThrough(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		b := r.idle(t, "1").Branch
 		sel := &runapp.AgentSelection{Inline: &runapp.InlineAgent{Tools: []string{}}, SystemPrompt: "be brief"}
 		if _, err := r.admission().Send(ctx, p1, runapp.SendInput{Branch: b, Key: "k", Message: text("hi"), Agent: sel}); err != nil {

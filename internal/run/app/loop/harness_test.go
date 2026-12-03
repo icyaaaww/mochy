@@ -85,9 +85,20 @@ type harness struct {
 // harnessFactory builds the harness of one engine's leg of harnesses.
 type harnessFactory func(t *testing.T, turns ...turn) *harness
 
-// harnesses runs fn on each engine, with the factory of that engine's
-// harness.
+// harnesses runs fn on the single engine selected by matrix.FreshOne (PG when
+// TEST_DATABASE_DSN is set, SQLite otherwise), supplying a factory that opens
+// a fresh store per call tied to the caller's t.
 func harnesses(t *testing.T, fn func(*testing.T, harnessFactory)) {
+	t.Helper()
+	matrix.FreshOne(t, migrations, func(t *testing.T, fresh func(*testing.T) store.DB) {
+		fn(t, func(t *testing.T, turns ...turn) *harness { return newHarnessOn(t, fresh(t), turns...) })
+	})
+}
+
+// harnessesBoth runs fn on both SQLite and PG, with the factory of each
+// engine's harness, for tests covering engine-sensitive concurrency,
+// transaction rollback/retry, wakeup, or NUL/text rules.
+func harnessesBoth(t *testing.T, fn func(*testing.T, harnessFactory)) {
 	t.Helper()
 	matrix.Fresh(t, migrations, func(t *testing.T, fresh func(*testing.T) store.DB) {
 		fn(t, func(t *testing.T, turns ...turn) *harness { return newHarnessOn(t, fresh(t), turns...) })

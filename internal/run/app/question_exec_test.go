@@ -21,7 +21,7 @@ func questionExec(t *testing.T, d fx, w loopapp.Write, r loopapp.ResultWrite) *e
 // without a work item.
 func TestAskStartsQuestionChild(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		rs := adopted(t, d, &w, 2)
 		rs[0].Effect, rs[0].Node = loopapp.EffectEnd, result(w, rs[0], "done", false)

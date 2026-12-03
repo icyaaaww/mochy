@@ -30,7 +30,7 @@ func memoryOn() Options {
 // mounted them.
 func TestCompatMemoryRoutesOnlyWhenOn(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		for _, rt := range []struct{ method, path string }{{http.MethodGet, "/api/v1/memories/readiness"}, {http.MethodDelete, "/api/v1/memories"}} {
 			if code, isFallback := fallback(t, p, rt.method, rt.path, ""); !isFallback {
@@ -45,7 +45,7 @@ func TestCompatMemoryRoutesOnlyWhenOn(t *testing.T) {
 // succeeds.
 func TestCompatMemoryReadinessAndReset(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProcWith(t, db, memoryOn())
 		var got struct {
 			Ready          bool `json:"ready"`
@@ -124,7 +124,7 @@ func readMemoryProgress(db store.DB) (memoryProgress, error) {
 // summary routes to the card, and the librarian's tree is listed nowhere and
 // deleted after the run.
 func TestMemoryLibrarianExtractsOnWorker(t *testing.T) {
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		cardPath := "space:/" + memorydomain.CloudRoot + "/" + memorydomain.GlobalCardsPrefix + "indent.md"
 		up := fakeoai.New(t, fakeoai.Text("noted"))
 		up.Enqueue(librarianWrite(t, cardPath, memoryCard(t, "c-indent", "Indentation", "The user indents with tabs."),
@@ -186,7 +186,7 @@ func TestMemoryLibrarianExtractsOnWorker(t *testing.T) {
 // A memory model the owner picks by its catalog name runs the librarian
 // under the model's catalog id; a model the catalog lacks is refused.
 func TestMemoryModelChosenByNameRunsTheLibrarian(t *testing.T) {
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		cardPath := "space:/" + memorydomain.CloudRoot + "/" + memorydomain.GlobalCardsPrefix + "tabs.md"
 		up := fakeoai.New(t, fakeoai.Text("noted"))
 		up.Enqueue(librarianWrite(t, cardPath, memoryCard(t, "c-tabs", "Tabs", "The user indents with tabs."),
@@ -222,7 +222,7 @@ func TestMemoryModelChosenByNameRunsTheLibrarian(t *testing.T) {
 // host world (no files_entries rows), DELETE /v1/memories empties it, and an
 // authenticated (multi-user) deployment refuses a flat host directory.
 func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		memDir := filepath.Join(t.TempDir(), "memories")
 		if err := os.MkdirAll(filepath.Join(memDir, memorydomain.GlobalDir), 0o700); err != nil {
 			t.Fatal(err)

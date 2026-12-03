@@ -224,7 +224,7 @@ func TestAdmitImageModelCapabilitiesGuards(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				r.config.Body = frozen(t, cat, tc.cfg)
 				r.config.Mode = tc.cfg.Mode
 				before := r.runCount(t)
@@ -258,7 +258,7 @@ func TestRegenerateAnchorImageGuards(t *testing.T) {
 		return keyImage("u/" + string(owner) + "/images/uploaded/" + n + ".png")
 	}
 
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		// Seed a branch whose user anchor carries 2 images.
 		r.config.Body = frozen(t, cat, agentdomain.RunConfig{Model: "m-i2i", Mode: agentdomain.ModeChat})
 		r.config.Mode = agentdomain.ModeChat
@@ -307,7 +307,7 @@ func TestRegenerateAnchorImageGuards(t *testing.T) {
 func TestPureImageInboxIsolationAndFailureProgression(t *testing.T) {
 	t.Parallel()
 	cat := testCatalog()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		// Start an active pure-image run on a new branch.
 		r.config.Body = frozen(t, cat, agentdomain.RunConfig{Model: "m-t2i", Mode: agentdomain.ModeChat})
 		r.config.Mode = agentdomain.ModeChat
@@ -439,7 +439,7 @@ func TestPureImageInboxIsolationAndFailureProgression(t *testing.T) {
 func TestNormalWakeStopsBeforeIsolatedPureImageItem(t *testing.T) {
 	t.Parallel()
 	cat := testCatalog()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		b := r.idle(t, "seed").Branch
 		a := r.imageAdmission(ownKeys{}, cat)
 
@@ -509,7 +509,7 @@ func enqueueTaskNotice(t *testing.T, r *rig, b kernel.BranchID, key, text string
 func TestWakeTaskNoticeDoesNotTriggerPureImageRun(t *testing.T) {
 	t.Parallel()
 	cat := testCatalog()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		r.config.Body = frozen(t, cat, agentdomain.RunConfig{Model: "m-t2i", Mode: agentdomain.ModeChat})
 		r.config.Mode = agentdomain.ModeChat
 		a := r.imageAdmission(ownKeys{}, cat)
@@ -562,7 +562,7 @@ func TestWakeTaskNoticeDoesNotTriggerPureImageRun(t *testing.T) {
 func TestWakeHeadWithdrawalAndEmptyQueueNeverRedraws(t *testing.T) {
 	t.Parallel()
 	cat := testCatalog()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		r.config.Body = frozen(t, cat, agentdomain.RunConfig{Model: "m-t2i", Mode: agentdomain.ModeChat})
 		r.config.Mode = agentdomain.ModeChat
 		a := r.imageAdmission(ownKeys{}, cat)
@@ -637,7 +637,7 @@ func TestWakeHeadWithdrawalAndEmptyQueueNeverRedraws(t *testing.T) {
 func TestRegenerateSiblingBranchAssistantAnchorChecksUserNode(t *testing.T) {
 	t.Parallel()
 	cat := testCatalog()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		// Seed root branch b1 with text-only user node u1 (no user images).
 		r.config.Body = frozen(t, cat, agentdomain.RunConfig{Model: "m-t2i", Mode: agentdomain.ModeChat})
 		r.config.Mode = agentdomain.ModeChat

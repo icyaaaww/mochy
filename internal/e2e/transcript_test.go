@@ -118,9 +118,11 @@ func (tr *transcript) String() string { return strings.Join(tr.lines, "\n") }
 type entry struct {
 	Kind string `json:"kind"`
 	Body struct {
-		ID    string `json:"id"`
-		Role  string `json:"role"`
-		Parts []struct {
+		ID         string `json:"id"`
+		Role       string `json:"role"`
+		Incomplete bool   `json:"incomplete"`
+		Superseded bool   `json:"superseded"`
+		Parts      []struct {
 			Type string `json:"t"`
 			Text string `json:"text"`
 			Key  string `json:"key"`

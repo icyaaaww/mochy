@@ -71,6 +71,7 @@ func TestRules(t *testing.T) {
 		{"directory without a layer", graph("billing/app -> run/data/sql", "conversation/app -> billing/app"),
 			[]string{"layers: billing has no layer"}},
 		{"unlayered test directories", graph("e2e -> testkit/fakeoai", "archtest -> kernel"), nil},
+		{"e2e runs SQL", graph("e2e -> store/query"), []string{"rule 1: e2e -> store/query: e2e observes"}},
 		{"providers, composition root and test kits reach the hint bus",
 			graph("store/app -> store/hintbus", "store/pg -> store/hintbus", "store/sqlite -> store/hintbus",
 				"host/wire -> store/hintbus", "cmd/server -> store/hintbus", "store/storetest/bustest -> store/hintbus"), nil},
@@ -128,5 +129,62 @@ func TestTestImports(t *testing.T) {
 	if len(got) != 2 || !strings.HasPrefix(got[0], "rule 3: run/app (test) imports github.com/stretchr/testify") ||
 		!strings.HasPrefix(got[1], "rule 3: store/pg (test) imports "+miniredis) {
 		t.Fatalf("rule3 = %q, want the assertion library and miniredis outside the bus's tests refused", got)
+	}
+}
+
+// TestE2EQueryRule verifies the bidirectional ratchet on internal/e2e files
+// importing direct DB/data packages (store/query, store/pg, store/sqlite,
+// */data): listed files pass, unlisted files fail, test-only packages pass,
+// and stale entries fail once their imports are removed.
+func TestE2EQueryRule(t *testing.T) {
+	allow := map[string]string{
+		"allowed_test.go": "named exception",
+		"stale_test.go":   "cleaned up",
+	}
+	m := graph()
+	e2e := m.pkg("e2e")
+	e2e.testFiles["allowed_test.go"] = map[imp]bool{in("store/query"): true, in("store/pg"): true, in("work/data"): true}
+	e2e.testFiles["new_query_test.go"] = map[imp]bool{in("store/query"): true}
+	e2e.testFiles["new_pg_test.go"] = map[imp]bool{in("store/pg"): true}
+	e2e.testFiles["new_sqlite_test.go"] = map[imp]bool{in("store/sqlite"): true}
+	e2e.testFiles["new_data_test.go"] = map[imp]bool{in("work/data"): true}
+	e2e.testFiles["clean_test.go"] = map[imp]bool{
+		in("testkit/fakeoai"):                true,
+		in("store/storetest/matrix"):         true,
+		in("model/data/protocol/prefixtest"): true,
+	}
+
+	got := ruleE2EQuery(m, allow)
+	want := []string{
+		"rule e2e-query: allowlist entry stale_test.go no longer imports store/query, store/pg, store/sqlite, or */data; remove it",
+		"rule e2e-query: e2e/new_data_test.go imports work/data; e2e observes the server through public interfaces",
+		"rule e2e-query: e2e/new_pg_test.go imports store/pg; e2e observes the server through public interfaces",
+		"rule e2e-query: e2e/new_query_test.go imports store/query; e2e observes the server through public interfaces",
+		"rule e2e-query: e2e/new_sqlite_test.go imports store/sqlite; e2e observes the server through public interfaces",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ruleE2EQuery = %q, want %q", got, want)
+	}
+
+	for _, f := range []string{"new_query_test.go", "new_pg_test.go", "new_sqlite_test.go", "new_data_test.go"} {
+		delete(e2e.testFiles, f)
+	}
+	delete(allow, "stale_test.go")
+	if got := ruleE2EQuery(m, allow); len(got) != 0 {
+		t.Fatalf("clean allowlist violations = %q, want none", got)
+	}
+
+	// Non-test production files under e2e must also be blocked from importing
+	// direct DB/data packages by rule 1.
+	e2e.prod[in("store/pg")] = true
+	e2e.prod[in("work/data")] = true
+	gotRule1 := rule1(m)
+	slices.Sort(gotRule1)
+	wantRule1 := []string{
+		"rule 1: e2e -> store/pg: e2e observes the server through public interfaces, not direct database or data-layer imports",
+		"rule 1: e2e -> work/data: e2e observes the server through public interfaces, not direct database or data-layer imports",
+	}
+	if !slices.Equal(gotRule1, wantRule1) {
+		t.Fatalf("rule1(e2e) = %q, want %q", gotRule1, wantRule1)
 	}
 }

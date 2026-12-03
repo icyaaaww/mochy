@@ -77,7 +77,7 @@ func TestAdmissionRefusesAnotherOwner(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				withModel(t, r)
 				idle := r.idle(t, "1")
 				busy := r.send(t, r.idle(t, "2").Branch, "busy").Branch

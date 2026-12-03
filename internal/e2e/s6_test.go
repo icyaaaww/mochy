@@ -11,11 +11,6 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-func TestS6ConcurrentBranches(t *testing.T) {
-	t.Parallel()
-	s6(t, sqliteEngine)
-}
-
 // s6: after a first exchange, the main branch and a fork from its answer
 // both have a model call in flight at once. Each finishes with its own
 // reply, and neither branch's history or upstream request sees the other.

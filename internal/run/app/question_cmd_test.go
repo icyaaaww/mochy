@@ -50,7 +50,7 @@ func timeoutDue(t *testing.T, d fx, q inboxdomain.Question) time.Time {
 // answer that does not fit is refused without ending the question.
 func TestAnswerTwiceReturnsSettled(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		_, _, q := askedQuestion(t, d)
 		u := questions(d)
 		if _, err := u.Answer(ctx, p1, q.ID(), pickDB("Nope")); !errors.Is(err, inboxdomain.ErrInvalidAnswer) {
@@ -92,7 +92,7 @@ func TestAnswerTwiceReturnsSettled(t *testing.T) {
 // nothing. The approval stays readable as granted for that call.
 func TestApprovalAnswerOnlyWakesTheRun(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, q := askedApproval(t, d)
 		gen := attemptItem(t, d, w.Ref.Run).WaitGen
 		before := workKinds(t, d)
@@ -145,7 +145,7 @@ func workKinds(t *testing.T, d fx) []string {
 // an answer is too late.
 func TestApprovalTimesOutAsDenial(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		_, q := askedApproval(t, d)
 		pres := inboxdomain.NewPresence(q.PresenceKey())
 		d.Stores.Clock = logicalclock.New(q.Deadline(pres))

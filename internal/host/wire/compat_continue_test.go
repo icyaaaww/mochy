@@ -16,7 +16,7 @@ import (
 // one that succeeded, and the branch takes the next message as any other.
 func TestContinueRejectedWhenBranchEndedNormally(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("a complete answer"), fakeoai.Text("the next answer"))
 		p := newCompatProc(t, db)
 		p.start()

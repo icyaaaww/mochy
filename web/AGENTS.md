@@ -21,6 +21,9 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用。本目录（`web/`）
 7. **只适配最新一代模型，不写渠道特判。** 前端按后端给的能力描述渲染，不按模型名或渠道名分支。（评审）
 8. **用户看过的原型就是交互基线。** 正式实现与原型的任何差异都要逐条告知。（评审）
 9. **提交卫生。** 不提交密钥、本机路径、内网地址、主机名、会话标识、构建产物、超过 1 MiB 的文件。（`scripts/guard/hygiene.sh`）
+10. **测试不断言 Tailwind 工具类。** 用语义状态（`aria-*`、`data-state`、`data-testid`）和可见行为断言，不拿样式工具类当行为规格。（`scripts/guard/ratchet.sh` 的 `test_utility_class_asserts` 规则，存量只降不升）
+11. **动效单测只测状态机契约。** 测起点/终点、打断、reduced-motion 与 owner 让渡，不测中间采样像素。（评审）
+12. **`web/e2e/live` 禁打桩且零重试。** 真前后端联调目录禁 `page.route`/`fulfill` 且 `retries: 0`。（`scripts/guard/ratchet.sh` 的 `live_e2e_no_stub` 规则与 `live.yml`）
 
 ## 3. 怎么干活
 

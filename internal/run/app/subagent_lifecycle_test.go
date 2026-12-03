@@ -49,7 +49,7 @@ func wakeSubagent(t *testing.T, r *rig, branch kernel.BranchID, key string) rund
 func TestSubagentReportsEveryRunToOriginalParent(t *testing.T) {
 	for _, background := range []bool{false, true} {
 		t.Run(fmt.Sprintf("background=%t", background), func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				parent := answered(t, r.fx, "parent")
 				child := spawn(t, r, parent, runapp.DelegationIntent{Task: "work", Title: "Child", Background: background})
 				// A queued completion is pending work even after the tool itself ended.
@@ -113,7 +113,7 @@ func TestSubagentReportsEveryRunToOriginalParent(t *testing.T) {
 }
 
 func TestSubagentWakeKeepsForkAndDepth(t *testing.T) {
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		parent := answered(t, r.fx, "parent")
 		child := spawn(t, r, parent, runapp.DelegationIntent{Task: "work", Title: "Fork", Fork: true, Background: true})
 		finishSubagentRun(t, r, child, "first-answer")
@@ -130,7 +130,7 @@ func TestSubagentWakeKeepsForkAndDepth(t *testing.T) {
 }
 
 func TestSubagentDirectMessageKeepsOriginalParent(t *testing.T) {
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		parent := answered(t, r.fx, "parent")
 		child := spawn(t, r, parent, runapp.DelegationIntent{Task: "work", Title: "Child"})
 		finishSubagentRun(t, r, child, "first-answer")
@@ -155,7 +155,7 @@ func TestSubagentDirectMessageKeepsOriginalParent(t *testing.T) {
 }
 
 func TestSubagentDeletedParentReceivesNoFurtherReport(t *testing.T) {
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		parent := answered(t, r.fx, "parent")
 		child := spawn(t, r, parent, runapp.DelegationIntent{Task: "work", Title: "Child", Background: true})
 		finishSubagentRun(t, r, child, "first-answer")
@@ -169,7 +169,7 @@ func TestSubagentDeletedParentReceivesNoFurtherReport(t *testing.T) {
 }
 
 func TestSubagentOtherParentBranchStillReportsToOriginal(t *testing.T) {
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		parent := answered(t, r.fx, "parent")
 		child := spawn(t, r, parent, runapp.DelegationIntent{Task: "work", Title: "Child"})
 		finishSubagentRun(t, r, child, "first-answer")
@@ -205,7 +205,7 @@ func TestSubagentOtherParentBranchStillReportsToOriginal(t *testing.T) {
 }
 
 func TestSubagentContinueReportsToOriginalParent(t *testing.T) {
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		parent := answered(t, r.fx, "parent")
 		child := spawn(t, r, parent, runapp.DelegationIntent{Task: "work", Title: "Child"})
 		failChild(t, r.fx, child)
@@ -223,7 +223,7 @@ func TestSubagentContinueReportsToOriginalParent(t *testing.T) {
 }
 
 func TestSubagentNestedWakeReportsThroughDirectParent(t *testing.T) {
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		parent := answered(t, r.fx, "parent")
 		child := spawn(t, r, parent, runapp.DelegationIntent{Task: "work", Title: "Child"})
 		finishSubagentRun(t, r, child, "first-answer")

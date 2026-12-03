@@ -144,7 +144,7 @@ func TestCanceledReclaimEndsEarlierGenExec(t *testing.T) {
 // its own node, incomplete, and closes its call as cancelled.
 func TestStopAfterFailedRoundCommit(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		h := newHarness(t, turn{text: "working", calls: []schema.ToolCall{call("d", "deploy", "{}")}, stop: "tool_calls"})
 		// The first round commit (after OpenStream and the initial Epoch

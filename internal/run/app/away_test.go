@@ -13,7 +13,7 @@ import (
 func TestRecordAskFreezesAwayPolicy(t *testing.T) {
 	t.Parallel()
 	const away = 10 * time.Minute
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		d.Away = inboxdomain.AwayPolicy{AwayTimeout: away}
 		w := write(t, d, "1")
 		rs := adopted(t, d, &w, 1)

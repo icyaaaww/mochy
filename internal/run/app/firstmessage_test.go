@@ -37,7 +37,7 @@ func userTexts(t *testing.T, d fx, b kernel.BranchID) []string {
 // the first message never was an inbox item.
 func TestStopBeforeFirstClaimKeepsFirstMessage(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		out, lease := r.admitOn(t, "k1")
 		if it := listed(t, r.fx, out.Branch); it.ActiveRun == nil {
 			t.Fatal("direct admission did not list running")
@@ -80,7 +80,7 @@ func TestStopBeforeFirstClaimKeepsFirstMessage(t *testing.T) {
 // so the run's first OpenStream shows its inbox_delivered.
 func TestWakeAdmissionMovesQueuedTurn(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := r.idle(t, "1")
 		busy := r.send(t, w.Branch, "busy")
 		q := r.send(t, w.Branch, "later")
@@ -126,7 +126,7 @@ func TestWakeAdmissionMovesQueuedTurn(t *testing.T) {
 // admits the run with the message moved into history.
 func TestAdmitWhileKeyHeldQueues(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := answered(t, r.fx, "1")
 		if err := r.EndRun(ctx, endPlan(t, r.fx, w.Ref.Run, w.Ref.Lease, domain.Completed())); err != nil {
 			t.Fatal(err)

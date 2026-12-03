@@ -27,7 +27,7 @@ func TestQueuedQuotesKeepFilesAndQuotes(t *testing.T) {
 	t.Parallel()
 	orig := "u/" + string(owner) + "/images/uploaded/orig.png"
 	upload := "u/" + string(owner) + "/images/uploaded/new.png"
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		a := r.admission()
 		seed, err := a.AdmitRun(ctx, p1, runapp.AdmitRunInput{Target: domain.NewTree(), Key: "seed", Message: withImages(keyImage(orig))})
 		if err != nil {
@@ -102,7 +102,7 @@ func TestQueuedQuotesKeepFilesAndQuotes(t *testing.T) {
 // on a branch a node another tree holds is not on its path.
 func TestUnreachableQuoteAdmitsNothing(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		a := r.admission()
 		img := keyImage("u/" + string(owner) + "/images/uploaded/other.png")
 		if _, err := a.AdmitRun(ctx, p1, runapp.AdmitRunInput{Target: domain.NewTree(), Key: "other", Message: withImages(img)}); err != nil {
@@ -156,7 +156,7 @@ func pictured(t *testing.T, r *rig, id string) (kernel.BranchID, kernel.NodeID) 
 // the branch the quote was resolved on is gone.
 func TestQuotingRetryReplaysTheAdmittedRun(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		a := r.admission()
 		b, node := pictured(t, r, "q")
 		m, err := msg.UserInput(wire.Parts{wire.Text{Text: "again"}, wire.Image{QuotedRef: resourceuri.AttachmentRef{Node: node}}})

@@ -39,7 +39,7 @@ func delegationPark(t *testing.T, run kernel.RunID, calls ...kernel.NodeID) loop
 // fills its result slot and wakes the parent.
 func TestDelegateParkAndSettle(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := answered(t, r.fx, "1")
 		parent, lease := w.Ref.Run, w.Ref.Lease
 		park := delegationPark(t, parent, "c1")
@@ -83,7 +83,7 @@ func TestDelegateParkAndSettle(t *testing.T) {
 
 func TestDelegateZombieParent(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := answered(t, r.fx, "1")
 		park := delegationPark(t, w.Ref.Run, "c1")
 		r.drive = func(loop.DriveInput) (loop.DriveResult, error) {
@@ -111,7 +111,7 @@ func (s staticConfigErr) Resolve(context.Context, kernel.OwnerID, kernel.BranchI
 func TestRefusedSubagentSettlesAsToolError(t *testing.T) {
 	t.Parallel()
 	t.Run("missing preset settles as tool error and wakes parent", func(t *testing.T) {
-		rigs(t, func(t *testing.T, r *rig) {
+		oneRig(t, func(t *testing.T, r *rig) {
 			w := answered(t, r.fx, "1")
 			in := runapp.DelegationIntent{Task: "work", Title: "Work", Agent: &runapp.AgentSelection{PresetID: "missing"}}
 			if err := runapp.NewDelegations(r.Runs, r.Stores.Conversation).Check(ctx, owner, w.Ref.Run, in); err != nil {
@@ -158,7 +158,7 @@ func TestRefusedSubagentSettlesAsToolError(t *testing.T) {
 	})
 
 	t.Run("busy follow-up queues alongside a new child", func(t *testing.T) {
-		rigs(t, func(t *testing.T, r *rig) {
+		oneRig(t, func(t *testing.T, r *rig) {
 			w, _, sub := delegated(t, r.fx)
 			parent, lease := w.Ref.Run, w.Ref.Lease
 			goodIntent, err := runapp.EncodeIntent(runapp.DelegationIntent{Task: "ok", Title: "Good"})
@@ -190,7 +190,7 @@ func TestRefusedSubagentSettlesAsToolError(t *testing.T) {
 	})
 
 	t.Run("storage error, lost lease and parent stop are never settled as tool results", func(t *testing.T) {
-		rigs(t, func(t *testing.T, r *rig) {
+		oneRig(t, func(t *testing.T, r *rig) {
 			w := answered(t, r.fx, "1")
 			in := runapp.DelegationIntent{Task: "work", Title: "Work", Agent: &runapp.AgentSelection{PresetID: "any"}}
 			intent, err := runapp.EncodeIntent(in)

@@ -99,7 +99,7 @@ func (f *follower) check(t *testing.T) {
 // ask_user_question frame finds the question committed.
 func TestAskFrameLiveOnlyAfterQuestionCommits(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		d.Away = inboxdomain.AwayPolicy{AwayTimeout: 30 * time.Second}
 		w := write(t, d, "1")
 		rs := adopted(t, d, &w, 2)
@@ -118,7 +118,7 @@ func TestAskFrameLiveOnlyAfterQuestionCommits(t *testing.T) {
 // 4c-order: a follower that sees inbox_delivered finds the item claimed.
 func TestDeliveredFrameLiveOnlyAfterClaimCommits(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		open(t, d, w)
 		first, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil)
@@ -145,7 +145,7 @@ func TestDeliveredFrameLiveOnlyAfterClaimCommits(t *testing.T) {
 // takes its ask frame with it, and the next cut neither writes nor shows it.
 func TestAskFrameDroppedWithRolledBackResults(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		d.Away = inboxdomain.AwayPolicy{AwayTimeout: 30 * time.Second}
 		w := write(t, d, "1")
 		rs := adopted(t, d, &w, 2)

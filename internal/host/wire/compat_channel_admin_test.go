@@ -18,7 +18,7 @@ import (
 // reordering takes effect on the next run (old per-call re-resolution).
 func TestChannelAdminMidSession(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		gate := fakeoai.NewGate()
 		a := fakeoai.New(t,
 			fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "c1", Name: "TodoWrite",

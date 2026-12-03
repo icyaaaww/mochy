@@ -16,7 +16,7 @@ import (
 // A stop is authoritative even when the tool returns a late successful result.
 func TestStopRefusesLateToolResult(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		for _, trigger := range []string{"mid-call", "record and cancel", "record elsewhere"} {
 			t.Run(trigger, func(t *testing.T) {
 				ctx, cancel := context.WithCancelCause(t.Context())
@@ -55,7 +55,7 @@ func TestStopRefusesLateToolResult(t *testing.T) {
 // call of it is dispatched, and the attempt ends Stopped.
 func TestStopMidStreamCommitsTextAndDispatchesNothing(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t)
 		h.model.turns = []turn{{text: "partial answer", calls: []schema.ToolCall{call("d", "deploy", "{}")}, stop: "tool_calls",
 			hook: h.mem.stopRoot}}

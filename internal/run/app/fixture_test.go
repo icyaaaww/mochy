@@ -113,6 +113,13 @@ func newFx(t *testing.T, db store.DB, clk wallclock.Clock, ws *workdata.Store, s
 // both runs fn on SQLite and, with TEST_DATABASE_DSN, PG.
 func both(t *testing.T, fn func(t *testing.T, d fx)) { bothTTL(t, 30*time.Second, fn) }
 
+// one runs fn on the single engine selected by matrix.One (PG when
+// TEST_DATABASE_DSN is set, SQLite otherwise).
+func one(t *testing.T, fn func(t *testing.T, d fx)) {
+	t.Helper()
+	matrix.One(t, migrations, func(t *testing.T, db store.DB) { fn(t, newDepsTTL(t, db, 30*time.Second)) })
+}
+
 func bothTTL(t *testing.T, ttl time.Duration, fn func(t *testing.T, d fx)) {
 	matrix.Run(t, migrations, func(t *testing.T, db store.DB) { fn(t, newDepsTTL(t, db, ttl)) })
 }

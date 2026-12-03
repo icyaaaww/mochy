@@ -13,7 +13,7 @@ import (
 // live root attempt, which would otherwise keep its exec key.
 func TestRunEndReplayStopsAttempt(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, in := claimed(t, d, "1", time.Minute)
 		open(t, d, w)
 		a, ok := d.Exec.Live(w.Ref.Lease)

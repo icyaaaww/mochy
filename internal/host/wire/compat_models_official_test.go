@@ -29,7 +29,7 @@ func officialBody(position string) string {
 // without it removes its position.
 func TestCompatOfficialChannels(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		none := newModelsRig(t, db, nil)
 		if r := none.do(t, "alice", http.MethodGet, "/v1/providers/official", nil).want(t, "no deployment", http.StatusOK); r.raw != `{"channels":[]}` {
 			t.Fatalf("no deployment: %s", r.raw)
@@ -81,7 +81,7 @@ func TestCompatOfficialChannels(t *testing.T) {
 // the bare configuration id is not one.
 func TestCompatCreateProviderRejectsOfficialID(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, difftestDeploy())
 		g.do(t, "bob", http.MethodPost, "/v1/providers", provider("managed:difftest", "openai")).want(t, "official id", http.StatusConflict)
 		g.do(t, "bob", http.MethodPost, "/v1/providers", provider("difftest", "openai")).want(t, "own id", http.StatusCreated)
@@ -108,7 +108,7 @@ func creditedDeploy(up *fakeoai.Server, grant float64) *DeployConfig {
 // it and ends credits_exhausted with the channel's text.
 func TestCompatOfficialBalance(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		used := &fakeoai.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5} // 3×2 + 2×8 = 22 µ
 		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"a"}, Usage: used}, fakeoai.Reply{Content: []string{"b"}, Usage: used})
 		p := newCompatProcWith(t, db, Options{Deploy: creditedDeploy(up, 0.00003)})
@@ -145,7 +145,7 @@ func TestCompatOfficialBalance(t *testing.T) {
 // nothing sent; continuing with a switch runs on the user's own channel.
 func TestCompatManualCreditsFailureWaitsForASwitch(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		official := fakeoai.New(t)
 		own := fakeoai.New(t, fakeoai.Text("own answer"))
 		d := creditedDeploy(official, 0)

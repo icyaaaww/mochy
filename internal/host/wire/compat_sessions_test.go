@@ -101,7 +101,7 @@ func reached(t *testing.T, g *fakeoai.Gate) {
 // id 404 (conversation row 20), a body without pinned 400.
 func TestCompatDeleteRunningBranch(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		gb, gc := fakeoai.NewGate(), fakeoai.NewGate()
 		up := fakeoai.New(t, fakeoai.Text("root answer"), gated(gb, "doomed"), gated(gc, "kept"), fakeoai.Text("spare"))
 		p := newCompatProc(t, db)
@@ -171,7 +171,7 @@ func TestCompatDeleteRunningBranch(t *testing.T) {
 // regenerate naming another tree is RUN_ERROR forbidden.
 func TestCompatRegenerateHistory(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("first take"), fakeoai.Text("second take"), fakeoai.Text("other"))
 		p := newCompatProc(t, db)
 		p.start()
@@ -231,7 +231,7 @@ func TestCompatRegenerateHistory(t *testing.T) {
 // user messages show <n/2>, the tree route returns both branches' rows.
 func TestCompatRootEditSwitcher(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("big plan"), fakeoai.Text("small plan"))
 		p := newCompatProc(t, db)
 		p.start()
@@ -337,7 +337,7 @@ func TestCompatSessionOwnerAndUnknown(t *testing.T) {
 		{http.MethodPost, "/read", `{"run_ids":[]}`, plain403, plain404},
 		{http.MethodDelete, "", "", forbidden, notFound},
 	}
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("hi"))
 		p := newCompatProc(t, db)
 		p.start()

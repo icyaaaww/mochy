@@ -84,7 +84,7 @@ func TestQuestionSurvivesYield(t *testing.T) {
 
 func TestTurnAndNoticeDuringToolClaimedOnce(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		h := newHarness(t, turn{calls: []schema.ToolCall{call("read", "read", "{}")}}, turn{text: "done"})
 		started, release := make(chan struct{}), make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })

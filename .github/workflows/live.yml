@@ -1,0 +1,111 @@
+name: live
+
+# Real frontend (web/dist) + real backend (cmd/server) browser smoke tests.
+# Intentionally has no paths/paths-ignore filter so protocol changes on either
+# side always exercise the full browser-to-server-to-upstream path.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  live-browser:
+    name: Live Frontend + Backend Browser Smoke
+    # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
+    # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    env:
+      GOWORK: 'off'
+      GOFLAGS: '-tags=purego'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - id: go
+        uses: ./.github/actions/setup-go-cache
+        with:
+          job-tag: live
+          mod-scope: root
+
+      - name: Build cmd/server with race detector
+        run: go build -race -o "$RUNNER_TEMP/mochy-server" ./cmd/server
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install web dependencies
+        working-directory: web
+        run: bun install --frozen-lockfile
+
+      - name: Build web production bundle
+        working-directory: web
+        run: bun run build
+
+      - name: Resolve Playwright version
+        id: playwright
+        working-directory: web
+        run: |
+          version=$(node -p "require('./node_modules/@playwright/test/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright Chromium
+        working-directory: web
+        run: |
+          bunx playwright install chromium
+          bunx playwright install-deps chromium
+
+      - name: Run live browser smoke tests
+        working-directory: web
+        env:
+          MOCHY_SERVER_BIN: ${{ runner.temp }}/mochy-server
+          MOCHY_FRONTEND_DIR: ${{ github.workspace }}/web/dist
+        run: bun run test:e2e:live
+
+      # Fail-closed guard: every required live scenario must execute once with zero
+      # retries and record real /api/* plus fake-upstream traffic.
+      - name: Verify live suite execution (fail-closed)
+        working-directory: web
+        run: node scripts/verify-live-report.mjs playwright-report/live/results.json playwright-report/live/summary.json
+
+      - name: Upload live failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-browser-diagnostics
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            web/test-results/live
+            web/playwright-report/live
+
+      - name: Save Go build cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.go.outputs.gocache-paths }}
+          key: ${{ steps.go.outputs.gobuild-key }}

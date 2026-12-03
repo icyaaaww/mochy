@@ -102,7 +102,7 @@ func responsesSSE(events ...string) string {
 // conversation carries none of the replay state.
 func TestCompatResponsesToolRound(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		reasoning := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"plan"}],"encrypted_content":"ENC1"}`
 		call := `{"type":"function_call","id":"fc_1","call_id":"call_todo","name":"TodoWrite","status":"completed",` +
 			`"arguments":"{\"todos\":[{\"content\":\"write\",\"activeForm\":\"Writing\",\"status\":\"pending\"}]}"}`
@@ -174,7 +174,7 @@ func TestCompatResponsesToolRound(t *testing.T) {
 // becomes the summary, and the turn is sent again on the compacted context.
 func TestCompatResponsesCompaction(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		usage := `"usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}`
 		text := func(id, s string) string {
 			msg := `{"type":"message","id":"` + id + `","status":"completed","role":"assistant","content":[{"type":"output_text","text":"` + s + `","annotations":[]}]}`

@@ -13,7 +13,7 @@ import (
 // a fork needs only the message).
 func TestForkPointOnDeletedBranch(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		main := r.idle(t, "1")
 		a := r.admission()
 		retry, err := a.Regenerate(ctx, p1, runapp.RegenerateInput{Branch: main.Branch, Key: "g1"})

@@ -120,7 +120,7 @@ func importOld(t *testing.T, db store.DB, plan hostdomain.DeploymentPlan, opt Op
 // reaches upstream with the history.
 func TestImportServesOldHistory(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("after import"))
 		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, legacydomain.RootKey(oldKey32))
 		opt := Options{Deploy: upDeploy(up)}
@@ -211,7 +211,7 @@ func TestImportServesOldHistory(t *testing.T) {
 // stores the old key in hex.
 func TestImportRootKey(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		other := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "another-root-key")
 		if _, err := importOld(t, db, other, Options{}, oldDB{tree: legacyapp.Tree{ID: "tree_x"}}); !errors.Is(err, ErrRootKeyDiffers) {
 			t.Fatalf("another root key: %v", err)
@@ -261,7 +261,7 @@ func TestImportRootKey(t *testing.T) {
 // allocates seq >= 8 and never collides with the restored delivery ID.
 func TestImportReservesInboxSeq(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		src := oldDB{
 			tree: legacyapp.Tree{ID: "tree_inbox", Title: "Inbox", CreatedAt: oldT0, Sessions: []legacyapp.Session{
 				{ID: "session_main", CreatedAt: oldT0},

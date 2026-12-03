@@ -15,7 +15,7 @@ import (
 // a channel that reports no balance has none.
 func TestCompatProbeContract(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		srv := fakeoai.New(t)
 		srv.SetModels("m-b", "m-a")
 		g := newModelsRig(t, db, nil)

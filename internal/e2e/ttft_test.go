@@ -3,47 +3,84 @@
 package e2e
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/mochyai/mochy/internal/store"
-	"github.com/mochyai/mochy/internal/store/pg"
-	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-func failureCount(t *testing.T, db store.DB, channelKey string) int {
-	t.Helper()
-	var n int
-	if err := db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		if channelKey == "" {
-			return query.Of(tx).QueryRow(`SELECT COUNT(*) FROM model_channel_failures`).Scan(&n)
-		}
-		return query.Of(tx).QueryRow(`SELECT COUNT(*) FROM model_channel_failures WHERE channel = ?`, channelKey).Scan(&n)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
 // End-to-end verification of slow-TTFT manual notice (with first-token
-// recovery) and slow-TTFT automatic channel switch (without blaming the slow
-// channel).
+// recovery) and slow-TTFT automatic channel switch (without blaming any
+// channel), observed exclusively through external SSE notices and subsequent
+// retry behavior.
 func TestSlowTTFTNoticeAndAutoSwitch(t *testing.T) {
-	dsn := pgEngine.dsn(t)
-	first, second := fakeoai.New(t), fakeoai.New(t)
-	s := startServer(t, "server", dsn, filepath.Join(t.TempDir(), "state"))
-	preset, firstKey, secondKey := s.configureTwo(first, second)
+	t.Parallel()
+	first, second, sentinel := fakeoai.New(t), fakeoai.New(t), fakeoai.New(t)
+	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(t.TempDir(), "state"))
 
-	db, err := pg.Open(t.Context(), dsn, nil)
-	if err != nil {
-		t.Fatal(err)
+	// Bind three channels in order: first, second, and an untouched healthy
+	// sentinel. Keeping a guaranteed-healthy channel downstream ensures a
+	// mistakenly blamed first or second channel always probes silently (0
+	// run_retry notices) instead of falling back to full visible retries.
+	var model struct {
+		ID      string `json:"id"`
+		Version int    `json:"version"`
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	s.call(http.MethodPost, "/api/catalog", map[string]any{
+		"name": "Fake", "capabilities": map[string]any{
+			"in": []string{"text"}, "out": []string{"text"}, "context_window": 128000, "max_output": 8192,
+		},
+	}, http.StatusCreated, &model)
+	keys := make([]string, 3)
+	for i, ch := range []struct {
+		name string
+		up   *fakeoai.Server
+	}{{"first", first}, {"second", second}, {"sentinel", sentinel}} {
+		var created struct {
+			ID string `json:"id"`
+		}
+		s.call(http.MethodPost, "/api/channels", map[string]any{
+			"name": ch.name, "base_url": ch.up.URL(), "format": "openai",
+			"location": map[string]any{"kind": "server"}, "key": map[string]any{"plain": "sk-" + ch.name},
+		}, http.StatusCreated, &created)
+		s.call(http.MethodPost, "/api/catalog/"+model.ID+"/bind", map[string]any{
+			"version": model.Version, "channel": created.ID, "upstream": upstreamModel,
+		}, http.StatusOK, &model)
+		keys[i] = created.ID
+	}
+	firstKey, secondKey, sentinelKey := keys[0], keys[1], keys[2]
+	var ag struct {
+		ID string `json:"id"`
+	}
+	s.call(http.MethodPost, "/api/agents", map[string]any{"id": "e2e",
+		"spec": map[string]any{"name": "e2e", "instructions": "You are a test agent.", "model": model.ID,
+			"mode": "chat", "tool_groups": []string{}, "skills": []string{}},
+	}, http.StatusCreated, &ag)
+	preset := ag.ID
+
+	reorder := func(order ...string) {
+		t.Helper()
+		s.call(http.MethodPost, "/api/catalog/"+model.ID+"/reorder", map[string]any{
+			"version": model.Version, "order": order,
+		}, http.StatusOK, &model)
+	}
+	probeUnblamed := func(branch, label, chName string, target *fakeoai.Server, order ...string) {
+		t.Helper()
+		reorder(order...)
+		target.Enqueue(fakeoai.Fail(503, "brief blip"), fakeoai.Text("healthy "+chName))
+		probeAdm := s.send(branch, preset, "probe "+label+" "+chName)
+		probeEs := s.follow(probeAdm, "").toEndBy(t, time.Now().Add(30*time.Second))
+		if end := probeEs[len(probeEs)-1]; end.Type != "RUN_FINISHED" || text(probeEs) != "healthy "+chName {
+			t.Fatalf("%s %s health probe ended with %s, text %q", label, chName, end.Raw, text(probeEs))
+		}
+		wantNotice := "retry:" + chName + ":1"
+		if notices := modelNotices(t, probeEs); len(notices) != 1 || notices[0] != wantNotice {
+			t.Fatalf("%s %s notices = %v, want [%s] (unblamed channel emits visible retry)", label, chName, notices, wantNotice)
+		}
+	}
 
 	// Manual mode (slow_ttft_auto: false): emit slow_ttft notice after 5s, keep
 	// waiting, and complete on the first channel once its first token arrives.
@@ -89,9 +126,16 @@ func TestSlowTTFTNoticeAndAutoSwitch(t *testing.T) {
 			t.Fatalf("unexpected fallback during manual recovery: %s", e.Raw)
 		}
 	}
-	if chatCalls(first) != 1 || chatCalls(second) != 0 || failureCount(t, db, "") != 0 {
-		t.Fatalf("calls=%d/%d failures=%d", chatCalls(first), chatCalls(second), failureCount(t, db, ""))
+	if chatCalls(first) != 1 || chatCalls(second) != 0 || chatCalls(sentinel) != 0 {
+		t.Fatalf("calls=%d/%d/%d, want 1/0/0", chatCalls(first), chatCalls(second), chatCalls(sentinel))
 	}
+
+	// Prove externally that manual slow-TTFT recovery blamed neither first nor
+	// second: each channel emits a visible run_retry on a transient 503 while
+	// sentinel remains a healthy fallback downstream.
+	probeUnblamed(adm.Branch, "manual", "first", first, firstKey, secondKey, sentinelKey)
+	probeUnblamed(adm.Branch, "manual", "second", second, secondKey, firstKey, sentinelKey)
+	reorder(firstKey, secondKey, sentinelKey)
 
 	// Auto mode (slow_ttft_auto: true): switch to second after 5s with reason
 	// slow_ttft, no retries, and no channel health blame.
@@ -102,6 +146,7 @@ func TestSlowTTFTNoticeAndAutoSwitch(t *testing.T) {
 		"first_frame_timeout_sec": 20,
 	}, http.StatusOK, nil)
 
+	firstBeforeAuto, secondBeforeAuto := chatCalls(first), chatCalls(second)
 	gate2 := fakeoai.NewGate()
 	t.Cleanup(gate2.Release)
 	first.Enqueue(fakeoai.Reply{Content: []string{"too slow"}, Hold: gate2, HoldBefore: 0})
@@ -131,26 +176,28 @@ func TestSlowTTFTNoticeAndAutoSwitch(t *testing.T) {
 	if retryCount != 0 || fbCount != 1 || fb.FromID != firstKey || fb.ToID != secondKey || fb.Reason != "slow_ttft" {
 		t.Fatalf("retries=%d fbCount=%d fb=%+v", retryCount, fbCount, fb)
 	}
-	if chatCalls(first) != 2 || chatCalls(second) != 1 || failureCount(t, db, "") != 0 {
-		t.Fatalf("calls=%d/%d failures=%d", chatCalls(first), chatCalls(second), failureCount(t, db, ""))
+	if chatCalls(first) != firstBeforeAuto+1 || chatCalls(second) != secondBeforeAuto+1 || chatCalls(sentinel) != 0 {
+		t.Fatalf("calls=%d/%d/%d, want %d/%d/0", chatCalls(first), chatCalls(second), chatCalls(sentinel), firstBeforeAuto+1, secondBeforeAuto+1)
+	}
+
+	// Prove externally that auto slow-TTFT switch blamed neither first nor second.
+	probeUnblamed(adm.Branch, "auto", "first", first, firstKey, secondKey, sentinelKey)
+	probeUnblamed(adm.Branch, "auto", "second", second, secondKey, firstKey, sentinelKey)
+	if chatCalls(sentinel) != 0 {
+		t.Fatalf("sentinel calls = %d, want 0", chatCalls(sentinel))
 	}
 }
 
 // End-to-end verification of the first-frame timeout redline: after emitting a
 // slow-TTFT notice at 5s, hitting the 10s redline aborts without retrying,
-// blames the channel in model_channel_failures, and switches with reason
-// first_frame_timeout.
+// switches with reason first_frame_timeout, and marks the channel suspect (a
+// subsequent 503 fails over after silent suspect probing without visible
+// run_retry notices).
 func TestFirstFrameTimeoutRedline(t *testing.T) {
-	dsn := pgEngine.dsn(t)
+	t.Parallel()
 	first, second := fakeoai.New(t), fakeoai.New(t)
-	s := startServer(t, "server", dsn, filepath.Join(t.TempDir(), "state"))
+	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(t.TempDir(), "state"))
 	preset, firstKey, secondKey := s.configureTwo(first, second)
-
-	db, err := pg.Open(t.Context(), dsn, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
 
 	s.call(http.MethodPut, "/api/v1/routing-policy", map[string]any{
 		"sticky_ttl_sec":          0,
@@ -201,7 +248,21 @@ func TestFirstFrameTimeoutRedline(t *testing.T) {
 	if chatCalls(first) != 1 || chatCalls(second) != 1 {
 		t.Fatalf("calls=%d/%d, want 1/1 (no retries after redline)", chatCalls(first), chatCalls(second))
 	}
-	if n := failureCount(t, db, firstKey+"|"+upstreamModel); n != 1 {
-		t.Fatalf("model_channel_failures for first = %d, want 1", n)
+
+	// Prove externally that the redline blamed first: the next run probes
+	// first silently with the short suspect budget (2 attempts, zero run_retry
+	// notices) and falls back to second.
+	first.Enqueue(fakeoai.Fail(503, "still down"), fakeoai.Fail(503, "still down"))
+	second.Enqueue(fakeoai.Text("suspect fallback"))
+	adm2 := s.send(adm.Branch, preset, "check blamed")
+	es2 := s.follow(adm2, "").toEndBy(t, time.Now().Add(30*time.Second))
+	if end := es2[len(es2)-1]; end.Type != "RUN_FINISHED" || text(es2) != "suspect fallback" {
+		t.Fatalf("suspect probe run ended with %s, text %q", end.Raw, text(es2))
+	}
+	if notices := modelNotices(t, es2); len(notices) != 1 || notices[0] != "fallback:first>second:retries_exhausted" {
+		t.Fatalf("notices = %v, want silent suspect probe fallback only", notices)
+	}
+	if chatCalls(first) != 3 || chatCalls(second) != 2 {
+		t.Fatalf("calls=%d/%d, want 3/2 (1 redline + 2 suspect probe attempts on first)", chatCalls(first), chatCalls(second))
 	}
 }

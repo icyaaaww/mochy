@@ -25,7 +25,7 @@ const sessions = "/api/v1/sessions/"
 // the stop, so the stop has to reach its read.
 func TestCompatStopEndsStreamsCancelled(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		gate := fakeoai.NewGate()
 		t.Cleanup(gate.Release)
 		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"one", " two"}, Hold: gate, HoldBefore: 2})

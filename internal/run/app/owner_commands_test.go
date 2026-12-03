@@ -57,7 +57,7 @@ func TestOwnerBoundaryAtCommands(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				asked, _, q := askedQuestion(t, r.fx)
 				w := liveWorld{branch: asked.Branch, run: asked.Ref.Run, question: q}
 				before := tableRows(t, r.DB)
@@ -88,7 +88,7 @@ type liveWorld struct {
 // and nothing is written.
 func TestDelegationRefusesAnotherOwnersSession(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		parent := answered(t, r.fx, "1")
 		child := r.idle(t, "2")
 		before := tableRows(t, r.DB)

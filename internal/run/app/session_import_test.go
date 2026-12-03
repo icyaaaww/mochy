@@ -13,7 +13,7 @@ import (
 )
 
 func TestReadSessionPagesImportedTurns(t *testing.T) {
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		imp := convapp.NewImport(convapp.Deps{Tx: d.DB, Bind: d.Conversation.Bind, Clock: d.Clock, Activity: d.Activity}, d.DB.Process(), 0)
 		input := convapp.ImportItem{Key: "external-history"}
 		for i, text := range []string{"first question", "first answer", "second question"} {

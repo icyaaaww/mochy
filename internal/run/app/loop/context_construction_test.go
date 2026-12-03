@@ -705,7 +705,7 @@ func TestMidRunEditsInstructionsAndCloudSpaceMigration(t *testing.T) {
 // retaining visible tail tool calls and re-invoking EpochContributor once.
 func TestCompactionRebakeAndCrashTakeover(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		ctx, cancel := context.WithCancelCause(t.Context())
 		big := strings.Repeat("u", 30000)
 		h := newHarness(t)

@@ -3,9 +3,11 @@
 # behavior was removed on purpose), reason. archtest's TestLegacyTestsHaveOwners checks that every
 # replacement is a top-level Test function that exists.
 #
-# This table lists the old tests of conversation, inbox, activity, agent and msg that a surviving test
-# ports under the same name or names as its source in its own comment. It is not the full migration
-# list: the rest of the old suite has no row yet, and no row says "removed" without a decision to cite.
+# This table lists the old tests of conversation, inbox, activity, agent, msg and e2e ports that a
+# surviving test ports under the same name or names as its source in its own comment. It is not the
+# full migration list: the rest of the old suite has no row yet, and no row says "removed" without a
+# decision to cite. Rows prefixed with "legacy#" name old tests whose exact file path in the archived
+# repository is not recorded in this repository.
 internal/api/runtime_agent_test.go#TestRuntimeAgentAcceptsExplicitEmptyTools	agent	internal/agent/app/defaults_test.go#TestResolveInlineIsTheWholeConfig	ported; the new test names it as its source
 internal/application/experience_wire_test.go#TestWireRoundTrip	msg	internal/msg/property_test.go#TestWireRoundTrip	ported; the new test names it as its source
 internal/biz/agent_e2e_test.go#TestChatWithoutAgent_UsesDefault	agent	internal/agent/app/defaults_test.go#TestResolveNoSelectionIsChat	ported; the new test names it as its source
@@ -65,3 +67,12 @@ internal/service/question_events_test.go#TestQuestionRegistryReconnectRestartsAw
 internal/service/subagent_tool_test.go#TestAgentToolDescriptionListsDescribedPresets	agent	internal/agent/app/live_catalog_test.go#TestLiveCatalogListPresetsAt	ported; saved-agent catalog moved from admission freeze to live Epoch/Delta context
 internal/userlimit/limiter_test.go#TestLimiterIsPerUserAndResetsAfterWindow	conversation	internal/conversation/app/import_test.go#TestImportRateLimit	ported; the new test names it as its source
 internal/data/branch_origin_test.go#TestActivitySnapshotCarriesBranchOrigin	activity	internal/activity/data/entries_test.go#TestActivitySnapshotCarriesBranchOrigin	ported under the same name
+legacy#TestAskUserRun_AnswerResumesModel	inbox	internal/e2e/ask_test.go#TestAskUserAnswerResumesModel	ported in e2e; ask_test.go names it as its source
+legacy#TestPlannedRestartCommandExitsBeforeTakeover	machine	internal/e2e/restart_machine_test.go#TestPlannedRestartCommandExitsBeforeTakeover	ported in e2e under the same name
+legacy#TestPlannedRestartCommandGoneIsInterrupted	machine	internal/e2e/restart_machine_test.go#TestPlannedRestartCommandGoneAfterTheClientStopped	ported in e2e; restart_machine_test.go names it as its source
+legacy#TestPlannedRestartDuringStdinPollKeepsCommandRunning	tools	internal/e2e/restart_machine_test.go#TestPlannedRestartDuringStdinPollKeepsTheCommand	ported in e2e; restart_machine_test.go names it as its source
+legacy#TestPlannedRestartHandsMachineCommandsOver	machine	internal/e2e/restart_machine_test.go#TestPlannedRestartHandsMachineCommandsOver	ported in e2e under the same name
+legacy#TestPlannedRestartReturnsOriginalUnconsumedProcessReceipt	tools	internal/e2e/restart_machine_test.go#TestPlannedRestartKeepsTheUnconsumedReceipt	ported in e2e; restart_machine_test.go names it as its source
+legacy#TestPlannedRestartStopWhileQueuedStopsTheCommand	machine	internal/e2e/restart_machine_test.go#TestPlannedRestartStopWhileQueuedStopsTheCommand	ported in e2e under the same name
+legacy#TestRunAdmissionConcurrentRequestsCommitOneRun	run	internal/e2e/admit_test.go#TestAdmitSameKeyConcurrently	ported in e2e; admit_test.go names it as its source
+legacy#TestStopWhileOfflineStopsTheCommandOnReconnect	machine	internal/e2e/restart_machine_test.go#TestStopWhileOfflineStopsTheCommandOnReconnect	ported in e2e under the same name (old release_product_test.go)

@@ -18,7 +18,7 @@ import (
 // reaches the parent's branch as a TaskNotice).
 func TestSendNowBackgroundsForeground(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := answered(t, r.fx, "1")
 		park := delegationPark(t, w.Ref.Run, "c1")
 		r.drive = func(loop.DriveInput) (loop.DriveResult, error) { return park, nil }

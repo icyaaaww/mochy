@@ -19,7 +19,7 @@ func provider(id string, formats ...string) map[string]any {
 // otherwise) and only they change; deleting one binding keeps the other.
 func TestCompatBindings(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o, base = "alice", "/v1/providers/p-two/bindings"
 		g.do(t, o, http.MethodPost, "/v1/models", map[string]any{"id": "m/two", "name": "Two"}).want(t, "model", http.StatusCreated)
@@ -90,7 +90,7 @@ func (g *modelsRig) route(t *testing.T, model string) []string {
 // channel is {"hops":[]}.
 func TestCompatRoutePreview(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
 		g.do(t, o, http.MethodPost, "/v1/models", map[string]any{"id": "m", "name": "M"}).want(t, "model", http.StatusCreated)

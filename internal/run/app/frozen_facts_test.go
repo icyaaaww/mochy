@@ -52,7 +52,7 @@ func pendingItem(t *testing.T, r *rig, b kernel.BranchID, id string) inboxdomain
 // its attempt reads it again.
 func TestTextTurnReadsCatalogOnlyToResolve(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		cat := testCatalog()
 		a := r.resolving(cat)
 		out, err := a.AdmitRun(ctx, p1, runapp.AdmitRunInput{Target: domain.NewTree(), Key: "k1", Message: text("hi"), Agent: agentOn("m-text")})
@@ -85,7 +85,7 @@ func TestTextTurnReadsCatalogOnlyToResolve(t *testing.T) {
 // attempt reads it not at all.
 func TestImageParamsCheckedOnFrozenCapabilities(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		cat := testCatalog()
 		a := r.resolving(cat)
 		before := r.runCount(t)
@@ -117,7 +117,7 @@ func TestImageParamsCheckedOnFrozenCapabilities(t *testing.T) {
 // capabilities its attempts run with, and none of that reads the catalog.
 func TestFrozenModelFactsOutliveCatalogChange(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		cat := testCatalog()
 		a := r.resolving(cat)
 		active, err := a.AdmitRun(ctx, p1, runapp.AdmitRunInput{Target: domain.NewTree(), Key: "pure", Message: text("draw a cat"), Agent: chatOn("m-t2i", nil)})
@@ -182,7 +182,7 @@ func TestConfigWithoutFactsReadsTheCatalog(t *testing.T) {
 	older := func(model, mode string) []byte {
 		return []byte(`{"v":1,"source":{"kind":"user","id":"p1","version":1},"model":"` + model + `","thinking":"","mode":"` + mode + `"}`)
 	}
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		cat := testCatalog()
 		r.models = cat
 		a := r.imageAdmission(ownKeys{}, cat)
@@ -261,7 +261,7 @@ func TestImageOnReusedConfigCheckedAgainstCatalogNow(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				cat := testCatalog()
 				a := r.resolving(cat)
 				out, err := a.AdmitRun(ctx, p1, runapp.AdmitRunInput{Target: domain.NewTree(), Key: "k1", Message: text("hi"), Agent: chatOn(tc.model, nil)})
@@ -292,7 +292,7 @@ func TestRegenerateAnchorOnReusedConfig(t *testing.T) {
 	img := func(n string) msg.MessageInputPart {
 		return keyImage("u/" + string(owner) + "/images/uploaded/" + n + ".png")
 	}
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		cat := testCatalog()
 		a := r.resolving(cat)
 		out, err := a.AdmitRun(ctx, p1, runapp.AdmitRunInput{Target: domain.NewTree(), Key: "seed",
@@ -335,7 +335,7 @@ func TestRegenerateAnchorOnReusedConfig(t *testing.T) {
 // run's end, isolated, instead of joining.
 func TestSendNowModelSwitch(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		cat := testCatalog()
 		a := r.resolving(cat)
 		sn := runapp.NewSendNow(a)

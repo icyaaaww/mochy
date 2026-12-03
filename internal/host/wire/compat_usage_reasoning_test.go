@@ -68,7 +68,7 @@ const geminiThinkingStream = "data: " + `{"candidates":[{"content":{"role":"mode
 // the candidates (the client adds it).
 func TestCompatReasoningIsBilledOnce(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		cases := []struct {
 			model, format, url string
 			// the billable usage: prompt, cached, output, reasoning

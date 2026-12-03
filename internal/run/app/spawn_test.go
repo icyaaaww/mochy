@@ -16,7 +16,7 @@ import (
 // run, so the child is one level below it.
 func TestDelegatedForkListsItsSpawn(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, _, child := delegated(t, d)
 		var e actdomain.Entry
 		var ok bool

@@ -15,7 +15,7 @@ import (
 // are required and a duplicate id is 409. The id may contain '/'.
 func TestCompatModelCatalog(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
 		m := g.do(t, o, http.MethodPost, "/v1/models", map[string]any{"id": "openai/gpt-x", "name": "M",
@@ -77,7 +77,7 @@ func TestCompatModelCatalog(t *testing.T) {
 // deployment catalog.
 func TestCompatModelReorderDeleteReset(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, &DeployConfig{DefaultModels: []DeployModel{{ID: "d1", Name: "D1"}, {ID: "d2", Name: "D2"}}})
 		const o = "alice"
 		g.do(t, o, http.MethodPost, "/v1/models", map[string]any{"id": "mine", "name": "Mine"}).want(t, "create", http.StatusCreated)

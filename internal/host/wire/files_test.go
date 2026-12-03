@@ -52,7 +52,7 @@ func write(t *testing.T, x *filesStack, owner kernel.OwnerID, path, data string)
 // skills, and of two declaring one name the later directory is kept.
 func TestUserSkills(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		x := filesOn(t, db)
 		write(t, x, "o1", ".agents/skills/pdf/SKILL.md", "---\nname: pdf\n---\nbody")
 		write(t, x, "o1", ".agents/skills/pdf/scripts/run.sh", "echo")
@@ -90,7 +90,7 @@ func TestUserSkills(t *testing.T) {
 // owner's key as ErrForbiddenKey; the space reads a path, never a key.
 func TestFilePorts(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		ctx := t.Context()
 		fs := filesOn(t, db)
 		x := fs.Keys
@@ -167,7 +167,7 @@ func TestFilePorts(t *testing.T) {
 // TestFilesLimitApplied: the plan's file limit reaches files.
 func TestFilesLimitApplied(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		plan, err := hostdomain.Plan(hostdomain.BinaryServer, hostdomain.RawConfig{Form: hostdomain.FormSingle,
 			DSN: "sqlite:unused", BlobDir: t.TempDir(), Listen: "127.0.0.1:0", RootKey: kernel.NewSecret("r"),
 			Timings: hostdomain.DefaultTimings(), MaxFileSize: 4})

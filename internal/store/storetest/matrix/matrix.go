@@ -64,7 +64,7 @@ func KillListeners(t testing.TB, dsn string) {
 	}
 }
 
-// Option changes how Run and Reopen open their stores.
+// Option changes how Run, One, Fresh and Reopen open their stores.
 type Option func(*options)
 
 type options struct {
@@ -136,6 +136,27 @@ func Run(t *testing.T, migs []store.Migrations, fn func(t *testing.T, db store.D
 	})
 }
 
+// OneEngine selects the single engine for One and FreshOne: PG when DSNEnv is
+// set or RequirePGEnv is 1 (so RequirePGEnv without DSNEnv fails through
+// AdminDSN rather than falling back to SQLite), SQLite otherwise.
+func OneEngine() store.Engine {
+	if os.Getenv(DSNEnv) != "" || os.Getenv(RequirePGEnv) == "1" {
+		return store.EnginePG
+	}
+	return store.EngineSQLite
+}
+
+// One runs fn on a migrated isolated instance of OneEngine. Under Main the
+// chosen engine starts as a copy of its migrated template.
+func One(t *testing.T, migs []store.Migrations, fn func(t *testing.T, db store.DB), opts ...Option) {
+	t.Helper()
+	o := optionsOf(opts)
+	e := OneEngine()
+	t.Run(string(e), func(t *testing.T) {
+		run(t, Storage(t, e, migs), o.open(e), migs, fn)
+	})
+}
+
 // isolationID is the instance Run gives fn. Every case has storage of its
 // own, so one id serves all, and a template holds it migrated.
 const isolationID = store.IsolationID("matrix")
@@ -177,6 +198,21 @@ func Fresh(t *testing.T, migs []store.Migrations, fn func(t *testing.T, fresh fu
 	}
 }
 
+// FreshOne runs fn on OneEngine with fresh, which opens a new migrated
+// instance of that engine (Storage) for each call, closed when its t ends.
+func FreshOne(t *testing.T, migs []store.Migrations, fn func(t *testing.T, fresh func(t *testing.T) store.DB), opts ...Option) {
+	t.Helper()
+	o := optionsOf(opts)
+	e := OneEngine()
+	open := o.open(e)
+	t.Run(string(e), func(t *testing.T) {
+		if e == store.EnginePG {
+			AdminDSN(t)
+		}
+		fn(t, func(t *testing.T) store.DB { return openFresh(t, Storage(t, e, migs), open, migs) })
+	})
+}
+
 // Reopen runs fn once per engine with open, which opens the same storage
 // on every call: a temporary state directory on SQLite, one database of
 // its own on PG. query (k=v&...) is added to the DSN. Each DB is closed
@@ -201,7 +237,11 @@ func openFresh(t *testing.T, dsn string, open openFunc, migs []store.Migrations)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
 	return db
 }
 

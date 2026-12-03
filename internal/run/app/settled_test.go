@@ -51,7 +51,7 @@ func clearWake(t *testing.T, d fx, j runapp.WakeJob) {
 // wait there. A rolled-back end enqueues nothing.
 func TestRunEndWakesTheBranch(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, in := claimed(t, d, "1", time.Minute)
 		job := runapp.WakeJob{Kind: runapp.WakeBranch, Owner: owner, Branch: w.Branch}
 		clearWake(t, d, job)

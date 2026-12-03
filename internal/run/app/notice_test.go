@@ -42,7 +42,7 @@ func TestAwaitNoticeReachesModelWrapped(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			both(t, func(t *testing.T, d fx) {
+			one(t, func(t *testing.T, d fx) {
 				w, exec, in := awaiting(t, d)
 				if err := complete(d, w, exec, in, "probe done", tc.isErr); err != nil {
 					t.Fatal(err)
@@ -88,7 +88,7 @@ func TestRunEndBackgroundChildNotice(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			both(t, func(t *testing.T, d fx) {
+			one(t, func(t *testing.T, d fx) {
 				w, _, child := delegated(t, d)
 				err := d.Exec.SetDelivery(ctx, execapp.SetDeliveryCmd{ID: child.Exec(), D: execdomain.Background})
 				if err != nil {

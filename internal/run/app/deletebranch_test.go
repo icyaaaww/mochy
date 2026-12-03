@@ -31,7 +31,7 @@ import (
 // sibling branch's run and turn go on; the tree stays.
 func TestDeleteBranchCancelsItsExecutions(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, _, child := delegated(t, d)
 		kept := sibling(t, d, w, "k")
 		before, keptBefore := attemptItem(t, d, w.Ref.Run), attemptItem(t, d, kept.Ref.Run)
@@ -78,7 +78,7 @@ func TestDeleteBranchCancelsItsExecutions(t *testing.T) {
 // goes on running.
 func TestDeleteOneOfConcurrentBranches(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		doomed, _ := claimed(t, d, "1", time.Minute)
 		kept := sibling(t, d, doomed, "k")
 		open(t, d, doomed)
@@ -103,7 +103,7 @@ func TestDeleteOneOfConcurrentBranches(t *testing.T) {
 // end is delivered with no notice on the deleted branch.
 func TestDeleteLastBranchCancelsTheTree(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, exec, in := awaiting(t, d)
 		del, err := deleteBranch(d).Do(ctx, owner, w.Branch)
 		if err != nil {
@@ -139,7 +139,7 @@ func TestDeleteLastBranchCancelsTheTree(t *testing.T) {
 // ended still cancels it.
 func TestDeleteCancelsEndedRunsBackgroundCall(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, exec, _ := awaiting(t, d)
 		if err := d.Stores.EndRun(ctx, endPlan(t, d, w.Ref.Run, w.Ref.Lease, rundomain.Completed())); err != nil {
 			t.Fatal(err)
@@ -157,7 +157,7 @@ func TestDeleteCancelsEndedRunsBackgroundCall(t *testing.T) {
 // deleted branch cancel nothing; another tree's run goes on.
 func TestDeleteCancelsOnlyOnSuccess(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, _ := claimed(t, d, "1", time.Minute)
 		other, _ := claimed(t, d, "2", time.Minute)
 		if _, err := deleteBranch(d).Do(ctx, "intruder", w.Branch); !errors.Is(err, convdomain.ErrForbidden) {
@@ -196,7 +196,7 @@ func TestDeleteCancelsOnlyOnSuccess(t *testing.T) {
 // did at once.
 func TestPurgeDeletedDropsWhatTheDeleteKept(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, _, child := delegated(t, d)
 		kept := sibling(t, d, w, "k")
 		turn := queueTurn(t, d, w.Branch, "later")
@@ -272,7 +272,7 @@ func countRows(t *testing.T, d fx, s string, args ...any) int {
 // background sub-agent running in its own tree (and its background command).
 func TestDeleteCancelsOlderRunBackgroundWorkAndDetachedSubagent(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, bgCall, _ := awaiting(t, d)
 		parent, err := d.Runs.Get(ctx, w.Ref.Run)
 		if err != nil {

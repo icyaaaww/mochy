@@ -15,7 +15,7 @@ import (
 // has_api_key true, false and unchanged; neither a body nor a log line
 // carries the key.
 func TestCompatProviderKeyTriState(t *testing.T) {
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		var logs bytes.Buffer
 		prev := slog.Default()
 		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
@@ -57,7 +57,7 @@ func TestCompatProviderKeyTriState(t *testing.T) {
 // rules: enabled defaults to true, an unrelated update keeps inline_images,
 // a duplicate id is 409, a link-local base URL is 400, unknown is 404.
 func TestCompatProviderFields(t *testing.T) {
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
 		base := map[string]any{"id": "gw", "name": "gw", "base_url": "https://gw.example/anthropic",

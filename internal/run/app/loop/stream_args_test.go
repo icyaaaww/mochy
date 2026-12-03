@@ -21,7 +21,7 @@ import (
 // and as the tool's input, edge whitespace included.
 func TestStreamArgsFragmentsVerbatim(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		tests := []struct {
 			name      string
 			fragments []string

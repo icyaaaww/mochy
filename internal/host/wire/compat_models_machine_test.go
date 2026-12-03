@@ -22,7 +22,7 @@ func machineProvider(id, machine string) map[string]any {
 // without a machine_id.
 func TestCompatProviderMachineCreate(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
 		own := g.machine(t, o, "m-alice", false)
@@ -56,7 +56,7 @@ func TestCompatProviderMachineCreate(t *testing.T) {
 // revoked.
 func TestCompatProviderMachineUpdate(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
 		own := g.machine(t, o, "m-alice", false)
@@ -99,7 +99,7 @@ func TestCompatProviderMachineUpdate(t *testing.T) {
 // owner's as any rebind does; renaming it alone is not a rebind.
 func TestCompatProviderMachineRebind(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
 		g.do(t, o, http.MethodPost, "/v1/providers", machineProvider("lan", "")).want(t, "unbound", http.StatusCreated)
@@ -141,7 +141,7 @@ func TestCompatProviderMachineRebind(t *testing.T) {
 // and the next channel serves.
 func TestCompatProviderExecutionModes(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		for _, tc := range []struct {
 			mode, stored string

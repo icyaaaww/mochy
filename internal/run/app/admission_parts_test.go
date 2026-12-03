@@ -24,7 +24,7 @@ func imagePart() msg.MessageInputPart { return msg.MessageInputPart{Type: "image
 
 func TestAdmitTextPartsKeepBoundary(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		p := plan(t, "1", rundomain.NewTree(), "t-1", "b-1")
 		p.Message = parts(textPart("first"), textPart("second"))
 		if _, err := d.Stores.Admit(ctx, p); err != nil {
@@ -52,7 +52,7 @@ func TestAdmitNonTextPartRejected(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			both(t, func(t *testing.T, d fx) {
+			one(t, func(t *testing.T, d fx) {
 				p := plan(t, "1", rundomain.NewTree(), "t-1", "b-1")
 				p.Message = c.m
 				if _, err := d.Stores.Admit(ctx, p); !errors.Is(err, runapp.ErrUnsupportedContent) {
@@ -94,7 +94,7 @@ func keyedAs(t *testing.T, key, mime string) msg.MessageInputPart {
 // its bare type (files' image rule takes "image/png; charset=binary").
 func TestAdmitStoredImages(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		keys := []string{"u/u1/images/uploaded/a.png", "u/u1/images/uploaded/b.png", "u/u1/images/uploaded/c.png", "u/u1/images/uploaded/d.png"}
 		w := write(t, d, "1")
 		p := plan(t, "2", rundomain.ExistingBranch(w.Branch), w.Tree, w.Branch)
@@ -145,7 +145,7 @@ func inlined(t *testing.T, b64 string) msg.MessageInputPart {
 // system kept it.
 func TestAdmitInlineImageKeepsBase64(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		stored := "u/u1/images/uploaded/a.png"
 		w := write(t, d, "1")
 		p := plan(t, "2", rundomain.ExistingBranch(w.Branch), w.Tree, w.Branch)

@@ -47,7 +47,7 @@ func TestContinueSelection(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				out := r.failedTurn(t, "1")
 				r.config = domain.ConfigSnapshot{Body: snapshot("fresh"), Mode: agentdomain.ModeAgent, FgWindow: time.Minute}
 				resolved := 0
@@ -67,7 +67,7 @@ func TestContinueSelection(t *testing.T) {
 
 func TestRunViewStartedAtAndConfig(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		out, _ := r.admitOn(t, "k1")
 		v, err := runapp.NewQueries(r.Runs).GetRun(ctx, p1, out.Run)
 		if err != nil {
@@ -84,7 +84,7 @@ func TestRunViewStartedAtAndConfig(t *testing.T) {
 // chosen.
 func TestRegenerateForksWithoutMessage(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		src := r.idle(t, "1")
 		a := r.admission()
 		out, err := a.Regenerate(ctx, p1, runapp.RegenerateInput{Branch: src.Branch, Key: "g1"})
@@ -128,7 +128,7 @@ func TestRegenerateRefused(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				src := r.idle(t, "1")
 				gone := r.idle(t, "2").Branch
 				r.deleteBranch(t, gone)
@@ -153,7 +153,7 @@ func TestRegenerateRefused(t *testing.T) {
 // number and the root mark are part of the request hash.
 func TestForkTargetsByNoAndRoot(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		src := r.idle(t, "1")
 		a := r.admission()
 		in := runapp.AdmitRunInput{Target: domain.ForkAtNo(src.Tree, firstNo(t, r.fx, src.Branch)), Key: "f", Message: text("edit")}

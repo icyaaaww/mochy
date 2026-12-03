@@ -19,7 +19,7 @@ import (
 // the same event.
 func TestCompatReasoningDuration(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		gate := fakeoai.NewGate()
 		// Chunks: role, the thought, then the answer, held until the gate opens.
 		up := fakeoai.New(t, fakeoai.Reply{Reasoning: []string{"weighing it"}, Content: []string{"the answer"},

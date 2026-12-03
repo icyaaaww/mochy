@@ -11,7 +11,8 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-// Exercise the advertised tools through model calls, including a reply from an independent tree.
+// Exercise the advertised tools through model calls on both engines,
+// including a reply from an independent tree.
 func TestSessionsDiscoverSendReadReply(t *testing.T) {
 	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {

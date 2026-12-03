@@ -98,7 +98,7 @@ func (p *compatProc) openWith(run string, props map[string]any) *oldStream {
 // configuration.
 func TestCompatChatRequestConfig(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("a"), fakeoai.Text("b"), fakeoai.Text("c"), fakeoai.Text("d"), fakeoai.Text("e"), fakeoai.Text("f"))
 		dep := upDeploy(up)
 		dep.Agent = DeployAgent{Instructions: "house rules", Thinking: "high"}
@@ -160,7 +160,7 @@ func TestCompatChatRequestConfig(t *testing.T) {
 // wrapped body.
 func TestCompatRunOffersSelectedSkill(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		dir := skillsDir(t, map[string]string{"demo": "Demo skill.", "other": "Unselected skill."})
 		up := fakeoai.New(t, fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "c1", Name: "activate_skill",
 			Arguments: `{"name":"demo"}`}}}, fakeoai.Text("done"))

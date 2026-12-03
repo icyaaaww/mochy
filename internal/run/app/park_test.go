@@ -28,7 +28,7 @@ func (c *txCounter) InTx(ctx context.Context, fn func(ctx context.Context, tx st
 // opens none.
 func TestParkAdmitsChildrenInOneTx(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		w := answered(t, r.fx, "1")
 		park := delegationPark(t, w.Ref.Run, "c1", "c2", "c3")
 		r.drive = func(loop.DriveInput) (loop.DriveResult, error) { return park, nil }

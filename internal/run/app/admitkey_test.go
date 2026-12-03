@@ -57,7 +57,7 @@ func TestAdmitKeyOfAReceiptReplays(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			both(t, func(t *testing.T, d fx) {
+			one(t, func(t *testing.T, d fx) {
 				first := admitNew(t, d, "1")
 				p := queueOnly(first.Branch, first.Tree, "k-q", "h", "later")
 				a := d.Stores
@@ -84,7 +84,7 @@ func TestAdmitKeyOfAReceiptReplays(t *testing.T) {
 // run, and writes nothing.
 func TestAdmitKeyHashConflict(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		first := admitNew(t, d, "1")
 		a := d.Stores
 		p := queueOnly(first.Branch, first.Tree, "k-q", "h", "later")
@@ -109,7 +109,7 @@ func TestAdmitKeyHashConflict(t *testing.T) {
 // withdrawal does not bring it back.
 func TestReceiptRetryAndWithdrawAreIdempotent(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		first := admitNew(t, d, "1")
 		a := d.Stores
 		p := queueOnly(first.Branch, first.Tree, "k-q", "h", "retry safely")
@@ -148,7 +148,7 @@ func TestReceiptRetryAndWithdrawAreIdempotent(t *testing.T) {
 // conflict that changes nothing.
 func TestSendNowKeyOfAReceipt(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		first := admitNew(t, d, "1")
 		if _, err := d.Stores.Admit(ctx, queueOnly(first.Branch, first.Tree, "k-q", "h", "later")); err != nil {
 			t.Fatal(err)

@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"context"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,9 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/store"
-	"github.com/mochyai/mochy/internal/store/pg"
-	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
@@ -40,23 +36,7 @@ func TestLegacyImportContinuesAndForks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := pg.Open(t.Context(), old, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		for _, s := range []string{string(schema), oldRows} {
-			if _, err := query.Of(tx).Exec(s); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	seedLegacyPG(t, old, string(schema), oldRows)
 
 	dsn, state := pgEngine.dsn(t), filepath.Join(t.TempDir(), "state")
 	cmd := exec.Command(bins.server, "import-v0", "--new-root-key", "--", "--dsn", dsn, "--state-dir", state)

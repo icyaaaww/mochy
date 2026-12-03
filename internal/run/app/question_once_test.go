@@ -99,7 +99,7 @@ func deliveredOnce(t *testing.T, d fx, w loopapp.Write, r loopapp.ResultWrite, q
 // delivered once.
 func TestQuestionTimeoutDeliversOnce(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		clock := logicalclock.New(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
 		d.Stores.Clock, d.Away = clock, inboxdomain.AwayPolicy{AwayTimeout: time.Minute}
 		w, r, q := askedQuestion(t, d)
@@ -150,7 +150,7 @@ func TestQuestionTimeoutDeliversOnce(t *testing.T) {
 // attempt writes one result, superseded, delivered once.
 func TestSendNowSupersedesQuestionOnce(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, r, q := askedQuestion(t, d)
 		gen := attemptItem(t, d, w.Ref.Run).WaitGen
 		if err := runapp.Release(d.Stores, ctx, sendNowPlan(t, d, w.Ref.Run, w.Branch, "k-now", "do this instead")); err != nil {
@@ -186,7 +186,7 @@ func TestSendNowSupersedesQuestionOnce(t *testing.T) {
 // refused.
 func TestRunEndInterruptsQuestionOnce(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, in := claimed(t, d, "1", time.Minute)
 		rs := adopted(t, d, &w, 2)
 		rs[0].Effect, rs[0].Node = loopapp.EffectEnd, result(w, rs[0], "done", false)

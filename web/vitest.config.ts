@@ -29,20 +29,78 @@ export default defineConfig({
       exclude: [
         'src/**/*.test.ts',
         'src/**/*.spec.ts',
+        'src/**/__tests__/**',
         'src/test/**',
         'src/dev/**',
+        // All files under src/pages/ are dev-only Demo, Preview, Debug, and Lab
+        // pages; production views live in src/layout/ and src/components/.
+        'src/pages/**',
+        'src/conversation-map-demo.ts',
         'src/main.ts',
         'src/vite-env.d.ts',
         'src/**/*.d.ts',
       ],
-      // CI runs with coverage, so these fail a change that adds a lot of untested code. They
-      // sit 2-3 points under what the suite measured when they were set (87.7 / 81.7 / 88.0 /
-      // 87.7 on 2026-11-07); raise them as coverage grows.
+      // Architectural-layer anti-regression floors covering all core logic
+      // (streaming/SSE protocol, feature domain stores/composables/mappers/
+      // utils/lib/api, shared infrastructure, component/layout TS logic, and
+      // router) including any newly added feature directory. Presentation views
+      // (*.vue) remain in the coverage report for visibility without a hard
+      // gate so suites never add shallow mount-only filler tests.
       thresholds: {
-        lines: 85,
-        functions: 79,
-        branches: 85,
-        statements: 85,
+        // Streaming transport and AG-UI state machine (highest bar)
+        'src/shared/api/sse/**': {
+          lines: 90,
+          functions: 90,
+          branches: 85,
+          statements: 90,
+        },
+        'src/features/chat/composables/agUiStreamHandler.ts': {
+          lines: 90,
+          functions: 90,
+          branches: 88,
+          statements: 90,
+        },
+        // Feature domain logic across all current and future features
+        'src/features/*/{stores,composables,mappers,utils,lib}/**': {
+          lines: 90,
+          functions: 85,
+          branches: 82,
+          statements: 90,
+        },
+        'src/features/*/api/**': {
+          lines: 90,
+          functions: 90,
+          branches: 50,
+          statements: 90,
+        },
+        'src/features/**/*.ts': {
+          lines: 90,
+          functions: 85,
+          branches: 80,
+          statements: 90,
+        },
+        // Shared core infrastructure (API clients, stores, composables, motion, theme, services, libs, utils)
+        'src/shared/{api,stores,composables,motion,theme,uri,services,lib,utils,models,experience}/**':
+          {
+            lines: 90,
+            functions: 85,
+            branches: 78,
+            statements: 90,
+          },
+        // Component and layout non-view TypeScript logic (composables, helpers, state machines)
+        'src/{components,layout}/**/*.ts': {
+          lines: 95,
+          functions: 93,
+          branches: 84,
+          statements: 95,
+        },
+        // Application router (lazy route import arrows account for lower function %)
+        'src/router/**': {
+          lines: 90,
+          functions: 35,
+          branches: 85,
+          statements: 90,
+        },
       },
     },
   },

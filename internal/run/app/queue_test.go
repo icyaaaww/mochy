@@ -19,7 +19,7 @@ import (
 // when the Tx rolls back or the item was already queued.
 func TestQueueInputWakesTheBranch(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		queue := func(key string, fail error) (bool, error) {
 			var inserted bool
 			err := d.Loop().InTx(ctx, func(ctx context.Context, _ store.Tx, l *actapp.Listing) error {

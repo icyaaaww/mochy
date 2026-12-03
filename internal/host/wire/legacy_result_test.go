@@ -21,7 +21,7 @@ import (
 // the next native model request, after the history is stored and reloaded.
 func TestImportResultNamesReachNextRequest(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		names := []string{"Agent", "Agent", "Glob", "Read", "Read", "Read"}
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body struct {

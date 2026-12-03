@@ -100,3 +100,65 @@ func TestSearch(t *testing.T) {
 		}
 	})
 }
+
+// Search pins each storage engine's real non-ASCII case-folding contract:
+// exact-case non-ASCII and ASCII case-folding match on both engines, while
+// non-ASCII case-folding matches on PostgreSQL (ILIKE) and does not match
+// on SQLite (LIKE folds ASCII only).
+func TestSearchNonASCIICaseFolding(t *testing.T) {
+	engines(t, func(t *testing.T, h *harness) {
+		ctx := t.Context()
+		seed := []struct {
+			branch         kernel.BranchID
+			title, preview string
+		}{
+			{"lat", "Ébauche Plan", "normal"},
+			{"prev", "plain", "CAFÉ notes"},
+			{"cyr", "Привет мир", "cyr"},
+			{"cjk", "部署计划", "中文预览"},
+		}
+		for _, s := range seed {
+			h.fork(s.branch, "", 0, 0)
+			h.say(s.branch, "user", s.preview, nil)
+			h.project(domain.TitleSet{Branch: s.branch, Title: s.title})
+		}
+
+		search := app.NewSearch(h.s)
+		exactMatches := map[string]kernel.BranchID{
+			"Ébauche": "lat",
+			"plan":    "lat",
+			"CAFÉ":    "prev",
+			"notes":   "prev",
+			"Привет":  "cyr",
+			"部署":      "cjk",
+			"中文":      "cjk",
+		}
+		for q, wantBranch := range exactMatches {
+			got, err := search.Do(ctx, alice, q, 10)
+			if err != nil || len(got) != 1 || got[0].Branch != wantBranch {
+				t.Errorf("exact search %q = %+v (%v), want 1 item %q", q, got, err, wantBranch)
+			}
+		}
+
+		wantFolded := 0
+		if h.db.Engine() == store.EnginePG {
+			wantFolded = 1
+		}
+		for q, wantBranch := range map[string]kernel.BranchID{
+			"ébauche": "lat",
+			"café":    "prev",
+			"привет":  "cyr",
+		} {
+			got, err := search.Do(ctx, alice, q, 10)
+			if err != nil || len(got) != wantFolded {
+				t.Errorf("engine %s non-ASCII folded search %q = %d items (%v), want %d",
+					h.db.Engine(), q, len(got), err, wantFolded)
+				continue
+			}
+			if wantFolded == 1 && got[0].Branch != wantBranch {
+				t.Errorf("engine %s non-ASCII folded search %q matched %q, want %q",
+					h.db.Engine(), q, got[0].Branch, wantBranch)
+			}
+		}
+	})
+}

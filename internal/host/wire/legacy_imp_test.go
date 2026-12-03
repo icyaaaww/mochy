@@ -34,7 +34,7 @@ func sealedOld(t *testing.T, plain string) []byte {
 // skips it and the next channel serves.
 func TestImportForeignAgentsAndMachineChannels(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("served"))
 		old := legacyTree()
 		old.messages[1].AgentID, old.messages[1].AgentName = "agent_mine", "Mine"

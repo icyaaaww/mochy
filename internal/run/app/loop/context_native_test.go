@@ -139,7 +139,7 @@ func acquireBranchRun(t *testing.T, m *mem, branch kernel.BranchID, exec kernel.
 // a spurious ContextDelta on subsequent rounds or fresh runs.
 func TestReconcilerNULNormalizationNoSpuriousDelta(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		t.Run("skill description", func(t *testing.T) {
 			cat := &fakeLiveCatalog{
 				skills: []wire.SkillSummary{{Name: "deploy", Description: "deploy\x00to\x00prod"}},

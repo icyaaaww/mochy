@@ -20,10 +20,12 @@ type imp struct {
 }
 
 // pkg holds the imports of one directory, split by whether they come from
-// production files or _test.go files.
+// production files or _test.go files. testFiles keeps per-file imports of
+// _test.go files for rules that ratchet individual test files.
 type pkg struct {
-	prod map[imp]bool
-	test map[imp]bool
+	prod      map[imp]bool
+	test      map[imp]bool
+	testFiles map[string]map[imp]bool
 }
 
 // module is every package of the module, keyed by module-relative path.
@@ -65,15 +67,26 @@ func load(root string) (*module, error) {
 		}
 		pk := m.pkg(logical(strings.TrimPrefix(rel, ".")))
 		set := pk.prod
+		var fileSet map[imp]bool
 		if strings.HasSuffix(p, "_test.go") {
 			set = pk.test
+			base := filepath.Base(p)
+			fileSet = pk.testFiles[base]
+			if fileSet == nil {
+				fileSet = map[imp]bool{}
+				pk.testFiles[base] = fileSet
+			}
 		}
 		for _, spec := range f.Imports {
 			ip, err := strconv.Unquote(spec.Path.Value)
 			if err != nil {
 				return err
 			}
-			set[m.rel(ip)] = true
+			im := m.rel(ip)
+			set[im] = true
+			if fileSet != nil {
+				fileSet[im] = true
+			}
 		}
 		return nil
 	})
@@ -98,7 +111,7 @@ func (m *module) pkg(rel string) *pkg {
 	if p, ok := m.pkgs[rel]; ok {
 		return p
 	}
-	p := &pkg{prod: map[imp]bool{}, test: map[imp]bool{}}
+	p := &pkg{prod: map[imp]bool{}, test: map[imp]bool{}, testFiles: map[string]map[imp]bool{}}
 	m.pkgs[rel] = p
 	return p
 }

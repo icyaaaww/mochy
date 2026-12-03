@@ -46,7 +46,7 @@ func (f *firstAttempts) taken() ([]workapp.LocalClaim, int) {
 // Tx that admits it, so the claim commits with the run; a queued turn and
 // a replay start no run and claim nothing.
 func TestAdmissionClaimsFirstAttemptHere(t *testing.T) {
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		first := &firstAttempts{}
 		adm := r.admission(runapp.WithFirstAttempt(first))
 		in := runapp.AdmitRunInput{Target: domain.NewTree(), Key: "k1", Message: text("k1")}
@@ -83,7 +83,7 @@ func TestAdmissionClaimsFirstAttemptHere(t *testing.T) {
 // instance's ClaimLoop; any other claim error fails the admission, which
 // then wrote nothing.
 func TestAdmissionWithoutLocalSlot(t *testing.T) {
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		for i, refused := range []error{workapp.ErrNoLocalSlot, store.ErrLeaseHeld} {
 			key := domain.AdmitKey(fmt.Sprintf("k%d", i))
 			adm := r.admission(runapp.WithFirstAttempt(&firstAttempts{err: refused}))

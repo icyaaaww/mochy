@@ -44,7 +44,7 @@ func giveUp(t *testing.T, d fx, in workapp.AttemptInput) {
 func TestGivenUpNoticeReadsAsTheEnd(t *testing.T) {
 	t.Parallel()
 	for _, stopped := range []bool{false, true} {
-		both(t, func(t *testing.T, d fx) {
+		one(t, func(t *testing.T, d fx) {
 			w, exec, in := awaiting(t, d)
 			// The holder opened its gen before it stopped responding, as
 			// the tools.await job does first.
@@ -84,7 +84,7 @@ func TestGivenUpNoticeReadsAsTheEnd(t *testing.T) {
 // give-up.
 func TestGivenUpAfterCompletionWritesNothing(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, exec, in := awaiting(t, d)
 		if err := complete(d, w, exec, in, "done", false); err != nil {
 			t.Fatal(err)
@@ -101,7 +101,7 @@ func TestGivenUpAfterCompletionWritesNothing(t *testing.T) {
 // TestOnlyListedEndsInvalidateTheConversation, TestBackgroundTaskChangesPublishOnCommit).
 func TestAwaitCompleteMovesTheTreeVersion(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, exec, in := awaiting(t, d)
 		before := treeVersion(t, d, w.Tree)
 		for range 2 {

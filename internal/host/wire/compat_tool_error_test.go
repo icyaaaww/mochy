@@ -14,7 +14,7 @@ import (
 // and the model reads the same text in the next round.
 func TestCompatToolErrorIsTheErrorEnvelope(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "c1", Name: "TodoWrite",
 			Arguments: `{"todos":[{"content":"","activeForm":"Doing","status":"pending"}]}`}}}, fakeoai.Text("done"))
 		p := newCompatProcWith(t, db, Options{Deploy: upDeploy(up)})

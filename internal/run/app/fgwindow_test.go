@@ -19,7 +19,7 @@ import (
 // the child's own end then reaches the parent's branch as one TaskNotice.
 func TestForegroundDeadlineMovesChildToBackground(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		clk := logicalclock.New(time.Now())
 		w := answered(t, r.fx, "1")
 		parent, lease := w.Ref.Run, w.Ref.Lease

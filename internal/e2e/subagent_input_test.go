@@ -12,6 +12,8 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
+// Exercise follow-up input queued onto a running background subagent on both
+// engines.
 func TestRunningSubagentAcceptsFollowUp(t *testing.T) {
 	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {

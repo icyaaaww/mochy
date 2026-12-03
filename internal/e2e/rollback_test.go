@@ -19,10 +19,7 @@ import (
 	"github.com/mochyai/mochy/internal/identity/oidc/oidctest"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/store"
-	"github.com/mochyai/mochy/internal/store/pg"
-	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
-	workdata "github.com/mochyai/mochy/internal/work/data"
 )
 
 // PrevServerEnv names a server binary built from the previous release;
@@ -789,25 +786,7 @@ func TestSchemaAheadStaysReady(t *testing.T) {
 	}
 	first.terminate()
 
-	db, err := pg.Open(t.Context(), dsn, []store.Migrations{workdata.Migrations()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var top int
-	err = db.InTx(t.Context(), func(_ context.Context, tx store.Tx) error {
-		q := query.Of(tx)
-		if err := q.QueryRow(`SELECT max(version) FROM store_migrations WHERE engine = 'pg' AND component = 'work'`).Scan(&top); err != nil {
-			return err
-		}
-		_, err := q.Exec(`INSERT INTO store_migrations (engine, component, version, name, checksum) VALUES ('pg', 'work', ?, 'newer', 'x')`, top+1)
-		return err
-	})
-	if cerr := db.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	top := injectSchemaAhead(t, dsn, "work")
 
 	back := startServer(t, "older", dsn, filepath.Join(dir, "older"))
 	got := schemaAhead(t, back)

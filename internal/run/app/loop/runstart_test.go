@@ -51,7 +51,7 @@ func TestRunWithoutInputAppendsReminderInPlace(t *testing.T) {
 // the first round, and a retried claim reuses what they gave.
 func TestInjectorsCalledOncePerRun(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		tests := []struct {
 			name  string
 			setup func(h *harness, c *countingReminders)

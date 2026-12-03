@@ -56,7 +56,7 @@ func TestSendNow(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				c := tt.setup(t, r)
 				if c.run != "" {
 					c.gen = attemptItem(t, r.fx, c.run).WaitGen
@@ -95,7 +95,7 @@ func TestSendNow(t *testing.T) {
 // left to its wake.
 func TestSendNowTakeOver(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		u := r.sendNow()
 		idle := r.idle(t, "0")
 		if err := u.TakeOver(ctx, p1, idle.Branch); err != nil {

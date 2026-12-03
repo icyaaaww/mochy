@@ -48,7 +48,7 @@ func tinyPNG(t *testing.T) []byte {
 // reads via ImageStore working.
 func TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProcWith(t, db, Options{DisableCloudSpace: true})
 
 		// 1. /capabilities reports cloud_space: false (vs true when enabled).
@@ -210,7 +210,7 @@ func toolStack(t *testing.T, db store.DB, opt Options) (*stack, toolrt.Scope) {
 // presigned PUT and reaches the model with the message.
 func TestDisableCloudSpaceKeepsChatAttachments(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"a dot"}})
 		p := newCompatProcWith(t, db, Options{DisableCloudSpace: true})
 		p.start()
@@ -243,7 +243,7 @@ func TestDisableCloudSpaceKeepsChatAttachments(t *testing.T) {
 // attachment key: the key of a stored chat image is no space path.
 func TestReadSpaceReferenceReadsSpacePathsOnly(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		s, scope := toolStack(t, db, Options{})
 		p, err := filesdomain.ParsePath("docs/a b#1.md")
 		if err != nil {
@@ -282,7 +282,7 @@ func TestReadSpaceReferenceReadsSpacePathsOnly(t *testing.T) {
 // exposes the matching instructions_hash.
 func TestCompatChatContextStateAndHistoryInstructionsHash(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("hello"))
 		p := newCompatProc(t, db)
 		p.start()

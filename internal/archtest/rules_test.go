@@ -74,6 +74,8 @@ func edge(from, to string) string {
 		return "binaries, archtest and the root are never imported"
 	case hasPrefixPath(to, "store/hintbus") && unit(from) != "store" && !composition(from) && !testOnly(from):
 		return "only store providers and the composition root reach the hint bus; contexts use store.Hints"
+	case top(from) == "e2e" && e2eDirectDBImport(to):
+		return "e2e observes the server through public interfaces, not direct database or data-layer imports"
 	case !layered(from) || !layered(to):
 		return ""
 	case to == "store/query" && role(from) != "data" && unit(from) != "store":
@@ -316,6 +318,74 @@ func rule6(m *module) []string {
 			}
 		}
 	}
+	return out
+}
+
+// e2eDirectDBImport reports whether internal package p gives internal/e2e
+// direct database or repository access rather than going through public
+// interfaces. Test-only support packages (such as store/storetest/matrix or
+// model/data/protocol/prefixtest) are excluded.
+func e2eDirectDBImport(p string) bool {
+	if testOnly(p) {
+		return false
+	}
+	return p == "store/query" ||
+		hasPrefixPath(p, "store/pg") ||
+		hasPrefixPath(p, "store/sqlite") ||
+		role(p) == "data"
+}
+
+// e2eQueryAllow ratchets the existing internal/e2e test files that still
+// import store/query, store/pg, store/sqlite, or */data, recording each file's
+// role so it only shrinks: adding any direct DB/data import to another e2e
+// file fails, and removing all such imports from a listed file without
+// deleting its entry here fails as well.
+var e2eQueryAllow = map[string]string{
+	"dbfault_test.go":         "centralized DB fault/seed fixture (corrupt key_payload, delete session, seed legacy or ahead schema)",
+	"firstattempt_test.go":    "named exception until first-attempt placement has a public observation surface",
+	"machine_channel_test.go": "named exception: reads exact target channel's model_channel_failures.failed_at until channel health exposes a public surface",
+}
+
+// ruleE2EQuery forbids internal/e2e test files from importing store/query,
+// store/pg, store/sqlite, or */data outside allow, and flags stale entries in
+// allow whose file no longer carries any direct DB/data import.
+func ruleE2EQuery(m *module, allow map[string]string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range sortedKeys(m.pkgs) {
+		if top(p) != "e2e" {
+			continue
+		}
+		pk := m.pkgs[p]
+		for _, file := range sortedKeys(pk.testFiles) {
+			var forbidden []string
+			for im := range pk.testFiles[file] {
+				if im.internal && e2eDirectDBImport(im.path) {
+					forbidden = append(forbidden, im.path)
+				}
+			}
+			if len(forbidden) == 0 {
+				continue
+			}
+			sort.Strings(forbidden)
+			key := file
+			if p != "e2e" {
+				key = strings.TrimPrefix(p, "e2e/") + "/" + file
+			}
+			seen[key] = true
+			if _, ok := allow[key]; !ok {
+				for _, bad := range forbidden {
+					out = append(out, fmt.Sprintf("rule e2e-query: %s/%s imports %s; e2e observes the server through public interfaces", p, file, bad))
+				}
+			}
+		}
+	}
+	for _, key := range sortedKeys(allow) {
+		if !seen[key] {
+			out = append(out, fmt.Sprintf("rule e2e-query: allowlist entry %s no longer imports store/query, store/pg, store/sqlite, or */data; remove it", key))
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 

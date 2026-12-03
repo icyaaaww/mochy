@@ -13,12 +13,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
-
-const retrySourceOnce = "{max_retries: 1, initial_delay: 0s, max_delay: 0s, suspect_window: 0s}"
 
 // All bindings reach one scripted HTTP server. Its request bodies identify the
 // selected upstream and give a single ordered trace across both routing layers.
@@ -45,13 +42,6 @@ func aggregateRouteConfig(t *testing.T, up *fakeoai.Server, grant int, sourcePol
 	return path
 }
 
-func configurePersonalRoute(s *proc, up *fakeoai.Server, order []string) {
-	s.t.Helper()
-	s.call(http.MethodPost, "/api/v1/providers", map[string]any{"id": "personal", "name": "personal", "api_key": "example-personal", "base_url": up.URL(), "supported_formats": []string{"openai"}}, http.StatusCreated, nil)
-	s.call(http.MethodPost, "/api/v1/providers/personal/bindings", map[string]string{"model_id": "published", "override_api_id": "personal"}, http.StatusCreated, nil)
-	s.call(http.MethodPost, "/api/v1/providers/reorder", map[string]any{"ids": order}, http.StatusNoContent, nil)
-}
-
 func checkSourceRequests(t *testing.T, up *fakeoai.Server, want []string) {
 	t.Helper()
 	var got []string
@@ -70,121 +60,11 @@ func checkSourceRequests(t *testing.T, up *fakeoai.Server, want []string) {
 	}
 }
 
-func TestAggregateRoutesThroughUserAndSourceOrder(t *testing.T) {
-	t.Parallel()
-	const a, b, c, p = "private-a", "private-b", "private-c", "personal"
-	pass := []string{a, a, b, b, c, c}
-	for _, tc := range []struct {
-		name             string
-		order            []string
-		manual, failLast bool
-		want             []string
-		notices          []string
-	}{
-		{"primary succeeds", []string{"managed:public", p}, false, false, []string{a}, nil},
-		{"same source recovers", []string{"managed:public", p}, false, false, []string{a, a}, nil},
-		{"third source succeeds", []string{"managed:public", p}, false, false, []string{a, a, b, b, c}, nil},
-		{"outer retry restarts sources", []string{"managed:public", p}, false, false, append(slices.Clone(pass), a), []string{"retry:public:1"}},
-		{"exhausted public falls back to personal", []string{"managed:public", p}, false, false, append(slices.Repeat(pass, 2), p), []string{"retry:public:1", "fallback:public>personal:retries_exhausted"}},
-		{"manual still switches sources", []string{"managed:public", p}, true, false, []string{a, a, b}, nil},
-		{"manual stops at exhausted public", []string{"managed:public", p}, true, true, slices.Repeat(pass, 2), []string{"retry:public:1", "stopped:public:channel_failed"}},
-		{"personal wins owner priority", []string{p, "managed:public"}, false, false, []string{p}, nil},
-		{"personal fails into public", []string{p, "managed:public"}, false, false, []string{p, p, a}, []string{"retry:personal:1", "fallback:personal>public:retries_exhausted"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			replies := fakeoai.Times(len(tc.want), fakeoai.Fail(http.StatusServiceUnavailable, "private-error"))
-			for i, model := range tc.want {
-				if model == p {
-					replies[i] = fakeoai.Fail(503, "personal channel busy")
-				}
-			}
-			if !tc.failLast {
-				replies[len(replies)-1] = fakeoai.Text("ready")
-			}
-			up := fakeoai.New(t, replies...)
-			s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", aggregateRouteConfig(t, up, 100, retrySourceOnce))
-			configurePersonalRoute(s, up, tc.order)
-			if tc.manual {
-				s.call(http.MethodPut, "/api/v1/preferences", map[string]bool{"manual_channel_switch": true}, http.StatusOK, nil)
-			}
-			adm := newAggregateRun(s)
-			events := s.follow(adm, "").toEnd(t)
-			checkSourceRequests(t, up, tc.want)
-			if got := modelNotices(t, events); !slices.Equal(got, tc.notices) {
-				t.Fatalf("public notices %v, want %v", got, tc.notices)
-			}
-			if end := events[len(events)-1].Type; tc.failLast && end != "RUN_ERROR" || !tc.failLast && (end != "RUN_FINISHED" || text(events) != "ready") {
-				t.Fatalf("events %s, text %q", types(events), text(events))
-			}
-			for _, e := range events {
-				if strings.Contains(e.Raw, "private-") {
-					t.Fatalf("private source in public stream: %s", e.Raw)
-				}
-			}
-		})
-	}
-}
-
-func TestAggregateSourceResponseTimeout(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, policy string
-		hold         int
-	}{
-		{"before first frame", "{max_retries: 0, first_frame_timeout: 1s}", 0},
-		{"idle after content", "{max_retries: 0, idle_timeout: 1s}", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gate := fakeoai.NewGate()
-			defer gate.Release()
-			up := fakeoai.New(t, fakeoai.Reply{Hold: gate, HoldBefore: tc.hold, Content: []string{"partial", "tail"}}, fakeoai.Text("recovered"))
-			s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", aggregateRouteConfig(t, up, 100, tc.policy))
-			adm := newAggregateRun(s)
-			events := s.follow(adm, "").toEnd(t)
-			checkSourceRequests(t, up, []string{"private-a", "private-b"})
-			h := s.history(adm.Branch)
-			if events[len(events)-1].Type != "RUN_FINISHED" || len(modelNotices(t, events)) != 0 || len(h) == 0 || h[len(h)-1].text() != "recovered" {
-				t.Fatalf("events %s, history %s", types(events), texts(h))
-			}
-		})
-	}
-}
-
-func TestStopActiveAggregateSource(t *testing.T) {
-	t.Parallel()
-	for _, phase := range []string{"stream", "retry backoff"} {
-		t.Run(phase, func(t *testing.T) {
-			gate := fakeoai.NewGate()
-			defer gate.Release()
-			reply, policy := held(gate, "partial", "tail"), retrySourceOnce
-			if phase == "retry backoff" {
-				reply = fakeoai.Fail(503, "busy")
-				policy = "{max_retries: 1, initial_delay: 2m, max_delay: 2m}"
-			}
-			up := fakeoai.New(t, reply, fakeoai.Text("unexpected backup"))
-			s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", aggregateRouteConfig(t, up, 100, policy))
-			body := message(newAggregateAgent(s), "stop this run")
-			var adm admission
-			from := time.Now().UTC().Add(-time.Minute)
-			s.call(http.MethodPost, "/api/trees", body, http.StatusAccepted, &adm)
-			st := s.follow(adm, "")
-			if phase == "stream" {
-				st.until(t, func(e event) bool { return e.Type == "TEXT_MESSAGE_CONTENT" })
-			} else if rows := s.waitUsage(adm.Tree, from, 1); rows[0].Status != "failed" {
-				t.Fatalf("expected the first source to have failed: %+v", rows)
-			}
-			s.call(http.MethodPost, "/api/runs/stop", map[string]any{"key": body["key"]}, http.StatusNoContent, nil)
-			es := st.toEndBy(t, time.Now().Add(15*time.Second))
-			var run struct{ Outcome struct{ Kind string } }
-			s.call(http.MethodGet, "/api/runs/"+adm.Run, nil, http.StatusOK, &run)
-			if run.Outcome.Kind != "stopped" || es[len(es)-1].Type != "RUN_FINISHED" || len(modelNotices(t, es)) != 0 {
-				t.Fatalf("outcome %s, events %s", run.Outcome.Kind, types(es))
-			}
-			checkSourceRequests(t, up, []string{"private-a"})
-		})
-	}
-}
-
+// Backbone check on the real server binary: --deploy-config routes published
+// models sharing an api_model_id across distinct upstream protocols
+// (Messages /v1/messages vs Chat Completions) and falls back on 503.
+// Detailed routing-order, timeout, stop, and switch-during-backoff matrices
+// live in internal/host/wiretest/aggregate_test.go.
 func TestPublishedModelsChooseTheirOwnSourceProtocol(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -238,25 +118,4 @@ func TestPublishedModelsChooseTheirOwnSourceProtocol(t *testing.T) {
 		}
 	}
 	checkSourceRequests(t, chat, []string{"private-chat", "private-chat"})
-}
-
-func TestTargetedPublicSwitchDuringSourceBackoff(t *testing.T) {
-	t.Parallel()
-	up := fakeoai.New(t, fakeoai.Fail(503, "busy"), fakeoai.Text("selected"))
-	cfg := aggregateRouteConfig(t, up, 100, "{max_retries: 1, initial_delay: 2m, max_delay: 2m}")
-	s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", cfg)
-	s.call(http.MethodPost, "/api/v1/providers", map[string]any{"id": "middle", "name": "middle", "api_key": "example-middle", "base_url": up.URL(), "supported_formats": []string{"openai"}}, http.StatusCreated, nil)
-	s.call(http.MethodPost, "/api/v1/providers/middle/bindings", map[string]string{"model_id": "published", "override_api_id": "middle"}, http.StatusCreated, nil)
-	configurePersonalRoute(s, up, []string{"managed:public", "middle", "personal"})
-	from := time.Now().UTC().Add(-time.Minute)
-	adm := newAggregateRun(s)
-	if rows := s.waitUsage(adm.Tree, from, 1); rows[0].Status != "failed" {
-		t.Fatalf("first attempt %+v", rows)
-	}
-	s.call(http.MethodPost, "/api/v1/sessions/"+adm.Branch+"/switch-channel", map[string]string{"from_provider_id": "managed:public", "provider_id": "personal"}, http.StatusOK, nil)
-	events := s.follow(adm, "").toEndBy(t, time.Now().Add(15*time.Second))
-	checkSourceRequests(t, up, []string{"private-a", "personal"})
-	if text(events) != "selected" || !slices.Equal(modelNotices(t, events), []string{"fallback:public>personal:skipped"}) {
-		t.Fatalf("answer %q, notices %v", text(events), modelNotices(t, events))
-	}
 }

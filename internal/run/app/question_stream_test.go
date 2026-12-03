@@ -27,7 +27,7 @@ import (
 // call; profile 2 still writes the result and the metadata apart.
 func TestRunEndSettledQuestionStreamsAsOneResult(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, in := claimed(t, d, "1", time.Minute)
 		rs := adopted(t, d, &w, 2)
 		rs[0].Effect, rs[0].Node = loopapp.EffectEnd, result(w, rs[0], "done", false)

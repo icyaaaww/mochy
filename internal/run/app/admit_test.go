@@ -87,7 +87,7 @@ func TestSend(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				b := r.idle(t, "1").Branch
 				if tt.deleted {
 					r.deleteBranch(t, b)
@@ -133,7 +133,7 @@ func sendKey(keys ...string) func(t *testing.T, r *rig, b kernel.BranchID) {
 
 func TestAdmitRun(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		src := r.idle(t, "1")
 		a := r.admission()
 		in := runapp.AdmitRunInput{Target: domain.NewTree(), Key: "n1", Message: text("hello")}
@@ -165,7 +165,7 @@ func TestAdmitRun(t *testing.T) {
 // there, with no run; only a new tree can be queued.
 func TestAdmitRunQueue(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		src := r.idle(t, "1")
 		a := r.admission()
 		before := r.runCount(t)

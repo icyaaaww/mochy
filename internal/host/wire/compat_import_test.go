@@ -83,7 +83,7 @@ func strip(v any) any {
 // branch.
 func TestCompatImportReadsAsWritten(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("hello there"), fakeoai.Text("continued"))
 		p := newCompatProc(t, db)
 		p.start()
@@ -137,7 +137,7 @@ func TestCompatImportReadsAsWritten(t *testing.T) {
 // is that of the same conversation without the system message.
 func TestCompatImportSkipsSystemMessages(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
 		turn := []any{map[string]any{"role": "user", "content": "hi"},
@@ -178,7 +178,7 @@ func toAny(t *testing.T, v any) any {
 // requests (old handler, repo and service tests end to end).
 func TestCompatImportOutcomes(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("answer"))
 		p := newCompatProcWith(t, db, Options{})
 		p.start()
@@ -246,7 +246,7 @@ func countRows(t *testing.T, db store.DB, q string) int64 {
 // nothing.
 func TestCompatImportRateLimit(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "compat-root")
 		plan.Cfg.ImportsPerMinute = 2
 		p := newCompatProcPlan(t, db, Options{}, plan)

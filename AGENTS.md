@@ -24,7 +24,7 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用：在网页或手机上
 4. **依赖方向等于调用方向。** 层号表覆盖每个顶层目录；回调、函数类型注入、登记点同样算依赖边，只能出现在登记点名单里。不许为了绕开 import 环而声明接口。L0 定义包（如 `inject`、`store`、`execenv`）里的接口是接缝：契约写在定义包、由契约测试守，谁实现都不算向上的边，不进登记点名单。（archtest 规则 1 管 import 方向；`ruleLayers`：不在层号表、也不在 `unlayered` 名单里的顶层目录判失败；`TestUpwardOnlyAtRegistrationPoints`：实现了低层上下文声明的接口，只许出现在 `registrationPoints` 名单里；函数类型注入和回调靠评审）
 5. **跨上下文只经对方导出的 app 用例或 domain 类型。** 不许用结构类型去接别的上下文的 `data` 实现。（archtest 规则 1 管 import；`TestNoDataOnlyPorts`：一个接口在本上下文以外只由别人的 `data` 类型实现，判失败）
 6. **组合根只组装。** `host/`、`cmd/` 里不写业务规则、错误映射、默认值规则。（archtest 的 `TestWireHoldsNoAdapters`：`host/`、`cmd/` 里的类型，导出的和未导出的都算，实现了某个上下文声明的接口，或者实现 `host/compat` 声明的接口、字段却持有别的上下文 data 包里的类型，就判失败；业务规则、错误映射、默认值靠评审）
-7. **每条业务规则只有一个主人。** 兼容层 `host/compat/` 只做协议翻译，不重抄规则；HTTP 的长期接口是各上下文的 `httpapi`，兼容层是临时的。（评审；兼容层与 `httpapi` 的对拍测试规划中）
+7. **每条业务规则只有一个主人。** 兼容层 `host/compat/` 只做协议翻译，不重抄规则；HTTP 的长期接口是各上下文的 `httpapi`，兼容层已进入退役轨道。（评审；退役规则见 `docs/verification.md` 0.1 节）
 8. **错误不静默。** 不许 `_ =` 丢弃错误，不许把所有错误当成写冲突吞掉，不许 `x, _ := Parse*`。最佳努力的写入也要记日志。（`bare_discard` 棘轮；错误处理语义靠评审）
 9. **不可信代码不拖垮进程。** 自己开的 goroutine 里执行工具、handler 等外部代码，必须 recover 并转成失败结果。（评审；`toolrttest` 的 `ToolPanicIsResult` 守工具这一处）
 10. **事务内状态跟着事务走。** 句柄、计数、缓存挂在 `Tx.OnCommit/Done` 上；InTx 闭包会被重做，不许捕获并修改外层变量。（`intx_capture` 棘轮；闭包外写入由 AST 检查）
@@ -32,6 +32,7 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用：在网页或手机上
 12. **通用底座。** 不写渠道特判、应用特判；provider 适配只对齐最新一代模型；注释、测试名、提交信息只描述规则，不写渠道名。（archtest 的 `TestModelRules` 查生产代码里按渠道名分支，`TestTestNamesNameNoChannel` 查测试函数名；注释和提交信息靠评审）
 13. **迁移能回滚。** 上一版还在读写的列和默认值，本版只停用不删除，下一版再收缩。（`scripts/rollback-check.sh`：CI `mochy` 工作流的 `harnesses-and-rollback` 任务用上一版的 server 在本版迁移后的库上读写一遍）
 14. **提交卫生。** 提交里不出现密钥、本机路径、内网地址、主机名、会话标识，不提交编译产物和超过 1 MiB 的文件。（`scripts/guard/hygiene.sh`：本地 pre-commit 钩子查暂存区，CI `mochy` 工作流的 Commit hygiene 步骤查这次推送或 PR 新增的提交）
+15. **测试只增不减。** 删除测试或任何降级（双引擎改单引擎、真进程改进程内、放宽断言、替换独立 oracle、降低执行频率）必须附可复现变异证据：改坏目标生产代码后，替代测试在同一道门禁下会变红，并在 PR 中列出对照表。（评审；详见 `docs/verification.md` 第 0 节）
 
 ## 3. 怎么干活
 
@@ -83,6 +84,7 @@ PG 测试没设 `TEST_DATABASE_DSN` 时跳过；设了 `MOCHY_REQUIRE_PG=1` 时�
 | 存储、事务、迁移 | `docs/knowledge/postgres.md`、`docs/knowledge/sqlite.md`、`store/storetest/` |
 | 模型、渠道、协议、思考参数 | `docs/knowledge/model-protocols.md`、`docs/knowledge/eino.md` |
 | 工具、执行环境、Docker | `docs/knowledge/docker-and-exec.md`、`docs/knowledge/agent-tools-reference.md`（对齐 Claude Code / Codex 原版语义） |
+| 加、删、移测试 | `docs/verification.md` 第 0 节 |
 | 测试、门禁、性能、差分 | `docs/verification.md` |
 | CI | `.github/workflows/`、`docs/verification.md` 第 8 节；开发机、验证机和官方部署的资料不在本仓库 |
 | Go 运行时、PG、SQLite 的已知怪癖 | `docs/knowledge/README.md` |

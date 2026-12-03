@@ -64,7 +64,7 @@ func TestReleaseResumesParkedRun(t *testing.T) {
 	t.Parallel()
 	for _, withMessage := range []bool{true, false} {
 		t.Run(fmt.Sprintf("message=%t", withMessage), func(t *testing.T) {
-			both(t, func(t *testing.T, d fx) {
+			one(t, func(t *testing.T, d fx) {
 				w, in, call := parked(t, d)
 				before := itemOf(t, d, in).WaitGen
 				p := sendNowPlan(t, d, w.Ref.Run, w.Branch, "k-now", "stop and do this")
@@ -107,7 +107,7 @@ func TestReleaseResumesParkedRun(t *testing.T) {
 // message and wakes nothing.
 func TestReleaseBackgroundsDelegation(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, in, child := delegated(t, d)
 		before := itemOf(t, d, in).WaitGen
 		if err := runapp.Release(d.Stores, ctx, sendNowPlan(t, d, w.Ref.Run, w.Branch, "k-1", "first")); err != nil {
@@ -141,7 +141,7 @@ func TestReleaseBackgroundsDelegation(t *testing.T) {
 // the ended run's end has woken its branch, whose wake delivers it.
 func TestReleaseOnEndedRunQueuesOnly(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		w, in := claimed(t, d, "1", time.Minute)
 		p := sendNowPlan(t, d, w.Ref.Run, w.Branch, "k-late", "late")
 		if err := d.Stores.EndRun(ctx, endPlan(t, d, w.Ref.Run, in.Lease, rundomain.Completed())); err != nil {

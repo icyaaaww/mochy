@@ -4,4 +4,7 @@
 // cross-context adapters: an upper context calls a lower one's use cases
 // directly. It imports no form-selected provider; cmd injects those
 // through host/app.ProviderCatalog.
+//
+// Tests in this package stay white-box around internal assembly wiring;
+// black-box public HTTP, SSE and runtime behavior tests belong in host/wiretest.
 package wire

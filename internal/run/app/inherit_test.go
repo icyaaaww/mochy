@@ -65,7 +65,7 @@ func commitFork(t *testing.T, d fx, id string, tree kernel.TreeID, target rundom
 // not from the root it hangs under.
 func TestRootForkInheritsLastActiveBranch(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		root := answered(t, d, "1")
 		focus(t, d, root.Branch, "m-root")
 		no := firstNo(t, d, root.Branch)
@@ -88,7 +88,7 @@ func TestRootForkInheritsLastActiveBranch(t *testing.T) {
 // copies its parent as it is at fork time.
 func TestForkCopiesParentAtForkTime(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		a := answered(t, d, "1")
 		focus(t, d, a.Branch, "m1")
 		no := firstNo(t, d, a.Branch)
@@ -108,7 +108,7 @@ func TestForkCopiesParentAtForkTime(t *testing.T) {
 // fork of it starts fresh rather than failing.
 func TestRootForkOfTreeWithoutEnv(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		q := queueOnly("b-q", "t-q", "k-q", "h", "queued")
 		q.Owner, q.Target = owner, rundomain.NewTree()
 		if c, err := d.Stores.Admit(ctx, q); err != nil || !c.Queued {
@@ -127,7 +127,7 @@ func TestRootForkOfTreeWithoutEnv(t *testing.T) {
 // and keeps the focus too.
 func TestAdmitCarriesTheMount(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		a := answered(t, d, "1")
 		focus(t, d, a.Branch, "m1")
 		no := firstNo(t, d, a.Branch)
@@ -157,7 +157,7 @@ func TestAdmitCarriesTheMount(t *testing.T) {
 // admits the wake run that delivers it.
 func TestQueuedTurnRetainsMountIntentOnWake(t *testing.T) {
 	t.Parallel()
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		p := queueOnly("b-queued", "t-queued", "queued-mount", "hash", "use my machine")
 		p.Target = rundomain.NewTree()
 		p.Config = r.config

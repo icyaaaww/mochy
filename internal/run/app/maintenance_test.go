@@ -29,7 +29,7 @@ import (
 //     enqueueing a branch wake job.
 func TestMemoryMaintenanceRunHiddenAndNoParentDelivery(t *testing.T) {
 	t.Parallel()
-	both(t, func(t *testing.T, d fx) {
+	one(t, func(t *testing.T, d fx) {
 		var ended []rundomain.RunEnded
 		d.RunEnded = []runapp.OnRunEnded{func(_ context.Context, _ store.Tx, e rundomain.RunEnded) error {
 			ended = append(ended, e)

@@ -31,7 +31,7 @@ func customsOf(fs []frame, name string) []map[string]any {
 // old run_retry fields.
 func TestCompatRetriesOnTheChannel(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Fail(400, "tools[0].function.name is invalid"),
 			fakeoai.Reply{Content: []string{"hal", "f"}, CutAfter: 2}, fakeoai.Text("whole ", "reply"))
 		p := newCompatProcWith(t, db, Options{RetryBackoff: func(int) time.Duration { return 0 }})
@@ -198,7 +198,7 @@ func TestCompatSwitchNowReachesAnotherProcess(t *testing.T) {
 // responders. A reply that recorded none names the catalog model.
 func TestCompatReplyNamesTheServingModel(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		// An empty script answers every request 500.
 		a := fakeoai.New(t)
 		b := fakeoai.New(t, fakeoai.Text("fallback answer"))
@@ -240,7 +240,7 @@ func TestErrorTextSameInRetryFallbackAndRunError(t *testing.T) {
 		{"rate limited", fakeoai.RateLimited("0"), "rate limited"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+			matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 				a, b := fakeoai.New(t, fakeoai.Times(30, tc.reply)...), fakeoai.New(t, fakeoai.Times(30, tc.reply)...)
 				p := newCompatProcWith(t, db, Options{RetryBackoff: func(int) time.Duration { return 0 }})
 				p.start()

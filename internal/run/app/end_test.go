@@ -24,7 +24,7 @@ func TestFailAbandonedRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, state := range []string{"running", "cancelled", "ended", "stale"} {
 				t.Run(state, func(t *testing.T) {
-					rigs(t, func(t *testing.T, r *rig) {
+					oneRig(t, func(t *testing.T, r *rig) {
 						out, lease := r.admitOn(t, "k1")
 						want := execdomain.Failed
 						switch state {
@@ -88,7 +88,7 @@ func TestFailureReachesRunEnd(t *testing.T) {
 		reason, finish string
 	}{{"failed", false, "loop's own cause", "max_tokens"}, {"canceled", true, string(execdomain.UserStop), ""}} {
 		t.Run(tt.name, func(t *testing.T) {
-			rigs(t, func(t *testing.T, r *rig) {
+			oneRig(t, func(t *testing.T, r *rig) {
 				out, lease := r.admitOn(t, "k1")
 				r.drive = func(loop.DriveInput) (loop.DriveResult, error) {
 					res := ended(ldomain.OutcomeFailed)

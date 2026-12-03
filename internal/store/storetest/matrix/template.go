@@ -20,7 +20,7 @@ import (
 	"github.com/mochyai/mochy/internal/store/sqlite"
 )
 
-// Main runs a test binary's tests with Storage (so Run and Fresh)
+// Main runs a test binary's tests with Storage (so Run, One and Fresh)
 // copying, per engine and migration set, one migrated template instead of
 // migrating each case from scratch, and removes the templates when the tests have ended,
 // failed or not:

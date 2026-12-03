@@ -53,7 +53,7 @@ func (x committedCrash) InTx(ctx context.Context, fn func(context.Context, store
 
 func TestTakeoverAtEveryLoopCommit(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		run := func(t *testing.T, crashAt int32) ([]string, int32) {
 			h := newHarness(t,
 				turn{calls: []schema.ToolCall{call("read", "read", "{}")}},
@@ -139,7 +139,7 @@ func writeResults(h *harness) []string {
 
 func TestUnsafeCallTakeoverAtEveryCommit(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		run := func(t *testing.T, crashAt int32, before bool) (int32, bool) {
 			turns := []turn{{calls: []schema.ToolCall{call("write", "write", "{}")}}, {text: "done"}}
 			if before {

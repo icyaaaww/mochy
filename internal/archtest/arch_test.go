@@ -28,6 +28,9 @@ func TestArchitecture(t *testing.T) {
 	for _, v := range check(m) {
 		t.Error(v)
 	}
+	for _, v := range ruleE2EQuery(m, e2eQueryAllow) {
+		t.Error(v)
+	}
 	for _, d := range sortedKeys(unlayered) {
 		if !slices.ContainsFunc(sortedKeys(m.pkgs), func(p string) bool { return top(p) == d }) {
 			t.Errorf("unlayered: %s holds no package any more; remove the entry", d)

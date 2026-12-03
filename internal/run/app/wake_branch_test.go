@@ -15,7 +15,7 @@ import (
 // repeats its own branch's last run; a sibling's newer run does not leak
 // into it.
 func TestWakeConfigIsPerBranch(t *testing.T) {
-	rigs(t, func(t *testing.T, r *rig) {
+	oneRig(t, func(t *testing.T, r *rig) {
 		src := r.idle(t, "1")
 		own := r.run(t, src.Ref.Run).Config
 		r.config = domain.ConfigSnapshot{Body: snapshot("sibling"), Mode: agentdomain.ModeChat, FgWindow: time.Second}

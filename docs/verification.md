@@ -22,6 +22,50 @@
 
 先说 CI 管到哪里。后端由 `.github/workflows/mochy.yml` 管：向 main 提 PR、推到 main 时触发（条件见 8.1 节），拆成 `static`、`verify`、`e2e` 三个任务，分别跑 `make verify-static` + `verify-guard`、`make verify-unit`、`make verify-e2e`（8.1 节）。所以后端模块里写“已强制”的，在进 main 的 PR 和 main 上由 CI 挡；其他分支不自动跑，靠开发者推送前自己跑或手动触发。同一个工作流的 `harnesses-and-rollback` 任务共享一台测试 PG，顺序跑 `difftest/`、`e2e-frontend/` 的静态检查、单测、计数代理、语句预算（8.2 节）以及回滚兼容检查（8.3 节）；前两个模块的其余门禁（对照录像、历史导入、压测、浏览器流程）都只在本地跑。
 
+## 0. 测试宪法与选层
+
+本节是全仓测试治理的唯一权威正文，管所有新增、修改、删减与重构测试的决策。
+
+### 0.1 六条公理
+
+1. **变异证据与守恒底线**：测试的唯一产出是“目标保证被破坏时变红”。**删除或任何降级**（双引擎改单引擎、真进程改进程内、放宽断言、替换独立 oracle、降低执行频率）**等同删除**——必须给出可复现证据：改坏目标生产代码后，替代测试在同一道门禁下会变红；PR 中附一行对照表（原保护故障 → 替代测试 → 保留条件与门禁）。
+2. **4+1 覆盖形状与独立 Oracle**：每条重要用户承诺明确来源（需求 / 旧系统基线 / 红线 / 事故），按风险选覆盖形状：**① 最低满足性需求样例、② 精悍长复合主干（每部署形态一条标杆）、③ 并发与压力、④ 事前针对薄弱点的攻击用例**，横向叠加 **+1**（独立 oracle：旧版录像 / 账本守恒 / 跨引擎对拍 / 上一版二进制 / 计数预算；真实接缝；演化护栏）。严禁把独立 oracle 替换成实现自身输出。
+3. **按最小失效环境选层**：在能稳定暴露目标故障的最低成本层验证；同时为真实产品入口、支持的部署形态和关键接线各保留少量外部主干。只允许两类减法：**下沉到最小失效环境**与**合并同函数的逐字重复**。
+4. **数据库与并发三档选型**：
+   - **① 纯 Go（零 DB）**：给定输入、时钟和依赖结果即可判定的纯规则。
+   - **② 单存储 `matrix.One`**（有 `TEST_DATABASE_DSN` 跑 PG，无 DSN 跑 SQLite，设 `MOCHY_REQUIRE_PG=1` 缺 DSN 失败）：需要真实存储读回、但不触及下述引擎差异机制的编排与 HTTP 测试——CI 跑 PG 保住未写 `ORDER BY`、跨连接可见性、时间精度等附带覆盖（E6），SQLite 侧由 `data/` 矩阵、S15 与本地运行兜底。
+   - **③ 双引擎 `matrix.Run` 或真 PG 显式交错**：凡触及 **E1–E5、E7** 封闭清单必保留（详见 0.3 节）。并发可见性、锁顺序、重做与围栏须用真实 PG 独立连接池或显式交错。
+5. **门禁关着失败，文档与门禁同源**：缺条件、漏场景或跳过必跑项直接失败（无静默退化，前端 `web/e2e/live` 禁打桩且 `retries: 0`）；本文反引号引用的现行 `Test\w+`（`TestVerificationDocTestsExist`）与旧测试资产归属（`docs/legacy-tests.tsv`、`TestLegacyTestsHaveOwners`）由机械守卫守住；不设定时巡检任务（8.1 节）。
+6. **无契约替身止血与兼容层退役**：
+   - **无契约 `data` 端口 fake 止血**：禁止新增 `data` 端口的无契约手写 fake（统一改用 `matrix.One` 真实现）；存量按“改到哪包换哪包”消化（优先含假锁/假回滚的有状态替身），不为存量包批量补契约。
+   - **兼容层退役**：`host/compat` 已进入退役轨道，不再新增 compat 覆盖、不做 compat↔httpapi 大对拍，退役时连带清理 `host/wire` 中的兼容旧路由测试。
+
+### 0.2 4+1 形状与最小失效环境选层表
+
+| 失效环境 / 风险形状 | 选层 | 数据库档位 |
+|---|---|---|
+| 纯领域不变量、协议解析、错误分类、攻击样例（④） | 包内单测 / Fuzz | ① 纯 Go |
+| 接缝多实现等价、边界行为（+1 真实接缝） | 契约套件（`*test`） | 按接缝（store 用 ③） |
+| 仓储 SQL、条件更新、并发锁序、重做、跨引擎差异（③ / ④） | `data/` 矩阵或 PG 并发用例 | ③ `matrix.Run` / 真 PG |
+| 编排逻辑、公开 HTTP/SSE 行为（①） | `app/`、`host/wiretest`（黑盒）、`host/wire`（白盒装配） | ② `matrix.One` |
+| 跨进程接管、围栏、排空、三形态接线、长复合主干（②） | `internal/e2e`（只经公开接口观测，禁直查 `store/query`） | 真二进制（SQLite / PG） |
+| 新前端 × 新后端真实浏览器主干、旧系统对照、性能预算（② / +1） | `web/e2e/live`、`difftest/`、`e2e-frontend/` | 真进程 + 独立 oracle |
+
+### 0.3 引擎差异保留清单（强制双引擎 E1–E5、E7；CI 单库附带覆盖 E6）
+
+强制保留双引擎（`matrix.Run` / `matrix.Fresh` 或真 PG 并发用例）：
+
+- **E1**：多 goroutine / 多句柄并发写；
+- **E2**：事务重做与 `InTx` 闭包重跑；
+- **E3**：多进程 / 多连接池；
+- **E4**：PG `NOTIFY` vs SQLite 进程内唤醒；
+- **E5**：文本排序、`LIKE`/`ILIKE`、NUL 与非 ASCII；
+- **E7**：SQLite 单写连接跨 goroutine 自锁。
+
+由 `matrix.One` 在 CI 跑 PG 附带覆盖（不强制双引擎）：
+
+- **E6**：未写 `ORDER BY`、跨连接可见性、时间精度等 SQL 隐式差异。
+
 ## 1. 原则
 
 ### 1.1 门禁关着失败
@@ -101,9 +145,10 @@ SKIP 名单已经按同样规则检查，e2e-frontend 的预期错误白名单�
 
 ### 2.2 存储矩阵
 
-- **查什么**：凡是碰数据库的测试，都经 `matrix` 在 SQLite 和 PG 上各跑一遍。单机版和桌面版用 SQLite，多实例部署用 PG，两种引擎都必须对。
-- **三种用法**（`store/storetest/matrix/matrix.go`）：
+- **查什么**：凡是碰数据库的测试，都经 `matrix` 运行（涉及 E1–E5、E7 的用例在 SQLite 和 PG 上各跑一遍，其余编排/HTTP 用例用 `One`；详见 0.1、0.3 节）。单机版和桌面版用 SQLite，多实例部署用 PG，两种引擎都必须对。
+- **四种用法**（`store/storetest/matrix/matrix.go`）：
   - `Run`：每种引擎各开一个迁移好的隔离实例，里面再套一层 `DB.Isolate`。
+  - `One`：只开一个迁移好的隔离实例——有 `TEST_DATABASE_DSN` 跑 PG、无 DSN 跑 SQLite，设了 `MOCHY_REQUIRE_PG=1` 而缺 DSN 则失败；供不触及 E1–E5/E7 引擎差异的编排与 HTTP 测试用（0.1 节）。
   - `Fresh`：每调用一次就开一个全新实例。给 id 全局唯一的用例用。
   - `Reopen`：每次都打开同一份存储。测试自己先关再开，模拟进程重启。
 - **隔离方式**：SQLite 一侧用临时目录。PG 一侧在测试服务器上新建一个 `mochy_t_<随机>` 库，测完 `DROP DATABASE ... WITH (FORCE)`。测试进程被强杀时清理不会执行，库会留在服务器上。
@@ -112,11 +157,11 @@ SKIP 名单已经按同样规则检查，e2e-frontend 的预期错误白名单�
 
 **今天的状况**：
 
-- 所有“缺 DSN 就跳过”的判断都经 `matrix.AdminDSN`（`store/storetest/matrix/matrix.go`）：`PGDatabase`、`Run`、`Fresh`、`Reopen` 经它，e2e 的 S4（`pgEngine`）、S15 也经它。没设 `TEST_DATABASE_DSN` 时：
+- 所有“缺 DSN 就跳过”的判断都经 `matrix.AdminDSN`（`store/storetest/matrix/matrix.go`）：`PGDatabase`、`Run`、`One`、`Fresh`、`Reopen` 经它，e2e 的 S4（`pgEngine`）、S15 也经它。没设 `TEST_DATABASE_DSN` 时：
   - 设了 `MOCHY_REQUIRE_PG=1`：`t.Fatalf("TEST_DATABASE_DSN is not set and MOCHY_REQUIRE_PG=1")`，测试失败（**已强制**）。只认值 `1`。
   - 没设：`t.Skipf("TEST_DATABASE_DSN is not set")`，PG 一侧跳过，`go test` 照样打印 `ok`（**可跳过**）。本地不设变量时行为和以前一样。
-- `make verify` 带 `TEST_DATABASE_DSN` 时自动导出 `MOCHY_REQUIRE_PG=1`；不带时保留调用者自己的设置，所以 `MOCHY_REQUIRE_PG=1 make verify` 在没有 DSN 的机器上会失败。CI 的 `mochy` 工作流两个变量都设。`matrix.TestAdminDSN` 用子进程验证这三种情况。
-- 另有两处检查“设了变量、PG 却没跑”：`store/storetest/matrix/matrix_test.go` 的 `TestRun`，和 `work/data/harness_test.go`。
+- `make verify` 带 `TEST_DATABASE_DSN` 时自动导出 `MOCHY_REQUIRE_PG=1`；不带时保留调用者自己的设置，所以 `MOCHY_REQUIRE_PG=1 make verify` 在没有 DSN 的机器上会失败。CI 的 `mochy` 工作流两个变量都设。`matrix.TestAdminDSN` 用子进程验证这三种情况，`TestOne` 另用子进程验证 `One` 在 `MOCHY_REQUIRE_PG=1` 且缺 DSN 时直接失败而不回落 SQLite。
+- 另有两处检查“设了变量、PG 却没跑”：`store/storetest/matrix/matrix_test.go` 的 `TestRun`、`TestOne`，和 `work/data/harness_test.go`。
 - 不经 `make`、也不设 `MOCHY_REQUIRE_PG` 手跑时，确认办法仍是数 SKIP。跑的时候要加 `-v`，并把输出全部存下来：
 
   ```sh
@@ -132,7 +177,7 @@ SKIP 名单已经按同样规则检查，e2e-frontend 的预期错误白名单�
 - 管理 DSN 从代码里取，别手抄：`export TEST_DATABASE_DSN="$(grep -o 'postgres://[^"]*' difftest/oldsys/pg.go)"`。difftest 自己读的是 `DIFFTEST_PG_ADMIN_DSN`，不设就用同一个默认值。
 - e2e-frontend 不带 PG 驱动，建库删库靠 `docker exec` 进容器跑 `psql`。容器名写死在 `e2e-frontend/launch/pg.go` 的 `PGContainer` 里，所以 pg、multi、old 三种模式只能用这个容器。
 - 每个测试独占一个库，只能保证数据互不影响，挡不住负载互相干扰。跑之前看一眼测试实例的 `/dev/shm` 用了多少，残留的库太多就清理，或者另起一个实例。
-- **已知缺口**：测试 PG 用的是 alpine（musl）镜像，`en_US.utf8` 下字符串按字节序排；生产用 `docker-compose.yml` 里基于 glibc 的镜像，按区域规则排。SQLite 也按字节序。所以凡是按文本 `ORDER BY` 的查询，测试里两种引擎一致，生产上的顺序可能不一样（**规划中**：测试 PG 换成和生产同源的镜像，或者参与排序和比较的 `text` 列统一加 `COLLATE "C"`）。
+- **镜像与排序规则**：生产环境为 Debian 12 glibc PostgreSQL 17（libc `en_US.utf8`），CI 与 `internal/e2e` 测试 PG 已统一切换为同源的 Debian glibc `postgres:17`（不再使用 alpine/musl）；SQLite 按字节序与 ASCII 大小写折叠，PG 按 glibc 区域规则和 `ILIKE` 折叠。非 ASCII 搜索差异和游标翻页已由 `internal/activity/data` 的 `TestSearchNonASCIICaseFolding` 和 `TestSessionCursorPaginationWithNonASCIITitles` 在双引擎上钉住（**已强制**）；不同引擎对非 ASCII 大小写折叠的行为差异属于三形态间的已知缺口，按现状记录。
 
 ### 2.3 契约套件
 
@@ -208,7 +253,7 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 
 今天强制的规则（**已强制**，都按代码核对过）：
 
-1. **分层**（`rules_test.go` 的 `rule1`）：跨上下文的 import 只能指向层号更低的上下文，而且只能 import 它的 `app` 或 `domain`；层号 0 的包对外都开放；它自己出了本目录只能 import 层号 0 的包。同一个上下文里，`app`、`domain` 不能 import 自己的 data 层或入口包，`domain` 也不能 import 自己的 `app`。`store/query` 只给 data 层用。`host` 和 `cmd` 合起来算组合根，可以 import 任何包。层号表在 `testkit/layers/layers.go`。
+1. **分层**（`rules_test.go` 的 `rule1`）：跨上下文的 import 只能指向层号更低的上下文，而且只能 import 它的 `app` 或 `domain`；层号 0 的包对外都开放；它自己出了本目录只能 import 层号 0 的包。同一个上下文里，`app`、`domain` 不能 import 自己的 data 层或入口包，`domain` 也不能 import 自己的 `app`。`store/query` 只给 data 层用；`internal/e2e` 同样禁止 import `store/query`（现有 3 个文件登记在 `e2eQueryAllow` 双向棘轮中：`dbfault_test.go` 集中造数/故障注入夹具以及 `firstattempt_test.go`、`machine_channel_test.go` 两处具名例外；新增即失败，移除导入后未同步删名单也失败）。`host` 和 `cmd` 合起来算组合根，可以 import 任何包。层号表在 `testkit/layers/layers.go`。
 2. **上下文之间不成环**（`closure_test.go` 的 `unitCycles`）。Go 本身只禁止包之间成环，这一条把范围扩大到上下文。
 3. **domain 纯净**（`rule2`）：`domain` 包，以及 `kernel`、`runevent`、`rec`、`tool`、`msg/wire` 这几个纯 Go 包，不管直接还是间接，都不能碰到 eino 或任何第三方包。
 4. **第三方白名单**（`rule3`）：eino 只能出现在 `einoPkgs` 列出的包里（模块根、`msg`、`toolrt`、`model/app`、`model/data/protocol`、`run/app/loop`、`tools/app`、`inbox/tool`、`agent/skilltool`、`memory/tool`、`memory/data/llm`、`run/delegatetool`）。pgx 只在 `store/pg` 和 `store/storetest/matrix`，modernc sqlite 只在 `store/sqlite`，yaml 只在 `cmd/server` 和 `agent/app`（Skill front matter），webp 只在 `tools/app`，go-redis 只在 `store/hintbus/redisbus`，miniredis 只在它、`cmd/server` 和 e2e 的测试里。测试里不许用断言库和 mock 库。
@@ -228,10 +273,11 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 17. **纯规则不碰进程环境**（`TestHardBans`）：domain/app 不读环境变量，domain 不打日志，app 不在 `backgroundRoots` 之外自建根 context。
 18. **模型规则**（`TestModelRules`）：默认 HTTP transport 只克隆、不替换；模型层不叠加 eino 重试；渠道名称仅出现在配置预设和它的读取器里（生产代码里不按渠道名分支；`TestTestNamesNameNoChannel` 对测试函数名同样不许带渠道名，预设表和读取器自己的测试文件除外）。格式名称不算渠道名称。
 19. **独立的协议实现只用标准库**（`rules_test.go` 的 `rule6`）：`standalone` 名单里的包（今天只有 `agui`）连同它们的测试，只能 import 标准库和自己目录下的包，`kernel` 也不行。它们实现的是公开规范，给任何程序用，原样搬出本模块就能单独发布。
+20. **文档测试名与代码同源**（`docrefs_test.go` 的 `TestVerificationDocTestsExist`）：`docs/verification.md` 正文反引号中引用的完整现行 `Test\w+`（含 `pkg.Test\w+`，排除通配符与代码块命令）必须存在于仓库测试源码中。
 
 14、15 和第 10 条用 `types.Implements` 判，参数和返回值类型都要对上，未导出的类型也算，值和指针的方法集都看；测试专用包不算。这三条是硬禁止，没有例外名单：任何一处违规都失败。
 
-另外有几条元测试，用构造出来的输入检查规则本身判得对不对：`TestRules`（含层号表那一条）、`TestTestImports`、`TestClockRules`、`TestStoppingWriteRule`、`TestLoadSeesTestsAndTaggedFiles`，以及 `TestTypedRules`：在临时目录里建一个小模块，走同一条加载路径，每条类型级规则各有一个必须报出的样本（未导出类型、指针接收者、只有方法名和参数个数相同的不算）。
+另外有几条元测试，用构造出来的输入检查规则本身判得对不对：`TestRules`（含层号表与 `e2e` 禁查表）、`TestE2EQueryRule`、`TestVerificationDocCheck`、`TestTestImports`、`TestClockRules`、`TestStoppingWriteRule`、`TestLoadSeesTestsAndTaggedFiles`，以及 `TestTypedRules`：在临时目录里建一个小模块，走同一条加载路径，每条类型级规则各有一个必须报出的样本（未导出类型、指针接收者、只有方法名和参数个数相同的不算）。
 
 已知缺口（读代码推出来的，都没有测试覆盖）：
 
@@ -244,16 +290,15 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 
 - **查什么**：`TestMain` 用一条多目标 `go build` 命令先把 `cmd/server`、`cmd/desktop` 和 `cmd/mochy` 三个二进制真正编出来（共享同一张构建图，公共依赖只编一次），作为子进程启动，只通过 HTTP 和 SSE 驱动。假上游用 `testkit/fakeoai`。它证明的是跨进程的保证：进程被杀后能被接管、暂停的旧持有者写不进去（围栏）、SIGTERM 时排空、断线续读。
 - **命令**：`make verify-e2e`（8.1 节，可用 `E2E_PARALLEL=2` 调整包内并行上限，默认 2）。文件都带 `//go:build e2e`，直接 `go test` 时不加 `-tags e2e` 就什么都不跑。测试二进制带 `-race` 时，编出来的服务和客户端进程也带 `-race`（`e2e/main_test.go` 的 `build`）。完全隔离的顶层用例标记了 `t.Parallel()`，在 `-parallel $(E2E_PARALLEL)` 上限下并发运行；涉及 `t.Setenv`、短租约/短宽限/推送延迟等墙钟敏感断言、大负载压测、端口重启或独立回滚门禁的用例保留串行，在并行用例前独占机器跑完。
-- **用例**：S1 流式回复加续读、S4 接管与围栏、S6 并发分支、S10 desktop 本机执行（只在 darwin 和 linux 上跑）、S12 排空让出后续跑、S15 两种引擎的转录相同，另有并发准入、旧发送接口、提问作答与超时、超出宽限退出、排空期间排队、在持有者和非持有者上停止（唤醒走 NOTIFY 和走 Redis 各一遍）。
-- **用例**：S1 流式回复加续读、S4 接管与围栏、S6 并发分支、S10 desktop 本机执行（只在 darwin 和 linux 上跑）、S12 排空让出后续跑、S15 两种引擎的转录相同，另有并发准入、旧发送接口、提问作答与超时、第二个进程启动不推后离开计时与无人存活时重开、超出宽限退出、排空期间排队、在持有者和非持有者上停止。另有 cloud 形态（`TestCloudForm`：PG、S3、OIDC 组装起来，模型请求连不到私网，本机身份或本地 blob 起不来）和回滚兼容（`TestRollbackCompat`，只由 8.3 节的脚本带上一版二进制跑，平时跳过）。
+- **用例**：S1 流式回复加续读、S6 并发分支、S12 排空让出后续跑已合并在 `TestS15SameTranscriptOnBothEngines` 中同时验证 SQLite/PG 转录等价（无 PG 时跑 SQLite 主干）；另有 S4 接管与围栏、S10 desktop 本机执行（只在 darwin 和 linux 上跑）、并发准入、提问作答与超时、第二个进程启动不推后离开计时与无人存活时重开、超出宽限退出、排空期间排队、在持有者和非持有者上停止（唤醒走 NOTIFY 和走 Redis 各一遍）、cloud 形态（`TestCloudForm`：PG、S3、OIDC 组装起来，模型请求连不到私网，本机身份或本地 blob 起不来）和回滚兼容（`TestRollbackCompat`，只由 8.3 节的脚本带上一版二进制跑，平时跳过）。
 - **写法**：
   - 存活 TTL、续期间隔、宽限期都是正式启动参数，e2e 传短值，秒级就能跑完。不加测试专用钩子，生产和测试走同一条代码路径。
   - S4 要两种杀法。SIGKILL 只能证明能接管；SIGSTOP 等到存活记录过期、再让它恢复，才能证明过期的持有者写不进去。
-  - e2e 只读服务端对外给出的东西，不读库。行数这类断言放在对应包的测试里。
+  - e2e 只读服务端对外给出的东西，不读库。行数与内部审计断言放在对应包的测试里。
 - **怎样算过**：带 `TEST_DATABASE_DSN` 全过（**已强制**，前提是跑了）。整轮验证跑一遍；连跑两遍放在手动触发的重复检查里（8.1 节）。
 - **已知缺口**：
   - 没设变量时，PG 部分跳过；设了 `MOCHY_REQUIRE_PG=1` 则失败（同 2.2 节）。
-  - e2e 里没有一个用例让上游一直返回 5xx。“重试几次、按什么顺序换渠道、失败后 SSE 怎么收尾”由 `host/wire` 的 `TestErrorTextSameInRetryFallbackAndRunError` 在真实服务加 `fakeoai` 上覆盖：两个渠道各连续 503，断言 20 次 `run_retry`、1 次 `provider_fallback`、以 `RUN_ERROR` 收尾。真二进制上不测：`cmd/server` 没有退避开关，十次重试要等约两分半钟，e2e 本来就是最长的一项，重复检查里还要连跑两遍，为这一条加一个只给测试用的启动参数不值得。
+  - e2e 已退掉 `-overlay` 改写二进制：持续 503 重试与断流撤回全量矩阵（`TestUpstreamKeeps503`、`TestBadUpstreamStreamsRetryAndDiscard`）以及聚合渠道公开路由/超时/停止/切换矩阵已下沉到 `host/wiretest`（`upstream_retry_test.go`、`aggregate_test.go`）在完整黑盒装配加 `fakeoai` 上全量覆盖，聚合私有审计表双引擎对账（`TestAggregatePublicBillMatchesSourceAudit`）放在白盒 `host/wire`（`aggregate_audit_test.go`）；同一套持续 503 语义也由 `host/wire` 的 `TestErrorTextSameInRetryFallbackAndRunError` 钉住。正式未改写二进制上不跑 10 次真实退避等待（约两分半钟），e2e 仅保留正式二进制上的主干（含 `TestBadUpstreamStreams` 单次断流自动重试撤回与 `TestAggregatePublicBillAndBalance` 计费余额闭环）与外部黑盒观测。
 
 ### 2.6 difftest
 
@@ -298,7 +343,7 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
   - **web 工具和 activate_skill 只比定义**：`s17-web-skills` 不调用它们。调用 web 工具得先把假后端做出来；activate_skill 的结果里有技能目录的绝对路径，两边的目录不同，得先把路径归一化才能比。
   - **`Poll` 只比结果，不比耗时**：超时也只记一笔，不让步骤失败（`scenario/steps.go`）。`Poll.Feeds` 让一次轮询同时等设备：`Follow` 把活动流开成又一台设备，帧像客户端那样折成列表（快照整体替换，增量只在版本更新时替换那棵树，没有条目的树或墓碑不列出），帧本身不录；轮询在字段到位后还要每台设备都显示 GET 返回的那份列表，落后的设备等它自己的下一帧，不靠睡眠，一直落后就在步骤结果里写 `behind` 并点名（s18 用它在每一步后查两台设备和列表读者收敛）。“写完马上看得到”这类时效 difftest 管不住，要靠 e2e-frontend 和压测。
   - ~~**SSE id 不查重复**~~：新系统一侧（`make diff`、`make migrate`）用 `compare.StrictOffsets`，id 要严格递增，同一个 id 出现两次也报（**已强制**，`TestStrictOffsets`）。旧系统的录像仍用 `compare.Offsets`：它一个 chunk 里的事件共用一个 id，只查不变小。
-  - ~~**`make long` 红在 `tool_calls[].index`**~~：旧历史把提供方的流给每个调用的位置原样带出（流式回复有，没流式的回复和旧库里补写的调用没有，值也不一定等于调用在回复里的位置）。新系统的存储形态以前不留它，所以 `s19-long-session` 报 30 处；转换时按位置补会让 `make migrate` 变红，因为旧调用本来就没有，补出的 0 是凭空的。现在 `wire.ToolCall.Index` 存提供方给的值（可空，没有就没有），运行里的回复留着它，导入照旧值，历史原样读出，`make long` 和 `make migrate` 都绿，`imported-tool-call-index` 那条已定差异也删了。`make migrate` 的写入阶段补了一个带 `index: 3`、不等于位置的旧调用，钉住导入不改值。随之变的一处：回复里留着的 `index` 会跟着历史发给上游（OpenAI 协议的 `tool_calls[].index`）。读旧代码，旧系统的请求里也带它；但假上游只录调用的 id、名字和参数（`fakeup.Call`），这一点没有任何一道门比过。
+  - ~~**`make long` 红在 `tool_calls[].index`**~~：旧历史把提供方的流给每个调用的位置原样带出（流式回复有，没流式的回复和旧库里补写的调用没有，值也不一定等于调用在回复里的位置）。新系统的存储形态以前不留它，所以 `s19-long-session` 报 30 处；转换时按位置补会让 `make migrate` 变红，因为旧调用本来就没有，补出的 0 是凭空的。现在 `wire.ToolCall.Index` 存提供方给的值（可空，没有就没有），运行里的回复留着它，导入照旧值，历史原样读出，`make long` 和 `make migrate` 都绿，`imported-tool-call-index` 那条已定差异也删了。`make migrate` 的写入阶段补了一个带 `index: 3`、不等于位置的旧调用，钉住导入不改值。向 Chat Completions 上游重放历史时，`model/data/protocol/chat_request.go` 按请求协议刻意省略 `tool_calls[].index`（`TestChatHistoryShapes` 钉住该行为），与 `difftest` 录像中的出站请求形状一致。
   - **覆盖面窄**：新系统只在 PG 上跑；对照时关了登录，“只有本人能操作”从没比过；假上游 `difftest/fakeup` 只说 OpenAI 一种协议，也没有一个场景设 `Reply.Status`，所以模型调用失败的那条路径没有对照过。
 
 ### 2.7 e2e-frontend
@@ -416,7 +461,7 @@ difftest 是“以旧系统为准”的主要证据。它可信的前提是录�
 - 同一套契约在 SQLite 和 PG 上各跑一遍（2.2、2.3 节；PG 一侧今天**可跳过**）。
 - `TestS15SameTranscriptOnBothEngines`：同一个 server 二进制只换 DSN，S1、S6、S12 在两种引擎上的规范化转录必须相同。生成的 id 按第一次出现的顺序换成编号，游标 id 去掉不比（**已强制**，前提是设了 PG 变量）。
 - 替身也要跑同一套契约，或者换成内存 SQLite 上的真实现（2.3 节，**规划中**）。
-- 已知的引擎差异写成断言，不能只写在注释里。例子：`activity/data/view.go` 的搜索在 PG 上用 `ILIKE`，在 SQLite 上用 `LIKE`，后者只对 ASCII 做大小写折叠。测试用的查询词却全是 ASCII，这个差异没人钉住（**规划中**：加一条非 ASCII 用例，按引擎分别写出期望值）。
+- 已知的引擎差异写成断言，不能只写在注释里。例子：`activity/data/view.go` 的搜索在 PG 上用 `ILIKE`，在 SQLite 上用 `LIKE`，后者只对 ASCII 做大小写折叠；该差异及非 ASCII 标题游标翻页已由 `TestSearchNonASCIICaseFolding` 和 `TestSessionCursorPaginationWithNonASCIITitles` 在 Debian glibc PG 与 SQLite 上按引擎分别断言（**已强制**）。
 
 ### 4.5 并发不变量用例
 
@@ -550,7 +595,7 @@ scripts/guard/ratchet.sh --baseline process_refs  # 打印某条规则的当前�
 ### 7.3 只跑一部分
 
 - 单个 difftest 场景：`cd difftest && GOWORK=off go test -count=1 -run 'TestDiff/<场景名>' -v .`
-- 单条 e2e：`GOWORK=off go test -race -count=1 -tags e2e -run TestS12 ./internal/e2e/...`
+- 单条 e2e：`GOWORK=off go test -race -count=1 -tags e2e -run '^TestS15SameTranscriptOnBothEngines$/^S12$' ./internal/e2e/...`
 - 单条契约用例：先用 `-v` 跑一遍，看子测试的完整名字，再用 `-run` 按这个路径筛选。每个套件的层级不一样，具体看各自的 `Run`。
 
 ## 8. 整轮验证：今天怎么跑
@@ -572,13 +617,15 @@ scripts/guard/ratchet.sh --baseline process_refs  # 打印某条规则的当前�
 
 所有 go 命令都带 `GOWORK=off`。`make verify TEST_DATABASE_DSN=...` 会把 DSN 传给测试并设 `MOCHY_REQUIRE_PG=1`，PG 一侧跳过即失败（2.2 节）。不带 DSN 时 PG 一侧跳过，结果只说明 SQLite 一侧。`go mod tidy -diff` 不改文件，但它看的是工作区，工作区里改过的 `go.sum` 会让这一步失败（6.4 节）。
 
-CI（`.github/workflows/mochy.yml`）只在两种情况下自动触发：向 main 提 PR，和推到 main（含 PR 合并）；只改了 `web/` 或 `web.yml` 的不触发。其他分支的推送不触发，要跑就手动触发。推到 main 或在 main 手动非 flake 运行时，测试全过才构建并推送镜像（`image` 任务自动检测预配的 remote Buildx builder，有则直接复用，无则走 `docker/setup-buildx-action`）；PR 和其他分支只跑测试。仓库是私有免费账号，用不了分支保护，main 上这一轮是合并后、发布前唯一强制的检查，所以不省。同一分支新推送取消旧运行；本仓库的 PR 用仓库变量 `CI_RUNNER` 指定的 runner（没设时用 `ubuntu-latest`），外部仓库的 PR 一律用 `ubuntu-latest`。Go 缓存经本地 composite action（`.github/actions/setup-go-cache`）拆成两层（关闭 `actions/setup-go` 内置缓存，避免不同模块集或构建参数的任务共用主键导致残缺快照冻结或互相覆盖）：`GOMODCACHE` 按实际消费的模块范围分键（`verify`/`e2e`/`windows` 仅按根 `go.sum`，`static` 另含 `singleimpl/go.sum` 和钉死工具版本，`harnesses-and-rollback` 另含 `difftest/go.sum`）；各任务独立的 `GOCACHE`（`static` 另含 `~/.cache/staticcheck`）在每次运行恢复、仅 `push` 到 `main` 时回写。四个 Linux 任务加一个 Windows 任务并行：`static`（完整历史检出，不起数据库和容器）顺序跑 `make verify-static` 和 `make verify-guard`，再以 `if: !cancelled()` 查 hygiene 和提交格式；`verify`（浅检出，任务名 unit and contract tests）起一个 `postgres:17-alpine`（tmpfs、`fsync=off`、`max_connections=300`，和本地测试 PG 一致），设 `TEST_DATABASE_DSN` 和四个 `MOCHY_REQUIRE_{PG,REDIS,S3,DOCKER}=1`，跑 `make verify-unit`；`e2e`（浅检出）同样起 PG、设同一组变量，跑 `make verify-e2e`；`harnesses-and-rollback` 合并工具模块检查、语句预算与回滚兼容（8.2、8.3 节）。
+CI（`.github/workflows/mochy.yml`）只在两种情况下自动触发：向 main 提 PR，和推到 main（含 PR 合并）；只改了 `web/` 或 `web.yml` 的不触发。其他分支的推送不触发，要跑就手动触发。推到 main 或在 main 手动非 flake 运行时，测试全过才构建并推送镜像（`image` 任务自动检测预配的 remote Buildx builder，有则直接复用，无则走 `docker/setup-buildx-action`）；PR 和其他分支只跑测试。仓库是私有免费账号，用不了分支保护，main 上这一轮是合并后、发布前唯一强制的检查，所以不省。同一分支新推送取消旧运行；本仓库的 PR 用仓库变量 `CI_RUNNER` 指定的 runner（没设时用 `ubuntu-latest`），外部仓库的 PR 一律用 `ubuntu-latest`。Go 缓存经本地 composite action（`.github/actions/setup-go-cache`）拆成两层（关闭 `actions/setup-go` 内置缓存，避免不同模块集或构建参数的任务共用主键导致残缺快照冻结或互相覆盖）：`GOMODCACHE` 按实际消费的模块范围分键（`verify`/`e2e`/`windows` 仅按根 `go.sum`，`static` 另含 `singleimpl/go.sum` 和钉死工具版本，`harnesses-and-rollback` 另含 `difftest/go.sum`）；各任务独立的 `GOCACHE`（`static` 另含 `~/.cache/staticcheck`）在每次运行恢复、仅 `push` 到 `main` 时回写。四个 Linux 任务加一个 Windows 任务并行：`static`（完整历史检出，不起数据库和容器）顺序跑 `make verify-static` 和 `make verify-guard`，再以 `if: !cancelled()` 查 hygiene 和提交格式；`verify`（浅检出，任务名 unit and contract tests）起一个 Debian glibc `postgres:17`（tmpfs、`fsync=off`、`max_connections=300`，和生产同源），设 `TEST_DATABASE_DSN` 和四个 `MOCHY_REQUIRE_{PG,REDIS,S3,DOCKER}=1`，跑 `make verify-unit`；`e2e`（浅检出）同样起 `postgres:17`、设同一组变量，跑 `make verify-e2e`；`harnesses-and-rollback` 合并工具模块检查、语句预算与回滚兼容（8.2、8.3 节）。
+
+此外，新前端与新后端的真浏览器联调由 `.github/workflows/live.yml` 独立运行（**已接入 PR/main·独立工作流，不阻断 `mochy` 镜像发布**）：对向 `main` 的 PR、推到 `main` 以及手动触发一律运行（不设路径过滤，任何前后端改动都会经过）。它编出带 `-race` 的真实 `cmd/server` 与生产构建的 `web/dist`，用 `web/playwright.live.config.ts`（`retries: 0`）在无头 Chromium 中跑 `web/e2e/live/`（只假模型上游、禁止 stub 任何后端 API，由前端 `live_e2e_no_stub` 棘轮机械守住），检查服务端日志零 `WARNING: DATA RACE`，并通过 `web/scripts/verify-live-report.mjs` 对 `playwright-report/live/results.json` 与 `summary.json` 强制 fail-closed 核验具名 3 个主干场景、0 skip / 0 unexpected / 0 flaky、零重试及真实 `/api/*` 与假上游流量。
 
 `verify-e2e` 在每次 PR 和推送上只跑一遍：上线前连跑两遍是为了抖出偶发失败；2026-11-14 复核 CI 历史上的偶发失败，每一次普通的单次运行都已经碰到，第二遍只拉长了关键路径。工作流支持手动触发；选 `flake` 执行重复检查（下一小节）。不设定时任务：现在的提交频率和用户量用不上每晚重复跑，平时 push 和 PR 的 `-race` 跑一遍已经够用；要查偶发失败时手动触发，或在本地跑 `make verify-flake`。整轮验证还要：`go build -o /dev/null ./cmd/...`（e2e 已经编过两个二进制，这一步是给不跑 e2e 的时候用的）。
 
 **重复检查。** 手动选 `flake` 时，工作流只跑 `verify` 任务里的 `make verify-flake`；`static`、`e2e`、`harnesses-and-rollback`、`windows` 都跳过。任务超时 180 分钟。`verify-flake` 依次做四件事，前一步失败，后面的就不跑：
 
-1. **`verify-fuzz`**：普通 `go test` 只重放 `f.Add` 的种子和 `testdata/fuzz` 里的输入，这一步才往种子之外搜。go test 一次只能 fuzz 一个包里的一个目标，所以 Makefile 用 `git grep` 从源码里找出全部 `func FuzzXxx(f *testing.F)`，逐个跑 `FUZZ_TIME`；新加的 Fuzz 函数不用登记。验证机上 `FUZZ_TIME=2s` 时 28 个目标共 130 秒；默认的 20s 没有实测，按每个目标 20 秒加编译开销估计在 10 到 15 分钟。go test 失败时只打印失败输入的文件路径，CI 的检出随任务丢弃，所以 Makefile 在失败后把新生成的输入文件内容打印出来：把它存成 `testdata/fuzz/<目标>/` 下的文件提交，以后普通 go test 就会重放它。
+1. **`verify-fuzz`**：普通 `go test` 只重放 `f.Add` 的种子和 `testdata/fuzz` 里的输入，这一步才往种子之外搜。go test 一次只能 fuzz 一个包里的一个目标，所以 Makefile 用 `git grep -E '^func Fuzz[A-Za-z0-9_]+\(f \*testing\.F\)' -- '*_test.go'` 从源码实时发现全部 Fuzz 目标并逐个跑 `FUZZ_TIME`（当前数量用同条 `git grep ... | wc -l` 查，不写死数字）；新加的 Fuzz 函数不用登记。历史上在验证机上跑 `FUZZ_TIME=2s` 约两分钟；默认的 20s 没有实测，按每个目标 20 秒加编译开销估计在 10 到 15 分钟。go test 失败时只打印失败输入的文件路径，CI 的检出随任务丢弃，所以 Makefile 在失败后把新生成的输入文件内容打印出来：把它存成 `testdata/fuzz/<目标>/` 下的文件提交，以后普通 go test 就会重放它。
 2. **偶发历史包**：`FLAKE_PKGS` 里的包 `-race -count=20`。
 3. **e2e 连跑两遍**：和 `verify-e2e` 同一条命令，只是 `-count=2`。工作流的 flake 运行不起 `e2e` 任务，所以它在 `verify` 任务里跑：那里同样起了 PG、拉了沙箱镜像、设了四个 `MOCHY_REQUIRE_*`。CI 上两遍约 18 分钟，超时沿用 25m。
 4. **全部包**：`-race -count=3 -shuffle=on`，设两个只在这里打开的开关：

@@ -28,7 +28,7 @@ func deletedBranch(h *harness, calls *atomic.Int32) {
 // (code:conversation#48, D-convapp-17).
 func TestBranchDeletedEndsAttemptCancelled(t *testing.T) {
 	t.Parallel()
-	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+	harnessesBoth(t, func(t *testing.T, newHarness harnessFactory) {
 		for _, claim := range []bool{false, true} {
 			h := newHarness(t, turn{text: "late", stop: "stop"})
 			if claim {

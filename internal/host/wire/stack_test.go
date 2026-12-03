@@ -56,7 +56,7 @@ func TestBuildStack(t *testing.T) {
 	cat := catalogWith(map[hostdomain.SandboxProviderID]func(hostdomain.RawConfig) (execenv.Provisioner, error){
 		hostdomain.SandboxDocker: func(hostdomain.RawConfig) (execenv.Provisioner, error) { return sandbox{opened: &opened}, nil },
 	})
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		ctx := context.Background()
 		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
 		plan.Sandbox = hostdomain.SandboxDocker

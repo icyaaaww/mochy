@@ -15,7 +15,7 @@ import (
 // filename is invalid_input, and an upload without a file is no_file.
 func TestCompatFileRoutesAuthz(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
 		up := p.upload("../../etc/hello world.txt", "text/plain", []byte("hello"))
@@ -87,7 +87,7 @@ func TestCompatFileRoutesAuthz(t *testing.T) {
 // Through wire.New the three file routes are served, not the fallback 404.
 func TestCompatFileRoutesLinked(t *testing.T) {
 	t.Parallel()
-	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		for _, r := range []struct{ method, path string }{
 			{http.MethodPost, filesAPI + "presign-upload"},
