@@ -17,7 +17,8 @@ export const BUBBLE_ENTRANCE_MS = 600
  * opens on the layout spring; content that grows while it opens bends the motion
  * toward the new height, keeping its speed. Rows whose content pops in on its own
  * stay unclipped while they open; `clip` suits content without its own entrance,
- * so it can't paint over what follows. Content marked `data-flow-clip="y"` (a picture or
+ * so it can't paint over what follows, and `fade` brings that content in on the
+ * fade token as its space opens. Content marked `data-flow-clip="y"` (a picture or
  * its placeholder, hundreds of pixels tall) is clipped below in any row it opens in, so
  * it never paints past the row's bottom, under the composer; its sides stay unclipped.
  * While it opens, the row is marked `data-flow-entering`: content inside it leaves its
@@ -27,6 +28,7 @@ export function useFlowEnterMotion(
   options: {
     leaveInPlace?: boolean
     clip?: boolean
+    fade?: boolean
   } = {}
 ) {
   // overflowY after overflow: the shorthand resets it.
@@ -141,7 +143,14 @@ export function useFlowEnterMotion(
       driver.to({ height, ...margins })
     }
     retarget()
-    if (typeof ResizeObserver !== 'undefined') {
+    if (options.fade && entries.has(el)) {
+      state.animation = inner.animate?.([{ opacity: 0 }, { opacity: 1 }], {
+        duration: MOTION.fade.duration,
+        easing: MOTION.fade.easing,
+        fill: 'backwards',
+      })
+    }
+    if (typeof ResizeObserver !== 'undefined' && entries.has(el)) {
       state.observer = new ResizeObserver(retarget)
       state.observer.observe(inner)
     }

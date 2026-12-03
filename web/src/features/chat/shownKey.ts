@@ -5,10 +5,13 @@ import type { EntryView, HeldSend, Message } from './types'
 // The content shows a key: a new conversation's draft by its key, or an entry by its id.
 // What it shows and holds is resolved here, the one place both kinds meet.
 
-/** What a key shows, as one identity: its draft, else the view over the entry, else the entry. */
+/** What a key shows, as one identity: its draft, the branch it became, the view over the entry, or the entry. */
 export type Shown = Draft | EntryView | string | null
-export const shownOn = (key: string | null | undefined): Shown =>
-  useDraftStore().get(key) ?? useChatStore().viewOf(key) ?? key ?? null
+export const shownOn = (key: string | null | undefined): Shown => {
+  const drafts = useDraftStore()
+  const resolved = (key ? drafts.adopted[key] : undefined) ?? key
+  return drafts.get(key) ?? useChatStore().viewOf(resolved) ?? resolved ?? null
+}
 
 /**
  * The screen that showed `was` goes on as `now`, not a switch: a held send going on as the

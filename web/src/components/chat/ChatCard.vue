@@ -670,7 +670,7 @@ const openRow = (el: Element) => {
 const carryOpened = (settle?: () => void) => {
   const content = contentRef.value
   const restore = takeBottomHold()
-  if (!restore || !content) return
+  if (!restore || !content) return void settle?.()
   // Measured without the motion still running from a row just before (it extends the
   // scroll range); followLayout paints it back in this same task.
   const painted = holdFollow(content)
@@ -713,6 +713,9 @@ const opensFromDots = (msg: Message) => {
 // A handed-off bubble moves instead of popping; its row still opens like any other.
 const popsIn = (msg: Message) =>
   isNewMessage(msg) && !queuedHandoff.isHandoff(msg) && !opensFromDots(msg)
+// A newly arriving live row (not history, a batch release, or the share preview).
+const animatesLiveRow = (msg: Message) =>
+  isNewMessage(msg) && !entersWithBatch(msg) && !showSharePreview.value
 
 const superseded = computed(() => supersededInterrupted(props.messages))
 const conversationUsage = computed(() => summarizeUsage(props.messages, props.contextWindow))
@@ -1513,7 +1516,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
             <div
               ref="contentRef"
               data-keyboard-content
-              class="@container relative mx-auto w-full max-w-[1440px] flow-root space-y-6"
+              class="@container relative isolate mx-auto w-full max-w-[1440px] flow-root space-y-6"
               :class="showSharePreview ? shareExportThemeClass : ''"
             >
               <MessageMenuHandle
@@ -1548,12 +1551,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                     class="chat-share-message-row flow-root"
                     :data-message-id="row.msg.id"
                     :data-inbox-id="row.msg.inboxId"
-                    :data-flow-enter="
-                      isNewMessage(row.msg) &&
-                      !entersWithBatch(row.msg) &&
-                      !opensFromPill(row.msg) &&
-                      !showSharePreview
-                    "
+                    :data-flow-enter="animatesLiveRow(row.msg) && !opensFromPill(row.msg)"
                     :class="
                       showSharePreview
                         ? 'grid grid-cols-[2rem_minmax(0,1fr)] gap-2 md:grid-cols-[2.25rem_minmax(0,1fr)]'
@@ -1590,6 +1588,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                       :share-theme="shareExportTheme"
                       :hide-retries="showSharePreview && !shareShowRetries"
                       :show-time-separator="!hideTimestamp && displayLabels[row.idx]?.showTime"
+                      :animate-time-separator="animatesLiveRow(row.msg)"
                       :heads-superseded="supersededRunHeads[row.idx] === row.msg.id"
                       :folded="supersededFolded(row.idx)"
                       :editing="editingMessageId === row.msg.id"

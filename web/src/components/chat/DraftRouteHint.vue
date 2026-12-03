@@ -2,7 +2,7 @@
 // Where the next request goes, said where the next user bubble will land: the user
 // side's counterpart of the switch hint under a reply ("已从 X 切换到 Y"), under the
 // user side's waiting dots, the bubble about to be.
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { describeSkipped, type NextRoute } from '@/features/provider'
 import { USER_BUBBLE_WIDTH_CLASS, USER_WAITING_PILL_CLASS } from './messageBubble/bubbleWidth'
 import StreamWaitingDots from './StreamWaitingDots.vue'
@@ -46,10 +46,59 @@ watch([text, () => !!props.checking], ([now, checking], [before]) => {
 })
 
 const open = computed(() => !!text.value || holding.value)
-// Sent rather than cleared: the bubble takes this place, so the words go at once
-// instead of fading before the line folds.
+// Sent rather than cleared: the bubble takes the dots' place at once while the route
+// words leave out-of-flow from where they sat, behind the expanding bubble.
 const handedOff = ref(false)
 const fold = ref<HTMLElement | null>(null)
+const textEl = ref<HTMLElement | null>(null)
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+let exitId = 0
+const exiting = shallowRef<{
+  id: number
+  text: string
+  style: Record<string, string>
+} | null>(null)
+const clearExit = () => {
+  exiting.value = null
+}
+// Positioned against the scroll content containing block (offsetParent) so the exiting
+// words stay at their pre-send coordinates, scroll with the conversation, never affect
+// layout, and paint at z-index: -1 below the message list inside its isolated host.
+const startExit = () => {
+  const el = textEl.value
+  const host = el?.offsetParent as HTMLElement | null
+  if (
+    !text.value ||
+    reducedMotion.matches ||
+    !el ||
+    !host ||
+    getComputedStyle(host).position === 'static'
+  ) {
+    exiting.value = null
+    return
+  }
+  const opacity = parseFloat(getComputedStyle(el).opacity)
+  const box = el.getBoundingClientRect()
+  if (!(opacity > 0.01) || !box.width || !box.height) {
+    exiting.value = null
+    return
+  }
+  const hostBox = host.getBoundingClientRect()
+  exiting.value = {
+    id: ++exitId,
+    text: text.value,
+    style: {
+      top: `${box.top - hostBox.top - host.clientTop}px`,
+      left: `${box.left - hostBox.left - host.clientLeft}px`,
+      width: `${box.width}px`,
+      '--exit-opacity': String(opacity),
+    },
+  }
+}
+reducedMotion.addEventListener?.('change', clearExit)
+onUnmounted(() => {
+  reducedMotion.removeEventListener?.('change', clearExit)
+})
 const emit = defineEmits<{
   /** About to open, before the patch: the list is still where it was read from. */
   opening: []
@@ -58,6 +107,7 @@ const emit = defineEmits<{
 }>()
 watch(open, (isOpen) => {
   if (!isOpen) return
+  exiting.value = null
   handedOff.value = false
   fold.value?.style.removeProperty('grid-template-rows')
   fold.value?.style.removeProperty('transition')
@@ -71,6 +121,7 @@ defineExpose({
    */
   handOff(): number | undefined {
     const room = open.value ? fold.value?.getBoundingClientRect().height : undefined
+    startExit()
     handedOff.value = true
     return room
   },
@@ -100,6 +151,7 @@ defineExpose({
             <StreamWaitingDots />
           </div>
           <p
+            ref="textEl"
             class="draft-route-text mr-1 mt-1 text-right text-xs text-ink-3 break-words"
             :title="open ? title : undefined"
             :aria-hidden="!open"
@@ -109,6 +161,17 @@ defineExpose({
         </div>
       </div>
     </div>
+    <p
+      v-if="exiting"
+      :key="exiting.id"
+      class="draft-route-exiting text-right text-xs text-ink-3 break-words"
+      aria-hidden="true"
+      data-draft-route-exiting="true"
+      :style="exiting.style"
+      @animationend="exiting = null"
+    >
+      {{ exiting.text }}
+    </p>
     <span class="sr-only" role="status">{{ text }}</span>
   </div>
 </template>
@@ -182,19 +245,39 @@ defineExpose({
     opacity var(--motion-fade-duration) var(--motion-fade) 80ms,
     transform var(--motion-layout-duration) var(--motion-layout) 80ms;
 }
-/* The new rows go in above this line, and it closes in their layout: gone in the
-   send's own frame, so the bubble rising there replaces it rather than passing it.
-   The dots go with it: the sent bubble opens from where they were. */
+/* The new rows go in above this line, and it closes in their layout: the in-flow dots
+   and words hide in the send's own frame so the bubble replaces the dots in place, while
+   .draft-route-exiting fades the words out behind the bubble from their pre-send position. */
 .draft-route.is-handed-off .draft-route-pill,
 .draft-route.is-handed-off .draft-route-text {
   opacity: 0;
   transition: none;
+}
+.draft-route-exiting {
+  position: absolute;
+  z-index: -1;
+  margin: 0;
+  pointer-events: none;
+  animation: draft-route-exit var(--motion-fade-duration) var(--motion-fade) forwards;
+}
+@keyframes draft-route-exit {
+  from {
+    opacity: var(--exit-opacity, 1);
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .draft-route-fold,
   .draft-route-pill,
   .draft-route-text {
     transition: none !important;
+  }
+  .draft-route-exiting {
+    animation: none;
   }
 }
 </style>

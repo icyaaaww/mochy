@@ -159,11 +159,11 @@ Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`�
 
 ### 发送时用户气泡从提示上的三点展开
 
-提示上方有一枚用户侧的等待三点。发送那一刻，提示交出它占的高度（`handOff`），新的用户行先占住这块高度再从三点展开，列表总高不变、上沿固定往下长；超出才顶起上面的对话。排队发送（运行中进收件箱）和纯图片发送不从三点展开。
+提示上方有一枚用户侧的等待三点。发送那一刻，提示交出它占的高度（`handOff`），新的用户行先占住这块高度再从三点展开，列表总高不变、上沿固定往下长；超出才顶起上面的对话。下方的渠道提示文字在原位脱离文档流，位于展开的气泡下方，随 fade 轻落淡出而不影响布局；若这一轮上方同时出现时间分隔（首条消息、跨日或超过五分钟），时间分隔从 0 高度随 layout 弹簧展开并淡入，把正在形变的用户气泡平滑推下去，而不是首帧撑开把气泡顶离三点位置。排队发送（运行中进收件箱）和纯图片发送不从三点展开。
 
-- 为什么：两条不同步的弹簧补位会让上一条气泡先上抬再落下。
-- 代码：`DraftRouteHint.vue` 的 `handOff`；`src/components/chat/useQueuedHandoff.ts` 的 `useDraftHandoff`（`claim` 只认带文字、没有 `inboxId` 的用户轮）；`src/components/chat/ChatCard.vue` 的 `opensFromDots`；`MessageBubble.vue` 的 `holdRoom`
-- 测试：`DraftRouteHint.test.ts`「a send hands over the room the line takes when its dots show: the bubble opens there」；排队和纯图片不展开：无测试
+- 为什么：两条不同步的弹簧补位会让上一条气泡先上抬再落下；时间分隔直接以满高度挂载会把首帧的用户气泡向下顶开，切断三点到真实气泡的衔接。
+- 代码：`DraftRouteHint.vue` 的 `handOff`；`src/components/chat/useQueuedHandoff.ts` 的 `useDraftHandoff`（`claim` 只认带文字、没有 `inboxId` 的用户轮）；`src/components/chat/ChatCard.vue` 的 `opensFromDots`、`animatesLiveRow`；`ChatMessageRow.vue` 的 `timeEntry`（`useFlowEnterMotion`）；`MessageBubble.vue` 的 `holdRoom`
+- 测试：`DraftRouteHint.test.ts`「a send hands over the room the line takes when its dots show: the bubble opens there」；`e2e/draft-bubble-transition.spec.ts`；排队和纯图片不展开：无测试
 
 ## 6. 窄屏工具栏
 

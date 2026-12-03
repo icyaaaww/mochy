@@ -15,6 +15,7 @@ import ChatInput from './ChatInput.vue'
 import CompactionDivider from './CompactionDivider.vue'
 import MessageBubble from './MessageBubble.vue'
 import MessageTimeSeparator from './MessageTimeSeparator.vue'
+import { useFlowEnterMotion } from './useFlowEnterMotion'
 import { USER_BUBBLE_WIDTH_CLASS } from './messageBubble/bubbleWidth'
 
 const props = defineProps<{
@@ -28,6 +29,8 @@ const props = defineProps<{
   chosen?: boolean
   shareTheme?: 'light' | 'dark'
   showTimeSeparator?: boolean
+  /** The row is entering live: its time separator opens its space instead of snapping in. */
+  animateTimeSeparator?: boolean
   /** This row starts a run of superseded output: it carries the run's toggle. */
   headsSuperseded?: boolean
   folded?: boolean
@@ -79,6 +82,11 @@ watch(composer, (opened, _, onCleanup) => {
 // dirs (v-show forces shouldUpdateComponent to bail out never). Display:none has the
 // same DOM effect as v-show=false.
 const FOLDED_STYLE = { display: 'none' } as const
+
+// A time separator on a newly arriving row opens its space on the layout spring and
+// fades in, rather than snapping in at full height: a bubble opening from the draft
+// dots below it starts where the dots sat and is pushed down smoothly as the time opens.
+const timeEntry = useFlowEnterMotion({ clip: true, fade: true })
 </script>
 
 <template>
@@ -91,7 +99,21 @@ const FOLDED_STYLE = { display: 'none' } as const
     >
       <CompactionDivider v-if="message.compactedAbove" :class="{ hidden: sharing }" />
     </Transition>
-    <MessageTimeSeparator v-if="showTimeSeparator" :timestamp="message.timestamp" />
+    <Transition
+      :css="false"
+      :appear="animateTimeSeparator"
+      @before-enter="timeEntry.beforeEnter"
+      @enter="timeEntry.enter"
+      @enter-cancelled="timeEntry.cancel"
+    >
+      <div
+        v-if="showTimeSeparator"
+        class="flow-root"
+        :data-flow-enter="animateTimeSeparator ? 'true' : 'false'"
+      >
+        <MessageTimeSeparator :timestamp="message.timestamp" />
+      </div>
+    </Transition>
     <RouterLink
       v-if="message.fromSessionId && !folded"
       :to="{ name: 'conversation', params: { id: message.fromSessionId } }"
