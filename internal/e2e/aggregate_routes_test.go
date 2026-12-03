@@ -71,6 +71,7 @@ func checkSourceRequests(t *testing.T, up *fakeoai.Server, want []string) {
 }
 
 func TestAggregateRoutesThroughUserAndSourceOrder(t *testing.T) {
+	t.Parallel()
 	const a, b, c, p = "private-a", "private-b", "private-c", "personal"
 	pass := []string{a, a, b, b, c, c}
 	for _, tc := range []struct {
@@ -125,6 +126,7 @@ func TestAggregateRoutesThroughUserAndSourceOrder(t *testing.T) {
 }
 
 func TestAggregateSourceResponseTimeout(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, policy string
 		hold         int
@@ -149,6 +151,7 @@ func TestAggregateSourceResponseTimeout(t *testing.T) {
 }
 
 func TestStopActiveAggregateSource(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"stream", "retry backoff"} {
 		t.Run(phase, func(t *testing.T) {
 			gate := fakeoai.NewGate()
@@ -183,6 +186,7 @@ func TestStopActiveAggregateSource(t *testing.T) {
 }
 
 func TestPublishedModelsChooseTheirOwnSourceProtocol(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	messages := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -237,6 +241,7 @@ func TestPublishedModelsChooseTheirOwnSourceProtocol(t *testing.T) {
 }
 
 func TestTargetedPublicSwitchDuringSourceBackoff(t *testing.T) {
+	t.Parallel()
 	up := fakeoai.New(t, fakeoai.Fail(503, "busy"), fakeoai.Text("selected"))
 	cfg := aggregateRouteConfig(t, up, 100, "{max_retries: 1, initial_delay: 2m, max_delay: 2m}")
 	s := startServer(t, "server", sqliteEngine.dsn(t), t.TempDir(), "--deploy-config", cfg)

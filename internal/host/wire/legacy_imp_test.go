@@ -33,6 +33,7 @@ func sealedOld(t *testing.T, plain string) []byte {
 // with no computer, its key, binding and place kept; routing
 // skips it and the next channel serves.
 func TestImportForeignAgentsAndMachineChannels(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("served"))
 		old := legacyTree()

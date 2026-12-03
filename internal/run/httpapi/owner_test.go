@@ -14,6 +14,7 @@ import (
 // of another owner with 403, whatever the branch's state, and writes
 // nothing; a branch or tree that does not exist is 404.
 func TestAnotherOwnersBranch(t *testing.T) {
+	t.Parallel()
 	servers(t, func(t *testing.T, s *server) {
 		no := s.rowNo(t, "b1", 0)
 		busy := s.do(t, "POST", "/branches/b1/messages", "o1", msgBody("busy"))

@@ -20,6 +20,7 @@ import (
 // an import that got as far as the channels would replace it with the old
 // row and only then meet the first tree.
 func TestSecondImportIsRefusedBeforeItWrites(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("unused"))
 		old := legacyTree()

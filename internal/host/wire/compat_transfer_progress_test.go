@@ -73,6 +73,7 @@ func (w dockerWorld) Ref() execenv.Ref { return toDocker(w.World.Ref()) }
 // named by its call, in the old shape, after the call's start and before
 // its result, and the result is the pull's counts.
 func TestCloudPullProgressReachesTheCard(t *testing.T) {
+	t.Parallel()
 	cat := catalog(nil)
 	b := fake.NewBackend(t.TempDir())
 	cat.Exec = map[hostdomain.SandboxProviderID]func(hostdomain.RawConfig) (execenv.Provisioner, error){

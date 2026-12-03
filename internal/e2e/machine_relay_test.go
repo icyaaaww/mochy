@@ -16,6 +16,7 @@ import (
 // call leaves one completed usage record. The device list says the
 // computer sends model requests.
 func TestModelRequestsGoThroughTheComputer(t *testing.T) {
+	t.Parallel()
 	if !supported() {
 		t.Skip("the mochy client runs on darwin and linux only")
 	}

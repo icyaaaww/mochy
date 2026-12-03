@@ -17,6 +17,7 @@ import (
 // A real command outlives the child's first run. Completing it wakes the same
 // child session, whose new result reaches the original parent exactly once.
 func TestSubagentCommandWakeReportsToParent(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		for _, background := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/background=%t", eng.name, background), func(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 // Questions are asked with the operator's ask timings: unset away is the
 // 30s default, unset engaged stays zero for the inbox's 30-minute default.
 func TestAskPolicyFromTimings(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		tm   hostdomain.Timings
 		want inboxdomain.AwayPolicy

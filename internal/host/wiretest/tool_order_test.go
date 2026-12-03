@@ -30,6 +30,7 @@ import (
 // biz/chat_usecase.go buildAgent: configureBackgroundTools and
 // configureAskUser after the selected tools, whatever the mode).
 func TestRunToolOrder(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		p, up := toolOrderRig(t, db, 11, memorydomain.Config{})
 		full := []string{"exec_command", "use_environment", "query_environments",
@@ -78,6 +79,7 @@ func TestRunToolOrder(t *testing.T) {
 // selects nothing, and no dedicated memory tool or internal maintenance tool
 // is offered.
 func TestRetiredMemoriesGroupStillRuns(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		mem := memorydomain.DefaultConfig()
 		mem.Enabled = true
@@ -98,6 +100,7 @@ func TestRetiredMemoriesGroupStillRuns(t *testing.T) {
 // as the old system's reflected schemas were: a strict model rejects an
 // argument the tool does not declare.
 func TestToolSchemasAreClosed(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		p, up := toolOrderRig(t, db, 1, memorydomain.Config{})
 		var registry struct {

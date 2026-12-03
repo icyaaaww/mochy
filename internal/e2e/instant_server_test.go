@@ -58,5 +58,5 @@ func buildInstantServer() (string, error) {
 		return "", err
 	}
 	out := filepath.Join(bins.dir, "server-instant")
-	return out, build(out, "./cmd/server", "-overlay", overlayFile)
+	return out, build(out, []string{"-overlay", overlayFile}, "./cmd/server")
 }

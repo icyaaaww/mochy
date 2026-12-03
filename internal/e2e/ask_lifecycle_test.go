@@ -104,6 +104,7 @@ func cardStatuses(t *testing.T, s *proc, branch string) []string {
 // and the run goes on with the sent message. The history keeps one card
 // answered and the other superseded.
 func TestAskLifecycleAcrossRestartAndSendNow(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			askLifecycle(t, eng.dsn(t))

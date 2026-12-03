@@ -20,6 +20,7 @@ import (
 )
 
 func TestAggregatePublicBillMatchesSourceAudit(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			for _, tc := range []struct {

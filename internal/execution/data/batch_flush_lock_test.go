@@ -17,6 +17,7 @@ import (
 // keeps only its own stream's writes queued. The flush commits the other
 // streams without waiting, and writes the held one once the row is free.
 func TestBatchFlushSkipsLockedStream(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		if db.Engine() != store.EnginePG {
 			t.Skip("PG only: SQLite's single writer serializes every write Tx by design")

@@ -23,6 +23,7 @@ import (
 // delete, empty parent pruning, hidden/traversal/symlink defenses, and
 // single-winner concurrent creation.
 func TestLocalStorageContract(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	owner := kernel.OwnerID("local-owner")
 

@@ -35,6 +35,7 @@ func fenceRace(fns ...func() error) []error {
 // Dispatchers racing for one owner's free slot, each in its own transaction:
 // the slot admits exactly one librarian run.
 func TestFenceSlotAdmitsOneRacer(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		for round := range 3 {
 			f, _ := fenceFx(t, db)
@@ -73,6 +74,7 @@ func TestFenceSlotAdmitsOneRacer(t *testing.T) {
 // cursor never carries the holder's progress into the new epoch and the slot
 // ends free.
 func TestFenceResetRacingHolderEnd(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		for round := range 6 {
 			f, _ := fenceFx(t, db)
@@ -103,6 +105,7 @@ func TestFenceResetRacingHolderEnd(t *testing.T) {
 // Reset succeeds with memory off and with nothing to reset; each completed
 // reset advances the epoch.
 func TestFenceResetOffOrEmpty(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		empty := newFx(t, db)
 		must(t, "reset untouched owner", empty.svc.Reset(empty.ctx(), empty.owner))
@@ -137,6 +140,7 @@ func TestFenceResetOffOrEmpty(t *testing.T) {
 // root is refused with ErrBusy and changes nothing; once the first finishes,
 // a reset runs again.
 func TestFenceConcurrentResetIsBusy(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, fc := fenceFx(t, db)
 		entered, release := make(chan struct{}), make(chan struct{})

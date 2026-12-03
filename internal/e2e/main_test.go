@@ -32,30 +32,29 @@ func TestMain(m *testing.M) {
 		bins.server = filepath.Join(dir, "server")
 		bins.desktop = filepath.Join(dir, "desktop")
 		bins.mochy = filepath.Join(dir, "mochy")
-		// The desktop links Wails on its cgo-free backend, as every build of it does.
-		for bin, b := range map[string]struct {
-			pkg   string
-			flags []string
-		}{bins.server: {"./cmd/server", nil}, bins.desktop: {"./cmd/desktop", []string{"-tags", "purego"}}, bins.mochy: {"./cmd/mochy", nil}} {
-			pkg := b.pkg
-			if err := build(bin, pkg, b.flags...); err != nil {
-				fmt.Fprintln(os.Stderr, "e2e: build", pkg+":", err)
-				return 1
-			}
+		// Build all three binaries in one invocation so shared packages compile
+		// once; the desktop links Wails on its cgo-free backend.
+		outDir := dir + string(os.PathSeparator)
+		if err := build(outDir, []string{"-tags", "purego"}, "./cmd/server", "./cmd/desktop", "./cmd/mochy"); err != nil {
+			fmt.Fprintln(os.Stderr, "e2e: build:", err)
+			return 1
 		}
 		return m.Run()
 	}()
 	os.Exit(code)
 }
 
-// build compiles pkg from the module root, with -race when the test binary
-// itself was built with it, so the processes are checked too.
-func build(out, pkg string, flags ...string) error {
-	args := append([]string{"build", "-o", out}, flags...)
+// build compiles pkgs from the module root into out, with -race when the test
+// binary itself was built with it, so the processes are checked too.
+func build(out string, flags []string, pkgs ...string) error {
+	args := make([]string, 0, 3+len(flags)+1+len(pkgs))
+	args = append(args, "build", "-o", out)
+	args = append(args, flags...)
 	if raceEnabled {
 		args = append(args, "-race")
 	}
-	cmd := exec.Command("go", append(args, pkg)...)
+	args = append(args, pkgs...)
+	cmd := exec.Command("go", args...)
 	cmd.Dir = "../.." // the module root
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	b, err := cmd.CombinedOutput()

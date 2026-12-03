@@ -40,41 +40,10 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
-  guard:
-    name: Guard (shape, ratchets, hygiene)
-    # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
-    # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      # Pinned so a new upstream rule set cannot fail an unrelated change.
-      - name: Install gitleaks
-        run: |
-          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz |
-            tar -xz -C /usr/local/bin gitleaks
-
-      - name: Shape and ratchets
-        run: bash scripts/guard/shape.sh && bash scripts/guard/ratchet.sh
-
-      # Only what this change adds: the PR's commits, or the pushed range.
-      - name: Commit hygiene
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          # A manual run has no "before" and a force push's is gone; then check
-          # the branch since it forked from main.
-          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=$(git merge-base origin/main HEAD); fi
-          bash scripts/guard/hygiene.sh --range "$BASE..HEAD"
-
+  # Guard checks (shape, ratchets, commit hygiene) run in the same job ahead of
+  # lint and type-check so a 6-second guard does not claim its own runner slot.
   lint:
-    name: Lint & Type Check
+    name: Guard, Lint & Type Check
     # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
     # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -86,6 +55,33 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Pinned so a new upstream rule set cannot fail an unrelated change.
+      - name: Install gitleaks
+        env:
+          VERSION: 8.21.2
+          SHA256: 5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba
+        run: |
+          curl -sSfLo /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "${SHA256}  /tmp/gitleaks.tgz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+          sudo install /tmp/gitleaks /usr/local/bin/gitleaks
+
+      - name: Shape and ratchets
+        run: bash scripts/guard/shape.sh && bash scripts/guard/ratchet.sh
+
+      # Only what this change adds: the PR's commits, or the pushed range.
+      - name: Commit hygiene
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A manual run has no "before" and a force push's is gone; then check
+          # the branch since it forked from main.
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE=$(git merge-base origin/main HEAD); fi
+          bash scripts/guard/hygiene.sh --range "$BASE..HEAD"
 
       # Node provides the runtime for the Type check step's vue-tsc (it
       # mis-resolves .vue prop types under Bun's runtime). This job is the sole
@@ -168,10 +164,24 @@ jobs:
       - name: Set lowercase image name
         run: echo "IMAGE_NAME_LC=${GITHUB_REPOSITORY,,}-web" >> $GITHUB_ENV
 
+      # Keep a preconfigured remote Buildx builder (for example Namespace's
+      # persistent Remote Builder) instead of replacing it with an empty local
+      # docker-container builder.
+      - name: Detect preconfigured remote builder
+        id: buildx
+        run: |
+          if docker buildx inspect 2>/dev/null | grep -Eq '^[[:space:]]*Driver:[[:space:]]*remote$'; then
+            echo "has_remote=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_remote=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Docker Buildx
+        if: steps.buildx.outputs.has_remote != 'true'
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
+        if: ${{ github.ref == 'refs/heads/main' }}
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
@@ -203,7 +213,7 @@ jobs:
     # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
     # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
-    needs: [guard, lint, test, build-and-push]
+    needs: [lint, test, build-and-push]
     if: github.ref == 'refs/heads/main'
     timeout-minutes: 5
     permissions:
@@ -212,9 +222,6 @@ jobs:
     steps:
       - name: Set lowercase image name
         run: echo "IMAGE_NAME_LC=${GITHUB_REPOSITORY,,}-web" >> $GITHUB_ENV
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

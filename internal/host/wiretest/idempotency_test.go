@@ -16,6 +16,7 @@ import (
 )
 
 func TestCompatRunIDIdempotency(t *testing.T) {
+	t.Parallel()
 	db, err := pg.Open(t.Context(), matrix.PGDatabase(t), wire.Migrations())
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +136,7 @@ func TestCompatRunIDIdempotency(t *testing.T) {
 }
 
 func TestCompatRunKeysAreScopedToOwner(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("first owner"), fakeoai.Text("second owner"), fakeoai.Text("third reply"), fakeoai.Text("fourth reply"))
 		first := newClient(t, db, up)

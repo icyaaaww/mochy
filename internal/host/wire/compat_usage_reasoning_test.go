@@ -67,6 +67,7 @@ const geminiThinkingStream = "data: " + `{"candidates":[{"content":{"role":"mode
 // (its total holds it), Anthropic inside output_tokens, Gemini apart from
 // the candidates (the client adds it).
 func TestCompatReasoningIsBilledOnce(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		cases := []struct {
 			model, format, url string

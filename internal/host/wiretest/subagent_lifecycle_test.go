@@ -19,6 +19,7 @@ import (
 // parent conversation's branch leaves the child, with both of its turns,
 // readable and listed.
 func TestSubagentSessionLifecycle(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t,
 			agentCall("call_1", map[string]any{"description": "Survey", "prompt": "survey the repo"}),

@@ -18,6 +18,7 @@ import (
 var costMeter storetest.Meter
 
 func TestCost(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		fn   func(*testing.T, *env)

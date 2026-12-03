@@ -166,6 +166,7 @@ func todoCall(id string) fakeoai.Reply {
 // list shows nothing running, and at the moment a run's stream ended the
 // list already shows its branch idle with that run's status.
 func TestLongSessionInvariants(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			up := fakeoai.New(t)

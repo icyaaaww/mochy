@@ -82,6 +82,7 @@ func isJSONNotFound(rec *httptest.ResponseRecorder) bool {
 // full stack (proving zero ServeMux pattern conflicts across all 19 contexts)
 // and verifies middleware selection for every native route.
 func TestNativeMuxRouting(t *testing.T) {
+	t.Parallel()
 	s := buildFullStack(t)
 	h := wrapNativeMuxes(s.nativeMuxes())
 
@@ -260,6 +261,7 @@ func TestNativeMuxRouting(t *testing.T) {
 // optional context slice omits only its sub-routes and sends them to
 // host/httpapi's JSON 404 rather than a plain-text 404.
 func TestDisabledOptionalSlicesReturnJSONNotFound(t *testing.T) {
+	t.Parallel()
 	s := buildFullStack(t)
 	s.Memory = nil
 	s.Capture.Upload = nil

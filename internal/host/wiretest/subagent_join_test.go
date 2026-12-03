@@ -18,6 +18,7 @@ import (
 // completed child survives the intermediate repark; a stopped sibling is
 // delivered once alongside it on the final resume.
 func TestForegroundChildrenJoinAfterOneCompletesAndOneStops(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		a, b := fakeoai.NewGate(), fakeoai.NewGate()
 		calls := agentCall("child-a", map[string]any{"description": "A", "prompt": "inspect A"})

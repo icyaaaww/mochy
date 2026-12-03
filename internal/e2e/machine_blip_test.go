@@ -66,6 +66,7 @@ func upstreamResult(t *testing.T, up *fakeoai.Server, call string) string {
 // arrives whole and once, the command's output and result arrive once, and
 // the command was started once: a short reconnect loses nothing.
 func TestRelayAndExecShareABlip(t *testing.T) {
+	t.Parallel()
 	if !supported() {
 		t.Skip("the mochy client runs commands on darwin and linux only")
 	}

@@ -77,6 +77,7 @@ func computerLifecycle(t *testing.T) *lifeSession {
 // closes revoked, the command ends, the mount is dropped, and the next tool
 // call runs in no environment instead of on the revoked machine.
 func TestComputerLifecycleLongSession(t *testing.T) {
+	t.Parallel()
 	l := computerLifecycle(t)
 	dir := l.pc.workDir
 

@@ -148,6 +148,7 @@ func dataURLs(t *testing.T, up *fakeoai.Server) []string {
 // /api/blob/ lands, and the model gets the image as a base64 data URL
 // (localfs has no public URL).
 func TestCompatPresignedImageReachesModelInline(t *testing.T) {
+	t.Parallel()
 	for _, measured := range []bool{true, false} {
 		t.Run(fmt.Sprintf("measured=%v", measured), func(t *testing.T) {
 			matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
@@ -207,6 +208,7 @@ func TestCompatPresignedImageReachesModelInline(t *testing.T) {
 // refused with the old codes and the opaque text (chat row 27, platform
 // row 11).
 func TestCompatS3KeyImages(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"four"}})
 		p := newCompatProc(t, db)
@@ -288,6 +290,7 @@ func checkInlineHistory(t *testing.T, p *compatProc, session, key string, want [
 // inline; on a text-only model an image is model_image_unsupported 400;
 // an undecodable binary is binary_decode_failed.
 func TestCompatBinaryImages(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"seen"}})
 		p := newCompatProc(t, db)

@@ -88,6 +88,7 @@ func profile2(t *testing.T, p *proc, a admission) []frame2 {
 // file's bytes. Profile 2 still writes the result and then its metadata,
 // with the image signed there.
 func TestReadImageStreamsWithItsResult(t *testing.T) {
+	t.Parallel()
 	if !supported() {
 		t.Skip("the mochy client runs on darwin and linux only")
 	}

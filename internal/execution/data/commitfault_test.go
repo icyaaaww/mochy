@@ -39,6 +39,7 @@ func genStarts(t *testing.T, e *env, id kernel.ExecID) map[int64]int {
 // GenStart for the gen and no seq is skipped, and the attempt that comes
 // back writes: its chunks reach the stream after the GenStart.
 func TestOpenAttemptRedoWritesOneGenStart(t *testing.T) {
+	t.Parallel()
 	f := &storetest.CommitFault{}
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		e := newEnv(t, db)
@@ -66,6 +67,7 @@ func TestOpenAttemptRedoWritesOneGenStart(t *testing.T) {
 // next round, and the stream of an ended execution whose key is still held
 // keeps its chunks and its key.
 func TestPurgeSurvivesCommitFault(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		fault   func(f *storetest.CommitFault) context.Context

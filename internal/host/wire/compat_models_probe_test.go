@@ -14,6 +14,7 @@ import (
 // the key judged by the list; the native remote-models list is the same list;
 // a channel that reports no balance has none.
 func TestCompatProbeContract(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		srv := fakeoai.New(t)
 		srv.SetModels("m-b", "m-a")

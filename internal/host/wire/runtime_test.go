@@ -34,6 +34,7 @@ func (w *workerFake) Drain(_ context.Context, grace time.Duration) int {
 }
 
 func TestRuntimeLifecycle(t *testing.T) {
+	t.Parallel()
 	var log []string
 	w := &workerFake{log: &log}
 	step := func(name string) func(context.Context) error {
@@ -85,6 +86,7 @@ func TestRuntimeLifecycle(t *testing.T) {
 }
 
 func TestRuntimeStepFailureStopsStart(t *testing.T) {
+	t.Parallel()
 	var log []string
 	w := &workerFake{log: &log}
 	rt := NewRuntime("127.0.0.1:0", http.NotFoundHandler(), w,

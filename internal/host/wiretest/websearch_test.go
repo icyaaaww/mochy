@@ -121,6 +121,7 @@ func (f *fakeClaude) requests() []claudeRequest {
 // the call's result is the hits the search found, as a hosted provider's
 // would read.
 func TestDesktopWebSearchUsesTheModelsSearch(t *testing.T) {
+	t.Parallel()
 	up := &fakeClaude{}
 	srv := httptest.NewServer(up)
 	t.Cleanup(srv.Close)
@@ -184,6 +185,7 @@ func TestDesktopWebSearchUsesTheModelsSearch(t *testing.T) {
 // The frontend reaches web settings through /api/tools/web-settings
 // (with CORS and OPTIONS preflight).
 func TestWebSettingsNativeRoute(t *testing.T) {
+	t.Parallel()
 	rt := assemble(t, sqliteDB(t))
 	h := rt.Handler()
 	opt := httptest.NewRequest(http.MethodOptions, "/api/tools/web-settings", nil)

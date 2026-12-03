@@ -76,6 +76,7 @@ func frontendRoutes(t *testing.T) []string {
 }
 
 func TestCompatibilityRouteLedger(t *testing.T) {
+	t.Parallel()
 	var got []string
 	err := filepath.WalkDir("../compat", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -142,6 +143,7 @@ type disconnectWriter struct {
 func (w disconnectWriter) Flush() { w.ResponseRecorder.Flush(); w.cancel() }
 
 func TestOldFrontendRoutesAllServed(t *testing.T) {
+	t.Parallel()
 	rt := assemble(t, sqliteDB(t))
 	for _, route := range frontendRouteEntries(t) {
 		pattern := route.pattern
@@ -284,6 +286,7 @@ func nativeRoutes(t *testing.T) []string {
 }
 
 func TestEveryRouteNeedsAuth(t *testing.T) {
+	t.Parallel()
 	rt := assemble(t, sqliteDB(t))
 	var patterns []string
 	for _, p := range frontendRoutes(t) {
@@ -395,6 +398,7 @@ func doAPI(h http.Handler, method, path, tok, body string) *httptest.ResponseRec
 }
 
 func TestNativeRoutesBatch1To4(t *testing.T) {
+	t.Parallel()
 	rt := assembleInteractiveAdmin(t, sqliteDB(t))
 	h := rt.Handler()
 
@@ -517,6 +521,7 @@ func TestNativeRoutesBatch1To4(t *testing.T) {
 }
 
 func TestNativeRoutesBatch5To6(t *testing.T) {
+	t.Parallel()
 	up := fakeoai.New(t)
 	rt := assemble(t, sqliteDB(t))
 	if err := rt.Start(t.Context()); err != nil {

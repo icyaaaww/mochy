@@ -24,6 +24,7 @@ import (
 var lockWaits storetest.LockWaits
 
 func TestMigrationParity(t *testing.T) {
+	t.Parallel()
 	storetest.CheckMigrationParity(t, []store.Migrations{executiondata.Migrations()})
 }
 

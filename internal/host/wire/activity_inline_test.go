@@ -14,6 +14,7 @@ import (
 // an immediate reload shows the pin; a delete returning 204 then an
 // immediate reload no longer lists the branch.
 func TestActivityReadAfterWrite(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("hi"))
 		p := newCompatProc(t, db)

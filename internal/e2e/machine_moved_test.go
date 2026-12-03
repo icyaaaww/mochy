@@ -38,6 +38,7 @@ func heldUpstream(t *testing.T) (url string, reached, stopped chan struct{}) {
 // longer held the computer, B never sent the cancel, and the request
 // stayed open.
 func TestHintReachesTheComputerAfterItMovedProcess(t *testing.T) {
+	t.Parallel()
 	if !supported() {
 		t.Skip("the mochy client runs on darwin and linux only")
 	}

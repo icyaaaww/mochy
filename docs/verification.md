@@ -20,7 +20,7 @@
 - **可跳过**：检查已经有了，但缺前置条件时会跳过，或者只写报告、退出码仍是 0。
 - **规划中**：方案已定，代码里还没有。
 
-先说 CI 管到哪里。后端由 `.github/workflows/mochy.yml` 管：向 main 提 PR、推到 main 时触发（条件见 8.1 节），拆成 `static`、`verify`、`e2e` 三个任务，分别跑 `make verify-static`、`verify-test`、`verify-e2e`（8.1 节）。所以后端模块里写“已强制”的，在进 main 的 PR 和 main 上由 CI 挡；其他分支不自动跑，靠开发者推送前自己跑或手动触发。同一个工作流的 `harnesses` 任务跑 `difftest/`、`e2e-frontend/` 的静态检查、单测、计数代理和语句预算（8.2 节）；这两个模块的其余门禁（对照录像、历史导入、压测、浏览器流程）都只在本地跑。
+先说 CI 管到哪里。后端由 `.github/workflows/mochy.yml` 管：向 main 提 PR、推到 main 时触发（条件见 8.1 节），拆成 `static`、`verify`、`e2e` 三个任务，分别跑 `make verify-static` + `verify-guard`、`make verify-unit`、`make verify-e2e`（8.1 节）。所以后端模块里写“已强制”的，在进 main 的 PR 和 main 上由 CI 挡；其他分支不自动跑，靠开发者推送前自己跑或手动触发。同一个工作流的 `harnesses-and-rollback` 任务共享一台测试 PG，顺序跑 `difftest/`、`e2e-frontend/` 的静态检查、单测、计数代理、语句预算（8.2 节）以及回滚兼容检查（8.3 节）；前两个模块的其余门禁（对照录像、历史导入、压测、浏览器流程）都只在本地跑。
 
 ## 1. 原则
 
@@ -71,7 +71,7 @@ SKIP 名单已经按同样规则检查，e2e-frontend 的预期错误白名单�
 
 - `Makefile` 的 `verify` 是后端模块的门禁定义，CI 跑的也是它（**已强制**，第 8 节）。
 - 每轮语句数、事务数、往返数在 difftest 一侧数：`difftest/pgwire` 是夹在被测服务和 PG 之间的计数代理，不需要服务端带任何计数构建；预算在 `difftest/load/budget.json`，`make -C difftest budget` 检查（**已强制**，第 3 节）。
-- staticcheck 钉在 `Makefile` 的 `STATICCHECK_PACKAGE`（v0.8.2，即 2026.2.2），`go install` 到临时目录，用当前工具链现编，不依赖本机装的版本（**已强制**）。更早的 2025.1.1、2026.1 读不了 go1.27 的导出数据，每个包都报 `export data version 5 is greater than maximum supported version 2`。
+- staticcheck 钉在 `Makefile` 的 `STATICCHECK_PACKAGE`（v0.8.2，即 2026.2.2），在宿主环境经 `go install` 编到临时目录，再对三个 `GOOS` 顺序复用，不依赖本机装的版本（**已强制**）；CI 会把它的分析缓存目录（`${XDG_CACHE_HOME:-$HOME/.cache}/staticcheck`）随 `static` 任务的 `GOCACHE` 一起缓存。更早的 2025.1.1、2026.1 读不了 go1.27 的导出数据，每个包都报 `export data version 5 is greater than maximum supported version 2`。
 
 ## 2. 测试分层
 
@@ -91,9 +91,9 @@ SKIP 名单已经按同样规则检查，e2e-frontend 的预期错误白名单�
 ### 2.1 单测
 
 - **查什么**：一个包里的规则。只用标准库，表驱动，替身手写；不用断言库和 mock 库，archtest 规则 3 会拦。
-- **命令**：`make verify-test`（8.1 节）；`make verify-test P=1` 改并行包数，默认 4。
+- **命令**：`make verify-test`（依次跑 `verify-guard` 和 `verify-unit`，8.1 节）；`make verify-test P=1` 改并行包数，默认 4。
 - **怎样算过**：退出码 0（**已强制**）。
-- **为什么 `-p 4`**：纯 Go 的 SQLite 驱动在 `-race` 加多包并行时很慢，执行环境的契约用例会逼近单用例 30 秒的预算。我们限制并行度，不放宽超时，也不减测试负载。去掉 `-p 4` 能不能稳定通过，没有核实过（待核实）。
+- **为什么 `-p 4` 及提前 `internal/run/app`**：纯 Go 的 SQLite 驱动在 `-race` 加多包并行时很慢，执行环境的契约用例会逼近单用例 30 秒的预算。我们限制并行包数为 4，不放宽超时，也不减测试负载。`verify-unit` 把最慢的 `./internal/run/app` 写在 `./...` 前面（`go test` 自动去重），让它从一开始就跑起来，避免最后只剩它一个包拖尾；去掉 `-p 4` 能不能稳定通过，没有核实过（待核实）。各主要数据/集成包内已对完全隔离的顶层用例启用 `t.Parallel()`，并接入 `matrix.Main` 复用预迁移模板。
 - **已知缺口**：
   - 任何格式的预设地址用例跳过，门禁都会失败（**已强制**）。
   - 带 `e2e` 构建标签的文件，`go vet ./...` 和 `staticcheck ./...` 都看不到。`make verify-static` 另跑一遍带 `-tags "e2e race"` 的 vet 和 staticcheck（**已强制**）。
@@ -242,8 +242,8 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 
 ### 2.5 e2e
 
-- **查什么**：先把 `cmd/server` 和 `cmd/desktop` 两个二进制真正编出来，作为子进程启动，只通过 HTTP 和 SSE 驱动。假上游用 `testkit/fakeoai`。它证明的是跨进程的保证：进程被杀后能被接管、暂停的旧持有者写不进去（围栏）、SIGTERM 时排空、断线续读。
-- **命令**：`make verify-e2e`（8.1 节）。文件都带 `//go:build e2e`，直接 `go test` 时不加 `-tags e2e` 就什么都不跑。测试二进制带 `-race` 时，编出来的两个服务进程也带 `-race`（`e2e/main_test.go` 的 `build`）。
+- **查什么**：`TestMain` 用一条多目标 `go build` 命令先把 `cmd/server`、`cmd/desktop` 和 `cmd/mochy` 三个二进制真正编出来（共享同一张构建图，公共依赖只编一次），作为子进程启动，只通过 HTTP 和 SSE 驱动。假上游用 `testkit/fakeoai`。它证明的是跨进程的保证：进程被杀后能被接管、暂停的旧持有者写不进去（围栏）、SIGTERM 时排空、断线续读。
+- **命令**：`make verify-e2e`（8.1 节，可用 `E2E_PARALLEL=2` 调整包内并行上限，默认 2）。文件都带 `//go:build e2e`，直接 `go test` 时不加 `-tags e2e` 就什么都不跑。测试二进制带 `-race` 时，编出来的服务和客户端进程也带 `-race`（`e2e/main_test.go` 的 `build`）。完全隔离的顶层用例标记了 `t.Parallel()`，在 `-parallel $(E2E_PARALLEL)` 上限下并发运行；涉及 `t.Setenv`、短租约/短宽限/推送延迟等墙钟敏感断言、大负载压测、端口重启或独立回滚门禁的用例保留串行，在并行用例前独占机器跑完。
 - **用例**：S1 流式回复加续读、S4 接管与围栏、S6 并发分支、S10 desktop 本机执行（只在 darwin 和 linux 上跑）、S12 排空让出后续跑、S15 两种引擎的转录相同，另有并发准入、旧发送接口、提问作答与超时、超出宽限退出、排空期间排队、在持有者和非持有者上停止（唤醒走 NOTIFY 和走 Redis 各一遍）。
 - **用例**：S1 流式回复加续读、S4 接管与围栏、S6 并发分支、S10 desktop 本机执行（只在 darwin 和 linux 上跑）、S12 排空让出后续跑、S15 两种引擎的转录相同，另有并发准入、旧发送接口、提问作答与超时、第二个进程启动不推后离开计时与无人存活时重开、超出宽限退出、排空期间排队、在持有者和非持有者上停止。另有 cloud 形态（`TestCloudForm`：PG、S3、OIDC 组装起来，模型请求连不到私网，本机身份或本地 blob 起不来）和回滚兼容（`TestRollbackCompat`，只由 8.3 节的脚本带上一版二进制跑，平时跳过）。
 - **写法**：
@@ -338,7 +338,7 @@ Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 #### 多实例压测
 
 - **查什么**：两个新系统实例共用一个 PG 库，同时跑 N 个会话、每个 M 轮，找只有多实例才有的竞态。两个实例各有自己的状态目录，共用启动令牌和根密钥，一个接一个启动（第一个先迁移）。没有负载均衡：会话 c 的第 i 轮发给实例 `(c+i)%2`，所以每一轮的后续都落在上一轮没服务过的那个实例上。每 3 轮（跨会话数）有 1 轮带工具调用；前一半轮次回答 4 块，后一半 300 块、每块间隔 30 ms；每个回复报告自己独有的 token 数（`fakeup.Reply.Usage`），账上才分得出每一笔。一轮算完成，要等两个实例的会话列表都显示该会话已结束：列表不轮询，只靠对端的提示（hint）更新，对端的提示丢了，这一轮就永远显示不了结束。
-- **命令**：`make -C difftest load-multi`（超时 40 分钟）；`make -C difftest load` 在新旧对比之后也会跑它。**不在 CI 的 harnesses 任务里**：没有 `-multi` 就跳过，默认规模要几分钟。不需要旧系统检出。结果写到 `difftest/.cache/load/multi-<时间戳>.json`。
+- **命令**：`make -C difftest load-multi`（超时 40 分钟）；`make -C difftest load` 在新旧对比之后也会跑它。**不在 CI 的 `harnesses-and-rollback` 任务里**：没有 `-multi` 就跳过，默认规模要几分钟。不需要旧系统检出。结果写到 `difftest/.cache/load/multi-<时间戳>.json`。
 - **规模**由两个环境变量定，没设就是 64 个会话、10 轮：`DIFFTEST_MULTI_SESSIONS`、`DIFFTEST_MULTI_ROUNDS`。不是正整数直接报错，不会悄悄用默认值。小规模自检：`DIFFTEST_MULTI_SESSIONS=8 DIFFTEST_MULTI_ROUNDS=3 make -C difftest load-multi`。只有一轮时没有后一半。
 - **怎样算过**（**已强制**，`MultiProblems`、`CheckLedger`，各有单测）：下面每一项都是精确的 0，不是阈值。
   - 出错的轮数、没发出去的轮数、任一实例的列表没显示结束的轮数都是 0；
@@ -430,7 +430,7 @@ difftest 是“以旧系统为准”的主要证据。它可信的前提是录�
 
 ## 5. 防腐脚本
 
-Go 代码的结构规则放在 archtest 里，其余的检查放在 `scripts/guard/` 下，细节以脚本开头的注释为准。提交前钩子只跑 hygiene、shape 和 grep 类快速棘轮：执行一次 `git config core.hooksPath .githooks` 打开，钩子查完本模块再调用 `web/.githooks/pre-commit`，这项配置在所有 worktree 之间共用。`shape.sh` 和 `ratchet.sh` 只读文件，另外作为 archtest 的 `TestGuard` 跑在 `go test ./...` 里，所以任何跑测试的途径都会经过它们。`hygiene.sh` 要用暂存区和 gitleaks，只在钩子和 CI 里跑。CI 的完整 shape/ratchet 只经 `TestGuard` 跑一次；另用 `hygiene.sh --range` 检查本次新增提交；前端在 `web/scripts/guard/` 下另有一份，由 `web.yml` 跑。gitleaks 只按规则和值放过明确的测试假密钥。`commitmsg.sh` 和 commit-msg 钩子要求新提交使用 `type(scope): summary`，不改历史。三个脚本发现问题都退出 1。
+Go 代码的结构规则放在 archtest 里，其余的检查放在 `scripts/guard/` 下，细节以脚本开头的注释为准。提交前钩子只跑 hygiene、shape 和 grep 类快速棘轮：执行一次 `git config core.hooksPath .githooks` 打开，钩子查完本模块再调用 `web/.githooks/pre-commit`，这项配置在所有 worktree 之间共用。`shape.sh` 和 `ratchet.sh` 只读文件，另外作为 archtest 的 `TestGuard` 跑在 `go test ./...` 里，所以任何跑测试的途径都会经过它们。`hygiene.sh` 要用暂存区和 gitleaks，只在钩子和 CI 里跑。CI 的完整 shape/ratchet 在 `static` 任务里随 `make verify-guard` 经 `TestGuard` 跑一次，不再占用 `verify` 数据库任务的关键路径；另在同一任务用 `hygiene.sh --range` 检查本次新增提交；前端在 `web/scripts/guard/` 下另有一份，合并在 `web.yml` 的 `lint` 任务里跑。gitleaks 只按规则和值放过明确的测试假密钥。`commitmsg.sh` 和 commit-msg 钩子要求新提交使用 `type(scope): summary`，不改历史。三个脚本发现问题都退出 1。
 
 ### 5.1 `scripts/guard/shape.sh`：文件形状
 
@@ -562,19 +562,21 @@ scripts/guard/ratchet.sh --baseline process_refs  # 打印某条规则的当前�
 | 目标 | 跑什么 |
 |---|---|
 | `verify-static` | gofmt；本模块、singleimpl、skipcheck 的 tidy/vet；Linux、macOS、Windows 的 vet 和 staticcheck；`e2e race` 标签的 vet/staticcheck |
-| `verify-test` | 单跑 `TestArchitecture` 和 `TestGuard`（`-run` 两个名字都加了锚，不会带上 `TestGuardScripts`）；两个检查器的测试；全部包 `-race -count=1 -timeout 15m`，不重复那两个检查，输出过 SKIP 名单 |
-| `verify-e2e` | 真二进制 `-race -count=1 -timeout 25m -tags e2e`，输出过 SKIP 名单 |
+| `verify-guard` | 单跑 `TestArchitecture` 和 `TestGuard`（`-run` 两个名字都加了锚，不会带上 `TestGuardScripts`）；`singleimpl` 和 `skipcheck` 两个嵌套模块的单测（不依赖数据库或容器） |
+| `verify-unit` | `./internal/run/app ./...` 全部包 `-race -count=1 -timeout 15m -p $(P)`，跳过上面两个检查（`TestGuardScripts` 仍在此处跑），输出过 SKIP 名单 |
+| `verify-test` | 依次跑 `verify-guard` 和 `verify-unit`（顶层 `.NOTPARALLEL:` 防止 `make -j` 下 `TestGuard` 的 deadcode 与 `-race` 测试重叠） |
+| `verify-e2e` | 真二进制 `-race -count=1 -timeout 25m -p $(P) -parallel $(E2E_PARALLEL) -tags e2e`，输出过 SKIP 名单（`E2E_PARALLEL` 默认 2） |
 | `verify-fuzz` | 每个 Fuzz 目标跑 `FUZZ_TIME`（默认 20s），任何一个失败就停 |
-| `verify-flake` | 先 `verify-fuzz`；再偶发历史包 `-race -count=20`（超时 60m）；再真二进制 e2e `-race -count=2 -timeout 25m -tags e2e`；最后全部包 `-race -count=3 -shuffle=on`（超时 60m），并设 `MOCHY_MACHINE_SOAK=1` 和 `MOCHY_IDLE_WINDOW=60s`。后三步输出过 SKIP 名单 |
+| `verify-flake` | 先 `verify-fuzz`；再偶发历史包 `-race -count=20`（超时 60m）；再真二进制 e2e `-race -count=2 -timeout 25m -p $(P) -parallel $(E2E_PARALLEL) -tags e2e`；最后全部包 `-race -count=3 -shuffle=on`（超时 60m），并设 `MOCHY_MACHINE_SOAK=1` 和 `MOCHY_IDLE_WINDOW=60s`。后三步输出过 SKIP 名单 |
 
 
 所有 go 命令都带 `GOWORK=off`。`make verify TEST_DATABASE_DSN=...` 会把 DSN 传给测试并设 `MOCHY_REQUIRE_PG=1`，PG 一侧跳过即失败（2.2 节）。不带 DSN 时 PG 一侧跳过，结果只说明 SQLite 一侧。`go mod tidy -diff` 不改文件，但它看的是工作区，工作区里改过的 `go.sum` 会让这一步失败（6.4 节）。
 
-CI（`.github/workflows/mochy.yml`）只在两种情况下自动触发：向 main 提 PR，和推到 main（含 PR 合并）；只改了 `web/` 或 `web.yml` 的不触发。其他分支的推送不触发，要跑就手动触发。推到 main 或在 main 手动非 flake 运行时，测试全过才构建并推送镜像；PR 和其他分支只跑测试。仓库是私有免费账号，用不了分支保护，main 上这一轮是合并后、发布前唯一强制的检查，所以不省。同一分支新推送取消旧运行；本仓库的 PR 用仓库变量 `CI_RUNNER` 指定的 runner（没设时用 `ubuntu-latest`），外部仓库的 PR 一律用 `ubuntu-latest`。三个任务并行，各自一台 runner：`static`（不起数据库和容器）跑 `make verify-static`，再查 hygiene 和提交格式；`verify`（任务名 unit and contract tests）起一个 `postgres:17-alpine`（tmpfs、`fsync=off`、`max_connections=300`，和本地测试 PG 一致），设 `TEST_DATABASE_DSN` 和四个 `MOCHY_REQUIRE_{PG,REDIS,S3,DOCKER}=1`，跑 `make verify-test`；`e2e` 同样起 PG、设同一组变量，跑 `make verify-e2e`。e2e 最长，单拆一个任务，其余两个在它旁边跑完；代价是三个任务各自检出、装 Go、编译，runner 总分钟数变多，任一任务失败不再挡住另两个。
+CI（`.github/workflows/mochy.yml`）只在两种情况下自动触发：向 main 提 PR，和推到 main（含 PR 合并）；只改了 `web/` 或 `web.yml` 的不触发。其他分支的推送不触发，要跑就手动触发。推到 main 或在 main 手动非 flake 运行时，测试全过才构建并推送镜像（`image` 任务自动检测预配的 remote Buildx builder，有则直接复用，无则走 `docker/setup-buildx-action`）；PR 和其他分支只跑测试。仓库是私有免费账号，用不了分支保护，main 上这一轮是合并后、发布前唯一强制的检查，所以不省。同一分支新推送取消旧运行；本仓库的 PR 用仓库变量 `CI_RUNNER` 指定的 runner（没设时用 `ubuntu-latest`），外部仓库的 PR 一律用 `ubuntu-latest`。Go 缓存经本地 composite action（`.github/actions/setup-go-cache`）拆成两层（关闭 `actions/setup-go` 内置缓存，避免不同模块集或构建参数的任务共用主键导致残缺快照冻结或互相覆盖）：`GOMODCACHE` 按实际消费的模块范围分键（`verify`/`e2e`/`windows` 仅按根 `go.sum`，`static` 另含 `singleimpl/go.sum` 和钉死工具版本，`harnesses-and-rollback` 另含 `difftest/go.sum`）；各任务独立的 `GOCACHE`（`static` 另含 `~/.cache/staticcheck`）在每次运行恢复、仅 `push` 到 `main` 时回写。四个 Linux 任务加一个 Windows 任务并行：`static`（完整历史检出，不起数据库和容器）顺序跑 `make verify-static` 和 `make verify-guard`，再以 `if: !cancelled()` 查 hygiene 和提交格式；`verify`（浅检出，任务名 unit and contract tests）起一个 `postgres:17-alpine`（tmpfs、`fsync=off`、`max_connections=300`，和本地测试 PG 一致），设 `TEST_DATABASE_DSN` 和四个 `MOCHY_REQUIRE_{PG,REDIS,S3,DOCKER}=1`，跑 `make verify-unit`；`e2e`（浅检出）同样起 PG、设同一组变量，跑 `make verify-e2e`；`harnesses-and-rollback` 合并工具模块检查、语句预算与回滚兼容（8.2、8.3 节）。
 
 `verify-e2e` 在每次 PR 和推送上只跑一遍：上线前连跑两遍是为了抖出偶发失败；2026-11-14 复核 CI 历史上的偶发失败，每一次普通的单次运行都已经碰到，第二遍只拉长了关键路径。工作流支持手动触发；选 `flake` 执行重复检查（下一小节）。不设定时任务：现在的提交频率和用户量用不上每晚重复跑，平时 push 和 PR 的 `-race` 跑一遍已经够用；要查偶发失败时手动触发，或在本地跑 `make verify-flake`。整轮验证还要：`go build -o /dev/null ./cmd/...`（e2e 已经编过两个二进制，这一步是给不跑 e2e 的时候用的）。
 
-**重复检查。** 手动选 `flake` 时，工作流只跑 `verify` 任务里的 `make verify-flake`；`static`、`e2e`、`delivery`、`harnesses`、`windows` 都跳过。任务超时 180 分钟。`verify-flake` 依次做四件事，前一步失败，后面的就不跑：
+**重复检查。** 手动选 `flake` 时，工作流只跑 `verify` 任务里的 `make verify-flake`；`static`、`e2e`、`harnesses-and-rollback`、`windows` 都跳过。任务超时 180 分钟。`verify-flake` 依次做四件事，前一步失败，后面的就不跑：
 
 1. **`verify-fuzz`**：普通 `go test` 只重放 `f.Add` 的种子和 `testdata/fuzz` 里的输入，这一步才往种子之外搜。go test 一次只能 fuzz 一个包里的一个目标，所以 Makefile 用 `git grep` 从源码里找出全部 `func FuzzXxx(f *testing.F)`，逐个跑 `FUZZ_TIME`；新加的 Fuzz 函数不用登记。验证机上 `FUZZ_TIME=2s` 时 28 个目标共 130 秒；默认的 20s 没有实测，按每个目标 20 秒加编译开销估计在 10 到 15 分钟。go test 失败时只打印失败输入的文件路径，CI 的检出随任务丢弃，所以 Makefile 在失败后把新生成的输入文件内容打印出来：把它存成 `testdata/fuzz/<目标>/` 下的文件提交，以后普通 go test 就会重放它。
 2. **偶发历史包**：`FLAKE_PKGS` 里的包 `-race -count=20`。
@@ -588,18 +590,18 @@ CI（`.github/workflows/mochy.yml`）只在两种情况下自动触发：向 mai
 
 ### 8.3 发版：回滚兼容
 
-CI（`mochy.yml` 的 `delivery` 任务，显示名 rollback check，触发条件同 8.1）带一个测试 PG 跑 `scripts/rollback-check.sh BASE`（**已强制**）：用 BASE（PR 的目标、或这次推送之前的提交）的源码编 `cmd/server`，跑 `TestRollbackCompat`：上一版写一段对话并配一台电脑，本版迁移后读出这段历史、接着写、再配一台电脑，上一版再起来读出四条消息、两台电脑都在、续写、新开一棵树。用例跳过也判失败。BASE 没有 `cmd/server` 时报跳过。本地跑：`TEST_DATABASE_DSN=... scripts/rollback-check.sh <上一版提交>`。
+CI（`mochy.yml` 的 `harnesses-and-rollback` 任务，与工具模块共享测试 PG 和完整历史检出，并以 `if: !cancelled()` 保留独立信号，触发条件同 8.1）跑 `scripts/rollback-check.sh BASE`（**已强制**）：用 BASE（PR 的目标、或这次推送之前的提交）的源码编 `cmd/server`，跑 `TestRollbackCompat`（含三个 salvage 兼容子测试）：上一版写一段对话并配一台电脑，本版迁移后读出这段历史、接着写、再配一台电脑，上一版再起来读出四条消息、两台电脑都在、续写、新开一棵树。脚本同时在 git 历史里查找删除 `internal/identity/app/ticket.go` 前的最后一个换票版本（当它存在且不同于 BASE 时另编该版本的 server），一并跑 `TestRollbackIdentityCompat` 验证旧换票表与资料列仍可读。每个预期用例都必须真正跑过且 PASS，跳过判失败；BASE 没有 `cmd/server` 时报跳过。本地跑：`TEST_DATABASE_DSN=... scripts/rollback-check.sh <上一版提交>`。
 
 回滚检查没有覆盖的两块：
 
-- **身份**：D-a311-7 让 `identity_tickets` 表、`identity_accounts` 的 `authority` 和 `avatar_url` 列留一个版本，因为回滚到换票那一版时它还写这些。检查里没有这一版的 server：换票的路由 `POST /auth/ticket` 在代码里已经没有，CI 的 BASE 是分支上的上一个提交，已经不带换票。所以“上一版换票、读资料”没有可跑的对象，列和表的保留只靠评审（红线 13）。真有一个换票版本要回滚时，用例清单要加：上一版换票登录、读资料和头像，本版迁移后再读一遍（`TestRollbackCompat` 在 `internal/e2e/rollback_test.go`，OIDC 的起法见 `oidc_test.go` 的 `startOIDCServer`）。
+- **无换票历史时的身份回滚**：若仓库历史（例如浅克隆）找不到删除 `internal/identity/app/ticket.go` 前的提交，脚本不会跑 `TestRollbackIdentityCompat`，相关列和表的保留仍靠评审（红线 13）。
 - **迁移只扩不缩本身**：没有机械检查拦住一条 `DROP`。上一版还在读写的列和表，靠评审（红线 13）。
 
 怎样算过：退出码是 0。回滚检查失败说明本版的迁移收缩了上一版还在读写的表、列或默认值（红线 13），改成先扩展、下一版再收缩。
 
 ### 8.2 其余两个模块和压测
 
-门禁定义在 `difftest/Makefile`、`e2e-frontend/Makefile`。CI（`mochy.yml` 的 `harnesses` 任务，触发条件同 8.1）带一个测试 PG，跑下面四步（**已强制**）：
+门禁定义在 `difftest/Makefile`、`e2e-frontend/Makefile`。CI（`mochy.yml` 的 `harnesses-and-rollback` 任务，触发条件同 8.1）带一个测试 PG，顺序跑下面四步后再跑回滚兼容（**已强制**）：
 
 | 步骤 | 跑什么 |
 |---|---|

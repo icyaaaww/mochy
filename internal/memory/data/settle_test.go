@@ -24,6 +24,7 @@ func settlePostRun(f *fx, t app.Task) workdomain.Outcome {
 // A post-run item takes the run's model as the last text model only while
 // memory is on and no reset came after the run.
 func TestSettlePostRunOnlyWithinItsEpoch(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, _ := fenceFx(t, db)
 		b := fenceBranch("src")
@@ -53,6 +54,7 @@ func TestSettlePostRunOnlyWithinItsEpoch(t *testing.T) {
 
 // With generate_memories off, a new session's cursor never becomes due.
 func TestSettleGenerationOffLeavesNewSessionsUnextracted(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db, func(c *domain.Config) { c.GenerateMemories = false })
 		f.enable(true)
@@ -68,6 +70,7 @@ func TestSettleGenerationOffLeavesNewSessionsUnextracted(t *testing.T) {
 // A source tainted while its librarian ran is not advanced, and the run's
 // cleanup is asked to retract it.
 func TestSettleTaintedSourceIsRetractedNotAdvanced(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, _ := fenceFx(t, db)
 		b := fenceBranch("src")
@@ -96,6 +99,7 @@ func TestSettleTaintedSourceIsRetractedNotAdvanced(t *testing.T) {
 // A pass that settles every due branch, with nothing left to read, schedules
 // the next pass at the next branch's own due time, not a probe period later.
 func TestSettleNextPassAtTheNextBranchDue(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, _ := fenceFx(t, db)
 		fenceForeground(f, fenceBranch("a"))

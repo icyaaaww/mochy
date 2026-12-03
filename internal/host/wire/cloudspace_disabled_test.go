@@ -47,6 +47,7 @@ func tinyPNG(t *testing.T) []byte {
 // registration, and Read of a space reference, while keeping local image
 // reads via ImageStore working.
 func TestDisableCloudSpaceCapabilitiesRoutesToolsAndRead(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProcWith(t, db, Options{DisableCloudSpace: true})
 
@@ -208,6 +209,7 @@ func toolStack(t *testing.T, db store.DB, opt Options) (*stack, toolrt.Scope) {
 // With the cloud space off, a chat attachment still uploads through the
 // presigned PUT and reaches the model with the message.
 func TestDisableCloudSpaceKeepsChatAttachments(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"a dot"}})
 		p := newCompatProcWith(t, db, Options{DisableCloudSpace: true})
@@ -240,6 +242,7 @@ func TestDisableCloudSpaceKeepsChatAttachments(t *testing.T) {
 // Read of a space reference reads the owner's space by path, never an
 // attachment key: the key of a stored chat image is no space path.
 func TestReadSpaceReferenceReadsSpacePathsOnly(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		s, scope := toolStack(t, db, Options{})
 		p, err := filesdomain.ParsePath("docs/a b#1.md")
@@ -278,6 +281,7 @@ func TestReadSpaceReferenceReadsSpacePathsOnly(t *testing.T) {
 // chat run streams the AG-UI CUSTOM context_state event and GET /api/v1/sessions/{id}
 // exposes the matching instructions_hash.
 func TestCompatChatContextStateAndHistoryInstructionsHash(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("hello"))
 		p := newCompatProc(t, db)

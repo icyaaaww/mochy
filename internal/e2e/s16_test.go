@@ -27,6 +27,7 @@ func refusesAppend(t *testing.T, r *machineRig, p *proc, branch string) {
 // its record on the computer is freed, the run ends, and a message to the
 // branch is refused on both servers.
 func TestS16DeleteOnPeerKillsCommand(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	r.bootB()
 	gate := fakeoai.NewGate()
@@ -68,6 +69,7 @@ func TestS16DeleteOnPeerKillsCommand(t *testing.T) {
 // second branch on the same computer: only the deleted branch's command
 // dies and has its record freed, the other's task goes on.
 func TestS16DeleteOnPeerKillsBackgroundCommand(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	r.bootB()
 	doomed, _ := r.startOnA(nil, `echo $$ > doomed.pid; exec sleep 600`)
@@ -96,6 +98,7 @@ func TestS16DeleteOnPeerKillsBackgroundCommand(t *testing.T) {
 // after the durable terminal result). The background command's end wakes
 // the branch, whose run runs a foreground command.
 func TestCommandEndFreesItsRecord(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	fg := fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "call_fg", Name: "exec_command",
 		Arguments: jsonArgs(map[string]any{"cmd": "echo fg-done", "shell": "/bin/sh", "yield_time_ms": 30000})}}}

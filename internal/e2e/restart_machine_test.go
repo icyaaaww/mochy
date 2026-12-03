@@ -134,6 +134,7 @@ func (r *machineRig) noticeWith(s string) bool {
 // code is the command's, and TaskStop on B stops the other one. Each
 // command started once.
 func TestPlannedRestartHandsMachineCommandsOver(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	branch, ids := r.startOnA(nil, gated, sleeper)
 	r.handOver()
@@ -170,6 +171,7 @@ func TestPlannedRestartHandsMachineCommandsOver(t *testing.T) {
 // handed-over command that exits before B reads it is found exited, and
 // its exit code is delivered.
 func TestPlannedRestartCommandExitsBeforeTakeover(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	branch, _ := r.startOnA([]fakeoai.Reply{fakeoai.Text("noted"), fakeoai.Text("noted")}, `echo $$ > gated.pid; while [ ! -e go ]; do sleep 0.05; done; echo bye; exit 5`)
 	r.pc.proxy.offline() // no server reads it while it ends
@@ -186,6 +188,7 @@ func TestPlannedRestartCommandExitsBeforeTakeover(t *testing.T) {
 // a command stopped while it moves from A to B stops on the computer, and
 // its task ends cancelled.
 func TestPlannedRestartStopWhileQueuedStopsTheCommand(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	branch, ids := r.startOnA([]fakeoai.Reply{fakeoai.Text("noted")}, sleeper)
 	r.pc.proxy.offline()
@@ -201,6 +204,7 @@ func TestPlannedRestartStopWhileQueuedStopsTheCommand(t *testing.T) {
 // ends. Once the computer reconnects, the command is stopped and the
 // client frees its record.
 func TestStopWhileOfflineStopsTheCommandOnReconnect(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	branch, ids := r.startOnA([]fakeoai.Reply{fakeoai.Text("noted")}, sleeper)
 	if n := r.pc.records(); n != 1 {
@@ -233,6 +237,7 @@ func TestStopWhileOfflineStopsTheCommandOnReconnect(t *testing.T) {
 // client knows it ended, and B ends the task failed with the stop's exit.
 // The old system said "interrupted": its client lost the command's record.
 func TestPlannedRestartCommandGoneAfterTheClientStopped(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	branch, _ := r.startOnA([]fakeoai.Reply{fakeoai.Text("noted"), fakeoai.Text("noted")}, sleeper)
 	r.pc.proxy.offline()
@@ -298,6 +303,7 @@ func (r *machineRig) lastBody() string {
 // model reads the call's result once: the receipt naming the same session.
 // The command's exit then reaches the model once, as its notice.
 func TestPlannedRestartKeepsTheUnconsumedReceipt(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	r.bootB()
 	const fg = `echo x >> starts; echo $$ > fg.pid; echo out-$((40+1))
@@ -363,6 +369,7 @@ while [ ! -e go ]; do sleep 0.05; done; echo out-$((40+2))`
 // Every line of output reaches the model once, across the receipt, the
 // poll and the notice.
 func TestPlannedRestartDuringStdinPollKeepsTheCommand(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	const polled = `echo $$ > polled.pid; echo out-$((10+1))
 while [ ! -e mid ]; do sleep 0.05; done; echo out-$((10+2))

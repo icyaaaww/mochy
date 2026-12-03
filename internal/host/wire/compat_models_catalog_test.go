@@ -14,6 +14,7 @@ import (
 // stored value unchanged), and cleared by 0. code:model#74: id and name
 // are required and a duplicate id is 409. The id may contain '/'.
 func TestCompatModelCatalog(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
@@ -75,6 +76,7 @@ func TestCompatModelCatalog(t *testing.T) {
 // it. Delete removes the model; a second delete is 404. Reset restores the
 // deployment catalog.
 func TestCompatModelReorderDeleteReset(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, &DeployConfig{DefaultModels: []DeployModel{{ID: "d1", Name: "D1"}, {ID: "d2", Name: "D2"}}})
 		const o = "alice"

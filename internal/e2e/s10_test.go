@@ -20,6 +20,7 @@ import (
 // on this host without asking for a mount, and its output reaches the
 // model.
 func TestS10DesktopShellOnTheHost(t *testing.T) {
+	t.Parallel()
 	if !supported() {
 		t.Skip("desktop is built for darwin and linux only")
 	}
@@ -92,6 +93,7 @@ func (c *client) tasks(branch string) map[string]task {
 // model; the one still sleeping is stopped through the task list and its
 // process is gone.
 func TestS10BackgroundCommandSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	if !supported() {
 		t.Skip("desktop is built for darwin and linux only")
 	}

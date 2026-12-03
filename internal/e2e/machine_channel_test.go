@@ -71,6 +71,7 @@ func configureMachineThenServer(c *client, upMachine *fakeoai.Server, machine st
 // channel was already suspect, so the call spends its short budget and
 // gives the path up without the full retry curve.
 func TestMachineChannelOfflineMidRunThenBack(t *testing.T) {
+	t.Parallel()
 	if !supported() {
 		t.Skip("the mochy client runs commands on darwin and linux only")
 	}

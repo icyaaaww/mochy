@@ -18,6 +18,7 @@ import (
 // 409. The store's row counts are asserted in run/app: e2e reads
 // only what the server serves.
 func TestAdmitSameKeyConcurrently(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) { admitSameKey(t, eng) })
 	}

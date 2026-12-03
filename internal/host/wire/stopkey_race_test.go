@@ -37,6 +37,7 @@ func (l *lateRuns) ByAdmitKey(ctx context.Context, o kernel.OwnerID, k rundomain
 // A run admitted after the stop's lookup is stopped by the user, not left
 // running with its first turn withdrawn.
 func TestStopByKeyRunAdmittedDuringStop(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		r := newKeyRig(t, db)
 		var run runapp.AdmitOutput
@@ -59,6 +60,7 @@ func TestStopByKeyRunAdmittedDuringStop(t *testing.T) {
 // A stop racing a queue-only send under the same key always wins one way:
 // the send is refused and wrote nothing, or its turn ends withdrawn.
 func TestStopByKeyRacesQueuedSend(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		r := newKeyRig(t, db)
 		run, err := r.newTree(t, "busy")

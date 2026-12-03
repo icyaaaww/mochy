@@ -18,6 +18,7 @@ import (
 // first goes on to the next one without sending a byte to the first (the
 // old decrypt_failed fallback). Every later run does the same.
 func TestUnreadableKeyStartsAndSkipsChannel(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		sealed, readable := fakeoai.New(t, fakeoai.Text("from the sealed channel")), fakeoai.New(t, fakeoai.Text("from the readable one"), fakeoai.Text("again"))
 		other := newCompatProcPlan(t, db, Options{}, testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "root-other"))

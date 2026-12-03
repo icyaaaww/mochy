@@ -21,6 +21,7 @@ import (
 // chunks. When InTx redoes that Tx, the redo cuts them again: they commit
 // once, before the child's Seal.
 func TestCloseRedoCutsChildAgain(t *testing.T) {
+	t.Parallel()
 	errBusy := fmt.Errorf("%w: busy at COMMIT", store.ErrRetryable)
 	for _, c := range []struct {
 		name  string
@@ -95,6 +96,7 @@ func TestCloseRedoCutsChildAgain(t *testing.T) {
 // returns ErrCommitUnknown, the retry sees the advanced head, runs the
 // original Tx's OnCommit callbacks, and releases held chunks to LiveHub.
 func TestUnknownCommitCutReleasesHeld(t *testing.T) {
+	t.Parallel()
 	f := &storetest.CommitFault{}
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		e := envWith(t, db, executiondata.BatchOptions{})

@@ -23,6 +23,7 @@ import (
 // The run side table, ported from run/data/sqlstore's runs_test:
 // the writer slot, the admit key, the queries and the phase CAS.
 func TestRunsMatrix(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		fn   func(*testing.T, *runFx)

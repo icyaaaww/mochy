@@ -181,6 +181,7 @@ func wireMessagesText(t *testing.T, body []byte) string {
 // Multi-turn wire prefix remains byte-identical across turns, a full server
 // restart, and a fork: true sub-agent inheriting the pre-delegation prefix.
 func TestContextPrefixStableAcrossTurnsRestartsAndFork(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			dsn := eng.dsn(t)
@@ -254,6 +255,7 @@ func TestContextPrefixStableAcrossTurnsRestartsAndFork(t *testing.T) {
 // announce availability changes via delta, and fail explicitly without
 // mounting any execution environment.
 func TestToolSetMonotonicAcrossModeAndPresetSwitches(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			up := fakeoai.New(t,
@@ -371,6 +373,7 @@ func TestToolSetMonotonicAcrossModeAndPresetSwitches(t *testing.T) {
 // at the next round boundary and delivered as a trailing delta without mutating
 // static tool declarations or the prior message prefix.
 func TestLiveSkillAndPresetEditsSurfaceAsNextRoundDelta(t *testing.T) {
+	t.Parallel()
 	skillsDir := filepath.Join(t.TempDir(), "skills")
 	writeSkillFile(t, skillsDir, "alpha", "Alpha v1", "Body v1.")
 
@@ -442,6 +445,7 @@ func TestLiveSkillAndPresetEditsSurfaceAsNextRoundDelta(t *testing.T) {
 // opens a clean new Epoch dropping disabled zombie tools, and a crash after
 // committing the segment recovers cleanly on the replacement server.
 func TestCompactionRebakeAndCrashRecovery(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			dsn := eng.dsn(t)
@@ -738,6 +742,7 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 // packs within the 5K/25K budgets with greedy continue and closing tags, and
 // never resurrects revoked or deleted skills — verified on both SQLite and PG.
 func TestSkillProgressiveDedupAndCompactionRecovery(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			dsn := eng.dsn(t)

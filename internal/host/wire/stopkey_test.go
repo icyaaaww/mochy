@@ -35,6 +35,7 @@ func (r *keyRig) count(t *testing.T, table string) int {
 // twice, then posting under the key, gives ErrRunCancelled and writes no
 // run, no inbox item and no work item.
 func TestStopByKeyBeforeStart(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		r := newKeyRig(t, db)
 		for range 2 {
@@ -61,6 +62,7 @@ func TestStopByKeyBeforeStart(t *testing.T) {
 // delivered into the running run is ErrReceiptDelivered and the run goes
 // on.
 func TestStopByKeyOfRunAndReceipts(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		r := newKeyRig(t, db)
 		run, err := r.newTree(t, "k1")

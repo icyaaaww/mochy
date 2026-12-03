@@ -27,6 +27,7 @@ func difftestDeploy() *DeployConfig {
 // providers and catalog, so these routes neither list nor change them; the
 // key never reaches a body.
 func TestCompatDeployDefaults(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, difftestDeploy())
 		for _, o := range []kernel.OwnerID{"alice", "bob"} {
@@ -94,6 +95,7 @@ const noProviders = `[]`
 // wrong file stops the boot instead of serving a broken channel; the old
 // name of the Responses format is not the format's name.
 func TestDeployConfigRefusesBadFormat(t *testing.T) {
+	t.Parallel()
 	cfg := difftestDeploy()
 	cfg.Channels[0].Format = "openai-response"
 	if _, err := cfg.deployment(); !errors.Is(err, domain.ErrInvalidFormat) {
@@ -108,6 +110,7 @@ func TestDeployConfigRefusesBadFormat(t *testing.T) {
 // Configured default_models replace the built-in catalog; a model only a
 // deployment channel serves joins it as an official model.
 func TestDeployConfigOwnCatalog(t *testing.T) {
+	t.Parallel()
 	cfg := &DeployConfig{DefaultModels: []DeployModel{{ID: "a", Name: "A", ContextWindow: 10}}, Channels: []DeployChannel{{ID: "c", Name: "c",
 		Label: "官方", Format: "anthropic", Models: []DeployBinding{{ID: "a", APIModelID: "a-up"}, {ID: "b"}}}}}
 	d, err := cfg.deployment()
@@ -128,6 +131,7 @@ func TestDeployConfigOwnCatalog(t *testing.T) {
 // descriptions, a created model takes and edits one, and a created provider
 // is the owner's first (main #161: no built-in providers).
 func TestCompatBuiltinDescriptionsAndPositions(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, difftestDeploy())
 		const o = "alice"
@@ -164,6 +168,7 @@ func TestCompatBuiltinDescriptionsAndPositions(t *testing.T) {
 // Configured default_providers replace the built-in ones and take the old
 // format names; an unknown format fails the build.
 func TestDeployConfigProviders(t *testing.T) {
+	t.Parallel()
 	cfg := difftestDeploy()
 	cfg.DefaultProviders = []DeployProvider{{ID: "p", Name: "P", BaseURL: "https://p.example/v1",
 		SupportedFormats: []string{"openai-response", "openrouter"}}}

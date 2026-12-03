@@ -97,6 +97,7 @@ func (p *compatProc) openWith(run string, props map[string]any) *oldStream {
 // deployment's agent defaults reach no run: they only seed a new
 // configuration.
 func TestCompatChatRequestConfig(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("a"), fakeoai.Text("b"), fakeoai.Text("c"), fakeoai.Text("d"), fakeoai.Text("e"), fakeoai.Text("f"))
 		dep := upDeploy(up)
@@ -158,6 +159,7 @@ func TestCompatChatRequestConfig(t *testing.T) {
 // skill only (never a body or an unselected skill); activating it returns the
 // wrapped body.
 func TestCompatRunOffersSelectedSkill(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		dir := skillsDir(t, map[string]string{"demo": "Demo skill.", "other": "Unselected skill."})
 		up := fakeoai.New(t, fakeoai.Reply{ToolCalls: []fakeoai.ToolCall{{ID: "c1", Name: "activate_skill",

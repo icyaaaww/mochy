@@ -7,6 +7,7 @@ import (
 )
 
 func TestPrefWatchWakesOnlyForItsOwner(t *testing.T) {
+	t.Parallel()
 	pref := func(payload string) store.Hint {
 		return store.Hint{Topic: actdomain.PrefTopic, Payload: []byte(payload)}
 	}

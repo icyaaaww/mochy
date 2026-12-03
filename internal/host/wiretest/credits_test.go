@@ -17,6 +17,7 @@ import (
 // The grant survives a new Stack: spending the last credits advances the
 // route to the owner's channel, and rebuilding does not fund it again.
 func TestOfficialCreditsLifecycleAcrossRestart(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		used := &fakeoai.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}
 		official := fakeoai.New(t, fakeoai.Reply{Content: []string{"first"}, Usage: used}, fakeoai.Reply{Content: []string{"second"}, Usage: used})

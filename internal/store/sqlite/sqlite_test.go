@@ -33,6 +33,7 @@ func openT(t *testing.T, dsn string) store.DB {
 }
 
 func TestContract(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	dirs := map[*testing.T]string{}
 	storetest.Run(t, func(t *testing.T, ttl time.Duration) store.DB {
@@ -181,6 +182,7 @@ func TestParseDSN(t *testing.T) {
 // TestRedoContract runs the InTx redo cases with a COMMIT fault on the
 // SQLite engine.
 func TestRedoContract(t *testing.T) {
+	t.Parallel()
 	storetest.RunRedo(t, func(t *testing.T, f *storetest.CommitFault) store.DB {
 		db, err := open(t.Context(), testDSN(t.TempDir()), []store.Migrations{storetest.Migrations()}, nil, f.Wrap)
 		if err != nil {

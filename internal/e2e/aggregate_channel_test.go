@@ -44,6 +44,7 @@ func writeSourceDeploy(t *testing.T, dir, firstURL, firstFormat, secondURL strin
 }
 
 func TestDeploymentChannelSwitchesSourcesPrivately(t *testing.T) {
+	t.Parallel()
 	first := fakeoai.New(t, fakeoai.Fail(503, "private-source-failure"))
 	second := fakeoai.New(t, fakeoai.Text("done"))
 	dir := t.TempDir()
@@ -74,10 +75,12 @@ func TestDeploymentChannelSwitchesSourcesPrivately(t *testing.T) {
 }
 
 func TestTakeoverResumesSelectedSource(t *testing.T) {
+	t.Parallel()
 	testSourceTakeover(t, pgEngine.dsn(t), false)
 }
 
 func TestTakeoverReplacesDisabledSource(t *testing.T) {
+	t.Parallel()
 	t.Run("pg", func(t *testing.T) { testSourceTakeover(t, pgEngine.dsn(t), true) })
 }
 
@@ -117,6 +120,7 @@ func newAggregateAgent(s *proc) string {
 }
 
 func TestSourceSwitchAfterPartialOutput(t *testing.T) {
+	t.Parallel()
 	first := fakeoai.New(t, fakeoai.Reply{Content: []string{"partial", " output", " abandoned", " tail"}, Inject: fakeoai.MalformedChunk, InjectBefore: 3})
 	second := fakeoai.New(t, fakeoai.Text("replacement"))
 	dir := t.TempDir()
@@ -130,6 +134,7 @@ func TestSourceSwitchAfterPartialOutput(t *testing.T) {
 }
 
 func TestSkipActiveSourceFromPeer(t *testing.T) {
+	t.Parallel()
 	dsn, dir := pgEngine.dsn(t), t.TempDir()
 	gate := fakeoai.NewGate()
 	first := fakeoai.New(t, held(gate, "par", "tial", "ly"))
@@ -167,6 +172,7 @@ func TestSkipActiveSourceFromPeer(t *testing.T) {
 }
 
 func TestPartialSourceToolCallIsNeverExecuted(t *testing.T) {
+	t.Parallel()
 	partial := fakeoai.Reply{
 		ToolCalls: []fakeoai.ToolCall{{ID: "abandoned-call", Name: "TodoWrite", ArgPieces: []string{`{"todos":[`, `]}`}}},
 		Inject:    fakeoai.MalformedChunk, InjectBefore: 2,
@@ -200,6 +206,7 @@ func TestPartialSourceToolCallIsNeverExecuted(t *testing.T) {
 }
 
 func TestSourceSwitchAfterReasoningAndImage(t *testing.T) {
+	t.Parallel()
 	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.URL.Path, "streamGenerateContent") {
 			t.Errorf("unexpected upstream request %s", r.URL.Path)

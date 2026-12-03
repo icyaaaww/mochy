@@ -16,6 +16,7 @@ import (
 // run as usual. Routing does not depend on the storage engine, so one engine
 // is enough. Serving is pinned by the continue tests.
 func TestCompatChatDrainsOnlyAfterStop(t *testing.T) {
+	t.Parallel()
 	db, err := sqlite.Open(t.Context(), matrix.Storage(t, store.EngineSQLite, Migrations()), Migrations())
 	if err != nil {
 		t.Fatal(err)

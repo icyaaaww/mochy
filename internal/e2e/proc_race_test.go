@@ -34,6 +34,7 @@ func runProbe(mode string, m *testing.M) int {
 }
 
 func TestProcCleanupInspectsChildLogs(t *testing.T) {
+	t.Parallel()
 	if mode := os.Getenv(probeEnv); strings.HasPrefix(mode, "run-") {
 		kind := strings.TrimPrefix(mode, "run-")
 		p := spawn(t, "probe", os.Args[0])

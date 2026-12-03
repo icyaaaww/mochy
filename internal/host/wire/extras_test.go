@@ -13,6 +13,7 @@ import (
 // (origin, key): the same key again is not logged, another key or another
 // origin is.
 func TestWriteDropIsLoggedOnce(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	r := msgwire.NewRegistry()
 	r.OnWriteDrop(logWriteDrop(slog.New(slog.NewTextHandler(&buf, nil))))

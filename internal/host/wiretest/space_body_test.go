@@ -18,6 +18,7 @@ import (
 // the limit before any bytes are sent, and its own body is bounded at
 // 2 MiB.
 func TestCloudSpaceUploadBounds(t *testing.T) {
+	t.Parallel()
 	const limit = 1000
 	rt := assemble(t, sqliteDB(t), func(c *domain.RawConfig) { c.MaxFileSize = limit })
 	c := &client{t: t, h: rt.Handler(), credential: token}
@@ -87,6 +88,7 @@ func TestCloudSpaceUploadBounds(t *testing.T) {
 // stores nothing, and a body that is not as long as it says, either way, is
 // a bad request and stores nothing, never a server fault.
 func TestCloudSpaceMultipartUploadBounds(t *testing.T) {
+	t.Parallel()
 	const limit = 4096
 	const boundary = "testboundary"
 	rt := assemble(t, sqliteDB(t), func(c *domain.RawConfig) { c.MaxFileSize = limit })
@@ -138,6 +140,7 @@ func TestCloudSpaceMultipartUploadBounds(t *testing.T) {
 // Content-Length is one byte too long for what arrives or one byte too
 // short for the document; none answers a server error.
 func TestTruncatedJSONWritesNothing(t *testing.T) {
+	t.Parallel()
 	rt := assemble(t, sqliteDB(t))
 	c := &client{t: t, h: rt.Handler(), credential: token}
 	srv := httptest.NewServer(rt.Handler())

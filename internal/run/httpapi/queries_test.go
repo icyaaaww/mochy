@@ -11,6 +11,7 @@ import (
 // A run's outcome is its root's; the API keeps the kinds it had before
 // the run state moved onto the root.
 func TestOutcomeOf(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		o    execdomain.Outcome

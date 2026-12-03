@@ -23,8 +23,14 @@ func busEnv() bustest.Env {
 	}
 }
 
-func TestBusContract(t *testing.T) { bustest.Run(t, busEnv()) }
+func TestBusContract(t *testing.T) {
+	t.Parallel()
+	bustest.Run(t, busEnv())
+}
 
 // TestDegradedBusContract: the degraded bus over the SQLite bus keeps the
 // same contract.
-func TestDegradedBusContract(t *testing.T) { bustest.Run(t, bustest.Degrade(t, busEnv())) }
+func TestDegradedBusContract(t *testing.T) {
+	t.Parallel()
+	bustest.Run(t, bustest.Degrade(t, busEnv()))
+}

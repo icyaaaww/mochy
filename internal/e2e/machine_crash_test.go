@@ -33,6 +33,7 @@ func (c *computer) crash() {
 // rerun after that wait), even though the client is back at once, so this
 // test takes that long.
 func TestClientKilledMidCommand(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	const polled = `echo x >> starts; echo $$ > polled.pid; echo out-$((10+1))
 while [ ! -e mid ]; do sleep 0.05; done; echo out-$((10+2)); touch printed-mid

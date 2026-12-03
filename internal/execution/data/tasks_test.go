@@ -21,6 +21,7 @@ import (
 // The task view holds only the executions that went to the background,
 // ended ones included (old TestTaskViewHoldsOnlyWhatWentToTheBackground).
 func TestTaskViewMatrix(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		t.Run("HoldsOnlyWhatWentToTheBackground", func(t *testing.T) { testTaskView(t, newRunFx(t, db)) })
 		t.Run("Keys", func(t *testing.T) { testTaskViewKeys(t, newRunFx(t, db)) })

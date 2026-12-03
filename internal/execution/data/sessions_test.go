@@ -18,6 +18,7 @@ import (
 // The background tasks a model's shell tools reach, and how far the model
 // has read a command, on both engines.
 func TestToolSessionsMatrix(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		fn   func(*testing.T, *runFx)

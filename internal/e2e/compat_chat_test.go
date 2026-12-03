@@ -16,6 +16,7 @@ import (
 // The old chat entry through compat.Handler: POST /api/v1/chat admits and
 // streams the run in the same response, from RUN_STARTED to RUN_FINISHED.
 func TestCompatChatStreams(t *testing.T) {
+	t.Parallel()
 	up := fakeoai.New(t, fakeoai.Text("hello"))
 	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(t.TempDir(), "state"))
 	preset := s.configure(up)

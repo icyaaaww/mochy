@@ -24,6 +24,7 @@ const sessions = "/api/v1/sessions/"
 // past its sealed tail is 404. The upstream stays held mid-stream through
 // the stop, so the stop has to reach its read.
 func TestCompatStopEndsStreamsCancelled(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		gate := fakeoai.NewGate()
 		t.Cleanup(gate.Release)
@@ -86,6 +87,7 @@ func checkCancelled(t *testing.T, name string, fs []frame) {
 // stopped; A stands for a process in its drain's probe delay: not ready,
 // and its loops claim nothing, so B is the next process.
 func TestCompatDrainQueuesForTheNextProcess(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("late answer"), fakeoai.Text("idle answer"))
 		first := newCompatProc(t, db)

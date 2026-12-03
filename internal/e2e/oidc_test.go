@@ -124,6 +124,7 @@ func browser(c *client, session *http.Cookie, h map[string]string) func(method, 
 // admin opens the site usage summary, where o2's usage shows, and o2 is
 // refused it.
 func TestOIDCAdminCannotReadAnotherOwner(t *testing.T) {
+	t.Parallel()
 	idp := oidctest.New(t, time.Now)
 	_, addr := startOIDCServer(t, "server", sqliteEngine.dsn(t), idp, "o1-sub")
 	o1 := signedIn(t, idp, addr, "o1-sub")
@@ -212,6 +213,7 @@ func TestOIDCAdminCannotReadAnotherOwner(t *testing.T) {
 // picture the IdP published is the avatar; an upload replaces it. Logout
 // ends the session.
 func TestOIDCLoginRoundTrip(t *testing.T) {
+	t.Parallel()
 	idp := oidctest.New(t, time.Now)
 	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRidp")
 	idp.SetAvatar("u-admin", png)
@@ -347,6 +349,7 @@ func uploadAvatar(t *testing.T, c *client, session *http.Cookie, data []byte) {
 // A and refuses the session on both; an operator deleting a session row
 // refuses the next request too.
 func TestOIDCSessionAcrossInstances(t *testing.T) {
+	t.Parallel()
 	dsn := pgEngine.dsn(t)
 	idp := oidctest.New(t, time.Now)
 	_, addrA := startOIDCServer(t, "A", dsn, idp, "")

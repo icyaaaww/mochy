@@ -42,6 +42,7 @@ func webMessages(t *testing.T) []webMessage {
 // from: a fork of seedQuotes' tree after its last node, whose ids the
 // samples name.
 func TestWebMessagesAreAdmitted(t *testing.T) {
+	t.Parallel()
 	cases := webMessages(t)
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
@@ -81,6 +82,7 @@ func TestWebMessagesAreAdmitted(t *testing.T) {
 // An image key is checked and kept trimmed: the key admission allowed is the
 // one history names.
 func TestImageKeyIsKeptTrimmed(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		got := s.do(t, "POST", "/trees", "o1",
@@ -140,6 +142,7 @@ func userParts(t *testing.T, s *richServer, b kernel.BranchID) wire.Parts {
 // naming a stored key or inline data; anything else is refused before an
 // image is stored, and the admission checks still apply.
 func TestMessageRefusals(t *testing.T) {
+	t.Parallel()
 	const png = "iVBORw0KGgpmYWtl"
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)

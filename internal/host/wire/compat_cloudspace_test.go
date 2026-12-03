@@ -104,6 +104,7 @@ func (p *compatProc) content(id, query, rng string) (int, http.Header, string) {
 // folder, previewable content with a byte range, download URL, delete,
 // and folders made empty, made and deleted with what they hold.
 func TestCompatCloudSpace(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
@@ -182,6 +183,7 @@ func TestCompatCloudSpace(t *testing.T) {
 // refused) is a cloud space file too, as the old system kept it, and its
 // key still names it in a message.
 func TestCompatChatImageInCloudSpace(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
@@ -208,6 +210,7 @@ func TestCompatChatImageInCloudSpace(t *testing.T) {
 // An id outside the caller's space is refused, a bad one is a bad request,
 // and the upload limit is the deployment's.
 func TestCompatCloudSpaceRefusals(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
@@ -245,6 +248,7 @@ func md5Hex(s string) string {
 // type or a forged grant is refused; the next plan finds the file
 // unchanged; the plan's bounds are the old ones.
 func TestCompatCloudSpaceUploadPlan(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()

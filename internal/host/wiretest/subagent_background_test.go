@@ -29,6 +29,7 @@ import (
 // until the window ends is the run domain's rule, on a logical clock in
 // run/app; here the window option only has to reach the run.
 func TestSubagentGoesToTheBackground(t *testing.T) {
+	t.Parallel()
 	const window = time.Second
 	const hurry = "stop waiting for it"
 	rows := []struct {
@@ -111,6 +112,7 @@ func TestSubagentGoesToTheBackground(t *testing.T) {
 // answer, and the answer reaches the child's model, whose final message
 // then settles the parent's call.
 func TestSubagentQuestionIsAnsweredOnItsOwnBranch(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		parent := fakeoai.New(t, agentCall("call_1", map[string]any{"description": "Ask", "prompt": "pick a database"}),
 			fakeoai.Text("parent saw the choice"))
@@ -190,6 +192,7 @@ func parentParkedAgain(t *testing.T, db store.DB, session string) {
 // sub-agent that went to the background keeps running, and its report still
 // reaches the parent's branch, once, in a run of its own.
 func TestParentStopEndsOnlyTheForegroundChild(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		fgHold, bgHold := fakeoai.NewGate(), fakeoai.NewGate()
 		calls := agentCall("fg", map[string]any{"description": "Foreground", "prompt": "fg work"})

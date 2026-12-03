@@ -93,6 +93,7 @@ func msgBody(key string) string {
 // branch admit exactly one run; every other message is queued for it.
 // The admitted run's own message is in history, not the inbox.
 func TestConcurrentSend(t *testing.T) {
+	t.Parallel()
 	servers(t, func(t *testing.T, s *server) { concurrentSend(t, s) })
 }
 
@@ -131,6 +132,7 @@ func concurrentSend(t *testing.T, s *server) {
 
 // TestRoutes runs one scripted session; steps depend on earlier ones.
 func TestRoutes(t *testing.T) {
+	t.Parallel()
 	servers(t, func(t *testing.T, s *server) { routes(t, s) })
 }
 
@@ -235,6 +237,7 @@ func routes(t *testing.T, s *server) {
 // admitted is recorded on its derived root execution, and a receipt
 // already delivered is 409.
 func TestStopByKey(t *testing.T) {
+	t.Parallel()
 	servers(t, func(t *testing.T, s *server) { stopByKey(t, s) })
 }
 
@@ -305,6 +308,7 @@ func hasSendNow(items []inboxdomain.Item, id any) bool {
 // stops its run; a deleted or missing branch is a success, so a repeated
 // delete answers alike; another owner's branch is 404 and is not deleted.
 func TestDeleteBranch(t *testing.T) {
+	t.Parallel()
 	servers(t, func(t *testing.T, s *server) { deleteBranch(t, s) })
 }
 
@@ -344,6 +348,7 @@ func deleteBranch(t *testing.T, s *server) {
 }
 
 func TestEmptyMessageStartsRun(t *testing.T) {
+	t.Parallel()
 	servers(t, func(t *testing.T, s *server) {
 		out := s.do(t, "POST", "/branches/b1/messages", "o1", `{"key":"empty","message":{}}`)
 		if out.Code != http.StatusAccepted || out.Body["queued"] != false {

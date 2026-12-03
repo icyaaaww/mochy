@@ -59,6 +59,7 @@ func stopOnce(t *testing.T, up *fakeoai.Server, preset string, holder, peer, via
 // instance holding the run and one on another instance take the same
 // path. Both followers see RUN_FINISHED (stopped) either way.
 func TestStopOnHolderAndOnPeer(t *testing.T) {
+	t.Parallel()
 	dsn := pgEngine.dsn(t)
 	dir := t.TempDir()
 	a := startServer(t, "A", dsn, filepath.Join(dir, "a"))
@@ -71,6 +72,7 @@ func TestStopOnHolderAndOnPeer(t *testing.T) {
 // servers' connections and whatever was sent meanwhile, a stop on the peer
 // still ends the run on both followers.
 func TestStopOnHolderAndOnPeerRedisBus(t *testing.T) {
+	t.Parallel()
 	dsn := pgEngine.dsn(t)
 	m := miniredis.RunT(t)
 	bus := []string{"--hint-bus-url", "redis://" + m.Addr() + "/0"}

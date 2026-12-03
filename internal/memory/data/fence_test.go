@@ -126,6 +126,7 @@ func fenceCleanup(f *fx, run kernel.RunID) app.Task {
 // source cursor's progress, frees the slot, clears failure backoff and queues
 // the cleanup of its temporary branch.
 func TestFenceHolderSuccessCommitsSlotTarget(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, _ := fenceFx(t, db)
 		src := fenceBranch("src")
@@ -163,6 +164,7 @@ func TestFenceHolderSuccessCommitsSlotTarget(t *testing.T) {
 // A run a reset overtook no longer holds the slot: it moves no cursor and
 // leaves the slot, target and failure count of the new epoch as they are.
 func TestFenceOvertakenRunMovesNothing(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, _ := fenceFx(t, db)
 		src := fenceBranch("src")
@@ -209,6 +211,7 @@ func TestFenceOvertakenRunMovesNothing(t *testing.T) {
 // A failed holder frees the slot, counts the failure and backs off
 // exponentially; the next maintain pass is not due before the backoff ends.
 func TestFenceHolderFailureBacksOff(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, _ := fenceFx(t, db)
 		src := fenceBranch("src")
@@ -246,6 +249,7 @@ func TestFenceHolderFailureBacksOff(t *testing.T) {
 // A fenced write prepared under an epoch a reset has since advanced fails
 // with ErrEpochMismatch, publishes nothing and saves no baseline.
 func TestFenceWriteRejectsStaleEpoch(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, fc := fenceFx(t, db)
 		sumPath := domain.SummaryRelPathOfSection(domain.GlobalDir)
@@ -299,6 +303,7 @@ func TestFenceWriteRejectsStaleEpoch(t *testing.T) {
 // in a cloud entry's Tx and before a host rename alike. Another run, a run
 // that ended, and a run a reset overtook are refused with ErrPathDenied.
 func TestFenceCommitCheckFollowsTheRunsSlot(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, _ := fenceFx(t, db)
 		check := func(run kernel.RunID, want error) {

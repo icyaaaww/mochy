@@ -30,6 +30,7 @@ func customsOf(fs []frame, name string) []map[string]any {
 // then generated again as a new message. Each retry is announced with the
 // old run_retry fields.
 func TestCompatRetriesOnTheChannel(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Fail(400, "tools[0].function.name is invalid"),
 			fakeoai.Reply{Content: []string{"hal", "f"}, CutAfter: 2}, fakeoai.Text("whole ", "reply"))
@@ -101,6 +102,7 @@ func untilCustom(s *oldStream, name string) []frame {
 // at once; the old provider_fallback says the user switched, without the
 // error the retry already showed.
 func TestCompatSwitchNowCutsTheWait(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		a := fakeoai.New(t, fakeoai.Fail(503, "overloaded"))
 		b := fakeoai.New(t, fakeoai.Text("from b"))
@@ -142,6 +144,7 @@ func TestCompatSwitchNowCutsTheWait(t *testing.T) {
 // provider the model has no channel on is refused on the process asked;
 // one asked from a channel the run already left is dropped.
 func TestCompatSwitchNowReachesAnotherProcess(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		a := fakeoai.New(t, fakeoai.Fail(503, "overloaded"))
 		b := fakeoai.New(t, fakeoai.Text("from b"))
@@ -194,6 +197,7 @@ func TestCompatSwitchNowReachesAnotherProcess(t *testing.T) {
 // it, as the old reply's model column did: in history and in the list's
 // responders. A reply that recorded none names the catalog model.
 func TestCompatReplyNamesTheServingModel(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		// An empty script answers every request 500.
 		a := fakeoai.New(t)
@@ -226,6 +230,7 @@ func TestCompatReplyNamesTheServingModel(t *testing.T) {
 // leaves it, and in the error the run ends with after the last channel has
 // failed the same way (old TestErrorTextIsTheSameEverywhere).
 func TestErrorTextSameInRetryFallbackAndRunError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		reply    fakeoai.Reply

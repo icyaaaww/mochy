@@ -13,7 +13,10 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-func TestS12DrainYieldsAndResumes(t *testing.T) { s12(t, sqliteEngine) }
+func TestS12DrainYieldsAndResumes(t *testing.T) {
+	t.Parallel()
+	s12(t, sqliteEngine)
+}
 
 // drainProbeDelay mirrors host/app.DrainProbeDelay: attempts are told to
 // yield only after it, once the probes have reported not-ready.

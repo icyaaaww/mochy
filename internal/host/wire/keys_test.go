@@ -51,6 +51,7 @@ func (s *keyStore) Create(k kernel.Secret) error {
 }
 
 func TestRootKey(t *testing.T) {
+	t.Parallel()
 	stored, other := kernel.NewSecret("stored"), kernel.NewSecret("other")
 	for _, c := range []struct {
 		name       string
@@ -87,6 +88,7 @@ func TestRootKey(t *testing.T) {
 }
 
 func TestDeriveKeys(t *testing.T) {
+	t.Parallel()
 	a, err := DeriveKeys(kernel.NewSecret("root-a"))
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +121,7 @@ func TestDeriveKeys(t *testing.T) {
 // decoded bytes, the key the old system hashed them under when the root
 // key is that key in hex; any other root key under its own bytes.
 func TestUserHashKey(t *testing.T) {
+	t.Parallel()
 	old := bytes.Repeat([]byte{0xab}, 32)
 	k, err := DeriveKeys(kernel.NewSecret(fmt.Sprintf("%x", old)))
 	if err != nil {
@@ -139,6 +142,7 @@ func TestUserHashKey(t *testing.T) {
 }
 
 func TestRootKeyConcurrentFirstBoot(t *testing.T) {
+	t.Parallel()
 	const contenders = 16
 	for trial := range 10 {
 		sd, err := hostdata.Open(t.TempDir())
@@ -204,6 +208,7 @@ func (s *syncedKeyStore) Create(k kernel.Secret) error {
 // Two concurrent first-boot assemblies on the same state and blob directories
 // leave one surviving runtime whose in-memory root key matches the stored key.
 func TestConcurrentAssemblyPreservesWinnerRootKey(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		for trial := range 5 {
 			dir := t.TempDir()

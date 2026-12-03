@@ -11,6 +11,7 @@ import (
 // S15: the same server binary, with only the DSN changed, gives S1, S6 and
 // S12 the same normalized transcript on SQLite and on PostgreSQL.
 func TestS15SameTranscriptOnBothEngines(t *testing.T) {
+	t.Parallel()
 	matrix.AdminDSN(t)
 	for _, sc := range []struct {
 		name string

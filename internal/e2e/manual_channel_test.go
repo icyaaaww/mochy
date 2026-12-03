@@ -102,6 +102,7 @@ func (f oldFrames) text() string {
 // the top of the chain. The continue is admitted by the process that did
 // not hold the stopped run.
 func TestManualStopContinueOverHTTP(t *testing.T) {
+	t.Parallel()
 	dsn, dir := pgEngine.dsn(t), t.TempDir()
 	first, second := fakeoai.New(t), fakeoai.New(t)
 	holder := startServer(t, "holder", dsn, filepath.Join(dir, "holder"))

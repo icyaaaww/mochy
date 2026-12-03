@@ -94,6 +94,7 @@ func (p *compatProc) putRead(session string, read bool) oldActivities {
 // after RUN_STARTED still sees the accepted run end unread; the entry's
 // last result commits no later than the terminal version.
 func TestCompatActivityIntegration(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := fakeoai.NewGate()
 		up := fakeoai.New(t, gated(g, "persisted result"), fakeoai.Text("second result"))
@@ -203,6 +204,7 @@ func nextUpdate(t *testing.T, frames <-chan activityFrame) activityFrame {
 // stack: the first frame is the snapshot with snapshot:true; a pin gives a
 // frame with only that tree and no snapshot key; keepalives come every 2s.
 func TestCompatActivityStream(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("one"), fakeoai.Text("two"))
 		p := newCompatProc(t, db)

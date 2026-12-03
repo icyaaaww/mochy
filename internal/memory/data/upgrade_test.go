@@ -123,6 +123,7 @@ func upgradeSeedThreads(f *fx, threads ...app.Thread) {
 // keeps them, gates its polluted and disabled sessions, and leaves migrating
 // the files to maintenance.
 func TestUpgradeRestoreKeepsLegacyAndTaintsPolluted(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		legacy := upgradeLegacy(f.owner)
@@ -176,6 +177,7 @@ func TestUpgradeRestoreKeepsLegacyAndTaintsPolluted(t *testing.T) {
 // stay so the previous release still finds them after a rollback. A second
 // pass writes nothing.
 func TestUpgradeMigrateLegacyIsIdempotentAndKeepsLegacy(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		legacy := upgradeLegacy(f.owner)
@@ -241,6 +243,7 @@ func TestUpgradeMigrateLegacyIsIdempotentAndKeepsLegacy(t *testing.T) {
 // A note the previous release wrote after a rollback is picked up by the next
 // upgrade, while notes already migrated are not migrated again.
 func TestUpgradeAfterRollbackPicksUpNewNotesOnly(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		upgradeRestore(f, upgradeLegacy(f.owner))
@@ -275,6 +278,7 @@ func TestUpgradeAfterRollbackPicksUpNewNotesOnly(t *testing.T) {
 // by migration, also when a cursor already had them due; enabled ones are left
 // alone.
 func TestUpgradeMigrateTaintsPollutedLegacyThreads(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		upgradeSeedThreads(f,
@@ -326,6 +330,7 @@ func upgradeDrain(f *fx, kind workdomain.KindName) {
 // A queued legacy item hands its session to memory_cursors due now and
 // schedules maintenance now, whichever legacy kind carried it.
 func TestUpgradeDrainLegacyHandsBranchToCursors(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []workdomain.KindName{app.KindGenerate, app.KindStage1, app.KindConsolidate} {
 		t.Run(string(kind), func(t *testing.T) {
 			runMatrix(t, func(t *testing.T, db store.DB) {
@@ -350,6 +355,7 @@ func TestUpgradeDrainLegacyHandsBranchToCursors(t *testing.T) {
 // A legacy item without a session still schedules maintenance now, so the
 // owner's backlog is looked at.
 func TestUpgradeDrainLegacyWithoutBranchSchedulesMaintenance(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		upgradeEnqueueLegacy(f, app.KindConsolidate, map[string]any{"owner": string(f.owner), "epoch": 0, "wake": true})
@@ -364,6 +370,7 @@ func TestUpgradeDrainLegacyWithoutBranchSchedulesMaintenance(t *testing.T) {
 // taints the session instead of making it due, and schedules no maintenance
 // for it.
 func TestUpgradeDrainLegacyTaintsPollutedBranch(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		upgradeSeedThreads(f, app.Thread{Owner: f.owner, Branch: "b-bad", Source: "s-bad-" + uniq(), Mode: app.ModePolluted})
@@ -384,6 +391,7 @@ func TestUpgradeDrainLegacyTaintsPollutedBranch(t *testing.T) {
 // after its selection is. Outputs of sessions marked polluted or disabled are
 // never migrated: their facts would come back as clean cards.
 func TestUpgradeMigratesOnlyUnconsolidatedCleanOutputs(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		at := int64(50)
@@ -409,6 +417,7 @@ func TestUpgradeMigratesOnlyUnconsolidatedCleanOutputs(t *testing.T) {
 // A migrated card the owner deletes stays deleted: the next migration pass
 // knows the legacy item was already migrated.
 func TestUpgradeDeletedMigratedCardStaysDeleted(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		upgradeRestore(f, upgradeLegacy(f.owner))

@@ -50,6 +50,7 @@ func (r *keyRig) inboxAPI() func(t *testing.T, method, path, body string) (int, 
 // returns it; PATCH defers it; DELETE withdraws it twice; someone else's
 // branch is 403; the queued turn carries its request's config for a wake.
 func TestCompatInboxContract(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		r := newKeyRig(t, db)
 		run, err := r.newTree(t, "busy")

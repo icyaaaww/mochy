@@ -16,6 +16,7 @@ import (
 )
 
 func TestRunningToolSessionOutput(t *testing.T) {
+	t.Parallel()
 	var meter storetest.Meter
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		e := newEnv(t, db)

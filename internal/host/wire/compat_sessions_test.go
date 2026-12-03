@@ -100,6 +100,7 @@ func reached(t *testing.T, g *fakeoai.Gate) {
 // session route, and a second delete is 404 too. Pin answers 204, a tree
 // id 404 (conversation row 20), a body without pinned 400.
 func TestCompatDeleteRunningBranch(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		gb, gc := fakeoai.NewGate(), fakeoai.NewGate()
 		up := fakeoai.New(t, fakeoai.Text("root answer"), gated(gb, "doomed"), gated(gc, "kept"), fakeoai.Text("spare"))
@@ -169,6 +170,7 @@ func TestCompatDeleteRunningBranch(t *testing.T) {
 // answer is its stream messageId; leaf of the first branch is itself; a
 // regenerate naming another tree is RUN_ERROR forbidden.
 func TestCompatRegenerateHistory(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("first take"), fakeoai.Text("second take"), fakeoai.Text("other"))
 		p := newCompatProc(t, db)
@@ -228,6 +230,7 @@ func TestCompatRegenerateHistory(t *testing.T) {
 // branchFromRoot send opens a second root in the same tree; both root
 // user messages show <n/2>, the tree route returns both branches' rows.
 func TestCompatRootEditSwitcher(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("big plan"), fakeoai.Text("small plan"))
 		p := newCompatProc(t, db)
@@ -259,6 +262,7 @@ func TestCompatRootEditSwitcher(t *testing.T) {
 // answer: a leaf read holds one pooled connection, never a second while
 // the first is held, so concurrent leaves cannot starve each other.
 func TestCompatLeafConcurrentBeyondPool(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("hi"))
 		p := newCompatProc(t, db)
@@ -307,6 +311,7 @@ func leafOf(ctx context.Context, p *compatProc, session string) error {
 // branch and an unknown branch with the old status and body, whoever
 // asks: the branch, tree and leaf reads authorize once, on the branch.
 func TestCompatSessionOwnerAndUnknown(t *testing.T) {
+	t.Parallel()
 	const (
 		forbidden   = `403 {"error":"forbidden"}`
 		forbiddenC  = `403 {"code":"forbidden","error":"forbidden"}`

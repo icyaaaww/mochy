@@ -108,6 +108,7 @@ func imageDeploy(chatURL, imageURL string) *wire.DeployConfig {
 }
 
 func TestWiredPureImageEndToEndAndFivePathConsistency(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		chatUp := fakeoai.New(t, fakeoai.Text("unused"))
 		imgUp := newFakeImageUpstream(t, "sunlit lighthouse on rocky coast")
@@ -395,6 +396,7 @@ func TestWiredPureImageEndToEndAndFivePathConsistency(t *testing.T) {
 }
 
 func TestWiredAgentImageGenReadDedupAndSecurity(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		imgRefRe := regexp.MustCompile(`attachment:/[A-Za-z0-9_-]+/0`)
 		var mu sync.Mutex
@@ -594,6 +596,7 @@ func writeStreamReply(w http.ResponseWriter, choice map[string]any) {
 }
 
 func TestWiredParallelGenerateImageAndSwitchNowIsolation(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		var chatACalls, chatBCalls atomic.Int32
 		chatA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -701,6 +704,7 @@ func TestWiredParallelGenerateImageAndSwitchNowIsolation(t *testing.T) {
 }
 
 func TestWiredCompatQueueFrozenMetadataAndRoundDiscard(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		b64 := tinyPNGBase64(t)
 		inFlight := make(chan struct{}, 2)

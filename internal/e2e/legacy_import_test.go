@@ -34,6 +34,7 @@ INSERT INTO messages (id, session_id, parent_id, role, model, mode, message_data
 // continues it, a fork branches beside it, and after a restart both
 // branches have the same history the process served before.
 func TestLegacyImportContinuesAndForks(t *testing.T) {
+	t.Parallel()
 	old := pgEngine.dsn(t)
 	schema, err := os.ReadFile("../legacy/data/testdata/v0_tables.sql")
 	if err != nil {

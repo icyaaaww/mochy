@@ -25,6 +25,7 @@ import (
 // A flush that was in flight during a Cut and then fails leaves its own
 // writes in doubt for the next Cut.
 func TestCutAfterLostFlushAck(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		t.Run("Cut", func(t *testing.T) { testCutAfterLostAck(t, newEnv(t, db)) })
 		t.Run("CutAllDurable", func(t *testing.T) { testCutAllDurable(t, newEnv(t, db)) })

@@ -62,6 +62,7 @@ func files(t *testing.T, dir string) int {
 // opted in is one recording whose bytes are under the recordings' own
 // root; the admin (the single user) lists it and reads its bundle.
 func TestCompatExperience(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p, dir := experienceProc(t, db)
 		p.start()
@@ -105,6 +106,7 @@ func TestCompatExperience(t *testing.T) {
 // router's sender is the recording one, and the recording carries the
 // run's lineage. With the switch off the next call is not recorded.
 func TestCompatExperienceRecordsModelCalls(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("recorded answer"), fakeoai.Text("unrecorded answer"), fakeoai.Text("recorded again"))
 		p, _ := experienceProc(t, db)

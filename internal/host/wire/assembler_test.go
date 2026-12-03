@@ -149,6 +149,7 @@ func stop(t *testing.T, rt app.Runtime) {
 }
 
 func TestAssembleServer(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		ctx := t.Context()
 		rks := &keyStore{}
@@ -216,6 +217,7 @@ func TestAssembleServer(t *testing.T) {
 }
 
 func TestAssembleDesktop(t *testing.T) {
+	t.Parallel()
 	ext := localExt
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		plan := testPlan(t, hostdomain.BinaryDesktop, hostdomain.FormDesktop, "")
@@ -259,6 +261,7 @@ func TestAssembleDesktop(t *testing.T) {
 // machine cancels that step's ctx: Start fails with it before any listener
 // or loop exists, and the runtime still drains and closes.
 func TestDesktopStartInterruptedDuringConnect(t *testing.T) {
+	t.Parallel()
 	ext := localExt
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		plan := testPlan(t, hostdomain.BinaryDesktop, hostdomain.FormDesktop, "")
@@ -291,6 +294,7 @@ func TestDesktopStartInterruptedDuringConnect(t *testing.T) {
 // A Start that fails to listen after the local machine link opened leaves the
 // link to the runtime's Drain, which closes it once.
 func TestDesktopStartListenFailureClosesLink(t *testing.T) {
+	t.Parallel()
 	ext := localExt
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		taken, err := net.Listen("tcp", "127.0.0.1:0")
@@ -322,6 +326,7 @@ func TestDesktopStartListenFailureClosesLink(t *testing.T) {
 // start: the server comes up and the other channels still resolve (old
 // internal/biz/chat_usecase.go:534 decrypt_failed; F:model#68).
 func TestAssembleKeyringMismatchStillStarts(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		ctx := t.Context()
 		owner := kernel.OwnerID("o1")
@@ -366,6 +371,7 @@ func mustKeys(t *testing.T, root string) Keys {
 // bounded by the old 30s write bound, not work's 10s default. The bound
 // itself is host/domain's; this is the wire that carries it to work.
 func TestWorkEndsWithTheOldWriteBound(t *testing.T) {
+	t.Parallel()
 	if got := workOptions().EndTimeout; got != hostdomain.WriteTimeout {
 		t.Fatalf("work End timeout = %v, want %v", got, hostdomain.WriteTimeout)
 	}

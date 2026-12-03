@@ -17,6 +17,7 @@ import (
 // request; enabling the channel again puts the next run back on top;
 // reordering takes effect on the next run (old per-call re-resolution).
 func TestChannelAdminMidSession(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		gate := fakeoai.NewGate()
 		a := fakeoai.New(t,

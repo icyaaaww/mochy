@@ -119,6 +119,7 @@ func editNoMarkers(f *fx, summary string) {
 // the card file stays, and neither later refreshes nor card rewrites put the
 // link back.
 func TestManualEditLinkDeletionHidesCard(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")
@@ -174,6 +175,7 @@ func TestManualEditLinkDeletionHidesCard(t *testing.T) {
 // the correction again until a librarian run that got it succeeds, whose
 // cleanup refreshes the summary, keeps the user's text and moves the baseline.
 func TestManualEditInlineFactsReturnDiff(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha")
@@ -232,6 +234,7 @@ func TestManualEditInlineFactsReturnDiff(t *testing.T) {
 // Deleting a summary that had a baseline asks for it to be rebuilt from the
 // cards.
 func TestManualEditWholeFileDeleteRegenerates(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")
@@ -260,6 +263,7 @@ func TestManualEditWholeFileDeleteRegenerates(t *testing.T) {
 // A summary the service has no baseline for becomes the baseline as it is:
 // it is never overwritten blind.
 func TestManualEditNoBaselineAbsorbsAsIs(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		editPutCards(f, domain.GlobalCardsPrefix, "alpha")
@@ -293,6 +297,7 @@ func TestManualEditNoBaselineAbsorbsAsIs(t *testing.T) {
 // A section summary follows the same rules as the global one, and an edit in
 // one summary leaves the other alone.
 func TestManualEditSectionSummary(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		globalRels := editPutCards(f, domain.GlobalCardsPrefix, "alpha")

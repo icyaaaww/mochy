@@ -19,6 +19,7 @@ import (
 // stopped on both servers' followers, the command was started once, and the
 // branch takes the next message.
 func TestComputerHeldOnBStoppedOnB(t *testing.T) {
+	t.Parallel()
 	r := newMachineRig(t)
 	r.bootB()
 	r.pc.proxy.online(r.b.addr())

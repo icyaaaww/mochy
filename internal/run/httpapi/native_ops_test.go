@@ -217,6 +217,7 @@ func richMigrations() []store.Migrations {
 }
 
 func TestRejectBusyAndQueueDelivery(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		// Queue on idle branch with deliver=run_end returns enriched queued turn view.
@@ -276,6 +277,7 @@ func TestRejectBusyAndQueueDelivery(t *testing.T) {
 }
 
 func TestQueuedTurnViewCarriesIsolation(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		s.cfg.mode = agentdomain.ModeChat
@@ -309,6 +311,7 @@ func TestQueuedTurnViewCarriesIsolation(t *testing.T) {
 }
 
 func TestInlineImagesAndModelCheck(t *testing.T) {
+	t.Parallel()
 	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nfake"))
 	body := `{"key":"img1","queue":true,"message":{"parts":[{"t":"text","text":"look"},` +
 		`{"t":"image","data":"` + png + `","mime":"image/png"}]}}`
@@ -366,6 +369,7 @@ func TestInlineImagesAndModelCheck(t *testing.T) {
 }
 
 func TestCancelSwitchChannelLeafContinueAndRunView(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		// Start a run on b1 and inspect enriched GET /runs/{id}.

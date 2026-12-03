@@ -19,6 +19,7 @@ import (
 // claimed for the inbox, and past the retention the stream is gone while
 // the result still answers.
 func TestBackgroundToolLifecycle(t *testing.T) {
+	t.Parallel()
 	matrix.Reopen(t, []store.Migrations{executiondata.Migrations()}, "", func(t *testing.T, open func(*testing.T) store.DB) {
 		dbA := open(t)
 		if dbA.Engine() != store.EnginePG {

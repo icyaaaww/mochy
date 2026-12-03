@@ -27,6 +27,7 @@ func (noopFacts) Publish(context.Context, ...wire.Fact) error { return nil }
 // evidence while keeping other injections (such as todo reminders) as
 // [harness context], and PostRun classifies external sources accurately.
 func TestMemoryV2WithNativeAndLegacyContextEntries(t *testing.T) {
+	t.Parallel()
 	allMigs := []store.Migrations{convdata.Migrations(), memorydata.Migrations(), workdata.Migrations()}
 	matrix.Run(t, allMigs, func(t *testing.T, db store.DB) {
 		ctx := context.Background()

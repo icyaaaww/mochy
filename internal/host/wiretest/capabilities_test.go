@@ -15,6 +15,7 @@ import (
 // documented keys, holds neither the bearer the stack accepts nor the root
 // key, sets no cookie, and is the same bytes every time.
 func TestCapabilitiesCarryNoCredential(t *testing.T) {
+	t.Parallel()
 	rt := assemble(t, sqliteDB(t))
 	get := func() (*httptest.ResponseRecorder, string) {
 		rec := httptest.NewRecorder()

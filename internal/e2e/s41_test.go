@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,9 +16,17 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-// s41Prefix labels the containers this test makes, so they are removed
-// whatever happens.
-const s41Prefix = "mochye2e"
+// uniqueS41Prefix returns a per-test Docker label and container name prefix
+// so concurrent test processes sharing a daemon do not remove each other's
+// containers.
+func uniqueS41Prefix(t *testing.T) string {
+	t.Helper()
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	return "mochye2e" + hex.EncodeToString(b[:])
+}
 
 // The single form with the Docker sandbox: a branch with no focus
 // runs its first exec_command in a container made for it, and the result
@@ -24,9 +34,11 @@ const s41Prefix = "mochye2e"
 // the same container without the note, and the old environment list shows
 // it.
 func TestS41DockerSandboxAutoCreates(t *testing.T) {
+	t.Parallel()
 	dockertest.New(t)
+	prefix := uniqueS41Prefix(t)
 	t.Cleanup(func() {
-		out, err := exec.Command("docker", "ps", "-aq", "--filter", "label="+s41Prefix+".user_id").Output()
+		out, err := exec.Command("docker", "ps", "-aq", "--filter", "label="+prefix+".user_id").Output()
 		if ids := strings.Fields(string(out)); err == nil && len(ids) > 0 {
 			if err := exec.Command("docker", append([]string{"rm", "-f"}, ids...)...).Run(); err != nil {
 				t.Logf("remove the test's containers: %v", err)
@@ -35,7 +47,7 @@ func TestS41DockerSandboxAutoCreates(t *testing.T) {
 	})
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "deploy.yaml")
-	if err := os.WriteFile(conf, []byte("runner:\n  enabled: true\n  label_prefix: "+s41Prefix+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(conf, []byte("runner:\n  enabled: true\n  label_prefix: "+prefix+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	up := fakeoai.New(t,

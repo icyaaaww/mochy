@@ -72,6 +72,7 @@ func quotedImage(key, mime string, node kernel.NodeID, idx int) wire.Image {
 // picture it names: a scaled copy's original, a quote's own original, and
 // an image counted among all of its node's attachments.
 func TestQuotedImagesAreStoredAsTheirOriginals(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		seedQuotes(t, s.w)
@@ -96,6 +97,7 @@ func TestQuotedImagesAreStoredAsTheirOriginals(t *testing.T) {
 // reference that is no attachment. Another owner's branch is not theirs to
 // quote from at all.
 func TestUnreachableQuotesAreRefused(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		seedQuotes(t, s.w)
@@ -132,6 +134,7 @@ func TestUnreachableQuotesAreRefused(t *testing.T) {
 // scaled copy has. A quote counts toward the image limit like any image,
 // and a model that takes no image is refused a quoted one.
 func TestQuotePartRules(t *testing.T) {
+	t.Parallel()
 	const up = `{"t":"image","key":"u/o1/images/uploaded/u.png","mime":"image/png"}`
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
@@ -166,6 +169,7 @@ func TestQuotePartRules(t *testing.T) {
 // A fork quotes from its parent's path up to the node it forks at, named by
 // id or by number: a node past the cut is not on the fork's path.
 func TestQuotesOnNewTreesAndForks(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		seedQuotes(t, s.w)
@@ -210,6 +214,7 @@ func TestQuotesOnNewTreesAndForks(t *testing.T) {
 // each image came from as an attachment:/ reference beside its key, and no
 // reference beside an upload.
 func TestQueuedQuotesKeepTheirReference(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, richMigrations(), func(t *testing.T, db store.DB) {
 		s := newRichServer(t, db, true)
 		seedQuotes(t, s.w)

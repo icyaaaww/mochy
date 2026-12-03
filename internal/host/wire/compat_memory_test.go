@@ -29,6 +29,7 @@ func memoryOn() Options {
 // The memory routes exist only where memory is on, as the old router
 // mounted them.
 func TestCompatMemoryRoutesOnlyWhenOn(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		for _, rt := range []struct{ method, path string }{{http.MethodGet, "/api/v1/memories/readiness"}, {http.MethodDelete, "/api/v1/memories"}} {
@@ -43,6 +44,7 @@ func TestCompatMemoryRoutesOnlyWhenOn(t *testing.T) {
 // threshold defaults to 20 and is bounded to 1-4096; a reset of nothing
 // succeeds.
 func TestCompatMemoryReadinessAndReset(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProcWith(t, db, memoryOn())
 		var got struct {

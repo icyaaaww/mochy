@@ -96,6 +96,7 @@ func rounds(t *testing.T, fs []frame, call string) []int {
 // call's start and before its result; a reconnect to the waiting parent at
 // its cursor shows the rounds again from the sub-agent's stream.
 func TestSubagentRoundsReachTheCard(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		hold := fakeoai.NewGate()
 		up := fakeoai.New(t, agentCall("call_1", map[string]any{"description": "Explore", "prompt": "look around"}),
@@ -181,6 +182,7 @@ func (p *compatProc) version(tree string) int64 {
 // advances the parent's tree, whose task view readers follow. The card's
 // stream stops showing them once the call moved there.
 func TestBackgroundSubagentRoundsReachTheTaskView(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		first, second := fakeoai.NewGate(), fakeoai.NewGate()
 		// Each reply goes to the one run that can ask then: the child holds

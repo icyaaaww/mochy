@@ -113,6 +113,7 @@ func streamKinds(t *testing.T, e *env, id kernel.ExecID) []domain.ChunkKind {
 // None of them is a failure of the refused call. This needs two concurrent
 // Txs, so it has no SQLite leg.
 func TestCutRefusedByOpenTxWaitsForIt(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		// hold is the Tx whose cut stays outstanding until it commits.

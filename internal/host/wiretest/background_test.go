@@ -27,6 +27,7 @@ import (
 // there, where the client reads it live), while a foreground attempt's
 // emitter drops output, since that call's result carries it.
 func TestBackgroundExecsShellOutput(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		ctx := t.Context()
 		es, err := executiondata.New(db, executiondata.BatchOptions{})

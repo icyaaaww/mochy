@@ -19,6 +19,7 @@ import (
 )
 
 func TestV2MigrationParityAndLegacyPreserved(t *testing.T) {
+	t.Parallel()
 	storetest.CheckMigrationParity(t, []store.Migrations{memorydata.Migrations()})
 
 	runMatrix(t, func(t *testing.T, db store.DB) {
@@ -61,6 +62,7 @@ func v2Tx(t *testing.T, db store.DB, fn func(v2 *memorydata.V2Store) error) {
 }
 
 func TestV2DualSegmentForkCursorAndEpochFence(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		o := newOwner()
 		scope := domain.DefaultScopeID
@@ -203,6 +205,7 @@ func TestV2DualSegmentForkCursorAndEpochFence(t *testing.T) {
 }
 
 func TestV2ScheduleDueMinDueAndOrdering(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		o := newOwner()
 		scope := "work"
@@ -257,6 +260,7 @@ func TestV2ScheduleDueMinDueAndOrdering(t *testing.T) {
 }
 
 func TestV2CardStatsDedupAndFrontpageHidden(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		o := newOwner()
 		scope := domain.DefaultScopeID
@@ -322,6 +326,7 @@ func TestV2CardStatsDedupAndFrontpageHidden(t *testing.T) {
 }
 
 func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		o := newOwner()
 		otherOwner := newOwner()
@@ -431,6 +436,7 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 }
 
 func TestV2BlobVectorIndex(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		ctx := t.Context()
 		idx := memorydata.NewBlobVectorIndex(db)
@@ -518,6 +524,7 @@ func TestV2BlobVectorIndex(t *testing.T) {
 }
 
 func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
+	t.Parallel()
 	var lw storetest.LockWaits
 	matrix.Run(t, migrations, func(t *testing.T, db store.DB) {
 		ctx := t.Context()

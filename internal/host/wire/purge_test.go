@@ -37,6 +37,7 @@ func liveItems(t *testing.T, db store.DB, kind string) int {
 // the execution.purge chain (old execution_repo.go:53-58) and capture.sweep
 // at Start; each kind keeps one live item, and all of them run.
 func TestPurgeKindsRunOnBoot(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "")
 		var stacks []*stack

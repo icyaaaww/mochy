@@ -16,6 +16,7 @@ import (
 // Hints over Redis: it serves, subscribes its instance's channel and names
 // the transport in the startup summary.
 func TestSmokeRedisPostgres(t *testing.T) {
+	t.Parallel()
 	m := miniredis.RunT(t)
 	smoke(t, matrix.PGDatabase(t), t.TempDir(), smokeRun{
 		args:   []string{"--hint-bus-url", "redis://" + m.Addr() + "/0"},

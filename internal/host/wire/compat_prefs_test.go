@@ -26,6 +26,7 @@ type prefsBody struct {
 // concurrent PUTs of different switches both end true, each value in its
 // owner; the stream's first frame is the snapshot and a PUT pushes one.
 func TestCompatPreferences(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()

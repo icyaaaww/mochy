@@ -57,6 +57,7 @@ func firstMessage(t *testing.T, c *client, branch string) int64 {
 }
 
 func TestOwnerBoundaryAcrossRoutes(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("private reply"))
 		c := newClient(t, db, up)
@@ -232,6 +233,7 @@ func TestOwnerBoundaryAcrossRoutes(t *testing.T) {
 // before channelChoice read where a continue starts). Nothing is written and
 // the model is not called again.
 func TestAnotherOwnersChatIsRefused(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("mine"))
 		c := newClient(t, db, up)

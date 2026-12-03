@@ -13,7 +13,10 @@ import (
 	"github.com/mochyai/mochy/internal/testkit/fakeoai"
 )
 
-func TestS1StreamUsageResume(t *testing.T) { s1(t, sqliteEngine) }
+func TestS1StreamUsageResume(t *testing.T) {
+	t.Parallel()
+	s1(t, sqliteEngine)
+}
 
 // s1: a message streams its reply; the client drops mid-stream and
 // resumes with Last-Event-ID, missing and repeating nothing; the call

@@ -111,6 +111,7 @@ func mustFinish(t *testing.T, r compatSeen, what string) {
 // invalid_request_body. After each, the branch takes a follow-up, the list
 // reads, and the server is alive.
 func TestHostileChatInput(t *testing.T) {
+	t.Parallel()
 	const fffd = "�"
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
@@ -227,6 +228,7 @@ func TestHostileChatInput(t *testing.T) {
 // escape, and into the tool message the model reads. Both are stored as
 // U+FFFD, so the history route and the model's next request carry no NUL.
 func TestHostileAnswerText(t *testing.T) {
+	t.Parallel()
 	const fffd = "�"
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {

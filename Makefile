@@ -1,9 +1,10 @@
 # Verification gates for this module. `make verify` is the whole gate; the
-# three parts run on their own too. See docs/verification.md section 8.
+# parts run on their own too. See docs/verification.md section 8.
 #
-#   make verify                       static checks, unit and contract tests, e2e
+#   make verify                       static checks, guard and unit tests, e2e
 #   make verify TEST_DATABASE_DSN=... the same with the PG side (it must run, not skip)
 #   make verify P=1                   test packages in parallel (default 4)
+#   make verify E2E_PARALLEL=2        parallel tests inside internal/e2e (default 2)
 #   make verify MOCHY_REQUIRE_REDIS=1 the Redis hint bus's real-Redis case must run
 #   make verify MOCHY_REQUIRE_S3=1    blob/s3's MinIO cases must run
 #   make verify MOCHY_REQUIRE_DOCKER=1 the Docker sandbox's real-container cases must run
@@ -40,6 +41,11 @@ STATICCHECK_PACKAGE := honnef.co/go/tools/cmd/staticcheck@v0.8.2
 # inside their per-case budget.
 P ?= 4
 
+# Parallel tests inside internal/e2e. Parallel-safe cases opt in via
+# t.Parallel(); capping concurrency keeps real server and container cases
+# within a 4c/8GB CI runner's memory and PostgreSQL connection budget.
+E2E_PARALLEL ?= 2
+
 # With a DSN the PG side has to run: a test that skips for a missing DSN fails
 # instead. Without one, MOCHY_REQUIRE_PG is left as the caller set it.
 ifneq ($(TEST_DATABASE_DSN),)
@@ -47,7 +53,12 @@ export TEST_DATABASE_DSN
 export MOCHY_REQUIRE_PG := 1
 endif
 
-.PHONY: verify verify-static verify-test verify-e2e verify-flake verify-fuzz
+# Keep top-level targets sequential even under `make -j`: TestGuard's deadcode
+# pass holds about 2.5 GB and must not overlap with the -race test run, and
+# individual recipes manage their own Go test parallelism via P and E2E_PARALLEL.
+.NOTPARALLEL:
+
+.PHONY: verify verify-static verify-guard verify-unit verify-test verify-e2e verify-flake verify-fuzz
 
 verify: verify-static verify-test verify-e2e
 
@@ -97,24 +108,33 @@ endif
 # have seen that did not skip. A nested module, like singleimpl.
 SKIPCHECK := $(SKIPCHECKMOD) run . -root ../../.. -env $(SKIP_RUN_ENV)
 
+# verify-test is split into verify-guard and verify-unit so CI can run the
+# database-free guard checks alongside the database-backed race suite while
+# local `make verify` / `make verify-test` still runs both sequentially.
 # TestGuard runs alone, before the race run: its deadcode pass holds about
 # 2.5 GB, which next to P race binaries and the test containers ran an 8 GB
 # CI runner out of memory. Plain go test ./... still runs it. TestArchitecture
 # runs with it and is skipped in the race run, which would only repeat it. Both
 # patterns are anchored on the same two names: an unanchored -run would also
 # take TestGuardScripts, which the race run runs, and it would run twice.
-# A hung test fails after 15 minutes, inside CI's 30-minute job, and
-# GOTRACEBACK=all prints every goroutine's stack, not only the test's.
-verify-test: export GOTRACEBACK := all
-verify-test:
+# verify-unit lists ./internal/run/app ahead of ./... so the slowest package
+# starts immediately instead of trailing alone at the end (go test deduplicates
+# the package list). A hung test fails after 15 minutes, inside CI's 30-minute
+# job, and GOTRACEBACK=all prints every goroutine's stack, not only the test's.
+verify-guard:
 	go test -count=1 -timeout 15m -run '^(TestArchitecture|TestGuard)$$' ./internal/archtest
 	$(SINGLEIMPL) test -count=1 ./...
 	$(SKIPCHECKMOD) test -count=1 ./...
-	$(SKIPCHECK) go test -race -count=1 -timeout 15m -p $(P) -skip '^(TestGuard|TestArchitecture)$$' ./...
+
+verify-unit: export GOTRACEBACK := all
+verify-unit:
+	$(SKIPCHECK) go test -race -count=1 -timeout 15m -p $(P) -skip '^(TestGuard|TestArchitecture)$$' ./internal/run/app ./...
+
+verify-test: verify-guard verify-unit
 
 verify-e2e: export GOTRACEBACK := all
 verify-e2e:
-	$(SKIPCHECK) go test -race -count=1 -timeout 25m -p $(P) -tags e2e ./internal/e2e/...
+	$(SKIPCHECK) go test -race -count=1 -timeout 25m -p $(P) -parallel $(E2E_PARALLEL) -tags e2e ./internal/e2e/...
 
 # Repetition is a check, not a retry: the first failure fails the command.
 FLAKE_PKGS := ./internal/tools/app ./internal/execenv/fake ./internal/execenv/docker \
@@ -154,5 +174,5 @@ IDLE_WINDOW ?= 60s
 verify-flake: export GOTRACEBACK := all
 verify-flake: verify-fuzz
 	$(SKIPCHECK) go test -race -count=20 -timeout 60m -p $(P) $(FLAKE_PKGS)
-	$(SKIPCHECK) go test -race -count=2 -timeout 25m -p $(P) -tags e2e ./internal/e2e/...
+	$(SKIPCHECK) go test -race -count=2 -timeout 25m -p $(P) -parallel $(E2E_PARALLEL) -tags e2e ./internal/e2e/...
 	MOCHY_MACHINE_SOAK=1 MOCHY_ACTIVITY_SOAK=1 MOCHY_IDLE_WINDOW=$(IDLE_WINDOW) $(SKIPCHECKMOD) run . -root ../../.. -env $(SOAK_SKIP_ENV) go test -race -count=3 -shuffle=on -timeout 60m -p $(P) -skip '^(TestGuard|TestArchitecture)$$' ./...

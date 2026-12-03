@@ -70,6 +70,7 @@ func TestSandboxConfig(t *testing.T) {
 // TestSmokeDockerSandbox: --sandbox=docker assembles the single form with
 // the Docker sandbox; the old environment list answers from the daemon.
 func TestSmokeDockerSandbox(t *testing.T) {
+	t.Parallel()
 	dockertest.New(t)
 	dir := t.TempDir()
 	smoke(t, "sqlite:"+filepath.Join(dir, "db"), dir, smokeRun{
@@ -91,6 +92,7 @@ func TestSmokeDockerSandbox(t *testing.T) {
 // lets it past the origin check (here to the unknown container's 404),
 // and refuses any other origin.
 func TestSmokeTerminalBaseURLOrigin(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	smoke(t, "sqlite:"+filepath.Join(dir, "db"), dir, smokeRun{
 		env: []string{"SERVER_BASE_URL=https://mochy.example.com/"},

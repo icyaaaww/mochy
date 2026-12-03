@@ -28,6 +28,7 @@ func officialBody(position string) string {
 // reorder, the official channel's included, wherever it is; a list
 // without it removes its position.
 func TestCompatOfficialChannels(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		none := newModelsRig(t, db, nil)
 		if r := none.do(t, "alice", http.MethodGet, "/v1/providers/official", nil).want(t, "no deployment", http.StatusOK); r.raw != `{"channels":[]}` {
@@ -79,6 +80,7 @@ func TestCompatOfficialChannels(t *testing.T) {
 // an official channel's id, or the order could not tell the two apart;
 // the bare configuration id is not one.
 func TestCompatCreateProviderRejectsOfficialID(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, difftestDeploy())
 		g.do(t, "bob", http.MethodPost, "/v1/providers", provider("managed:difftest", "openai")).want(t, "official id", http.StatusConflict)
@@ -105,6 +107,7 @@ func creditedDeploy(up *fakeoai.Server, grant float64) *DeployConfig {
 // listing; once spent, the next run is refused before the upstream sees
 // it and ends credits_exhausted with the channel's text.
 func TestCompatOfficialBalance(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		used := &fakeoai.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5} // 3×2 + 2×8 = 22 µ
 		up := fakeoai.New(t, fakeoai.Reply{Content: []string{"a"}, Usage: used}, fakeoai.Reply{Content: []string{"b"}, Usage: used})
@@ -141,6 +144,7 @@ func TestCompatOfficialBalance(t *testing.T) {
 // the run on its first call, with the channel failed and another left and
 // nothing sent; continuing with a switch runs on the user's own channel.
 func TestCompatManualCreditsFailureWaitsForASwitch(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		official := fakeoai.New(t)
 		own := fakeoai.New(t, fakeoai.Text("own answer"))

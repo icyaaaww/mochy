@@ -19,6 +19,7 @@ import (
 )
 
 func TestRegisterKindsRegistersEveryKind(t *testing.T) {
+	t.Parallel()
 	reg := registry(t, (&jobsFake{}).jobs())
 	want := []workdomain.KindName{inboxapp.KindQuestionTimeout,
 		runapp.KindAttempt, runapp.KindWake, toolsapp.KindAwait, toolsapp.KindAwaitLocal, workapp.PurgeKind, job.PurgeKind, filesapp.KindReclaim,
@@ -33,6 +34,7 @@ func TestRegisterKindsRegistersEveryKind(t *testing.T) {
 }
 
 func TestRegisterKindsExclude(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		exclude []string
 		gone    []workdomain.KindName

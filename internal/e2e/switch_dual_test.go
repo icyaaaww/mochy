@@ -61,6 +61,7 @@ func (c *client) configureTwo(a, b *fakeoai.Server) (preset, first, second strin
 // run. It reaches A through the store's Hints, cuts the hung request and
 // moves the call to the second channel, which serves; the run completes.
 func TestSwitchNowOnPeer(t *testing.T) {
+	t.Parallel()
 	dsn := pgEngine.dsn(t)
 	gate := fakeoai.NewGate()
 	first := fakeoai.New(t, fakeoai.Reply{Content: []string{"never"}, Hold: gate, HoldBefore: 0})

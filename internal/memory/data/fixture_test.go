@@ -188,6 +188,7 @@ func (f *fx) file(p string) (string, bool) {
 // A fresh fixture writes nothing and has nothing due: the fixture itself is
 // sound before scenarios build on it.
 func TestFixtureStartsEmpty(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		f.enable(true)

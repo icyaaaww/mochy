@@ -13,6 +13,7 @@ import (
 // The conversation errors a delete returns keep the statuses the other
 // conversation routes give them; any other error falls to run's mapping.
 func TestDeleteStatus(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		err  error
 		want int

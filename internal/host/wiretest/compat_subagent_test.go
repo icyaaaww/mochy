@@ -146,6 +146,7 @@ func toolResultMeta(fs []frame, call string) string {
 // final message comes back as the call's result, which the parent's model
 // reads once; the card learns how it ended.
 func TestSubagentFreshContext(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, agentCall("call_1", map[string]any{"description": "Explore auth", "prompt": "find the auth code"}),
 			fakeoai.Text("child answer"), fakeoai.Text("parent done"))
@@ -192,6 +193,7 @@ func TestSubagentFreshContext(t *testing.T) {
 // turns and the question, nothing of the turn that delegates, and is told
 // the request above is its own task.
 func TestSubagentForkContinuesOnANewBranch(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("earlier answer"),
 			agentCall("call_1", map[string]any{"description": "Verify plan", "prompt": "check the plan", "fork": true}),
@@ -233,6 +235,7 @@ func TestSubagentForkContinuesOnANewBranch(t *testing.T) {
 // notification: at the parent's next boundary when the sub-agent ends
 // first, else in the wake run it starts.
 func TestSubagentInBackgroundWakesTheParent(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		// The parent's next call and the sub-agent's race for the replies;
 		// they are told apart by what they were sent.

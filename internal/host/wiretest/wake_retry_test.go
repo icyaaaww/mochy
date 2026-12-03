@@ -19,6 +19,7 @@ import (
 // row stays Scheduled no more than 30s out, and once the store recovers the
 // next attempt wakes the branch.
 func TestWakeRetriesUntilStoreRecovers(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		f := &jobsFake{err: errBoom}
 		r := newRig(t, db, f.jobs())

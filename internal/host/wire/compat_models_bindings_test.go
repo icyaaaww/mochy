@@ -18,6 +18,7 @@ func provider(id string, formats ...string) map[string]any {
 // upstream ids; a binding's formats are a subset of the provider's (422
 // otherwise) and only they change; deleting one binding keeps the other.
 func TestCompatBindings(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o, base = "alice", "/v1/providers/p-two/bindings"
@@ -88,6 +89,7 @@ func (g *modelsRig) route(t *testing.T, model string) []string {
 // with machine_unavailable, a keyless provider is not shown, and no
 // channel is {"hops":[]}.
 func TestCompatRoutePreview(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"

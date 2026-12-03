@@ -117,6 +117,7 @@ func cardStatus(t *testing.T, s *proc, branch string) string {
 // posted through the old route reaches the model's next request, the
 // stream shows pending then answered, and history's card is answered.
 func TestAskUserAnswerResumesModel(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			s, up, adm, st, ask := askScenario(t, eng)
@@ -184,6 +185,7 @@ func TestAskUserAnswerResumesModel(t *testing.T) {
 // times out; the model reads that the user was away and the card says
 // timed_out.
 func TestAskUserAwayTimesOut(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			s, up, adm, st, _ := askScenario(t, eng, "--ask-away-timeout", (150 * time.Millisecond).String())

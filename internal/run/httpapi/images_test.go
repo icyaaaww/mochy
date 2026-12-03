@@ -43,6 +43,7 @@ func (b *flakyBlobs) Put(ctx context.Context, key string, r io.Reader, o blob.Pu
 // attempt could store its image: the retry replays what the first attempt
 // admitted. Another image under the same key is still another request.
 func TestImageRetryIsSameRequestWhetherOrNotStored(t *testing.T) {
+	t.Parallel()
 	image := func(s string) string { return base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n" + s)) }
 	body := func(key, extra, data string) string {
 		return fmt.Sprintf(`{"key":%q,%s"message":{"parts":[{"t":"text","text":"look"},`+
@@ -89,6 +90,7 @@ func TestImageRetryIsSameRequestWhetherOrNotStored(t *testing.T) {
 // stored by key, as a release without sent hashes wrote it) or also the
 // pre-store hash in sent_request_hash for flaky image-store retries.
 func TestImageRetryAcrossReleaseBoundaries(t *testing.T) {
+	t.Parallel()
 	pngA := []byte("\x89PNG\r\n\x1a\na")
 	pngB := []byte("\x89PNG\r\n\x1a\nb")
 	b64A := base64.StdEncoding.EncodeToString(pngA)

@@ -14,6 +14,7 @@ import (
 // another owner's key and an unsafe key are refused, a missing key or
 // filename is invalid_input, and an upload without a file is no_file.
 func TestCompatFileRoutesAuthz(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		p.start()
@@ -85,6 +86,7 @@ func TestCompatFileRoutesAuthz(t *testing.T) {
 
 // Through wire.New the three file routes are served, not the fallback 404.
 func TestCompatFileRoutesLinked(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		p := newCompatProc(t, db)
 		for _, r := range []struct{ method, path string }{

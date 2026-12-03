@@ -72,6 +72,7 @@ func taintDue(t *testing.T, db store.DB, o kernel.OwnerID, asOf time.Time) (out 
 }
 
 func TestTaintForkCursorDualSegment(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		o := newOwner()
 		due, far := start.Add(time.Hour), start.Add(48*time.Hour)
@@ -193,6 +194,7 @@ func taintStats(f *fx, rel string) (found bool) {
 }
 
 func TestTaintRetractionKeepsOnlyCorroboratedFacts(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		const bad, clean = kernel.BranchID("b-bad"), kernel.BranchID("b-clean")
@@ -266,6 +268,7 @@ func TestTaintRetractionKeepsOnlyCorroboratedFacts(t *testing.T) {
 }
 
 func TestTaintRetractionFencedByResetEpoch(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		g := domain.GlobalCardsPrefix
@@ -363,6 +366,7 @@ func taintLegacy(f *fx, b kernel.BranchID, mode string) {
 func taintExternalOn(c *domain.Config) { c.DisableOnExternalContext = true }
 
 func TestTaintPathPolicyCloudRoot(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db, taintExternalOn)
 		cloud, world := toolrt.PathSpaceCloud, toolrt.PathSpaceWorld
@@ -402,6 +406,7 @@ func TestTaintPathPolicyCloudRoot(t *testing.T) {
 }
 
 func TestTaintPathPolicyLocalRoot(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		root := filepath.Join(t.TempDir(), ".agents", "memories")
 		f := newFxWith(t, db, func(d app.Deps) app.Deps {
@@ -441,6 +446,7 @@ func taintRunEnded(f *fx, b kernel.BranchID) {
 }
 
 func TestTaintLegacyPollutedBranchStaysFrozen(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		f.enable(true)

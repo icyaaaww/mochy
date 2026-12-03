@@ -24,6 +24,7 @@ import (
 // claim loop wins: the runs admitted on A all ran under one holder, the
 // runs admitted on B under another one.
 func TestFirstAttemptRunsWhereAdmitted(t *testing.T) {
+	t.Parallel()
 	dsn := pgEngine.dsn(t)
 	const perServer = 4
 	var replies []fakeoai.Reply

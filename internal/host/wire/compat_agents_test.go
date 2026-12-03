@@ -48,6 +48,7 @@ func skillsDir(t *testing.T, skills map[string]string) string {
 // the offered ones, [] is none; default_model is eino.default_model and
 // runtime_config_supported is true; the old list has no built-ins.
 func TestCompatAgentDefaults(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		for _, c := range []struct {
 			name  string
@@ -88,6 +89,7 @@ func TestCompatAgentDefaults(t *testing.T) {
 // the list follows the order), and an owner sees only their own agents.
 // created_at and updated_at are RFC 3339; an update keeps created_at.
 func TestCompatAgentCRUD(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		dir := skillsDir(t, map[string]string{"review": "Review code."})
 		g := newAgentsRig(t, db, Options{Deploy: difftestDeploy(), SkillsDirs: dir})
@@ -182,6 +184,7 @@ func agentIDs(r reply) []string {
 // marked disable-model-invocation is named but not in the catalog (old
 // SkillRegistry.List, Catalog).
 func TestCompatSkills(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		dir := skillsDir(t, map[string]string{"zeta": "Last.", "alpha": "First."})
 		if err := os.MkdirAll(filepath.Join(dir, "broken"), 0o755); err != nil {

@@ -106,6 +106,7 @@ func shown(items []app.FollowItem) []string {
 // output is withdrawn, and the history it ends with, like the one a reader
 // that starts afterwards reads, holds only the new gen's output.
 func TestRefusedGenIsWithdrawnFromLiveReaders(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		base := newEnv(t, db)
 		st, down := flakyStore(t, base, executiondata.BatchOptions{})

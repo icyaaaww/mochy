@@ -101,6 +101,7 @@ func responsesSSE(events ...string) string {
 // nothing is stored or chained upstream. The client's copy of the
 // conversation carries none of the replay state.
 func TestCompatResponsesToolRound(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		reasoning := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"plan"}],"encrypted_content":"ENC1"}`
 		call := `{"type":"function_call","id":"fc_1","call_id":"call_todo","name":"TodoWrite","status":"completed",` +
@@ -172,6 +173,7 @@ func TestCompatResponsesToolRound(t *testing.T) {
 // the summary request goes through the same stateless row, its text
 // becomes the summary, and the turn is sent again on the compacted context.
 func TestCompatResponsesCompaction(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		usage := `"usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}`
 		text := func(id, s string) string {

@@ -13,6 +13,7 @@ import (
 )
 
 func TestRunningSubagentAcceptsFollowUp(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			s := startServer(t, "server", eng.dsn(t), filepath.Join(t.TempDir(), "state"))

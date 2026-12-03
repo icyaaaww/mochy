@@ -175,6 +175,7 @@ func waitDone(t *testing.T, done <-chan struct{}) {
 // runs past 2h is not cancelled (the old agentRunPolicy has no Timeout),
 // while a deadline-shaped kind still times out at 30s.
 func TestAttemptHasNoOverallTimeout(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		for _, c := range []struct {
 			kind    workdomain.KindName
@@ -215,6 +216,7 @@ func TestAttemptHasNoOverallTimeout(t *testing.T) {
 // TestBusinessErrorEndsRunWithoutRetry: a run.attempt handler error ends
 // the item Dead after one attempt, which gives the run up (Failed).
 func TestBusinessErrorEndsRunWithoutRetry(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		r := newRig(t, db, (&jobsFake{err: errBoom}).jobs())
 		id := r.enqueue(t, runapp.KindAttempt, attemptPayload(t))
@@ -237,6 +239,7 @@ func TestBusinessErrorEndsRunWithoutRetry(t *testing.T) {
 // failed past InTx's redo budget spends one retry instead of giving the
 // run up; the next attempt finishes it.
 func TestStoreFaultRetriesTheAttempt(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		j := &jobsFake{err: fmt.Errorf("end run: %w", store.ErrRetryable), result: runapp.AttemptResult{Kind: runapp.ResultDone}}
 		r := newRig(t, db, j.jobs())
@@ -262,6 +265,7 @@ func TestStoreFaultRetriesTheAttempt(t *testing.T) {
 // 1, and the death past MaxAttempts 3 ends the item Dead, which gives the
 // run up instead of claiming it a fifth time.
 func TestHolderDeathRetriedThenInterrupted(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		r := newRig(t, db, (&jobsFake{}).jobs())
 		id := r.enqueue(t, runapp.KindAttempt, attemptPayload(t))
@@ -293,6 +297,7 @@ func TestHolderDeathRetriedThenInterrupted(t *testing.T) {
 // attempt that yields at a committed boundary within SIGTERM's grace is
 // Yielded and queued again with retry 0.
 func TestDrainYieldKeepsRetryZero(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		j := newBlockingJobs()
 		r := newRig(t, db, j.jobs())

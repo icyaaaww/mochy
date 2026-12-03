@@ -21,6 +21,7 @@ func machineProvider(id, machine string) map[string]any {
 // whose computer it does not pair: listed in machine mode
 // without a machine_id.
 func TestCompatProviderMachineCreate(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
@@ -54,6 +55,7 @@ func TestCompatProviderMachineCreate(t *testing.T) {
 // machine; a rename and a switch back to server pass after the machine was
 // revoked.
 func TestCompatProviderMachineUpdate(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
@@ -96,6 +98,7 @@ func TestCompatProviderMachineUpdate(t *testing.T) {
 // send on saving a chosen computer, which checks the computer is the
 // owner's as any rebind does; renaming it alone is not a rebind.
 func TestCompatProviderMachineRebind(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		const o = "alice"
@@ -137,6 +140,7 @@ func TestCompatProviderMachineRebind(t *testing.T) {
 // this server runs no browser executor, so the route shows it unavailable
 // and the next channel serves.
 func TestCompatProviderExecutionModes(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		g := newModelsRig(t, db, nil)
 		for _, tc := range []struct {

@@ -1,0 +1,122 @@
+name: Setup Go and layered caches
+description: Install Go from go.mod, cache GOMODCACHE per module scope, and restore per-job GOCACHE.
+
+inputs:
+  job-tag:
+    description: Job scope identifier for GOCACHE isolation (e.g. static, verify, e2e, harnesses-rollback, windows).
+    required: true
+  mod-scope:
+    description: Module scope for GOMODCACHE key (root, static, or harnesses).
+    required: false
+    default: root
+  include-staticcheck:
+    description: Include staticcheck's analysis cache directory alongside GOCACHE.
+    required: false
+    default: 'false'
+
+outputs:
+  gocache-paths:
+    description: Paths restored for GOCACHE (newline-separated), for actions/cache/save on main pushes.
+    value: ${{ steps.env.outputs.gocache-paths }}
+  gobuild-key:
+    description: Primary cache key for GOCACHE, for actions/cache/save on main pushes.
+    value: ${{ steps.env.outputs.gobuild-key }}
+  cache-hit:
+    description: Whether the primary GOCACHE key was an exact hit.
+    value: ${{ steps.gocache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: go.mod
+        cache: false
+
+    - name: Resolve Go cache paths and keys
+      id: env
+      shell: bash
+      env:
+        JOB_TAG: ${{ inputs.job-tag }}
+        MOD_SCOPE: ${{ inputs.mod-scope }}
+        INCLUDE_STATICCHECK: ${{ inputs.include-staticcheck }}
+        RUNNER_OS: ${{ runner.os }}
+        RUNNER_ARCH: ${{ runner.arch }}
+        GITHUB_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        gomodcache=$(go env GOMODCACHE | tr -d '\r')
+        gocache=$(go env GOCACHE | tr -d '\r')
+        goversion=$(go env GOVERSION | tr -d '\r')
+        root_sum=$(tr -d '\r' < go.sum | sha256sum | awk '{print $1}')
+
+        case "$MOD_SCOPE" in
+          root)
+            gomod_key="gomod-${RUNNER_OS}-${RUNNER_ARCH}-${root_sum}"
+            gomod_restore_keys="gomod-${RUNNER_OS}-${RUNNER_ARCH}-"
+            ;;
+          static)
+            extra_hash=$(
+              {
+                tr -d '\r' < scripts/guard/singleimpl/go.sum
+                grep -E '^STATICCHECK_PACKAGE[[:space:]]*:?=' Makefile | tr -d '\r'
+                grep -E '^DEADCODE=' scripts/guard/ratchet.conf | tr -d '\r'
+              } | sha256sum | awk '{print $1}'
+            )
+            gomod_key="gomod-${RUNNER_OS}-${RUNNER_ARCH}-static-${root_sum}-${extra_hash}"
+            gomod_restore_keys=$(printf '%s\n%s\n%s' \
+              "gomod-${RUNNER_OS}-${RUNNER_ARCH}-static-" \
+              "gomod-${RUNNER_OS}-${RUNNER_ARCH}-${root_sum}" \
+              "gomod-${RUNNER_OS}-${RUNNER_ARCH}-")
+            ;;
+          harnesses)
+            extra_hash=$(tr -d '\r' < difftest/go.sum | sha256sum | awk '{print $1}')
+            gomod_key="gomod-${RUNNER_OS}-${RUNNER_ARCH}-harnesses-${root_sum}-${extra_hash}"
+            gomod_restore_keys=$(printf '%s\n%s\n%s' \
+              "gomod-${RUNNER_OS}-${RUNNER_ARCH}-harnesses-" \
+              "gomod-${RUNNER_OS}-${RUNNER_ARCH}-${root_sum}" \
+              "gomod-${RUNNER_OS}-${RUNNER_ARCH}-")
+            ;;
+          *)
+            echo "setup-go-cache: unknown mod-scope '$MOD_SCOPE' (want root, static, or harnesses)" >&2
+            exit 1
+            ;;
+        esac
+
+        gobuild_key="gobuild-${RUNNER_OS}-${RUNNER_ARCH}-${goversion}-${JOB_TAG}-${root_sum}-${GITHUB_SHA}"
+        gobuild_restore_keys=$(printf '%s\n%s' \
+          "gobuild-${RUNNER_OS}-${RUNNER_ARCH}-${goversion}-${JOB_TAG}-${root_sum}-" \
+          "gobuild-${RUNNER_OS}-${RUNNER_ARCH}-${goversion}-${JOB_TAG}-")
+
+        printf 'gomodcache=%s\n' "$gomodcache" >> "$GITHUB_OUTPUT"
+        printf 'gomod-key=%s\n' "$gomod_key" >> "$GITHUB_OUTPUT"
+        printf 'gobuild-key=%s\n' "$gobuild_key" >> "$GITHUB_OUTPUT"
+        {
+          echo "gomod-restore-keys<<EOF"
+          printf '%s\n' "$gomod_restore_keys"
+          echo "EOF"
+          echo "gobuild-restore-keys<<EOF"
+          printf '%s\n' "$gobuild_restore_keys"
+          echo "EOF"
+          echo "gocache-paths<<EOF"
+          printf '%s\n' "$gocache"
+          if [ "$INCLUDE_STATICCHECK" = "true" ]; then
+            printf '%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/staticcheck"
+          fi
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Cache Go modules
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.env.outputs.gomodcache }}
+        key: ${{ steps.env.outputs.gomod-key }}
+        restore-keys: ${{ steps.env.outputs.gomod-restore-keys }}
+
+    - name: Restore Go build cache
+      id: gocache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.env.outputs.gocache-paths }}
+        key: ${{ steps.env.outputs.gobuild-key }}
+        restore-keys: ${{ steps.env.outputs.gobuild-restore-keys }}

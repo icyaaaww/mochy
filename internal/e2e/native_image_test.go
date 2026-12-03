@@ -18,6 +18,7 @@ import (
 // native route by the key the upload named: presign, PUT the bytes, post
 // the key as an image part. History names the image by that key.
 func TestNativeUploadedImageReachesModel(t *testing.T) {
+	t.Parallel()
 	up := fakeoai.New(t, fakeoai.Text("a red dot"))
 	s := startServer(t, "server", sqliteEngine.dsn(t), filepath.Join(t.TempDir(), "state"))
 	preset := s.configureIn(up, "e2e", []string{"text", "image"})

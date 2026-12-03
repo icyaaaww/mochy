@@ -47,6 +47,7 @@ func (p *compatProc) latestStop(tree, session string) map[string]any {
 // TestManualCreditsFailureWaitsForASwitch: continuing with a switch runs on
 // the other channel, and that run, served, has no stop.
 func TestCompatRunStopIsKept(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		manual bool
@@ -111,6 +112,7 @@ func TestCompatRunStopIsKept(t *testing.T) {
 // channels, stopped while it waits to retry, has no stop, in the stream or
 // the list.
 func TestCompatOtherEndHasNoStop(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Fail(503, "overloaded"))
 		p := newCompatProcWith(t, db, Options{RetryBackoff: func(int) time.Duration { return time.Hour }})

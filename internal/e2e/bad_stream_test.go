@@ -22,6 +22,7 @@ import (
 // or in one chunk of 2 MB arrives whole. The retry wait is built out
 // (instantServer).
 func TestBadUpstreamStreams(t *testing.T) {
+	t.Parallel()
 	bin, err := instantServer()
 	if err != nil {
 		t.Fatal(err)

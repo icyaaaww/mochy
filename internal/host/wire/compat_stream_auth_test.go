@@ -50,6 +50,7 @@ func (s sessionBearer) Authenticate(_ context.Context, r *http.Request) (identit
 // Every compat streaming route under /api/ cancels its request context when
 // the authenticated session is revoked or reaches its expiry deadline.
 func TestCompatStreamsCloseOnSessionRevocationAndExpiry(t *testing.T) {
+	t.Parallel()
 	routes := []struct {
 		method, path string
 	}{
@@ -142,6 +143,7 @@ func TestCompatStreamsCloseOnSessionRevocationAndExpiry(t *testing.T) {
 // Assembled end-to-end check: live compat SSE streams and a hijacked container
 // terminal WebSocket disconnect promptly when their session is revoked.
 func TestAssembledCompatSSEAndTerminalCloseOnRevocation(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		gate := fakeoai.NewGate()
 		t.Cleanup(gate.Release)

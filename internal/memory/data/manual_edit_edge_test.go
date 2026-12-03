@@ -12,6 +12,7 @@ import (
 // An empty summary file the service has no baseline for is absorbed as it is,
 // and a later refresh fills in Active Cards beneath the (empty) inline area.
 func TestManualEditEmptySummaryWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha")
@@ -37,6 +38,7 @@ func TestManualEditEmptySummaryWithoutBaseline(t *testing.T) {
 // no inline diff when the baseline had no inline facts and never deletes a
 // card file.
 func TestManualEditEmptiedSummaryKeepsCards(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")
@@ -61,6 +63,7 @@ func TestManualEditEmptiedSummaryKeepsCards(t *testing.T) {
 // inline diff, and a fact the user then writes above the list is reported
 // and kept.
 func TestManualEditOnlyActiveCards(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")
@@ -99,6 +102,7 @@ func TestManualEditOnlyActiveCards(t *testing.T) {
 // A stale reset_epoch makes absorb and refresh refuse with ErrEpochMismatch
 // and write nothing: no file, no hidden flag, no baseline.
 func TestManualEditStaleEpochWritesNothing(t *testing.T) {
+	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")

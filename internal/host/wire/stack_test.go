@@ -51,6 +51,7 @@ func testKeys(t *testing.T) Keys {
 }
 
 func TestBuildStack(t *testing.T) {
+	t.Parallel()
 	var opened execenv.Ref
 	cat := catalogWith(map[hostdomain.SandboxProviderID]func(hostdomain.RawConfig) (execenv.Provisioner, error){
 		hostdomain.SandboxDocker: func(hostdomain.RawConfig) (execenv.Provisioner, error) { return sandbox{opened: &opened}, nil },
@@ -116,6 +117,7 @@ var errFactory = errors.New("factory failed")
 // TestNewExecRegistry: the registry holds machine and the plan's sandbox
 // only, whatever else the catalog links.
 func TestNewExecRegistry(t *testing.T) {
+	t.Parallel()
 	type factory = func(hostdomain.RawConfig) (execenv.Provisioner, error)
 	ok := func(hostdomain.RawConfig) (execenv.Provisioner, error) { return sandbox{opened: new(execenv.Ref)}, nil }
 	tests := []struct {
@@ -152,6 +154,7 @@ func TestNewExecRegistry(t *testing.T) {
 }
 
 func TestStartDrainIsIdempotent(t *testing.T) {
+	t.Parallel()
 	s := &stack{drain: make(chan struct{})}
 	s.StartDrain()
 	s.StartDrain()
@@ -165,6 +168,7 @@ func TestStartDrainIsIdempotent(t *testing.T) {
 // The terminal's origins are the site and base addresses', path and
 // trailing slash dropped; an empty or unparsable address adds none.
 func TestTerminalOrigins(t *testing.T) {
+	t.Parallel()
 	got := terminalOrigins("https://app.example/chat/", "", "http://localhost:52538", "not a url", "//nohost")
 	if want := []string{"https://app.example", "http://localhost:52538"}; !slices.Equal(got, want) {
 		t.Fatalf("terminalOrigins = %q, want %q", got, want)

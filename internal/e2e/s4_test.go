@@ -26,6 +26,7 @@ func held(gate *fakeoai.Gate, pieces ...string) fakeoai.Reply {
 // withdraws the round A had begun, or reports A's cursor lost and the
 // client follows the round in progress.
 func TestS4KillTakeover(t *testing.T) {
+	t.Parallel()
 	dsn := pgEngine.dsn(t)
 	gate := fakeoai.NewGate()
 	up := fakeoai.New(t, held(gate, "par", "tial", "ly"), fakeoai.Text("full answer"))
@@ -58,6 +59,7 @@ func TestS4KillTakeover(t *testing.T) {
 // finishes the run. After SIGCONT, A's model call completes, but its
 // append is refused: history keeps B's reply only.
 func TestS4StoppedHolderFenced(t *testing.T) {
+	t.Parallel()
 	dsn := pgEngine.dsn(t)
 	gate := fakeoai.NewGate()
 	up := fakeoai.New(t, held(gate, "sta", "le ", "reply"), fakeoai.Text("fresh reply"))

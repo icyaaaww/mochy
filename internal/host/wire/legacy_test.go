@@ -119,6 +119,7 @@ func importOld(t *testing.T, db store.DB, plan hostdomain.DeploymentPlan, opt Op
 // orders by the old activity, and a send goes on past the old numbers and
 // reaches upstream with the history.
 func TestImportServesOldHistory(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		up := fakeoai.New(t, fakeoai.Text("after import"))
 		plan := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, legacydomain.RootKey(oldKey32))
@@ -209,6 +210,7 @@ func TestImportServesOldHistory(t *testing.T) {
 // the operator accepts new hashes, and a single-process form without one
 // stores the old key in hex.
 func TestImportRootKey(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		other := testPlan(t, hostdomain.BinaryServer, hostdomain.FormSingle, "another-root-key")
 		if _, err := importOld(t, db, other, Options{}, oldDB{tree: legacyapp.Tree{ID: "tree_x"}}); !errors.Is(err, ErrRootKeyDiffers) {
@@ -258,6 +260,7 @@ func TestImportRootKey(t *testing.T) {
 // sequence past 7 on both SQLite and PostgreSQL, so the next queued inbox item
 // allocates seq >= 8 and never collides with the restored delivery ID.
 func TestImportReservesInboxSeq(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		src := oldDB{
 			tree: legacyapp.Tree{ID: "tree_inbox", Title: "Inbox", CreatedAt: oldT0, Sessions: []legacyapp.Session{

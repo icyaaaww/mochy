@@ -30,7 +30,7 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用：在网页或手机上
 10. **事务内状态跟着事务走。** 句柄、计数、缓存挂在 `Tx.OnCommit/Done` 上；InTx 闭包会被重做，不许捕获并修改外层变量。（`intx_capture` 棘轮；闭包外写入由 AST 检查）
 11. **不擅自改变已有业务行为。** 新的拒绝、上限、默认值，先查旧系统有没有、需求里有没有；旧系统兜住的边界（panic、坏数据、空参数、取消竞态）迁移时逐条核对。（评审；`docs/legacy-tests.tsv` 由 archtest 的 `TestLegacyTestsHaveOwners` 核对）
 12. **通用底座。** 不写渠道特判、应用特判；provider 适配只对齐最新一代模型；注释、测试名、提交信息只描述规则，不写渠道名。（archtest 的 `TestModelRules` 查生产代码里按渠道名分支，`TestTestNamesNameNoChannel` 查测试函数名；注释和提交信息靠评审）
-13. **迁移能回滚。** 上一版还在读写的列和默认值，本版只停用不删除，下一版再收缩。（`scripts/rollback-check.sh`：CI `mochy` 工作流的 delivery 任务用上一版的 server 在本版迁移后的库上读写一遍）
+13. **迁移能回滚。** 上一版还在读写的列和默认值，本版只停用不删除，下一版再收缩。（`scripts/rollback-check.sh`：CI `mochy` 工作流的 `harnesses-and-rollback` 任务用上一版的 server 在本版迁移后的库上读写一遍）
 14. **提交卫生。** 提交里不出现密钥、本机路径、内网地址、主机名、会话标识，不提交编译产物和超过 1 MiB 的文件。（`scripts/guard/hygiene.sh`：本地 pre-commit 钩子查暂存区，CI `mochy` 工作流的 Commit hygiene 步骤查这次推送或 PR 新增的提交）
 
 ## 3. 怎么干活
@@ -51,8 +51,10 @@ Mochy 是一个自己部署的 AI 聊天加 agent 应用：在网页或手机上
 make verify                                          # 整道门：verify-static、verify-test、verify-e2e
 make verify TEST_DATABASE_DSN=postgres://...         # 同上，PG 一侧必须真跑（缺 DSN 的 PG 测试判失败）
 make verify-static                                   # gofmt、go mod tidy -diff、vet、staticcheck（含 e2e 标签）
-make verify-test P=1                                 # archtest，再 -race 跑全部包；P 是并行包数，默认 4
-make verify-e2e                                      # 真二进制 e2e，带 race 跑一遍
+make verify-guard                                    # TestArchitecture、TestGuard 以及 singleimpl/skipcheck 单测（无需数据库）
+make verify-unit P=1                                 # -race 跑全部包（不含上面两个），./internal/run/app 提前；P 是并行包数，默认 4
+make verify-test P=1                                 # 依次跑 verify-guard 和 verify-unit
+make verify-e2e E2E_PARALLEL=2                       # 真二进制 e2e，带 race 跑一遍；E2E_PARALLEL 是包内并行上限，默认 2
 make verify-fuzz                                     # 每个 Fuzz 目标跑 FUZZ_TIME（默认 20s）
 make verify-flake                                    # 手动触发：verify-fuzz，偶发历史包 20 遍，e2e 2 遍，全包 shuffle 3 遍（带机器浸泡和 60s 空闲窗口）
 GOWORK=off go test -count=1 ./internal/archtest               # 依赖规则加防腐脚本；只看规则加 -run 'TestArch|TestUpward|TestNoData|TestWire'，一两秒

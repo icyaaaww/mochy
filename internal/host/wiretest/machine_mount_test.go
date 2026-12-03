@@ -25,6 +25,7 @@ import (
 // What a socket does with an unsigned hello is machine/ws's
 // TestConnectRejectsBadSignatureAndUnknownMachine.
 func TestMachineMountNeedsItsOwnAuth(t *testing.T) {
+	t.Parallel()
 	db := sqliteDB(t)
 	rt := assemble(t, db)
 	c := &client{t: t, h: rt.Handler(), credential: token}

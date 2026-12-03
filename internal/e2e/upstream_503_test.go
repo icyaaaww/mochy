@@ -58,6 +58,7 @@ func modelNotices(t *testing.T, es []event) []string {
 // branch takes the next message. The retry wait is built out (see
 // instantServer); the cap, the order and the stream are the real ones.
 func TestUpstreamKeeps503(t *testing.T) {
+	t.Parallel()
 	bin, err := instantServer()
 	if err != nil {
 		t.Fatal(err)

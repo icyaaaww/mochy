@@ -6,6 +6,15 @@ name: mochy
 # requests into main and on pushes to main; pushes and non-flake manual runs
 # on main also push the server image (job image). Other branches run it by
 # hand (workflow_dispatch).
+#
+# Go caching is handled by ./.github/actions/setup-go-cache in two layers
+# (actions/setup-go cache is disabled so jobs with different module sets or
+# build flags do not freeze an incomplete snapshot or overwrite each other):
+#   1. GOMODCACHE keyed per consumed module scope (root for verify/e2e/windows,
+#      static for root + singleimpl + pinned staticcheck/deadcode versions,
+#      harnesses for root + difftest).
+#   2. Per-job GOCACHE (plus staticcheck's analysis cache in static) restored
+#      on every run and saved only on pushes to main.
 on:
   workflow_dispatch:
     inputs:
@@ -35,8 +44,9 @@ permissions:
 
 jobs:
   # What needs no database or container: formatting, module tidiness, vet and
-  # staticcheck for every OS, and the commits this push or pull request adds.
-  # Its own job, so it runs beside the tests instead of in front of them.
+  # staticcheck for every OS, architecture and guard ratchets (verify-guard),
+  # and the commits this push or pull request adds. Its own job, so it runs
+  # beside the database-backed tests instead of in front of them.
   static:
     if: ${{ !inputs.flake }}
     name: static checks and commit hygiene
@@ -51,17 +61,22 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - id: go
+        uses: ./.github/actions/setup-go-cache
         with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-          cache: true
+          job-tag: static
+          mod-scope: static
+          include-staticcheck: 'true'
 
       - name: Static checks
         run: make verify-static
 
+      - name: Architecture and guard tests
+        run: make verify-guard
+
       # Only the commits this push or pull request adds; history before the guard is not rescanned.
       - name: Install gitleaks
+        if: ${{ !cancelled() }}
         env:
           VERSION: 8.30.1
           SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -72,6 +87,7 @@ jobs:
           sudo install /tmp/gitleaks /usr/local/bin/gitleaks
 
       - name: Commit hygiene
+        if: ${{ !cancelled() }}
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
@@ -85,6 +101,13 @@ jobs:
           if [ "$EVENT" = push ] && git rev-parse -q --verify "$HEAD_SHA^2^{commit}" >/dev/null; then BASE=$(git rev-parse "$HEAD_SHA^2"); fi
           bash scripts/guard/hygiene.sh --range "$BASE..$HEAD_SHA"
           bash scripts/guard/commitmsg.sh --range "$BASE..$HEAD_SHA"
+
+      - name: Save Go build cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.go.outputs.gocache-paths }}
+          key: ${{ steps.go.outputs.gobuild-key }}
 
   verify:
     name: unit and contract tests
@@ -110,14 +133,12 @@ jobs:
       MOCHY_REQUIRE_DOCKER: '1'
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - id: go
+        uses: ./.github/actions/setup-go-cache
         with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-          cache: true
+          job-tag: verify
+          mod-scope: root
 
       # Started by hand rather than as a service: a service container cannot take
       # server flags. Same setup as the local test server (docs/verification.md 2.2):
@@ -158,7 +179,7 @@ jobs:
       # a registered one that runs, fails here.
       - name: Unit, contract and storage-matrix tests
         if: ${{ !inputs.flake }}
-        run: make verify-test
+        run: make verify-unit
 
       # The flake gate, run by hand (docs/verification.md 8.1): every Fuzz
       # target for a short FUZZ_TIME, the history packages repeated, the e2e
@@ -168,6 +189,13 @@ jobs:
       - name: Flake checks (fuzz, repeated race, soak, idle window)
         if: inputs.flake
         run: make verify-flake
+
+      - name: Save Go build cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.go.outputs.gocache-paths }}
+          key: ${{ steps.go.outputs.gobuild-key }}
 
   # The real binaries, once (make verify-e2e; the flake checks repeat them):
   # the longest check, so its own job; the unit and contract tests run beside it.
@@ -189,14 +217,12 @@ jobs:
       MOCHY_REQUIRE_DOCKER: '1'
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - id: go
+        uses: ./.github/actions/setup-go-cache
         with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-          cache: true
+          job-tag: e2e
+          mod-scope: root
 
       - name: Start PostgreSQL
         run: |
@@ -219,58 +245,23 @@ jobs:
       - name: End-to-end
         run: make verify-e2e
 
-  # What a release relies on: the previous release's server on a database this
-  # build migrated. The official deployment's release scripts and its image
-  # smoke test live with its operations files, outside this repository.
-  delivery:
-    if: ${{ !inputs.flake }}
-    name: rollback check
-    # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
-    # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 30
-    env:
-      GOWORK: 'off'
-      TEST_DATABASE_DSN: postgres://test:test@127.0.0.1:5432/mochy?sslmode=disable
-    steps:
-      - uses: actions/checkout@v4
+      - name: Save Go build cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
         with:
-          fetch-depth: 0
+          path: ${{ steps.go.outputs.gocache-paths }}
+          key: ${{ steps.go.outputs.gobuild-key }}
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-          cache: true
-
-      - name: Start PostgreSQL
-        run: |
-          docker run -d --name mochy-test-pg -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql/data \
-            -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mochy \
-            postgres:17-alpine -c fsync=off -c max_connections=300
-          for i in $(seq 60); do
-            docker exec mochy-test-pg pg_isready -U test -d mochy -h 127.0.0.1 && exit 0
-            sleep 1
-          done
-          docker logs mochy-test-pg
-          exit 1
-
-      # The previous release is the pull request's base, or the commit this
-      # push moved the branch from; a new branch falls back to its merge base.
-      - name: Rollback compatibility
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          git cat-file -e "$BASE^{commit}" 2>/dev/null || BASE=$(git merge-base origin/main HEAD)
-          bash scripts/rollback-check.sh "$BASE"
-
-  # The harnesses' own checks and the statement budget. The gates that need the
-  # old system's source (make diff, check, long, migrate, and the difftest root
-  # package's unit tests, which check the goldens against it) do not run here:
-  # this repository does not carry it. The budget needs none.
-  harnesses:
+  # The harnesses' own checks, statement budget, and rollback compatibility
+  # share one PostgreSQL runner and full-history checkout. The gates that need
+  # the old system's source (make diff, check, long, migrate, and the difftest
+  # root package's unit tests, which check the goldens against it) do not run
+  # here: this repository does not carry it. The official deployment's release
+  # scripts and its image smoke test live with its operations files, outside
+  # this repository.
+  harnesses-and-rollback:
     if: ${{ !inputs.flake }}
-    name: difftest and e2e-frontend
+    name: difftest, e2e-frontend and rollback check
     # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
     # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -286,14 +277,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - id: go
+        uses: ./.github/actions/setup-go-cache
         with:
-          go-version-file: difftest/go.mod
-          cache-dependency-path: |
-            difftest/go.sum
-            e2e-frontend/go.sum
-            go.sum
-          cache: true
+          job-tag: harnesses-rollback
+          mod-scope: harnesses
 
       - name: Start PostgreSQL
         run: |
@@ -326,6 +314,23 @@ jobs:
       - name: Statement budget
         run: make -C difftest budget
 
+      # The previous release is the pull request's base, or the commit this
+      # push moved the branch from; a new branch falls back to its merge base.
+      - name: Rollback compatibility
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git cat-file -e "$BASE^{commit}" 2>/dev/null || BASE=$(git merge-base origin/main HEAD)
+          bash scripts/rollback-check.sh "$BASE"
+
+      - name: Save Go build cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.go.outputs.gocache-paths }}
+          key: ${{ steps.go.outputs.gobuild-key }}
+
   # The user-machine client on Windows: job objects, the pseudoconsole and
   # drive paths, which no Unix runner exercises, and the execution-
   # environment contract on them. Git for Windows' usr/bin
@@ -344,11 +349,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - id: go
+        uses: ./.github/actions/setup-go-cache
         with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-          cache: true
+          job-tag: windows
+          mod-scope: root
 
       - name: Build and vet
         run: |
@@ -374,12 +379,19 @@ jobs:
           export PATH="/c/Program Files/Git/usr/bin:$PATH"
           go -C scripts/guard/skipcheck run . -root ../../.. -env no-pg,no-machine-soak go test -count=1 -timeout 15m ./cmd/mochy/... ./internal/machine/...
 
+      - name: Save Go build cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.go.outputs.gocache-paths }}
+          key: ${{ steps.go.outputs.gobuild-key }}
+
   # The image, once every other job passed on main (push or non-flake manual
   # run): the commit tag and :latest moved to it.
   image:
     if: ${{ github.ref == 'refs/heads/main' && !inputs.flake }}
     name: push image
-    needs: [static, verify, e2e, delivery, harnesses, windows]
+    needs: [static, verify, e2e, harnesses-and-rollback, windows]
     # The repository variable CI_RUNNER picks the runner (unset: GitHub's ubuntu-latest).
     # Pull requests from other repositories run untrusted code; they always get ubuntu-latest.
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -392,7 +404,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Keep a preconfigured remote Buildx builder (for example Namespace's
+      # persistent Remote Builder) instead of replacing it with an empty local
+      # docker-container builder.
+      - name: Detect preconfigured remote builder
+        id: buildx
+        run: |
+          if docker buildx inspect 2>/dev/null | grep -Eq '^[[:space:]]*Driver:[[:space:]]*remote$'; then
+            echo "has_remote=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_remote=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: docker/setup-buildx-action@v3
+        if: steps.buildx.outputs.has_remote != 'true'
 
       - uses: docker/login-action@v3
         with:

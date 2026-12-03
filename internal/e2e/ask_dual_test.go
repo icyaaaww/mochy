@@ -83,6 +83,7 @@ func pendingQuestions(t *testing.T, p *proc, branch string) int {
 // profile 3 from before the answer and gets the answered question as one
 // TOOL_CALL_RESULT carrying its card.
 func TestAskAnsweredOnBothInstances(t *testing.T) {
+	t.Parallel()
 	dsn := pgEngine.dsn(t)
 	dir := t.TempDir()
 	a, up, adm, st, ask := askOn(t, "A", dsn, filepath.Join(dir, "a"), answerFlags...)
@@ -157,6 +158,7 @@ func TestAskAnsweredOnBothInstances(t *testing.T) {
 // on from where it parked and ends, and the history card says answered. A
 // second answer finds it settled.
 func TestLateAnswerAfterRestart(t *testing.T) {
+	t.Parallel()
 	for _, eng := range []engine{sqliteEngine, pgEngine} {
 		t.Run(eng.name, func(t *testing.T) {
 			dsn := eng.dsn(t)

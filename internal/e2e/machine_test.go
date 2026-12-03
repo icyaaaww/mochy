@@ -44,6 +44,7 @@ type netProxy struct {
 	mu     sync.Mutex
 	target string
 	down   bool
+	gen    uint64
 	conns  map[net.Conn]bool
 }
 
@@ -68,7 +69,7 @@ func newNetProxy(t *testing.T, target string) *netProxy {
 
 func (p *netProxy) serve(c net.Conn) {
 	p.mu.Lock()
-	down, target := p.down, p.target
+	down, target, gen := p.down, p.target, p.gen
 	p.mu.Unlock()
 	if down {
 		c.Close()
@@ -80,6 +81,12 @@ func (p *netProxy) serve(c net.Conn) {
 		return
 	}
 	p.mu.Lock()
+	if p.down || p.gen != gen {
+		p.mu.Unlock()
+		up.Close()
+		c.Close()
+		return
+	}
 	p.conns[c], p.conns[up] = true, true
 	p.mu.Unlock()
 	go func() { _, _ = io.Copy(up, c); up.Close() }()
@@ -91,6 +98,7 @@ func (p *netProxy) offline() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.down = true
+	p.gen++
 	for c := range p.conns {
 		c.Close()
 	}
@@ -102,6 +110,7 @@ func (p *netProxy) offline() {
 func (p *netProxy) cut() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.gen++
 	for c := range p.conns {
 		c.Close()
 	}

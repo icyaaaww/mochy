@@ -20,6 +20,7 @@ import (
 // parent's end each wake the reader, which reads the new set; nothing
 // polls. Only the owner reads them.
 func TestDelegationsMatrix(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		testDelegations(t, newRunFx(t, db))
 	})
@@ -58,6 +59,7 @@ func (f *runFx) callExec(parent app.RunRow, id, tool, call string) kernel.ExecID
 // tools, and only those, an ended one included; Delegations reports none
 // of them. A call in the background is not waited for.
 func TestForegroundCallsMatrix(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, []store.Migrations{executiondata.Migrations()}, func(t *testing.T, db store.DB) {
 		f := newRunFx(t, db)
 		run := f.admit(f.row("o", "b", "k"))

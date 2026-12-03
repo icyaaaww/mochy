@@ -18,6 +18,7 @@ import (
 // that message is the same number; a reconnect to the ended run resends
 // the same event.
 func TestCompatReasoningDuration(t *testing.T) {
+	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
 		gate := fakeoai.NewGate()
 		// Chunks: role, the thought, then the answer, held until the gate opens.
