@@ -80,79 +80,110 @@ func (f fsys) notExist(ctx context.Context, p string, err error) error {
 	return fmt.Errorf("docker: %s: %w", p, fs.ErrNotExist)
 }
 
+// contentHashMax is the largest regular file hashed by content for Version;
+// larger files use stat metadata so Stat, guards and ranged Reads stay O(1).
+const contentHashMax = 256 << 10
+
 func versionOf(b []byte) execenv.Version {
 	sum := sha256.Sum256(b)
 	return execenv.Version(hex.EncodeToString(sum[:16]))
 }
 
-// content is the whole regular file at p and its version.
-func (f fsys) content(ctx context.Context, p string) ([]byte, execenv.Version, error) {
-	st, real, err := f.statPath(ctx, p)
-	if err != nil {
-		return nil, "", err
-	}
-	if st.Mode.IsDir() {
-		return nil, "", fmt.Errorf("docker: %s is a directory", p)
-	}
-	rc, _, err := f.w.p.cli.CopyFromContainer(ctx, f.w.id, real)
+func metaVersion(size int64, mtime time.Time) execenv.Version {
+	return execenv.Version(fmt.Sprintf("m:%d:%d", size, mtime.UnixNano()))
+}
+
+// readArchive streams the regular file at real (resolved from p), capturing
+// only bytes in [off, off+want). It derives the version strategy from
+// CopyFromContainer's PathStat: files over contentHashMax use metadata Version
+// with tar-header size validation and stop early once the slice is read;
+// smaller files hash the full entry for an exact SHA-256 Version.
+func (f fsys) readArchive(ctx context.Context, p, real string, off, want int64) ([]byte, execenv.Version, error) {
+	rc, pst, err := f.w.p.cli.CopyFromContainer(ctx, f.w.id, real)
 	if err != nil {
 		return nil, "", f.notExist(ctx, real, err)
 	}
 	defer rc.Close()
-	files, err := unpackTar(rc, f.w.p.cfg.MemoryBytes)
+	if pst.Mode.IsRegular() && pst.Size > contentHashMax {
+		v := metaVersion(pst.Size, pst.Mtime)
+		data, _, found, err := readTarFile(rc, path.Base(real), off, want, false, pst.Size)
+		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, "", cerr
+			}
+			return nil, "", fmt.Errorf("docker: read %s: %w", p, err)
+		}
+		if !found {
+			return nil, "", fmt.Errorf("docker: %s is not a regular file", p)
+		}
+		return data, v, nil
+	}
+	data, v, found, err := readTarFile(rc, path.Base(real), off, want, true, -1)
 	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, "", cerr
+		}
 		return nil, "", fmt.Errorf("docker: read %s: %w", p, err)
 	}
-	data, ok := files[path.Base(real)]
-	if !ok {
-		for _, d := range files {
-			data, ok = d, true
-			break
-		}
-	}
-	if !ok {
+	if !found {
 		return nil, "", fmt.Errorf("docker: %s is not a regular file", p)
 	}
-	return data, versionOf(data), nil
+	return data, v, nil
 }
 
 func (f fsys) Stat(ctx context.Context, t execenv.Target) (execenv.Info, error) {
-	st, _, err := f.statPath(ctx, t.Path)
+	st, real, err := f.statPath(ctx, t.Path)
 	if err != nil {
 		return execenv.Info{}, err
 	}
 	info := execenv.Info{Name: path.Base(t.Path), Size: st.Size, Mode: st.Mode, ModTime: st.Mtime, IsDir: st.Mode.IsDir()}
 	if st.Mode.IsRegular() {
-		_, v, err := f.content(ctx, t.Path)
-		if err != nil {
-			return execenv.Info{}, err
+		if st.Size > contentHashMax {
+			info.Version = metaVersion(st.Size, st.Mtime)
+		} else {
+			_, v, err := f.readArchive(ctx, t.Path, real, 0, 0)
+			if err != nil {
+				return execenv.Info{}, err
+			}
+			info.Version = v
 		}
-		info.Version = v
 	}
 	return info, nil
 }
-
-// maxChunk bounds the bytes one Read returns.
-const maxChunk = 4 << 20
 
 func (f fsys) Read(ctx context.Context, t execenv.Target, off, max int64) ([]byte, execenv.Version, error) {
 	if off < 0 || max <= 0 {
 		return nil, "", fmt.Errorf("docker: read off %d max %d", off, max)
 	}
-	data, v, err := f.content(ctx, t.Path)
+	st, real, err := f.statPath(ctx, t.Path)
 	if err != nil {
 		return nil, "", err
 	}
-	if off >= int64(len(data)) {
-		return nil, v, nil
+	if st.Mode.IsDir() {
+		return nil, "", fmt.Errorf("docker: %s is a directory", t.Path)
 	}
-	end := min(int64(len(data)), off+min(max, maxChunk))
-	return data[off:end], v, nil
+	if st.Mode.IsRegular() && st.Size > contentHashMax && off >= st.Size {
+		return nil, metaVersion(st.Size, st.Mtime), nil
+	}
+	return f.readArchive(ctx, t.Path, real, off, max)
 }
 
 // current is the version of the file at p, exists=false when there is none.
 func (f fsys) current(ctx context.Context, p string) (execenv.Version, bool, error) {
-	_, v, err := f.content(ctx, p)
+	st, real, err := f.statPath(ctx, p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if st.Mode.IsDir() {
+		return "", false, fmt.Errorf("docker: %s is a directory", p)
+	}
+	if st.Mode.IsRegular() && st.Size > contentHashMax {
+		return metaVersion(st.Size, st.Mtime), true, nil
+	}
+	_, v, err := f.readArchive(ctx, p, real, 0, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", false, nil
 	}
@@ -183,6 +214,16 @@ func (f fsys) Write(ctx context.Context, t execenv.Target, data []byte, g execen
 	}
 	if r.code != 0 {
 		return "", fmt.Errorf("docker: write %s: %s", t.DisplayPath, bytes.TrimSpace(r.stderr))
+	}
+	if int64(len(data)) > contentHashMax {
+		st, _, err := f.statPath(ctx, t.Path)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return "", fmt.Errorf("docker: write %s: file vanished before version stat", t.Path)
+			}
+			return "", err
+		}
+		return metaVersion(st.Size, st.Mtime), nil
 	}
 	return versionOf(data), nil
 }

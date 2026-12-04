@@ -80,10 +80,11 @@ type (
 		Version string `json:"version,omitempty"`
 	}
 	fsReadReq struct {
-		World worldRef `json:"world"`
-		Path  string   `json:"path"`
-		Off   int64    `json:"off"`
-		Max   int64    `json:"max"`
+		World    worldRef `json:"world"`
+		Path     string   `json:"path"`
+		Off      int64    `json:"off"`
+		Max      int64    `json:"max"`
+		MaxChunk int64    `json:"max_chunk,omitempty"`
 	}
 	fsReadRes struct {
 		Data    []byte `json:"data,omitempty"`
@@ -191,3 +192,13 @@ type (
 // pollWait is how long one process.read or process.wait call long-polls
 // on the machine before the provider asks again.
 const pollWait = 5 * time.Second
+
+const (
+	// defaultReadChunk matches the daemon's default single-frame fs.read cap;
+	// requests at or below it omit max_chunk on the wire.
+	defaultReadChunk = 128 << 10
+	// maxReadChunk is the opt-in fs.read chunk size requested for larger
+	// reads (matching hostexec's 1 MiB cap, ~1.78 MiB after double base64
+	// over WS). Older daemons ignore max_chunk and cap at defaultReadChunk.
+	maxReadChunk = 1 << 20
+)

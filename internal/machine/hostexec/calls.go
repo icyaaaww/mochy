@@ -11,8 +11,9 @@ import (
 	"github.com/mochyai/mochy/internal/machine/proto"
 )
 
-// chunkBytes bounds one body chunk, under the server's chunk limit. Reads
-// are capped (maxRead) so their replies fit in one chunk.
+// chunkBytes bounds one body chunk, under the server's chunk limit. Default
+// reads are capped (maxRead) so their replies fit in one chunk; opt-in large
+// fs.read replies span multiple chunks.
 const chunkBytes = 192 << 10
 
 // keepDone is how long an acked, finished call is remembered for dedup.
@@ -74,7 +75,11 @@ func (e *Executor) Ack(epoch int64, a proto.Ack) {
 	for n < len(cl.unacked) && cl.unacked[n].Seq <= a.Seq {
 		n++
 	}
+	clear(cl.unacked[:n])
 	cl.unacked = cl.unacked[n:]
+	if len(cl.unacked) == 0 {
+		cl.unacked = nil
+	}
 	cl.freed()
 }
 

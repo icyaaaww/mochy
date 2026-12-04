@@ -14,11 +14,10 @@ const ToolRead = "Read"
 // ToolShell is the shell tool's name, which file tool texts point to.
 const ToolShell = ToolExecCommand
 
-// Read limits (5c7889d read_file.go:14-16).
+// Read limits.
 const (
-	MaxReadBytes   = 256 << 10    // a Read without limit of a larger file fails
 	MaxReadContent = 120 << 10    // the most text one Read returns
-	MaxFileBytes   = PersistLimit // no file tool reads a larger file
+	MaxFileBytes   = PersistLimit // scan cap for text Read, and max size for Edit and image Read
 )
 
 // Argument errors of the file tools (5c7889d read_file.go:89-100).
@@ -94,19 +93,26 @@ func ReadBinaryError(p string) error {
 		"type if one is available, or a shell command or script that can read the format.", kind)
 }
 
-// FileTooLargeError is a file over MaxFileBytes.
+// FileTooLargeError is an image over MaxFileBytes. When size is unknown
+// (<= MaxFileBytes), the actual size is omitted rather than fabricating one.
 func FileTooLargeError(size int64) error {
+	if size <= MaxFileBytes {
+		//lint:ignore ST1005 model-facing guidance text, worded as the model reads it
+		return fmt.Errorf("Image file exceeds maximum allowed size (%s). Resize or compress the image before reading it.",
+			FormatBytes(MaxFileBytes))
+	}
 	//lint:ignore ST1005 model-facing guidance text, worded as the model reads it
-	return fmt.Errorf("File content (%s) exceeds maximum allowed size (%s). Use %s with sed or head to read portions.",
-		FormatBytes(size), FormatBytes(MaxFileBytes), ToolShell)
+	return fmt.Errorf("Image file (%s) exceeds maximum allowed size (%s). Resize or compress the image before reading it.",
+		FormatBytes(size), FormatBytes(MaxFileBytes))
 }
 
-// ReadTooLargeError is a Read without limit of a file over MaxReadBytes.
-func ReadTooLargeError(size int) error {
+// ScanLimitError is a Read that scanned scanned raw bytes from the start of the
+// file without reaching or completing the requested lines.
+func ScanLimitError(scanned int64, offset int) error {
 	//lint:ignore ST1005 model-facing guidance text, worded as the model reads it
-	return fmt.Errorf("File content (%s) exceeds maximum allowed size (%s). Use offset and limit parameters to read "+
-		"specific portions of the file, or search for specific content instead of reading the whole file.",
-		FormatBytes(int64(size)), FormatBytes(MaxReadBytes))
+	return fmt.Errorf("Scanned the first %s of the file without reaching or completing the requested lines (starting at line %d). "+
+		"Use shell tools (e.g. head, sed, awk, or grep) to inspect content further into large files.",
+		FormatBytes(scanned), offset)
 }
 
 // ReadDirError is a Read of a directory.

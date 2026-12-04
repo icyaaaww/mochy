@@ -1,25 +1,30 @@
 package app
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 
 	"github.com/cloudwego/eino/schema"
 
+	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/resourceuri"
 	"github.com/mochyai/mochy/internal/tool"
 	"github.com/mochyai/mochy/internal/toolrt"
 	"github.com/mochyai/mochy/internal/tools/domain"
 )
 
-// readDesc is 0fe2cfe result_readers.go:14-19, form-neutral without cloud
-// space specifics (which are injected via environment context when enabled).
+// readDesc is form-neutral without cloud space specifics (which are injected
+// via environment context when enabled).
 const readDesc = `Read a file from the active environment. Returns content using cat -n format, with line numbers starting at 1.
 - The file_path must be an absolute path inside the environment.
 - Accepts attachment:/<node_id>/<n> handles from conversation history to inspect attached images.
-- Reads the whole file by default, cut short at 120KB with a next-page hint. With limit, or offset past line 1, a range over 120KB is an error. Without limit, a file over 256KB is an error.
-- Use offset and limit to paginate through large files.
-- Reads images (PNG, JPG, GIF, WebP) and presents them visually; offset and limit do not apply to images.
+- Streams from offset (default 1) up to limit lines (if given) and caps each response at 120KB, stopping cleanly on whole lines with a continuation offset when truncated. A single line over 120KB cannot be read directly; search for specific content instead.
+- Scans at most the first 16MB of a file; use shell tools (e.g. head, sed, awk, or grep) to inspect content further into large files.
+- Reads images (PNG, JPG, GIF, WebP) up to 16MB and presents them visually; offset and limit do not apply to images.
 - Cannot read other binary files or directories.`
 
 // readFile is Read. It bounds its own result, so it is never saved to a
@@ -81,23 +86,94 @@ func readsWorld(sc toolrt.Scope, path string) bool {
 	return domain.HasGroup(sc.Selection, GroupWeb) && (by == ToolWebSearch || by == ToolWebFetch)
 }
 
-// readable checks raw content against the Read rules and returns it as
-// normalized text.
-func readable(display string, b []byte, limit int) (string, error) {
-	switch {
-	case len(b) > domain.MaxFileBytes:
-		return "", domain.FileTooLargeError(int64(len(b)))
-	case domain.IsBinary(b):
-		return "", domain.ReadBinaryError(display)
-	case limit == 0 && len(b) > domain.MaxReadBytes:
-		return "", domain.ReadTooLargeError(len(b))
-	}
-	return domain.NormalizeText(string(b)), nil
+// readSource is an opened World or Cloud Space file handed to the unified
+// streaming Read pipeline.
+type readSource struct {
+	world   string
+	path    string
+	display string
+	version string
+	size    int64
+	body    io.ReadCloser
 }
 
-// readWorldFile reads a World file and records what the model saw. A
-// repeat of the visible Read of an unchanged file points back to it. An
-// image is read whole, whatever offset and limit say.
+// readOpened executes the unified streaming Read pipeline shared by World and
+// Cloud Space files: repeat-read deduplication, 512-byte binary/image sniff,
+// image handling up to MaxFileBytes, optional diff-baseline caching up to
+// DiffInputLimit, streaming line pagination, and FileState witness gating at
+// MaxFileBytes.
+func readOpened(ctx context.Context, images ImageStore, sc toolrt.Scope, src readSource, offset, limit int) (
+	fileOutput, *tool.FileState, error) {
+	defer src.body.Close()
+	if src.version != "" {
+		if w, err := domain.Witness(sc.Files, src.world, src.path); err == nil && domain.RepeatRead(w, offset, limit, src.version) {
+			return fileOutput{text: domain.RepeatReadText}, nil, nil
+		}
+	}
+	if src.size > domain.MaxFileBytes && isImagePath(src.path, nil) {
+		return fileOutput{}, nil, domain.FileTooLargeError(src.size)
+	}
+	bufSize := 512
+	if src.size <= domain.DiffInputLimit {
+		bufSize = domain.DiffInputLimit + 1
+	}
+	br := bufio.NewReaderSize(src.body, bufSize)
+	head, peekErr := br.Peek(512)
+	if peekErr != nil && !errors.Is(peekErr, io.EOF) {
+		return fileOutput{}, nil, peekErr
+	}
+	if isImagePath(src.path, head) {
+		if src.size > domain.MaxFileBytes {
+			return fileOutput{}, nil, domain.FileTooLargeError(src.size)
+		}
+		raw, err := readBounded(br, domain.MaxFileBytes, domain.FileTooLargeError(0))
+		if err != nil {
+			return fileOutput{}, nil, err
+		}
+		out, err := fitAndStoreImage(ctx, images, sc.Owner, src.display, raw)
+		if err != nil {
+			return fileOutput{}, nil, err
+		}
+		return out, &tool.FileState{World: src.world, Path: src.path, Version: src.version}, nil
+	}
+	if domain.IsBinary(head) {
+		return fileOutput{}, nil, domain.ReadBinaryError(src.display)
+	}
+	var full []byte
+	haveFull := false
+	if errors.Is(peekErr, io.EOF) {
+		full, haveFull = head, true
+	} else if src.size <= domain.DiffInputLimit {
+		p, err := br.Peek(domain.DiffInputLimit + 1)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fileOutput{}, nil, err
+		}
+		if errors.Is(err, io.EOF) {
+			full, haveFull = p, true
+		}
+	}
+	if haveFull {
+		recordSeen(src.world, src.path, src.version, domain.NormalizeText(string(full)))
+	}
+	pg, err := domain.ReadPage(br, src.display, offset, limit)
+	if err != nil || pg.PastEnd {
+		return fileOutput{text: pg.Text}, nil, err
+	}
+	if !haveFull && (src.size <= 0 || src.size > domain.MaxFileBytes) {
+		return fileOutput{text: pg.Text}, nil, nil
+	}
+	return fileOutput{text: pg.Text}, &tool.FileState{
+		World:      src.world,
+		Path:       src.path,
+		Version:    src.version,
+		ReadOffset: offset,
+		ReadLimit:  limit,
+		Truncated:  pg.Cut,
+	}, nil
+}
+
+// readWorldFile opens a World file and streams it through readOpened. Repeat
+// reads and oversized image paths return from Stat without opening a reader.
 func readWorldFile(ctx context.Context, images ImageStore, sc toolrt.Scope, path string, offset, limit int) (
 	fileOutput, *tool.FileState, error) {
 	f, unlock, err := openWorldFile(ctx, sc, path, toolrt.PathRead)
@@ -113,32 +189,32 @@ func readWorldFile(ctx context.Context, images ImageStore, sc toolrt.Scope, path
 		return fileOutput{}, nil, f.notExist(ctx)
 	case info.IsDir:
 		return fileOutput{}, nil, domain.ReadDirError(f.t.DisplayPath)
-	case info.Size > domain.MaxFileBytes:
+	}
+	if info.Version != "" {
+		if w, err := f.witness(sc); err == nil && domain.RepeatRead(w, offset, limit, string(info.Version)) {
+			return fileOutput{text: domain.RepeatReadText}, nil, nil
+		}
+	}
+	if info.Size > domain.MaxFileBytes && isImagePath(f.t.Path, nil) {
 		return fileOutput{}, nil, domain.FileTooLargeError(info.Size)
 	}
-	b, v, exists, err := f.readRaw(ctx)
+	r, v, err := execenv.NewReader(ctx, f.fs, f.t)
 	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fileOutput{}, nil, f.notExist(ctx)
 	case err != nil:
 		return fileOutput{}, nil, err
-	case !exists:
-		return fileOutput{}, nil, f.notExist(ctx)
 	}
-	if isImagePath(path, b) {
-		return readWorldImage(ctx, images, sc, f, b, v)
+	size := info.Size
+	if v != info.Version {
+		size = 0
 	}
-	text, err := readable(f.t.DisplayPath, b, limit)
-	if err != nil {
-		return fileOutput{}, nil, err
-	}
-	f.saw(v, text)
-	if w, err := f.witness(sc); err == nil && domain.RepeatRead(w, offset, limit, string(v)) {
-		return fileOutput{text: domain.RepeatReadText}, nil, nil
-	}
-	p, err := domain.RenderPage(f.t.DisplayPath, text, offset, limit)
-	if err != nil || p.PastEnd {
-		return fileOutput{text: p.Text}, nil, err
-	}
-	s := f.state(v)
-	s.ReadOffset, s.ReadLimit, s.Truncated = offset, limit, p.Cut
-	return fileOutput{text: p.Text}, s, nil
+	return readOpened(ctx, images, sc, readSource{
+		world:   f.world,
+		path:    domain.CleanPath(f.t.Path),
+		display: f.t.DisplayPath,
+		version: string(v),
+		size:    size,
+		body:    io.NopCloser(r),
+	}, offset, limit)
 }

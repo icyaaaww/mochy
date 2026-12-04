@@ -217,7 +217,7 @@ Redis bus 的真 Redis 用例要 docker（D-h3-2）：
 Docker 沙箱 `execenv/docker` 的真容器用例也要 docker（D-mp41-2）：
 
 - 用例：`execenv/docker` 的 `TestContract`（整套 `execenvtest`，含 `KillTree`）、`TestProcess*`、`TestRecovery*`。都经 `execenv/docker/dockertest.New` 连本机 daemon（`DOCKER_HOST` 或 docker CLI 当前 context），镜像是部署默认的 `ghcr.io/vickko/alpine-toolbox:latest`，标签前缀 `mochytest`，用完删容器。
-- 连不上 daemon 时，这些用例跳过，原因写在跳过信息里（**可跳过**）；假 client 上的用例（`TestWaitExec*`、`TestUnpackTar_*`、文件浏览路径、`limitedWriter`）照常跑。
+- 连不上 daemon 时，这些用例跳过，原因写在跳过信息里（**可跳过**）；假 client 上的用例（`TestWaitExec*`、`TestReadTarFile_*`、文件浏览路径、`limitedWriter`）照常跑。
 - 设了 `MOCHY_REQUIRE_DOCKER=1`：连不上时 `t.Fatalf("docker is not available and MOCHY_REQUIRE_DOCKER=1 ...")`，测试失败（**已强制**）。只认值 `1`。`dockertest.TestRequireDocker` 用子进程（`DOCKER_HOST` 指向不存在的 socket）验证三种情况。
 - 和 Redis、S3 一样，`make verify` 不自动设它，要的时候显式传：`make verify MOCHY_REQUIRE_DOCKER=1`。CI 的 `mochy` 工作流设它，第一次跑要能拉到镜像。验证机 .58 不跑 docker，那里这些用例跳过。
 

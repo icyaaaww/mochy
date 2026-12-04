@@ -5,6 +5,7 @@ package hostexec
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -161,4 +162,10 @@ func openShared(path string) (*os.File, error) {
 			return nil, &os.PathError{Op: "open", Path: path, Err: err}
 		}
 	}
+}
+
+// metaVersion identifies a large regular file from its stat metadata without
+// reading its bytes.
+func metaVersion(fi fs.FileInfo) string {
+	return fmt.Sprintf("m:%d:%d", fi.Size(), fi.ModTime().UnixNano())
 }

@@ -15,24 +15,26 @@ func TestTextsMatchOldSource(t *testing.T) {
 		want string
 	}{
 		{"read_file.go:49", RepeatReadText, "Wasted call \u2014 file unchanged since your last Read. Refer to that earlier tool_result instead."},
-		{"read_file.go:57", mustPage(t, "f", strings.Repeat(strings.Repeat("x", 1023)+"\n", 130), 1, 0),
-			"[Truncated: PARTIAL view \u2014 f: showing lines 1-120 of 130 total. Call Read with offset=121 limit=10 for the next page, " +
-				"or Grep to find a specific section. Do NOT answer from this page alone if the answer may be further in the file.]"},
+		{"read truncation banner", mustPage(t, strings.Repeat(strings.Repeat("x", 1023)+"\n", 130), "f.txt", 1, 0),
+			"[Truncated: PARTIAL view \u2014 f.txt (showing lines 1-119). Do NOT answer from this page alone if the answer may be further in the file. Call Read with offset=120 to continue.]"},
 		{"read_file.go:87", ErrNoFilePath.Error(), "file_path is required"},
 		{"read_file.go:93", ErrNegativeOffset.Error(), "offset must not be negative"},
 		{"read_file.go:96", ErrLimitTooSmall.Error(), "limit must be at least 1"},
 		{"read_file.go:114 (exec_command)", ReadDirError("d").Error(), "d is a directory, not a file. Use exec_command with ls to list directory contents"},
 		{"space directory", SpaceDirError("space:/docs/", "docs").Error(), `space:/docs/ is a directory, not a file. Use cloud_tree with path "docs" to list its files`},
-		{"read_file.go:118 (exec_command)", FileTooLargeError(17 << 20).Error(),
-			"File content (17.0MB) exceeds maximum allowed size (16.0MB). Use exec_command with sed or head to read portions."},
+		{"read image over cap", FileTooLargeError(17 << 20).Error(),
+			"Image file (17.0MB) exceeds maximum allowed size (16.0MB). Resize or compress the image before reading it."},
+		{"read image over cap unknown size", FileTooLargeError(0).Error(),
+			"Image file exceeds maximum allowed size (16.0MB). Resize or compress the image before reading it."},
 		{"read_file.go:137", ReadBinaryError("a.dat").Error(), "This tool cannot read binary files. The file appears to be a binary .dat file. " +
 			"Use a skill for this file type if one is available, or a shell command or script that can read the format."},
-		{"read_file.go:140", ReadTooLargeError(300 << 10).Error(), "File content (300.0KB) exceeds maximum allowed size (256.0KB). " +
-			"Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file."},
+		{"read scan cap", ScanLimitError(MaxFileBytes, 500).Error(),
+			"Scanned the first 16.0MB of the file without reaching or completing the requested lines (starting at line 500). " +
+				"Use shell tools (e.g. head, sed, awk, or grep) to inspect content further into large files."},
 		{"read_file.go:167", ReadEmptyText, "Warning: the file exists but the contents are empty."},
 		{"read_file.go:173", ReadPastEndText(9, 4), "Warning: the file exists but is shorter than the provided offset (9). The file has 4 lines."},
-		{"read_file.go:186", ErrRangeTooLarge.Error(), "The requested line range contains over 120.0KB of text, more than a read can return. " +
-			"Use a smaller limit \u2014 or, if a single line is this large, no limit will fit it: search for specific content instead."},
+		{"read line over cap", ErrLineTooLarge.Error(),
+			"The line exceeds 120.0KB, more than a read can return \u2014 no limit will fit it: search for specific content instead."},
 		{"edit_file.go:34", NoChangesText("f"), "No changes: f already has the requested content."},
 		{"edit_file.go:72", ErrEditNoop.Error(), "No changes to make: old_string and new_string are exactly the same."},
 		{"edit_file.go:79", DirError("d").Error(), "d is a directory, not a file"},
@@ -67,9 +69,9 @@ func TestTextsMatchOldSource(t *testing.T) {
 	}
 }
 
-func mustPage(t *testing.T, display, text string, offset, limit int) string {
+func mustPage(t *testing.T, text, display string, offset, limit int) string {
 	t.Helper()
-	p, err := RenderPage(display, text, offset, limit)
+	p, err := ReadPage(strings.NewReader(text), display, offset, limit)
 	if err != nil {
 		t.Fatal(err)
 	}

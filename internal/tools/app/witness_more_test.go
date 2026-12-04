@@ -225,16 +225,24 @@ func TestEditChangesOfUnknownBaseline(t *testing.T) {
 	}
 }
 
-// A file whose text is too large to diff says so; one whose bytes changed
+// A file whose text is too large to diff says so; a file over DiffInputLimit
+// omits baseline caching so changes are not shown; one whose bytes changed
 // only in line endings gets no notice, its text being the same.
 func TestEditChangesLargeAndLineEndings(t *testing.T) {
 	s := newSession(t)
-	big := "target\n" + strings.Repeat("x\n", domain.DiffInputLimit/2)
+	med := "target\n" + strings.Repeat("x\n", domain.DiffInputLimit/4+1) // ~32KiB: cached, but seen+content > 64KiB
+	s.put(t, "med", med)
+	s.call(t, app.ToolReadFile, args("file_path", "med"))
+	s.put(t, "med", med+"more\n")
+	o := s.call(t, app.ToolEditFile, args("file_path", "med", "old_string", "target", "new_string", "edited"))
+	wantText(t, o, false, "Here are the changes:\n[Diff too large to show. Use Read to inspect the current file.]")
+
+	big := "target\n" + strings.Repeat(strings.Repeat("x", 63)+"\n", domain.DiffInputLimit/64+1) // >64KiB raw (baseline not cached), <120KiB rendered
 	s.put(t, "big", big)
 	s.call(t, app.ToolReadFile, args("file_path", "big"))
 	s.put(t, "big", big+"more\n")
-	o := s.call(t, app.ToolEditFile, args("file_path", "big", "old_string", "target", "new_string", "edited"))
-	wantText(t, o, false, "Here are the changes:\n[Diff too large to show. Use Read to inspect the current file.]")
+	o = s.call(t, app.ToolEditFile, args("file_path", "big", "old_string", "target", "new_string", "edited"))
+	wantText(t, o, false, domain.ChangesNotShown)
 
 	s.put(t, "crlf", "one\ntwo\n")
 	s.call(t, app.ToolReadFile, args("file_path", "crlf"))

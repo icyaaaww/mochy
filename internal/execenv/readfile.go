@@ -3,6 +3,13 @@ package execenv
 import (
 	"context"
 	"fmt"
+	"io"
+	"math"
+)
+
+const (
+	firstReaderChunk int64 = 128 << 10 // 128 KiB
+	maxReaderChunk   int64 = 8 << 20   // 8 MiB
 )
 
 // ReadFile reads the whole file at t through as many Reads as the provider
@@ -13,7 +20,11 @@ func ReadFile(ctx context.Context, fsys FS, t Target, max int64) ([]byte, Versio
 	var out []byte
 	var v Version
 	for off := int64(0); off <= max; {
-		b, bv, err := fsys.Read(ctx, t, off, max+1-off)
+		want := max - off
+		if want < math.MaxInt64 {
+			want++
+		}
+		b, bv, err := fsys.Read(ctx, t, off, want)
 		if err != nil {
 			return nil, "", err
 		}
@@ -28,4 +39,81 @@ func ReadFile(ctx context.Context, fsys FS, t Target, max int64) ([]byte, Versio
 		off += int64(len(b))
 	}
 	return out, v, nil
+}
+
+// NewReader opens a streaming io.Reader over fsys.Read starting at offset 0.
+// It fetches the first 128 KiB immediately so callers get the file's Version
+// and open errors (such as fs.ErrNotExist) upfront; subsequent refills double
+// the requested chunk size up to 8 MiB, keeping head reads small while
+// bounding chunk count on deeper scans. Every refill checks that Version
+// matches the initial read and returns ErrVersionConflict if it moved.
+func NewReader(ctx context.Context, fsys FS, t Target) (io.Reader, Version, error) {
+	b, v, err := fsys.Read(ctx, t, 0, firstReaderChunk)
+	if err != nil {
+		return nil, "", err
+	}
+	r := &chunkReader{
+		ctx:   ctx,
+		fsys:  fsys,
+		t:     t,
+		v:     v,
+		buf:   b,
+		off:   int64(len(b)),
+		chunk: firstReaderChunk,
+	}
+	if len(b) == 0 {
+		r.err = io.EOF
+	}
+	return r, v, nil
+}
+
+type chunkReader struct {
+	ctx   context.Context
+	fsys  FS
+	t     Target
+	v     Version
+	buf   []byte
+	off   int64
+	chunk int64
+	err   error
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if len(r.buf) == 0 {
+		if err := r.ctx.Err(); err != nil {
+			r.err = err
+			return 0, err
+		}
+		if r.chunk < maxReaderChunk {
+			r.chunk = min(r.chunk*2, maxReaderChunk)
+		}
+		b, bv, err := r.fsys.Read(r.ctx, r.t, r.off, r.chunk)
+		if err != nil {
+			r.err = err
+			return 0, err
+		}
+		if bv != r.v {
+			r.err = fmt.Errorf("%w: %s changed while it was read", ErrVersionConflict, r.t.DisplayPath)
+			return 0, r.err
+		}
+		if len(b) == 0 {
+			r.err = io.EOF
+			return 0, io.EOF
+		}
+		r.buf = b
+		r.off += int64(len(b))
+	}
+	n := copy(p, r.buf)
+	r.buf = r.buf[n:]
+	if len(r.buf) == 0 {
+		// Release the previous chunk's backing array before the next refill.
+		r.buf = nil
+	}
+	return n, nil
 }

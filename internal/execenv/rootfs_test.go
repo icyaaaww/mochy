@@ -1,11 +1,18 @@
 package execenv_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/execenv"
@@ -246,4 +253,222 @@ func TestRootFSCommitCheckBlocksCommit(t *testing.T) {
 	if err != nil || len(ents) != 1 || ents[0].Name != "card.md" {
 		t.Fatalf("dir entries after fenced write = %+v (%v), want only card.md", ents, err)
 	}
+}
+
+func sha256Hex(b []byte) execenv.Version {
+	sum := sha256.Sum256(b)
+	return execenv.Version(hex.EncodeToString(sum[:]))
+}
+
+func TestRootFSTieredVersionAndBoundedRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	cases := []struct {
+		name     string
+		size     int
+		chunk    int64
+		wantMeta bool
+	}{
+		{"small_256KiB", execenv.ContentHashMax, 64 << 10, false},
+		{"large_300KiB", 300 << 10, 7777, true},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data := make([]byte, tc.size)
+			r := rand.NewChaCha8([32]byte{byte(40 + i)})
+			r.Read(data)
+
+			rootDir := filepath.Join(t.TempDir(), "root")
+			fsys, err := execenv.NewRootFS(rootDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tg, err := fsys.Resolve(ctx, "sub/blob.bin")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			v1, err := fsys.Write(ctx, tg, data, execenv.CreateIfAbsent())
+			if err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			if tc.wantMeta {
+				if !strings.HasPrefix(string(v1), "m:") {
+					t.Fatalf("Write version = %q, want m:... metadata version", v1)
+				}
+			} else if v1 != sha256Hex(data) {
+				t.Fatalf("Write version = %q, want SHA-256 %q", v1, sha256Hex(data))
+			}
+
+			st, err := fsys.Stat(ctx, tg)
+			if err != nil {
+				t.Fatalf("Stat: %v", err)
+			}
+			if st.Size != int64(tc.size) || st.Version != v1 {
+				t.Fatalf("Stat = size %d ver %q, want %d %q", st.Size, st.Version, tc.size, v1)
+			}
+
+			// Bounded single-slice Reads (head, middle, tail, EOF, past EOF).
+			for _, rc := range []struct {
+				off, max int64
+				want     []byte
+			}{
+				{0, 128, data[:128]},
+				{1000, 4096, data[1000 : 1000+4096]},
+				{int64(tc.size) - 64, 1024, data[tc.size-64:]},
+				{int64(tc.size), 1024, nil},
+				{int64(tc.size) + 500, 1024, nil},
+			} {
+				b, rv, err := fsys.Read(ctx, tg, rc.off, rc.max)
+				if err != nil {
+					t.Fatalf("Read(%d,%d): %v", rc.off, rc.max, err)
+				}
+				if !bytes.Equal(b, rc.want) || rv != v1 {
+					t.Fatalf("Read(%d,%d) = len %d ver %q, want len %d ver %q", rc.off, rc.max, len(b), rv, len(rc.want), v1)
+				}
+			}
+
+			// Chunked Read reassembles exact bytes with consistent Version.
+			var got []byte
+			for off := int64(0); off < int64(len(data)); {
+				b, bv, err := fsys.Read(ctx, tg, off, tc.chunk)
+				if err != nil {
+					t.Fatalf("chunk Read(%d): %v", off, err)
+				}
+				if len(b) == 0 || int64(len(b)) > tc.chunk || bv != v1 {
+					t.Fatalf("chunk Read(%d) = len %d ver %q, want (0,%d] %q", off, len(b), bv, tc.chunk, v1)
+				}
+				got = append(got, b...)
+				off += int64(len(b))
+			}
+			if !bytes.Equal(got, data) {
+				t.Fatal("chunked read bytes differ from written payload")
+			}
+
+			// Stat on > 256 KiB never opens or reads the file.
+			if tc.wantMeta && runtime.GOOS != "windows" && os.Geteuid() != 0 {
+				if err := os.Chmod(tg.Path, 0o000); err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = os.Chmod(tg.Path, 0o600) }()
+				stNoRead, err := fsys.Stat(ctx, tg)
+				if err != nil {
+					t.Fatalf("Stat on unreadable >256KiB file failed (attempted read?): %v", err)
+				}
+				if stNoRead.Size != int64(tc.size) || !strings.HasPrefix(string(stNoRead.Version), "m:") {
+					t.Fatalf("Stat unreadable = %+v", stNoRead)
+				}
+				if err := os.Chmod(tg.Path, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				// Re-stat because chmod updates ctime on Unix.
+				st, err = fsys.Stat(ctx, tg)
+				if err != nil {
+					t.Fatalf("Stat after chmod restore: %v", err)
+				}
+				v1 = st.Version
+			}
+
+			// Optimistic Write and Remove guards honor tiered versions.
+			updated := append([]byte(nil), data...)
+			updated[0] ^= 0xff
+			v2, err := fsys.Write(ctx, tg, updated, execenv.IfVersion(v1))
+			if err != nil {
+				t.Fatalf("guarded Write: %v", err)
+			}
+			if v2 == v1 {
+				t.Fatalf("guarded Write version unchanged: %q", v2)
+			}
+			if _, err := fsys.Write(ctx, tg, data, execenv.IfVersion(v1)); !errors.Is(err, execenv.ErrVersionConflict) {
+				t.Fatalf("stale guarded Write err = %v, want ErrVersionConflict", err)
+			}
+			if err := fsys.Remove(ctx, tg, execenv.IfVersion(v1)); !errors.Is(err, execenv.ErrVersionConflict) {
+				t.Fatalf("stale Remove err = %v, want ErrVersionConflict", err)
+			}
+			if err := fsys.Remove(ctx, tg, execenv.IfVersion(v2)); err != nil {
+				t.Fatalf("current Remove: %v", err)
+			}
+		})
+	}
+}
+
+func TestRootFSReadMidReadModificationConflict(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("mid_single_read", func(t *testing.T) {
+		t.Parallel()
+		rootDir := filepath.Join(t.TempDir(), "root")
+		fsys, err := execenv.NewRootFS(rootDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tg, err := fsys.Resolve(ctx, "big.bin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := bytes.Repeat([]byte("A"), 300<<10)
+		if _, err := fsys.Write(ctx, tg, data, execenv.CreateIfAbsent()); err != nil {
+			t.Fatal(err)
+		}
+
+		// Modify the open inode in place between bounded read and post-read fstat.
+		fsys.SetBeforeSecondStatForTest(func() {
+			f, err := os.OpenFile(tg.Path, os.O_WRONLY, 0)
+			if err != nil {
+				t.Errorf("open for mid-read mutate: %v", err)
+				return
+			}
+			defer f.Close()
+			if _, err := f.WriteAt([]byte("MUTATED!"), 0); err != nil {
+				t.Errorf("mutate in place: %v", err)
+			}
+			if err := f.Truncate(int64(len(data)) - 10); err != nil {
+				t.Errorf("truncate in place: %v", err)
+			}
+		})
+
+		if _, _, err := fsys.Read(ctx, tg, 0, 64<<10); !errors.Is(err, execenv.ErrVersionConflict) {
+			t.Fatalf("mid-read mutated Read err = %v, want ErrVersionConflict", err)
+		}
+	})
+
+	t.Run("mid_stream_across_chunks", func(t *testing.T) {
+		t.Parallel()
+		rootDir := filepath.Join(t.TempDir(), "root")
+		fsys, err := execenv.NewRootFS(rootDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tg, err := fsys.Resolve(ctx, "stream.bin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := bytes.Repeat([]byte("B"), 400<<10)
+		if _, err := fsys.Write(ctx, tg, data, execenv.CreateIfAbsent()); err != nil {
+			t.Fatal(err)
+		}
+
+		r, _, err := execenv.NewReader(ctx, fsys, tg)
+		if err != nil {
+			t.Fatalf("NewReader: %v", err)
+		}
+		// Drain the initial 128 KiB chunk.
+		head := make([]byte, 128<<10)
+		if _, err := io.ReadFull(r, head); err != nil {
+			t.Fatalf("read first chunk: %v", err)
+		}
+		// Replace the file before the next refill.
+		replaced := bytes.Repeat([]byte("C"), 400<<10)
+		if _, err := fsys.Write(ctx, tg, replaced, execenv.Any()); err != nil {
+			t.Fatalf("replace file: %v", err)
+		}
+		buf := make([]byte, 64<<10)
+		if _, err := r.Read(buf); !errors.Is(err, execenv.ErrVersionConflict) {
+			t.Fatalf("refill after replace err = %v, want ErrVersionConflict", err)
+		}
+	})
 }

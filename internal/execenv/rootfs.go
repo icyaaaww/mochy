@@ -1,6 +1,7 @@
 package execenv
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -38,11 +39,13 @@ func commitAround(ctx context.Context, publish func() error) error {
 
 // RootFS is an os.Root-confined execenv.FS rooted at a single host directory.
 // It rejects paths escaping the root (including symlinks targeting outside the
-// root), versions regular files by their SHA-256 hex digest, and commits writes
-// atomically through a synced temporary file in the target directory.
+// root), versions regular files up to 256 KiB by their SHA-256 hex digest and
+// larger regular files by stat metadata, and commits writes atomically through
+// a synced temporary file in the target directory.
 type RootFS struct {
-	rootDir string
-	mu      sync.Mutex
+	rootDir          string
+	mu               sync.Mutex
+	beforeSecondStat func() // test hook invoked between bounded Read and post-read fstat
 }
 
 var _ FS = (*RootFS)(nil)
@@ -140,12 +143,85 @@ func mapRootErr(err error) error {
 	return err
 }
 
+// contentHashMax is the size ceiling for SHA-256 content versions in RootFS.
+// Regular files up to 256 KiB are hashed in full; larger files use O(1) stat
+// metadata ("m:...") so Stat, guards, and sought Reads never scan the whole file.
+const contentHashMax = 256 << 10
+
 func rootVersionOf(b []byte) Version {
 	sum := sha256.Sum256(b)
 	return Version(hex.EncodeToString(sum[:]))
 }
 
-func hashRootFile(root *os.Root, rel string) (Version, error) {
+// rootHashRead streams r once, computing the full SHA-256 Version while
+// capturing at most n bytes starting at off (none when n <= 0). If the stream
+// grows past contentHashMax mid-read, it returns ErrVersionConflict rather than
+// scanning an unbounded file.
+func rootHashRead(ctx context.Context, r io.Reader, off, n int64) ([]byte, Version, error) {
+	h := sha256.New()
+	var part bytes.Buffer
+	pos := int64(0)
+	buf := make([]byte, 64<<10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		k, err := r.Read(buf)
+		if k > 0 {
+			b := buf[:k]
+			h.Write(b)
+			if n > 0 {
+				wantRem := n - int64(part.Len())
+				if wantRem > 0 && (pos >= off || int64(k) > off-pos) {
+					lo := max(off-pos, 0)
+					take := min(int64(k)-lo, wantRem)
+					part.Write(b[lo : lo+take])
+				}
+			}
+			pos += int64(k)
+			if pos > contentHashMax {
+				return nil, "", fmt.Errorf("%w: file grew past content hash threshold while read", ErrVersionConflict)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return part.Bytes(), Version(hex.EncodeToString(h.Sum(nil))), nil
+		}
+		if err != nil {
+			return nil, "", err
+		}
+	}
+}
+
+// readRootBounded reads up to n bytes from r in 64 KiB steps, checking ctx.Err()
+// between steps and capping initial preallocation so a truncated or canceled
+// read does not over-allocate.
+func readRootBounded(ctx context.Context, r io.Reader, n int64) ([]byte, error) {
+	const step = 64 << 10
+	var out bytes.Buffer
+	out.Grow(int(min(n, step)))
+	buf := make([]byte, min(n, step))
+	var got int64
+	for got < n {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		chunk := buf[:min(int64(len(buf)), n-got)]
+		k, err := r.Read(chunk)
+		if k > 0 {
+			out.Write(chunk[:k])
+			got += int64(k)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out.Bytes(), nil
+}
+
+func rootFileVersion(ctx context.Context, root *os.Root, rel string) (Version, error) {
 	file, err := root.Open(rel)
 	if err != nil {
 		return "", mapRootErr(err)
@@ -158,11 +234,11 @@ func hashRootFile(root *os.Root, rel string) (Version, error) {
 	if !st.Mode().IsRegular() {
 		return "", fmt.Errorf("%s: not a regular file", rel)
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, file); err != nil {
-		return "", err
+	if st.Size() > contentHashMax {
+		return rootMetaVersion(st), nil
 	}
-	return Version(hex.EncodeToString(h.Sum(nil))), nil
+	_, v, err := rootHashRead(ctx, file, 0, 0)
+	return v, err
 }
 
 func (f *RootFS) Stat(ctx context.Context, t Target) (Info, error) {
@@ -184,16 +260,18 @@ func (f *RootFS) Stat(ctx context.Context, t Target) (Info, error) {
 	}
 	info := Info{Name: fi.Name(), Size: fi.Size(), Mode: fi.Mode(), ModTime: fi.ModTime(), IsDir: fi.IsDir()}
 	if fi.Mode().IsRegular() {
-		v, err := hashRootFile(root, rel)
-		if err != nil {
-			return Info{}, err
+		if fi.Size() > contentHashMax {
+			info.Version = rootMetaVersion(fi)
+		} else {
+			v, err := rootFileVersion(ctx, root, rel)
+			if err != nil {
+				return Info{}, err
+			}
+			info.Version = v
 		}
-		info.Version = v
 	}
 	return info, nil
 }
-
-const rootReadChunk = 128 << 10
 
 func (f *RootFS) Read(ctx context.Context, t Target, off, max int64) ([]byte, Version, error) {
 	if err := ctx.Err(); err != nil {
@@ -226,14 +304,32 @@ func (f *RootFS) Read(ctx context.Context, t Target, off, max int64) ([]byte, Ve
 	if !st.Mode().IsRegular() {
 		return nil, "", fmt.Errorf("%s: not a regular file", rel)
 	}
-	b, err := io.ReadAll(file)
+	if st.Size() <= contentHashMax {
+		return rootHashRead(ctx, file, off, max)
+	}
+	v1 := rootMetaVersion(st)
+	if off >= st.Size() {
+		return nil, v1, nil
+	}
+	if _, err := file.Seek(off, io.SeekStart); err != nil {
+		return nil, "", err
+	}
+	want := min(max, st.Size()-off)
+	data, err := readRootBounded(ctx, file, want)
 	if err != nil {
 		return nil, "", err
 	}
-	v := rootVersionOf(b)
-	off = min(off, int64(len(b)))
-	n := min(max, rootReadChunk, int64(len(b))-off)
-	return b[off : off+n], v, nil
+	if f.beforeSecondStat != nil {
+		f.beforeSecondStat()
+	}
+	st2, err := file.Stat()
+	if err != nil {
+		return nil, "", err
+	}
+	if rootMetaVersion(st2) != v1 || int64(len(data)) != want {
+		return nil, "", fmt.Errorf("%w: %s changed while it was read", ErrVersionConflict, rel)
+	}
+	return data, v1, nil
 }
 
 // walkRootParents verifies every parent segment of rel is a real directory
@@ -272,34 +368,32 @@ func walkRootParents(root *os.Root, rel string, create bool) error {
 	return nil
 }
 
-func writeRootTemp(root *os.Root, dir string, data []byte) (_ string, err error) {
+func writeRootTemp(root *os.Root, dir string, data []byte) (name string, file *os.File, err error) {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	name := ".tmp-" + hex.EncodeToString(id[:])
+	name = ".tmp-" + hex.EncodeToString(id[:])
 	if dir != "." && dir != "" {
 		name = path.Join(dir, name)
 	}
-	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err = root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", mapRootErr(err)
+		return "", nil, mapRootErr(err)
 	}
 	defer func() {
-		if cerr := file.Close(); err == nil && cerr != nil {
-			err = cerr
-		}
 		if err != nil {
+			_ = file.Close()
 			_ = root.Remove(name) // best-effort cleanup of failed temp file
 		}
 	}()
-	if _, err := file.Write(data); err != nil {
-		return "", err
+	if _, err = file.Write(data); err != nil {
+		return "", nil, err
 	}
-	if err := file.Sync(); err != nil {
-		return "", err
+	if err = file.Sync(); err != nil {
+		return "", nil, err
 	}
-	return name, nil
+	return name, file, nil
 }
 
 func (f *RootFS) Write(ctx context.Context, t Target, data []byte, g Guard) (Version, error) {
@@ -348,17 +442,39 @@ func (f *RootFS) Write(ctx context.Context, t Target, data []byte, g Guard) (Ver
 		return "", fmt.Errorf("%s: not a regular file", rel)
 	default:
 		exists = true
-		cur, err = hashRootFile(root, rel)
-		if err != nil {
-			return "", err
+		if info.Size() > contentHashMax {
+			cur = rootMetaVersion(info)
+		} else {
+			cur, err = rootFileVersion(ctx, root, rel)
+			if err != nil {
+				return "", err
+			}
 		}
 	}
 	if err := g.Check(exists, cur); err != nil {
 		return "", err
 	}
-	tmp, err := writeRootTemp(root, path.Dir(rel), data)
+	tmp, tmpFile, err := writeRootTemp(root, path.Dir(rel), data)
 	if err != nil {
 		return "", err
+	}
+	isLarge := int64(len(data)) > contentHashMax
+	var prePublishVer Version
+	if !rootStatAfterPublish {
+		if isLarge {
+			fi, statErr := tmpFile.Stat()
+			if statErr != nil {
+				_ = tmpFile.Close()
+				_ = root.Remove(tmp) // best-effort cleanup of unpublished temp file
+				return "", statErr
+			}
+			prePublishVer = rootMetaVersion(fi)
+		}
+		if cerr := tmpFile.Close(); cerr != nil {
+			_ = root.Remove(tmp) // best-effort cleanup of unpublished temp file
+			return "", cerr
+		}
+		tmpFile = nil
 	}
 	publish := func() error {
 		if g != CreateIfAbsent() {
@@ -375,8 +491,31 @@ func (f *RootFS) Write(ctx context.Context, t Target, data []byte, g Guard) (Ver
 		return rmErr
 	}
 	if err := commitAround(ctx, publish); err != nil {
+		if tmpFile != nil {
+			_ = tmpFile.Close()
+		}
 		_ = root.Remove(tmp) // best-effort cleanup of a temp file the write did not publish
 		return "", err
+	}
+	if tmpFile != nil {
+		if isLarge {
+			fi, statErr := tmpFile.Stat()
+			cerr := tmpFile.Close()
+			if statErr != nil {
+				return "", statErr
+			}
+			if cerr != nil {
+				return "", cerr
+			}
+			return rootMetaVersion(fi), nil
+		}
+		if cerr := tmpFile.Close(); cerr != nil {
+			return "", cerr
+		}
+		return rootVersionOf(data), nil
+	}
+	if isLarge {
+		return prePublishVer, nil
 	}
 	return rootVersionOf(data), nil
 }
@@ -420,9 +559,14 @@ func (f *RootFS) Remove(ctx context.Context, t Target, g Guard) error {
 			return ErrVersionConflict
 		}
 	default:
-		cur, err := hashRootFile(root, rel)
-		if err != nil {
-			return err
+		var cur Version
+		if info.Size() > contentHashMax {
+			cur = rootMetaVersion(info)
+		} else {
+			cur, err = rootFileVersion(ctx, root, rel)
+			if err != nil {
+				return err
+			}
 		}
 		if err := g.Check(true, cur); err != nil {
 			return err

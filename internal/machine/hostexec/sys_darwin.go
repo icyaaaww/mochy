@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
+	"io/fs"
 	"os"
 	"strconv"
 	"syscall"
@@ -66,4 +68,15 @@ func procStart(pid int) (string, bool) {
 	sec := binary.LittleEndian.Uint64(buf[0:8])
 	usec := binary.LittleEndian.Uint32(buf[8:12])
 	return strconv.FormatUint(sec, 10) + "." + strconv.FormatUint(uint64(usec), 10), true
+}
+
+// metaVersion identifies a large regular file from its stat metadata without
+// reading its bytes. Including ctime catches in-place same-size overwrites
+// even when mtime is restored.
+func metaVersion(fi fs.FileInfo) string {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st != nil {
+		return fmt.Sprintf("m:%d:%d:%d:%d:%d",
+			st.Dev, st.Ino, fi.Size(), fi.ModTime().UnixNano(), st.Ctimespec.Nano())
+	}
+	return fmt.Sprintf("m:%d:%d", fi.Size(), fi.ModTime().UnixNano())
 }

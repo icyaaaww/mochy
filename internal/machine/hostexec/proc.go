@@ -18,8 +18,8 @@ const (
 	// main process exits.
 	sealGrace = 2 * time.Second
 	maxStdin  = 1 << 20
-	// maxRead bounds the bytes of one fs.read or process.read, so its
-	// base64 reply fits one chunk; callers read on from the next offset.
+	// maxRead bounds the bytes of one process.read or default fs.read, so
+	// its base64 reply fits one chunk; callers read on from the next offset.
 	maxRead   = 128 << 10
 	maxOutput = 1 << 20 // exec.run output
 	pollEvery = 20 * time.Millisecond

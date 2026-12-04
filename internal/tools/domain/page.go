@@ -1,11 +1,18 @@
 package domain
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 )
 
-// Texts of a Read without a numbered page (5c7889d read_file.go:165-172).
+const streamReadBuf = 32 << 10
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// Texts of a Read without a numbered page.
 const ReadEmptyText = "Warning: the file exists but the contents are empty."
 
 // ReadPastEndText answers an offset past the last line.
@@ -13,16 +20,15 @@ func ReadPastEndText(offset, lines int) string {
 	return fmt.Sprintf("Warning: the file exists but is shorter than the provided offset (%d). The file has %d lines.", offset, lines)
 }
 
-// ErrRangeTooLarge is a chosen range, or a first line, over MaxReadContent.
+// ErrLineTooLarge is a single line at offset whose length alone exceeds MaxReadContent.
 //
 //lint:ignore ST1005 model-facing guidance text, worded as the model reads it
-var ErrRangeTooLarge = fmt.Errorf("The requested line range contains over %s of text, more than a read can return. "+
-	"Use a smaller limit — or, if a single line is this large, no limit will fit it: search for specific content instead.",
+var ErrLineTooLarge = fmt.Errorf("The line exceeds %s, more than a read can return — no limit will fit it: search for specific content instead.",
 	FormatBytes(MaxReadContent))
 
 // Page is a rendered Read of normalized text. Empty and PastEnd mark the
-// two texts that record no page; Cut marks a Read from line 1 without
-// limit that stopped at MaxReadContent.
+// two texts that record no page; Cut marks a Read whose requested range
+// stopped early at MaxReadContent with a continuation banner.
 type Page struct {
 	Text    string
 	Empty   bool
@@ -30,63 +36,236 @@ type Page struct {
 	Cut     bool
 }
 
-// RenderPage numbers lines [offset, offset+limit) as cat -n does,
-// "{n}\t{line}". A Read from line 1 without limit is cut to fit
-// MaxReadContent and ends with the PARTIAL banner naming the next page; a
-// chosen range must fit (5c7889d read_file.go:164-207).
-func RenderPage(display, text string, offset, limit int) (Page, error) {
-	lines := splitLines(text)
+// ReadPage streams lines from r starting at 1-based offset in cat -n format
+// ("{n}\t{line}"), up to limit lines (0 for no line limit) and up to
+// MaxReadContent rendered bytes (counting "{n}\t{line}\n" per line).
+//
+// display is the file path shown in the truncation banner. ReadPage uses a
+// fixed 32 KiB read buffer, strips an optional UTF-8 BOM, normalizes CRLF and
+// bare CR in a single pass, skips lines before offset without buffering, and
+// scans at most MaxFileBytes raw bytes. Binary sniffing is the caller's
+// responsibility.
+func ReadPage(r io.Reader, display string, offset, limit int) (Page, error) {
+	if limit < 0 {
+		return Page{}, ErrLimitTooSmall
+	}
+	if offset < 1 {
+		offset = 1
+	}
+
+	var bom [3]byte
+	bn, eof, err := readPrefix(r, bom[:])
+	if err != nil {
+		return Page{}, err
+	}
+	rawRead := int64(bn)
+
+	p := streamPager{display: display, offset: offset, limit: limit, lineNum: 1}
+	if bn > 0 {
+		head := bom[:bn]
+		if bytes.Equal(head, utf8BOM) {
+			head = nil
+		}
+		if len(head) > 0 {
+			done, perr := p.processChunk(head)
+			if perr != nil {
+				return Page{}, perr
+			}
+			if done {
+				return p.finish(), nil
+			}
+		}
+	}
+
+	buf := make([]byte, streamReadBuf)
+	for !eof {
+		rem := MaxFileBytes - rawRead
+		if rem <= 0 {
+			// Peek one byte to tell an exact-MaxFileBytes file (EOF) from a larger one.
+			var peek [1]byte
+			pn, peof, perr := readPrefix(r, peek[:])
+			if perr != nil {
+				return Page{}, perr
+			}
+			if pn > 0 {
+				if p.collected > 0 && !(p.pendingCR && peek[0] == '\n') {
+					need := p.selectedBytes + linePrefixBytes(p.lineNum) + len(p.curLine) + 1
+					if peek[0] != '\n' && peek[0] != '\r' {
+						need++
+					}
+					if need > MaxReadContent {
+						p.cut = true
+						return p.finish(), nil
+					}
+				}
+				return Page{}, ScanLimitError(MaxFileBytes, offset)
+			}
+			if peof {
+				eof = true
+				break
+			}
+		}
+		toRead := buf
+		if int64(len(toRead)) > rem {
+			toRead = buf[:rem]
+		}
+		rn, rerr := r.Read(toRead)
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return Page{}, rerr
+		}
+		if rn > 0 {
+			rawRead += int64(rn)
+			done, perr := p.processChunk(toRead[:rn])
+			if perr != nil {
+				return Page{}, perr
+			}
+			if done {
+				return p.finish(), nil
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			eof = true
+			break
+		}
+	}
+
+	if p.hasLineBytes {
+		if p.lineNum >= p.offset {
+			p.emitLine()
+		}
+		p.lineNum++
+		p.hasLineBytes = false
+	}
+	totalLines := p.lineNum - 1
 	switch {
-	case len(lines) == 0:
+	case totalLines == 0:
 		return Page{Text: ReadEmptyText, Empty: true}, nil
-	case offset > len(lines):
-		return Page{Text: ReadPastEndText(offset, len(lines)), PastEnd: true}, nil
+	case p.offset > totalLines:
+		return Page{Text: ReadPastEndText(p.offset, totalLines), PastEnd: true}, nil
 	}
-	want := len(lines) - (offset - 1)
-	if limit > 0 {
-		want = min(limit, want)
-	}
-	selected := lines[offset-1 : offset-1+want]
-	ranged := offset != 1 || limit > 0
-	n := linesWithinCap(selected)
-	if n < len(selected) && (ranged || n == 0) {
-		return Page{}, ErrRangeTooLarge
-	}
-	var b strings.Builder
-	for i, line := range selected[:n] {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		fmt.Fprintf(&b, "%d\t%s", offset+i, line)
-	}
-	end := offset - 1 + n
-	if ranged || end == len(lines) {
-		return Page{Text: b.String()}, nil
-	}
-	// A limit the next page can take; a line over the cap gets limit 1,
-	// whose error says to search instead.
-	next := max(linesWithinCap(lines[end:]), 1)
-	fmt.Fprintf(&b, "\n[Truncated: PARTIAL view — %s: showing lines %d-%d of %d total. Call Read with offset=%d limit=%d "+
-		"for the next page, or Grep to find a specific section. Do NOT answer from this page alone if the answer may be further in the file.]",
-		display, offset, end, len(lines), end+1, next)
-	return Page{Text: b.String(), Cut: true}, nil
+	return p.finish(), nil
 }
 
-// splitLines splits text into lines; a final newline adds no empty line.
-func splitLines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
-}
-
-// linesWithinCap counts how many of lines fit in MaxReadContent.
-func linesWithinCap(lines []string) int {
-	size := 0
-	for n, line := range lines {
-		if size += len(line) + 1; size > MaxReadContent {
-			return n
+// readPrefix fills buf from r until len(buf) bytes have been read, EOF is
+// reached, or r returns a non-EOF error. Unlike io.ReadFull, it never maps a
+// short read before EOF to io.ErrUnexpectedEOF and never swallows a real
+// io.ErrUnexpectedEOF from an aborted stream.
+func readPrefix(r io.Reader, buf []byte) (n int, eof bool, err error) {
+	for n < len(buf) {
+		m, rerr := r.Read(buf[n:])
+		n += m
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return n, true, nil
+			}
+			return n, false, rerr
 		}
 	}
-	return len(lines)
+	return n, false, nil
+}
+
+type streamPager struct {
+	display       string
+	offset        int
+	limit         int
+	lineNum       int
+	collected     int
+	selectedBytes int
+	hasLineBytes  bool
+	pendingCR     bool
+	cut           bool
+	curLine       []byte
+	out           strings.Builder
+}
+
+func (p *streamPager) finish() Page {
+	if p.cut {
+		end := p.offset + p.collected - 1
+		fmt.Fprintf(&p.out, "\n[Truncated: PARTIAL view — %s (showing lines %d-%d). Do NOT answer from this page alone if the answer may be further in the file. Call Read with offset=%d to continue.]",
+			p.display, p.offset, end, end+1)
+	}
+	return Page{Text: p.out.String(), Cut: p.cut}
+}
+
+func (p *streamPager) processChunk(chunk []byte) (done bool, err error) {
+	for len(chunk) > 0 {
+		if p.pendingCR {
+			p.pendingCR = false
+			if chunk[0] == '\n' {
+				chunk = chunk[1:]
+				continue
+			}
+		}
+		idx := nextLineBreak(chunk)
+		seg := chunk
+		if idx >= 0 {
+			seg = chunk[:idx]
+		}
+		if len(seg) > 0 {
+			p.hasLineBytes = true
+			if p.lineNum >= p.offset {
+				if p.selectedBytes+linePrefixBytes(p.lineNum)+len(p.curLine)+len(seg)+1 > MaxReadContent {
+					if p.collected == 0 {
+						return false, ErrLineTooLarge
+					}
+					p.cut = true
+					return true, nil
+				}
+				p.curLine = append(p.curLine, seg...)
+			}
+		}
+		if idx < 0 {
+			return false, nil
+		}
+		if chunk[idx] == '\r' {
+			p.pendingCR = true
+		}
+		chunk = chunk[idx+1:]
+		if p.lineNum >= p.offset {
+			if p.selectedBytes+linePrefixBytes(p.lineNum)+len(p.curLine)+1 > MaxReadContent {
+				if p.collected == 0 {
+					return false, ErrLineTooLarge
+				}
+				p.cut = true
+				return true, nil
+			}
+			p.emitLine()
+			if p.limit > 0 && p.collected == p.limit {
+				return true, nil
+			}
+		}
+		p.lineNum++
+		p.hasLineBytes = false
+	}
+	return false, nil
+}
+
+func (p *streamPager) emitLine() {
+	if p.collected > 0 {
+		p.out.WriteByte('\n')
+	}
+	fmt.Fprintf(&p.out, "%d\t", p.lineNum)
+	p.out.Write(p.curLine)
+	p.selectedBytes += linePrefixBytes(p.lineNum) + len(p.curLine) + 1
+	p.curLine = p.curLine[:0]
+	p.collected++
+}
+
+// linePrefixBytes returns the byte length of the "{lineNum}\t" prefix.
+func linePrefixBytes(lineNum int) int {
+	n := 2
+	for v := lineNum; v >= 10; v /= 10 {
+		n++
+	}
+	return n
+}
+
+// nextLineBreak returns the index of the first '\n' or '\r' in b, or -1.
+func nextLineBreak(b []byte) int {
+	for i, c := range b {
+		if c == '\n' || c == '\r' {
+			return i
+		}
+	}
+	return -1
 }

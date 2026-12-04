@@ -69,6 +69,14 @@ func boundedPatch(seen SeenText, content string) string {
 	return patch
 }
 
+// splitLines splits text into lines; a final newline adds no empty line.
+func splitLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+}
+
 // lineOp is one line of a diff: ' ' kept, '-' deleted, '+' inserted.
 type lineOp struct {
 	kind byte

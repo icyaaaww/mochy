@@ -68,8 +68,12 @@ func (f fsys) Read(ctx context.Context, t execenv.Target, off, max int64) ([]byt
 	if off < 0 || max <= 0 {
 		return nil, "", fmt.Errorf("machine: read off %d max %d", off, max)
 	}
+	req := fsReadReq{World: f.w.h.world(), Path: t.Path, Off: off, Max: max}
+	if max > defaultReadChunk {
+		req.MaxChunk = min(max, maxReadChunk)
+	}
 	var res fsReadRes
-	if err := f.w.call(ctx, opFSRead, fsReadReq{World: f.w.h.world(), Path: t.Path, Off: off, Max: max}, &res, 0); err != nil {
+	if err := f.w.call(ctx, opFSRead, req, &res, 0); err != nil {
 		return nil, "", err
 	}
 	return res.Data, execenv.Version(res.Version), nil

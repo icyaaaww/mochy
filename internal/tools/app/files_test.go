@@ -18,7 +18,7 @@ func jsonArgs(v map[string]any) string {
 }
 
 func TestFileTools(t *testing.T) {
-	files := map[string]string{"notes.txt": "cloud line\n", "docs/c#100%.md": "escaped line\n", "big.bin": strings.Repeat("x", 17<<20)}
+	files := map[string]string{"notes.txt": "cloud line\n", "docs/c#100%.md": "escaped line\n", "big.png": strings.Repeat("x", 17<<20)}
 	sp := newMemSpace()
 	for p, body := range files {
 		sp.seed(p, body)
@@ -50,7 +50,7 @@ func TestFileTools(t *testing.T) {
 		{"search bad regex", app.ToolGrep, map[string]any{"pattern": "("}, false, true, `{"error":"search failed: `},
 		{"read space", app.ToolReadFile, map[string]any{"file_path": "space:/notes.txt"}, true, false, "1\tcloud line"},
 		{"read space escaped name", app.ToolReadFile, map[string]any{"file_path": "space:/docs/c%23100%25.md"}, true, false, "1\tescaped line"},
-		{"read space too large by its size", app.ToolReadFile, map[string]any{"file_path": "space:/big.bin"}, true, true, "(17.0MB) exceeds"},
+		{"read space image too large by its size", app.ToolReadFile, map[string]any{"file_path": "space:/big.png"}, true, true, "(17.0MB) exceeds"},
 		{"read space missing", app.ToolReadFile, map[string]any{"file_path": "space:/nope.txt"}, true, true, "File does not exist: space:/nope.txt"},
 		{"read space root", app.ToolReadFile, map[string]any{"file_path": "space:/"}, true, true, "directory"},
 		{"read space directory", app.ToolReadFile, map[string]any{"file_path": "space:/docs/"}, true, true, "Use cloud_tree with path"},

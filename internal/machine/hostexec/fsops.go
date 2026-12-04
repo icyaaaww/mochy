@@ -4,6 +4,7 @@ package hostexec
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,23 @@ import (
 	"strings"
 	"syscall"
 )
+
+// maxLargeRead bounds an opt-in large fs.read reply. Raw bytes are
+// base64-encoded inside FSReadRes.Data (~1.33 MiB JSON, split by endCall
+// into 8 chunks of chunkBytes = 192 KiB) and base64-encoded again in
+// proto.Chunk.Data on WS JSON (~1.78 MiB on the wire, ~256 KiB per frame,
+// under proto.MinMessageBytes). At 1 MiB a single call finishes within the
+// 30s DefaultCallTimeout down to ~60 KiB/s uplinks, avoids heavy FIFO
+// head-of-line blocking on the single WS outbox, and keeps peak daemon
+// memory low while cutting RPC count by 8x vs the 128 KiB default.
+const maxLargeRead = 1 << 20
+
+// contentHashMax is the size ceiling for SHA-256 content versions. Files up
+// to 256 KiB are hashed in full so same-size overwrites with restored mtime
+// always change version on every OS; larger files use an O(1) stat metadata
+// version ("m:...") so stat, guarded writes, and sought reads never scan the
+// whole file. The "m:" prefix keeps the two version spaces disjoint.
+const contentHashMax = 256 << 10
 
 // resolveIn joins a relative p to root. An absolute p is used as given and
 // the OS follows symlinks: the root is only a default, not a boundary
@@ -82,12 +100,16 @@ func versionOf(b []byte) string {
 
 // hashRead streams f once: it returns the version of the whole file and the
 // at most n bytes from off, so a chunked read never holds the whole file.
-func hashRead(f io.Reader, off, n int64) (string, []byte, error) {
+// It stops promptly when ctx ends.
+func hashRead(ctx context.Context, f io.Reader, off, n int64) (string, []byte, error) {
 	h := sha256.New()
 	var part bytes.Buffer
 	pos := int64(0)
 	buf := make([]byte, 64<<10)
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
 		k, err := f.Read(buf)
 		b := buf[:k]
 		h.Write(b)
@@ -105,9 +127,63 @@ func hashRead(f io.Reader, off, n int64) (string, []byte, error) {
 	}
 }
 
-// current returns the version of the file at path, or exists=false.
-func current(path string) (string, bool, error) {
-	f, err := os.Open(path)
+// readBounded reads up to n bytes from r in small chunks, stopping promptly
+// when ctx ends.
+func readBounded(ctx context.Context, r io.Reader, n int64) ([]byte, error) {
+	const step = 64 << 10
+	buf := make([]byte, n)
+	var got int64
+	for got < n {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		k, err := r.Read(buf[got:min(got+step, n)])
+		got += int64(k)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return buf[:got], nil
+}
+
+// readLarge serves a single bounded slice of a regular file over
+// contentHashMax by seeking directly to off and checking stat metadata before
+// and after the read. If the file changes while the slice is read, it refuses
+// with CodeConflict rather than returning torn bytes.
+func readLarge(ctx context.Context, f *os.File, fi fs.FileInfo, off, limit int64) (FSReadRes, error) {
+	v1 := metaVersion(fi)
+	if off >= fi.Size() {
+		return FSReadRes{Version: v1}, nil
+	}
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		return FSReadRes{}, err
+	}
+	data, err := readBounded(ctx, f, min(limit, fi.Size()-off))
+	if err != nil {
+		return FSReadRes{}, err
+	}
+	fi2, err := f.Stat()
+	if err != nil {
+		return FSReadRes{}, err
+	}
+	v2 := metaVersion(fi2)
+	if v2 != v1 {
+		return FSReadRes{}, refuse(CodeConflict, "version changed")
+	}
+	return FSReadRes{Data: data, Version: v2}, nil
+}
+
+// current returns the version of the regular file at path, or exists=false
+// when the path does not exist. It opens non-blocking via openRegular so a
+// FIFO never hangs stat or a guarded write under e.fmu.
+func current(ctx context.Context, path, name string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	f, fi, err := openRegular(path, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", false, nil
 	}
@@ -115,7 +191,10 @@ func current(path string) (string, bool, error) {
 		return "", false, err
 	}
 	defer f.Close()
-	v, _, err := hashRead(f, 0, 0)
+	if fi.Size() > contentHashMax {
+		return metaVersion(fi), true, nil
+	}
+	v, _, err := hashRead(ctx, f, 0, 0)
 	return v, err == nil, err
 }
 
@@ -123,7 +202,10 @@ func infoOf(fi fs.FileInfo) Info {
 	return Info{Name: fi.Name(), Size: fi.Size(), Mode: uint32(fi.Mode()), ModUnix: fi.ModTime().UnixNano(), IsDir: fi.IsDir()}
 }
 
-func (e *Executor) stat(r PathReq) (Info, error) {
+func (e *Executor) stat(ctx context.Context, r PathReq) (Info, error) {
+	if err := ctx.Err(); err != nil {
+		return Info{}, err
+	}
 	_, full, err := e.target(r.World, r.Path)
 	if err != nil {
 		return Info{}, err
@@ -134,22 +216,35 @@ func (e *Executor) stat(r PathReq) (Info, error) {
 	}
 	info := infoOf(fi)
 	if fi.Mode().IsRegular() {
-		v, _, err := current(full)
-		if err != nil {
-			return Info{}, fsErr(err)
+		if fi.Size() > contentHashMax {
+			info.Version = metaVersion(fi)
+		} else {
+			v, _, err := current(ctx, full, r.Path)
+			if err != nil {
+				return Info{}, fsErr(err)
+			}
+			info.Version = v
 		}
-		info.Version = v
 	}
 	return info, nil
 }
 
-// openRegular opens a regular file for reading, checking the opened file
-// so a path swapped after a stat cannot slip past, without blocking on a
-// FIFO (910e189 cmd/mochy/ops.go:308-326).
-func openRegular(path, name string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+// openRegularFile opens a regular file non-blocking and verifies the opened
+// descriptor so a path swapped after a stat cannot slip past and a FIFO never
+// blocks (910e189 cmd/mochy/ops.go:308-326). Callers pass O_RDONLY for reads
+// or O_WRONLY|O_CREATE for in-place writes (without O_TRUNC so non-regular
+// files are never truncated before verification) and map fs.ErrNotExist as
+// appropriate.
+func openRegularFile(path, name string, flag int, perm fs.FileMode) (*os.File, fs.FileInfo, error) {
+	f, err := os.OpenFile(path, flag|syscall.O_NONBLOCK, perm)
 	if err != nil {
-		return nil, fsErr(err)
+		if errors.Is(err, syscall.EISDIR) {
+			return nil, nil, refuse(CodeInvalid, "%s is a directory", name)
+		}
+		if errors.Is(err, syscall.ENXIO) {
+			return nil, nil, refuse(CodeInvalid, "%s is not a regular file", name)
+		}
+		return nil, nil, err
 	}
 	fi, err := f.Stat()
 	switch {
@@ -161,38 +256,61 @@ func openRegular(path, name string) (*os.File, error) {
 	}
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	return f, nil
+	return f, fi, nil
 }
 
-// readFile returns at most maxRead bytes from r.Off; callers read on from
-// the next offset until a read returns nothing.
-func (e *Executor) readFile(r FSReadReq) (FSReadRes, error) {
-	if r.Off < 0 || r.Max <= 0 {
-		return FSReadRes{}, refuse(CodeInvalid, "read off %d max %d", r.Off, r.Max)
+func openRegular(path, name string) (*os.File, fs.FileInfo, error) {
+	return openRegularFile(path, name, os.O_RDONLY, 0)
+}
+
+func readLimit(r FSReadReq) (int64, error) {
+	if r.Off < 0 || r.Max <= 0 || r.MaxChunk < 0 {
+		return 0, refuse(CodeInvalid, "read off %d max %d max_chunk %d", r.Off, r.Max, r.MaxChunk)
+	}
+	chunkCap := int64(maxRead)
+	if r.MaxChunk > 0 {
+		chunkCap = min(max(r.MaxChunk, int64(maxRead)), maxLargeRead)
+	}
+	return min(r.Max, chunkCap), nil
+}
+
+// readFile returns at most maxRead bytes from r.Off by default, or up to
+// r.MaxChunk clamped to [maxRead, maxLargeRead] when r.MaxChunk is set;
+// callers read on from the next offset until a read returns nothing.
+func (e *Executor) readFile(ctx context.Context, r FSReadReq) (FSReadRes, error) {
+	if err := ctx.Err(); err != nil {
+		return FSReadRes{}, err
+	}
+	limit, err := readLimit(r)
+	if err != nil {
+		return FSReadRes{}, err
 	}
 	_, full, err := e.target(r.World, r.Path)
 	if err != nil {
 		return FSReadRes{}, err
 	}
-	f, err := openRegular(full, r.Path)
+	f, fi, err := openRegular(full, r.Path)
 	if err != nil {
-		return FSReadRes{}, err
+		return FSReadRes{}, fsErr(err)
 	}
 	defer f.Close()
-	v, b, err := hashRead(f, r.Off, min(r.Max, maxRead))
-	if err != nil {
-		return FSReadRes{}, err
+	if fi.Size() <= contentHashMax {
+		v, b, err := hashRead(ctx, f, r.Off, limit)
+		if err != nil {
+			return FSReadRes{}, err
+		}
+		return FSReadRes{Data: b, Version: v}, nil
 	}
-	return FSReadRes{Data: b, Version: v}, nil
+	return readLarge(ctx, f, fi, r.Off, limit)
 }
 
-func checkGuard(path string, g Guard) error {
+func checkGuard(ctx context.Context, path, name string, g Guard) error {
 	if g.Kind == GuardAny {
 		return nil
 	}
-	cur, exists, err := current(path)
+	cur, exists, err := current(ctx, path, name)
 	if err != nil {
 		return err
 	}
@@ -211,32 +329,74 @@ func checkGuard(path string, g Guard) error {
 	return nil
 }
 
+// writeRegular truncates f, writes data, derives the post-write version from
+// f itself (never re-statting by path), and closes f.
+func writeRegular(f *os.File, data []byte) (string, error) {
+	if err := f.Truncate(0); err != nil {
+		f.Close()
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return "", err
+	}
+	var ver string
+	if int64(len(data)) <= contentHashMax {
+		ver = versionOf(data)
+	} else {
+		fi, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return "", err
+		}
+		ver = metaVersion(fi)
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	return ver, nil
+}
+
 // writeFile checks the guard and writes the file in place under the write
 // lock, as 910e189 writePart (cmd/mochy/ops.go:418-436): the OS follows a
 // symlink, a hard link keeps sharing the inode, and an existing file keeps
 // its mode and owner. A new file is created 0644 with its parents.
-func (e *Executor) writeFile(r FSWriteReq) (FSWriteRes, error) {
+func (e *Executor) writeFile(ctx context.Context, r FSWriteReq) (FSWriteRes, error) {
+	if err := ctx.Err(); err != nil {
+		return FSWriteRes{}, err
+	}
 	_, full, err := e.target(r.World, r.Path)
 	if err != nil {
 		return FSWriteRes{}, err
 	}
 	e.fmu.Lock()
 	defer e.fmu.Unlock()
-	if err := checkGuard(full, r.Guard); err != nil {
+	if err := checkGuard(ctx, full, r.Path, r.Guard); err != nil {
+		return FSWriteRes{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return FSWriteRes{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return FSWriteRes{}, err
 	}
-	if err := os.WriteFile(full, r.Data, 0o644); err != nil {
+	f, _, err := openRegularFile(full, r.Path, os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
 		return FSWriteRes{}, err
 	}
-	return FSWriteRes{Version: versionOf(r.Data)}, nil
+	ver, err := writeRegular(f, r.Data)
+	if err != nil {
+		return FSWriteRes{}, err
+	}
+	return FSWriteRes{Version: ver}, nil
 }
 
 // removeFile deletes a file under its guard, or an empty directory under
 // GuardAny.
-func (e *Executor) removeFile(r FSRemoveReq) error {
+func (e *Executor) removeFile(ctx context.Context, r FSRemoveReq) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	_, full, err := e.target(r.World, r.Path)
 	if err != nil {
 		return err
@@ -248,7 +408,10 @@ func (e *Executor) removeFile(r FSRemoveReq) error {
 		if r.Guard.Kind != GuardAny {
 			return refuse(CodeConflict, "a directory has no version")
 		}
-	} else if err := checkGuard(full, r.Guard); err != nil {
+	} else if err := checkGuard(ctx, full, r.Path, r.Guard); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return fsErr(os.Remove(full))

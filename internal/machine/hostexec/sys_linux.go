@@ -1,6 +1,8 @@
 package hostexec
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -54,4 +56,15 @@ func procStart(pid int) (string, bool) {
 		return "", false
 	}
 	return f[19], true
+}
+
+// metaVersion identifies a large regular file from its stat metadata without
+// reading its bytes. Including ctime catches in-place same-size overwrites
+// even when mtime is restored.
+func metaVersion(fi fs.FileInfo) string {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st != nil {
+		return fmt.Sprintf("m:%d:%d:%d:%d:%d",
+			st.Dev, st.Ino, fi.Size(), fi.ModTime().UnixNano(), st.Ctim.Nano())
+	}
+	return fmt.Sprintf("m:%d:%d", fi.Size(), fi.ModTime().UnixNano())
 }

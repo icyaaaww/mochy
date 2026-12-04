@@ -101,11 +101,15 @@ type Info struct {
 	Version string `json:"version,omitempty"`
 }
 
+// FSReadReq reads at most Max bytes starting at Off. Without MaxChunk a
+// reply is capped at 128 KiB so it fits one protocol chunk; setting MaxChunk
+// opts into a larger multi-chunk reply up to the daemon's cap.
 type FSReadReq struct {
-	World World  `json:"world"`
-	Path  string `json:"path"`
-	Off   int64  `json:"off"`
-	Max   int64  `json:"max"`
+	World    World  `json:"world"`
+	Path     string `json:"path"`
+	Off      int64  `json:"off"`
+	Max      int64  `json:"max"`
+	MaxChunk int64  `json:"max_chunk,omitempty"`
 }
 
 type FSReadRes struct {

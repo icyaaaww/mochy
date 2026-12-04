@@ -83,10 +83,6 @@ func (f cloudFile) state(tok filesdomain.EntryToken) *tool.FileState {
 	return &tool.FileState{World: f.world, Path: f.path.String(), Version: string(tok)}
 }
 
-func (f cloudFile) witness(sc toolrt.Scope) (tool.FileState, error) {
-	return domain.Witness(sc.Files, f.world, f.path.String())
-}
-
 func (f cloudFile) writeBase(sc toolrt.Scope) (tool.FileState, error) {
 	return writeBaseOf(sc, f.world, f.path.String(), f.run, f.op)
 }
@@ -167,8 +163,7 @@ func (f cloudFile) putExpected(ctx context.Context, data []byte, expected filesd
 	return s, &domain.NotConfirmedError{Create: create, Path: f.display, Err: err}
 }
 
-// readCloudSpace reads a space file and returns a real FileState Witness
-// bound to (space_id, rel_path, entry_token).
+// readCloudSpace opens a cloud-space file and streams it through readOpened.
 func readCloudSpace(ctx context.Context, images ImageStore, space CloudSpace, sc toolrt.Scope, display string, ref resourceuri.Parsed, offset, limit int) (
 	fileOutput, *tool.FileState, error) {
 	f, unlock, err := openCloudFile(ctx, space, sc, display, ref, true)
@@ -176,39 +171,21 @@ func readCloudSpace(ctx context.Context, images ImageStore, space CloudSpace, sc
 		return fileOutput{}, nil, err
 	}
 	defer unlock()
-	b, v, exists, err := f.readRaw(ctx)
-	switch {
-	case err != nil:
-		return fileOutput{}, nil, err
-	case !exists:
+	v, rc, err := f.space.Read(ctx, f.owner, f.path, 0, filesapp.WholeFile)
+	if errors.Is(err, filesdomain.ErrNotFound) {
 		return fileOutput{}, nil, f.notExist()
-	case v.Size > domain.MaxFileBytes:
-		return fileOutput{}, nil, domain.FileTooLargeError(v.Size)
-	case int64(len(b)) > domain.MaxFileBytes:
-		return fileOutput{}, nil, domain.FileTooLargeError(int64(len(b)))
 	}
-	if isImagePath(f.path.String(), b) {
-		out, err := fitAndStoreImage(ctx, images, sc.Owner, f.display, b)
-		if err != nil {
-			return fileOutput{}, nil, err
-		}
-		return out, f.state(v.Token), nil
-	}
-	text, err := readable(f.display, b, limit)
 	if err != nil {
 		return fileOutput{}, nil, err
 	}
-	f.saw(v.Token, text)
-	if w, err := f.witness(sc); err == nil && domain.RepeatRead(w, offset, limit, string(v.Token)) {
-		return fileOutput{text: domain.RepeatReadText}, nil, nil
-	}
-	pg, err := domain.RenderPage(f.display, text, offset, limit)
-	if err != nil || pg.PastEnd {
-		return fileOutput{text: pg.Text}, nil, err
-	}
-	s := f.state(v.Token)
-	s.ReadOffset, s.ReadLimit, s.Truncated = offset, limit, pg.Cut
-	return fileOutput{text: pg.Text}, s, nil
+	return readOpened(ctx, images, sc, readSource{
+		world:   f.world,
+		path:    f.path.String(),
+		display: f.display,
+		version: string(v.Token),
+		size:    v.Size,
+		body:    rc,
+	}, offset, limit)
 }
 
 // writeCloud creates a new cloud file (Expected == "") or replaces an existing
