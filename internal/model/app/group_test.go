@@ -370,7 +370,7 @@ func TestGroupAndPublicRetriesKeepSeparateSchedules(t *testing.T) {
 		}
 		pass := []string{keys[0], keys[0], keys[1], keys[1]}
 		wantChannels := append(slices.Repeat(pass, 3), "own")
-		if !slices.Equal(sends, wantTimes) || !slices.Equal(e.sender.channels(), wantChannels) || len(notices.retries) != 2 {
+		if !slices.Equal(sends, wantTimes) || !slices.Equal(e.sender.channels(), wantChannels) || len(notices.retries) != 0 {
 			t.Fatalf("sends %v at %v, public retries %v", e.sender.channels(), sends, notices.retries)
 		}
 	})
@@ -644,6 +644,12 @@ func TestGroupFailureLogsRealCauseAndMasksPublicErrors(t *testing.T) {
 	t.Run("outer retry and fallback keep notices masked while logging real causes", func(t *testing.T) {
 		logs := captureWarnLogs(t)
 		e, keys := newLoggedGroupEnv(t, domain.RetryPolicy{MaxRetries: 0}, domain.RetryPolicy{MaxRetries: 1}, sources, "own")
+		e.states.routes[e.spec.Branch] = domain.RouteState{
+			Model:   e.spec.Model,
+			Run:     "run-warm",
+			Channel: domain.ChannelRef{ID: "managed:public", Upstream: "m1"},
+			WarmAt:  e.router.opts.clock.Now(),
+		}
 		e.sender.script[keys[0]] = failing(4, 429, "rate limit exceeded")
 		e.sender.script[keys[1]] = failing(4, 503, "upstream backend overloaded")
 

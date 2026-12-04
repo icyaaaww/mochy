@@ -358,3 +358,14 @@
 - **没选什么**：继续把整份预设拆成 `inline` 快照随每次发送提交（会把旧版 `instructions` 锁死在会话侧，导致预设更新不生效）；把 `instructions`/`description`/`mode` 放进运行覆盖或 `PATCH`；为 `PATCH` 拆出第二套独立的合并逻辑或额外数据库迁移；在写事务外先 `Get` 再 `Save`（存在删后同 ID 重建的 ABA 覆盖竞态）。
 - **为什么**：用户在输入框临时切模型、思考级别、工具组、技能或生图模型，或希望“将当前工具/模型配置保存回该智能体”时，不应悄悄覆盖自己在别处改好的系统提示词或模式；把 `PresetOverrides` 嵌入 `RunOverrides` 并共用 `applyTo` 与一份白名单夹具，确保“能临时覆盖什么”和“能稀疏写回什么”始终对齐、只有一个规则主人；单事务 `DELETE ... RETURNING` 既堵死多实例并发下的 ABA 覆盖，又比先读后写少一次数据库往返。
 - **何时重新考虑**：需要把新的运行期可调参数纳入白名单时，先更新 `internal/agent/domain/testdata/run-overrides.json`，再同步补齐 `PresetOverrides`、`RunSelection`、`patchAgentReq` 及白名单逐字段测试；若未来允许部分更新 `description` 或 `instructions`，应明确评估并发合并语义后再单独扩展接口。
+
+## 渠道拒绝类失败与冷启动渠道快速静默重试
+
+- **选了什么**：修订旧规则 D-i-2（原“除取消/本地/超长/设置外一律 10 次重试”）：
+  1. **拒绝类上限（`FastRetries = 2`，不可调）**：在 `model/domain.Decide` 中，对上游拒绝类失败（`FailAuth`、`FailQuota`、`FailBadRequest`、`FailContentFiltered`，排除本机路径故障 `Path` 与部署存储故障 `Infra`），按当前渠道连续失败次数一律收口到最多 2 次快速重试（共 3 次请求、约 1.5 秒退避）且静默不发 `run_retry` 提示（`Decision.Quiet = true`）；混合序列按总连续次数单调判定（如两次 503 后遇 401 立即切换，401 后遇 503 仍享完整预算并恢复可见提示）。`LinkRefused` 的第 1 次内联图重试照常执行。
+  2. **HTTP 分类补齐**：`ClassifyHTTP` 补入 `402 -> FailQuota`、`408 -> FailUnavailable`；正文计费标记补入 `insufficient_balance`、`insufficient_credits`、`insufficient credits`、`insufficient_user_quota`、`余额不足`（刻意不收 `quota_exceeded`/`quota exceeded`，以免每分钟限流 429 被误判为余额耗尽）；瞬态正文补入 `too many requests`/`rate limit`（`FailRateLimited`）与 `overloaded`/`service unavailable`/`temporarily unavailable`/`server is busy`/`system is busy`/`too busy`/`model is busy`（`FailUnavailable`），防止 400 包壳瞬态故障被误压。
+  3. **冷热缓存区分**：无活跃 Prompt Cache 热度且存在健康可用替代渠道、非探活、非用户显式指定、非手动切换模式的渠道进入冷启动模式（`RouteCursor.Cold = true`），按 `min(FastRetries, MaxRetries)` 执行静默快速重试后切换；已被标为 suspect 的渠道仍优先走固定 1 次静默探活（`Probing` 优先于 `Cold`）；不可切换类故障（部署存储故障 `Infra`，或同一故障电脑外已无可用替代渠道的 `Path` 故障）不受渠道快速失败上限与静默约束，仍按完整 `MaxRetries` 可见重试；聚合渠道内部来源不套用冷启动上限（仍共用 `Decide` 的拒绝类上限）。跨运行热度存于 `RouteState.WarmAt`（`routeRow` 的可选 JSON 字段 `warm_at`，零 SQL 迁移、向后回滚兼容），`StartChain` 与 `RoutePreview` 绝不读取 `WarmAt`，首选渠道 `ServedAt` 保持为零以守住重排语义；单次运行内已服务的候选另记内存热度以跨 `reload` 生效；首选渠道只在距上次落盘 `WarmAt` 满 `StickyTTL/2` 时预刷新写库，不增加常规轮次的数据库写入。
+  4. **静默与预算归属领域**：由 `Decision.Quiet` 与 `Decision.Budget` 统一表达静默重试与有效重试预算，`model/app` 仅映射 `silent := c.quiet && !c.machineRetry` 与可见通知的 `MaxRetries`，不改动前端。
+- **没选什么**：把 401/402/400/内容过滤改成 0 次重试（会破坏 D-i-2 保护中转站透传单上游没余额/被封及偶发 400 的初衷）；复用 `ServedAt` 记录首选渠道热度（会让 `StartChain` 误粘旧首选渠道、破坏重排即生效语义）；用进程内内存表记录冷热（违背三种形态一份代码且重启丢失）；新增可调配置项或 SQL 迁移；把 `quota_exceeded` 放进 `FailQuota`。
+- **为什么**：旧基线对确定性鉴权/欠费/错误请求和无缓存可保的冷启动首选渠道同样跑满 10 次退避（约两分半），用户长时间卡在必然失败或毫无缓存损失的渠道上；保留 2 次约 1.5 秒的静默重试既完整保住中转站多上游轮转与偶发 400 的自愈能力，又消除短暂重试提示的视觉噪音，同时让已有热缓存的渠道继续享有完整 10 次可见重试与手动切渠道入口。三种部署形态共用同一路径，零表结构改动，上一版回滚忽略 `warm_at` 仅安全降级为冷启动，每轮语句/事务/往返增量为 0（长运行跨过 `StickyTTL/2` 时最多增加 1 次预刷新写）。
+- **何时重新考虑**：若上游普遍提供稳定的跨渠道缓存迁移或后端引入独立主动健康探测替代请求内冷启动探路时，再评估是否进一步收紧冷启动重试次数。

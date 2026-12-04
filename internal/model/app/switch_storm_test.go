@@ -43,15 +43,20 @@ func TestSwitchNowStormNoLeak(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var chA domain.ChannelID
 		for _, key := range []string{"a", "b"} {
 			ch, err := e.channels.Create(ctx, app.CreateChannelInput{Scope: scope, Name: key, ClientKey: key, BaseURL: ups[key].URL(), Format: domain.FormatOpenAI, Location: server, Key: app.Key{Plain: kernel.NewSecret("sk-fixture")}})
 			if err != nil {
 				t.Fatal(err)
 			}
+			if key == "a" {
+				chA = ch.ID
+			}
 			m = bind(t, e, owner, m, ch.ID, "chat")
 		}
+		routes := modelsql.NewRoutes(e.db)
 		newRouter := func() *app.Router {
-			return e.realRouter(t, modelsql.NewRoutes(e.db), app.UsageLog{Begin: e.usage, Finish: discardFinish{}},
+			return e.realRouter(t, routes, app.UsageLog{Begin: e.usage, Finish: discardFinish{}},
 				app.NewCredentials(e.sealer, nil, nil, e.sealer),
 				app.WithRetryPolicy(domain.RetryPolicy{MaxRetries: domain.MaxRetries}),
 				app.WithBackoff(func(int) time.Duration { return time.Hour }))
@@ -63,6 +68,14 @@ func TestSwitchNowStormNoLeak(t *testing.T) {
 		start := func(i int) kernel.BranchID {
 			branch := kernel.BranchID(fmt.Sprintf("branch-%d", i))
 			run := kernel.RunID(fmt.Sprintf("run-%d", i))
+			if err := routes.SaveRoute(ctx, owner, branch, domain.RouteState{
+				Model:   m.ID,
+				Run:     "run-warm",
+				Channel: domain.ChannelRef{ID: chA, Upstream: "chat", Key: "a", Name: "a"},
+				WarmAt:  time.Now(),
+			}, nil); err != nil {
+				t.Fatal(err)
+			}
 			bound, err := router.Bind(ctx, app.CallSpec{Owner: owner, Branch: branch, Run: run, Root: run, Model: m.ID, Purpose: "chat",
 				Lease: storetest.TakeOver(t, e.db, kernel.WriterKey(branch), true), Notices: &retrySignal{ready: ready}})
 			if err != nil {

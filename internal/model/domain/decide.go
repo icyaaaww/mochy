@@ -108,6 +108,9 @@ type Chain struct {
 	// Next: there is a channel to move to (the one a switch names, or the
 	// next from the top not spent).
 	Next bool
+	// Quiet: the channel is in a fast silent mode (suspect probing or cold
+	// start with a healthy alternative), so retries emit no retry notice.
+	Quiet bool
 }
 
 // Decision is the one answer to a failed model call.
@@ -116,6 +119,11 @@ type Decision struct {
 	// Inline: the retry sends the call's images inline, the upstream could
 	// not fetch their links.
 	Inline bool
+	// Quiet: the retry should not emit a user-facing retry notice (suspect
+	// probe, cold start, or refusal-capped retry).
+	Quiet bool
+	// Budget: the effective retry budget for this retry decision.
+	Budget int
 	// Blame: the channel should be marked suspect for SuspectWindow (either
 	// its retries were spent on its own failures, or the user manually
 	// skipped it). Failed paths, deployment infra errors, and automatic
@@ -129,19 +137,23 @@ type Decision struct {
 }
 
 // Decide is the decision after a failed model call, the only place that
-// judges one. Every failure a retry might fix is retried: a relay passes on
-// an upstream's "no balance" or "banned" that another upstream may not
-// have, and some upstreams fail a request at random (glm's "tools[0].name
-// is invalid"). Only a stop, a request that cannot be built, a request
-// too long for the window and storage that stays down end the call, and
-// only a key or client that cannot work, or a balance used up, gives the
-// channel up at once. An overflow is the run's to answer by compacting its
-// context, not the channel's failure: it is not retried, counted or
-// blamed. A failed path (the user's computer) is retried like any failure
-// (it may come back), then gives up every channel sent from it, blaming
-// none; Next must then name a channel sent from elsewhere.
-// A channel given up moves the call on by itself, or by hand on the user's
-// word; otherwise the run stops on it.
+// judges one. Transient failures (rate limit, unavailable, interrupted) get
+// the channel's full retry budget when the channel has warm prompt cache or
+// no healthy alternative; a cold channel with a healthy alternative gets
+// FastRetries silent retries before failing over, and a suspect channel gets
+// SuspectRetries silent probe retry. Upstream refusal classes (auth, quota,
+// bad_request, content_filtered) are always capped at FastRetries silent
+// retries: enough to absorb a relay forwarding one upstream's balance/ban or
+// a stochastic 400/filter without stalling for minutes on a deterministic
+// refusal. Only a stop, a request that cannot be built, a request too long
+// for the window and storage that stays down end the call, and only a key or
+// client that cannot work, or a balance used up, gives the channel up at
+// once. An overflow is the run's to answer by compacting its context, not
+// the channel's failure: it is not retried, counted or blamed. A failed path
+// (the user's computer) is retried like any failure (it may come back), then
+// gives up every channel sent from it, blaming none; Next must then name a
+// channel sent from elsewhere. A channel given up moves the call on by
+// itself, or by hand on the user's word; otherwise the run stops on it.
 func Decide(f Failure, c Chain) Decision {
 	if f.Class == FailCanceled || f.Class == FailContextOverflow || f.Local {
 		return Decision{Verdict: End}
@@ -161,8 +173,13 @@ func Decide(f Failure, c Chain) Decision {
 			}
 		}
 	}
-	if !f.Skipped && f.Setup == "" && !f.SlowTTFT && !f.HardTimeout && c.Calls <= c.Budget {
-		return Decision{Verdict: Retry, Inline: f.LinkRefused}
+	budget, quiet := c.Budget, c.Quiet
+	if f.Class.refusal() && f.Path == "" && !f.Infra {
+		budget = min(budget, FastRetries)
+		quiet = true
+	}
+	if !f.Skipped && f.Setup == "" && !f.SlowTTFT && !f.HardTimeout && c.Calls <= budget {
+		return Decision{Verdict: Retry, Inline: f.LinkRefused, Quiet: quiet, Budget: budget}
 	}
 	if f.Infra && !f.Skipped {
 		return Decision{Verdict: End}

@@ -35,7 +35,7 @@ func (c *call) restoreInner(saved *domain.RouteState) error {
 		c.claimed = false
 	}
 	now := c.r.opts.clock.Now()
-	in.Enter(now)
+	in.Enter(now, false)
 	if c.spec.AllowSalvage && c.spec.Run != "" && saved != nil && saved.Run == c.spec.Run && !saved.Switch && pub.Matches(saved.Channel) &&
 		saved.Inner != nil && saved.Inner.Model == pub.Group.Model &&
 		in.Candidates[in.At].Matches(saved.Inner.Channel) && saved.Inner.Calls > 0 {
@@ -136,7 +136,7 @@ func (c *call) judgeSource(leaf domain.Candidate, f domain.Failure, now time.Tim
 	if d.Verdict == domain.Switch {
 		c.lastInfra = false
 		in.At = next
-		in.Enter(now)
+		in.Enter(now, false)
 		state := c.stateLocked()
 		return d, &state
 	}

@@ -22,31 +22,32 @@ func spend(t *testing.T, f Failure, ch Chain) (int, Decision) {
 }
 
 // Old TestSeriesErrorClasses: what cannot change by retrying moves on at
-// once; what a retry might fix, upstream rejections a relay may pass on
-// included, is retried; a stop, a request that cannot be built and a
-// request too long for the window (old compactsOverflow) end the call.
+// once; transient failures get the full budget while upstream refusals are
+// capped at FastRetries silent attempts; a stop, a request that cannot be
+// built and a request too long for the window end the call.
 func TestDecideErrorClasses(t *testing.T) {
 	auto := Chain{Budget: MaxRetries, Next: true}
 	for _, c := range []struct {
 		name  string
 		f     Failure
 		calls int // until the channel gives up; 0: the call ends at once
+		quiet bool
 	}{
-		{"overloaded", Failure{Class: FailUnavailable}, 11},
-		{"relayed no balance", Failure{Class: FailQuota}, 11},
-		{"relayed banned", Failure{Class: FailAuth}, 11},
-		{"rate limited", Failure{Class: FailRateLimited}, 11},
-		{"plain 400 (glm tools[0].name is invalid)", Failure{Class: FailBadRequest}, 11},
-		{"image link", Failure{Class: FailBadRequest, LinkRefused: true}, 11},
-		{"content filtered", Failure{Class: FailContentFiltered}, 11},
-		{"interrupted", Failure{Class: FailInterrupted}, 11},
-		{"undecryptable key", Failure{Class: FailUnavailable, Setup: ReasonDecryptFailed}, 1},
-		{"client not built", Failure{Class: FailUnavailable, Setup: ReasonModelCreateFailed}, 1},
-		{"balance used up", Failure{Class: FailUnavailable, Setup: ReasonCreditsExhausted}, 1},
-		{"address on a private network", Failure{Class: FailUnavailable, Setup: ReasonPrivateNetwork}, 1},
-		{"run stopped", Failure{Class: FailCanceled}, 0},
-		{"request not buildable", Failure{Class: FailBadRequest, Local: true}, 0},
-		{"context too long", Failure{Class: FailContextOverflow}, 0},
+		{"overloaded", Failure{Class: FailUnavailable}, 11, false},
+		{"relayed no balance", Failure{Class: FailQuota}, 3, true},
+		{"relayed banned", Failure{Class: FailAuth}, 3, true},
+		{"rate limited", Failure{Class: FailRateLimited}, 11, false},
+		{"plain 400", Failure{Class: FailBadRequest}, 3, true},
+		{"image link", Failure{Class: FailBadRequest, LinkRefused: true}, 3, true},
+		{"content filtered", Failure{Class: FailContentFiltered}, 3, true},
+		{"interrupted", Failure{Class: FailInterrupted}, 11, false},
+		{"undecryptable key", Failure{Class: FailUnavailable, Setup: ReasonDecryptFailed}, 1, false},
+		{"client not built", Failure{Class: FailUnavailable, Setup: ReasonModelCreateFailed}, 1, false},
+		{"balance used up", Failure{Class: FailUnavailable, Setup: ReasonCreditsExhausted}, 1, false},
+		{"address on a private network", Failure{Class: FailUnavailable, Setup: ReasonPrivateNetwork}, 1, false},
+		{"run stopped", Failure{Class: FailCanceled}, 0, false},
+		{"request not buildable", Failure{Class: FailBadRequest, Local: true}, 0, false},
+		{"context too long", Failure{Class: FailContextOverflow}, 0, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.calls == 0 {
@@ -66,10 +67,44 @@ func TestDecideErrorClasses(t *testing.T) {
 			if d.Reason != want || !d.Blame {
 				t.Fatalf("decision %+v, want reason %s and blame", d, want)
 			}
-			if r := Decide(c.f, Chain{Calls: 1, Budget: MaxRetries, Next: true}); c.calls > 1 && r.Inline != c.f.LinkRefused {
-				t.Fatalf("retry %+v: inline images %v", r, c.f.LinkRefused)
+			if r := Decide(c.f, Chain{Calls: 1, Budget: MaxRetries, Next: true}); c.calls > 1 && (r.Inline != c.f.LinkRefused || r.Quiet != c.quiet) {
+				t.Fatalf("retry %+v: inline=%v want %v, quiet=%v want %v", r, r.Inline, c.f.LinkRefused, r.Quiet, c.quiet)
 			}
 		})
+	}
+}
+
+func TestDecideRefusalCapMixedAndExemptions(t *testing.T) {
+	// Mixed sequence: 503, 503, then 401 (Calls=3) switches immediately.
+	if d := Decide(Failure{Class: FailAuth}, Chain{Calls: 3, Budget: MaxRetries, Next: true}); d.Verdict != Switch || !d.Blame || d.Reason != ReasonRetriesExhausted {
+		t.Fatalf("503,503,401 -> %+v, want Switch", d)
+	}
+	// Mixed sequence: 401 (Calls=1) is quiet retry, then 503 (Calls=2) keeps full budget and is visible.
+	if d := Decide(Failure{Class: FailAuth}, Chain{Calls: 1, Budget: MaxRetries, Next: true}); d.Verdict != Retry || !d.Quiet {
+		t.Fatalf("401 call 1 -> %+v, want Retry Quiet=true", d)
+	}
+	if d := Decide(Failure{Class: FailUnavailable}, Chain{Calls: 2, Budget: MaxRetries, Next: true}); d.Verdict != Retry || d.Quiet {
+		t.Fatalf("401 then 503 call 2 -> %+v, want Retry Quiet=false", d)
+	}
+	// Probing budget (1) stays tighter than FastRetries (2).
+	if d := Decide(Failure{Class: FailQuota}, Chain{Calls: 2, Budget: SuspectRetries, Next: true, Quiet: true}); d.Verdict != Switch {
+		t.Fatalf("probing + refusal call 2 -> %+v, want Switch", d)
+	}
+	// Chain.Quiet propagates to transient retries (cold/probing).
+	if d := Decide(Failure{Class: FailUnavailable}, Chain{Calls: 1, Budget: FastRetries, Next: true, Quiet: true}); d.Verdict != Retry || !d.Quiet {
+		t.Fatalf("quiet transient -> %+v, want Retry Quiet=true", d)
+	}
+	// Path and Infra failures are exempt from the refusal cap and forced silence.
+	if d := Decide(Failure{Class: FailAuth, Path: ReasonMachineUnavailable}, Chain{Calls: FastRetries + 1, Budget: MaxRetries, Next: true}); d.Verdict != Retry || d.Quiet {
+		t.Fatalf("path failure with refusal class -> %+v, want visible Retry", d)
+	}
+	if d := Decide(Failure{Class: FailBadRequest, Infra: true}, Chain{Calls: FastRetries + 1, Budget: MaxRetries, Next: true}); d.Verdict != Retry || d.Quiet {
+		t.Fatalf("infra failure with refusal class -> %+v, want visible Retry", d)
+	}
+	// Single-channel refusal caps at FastRetries then stops with StopAllChannels.
+	n, d := spend(t, Failure{Class: FailAuth}, Chain{Budget: MaxRetries, Next: false})
+	if n != FastRetries+1 || d.Verdict != Stop || d.Stop != StopAllChannels {
+		t.Fatalf("single channel 401: calls=%d d=%+v, want %d StopAllChannels", n, d, FastRetries+1)
 	}
 }
 

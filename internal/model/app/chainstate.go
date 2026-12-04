@@ -29,6 +29,21 @@ func higherHopSkipped(hops []domain.Hop) bool {
 	return false
 }
 
+// warmLocked reports whether cand has warm prompt cache for this branch:
+// either served earlier in the same call (surviving reload) or within
+// cand's StickyTTL from the branch's last serve on cand. Caller holds mu.
+// Invariant: !c.servedAt.After(c.warmAt), so c.warmAt always reflects the
+// latest served timestamp.
+func (c *call) warmLocked(cand domain.Candidate, now time.Time) bool {
+	if c.warmKeys[cand.HealthKey()] {
+		return true
+	}
+	if cand.Policy.StickyTTL <= 0 || c.warmAt.IsZero() {
+		return false
+	}
+	return !now.Before(c.warmAt) && now.Sub(c.warmAt) < cand.Policy.StickyTTL
+}
+
 // stateLocked is the chain as the branch records it; recording it claims
 // the row for this run. Caller holds mu.
 func (c *call) stateLocked() domain.RouteState {
@@ -45,7 +60,7 @@ func (c *call) routeState() domain.RouteState {
 		}
 	}
 	s := domain.RouteState{Inner: inner, Model: c.model, Run: c.spec.Run, Admit: c.spec.Admit, Channel: c.Candidates[c.At].Ref(),
-		Failed: domain.SortedKeys(c.Spent), Chosen: c.Chosen, ServedAt: c.servedAt}
+		Failed: domain.SortedKeys(c.Spent), Chosen: c.Chosen, ServedAt: c.servedAt, WarmAt: c.warmAt}
 	if !c.spec.AllowSalvage && c.preservedCalls > 0 && sameChannel(c.preservedCallsChan, c.Candidates[c.At]) {
 		s.Calls = c.preservedCalls
 	}
@@ -65,11 +80,13 @@ func (c *call) salvageRouteStateLocked() domain.RouteState {
 }
 
 // stopRouteStateLocked snapshots the chain for a Stop verdict, clearing
-// stickiness and keeping a manually-stopped channel out of Failed so continue
-// stays on it. Caller holds mu.
+// stickiness and warmth and keeping a manually-stopped channel out of Failed
+// so continue stays on it. Caller holds mu.
 func (c *call) stopRouteStateLocked(d domain.Decision, cand domain.Candidate, stop *domain.RouteStop) domain.RouteState {
 	c.servedAt = time.Time{}
 	c.savedServedAt = time.Time{}
+	c.warmAt = time.Time{}
+	c.savedWarmAt = time.Time{}
 	s := c.stateLocked()
 	if d.Stop == domain.StopChannelFailed {
 		s.Failed = slices.DeleteFunc(s.Failed, func(k string) bool { return k == cand.HealthKey() })

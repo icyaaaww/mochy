@@ -40,15 +40,16 @@ func TestChainRetriesTheTopAfterAServedCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Release()
-	if reply, err := turn(t, b); err != nil || reply != "ok" || e.sender.count("a") != 11 || e.sender.count("b") != 1 {
+	// Cold primary A fails fast (3 calls) before falling back to B.
+	if reply, err := turn(t, b); err != nil || reply != "ok" || e.sender.count("a") != domain.FastRetries+1 || e.sender.count("b") != 1 {
 		t.Fatalf("first turn: %q %v, calls %d/%d", reply, err, e.sender.count("a"), e.sender.count("b"))
 	}
-	// B serves a while, then fails: A, suspect, is tried first, briefly,
-	// then C, which A's chain never reached.
+	// B is now warm in-run so it gets full retries (11) before failing over:
+	// A, suspect, is probed briefly (2), then C, which A's chain never reached.
 	if reply, err := turn(t, b); err != nil || reply != "ok" {
 		t.Fatalf("second turn: %q %v", reply, err)
 	}
-	if a, bb, c := e.sender.count("a"), e.sender.count("b"), e.sender.count("c"); a != 13 || bb != 12 || c != 1 {
+	if a, bb, c := e.sender.count("a"), e.sender.count("b"), e.sender.count("c"); a != 5 || bb != 12 || c != 1 {
 		t.Fatalf("calls %d/%d/%d", a, bb, c)
 	}
 	if got := e.states.markLog(); !slices.Equal(got, []string{"failed " + hk("a"), "failed " + hk("b"), "failed " + hk("a")}) {
@@ -61,8 +62,9 @@ func TestChainRetriesTheTopAfterAServedCall(t *testing.T) {
 
 // Old TestSeriesDoesNotGoBackWithinAFailureChain and
 // TestAllSuspectChainGetsFullRetries: channels spent one after another,
-// with no call served between, are not tried again: A, then B, then C,
-// each in full even when every one is suspect.
+// with no call served between, are not tried again. Cold channels with a
+// healthy alternative fast-forward (3 calls) to the last resort (11 calls),
+// while an all-suspect chain gives every channel its full 11 calls.
 func TestChainDoesNotGoBack(t *testing.T) {
 	for _, suspect := range []bool{false, true} {
 		e := newBindEnv(t, "a", "b", "c")
@@ -79,9 +81,13 @@ func TestChainDoesNotGoBack(t *testing.T) {
 		if !errors.As(err, &ce) || ce.Stop == nil || ce.Stop.Kind != domain.StopAllChannels {
 			t.Fatalf("suspect=%v: %v", suspect, err)
 		}
+		want := map[string]int{"a": domain.FastRetries + 1, "b": domain.FastRetries + 1, "c": domain.MaxRetries + 1}
+		if suspect {
+			want = map[string]int{"a": domain.MaxRetries + 1, "b": domain.MaxRetries + 1, "c": domain.MaxRetries + 1}
+		}
 		for _, id := range []string{"a", "b", "c"} {
-			if n := e.sender.count(id); n != 11 {
-				t.Fatalf("suspect=%v: %s called %d times", suspect, id, n)
+			if n := e.sender.count(id); n != want[id] {
+				t.Fatalf("suspect=%v: %s called %d times, want %d", suspect, id, n, want[id])
 			}
 		}
 	}
@@ -98,19 +104,24 @@ func TestSuspectShortenedOnlyWithSomewhereBetter(t *testing.T) {
 		suspect []string
 		spent   []string
 		window  time.Duration
+		warmA   bool
 		want    int
 	}{
-		{"healthy channel left", []domain.ChannelID{"a", "b", "c"}, []string{"a"}, nil, 0, 2},
-		{"only channel", []domain.ChannelID{"a"}, []string{"a"}, nil, 0, 11},
-		{"every other channel suspect", []domain.ChannelID{"a", "b", "c"}, []string{"a", "b", "c"}, nil, 0, 11},
-		{"every other channel spent", []domain.ChannelID{"a", "b", "c"}, []string{"a"}, []string{"b", "c"}, 0, 11},
-		{"the healthy one spent", []domain.ChannelID{"a", "b", "c"}, []string{"a", "b"}, []string{"c"}, 0, 11},
-		{"marked past the window", []domain.ChannelID{"a", "b"}, []string{"a"}, nil, domain.SuspectWindow, 11},
+		{"healthy channel left", []domain.ChannelID{"a", "b", "c"}, []string{"a"}, nil, 0, false, 2},
+		{"only channel", []domain.ChannelID{"a"}, []string{"a"}, nil, 0, false, 11},
+		{"every other channel suspect", []domain.ChannelID{"a", "b", "c"}, []string{"a", "b", "c"}, nil, 0, false, 11},
+		{"every other channel spent", []domain.ChannelID{"a", "b", "c"}, []string{"a"}, []string{"b", "c"}, 0, false, 11},
+		{"the healthy one spent", []domain.ChannelID{"a", "b", "c"}, []string{"a", "b"}, []string{"c"}, 0, false, 11},
+		{"marked past the window cold", []domain.ChannelID{"a", "b"}, []string{"a"}, nil, domain.SuspectWindow, false, 3},
+		{"marked past the window warm", []domain.ChannelID{"a", "b"}, []string{"a"}, nil, domain.SuspectWindow, true, 11},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newBindEnv(t, c.chans...)
 			for _, id := range c.suspect {
 				e.states.failures[hk(id)] = recent.Add(-c.window)
+			}
+			if c.warmA {
+				e.warm("a")
 			}
 			if c.spent != nil {
 				var keys []string
@@ -229,14 +240,14 @@ func TestContinueAfterEveryChannelFailedStartsOver(t *testing.T) {
 		t.Fatalf("end recorded %+v", s)
 	}
 	// Continued by hand, the recorded chain is taken up: with every
-	// channel spent it starts over from the top, A in full.
+	// channel spent it starts over from the top, A in full (3 cold + 11 chosen = 14).
 	e.manual()
 	if err := e.router.Continue(context.Background(), owner, "b1", "k2", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	e.spec.Run, e.spec.Admit = "run-2", "k2"
 	e.sender.script["a"] = failing(10, 503, overloaded)
-	if reply, err := e.run(t, nil, true); err != nil || reply != "ok" || e.sender.count("a") != 22 {
+	if reply, err := e.run(t, nil, true); err != nil || reply != "ok" || e.sender.count("a") != 14 {
 		t.Fatalf("continue: %q %v, a called %d times", reply, err, e.sender.count("a"))
 	}
 }
@@ -421,7 +432,7 @@ func TestStickyFallbackWithinTTLSlidingAndExpiry(t *testing.T) {
 	clock := logicalclock.New(t0)
 	e := newBindEnv(t, "a", "b")
 	e.router.opts.clock = clock
-	e.sender.script["a"] = failing(11, 503, overloaded)
+	e.sender.script["a"] = failing(domain.FastRetries+1, 503, overloaded)
 
 	// Run 1 falls back from a to b and records ServedAt = t0.
 	if _, err := e.run(t, nil, true); err != nil {

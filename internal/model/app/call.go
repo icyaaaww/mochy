@@ -64,6 +64,11 @@ type call struct {
 	higherHopSkipped    bool // a bound machine hop ahead of Candidates[0] was skipped
 	servedAt            time.Time
 	savedServedAt       time.Time
+	warmAt              time.Time
+	savedWarmAt         time.Time
+	warmKeys            map[string]bool
+	quiet               bool
+	retryBudget         int
 	slowNotified        bool // slow-TTFT notice already emitted for the current aggregate pass
 	machineRetry        bool // a computer path failed and the next retry announces its reconnect phases
 	machineRecovering   bool
@@ -114,9 +119,19 @@ func (r *Router) Bind(ctx context.Context, spec CallSpec) (Bound, error) {
 	}
 	if prev := in.Route; prev != nil && sameChannel(prev.Channel, c.Candidates[c.At]) {
 		c.claimed = prev.Run == spec.Run && prev.Admit == spec.Admit && !prev.Switch
-		if !prev.Switch && prev.Model == c.model && !prev.ServedAt.IsZero() && (st.Sticky || c.claimed || c.Manual) {
-			c.servedAt = prev.ServedAt
-			c.savedServedAt = prev.ServedAt
+		if !prev.Switch && prev.Model == c.model {
+			if !prev.ServedAt.IsZero() && (st.Sticky || c.claimed || c.Manual) {
+				c.servedAt = prev.ServedAt
+				c.savedServedAt = prev.ServedAt
+			}
+			w := prev.WarmAt
+			if prev.ServedAt.After(w) {
+				w = prev.ServedAt
+			}
+			if !w.IsZero() {
+				c.warmAt = w
+				c.savedWarmAt = w
+			}
 		}
 	}
 	c.enter(c.r.opts.clock.Now())
@@ -177,11 +192,13 @@ func (c *call) place(s *domain.RouteState) (domain.Start, error) {
 // Entering a new public candidate also clears its last user-facing error and
 // path/infra failure memory.
 func (c *call) enter(now time.Time) {
-	c.RouteCursor.Enter(now)
+	c.RouteCursor.Enter(now, !c.warmLocked(c.Candidates[c.At], now))
 	c.lastErr = nil
 	c.lastPath = ""
 	c.lastInfra = false
 	c.slowNotified = false
+	c.quiet = false
+	c.retryBudget = 0
 }
 
 // next is the candidate of this attempt: the same one after a retry, which
@@ -247,6 +264,8 @@ func (c *call) reload(ctx context.Context) error {
 		c.claimed = false
 		c.servedAt = time.Time{}
 		c.savedServedAt = time.Time{}
+		c.warmAt = time.Time{}
+		c.savedWarmAt = time.Time{}
 		if placed.Gone != nil {
 			fb = &Fallback{From: *placed.Gone, To: c.Candidates[c.At].Ref(), Reason: domain.ReasonChannelUnavailable,
 				Attempt: c.At, Err: &domain.ChannelGoneError{Channel: *placed.Gone}}
@@ -263,14 +282,15 @@ func (c *call) reload(ctx context.Context) error {
 
 // before announces a retry on cand and waits out its backoff; a switch the
 // user asks for from this channel during the wait ends it with errSkipped.
-// Ordinary retries during silent suspect probing skip the retry notice so
-// the client does not flash transient errors before moving on.
+// Ordinary retries in a quiet mode (suspect probing, cold start, or refusal
+// fast-fail) skip the retry notice so the client does not flash transient
+// errors before moving on.
 func (c *call) before(ctx context.Context, cand domain.Candidate) error {
 	c.mu.Lock()
 	phase := ""
 	reason := RetryRequestFailed
 	delay := c.delay(c.Policy, c.Calls)
-	silent := c.Probing && !c.machineRetry
+	silent := c.quiet && !c.machineRetry
 	if c.machineRetry {
 		reason = RetryMachineDisconnected
 		phase = "waiting"
@@ -278,7 +298,11 @@ func (c *call) before(ctx context.Context, cand domain.Candidate) error {
 		c.machineRetry = false
 		c.machineRecovering = true
 	}
-	r := Retry{Reason: reason, Phase: phase, Attempt: c.Calls, MaxRetries: c.Budget, Channel: cand.Ref(),
+	maxRetries := c.retryBudget
+	if maxRetries == 0 {
+		maxRetries = c.Budget
+	}
+	r := Retry{Reason: reason, Phase: phase, Attempt: c.Calls, MaxRetries: maxRetries, Channel: cand.Ref(),
 		Switchable: c.switchableLocked(), Err: c.lastErr, Delay: delay}
 	c.mu.Unlock()
 	if !silent {
@@ -357,6 +381,7 @@ func (c *call) consumeRouteClearLocked() *domain.RouteState {
 		c.hadPersistedCalls = false
 		if sameChannel(s.Channel, c.Candidates[c.At]) {
 			c.savedServedAt = s.ServedAt
+			c.savedWarmAt = s.WarmAt
 		}
 	}
 	return s
@@ -484,7 +509,7 @@ func (c *call) failedSplit(ctx context.Context, cand domain.Candidate, f domain.
 		c.machineRetry = false
 		c.machineRecovering = false
 	}
-	c.verdict, c.dest, c.destUser = d, dest, user
+	c.verdict, c.dest, c.destUser, c.quiet, c.retryBudget = d, dest, user, d.Quiet, d.Budget
 	if d.Inline {
 		c.media.refuse(cand.Channel)
 	}
@@ -611,6 +636,8 @@ func (c *call) advanceLocked(d domain.Decision) Fallback {
 	c.At, c.Chosen = c.dest, c.destUser
 	c.servedAt = time.Time{}
 	c.savedServedAt = time.Time{}
+	c.warmAt = time.Time{}
+	c.savedWarmAt = time.Time{}
 	c.enter(c.r.opts.clock.Now())
 	return fb
 }
@@ -642,16 +669,24 @@ func (c *call) servedOrSkipped(ctx context.Context, cand, public domain.Candidat
 	c.lastErr = nil
 	c.lastPath = ""
 	c.lastInfra = false
+	c.quiet = false
+	c.retryBudget = 0
 	c.skip.take("")
 	recovered := c.machineRecovering
 	c.machineRecovering = false
+	if c.warmKeys == nil {
+		c.warmKeys = map[string]bool{}
+	}
+	c.warmKeys[cand.HealthKey()] = true
+	c.warmAt = attemptStart
 	nonPrimary := c.isNonPrimaryLocked()
 	if nonPrimary {
 		c.servedAt = attemptStart
 	} else {
 		c.servedAt = time.Time{}
 	}
-	write := cleared || !c.claimed ||
+	warmRefresh := cand.Policy.StickyTTL > 0 && (c.savedWarmAt.IsZero() || attemptStart.Sub(c.savedWarmAt) >= cand.Policy.StickyTTL/2)
+	write := cleared || !c.claimed || warmRefresh ||
 		(nonPrimary && (c.savedServedAt.IsZero() || !attemptStart.Equal(c.savedServedAt))) ||
 		(!nonPrimary && !c.savedServedAt.IsZero())
 	var s domain.RouteState
@@ -681,6 +716,7 @@ func (c *call) servedOrSkipped(ctx context.Context, cand, public domain.Candidat
 		c.mu.Lock()
 		if sameChannel(s.Channel, c.Candidates[c.At]) {
 			c.savedServedAt = s.ServedAt
+			c.savedWarmAt = s.WarmAt
 		}
 		c.mu.Unlock()
 	}

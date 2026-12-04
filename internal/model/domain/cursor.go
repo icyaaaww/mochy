@@ -17,11 +17,16 @@ type RouteCursor struct {
 	// suspect probing (marked within SuspectWindow, a healthy unspent
 	// alternative remains, and not explicitly chosen by the user).
 	Probing bool
+	// Cold reports that the current candidate has no active prompt-cache
+	// warmth, is not suspect-probing, has a healthy unspent alternative,
+	// and is neither explicitly chosen nor in manual mode; it gets
+	// FastRetries silent retries before failing over.
+	Cold bool
 }
 
-// Enter freezes the retry budget, silent-probe mode and the failure this
-// candidate can clear.
-func (c *RouteCursor) Enter(now time.Time) {
+// Enter freezes the retry budget, silent-probe / cold-start mode and the
+// failure this candidate can clear.
+func (c *RouteCursor) Enter(now time.Time, cold bool) {
 	suspect := func(cd Candidate) bool {
 		at, ok := c.Failures[cd.HealthKey()]
 		return ok && now.Sub(at) < c.Policy.SuspectWindow
@@ -36,15 +41,22 @@ func (c *RouteCursor) Enter(now time.Time) {
 		c.observed = c.Failures[cd.HealthKey()]
 	}
 	c.Probing = !c.observed.IsZero() && healthy && !c.Chosen
-	c.Budget = c.Policy.Budget(c.Probing)
+	c.Cold = cold && !c.Probing && healthy && !c.Chosen && !c.Manual
+	c.Budget = c.Policy.Budget(c.Probing, c.Cold)
 	c.Calls = 0
 }
 
 // Judge advances the retry count and records a failure only when the
-// candidate is spent and the failure belongs to it.
+// candidate is spent and the failure belongs to it. Non-switchable failures
+// (deployment storage errors, or path failures with no candidate off that
+// path) bypass channel fast-fail caps and silence.
 func (c *RouteCursor) Judge(f Failure, next int, now time.Time) Decision {
 	c.Calls++
-	d := Decide(f, Chain{Calls: c.Calls, Budget: c.Budget, Manual: c.Manual, Next: next >= 0})
+	budget, quiet := c.Budget, c.Probing || c.Cold
+	if f.Infra || (f.Path != "" && next < 0) {
+		budget, quiet = c.Policy.MaxRetries, false
+	}
+	d := Decide(f, Chain{Calls: c.Calls, Budget: budget, Manual: c.Manual, Next: next >= 0, Quiet: quiet})
 	if d.Verdict == Switch || d.Verdict == Stop {
 		key := c.Candidates[c.At].HealthKey()
 		c.Spent[key] = true
@@ -62,6 +74,6 @@ func (c *RouteCursor) Served() (time.Time, bool) {
 		delete(c.Failures, c.Candidates[c.At].HealthKey())
 	}
 	clear(c.Spent)
-	c.observed, c.Calls, c.Budget, c.Probing = time.Time{}, 0, c.Policy.MaxRetries, false
+	c.observed, c.Calls, c.Budget, c.Probing, c.Cold = time.Time{}, 0, c.Policy.MaxRetries, false, false
 	return mark, changed
 }

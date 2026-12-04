@@ -25,10 +25,10 @@ func customsOf(fs []frame, name string) []map[string]any {
 }
 
 // memory-2#45 and old TestMidStreamFailureDiscardsTheRound over the real
-// services: a transient 400 "tools[0].name is invalid" is retried on the
-// channel. A stream cut midway is preserved under its original identity,
-// then generated again as a new message. Each retry is announced with the
-// old run_retry fields.
+// services: a transient 400 "tools[0].name is invalid" is retried silently on
+// the channel (refusal cap). A stream cut midway is preserved under its
+// original identity, then generated again as a new message with the visible
+// retry notice (attempt=2, max_retries=10).
 func TestCompatRetriesOnTheChannel(t *testing.T) {
 	t.Parallel()
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
@@ -42,13 +42,13 @@ func TestCompatRetriesOnTheChannel(t *testing.T) {
 			t.Fatalf("stream ended %v: %v", end.ev, types(fs))
 		}
 		retries := customsOf(fs, "run_retry")
-		if len(retries) != 2 {
-			t.Fatalf("run_retry %v", retries)
+		if len(retries) != 1 {
+			t.Fatalf("run_retry %v, want 1 (400 retry silent, mid-stream cut visible)", retries)
 		}
 		r := retries[0]
-		if r["reason"] != "request_failed" || r["attempt"] != float64(1) || r["max_retries"] != float64(10) ||
+		if r["reason"] != "request_failed" || r["attempt"] != float64(2) || r["max_retries"] != float64(10) ||
 			r["channel"] != "fake" || r["provider_id"] == "" || r["error"] == "" {
-			t.Fatalf("first retry %v", r)
+			t.Fatalf("retry %v", r)
 		}
 		discards := customsOf(fs, "round_discard")
 		var starts []string
@@ -98,19 +98,22 @@ func untilCustom(s *oldStream, name string) []frame {
 }
 
 // Old TestSwitchChannelDuringRetries over the real services: a
-// switch-now while the run waits to retry its channel moves it to the next
-// at once; the old provider_fallback says the user switched, without the
-// error the retry already showed.
+// switch-now while the run waits to retry its warm channel moves it to the
+// next at once; the old provider_fallback says the user switched, without
+// the error the retry already showed.
 func TestCompatSwitchNowCutsTheWait(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
-		a := fakeoai.New(t, fakeoai.Fail(503, "overloaded"))
+		a := fakeoai.New(t, fakeoai.Text("warm"), fakeoai.Fail(503, "overloaded"))
 		b := fakeoai.New(t, fakeoai.Text("from b"))
 		p := newCompatProcWith(t, db, Options{RetryBackoff: func(int) time.Duration { return time.Hour }})
 		p.start()
 		p.configure(a)
 		p.addChannel(b, "second")
-		live := p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-switch", "", "go")))
+		// Serve one turn on primary a so its prompt cache is warm and the
+		// next turn's 503 retry is visible and switchable.
+		warm := p.send(p.chat("run-warm", "", "hi"))
+		live := p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-switch", warm.session, "go")))
 		seen := untilCustom(live, "run_retry")
 		retry := customsOf(seen, "run_retry")
 		if len(retry) != 1 || retry[0]["switchable"] != true {
@@ -128,7 +131,7 @@ func TestCompatSwitchNowCutsTheWait(t *testing.T) {
 		if len(fb) != 1 || fb[0]["reason"] != "skipped" || fb[0]["error"] != nil || fb[0]["to_provider_name"] != "second" {
 			t.Fatalf("provider_fallback %v", fb)
 		}
-		if len(a.Requests()) != 1 || len(b.Requests()) != 1 {
+		if len(a.Requests()) != 2 || len(b.Requests()) != 1 {
 			t.Fatalf("requests a=%d b=%d", len(a.Requests()), len(b.Requests()))
 		}
 		// The run ended: a switch-now reaches no call, and is accepted as the
@@ -146,13 +149,16 @@ func TestCompatSwitchNowCutsTheWait(t *testing.T) {
 func TestCompatSwitchNowReachesAnotherProcess(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, Migrations(), func(t *testing.T, db store.DB) {
-		a := fakeoai.New(t, fakeoai.Fail(503, "overloaded"))
+		a := fakeoai.New(t, fakeoai.Text("warm"), fakeoai.Fail(503, "overloaded"))
 		b := fakeoai.New(t, fakeoai.Text("from b"))
 		holder := newCompatProcWith(t, db, Options{RetryBackoff: func(int) time.Duration { return time.Hour }})
 		holder.start()
 		holder.configure(a)
 		holder.addChannel(b, "second")
-		live := holder.open(holder.request(http.MethodPost, "/api/v1/chat", holder.chat("run-peer", "", "go")))
+		// Serve one turn on primary a so the branch is warm on a and the
+		// next turn emits a visible run_retry.
+		warm := holder.send(holder.chat("run-warm-peer", "", "hi"))
+		live := holder.open(holder.request(http.MethodPost, "/api/v1/chat", holder.chat("run-peer", warm.session, "go")))
 		seen := untilCustom(live, "run_retry")
 		retry := customsOf(seen, "run_retry")
 		if len(retry) != 1 {
@@ -185,17 +191,17 @@ func TestCompatSwitchNowReachesAnotherProcess(t *testing.T) {
 		if len(fb) != 1 || fb[0]["reason"] != "skipped" || fb[0]["to_provider_name"] != "second" {
 			t.Fatalf("provider_fallback %v", fb)
 		}
-		if len(a.Requests()) != 1 || len(b.Requests()) != 1 {
+		if len(a.Requests()) != 2 || len(b.Requests()) != 1 {
 			t.Fatalf("requests a=%d b=%d", len(a.Requests()), len(b.Requests()))
 		}
 	})
 }
 
 // Old TestRunResultUsesSuccessfulFallbackChannel (code:chat#96) over the
-// real services: a channel failing its first call and every retry hands
-// the call to the next, and the reply names the upstream model that served
-// it, as the old reply's model column did: in history and in the list's
-// responders. A reply that recorded none names the catalog model.
+// real services: a cold primary failing its fast retries hands the call to
+// the next, and the reply names the upstream model that served it, as the
+// old reply's model column did: in history and in the list's responders.
+// A reply that recorded none names the catalog model.
 func TestCompatReplyNamesTheServingModel(t *testing.T) {
 	t.Parallel()
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
@@ -215,8 +221,8 @@ func TestCompatReplyNamesTheServingModel(t *testing.T) {
 			h.Messages[1]["model"] != "successful-model" {
 			t.Fatalf("history %v", h.Messages)
 		}
-		if n, m := len(a.Requests()), len(b.Requests()); n != 11 || m != 1 {
-			t.Fatalf("requests first=%d second=%d, want 11 and 1", n, m)
+		if n, m := len(a.Requests()), len(b.Requests()); n != 3 || m != 1 {
+			t.Fatalf("requests first=%d second=%d, want 3 and 1", n, m)
 		}
 		e, _ := p.waitEntry(r.thread, r.session, func(e oldEntry) bool { return e.LatestRun != nil && e.LatestRun.Status != "running" })
 		if len(e.Responders) != 1 || e.Responders[0].Model != "successful-model" {
@@ -226,9 +232,9 @@ func TestCompatReplyNamesTheServingModel(t *testing.T) {
 }
 
 // The text of one upstream failure reads the same wherever the run shows
-// it: in every retry notice on the channel, in the fallback notice that
-// leaves it, and in the error the run ends with after the last channel has
-// failed the same way (old TestErrorTextIsTheSameEverywhere).
+// it: in the fallback notice leaving the cold primary, in every retry notice
+// on the last-resort channel, and in the error the run ends with after the
+// last channel has failed the same way (old TestErrorTextIsTheSameEverywhere).
 func TestErrorTextSameInRetryFallbackAndRunError(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -253,8 +259,8 @@ func TestErrorTextSameInRetryFallbackAndRunError(t *testing.T) {
 					t.Fatalf("run ends %v, want an error carrying %q", end.ev, tc.upstream)
 				}
 				retries, fb := customsOf(fs, "run_retry"), customsOf(fs, "provider_fallback")
-				if len(retries) != 20 || len(fb) != 1 {
-					t.Fatalf("%d retry notices and %d fallbacks, want 10 retries on each of two channels and one fallback", len(retries), len(fb))
+				if len(retries) != 10 || len(fb) != 1 {
+					t.Fatalf("%d retry notices and %d fallbacks, want 10 retries on the last channel and one fallback", len(retries), len(fb))
 				}
 				for i, r := range retries {
 					if r["error"] != want {

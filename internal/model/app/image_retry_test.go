@@ -28,10 +28,10 @@ func sentImage(t *testing.T, in []*schema.Message) *schema.MessageInputImage {
 }
 
 // Model rows 54 and 65 (old TestChatImageLinkRefusedRetriesInline): an
-// upstream that cannot fetch the signed link is retried on the same
-// channel with base64 alone, announced as a retry like any other; no
-// channel switch. The channel keeps sending inline for the rest of the
-// call.
+// upstream that cannot fetch the signed link is retried silently on the same
+// channel with base64 alone (bad_request fast-fail cap still runs inline retry
+// #1 quietly); no channel switch. The channel keeps sending inline for the
+// rest of the call.
 func TestLinkRefusedRetriesInline(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		e := newBindEnv(t, "a", "b")
@@ -56,9 +56,8 @@ func TestLinkRefusedRetriesInline(t *testing.T) {
 		if again := sentImage(t, e.chats.inputs[1]); again.URL != nil || again.Base64Data == nil {
 			t.Fatalf("retry = %+v", again.MessagePartCommon)
 		}
-		if len(retries) != 1 || retries[0].Reason != RetryRequestFailed || retries[0].Attempt != 1 ||
-			retries[0].Channel.Key != "a" {
-			t.Fatalf("retries = %+v", retries)
+		if len(retries) != 0 {
+			t.Fatalf("retries = %+v, want silent fast retry", retries)
 		}
 		if !e.usage.paired() {
 			t.Fatalf("usage = %v", e.usage.events)

@@ -40,7 +40,7 @@ func TestSixRoundsFailoverOverRealStore(t *testing.T) {
 			r.Usage = &fakeoai.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}
 			return r
 		}
-		a := append(fakeoai.Times(13, fakeoai.Fail(503, "busy")), success("a"))
+		a := append(fakeoai.Times(5, fakeoai.Fail(503, "busy")), success("a"))
 		b := append([]fakeoai.Reply{success("b")}, fakeoai.Times(11, fakeoai.Fail(503, "busy"))...)
 		c := append(fakeoai.Times(4, success("c")), fakeoai.Times(11, fakeoai.Fail(503, "busy"))...)
 		ups := []*fakeoai.Server{fakeoai.New(t, a...), fakeoai.New(t, b...), fakeoai.New(t, c...)}
@@ -75,7 +75,7 @@ func TestSixRoundsFailoverOverRealStore(t *testing.T) {
 			served int
 			failed []int
 		}{
-			{[3]int{11, 1, 0}, 1, []int{0}},
+			{[3]int{3, 1, 0}, 1, []int{0}},
 			{[3]int{2, 11, 1}, 2, []int{0, 1}},
 			{[3]int{0, 0, 1}, 2, []int{0, 1}},
 			{[3]int{0, 0, 1}, 2, []int{0, 1}},

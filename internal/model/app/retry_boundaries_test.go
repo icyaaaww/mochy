@@ -57,6 +57,7 @@ func TestComputerLostTwiceThenServes(t *testing.T) {
 func TestStopDuringBackoffEndsAsStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newBindEnv(t, "a", "b")
+		e.warm("a")
 		e.router.opts.backoff = func(int) time.Duration { return time.Hour }
 		e.sender.script["a"] = failing(1, 503, overloaded)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -120,6 +121,7 @@ func TestSuspectWindowUnderClockJumps(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newBindEnv(t, "a", "b")
 			e.router.opts.clock = logicalclock.New(failed.Add(tc.shift))
+			e.warm("a")
 			e.states.failures[hk("a")] = failed
 			e.sender.script["a"] = failing(11, 503, overloaded)
 			if got, err := e.run(t, nil, false); err != nil || got != "ok" {

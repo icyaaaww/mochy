@@ -231,9 +231,9 @@ func TestStartChainSticky(t *testing.T) {
 			at:     0,
 		},
 		{
-			name:   "zero ServedAt falls back to top",
+			name:   "zero ServedAt falls back to top even when WarmAt is set",
 			cs:     defaultCS,
-			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1])},
+			state:  &RouteState{Model: "m", Run: "r1", Channel: refOf(defaultCS[1]), WarmAt: t0},
 			caller: Caller{Run: "r2", Model: "m", Now: t0.Add(time.Second)},
 			at:     0,
 		},

@@ -17,6 +17,11 @@ const (
 	// SuspectWindow), where trying it in full again would only lose time:
 	// one quick retry (two requests in all).
 	SuspectRetries = 1
+	// FastRetries is the fixed silent fast-fail retry count for a cold
+	// channel with a healthy alternative or for an upstream refusal class
+	// (auth, quota, bad_request, content_filtered): two quick retries
+	// (three requests in all, ~1.5s backoff).
+	FastRetries = 2
 	// SuspectWindow is how long a suspect channel stays under probing for
 	// its owner; each spent probe or manual skip renews it, a served call
 	// ends it.
@@ -54,9 +59,12 @@ func (p RetryPolicy) Delay(n int) time.Duration {
 	j := min(float64(math.MaxInt64-d), float64(d)*p.JitterRatio)
 	return d + time.Duration(rand.Float64()*j)
 }
-func (p RetryPolicy) Budget(probing bool) int {
+func (p RetryPolicy) Budget(probing, cold bool) int {
 	if probing {
 		return min(SuspectRetries, p.MaxRetries)
+	}
+	if cold {
+		return min(FastRetries, p.MaxRetries)
 	}
 	return p.MaxRetries
 }

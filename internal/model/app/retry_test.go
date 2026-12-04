@@ -49,10 +49,11 @@ func statusOf(err error) int {
 	return 0
 }
 
-// A failed call is retried on its channel, each retry announced with its
-// attempt; a call that then succeeds never leaves the channel.
+// A failed call on a warm channel is retried on its channel, each retry
+// announced with its attempt; a call that then succeeds never leaves the channel.
 func TestModelCallRetriedOnItsChannel(t *testing.T) {
 	e := newBindEnv(t, "a", "b")
+	e.warm("a")
 	e.sender.script["a"] = failing(3, 503, overloaded)
 	var log noticeLog
 	reply, err := e.run(t, &log, true)
@@ -87,16 +88,17 @@ func TestRetryOnTheOnlyChannelIsNotSwitchable(t *testing.T) {
 	}
 }
 
-// Once a channel's retries are spent the call switches to the next channel
-// by itself, records it with the spent one left out until a call is
-// served, and the reply is the serving channel's.
+// Once a cold primary channel's fast retries are spent the call switches to
+// the next channel silently, records it with the spent one left out until a
+// call is served, and the reply is the serving channel's.
 func TestModelCallSwitchesChannelAfterRetries(t *testing.T) {
 	e := newBindEnv(t, "a", "b")
 	e.sender.script["a"] = failing(11, 503, overloaded)
 	var log noticeLog
 	reply, err := e.run(t, &log, true)
 	retries, fallbacks := log.snapshot()
-	if err != nil || reply != "ok" || e.sender.count("a") != 11 || e.sender.count("b") != 1 || len(retries) != 10 {
+	wantA := domain.FastRetries + 1
+	if err != nil || reply != "ok" || e.sender.count("a") != wantA || e.sender.count("b") != 1 || len(retries) != 0 {
 		t.Fatalf("err=%v reply=%q calls=%d/%d retries=%d", err, reply, e.sender.count("a"), e.sender.count("b"), len(retries))
 	}
 	if len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") || fallbacks[0].Attempt != 1 ||
@@ -105,7 +107,7 @@ func TestModelCallSwitchesChannelAfterRetries(t *testing.T) {
 	}
 	// Old TestChatResolvedProviderFallback_FailedCandidateKeepsAttribution:
 	// every failed request is a usage row of its own channel.
-	want := slices.Repeat([]string{"begin:a", "finish:a:failed"}, 11)
+	want := slices.Repeat([]string{"begin:a", "finish:a:failed"}, wantA)
 	if got := e.usage.events; !slices.Equal(got, append(want, "begin:b", "finish:b:ok")) {
 		t.Fatalf("usage %v", got)
 	}
@@ -143,40 +145,42 @@ func TestManualSwitchStaysOnChannel(t *testing.T) {
 	}
 }
 
-// What cannot change by retrying moves on at once; what a retry might fix,
-// upstream rejections a relay may pass on included, is retried until the
-// channel's retries are spent (old TestSeriesErrorClasses).
+// What cannot change by retrying moves on at once; on a warm channel,
+// transient failures get full retries while upstream refusals are capped at
+// FastRetries silent attempts (old TestSeriesErrorClasses).
 func TestCallErrorClasses(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		setup  func(e *bindEnv)
-		sent   int // requests a gets
-		reason domain.FallbackReason
+		name        string
+		setup       func(e *bindEnv)
+		sent        int // requests a gets
+		wantRetries int
+		reason      domain.FallbackReason
 	}{
-		{"relayed no balance", func(e *bindEnv) { e.sender.script["a"] = failing(11, 402, "insufficient balance") }, 11, domain.ReasonRetriesExhausted},
-		{"relayed banned", func(e *bindEnv) { e.sender.script["a"] = failing(11, 403, "account banned") }, 11, domain.ReasonRetriesExhausted},
-		{"bad key", func(e *bindEnv) { e.sender.script["a"] = failing(11, 401, "invalid_api_key") }, 11, domain.ReasonRetriesExhausted},
-		{"plain 400", func(e *bindEnv) { e.sender.script["a"] = failing(11, 400, "tools[0].name is invalid") }, 11, domain.ReasonRetriesExhausted},
-		{"rate limited", func(e *bindEnv) { e.sender.script["a"] = failing(11, 429, "") }, 11, domain.ReasonRetriesExhausted},
-		{"undecryptable key", func(e *bindEnv) { e.creds.fail["a"] = ErrCredentialUndecryptable }, 0, domain.ReasonDecryptFailed},
+		{"relayed no balance", func(e *bindEnv) { e.sender.script["a"] = failing(11, 402, "insufficient balance") }, 3, 0, domain.ReasonRetriesExhausted},
+		{"relayed banned", func(e *bindEnv) { e.sender.script["a"] = failing(11, 403, "account banned") }, 3, 0, domain.ReasonRetriesExhausted},
+		{"bad key", func(e *bindEnv) { e.sender.script["a"] = failing(11, 401, "invalid_api_key") }, 3, 0, domain.ReasonRetriesExhausted},
+		{"plain 400", func(e *bindEnv) { e.sender.script["a"] = failing(11, 400, "tools[0].name is invalid") }, 3, 0, domain.ReasonRetriesExhausted},
+		{"rate limited", func(e *bindEnv) { e.sender.script["a"] = failing(11, 429, "") }, 11, 10, domain.ReasonRetriesExhausted},
+		{"undecryptable key", func(e *bindEnv) { e.creds.fail["a"] = ErrCredentialUndecryptable }, 0, 0, domain.ReasonDecryptFailed},
 		{"client not built", func(e *bindEnv) {
 			e.chats.newFail = map[domain.ChannelID]error{"a": errors.New("bad config")}
-		}, 0, domain.ReasonModelCreateFailed},
+		}, 0, 0, domain.ReasonModelCreateFailed},
 		// The deployment refuses the channel's address on every dial, so a
 		// retry is the same refusal: one request, then the next channel.
 		{"address on a private network", func(e *bindEnv) {
 			e.sender.script["a"] = []reply{{sendErr: &egress.Error{Kind: egress.KindBlocked, Reason: egress.ReasonPrivateNetwork,
 				Err: errors.New("egress: private network blocked: 10.0.0.5")}}}
-		}, 1, domain.ReasonPrivateNetwork},
+		}, 1, 0, domain.ReasonPrivateNetwork},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newBindEnv(t, "a", "b")
+			e.warm("a")
 			c.setup(e)
 			var log noticeLog
 			reply, err := e.run(t, &log, true)
-			_, fallbacks := log.snapshot()
-			if err != nil || reply != "ok" || e.sender.count("a") != c.sent || e.sender.count("b") != 1 {
-				t.Fatalf("err=%v reply=%q sent=%d/%d", err, reply, e.sender.count("a"), e.sender.count("b"))
+			retries, fallbacks := log.snapshot()
+			if err != nil || reply != "ok" || e.sender.count("a") != c.sent || e.sender.count("b") != 1 || len(retries) != c.wantRetries {
+				t.Fatalf("err=%v reply=%q sent=%d/%d retries=%d (want %d)", err, reply, e.sender.count("a"), e.sender.count("b"), len(retries), c.wantRetries)
 			}
 			if len(fallbacks) != 1 || fallbacks[0].Reason != c.reason {
 				t.Fatalf("fallbacks %+v", fallbacks)
@@ -246,7 +250,7 @@ func TestMidStreamFailureIsRetried(t *testing.T) {
 	var log noticeLog
 	reply, err := e.run(t, &log, true)
 	_, fallbacks := log.snapshot()
-	if err != nil || reply != "ok" || e.sender.count("a") != 11 || e.sender.count("b") != 1 || len(fallbacks) != 1 {
+	if err != nil || reply != "ok" || e.sender.count("a") != domain.FastRetries+1 || e.sender.count("b") != 1 || len(fallbacks) != 1 {
 		t.Fatalf("err=%v reply=%q sent=%d/%d fallbacks=%d", err, reply, e.sender.count("a"), e.sender.count("b"), len(fallbacks))
 	}
 }
@@ -295,14 +299,14 @@ func TestUserChosenSpentChannelIsReached(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			e := newBindEnv(t, "a", "b")
 			e.sender.hung = make(chan string, 1)
-			e.sender.script["a"] = failing(11, 503, overloaded)
+			e.sender.script["a"] = failing(domain.FastRetries+1, 503, overloaded)
 			e.sender.script["b"] = []reply{{hang: true}}
 			go func() {
 				<-e.sender.hung
 				_ = e.router.SwitchNow(context.Background(), owner, "b1", "m1", "b", "a")
 			}()
 			reply, err := e.run(t, nil, path.stream)
-			if err != nil || reply != "ok" || e.sender.count("a") != 12 || e.sender.count("b") != 1 {
+			if err != nil || reply != "ok" || e.sender.count("a") != domain.FastRetries+2 || e.sender.count("b") != 1 {
 				t.Fatalf("err=%v reply=%q calls=%d/%d", err, reply, e.sender.count("a"), e.sender.count("b"))
 			}
 		})
@@ -316,14 +320,16 @@ func TestChainGoesOnPastAChosenSpentChannel(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			e := newBindEnv(t, "a", "b", "c")
 			e.sender.hung = make(chan string, 1)
-			e.sender.script["a"] = failing(22, 503, overloaded)
+			// 3 cold attempts on a + 11 full attempts when user explicitly switches back to a.
+			e.sender.script["a"] = failing(domain.FastRetries+1+domain.MaxRetries+1, 503, overloaded)
 			e.sender.script["b"] = []reply{{hang: true}}
 			go func() {
 				<-e.sender.hung
 				_ = e.router.SwitchNow(context.Background(), owner, "b1", "m1", "b", "a")
 			}()
 			reply, err := e.run(t, nil, path.stream)
-			if err != nil || reply != "ok" || e.sender.count("a") != 22 || e.sender.count("b") != 1 || e.sender.count("c") != 1 {
+			wantA := domain.FastRetries + 1 + domain.MaxRetries + 1
+			if err != nil || reply != "ok" || e.sender.count("a") != wantA || e.sender.count("b") != 1 || e.sender.count("c") != 1 {
 				t.Fatalf("err=%v reply=%q calls=%d/%d/%d", err, reply, e.sender.count("a"), e.sender.count("b"), e.sender.count("c"))
 			}
 		})
@@ -345,7 +351,7 @@ func TestFailingChainSurfacesItsLastError(t *testing.T) {
 				ce.Stop.Kind != domain.StopAllChannels || ce.Stop.Channel != ref("b") {
 				t.Fatalf("err=%v stop=%+v", err, ce)
 			}
-			if e.sender.count("a") != 11 || e.sender.count("b") != 11 {
+			if e.sender.count("a") != domain.FastRetries+1 || e.sender.count("b") != 11 {
 				t.Fatalf("calls=%d/%d", e.sender.count("a"), e.sender.count("b"))
 			}
 			if got := e.states.savedLog(); !slices.Equal(got, []string{"b/1", "b/2"}) {
@@ -390,6 +396,7 @@ func TestRepeatedSwitchDoesNotCancelTheNewChannel(t *testing.T) {
 // retry, and the skipped channel is marked suspect.
 func TestSwitchChannelDuringRetries(t *testing.T) {
 	e := newBindEnv(t, "a", "b")
+	e.warm("a")
 	e.router.opts.backoff = func(int) time.Duration { return time.Hour }
 	e.sender.script["a"] = failing(1, 503, overloaded)
 	log := noticeLog{onRetry: func(Retry) {
@@ -415,6 +422,7 @@ func TestSwitchChannelDuringRetries(t *testing.T) {
 // no channel for the call's model is refused and the call goes on.
 func TestSwitchChannelToAProvider(t *testing.T) {
 	e := newBindEnv(t, "a", "b", "c")
+	e.warm("a")
 	e.router.opts.backoff = func(int) time.Duration { return time.Hour }
 	e.sender.script["a"] = failing(11, 503, overloaded)
 	e.sender.script["b"] = failing(11, 503, overloaded)
@@ -437,6 +445,7 @@ func TestSwitchChannelToAProvider(t *testing.T) {
 // gives it up.
 func TestStaleSwitchRequestIsDropped(t *testing.T) {
 	e := newBindEnv(t, "a", "b")
+	e.warm("a")
 	e.router.opts.backoff = func(int) time.Duration { return 30 * time.Millisecond }
 	e.sender.script["a"] = failing(1, 503, overloaded)
 	e.sender.script["b"] = failing(1, 503, overloaded)
@@ -459,6 +468,7 @@ func TestStaleSwitchRequestIsDropped(t *testing.T) {
 // error that made the call leave.
 func TestRetryAndSwitchCarryTheFailure(t *testing.T) {
 	e := newBindEnv(t, "a", "b")
+	e.warm("a")
 	e.router.opts.backoff = func(attempt int) time.Duration { return time.Duration(attempt) * time.Millisecond }
 	e.sender.script["a"] = failing(11, 503, overloaded)
 	var log noticeLog
@@ -503,6 +513,7 @@ func TestSwitchNowFromAnotherProcess(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newBindEnv(t, "a", "b", "c")
+			e.warm("a")
 			// A request that applies cuts the wait short; without it the
 			// retry on a would serve after it, which the counts refuse. A
 			// stale one lets the retry go after a short wait.

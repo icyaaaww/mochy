@@ -28,6 +28,7 @@ func TestCrossOwnerSwitchNowIgnored(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/remote=%v", tc.who, remote), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					e := newBindEnv(t, "a", "b")
+					e.warm("a")
 					// Deployment channels and their catalog are visible to both owners.
 					e.routes.model.Scope = domain.SystemScope()
 					for id, ch := range e.routes.chans {

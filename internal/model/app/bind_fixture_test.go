@@ -128,6 +128,19 @@ func (e *bindEnv) manual() {
 	e.states.mu.Unlock()
 }
 
+// warm seeds a prior served turn on channel id at the router's current clock
+// so id starts with warm prompt cache (full visible retry budget).
+func (e *bindEnv) warm(id string) {
+	e.states.mu.Lock()
+	e.states.routes[e.spec.Branch] = domain.RouteState{
+		Model:   e.spec.Model,
+		Run:     "run-warm",
+		Channel: ref(id),
+		WarmAt:  e.router.opts.clock.Now(),
+	}
+	e.states.mu.Unlock()
+}
+
 // noBackoff retries at once.
 var noBackoff = WithBackoff(func(int) time.Duration { return 0 })
 

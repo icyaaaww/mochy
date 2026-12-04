@@ -23,8 +23,9 @@ func TestSlowTTFTNoticeAndAutoSwitch(t *testing.T) {
 
 	// Bind three channels in order: first, second, and an untouched healthy
 	// sentinel. Keeping a guaranteed-healthy channel downstream ensures a
-	// mistakenly blamed first or second channel always probes silently (0
-	// run_retry notices) instead of falling back to full visible retries.
+	// mistakenly blamed first or second channel only gets SuspectRetries=1 (2
+	// attempts) and fails over after two 503s, whereas an unblamed cold channel
+	// gets FastRetries=2 (3 attempts) and succeeds on the third attempt.
 	var model struct {
 		ID      string `json:"id"`
 		Version int    `json:"version"`
@@ -70,15 +71,21 @@ func TestSlowTTFTNoticeAndAutoSwitch(t *testing.T) {
 	probeUnblamed := func(branch, label, chName string, target *fakeoai.Server, order ...string) {
 		t.Helper()
 		reorder(order...)
-		target.Enqueue(fakeoai.Fail(503, "brief blip"), fakeoai.Text("healthy "+chName))
+		before := chatCalls(target)
+		// Two 503s followed by success: a suspect channel exhausts its 2-attempt
+		// probe and switches away, while an unblamed cold channel succeeds on
+		// attempt 3 silently with zero fallbacks.
+		target.Enqueue(fakeoai.Fail(503, "brief blip 1"), fakeoai.Fail(503, "brief blip 2"), fakeoai.Text("healthy "+chName))
 		probeAdm := s.send(branch, preset, "probe "+label+" "+chName)
 		probeEs := s.follow(probeAdm, "").toEndBy(t, time.Now().Add(30*time.Second))
 		if end := probeEs[len(probeEs)-1]; end.Type != "RUN_FINISHED" || text(probeEs) != "healthy "+chName {
 			t.Fatalf("%s %s health probe ended with %s, text %q", label, chName, end.Raw, text(probeEs))
 		}
-		wantNotice := "retry:" + chName + ":1"
-		if notices := modelNotices(t, probeEs); len(notices) != 1 || notices[0] != wantNotice {
-			t.Fatalf("%s %s notices = %v, want [%s] (unblamed channel emits visible retry)", label, chName, notices, wantNotice)
+		if got := chatCalls(target) - before; got != 3 {
+			t.Fatalf("%s %s probe calls = %d, want 3 (unblamed cold budget)", label, chName, got)
+		}
+		if notices := modelNotices(t, probeEs); len(notices) != 0 {
+			t.Fatalf("%s %s notices = %v, want none (silent cold retry, no fallback)", label, chName, notices)
 		}
 	}
 
@@ -131,7 +138,7 @@ func TestSlowTTFTNoticeAndAutoSwitch(t *testing.T) {
 	}
 
 	// Prove externally that manual slow-TTFT recovery blamed neither first nor
-	// second: each channel emits a visible run_retry on a transient 503 while
+	// second: each channel survives two transient 503s (FastRetries=2) while
 	// sentinel remains a healthy fallback downstream.
 	probeUnblamed(adm.Branch, "manual", "first", first, firstKey, secondKey, sentinelKey)
 	probeUnblamed(adm.Branch, "manual", "second", second, secondKey, firstKey, sentinelKey)

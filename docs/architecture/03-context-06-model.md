@@ -4,7 +4,7 @@
 
 > I（11-08，backlog MP-26、MP-27，决策 D-i-1 到 D-i-9）对本节失败处理的统一改写。RunPin、FailoverPolicy、Switchable、AdvancePin、`ReleaseRunPinsIn`、`/admin/failover-policy` 都已删除，正文已按下面各条改写；决策点表里它们的旧选择只作为被取代的历史留着：
 >
-> - 一次调用失败后只问一个纯函数 `domain.Decide(Failure, Chain)`，答案是结束、同渠道重试、换渠道、停下四选一。重试和换渠道都经 eino 的 `GetFailoverModel`（同一候选是重试，另一候选是换渠道），不用 ModelRetryConfig。每个渠道最多重试 10 次，退避 `domain.Backoff`；从宽重试，只有取消和发不出的本地请求结束调用，只有 key 解不开、客户端建不起来直接放弃渠道（D-i-1、D-i-2）。
+> - 一次调用失败后只问一个纯函数 `domain.Decide(Failure, Chain)`，答案是结束、同渠道重试、换渠道、停下四选一。重试和换渠道都经 eino 的 `GetFailoverModel`（同一候选是重试，另一候选是换渠道），不用 ModelRetryConfig。每个渠道在热缓存或兜底时最多重试 10 次，退避 `domain.Backoff`；存在健康替代的冷启动自动渠道与上游拒绝类失败（鉴权、欠费、400、内容过滤）统一收口为 `FastRetries=2` 次静默快速重试，只有取消、超长和发不出的本地请求结束调用，只有 key 解不开、客户端建不起来等设置故障直接放弃渠道（D-i-1、D-i-2 及其修订）。
 > - 渠道链按 (owner, branch) 记在 `model_routes`，起点由 `domain.StartChain` 算：自动模式的新 run 总从候选列表顶开始（恢复成旧行为）；接管、重建和继续从记录的渠道开始，带着失败名单；手动模式留在记录的渠道。链内用尽的渠道不再试，一次成功清空名单（D-i-4）。重试全用完的渠道记进 `model_channel_failures`，30 分钟内只给 1 次重试（D-i-5）。
 > - `Router.SwitchNow` 打断调用的重试等待和挂起的请求：调用在本进程就直接打断，在别的进程就经 store Hint `model.switch` 送过去，每个进程的 `Router.WatchSwitches` 收下（D-i-6、D-ifu-1）；`Router.Continue` 在继续准入前记下“换渠道继续”的意图，按 admit key 认领（D-i-7）。
 > - 调用经 `CallSpec.Notices` 告诉调用方每次重试（`Retry`）和每次换渠道（`Fallback`）；停在渠道上的失败在 `CallError.Stop` 里带上停的方式和渠道（D-i-8）。
@@ -149,6 +149,7 @@ RouteState 记下一个分支上某个目录模型的调用走到了哪条渠道
 - Chosen：用户选的渠道，它给满重试次数。
 - Switch、Target：继续时要换渠道。Switch 表示从 Channel 和 Failed 之后开始；Target 是用户指名的 client key。
 - ServedAt：非首选渠道最近一次在该分支成功服务时的尝试开始时间；首选渠道服务或失败停止时清零。
+- WarmAt：当前渠道（不论首选或非首选）最近一次在该分支成功服务时的尝试开始时间，仅用于判断跨运行缓存热度，不参与 `StartChain` 粘性与 `RoutePreview`；首选渠道仅在首次认领或距上次持久化满 `StickyTTL/2` 时刷新，失败停止时清零。
 
 起点由纯函数 `StartChain(candidates, state, caller)` 算，必须满足这些规则：
 
@@ -240,15 +241,15 @@ model 没有日志类聚合（D-model-10）。故障切换体现在 execution �
   - RoutePreview 和 Bind 用的是同一个函数（D-model-4）。
 - **`ClassifyHTTP(status, retryAfter, body, notSent)`**：把一次 HTTP 失败归类。
   - notSent 为真（请求根本没发出去）或 status=0 时，归 Interrupted。
-  - 否则先看 body 里的错误码，再看状态码：401/403 归 Auth，429 归 RateLimited，5xx 和 529 归 Unavailable，其余 4xx 归 BadRequest（D-model-26）。
-- **`Decide(Failure, Chain)`**：一次模型调用失败之后唯一的判断（D-i-1、D-i-2），结论四选一：
+  - 否则先看 body 里的错误码与明确短语，再看状态码：401/403 归 Auth，402 归 Quota，408、5xx 和 529 归 Unavailable，429 归 RateLimited，其余 4xx 归 BadRequest（D-model-26）。
+- **`Decide(Failure, Chain)`**：一次模型调用失败之后唯一的判断（D-i-1、D-i-2 及其修订），结论四选一：
   - End：结束调用。用户停止（Canceled）、请求在任何往返之前就失败（`Local`）、上下文超长（ContextOverflow，由 run 压缩上下文来答，不重试、不计次、不记渠道失败，D-c28-2）。
-  - Retry：同渠道再来。其余失败都重试，包括 402、403、401、429、5xx、普通 400、内容过滤、连接中断和流中途失败，因为中转站会把某个上游的“没余额、被封”原样透传，换个上游可能就没有。上游拉不到图片链接（`LinkRefused`）的重试改发内联图片。
+  - Retry：同渠道再来。瞬态失败（RateLimited、Unavailable、Interrupted）在热缓存或无健康替代时享完整预算，在冷启动（`Cold=true`）或探活（`Probing=true`）下静默快速重试；上游拒绝类（Auth、Quota、BadRequest、ContentFiltered，排除 `Path`/`Infra`）一律按总连续次数收口至 `FastRetries=2` 次静默重试（`Decision.Quiet=true`），既保留中转站单上游透传与偶发 400 的恢复能力，又避免确定性拒绝长时间阻塞。上游拉不到图片链接（`LinkRefused`）的重试照常改发内联图片。
   - Switch：放弃这条渠道，换下一条。重试用尽、设置故障（key 解不开、客户端建不起来、余额用完、地址被拒）、自动慢首字切走或用户跳过时发生；除发送位置的故障（`Path`）、部署自身存储故障（`Infra`）和自动慢首字切走（`SlowTTFT`）外，放弃（含用户运行中手动跳过）都怪这条渠道（Blame），让它进观察期。发送位置的故障（`Path`，例如用户的电脑发不出）在未指定目标时放弃同一位置发送的所有渠道（`SentFrom`），谁都不怪。
   - Stop：放弃这条渠道，run 停在它上面。放弃了却没有下一条可去（`all_channels_failed`），或手动切换的用户没发话、渠道就失败了（`channel_failed`）。
   - 本部署自己的存储故障（`Infra`）只重试，不放弃也不怪渠道；重试用完就结束调用。
 - **`StartChain(candidates, state, caller)`**：一次调用从哪条渠道开始、带着哪些用尽的渠道，规则见 RouteState。
-- **`RetryPolicy.Budget(probing)` 与 `Backoff(n)`**：每条渠道最多重试 `MaxRetries`=10 次（共 11 个请求）；观察期内被标记的渠道，在还有既没用尽也没被标记的渠道、且不是用户选的时进入固定静默探活（`Probing=true`），只给 `min(SuspectRetries=1, MaxRetries)` 次快速重试（不可调）。退避从 500ms 起翻倍到 32s 封顶，再加最多四分之一的抖动，十次大约两分半。
+- **`RetryPolicy.Budget(probing, cold)` 与 `Backoff(n)`**：每条渠道最多重试 `MaxRetries`=10 次（共 11 个请求）；观察期内被标记的渠道，在还有既没用尽也没被标记的渠道、且不是用户选的时进入固定静默探活（`Probing=true`），只给 `min(SuspectRetries=1, MaxRetries)` 次快速重试（不可调）；未进入探活、无活跃缓存热度、非手动且非用户选、同时存在健康替代的渠道进入冷启动（`Cold=true`），只给 `min(FastRetries=2, MaxRetries)` 次静默快速重试（不可调）。退避从 500ms 起翻倍到 32s 封顶，再加最多四分之一的抖动，十次大约两分半。
 - **`NextFrom(candidates, at, spent)`**：从列表顶找第一条不是 at 也没用尽的渠道，没有返回 -1。
 - **`MayReleaseKey(c, sendFrom)`**：只有实际发送位置等于渠道配置的 Location 时，才放出 key。
 - **`InlineImage(publicURL, formatImageURL)`**：两个参数任一为 false 就返回 true，表示图片要内联进请求（D-model-16、D-model-27）。

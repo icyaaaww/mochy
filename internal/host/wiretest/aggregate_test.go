@@ -157,12 +157,12 @@ func TestAggregateRoutesThroughUserAndSourceOrder(t *testing.T) {
 		{"primary succeeds", []string{"managed:public", pers}, false, false, []string{a}, nil},
 		{"same source recovers", []string{"managed:public", pers}, false, false, []string{a, a}, nil},
 		{"third source succeeds", []string{"managed:public", pers}, false, false, []string{a, a, b, b, c}, nil},
-		{"outer retry restarts sources", []string{"managed:public", pers}, false, false, append(slices.Clone(pass), a), []string{"retry:public:1"}},
-		{"exhausted public falls back to personal", []string{"managed:public", pers}, false, false, append(slices.Repeat(pass, 2), pers), []string{"retry:public:1", "fallback:public>personal:retries_exhausted"}},
+		{"outer retry restarts sources", []string{"managed:public", pers}, false, false, append(slices.Clone(pass), a), nil},
+		{"exhausted public falls back to personal", []string{"managed:public", pers}, false, false, append(slices.Repeat(pass, 2), pers), []string{"fallback:public>personal:retries_exhausted"}},
 		{"manual still switches sources", []string{"managed:public", pers}, true, false, []string{a, a, b}, nil},
 		{"manual stops at exhausted public", []string{"managed:public", pers}, true, true, slices.Repeat(pass, 2), []string{"retry:public:1", "stopped:public:channel_failed"}},
 		{"personal wins owner priority", []string{pers, "managed:public"}, false, false, []string{pers}, nil},
-		{"personal fails into public", []string{pers, "managed:public"}, false, false, []string{pers, pers, a}, []string{"retry:personal:1", "fallback:personal>public:retries_exhausted"}},
+		{"personal fails into public", []string{pers, "managed:public"}, false, false, []string{pers, pers, a}, []string{"fallback:personal>public:retries_exhausted"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			matrix.One(t, wire.Migrations(), func(t *testing.T, db store.DB) {

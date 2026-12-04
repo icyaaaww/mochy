@@ -17,6 +17,16 @@ const (
 	FailInterrupted     FailureClass = "interrupted"
 )
 
+// refusal reports whether c is an upstream refusal that rarely recovers with
+// extended retries (capped at FastRetries silent attempts).
+func (c FailureClass) refusal() bool {
+	switch c {
+	case FailAuth, FailQuota, FailBadRequest, FailContentFiltered:
+		return true
+	}
+	return false
+}
+
 // Body error codes and messages, checked before the status. Earlier rows win.
 var bodyRules = []struct {
 	class FailureClass
@@ -27,20 +37,24 @@ var bodyRules = []struct {
 		"prompt is too long", "input_too_large", "input token count exceeds the maximum", "exceeds the maximum number of tokens allowed",
 		"exceed context limit"}},
 	{FailContentFiltered, []string{"content_filter", "content_policy_violation", "data_inspection_failed"}},
-	{FailQuota, []string{"insufficient_quota", "insufficient balance", "billing_hard_limit_reached",
-		"credit balance is too low"}},
+	{FailQuota, []string{"insufficient_quota", "insufficient balance", "insufficient_balance",
+		"insufficient_credits", "insufficient credits", "insufficient_user_quota", "余额不足",
+		"billing_hard_limit_reached", "credit balance is too low"}},
 	{FailAuth, []string{"invalid_api_key", "authentication_error", "permission_error", "api_key_invalid",
 		"permission_denied"}},
-	{FailRateLimited, []string{"rate_limit_exceeded", "rate_limit_error", "resource_exhausted"}},
-	{FailUnavailable, []string{"overloaded_error", "server_error", "\"unavailable\""}},
+	{FailRateLimited, []string{"rate_limit_exceeded", "rate_limit_error", "resource_exhausted",
+		"too many requests", "rate limit"}},
+	{FailUnavailable, []string{"overloaded", "server_error", "\"unavailable\"",
+		"service unavailable", "temporarily unavailable",
+		"server is busy", "system is busy", "too busy", "model is busy"}},
 }
 
 // ClassifyHTTP classifies a failed attempt from what the transport saw.
 // body is the error body, or for a 2xx head the error its stream broke
 // with. notSent or status 0 (no response head) is Interrupted. Otherwise
-// body codes win over the status: 401/403 Auth, 429 RateLimited, 5xx and 529
-// Unavailable, other statuses BadRequest. retryAfter does not change the
-// class: a 429 is RateLimited with or without it.
+// body codes win over the status: 401/403 Auth, 402 Quota, 408 Unavailable,
+// 429 RateLimited, 5xx and 529 Unavailable, other statuses BadRequest.
+// retryAfter does not change the class: a 429 is RateLimited with or without it.
 func ClassifyHTTP(status int, retryAfter string, body []byte, notSent bool) FailureClass {
 	return ClassifyHTTPFor(status, retryAfter, body, notSent, false)
 }
@@ -72,6 +86,10 @@ func ClassifyHTTPFor(status int, retryAfter string, body []byte, notSent, nonIde
 	switch {
 	case status == 401 || status == 403:
 		return FailAuth
+	case status == 402:
+		return FailQuota
+	case status == 408:
+		return FailUnavailable
 	case status == 429:
 		return FailRateLimited
 	case status >= 500:

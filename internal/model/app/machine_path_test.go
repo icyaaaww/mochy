@@ -77,12 +77,12 @@ func TestMachineUnavailableMidRunFallsToNextCandidate(t *testing.T) {
 	if err != nil || reply != "ok" || !slices.Equal(e.sender.channels(), []string{"b"}) {
 		t.Fatalf("err=%v reply=%q sent=%v", err, reply, e.sender.channels())
 	}
-	if len(retries) != domain.MaxRetries || len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") ||
+	if len(retries) != 0 || len(fallbacks) != 1 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("b") ||
 		fallbacks[0].Reason != domain.ReasonMachineUnavailable {
 		t.Fatalf("retries=%d fallbacks=%+v", len(retries), fallbacks)
 	}
-	// Two Ready checks during Bind (m1 and server), plus one per failed attempt on a.
-	if want := domain.MaxRetries + 3; e.sender.readies != want {
+	// Two Ready checks during Bind (m1 and server), plus one per failed attempt on cold a.
+	if want := domain.FastRetries + 3; e.sender.readies != want {
 		t.Fatalf("readies = %d, want %d", e.sender.readies, want)
 	}
 	if !slices.Equal(e.usage.events, []string{"begin:b", "finish:b:ok"}) {
@@ -211,7 +211,7 @@ func TestLostComputerGivesUpItsPath(t *testing.T) {
 	var log noticeLog
 	reply, err := e.run(t, &log, true)
 	_, fallbacks := log.snapshot()
-	if err != nil || reply != "ok" || e.sender.count("a") != domain.MaxRetries+1 || e.sender.count("b") != 0 || e.sender.count("c") != 1 {
+	if err != nil || reply != "ok" || e.sender.count("a") != domain.FastRetries+1 || e.sender.count("b") != 0 || e.sender.count("c") != 1 {
 		t.Fatalf("err=%v reply=%q sent=%v", err, reply, e.sender.channels())
 	}
 	if len(fallbacks) != 1 || fallbacks[0].To != ref("c") || fallbacks[0].Reason != domain.ReasonRetriesExhausted {
@@ -287,6 +287,7 @@ func TestUntargetedSwitchDuringPathFailureSkipsMachineSiblings(t *testing.T) {
 	t.Run("during backoff after machine unavailable", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := newBindEnv(t, "a", "b", "c", "d")
+			e.warm("a")
 			e.onMachine("m1", "a", "b")
 			e.router.opts.backoff = func(int) time.Duration { return time.Hour }
 			e.sender.script["c"] = failing(domain.MaxRetries+1, 503, overloaded)
@@ -312,7 +313,7 @@ func TestUntargetedSwitchDuringPathFailureSkipsMachineSiblings(t *testing.T) {
 			if err != nil || reply != "ok" {
 				t.Fatalf("err=%v reply=%q", err, reply)
 			}
-			if e.sender.count("a") != 0 || e.sender.count("b") != 0 || e.sender.count("c") != domain.MaxRetries+1 || e.sender.count("d") != 1 {
+			if e.sender.count("a") != 0 || e.sender.count("b") != 0 || e.sender.count("c") != domain.FastRetries+1 || e.sender.count("d") != 1 {
 				t.Fatalf("sent = %v", e.sender.channels())
 			}
 			if len(fallbacks) != 2 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("c") || fallbacks[0].Reason != domain.ReasonSkipped ||
@@ -361,7 +362,7 @@ func TestUntargetedSwitchDuringPathFailureSkipsMachineSiblings(t *testing.T) {
 			if res.err != nil || res.reply != "ok" {
 				t.Fatalf("err=%v reply=%q", res.err, res.reply)
 			}
-			if e.sender.count("a") != 2 || e.sender.count("b") != 0 || e.sender.count("c") != domain.MaxRetries+1 || e.sender.count("d") != 1 {
+			if e.sender.count("a") != 2 || e.sender.count("b") != 0 || e.sender.count("c") != domain.FastRetries+1 || e.sender.count("d") != 1 {
 				t.Fatalf("sent = %v", e.sender.channels())
 			}
 			if len(fallbacks) != 2 || fallbacks[0].From != ref("a") || fallbacks[0].To != ref("c") || fallbacks[0].Reason != domain.ReasonSkipped ||
@@ -512,6 +513,7 @@ func TestUntargetedSwitchDuringPathFailureSkipsMachineSiblings(t *testing.T) {
 func TestRecoveredMachineUpstreamFailureClearsPathMemory(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newBindEnv(t, "a", "b", "c")
+		e.warm("a")
 		e.onMachine("m1", "a", "b")
 		e.router.opts.backoff = func(int) time.Duration { return time.Hour }
 		lost := &egress.Error{Kind: egress.KindInterrupted, MaybeSent: true, Reason: egress.ReasonExecutorLost}

@@ -76,6 +76,10 @@ type RouteState struct {
 	// successful call on this branch; zero when the primary channel served
 	// or the last run failed without serving.
 	ServedAt time.Time
+	// WarmAt is when Channel last started serving a successful call on this
+	// branch at any position (primary or non-primary). StartChain and
+	// RoutePreview ignore it; call uses it to decide cross-run cache warmth.
+	WarmAt time.Time
 	// Calls is the consecutive salvage failure count on the current channel
 	// within Run, persisted only on salvage Retry and cleared on success.
 	Calls int

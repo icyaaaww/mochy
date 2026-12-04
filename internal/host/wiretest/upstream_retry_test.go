@@ -433,20 +433,21 @@ func (s *nativeAPI) configureTwoChannels(first, second *fakeoai.Server) string {
 }
 
 // TestUpstreamKeeps503 verifies through the full assembled stack on both
-// SQLite and PostgreSQL that when every channel answers 503 forever, each
-// channel is called once and retried 10 times (11 attempts) in route order,
-// the run ends with one RUN_ERROR and no half message, history keeps the
-// user's message and failure, the activity list reports failed, and the branch
-// accepts the next message.
+// SQLite and PostgreSQL that when every channel answers 503 forever, the cold
+// primary fails fast silently (3 calls) before falling back to the last-resort
+// channel which retries 10 times (11 attempts) visibly, the run ends with one
+// RUN_ERROR and no half message, history keeps the user's message and failure,
+// the activity list reports failed, and the branch accepts the next message.
 func TestUpstreamKeeps503(t *testing.T) {
 	t.Parallel()
 	const (
-		wantRetries = 10
-		perChannel  = wantRetries + 1
+		coldAttempts = 3
+		wantRetries  = 10
+		lastAttempts = wantRetries + 1
 	)
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
-		first := fakeoai.New(t, fakeoai.Times(perChannel, fakeoai.Fail(503, "overloaded"))...)
-		second := fakeoai.New(t, fakeoai.Times(perChannel, fakeoai.Fail(503, "overloaded"))...)
+		first := fakeoai.New(t, fakeoai.Times(coldAttempts, fakeoai.Fail(503, "overloaded"))...)
+		second := fakeoai.New(t, fakeoai.Times(lastAttempts, fakeoai.Fail(503, "overloaded"))...)
 		s := startNative(t, db, wire.Options{RetryBackoff: func(int) time.Duration { return 0 }})
 		preset := s.configureTwoChannels(first, second)
 
@@ -455,9 +456,6 @@ func TestUpstreamKeeps503(t *testing.T) {
 		es := st.toEnd()
 
 		var want []string
-		for i := 1; i <= wantRetries; i++ {
-			want = append(want, fmt.Sprintf("retry:first:%d", i))
-		}
 		want = append(want, "fallback:first>second:retries_exhausted")
 		for i := 1; i <= wantRetries; i++ {
 			want = append(want, fmt.Sprintf("retry:second:%d", i))
@@ -481,8 +479,8 @@ func TestUpstreamKeeps503(t *testing.T) {
 		if e, ok := st.next(); ok {
 			t.Fatalf("stream continued after RUN_ERROR with %s", e.Raw)
 		}
-		if a, b := len(first.ChatRequests()), len(second.ChatRequests()); a != perChannel || b != perChannel {
-			t.Fatalf("calls: first %d, second %d, want %d each", a, b, perChannel)
+		if a, b := len(first.ChatRequests()), len(second.ChatRequests()); a != coldAttempts || b != lastAttempts {
+			t.Fatalf("calls: first %d, second %d, want %d and %d", a, b, coldAttempts, lastAttempts)
 		}
 
 		h := s.nativeHistory(adm.Branch)
