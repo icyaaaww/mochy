@@ -65,7 +65,6 @@ describe('agUiImageEvents and stream handler image extensions', () => {
         model_name: 'GPT Image',
         params: { aspect_ratio: '16:9', n: 2 },
         revised_prompt: 'revised sunrise',
-        blocked_count: 1,
       }
       const result: AguiEvent[] =
         form === 'merged'

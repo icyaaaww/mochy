@@ -40,12 +40,9 @@ export interface ImageGenMeta {
   revised_prompt?: string
   /** History images the reply's request left out as too large to inline. */
   oversized_count?: number
-  blocked_count?: number
   requested_count?: number
   /** The round ran on a model that only outputs images: it read its own prompt, not the conversation. */
   pure_image?: boolean
-  /** The image tool failed in a way the user resolves by choosing another image model. */
-  needs_model?: boolean
 }
 
 export interface MessageImageItem {
@@ -83,9 +80,6 @@ export const outputsText = (model: ModelCapabilityLike | null | undefined): bool
 
 export const isPureImageModel = (model: ModelCapabilityLike | null | undefined): boolean =>
   outputsImage(model) && !outputsText(model)
-
-export const isMultimodalImageModel = (model: ModelCapabilityLike | null | undefined): boolean =>
-  outputsImage(model) && outputsText(model)
 
 export const supportsAgentTools = (model: ModelCapabilityLike | null | undefined): boolean => {
   if (!model) return true

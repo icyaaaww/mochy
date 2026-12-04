@@ -90,30 +90,14 @@ describe('ChatImages', () => {
     expect(wrapper.findAll('[data-testid="chat-image-skeleton"]')).toHaveLength(0)
   })
 
-  it('shows partial n=4 failure notice when blocked_count is present', () => {
-    wrapper = mount(ChatImages, {
-      props: {
-        items: [
-          { src: 'https://signed.example.test/1.png' },
-          { src: 'https://signed.example.test/2.png' },
-        ],
-        imageGen: { blocked_count: 2 },
-      },
-    })
-
-    const notice = wrapper.get('[data-testid="chat-image-notice"]')
-    expect(notice.text()).toContain('已生成 2 张')
-    expect(notice.text()).toContain('2 张未通过安全审核')
-  })
-
   it('words the count of history images left out as too large to inline', () => {
     wrapper = mount(ChatImages, { props: { items: [], imageGen: { oversized_count: 2 } } })
     expect(wrapper.get('[data-testid="chat-image-notice"]').text()).toBe(
-      '2 张历史原图超过 10 MiB 内联上限，已按引用发送（可在灯箱重传或切 Agent 缩放查看）'
+      '2 张原图超过 10 MiB，已按引用发送'
     )
   })
 
-  it('shows neutral shortfall copy instead of safety wording when fewer images return than requested without blocked_count', () => {
+  it('shows neutral shortfall copy when fewer images return than requested', () => {
     wrapper = mount(ChatImages, {
       props: {
         items: [
@@ -144,12 +128,6 @@ describe('ChatImages', () => {
       props: { items: shown, generatedCount: 2, imageGen: { requested_count: 4 } },
     })
     expect(wrapper.get('[data-testid="chat-image-notice"]').text()).toBe('实际生成 2 / 4 张')
-
-    wrapper.unmount()
-    wrapper = mount(ChatImages, {
-      props: { items: [], generatedCount: 1, imageGen: { blocked_count: 1 } },
-    })
-    expect(wrapper.get('[data-testid="chat-image-notice"]').text()).toContain('已生成 1 张')
   })
 
   it('holds no placeholder for an image the call made but does not show', () => {

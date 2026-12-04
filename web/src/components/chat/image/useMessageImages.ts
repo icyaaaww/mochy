@@ -40,8 +40,7 @@ export function useMessageImages(options: {
       !options.isUser.value &&
       (assistantPreviewImages.value.length > 0 ||
         showImageSkeletons.value ||
-        !!options.message.value.imageGen?.oversized_count ||
-        !!options.message.value.imageGen?.blocked_count)
+        !!options.message.value.imageGen?.oversized_count)
   )
 
   return {

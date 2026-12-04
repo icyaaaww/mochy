@@ -147,4 +147,24 @@ describe('useImageReference', () => {
     expect(composer.focus).not.toHaveBeenCalled()
     expect(onNotice).toHaveBeenCalledWith('最多添加 2 张图片', 'error')
   })
+
+  it('suppresses onNotice on failure when notifyError is false while still returning the refusal', () => {
+    const onNotice = vi.fn()
+    const noImageHost = useImageReference({ target: () => target(), maxImages: () => 0, onNotice })
+    const capHost = useImageReference({
+      target: () => target({ ok: false, notice: '最多添加 2 张图片' }),
+      maxImages: () => 2,
+      onNotice,
+    })
+
+    expect(noImageHost.insertReference(original, { notifyError: false })).toEqual({
+      ok: false,
+      notice: '当前模型不支持参考图，请先切换到支持图生图的模型',
+    })
+    expect(capHost.insertReference(original, { notifyError: false })).toEqual({
+      ok: false,
+      notice: '最多添加 2 张图片',
+    })
+    expect(onNotice).not.toHaveBeenCalled()
+  })
 })

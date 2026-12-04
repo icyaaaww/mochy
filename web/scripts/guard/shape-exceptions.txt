@@ -2,7 +2,7 @@
 # file fits the normal limit. Generate candidates with: scripts/guard/shape.sh --baseline
 # Recorded 2026-11-07 from origin/main 8c9a1d88.
 dir:src/components/chat 119
-src/components/chat/ChatCard.vue 2321
+src/components/chat/ChatCard.vue 2318
 src/components/chat/ChatSidebar.vue 1072
 src/components/chat/ConversationMap.vue 2193
 src/components/chat/MessageBubble.layout.test.ts 2565

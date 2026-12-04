@@ -21,6 +21,67 @@ describe('queued turns in the conversation', () => {
     w.unmount()
   })
 
+  it('shows queued-turn-meta only when image params exist or frozen model/mode differs from active draft', async () => {
+    const store = useChatStore()
+    store.addQueuedInput('q-meta', {
+      localId: 'plain-same',
+      text: 'plain follow-up',
+      status: 'queued',
+      deliver: 'next_call',
+      model: 'claude-sonnet',
+      agent: { kind: 'temporary', chat: false, model: 'claude-sonnet' },
+    })
+    store.addQueuedInput('q-meta', {
+      localId: 'with-params',
+      text: 'draw a tree',
+      status: 'queued',
+      deliver: 'run_end',
+      model: 'claude-sonnet',
+      imageParams: { aspect_ratio: '16:9', quality: 'high' },
+      agent: { kind: 'temporary', chat: false, model: 'claude-sonnet' },
+    })
+    store.addQueuedInput('q-meta', {
+      localId: 'diff-model',
+      text: 'other model turn',
+      status: 'queued',
+      deliver: 'next_call',
+      model: 'gpt-image',
+      agent: { kind: 'temporary', chat: false, model: 'gpt-image' },
+    })
+    store.addQueuedInput('q-meta', {
+      localId: 'diff-mode',
+      text: 'chat mode turn',
+      status: 'queued',
+      deliver: 'next_call',
+      model: 'claude-sonnet',
+      agent: { kind: 'temporary', chat: true, model: 'claude-sonnet' },
+    })
+
+    const w = mount(QueuedTurns, {
+      props: {
+        conversationId: 'q-meta',
+        delivered: () => false,
+        activeModel: 'claude-sonnet',
+        activeMode: 'agent',
+      },
+    })
+    await flushPromises()
+
+    const metas = w.findAll('[data-testid="queued-turn-meta"]').map((el) => el.text())
+    expect(metas).toEqual(['claude-sonnet · 16:9 · high', 'gpt-image', 'Chat · claude-sonnet'])
+
+    // Switching the active composer model to gpt-image hides the matching gpt-image turn's meta
+    // and surfaces the plain claude-sonnet turn's frozen model instead.
+    await w.setProps({ activeModel: 'gpt-image' })
+    const updatedMetas = w.findAll('[data-testid="queued-turn-meta"]').map((el) => el.text())
+    expect(updatedMetas).toEqual([
+      'claude-sonnet',
+      'claude-sonnet · 16:9 · high',
+      'Chat · claude-sonnet',
+    ])
+    w.unmount()
+  })
+
   it('animates the first and subsequent queued bubbles without replaying on acknowledgement', async () => {
     const store = useChatStore()
     const wrapper = mount(QueuedTurns, {

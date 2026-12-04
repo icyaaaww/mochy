@@ -82,7 +82,6 @@ import ToolCallFileDetails from './ToolCallFileDetails.vue'
 import ToolCallSessionDetails from './sessionTools/ToolCallSessionDetails.vue'
 import ChatImages from './image/ChatImages.vue'
 import ToolCallImageGenView from './image/ToolCallImageGenView.vue'
-import { injectSessionToolsAction } from './image/imageLightboxContext'
 import { injectToolImageRepeats, shownToolImages } from './image/turnToolImageDedup'
 import { resolveImageItems } from '@/features/chat/mappers/displayMetadata'
 import {
@@ -278,7 +277,6 @@ const shownToolImageItems = computed(() =>
 const repeatedImageCount = computed(
   () => toolImageItems.value.length - shownToolImageItems.value.length
 )
-const sessionToolsAction = injectSessionToolsAction()
 // A background failure belongs to this task; its original result is only a receipt.
 const backgroundError = computed(() => backgroundTask.task.value?.failure_reason || '')
 const failureText = computed(
@@ -712,12 +710,7 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
           :conversation-id="activeConversationId"
         />
         <div
-          v-if="
-            imageGenView &&
-            (toolImageItems.length > 0 ||
-              displayStatus === 'running' ||
-              toolCall.meta?.imageGen?.blocked_count)
-          "
+          v-if="imageGenView && (toolImageItems.length > 0 || displayStatus === 'running')"
           class="pt-2"
           data-testid="tool-image-gen-images"
         >
@@ -740,15 +733,6 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
           :expanded="detailsVisible"
           :class="detailsVisible ? 'mt-2' : 'mt-1.5'"
         />
-        <button
-          v-if="failureText && imageGenView?.needsModelConfig && sessionToolsAction"
-          type="button"
-          data-testid="pick-image-model-action"
-          class="mt-1.5 inline-flex items-center gap-1 rounded-md bg-fill-1 px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:bg-fill-2"
-          @click.stop="sessionToolsAction.openImageModelPicker()"
-        >
-          选择画图模型
-        </button>
         <ToolCallDetailsTransition
           v-if="hasBodyDetails"
           :flow="autoDetailsManaged"

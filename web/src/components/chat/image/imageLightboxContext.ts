@@ -27,18 +27,3 @@ export function provideImageLightbox(host: ImageLightboxHost): void {
 export function injectImageLightbox(): ImageLightboxHost | undefined {
   return inject(IMAGE_LIGHTBOX_KEY, undefined)
 }
-
-export interface SessionToolsActionHost {
-  openImageModelPicker: () => void
-}
-
-export const SESSION_TOOLS_ACTION_KEY: InjectionKey<SessionToolsActionHost> =
-  Symbol('session-tools-action')
-
-export function provideSessionToolsAction(host: SessionToolsActionHost): void {
-  provide(SESSION_TOOLS_ACTION_KEY, host)
-}
-
-export function injectSessionToolsAction(): SessionToolsActionHost | undefined {
-  return inject(SESSION_TOOLS_ACTION_KEY, undefined)
-}

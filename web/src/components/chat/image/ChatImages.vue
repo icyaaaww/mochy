@@ -225,12 +225,7 @@ const partialFailureNotice = computed(() => {
   const meta = props.imageGen
   if (!meta) return ''
   if (meta.oversized_count) {
-    return `${meta.oversized_count} 张历史原图超过 10 MiB 内联上限，已按引用发送（可在灯箱重传或切 Agent 缩放查看）`
-  }
-  if (meta.blocked_count && meta.blocked_count > 0) {
-    return generated.value > 0
-      ? `已生成 ${generated.value} 张，另有 ${meta.blocked_count} 张未通过安全审核`
-      : `${meta.blocked_count} 张图片未通过安全审核`
+    return `${meta.oversized_count} 张原图超过 10 MiB，已按引用发送`
   }
   const requested = meta.requested_count ?? props.generatingParams?.n
   if (!props.isStreaming && requested && requested > 1 && generated.value < requested) {

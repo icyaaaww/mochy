@@ -20,6 +20,10 @@ export interface NativeMessagePart {
   url?: string
   mime?: string
   data?: string
+  ref?: string
+  quoted_ref?: string
+  source_ref?: string
+  origin_key?: string
 }
 
 export interface NativeMessageRow {

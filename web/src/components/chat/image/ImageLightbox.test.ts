@@ -87,9 +87,37 @@ describe('ImageLightbox', () => {
 
     await wrapper.get('[data-testid="lightbox-use-ref"]').trigger('click')
     expect(insertReference).toHaveBeenCalledWith(
-      expect.objectContaining({ s3Key: 'images/generated/gen.png', ref: 'attachment:/msg-1/0' })
+      expect.objectContaining({ s3Key: 'images/generated/gen.png', ref: 'attachment:/msg-1/0' }),
+      { notifyError: false }
     )
     expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('shows quote refusal feedback only inside the lightbox and stays open', async () => {
+    prefetchImageBlobMock.mockResolvedValue(null)
+    const insertReference = vi.fn().mockReturnValue({ ok: false, notice: '最多添加 4 张图片' })
+    wrapper = mount(ImageLightbox, {
+      attachTo: document.body,
+      props: {
+        open: true,
+        index: 0,
+        source: 'assistant',
+        items: [{ src: 'https://signed.example.test/gen.png', ref: 'attachment:/msg-1/0' }],
+      },
+      global: {
+        stubs: { Teleport: true },
+        provide: { [IMAGE_REFERENCE_KEY as symbol]: { insertReference } },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="lightbox-use-ref"]').trigger('click')
+    expect(insertReference).toHaveBeenCalledWith(
+      expect.objectContaining({ ref: 'attachment:/msg-1/0' }),
+      { notifyError: false }
+    )
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.get('[data-testid="lightbox-feedback"]').text()).toBe('最多添加 4 张图片')
   })
 
   it('clearly distinguishes scaled visual previews (tool_read / sourceRef) from full originals', () => {

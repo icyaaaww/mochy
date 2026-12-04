@@ -13,7 +13,6 @@ import {
   Settings,
 } from '@/shared/icons'
 import {
-  isMultimodalImageModel,
   outputsImage,
   supportsAgentTools,
   type ModelCapabilityLike,
@@ -396,12 +395,6 @@ defineExpose({ back })
                   class="text-xs font-medium truncate flex-1"
                   :class="item.id === model ? 'text-accent-ink' : 'text-ink'"
                   >{{ item.name }}</span
-                >
-                <span
-                  v-if="mode === 'chat' && isMultimodalImageModel(item)"
-                  data-testid="model-badge-multimodal-image"
-                  class="rounded-sm bg-fill-1 px-1 text-label-sm text-ink-2 shrink-0"
-                  >多轮</span
                 >
                 <Check v-if="item.id === model" class="w-3 h-3 text-accent-ink shrink-0" />
               </div>

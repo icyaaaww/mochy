@@ -84,7 +84,7 @@ async function dispatchPointer(w: VueWrapper, el: Element, type: string, clientX
 }
 
 describe('ComposerResponder image capability presentation', () => {
-  it('separates Chat models into 对话 and 画图 tabs, landing on 画图 for image models with 多轮 badge only on multimodal models', async () => {
+  it('separates Chat models into 对话 and 画图 tabs, landing on 画图 for image models without 多轮 badges', async () => {
     const w = mountImageResponder({
       model: 'gpt-image',
       currentName: 'GPT Image',
@@ -116,7 +116,8 @@ describe('ComposerResponder image capability presentation', () => {
     expect(pureItem.text()).not.toContain('多轮')
 
     const multimodalItem = w.get('[data-model="nano-banana"]')
-    expect(multimodalItem.get('[data-testid="model-badge-multimodal-image"]').text()).toBe('多轮')
+    expect(multimodalItem.find('[data-testid="model-badge-multimodal-image"]').exists()).toBe(false)
+    expect(multimodalItem.text()).not.toContain('多轮')
 
     // Switching to 对话 unmounts image rows and mounts only conversation models.
     await textTab.trigger('click')
@@ -127,7 +128,11 @@ describe('ComposerResponder image capability presentation', () => {
     ).toEqual(['claude-sonnet'])
 
     const agentSwitch = w.get('[aria-label="切换为 Agent"]')
-    expect(agentSwitch.classes()).toContain('is-muted')
+    expect(agentSwitch.attributes('disabled')).toBeUndefined()
+    expect(agentSwitch.attributes('title')).toBe('切换为 Agent（将自动切回兼容模型）')
+    expect(agentSwitch.classes()).not.toContain('is-muted')
+    await agentSwitch.trigger('click')
+    expect(w.emitted('mode-change')).toEqual([['agent']])
   })
 
   it('opens on 对话 for text or empty selection and on 画图 for multimodal image models', async () => {
@@ -248,7 +253,7 @@ describe('ComposerResponder image capability presentation', () => {
     expect(
       imageOnly.findAll('[role="option"][data-model]').map((el) => el.attributes('data-model'))
     ).toEqual(['gpt-image', 'nano-banana'])
-    expect(imageOnly.get('[data-model="nano-banana"]').text()).toContain('多轮')
+    expect(imageOnly.get('[data-model="nano-banana"]').text()).not.toContain('多轮')
     expect(imageOnly.get('[data-model="gpt-image"]').text()).not.toContain('多轮')
   })
 

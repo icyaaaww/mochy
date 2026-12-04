@@ -37,7 +37,7 @@ const root = ref<HTMLElement>()
 const thumb = ref<HTMLButtonElement>()
 const menu = ref<InstanceType<typeof ComposerResponderMenu>>()
 const chosen = computed(() => props.models.find((m) => m.id === model.value))
-const agentMuted = computed(
+const agentAutoSwitch = computed(
   () => props.mode === 'chat' && !!chosen.value && !supportsAgentTools(chosen.value)
 )
 // The pill's avatar is the next reply's sender, by the message sender's rule. With no model
@@ -231,9 +231,8 @@ onBeforeUnmount(() => {
       <fieldset class="contents" :disabled="!!state">
         <button
           class="track-icon track-agent"
-          :class="{ 'is-muted': agentMuted }"
           aria-label="切换为 Agent"
-          :title="agentMuted ? '切换为 Agent（将自动切回兼容模型）' : '切换为 Agent'"
+          :title="agentAutoSwitch ? '切换为 Agent（将自动切回兼容模型）' : '切换为 Agent'"
           :tabindex="mode === 'chat' ? 0 : -1"
           @click="changeMode('agent')"
         >
@@ -465,9 +464,6 @@ button.responder-veil:focus-visible {
 .is-chat .track-agent {
   opacity: 1;
   pointer-events: auto;
-}
-.is-chat .track-agent.is-muted {
-  opacity: 0.45;
 }
 .is-chat .track-chat {
   opacity: 0;

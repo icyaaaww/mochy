@@ -155,19 +155,6 @@ function preview(index: number) {
         </div>
       </li>
     </ol>
-    <!-- Editing a sent message: a picture quoted from the page lands here, not in the main
-         composer. Otherwise, several pictures: the text can name them by their place. Only
-         where there is room. -->
-    <span
-      v-if="editing || images.length >= 2"
-      data-testid="composer-image-hint"
-      class="ml-auto hidden pr-1 text-meta sm:inline"
-      :class="editing ? 'text-accent-ink' : 'text-ink-3'"
-    >
-      {{
-        editing ? '编辑中 · 引用将注入此处' : `共 ${images.length} 张 · 正文可直接写“图 1 / 图 2”`
-      }}
-    </span>
   </div>
 </template>
 

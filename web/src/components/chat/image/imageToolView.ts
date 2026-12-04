@@ -13,7 +13,6 @@ export interface FriendlyImageGenView {
   params?: ImageParams
   referenceImages: string[]
   revisedPrompt: string
-  needsModelConfig: boolean
 }
 
 export type { ImageGenMeta }
@@ -64,7 +63,5 @@ export function buildImageToolView(
     params,
     referenceImages,
     revisedPrompt,
-    // The server says when choosing another image model resolves a failure.
-    needsModelConfig: imageGenMeta?.needs_model === true,
   }
 }

@@ -31,7 +31,6 @@ export default defineConfig({
         'src/**/*.spec.ts',
         'src/**/__tests__/**',
         'src/test/**',
-        'src/dev/**',
         // All files under src/pages/ are dev-only Demo, Preview, Debug, and Lab
         // pages; production views live in src/layout/ and src/components/.
         'src/pages/**',

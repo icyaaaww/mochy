@@ -235,12 +235,6 @@ useEventListener(
     if (props.layout === 'tiles' && props.open && !inside(event)) emit('close')
   }
 )
-defineExpose({
-  openSection(section: 'machine' | 'tools' | 'skills') {
-    if (props.layout === 'drawer') expanded.value = section
-    else page.value = section
-  },
-})
 </script>
 
 <template>

@@ -148,7 +148,7 @@ describe('mapSessionMessages image extensions', () => {
             origin_key: 'key:images/generated/tool-gen.png',
           },
         ],
-        display: { image_gen: { model: 'gpt-image', model_name: 'GPT Image', blocked_count: 1 } },
+        display: { image_gen: { model: 'gpt-image', model_name: 'GPT Image' } },
       }),
       baseRow(3, {
         id: 'node-t2',
@@ -178,7 +178,10 @@ describe('mapSessionMessages image extensions', () => {
         originKey: 'key:images/generated/tool-gen.png',
       },
     ])
-    expect(genMsg?.tool_calls?.[0]?.meta?.imageGen?.blocked_count).toBe(1)
+    expect(genMsg?.tool_calls?.[0]?.meta?.imageGen).toEqual({
+      model: 'gpt-image',
+      model_name: 'GPT Image',
+    })
     const copy = readMsg?.tool_calls?.[0]?.imageItems?.[0]
     expect(copy?.ref).toBe('attachment:/node-t2/0')
     expect(copy?.sourceRef).toBe('attachment:/node-t1/0')

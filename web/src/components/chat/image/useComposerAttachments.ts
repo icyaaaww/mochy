@@ -183,14 +183,10 @@ export function useComposerAttachments(options: {
   const addReferenceImage = (attachment: ImageAttachment): ImageReferenceResult => {
     selectionError.value = ''
     if (effectiveMaxImages.value === 0) {
-      const notice = '当前模型不支持参考图，请先切换到支持图生图的模型'
-      selectionError.value = notice
-      return { ok: false, notice }
+      return { ok: false, notice: '当前模型不支持参考图，请先切换到支持图生图的模型' }
     }
     if (selectedImages.value.length >= effectiveMaxImages.value) {
-      const notice = `最多添加 ${effectiveMaxImages.value} 张图片`
-      selectionError.value = notice
-      return { ok: false, notice }
+      return { ok: false, notice: `最多添加 ${effectiveMaxImages.value} 张图片` }
     }
     const next = toSelectedImage(attachment, `ref-${referenceSeq++}`)
     selectedImages.value.push(next)

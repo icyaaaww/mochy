@@ -9,7 +9,6 @@ import {
   hasImageParamOptions,
   imageBackgroundLabel,
   imageInputLimit,
-  isMultimodalImageModel,
   isPureImageModel,
   maxImageOutputs,
   normalizeRunStartedImageParams,
@@ -71,17 +70,14 @@ describe('imageCapabilities', () => {
     expect(outputsImage(pureImageT2I)).toBe(true)
     expect(outputsText(pureImageT2I)).toBe(false)
     expect(isPureImageModel(pureImageT2I)).toBe(true)
-    expect(isMultimodalImageModel(pureImageT2I)).toBe(false)
 
     expect(outputsImage(multimodalImage)).toBe(true)
     expect(outputsText(multimodalImage)).toBe(true)
     expect(isPureImageModel(multimodalImage)).toBe(false)
-    expect(isMultimodalImageModel(multimodalImage)).toBe(true)
 
     expect(outputsImage(chatToolModel)).toBe(false)
     expect(outputsText(chatToolModel)).toBe(true)
     expect(isPureImageModel(chatToolModel)).toBe(false)
-    expect(isMultimodalImageModel(chatToolModel)).toBe(false)
 
     expect(outputsImage(legacyUnsetModel)).toBe(false)
     expect(outputsText(legacyUnsetModel)).toBe(true)

@@ -1,13 +1,17 @@
-import { reactive } from 'vue'
+import { defineComponent, reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentChatCard from './AgentChatCard.vue'
 import ChatCard from './ChatCard.vue'
+import ChatNotice from './ChatNotice.vue'
+import ChatHeaderNotice, { type HeaderNotice } from './notice/ChatHeaderNotice.vue'
 import ComposerResponder from './agent/ComposerResponder.vue'
 import { useAgentStore } from '@/features/agent/stores/agentStore'
+import { injectImageReference } from '@/features/chat/composables/useImageReference'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { sha256Hex } from '@/shared/lib/sha256'
 import type { Message } from '@/features/chat/types'
+import type { MessageImageItem } from '@/shared/models/imageCapabilities'
 
 const agentApiMocks = vi.hoisted(() => ({
   fetchAgents: vi.fn(),
@@ -37,13 +41,17 @@ vi.mock('@/features/settings/models/useModelWorld', async () => {
   }
 })
 
+const mockModels = vi.hoisted(() => ({
+  value: [{ id: 'first-model', name: 'First Model' }] as Array<Record<string, unknown>>,
+}))
+
 vi.mock('@/features/chat', async (original) => {
   const actual = await original<Record<string, unknown>>()
   const { ref } = await import('vue')
   return {
     ...actual,
     useModelManagement: () => ({
-      models: ref([{ id: 'first-model', name: 'First Model' }]),
+      models: ref(mockModels.value),
     }),
   }
 })
@@ -58,11 +66,22 @@ const HISTORY_MESSAGE: Message = {
   timestamp: 1,
 }
 
-const ChatInputStub = {
-  props: ['sendDisabled'],
+const ChatInputStub = defineComponent({
+  props: {
+    sendDisabled: Boolean,
+  },
+  setup(_props, { expose }) {
+    const imageRef = injectImageReference()
+    expose({
+      addReferenceImage: () => ({ ok: true }),
+      focus: () => {},
+      quote: (item: MessageImageItem) => imageRef?.insertReference(item),
+    })
+    return {}
+  },
   template:
     '<div data-testid="chat-input" :data-send-disabled="String(!!sendDisabled)"><slot name="toolbar" /></div>',
-}
+})
 
 function mountCard(conversationId = 'branch_1', messages: Message[] = [HISTORY_MESSAGE]) {
   return mount(AgentChatCard, {
@@ -84,8 +103,15 @@ function mountCard(conversationId = 'branch_1', messages: Message[] = [HISTORY_M
   })
 }
 
+const headerNotice = (w: ReturnType<typeof mountCard>) =>
+  w.getComponent(ChatHeaderNotice).findComponent(ChatNotice)
+
+const headerNotices = (w: ReturnType<typeof mountCard>) =>
+  w.getComponent(ChatHeaderNotice).findAllComponents(ChatNotice)
+
 describe('AgentChatCard instructions cache-rebuild notice', () => {
   beforeEach(() => {
+    mockModels.value = [{ id: 'first-model', name: 'First Model' }]
     localStorage.clear()
     HTMLDialogElement.prototype.close = vi.fn()
     HTMLDialogElement.prototype.showModal = vi.fn()
@@ -135,7 +161,7 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
 
     w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
     await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+    expect(headerNotice(w).exists()).toBe(false)
     w.unmount()
   })
 
@@ -145,11 +171,11 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
 
     w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
     await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+    expect(headerNotice(w).exists()).toBe(false)
     w.unmount()
   })
 
-  it('shows a non-blocking notice on preset switch and draft edits, clears when matching, and never blocks send', async () => {
+  it('shows a non-blocking top warning pill on preset switch and draft edits, clears when matching, and never blocks send', async () => {
     const store = useChatStore()
     store.setInstructionsHash('branch_1', sha256Hex(''))
 
@@ -157,15 +183,19 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     await flushPromises()
 
     // Initial temporary draft instruction ('') matches recorded sha256('').
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+    expect(headerNotice(w).exists()).toBe(false)
     expect(w.get('[data-testid="chat-input"]').attributes('data-send-disabled')).toBe('false')
 
-    // Switching to saved preset with different system_prompt triggers the non-blocking banner.
+    // Switching to saved preset with different system_prompt triggers the top warning capsule.
     w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
     await flushPromises()
-    const notice = w.get('[data-testid="instructions-cache-notice"]')
+    const notice = w.getComponent(ChatHeaderNotice).getComponent(ChatNotice)
+    expect(notice.props('kind')).toBe('warning')
     expect(notice.attributes('role')).toBe('status')
     expect(notice.text()).toContain('重建上下文缓存')
+    // Rendered in the top header capsule slot, not inside the bottom composer dock.
+    expect(w.findAllComponents(ChatNotice)).toHaveLength(1)
+    expect(w.get('[data-keyboard-dock]').element.contains(notice.element)).toBe(false)
     // Sending stays completely unblocked.
     expect(w.get('[data-testid="chat-input"]').attributes('data-send-disabled')).toBe('false')
     w.findComponent(ChatCard).vm.$emit('send', { text: 'continue with reviewer' })
@@ -173,8 +203,7 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
 
     // Live context_state update matching the new preset clears the banner immediately.
     store.setInstructionsHash('branch_1', sha256Hex('You are a strict reviewer.'))
-    await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(false))
 
     // Live preset update in store (e.g. from SSE refresh) updates the banner immediately.
     const agentStore = useAgentStore()
@@ -184,12 +213,11 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
       system_prompt: 'Updated reviewer prompt',
     })
     await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
+    expect(headerNotice(w).exists()).toBe(true)
 
     // Matching the updated prompt clears the banner again.
     store.setInstructionsHash('branch_1', sha256Hex('Updated reviewer prompt'))
-    await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(false))
 
     w.unmount()
   })
@@ -224,19 +252,17 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     await flushPromises()
 
     // Temporary Agent: untrimmed default prompt matches Agent mode, differs from trimmed Chat mode.
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+    expect(headerNotice(w).exists()).toBe(false)
     w.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
     await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
+    expect(headerNotice(w).exists()).toBe(true)
 
     // Saved preset in Chat mode: server uses raw preset system_prompt (not trimmed), so no false notice.
     w.findComponent(ComposerResponder).vm.$emit('select', 'spaced')
-    await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(false))
 
     w.findComponent(ComposerResponder).vm.$emit('mode-change', 'agent')
-    await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(false))
 
     w.unmount()
   })
@@ -251,16 +277,194 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
 
     w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
     await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
+    expect(headerNotice(w).exists()).toBe(true)
 
     store.showView({ sourceId: 'branch_1', anchor: 101, path: [], messages: [] })
-    await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(headerNotice(w).exists()).toBe(false))
 
     store.leaveView()
     await flushPromises()
-    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
+    expect(headerNotice(w).exists()).toBe(true)
 
     w.unmount()
+  })
+
+  it('yields the top capsule slot to the offline banner and returns once back online', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    const store = useChatStore()
+    store.setInstructionsHash('branch_1', sha256Hex(''))
+
+    const w = mountCard('branch_1', [HISTORY_MESSAGE])
+    try {
+      await flushPromises()
+      w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
+      await flushPromises()
+      expect(headerNotice(w).props('kind')).toBe('warning')
+
+      online.mockReturnValue(false)
+      window.dispatchEvent(new Event('offline'))
+      await vi.waitFor(() => {
+        const notices = headerNotices(w)
+        expect(notices).toHaveLength(1)
+        expect(notices[0]!.props()).toMatchObject({
+          kind: 'connection',
+          message: '网络已断开，请检查网络连接',
+        })
+      })
+
+      online.mockReturnValue(true)
+      window.dispatchEvent(new Event('online'))
+      await vi.waitFor(() => {
+        const notices = headerNotices(w)
+        expect(notices).toHaveLength(1)
+        expect(notices[0]!.props()).toMatchObject({
+          kind: 'warning',
+          message: '提示词已变更，下次发送将重建上下文缓存',
+        })
+      })
+    } finally {
+      online.mockRestore()
+      w.unmount()
+    }
+  })
+
+  it('routes 2s transient notices to the top header capsule above the cache warning and restores it after', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    mockModels.value = [
+      { id: 'first-model', name: 'First Model' },
+      {
+        id: 'img-only',
+        name: 'Img Only',
+        modalities: { in: ['text'], out: ['image'] },
+        supportsTools: false,
+      },
+    ]
+    const store = useChatStore()
+    store.setInstructionsHash('branch_1', sha256Hex(''))
+
+    const w = mountCard('branch_1', [HISTORY_MESSAGE])
+    try {
+      await flushPromises()
+      w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        kind: 'warning',
+        message: '提示词已变更，下次发送将重建上下文缓存',
+      })
+
+      w.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
+      w.findComponent(ComposerResponder).vm.$emit('update:model', 'img-only')
+      await flushPromises()
+      w.findComponent(ComposerResponder).vm.$emit('mode-change', 'agent')
+      await flushPromises()
+
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        kind: 'success',
+        message: '已切换至 First Model 进入 Agent 模式',
+      })
+      expect(w.get('[data-keyboard-dock]').text()).not.toContain('已切换至')
+      expect(w.get('[data-keyboard-dock]').text()).not.toContain('重建上下文缓存')
+
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        kind: 'warning',
+        message: '提示词已变更，下次发送将重建上下文缓存',
+      })
+    } finally {
+      vi.useRealTimers()
+      w.unmount()
+    }
+  })
+
+  it('shows transient notices from image quoting above the offline banner and restores offline after timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+
+    const w = mountCard('branch_1', [HISTORY_MESSAGE])
+    try {
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        key: 'connection',
+        kind: 'connection',
+        message: '网络已断开，请检查网络连接',
+      })
+
+      const composer = w.getComponent(ChatInputStub).vm as unknown as {
+        quote: (item: MessageImageItem) => void
+      }
+      composer.quote({ src: 'https://x/a.png', ref: 'attachment:/m1/0' })
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        kind: 'success',
+        message: '已引作参考图',
+      })
+
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        key: 'connection',
+        kind: 'connection',
+        message: '网络已断开，请检查网络连接',
+      })
+
+      composer.quote({ src: 'https://x/no-ref.png' })
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        kind: 'error',
+        message: '这张图片没有保存在对话里，无法引用',
+      })
+
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        key: 'connection',
+        kind: 'connection',
+        message: '网络已断开，请检查网络连接',
+      })
+    } finally {
+      online.mockRestore()
+      vi.useRealTimers()
+      w.unmount()
+    }
+  })
+
+  it('hides the persistent cache warning during share preview while keeping transient notices visible', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const store = useChatStore()
+    store.setInstructionsHash('branch_1', sha256Hex(''))
+
+    const w = mountCard('branch_1', [HISTORY_MESSAGE])
+    try {
+      await flushPromises()
+      w.findComponent(ComposerResponder).vm.$emit('select', 'reviewer')
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        kind: 'warning',
+        message: '提示词已变更，下次发送将重建上下文缓存',
+      })
+
+      const cardVm = w.getComponent(ChatCard).vm as unknown as {
+        startShare: () => void
+        showNotice: (notice: HeaderNotice, durationMs?: number) => void
+      }
+      cardVm.startShare()
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toBeNull()
+
+      cardVm.showNotice({ kind: 'success', message: '已复制' }, 1500)
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toEqual({
+        kind: 'success',
+        message: '已复制',
+      })
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await flushPromises()
+      expect(w.getComponent(ChatHeaderNotice).props('notice')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+      w.unmount()
+    }
   })
 })

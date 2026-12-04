@@ -27,6 +27,13 @@ afterEach(() => {
   wrapper = undefined
 })
 
+const openToolsSection = async (w: VueWrapper) => {
+  const tile = w.findAll('button[aria-expanded]').find((b) => b.text().includes('能力'))
+  expect(tile).toBeDefined()
+  await tile!.trigger('click')
+  await flushPromises()
+}
+
 describe('SessionPanel image tool model selector', () => {
   it('shows compact image model picker when image tool group is enabled and emits select-image-model', async () => {
     let model: DraftConfig = makeDraft({ tools: ['web', 'image'] })
@@ -65,9 +72,7 @@ describe('SessionPanel image tool model selector', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as unknown as { openSection: (section: 'tools') => void }
-    vm.openSection('tools')
-    await flushPromises()
+    await openToolsSection(wrapper)
 
     const trigger = wrapper.get('[data-testid="session-image-model-trigger"]')
     expect(trigger.text()).toContain('画图模型 · GPT Image')
@@ -113,9 +118,7 @@ describe('SessionPanel image tool model selector', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as unknown as { openSection: (section: 'tools') => void }
-    vm.openSection('tools')
-    await flushPromises()
+    await openToolsSection(wrapper)
 
     expect(wrapper.find('[data-testid="session-image-model"]').exists()).toBe(false)
   })

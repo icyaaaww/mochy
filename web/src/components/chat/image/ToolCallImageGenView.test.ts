@@ -1,9 +1,8 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import ToolCallBubble from '../ToolCallBubble.vue'
 import ToolCallImageGenView from './ToolCallImageGenView.vue'
-import { SESSION_TOOLS_ACTION_KEY, type SessionToolsActionHost } from './imageLightboxContext'
 import type { ToolCallState } from '@/features/chat/types'
 
 let wrapper: VueWrapper | undefined
@@ -28,7 +27,6 @@ describe('ToolCallImageGenView and ToolCallBubble image tools', () => {
           params: { aspect_ratio: '16:9', quality: 'high' },
           referenceImages: ['attachment:/msg-1/0'],
           revisedPrompt: 'warm studio lighting desk lamp',
-          needsModelConfig: false,
         },
       },
     })
@@ -82,46 +80,20 @@ describe('ToolCallImageGenView and ToolCallBubble image tools', () => {
     }
   })
 
-  it('renders pick-image-model action only when the result says another model fixes it, never from the text', async () => {
-    const openImageModelPicker = vi.fn()
-    const host: SessionToolsActionHost = { openImageModelPicker }
-
+  it('shows failure text on failed generate_image cards without a special-case model picker button', () => {
     const configErrTc: ToolCallState = {
       id: 'tc-gen-err',
       name: 'generate_image',
       status: 'error',
       args: JSON.stringify({ prompt: 'draw a logo' }),
       error: 'no image generation model is configured for this run',
-      meta: { imageGen: { needs_model: true } },
     }
 
     wrapper = mount(ToolCallBubble, {
       props: { toolCall: configErrTc },
-      global: {
-        provide: { [SESSION_TOOLS_ACTION_KEY as symbol]: host },
-      },
     })
 
-    const btn = wrapper.get('[data-testid="pick-image-model-action"]')
-    expect(btn.text()).toBe('选择画图模型')
-    await btn.trigger('click')
-    expect(openImageModelPicker).toHaveBeenCalledOnce()
-
-    wrapper.unmount()
-    const safetyErrTc: ToolCallState = {
-      id: 'tc-gen-safety',
-      name: 'generate_image',
-      status: 'error',
-      args: JSON.stringify({ prompt: 'blocked prompt' }),
-      // Text that reads like a model-choice failure is not the signal.
-      error: '内容未通过安全审核; ask the user to pick an image model',
-    }
-    wrapper = mount(ToolCallBubble, {
-      props: { toolCall: safetyErrTc },
-      global: {
-        provide: { [SESSION_TOOLS_ACTION_KEY as symbol]: host },
-      },
-    })
+    expect(wrapper.text()).toContain('no image generation model is configured for this run')
     expect(wrapper.find('[data-testid="pick-image-model-action"]').exists()).toBe(false)
   })
 })

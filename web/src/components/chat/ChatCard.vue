@@ -23,6 +23,7 @@ import {
 import { Menu, Moon, Sun, Share2, Copy, Download, Loader2 } from '@/shared/icons'
 import type { ImageAttachment, Message } from '@/features/chat'
 import type { AvatarItem, ComposerLimits, ContinueOptions } from '@/features/chat/types'
+import type { WorkMode } from '@/features/agent/sessionTypes'
 import MessageBubble from './MessageBubble.vue'
 import ChatMessageRow from './ChatMessageRow.vue'
 import { useCardComposers } from './composer/cardComposers'
@@ -45,7 +46,10 @@ import { followLayout, holdFollow } from '@/shared/motion/followLayout'
 import { layoutSpring } from '@/shared/motion/tokens'
 import { useFloatingDock } from './useFloatingDock'
 import ChatInput from './ChatInput.vue'
-import ChatNotice from './ChatNotice.vue'
+import ChatHeaderNotice, {
+  type ChatHeaderNoticeItem,
+  type HeaderNotice,
+} from './notice/ChatHeaderNotice.vue'
 import QueuedTurns from './QueuedTurns.vue'
 import DraftRouteHint from './DraftRouteHint.vue'
 import EmptyGreeting from './emptyScreen/EmptyGreeting.vue'
@@ -115,6 +119,11 @@ const props = defineProps<{
   routeChecking?: boolean
   composerPlaceholder?: string
   composerLimits?: ComposerLimits
+  /** Current composer model and mode, so queued turns only show a meta line when they differ. */
+  activeModel?: string
+  activeMode?: WorkMode
+  /** A capsule notice floating under the title bar (yields to outage and copy feedback). */
+  headerNotice?: HeaderNotice | null
 }>()
 
 const emit = defineEmits<{
@@ -641,6 +650,10 @@ defineExpose({
   startShare: () => {
     if (!showSharePreview.value) toggleSharePreview()
   },
+  /** Shows a transient capsule notice under the title bar; latest notice wins. */
+  showNotice: (notice: HeaderNotice, durationMs?: number) => showNotice(notice, durationMs),
+  /** Clears any active transient capsule notice immediately. */
+  clearNotice: () => clearNotice(),
   /** There is a message to share. */
   canShare: () => hasShareMessages.value,
 })
@@ -1296,15 +1309,50 @@ const titleAvatars = computed(() =>
 
 // A message's menu (right click, long press, the menu key): what its buttons used to do.
 const messageMenu = shallowRef<MessageMenuRequest | null>(null)
-// How a copy went, said for a moment in the pill under the title bar (where 网络已断开 shows).
-const copyResult = ref<'copied' | 'failed' | null>(null)
-let copyResultTimer: ReturnType<typeof setTimeout> | undefined
-const showCopyResult = (result: 'copied' | 'failed') => {
-  clearTimeout(copyResultTimer)
-  copyResult.value = result
-  copyResultTimer = setTimeout(() => (copyResult.value = null), 1500)
+// Transient notices (copy feedback, quote confirmations, map-load errors) share the top
+// header pill; the latest notice wins and clears after its timeout.
+const transientNotice = ref<ChatHeaderNoticeItem | null>(null)
+let transientNoticeTimer: ReturnType<typeof setTimeout> | undefined
+function clearNotice() {
+  clearTimeout(transientNoticeTimer)
+  transientNoticeTimer = undefined
+  transientNotice.value = null
 }
-onUnmounted(() => clearTimeout(copyResultTimer))
+function showNotice(notice: ChatHeaderNoticeItem, durationMs = 2000) {
+  clearTimeout(transientNoticeTimer)
+  transientNotice.value = notice
+  transientNoticeTimer = setTimeout(() => {
+    transientNotice.value = null
+  }, durationMs)
+}
+const showCopyResult = (result: 'copied' | 'failed') =>
+  showNotice(
+    {
+      key: result,
+      kind: result === 'copied' ? 'success' : 'error',
+      message: result === 'copied' ? '已复制' : '复制失败',
+      testId: 'message-copy-result',
+    },
+    1500
+  )
+onUnmounted(() => clearTimeout(transientNoticeTimer))
+// Single top capsule under the title bar, prioritized: transient feedback > outage > persistent notice.
+const headerBannerNotice = computed<ChatHeaderNoticeItem | null>(() => {
+  if (transientNotice.value) {
+    return transientNotice.value
+  }
+  if (isOffline.value || stopHeldUp.value) {
+    return {
+      key: 'connection',
+      kind: 'connection',
+      message: stopHeldUp.value ? '正在等待服务恢复并确认停止…' : '网络已断开，请检查网络连接',
+    }
+  }
+  if (props.headerNotice && !showSharePreview.value) {
+    return props.headerNotice
+  }
+  return null
+})
 const closeMessageMenu = () => {
   messageMenu.value = null
 }
@@ -1438,23 +1486,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
               <Share2 class="w-5 h-5" />
             </button>
           </div>
-          <Transition name="connection-banner">
-            <ChatNotice
-              v-if="isOffline || stopHeldUp"
-              key="connection"
-              class="connection-banner"
-              kind="connection"
-              :message="stopHeldUp ? '正在等待服务恢复并确认停止…' : '网络已断开，请检查网络连接'"
-            />
-            <ChatNotice
-              v-else-if="copyResult"
-              :key="copyResult"
-              class="connection-banner"
-              :kind="copyResult === 'copied' ? 'success' : 'error'"
-              :message="copyResult === 'copied' ? '已复制' : '复制失败'"
-              data-testid="message-copy-result"
-            />
-          </Transition>
+          <ChatHeaderNotice :notice="headerBannerNotice" />
         </div>
       </div>
 
@@ -1641,6 +1673,8 @@ const chooseMenuAction = (action: MessageMenuAction) => {
                 v-if="shownEntry && !showSharePreview"
                 :conversation-id="shownEntry"
                 :hide-send-now="isPureImageRunActive"
+                :active-model="activeModel"
+                :active-mode="activeMode"
                 :delivered="(inboxId) => messages.some((message) => message.inboxId === inboxId)"
               />
               <!-- Where the next bubble lands: the channel it goes through. -->
@@ -1776,7 +1810,6 @@ const chooseMenuAction = (action: MessageMenuAction) => {
               :waiting="awaitingUser"
             />
           </div>
-          <slot name="composer-notice" />
           <ChatInput
             ref="chatInputRef"
             data-keyboard-composer
@@ -1936,40 +1969,6 @@ const chooseMenuAction = (action: MessageMenuAction) => {
   syntax: '<length>';
   inherits: false;
   initial-value: 0px;
-}
-/* Over the messages, just below where they fade out under the title bar (24px,
-   .chat-scroll-fade), so they show through its frost; it takes no room. */
-.connection-banner {
-  position: absolute;
-  top: calc(100% + 28px);
-  left: 50%;
-  translate: -50% 0;
-  max-width: calc(100% - 32px);
-  border-radius: 999px;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.connection-banner :deep(span) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.connection-banner-enter-active,
-.connection-banner-leave-active {
-  transition:
-    opacity var(--motion-fade-duration) var(--motion-fade),
-    translate var(--motion-fade-duration) var(--motion-fade);
-}
-.connection-banner-enter-from,
-.connection-banner-leave-to {
-  opacity: 0;
-  translate: -50% -4px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .connection-banner-enter-active,
-  .connection-banner-leave-active {
-    transition: none;
-  }
 }
 /* The history spinner, centred between the header and the dock as the scroll area pads them. */
 .chat-empty-overlay {

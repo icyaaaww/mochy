@@ -61,17 +61,12 @@ describe('ComposerImageTray', () => {
     expect(w.find('[data-testid="composer-image-order"]').exists()).toBe(false)
   })
 
-  it('with two or more images, says how many there are and that the text can name them by place', async () => {
-    const { w } = setup([upload('a')])
-    const hint = () => w.find('[data-testid="composer-image-hint"]')
-    expect(hint().exists()).toBe(false)
-    await w.setProps({ images: [upload('a'), quoted('q', 'attachment:/n1/0')] })
-    expect(hint().text()).toBe('共 2 张 · 正文可直接写“图 1 / 图 2”')
-    await w.setProps({ images: [upload('a'), upload('b'), upload('c')] })
-    expect(hint().text()).toBe('共 3 张 · 正文可直接写“图 1 / 图 2”')
-    // It sits beside the list, not in it: the list holds only the images.
-    expect(w.get('ol').find('[data-testid="composer-image-hint"]').exists()).toBe(false)
+  it('renders only the image list without instructional hint text, even with multiple images or while editing', async () => {
+    const { w } = setup([upload('a'), quoted('q', 'attachment:/n1/0'), upload('c')])
+    expect(w.find('[data-testid="composer-image-hint"]').exists()).toBe(false)
     expect(w.get('ol').findAll('li')).toHaveLength(3)
+    await w.setProps({ editing: true })
+    expect(w.find('[data-testid="composer-image-hint"]').exists()).toBe(false)
   })
 
   it('marks only quoted images with the quote icon, never a glyph', () => {
@@ -81,14 +76,6 @@ describe('ComposerImageTray', () => {
     expect(marks[1]!.find('svg[data-icon-library="hugeicons"]').exists()).toBe(true)
     expect(marks[1]!.text()).toBe('')
     expect(marks[1]!.attributes('aria-label')).toBe('引用')
-  })
-
-  it('while editing, says the quotes go into this message instead of counting the images', async () => {
-    const { w } = setup([upload('a')], true)
-    const hint = () => w.find('[data-testid="composer-image-hint"]')
-    expect(hint().text()).toBe('编辑中 · 引用将注入此处')
-    await w.setProps({ images: [upload('a'), quoted('q', 'attachment:/n1/0')] })
-    expect(hint().text()).toBe('编辑中 · 引用将注入此处')
   })
 
   it('shrinks the cards while editing a sent message', async () => {

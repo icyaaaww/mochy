@@ -8,8 +8,15 @@ export interface ImageReferenceResult {
   notice?: string
 }
 
+export interface InsertReferenceOptions {
+  notifyError?: boolean
+}
+
 export interface ImageReferenceHost {
-  insertReference: (item: MessageImageItem) => ImageReferenceResult
+  insertReference: (
+    item: MessageImageItem,
+    options?: InsertReferenceOptions
+  ) => ImageReferenceResult
 }
 
 export const IMAGE_REFERENCE_KEY: InjectionKey<ImageReferenceHost> = Symbol('image-reference')
@@ -69,12 +76,15 @@ export function useImageReference(options: {
   previewByRef?: AttachmentPreviewLookup
   onNotice?: (message: string, kind?: 'error' | 'success') => void
 }): ImageReferenceHost {
-  const refuse = (notice: string): ImageReferenceResult => {
-    options.onNotice?.(notice, 'error')
-    return { ok: false, notice }
-  }
-
-  const insertReference = (item: MessageImageItem): ImageReferenceResult => {
+  const insertReference = (
+    item: MessageImageItem,
+    refOptions?: InsertReferenceOptions
+  ): ImageReferenceResult => {
+    const notifyError = refOptions?.notifyError !== false
+    const refuse = (notice: string): ImageReferenceResult => {
+      if (notifyError) options.onNotice?.(notice, 'error')
+      return { ok: false, notice }
+    }
     if (options.maxImages() <= 0) return refuse('当前模型不支持参考图，请先切换到支持图生图的模型')
     const attachment = toReferenceAttachment(item, options.previewByRef)
     if (!attachment) return refuse('这张图片没有保存在对话里，无法引用')
@@ -84,7 +94,7 @@ export function useImageReference(options: {
     if (result.ok) {
       composer.focus()
       options.onNotice?.('已引作参考图', 'success')
-    } else if (result.notice) {
+    } else if (result.notice && notifyError) {
       options.onNotice?.(result.notice, 'error')
     }
     return result

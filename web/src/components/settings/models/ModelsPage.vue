@@ -130,7 +130,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { AlertCircle, ChevronRight, GripVertical, RotateCcw, Search } from '@/shared/icons'
-import { isMultimodalImageModel, outputsImage } from '@/shared/models/imageCapabilities'
+import { outputsImage } from '@/shared/models/imageCapabilities'
 import MotionList from '@/shared/ui/MotionList.vue'
 import AgentAvatar from '@/components/chat/agent/AgentAvatar.vue'
 import { useModelCatalogStore, useProviderStore, type CatalogModel } from '@/features/provider'
@@ -219,8 +219,7 @@ const shown = computed(() => {
 
 const chipOf = (model: CatalogModel): string => {
   if (outputsImage(model)) {
-    if (q.value) return isMultimodalImageModel(model) ? '画图 · 多轮' : '画图'
-    return isMultimodalImageModel(model) ? '多轮' : ''
+    return q.value ? '画图' : ''
   }
   return model.contextWindow ? tokensLabel(model.contextWindow) : ''
 }

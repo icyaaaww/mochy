@@ -5,6 +5,7 @@ import { useChatStore } from '@/features/chat/stores/chatStore'
 import { injectChatActions } from '@/features/chat/composables/chatActions'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
 import type { QueuedInput } from '@/features/chat/types'
+import type { WorkMode } from '@/features/agent/sessionTypes'
 import { attachmentSrc } from '@/features/chat/utils/imageQuote'
 import { useFlowEnterMotion } from './useFlowEnterMotion'
 import { USER_BUBBLE_WIDTH_CLASS } from './messageBubble/bubbleWidth'
@@ -21,15 +22,28 @@ const props = defineProps<{
   delivered: (inboxId: number) => boolean
   /** A pure-image run is active: it has no step to deliver a turn at before it ends. */
   hideSendNow?: boolean
+  /** Current composer settings; a plain queued turn matching them needs no meta line. */
+  activeModel?: string
+  activeMode?: WorkMode
 }>()
 
 const modelCatalog = useModelCatalogStore()
 const ISOLATED_NOTE = '生图消息单独运行，本轮结束后发送'
 const IMAGE_RUN_NOTE = '生图运行中途无法送达，本轮结束后发送'
 const frozenSummary = (item: QueuedInput): string => {
-  const parts: string[] = []
-  if (item.model) parts.push(modelCatalog.modelName(item.model))
   const params = formatImageParamsSummary(item.imageParams)
+  const itemMode: WorkMode | undefined = item.agent
+    ? item.agent.chat
+      ? 'chat'
+      : 'agent'
+    : undefined
+  const modelDiffers = !!item.model && !!props.activeModel && item.model !== props.activeModel
+  const modeDiffers = !!itemMode && !!props.activeMode && itemMode !== props.activeMode
+  if (!params && !modelDiffers && !modeDiffers) return ''
+
+  const parts: string[] = []
+  if (modeDiffers) parts.push(itemMode === 'agent' ? 'Agent' : 'Chat')
+  if (item.model) parts.push(modelCatalog.modelName(item.model))
   if (params) parts.push(params)
   return parts.join(' · ')
 }

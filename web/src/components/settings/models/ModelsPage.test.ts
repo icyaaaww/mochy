@@ -242,7 +242,7 @@ describe('ModelsPage', () => {
     expect(w.find('[role="tabpanel"]').exists()).toBe(false)
     expect(rowIds(w)).toEqual(['img-1', 'img-2'])
     expect(rowOf(w, 'img-1').find('[data-testid="model-row-chip"]').exists()).toBe(false)
-    expect(rowOf(w, 'img-2').get('[data-testid="model-row-chip"]').text()).toBe('多轮')
+    expect(rowOf(w, 'img-2').find('[data-testid="model-row-chip"]').exists()).toBe(false)
     w.unmount()
 
     // Removing the last image model while viewing the image tab falls back to remaining models.
@@ -256,7 +256,7 @@ describe('ModelsPage', () => {
     expect(rowIds(w)).toEqual(['chat-1'])
   })
 
-  it('shows 多轮 only on multimodal image models outside search and keeps context window chips for chat models', async () => {
+  it('omits chips on image models outside search and keeps context window chips for chat models', async () => {
     seed(interleavedCatalog())
     const w = await open()
 
@@ -266,10 +266,10 @@ describe('ModelsPage', () => {
     await imageTab(w).trigger('click')
     expect(rowOf(w, 'img-1').find('[data-testid="model-row-chip"]').exists()).toBe(false)
     expect(rowOf(w, 'img-2').find('[data-testid="model-row-chip"]').exists()).toBe(false)
-    expect(rowOf(w, 'img-3').get('[data-testid="model-row-chip"]').text()).toBe('多轮')
+    expect(rowOf(w, 'img-3').find('[data-testid="model-row-chip"]').exists()).toBe(false)
   })
 
-  it('searches across both buckets, disables tabs, and tags image rows with 画图 / 画图 · 多轮', async () => {
+  it('searches across both buckets, disables tabs, and tags image rows with 画图', async () => {
     seed([
       chatModel('chat-1', 'Claude Sonnet', { contextWindow: 200_000 }),
       chatModel('chat-2', 'DeepSeek Chat'),
@@ -292,9 +292,7 @@ describe('ModelsPage', () => {
     expect(w.find('[role="tabpanel"]').exists()).toBe(false)
     expect(rowIds(w)).toEqual(['gpt-image', 'gemini-image'])
     expect(rowOf(w, 'gpt-image').get('[data-testid="model-row-chip"]').text()).toBe('画图')
-    expect(rowOf(w, 'gemini-image').get('[data-testid="model-row-chip"]').text()).toBe(
-      '画图 · 多轮'
-    )
+    expect(rowOf(w, 'gemini-image').get('[data-testid="model-row-chip"]').text()).toBe('画图')
     expect(activeRows(w).some((r) => r.find('[data-reorder-handle]').exists())).toBe(false)
 
     // Searching a chat model keeps its context window chip.

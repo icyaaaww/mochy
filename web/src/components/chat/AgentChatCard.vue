@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, watch } from 'vue'
-import { AlertCircle, MessageSquare, ImagePlus, MapPinned, Loader2 } from '@/shared/icons'
+import { MessageSquare, ImagePlus, MapPinned, Loader2 } from '@/shared/icons'
 import { sha256Hex } from '@/shared/lib/sha256'
 import { lazyComponent } from '@/shared/lib/lazyComponent'
 import SubagentParentLink from './SubagentParentLink.vue'
@@ -28,12 +28,11 @@ import { useChatStore } from '@/features/chat/stores/chatStore'
 import { goesOnAs, shownOn } from '@/features/chat/shownKey'
 
 import AgentSymbol from './AgentSymbol.vue'
-import ChatNotice from './ChatNotice.vue'
+import type { HeaderNotice } from './notice/ChatHeaderNotice.vue'
 import ComposerResponder from './agent/ComposerResponder.vue'
 import ThinkingControl from './agent/ThinkingControl.vue'
 import ImageParamsControl from './image/ImageParamsControl.vue'
 import { useAgentComposerImage } from './image/useAgentComposerImage'
-import { provideSessionToolsAction } from './image/imageLightboxContext'
 import { provideBranchAttachments } from './image/branchAttachments'
 import { provideToolImageRepeats } from './image/turnToolImageDedup'
 import {
@@ -106,6 +105,12 @@ const emit = defineEmits<{
   ]
 }>()
 const card = ref<InstanceType<typeof ChatCard>>()
+const showTopNotice = (message: string, kind: 'error' | 'success' = 'success') => {
+  card.value?.showNotice({ kind, message })
+}
+const clearTopNotice = () => {
+  card.value?.clearNotice()
+}
 const surface = ref<HTMLElement>()
 const map = ref<InstanceType<typeof ConversationMap>>()
 // The map's code loads with its first tree, not with the app.
@@ -250,8 +255,13 @@ async function loadMapTree(conversationId: string, version: number) {
     if (version !== loadVersion || (error instanceof DOMException && error.name === 'AbortError'))
       return
     // An open map keeps what it shows and retries; a first load waits for a click.
-    mapError.value = mapOpen.value ? '地图同步失败，将自动重试' : '地图加载失败，点击重试'
-    if (mapOpen.value) scheduleMapSync(1000)
+    if (mapOpen.value) {
+      mapError.value = '地图同步失败，将自动重试'
+      scheduleMapSync(1000)
+    } else {
+      mapError.value = '地图加载失败，点击重试'
+      showTopNotice('地图加载失败，点击重试', 'error')
+    }
   }
 }
 function scheduleMapSync(delay: number) {
@@ -267,6 +277,7 @@ function stopMapSync() {
   mapSync = undefined
   loadVersion++
   mapLoadController?.abort()
+  mapError.value = ''
 }
 
 watch(
@@ -310,11 +321,15 @@ async function toggleMap() {
   const conversationId = props.conversationId
   mapLoading.value = true
   mapError.value = ''
+  clearTopNotice()
   persistedTree = undefined
   const [loaded] = await Promise.all([mapView.load().then(Boolean, () => false), syncMap()])
   if (conversationId !== props.conversationId) return
   mapLoading.value = false
-  if (!loaded) mapError.value = '地图加载失败，点击重试'
+  if (!loaded && !mapError.value) {
+    mapError.value = '地图加载失败，点击重试'
+    showTopNotice('地图加载失败，点击重试', 'error')
+  }
   if (!loaded || !persistedTree) return
   await nextTick()
   if (surface.value) await map.value?.open(surface.value)
@@ -397,7 +412,6 @@ const {
   load,
 } = useAgentSession(models, () => firstUsableModel(modelWorld.value))
 const composerImage = useAgentComposerImage({ models, activeModelId: () => draft.value.model })
-const sessionPanel = ref<InstanceType<typeof SessionPanel>>()
 // One index of the branch's images serves the message views below and quoting.
 const branchAttachments = provideBranchAttachments(() => props.messages)
 // A tool shows a picture its turn already showed in an earlier tool as a one-line note.
@@ -407,21 +421,15 @@ provideImageReference(
     target: () => card.value,
     maxImages: () => composerImage.maxImages.value,
     previewByRef: (ref) => branchAttachments.value.get(ref),
-    onNotice: composerImage.showNotice,
+    onNotice: showTopNotice,
   })
 )
-provideSessionToolsAction({
-  openImageModelPicker: () => {
-    panelOpen.value = true
-    void nextTick(() => sessionPanel.value?.openSection('tools'))
-  },
-})
 function handleModeChange(nextMode: WorkMode) {
   const result = switchMode(nextMode)
   if (result.switchedModel) {
-    composerImage.showNotice(`已切换至 ${result.switchedModel.name} 进入 Agent 模式`, 'success')
+    showTopNotice(`已切换至 ${result.switchedModel.name} 进入 Agent 模式`, 'success')
   } else if (!result.ok) {
-    composerImage.showNotice('当前没有支持 Agent 模式的模型', 'error')
+    showTopNotice('当前没有支持 Agent 模式的模型', 'error')
   }
 }
 // The save dialog loads on its first opening, not with the app.
@@ -489,12 +497,18 @@ const activeInstructionsHash = computed(() => {
 })
 const hasHistory = computed(() => props.messages.length > 0)
 const draftInstructionsHash = computed(() => sha256Hex(effectiveInstruction.value))
-const showCacheRebuildNotice = computed(
-  () =>
-    ready.value &&
-    hasHistory.value &&
-    activeInstructionsHash.value !== '' &&
-    draftInstructionsHash.value !== activeInstructionsHash.value.toLowerCase()
+const cacheRebuildNotice = computed<HeaderNotice | null>(() =>
+  ready.value &&
+  hasHistory.value &&
+  activeInstructionsHash.value !== '' &&
+  draftInstructionsHash.value !== activeInstructionsHash.value.toLowerCase()
+    ? { kind: 'warning', message: '提示词已变更，下次发送将重建上下文缓存' }
+    : null
+)
+const headerNotice = computed<HeaderNotice | null>(() =>
+  mapOpen.value && mapError.value
+    ? { kind: 'error', message: mapError.value }
+    : cacheRebuildNotice.value
 )
 function retryConfiguration() {
   if (loadError.value) load()
@@ -684,6 +698,9 @@ function manageFromPanel() {
         :route-checking="routeChecking"
         :composer-placeholder="composerImage.placeholder.value"
         :composer-limits="composerImage.limits.value"
+        :active-model="draft.model"
+        :active-mode="mode"
+        :header-notice="headerNotice"
         @draft="handleDraft"
         @attachments-count="composerImage.attachmentCount.value = $event"
         @send="send"
@@ -712,7 +729,7 @@ function manageFromPanel() {
               class="h-4 w-4"
             />
             <!-- Icon only, like the buttons beside it; words only for the way back. -->
-            <span v-if="mapTarget || mapError">{{ mapError || '返回对话' }}</span>
+            <span v-if="mapTarget">返回对话</span>
           </button>
           <SessionCapsule
             :conversation-id="conversationId"
@@ -749,24 +766,6 @@ function manageFromPanel() {
         </template>
         <template #empty-watermark>
           <component :is="mode === 'agent' ? AgentSymbol : MessageSquare" />
-        </template>
-        <template #composer-notice>
-          <ChatNotice
-            v-if="composerImage.transientNotice.value"
-            data-testid="composer-transient-notice"
-            :message="composerImage.transientNotice.value.message"
-            :kind="composerImage.transientNotice.value.kind"
-            class="pointer-events-auto mx-4 mb-1"
-          />
-          <div
-            v-if="showCacheRebuildNotice"
-            data-testid="instructions-cache-notice"
-            role="status"
-            class="cache-rebuild-notice pointer-events-auto mx-4 mb-1 flex items-center gap-2 rounded-lg px-3 py-1 text-xs text-warn-ink"
-          >
-            <AlertCircle :size="14" class="shrink-0" aria-hidden="true" />
-            <span>提示词已变更，下次发送将重建上下文缓存</span>
-          </div>
         </template>
         <template #composer-toolbar="{ upload }">
           <div class="flex items-center min-w-0 gap-1">
@@ -825,7 +824,6 @@ function manageFromPanel() {
       </ChatCard>
     </div>
     <SessionPanel
-      ref="sessionPanel"
       :draft="draft"
       :layout="preferences.sessionPanelLayout"
       :usage="usage"
@@ -904,38 +902,6 @@ function manageFromPanel() {
   }
   .conversation-map-toggle span {
     display: none;
-  }
-}
-.cache-rebuild-notice {
-  background:
-    linear-gradient(
-      color-mix(in oklch, var(--warn) 10%, transparent),
-      color-mix(in oklch, var(--warn) 10%, transparent)
-    ),
-    hsl(var(--background) / 0.82);
-  border: 1px solid color-mix(in oklch, var(--warn) 22%, transparent);
-}
-@supports ((backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))) {
-  .cache-rebuild-notice {
-    -webkit-backdrop-filter: blur(8px) saturate(1.2);
-    backdrop-filter: blur(8px) saturate(1.2);
-  }
-}
-@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-  .cache-rebuild-notice {
-    background:
-      linear-gradient(
-        color-mix(in oklch, var(--warn) 10%, transparent),
-        color-mix(in oklch, var(--warn) 10%, transparent)
-      ),
-      hsl(var(--background));
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-}
-@media (max-width: 480px) {
-  .cache-rebuild-notice {
-    margin-inline: 12px;
   }
 }
 </style>

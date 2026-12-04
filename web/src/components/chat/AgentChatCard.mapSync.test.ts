@@ -126,6 +126,16 @@ const SaveDialogStub = defineComponent({
   },
 })
 
+const showNotice = vi.fn()
+const clearNotice = vi.fn()
+const ChatCardStub = defineComponent({
+  props: { headerNotice: { type: Object, default: null } },
+  setup(_, { slots, expose }) {
+    expose({ canShare: () => false, startShare: () => {}, showNotice, clearNotice })
+    return () => h('div', [slots['header-actions']?.(), slots.overlay?.()])
+  },
+})
+
 function setup(props: Record<string, unknown> = {}) {
   return mount(AgentChatCard, {
     props: {
@@ -145,10 +155,7 @@ function setup(props: Record<string, unknown> = {}) {
     },
     global: {
       stubs: {
-        ChatCard: {
-          methods: { canShare: () => false, startShare: () => {} },
-          template: '<div><slot name="header-actions" /><slot name="overlay" /></div>',
-        },
+        ChatCard: ChatCardStub,
         ConversationMap: MapStub,
         SaveAgentDialog: SaveDialogStub,
       },
@@ -156,6 +163,7 @@ function setup(props: Record<string, unknown> = {}) {
   })
 }
 const toggle = (w: VueWrapper) => w.get('[data-map-toggle]')
+const cardHeaderNotice = (w: VueWrapper) => w.getComponent(ChatCardStub).props('headerNotice')
 const nodeIds = (w: VueWrapper) =>
   (w.findComponent(MapStub).props('nodes') as Array<{ id: string }>).map((node) => node.id)
 // The map's code loads on the first opening.
@@ -171,6 +179,8 @@ describe('AgentChatCard conversation map sync', () => {
     setActivePinia(createPinia())
     fetchTree.mockReset()
     open.mockClear()
+    showNotice.mockClear()
+    clearNotice.mockClear()
   })
   afterEach(() => vi.useRealTimers())
 
@@ -188,13 +198,19 @@ describe('AgentChatCard conversation map sync', () => {
     }
     expect(open).not.toHaveBeenCalled()
     expect(w.findComponent(MapStub).exists()).toBe(false)
+    expect(toggle(w).text()).toBe('')
     expect(toggle(w).attributes('title')).toBe('地图加载失败，点击重试')
+    expect(showNotice).toHaveBeenCalledWith({ kind: 'error', message: '地图加载失败，点击重试' })
+    expect(cardHeaderNotice(w)).toBeNull()
     expect(toggle(w).attributes('disabled')).toBeUndefined()
 
+    clearNotice.mockClear()
     await toggle(w).trigger('click')
+    expect(clearNotice).toHaveBeenCalledTimes(1)
     await flush()
     expect(open).toHaveBeenCalledTimes(1)
     expect(toggle(w).attributes('title')).toBe('会话地图')
+    expect(cardHeaderNotice(w)).toBeNull()
   })
 
   it('opens the map only once both its code and its tree are here', async () => {
@@ -265,10 +281,29 @@ describe('AgentChatCard conversation map sync', () => {
     useChatStore().applyActivities({ child: activity(2, false) })
     await flush(100)
     expect(nodeIds(w)).toEqual(['child-1'])
+    expect(toggle(w).text()).toBe('')
     expect(toggle(w).attributes('title')).toBe('地图同步失败，将自动重试')
+    expect(cardHeaderNotice(w)).toEqual({ kind: 'error', message: '地图同步失败，将自动重试' })
     fetchTree.mockResolvedValue(persisted(2))
     await flush(1000)
     expect(nodeIds(w)).toEqual(['child-1', 'child-2'])
+    expect(toggle(w).attributes('title')).toBe('会话地图')
+    expect(cardHeaderNotice(w)).toBeNull()
+  })
+
+  it('clears a map sync error when closing the open map', async () => {
+    fetchTree.mockResolvedValue(persisted(1))
+    const w = setup()
+    await toggle(w).trigger('click')
+    await flush()
+    fetchTree.mockRejectedValueOnce(new Error('offline'))
+    useChatStore().applyActivities({ child: activity(2, false) })
+    await flush(100)
+    expect(cardHeaderNotice(w)).toEqual({ kind: 'error', message: '地图同步失败，将自动重试' })
+
+    w.findComponent(MapStub).vm.$emit('visibility', false)
+    await flush()
+    expect(cardHeaderNotice(w)).toBeNull()
     expect(toggle(w).attributes('title')).toBe('会话地图')
   })
 
@@ -280,6 +315,8 @@ describe('AgentChatCard conversation map sync', () => {
     expect(open).not.toHaveBeenCalled()
     expect(fetchTree).toHaveBeenCalledTimes(1)
     expect(toggle(w).attributes('title')).toBe('地图加载失败，点击重试')
+    expect(showNotice).toHaveBeenCalledWith({ kind: 'error', message: '地图加载失败，点击重试' })
+    expect(cardHeaderNotice(w)).toBeNull()
   })
 
   it('drops a response for a conversation that is no longer shown', async () => {

@@ -113,26 +113,19 @@ export function parseImageGenMeta(value: unknown): ImageGenMeta | undefined {
     typeof meta.oversized_count === 'number' && Number.isFinite(meta.oversized_count)
       ? meta.oversized_count
       : undefined
-  const blockedCount =
-    typeof meta.blocked_count === 'number' && Number.isFinite(meta.blocked_count)
-      ? meta.blocked_count
-      : undefined
   const requestedCount =
     typeof meta.requested_count === 'number' && Number.isFinite(meta.requested_count)
       ? meta.requested_count
       : undefined
   const pureImage = meta.pure_image === true
-  const needsModel = meta.needs_model === true
   if (
     !model &&
     !modelName &&
     !params &&
     !revisedPrompt &&
     oversizedCount === undefined &&
-    blockedCount === undefined &&
     requestedCount === undefined &&
-    !pureImage &&
-    !needsModel
+    !pureImage
   )
     return undefined
   return {
@@ -141,10 +134,8 @@ export function parseImageGenMeta(value: unknown): ImageGenMeta | undefined {
     ...(params ? { params } : {}),
     ...(revisedPrompt ? { revised_prompt: revisedPrompt } : {}),
     ...(oversizedCount !== undefined ? { oversized_count: oversizedCount } : {}),
-    ...(blockedCount !== undefined ? { blocked_count: blockedCount } : {}),
     ...(requestedCount !== undefined ? { requested_count: requestedCount } : {}),
     ...(pureImage ? { pure_image: true } : {}),
-    ...(needsModel ? { needs_model: true } : {}),
   }
 }
 

@@ -6,6 +6,7 @@ import { useChatStore } from '@/features/chat/stores/chatStore'
 import type { ImageReferenceResult } from '@/features/chat/composables/useImageReference'
 import type { ImageAttachment } from '@/features/chat/types'
 import ChatInput from '../ChatInput.vue'
+import ChatNotice from '../ChatNotice.vue'
 
 vi.mock('@/shared/composables/useVisualViewport', () => ({
   holdVisualViewport: () => vi.fn(),
@@ -80,7 +81,7 @@ describe('ChatInput image generation behaviors', () => {
     ])
   })
 
-  it('enforces dynamic maxImages cap with dynamic error copy', () => {
+  it('enforces dynamic maxImages cap without duplicating a composer notice on quote refusal', async () => {
     wrapper = mount(ChatInput, {
       props: {
         composerKey: 'conv-img-cap',
@@ -91,6 +92,9 @@ describe('ChatInput image generation behaviors', () => {
     expect(addReference(wrapper, '1').ok).toBe(true)
     expect(addReference(wrapper, '2').ok).toBe(true)
     expect(addReference(wrapper, '3')).toEqual({ ok: false, notice: '最多添加 2 张图片' })
+    await nextTick()
+    // Quote refusals are reported once by the caller's top header capsule, not inline in ChatInput.
+    expect(wrapper.findComponent(ChatNotice).exists()).toBe(false)
   })
 
   it('restores a withdrawn turn with its text and images onto a model without image input, warns, and blocks sending', async () => {

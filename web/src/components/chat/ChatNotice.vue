@@ -1,25 +1,32 @@
+<script lang="ts">
+export type ChatNoticeKind = 'error' | 'connection' | 'success' | 'warning'
+</script>
+
 <script setup lang="ts">
 import { AlertCircle, Check, WifiOff } from '@/shared/icons'
 
-withDefaults(defineProps<{ message?: string; kind?: 'error' | 'connection' | 'success' }>(), {
+withDefaults(defineProps<{ message?: string; kind?: ChatNoticeKind }>(), {
   kind: 'error',
 })
-const ICONS = { error: AlertCircle, connection: WifiOff, success: Check }
+const ICONS = { error: AlertCircle, connection: WifiOff, success: Check, warning: AlertCircle }
 </script>
 
 <template>
   <div
     class="chat-notice"
-    :class="{ 'chat-notice--success': kind === 'success' }"
+    :class="{
+      'chat-notice--success': kind === 'success',
+      'chat-notice--warning': kind === 'warning',
+    }"
     :role="kind === 'error' ? 'alert' : 'status'"
   >
-    <component :is="ICONS[kind]" class="notice-icon" />
+    <component :is="ICONS[kind]" class="notice-icon" aria-hidden="true" />
     <span>{{ message }}</span>
   </div>
 </template>
 
 <style scoped>
-/* One tone, in its soft fill and its ink: danger by default, ok for a success. */
+/* One tone, in its soft fill and its ink: danger by default, ok for a success, warn for a warning. */
 .chat-notice {
   --notice-soft: var(--danger-soft);
   --notice-ink: var(--danger-ink);
@@ -42,6 +49,10 @@ const ICONS = { error: AlertCircle, connection: WifiOff, success: Check }
 .chat-notice--success {
   --notice-soft: var(--ok-soft);
   --notice-ink: var(--ok-ink);
+}
+.chat-notice--warning {
+  --notice-soft: var(--warn-soft);
+  --notice-ink: var(--warn-ink);
 }
 .notice-icon {
   flex-shrink: 0;

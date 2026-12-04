@@ -169,7 +169,7 @@ function handleSave() {
 function handleUseAsReference() {
   const item = current.value
   if (!item || referenceBlockedReason.value) return
-  const res = imageRefHost?.insertReference(item)
+  const res = imageRefHost?.insertReference(item, { notifyError: false })
   if (res?.ok) {
     // The composer now has focus; closing must not hand it back to the opener.
     opener = null
