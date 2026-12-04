@@ -11,6 +11,6 @@ src/components/chat/toolCallFriendly.ts 1770
 src/features/chat/composables/agUiStreamHandler.test.ts 3252
 src/features/chat/composables/useChat.test.ts 3510
 src/features/chat/composables/useChat.ts 1933
-src/layout/ChatLayout.vue 1171
+src/layout/ChatLayout.vue 1080
 src/pages/DevStreamDebug.vue 1354
 src/pages/ScreenshotLab.vue 1444

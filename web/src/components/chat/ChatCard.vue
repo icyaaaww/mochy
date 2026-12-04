@@ -2055,8 +2055,8 @@ const chooseMenuAction = (action: MessageMenuAction) => {
 @supports ((backdrop-filter: blur(12px)) or (-webkit-backdrop-filter: blur(12px))) {
   .chat-header-backdrop {
     background: none;
-    -webkit-backdrop-filter: var(--header-glass);
-    backdrop-filter: var(--header-glass);
+    -webkit-backdrop-filter: var(--glass-filter);
+    backdrop-filter: var(--glass-filter);
   }
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {

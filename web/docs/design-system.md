@@ -165,6 +165,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 **带滤镜的祖先会变成 backdrop root**：祖先上有 `backdrop-filter`、`filter`、`opacity < 1`、`mask` 或 `clip-path` 时，它内部的玻璃只能模糊这个祖先自己画出来的内容。由此推出下面几条：
 
 - `.workspace-raised` 不加模糊。否则它托着的弹出菜单只糊得到输入框本身，后面的消息会清晰地透出来。回归测试：`e2e/composer-popover-glass.spec.ts`。
+- 要关掉某个窗格自己的玻璃，直接在它的玻璃层上写 `backdrop-filter: none`，不要在窗格上改写 `--glass-filter`：这个变量会继承，窗格里的标题栏和弹出菜单会一起失去模糊，后面的消息就透出来了（iOS 上会话页的滑动优化踩过这个坑）。回归测试同上（mobile）。
 - 内部还要放玻璃的容器，自己不带 `backdrop-filter`，而是加 `workspace-material-under`，把玻璃放到 `::before` 上（`isolation: isolate`，`z-index: -1`）。
 - `.text-glass`（压在滚动消息上的一行字）要淡入淡出时，改 `--text-glass-opacity` / `--text-glass-fade`，不要在宿主上写 `opacity`、`mask` 或 `filter`。要调它某个直接子元素的透明度，写到更内层的元素上（透明度会相乘），因为 `.text-glass > *` 的规则会盖掉你写的值。回归测试：`e2e/run-activity-fade.spec.ts`。
 - 名字过长时用 mask 做尾部渐隐，不用省略号。mask 加在内层的名字元素上，不加在玻璃宿主上。
@@ -174,7 +175,7 @@ Jakarta 的字体文件不直接用 `@fontsource-variable/plus-jakarta-sans`，�
 - `-webkit-backdrop-filter` 必须写在 `backdrop-filter` 前面。为什么：生产压缩只保留一对属性里的后一条，顺序反了，Chrome 就读不到。检查：`src/test/architecture.test.ts` 的 "backdrop-filter pairs" 会扫全部 css 和 vue。
 - 不要把 `backdrop-filter` 写进 Tailwind 的 `@utility`，要写在普通规则里（成对写）。为什么：前缀会在构建时丢掉，dev 下看不出来（待核实：以当前 Tailwind 版本的构建产物为准，可以用 `grep -roE "[^-]backdrop-filter:" dist/assets/*.css` 检查）。
 - 叠在画布上的透明度要分主题，不要硬编码。例如弹窗遮罩是 `--dialog-backdrop` / `--dialog-backdrop-op`（浅 0.22，深 0.45），标题栏羽化层是 `--chip-feather-op`（浅 0.7，深 0.28，在 `ChatCard.vue`）。亮色下发灰时，先调遮罩的深浅，再动玻璃。
-- 聊天标题栏的毛玻璃只有一层：整条 `.chat-header-backdrop`，用的是在 `:root` 解析的 `--header-glass`。标题栏里的控件（`header-chip`）不自带底。降低透明度、强制色或浏览器不支持 `backdrop-filter` 时，这条带退回它下面那层的实色：聊天框里是 `--plate-solid`，分享预览里是分享卡的画布色（`ChatCard.vue` 的 `--header-solid`）。
+- 聊天标题栏的毛玻璃只有一层：整条 `.chat-header-backdrop`，用的是 `--glass-filter`。标题栏里的控件（`header-chip`）不自带底。降低透明度、强制色或浏览器不支持 `backdrop-filter` 时，这条带退回它下面那层的实色：聊天框里是 `--plate-solid`，分享预览里是分享卡的画布色（`ChatCard.vue` 的 `--header-solid`）。
 - `prefers-reduced-transparency` 下，`.text-glass` 退回它下面聊天框的实色 `--plate-solid`，和聊天框同色；强制色下退回 `Canvas`。
 
 **阴影**（`--elev-*` 由 `palette.ts` 生成，不带色相，也不画发丝环）：`shadow-0` 是轻微的抬起，`shadow-1` 是面板，`shadow-2` 是浮层，`shadow-bubble` 是气泡，介于接触阴影和抬起层之间。另外还有 `--elev-contact`（贴在表面上、不离开表面的东西）、`--elev-well`（下沉的滑槽）、`--elev-peek`（移动端 sheet 压在列表上时向左投的影）。`html.no-shadow` 把 `--elev-0/card/1/2/bubble/peek` 清成空阴影（`custom-utilities.css`），根上和分享、深色媒体这几个重新声明阴影的调色板作用域（`chat-share-theme-*`、`media-theme-dark`）里都清，直接读这些 token 的地方也跟着没有投影，分享预览的卡片也一样。它只清 token，不在类上写 `box-shadow: none`；用空阴影而不是 `none`，是为了它放在阴影列表里（比如焦点环旁边）时整条声明仍然有效，焦点环照常显示。运行光、`--elev-well`、`--elev-contact`、`--elev-thumb` 不受影响。

@@ -6,9 +6,6 @@
  * connection banner) adds workspace-material-under: the same blur, on a layer beneath it. Colors come from the palette; the window light lives on the body
  * only, so every pane shows the same lit scene through its glass. */
 :root {
-  /* The chat title bar's glass. Resolved here, so a pane that turns its own glass
-     off (the mobile sheet, for its slide) keeps the bar's. */
-  --header-glass: var(--glass-filter);
   --workspace-plate: var(--plate);
   --workspace-solid: var(--plate-solid);
   --workspace-popup: var(--raised);
