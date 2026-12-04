@@ -14,16 +14,18 @@ var errShape = errors.New("unexpected list shape")
 
 // raw is one model as an upstream lists it; only the fields read here.
 type raw struct {
-	ID               string          `json:"id"`
-	Name             string          `json:"name"`
-	ContextLength    num             `json:"context_length"`
-	ContextWindow    num             `json:"context_window"`
-	MaxContextLength num             `json:"max_context_length"`
-	MaxOutputTokens  num             `json:"max_output_tokens"`
-	DisplayName      string          `json:"display_name"`
-	MaxInputTokens   num             `json:"max_input_tokens"`
-	Pricing          json.RawMessage `json:"pricing"`
-	TopProvider      *struct {
+	ID                  string          `json:"id"`
+	Name                string          `json:"name"`
+	ContextLength       num             `json:"context_length"`
+	ContextWindow       num             `json:"context_window"`
+	MaxContextLength    num             `json:"max_context_length"`
+	MaxOutputTokens     num             `json:"max_output_tokens"`
+	MaxCompletionTokens num             `json:"max_completion_tokens"`
+	MaxTokens           num             `json:"max_tokens"`
+	DisplayName         string          `json:"display_name"`
+	MaxInputTokens      num             `json:"max_input_tokens"`
+	Pricing             json.RawMessage `json:"pricing"`
+	TopProvider         *struct {
 		MaxCompletionTokens num `json:"max_completion_tokens"`
 	} `json:"top_provider"`
 }
@@ -87,7 +89,7 @@ func parseOpenAI(body []byte) ([]domain.ChannelModel, error) {
 			ID:            m.ID,
 			Name:          m.Name,
 			ContextWindow: positive(m.ContextLength, m.ContextWindow, m.MaxContextLength),
-			MaxOutput:     positive(m.MaxOutputTokens),
+			MaxOutput:     positive(m.MaxOutputTokens, m.MaxCompletionTokens),
 		})
 	}
 	return out, nil
@@ -104,7 +106,12 @@ func parseAnthropic(body []byte) ([]domain.ChannelModel, error) {
 		if m.ID == "" {
 			continue
 		}
-		out = append(out, domain.ChannelModel{ID: m.ID, Name: m.DisplayName, ContextWindow: positive(m.MaxInputTokens)})
+		out = append(out, domain.ChannelModel{
+			ID:            m.ID,
+			Name:          m.DisplayName,
+			ContextWindow: positive(m.MaxInputTokens),
+			MaxOutput:     positive(m.MaxTokens, m.MaxOutputTokens),
+		})
 	}
 	return out, nil
 }

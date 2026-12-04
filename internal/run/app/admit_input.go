@@ -28,6 +28,9 @@ import (
 // run interleaves with it. A held key is ErrBranchHeld; a continue with
 // no message then leaves its waiting items for its round boundaries.
 func (s Stores) writeInput(ctx context.Context, l *actapp.Listing, p AdmissionPlan) error {
+	if p.Run != nil && p.Run.Kind == domain.KindCompact {
+		return nil
+	}
 	if p.Message == nil && p.Target.Kind != domain.TargetExisting {
 		return nil
 	}

@@ -455,8 +455,13 @@ const create = async () => {
   for (const b of bindings.value) {
     const apiId = bindingKey(b)
     if (saved.some((x) => bindingKey(x) === apiId)) continue
+    const listed = probe.remoteModels.value.find((m) => m.id === apiId)
+    const probed =
+      listed && (listed.contextWindow || listed.maxOutput)
+        ? { contextWindow: listed.contextWindow, maxOutput: listed.maxOutput }
+        : undefined
     try {
-      await store.attach(id, apiId, b.modelId)
+      await store.attach(id, apiId, b.modelId, probed ? { probed } : undefined)
     } catch {
       failed.push(apiId)
     }

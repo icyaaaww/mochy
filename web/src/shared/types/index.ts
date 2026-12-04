@@ -58,6 +58,8 @@ export interface TurnInput {
   switchChannel?: boolean
   // 与 switchChannel 同用：换到用户指定的渠道（provider id），不填为下一个。
   channel?: string
+  // 手动压缩上下文：复用分支围栏与压缩链路，不追加用户消息也不产生回复。
+  compact?: boolean
 }
 
 export interface ChatMessageRequest {

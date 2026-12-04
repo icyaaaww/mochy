@@ -19,6 +19,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	"github.com/mochyai/mochy/internal/run/domain"
+	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
 )
 
@@ -171,6 +172,28 @@ func (a *Admission) ContinueRun(ctx context.Context, p kernel.Principal, b kerne
 	return a.ContinueWith(ctx, p, ContinueInput{Branch: b, Key: key})
 }
 
+// CompactInput manually compacts Branch's history without adding a user message.
+// A nil Agent reuses the config of the branch's last run.
+type CompactInput struct {
+	Branch kernel.BranchID
+	Key    domain.AdmitKey
+	Agent  *AgentSelection
+}
+
+// Compact admits a KindCompact run on an idle branch that has an uncompacted
+// completed turn to summarize. Busy branches return domain.ErrSlotBusy; branches
+// with no compactable prefix return domain.ErrNothingToCompact; pure-image
+// models return domain.ErrCompactionUnsupported.
+func (a *Admission) Compact(ctx context.Context, p kernel.Principal, in CompactInput) (AdmitOutput, error) {
+	return a.admit(ctx, admission{
+		owner:  p.Owner,
+		target: domain.ExistingBranch(in.Branch),
+		kind:   domain.KindCompact,
+		key:    in.Key,
+		agent:  in.Agent,
+	})
+}
+
 // AdmitMaintenanceInput starts an internal background maintenance run on a
 // fresh hidden tree (zero rows written to activity_entries). Config is the
 // pre-built frozen run configuration (model, instructions, tool selection).
@@ -263,6 +286,14 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 	if err != nil {
 		return AdmitOutput{}, err
 	}
+	if in.kind == domain.KindCompact {
+		if err := domain.CheckSlot(active, status); err != nil {
+			return AdmitOutput{}, err
+		}
+		if err := a.checkCompactable(ctx, at.Branch); err != nil {
+			return AdmitOutput{}, err
+		}
+	}
 	message, err := a.resolveQuotes(ctx, in.owner, in.target, in.message)
 	if err != nil {
 		return AdmitOutput{}, err
@@ -298,6 +329,9 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 	// resolved, for the wake run that may deliver it (commits-5#23).
 	if req.Config, err = a.configOf(ctx, in, configBranch(in.target, at.Branch), active); err != nil {
 		return AdmitOutput{}, err
+	}
+	if in.kind == domain.KindCompact && pureImage(req.Config) {
+		return AdmitOutput{}, domain.ErrCompactionUnsupported
 	}
 	// A request naming no agent reuses a stored config (configOf).
 	run, err := a.validateRun(ctx, in.owner, req.Config, imageCount, in.agent == nil)
@@ -350,6 +384,24 @@ func (a *Admission) admitOnce(ctx context.Context, in admission, hash, sentHash 
 	return AdmitOutput{Run: r.ID, Exec: r.Exec(), Tree: r.Tree, Branch: r.Branch}, nil
 }
 
+func (a *Admission) checkCompactable(ctx context.Context, b kernel.BranchID) error {
+	if a.stores.Conversation == nil {
+		return nil
+	}
+	h, err := a.stores.Conversation.ReadMessages(ctx, b)
+	if err != nil {
+		return err
+	}
+	path := make([]ldomain.PlanItem, len(h.View.Entries))
+	for i, e := range h.View.Entries {
+		path[i] = ldomain.PlanItemOf(e)
+	}
+	if ldomain.PrevCut(path, ldomain.SegmentAt(path, h.Segment), len(path)) < 0 {
+		return domain.ErrNothingToCompact
+	}
+	return nil
+}
+
 // configOf is the run's config: a continue checks the branch tail can
 // continue, before it takes the slot, and with no selection reuses its last
 // run's; anything else resolves the selection.
@@ -375,6 +427,18 @@ func (a *Admission) configOf(ctx context.Context, in admission, b kernel.BranchI
 			return domain.ConfigSnapshot{}, err
 		}
 		if in.agent == nil && last != nil {
+			return last.Config, nil
+		}
+	}
+	if in.kind == domain.KindCompact && in.agent == nil {
+		last, err := a.runs.Last(ctx, b)
+		if err != nil {
+			return domain.ConfigSnapshot{}, err
+		}
+		if last != nil {
+			if !last.Ended() {
+				return domain.ConfigSnapshot{}, domain.ErrSlotBusy
+			}
 			return last.Config, nil
 		}
 	}

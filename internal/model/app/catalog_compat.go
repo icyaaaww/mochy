@@ -8,25 +8,14 @@ import (
 	"github.com/mochyai/mochy/internal/model/domain"
 )
 
-// fallbackWindow and fallbackOutput are the limits of a catalog model
-// created without declared capabilities: the old catalog carried none.
-const (
-	fallbackWindow = 128000
-	fallbackOutput = 8192
-)
-
 // UndeclaredCaps are the capabilities of a model created without any: no
 // declared input (so every modality is accepted), text out, thinking that
-// follows the family of its client key, and limits from the display window
-// when one is given.
+// follows the family of its client key, and the given context window (0 means
+// unknown; max output stays 0 until probed or explicitly declared).
 func UndeclaredCaps(key string, window int) domain.Capabilities {
-	w := window
-	if w <= 0 {
-		w = fallbackWindow
-	}
 	return domain.Capabilities{
 		Modalities: domain.Modalities{Out: []domain.Modality{domain.ModalityText}},
-		Limits:     domain.Limits{ContextWindow: w, MaxOutput: min(fallbackOutput, w)},
+		Limits:     domain.Limits{ContextWindow: max(window, 0)},
 	}
 }
 
@@ -38,13 +27,20 @@ func invalid(err error) error {
 	return fmt.Errorf("%w: %w", ErrInvalid, err)
 }
 
-func newKeyedModel(scope domain.Scope, key, name string, window int, caps domain.Capabilities) (*domain.CatalogModel, error) {
+func newKeyedModel(scope domain.Scope, key, name string, window, maxOutput, compaction int, caps domain.Capabilities) (*domain.CatalogModel, error) {
 	if key == "" || name == "" {
 		return nil, fmt.Errorf("%w: id and name are required", ErrInvalid)
 	}
+	w, mo := window, maxOutput
+	if w == 0 {
+		w = caps.Limits.ContextWindow
+	}
+	if mo == 0 {
+		mo = caps.Limits.MaxOutput
+	}
 	if caps.Limits == (domain.Limits{}) {
 		t, mod, st, img := caps.Thinking, caps.Modalities, caps.SupportsTools, caps.Image
-		caps = UndeclaredCaps(key, window)
+		caps = UndeclaredCaps(key, 0)
 		caps.Thinking = t
 		if len(mod.In) > 0 {
 			caps.Modalities.In = mod.In
@@ -54,6 +50,8 @@ func newKeyedModel(scope domain.Scope, key, name string, window int, caps domain
 		}
 		caps.SupportsTools = st
 		caps.Image = img
+	} else {
+		caps.Limits = domain.Limits{}
 	}
 	m, err := domain.NewCatalogModel(domain.ModelID(mintID("mdl")), scope, name, caps)
 	if err != nil {
@@ -61,7 +59,7 @@ func newKeyedModel(scope domain.Scope, key, name string, window int, caps domain
 	}
 	for _, f := range []func() error{
 		func() error { return m.SetClientKey(key) },
-		func() error { return m.SetContextWindow(window) },
+		func() error { return m.SetContextLimits(&w, &mo, &compaction) },
 	} {
 		if err := f(); err != nil {
 			return nil, invalid(err)
@@ -73,12 +71,14 @@ func newKeyedModel(scope domain.Scope, key, name string, window int, caps domain
 // CreateModelInput is a catalog model addressed by a client key. Caps
 // zero means undeclared.
 type CreateModelInput struct {
-	Scope         domain.Scope
-	Key, Name     string
-	Description   string
-	ContextWindow int
-	Priority      domain.Priority
-	Caps          domain.Capabilities
+	Scope               domain.Scope
+	Key, Name           string
+	Description         string
+	ContextWindow       int
+	MaxOutput           int
+	CompactionThreshold int
+	Priority            domain.Priority
+	Caps                domain.Capabilities
 }
 
 // CreateModel creates a keyed catalog model (code:model#74): key and name
@@ -88,7 +88,7 @@ func (s *Catalog) CreateModel(ctx context.Context, in CreateModelInput) (ModelVi
 	if err := s.opts.ensure(ctx, in.Scope.Owner()); err != nil {
 		return ModelView{}, err
 	}
-	m, err := newKeyedModel(in.Scope, in.Key, in.Name, in.ContextWindow, in.Caps)
+	m, err := newKeyedModel(in.Scope, in.Key, in.Name, in.ContextWindow, in.MaxOutput, in.CompactionThreshold, in.Caps)
 	if err != nil {
 		return ModelView{}, err
 	}
@@ -103,13 +103,15 @@ func (s *Catalog) CreateModel(ctx context.Context, in CreateModelInput) (ModelVi
 // UpdateModelInput changes only the fields that are set. ContextWindow 0
 // clears the window; a negative one is ErrInvalid.
 type UpdateModelInput struct {
-	Scope         domain.Scope
-	ID            domain.ModelID
-	Version       int
-	Name          *string
-	Description   *string
-	ContextWindow *int
-	Priority      *domain.Priority
+	Scope               domain.Scope
+	ID                  domain.ModelID
+	Version             int
+	Name                *string
+	Description         *string
+	ContextWindow       *int
+	MaxOutput           *int
+	CompactionThreshold *int
+	Priority            *domain.Priority
 	// Thinking replaces the stored ladder; the rest of the stored
 	// capabilities stay as declared, the registry overlay unwritten.
 	Thinking *domain.ThinkingSupport
@@ -123,8 +125,8 @@ func (s *Catalog) UpdateModel(ctx context.Context, in UpdateModelInput) (ModelVi
 		if in.Description != nil {
 			m.SetDescription(*in.Description)
 		}
-		if in.ContextWindow != nil {
-			if err := m.SetContextWindow(*in.ContextWindow); err != nil {
+		if in.ContextWindow != nil || in.MaxOutput != nil || in.CompactionThreshold != nil {
+			if err := m.SetContextLimits(in.ContextWindow, in.MaxOutput, in.CompactionThreshold); err != nil {
 				return invalid(err)
 			}
 		}

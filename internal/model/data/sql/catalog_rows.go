@@ -49,13 +49,13 @@ func encodePriority(p domain.Priority) (string, error) {
 	return string(b), err
 }
 
-const modelCols = `id, owner, name, caps, client_key, context_window, priority, version, description`
+const modelCols = `id, owner, name, caps, client_key, context_window, max_output, compaction_threshold, priority, version, description`
 
 // loadModel reads the catalog row id matching where and its bindings in
 // priority order, in one statement: a model without bindings is one row
 // whose binding columns are empty and has = 0.
 func loadModel(q query.Q, id domain.ModelID, where string, args ...any) (domain.CatalogModelSnapshot, error) {
-	rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.priority,
+	rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.max_output, m.compaction_threshold, m.priority,
 		m.version, m.description, CASE WHEN b.model_id IS NULL THEN 0 ELSE 1 END,
 		COALESCE(b.channel_id, ''), COALESCE(b.upstream, ''), COALESCE(b.formats, 0)
 		FROM (SELECT `+modelCols+` FROM model_catalog WHERE `+where+` LIMIT 1) m
@@ -65,15 +65,15 @@ func loadModel(q query.Q, id domain.ModelID, where string, args ...any) (domain.
 	}
 	defer rows.Close()
 	var (
-		s                           domain.CatalogModelSnapshot
-		rowID, rowOwner, caps, prio string
-		window, version             int64
-		found                       bool
+		s                                   domain.CatalogModelSnapshot
+		rowID, rowOwner, caps, prio         string
+		window, maxOut, compaction, version int64
+		found                               bool
 	)
 	for rows.Next() {
 		var has, fs int64
 		var ch, up string
-		if err := rows.Scan(&rowID, &rowOwner, &s.Name, &caps, &s.ClientKey, &window, &prio, &version,
+		if err := rows.Scan(&rowID, &rowOwner, &s.Name, &caps, &s.ClientKey, &window, &maxOut, &compaction, &prio, &version,
 			&s.Description, &has, &ch, &up, &fs); err != nil {
 			return s, err
 		}
@@ -92,20 +92,22 @@ func loadModel(q query.Q, id domain.ModelID, where string, args ...any) (domain.
 	if s.Caps, err = decodeCaps(caps); err != nil {
 		return s, err
 	}
+	s.Caps.Limits.ContextWindow = int(window)
+	s.Caps.Limits.MaxOutput = int(maxOut)
 	var p priorityRow
 	if err := json.Unmarshal([]byte(prio), &p); err != nil {
 		return s, err
 	}
 	s.Priority = domain.Priority{Enabled: p.Enabled, Order: p.Order}
 	s.ID, s.Scope, s.Version = domain.ModelID(rowID), scopeOf(rowOwner), int(version)
-	s.ContextWindow = int(window)
+	s.CompactionThreshold = int(compaction)
 	return s, nil
 }
 
 // loadModels reads every catalog row matching where and its bindings in
 // position and binding-priority order, in one statement.
 func loadModels(q query.Q, where string, args ...any) ([]domain.CatalogModelSnapshot, error) {
-	rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.priority,
+	rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.max_output, m.compaction_threshold, m.priority,
 		m.version, m.description, CASE WHEN b.model_id IS NULL THEN 0 ELSE 1 END,
 		COALESCE(b.channel_id, ''), COALESCE(b.upstream, ''), COALESCE(b.formats, 0)
 		FROM model_catalog m
@@ -120,9 +122,9 @@ func loadModels(q query.Q, where string, args ...any) ([]domain.CatalogModelSnap
 	for rows.Next() {
 		var (
 			rowID, rowOwner, name, caps, key, prio, desc, ch, up string
-			window, version, has, fs                             int64
+			window, maxOut, compaction, version, has, fs         int64
 		)
-		if err := rows.Scan(&rowID, &rowOwner, &name, &caps, &key, &window, &prio, &version,
+		if err := rows.Scan(&rowID, &rowOwner, &name, &caps, &key, &window, &maxOut, &compaction, &prio, &version,
 			&desc, &has, &ch, &up, &fs); err != nil {
 			return nil, err
 		}
@@ -131,20 +133,22 @@ func loadModels(q query.Q, where string, args ...any) ([]domain.CatalogModelSnap
 			if err != nil {
 				return nil, err
 			}
+			c.Limits.ContextWindow = int(window)
+			c.Limits.MaxOutput = int(maxOut)
 			var p priorityRow
 			if err := json.Unmarshal([]byte(prio), &p); err != nil {
 				return nil, err
 			}
 			out = append(out, domain.CatalogModelSnapshot{
-				ID:            domain.ModelID(rowID),
-				Scope:         scopeOf(rowOwner),
-				Name:          name,
-				Description:   desc,
-				ClientKey:     key,
-				ContextWindow: int(window),
-				Priority:      domain.Priority{Enabled: p.Enabled, Order: p.Order},
-				Caps:          c,
-				Version:       int(version),
+				ID:                  domain.ModelID(rowID),
+				Scope:               scopeOf(rowOwner),
+				Name:                name,
+				Description:         desc,
+				ClientKey:           key,
+				CompactionThreshold: int(compaction),
+				Priority:            domain.Priority{Enabled: p.Enabled, Order: p.Order},
+				Caps:                c,
+				Version:             int(version),
 			})
 		}
 		if has == 1 {
@@ -173,9 +177,9 @@ func insertModel(tx store.Tx, s domain.CatalogModelSnapshot, version int) error 
 		key = string(s.ID)
 	}
 	res, err := query.Of(tx).Exec(`INSERT INTO model_catalog (`+modelCols+`, position)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(position) + 1, 0) FROM model_catalog WHERE owner = ?
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(position) + 1, 0) FROM model_catalog WHERE owner = ?
 		ON CONFLICT DO NOTHING`,
-		string(s.ID), ownerCol(s.Scope), s.Name, caps, key, s.ContextWindow, prio, version, s.Description, ownerCol(s.Scope))
+		string(s.ID), ownerCol(s.Scope), s.Name, caps, key, s.Caps.Limits.ContextWindow, s.Caps.Limits.MaxOutput, s.CompactionThreshold, prio, version, s.Description, ownerCol(s.Scope))
 	if err := cas(res, err, "catalog model", s.ID); err != nil {
 		return err
 	}

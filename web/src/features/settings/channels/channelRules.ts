@@ -63,6 +63,8 @@ export const formatHint = (f: string) => FORMAT_HINTS[f] ?? ''
 export interface Attachment {
   apiId: string
   modelId: string
+  /** Optional limits reported by channel probe for catalog backfill when adopting a model. */
+  probed?: { contextWindow?: number; maxOutput?: number }
 }
 
 /** The host an address names, whole and in lower case; '' when it is not a URL. */

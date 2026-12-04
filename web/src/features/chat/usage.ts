@@ -46,11 +46,15 @@ export interface ConversationUsage {
   output: number
   cached: number
   rounds: number
-  /** The model's context window; unknown leaves `share` out. */
+  /** The model's real context window; unknown when unset. */
   window?: number
-  /** `context` over `window`, 0..1. */
+  /** Active proactive compaction threshold in tokens; unset when disabled or unknown. */
+  threshold?: number
+  /** Unified display ceiling: min(window, threshold) when threshold is active, else window. */
+  limit?: number
+  /** `context` over `limit`, 0..1. */
   share?: number
-  /** Close enough to the window that the next requests are likely to compact. */
+  /** Close enough to `limit` (>= 80%) that the next requests are likely to compact. */
   warn: boolean
   /** Share of input tokens served from the cache, 0..1. */
   cacheRate?: number
@@ -68,7 +72,8 @@ const rounds = (messages: readonly Message[]) =>
  * reported usage, or when the rounds only generated images and counted no tokens. */
 export function summarizeUsage(
   messages: readonly Message[],
-  window?: number
+  window?: number,
+  compactionThreshold?: number
 ): ConversationUsage | undefined {
   const list = rounds(messages)
   if (!list.length) return undefined
@@ -90,14 +95,24 @@ export function summarizeUsage(
     (m) => !m.imageGen?.pure_image && m.usage.prompt + m.usage.completion > 0
   )?.usage
   const context = latest && latest.prompt + latest.completion
-  const share = context !== undefined && window ? Math.min(1, context / window) : undefined
+  const realWindow = window && window > 0 ? window : undefined
+  const threshold =
+    compactionThreshold && compactionThreshold > 0
+      ? realWindow
+        ? Math.min(realWindow, compactionThreshold)
+        : compactionThreshold
+      : undefined
+  const limit = threshold ?? realWindow
+  const share = context !== undefined && limit ? Math.min(1, context / limit) : undefined
   return {
     ...(context !== undefined ? { context } : {}),
     input,
     output,
     cached,
     rounds: list.length,
-    window: window || undefined,
+    window: realWindow,
+    ...(threshold ? { threshold } : {}),
+    ...(limit ? { limit } : {}),
     share,
     warn: (share ?? 0) >= WARN_AT,
     cacheRate: input > 0 ? cached / input : undefined,

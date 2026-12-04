@@ -1,0 +1,2 @@
+ALTER TABLE model_catalog ADD COLUMN max_output INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE model_catalog ADD COLUMN compaction_threshold INTEGER NOT NULL DEFAULT 0;

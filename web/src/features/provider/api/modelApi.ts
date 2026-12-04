@@ -30,6 +30,9 @@ interface ApiCatalogModel {
   name: string
   description?: string
   context_window?: number
+  max_output?: number
+  compaction_threshold?: number
+  effective_compaction_threshold?: number
   thinking_levels?: string[] | null
   official_thinking_levels?: string[] | null
   modalities?: ModelModalities | null
@@ -59,6 +62,11 @@ const fromApi = (m: ApiCatalogModel): CatalogModel => ({
   providerPriorityEnabled: m.priority?.enabled ?? false,
   providerPriority: priorityFromApi(m.priority?.order),
   contextWindow: m.context_window || undefined,
+  ...(m.max_output ? { maxOutput: m.max_output } : {}),
+  ...(m.compaction_threshold ? { compactionThreshold: m.compaction_threshold } : {}),
+  ...(typeof m.effective_compaction_threshold === 'number'
+    ? { effectiveCompactionThreshold: m.effective_compaction_threshold }
+    : {}),
   thinkingLevels: m.thinking_levels ?? null,
   officialThinkingLevels: m.official_thinking_levels ?? null,
   ...(m.modalities !== undefined ? { modalities: m.modalities } : {}),
@@ -85,6 +93,8 @@ export const createModel = async (req: {
   provider_priority_enabled?: boolean
   provider_priority?: { provider_id: string; api_model_id: string }[]
   context_window?: number
+  max_output?: number
+  compaction_threshold?: number
   /** Unset follows the family's official ladder. */
   thinking_levels?: string[]
 }): Promise<CatalogModel> => {
@@ -94,6 +104,8 @@ export const createModel = async (req: {
   }
   if (req.description !== undefined) body.description = req.description
   if (req.context_window !== undefined) body.context_window = req.context_window
+  if (req.max_output !== undefined) body.max_output = req.max_output
+  if (req.compaction_threshold !== undefined) body.compaction_threshold = req.compaction_threshold
   if (req.thinking_levels !== undefined) body.thinking_levels = req.thinking_levels
   if (req.provider_priority_enabled !== undefined || req.provider_priority !== undefined) {
     body.priority = {
@@ -122,6 +134,10 @@ export const updateModel = async (
     provider_priority?: ProviderPriorityEntry[]
     /** 0 clears it; undefined leaves it unchanged. */
     context_window?: number
+    /** 0 clears it; undefined leaves it unchanged. */
+    max_output?: number
+    /** 0 resets to auto, >0 sets custom; undefined leaves unchanged. */
+    compaction_threshold?: number
     /** null goes back to the official ladder; undefined leaves it unchanged. */
     thinking_levels?: string[] | null
   }
@@ -132,6 +148,8 @@ export const updateModel = async (
   if (req.name !== undefined) body.name = req.name
   if (req.description !== undefined) body.description = req.description
   if (req.context_window !== undefined) body.context_window = req.context_window
+  if (req.max_output !== undefined) body.max_output = req.max_output
+  if (req.compaction_threshold !== undefined) body.compaction_threshold = req.compaction_threshold
   if (req.thinking_levels !== undefined) body.thinking_levels = req.thinking_levels
   if (req.provider_priority_enabled !== undefined || req.provider_priority !== undefined) {
     const priority: Record<string, unknown> = {}

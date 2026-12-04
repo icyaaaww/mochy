@@ -51,6 +51,7 @@ describe('run admission retries', () => {
   it.each([
     ['ordinary turn', {}, '/api/branches/session-1/messages'],
     ['continue', { continue: true }, '/api/branches/session-1/continue'],
+    ['compact', { compact: true }, '/api/branches/session-1/compact'],
     ['regenerate', { regenerate: true }, '/api/branches/session-1/regenerate'],
     ['branch', { branchParentMessageId: 9 }, '/api/trees/tree-1/fork'],
     ['root branch', { branchFromRoot: true }, '/api/trees/tree-1/fork'],

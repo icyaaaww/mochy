@@ -132,7 +132,7 @@ func newProvider(scope domain.Scope, dp DefaultProvider) (*domain.Channel, error
 func (d *Defaults) models(scope domain.Scope) ([]*domain.CatalogModel, error) {
 	out := make([]*domain.CatalogModel, 0, len(d.cfg.Catalog))
 	for _, dm := range d.cfg.Catalog {
-		m, err := newKeyedModel(scope, dm.ID, dm.Name, dm.ContextWindow, dm.Caps)
+		m, err := newKeyedModel(scope, dm.ID, dm.Name, dm.ContextWindow, 0, 0, dm.Caps)
 		if err != nil {
 			return nil, fmt.Errorf("model: default model %q: %w", dm.ID, err)
 		}

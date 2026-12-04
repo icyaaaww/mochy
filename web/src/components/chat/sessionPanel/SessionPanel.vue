@@ -35,6 +35,8 @@ const props = defineProps<{
   open: boolean
   /** Absent until the conversation has a reply that reported usage. */
   usage?: ConversationUsage
+  canCompact?: boolean
+  compacting?: boolean
   canShare: boolean
   conversationId?: string | null
   mode: WorkMode
@@ -52,6 +54,7 @@ const emit = defineEmits<{
   share: []
   save: []
   manage: []
+  compact: []
   stop: [item: SessionResource]
   open: [item: SessionResource]
   'update-tools': [tools: string[]]
@@ -122,6 +125,8 @@ const sectionProps = computed(() => ({
   imageModels: props.imageModels,
   selectedImageModel: props.selectedImageModel,
   usage: props.usage,
+  canCompact: props.canCompact,
+  compacting: props.compacting,
   running: props.running,
   ended: props.ended,
 }))
@@ -304,7 +309,7 @@ useEventListener(
         </section>
         <section>
           <h3 class="section-head">{{ sectionTitle.usage }}</h3>
-          <SessionPanelSections section="usage" v-bind="sectionProps" />
+          <SessionPanelSections section="usage" v-bind="sectionProps" @compact="emit('compact')" />
         </section>
       </div>
       <footer class="panel-foot">
@@ -388,6 +393,7 @@ useEventListener(
                   @open="emit('open', $event)"
                   @update-tools="emit('update-tools', $event)"
                   @update-skills="emit('update-skills', $event)"
+                  @compact="emit('compact')"
                   @select-image-model="emit('select-image-model', $event)"
                 />
               </div>

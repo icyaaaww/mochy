@@ -70,6 +70,12 @@ type continueJSON struct {
 	Channel       string              `json:"channel,omitempty"`
 }
 
+// compactJSON accepts an admit key plus an optional agent selection.
+type compactJSON struct {
+	Key   string              `json:"key"`
+	Agent *app.AgentSelection `json:"agent,omitempty"`
+}
+
 type keyJSON struct {
 	Key string `json:"key"`
 }
@@ -250,6 +256,30 @@ func (h *handler) regenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.admission.Regenerate(r.Context(), p, app.RegenerateInput{
 		Branch: b, Tree: body.Tree, AtNo: body.AtNo, Key: key, Agent: sel, Mount: trimmedMachine(body.Mount),
+	})
+	h.respondAdmit(w, r, p, key, out, err)
+}
+
+func (h *handler) compactBranch(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var body compactJSON
+	err := decodeLimit(r, smallBody, &body, false)
+	b, berr := pathID[kernel.BranchID](r)
+	key, kerr := admitKey(body.Key)
+	if err = firstErr(err, berr, kerr); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	sel, err := h.prepareAgent(r.Context(), p.Owner, body.Agent)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	out, err := h.admission.Compact(r.Context(), p, app.CompactInput{
+		Branch: b, Key: key, Agent: sel,
 	})
 	h.respondAdmit(w, r, p, key, out, err)
 }

@@ -39,14 +39,16 @@ func (u *Attempts) driveIn(ctx context.Context, r domain.Record, lease kernel.Le
 	lin := r.Lineage
 	spec := loop.AttemptSpec{Run: r.ID, Exec: r.Exec(), Owner: r.Owner, Tree: r.Tree, Branch: r.Branch,
 		Kind: string(r.Kind), Maintenance: r.Kind == domain.KindMemoryMaintenance,
-		RootRun: lin.Root, RootBranch: lin.RootBranch, AdmitKey: string(r.AdmitKey), Lease: lease, Canceled: canceled,
+		CompactOnly: r.Kind == domain.KindCompact,
+		RootRun:     lin.Root, RootBranch: lin.RootBranch, AdmitKey: string(r.AdmitKey), Lease: lease, Canceled: canceled,
 		AllowHistoricalAnchor: r.Kind == domain.KindRegenerate || r.Kind == domain.KindContinue,
 		AutoBackground:        auto,
 		Config: loop.AttemptConfig{Agent: string(cfg.Source.ID), Mode: string(cfg.Mode),
 			Model: string(cfg.Model), ModelKey: cfg.ModelKey(), ModelName: cfg.ModelName(),
 			Thinking: cfg.Thinking, Instructions: cfg.Instructions,
 			ImageParams: imgParams, Caps: caps,
-			Selection: agentapp.SelectionOf(cfg), FgWindow: r.Config.FgWindow}}
+			CompactionThreshold: cfg.ModelFacts.CompactionThreshold,
+			Selection:           agentapp.SelectionOf(cfg), FgWindow: r.Config.FgWindow}}
 	if lin.Parent != nil {
 		spec.ParentRun = *lin.Parent
 	}

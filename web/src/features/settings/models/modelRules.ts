@@ -185,7 +185,66 @@ export const parseWindow = (text: string): number | undefined | null => {
 export const tokensLabel = (n?: number) => {
   if (!n) return ''
   if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`
-  return `${Math.round(n / 1000)}K`
+  if (n >= 1_000) return `${Math.round(n / 1000)}K`
+  return String(n)
+}
+
+/**
+ * Lossless input formatting for editable token fields: uses M/K shorthand only
+ * when exact so arbitrary positive integers (e.g. 123456, 1048576) round-trip
+ * without silent rounding.
+ */
+export const tokensInputValue = (n?: number) => {
+  if (!n) return ''
+  if (n >= 1_000_000 && n % 100_000 === 0) return `${n / 1_000_000}M`
+  if (n >= 1_000 && n % 1_000 === 0) return `${n / 1_000}K`
+  return String(n)
+}
+
+const COMPACTION_PROMPT_TOKENS = 2_000
+const COMPACTION_OUTPUT_RESERVE_MAX = 24_000
+const COMPACTION_CEILING = 820_000
+
+/**
+ * Automatic proactive compaction threshold matching the backend formula:
+ * T_auto(W) = min(floor(0.85*W), W - 2K - O_reserve, floor(W*820K/(W+820K)))
+ * where O_reserve = min(maxOutput, 24K, floor(0.25*W)) (skipping maxOutput when unknown).
+ * Rounded down to 1K (or 5K when >= 300K). Returns 0 when window is unknown.
+ */
+export const autoCompactionThreshold = (window?: number, maxOutput?: number): number => {
+  if (!window || window <= 0) return 0
+  const w = Math.floor(window)
+  const ratio = Math.floor((w * 85) / 100)
+  let reserve = Math.min(COMPACTION_OUTPUT_RESERVE_MAX, Math.floor(w / 4))
+  if (maxOutput && maxOutput > 0 && maxOutput < reserve) {
+    reserve = Math.floor(maxOutput)
+  }
+  const headroom = w - COMPACTION_PROMPT_TOKENS - reserve
+  const harmonic = Math.floor((w * COMPACTION_CEILING) / (w + COMPACTION_CEILING))
+  const raw = Math.min(ratio, headroom, harmonic)
+  if (raw <= 0) return 0
+  if (raw >= 300_000) return Math.floor(raw / 5_000) * 5_000
+  if (raw >= 1_000) return Math.floor(raw / 1_000) * 1_000
+  return raw
+}
+
+/**
+ * Validates a custom compaction threshold input against an optional known model window.
+ * Ignored when auto is enabled.
+ */
+export const compactionThresholdProblem = (
+  auto: boolean,
+  raw: string,
+  windowTokens?: number | null
+): string => {
+  if (auto) return ''
+  const parsed = parseWindow(raw)
+  if (parsed === undefined) return '请输入压缩阈值，或点击使用自动值'
+  if (parsed === null || parsed <= 0) return '格式：160000、160K 或 450K'
+  if (windowTokens && windowTokens > 0 && parsed > windowTokens) {
+    return `不能超过模型上下文窗口（${tokensLabel(windowTokens)}）`
+  }
+  return ''
 }
 
 /** Why a model ID cannot be created; '' when it can. */

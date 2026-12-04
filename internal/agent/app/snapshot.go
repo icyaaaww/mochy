@@ -42,12 +42,13 @@ type snapshotWire struct {
 // factsWire is domain.ModelFacts as stored; a snapshot written before the
 // facts were frozen has none, which decodes to the zero facts.
 type factsWire struct {
-	Key           string                 `json:"key,omitempty"`
-	Name          string                 `json:"name,omitempty"`
-	In            []modeldomain.Modality `json:"in,omitempty"`
-	Out           []modeldomain.Modality `json:"out,omitempty"`
-	SupportsTools *bool                  `json:"supports_tools,omitempty"`
-	Image         *imageWire             `json:"image,omitempty"`
+	Key                 string                 `json:"key,omitempty"`
+	Name                string                 `json:"name,omitempty"`
+	In                  []modeldomain.Modality `json:"in,omitempty"`
+	Out                 []modeldomain.Modality `json:"out,omitempty"`
+	SupportsTools       *bool                  `json:"supports_tools,omitempty"`
+	Image               *imageWire             `json:"image,omitempty"`
+	CompactionThreshold int                    `json:"compaction_threshold,omitempty"`
 }
 
 // imageWire is what a run decides on of its model's image capabilities, as
@@ -64,7 +65,10 @@ type imageWire struct {
 }
 
 func factsWireOf(f domain.ModelFacts) factsWire {
-	w := factsWire{Key: f.Key, Name: f.Name, In: f.In, Out: f.Out, SupportsTools: f.SupportsTools}
+	w := factsWire{
+		Key: f.Key, Name: f.Name, In: f.In, Out: f.Out,
+		SupportsTools: f.SupportsTools, CompactionThreshold: f.CompactionThreshold,
+	}
 	if c := f.Image; c != nil {
 		w.Image = &imageWire{AspectRatios: c.AspectRatios, Resolutions: c.Resolutions, Qualities: c.Qualities,
 			Backgrounds: c.Backgrounds, MaxN: c.MaxN, MaxInputImages: c.MaxInputImages}
@@ -73,7 +77,10 @@ func factsWireOf(f domain.ModelFacts) factsWire {
 }
 
 func (w factsWire) facts() domain.ModelFacts {
-	f := domain.ModelFacts{Key: w.Key, Name: w.Name, In: w.In, Out: w.Out, SupportsTools: w.SupportsTools}
+	f := domain.ModelFacts{
+		Key: w.Key, Name: w.Name, In: w.In, Out: w.Out,
+		SupportsTools: w.SupportsTools, CompactionThreshold: w.CompactionThreshold,
+	}
 	if c := w.Image; c != nil {
 		f.Image = &modeldomain.ImageCapabilities{AspectRatios: c.AspectRatios, Resolutions: c.Resolutions,
 			Qualities: c.Qualities, Backgrounds: c.Backgrounds, MaxN: c.MaxN, MaxInputImages: c.MaxInputImages}

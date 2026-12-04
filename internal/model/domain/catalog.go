@@ -84,7 +84,10 @@ func (c Capabilities) validate() error {
 			return err
 		}
 	}
-	if c.Limits.ContextWindow <= 0 || c.Limits.MaxOutput <= 0 || c.Limits.MaxOutput > c.Limits.ContextWindow {
+	if c.Limits.ContextWindow < 0 || c.Limits.MaxOutput < 0 {
+		return fmt.Errorf("%w: limits", ErrInvalidCapabilities)
+	}
+	if c.Limits.ContextWindow > 0 && c.Limits.MaxOutput > c.Limits.ContextWindow {
 		return fmt.Errorf("%w: limits", ErrInvalidCapabilities)
 	}
 	return nil

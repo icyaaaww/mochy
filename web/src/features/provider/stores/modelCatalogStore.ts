@@ -16,7 +16,7 @@ import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 
 // Bump when the cached CatalogModel shape changes, so stale-schema entries written
 // by older code are discarded instead of seeding partial objects into the UI.
-export const MODEL_CATALOG_CACHE_VERSION = 4
+export const MODEL_CATALOG_CACHE_VERSION = 5
 
 export const useModelCatalogStore = defineStore('modelCatalog', () => {
   // Stale-while-revalidate: seed from last-known catalog so the UI renders
@@ -58,6 +58,8 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
     name: string
     description: string
     contextWindow?: number
+    maxOutput?: number
+    compactionThreshold?: number
     thinkingLevels?: string[] | null
   }
 
@@ -69,6 +71,8 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
       name: fields.name,
       description: fields.description,
       context_window: fields.contextWindow,
+      max_output: fields.maxOutput,
+      compaction_threshold: fields.compactionThreshold,
       thinking_levels: fields.thinkingLevels ?? undefined,
     })
     models.value.push(created)
@@ -84,6 +88,10 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
       providerPriority?: ProviderPriorityEntry[]
       /** 0 clears it. */
       contextWindow?: number
+      /** 0 clears it. */
+      maxOutput?: number
+      /** 0 resets to auto, >0 sets custom. */
+      compactionThreshold?: number
       /** null goes back to the official ladder. */
       thinkingLevels?: string[] | null
     }
@@ -97,6 +105,8 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
       provider_priority_enabled: updates.providerPriorityEnabled,
       provider_priority: updates.providerPriority,
       context_window: updates.contextWindow,
+      max_output: updates.maxOutput,
+      compaction_threshold: updates.compactionThreshold,
       thinking_levels: updates.thinkingLevels,
     })
     const idx = models.value.findIndex((m) => m.id === id)
@@ -178,19 +188,32 @@ export const useModelCatalogStore = defineStore('modelCatalog', () => {
   /**
    * Makes sure a model a channel ID is linked to is in the list. One the site knows joins
    * with its own fields, following its official thinking ladder; any other is named by its ID.
+   * Probed contextWindow (and silent maxOutput) take precedence over the builtin preset
+   * when adopting a newly linked model, falling back to the preset window or unknown.
    */
-  const adoptModel = async (id: string) => {
+  const adoptModel = async (
+    id: string,
+    probed?: { contextWindow?: number; maxOutput?: number }
+  ) => {
     if (models.value.some((m) => m.id === id)) return
     const preset = presets.value.find((m) => m.id === id)
+    const contextWindow = probed?.contextWindow || preset?.contextWindow || undefined
+    const maxOutput = probed?.maxOutput || undefined
     await addModel(
       id,
       preset
         ? {
             name: preset.name,
             description: preset.description,
-            contextWindow: preset.contextWindow,
+            ...(contextWindow ? { contextWindow } : {}),
+            ...(maxOutput ? { maxOutput } : {}),
           }
-        : { name: id, description: '' }
+        : {
+            name: id,
+            description: '',
+            ...(contextWindow ? { contextWindow } : {}),
+            ...(maxOutput ? { maxOutput } : {}),
+          }
     )
   }
 

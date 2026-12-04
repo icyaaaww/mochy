@@ -24,16 +24,17 @@ import (
 // every assistant node. ModelKey and ModelName name Model as clients key it
 // and as its owner reads it; the host sets both.
 type AttemptConfig struct {
-	Agent        string
-	Mode         string
-	Model        string
-	ModelKey     string
-	ModelName    string
-	Thinking     kernel.ThinkingLevel
-	Instructions string
-	ImageParams  modeldomain.ImageParams
-	Caps         modeldomain.Capabilities
-	Selection    tool.Selection
+	Agent               string
+	Mode                string
+	Model               string
+	ModelKey            string
+	ModelName           string
+	Thinking            kernel.ThinkingLevel
+	Instructions        string
+	ImageParams         modeldomain.ImageParams
+	Caps                modeldomain.Capabilities
+	CompactionThreshold int
+	Selection           tool.Selection
 	// FgWindow is how long a delegated child stays in the foreground.
 	FgWindow time.Duration
 }
@@ -54,6 +55,9 @@ type AttemptSpec struct {
 	// contributors and use Options.MaintenanceWorld when configured.
 	Kind        string
 	Maintenance bool
+	// CompactOnly marks a manual compaction run that summarizes history up to
+	// PrevCut and finishes without claiming inbox inputs or calling the model.
+	CompactOnly bool
 	// PathPolicy optionally pins a per-run PathPolicy directly on every tool
 	// Scope built by this attempt, overriding Options.PathPolicy when non-nil.
 	PathPolicy *toolrt.PathPolicy

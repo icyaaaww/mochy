@@ -79,7 +79,7 @@ func builtinCatalog() []DefaultModel {
 	}
 	img := func(id, name, desc string, window int) DefaultModel {
 		caps := domain.EffectiveCapabilities(id, domain.Capabilities{
-			Limits: domain.Limits{ContextWindow: 65_536, MaxOutput: 8192},
+			Limits: domain.Limits{ContextWindow: window},
 		})
 		return DefaultModel{ID: id, Name: name, Description: desc, ContextWindow: window, Caps: caps}
 	}

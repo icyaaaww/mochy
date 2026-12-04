@@ -318,10 +318,10 @@ type Bound struct {
 }
 
 type Capabilities struct {
-	Key, Name                string
-	In, Out                  []domain.Modality
-	ContextWindow, MaxOutput int
-	Thinking                 struct {
+	Key, Name                                     string
+	In, Out                                       []domain.Modality
+	ContextWindow, MaxOutput, CompactionThreshold int
+	Thinking                                      struct {
 		Levels  []kernel.ThinkingLevel
 		Default kernel.ThinkingLevel
 	}

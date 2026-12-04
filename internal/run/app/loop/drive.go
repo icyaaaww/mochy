@@ -62,6 +62,21 @@ func (d *Driver) Drive(ctx context.Context, in DriveInput) (DriveResult, error) 
 	if in.Spec.Canceled {
 		return a.stop(ctx)
 	}
+	if in.Spec.CompactOnly {
+		if ctx.Err() != nil {
+			return a.end(ctx, context.Cause(ctx))
+		}
+		if draining(a.in.Drain) {
+			return a.end(ctx, ErrYield)
+		}
+		path := a.path(len(a.entries))
+		if keep := domain.PrevCut(path, domain.SegmentAt(path, a.segment), len(path)); keep > 0 {
+			if err := a.compact(ctx, keep); err != nil {
+				return a.end(ctx, err)
+			}
+		}
+		return a.finish(domain.AttemptOutcome{Kind: domain.OutcomeDone}), nil
+	}
 	if err := a.takeover(ctx); err != nil {
 		return a.end(ctx, err)
 	}

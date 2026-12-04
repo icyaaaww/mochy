@@ -35,7 +35,7 @@ func (m *claudeModel) build(in []*schema.Message, o *einomodel.Options, conf *ei
 	case o.MaxTokens != nil:
 		conf.MaxTokens = *o.MaxTokens
 	default:
-		conf.MaxTokens = claudeMaxOutputTokens(conf.Model)
+		conf.MaxTokens = claudeDefaultMaxOutput(m.cfg.Caps.Limits.MaxOutput)
 	}
 	p.MaxTokens = int64(conf.MaxTokens)
 	if o.Temperature != nil {

@@ -41,7 +41,7 @@ afterEach(() => {
 function setup(messages: Message[], contextWindow?: number) {
   wrapper = mount(ChatCard, {
     attachTo: document.body,
-    props: { messages, conversationId: CONV, contextWindow },
+    props: { messages, conversationId: CONV, usage: summarizeUsage(messages, contextWindow) },
     global: {
       plugins: [createPinia()],
       stubs: {

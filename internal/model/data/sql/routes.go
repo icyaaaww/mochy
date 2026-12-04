@@ -148,7 +148,7 @@ func (r *Routes) Models(ctx context.Context, owner kernel.OwnerID) ([]app.ModelE
 	var out []app.ModelEntry
 	err := read(ctx, r.db, func(q query.Q) error {
 		out = nil
-		rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.priority,
+		rows, err := q.Query(`SELECT m.id, m.owner, m.name, m.caps, m.client_key, m.context_window, m.max_output, m.compaction_threshold, m.priority,
 			m.version, m.description, CASE WHEN b.model_id IS NULL THEN 0 ELSE 1 END,
 			COALESCE(b.channel_id, ''), COALESCE(b.upstream, ''), COALESCE(b.formats, 0),
 			CASE WHEN c.state = ? THEN 1 ELSE 0 END
@@ -164,10 +164,10 @@ func (r *Routes) Models(ctx context.Context, owner kernel.OwnerID) ([]app.ModelE
 		defer rows.Close()
 		for rows.Next() {
 			var (
-				id, rowOwner, name, caps, key, prio, desc, ch, up string
-				window, version, has, fs, enabled                 int64
+				id, rowOwner, name, caps, key, prio, desc, ch, up     string
+				window, maxOut, compaction, version, has, fs, enabled int64
 			)
-			if err := rows.Scan(&id, &rowOwner, &name, &caps, &key, &window, &prio, &version,
+			if err := rows.Scan(&id, &rowOwner, &name, &caps, &key, &window, &maxOut, &compaction, &prio, &version,
 				&desc, &has, &ch, &up, &fs, &enabled); err != nil {
 				return err
 			}
@@ -176,20 +176,24 @@ func (r *Routes) Models(ctx context.Context, owner kernel.OwnerID) ([]app.ModelE
 				if err != nil {
 					return err
 				}
+				c.Limits.ContextWindow = int(window)
+				c.Limits.MaxOutput = int(maxOut)
 				var p priorityRow
 				if err := json.Unmarshal([]byte(prio), &p); err != nil {
 					return err
 				}
 				out = append(out, app.ModelEntry{
-					ID:            domain.ModelID(id),
-					Key:           key,
-					Scope:         scopeOf(rowOwner),
-					Name:          name,
-					Description:   desc,
-					ContextWindow: int(window),
-					Priority:      domain.Priority{Enabled: p.Enabled, Order: p.Order},
-					Caps:          c,
-					Version:       int(version),
+					ID:                  domain.ModelID(id),
+					Key:                 key,
+					Scope:               scopeOf(rowOwner),
+					Name:                name,
+					Description:         desc,
+					ContextWindow:       int(window),
+					MaxOutput:           int(maxOut),
+					CompactionThreshold: int(compaction),
+					Priority:            domain.Priority{Enabled: p.Enabled, Order: p.Order},
+					Caps:                c,
+					Version:             int(version),
 				})
 			}
 			cur := &out[len(out)-1]

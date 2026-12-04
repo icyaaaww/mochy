@@ -11,21 +11,24 @@ import (
 
 // ModelView is the outward projection of a catalog model.
 type ModelView struct {
-	ID            domain.ModelID
-	Key           string
-	Scope         domain.Scope
-	Name          string
-	Description   string
-	ContextWindow int
-	Bindings      []domain.ModelBinding
-	Priority      domain.Priority
-	Caps          domain.Capabilities
-	Version       int
+	ID                  domain.ModelID
+	Key                 string
+	Scope               domain.Scope
+	Name                string
+	Description         string
+	ContextWindow       int
+	MaxOutput           int
+	CompactionThreshold int
+	Bindings            []domain.ModelBinding
+	Priority            domain.Priority
+	Caps                domain.Capabilities
+	Version             int
 }
 
 func modelViewOf(m *domain.CatalogModel) ModelView {
 	return ModelView{ID: m.ID(), Key: m.ClientKey(), Scope: m.Scope(), Name: m.Name(),
-		Description: m.Description(), ContextWindow: m.ContextWindow(), Bindings: m.Bindings(), Priority: m.Priority(),
+		Description: m.Description(), ContextWindow: m.ContextWindow(), MaxOutput: m.MaxOutput(),
+		CompactionThreshold: m.CompactionThreshold(), Bindings: m.Bindings(), Priority: m.Priority(),
 		Caps: m.EffectiveCapabilities(), Version: m.Version()}
 }
 
@@ -154,8 +157,9 @@ func (s *Catalog) Capabilities(ctx context.Context, owner kernel.OwnerID, id dom
 	c := m.EffectiveCapabilities()
 	out := Capabilities{Key: m.ClientKey(), Name: m.Name(),
 		In: c.Modalities.In, Out: c.Modalities.Out,
-		ContextWindow: c.Limits.ContextWindow, MaxOutput: c.Limits.MaxOutput,
-		SupportsTools: c.ToolsSupported(), Image: c.Image}
+		ContextWindow: m.ContextWindow(), MaxOutput: m.MaxOutput(),
+		CompactionThreshold: m.EffectiveCompactionThreshold(),
+		SupportsTools:       c.ToolsSupported(), Image: c.Image}
 	t := m.Thinking()
 	out.Thinking.Levels, out.Thinking.Default = t.Levels, t.Default
 	return out, nil

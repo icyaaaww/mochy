@@ -30,6 +30,9 @@ const (
 	// KindMemoryMaintenance is an internal background run that maintains
 	// memory files on a temporary hidden branch.
 	KindMemoryMaintenance RunKind = "memory_maintenance"
+	// KindCompact manually compacts a branch's conversation history without
+	// adding a user message or running a model reply turn.
+	KindCompact RunKind = "compact"
 )
 
 // ConfigSnapshot is the frozen agent configuration of a run. Body is opaque

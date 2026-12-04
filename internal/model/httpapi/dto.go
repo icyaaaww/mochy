@@ -240,22 +240,25 @@ func modalitiesOut(m domain.Modalities) modalitiesJSON {
 }
 
 type modelJSON struct {
-	ID                        domain.ModelID            `json:"id"`
-	Scope                     string                    `json:"scope"`
-	Name                      string                    `json:"name"`
-	Description               string                    `json:"description"`
-	Bindings                  []bindingJSON             `json:"bindings"`
-	Priority                  priorityJSON              `json:"priority"`
-	Caps                      capsJSON                  `json:"capabilities"`
-	ThinkingLevels            []kernel.ThinkingLevel    `json:"thinking_levels"`
-	OfficialThinkingLevels    []kernel.ThinkingLevel    `json:"official_thinking_levels"`
-	Modalities                modalitiesJSON            `json:"modalities"`
-	SupportsTools             bool                      `json:"supports_tools"`
-	OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
-	Version                   int                       `json:"version"`
-	Key                       string                    `json:"key"`
-	ContextWindow             int                       `json:"context_window"`
-	Position                  int                       `json:"position"`
+	ID                           domain.ModelID            `json:"id"`
+	Scope                        string                    `json:"scope"`
+	Name                         string                    `json:"name"`
+	Description                  string                    `json:"description"`
+	Bindings                     []bindingJSON             `json:"bindings"`
+	Priority                     priorityJSON              `json:"priority"`
+	Caps                         capsJSON                  `json:"capabilities"`
+	ThinkingLevels               []kernel.ThinkingLevel    `json:"thinking_levels"`
+	OfficialThinkingLevels       []kernel.ThinkingLevel    `json:"official_thinking_levels"`
+	Modalities                   modalitiesJSON            `json:"modalities"`
+	SupportsTools                bool                      `json:"supports_tools"`
+	OfficialImageCapabilities    *domain.ImageCapabilities `json:"official_image_capabilities"`
+	Version                      int                       `json:"version"`
+	Key                          string                    `json:"key"`
+	ContextWindow                int                       `json:"context_window"`
+	MaxOutput                    int                       `json:"max_output,omitempty"`
+	CompactionThreshold          int                       `json:"compaction_threshold"`
+	EffectiveCompactionThreshold int                       `json:"effective_compaction_threshold"`
+	Position                     int                       `json:"position"`
 }
 
 type channelKeysMap struct {
@@ -317,13 +320,18 @@ func modelWithMeta(v app.ModelView, pos int, ck channelKeysMap) modelJSON {
 	}
 	eff := domain.EffectiveCapabilities(v.Key, v.Caps)
 	userLadder, officialLadder := laddersOut(v.Key, eff)
+	effectiveThreshold := domain.ResolveCompactionThreshold(v.CompactionThreshold, v.ContextWindow, v.MaxOutput)
 	return modelJSON{
 		ID: v.ID, Scope: scopeName(v.Scope), Name: v.Name, Description: v.Description,
 		Bindings: bs, Priority: priorityOut(v.Priority, ck), Caps: capsOf(eff),
 		ThinkingLevels: userLadder, OfficialThinkingLevels: officialLadder,
 		Modalities: modalitiesOut(eff.Modalities), SupportsTools: eff.ToolsSupported(),
 		OfficialImageCapabilities: eff.Image,
-		Version:                   v.Version, Key: v.Key, ContextWindow: v.ContextWindow, Position: pos,
+		Version:                   v.Version, Key: v.Key, ContextWindow: v.ContextWindow,
+		MaxOutput:                    v.MaxOutput,
+		CompactionThreshold:          v.CompactionThreshold,
+		EffectiveCompactionThreshold: effectiveThreshold,
+		Position:                     pos,
 	}
 }
 

@@ -83,6 +83,7 @@ func listModelsJSON(ctx context.Context, c caller, catalog *app.Catalog, channel
 		v := app.ModelView{
 			ID: e.ID, Key: e.Key, Scope: e.Scope, Name: e.Name,
 			Description: e.Description, ContextWindow: e.ContextWindow,
+			MaxOutput: e.MaxOutput, CompactionThreshold: e.CompactionThreshold,
 			Bindings: e.Bindings, Priority: e.Priority, Caps: e.Caps, Version: e.Version,
 		}
 		out = append(out, modelEntryJSON{
@@ -200,6 +201,7 @@ func (h modelRoutes) preview(r *http.Request, c caller) (int, any, error) {
 
 type capabilitiesOutJSON struct {
 	capsJSON
+	CompactionThreshold       int                       `json:"compaction_threshold"`
 	SupportsTools             bool                      `json:"supports_tools"`
 	OfficialImageCapabilities *domain.ImageCapabilities `json:"official_image_capabilities"`
 }
@@ -218,6 +220,7 @@ func (h modelRoutes) capabilities(r *http.Request, c caller) (int, any, error) {
 	return http.StatusOK, capabilitiesOutJSON{
 		capsJSON: capsJSON{In: cp.In, Out: cp.Out, ThinkingLevels: cp.Thinking.Levels,
 			ThinkingDefault: cp.Thinking.Default, ContextWindow: cp.ContextWindow, MaxOutput: cp.MaxOutput},
+		CompactionThreshold:       cp.CompactionThreshold,
 		SupportsTools:             cp.SupportsTools,
 		OfficialImageCapabilities: cp.Image,
 	}, nil

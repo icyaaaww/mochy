@@ -297,6 +297,19 @@ const buildAdmitRequest = (
     }
   }
 
+  if (request.compact) {
+    const branchId = request.sessionId || request.threadId || ''
+    const agent = encodeAgentSelection(request.agent, true)
+    return {
+      url: `/api/branches/${encodeURIComponent(branchId)}/compact`,
+      key,
+      body: {
+        key,
+        ...(agent ? { agent } : {}),
+      },
+    }
+  }
+
   if (request.continue) {
     const branchId = request.sessionId || request.threadId || ''
     const agent = encodeAgentSelection(request.agent, true)

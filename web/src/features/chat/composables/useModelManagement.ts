@@ -9,6 +9,8 @@ export interface Model {
   description: string
   /** Context window in tokens, unset when unknown. */
   contextWindow?: number
+  /** Effective proactive compaction threshold in tokens (0 = off / passive only). */
+  effectiveCompactionThreshold?: number
   modalities?: ModelModalities | null
   supportsTools?: boolean
   officialImageCapabilities?: ImageCapabilities | null
@@ -24,6 +26,9 @@ export function useModelManagement() {
       name: cm.name,
       description: cm.description,
       contextWindow: cm.contextWindow,
+      ...(cm.effectiveCompactionThreshold !== undefined
+        ? { effectiveCompactionThreshold: cm.effectiveCompactionThreshold }
+        : {}),
       ...(cm.modalities !== undefined ? { modalities: cm.modalities } : {}),
       ...(cm.supportsTools !== undefined ? { supportsTools: cm.supportsTools } : {}),
       ...(cm.officialImageCapabilities !== undefined

@@ -78,6 +78,33 @@ describe('summarizeUsage', () => {
     expect(at(102_400, 128_000).warn).toBe(true)
   })
 
+  it('unifies capacity ceiling and 80% warning around the active compaction threshold', () => {
+    const s1 = summarizeUsage([msg('assistant', { usage: u(359_000, 0, 0) })], 1_000_000, 450_000)
+    expect(s1).toMatchObject({
+      window: 1_000_000,
+      threshold: 450_000,
+      limit: 450_000,
+      warn: false,
+    })
+    const s2 = summarizeUsage([msg('assistant', { usage: u(360_000, 0, 0) })], 1_000_000, 450_000)
+    expect(s2).toMatchObject({
+      window: 1_000_000,
+      threshold: 450_000,
+      limit: 450_000,
+      share: 0.8,
+      warn: true,
+    })
+    // Custom threshold with unknown window still drives unified ceiling.
+    const s3 = summarizeUsage([msg('assistant', { usage: u(80_000, 0, 0) })], undefined, 100_000)
+    expect(s3).toMatchObject({
+      window: undefined,
+      threshold: 100_000,
+      limit: 100_000,
+      share: 0.8,
+      warn: true,
+    })
+  })
+
   it('leaves share and warning out without a window', () => {
     expect(at(140_000)).toMatchObject({ window: undefined, share: undefined, warn: false })
   })

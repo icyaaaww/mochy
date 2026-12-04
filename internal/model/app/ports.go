@@ -125,15 +125,17 @@ type ListingQuery interface {
 // at least one enabled bound channel. Models are listed by position, the
 // order a catalog reorder sets.
 type ModelEntry struct {
-	ID            domain.ModelID
-	Key           string
-	Scope         domain.Scope
-	Name          string
-	Description   string
-	ContextWindow int
-	Bindings      []domain.ModelBinding
-	Priority      domain.Priority
-	Caps          domain.Capabilities
-	Version       int
-	Available     bool
+	ID                  domain.ModelID
+	Key                 string
+	Scope               domain.Scope
+	Name                string
+	Description         string
+	ContextWindow       int
+	MaxOutput           int
+	CompactionThreshold int
+	Bindings            []domain.ModelBinding
+	Priority            domain.Priority
+	Caps                domain.Capabilities
+	Version             int
+	Available           bool
 }

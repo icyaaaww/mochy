@@ -222,7 +222,14 @@ const run = async (apiId: string, what: string, action: () => Promise<void> | vo
 // An ID no model surely stands for joins unlinked, so the model list never grows by guesswork.
 const toggle = (row: Row) => {
   if (row.bound) return run(row.apiId, '移除', () => props.remove(row.apiId))
-  return run(row.apiId, '添加', () => props.add({ apiId: row.apiId, modelId: row.modelId }))
+  const listed = props.list.models.find((m) => m.id === row.apiId)
+  const probed =
+    listed && (listed.contextWindow || listed.maxOutput)
+      ? { contextWindow: listed.contextWindow, maxOutput: listed.maxOutput }
+      : undefined
+  return run(row.apiId, '添加', () =>
+    props.add({ apiId: row.apiId, modelId: row.modelId, ...(probed ? { probed } : {}) })
+  )
 }
 
 // The user's own models, each under its model ID; added one at a time, in the list's order.

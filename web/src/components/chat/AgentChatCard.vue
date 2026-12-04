@@ -51,6 +51,8 @@ import { useAgentStore } from '@/features/agent/stores/agentStore'
 import { useModelManagement } from '@/features/chat'
 import { useModelWorld } from '@/features/settings/models/useModelWorld'
 import { firstUsableModel } from '@/features/settings/models/modelRules'
+import { injectChatActions } from '@/features/chat/composables/chatActions'
+import { isPureImageModel } from '@/shared/models/imageCapabilities'
 import { settingsEntry } from '@/features/settings/settingsEntry'
 import {
   useModelCatalogStore,
@@ -519,9 +521,11 @@ watch(
   () => props.connected,
   (connected) => connected && retryConfiguration()
 )
-// The window of the model the next request goes to: how much room is left for it.
-const contextWindow = computed(
-  () => models.value.find((m) => m.id === draft.value.model)?.contextWindow
+// The window and effective compaction threshold of the model the next request goes to.
+const activeCatalogModel = computed(() => models.value.find((m) => m.id === draft.value.model))
+const contextWindow = computed(() => activeCatalogModel.value?.contextWindow)
+const compactionThreshold = computed(
+  () => activeCatalogModel.value?.effectiveCompactionThreshold || undefined
 )
 onMounted(load)
 // Reopening a conversation continues with what it last used, so the title's history and the
@@ -582,6 +586,10 @@ function run<T extends object>(payload: T) {
   return { ...payload, selection: settings() }
 }
 function send(payload: { text: string; attachments?: ImageAttachment[] }) {
+  if (payload.text.trim() === '/compact' && !payload.attachments?.length) {
+    void compactContext(false)
+    return
+  }
   if (canSend()) emit('send', run(payload))
 }
 function regenerate(payload: { messageId: string }) {
@@ -589,6 +597,59 @@ function regenerate(payload: { messageId: string }) {
 }
 function continueRun(options: ContinueOptions = {}) {
   if (canSend()) emit('continue', run(options))
+}
+const hasCompactableTurn = computed(() => {
+  const msgs = props.messages
+  const start = msgs.findIndex((m) => m.compactedAbove)
+  const startSource = start >= 0 ? (msgs[start]?.sourceMessageId ?? msgs[start]?.id) : undefined
+  const slice = start >= 0 ? msgs.slice(start + 1) : msgs
+  return slice.some(
+    (m) =>
+      m.role === 'assistant' &&
+      m.status !== 'streaming' &&
+      m.status !== 'error' &&
+      !m.hidden &&
+      !m.superseded &&
+      (!startSource || (m.sourceMessageId ?? m.id) !== startSource)
+  )
+})
+const canCompact = computed(
+  () =>
+    !!props.conversationId &&
+    !props.isRunning &&
+    !props.isStreaming &&
+    !isPureImageModel(activeCatalogModel.value) &&
+    hasCompactableTurn.value
+)
+const compacting = computed(() => {
+  const convId = props.conversationId
+  if (!convId || !props.isRunning) return false
+  return chatStore.runTiming(convId)?.phase === 'compacting'
+})
+const chatActions = injectChatActions()
+async function compactContext(fromPanel = false) {
+  if (!props.conversationId) {
+    showTopNotice('新对话暂无可压缩的上下文', 'error')
+    return
+  }
+  if (props.isRunning || props.isStreaming) {
+    showTopNotice('当前正在回复中，请稍后再压缩上下文', 'error')
+    return
+  }
+  if (isPureImageModel(activeCatalogModel.value)) {
+    showTopNotice('当前图片生成模型不支持上下文压缩', 'error')
+    return
+  }
+  if (!hasCompactableTurn.value) {
+    showTopNotice('当前没有可压缩的历史对话', 'error')
+    return
+  }
+  if (fromPanel) panelOpen.value = false
+  if (!chatActions) return
+  const res = await chatActions.compactRun(props.conversationId, settings())
+  if (!res.ok && res.error) {
+    showTopNotice(res.error, 'error')
+  }
 }
 function edit(payload: { messageId: string; text: string; attachments?: ImageAttachment[] }) {
   if (canSend()) emit('edit-message', run(payload))
@@ -636,7 +697,9 @@ watch([mode, () => draft.value.model], () => {
   thinkingOpen.value = false
   imageParamsOpen.value = false
 })
-const usage = computed(() => summarizeUsage(props.messages, contextWindow.value))
+const usage = computed(() =>
+  summarizeUsage(props.messages, contextWindow.value, compactionThreshold.value)
+)
 // The branch's background tasks and sub-agents; the tool cards below read the same list.
 const resources = useSessionResources({
   conversationId: toRef(props, 'conversationId'),
@@ -693,7 +756,7 @@ function manageFromPanel() {
         :send-disabled="blocked"
         :conversation-title="conversationTitle || '新对话'"
         :pending-avatars="pendingAvatars"
-        :context-window="contextWindow"
+        :usage="usage"
         :route="draftRoute"
         :route-checking="routeChecking"
         :composer-placeholder="composerImage.placeholder.value"
@@ -827,6 +890,8 @@ function manageFromPanel() {
       :draft="draft"
       :layout="preferences.sessionPanelLayout"
       :usage="usage"
+      :can-compact="canCompact"
+      :compacting="compacting"
       :running="resources.running.value"
       :ended="resources.ended.value"
       :can-share="canShare"
@@ -842,6 +907,7 @@ function manageFromPanel() {
       @share="shareFromPanel"
       @save="saveFromPanel"
       @manage="manageFromPanel"
+      @compact="compactContext(true)"
       @stop="resources.stop"
       @open="openFromPanel"
       @update-tools="setField('tools', $event)"

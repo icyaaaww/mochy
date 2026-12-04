@@ -55,6 +55,7 @@ var statusOf = []struct {
 	{domain.ErrInvalidCapabilities, http.StatusBadRequest, "invalid_capabilities"},
 	{domain.ErrInvalidImageParams, http.StatusBadRequest, "invalid_image_params"},
 	{domain.ErrInvalidWindow, http.StatusBadRequest, "invalid_context_window"},
+	{domain.ErrInvalidCompactionThreshold, http.StatusBadRequest, "invalid_compaction_threshold"},
 	{domain.ErrNameRequired, http.StatusBadRequest, "name_required"},
 	{domain.ErrInvalidClientKey, http.StatusBadRequest, "invalid_id"},
 	{domain.ErrInvalidFormats, http.StatusBadRequest, "invalid_formats"},

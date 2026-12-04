@@ -12,10 +12,13 @@ const label = computed(() => {
   if (!u || u.context === undefined) return ''
   const used = formatTokens(u.context)
   const parts = [
-    u.share !== undefined && u.window
-      ? `上下文已用 ${used} / ${formatTokens(u.window)}（${formatPercent(u.share)}）`
+    u.share !== undefined && u.limit
+      ? `上下文已用 ${used} / ${formatTokens(u.limit)}（${formatPercent(u.share)}）`
       : `上下文已用 ${used}`,
   ]
+  if (u.threshold && u.window && u.threshold < u.window) {
+    parts.push(`模型窗口 ${formatTokens(u.window)}`)
+  }
   if (u.cacheRate !== undefined) parts.push(`缓存命中 ${formatPercent(u.cacheRate)}`)
   return parts.join('，')
 })

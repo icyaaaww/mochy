@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { CatalogModel, ChannelEntry, OfficialChannel, Provider } from '@/features/provider'
 import type { UserMachine } from '@/features/machines'
 import {
+  autoCompactionThreshold,
   channelIdOption,
   channelIdOptions,
+  compactionThresholdProblem,
   firstUsableModel,
   freeIds,
   modelIdProblem,
@@ -14,6 +16,7 @@ import {
   sendProblem,
   sendableRoutes,
   suggestedId,
+  tokensInputValue,
   tokensLabel,
   viaLabel,
   type ModelWorld,
@@ -302,11 +305,46 @@ describe('the model’s fields', () => {
     expect(tokensLabel(1_500_000)).toBe('1.5M')
   })
 
+  it('formats editable token inputs losslessly', () => {
+    expect(tokensInputValue(undefined)).toBe('')
+    expect(tokensInputValue(128_000)).toBe('128K')
+    expect(tokensInputValue(1_000_000)).toBe('1M')
+    expect(tokensInputValue(1_500_000)).toBe('1.5M')
+    expect(tokensInputValue(1_048_576)).toBe('1048576')
+    expect(tokensInputValue(123_456)).toBe('123456')
+    expect(tokensInputValue(1_050_000)).toBe('1050K')
+  })
+
   it('says why a model ID cannot be created', () => {
     const catalog = [model('taken')]
     expect(modelIdProblem('', catalog)).toBe('请填写模型 ID')
     expect(modelIdProblem('a b', catalog)).toBe('模型 ID 不能包含空格')
     expect(modelIdProblem('taken', catalog)).toBe('该模型 ID 已存在')
     expect(modelIdProblem('fresh', catalog)).toBe('')
+  })
+
+  it.each([
+    [undefined, undefined, 0],
+    [0, 0, 0],
+    [32_000, undefined, 22_000],
+    [64_000, undefined, 46_000],
+    [128_000, undefined, 102_000],
+    [200_000, undefined, 160_000],
+    [256_000, undefined, 195_000],
+    [500_000, undefined, 310_000],
+    [1_000_000, undefined, 450_000],
+    [2_000_000, undefined, 580_000],
+    [32_000, 4_000, 26_000],
+    [32_000, 500_000, 22_000],
+  ])('computes auto compaction threshold for (%j, %j) -> %j', (win, maxOut, want) => {
+    expect(autoCompactionThreshold(win, maxOut)).toBe(want)
+  })
+
+  it('validates custom compaction threshold against known context window', () => {
+    expect(compactionThresholdProblem(true, '', 128_000)).toBe('')
+    expect(compactionThresholdProblem(false, '100K', 128_000)).toBe('')
+    expect(compactionThresholdProblem(false, '200K', 128_000)).toContain('128K')
+    expect(compactionThresholdProblem(false, '200K', undefined)).toBe('')
+    expect(compactionThresholdProblem(false, 'bad', 128_000)).not.toBe('')
   })
 })

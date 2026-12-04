@@ -23,4 +23,8 @@ var (
 	ErrRegenerateNeedsBranch = errors.New("regenerate requires an existing branch")
 	// ErrNoUserMessage: the branch has no visible user node to regenerate.
 	ErrNoUserMessage = errors.New("regenerate: no user message to continue from")
+	// ErrNothingToCompact: the branch has no uncompacted completed turn to summarize.
+	ErrNothingToCompact = errors.New("run: nothing to compact")
+	// ErrCompactionUnsupported: the selected model does not support context compaction.
+	ErrCompactionUnsupported = errors.New("run: model does not support context compaction")
 )

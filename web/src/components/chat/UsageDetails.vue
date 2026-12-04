@@ -1,7 +1,23 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { formatPercent, formatTokens, type ConversationUsage } from '@/features/chat/usage'
+import { Layers, Loader2 } from '@/shared/icons'
 
-defineProps<{ usage: ConversationUsage }>()
+const props = defineProps<{
+  usage: ConversationUsage
+  showCompact?: boolean
+  canCompact?: boolean
+  compacting?: boolean
+}>()
+const emit = defineEmits<{ compact: [] }>()
+
+const thresholdHint = computed(() => {
+  const u = props.usage
+  if (u.threshold && u.window && u.threshold < u.window) {
+    return `模型窗口 ${formatTokens(u.window)} · 达到 ${formatTokens(u.threshold)} 时自动压缩`
+  }
+  return ''
+})
 </script>
 
 <template>
@@ -10,7 +26,7 @@ defineProps<{ usage: ConversationUsage }>()
       <span>上下文</span>
       <strong
         >{{ formatTokens(usage.context)
-        }}<span v-if="usage.window" class="of"> / {{ formatTokens(usage.window) }}</span
+        }}<span v-if="usage.limit" class="of"> / {{ formatTokens(usage.limit) }}</span
         ><template v-if="usage.share !== undefined">
           · {{ formatPercent(usage.share) }}</template
         ></strong
@@ -20,7 +36,11 @@ defineProps<{ usage: ConversationUsage }>()
       <span :style="{ width: `${usage.share * 100}%` }" />
     </div>
     <p v-if="usage.warn" class="usage-note">接近上限，超出时会压缩较早的对话。</p>
-    <p v-else-if="usage.context !== undefined && usage.share === undefined" class="usage-note">
+    <p v-if="thresholdHint" class="usage-meta">{{ thresholdHint }}</p>
+    <p
+      v-else-if="!usage.warn && usage.context !== undefined && usage.share === undefined"
+      class="usage-note"
+    >
       这个模型没有登记上下文窗口，可在模型管理里填写。
     </p>
     <dl class="usage-stats">
@@ -41,6 +61,19 @@ defineProps<{ usage: ConversationUsage }>()
         <dd>{{ usage.rounds }} 次</dd>
       </div>
     </dl>
+    <div v-if="showCompact" class="usage-actions">
+      <button
+        type="button"
+        class="compact-btn"
+        data-testid="compact-context-btn"
+        :disabled="!canCompact || compacting"
+        @click="emit('compact')"
+      >
+        <Loader2 v-if="compacting" :size="14" class="animate-spin" />
+        <Layers v-else :size="14" />
+        {{ compacting ? '正在压缩上下文…' : '压缩上下文' }}
+      </button>
+    </div>
   </div>
 </template>
 
@@ -90,6 +123,44 @@ defineProps<{ usage: ConversationUsage }>()
 }
 .is-warn .usage-note {
   color: var(--warn-ink);
+}
+.usage-meta {
+  margin: 4px 0 0;
+  font-size: var(--text-meta);
+  line-height: 1.25rem;
+  color: var(--ink-2);
+}
+.usage-actions {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.compact-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--fill-1);
+  color: var(--ink);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+.compact-btn:hover:not(:disabled) {
+  background: var(--fill-2);
+  border-color: var(--line-strong);
+}
+.compact-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .usage-stats {
   display: grid;

@@ -62,7 +62,7 @@ func UserRootExec(owner kernel.OwnerID, k AdmitKey) kernel.ExecID {
 // admitter chose (a client, or memory for its maintenance runs), and so has
 // a UserRootExec its admitter knows before the run exists.
 func ClientKeyed(k RunKind) bool {
-	return k == KindUser || k == KindContinue || k == KindRegenerate || k == KindMemoryMaintenance
+	return k == KindUser || k == KindContinue || k == KindRegenerate || k == KindMemoryMaintenance || k == KindCompact
 }
 
 // CheckOwner is the admission's ownership rule: a caller admits only on

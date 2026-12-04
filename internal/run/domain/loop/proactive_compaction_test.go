@@ -1,0 +1,154 @@
+package loop
+
+import (
+	"strings"
+	"testing"
+
+	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/msg/wire"
+)
+
+func entryNode(branch kernel.BranchID, seq kernel.Seq, id kernel.NodeID, role wire.Role, usage *wire.TokenUsage, parts ...wire.Part) wire.PathEntry {
+	return wire.PathEntry{
+		Ref: wire.NodeRef{Branch: branch, Seq: seq},
+		Entry: wire.Node{
+			ID:    id,
+			Role:  role,
+			Usage: usage,
+			Parts: parts,
+		},
+	}
+}
+
+func TestEstimateContext(t *testing.T) {
+	t.Run("no assistant usage returns false", func(t *testing.T) {
+		entries := []wire.PathEntry{
+			entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "hello"}),
+			entryNode("b1", 2, "n2", wire.RoleAssistant, nil, wire.Text{Text: "hi"}),
+		}
+		if est, ok := EstimateContext(entries, nil); ok || est != 0 {
+			t.Fatalf("got (%d, %v), want (0, false)", est, ok)
+		}
+	})
+
+	t.Run("anchors on latest usage plus delta bytes/4 and images", func(t *testing.T) {
+		entries := []wire.PathEntry{
+			entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "turn 1"}),
+			entryNode("b1", 2, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 10_000, Output: 2_000}, wire.Text{Text: "reply 1"}),
+			entryNode("b1", 3, "n3", wire.RoleUser, nil, wire.Text{Text: strings.Repeat("a", 400)}, wire.Image{Key: "img1"}),
+			entryNode("b1", 4, "n4", wire.RoleTool, nil, wire.ToolResult{CallID: "c1", Content: strings.Repeat("b", 800)}),
+		}
+		est, ok := EstimateContext(entries, nil)
+		// base 12_000 + (400 + 800)/4 = 300 + 1 image (1000) = 13_300
+		if !ok || est != 13_300 {
+			t.Fatalf("got (%d, %v), want (13300, true)", est, ok)
+		}
+	})
+
+	t.Run("ignores superseded nodes", func(t *testing.T) {
+		entries := []wire.PathEntry{
+			entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "hi"}),
+			entryNode("b1", 2, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 5000, Output: 500}, wire.Text{Text: "ok"}),
+			{
+				Ref: wire.NodeRef{Branch: "b1", Seq: 3},
+				Entry: wire.Node{
+					ID:         "n3",
+					Role:       wire.RoleAssistant,
+					Superseded: true,
+					Usage:      &wire.TokenUsage{Input: 900_000, Output: 1000},
+					Parts:      wire.Parts{wire.Text{Text: strings.Repeat("x", 10_000)}},
+				},
+			},
+		}
+		est, ok := EstimateContext(entries, nil)
+		if !ok || est != 5500 {
+			t.Fatalf("got (%d, %v), want (5500, true)", est, ok)
+		}
+	})
+
+	t.Run("ignores pre-compaction usage on kept assistant tail", func(t *testing.T) {
+		// Segment committed at b1:10 covers up_to b1:1, keeping assistant n2 (b1:2) raw.
+		// n2 still has its pre-compaction 200K usage -> must NOT trigger repeat compaction!
+		seg := &convdomain.SegmentView{
+			ID:      "b1:10",
+			UpTo:    wire.NodeRef{Branch: "b1", Seq: 1},
+			Summary: "summary",
+		}
+		entries := []wire.PathEntry{
+			entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "old"}),
+			entryNode("b1", 2, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 200_000, Output: 5_000}, wire.Text{Text: "kept"}),
+			entryNode("b1", 3, "n3", wire.RoleUser, nil, wire.Text{Text: "next"}),
+		}
+		if est, ok := EstimateContext(entries, seg); ok || est != 0 {
+			t.Fatalf("stale pre-compaction usage: got (%d, %v), want (0, false)", est, ok)
+		}
+
+		// Once a post-compaction epoch + assistant node commits (seq > 10), it anchors normally.
+		entries = append(entries,
+			wire.PathEntry{
+				Ref:   wire.NodeRef{Branch: "b1", Seq: 11},
+				Entry: wire.ContextEpochEntry{ContextEpoch: wire.ContextEpoch{SegmentID: "b1:10"}},
+			},
+			entryNode("b1", 12, "n4", wire.RoleAssistant, &wire.TokenUsage{Input: 15_000, Output: 1_000}, wire.Text{Text: "fresh"}),
+			entryNode("b1", 13, "n5", wire.RoleUser, nil, wire.Text{Text: strings.Repeat("z", 400)}),
+		)
+		est, ok := EstimateContext(entries, seg)
+		if !ok || est != 16_100 {
+			t.Fatalf("post-compaction usage: got (%d, %v), want (16100, true)", est, ok)
+		}
+	})
+
+	t.Run("forked child before segment ignores ancestor usage", func(t *testing.T) {
+		// b1 forked from b0 at b0:5 and compacted up_to b0:4 at b1:6, keeping b0:5 raw.
+		seg := &convdomain.SegmentView{
+			ID:      "b1:6",
+			UpTo:    wire.NodeRef{Branch: "b0", Seq: 4},
+			Summary: "summary",
+		}
+		entries := []wire.PathEntry{
+			entryNode("b0", 4, "n1", wire.RoleUser, nil, wire.Text{Text: "old"}),
+			entryNode("b0", 5, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 180_000, Output: 2_000}, wire.Text{Text: "ancestor"}),
+		}
+		if est, ok := EstimateContext(entries, seg); ok || est != 0 {
+			t.Fatalf("ancestor usage before fork segment: got (%d, %v), want (0, false)", est, ok)
+		}
+	})
+	t.Run("ignores off-path segment just like CompileContext", func(t *testing.T) {
+		seg := &convdomain.SegmentView{
+			ID:      "other:9",
+			UpTo:    wire.NodeRef{Branch: "other", Seq: 8},
+			Summary: "summary",
+		}
+		entries := []wire.PathEntry{
+			entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "hi"}),
+			entryNode("b1", 2, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 30_000, Output: 2_000}, wire.Text{Text: "ok"}),
+		}
+		est, ok := EstimateContext(entries, seg)
+		if !ok || est != 32_000 {
+			t.Fatalf("off-path segment: got (%d, %v), want (32000, true)", est, ok)
+		}
+	})
+}
+
+func TestPlanProactiveCompactionAndNextStep(t *testing.T) {
+	entries := []wire.PathEntry{
+		entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "turn 1"}),
+		entryNode("b1", 2, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 90_000, Output: 5_000}, wire.Text{Text: "reply 1"}),
+		entryNode("b1", 3, "n3", wire.RoleUser, nil, wire.Text{Text: strings.Repeat("u", 20_000)}), // +5_000 -> 100_000
+	}
+	path := make([]PlanItem, len(entries))
+	for i, e := range entries {
+		path[i] = PlanItemOf(e)
+	}
+
+	if keep := PlanProactiveCompaction(entries, path, nil, 0); keep != -1 {
+		t.Fatalf("threshold 0 -> keep = %d, want -1", keep)
+	}
+	if keep := PlanProactiveCompaction(entries, path, nil, 100_001); keep != -1 {
+		t.Fatalf("below threshold -> keep = %d, want -1", keep)
+	}
+	if keep := PlanProactiveCompaction(entries, path, nil, 100_000); keep != 1 {
+		t.Fatalf("at threshold -> keep = %d, want 1", keep)
+	}
+}

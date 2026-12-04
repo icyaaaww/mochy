@@ -1,8 +1,9 @@
 import { mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, ref, type PropType } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import AgentChatCard from './AgentChatCard.vue'
+import type { ConversationUsage } from '@/features/chat/usage'
 
 const draft = ref({ model: 'big', tools: [], skills: [], thinking: 'high', imageModel: '' })
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
@@ -42,9 +43,9 @@ vi.mock('@/features/agent/composables/useAgentSession', () => ({
 }))
 
 const ChatCard = defineComponent({
-  props: { contextWindow: { type: Number, default: undefined } },
+  props: { usage: { type: Object as PropType<ConversationUsage>, default: undefined } },
   methods: { canShare: () => false, startShare: () => {} },
-  template: '<div data-window>{{ contextWindow ?? "none" }}</div>',
+  template: '<div data-window>{{ usage?.window ?? "none" }}</div>',
 })
 
 describe('AgentChatCard context window', () => {
@@ -79,7 +80,20 @@ describe('AgentChatCard context window', () => {
   it('passes the window of the model the next request goes to', async () => {
     draft.value = { ...draft.value, model: 'big' }
     const w = mount(AgentChatCard, {
-      props: { messages: [], conversationId: 'c' },
+      props: {
+        messages: [
+          {
+            id: 'a1',
+            conversationId: 'c',
+            role: 'assistant',
+            content: 'ok',
+            timestamp: 1,
+            status: 'sent',
+            usage: { prompt: 1000, completion: 50, cached: 0 },
+          },
+        ],
+        conversationId: 'c',
+      },
       global: {
         plugins: [createPinia()],
         stubs: { ChatCard, ConversationMap: true, SaveAgentDialog: true },

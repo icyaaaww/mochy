@@ -56,13 +56,15 @@ func (h catalogRoutes) modelResult(ctx context.Context, c caller, status int, v 
 }
 
 type createModelJSON struct {
-	Key            string          `json:"key"`
-	Name           string          `json:"name"`
-	Description    string          `json:"description"`
-	ContextWindow  int             `json:"context_window"`
-	Priority       *priorityInJSON `json:"priority"`
-	ThinkingLevels json.RawMessage `json:"thinking_levels"`
-	Caps           *capsJSON       `json:"capabilities"`
+	Key                 string          `json:"key"`
+	Name                string          `json:"name"`
+	Description         string          `json:"description"`
+	ContextWindow       int             `json:"context_window"`
+	MaxOutput           int             `json:"max_output"`
+	CompactionThreshold int             `json:"compaction_threshold"`
+	Priority            *priorityInJSON `json:"priority"`
+	ThinkingLevels      json.RawMessage `json:"thinking_levels"`
+	Caps                *capsJSON       `json:"capabilities"`
 }
 
 func (h catalogRoutes) create(r *http.Request, c caller) (int, any, error) {
@@ -71,6 +73,7 @@ func (h catalogRoutes) create(r *http.Request, c caller) (int, any, error) {
 		return 0, nil, err
 	}
 	extended := in.Key != "" || in.Description != "" || in.ContextWindow != 0 ||
+		in.MaxOutput != 0 || in.CompactionThreshold != 0 ||
 		in.Priority != nil || in.ThinkingLevels != nil
 	if !extended {
 		var caps domain.Capabilities
@@ -79,9 +82,6 @@ func (h catalogRoutes) create(r *http.Request, c caller) (int, any, error) {
 		}
 		v, err := h.svc.Create(r.Context(), c.scope, in.Name, caps)
 		return h.modelResult(r.Context(), c, http.StatusCreated, v, nil, err)
-	}
-	if in.ContextWindow < 0 {
-		return 0, nil, domain.ErrInvalidWindow
 	}
 	_, ladder, err := ladderField(in.ThinkingLevels)
 	if err != nil {
@@ -106,7 +106,8 @@ func (h catalogRoutes) create(r *http.Request, c caller) (int, any, error) {
 	}
 	v, err := h.svc.CreateModel(r.Context(), app.CreateModelInput{
 		Scope: c.scope, Key: in.Key, Name: in.Name, Description: in.Description,
-		ContextWindow: in.ContextWindow, Priority: pri, Caps: caps,
+		ContextWindow: in.ContextWindow, MaxOutput: in.MaxOutput,
+		CompactionThreshold: in.CompactionThreshold, Priority: pri, Caps: caps,
 	})
 	return h.modelResult(r.Context(), c, http.StatusCreated, v, loaded, err)
 }
@@ -117,21 +118,20 @@ type priorityPatchJSON struct {
 }
 
 type updateModelJSON struct {
-	Version        int                `json:"version"`
-	Name           *string            `json:"name"`
-	Description    *string            `json:"description"`
-	ContextWindow  *int               `json:"context_window"`
-	Priority       *priorityPatchJSON `json:"priority"`
-	ThinkingLevels json.RawMessage    `json:"thinking_levels"`
+	Version             int                `json:"version"`
+	Name                *string            `json:"name"`
+	Description         *string            `json:"description"`
+	ContextWindow       *int               `json:"context_window"`
+	MaxOutput           *int               `json:"max_output"`
+	CompactionThreshold *int               `json:"compaction_threshold"`
+	Priority            *priorityPatchJSON `json:"priority"`
+	ThinkingLevels      json.RawMessage    `json:"thinking_levels"`
 }
 
 func (h catalogRoutes) update(r *http.Request, c caller) (int, any, error) {
 	var in updateModelJSON
 	if err := decode(r, &in); err != nil {
 		return 0, nil, err
-	}
-	if in.ContextWindow != nil && *in.ContextWindow < 0 {
-		return 0, nil, domain.ErrInvalidWindow
 	}
 	setLadder, ladder, err := ladderField(in.ThinkingLevels)
 	if err != nil {
@@ -140,7 +140,9 @@ func (h catalogRoutes) update(r *http.Request, c caller) (int, any, error) {
 	id := modelID(r)
 	u := app.UpdateModelInput{
 		Scope: c.scope, ID: id, Version: in.Version,
-		Name: in.Name, Description: in.Description, ContextWindow: in.ContextWindow,
+		Name: in.Name, Description: in.Description,
+		ContextWindow: in.ContextWindow, MaxOutput: in.MaxOutput,
+		CompactionThreshold: in.CompactionThreshold,
 	}
 	if setLadder {
 		u.Thinking = &domain.ThinkingSupport{Levels: ladder}

@@ -9,17 +9,17 @@ import (
 // model under several upstream names; a (channel, upstream) pair appears
 // at most once.
 type CatalogModel struct {
-	id        ModelID
-	scope     Scope
-	clientKey string
-	name      string
-	desc      string
-	window    int
-	bindings  []ModelBinding
-	priority  Priority
-	caps      Capabilities
-	version   int
-	events    []Event
+	id         ModelID
+	scope      Scope
+	clientKey  string
+	name       string
+	desc       string
+	bindings   []ModelBinding
+	priority   Priority
+	caps       Capabilities
+	compaction int
+	version    int
+	events     []Event
 }
 
 func NewCatalogModel(id ModelID, scope Scope, name string, caps Capabilities) (*CatalogModel, error) {
@@ -140,6 +140,9 @@ func (m *CatalogModel) Thinking() ThinkingSupport {
 
 func (m *CatalogModel) SetCapabilities(caps Capabilities) error {
 	if err := caps.validate(); err != nil {
+		return err
+	}
+	if err := ValidateCompactionThreshold(m.compaction, caps.Limits.ContextWindow); err != nil {
 		return err
 	}
 	m.caps = caps.clone()

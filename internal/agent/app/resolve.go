@@ -81,7 +81,11 @@ func (u *ResolveRunConfig) Do(ctx context.Context, owner kernel.OwnerID, choice 
 // as it is now compares against.
 func FactsOf(c modelapp.Capabilities) domain.ModelFacts {
 	tools := c.SupportsTools
-	return domain.ModelFacts{Key: c.Key, Name: c.Name, In: c.In, Out: c.Out, SupportsTools: &tools, Image: c.Image}
+	return domain.ModelFacts{
+		Key: c.Key, Name: c.Name, In: c.In, Out: c.Out,
+		SupportsTools: &tools, Image: c.Image,
+		CompactionThreshold: c.CompactionThreshold,
+	}
 }
 
 // source reads the chosen agent: a preset, a tree's draft and its base, or

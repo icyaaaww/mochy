@@ -385,7 +385,15 @@ export const useProviderStore = defineStore('provider', () => {
     providerId: string,
     apiId: string,
     modelId: string,
-    { format, replaces }: { format?: string; replaces?: string } = {}
+    {
+      format,
+      replaces,
+      probed,
+    }: {
+      format?: string
+      replaces?: string
+      probed?: { contextWindow?: number; maxOutput?: number }
+    } = {}
   ) => {
     const provider = providers.value.find((p) => p.id === providerId)
     if (!provider) throw new Error('渠道不存在')
@@ -394,7 +402,7 @@ export const useProviderStore = defineStore('provider', () => {
     )
     const problem = channelIdProblem(provider, apiId, old)
     if (problem) throw new Error(problem)
-    if (modelId) await useModelCatalogStore().adoptModel(modelId)
+    if (modelId) await useModelCatalogStore().adoptModel(modelId, probed)
     const next: ProviderModelBinding = {
       ...bindingRef(apiId, modelId),
       supportedFormats: [format ?? formatFor(provider.supportedFormats, modelId || apiId)],

@@ -46,14 +46,7 @@ func (a *attempt) boundary(ctx context.Context) (domain.Step, *domain.CompiledPl
 			return domain.Step{}, nil, err
 		}
 		a.mu.Lock()
-		s := domain.NextStep(a.view, domain.StepInput{
-			Pending:    pending,
-			Dispatched: a.dispatched,
-			LastStop:   a.lastStop,
-			LastFinish: a.lastFinish,
-			EmptyTurn:  a.emptyTurn,
-			Overflow:   a.overflow,
-		})
+		s := a.nextStep(pending)
 		if s.Kind == domain.StepDispatch {
 			if len(s.Calls) > 0 {
 				a.sendNow = a.d.batches.begin(a.spec.Exec)
@@ -97,6 +90,26 @@ func draining(ch <-chan struct{}) bool {
 	}
 }
 
+// nextStep decides the boundary step under a.mu, running proactive compaction
+// planning only when NextStep would otherwise issue a model call.
+func (a *attempt) nextStep(pending []domain.InputItem) domain.Step {
+	s := domain.NextStep(a.view, domain.StepInput{
+		Pending:    pending,
+		Dispatched: a.dispatched,
+		LastStop:   a.lastStop,
+		LastFinish: a.lastFinish,
+		EmptyTurn:  a.emptyTurn,
+		Overflow:   a.overflow,
+	})
+	if s.Kind == domain.StepCall && !a.isPureImage() && a.spec.Config.CompactionThreshold > 0 {
+		path := a.path(len(a.entries))
+		if keep := domain.PlanProactiveCompaction(a.timeline(), path, a.segment, a.spec.Config.CompactionThreshold); keep > 0 {
+			return domain.Step{Kind: domain.StepCompact, Keep: keep}
+		}
+	}
+	return s
+}
+
 // readBoundary reads claimable inbox items and, on the same read-only DB
 // snapshot when pending is empty, NextStep is StepCall, and the Agent tool is
 // active, live saved-agent presets (zero extra transactions).
@@ -127,14 +140,7 @@ func (a *attempt) readBoundary(ctx context.Context, desiredSnaps []wire.ToolSnap
 			return nil
 		}
 		a.mu.Lock()
-		step := domain.NextStep(a.view, domain.StepInput{
-			Pending:    pending,
-			Dispatched: a.dispatched,
-			LastStop:   a.lastStop,
-			LastFinish: a.lastFinish,
-			EmptyTurn:  a.emptyTurn,
-			Overflow:   a.overflow,
-		})
+		step := a.nextStep(pending)
 		a.mu.Unlock()
 		if step.Kind != domain.StepCall {
 			return nil

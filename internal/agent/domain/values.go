@@ -151,10 +151,11 @@ type ModelCaps struct {
 // Capabilities decides on by the model context's rules: text out, images
 // in, tools with text out, and no image capabilities.
 type ModelFacts struct {
-	Key, Name     string
-	In, Out       []modeldomain.Modality
-	SupportsTools *bool
-	Image         *modeldomain.ImageCapabilities
+	Key, Name           string
+	In, Out             []modeldomain.Modality
+	SupportsTools       *bool
+	Image               *modeldomain.ImageCapabilities
+	CompactionThreshold int
 }
 
 // Frozen reports whether resolution recorded f. Resolution always records

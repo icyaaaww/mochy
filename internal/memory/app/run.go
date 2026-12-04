@@ -347,6 +347,9 @@ func (s *Service) OnRunEnded(ctx context.Context, tx store.Tx, e rundomain.RunEn
 	if e.Kind == rundomain.KindMemoryMaintenance {
 		return s.onMaintenanceEnded(ctx, tx, e)
 	}
+	if e.Kind == rundomain.KindCompact {
+		return nil
+	}
 	return s.onForegroundEnded(ctx, tx, e)
 }
 

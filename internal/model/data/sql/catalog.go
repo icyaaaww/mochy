@@ -112,9 +112,9 @@ func updateModel(tx store.Tx, s domain.CatalogModelSnapshot) error {
 	if err != nil {
 		return err
 	}
-	res, err := query.Of(tx).Exec(`UPDATE model_catalog SET name = ?, caps = ?, context_window = ?, priority = ?, description = ?,
+	res, err := query.Of(tx).Exec(`UPDATE model_catalog SET name = ?, caps = ?, context_window = ?, max_output = ?, compaction_threshold = ?, priority = ?, description = ?,
 		version = ? WHERE id = ? AND owner = ? AND version = ?`,
-		s.Name, caps, s.ContextWindow, prio, s.Description, s.Version+1, string(s.ID), ownerCol(s.Scope), s.Version)
+		s.Name, caps, s.Caps.Limits.ContextWindow, s.Caps.Limits.MaxOutput, s.CompactionThreshold, prio, s.Description, s.Version+1, string(s.ID), ownerCol(s.Scope), s.Version)
 	if err := cas(res, err, "catalog model", s.ID); err != nil {
 		return err
 	}

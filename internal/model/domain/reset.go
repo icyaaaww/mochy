@@ -20,8 +20,8 @@ func PlanCatalogReset(existing, defaults []*CatalogModel) (keep, drop []*Catalog
 			keep = append(keep, d)
 			continue
 		}
-		if e.name != d.name || e.desc != d.desc || e.window != d.window {
-			e.name, e.desc, e.window = d.name, d.desc, d.window
+		if e.name != d.name || e.desc != d.desc || e.compaction != d.compaction {
+			e.name, e.desc, e.compaction = d.name, d.desc, d.compaction
 			e.record()
 		}
 		if err := e.SetCapabilities(d.caps); err != nil {

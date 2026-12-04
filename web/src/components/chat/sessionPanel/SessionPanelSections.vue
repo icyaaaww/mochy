@@ -31,6 +31,8 @@ const props = defineProps<{
   imageModels?: { id: string; name: string }[]
   selectedImageModel?: string
   usage?: ConversationUsage
+  canCompact?: boolean
+  compacting?: boolean
   running: SessionResource[]
   ended: SessionResource[]
 }>()
@@ -39,6 +41,7 @@ const emit = defineEmits<{
   open: [item: SessionResource]
   'update-tools': [tools: string[]]
   'update-skills': [skills: string[]]
+  compact: []
   'select-image-model': [modelId: string]
 }>()
 
@@ -313,7 +316,14 @@ const toolIcon = (id: string) =>
   </div>
 
   <div v-else-if="section === 'usage'" class="usage-box">
-    <UsageDetails v-if="usage" :usage="usage" />
+    <UsageDetails
+      v-if="usage"
+      :usage="usage"
+      :show-compact="!!conversationId"
+      :can-compact="canCompact"
+      :compacting="compacting"
+      @compact="emit('compact')"
+    />
     <p v-else class="note">还没有用量数据。</p>
   </div>
 </template>

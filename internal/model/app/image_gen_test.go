@@ -41,8 +41,8 @@ func TestCatalogBuiltinImageModelsAndOverlay(t *testing.T) {
 			t.Fatalf("missing built-in image preset %q", key)
 		}
 		m := presets[idx]
-		if m.Caps.Limits.ContextWindow <= 0 || m.Caps.Limits.MaxOutput <= 0 {
-			t.Errorf("%s: built-in preset must carry explicit non-zero Limits, got %+v", key, m.Caps.Limits)
+		if m.Caps.Limits.ContextWindow != m.ContextWindow {
+			t.Errorf("%s: Caps.Limits.ContextWindow = %d, want %d", key, m.Caps.Limits.ContextWindow, m.ContextWindow)
 		}
 		if !m.Caps.OutputsImage() || m.Caps.ToolsSupported() {
 			t.Errorf("%s: want OutputsImage=true SupportsTools=false, got %+v", key, m.Caps)
@@ -78,7 +78,7 @@ func TestCatalogBuiltinImageModelsAndOverlay(t *testing.T) {
 	}
 
 	// A text-in pure-image model keeps its declared input: image input is refused.
-	t2i, err := newKeyedModel(domain.OwnerScope(owner), "glm-image", "GLM-Image", 0, domain.Capabilities{
+	t2i, err := newKeyedModel(domain.OwnerScope(owner), "glm-image", "GLM-Image", 0, 0, 0, domain.Capabilities{
 		Modalities: domain.Modalities{In: []domain.Modality{domain.ModalityText}, Out: []domain.Modality{domain.ModalityImage}},
 		Limits:     domain.Limits{ContextWindow: 65536, MaxOutput: 8192},
 	})

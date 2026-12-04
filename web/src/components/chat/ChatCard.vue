@@ -64,7 +64,7 @@ import { conversationDisplayMessages } from '@/features/chat/utils/conversationD
 import { turnBranches } from '@/features/chat/utils/turnBranches'
 import ModelAvatar from './ModelAvatar.vue'
 import ContextFootnote from './ContextFootnote.vue'
-import { summarizeUsage } from '@/features/chat/usage'
+import type { ConversationUsage } from '@/features/chat/usage'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
 import { useShareImageExport } from '@/features/chat/share/useShareImageExport'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
@@ -111,8 +111,8 @@ const props = defineProps<{
   // Target immersive (mobile) state. Unlike fullBleed it is NOT held during the
   // sidebar slide, so the chat frame (border/radius/shadow) can morph in sync with it.
   immersive?: boolean
-  /** The model's context window in tokens; unknown leaves out the share of it used. */
-  contextWindow?: number
+  /** Summarized context usage for the footnote above the composer. */
+  usage?: ConversationUsage
   /** Where the next request goes, said where its bubble will land; given only while there is a draft. */
   route?: NextRoute | null
   /** A newer route for the draft is being checked (the model changed under it). */
@@ -731,7 +731,6 @@ const animatesLiveRow = (msg: Message) =>
   isNewMessage(msg) && !entersWithBatch(msg) && !showSharePreview.value
 
 const superseded = computed(() => supersededInterrupted(props.messages))
-const conversationUsage = computed(() => summarizeUsage(props.messages, props.contextWindow))
 const groupedRows = computed(() =>
   conversationDisplayMessages(props.messages, mergeToolCalls.value, superseded.value, keyOf)
 )
@@ -1798,7 +1797,7 @@ const chooseMenuAction = (action: MessageMenuAction) => {
         <div v-if="!showSharePreview" ref="dockRef" data-keyboard-dock class="chat-dock">
           <!-- Usage on the left; the run's status takes the rest and truncates before it. -->
           <div class="chat-dock-row">
-            <ContextFootnote :usage="conversationUsage" />
+            <ContextFootnote :usage="usage" />
             <RunActivity
               class="min-w-0 flex-1"
               :scope="scope"

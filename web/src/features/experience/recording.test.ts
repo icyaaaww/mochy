@@ -262,6 +262,7 @@ function stubShell(source: Partial<ShellActions> = {}): ShellActions {
       })
     }),
     switchMessageBranch: vi.fn(),
+    compactRun: vi.fn(async () => ({ ok: true })),
     selectMapTarget: vi.fn(),
     stopStreaming: vi.fn(),
     ...source,

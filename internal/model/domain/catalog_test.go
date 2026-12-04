@@ -40,7 +40,10 @@ func TestCapabilitiesValidate(t *testing.T) {
 			c.Thinking.Levels = []kernel.ThinkingLevel{kernel.ThinkingHigh, kernel.ThinkingOff}
 		}), false},
 		{"unknown level", mod(func(c *Capabilities) { c.Thinking.Levels = []kernel.ThinkingLevel{"auto", kernel.ThinkingHigh} }), false},
-		{"zero window", mod(func(c *Capabilities) { c.Limits.ContextWindow = 0 }), false},
+		{"zero window allowed as unknown", mod(func(c *Capabilities) { c.Limits.ContextWindow = 0 }), true},
+		{"zero output allowed as unknown", mod(func(c *Capabilities) { c.Limits.MaxOutput = 0 }), true},
+		{"negative window", mod(func(c *Capabilities) { c.Limits.ContextWindow = -1 }), false},
+		{"negative output", mod(func(c *Capabilities) { c.Limits.MaxOutput = -1 }), false},
 		{"output over window", mod(func(c *Capabilities) { c.Limits.MaxOutput = 2000 }), false},
 	}
 	for _, c := range cases {

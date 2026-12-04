@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -229,44 +228,18 @@ func claudeFit(err error) error {
 	return err
 }
 
-// claudeVersion reads a Claude model name's tier and version.
-var claudeVersion = regexp.MustCompile(`(opus|sonnet|haiku)[-.@]?(\d+)(?:[-.](\d{1,2})(?:\D|$))?`)
+// claudeMaxOutput is the default output ceiling for latest-generation Claude
+// models: the Messages API requires max_tokens; asking for the ceiling keeps
+// long answers possible, and claudeFit retries with a smaller budget when the
+// prompt plus max_tokens exceeds the window.
+const claudeMaxOutput = 128_000
 
-// claudeMaxOutputTokens is the model's output ceiling (old
-// claudeMaxOutputTokens): the Messages API requires max_tokens; asking for
-// the ceiling keeps long answers possible, and a window rejection names
-// what fits.
-func claudeMaxOutputTokens(modelName string) int {
-	name := strings.ToLower(modelName)
-	if strings.Contains(name, "claude-3") {
-		switch {
-		case strings.Contains(name, "3-7") || strings.Contains(name, "3.7"):
-			return 64_000
-		case strings.Contains(name, "3-5") || strings.Contains(name, "3.5"):
-			return 8192
-		}
-		return 4096
+// claudeDefaultMaxOutput returns the max_tokens budget for a Messages request:
+// claudeMaxOutput by default, clamped down when the catalog records a smaller
+// probed max_output limit for the model.
+func claudeDefaultMaxOutput(modelMaxOutput int) int {
+	if modelMaxOutput > 0 && modelMaxOutput < claudeMaxOutput {
+		return modelMaxOutput
 	}
-	m := claudeVersion.FindStringSubmatch(name)
-	if m == nil {
-		return 128_000
-	}
-	major, merr := strconv.Atoi(m[2])
-	if merr != nil {
-		return 128_000
-	}
-	minor := 0
-	if m[3] != "" {
-		if v, err := strconv.Atoi(m[3]); err == nil {
-			minor = v
-		}
-	}
-	switch {
-	case major != 4:
-	case m[1] == "opus" && minor < 5:
-		return 32_000
-	case m[1] == "haiku" || minor < 6:
-		return 64_000
-	}
-	return 128_000
+	return claudeMaxOutput
 }

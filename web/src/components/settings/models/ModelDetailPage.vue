@@ -49,9 +49,23 @@
             :placeholder="draft.id || 'Example Model 1'"
           />
         </label>
-        <label class="ms-field">
-          <span class="ms-label">上下文窗口</span>
+        <div class="ms-field">
+          <div class="flex items-center justify-between gap-2">
+            <label class="ms-label" :for="windowField">上下文窗口</label>
+            <button
+              v-if="probeableChannels.length"
+              type="button"
+              class="ms-link inline-flex items-center gap-1"
+              :disabled="probingLimits"
+              @click="probeFromChannels"
+            >
+              <Loader2 v-if="probingLimits" :size="12" class="animate-spin" />
+              <RefreshCw v-else :size="12" />
+              {{ probingLimits ? '正在探测…' : '从已绑定渠道探测填充' }}
+            </button>
+          </div>
           <input
+            :id="windowField"
             v-model.trim="draft.window"
             class="ms-input surface-input tabular-nums"
             type="text"
@@ -60,14 +74,41 @@
             :aria-invalid="windowInvalid || undefined"
           />
           <p v-if="windowInvalid" class="ms-error">格式：128000、128K 或 1M</p>
+          <p v-else-if="probeStatus" class="ms-hint" role="status">{{ probeStatus }}</p>
           <p v-else class="ms-hint">
             {{
               windowTokens
-                ? `${windowTokens.toLocaleString()} tokens，用于显示上下文用量。`
-                : '留空时仅显示已用 token 数。'
+                ? `${windowTokens.toLocaleString()} tokens，用于上下文用量显示与自动压缩计算。`
+                : '留空表示未知，聊天中仅显示已用 token 数，不触发主动压缩。'
             }}
           </p>
-        </label>
+        </div>
+        <div class="ms-field">
+          <div class="flex items-center justify-between gap-2">
+            <label class="ms-label" :for="compactionField">自动压缩阈值</label>
+            <button
+              type="button"
+              class="ms-link compaction-auto-btn inline-flex items-center gap-1"
+              :disabled="draft.compactionAuto"
+              @click="useAutoCompaction"
+            >
+              <Check v-if="draft.compactionAuto" :size="12" />
+              {{ draft.compactionAuto ? '已使用自动值' : '使用自动值' }}
+            </button>
+          </div>
+          <input
+            :id="compactionField"
+            :value="compactionInputValue"
+            class="ms-input surface-input tabular-nums"
+            type="text"
+            autocomplete="off"
+            :placeholder="compactionPlaceholder"
+            :aria-invalid="!!compactionProblem || undefined"
+            @input="onCompactionInput(($event.target as HTMLInputElement).value)"
+          />
+          <p v-if="compactionProblem" class="ms-error">{{ compactionProblem }}</p>
+          <p v-else class="ms-hint">{{ compactionHint }}</p>
+        </div>
         <label class="ms-field">
           <span class="ms-label">描述</span>
           <textarea
@@ -192,10 +233,11 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
-import { AlertCircle, Check, Trash2 } from '@/shared/icons'
+import { AlertCircle, Check, Loader2, RefreshCw, Trash2 } from '@/shared/icons'
 import AgentAvatar from '@/components/chat/agent/AgentAvatar.vue'
 import ModelIdInput from '../ui/ModelIdInput.vue'
 import {
+  bindingKey,
   channelIdProblem,
   fetchProviderModels,
   remoteModelsError,
@@ -206,6 +248,8 @@ import {
 import { useAgentManagement } from '@/features/agent'
 import { hostName } from '@/features/settings/channels/channelRules'
 import {
+  autoCompactionThreshold,
+  compactionThresholdProblem,
   freeIds,
   modelIdProblem,
   parseWindow,
@@ -213,6 +257,7 @@ import {
   sendProblem,
   sendableRoutes,
   suggestedId,
+  tokensInputValue,
   tokensLabel,
 } from '@/features/settings/models/modelRules'
 import { sameLadder, supersetLadder } from '@/features/settings/models/thinkingLadder'
@@ -238,6 +283,8 @@ const { agents, loadAgents } = useAgentManagement()
 const world = useFreshModelWorld()
 const model = computed(() => (props.id ? catalog.getModelById(props.id) : undefined))
 const idField = useId()
+const windowField = useId()
+const compactionField = useId()
 onMounted(() => {
   void catalog.loadPresets()
   // The agents using a model are named when it is deleted; settings may open before chat.
@@ -245,26 +292,38 @@ onMounted(() => {
 })
 
 // --- The form: info and thinking wait for the save bar ---
-const fromModel = () => ({
-  id: model.value?.id ?? '',
-  name: model.value?.name ?? '',
-  window: tokensLabel(model.value?.contextWindow),
-  description: model.value?.description ?? '',
-  // A new model starts from every word gateways take; an existing one from what it has.
-  levels: creating.value
-    ? [...supersetLadder]
-    : model.value?.thinkingLevels
-      ? [...model.value.thinkingLevels]
-      : null,
-  // A new model's channels: channel id → the ID typed for it, null while it takes the closest.
-  picks: {} as Record<string, string | null>,
-})
+const fromModel = () => {
+  const customThreshold =
+    model.value?.compactionThreshold && model.value.compactionThreshold > 0
+      ? model.value.compactionThreshold
+      : 0
+  return {
+    id: model.value?.id ?? '',
+    name: model.value?.name ?? '',
+    window: tokensInputValue(model.value?.contextWindow),
+    // Silent probed max_output; never exposed as a form input.
+    maxOutput: model.value?.maxOutput,
+    compactionAuto: customThreshold === 0,
+    compactionCustom: customThreshold > 0 ? tokensInputValue(customThreshold) : '',
+    description: model.value?.description ?? '',
+    // A new model starts from every word gateways take; an existing one from what it has.
+    levels: creating.value
+      ? [...supersetLadder]
+      : model.value?.thinkingLevels
+        ? [...model.value.thinkingLevels]
+        : null,
+    // A new model's channels: channel id → the ID typed for it, null while it takes the closest.
+    picks: {} as Record<string, string | null>,
+  }
+}
 const draft = ref(fromModel())
 const saved = ref(JSON.stringify(draft.value))
+const probeStatus = ref('')
 const reset = () => {
   draft.value = fromModel()
   saved.value = JSON.stringify(draft.value)
   error.value = ''
+  probeStatus.value = ''
 }
 const dirty = computed(() => JSON.stringify(draft.value) !== saved.value)
 // The model loads late, or changes elsewhere: the form follows it while nothing is typed.
@@ -294,6 +353,102 @@ const official = computed(
 
 const windowTokens = computed(() => parseWindow(draft.value.window))
 const windowInvalid = computed(() => windowTokens.value === null)
+const autoThreshold = computed(() =>
+  autoCompactionThreshold(windowTokens.value ?? undefined, draft.value.maxOutput)
+)
+const compactionProblem = computed(() =>
+  compactionThresholdProblem(
+    draft.value.compactionAuto,
+    draft.value.compactionCustom,
+    windowTokens.value
+  )
+)
+const compactionInputValue = computed(() => {
+  if (!draft.value.compactionAuto) return draft.value.compactionCustom
+  return autoThreshold.value ? tokensLabel(autoThreshold.value) : ''
+})
+const compactionPlaceholder = computed(() => {
+  if (autoThreshold.value) return `如 ${tokensLabel(autoThreshold.value)}`
+  return '未知窗口，留空或输入如 160K'
+})
+const compactionHint = computed(() => {
+  if (!draft.value.compactionAuto) {
+    const parsed = parseWindow(draft.value.compactionCustom)
+    return parsed
+      ? `达到 ${parsed.toLocaleString()} tokens 时自动压缩上下文。`
+      : '可输入具体 token 数，如 160K、450000。'
+  }
+  if (autoThreshold.value) {
+    return `随窗口自动计算（${autoThreshold.value.toLocaleString()} tokens）；直接修改数值即可自定义。`
+  }
+  return '窗口未知，当前仅在溢出时被动压缩；也可直接输入自定义阈值。'
+})
+const onCompactionInput = (raw: string) => {
+  const trimmed = raw.trim()
+  if (!trimmed && !autoThreshold.value) {
+    draft.value.compactionAuto = true
+    draft.value.compactionCustom = ''
+    return
+  }
+  draft.value.compactionAuto = false
+  draft.value.compactionCustom = trimmed
+}
+const useAutoCompaction = () => {
+  draft.value.compactionAuto = true
+  draft.value.compactionCustom = ''
+}
+const compactionValueForSave = (): number => {
+  if (draft.value.compactionAuto) return 0
+  return parseWindow(draft.value.compactionCustom) ?? 0
+}
+
+// Bound user channels that can be probed for context_window / silent max_output.
+const probeableChannels = computed(() => {
+  if (creating.value) {
+    return pickedChannels.value
+      .filter((p) => hostName(p.baseUrl))
+      .map((p) => ({ provider: p, apiId: apiIdOf(p) }))
+  }
+  if (!model.value) return []
+  const out: { provider: Provider; apiId: string }[] = []
+  for (const p of providerStore.providers) {
+    if (!hostName(p.baseUrl)) continue
+    const b = p.bindings.find((x) => x.modelId === model.value!.id)
+    if (b) out.push({ provider: p, apiId: bindingKey(b) })
+  }
+  return out
+})
+const probingLimits = ref(false)
+const probeFromChannels = async () => {
+  if (probingLimits.value || !probeableChannels.value.length) return
+  probingLimits.value = true
+  probeStatus.value = ''
+  try {
+    for (const { provider, apiId } of probeableChannels.value) {
+      try {
+        const list = await fetchProviderModels({
+          providerId: provider.id,
+          channelId: provider.channelId,
+        })
+        const match =
+          list.find((m) => m.id === apiId) ??
+          list.find((m) => m.id.toLowerCase() === apiId.toLowerCase())
+        if (match?.contextWindow) {
+          draft.value.window = tokensInputValue(match.contextWindow)
+          draft.value.maxOutput = match.maxOutput || undefined
+          probeStatus.value = `已从「${provider.name}」填入 ${tokensLabel(match.contextWindow)}，点击保存生效。`
+          return
+        }
+      } catch {
+        // Try the next bound channel.
+      }
+    }
+    probeStatus.value = '已绑定渠道未返回上下文窗口信息，可手动填写。'
+  } finally {
+    probingLimits.value = false
+  }
+}
+
 // Once created (a channel failed to take it), the ID stands: the retry adds to that model.
 const idProblem = computed(() =>
   creating.value && !createdId.value ? modelIdProblem(draft.value.id, catalog.models) : ''
@@ -302,7 +457,12 @@ const ladderField = ref<InstanceType<typeof ThinkingLadderField> | null>(null)
 // What keeps it from being saved, said where the disabled button is; the field says why.
 const blocker = computed(() => {
   if (creating.value && !draft.value.id) return '填写模型 ID 后可添加'
-  if (idProblem.value || windowInvalid.value || !(ladderField.value?.valid() ?? true))
+  if (
+    idProblem.value ||
+    windowInvalid.value ||
+    compactionProblem.value ||
+    !(ladderField.value?.valid() ?? true)
+  )
     return '请修正上方标红的项'
   if (pickedChannels.value.some((p) => channelIdProblem(p, apiIdOf(p))))
     return '请修正所选渠道的渠道内 ID'
@@ -312,11 +472,18 @@ const blocker = computed(() => {
 const saving = ref(false)
 const save = () => (creating.value ? create() : update())
 
-const fields = () => ({
-  name: draft.value.name.trim() || draft.value.id,
-  description: draft.value.description,
-  contextWindow: windowTokens.value ?? undefined,
-})
+const fields = () => {
+  const sendMaxOutput = creating.value
+    ? !!draft.value.maxOutput
+    : draft.value.maxOutput !== model.value?.maxOutput
+  return {
+    name: draft.value.name.trim() || draft.value.id,
+    description: draft.value.description,
+    contextWindow: windowTokens.value ?? undefined,
+    ...(sendMaxOutput ? { maxOutput: draft.value.maxOutput ?? 0 } : {}),
+    compactionThreshold: compactionValueForSave(),
+  }
+}
 const update = async () => {
   const m = model.value!
   saving.value = true
@@ -466,5 +633,11 @@ const remove = async () => {
 }
 .pick-problem {
   color: var(--danger-ink);
+}
+.compaction-auto-btn:disabled {
+  color: var(--ink-3);
+  font-weight: 400;
+  cursor: default;
+  text-decoration: none;
 }
 </style>

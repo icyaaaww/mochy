@@ -6,7 +6,9 @@
       :base-url="provider.baseUrl"
       :list="{ models: remoteModels, loading: isLoading, error }"
       :lists-none="listsNone"
-      :add="(a) => store.attach(id, a.apiId, a.modelId)"
+      :add="
+        (a) => store.attach(id, a.apiId, a.modelId, a.probed ? { probed: a.probed } : undefined)
+      "
       :remove="(key) => store.removeBinding(id, key)"
       @reload="load"
     />

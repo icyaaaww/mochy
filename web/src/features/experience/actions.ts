@@ -24,6 +24,7 @@ const SHELL_ACTIONS = [
   'sendMessage',
   'regenerateMessage',
   'continueRun',
+  'compactRun',
   'editMessage',
   'switchMessageBranch',
   // Picking a conversation-map node sets where the next send branches from.
@@ -184,6 +185,7 @@ export function recordChatActions(source: ShellActions): ChatActions {
         model: selectionModel(selection),
       })
     ),
+    compactRun: recorded('compactRun', source.compactRun, first),
     editMessage: turn(
       'editMessage',
       source.editMessage,

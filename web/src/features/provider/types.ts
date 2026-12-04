@@ -15,8 +15,14 @@ export interface CatalogModel {
   description: string
   providerPriorityEnabled: boolean
   providerPriority?: ProviderPriorityEntry[]
-  /** Context window in tokens, for display only; unset when unknown. */
+  /** Context window in tokens; unset when unknown. */
   contextWindow?: number
+  /** Silent probed max output tokens; never exposed as a manual input. */
+  maxOutput?: number
+  /** Custom proactive compaction threshold in tokens; unset/0 uses the automatic formula. */
+  compactionThreshold?: number
+  /** Effective proactive compaction threshold (0 when window is unknown and no custom value is set). */
+  effectiveCompactionThreshold?: number
   /** The user's thinking ladder, least first; null follows the official one. */
   thinkingLevels: string[] | null
   /** The family's official ladder, read-only; null for a family the server does not know. */

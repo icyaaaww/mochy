@@ -234,7 +234,8 @@ func (m *memCatalog) Models(_ context.Context, owner kernel.OwnerID) ([]app.Mode
 		if s.Scope.VisibleTo(owner) {
 			out = append(out, app.ModelEntry{
 				ID: s.ID, Key: s.ClientKey, Scope: s.Scope, Name: s.Name,
-				Description: s.Description, ContextWindow: s.ContextWindow,
+				Description: s.Description, ContextWindow: s.Caps.Limits.ContextWindow,
+				MaxOutput: s.Caps.Limits.MaxOutput, CompactionThreshold: s.CompactionThreshold,
 				Bindings: s.Bindings, Priority: s.Priority, Caps: s.Caps, Version: s.Version,
 			})
 		}

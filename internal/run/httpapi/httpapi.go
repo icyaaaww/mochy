@@ -100,6 +100,7 @@ func Register(mux *http.ServeMux, u UseCases) {
 	mux.HandleFunc("POST /branches/{id}/send-now", h.sendNowRoute)
 	mux.HandleFunc("POST /branches/{id}/continue", h.continueRun)
 	mux.HandleFunc("POST /branches/{id}/regenerate", h.regenerate)
+	mux.HandleFunc("POST /branches/{id}/compact", h.compactBranch)
 	mux.HandleFunc("POST /trees", h.newTree)
 	mux.HandleFunc("POST /trees/{id}/fork", h.fork)
 	mux.HandleFunc("GET /runs/active", h.listActive)
@@ -215,6 +216,10 @@ func classifyError(err error) (status int, code, msg string) {
 		return http.StatusConflict, "RUN_ACTIVE", http.StatusText(http.StatusConflict)
 	case errors.Is(err, domain.ErrNotContinuable):
 		return http.StatusConflict, "not_continuable", http.StatusText(http.StatusConflict)
+	case errors.Is(err, domain.ErrNothingToCompact):
+		return http.StatusConflict, "nothing_to_compact", err.Error()
+	case errors.Is(err, domain.ErrCompactionUnsupported):
+		return http.StatusBadRequest, "compaction_unsupported", err.Error()
 	case errors.Is(err, domain.ErrIdempotencyConflict):
 		return http.StatusConflict, "idempotency_conflict", http.StatusText(http.StatusConflict)
 	case errors.Is(err, domain.ErrRunCancelled):

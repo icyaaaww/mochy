@@ -10,6 +10,7 @@ import {
   selectionPresetId,
 } from '@/features/chat/composables/chatRunHelpers'
 import { machineMountHooks } from '@/features/chat/composables/machineMountHooks'
+import { createCompactRunner } from '@/features/chat/composables/useCompactRun'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { randomUUID } from '@/shared/utils/randomUUID'
 import { runActorName } from '@/features/chat/utils/runActorName'
@@ -993,6 +994,9 @@ export function useChat() {
     lateInput?: Promise<Pick<TurnInput, 'machineId'>>
     // Runs when aborted before streamChatMessage dispatches (e.g. stopped during lateInput).
     onPreDispatchAbort?: () => void
+    // Runs when a non-chat control run (e.g. manual compact) is rejected before starting,
+    // suppressing fallback assistant error bubbles.
+    onRejected?: (message: string) => void
   }) => {
     const { target, aiMessageId, anchorUserMsgId, model, agent, titleSeed } = opts
     let { runInput } = opts
@@ -1394,7 +1398,10 @@ export function useChat() {
           failMessage(streamConversationId, m, errorText)
         }
 
-        if (!handledAssistant) failAssistant(errorText)
+        if (!handledAssistant) {
+          if (!runStarted && opts.onRejected) opts.onRejected(errorText)
+          else failAssistant(errorText)
+        }
         // Nothing runs on, as on onError: thinking, tools, a pending question and a
         // line still retrying all end here.
         handler.forceClose()
@@ -1725,6 +1732,16 @@ export function useChat() {
     })
   }
 
+  const compactRun = createCompactRunner({
+    resolveView: (id) => chatStore.viewOf(id) ?? demoView(id),
+    messagesOf: (id) => messages.value[id],
+    cancelResume,
+    heldFields: (view) => heldRun(view).fields,
+    branchFields: runBranch,
+    newRunId,
+    runStream: executeStream,
+  })
+
   // conversationId names an entry (the view over it included), or a draft.
   const editMessage = async (
     conversationId: string,
@@ -1879,6 +1896,7 @@ export function useChat() {
     sendMessage,
     regenerateMessage,
     continueRun,
+    compactRun,
     editMessage,
     switchMessageBranch,
     selectMapTarget,
