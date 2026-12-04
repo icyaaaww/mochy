@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,23 +12,26 @@ import (
 	"github.com/mochyai/mochy/internal/agent/httpapi"
 	"github.com/mochyai/mochy/internal/identity"
 	"github.com/mochyai/mochy/internal/kernel"
+	modelapp "github.com/mochyai/mochy/internal/model/app"
+	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 )
 
 func newHandler(m *mem) http.Handler {
 	c := catalog{}
 	mux := http.NewServeMux()
 	httpapi.Register(mux, httpapi.UseCases{
-		ListAgents:   app.NewListAgents(m),
-		GetAgent:     app.NewGetAgent(m),
-		CreatePreset: app.NewCreatePreset(m, c, c, skills{}, userSkills{}),
-		UpdatePreset: app.NewUpdatePreset(m, c, c, skills{}, userSkills{}),
-		DeletePreset: app.NewDeletePreset(m),
-		GetDraft:     app.NewGetDraft(m, m.Bind),
-		EditDraft:    app.NewEditDraft(m, m, m, m.Bind, c, skills{}, userSkills{}),
-		DiscardDraft: app.NewDiscardDraft(m, m.Bind),
-		PromoteDraft: app.NewPromoteDraft(m, m.Bind, m, m),
-		SaveDraftAs:  app.NewSaveDraftAs(m, m.Bind, m),
-		ListSkills:   app.NewListSkills(skills{}, userSkills{}),
+		ListAgents:           app.NewListAgents(m),
+		GetAgent:             app.NewGetAgent(m),
+		CreatePreset:         app.NewCreatePreset(m, c, c, skills{}, userSkills{}),
+		UpdatePreset:         app.NewUpdatePreset(m, c, c, skills{}, userSkills{}),
+		PatchPresetOverrides: app.NewPatchPresetOverrides(m, c, skills{}, userSkills{}),
+		DeletePreset:         app.NewDeletePreset(m),
+		GetDraft:             app.NewGetDraft(m, m.Bind),
+		EditDraft:            app.NewEditDraft(m, m, m, m.Bind, c, skills{}, userSkills{}),
+		DiscardDraft:         app.NewDiscardDraft(m, m.Bind),
+		PromoteDraft:         app.NewPromoteDraft(m, m.Bind, m, m),
+		SaveDraftAs:          app.NewSaveDraftAs(m, m.Bind, m),
+		ListSkills:           app.NewListSkills(skills{}, userSkills{}),
 
 		ReorderPresets: app.NewReorderPresets(m),
 	})
@@ -165,5 +169,111 @@ func TestReorder(t *testing.T) {
 	empty.ServeHTTP(rec, httptest.NewRequest("POST", "/agents/reorder", strings.NewReader(`{"ids":["a"]}`)))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("reorder without its use case = %d", rec.Code)
+	}
+}
+
+func TestPatchPresetOverrides(t *testing.T) {
+	m := newMem()
+	h := newHandler(m)
+	run(t, h, []step{
+		{"create p1", "POST", "/agents", `{"id":"p1","spec":{"name":"Coder","description":"Writes Go","instructions":"Stay sharp.","mode":"agent","model":"model-1","image_model":"img-1","thinking":"high","tool_groups":["fs","web"],"skills":["pdf"]}}`, 201, ""},
+		{"create p2", "POST", "/agents", `{"id":"p2","spec":{"name":"Other","mode":"agent"}}`, 201, ""},
+		{"create chat", "POST", "/agents", `{"id":"p-chat","spec":{"name":"Chatty","instructions":"Chat only","mode":"chat"}}`, 201, ""},
+	})
+
+	// Partial PATCH updates only supplied whitelist fields and preserves instructions, description, mode.
+	patched := call(t, h, step{
+		name: "partial patch", method: "PATCH", path: "/agents/p1",
+		body: `{"version":1,"model":"model-2","thinking":"off","tools":["web"]}`, status: 200,
+	}, true)
+	spec := patched["spec"].(map[string]any)
+	if patched["version"] != 2.0 || spec["name"] != "Coder" || spec["description"] != "Writes Go" ||
+		spec["instructions"] != "Stay sharp." || spec["mode"] != "agent" || spec["model"] != "model-2" ||
+		spec["image_model"] != "img-1" || spec["thinking"] != "off" {
+		t.Fatalf("partial patch = %v", patched)
+	}
+	if tools := spec["tool_groups"].([]any); len(tools) != 1 || tools[0] != "web" {
+		t.Fatalf("partial patch tool_groups = %v", tools)
+	}
+	if sk := spec["skills"].([]any); len(sk) != 1 || sk[0] != "pdf" {
+		t.Fatalf("partial patch skills = %v", sk)
+	}
+
+	// Explicit [] and "" clear tools, skills and image_model; optional name renames.
+	cleared := call(t, h, step{
+		name: "clear overrides and rename", method: "PATCH", path: "/agents/p1",
+		body: `{"version":2,"name":"Coder Renamed","tools":[],"skills":[],"image_model":""}`, status: 200,
+	}, true)
+	cspec := cleared["spec"].(map[string]any)
+	if cleared["version"] != 3.0 || cspec["name"] != "Coder Renamed" || cspec["description"] != "Writes Go" ||
+		cspec["instructions"] != "Stay sharp." || cspec["mode"] != "agent" || cspec["model"] != "model-2" ||
+		cspec["image_model"] != nil && cspec["image_model"] != "" {
+		t.Fatalf("cleared patch = %v", cleared)
+	}
+	if len(cspec["tool_groups"].([]any)) != 0 || len(cspec["skills"].([]any)) != 0 {
+		t.Fatalf("cleared tools/skills = %v / %v", cspec["tool_groups"], cspec["skills"])
+	}
+
+	// Strict rejection and error codes.
+	run(t, h, []step{
+		{"stale version", "PATCH", "/agents/p1", `{"version":2,"model":"model-3"}`, 409, "conflict"},
+		{"empty patch", "PATCH", "/agents/p1", `{"version":3}`, 400, "bad_request"},
+		{"all null patch", "PATCH", "/agents/p1", `{"version":3,"name":null,"model":null,"image_model":null,"thinking":null,"tools":null,"skills":null}`, 400, "bad_request"},
+		{"missing version", "PATCH", "/agents/p1", `{"model":"model-3"}`, 400, "bad_request"},
+		{"zero version", "PATCH", "/agents/p1", `{"version":0,"model":"model-3"}`, 400, "bad_request"},
+		{"negative version", "PATCH", "/agents/p1", `{"version":-1,"model":"model-3"}`, 400, "bad_request"},
+		{"unknown field instructions", "PATCH", "/agents/p1", `{"version":3,"instructions":"hack"}`, 400, "bad_request"},
+		{"unknown field description", "PATCH", "/agents/p1", `{"version":3,"description":"hack"}`, 400, "bad_request"},
+		{"unknown field mode", "PATCH", "/agents/p1", `{"version":3,"mode":"chat"}`, 400, "bad_request"},
+		{"trailing json", "PATCH", "/agents/p1", `{"version":3}{"version":3}`, 400, "bad_request"},
+		{"missing preset", "PATCH", "/agents/nope", `{"version":1,"model":"model-2"}`, 404, "preset_not_found"},
+		{"builtin read-only", "PATCH", "/agents/builtin:agent", `{"version":1,"model":"model-2"}`, 403, "builtin_read_only"},
+		{"duplicate name", "PATCH", "/agents/p1", `{"version":3,"name":"Other"}`, 409, "name_taken"},
+		{"empty name", "PATCH", "/agents/p1", `{"version":3,"name":""}`, 400, "invalid_spec"},
+		{"unknown tool group", "PATCH", "/agents/p1", `{"version":3,"tools":["nope"]}`, 400, "invalid_spec"},
+		{"unknown skill", "PATCH", "/agents/p1", `{"version":3,"skills":["nope"]}`, 400, "unknown_skill"},
+		{"chat mode conflict", "PATCH", "/agents/p-chat", `{"version":1,"tools":["web"]}`, 400, "mode_conflict"},
+	})
+
+	// Model and image_model client keys resolve to catalog IDs.
+	modelCat := modelapp.NewCatalog(nil, nil, fakeModelListing{
+		entries: []modelapp.ModelEntry{
+			{ID: "mdl_chat", Key: "gpt-chat", Name: "GPT Chat", Scope: modeldomain.OwnerScope(alice.Owner)},
+			{ID: "mdl_img", Key: "img-gen", Name: "Image Gen", Scope: modeldomain.OwnerScope(alice.Owner)},
+		},
+	})
+	mux := http.NewServeMux()
+	c := catalog{}
+	httpapi.Register(mux, httpapi.UseCases{
+		PatchPresetOverrides: app.NewPatchPresetOverrides(m, c, skills{}, userSkills{}),
+		Models:               modelCat,
+		ClientGroups:         []string{"interaction"},
+	})
+	resolved := call(t, mux, step{
+		name: "resolve model keys", method: "PATCH", path: "/agents/p1",
+		body: `{"version":3,"model":"gpt-chat","image_model":"img-gen","tools":["web"]}`, status: 200,
+	}, true)
+	rspec := resolved["spec"].(map[string]any)
+	if rspec["model"] != "mdl_chat" || rspec["model_key"] != "gpt-chat" ||
+		rspec["image_model"] != "mdl_img" || rspec["image_model_key"] != "img-gen" {
+		t.Fatalf("resolved spec = %v", rspec)
+	}
+	var gotGroups []string
+	for _, g := range rspec["tool_groups"].([]any) {
+		gotGroups = append(gotGroups, g.(string))
+	}
+	if !slices.Equal(gotGroups, []string{"web"}) {
+		t.Fatalf("resolved tool_groups = %v", gotGroups)
+	}
+
+	// Display names resolve identically via modelapp.FindModel.
+	byName := call(t, mux, step{
+		name: "resolve model names", method: "PATCH", path: "/agents/p1",
+		body: `{"version":4,"model":"GPT Chat","image_model":"Image Gen"}`, status: 200,
+	}, true)
+	nspec := byName["spec"].(map[string]any)
+	if nspec["model"] != "mdl_chat" || nspec["model_key"] != "gpt-chat" ||
+		nspec["image_model"] != "mdl_img" || nspec["image_model_key"] != "img-gen" {
+		t.Fatalf("resolved by name spec = %v", nspec)
 	}
 }

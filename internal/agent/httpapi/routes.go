@@ -113,6 +113,34 @@ func (h handler) updatePreset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, agentOut(v, entries, h.u.ClientGroups))
 }
 
+func (h handler) patchPresetOverrides(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	var req patchAgentReq
+	if !ok || !decodeStrict(w, r, &req) {
+		return
+	}
+	if req.Version < 1 {
+		writeErr(w, r, errors.Join(errBadRequest, errors.New("version must be a positive integer")))
+		return
+	}
+	if req.Name == nil && req.overrides(nil).IsEmpty() {
+		writeErr(w, r, errors.Join(errBadRequest, errors.New("patch requires at least one field")))
+		return
+	}
+	entries, err := h.modelEntries(r.Context(), p.Owner)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	id := domain.PresetID(r.PathValue("id"))
+	v, err := h.u.PatchPresetOverrides.Do(r.Context(), p, id, req.Version, req.Name, req.overrides(entries))
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentOut(v, entries, h.u.ClientGroups))
+}
+
 func (h handler) deletePreset(w http.ResponseWriter, r *http.Request) {
 	p, ok := principal(w, r)
 	if !ok {

@@ -69,10 +69,11 @@ func (d *deps) selection(ctx context.Context, owner kernel.OwnerID, rq request) 
 			}
 		}
 		if rq.imageModel != "" {
-			sel.ImageModel = rq.imageModel
+			im := rq.imageModel
 			if m := modelapp.FindModel(entries, rq.imageModel); m != nil {
-				sel.ImageModel = string(m.ID)
+				im = string(m.ID)
 			}
+			sel.ImageModel = &im
 		}
 	}
 	sel.ImageParams = rq.imageParams

@@ -347,3 +347,14 @@
 - **怎么守**：archtest `TestResourceURIConstants` 对服务端 `internal/` 生产包里每个求值后的字符串常量检查两条：退役写法 `files://`、`image://`、`mochy-blob:`、`memory:/`、`cloud:/` 不许出现；`space:/`、`attachment:/` 开头的常量只许在 `internal/resourceuri` 里（句中提到不算），引用都经它解析和生成。
 - **已改变的行为**：`Read("files://...")` 改为报错并提示 `space:/`；`Read("space:/<path>")` 只按空间路径读，聊天附件的键和空间外的旧 blob 不再能经它读到；冒号前是合法 scheme 字符的裸相对路径（`notes:v2.md`）改为报未登记 scheme，本地这类文件写成 `./notes:v2.md`；`cloud_tree` 的树根从 `cloud:/` 改为 `space:/`（前端两种都认）。工具名 `cloud_*` 和执行环境里的 `/cloud` 目录这次不改。记忆 v2 起 `Write`、`Edit`、`Glob` 也收 `space:/`（负责人 12-01 原话：write、edit、read 可以触达 space，grep 不行，要 grep 就拉到虚拟机里做）；`attachment:/` 只读，写它报错。
 - **何时重新考虑**：出现一组新的、有独立寻址根和权限边界的资源时，在这张表里登记新 scheme，同时更新 `resourceuri`、前端解析器和夹具。
+
+## Agent 参数三层边界、跨端共享白名单与预设稀疏更新
+
+- **选了什么**：把 Agent 配置拆成三层边界，统一由跨端共享白名单文件 `internal/agent/domain/testdata/run-overrides.json`（`model`、`thinking`、`tools`、`skills`、`image_model`）约束，前后端测试共读同一份夹具：
+  1. **预设定义层（只允许完整编辑）**：`instructions`、`description`、`mode` 属于智能体身份与系统指令，只能通过完整保存（`POST`/`PUT /api/agents`）修改，绝不经由单次运行覆盖或稀疏更新改写。
+  2. **运行可覆盖层（`PresetOverrides`，嵌入 `RunOverrides`）**：白名单内的五个指针字段。字段省略或传 JSON `null` 均解码为 `nil`，表示继承预设当前最新值；显式传空切片 `[]`（`tools`/`skills`）或空串 `""`（`image_model`；`PATCH` 中同样适用于 `model`/`thinking`）表示显式清空。单次运行请求中，只有选定 `preset_id` 且未同时传 `inline` 或 `use_draft` 时，才允许携带 `tools`/`skills` 覆盖（规则收口在 `agent/app.ResolveRunConfig.Do`）。
+  3. **每请求临时参数**：`image_params` 与 `chat` 仅存在于 `RunOverrides`，不持久化；`chat: true` 时强制清空运行时的 `mode`/`tools`/`skills`/`image_model` 且不加载用户技能。
+  4. **预设稀疏更新接口（`PATCH /api/agents/{id}`）**：在版本 CAS 保护下，仅允许更新白名单字段和可选 `name`，严格拒绝未知字段（含 `instructions`/`description`/`mode`）与空更新（`name` 和五个覆盖字段全为 `nil` 时回 `400 bad_request`）。存储层 `Presets.Patch` 在单个写事务内通过 `DELETE ... RETURNING` 原子读出当前行并调用 `domain.Preset.ApplyOverrides` 后重插，避免“先读后写”在删后同 ID 重建时把旧 `instructions`/`description`/`mode` 写回，SQLite 与 PostgreSQL 共用一份 SQL，零新表零迁移。模型引用统一经 `modelapp.FindModel` 按 ID、key、显示名解析。
+- **没选什么**：继续把整份预设拆成 `inline` 快照随每次发送提交（会把旧版 `instructions` 锁死在会话侧，导致预设更新不生效）；把 `instructions`/`description`/`mode` 放进运行覆盖或 `PATCH`；为 `PATCH` 拆出第二套独立的合并逻辑或额外数据库迁移；在写事务外先 `Get` 再 `Save`（存在删后同 ID 重建的 ABA 覆盖竞态）。
+- **为什么**：用户在输入框临时切模型、思考级别、工具组、技能或生图模型，或希望“将当前工具/模型配置保存回该智能体”时，不应悄悄覆盖自己在别处改好的系统提示词或模式；把 `PresetOverrides` 嵌入 `RunOverrides` 并共用 `applyTo` 与一份白名单夹具，确保“能临时覆盖什么”和“能稀疏写回什么”始终对齐、只有一个规则主人；单事务 `DELETE ... RETURNING` 既堵死多实例并发下的 ABA 覆盖，又比先读后写少一次数据库往返。
+- **何时重新考虑**：需要把新的运行期可调参数纳入白名单时，先更新 `internal/agent/domain/testdata/run-overrides.json`，再同步补齐 `PresetOverrides`、`RunSelection`、`patchAgentReq` 及白名单逐字段测试；若未来允许部分更新 `description` 或 `instructions`，应明确评估并发合并语义后再单独扩展接口。

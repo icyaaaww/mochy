@@ -175,6 +175,7 @@ func TestNativeMuxRouting(t *testing.T) {
 		{"POST", "/api/agents", "rest"},
 		{"GET", "/api/agents/a1", "rest"},
 		{"PUT", "/api/agents/a1", "rest"},
+		{"PATCH", "/api/agents/a1", "rest"},
 		{"DELETE", "/api/agents/a1", "rest"},
 		{"POST", "/api/agents/reorder", "rest"},
 		{"GET", "/api/trees/t1/agent-draft", "rest"},

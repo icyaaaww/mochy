@@ -28,6 +28,76 @@ func TestRequestHashCoversInlineSelection(t *testing.T) {
 	}
 }
 
+// Sparse overrides distinguish omitted (nil, inherit) from explicit empty
+// (&[] / &"", clear) under the same idempotency key.
+func TestRequestHashDistinguishesSparseOverrides(t *testing.T) {
+	t.Parallel()
+	p1 := kernel.Principal{Owner: "o1"}
+	hi := &msg.Message{Role: "user", Content: "hi"}
+	hashOf := func(sel *AgentSelection) []byte {
+		h, _, err := requestHashes(sendAdmission(p1, SendInput{Branch: "b1", Key: "k", Message: hi, Agent: sel}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	emptySlice := []string{}
+	emptyStr := ""
+
+	base := hashOf(&AgentSelection{PresetID: "p1"})
+	clearTools := hashOf(&AgentSelection{PresetID: "p1", Tools: &emptySlice})
+	clearSkills := hashOf(&AgentSelection{PresetID: "p1", Skills: &emptySlice})
+	clearImageModel := hashOf(&AgentSelection{PresetID: "p1", ImageModel: &emptyStr})
+	if bytes.Equal(base, clearTools) {
+		t.Fatal("omitted tools and explicit tools:[] hashed identically")
+	}
+	if bytes.Equal(base, clearSkills) {
+		t.Fatal("omitted skills and explicit skills:[] hashed identically")
+	}
+	if bytes.Equal(base, clearImageModel) {
+		t.Fatal("omitted image_model and explicit image_model:\"\" hashed identically")
+	}
+}
+
+// TestRequestHashGoldenSparseOverrides locks the exact request hash when
+// explicit empty sparse overrides (tools: [], image_model: "") are present,
+// ensuring the wire/hash distinction from omitted overrides remains stable.
+func TestRequestHashGoldenSparseOverrides(t *testing.T) {
+	t.Parallel()
+	emptyTools := []string{}
+	emptyImageModel := ""
+	in := sendAdmission(kernel.Principal{Owner: "o1"}, SendInput{
+		Branch:  "b1",
+		Key:     "k",
+		Message: &msg.Message{Role: "user", Content: "hi"},
+		Agent: &AgentSelection{
+			PresetID:   "p1",
+			Tools:      &emptyTools,
+			ImageModel: &emptyImageModel,
+		},
+	})
+	got, sent, err := requestHashes(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "43c1de223675fdf9b31439a147936784f16860689ddcdb0c0c87ece449151a37"
+	if hex.EncodeToString(got) != want || sent != nil {
+		t.Fatalf("sparse override request hash %x (sent %x), want %s (nil)", got, sent, want)
+	}
+	omitted, _, err := requestHashes(sendAdmission(kernel.Principal{Owner: "o1"}, SendInput{
+		Branch:  "b1",
+		Key:     "k",
+		Message: &msg.Message{Role: "user", Content: "hi"},
+		Agent:   &AgentSelection{PresetID: "p1"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(got, omitted) {
+		t.Fatalf("sparse override hash %x matched omitted override hash", got)
+	}
+}
+
 // Ports TestRequestHashGolden: a run's request hash is stored with its key,
 // so a retransmission after a release must hash to the same bytes; every
 // field the hash covers is set here and the value is fixed.

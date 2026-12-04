@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	envdomain "github.com/mochyai/mochy/internal/environment/domain"
@@ -28,6 +29,7 @@ import (
 	"github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
+	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
 
 // maxBody bounds a message admission body (room for up to 10 MiB of base64 images plus JSON).
@@ -180,6 +182,20 @@ func classifyError(err error) (status int, code, msg string) {
 		return http.StatusBadRequest, "invalid_delivery", err.Error()
 	case errors.Is(err, inboxdomain.ErrNotPromotable):
 		return http.StatusBadRequest, "invalid_inbox_item", err.Error()
+	case errors.Is(err, toolsdomain.ErrUnknownToolGroup):
+		return http.StatusBadRequest, "unknown_tool_group", err.Error()
+	case errors.Is(err, agentdomain.ErrInvalidSpec):
+		return http.StatusBadRequest, "invalid_spec", err.Error()
+	case errors.Is(err, agentdomain.ErrModeConflict):
+		return http.StatusBadRequest, "mode_conflict", err.Error()
+	case errors.Is(err, agentdomain.ErrUnknownSkill):
+		return http.StatusBadRequest, "unknown_skill", err.Error()
+	case errors.Is(err, agentdomain.ErrModelRequired):
+		return http.StatusBadRequest, "model_required", err.Error()
+	case errors.Is(err, agentdomain.ErrPresetNotFound):
+		return http.StatusNotFound, "preset_not_found", err.Error()
+	case errors.Is(err, agentdomain.ErrDraftNotFound):
+		return http.StatusNotFound, "draft_not_found", err.Error()
 	case errors.Is(err, modeldomain.ErrUnknownChannel):
 		return http.StatusBadRequest, "unknown_channel", modeldomain.ErrUnknownChannel.Error()
 	case errors.Is(err, app.ErrUnsupportedContent):

@@ -56,7 +56,7 @@ func TestCompatChatForwardedPropsImageParamsAndModel(t *testing.T) {
 		if !ok || in.Agent == nil {
 			t.Fatalf("admitted[0] = %#v", w.admitted[0])
 		}
-		if in.Agent.ImageModel != "mdl-img" || in.Agent.ImageParams == nil ||
+		if in.Agent.ImageModel == nil || *in.Agent.ImageModel != "mdl-img" || in.Agent.ImageParams == nil ||
 			in.Agent.ImageParams.AspectRatio != "16:9" || in.Agent.ImageParams.Resolution != "2K" || in.Agent.ImageParams.N != 2 {
 			t.Fatalf("AgentSelection = %+v", in.Agent)
 		}

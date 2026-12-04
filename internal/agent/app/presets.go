@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -62,6 +63,34 @@ func (u *UpdatePreset) Do(ctx context.Context, p kernel.Principal, id domain.Pre
 		return domain.PresetView{}, err
 	}
 	stored, err := u.presets.Save(ctx, next, expectedVersion)
+	if err != nil {
+		return domain.PresetView{}, err
+	}
+	return stored.View(), nil
+}
+
+// PatchPresetOverrides applies sparse override fields (and an optional name)
+// onto a user preset under a version CAS, preserving all other Spec fields.
+type PatchPresetOverrides struct {
+	presets Presets
+	checker specChecker
+}
+
+func NewPatchPresetOverrides(p Presets, g ToolGroups, gs GlobalSkills, us UserSkills) *PatchPresetOverrides {
+	return &PatchPresetOverrides{presets: p, checker: newChecker(g, gs, us)}
+}
+
+func (u *PatchPresetOverrides) Do(ctx context.Context, p kernel.Principal, id domain.PresetID, expectedVersion int64, name *string, ov domain.PresetOverrides) (domain.PresetView, error) {
+	if domain.IsBuiltinID(id) {
+		return domain.PresetView{}, domain.ErrBuiltinReadOnly
+	}
+	if name == nil && ov.IsEmpty() {
+		return domain.PresetView{}, fmt.Errorf("%w: patch requires at least one field", domain.ErrInvalidSpec)
+	}
+	if err := u.checker.checkOverrides(ctx, p.Owner, ov); err != nil {
+		return domain.PresetView{}, err
+	}
+	stored, err := u.presets.Patch(ctx, p.Owner, id, expectedVersion, name, ov)
 	if err != nil {
 		return domain.PresetView{}, err
 	}

@@ -75,16 +75,41 @@ func (c specChecker) check(ctx context.Context, owner kernel.OwnerID, s domain.S
 	if err := domain.ValidateSpec(s); err != nil {
 		return err
 	}
-	if len(s.ToolGroups) > 0 {
-		if err := c.groups.KnownGroups(s.ToolGroups); err != nil {
+	if err := c.checkToolGroups(s.ToolGroups); err != nil {
+		return err
+	}
+	return c.checkSkills(ctx, owner, s.Skills)
+}
+
+func (c specChecker) checkOverrides(ctx context.Context, owner kernel.OwnerID, ov domain.PresetOverrides) error {
+	if ov.ToolGroups != nil {
+		if err := c.checkToolGroups(*ov.ToolGroups); err != nil {
+			return err
+		}
+	}
+	if ov.Skills != nil {
+		if err := c.checkSkills(ctx, owner, *ov.Skills); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c specChecker) checkToolGroups(groups []string) error {
+	if len(groups) > 0 {
+		if err := c.groups.KnownGroups(groups); err != nil {
 			return fmt.Errorf("%w: %w", domain.ErrInvalidSpec, err)
 		}
 	}
-	found, err := c.skills.catalogOf(ctx, owner, s.Skills)
+	return nil
+}
+
+func (c specChecker) checkSkills(ctx context.Context, owner kernel.OwnerID, skills []domain.SkillName) error {
+	found, err := c.skills.catalogOf(ctx, owner, skills)
 	if err != nil {
 		return err
 	}
-	for _, n := range s.Skills {
+	for _, n := range skills {
 		if !slices.ContainsFunc(found, func(k domain.Skill) bool { return k.Name == n }) {
 			return fmt.Errorf("%w: %q", domain.ErrUnknownSkill, n)
 		}

@@ -159,7 +159,7 @@ func TestResolveDefaultModel(t *testing.T) {
 		t.Fatalf("model = %q", cfg.Model)
 	}
 	m := domain.CatalogModelID("nowindow")
-	if cfg, _ := e.resolveWith(t, domain.AgentChoice{Inline: inline}, domain.RunOverrides{Model: &m},
+	if cfg, _ := e.resolveWith(t, domain.AgentChoice{Inline: inline}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{Model: &m}},
 		WithDefaultModel(fixedModel("m1"))); cfg.Model != "nowindow" {
 		t.Fatalf("override lost to the default model: %q", cfg.Model)
 	}

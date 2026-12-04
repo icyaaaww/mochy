@@ -117,13 +117,29 @@ func (h *handler) storeImage(ctx context.Context, owner kernel.OwnerID, img wire
 	return wire.Image{Key: key, Mime: mime}, nil
 }
 
-// prepareAgent clones sel and normalizes its model reference (key/name -> ID)
-// and inline tool groups (dropping unoffered legacy aliases).
+// prepareAgent clones sel and normalizes its model references (key/name -> ID)
+// and tool groups (dropping unoffered legacy aliases) while preserving the
+// distinction between omitted (nil, inherit) and explicit empty (&[] / &"", clear).
 func (h *handler) prepareAgent(ctx context.Context, owner kernel.OwnerID, sel *app.AgentSelection) (*app.AgentSelection, error) {
 	if sel == nil {
 		return nil, nil
 	}
 	cp := *sel
+	if sel.Tools != nil {
+		tools := append([]string{}, *sel.Tools...)
+		if h.tools != nil && len(tools) > 0 {
+			tools = filterRunGroups(h.tools.Groups(), tools)
+		}
+		cp.Tools = &tools
+	}
+	if sel.Skills != nil {
+		skills := append([]string{}, *sel.Skills...)
+		cp.Skills = &skills
+	}
+	if sel.ImageModel != nil {
+		im := *sel.ImageModel
+		cp.ImageModel = &im
+	}
 	if sel.Inline != nil {
 		in := *sel.Inline
 		in.Tools = append([]string(nil), sel.Inline.Tools...)
@@ -133,7 +149,7 @@ func (h *handler) prepareAgent(ctx context.Context, owner kernel.OwnerID, sel *a
 		}
 		cp.Inline = &in
 	}
-	needCatalog := cp.Model != "" || cp.ImageModel != "" || (cp.Inline != nil && cp.Inline.ImageModel != "")
+	needCatalog := cp.Model != "" || (cp.ImageModel != nil && *cp.ImageModel != "") || (cp.Inline != nil && cp.Inline.ImageModel != "")
 	if needCatalog && h.models != nil {
 		entries, err := h.models.List(ctx, owner)
 		if err != nil {
@@ -144,9 +160,10 @@ func (h *handler) prepareAgent(ctx context.Context, owner kernel.OwnerID, sel *a
 				cp.Model = string(m.ID)
 			}
 		}
-		if cp.ImageModel != "" {
-			if m := modelapp.FindModel(entries, cp.ImageModel); m != nil {
-				cp.ImageModel = string(m.ID)
+		if cp.ImageModel != nil && *cp.ImageModel != "" {
+			if m := modelapp.FindModel(entries, *cp.ImageModel); m != nil {
+				im := string(m.ID)
+				cp.ImageModel = &im
 			}
 		}
 		if cp.Inline != nil && cp.Inline.ImageModel != "" {

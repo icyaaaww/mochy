@@ -95,15 +95,31 @@ type PresetView struct {
 	CreatedAt, UpdatedAt time.Time
 }
 
+// PresetOverrides holds the sparse preset fields that may be patched
+// independently of a preset's instructions, description and mode.
+// A nil pointer inherits the preset's current value; a non-nil pointer
+// replaces it (an empty slice clears ToolGroups or Skills; an empty ID or
+// level clears Model, ImageModel or Thinking).
+type PresetOverrides struct {
+	Model      *CatalogModelID
+	ImageModel *CatalogModelID
+	Thinking   *kernel.ThinkingLevel
+	ToolGroups *[]string
+	Skills     *[]SkillName
+}
+
+// IsEmpty reports whether every override field is nil.
+func (ov PresetOverrides) IsEmpty() bool {
+	return ov.Model == nil && ov.ImageModel == nil && ov.Thinking == nil && ov.ToolGroups == nil && ov.Skills == nil
+}
+
 // RunOverrides are the composer's per-request choices; never persisted.
 // Chat runs the chosen agent as a chat: its instructions, model and
 // thinking, without its tools, skills or identity (old resolveRunConfig in
 // chat mode).
 type RunOverrides struct {
-	Model       *CatalogModelID
-	ImageModel  *CatalogModelID
+	PresetOverrides
 	ImageParams *ImageParams
-	Thinking    *kernel.ThinkingLevel
 	Chat        bool
 }
 

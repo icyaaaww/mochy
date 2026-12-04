@@ -41,8 +41,8 @@ func TestEffectivePrecedence(t *testing.T) {
 		{"preset only", userView("m1", "high"), nil, RunOverrides{}, "m1", "high", ""},
 		{"draft wins", userView("m1", "high"), draftWith(t, "m2", "low"), RunOverrides{}, "m2", "low", "draft"},
 		{"draft empty falls back", userView("m1", "high"), draftWith(t, "", ""), RunOverrides{}, "m1", "high", "draft"},
-		{"override wins", userView("m1", "high"), draftWith(t, "m2", "low"), RunOverrides{Model: ptr[CatalogModelID]("m3"), Thinking: ptr(kernel.ThinkingMax)}, "m3", "max", "draft"},
-		{"empty override ignored", userView("m1", "high"), nil, RunOverrides{Model: ptr[CatalogModelID]("")}, "m1", "high", ""},
+		{"override wins", userView("m1", "high"), draftWith(t, "m2", "low"), RunOverrides{PresetOverrides: PresetOverrides{Model: ptr[CatalogModelID]("m3"), Thinking: ptr(kernel.ThinkingMax)}}, "m3", "max", "draft"},
+		{"empty override ignored", userView("m1", "high"), nil, RunOverrides{PresetOverrides: PresetOverrides{Model: ptr[CatalogModelID]("")}}, "m1", "high", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -77,7 +77,7 @@ func TestResolve(t *testing.T) {
 		{"unset thinking takes model default", userView("m1", ""), nil, RunOverrides{}, ModelCaps{ThinkingLevels: []kernel.ThinkingLevel{"high"}, ThinkingDefault: "high"}, catalog, nil},
 		{"no window needed", userView("m1", "high"), nil, RunOverrides{}, ModelCaps{ThinkingLevels: caps.ThinkingLevels}, catalog, nil},
 		{"unknown skill", userView("m1", "high"), nil, RunOverrides{}, caps, nil, ErrUnknownSkill},
-		{"builtin with override", builtin, nil, RunOverrides{Model: ptr[CatalogModelID]("m9")}, caps, nil, nil},
+		{"builtin with override", builtin, nil, RunOverrides{PresetOverrides: PresetOverrides{Model: ptr[CatalogModelID]("m9")}}, caps, nil, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -115,7 +115,7 @@ func TestResolveChatOverride(t *testing.T) {
 	}{
 		{"preset", nil, RunOverrides{Chat: true}, "m1", "high", "saved"},
 		{"draft", draftWith(t, "m2", "off"), RunOverrides{Chat: true}, "m2", "off", "draft"},
-		{"override", nil, RunOverrides{Chat: true, Model: ptr[CatalogModelID]("m3"), Thinking: ptr(kernel.ThinkingOff)}, "m3", "off", "saved"},
+		{"override", nil, RunOverrides{PresetOverrides: PresetOverrides{Model: ptr[CatalogModelID]("m3"), Thinking: ptr(kernel.ThinkingOff)}, Chat: true}, "m3", "off", "saved"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -147,7 +147,7 @@ func TestResolveThinkingPrecedence(t *testing.T) {
 		{"model default", userView("m1", ""), nil, RunOverrides{}, all, kernel.ThinkingHigh},
 		{"preset over default", userView("m1", "low"), nil, RunOverrides{}, all, kernel.ThinkingLow},
 		{"draft over preset", userView("m1", "low"), draftWith(t, "", "max"), RunOverrides{}, all, kernel.ThinkingMax},
-		{"override over draft", userView("m1", "low"), draftWith(t, "", "max"), RunOverrides{Thinking: ptr(kernel.ThinkingOff)}, all, kernel.ThinkingOff},
+		{"override over draft", userView("m1", "low"), draftWith(t, "", "max"), RunOverrides{PresetOverrides: PresetOverrides{Thinking: ptr(kernel.ThinkingOff)}}, all, kernel.ThinkingOff},
 		{"no default stays unset", userView("m1", ""), nil, RunOverrides{}, ModelCaps{ThinkingLevels: kernel.ThinkingLevels}, ""},
 		{"a level off the ladder is kept for routing", userView("m1", "medium"), nil, RunOverrides{}, ModelCaps{ThinkingLevels: []kernel.ThinkingLevel{"low", "high"}}, kernel.ThinkingMedium},
 	}
@@ -183,7 +183,7 @@ func TestResolveImageModelAndParams(t *testing.T) {
 
 	// Override wins over draft, and ImageParams are cloned.
 	inParams := ImageParams{AspectRatio: "16:9", Resolution: "2K", Quality: "high", Background: "opaque", N: 2}
-	cfg, err = Resolve(base, &dr, RunOverrides{ImageModel: ptr[CatalogModelID]("img-ov"), ImageParams: &inParams}, caps, catalog)
+	cfg, err = Resolve(base, &dr, RunOverrides{PresetOverrides: PresetOverrides{ImageModel: ptr[CatalogModelID]("img-ov")}, ImageParams: &inParams}, caps, catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestResolveImageModelAndParams(t *testing.T) {
 		t.Fatalf("chat zero params = %+v, %v", cfg, err)
 	}
 	chatParams := ImageParams{AspectRatio: "3:4", N: 1}
-	cfg, err = Resolve(base, &dr, RunOverrides{Chat: true, ImageModel: ptr[CatalogModelID]("img-ov"), ImageParams: &chatParams}, caps, nil)
+	cfg, err = Resolve(base, &dr, RunOverrides{PresetOverrides: PresetOverrides{ImageModel: ptr[CatalogModelID]("img-ov")}, Chat: true, ImageParams: &chatParams}, caps, nil)
 	if err != nil || cfg.ImageModel != "" || cfg.ImageParams == nil || *cfg.ImageParams != chatParams {
 		t.Fatalf("chat with params = %+v, %v", cfg, err)
 	}

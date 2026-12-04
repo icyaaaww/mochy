@@ -32,12 +32,12 @@ func specOut(s domain.Spec, entries []modelapp.ModelEntry, clientGroups []string
 		Model: string(s.Model), ImageModel: string(s.ImageModel), Thinking: string(s.Thinking), Mode: string(s.Mode),
 		ToolGroups: toolsdomain.SwitchableGroups(s.ToolGroups, clientGroups), Skills: []string{}}
 	if s.Model != "" {
-		if e := findModel(entries, string(s.Model)); e != nil {
+		if e := modelapp.FindModel(entries, string(s.Model)); e != nil {
 			out.ModelKey = e.Key
 		}
 	}
 	if s.ImageModel != "" {
-		if e := findModel(entries, string(s.ImageModel)); e != nil {
+		if e := modelapp.FindModel(entries, string(s.ImageModel)); e != nil {
 			out.ImageModelKey = e.Key
 		}
 	}
@@ -48,39 +48,24 @@ func specOut(s domain.Spec, entries []modelapp.ModelEntry, clientGroups []string
 }
 
 func (j specJSON) spec(entries []modelapp.ModelEntry) domain.Spec {
-	model := domain.CatalogModelID(j.Model)
-	if j.Model != "" {
-		if e := findModel(entries, j.Model); e != nil {
-			model = domain.CatalogModelID(e.ID)
-		}
-	}
-	imageModel := domain.CatalogModelID(j.ImageModel)
-	if j.ImageModel != "" {
-		if e := findModel(entries, j.ImageModel); e != nil {
-			imageModel = domain.CatalogModelID(e.ID)
-		}
-	}
 	s := domain.Spec{Name: j.Name, Description: j.Description, Instructions: j.Instructions,
-		Model: model, ImageModel: imageModel, Thinking: kernel.ThinkingLevel(j.Thinking),
-		Mode: domain.Mode(j.Mode), ToolGroups: j.ToolGroups}
+		Model: resolveModelID(entries, j.Model), ImageModel: resolveModelID(entries, j.ImageModel),
+		Thinking: kernel.ThinkingLevel(j.Thinking),
+		Mode:     domain.Mode(j.Mode), ToolGroups: j.ToolGroups}
 	for _, n := range j.Skills {
 		s.Skills = append(s.Skills, domain.SkillName(n))
 	}
 	return s
 }
 
-func findModel(entries []modelapp.ModelEntry, ref string) *modelapp.ModelEntry {
-	for i := range entries {
-		if string(entries[i].ID) == ref {
-			return &entries[i]
-		}
+func resolveModelID(entries []modelapp.ModelEntry, ref string) domain.CatalogModelID {
+	if ref == "" {
+		return ""
 	}
-	for i := range entries {
-		if entries[i].Key == ref {
-			return &entries[i]
-		}
+	if e := modelapp.FindModel(entries, ref); e != nil {
+		return domain.CatalogModelID(e.ID)
 	}
-	return nil
+	return domain.CatalogModelID(ref)
 }
 
 type refJSON struct {
@@ -144,14 +129,14 @@ func defaultConfigOut(s domain.Spec, defaultModel string, clientGroups []string,
 	}
 	if s.Model != "" {
 		out.Model = string(s.Model)
-		if e := findModel(entries, string(s.Model)); e != nil {
+		if e := modelapp.FindModel(entries, string(s.Model)); e != nil {
 			out.ModelKey = e.Key
 		}
 	} else if defaultModel != "" {
 		out.ModelKey = defaultModel
 	}
 	if s.ImageModel != "" {
-		if e := findModel(entries, string(s.ImageModel)); e != nil {
+		if e := modelapp.FindModel(entries, string(s.ImageModel)); e != nil {
 			out.ImageModelKey = e.Key
 		}
 	}
@@ -236,6 +221,19 @@ type (
 		Version int64    `json:"version"`
 		Spec    specJSON `json:"spec"`
 	}
+	// patchAgentReq carries sparse updates to a preset's override whitelist and
+	// optional name. Omitted fields and JSON null both decode to nil pointers and
+	// inherit the preset's current value; explicit [] (for tools/skills) or ""
+	// (for model/image_model/thinking) clears the field.
+	patchAgentReq struct {
+		Version    int64     `json:"version"`
+		Name       *string   `json:"name"`
+		Model      *string   `json:"model"`
+		ImageModel *string   `json:"image_model"`
+		Thinking   *string   `json:"thinking"`
+		Tools      *[]string `json:"tools"`
+		Skills     *[]string `json:"skills"`
+	}
 	// editDraftReq: version 0 creates the draft from base.
 	editDraftReq struct {
 		Base    string   `json:"base"`
@@ -251,3 +249,31 @@ type (
 		Name    string `json:"name"`
 	}
 )
+
+func (j patchAgentReq) overrides(entries []modelapp.ModelEntry) domain.PresetOverrides {
+	var ov domain.PresetOverrides
+	if j.Model != nil {
+		m := resolveModelID(entries, *j.Model)
+		ov.Model = &m
+	}
+	if j.ImageModel != nil {
+		im := resolveModelID(entries, *j.ImageModel)
+		ov.ImageModel = &im
+	}
+	if j.Thinking != nil {
+		th := kernel.ThinkingLevel(*j.Thinking)
+		ov.Thinking = &th
+	}
+	if j.Tools != nil {
+		tools := append([]string{}, *j.Tools...)
+		ov.ToolGroups = &tools
+	}
+	if j.Skills != nil {
+		skills := make([]domain.SkillName, len(*j.Skills))
+		for i, n := range *j.Skills {
+			skills[i] = domain.SkillName(n)
+		}
+		ov.Skills = &skills
+	}
+	return ov
+}

@@ -107,6 +107,40 @@ func (p Preset) Update(spec Spec) (Preset, PresetsChanged, error) {
 	return Preset{s: s, pos: p.pos, created: p.created}, PresetsChanged{Owner: s.Owner}, nil
 }
 
+// applyTo overlays every non-nil field onto s directly; nil pointers inherit
+// s's existing value, while non-nil empty values or slices clear the field.
+func (ov PresetOverrides) applyTo(s *Spec) {
+	if ov.Model != nil {
+		s.Model = *ov.Model
+	}
+	if ov.ImageModel != nil {
+		s.ImageModel = *ov.ImageModel
+	}
+	if ov.Thinking != nil {
+		s.Thinking = *ov.Thinking
+	}
+	if ov.ToolGroups != nil {
+		s.ToolGroups = slices.Clone(*ov.ToolGroups)
+	}
+	if ov.Skills != nil {
+		s.Skills = slices.Clone(*ov.Skills)
+	}
+}
+
+// ApplyOverrides applies non-nil override fields (and an optional name) onto
+// a copy of the preset's Spec, validates all Spec invariants and bumps the
+// version. Nil pointers inherit the preset's current value; non-nil empty
+// slices clear ToolGroups/Skills and non-nil empty values clear Model,
+// ImageModel or Thinking.
+func (p Preset) ApplyOverrides(ov PresetOverrides, name *string) (Preset, PresetsChanged, error) {
+	spec := p.s.Spec.clone()
+	if name != nil {
+		spec.Name = *name
+	}
+	ov.applyTo(&spec)
+	return p.Update(spec)
+}
+
 // Delete is a hard delete: frozen RunConfigs and drafts hold full copies.
 func (p Preset) Delete() PresetsChanged { return PresetsChanged{Owner: p.s.Owner} }
 

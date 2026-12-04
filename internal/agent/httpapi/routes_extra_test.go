@@ -98,20 +98,21 @@ func TestDefaultConfigAndModelResolution(t *testing.T) {
 	))
 	h := http.NewServeMux()
 	httpapi.Register(h, httpapi.UseCases{
-		ListAgents:    app.NewListAgents(m),
-		GetAgent:      app.NewGetAgent(m),
-		CreatePreset:  app.NewCreatePreset(m, c, c, skills{}, userSkills{}),
-		UpdatePreset:  app.NewUpdatePreset(m, c, c, skills{}, userSkills{}),
-		DeletePreset:  app.NewDeletePreset(m),
-		GetDraft:      app.NewGetDraft(m, m.Bind),
-		EditDraft:     app.NewEditDraft(m, m, m, m.Bind, c, skills{}, userSkills{}),
-		PromoteDraft:  app.NewPromoteDraft(m, m.Bind, m, m),
-		SaveDraftAs:   app.NewSaveDraftAs(m, m.Bind, m),
-		ListSkills:    app.NewListSkills(extraSkills{}, userSkills{}),
-		DefaultConfig: defaults,
-		DefaultModel:  "gpt-6",
-		Models:        modelCat,
-		ClientGroups:  []string{"interaction"},
+		ListAgents:           app.NewListAgents(m),
+		GetAgent:             app.NewGetAgent(m),
+		CreatePreset:         app.NewCreatePreset(m, c, c, skills{}, userSkills{}),
+		UpdatePreset:         app.NewUpdatePreset(m, c, c, skills{}, userSkills{}),
+		PatchPresetOverrides: app.NewPatchPresetOverrides(m, c, skills{}, userSkills{}),
+		DeletePreset:         app.NewDeletePreset(m),
+		GetDraft:             app.NewGetDraft(m, m.Bind),
+		EditDraft:            app.NewEditDraft(m, m, m, m.Bind, c, skills{}, userSkills{}),
+		PromoteDraft:         app.NewPromoteDraft(m, m.Bind, m, m),
+		SaveDraftAs:          app.NewSaveDraftAs(m, m.Bind, m),
+		ListSkills:           app.NewListSkills(extraSkills{}, userSkills{}),
+		DefaultConfig:        defaults,
+		DefaultModel:         "gpt-6",
+		Models:               modelCat,
+		ClientGroups:         []string{"interaction"},
 	})
 
 	created := call(t, h, step{

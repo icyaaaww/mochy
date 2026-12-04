@@ -6,6 +6,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -20,17 +21,18 @@ import (
 
 // UseCases are the use cases the routes call.
 type UseCases struct {
-	ListAgents   *app.ListAgents
-	GetAgent     *app.GetAgent
-	CreatePreset *app.CreatePreset
-	UpdatePreset *app.UpdatePreset
-	DeletePreset *app.DeletePreset
-	GetDraft     *app.GetDraft
-	EditDraft    *app.EditDraft
-	DiscardDraft *app.DiscardDraft
-	PromoteDraft *app.PromoteDraft
-	SaveDraftAs  *app.SaveDraftAs
-	ListSkills   *app.ListSkills
+	ListAgents           *app.ListAgents
+	GetAgent             *app.GetAgent
+	CreatePreset         *app.CreatePreset
+	UpdatePreset         *app.UpdatePreset
+	PatchPresetOverrides *app.PatchPresetOverrides
+	DeletePreset         *app.DeletePreset
+	GetDraft             *app.GetDraft
+	EditDraft            *app.EditDraft
+	DiscardDraft         *app.DiscardDraft
+	PromoteDraft         *app.PromoteDraft
+	SaveDraftAs          *app.SaveDraftAs
+	ListSkills           *app.ListSkills
 	// ReorderPresets serves POST /agents/reorder; nil leaves the route out.
 	ReorderPresets *app.ReorderPresets
 	// DefaultConfig populates default_config on GET /agents when wired.
@@ -52,6 +54,7 @@ func Register(mux *http.ServeMux, u UseCases) {
 	mux.HandleFunc("POST /agents", h.createPreset)
 	mux.HandleFunc("GET /agents/{id}", h.getAgent)
 	mux.HandleFunc("PUT /agents/{id}", h.updatePreset)
+	mux.HandleFunc("PATCH /agents/{id}", h.patchPresetOverrides)
 	mux.HandleFunc("DELETE /agents/{id}", h.deletePreset)
 	mux.HandleFunc("GET /trees/{tree}/agent-draft", h.getDraft)
 	mux.HandleFunc("PUT /trees/{tree}/agent-draft", h.editDraft)
@@ -84,6 +87,20 @@ func principal(w http.ResponseWriter, r *http.Request) (kernel.Principal, bool) 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v); err != nil {
 		writeErr(w, r, errors.Join(errBadRequest, err))
+		return false
+	}
+	return true
+}
+
+func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeErr(w, r, errors.Join(errBadRequest, err))
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeErr(w, r, errors.Join(errBadRequest, errors.New("trailing data")))
 		return false
 	}
 	return true

@@ -96,7 +96,7 @@ func TestChatThinkingReachesModel(t *testing.T) {
 		if err := rq.props(map[string]any{"thinking": c.thinking}); err != nil {
 			t.Fatal(err)
 		}
-		spec := agentdomain.Effective(preset, nil, agentdomain.RunOverrides{Thinking: rq.thinking})
+		spec := agentdomain.Effective(preset, nil, agentdomain.RunOverrides{PresetOverrides: agentdomain.PresetOverrides{Thinking: rq.thinking}})
 		if got := modeldomain.ResolveThinking(spec.Thinking, ladder); got != c.want {
 			t.Errorf("thinking %v over a high preset sends %q, want %q", c.thinking, got, c.want)
 		}

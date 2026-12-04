@@ -7,7 +7,10 @@ import (
 
 // Effective is the Spec a run uses. The draft, when present, replaces the
 // preset's Spec; Model, ImageModel and Thinking then take the first non-empty
-// value of override, draft, preset. A Chat override makes it a chat Spec.
+// value of draft, preset. Run overrides then apply: non-empty Model/Thinking
+// win (empty pointers inherit), while non-nil ImageModel, ToolGroups and Skills
+// replace directly (so an empty value or empty slice explicitly clears them).
+// A Chat override makes it a chat Spec.
 func Effective(base PresetView, draft *Draft, ov RunOverrides) Spec {
 	s := base.Spec.clone()
 	if draft != nil {
@@ -16,15 +19,14 @@ func Effective(base PresetView, draft *Draft, ov RunOverrides) Spec {
 		s.ImageModel = firstNonEmpty(s.ImageModel, base.Spec.ImageModel)
 		s.Thinking = firstNonEmpty(s.Thinking, base.Spec.Thinking)
 	}
-	if ov.Model != nil {
-		s.Model = firstNonEmpty(*ov.Model, s.Model)
+	po := ov.PresetOverrides
+	if po.Model != nil && *po.Model == "" {
+		po.Model = nil
 	}
-	if ov.ImageModel != nil {
-		s.ImageModel = firstNonEmpty(*ov.ImageModel, s.ImageModel)
+	if po.Thinking != nil && *po.Thinking == "" {
+		po.Thinking = nil
 	}
-	if ov.Thinking != nil {
-		s.Thinking = firstNonEmpty(*ov.Thinking, s.Thinking)
-	}
+	po.applyTo(&s)
 	if ov.Chat {
 		s.Mode, s.ToolGroups, s.Skills, s.ImageModel = ModeChat, []string{}, []SkillName{}, ""
 	}

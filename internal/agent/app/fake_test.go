@@ -114,6 +114,25 @@ func (f fakePresets) Save(_ context.Context, p domain.Preset, expected int64) (d
 	return f.w.save(p, expected)
 }
 
+func (f fakePresets) Patch(_ context.Context, o kernel.OwnerID, id domain.PresetID, expected int64, name *string, ov domain.PresetOverrides) (domain.Preset, error) {
+	k := presetKey{o, id}
+	if _, ok := f.w.presets[k]; !ok {
+		return domain.Preset{}, domain.ErrPresetNotFound
+	}
+	cur, err := f.w.restore(k)
+	if err != nil {
+		return domain.Preset{}, err
+	}
+	if cur.Version() != expected {
+		return domain.Preset{}, domain.ErrConflict
+	}
+	next, _, err := cur.ApplyOverrides(ov, name)
+	if err != nil {
+		return domain.Preset{}, err
+	}
+	return f.w.save(next, expected)
+}
+
 func (w *world) save(p domain.Preset, expected int64) (domain.Preset, error) {
 	k := presetKey{p.Owner(), p.ID()}
 	cur, ok := w.presets[k]

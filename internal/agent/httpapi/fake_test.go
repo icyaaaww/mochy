@@ -84,11 +84,31 @@ func (m *mem) Save(_ context.Context, p domain.Preset, expected int64) (domain.P
 	case cur.Version() != expected:
 		return domain.Preset{}, domain.ErrConflict
 	}
+	for id, other := range m.presets {
+		if id != p.ID() && other.Spec().Name == p.Spec().Name {
+			return domain.Preset{}, domain.ErrNameTaken
+		}
+	}
 	if !m.stamp.IsZero() {
 		p = p.Stamped(cur.View().CreatedAt, m.stamp)
 	}
 	m.presets[p.ID()] = p
 	return p, nil
+}
+
+func (m *mem) Patch(ctx context.Context, _ kernel.OwnerID, id domain.PresetID, expected int64, name *string, ov domain.PresetOverrides) (domain.Preset, error) {
+	cur, ok := m.presets[id]
+	switch {
+	case !ok:
+		return domain.Preset{}, domain.ErrPresetNotFound
+	case cur.Version() != expected:
+		return domain.Preset{}, domain.ErrConflict
+	}
+	next, _, err := cur.ApplyOverrides(ov, name)
+	if err != nil {
+		return domain.Preset{}, err
+	}
+	return m.Save(ctx, next, expected)
 }
 
 func (m *mem) Delete(_ context.Context, _ kernel.OwnerID, id domain.PresetID, expected int64) error {

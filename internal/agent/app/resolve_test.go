@@ -117,7 +117,7 @@ func TestResolveRunConfigNeedsNoWindow(t *testing.T) {
 	e.create(t, "p1", spec("A"))
 	off := kernel.ThinkingOff
 	m := domain.CatalogModelID("nowindow")
-	r, err := e.resolver().Do(ctx, "alice", domain.AgentChoice{PresetID: "p1"}, domain.RunOverrides{Model: &m, Thinking: &off})
+	r, err := e.resolver().Do(ctx, "alice", domain.AgentChoice{PresetID: "p1"}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{Model: &m, Thinking: &off}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +128,8 @@ func TestResolveRunConfigNeedsNoWindow(t *testing.T) {
 
 func TestResolveRunConfigRejects(t *testing.T) {
 	model := func(m domain.CatalogModelID) *domain.CatalogModelID { return &m }
+	tools := func(gs ...string) *[]string { return &gs }
+	skills := func(ks ...domain.SkillName) *[]domain.SkillName { return &ks }
 	cases := []struct {
 		name   string
 		choice domain.AgentChoice
@@ -135,7 +137,7 @@ func TestResolveRunConfigRejects(t *testing.T) {
 		setup  func(*env)
 		want   error
 	}{
-		{"unknown model", domain.AgentChoice{PresetID: "p1"}, domain.RunOverrides{Model: model("ghost")}, nil, errUnknownModel},
+		{"unknown model", domain.AgentChoice{PresetID: "p1"}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{Model: model("ghost")}}, nil, errUnknownModel},
 		{"builtin needs model", domain.AgentChoice{PresetID: "builtin:chat"}, domain.RunOverrides{}, nil, domain.ErrModelRequired},
 		{"unknown preset", domain.AgentChoice{PresetID: "nope"}, domain.RunOverrides{}, nil, domain.ErrPresetNotFound},
 		// Without deployment defaults no choice is still invalid.
@@ -143,6 +145,12 @@ func TestResolveRunConfigRejects(t *testing.T) {
 		{"inline and draft", domain.AgentChoice{UseDraft: "t1", Inline: &domain.Spec{}}, domain.RunOverrides{}, nil, domain.ErrInvalidSpec},
 		{"inline as unknown preset", domain.AgentChoice{PresetID: "nope", Inline: &domain.Spec{Model: "m1"}}, domain.RunOverrides{}, nil, domain.ErrPresetNotFound},
 		{"both choices", domain.AgentChoice{PresetID: "p1", UseDraft: "t1"}, domain.RunOverrides{}, nil, domain.ErrInvalidSpec},
+		{"tools override without preset", domain.AgentChoice{}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{ToolGroups: tools("fs")}}, nil, domain.ErrInvalidSpec},
+		{"skills override without preset", domain.AgentChoice{}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{Skills: skills("pdf")}}, nil, domain.ErrInvalidSpec},
+		{"tools override with inline", domain.AgentChoice{Inline: &domain.Spec{Mode: domain.ModeAgent, Model: "m1"}}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{ToolGroups: tools("fs")}}, nil, domain.ErrInvalidSpec},
+		{"tools override with named inline", domain.AgentChoice{PresetID: "p1", Inline: &domain.Spec{Mode: domain.ModeAgent, Model: "m1"}}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{ToolGroups: tools("fs")}}, nil, domain.ErrInvalidSpec},
+		{"skills override with draft", domain.AgentChoice{UseDraft: "t1"}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{Skills: skills("pdf")}}, nil, domain.ErrInvalidSpec},
+		{"skills override with preset and draft", domain.AgentChoice{PresetID: "p1", UseDraft: "t1"}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{Skills: skills("pdf")}}, nil, domain.ErrInvalidSpec},
 		{"no draft", domain.AgentChoice{UseDraft: "t9"}, domain.RunOverrides{}, nil, domain.ErrDraftNotFound},
 		{"skill gone", domain.AgentChoice{PresetID: "p1"}, domain.RunOverrides{}, func(e *env) {
 			delete(e.global, "pdf")
@@ -176,7 +184,7 @@ func TestResolveRunConfigDraft(t *testing.T) {
 	}
 	delete(e.w.presets, presetKey{"alice", "p1"})
 	m := domain.CatalogModelID("m1")
-	r, err := e.resolver().Do(ctx, "alice", domain.AgentChoice{UseDraft: "t1"}, domain.RunOverrides{Model: &m})
+	r, err := e.resolver().Do(ctx, "alice", domain.AgentChoice{UseDraft: "t1"}, domain.RunOverrides{PresetOverrides: domain.PresetOverrides{Model: &m}})
 	if err != nil {
 		t.Fatalf("draft with deleted base = %v", err)
 	}

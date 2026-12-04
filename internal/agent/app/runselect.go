@@ -11,14 +11,18 @@ import (
 // request-carried agent spec that is the run's whole config, run as
 // PresetID when both are given (a saved agent edited on screen);
 // SystemPrompt the request's system prompt. An empty Model resolves to the
-// deployment default.
+// deployment default. Tools and Skills are sparse overrides allowed only with
+// PresetID (without Inline or UseDraft); ImageModel distinguishes omitted
+// (nil, inherit) from empty (&"", clear).
 type RunSelection struct {
 	PresetID     string                `json:"preset_id,omitempty"`
 	UseDraft     kernel.TreeID         `json:"use_draft,omitempty"`
 	Model        string                `json:"model,omitempty"`
-	ImageModel   string                `json:"image_model,omitempty"`
+	ImageModel   *string               `json:"image_model,omitempty"`
 	ImageParams  *domain.ImageParams   `json:"image_params,omitempty"`
 	Thinking     *kernel.ThinkingLevel `json:"thinking,omitempty"`
+	Tools        *[]string             `json:"tools,omitempty"`
+	Skills       *[]string             `json:"skills,omitempty"`
 	Inline       *InlineAgent          `json:"inline,omitempty"`
 	SystemPrompt string                `json:"system_prompt,omitempty"`
 	// Chat runs the chosen preset or draft as a chat (domain.RunOverrides).
@@ -44,14 +48,32 @@ type RunConfig struct {
 
 // ForRun freezes the agent sel chooses for one of owner's runs.
 func (u *ResolveRunConfig) ForRun(ctx context.Context, owner kernel.OwnerID, sel RunSelection) (RunConfig, error) {
-	ov := domain.RunOverrides{Thinking: sel.Thinking, ImageParams: sel.ImageParams, Chat: sel.Chat}
+	ov := domain.RunOverrides{
+		ImageParams: sel.ImageParams,
+		Chat:        sel.Chat,
+	}
 	if sel.Model != "" {
 		m := domain.CatalogModelID(sel.Model)
 		ov.Model = &m
 	}
-	if sel.ImageModel != "" {
-		im := domain.CatalogModelID(sel.ImageModel)
+	if sel.Thinking != nil && *sel.Thinking != "" {
+		th := *sel.Thinking
+		ov.Thinking = &th
+	}
+	if sel.ImageModel != nil {
+		im := domain.CatalogModelID(*sel.ImageModel)
 		ov.ImageModel = &im
+	}
+	if sel.Tools != nil {
+		tools := append([]string{}, *sel.Tools...)
+		ov.ToolGroups = &tools
+	}
+	if sel.Skills != nil {
+		skills := make([]domain.SkillName, len(*sel.Skills))
+		for i, k := range *sel.Skills {
+			skills[i] = domain.SkillName(k)
+		}
+		ov.Skills = &skills
 	}
 	res, err := u.Do(ctx, owner, choiceOf(sel), ov)
 	if err != nil {

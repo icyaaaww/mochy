@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/mochyai/mochy/internal/agent/domain"
@@ -138,5 +139,86 @@ func TestListAndGetAgents(t *testing.T) {
 	}
 	if _, err := get.Do(ctx, alice, "builtin:nope"); !errors.Is(err, domain.ErrPresetNotFound) {
 		t.Fatalf("get unknown builtin = %v", err)
+	}
+}
+
+func TestPatchPresetOverrides(t *testing.T) {
+	e := newEnv()
+	base := spec("Coder")
+	base.Description = "Writes clean Go"
+	base.Instructions = "Follow AGENTS.md strictly."
+	base.ImageModel = "img-1"
+	e.create(t, "p1", base)
+	e.create(t, "p2", spec("Reviewer"))
+	e.create(t, "p-chat", domain.Spec{Name: "Chatty", Mode: domain.ModeChat, Instructions: "Be concise."})
+
+	patch := NewPatchPresetOverrides(fakePresets{e.w}, e.groups, e.global, e.user)
+
+	// Sparse patch updates only whitelist fields and preserves Instructions, Description, Mode.
+	newModel := domain.CatalogModelID("m2")
+	newThinking := kernel.ThinkingOff
+	newTools := []string{"web"}
+	newSkills := []domain.SkillName{"sql"}
+	clearImg := domain.CatalogModelID("")
+	v, err := patch.Do(ctx, alice, "p1", 1, nil, domain.PresetOverrides{
+		Model:      &newModel,
+		ImageModel: &clearImg,
+		Thinking:   &newThinking,
+		ToolGroups: &newTools,
+		Skills:     &newSkills,
+	})
+	if err != nil {
+		t.Fatalf("PatchPresetOverrides = %v", err)
+	}
+	if v.Ref.Version != 2 || v.Spec.Name != "Coder" || v.Spec.Description != "Writes clean Go" ||
+		v.Spec.Instructions != "Follow AGENTS.md strictly." || v.Spec.Mode != domain.ModeAgent ||
+		v.Spec.Model != "m2" || v.Spec.ImageModel != "" || v.Spec.Thinking != kernel.ThinkingOff ||
+		!slices.Equal(v.Spec.ToolGroups, []string{"web"}) || !slices.Equal(v.Spec.Skills, []domain.SkillName{"sql"}) {
+		t.Fatalf("patched view = %+v", v)
+	}
+
+	// Optional rename + explicit empty slices clear tools/skills while keeping instructions.
+	renamed := "Coder Pro"
+	emptyTools := []string{}
+	emptySkills := []domain.SkillName{}
+	v2, err := patch.Do(ctx, alice, "p1", 2, &renamed, domain.PresetOverrides{
+		ToolGroups: &emptyTools,
+		Skills:     &emptySkills,
+	})
+	if err != nil {
+		t.Fatalf("second patch = %v", err)
+	}
+	if v2.Ref.Version != 3 || v2.Spec.Name != "Coder Pro" || v2.Spec.Instructions != "Follow AGENTS.md strictly." ||
+		len(v2.Spec.ToolGroups) != 0 || len(v2.Spec.Skills) != 0 {
+		t.Fatalf("second patched view = %+v", v2)
+	}
+
+	// Error cases.
+	taken := "Reviewer"
+	badTools := []string{"unknown-group"}
+	badSkills := []domain.SkillName{"missing-skill"}
+	chatTools := []string{"fs"}
+	for _, tc := range []struct {
+		name    string
+		id      domain.PresetID
+		version int64
+		rename  *string
+		ov      domain.PresetOverrides
+		want    error
+	}{
+		{"empty patch", "p1", 3, nil, domain.PresetOverrides{}, domain.ErrInvalidSpec},
+		{"stale version", "p1", 2, nil, domain.PresetOverrides{Model: &newModel}, domain.ErrConflict},
+		{"missing preset", "nope", 1, nil, domain.PresetOverrides{Model: &newModel}, domain.ErrPresetNotFound},
+		{"builtin read-only", "builtin:agent", 1, nil, domain.PresetOverrides{Model: &newModel}, domain.ErrBuiltinReadOnly},
+		{"duplicate name", "p1", 3, &taken, domain.PresetOverrides{}, domain.ErrNameTaken},
+		{"unknown tool group", "p1", 3, nil, domain.PresetOverrides{ToolGroups: &badTools}, domain.ErrInvalidSpec},
+		{"unknown skill", "p1", 3, nil, domain.PresetOverrides{Skills: &badSkills}, domain.ErrUnknownSkill},
+		{"chat mode conflict", "p-chat", 1, nil, domain.PresetOverrides{ToolGroups: &chatTools}, domain.ErrModeConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := patch.Do(ctx, alice, tc.id, tc.version, tc.rename, tc.ov); !errors.Is(err, tc.want) {
+				t.Fatalf("PatchPresetOverrides = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }

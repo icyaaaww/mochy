@@ -50,10 +50,11 @@ agent 上下文管的是“这次用哪个 agent、怎么配”。（上下文�
 4. PresetID 不能以 `builtin:` 开头。这个前缀留给内置 agent。
 5. 每次保存都带 version，由存储做版本 CAS。（CAS：存储里的版本号和带来的一致才写入，否则失败。）
 
-Preset 有三个命令：
+Preset 有四个命令：
 
 - `NewPreset`：校验 Spec 和 ID 前缀，把 version 设为 1，产生 PresetsChanged 事件。
 - `Update`：先校验，再整份替换 Spec，version 加一，产生 PresetsChanged。
+- `ApplyOverrides`：仅将非 nil 的白名单覆盖字段（`PresetOverrides`）和可选 `name` 叠加到当前 Spec 上，保留 `instructions`、`description`、`mode` 不变，复用 `Update` 校验不变式并递增 version。
 - `Delete`：硬删除（直接删掉这一行），产生 PresetsChanged。冻结的 RunConfig 和草稿各自持有完整副本，所以删除后不需要留墓碑（标记“已删除”的记录）（D-agent-13）。
 
 Preset 没有状态机，只有“存在”和“不存在”两种状态。
@@ -113,16 +114,30 @@ type CatalogModelID string // 不透明 ID，由 model 上下文解释，空值�
 type Spec struct {
 	Name, Description, Instructions string
 	Model      CatalogModelID // 可以为空
+	ImageModel CatalogModelID // 可以为空
 	Thinking   kernel.ThinkingLevel
 	Mode       Mode
 	ToolGroups []string // 只用字符串，不 import tool（D-agent-12）
 	Skills     []SkillName
 }
 
-type PresetRef struct { Kind string /* builtin|user|draft */; ID kernel.ID; Version int64 }
+type PresetRef struct { Kind string /* builtin|user|draft|inline */; ID kernel.ID; Version int64 }
 type PresetView struct { Ref PresetRef; Spec Spec; ReadOnly bool }
 
-type RunOverrides struct { Model *CatalogModelID; Thinking *kernel.ThinkingLevel } // 不持久化（D-agent-9）
+// 白名单见 domain/testdata/run-overrides.json；nil 表示继承，非 nil 空值/空切片表示显式清空
+type PresetOverrides struct {
+	Model      *CatalogModelID
+	ImageModel *CatalogModelID
+	Thinking   *kernel.ThinkingLevel
+	ToolGroups *[]string
+	Skills     *[]SkillName
+}
+
+type RunOverrides struct {
+	PresetOverrides
+	ImageParams *ImageParams
+	Chat        bool
+} // 不持久化（D-agent-9）
 type AgentChoice struct { PresetID kernel.ID; UseDraft kernel.TreeID } // 两个字段只能填一个
 
 type ModelCaps struct { ThinkingLevels []kernel.ThinkingLevel; ContextWindow int } // ContextWindow 单位是 token
@@ -216,6 +231,7 @@ func PromoteDraft(d Draft, base *Preset) (Preset, error)
 | GetAgent | query | Principal, PresetID | PresetView | Presets |
 | CreatePreset | command | Principal, PresetID（客户端生成）, Spec | PresetView（version=1） | ModelCatalog, ToolGroups, Presets |
 | UpdatePreset | command | Principal, PresetID, Spec, expectedVersion | PresetView | ModelCatalog, ToolGroups, Presets |
+| PatchPresetOverrides | command | Principal, PresetID, expectedVersion, `*name`, PresetOverrides | PresetView | ToolGroups, GlobalSkills, UserSkills, Presets |
 | DeletePreset | command | Principal, PresetID, expectedVersion | 无 | Presets |
 | GetDraft | query | Principal, TreeID | `*Draft`，不存在时为 nil | Atomic, Drafts |
 | EditDraft | command | 见表下说明 | Draft | Trees, Presets, Atomic, Drafts, ToolGroups |
@@ -302,7 +318,8 @@ type Presets interface {
 	Get(ctx context.Context, owner kernel.OwnerID, id kernel.ID) (domain.Preset, error)
 	List(ctx context.Context, owner kernel.OwnerID) ([]domain.Preset, error)
 	Create(ctx context.Context, p domain.Preset) (domain.Preset, error)
-	Save(ctx context.Context, p domain.Preset, expectedVersion int64) error
+	Save(ctx context.Context, p domain.Preset, expectedVersion int64) (domain.Preset, error)
+	Patch(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, name *string, ov domain.PresetOverrides) (domain.Preset, error)
 	Delete(ctx context.Context, owner kernel.OwnerID, id kernel.ID, expectedVersion int64) error
 }
 
@@ -361,7 +378,7 @@ type ToolGroups interface {
 外部从四个地方调到本上下文。
 
 - **agent/httpapi**：对外的 REST 接口，每个路由调对应的用例。
-  - `GET/POST /agents`，`GET/PUT/DELETE /agents/{id}`
+  - `GET/POST /agents`，`GET/PUT/PATCH/DELETE /agents/{id}`（`PATCH` 仅更新 `run-overrides.json` 白名单字段与可选 `name`，严格拒绝未知字段与空更新）
   - `GET/PUT/DELETE /trees/{tree}/agent-draft`
   - `POST /trees/{tree}/agent-draft/promote` 和 `.../save-as`。save-as 的请求体里带客户端生成的 id。
   - `GET /skills`

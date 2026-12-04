@@ -83,6 +83,17 @@ func (s *Store) Save(ctx context.Context, p domain.Preset, expectedVersion int64
 	return stored, err
 }
 
+func (s *Store) Patch(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, name *string, ov domain.PresetOverrides) (domain.Preset, error) {
+	var stored domain.Preset
+	err := s.write(ctx, func(tx store.Tx) error {
+		stored = domain.Preset{}
+		var err error
+		stored, err = s.patchPreset(tx, owner, id, expectedVersion, name, ov)
+		return err
+	})
+	return stored, err
+}
+
 func (s *Store) Delete(ctx context.Context, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64) error {
 	return s.write(ctx, func(tx store.Tx) error {
 		if _, _, err := deletePreset(tx, owner, id, expectedVersion); err != nil {
@@ -222,6 +233,50 @@ func (s *Store) replacePreset(tx store.Tx, p domain.Preset, expectedVersion int6
 		return domain.Preset{}, domain.ErrNameTaken
 	}
 	return stored, publish(s.db.Hints(), tx, actdomain.PrefHint{Owner: p.Owner(), Topic: topicPresets})
+}
+
+// patchPreset atomically removes the row at expectedVersion, applies sparse
+// overrides (and optional name) onto the exact deleted row's Spec via
+// domain.Preset.ApplyOverrides, and reinserts it keeping its stored position
+// and creation time. Any validation error or name clash rolls back the delete.
+func (s *Store) patchPreset(tx store.Tx, owner kernel.OwnerID, id domain.PresetID, expectedVersion int64, name *string, ov domain.PresetOverrides) (domain.Preset, error) {
+	var specJSON string
+	var pos, created, updated int64
+	err := query.Of(tx).QueryRow(
+		`DELETE FROM agent_presets WHERE owner = ? AND id = ? AND version = ? RETURNING position, created_at, updated_at, spec`,
+		string(owner), string(id), expectedVersion,
+	).Scan(&pos, &created, &updated, &specJSON)
+	if errors.Is(err, store.ErrNotFound) {
+		if _, err := getPreset(query.Of(tx), owner, id); err != nil {
+			return domain.Preset{}, err
+		}
+		return domain.Preset{}, domain.ErrConflict
+	}
+	if err != nil {
+		return domain.Preset{}, err
+	}
+	sp, err := decodeSpec(specJSON)
+	if err != nil {
+		return domain.Preset{}, err
+	}
+	cur, err := domain.RestorePreset(domain.PresetSnapshot{Owner: owner, ID: id, Version: expectedVersion, Spec: sp})
+	if err != nil {
+		return domain.Preset{}, err
+	}
+	cur = cur.AtPosition(pos).Stamped(unixMilli(created), unixMilli(updated))
+	next, _, err := cur.ApplyOverrides(ov, name)
+	if err != nil {
+		return domain.Preset{}, err
+	}
+	stored := next.AtPosition(pos).Stamped(unixMilli(created), s.now())
+	n, err := insertPresetRow(tx, stored)
+	if err != nil {
+		return domain.Preset{}, err
+	}
+	if n != 1 {
+		return domain.Preset{}, domain.ErrNameTaken
+	}
+	return stored, publish(s.db.Hints(), tx, actdomain.PrefHint{Owner: owner, Topic: topicPresets})
 }
 
 // deletePreset removes the row at expectedVersion and returns its
