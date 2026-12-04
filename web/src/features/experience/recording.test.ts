@@ -565,20 +565,20 @@ describe('what a turn holds (AI output only)', () => {
 
 describe('a turn: an entry call until it settles', () => {
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-  const settings = { model: 'glm-5' }
+  const settings = { kind: 'temporary' as const, chat: false, model: 'glm-5' }
 
   it('opens one turn per entry, starting from its snapshot and the action with its arguments', async () => {
     seam.setTransport(network(runs()))
     uninstall = recorder.installRecording()
     recorder.setRecordingConsent(true)
     const actions = await shell()
-    await actions.sendMessage({ text: 'hi', model: 'glm-5' })
+    await actions.sendMessage({ text: 'hi', selection: settings })
     await actions.regenerateMessage('s1', 'a1', settings)
     await actions.continueRun('s1', settings)
     await actions.editMessage('s1', 'u1', 'again', settings)
     await settle()
     expect(accepted().map((put) => put.body.events[1]?.meta)).toEqual([
-      { action: 'sendMessage', args: [{ text: 'hi', model: 'glm-5' }] },
+      { action: 'sendMessage', args: [{ text: 'hi', selection: settings }] },
       { action: 'regenerateMessage', args: ['s1', 'a1', settings] },
       { action: 'continueRun', args: ['s1', settings] },
       { action: 'editMessage', args: ['s1', 'u1', 'again', settings] },
@@ -955,7 +955,8 @@ describe('a turn on a new conversation’s draft', () => {
       }),
     })
     const { key } = await openDraft()
-    const sending = actions.sendMessage({ text: 'first', model: 'glm-5' })
+    const selection = { kind: 'temporary' as const, chat: false, model: 'glm-5' }
+    const sending = actions.sendMessage({ text: 'first', selection })
     actions.stopStreaming(key)
     // Another conversation's stop is not this turn's.
     actions.stopStreaming('s2')
@@ -965,7 +966,7 @@ describe('a turn on a new conversation’s draft', () => {
     expect(accepted()).toHaveLength(1)
     const put = accepted().at(0)
     expect(actionsOf(put)).toEqual([
-      { action: 'sendMessage', args: [{ text: 'first', model: 'glm-5' }] },
+      { action: 'sendMessage', args: [{ text: 'first', selection }] },
       { action: 'stopStreaming', args: [RECORDED_DRAFT_KEY] },
     ])
     expect(JSON.stringify(put?.body)).not.toContain(key)
@@ -1174,7 +1175,7 @@ describe('state reads', () => {
     const drafts = useDraftStore()
     drafts.open(drafts.ensureEmptyDraft().key)
     await actions.sendMessage({ text: 'first' })
-    await actions.editMessage('s1', 'u1', 'branch', {})
+    await actions.editMessage('s1', 'u1', 'branch')
     await settle()
     const keys = accepted().map((put) =>
       (put.body.events[0]!.meta?.api as Array<{ key: string }>).map((item) => item.key)
@@ -1213,8 +1214,8 @@ describe('state reads', () => {
         })
       ),
     })
-    await actions.regenerateMessage(fresh.key, 'a0', {})
-    await actions.editMessage('s1', 'u1', 'edited', {})
+    await actions.regenerateMessage(fresh.key, 'a0')
+    await actions.editMessage('s1', 'u1', 'edited')
     await settle()
     expect(accepted().map((put) => urls(put.body.events))).toEqual([
       [
@@ -1236,7 +1237,7 @@ describe('state reads', () => {
       ?.body.events.find((event) => event.kind === 'ui_action')
     expect(start?.meta).toEqual({
       action: 'regenerateMessage',
-      args: [RECORDED_DRAFT_KEY, 'a0', {}],
+      args: [RECORDED_DRAFT_KEY, 'a0'],
     })
     expect(JSON.stringify(accepted().map((put) => put.body))).not.toContain(fresh.key)
   })
@@ -1362,6 +1363,7 @@ describe('chat actions and replay', () => {
   it('hands the same recorded instance to the replay slot, one handler per listed action', async () => {
     const { createApp, defineComponent, h } = await import('vue')
     const actions = await import('@/features/experience/actions')
+    const { replayChatAction } = await import('@/features/experience/replayAction')
     const source = stubShell()
     let wrapped: ChatActions | undefined
     const app = createApp(
@@ -1374,14 +1376,14 @@ describe('chat actions and replay', () => {
     )
     app.use(pinia)
     const slot = actions.provideChatActionsSlot(app)
-    expect(() => actions.replayChatAction(slot, 'sendMessage', [])).toThrow()
+    expect(() => replayChatAction(slot, 'sendMessage', [])).toThrow()
     app.mount(document.createElement('div'))
     expect(slot.value).toBe(wrapped)
     expect(Object.keys(slot.value!).sort()).toEqual([...actions.RECORDED_CHAT_ACTIONS].sort())
     const target = { sessionId: 's1', messages: [], anchor: 3, branch: true }
-    actions.replayChatAction(slot, 'selectMapTarget', ['t1', target])
+    replayChatAction(slot, 'selectMapTarget', ['t1', target])
     expect(source.selectMapTarget).toHaveBeenCalledWith('t1', target)
-    expect(() => actions.replayChatAction(slot, 'loadSessionMessages', [])).toThrow()
+    expect(() => replayChatAction(slot, 'loadSessionMessages', [])).toThrow()
     app.unmount()
   })
 

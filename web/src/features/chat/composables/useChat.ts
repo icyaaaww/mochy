@@ -5,14 +5,15 @@ import {
   buildRunInputContent,
   createOptimisticUserMessage,
   runActivityKindForModel,
+  selectionMode,
+  selectionModel,
+  selectionPresetId,
 } from '@/features/chat/composables/chatRunHelpers'
 import { machineMountHooks } from '@/features/chat/composables/machineMountHooks'
 import { isEphemeralConversationId } from '@/shared/utils/conversationId'
 import { randomUUID } from '@/shared/utils/randomUUID'
 import { runActorName } from '@/features/chat/utils/runActorName'
 import type { ConversationTreeTarget } from '@/features/chat/utils/conversationTree'
-import { serializeChatSettings } from '@/features/agent/serializeChatSettings'
-import type { ChatRunSettings, WorkMode } from '@/features/agent/types'
 import { watch, onScopeDispose } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
@@ -64,7 +65,7 @@ import {
 import { debounce } from '@/shared/lib/debounce'
 import { extractConversationAvatars } from '@/features/chat/utils/responders'
 import { lastTextPreview, previewMessage } from '@/features/chat/utils/conversationPreview'
-import type { ActivityRun, AguiEvent, TurnInput } from '@/shared/types'
+import type { ActivityRun, AguiEvent, NativeAgentSelection, TurnInput } from '@/shared/types'
 import { mochyName, runInfo } from '@/shared/api/sse/mochyProfile'
 import { attachRunStop } from '@/features/chat/utils/runStop'
 import {
@@ -998,7 +999,7 @@ export function useChat() {
     const actor = actorName({
       model,
       agent,
-      mode: runInput.forwardedProps?.mode as WorkMode | undefined,
+      mode: selectionMode(runInput.agent),
     })
     const draft = 'draft' in target ? target.draft : undefined
     const view = 'view' in target ? target.view : undefined
@@ -1143,7 +1144,7 @@ export function useChat() {
       messagesMap: rows,
       model,
       agent,
-      mode: runInput.forwardedProps?.mode as WorkMode | undefined,
+      mode: selectionMode(runInput.agent),
       initialAssistantMsgId: aiMessageId,
       onInboxDelivered: (entry, msg) => inbox.onDelivered(streamConversationId, entry, msg),
       onInboxWithdrawn: (entries) => inbox.onWithdrawn(streamConversationId, entries),
@@ -1499,8 +1500,9 @@ export function useChat() {
   // A send from the composer: from the draft on screen, else from the open entry: from the
   // view over it (a map node's, or one whose send failed or stopped, again from where it
   // branches), from a new view when the entry is the demo, else on its own branch.
-  const sendMessage = async ({ text, attachments, ...settings }: ChatSend) => {
-    const { model, agent } = settings
+  const sendMessage = async ({ text, attachments, selection }: ChatSend) => {
+    const model = selectionModel(selection)
+    const agent = selectionPresetId(selection)
     const source = activeConversationId.value
     const draft = source ? undefined : drafts.get(drafts.openKey)
     const view = source ? (chatStore.viewOf(source) ?? demoView(source)) : undefined
@@ -1508,8 +1510,8 @@ export function useChat() {
     const normalizedText = text.trim()
     const attachmentCopies = (attachments ?? []).map((attachment) => ({ ...attachment }))
     const runInputContent = buildRunInputContent(normalizedText, attachmentCopies)
-    const { forwardedProps, queueOpts } = buildQueueOptions(
-      settings,
+    const { agent: runAgent, queueOpts } = buildQueueOptions(
+      selection,
       model ? modelCatalogStore.getModelById(model) : undefined
     )
     // 用户消息保持 'sending'：从"发出"到"后端回传首个 SSE 事件"这段(Phase A，消息在路上 /
@@ -1525,7 +1527,7 @@ export function useChat() {
       ...fields,
       runId: newRunId(),
       messages: [{ id: newMessage.id, role: 'user', content: runInputContent }],
-      forwardedProps,
+      ...(runAgent ? { agent: runAgent } : {}),
     })
 
     // A held send, one at a time: there is no branch yet to queue another on. A send from
@@ -1598,7 +1600,7 @@ export function useChat() {
   const regenerateMessage = async (
     conversationId: string,
     assistantMsgId: string,
-    settings: ChatRunSettings
+    selection?: NativeAgentSelection
   ) => {
     const msgList = displayMessages(conversationId)
     if (!msgList) return
@@ -1617,7 +1619,8 @@ export function useChat() {
     if (userIdx < 0) return // 没有可继续的用户消息，放弃
     const userMsg = msgList[userIdx]!
 
-    const { model, agent } = settings
+    const model = selectionModel(selection)
+    const agent = selectionPresetId(selection)
 
     if (isEphemeralConversationId(conversationId) || !userMsg.dbId) {
       // 未落库的消息（演示会话、草稿或视图里的、发送失败的）无法走后端 regenerate：回到这条
@@ -1625,7 +1628,7 @@ export function useChat() {
       const text = userMsg.inputText ?? userMsg.content
       const attachments = userMsg.attachments?.map((a) => ({ ...a }))
       reopenForResend(conversationId, msgList, userIdx)
-      await sendMessage({ ...settings, text, attachments })
+      await sendMessage({ selection, text, attachments })
       return
     }
 
@@ -1661,7 +1664,7 @@ export function useChat() {
             content: [{ type: 'text' as const, text: userMsg.content }],
           },
         ],
-        forwardedProps: serializeChatSettings(settings),
+        ...(selection ? { agent: selection } : {}),
       },
       model,
       agent,
@@ -1672,14 +1675,15 @@ export function useChat() {
   // options: go on on another channel than the branch's last run called.
   const continueRun = async (
     conversationId: string,
-    settings: ChatRunSettings,
+    selection?: NativeAgentSelection,
     { switchChannel, channel }: ContinueOptions = {}
   ) => {
     // From the view shown (a map node's), else from a view of the demo, else on the entry.
     const view = chatStore.viewOf(conversationId) ?? demoView(conversationId)
     const msgList = view ? view.messages : messages.value[conversationId]
     if (!msgList) return
-    const { model, agent } = settings
+    const model = selectionModel(selection)
+    const agent = selectionPresetId(selection)
 
     if (!view) cancelResume(conversationId)
 
@@ -1714,7 +1718,7 @@ export function useChat() {
         continue: true,
         ...(switchChannel ? { switchChannel: true, ...(channel ? { channel } : {}) } : {}),
         messages: [],
-        forwardedProps: serializeChatSettings(settings),
+        ...(selection ? { agent: selection } : {}),
       },
       model,
       agent,
@@ -1726,7 +1730,7 @@ export function useChat() {
     conversationId: string,
     userMsgId: string,
     nextText: string,
-    settings: ChatRunSettings,
+    selection?: NativeAgentSelection,
     nextAttachments?: ImageAttachment[]
   ) => {
     const msgList = displayMessages(conversationId)
@@ -1744,7 +1748,7 @@ export function useChat() {
       (!original.dbId && original.parentDbId === undefined)
     ) {
       reopenForResend(conversationId, msgList, userIdx)
-      await sendMessage({ ...settings, text: normalizedText, attachments })
+      await sendMessage({ selection, text: normalizedText, attachments })
       return
     }
 
@@ -1775,7 +1779,7 @@ export function useChat() {
       attachments: attachments.length > 0 ? attachments : undefined,
       timestamp: Date.now(),
       status: 'sending',
-      model: settings.model,
+      model: selectionModel(selection),
       branch: optimisticBranch,
     }
     view.messages.push(newMessage)
@@ -1793,10 +1797,10 @@ export function useChat() {
             content: buildRunInputContent(normalizedText, attachments),
           },
         ],
-        forwardedProps: serializeChatSettings(settings),
+        ...(selection ? { agent: selection } : {}),
       },
-      model: settings.model,
-      agent: settings.agent,
+      model: selectionModel(selection),
+      agent: selectionPresetId(selection),
       titleSeed: normalizedText,
     })
   }

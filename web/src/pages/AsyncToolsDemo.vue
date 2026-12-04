@@ -39,15 +39,18 @@ const send = async (text: string, systemPrompt = DEFAULT_PROMPT) => {
   try {
     await chat.sendMessage({
       text,
-      model: model.value,
-      thinking: 'off',
       attachments: [],
-      agentConfig: {
-        tools: ['runner'],
-        skills: [],
-        system_prompt: systemPrompt,
+      selection: {
+        kind: 'temporary',
+        chat: false,
+        model: model.value,
+        thinking: 'off',
+        inline: {
+          tools: ['runner'],
+          skills: [],
+          instructions: systemPrompt,
+        },
       },
-      mode: 'agent',
     })
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : String(reason)

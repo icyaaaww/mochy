@@ -61,7 +61,11 @@ describe('useChat tree_id backfill for deep-linked forked branches', () => {
 
     // Forking via editMessage sends threadId = treeId (never branchId).
     const userMsg = chat.messages.value[branchId]![0]!
-    await chat.editMessage(branchId, userMsg.id, 'edited prompt', { model: 'gpt-4o' })
+    await chat.editMessage(branchId, userMsg.id, 'edited prompt', {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-4o',
+    })
     expect(api.streamChatMessage).toHaveBeenCalledTimes(1)
     expect(vi.mocked(api.streamChatMessage).mock.calls[0]![0].threadId).toBe(treeId)
   })

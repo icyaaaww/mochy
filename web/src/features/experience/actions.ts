@@ -1,11 +1,12 @@
 import { inject, shallowRef, type App, type InjectionKey, type ShallowRef } from 'vue'
-import type { ChatRunSettings } from '@/features/agent/types'
 import type { AskUserAnswerPayload } from '@/features/chat/composables/askUserQuestion'
+import type { NativeAgentSelection } from '@/shared/types'
 import {
   findAskUserCard,
   type AskUserSubmitOutcome,
 } from '@/features/chat/composables/useAskUserCard'
 import { useSessionInbox } from '@/features/chat/composables/sessionInbox'
+import { selectionModel } from '@/features/chat/composables/chatRunHelpers'
 import type { useChat } from '@/features/chat/composables/useChat'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
@@ -160,36 +161,41 @@ export function recordChatActions(source: ShellActions): ChatActions {
       'sendMessage',
       source.sendMessage,
       () => shown(),
-      ({ text, model }) => ({
+      ({ text, selection }) => ({
         preview: preview(text),
-        model,
+        model: selectionModel(selection),
       })
     ),
     regenerateMessage: turn(
       'regenerateMessage',
       source.regenerateMessage,
       first,
-      (conversationId: string, assistantMsgId: string, settings: ChatRunSettings) => ({
+      (conversationId: string, assistantMsgId: string, selection?: NativeAgentSelection) => ({
         preview: preview(lastUserText(conversationId, assistantMsgId)),
-        model: settings.model,
+        model: selectionModel(selection),
       })
     ),
     continueRun: turn(
       'continueRun',
       source.continueRun,
       first,
-      (conversationId: string, settings: ChatRunSettings) => ({
+      (conversationId: string, selection?: NativeAgentSelection) => ({
         preview: preview(lastUserText(conversationId)),
-        model: settings.model,
+        model: selectionModel(selection),
       })
     ),
     editMessage: turn(
       'editMessage',
       source.editMessage,
       first,
-      (_conversationId: string, _userMsgId: string, text: string, settings: ChatRunSettings) => ({
+      (
+        _conversationId: string,
+        _userMsgId: string,
+        text: string,
+        selection?: NativeAgentSelection
+      ) => ({
         preview: preview(text),
-        model: settings.model,
+        model: selectionModel(selection),
       })
     ),
     switchMessageBranch: recorded('switchMessageBranch', source.switchMessageBranch, first),
@@ -211,39 +217,4 @@ export function recordChatActions(source: ShellActions): ChatActions {
   const slot = inject(CHAT_ACTIONS, undefined)
   if (slot) slot.value = actions
   return actions
-}
-
-// A recording made while a send took its fields one by one holds them in this order, the
-// last argument holding the image settings; it replays as the one send it was.
-const POSITIONAL_SEND = [
-  'text',
-  'model',
-  'thinking',
-  'attachments',
-  'agent',
-  'systemPrompt',
-  'agentConfig',
-  'mode',
-] as const
-const recordedSend = (args: unknown[]): unknown[] =>
-  typeof args[0] === 'string'
-    ? [
-        {
-          ...Object.fromEntries(POSITIONAL_SEND.map((field, i) => [field, args[i]])),
-          ...(args[8] as object | undefined),
-        },
-      ]
-    : args
-
-export function replayChatAction(
-  slot: ShallowRef<ChatActions | undefined>,
-  name: string,
-  args: unknown[]
-): unknown {
-  const actions = slot.value
-  if (!actions) throw new Error('聊天界面尚未挂载')
-  if (!(RECORDED_CHAT_ACTIONS as readonly string[]).includes(name))
-    throw new Error(`未知聊天操作：${name}`)
-  const action = actions[name as RecordedChatAction] as (...a: unknown[]) => unknown
-  return action(...(name === 'sendMessage' ? recordedSend(args) : args))
 }

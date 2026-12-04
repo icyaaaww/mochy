@@ -31,7 +31,7 @@ const draft = ref<DraftConfig>({
   tools: [],
   skills: [],
   thinking: 'high',
-  instruction: '',
+  imageModel: '',
 })
 const store = useChatStore()
 const machines = useMachineStore()
@@ -808,7 +808,7 @@ onBeforeUnmount(() => {
         <aside class="flex min-w-0 flex-col gap-4">
           <section class="rounded-xl border border-border/70 p-2" aria-label="挂载的电脑">
             <SessionPanelSections
-              v-model="draft"
+              :draft="draft"
               section="machine"
               :conversation-id="CONV"
               :tools="[]"

@@ -9,6 +9,7 @@ import { agent, fillStores, settingsRouter } from './agentPages.testkit'
 
 vi.mock('@/features/agent/api/agentApi', () => ({
   fetchAgents: vi.fn(),
+  patchAgentOverrides: vi.fn(),
   reorderAgents: vi.fn(),
 }))
 vi.mock('@/features/provider/api/providerApi', () => ({

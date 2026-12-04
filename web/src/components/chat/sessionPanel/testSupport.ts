@@ -23,7 +23,7 @@ export const draft = (overrides: Partial<DraftConfig> = {}): DraftConfig => ({
   tools: ['web'],
   skills: [],
   thinking: 'high',
-  instruction: '',
+  imageModel: '',
   ...overrides,
 })
 

@@ -203,7 +203,8 @@ export async function streamActivity(
   signal: AbortSignal,
   apply: (update: ActivityUpdate) => void,
   alive?: () => void,
-  onPrefChanged?: (topic: PreferenceTopic) => void
+  onPrefChanged?: (topic: PreferenceTopic) => void,
+  onPresetsChanged?: () => void
 ) {
   await streamSse(
     getRuntimeApiUrl('/api/activity/stream'),
@@ -226,8 +227,11 @@ export async function streamActivity(
           apply({ activities: mapNativeTrees(payload.trees) })
         } else if (message.event === 'pref-changed') {
           const payload = JSON.parse(message.data) as { topic?: unknown }
-          if (isPreferenceTopic(payload.topic)) {
+          if (payload.topic === 'agent.presets') {
+            onPresetsChanged?.()
+          } else if (isPreferenceTopic(payload.topic)) {
             onPrefChanged?.(payload.topic)
+            if (payload.topic === '*') onPresetsChanged?.()
           }
         }
       },

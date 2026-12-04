@@ -54,6 +54,7 @@ const world = (over: Partial<ModelWorld> = {}): ModelWorld => ({
 })
 const agent = (over: Partial<Agent> = {}): Agent => ({
   id: 'a1',
+  version: 1,
   name: '代码助手',
   description: '读代码',
   system_prompt: '先读代码再动手。',

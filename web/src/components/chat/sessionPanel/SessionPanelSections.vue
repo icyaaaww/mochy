@@ -22,8 +22,8 @@ import type { SessionResource } from './sessionResources'
 
 export type PanelSection = 'machine' | 'tools' | 'skills' | 'running' | 'usage'
 
-const draft = defineModel<DraftConfig>({ required: true })
 const props = defineProps<{
+  draft: DraftConfig
   section: PanelSection
   conversationId?: string | null
   tools: ToolOption[]
@@ -37,6 +37,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   stop: [item: SessionResource]
   open: [item: SessionResource]
+  'update-tools': [tools: string[]]
+  'update-skills': [skills: string[]]
   'select-image-model': [modelId: string]
 }>()
 
@@ -58,14 +60,16 @@ async function mount(id: string) {
   }
 }
 function toggleTool(id: string) {
-  draft.value.tools = draft.value.tools.includes(id)
-    ? draft.value.tools.filter((t) => t !== id)
-    : props.tools.filter((t) => [...draft.value.tools, id].includes(t.id)).map((t) => t.id)
+  const nextTools = props.draft.tools.includes(id)
+    ? props.draft.tools.filter((t) => t !== id)
+    : props.tools.filter((t) => [...props.draft.tools, id].includes(t.id)).map((t) => t.id)
+  emit('update-tools', nextTools)
 }
 function toggleSkill(name: string) {
-  draft.value.skills = draft.value.skills.includes(name)
-    ? draft.value.skills.filter((s) => s !== name)
-    : [...draft.value.skills, name]
+  const nextSkills = props.draft.skills.includes(name)
+    ? props.draft.skills.filter((s) => s !== name)
+    : [...props.draft.skills, name]
+  emit('update-skills', nextSkills)
 }
 const kindIcon: Record<SessionResource['kind'], unknown> = {
   task: TerminalSquare,
@@ -73,7 +77,7 @@ const kindIcon: Record<SessionResource['kind'], unknown> = {
 }
 const showEnded = ref(false)
 const imageModelMenuOpen = ref(false)
-const activeImageModelId = computed(() => props.selectedImageModel ?? draft.value.imageModel ?? '')
+const activeImageModelId = computed(() => props.selectedImageModel ?? props.draft.imageModel)
 const activeImageModelName = computed(() => {
   const id = activeImageModelId.value
   if (!id) return '未选择'
@@ -192,13 +196,13 @@ const toolIcon = (id: string) =>
         </button>
         <Collapse :open="imageModelMenuOpen" lazy>
           <div
-            v-if="imageModels?.length"
+            v-if="imageModels?.length || activeImageModelId"
             class="section-list pt-0.5"
             role="radiogroup"
             aria-label="可用画图模型"
           >
             <button
-              v-for="m in imageModels"
+              v-for="m in [{ id: '', name: '未选择' }, ...(imageModels ?? [])]"
               :key="m.id"
               type="button"
               role="radio"

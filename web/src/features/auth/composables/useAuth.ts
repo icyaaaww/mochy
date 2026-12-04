@@ -5,6 +5,7 @@ import { useAuthStore } from '@/features/auth/stores/authStore'
 import { getRuntimeApiUrl, isApiClientError, setUnauthorizedHandler } from '@/shared/api'
 import type { AuthState, UserInfo } from '@/shared/types'
 import { getNavigation } from '@/shared/composables/useNavigation'
+import { notifyAccountReset } from '@/shared/lib/accountReset'
 import { removeAppStorage } from '@/shared/lib/storage/appStorage'
 import { readJsonCache, writeJsonCache } from '@/shared/lib/storage/jsonCache'
 import { revokeClientExecutor } from '@/shared/services/clientExecutor'
@@ -23,6 +24,7 @@ const AUTH_USER_CACHE_VERSION = 1
 const resetChat = () => {
   useDraftStore().reset()
   useChatStore().reset()
+  notifyAccountReset()
 }
 
 // 首次检查只跑一次；并发调用共享同一个 Promise

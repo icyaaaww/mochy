@@ -17,9 +17,13 @@ vi.mock('@/features/agent/api/agentApi', () => ({
     agents: [
       {
         id: 'reviewer',
+        version: 1,
+        mode: 'agent',
         name: 'Reviewer',
         system_prompt: 'review',
         model: 'first-model',
+        tools: ['web'],
+        skills: [],
         created_at: '',
         updated_at: '',
       },
@@ -36,6 +40,7 @@ vi.mock('@/features/agent/api/agentApi', () => ({
   fetchRegistrySkills: vi.fn(async () => ({ skills: [] })),
   createAgent: vi.fn(),
   updateAgent: vi.fn(),
+  patchAgentOverrides: vi.fn(),
   reorderAgents: vi.fn(),
 }))
 // The model list as the rules read it: the same models, no channels, so the first is used.
@@ -163,11 +168,9 @@ describe('Agent chat configuration ownership', () => {
     })
     await flushPromises()
     const controls = w.findComponent(SessionPanel)
-    controls.vm.$emit('update:modelValue', {
-      ...controls.props('modelValue'),
-      instruction: 'edited',
-      tools: [],
-    })
+    const thinking = () => w.findComponent(ThinkingControl)
+    thinking().vm.$emit('update:modelValue', 'low')
+    controls.vm.$emit('update-tools', [])
     await flushPromises()
     w.findComponent(ChatCard).vm.$emit('back')
     await w.setProps({ draftKey: 'draft-1' })
@@ -178,17 +181,17 @@ describe('Agent chat configuration ownership', () => {
       draftKey: null,
       conversation: { id: 'tree_1', title: 'New Chat', updatedAt: 0, unreadCount: 0 },
     })
-    expect(controls.props('modelValue').instruction).toBe('edited')
+    expect(controls.props('draft').thinking).toBe('low')
     await w.setProps({
       conversationId: 'tree_2',
       conversation: { id: 'tree_2', title: 'Other', updatedAt: 0, unreadCount: 0 },
     })
-    expect(controls.props('modelValue')).toMatchObject({ instruction: 'edited', tools: [] })
+    expect(controls.props('draft')).toMatchObject({ thinking: 'low', tools: [] })
     expect(w.findComponent(ComposerResponder).props('modified')).toBe(true)
-    controls.vm.$emit('update:modelValue', { ...controls.props('modelValue'), instruction: 'new' })
+    thinking().vm.$emit('update:modelValue', 'off')
     await flushPromises()
     await w.setProps({ configurationActive: false })
-    expect(controls.props('modelValue').instruction).toBe('new')
+    expect(controls.props('draft').thinking).toBe('off')
     w.unmount()
   })
   it("an existing conversation continues with its last reply, keeping that instance's edits", async () => {
@@ -198,7 +201,7 @@ describe('Agent chat configuration ownership', () => {
     responder.vm.$emit('select', 'reviewer')
     await flushPromises()
     const controls = w.findComponent(SessionPanel)
-    controls.vm.$emit('update:modelValue', { ...controls.props('modelValue'), instruction: 'mine' })
+    w.findComponent(ThinkingControl).vm.$emit('update:modelValue', 'low')
     await flushPromises()
     await w.setProps({
       conversationId: 'tree_existing',
@@ -210,7 +213,7 @@ describe('Agent chat configuration ownership', () => {
     responder.vm.$emit('mode-change', 'agent')
     responder.vm.$emit('select', 'reviewer')
     await flushPromises()
-    expect(controls.props('modelValue').instruction).toBe('mine')
+    expect(controls.props('draft').thinking).toBe('low')
     w.unmount()
   })
   it('a mode change closes the thinking slider, which stays in both modes', async () => {
@@ -226,15 +229,11 @@ describe('Agent chat configuration ownership', () => {
     expect(thinking().props('open')).toBe(false)
     w.unmount()
   })
-  it('adds the same settings to send, retry and edit; Chat pauses capabilities without changing the draft', async () => {
+  it('adds the same selection to send, retry and edit; Chat pauses capabilities without changing the draft', async () => {
     const w = mountCard()
     await flushPromises()
     const controls = w.findComponent(SessionPanel)
-    controls.vm.$emit('update:modelValue', {
-      ...controls.props('modelValue'),
-      thinking: 'off',
-      instruction: 'custom',
-    })
+    w.findComponent(ThinkingControl).vm.$emit('update:modelValue', 'off')
     await flushPromises()
     const card = w.findComponent(ChatCard)
     card.vm.$emit('send', { text: 'hello' })
@@ -242,17 +241,24 @@ describe('Agent chat configuration ownership', () => {
     card.vm.$emit('edit-message', { messageId: 'm', text: 'edit' })
     for (const event of ['send', 'regenerate', 'edit-message'])
       expect(w.emitted(event)?.[0]?.[0]).toMatchObject({
-        mode: 'agent',
-        thinking: 'off',
-        agentConfig: { tools: ['web'], system_prompt: 'custom' },
+        selection: {
+          kind: 'temporary',
+          chat: false,
+          thinking: 'off',
+          inline: { tools: ['web'], instructions: '', skills: [] },
+        },
       })
     w.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
     await flushPromises()
     card.vm.$emit('send', { text: 'chat' })
-    const sent = w.emitted('send')?.[1]?.[0]
-    expect(sent).toMatchObject({ mode: 'chat', thinking: 'off', systemPrompt: 'custom' })
-    expect(sent).not.toHaveProperty('agentConfig')
-    expect(controls.props('modelValue').tools).toEqual(['web'])
+    const sent = w.emitted('send')?.[1]?.[0] as { selection?: Record<string, unknown> }
+    expect(sent?.selection).toEqual({
+      kind: 'temporary',
+      chat: true,
+      model: 'first-model',
+      thinking: 'off',
+    })
+    expect(controls.props('draft').tools).toEqual(['web'])
     w.unmount()
   })
   it('reopening a conversation continues with the mode, preset and model of its last reply', async () => {

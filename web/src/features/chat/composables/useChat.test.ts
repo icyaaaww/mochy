@@ -8,7 +8,7 @@ import { useConversationSync } from '@/features/chat/composables/useConversation
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useDraftStore } from '@/features/chat/stores/draftStore'
 import { ApiClientError } from '@/shared/api/errors'
-import type { NativeMessageRow } from '@/shared/types'
+import type { NativeMessageRow, TemporaryAgentSelection } from '@/shared/types'
 import { nativeRow, nativeToolResultRow } from '@/features/chat/__tests__/nativeRowFixture'
 import {
   abortError as createAbortError,
@@ -19,6 +19,11 @@ import {
   pendingStreams,
   resetPendingStreams,
 } from '@/features/chat/__tests__/manualChatStream'
+
+const tempSel = (
+  model: string,
+  extra?: Partial<TemporaryAgentSelection>
+): TemporaryAgentSelection => ({ kind: 'temporary', chat: false, model, ...extra })
 
 const HIST_TS = '2026-10-02T00:00:00Z'
 const histRow = (
@@ -107,7 +112,11 @@ describe('useChat', () => {
     const chat = useChat()
     openNewDraft()
     const attachments = [{ mimeType: 'image/png', data: '', s3Key: 'images/photo.png' }]
-    const sending = chat.sendMessage({ text: '', model: 'model-a', thinking: 'off', attachments })
+    const sending = chat.sendMessage({
+      text: '',
+      attachments,
+      selection: tempSel('model-a', { thinking: 'off' }),
+    })
     const user = chat.messages.value[chat.activeConversationId.value ?? '']?.find(
       (message) => message.role === 'user'
     )
@@ -123,24 +132,14 @@ describe('useChat', () => {
   it('sends runtime Agent config only for Agent runs', async () => {
     const { sendMessage } = useChat()
     openNewDraft()
-    const config = { system_prompt: 'short', tools: ['web'], skills: [] }
-    const first = sendMessage({
-      text: 'agent',
-      model: 'model-a',
-      agentConfig: config,
-      mode: 'agent',
-    })
-    expect(getPendingStream(0).request.forwardedProps).toMatchObject({
-      mode: 'agent',
-      agent_config: config,
-    })
+    const inline = { instructions: 'short', tools: ['web'], skills: [] }
+    const first = sendMessage({ text: 'agent', selection: tempSel('model-a', { inline }) })
+    expect(getPendingStream(0).request.agent).toEqual(tempSel('model-a', { inline }))
     getPendingStream(0).callbacks.onDone?.()
     getPendingStream(0).resolve()
     await first
-    const second = sendMessage({ text: 'chat', model: 'model-a', mode: 'chat' })
-    expect(getPendingStream(1).request.forwardedProps?.mode).toBe('chat')
-    expect(getPendingStream(1).request.forwardedProps).not.toHaveProperty('agent_config')
-    expect(getPendingStream(1).request.forwardedProps).not.toHaveProperty('agent')
+    const second = sendMessage({ text: 'chat', selection: tempSel('model-a', { chat: true }) })
+    expect(getPendingStream(1).request.agent).toEqual(tempSel('model-a', { chat: true }))
     getPendingStream(1).resolve()
     await second
   })
@@ -1600,7 +1599,6 @@ describe('useChat', () => {
       content: [{ type: 'text', text: 'also B' }],
       submission_id: expect.any(String),
       deliver: 'next_call',
-      forwardedProps: {},
     })
     expect(store.queuedInputs[convId]).toMatchObject([{ inboxId: 42, status: 'queued' }])
 
@@ -1704,7 +1702,6 @@ describe('useChat', () => {
       content: [{ type: 'text', text: 'second' }],
       submission_id: expect.any(String),
       deliver: 'next_call',
-      forwardedProps: {},
     })
     expect(store.queuedInputs[id]).toMatchObject([{ inboxId: 7, text: 'second', status: 'queued' }])
     // The turn is the queued item now, not a bubble that the next history load drops.
@@ -2002,10 +1999,11 @@ describe('useChat', () => {
           timestamp: 2,
           status: 'error',
         })
+        const sel = { kind: 'temporary' as const, chat: false, model: 'grok-test' }
         const promise =
           action === 'edit'
-            ? chat.editMessage(id, user.id, '编辑后的问题', { model: 'grok-test' })
-            : chat.regenerateMessage(id, 'failed', { model: 'grok-test' })
+            ? chat.editMessage(id, user.id, '编辑后的问题', sel)
+            : chat.regenerateMessage(id, 'failed', sel)
         const stream = getPendingStream(0)
         // Settle even on assertion failure so this test cannot leak a pending run.
         stream.resolve()
@@ -2083,8 +2081,7 @@ describe('useChat', () => {
         })
         const promise = chat.sendMessage({
           text: '新的方向',
-          model: 'model-a',
-          thinking: 'off',
+          selection: { kind: 'temporary', chat: false, model: 'model-a', thinking: 'off' },
           attachments: [{ mimeType: 'image/png', data: '', s3Key: 'fork/image.png' }],
         })
         const stream = getPendingStream(0)
@@ -2173,8 +2170,8 @@ describe('useChat', () => {
           retryable: false,
         })
       )
-      await chat.sendMessage({ text: '新的方向', model: 'invalid-model' })
-      const retry = chat.sendMessage({ text: '新的方向', model: 'valid-model' })
+      await chat.sendMessage({ text: '新的方向', selection: tempSel('invalid-model') })
+      const retry = chat.sendMessage({ text: '新的方向', selection: tempSel('valid-model') })
       const request = getPendingStream(0).request
       getPendingStream(0).resolve()
       await retry
@@ -2200,7 +2197,7 @@ describe('useChat', () => {
       vi.mocked(streamChatMessage).mockRejectedValueOnce(
         new ApiClientError({ kind: 'http', message: 'rejected', status: 400, retryable: false })
       )
-      await chat.sendMessage({ text: '新的方向', model: 'invalid-model' })
+      await chat.sendMessage({ text: '新的方向', selection: tempSel('invalid-model') })
       expect(chat.activeConversationId.value).toBe(id)
       expect(store.viewOf(id)).toBeDefined()
       expect(useDraftStore().rows).toEqual([])
@@ -2250,7 +2247,7 @@ describe('useChat', () => {
       const avatars = [{ type: 'model' as const, id: 'model-a' }]
       chat.conversations.value.find((c) => c.id === id)!.avatars = avatars
       admission.held = true
-      const retry = chat.regenerateMessage(id, 'assistant-err', { model: 'model-a' })
+      const retry = chat.regenerateMessage(id, 'assistant-err', tempSel('model-a'))
       expect(drafts.rows).toEqual([])
       accept(getPendingStream(0), 'session_retry')
       const opened = chat.conversations.value.find((c) => c.id === 'session_retry')
@@ -2353,10 +2350,11 @@ describe('useChat', () => {
       // The rejected start stays in the fork, which still branches at 101.
       const failed = chat.displayMessages(id)?.at(-1)
       expect(failed?.role).toBe('assistant')
-      const retry = chat.regenerateMessage(id, failed?.id ?? '', {
-        model: 'valid-model',
-        mode: 'chat',
-      })
+      const retry = chat.regenerateMessage(
+        id,
+        failed?.id ?? '',
+        tempSel('valid-model', { chat: true })
+      )
       expect(getPendingStream(0).request.branchParentMessageId).toBe(101)
       expect(getPendingStream(0).request.threadId).toBe('tree_backend')
       getPendingStream(0).resolve()
@@ -2432,13 +2430,14 @@ describe('useChat', () => {
         activeConversationId
       )
 
-      const agentConfig = { system_prompt: '当前重试指令', tools: [], skills: [] }
+      const inline = { instructions: '当前重试指令', tools: [], skills: [] }
       admission.next = 'session_retry'
       const promise = regenerateMessage(conversationId, 'assistant-err', {
+        kind: 'temporary',
+        chat: false,
         model: 'gpt-x',
-        mode: 'agent',
         thinking: 'off',
-        agentConfig,
+        inline,
       })
 
       // 重新生成在新枝里进行（202 一到就是它的条目）：失败的 assistant 被一条 streaming
@@ -2459,10 +2458,12 @@ describe('useChat', () => {
       expect(stream.request.threadId).toBe('tree_backend')
       expect(stream.request.sessionId).toBe(conversationId)
       expect(stream.request.branchParentMessageId).toBe(101)
-      expect(stream.request.forwardedProps).toMatchObject({
-        mode: 'agent',
+      expect(stream.request.agent).toEqual({
+        kind: 'temporary',
+        chat: false,
+        model: 'gpt-x',
         thinking: 'off',
-        agent_config: agentConfig,
+        inline,
       })
 
       emitEvent(stream, { type: 'RUN_STARTED', threadId: 'tree_backend', runId: 'run-r' })
@@ -2487,7 +2488,7 @@ describe('useChat', () => {
       const original = { mimeType: 'image/png', data: '', s3Key: 'original' }
       messages.value[id]![0]!.attachments = [original]
       const attachments = keys.map((s3Key) => ({ mimeType: 'image/png', data: '', s3Key }))
-      const promise = editMessage(id, 'user-1', text, { model: 'gpt-y' }, attachments)
+      const promise = editMessage(id, 'user-1', text, tempSel('gpt-y'), attachments)
       const stream = getPendingStream(0)
       expect(stream.request.messages[0]!.content).toEqual([
         ...(text ? [{ type: 'text', text }] : []),
@@ -2513,12 +2514,13 @@ describe('useChat', () => {
         'session_edit_1'
       )
 
-      const agentConfig = { system_prompt: '当前编辑指令', tools: ['web'], skills: [] }
+      const inline = { instructions: '当前编辑指令', tools: ['web'], skills: [] }
       const promise = editMessage(conversationId, 'user-1', '编辑后的问题', {
+        kind: 'temporary',
+        chat: false,
         model: 'gpt-y',
-        mode: 'agent',
         thinking: 'off',
-        agentConfig,
+        inline,
       })
 
       expect(pendingStreams).toHaveLength(1)
@@ -2527,10 +2529,12 @@ describe('useChat', () => {
       expect(stream.request.threadId).toBe('tree_backend')
       expect(stream.request.sessionId).toBe(conversationId)
       expect(stream.request.branchFromRoot).toBe(true)
-      expect(stream.request.forwardedProps).toMatchObject({
-        mode: 'agent',
+      expect(stream.request.agent).toEqual({
+        kind: 'temporary',
+        chat: false,
+        model: 'gpt-y',
         thinking: 'off',
-        agent_config: agentConfig,
+        inline,
       })
       expect(JSON.stringify(stream.request.messages[0]?.content)).toContain('编辑后的问题')
       // 编辑在新条目里进行，原条目保持原样
@@ -2567,7 +2571,7 @@ describe('useChat', () => {
       ]
       activeConversationId.value = conversationId
 
-      await regenerateMessage(conversationId, 'assistant-err', {})
+      await regenerateMessage(conversationId, 'assistant-err')
       expect(pendingStreams).toHaveLength(0)
     })
   })
@@ -2610,17 +2614,13 @@ describe('useChat', () => {
       return conversationId
     }
 
+    const gptX = { kind: 'temporary' as const, chat: false, model: 'gpt-x' }
     it('以当前会话和设置发起 continue 请求，不追加用户轮，并压入流式占位', async () => {
       const chat = useChat()
       const conversationId = seedInterrupted(chat)
-      const agentConfig = { system_prompt: '当前指令', tools: [], skills: [] }
+      const inline = { instructions: '当前指令', tools: [], skills: [] }
 
-      const promise = chat.continueRun(conversationId, {
-        model: 'gpt-x',
-        mode: 'agent',
-        thinking: 'off',
-        agentConfig,
-      })
+      const promise = chat.continueRun(conversationId, { ...gptX, thinking: 'off', inline })
 
       const stream = getPendingStream(0)
       expect(stream.request).toMatchObject({
@@ -2629,11 +2629,7 @@ describe('useChat', () => {
         continue: true,
         messages: [],
       })
-      expect(stream.request.forwardedProps).toMatchObject({
-        mode: 'agent',
-        thinking: 'off',
-        agent_config: agentConfig,
-      })
+      expect(stream.request.agent).toEqual({ ...gptX, thinking: 'off', inline })
       expect(stream.request.regenerate).toBeUndefined()
       expect(stream.request.branchParentMessageId).toBeUndefined()
       expect(stream.request.switchChannel).toBeUndefined()
@@ -2665,7 +2661,7 @@ describe('useChat', () => {
     ])('换渠道继续（%s）：同一个 continue 请求带上它', async (_, options, expected) => {
       const chat = useChat()
       const conversationId = seedInterrupted(chat)
-      const promise = chat.continueRun(conversationId, { model: 'gpt-x' }, options)
+      const promise = chat.continueRun(conversationId, gptX, options)
       const stream = getPendingStream(0)
       expect(stream.request).toMatchObject({ continue: true, ...expected, messages: [] })
       if (!('channel' in expected)) expect(stream.request.channel).toBeUndefined()
@@ -2678,7 +2674,7 @@ describe('useChat', () => {
     it('不换渠道时，单给 channel 不发', async () => {
       const chat = useChat()
       const conversationId = seedInterrupted(chat)
-      const promise = chat.continueRun(conversationId, { model: 'gpt-x' }, { channel: 'p2' })
+      const promise = chat.continueRun(conversationId, gptX, { channel: 'p2' })
       const stream = getPendingStream(0)
       expect(stream.request.switchChannel).toBeUndefined()
       expect(stream.request.channel).toBeUndefined()
@@ -2694,7 +2690,7 @@ describe('useChat', () => {
     ])('后端拒绝（code %s）时，按现有 RUN_ERROR 方式把文案显示在占位上', async (code, text) => {
       const chat = useChat()
       const conversationId = seedInterrupted(chat)
-      const promise = chat.continueRun(conversationId, { model: 'gpt-x' })
+      const promise = chat.continueRun(conversationId, gptX)
 
       const stream = getPendingStream(0)
       emitEvent(stream, { type: 'RUN_ERROR', message: text, ...(code ? { code } : {}) })
@@ -2725,7 +2721,7 @@ describe('useChat', () => {
       })
       const chat = useChat()
       const conversationId = seedInterrupted(chat)
-      const promise = chat.continueRun(conversationId, { model: 'gpt-x' })
+      const promise = chat.continueRun(conversationId, gptX)
 
       const stream = getPendingStream(0)
       emitEvent(stream, {
@@ -2769,7 +2765,7 @@ describe('useChat', () => {
       const chat = useChat()
       const store = useChatStore()
       const conversationId = seedInterrupted(chat)
-      const promise = chat.continueRun(conversationId, { model: 'gpt-x' })
+      const promise = chat.continueRun(conversationId, gptX)
 
       const stream = getPendingStream(0)
       emitEvent(stream, {

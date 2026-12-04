@@ -17,15 +17,20 @@ import { answer, request } from '../ui/confirm'
 import AgentDetailPage from './AgentDetailPage.vue'
 import { agent, fillStores, settingsRouter } from './agentPages.testkit'
 
-vi.mock('@/features/agent/api/agentApi', () => ({
-  fetchAgents: vi.fn(),
-  fetchRegistryTools: vi.fn(),
-  fetchRegistrySkills: vi.fn(),
-  createAgent: vi.fn(),
-  updateAgent: vi.fn(),
-  deleteAgent: vi.fn(),
-  reorderAgents: vi.fn(),
-}))
+vi.mock('@/features/agent/api/agentApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/agent/api/agentApi')>()
+  return {
+    ...actual,
+    fetchAgents: vi.fn(),
+    fetchRegistryTools: vi.fn(),
+    fetchRegistrySkills: vi.fn(),
+    createAgent: vi.fn(),
+    updateAgent: vi.fn(),
+    patchAgentOverrides: vi.fn(),
+    deleteAgent: vi.fn(),
+    reorderAgents: vi.fn(),
+  }
+})
 vi.mock('@/features/provider/api/providerApi', () => ({
   fetchOfficialChannels: vi.fn(async () => []),
 }))
@@ -150,6 +155,31 @@ describe('添加 Agent', () => {
     expect(bar()?.textContent).toContain('Agent 已被其他操作修改')
     expect(bar()?.textContent).not.toContain('已有同名 Agent')
   })
+
+  it('keeps captured baseVersion when a dirty form encounters background SSE refresh', async () => {
+    const w = await open('/chat/settings/agents/a-code', 'a-code')
+    await field(w, '描述').setValue('本地未保存描述')
+
+    // Background SSE bumps the preset in store from v1 to v2 while the form is dirty.
+    useAgentStore().upsertAgent({
+      ...structuredClone(code),
+      version: 2,
+      system_prompt: '其他设备更新的人设',
+    })
+    await flushPromises()
+
+    // Saving must still submit baseVersion=1 so the server detects the conflict (409).
+    vi.mocked(updateAgent).mockRejectedValueOnce(
+      createHttpStatusError(409, 'Conflict', { error: 'conflict', message: 'version mismatch' })
+    )
+    saveButton()!.click()
+    await flushPromises()
+    expect(updateAgent).toHaveBeenCalledWith(
+      'a-code',
+      expect.objectContaining({ version: 1, description: '本地未保存描述' })
+    )
+    expect(bar()?.textContent).toContain('Agent 已被其他操作修改')
+  })
 })
 
 describe('an agent', () => {
@@ -268,13 +298,15 @@ describe('an agent', () => {
     expect(router.currentRoute.value.path).toBe('/chat/settings/agents/a-code')
   })
 
-  it('deletes after confirming, and goes back to the list', async () => {
+  it('deletes after confirming with the confirmed version even if store updates mid-dialog', async () => {
     const w = await open('/chat/settings/agents/a-code', 'a-code')
     await w
       .findAll('button')
       .find((b) => b.text() === '删除 Agent')!
       .trigger('click')
     expect(request.value?.title).toBe('删除「代码助手」？')
+    // Preset updates in background while confirm dialog is open
+    useAgentStore().upsertAgent({ ...structuredClone(code), version: 2 })
     answer(true)
     await flushPromises()
     expect(deleteAgent).toHaveBeenCalledWith('a-code', 1)

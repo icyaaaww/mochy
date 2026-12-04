@@ -25,6 +25,7 @@ vi.mock('@/features/agent/api/agentApi', () => ({
   fetchAgents: vi.fn(),
   fetchRegistryTools: vi.fn(),
   fetchRegistrySkills: vi.fn(),
+  patchAgentOverrides: vi.fn(),
 }))
 
 const ChatCard = defineComponent({

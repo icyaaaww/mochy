@@ -249,10 +249,9 @@ import { useRouter } from 'vue-router'
 import { AlertCircle, Check, ChevronRight, Trash2 } from '@/shared/icons'
 import AgentAvatar from '@/components/chat/agent/AgentAvatar.vue'
 import ThinkingControl from '@/components/chat/agent/ThinkingControl.vue'
-import { useAgentManagement, useAgentStore } from '@/features/agent'
+import { agentConflictMessage, useAgentManagement, useAgentStore } from '@/features/agent'
 import { ladderOf, type CatalogModel } from '@/features/provider'
 import { outputsImage, supportsAgentTools } from '@/shared/models/imageCapabilities'
-import { isApiClientError } from '@/shared/api/errors'
 import { settingsLocation } from '@/shared/composables/useDestinationNav'
 import { sendProblem, sendableRoutes } from '@/features/settings/models/modelRules'
 import {
@@ -317,17 +316,23 @@ onMounted(async () => {
 const fromAgent = () => draftOf(world.value, agent.value, store.defaultConfig)
 const draft = ref(fromAgent())
 const saved = ref(JSON.stringify(draft.value))
+const baseVersion = ref<number | null>(agent.value?.version ?? null)
+const baseMode = ref<'agent' | 'chat'>(agent.value?.mode ?? 'agent')
 const error = ref('')
 const reset = () => {
+  const current = agent.value
   draft.value = fromAgent()
   saved.value = JSON.stringify(draft.value)
+  baseVersion.value = current?.version ?? null
+  baseMode.value = current?.mode ?? 'agent'
   error.value = ''
 }
 const dirty = computed(() => JSON.stringify(draft.value) !== saved.value)
 // The agent, the defaults or the model list load late, or change elsewhere: the form
-// follows them while nothing is typed.
+// follows them while nothing is typed. When dirty, baseVersion stays locked so saving
+// against a newer server version triggers 409 conflict instead of overwriting.
 watch(
-  () => JSON.stringify(fromAgent()),
+  () => [JSON.stringify(fromAgent()), agent.value?.version, agent.value?.mode] as const,
   () => {
     if (!dirty.value) reset()
   }
@@ -401,20 +406,17 @@ const save = async () => {
       markCreated(created.id)
       nav.up()
     } else {
-      await editAgent(props.id!, req)
+      if (baseVersion.value === null) {
+        error.value = 'Agent 版本信息缺失，请刷新后重试'
+        return
+      }
+      await editAgent(props.id!, { ...req, version: baseVersion.value, mode: baseMode.value })
       reset()
     }
   } catch (err) {
     done.value = false
-    if (isApiClientError(err) && err.status === 409) {
-      const code =
-        err.cause && typeof err.cause === 'object'
-          ? (err.cause as { error?: string }).error
-          : undefined
-      error.value = code === 'conflict' ? 'Agent 已被其他操作修改，请刷新后重试' : '已有同名 Agent'
-    } else {
-      error.value = errorText(creating.value ? '未能添加 Agent' : '未能保存', err)
-    }
+    error.value =
+      agentConflictMessage(err) ?? errorText(creating.value ? '未能添加 Agent' : '未能保存', err)
   } finally {
     saving.value = false
   }
@@ -424,6 +426,7 @@ const save = async () => {
 const removeError = ref('')
 const remove = async () => {
   const a = agent.value!
+  const version = a.version
   const ok = await confirmAction({
     title: `删除「${a.name}」？`,
     body: '删除后无法恢复。',
@@ -434,7 +437,7 @@ const remove = async () => {
   removeError.value = ''
   done.value = true
   try {
-    await removeAgent(a.id)
+    await removeAgent(a.id, version)
     nav.up()
   } catch (err) {
     done.value = false

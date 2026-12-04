@@ -314,6 +314,52 @@ export function createRoutes(deps: RouteDeps) {
       },
     ],
     [
+      'PATCH',
+      /^\/api\/agents\/([^/]+)$/,
+      ([id], req) => {
+        const agent = agents.find((a) => a.id === id)
+        if (!agent) return failure(404, `agent ${id} not found`, 'preset_not_found')
+        const body = bodyOf<{
+          version?: number
+          name?: string
+          model?: string
+          image_model?: string
+          thinking?: string
+          tools?: string[]
+          skills?: string[]
+        }>(req)
+        if (typeof body.version !== 'number' || body.version !== agent.version) {
+          return failure(409, 'version conflict', 'conflict')
+        }
+        const hasChange =
+          body.name !== undefined ||
+          body.model !== undefined ||
+          body.image_model !== undefined ||
+          body.thinking !== undefined ||
+          body.tools !== undefined ||
+          body.skills !== undefined
+        if (!hasChange) return failure(400, 'no fields to update', 'bad_request')
+        if (
+          body.name !== undefined &&
+          agents.some((a) => a.id !== id && a.spec.name.trim() === body.name!.trim())
+        ) {
+          return failure(409, 'name taken', 'name_taken')
+        }
+        agent.spec = {
+          ...agent.spec,
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.model !== undefined ? { model: body.model } : {}),
+          ...(body.image_model !== undefined ? { image_model: body.image_model } : {}),
+          ...(body.thinking !== undefined ? { thinking: body.thinking } : {}),
+          ...(body.tools !== undefined ? { tool_groups: [...body.tools] } : {}),
+          ...(body.skills !== undefined ? { skills: [...body.skills] } : {}),
+        }
+        agent.version++
+        agent.updated_at = new Date().toISOString()
+        return json(agent)
+      },
+    ],
+    [
       'DELETE',
       /^\/api\/agents\/([^/]+)$/,
       ([id]) => {

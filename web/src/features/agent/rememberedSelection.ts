@@ -1,10 +1,10 @@
 import { readAppStorage, writeAppStorage } from '@/shared/lib/storage/appStorage'
 import { normalizeRunStartedImageParams, type ImageParams } from '@/shared/models/imageCapabilities'
-import type { DraftConfig, WorkMode } from './sessionTypes'
-import { readThinking } from './thinking'
+import { parsePresetOverride, type PresetOverride } from './overrideSchema'
+import type { WorkMode } from './sessionTypes'
 
 // The selector as the user last left it, so a new conversation starts from it: the mode, the
-// instance, the temporary Agent's model and the instances' unsaved edits.
+// instance, the temporary Agent's model and sparse per-instance whitelist overrides.
 export interface RememberedSelection {
   mode: WorkMode
   /** A saved preset; absent means the temporary Agent. */
@@ -18,17 +18,11 @@ export interface RememberedSelection {
   imageModelId?: string
   /** Per-model image generation parameter drafts. */
   imageParamsByModel?: Record<string, ImageParams>
-  /** The temporary Agent's edits to its defaults; its model is the one above. */
-  temporary?: Omit<DraftConfig, 'model'>
-  /** Saved presets' unsaved edits, by preset ID. */
-  copies: Record<string, DraftConfig>
+  /** Sparse overrides on the temporary Agent's defaults (model lives in modelId above). */
+  temporary?: PresetOverride
+  /** Sparse overrides on saved presets, by preset ID (never carries instruction). */
+  overrides: Record<string, PresetOverride>
 }
-
-// Edits remembered before thinking had levels hold the switch: on reads as high.
-const withThinking = <T extends { thinking?: unknown }>(edits: T): T => ({
-  ...edits,
-  thinking: readThinking(edits.thinking),
-})
 
 const readImageParamsMap = (raw: unknown): Record<string, ImageParams> | undefined => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
@@ -40,36 +34,55 @@ const readImageParamsMap = (raw: unknown): Record<string, ImageParams> | undefin
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+const readOverridesMap = (raw: unknown): Record<string, PresetOverride> => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, PresetOverride> = {}
+  for (const [id, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!id) continue
+    const parsed = parsePresetOverride(entry)
+    if (parsed) out[id] = parsed
+  }
+  return out
+}
+
 // Earlier records ({ type: 'model', modelId, modelName }) read as the model alone.
+// Legacy records with full-snapshot `copies` or `temporary.instruction` are discarded and
+// rewritten clean so previously poisoned browsers self-heal on first load.
 export function readRememberedSelection(): RememberedSelection {
   try {
-    const saved = JSON.parse(readAppStorage('lastManualChatSelection') || '{}')
-    const imageParamsByModel = readImageParamsMap(saved.imageParamsByModel)
-    return {
-      mode: saved.mode === 'chat' ? 'chat' : 'agent',
-      agentId: typeof saved.agentId === 'string' ? saved.agentId : undefined,
-      modelId: typeof saved.modelId === 'string' ? saved.modelId : undefined,
-      modelName: typeof saved.modelName === 'string' ? saved.modelName : undefined,
-      lastAgentModelId:
-        typeof saved.lastAgentModelId === 'string' ? saved.lastAgentModelId : undefined,
-      imageModelId: typeof saved.imageModelId === 'string' ? saved.imageModelId : undefined,
-      ...(imageParamsByModel ? { imageParamsByModel } : {}),
-      temporary:
-        saved.temporary && typeof saved.temporary === 'object'
-          ? withThinking(saved.temporary)
-          : undefined,
-      copies:
-        saved.copies && typeof saved.copies === 'object'
-          ? Object.fromEntries(
-              Object.entries(saved.copies as Record<string, DraftConfig>).map(([id, copy]) => [
-                id,
-                withThinking(copy),
-              ])
-            )
-          : {},
+    const raw = readAppStorage('lastManualChatSelection')
+    if (!raw) return { mode: 'agent', overrides: {} }
+    const saved = JSON.parse(raw) as Record<string, unknown>
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+      return { mode: 'agent', overrides: {} }
     }
+    const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
+    const imageParamsByModel = readImageParamsMap(saved.imageParamsByModel)
+    const temporary = parsePresetOverride(saved.temporary, { omitModel: true })
+    const overrides = readOverridesMap(saved.overrides)
+    const cleaned: RememberedSelection = {
+      mode: saved.mode === 'chat' ? 'chat' : 'agent',
+      agentId: str(saved.agentId),
+      modelId: str(saved.modelId),
+      modelName: str(saved.modelName),
+      lastAgentModelId: str(saved.lastAgentModelId),
+      imageModelId: str(saved.imageModelId),
+      ...(imageParamsByModel ? { imageParamsByModel } : {}),
+      ...(temporary ? { temporary } : {}),
+      overrides,
+    }
+    const hasLegacyPoison =
+      'copies' in saved ||
+      (!!saved.temporary &&
+        typeof saved.temporary === 'object' &&
+        !Array.isArray(saved.temporary) &&
+        'instruction' in saved.temporary)
+    if (hasLegacyPoison) {
+      writeRememberedSelection(cleaned)
+    }
+    return cleaned
   } catch {
-    return { mode: 'agent', copies: {} }
+    return { mode: 'agent', overrides: {} }
   }
 }
 

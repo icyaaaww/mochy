@@ -14,7 +14,7 @@ import { recordedValue } from '@/shared/experience/recorder'
 import type {
   InboxDeliveryRequest,
   InboxEntry,
-  JsonValue,
+  NativeAgentSelection,
   NativeMessageRow,
   QueuedMessageResponse,
   TurnInputContentPart,
@@ -182,13 +182,20 @@ export function useSessionInbox() {
     item.status = 'sending'
     item.error = undefined
     store.touchInbox(id)
+    const legacyItem = item as QueuedInput & { forwardedProps?: unknown }
+    if (!item.agent && legacyItem.forwardedProps !== undefined) {
+      const { legacyToSelection } = await import('@/features/experience/replayAction')
+      const migrated = legacyToSelection(legacyItem.forwardedProps)
+      if (migrated) item.agent = migrated
+      delete legacyItem.forwardedProps
+    }
     try {
       const reply = await queueMessage(threadId, {
         role: 'user',
         content: item.content ?? [],
         submission_id: item.submissionId,
         deliver: item.deliver,
-        ...(item.forwardedProps ? { forwardedProps: item.forwardedProps } : {}),
+        ...(item.agent ? { agent: item.agent } : {}),
       })
       if (!valid(id, generation)) return
       apply(id, { ...reply, submission_id: reply.submission_id ?? item.submissionId })
@@ -225,7 +232,7 @@ export function useSessionInbox() {
     options?: {
       model?: string
       imageParams?: ImageParams
-      forwardedProps?: Record<string, JsonValue>
+      agent?: NativeAgentSelection
       deliver?: QueuedInput['deliver']
     }
   ): Promise<void> => {
@@ -251,7 +258,7 @@ export function useSessionInbox() {
       deliver: options?.deliver ?? 'next_call',
       ...(options?.model ? { model: options.model } : {}),
       ...(options?.imageParams ? { imageParams: options.imageParams } : {}),
-      ...(options?.forwardedProps ? { forwardedProps: options.forwardedProps } : {}),
+      ...(options?.agent ? { agent: options.agent } : {}),
     }
     store.addQueuedInput(id, item)
     const queued = store.findQueuedInput(id, item.localId)

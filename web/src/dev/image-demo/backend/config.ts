@@ -5,7 +5,7 @@ import {
   sanitizeImageParams,
   type ImageParams,
 } from '@/shared/models/imageCapabilities'
-import type { NativeAgentSelection } from '@/shared/types'
+import type { WireAgentSelection } from '@/shared/types'
 import { DEFAULT_MODEL, findModel, type AgentRecord } from './catalog'
 
 /** What a run is configured with, resolved from the request's agent selection. */
@@ -31,7 +31,7 @@ export const kindOf = (config: RunConfig): RunKind => {
 
 /** A request's selection over the agents it may name; `fallback` when it names nothing. */
 export function resolveConfig(
-  sel: NativeAgentSelection | undefined,
+  sel: WireAgentSelection | undefined,
   agents: AgentRecord[],
   fallback?: RunConfig
 ): RunConfig {
@@ -41,10 +41,14 @@ export function resolveConfig(
       ? agents.find((a) => a.id === sel.preset_id)
       : undefined
   const agent = !!sel.inline || (!!preset && !sel.chat)
-  const tools = agent ? (sel.inline?.tools ?? preset?.spec.tool_groups ?? []) : []
+  const tools = agent ? (sel.inline?.tools ?? sel.tools ?? preset?.spec.tool_groups ?? []) : []
   const modelKey = sel.model || preset?.spec.model || fallback?.model || DEFAULT_MODEL
   const imageModel =
-    agent && tools.includes('image') ? sel.image_model || preset?.spec.image_model : undefined
+    agent && tools.includes('image')
+      ? sel.image_model !== undefined
+        ? sel.image_model || undefined
+        : preset?.spec.image_model
+      : undefined
   const imageParams = sanitizeImageParams(
     sel.image_params,
     getImageCapabilities(findModel(modelKey))

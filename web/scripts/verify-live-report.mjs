@@ -20,6 +20,13 @@ const EXPECTED_CASES = [
     title: 'reconnects to an active stream after browser disconnect without duplicating messages',
     prompt: 'Live reconnect prompt gamma',
   },
+  {
+    project: 'chromium',
+    file: 'agent-overrides.live.ts',
+    title:
+      'heals poisoned preset cache, sends live updated persona hash, and rejects stale concurrent PATCH with 409',
+    prompt: 'Live override regression prompt',
+  },
 ]
 
 function normalizeFile(filePath) {

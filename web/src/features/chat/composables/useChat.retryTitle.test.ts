@@ -61,7 +61,11 @@ it.each(['原始问题', ''])('首轮失败后重试保留会话名称（标题 
       })
   )
   const name = conversationTitle(source)
-  const retry = chat.regenerateMessage(source.id, 'failed', { model: 'model-a' })
+  const retry = chat.regenerateMessage(source.id, 'failed', {
+    kind: 'temporary',
+    chat: false,
+    model: 'model-a',
+  })
   const drafts = useDraftStore()
   try {
     // Until the server names its branch the retry shows over its source: no row of its own.

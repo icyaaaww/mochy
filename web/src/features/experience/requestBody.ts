@@ -51,6 +51,10 @@ export function canonicalRunInput(input: Record<string, JsonValue>): Record<stri
     // As the backend parses it: a switch from before levels is the level it meant.
     if (input.agent.thinking != null && input.agent.thinking !== '')
       agent.thinking = readThinking(input.agent.thinking)
+    if (Array.isArray(input.agent.tools)) agent.tools = input.agent.tools
+    if (Array.isArray(input.agent.skills)) agent.skills = input.agent.skills
+    if (typeof input.agent.image_model === 'string') agent.image_model = input.agent.image_model
+    if (isRecord(input.agent.image_params)) agent.image_params = input.agent.image_params
     if (isRecord(input.agent.inline)) {
       agent.inline = {
         instructions: input.agent.inline.instructions ?? '',

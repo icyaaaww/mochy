@@ -116,7 +116,7 @@ describe('streamChatMessage', () => {
       {
         runId: 'run-1',
         messages: [{ id: 'm1', role: 'user', content: 'hello' }],
-        forwardedProps: { mode: 'chat', model: 'gpt-4o', thinking: 'high' },
+        agent: { kind: 'temporary', chat: true, model: 'gpt-4o', thinking: 'high' },
       },
       { onAccepted }
     )
@@ -139,6 +139,109 @@ describe('streamChatMessage', () => {
     expect(mockStreamSse).toHaveBeenCalledWith(
       'http://test-api/api/branches/b1/events?profile=3&remnant=1&run=r1',
       { method: 'GET' },
+      expect.anything()
+    )
+  })
+
+  it('encodes preset sparse overrides without inline or system_prompt', async () => {
+    mockStreamSse.mockClear()
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce({
+      data: { tree: 't1', branch: 'b1', run: 'r1', queued: false, replayed: false },
+    })
+    await streamChatMessage(
+      {
+        runId: 'run-preset-sparse',
+        messages: [{ id: 'm1', role: 'user', content: 'hi' }],
+        agent: {
+          kind: 'preset',
+          presetId: 'preset-1',
+          chat: false,
+          overrides: {
+            model: 'gpt-4o',
+            thinking: 'high',
+            tools: [],
+            image_model: '',
+          },
+          imageParams: { aspect_ratio: '16:9' },
+        },
+      },
+      {}
+    )
+    expect(chatApiClient.post).toHaveBeenLastCalledWith(
+      '/api/trees',
+      {
+        key: 'run-preset-sparse',
+        message: { content: 'hi' },
+        client_id: 'm1',
+        agent: {
+          preset_id: 'preset-1',
+          model: 'gpt-4o',
+          thinking: 'high',
+          tools: [],
+          image_model: '',
+          image_params: { aspect_ratio: '16:9' },
+        },
+      },
+      expect.anything()
+    )
+  })
+
+  it('encodes preset chat mode with chat: true and omits inline or system_prompt', async () => {
+    mockStreamSse.mockClear()
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce({
+      data: { tree: 't1', branch: 'b1', run: 'r1', queued: false, replayed: false },
+    })
+    await streamChatMessage(
+      {
+        runId: 'run-preset-chat',
+        messages: [{ id: 'm1', role: 'user', content: 'hi' }],
+        agent: {
+          kind: 'preset',
+          presetId: 'preset-1',
+          chat: true,
+          overrides: {
+            model: 'gpt-4o',
+            thinking: 'low',
+          },
+        },
+      },
+      {}
+    )
+    expect(chatApiClient.post).toHaveBeenLastCalledWith(
+      '/api/trees',
+      {
+        key: 'run-preset-chat',
+        message: { content: 'hi' },
+        client_id: 'm1',
+        agent: {
+          preset_id: 'preset-1',
+          chat: true,
+          model: 'gpt-4o',
+          thinking: 'low',
+        },
+      },
+      expect.anything()
+    )
+  })
+
+  it('omits agent on continue when no selection is provided', async () => {
+    mockStreamSse.mockClear()
+    vi.mocked(chatApiClient.post).mockResolvedValueOnce({
+      data: { tree: 't1', branch: 'b1', run: 'r1', queued: false, replayed: false },
+    })
+    await streamChatMessage(
+      {
+        runId: 'run-continue',
+        threadId: 't1',
+        sessionId: 'b1',
+        continue: true,
+        messages: [],
+      },
+      {}
+    )
+    expect(chatApiClient.post).toHaveBeenLastCalledWith(
+      '/api/branches/b1/continue',
+      { key: 'run-continue' },
       expect.anything()
     )
   })

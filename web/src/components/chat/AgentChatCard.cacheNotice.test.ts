@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentChatCard from './AgentChatCard.vue'
 import ChatCard from './ChatCard.vue'
 import ComposerResponder from './agent/ComposerResponder.vue'
-import SessionPanel from './sessionPanel/SessionPanel.vue'
+import { useAgentStore } from '@/features/agent/stores/agentStore'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { sha256Hex } from '@/shared/lib/sha256'
 import type { Message } from '@/features/chat/types'
@@ -15,6 +15,7 @@ const agentApiMocks = vi.hoisted(() => ({
   fetchRegistrySkills: vi.fn(),
   createAgent: vi.fn(),
   updateAgent: vi.fn(),
+  patchAgentOverrides: vi.fn(),
   reorderAgents: vi.fn(),
 }))
 
@@ -94,8 +95,20 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
       agents: [
         {
           id: 'reviewer',
+          version: 1,
+          mode: 'agent',
           name: 'Reviewer',
           system_prompt: 'You are a strict reviewer.',
+          model: 'first-model',
+          created_at: '',
+          updated_at: '',
+        },
+        {
+          id: 'spaced',
+          version: 1,
+          mode: 'agent',
+          name: 'Spaced',
+          system_prompt: '  be concise  ',
           model: 'first-model',
           created_at: '',
           updated_at: '',
@@ -163,48 +176,64 @@ describe('AgentChatCard instructions cache-rebuild notice', () => {
     await flushPromises()
     expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
 
-    // Editing draft instruction in SessionPanel triggers the banner again.
-    const panel = w.findComponent(SessionPanel)
-    panel.vm.$emit('update:modelValue', {
-      ...panel.props('modelValue'),
-      instruction: 'Custom edited prompt',
+    // Live preset update in store (e.g. from SSE refresh) updates the banner immediately.
+    const agentStore = useAgentStore()
+    agentStore.upsertAgent({
+      ...agentStore.agents[0]!,
+      version: 2,
+      system_prompt: 'Updated reviewer prompt',
     })
     await flushPromises()
     expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
 
-    // Reverting back to matching prompt clears it.
-    panel.vm.$emit('update:modelValue', {
-      ...panel.props('modelValue'),
-      instruction: 'You are a strict reviewer.',
-    })
+    // Matching the updated prompt clears the banner again.
+    store.setInstructionsHash('branch_1', sha256Hex('Updated reviewer prompt'))
     await flushPromises()
     expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
 
     w.unmount()
   })
 
-  it('accounts for Chat mode trimming when comparing effective draft instruction', async () => {
+  it('does not trim saved preset system_prompt in Chat mode, and trims temporary Chat default prompt', async () => {
     const store = useChatStore()
     const untrimmed = '  be concise  '
     store.setInstructionsHash('branch_1', sha256Hex(untrimmed))
+    agentApiMocks.fetchAgents.mockResolvedValueOnce({
+      agents: [
+        {
+          id: 'spaced',
+          version: 1,
+          mode: 'agent',
+          name: 'Spaced',
+          system_prompt: untrimmed,
+          model: 'first-model',
+          created_at: '',
+          updated_at: '',
+        },
+      ],
+      default_config: {
+        model: 'first-model',
+        thinking: null,
+        system_prompt: untrimmed,
+        tools: ['web'],
+        skills: [],
+      },
+    })
 
     const w = mountCard('branch_1', [HISTORY_MESSAGE])
     await flushPromises()
 
-    const panel = w.findComponent(SessionPanel)
-    panel.vm.$emit('update:modelValue', {
-      ...panel.props('modelValue'),
-      instruction: untrimmed,
-    })
-    await flushPromises()
+    // Temporary Agent: untrimmed default prompt matches Agent mode, differs from trimmed Chat mode.
     expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
-
-    // In Chat mode the frontend sends trimmed systemPrompt, which differs from the untrimmed Agent prompt.
     w.findComponent(ComposerResponder).vm.$emit('mode-change', 'chat')
     await flushPromises()
     expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(true)
 
-    // Switching back to Agent mode restores the untrimmed effective instruction.
+    // Saved preset in Chat mode: server uses raw preset system_prompt (not trimmed), so no false notice.
+    w.findComponent(ComposerResponder).vm.$emit('select', 'spaced')
+    await flushPromises()
+    expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)
+
     w.findComponent(ComposerResponder).vm.$emit('mode-change', 'agent')
     await flushPromises()
     expect(w.find('[data-testid="instructions-cache-notice"]').exists()).toBe(false)

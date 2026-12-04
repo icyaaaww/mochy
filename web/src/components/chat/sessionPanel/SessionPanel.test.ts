@@ -86,10 +86,14 @@ async function render(props: Record<string, unknown> = {}, { loaded = true } = {
       canShare: true,
       manageLabel: '管理 Agent',
       ...resources(),
-      modelValue: model,
-      'onUpdate:modelValue': (next: DraftConfig) => {
-        model = next
-        void wrapper!.setProps({ modelValue: next })
+      draft: model,
+      onUpdateTools: (toolsNext: string[]) => {
+        model = { ...model, tools: toolsNext }
+        void wrapper!.setProps({ draft: model })
+      },
+      onUpdateSkills: (skillsNext: string[]) => {
+        model = { ...model, skills: skillsNext }
+        void wrapper!.setProps({ draft: model })
       },
       ...props,
     },

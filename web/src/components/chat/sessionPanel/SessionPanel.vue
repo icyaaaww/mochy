@@ -29,8 +29,8 @@ import type { SessionResource } from './sessionResources'
 
 // The session's own corner: quick switches, what it holds, what it has used.
 // drawer = a side column (a page on phones); tiles = a control-center popover.
-const draft = defineModel<DraftConfig>({ required: true })
 const props = defineProps<{
+  draft: DraftConfig
   layout: SessionPanelLayout
   open: boolean
   /** Absent until the conversation has a reply that reported usage. */
@@ -54,6 +54,8 @@ const emit = defineEmits<{
   manage: []
   stop: [item: SessionResource]
   open: [item: SessionResource]
+  'update-tools': [tools: string[]]
+  'update-skills': [skills: string[]]
   'select-image-model': [modelId: string]
 }>()
 
@@ -82,14 +84,14 @@ const tiles = computed(() => ({
   tools: {
     icon: SlidersHorizontal,
     label: '能力',
-    value: `${draft.value.tools.length} 项已开`,
-    on: draft.value.tools.length > 0,
+    value: `${props.draft.tools.length} 项已开`,
+    on: props.draft.tools.length > 0,
   },
   skills: {
     icon: Layers,
     label: 'Skills',
-    value: draft.value.skills.length ? `${draft.value.skills.length} 个已开` : '未开启',
-    on: draft.value.skills.length > 0,
+    value: props.draft.skills.length ? `${props.draft.skills.length} 个已开` : '未开启',
+    on: props.draft.skills.length > 0,
   },
   running: {
     icon: Activity,
@@ -113,6 +115,7 @@ const tiles = computed(() => ({
   },
 }))
 const sectionProps = computed(() => ({
+  draft: props.draft,
   conversationId: props.conversationId,
   tools: props.tools,
   skills: props.skills,
@@ -278,9 +281,10 @@ defineExpose({
                   <SessionPanelSections
                     v-if="held"
                     :key="held"
-                    v-model="draft"
                     :section="held"
                     v-bind="sectionProps"
+                    @update-tools="emit('update-tools', $event)"
+                    @update-skills="emit('update-skills', $event)"
                     @select-image-model="emit('select-image-model', $event)"
                   />
                 </Transition>
@@ -294,7 +298,6 @@ defineExpose({
             <span v-if="props.running.length" class="count">{{ props.running.length }}</span>
           </h3>
           <SessionPanelSections
-            v-model="draft"
             section="running"
             v-bind="sectionProps"
             @stop="emit('stop', $event)"
@@ -307,7 +310,7 @@ defineExpose({
         </section>
         <section>
           <h3 class="section-head">{{ sectionTitle.usage }}</h3>
-          <SessionPanelSections v-model="draft" section="usage" v-bind="sectionProps" />
+          <SessionPanelSections section="usage" v-bind="sectionProps" />
         </section>
       </div>
       <footer class="panel-foot">
@@ -385,11 +388,12 @@ defineExpose({
               </header>
               <div class="page-body">
                 <SessionPanelSections
-                  v-model="draft"
                   :section="page"
                   v-bind="sectionProps"
                   @stop="emit('stop', $event)"
                   @open="emit('open', $event)"
+                  @update-tools="emit('update-tools', $event)"
+                  @update-skills="emit('update-skills', $event)"
                   @select-image-model="emit('select-image-model', $event)"
                 />
               </div>

@@ -3,12 +3,12 @@ import type { ImageGenMeta, ImageParams, MessageImageItem } from '@/shared/model
 import type {
   JsonValue,
   InboxDelivery,
+  NativeAgentSelection,
   ResolvedAttachment,
   InboxDeliveryRequest,
   RunStopKind,
   SessionOrigin,
 } from '@/shared/types'
-import type { ChatRunSettings } from '@/features/agent/types'
 
 export interface User {
   id: string
@@ -29,8 +29,12 @@ export interface ImageAttachment {
   quotedRef?: string
 }
 
-/** A send from the composer: its text and images, and the run settings it goes with. */
-export type ChatSend = ChatRunSettings & { text: string; attachments?: ImageAttachment[] }
+/** A send from the composer: its text and images, and the typed agent selection it goes with. */
+export interface ChatSend {
+  text: string
+  attachments?: ImageAttachment[]
+  selection?: NativeAgentSelection
+}
 
 /** What the composer, and one open on a message being edited, admit under the chosen model. */
 export interface ComposerLimits {
@@ -321,10 +325,10 @@ export interface QueuedInput {
   deliver: InboxDelivery
   // A delivery change in flight.
   changing?: InboxDeliveryRequest
-  // Frozen run settings for pure-image queued turns.
+  // Frozen run settings for queued turns.
   model?: string
   imageParams?: ImageParams
-  forwardedProps?: Record<string, JsonValue>
+  agent?: NativeAgentSelection
   // The server runs this turn alone after the current run; its delivery never changes.
   isolated?: boolean
 }

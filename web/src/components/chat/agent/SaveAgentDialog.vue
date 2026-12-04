@@ -1,40 +1,82 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { X } from '@/shared/icons'
-import type { DraftConfig, ToolOption } from '@/features/agent/sessionTypes'
+import type { SaveTargetSnapshot, ToolOption } from '@/features/agent/sessionTypes'
+import { isOverrideEmpty } from '@/features/agent/overrideSchema'
 import ModelAvatar from '../ModelAvatar.vue'
 import { thinkingSummary } from '@/features/agent/thinking'
+
 const props = defineProps<{
-  config: DraftConfig
-  currentName: string
-  isSaved: boolean
-  modified: boolean
   models: { id: string; name: string }[]
   tools: ToolOption[]
+  targetDeleted?: boolean
   saving: boolean
   error: string
 }>()
-const emit = defineEmits<{ save: [name: string, update: boolean] }>()
+const emit = defineEmits<{ save: [name: string, update: boolean]; close: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const name = ref('')
-const action = ref('new')
-const modelName = computed(
-  () => props.models.find((m) => m.id === props.config.model)?.name || props.config.model
+const action = ref<'update' | 'new'>('new')
+const locked = ref<SaveTargetSnapshot | null>(null)
+
+const activeConfig = computed(() => locked.value?.draftSnapshot)
+const isSaved = computed(() => !!locked.value?.targetId)
+const isUpdate = computed(() => isSaved.value && action.value === 'update')
+const updateBlockedByDelete = computed(() => isUpdate.value && !!props.targetDeleted)
+const updateHasNoChanges = computed(
+  () =>
+    isUpdate.value &&
+    !!locked.value &&
+    name.value.trim() === locked.value.initialName &&
+    isOverrideEmpty(locked.value.overrideSnapshot)
 )
-function open() {
-  name.value = props.isSaved ? props.currentName : ''
-  action.value = props.isSaved && props.modified ? 'update' : 'new'
+const submitDisabled = computed(
+  () =>
+    !locked.value ||
+    props.saving ||
+    !name.value.trim() ||
+    updateBlockedByDelete.value ||
+    updateHasNoChanges.value
+)
+const subtitle = computed(() =>
+  !isSaved.value
+    ? '保存当前模型、思考选项与能力配置，下次可以直接选用。'
+    : `${
+        isUpdate.value
+          ? '未保存修改会继续保留，保存后将写回预设并同步到其他设备'
+          : '以当前配置另存为新的 Agent，不会改动原预设'
+      }；提示词与描述请在设置页编辑。`
+)
+const displayError = computed(() =>
+  updateBlockedByDelete.value
+    ? '该 Agent 已被删除，无法更新；可改为「另存为新 Agent」。'
+    : props.error
+)
+const modelName = computed(() => {
+  const id = activeConfig.value?.model ?? ''
+  return props.models.find((m) => m.id === id)?.name || id
+})
+
+function open(snapshot: SaveTargetSnapshot) {
+  locked.value = snapshot
+  name.value = snapshot.initialName
+  action.value = snapshot.initialAction
   dialog.value?.showModal()
 }
+function handleClosed() {
+  if (!locked.value) return
+  locked.value = null
+  emit('close')
+}
 function close() {
+  handleClosed()
   dialog.value?.close()
 }
 function dismiss() {
   if (!props.saving) close()
 }
 function submit() {
-  if (!props.saving && name.value.trim())
-    emit('save', name.value.trim(), props.isSaved && action.value === 'update')
+  if (!submitDisabled.value) emit('save', name.value.trim(), isUpdate.value)
 }
 defineExpose({ open, close })
 </script>
@@ -44,19 +86,14 @@ defineExpose({ open, close })
     class="save-agent-dialog workspace-popover"
     @click="$event.target === dialog && dismiss()"
     @cancel="props.saving && $event.preventDefault()"
+    @close="handleClosed"
   >
     <form @submit.prevent="submit">
       <div class="dialog-title">
         <h2>{{ isSaved ? '保存 Agent' : '给这个 Agent 起个名字' }}</h2>
         <button type="button" aria-label="关闭保存" @click="dismiss"><X :size="17" /></button>
       </div>
-      <p class="dialog-subtitle">
-        {{
-          isSaved
-            ? '修改只在当前会话中生效，保存后下次也能使用。'
-            : '保存当前模型、思考选项、能力和指令，下次可以直接选用。'
-        }}
-      </p>
+      <p class="dialog-subtitle">{{ subtitle }}</p>
       <label for="agent-name">名称</label
       ><input
         id="agent-name"
@@ -67,37 +104,39 @@ defineExpose({ open, close })
         maxlength="40"
         placeholder="例如：我的资料助手"
       />
-      <div class="config-summary">
+      <div v-if="activeConfig" class="config-summary">
         <div>
           <ModelAvatar
-            :avatars="config.model ? [{ type: 'model', id: config.model }] : []"
+            :avatars="activeConfig.model ? [{ type: 'model', id: activeConfig.model }] : []"
             size="message"
             class="shrink-0"
           /><strong>{{ modelName }}</strong
-          ><span class="config-thinking">{{ thinkingSummary(config.thinking) }}</span>
+          ><span class="config-thinking">{{ thinkingSummary(activeConfig.thinking) }}</span>
         </div>
         <p>
           {{
             props.tools
-              .filter((t) => config.tools.includes(t.id))
+              .filter((t) => activeConfig!.tools.includes(t.id))
               .map((t) => t.name)
               .join(' · ') || '未启用工具'
           }}
         </p>
-        <p v-if="config.instruction">{{ config.instruction }}</p>
+        <p v-if="locked?.instructionPreview">{{ locked.instructionPreview }}</p>
       </div>
       <div v-if="isSaved" class="save-actions">
         <label><input v-model="action" type="radio" value="update" />更新当前 Agent</label
         ><label><input v-model="action" type="radio" value="new" />另存为新 Agent</label>
       </div>
-      <p v-if="error" role="alert" class="text-xs text-destructive mt-3">{{ error }}</p>
+      <p v-if="displayError" role="alert" class="text-xs text-destructive mt-3">
+        {{ displayError }}
+      </p>
       <div class="dialog-footer">
         <button type="button" @click="dismiss">取消</button
         ><button
           type="submit"
           class="save-confirm"
           data-testid="confirm-save"
-          :disabled="!name.trim() || saving"
+          :disabled="submitDisabled"
         >
           {{ saving ? '保存中…' : action === 'update' ? '保存修改' : '保存 Agent' }}
         </button>

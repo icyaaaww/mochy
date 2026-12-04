@@ -189,6 +189,15 @@ export async function installAgentApi(page: Page) {
       if (state.saveFail) return route.fulfill({ status: 500, json: { error: 'save failed' } })
       const id = req.method() === 'PUT' ? path.split('/').pop()! : `saved-${nextId++}`
       const existing = state.agents.find((a) => a.id === id)
+      if (req.method() === 'PUT') {
+        if (!existing) return route.fulfill({ status: 404, json: { error: 'preset_not_found' } })
+        if (typeof body.version !== 'number' || body.version !== existing.version) {
+          return route.fulfill({
+            status: 409,
+            json: { error: 'conflict', message: 'version conflict' },
+          })
+        }
+      }
       const saved = {
         id,
         kind: 'custom',
@@ -199,6 +208,60 @@ export async function installAgentApi(page: Page) {
         updated_at: timestamp,
       }
       state.agents = state.agents.filter((a) => a.id !== id).concat(saved)
+      return route.fulfill({ json: saved })
+    }
+    if (/^\/agents\/[^/]+$/.test(path) && req.method() === 'PATCH') {
+      const body = req.postDataJSON() ?? {}
+      state.saves.push(body)
+      await state.saveGate?.promise
+      if (state.saveFail) return route.fulfill({ status: 500, json: { error: 'save failed' } })
+      const id = path.split('/').pop()!
+      const existing = state.agents.find((a) => a.id === id)
+      if (!existing) return route.fulfill({ status: 404, json: { error: 'preset_not_found' } })
+      if (typeof body.version !== 'number' || body.version !== existing.version) {
+        return route.fulfill({
+          status: 409,
+          json: { error: 'conflict', message: 'version conflict' },
+        })
+      }
+      const hasChange =
+        body.name !== undefined ||
+        body.model !== undefined ||
+        body.image_model !== undefined ||
+        body.thinking !== undefined ||
+        body.tools !== undefined ||
+        body.skills !== undefined
+      if (!hasChange) {
+        return route.fulfill({
+          status: 400,
+          json: { error: 'bad_request', message: 'no fields to update' },
+        })
+      }
+      if (
+        typeof body.name === 'string' &&
+        state.agents.some((a) => a.id !== id && a.spec.name.trim() === body.name.trim())
+      ) {
+        return route.fulfill({
+          status: 409,
+          json: { error: 'name_taken', message: 'name already taken' },
+        })
+      }
+      const nextSpec = {
+        ...existing.spec,
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.model !== undefined ? { model: body.model } : {}),
+        ...(body.image_model !== undefined ? { image_model: body.image_model } : {}),
+        ...(body.thinking !== undefined ? { thinking: body.thinking } : {}),
+        ...(body.tools !== undefined ? { tool_groups: [...body.tools] } : {}),
+        ...(body.skills !== undefined ? { skills: [...body.skills] } : {}),
+      }
+      const saved = {
+        ...existing,
+        version: existing.version + 1,
+        spec: nextSpec,
+        updated_at: timestamp,
+      }
+      state.agents = state.agents.map((a) => (a.id === id ? saved : a))
       return route.fulfill({ json: saved })
     }
     if (path === '/tools' || path === '/skills') {
@@ -269,8 +332,12 @@ export async function installAgentApi(page: Page) {
       const mode = isAgent ? 'agent' : 'chat'
       const agentId =
         agent.preset_id && agent.preset_id !== 'builtin:chat' ? String(agent.preset_id) : undefined
-      const agentName = agentId ? state.agents.find((a) => a.id === agentId)?.spec.name : undefined
-      const model = typeof agent.model === 'string' ? agent.model : undefined
+      const preset = agentId ? state.agents.find((a) => a.id === agentId) : undefined
+      const agentName = preset?.spec.name
+      const model =
+        typeof agent.model === 'string' && agent.model
+          ? agent.model
+          : preset?.spec.model || undefined
       const runId = typeof body.key === 'string' && body.key ? body.key : `run-test-${nextId++}`
       const execId = `exec-${nextId++}`
 

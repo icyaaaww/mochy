@@ -7,6 +7,7 @@ import { useChatStore } from '../stores/chatStore'
 import { fetchActivity, streamActivity, type ActivityUpdate } from '../api/activityApi'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import type { PreferenceTopic } from '@/shared/api/preferencesApi'
+import { useAgentStore } from '@/features/agent'
 vi.mock('../api/activityApi', () => ({ fetchActivity: vi.fn(), streamActivity: vi.fn() }))
 vi.mock('@/shared/api/base', () => ({ onRuntimeApiOriginChange: vi.fn(() => () => {}) }))
 beforeEach(() => {
@@ -83,6 +84,7 @@ describe('feed state, silence and manual sync', () => {
     apply: (value: ActivityUpdate) => void
     alive: () => void
     prefChanged: (topic: PreferenceTopic) => void
+    presetsChanged: () => void
     finish: () => void
     fail: (error: Error) => void
   }
@@ -91,13 +93,14 @@ describe('feed state, silence and manual sync', () => {
   const mountFeed = () => {
     connections = []
     vi.mocked(streamActivity).mockImplementation(
-      (signal, apply, alive, onPrefChanged) =>
+      (signal, apply, alive, onPrefChanged, onPresetsChanged) =>
         new Promise<void>((finish, fail) => {
           connections.push({
             signal,
             apply,
             alive: alive ?? (() => {}),
             prefChanged: onPrefChanged ?? (() => {}),
+            presetsChanged: onPresetsChanged ?? (() => {}),
             finish,
             fail,
           })
@@ -262,5 +265,24 @@ describe('feed state, silence and manual sync', () => {
     wrapper.unmount()
     connections[1]!.prefChanged('memory')
     expect(reload).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes agent presets silently only from the active connection and drops stale/unmounted ones', () => {
+    const agents = useAgentStore()
+    const refresh = vi.spyOn(agents, 'refreshInBackground').mockResolvedValue(true)
+    const wrapper = mountFeed()
+
+    connections[0]!.presetsChanged()
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    void feed.sync()
+    connections[0]!.presetsChanged()
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    connections[1]!.presetsChanged()
+    expect(refresh).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+    connections[1]!.presetsChanged()
+    expect(refresh).toHaveBeenCalledTimes(2)
   })
 })

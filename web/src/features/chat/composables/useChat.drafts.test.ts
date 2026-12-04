@@ -235,7 +235,11 @@ describe('a new conversation’s first message', () => {
     expect(drafts.get(key)?.pending).toBeUndefined()
     expect(drafts.rows.map((row) => row.id)).toEqual([key])
 
-    const retry = chat.regenerateMessage(key, must(failed).id, { model: 'gpt-x' })
+    const retry = chat.regenerateMessage(key, must(failed).id, {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-x',
+    })
     expect(sent).toHaveLength(2)
     expect(must(sent[1]).request.regenerate).toBeFalsy()
     expect(must(sent[1]).request.sessionId).toBeUndefined()
@@ -321,7 +325,7 @@ describe('a branch run before its 202', () => {
       'source',
       'q',
       'asked again',
-      { model: 'gpt-x' },
+      { kind: 'temporary', chat: false, model: 'gpt-x' },
       attachments
     )
     return { ...opened, editing, listed }
@@ -449,7 +453,11 @@ describe('a branch run before its 202', () => {
 
   it('a failed retry, left while shown, gives nothing back: it has no user turn', async () => {
     const { chat, store } = await openSource()
-    const retry = chat.regenerateMessage('source', 'a', { model: 'gpt-x' })
+    const retry = chat.regenerateMessage('source', 'a', {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-x',
+    })
     reject(0)
     await retry
     await chat.selectConversation('other')
@@ -465,7 +473,11 @@ describe('a branch run before its 202', () => {
     await editing
 
     await chat.selectConversation('source')
-    const again = chat.editMessage('source', 'q', 'once more', { model: 'gpt-x' })
+    const again = chat.editMessage('source', 'q', 'once more', {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-x',
+    })
     expect(shown(chat)).toEqual(['once more'])
     fetchBranchLeaf.mockResolvedValueOnce('source')
     await chat.switchMessageBranch('source', 'sibling')
@@ -480,7 +492,11 @@ describe('a branch run before its 202', () => {
     let resolveLeaf: (id: string) => void = () => {}
     fetchBranchLeaf.mockImplementationOnce(() => new Promise((resolve) => (resolveLeaf = resolve)))
     const switching = chat.switchMessageBranch('source', 'sibling')
-    const editing = chat.editMessage('source', 'q', 'asked again', { model: 'gpt-x' })
+    const editing = chat.editMessage('source', 'q', 'asked again', {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-x',
+    })
     resolveLeaf('sibling')
     await switching
     expect(chat.activeConversationId.value).toBe('source')
@@ -510,7 +526,11 @@ describe('a branch run before its 202', () => {
     reject(0)
     await editing
     const failed = must(chat.displayMessages('source')?.find((m) => m.status === 'error'))
-    const retry = chat.regenerateMessage('source', failed.id, { model: 'gpt-x' })
+    const retry = chat.regenerateMessage('source', failed.id, {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-x',
+    })
     expect(must(sent[1]).request).toMatchObject({ sessionId: 'source', branchFromRoot: true })
     expect(must(sent[1]).request.regenerate).toBeFalsy()
     expect(JSON.stringify(must(sent[1]).request.messages)).toContain('asked again')
@@ -524,7 +544,11 @@ describe('a branch run before its 202', () => {
     reject(0)
     await editing
     const own = must(chat.displayMessages('source')?.find((m) => m.role === 'user'))
-    const edit = chat.editMessage('source', own.id, 'asked a third time', { model: 'gpt-x' })
+    const edit = chat.editMessage('source', own.id, 'asked a third time', {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-x',
+    })
     expect(must(sent[1]).request).toMatchObject({
       threadId: 'tree_s',
       sessionId: 'source',
@@ -558,7 +582,11 @@ describe('a branch run before its 202', () => {
 
   it('a retry of a message on its path forks the same branch at that message', async () => {
     const { chat } = await failedNodeSend()
-    const retry = chat.regenerateMessage('source', 'a', { model: 'gpt-x' })
+    const retry = chat.regenerateMessage('source', 'a', {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-x',
+    })
     expect(must(sent[1]).request).toMatchObject({
       sessionId: 'session_old',
       branchParentMessageId: 1,
@@ -571,7 +599,11 @@ describe('a branch run before its 202', () => {
 
   it('an edit of a message on its path forks the same branch where that message hangs', async () => {
     const { chat } = await failedNodeSend()
-    const edit = chat.editMessage('source', 'q', 'asked from the root', { model: 'gpt-x' })
+    const edit = chat.editMessage('source', 'q', 'asked from the root', {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-x',
+    })
     expect(must(sent[1]).request).toMatchObject({
       threadId: 'tree_s',
       sessionId: 'session_old',
@@ -593,7 +625,11 @@ describe('a branch run before its 202', () => {
 
     // A retry has no user turn to give back.
     await chat.selectConversation('source')
-    const retry = chat.regenerateMessage('source', 'a', { model: 'gpt-x' })
+    const retry = chat.regenerateMessage('source', 'a', {
+      kind: 'temporary',
+      chat: false,
+      model: 'gpt-x',
+    })
     await chat.selectConversation('other')
     reject(1)
     await retry
@@ -642,7 +678,7 @@ describe('a branch run before its 202', () => {
     const sending = chat.sendMessage({ text: 'hi' })
     reject(0)
     await sending
-    const retry = chat.regenerateMessage(DEMO_CONVERSATION_ID, must(demo.at(-1)).id, {})
+    const retry = chat.regenerateMessage(DEMO_CONVERSATION_ID, must(demo.at(-1)).id)
     expect(JSON.stringify(must(sent[1]).request.messages)).toContain(question.content)
     expect(chat.displayMessages(DEMO_CONVERSATION_ID)?.map((m) => m.content)).toEqual([
       question.content,
@@ -660,7 +696,7 @@ describe('a branch run before its 202', () => {
     const sending = chat.sendMessage({ text: 'hi' })
     reject(0)
     await sending
-    const edit = chat.editMessage(DEMO_CONVERSATION_ID, question.id, 'asked of the demo', {})
+    const edit = chat.editMessage(DEMO_CONVERSATION_ID, question.id, 'asked of the demo')
     expect(must(sent[1]).request.sessionId).toBeUndefined()
     expect(JSON.stringify(must(sent[1]).request.messages)).toContain('asked of the demo')
     expect(chat.displayMessages(DEMO_CONVERSATION_ID)?.map((m) => m.content)).toEqual([

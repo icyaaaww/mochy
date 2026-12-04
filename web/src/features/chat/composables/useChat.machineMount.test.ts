@@ -320,7 +320,7 @@ describe('useChat machine mount', () => {
     await machines.chooseDefault('m-default')
 
     await refuseNextRun()
-    await chat.editMessage('c1', 'q', 'asked again', {}).catch(() => {})
+    await chat.editMessage('c1', 'q', 'asked again').catch(() => {})
     expect(runs[0]?.sessionId).toBe('c1')
     expect(hasMachineId(runs[0])).toBe(false)
     expect(useChatStore().viewOf('c1')).toBeDefined()

@@ -12,6 +12,7 @@ on:
       - 'web/**'
       - '.github/workflows/web.yml'
       # Examples the server's tests and the web client's tests both read.
+      - 'internal/agent/domain/testdata/run-overrides.json'
       - 'internal/run/httpapi/testdata/web-messages.json'
       - 'internal/files/domain/testdata/chat-image-types.json'
       - 'internal/resourceuri/testdata/cases.json'
@@ -22,6 +23,7 @@ on:
       - 'web/**'
       - '.github/workflows/web.yml'
       # Examples the server's tests and the web client's tests both read.
+      - 'internal/agent/domain/testdata/run-overrides.json'
       - 'internal/run/httpapi/testdata/web-messages.json'
       - 'internal/files/domain/testdata/chat-image-types.json'
       - 'internal/resourceuri/testdata/cases.json'

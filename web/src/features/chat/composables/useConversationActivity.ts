@@ -1,3 +1,4 @@
+import { useAgentStore } from '@/features/agent/stores/agentStore'
 import { onRuntimeApiOriginChange } from '@/shared/api/base'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { onMounted, onScopeDispose, readonly, ref, type Ref } from 'vue'
@@ -21,6 +22,7 @@ export const MAX_RECONNECT_DELAY_MS = 4000
 export function useConversationActivity() {
   const store = useChatStore()
   const preferences = usePreferenceStore()
+  const agents = useAgentStore()
   const state: Ref<ActivityFeedState> = ref('syncing')
   // Counts arrived snapshots: one equal to what the store holds still arrived.
   const snapshots = ref(0)
@@ -79,6 +81,10 @@ export function useConversationActivity() {
         (topic) => {
           if (disposed || controller !== current || current.signal.aborted) return
           void preferences.reloadPreferenceTopic(topic)
+        },
+        () => {
+          if (disposed || controller !== current || current.signal.aborted) return
+          void agents.refreshInBackground()
         }
       )
     } catch (error) {

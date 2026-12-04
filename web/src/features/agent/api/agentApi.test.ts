@@ -6,6 +6,7 @@ import {
   fetchAgents,
   fetchRegistrySkills,
   fetchRegistryTools,
+  patchAgentOverrides,
   reorderAgents,
   updateAgent,
 } from './agentApi'
@@ -15,6 +16,7 @@ vi.mock('@/shared/api/base', () => ({
     get: vi.fn(),
     post: vi.fn(),
     put: vi.fn(),
+    patch: vi.fn(),
     delete: vi.fn(),
   },
 }))
@@ -22,6 +24,7 @@ vi.mock('@/shared/api/base', () => ({
 const get = vi.mocked(chatApiClient.get)
 const post = vi.mocked(chatApiClient.post)
 const put = vi.mocked(chatApiClient.put)
+const patch = vi.mocked(chatApiClient.patch)
 const del = vi.mocked(chatApiClient.delete)
 
 beforeEach(() => {
@@ -80,6 +83,7 @@ describe('agentApi (native /api/*)', () => {
       {
         id: 'agent_1',
         version: 3,
+        mode: 'agent',
         name: 'Coder',
         description: 'Writes code',
         system_prompt: 'Read first.',
@@ -179,6 +183,71 @@ describe('agentApi (native /api/*)', () => {
 
     await reorderAgents(['agent_abc'])
     expect(post).toHaveBeenCalledWith('/api/agents/reorder', { ids: ['agent_abc'] })
+  })
+
+  it('preserves mode=chat on GET/PUT and sends sparse overrides on PATCH /api/agents/{id}', async () => {
+    const serverChatAgent = {
+      id: 'agent_chat',
+      kind: 'user',
+      version: 4,
+      read_only: false,
+      spec: {
+        name: 'Talker',
+        description: 'Chat persona',
+        instructions: 'Keep it brief.',
+        model: 'mdl_1',
+        model_key: 'gpt-6',
+        image_model: '',
+        thinking: 'low',
+        mode: 'chat' as const,
+        tool_groups: [],
+        skills: [],
+      },
+      created_at: '2026-11-22T00:00:00Z',
+      updated_at: '2026-11-22T00:00:00Z',
+    }
+    put.mockResolvedValueOnce({ data: serverChatAgent })
+    const updated = await updateAgent('agent_chat', {
+      version: 3,
+      mode: 'chat',
+      name: 'Talker',
+      description: 'Chat persona',
+      system_prompt: 'Keep it brief.',
+      model: 'gpt-6',
+      thinking: 'low',
+      tools: [],
+      skills: [],
+    })
+    expect(put).toHaveBeenCalledWith(
+      '/api/agents/agent_chat',
+      {
+        version: 3,
+        spec: expect.objectContaining({ mode: 'chat' }),
+      },
+      expect.anything()
+    )
+    expect(updated.mode).toBe('chat')
+
+    patch.mockResolvedValueOnce({ data: { ...serverChatAgent, version: 5 } })
+    const patched = await patchAgentOverrides('agent_chat', {
+      version: 4,
+      name: 'Talker',
+      thinking: 'off',
+      tools: [],
+      image_model: '',
+    })
+    expect(patch).toHaveBeenCalledWith(
+      '/api/agents/agent_chat',
+      {
+        version: 4,
+        name: 'Talker',
+        thinking: 'off',
+        tools: [],
+        image_model: '',
+      },
+      expect.anything()
+    )
+    expect(patched.version).toBe(5)
   })
 
   it('reads switchable groups from /api/tools and filters disable_model_invocation on /api/skills', async () => {

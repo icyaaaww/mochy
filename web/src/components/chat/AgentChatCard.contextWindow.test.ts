@@ -4,7 +4,7 @@ import { defineComponent, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import AgentChatCard from './AgentChatCard.vue'
 
-const draft = ref({ model: 'big', tools: [], skills: [], thinking: 'high', instruction: '' })
+const draft = ref({ model: 'big', tools: [], skills: [], thinking: 'high', imageModel: '' })
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/features/chat', () => ({
   useModelManagement: () => ({
@@ -23,16 +23,20 @@ vi.mock('@/features/agent/composables/useAgentSession', () => ({
     draft,
     activeId: ref(''),
     activeSaved: ref(null),
+    activeInstruction: ref(''),
+    effectiveInstruction: ref(''),
     currentName: ref(''),
     modified: ref(false),
     instances: ref([]),
     tools: ref([]),
     skills: ref([]),
+    setField: vi.fn(),
+    captureSaveSnapshot: vi.fn(),
     select: vi.fn(),
     save: vi.fn(),
     resetCurrent: vi.fn(),
     newSession: vi.fn(),
-    settings: () => ({}),
+    settings: () => ({ kind: 'temporary', chat: false, model: draft.value.model }),
     load: vi.fn(),
   }),
 }))
@@ -59,7 +63,16 @@ describe('AgentChatCard context window', () => {
       s3Key,
     }))
     w.getComponent(ChatCard).vm.$emit('edit-message', { messageId: 'user', text: '', attachments })
-    expect(w.emitted('edit-message')).toEqual([[{ messageId: 'user', text: '', attachments }]])
+    expect(w.emitted('edit-message')).toEqual([
+      [
+        {
+          messageId: 'user',
+          text: '',
+          attachments,
+          selection: { kind: 'temporary', chat: false, model: 'big' },
+        },
+      ],
+    ])
     w.unmount()
   })
 

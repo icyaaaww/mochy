@@ -1,8 +1,16 @@
-import { serializeChatSettings } from '@/features/agent/serializeChatSettings'
-import type { ChatRunSettings } from '@/features/agent/types'
+import type { WorkMode } from '@/features/agent/types'
 import type { ImageAttachment, LocalRunTiming, Message, QueuedInput } from '@/features/chat/types'
 import { isPureImageModel, type ModelCapabilityLike } from '@/shared/models/imageCapabilities'
-import type { TurnInputContentPart } from '@/shared/types'
+import type { NativeAgentSelection, TurnInputContentPart } from '@/shared/types'
+
+export const selectionMode = (selection?: NativeAgentSelection): WorkMode | undefined =>
+  selection ? (selection.chat ? 'chat' : 'agent') : undefined
+
+export const selectionPresetId = (selection?: NativeAgentSelection): string | undefined =>
+  selection?.kind === 'preset' && !selection.chat ? selection.presetId : undefined
+
+export const selectionModel = (selection?: NativeAgentSelection): string | undefined =>
+  selection?.kind === 'preset' ? selection.overrides.model : selection?.model
 
 export const createOptimisticUserMessage = (
   conversationId: string,
@@ -43,17 +51,16 @@ export const runActivityKindForModel = (
 ): LocalRunTiming['activityKind'] => (isPureImageModel(model) ? 'image' : undefined)
 
 export const buildQueueOptions = (
-  settings: ChatRunSettings,
+  selection: NativeAgentSelection | undefined,
   modelObj: ModelCapabilityLike | null | undefined
 ) => {
-  const forwardedProps = serializeChatSettings(settings)
   const deliver: QueuedInput['deliver'] = isPureImageModel(modelObj) ? 'run_end' : 'next_call'
   return {
-    forwardedProps,
+    agent: selection,
     queueOpts: {
-      model: settings.model,
-      imageParams: settings.imageParams,
-      forwardedProps,
+      model: selectionModel(selection),
+      imageParams: selection?.imageParams,
+      agent: selection,
       deliver,
     },
   }

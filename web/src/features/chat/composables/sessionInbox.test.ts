@@ -734,5 +734,46 @@ describe('useSessionInbox', () => {
       expect(store.queuedInputs[CONV]).toBeUndefined()
       expect(store.takeComposerRestores(CONV)).toMatchObject([{ text: 'a' }])
     })
+
+    it('migrates legacy v1 forwardedProps on uncertain queued items when retrying after upgrade', async () => {
+      store.addQueuedInput(CONV, {
+        localId: 'legacy-1',
+        submissionId: 'sub-legacy-1',
+        text: 'hello',
+        content,
+        status: 'uncertain',
+        deliver: 'next_call',
+        forwardedProps: {
+          mode: 'agent',
+          agent: 'preset-1',
+          model: 'model-b',
+          thinking: 'low',
+          image_model: 'img-1',
+          agent_config: { system_prompt: 'ignored', tools: ['web'], skills: ['review'] },
+        },
+      } as unknown as Parameters<typeof store.addQueuedInput>[1])
+
+      queueApi.mockResolvedValueOnce({ id: 9, message: stored('hello'), status: 'pending' })
+      await inbox.retry(CONV, 'legacy-1')
+
+      expect(queueApi).toHaveBeenCalledWith(
+        CONV,
+        expect.objectContaining({
+          submission_id: 'sub-legacy-1',
+          agent: {
+            kind: 'preset',
+            presetId: 'preset-1',
+            chat: false,
+            overrides: {
+              model: 'model-b',
+              thinking: 'low',
+              tools: ['web'],
+              skills: ['review'],
+              image_model: 'img-1',
+            },
+          },
+        })
+      )
+    })
   })
 })

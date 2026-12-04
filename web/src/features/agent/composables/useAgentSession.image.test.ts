@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import { useAgentSession } from './useAgentSession'
-import { serializeChatSettings } from '../serializeChatSettings'
 import type { Model } from '@/features/chat/composables/useModelManagement'
 
 vi.mock('./useAgentManagement', () => ({
@@ -11,6 +10,7 @@ vi.mock('./useAgentManagement', () => ({
     loadRegistry: vi.fn().mockResolvedValue(true),
     createAgent: vi.fn(),
     updateAgent: vi.fn(),
+    patchAgent: vi.fn(),
   }),
 }))
 
@@ -56,12 +56,12 @@ describe('useAgentSession image capabilities & settings', () => {
     localStorage.clear()
   })
 
-  it('remembers image params independently per modelId and emits top-level forwardedProps.image_params', () => {
+  it('remembers image params independently per modelId and emits top-level imageParams without preset overrides', () => {
     const models = ref<Model[]>([toolModel, pureImageModel, multimodalNoToolsModel])
     const session = useAgentSession(models, () => 'claude-sonnet')
 
     session.switchMode('chat')
-    session.draft.value = { ...session.draft.value, model: 'gpt-image' }
+    session.setField('model', 'gpt-image')
     session.setImageParams('gpt-image', { aspect_ratio: '16:9', n: 2, quality: 'high' })
     expect(session.currentImageParams.value).toEqual({
       aspect_ratio: '16:9',
@@ -70,13 +70,13 @@ describe('useAgentSession image capabilities & settings', () => {
     })
 
     // Switching to another image model keeps its own empty/independent params.
-    session.draft.value = { ...session.draft.value, model: 'nano-banana' }
+    session.setField('model', 'nano-banana')
     expect(session.currentImageParams.value).toEqual({})
     session.setImageParams('nano-banana', { aspect_ratio: '4:3', resolution: '2K' })
     expect(session.currentImageParams.value).toEqual({ aspect_ratio: '4:3', resolution: '2K' })
 
     // Switching back restores gpt-image params intact.
-    session.draft.value = { ...session.draft.value, model: 'gpt-image' }
+    session.setField('model', 'gpt-image')
     expect(session.currentImageParams.value).toEqual({
       aspect_ratio: '16:9',
       n: 2,
@@ -84,21 +84,23 @@ describe('useAgentSession image capabilities & settings', () => {
     })
 
     const runSettings = session.settings()
+    expect(runSettings.kind).toBe('temporary')
+    expect(runSettings.chat).toBe(true)
     expect(runSettings.imageParams).toEqual({ aspect_ratio: '16:9', n: 2, quality: 'high' })
-    expect(runSettings.imageModel).toBeUndefined()
-
-    const wire = serializeChatSettings(runSettings)
-    expect(wire?.image_params).toEqual({ aspect_ratio: '16:9', n: 2, quality: 'high' })
-    expect(wire?.agent_config).toBeUndefined()
+    if (runSettings.kind === 'temporary') {
+      expect(runSettings.imageModel).toBeUndefined()
+    }
+    expect(session.modified.value).toBe(false)
+    expect('overrides' in session).toBe(false)
   })
 
   it('auto-switches from a non-tool model to the last compatible Agent model on switchMode("agent")', () => {
     const models = ref<Model[]>([toolModel, pureImageModel, multimodalNoToolsModel])
     const session = useAgentSession(models, () => 'claude-sonnet')
 
-    session.draft.value = { ...session.draft.value, model: 'claude-sonnet' }
+    session.setField('model', 'claude-sonnet')
     session.switchMode('chat')
-    session.draft.value = { ...session.draft.value, model: 'nano-banana' }
+    session.setField('model', 'nano-banana')
     expect(session.draft.value.model).toBe('nano-banana')
 
     const res = session.switchMode('agent')
@@ -118,19 +120,21 @@ describe('useAgentSession image capabilities & settings', () => {
     expect(session.mode.value).toBe('chat')
   })
 
-  it('serializes top-level forwardedProps.image_model (never inside agent_config) when image tool group is enabled', () => {
+  it('emits top-level imageModel on NativeAgentSelection (never inside inline) when image tool group is enabled', () => {
     const models = ref<Model[]>([toolModel, pureImageModel, multimodalNoToolsModel])
     const session = useAgentSession(models, () => 'claude-sonnet')
-    session.draft.value = { ...session.draft.value, tools: ['web', 'image'] }
+    session.setField('tools', ['web', 'image'])
     session.setImageModel('nano-banana')
 
     expect(session.effectiveImageModel.value).toBe('nano-banana')
     const runSettings = session.settings()
-    expect(runSettings.imageModel).toBe('nano-banana')
-
-    const wire = serializeChatSettings(runSettings)
-    expect(wire?.image_model).toBe('nano-banana')
-    expect(wire?.agent_config).toBeDefined()
-    expect('image_model' in (wire?.agent_config as Record<string, unknown>)).toBe(false)
+    expect(runSettings.kind).toBe('temporary')
+    if (runSettings.kind === 'temporary') {
+      expect(runSettings.imageModel).toBe('nano-banana')
+      expect(runSettings.inline).toBeDefined()
+      expect('image_model' in (runSettings.inline as unknown as Record<string, unknown>)).toBe(
+        false
+      )
+    }
   })
 })

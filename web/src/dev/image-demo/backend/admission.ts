@@ -1,4 +1,4 @@
-import type { NativeAgentSelection, NativeMessageRow } from '@/shared/types'
+import type { NativeMessageRow, WireAgentSelection } from '@/shared/types'
 import { imageInputLimit } from '@/shared/models/imageCapabilities'
 import { formatAttachmentUri, parseAttachmentUri } from '@/shared/uri/resourceUri'
 import { findModel } from './catalog'
@@ -16,7 +16,7 @@ interface AdmitBody {
   key?: string
   message?: unknown
   client_id?: string
-  agent?: NativeAgentSelection
+  agent?: WireAgentSelection
   queue?: boolean
   deliver?: string
   at_no?: number

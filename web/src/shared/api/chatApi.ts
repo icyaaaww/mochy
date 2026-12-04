@@ -15,6 +15,9 @@ import type {
   SessionMessage,
   SessionMessageInputPart,
   SessionMessagesResponse,
+  WireAgentSelection,
+  WirePresetOverrideKey,
+  WirePresetOverrides,
 } from '@/shared/types'
 import {
   chatApiClient,
@@ -101,97 +104,55 @@ const toNativeMessage = (msg: TurnInputMessage): NativeUserMessage => {
   return { parts }
 }
 
-const toNativeAgentSelection = (
-  forwardedProps: Record<string, unknown> | undefined,
+export const encodeAgentSelection = (
+  selection: NativeAgentSelection | undefined,
   forContinue: boolean
-): NativeAgentSelection | undefined => {
-  const props = forwardedProps ?? {}
-  const mode = typeof props.mode === 'string' ? props.mode : ''
-  const model = typeof props.model === 'string' ? props.model.trim() : ''
-  const agent = typeof props.agent === 'string' ? props.agent.trim() : ''
-  const systemPrompt = typeof props.system_prompt === 'string' ? props.system_prompt : ''
-  const imageParams = normalizeRunStartedImageParams(props.image_params)
-  const imageModel =
-    typeof props.image_model === 'string' && props.image_model.trim()
-      ? props.image_model.trim()
-      : undefined
-  const rawThinking = props.thinking
-  const thinking =
-    typeof rawThinking === 'string' && rawThinking.trim()
-      ? rawThinking.trim()
-      : typeof rawThinking === 'boolean'
-        ? rawThinking
-          ? 'high'
-          : 'off'
-        : undefined
-  const rawConfig =
-    props.agent_config &&
-    typeof props.agent_config === 'object' &&
-    !Array.isArray(props.agent_config)
-      ? (props.agent_config as {
-          system_prompt?: unknown
-          tools?: unknown
-          skills?: unknown
-        })
-      : undefined
-  const agentConfig = rawConfig
-    ? {
-        system_prompt: typeof rawConfig.system_prompt === 'string' ? rawConfig.system_prompt : '',
-        tools: Array.isArray(rawConfig.tools)
-          ? rawConfig.tools.filter((t): t is string => typeof t === 'string')
-          : [],
-        skills: Array.isArray(rawConfig.skills)
-          ? rawConfig.skills.filter((s): s is string => typeof s === 'string')
-          : [],
+): WireAgentSelection | undefined => {
+  if (!selection) return forContinue ? undefined : { preset_id: 'builtin:chat' }
+  const imageParams = normalizeRunStartedImageParams(selection.imageParams)
+  const out: WireAgentSelection = {}
+
+  if (selection.kind === 'preset') {
+    out.preset_id = selection.presetId
+    if (selection.chat) out.chat = true
+    for (const [key, value] of Object.entries(selection.overrides) as [
+      WirePresetOverrideKey,
+      WirePresetOverrides[WirePresetOverrideKey],
+    ][]) {
+      if (value === undefined || (selection.chat && key !== 'model' && key !== 'thinking')) {
+        continue
       }
-    : undefined
-
-  if (
-    forContinue &&
-    !mode &&
-    !model &&
-    !agent &&
-    !systemPrompt &&
-    !thinking &&
-    !agentConfig &&
-    !imageParams &&
-    !imageModel
-  ) {
-    return undefined
-  }
-
-  const sel: NativeAgentSelection = {}
-  const isChat = mode === 'chat'
-  if (agentConfig && isChat) {
-    if (agentConfig.system_prompt) sel.system_prompt = agentConfig.system_prompt
-  } else if (agentConfig) {
-    if (agent) sel.preset_id = agent
-    sel.inline = {
-      instructions: agentConfig.system_prompt,
-      tools: [...agentConfig.tools],
-      skills: [...agentConfig.skills],
+      if (Array.isArray(value)) {
+        ;(out as Record<string, unknown>)[key] = [...value]
+      } else {
+        const trimmed = value.trim()
+        if (trimmed || (key !== 'model' && key !== 'thinking')) {
+          ;(out as Record<string, unknown>)[key] = trimmed
+        }
+      }
     }
-  } else if (agent) {
-    sel.preset_id = agent
-    if (isChat) sel.chat = true
-  } else if (mode === 'agent') {
-    sel.inline = {
-      instructions: systemPrompt,
-      tools: [],
-      skills: [],
+  } else {
+    if (selection.chat) {
+      if (selection.systemPrompt) out.system_prompt = selection.systemPrompt
+      else out.preset_id = 'builtin:chat'
+    } else {
+      out.inline = selection.inline
+        ? {
+            instructions: selection.inline.instructions,
+            tools: [...selection.inline.tools],
+            skills: [...selection.inline.skills],
+          }
+        : { instructions: selection.systemPrompt ?? '', tools: [], skills: [] }
+      if (selection.imageModel?.trim()) out.image_model = selection.imageModel.trim()
     }
-  } else if (systemPrompt) {
-    sel.system_prompt = systemPrompt
+    const model = selection.model?.trim()
+    const thinking = selection.thinking?.trim()
+    if (model) out.model = model
+    if (thinking) out.thinking = thinking
   }
 
-  if (!sel.inline && !sel.preset_id && !sel.system_prompt) {
-    sel.preset_id = 'builtin:chat'
-  }
-  if (model) sel.model = model
-  if (thinking) sel.thinking = thinking
-  if (imageParams) sel.image_params = imageParams
-  if (imageModel) sel.image_model = imageModel
-  return sel
+  if (imageParams) out.image_params = imageParams
+  return out
 }
 
 // How the stream would have ended the turn a 409 refuses: an error the client shows,
@@ -242,7 +203,7 @@ interface NativeInboxItemResponse {
   model?: string
   image_params?: ImageParams
   isolated?: boolean
-  agent?: NativeAgentSelection
+  agent?: WireAgentSelection
 }
 
 interface NativeAdmitResponse extends Partial<NativeInboxItemResponse> {
@@ -322,7 +283,7 @@ const buildAdmitRequest = (
 
   if (request.regenerate) {
     const branchId = request.sessionId || request.threadId || ''
-    const agent = toNativeAgentSelection(request.forwardedProps, false)
+    const agent = encodeAgentSelection(request.agent, false)
     return {
       url: `/api/branches/${encodeURIComponent(branchId)}/regenerate`,
       key,
@@ -338,7 +299,7 @@ const buildAdmitRequest = (
 
   if (request.continue) {
     const branchId = request.sessionId || request.threadId || ''
-    const agent = toNativeAgentSelection(request.forwardedProps, true)
+    const agent = encodeAgentSelection(request.agent, true)
     return {
       url: `/api/branches/${encodeURIComponent(branchId)}/continue`,
       key,
@@ -353,7 +314,7 @@ const buildAdmitRequest = (
   }
 
   const message = toNativeMessage(lastMsg ?? { role: 'user', content: '' })
-  const agent = toNativeAgentSelection(request.forwardedProps, false)
+  const agent = encodeAgentSelection(request.agent, false)
 
   if (request.branchFromRoot || request.branchParentMessageId !== undefined) {
     const treeId = request.threadId || request.sessionId || ''
@@ -847,13 +808,11 @@ export const queueMessage = async (
   message: TurnInputMessage & {
     submission_id?: string
     deliver?: InboxDelivery
-    forwardedProps?: Record<string, unknown>
+    agent?: NativeAgentSelection
   }
 ): Promise<QueuedMessageResponse> => {
   const key = message.submission_id || `inbox_${randomUUID()}`
-  const agent = message.forwardedProps
-    ? toNativeAgentSelection(message.forwardedProps, true)
-    : undefined
+  const agent = message.agent ? encodeAgentSelection(message.agent, true) : undefined
   return requestWithPolicy(
     async (signal) => {
       const response = await chatApiClient.post<NativeAdmitResponse>(

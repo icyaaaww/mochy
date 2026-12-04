@@ -1,13 +1,19 @@
-import type { ThinkingLevel } from './thinking'
+import type { DraftConfig, PresetOverride } from './overrideSchema'
 export type { WorkMode } from './types'
-export interface DraftConfig {
-  model: string
-  imageModel?: string
-  tools: string[]
-  skills: string[]
-  thinking: ThinkingLevel
-  instruction: string
+export type { DraftConfig, PresetOverride, SessionOverrideKey } from './overrideSchema'
+
+export interface SaveTargetSnapshot {
+  targetId: string | null
+  baseVersion: number | null
+  initialAction: 'update' | 'new'
+  initialName: string
+  overrideSnapshot: PresetOverride
+  draftSnapshot: DraftConfig
+  instructionPreview: string
+  baseDescription?: string
+  baseMode?: 'agent' | 'chat'
 }
+
 export interface ToolOption {
   id: string
   name: string

@@ -47,7 +47,7 @@ export interface TurnInput {
   messages: TurnInputMessage[]
   tools?: JsonValue[]
   context?: JsonValue[]
-  forwardedProps?: Record<string, JsonValue>
+  agent?: NativeAgentSelection
   branchParentMessageId?: number
   branchFromRoot?: boolean
   // 重新生成：后端不再追加用户消息，截断到最后一条用户消息后重跑 LLM。
@@ -421,17 +421,61 @@ export interface SessionMessageBranchInfo {
   options: SessionMessageBranchOption[]
 }
 
+export interface InlineAgent {
+  instructions: string
+  tools: string[]
+  skills: string[]
+}
+
+// Strongly-typed wire override map for preset selections. Keys match
+// PatchAgentOverridesRequest (minus version/name) and WireAgentSelection.
+export interface WirePresetOverrides {
+  model?: string
+  thinking?: string
+  tools?: string[]
+  skills?: string[]
+  image_model?: string
+}
+
+export type WirePresetOverrideKey = keyof WirePresetOverrides
+
+// Client-side discriminated union carried from the composer straight to the
+// single wire encoder in chatApi. A preset selection cannot carry inline or
+// systemPrompt at the type level.
+export interface PresetAgentSelection {
+  kind: 'preset'
+  presetId: string
+  chat: boolean
+  overrides: WirePresetOverrides
+  imageParams?: ImageParams
+}
+
+export interface TemporaryAgentSelection {
+  kind: 'temporary'
+  chat: boolean
+  model?: string
+  thinking?: string
+  inline?: InlineAgent
+  systemPrompt?: string
+  imageModel?: string
+  imageParams?: ImageParams
+}
+
+export type NativeAgentSelection = PresetAgentSelection | TemporaryAgentSelection
+
 export interface NativeInlineAgent {
   instructions: string
   tools: string[]
   skills: string[]
 }
 
-export interface NativeAgentSelection {
+export interface WireAgentSelection {
   preset_id?: string
   use_draft?: string
   model?: string
   thinking?: string
+  tools?: string[]
+  skills?: string[]
   inline?: NativeInlineAgent
   system_prompt?: string
   chat?: boolean

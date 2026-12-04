@@ -1,31 +1,139 @@
-import { ref } from 'vue'
+import { onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
+import { onRuntimeApiOriginChange } from '@/shared/api/base'
+import { onAccountReset } from '@/shared/lib/accountReset'
 import { debounce } from '@/shared/lib/debounce'
-import { reorderAgents } from '@/features/agent/api/agentApi'
+import { fetchAgents, reorderAgents } from '@/features/agent/api/agentApi'
 import type { Agent, AgentConfiguration, SkillCatalogEntry } from '@/features/agent/types'
 
 export const useAgentStore = defineStore('agent', () => {
   const agents = ref<Agent[]>([])
   const isLoading = ref(false)
+  const loaded = ref(false)
+  const resetSeq = ref(0)
   const defaultConfig = ref<AgentConfiguration | null>(null)
   const registryTools = ref<string[]>([])
   const registrySkills = ref<SkillCatalogEntry[]>([])
 
+  // Coordinator state: coalesces concurrent loads, re-fetches when an invalidation
+  // arrives mid-flight, drops responses older than local writes or account switches,
+  // and defers background refreshes while a drag-reorder is pending.
+  let fetchSeq = 0
+  let localWriteSeq = 0
+  let activeFetch: Promise<boolean> | null = null
+  let staleDuringFetch = false
+  let foregroundWaiters = 0
+  let pendingReorder = false
+  let deferredRefresh = false
+  let reorderSeq = 0
+
+  const loadAgents = (options: { silent?: boolean } = {}): Promise<boolean> => {
+    const silent = options.silent === true
+    if (silent && pendingReorder) {
+      deferredRefresh = true
+      return Promise.resolve(true)
+    }
+    if (!silent) {
+      foregroundWaiters++
+      isLoading.value = true
+    }
+    const finishForeground = () => {
+      if (!silent) {
+        foregroundWaiters = Math.max(0, foregroundWaiters - 1)
+        if (foregroundWaiters === 0) isLoading.value = false
+      }
+    }
+    if (activeFetch) {
+      staleDuringFetch = true
+      return activeFetch.finally(finishForeground)
+    }
+    let loop!: Promise<boolean>
+    loop = (async (): Promise<boolean> => {
+      let lastOk = true
+      while (true) {
+        staleDuringFetch = false
+        const seq = ++fetchSeq
+        const writeAtStart = localWriteSeq
+        const resetAtStart = resetSeq.value
+        try {
+          const response = await fetchAgents()
+          if (resetSeq.value !== resetAtStart || fetchSeq !== seq) {
+            lastOk = true
+            break
+          }
+          if (localWriteSeq !== writeAtStart) {
+            // A local write landed while this GET was in flight: drop the older snapshot
+            // and trigger one follow-up fetch so concurrent remote edits aren't missed.
+            staleDuringFetch = true
+          } else if (!staleDuringFetch) {
+            if (!pendingReorder || foregroundWaiters > 0) {
+              const fresh = response.agents ?? []
+              if (pendingReorder) {
+                deferredRefresh = true
+                const byId = new Map(fresh.map((a) => [a.id, a]))
+                const kept = agents.value.flatMap((a) => {
+                  const hit = byId.get(a.id)
+                  if (!hit) return []
+                  byId.delete(a.id)
+                  return [hit]
+                })
+                agents.value = [...kept, ...byId.values()]
+              } else {
+                agents.value = fresh
+              }
+              defaultConfig.value = response.default_config ?? null
+              loaded.value = true
+            } else {
+              deferredRefresh = true
+            }
+          }
+          lastOk = true
+        } catch (error) {
+          console.error('Failed to load agents:', error)
+          lastOk = false
+        }
+        if (resetSeq.value !== resetAtStart) break
+        if (staleDuringFetch) {
+          if (!pendingReorder || foregroundWaiters > 0) continue
+          deferredRefresh = true
+        }
+        break
+      }
+      if (activeFetch === loop) activeFetch = null
+      return lastOk
+    })()
+    activeFetch = loop
+    return loop.finally(finishForeground)
+  }
+
+  const refreshInBackground = (): Promise<boolean> => loadAgents({ silent: true })
+
   const upsertAgent = (agent: Agent) => {
     const idx = agents.value.findIndex((a) => a.id === agent.id)
-    if (idx >= 0) {
-      agents.value[idx] = agent
-    } else {
-      agents.value.push(agent)
-    }
+    if (idx >= 0 && agent.version < agents.value[idx]!.version) return
+    localWriteSeq++
+    agents.value =
+      idx >= 0
+        ? agents.value.map((item, i) => (i === idx ? agent : item))
+        : [...agents.value, agent]
   }
 
   const removeAgent = (id: string) => {
+    localWriteSeq++
     agents.value = agents.value.filter((a) => a.id !== id)
   }
 
-  const debouncedReorder = debounce((ids: string[]) => {
-    reorderAgents(ids).catch((err) => console.warn('Failed to persist agent reorder:', err))
+  const debouncedReorder = debounce((ids: string[], seq: number) => {
+    void reorderAgents(ids)
+      .catch((err) => console.warn('Failed to persist agent reorder:', err))
+      .finally(() => {
+        if (reorderSeq !== seq) return
+        pendingReorder = false
+        if (deferredRefresh) {
+          deferredRefresh = false
+          void refreshInBackground()
+        }
+      })
   }, 300)
 
   const reorderAgent = (fromIndex: number, toIndex: number): boolean => {
@@ -37,36 +145,57 @@ export const useAgentStore = defineStore('agent', () => {
       fromIndex === toIndex
     )
       return false
-    const [item] = agents.value.splice(fromIndex, 1)
+    const next = [...agents.value]
+    const [item] = next.splice(fromIndex, 1)
     if (!item) return false
-    agents.value.splice(toIndex, 0, item)
-    debouncedReorder(agents.value.map((a) => a.id))
+    next.splice(toIndex, 0, item)
+    agents.value = next
+    localWriteSeq++
+    pendingReorder = true
+    const seq = ++reorderSeq
+    debouncedReorder(
+      agents.value.map((a) => a.id),
+      seq
+    )
     return true
   }
 
-  const setLoading = (loading: boolean) => {
-    isLoading.value = loading
+  const reset = () => {
+    fetchSeq++
+    localWriteSeq++
+    reorderSeq++
+    activeFetch = null
+    staleDuringFetch = false
+    deferredRefresh = false
+    pendingReorder = false
+    debouncedReorder.cancel()
+    agents.value = []
+    defaultConfig.value = null
+    loaded.value = false
+    resetSeq.value++
   }
 
-  const setRegistryTools = (tools: string[]) => {
-    registryTools.value = tools
-  }
-
-  const setRegistrySkills = (skills: SkillCatalogEntry[]) => {
-    registrySkills.value = skills
-  }
+  const stopOrigin = onRuntimeApiOriginChange(reset)
+  const stopAccountReset = onAccountReset(reset)
+  onScopeDispose(() => {
+    stopOrigin()
+    stopAccountReset()
+    debouncedReorder.cancel()
+  }, true)
 
   return {
     agents,
     isLoading,
+    loaded,
+    resetSeq,
     defaultConfig,
     registryTools,
     registrySkills,
+    loadAgents,
+    refreshInBackground,
     upsertAgent,
     removeAgent,
     reorderAgent,
-    setLoading,
-    setRegistryTools,
-    setRegistrySkills,
+    reset,
   }
 })

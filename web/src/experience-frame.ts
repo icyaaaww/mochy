@@ -112,7 +112,7 @@ async function startLocal(recorded: RecordingBundle, scenario?: string) {
     transport.initial?.preferences as Record<string, unknown> | undefined
   )
   if (built) post({ type: 'experience:stages', stages: built.stages })
-  const { replayChatAction } = await import('@/features/experience/actions')
+  const { replayChatAction } = await import('@/features/experience/replayAction')
   transport.inputs({ action: (name, args) => replayChatAction(actions, name, args) })
   controls = {
     async control(data) {

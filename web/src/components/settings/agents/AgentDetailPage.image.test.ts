@@ -20,6 +20,7 @@ vi.mock('@/features/agent/api/agentApi', () => ({
   fetchRegistrySkills: vi.fn(),
   createAgent: vi.fn(),
   updateAgent: vi.fn(),
+  patchAgentOverrides: vi.fn(),
   deleteAgent: vi.fn(),
   reorderAgents: vi.fn(),
 }))

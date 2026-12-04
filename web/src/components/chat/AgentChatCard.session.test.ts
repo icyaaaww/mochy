@@ -23,6 +23,7 @@ const agentApiMocks = vi.hoisted(() => ({
   fetchRegistrySkills: vi.fn(),
   createAgent: vi.fn(),
   updateAgent: vi.fn(),
+  patchAgentOverrides: vi.fn(),
   reorderAgents: vi.fn(),
 }))
 

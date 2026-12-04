@@ -108,8 +108,9 @@ describe('activityApi (native)', () => {
     expect(mocks.post).toHaveBeenLastCalledWith('/api/activity/branches/branch%2F1/unread')
   })
 
-  it('streams /api/activity/stream for snapshot, trees, and pref-changed events', async () => {
+  it('streams /api/activity/stream for snapshot, trees, pref-changed, and agent.presets events', async () => {
     const onPrefChanged = vi.fn()
+    const onPresetsChanged = vi.fn()
     const updates: unknown[] = []
     mocks.streamSse.mockImplementationOnce(
       async (url: string, _init: RequestInit, options: StreamSseOptions) => {
@@ -127,6 +128,16 @@ describe('activityApi (native)', () => {
         })
         options.onMessage?.({
           event: 'pref-changed',
+          data: JSON.stringify({ topic: 'agent.presets' }),
+          id: '',
+        })
+        options.onMessage?.({
+          event: 'pref-changed',
+          data: JSON.stringify({ topic: '*' }),
+          id: '',
+        })
+        options.onMessage?.({
+          event: 'pref-changed',
           data: JSON.stringify({ topic: 'unknown' }),
           id: '',
         })
@@ -137,12 +148,15 @@ describe('activityApi (native)', () => {
       new AbortController().signal,
       (u) => updates.push(u),
       undefined,
-      onPrefChanged
+      onPrefChanged,
+      onPresetsChanged
     )
     expect(updates).toEqual([
       { activities: {}, snapshot: true },
       { activities: { t1: { version: 2, branches: [] } } },
     ])
-    expect(onPrefChanged).toHaveBeenCalledExactlyOnceWith('memory')
+    // agent.presets triggers only onPresetsChanged; '*' triggers both callbacks.
+    expect(onPrefChanged.mock.calls).toEqual([['memory'], ['*']])
+    expect(onPresetsChanged).toHaveBeenCalledTimes(2)
   })
 })

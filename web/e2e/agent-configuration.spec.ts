@@ -234,10 +234,11 @@ test('A → B → temporary → A restores independent unsaved edits', async ({ 
   await choosePreset(page, 'preset-a')
   await expect(await capsTile(page)).toHaveText('2 项已开')
   await send(page)
-  expect(api.requests[0]!.body.agent).toMatchObject({
+  expect(api.requests[0]!.body.agent).toEqual({
     preset_id: 'preset-a',
+    model: 'model-a',
     thinking: 'off',
-    inline: { instructions: 'write clearly', tools: ['web', 'runner'], skills: ['writing'] },
+    tools: ['web', 'runner'],
   })
   expect(api.saves).toHaveLength(0)
 })
@@ -260,13 +261,22 @@ for (const scope of ['temporary', 'preset-a']) {
     if (scope === 'temporary') {
       expect(api.requests[0]!.body.agent.preset_id).toBe('builtin:chat')
     } else {
-      expect(api.requests[0]!.body.agent.system_prompt).toBe('write clearly')
-      expect(api.requests[0]!.body.agent.preset_id).toBeUndefined()
+      expect(api.requests[0]!.body.agent).toEqual({
+        preset_id: 'preset-a',
+        chat: true,
+        model: 'model-a',
+        thinking: 'off',
+      })
     }
     await switchTo(page, 'Agent')
     await expect(await capsTile(page)).toHaveText('0 项已开')
     await send(page, 'agent turn')
-    expect(api.requests[1]!.body.agent.inline.tools).toEqual([])
+    if (scope === 'temporary') {
+      expect(api.requests[1]!.body.agent.inline.tools).toEqual([])
+    } else {
+      expect(api.requests[1]!.body.agent.inline).toBeUndefined()
+      expect(api.requests[1]!.body.agent.tools).toEqual([])
+    }
   })
 }
 
@@ -289,11 +299,10 @@ for (const thinking of ['high', 'off', 'medium', 'max'] as const) {
     await ready(page)
     await choosePreset(page, id)
     await send(page)
-    expect(api.requests[0]!.body.agent.thinking).toBe(thinking)
-    expect(api.requests[0]!.body.agent.inline).toEqual({
-      tools: ['web'],
-      skills: ['writing'],
-      instructions: '',
+    expect(api.requests[0]!.body.agent).toEqual({
+      preset_id: id,
+      model: 'model-a',
+      thinking,
     })
   })
 }
@@ -339,8 +348,17 @@ test('update saved preset includes explicit empty tools and its new thinking lev
   await openSave(page)
   await page.getByTestId('confirm-save').click()
   await expect(page.getByRole('dialog')).toBeHidden()
-  expect(api.saves[0].spec).toMatchObject({ thinking: 'low', tool_groups: [], skills: ['writing'] })
-  expect(api.agents.find((a) => a.id === 'preset-a')?.spec.thinking).toBe('low')
+  expect(api.saves[0]).toEqual({
+    version: 1,
+    thinking: 'low',
+    tools: [],
+  })
+  expect(api.agents.find((a) => a.id === 'preset-a')?.spec).toMatchObject({
+    thinking: 'low',
+    tool_groups: [],
+    skills: ['writing'],
+    instructions: 'write clearly',
+  })
 })
 
 for (const operation of ['send', 'retry', 'edit'] as const) {
@@ -363,7 +381,7 @@ for (const operation of ['send', 'retry', 'edit'] as const) {
       model: 'model-b',
       thinking: 'high',
       preset_id: 'preset-b',
-      inline: { tools: [], skills: [], instructions: 'write code' },
+      tools: [],
     })
     if (operation === 'retry') expect(api.requests[0]!.path).toBe('/branches/tree-a/regenerate')
     if (operation === 'edit') {
@@ -426,10 +444,11 @@ test('a new conversation starts with the last chosen mode, preset and its edits'
   await expect(page.getByTestId('responder-label')).toHaveText('Coder')
   await expect(page.locator('.modified-dot')).toBeVisible()
   await send(page)
-  expect(api.requests[0]!.body.agent).toMatchObject({
+  expect(api.requests[0]!.body.agent).toEqual({
     preset_id: 'preset-b',
     model: 'model-b',
-    inline: { instructions: 'write code', skills: ['writing'] },
+    thinking: 'high',
+    skills: ['writing'],
   })
   expect(api.saves).toHaveLength(0)
 })
@@ -528,10 +547,14 @@ test("reload continues in the last reply's mode, keeps remembered edits and mixe
       .getByText('Agent', { exact: true })
   ).toHaveCount(0)
   await expect(page.locator('[data-line]', { hasText: 'Reply 2' })).toBeVisible()
-  expect(api.requests.map((r) => (r.body.agent.inline ? 'agent' : 'chat'))).toEqual([
-    'agent',
-    'chat',
-  ])
+  expect(
+    api.requests.map((r) =>
+      r.body.agent.inline ||
+      (r.body.agent.preset_id && r.body.agent.preset_id !== 'builtin:chat' && !r.body.agent.chat)
+        ? 'agent'
+        : 'chat'
+    )
+  ).toEqual(['agent', 'chat'])
 })
 
 test('changing selection while a request is pending affects only the next turn', async ({
@@ -560,10 +583,10 @@ test('rapid mode toggles finish consistently and retain configuration', async ({
   await switchTo(page, 'Agent')
   await expect(await capsTile(page)).toHaveText('1 项已开')
   await send(page)
-  expect(api.requests[0]!.body.agent).toMatchObject({
+  expect(api.requests[0]!.body.agent).toEqual({
     preset_id: 'preset-b',
+    model: 'model-b',
     thinking: 'high',
-    inline: { tools: ['runner'] },
   })
 })
 
@@ -709,18 +732,18 @@ test('Chat changes to model and thinking survive returning to Agent with its ori
   await chooseThinking(page, 'medium')
   await send(page, 'chat settings')
   expect(api.requests[0]!.body.agent).toEqual({
+    preset_id: 'preset-a',
+    chat: true,
     model: 'model-b',
     thinking: 'medium',
-    system_prompt: 'write clearly',
   })
   await switchTo(page, 'Agent')
   await send(page, 'agent settings')
-  expect(api.requests[1]!.body.agent).toMatchObject({
-    model: 'model-b',
+  expect(api.requests[1]!.body.agent).toEqual({
     preset_id: 'preset-a',
-    inline: { tools: ['web'], skills: ['writing'] },
+    model: 'model-b',
+    thinking: 'medium',
   })
-  expect(api.requests[1]!.body.agent.thinking).toBe('medium')
 })
 
 test('editing while configuration becomes invalid retains the edit until repaired', async ({
@@ -793,10 +816,10 @@ test('reopening a conversation continues with the preset and model of its last r
   await selectConversation(page, 'Conversation A')
   await expect(page.getByTestId('responder-label')).toHaveText('Coder')
   await send(page, 'again')
-  expect(api.requests[1]!.body.agent).toMatchObject({
+  expect(api.requests[1]!.body.agent).toEqual({
     preset_id: 'preset-b',
     model: 'model-a',
-    inline: { tools: ['runner'] },
+    thinking: 'high',
   })
 })
 

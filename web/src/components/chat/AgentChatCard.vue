@@ -40,13 +40,15 @@ import {
   provideImageReference,
   useImageReference,
 } from '@/features/chat/composables/useImageReference'
-import SaveAgentDialog from './agent/SaveAgentDialog.vue'
+import type SaveAgentDialogType from './agent/SaveAgentDialog.vue'
 import SessionCapsule from './sessionPanel/SessionCapsule.vue'
 import SessionPanel from './sessionPanel/SessionPanel.vue'
-import type { WorkMode } from '@/features/agent/sessionTypes'
+import type { SaveTargetSnapshot, WorkMode } from '@/features/agent/sessionTypes'
 import { useSessionResources } from './sessionPanel/useSessionResources'
 import type { SessionResource } from './sessionPanel/sessionResources'
 import { useAgentSession } from '@/features/agent/composables/useAgentSession'
+import { agentConflictMessage, apiErrorCode } from '@/features/agent/api/agentApi'
+import { useAgentStore } from '@/features/agent/stores/agentStore'
 import { useModelManagement } from '@/features/chat'
 import { useModelWorld } from '@/features/settings/models/useModelWorld'
 import { firstUsableModel } from '@/features/settings/models/modelRules'
@@ -57,8 +59,9 @@ import {
   useModelThinking,
   useProviderStore,
 } from '@/features/provider'
+import { isApiClientError } from '@/shared/api/errors'
 import type { Message, ImageAttachment, Conversation, ContinueOptions } from '@/features/chat/types'
-import type { ChatRunSettings } from '@/features/agent/types'
+import type { NativeAgentSelection } from '@/shared/types'
 import type { SettingsSection } from '@/shared/composables/useDestinationNav'
 
 defineOptions({ inheritAttrs: false })
@@ -88,11 +91,18 @@ const emit = defineEmits<{
   stop: []
   back: []
   'open-settings': [section: SettingsSection, ...sub: string[]]
-  send: [payload: ChatRunSettings & { text: string; attachments?: ImageAttachment[] }]
-  regenerate: [payload: ChatRunSettings & { messageId: string }]
-  continue: [payload: ChatRunSettings & ContinueOptions]
+  send: [
+    payload: { text: string; attachments?: ImageAttachment[]; selection: NativeAgentSelection },
+  ]
+  regenerate: [payload: { messageId: string; selection: NativeAgentSelection }]
+  continue: [payload: ContinueOptions & { selection: NativeAgentSelection }]
   'edit-message': [
-    payload: ChatRunSettings & { messageId: string; text: string; attachments?: ImageAttachment[] },
+    payload: {
+      messageId: string
+      text: string
+      attachments?: ImageAttachment[]
+      selection: NativeAgentSelection
+    },
   ]
 }>()
 const card = ref<InstanceType<typeof ChatCard>>()
@@ -357,6 +367,7 @@ function mapClosed() {
 }
 const { models } = useModelManagement()
 const modelWorld = useModelWorld()
+const agentStore = useAgentStore()
 const {
   ready,
   loading: configurationLoading,
@@ -365,6 +376,7 @@ const {
   draft,
   activeId,
   activeSaved,
+  effectiveInstruction,
   currentName,
   modified,
   instances,
@@ -373,8 +385,10 @@ const {
   currentImageParams,
   effectiveImageModel,
   setImageModel,
+  setField,
   switchMode,
   select,
+  captureSaveSnapshot,
   save,
   resetCurrent,
   newSession,
@@ -410,7 +424,16 @@ function handleModeChange(nextMode: WorkMode) {
     composerImage.showNotice('当前没有支持 Agent 模式的模型', 'error')
   }
 }
-const saveDialog = ref<InstanceType<typeof SaveAgentDialog>>()
+// The save dialog loads on its first opening, not with the app.
+const saveDialogLoader = lazyComponent(() => import('./agent/SaveAgentDialog.vue'))
+const SaveAgentDialog = saveDialogLoader.component
+const saveDialog = ref<InstanceType<typeof SaveAgentDialogType>>()
+const saveSnapshot = shallowRef<SaveTargetSnapshot | null>(null)
+const saveTargetDeleted = computed(
+  () =>
+    !!saveSnapshot.value?.targetId &&
+    !agentStore.agents.some((a) => a.id === saveSnapshot.value!.targetId)
+)
 const saving = ref(false)
 const saveError = ref('')
 // Where what is being written would go. The default channel is named only once the
@@ -465,10 +488,7 @@ const activeInstructionsHash = computed(() => {
   return chatStore.instructionsHashes[id] ?? ''
 })
 const hasHistory = computed(() => props.messages.length > 0)
-const effectiveDraftInstruction = computed(() =>
-  mode.value === 'agent' ? draft.value.instruction : draft.value.instruction.trim()
-)
-const draftInstructionsHash = computed(() => sha256Hex(effectiveDraftInstruction.value))
+const draftInstructionsHash = computed(() => sha256Hex(effectiveInstruction.value))
 const showCacheRebuildNotice = computed(
   () =>
     ready.value &&
@@ -496,6 +516,7 @@ let restorePending = true
 function startSession() {
   newSession()
   restorePending = true
+  saveSnapshot.value = null
   saveDialog.value?.close()
 }
 watch(
@@ -544,7 +565,7 @@ function canSend() {
 }
 function run<T extends object>(payload: T) {
   restorePending = false
-  return { ...payload, ...settings() }
+  return { ...payload, selection: settings() }
 }
 function send(payload: { text: string; attachments?: ImageAttachment[] }) {
   if (canSend()) emit('send', run(payload))
@@ -558,19 +579,32 @@ function continueRun(options: ContinueOptions = {}) {
 function edit(payload: { messageId: string; text: string; attachments?: ImageAttachment[] }) {
   if (canSend()) emit('edit-message', run(payload))
 }
-function openSave() {
+async function openSave() {
   saveError.value = ''
-  saveDialog.value?.open()
+  const snapshot = captureSaveSnapshot()
+  saveSnapshot.value = snapshot
+  await saveDialogLoader.load()
+  await nextTick()
+  if (saveSnapshot.value === snapshot) saveDialog.value?.open(snapshot)
+}
+function formatSaveError(err: unknown): string {
+  const conflict = agentConflictMessage(err)
+  if (conflict) return conflict
+  if (isApiClientError(err) && (err.status === 404 || apiErrorCode(err) === 'preset_not_found')) {
+    return '该 Agent 已被删除，无法更新。'
+  }
+  return err instanceof Error ? err.message : '保存失败，请重试。'
 }
 async function saveCurrent(name: string, update: boolean) {
   saving.value = true
   saveError.value = ''
   try {
-    await save(name, update)
+    await save(name, update, saveSnapshot.value ?? undefined)
     saving.value = false
+    saveSnapshot.value = null
     saveDialog.value?.close()
   } catch (e) {
-    saveError.value = e instanceof Error ? e.message : '保存失败，请重试。'
+    saveError.value = formatSaveError(e)
   } finally {
     saving.value = false
   }
@@ -740,7 +774,7 @@ function manageFromPanel() {
             <div class="flex items-center min-w-0 gap-1">
               <!-- Outside the disabled fieldset: the veil's retry must stay clickable. -->
               <ComposerResponder
-                v-model:model="draft.model"
+                :model="draft.model"
                 :active-id="activeId"
                 :current-name="currentName"
                 :mode="mode"
@@ -749,6 +783,7 @@ function manageFromPanel() {
                 :instances="instances"
                 :state="responderState"
                 :settings-label="entry.label"
+                @update:model="setField('model', $event)"
                 @mode-change="handleModeChange"
                 @select="select"
                 @save="openSave"
@@ -759,10 +794,11 @@ function manageFromPanel() {
               <fieldset class="contents" :disabled="!ready">
                 <ThinkingControl
                   v-if="composerImage.showThinking.value"
-                  v-model="draft.thinking"
                   v-model:open="thinkingOpen"
+                  :model-value="draft.thinking"
                   :supported="supportedThinking"
                   :model-name="composerImage.activeModel.value?.name"
+                  @update:model-value="setField('thinking', $event)"
                 />
                 <ImageParamsControl
                   v-if="
@@ -790,7 +826,7 @@ function manageFromPanel() {
     </div>
     <SessionPanel
       ref="sessionPanel"
-      v-model="draft"
+      :draft="draft"
       :layout="preferences.sessionPanelLayout"
       :usage="usage"
       :running="resources.running.value"
@@ -810,20 +846,22 @@ function manageFromPanel() {
       @manage="manageFromPanel"
       @stop="resources.stop"
       @open="openFromPanel"
+      @update-tools="setField('tools', $event)"
+      @update-skills="setField('skills', $event)"
       @select-image-model="setImageModel"
     />
   </div>
-  <SaveAgentDialog
+  <component
+    :is="SaveAgentDialog"
+    v-if="SaveAgentDialog"
     ref="saveDialog"
-    :config="draft"
-    :current-name="currentName"
-    :is-saved="!!activeSaved"
-    :modified="modified"
+    :target-deleted="saveTargetDeleted"
     :models="models"
     :tools="tools"
     :saving="saving"
     :error="saveError"
     @save="saveCurrent"
+    @close="saveSnapshot = null"
   />
 </template>
 

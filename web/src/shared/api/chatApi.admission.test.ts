@@ -32,7 +32,7 @@ const operation = (): TurnInput => ({
   sessionId: 'session-1',
   continue: true,
   messages: [],
-  forwardedProps: { model: 'model-1' },
+  agent: { kind: 'temporary', chat: false, model: 'model-1' },
 })
 const httpStatus = (status: number) =>
   new ApiClientError({ kind: 'http', status, message: `HTTP ${status}` })
@@ -71,7 +71,7 @@ describe('run admission retries', () => {
       .mockResolvedValueOnce(sseResponse(started, finished))
     const onRetry = vi.fn()
     const done = streamChatMessage(input, { onRetry })
-    input.forwardedProps!.model = 'changed-after-click'
+    if (input.agent?.kind === 'temporary') input.agent.model = 'changed-after-click'
     await vi.advanceTimersByTimeAsync(3000)
     await done
     expect(post).toHaveBeenCalledTimes(3)

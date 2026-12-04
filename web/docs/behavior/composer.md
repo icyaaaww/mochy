@@ -123,12 +123,12 @@ Agent/Chat 形态、预设和模型合在一颗药丸里（`ComposerResponder`�
 - 代码：`ComposerResponder.vue` 的 `state` prop 与 `.responder-veil`；`src/components/chat/AgentChatCard.vue` 的 `responderState`
 - 测试：`ComposerResponder.test.ts`「loading: a spinner over the pill, which cannot be opened or slid」「failed: a red veil whose retry icon asks to load again」「reads "--" when there is no model to choose at all」；`e2e/agent-configuration.spec.ts`「slow ${dependency}: input survives Enter, settings stay locked, full defaults arrive」（毛玻璃淡出时按药丸）
 
-### 选择器的任何改动整份记住，新会话从它开始
+### 选择器的任何改动记住稀疏覆盖，新会话从它开始
 
-用户对选择器的任何改动（形态、预设、临时 Agent 的模型和能力、各预设未保存的修改）都把整份当前选择写进本地存储，新会话和刷新都从这份开始。新建会话、续接已有会话、迟到的默认值、迟到的预设选中都走 `quietly`，不记。存储键沿用 `lastManualChatSelection`，仍能读旧的只记模型的记录。
+用户对选择器的任何改动（形态、预设、临时 Agent 的模型和能力、各预设在白名单字段上的未保存覆盖：`model`/`thinking`/`tools`/`skills`/`imageModel`）都会写进本地存储，新会话和刷新都从这份选择开始；已保存预设未覆盖的字段以及设置页专属定义（人设提示词、描述、模式等）永远实时沿用服务端最新值，不在本地存整份副本。新建会话、续接已有会话、迟到的默认值、迟到的预设选中都走 `quietly`，不记。存储键沿用 `lastManualChatSelection`，仍能读旧的只记模型的记录，读取旧版 `copies` 或 `temporary.instruction` 时直接丢弃自愈。
 
-- 为什么：产品决定"任何对选择器的改动都会继承到新会话"。按字段写会让续接之后的改动只记住一半。
-- 代码：`src/features/agent/rememberedSelection.ts` 的 `readRememberedSelection` / `writeRememberedSelection`；`src/features/agent/composables/useAgentSession.ts` 的 `remember`、`quietly`
+- 为什么：产品决定“任何对选择器的改动都会继承到新会话”，同时只按字段值对值覆盖、其余实时沿用服务端最新预设，防止本地快照盖掉设置页更新的人设。
+- 代码：`src/features/agent/overrideSchema.ts`；`src/features/agent/rememberedSelection.ts` 的 `readRememberedSelection` / `writeRememberedSelection`；`src/features/agent/composables/useAgentSession.ts` 的 `remember`、`quietly`
 - 测试：`src/features/agent/composables/useAgentSession.test.ts`「starts the next conversation with the last chosen mode, preset and edits」「does not remember what continuing a conversation's last reply set up」「reads the earlier model-only record, by ID or by name」
 
 ### 重开已有会话沿用它最后一轮的形态、预设和模型

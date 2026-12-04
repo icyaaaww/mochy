@@ -52,10 +52,14 @@ describe('SessionPanel image tool model selector', () => {
           { id: 'nano-banana', name: 'Nano Banana' },
         ],
         selectedImageModel: 'gpt-image',
-        modelValue: model,
-        'onUpdate:modelValue': (next: DraftConfig) => {
-          model = next
-          void wrapper?.setProps({ modelValue: next })
+        draft: model,
+        onUpdateTools: (nextTools: string[]) => {
+          model = { ...model, tools: nextTools }
+          void wrapper?.setProps({ draft: model })
+        },
+        onUpdateSkills: (nextSkills: string[]) => {
+          model = { ...model, skills: nextSkills }
+          void wrapper?.setProps({ draft: model })
         },
       },
     })
@@ -74,6 +78,13 @@ describe('SessionPanel image tool model selector', () => {
     const nanoOption = wrapper.get('[data-image-model="nano-banana"]')
     await nanoOption.trigger('click')
     expect(wrapper.emitted('select-image-model')).toEqual([['nano-banana']])
+
+    // Reopen picker and explicitly clear image model selection.
+    await trigger.trigger('click')
+    await flushPromises()
+    const clearOption = wrapper.get('[data-image-model=""]')
+    await clearOption.trigger('click')
+    expect(wrapper.emitted('select-image-model')?.[1]).toEqual([''])
   })
 
   it('hides the image model picker while the image tool group is turned off', async () => {
@@ -97,7 +108,7 @@ describe('SessionPanel image tool model selector', () => {
         ended: [],
         imageModels: [{ id: 'gpt-image', name: 'GPT Image' }],
         selectedImageModel: 'gpt-image',
-        modelValue: model,
+        draft: model,
       },
     })
     await flushPromises()

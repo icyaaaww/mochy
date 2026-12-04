@@ -31,10 +31,10 @@ import {
 import {
   provideChatActionsSlot,
   recordChatActions,
-  replayChatAction,
   type ChatActions,
   type ShellActions,
 } from '@/features/experience/actions'
+import { replayChatAction } from '@/features/experience/replayAction'
 import { createReplayTransport, type ReplayTransport } from '@/features/experience/replayTransport'
 
 // Requirements under test:

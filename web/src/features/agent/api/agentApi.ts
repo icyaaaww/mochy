@@ -3,13 +3,30 @@ import type {
   AgentConfiguration,
   AgentListResponse,
   CreateAgentRequest,
+  PatchAgentOverridesRequest,
   RegistrySkillsResponse,
   RegistryToolsResponse,
   UpdateAgentRequest,
 } from '@/features/agent/types'
 import type { ThinkingLevel } from '@/features/agent/thinking'
+import { SESSION_OVERRIDE_WIRE_KEYS } from '@/features/agent/overrideSchema'
 import { chatApiClient } from '@/shared/api/base'
+import { isApiClientError } from '@/shared/api/errors'
 import { requestWithPolicy } from '@/shared/api/request'
+
+export function apiErrorCode(err: unknown): string | undefined {
+  if (!isApiClientError(err) || !err.cause || typeof err.cause !== 'object') return undefined
+  const code = (err.cause as { error?: unknown }).error
+  return typeof code === 'string' ? code : undefined
+}
+
+export function agentConflictMessage(err: unknown): string | undefined {
+  if (!isApiClientError(err) || err.status !== 409) return undefined
+  const code = apiErrorCode(err)
+  if (code === 'conflict') return 'Agent 已被其他操作修改，请刷新后重试'
+  if (code === 'name_taken') return '已有同名 Agent'
+  return err.message || '保存冲突，请刷新后重试'
+}
 
 interface ApiAgentSpec {
   name: string
@@ -66,26 +83,16 @@ interface ApiSkillsResponse {
   skills?: ApiSkill[]
 }
 
-const agentFromApi = (a: ApiAgent): Agent => {
-  const imageModel = a.spec.image_model_key || a.spec.image_model || ''
-  return {
-    id: a.id,
-    version: a.version,
-    name: a.spec.name,
-    description: a.spec.description ?? '',
-    system_prompt: a.spec.instructions ?? '',
-    model: a.spec.model_key || a.spec.model || '',
-    ...(imageModel ? { image_model: imageModel } : {}),
-    thinking: ((a.spec.thinking ?? '') || null) as ThinkingLevel | null,
-    tools: [...(a.spec.tool_groups ?? [])],
-    skills: [...(a.spec.skills ?? [])],
-    created_at: a.created_at ?? '',
-    updated_at: a.updated_at ?? '',
-  }
-}
-
-const defaultConfigFromApi = (c?: ApiDefaultConfig): AgentConfiguration | undefined => {
-  if (!c) return undefined
+const configFieldsFromApi = (c: {
+  model?: string
+  model_key?: string
+  image_model?: string
+  image_model_key?: string
+  thinking?: string
+  instructions?: string
+  tool_groups?: string[]
+  skills?: string[]
+}) => {
   const imageModel = c.image_model_key || c.image_model || ''
   return {
     model: c.model_key || c.model || '',
@@ -97,6 +104,20 @@ const defaultConfigFromApi = (c?: ApiDefaultConfig): AgentConfiguration | undefi
   }
 }
 
+const agentFromApi = (a: ApiAgent): Agent => ({
+  id: a.id,
+  version: a.version,
+  mode: a.spec.mode === 'chat' ? 'chat' : 'agent',
+  name: a.spec.name,
+  description: a.spec.description ?? '',
+  ...configFieldsFromApi(a.spec),
+  created_at: a.created_at ?? '',
+  updated_at: a.updated_at ?? '',
+})
+
+const defaultConfigFromApi = (c?: ApiDefaultConfig): AgentConfiguration | undefined =>
+  c ? configFieldsFromApi(c) : undefined
+
 const specToApi = (req: CreateAgentRequest | UpdateAgentRequest): ApiAgentSpec => ({
   name: req.name,
   description: req.description ?? '',
@@ -104,125 +125,84 @@ const specToApi = (req: CreateAgentRequest | UpdateAgentRequest): ApiAgentSpec =
   model: req.model ?? '',
   ...(req.image_model ? { image_model: req.image_model } : {}),
   thinking: req.thinking ?? '',
-  mode: 'agent',
+  mode: req.mode === 'chat' ? 'chat' : 'agent',
   tool_groups: [...(req.tools ?? [])],
   skills: [...(req.skills ?? [])],
 })
 
-export const fetchAgents = async (): Promise<AgentListResponse> => {
-  return requestWithPolicy(
-    async (signal) => {
-      const response = await chatApiClient.get<ApiAgentsListResponse>('/api/agents', { signal })
-      return {
-        agents: (response.data.agents ?? []).filter((a) => !a.read_only).map(agentFromApi),
-        default_config: defaultConfigFromApi(response.data.default_config),
-      }
-    },
-    {
-      retryCount: 1,
-      timeoutMs: 10000,
-    }
-  )
-}
+const runApi = <T>(op: (signal: AbortSignal) => Promise<T>, retryCount = 0): Promise<T> =>
+  requestWithPolicy(op, { retryCount, timeoutMs: 10000 })
 
-export const fetchAgent = async (id: string): Promise<Agent> => {
-  return requestWithPolicy(
-    async (signal) => {
-      const response = await chatApiClient.get<ApiAgent>(`/api/agents/${encodeURIComponent(id)}`, {
-        signal,
-      })
-      return agentFromApi(response.data)
-    },
-    {
-      retryCount: 1,
-      timeoutMs: 10000,
+export const fetchAgents = (): Promise<AgentListResponse> =>
+  runApi(async (signal) => {
+    const response = await chatApiClient.get<ApiAgentsListResponse>('/api/agents', { signal })
+    return {
+      agents: (response.data.agents ?? []).filter((a) => !a.read_only).map(agentFromApi),
+      default_config: defaultConfigFromApi(response.data.default_config),
     }
-  )
-}
+  }, 1)
 
-export const createAgent = async (req: CreateAgentRequest): Promise<Agent> => {
-  return requestWithPolicy(
-    async (signal) => {
-      const response = await chatApiClient.post<ApiAgent>(
-        '/api/agents',
-        { spec: specToApi(req) },
-        { signal }
-      )
-      return agentFromApi(response.data)
-    },
-    {
-      retryCount: 0,
-      timeoutMs: 10000,
-    }
-  )
-}
+export const createAgent = (req: CreateAgentRequest): Promise<Agent> =>
+  runApi(async (signal) => {
+    const response = await chatApiClient.post<ApiAgent>(
+      '/api/agents',
+      { spec: specToApi(req) },
+      { signal }
+    )
+    return agentFromApi(response.data)
+  })
 
-export const updateAgent = async (id: string, req: UpdateAgentRequest): Promise<Agent> => {
-  return requestWithPolicy(
-    async (signal) => {
-      const response = await chatApiClient.put<ApiAgent>(
-        `/api/agents/${encodeURIComponent(id)}`,
-        { version: req.version ?? 1, spec: specToApi(req) },
-        { signal }
-      )
-      return agentFromApi(response.data)
-    },
-    {
-      retryCount: 0,
-      timeoutMs: 10000,
-    }
-  )
-}
+export const updateAgent = (id: string, req: UpdateAgentRequest): Promise<Agent> =>
+  runApi(async (signal) => {
+    const response = await chatApiClient.put<ApiAgent>(
+      `/api/agents/${encodeURIComponent(id)}`,
+      { version: req.version, spec: specToApi(req) },
+      { signal }
+    )
+    return agentFromApi(response.data)
+  })
 
-export const deleteAgent = async (id: string, version?: number): Promise<void> => {
-  return requestWithPolicy(
-    async (signal) => {
-      await chatApiClient.delete(`/api/agents/${encodeURIComponent(id)}`, {
-        params: { version: version ?? 1 },
-        signal,
-      })
-    },
-    {
-      retryCount: 0,
-      timeoutMs: 10000,
+export const patchAgentOverrides = (id: string, req: PatchAgentOverridesRequest): Promise<Agent> =>
+  runApi(async (signal) => {
+    const body: Record<string, unknown> = { version: req.version }
+    if (req.name !== undefined) body.name = req.name
+    const record = req as unknown as Record<string, unknown>
+    for (const wireKey of SESSION_OVERRIDE_WIRE_KEYS) {
+      const value = record[wireKey]
+      if (value !== undefined) body[wireKey] = Array.isArray(value) ? [...value] : value
     }
-  )
-}
+    const response = await chatApiClient.patch<ApiAgent>(
+      `/api/agents/${encodeURIComponent(id)}`,
+      body,
+      { signal }
+    )
+    return agentFromApi(response.data)
+  })
 
-export const fetchRegistryTools = async (): Promise<RegistryToolsResponse> => {
-  return requestWithPolicy(
-    async (signal) => {
-      const response = await chatApiClient.get<ApiToolsResponse>('/api/tools', {
-        signal,
-      })
-      return { tools: response.data.groups ?? [] }
-    },
-    {
-      retryCount: 1,
-      timeoutMs: 10000,
-    }
-  )
-}
+export const deleteAgent = (id: string, version: number): Promise<void> =>
+  runApi(async (signal) => {
+    await chatApiClient.delete(`/api/agents/${encodeURIComponent(id)}`, {
+      params: { version },
+      signal,
+    })
+  })
+
+export const fetchRegistryTools = (): Promise<RegistryToolsResponse> =>
+  runApi(async (signal) => {
+    const response = await chatApiClient.get<ApiToolsResponse>('/api/tools', { signal })
+    return { tools: response.data.groups ?? [] }
+  }, 1)
 
 export const reorderAgents = async (ids: string[]): Promise<void> => {
   await chatApiClient.post('/api/agents/reorder', { ids })
 }
 
-export const fetchRegistrySkills = async (): Promise<RegistrySkillsResponse> => {
-  return requestWithPolicy(
-    async (signal) => {
-      const response = await chatApiClient.get<ApiSkillsResponse>('/api/skills', {
-        signal,
-      })
-      return {
-        skills: (response.data.skills ?? [])
-          .filter((s) => !s.disable_model_invocation)
-          .map((s) => ({ name: s.name, description: s.description })),
-      }
-    },
-    {
-      retryCount: 1,
-      timeoutMs: 10000,
+export const fetchRegistrySkills = (): Promise<RegistrySkillsResponse> =>
+  runApi(async (signal) => {
+    const response = await chatApiClient.get<ApiSkillsResponse>('/api/skills', { signal })
+    return {
+      skills: (response.data.skills ?? [])
+        .filter((s) => !s.disable_model_invocation)
+        .map((s) => ({ name: s.name, description: s.description })),
     }
-  )
-}
+  }, 1)

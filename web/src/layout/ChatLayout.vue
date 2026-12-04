@@ -929,17 +929,17 @@ watch(
             "
             @send="sendMessage"
             @regenerate="
-              ({ messageId, ...settings }) =>
-                displayedKey && regenerateMessage(displayedKey, messageId, settings)
+              ({ messageId, selection }) =>
+                displayedKey && regenerateMessage(displayedKey, messageId, selection)
             "
             @continue="
-              ({ switchChannel, channel, ...settings }) =>
+              ({ switchChannel, channel, selection }) =>
                 displayedConversationId &&
-                continueRun(displayedConversationId, settings, { switchChannel, channel })
+                continueRun(displayedConversationId, selection, { switchChannel, channel })
             "
             @edit-message="
-              ({ messageId, text, attachments, ...settings }) =>
-                displayedKey && editMessage(displayedKey, messageId, text, settings, attachments)
+              ({ messageId, text, attachments, selection }) =>
+                displayedKey && editMessage(displayedKey, messageId, text, selection, attachments)
             "
             @switch-branch="
               (sessionId) =>

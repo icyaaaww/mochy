@@ -202,7 +202,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
       callbacks.onDone?.()
     })
     dbUnavailable()
-    await chat.continueRun(THREAD, { model: 'model-1' })
+    await chat.continueRun(THREAD, { kind: 'temporary', chat: false, model: 'model-1' })
     expect(chat.isStreaming.value).toBe(false)
   })
 
@@ -227,7 +227,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
     })
     dbUnavailable()
     const store = useChatStore()
-    const waiting = chat.continueRun(THREAD, { model: 'model-1' })
+    const waiting = chat.continueRun(THREAD, { kind: 'temporary', chat: false, model: 'model-1' })
     expect(store.runTiming(THREAD)?.reconnecting).toBe(true)
     chat.stopStreaming(THREAD)
     expect(signal?.aborted).toBe(true)
@@ -276,9 +276,13 @@ describe('useChat 断线重连：从游标精确续接', () => {
         callbacks.onDone?.()
       })
     dbUnavailable()
-    const original = chat.continueRun(THREAD, { model: 'model-1' })
+    const original = chat.continueRun(THREAD, { kind: 'temporary', chat: false, model: 'model-1' })
     chat.stopStreaming(THREAD)
-    const replacement = chat.continueRun(THREAD, { model: 'model-1' })
+    const replacement = chat.continueRun(THREAD, {
+      kind: 'temporary',
+      chat: false,
+      model: 'model-1',
+    })
     confirm()
     await original
     expect(chat.isStreaming.value).toBe(true)
@@ -297,7 +301,7 @@ describe('useChat 断线重连：从游标精确续接', () => {
         signal?.addEventListener('abort', () => reject(aborted()), { once: true })
       })
     })
-    const waiting = chat.continueRun(THREAD, { model: 'model-1' })
+    const waiting = chat.continueRun(THREAD, { kind: 'temporary', chat: false, model: 'model-1' })
     chat.stopStreaming(THREAD)
     await waiting
     expect(chat.messages.value[THREAD]!.at(-1)?.errorText).toContain('停止尚未确认')
