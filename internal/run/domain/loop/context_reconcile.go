@@ -26,16 +26,35 @@ type RebakePolicy func(RebakeInput) (reason string, ok bool)
 func NoRebake(RebakeInput) (string, bool) { return "", false }
 
 // ScopeRebakePolicy triggers an Epoch re-bake when the active memory/storage
-// scope changes (HostScope changes or mounted cloud SpaceID switches).
+// scope changes (HostScope changes or mounted cloud SpaceID switches), when
+// the run's agent loads another set of memory sections than the epoch was
+// opened for, in any order, or when the epoch holds the memory guide for a
+// run that can write files and this one cannot, or the other way round.
 func ScopeRebakePolicy(in RebakeInput) (string, bool) {
 	prev, live := in.Folded.CloudSpace, in.Env.CloudSpace
 	if prev.HostScope != live.HostScope {
+		return "memory_scope_changed", true
+	}
+	if !slices.Equal(in.Folded.MemorySections, normalizeSections(in.Env.MemorySections)) ||
+		in.Folded.MemoryReadOnly != in.Env.MemoryReadOnly {
 		return "memory_scope_changed", true
 	}
 	if live.Available && live.SpaceID != "" && prev.LastSpaceID != "" && prev.LastSpaceID != live.SpaceID {
 		return "memory_scope_changed", true
 	}
 	return "", false
+}
+
+// LiveMemory is the memory a run of mode holds the branch to: the sections
+// its agent loads and whether it cannot write files. A chat run reads no
+// memory, so it keeps the epoch's: a switch between agent and chat opens no
+// new epoch, and an epoch a chat run opens holds the memory, guide included,
+// the agent runs around it see.
+func LiveMemory(mode string, folded FoldedState, sections []string, readOnly bool) ([]string, bool) {
+	if mode == wire.ModeChat {
+		return slices.Clone(folded.MemorySections), folded.MemoryReadOnly
+	}
+	return sections, readOnly
 }
 
 // ReconcileInput is everything the pure-domain Reconciler needs to decide
@@ -289,10 +308,12 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		savedAgents = normalizePresets(in.Env.SavedAgents)
 	}
 	env := wire.EnvState{
-		Skills:      skills,
-		SavedAgents: savedAgents,
-		CloudSpace:  cs,
-		WebMonth:    webMonth,
+		Skills:         skills,
+		SavedAgents:    savedAgents,
+		CloudSpace:     cs,
+		WebMonth:       webMonth,
+		MemorySections: normalizeSections(in.Env.MemorySections),
+		MemoryReadOnly: in.Env.MemoryReadOnly,
 	}
 	var memFrags []string
 	for _, frag := range in.MemoryFragments {
@@ -444,6 +465,8 @@ func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int) FoldedState {
 		SavedAgents:      slices.Clone(ep.Env.SavedAgents),
 		CloudSpace:       ep.Env.CloudSpace,
 		WebMonth:         ep.Env.WebMonth,
+		MemorySections:   slices.Clone(ep.Env.MemorySections),
+		MemoryReadOnly:   ep.Env.MemoryReadOnly,
 		HistoricalTools:  hist,
 	}
 	st.ReadCloudHinted = epochReadCloudHinted(st)

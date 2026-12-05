@@ -103,7 +103,7 @@ func (a *attempt) nextStep(pending []domain.InputItem) domain.Step {
 	})
 	if s.Kind == domain.StepCall && !a.isPureImage() && a.spec.Config.CompactionThreshold > 0 {
 		path := a.path(len(a.entries))
-		if keep := domain.PlanProactiveCompaction(a.timeline(), path, a.segment, a.spec.Config.CompactionThreshold); keep > 0 {
+		if keep := domain.PlanProactiveCompaction(a.timeline(), path, a.segment, a.spec.Config.CompactionThreshold, a.spec.Config.Mode); keep > 0 {
 			return domain.Step{Kind: domain.StepCompact, Keep: keep}
 		}
 	}
@@ -201,6 +201,8 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 	if len(unresolvedSkills) > 0 {
 		skills = mergeUnresolvedSkills(skills, folded.Skills, unresolvedSkills)
 	}
+	sections, readOnly := domain.LiveMemory(a.spec.Config.Mode, folded, a.spec.Config.MemorySections,
+		!hasToolSnapshot(desiredSnaps, toolsdomain.ToolWrite) && !hasToolSnapshot(desiredSnaps, toolsdomain.ToolEdit))
 	recIn := domain.ReconcileInput{
 		Entries:      timeline,
 		Segment:      seg,
@@ -208,10 +210,12 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		DesiredTools: desiredSnaps,
 		Instructions: a.spec.Config.Instructions,
 		Env: wire.EnvState{
-			Skills:      skills,
-			SavedAgents: presets,
-			CloudSpace:  cloudSpace,
-			WebMonth:    webMonth,
+			Skills:         skills,
+			SavedAgents:    presets,
+			CloudSpace:     cloudSpace,
+			WebMonth:       webMonth,
+			MemorySections: sections,
+			MemoryReadOnly: readOnly,
 		},
 		ReadCloudOff: !toolsdomain.HasGroup(a.spec.Config.Selection, toolsdomain.GroupFS),
 		Policy:       a.d.rebake,
@@ -240,7 +244,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 			for _, sn := range desiredSnaps {
 				names = append(names, sn.Name)
 			}
-			recIn.MemoryFragments = a.epochFragments(ctx, a.d.p.CloudSpace != nil, names)
+			recIn.MemoryFragments = a.epochFragments(ctx, a.d.p.CloudSpace != nil, names, recIn.Env)
 		}
 		if a.d.p.Tools != nil {
 			recIn.LookupFallback = a.d.p.Tools.Snapshot
@@ -287,6 +291,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		Entries:   a.timeline(),
 		Segment:   a.segment,
 		Snapshots: a.snapshots,
+		Mode:      a.spec.Config.Mode,
 	})
 	a.mu.Unlock()
 	if err != nil {
@@ -385,7 +390,7 @@ func countUserTurns(timeline []wire.PathEntry) int {
 // that fails is logged and skipped.
 func (a *attempt) contribute(ctx context.Context, firstOfRun bool, toolNames []string, timeline []wire.PathEntry) []wire.Node {
 	req := inject.Req{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch, Run: a.spec.Run, RunExec: a.spec.Exec,
-		FirstOfRun: firstOfRun, Tools: toolNames, Entries: timeline}
+		FirstOfRun: firstOfRun, Mode: a.spec.Config.Mode, Tools: toolNames, Entries: timeline}
 	var contrib []wire.Node
 	for _, c := range a.d.contrib {
 		ns, err := c.Contribute(ctx, req)

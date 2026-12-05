@@ -18,6 +18,7 @@ vi.mock('@/features/agent/api/agentApi', () => ({
   fetchAgents: vi.fn(),
   fetchRegistryTools: vi.fn(),
   fetchRegistrySkills: vi.fn(),
+  fetchMemorySections: vi.fn(async () => []),
   createAgent: vi.fn(),
   updateAgent: vi.fn(),
   patchAgentOverrides: vi.fn(),

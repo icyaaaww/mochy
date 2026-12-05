@@ -230,6 +230,7 @@ Pure Compiler 拆成两层，严格遵守 `archtest` 的 `domain` 纯 Go 规则�
 
 {背景上下文禁述提示}
 </system-reminder>` 时剥出正文，接上记忆片段，补一次禁述提示，再经 `WrapSystemReminder` 包一次（转义记忆里的标签）；外壳不符时冻结文本原样保留，记忆作为同一条消息的第二个 `<system-reminder>` part；只有记忆时同样带一次禁述提示。
+     - **Chat run 不显示记忆**（负责人 12-04 定）：`CompileInput.Mode` 是本 run 的模式，Chat 时快照不带记忆片段，主请求和压缩摘要请求一样；这条规则只在渲染这一处，对哪种 epoch（原生、旧格式节点、部署已关记忆时留下的）都成立。同一个 epoch 在 Agent run 里显示记忆、在 Chat run 里不显示，所以互切不 rebake；Chat run 的 live Env 沿用当前 epoch 的常驻分区集合和指南档位（`LiveMemory`），不让 `ScopeRebakePolicy` 把互切误判为换了分区。指南档位烤进 epoch（`EnvState.MemoryReadOnly`）：Agent run 没有 Write、Edit 时为只读，否则可写；`ScopeRebakePolicy` 连同分区集合一起比较它，所以 Chat 开的 epoch 保留前一个 Agent 的档位，能写文件的 Agent 回到只读档的 epoch 时开新 epoch。
      - 含图片的旧格式 Epoch 节点按存储原样作为快照，和 `Body` 在**同一次**图片投影里处理（`CompiledPlan.ProjectionBody`：共享张数与字节预算、逻辑去重，`warmImageSizes` 一并取尺寸），记忆在投影之后追加为最后一个 part。
      - 快照放在 Handoff 之前：压缩时两者一起变；段内非压缩 rebake 只换快照，Handoff 随之失去缓存但很短。
      - 有压缩段时，任何原因开的 Epoch 都重新规划这一段找回的技能（`openEpoch` 与 `boundary.go` 不再只看 `compaction`），每个 Epoch 自给自足；`ElideDuplicateSkill` 只看当前 Epoch（与 `FoldContext` 同一规则：最后一个未被 superseded 的 Epoch）。
@@ -352,6 +353,10 @@ type EnvState struct {
     SavedAgents []PresetSummary `json:"saved_agents,omitempty"`
     CloudSpace  CloudSpaceState `json:"cloud_space"`
     WebMonth    string          `json:"web_month,omitempty"`
+    // 本 epoch 载入摘要的记忆分区（排序去重的集合）和记忆指南的档位：
+    // MemoryReadOnly 为真时指南说记忆只读，旧 epoch 没有此字段，按可写折回。
+    MemorySections []string `json:"memory_sections,omitempty"`
+    MemoryReadOnly bool     `json:"memory_read_only,omitempty"`
 }
 
 type RecoveredSkill struct {
@@ -742,7 +747,7 @@ CREATE TABLE files_spaces (
 
 - **纯领域实现（过 `archtest` `rule2`）**：`CanonicalPrefixHash` 位于 `run/domain/loop`，只哈希纯 Go 的 `wire` / `CompiledPlan` 类型（`wire.ToolSnapshot`、`Instructions`、`Snapshot`、`Segment`、`wire.Node` / `Shown`），**零 eino 依赖**。
 - **计算规则**：
-  - `H(-1) = sha256("v1|tools:" + canonicalJSON(CompiledPlan.Tools) + "|sys:" + canonicalJSON(Instructions, 渲染后的 Snapshot))`；快照按投影前的 part 与旧格式节点的 `Extras` 规范化，没有 `Extras` 的纯文本旧节点与原生 `Text` 哈希相同。`SnapshotHash` 在同一 Epoch 内不许变（快照只取自冻结条目），变了判为意外漂移。
+  - `H(-1) = sha256("v1|tools:" + canonicalJSON(CompiledPlan.Tools) + "|sys:" + canonicalJSON(Instructions, 渲染后的 Snapshot))`；快照按投影前的 part 与旧格式节点的 `Extras` 规范化，没有 `Extras` 的纯文本旧节点与原生 `Text` 哈希相同。`SnapshotHash` 在同一 Epoch 内不许变（快照只取自冻结条目），变了判为意外漂移。守卫只比较同一 attempt 内相邻两轮，一个 run 的模式不变，所以 Agent 与 Chat 互切（快照因记忆显示与否而变）不会落在一次比较的两边，不需要例外。
   - 对 `CompiledPlan.Body` 对应的每条纯 `wire` 规范化消息 `m[i]`（仅含稳定字段：Role、Parts、ToolCalls/ToolResult、Handoff，不含瞬态时间戳/内存指针）：
     `H(i) = sha256(H(i-1) || canonicalJSON(m[i]))`
 - **跨轮比对不变量**：

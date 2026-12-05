@@ -47,22 +47,26 @@ type CatalogModelID string
 // Aliases kernel.ImageParams so all contexts share one value type.
 type ImageParams = kernel.ImageParams
 
-// Spec is the full editable content of an agent.
+// Spec is the full editable content of an agent. MemorySections names the
+// memory sections whose summaries a run of it loads when its context opens;
+// the sections stay readable whether named or not.
 type Spec struct {
-	Name         string
-	Description  string
-	Instructions string
-	Model        CatalogModelID
-	ImageModel   CatalogModelID
-	Thinking     kernel.ThinkingLevel
-	Mode         Mode
-	ToolGroups   []string
-	Skills       []SkillName
+	Name           string
+	Description    string
+	Instructions   string
+	Model          CatalogModelID
+	ImageModel     CatalogModelID
+	Thinking       kernel.ThinkingLevel
+	Mode           Mode
+	ToolGroups     []string
+	Skills         []SkillName
+	MemorySections []string
 }
 
 func (s Spec) clone() Spec {
 	s.ToolGroups = append([]string(nil), s.ToolGroups...)
 	s.Skills = append([]SkillName(nil), s.Skills...)
+	s.MemorySections = append([]string(nil), s.MemorySections...)
 	return s
 }
 
@@ -193,19 +197,21 @@ type Skill struct {
 // one, empty for an inline config and for snapshots written before it existed.
 // SkillNames holds the selected skill allowlist; live skill catalogs and saved
 // agent presets are reconciled at round boundaries rather than frozen here.
-// ModelFacts are Model's, as resolution read them.
+// ModelFacts are Model's, as resolution read them. MemorySections are the
+// Spec's, empty for a chat run.
 type RunConfig struct {
-	Source       PresetRef
-	Name         string
-	Instructions string
-	Model        CatalogModelID
-	ModelFacts   ModelFacts
-	ImageModel   CatalogModelID
-	ImageParams  *ImageParams
-	Thinking     kernel.ThinkingLevel
-	Mode         Mode
-	ToolGroups   []string
-	SkillNames   []SkillName
+	Source         PresetRef
+	Name           string
+	Instructions   string
+	Model          CatalogModelID
+	ModelFacts     ModelFacts
+	ImageModel     CatalogModelID
+	ImageParams    *ImageParams
+	Thinking       kernel.ThinkingLevel
+	Mode           Mode
+	ToolGroups     []string
+	SkillNames     []SkillName
+	MemorySections []string
 }
 
 // ModelKey names the run's model as clients key it: its client key, else

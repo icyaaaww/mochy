@@ -32,6 +32,9 @@ type snapshotWire struct {
 	Mode         string               `json:"mode"`
 	ToolGroups   []string             `json:"tool_groups,omitempty"`
 	SkillNames   []string             `json:"skill_names,omitempty"`
+	// MemorySections are the sections whose summaries the run loads; an
+	// older snapshot has none, as a run then loaded none.
+	MemorySections []string `json:"memory_sections,omitempty"`
 	// LegacySkills are the frozen skill pins that preceded SkillNames:
 	// decoded from older snapshots, and written at admission so an older
 	// server that reads only these still offers the selected skills. The
@@ -119,7 +122,7 @@ func EncodeRunConfig(c domain.RunConfig, catalog []domain.Skill) ([]byte, error)
 		Name:         c.Name,
 		Instructions: c.Instructions, Model: string(c.Model), ModelFacts: factsWireOf(c.ModelFacts),
 		ImageModel: string(c.ImageModel), ImageParams: imgParams, Thinking: c.Thinking,
-		Mode: string(c.Mode), ToolGroups: c.ToolGroups,
+		Mode: string(c.Mode), ToolGroups: c.ToolGroups, MemorySections: c.MemorySections,
 	}
 	for _, n := range c.SkillNames {
 		w.SkillNames = append(w.SkillNames, string(n))
@@ -176,7 +179,7 @@ func DecodeRunConfig(snapshot []byte) (domain.RunConfig, error) {
 		Name:         w.Name,
 		Instructions: w.Instructions, Model: domain.CatalogModelID(w.Model), ModelFacts: w.ModelFacts.facts(),
 		ImageModel: domain.CatalogModelID(w.ImageModel), ImageParams: imgParams, Thinking: w.Thinking,
-		Mode: domain.Mode(w.Mode), ToolGroups: w.ToolGroups,
+		Mode: domain.Mode(w.Mode), ToolGroups: w.ToolGroups, MemorySections: w.MemorySections,
 	}
 	switch {
 	case len(w.SkillNames) > 0:

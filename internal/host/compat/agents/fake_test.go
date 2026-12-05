@@ -27,6 +27,8 @@ type fakeAgents struct {
 	skills    []domain.Skill
 	problems  []agentapp.SkillProblem
 	detail    map[domain.SkillName]agentapp.SkillDetail
+	// saved are the Specs handed to create and update, in order.
+	saved []domain.Spec
 }
 
 func newFakeAgents() *fakeAgents {
@@ -75,6 +77,7 @@ func (f *fakeAgents) put(id domain.PresetID, s domain.Spec, version int64) (doma
 			return domain.PresetView{}, domain.ErrNameTaken
 		}
 	}
+	f.saved = append(f.saved, s)
 	v := domain.PresetView{Ref: domain.PresetRef{Kind: domain.RefUser, ID: id, Version: version}, Spec: s}
 	f.presets[id] = v
 	return v, nil

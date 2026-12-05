@@ -467,7 +467,7 @@ func (s *Service) directoryOverview(ctx context.Context, o kernel.OwnerID) strin
 	}
 	var paths []string
 	for p := range listed {
-		if domain.IsCardRelPath(p) || strings.HasSuffix(p, "/"+domain.V2SummaryFilename) {
+		if domain.IsCardRelPath(p) || strings.HasSuffix(p, "/"+domain.V2SummaryFilename) && domain.SectionOfRelPath(p) != "" {
 			paths = append(paths, p)
 		}
 	}

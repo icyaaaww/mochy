@@ -85,6 +85,7 @@ Memory v2 的核心定位是做减法，收敛为四个通用底座能力的组�
 | **主用云端 + 配对本地电脑** | 仅认 `space:/.agents/memories/` | 绝不自动读取或混入本机 `~/.agents/memories/`；用户明确要求读本机文件时按普通本地文件处理 |
 
 - **普通 Chat 模式 / 关闭文件工具时**：前台完整获得 L0 Epoch 摘要（及可选 Pre-recall），不进行前台即写，记忆学习全部由后台图书管理员承接。
+  - **负责人 12-04 改定**：Chat 模式的请求不带记忆。本次 run 是 Chat 时，快照不渲染 epoch 里的记忆片段（主请求、压缩摘要请求都一样），也不做新的 Pre-recall；Agent 与 Chat 互切不 rebake。Chat 对话照常由后台学习。同一分支早先 Agent 轮次已进入对话的内容不追溯裁剪。关闭文件工具的 Agent 仍按上一句获得 L0 摘要。见 `docs/decisions.md`“Chat 请求不带记忆、照常学习”。
 - **切换记忆来源或作用域时**：触发一次 **Epoch Re-bake** 重建摘要快照；若在 `wire.CloudSpaceState` 上补充来源字段，均保持可选 JSON 字段（`omitempty`），满足单发版回滚兼容。
 
 ---
@@ -114,6 +115,7 @@ Memory v2 的核心定位是做减法，收敛为四个通用底座能力的组�
 ### 3.2 首版诚实范围与后期 ACL 扩展契约
 
 - **Release 1 边界**：首版不做跨会话的强 Section 访问控制（Agent 预设绑定 Section 后期单独立项）。首版提供物理目录分区（`_global/` + `sections/`）、默认聊天仅注全局摘要加 `Available Sections` 按需读取降噪、后台图书管理员独立按 run 路径锁根，以及受污染分支禁写 `<mem_root>`。
+  - **负责人 12-04 改定**：一期起 Agent 预设可以勾选常驻分区（Spec 的 `memory_sections`），只管开局载入：新会话的 epoch 在全局摘要之后载入各勾选分区的摘要，正文确实注入了的分区不再列进 `Available Sections`，其余照旧按需读取。勾选不是访问控制，跨会话的强 ACL 仍按本节后期契约另行立项。“默认聊天”改为 Chat 模式不读记忆，见 §2 的改定。见 `docs/decisions.md`“一期勾选只管开局载入”。
 - **后期接入 Agent 预设 Section ACL 时的硬约束**：必须将同一组允许的 Section 列表一次性统一接入全部切面——Epoch 注入、`Read / Write / Edit / Glob`、`cloud_tree / cloud_pull / cloud_push`、Pre-recall 检索过滤，以及撤权触发 Epoch Re-bake 时过滤或失效旧作用域的 `RoleInjection` Pre-recall Delta（对应 `run/domain/loop/context.go` 的渲染裁剪逻辑）。桌面端本机磁盘级防绕过始终诚实交由操作系统权限与 `Bash` 审批把关。
 
 ---
@@ -400,7 +402,7 @@ flowchart TB
 1. **手改与持久化**：手改 `summary.md`（分别测试删 `## Active Cards` 路由行置 `frontpage_hidden` 与改内联事实反哺源卡）后反复执行整理，验证不复活已删事实、不回弹已隐藏路由。
 2. **PG 并发与 `Reset` 围栏**：双 worker 并发抢占时同时触发前台显式更正或 `Reset`，验证 `active_run_id` 保证单并发、`reset_epoch` 拦截旧 worker 新建文件且不推回游标。
 3. **分叉双段游标与污染撤回**：同树分叉验证子分支 `seq 1..N` 不漏提且共享前缀不重提；已提取分支后续吸收外部网页内容转为污染态，验证孤立事实被撤回、有干净佐证的事实保留、污染前台无法通过 `Write / Edit / cloud_push` 直写记忆根。
-4. **受限模式与工具边界**：关闭文件工具（Chat 模式）、无容器云端（`Read / Write / Edit / Glob` 直达云空间、`Grep` 拒绝云路径并引导 `cloud_pull`）以及切换记忆根触发 Epoch Re-bake。
+4. **受限模式与工具边界**：关闭文件工具（Chat 模式；负责人 12-04 改定后 Chat 请求不带记忆，验收看请求里没有记忆，见 §2）、无容器云端（`Read / Write / Edit / Glob` 直达云空间、`Grep` 拒绝云路径并引导 `cloud_pull`）以及切换记忆根触发 Epoch Re-bake。
 5. **带积压升级 → 回滚 → 重升**：在真实旧库与旧文件上升级、产生新记忆、切回旧版二进制验证普通读写与会话列表零内部树泄露、再重升补录回滚期新增记录并追完积压。
 
 ---

@@ -12,6 +12,7 @@ export interface SaveTargetSnapshot {
   instructionPreview: string
   baseDescription?: string
   baseMode?: 'agent' | 'chat'
+  baseMemorySections?: string[]
 }
 
 export interface ToolOption {

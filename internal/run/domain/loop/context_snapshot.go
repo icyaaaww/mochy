@@ -48,15 +48,16 @@ func (p CompiledPlan) ProjectionBody() []Shown {
 // older node holding text parts only, joined. Memory goes into the frozen
 // <system-reminder> when the prose has the shell the renderer writes, and
 // otherwise follows it as a second <system-reminder>, so prose frozen in
-// another format is never rewritten.
-func snapshotOf(idx int, e wire.Entry) *Snapshot {
+// another format is never rewritten. Without withMemory the epoch's memory
+// is left out.
+func snapshotOf(idx int, e wire.Entry, withMemory bool) *Snapshot {
 	ep, ok := wire.ContextEpochOf(e)
 	if !ok {
 		return nil
 	}
 	var mem []string
 	for _, f := range ep.MemoryFragments {
-		if f != "" {
+		if f != "" && withMemory {
 			mem = append(mem, f)
 		}
 	}

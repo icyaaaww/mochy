@@ -13,6 +13,7 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	activitydata "github.com/mochyai/mochy/internal/activity/data"
+	agentdomain "github.com/mochyai/mochy/internal/agent/domain"
 	"github.com/mochyai/mochy/internal/execenv"
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -98,6 +99,39 @@ func TestPeerSendAndSessionReads(t *testing.T) {
 		}
 		if r.pendingTurns(t, b.Branch) != 1 {
 			t.Fatal("read consumed the message")
+		}
+	})
+}
+
+// lastHidden is a run store under which branch has no run yet, as a
+// branch from before runs were recorded has none.
+type lastHidden struct {
+	runapp.RunStore
+	branch kernel.BranchID
+}
+
+func (s lastHidden) Last(ctx context.Context, b kernel.BranchID) (*domain.Record, error) {
+	if b == s.branch {
+		return nil, nil
+	}
+	return s.RunStore.Last(ctx, b)
+}
+
+// A message sent to a session with no run to take its config from is
+// admitted under the built-in Chat preset, so it runs as a chat.
+func TestPeerSendToASessionWithoutARunIsAChat(t *testing.T) {
+	rigs(t, func(t *testing.T, r *rig) {
+		a, b := answered(t, r.fx, "chat-src"), answered(t, r.fx, "chat-target")
+		r.runs = func(s runapp.RunStore) runapp.RunStore { return lastHidden{RunStore: s, branch: b.Branch} }
+		peerPark(t, r, a, b.Branch)
+		var sels []string
+		for _, res := range r.resolved {
+			if res.branch == b.Branch && res.sel != nil {
+				sels = append(sels, string(res.sel.PresetID))
+			}
+		}
+		if want := agentdomain.BuiltinPrefix + string(agentdomain.ModeChat); len(sels) != 1 || sels[0] != want {
+			t.Fatalf("target resolved with %v, want [%s]", sels, want)
 		}
 	})
 }

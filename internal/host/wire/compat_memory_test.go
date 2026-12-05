@@ -217,7 +217,7 @@ func TestMemoryModelChosenByNameRunsTheLibrarian(t *testing.T) {
 }
 
 // With MemoryDir set and cloud space disabled, the memory root is the host
-// directory: the chat's epoch carries its global summary and host path with no
+// directory: the run's epoch carries its global summary and host path with no
 // cloud guidance, the librarian writes its card there through the confined
 // host world (no files_entries rows), DELETE /v1/memories empties it, and an
 // authenticated (multi-user) deployment refuses a flat host directory.
@@ -241,9 +241,14 @@ func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
 		p.start()
 		p.configure(up)
 		p.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
-		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-local-1", "", longTurn("I always indent with tabs.")))).rest()
+		p.call(http.MethodPost, "/api/agents", map[string]any{"id": "no-files", "spec": map[string]any{"name": "no-files",
+			"instructions": "test", "model": p.model.ID, "mode": "agent", "tool_groups": []string{}, "skills": []string{}}},
+			http.StatusCreated, nil)
+		turn := p.chat("run-local-1", "", longTurn("I always indent with tabs."))
+		turn["forwardedProps"] = map[string]any{"agent": "no-files", "mode": "agent"}
+		p.open(p.request(http.MethodPost, "/api/v1/chat", turn)).rest()
 
-		// A chat-mode run has no file tools: it reads the summary and is told
+		// An agent run without file tools reads the summary and is told
 		// memory is read-only for it.
 		body := string(up.ChatRequests()[0].Body)
 		if !strings.Contains(body, "Prefer spaces.") || !strings.Contains(body, "read-only in this mode") {
@@ -286,6 +291,46 @@ func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
 		authPlan.Identity = hostdomain.IdentityOIDC
 		if _, err := buildStack(t.Context(), db, testKeys(t), authPlan, catalogWith(nil), Options{Memory: cfg, MemoryDir: memDir}); err == nil {
 			t.Fatal("buildStack accepted MemoryDir with authenticated identity, want error")
+		}
+	})
+}
+
+// The old client's default conversation is a chat: with memory on and a
+// summary on disk, its request carries no memory at all, while an agent
+// conversation beside it reads the summary.
+func TestCompatDefaultChatReadsNoMemory(t *testing.T) {
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
+		memDir := filepath.Join(t.TempDir(), "memories")
+		if err := os.MkdirAll(filepath.Join(memDir, memorydomain.GlobalDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(memDir, memorydomain.GlobalSummaryRelPath), []byte("Prefer spaces.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := memorydomain.DefaultConfig()
+		cfg.Enabled = true
+		up := fakeoai.New(t, fakeoai.Text("chat reply"), fakeoai.Text("agent reply"))
+		p := newCompatProcWith(t, db, Options{Memory: cfg, MemoryDir: memDir, DisableCloudSpace: true})
+		p.start()
+		p.configure(up)
+		p.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
+		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-chat-1", "", "Which indentation do I prefer?"))).rest()
+
+		body := string(up.ChatRequests()[0].Body)
+		for _, leak := range []string{"Prefer spaces.", "read-only in this mode", "Memory root", memorydomain.AvailableSectionsHeading} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("default chat request carries memory (%q): %.2000s", leak, body)
+			}
+		}
+
+		p.call(http.MethodPost, "/api/agents", map[string]any{"id": "no-files", "spec": map[string]any{"name": "no-files",
+			"instructions": "test", "model": p.model.ID, "mode": "agent", "tool_groups": []string{}, "skills": []string{}}},
+			http.StatusCreated, nil)
+		turn := p.chat("run-agent-1", "", "Which indentation do I prefer?")
+		turn["forwardedProps"] = map[string]any{"agent": "no-files", "mode": "agent"}
+		p.open(p.request(http.MethodPost, "/api/v1/chat", turn)).rest()
+		if body := string(up.ChatRequests()[1].Body); !strings.Contains(body, "Prefer spaces.") {
+			t.Fatalf("agent request lacks the summary: %.2000s", body)
 		}
 	})
 }

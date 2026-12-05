@@ -2,6 +2,8 @@
 
 > **新一代设计见 [`memory-v2.md`](memory-v2.md)**：Mochy Memory v2 将记忆重构为「真实 Markdown 知识库（`_global/` + `sections/`）+ 通用单文件工具直达云空间（`Grep` 留给执行环境）+ 极简标记隐藏图书管理员 `run` + 轻状态表」架构，并包含两版本平滑回滚方案与 PR 4 集成蓝图。本文件保留早期设计与现行流水线参考，不再删除。
 
+> 负责人 12-04 改定（记忆 v2 一期）：Agent 预设可勾选常驻分区，只管开局载入它们的摘要；Chat 模式的请求不带记忆、不做预召回，Chat 对话照常被学习。详见 `memory-v2.md` §2、§3.2 的改定注和 `docs/decisions.md`。
+
 > MP-39（11-08）按负责人 11-07 的决定改为一比一复刻 Codex v2（旧系统 internal/memories），本节下文描述的新系统自有设计（观察日志、游标、Lane、文档头、Epoch 重置、注入戳）已整块删掉，只作历史参考；现行形状见 06-decisions 的 D-mp39-1 到 D-mp39-12，代码在 `internal/memory`：`domain` 是模板、取材、脱敏、摘要校验、记忆文件和工具、内存工作区和 diff；`app` 是开关、每个 run 的用法与作为 system 指令给模型的上下文（`inject.Instructor`）、四个工作项（generate、stage1、consolidate、reset）和它们在 work 上的调度、readiness、reset；`data` 是状态表和云空间、会话的适配；`data/llm` 是两次内部模型调用；`tool` 是 `memories_*` 工具；`worker` 是工作项登记。memory 在 L8。
 
 > M59 第 3 步（arch-round2 3.2，11-06 定，代码由 r3-handle 落地，r3-move 只落了一部分，未落的见 D-r3-16）对本节的统一改写，正文里旧写法以这里为准：本上下文的 `Atomic` 删掉，独立命令在用例里持有 `store.DB` 直接 `InTx`；data 层导出 `Bind(tx)` 和 `ReadBind(snapshot)`，经 `store/query` 跑 SQL，app 只持有和往下传不透明句柄（D-r3-2、D-r3-3）；追加不带围栏参数，围栏在开事务时用 `Fenced` 声明（D-r3-4）；对下层的读写直接 import 下层的 app 和 domain，用下层的类型，原来“由使用方声明、host 适配”的端口和翻译删掉，只留真有多个实现的和登记点（D-r3-1、D-r3-8）；worker 包导出完整的工作项登记，host 只收集（D-r3-10）；调参常数放在本上下文的 domain（D-r3-12）。 本上下文特有：memory 登记 run/app 的“运行结束”登记点，经 memory/worker 导出完整的工作项登记。

@@ -34,7 +34,9 @@ func (u *CreatePreset) Do(ctx context.Context, p kernel.Principal, id domain.Pre
 	return stored.View(), nil
 }
 
-// UpdatePreset replaces a user preset's Spec under a version CAS.
+// UpdatePreset replaces a user preset's Spec under a version CAS. A Spec
+// leaving the memory sections unset keeps the preset's
+// (domain.KeepMemorySections).
 type UpdatePreset struct {
 	presets Presets
 	checker specChecker
@@ -58,7 +60,7 @@ func (u *UpdatePreset) Do(ctx context.Context, p kernel.Principal, id domain.Pre
 	if cur.Version() != expectedVersion {
 		return domain.PresetView{}, domain.ErrConflict
 	}
-	next, _, err := cur.Update(s)
+	next, _, err := cur.Update(domain.KeepMemorySections(s, cur.Spec()))
 	if err != nil {
 		return domain.PresetView{}, err
 	}

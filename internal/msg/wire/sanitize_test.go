@@ -27,10 +27,11 @@ func nulNode() Node {
 			InstructionsHash: nul,
 			MemoryFragments:  []string{nul},
 			Env: EnvState{
-				Skills:      []SkillSummary{{Name: nul, Description: nul}},
-				SavedAgents: []PresetSummary{{ID: nul, Name: nul, Description: nul}},
-				CloudSpace:  CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul, HostScope: nul},
-				WebMonth:    nul,
+				Skills:         []SkillSummary{{Name: nul, Description: nul}},
+				SavedAgents:    []PresetSummary{{ID: nul, Name: nul, Description: nul}},
+				CloudSpace:     CloudSpaceState{Available: true, SpaceID: nul, LastSpaceID: nul, HostScope: nul},
+				WebMonth:       nul,
+				MemorySections: []string{nul},
 			},
 			Reason: nul,
 			RecoveredSkills: []RecoveredSkill{
@@ -80,5 +81,27 @@ func TestSanitizedKeepsCleanNode(t *testing.T) {
 	n := Node{ID: "u", Role: RoleUser, Parts: Parts{Text{Text: "hi"}, Image{Key: "k", Mime: "image/png"}}}
 	if got := Sanitized(n); !reflect.DeepEqual(got, n) {
 		t.Fatalf("Sanitized = %#v, want %#v", got, n)
+	}
+}
+
+// SanitizedEnv carries every field of EnvState: one it dropped would read
+// as a change at every boundary and open a new epoch each time.
+func TestSanitizedEnvKeepsEveryField(t *testing.T) {
+	e := EnvState{
+		Skills:         []SkillSummary{{Name: "s", Description: "d"}},
+		SavedAgents:    []PresetSummary{{ID: "a", Name: "n", Description: "d"}},
+		CloudSpace:     CloudSpaceState{Available: true, SpaceID: "sp", LastSpaceID: "sp", HostScope: "h", ReadCloudOff: true},
+		WebMonth:       "May 2026",
+		MemorySections: []string{"home", "work"},
+		MemoryReadOnly: true,
+	}
+	v := reflect.ValueOf(e)
+	for i := range v.NumField() {
+		if v.Field(i).IsZero() {
+			t.Fatalf("EnvState.%s is zero; set every field here", v.Type().Field(i).Name)
+		}
+	}
+	if got := SanitizedEnv(e); !reflect.DeepEqual(got, e) {
+		t.Fatalf("SanitizedEnv = %#v, want %#v", got, e)
 	}
 }

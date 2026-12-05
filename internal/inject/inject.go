@@ -14,8 +14,8 @@ import (
 )
 
 // Req is the attempt a contribution is asked for. FirstOfRun is true only
-// for the first attempt of a run. Tools names the tools currently active for
-// the run.
+// for the first attempt of a run. Mode is the run's wire.ModeAgent or
+// wire.ModeChat. Tools names the tools currently active for the run.
 type Req struct {
 	Owner      kernel.OwnerID
 	Tree       kernel.TreeID
@@ -23,6 +23,7 @@ type Req struct {
 	Run        kernel.RunID
 	RunExec    kernel.ExecID
 	FirstOfRun bool
+	Mode       string
 	Tools      []string
 	// Entries is the attempt's committed timeline, oldest first, as the
 	// loop read and folded it: nodes and context entries with their refs.
@@ -50,6 +51,12 @@ type EpochReq struct {
 	HasCloudSpace bool
 	// Tools are the names of the tools the Epoch opens with.
 	Tools []string
+	// MemorySections are the memory sections the run's agent loads, and
+	// MemoryReadOnly says the epoch holds the memory guide for a run that
+	// cannot write files: the run's own, or for a chat run, which reads no
+	// memory, that of the epoch it continues.
+	MemorySections []string
+	MemoryReadOnly bool
 }
 
 // EpochContributor returns static fragments to pin into a newly opened

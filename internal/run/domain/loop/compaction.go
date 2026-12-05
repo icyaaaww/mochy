@@ -111,14 +111,16 @@ const imageEstimateTokens = 1000
 // one: the messages committed after the anchor, and the change in context
 // state. An epoch opened after the anchor replaces the snapshot the anchored
 // request showed, along with the deltas before it, so it counts as the
-// difference, which may be negative.
+// difference, which may be negative. A chat request shows no memory, so each
+// side counts the snapshot as its own mode shows it: the next request as
+// mode, the anchored one as the mode its reply records.
 //
 // An active segment takes effect on the timeline at the first non-superseded
 // ContextEpoch carrying SegmentID == activeSeg.ID (opened before the first
 // post-compaction model call). ok is false when no post-segment epoch or
 // post-segment assistant usage exists yet, so callers skip proactive
 // compaction and rely on passive overflow instead of compacting repeatedly.
-func EstimateContext(entries []wire.PathEntry, seg *convdomain.SegmentView) (int, bool) {
+func EstimateContext(entries []wire.PathEntry, seg *convdomain.SegmentView, mode string) (int, bool) {
 	minIdx := -1
 	if activeSeg, _ := activeSegmentOf(entries, seg); activeSeg != nil {
 		epochIdx := -1
@@ -139,6 +141,7 @@ func EstimateContext(entries []wire.PathEntry, seg *convdomain.SegmentView) (int
 
 	anchorIdx := -1
 	base := 0
+	anchorMode := ""
 	for i := len(entries) - 1; i > minIdx; i-- {
 		n, ok := entries[i].Entry.(wire.Node)
 		if !ok || n.Superseded || n.Role != wire.RoleAssistant || n.Usage == nil {
@@ -150,12 +153,14 @@ func EstimateContext(entries []wire.PathEntry, seg *convdomain.SegmentView) (int
 		}
 		anchorIdx = i
 		base = int(total)
+		anchorMode = n.Origin.Mode
 		break
 	}
 	if anchorIdx < 0 {
 		return 0, false
 	}
-	now, then := shownContextSize(entries), shownContextSize(entries[:anchorIdx+1])
+	now := shownContextSize(entries, mode != wire.ModeChat)
+	then := shownContextSize(entries[:anchorIdx+1], anchorMode != wire.ModeChat)
 	body := bodySize(entries[anchorIdx+1:])
 	grown := estimateSize{
 		bytes:  body.bytes + now.bytes - then.bytes,
@@ -168,11 +173,11 @@ func EstimateContext(entries []wire.PathEntry, seg *convdomain.SegmentView) (int
 // compaction should run before the next model call (threshold > 0, real
 // post-segment usage exists, estimate >= threshold, and a compactable prefix
 // exists), or -1 otherwise.
-func PlanProactiveCompaction(entries []wire.PathEntry, path []PlanItem, seg *convdomain.SegmentView, threshold int) int {
+func PlanProactiveCompaction(entries []wire.PathEntry, path []PlanItem, seg *convdomain.SegmentView, threshold int, mode string) int {
 	if threshold <= 0 {
 		return -1
 	}
-	est, ok := EstimateContext(entries, seg)
+	est, ok := EstimateContext(entries, seg, mode)
 	if !ok || est < threshold {
 		return -1
 	}
@@ -211,7 +216,9 @@ func (s *estimateSize) addEntry(e wire.Entry) {
 // shownContextSize is the size of the context state a request over entries
 // shows: the current epoch's snapshot and the deltas after it. Deltas
 // before the current epoch, and every earlier epoch, no longer show.
-func shownContextSize(entries []wire.PathEntry) estimateSize {
+// Without withMemory the snapshot's memory is left out, as a Chat request
+// leaves it out.
+func shownContextSize(entries []wire.PathEntry, withMemory bool) estimateSize {
 	var s estimateSize
 	epoch := -1
 	for i := len(entries) - 1; i >= 0; i-- {
@@ -221,7 +228,7 @@ func shownContextSize(entries []wire.PathEntry) estimateSize {
 		}
 	}
 	if epoch >= 0 {
-		if snap := snapshotOf(epoch, entries[epoch].Entry); snap != nil {
+		if snap := snapshotOf(epoch, entries[epoch].Entry, withMemory); snap != nil {
 			s.addEntry(wire.Node{Parts: snap.Parts()})
 		}
 	}

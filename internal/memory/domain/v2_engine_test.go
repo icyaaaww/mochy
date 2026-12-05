@@ -152,7 +152,7 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 
 	// Epoch assembly enforces <= 4000 tokens and <= 200 lines.
 	hugeGlobal := strings.Repeat("- core fact line\n", 150)
-	assembled := AssembleEpochSummary(hugeGlobal, nil, []SectionInfo{{Name: "work", Description: "Mochy backend"}}, ForegroundAccessGuide("", true, true))
+	assembled := AssembleEpochSummary(hugeGlobal, []SectionInfo{{Name: "work", Description: "Mochy backend"}}, nil, ForegroundAccessGuide("", true, true))
 	if EstimateTokens(assembled) > EpochMaxTokens || countLines(assembled) > EpochMaxLines {
 		t.Fatalf("epoch assembly exceeded budget: tokens=%d lines=%d", EstimateTokens(assembled), countLines(assembled))
 	}
@@ -227,7 +227,7 @@ func TestSummaryWithoutHeadingKeepsTrailingLinks(t *testing.T) {
 func TestEpochKeepsSectionsAndGuideOverAHugeSummary(t *testing.T) {
 	huge := strings.Repeat("- core fact line that is long enough to cost tokens\n", 400)
 	guide := ForegroundAccessGuide("", true, true)
-	got := AssembleEpochSummary(huge, nil, []SectionInfo{{Name: "work", Description: "backend"}}, guide)
+	got := AssembleEpochSummary(huge, []SectionInfo{{Name: "work", Description: "backend"}}, nil, guide)
 	if EstimateTokens(got) > EpochMaxTokens || countLines(got) > EpochMaxLines {
 		t.Fatalf("epoch over budget: tokens=%d lines=%d", EstimateTokens(got), countLines(got))
 	}

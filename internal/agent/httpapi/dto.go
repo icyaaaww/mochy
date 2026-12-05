@@ -25,6 +25,10 @@ type specJSON struct {
 	Mode          string   `json:"mode"`
 	ToolGroups    []string `json:"tool_groups"`
 	Skills        []string `json:"skills"`
+	// MemorySections is always written, [] for none. Read, absent or null
+	// leaves the stored ones as they are (a client that predates the
+	// field), and [] clears them.
+	MemorySections *[]string `json:"memory_sections"`
 }
 
 func specOut(s domain.Spec, entries []modelapp.ModelEntry, clientGroups []string) specJSON {
@@ -44,6 +48,8 @@ func specOut(s domain.Spec, entries []modelapp.ModelEntry, clientGroups []string
 	for _, n := range s.Skills {
 		out.Skills = append(out.Skills, string(n))
 	}
+	sections := append([]string{}, s.MemorySections...)
+	out.MemorySections = &sections
 	return out
 }
 
@@ -54,6 +60,9 @@ func (j specJSON) spec(entries []modelapp.ModelEntry) domain.Spec {
 		Mode:     domain.Mode(j.Mode), ToolGroups: j.ToolGroups}
 	for _, n := range j.Skills {
 		s.Skills = append(s.Skills, domain.SkillName(n))
+	}
+	if j.MemorySections != nil {
+		s.MemorySections = append([]string{}, *j.MemorySections...)
 	}
 	return s
 }

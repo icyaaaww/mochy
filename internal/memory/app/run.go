@@ -17,7 +17,6 @@ import (
 	rundomain "github.com/mochyai/mochy/internal/run/domain"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
-	toolsapp "github.com/mochyai/mochy/internal/tools/app"
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -28,9 +27,13 @@ var (
 )
 
 // ContributeEpoch returns the L0 static memory fragment pinned into a newly
-// opened ContextEpoch: _global/summary.md + linked section summaries +
-// dynamically scanned Available Sections under Token-first budgets (<= 4,000
-// tokens and <= 200 lines) plus form-appropriate access guidance.
+// opened ContextEpoch: _global/summary.md + the summaries of the sections the
+// run's agent loads + dynamically scanned Available Sections under
+// Token-first budgets (<= 4,000 tokens and <= 200 lines) plus
+// form-appropriate access guidance. A chat run gets it too, with the guide
+// the epoch it continues holds: the loop leaves memory out of a chat run's
+// requests, and the same epoch shows it again once the branch runs as an
+// agent.
 func (s *Service) ContributeEpoch(ctx context.Context, req inject.EpochReq) ([]string, error) {
 	var on bool
 	if err := s.tx.do(ctx, func(r Repos) error {
@@ -43,8 +46,7 @@ func (s *Service) ContributeEpoch(ctx context.Context, req inject.EpochReq) ([]s
 	if !on || !s.cfg.UseMemories {
 		return nil, nil
 	}
-	canWrite := slices.Contains(req.Tools, toolsapp.ToolWriteFile) || slices.Contains(req.Tools, toolsapp.ToolEditFile)
-	frag, err := s.buildEpochFragment(ctx, req.Owner, req.HasCloudSpace, canWrite)
+	frag, err := s.buildEpochFragment(ctx, req.Owner, req.HasCloudSpace, !req.MemoryReadOnly, req.MemorySections)
 	if err != nil || frag == "" {
 		return nil, err
 	}
@@ -54,7 +56,9 @@ func (s *Service) ContributeEpoch(ctx context.Context, req inject.EpochReq) ([]s
 // buildEpochFragment is the L0 memory block. Only a run that can write files
 // is told how to reach the memory root; in chat mode, or without the file
 // tools, the summaries are read-only and background maintenance alone writes.
-func (s *Service) buildEpochFragment(ctx context.Context, o kernel.OwnerID, hasCloudSpace, canWrite bool) (string, error) {
+// Of pinned, the sections that exist load their summaries, read once by the
+// scan; the others are ignored.
+func (s *Service) buildEpochFragment(ctx context.Context, o kernel.OwnerID, hasCloudSpace, canWrite bool, pinned []string) (string, error) {
 	globalBytes, _, err := s.d.Cloud.Read(ctx, o, domain.GlobalSummaryRelPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		// Fall back to legacy memory_summary.md if migration has not run yet.
@@ -69,14 +73,27 @@ func (s *Service) buildEpochFragment(ctx context.Context, o kernel.OwnerID, hasC
 		return "", nil
 	}
 	guide := domain.ForegroundAccessGuide(s.d.Cloud.LocalRoot(), hasCloudSpace, canWrite)
-	return domain.AssembleEpochSummary(globalSummary, nil, sections, guide), nil
+	return domain.AssembleEpochSummary(globalSummary, sections, pinned, guide), nil
 }
 
+// listAvailableSections is Sections, none when they cannot be listed: the
+// epoch then opens with the global summary alone.
 func (s *Service) listAvailableSections(ctx context.Context, o kernel.OwnerID) []domain.SectionInfo {
-	listed, err := s.d.Cloud.List(ctx, o)
+	out, err := s.Sections(ctx, o)
 	if err != nil {
 		s.d.Log.WarnContext(ctx, "memory: list sections", "owner", o, "err", err)
 		return nil
+	}
+	return out
+}
+
+// Sections is every section of o's memory with a file under it, by name,
+// with its summary when it has one. A summary that is listed but cannot be
+// read fails the list: a section is never shown without a summary it has.
+func (s *Service) Sections(ctx context.Context, o kernel.OwnerID) ([]domain.SectionInfo, error) {
+	listed, err := s.d.Cloud.List(ctx, o)
+	if err != nil {
+		return nil, err
 	}
 	seen := map[string]bool{}
 	var out []domain.SectionInfo
@@ -89,20 +106,28 @@ func (s *Service) listAvailableSections(ctx context.Context, o kernel.OwnerID) [
 			continue
 		}
 		seen[sec] = true
-		desc := ""
-		if raw, _, rerr := s.d.Cloud.Read(ctx, o, domain.SummaryRelPathOfSection(sec)); rerr == nil {
-			desc = firstLineSummary(string(raw), "")
+		info := domain.SectionInfo{Name: sec}
+		summaryPath := domain.SummaryRelPathOfSection(sec)
+		if _, has := listed[summaryPath]; has {
+			raw, _, rerr := s.d.Cloud.Read(ctx, o, summaryPath)
+			if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+				return nil, fmt.Errorf("read summary of section %q: %w", sec, rerr)
+			}
+			info.Summary = strings.TrimSpace(string(raw))
+			info.Description = firstLineSummary(info.Summary, "")
 		}
-		out = append(out, domain.SectionInfo{Name: sec, Description: desc})
+		out = append(out, info)
 	}
-	return out
+	slices.SortFunc(out, func(a, b domain.SectionInfo) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
 }
 
 // Contribute provides optional L1 VectorIndex pre-recall as a persisted
 // RoleInjection Delta node, deduplicated per Epoch and capped at <= 400 tokens.
-// Returns nil when VectorPreRecall is disabled or the owner's memory is off.
+// Returns nil when VectorPreRecall is disabled, the owner's memory is off or
+// the run is a chat, which reads no memory.
 func (s *Service) Contribute(ctx context.Context, req inject.Req) ([]wire.Node, error) {
-	if !s.cfg.VectorPreRecall || !s.cfg.UseMemories {
+	if !s.cfg.VectorPreRecall || !s.cfg.UseMemories || req.Mode == wire.ModeChat {
 		return nil, nil
 	}
 	var on bool
@@ -138,7 +163,9 @@ func (s *Service) Contribute(ctx context.Context, req inject.Req) ([]wire.Node, 
 	already := recalledInCurrentEpoch(req.Entries)
 	var chosen []domain.CardEntry
 	for _, h := range hits {
-		if already[h.RelPath] {
+		// An index built before a path stopped being a card, as under a
+		// reserved section name, may still hold it.
+		if already[h.RelPath] || !domain.IsCardRelPath(h.RelPath) {
 			continue
 		}
 		raw, _, err := s.d.Cloud.Read(ctx, req.Owner, h.RelPath)

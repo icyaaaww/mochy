@@ -29,6 +29,11 @@ type FoldedState struct {
 	CloudSpace       wire.CloudSpaceState
 	ReadCloudHinted  bool
 	WebMonth         string
+	// MemorySections are the sorted memory sections the epoch was opened
+	// for, none for an epoch older than them; MemoryReadOnly says its memory
+	// guide is the one for a run that cannot write files.
+	MemorySections []string
+	MemoryReadOnly bool
 	// HistoricalTools maps tool name -> most recent ToolRef seen in any
 	// non-superseded ContextEpoch or ContextDelta along the entire path.
 	// Compaction and fork_uncompacted Re-bake consult it first so visible
@@ -114,6 +119,8 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 		SavedAgents:      normalizePresets(ep.Env.SavedAgents),
 		CloudSpace:       normalizeCloudSpace(ep.Env.CloudSpace),
 		WebMonth:         ep.Env.WebMonth,
+		MemorySections:   slices.Clone(ep.Env.MemorySections),
+		MemoryReadOnly:   ep.Env.MemoryReadOnly,
 		HistoricalTools:  hist,
 	}
 	st.ReadCloudHinted = epochReadCloudHinted(st)
@@ -229,11 +236,23 @@ func cloneFolded(f FoldedState) FoldedState {
 	}
 	out.Skills = slices.Clone(f.Skills)
 	out.SavedAgents = slices.Clone(f.SavedAgents)
+	out.MemorySections = slices.Clone(f.MemorySections)
 	out.HistoricalTools = maps.Clone(f.HistoricalTools)
 	if out.HistoricalTools == nil {
 		out.HistoricalTools = map[string]wire.ToolRef{}
 	}
 	return out
+}
+
+// normalizeSections is a set of memory sections in its one form: sorted,
+// each once, nil for none.
+func normalizeSections(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := slices.Clone(in)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func normalizeSkills(in []wire.SkillSummary) []wire.SkillSummary {

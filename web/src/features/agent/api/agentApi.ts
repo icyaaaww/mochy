@@ -3,6 +3,7 @@ import type {
   AgentConfiguration,
   AgentListResponse,
   CreateAgentRequest,
+  MemorySection,
   PatchAgentOverridesRequest,
   RegistrySkillsResponse,
   RegistryToolsResponse,
@@ -11,7 +12,7 @@ import type {
 import type { ThinkingLevel } from '@/features/agent/thinking'
 import { SESSION_OVERRIDE_WIRE_KEYS } from '@/features/agent/overrideSchema'
 import { chatApiClient } from '@/shared/api/base'
-import { isApiClientError } from '@/shared/api/errors'
+import { isApiClientError, normalizeApiError } from '@/shared/api/errors'
 import { requestWithPolicy } from '@/shared/api/request'
 
 export function apiErrorCode(err: unknown): string | undefined {
@@ -40,6 +41,7 @@ interface ApiAgentSpec {
   mode: 'agent' | 'chat'
   tool_groups?: string[]
   skills?: string[]
+  memory_sections?: string[]
 }
 
 interface ApiAgent {
@@ -83,6 +85,10 @@ interface ApiSkillsResponse {
   skills?: ApiSkill[]
 }
 
+interface ApiMemorySectionsResponse {
+  sections?: { name: string; description?: string }[]
+}
+
 const configFieldsFromApi = (c: {
   model?: string
   model_key?: string
@@ -111,6 +117,7 @@ const agentFromApi = (a: ApiAgent): Agent => ({
   name: a.spec.name,
   description: a.spec.description ?? '',
   ...configFieldsFromApi(a.spec),
+  memory_sections: [...(a.spec.memory_sections ?? [])],
   created_at: a.created_at ?? '',
   updated_at: a.updated_at ?? '',
 })
@@ -128,6 +135,7 @@ const specToApi = (req: CreateAgentRequest | UpdateAgentRequest): ApiAgentSpec =
   mode: req.mode === 'chat' ? 'chat' : 'agent',
   tool_groups: [...(req.tools ?? [])],
   skills: [...(req.skills ?? [])],
+  ...(req.memory_sections ? { memory_sections: [...req.memory_sections] } : {}),
 })
 
 const runApi = <T>(op: (signal: AbortSignal) => Promise<T>, retryCount = 0): Promise<T> =>
@@ -206,3 +214,24 @@ export const fetchRegistrySkills = (): Promise<RegistrySkillsResponse> =>
         .map((s) => ({ name: s.name, description: s.description })),
     }
   }, 1)
+
+/**
+ * The caller's memory sections, by name. null when the deployment runs without memory:
+ * the server then does not serve the list (404).
+ */
+export const fetchMemorySections = async (): Promise<MemorySection[] | null> => {
+  try {
+    return await runApi(async (signal) => {
+      const response = await chatApiClient.get<ApiMemorySectionsResponse>('/api/memory/sections', {
+        signal,
+      })
+      return (response.data.sections ?? []).map((s) => ({
+        name: s.name,
+        description: s.description ?? '',
+      }))
+    }, 1)
+  } catch (err) {
+    if (normalizeApiError(err).status === 404) return null
+    throw err
+  }
+}

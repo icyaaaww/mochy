@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { chatApiClient } from '@/shared/api/base'
+import { createHttpStatusError } from '@/shared/api/errors'
 import {
   createAgent,
   deleteAgent,
   fetchAgents,
+  fetchMemorySections,
   fetchRegistrySkills,
   fetchRegistryTools,
   patchAgentOverrides,
@@ -91,6 +93,7 @@ describe('agentApi (native /api/*)', () => {
         thinking: 'high',
         tools: ['runner', 'web'],
         skills: ['review'],
+        memory_sections: [],
         created_at: '2026-11-20T00:00:00Z',
         updated_at: '2026-11-21T00:00:00Z',
       },
@@ -269,5 +272,51 @@ describe('agentApi (native /api/*)', () => {
       skills: [{ name: 'review', description: 'Code review' }],
     })
     expect(get).toHaveBeenCalledWith('/api/skills', expect.anything())
+  })
+
+  it('reads memory sections from a spec and sends them only when the request names them', async () => {
+    const spec = {
+      name: 'Coder',
+      instructions: '',
+      mode: 'agent' as const,
+      memory_sections: ['work', 'home'],
+    }
+    const serverAgent = { id: 'agent_1', kind: 'user', version: 2, read_only: false, spec }
+    put.mockResolvedValue({ data: serverAgent })
+    const base = { version: 1, name: 'Coder', system_prompt: '' }
+
+    const updated = await updateAgent('agent_1', { ...base, memory_sections: ['work', 'home'] })
+    expect(updated.memory_sections).toEqual(['work', 'home'])
+    expect(put.mock.calls[0]?.[1]).toMatchObject({
+      spec: { memory_sections: ['work', 'home'] },
+    })
+
+    // Not named: left out, so the server keeps what it has.
+    await updateAgent('agent_1', base)
+    const sent = (put.mock.calls[1]?.[1] as { spec: Record<string, unknown> }).spec
+    expect('memory_sections' in sent).toBe(false)
+
+    // [] is sent as [], which clears them.
+    await updateAgent('agent_1', { ...base, memory_sections: [] })
+    expect(put.mock.calls[2]?.[1]).toMatchObject({ spec: { memory_sections: [] } })
+  })
+
+  it('lists memory sections, and says null when the deployment serves none', async () => {
+    get.mockResolvedValueOnce({
+      data: {
+        sections: [{ name: 'go-infra', description: 'Go 工具链' }, { name: 'new' }],
+      },
+    })
+    expect(await fetchMemorySections()).toEqual([
+      { name: 'go-infra', description: 'Go 工具链' },
+      { name: 'new', description: '' },
+    ])
+    expect(get).toHaveBeenCalledWith('/api/memory/sections', expect.anything())
+
+    get.mockRejectedValueOnce(createHttpStatusError(404, 'Not Found', {}))
+    expect(await fetchMemorySections()).toBeNull()
+
+    get.mockRejectedValue(createHttpStatusError(500, 'Internal Server Error', {}))
+    await expect(fetchMemorySections()).rejects.toThrow()
   })
 })

@@ -102,15 +102,16 @@ func TestOverridesPreserveAllNonWhitelistSpecFields(t *testing.T) {
 	}
 
 	baseSpec := Spec{
-		Name:         "Architect",
-		Description:  "Reviews system designs",
-		Instructions: "Keep the architecture clean.",
-		Model:        "model-base",
-		ImageModel:   "img-base",
-		Thinking:     kernel.ThinkingHigh,
-		Mode:         ModeAgent,
-		ToolGroups:   []string{"fs", "web"},
-		Skills:       []SkillName{"pdf"},
+		Name:           "Architect",
+		Description:    "Reviews system designs",
+		Instructions:   "Keep the architecture clean.",
+		Model:          "model-base",
+		ImageModel:     "img-base",
+		Thinking:       kernel.ThinkingHigh,
+		Mode:           ModeAgent,
+		ToolGroups:     []string{"fs", "web"},
+		Skills:         []SkillName{"pdf"},
+		MemorySections: []string{"work"},
 	}
 	// Ensure every field of Spec is populated so future Spec additions cannot
 	// silently compare zero == zero.
@@ -203,8 +204,8 @@ func TestOverridesPreserveAllNonWhitelistSpecFields(t *testing.T) {
 	}
 
 	// Effective aggregate cases including inheritance, full override, explicit clear, and Chat=true.
-	chatOnly := map[string]bool{"Mode": true, "ToolGroups": true, "Skills": true, "ImageModel": true}
-	chatWithModel := map[string]bool{"Mode": true, "ToolGroups": true, "Skills": true, "ImageModel": true, "Model": true, "Thinking": true}
+	chatOnly := map[string]bool{"Mode": true, "ToolGroups": true, "Skills": true, "ImageModel": true, "MemorySections": true}
+	chatWithModel := map[string]bool{"Mode": true, "ToolGroups": true, "Skills": true, "ImageModel": true, "MemorySections": true, "Model": true, "Thinking": true}
 	runCases := []struct {
 		name      string
 		ov        RunOverrides
@@ -245,8 +246,8 @@ func TestOverridesPreserveAllNonWhitelistSpecFields(t *testing.T) {
 			got := Effective(baseView, nil, tc.ov)
 			assertOnlyAllowedChanged(t, "Effective", got, tc.mayChange)
 			if tc.ov.Chat {
-				if got.Mode != ModeChat || got.ImageModel != "" || len(got.ToolGroups) != 0 || len(got.Skills) != 0 {
-					t.Fatalf("Chat=true did not clear mode/tools/skills/image_model: %+v", got)
+				if got.Mode != ModeChat || got.ImageModel != "" || len(got.ToolGroups) != 0 || len(got.Skills) != 0 || len(got.MemorySections) != 0 {
+					t.Fatalf("Chat=true did not clear mode/tools/skills/image_model/memory_sections: %+v", got)
 				}
 			}
 		})

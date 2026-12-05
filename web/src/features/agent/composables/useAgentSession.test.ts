@@ -682,6 +682,58 @@ describe('Agent working instances', () => {
   })
 })
 
+describe('Save-as and memory sections', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+    vi.clearAllMocks()
+    usable.value = 'model-a'
+  })
+
+  const withSections = { ...structuredClone(saved), memory_sections: ['work', 'home'] }
+
+  it('copies the live preset’s memory sections into the new one', async () => {
+    const { store, session: s, scope } = setup([structuredClone(withSections)])
+    s.select('saved-1')
+    s.setField('thinking', 'low')
+    const locked = s.captureSaveSnapshot()
+    expect(locked.baseMemorySections).toEqual(['work', 'home'])
+
+    // Changed on another device while the dialog is open: the live sections are copied.
+    store.agents = [{ ...structuredClone(withSections), version: 2, memory_sections: ['work'] }]
+    await nextTick()
+    vi.mocked(createAgent).mockResolvedValueOnce({ ...withSections, id: 'copy', name: '副本' })
+    await s.save('副本', false, locked)
+    expect(createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ name: '副本', thinking: 'low', memory_sections: ['work'] })
+    )
+    scope.stop()
+  })
+
+  it('falls back to the snapshot’s sections when the preset was deleted meanwhile', async () => {
+    const { store, session: s, scope } = setup([structuredClone(withSections)])
+    s.select('saved-1')
+    const locked = s.captureSaveSnapshot()
+    store.agents = []
+    await nextTick()
+    vi.mocked(createAgent).mockResolvedValueOnce({ ...withSections, id: 'copy', name: '抢救' })
+    await s.save('抢救', false, locked)
+    expect(createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ name: '抢救', memory_sections: ['work', 'home'] })
+    )
+    scope.stop()
+  })
+
+  it('names no sections when saving the temporary agent', async () => {
+    const { session: s, scope } = setup([structuredClone(withSections)])
+    expect(s.captureSaveSnapshot().baseMemorySections).toBeUndefined()
+    vi.mocked(createAgent).mockResolvedValueOnce({ ...saved, id: 'new-1', name: '新的' })
+    await s.save('新的', false)
+    expect(vi.mocked(createAgent).mock.calls[0]?.[0]).not.toHaveProperty('memory_sections')
+    scope.stop()
+  })
+})
+
 describe('Remembered selection & poisoned storage self-healing', () => {
   beforeEach(() => {
     setActivePinia(createPinia())

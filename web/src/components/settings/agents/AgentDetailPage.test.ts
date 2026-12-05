@@ -6,10 +6,13 @@ import {
   createAgent,
   deleteAgent,
   fetchAgents,
+  fetchMemorySections,
   fetchRegistrySkills,
   fetchRegistryTools,
   updateAgent,
 } from '@/features/agent/api/agentApi'
+import { getPreferences } from '@/shared/api/preferencesApi'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { useAgentStore } from '@/features/agent'
 import { createHttpStatusError } from '@/shared/api/errors'
 import ConfirmDialog from '../ui/ConfirmDialog.vue'
@@ -24,6 +27,7 @@ vi.mock('@/features/agent/api/agentApi', async (importOriginal) => {
     fetchAgents: vi.fn(),
     fetchRegistryTools: vi.fn(),
     fetchRegistrySkills: vi.fn(),
+    fetchMemorySections: vi.fn(),
     createAgent: vi.fn(),
     updateAgent: vi.fn(),
     patchAgentOverrides: vi.fn(),
@@ -36,6 +40,10 @@ vi.mock('@/features/provider/api/providerApi', () => ({
 }))
 vi.mock('@/features/machines/api/machineApi', () => ({
   fetchMachines: vi.fn(async () => []),
+}))
+vi.mock('@/shared/api/preferencesApi', () => ({
+  getPreferences: vi.fn(),
+  updatePreferences: vi.fn(),
 }))
 
 const code = agent({
@@ -61,6 +69,10 @@ beforeEach(() => {
   }))
   vi.mocked(fetchRegistryTools).mockResolvedValue({ tools: ['web', 'runner', 's3'] })
   vi.mocked(fetchRegistrySkills).mockResolvedValue({ skills: store.registrySkills })
+  vi.mocked(fetchMemorySections).mockResolvedValue([
+    { name: 'go-infra', description: 'Go 工具链与部署' },
+    { name: 'work-mochy', description: 'Mochy 项目的架构约定与进度' },
+  ])
   vi.mocked(createAgent).mockImplementation(async (req) => agent({ ...req, id: 'a-new' }))
   vi.mocked(updateAgent).mockImplementation(async (id, req) => agent({ ...req, id }))
   vi.mocked(deleteAgent).mockResolvedValue()
@@ -127,6 +139,7 @@ describe('添加 Agent', () => {
       thinking: 'high',
       tools: ['web'],
       skills: ['review'],
+      memory_sections: [],
     })
     await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/chat/settings/agents'))
     expect(useAgentStore().agents.some((a) => a.id === 'a-new')).toBe(true)
@@ -339,5 +352,168 @@ describe('an agent on a deleted model', () => {
     expect(document.querySelector('[role="listbox"][aria-label="模型"]')).toBeNull()
     // The choice is an edit of the page, not a way out of it: nothing is asked.
     expect(request.value).toBeNull()
+  })
+})
+
+describe('memory sections', () => {
+  const pinned = agent({
+    id: 'a-mem',
+    name: '记忆助手',
+    memory_sections: ['work-mochy', 'old-name'],
+  })
+  const talker = agent({ id: 'a-chat', name: '闲聊', mode: 'chat', memory_sections: [] })
+  beforeEach(() => {
+    useAgentStore().agents.push(structuredClone(pinned), structuredClone(talker))
+  })
+  const group = (w: VueWrapper) => w.get('[data-testid="agent-memory"]')
+  const rowsOf = (w: VueWrapper) =>
+    group(w)
+      .findAll('[role="checkbox"]')
+      .map((r) => [r.text(), r.attributes('aria-checked'), r.attributes('aria-disabled') ?? ''])
+
+  it('lists the sections, ticks the chosen ones, and keeps a gone one greyed to untick', async () => {
+    const w = await open('/chat/settings/agents/a-mem', 'a-mem')
+    expect(groupTitle(w, 'agent-memory')).toBe('记忆分区 · 已选 1/2')
+    expect(rowsOf(w)).toEqual([
+      ['go-infraGo 工具链与部署', 'false', ''],
+      ['work-mochyMochy 项目的架构约定与进度', 'true', ''],
+      ['old-name已不存在（取消勾选即可移除）', 'true', ''],
+    ])
+    expect(group(w).attributes('data-veiled')).toBeUndefined()
+    // No runner or fs among its tools: nothing is said about reading the rest.
+    expect(group(w).text()).toContain('勾选的分区会在对话开始时载入摘要。')
+    expect(group(w).text()).not.toContain('其余分区可按需读取')
+
+    await checkbox(w, 'old-name').trigger('click')
+    await checkbox(w, 'go-infra').trigger('click')
+    saveButton()?.click()
+    await flushPromises()
+    expect(updateAgent).toHaveBeenCalledWith(
+      'a-mem',
+      expect.objectContaining({ version: 1, memory_sections: ['work-mochy', 'go-infra'] })
+    )
+  })
+
+  it('says the rest can be read when the agent has file tools', async () => {
+    const w = await open('/chat/settings/agents/a-code', 'a-code')
+    expect(group(w).text()).toContain('勾选的分区会在对话开始时载入摘要。其余分区可按需读取。')
+  })
+
+  it('says sections come by themselves when there are none yet', async () => {
+    vi.mocked(fetchMemorySections).mockResolvedValue([])
+    const w = await open('/chat/settings/agents/a-code', 'a-code')
+    expect(groupTitle(w, 'agent-memory')).toBe('记忆分区 · 已选 0/0')
+    expect(group(w).text()).toContain('还没有分区，记忆整理时会自动生成。')
+  })
+
+  it('veils the whole group in place on a Chat preset', async () => {
+    const w = await open('/chat/settings/agents/a-chat', 'a-chat')
+    expect(group(w).attributes('data-veiled')).toBe('chat')
+    expect(group(w).text()).toContain('Chat 模式不读取记忆')
+    const rows = rowsOf(w)
+    expect(rows).toHaveLength(2)
+    expect(rows.every(([, , disabled]) => disabled === 'true')).toBe(true)
+    await checkbox(w, 'go-infra').trigger('click')
+    expect(checkbox(w, 'go-infra').attributes('aria-checked')).toBe('false')
+    expect(bar()).toBeNull()
+  })
+
+  it('veils in place while the user has memory off, follows the switch live, and saves the ticks as they were', async () => {
+    const w = await open('/chat/settings/agents/a-mem', 'a-mem')
+    const before = rowsOf(w).map(([text, checked]) => [text, checked])
+    usePreferenceStore().memoryEnabled = false
+    await flushPromises()
+    expect(group(w).attributes('data-veiled')).toBe('user')
+    // The same rows in the same order, ticks unchanged, none choosable.
+    expect(rowsOf(w).map(([text, checked]) => [text, checked])).toEqual(before)
+    expect(rowsOf(w).every(([, , disabled]) => disabled === 'true')).toBe(true)
+    await checkbox(w, 'go-infra').trigger('click')
+    expect(checkbox(w, 'go-infra').attributes('aria-checked')).toBe('false')
+    // Saving another field keeps the sections as they were.
+    await field(w, '描述').setValue('新描述')
+    saveButton()?.click()
+    await flushPromises()
+    expect(updateAgent).toHaveBeenCalledWith(
+      'a-mem',
+      expect.objectContaining({ memory_sections: ['work-mochy', 'old-name'] })
+    )
+    usePreferenceStore().memoryEnabled = true
+    await flushPromises()
+    expect(group(w).attributes('data-veiled')).toBeUndefined()
+  })
+
+  it('reads the memory switch when it has not been read, and veils if it is off', async () => {
+    usePreferenceStore().memoryLoaded = false
+    usePreferenceStore().memoryEnabled = false
+    vi.mocked(getPreferences).mockResolvedValue({ memory_enabled: false })
+    const w = await open('/chat/settings/agents/a-mem', 'a-mem')
+    expect(getPreferences).toHaveBeenCalledWith('memory')
+    expect(group(w).attributes('data-veiled')).toBe('user')
+  })
+
+  it('does not veil for memory off before the switch is known', async () => {
+    usePreferenceStore().memoryLoaded = false
+    usePreferenceStore().memoryEnabled = false
+    vi.mocked(getPreferences).mockReturnValue(new Promise(() => {}))
+    const w = await open('/chat/settings/agents/a-mem', 'a-mem')
+    expect(group(w).attributes('data-veiled')).toBeUndefined()
+    // Not veiled, but held still: the switch may be off, so no tick changes yet.
+    expect(checkbox(w, 'work-mochy').attributes('aria-disabled')).toBe('true')
+    await checkbox(w, 'work-mochy').trigger('click')
+    expect(checkbox(w, 'work-mochy').attributes('aria-checked')).toBe('true')
+  })
+
+  it('holds the rows still while the section list loads, then lets them change', async () => {
+    let answer: (v: Awaited<ReturnType<typeof fetchMemorySections>>) => void = () => {}
+    vi.mocked(fetchMemorySections).mockReturnValue(new Promise((r) => (answer = r)))
+    const w = await open('/chat/settings/agents/a-mem', 'a-mem')
+    expect(checkbox(w, 'work-mochy').attributes('aria-disabled')).toBe('true')
+    await checkbox(w, 'work-mochy').trigger('click')
+    expect(checkbox(w, 'work-mochy').attributes('aria-checked')).toBe('true')
+    answer([{ name: 'work-mochy', description: 'Mochy' }])
+    await flushPromises()
+    expect(checkbox(w, 'work-mochy').attributes('aria-disabled')).toBeUndefined()
+    await checkbox(w, 'work-mochy').trigger('click')
+    expect(checkbox(w, 'work-mochy').attributes('aria-checked')).toBe('false')
+  })
+
+  it('says the list could not be read, keeping the chosen ones listed to save', async () => {
+    vi.mocked(fetchMemorySections).mockRejectedValue(new Error('500'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const w = await open('/chat/settings/agents/a-mem', 'a-mem')
+    expect(group(w).attributes('data-veiled')).toBeUndefined()
+    expect(groupTitle(w, 'agent-memory')).toBe('记忆分区')
+    expect(group(w).text()).toContain('未能读取分区列表')
+    expect(group(w).text()).not.toContain('勾选的分区会在对话开始时载入摘要')
+    // Held still: an unticked row could not be shown again to tick back.
+    expect(rowsOf(w)).toEqual([
+      ['work-mochy', 'true', 'true'],
+      ['old-name', 'true', 'true'],
+    ])
+    await checkbox(w, 'old-name').trigger('click')
+    expect(checkbox(w, 'old-name').attributes('aria-checked')).toBe('true')
+    // The rows are told why they are veiled or what failed by the note.
+    expect(group(w).get('[role="group"]').attributes('aria-describedby')).toBe('agent-memory-note')
+    expect(w.find('#agent-memory-note').exists()).toBe(true)
+  })
+
+  it('veils in place when the deployment runs without memory, keeping the ticks to save', async () => {
+    vi.mocked(fetchMemorySections).mockResolvedValue(null)
+    const w = await open('/chat/settings/agents/a-mem', 'a-mem')
+    expect(group(w).attributes('data-veiled')).toBe('deployment')
+    expect(groupTitle(w, 'agent-memory')).toBe('记忆分区')
+    expect(group(w).text()).toContain('此部署未开启记忆')
+    // The chosen ones stay listed, not called gone: the list is not known.
+    expect(rowsOf(w)).toEqual([
+      ['work-mochy', 'true', 'true'],
+      ['old-name', 'true', 'true'],
+    ])
+    await field(w, '描述').setValue('新描述')
+    saveButton()?.click()
+    await flushPromises()
+    expect(updateAgent).toHaveBeenCalledWith(
+      'a-mem',
+      expect.objectContaining({ memory_sections: ['work-mochy', 'old-name'] })
+    )
   })
 })

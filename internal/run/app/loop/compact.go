@@ -143,6 +143,7 @@ func (a *attempt) summarize(ctx context.Context, cut int) (string, error) {
 		Segment:   a.segment,
 		Snapshots: a.snapshots,
 		Cut:       cut,
+		Mode:      a.spec.Config.Mode,
 	})
 	var msgs []*schema.Message
 	if err == nil {

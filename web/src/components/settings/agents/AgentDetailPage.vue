@@ -199,6 +199,70 @@
       </p>
     </section>
 
+    <!-- Veiled in place, never removed: a Chat preset, memory off for the user or for the
+         deployment. The choice stays as it was and is saved with the rest. -->
+    <section
+      class="ms-group"
+      aria-labelledby="agent-memory"
+      data-testid="agent-memory"
+      :data-veiled="memoryVeil || undefined"
+    >
+      <div class="ms-group-head">
+        <h3 id="agent-memory" class="ms-group-title tabular-nums">{{ memoryTitle }}</h3>
+      </div>
+      <div
+        v-if="memoryRows.length"
+        class="ms-rows"
+        role="group"
+        aria-labelledby="agent-memory"
+        aria-describedby="agent-memory-note"
+      >
+        <button
+          v-for="row in memoryRows"
+          :key="row.name"
+          type="button"
+          role="checkbox"
+          class="ms-row"
+          :class="(memoryLocked || row.missing) && 'ms-row-dim'"
+          :aria-checked="draft.memory_sections.includes(row.name)"
+          :aria-disabled="memoryLocked || undefined"
+          :data-unavailable="memoryLocked || undefined"
+          @click="!memoryLocked && toggle(draft.memory_sections, row.name)"
+        >
+          <span
+            class="ms-check"
+            :data-on="draft.memory_sections.includes(row.name)"
+            aria-hidden="true"
+            ><Check v-if="draft.memory_sections.includes(row.name)" :size="12"
+          /></span>
+          <span class="ms-row-main">
+            <span class="ms-row-title"
+              ><span class="font-mono text-code">{{ row.name }}</span></span
+            >
+            <span v-if="row.missing" class="ms-row-sub"
+              ><span>已不存在（取消勾选即可移除）</span></span
+            >
+            <span v-else-if="row.description" class="ms-row-sub"
+              ><span>{{ row.description }}</span></span
+            >
+          </span>
+        </button>
+      </div>
+      <!-- The note and the memory-off note share one cell, the hidden one keeping its
+           room: the switch turned elsewhere must move nothing below. -->
+      <p id="agent-memory-note" class="ms-group-note grid">
+        <span class="col-start-1 row-start-1" :style="memoryOff ? hidden : undefined">{{
+          memoryNote
+        }}</span>
+        <span
+          v-if="!fixedVeil"
+          class="col-start-1 row-start-1"
+          :style="memoryOff ? undefined : hidden"
+          >记忆已关闭，开启后生效。</span
+        >
+      </p>
+    </section>
+
     <section v-if="agent" class="ms-group">
       <p v-if="removeError" role="alert" class="ms-error mx-2 mb-2">{{ removeError }}</p>
       <button type="button" class="ms-btn ms-btn-lg ms-btn-danger" @click="remove">
@@ -245,18 +309,27 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { AlertCircle, Check, ChevronRight, Trash2 } from '@/shared/icons'
 import AgentAvatar from '@/components/chat/agent/AgentAvatar.vue'
 import ThinkingControl from '@/components/chat/agent/ThinkingControl.vue'
-import { agentConflictMessage, useAgentManagement, useAgentStore } from '@/features/agent'
+import {
+  agentConflictMessage,
+  fetchMemorySections,
+  useAgentManagement,
+  useAgentStore,
+  type MemorySection,
+} from '@/features/agent'
 import { ladderOf, type CatalogModel } from '@/features/provider'
 import { outputsImage, supportsAgentTools } from '@/shared/models/imageCapabilities'
 import { settingsLocation } from '@/shared/composables/useDestinationNav'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 import { sendProblem, sendableRoutes } from '@/features/settings/models/modelRules'
 import {
   agentSummary,
   draftOf,
+  memoryRowsOf,
   modelNameOf,
   nameProblem,
   requestOf,
@@ -307,7 +380,20 @@ const closePicker = () => {
   nav.closeSheet()
 }
 const loaded = ref(false)
+// The memory sections to choose from: undefined until known (or when they could not be
+// read, which memorySectionsFailed says), null when the deployment runs without memory.
+const memorySections = ref<MemorySection[] | null>()
+const memorySectionsFailed = ref(false)
+const loadMemorySections = async () => {
+  try {
+    memorySections.value = await fetchMemorySections()
+  } catch (err) {
+    memorySectionsFailed.value = true
+    console.error('Failed to load memory sections:', err)
+  }
+}
 onMounted(async () => {
+  void loadMemorySections()
   await Promise.all([loadAgents(), loadRegistry()])
   loaded.value = true
 })
@@ -377,6 +463,44 @@ const toggle = (list: string[], item: string) => {
   if (at >= 0) list.splice(at, 1)
   else list.push(item)
 }
+
+// --- Memory sections: chosen ones load their summaries when a conversation starts ---
+// The switch is the user's, kept live by the preference store; read here if not yet read.
+const preferences = usePreferenceStore()
+const { memoryEnabled, memoryLoaded } = storeToRefs(preferences)
+if (!memoryLoaded.value) void preferences.reloadPreferenceTopic('memory')
+const memoryRows = computed(() => memoryRowsOf(memorySections.value, draft.value.memory_sections))
+// Counted against the sections there are now, like the skills; while the list is unknown,
+// no count is given.
+const memoryTitle = computed(() => {
+  const listed = memorySections.value
+  if (!listed) return '记忆分区'
+  const chosen = listed.filter((s) => draft.value.memory_sections.includes(s.name)).length
+  return `记忆分区 · 已选 ${chosen}/${listed.length}`
+})
+// Veils that hold for this page as it is; the user's switch can turn while it is open.
+const fixedVeil = computed(() => {
+  if (baseMode.value === 'chat') return 'chat'
+  if (memorySections.value === null) return 'deployment'
+  return ''
+})
+const memoryOff = computed(() => !fixedVeil.value && memoryLoaded.value && !memoryEnabled.value)
+const memoryVeil = computed(() => fixedVeil.value || (memoryOff.value ? 'user' : ''))
+// Until the user's switch and the section list are both known (or when either could not be
+// read), the rows hold still: a click could drop a choice the page cannot show again.
+const memoryLocked = computed(
+  () => !!memoryVeil.value || !memoryLoaded.value || memorySections.value === undefined
+)
+const hasFileTools = computed(() => draft.value.tools.some((t) => t === 'runner' || t === 'fs'))
+const memoryNote = computed(() => {
+  if (fixedVeil.value === 'chat') return 'Chat 模式不读取记忆。'
+  if (fixedVeil.value === 'deployment') return '此部署未开启记忆。'
+  if (memorySectionsFailed.value) return '未能读取分区列表，已勾选的分区照常保存。'
+  if (memorySections.value?.length === 0) return '还没有分区，记忆整理时会自动生成。'
+  const loads = '勾选的分区会在对话开始时载入摘要。'
+  return hasFileTools.value ? `${loads}其余分区可按需读取。` : loads
+})
+const hidden = { visibility: 'hidden' } as const
 
 // --- Saving ---
 const nameIssue = computed(() => nameProblem(draft.value.name, agents.value, props.id))

@@ -41,6 +41,8 @@ type rig struct {
 	drive    func(in loop.DriveInput) (loop.DriveResult, error)
 	// models is the catalog the rig's attempts read.
 	models runapp.ImageModels
+	// runs, when set, wraps the run store the rig's attempts read.
+	runs func(runapp.RunStore) runapp.RunStore
 }
 
 // enqueueNotice queues a completed background task's notice, which carries
@@ -135,7 +137,11 @@ func (r *rig) imageAdmission(keys runapp.ImageKeys, models runapp.ImageModels, o
 func (r *rig) attempts() *runapp.Attempts { return runapp.NewAttempts(r.attemptDeps()) }
 
 func (r *rig) attemptDeps() runapp.AttemptsDeps {
-	return runapp.AttemptsDeps{Runs: r.Runs,
+	var runs runapp.RunStore = r.Runs
+	if r.runs != nil {
+		runs = r.runs(runs)
+	}
+	return runapp.AttemptsDeps{Runs: runs,
 		Branches: r.Stores.Conversation, Config: r, Models: r.models, Drive: r.Drive, Stores: r.Stores, Stops: r.Exec, Clock: r.Clock,
 		BranchesIn: func(tx store.Tx) runapp.BranchReader { return convapp.BranchReads{R: r.Conversation.ReadBind(tx)} }}
 }

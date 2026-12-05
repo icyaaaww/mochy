@@ -295,6 +295,36 @@ func TestServiceNilMountsSettingsOnly(t *testing.T) {
 	if w := do(h, http.MethodDelete, "/memory", "", "alice"); w.Code != http.StatusNotFound {
 		t.Fatalf("delete with nil Service = %d; want 404", w.Code)
 	}
+	if w := do(h, http.MethodGet, "/memory/sections", "", "alice"); w.Code != http.StatusNotFound {
+		t.Fatalf("sections with nil Service = %d; want 404", w.Code)
+	}
+}
+
+// GET /memory/sections lists the caller's sections by name, each with its
+// summary's first line and whether it has a summary to load.
+func TestSectionsRoute(t *testing.T) {
+	e, h := newEnv(t, true)
+	if w := do(h, http.MethodGet, "/memory/sections", "", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("signed out sections = %d; want 401", w.Code)
+	}
+	w := do(h, http.MethodGet, "/memory/sections", "", "alice")
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"sections":[]}` {
+		t.Fatalf("no sections = %d %s", w.Code, w.Body)
+	}
+	e.cloud.put("alice", "sections/work/summary.md", []byte("# Mochy backend\n- fact\n"))
+	e.cloud.put("alice", "sections/finance/cards/c.md", []byte("card"))
+	e.cloud.put("alice", "sections/_global/summary.md", []byte("reserved"))
+	e.cloud.put("bob", "sections/bobs/summary.md", []byte("not alice's"))
+	w = do(h, http.MethodGet, "/memory/sections", "", "alice")
+	want := `{"sections":[{"name":"finance","description":""},` +
+		`{"name":"work","description":"Mochy backend"}]}`
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("sections = %d %s, want %s", w.Code, w.Body, want)
+	}
+	e.cloud.listErr = errors.New("cloud down")
+	if w := do(h, http.MethodGet, "/memory/sections", "", "alice"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("sections with the cloud down = %d; want 500", w.Code)
+	}
 }
 
 func TestReadinessValidationStatusAndErrors(t *testing.T) {

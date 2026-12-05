@@ -523,6 +523,7 @@ export function useAgentSession(
         instructionPreview: saved.system_prompt,
         baseDescription: saved.description,
         baseMode: saved.mode,
+        ...(saved.memory_sections ? { baseMemorySections: [...saved.memory_sections] } : {}),
       }
     }
     const tempOv = store.defaultConfig
@@ -593,6 +594,7 @@ export function useAgentSession(
 
     const liveSaved = snap.targetId ? findSaved(snap.targetId) : undefined
     const baseImageModel = liveSaved ? liveSaved.image_model : snap.draftSnapshot.imageModel
+    const baseSections = liveSaved ? liveSaved.memory_sections : snap.baseMemorySections
     const baseReq: CreateAgentRequest = {
       name: trimmedName,
       ...(snap.targetId
@@ -607,6 +609,7 @@ export function useAgentSession(
       thinking: readThinking(liveSaved?.thinking ?? snap.draftSnapshot.thinking),
       tools: [...(liveSaved?.tools ?? snap.draftSnapshot.tools)],
       skills: [...(liveSaved?.skills ?? snap.draftSnapshot.skills)],
+      ...(baseSections ? { memory_sections: [...baseSections] } : {}),
     }
     const createReq = snap.targetId
       ? applyOverrideToCreateRequest(baseReq, snap.overrideSnapshot)

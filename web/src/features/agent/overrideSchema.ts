@@ -285,6 +285,7 @@ export function applyOverrideToCreateRequest(
     ...base,
     tools: [...(base.tools ?? [])],
     skills: [...(base.skills ?? [])],
+    ...(base.memory_sections ? { memory_sections: [...base.memory_sections] } : {}),
   }
   applyToWire(req as unknown as Record<string, unknown>, override, true)
   return req

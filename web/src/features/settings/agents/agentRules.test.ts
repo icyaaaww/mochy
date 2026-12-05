@@ -6,6 +6,7 @@ import {
   agentSummary,
   agentWarning,
   draftOf,
+  memoryRowsOf,
   modelNameOf,
   nameProblem,
   requestOf,
@@ -89,6 +90,7 @@ describe('a new agent', () => {
       thinking: 'medium',
       tools: ['web', 'runner'],
       skills: [],
+      memory_sections: [],
     })
   })
 
@@ -120,7 +122,16 @@ describe('an existing agent', () => {
       thinking: 'auto',
       tools: ['runner'],
       skills: ['review'],
+      memory_sections: [],
     })
+  })
+
+  it('edits its memory sections on a list of its own', () => {
+    const saved = agent({ memory_sections: ['work', 'home'] })
+    const d = draftOf(world(), saved, defaults)
+    expect(d.memory_sections).toEqual(['work', 'home'])
+    d.memory_sections.pop()
+    expect(saved.memory_sections).toEqual(['work', 'home'])
   })
 
   it('saved without a model shows none until one is chosen', () => {
@@ -149,7 +160,17 @@ describe('saving', () => {
       thinking: d.thinking,
       tools: d.tools,
       skills: d.skills,
+      memory_sections: [],
     })
+  })
+
+  it('always sends the memory sections, [] when none are chosen, so none are kept by omission', () => {
+    const chosen = draftOf(world(), agent({ memory_sections: ['work'] }), defaults)
+    expect(requestOf(chosen).memory_sections).toEqual(['work'])
+    requestOf(chosen).memory_sections?.push('home')
+    expect(chosen.memory_sections).toEqual(['work'])
+    const none = draftOf(world(), agent(), defaults)
+    expect(requestOf(none).memory_sections).toEqual([])
   })
 
   it('sends a chosen image model', () => {
@@ -164,6 +185,32 @@ describe('saving', () => {
     expect(nameProblem(' 调研 ', agents, 'a1')).toBe('已有同名 Agent')
     expect(nameProblem('调研', agents, 'a2')).toBe('')
     expect(nameProblem('写作', agents)).toBe('')
+  })
+})
+
+describe('memory section rows', () => {
+  const listed = [
+    { name: 'go-infra', description: 'Go 工具链与部署' },
+    { name: 'work-mochy', description: 'Mochy 项目的架构约定与进度' },
+  ]
+
+  it('lists the sections in the server order, then the chosen ones it no longer has', () => {
+    expect(memoryRowsOf(listed, ['old-name', 'work-mochy'])).toEqual([
+      { name: 'go-infra', description: 'Go 工具链与部署', missing: false },
+      { name: 'work-mochy', description: 'Mochy 项目的架构约定与进度', missing: false },
+      { name: 'old-name', description: '', missing: true },
+    ])
+  })
+
+  it('with no sections, keeps only the missing chosen ones', () => {
+    expect(memoryRowsOf([], [])).toEqual([])
+    expect(memoryRowsOf([], ['gone'])).toEqual([{ name: 'gone', description: '', missing: true }])
+  })
+
+  it('while the list is unknown, shows the chosen ones without calling them missing', () => {
+    const chosen = [{ name: 'work', description: '', missing: false }]
+    expect(memoryRowsOf(undefined, ['work'])).toEqual(chosen)
+    expect(memoryRowsOf(null, ['work'])).toEqual(chosen)
   })
 })
 

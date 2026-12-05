@@ -25,7 +25,9 @@ func (u *GetDraft) Do(ctx context.Context, p kernel.Principal, tree kernel.TreeI
 }
 
 // EditDraftInput replaces a draft's Spec. ExpectedVersion 0 creates the
-// draft from Base, which is read only then.
+// draft from Base, which is read only then. A Spec leaving the memory
+// sections unset keeps the draft's, or on creation Base's
+// (domain.KeepMemorySections).
 type EditDraftInput struct {
 	Tree            kernel.TreeID
 	Base            domain.PresetID
@@ -68,6 +70,7 @@ func (u *EditDraft) Do(ctx context.Context, p kernel.Principal, in EditDraftInpu
 			return domain.Draft{}, err
 		}
 		base = v.Ref
+		in.Spec = domain.KeepMemorySections(in.Spec, v.Spec)
 	}
 	var out domain.Draft
 	err := u.tx.do(ctx, func(r Repos) error {
@@ -107,7 +110,7 @@ func (u *EditDraft) next(r Repos, owner kernel.OwnerID, in EditDraftInput, base 
 	if cur.Version() != in.ExpectedVersion {
 		return domain.Draft{}, domain.ErrConflict
 	}
-	d, _, err := cur.Edit(in.Spec)
+	d, _, err := cur.Edit(domain.KeepMemorySections(in.Spec, cur.Spec()))
 	return d, err
 }
 

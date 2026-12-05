@@ -28,7 +28,7 @@ func TestEstimateContext(t *testing.T) {
 			entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "hello"}),
 			entryNode("b1", 2, "n2", wire.RoleAssistant, nil, wire.Text{Text: "hi"}),
 		}
-		if est, ok := EstimateContext(entries, nil); ok || est != 0 {
+		if est, ok := EstimateContext(entries, nil, ""); ok || est != 0 {
 			t.Fatalf("got (%d, %v), want (0, false)", est, ok)
 		}
 	})
@@ -40,7 +40,7 @@ func TestEstimateContext(t *testing.T) {
 			entryNode("b1", 3, "n3", wire.RoleUser, nil, wire.Text{Text: strings.Repeat("a", 400)}, wire.Image{Key: "img1"}),
 			entryNode("b1", 4, "n4", wire.RoleTool, nil, wire.ToolResult{CallID: "c1", Content: strings.Repeat("b", 800)}),
 		}
-		est, ok := EstimateContext(entries, nil)
+		est, ok := EstimateContext(entries, nil, "")
 		// base 12_000 + (400 + 800)/4 = 300 + 1 image (1000) = 13_300
 		if !ok || est != 13_300 {
 			t.Fatalf("got (%d, %v), want (13300, true)", est, ok)
@@ -62,7 +62,7 @@ func TestEstimateContext(t *testing.T) {
 				},
 			},
 		}
-		est, ok := EstimateContext(entries, nil)
+		est, ok := EstimateContext(entries, nil, "")
 		if !ok || est != 5500 {
 			t.Fatalf("got (%d, %v), want (5500, true)", est, ok)
 		}
@@ -81,7 +81,7 @@ func TestEstimateContext(t *testing.T) {
 			entryNode("b1", 2, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 200_000, Output: 5_000}, wire.Text{Text: "kept"}),
 			entryNode("b1", 3, "n3", wire.RoleUser, nil, wire.Text{Text: "next"}),
 		}
-		if est, ok := EstimateContext(entries, seg); ok || est != 0 {
+		if est, ok := EstimateContext(entries, seg, ""); ok || est != 0 {
 			t.Fatalf("stale pre-compaction usage: got (%d, %v), want (0, false)", est, ok)
 		}
 
@@ -94,7 +94,7 @@ func TestEstimateContext(t *testing.T) {
 			entryNode("b1", 12, "n4", wire.RoleAssistant, &wire.TokenUsage{Input: 15_000, Output: 1_000}, wire.Text{Text: "fresh"}),
 			entryNode("b1", 13, "n5", wire.RoleUser, nil, wire.Text{Text: strings.Repeat("z", 400)}),
 		)
-		est, ok := EstimateContext(entries, seg)
+		est, ok := EstimateContext(entries, seg, "")
 		if !ok || est != 16_100 {
 			t.Fatalf("post-compaction usage: got (%d, %v), want (16100, true)", est, ok)
 		}
@@ -111,7 +111,7 @@ func TestEstimateContext(t *testing.T) {
 			entryNode("b0", 4, "n1", wire.RoleUser, nil, wire.Text{Text: "old"}),
 			entryNode("b0", 5, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 180_000, Output: 2_000}, wire.Text{Text: "ancestor"}),
 		}
-		if est, ok := EstimateContext(entries, seg); ok || est != 0 {
+		if est, ok := EstimateContext(entries, seg, ""); ok || est != 0 {
 			t.Fatalf("ancestor usage before fork segment: got (%d, %v), want (0, false)", est, ok)
 		}
 	})
@@ -125,7 +125,7 @@ func TestEstimateContext(t *testing.T) {
 			entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "hi"}),
 			entryNode("b1", 2, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 30_000, Output: 2_000}, wire.Text{Text: "ok"}),
 		}
-		est, ok := EstimateContext(entries, seg)
+		est, ok := EstimateContext(entries, seg, "")
 		if !ok || est != 32_000 {
 			t.Fatalf("off-path segment: got (%d, %v), want (32000, true)", est, ok)
 		}
@@ -167,11 +167,66 @@ func TestEstimateContextCountsTheSnapshotOnce(t *testing.T) {
 		}}, next}, 31_000 + 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			est, ok := EstimateContext(append(slices.Clone(head), tc.tail...), nil)
+			est, ok := EstimateContext(append(slices.Clone(head), tc.tail...), nil, "")
 			if !ok || est != tc.want {
 				t.Fatalf("got (%d, %v), want (%d, true)", est, ok, tc.want)
 			}
 		})
+	}
+}
+
+// A Chat request shows no memory, so the memory an epoch froze counts
+// toward the estimate only for an agent run.
+func TestEstimateContextCountsMemoryOnlyWhereShown(t *testing.T) {
+	skills := strings.Repeat("s", 80_000)
+	epoch := func(seq kernel.Seq, memory ...string) wire.PathEntry {
+		return wire.PathEntry{Ref: wire.NodeRef{Branch: "b1", Seq: seq}, Entry: wire.ContextEpochEntry{
+			ContextEpoch: wire.ContextEpoch{MemoryFragments: memory}, Text: skills,
+		}}
+	}
+	entries := []wire.PathEntry{
+		entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "hi"}),
+		epoch(2),
+		entryNode("b1", 3, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 30_000, Output: 1_000}, wire.Text{Text: "ok"}),
+		epoch(4, strings.Repeat("m", 8_000)),
+		entryNode("b1", 5, "n3", wire.RoleUser, nil, wire.Text{Text: strings.Repeat("u", 400)}),
+	}
+	chat, ok := EstimateContext(entries, nil, wire.ModeChat)
+	if !ok || chat != 31_000+100 {
+		t.Fatalf("chat: got (%d, %v), want (%d, true)", chat, ok, 31_000+100)
+	}
+	agent, ok := EstimateContext(entries, nil, wire.ModeAgent)
+	if !ok || agent < chat+2_000 {
+		t.Fatalf("agent: got (%d, %v), want at least %d", agent, ok, chat+2_000)
+	}
+}
+
+// Within one epoch, a switch between agent and chat changes what the next
+// request shows: the anchored request counts its snapshot as the mode its
+// reply records, the next one as its own.
+func TestEstimateContextFollowsTheModeAcrossASwitch(t *testing.T) {
+	ep := wire.PathEntry{Ref: wire.NodeRef{Branch: "b1", Seq: 2}, Entry: wire.ContextEpochEntry{
+		ContextEpoch: wire.ContextEpoch{MemoryFragments: []string{strings.Repeat("m", 8_000)}}, Text: "env",
+	}}
+	at := func(mode string) []wire.PathEntry {
+		reply := entryNode("b1", 3, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 30_000, Output: 1_000}, wire.Text{Text: "ok"})
+		n := reply.Entry.(wire.Node)
+		n.Origin.Mode = mode
+		reply.Entry = n
+		return []wire.PathEntry{
+			entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "hi"}),
+			ep, reply,
+			entryNode("b1", 4, "n3", wire.RoleUser, nil, wire.Text{Text: strings.Repeat("u", 400)}),
+		}
+	}
+	same, _ := EstimateContext(at(wire.ModeAgent), nil, wire.ModeAgent)
+	if same != 31_000+100 {
+		t.Fatalf("same mode: got %d, want %d", same, 31_000+100)
+	}
+	toAgent, _ := EstimateContext(at(wire.ModeChat), nil, wire.ModeAgent)
+	toChat, _ := EstimateContext(at(wire.ModeAgent), nil, wire.ModeChat)
+	if toAgent < same+2_000 || toChat > same-2_000 {
+		t.Fatalf("chat to agent %d, agent to chat %d, want about %d plus and minus the memory", toAgent, toChat, same)
 	}
 }
 
@@ -186,13 +241,13 @@ func TestPlanProactiveCompactionAndNextStep(t *testing.T) {
 		path[i] = PlanItemOf(e)
 	}
 
-	if keep := PlanProactiveCompaction(entries, path, nil, 0); keep != -1 {
+	if keep := PlanProactiveCompaction(entries, path, nil, 0, ""); keep != -1 {
 		t.Fatalf("threshold 0 -> keep = %d, want -1", keep)
 	}
-	if keep := PlanProactiveCompaction(entries, path, nil, 100_001); keep != -1 {
+	if keep := PlanProactiveCompaction(entries, path, nil, 100_001, ""); keep != -1 {
 		t.Fatalf("below threshold -> keep = %d, want -1", keep)
 	}
-	if keep := PlanProactiveCompaction(entries, path, nil, 100_000); keep != 1 {
+	if keep := PlanProactiveCompaction(entries, path, nil, 100_000, ""); keep != 1 {
 		t.Fatalf("at threshold -> keep = %d, want 1", keep)
 	}
 }

@@ -7,6 +7,7 @@ import type { Agent } from '@/features/agent'
 import { useAgentStore } from '@/features/agent'
 import { useModelCatalogStore, useProviderStore, type CatalogModel } from '@/features/provider'
 import { useMachineStore } from '@/features/machines'
+import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
 export const model = (
   id: string,
@@ -70,6 +71,10 @@ export function fillStores(agents: Agent[]) {
     },
   ]
   useMachineStore().loaded = true
+  // Memory on, as the server has said.
+  const preferences = usePreferenceStore()
+  preferences.memoryLoaded = true
+  preferences.memoryEnabled = true
   const store = useAgentStore()
   store.agents = agents
   store.registryTools = ['web', 'runner', 's3']

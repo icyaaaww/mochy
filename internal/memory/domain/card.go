@@ -79,23 +79,29 @@ func IsCardRelPath(relPath string) bool {
 		rest := strings.TrimPrefix(relPath, GlobalCardsPrefix)
 		return rest != "" && !strings.Contains(rest, "/")
 	}
-	if strings.HasPrefix(relPath, SectionsPrefix) {
-		rest := strings.TrimPrefix(relPath, SectionsPrefix)
+	if rest, ok := strings.CutPrefix(relPath, SectionsPrefix); ok {
 		parts := strings.Split(rest, "/")
-		return len(parts) == 3 && parts[0] != "" && parts[1] == CardsSubdir && parts[2] != ""
+		return len(parts) == 3 && SectionOfRelPath(relPath) != "" && parts[1] == CardsSubdir && parts[2] != ""
 	}
 	return false
 }
 
 // SectionOfRelPath returns "_global" for global paths or "<section>" for paths
-// under sections/<section>/..., or "" for any other path.
+// under sections/<section>/..., or "" for any other path, an invalid one
+// included. It is the one definition of what is a section: a name with a
+// leading underscore under sections/ is none, as memory keeps those names
+// for its own, so sections/_global/ never stands for the global identity,
+// and its cards and summary are no memory anywhere.
 func SectionOfRelPath(relPath string) string {
+	if ValidateRelPath(relPath) != nil {
+		return ""
+	}
 	if strings.HasPrefix(relPath, GlobalDir+"/") {
 		return GlobalDir
 	}
 	if rest, ok := strings.CutPrefix(relPath, SectionsPrefix); ok {
 		sec, _, hasSlash := strings.Cut(rest, "/")
-		if hasSlash && sec != "" {
+		if hasSlash && sec != "" && !strings.HasPrefix(sec, "_") {
 			return sec
 		}
 	}

@@ -7,7 +7,7 @@ import (
 
 var (
 	ErrInvalidSpec     = errors.New("agent: invalid spec")
-	ErrModeConflict    = errors.New("agent: chat mode cannot select tool groups or skills")
+	ErrModeConflict    = errors.New("agent: chat mode cannot select tool groups, skills or memory sections")
 	ErrReservedID      = errors.New("agent: preset id uses the reserved builtin: prefix")
 	ErrBuiltinReadOnly = errors.New("agent: built-in agents are read-only")
 	ErrNameTaken       = errors.New("agent: preset name taken")

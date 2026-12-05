@@ -10,7 +10,7 @@ import (
 // value of draft, preset. Run overrides then apply: non-empty Model/Thinking
 // win (empty pointers inherit), while non-nil ImageModel, ToolGroups and Skills
 // replace directly (so an empty value or empty slice explicitly clears them).
-// A Chat override makes it a chat Spec.
+// A Chat override makes it a chat Spec, which loads no memory either.
 func Effective(base PresetView, draft *Draft, ov RunOverrides) Spec {
 	s := base.Spec.clone()
 	if draft != nil {
@@ -29,6 +29,7 @@ func Effective(base PresetView, draft *Draft, ov RunOverrides) Spec {
 	po.applyTo(&s)
 	if ov.Chat {
 		s.Mode, s.ToolGroups, s.Skills, s.ImageModel = ModeChat, []string{}, []SkillName{}, ""
+		s.MemorySections = nil
 	}
 	return s
 }
@@ -104,5 +105,6 @@ func Resolve(base PresetView, draft *Draft, ov RunOverrides, caps ModelCaps, cat
 		Source: src, Name: name, Instructions: s.Instructions, Model: s.Model, ModelFacts: caps.Facts,
 		ImageModel: s.ImageModel, ImageParams: imgParams,
 		Thinking: s.Thinking, Mode: s.Mode, ToolGroups: s.ToolGroups, SkillNames: names,
+		MemorySections: s.MemorySections,
 	}, nil
 }

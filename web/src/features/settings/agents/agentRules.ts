@@ -1,6 +1,6 @@
 // The rules the Agent pages follow, kept apart from them so they can be tested: what a
 // new agent starts from, what its row says, what keeps it from being saved.
-import type { Agent, AgentConfiguration, CreateAgentRequest } from '@/features/agent'
+import type { Agent, AgentConfiguration, CreateAgentRequest, MemorySection } from '@/features/agent'
 import { readThinking, thinkingSummary, thinkingWithin } from '@/features/agent/thinking'
 import { ladderOf } from '@/features/provider'
 import { firstUsableModel, sendProblem, type ModelWorld } from '../models/modelRules'
@@ -15,6 +15,7 @@ export interface AgentDraft {
   thinking: string
   tools: string[]
   skills: string[]
+  memory_sections: string[]
 }
 
 /**
@@ -35,6 +36,7 @@ export const draftOf = (
   thinking: readThinking(agent ? agent.thinking : defaults?.thinking),
   tools: [...((agent ? agent.tools : defaults?.tools) ?? [])],
   skills: [...((agent ? agent.skills : defaults?.skills) ?? [])],
+  memory_sections: [...(agent?.memory_sections ?? [])],
 })
 
 /** What the server is sent: the draft, its name trimmed. */
@@ -47,7 +49,34 @@ export const requestOf = (d: AgentDraft): CreateAgentRequest => ({
   thinking: d.thinking,
   tools: [...d.tools],
   skills: [...d.skills],
+  memory_sections: [...d.memory_sections],
 })
+
+/** A memory section's row on the agent's page; missing when the server no longer has it. */
+export interface MemoryRow {
+  name: string
+  description: string
+  missing: boolean
+}
+
+/**
+ * The memory section rows: those the server lists, then the chosen ones it no longer has,
+ * kept so they can be unchosen. While the list is unknown (loading, failed, or the
+ * deployment runs without memory) the chosen ones alone, none of them called missing.
+ */
+export const memoryRowsOf = (
+  sections: MemorySection[] | null | undefined,
+  chosen: string[]
+): MemoryRow[] => {
+  if (!sections) return chosen.map((name) => ({ name, description: '', missing: false }))
+  const listed = new Set(sections.map((s) => s.name))
+  return [
+    ...sections.map((s) => ({ name: s.name, description: s.description, missing: false })),
+    ...chosen
+      .filter((n) => !listed.has(n))
+      .map((name) => ({ name, description: '', missing: true })),
+  ]
+}
 
 /** Why the name cannot be saved; '' when it can. Names are unique among the user's agents. */
 export const nameProblem = (name: string, agents: Pick<Agent, 'id' | 'name'>[], self?: string) => {

@@ -22,7 +22,8 @@ import (
 // by the host from the run's ConfigSnapshot; the loop never reads run.
 // Agent is the preset id and Mode the agent mode, stamped with Model on
 // every assistant node. ModelKey and ModelName name Model as clients key it
-// and as its owner reads it; the host sets both.
+// and as its owner reads it; the host sets both. MemorySections are the
+// memory sections the run's agent loads.
 type AttemptConfig struct {
 	Agent               string
 	Mode                string
@@ -35,6 +36,7 @@ type AttemptConfig struct {
 	Caps                modeldomain.Capabilities
 	CompactionThreshold int
 	Selection           tool.Selection
+	MemorySections      []string
 	// FgWindow is how long a delegated child stays in the foreground.
 	FgWindow time.Duration
 }

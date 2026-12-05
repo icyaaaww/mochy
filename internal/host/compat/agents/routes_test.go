@@ -174,3 +174,24 @@ func TestSaveAgentWithUserSkillStoreFailure(t *testing.T) {
 		t.Fatalf("unknown skill with healthy listing = %d %s, want 400", code, body)
 	}
 }
+
+// An old client knows no memory sections: the Spec it saves leaves them
+// unset, which the update use case reads as "keep the agent's"
+// (domain.KeepMemorySections), so saving from it loses none.
+func TestSaveLeavesMemorySectionsUnset(t *testing.T) {
+	f := newFakeAgents()
+	h := server(f, plainModel)
+	_, body := call(t, h, "POST", "/v1/agents", `{"name":"a"}`)
+	id := decodeAgent(t, body).ID
+	if code, body := call(t, h, "PUT", "/v1/agents/"+id, `{"name":"b","system_prompt":"x"}`); code != http.StatusOK {
+		t.Fatalf("update = %d %s", code, body)
+	}
+	for _, s := range f.saved {
+		if s.MemorySections != nil {
+			t.Fatalf("compat save set memory sections %#v, want them unset", s.MemorySections)
+		}
+	}
+	if len(f.saved) != 2 {
+		t.Fatalf("saves = %d, want 2", len(f.saved))
+	}
+}

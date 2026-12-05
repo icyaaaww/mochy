@@ -81,12 +81,18 @@ type CloudSpaceState struct {
 
 // EnvState is the structured environment snapshot folded across an Epoch and
 // its Deltas so Reconciler diffs live state deterministically without parsing
-// model-visible prose.
+// model-visible prose. MemorySections are the memory sections the run's
+// agent loads, sorted, and MemoryReadOnly says the epoch's memory guide is
+// the one for a run that cannot write files: both are only compared, to
+// open a new epoch when they change, never shown. An epoch without them
+// loaded no section and holds the guide for a run that can write.
 type EnvState struct {
-	Skills      []SkillSummary  `json:"skills,omitempty"`
-	SavedAgents []PresetSummary `json:"saved_agents,omitempty"`
-	CloudSpace  CloudSpaceState `json:"cloud_space"`
-	WebMonth    string          `json:"web_month,omitempty"`
+	Skills         []SkillSummary  `json:"skills,omitempty"`
+	SavedAgents    []PresetSummary `json:"saved_agents,omitempty"`
+	CloudSpace     CloudSpaceState `json:"cloud_space"`
+	WebMonth       string          `json:"web_month,omitempty"`
+	MemorySections []string        `json:"memory_sections,omitempty"`
+	MemoryReadOnly bool            `json:"memory_read_only,omitempty"`
 }
 
 // ContextEpoch is the immutable prefix baseline of one compaction epoch:

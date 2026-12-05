@@ -3,6 +3,7 @@ package domain
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -37,16 +38,13 @@ type CardEntry struct {
 	Card    Card
 }
 
-// SectionSummary is a rendered section summary ready for Epoch assembly.
-type SectionSummary struct {
-	Name    string
-	Summary string
-}
-
-// SectionInfo describes one available section for the dynamic Available Sections directory.
+// SectionInfo describes one available section for the dynamic Available
+// Sections directory: Description is the first line of Summary, the
+// section's summary.md, "" when it has none.
 type SectionInfo struct {
 	Name        string
 	Description string
+	Summary     string
 }
 
 // SummaryEditDiff classifies a markerless manual edit between the last
@@ -441,57 +439,114 @@ func nonEmptyLines(s string) []string {
 	return out
 }
 
-// AssembleEpochSummary deterministically combines _global/summary.md, linked
-// section summaries, dynamically built Available Sections (<= 300 tokens), and
-// the access guide under the global Epoch cap (<= 4,000 tokens and <= 200 lines).
-func AssembleEpochSummary(globalSummary string, linkedSections []SectionSummary, availableSections []SectionInfo, rootGuide string) string {
+// AssembleEpochSummary deterministically combines the global summary, the
+// summaries of the sections named in pinned, the dynamically built
+// Available Sections (<= 300 tokens) and the access guide under the global
+// Epoch cap (<= 4,000 tokens and <= 200 lines). A pinned section whose
+// summary made it in is not listed among the available ones; one without a
+// summary, or left with no room for a line of it, stays listed.
+func AssembleEpochSummary(globalSummary string, sections []SectionInfo, pinned []string, rootGuide string) string {
 	// The sections list and the guide are small and bounded; they keep their
-	// place, and the summaries share what is left, each keeping its leading
-	// lines: inline facts first, card routing last.
-	var tail []string
-	if secList := renderAvailableSections(availableSections, SectionsListMaxToks); secList != "" {
-		tail = append(tail, secList)
+	// place, measured with every section listed, and the summaries share
+	// what is left, each keeping its leading lines: inline facts first, card
+	// routing last. The global summary goes first, the pinned ones then share
+	// the rest. Spending is counted as the final cap counts it, line by line,
+	// blank separators included, and the list rendered at the end stays
+	// within the room measured for it, so the cap never reaches the tail.
+	full := renderAvailableSections(sections, SectionsListMaxToks, EpochMaxLines)
+	tailText := joinBlocks(full, strings.TrimSpace(rootGuide))
+	tokens, lines := EpochMaxTokens-lineTokens(tailText), EpochMaxLines-countLines(tailText)
+	if tailText != "" {
+		lines--
 	}
-	if guide := strings.TrimSpace(rootGuide); guide != "" {
-		tail = append(tail, guide)
-	}
-	tailText := strings.Join(tail, "\n\n")
-	tokens, lines := EpochMaxTokens-EstimateTokens(tailText), EpochMaxLines-countLines(tailText)
 	var blocks []string
-	add := func(text string) {
-		text = trimToBudget(text, min(SummaryMaxTokens, tokens), min(SummaryMaxLines, lines))
-		if text == "" || tokens <= 0 || lines <= 0 {
-			return
-		}
-		blocks = append(blocks, text)
-		tokens, lines = tokens-EstimateTokens(text), lines-countLines(text)-1
-	}
 	if g := strings.TrimSpace(globalSummary); g != "" {
-		add(g)
-	}
-	for _, sec := range linkedSections {
-		if body := strings.TrimSpace(sec.Summary); body != "" {
-			add(fmt.Sprintf("### Section: %s\n%s", sec.Name, body))
+		text := trimToBudget(g, min(SummaryMaxTokens, tokens), min(SummaryMaxLines, lines))
+		if text != "" && tokens > 0 && lines > 0 {
+			blocks = append(blocks, text)
+			tokens, lines = tokens-lineTokens(text), lines-countLines(text)-1
 		}
 	}
-	blocks = append(blocks, tail...)
+	texts := assembleLinked(sections, pinned, tokens, lines)
+	var listed []SectionInfo
+	for _, sec := range sections {
+		if _, in := texts[sec.Name]; !in {
+			listed = append(listed, sec)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(texts)) {
+		blocks = append(blocks, texts[name])
+	}
+	list := renderAvailableSections(listed, lineTokens(full), countLines(full))
+	if tail := joinBlocks(list, strings.TrimSpace(rootGuide)); tail != "" {
+		blocks = append(blocks, tail)
+	}
 	if len(blocks) == 0 {
 		return ""
 	}
 	return trimToBudget(strings.Join(blocks, "\n\n"), EpochMaxTokens, EpochMaxLines)
 }
 
-func renderAvailableSections(sections []SectionInfo, maxTokens int) string {
+// joinBlocks is the non-empty blocks, a blank line between each.
+func joinBlocks(blocks ...string) string {
+	var out []string
+	for _, b := range blocks {
+		if b != "" {
+			out = append(out, b)
+		}
+	}
+	return strings.Join(out, "\n\n")
+}
+
+// assembleLinked is the block of each pinned section with a summary, keyed
+// by name, within tokens and lines. The smallest summary, by its share of a
+// summary's cap, takes its budget first; each takes at most a summary's cap
+// and an even split of what the ones before it left, so a short summary
+// loads whole and what it leaves goes to the longer ones. A section left
+// with its heading alone loads nothing.
+func assembleLinked(sections []SectionInfo, pinned []string, tokens, lines int) map[string]string {
+	type candidate struct {
+		name, body string
+		weight     float64
+	}
+	var cands []candidate
+	for _, sec := range sections {
+		body := strings.TrimSpace(sec.Summary)
+		if body == "" || !slices.Contains(pinned, sec.Name) {
+			continue
+		}
+		w := max(float64(EstimateTokens(body))/SummaryMaxTokens, float64(countLines(body))/SummaryMaxLines)
+		cands = append(cands, candidate{name: sec.Name, body: body, weight: w})
+	}
+	slices.SortStableFunc(cands, func(a, b candidate) int {
+		return cmp.Or(cmp.Compare(a.weight, b.weight), strings.Compare(a.name, b.name))
+	})
+	texts := map[string]string{}
+	for i, c := range cands {
+		left := len(cands) - i
+		if tokens <= 0 || lines <= 0 {
+			break
+		}
+		text := trimToBudget("### Section: "+c.name+"\n"+c.body, min(SummaryMaxTokens, tokens/left), min(SummaryMaxLines, lines/left))
+		if countLines(text) < 2 {
+			continue
+		}
+		texts[c.name] = text
+		tokens, lines = tokens-lineTokens(text), lines-countLines(text)-1
+	}
+	return texts
+}
+
+// renderAvailableSections lists sections by name, as many as fit in
+// maxTokens, counted line by line, and maxLines, heading included.
+func renderAvailableSections(sections []SectionInfo, maxTokens, maxLines int) string {
 	if len(sections) == 0 {
 		return ""
 	}
 	sorted := slices.Clone(sections)
 	slices.SortFunc(sorted, func(a, b SectionInfo) int { return strings.Compare(a.Name, b.Name) })
-	var b strings.Builder
-	b.WriteString(AvailableSectionsHeading)
-	b.WriteByte('\n')
-	toks := EstimateTokens(b.String())
-	added := 0
+	out := []string{AvailableSectionsHeading}
+	toks := EstimateTokens(AvailableSectionsHeading)
 	for _, s := range sorted {
 		if s.Name == "" {
 			continue
@@ -501,18 +556,16 @@ func renderAvailableSections(sections []SectionInfo, maxTokens int) string {
 			line += " — " + desc
 		}
 		lt := EstimateTokens(line)
-		if toks+lt > maxTokens {
+		if toks+lt > maxTokens || len(out)+1 > maxLines {
 			break
 		}
-		b.WriteString(line)
-		b.WriteByte('\n')
+		out = append(out, line)
 		toks += lt
-		added++
 	}
-	if added == 0 {
+	if len(out) == 1 {
 		return ""
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return strings.Join(out, "\n")
 }
 
 // FormatPreRecall formats up to PreRecallMaxHits vector pre-recall hits as a
@@ -589,6 +642,16 @@ func countLines(s string) int {
 		return 0
 	}
 	return strings.Count(strings.TrimRight(s, "\n"), "\n") + 1
+}
+
+// lineTokens is what trimToBudget counts for s: each line estimated on its
+// own, so never less than EstimateTokens(s).
+func lineTokens(s string) int {
+	n := 0
+	for line := range strings.SplitSeq(s, "\n") {
+		n += EstimateTokens(line)
+	}
+	return n
 }
 
 func trimToBudget(s string, maxTokens, maxLines int) string {

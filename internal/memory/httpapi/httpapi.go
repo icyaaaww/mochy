@@ -1,6 +1,7 @@
 // Package httpapi is memory's HTTP entry: GET/PUT /memory/settings for the
-// caller's memory switch and memory model (always mounted), and GET /memory/readiness plus
-// DELETE /memory when the memory pipeline service is enabled.
+// caller's memory switch and memory model (always mounted), and GET
+// /memory/readiness, GET /memory/sections plus DELETE /memory when the memory
+// pipeline service is enabled.
 package httpapi
 
 import (
@@ -24,7 +25,8 @@ const maxSettingsBytes = 4096
 
 // Services are the memory use cases registered by Register. Settings is always
 // mounted (GET/PUT /memory/settings). Service is optional: when non-nil,
-// GET /memory/readiness and DELETE /memory are mounted as well.
+// GET /memory/readiness, GET /memory/sections and DELETE /memory are mounted
+// as well.
 type Services struct {
 	Settings *memoryapp.SettingsService
 	Service  *memoryapp.Service
@@ -49,6 +51,7 @@ func Register(mux *http.ServeMux, s Services) {
 	mux.HandleFunc("PUT /memory/settings", h.putSettings)
 	if h.svc != nil {
 		mux.HandleFunc("GET /memory/readiness", h.readiness)
+		mux.HandleFunc("GET /memory/sections", h.sections)
 		mux.HandleFunc("DELETE /memory", h.reset)
 	}
 }
@@ -161,6 +164,32 @@ func (h *handler) readiness(w http.ResponseWriter, r *http.Request) {
 		"max_thread_count": st.MaxThreadCount,
 		"valid_summary":    st.ValidSummary,
 	})
+}
+
+// sectionJSON is one memory section as an agent's settings offer it:
+// Description is the first line of its summary.
+type sectionJSON struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// sections lists the caller's memory sections by name.
+func (h *handler) sections(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	secs, err := h.svc.Sections(r.Context(), p.Owner)
+	if err != nil {
+		h.log.ErrorContext(r.Context(), "memory: list sections", "owner", p.Owner, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	out := make([]sectionJSON, len(secs))
+	for i, sec := range secs {
+		out[i] = sectionJSON{Name: sec.Name, Description: sec.Description}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sections": out})
 }
 
 // reset clears the caller's memory state and memory root while keeping their

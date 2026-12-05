@@ -13,12 +13,14 @@ import (
 // positive and less than len(Entries), compiles the historical body over
 // Entries[:Cut] (for compaction summarization) while always compiling the
 // header and snapshot from the full path's current epoch so the summary
-// request aligns with the warm prefix cache of the overflowing turn.
+// request aligns with the warm prefix cache of the overflowing turn. Mode
+// is the run's wire.ModeAgent or wire.ModeChat, "" read as agent.
 type CompileInput struct {
 	Entries   []wire.PathEntry
 	Segment   *convdomain.SegmentView
 	Snapshots map[string]wire.ToolSnapshot
 	Cut       int
+	Mode      string
 }
 
 // CompiledPlan is the deterministic, pure-Go request plan compiled from
@@ -44,6 +46,10 @@ type CompiledPlan struct {
 // with full prefix cache reuse and consistent HeaderHash/PrefixHashes. The
 // current epoch is the one the full timeline folds; it shows as the
 // snapshot unless it is bound to a segment the request does not show.
+// A chat run's snapshot shows no memory, whatever the epoch holds: a chat
+// is the model alone, and this one rule covers every request it sends
+// (rounds and summaries) and every epoch, however it was opened, so a
+// switch between agent and chat needs no new epoch.
 func CompileContext(in CompileInput) (CompiledPlan, error) {
 	body := in.Entries
 	if in.Cut > 0 && in.Cut < len(in.Entries) {
@@ -77,7 +83,7 @@ func CompileContext(in CompileInput) (CompiledPlan, error) {
 		inEffect = mc.Segment.ID
 	}
 	if folded.HasEpoch && epochShown(folded.SegmentID, inEffect) {
-		plan.Snapshot = snapshotOf(folded.EpochIndex, in.Entries[folded.EpochIndex].Entry)
+		plan.Snapshot = snapshotOf(folded.EpochIndex, in.Entries[folded.EpochIndex].Entry, in.Mode != wire.ModeChat)
 	}
 	plan.HeaderHash, plan.PrefixHashes = CanonicalPrefixHash(plan, body)
 	return plan, nil

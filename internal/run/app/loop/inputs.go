@@ -150,17 +150,19 @@ func (a *attempt) liveCloudSpace(ctx context.Context) (wire.CloudSpaceState, err
 // epochFragments asks every EpochContributor for static system fragments to
 // freeze into a newly opened ContextEpoch. One that fails is logged and
 // skipped so a transient memory outage does not block the conversation.
-func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool, tools []string) []string {
+func (a *attempt) epochFragments(ctx context.Context, hasCloudSpace bool, tools []string, env wire.EnvState) []string {
 	if len(a.d.epochContrib) == 0 {
 		return nil
 	}
 	req := inject.EpochReq{
-		Owner:         a.spec.Owner,
-		Tree:          a.spec.Tree,
-		Branch:        a.spec.Branch,
-		Run:           a.spec.Run,
-		HasCloudSpace: hasCloudSpace,
-		Tools:         tools,
+		Owner:          a.spec.Owner,
+		Tree:           a.spec.Tree,
+		Branch:         a.spec.Branch,
+		Run:            a.spec.Run,
+		HasCloudSpace:  hasCloudSpace,
+		Tools:          tools,
+		MemorySections: env.MemorySections,
+		MemoryReadOnly: env.MemoryReadOnly,
 	}
 	var out []string
 	for _, ec := range a.d.epochContrib {

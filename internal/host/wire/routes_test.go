@@ -172,6 +172,7 @@ func TestNativeMuxRouting(t *testing.T) {
 		{"GET", "/api/memory/settings", "rest"},
 		{"PUT", "/api/memory/settings", "rest"},
 		{"GET", "/api/memory/readiness", "rest"},
+		{"GET", "/api/memory/sections", "rest"},
 		{"DELETE", "/api/memory", "rest"},
 		{"GET", "/api/agents", "rest"},
 		{"POST", "/api/agents", "rest"},
@@ -282,6 +283,7 @@ func TestDisabledOptionalSlicesReturnJSONNotFound(t *testing.T) {
 	}{
 		{"GET", "/api/memory/settings", false},
 		{"GET", "/api/memory/readiness", true},
+		{"GET", "/api/memory/sections", true},
 		{"DELETE", "/api/memory", true},
 		{"GET", "/api/experience/consent", false},
 		{"PUT", "/api/experience/turns/t1", true},

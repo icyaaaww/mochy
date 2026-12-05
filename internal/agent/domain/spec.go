@@ -2,7 +2,9 @@ package domain
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/mochyai/mochy/internal/kernel"
 )
@@ -28,10 +30,42 @@ func ValidateSpec(s Spec) error {
 	if err := unique("skill", s.Skills, func(n SkillName) bool { return n != "" }); err != nil {
 		return err
 	}
-	if s.Mode == ModeChat && (len(s.ToolGroups) > 0 || len(s.Skills) > 0) {
+	if err := unique("memory section", s.MemorySections, validSectionName); err != nil {
+		return err
+	}
+	if s.Mode == ModeChat && (len(s.ToolGroups) > 0 || len(s.Skills) > 0 || len(s.MemorySections) > 0) {
 		return ErrModeConflict
 	}
 	return nil
+}
+
+// validSectionName reports whether name can be a memory section's directory:
+// one path segment, nothing a path would read as another place, and no
+// leading underscore, which memory keeps for names of its own. It accepts
+// what memory/domain.SectionOfRelPath, the definition, lists as a section,
+// so every section offered can be chosen.
+func validSectionName(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, "_") {
+		return false
+	}
+	return !strings.ContainsFunc(name, func(r rune) bool {
+		return r == '/' || r == '\\' || r == ':' || unicode.IsControl(r)
+	})
+}
+
+// KeepMemorySections is in with the memory sections of cur when in leaves
+// them unset (nil), as a client that predates them does, and none when in
+// is then a chat Spec, which may load none. An explicit empty list clears
+// them. It runs before in is validated or cloned, which loses that
+// difference.
+func KeepMemorySections(in, cur Spec) Spec {
+	if in.MemorySections != nil {
+		return in
+	}
+	if in.Mode != ModeChat {
+		in.MemorySections = slices.Clone(cur.MemorySections)
+	}
+	return in
 }
 
 func unique[T ~string](what string, xs []T, valid func(T) bool) error {

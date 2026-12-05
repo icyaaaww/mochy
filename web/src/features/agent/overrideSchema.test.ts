@@ -155,6 +155,15 @@ describe('overrideSchema contract and sparse operations', () => {
       skills: ['review'],
     })
     expect('image_model' in created).toBe(false)
+    expect('memory_sections' in created).toBe(false)
+
+    const sections = ['work']
+    const withSections = applyOverrideToCreateRequest(
+      { ...baseCreate, memory_sections: sections },
+      { tools: [] }
+    )
+    expect(withSections.memory_sections).toEqual(['work'])
+    expect(withSections.memory_sections).not.toBe(sections)
   })
 
   it('encodes every key in SESSION_OVERRIDE_KEYS to its exact wireKey through encodeAgentSelection', () => {

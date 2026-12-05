@@ -84,11 +84,15 @@ type specCol struct {
 	Mode         string   `json:"mode"`
 	ToolGroups   []string `json:"tool_groups,omitempty"`
 	Skills       []string `json:"skills,omitempty"`
+	// MemorySections is absent in a row an older server wrote, and such a
+	// server drops it on its next save of the row.
+	MemorySections []string `json:"memory_sections,omitempty"`
 }
 
 func encodeSpec(s domain.Spec) (string, error) {
 	c := specCol{Name: s.Name, Description: s.Description, Instructions: s.Instructions,
-		Model: string(s.Model), ImageModel: string(s.ImageModel), Thinking: string(s.Thinking), Mode: string(s.Mode), ToolGroups: s.ToolGroups}
+		Model: string(s.Model), ImageModel: string(s.ImageModel), Thinking: string(s.Thinking), Mode: string(s.Mode), ToolGroups: s.ToolGroups,
+		MemorySections: s.MemorySections}
 	for _, n := range s.Skills {
 		c.Skills = append(c.Skills, string(n))
 	}
@@ -104,7 +108,7 @@ func decodeSpec(text string) (domain.Spec, error) {
 	s := domain.Spec{Name: c.Name, Description: c.Description, Instructions: c.Instructions,
 		Model: domain.CatalogModelID(c.Model), ImageModel: domain.CatalogModelID(c.ImageModel),
 		Thinking: kernel.ThinkingLevel(c.Thinking),
-		Mode:     domain.Mode(c.Mode), ToolGroups: c.ToolGroups}
+		Mode:     domain.Mode(c.Mode), ToolGroups: c.ToolGroups, MemorySections: c.MemorySections}
 	for _, n := range c.Skills {
 		s.Skills = append(s.Skills, domain.SkillName(n))
 	}

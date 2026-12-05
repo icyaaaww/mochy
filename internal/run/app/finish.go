@@ -48,7 +48,8 @@ func (u *Attempts) driveIn(ctx context.Context, r domain.Record, lease kernel.Le
 			Thinking: cfg.Thinking, Instructions: cfg.Instructions,
 			ImageParams: imgParams, Caps: caps,
 			CompactionThreshold: cfg.ModelFacts.CompactionThreshold,
-			Selection:           agentapp.SelectionOf(cfg), FgWindow: r.Config.FgWindow}}
+			Selection:           agentapp.SelectionOf(cfg), MemorySections: cfg.MemorySections,
+			FgWindow: r.Config.FgWindow}}
 	if lin.Parent != nil {
 		spec.ParentRun = *lin.Parent
 	}

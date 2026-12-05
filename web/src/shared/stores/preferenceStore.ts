@@ -68,6 +68,7 @@ export const usePreferenceStore = defineStore('preference', () => {
   const memoryRetryAt = ref('')
   const experienceImprovementEnabled = ref(false)
   const manualChannelSwitch = ref(false)
+  // Whether the server has answered for memoryEnabled; until then its false says nothing.
   const memoryLoaded = ref(false)
 
   const ensureMediaQuery = (): MediaQueryList | null => {
@@ -485,6 +486,7 @@ export const usePreferenceStore = defineStore('preference', () => {
     systemNotifications,
     openLinksInNewTab,
     memoryEnabled,
+    memoryLoaded,
     memoryModel,
     memoryDefaultModel,
     memoryRetryAt,
