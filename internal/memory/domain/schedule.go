@@ -172,28 +172,36 @@ func ValidV2Summary(s string) bool {
 	return strings.TrimSpace(s) != ""
 }
 
-// ForegroundAccessGuide returns concise, deployment-accurate guidance appended
-// to the Epoch memory block. It avoids legacy memories_* tool names and mildly
-// discourages interrupting foreground tasks for routine note-taking.
-func ForegroundAccessGuide(localRoot string, hasCloudSpace, canWrite bool) string {
-	const writePolicy = "Background maintenance automatically extracts long-term memories after turns. " +
-		"Do not interrupt normal tasks to take notes; write directly only when the user explicitly asks to remember, forget, or correct something, or a fact must be in memory for the very next conversation (set origin: explicit and supersedes when replacing a prior card)."
+// ForegroundAccessGuide is the guide closing the Epoch memory block, and
+// whether the run can open the memory files. Only a run that can write
+// files, with the memory root within its reach (the host root, or the cloud
+// space), is told where memory lives, how it is laid out, the card format
+// and when to write; every other run gets one sentence, and no map of files
+// it could not open.
+func ForegroundAccessGuide(localRoot string, hasCloudSpace, canWrite bool) (guide string, opens bool) {
+	var root, access string
 	switch {
 	case !canWrite:
-		return "Long-term memory summaries above are read-only in this mode; background maintenance updates memory after conversations."
 	case localRoot != "":
-		return fmt.Sprintf("Memory root: `%s` (`_global/summary.md`, `_global/cards/*.md`, `sections/<name>/summary.md`). "+
-			"Use Read, Write, Edit, Glob, and Grep directly on host paths (switch to the host environment first if focused remotely). %s",
-			localRoot, writePolicy)
+		root = localRoot
+		access = "Use Read, Write, Edit, Glob, and Grep directly on host paths (switch to the host environment first if focused remotely)."
 	case hasCloudSpace:
-		root := resourceuri.FormatSpace(CloudRoot + "/")
-		return fmt.Sprintf("Memory root: `%s` (`_global/summary.md`, `_global/cards/*.md`, `sections/<name>/summary.md`). "+
-			"Use Read, Write, Edit, and Glob directly on `%s...` references without starting a container; Grep does not reach the space, "+
-			"so for a full-library regex search, cloud_pull the root into the environment and Grep there. %s",
-			root, root, writePolicy)
-	default:
-		return "Long-term memory summaries above are read-only in this mode; background maintenance updates memory after conversations."
+		root = resourceuri.FormatSpace(CloudRoot + "/")
+		access = fmt.Sprintf("Read, Write, Edit, and Glob work directly on `%s...` references, no container needed; "+
+			"Grep does not reach the space: cloud_pull the root into the environment and Grep there.", root)
 	}
+	if root == "" {
+		return "Long-term memory is on, but this run cannot open memory files with its file tools.", false
+	}
+	return fmt.Sprintf("Memory root: `%s`. Layout:\n"+
+		"- `%s`: the global summary; `%s*.md`: global cards\n"+
+		"- `%s<name>/%s` and `%s<name>/%s/*.md`: one section's summary and cards\n"+
+		"%s\n%s\n"+
+		"Background maintenance extracts memories after turns; do not stop normal tasks to take notes. "+
+		"Write directly only when the user asks to remember, forget, or correct something, or the very next conversation needs the fact "+
+		"(origin: explicit; supersedes when replacing a card). Writes are refused if this branch is judged untrusted.",
+		root, GlobalSummaryRelPath, GlobalCardsPrefix, SectionsPrefix, V2SummaryFilename, SectionsPrefix, CardsSubdir,
+		access, CardFormatGuide(false)), true
 }
 
 // LibrarianSystemPrompt returns the system instructions for hidden background
@@ -203,20 +211,22 @@ func LibrarianSystemPrompt(localRoot string) string {
 	if localRoot != "" {
 		rootDesc = localRoot + "/"
 	}
-	return fmt.Sprintf(`You are an internal background memory librarian maintaining the user's Markdown knowledge base under %s.
+	return fmt.Sprintf(`You are an internal background memory librarian maintaining the user's Markdown knowledge base under %[1]s.
 
 Layout:
-- %s_global/summary.md — global core preferences & profile inline + ## Active Cards links (never hardcode section names).
-- %s_global/cards/<slug>.md — topic cards with YAML frontmatter (id, title, summary, dimensions, sources, links, supersedes, origin, updated_at) <= 16 KiB.
-- %ssections/<section>/summary.md and %ssections/<section>/cards/<slug>.md — domain-scoped sections when distinct projects/areas emerge.
+- %[1]s%[2]s — global core preferences & profile inline + ## Active Cards links (never hardcode section names).
+- %[1]s%[3]s<slug>.md — topic cards in the card format below.
+- %[1]s%[4]s<section>/%[5]s and %[1]s%[4]s<section>/%[6]s/<slug>.md — domain-scoped sections when distinct projects/areas emerge.
 
 Rules:
 - Use Read, Write, Edit, Glob inside the memory root only, and memory_read_slice when you need additional context from the authorized conversation range.
-- Never write a URI in frontmatter; store relative card paths in links and structured {tree_id, branch_id, from_seq, to_seq, at} in sources.
+- Never write a URI in frontmatter: links and sources take the shapes the card format below gives.
 - Never insert HTML comment markers (<!-- ... -->) in summary.md.
 - Preserve explicit user corrections and record supersedes when replacing outdated facts.
 - Every fact written inline in a summary.md above "## Active Cards" must also be in a card (no orphan facts), and change the inline part only when one of its cards changed. Leave "## Active Cards" to the system: it is regenerated from the cards.
 - Keep each summary.md concise (<= 2000 tokens, <= 100 lines).
-- Do what the task message asks for your final reply; when it asks for nothing, reply with one line saying what changed.`,
-		rootDesc, rootDesc, rootDesc, rootDesc, rootDesc)
+- Do what the task message asks for your final reply; when it asks for nothing, reply with one line saying what changed.
+
+%[7]s`,
+		rootDesc, GlobalSummaryRelPath, GlobalCardsPrefix, SectionsPrefix, V2SummaryFilename, CardsSubdir, CardFormatGuide(true))
 }

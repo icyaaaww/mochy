@@ -15,8 +15,8 @@ import (
 
 func TestValidateRelPath(t *testing.T) {
 	valid := []string{
-		"_global/summary.md",
-		"_global/cards/go-style.md",
+		"global/summary.md",
+		"global/cards/go-style.md",
 		"sections/work-mochy/summary.md",
 		"sections/work-mochy/cards/db-store.md",
 		"summary.md",
@@ -31,17 +31,17 @@ func TestValidateRelPath(t *testing.T) {
 		"",
 		"/",
 		"/abs/path.md",
-		"_global/",
-		"memory:/_global/summary.md",
-		"space:/.agents/memories/_global/summary.md",
-		"space:/.agents/memories/_global/summary.md",
+		"global/",
+		"memory:/global/summary.md",
+		"space:/.agents/memories/global/summary.md",
+		"space:/.agents/memories/global/summary.md",
 		"attachment://abc",
 		"../escape.md",
-		"_global/../secret.md",
-		"_global/./summary.md",
-		"_global//summary.md",
-		"_global\\summary.md",
-		"_global/bad\x00.md",
+		"global/../secret.md",
+		"global/./summary.md",
+		"global//summary.md",
+		"global\\summary.md",
+		"global/bad\x00.md",
 		".",
 		"..",
 	}
@@ -145,7 +145,7 @@ func TestEmbeddingCodecAndCosine(t *testing.T) {
 	if err := noop.Upsert(ctx, VectorRecord{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := noop.Delete(ctx, "u1", DefaultScopeID, "_global/cards/a.md"); err != nil {
+	if err := noop.Delete(ctx, "u1", DefaultScopeID, "global/cards/a.md"); err != nil {
 		t.Fatal(err)
 	}
 	if err := noop.DeleteScope(ctx, "u1", DefaultScopeID); err != nil {
@@ -160,9 +160,9 @@ func TestEmbeddingCodecAndCosine(t *testing.T) {
 // A card another card supersedes never reaches the front page, however hot.
 func TestSelectActiveCardsLeavesOutSupersededCards(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	old := CardEntry{RelPath: "_global/cards/old.md", Card: Card{ID: "c-old", UpdatedAt: now}}
-	fix := CardEntry{RelPath: "_global/cards/new.md", Card: Card{ID: "c-new", UpdatedAt: now, Supersedes: []string{"c-old"}}}
-	self := CardEntry{RelPath: "_global/cards/self.md", Card: Card{ID: "c-self", UpdatedAt: now, Supersedes: []string{"c-self"}}}
+	old := CardEntry{RelPath: "global/cards/old.md", Card: Card{ID: "c-old", UpdatedAt: now}}
+	fix := CardEntry{RelPath: "global/cards/new.md", Card: Card{ID: "c-new", UpdatedAt: now, Supersedes: []string{"c-old"}}}
+	self := CardEntry{RelPath: "global/cards/self.md", Card: Card{ID: "c-self", UpdatedAt: now, Supersedes: []string{"c-self"}}}
 	stats := map[string]CardStats{old.RelPath: {ReadCount: 100}}
 	got := SelectActiveCards([]CardEntry{old, fix, self}, stats, now, 10)
 	var paths []string

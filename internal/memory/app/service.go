@@ -123,7 +123,7 @@ func (s *Service) LocalRoot() string {
 	return s.d.Cloud.LocalRoot()
 }
 
-// Readiness reports whether the owner has a valid summary (v2 _global/summary.md
+// Readiness reports whether the owner has a valid summary (v2 global/summary.md
 // or legacy memory_summary.md) and at least minimum learned sources/cards.
 func (s *Service) Readiness(ctx context.Context, o kernel.OwnerID, minimum int) (domain.Readiness, error) {
 	var out domain.Readiness

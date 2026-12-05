@@ -1,6 +1,6 @@
 ## 上下文 memory（记忆）
 
-> **新一代设计见 [`memory-v2.md`](memory-v2.md)**：Mochy Memory v2 将记忆重构为「真实 Markdown 知识库（`_global/` + `sections/`）+ 通用单文件工具直达云空间（`Grep` 留给执行环境）+ 极简标记隐藏图书管理员 `run` + 轻状态表」架构，并包含两版本平滑回滚方案与 PR 4 集成蓝图。本文件保留早期设计与现行流水线参考，不再删除。
+> **新一代设计见 [`memory-v2.md`](memory-v2.md)**：Mochy Memory v2 将记忆重构为「真实 Markdown 知识库（`global/` + `sections/`）+ 通用单文件工具直达云空间（`Grep` 留给执行环境）+ 极简标记隐藏图书管理员 `run` + 轻状态表」架构，并包含两版本平滑回滚方案与 PR 4 集成蓝图。本文件保留早期设计与现行流水线参考，不再删除。
 
 > 负责人 12-04 改定（记忆 v2 一期）：Agent 预设可勾选常驻分区，只管开局载入它们的摘要；Chat 模式的请求不带记忆、不做预召回，Chat 对话照常被学习。详见 `memory-v2.md` §2、§3.2 的改定注和 `docs/decisions.md`。
 

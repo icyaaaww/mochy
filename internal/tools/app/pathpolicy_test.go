@@ -22,7 +22,7 @@ import (
 func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	ctx := context.Background()
 	sp := newMemSpace()
-	sp.seed(".agents/memories/_global/summary.md", "hello memory\n")
+	sp.seed(".agents/memories/global/summary.md", "hello memory\n")
 	sp.seed("notes/todo.txt", "buy milk\n")
 
 	worldDir := t.TempDir()
@@ -82,17 +82,17 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	)
 
 	// Reading memory is still allowed for tainted foreground branches.
-	readOut := call(deny, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/_global/summary.md"})
+	readOut := call(deny, nil, app.ToolReadFile, map[string]any{"file_path": "space:/.agents/memories/global/summary.md"})
 	if readOut.IsError {
 		t.Fatalf("tainted Read cloud memory failed: %v", readOut.Err)
 	}
 	// Cloud Write / Edit into .agents/memories MUST be denied.
-	if o := call(deny, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/_global/new.md", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+	if o := call(deny, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/global/new.md", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 		t.Fatalf("tainted cloud Write = %+v, want ErrPathDenied", o)
 	}
 	fc := tool.Collect([]tool.FileResult{{CallID: "c1", State: readOut.File}})
 	if o := call(deny, fc, app.ToolEditFile, map[string]any{
-		"file_path": "space:/.agents/memories/_global/summary.md", "old_string": "hello", "new_string": "hacked",
+		"file_path": "space:/.agents/memories/global/summary.md", "old_string": "hello", "new_string": "hacked",
 	}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 		t.Fatalf("tainted cloud Edit = %+v, want ErrPathDenied", o)
 	}
@@ -105,7 +105,7 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 		t.Fatalf("tainted world Write = %+v, want ErrPathDenied", o)
 	}
 	// cloud_push targeting .agents/memories MUST be denied.
-	if o := call(deny, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/other/note.txt", "dest": ".agents/memories/_global/hacked.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+	if o := call(deny, nil, string(domain.ToolCloudPush), map[string]any{"path": worldDir + "/other/note.txt", "dest": ".agents/memories/global/hacked.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 		t.Fatalf("tainted cloud_push to memory = %+v, want ErrPathDenied", o)
 	}
 	// cloud_pull targeting world mem/ MUST be denied (write into mem/).
@@ -114,7 +114,7 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	}
 
 	// delete_object of a memory file MUST be denied.
-	if o := call(deny, nil, string(domain.ToolDeleteObject), map[string]any{"s3_key": ".agents/memories/_global/summary.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+	if o := call(deny, nil, string(domain.ToolDeleteObject), map[string]any{"s3_key": ".agents/memories/global/summary.md"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 		t.Fatalf("tainted delete_object of memory = %+v, want ErrPathDenied", o)
 	}
 
@@ -156,10 +156,10 @@ func TestPathPolicyEnforcedAcrossFileAndCloudTools(t *testing.T) {
 	refused.Commit = func(context.Context, store.Tx, func() error) error {
 		return fmt.Errorf("%w: slot lost", toolrt.ErrPathDenied)
 	}
-	if o := call(refused, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/_global/late.md", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
+	if o := call(refused, nil, app.ToolWriteFile, map[string]any{"file_path": "space:/.agents/memories/global/late.md", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {
 		t.Fatalf("refused cloud Write = %+v, want ErrPathDenied", o)
 	}
-	if _, ok := sp.contentOf(".agents/memories/_global/late.md"); ok {
+	if _, ok := sp.contentOf(".agents/memories/global/late.md"); ok {
 		t.Fatal("a refused cloud write landed")
 	}
 	if o := call(refused, nil, app.ToolWriteFile, map[string]any{"file_path": worldDir + "/mem/late.md", "content": "x"}); !o.IsError || !errors.Is(o.Err, toolrt.ErrPathDenied) {

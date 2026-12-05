@@ -114,6 +114,11 @@ type V2Repo interface {
 	GetCardStats(o kernel.OwnerID, scopeID, relPath string) (domain.CardStats, bool, error)
 	ListCardStats(o kernel.OwnerID, scopeID string) ([]domain.CardStats, error)
 	DeleteCardStats(o kernel.OwnerID, scopeID, relPath string) error
+	// MoveGlobalRows re-keys the scope's card stats, vectors and summary
+	// baselines from the old global directory to global/, and points the
+	// baseline summaries' links there, fenced by reset_epoch ==
+	// expectedEpoch. Where both paths have an entry, the new one stays.
+	MoveGlobalRows(o kernel.OwnerID, scopeID string, expectedEpoch int64) error
 	PruneReadDedup(o kernel.OwnerID, scopeID string, before time.Time) (int64, error)
 	Migrated(o kernel.OwnerID, scopeID, key string) (bool, error)
 	MarkMigrated(o kernel.OwnerID, scopeID, key string, at time.Time) (bool, error)

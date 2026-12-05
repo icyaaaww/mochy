@@ -45,11 +45,11 @@ func TestRootFSRoundTripGuardsAndReadDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tg, err := fsys.Resolve(ctx, "_global/summary.md")
+	tg, err := fsys.Resolve(ctx, "global/summary.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tg.DisplayPath != "_global/summary.md" {
+	if tg.DisplayPath != "global/summary.md" {
 		t.Fatalf("DisplayPath = %q", tg.DisplayPath)
 	}
 
@@ -90,19 +90,19 @@ func TestRootFSRoundTripGuardsAndReadDir(t *testing.T) {
 	}
 
 	// Absolute path inside root resolves cleanly.
-	absTg, err := fsys.Resolve(ctx, filepath.Join(rootDir, "_global", "summary.md"))
+	absTg, err := fsys.Resolve(ctx, filepath.Join(rootDir, "global", "summary.md"))
 	if err != nil {
 		t.Fatalf("Resolve abs inside root: %v", err)
 	}
-	if absTg.DisplayPath != "_global/summary.md" {
+	if absTg.DisplayPath != "global/summary.md" {
 		t.Fatalf("abs DisplayPath = %q", absTg.DisplayPath)
 	}
 
 	// ReadDir lists sorted entries and preserves symlinks as ModeSymlink.
-	if err := os.Symlink("summary.md", filepath.Join(rootDir, "_global", "alias.md")); err != nil {
+	if err := os.Symlink("summary.md", filepath.Join(rootDir, "global", "alias.md")); err != nil {
 		t.Fatal(err)
 	}
-	dirTg, err := fsys.Resolve(ctx, "_global")
+	dirTg, err := fsys.Resolve(ctx, "global")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestRootFSCommitCheckBlocksCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tg, err := fsys.Resolve(ctx, "_global/card.md")
+	tg, err := fsys.Resolve(ctx, "global/card.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestRootFSCommitCheckBlocksCommit(t *testing.T) {
 	if err != nil || string(got) != "v1" {
 		t.Fatalf("content after fenced write = %q (%v), want v1", got, err)
 	}
-	dirTg, err := fsys.Resolve(ctx, "_global")
+	dirTg, err := fsys.Resolve(ctx, "global")
 	if err != nil {
 		t.Fatal(err)
 	}

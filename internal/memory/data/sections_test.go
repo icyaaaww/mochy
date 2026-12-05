@@ -2,6 +2,7 @@ package data_test
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -61,7 +62,7 @@ func TestEpochLoadsTheAgentsSections(t *testing.T) {
 		seedSections(f)
 		epoch := func(sections ...string) string {
 			t.Helper()
-			frags, err := f.svc.ContributeEpoch(f.ctx(), inject.EpochReq{Owner: f.owner, MemorySections: sections})
+			frags, err := f.svc.ContributeEpoch(f.ctx(), inject.EpochReq{Owner: f.owner, HasCloudSpace: true, MemorySections: sections})
 			must(t, "contribute epoch", err)
 			if len(frags) != 1 {
 				t.Fatalf("fragments = %q", frags)
@@ -96,9 +97,10 @@ func TestEpochLoadsTheAgentsSections(t *testing.T) {
 	})
 }
 
-// The epoch tells an agent that can write files where its memory lives,
-// and one that cannot that memory is read-only; the default is writable,
-// so an epoch from before the tier was kept reads as it did.
+// The epoch tells an agent that can write files where its memory lives and
+// shows it the sections; one that cannot gets the summaries and a sentence,
+// no list of files it could not open. The default is writable, so an epoch
+// from before the tier was kept reads as it did.
 func TestEpochGuideFollowsTheReadOnlyTier(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, []store.Migrations{memorydata.Migrations(), workdata.Migrations()}, func(t *testing.T, db store.DB) {
@@ -108,14 +110,55 @@ func TestEpochGuideFollowsTheReadOnlyTier(t *testing.T) {
 		for _, tc := range []struct {
 			readOnly bool
 			want     string
+			listed   bool
 		}{
-			{false, "Memory root:"},
-			{true, "read-only in this mode"},
+			{false, "Memory root:", true},
+			{true, "cannot open memory files", false},
 		} {
 			frags, err := f.svc.ContributeEpoch(f.ctx(), inject.EpochReq{Owner: f.owner, HasCloudSpace: true, MemoryReadOnly: tc.readOnly})
 			must(t, "contribute epoch", err)
-			if len(frags) != 1 || !strings.Contains(frags[0], tc.want) {
+			if len(frags) != 1 || !strings.Contains(frags[0], tc.want) || !strings.Contains(frags[0], "- global fact") {
 				t.Fatalf("read-only %v: epoch = %q, want %q", tc.readOnly, frags, tc.want)
+			}
+			if got := strings.Contains(frags[0], "sections/work/summary.md"); got != tc.listed {
+				t.Fatalf("read-only %v: sections listed %v, want %v:\n%s", tc.readOnly, got, tc.listed, frags[0])
+			}
+		}
+	})
+}
+
+// An empty memory still opens every epoch with its block while the user's
+// switch and the deployment's UseMemories are both on: a run that can write
+// gets the guide and a list saying there is no section yet, one that cannot
+// gets the sentence alone. Either switch off, no block.
+func TestColdStartEpochCarriesTheGuide(t *testing.T) {
+	t.Parallel()
+	matrix.Run(t, []store.Migrations{memorydata.Migrations(), workdata.Migrations()}, func(t *testing.T, db store.DB) {
+		for _, tc := range []struct{ user, deployment bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+			f := newFx(t, db, func(c *domain.Config) { c.UseMemories = tc.deployment })
+			f.enable(tc.user)
+			for _, readOnly := range []bool{false, true} {
+				frags, err := f.svc.ContributeEpoch(f.ctx(), inject.EpochReq{Owner: f.owner, HasCloudSpace: true, MemoryReadOnly: readOnly})
+				must(t, "contribute epoch", err)
+				on := tc.user && tc.deployment
+				if !on {
+					if len(frags) != 0 {
+						t.Fatalf("user %v deployment %v: epoch = %q, want none", tc.user, tc.deployment, frags)
+					}
+					continue
+				}
+				if len(frags) != 1 {
+					t.Fatalf("read-only %v: fragments = %q", readOnly, frags)
+				}
+				want := "Long-term memory is on, but this run cannot open memory files with its file tools."
+				if !readOnly {
+					guide, err := os.ReadFile("../domain/testdata/guide-cloud.txt")
+					must(t, "read the pinned guide", err)
+					want = "## Available Sections\nNo sections yet; background maintenance creates them as topics emerge.\n\n" + strings.TrimSuffix(string(guide), "\n")
+				}
+				if frags[0] != want {
+					t.Fatalf("read-only %v: epoch =\n%s\nwant\n%s", readOnly, frags[0], want)
+				}
 			}
 		}
 	})
@@ -179,6 +222,32 @@ func TestReservedSectionCardsStayOutOfTheGlobalSummary(t *testing.T) {
 		}
 		if _, ok := f.file("sections/_global/summary.md"); ok {
 			t.Fatalf("summary written for a reserved name")
+		}
+	})
+}
+
+// When the sections cannot be listed, the epoch still opens with the global
+// summary and the guide, but without a list: an empty one would tell the
+// model there is no section.
+func TestEpochOmitsTheMapWhenSectionsCannotBeListed(t *testing.T) {
+	t.Parallel()
+	runMatrix(t, func(t *testing.T, db store.DB) {
+		f := newFx(t, db)
+		f.enable(true)
+		f.putFile(domain.GlobalSummaryRelPath, []byte("- Likes tea\n"))
+		f.cloud.mu.Lock()
+		f.cloud.fail = func(op, _ string) error {
+			if op == "list" {
+				return errMoveInjected
+			}
+			return nil
+		}
+		f.cloud.mu.Unlock()
+		frags, err := f.svc.ContributeEpoch(f.ctx(), inject.EpochReq{Owner: f.owner, HasCloudSpace: true})
+		must(t, "contribute epoch", err)
+		if len(frags) != 1 || !strings.HasPrefix(frags[0], "- Likes tea\n\nMemory root:") ||
+			strings.Contains(frags[0], domain.AvailableSectionsHeading) || strings.Contains(frags[0], domain.NoSectionsLine) {
+			t.Fatalf("epoch = %q, want the summary and the guide without a list", frags)
 		}
 	})
 }

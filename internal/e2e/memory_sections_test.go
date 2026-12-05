@@ -89,7 +89,7 @@ func TestPresetMemorySectionsOverHTTP(t *testing.T) {
 	d := startDesktop(t, filepath.Join(t.TempDir(), "state"))
 	d.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
 	memDir := filepath.Join(home, ".agents", "memories")
-	writeMemoryFile(t, memDir, "_global/summary.md", "- "+globalFact+"\n")
+	writeMemoryFile(t, memDir, "global/summary.md", "- "+globalFact+"\n")
 	writeMemoryFile(t, memDir, "sections/work/summary.md", "# Work\n- "+workFact+"\n")
 	writeMemoryFile(t, memDir, "sections/home/summary.md", "# Home\n- "+homeFact+"\n")
 
@@ -108,8 +108,14 @@ func TestPresetMemorySectionsOverHTTP(t *testing.T) {
 	modelID := configureModel(d.client, up, "memory-sections")
 	newPreset := func(id, mode string, sections []string) string {
 		t.Helper()
+		// The agents carry the file tools, so their epochs show the map of
+		// sections they could open.
+		groups := []string{}
+		if mode == "agent" {
+			groups = []string{"fs"}
+		}
 		spec := map[string]any{"name": id, "instructions": "Be brief.", "model": modelID, "mode": mode,
-			"tool_groups": []string{}, "skills": []string{}}
+			"tool_groups": groups, "skills": []string{}}
 		if sections != nil {
 			spec["memory_sections"] = sections
 		}
@@ -185,5 +191,66 @@ func TestPresetMemorySectionsOverHTTP(t *testing.T) {
 	noMemory("chat preset please")
 	if eps := branchEpochs(d.client, adm.Branch); len(eps) != 2 {
 		t.Fatalf("chat runs opened epochs: %+v", eps)
+	}
+}
+
+// A memory root left by the release that kept the global part in _global/
+// is moved to global/ by the first memory job after a run: the old
+// directory empties, and the next conversation opens with the moved summary,
+// its card links and the guide naming global/ only.
+func TestLegacyGlobalDirectoryMovesOverHTTP(t *testing.T) {
+	if !supported() {
+		t.Skip("desktop is built for darwin and linux only")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SKILLS_DIRS", "")
+	t.Setenv("MOCHY_MEMORIES_DIR", "")
+
+	const globalFact = "Legacy global fact."
+	memDir := filepath.Join(home, ".agents", "memories")
+	writeMemoryFile(t, memDir, "_global/summary.md",
+		"- "+globalFact+"\n\n## Active Cards\n- [Tea](_global/cards/tea.md) — Drinks tea.\n")
+	writeMemoryFile(t, memDir, "_global/cards/tea.md",
+		"---\nid: c-0123456789ab\ntitle: Tea\nsummary: Drinks tea.\nlinks:\n  - _global/cards/other.md\n---\nGreen, mostly.\n")
+
+	up := fakeoai.New(t, fakeoai.Text("first done"), fakeoai.Text("second done"))
+	d := startDesktop(t, filepath.Join(t.TempDir(), "state"))
+	d.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
+	modelID := configureModel(d.client, up, "legacy-global")
+	var preset struct {
+		ID string `json:"id"`
+	}
+	d.call(http.MethodPost, "/api/agents", map[string]any{"id": "writer", "spec": map[string]any{
+		"name": "writer", "instructions": "Be brief.", "model": modelID, "mode": "agent",
+		"tool_groups": []string{"fs"}, "skills": []string{}}}, http.StatusCreated, &preset)
+	run := func(said, want string) []byte {
+		t.Helper()
+		es := d.follow(d.newTree(preset.ID, said), "").toEnd(t)
+		if end := es[len(es)-1]; end.Type != "RUN_FINISHED" || text(es) != want {
+			t.Fatalf("run = %q (%s), want %q", text(es), types(es), want)
+		}
+		return requestWith(t, up, said)
+	}
+
+	run("first conversation", "first done")
+	eventually(t, "the old global directory to empty", func() bool {
+		_, err := os.Stat(filepath.Join(memDir, "_global"))
+		return os.IsNotExist(err)
+	})
+	card, err := os.ReadFile(filepath.Join(memDir, "global", "cards", "tea.md"))
+	if err != nil || !strings.Contains(string(card), "  - global/cards/other.md\n") || !strings.HasSuffix(string(card), "Green, mostly.\n") {
+		t.Fatalf("moved card = %q, %v", card, err)
+	}
+
+	body := run("second conversation", "second done")
+	assertMemoryInSnapshot(t, body, globalFact)
+	for _, want := range []string{"](global/cards/tea.md)", "`global/summary.md`", "`global/cards/*.md`"} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("second request lacks %q: %s", want, body)
+		}
+	}
+	if strings.Contains(string(body), "_global") {
+		t.Fatalf("second request names the old directory: %s", body)
 	}
 }

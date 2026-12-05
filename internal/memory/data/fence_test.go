@@ -252,10 +252,10 @@ func TestFenceWriteRejectsStaleEpoch(t *testing.T) {
 	t.Parallel()
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f, fc := fenceFx(t, db)
-		sumPath := domain.SummaryRelPathOfSection(domain.GlobalDir)
+		sumPath := domain.SummaryRelPathOfSection(domain.GlobalSectionID)
 		card := domain.Card{ID: "c-a", Title: "A", Summary: "a", Origin: domain.OriginBackground, UpdatedAt: start, Body: "a"}
 		f.putCard(domain.GlobalCardsPrefix+"a.md", card)
-		must(t, "refresh at the current epoch", f.svc.RefreshSummary(f.ctx(), f.owner, fenceScope, domain.GlobalDir, 0))
+		must(t, "refresh at the current epoch", f.svc.RefreshSummary(f.ctx(), f.owner, fenceScope, domain.GlobalSectionID, 0))
 		if _, ok := f.file(sumPath); !ok {
 			t.Fatal("summary not written at the current epoch")
 		}
@@ -265,7 +265,7 @@ func TestFenceWriteRejectsStaleEpoch(t *testing.T) {
 		if epoch <= 0 {
 			t.Fatalf("reset left epoch %d", epoch)
 		}
-		if err := f.svc.RefreshSummary(f.ctx(), f.owner, fenceScope, domain.GlobalDir, 0); !errors.Is(err, domain.ErrEpochMismatch) {
+		if err := f.svc.RefreshSummary(f.ctx(), f.owner, fenceScope, domain.GlobalSectionID, 0); !errors.Is(err, domain.ErrEpochMismatch) {
 			t.Fatalf("stale refresh = %v, want ErrEpochMismatch", err)
 		}
 
@@ -281,7 +281,7 @@ func TestFenceWriteRejectsStaleEpoch(t *testing.T) {
 				resetErr = f.svc.Reset(f.ctx(), f.owner)
 			}
 		}
-		err := f.svc.RefreshSummary(f.ctx(), f.owner, fenceScope, domain.GlobalDir, epoch)
+		err := f.svc.RefreshSummary(f.ctx(), f.owner, fenceScope, domain.GlobalSectionID, epoch)
 		fc.onRead = nil
 		must(t, "reset in the gap", resetErr)
 		if !fired {

@@ -103,6 +103,11 @@ func (s *Service) Maintain(ctx context.Context, in workapp.AttemptInput) workdom
 		return s.retryAt(ctx, t, st.ResetEpoch, now.Add(domain.ForegroundYield))
 	}
 
+	if err := s.settleGlobalDir(ctx, t.Owner, t.ScopeID, st.ResetEpoch); errors.Is(err, domain.ErrEpochMismatch) {
+		return succeededOutcome
+	} else if err != nil {
+		return s.failed(ctx, err)
+	}
 	if err := s.MigrateLegacy(ctx, t.Owner, t.ScopeID, st.ResetEpoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
 		s.d.Log.WarnContext(ctx, "memory: legacy migration failed", "owner", t.Owner, "err", err)
 	}

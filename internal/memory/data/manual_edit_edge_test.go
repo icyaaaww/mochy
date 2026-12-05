@@ -25,7 +25,7 @@ func TestManualEditEmptySummaryWithoutBaseline(t *testing.T) {
 			t.Fatalf("empty summary overwritten by absorb:\n%s", got)
 		}
 
-		editRefresh(f, domain.GlobalDir)
+		editRefresh(f, domain.GlobalSectionID)
 		sum := editSummary(f, domain.GlobalSummaryRelPath)
 		if inline, _ := domain.SplitSummary(sum); inline != "" || !editLinked(sum, rels[0]) {
 			t.Fatalf("refreshed empty summary:\n%s", sum)
@@ -42,7 +42,7 @@ func TestManualEditEmptiedSummaryKeepsCards(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")
-		editRefresh(f, domain.GlobalDir)
+		editRefresh(f, domain.GlobalSectionID)
 		f.putFile(domain.GlobalSummaryRelPath, []byte{})
 
 		if diffs := editAbsorb(f); len(diffs) != 0 {
@@ -67,7 +67,7 @@ func TestManualEditOnlyActiveCards(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")
-		editRefresh(f, domain.GlobalDir)
+		editRefresh(f, domain.GlobalSectionID)
 		sum := editSummary(f, domain.GlobalSummaryRelPath)
 		if !strings.HasPrefix(sum, domain.ActiveCardsHeading+"\n") {
 			t.Fatalf("summary without inline facts:\n%s", sum)
@@ -106,7 +106,7 @@ func TestManualEditStaleEpochWritesNothing(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")
-		editRefresh(f, domain.GlobalDir)
+		editRefresh(f, domain.GlobalSectionID)
 		sum := editSummary(f, domain.GlobalSummaryRelPath)
 		edited := "- New fact\n\n" + editDropLink(f, sum, rels[0])
 		f.putFile(domain.GlobalSummaryRelPath, []byte(edited))
@@ -119,7 +119,7 @@ func TestManualEditStaleEpochWritesNothing(t *testing.T) {
 		if !errors.Is(err, domain.ErrEpochMismatch) || len(diffs) != 0 {
 			t.Fatalf("stale absorb = %q, %v; want ErrEpochMismatch", diffs, err)
 		}
-		err = f.svc.RefreshSummary(f.ctx(), f.owner, domain.DefaultScopeID, domain.GlobalDir, stale)
+		err = f.svc.RefreshSummary(f.ctx(), f.owner, domain.DefaultScopeID, domain.GlobalSectionID, stale)
 		if !errors.Is(err, domain.ErrEpochMismatch) {
 			t.Fatalf("stale refresh err = %v, want ErrEpochMismatch", err)
 		}

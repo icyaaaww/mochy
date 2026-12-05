@@ -31,9 +31,9 @@ func TestPathPolicyAllowOnlyCloudJail(t *testing.T) {
 	allow := []string{
 		".agents/memories",
 		".agents/memories/",
-		"/.agents/memories/_global/summary.md",
+		"/.agents/memories/global/summary.md",
 		".agents/memories/sections/work/cards/c1.md",
-		".agents/memories/sections/../_global/summary.md",
+		".agents/memories/sections/../global/summary.md",
 	}
 	for _, path := range allow {
 		for _, op := range []toolrt.PathOp{toolrt.PathRead, toolrt.PathWrite} {
@@ -80,7 +80,7 @@ func TestPathPolicyAllowOnlyWorldJail(t *testing.T) {
 
 	for _, okPath := range []string{
 		"/srv/data/memories",
-		"/srv/data/memories/_global/summary.md",
+		"/srv/data/memories/global/summary.md",
 		"/srv/data/memories/a/../b.md",
 	} {
 		if err := p.Check(toolrt.PathSpaceWorld, toolrt.PathRead, okPath); err != nil {
@@ -105,7 +105,7 @@ func TestPathPolicyAllowOnlyWorldJail(t *testing.T) {
 	}
 
 	// A world-only jail must deny cloud paths.
-	if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathRead, ".agents/memories/_global/summary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
+	if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathRead, ".agents/memories/global/summary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
 		t.Errorf("cloud read err=%v, want ErrPathDenied", err)
 	}
 }
@@ -117,10 +117,10 @@ func TestPathPolicyDenyWritePrefix(t *testing.T) {
 	)
 
 	// Reads remain allowed everywhere, including inside the write-denied prefix.
-	if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathRead, ".agents/memories/_global/summary.md"); err != nil {
+	if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathRead, ".agents/memories/global/summary.md"); err != nil {
 		t.Fatalf("cloud read under deny-write: %v", err)
 	}
-	if err := p.Check(toolrt.PathSpaceWorld, toolrt.PathRead, "/srv/host/memories/_global/summary.md"); err != nil {
+	if err := p.Check(toolrt.PathSpaceWorld, toolrt.PathRead, "/srv/host/memories/global/summary.md"); err != nil {
 		t.Fatalf("world read under deny-write: %v", err)
 	}
 
@@ -138,7 +138,7 @@ func TestPathPolicyDenyWritePrefix(t *testing.T) {
 	// Writes inside the protected prefix are rejected.
 	for _, target := range []string{
 		".agents/memories",
-		"/.agents/memories/_global/summary.md",
+		"/.agents/memories/global/summary.md",
 		".agents/memories/sections/work/cards/c1.md",
 		".agents/other/../memories/a.md",
 	} {
@@ -148,7 +148,7 @@ func TestPathPolicyDenyWritePrefix(t *testing.T) {
 	}
 	for _, target := range []string{
 		"/srv/host/memories",
-		"/srv/host/memories/_global/summary.md",
+		"/srv/host/memories/global/summary.md",
 		"/srv/host/other/../memories/a.md",
 	} {
 		if err := p.Check(toolrt.PathSpaceWorld, toolrt.PathWrite, target); !errors.Is(err, toolrt.ErrPathDenied) {
@@ -160,12 +160,12 @@ func TestPathPolicyDenyWritePrefix(t *testing.T) {
 func TestPathPolicyDenyWriteOverridesAllowOnly(t *testing.T) {
 	p := &toolrt.PathPolicy{
 		AllowOnly: []toolrt.PathRule{{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories"}},
-		DenyWrite: []toolrt.PathRule{{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories/_global"}},
+		DenyWrite: []toolrt.PathRule{{Space: toolrt.PathSpaceCloud, Prefix: ".agents/memories/global"}},
 	}
-	if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathRead, ".agents/memories/_global/summary.md"); err != nil {
+	if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathRead, ".agents/memories/global/summary.md"); err != nil {
 		t.Fatalf("read under allow+denyWrite: %v", err)
 	}
-	if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/_global/summary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
+	if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
 		t.Fatalf("write under denyWrite err=%v, want ErrPathDenied", err)
 	}
 	if err := p.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/sections/s1/summary.md"); err != nil {

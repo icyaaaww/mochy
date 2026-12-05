@@ -733,10 +733,10 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 		t.Fatalf("~/.agents/memories created while memory_enabled is off: %v", err)
 	}
 	d.call(http.MethodPut, "/api/v1/preferences", map[string]any{"memory_enabled": true}, http.StatusOK, nil)
-	if err := os.MkdirAll(filepath.Join(memDir, "_global"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(memDir, "global"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	summaryPath := filepath.Join(memDir, "_global", "summary.md")
+	summaryPath := filepath.Join(memDir, "global", "summary.md")
 	if err := os.WriteFile(summaryPath, []byte("- Prefer local memory.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

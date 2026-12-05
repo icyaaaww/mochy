@@ -24,6 +24,9 @@ func (s *Service) Cleanup(ctx context.Context, in workapp.AttemptInput) workdoma
 			return s.failed(ctx, err)
 		}
 	}
+	if err := s.settleGlobalDir(ctx, t.Owner, t.ScopeID, t.Epoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
+		return s.failed(ctx, err)
+	}
 	if t.Retract != "" {
 		if err := s.RetractBranch(ctx, t.Owner, t.ScopeID, t.Retract, t.Epoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
 			return s.failed(ctx, err)

@@ -62,7 +62,7 @@ func TestCardRoundTripAndValidation(t *testing.T) {
 	}
 	// Reject pseudo-URI in links or sources.
 	badLink := c
-	badLink.Links = []string{"memory:/_global/cards/foo.md"}
+	badLink.Links = []string{"memory:/global/cards/foo.md"}
 	if _, err := FormatCard(badLink); err == nil {
 		t.Fatal("expected error for pseudo-URI link")
 	}
@@ -91,33 +91,33 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 	recent := now.Add(-12 * time.Hour)
 
 	cards := []CardEntry{
-		{RelPath: "_global/cards/hidden.md", Card: Card{ID: "c-0", Title: "Hidden", Summary: "hidden", UpdatedAt: recent, FrontpageHidden: true}},
-		{RelPath: "_global/cards/pinned.md", Card: Card{ID: "c-1", Title: "Pinned", Summary: "pinned card", UpdatedAt: old, Pinned: true}},
-		{RelPath: "_global/cards/hot.md", Card: Card{ID: "c-2", Title: "Hot", Summary: "frequently read", UpdatedAt: old}},
-		{RelPath: "_global/cards/brand-new.md", Card: Card{ID: "c-3", Title: "Brand New", Summary: "created today", UpdatedAt: recent}},
-		{RelPath: "_global/cards/cold.md", Card: Card{ID: "c-4", Title: "Cold", Summary: "old and unused", UpdatedAt: old}},
+		{RelPath: "global/cards/hidden.md", Card: Card{ID: "c-0", Title: "Hidden", Summary: "hidden", UpdatedAt: recent, FrontpageHidden: true}},
+		{RelPath: "global/cards/pinned.md", Card: Card{ID: "c-1", Title: "Pinned", Summary: "pinned card", UpdatedAt: old, Pinned: true}},
+		{RelPath: "global/cards/hot.md", Card: Card{ID: "c-2", Title: "Hot", Summary: "frequently read", UpdatedAt: old}},
+		{RelPath: "global/cards/brand-new.md", Card: Card{ID: "c-3", Title: "Brand New", Summary: "created today", UpdatedAt: recent}},
+		{RelPath: "global/cards/cold.md", Card: Card{ID: "c-4", Title: "Cold", Summary: "old and unused", UpdatedAt: old}},
 	}
 	stats := map[string]CardStats{
-		"_global/cards/hot.md":       {ReadCount: 20, CitedCount: 5, LastUsedAt: &now, CreatedAt: old},
-		"_global/cards/brand-new.md": {ReadCount: 0, CreatedAt: recent},
-		"_global/cards/cold.md":      {ReadCount: 1, LastUsedAt: &old, CreatedAt: old},
+		"global/cards/hot.md":       {ReadCount: 20, CitedCount: 5, LastUsedAt: &now, CreatedAt: old},
+		"global/cards/brand-new.md": {ReadCount: 0, CreatedAt: recent},
+		"global/cards/cold.md":      {ReadCount: 1, LastUsedAt: &old, CreatedAt: old},
 	}
 
 	selected := SelectActiveCards(cards, stats, now, 3)
 	if len(selected) != 3 {
 		t.Fatalf("selected len = %d, want 3", len(selected))
 	}
-	if selected[0].RelPath != "_global/cards/pinned.md" {
+	if selected[0].RelPath != "global/cards/pinned.md" {
 		t.Fatalf("slot 0 = %s, want pinned", selected[0].RelPath)
 	}
 	seenPaths := map[string]bool{}
 	for _, s := range selected {
 		seenPaths[s.RelPath] = true
-		if s.RelPath == "_global/cards/hidden.md" {
+		if s.RelPath == "global/cards/hidden.md" {
 			t.Fatal("frontpage_hidden card leaked into Active Cards")
 		}
 	}
-	if !seenPaths["_global/cards/hot.md"] || !seenPaths["_global/cards/brand-new.md"] {
+	if !seenPaths["global/cards/hot.md"] || !seenPaths["global/cards/brand-new.md"] {
 		t.Fatalf("expected hot and recent brand-new card in selection, got %v", seenPaths)
 	}
 
@@ -130,7 +130,7 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 	lines := strings.Split(baseline, "\n")
 	var removedHot []string
 	for _, l := range lines {
-		if strings.Contains(l, "_global/cards/hot.md") {
+		if strings.Contains(l, "global/cards/hot.md") {
 			continue
 		}
 		removedHot = append(removedHot, l)
@@ -139,8 +139,8 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 	if diff1.InlineChanged {
 		t.Fatalf("link removal should not mark InlineChanged: %+v", diff1)
 	}
-	if len(diff1.RemovedActivePaths) != 1 || diff1.RemovedActivePaths[0] != "_global/cards/hot.md" {
-		t.Fatalf("RemovedActivePaths = %v, want [_global/cards/hot.md]", diff1.RemovedActivePaths)
+	if len(diff1.RemovedActivePaths) != 1 || diff1.RemovedActivePaths[0] != "global/cards/hot.md" {
+		t.Fatalf("RemovedActivePaths = %v, want [global/cards/hot.md]", diff1.RemovedActivePaths)
 	}
 
 	// Manual edit 2: edit inline fact.
@@ -152,7 +152,7 @@ func TestSummarySelectionMarkerlessDiffAndBudgets(t *testing.T) {
 
 	// Epoch assembly enforces <= 4000 tokens and <= 200 lines.
 	hugeGlobal := strings.Repeat("- core fact line\n", 150)
-	assembled := AssembleEpochSummary(hugeGlobal, []SectionInfo{{Name: "work", Description: "Mochy backend"}}, nil, ForegroundAccessGuide("", true, true))
+	assembled := AssembleEpochSummary(hugeGlobal, []SectionInfo{{Name: "work", Description: "Mochy backend"}}, nil, writableGuide(), true)
 	if EstimateTokens(assembled) > EpochMaxTokens || countLines(assembled) > EpochMaxLines {
 		t.Fatalf("epoch assembly exceeded budget: tokens=%d lines=%d", EstimateTokens(assembled), countLines(assembled))
 	}
@@ -188,10 +188,10 @@ func TestSchedulingCoarseningAndPreRecallHelpers(t *testing.T) {
 	}
 
 	block := FormatPreRecall([]CardEntry{
-		{RelPath: "_global/cards/go.md", Card: Card{Summary: "Uses Go"}},
+		{RelPath: "global/cards/go.md", Card: Card{Summary: "Uses Go"}},
 	}, PreRecallMaxTokens)
 	paths := ParseRecalledPaths(block)
-	if len(paths) != 1 || paths[0] != "_global/cards/go.md" {
+	if len(paths) != 1 || paths[0] != "global/cards/go.md" {
 		t.Fatalf("ParseRecalledPaths = %v", paths)
 	}
 	v1 := EmbedText("golang testing preferences")
@@ -226,8 +226,8 @@ func TestSummaryWithoutHeadingKeepsTrailingLinks(t *testing.T) {
 // guide keep their place at the end of the Epoch block.
 func TestEpochKeepsSectionsAndGuideOverAHugeSummary(t *testing.T) {
 	huge := strings.Repeat("- core fact line that is long enough to cost tokens\n", 400)
-	guide := ForegroundAccessGuide("", true, true)
-	got := AssembleEpochSummary(huge, []SectionInfo{{Name: "work", Description: "backend"}}, nil, guide)
+	guide := writableGuide()
+	got := AssembleEpochSummary(huge, []SectionInfo{{Name: "work", Description: "backend"}}, nil, guide, true)
 	if EstimateTokens(got) > EpochMaxTokens || countLines(got) > EpochMaxLines {
 		t.Fatalf("epoch over budget: tokens=%d lines=%d", EstimateTokens(got), countLines(got))
 	}

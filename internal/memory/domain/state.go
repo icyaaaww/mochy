@@ -1,7 +1,7 @@
 package domain
 
 // Stage1Output is a stored legacy stage-1 output read during idempotent v2
-// migration so un-consolidated memories are bridged into _global/cards/.
+// migration so un-consolidated memories are bridged into global/cards/.
 type Stage1Output struct {
 	ThreadID        string
 	SourceUpdatedAt int64

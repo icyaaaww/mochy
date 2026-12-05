@@ -15,13 +15,21 @@ const (
 	// DefaultScopeID identifies the primary memory scope when no narrower
 	// scope is specified.
 	DefaultScopeID       = "default"
-	GlobalDir            = "_global"
+	GlobalDir            = "global"
 	SectionsDir          = "sections"
 	CardsSubdir          = "cards"
 	V2SummaryFilename    = "summary.md"
 	GlobalSummaryRelPath = GlobalDir + "/" + V2SummaryFilename
 	GlobalCardsPrefix    = GlobalDir + "/" + CardsSubdir + "/"
 	SectionsPrefix       = SectionsDir + "/"
+
+	// GlobalSectionID is the global part's section identity, kept apart
+	// from its directory: vectors store it as their section value, so it
+	// does not change when the directory does.
+	GlobalSectionID = "_global"
+	// LegacyGlobalDir is where the global part lived before it moved to
+	// GlobalDir; maintenance moves whatever is still there.
+	LegacyGlobalDir = "_global"
 
 	// MaxCardBytes is the hard size ceiling for a single topic card file.
 	MaxCardBytes = 16 * 1024

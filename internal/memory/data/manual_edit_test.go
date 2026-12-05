@@ -123,7 +123,7 @@ func TestManualEditLinkDeletionHidesCard(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")
-		editRefresh(f, domain.GlobalDir)
+		editRefresh(f, domain.GlobalSectionID)
 		sum := editSummary(f, domain.GlobalSummaryRelPath)
 		editNoMarkers(f, sum)
 		if !editLinked(sum, rels[0]) || !editLinked(sum, rels[1]) {
@@ -153,7 +153,7 @@ func TestManualEditLinkDeletionHidesCard(t *testing.T) {
 		f.putCard(rels[0], c)
 		gamma := editPutCards(f, domain.GlobalCardsPrefix, "gamma")[0]
 		for range 3 {
-			editRefresh(f, domain.GlobalDir)
+			editRefresh(f, domain.GlobalSectionID)
 			if diffs := editAbsorb(f); len(diffs) != 0 {
 				t.Fatalf("unchanged summary produced diffs %q", diffs)
 			}
@@ -180,7 +180,7 @@ func TestManualEditInlineFactsReturnDiff(t *testing.T) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha")
 		f.putFile(domain.GlobalSummaryRelPath, []byte("- Lives in Paris\n- Prefers tea\n- Works remotely\n"))
-		editRefresh(f, domain.GlobalDir)
+		editRefresh(f, domain.GlobalSectionID)
 		sum := editSummary(f, domain.GlobalSummaryRelPath)
 		if !strings.Contains(sum, "- Prefers tea") || !editLinked(sum, rels[0]) {
 			t.Fatalf("baseline summary:\n%s", sum)
@@ -238,7 +238,7 @@ func TestManualEditWholeFileDeleteRegenerates(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		f := newFx(t, db)
 		rels := editPutCards(f, domain.GlobalCardsPrefix, "alpha", "beta")
-		editRefresh(f, domain.GlobalDir)
+		editRefresh(f, domain.GlobalSectionID)
 		_, tok, err := f.clouds.Read(f.ctx(), f.owner, domain.GlobalSummaryRelPath)
 		must(t, "read summary", err)
 		must(t, "delete summary", f.clouds.Delete(f.ctx(), f.owner, domain.GlobalSummaryRelPath, tok))
@@ -268,7 +268,7 @@ func TestManualEditNoBaselineAbsorbsAsIs(t *testing.T) {
 		f := newFx(t, db)
 		editPutCards(f, domain.GlobalCardsPrefix, "alpha")
 		secRel := editPutCards(f, editSectionCardsPrefix(editSection), "delta")[0]
-		const global = "# Me\n\n- Handwritten fact\n\n## Active Cards\n- [Old](_global/cards/gone.md) — stale\n"
+		const global = "# Me\n\n- Handwritten fact\n\n## Active Cards\n- [Old](global/cards/gone.md) — stale\n"
 		secPath := domain.SummaryRelPathOfSection(editSection)
 		const section = "Section notes only\n"
 		f.putFile(domain.GlobalSummaryRelPath, []byte(global))
@@ -283,7 +283,7 @@ func TestManualEditNoBaselineAbsorbsAsIs(t *testing.T) {
 		if got := editSummary(f, secPath); got != section {
 			t.Fatalf("section summary overwritten:\n%s", got)
 		}
-		if editHidden(f, secRel) || editHidden(f, "_global/cards/gone.md") {
+		if editHidden(f, secRel) || editHidden(f, "global/cards/gone.md") {
 			t.Fatal("absorbing a baseline hid a card")
 		}
 		editAssertBaseline(f, domain.GlobalSummaryRelPath)
@@ -304,7 +304,7 @@ func TestManualEditSectionSummary(t *testing.T) {
 		rels := editPutCards(f, editSectionCardsPrefix(editSection), "delta", "epsilon")
 		secPath := domain.SummaryRelPathOfSection(editSection)
 		f.putFile(secPath, []byte("- Uses Go\n- Ships weekly\n"))
-		editRefresh(f, domain.GlobalDir)
+		editRefresh(f, domain.GlobalSectionID)
 		editRefresh(f, editSection)
 		globalBefore := editSummary(f, domain.GlobalSummaryRelPath)
 		sum := editSummary(f, secPath)

@@ -79,7 +79,7 @@ func TestLoopWiresPathPolicyFromResolverAndRespectsMidRunTaint(t *testing.T) {
 	})
 	h.tool("write_mem", idem, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
 		policies = append(policies, inv.PathPolicy)
-		if err := inv.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/_global/summary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
+		if err := inv.PathPolicy.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); !errors.Is(err, toolrt.ErrPathDenied) {
 			t.Errorf("tainted write_mem Check = %v, want ErrPathDenied", err)
 		}
 		return toolrt.Outcome{

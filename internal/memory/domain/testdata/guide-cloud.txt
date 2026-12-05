@@ -1,0 +1,17 @@
+Memory root: `space:/.agents/memories/`. Layout:
+- `global/summary.md`: the global summary; `global/cards/*.md`: global cards
+- `sections/<name>/summary.md` and `sections/<name>/cards/*.md`: one section's summary and cards
+Read, Write, Edit, and Glob work directly on `space:/.agents/memories/...` references, no container needed; Grep does not reach the space: cloud_pull the root into the environment and Grep there.
+Card file: Markdown with YAML frontmatter, at most 16384 bytes. Example:
+---
+id: "c-3f9a1b2c4d5e"
+title: "Editor preference"
+summary: "Edits code in Neovim."
+links:
+  - "global/cards/dev-setup.md"
+origin: "explicit"
+updated_at: "2026-12-04T09:30:00Z"
+---
+Required: id (unique), title, summary; the card's text goes below the closing ---. Optional: dimensions (topic list, kind: event|feedback|preference|project|reference|user, period: YYYY-MM), links (paths relative to the memory root), supersedes (ids of the cards this one replaces), origin (background or explicit; default background), updated_at (RFC3339).
+sources: a list of {tree_id, branch_id, from_seq, to_seq, at}, one per conversation range the card draws on. pinned and frontpage_hidden are the user's switches: keep them as they are.
+Background maintenance extracts memories after turns; do not stop normal tasks to take notes. Write directly only when the user asks to remember, forget, or correct something, or the very next conversation needs the fact (origin: explicit; supersedes when replacing a card). Writes are refused if this branch is judged untrusted.

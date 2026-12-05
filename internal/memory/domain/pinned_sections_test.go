@@ -35,6 +35,12 @@ func pinNames(linked []SectionInfo) []string {
 	return out
 }
 
+// writableGuide is the guide of a run that can write memory in the cloud space.
+func writableGuide() string {
+	g, _ := ForegroundAccessGuide("", true, true)
+	return g
+}
+
 func listed(text, name string) bool {
 	return strings.Contains(text, "sections/"+name+"/summary.md")
 }
@@ -42,8 +48,8 @@ func listed(text, name string) bool {
 // With no linked section the block is what it was before sections could be
 // linked: the global summary, then the list, then the guide.
 func TestEpochWithoutLinkedSections(t *testing.T) {
-	guide := ForegroundAccessGuide("", true, true)
-	got := AssembleEpochSummary("- global fact", sectionInfos("home", "work"), nil, guide)
+	guide := writableGuide()
+	got := AssembleEpochSummary("- global fact", sectionInfos("home", "work"), nil, guide, true)
 	want := "- global fact\n\n" + AvailableSectionsHeading + "\n" +
 		"- `sections/home/summary.md` — home notes\n" +
 		"- `sections/work/summary.md` — work notes\n\n" + guide
@@ -56,13 +62,13 @@ func TestEpochWithoutLinkedSections(t *testing.T) {
 // were linked in, and a section loaded whole leaves the list.
 func TestEpochLinkedSectionsByName(t *testing.T) {
 	linked := []SectionInfo{{Name: "work", Summary: "- work fact"}, {Name: "home", Summary: "- home fact"}}
-	got := AssembleEpochSummary("- global fact", withPinned(sectionInfos("home", "travel", "work"), linked), pinNames(linked), "guide")
+	got := AssembleEpochSummary("- global fact", withPinned(sectionInfos("home", "travel", "work"), linked), pinNames(linked), "guide", true)
 	want := "- global fact\n\n### Section: home\n- home fact\n\n### Section: work\n- work fact\n\n" +
 		AvailableSectionsHeading + "\n- `sections/travel/summary.md` — travel notes\n\nguide"
 	if got != want {
 		t.Fatalf("epoch =\n%s\nwant\n%s", got, want)
 	}
-	again := AssembleEpochSummary("- global fact", withPinned(sectionInfos("work", "travel", "home"), []SectionInfo{linked[1], linked[0]}), pinNames([]SectionInfo{linked[1], linked[0]}), "guide")
+	again := AssembleEpochSummary("- global fact", withPinned(sectionInfos("work", "travel", "home"), []SectionInfo{linked[1], linked[0]}), pinNames([]SectionInfo{linked[1], linked[0]}), "guide", true)
 	if again != got {
 		t.Fatalf("epoch depends on the input order:\n%s", again)
 	}
@@ -72,7 +78,7 @@ func TestEpochLinkedSectionsByName(t *testing.T) {
 // summaries.
 func TestEpochAllSectionsLinked(t *testing.T) {
 	linked := []SectionInfo{{Name: "home", Summary: "- home fact"}, {Name: "work", Summary: "- work fact"}}
-	got := AssembleEpochSummary("", withPinned(sectionInfos("home", "work"), linked), pinNames(linked), "guide")
+	got := AssembleEpochSummary("", withPinned(sectionInfos("home", "work"), linked), pinNames(linked), "guide", true)
 	want := "### Section: home\n- home fact\n\n### Section: work\n- work fact\n\nguide"
 	if got != want {
 		t.Fatalf("epoch =\n%s\nwant\n%s", got, want)
@@ -82,7 +88,7 @@ func TestEpochAllSectionsLinked(t *testing.T) {
 // A linked section with no summary loads nothing and stays listed.
 func TestEpochLinkedSectionWithoutSummaryStaysListed(t *testing.T) {
 	linked := []SectionInfo{{Name: "home", Summary: "  \n"}, {Name: "work", Summary: "- work fact"}}
-	got := AssembleEpochSummary("- global fact", withPinned(sectionInfos("home", "work"), linked), pinNames(linked), "guide")
+	got := AssembleEpochSummary("- global fact", withPinned(sectionInfos("home", "work"), linked), pinNames(linked), "guide", true)
 	if strings.Contains(got, "### Section: home") || !listed(got, "home") {
 		t.Fatalf("empty linked summary rendered or unlisted:\n%s", got)
 	}
@@ -99,7 +105,7 @@ func TestEpochLinkedBudgetSmallFirst(t *testing.T) {
 	big := strings.Repeat("- big section fact that costs a few tokens\n", 300)
 	small := "- the one small fact"
 	linked := []SectionInfo{{Name: "a-big", Summary: big}, {Name: "b-big", Summary: big}, {Name: "small", Summary: small}}
-	got := AssembleEpochSummary(global, withPinned(sectionInfos("a-big", "b-big", "small"), linked), pinNames(linked), "guide")
+	got := AssembleEpochSummary(global, withPinned(sectionInfos("a-big", "b-big", "small"), linked), pinNames(linked), "guide", true)
 	if lineTokens(got) > EpochMaxTokens || countLines(got) > EpochMaxLines {
 		t.Fatalf("epoch over budget: tokens=%d lines=%d", lineTokens(got), countLines(got))
 	}
@@ -137,7 +143,7 @@ func TestEpochLinkedSectionWithoutRoomStaysListed(t *testing.T) {
 	line := "- " + strings.Repeat("x", 2800)
 	body := line + "\n" + line
 	linked := []SectionInfo{{Name: "s1", Summary: body}, {Name: "s2", Summary: body}, {Name: "s3", Summary: body}}
-	got := AssembleEpochSummary(global, withPinned(sectionInfos("s1", "s2", "s3"), linked), pinNames(linked), "guide")
+	got := AssembleEpochSummary(global, withPinned(sectionInfos("s1", "s2", "s3"), linked), pinNames(linked), "guide", true)
 	if lineTokens(got) > EpochMaxTokens || countLines(got) > EpochMaxLines {
 		t.Fatalf("epoch over budget: tokens=%d lines=%d", lineTokens(got), countLines(got))
 	}
@@ -157,12 +163,12 @@ func TestEpochLinkedSectionWithoutRoomStaysListed(t *testing.T) {
 func TestEpochFullPinsKeepTheTail(t *testing.T) {
 	ascii := "- " + strings.Repeat("g", 75)
 	cjk := "- " + strings.Repeat("中", 37)
-	guide := ForegroundAccessGuide("", true, true)
+	guide := writableGuide()
 	for name, line := range map[string]string{"ascii": ascii, "cjk": cjk} {
 		global := strings.Repeat(line+"\n", 40)
 		body := strings.Repeat(line+"\n", 100)
 		linked := []SectionInfo{{Name: "home", Summary: body}, {Name: "work", Summary: body}}
-		got := AssembleEpochSummary(global, withPinned(sectionInfos("home", "travel", "work"), linked), pinNames(linked), guide)
+		got := AssembleEpochSummary(global, withPinned(sectionInfos("home", "travel", "work"), linked), pinNames(linked), guide, true)
 		if lineTokens(got) > EpochMaxTokens || countLines(got) > EpochMaxLines {
 			t.Fatalf("%s: epoch over budget: tokens=%d lines=%d", name, lineTokens(got), countLines(got))
 		}
@@ -181,7 +187,7 @@ func TestEpochFullPinsKeepTheTail(t *testing.T) {
 // the room measured for the whole list, even when short entries could fill
 // what a long one left.
 func TestEpochTailSurvivesAFullList(t *testing.T) {
-	guide := ForegroundAccessGuide("", true, true)
+	guide := writableGuide()
 	global := strings.Repeat("- global fact line\n", 100)
 	body := strings.Repeat("- pinned fact line\n", 100)
 	var infos []SectionInfo
@@ -192,7 +198,7 @@ func TestEpochTailSurvivesAFullList(t *testing.T) {
 	infos = append(infos, SectionInfo{Name: "z-work", Description: "work notes"})
 	for _, pin := range []string{"a-long", "z-work"} {
 		secs := withPinned(infos, []SectionInfo{{Name: pin, Summary: body}})
-		got := AssembleEpochSummary(global, secs, []string{pin}, guide)
+		got := AssembleEpochSummary(global, secs, []string{pin}, guide, true)
 		if lineTokens(got) > EpochMaxTokens || countLines(got) > EpochMaxLines {
 			t.Fatalf("pin %s: epoch over budget: tokens=%d lines=%d", pin, lineTokens(got), countLines(got))
 		}
@@ -209,7 +215,7 @@ func TestEpochTailSurvivesAFullList(t *testing.T) {
 // sections/_global/ is never taken for the global identity.
 func TestReservedSectionNamesAreNoSection(t *testing.T) {
 	for path, want := range map[string]string{
-		"_global/cards/a.md":          GlobalDir,
+		"global/cards/a.md":           GlobalSectionID,
 		"sections/work/cards/a.md":    "work",
 		"sections/_global/cards/a.md": "",
 		"sections/_x/summary.md":      "",

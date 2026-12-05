@@ -445,7 +445,10 @@ func nonEmptyLines(s string) []string {
 // Epoch cap (<= 4,000 tokens and <= 200 lines). A pinned section whose
 // summary made it in is not listed among the available ones; one without a
 // summary, or left with no room for a line of it, stays listed.
-func AssembleEpochSummary(globalSummary string, sections []SectionInfo, pinned []string, rootGuide string) string {
+//
+// withMap is whether the run can open the files the list names: without it,
+// no list is shown; with it and no section at all, the list says so.
+func AssembleEpochSummary(globalSummary string, sections []SectionInfo, pinned []string, rootGuide string, withMap bool) string {
 	// The sections list and the guide are small and bounded; they keep their
 	// place, measured with every section listed, and the summaries share
 	// what is left, each keeping its leading lines: inline facts first, card
@@ -453,7 +456,7 @@ func AssembleEpochSummary(globalSummary string, sections []SectionInfo, pinned [
 	// the rest. Spending is counted as the final cap counts it, line by line,
 	// blank separators included, and the list rendered at the end stays
 	// within the room measured for it, so the cap never reaches the tail.
-	full := renderAvailableSections(sections, SectionsListMaxToks, EpochMaxLines)
+	full := sectionMap(sections, sections, withMap, SectionsListMaxToks, EpochMaxLines)
 	tailText := joinBlocks(full, strings.TrimSpace(rootGuide))
 	tokens, lines := EpochMaxTokens-lineTokens(tailText), EpochMaxLines-countLines(tailText)
 	if tailText != "" {
@@ -477,7 +480,7 @@ func AssembleEpochSummary(globalSummary string, sections []SectionInfo, pinned [
 	for _, name := range slices.Sorted(maps.Keys(texts)) {
 		blocks = append(blocks, texts[name])
 	}
-	list := renderAvailableSections(listed, lineTokens(full), countLines(full))
+	list := sectionMap(sections, listed, withMap, lineTokens(full), countLines(full))
 	if tail := joinBlocks(list, strings.TrimSpace(rootGuide)); tail != "" {
 		blocks = append(blocks, tail)
 	}
@@ -535,6 +538,22 @@ func assembleLinked(sections []SectionInfo, pinned []string, tokens, lines int) 
 		tokens, lines = tokens-lineTokens(text), lines-countLines(text)-1
 	}
 	return texts
+}
+
+// NoSectionsLine is the list of a memory with no section yet.
+const NoSectionsLine = "No sections yet; background maintenance creates them as topics emerge."
+
+// sectionMap is the Available Sections list shown to a run that can open
+// the files: the listed sections of all, or, for a memory with no section,
+// a line saying so.
+func sectionMap(all, listed []SectionInfo, withMap bool, maxTokens, maxLines int) string {
+	switch {
+	case !withMap:
+		return ""
+	case len(all) == 0:
+		return AvailableSectionsHeading + "\n" + NoSectionsLine
+	}
+	return renderAvailableSections(listed, maxTokens, maxLines)
 }
 
 // renderAvailableSections lists sections by name, as many as fit in

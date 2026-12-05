@@ -27,7 +27,7 @@ var (
 )
 
 // ContributeEpoch returns the L0 static memory fragment pinned into a newly
-// opened ContextEpoch: _global/summary.md + the summaries of the sections the
+// opened ContextEpoch: global/summary.md + the summaries of the sections the
 // run's agent loads + dynamically scanned Available Sections under
 // Token-first budgets (<= 4,000 tokens and <= 200 lines) plus
 // form-appropriate access guidance. A chat run gets it too, with the guide
@@ -47,17 +47,18 @@ func (s *Service) ContributeEpoch(ctx context.Context, req inject.EpochReq) ([]s
 		return nil, nil
 	}
 	frag, err := s.buildEpochFragment(ctx, req.Owner, req.HasCloudSpace, !req.MemoryReadOnly, req.MemorySections)
-	if err != nil || frag == "" {
+	if err != nil {
 		return nil, err
 	}
 	return []string{frag}, nil
 }
 
-// buildEpochFragment is the L0 memory block. Only a run that can write files
-// is told how to reach the memory root; in chat mode, or without the file
-// tools, the summaries are read-only and background maintenance alone writes.
-// Of pinned, the sections that exist load their summaries, read once by the
-// scan; the others are ignored.
+// buildEpochFragment is the L0 memory block, given even to a memory with
+// nothing in it yet, so a run that can write learns where memory lives from
+// the first conversation on. Only such a run is told the root, the layout
+// and the card format, and shown the list of sections; any other run gets
+// the summaries and one sentence. Of pinned, the sections that exist load
+// their summaries, read once by the scan; the others are ignored.
 func (s *Service) buildEpochFragment(ctx context.Context, o kernel.OwnerID, hasCloudSpace, canWrite bool, pinned []string) (string, error) {
 	globalBytes, _, err := s.d.Cloud.Read(ctx, o, domain.GlobalSummaryRelPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -68,23 +69,21 @@ func (s *Service) buildEpochFragment(ctx context.Context, o kernel.OwnerID, hasC
 		return "", err
 	}
 	globalSummary := strings.TrimSpace(string(globalBytes))
-	sections := s.listAvailableSections(ctx, o)
-	if globalSummary == "" && len(sections) == 0 {
-		return "", nil
-	}
-	guide := domain.ForegroundAccessGuide(s.d.Cloud.LocalRoot(), hasCloudSpace, canWrite)
-	return domain.AssembleEpochSummary(globalSummary, sections, pinned, guide), nil
+	sections, listed := s.listAvailableSections(ctx, o)
+	guide, opens := domain.ForegroundAccessGuide(s.d.Cloud.LocalRoot(), hasCloudSpace, canWrite)
+	return domain.AssembleEpochSummary(globalSummary, sections, pinned, guide, opens && listed), nil
 }
 
-// listAvailableSections is Sections, none when they cannot be listed: the
-// epoch then opens with the global summary alone.
-func (s *Service) listAvailableSections(ctx context.Context, o kernel.OwnerID) []domain.SectionInfo {
+// listAvailableSections is Sections, and false when they cannot be listed:
+// the epoch then opens without the list, which would otherwise claim there
+// is no section.
+func (s *Service) listAvailableSections(ctx context.Context, o kernel.OwnerID) ([]domain.SectionInfo, bool) {
 	out, err := s.Sections(ctx, o)
 	if err != nil {
 		s.d.Log.WarnContext(ctx, "memory: list sections", "owner", o, "err", err)
-		return nil
+		return nil, false
 	}
-	return out
+	return out, true
 }
 
 // Sections is every section of o's memory with a file under it, by name,

@@ -104,6 +104,7 @@ func (fakeV2Repo) GetCardStats(kernel.OwnerID, string, string) (domain.CardStats
 }
 func (fakeV2Repo) ListCardStats(kernel.OwnerID, string) ([]domain.CardStats, error) { return nil, nil }
 func (fakeV2Repo) DeleteCardStats(kernel.OwnerID, string, string) error             { return nil }
+func (fakeV2Repo) MoveGlobalRows(kernel.OwnerID, string, int64) error               { return nil }
 func (fakeV2Repo) Migrated(kernel.OwnerID, string, string) (bool, error)            { return false, nil }
 func (fakeV2Repo) MarkMigrated(kernel.OwnerID, string, string, time.Time) (bool, error) {
 	return true, nil
@@ -159,7 +160,7 @@ func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathRead, "notes/secret.txt"); err == nil {
 		t.Fatal("maintenance jail allowed reading outside memory root")
 	}
-	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/_global/summary.md"); err != nil {
+	if err := pol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/summary.md"); err != nil {
 		t.Fatalf("maintenance jail rejected writing inside memory root: %v", err)
 	}
 
@@ -171,7 +172,7 @@ func TestEpochContributorPreRecallAndPathPolicyGates(t *testing.T) {
 	if err != nil || taintedPol == nil {
 		t.Fatalf("tainted ResolvePathPolicy = (%v, %v)", taintedPol, err)
 	}
-	if err := taintedPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/_global/cards/x.md"); err == nil {
+	if err := taintedPol.Check(toolrt.PathSpaceCloud, toolrt.PathWrite, ".agents/memories/global/cards/x.md"); err == nil {
 		t.Fatal("tainted foreground policy allowed writing to memory root")
 	}
 }

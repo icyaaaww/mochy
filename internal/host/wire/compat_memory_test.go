@@ -248,10 +248,10 @@ func TestMemoryLocalDirWiringAndAuthGuard(t *testing.T) {
 		turn["forwardedProps"] = map[string]any{"agent": "no-files", "mode": "agent"}
 		p.open(p.request(http.MethodPost, "/api/v1/chat", turn)).rest()
 
-		// An agent run without file tools reads the summary and is told
-		// memory is read-only for it.
+		// An agent run without file tools reads the summary and is told it
+		// cannot open the memory files.
 		body := string(up.ChatRequests()[0].Body)
-		if !strings.Contains(body, "Prefer spaces.") || !strings.Contains(body, "read-only in this mode") {
+		if !strings.Contains(body, "Prefer spaces.") || !strings.Contains(body, "cannot open memory files") {
 			t.Fatalf("local memory epoch lacks the host summary or the read-only note: %.2000s", body)
 		}
 		if strings.Contains(body, "cloud_pull") || strings.Contains(body, "space:/") {
@@ -317,7 +317,7 @@ func TestCompatDefaultChatReadsNoMemory(t *testing.T) {
 		p.open(p.request(http.MethodPost, "/api/v1/chat", p.chat("run-chat-1", "", "Which indentation do I prefer?"))).rest()
 
 		body := string(up.ChatRequests()[0].Body)
-		for _, leak := range []string{"Prefer spaces.", "read-only in this mode", "Memory root", memorydomain.AvailableSectionsHeading} {
+		for _, leak := range []string{"Prefer spaces.", "cannot open memory files", "Memory root", memorydomain.AvailableSectionsHeading} {
 			if strings.Contains(body, leak) {
 				t.Fatalf("default chat request carries memory (%q): %.2000s", leak, body)
 			}

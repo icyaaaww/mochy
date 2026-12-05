@@ -24,7 +24,7 @@ type cardFile struct {
 }
 
 // loadSectionCards reads and parses all valid cards belonging to section
-// ("_global" or "<section-name>").
+// (domain.GlobalSectionID or "<section-name>").
 func (s *Service) loadSectionCards(ctx context.Context, o kernel.OwnerID, section string) ([]cardFile, error) {
 	listed, err := s.d.Cloud.List(ctx, o)
 	if err != nil {
@@ -56,7 +56,7 @@ func (s *Service) loadSectionCards(ctx context.Context, o kernel.OwnerID, sectio
 	return out, nil
 }
 
-// AbsorbManualEdits inspects _global/summary.md and all sections/*/summary.md
+// AbsorbManualEdits inspects global/summary.md and all sections/*/summary.md
 // against memory_state's stored baselines without HTML comment markers:
 //   - Missing DB baseline with existing file -> absorbs file content as baseline (never blindly overwrites).
 //   - Whole-file delete with prior baseline -> regenerates deterministically from cards.
@@ -75,7 +75,7 @@ func (s *Service) AbsorbManualEdits(ctx context.Context, o kernel.OwnerID, scope
 	if st.ResetEpoch != expectedEpoch {
 		return nil, domain.ErrEpochMismatch
 	}
-	sections := map[string]bool{domain.GlobalDir: true}
+	sections := map[string]bool{domain.GlobalSectionID: true}
 	listed, err := s.d.Cloud.List(ctx, o)
 	if err != nil {
 		return nil, err
@@ -175,7 +175,7 @@ func (s *Service) RefreshSummaries(ctx context.Context, o kernel.OwnerID, scopeI
 	if err != nil {
 		return err
 	}
-	sections := map[string]bool{domain.GlobalDir: true}
+	sections := map[string]bool{domain.GlobalSectionID: true}
 	for p := range listed {
 		if sec := domain.SectionOfRelPath(p); sec != "" {
 			sections[sec] = true
@@ -449,7 +449,7 @@ func (s *Service) SyncVectors(ctx context.Context, o kernel.OwnerID, scopeID str
 
 // MigrateLegacy idempotently migrates legacy memory files (memory_summary.md,
 // MEMORY.md, extensions/ad_hoc/notes/*.md), un-consolidated memory_stage1_outputs,
-// and disabled/polluted legacy memory_threads into Memory v2 _global/ and
+// and disabled/polluted legacy memory_threads into Memory v2 global/ and
 // memory_cursors without deleting any legacy files or tables (Red Line 13).
 func (s *Service) MigrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID string, expectedEpoch int64) error {
 	var (
@@ -588,7 +588,7 @@ func (s *Service) MigrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID s
 		}
 	}
 
-	// 4. Bridge legacy memory_summary.md into _global/summary.md if absent;
+	// 4. Bridge legacy memory_summary.md into global/summary.md if absent;
 	// its facts also get a card of their own, so no inline fact is an orphan.
 	if _, hasV2 := listed[domain.GlobalSummaryRelPath]; !hasV2 {
 		inline := ""
@@ -614,13 +614,13 @@ func (s *Service) MigrateLegacy(ctx context.Context, o kernel.OwnerID, scopeID s
 					return err
 				}
 			}
-			if err := s.RefreshSummary(ctx, o, scopeID, domain.GlobalDir, expectedEpoch); err != nil {
+			if err := s.RefreshSummary(ctx, o, scopeID, domain.GlobalSectionID, expectedEpoch); err != nil {
 				return err
 			}
 			return s.SyncVectors(ctx, o, scopeID)
 		}
 	} else if wroteAny {
-		if err := s.RefreshSummary(ctx, o, scopeID, domain.GlobalDir, expectedEpoch); err != nil {
+		if err := s.RefreshSummary(ctx, o, scopeID, domain.GlobalSectionID, expectedEpoch); err != nil {
 			return err
 		}
 		return s.SyncVectors(ctx, o, scopeID)

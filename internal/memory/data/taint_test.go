@@ -31,7 +31,7 @@ import (
 const taintScope = domain.DefaultScopeID
 
 // taintMemCloud is a file inside the cloud memory root.
-const taintMemCloud = ".agents/memories/_global/cards/a.md"
+const taintMemCloud = ".agents/memories/global/cards/a.md"
 
 func taintV2(t *testing.T, db store.DB, fn func(v2 *memorydata.V2Store) error) {
 	t.Helper()
@@ -214,10 +214,10 @@ func TestTaintRetractionKeepsOnlyCorroboratedFacts(t *testing.T) {
 			return nil
 		})
 		epoch := f.state().ResetEpoch
-		for _, s := range []string{domain.GlobalDir, "proj"} {
+		for _, s := range []string{domain.GlobalSectionID, "proj"} {
 			must(t, "refresh "+s, f.svc.RefreshSummary(f.ctx(), f.owner, taintScope, s, epoch))
 		}
-		if !taintLinked(f, domain.GlobalDir, only) || !taintLinked(f, "proj", secOnly) {
+		if !taintLinked(f, domain.GlobalSectionID, only) || !taintLinked(f, "proj", secOnly) {
 			t.Fatal("summaries do not route the cards before retraction")
 		}
 		keptBefore, _ := f.file(kept)
@@ -251,10 +251,10 @@ func TestTaintRetractionKeepsOnlyCorroboratedFacts(t *testing.T) {
 		if got, _ := f.file(bare); got != bareBefore {
 			t.Fatal("a card without sources changed")
 		}
-		if taintLinked(f, domain.GlobalDir, only) || taintLinked(f, "proj", secOnly) {
+		if taintLinked(f, domain.GlobalSectionID, only) || taintLinked(f, "proj", secOnly) {
 			t.Fatal("a summary still routes a retracted card")
 		}
-		if !taintLinked(f, domain.GlobalDir, mixed) || !taintLinked(f, domain.GlobalDir, kept) {
+		if !taintLinked(f, domain.GlobalSectionID, mixed) || !taintLinked(f, domain.GlobalSectionID, kept) {
 			t.Fatal("the global summary dropped a kept card")
 		}
 
@@ -414,7 +414,7 @@ func TestTaintPathPolicyLocalRoot(t *testing.T) {
 			return d
 		}, taintExternalOn)
 		world := toolrt.PathSpaceWorld
-		mem := filepath.Join(root, "_global", "cards", "a.md")
+		mem := filepath.Join(root, "global", "cards", "a.md")
 		other := filepath.Join(filepath.Dir(root), "notes.md")
 
 		jail := taintPolicy(f, rundomain.KindMemoryMaintenance, "b-maint", nil)

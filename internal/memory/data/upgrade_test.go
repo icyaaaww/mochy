@@ -171,9 +171,9 @@ func TestUpgradeRestoreKeepsLegacyAndTaintsPolluted(t *testing.T) {
 	})
 }
 
-// Migration lands every legacy memory in _global/ once: MEMORY.md, each note
+// Migration lands every legacy memory in global/ once: MEMORY.md, each note
 // and each un-consolidated stage-1 output become cards, the legacy summary
-// becomes the inline part of _global/summary.md, and the legacy files and rows
+// becomes the inline part of global/summary.md, and the legacy files and rows
 // stay so the previous release still finds them after a rollback. A second
 // pass writes nothing.
 func TestUpgradeMigrateLegacyIsIdempotentAndKeepsLegacy(t *testing.T) {

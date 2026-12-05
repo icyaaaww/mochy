@@ -20,9 +20,9 @@ import (
 // denied, and Grep, which only searches a World, is unavailable.
 func TestCloudMemoryLibrarianWithoutWorld(t *testing.T) {
 	const (
-		card    = ".agents/memories/_global/cards/topic.md"
-		summary = ".agents/memories/_global/summary.md"
-		newCard = ".agents/memories/_global/cards/fresh.md"
+		card    = ".agents/memories/global/cards/topic.md"
+		summary = ".agents/memories/global/summary.md"
+		newCard = ".agents/memories/global/cards/fresh.md"
 		outside = "notes/private.txt"
 	)
 	sp := newMemSpace()

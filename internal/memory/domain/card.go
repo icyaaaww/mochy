@@ -53,7 +53,7 @@ type CardSource struct {
 	HasAttach bool
 }
 
-// Card is one Markdown topic card under _global/cards/ or sections/<name>/cards/.
+// Card is one Markdown topic card under global/cards/ or sections/<name>/cards/.
 type Card struct {
 	ID              string
 	Title           string
@@ -70,7 +70,7 @@ type Card struct {
 }
 
 // IsCardRelPath reports whether relPath is a Markdown card path under
-// _global/cards/*.md or sections/<section>/cards/*.md.
+// global/cards/*.md or sections/<section>/cards/*.md.
 func IsCardRelPath(relPath string) bool {
 	if err := ValidateRelPath(relPath); err != nil || !strings.HasSuffix(relPath, ".md") {
 		return false
@@ -86,18 +86,18 @@ func IsCardRelPath(relPath string) bool {
 	return false
 }
 
-// SectionOfRelPath returns "_global" for global paths or "<section>" for paths
-// under sections/<section>/..., or "" for any other path, an invalid one
-// included. It is the one definition of what is a section: a name with a
-// leading underscore under sections/ is none, as memory keeps those names
-// for its own, so sections/_global/ never stands for the global identity,
-// and its cards and summary are no memory anywhere.
+// SectionOfRelPath returns GlobalSectionID for paths under global/,
+// "<section>" for paths under sections/<section>/..., or "" for any other
+// path, an invalid one included. It is the one definition of what is a
+// section: a name with a leading underscore under sections/ is none, as
+// memory keeps those names for its own, so sections/_global/ never stands
+// for the global identity, and its cards and summary are no memory anywhere.
 func SectionOfRelPath(relPath string) string {
 	if ValidateRelPath(relPath) != nil {
 		return ""
 	}
 	if strings.HasPrefix(relPath, GlobalDir+"/") {
-		return GlobalDir
+		return GlobalSectionID
 	}
 	if rest, ok := strings.CutPrefix(relPath, SectionsPrefix); ok {
 		sec, _, hasSlash := strings.Cut(rest, "/")
@@ -109,9 +109,9 @@ func SectionOfRelPath(relPath string) string {
 }
 
 // SummaryRelPathOfSection returns the summary.md relative path for section
-// ("_global" -> "_global/summary.md", "<name>" -> "sections/<name>/summary.md").
+// (GlobalSectionID or "" -> "global/summary.md", "<name>" -> "sections/<name>/summary.md").
 func SummaryRelPathOfSection(section string) string {
-	if section == "" || section == GlobalDir {
+	if section == "" || section == GlobalSectionID {
 		return GlobalSummaryRelPath
 	}
 	return SectionsPrefix + section + "/" + V2SummaryFilename

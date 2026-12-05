@@ -50,7 +50,7 @@ Memory v2 的核心定位是做减法，收敛为四个通用底座能力的组�
 - **前置依赖与过渡约束**：全站 URI 规范由独立前置 PR 落地，新建 L0 包 `resourceuri` 统一承载原生 OS 路径、`space:/` 与 `attachment:/` 的解析与格式化，并由 `archtest` 机械守卫。**严禁新增 `memory:/` 伪 scheme**。本 PR 叠在 URI 规范 PR 上，记忆根和工具一律用 `space:/`，`Read`、`Write`、`Edit`、`Glob` 经 `resourceuri` 分派到 `files.Space`。
 - **未同步桌面不伪装云空间**：保留桌面端屏蔽云空间选项（`DisableCloudSpace: true`），绝不把宿主机本地目录包装成 `space:/`。`files/app.Space.SpaceID` 按需生成，仅作空间身份标识，不充当“已开启同步”的开关。
 - **底层持久化零伪 URI**：所有数据库表字段与卡片 Frontmatter 只保存结构化坐标（`tree_id`、`branch_id`、`from_seq`、`to_seq`、`node_id`、`idx`）以及相对记忆根的路径（`rel_path`），不持久化带 scheme 的伪路径，确保同一批数据在不同形态与未来 URI 演进中无需迁移重写。
-- **常量归属**：记忆根相对前缀常量（`.agents/memories` 及内部目录名 `_global`、`sections`、`summary.md`、`cards`）归 `memory/domain` 持有，由 `host/wire` 传递装配。
+- **常量归属**：记忆根相对前缀常量（`.agents/memories` 及内部目录名 `global`、`sections`、`summary.md`、`cards`）归 `memory/domain` 持有，由 `host/wire` 传递装配。
 
 ### 2.2 `Read / Write / Edit / Glob` 直达云空间，`Grep` 严格留在 World
 
@@ -98,7 +98,7 @@ Memory v2 的核心定位是做减法，收敛为四个通用底座能力的组�
 
 ```text
 <mem_root>/
-├── _global/
+├── global/
 │   ├── summary.md            # 纯全局内联摘要 + 全局热卡路由（不硬编码 section 名单）
 │   └── cards/*.md            # 全局跨领域主题卡片
 └── sections/
@@ -110,13 +110,33 @@ Memory v2 的核心定位是做减法，收敛为四个通用底座能力的组�
         └── cards/*.md
 ```
 
-- **动态拼接 `Available Sections`**：`_global/summary.md` 只维护全局内容，不写死分区清单；在打开 `ContextEpoch` 时，由程序确定性拼接 `_global/summary.md`、关联 Section 的 `summary.md`（如有）以及按目录扫描生成的极简 `Available Sections` 列表。
+- **动态拼接 `Available Sections`**：`global/summary.md` 只维护全局内容，不写死分区清单；在打开 `ContextEpoch` 时，由程序确定性拼接 `global/summary.md`、关联 Section 的 `summary.md`（如有）以及按目录扫描生成的极简 `Available Sections` 列表。（原文写的是 `_global`，负责人 12-04 同意改名为 `global`，见 §3.3。）
 
 ### 3.2 首版诚实范围与后期 ACL 扩展契约
 
-- **Release 1 边界**：首版不做跨会话的强 Section 访问控制（Agent 预设绑定 Section 后期单独立项）。首版提供物理目录分区（`_global/` + `sections/`）、默认聊天仅注全局摘要加 `Available Sections` 按需读取降噪、后台图书管理员独立按 run 路径锁根，以及受污染分支禁写 `<mem_root>`。
+- **Release 1 边界**：首版不做跨会话的强 Section 访问控制（Agent 预设绑定 Section 后期单独立项）。首版提供物理目录分区（`global/` + `sections/`）、默认聊天仅注全局摘要加 `Available Sections` 按需读取降噪、后台图书管理员独立按 run 路径锁根，以及受污染分支禁写 `<mem_root>`。（原文写的是 `_global/`，负责人 12-04 同意改名为 `global/`，见 §3.3。）
   - **负责人 12-04 改定**：一期起 Agent 预设可以勾选常驻分区（Spec 的 `memory_sections`），只管开局载入：新会话的 epoch 在全局摘要之后载入各勾选分区的摘要，正文确实注入了的分区不再列进 `Available Sections`，其余照旧按需读取。勾选不是访问控制，跨会话的强 ACL 仍按本节后期契约另行立项。“默认聊天”改为 Chat 模式不读记忆，见 §2 的改定。见 `docs/decisions.md`“一期勾选只管开局载入”。
 - **后期接入 Agent 预设 Section ACL 时的硬约束**：必须将同一组允许的 Section 列表一次性统一接入全部切面——Epoch 注入、`Read / Write / Edit / Glob`、`cloud_tree / cloud_pull / cloud_push`、Pre-recall 检索过滤，以及撤权触发 Epoch Re-bake 时过滤或失效旧作用域的 `RoleInjection` Pre-recall Delta（对应 `run/domain/loop/context.go` 的渲染裁剪逻辑）。桌面端本机磁盘级防绕过始终诚实交由操作系统权限与 `Bash` 审批把关。
+
+### 3.3 全局目录从 `_global/` 改名为 `global/`
+
+负责人 12-04 同意改名；线上用户很少，迁移一次做完，不留双目录兼容。
+
+- **目录与身份分开**：目录常量 `GlobalDir` 是 `global`，所有路径都从它派生（说明、手册、`IsCardRelPath`、摘要路径、旧版记忆迁移的写入位置）。全局的分区身份另设 `GlobalSectionID = "_global"`，不跟着改：向量表 `section` 列存的就是它，旧值继续有效。
+- **搬迁是一次纯改名**：同一条规则改写文件、按路径存的行和指向旧目录的链接，不在中途重新生成任何东西：
+  1. `_global/` 下每个文件复制到 `global/` 下同名位置；卡片只改 frontmatter 里 `links` 中以 `_global/` 开头的值，其余字节原样保留，摘要把 Markdown 链接 `](_global/` 改成 `](global/`，其他文件原样复制。新路径上已经有文件时保留它，不复制：要么是之前那一趟复制的，要么是改名之后新写的；
+  2. 在一个持 scope 锁的事务里，把 `memory_card_stats`、`memory_vectors` 的 `rel_path` 和两份摘要基线的键改到 `global/`，新路径已有记录时以新路径为准；摘要基线的正文按第 1 步的规则改链接。每张表两条语句：先插入搬过去的行、遇到已占用的键跳过，再删旧行。没有拿 scope 锁的写入方同时写入新键时，这样写也不会撞上主键冲突；
+  3. 分区卡片和分区摘要里指向 `_global/` 的链接，按同样规则改写；
+  4. 最后删除 `_global/` 下的源文件。
+- **待处理的手改原样保留**：摘要文件和它的基线经过同一次改写，所以升级前用户删掉的 Active Cards 链接、改过的内联事实，改名后还是同样的待处理手改。下一次吸收手改时照常处理：链接被删的卡在新路径上隐藏，内联改动交给图书管理员。
+- **什么时候搬**：每个记忆后台任务（维护、运行结束后的处理、清理）开头先搬，再读写布局，所以没有任务会同时看到两套目录。比如撤回发生在第一次维护之前，也会先搬再撤。迁移台账（`memory_migrated`）为每个 scope 记一条“已搬”，之后的任务不再列目录。另外，只要摘要基线里还有 `_global/` 开头的键就会再搬一次：回滚到上一版后，上一版会往 `_global/` 写，再升级时由这条规则接回来。
+- **失败与重试**：任何一步出错，这次任务失败，按现有退避重试。重试会跳过新路径上已有的文件；改键和改链接都是幂等的；源文件最后才删，所以没删掉的下一趟接着删。
+- **接受的代价**：
+  - 搬迁和撤回恰好并发时，被撤回的卡可能留在 `global/`；
+  - 回滚到上一版后，上一版看不到 `global/`。再升级时，上一版在 `_global/` 新写的文件会搬过来；和 `global/` 里已有文件同名的，以 `global/` 为准；
+  - 摘要内联段里的纯文本路径（不是 Markdown 链接的）和卡片正文里写死的旧路径不改写，模型读到“不存在”会自己 Glob；
+  - 部署后到第一个记忆任务之前，开局注入读不到 `global/summary.md`，会回退到 v1 摘要或不带摘要；
+  - 同一个文件如果在一趟失败的搬迁与下一趟之间又被改了旧路径上的副本，这次改动会丢失，因为下一趟以新路径上已有的那份为准。
 
 ---
 
@@ -138,6 +158,8 @@ Memory v2 的核心定位是做减法，收敛为四个通用底座能力的组�
 - `frontpage_hidden`（可选布尔）：用户手删首页路由后的隐藏标记
 - `updated_at`：最近更新时间（RFC3339）
 
+给模型看的卡片格式只在 `memory/domain` 的 `CardFormatGuide` 定义一处：示例卡由 `FormatCard` 渲染，`kind` 取值、`origin` 取值和 16 KiB 上限取自代码；必填项和可选字段清单是手写说明，靠示例卡必须通过 `ParseCard` 和 `ValidateCard` 间接约束。图书管理员手册带完整示例；可写的前台说明用紧凑版，示例不带 `sources`（它每条占好几行），改用一行说明它的形状。测试保证两份示例都能通过 `ParseCard` 和 `ValidateCard`。
+
 ### 4.2 分支前情提要（`branch_episodes`）归属 `conversation`
 
 分支级对话摘要从记忆根目录移出，归属 `conversation` 上下文（L3），新增 SQLite / PostgreSQL 对等表 `branch_episodes`：
@@ -157,7 +179,7 @@ Memory v2 的核心定位是做减法，收敛为四个通用底座能力的组�
 
 ```mermaid
 flowchart LR
-  L0["L0 ContextEpoch 摘要\n_global + section summary\n+ Available Sections"]
+  L0["L0 ContextEpoch 摘要\nglobal + section summary\n+ Available Sections"]
   L1["L1 主题卡片\ncards/*.md\n(含 links 互链与 sources 坐标)"]
   L2["L2 分支前情提要\nconversation.branch_episodes"]
   L3["L3 对话原文切片\nconversation\n(tree_id, branch_id, from_seq..to_seq)"]
@@ -234,7 +256,7 @@ sequenceDiagram
 - **前台即写为辅（轻微抑制）**：前台系统提示轻微抑制在主任务进行中频繁打断记笔记；仅在用户明确说出“记住 / 忘掉 / 更正”或即将用于下一场对话的关键事实时，直接调用通用 `Write / Edit` 落盘，并标明 `origin: explicit` 或填写 `supersedes`。
 - **三档可见性契约**：
   1. **落盘即对检索可见**：写入成功后，当前会话及并发会话的 `Read / Glob` 立即读到新卡片；
-  2. **下一场新会话尽快可见**：异步 `work` 扫描到本轮存在对 `_global/cards/` 或 `sections/*/cards/` 的成功写入或删除时，立即执行 0-LLM 确定性路由刷新并按需触发轻量摘要更新（不在前台 `OnRunEnded` 事务内做文件 I/O），新开会话的 L0 Epoch 直接基于新版本构建；
+  2. **下一场新会话尽快可见**：异步 `work` 扫描到本轮存在对 `global/cards/` 或 `sections/*/cards/` 的成功写入或删除时，立即执行 0-LLM 确定性路由刷新并按需触发轻量摘要更新（不在前台 `OnRunEnded` 事务内做文件 I/O），新开会话的 L0 Epoch 直接基于新版本构建；
   3. **当前进行中会话不破坏缓存**：进行中的会话保持当前 `ContextEpoch` 逐字节不变，护住 Prompt Cache 前缀。
 
 ### 5.3 安全门控与存量不变量（红线 11）
@@ -296,7 +318,8 @@ sequenceDiagram
 
 ### 7.1 三层渐进召回
 
-- **L0（Epoch 静态基线）**：由 `memory/app.Service` 实现 `inject.EpochContributor`，仅在开新 `ContextEpoch` 时确定性拼接 `_global/summary.md` + 关联 `section/summary.md` + 动态 `Available Sections` 并冻结进 Epoch，保持整个 Epoch 内系统提示前缀逐字节不变。
+- **L0（Epoch 静态基线）**：由 `memory/app.Service` 实现 `inject.EpochContributor`，仅在开新 `ContextEpoch` 时确定性拼接 `global/summary.md` + 关联 `section/summary.md` + 动态 `Available Sections` 并冻结进 Epoch，保持整个 Epoch 内系统提示前缀逐字节不变。
+  - **冷启动与两档说明（第一波方案 C1，负责人 12-04 批准）**：只要用户开关和部署的 `UseMemories` 都开着，每个 epoch 都有记忆片段，记忆还空着也一样（Chat run 不渲染它）。说明分两档，档位烤进 epoch（`EnvState.MemoryReadOnly`）：本次 run 有 Write/Edit 且够得着记忆根（本机根或云空间）时，给记忆根、由目录常量渲染的布局、卡片格式（`CardFormatGuide`）、写入规则和“本分支被判定为不可信时写入会被拒绝”，并出 `Available Sections` 地图，没有分区时地图写一句还没有分区，分区列举失败时不出地图（免得说成没有分区），整档不超过 25 行、400 token（按默认根路径和常见的自定义根路径计，根路径是部署配置，超长时由 epoch 的总上限兜底）；其余 run 不出地图（打不开那些文件），有摘要就带摘要，再加一句“记忆已开启，本次 run 无法用文件工具打开记忆文件”。
 - **L1（可选向量 Pre-recall，默认关闭）**：
   - 底层检索封装在 `VectorIndex` 接口后（默认 `Noop`）；开启时按当前用户输入在 `memory_vectors` 进程内做余弦检索，只返回 Top 3–5 卡片路径与一句话导读（≤ 400 token）。
   - 经 L0 接缝 **`inject.Contributor`**（`inject/inject.go`）接入轮次边界。**实现注意点**：现网 `run/app/loop/boundary.go` 的 `firstBoundaryContrib` 仅在每个 run 首次 `StepCall` 时调用一次 `Contributor`（服务于 `TodoReminder`）。PR 4 接入可选 Pre-recall 时，需在 `inject` 与 `run/app/loop` 中明确区分“仅首轮触发的 contributor”与“每轮用户消息触发的 Pre-recall contributor”（或为 `inject.Req` 增加触发时机约定并由 `TodoReminder` 自行检查 `FirstOfRun`），避免影响 `TodoReminder` 的单次语义。
@@ -322,8 +345,8 @@ sequenceDiagram
 
 | 层级 / 对象 | 上限基准 | 说明 |
 |---|---|---|
-| **L0 启动注入总预算（进 Epoch）** | **≤ 4,000 token** 且 **≤ 200 行** | `_global` + 关联 Section + `Available Sections` 合并总预算；超限时先保核心内联，再按热度截断路由 |
-| ├─ `_global/summary.md` | **≤ 2,000 token** / **≤ 100 行** | 纯全局偏好/画像内联 + 全局热卡路由 |
+| **L0 启动注入总预算（进 Epoch）** | **≤ 4,000 token** 且 **≤ 200 行** | `global` + 关联 Section + `Available Sections` 合并总预算；超限时先保核心内联，再按热度截断路由 |
+| ├─ `global/summary.md` | **≤ 2,000 token** / **≤ 100 行** | 纯全局偏好/画像内联 + 全局热卡路由 |
 | ├─ 单 `section/summary.md` | **≤ 2,000 token** / **≤ 100 行** | 本区核心约定内联 + 本区热卡路由（跌出首页不删源卡） |
 | └─ 动态 `Available Sections` 地图 | **≤ 300 token** | 程序在开 Epoch 时按需拼接 |
 | **可选向量 Pre-recall** | **Top 3–5 条（≤ 400 token）** | 仅卡片路径 + 一句话导读，Epoch 内按路径去重 |
@@ -340,7 +363,7 @@ sequenceDiagram
 ```mermaid
 flowchart TB
   L10["L10 host/wire & cmd\n组装选项、记忆根后端、受限 FS、路由与 Worker"]
-  L9["L9 legacy/app\nRestoredState 导入桥接写入 _global/"]
+  L9["L9 legacy/app\nRestoredState 导入桥接写入 global/"]
   L8["L8 memory\ndomain / app / data / tool(受限切片读) / worker / httpapi"]
   L7["L7 run\n内部 RunKind、RunEnded.Succeeded、loop Reconciler/Compiler"]
   L5["L5 tools\nRead/Write/Edit/Glob 直达云空间、Grep 仅限 World、执行 PathPolicy"]
@@ -383,9 +406,9 @@ flowchart TB
    - **隐藏树回滚兼容**：因维护分支不投影入 `activity_entries`，回滚至上一版二进制后，旧会话列表依然天然不显示内部维护树。
    - **旧数据与积压交接**：
      - 队列中尚未终态化的旧 worker kind（`memory.generate`、`memory.stage1`、`memory.consolidate`）在终态化前先把待办区间与 `disabled / polluted` 资格移交至 `memory_cursors`；
-     - 幂等迁移现网 `memory_summary.md`、`MEMORY.md`、未整理的 `memory_stage1_outputs` 以及 `extensions/ad_hoc/notes/` 到 `_global/`，同时**保留旧文件与 `rollout_summaries/` 不删**以支持回滚；
-     - `legacy/app/history.go` 的 `RestoredState` 导入桥接同时兼容写入 `_global/`；
-     - 若回滚期间旧版新增了 `ad_hoc` 笔记或新对话，重新升级后通过内容哈希与双段游标幂等补录。紧急回滚停留期间应暂停旧版自动整理，避免旧版基线误改新的 `_global/` 或 `sections/` 目录。
+     - 幂等迁移现网 `memory_summary.md`、`MEMORY.md`、未整理的 `memory_stage1_outputs` 以及 `extensions/ad_hoc/notes/` 到 `global/`，同时**保留旧文件与 `rollout_summaries/` 不删**以支持回滚；
+     - `legacy/app/history.go` 的 `RestoredState` 导入桥接同时兼容写入 `global/`；
+     - 若回滚期间旧版新增了 `ad_hoc` 笔记或新对话，重新升级后通过内容哈希与双段游标幂等补录。紧急回滚停留期间应暂停旧版自动整理，避免旧版基线误改新的 `global/` 或 `sections/` 目录。
 2. **Release 2**：确认线上稳定度过回滚窗口后，执行收缩迁移物理删除旧 5 张表与旧版记忆文件。
 
 ### 10.2 PR 拆分顺序
@@ -424,14 +447,14 @@ flowchart TB
 ### 11.2 `internal/memory/domain/`、`internal/memory/app/`、`internal/memory/worker/`、`internal/memory/tool/`、`internal/memory/httpapi/`（L8）
 
 - **`internal/memory/domain/`**：
-  - 定义记忆根与布局常量（`.agents/memories`、`_global`、`sections`、`summary.md`、`cards`）、卡片 Frontmatter 编解码与校验（16 KiB 硬上限、`supersedes`、`frontpage_hidden`、零伪 URI 校验）、确定性选料与 `summary.md` 全文 diff 分类器（区分路由区删改 vs 内联正文修改）、Token 优先预算裁剪器、`ΔL × T_idle` 到期时间计算与粗化窗口公式。
+  - 定义记忆根与布局常量（`.agents/memories`、`global`、`sections`、`summary.md`、`cards`）、卡片 Frontmatter 编解码与校验（16 KiB 硬上限、`supersedes`、`frontpage_hidden`、零伪 URI 校验）、确定性选料与 `summary.md` 全文 diff 分类器（区分路由区删改 vs 内联正文修改）、Token 优先预算裁剪器、`ΔL × T_idle` 到期时间计算与粗化窗口公式。
   - 保留 `evidence.go` 与 `redact.go` 的脱敏规则供受限切片读取工具复用；保留 `config.go` 中 `MaxRolloutAgeDays = 10` 默认值，收口为单一 `MemoryModel` 配置（旧 `ExtractModel` / `ConsolidationModel` 兼容解码或映射）。
 - **`internal/memory/app/ports.go` & `service.go`**：
   - 接入 PR 2 的新仓储（`memory_cursors`、`memory_card_stats`、`memory_state`、`memory_vectors`）与 `conversation/app` 的 `branch_episodes` + 物理区间读取能力。
   - 接入 `run/app.Admission`（派发带 `wire.ForkMemoryMaintenance` 与内部 `RunKind` 的干净临时分支维护 `run`）、`run/app` 停止能力（`Reset` 时取消在途 `active_run_id`）及删分支能力（任务结束后清理临时分支）；**直接持有 `run/app` 具体导出类型**，不建单实现接口以免触发 `single_impl` 棘轮。
   - `Cloud` 端口继续由 `memory/data.Cloud`（经 `files/app` 的 `PrepareWrite` 在提交事务中校验 `reset_epoch`）与 `memory/data.Local`（原子 rename 前校验 `reset_epoch`）双实现满足。
 - **`internal/memory/app/run.go`**：
-  - `ContributeEpoch`：改为确定性拼接 `_global/summary.md` + 关联 `section/summary.md` + 动态 `Available Sections`（受 ≤ 4,000 token / ≤ 200 行预算约束），依据记忆根形态（云端 vs 宿主机路径、是否有文件工具）附带简洁的读写指南（去掉旧 `cloud_pull` 私有指令和 `memories_*` 引导，加入轻微抑制前台打断记笔记的提示）。
+  - `ContributeEpoch`：改为确定性拼接 `global/summary.md` + 关联 `section/summary.md` + 动态 `Available Sections`（受 ≤ 4,000 token / ≤ 200 行预算约束），依据记忆根形态（云端 vs 宿主机路径、是否有文件工具）附带简洁的读写指南（去掉旧 `cloud_pull` 私有指令和 `memories_*` 引导，加入轻微抑制前台打断记笔记的提示）。
   - `OnRunEnded`：按 `e.Kind` 分流——前台 `run` 仅在传入 `tx` 内更新双段游标、`due_at`、`last_run_model`、按 `e.Succeeded` 刷新 `last_tool_model` / 唤醒退避并入队轻量异步 `work`（0 文件 I/O）；图书管理员 `run` 在传入 `tx` 内校验 `reset_epoch`、提交 `branch_up_to_seq`、清空 `active_run_id`、按 `min(due_at)` 重新调度并入队清理临时分支。
   - 实现 `PathPolicy` 解析方法：对污染分支返回“禁写 `<mem_root>`”（同时覆盖云路径与宿主机路径），对干净分支返回空策略。
   - 若开启向量检索，实现 `inject.Contributor`（Pre-recall）并在 Epoch 内按 `rel_path` 去重。
@@ -440,7 +463,7 @@ flowchart TB
 - **`internal/memory/app/reset.go`**：
   - 改为取消在途 `active_run_id`、在事务内原子递增 `reset_epoch` 并清空状态表与记忆根；配合云端 `Prepare / ApplyIn` 与桌面 rename 前校验阻断旧 worker 延迟落盘。
 - **`internal/memory/app/restore.go`**：
-  - 保持兼容旧 `RestoredState` 结构，在保留旧表恢复（回滚兼容）的同时，幂等将导入的 `memory_summary.md` / `MEMORY.md` / 未整理 `Outputs` / `extensions/ad_hoc/notes/` 桥接写入 `_global/`，并初始化对应的 `memory_cursors` 与 `memory_state` 基线。
+  - 保持兼容旧 `RestoredState` 结构，在保留旧表恢复（回滚兼容）的同时，幂等将导入的 `memory_summary.md` / `MEMORY.md` / 未整理 `Outputs` / `extensions/ad_hoc/notes/` 桥接写入 `global/`，并初始化对应的 `memory_cursors` 与 `memory_state` 基线。
 - **`internal/memory/worker/kinds.go`**：
   - 注册 v2 后台维护、异步后处理与重置清理 `work` kind；同时保留旧 kind（`memory.generate`、`memory.stage1`、`memory.consolidate`）的平滑交接 handler，确保升级时队列中残留旧项无损迁移。
 - **`internal/memory/tool/`**：
@@ -466,11 +489,11 @@ flowchart TB
   - `kinds.go` 通过 `memoryworker.Kinds(j.Memory)` 收集 v2 新 kind 与旧 kind 交接 handler。
   - `assert.go` 补充编译期接口断言（如 `_ inject.EpochContributor = (*memoryapp.Service)(nil)`、可选 Pre-recall `_ inject.Contributor` 及 L0 `PathPolicy` 解析接口断言）。
 - **`internal/host/wire/legacy.go`**：
-  - `legacyapp.Deps.Memory` 继续通过 `memoryapp.NewRestore(...)` 传入（补齐 v2 存储与 `_global/` 桥接依赖），不改变 `legacy` 调用方向（L9 → L8）。
+  - `legacyapp.Deps.Memory` 继续通过 `memoryapp.NewRestore(...)` 传入（补齐 v2 存储与 `global/` 桥接依赖），不改变 `legacy` 调用方向（L9 → L8）。
 
 ### 11.4 `internal/legacy/app/history.go`（L9）
 
-- `(*Import).memory` 与 `memoryFiles` 保持既有读取旧库与旧对象存储（`u/<user>/.agents/memories/`，过滤 `.git/`）的逻辑不变，仍构造 `memoryapp.RestoredState` 交给 `u.d.Memory.Do(ctx, s)`；由 L8 `memory/app/restore.go` 统一完成向 `_global/` 与 v2 轻状态表的幂等桥接，避免把 Memory v2 目录布局规则复制到 `legacy` 上下文（严守红线 7：每条业务规则只有一个主人）。
+- `(*Import).memory` 与 `memoryFiles` 保持既有读取旧库与旧对象存储（`u/<user>/.agents/memories/`，过滤 `.git/`）的逻辑不变，仍构造 `memoryapp.RestoredState` 交给 `u.d.Memory.Do(ctx, s)`；由 L8 `memory/app/restore.go` 统一完成向 `global/` 与 v2 轻状态表的幂等桥接，避免把 Memory v2 目录布局规则复制到 `legacy` 上下文（严守红线 7：每条业务规则只有一个主人）。
 - `recordOf` 中既有历史用量 `purpose`（`memory_stage1` / `memory_consolidation`）保持原样映射，不影响历史账单统计（红线 11）。
 
 ### 11.5 `cmd/server/` 与 `cmd/desktop/`（L10 入口）

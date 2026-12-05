@@ -264,12 +264,12 @@ func TestV2CardStatsDedupAndFrontpageHidden(t *testing.T) {
 	runMatrix(t, func(t *testing.T, db store.DB) {
 		o := newOwner()
 		scope := domain.DefaultScopeID
-		card := "_global/cards/go-rules.md"
+		card := "global/cards/go-rules.md"
 		t1 := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 		t2 := t1.Add(time.Minute)
 
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
-			if _, err := v2.RecordCardRead(o, scope, "memory:/_global/cards/go-rules.md", "r1", "c1", t1); !errors.Is(err, domain.ErrInvalidRelPath) {
+			if _, err := v2.RecordCardRead(o, scope, "memory:/global/cards/go-rules.md", "r1", "c1", t1); !errors.Is(err, domain.ErrInvalidRelPath) {
 				t.Fatalf("pseudo-URI err = %v, want ErrInvalidRelPath", err)
 			}
 			applied, err := v2.RecordCardRead(o, scope, card, "r1", "c1", t1)
@@ -380,7 +380,7 @@ func TestV2MemoryStateBaselinesAndResetIsolation(t *testing.T) {
 				return err
 			}
 			if err := v2.SaveSummaryBaselines(o, "s1", 0,
-				map[string]string{"space:/.agents/memories/_global/summary.md": "bad"},
+				map[string]string{"space:/.agents/memories/global/summary.md": "bad"},
 				nil,
 			); !errors.Is(err, domain.ErrInvalidRelPath) {
 				t.Fatalf("pseudo-URI baseline err = %v, want ErrInvalidRelPath", err)
@@ -444,11 +444,11 @@ func TestV2BlobVectorIndex(t *testing.T) {
 		other := newOwner()
 
 		recs := []domain.VectorRecord{
-			{Owner: o, ScopeID: "s1", RelPath: "_global/cards/a.md", ContentToken: "t1", Section: "_global", Embedding: []float32{1, 0, 0}},
-			{Owner: o, ScopeID: "s1", RelPath: "_global/cards/b.md", ContentToken: "t2", Section: "_global", Embedding: []float32{1, 0, 0}},
+			{Owner: o, ScopeID: "s1", RelPath: "global/cards/a.md", ContentToken: "t1", Section: domain.GlobalSectionID, Embedding: []float32{1, 0, 0}},
+			{Owner: o, ScopeID: "s1", RelPath: "global/cards/b.md", ContentToken: "t2", Section: domain.GlobalSectionID, Embedding: []float32{1, 0, 0}},
 			{Owner: o, ScopeID: "s1", RelPath: "sections/work/cards/c.md", ContentToken: "t3", Section: "work", Embedding: []float32{0.8, 0.6, 0}},
 			{Owner: o, ScopeID: "s1", RelPath: "sections/personal/cards/d.md", ContentToken: "t4", Section: "personal", Embedding: []float32{0, 1, 0}},
-			{Owner: other, ScopeID: "s1", RelPath: "_global/cards/a.md", ContentToken: "tx", Section: "_global", Embedding: []float32{1, 0, 0}},
+			{Owner: other, ScopeID: "s1", RelPath: "global/cards/a.md", ContentToken: "tx", Section: domain.GlobalSectionID, Embedding: []float32{1, 0, 0}},
 		}
 		for _, r := range recs {
 			must(t, "upsert vector", idx.Upsert(ctx, r))
@@ -456,7 +456,7 @@ func TestV2BlobVectorIndex(t *testing.T) {
 
 		// Reject pseudo-URI rel_path.
 		if err := idx.Upsert(ctx, domain.VectorRecord{
-			Owner: o, ScopeID: "s1", RelPath: "memory:/_global/cards/a.md", ContentToken: "t", Embedding: []float32{1},
+			Owner: o, ScopeID: "s1", RelPath: "memory:/global/cards/a.md", ContentToken: "t", Embedding: []float32{1},
 		}); !errors.Is(err, domain.ErrInvalidRelPath) {
 			t.Fatalf("pseudo-URI upsert err = %v, want ErrInvalidRelPath", err)
 		}
@@ -473,7 +473,7 @@ func TestV2BlobVectorIndex(t *testing.T) {
 			t.Fatalf("hits len = %d, want 3: %+v", len(hits), hits)
 		}
 		// Tie broken by RelPath ASC: a.md before b.md, then c.md (0.8).
-		if hits[0].RelPath != "_global/cards/a.md" || hits[1].RelPath != "_global/cards/b.md" || hits[2].RelPath != "sections/work/cards/c.md" {
+		if hits[0].RelPath != "global/cards/a.md" || hits[1].RelPath != "global/cards/b.md" || hits[2].RelPath != "sections/work/cards/c.md" {
 			t.Fatalf("unexpected hit order: %+v", hits)
 		}
 		if math.Abs(float64(hits[2].Score-0.8)) > 1e-5 {
@@ -495,12 +495,12 @@ func TestV2BlobVectorIndex(t *testing.T) {
 		}
 
 		// Delete single card and then delete scope.
-		must(t, "delete card", idx.Delete(ctx, o, "s1", "_global/cards/a.md"))
+		must(t, "delete card", idx.Delete(ctx, o, "s1", "global/cards/a.md"))
 		afterDel, err := idx.Search(ctx, domain.VectorQuery{
 			Owner: o, ScopeID: "s1", Embedding: []float32{1, 0, 0}, TopK: 5, MinScore: 0.9,
 		})
 		must(t, "search after delete", err)
-		if len(afterDel) != 1 || afterDel[0].RelPath != "_global/cards/b.md" {
+		if len(afterDel) != 1 || afterDel[0].RelPath != "global/cards/b.md" {
 			t.Fatalf("after delete hits = %+v", afterDel)
 		}
 
@@ -611,7 +611,7 @@ func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 				var applied bool
 				err := db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 					var err error
-					applied, err = memorydata.NewV2Store(tx, db.Engine()).RecordCardRead(o, scope, "_global/cards/race.md", "run-x", "call-1", base)
+					applied, err = memorydata.NewV2Store(tx, db.Engine()).RecordCardRead(o, scope, "global/cards/race.md", "run-x", "call-1", base)
 					return err
 				})
 				dedupErrs <- err
@@ -634,7 +634,7 @@ func TestV2ConcurrentMinDueActiveRunAndDedup(t *testing.T) {
 			t.Fatalf("RecordCardRead applied count = %d, want 1", appliedCount)
 		}
 		v2Tx(t, db, func(v2 *memorydata.V2Store) error {
-			st, found, err := v2.GetCardStats(o, scope, "_global/cards/race.md")
+			st, found, err := v2.GetCardStats(o, scope, "global/cards/race.md")
 			if err != nil || !found || st.ReadCount != 1 {
 				t.Fatalf("race card stats = %+v, found=%v, err=%v", st, found, err)
 			}

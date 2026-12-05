@@ -353,8 +353,8 @@ func TestCloudConcurrentEditsSerialize(t *testing.T) {
 func TestCloudGlobMetadataOnlyAndBounded(t *testing.T) {
 	sp := newMemSpace()
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	sp.seedAt(".agents/memories/_global/summary.md", "g", base.Add(3*time.Second))
-	sp.seedAt(".agents/memories/_global/cards/a.md", "a", base.Add(1*time.Second))
+	sp.seedAt(".agents/memories/global/summary.md", "g", base.Add(3*time.Second))
+	sp.seedAt(".agents/memories/global/cards/a.md", "a", base.Add(1*time.Second))
 	sp.seedAt(".agents/memories/sections/work/summary.md", "w", base.Add(2*time.Second))
 	sp.seedAt(".agents/memories/sections/work/notes.txt", "n", base.Add(4*time.Second))
 	sp.seedAt("other/readme.md", "o", base)
@@ -363,9 +363,9 @@ func TestCloudGlobMetadataOnlyAndBounded(t *testing.T) {
 	// path = space:/... with relative pattern.
 	o := s.callNoWorld(t, app.ToolGlob, args("pattern", "**/*.md", "path", resourceuri.FormatSpace(".agents/memories")))
 	want := strings.Join([]string{
-		resourceuri.FormatSpace(".agents/memories/_global/cards/a.md"),
+		resourceuri.FormatSpace(".agents/memories/global/cards/a.md"),
 		resourceuri.FormatSpace(".agents/memories/sections/work/summary.md"),
-		resourceuri.FormatSpace(".agents/memories/_global/summary.md"),
+		resourceuri.FormatSpace(".agents/memories/global/summary.md"),
 	}, "\n")
 	wantExact(t, o, false, want)
 

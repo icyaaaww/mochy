@@ -83,6 +83,9 @@ func (s *Service) PostRun(ctx context.Context, in workapp.AttemptInput) workdoma
 	}); err != nil {
 		return s.failed(ctx, err)
 	}
+	if err := s.settleGlobalDir(ctx, t.Owner, t.ScopeID, st.ResetEpoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
+		return s.failed(ctx, err)
+	}
 	if tainted {
 		if err := s.RetractBranch(ctx, t.Owner, t.ScopeID, t.Branch, st.ResetEpoch); err != nil && !errors.Is(err, domain.ErrEpochMismatch) {
 			return s.failed(ctx, err)

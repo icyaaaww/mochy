@@ -34,7 +34,7 @@ type RestoredOutput struct {
 
 // Restore writes restored legacy states and files as the previous release
 // keeps them, and gates their polluted branches in memory_cursors. The next
-// maintenance pass migrates the legacy files into _global/ (MigrateLegacy), the
+// maintenance pass migrates the legacy files into global/ (MigrateLegacy), the
 // one owner of that rule.
 type Restore struct {
 	tx    txRepos
