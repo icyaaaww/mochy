@@ -16,6 +16,7 @@ const server: DeploymentCapabilities = {
   webSearch: true,
   blobPublicUrl: true,
   cloudSpace: true,
+  memory: true,
 }
 
 const mountSidebar = () => {

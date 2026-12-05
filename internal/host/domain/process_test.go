@@ -101,12 +101,12 @@ func TestBeginDrainKeepsFirstDeadline(t *testing.T) {
 
 func TestDeriveCapabilities(t *testing.T) {
 	plan := builtPlan(t)
-	c := DeriveCapabilities(plan, Optional{WebSearch: true, CloudSpace: true})
-	if c.Form != FormDesktop || c.Identity != "local" || !c.WebSearch || !c.CloudSpace || c.BlobPublicURL || len(c.Sandboxes) != 0 {
+	c := DeriveCapabilities(plan, Optional{WebSearch: true, CloudSpace: true, Memory: true})
+	if c.Form != FormDesktop || c.Identity != "local" || !c.WebSearch || !c.CloudSpace || !c.Memory || c.BlobPublicURL || len(c.Sandboxes) != 0 {
 		t.Fatalf("caps = %+v", c)
 	}
 	plan.Sandbox = SandboxDocker
-	if e := DeriveCapabilities(plan, Optional{}); len(e.Sandboxes) != 1 || e.Sandboxes[0] != SandboxDocker || e.WebSearch || e.CloudSpace {
+	if e := DeriveCapabilities(plan, Optional{}); len(e.Sandboxes) != 1 || e.Sandboxes[0] != SandboxDocker || e.WebSearch || e.CloudSpace || e.Memory {
 		t.Fatalf("caps with a sandbox = %+v", e)
 	}
 }

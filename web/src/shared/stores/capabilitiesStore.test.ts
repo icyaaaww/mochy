@@ -15,6 +15,7 @@ const cloud: DeploymentCapabilities = {
   webSearch: true,
   blobPublicUrl: true,
   cloudSpace: true,
+  memory: true,
 }
 const desktop: DeploymentCapabilities = {
   form: 'desktop',
@@ -23,6 +24,7 @@ const desktop: DeploymentCapabilities = {
   webSearch: false,
   blobPublicUrl: false,
   cloudSpace: false,
+  memory: false,
 }
 
 // A reload: a fresh page with whatever this browser kept.
@@ -42,6 +44,7 @@ describe('useCapabilitiesStore', () => {
     const store = useCapabilitiesStore()
     expect(store.cloudSpace).toBe(false)
     expect(store.sandboxes).toEqual([])
+    expect(store.memory).toBe(false)
     expect(store.loaded).toBe(false)
   })
 
@@ -53,6 +56,7 @@ describe('useCapabilitiesStore', () => {
       webSearch: true,
       blobPublicUrl: true,
       cloudSpace: true,
+      memory: true,
     })
 
     const store = useCapabilitiesStore()
@@ -60,6 +64,7 @@ describe('useCapabilitiesStore', () => {
     expect(fetchCapabilities).toHaveBeenCalledTimes(1)
     expect(store.cloudSpace).toBe(true)
     expect(store.sandboxes).toEqual(['docker'])
+    expect(store.memory).toBe(true)
     expect(store.loaded).toBe(true)
 
     await store.load()
@@ -72,11 +77,13 @@ describe('useCapabilitiesStore', () => {
       webSearch: false,
       blobPublicUrl: false,
       cloudSpace: false,
+      memory: false,
     })
     await store.load(true)
     expect(fetchCapabilities).toHaveBeenCalledTimes(2)
     expect(store.cloudSpace).toBe(false)
     expect(store.sandboxes).toEqual([])
+    expect(store.memory).toBe(false)
   })
 
   it('handles fetch errors without throwing and retries on a subsequent load', async () => {
@@ -95,6 +102,7 @@ describe('useCapabilitiesStore', () => {
       webSearch: true,
       blobPublicUrl: true,
       cloudSpace: true,
+      memory: true,
     })
     await store.load()
     expect(fetchCapabilities).toHaveBeenCalledTimes(2)

@@ -301,7 +301,7 @@ describe('agentApi (native /api/*)', () => {
     expect(put.mock.calls[2]?.[1]).toMatchObject({ spec: { memory_sections: [] } })
   })
 
-  it('lists memory sections, and says null when the deployment serves none', async () => {
+  it('lists memory sections, and passes any failure on, a 404 included', async () => {
     get.mockResolvedValueOnce({
       data: {
         sections: [{ name: 'go-infra', description: 'Go 工具链' }, { name: 'new' }],
@@ -314,7 +314,7 @@ describe('agentApi (native /api/*)', () => {
     expect(get).toHaveBeenCalledWith('/api/memory/sections', expect.anything())
 
     get.mockRejectedValueOnce(createHttpStatusError(404, 'Not Found', {}))
-    expect(await fetchMemorySections()).toBeNull()
+    await expect(fetchMemorySections()).rejects.toThrow()
 
     get.mockRejectedValue(createHttpStatusError(500, 'Internal Server Error', {}))
     await expect(fetchMemorySections()).rejects.toThrow()

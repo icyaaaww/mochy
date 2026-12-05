@@ -97,6 +97,7 @@ type caps struct {
 	WebSearch     bool     `json:"web_search"`
 	BlobPublicURL bool     `json:"blob_public_url"`
 	CloudSpace    bool     `json:"cloud_space"`
+	Memory        bool     `json:"memory"`
 }
 
 // capabilities answers GET /capabilities and GET /api/capabilities.
@@ -112,7 +113,7 @@ func capsView(c domain.Capabilities) caps {
 		sb = append(sb, string(s))
 	}
 	return caps{Form: string(c.Form), Identity: c.Identity, Sandboxes: sb,
-		WebSearch: c.WebSearch, BlobPublicURL: c.BlobPublicURL, CloudSpace: c.CloudSpace}
+		WebSearch: c.WebSearch, BlobPublicURL: c.BlobPublicURL, CloudSpace: c.CloudSpace, Memory: c.Memory}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

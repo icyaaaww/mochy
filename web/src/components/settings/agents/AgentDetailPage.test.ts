@@ -41,6 +41,8 @@ vi.mock('@/features/provider/api/providerApi', () => ({
 vi.mock('@/features/machines/api/machineApi', () => ({
   fetchMachines: vi.fn(async () => []),
 }))
+const fetchCapabilities = vi.hoisted(() => vi.fn())
+vi.mock('@/shared/api/capabilitiesApi', () => ({ fetchCapabilities }))
 vi.mock('@/shared/api/preferencesApi', () => ({
   getPreferences: vi.fn(),
   updatePreferences: vi.fn(),
@@ -67,6 +69,7 @@ beforeEach(() => {
     agents: structuredClone(store.agents),
     default_config: store.defaultConfig!,
   }))
+  fetchCapabilities.mockResolvedValue({ memory: true, cloudSpace: true, sandboxes: [] })
   vi.mocked(fetchRegistryTools).mockResolvedValue({ tools: ['web', 'runner', 's3'] })
   vi.mocked(fetchRegistrySkills).mockResolvedValue({ skills: store.registrySkills })
   vi.mocked(fetchMemorySections).mockResolvedValue([
@@ -497,9 +500,19 @@ describe('memory sections', () => {
     expect(w.find('#agent-memory-note').exists()).toBe(true)
   })
 
-  it('veils in place when the deployment runs without memory, keeping the ticks to save', async () => {
-    vi.mocked(fetchMemorySections).mockResolvedValue(null)
+  it('says the list could not be read when the deployment has not said whether memory runs', async () => {
+    fetchCapabilities.mockRejectedValue(new Error('offline'))
     const w = await open('/chat/settings/agents/a-mem', 'a-mem')
+    expect(fetchMemorySections).not.toHaveBeenCalled()
+    expect(group(w).attributes('data-veiled')).toBeUndefined()
+    expect(group(w).text()).toContain('未能读取分区列表')
+  })
+
+  it('veils in place when the deployment runs without memory, keeping the ticks to save', async () => {
+    fetchCapabilities.mockResolvedValue({ memory: false, cloudSpace: true, sandboxes: [] })
+    const w = await open('/chat/settings/agents/a-mem', 'a-mem')
+    // The capabilities say so: the sections are not asked for.
+    expect(fetchMemorySections).not.toHaveBeenCalled()
     expect(group(w).attributes('data-veiled')).toBe('deployment')
     expect(groupTitle(w, 'agent-memory')).toBe('记忆分区')
     expect(group(w).text()).toContain('此部署未开启记忆')

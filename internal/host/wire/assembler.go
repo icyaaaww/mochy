@@ -74,6 +74,7 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 	caps := hostdomain.DeriveCapabilities(plan, hostdomain.Optional{
 		WebSearch:  a.opt.Web.Search != nil,
 		CloudSpace: !a.opt.DisableCloudSpace,
+		Memory:     s.Memory != nil,
 	})
 	// A starting process restarts the pending questions' away clocks
 	// before it serves when no other process was serving: that gap is not

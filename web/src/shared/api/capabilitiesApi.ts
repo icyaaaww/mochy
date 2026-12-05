@@ -7,6 +7,8 @@ export interface DeploymentCapabilities {
   webSearch: boolean
   blobPublicUrl: boolean
   cloudSpace: boolean
+  /** The memory service runs: its sections are served. */
+  memory: boolean
 }
 
 interface RawCapabilitiesResponse {
@@ -16,6 +18,7 @@ interface RawCapabilitiesResponse {
   web_search?: unknown
   blob_public_url?: unknown
   cloud_space?: unknown
+  memory?: unknown
 }
 
 export const fetchCapabilities = async (signal?: AbortSignal): Promise<DeploymentCapabilities> => {
@@ -36,5 +39,6 @@ export const fetchCapabilities = async (signal?: AbortSignal): Promise<Deploymen
     blobPublicUrl: data.blob_public_url === true,
     // Older servers that pre-date the cloud_space flag always exposed cloud space.
     cloudSpace: typeof data.cloud_space === 'boolean' ? data.cloud_space : true,
+    memory: data.memory === true,
   }
 }

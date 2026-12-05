@@ -34,6 +34,7 @@ describe('capabilitiesApi', () => {
       webSearch: true,
       blobPublicUrl: false,
       cloudSpace: false,
+      memory: false,
     })
   })
 
@@ -47,6 +48,7 @@ describe('capabilitiesApi', () => {
         web_search: false,
         blob_public_url: true,
         cloud_space: true,
+        memory: true,
       },
     })
 
@@ -62,6 +64,7 @@ describe('capabilitiesApi', () => {
       webSearch: false,
       blobPublicUrl: true,
       cloudSpace: true,
+      memory: true,
     })
   })
 
@@ -77,5 +80,7 @@ describe('capabilitiesApi', () => {
     expect(caps.cloudSpace).toBe(true)
     expect(caps.sandboxes).toEqual(['docker'])
     expect(caps.webSearch).toBe(false)
+    // Without the flag memory is not known to run: nothing reads its sections.
+    expect(caps.memory).toBe(false)
   })
 })

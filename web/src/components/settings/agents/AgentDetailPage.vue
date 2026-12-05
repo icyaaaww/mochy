@@ -325,6 +325,7 @@ import { ladderOf, type CatalogModel } from '@/features/provider'
 import { outputsImage, supportsAgentTools } from '@/shared/models/imageCapabilities'
 import { settingsLocation } from '@/shared/composables/useDestinationNav'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { useCapabilitiesStore } from '@/shared/stores/capabilitiesStore'
 import { sendProblem, sendableRoutes } from '@/features/settings/models/modelRules'
 import {
   agentSummary,
@@ -384,7 +385,18 @@ const loaded = ref(false)
 // read, which memorySectionsFailed says), null when the deployment runs without memory.
 const memorySections = ref<MemorySection[] | null>()
 const memorySectionsFailed = ref(false)
+const capabilities = useCapabilitiesStore()
 const loadMemorySections = async () => {
+  await capabilities.load()
+  // Without the deployment's answer, memory off cannot be told from a list not read.
+  if (!capabilities.loaded) {
+    memorySectionsFailed.value = true
+    return
+  }
+  if (!capabilities.memory) {
+    memorySections.value = null
+    return
+  }
   try {
     memorySections.value = await fetchMemorySections()
   } catch (err) {

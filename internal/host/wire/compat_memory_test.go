@@ -40,6 +40,33 @@ func TestCompatMemoryRoutesOnlyWhenOn(t *testing.T) {
 	})
 }
 
+// The capabilities say whether memory is on, so a client never has to read a
+// missing route as "off": off, memory is false and its sections are not served;
+// on, memory is true and they are.
+func TestCapabilitiesMemoryMatchesItsRoutes(t *testing.T) {
+	t.Parallel()
+	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
+		for _, on := range []bool{false, true} {
+			opt, want := Options{}, http.StatusNotFound
+			if on {
+				opt, want = memoryOn(), http.StatusOK
+			}
+			p := newCompatProcWith(t, db, opt)
+			var caps struct {
+				Memory *bool `json:"memory"`
+			}
+			p.call(http.MethodGet, "/api/capabilities", nil, http.StatusOK, &caps)
+			if caps.Memory == nil {
+				t.Fatalf("memory on=%v: capabilities has no memory field", on)
+			}
+			if *caps.Memory != on {
+				t.Fatalf("memory on=%v: capabilities.memory = %v", on, *caps.Memory)
+			}
+			p.call(http.MethodGet, "/api/memory/sections", nil, want, nil)
+		}
+	})
+}
+
 // Readiness is the caller's: not ready before any consolidation, the
 // threshold defaults to 20 and is bounded to 1-4096; a reset of nothing
 // succeeds.

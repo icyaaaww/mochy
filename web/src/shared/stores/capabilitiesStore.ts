@@ -39,6 +39,8 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
   const lastKnown = readLastKnown(getRuntimeApiOrigin())
   const cloudSpace = ref(lastKnown?.cloudSpace ?? false)
   const sandboxes = ref<string[]>(lastKnown?.sandboxes ?? [])
+  // Read where it is asked for, after load(): no navigation hangs on it.
+  const memory = ref(false)
   const loaded = ref(false)
 
   let version = 0
@@ -50,6 +52,7 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
     const cached = readLastKnown(origin)
     cloudSpace.value = cached?.cloudSpace ?? false
     sandboxes.value = cached?.sandboxes ?? []
+    memory.value = false
     loaded.value = false
   }
   const stopOrigin = onRuntimeApiOriginChange(applyOrigin)
@@ -66,6 +69,7 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
         if (current !== version || getRuntimeApiOrigin() !== origin) return
         cloudSpace.value = caps.cloudSpace
         sandboxes.value = caps.sandboxes
+        memory.value = caps.memory
         loaded.value = true
         writeLastKnown(origin, { cloudSpace: caps.cloudSpace, sandboxes: caps.sandboxes })
       } catch {
@@ -82,6 +86,7 @@ export const useCapabilitiesStore = defineStore('capabilities', () => {
   return {
     cloudSpace,
     sandboxes,
+    memory,
     loaded,
     load,
   }

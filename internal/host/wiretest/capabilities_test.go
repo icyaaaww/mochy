@@ -31,7 +31,7 @@ func TestCapabilitiesCarryNoCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := slices.Sorted(maps.Keys(doc))
-	if want := []string{"blob_public_url", "cloud_space", "form", "identity", "sandboxes", "web_search"}; !slices.Equal(keys, want) {
+	if want := []string{"blob_public_url", "cloud_space", "form", "identity", "memory", "sandboxes", "web_search"}; !slices.Equal(keys, want) {
 		t.Fatalf("capability keys %v, want %v", keys, want)
 	}
 	for _, secret := range []string{token, "test-root"} {

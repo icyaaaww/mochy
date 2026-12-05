@@ -12,7 +12,7 @@ import type {
 import type { ThinkingLevel } from '@/features/agent/thinking'
 import { SESSION_OVERRIDE_WIRE_KEYS } from '@/features/agent/overrideSchema'
 import { chatApiClient } from '@/shared/api/base'
-import { isApiClientError, normalizeApiError } from '@/shared/api/errors'
+import { isApiClientError } from '@/shared/api/errors'
 import { requestWithPolicy } from '@/shared/api/request'
 
 export function apiErrorCode(err: unknown): string | undefined {
@@ -216,22 +216,16 @@ export const fetchRegistrySkills = (): Promise<RegistrySkillsResponse> =>
   }, 1)
 
 /**
- * The caller's memory sections, by name. null when the deployment runs without memory:
- * the server then does not serve the list (404).
+ * The caller's memory sections, by name. Served only where the deployment runs memory,
+ * which its capabilities say; read it only there.
  */
-export const fetchMemorySections = async (): Promise<MemorySection[] | null> => {
-  try {
-    return await runApi(async (signal) => {
-      const response = await chatApiClient.get<ApiMemorySectionsResponse>('/api/memory/sections', {
-        signal,
-      })
-      return (response.data.sections ?? []).map((s) => ({
-        name: s.name,
-        description: s.description ?? '',
-      }))
-    }, 1)
-  } catch (err) {
-    if (normalizeApiError(err).status === 404) return null
-    throw err
-  }
-}
+export const fetchMemorySections = async (): Promise<MemorySection[]> =>
+  runApi(async (signal) => {
+    const response = await chatApiClient.get<ApiMemorySectionsResponse>('/api/memory/sections', {
+      signal,
+    })
+    return (response.data.sections ?? []).map((s) => ({
+      name: s.name,
+      description: s.description ?? '',
+    }))
+  }, 1)
