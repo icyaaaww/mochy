@@ -1,5 +1,6 @@
 import axios, { type AxiosInstance } from 'axios'
 import { transportAdapter } from '@/shared/api/transport'
+import { ApiClientError } from '@/shared/api/errors'
 
 // The former DevOps server's path; base URLs saved before it was removed may
 // still end with it.
@@ -60,6 +61,24 @@ export const chatApiClient: AxiosInstance = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
+})
+
+// A JSON call is never answered with a web page: a 2xx HTML body is some proxy's page or
+// the dev server's SPA fallback, so the API was not reached and the request failed.
+// Callers take their failure path instead of reading fields off the page's text. A call
+// with its own responseType (a stored file's bytes, which may be HTML) is left alone.
+chatApiClient.interceptors.response.use((response) => {
+  const jsonCall = !response.config?.responseType || response.config.responseType === 'json'
+  const page = String(response.headers?.['content-type'] ?? '').includes('text/html')
+  if (!jsonCall || !page) return response
+  return Promise.reject(
+    new ApiClientError({
+      kind: 'network',
+      message: 'The API answered with a web page',
+      status: response.status,
+      retryable: true,
+    })
+  )
 })
 
 export const setBaseUrl = (url: string): void => {

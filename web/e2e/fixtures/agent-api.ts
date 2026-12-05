@@ -450,6 +450,7 @@ export async function installAgentApi(page: Page) {
       return route.fulfill({ status: 404, json: { error: 'run not found' } })
     }
     if (/^\/trees\/[^/]+\/tasks$/.test(path)) return route.fulfill({ json: { tasks: [] } })
+    if (/^\/trees\/[^/]+\/monitors$/.test(path)) return route.fulfill({ json: { monitors: [] } })
     if (/^\/branches\/[^/]+\/inbox$/.test(path)) return route.fulfill({ json: { items: [] } })
     if (/^\/branches\/[^/]+\/questions$/.test(path))
       return route.fulfill({ json: { questions: [] } })
