@@ -33,16 +33,26 @@ type branchOpener struct {
 }
 
 func (b *branchOpener) open(ctx context.Context) (execenv.World, error) {
-	w, _, _, err := b.openCreated(ctx)
-	return w, err
+	o, err := b.openCreated(ctx)
+	return o.world, err
 }
 
-// openCreated is open, with the machine the world is ("" for a sandbox
-// world) and the sandbox world it made, if any.
-func (b *branchOpener) openCreated(ctx context.Context) (execenv.World, kernel.MachineID, *Created, error) {
+// opening is what one opening of a branch's target produced: the world,
+// the machine it is ("" for a sandbox world), the WorldKey a sandbox world
+// was ensured by ("" for a machine, or a sandbox world not made by key),
+// and the sandbox world it made, if any.
+type opening struct {
+	world   execenv.World
+	machine kernel.MachineID
+	key     execenv.WorldKey
+	created *Created
+}
+
+// openCreated is open, with all the opening produced.
+func (b *branchOpener) openCreated(ctx context.Context) (opening, error) {
 	e, m, err := b.u.target(ctx, b.branch)
 	if err != nil {
-		return nil, "", nil, err
+		return opening{}, err
 	}
 	return b.openTarget(ctx, e, nextOp{machine: m}, true)
 }
@@ -53,10 +63,10 @@ func (b *branchOpener) openCreated(ctx context.Context) (execenv.World, kernel.M
 // n.machine without mutating b's cache, and refuses to silently fall back if
 // a pinned sandbox has disappeared. Any deferred auto-mount (n.pin != nil) is
 // applied under CAS only if the branch still has no focus.
-func (b *branchOpener) openTarget(ctx context.Context, e *domain.BranchEnv, n nextOp, cache bool) (execenv.World, kernel.MachineID, *Created, error) {
+func (b *branchOpener) openTarget(ctx context.Context, e *domain.BranchEnv, n nextOp, cache bool) (opening, error) {
 	if n.pin != nil {
 		if err := requireOnline(ctx, b.u.status, e.Owner(), n.pin.Machine); err != nil {
-			return nil, "", nil, err
+			return opening{}, err
 		}
 		if err := retryCAS(func() error {
 			cur, v, err := b.u.branches.Get(ctx, b.branch)
@@ -69,32 +79,32 @@ func (b *branchOpener) openTarget(ctx context.Context, e *domain.BranchEnv, n ne
 			_, err = b.u.branches.Save(ctx, cur, v)
 			return err
 		}); err != nil {
-			return nil, "", nil, err
+			return opening{}, err
 		}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if n.machine == "" {
-		w, c, err := b.u.openSandbox(ctx, e, cache)
+		o, err := b.u.openSandbox(ctx, e, cache)
 		if err != nil {
-			return nil, "", nil, err
+			return opening{}, err
 		}
 		if cache {
-			b.machine, b.world = "", w
+			b.machine, b.world = "", o.world
 		}
-		return w, "", c, nil
+		return o, nil
 	}
 	if b.world != nil && b.machine == n.machine {
-		return b.world, n.machine, nil, nil
+		return opening{world: b.world, machine: n.machine}, nil
 	}
 	opened, err := b.u.openMachine(ctx, b.branch, e.Owner(), n.machine)
 	if err != nil {
-		return nil, "", nil, err
+		return opening{}, err
 	}
 	if cache {
 		b.machine, b.world = n.machine, opened
 	}
-	return opened, n.machine, nil, nil
+	return opening{world: opened, machine: n.machine}, nil
 }
 
 func (b *branchOpener) opened() execenv.World {
@@ -103,16 +113,13 @@ func (b *branchOpener) opened() execenv.World {
 	return b.world
 }
 
-// callOpener opens through its branch once and keeps that world, and the
-// sandbox world that opening made; a failed opening is tried again by the
-// next operation.
+// callOpener opens through its branch once and keeps what that opening
+// produced; a failed opening is tried again by the next operation.
 type callOpener struct {
 	b *branchOpener
 
 	mu        sync.Mutex
-	world     execenv.World
-	machine   kernel.MachineID
-	created   *Created
+	op        opening // zero until an opening succeeded
 	pinned    bool
 	pinnedEnv *domain.BranchEnv
 	pinnedOp  nextOp
@@ -121,7 +128,7 @@ type callOpener struct {
 func (c *callOpener) pin(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.world != nil || c.pinned {
+	if c.op.world != nil || c.pinned {
 		return nil
 	}
 	e, n, err := c.b.u.pinTarget(ctx, c.b.branch)
@@ -133,32 +140,36 @@ func (c *callOpener) pin(ctx context.Context) error {
 }
 
 func (c *callOpener) open(ctx context.Context) (execenv.World, error) {
+	o, err := c.opening(ctx)
+	return o.world, err
+}
+
+// opening is the call's one opening, made by its first operation.
+func (c *callOpener) opening(ctx context.Context) (opening, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.world != nil {
-		return c.world, nil
+	if c.op.world != nil {
+		return c.op, nil
 	}
 	var (
-		w       execenv.World
-		m       kernel.MachineID
-		created *Created
-		err     error
+		o   opening
+		err error
 	)
 	if c.pinned {
-		w, m, created, err = c.b.openTarget(ctx, c.pinnedEnv, c.pinnedOp, false)
+		o, err = c.b.openTarget(ctx, c.pinnedEnv, c.pinnedOp, false)
 	} else {
-		w, m, created, err = c.b.openCreated(ctx)
+		o, err = c.b.openCreated(ctx)
 	}
 	if err == nil {
-		c.world, c.machine, c.created = w, m, created
+		c.op = o
 	}
-	return w, err
+	return o, err
 }
 
 func (c *callOpener) opened() execenv.World {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.world
+	return c.op.world
 }
 
 // CallWorld is w for one tool call: its first operation resolves the focus

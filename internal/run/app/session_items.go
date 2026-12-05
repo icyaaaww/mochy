@@ -166,9 +166,11 @@ func noticeItem(node wire.Node, outputs bool, n int) map[string]any {
 		return nil
 	}
 	type reminderDetails struct {
-		Type, Status, Output, Tail string
-		TaskID                     string                 `json:"task_id"`
-		Ref                        *inboxdomain.OutputRef `json:"output_ref"`
+		Type, Status, Output, Tail, Description string
+		TaskID                                  string                 `json:"task_id"`
+		MonitorID                               string                 `json:"monitor_id"`
+		Exit                                    *int                   `json:"exit"`
+		Ref                                     *inboxdomain.OutputRef `json:"output_ref"`
 	}
 	var d struct {
 		Reminder json.RawMessage `json:"system_reminder"`
@@ -208,6 +210,14 @@ func noticeItem(node wire.Node, outputs bool, n int) map[string]any {
 			case "background_task":
 			case "background_task_input":
 				notice.Status, notice.Output = "running", notice.Tail
+			case "monitor":
+				// TaskStop takes a monitor's id; its display holds all of its
+				// output, and its text is not a task notice's to unwrap.
+				notice.TaskID = notice.MonitorID
+				out["source"], out["description"] = "monitor", notice.Description
+				if outputs && notice.Exit != nil {
+					out["exit"] = *notice.Exit
+				}
 			default:
 				if outputs && notice.Output == "" {
 					notice.Output = noticeText(node)

@@ -815,6 +815,7 @@ onBeforeUnmount(() => {
               :skills="[]"
               :running="[]"
               :ended="[]"
+              :monitors="{ active: [], ended: [] }"
             />
           </section>
           <section class="rounded-xl border border-border/70 p-4" aria-labelledby="mount-state">

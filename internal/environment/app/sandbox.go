@@ -54,8 +54,9 @@ func sandboxSpec(e *domain.BranchEnv) execenv.Spec {
 // pass allowFallback=false so a missing pinned sandbox fails explicitly
 // instead of silently redirecting to the default sandbox. When the world
 // opened is not the one the branch last used, the focus moves to it, and the
-// caller whose move landed gets the Created note.
-func (u *ResolveWorld) openSandbox(ctx context.Context, e *domain.BranchEnv, allowFallback bool) (execenv.World, *Created, error) {
+// caller whose move landed gets the Created note. The opening carries the
+// key of the world actually opened, the default one after a fallback.
+func (u *ResolveWorld) openSandbox(ctx context.Context, e *domain.BranchEnv, allowFallback bool) (opening, error) {
 	from := e.Focus().Sandbox
 	f := from
 	if f == (domain.SandboxFocus{}) {
@@ -67,21 +68,23 @@ func (u *ResolveWorld) openSandbox(ctx context.Context, e *domain.BranchEnv, all
 		w, err = u.openFocus(ctx, e, f)
 	}
 	if err != nil {
-		return nil, nil, err
+		return opening{}, err
 	}
+	o := opening{world: w, key: execenv.WorldKey(f.Key)}
 	to := domain.SandboxFocus{Key: f.Key, Handle: w.Ref().Handle}
 	if to == from {
-		return w, nil, nil
+		return o, nil
 	}
 	moved, err := u.refocus(ctx, e.Branch(), from, to)
 	if err != nil || !moved {
-		return w, nil, err
+		return o, err
 	}
 	c, err := describeCreated(ctx, u.sandbox, w)
 	if err != nil {
-		return nil, nil, err
+		return opening{}, err
 	}
-	return w, &c, nil
+	o.created = &c
+	return o, nil
 }
 
 // openFocus opens f: by key it is ensured (made, started or replaced), and
@@ -151,12 +154,12 @@ func (w *lazyWorld) EnvironmentID() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case c.world == nil:
+	case c.op.world == nil:
 		return ""
-	case c.machine != "":
-		return string(c.machine)
+	case c.op.machine != "":
+		return string(c.op.machine)
 	}
-	return ShortID(c.world.Ref().Handle)
+	return ShortID(c.op.world.Ref().Handle)
 }
 
 // Created is the sandbox world the call's first operation made, nil when
@@ -168,5 +171,5 @@ func (w *lazyWorld) Created() *Created {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.created
+	return c.op.created
 }

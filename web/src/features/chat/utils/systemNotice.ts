@@ -1,5 +1,6 @@
 import type { Message } from '../types'
 import { backgroundTaskLabels } from '../composables/backgroundTasks'
+import { monitorEndLabels } from '../composables/monitors'
 
 // System-injected turns (task notifications, reminders, injected context) are
 // context for the model, not conversation. A recognized one reads as one short
@@ -22,6 +23,12 @@ export function systemNoticeLabel(message: Message): string | undefined {
   if (!message.hidden) return undefined
   const reminder = message.systemReminder
   if (reminder?.type === 'background_task_input') return '后台命令可能在等待输入'
+  if (reminder?.type === 'monitor') {
+    const name = reminder.description || reminder.monitor_id
+    return reminder.status === 'fired'
+      ? `Monitor 已触发：${name}`
+      : `Monitor 已停止（${monitorEndLabels[reminder.status]}）：${name}`
+  }
   if (reminder?.type === 'background_task' || reminder?.type === 'task_notification')
     return taskLabel(reminder.status)
   const content = message.content.trimStart()

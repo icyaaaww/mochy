@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { useMachineStore } from '@/features/machines/stores/machineStore'
 import ToolCallBubble from './ToolCallBubble.vue'
 import ToolCallEnvironmentView from './ToolCallEnvironmentView.vue'
-import type { FriendlyEnvironmentInfo } from './toolCallFriendly'
+import type { FriendlyEnvironmentInfo } from './environmentTools/environmentToolView'
 import type { ToolCallState } from '@/features/chat/types'
 
 function view(info: Partial<FriendlyEnvironmentInfo> = {}): FriendlyEnvironmentInfo {

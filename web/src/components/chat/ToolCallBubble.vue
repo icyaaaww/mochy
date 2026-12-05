@@ -19,6 +19,7 @@ import {
   LayoutList,
   CloudDownload,
   CloudUpload,
+  Eye,
   FilePlus2,
   FileText,
   FolderSearch,
@@ -80,6 +81,7 @@ import ToolCallAgentView from './ToolCallAgentView.vue'
 import ToolCallRawView from './ToolCallRawView.vue'
 import ToolCallFileDetails from './ToolCallFileDetails.vue'
 import ToolCallSessionDetails from './sessionTools/ToolCallSessionDetails.vue'
+import ToolCallMonitorDetails from './monitorTools/ToolCallMonitorDetails.vue'
 import ChatImages from './image/ChatImages.vue'
 import ToolCallImageGenView from './image/ToolCallImageGenView.vue'
 import { injectToolImageRepeats, shownToolImages } from './image/turnToolImageDedup'
@@ -97,6 +99,7 @@ import {
   backgroundTaskLabels,
   useBackgroundTask,
 } from '@/features/chat/composables/backgroundTasks'
+import { monitorEndLabels } from '@/features/chat/composables/monitors'
 import { buildFriendlyToolView, cloudSyncPercent, getToolCallFailure } from './toolCallFriendly'
 import { useToolAborted, useUnexecutedLabel } from './useToolAborted'
 import ToolCallFailureBar from './toolFailure/ToolCallFailureBar.vue'
@@ -239,17 +242,23 @@ const cloudObjectView = computed(() =>
 const taskStopView = computed(() =>
   friendlyView.value?.kind === 'task-stop' ? friendlyView.value : null
 )
-// The stopped task by its tool and outcome; only its id is known before the result.
+// The stopped task by its tool and outcome; only its id is known before the result. A
+// monitor that is not 已取消 had already ended, and says so, lest its reason (失败) read
+// as the stop's. A background task's unknown status shows as it came.
 const taskStopLabel = computed(() => {
   const stop = taskStopView.value
   if (!stop) return ''
   if (!stop.status) return stop.shortId
-  const status =
-    stop.status === 'running' && stop.cancelRequested
-      ? '正在停止'
-      : backgroundTaskLabels[stop.status]
-  return [stop.tool, status].filter(Boolean).join(' · ')
+  return [stop.tool, taskStopStatus(stop)].filter(Boolean).join(' · ')
 })
+function taskStopStatus(stop: { tool: string; status: string; cancelRequested: boolean }) {
+  if (stop.tool === 'Monitor') {
+    const reason = (monitorEndLabels as Record<string, string>)[stop.status] ?? stop.status
+    return stop.status === 'cancelled' ? reason : `已结束（${reason}）`
+  }
+  if (stop.status === 'running' && stop.cancelRequested) return '正在停止'
+  return (backgroundTaskLabels as Record<string, string>)[stop.status] ?? stop.status
+}
 // Never for a server prompt: its wording renders only in the gate.
 const askUserView = computed(() =>
   friendlyView.value?.kind === 'ask-user' && !gatePrompt.value ? friendlyView.value : null
@@ -262,6 +271,11 @@ const agentView = computed(() => (friendlyView.value?.kind === 'agent' ? friendl
 const sessionView = computed(() =>
   friendlyView.value?.kind === 'session' ? friendlyView.value : null
 )
+const monitorView = computed(() =>
+  friendlyView.value?.kind === 'monitor' ? friendlyView.value : null
+)
+// Session and Monitor views share one shape: a header context and outcome over rows.
+const listingView = computed(() => sessionView.value ?? monitorView.value)
 const imageGenView = computed(() =>
   friendlyView.value?.kind === 'image-gen' ? friendlyView.value : null
 )
@@ -310,7 +324,7 @@ const hasBodyDetails = computed(
       props.toolCall.meta?.toolOutput ||
       (props.autoDetails !== undefined && (readView.value || writeView.value || editView.value)) ||
       (readView.value && repeatedImageCount.value > 0) ||
-      sessionView.value?.rows.length ||
+      listingView.value?.rows.length ||
       todoView.value ||
       commandView.value ||
       stdinView.value ||
@@ -385,7 +399,7 @@ watch(
 )
 const headerInlineQuery = computed(
   () =>
-    sessionView.value?.context ||
+    listingView.value?.context ||
     commandView.value?.description ||
     commandView.value?.command ||
     stdinView.value?.shortId ||
@@ -621,6 +635,7 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
             v-else-if="sessionView?.tool === 'SendMessage'"
             class="h-3 w-3 shrink-0 text-primary"
           />
+          <Eye v-else-if="monitorView" class="h-3 w-3 shrink-0 text-primary" />
           <Image v-else-if="imageGenView" class="h-3 w-3 shrink-0 text-primary" />
           <Search v-else class="h-3 w-3 shrink-0 text-primary" />
           <span class="shrink-0 text-xs font-medium leading-tight text-ink">
@@ -628,13 +643,13 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
           </span>
           <span
             v-if="headerInlineQuery"
-            :title="sessionView?.context"
+            :title="listingView?.context"
             class="min-w-0 flex-1 truncate text-xs leading-tight text-ink-2"
           >
             {{ headerInlineQuery }}
           </span>
-          <span v-if="sessionView?.outcome" class="shrink-0 text-meta tabular-nums text-ink-3">
-            {{ sessionView.outcome }}
+          <span v-if="listingView?.outcome" class="shrink-0 text-meta tabular-nums text-ink-3">
+            {{ listingView.outcome }}
           </span>
           <span
             v-if="headerProgress !== null"
@@ -754,6 +769,7 @@ watch(stream.contentComplete, (v) => (argsComplete.value = v), { immediate: true
               :args-streaming="toolCall.status === 'running' && !toolCall.awaitingResult"
             />
             <ToolCallSessionDetails v-else-if="sessionView" :view="sessionView" />
+            <ToolCallMonitorDetails v-else-if="monitorView" :view="monitorView" />
             <ToolCallTodoView
               v-else-if="todoView"
               :todos="todoView.todos"

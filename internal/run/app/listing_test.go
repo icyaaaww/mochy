@@ -64,6 +64,22 @@ func TestSpawn(t *testing.T) {
 	}
 }
 
+// The walk up a delegation chain is bounded: a chain that loops ends after
+// maxLineage levels, and Spawn's depth counts the run's own level in it.
+func TestLineageWalkIsBounded(t *testing.T) {
+	t.Parallel()
+	r1, r2 := kernel.RunID("r1"), kernel.RunID("r2")
+	runs := runsByID{"r1": lineageRun(r1, "t1", "b1", &r2, ""), "r2": lineageRun(r2, "t2", "b2", &r1, "")}
+	b, tree, n, err := climb(t.Context(), runs, "b1", "t1", maxLineage)
+	if err != nil || n != maxLineage || b != "b1" || tree != "t1" {
+		t.Fatalf("climb = %s/%s after %d, %v; want b1/t1 after %d", tree, b, n, err, maxLineage)
+	}
+	s, err := Spawn(t.Context(), runs, "r1", "c1")
+	if err != nil || s.Depth != maxLineage {
+		t.Fatalf("spawn = %#v, %v; want depth %d", s, err, maxLineage)
+	}
+}
+
 // A run start names the client runId; run outcomes map to the old
 // statuses (D-act-11).
 func TestRunListFacts(t *testing.T) {

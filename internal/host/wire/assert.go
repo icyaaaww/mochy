@@ -17,6 +17,8 @@ import (
 	"github.com/mochyai/mochy/internal/model/data/credenv"
 	"github.com/mochyai/mochy/internal/model/data/credsealed"
 	modelsql "github.com/mochyai/mochy/internal/model/data/sql"
+	monitorapp "github.com/mochyai/mochy/internal/monitor/app"
+	monitortool "github.com/mochyai/mochy/internal/monitor/tool"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/store"
@@ -71,6 +73,10 @@ var (
 	_ inject.EpochContributor   = (*memoryapp.Service)(nil)
 	_ inject.Contributor        = (*memoryapp.Service)(nil)
 	_ toolrt.PathPolicyResolver = (*memoryapp.Service)(nil)
+	_ toolrt.TaskStopper        = monitortool.Stopper{}
+	_ monitorapp.Notifier       = runapp.Stores{}
+	_ monitorapp.Roots          = (*runapp.Runs)(nil)
+	_ monitorapp.Targets        = (*envapp.ResolveWorld)(nil)
 	_ kit.Files                 = (*filesapp.Keys)(nil)
 	_ loopapp.HistoryReader     = (*convapp.Service)(nil)
 	_ loopapp.InputSource       = (*inboxapp.Service)(nil)
@@ -85,4 +91,5 @@ var (
 
 // Job use cases: every field of Jobs takes its owner's use case.
 var _ = Jobs{Attempts: (*runapp.Attempts)(nil), Wakes: (*runapp.Wakes)(nil),
-	Await: (*runapp.Awaits)(nil), Questions: (*inboxapp.Questions)(nil), Purge: runapp.PurgeDeleted{}}
+	Await: (*runapp.Awaits)(nil), Questions: (*inboxapp.Questions)(nil), Purge: runapp.PurgeDeleted{},
+	Monitor: (*monitorapp.Service)(nil)}

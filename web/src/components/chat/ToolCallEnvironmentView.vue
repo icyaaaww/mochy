@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Folder, Laptop, Server } from '@/shared/icons'
-import type { FriendlyEnvironmentInfo } from './toolCallFriendly'
+import type { FriendlyEnvironmentInfo } from './environmentTools/environmentToolView'
 
 defineProps<{
   info: FriendlyEnvironmentInfo

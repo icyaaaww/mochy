@@ -16,9 +16,10 @@ vi.mock('@/features/chat', async (importOriginal) => ({
 }))
 
 import { useSessionResources } from './useSessionResources'
-import { activity, agentCall, child, commandCall, reply, task } from './testSupport'
+import { activity, agentCall, child, commandCall, monitor, reply, task } from './testSupport'
 
 const messages = ref<Message[]>([])
+const open = ref(false)
 let state!: ReturnType<typeof useSessionResources>
 let injected: unknown
 function render() {
@@ -35,6 +36,7 @@ function render() {
           conversationId: ref('thread-1'),
           conversation: ref({ id: 'thread-1', treeId: 'tree-1' } as Conversation),
           messages,
+          open,
         })
         return () => h(Child)
       },
@@ -46,6 +48,7 @@ let get: MockInstance<typeof chatApiClient.get>
 beforeEach(() => {
   setActivePinia(createPinia())
   push.mockReset()
+  open.value = false
   cancelRun.mockReset()
   messages.value = [reply([commandCall('c1', 't1', 'bun run build')]), reply([agentCall('a1')])]
   get = vi.spyOn(chatApiClient, 'get').mockResolvedValue({ data: { tasks: [task({ id: 't1' })] } })
@@ -145,5 +148,79 @@ describe('useSessionResources', () => {
     await flushPromises()
     state.open(state.running.value.find((r) => r.kind === 'agent')!)
     expect(push).toHaveBeenCalledWith({ name: 'conversation', params: { id: 's-child' } })
+  })
+
+  describe('monitors', () => {
+    // The task list and the monitor list answer on their own paths, each read a new list
+    // as a real answer is.
+    const serve = (monitors: ReturnType<typeof monitor>[]) =>
+      get.mockImplementation(async (url: string) =>
+        url.endsWith('/monitors') ? { data: { monitors: [...monitors] } } : { data: { tasks: [] } }
+      )
+
+    it('reads the tree’s monitors only while the panel is open', async () => {
+      serve([monitor({ id: 'm1', description: 'CI 状态' })])
+      render()
+      await flushPromises()
+      expect(get).not.toHaveBeenCalledWith('/api/trees/tree-1/monitors')
+      expect(state.monitors.value.active).toEqual([])
+      open.value = true
+      await flushPromises()
+      expect(get).toHaveBeenCalledWith('/api/trees/tree-1/monitors')
+      expect(state.monitors.value.active.map((r) => r.title)).toEqual(['CI 状态'])
+    })
+
+    it('says it is cancelling until the monitor ends, then folds it away', async () => {
+      serve([monitor({ id: 'm1' })])
+      let finish!: (value: unknown) => void
+      const post = vi
+        .spyOn(chatApiClient, 'post')
+        .mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+      open.value = true
+      render()
+      await flushPromises()
+      void state.cancelMonitor(state.monitors.value.active[0]!)
+      await flushPromises()
+      expect(post).toHaveBeenCalledWith('/api/trees/tree-1/monitors/m1/cancel')
+      expect(state.monitors.value.active[0]).toMatchObject({ stopping: true, detail: '正在取消…' })
+      serve([monitor({ id: 'm1', status: 'cancelled' })])
+      finish({ data: monitor({ id: 'm1', status: 'cancelled' }) })
+      await flushPromises()
+      expect(state.monitors.value.active).toEqual([])
+      expect(state.monitors.value.ended[0]?.schedule).toContain('已取消')
+    })
+
+    it('says when a cancel failed and lets it be tried again', async () => {
+      serve([monitor({ id: 'm1' })])
+      const post = vi.spyOn(chatApiClient, 'post').mockRejectedValueOnce(new Error('offline'))
+      open.value = true
+      render()
+      await flushPromises()
+      await state.cancelMonitor(state.monitors.value.active[0]!)
+      expect(state.monitors.value.active[0]).toMatchObject({
+        stopping: false,
+        cancelFailed: true,
+        detail: '取消失败，请重试',
+      })
+      post.mockResolvedValue({ data: monitor({ id: 'm1', status: 'cancelled' }) })
+      await state.cancelMonitor(state.monitors.value.active[0]!)
+      expect(post).toHaveBeenCalledTimes(2)
+    })
+
+    it('drops a failed cancel’s note once the list is read again', async () => {
+      serve([monitor({ id: 'm1' })])
+      vi.spyOn(chatApiClient, 'post').mockRejectedValueOnce(new Error('offline'))
+      open.value = true
+      render()
+      await flushPromises()
+      await state.cancelMonitor(state.monitors.value.active[0]!)
+      expect(state.monitors.value.active[0]?.cancelFailed).toBe(true)
+      window.dispatchEvent(new Event('focus'))
+      await flushPromises()
+      expect(state.monitors.value.active[0]).toMatchObject({
+        cancelFailed: false,
+        detail: '无检查命令 · 已触发 0 次',
+      })
+    })
   })
 })

@@ -109,6 +109,8 @@ func TestNativeMuxRouting(t *testing.T) {
 		{"POST", "/api/executions/x1/cancel", "rest"},
 		{"GET", "/api/trees/t1/tasks", "rest"},
 		{"POST", "/api/trees/t1/tasks/k1/cancel", "rest"},
+		{"GET", "/api/trees/t1/monitors", "rest"},
+		{"POST", "/api/trees/t1/monitors/m1/cancel", "rest"},
 		{"GET", "/api/branches/b1/history", "rest"},
 		{"GET", "/api/branches/b1/messages", "rest"},
 		{"POST", "/api/branches/b1/attachments/resolve", "rest"},

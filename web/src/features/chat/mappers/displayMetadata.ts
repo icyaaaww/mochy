@@ -160,6 +160,29 @@ function parseOutputRef(value: unknown): ToolOutputMeta | undefined {
   }
 }
 
+const MONITOR_NOTICE_STATUSES = new Set(['fired', 'check_failing', 'environment_gone'])
+
+function parseMonitorReminder(meta: Record<string, unknown>): SystemReminder | undefined {
+  const { monitor_id: id, description, output, status, exit } = meta
+  if (
+    typeof id !== 'string' ||
+    !id ||
+    typeof description !== 'string' ||
+    typeof output !== 'string' ||
+    typeof status !== 'string' ||
+    !MONITOR_NOTICE_STATUSES.has(status)
+  )
+    return undefined
+  return {
+    type: 'monitor',
+    monitor_id: id,
+    description,
+    status: status as 'fired' | 'check_failing' | 'environment_gone',
+    output,
+    ...(typeof exit === 'number' ? { exit } : {}),
+  }
+}
+
 export function parseSystemReminder(
   value: unknown,
   display?: Record<string, unknown>
@@ -183,6 +206,7 @@ export function parseSystemReminder(
       return undefined
     return { type: 'background_task_input', task_id: meta.task_id, tail: meta.tail }
   }
+  if (meta?.type === 'monitor') return parseMonitorReminder(meta)
   if (
     meta?.type !== 'background_task' ||
     typeof meta.task_id !== 'string' ||

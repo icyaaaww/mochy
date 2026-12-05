@@ -2,6 +2,15 @@ import { splitEditStrings } from './editDiff/editDiff'
 import { buildGrepView, parseGrepResult, type FriendlyGrepView } from './grepTool/grepToolView'
 import { buildSessionToolView, type SessionToolView } from './sessionTools/sessionToolView'
 import {
+  buildEnvironmentListView,
+  buildEnvironmentView,
+  ENVIRONMENT_LIST_TOOL_NAME,
+  ENVIRONMENT_TOOL_NAME,
+  type FriendlyEnvironmentListView,
+  type FriendlyEnvironmentView,
+} from './environmentTools/environmentToolView'
+import { buildMonitorToolView, type MonitorToolView } from './monitorTools/monitorToolView'
+import {
   buildImageToolView,
   type FriendlyImageGenView,
   type ImageGenMeta,
@@ -21,7 +30,6 @@ import {
 } from './webSearch/webSearchResults'
 import type {
   AskUserQuestionSpec,
-  BackgroundTaskStatus,
   SubagentMeta,
   ToolProgressMeta,
   WebFetchMeta,
@@ -213,37 +221,6 @@ export interface FriendlyCloudSyncView {
 
 export type FriendlyStdinAction = 'write' | 'poll' | 'stop'
 
-// '' when the backend states nothing (containers, or a machine seen through use_environment).
-export type FriendlyEnvironmentState = 'offline' | 'mounted' | 'unmounted' | ''
-
-export interface FriendlyEnvironmentInfo {
-  id: string
-  isMachine: boolean
-  name: string
-  // os/arch for a machine, image for a container.
-  platform: string
-  workDir: string
-  state: FriendlyEnvironmentState
-}
-
-export interface FriendlyEnvironmentView {
-  kind: 'environment'
-  displayName: '切换环境'
-  // A switch names its target; a create learns its id from the result.
-  environmentId: string
-  isMachine: boolean
-  info: FriendlyEnvironmentInfo | null
-}
-
-export interface FriendlyEnvironmentListView {
-  kind: 'environment-list'
-  displayName: '查看环境'
-  environmentId: string
-  allSessions: boolean
-  environments: FriendlyEnvironmentInfo[]
-  hasResult: boolean
-}
-
 export interface FriendlySkillView {
   kind: 'skill'
   displayName: '启用技能'
@@ -278,7 +255,8 @@ export interface FriendlyTaskStopView {
   taskId: string
   shortId: string
   tool: string
-  status: BackgroundTaskStatus | ''
+  /** A background task's status, or a monitor's (see `tool`); empty before the result. */
+  status: string
   cancelRequested: boolean
 }
 
@@ -346,6 +324,7 @@ export type FriendlyToolView =
   | FriendlyAskUserView
   | FriendlyAgentView
   | FriendlyImageGenView
+  | MonitorToolView
 
 export interface FriendlyToolBuildOptions {
   status?: 'running' | 'done' | 'error' | string
@@ -418,10 +397,6 @@ const CLOUD_OBJECT_DISPLAY_NAMES: Record<
   delete: '删除云端文件',
 }
 const SKILL_TOOL_NAME = 'activate_skill'
-const ENVIRONMENT_LIST_TOOL_NAME = 'query_environments'
-const ENVIRONMENT_TOOL_NAME = 'use_environment'
-// The backend's MachineIDPrefix: tells a machine from a container before the result.
-const MACHINE_ID_PREFIX = 'm-'
 
 function normalizeToolName(name: string): string {
   return name.trim().replace(/\s+/g, '').toLowerCase()
@@ -1397,63 +1372,6 @@ function buildCloudSyncView(
   }
 }
 
-// One EnvironmentInfo {ID, Kind, WorkDir, Meta} (Go field names). A machine's Meta
-// carries status ("online"/"offline") and mounted ("true"/"false") when listed.
-function buildEnvironmentInfo(info: Record<string, unknown>): FriendlyEnvironmentInfo {
-  const meta = isPlainObject(info.Meta) ? info.Meta : {}
-  const isMachine = getStringField(info, ['Kind']) === 'user_machine'
-  const mounted = getStringField(meta, ['mounted'])
-  let state: FriendlyEnvironmentState = ''
-  if (isMachine && getStringField(meta, ['status']) === 'offline') state = 'offline'
-  else if (isMachine && mounted) state = mounted === 'true' ? 'mounted' : 'unmounted'
-  return {
-    id: getStringField(info, ['ID']),
-    isMachine,
-    name: getStringField(meta, ['name']),
-    platform: isMachine
-      ? [getStringField(meta, ['os']), getStringField(meta, ['arch'])].filter(Boolean).join('/')
-      : getStringField(meta, ['image']),
-    workDir: getStringField(info, ['WorkDir']),
-    state,
-  }
-}
-
-// Result is {environment_id, info: EnvironmentInfo}, or {error}.
-function buildEnvironmentView(parsedArgs: unknown, parsedResult: unknown): FriendlyEnvironmentView {
-  const args = isPlainObject(parsedArgs) ? parsedArgs : {}
-  const result = isPlainObject(parsedResult) ? parsedResult : {}
-  const info = isPlainObject(result.info) ? buildEnvironmentInfo(result.info) : null
-  const environmentId =
-    getStringField(result, ['environment_id']) || getStringField(args, ['environment_id'])
-  return {
-    kind: 'environment',
-    displayName: '切换环境',
-    environmentId,
-    isMachine: info ? info.isMachine : environmentId.startsWith(MACHINE_ID_PREFIX),
-    info,
-  }
-}
-
-// Result is {environments: EnvironmentInfo[], count}, or {error}.
-function buildEnvironmentListView(
-  parsedArgs: unknown,
-  parsedResult: unknown
-): FriendlyEnvironmentListView {
-  const args = isPlainObject(parsedArgs) ? parsedArgs : {}
-  const list =
-    isPlainObject(parsedResult) && Array.isArray(parsedResult.environments)
-      ? parsedResult.environments
-      : null
-  return {
-    kind: 'environment-list',
-    displayName: '查看环境',
-    environmentId: getStringField(args, ['environment_id']),
-    allSessions: getStringField(args, ['scope']) === 'all',
-    environments: (list ?? []).filter(isPlainObject).map(buildEnvironmentInfo),
-    hasResult: list !== null,
-  }
-}
-
 const SKILL_PATTERN = /^<skill_content name="([^"]*)">/
 const SKILL_DIRECTORY_PATTERN = /\n\nSkill directory: (.+)/
 const SKILL_RESOURCE_PATTERN = /<file>(.*?)<\/file>/g
@@ -1551,7 +1469,7 @@ function buildTaskStopView(parsedArgs: unknown, parsedResult: unknown): Friendly
     taskId,
     shortId: taskId.slice(0, 8),
     tool: getStringField(result, ['tool']),
-    status: getStringField(result, ['status']) as BackgroundTaskStatus | '',
+    status: getStringField(result, ['status']),
     cancelRequested: !!getStringField(result, ['cancel_requested_at']),
   }
 }
@@ -1765,6 +1683,7 @@ export function buildFriendlyToolView(
 
   return (
     buildImageToolView(toolName, parsedArgs, parsedResult, options.imageGenMeta) ??
-    buildSessionToolView(toolName, parsedArgs, parsedResult)
+    buildSessionToolView(toolName, parsedArgs, parsedResult) ??
+    buildMonitorToolView(toolName, parsedArgs, parsedResult, settled, requireComplete)
   )
 }

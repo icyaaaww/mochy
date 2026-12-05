@@ -96,6 +96,35 @@ func (s Stores) queueInput(ctx context.Context, l *actapp.Listing, in inboxapp.N
 	return it, inserted, s.wakeBranch(ctx, l.Tx(), in.Owner, in.Branch)
 }
 
+// BranchNotice is a task notice another context puts in a branch's inbox.
+// Content is its text and Notice, which inbox validates. Key dedupes it
+// within Owner; it is a server key (one with a ':'), so no client key can
+// take it.
+type BranchNotice struct {
+	Owner   kernel.OwnerID
+	Branch  kernel.BranchID
+	Key     inboxdomain.IdempotencyKey
+	Content inboxdomain.Content
+}
+
+// NotifyIn puts n in its branch's inbox in l's Tx and wakes the branch by
+// the rules every queued notice follows: a running branch takes it at its
+// next round boundary, an idle one starts a wake run, and one whose last
+// run was a pure-image model keeps it until a run that reads text. A
+// notice under a key already there writes nothing, and a deleted branch,
+// or one with no row, gets nothing, as no one reads it. The branch row
+// stays locked for the rest of the Tx, so a delete either committed before
+// and is seen, or waits for this commit.
+func (s Stores) NotifyIn(ctx context.Context, l *actapp.Listing, n BranchNotice) error {
+	gone, err := convapp.BranchGoneIn(ctx, s.conv(l), n.Branch)
+	if err != nil || gone {
+		return err
+	}
+	_, _, err = s.queueInput(ctx, l, inboxapp.NewItem{Owner: n.Owner, Branch: n.Branch,
+		Kind: inboxdomain.TaskNotice, Mode: inboxdomain.Queued, Key: n.Key, Content: n.Content})
+	return err
+}
+
 // wakeBranch enqueues the run.wake of branch b in tx.
 func (s Stores) wakeBranch(ctx context.Context, tx store.Tx, owner kernel.OwnerID, b kernel.BranchID) error {
 	return s.enqueueWake(ctx, tx, WakeJob{Kind: WakeBranch, Owner: owner, Branch: b})

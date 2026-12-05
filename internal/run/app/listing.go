@@ -58,21 +58,42 @@ func Spawn(ctx context.Context, runs RunGetter, parent kernel.RunID, call domain
 	if err != nil || p == nil {
 		return nil, err
 	}
-	s := &actdomain.Spawn{ParentTree: p.Tree, ParentBranch: p.Branch, ToolCall: string(call), Depth: 1}
-	branch := p.Branch
-	s.RootTree = p.Tree
-	for s.Depth < maxLineage {
-		origin, err := runs.Origin(ctx, branch)
+	_, root, up, err := climb(ctx, runs, p.Branch, p.Tree, maxLineage-1)
+	if err != nil {
+		return nil, err
+	}
+	return &actdomain.Spawn{ParentTree: p.Tree, ParentBranch: p.Branch, ToolCall: string(call),
+		RootTree: root, Depth: 1 + up}, nil
+}
+
+// Root is the user's conversation branch b of tree runs under: b and tree
+// themselves when no run delegated to b, else the branch and tree of the
+// run that first delegated to it, followed up the chain.
+func (s *Runs) Root(ctx context.Context, b kernel.BranchID, tree kernel.TreeID) (kernel.BranchID, kernel.TreeID, error) {
+	b, tree, _, err := climb(ctx, s, b, tree, maxLineage)
+	if err != nil {
+		return "", "", err
+	}
+	return b, tree, nil
+}
+
+// climb follows b of tree up its first delegations, at most limit levels:
+// the first delegation decides, so a follow-up or an independent wake run
+// never moves a branch under another parent, and a missing source ends the
+// walk. It returns where it stopped and how many levels it climbed.
+func climb(ctx context.Context, runs RunGetter, b kernel.BranchID, tree kernel.TreeID, limit int) (kernel.BranchID, kernel.TreeID, int, error) {
+	n := 0
+	for ; n < limit; n++ {
+		origin, err := runs.Origin(ctx, b)
 		if err != nil {
-			return nil, err
+			return "", "", 0, err
 		}
 		if origin == nil {
 			break
 		}
-		branch, s.RootTree = origin.ParentBranch, origin.ParentTree
-		s.Depth++
+		b, tree = origin.ParentBranch, origin.ParentTree
 	}
-	return s, nil
+	return b, tree, n, nil
 }
 
 func getRun(ctx context.Context, runs RunGetter, id kernel.RunID) (*domain.Record, error) {

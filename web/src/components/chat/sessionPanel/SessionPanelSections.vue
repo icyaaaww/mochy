@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Code2,
+  Eye,
   FileText,
   Globe2,
   Image,
@@ -19,8 +20,9 @@ import { useConversationMount } from './conversationMount'
 import type { DraftConfig, ToolOption } from '@/features/agent/sessionTypes'
 import type { ConversationUsage } from '@/features/chat/usage'
 import type { SessionResource } from './sessionResources'
+import type { MonitorRow } from './sessionMonitors'
 
-export type PanelSection = 'machine' | 'tools' | 'skills' | 'running' | 'usage'
+export type PanelSection = 'machine' | 'tools' | 'skills' | 'running' | 'monitor' | 'usage'
 
 const props = defineProps<{
   draft: DraftConfig
@@ -35,10 +37,12 @@ const props = defineProps<{
   compacting?: boolean
   running: SessionResource[]
   ended: SessionResource[]
+  monitors: { active: MonitorRow[]; ended: MonitorRow[] }
 }>()
 const emit = defineEmits<{
   stop: [item: SessionResource]
   open: [item: SessionResource]
+  'cancel-monitor': [row: MonitorRow]
   'update-tools': [tools: string[]]
   'update-skills': [skills: string[]]
   compact: []
@@ -310,6 +314,59 @@ const toolIcon = (id: string) =>
           >
             打开
           </button>
+        </div>
+      </div>
+    </Collapse>
+  </div>
+
+  <!-- Monitor: the conversation's timed checks, its sub-agents' included -->
+  <div v-else-if="section === 'monitor'" class="section-list">
+    <p v-if="!monitors.active.length" class="note">没有运行中的 Monitor。</p>
+    <div v-for="row in monitors.active" :key="row.id" class="row is-static" :data-monitor="row.id">
+      <span class="kind-icon kind-monitor"><Eye :size="14" /></span>
+      <span class="row-main"
+        ><strong>{{ row.title }}</strong
+        ><small>{{ row.schedule }}</small
+        ><small :class="{ 'is-error': row.cancelFailed }">{{ row.detail }}</small
+        ><small v-if="row.error" class="is-error" :title="row.error">{{ row.error }}</small></span
+      >
+      <button
+        type="button"
+        class="row-action is-stop"
+        :aria-label="`取消 ${row.title}`"
+        :disabled="row.stopping"
+        @click="emit('cancel-monitor', row)"
+      >
+        <Loader2 v-if="row.stopping" :size="12" class="animate-spin" /><Square v-else :size="12" />
+      </button>
+    </div>
+    <button
+      v-if="monitors.ended.length"
+      type="button"
+      class="expander"
+      :aria-expanded="showEnded"
+      @click="showEnded = !showEnded"
+    >
+      已结束 {{ monitors.ended.length }}
+      <ChevronDown :size="12" :class="{ 'rotate-180': showEnded }" />
+    </button>
+    <Collapse :open="showEnded" lazy>
+      <div class="section-list">
+        <div
+          v-for="row in monitors.ended"
+          :key="row.id"
+          class="row is-static is-ended"
+          :data-monitor="row.id"
+        >
+          <span class="kind-icon"><Eye :size="14" /></span>
+          <span class="row-main"
+            ><strong>{{ row.title }}</strong
+            ><small>{{ row.schedule }}</small
+            ><small>{{ row.detail }}</small
+            ><small v-if="row.error" class="is-error" :title="row.error">{{
+              row.error
+            }}</small></span
+          >
         </div>
       </div>
     </Collapse>

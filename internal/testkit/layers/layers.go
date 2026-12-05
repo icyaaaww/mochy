@@ -9,7 +9,10 @@ import "strings"
 // context of the same name (see Of). inbox sits above execution because a
 // question's conclusion ends its question execution; environment reads
 // approvals from inbox, and tools uses both. memory sits above run: it
-// reacts to a run's end and reads run's kinds. legacy, the old system's
+// reacts to a run's end and reads run's kinds. monitor sits above run too:
+// it wakes a branch through run's notices and finds a sub-agent's
+// conversation through run's lineage, and run's tools do not know it.
+// legacy, the old system's
 // database imported into the contexts, sits above every context it
 // restores.
 var table = map[string]int{
@@ -22,7 +25,7 @@ var table = map[string]int{
 	"tools":   5,
 	"agent":   6,
 	"run":     7,
-	"capture": 8, "memory": 8,
+	"capture": 8, "memory": 8, "monitor": 8,
 	"legacy": 9,
 	"host":   10, "cmd": 10,
 }

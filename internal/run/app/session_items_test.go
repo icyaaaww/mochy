@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	execapp "github.com/mochyai/mochy/internal/execution/app"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -10,6 +11,8 @@ import (
 	"github.com/mochyai/mochy/internal/runevent"
 
 	execdomain "github.com/mochyai/mochy/internal/execution/domain"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
+	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
@@ -90,6 +93,7 @@ func TestReadSessionTaskNoticeOutput(t *testing.T) {
 		{"empty reminder with malformed sibling status", `{"system_reminder":{},"status":1}`, "generic notice", "ge", "", ""},
 		{"reminder wins over sibling session_message", `{"system_reminder":{"type":"background_task","task_id":"x","status":"completed","output":"你好世界"},"session_message":{"from_session_id":"b1"}}`, "wrapped", "你好", "x", "completed"},
 		{"unknown reminder type", `{"system_reminder":{"type":"future_kind","task_id":"f1","status":"queued"}}`, "future body", "fu", "f1", "queued"},
+		{"monitor", `{"system_reminder":{"type":"monitor","monitor_id":"m1","description":"ci","status":"fired","output":"你好世界","exit":1}}`, "<system-reminder kind=\"monitor\">", "你好", "m1", "fired"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			node := wire.Node{ID: "received", Role: wire.RoleUser, Display: json.RawMessage(tt.display), Parts: wire.Parts{wire.Text{Text: tt.raw}}}
@@ -154,4 +158,57 @@ func TestReadSessionNoticeClassificationBoundaries(t *testing.T) {
 			t.Fatalf("user items = %+v, want user_message", items)
 		}
 	})
+}
+
+// ReadSession lists a monitor's notice as a task notification whose task
+// id is the monitor's, which TaskStop takes, with its label and what it
+// reported; the model text it was delivered as never stands in for an
+// output it did not have.
+func TestReadSessionMonitorNotice(t *testing.T) {
+	const id = "m0123456789abcdef0123456789abcdef"
+	one := 1
+	tests := []struct {
+		name   string
+		m      inboxdomain.MonitorNotice
+		output string
+		exit   any
+	}{
+		{"fired with check output", inboxdomain.MonitorNotice{ID: id, Description: "CI", Prompt: "fix",
+			Status: inboxdomain.MonitorFired, Fire: 1, Exit: &one, Output: "failed"}, "failed", 1},
+		{"fired without check command", inboxdomain.MonitorNotice{ID: id, Description: "CI", Prompt: "fix",
+			Status: inboxdomain.MonitorFired, Fire: 1}, "", nil},
+		{"check failing", inboxdomain.MonitorNotice{ID: id, Description: "CI", Prompt: "fix",
+			Status: inboxdomain.MonitorCheckFailing, Error: "exit 127"}, "exit 127", nil},
+		{"environment gone", inboxdomain.MonitorNotice{ID: id, Description: "CI",
+			Status: inboxdomain.MonitorEnvironmentGone, Error: "gone"}, "gone", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			it, _, err := inboxdomain.NewItem("i", "b", "o", inboxdomain.TaskNotice, inboxdomain.Queued,
+				inboxdomain.MonitorContent(tt.m), "monitor:"+id+":1000", time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := wire.Node{ID: "received", Role: wire.RoleUser, Display: inboxapp.NoticeDisplay(it),
+				Parts: wire.Parts{wire.Text{Text: it.ModelText()}}}
+			for _, outputs := range []bool{false, true} {
+				items := nodeItems(node, outputs, 50)
+				if len(items) != 1 {
+					t.Fatalf("items %+v", items)
+				}
+				got := items[0]
+				if got["type"] != "task_notification" || got["task_id"] != id || got["status"] != tt.m.Status ||
+					got["source"] != "monitor" || got["description"] != "CI" || got["text"] != nil {
+					t.Fatalf("outputs %t: %+v", outputs, got)
+				}
+				body, present := got["output"]
+				if present != outputs || present && body != tt.output {
+					t.Fatalf("outputs %t: output %q, want %q", outputs, body, tt.output)
+				}
+				if exit, ok := got["exit"]; ok != (outputs && tt.exit != nil) || ok && exit != tt.exit {
+					t.Fatalf("outputs %t: exit %v, want %v", outputs, got["exit"], tt.exit)
+				}
+			}
+		})
+	}
 }

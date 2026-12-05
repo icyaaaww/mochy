@@ -125,7 +125,7 @@ func (x stdin) interact(ctx context.Context, sc toolrt.Scope, a stdinArgs) (stri
 		return "", nil, err
 	}
 	start := x.clock.Now()
-	wctx, cancel := clockTimeout(ctx, x.clock, domain.WriteStdinYield(a.Chars, a.YieldTimeMs))
+	wctx, cancel := kernel.ClockTimeout(ctx, x.clock, domain.WriteStdinYield(a.Chars, a.YieldTimeMs))
 	defer cancel()
 	if sc.YieldNow != nil || sc.Drain != nil {
 		// Send-now ends the wait early: this call has nothing to move to
@@ -247,13 +247,15 @@ func send(ctx context.Context, w execenv.World, key execenv.StartKey, chars stri
 // execution's one stop entry (910e189 biz/task_stop.go, service
 // background_stdin.go stopTask). A running exec_command session answers
 // as write_stdin does, with its exit and the output not yet read; any
-// other task with its task view.
-func taskStop(s Sessions) toolrt.Tool {
+// other task with its task view. An id in a Monitor's form goes to stopper
+// instead and never reaches execution.
+func taskStop(s Sessions, stopper toolrt.TaskStopper) toolrt.Tool {
 	return outcomeTool{
 		info: info(domain.ToolTaskStop, "Stops a running exec_command session or background task in this conversation. "+
 			"A session's whole process tree is asked to stop and killed if still running after a short grace period "+
 			"(on Windows, killed at once), and the result is its final output and exit code. "+
-			"For another task the returned status is final only after execution has exited. Repeating is safe.",
+			"For another task the returned status is final only after execution has exited. "+
+			"It also stops a Monitor: pass the task_id Monitor returned. Repeating is safe.",
 			map[string]*schema.ParameterInfo{"task_id": str("Session ID from exec_command, or background task ID from a receipt")}, "task_id"),
 		traits: tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.No, Group: GroupShell, NoSpill: true, EveryRun: true},
 		run: func(ctx context.Context, sc toolrt.Scope, args string) (toolrt.Outcome, error) {
@@ -263,7 +265,11 @@ func taskStop(s Sessions) toolrt.Tool {
 			if err := decode(args, &a); err != nil {
 				return errorOutcome(err), nil
 			}
-			id, err := kernel.ParseID[kernel.ExecID](strings.TrimSpace(a.TaskID))
+			raw := strings.TrimSpace(a.TaskID)
+			if toolrt.IsMonitorTaskID(raw) {
+				return stopElsewhere(ctx, stopper, sc, raw)
+			}
+			id, err := kernel.ParseID[kernel.ExecID](raw)
 			if err != nil {
 				return errorOutcome(execapp.ErrTaskNotFound), nil
 			}
@@ -286,4 +292,21 @@ func taskStop(s Sessions) toolrt.Tool {
 			return textOutcome(string(view)), nil
 		},
 	}
+}
+
+// stopElsewhere stops id through the context that owns it. Without one, or
+// when id names nothing this conversation may stop, the answer is a missing
+// background task's, as it was before such ids had an owner.
+func stopElsewhere(ctx context.Context, st toolrt.TaskStopper, sc toolrt.Scope, id string) (toolrt.Outcome, error) {
+	if st == nil {
+		return errorOutcome(execapp.ErrTaskNotFound), nil
+	}
+	text, err := st.StopTask(ctx, sc, id)
+	switch {
+	case errors.Is(err, toolrt.ErrTaskNotFound):
+		return errorOutcome(execapp.ErrTaskNotFound), nil
+	case err != nil:
+		return settle(ctx, err)
+	}
+	return textOutcome(text), nil
 }

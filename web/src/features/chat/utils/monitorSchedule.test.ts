@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest'
+import {
+  formatMonitorDateTime,
+  formatMonitorInterval,
+  formatMonitorTime,
+  monitorCadence,
+  monitorNextFire,
+  monitorSchedule,
+} from './monitorSchedule'
+
+const MIN = 60_000
+// Local times, so the expectations hold in any time zone.
+const at = (day: number, hour: number, minute: number) =>
+  new Date(2026, 11, day, hour, minute).getTime()
+const iso = (ms: number) => new Date(ms).toISOString()
+const NOW = at(5, 14, 25)
+
+const interval = (next: number, every = 10 * MIN, expires = at(12, 0, 0)) => ({
+  next_at: iso(next),
+  interval_ms: every,
+  expires_at: iso(expires),
+})
+const once = (time: number, next = time) => ({
+  next_at: iso(next),
+  at: iso(time),
+  expires_at: iso(at(12, 0, 0)),
+})
+
+describe('monitorNextFire', () => {
+  it('shows a next check still ahead as stored', () => {
+    expect(monitorNextFire(interval(at(5, 14, 32)), NOW)).toBe(at(5, 14, 32))
+    expect(monitorNextFire(once(at(6, 9, 0)), NOW)).toBe(at(6, 9, 0))
+  })
+
+  it.each([
+    ['half an interval', at(5, 14, 20), at(5, 14, 30)],
+    ['one interval', at(5, 14, 15), at(5, 14, 35)],
+    ['two and a half intervals', at(5, 14, 0), at(5, 14, 30)],
+  ])('steps a past interval check by whole intervals past now (%s)', (_n, next, shown) => {
+    expect(monitorNextFire(interval(next), NOW)).toBe(shown)
+  })
+
+  it('takes the beat after now when now falls exactly on one', () => {
+    expect(monitorNextFire(interval(NOW), NOW)).toBe(NOW + 10 * MIN)
+  })
+
+  it('still shows a stepped beat that lands exactly on the expiry', () => {
+    expect(monitorNextFire(interval(at(5, 14, 20), 10 * MIN, at(5, 14, 30)), NOW)).toBe(
+      at(5, 14, 30)
+    )
+  })
+
+  it('caps a stepped beat past the expiry at the expiry, where the last check runs', () => {
+    expect(monitorNextFire(interval(at(5, 14, 20), 10 * MIN, at(5, 14, 29)), NOW)).toBe(
+      at(5, 14, 29)
+    )
+  })
+
+  it('says the last check is being made once the expiry itself has passed', () => {
+    expect(monitorNextFire(interval(at(5, 14, 20), 10 * MIN, at(5, 14, 24)), NOW)).toBe('checking')
+  })
+
+  it('says a one-time monitor past its time is being checked', () => {
+    expect(monitorNextFire(once(at(5, 14, 0)), NOW)).toBe('checking')
+    expect(monitorNextFire(once(NOW), NOW)).toBe('checking')
+  })
+})
+
+describe('formatMonitorTime', () => {
+  it('gives the time alone on the same day and the day too on another', () => {
+    expect(formatMonitorTime(at(5, 9, 5), NOW)).toBe('09:05')
+    expect(formatMonitorTime(at(6, 0, 0), NOW)).toBe('12月6日 00:00')
+  })
+})
+
+describe('formatMonitorInterval', () => {
+  it.each([
+    [MIN, '1 分钟'],
+    [10 * MIN, '10 分钟'],
+    [90 * MIN, '90 分钟'],
+    [120 * MIN, '2 小时'],
+    [1440 * MIN, '1 天'],
+    [90_000, '90 秒'],
+  ])('names %i ms in its largest whole unit', (ms, text) => {
+    expect(formatMonitorInterval(ms)).toBe(text)
+  })
+})
+
+describe('monitorCadence and monitorSchedule', () => {
+  it('reads an interval monitor as its cadence and next check', () => {
+    expect(monitorCadence({ interval_ms: 10 * MIN })).toBe('每 10 分钟')
+    expect(monitorSchedule(interval(at(5, 14, 32)), NOW)).toBe('每 10 分钟 · 下次 14:32')
+    expect(monitorSchedule(interval(at(6, 8, 0), 120 * MIN), NOW)).toBe(
+      '每 2 小时 · 下次 12月6日 08:00'
+    )
+  })
+
+  it('names the last check at the expiry once no whole beat is left', () => {
+    expect(monitorSchedule(interval(at(5, 14, 20), 10 * MIN, at(5, 14, 29)), NOW)).toBe(
+      '每 10 分钟 · 下次 14:29'
+    )
+  })
+
+  it('reads a one-time monitor as its day and time', () => {
+    expect(monitorCadence({ at: iso(at(5, 18, 0)) })).toBe('定时 12月5日 18:00')
+    expect(monitorSchedule(once(at(5, 18, 0)), NOW)).toBe('定时 12月5日 18:00')
+  })
+
+  it('says a one-time monitor past its time is being checked', () => {
+    expect(monitorSchedule(once(at(5, 14, 0)), NOW)).toBe('定时 12月5日 14:00 · 检查中')
+  })
+
+  it('names the retry of a one-time monitor that moved off its time', () => {
+    expect(monitorSchedule(once(at(5, 14, 0), at(5, 14, 26)), NOW)).toBe(
+      '定时 12月5日 14:00 · 下次 14:26'
+    )
+  })
+
+  it('has no cadence without either source', () => {
+    expect(monitorCadence({})).toBe('')
+  })
+
+  it.each([
+    '2026-12-05T0',
+    '2026-12-05T09:0',
+    'tomorrow',
+    '2',
+    '2026',
+    '2026-12',
+    '2026-12-05',
+    '2026-12-05T09:00',
+    '2026-12-05T09:00:00',
+    '2026-12-05T09:00:00+08',
+  ])('names no time for one that is not a complete time with its offset yet (%s)', (partial) => {
+    expect(monitorCadence({ at: partial })).toBe('')
+  })
+
+  it.each([
+    ['an offset', '2026-12-05T09:00:00+08:00', Date.UTC(2026, 11, 5, 1, 0)],
+    ['fractional seconds and Z', '2026-12-05T09:00:00.123Z', Date.UTC(2026, 11, 5, 9, 0, 0, 123)],
+    ['a lower-case t and z', '2026-12-05t09:00:00z', Date.UTC(2026, 11, 5, 9, 0)],
+  ])('names a complete time with %s in local time', (_n, text, ms) => {
+    expect(monitorCadence({ at: text })).toBe(`定时 ${formatMonitorDateTime(ms)}`)
+  })
+})

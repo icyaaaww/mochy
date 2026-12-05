@@ -95,13 +95,17 @@ func ParseFile(f string) (mime, key, data string, ok bool) {
 }
 
 // Notice names a TaskNotice's task (Source, "background_task:<exec>") and
-// its end (Status: completed, failed or cancelled).
+// its end (Status: completed, failed or cancelled), or a monitor (Source
+// "monitor:<id>") and what it reports (Status, as in Monitor). A monitor's
+// notice keeps TaskID empty, so a server that predates monitors shows it as
+// a generic notice.
 type Notice struct {
-	Source    string     `json:"source"`
-	Status    string     `json:"status"`
-	TaskID    string     `json:"task_id,omitempty"`
-	Tail      string     `json:"tail,omitempty"`
-	OutputRef *OutputRef `json:"output_ref,omitempty"`
+	Source    string         `json:"source"`
+	Status    string         `json:"status"`
+	TaskID    string         `json:"task_id,omitempty"`
+	Tail      string         `json:"tail,omitempty"`
+	OutputRef *OutputRef     `json:"output_ref,omitempty"`
+	Monitor   *MonitorNotice `json:"monitor,omitempty"`
 }
 
 // OutputRef points at the full output when the notice only carries a preview.
@@ -253,6 +257,8 @@ func (it Item) validate() error {
 		return ErrEmptyContent
 	case it.kind == TaskNotice && (it.content.Notice.Source == "" || it.content.Notice.Status == ""):
 		return fmt.Errorf("%w: task notice needs source and status", ErrInvalidItem)
+	case it.kind == TaskNotice && it.content.Notice.Monitor != nil && !it.content.Notice.Monitor.valid():
+		return fmt.Errorf("%w: monitor notice needs an id and a known status", ErrInvalidItem)
 	}
 	return nil
 }

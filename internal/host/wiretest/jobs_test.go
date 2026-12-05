@@ -13,6 +13,7 @@ import (
 	"github.com/mochyai/mochy/internal/host/wire"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
+	monitordomain "github.com/mochyai/mochy/internal/monitor/domain"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/store"
 	toolsapp "github.com/mochyai/mochy/internal/tools/app"
@@ -60,6 +61,18 @@ func (f *jobsFake) Sweep(context.Context) error { return f.rec("sweep") }
 
 func (f *jobsFake) Pass(context.Context) error { return f.rec("purge deleted") }
 
+func (f *jobsFake) Fire(_ context.Context, in workapp.AttemptInput) workdomain.Outcome {
+	if err := f.rec("fire %s", in.Key); err != nil {
+		return workdomain.Outcome{Kind: workdomain.OutcomeFailed, Retryable: true}
+	}
+	return workdomain.Outcome{Kind: workdomain.OutcomeSucceeded}
+}
+func (f *jobsFake) Terminated(_ context.Context, _ store.Tx, id monitordomain.ID, dead bool) error {
+	return f.rec("terminated %s %t", id, dead)
+}
+
+func (f *jobsFake) Purge(context.Context) error { return f.rec("purge ended monitors") }
+
 func (f *jobsFake) PurgeEnded(_ context.Context, _ time.Time, limit int) (execapp.Purged, error) {
 	return execapp.Purged{}, f.rec("purge %d", limit)
 }
@@ -72,7 +85,7 @@ func (f reclaims) Do(_ context.Context, o kernel.OwnerID, id filesdomain.ObjectI
 }
 
 func (f *jobsFake) jobs() wire.Jobs {
-	return wire.Jobs{Attempts: f, Wakes: f, Await: f, Questions: f, Purger: f, Reclaim: reclaims{f}, Sweep: f, Purge: f}
+	return wire.Jobs{Attempts: f, Wakes: f, Await: f, Questions: f, Purger: f, Reclaim: reclaims{f}, Sweep: f, Purge: f, Monitor: f}
 }
 
 func registry(t *testing.T, j wire.Jobs, exclude ...string) *workapp.Registry {

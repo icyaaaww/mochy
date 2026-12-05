@@ -2,6 +2,7 @@ import type { UserMachine } from '@/features/machines/types'
 import type { DraftConfig } from '@/features/agent/sessionTypes'
 import type { Conversation, Message, ToolCallState } from '@/features/chat'
 import type { BackgroundTask } from '@/features/chat/composables/backgroundTasks'
+import type { Monitor } from '@/features/chat/composables/monitors'
 import type { ActivityRun, ConversationActivity } from '@/shared/types'
 
 export const machine = (overrides: Partial<UserMachine> = {}): UserMachine => ({
@@ -71,6 +72,22 @@ export const task = (overrides: Partial<BackgroundTask> & { id: string }): Backg
   status: 'running',
   created_at: '2026-10-24T08:00:00Z',
   started_at: '2026-10-24T08:00:00Z',
+  ...overrides,
+})
+
+export const monitor = (overrides: Partial<Monitor> & { id: string }): Monitor => ({
+  description: overrides.id,
+  prompt: 'p',
+  interval_ms: 600_000,
+  has_command: false,
+  recurring: true,
+  status: 'active',
+  fires: 0,
+  check_errors: 0,
+  next_at: '2026-12-05T06:32:00Z',
+  expires_at: '2026-12-12T06:22:00Z',
+  created_at: '2026-12-05T06:22:00Z',
+  branch: 'thread-1',
   ...overrides,
 })
 

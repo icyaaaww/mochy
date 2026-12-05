@@ -10,6 +10,7 @@ import (
 	"github.com/mochyai/mochy/internal/execution/job"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
+	monitorworker "github.com/mochyai/mochy/internal/monitor/worker"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/store/query"
 	"github.com/mochyai/mochy/internal/store/storetest/matrix"
@@ -34,8 +35,8 @@ func liveItems(t *testing.T, db store.DB, kind string) int {
 }
 
 // TestPurgeKindsRunOnBoot: two processes on one store each join work.purge,
-// the execution.purge chain (old execution_repo.go:53-58) and capture.sweep
-// at Start; each kind keeps one live item, and all of them run.
+// the execution.purge chain (old execution_repo.go:53-58), capture.sweep
+// and monitor.purge at Start; each kind keeps one live item, and all of them run.
 func TestPurgeKindsRunOnBoot(t *testing.T) {
 	t.Parallel()
 	matrix.One(t, Migrations(), func(t *testing.T, db store.DB) {
@@ -58,7 +59,8 @@ func TestPurgeKindsRunOnBoot(t *testing.T) {
 			s.JoinPurges(t.Context())
 		}
 
-		for _, kind := range []string{string(workapp.PurgeKind), job.PurgeKind, string(captureworker.SweepKind)} {
+		for _, kind := range []string{string(workapp.PurgeKind), job.PurgeKind, string(captureworker.SweepKind),
+			string(monitorworker.PurgeKind)} {
 			if n := liveItems(t, db, kind); n != 1 {
 				t.Errorf("%s: %d live items after two boots, want 1", kind, n)
 			}
@@ -67,7 +69,8 @@ func TestPurgeKindsRunOnBoot(t *testing.T) {
 		w := stacks[0].worker(db)
 		w.Start(context.WithoutCancel(t.Context()))
 		defer w.Drain(context.WithoutCancel(t.Context()), time.Second)
-		for _, kind := range []workdomain.KindName{workapp.PurgeKind, job.PurgeKind, captureworker.SweepKind} {
+		for _, kind := range []workdomain.KindName{workapp.PurgeKind, job.PurgeKind, captureworker.SweepKind,
+			monitorworker.PurgeKind} {
 			testkit.EventuallyNoError(t, string(kind)+" to run once", testkit.Patience, func() error {
 				if ranOnce(t, db, kind) {
 					return nil

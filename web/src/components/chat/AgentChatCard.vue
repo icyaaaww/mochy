@@ -705,6 +705,7 @@ const resources = useSessionResources({
   conversationId: toRef(props, 'conversationId'),
   conversation: toRef(props, 'conversation'),
   messages: toRef(props, 'messages'),
+  open: panelOpen,
 })
 // ChatCard knows what it would share (hidden turns are not).
 const canShare = computed(() => !!card.value?.canShare())
@@ -894,6 +895,7 @@ function manageFromPanel() {
       :compacting="compacting"
       :running="resources.running.value"
       :ended="resources.ended.value"
+      :monitors="resources.monitors.value"
       :can-share="canShare"
       :open="panelOpen"
       :conversation-id="conversationId"
@@ -909,6 +911,7 @@ function manageFromPanel() {
       @manage="manageFromPanel"
       @compact="compactContext(true)"
       @stop="resources.stop"
+      @cancel-monitor="resources.cancelMonitor"
       @open="openFromPanel"
       @update-tools="setField('tools', $event)"
       @update-skills="setField('skills', $event)"

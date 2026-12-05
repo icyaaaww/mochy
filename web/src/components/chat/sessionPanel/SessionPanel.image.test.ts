@@ -54,6 +54,7 @@ describe('SessionPanel image tool model selector', () => {
         manageLabel: '管理 Agent',
         running: [],
         ended: [],
+        monitors: { active: [], ended: [] },
         imageModels: [
           { id: 'gpt-image', name: 'GPT Image' },
           { id: 'nano-banana', name: 'Nano Banana' },
@@ -111,6 +112,7 @@ describe('SessionPanel image tool model selector', () => {
         manageLabel: '管理 Agent',
         running: [],
         ended: [],
+        monitors: { active: [], ended: [] },
         imageModels: [{ id: 'gpt-image', name: 'GPT Image' }],
         selectedImageModel: 'gpt-image',
         draft: model,

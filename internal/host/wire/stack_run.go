@@ -21,8 +21,9 @@ import (
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
-// buildUseCases builds environment, tools, the loop, run and the job use
-// cases on the stores, and adds run's give-up hook to terminal.
+// buildUseCases builds environment, the monitor, tools, the loop, run and
+// the job use cases on the stores, and adds run's and the monitor's hooks
+// to terminal.
 func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdomain.DeploymentPlan, opt Options,
 	terminal map[workdomain.KindName]workapp.TerminalHook) error {
 	machines := s.Machine.Service
@@ -35,6 +36,7 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 		return err
 	}
 	sandboxes := envapp.NewSandboxes(sandbox, envapp.Worlds(s.Worlds), s.Env)
+	s.buildMonitor(tx, world, terminal)
 	s.Environments = envapp.NewUserEnvironments(sandboxes, s.Machine.Service)
 	s.upload, s.origins = plan.Cfg.MaxFileSize, terminalOrigins(opt.SiteURL, opt.BaseURL)
 	if opt.HostUI != nil {
@@ -77,6 +79,7 @@ func (s *stack) buildUseCases(ctx context.Context, tx runapp.Stores, plan hostdo
 		Purge:     runapp.NewPurgeDeleted(tx.DeleteDeps()),
 		Clock:     s.Clock,
 		Memory:    s.Memory,
+		Monitor:   s.Monitor,
 		Machine:   s.Machine.kinds(s.Clock),
 	}
 	s.fillWork(attempts, awaits, terminal)

@@ -244,7 +244,7 @@ ClaimableView 只用来挑候选，是 Item 表里内嵌的一份投影（专门
 - **ClaimLoop（认领循环）**：
   - 进入 Drain 后停止认领。
   - 否则调 `Items.Candidates` 拿这一轮的候选（接管候选、到期条目、下一个以后的 Due，一次读，D-h2-1），随机打散后逐个认领：先在 Process 的锁下检查并记入认领标记（ItemID 已在 `claiming` 或 `slots` 里就跳过，见 ClaimLocal），再 `Process.Hold(FenceKey)`，再 Acquire；认领失败就调 done。遇到 ErrNotClaimable、ErrStaleAttempt、ErrLeaseHeld 就跳过。登记在认领事务之前，所以续期对账不会放掉刚认领的钥匙，扫描也不会抢本进程刚认领的项。
-  - 等待时用这一轮读到的 NextDue 拨 `Clock.NewTimer(NextDue-Now)`，或等 Hint，醒来后用 `Now()` 重新判断（D-work-33）。等待本身不再读库：NextDue 原来在等待前单独读一次，现在随这一轮的候选一起读（D-h2-1）。只看有空槽的 kind：没有空槽的 kind 等槽位空出来，不等时间。ready Hint 带的 Due 比当前计时器早，就把计时器改到这个 Due；已经到期就立即认领。没有兜底轮询（D-r2-8）。唯一没有 Hint 会送来的醒来，是一轮读（Candidates、Orphans）或 Acquire 失败：认领循环为它排一个 Clock 计时器，在失败后 `kernel.ReadRetryDelay` 触发，连续失败时退避，第一轮成功就不再重试。这是 02-seam-01-store.md 说的第五种情形。
+  - 等待时用这一轮读到的 NextDue 拨 `Clock.NewTimer(min(NextDue-Now, 1 分钟))`，或等 Hint，醒来后用 `Now()` 重新判断（D-work-33、D-monitor-1）。等待本身不再读库：NextDue 原来在等待前单独读一次，现在随这一轮的候选一起读（D-h2-1）。只看有空槽的 kind：没有空槽的 kind 等槽位空出来，不等时间。ready Hint 带的 Due 比当前计时器早，就把计时器改到这个 Due；已经到期就立即认领。没有兜底轮询（D-r2-8）。唯一没有 Hint 会送来的醒来，是一轮读（Candidates、Orphans）或 Acquire 失败：认领循环为它排一个 Clock 计时器，在失败后 `kernel.ReadRetryDelay` 触发，连续失败时退避，第一轮成功就不再重试。这是 02-seam-01-store.md 说的第五种情形。
   - 持有者死了不靠 work 的计时器发现：store 的计时器对准最早的存活行到期，看到过期就在本进程发 Resync，认领循环收到 Resync 立即做一轮认领。所以派活的等待点等于“下一个待领时间”和“最早到期的存活行”两者里较早的那个，接管不用等兜底轮询（14 号审计：原来晚 30～35 秒）。
   - handler 真正返回后才归还槽位。
 - **ClaimLocal.In（本地认领，D-r4b-1，D-ci-2）**：准入方在准入事务里调它，让新运行的第一个 attempt 跑在接请求的进程里（恢复成旧行为）；认领随事务提交，别的实例的 ClaimLoop 不会先拿到。loop 转后台的 `tools.await_local` 也走它（D-mp34b-1）。
@@ -556,6 +556,10 @@ flowchart TB
 **D-r2-7 接管候选从哪里来、holder 列谁写**（取代 D-work-22、D-work-31 和 D-int-29 的 `lease_due` 落法）
 - 可选：保留 `lease_due` 镜像加 `Expired(keys)`；按持有者一条语句批量续期、每把钥匙仍带到期；运行中、持有者不在活着的持有者里。
 - 选择：**最后一种。** holder 列只在认领事务里写，`(state, holder)` 建索引；不存到期镜像。D-work-33 的“单次等待设上限”随兜底轮询一起去掉：持有者死了由 store 发 Resync 叫醒，不靠等待上限。
+
+**D-monitor-1 单次等待重新设上限**（部分推翻 D-r2-7 去掉“单次等待设上限”的那半句）
+- 可选：不设上限，靠 `work.purge` 每 45 秒续一拍碰巧兜住；单次等待最多 1 分钟。
+- 选择：**最多 1 分钟。** D-r2-7 去掉上限的理由是持有者死了由 Resync 叫醒，这一点不变；这里的理由不同：due_at 是持久化的墙钟时刻，墙钟的计时器只算醒着的时间（`kernel.Clock` 的契约），机器睡过 due 时，计时器会晚整个睡眠时长。`work.purge` 的排期只是碰巧兜住，它进入 Dead 或启动时登记失败就没有了。代价：正常运行时没有额外查询（`work.purge` 的 45 秒先到）；没有更近的 due 时，每个空闲进程每分钟多一次认领读。没有任何 due 时不设计时器，照旧不读。
 
 **D-r2-8 唤醒丢了谁来补**（work 这一半）
 - 可选：认领循环 5 秒兜底轮询，attempt 心跳取回取消标记；Resync。

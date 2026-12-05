@@ -3,10 +3,14 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/kernel/logicalclock"
 	"github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -49,6 +53,58 @@ func TestClaimLoopWaitsForDue(t *testing.T) {
 		e.idle(time.Minute - time.Nanosecond)
 		if s := e.items.item(id); s.State != domain.Scheduled || e.reads() != first {
 			t.Fatalf("a nanosecond before Due: state %v, %d reads after %d", s.State, e.reads(), first)
+		}
+		e.clock.AdvanceTo(due)
+		synctest.Wait()
+		if s := e.items.item(id); s.State != domain.Succeeded {
+			t.Fatalf("at Due: state %v, want Succeeded", s.State)
+		}
+	})
+}
+
+// timerLog is a Clock that records the duration of every timer armed on it.
+type timerLog struct {
+	*logicalclock.Clock
+	mu   sync.Mutex
+	arms []time.Duration
+}
+
+func (c *timerLog) NewTimer(d time.Duration) kernel.Timer {
+	c.mu.Lock()
+	c.arms = append(c.arms, d)
+	c.mu.Unlock()
+	return c.Clock.NewTimer(d)
+}
+
+func (c *timerLog) longest() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Max(c.arms)
+}
+
+// TestClaimLoopBoundsEachWait: a wait for a distant Due arms no timer
+// longer than a minute and looks again when it fires, so a machine that
+// slept past the Due is late by at most a minute, not by the whole sleep.
+func TestClaimLoopBoundsEachWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, noop, 1)
+		due := testStart.Add(time.Hour)
+		id, _, _ := e.queue().EnqueueTx(context.Background(), nil, EnqueueReq{Kind: "k", Payload: []byte("p"), Due: due})
+		clock := &timerLog{Clock: e.clock}
+		l := e.loop(e.process("h1"))
+		l.Clock = clock
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); l.Run(ctx) }()
+		t.Cleanup(func() { cancel(); <-done })
+		synctest.Wait()
+		first := e.reads()
+		e.idle(time.Minute)
+		if got := e.reads(); got <= first {
+			t.Fatalf("a minute into a wait for a Due an hour away: %d reads after %d, want another look", got, first)
+		}
+		if got := clock.longest(); got > time.Minute {
+			t.Fatalf("armed a %v timer, want at most a minute", got)
 		}
 		e.clock.AdvanceTo(due)
 		synctest.Wait()

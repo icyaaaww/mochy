@@ -108,6 +108,16 @@ export type SystemReminder =
       status: string
       source?: string
     }
+  | {
+      // A monitor fired, or ended on its own (its checks kept failing, its environment went).
+      type: 'monitor'
+      monitor_id: string
+      description: string
+      status: 'fired' | 'check_failing' | 'environment_gone'
+      // The check's output tail when it fired; the last error when it ended.
+      output: string
+      exit?: number
+    }
 
 // How an Agent tool call's sub-agent ended, via the persisted
 // tool_result_metadata. Its live round rides tool_progress; the card finds the

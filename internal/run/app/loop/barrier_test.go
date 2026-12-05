@@ -337,7 +337,7 @@ func TestBarrierEnvSwitchAskAtomicPreCloseAndSpillGuard(t *testing.T) {
 			return callOut("wrote", false), nil
 		})
 		h.tool(toolsdomain.ToolRead, safeRead, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
-			if toolsdomain.FileCallNeedsWorld(toolsdomain.ToolRead, inv.Args) {
+			if toolsdomain.CallNeedsWorld(toolsdomain.ToolRead, inv.Args) {
 				t.Errorf("local Read(%s) should have been atomically pre-closed", inv.Args)
 			}
 			return callOut("cloud-notes", false), nil
@@ -646,6 +646,96 @@ func TestBarrierSyncEnvSwitchErrorPreservesWorldForLocalRead(t *testing.T) {
 	res := h.results()
 	if len(res) != 2 || res[1] != "local-from-A" {
 		t.Fatalf("results = %v; want local Read to succeed on A", res)
+	}
+}
+
+// monitorTraits mirror the Monitor tool's: it needs no world by its traits,
+// so only a call carrying a command depends on the environment focus.
+var monitorTraits = tool.Traits{Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
+	Group: toolsapp.GroupShell, NoSpill: true}
+
+const (
+	monitorWithCommand = `{"description":"CI","prompt":"fix it","interval_ms":60000,"command":"true"}`
+	monitorNoCommand   = `{"description":"Reminder","prompt":"check","interval_ms":600000}`
+)
+
+// A use_environment that fails synchronously leaves the focus where it was,
+// so a Monitor with a command in the same round runs on the current focus.
+func TestBarrierMonitorAfterFailedEnvSwitchUsesCurrentFocus(t *testing.T) {
+	t.Parallel()
+	worldA := &trackingWorld{id: "A"}
+	h := newMemHarness(t,
+		turn{calls: []schema.ToolCall{
+			call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"offline_B"}`),
+			call("mon", toolsdomain.ToolMonitor, monitorWithCommand),
+		}, stop: "tool_calls"},
+		turn{text: "done", stop: "stop"})
+	h.ports = func(p *app.Ports) { p.Worlds = &staticResolver{w: worldA} }
+	h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, _ toolrt.Invocation) (toolrt.Outcome, error) {
+		return callOut(`{"error":"user machine offline_B is offline"}`, true), nil
+	})
+	h.tool(toolsdomain.ToolMonitor, monitorTraits, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		if inv.World == nil {
+			return callOut("no world", true), nil
+		}
+		return callOut("created on "+inv.World.Ref().Handle, false), nil
+	})
+
+	h.mustDrive(app.Ended)
+	if res := h.results(); len(res) != 2 || res[1] != "created on A" {
+		t.Fatalf("results = %v; want the Monitor created on focus A", res)
+	}
+}
+
+// A use_environment that asks closes a Monitor with a command in the same
+// round without running it, approved or denied, while a Monitor without a
+// command, which runs nowhere, is created as usual.
+func TestBarrierEnvSwitchAskClosesMonitorWithCommand(t *testing.T) {
+	t.Parallel()
+	worldA := &trackingWorld{id: "A"}
+	h := newMemHarness(t,
+		turn{calls: []schema.ToolCall{
+			call("env", toolsdomain.ToolUseEnvironment, `{"environment_id":"B"}`),
+			call("mon_cmd", toolsdomain.ToolMonitor, monitorWithCommand),
+			call("mon_plain", toolsdomain.ToolMonitor, monitorNoCommand),
+		}, stop: "tool_calls"},
+		turn{text: "done", stop: "stop"})
+	h.ports = func(p *app.Ports) { p.Worlds = &staticResolver{w: worldA} }
+	h.tool(toolsdomain.ToolUseEnvironment, serialEnv, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		d, err := inboxapp.ApprovalDeferred(inv.Exec, inv.Pos, "B")
+		return toolrt.Outcome{Deferred: &d}, err
+	})
+	var withCommand atomic.Int32
+	h.tool(toolsdomain.ToolMonitor, monitorTraits, func(_ context.Context, inv toolrt.Invocation) (toolrt.Outcome, error) {
+		if toolsdomain.CallNeedsWorld(toolsdomain.ToolMonitor, inv.Args) {
+			withCommand.Add(1)
+			return callOut("created with command", false), nil
+		}
+		return callOut("created", false), nil
+	})
+
+	res := h.mustDrive(app.Parked)
+	if len(res.Outcome.Waiting) != 1 || res.Outcome.Waiting[0].Ordinal != 0 {
+		t.Fatalf("waiting = %+v, want only use_environment(0)", res.Outcome.Waiting)
+	}
+	byCall := map[string]string{}
+	for _, n := range h.mem.Nodes() {
+		if n.Msg.Role == schema.Tool {
+			byCall[n.Msg.ToolCallID] = n.Msg.Content
+		}
+	}
+	if byCall["mon_cmd"] != domain.TextEnvSwitchPending || byCall["mon_plain"] != "created" {
+		t.Fatalf("results = %+v, want mon_cmd closed as env switch pending and mon_plain created", byCall)
+	}
+
+	h.mem.Answer(domain.Settlement{Key: res.Outcome.Waiting[0], Kind: domain.SettleAnswer,
+		Intent: domain.IntentApproval, Approved: false, Payload: "refused"})
+	h.mustDrive(app.Ended)
+	if n := withCommand.Load(); n != 0 {
+		t.Fatalf("Monitor with a command ran %d times, want 0", n)
+	}
+	if n := h.execCount(toolsdomain.ToolMonitor); n != 1 {
+		t.Fatalf("Monitor ran %d times, want 1 (only the one without a command)", n)
 	}
 }
 

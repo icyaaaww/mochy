@@ -14,6 +14,7 @@ import (
 	inboxtool "github.com/mochyai/mochy/internal/inbox/tool"
 	"github.com/mochyai/mochy/internal/inject"
 	memorytool "github.com/mochyai/mochy/internal/memory/tool"
+	monitortool "github.com/mochyai/mochy/internal/monitor/tool"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loopapp "github.com/mochyai/mochy/internal/run/app/loop"
 	"github.com/mochyai/mochy/internal/run/delegatetool"
@@ -31,7 +32,8 @@ import (
 // execution service (the shell tools' sessions and reads), the cloud and
 // object tools over the cloud space, the web tools on the search settings
 // (opt.Web as the deployment default, the direct fetcher behind the dial
-// guard last), the inbox ask tool and the environment tools.
+// guard last), the inbox ask tool, the environment tools and the monitor
+// tools, whose stopper TaskStop also reaches.
 func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, opt Options, env toolsapp.EnvDeps) error {
 	allow := opt.WebAllowPrivate || plan.Cfg.WebFetchAllowPrivate
 	direct, err := httpfetch.New(httpfetch.Config{Dial: envDialer(netguard.Policy{AllowPrivate: allow}),
@@ -51,7 +53,7 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 		cloudSpace = s.Files.Space
 	}
 	tools := toolsapp.GeneralTools(toolsapp.GeneralDeps{Images: s.Files.Keys, CloudSpace: cloudSpace, Conversation: s.Conv,
-		Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock})
+		Sessions: bg, Reads: bg, Worlds: s.Worlds, Clock: s.Clock, TaskStopper: monitortool.Stopper{Svc: s.Monitor}})
 	if !opt.DisableCloudSpace {
 		tools = append(tools, toolsapp.CloudTools(toolsapp.CloudDeps{Space: s.Files.Space, Clock: s.Clock, MaxFileSize: plan.Cfg.MaxFileSize})...)
 	}
@@ -68,6 +70,7 @@ func (s *stack) buildTools(ctx context.Context, plan hostdomain.DeploymentPlan, 
 		Runner:       s.Model.Router,
 		Clock:        s.Clock,
 	})...)
+	tools = append(tools, monitortool.Tools(s.Monitor)...)
 	if s.Memory != nil {
 		tools = append(tools, memorytool.MaintenanceTools(s.Memory)...)
 	}

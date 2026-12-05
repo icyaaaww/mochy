@@ -47,6 +47,13 @@
 - 我们的处理：`Agent(session_id)` 忙时同样立即返回排队回执，采用相同的投递与防重复发送提示；`session_id`、`item_id` 保留本系统格式，结果继续走已有回报路径。见[子代理输入](../subagent-input.md)。
 - 适用：Claude Code 2.1.322，本机分发包内 SendMessage 的运行中分支核对。
 
+### Monitor 与定时任务
+
+- 事实：Monitor 跑一个常驻脚本，stdout 每一行是一个事件，`timeout_ms` 必填、最长 30 分钟，到期通知后要重挂；用 `TaskStop` 停。`CronCreate` 带 `prompt`、`recurring`，`CronList` 列出。Monitor 本身没有 `prompt`，因为它的意图还在当前上下文里。
+- 后果：照搬 `timeout_ms` 会让模型按习惯传 300000，Monitor 5 分钟就结束，还会诱导它反复重挂。
+- 我们的处理：定时、检查命令统一成一个 `Monitor`（`internal/monitor/`，方案见 [Monitor](../monitor.md)）：服务端按 `interval_ms` 或 `at` 每拍跑一次命令，命令必须自己退出，这一拍的全部输出就是事件，空输出就是没事；照搬 `description`、`command`、`TaskStop`，从 `CronCreate` 取 `prompt`、`recurring`；生命周期用可选的 `expires_in_ms`（默认 7 天，最长 30 天，到期不通知）代替 `timeout_ms`；`MonitorList` 对应 `CronList`。不做 `cron` 表达式（要用时区）和 `ws`。
+- 适用：Claude Code 2026-12 版。
+
 ## Codex
 
 ### 搜索来源引用

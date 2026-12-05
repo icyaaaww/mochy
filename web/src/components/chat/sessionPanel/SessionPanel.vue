@@ -26,6 +26,7 @@ import SessionTile from './SessionTile.vue'
 import SessionComingSoon from './SessionComingSoon.vue'
 import SessionPanelSections, { type PanelSection } from './SessionPanelSections.vue'
 import type { SessionResource } from './sessionResources'
+import type { MonitorRow } from './sessionMonitors'
 
 // The session's own corner: quick switches, what it holds, what it has used.
 // drawer = a side column (a page on phones); tiles = a control-center popover.
@@ -46,6 +47,7 @@ const props = defineProps<{
   selectedImageModel?: string
   running: SessionResource[]
   ended: SessionResource[]
+  monitors: { active: MonitorRow[]; ended: MonitorRow[] }
   /** The 管理 button's text, naming what it opens: 管理 Agent, 管理模型. */
   manageLabel: string
 }>()
@@ -57,6 +59,7 @@ const emit = defineEmits<{
   compact: []
   stop: [item: SessionResource]
   open: [item: SessionResource]
+  'cancel-monitor': [row: MonitorRow]
   'update-tools': [tools: string[]]
   'update-skills': [skills: string[]]
   'select-image-model': [modelId: string]
@@ -105,6 +108,14 @@ const tiles = computed(() => ({
     on: props.running.length > 0,
     lamp: props.running.length ? ('run' as const) : undefined,
   },
+  monitor: {
+    icon: Eye,
+    label: 'Monitor',
+    // A half-width tile: a description would crowd out the count.
+    value: props.monitors.active.length ? `${props.monitors.active.length} 个运行中` : '无',
+    on: props.monitors.active.length > 0,
+    lamp: props.monitors.active.length ? ('run' as const) : undefined,
+  },
   usage: {
     icon: BarChart3,
     label: '上下文',
@@ -129,6 +140,7 @@ const sectionProps = computed(() => ({
   compacting: props.compacting,
   running: props.running,
   ended: props.ended,
+  monitors: props.monitors,
 }))
 const quickIdleNote = 'Chat 模式只对话，电脑、能力和 Skills 不生效。'
 // Areas planned but not built yet: shown as such, so they are not forgotten.
@@ -143,13 +155,6 @@ const comingSoon = [
       { title: 'gateway.yaml', detail: '读取 · MacBook Pro · 1.1 KB' },
     ],
   },
-  {
-    key: 'monitor',
-    title: 'Monitor',
-    icon: Eye,
-    preview: '2 条事件',
-    rows: [{ title: '监视 deploy.log', detail: 'Monitor · 2 条事件' }],
-  },
 ]
 
 const sectionTitle: Record<PanelSection, string> = {
@@ -157,6 +162,7 @@ const sectionTitle: Record<PanelSection, string> = {
   tools: '能力',
   skills: 'Skills',
   running: '运行中',
+  monitor: 'Monitor',
   usage: '用量',
 }
 
@@ -308,6 +314,17 @@ useEventListener(
           <SessionComingSoon :rows="soon.rows" />
         </section>
         <section>
+          <h3 class="section-head">
+            {{ sectionTitle.monitor }}
+            <span v-if="monitors.active.length" class="count">{{ monitors.active.length }}</span>
+          </h3>
+          <SessionPanelSections
+            section="monitor"
+            v-bind="sectionProps"
+            @cancel-monitor="emit('cancel-monitor', $event)"
+          />
+        </section>
+        <section>
           <h3 class="section-head">{{ sectionTitle.usage }}</h3>
           <SessionPanelSections section="usage" v-bind="sectionProps" @compact="emit('compact')" />
         </section>
@@ -369,6 +386,7 @@ useEventListener(
                   :data-coming-soon="soon.key"
                   note="开发中"
                 />
+                <SessionTile v-bind="tiles.monitor" @click="page = 'monitor'" />
               </div>
               <p v-if="quickIdle" class="quick-note">{{ quickIdleNote }}</p>
               <div class="tiles-foot">
@@ -391,6 +409,7 @@ useEventListener(
                   v-bind="sectionProps"
                   @stop="emit('stop', $event)"
                   @open="emit('open', $event)"
+                  @cancel-monitor="emit('cancel-monitor', $event)"
                   @update-tools="emit('update-tools', $event)"
                   @update-skills="emit('update-skills', $event)"
                   @compact="emit('compact')"

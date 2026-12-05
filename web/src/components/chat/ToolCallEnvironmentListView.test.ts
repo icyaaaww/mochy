@@ -3,7 +3,10 @@ import { createPinia } from 'pinia'
 import { describe, expect, it } from 'vitest'
 import ToolCallBubble from './ToolCallBubble.vue'
 import ToolCallEnvironmentListView from './ToolCallEnvironmentListView.vue'
-import type { FriendlyEnvironmentInfo, FriendlyEnvironmentListView } from './toolCallFriendly'
+import type {
+  FriendlyEnvironmentInfo,
+  FriendlyEnvironmentListView,
+} from './environmentTools/environmentToolView'
 
 function env(overrides: Partial<FriendlyEnvironmentInfo> = {}): FriendlyEnvironmentInfo {
   return {

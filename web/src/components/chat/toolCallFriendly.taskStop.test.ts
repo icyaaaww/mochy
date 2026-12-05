@@ -68,6 +68,20 @@ describe('TaskStop friendly view', () => {
     expect(view).toMatchObject({ shortId: '7c9e6679', status: '' })
   })
 
+  it('shows a stopped monitor on the same card', () => {
+    const id = 'm0123456789abcdef0123456789abcdef'
+    const result = { id, tool: 'Monitor', status: 'cancelled' }
+    expect(stopView('TaskStop', { task_id: id }, result, done)).toEqual({
+      kind: 'task-stop',
+      displayName: '停止后台任务',
+      taskId: id,
+      shortId: 'm0123456',
+      tool: 'Monitor',
+      status: 'cancelled',
+      cancelRequested: false,
+    })
+  })
+
   it('falls back to the raw view for a result that is not a task', () => {
     expect(buildFriendlyToolView('TaskStop', {}, { id: taskId }, done)).toBeNull()
   })

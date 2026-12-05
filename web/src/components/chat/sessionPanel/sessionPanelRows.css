@@ -60,6 +60,9 @@ button.row[role='menuitemradio'][aria-checked='true']:hover:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.row-main small.is-error {
+  color: var(--danger-ink);
+}
 .row-icon,
 .row-check {
   flex-shrink: 0;

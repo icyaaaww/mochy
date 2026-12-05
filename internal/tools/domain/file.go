@@ -21,13 +21,23 @@ type fileCallArgs struct {
 	Path     string `json:"path"`
 }
 
-// FileCallNeedsWorld reports whether a call of the file tool name with JSON
-// arguments args reaches a native path of the environment's World: Read,
-// Write and Edit by file_path, Glob by pattern and path. A space or
-// attachment reference does not, and neither does one the tool refuses
-// before reaching the World. Any other tool reports false; malformed JSON
-// reports true (fail-closed).
-func FileCallNeedsWorld(name, args string) bool {
+// CallNeedsWorld reports whether a call of tool name with JSON arguments
+// args reaches the environment's World: Read, Write and Edit by a native
+// file_path, Glob by a native pattern and path, and Monitor by a non-blank
+// command. A space or attachment reference does not, a Monitor without a
+// command does not, and neither does a call the tool refuses before
+// reaching the World. Any other tool reports false; malformed JSON reports
+// true (fail-closed).
+func CallNeedsWorld(name, args string) bool {
+	if name == ToolMonitor {
+		var a struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal([]byte(CallArgs(args)), &a); err != nil {
+			return true
+		}
+		return strings.TrimSpace(a.Command) != ""
+	}
 	if name != ToolRead && name != ToolWrite && name != ToolEdit && name != ToolGlob {
 		return false
 	}

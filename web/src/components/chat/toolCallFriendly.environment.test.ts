@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseToolArgs } from './toolCallFormat'
-import { buildFriendlyToolView, type FriendlyEnvironmentView } from './toolCallFriendly'
+import type { FriendlyEnvironmentView } from './environmentTools/environmentToolView'
+import { buildFriendlyToolView } from './toolCallFriendly'
 
 function envView(...args: Parameters<typeof buildFriendlyToolView>): FriendlyEnvironmentView {
   const view = buildFriendlyToolView(...args)

@@ -175,7 +175,9 @@ func (b *AwaitBackground) Await(ctx context.Context, p AwaitPayload, lease kerne
 	if cause != nil {
 		cancel(cause)
 	}
-	stop := detachOnYield(actx, cancel, yield)
+	// ErrYielded is not execdomain.ErrStopped, so the world process is
+	// detached, not killed.
+	stop := kernel.CancelOnClose(actx, cancel, yield, ErrYielded)
 	defer stop()
 	o, err := b.await(actx, p.Scope, p.Deferred, emit)
 	if err != nil {
@@ -192,22 +194,6 @@ func (b *AwaitBackground) Await(ctx context.Context, p AwaitPayload, lease kerne
 		c.Outcome = execdomain.Outcome{Status: execdomain.Cancelled}
 	}
 	return c, true, nil
-}
-
-// detachOnYield cancels the await with ErrYielded once yield closes. The
-// cause is not execdomain.ErrStopped, so the world process is detached, not
-// killed.
-func detachOnYield(ctx context.Context, cancel context.CancelCauseFunc, yield <-chan struct{}) (stop func()) {
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-yield:
-			cancel(ErrYielded)
-		case <-ctx.Done():
-		case <-done:
-		}
-	}()
-	return func() { close(done) }
 }
 
 // ReleaseCancelled releases the background call whose await item a stop

@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Laptop, Server } from '@/shared/icons'
-import type { FriendlyEnvironmentListView, FriendlyEnvironmentState } from './toolCallFriendly'
+import type {
+  FriendlyEnvironmentListView,
+  FriendlyEnvironmentState,
+} from './environmentTools/environmentToolView'
 
 const props = defineProps<{
   list: FriendlyEnvironmentListView

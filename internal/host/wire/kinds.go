@@ -5,6 +5,7 @@ import (
 	"fmt"
 	memoryapp "github.com/mochyai/mochy/internal/memory/app"
 	memoryworker "github.com/mochyai/mochy/internal/memory/worker"
+	monitorworker "github.com/mochyai/mochy/internal/monitor/worker"
 	"log/slog"
 	"slices"
 	"strings"
@@ -42,6 +43,8 @@ type Jobs struct {
 	Clock kernel.Clock
 	// Memory runs the memory kinds; nil registers none.
 	Memory *memoryapp.Service
+	// Monitor runs monitor.fire, one tick of a monitor, and monitor.purge.
+	Monitor monitorworker.Monitors
 	// Machine is machine.sweep, when user machines are on.
 	Machine []workapp.KindReg
 }
@@ -61,6 +64,7 @@ func (j Jobs) kinds(reg *workapp.Registry) []workapp.KindReg {
 		workworker.Kinds(j.Items, reg, j.Clock),
 		filesworker.Kinds(j.Reclaim),
 		captureworker.Kinds(j.Sweep, j.Clock),
+		monitorworker.Kinds(j.Monitor, j.Clock),
 	)
 }
 
@@ -88,7 +92,7 @@ func excluded(name string, exclude []string) bool {
 }
 
 // JoinPurges queues work.purge, the current minute's execution.purge link,
-// capture.sweep and conversation.purge, keeping the ones already queued (old
+// capture.sweep, conversation.purge and monitor.purge, keeping the ones already queued (old
 // execution_repo.go:53-58). A failure is only logged, as before: cleanup
 // waits for the next boot.
 func (s *stack) JoinPurges(ctx context.Context) {
@@ -100,6 +104,9 @@ func (s *stack) JoinPurges(ctx context.Context) {
 			return err
 		}
 		if err := runworker.JoinPurge(ctx, tx, s.Queue); err != nil {
+			return err
+		}
+		if err := monitorworker.JoinPurge(ctx, tx, s.Queue); err != nil {
 			return err
 		}
 		if err := s.Machine.joinSweep(ctx, tx, s.Queue); err != nil {

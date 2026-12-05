@@ -134,7 +134,7 @@ flowchart LR
 - **work**（待办任务）：
   - Enqueue 和 Reschedule 的执行时刻 at 用 App time 算。
   - 认领查询把 `Clock.Now()` 当参数传进去，比较 `due_at <= $now`（D-clock-3）。这样 due_at 的写入和比较用的是同一种时钟，换成逻辑时钟后到期照样能触发。
-  - 调度循环等到最近的 due 时刻，醒来后重新读 min(due_at)。也被 Hint 和 Resync 提前叫醒，不设等待上限（D-r2-8）。
+  - 调度循环等到最近的 due 时刻，醒来后重新读 min(due_at)。也被 Hint 和 Resync 提前叫醒（D-r2-8）。单次等待最多 1 分钟：due_at 是持久化的墙钟时刻，而墙钟的计时器只算醒着的时间，机器睡过 due 时不设上限就会晚整个睡眠时长（D-monitor-1）。
   - 没有续租。进程存活行的续期是 store 的机制节奏，用真实时间，判断用 DB 时钟，不用 Clock（D-r2-3）。
 - **inbox**：问题的离开截止、30s 在场租约是否过期、结算时刻。
 - **run**：委派任务的前台等待截止、自动转后台的截止，以及 run 的开始和结束时间戳。

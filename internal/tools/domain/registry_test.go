@@ -91,7 +91,7 @@ func TestFreeze(t *testing.T) {
 	}
 }
 
-func TestFileCallNeedsWorld(t *testing.T) {
+func TestCallNeedsWorld(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		tool string
@@ -124,10 +124,23 @@ func TestFileCallNeedsWorld(t *testing.T) {
 		{"glob retired path", ToolGlob, `{"pattern":"*.go","path":"files://a"}`, false},
 		{"glob malformed json", ToolGlob, `{bad`, true},
 		{"other tool", "Grep", `{"pattern":"a","path":"/src"}`, false},
+		// Monitor runs its check command in the World; without one it only
+		// wakes the conversation.
+		{"monitor command", ToolMonitor, `{"description":"d","prompt":"p","interval_ms":60000,"command":"true"}`, true},
+		{"monitor padded command", ToolMonitor, `{"command":"  make check  "}`, true},
+		{"monitor no command", ToolMonitor, `{"description":"d","prompt":"p","at":"2026-12-05T09:00:00Z"}`, false},
+		{"monitor blank command", ToolMonitor, `{"command":" \t\n "}`, false},
+		{"monitor null command", ToolMonitor, `{"command":null}`, false},
+		{"monitor empty args", ToolMonitor, ``, false},
+		{"monitor malformed json", ToolMonitor, `{bad`, true},
+		{"monitor command not a string", ToolMonitor, `{"command":5}`, true},
+		{"monitor list", ToolMonitorList, `{}`, false},
+		{"monitor name case", "monitor", `{"command":"true"}`, false},
+		{"exec_command left to traits", ToolExecCommand, `{"cmd":"true"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := FileCallNeedsWorld(tc.tool, tc.args); got != tc.want {
-				t.Fatalf("FileCallNeedsWorld(%s, %q) = %v, want %v", tc.tool, tc.args, got, tc.want)
+			if got := CallNeedsWorld(tc.tool, tc.args); got != tc.want {
+				t.Fatalf("CallNeedsWorld(%s, %q) = %v, want %v", tc.tool, tc.args, got, tc.want)
 			}
 		})
 	}

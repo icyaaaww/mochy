@@ -121,6 +121,13 @@ Edit 先按行裁剪首尾相同的上下文行、各保留一行中性上下文
 - 代码：`src/components/chat/sessionTools/ToolCallSessionDetails.vue`、`sessionToolView.ts`
 - 测试：`src/components/chat/sessionTools/ToolCallSessionDetails.test.ts`、`ToolCallSessionView.test.ts`
 
+### Monitor 工具卡：头部写说明和节拍，详情写任务、命令和时间；停止沿用 TaskStop 卡
+
+`Monitor` 卡头写"创建 Monitor"、说明和节拍（"每 10 分钟"，只触发一次时加"· 一次"；定时型写"定时 12月5日 09:00"；日期用汉字写，因为界面字体里空格太窄，"12-05 09:00"两串数字会粘在一起），详情写任务、检查命令（长的走内层折叠）、首次检查（定时型写"定时"）和到期时间。`MonitorList` 卡头写"查看 Monitor"和个数，详情每个 Monitor 一行：说明、状态（运行中或结束原因）、已触发次数、最后一次错误。调用失败或结果是 `{error}` 时保留卡片，卡头不写节拍（没有建成）；结果没有 `task_id` 或 `monitors` 时走原始视图。展开收起和其他工具卡一样（第 2 节）：流式时跟随"自动展开工具"偏好。`TaskStop` 停 Monitor 时结果是 `{id, tool: "Monitor", status}`，和停后台任务是同一张卡：`cancelled` 写"Monitor · 已取消"，别的状态说明它早已结束，写"Monitor · 已结束（失败）"这样，免得结束原因读成停止失败。
+
+- 代码：`src/components/chat/monitorTools/monitorToolView.ts`、`ToolCallMonitorDetails.vue`
+- 测试：`src/components/chat/monitorTools/monitorToolView.test.ts`、`ToolCallMonitorView.test.ts`；`src/components/chat/toolCallFriendly.taskStop.test.ts`「shows a stopped monitor on the same card」
+
 ### 命令结果按固定头部逐字解析，不符合格式的整段当输出显示
 
 头部是：可选的说明行，`Wall time`，退出码行或"仍在运行"行，可选的 `Original token count`，可选的"全文已保存到某路径"或"全文没能保存"，然后 `Output:`。只认结果开头的那一段，输出里长得像的行不算。这几句英文是和后端的文本契约，两边要一起改。
@@ -166,11 +173,11 @@ Edit 先按行裁剪首尾相同的上下文行、各保留一行中性上下文
 
 ### 被一个标签整体包住的隐藏消息显示成居中提示药丸，纯文本回退原文；通知不打断回复分组
 
-只对 `hidden` 的消息生效。能认出的显示具体文案（后台任务完成/失败、后台命令可能在等输入、已提醒更新待办、已载入记忆、已附上委派说明），其他被单个标签包住的统一写"系统提示"，没有标签的纯文本照原文显示。药丸末尾的 `</>` 图标展开原文，展开状态在行重挂后保留；折叠时原文 `inert`（写成 `cond || undefined`，见 [../knowledge/libraries.md](../knowledge/libraries.md)「`:inert="false"` 在 jsdom 里会留下属性」）。一条通知插在两轮之间开启新 run 时，上一条回复的重试和新标题都保留，从历史恢复时分组与直播时相同。
+只对 `hidden` 的消息生效。能认出的显示具体文案（后台任务完成/失败、后台命令可能在等输入、"Monitor 已触发：<说明>"、"Monitor 已停止（检查连续失败）：<说明>"或"Monitor 已停止（环境已不可用）：<说明>"，说明为空时用 Monitor 的 id、已提醒更新待办、已载入记忆、已附上委派说明），其他被单个标签包住的统一写"系统提示"，没有标签的纯文本照原文显示。药丸末尾的 `</>` 图标展开原文，展开状态在行重挂后保留；折叠时原文 `inert`（写成 `cond || undefined`，见 [../knowledge/libraries.md](../knowledge/libraries.md)「`:inert="false"` 在 jsdom 里会留下属性」）。一条通知插在两轮之间开启新 run 时，上一条回复的重试和新标题都保留，从历史恢复时分组与直播时相同。
 
 - 为什么：居中表示"系统发生的事"，这是 IM 的位置约定；它们是给模型的上下文，不是对话。
 - 代码：`src/features/chat/utils/systemNotice.ts` 的 `systemNoticeLabel`；`src/components/chat/SystemNoticePill.vue`
-- 测试：`src/features/chat/utils/systemNotice.test.ts`「leaves ordinary messages alone, even when they look like context」；`src/components/chat/ChatCard.hiddenTurn.test.ts`「restores the same reply grouping from saved notices」；展开原文无测试
+- 测试：`src/features/chat/utils/systemNotice.test.ts`「leaves ordinary messages alone, even when they look like context」「labels a monitor %s notice with its reason and description」「names a monitor notice without a description by its id」；`src/features/chat/mappers/displayMetadata.monitor.test.ts`；`src/components/chat/ChatCard.hiddenTurn.test.ts`「restores the same reply grouping from saved notices」；展开原文无测试
 
 ### 子代理后续运行
 

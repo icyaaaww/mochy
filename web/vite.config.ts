@@ -159,7 +159,7 @@ function preloadBootRoute(): Plugin {
 // Gzipped bytes a cold start downloads (the boot set above) and the whole app's JS and CSS.
 // Bytes are exact on every machine, unlike load times, so they can fail the build. The
 // ceilings sit about 10% above the size when they were set; lower them when the app shrinks.
-const BUNDLE_BUDGET_KIB = { boot: 665, all: 1615 } // bumped 2026-12-04 from 660/1610 (at 663/1612 auth+client-executor baseline) for sparse agent overrides and SSE preset sync
+const BUNDLE_BUDGET_KIB = { boot: 668, all: 1617 } // bumped 2026-12-05 from 665/1615 for the Monitor panel, tool cards and notices (CI image build: main 664/1613, with Monitor 667/1615)
 
 function bundleBudget(): Plugin {
   return {

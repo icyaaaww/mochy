@@ -29,16 +29,18 @@ import (
 // group and in chat mode, which has no other tool and no skill (old
 // biz/chat_usecase.go buildAgent: configureBackgroundTools and
 // configureAskUser after the selected tools, whatever the mode).
+// MonitorList is in every run too, and Monitor comes with the shell group;
+// neither has a place of its own in the order, so both follow the rest.
 func TestRunToolOrder(t *testing.T) {
 	t.Parallel()
 	matrix.Run(t, wire.Migrations(), func(t *testing.T, db store.DB) {
 		p, up := toolOrderRig(t, db, 11, memorydomain.Config{})
 		full := []string{"exec_command", "use_environment", "query_environments",
 			"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree", "WebSearch", "WebFetch",
-			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}
+			"activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "Monitor", "MonitorList"}
 		withS3 := slices.Insert(slices.Clone(full), slices.Index(full, "WebSearch"), "get_download_url", "get_object_info")
-		every := []string{"TaskStop", "write_stdin", "AskUserQuestion"}
-		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion"}
+		every := []string{"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}
+		everyAgent := []string{"Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}
 		pdf := []string{"pdf"}
 		for i, tc := range []struct {
 			sel  tool.Selection
@@ -49,16 +51,17 @@ func TestRunToolOrder(t *testing.T) {
 			{tool.Selection{Mode: "agent", Groups: []string{"runner", "web"}, Skills: pdf}, full},
 			{tool.Selection{Mode: "agent", Groups: []string{"web", "s3", "runner"}, Skills: pdf}, withS3},
 			{tool.Selection{Mode: "agent", Groups: []string{"s3"}},
-				[]string{"get_download_url", "get_object_info", "Read", "TaskStop", "write_stdin", "AskUserQuestion"}},
+				[]string{"get_download_url", "get_object_info", "Read", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"web"}, Skills: pdf},
-				[]string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}},
+				[]string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"shell"}},
-				[]string{"exec_command", "use_environment", "query_environments", "Read", "TaskStop", "write_stdin", "AskUserQuestion"}},
+				[]string{"exec_command", "use_environment", "query_environments", "Read", "TaskStop", "write_stdin", "AskUserQuestion",
+					"Monitor", "MonitorList"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"fs", "todo"}},
 				[]string{"Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "cloud_pull", "cloud_push", "cloud_tree",
-					"TaskStop", "write_stdin", "AskUserQuestion"}},
+					"TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}},
 			{tool.Selection{Mode: "agent", Groups: []string{"image"}},
-				[]string{"Read", "generate_image", "TaskStop", "write_stdin", "AskUserQuestion"}},
+				[]string{"Read", "generate_image", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}},
 			{tool.Selection{Mode: "agent", Groups: []string{}}, everyAgent},
 			{tool.Selection{Mode: "chat", Groups: []string{}}, every},
 		} {
@@ -89,7 +92,7 @@ func TestRetiredMemoriesGroupStillRuns(t *testing.T) {
 		for _, tool := range upRequests(t, up)[0].Tools {
 			got = append(got, tool.Function.Name)
 		}
-		want := []string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion"}
+		want := []string{"WebSearch", "WebFetch", "Read", "Grep", "activate_skill", "TaskStop", "write_stdin", "AskUserQuestion", "MonitorList"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("got %v, want %v", got, want)
 		}

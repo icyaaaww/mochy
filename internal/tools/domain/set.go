@@ -30,6 +30,13 @@ const ToolUseEnvironment = "use_environment"
 // ToolGenerateImage is the image-generation tool's model-facing name.
 const ToolGenerateImage = "generate_image"
 
+// Names of the monitor tools: Monitor starts a monitor, MonitorList lists
+// the tree's monitors.
+const (
+	ToolMonitor     = "Monitor"
+	ToolMonitorList = "MonitorList"
+)
+
 // ToolSet is the tools of one round in model order (modelOrder), so the
 // same input always gives the same order and the prompt cache stays stable.
 type ToolSet[I any] struct {

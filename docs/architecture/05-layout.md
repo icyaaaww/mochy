@@ -119,6 +119,8 @@ mochy/
 │   ├── httpapi/  worker/  tool/  inject/
 ├── capture/                       # L8
 │   ├── domain/  app/  worker/  data/
+├── monitor/                       # L8，定时源与检查命令（docs/monitor.md）
+│   ├── domain/  app/  data/  worker/  tool/  httpapi/
 │
 ├── host/                          # L9 交付与组合根
 │   ├── domain/  app/
@@ -241,6 +243,7 @@ flowchart TB
   end
   subgraph L8["L8"]
     capture["capture"]
+    monitor["monitor"]
   end
   subgraph L7["L7"]
     run["run"]
@@ -284,6 +287,9 @@ flowchart TB
   cmd --> providers
   providers --> caps
   wire --> capture
+  wire --> monitor
+  monitor --> run
+  monitor --> environment
   wire --> activity
   wire --> memory
   capture --> caps

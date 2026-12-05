@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	memoryapp "github.com/mochyai/mochy/internal/memory/app"
+	monitorapp "github.com/mochyai/mochy/internal/monitor/app"
 	"io"
 	"log/slog"
 	"sync"
@@ -94,6 +95,7 @@ type stack struct {
 	Capture  *captureStack
 	// Memory is nil where the deployment has memory off.
 	Memory           *memoryapp.Service
+	Monitor          *monitorapp.Service
 	maintenanceWorld execenv.World
 	memoryDir        string
 

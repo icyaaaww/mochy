@@ -1,17 +1,7 @@
-import {
-  computed,
-  inject,
-  onScopeDispose,
-  provide,
-  ref,
-  watch,
-  type InjectionKey,
-  type Ref,
-} from 'vue'
-import { chatApiClient } from '@/shared/api/base'
-import { useChatStore } from '../stores/chatStore'
+import { computed, inject, provide, type InjectionKey, type Ref } from 'vue'
 import type { BackgroundTaskStatus, ToolCallState } from '../types'
 import { parseBackgroundTaskMeta } from '../mappers/displayMetadata'
+import { useTreeList } from './treeList'
 
 export interface BackgroundTask {
   session_id?: string
@@ -83,68 +73,11 @@ export function useBackgroundTasks(
   conversationId: Ref<string | null | undefined>,
   treeId?: Ref<string | null | undefined>
 ) {
-  const store = useChatStore()
-  const tasks = ref<BackgroundTask[]>([])
-  const resolvedTreeId = computed(() => {
-    const id = conversationId.value
-    if (!id) return undefined
-    return treeId?.value || store.treeIdOf(id) || id
-  })
-  let generation = 0
-  let disposed = false
-  let retry: ReturnType<typeof setTimeout> | undefined
-  const refresh = async () => {
-    const tree = resolvedTreeId.value
-    const current = ++generation
-    if (retry) clearTimeout(retry)
-    if (!tree) {
-      tasks.value = []
-      return
-    }
-    try {
-      const response = await chatApiClient.get<{ tasks: BackgroundTask[] }>(
-        `/api/trees/${encodeURIComponent(tree)}/tasks`
-      )
-      if (!disposed && current === generation && tree === resolvedTreeId.value)
-        tasks.value = response.data.tasks
-    } catch {
-      if (!disposed && current === generation) retry = setTimeout(() => void refresh(), 3000)
-    }
-  }
-  const cancel = async (taskId: string) => {
-    const tree = resolvedTreeId.value
-    if (!tree) return
-    const response = await chatApiClient.post<BackgroundTask>(
-      `/api/trees/${encodeURIComponent(tree)}/tasks/${encodeURIComponent(taskId)}/cancel`
-    )
-    if (disposed || tree !== resolvedTreeId.value) return
-    const index = tasks.value.findIndex((task) => task.id === taskId)
-    if (index >= 0) tasks.value[index] = response.data
-    else tasks.value.push(response.data)
-    void refresh()
-  }
-  watch(
-    resolvedTreeId,
-    () => {
-      tasks.value = []
-      void refresh()
-    },
-    { immediate: true }
-  )
-  watch(
-    () => (conversationId.value ? store.activities[conversationId.value]?.version : undefined),
-    () => void refresh()
-  )
-  const onFocus = () => void refresh()
-  window.addEventListener('focus', onFocus)
-  window.addEventListener('online', onFocus)
-  onScopeDispose(() => {
-    disposed = true
-    generation++
-    if (retry) clearTimeout(retry)
-    window.removeEventListener('focus', onFocus)
-    window.removeEventListener('online', onFocus)
-  })
+  const {
+    items: tasks,
+    refresh,
+    cancel,
+  } = useTreeList<BackgroundTask, 'tasks'>(conversationId, 'tasks', { treeId })
   const running = computed(() => tasks.value.some((task) => task.status === 'running'))
   provide(backgroundTasksKey, { tasks, cancel, running })
   return { tasks, refresh, cancel, running }

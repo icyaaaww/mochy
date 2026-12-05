@@ -27,6 +27,32 @@ describe('systemNoticeLabel', () => {
     expect(systemNoticeLabel(notice('anything', { systemReminder }))).toBe(label)
   })
 
+  it.each([
+    ['fired', 'Monitor 已触发：CI 状态'],
+    ['check_failing', 'Monitor 已停止（检查连续失败）：CI 状态'],
+    ['environment_gone', 'Monitor 已停止（环境已不可用）：CI 状态'],
+  ] as const)('labels a monitor %s notice with its reason and description', (status, label) => {
+    const systemReminder = {
+      type: 'monitor',
+      monitor_id: 'm1',
+      description: 'CI 状态',
+      status,
+      output: '',
+    } as const
+    expect(systemNoticeLabel(notice('anything', { systemReminder }))).toBe(label)
+  })
+
+  it('names a monitor notice without a description by its id', () => {
+    const systemReminder = {
+      type: 'monitor',
+      monitor_id: 'm1',
+      description: '',
+      status: 'fired',
+      output: '',
+    } as const
+    expect(systemNoticeLabel(notice('anything', { systemReminder }))).toBe('Monitor 已触发：m1')
+  })
+
   it('labels a command that may be waiting for input', () => {
     const systemReminder = { type: 'background_task_input', task_id: 't', tail: '' } as const
     expect(systemNoticeLabel(notice('anything', { systemReminder }))).toBe('后台命令可能在等待输入')

@@ -23,7 +23,7 @@ func follow(ctx context.Context, sc toolrt.Scope, key execenv.StartKey, tl *doma
 	for {
 		rctx, cancel := ctx, context.CancelFunc(func() {})
 		if check {
-			rctx, cancel = clockTimeout(ctx, clock, last.Add(domain.AwaitInputSilence).Sub(clock.Now()))
+			rctx, cancel = kernel.ClockTimeout(ctx, clock, last.Add(domain.AwaitInputSilence).Sub(clock.Now()))
 		}
 		c, err := sc.World.Process().Read(rctx, key, tl.End(), 1<<16)
 		cancel()
@@ -42,7 +42,7 @@ func follow(ctx context.Context, sc toolrt.Scope, key execenv.StartKey, tl *doma
 			// from a fixed offset, so another round loses nothing. A call
 			// that stays unreachable past its yield goes to the background,
 			// where the machine's own offline wait takes over.
-			if err := pause(ctx, clock, domain.WorldRetry); err != nil {
+			if err := kernel.Pause(ctx, clock, domain.WorldRetry); err != nil {
 				return nil, err
 			}
 			continue
@@ -66,33 +66,6 @@ func follow(ctx context.Context, sc toolrt.Scope, key execenv.StartKey, tl *doma
 			return c.Exit, nil
 		}
 	}
-}
-
-// pause waits d, or less when ctx ends first.
-func pause(ctx context.Context, clock kernel.Clock, d time.Duration) error {
-	t := clock.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C():
-		return nil
-	}
-}
-
-// clockTimeout is ctx cancelled once d has passed on clock.
-func clockTimeout(ctx context.Context, clock kernel.Clock, d time.Duration) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(ctx)
-	t := clock.NewTimer(max(d, 0))
-	go func() {
-		defer t.Stop()
-		select {
-		case <-t.C():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, cancel
 }
 
 // saveTimeout bounds saving a read's full output (910e189 execEnvTimeout).

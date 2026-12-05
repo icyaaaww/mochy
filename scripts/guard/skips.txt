@@ -49,6 +49,7 @@ skip internal/activity/data TestEveryLiveFollowerReachesTheFinalSnapshot(/sqlite
 skip internal/inbox/data TestSameKeyEnqueueRacePG/sqlite always PG only: the race needs concurrent writers, which SQLite's one writer cannot give
 skip internal/inbox/data TestClaimWithdrawDeleteRacePG/sqlite always PG only: the race needs concurrent writers, which SQLite's one writer cannot give
 skip internal/inbox/data TestConcurrentEnqueueAtBoundAndClaimEachItemOncePG/sqlite always PG only: the bound and the claim race need concurrent writers, which SQLite's one writer cannot give
+skip internal/monitor/app Test(StopCommittedFirstDeliversNothing|DeliveryCommittedFirstThenStops|ParentAndSubAgentRaceForTheLastSlot|ConcurrentReplaysOfOneCallCreateOnce|StopRacingDeadConverges)PG/sqlite always PG only: each order holds one transaction's row or tree lock while a second waits on it, which SQLite's one writer cannot interleave
 skip internal/execution/data TestFollowResyncAfterLostHint/sqlite always PG only: SQLite takes one process per state directory
 skip internal/execution/data TestBatchFlushSkipsLockedStream/sqlite always PG only: SQLite's one writer serializes every write Tx by design
 skip internal/execution/data Test(BackgroundToolLifecycle|FollowReadersParkedReadNothing|StopReachesHolderAfterPeerExpiry)/sqlite always PG only: these cases need a second process sharing the store, which one state directory forbids

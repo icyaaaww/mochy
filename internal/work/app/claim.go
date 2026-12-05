@@ -184,15 +184,21 @@ func (u ClaimLoop) orphans(ctx context.Context) (views []domain.ClaimableView, f
 	return out, false
 }
 
+// maxWait bounds one timed wait. Due is a persisted wall time, and the wall
+// Clock's timers count awake time only, so a machine that sleeps through a
+// Due would otherwise wake the loop the whole sleep late (kernel.Clock).
+const maxWait = time.Minute
+
 // wait blocks until something may be claimable and reports a Resync. A
-// non-zero next, the round's first Due after its now, arms a Clock timer.
+// non-zero next, the round's first Due after its now, arms a Clock timer of
+// at most maxWait; a wait that ends before next is just another round.
 // An item already due that the round left is waiting for its FenceKey:
 // the commit that frees the key hints ready, and a holder that dies brings
 // a Resync.
 func (u ClaimLoop) wait(ctx context.Context, ready <-chan store.Hint, next time.Time) (<-chan store.Hint, bool) {
 	var due <-chan time.Time
 	if !next.IsZero() {
-		t := u.Clock.NewTimer(next.Sub(u.Clock.Now()))
+		t := u.Clock.NewTimer(min(next.Sub(u.Clock.Now()), maxWait))
 		defer t.Stop()
 		due = t.C()
 	}

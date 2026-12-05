@@ -26,6 +26,7 @@ import (
 	memorydata "github.com/mochyai/mochy/internal/memory/data"
 	memoryhttp "github.com/mochyai/mochy/internal/memory/httpapi"
 	modelhttp "github.com/mochyai/mochy/internal/model/httpapi"
+	monitorhttp "github.com/mochyai/mochy/internal/monitor/httpapi"
 	runhttp "github.com/mochyai/mochy/internal/run/httpapi"
 	runsse "github.com/mochyai/mochy/internal/run/sse"
 	"github.com/mochyai/mochy/internal/store"
@@ -52,6 +53,7 @@ func (s *stack) nativeMuxes() (rest, stream *http.ServeMux) {
 	hostuihttp.Register(rest, s.screen, slog.Default())
 	s.registerCapture(rest)
 	s.registerMemory(rest)
+	monitorhttp.Register(rest, s.Monitor)
 	s.registerAgent(rest)
 	s.registerModel(rest)
 	s.registerUsage(rest)

@@ -83,6 +83,35 @@ describe('ToolCallBubble TaskStop', () => {
     expect(wrapper.get('.tool-header').text()).toContain('Bash · 正在停止')
   })
 
+  it.each([
+    ['cancelled', '已取消'],
+    ['done', '已结束（已完成）'],
+    ['expired', '已结束（已过期）'],
+    ['check_failing', '已结束（检查连续失败）'],
+    ['environment_gone', '已结束（环境已不可用）'],
+    ['branch_deleted', '已结束（对话已删除）'],
+    ['failed', '已结束（失败）'],
+  ])('names how a stopped monitor stands, an earlier end as such (%s)', (status, label) => {
+    const id = 'm0123456789abcdef0123456789abcdef'
+    const wrapper = mountBubble({
+      name: 'TaskStop',
+      args: { task_id: id },
+      status: 'done',
+      result: JSON.stringify({ id, tool: 'Monitor', status }),
+    })
+    expect(wrapper.get('.tool-header').text()).toContain(`Monitor · ${label}`)
+  })
+
+  it('shows a status it has no label for as it came', () => {
+    const wrapper = mountBubble({
+      name: 'TaskStop',
+      args: { task_id: taskId },
+      status: 'done',
+      result: JSON.stringify({ id: taskId, tool: 'Bash', status: 'paused' }),
+    })
+    expect(wrapper.get('.tool-header').text()).toContain('Bash · paused')
+  })
+
   it('keeps a failure on its header above the error', () => {
     const wrapper = mountBubble({
       name: 'TaskStop',

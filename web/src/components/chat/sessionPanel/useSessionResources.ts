@@ -3,15 +3,19 @@ import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { useChatStore } from '@/features/chat/stores/chatStore'
 import { useBackgroundTasks } from '@/features/chat/composables/backgroundTasks'
+import { useMonitors } from '@/features/chat/composables/monitors'
 import { cancelRun, type Conversation, type Message } from '@/features/chat'
 import { sessionResources, type SessionResource } from './sessionResources'
+import { monitorRows, type MonitorRow } from './sessionMonitors'
 
-/** The open branch's background tasks and sub-agents, live, with Stop and Open.
+/** The open branch's background tasks and sub-agents, live, with Stop and Open, and the
+ * conversation's monitors with Cancel, read while the panel is `open`.
  * Also provides the task list to the tool cards below, so it is fetched once. */
 export function useSessionResources(input: {
   conversationId: Ref<string | null | undefined>
   conversation: Ref<Conversation | undefined>
   messages: Ref<readonly Message[]>
+  open: Ref<boolean>
 }) {
   const store = useChatStore()
   const { conversations, activities } = storeToRefs(store)
@@ -60,5 +64,26 @@ export function useSessionResources(input: {
   function open(item: SessionResource) {
     if (item.sessionId) void router.push({ name: 'conversation', params: { id: item.sessionId } })
   }
-  return { running, ended, stop, open }
+
+  const monitorList = useMonitors(input.conversationId, treeId, input.open)
+  const cancelling = reactive(new Set<string>())
+  const cancelFailed = reactive(new Set<string>())
+  // A failed cancel is told until the list is read again, which shows where the monitor stands.
+  watch(monitorList.monitors, () => cancelFailed.clear())
+  const monitors = computed(() =>
+    monitorRows(monitorList.monitors.value, monitorList.now.value, cancelling, cancelFailed)
+  )
+  // A cancel answers with the monitor's ended state, so its row leaves the active once it lands.
+  async function cancelMonitor(row: MonitorRow) {
+    cancelling.add(row.id)
+    cancelFailed.delete(row.id)
+    try {
+      await monitorList.cancel(row.id)
+    } catch {
+      cancelFailed.add(row.id)
+    } finally {
+      cancelling.delete(row.id)
+    }
+  }
+  return { running, ended, stop, open, monitors, cancelMonitor }
 }

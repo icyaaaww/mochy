@@ -45,7 +45,8 @@ func StreamEntryContinues(it domain.Item, continues bool) runevent.InboxEntry {
 // the node delivering it.
 func StreamMessageID(it domain.Item) string { return wire.InboxClientID(int64(it.Seq())) }
 
-// NoticeDisplay identifies a peer message or task notification in the client.
+// NoticeDisplay identifies a peer message, task notification or monitor
+// notice in the client.
 func NoticeDisplay(it domain.Item) json.RawMessage {
 	if p := it.Content().Peer; p != nil {
 		b, _ := json.Marshal(map[string]any{"session_message": map[string]any{"from_session_id": p.Session, "from_run_id": p.Run, "item_id": it.ID(), "sent_at": it.QueuedAt(), "message": it.Content().Text}})
@@ -55,6 +56,9 @@ func NoticeDisplay(it domain.Item) json.RawMessage {
 		return nil
 	}
 	n := it.Content().Notice
+	if m := n.Monitor; m != nil {
+		return monitorDisplay(*m)
+	}
 	if n.TaskID == "" {
 		// Items written before the typed task id was added keep the compact
 		// marker; new background notices always carry TaskID.
@@ -79,6 +83,23 @@ func NoticeDisplay(it domain.Item) json.RawMessage {
 		display["output_ref"] = n.OutputRef
 	}
 	b, _ := json.Marshal(map[string]any{"system_reminder": display})
+	return b
+}
+
+// monitorDisplay identifies a monitor's notice: output is the check
+// output's tail when it fired and the last error when it ended; exit is
+// absent when the monitor has no check command.
+func monitorDisplay(m domain.MonitorNotice) json.RawMessage {
+	output := m.Output
+	if m.Status != domain.MonitorFired {
+		output = m.Error
+	}
+	display := map[string]any{"type": "monitor", "monitor_id": m.ID,
+		"description": m.Description, "status": m.Status, "output": output}
+	if m.Exit != nil {
+		display["exit"] = *m.Exit
+	}
+	b, _ := json.Marshal(map[string]any{"system_reminder": display}) // strings and an int, always marshals
 	return b
 }
 

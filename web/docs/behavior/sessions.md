@@ -126,4 +126,11 @@
 
 - 代码：`src/components/chat/sessionPanel/sessionResources.ts` 的 `sessionResources`；`useSessionResources.ts`
 - 测试：`src/components/chat/sessionPanel/sessionResources.test.ts` 全部用例；`useSessionResources.test.ts`「stops a sub-agent by cancelling its branch's run」
-- 暂缓：文件、Monitor 两块是"开发中"占位（`SessionComingSoon.vue`），后端还没有数据源。
+- 暂缓：文件一块是"开发中"占位（`SessionComingSoon.vue`），后端还没有数据源。
+
+### Monitor 按对话树列出，面板开着才读；下一拍按节拍往后推
+
+Monitor 一块列这个对话根树下的全部 Monitor（子 Agent 建的也算，`GET /api/trees/{tree}/monitors`），在原占位的位置，磁贴和抽屉两种布局都有。磁贴只有半宽，只写个数（"2 个运行中"），不写说明，免得长说明把个数挤掉。只在面板打开时读：打开时、树的活动版本前进时、窗口重新聚焦或联网时各读一次，失败 3 秒后重试，关上就停。每行写说明、节拍和下一拍（"每 10 分钟 · 下次 14:32"、"定时 12月5日 09:00"）、带不带检查命令、已触发次数、最后一次错误，和取消按钮；已结束的收在"已结束 N"下，写结束原因（已完成、已过期、已取消、检查连续失败、环境已不可用、对话已删除、失败）。安静的一拍服务端不推送，所以存下的下一拍可能已经过去：间隔型按 `next_at + k × interval_ms` 推到第一个晚于现在的值，不晚于过期时间（服务端最后一拍就在过期时间），过期时间也已过去就写"检查中"；定时型写"检查中"；面板开着时每 30 秒按当前时间重算。取消走 `POST /api/trees/{tree}/monitors/{id}/cancel`，取消中不接受第二次点击，失败用错误色显示"取消失败，请重试"，下一次读到列表时撤掉（列表说明它现在的状态）。说明为空的行用 Monitor 的 id 当标题。
+
+- 代码：`src/features/chat/composables/monitors.ts` 的 `useMonitors`；`src/features/chat/utils/monitorSchedule.ts`；`src/components/chat/sessionPanel/sessionMonitors.ts`、`useSessionResources.ts` 的 `cancelMonitor`
+- 测试：`src/features/chat/utils/monitorSchedule.test.ts` 全部用例；`src/features/chat/composables/monitors.test.ts` 全部用例；`sessionMonitors.test.ts`；`useSessionResources.test.ts` describe「monitors」；`SessionPanel.test.ts`「lists each active monitor with its cadence, command, fires and last error」「folds the ended monitors under 已结束, with why each ended」「opens the Monitor page from its tile and cancels there」

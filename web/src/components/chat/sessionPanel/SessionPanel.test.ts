@@ -21,6 +21,7 @@ import { useChatStore } from '@/features/chat/stores/chatStore'
 import { summarizeUsage } from '@/features/chat/usage'
 import type { DraftConfig } from '@/features/agent/sessionTypes'
 import type { SessionResource } from './sessionResources'
+import type { MonitorRow } from './sessionMonitors'
 import { draft as makeDraft, machine } from './testSupport'
 
 const tools = [
@@ -63,7 +64,27 @@ const resources = (
     item('agent:s1', '查网关 504 日志', { kind: 'agent', sessionId: 's1' }),
   ],
   ended: SessionResource[] = [item('task:t0', 'go test ./...', { running: false })]
-) => ({ running, ended })
+) => ({ running, ended, monitors: { active: [] as MonitorRow[], ended: [] as MonitorRow[] } })
+const monitorRow = (id: string, title: string, extra: Partial<MonitorRow> = {}): MonitorRow => ({
+  id,
+  title,
+  schedule: '每 10 分钟 · 下次 14:32',
+  detail: '带检查命令 · 已触发 3 次',
+  cancelFailed: false,
+  active: true,
+  stopping: false,
+  ...extra,
+})
+const monitors = (
+  active: MonitorRow[] = [monitorRow('m1', 'CI 状态', { error: 'exit 2: timeout' })],
+  ended: MonitorRow[] = [
+    monitorRow('m0', '部署', {
+      schedule: '已过期 · 每 1 小时',
+      detail: '无检查命令 · 已触发 1 次',
+      active: false,
+    }),
+  ]
+) => ({ monitors: { active, ended } })
 
 let wrapper: VueWrapper | undefined
 afterEach(() => {
@@ -337,16 +358,48 @@ describe('SessionPanel drawer', () => {
     expect(w.get('[data-resource="task:t0"]').classes()).toContain('is-ended')
   })
 
-  it('shows files and Monitor as still being built, between running and usage', async () => {
-    const { w } = await render()
+  it('shows files as still being built and Monitor in its place, between running and usage', async () => {
+    const { w } = await render(monitors())
     const heads = w.findAll('.section-head').map((h) => h.text().replace(/\s*\d+$/, ''))
     expect(heads).toEqual(['运行中', '文件', 'Monitor', '用量'])
-    for (const key of ['files', 'monitor']) {
-      const soon = w.get(`section[data-coming-soon="${key}"]`)
-      expect(soon.text()).toContain('开发中')
-      expect(soon.find('[aria-hidden="true"]').exists()).toBe(true)
-      expect(soon.find('button').exists()).toBe(false)
-    }
+    const soon = w.get('section[data-coming-soon="files"]')
+    expect(soon.text()).toContain('开发中')
+    expect(soon.find('[aria-hidden="true"]').exists()).toBe(true)
+    expect(soon.find('button').exists()).toBe(false)
+    expect(w.find('section[data-coming-soon="monitor"]').exists()).toBe(false)
+  })
+
+  it('lists each active monitor with its cadence, command, fires and last error', async () => {
+    const { w } = await render(monitors())
+    const row = w.get('[data-monitor="m1"]')
+    for (const text of ['CI 状态', '每 10 分钟 · 下次 14:32', '带检查命令 · 已触发 3 次'])
+      expect(row.text()).toContain(text)
+    expect(row.get('[title="exit 2: timeout"]').text()).toBe('exit 2: timeout')
+  })
+
+  it('cancels a monitor from its row, once, while the cancel is under way', async () => {
+    const { w } = await render(monitors())
+    await w.get('[aria-label="取消 CI 状态"]').trigger('click')
+    expect(w.emitted('cancel-monitor')).toEqual([[expect.objectContaining({ id: 'm1' })]])
+    await w.setProps(
+      monitors([monitorRow('m1', 'CI 状态', { stopping: true, detail: '正在取消…' })], [])
+    )
+    expect(w.get('[aria-label="取消 CI 状态"]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-monitor="m1"]').text()).toContain('正在取消…')
+  })
+
+  it('folds the ended monitors under 已结束, with why each ended', async () => {
+    const { w } = await render({ ...resources([], []), ...monitors() })
+    expect(w.find('[data-monitor="m0"]').exists()).toBe(false)
+    await button(w, '已结束 1').trigger('click')
+    const row = w.get('[data-monitor="m0"]')
+    expect(row.text()).toContain('已过期 · 每 1 小时')
+    expect(row.find('[aria-label="取消 部署"]').exists()).toBe(false)
+  })
+
+  it('says when no monitor is active', async () => {
+    const { w } = await render(monitors([], []))
+    expect(w.text()).toContain('没有运行中的 Monitor')
   })
 
   it('says so when nothing runs', async () => {
@@ -484,12 +537,28 @@ describe('SessionPanel tiles', () => {
     expect(w.find('.tile-grid').exists()).toBe(true)
   })
 
-  it('shows files and Monitor as tiles still being built, which do not open', async () => {
+  it('shows files as a tile still being built, which does not open', async () => {
     const { w } = await render({ layout: 'tiles' })
-    for (const label of ['文件', 'Monitor']) {
-      expect(tile(w, label).text()).toContain('开发中')
-      expect(tile(w, label).attributes('disabled')).toBeDefined()
-    }
+    expect(tile(w, '文件').text()).toContain('开发中')
+    expect(tile(w, '文件').attributes('disabled')).toBeDefined()
+  })
+
+  it('counts the active monitors on its tile, or says none', async () => {
+    const { w } = await render({ layout: 'tiles', ...monitors() })
+    expect(tile(w, 'Monitor').text()).toContain('1 个运行中')
+    expect(tile(w, 'Monitor').attributes('disabled')).toBeUndefined()
+    await w.setProps(monitors([monitorRow('m1', 'CI 状态'), monitorRow('m2', '部署')], []))
+    expect(tile(w, 'Monitor').text()).toContain('2 个运行中')
+    await w.setProps(monitors([], []))
+    expect(tile(w, 'Monitor').text()).toContain('无')
+  })
+
+  it('opens the Monitor page from its tile and cancels there', async () => {
+    const { w } = await render({ layout: 'tiles', ...monitors() })
+    await tile(w, 'Monitor').trigger('click')
+    expect(w.get('[data-monitor="m1"]').text()).toContain('每 10 分钟 · 下次 14:32')
+    await w.get('[aria-label="取消 CI 状态"]').trigger('click')
+    expect(w.emitted('cancel-monitor')).toHaveLength(1)
   })
 
   it('dims the share tile with no message to share', async () => {
