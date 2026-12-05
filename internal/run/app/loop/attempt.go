@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 
 	einotool "github.com/cloudwego/eino/components/tool"
@@ -281,12 +282,14 @@ func (a *attempt) mergeSnapshots(snaps []wire.ToolSnapshot) {
 
 func (a *attempt) exec(k domain.CallKey) kernel.ExecID { return domain.ExecOf(a.spec.Run, k) }
 
-// materialize builds the model request messages from a pure CompiledPlan,
-// applying Stage 1 stateless read-time image projection over Body; links
-// is the bound model's LinksImages. It also returns how many history
-// images the request leaves out as too large to inline. Pure-image runs
-// emit only the admitted user message with zero system prompt. Caller
-// holds mu.
+// materialize builds the model request messages from a pure CompiledPlan:
+// the instructions as system prompt, the context snapshot, the summary
+// handoff, then Body. One Stage 1 stateless read-time image projection
+// covers the snapshot's own images and Body together, so they share the
+// image budget; links is the bound model's LinksImages. It also returns how
+// many history images the request leaves out as too large to inline.
+// Pure-image runs emit only the admitted user message with zero system
+// prompt. Caller holds mu.
 func (a *attempt) materialize(p *domain.CompiledPlan, links bool) ([]*schema.Message, int, error) {
 	mode := a.projectionMode()
 	proj := domain.ProjectContextImages(domain.ImageProjectionInput{
@@ -295,7 +298,7 @@ func (a *attempt) materialize(p *domain.CompiledPlan, links bool) ([]*schema.Mes
 		AllowHistoricalAnchor: a.spec.AllowHistoricalAnchor,
 		LinksImages:           links,
 		Entries:               a.timeline(),
-		Body:                  p.Body,
+		Body:                  p.ProjectionBody(),
 		ImageSizes:            a.imageSizes,
 	})
 	if proj.Err != nil {
@@ -308,15 +311,42 @@ func (a *attempt) materialize(p *domain.CompiledPlan, links bool) ([]*schema.Mes
 	if p.Instructions != "" {
 		out = append(out, schema.SystemMessage(p.Instructions))
 	}
-	for _, frag := range p.MemoryFragments {
-		if frag != "" {
-			out = append(out, schema.SystemMessage(frag))
+	body := proj.Entries
+	if s := p.Snapshot; s != nil {
+		var own *domain.ProjectedEntry
+		if s.Own {
+			own, body = &body[0], body[1:]
 		}
+		m, err := a.snapshotMessage(s, own)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, m)
 	}
 	if p.Segment != nil {
 		out = append(out, schema.UserMessage(domain.Handoff(p.Segment.Summary)))
 	}
-	return append(out, a.renderProjected(proj.Entries)...), proj.OversizedCount, nil
+	return append(out, a.renderProjected(body)...), proj.OversizedCount, nil
+}
+
+// snapshotMessage is the user message of s; own is the projection of the
+// snapshot's own parts when it has them. The tail goes after the projected
+// parts, so the Extras bound to them stay valid unless the parts changed.
+func (a *attempt) snapshotMessage(s *domain.Snapshot, own *domain.ProjectedEntry) (*schema.Message, error) {
+	n := s.Node
+	switch {
+	case own != nil && own.Modified:
+		n = own.Node
+		n.Extras = a.d.registry.DropPartBound(n.Extras)
+	case !s.Own:
+		n.Extras = a.d.registry.DropPartBound(n.Extras)
+	}
+	n.Parts = append(slices.Clip(n.Parts), s.Tail...)
+	m, err := msg.FromWire(a.d.registry, n)
+	if err != nil {
+		return nil, fmt.Errorf("context snapshot: %w", err)
+	}
+	return m.Msg, nil
 }
 
 // checkPrefix verifies Layer-1 rolling prefix invariance against the previous
@@ -344,7 +374,8 @@ func (a *attempt) checkPrefix(ctx context.Context, p *domain.CompiledPlan) {
 // context plans the request over the first n timeline entries. Caller
 // holds mu.
 func (a *attempt) context(n int) domain.ModelContext {
-	return domain.PlanModel(a.path(n), a.segment)
+	path := a.path(n)
+	return domain.PlanModel(path, a.segment, domain.CurrentEpoch(path))
 }
 
 // path is the plan's view of the first n timeline entries. Caller holds mu.

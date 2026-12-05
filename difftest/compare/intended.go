@@ -156,13 +156,12 @@ var Registry = []Intended{
 	{ID: "history-instructions-hash", Decision: decidedContext, Channel: "http",
 		Path: "body.instructions_hash", Old: missing, New: "a sha256 hex", Same: sha256Hex},
 	// What changes during a conversation is no longer in the tool
-	// definitions but in the epoch's note to the model, appended after the
-	// user message that opened the epoch, never at the head of the
-	// history: the skills list of activate_skill, Read's space:/ line
-	// (D-tools-8, moved, so Read's description is the old one again) and
-	// WebSearch's month.
+	// definitions but in the context snapshot, one user message at the head
+	// of the conversation, before any compaction handoff: the skills list
+	// of activate_skill, Read's space:/ line (so Read's description is the
+	// old one again) and WebSearch's month. Scenarios run with memory off.
 	{ID: "epoch-note", Decision: decidedContext, Channel: "upstream/*",
-		Path: "messages.*", Old: missing, New: "the epoch's system-reminder", Same: epochNote, Where: afterUserMessage},
+		Path: "messages.*", Old: missing, New: "the context snapshot's system-reminder", Same: epochNote, Where: atHead},
 	{ID: "skills-in-context", Decision: decidedContext, Channel: "upstream/*",
 		Path: "tools.defs.activate_skill.description", Old: "the first line and the skills", New: "a pointer to the context", Same: skillsMoved},
 	{ID: "skills-enum-gone", Decision: decidedContext, Channel: "upstream/*",

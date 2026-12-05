@@ -66,10 +66,13 @@ func TestInternalEffortAndOutputSchema(t *testing.T) {
 	}
 }
 
-// The run's instructions and memory's context are system messages ahead
-// of the history; each format keeps them as system content: Chat
+// Leading system messages stay system content in each format: Chat
 // Completions as system messages, Claude as system blocks, Gemini as its
 // systemInstruction and system-role contents, as the old adapters sent.
+// The server itself now sends one, the agent prompt: memory moved into the
+// context snapshot, a user message (the run loop's snapshot layout tests
+// cover that), so this guards the adapters for any caller that sends
+// several.
 func TestSystemMessagesStaySystem(t *testing.T) {
 	msgs := []*schema.Message{schema.SystemMessage("be brief"), schema.SystemMessage("memory one"), schema.SystemMessage("memory two"), schema.UserMessage("hi")}
 	srv := fakeoai.New(t, fakeoai.Text("ok"))

@@ -12,14 +12,14 @@ import (
 )
 
 // PrefixState captures the Layer-1 orthogonal hashes (per-tool canonical
-// content digests, memory fragments hash, instructions hash, and independent
+// content digests, snapshot hash, instructions hash, and independent
 // rolling message prefix hashes) so the next round can mechanically verify
 // every invariant even across allowed tool additions or instruction switches.
 type PrefixState struct {
 	EpochID          wire.NodeRef
 	ToolHashes       [][32]byte
 	InstructionsHash string
-	MemoryHash       [32]byte
+	SnapshotHash     [32]byte
 	PrefixHashes     [][32]byte
 }
 
@@ -33,7 +33,7 @@ func (p CompiledPlan) PrefixState() PrefixState {
 		EpochID:          p.EpochID,
 		ToolHashes:       toolHashes,
 		InstructionsHash: p.InstructionsHash,
-		MemoryHash:       HashMemoryFragments(p.MemoryFragments),
+		SnapshotHash:     HashSnapshot(p.Snapshot),
 		PrefixHashes:     slices.Clone(p.PrefixHashes),
 	}
 }
@@ -68,18 +68,21 @@ func HashTools(tools []wire.ToolSnapshot) [32]byte {
 	return [32]byte(h.Sum(nil))
 }
 
-// HashMemoryFragments returns the order-sensitive sha256 digest of memory fragments.
-func HashMemoryFragments(fragments []string) [32]byte {
+// HashSnapshot returns the sha256 digest of the snapshot message as the
+// model sees it before image projection: its parts and an older node's
+// Extras. A text-only older node without Extras hashes as the native
+// epoch of the same text does.
+func HashSnapshot(s *Snapshot) [32]byte {
 	h := sha256.New()
-	_, _ = h.Write([]byte("v1|memory:"))            // hash.Hash.Write never fails
-	_, _ = h.Write(mustMarshalCanonical(fragments)) // hash.Hash.Write never fails
+	_, _ = h.Write([]byte("v1|snapshot:"))                       // hash.Hash.Write never fails
+	_, _ = h.Write(mustMarshalCanonical(canonicalSnapshotOf(s))) // hash.Hash.Write never fails
 	return [32]byte(h.Sum(nil))
 }
 
 var msgPrefixSeed = sha256.Sum256([]byte("v1|msgs"))
 
 // CanonicalPrefixHash computes the protocol-independent Layer-1 header hash
-// over Tools + System (Instructions, MemoryFragments) and the independent
+// over Tools + Instructions + Snapshot and the independent
 // rolling message hashes H(0..N-1) over Handoff (when Segment != nil) followed
 // by the normalized Body entries, hashing only model-visible stable fields.
 func CanonicalPrefixHash(plan CompiledPlan, entries []wire.PathEntry) (header [32]byte, rolling [][32]byte) {
@@ -88,10 +91,10 @@ func CanonicalPrefixHash(plan CompiledPlan, entries []wire.PathEntry) (header [3
 		toolsHash = HashTools(plan.Tools)
 	}
 	h := sha256.New()
-	_, _ = h.Write([]byte("v1|tools_hash:"))                                     // hash.Hash.Write never fails
-	_, _ = h.Write(toolsHash[:])                                                 // hash.Hash.Write never fails
-	_, _ = h.Write([]byte("|sys:"))                                              // hash.Hash.Write never fails
-	_, _ = h.Write(canonicalSystemJSON(plan.Instructions, plan.MemoryFragments)) // hash.Hash.Write never fails
+	_, _ = h.Write([]byte("v1|tools_hash:"))                              // hash.Hash.Write never fails
+	_, _ = h.Write(toolsHash[:])                                          // hash.Hash.Write never fails
+	_, _ = h.Write([]byte("|sys:"))                                       // hash.Hash.Write never fails
+	_, _ = h.Write(canonicalSystemJSON(plan.Instructions, plan.Snapshot)) // hash.Hash.Write never fails
 	header = [32]byte(h.Sum(nil))
 
 	msgCount := len(plan.Body)
@@ -122,7 +125,7 @@ func CanonicalPrefixHash(plan CompiledPlan, entries []wire.PathEntry) (header [3
 // CheckPrefixDrift compares two consecutive rounds' Layer-1 PrefixStates.
 // Prefix changes are allowed only on explicit boundary events: new Epoch,
 // scheme-A tail tool addition, or user-initiated instruction change.
-// Inside an Epoch, message prefix invariance, memory fragments invariance, and
+// Inside an Epoch, message prefix invariance, snapshot invariance, and
 // tool prefix invariance (tools[0..prevLen-1]) are always enforced even when
 // tools are appended or instructions change.
 func CheckPrefixDrift(prev, curr PrefixState) PrefixCheck {
@@ -141,7 +144,7 @@ func CheckPrefixDrift(prev, curr PrefixState) PrefixCheck {
 		msgDrifted := len(curr.PrefixHashes) < len(prev.PrefixHashes) ||
 			!slices.Equal(curr.PrefixHashes[:len(prev.PrefixHashes)], prev.PrefixHashes)
 		base.Drifted = msgDrifted || !slices.Equal(prev.ToolHashes, curr.ToolHashes) ||
-			prev.MemoryHash != curr.MemoryHash || prev.InstructionsHash != curr.InstructionsHash
+			prev.SnapshotHash != curr.SnapshotHash || prev.InstructionsHash != curr.InstructionsHash
 		base.Allowed = true
 		base.Reason = PrefixAllowedNewEpoch
 		return base
@@ -162,12 +165,12 @@ func CheckPrefixDrift(prev, curr PrefixState) PrefixCheck {
 			return base
 		}
 	}
-	if curr.MemoryHash != prev.MemoryHash {
+	if curr.SnapshotHash != prev.SnapshotHash {
 		base.Drifted = true
 		base.Allowed = false
 		base.Reason = PrefixUnexpectedDrift
-		base.PrevHash = prev.MemoryHash
-		base.CurrHash = curr.MemoryHash
+		base.PrevHash = prev.SnapshotHash
+		base.CurrHash = curr.SnapshotHash
 		return base
 	}
 	if len(curr.ToolHashes) < len(prev.ToolHashes) ||
@@ -242,15 +245,27 @@ func canonicalToolsJSON(tools []wire.ToolSnapshot) []byte {
 }
 
 type canonicalSystem struct {
-	Instructions    string   `json:"instructions"`
-	MemoryFragments []string `json:"memory_fragments,omitempty"`
+	Instructions string            `json:"instructions"`
+	Snapshot     *canonicalMessage `json:"snapshot,omitempty"`
 }
 
-func canonicalSystemJSON(instructions string, fragments []string) []byte {
+func canonicalSystemJSON(instructions string, s *Snapshot) []byte {
 	return mustMarshalCanonical(canonicalSystem{
-		Instructions:    instructions,
-		MemoryFragments: fragments,
+		Instructions: instructions,
+		Snapshot:     canonicalSnapshotOf(s),
 	})
+}
+
+// canonicalSnapshotOf is the snapshot as a user message, nil for none.
+func canonicalSnapshotOf(s *Snapshot) *canonicalMessage {
+	if s == nil {
+		return nil
+	}
+	return &canonicalMessage{
+		Role:   string(wire.RoleUser),
+		Parts:  canonicalParts(s.Parts()),
+		Extras: canonicalExtrasOf(s.Node.Extras),
+	}
 }
 
 type canonicalMessage struct {

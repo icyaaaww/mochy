@@ -143,8 +143,12 @@ func TestCompatChatRequestConfig(t *testing.T) {
 				t.Fatalf("%s: system message %v, want %q", c.name, got.Messages[0].Content, c.system)
 			}
 			if c.name == "prompt with skill" {
-				if envMsg := fmt.Sprint(got.Messages[len(got.Messages)-1].Content); !strings.Contains(envMsg, "demo") || strings.Contains(envMsg, "space:/") {
-					t.Fatalf("%s: expected skill epoch message without space:/ guidance, got %q", c.name, envMsg)
+				// The context snapshot is the first user message, ahead of the user's own.
+				if envMsg := fmt.Sprint(got.Messages[1].Content); !strings.Contains(envMsg, "demo") || strings.Contains(envMsg, "space:/") {
+					t.Fatalf("%s: expected skill snapshot message without space:/ guidance, got %q", c.name, envMsg)
+				}
+				if last := fmt.Sprint(got.Messages[2].Content); !strings.Contains(last, "hello") {
+					t.Fatalf("%s: user message %q, want it after the snapshot", c.name, last)
 				}
 			}
 		}

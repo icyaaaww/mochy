@@ -173,7 +173,6 @@ internal/run/app/loop/writes_abandon_test.go 1
 internal/run/app/loop/writes.go 2
 internal/run/app/ports.go 3
 internal/run/app/runended.go 2
-internal/run/domain/loop/context.go 1
 internal/run/domain/loop/dispatch.go 2
 internal/run/domain/loop/errors.go 1
 internal/run/domain/loop/failuretext.go 1

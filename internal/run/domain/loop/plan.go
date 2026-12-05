@@ -9,26 +9,63 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
+// EntryKind is what an entry contributes to the context: an event shows
+// where it happened; an epoch or a delta carries context state.
+type EntryKind int
+
+const (
+	// EntryEvent is any entry that is not a context entry: a turn, or an
+	// injection without an epoch or delta payload, such as a notice or a
+	// hidden message migrated from the old backend.
+	EntryEvent EntryKind = iota
+	// EntryEpoch carries a ContextEpoch, native or as an older node.
+	EntryEpoch
+	// EntryDelta carries a ContextDelta, native or as an older node.
+	EntryDelta
+)
+
 // PlanItem is what the plan needs of one timeline entry, a node or a
-// context entry: Ref is its position; EmptyInjection marks an entry the
-// model is shown nothing of (an injection node with empty Parts, or a
-// context entry with empty Text, such as an empty-prose ContextEpoch or a
-// SetInstructions-only ContextDelta), skipped rather than emitted as an
-// empty user message; EpochSegment is the compaction segment a ContextEpoch
-// is bound to, empty for none; HasText marks non-blank text; Calls are the
-// wire ids of an assistant's calls in order; Answers is the call a tool
-// result answers. A context entry plans as an injection with no ID.
+// context entry: Ref is its position; Kind what it contributes to the
+// context; EmptyInjection marks an entry the model is shown nothing of (an
+// injection node with empty Parts, or a context entry with empty Text, such
+// as an empty-prose ContextEpoch or a SetInstructions-only ContextDelta),
+// skipped rather than emitted as an empty user message; HasText marks
+// non-blank text; Calls are the wire ids of an assistant's calls in order;
+// Answers is the call a tool result answers. A context entry plans as an
+// injection with no ID.
 type PlanItem struct {
 	Ref            wire.NodeRef
 	ID             kernel.NodeID
 	Role           wire.Role
+	Kind           EntryKind
 	Incomplete     bool
 	Superseded     bool
 	EmptyInjection bool
-	EpochSegment   string
 	HasText        bool
 	Calls          []string
 	Answers        string
+}
+
+// entryKind is what e contributes to the context.
+func entryKind(e wire.Entry) EntryKind {
+	if _, ok := wire.ContextEpochOf(e); ok {
+		return EntryEpoch
+	}
+	if _, ok := wire.ContextDeltaOf(e); ok {
+		return EntryDelta
+	}
+	return EntryEvent
+}
+
+// CurrentEpoch is the index on path of the epoch in effect, the one
+// FoldContext folds: the last epoch not superseded; -1 for none.
+func CurrentEpoch(path []PlanItem) int {
+	for i := len(path) - 1; i >= 0; i-- {
+		if path[i].Kind == EntryEpoch && !path[i].Superseded {
+			return i
+		}
+	}
+	return -1
 }
 
 // PlanItemOf projects a committed timeline entry into a PlanItem without
@@ -38,22 +75,16 @@ func PlanItemOf(e wire.PathEntry) PlanItem {
 	n, ok := e.Entry.(wire.Node)
 	if !ok {
 		text := wire.ContextText(e.Entry)
-		p := PlanItem{Ref: e.Ref, Role: wire.RoleInjection, EmptyInjection: text == "", HasText: strings.TrimSpace(text) != ""}
-		if ep, ok := wire.ContextEpochOf(e.Entry); ok {
-			p.EpochSegment = ep.SegmentID
-		}
-		return p
+		return PlanItem{Ref: e.Ref, Role: wire.RoleInjection, Kind: entryKind(e.Entry), EmptyInjection: text == "", HasText: strings.TrimSpace(text) != ""}
 	}
 	p := PlanItem{
 		Ref:            e.Ref,
 		ID:             n.ID,
 		Role:           n.Role,
+		Kind:           entryKind(n),
 		Incomplete:     n.Incomplete,
 		Superseded:     n.Superseded,
 		EmptyInjection: n.Role == wire.RoleInjection && len(n.Parts) == 0,
-	}
-	if ep, ok := wire.ContextEpochOf(n); ok {
-		p.EpochSegment = ep.SegmentID
 	}
 	switch n.Role {
 	case wire.RoleAssistant:

@@ -254,6 +254,61 @@ func TestClaudeWireRequestMarksCacheBreakpoints(t *testing.T) {
 	}
 }
 
+// The first message's last block is the fourth breakpoint, so the head every
+// request of an epoch shares (the context snapshot) stays cached: it is
+// marked when the request has more than one message and the block takes a
+// breakpoint, which an empty text block does not; image blocks need no
+// text. The system prompt and the last client tool keep theirs, and a
+// request never marks more than four.
+func TestClaudeMarksTheFirstMessage(t *testing.T) {
+	png := "aGk="
+	image := &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
+		{Type: schema.ChatMessagePartTypeText, Text: "see"},
+		{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
+			MessagePartCommon: schema.MessagePartCommon{Base64Data: &png, MIMEType: "image/png"}}},
+	}}
+	for _, tc := range []struct {
+		name        string
+		msgs        []*schema.Message
+		tools       bool
+		firstMarked bool
+		breakpoints int
+	}{
+		{"system, tools and a conversation", []*schema.Message{schema.SystemMessage("prompt"),
+			schema.UserMessage("snapshot"), schema.UserMessage("hello")}, true, true, 4},
+		{"no system, no tools", []*schema.Message{schema.UserMessage("snapshot"), schema.UserMessage("hello")}, false, true, 2},
+		{"tools, no system", []*schema.Message{schema.UserMessage("snapshot"), schema.UserMessage("hello")}, true, true, 3},
+		{"one message", []*schema.Message{schema.SystemMessage("prompt"), schema.UserMessage("hello")}, true, false, 3},
+		{"empty first text", []*schema.Message{schema.UserMessage(""), schema.UserMessage("hello")}, false, false, 1},
+		{"first ends in an image", []*schema.Message{image, schema.UserMessage("hello")}, false, true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newNative(t, claudeText("ok"))
+			a := n.attempt(domain.FormatAnthropic, claudeCfg("claude-opus-5-5", "", false))
+			if tc.tools {
+				c, err := a.client.WithTools([]*schema.ToolInfo{weatherTool})
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.client = c
+			}
+			if _, err := call(t, a, false, tc.msgs); err != nil {
+				t.Fatal(err)
+			}
+			req := n.requests()[0]
+			sent, _ := req.Body["messages"].([]any)
+			first, _ := sent[0].(map[string]any)["content"].([]any)
+			marked := at(first[len(first)-1].(map[string]any), "cache_control", "type") == "ephemeral"
+			if len(sent) > 1 && marked != tc.firstMarked {
+				t.Fatalf("first message marked = %t, want %t: %s", marked, tc.firstMarked, req.Raw)
+			}
+			if got := strings.Count(string(req.Raw), `"cache_control"`); got != tc.breakpoints {
+				t.Fatalf("%d cache breakpoints, want %d: %s", got, tc.breakpoints, req.Raw)
+			}
+		})
+	}
+}
+
 // Old TestClaudeShrinksOutputToWindow (code:model#53, commits-2#45): the
 // first request asks for the model's output ceiling; the window rejection
 // names what fits, which the call's next attempt asks for, at the same

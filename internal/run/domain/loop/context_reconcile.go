@@ -55,7 +55,8 @@ type ReconcileInput struct {
 	// in this run (it lacks the file tools), so no space:/ guidance is given.
 	ReadCloudOff bool
 	// CompactedSkills are live-loaded candidate skills (most recently invoked
-	// first) considered for recovery when opening a compaction ContextEpoch.
+	// first) considered for recovery when opening a ContextEpoch while a
+	// compaction segment is in effect.
 	CompactedSkills []CompactedSkill
 	// LookupFallback looks up a live Catalog snapshot by tool name strictly for
 	// legacy pre-Epoch history recovery when a visible tool_use call is outside
@@ -149,6 +150,11 @@ func needsEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, in Reconc
 	}
 	if hasBreakingCompatChange(folded, in.DesiredTools, in.Snapshots) {
 		return wire.EpochReasonCompatVersion, true
+	}
+	// After the compat check, whose epoch tells the model its tools
+	// changed and records the current layout as well.
+	if folded.Layout < ContextLayout {
+		return wire.EpochReasonLayoutUpgrade, true
 	}
 	if in.Policy != nil {
 		clean := sanitizeReconcileInput(in)
@@ -299,7 +305,10 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		omittedRecovered []string
 		wireRecovered    []wire.RecoveredSkill
 	)
-	if reason == wire.EpochReasonCompaction && inDesired[toolsdomain.ToolActivateSkill] && len(in.CompactedSkills) > 0 {
+	// Every epoch under a segment carries the segment's recovered skills,
+	// whatever opened it: only the current epoch shows, so an epoch that
+	// left them to an earlier one would lose them.
+	if activeSeg != nil && inDesired[toolsdomain.ToolActivateSkill] && len(in.CompactedSkills) > 0 {
 		plannedRecovered, omittedRecovered = PlanRecoveredSkills(in.Entries[start:], in.CompactedSkills)
 		if len(plannedRecovered) > 0 {
 			wireRecovered = make([]wire.RecoveredSkill, len(plannedRecovered))
@@ -322,8 +331,11 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		Env:              env,
 		Reason:           reason,
 		RecoveredSkills:  wireRecovered,
+		Layout:           ContextLayout,
 	}
-	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, folded.CloudSpace, readCloud, cloudActive)
+	prevCS, schemasUpdated := carriedNotes(in.Entries[start:], folded.CloudSpace, cs)
+	schemasUpdated = schemasUpdated || reason == wire.EpochReasonCompatVersion
+	rendered := renderEpochText(ep, plannedRecovered, omittedRecovered, prevCS, readCloud, cloudActive, schemasUpdated)
 	return ReconcileResult{
 		Kind:         ReconcileEpoch,
 		Reason:       reason,
@@ -423,11 +435,11 @@ func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int) FoldedState {
 		HasEpoch:         true,
 		EpochIndex:       idx,
 		SegmentID:        ep.SegmentID,
+		Layout:           ep.Layout,
 		Tools:            slices.Clone(ep.Tools),
 		DisabledTools:    disabled,
 		Instructions:     ep.Instructions,
 		InstructionsHash: ep.InstructionsHash,
-		MemoryFragments:  slices.Clone(ep.MemoryFragments),
 		Skills:           slices.Clone(ep.Env.Skills),
 		SavedAgents:      slices.Clone(ep.Env.SavedAgents),
 		CloudSpace:       ep.Env.CloudSpace,
@@ -436,6 +448,40 @@ func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int) FoldedState {
 	}
 	st.ReadCloudHinted = epochReadCloudHinted(st)
 	return st
+}
+
+// carriedNotes reads the epochs and deltas in visible, the entries a new
+// epoch is shown with. An epoch's prose must stand on its own for the body
+// it is shown with, since earlier epochs and deltas no longer show, so the
+// new epoch repeats what they told the model about turns still in it: prev
+// comes back with LastSpaceID set to a space one of them recorded other
+// than live's, which renders the switch note; schemasUpdated is whether
+// one of them was a compat_version epoch.
+func carriedNotes(visible []wire.PathEntry, prev, live wire.CloudSpaceState) (wire.CloudSpaceState, bool) {
+	schemasUpdated := false
+	for _, e := range visible {
+		if superseded(e.Entry) {
+			continue
+		}
+		var recorded wire.CloudSpaceState
+		if ep, ok := wire.ContextEpochOf(e.Entry); ok {
+			schemasUpdated = schemasUpdated || ep.Reason == wire.EpochReasonCompatVersion
+			recorded = ep.Env.CloudSpace
+		} else if d, ok := wire.ContextDeltaOf(e.Entry); ok && d.CloudSpace != nil {
+			recorded = *d.CloudSpace
+		} else {
+			continue
+		}
+		if !live.Available || live.SpaceID == "" {
+			continue
+		}
+		for _, id := range []string{recorded.SpaceID, recorded.LastSpaceID} {
+			if id != "" && id != live.SpaceID {
+				prev.LastSpaceID = id
+			}
+		}
+	}
+	return prev, schemasUpdated
 }
 
 // visibleToolCallNames returns the sorted, deduplicated tool names called by

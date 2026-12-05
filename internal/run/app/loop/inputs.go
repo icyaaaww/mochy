@@ -105,21 +105,22 @@ func (a *attempt) liveSkills(ctx context.Context) (skills []wire.SkillSummary, u
 // loadCompactedSkills batch-loads the live rendered content of skills invoked
 // before or at seg.UpTo (most recently invoked first). LoadSkills enforces
 // Selection.Skills so revoked or deleted skills are skipped; on transient
-// errors any resolved skills are still recovered and the error is logged.
-func (a *attempt) loadCompactedSkills(ctx context.Context, timeline []wire.PathEntry, seg *convdomain.SegmentView) []domain.CompactedSkill {
+// errors the skills that did resolve come back with the error, which is
+// logged.
+func (a *attempt) loadCompactedSkills(ctx context.Context, timeline []wire.PathEntry, seg *convdomain.SegmentView) ([]domain.CompactedSkill, error) {
 	if a.d.p.Catalog == nil || len(a.spec.Config.Selection.Skills) == 0 {
-		return nil
+		return nil, nil
 	}
 	names := domain.CollectCompactedSkillNames(timeline, seg)
 	if len(names) == 0 {
-		return nil
+		return nil, nil
 	}
 	loaded, err := a.d.p.Catalog.LoadSkills(ctx, a.spec.Owner, a.spec.Config.Selection.Skills, names)
 	if err != nil {
 		a.d.log.WarnContext(ctx, "load compacted skills failed; continuing with available skills", "run", a.spec.Run, "err", err)
 	}
 	if len(loaded) == 0 {
-		return nil
+		return nil, err
 	}
 	out := make([]domain.CompactedSkill, 0, len(loaded))
 	for _, s := range loaded {
@@ -132,7 +133,7 @@ func (a *attempt) loadCompactedSkills(ctx context.Context, timeline []wire.PathE
 			Content:  s.Content,
 		})
 	}
-	return out
+	return out, err
 }
 
 func (a *attempt) liveCloudSpace(ctx context.Context) (wire.CloudSpaceState, error) {

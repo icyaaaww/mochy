@@ -107,7 +107,11 @@ const imageEstimateTokens = 1000
 // entries under active segment seg. It anchors on the latest non-superseded
 // assistant node committed strictly after seg took effect that carries real
 // upstream TokenUsage (Input + Output), then adds UTF-8 bytes / 4 (plus a flat
-// allowance per image) for entries committed after that anchor.
+// allowance per image) for what the next request shows beyond the anchored
+// one: the messages committed after the anchor, and the change in context
+// state. An epoch opened after the anchor replaces the snapshot the anchored
+// request showed, along with the deltas before it, so it counts as the
+// difference, which may be negative.
 //
 // An active segment takes effect on the timeline at the first non-superseded
 // ContextEpoch carrying SegmentID == activeSeg.ID (opened before the first
@@ -151,7 +155,13 @@ func EstimateContext(entries []wire.PathEntry, seg *convdomain.SegmentView) (int
 	if anchorIdx < 0 {
 		return 0, false
 	}
-	return base + estimateEntriesTokens(entries[anchorIdx+1:]), true
+	now, then := shownContextSize(entries), shownContextSize(entries[:anchorIdx+1])
+	body := bodySize(entries[anchorIdx+1:])
+	grown := estimateSize{
+		bytes:  body.bytes + now.bytes - then.bytes,
+		images: body.images + now.images - then.images,
+	}
+	return max(base+grown.tokens(), 0), true
 }
 
 // PlanProactiveCompaction returns the PrevCut keep index (> 0) when proactive
@@ -169,40 +179,69 @@ func PlanProactiveCompaction(entries []wire.PathEntry, path []PlanItem, seg *con
 	return PrevCut(path, SegmentAt(path, seg), len(path))
 }
 
-func estimateEntriesTokens(entries []wire.PathEntry) int {
-	bytes, images := 0, 0
-	for _, e := range entries {
-		if n, ok := e.Entry.(wire.Node); ok {
-			if n.Superseded {
-				continue
-			}
-			if wire.IsContextEntry(n) {
-				if text := wire.ContextText(n); text != "" {
-					bytes += len(text)
-				}
-				continue
-			}
-			for _, p := range n.Parts {
-				switch v := p.(type) {
-				case wire.Text:
-					bytes += len(v.Text)
-				case wire.Reasoning:
-					bytes += len(v.Text)
-				case wire.ToolCall:
-					bytes += len(v.Name) + len(v.Args)
-				case wire.ToolResult:
-					bytes += len(v.Content)
-				case wire.Image:
-					images++
-				case wire.File:
-					bytes += len(v.Name)
-				}
-			}
-			continue
-		}
-		if text := wire.ContextText(e.Entry); text != "" {
-			bytes += len(text)
+// estimateSize is a coarse request size: UTF-8 bytes and images.
+type estimateSize struct{ bytes, images int }
+
+func (s estimateSize) tokens() int { return s.bytes/4 + s.images*imageEstimateTokens }
+
+func (s *estimateSize) addEntry(e wire.Entry) {
+	n, ok := e.(wire.Node)
+	if !ok {
+		s.bytes += len(wire.ContextText(e))
+		return
+	}
+	for _, p := range n.Parts {
+		switch v := p.(type) {
+		case wire.Text:
+			s.bytes += len(v.Text)
+		case wire.Reasoning:
+			s.bytes += len(v.Text)
+		case wire.ToolCall:
+			s.bytes += len(v.Name) + len(v.Args)
+		case wire.ToolResult:
+			s.bytes += len(v.Content)
+		case wire.Image:
+			s.images++
+		case wire.File:
+			s.bytes += len(v.Name)
 		}
 	}
-	return bytes/4 + images*imageEstimateTokens
+}
+
+// shownContextSize is the size of the context state a request over entries
+// shows: the current epoch's snapshot and the deltas after it. Deltas
+// before the current epoch, and every earlier epoch, no longer show.
+func shownContextSize(entries []wire.PathEntry) estimateSize {
+	var s estimateSize
+	epoch := -1
+	for i := len(entries) - 1; i >= 0; i-- {
+		if _, ok := wire.ContextEpochOf(entries[i].Entry); ok && !superseded(entries[i].Entry) {
+			epoch = i
+			break
+		}
+	}
+	if epoch >= 0 {
+		if snap := snapshotOf(epoch, entries[epoch].Entry); snap != nil {
+			s.addEntry(wire.Node{Parts: snap.Parts()})
+		}
+	}
+	for _, e := range entries[epoch+1:] {
+		if _, ok := wire.ContextDeltaOf(e.Entry); ok && !superseded(e.Entry) {
+			s.addEntry(e.Entry)
+		}
+	}
+	return s
+}
+
+// bodySize is the size of the messages in entries, context entries left
+// out: shownContextSize accounts for those.
+func bodySize(entries []wire.PathEntry) estimateSize {
+	var s estimateSize
+	for _, e := range entries {
+		if superseded(e.Entry) || wire.IsContextEntry(e.Entry) {
+			continue
+		}
+		s.addEntry(e.Entry)
+	}
+	return s
 }

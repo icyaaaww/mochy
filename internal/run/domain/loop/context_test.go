@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
@@ -59,7 +58,7 @@ func shape(path []PlanItem, ss []Shown) []string {
 }
 
 func body(path []PlanItem) []string {
-	return shape(path, PlanModel(path, nil).Body)
+	return shape(path, PlanModel(path, nil, -1).Body)
 }
 
 func check(t *testing.T, path []PlanItem, want ...string) {
@@ -118,7 +117,7 @@ func TestNormaliseUserReplyAfterHiddenTurnKeepsText(t *testing.T) {
 
 func TestNormaliseHiddenTurnIsNotAUserReply(t *testing.T) {
 	path := []PlanItem{pUser("q"), pCut(pText("half")), pHidden("reminder")}
-	m := PlanModel(path, nil)
+	m := PlanModel(path, nil, -1)
 	if got := shape(path, m.Body); !slices.Equal(got, []string{"user:q", "injection:reminder"}) {
 		t.Fatalf("body %v", got)
 	}
@@ -176,39 +175,62 @@ func TestPlanModelKeepsInjectionsInPlaceAndSkipsEmpty(t *testing.T) {
 		pHidden("reminder r1"),
 	}
 	want := []string{"user:q", "injection:reminder r0", "injection:notice", "assistant:a0", "user:again", "injection:reminder r1"}
-	m := PlanModel(path, nil)
+	m := PlanModel(path, nil, -1)
 	if got := shape(path, m.Body); !slices.Equal(got, want) {
 		t.Fatalf("body = %v, want %v", got, want)
 	}
 }
 
-// An epoch bound to a compaction segment shows only while that segment is the
-// one in effect; an epoch bound to no segment always shows.
-func TestPlanModelShowsEpochOnlyUnderItsSegment(t *testing.T) {
-	epoch := func(id, seg string) PlanItem {
-		return PlanItem{ID: kernel.NodeID(id), Role: wire.RoleInjection, HasText: true, EpochSegment: seg}
+// Body leaves out every epoch and every delta before the current epoch,
+// native or older node alike: the snapshot shows the context state once.
+// A delta after the current epoch stays in place, and so does an injection
+// without a payload, such as a hidden message migrated from the old
+// backend.
+func TestPlanModelDropsEpochsAndEarlierDeltas(t *testing.T) {
+	ctx := func(id string, k EntryKind) PlanItem {
+		return PlanItem{ID: kernel.NodeID(id), Role: wire.RoleInjection, Kind: k, HasText: true}
 	}
 	path := withRefs([]PlanItem{
-		epoch("e1", ""), pUser("q"), pText("a0"),
-		epoch("e2", "s1"), pUser("next"), pText("a1"),
-		epoch("e3", ""), pUser("more"),
+		pUser("q"), ctx("e1", EntryEpoch), pText("a0"),
+		pUser("next"), ctx("d1", EntryDelta), pHidden("migrated profile"), pText("a1"),
+		pUser("more"), ctx("e2", EntryEpoch), ctx("d2", EntryDelta), pText("a2"),
 	})
+	if got := CurrentEpoch(path); got != 8 {
+		t.Fatalf("CurrentEpoch = %d, want 8", got)
+	}
 	for _, tc := range []struct {
-		name string
-		seg  *convdomain.SegmentView
-		want []string
+		name  string
+		path  []PlanItem
+		epoch int
+		want  []string
 	}{
-		{"no segment in effect", nil,
-			[]string{"injection:e1", "user:q", "assistant:a0", "user:next", "assistant:a1", "injection:e3", "user:more"}},
-		{"its own segment in effect", &convdomain.SegmentView{ID: "s1", UpTo: path[2].Ref},
-			[]string{"injection:e2", "user:next", "assistant:a1", "injection:e3", "user:more"}},
-		{"another segment in effect", &convdomain.SegmentView{ID: "s2", UpTo: path[2].Ref},
-			[]string{"user:next", "assistant:a1", "injection:e3", "user:more"}},
+		{"current epoch on path", path, 8,
+			[]string{"user:q", "assistant:a0", "user:next", "injection:migrated profile", "assistant:a1", "user:more", "injection:d2", "assistant:a2"}},
+		{"first epoch current", path, 1,
+			[]string{"user:q", "assistant:a0", "user:next", "injection:d1", "injection:migrated profile", "assistant:a1", "user:more", "injection:d2", "assistant:a2"}},
+		{"current epoch past a cut path", path[:7], 8,
+			[]string{"user:q", "assistant:a0", "user:next", "injection:migrated profile", "assistant:a1"}},
+		{"no epoch", path, -1,
+			[]string{"user:q", "assistant:a0", "user:next", "injection:d1", "injection:migrated profile", "assistant:a1", "user:more", "injection:d2", "assistant:a2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := shape(path, PlanModel(path, tc.seg).Body); !slices.Equal(got, tc.want) {
+			if got := shape(tc.path, PlanModel(tc.path, nil, tc.epoch).Body); !slices.Equal(got, tc.want) {
 				t.Fatalf("body = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The current epoch is the last one not superseded, the one FoldContext
+// folds.
+func TestCurrentEpochSkipsSuperseded(t *testing.T) {
+	e1 := PlanItem{ID: "e1", Role: wire.RoleInjection, Kind: EntryEpoch}
+	e2 := e1
+	e2.ID, e2.Superseded = "e2", true
+	if got := CurrentEpoch([]PlanItem{pUser("q"), e1, e2}); got != 1 {
+		t.Fatalf("CurrentEpoch = %d, want 1", got)
+	}
+	if got := CurrentEpoch([]PlanItem{pUser("q")}); got != -1 {
+		t.Fatalf("CurrentEpoch without epoch = %d, want -1", got)
 	}
 }

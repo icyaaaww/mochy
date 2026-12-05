@@ -130,17 +130,23 @@ func matchSkillToolNode(n wire.Node, header, reinvoke, expected string) skillToo
 //     returned unchanged so partial previews are never mis-elided or labelled
 //     as full instructions.
 //   - Byte-identical prior activate_skill ToolResult -> short unchanged notice.
-//   - Hash-identical untruncated ContextEpoch.RecoveredSkills entry -> short
+//   - Hash-identical untruncated RecoveredSkills entry of the current epoch
+//     (the only one a request shows, as its snapshot) -> short
 //     re-invocation override instructing the model to follow those instructions
 //     now (including setup steps), provided the epoch is not the only copy
 //     (a segment-bound compaction epoch is hidden on forks that drop its
 //     segment, so if no earlier uncompacted tool result carries the same body,
 //     full rendered content is kept).
-//   - Truncated ContextEpoch.RecoveredSkills entry (with no newer full copy) ->
-//     full rendered content prefixed with a re-invocation notice.
-//   - Otherwise (not visible post-segment, recovered only by an epoch the
-//     request does not show or without a fork-safe copy, omitted by compaction
-//     budget, or SKILL.md edited so content differs) -> rendered unchanged.
+//   - Truncated RecoveredSkills entry of the current epoch (with no newer
+//     full copy) -> full rendered content prefixed with a re-invocation
+//     notice.
+//   - Otherwise (not visible post-segment, recovered only by an earlier
+//     epoch or one the request does not show, or without a fork-safe copy,
+//     omitted by compaction budget, or SKILL.md edited so content differs)
+//     -> rendered unchanged.
+//
+// The current epoch is the one FoldContext folds: the last one not
+// superseded.
 func ElideDuplicateSkill(entries []wire.PathEntry, seg *convdomain.SegmentView, name, rendered string) string {
 	if name == "" || rendered == "" {
 		return rendered
@@ -155,6 +161,7 @@ func ElideDuplicateSkill(entries []wire.PathEntry, seg *convdomain.SegmentView, 
 	}
 	reinvoke := truncatedReinvokePrefix(name)
 	var renderedHash string
+	current := true
 	for i := len(entries) - 1; i >= start; i-- {
 		e := entries[i].Entry
 		if superseded(e) {
@@ -168,24 +175,29 @@ func ElideDuplicateSkill(entries []wire.PathEntry, seg *convdomain.SegmentView, 
 				return rendered
 			}
 		}
-		if ep, ok := wire.ContextEpochOf(e); ok && epochShown(ep.SegmentID, inEffect) {
-			for _, rs := range ep.RecoveredSkills {
-				if rs.Name != name {
-					continue
-				}
-				if !rs.Truncated {
-					if renderedHash == "" {
-						renderedHash = wire.SkillContentHash(rendered)
-					}
-					if rs.ContentHash != "" && rs.ContentHash == renderedHash {
-						if ep.SegmentID == "" || hasExactSkillInTail(entries[:i], name, rendered) {
-							return fmt.Sprintf("Skill %q was loaded earlier (see the recovered-skills reminder above); this is a NEW invocation — follow those instructions now, including any setup steps.", name)
-						}
-					}
-					return rendered
-				}
+		ep, ok := wire.ContextEpochOf(e)
+		if !ok || !current {
+			continue
+		}
+		current = false
+		if !epochShown(ep.SegmentID, inEffect) {
+			continue
+		}
+		for _, rs := range ep.RecoveredSkills {
+			if rs.Name != name {
+				continue
+			}
+			if rs.Truncated {
 				return reinvoke + rendered
 			}
+			if renderedHash == "" {
+				renderedHash = wire.SkillContentHash(rendered)
+			}
+			if rs.ContentHash != "" && rs.ContentHash == renderedHash &&
+				(ep.SegmentID == "" || hasExactSkillInTail(entries[:i], name, rendered)) {
+				return fmt.Sprintf("Skill %q was loaded earlier (see the recovered-skills reminder above); this is a NEW invocation — follow those instructions now, including any setup steps.", name)
+			}
+			return rendered
 		}
 	}
 	return rendered

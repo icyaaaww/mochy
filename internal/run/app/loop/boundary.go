@@ -167,7 +167,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		a.mu.Lock()
 		path := a.path(len(a.entries))
 		a.mu.Unlock()
-		mc := domain.PlanModel(path, nil)
+		mc := domain.PlanModel(path, nil, domain.CurrentEpoch(path))
 		return domain.CompiledPlan{Body: mc.Body}, nil
 	}
 	var skills []wire.SkillSummary
@@ -216,8 +216,25 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		ReadCloudOff: !toolsdomain.HasGroup(a.spec.Config.Selection, toolsdomain.GroupFS),
 		Policy:       a.d.rebake,
 	}
+	reason, open := domain.NeedsEpoch(folded, recIn)
+	var skillsErr error
+	if open && seg != nil && hasToolSnapshot(desiredSnaps, toolsdomain.ToolActivateSkill) {
+		recIn.CompactedSkills, skillsErr = a.loadCompactedSkills(ctx, timeline, seg)
+	}
 	var res domain.ReconcileResult
-	if reason, open := domain.NeedsEpoch(folded, recIn); open {
+	switch {
+	case !open:
+		res = domain.PlanDelta(folded, recIn)
+	case skillsErr != nil && folded.SegmentID == seg.ID && reason != wire.EpochReasonCompatVersion:
+		// Only the current epoch shows, and it already carries this
+		// segment's recovered skills: opening one on a partial load would
+		// drop the bodies the store failed to return. Keep it for this
+		// call and decide again at the next boundary. No delta either: it
+		// would record the live state the rebake answers, such as a new
+		// cloud space, and the policy would not ask again. A compat epoch
+		// cannot wait, as the declared schemas no longer match the tools.
+		res = domain.ReconcileResult{Kind: domain.ReconcileNoop, Folded: folded}
+	default:
 		if !a.spec.Maintenance {
 			names := make([]string, 0, len(desiredSnaps))
 			for _, sn := range desiredSnaps {
@@ -228,12 +245,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		if a.d.p.Tools != nil {
 			recIn.LookupFallback = a.d.p.Tools.Snapshot
 		}
-		if reason == wire.EpochReasonCompaction && hasToolSnapshot(desiredSnaps, toolsdomain.ToolActivateSkill) {
-			recIn.CompactedSkills = a.loadCompactedSkills(ctx, timeline, seg)
-		}
 		res = domain.OpenEpoch(folded, reason, recIn)
-	} else {
-		res = domain.PlanDelta(folded, recIn)
 	}
 
 	var extra []wire.Entry

@@ -874,16 +874,16 @@ func TestLayer1PrefixGuardDetectsUnexpectedDriftsAndInPlaceInjections(t *testing
 		t.Fatalf("tool mutation not rejected with distinct hashes: %+v", chk)
 	}
 
-	// 3. Memory fragment mutation inside same Epoch reports distinct memory hashes.
+	// 3. Snapshot mutation (its memory included) inside same Epoch reports distinct snapshot hashes.
 	mutMem := prev
-	mutMem.MemoryHash[0] ^= 0xff
+	mutMem.SnapshotHash[0] ^= 0xff
 	if chk := CheckPrefixDrift(prev, mutMem); !chk.Drifted || chk.Allowed || chk.Reason != PrefixUnexpectedDrift || chk.PrevHash == chk.CurrHash {
 		t.Fatalf("memory mutation not rejected with distinct hashes: %+v", chk)
 	}
 
 	// 4. Orthogonal invariants during allowed tool addition: mutating an earlier
 	// tool (including content mutation with identical external Hash string),
-	// memory fragments, or an earlier message hash must still be rejected.
+	// the snapshot, or an earlier message hash must still be rejected.
 	tamperedSnap := readSnap1
 	tamperedSnap.Desc = "tampered description with same hash string"
 	extraSnap := snapOf("Write", "Write", `{"type":"object"}`, 1)
@@ -895,7 +895,7 @@ func TestLayer1PrefixGuardDetectsUnexpectedDriftsAndInPlaceInjections(t *testing
 	tailDigest := hashCanonicalTool(extraSnap)
 	addedMutMem := prev
 	addedMutMem.ToolHashes = append(slices.Clone(prev.ToolHashes), tailDigest)
-	addedMutMem.MemoryHash[0] ^= 0xff
+	addedMutMem.SnapshotHash[0] ^= 0xff
 	if chk := CheckPrefixDrift(prev, addedMutMem); !chk.Drifted || chk.Allowed || chk.Reason != PrefixUnexpectedDrift || chk.PrevHash == chk.CurrHash {
 		t.Fatalf("tool addition with mutated memory not rejected: %+v", chk)
 	}
@@ -908,10 +908,10 @@ func TestLayer1PrefixGuardDetectsUnexpectedDriftsAndInPlaceInjections(t *testing
 	}
 
 	// 5. Orthogonal invariants during allowed instruction switch: mutating tools,
-	// memory fragments, or message prefix must still be rejected.
+	// the snapshot, or message prefix must still be rejected.
 	instrMutMem := prev
 	instrMutMem.InstructionsHash = "other-instr-hash"
-	instrMutMem.MemoryHash[0] ^= 0xff
+	instrMutMem.SnapshotHash[0] ^= 0xff
 	if chk := CheckPrefixDrift(prev, instrMutMem); !chk.Drifted || chk.Allowed || chk.Reason != PrefixUnexpectedDrift || chk.PrevHash == chk.CurrHash {
 		t.Fatalf("instruction switch with mutated memory not rejected: %+v", chk)
 	}

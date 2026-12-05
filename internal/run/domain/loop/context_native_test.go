@@ -112,8 +112,11 @@ func TestContextEntriesCompileAsLegacyInjections(t *testing.T) {
 	for _, s := range want.Body {
 		shown = append(shown, s.Index)
 	}
-	if !slices.Contains(shown, h.context[boundaryEpoch]) || !slices.Contains(shown, h.context[boundaryDelta]) {
-		t.Fatalf("body %v does not show the boundaries with prose at %v", shown, h.context)
+	if want.Snapshot == nil || want.Snapshot.Index != h.context[boundaryEpoch] || slices.Contains(shown, h.context[boundaryEpoch]) {
+		t.Fatalf("snapshot %+v, body %v: want the epoch at %d as the snapshot only", want.Snapshot, shown, h.context[boundaryEpoch])
+	}
+	if !slices.Contains(shown, h.context[boundaryDelta]) {
+		t.Fatalf("body %v does not show the delta after the epoch at %d", shown, h.context[boundaryDelta])
 	}
 	if slices.Contains(shown, h.context[boundaryInstructions]) {
 		t.Fatalf("body %v shows the instructions-only delta at %d", shown, h.context[boundaryInstructions])
@@ -130,6 +133,9 @@ func TestContextEntriesCompileAsLegacyInjections(t *testing.T) {
 			if got.ToolsHash != want.ToolsHash || got.HeaderHash != want.HeaderHash || !slices.Equal(got.PrefixHashes, want.PrefixHashes) {
 				t.Fatalf("hashes differ from the legacy form: tools %v header %v prefix %v",
 					got.ToolsHash == want.ToolsHash, got.HeaderHash == want.HeaderHash, slices.Equal(got.PrefixHashes, want.PrefixHashes))
+			}
+			if !reflect.DeepEqual(got.Snapshot.Parts(), want.Snapshot.Parts()) {
+				t.Fatalf("snapshot parts = %+v, want %+v", got.Snapshot.Parts(), want.Snapshot.Parts())
 			}
 			if !slices.Equal(got.Body, want.Body) || got.EpochID != want.EpochID || got.Instructions != want.Instructions {
 				t.Fatalf("plan = body %v epoch %v instructions %q, want %v %v %q",

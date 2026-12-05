@@ -13,6 +13,7 @@ const (
 	EpochReasonForkUncompacted = "fork_uncompacted"
 	EpochReasonCompatVersion   = "compat_version"
 	EpochReasonLegacyBaseline  = "legacy_baseline"
+	EpochReasonLayoutUpgrade   = "layout_upgrade"
 )
 
 // ToolRef points to an immutable content-addressed ToolSnapshot by name and
@@ -91,7 +92,9 @@ type EnvState struct {
 // ContextEpoch is the immutable prefix baseline of one compaction epoch:
 // the payload of a ContextEpochEntry, or of a RoleInjection Node in older
 // history. SegmentID binds the epoch to the Segment in
-// effect when it opened (empty when uncompacted).
+// effect when it opened (empty when uncompacted). Layout is the version of
+// the request layout the epoch was opened for (0 before versions existed):
+// an epoch older than the renderer's layout is replaced by a new one.
 type ContextEpoch struct {
 	SegmentID        string           `json:"segment_id,omitempty"`
 	Tools            []ToolRef        `json:"tools,omitempty"`
@@ -102,6 +105,7 @@ type ContextEpoch struct {
 	Env              EnvState         `json:"env"`
 	Reason           string           `json:"reason,omitempty"`
 	RecoveredSkills  []RecoveredSkill `json:"recovered_skills,omitempty"`
+	Layout           int              `json:"layout,omitempty"`
 }
 
 // ContextDelta is an append-only structured state patch committed at the tail
@@ -127,7 +131,9 @@ type ContextDelta struct {
 // ContextEpochEntry is a ContextEpoch stored as a log entry of its own: a
 // closed control entry that takes no message number, does not move the
 // branch leaf and is written only when no tool call is open. Text is the
-// frozen model-visible text it adds at its position (empty: none).
+// frozen model-visible prose (empty: none); while the epoch is current it
+// shows, with its memory fragments, as the one user-role <system-reminder>
+// snapshot at the head of the request, not at its position.
 type ContextEpochEntry struct {
 	ContextEpoch
 	Text string `json:"text,omitempty"`

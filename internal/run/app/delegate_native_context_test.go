@@ -21,6 +21,7 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	loop "github.com/mochyai/mochy/internal/run/app/loop"
+	ldomain "github.com/mochyai/mochy/internal/run/domain/loop"
 	"github.com/mochyai/mochy/internal/store"
 	"github.com/mochyai/mochy/internal/toolrt"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
@@ -122,6 +123,7 @@ func TestDelegateForkFromNativeContextEntry(t *testing.T) {
 							ContextEpoch: wire.ContextEpoch{
 								Reason:       wire.EpochReasonInitial,
 								Instructions: baseInstructions,
+								Layout:       ldomain.ContextLayout,
 							},
 						},
 						wire.Node{

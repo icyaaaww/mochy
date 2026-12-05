@@ -1,8 +1,8 @@
-// Package inject lets other contexts contribute nodes or epoch-pinned system
+// Package inject lets other contexts contribute nodes or epoch-pinned context
 // fragments to an agent attempt without run's loop importing them: every edge
 // points down to this L0 package, whatever the contributor's layer. The todo
 // reminder (tools, below run) contributes boundary nodes via Contributor;
-// memory (above run) contributes epoch-pinned system fragments via
+// memory (above run) contributes epoch-pinned fragments via
 // EpochContributor. The package is owned by run.
 package inject
 
@@ -52,11 +52,13 @@ type EpochReq struct {
 	Tools []string
 }
 
-// EpochContributor returns static system instruction fragments to pin into a
-// newly opened ContextEpoch. Contributors are invoked only when opening an
-// Epoch, never on steady-state or Delta rounds, keeping system prefixes stable
-// throughout the Epoch. An error does not fail the attempt: the loop logs it
-// and proceeds without that contributor's fragments.
+// EpochContributor returns static fragments to pin into a newly opened
+// ContextEpoch. The epoch's fragments show in its snapshot: the one
+// user-role <system-reminder> at the head of the request, after the
+// epoch's frozen prose. Contributors are invoked only when opening an
+// Epoch, never on steady-state or Delta rounds, keeping the request prefix
+// stable throughout the Epoch. An error does not fail the attempt: the loop
+// logs it and proceeds without that contributor's fragments.
 type EpochContributor interface {
 	ContributeEpoch(ctx context.Context, r EpochReq) ([]string, error)
 }

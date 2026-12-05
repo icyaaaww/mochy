@@ -70,10 +70,14 @@ func (m *claudeModel) build(in []*schema.Message, o *einomodel.Options, conf *ei
 	return p, nil
 }
 
-// claudeBreakpoints marks the request's cache breakpoints, so each request
-// reuses the previous one's prefix: the system prompt's last block, the
-// last client tool and the last block of the last message, three of the
-// API's four.
+// claudeBreakpoints marks the request's cache breakpoints, the API's four,
+// so each request reuses the previous one's prefix: the system prompt's
+// last block, the last client tool, the last block of the first message
+// and the last block of the last message. The first message is the
+// context snapshot when the request has one: marking it caches the head
+// every request of the epoch shares, a summary request and a fork's
+// included, however far the last message has moved past the blocks the
+// API looks back over.
 func claudeBreakpoints(p *anthropic.MessageNewParams) {
 	if n := len(p.System); n > 0 {
 		p.System[n-1].CacheControl = anthropic.NewCacheControlEphemeralParam()
@@ -84,23 +88,35 @@ func claudeBreakpoints(p *anthropic.MessageNewParams) {
 			break
 		}
 	}
-	if n := len(p.Messages); n > 0 {
-		blocks := p.Messages[n-1].Content
-		if len(blocks) == 0 {
-			return
-		}
-		b := blocks[len(blocks)-1]
-		ctrl := anthropic.NewCacheControlEphemeralParam()
-		switch {
-		case b.OfText != nil:
+	n := len(p.Messages)
+	if n > 1 {
+		claudeMarkLast(p.Messages[0].Content)
+	}
+	if n > 0 {
+		claudeMarkLast(p.Messages[n-1].Content)
+	}
+}
+
+// claudeMarkLast marks the last of blocks as a cache breakpoint when it is
+// a block that takes one; an empty text block does not, the API refuses to
+// cache it.
+func claudeMarkLast(blocks []anthropic.ContentBlockParamUnion) {
+	if len(blocks) == 0 {
+		return
+	}
+	b := blocks[len(blocks)-1]
+	ctrl := anthropic.NewCacheControlEphemeralParam()
+	switch {
+	case b.OfText != nil:
+		if b.OfText.Text != "" {
 			b.OfText.CacheControl = ctrl
-		case b.OfImage != nil:
-			b.OfImage.CacheControl = ctrl
-		case b.OfToolResult != nil:
-			b.OfToolResult.CacheControl = ctrl
-		case b.OfToolUse != nil:
-			b.OfToolUse.CacheControl = ctrl
 		}
+	case b.OfImage != nil:
+		b.OfImage.CacheControl = ctrl
+	case b.OfToolResult != nil:
+		b.OfToolResult.CacheControl = ctrl
+	case b.OfToolUse != nil:
+		b.OfToolUse.CacheControl = ctrl
 	}
 }
 

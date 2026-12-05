@@ -178,6 +178,40 @@ func wireMessagesText(t *testing.T, body []byte) string {
 	return b.String()
 }
 
+// assertMemoryInSnapshot checks that memory is sent once, in the context
+// snapshot: the first message after the system prompt, a user message that
+// opens with a reminder, and in no system message.
+func assertMemoryInSnapshot(t *testing.T, body []byte, memory string) {
+	t.Helper()
+	if n := strings.Count(string(body), memory); n != 1 {
+		t.Fatalf("memory %q appears %d times in the request, want once: %s", memory, n, body)
+	}
+	var req struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	for _, m := range req.Messages {
+		if m.Role == "system" {
+			if strings.Contains(string(m.Content), memory) {
+				t.Fatalf("memory sent in a system message: %s", body)
+			}
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(m.Content, &text); err != nil || m.Role != "user" ||
+			!strings.HasPrefix(text, "<system-reminder>") || !strings.Contains(text, memory) {
+			t.Fatalf("first message after the system prompt is not the snapshot holding the memory: %s", body)
+		}
+		return
+	}
+	t.Fatalf("request has no message after the system prompt: %s", body)
+}
+
 // Multi-turn wire prefix remains byte-identical across turns, a full server
 // restart, and a fork: true sub-agent inheriting the pre-delegation prefix.
 func TestContextPrefixStableAcrossTurnsRestartsAndFork(t *testing.T) {
@@ -712,10 +746,8 @@ func TestDesktopNoCloudSpaceLiveSkillsAndContextState(t *testing.T) {
 		t.Fatalf("local-memory run = %q (%s)", text(es3), types(es3))
 	}
 	reqs = up.ChatRequests()
+	assertMemoryInSnapshot(t, reqs[len(reqs)-1].Body, "Prefer local memory.")
 	body2 := wireMessagesText(t, reqs[len(reqs)-1].Body)
-	if !strings.Contains(body2, "Prefer local memory.") {
-		t.Fatalf("desktop local memory request missing the host summary: %s", body2)
-	}
 	if strings.Contains(body2, "cloud_pull") || strings.Contains(body2, "space:/") {
 		t.Fatalf("desktop local memory request leaked cloud guidance: %s", body2)
 	}

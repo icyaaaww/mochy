@@ -30,8 +30,8 @@ type Shown struct {
 	Call  int
 }
 
-// ModelContext is what one request shows the model, in order: the summary of
-// Segment when set, then Body.
+// ModelContext is what one request shows the model after the snapshot, in
+// order: the summary of Segment when set, then Body.
 type ModelContext struct {
 	Segment *convdomain.SegmentView
 	Body    []Shown
@@ -39,23 +39,26 @@ type ModelContext struct {
 
 // PlanModel plans the request over the committed path. It reads committed
 // facts only, so an attempt rebuilt from the store sends what the one it
-// replaces would have. Every non-empty RoleInjection node stays in place in
-// Body (as file-notice injections already did so notices are not reported
-// again, D-mp11-1) so prompt prefixes never shift across runs; metadata-only
-// injections with EmptyInjection set (empty Parts) are skipped so no empty
-// user message is emitted. An epoch bound to a compaction segment that is not
-// the one in effect is skipped too: its prose frames a compacted view this
-// path does not show, as on a fork child that dropped the ancestor's segment.
-func PlanModel(path []PlanItem, seg *convdomain.SegmentView) ModelContext {
+// replaces would have. epoch is the index of the current epoch on the full
+// timeline (-1 for none), which may lie past a path cut short for a
+// summary. The context state shows once, as the snapshot at the head of the
+// request, so Body leaves out every epoch and every delta before the
+// current epoch: their prose describes state the snapshot already shows or
+// that no longer holds. Every other non-empty injection, a delta after the
+// current epoch included, stays where it was committed: an injection never
+// moves once shown, so the prompt prefix stays stable across runs, and the
+// file notices visible injections delivered are not reported again.
+// Injections with EmptyInjection set are skipped so no empty user message
+// is emitted.
+func PlanModel(path []PlanItem, seg *convdomain.SegmentView, epoch int) ModelContext {
 	p := BuildPlan(path, seg)
-	inEffect := ""
-	if p.Segment != nil {
-		inEffect = p.Segment.ID
-	}
 	var rest []int
 	for _, i := range p.Visible {
 		n := path[i]
-		if (n.Role == wire.RoleInjection && n.EmptyInjection) || !epochShown(n.EpochSegment, inEffect) {
+		switch {
+		case n.Role == wire.RoleInjection && n.EmptyInjection,
+			n.Kind == EntryEpoch,
+			n.Kind == EntryDelta && i < epoch:
 			continue
 		}
 		rest = append(rest, i)
@@ -64,7 +67,9 @@ func PlanModel(path []PlanItem, seg *convdomain.SegmentView) ModelContext {
 }
 
 // epochShown reports whether an epoch bound to segment epochSeg ("" for none)
-// shows on a request whose segment in effect is inEffect ("" for none).
+// shows on a request whose segment in effect is inEffect ("" for none): an
+// epoch bound to another segment frames a compacted view this request does
+// not show, as on a fork child that dropped the ancestor's segment.
 func epochShown(epochSeg, inEffect string) bool {
 	return epochSeg == "" || epochSeg == inEffect
 }

@@ -213,8 +213,8 @@ var (
 		regexp.QuoteMeta(ambientLine+"\n</system-reminder>") + "$")
 )
 
-// epochNote reports whether n is the user message holding the epoch's note
-// with at least one section.
+// epochNote reports whether n is the user message holding the context
+// snapshot with at least one environment section.
 func epochNote(_, n string) bool {
 	var m struct{ Role, Text string }
 	return strict(n, &m) && m.Role == "user" && m.Text != emptyNote && epochNoteRE.MatchString(m.Text)
@@ -331,14 +331,8 @@ const (
 	decidedToolBarrier = "call-order write-serial barrier (docs/decisions.md 同轮工具调用按顺序写串行屏障调度)"
 )
 
-// afterUserMessage reports whether the element at keys of frame follows a
-// user message in its list.
-func afterUserMessage(frame any, keys []seg) bool {
-	last := keys[len(keys)-1]
-	if last.idx == 0 {
-		return false
-	}
-	prev, _ := lookup(frame, append(keys[:len(keys)-1:len(keys)-1], seg{idx: last.idx - 1, list: true}))
-	m, _ := prev.(map[string]any)
-	return m["role"] == "user"
+// atHead reports whether the element at keys of frame is the first of its
+// list.
+func atHead(_ any, keys []seg) bool {
+	return keys[len(keys)-1].idx == 0
 }

@@ -60,10 +60,11 @@ func renderWebMonth(month string) string {
 	)
 }
 
-// renderEpochText renders the frozen model-visible prose of a ContextEpoch.
-// Returns "" when no section applies so Node.Parts stays nil and CompileContext
-// skips emitting an empty user message.
-func renderEpochText(ep wire.ContextEpoch, recovered []PlannedRecoveredSkill, omitted []string, prevCS wire.CloudSpaceState, readActive, cloudActive bool) string {
+// renderEpochText renders the frozen model-visible prose of a ContextEpoch;
+// schemasUpdated adds the note that tool schemas changed. Returns "" when
+// no section applies so Node.Parts stays nil and CompileContext skips
+// emitting an empty user message.
+func renderEpochText(ep wire.ContextEpoch, recovered []PlannedRecoveredSkill, omitted []string, prevCS wire.CloudSpaceState, readActive, cloudActive, schemasUpdated bool) string {
 	var sections []string
 	if s := renderSkillsCatalog(ep.Env.Skills); s != "" {
 		sections = append(sections, s)
@@ -86,7 +87,7 @@ func renderEpochText(ep wire.ContextEpoch, recovered []PlannedRecoveredSkill, om
 			strings.Join(ep.DisabledTools, ", "),
 		))
 	}
-	if ep.Reason == wire.EpochReasonCompatVersion {
+	if schemasUpdated {
 		sections = append(sections, "Tool schemas have been updated for this session; follow the current tool parameter definitions.")
 	}
 	if len(sections) == 0 {

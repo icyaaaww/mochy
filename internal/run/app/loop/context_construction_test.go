@@ -140,6 +140,15 @@ func (f *fakeLiveCatalog) setLoadedSkill(name, basePath, content string) {
 	f.loaded[name] = fakeSkillContent{content: content, basePath: basePath}
 }
 
+func (f *fakeLiveCatalog) setLoadErr(name string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.loaded == nil {
+		f.loaded = map[string]fakeSkillContent{}
+	}
+	f.loaded[name] = fakeSkillContent{err: err}
+}
+
 func (f *fakeLiveCatalog) deleteLoadedSkill(name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1275,5 +1284,96 @@ func TestSkillListingFailureKeepsFoldedCatalog(t *testing.T) {
 				}
 			}
 		})
+	})
+}
+
+// A rebake in a segment whose skills the store fails to load waits: the
+// current epoch, which carries the recovered skill, stays and the request
+// still shows its body; once the store answers the rebake commits with
+// the skill. Both a policy rebake and the upgrade of an epoch an earlier
+// server opened wait this way.
+func TestRebakeWaitsForCompactedSkills(t *testing.T) {
+	t.Parallel()
+	loadErr := errors.New("skill store unavailable")
+	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
+		for _, tc := range []struct {
+			name   string
+			reason string
+		}{
+			{"policy", "idle_ttl"},
+			{"older layout", wire.EpochReasonLayoutUpgrade},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				content := "<skill_content name=\"deploy\">\nDeploy safely.\n</skill_content>"
+				cat := &fakeLiveCatalog{skills: []wire.SkillSummary{{Name: "deploy", Description: "deploy"}}}
+				cat.setLoadedSkill("deploy", "/skills/deploy", content)
+				h := newHarness(t,
+					turn{calls: []schema.ToolCall{call("c1", "activate_skill", `{"name":"deploy"}`)}, stop: "tool_calls"},
+					turn{text: "run1 done", stop: "stop"},
+				)
+				h.catalog = cat
+				h.log = slog.New(slog.NewTextHandler(io.Discard, nil))
+				h.spec = func(s *app.AttemptSpec) { s.Config.Selection.Skills = []string{"deploy"} }
+				h.tool("activate_skill", idem, reply(content))
+				h.mustDrive(app.Ended)
+
+				drive := func(run kernel.RunID, turns ...turn) {
+					t.Helper()
+					h.mem.Seed(msg.Node{ID: kernel.NodeID("u_" + run), Meta: msg.NodeMeta{Kind: wire.RoleUser}, Msg: schema.UserMessage("go on")})
+					h.model.turns = turns
+					if _, err := h.driveRun(t.Context(), run, false); err != nil {
+						t.Fatalf("driveRun %s: %v", run, err)
+					}
+				}
+				epochs := func() []wire.ContextEpochEntry {
+					var out []wire.ContextEpochEntry
+					for _, e := range h.mem.RawEntries() {
+						if ep, ok := e.Entry.(wire.ContextEpochEntry); ok {
+							out = append(out, ep)
+						}
+					}
+					return out
+				}
+				drive("r2", turn{err: overflow()}, turn{text: "<summary>sum</summary>", stop: "stop"}, turn{text: "run2 done", stop: "stop"})
+				compacted := epochs()[len(epochs())-1]
+				if compacted.Reason != wire.EpochReasonCompaction || len(compacted.RecoveredSkills) != 1 {
+					t.Fatalf("compaction epoch = %+v, want one recovered skill", compacted.ContextEpoch)
+				}
+
+				var fire atomic.Bool
+				if tc.reason == wire.EpochReasonLayoutUpgrade {
+					older := compacted
+					older.Layout = 0
+					seedEntries(t, h, nil, older)
+				} else {
+					fire.Store(true)
+					h.rebake = func(domain.RebakeInput) (string, bool) { return tc.reason, fire.Load() }
+				}
+				cat.setLoadErr("deploy", loadErr)
+				before := len(epochs())
+				drive("r3", turn{text: "run3 done", stop: "stop"})
+				if got := len(epochs()); got != before {
+					t.Fatalf("a rebake on a failed skill load committed %d epochs", got-before)
+				}
+				if last := h.model.input(h.model.calls() - 1); !hasContent(last, "Deploy safely.") {
+					t.Fatalf("request while the rebake waits lost the skill: %v", render(last))
+				}
+
+				cat.setLoadedSkill("deploy", "/skills/deploy", content)
+				drive("r4", turn{text: "run4 done", stop: "stop"})
+				fire.Store(false)
+				got := epochs()
+				if len(got) != before+1 {
+					t.Fatalf("epochs after the store answers = %d, want %d", len(got), before+1)
+				}
+				healed := got[len(got)-1]
+				if healed.Reason != tc.reason || len(healed.RecoveredSkills) != 1 || !strings.Contains(healed.Text, "Deploy safely.") {
+					t.Fatalf("rebake once the store answers = %+v, want %s with the skill", healed.ContextEpoch, tc.reason)
+				}
+				if last := h.model.input(h.model.calls() - 1); !hasContent(last, "Deploy safely.") {
+					t.Fatalf("request after the rebake lost the skill: %v", render(last))
+				}
+			})
+		}
 	})
 }

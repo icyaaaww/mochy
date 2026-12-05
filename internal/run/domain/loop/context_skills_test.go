@@ -771,10 +771,17 @@ func TestPlanRecoveredSkillsAndEpochRendering(t *testing.T) {
 			t.Fatalf("ElideDuplicateSkill after escaped recovery = %q, want Match 2 override", gotElide)
 		}
 
-		// Non-compaction Epoch ignores CompactedSkills.
+		// Any epoch opened under the segment carries its recovered skills,
+		// since only the current epoch shows; with no segment in effect
+		// there is nothing to recover.
 		nonComp := OpenEpoch(folded, wire.EpochReasonCompatVersion, in)
-		if len(epochOf(t, nonComp).RecoveredSkills) != 0 {
-			t.Fatalf("non-compaction epoch unexpectedly recovered skills: %+v", epochOf(t, nonComp).RecoveredSkills)
+		if got := epochOf(t, nonComp).RecoveredSkills; !slices.Equal(got, wantWire) {
+			t.Fatalf("non-compaction epoch under the segment recovered %+v, want %+v", got, wantWire)
+		}
+		unsegmented := in
+		unsegmented.Segment = nil
+		if got := epochOf(t, OpenEpoch(folded, wire.EpochReasonCompatVersion, unsegmented)).RecoveredSkills; len(got) != 0 {
+			t.Fatalf("epoch without a segment recovered skills: %+v", got)
 		}
 	})
 
@@ -844,21 +851,27 @@ func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
 	labels[lastRef(nodes)] = "e2"
 	nodes = push(nodes, userNode("u2", "next"), wAsst("a3", "sure"))
 
+	// shownIDs is the snapshot's epoch, then the ids Body shows.
 	shownIDs := func(nodes []wire.PathEntry, seg *convdomain.SegmentView) []kernel.NodeID {
 		t.Helper()
 		plan, err := CompileContext(CompileInput{Entries: nodes, Segment: seg, Snapshots: snaps})
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids := make([]kernel.NodeID, len(plan.Body))
-		for i, s := range plan.Body {
-			if ids[i] = idOf(nodes[s.Index]); ids[i] == "" {
-				ids[i] = labels[nodes[s.Index].Ref]
+		var ids []kernel.NodeID
+		if plan.Snapshot != nil {
+			ids = append(ids, "snapshot:"+labels[nodes[plan.Snapshot.Index].Ref])
+		}
+		for _, s := range plan.Body {
+			id := idOf(nodes[s.Index])
+			if id == "" {
+				id = labels[nodes[s.Index].Ref]
 			}
+			ids = append(ids, id)
 		}
 		return ids
 	}
-	if got, want := shownIDs(nodes, seg), []kernel.NodeID{"a2", "e2", "u2", "a3"}; !slices.Equal(got, want) {
+	if got, want := shownIDs(nodes, seg), []kernel.NodeID{"snapshot:e2", "a2", "u2", "a3"}; !slices.Equal(got, want) {
 		t.Fatalf("parent body = %v, want %v", got, want)
 	}
 
@@ -873,7 +886,7 @@ func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
 	}
 	childBefore = commitReconcile(t, childBefore, snaps, rBefore)
 	labels[lastRef(childBefore)] = "e3"
-	if got, want := shownIDs(childBefore, nil), []kernel.NodeID{"u1", "e1", "a1", "t1", "a2", "u2", "a3", "u3", "e3"}; !slices.Equal(got, want) {
+	if got, want := shownIDs(childBefore, nil), []kernel.NodeID{"snapshot:e3", "u1", "a1", "t1", "a2", "u2", "a3", "u3"}; !slices.Equal(got, want) {
 		t.Fatalf("childBefore body = %v, want %v", got, want)
 	}
 	if got := ElideDuplicateSkill(childBefore, nil, "deploy", edited); got != edited {
@@ -910,7 +923,7 @@ func TestForkAfterCompactionHidesParentCompactionEpoch(t *testing.T) {
 	}
 	child = commitReconcile(t, child, snaps, r3)
 	labels[lastRef(child)] = "e4"
-	want := []kernel.NodeID{"u1", "e1", "a1", "t1", "a2", "u2", "a3", "a4", "t2", "u4", "e4"}
+	want := []kernel.NodeID{"snapshot:e4", "u1", "a1", "t1", "a2", "u2", "a3", "a4", "t2", "u4"}
 	if got := shownIDs(child, nil); !slices.Equal(got, want) {
 		t.Fatalf("child body = %v, want %v", got, want)
 	}

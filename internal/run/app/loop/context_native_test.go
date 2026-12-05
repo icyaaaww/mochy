@@ -326,7 +326,8 @@ func findLastNativeEpoch(entries []wire.PathEntry) (wire.ContextEpoch, bool) {
 }
 
 // Native ContextEpochEntry and ContextDeltaEntry seeded directly into the store
-// compile their frozen Text into user messages at their committed positions,
+// compile their frozen Text into user messages, the epoch's as the snapshot
+// at the head and the delta's at its committed position,
 // resolve their CAS tool snapshots, reconcile to Noop when live state matches,
 // and replay identically across crash takeover with zero Layer-1 prefix drift.
 func TestSeededNativeContextEntriesContinueAndTakeover(t *testing.T) {
@@ -359,6 +360,7 @@ func TestSeededNativeContextEntriesContinueAndTakeover(t *testing.T) {
 					Instructions:     "native sys",
 					InstructionsHash: wire.InstructionsHash("native sys"),
 					Reason:           wire.EpochReasonInitial,
+					Layout:           domain.ContextLayout,
 				},
 				Text: epochText,
 			},
@@ -393,8 +395,8 @@ func TestSeededNativeContextEntriesContinueAndTakeover(t *testing.T) {
 		}
 		wantReq0 := []string{
 			"system:native sys",
-			"user:hello",
 			"user:" + epochText,
+			"user:hello",
 			"assistant:first answer",
 			"user:follow up",
 			"user:" + deltaText,
@@ -472,6 +474,7 @@ func TestCompactionUpToNativeContextDelta(t *testing.T) {
 					Instructions:     "compact sys",
 					InstructionsHash: wire.InstructionsHash("compact sys"),
 					Reason:           wire.EpochReasonInitial,
+					Layout:           domain.ContextLayout,
 				},
 				Text: epochText,
 			},
@@ -575,6 +578,7 @@ func TestDelegateForkAtNativeLastClosed(t *testing.T) {
 								Instructions:     "fork sys",
 								InstructionsHash: wire.InstructionsHash("fork sys"),
 								Reason:           wire.EpochReasonInitial,
+								Layout:           domain.ContextLayout,
 							},
 							Text: epochText,
 						},
@@ -596,6 +600,7 @@ func TestDelegateForkAtNativeLastClosed(t *testing.T) {
 								Instructions:     "fork sys",
 								InstructionsHash: wire.InstructionsHash("fork sys"),
 								Reason:           wire.EpochReasonInitial,
+								Layout:           domain.ContextLayout,
 							},
 							Text: epochText,
 						},
@@ -678,7 +683,7 @@ func TestDelegateForkAtNativeLastClosed(t *testing.T) {
 					t.Fatalf("child context counts after unchanged-state run = %+v, want %+v (ReconcileNoop)", got, beforeCounts)
 				}
 				childReq := render(h.model.input(1))
-				wantReq := []string{"system:fork sys", "user:hello", "user:" + epochText}
+				wantReq := []string{"system:fork sys", "user:" + epochText, "user:hello"}
 				if tc.withDelta {
 					wantReq = append(wantReq, "user:"+deltaText)
 				}
@@ -715,6 +720,7 @@ func TestReadHistoryNativeContextEntriesWireEncode(t *testing.T) {
 					Instructions:     "initial sys",
 					InstructionsHash: wire.InstructionsHash("initial sys"),
 					Reason:           wire.EpochReasonInitial,
+					Layout:           domain.ContextLayout,
 				},
 				Text: epochText,
 			},

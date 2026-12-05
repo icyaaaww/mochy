@@ -14,7 +14,6 @@ import (
 	"github.com/mochyai/mochy/internal/kernel"
 	modelapp "github.com/mochyai/mochy/internal/model/app"
 	"github.com/mochyai/mochy/internal/model/data/protocol"
-	"github.com/mochyai/mochy/internal/model/data/protocol/prefixtest"
 	modeldomain "github.com/mochyai/mochy/internal/model/domain"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	domain "github.com/mochyai/mochy/internal/run/domain/loop"
@@ -44,8 +43,8 @@ func (c *captureRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 // Legacy, native, and mixed context-entry histories compile and materialize to
-// identical Layer-1 hashes and byte-identical canonical Layer-2 wire requests
-// across all four protocol adapters.
+// identical Layer-1 hashes and byte-identical wire requests across all four
+// protocol adapters.
 func TestContextEntriesMaterializeIdenticallyAcrossProtocols(t *testing.T) {
 	readSnap, err := toolrt.SnapshotOf(&schema.ToolInfo{
 		Name: "Read",
@@ -82,7 +81,7 @@ func TestContextEntriesMaterializeIdenticallyAcrossProtocols(t *testing.T) {
 		},
 		Reason: wire.EpochReasonInitial,
 	}
-	const epText = "<system-reminder>\ninitial environment\n</system-reminder>"
+	epText := domain.WrapSystemReminder("initial environment\n\n" + ambientNote)
 
 	deltaPayload := wire.ContextDelta{
 		AddTools: []wire.ToolRef{{Name: grepSnap.Name, Hash: grepSnap.Hash}},
@@ -210,6 +209,48 @@ func TestContextEntriesMaterializeIdenticallyAcrossProtocols(t *testing.T) {
 		}
 	}
 
+	adapters := protocolAdapters()
+	for _, ad := range adapters {
+		t.Run(ad.name, func(t *testing.T) {
+			var want []byte
+			for i, v := range variants {
+				rt := &captureRoundTripper{contentType: ad.contentType, replyBody: ad.reply}
+				client, err := (protocol.Models{}).New(context.Background(), ad.format, ad.cfg, rt)
+				if err != nil {
+					t.Fatalf("%s Models.New: %v", v.name, err)
+				}
+				c := results[v.name]
+				client, err = client.WithTools(c.tools)
+				if err != nil {
+					t.Fatalf("%s WithTools: %v", v.name, err)
+				}
+				if _, err := client.Generate(context.Background(), c.msgs); err != nil {
+					t.Fatalf("%s Generate: %v", v.name, err)
+				}
+				if i == 0 {
+					want = rt.captured
+					continue
+				}
+				if !bytes.Equal(rt.captured, want) {
+					t.Errorf("%s request differs from legacy:\ngot  %s\nwant %s", v.name, rt.captured, want)
+				}
+			}
+		})
+	}
+}
+
+// protocolAdapter is one model protocol a request goes out through, with a
+// canned reply.
+type protocolAdapter struct {
+	name        string
+	format      modeldomain.Format
+	cfg         modelapp.ModelConfig
+	contentType string
+	reply       string
+}
+
+// protocolAdapters are the four protocol adapters.
+func protocolAdapters() []protocolAdapter {
 	const (
 		anthropicReply = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n" +
 			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
@@ -221,13 +262,7 @@ func TestContextEntriesMaterializeIdenticallyAcrossProtocols(t *testing.T) {
 		chatReply      = `{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`
 		responsesReply = `{"id":"resp_1","status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`
 	)
-	adapters := []struct {
-		name        string
-		format      modeldomain.Format
-		cfg         modelapp.ModelConfig
-		contentType string
-		reply       string
-	}{
+	return []protocolAdapter{
 		{
 			name:        "anthropic",
 			format:      modeldomain.FormatAnthropic,
@@ -257,43 +292,11 @@ func TestContextEntriesMaterializeIdenticallyAcrossProtocols(t *testing.T) {
 			reply:       responsesReply,
 		},
 	}
-
-	for _, ad := range adapters {
-		t.Run(ad.name, func(t *testing.T) {
-			var wantSnap prefixtest.Snapshot
-			for i, v := range variants {
-				rt := &captureRoundTripper{contentType: ad.contentType, replyBody: ad.reply}
-				client, err := (protocol.Models{}).New(context.Background(), ad.format, ad.cfg, rt)
-				if err != nil {
-					t.Fatalf("%s Models.New: %v", v.name, err)
-				}
-				c := results[v.name]
-				client, err = client.WithTools(c.tools)
-				if err != nil {
-					t.Fatalf("%s WithTools: %v", v.name, err)
-				}
-				if _, err := client.Generate(context.Background(), c.msgs); err != nil {
-					t.Fatalf("%s Generate: %v", v.name, err)
-				}
-				snap, err := prefixtest.Extract(ad.format, rt.captured)
-				if err != nil {
-					t.Fatalf("%s Extract: %v (raw=%s)", v.name, err, rt.captured)
-				}
-				if i == 0 {
-					wantSnap = snap
-					continue
-				}
-				if !reflect.DeepEqual(snap, wantSnap) {
-					t.Errorf("%s wire snapshot differs from legacy:\ngot  %+v\nwant %+v", v.name, snap, wantSnap)
-				}
-			}
-		})
-	}
 }
 
 // Legacy RoleInjection nodes keep their full Parts (including multi-part media),
 // Extras, and single empty-string part behavior without being flattened to a
-// single text string.
+// single text string; an epoch node holding media is the snapshot as stored.
 func TestLegacyMultiPartAndEmptyTextInjectionPreserved(t *testing.T) {
 	ref := func(seq kernel.Seq) wire.NodeRef { return wire.NodeRef{Branch: "b1", Seq: seq} }
 	ep := &wire.ContextEpoch{Instructions: "sys", InstructionsHash: wire.InstructionsHash("sys"), Reason: wire.EpochReasonInitial}
@@ -341,23 +344,28 @@ func TestLegacyMultiPartAndEmptyTextInjectionPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Body includes u, multi, and emptyTextPart (len(Parts)==1 is not skipped),
-	// while zeroParts (len(Parts)==0) is skipped.
-	if len(plan.Body) != 3 {
-		t.Fatalf("Body len = %d, want 3 (u + multi + single empty-text part)", len(plan.Body))
+	// The multi-part epoch is the snapshot, not in Body; Body holds u and
+	// emptyTextPart (len(Parts)==1 is not skipped), while zeroParts
+	// (len(Parts)==0) is skipped.
+	if plan.Snapshot == nil || !plan.Snapshot.Own || plan.Snapshot.Index != 1 {
+		t.Fatalf("snapshot = %+v, want the multi-part epoch as stored", plan.Snapshot)
+	}
+	if len(plan.Body) != 2 {
+		t.Fatalf("Body len = %d, want 2 (u + single empty-text part)", len(plan.Body))
 	}
 	msgs, _, err := a.materialize(&plan, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// System + 3 body messages.
+	// System + snapshot + 2 body messages.
 	if len(msgs) != 4 {
 		t.Fatalf("materialized msgs = %d, want 4", len(msgs))
 	}
-	if len(msgs[2].UserInputMultiContent) != 2 {
-		t.Fatalf("multi-part legacy epoch flattened: %+v", msgs[2])
+	if len(msgs[1].UserInputMultiContent) != 2 {
+		t.Fatalf("multi-part legacy epoch flattened: %+v", msgs[1])
 	}
-	// Changing Extras on multi must change its rolling PrefixHash.
+	// Changing Extras on multi must change the snapshot hash and so the
+	// header hash.
 	multi2 := multi
 	multi2.Extras = wire.Extras{Origin: "custom", Values: map[string]json.RawMessage{"k": json.RawMessage(`{"v":2}`)}}
 	tl2 := a.timeline()
@@ -366,7 +374,7 @@ func TestLegacyMultiPartAndEmptyTextInjectionPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan2.PrefixHashes[1] == plan.PrefixHashes[1] {
-		t.Fatalf("legacy multi-part epoch Extras change did not change PrefixHashes[1]")
+	if plan2.HeaderHash == plan.HeaderHash || plan2.PrefixState().SnapshotHash == plan.PrefixState().SnapshotHash {
+		t.Fatalf("legacy multi-part epoch Extras change did not change the snapshot and header hashes")
 	}
 }

@@ -12,17 +12,18 @@ import (
 // FoldedState is the structured context state folded from the latest active
 // ContextEpoch and all subsequent non-superseded ContextDelta entries on a
 // branch path. EpochID is the epoch's position, zero before it commits;
-// EpochIndex its index on the timeline folded.
+// EpochIndex its index on the timeline folded; Layout the request layout
+// it was opened for.
 type FoldedState struct {
 	HasEpoch         bool
 	EpochID          wire.NodeRef
 	EpochIndex       int
 	SegmentID        string
+	Layout           int
 	Tools            []wire.ToolRef
 	DisabledTools    map[string]bool
 	Instructions     string
 	InstructionsHash string
-	MemoryFragments  []string
 	Skills           []wire.SkillSummary
 	SavedAgents      []wire.PresetSummary
 	CloudSpace       wire.CloudSpaceState
@@ -104,11 +105,11 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 		EpochID:          entries[epochIdx].Ref,
 		EpochIndex:       epochIdx,
 		SegmentID:        ep.SegmentID,
+		Layout:           ep.Layout,
 		Tools:            slices.Clone(ep.Tools),
 		DisabledTools:    disabled,
 		Instructions:     ep.Instructions,
 		InstructionsHash: instrHash,
-		MemoryFragments:  slices.Clone(ep.MemoryFragments),
 		Skills:           normalizeSkills(ep.Env.Skills),
 		SavedAgents:      normalizePresets(ep.Env.SavedAgents),
 		CloudSpace:       normalizeCloudSpace(ep.Env.CloudSpace),
@@ -226,7 +227,6 @@ func cloneFolded(f FoldedState) FoldedState {
 	if out.DisabledTools == nil {
 		out.DisabledTools = map[string]bool{}
 	}
-	out.MemoryFragments = slices.Clone(f.MemoryFragments)
 	out.Skills = slices.Clone(f.Skills)
 	out.SavedAgents = slices.Clone(f.SavedAgents)
 	out.HistoricalTools = maps.Clone(f.HistoricalTools)

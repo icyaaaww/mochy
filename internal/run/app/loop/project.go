@@ -50,7 +50,8 @@ func (a *attempt) projectionMode() domain.ImageProjectionMode {
 }
 
 // warmImageSizes reads and caches raw byte sizes for any uncached stored image
-// keys referenced by plan.Body in Vision Chat mode, outside a.mu.
+// keys the plan's image projection covers (the snapshot's own and Body's)
+// in Vision Chat mode, outside a.mu.
 func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan) {
 	if a.d.p.Attachments == nil || plan == nil {
 		return
@@ -63,7 +64,7 @@ func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan)
 	}
 	var keys []string
 	seen := make(map[string]bool)
-	for _, s := range plan.Body {
+	for _, s := range plan.ProjectionBody() {
 		if s.Kind != domain.ShowNode {
 			continue
 		}

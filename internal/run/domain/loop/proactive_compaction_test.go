@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -129,6 +130,49 @@ func TestEstimateContext(t *testing.T) {
 			t.Fatalf("off-path segment: got (%d, %v), want (32000, true)", est, ok)
 		}
 	})
+}
+
+// The estimate counts what the next request shows beyond the anchored one.
+// An epoch opened after the anchor replaces the snapshot that request
+// showed, and the deltas before it, so it counts as the difference; a
+// delta after the anchor with no epoch after it adds its text.
+func TestEstimateContextCountsTheSnapshotOnce(t *testing.T) {
+	epoch := func(seq kernel.Seq, text string) wire.PathEntry {
+		return wire.PathEntry{Ref: wire.NodeRef{Branch: "b1", Seq: seq}, Entry: wire.ContextEpochEntry{Text: text}}
+	}
+	delta := func(seq kernel.Seq, text string) wire.PathEntry {
+		return wire.PathEntry{Ref: wire.NodeRef{Branch: "b1", Seq: seq}, Entry: wire.ContextDeltaEntry{Text: text}}
+	}
+	skills := strings.Repeat("s", 80_000)
+	head := []wire.PathEntry{
+		entryNode("b1", 1, "n1", wire.RoleUser, nil, wire.Text{Text: "hi"}),
+		epoch(2, skills),
+		delta(3, strings.Repeat("d", 400)),
+		entryNode("b1", 4, "n2", wire.RoleAssistant, &wire.TokenUsage{Input: 30_000, Output: 1_000}, wire.Text{Text: "ok"}),
+	}
+	next := entryNode("b1", 9, "n3", wire.RoleUser, nil, wire.Text{Text: strings.Repeat("u", 400)})
+	for _, tc := range []struct {
+		name string
+		tail []wire.PathEntry
+		want int
+	}{
+		{"delta after the anchor", []wire.PathEntry{delta(5, strings.Repeat("d", 800)), next}, 31_000 + 200 + 100},
+		{"same snapshot rebaked", []wire.PathEntry{epoch(5, skills+strings.Repeat("d", 400)), next}, 31_000 + 100},
+		{"rebake grows the snapshot", []wire.PathEntry{epoch(5, skills+strings.Repeat("g", 4_400)), next}, 31_000 + 1_000 + 100},
+		{"rebake drops the skills", []wire.PathEntry{epoch(5, "env"), next}, 31_000 + (3+400-80_400)/4},
+		{"rebake then a delta", []wire.PathEntry{epoch(5, skills), delta(6, strings.Repeat("d", 800)), next}, 31_000 - 100 + 200 + 100},
+		{"superseded rebake", []wire.PathEntry{{Ref: wire.NodeRef{Branch: "b1", Seq: 5}, Entry: wire.Node{
+			Role: wire.RoleInjection, Superseded: true, ContextEpoch: &wire.ContextEpoch{},
+			Parts: wire.Parts{wire.Text{Text: "gone"}},
+		}}, next}, 31_000 + 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			est, ok := EstimateContext(append(slices.Clone(head), tc.tail...), nil)
+			if !ok || est != tc.want {
+				t.Fatalf("got (%d, %v), want (%d, true)", est, ok, tc.want)
+			}
+		})
+	}
 }
 
 func TestPlanProactiveCompactionAndNextStep(t *testing.T) {

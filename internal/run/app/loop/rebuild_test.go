@@ -200,6 +200,9 @@ func withoutEinoIDs(ms []*schema.Message) []*schema.Message {
 	return out
 }
 
+// ambientNote closes every context reminder the server writes.
+const ambientNote = "This is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request."
+
 // epochMemories is an EpochContributor's static fragments, counting its calls.
 type epochMemories struct{ calls *atomic.Int32 }
 
@@ -209,9 +212,10 @@ func (e epochMemories) ContributeEpoch(context.Context, inject.EpochReq) ([]stri
 }
 
 // An EpochContributor's fragments are frozen into the ContextEpoch once when
-// the Epoch opens, rendered as system messages after the run's instructions on
-// every request (including rebuilt attempts), and never re-queried until a new
-// Epoch opens or emitted as user history text.
+// the Epoch opens, rendered in the context snapshot right after the run's
+// instructions on every request (including rebuilt attempts), with the
+// ambient note once, and never re-queried until a new Epoch opens or
+// emitted as user history text.
 func TestEpochFragmentsLeadEveryRequestPinned(t *testing.T) {
 	t.Parallel()
 	harnesses(t, func(t *testing.T, newHarness harnessFactory) {
@@ -227,7 +231,8 @@ func TestEpochFragmentsLeadEveryRequestPinned(t *testing.T) {
 		h.mustDrive(app.Ended)
 		for i := range h.model.calls() {
 			r := render(h.model.input(i))
-			if len(r) < 4 || r[0] != "system:be brief" || r[1] != "system:memory one" || r[2] != "system:memory two" || !strings.HasPrefix(r[3], "user:") {
+			want := "user:" + domain.WrapSystemReminder("memory one\n\nmemory two\n\n"+ambientNote)
+			if len(r) < 3 || r[0] != "system:be brief" || r[1] != want || r[2] != "user:hello" {
 				t.Fatalf("request %d: %v", i, r)
 			}
 		}

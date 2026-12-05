@@ -118,9 +118,9 @@ func sendWithTools(t *testing.T, n *native, f domain.Format, cfg app.ModelConfig
 }
 
 // TestWirePrefixStableAcrossAllFormats verifies Layer-2 wire prefix stability
-// across all 4 wire formats through multi-turn history, tool call + result,
-// disabled-tool delta, tail tool addition, mid-conversation instructions edit,
-// and compaction re-bake.
+// across all 4 wire formats through multi-turn history led by the context
+// snapshot, tool call + result, disabled-tool delta, tail tool addition,
+// mid-conversation instructions edit, and compaction re-bake.
 func TestWirePrefixStableAcrossAllFormats(t *testing.T) {
 	readTool, bashTool, grepTool := standardFrozenTools(t)
 
@@ -134,6 +134,8 @@ func TestWirePrefixStableAcrossAllFormats(t *testing.T) {
 			key := prefixtest.Key{Format: ff.format, Origin: ff.cfg.Origin}
 
 			sys := schema.SystemMessage("You are a careful assistant.")
+			// The context snapshot leads the conversation for the whole epoch.
+			snap := schema.UserMessage("<system-reminder>\nSkills and memory.\n</system-reminder>")
 			u1 := schema.UserMessage("Check main.go")
 			a1 := &schema.Message{
 				Role: schema.Assistant,
@@ -153,14 +155,14 @@ func TestWirePrefixStableAcrossAllFormats(t *testing.T) {
 
 			// Turn 1: initial request with [Read, Bash].
 			raw1 := sendWithTools(t, n, ff.format, ff.cfg, []*schema.ToolInfo{readTool, bashTool},
-				[]*schema.Message{sys, u1})
+				[]*schema.Message{sys, snap, u1})
 			if _, err := guard.Record(key, raw1, prefixtest.Allow{}); err != nil {
 				t.Fatalf("turn 1: %v", err)
 			}
 
 			// Turn 2: after tool call + result -> strict prefix match.
 			raw2 := sendWithTools(t, n, ff.format, ff.cfg, []*schema.ToolInfo{readTool, bashTool},
-				[]*schema.Message{sys, u1, a1, t1})
+				[]*schema.Message{sys, snap, u1, a1, t1})
 			if _, err := guard.Record(key, raw2, prefixtest.Allow{}); err != nil {
 				t.Fatalf("turn 2 (tool loop): %v", err)
 			}
@@ -174,21 +176,21 @@ func TestWirePrefixStableAcrossAllFormats(t *testing.T) {
 
 			// Turn 3: disabled-tool Delta (Bash kept in tools[] per grow-only rule) -> strict prefix match.
 			raw3 := sendWithTools(t, n, ff.format, ff.cfg, []*schema.ToolInfo{readTool, bashTool},
-				[]*schema.Message{sys, u1, a1, t1, a2, disableDelta, u2})
+				[]*schema.Message{sys, snap, u1, a1, t1, a2, disableDelta, u2})
 			if _, err := guard.Record(key, raw3, prefixtest.Allow{}); err != nil {
 				t.Fatalf("turn 3 (disabled tool delta): %v", err)
 			}
 
 			// Turn 4: tail tool addition [Read, Bash, Grep] + Delta -> ToolsAdded passes and preserves tools[0..1].
 			raw4 := sendWithTools(t, n, ff.format, ff.cfg, []*schema.ToolInfo{readTool, bashTool, grepTool},
-				[]*schema.Message{sys, u1, a1, t1, a2, disableDelta, u2, addDelta})
+				[]*schema.Message{sys, snap, u1, a1, t1, a2, disableDelta, u2, addDelta})
 			if _, err := guard.Record(key, raw4, prefixtest.Allow{ToolsAdded: true}); err != nil {
 				t.Fatalf("turn 4 (tail tool add): %v", err)
 			}
 
 			// Turn 5: steady state after tail addition -> strict prefix match.
 			raw5 := sendWithTools(t, n, ff.format, ff.cfg, []*schema.ToolInfo{readTool, bashTool, grepTool},
-				[]*schema.Message{sys, u1, a1, t1, a2, disableDelta, u2, addDelta, a3, u3})
+				[]*schema.Message{sys, snap, u1, a1, t1, a2, disableDelta, u2, addDelta, a3, u3})
 			if _, err := guard.Record(key, raw5, prefixtest.Allow{}); err != nil {
 				t.Fatalf("turn 5 (post-add steady state): %v", err)
 			}
@@ -196,16 +198,18 @@ func TestWirePrefixStableAcrossAllFormats(t *testing.T) {
 			// Turn 6: mid-conversation instructions change -> tools[] and messages[] stay byte-identical.
 			sys2 := schema.SystemMessage("You are a terse code reviewer.")
 			raw6 := sendWithTools(t, n, ff.format, ff.cfg, []*schema.ToolInfo{readTool, bashTool, grepTool},
-				[]*schema.Message{sys2, u1, a1, t1, a2, disableDelta, u2, addDelta, a3, u3})
+				[]*schema.Message{sys2, snap, u1, a1, t1, a2, disableDelta, u2, addDelta, a3, u3})
 			if _, err := guard.Record(key, raw6, prefixtest.Allow{InstructionsChanged: true}); err != nil {
 				t.Fatalf("turn 6 (instructions switch): %v", err)
 			}
 
-			// Turn 7: compaction Re-bake opens new Epoch shrinking zombie Bash tool cleanly.
+			// Turn 7: compaction Re-bake opens new Epoch shrinking zombie Bash tool
+			// cleanly; its snapshot goes ahead of the handoff.
+			snap2 := schema.UserMessage("<system-reminder>\nSkills, memory and recovered skills.\n</system-reminder>")
 			handoff := schema.UserMessage("Summary of earlier turns.")
 			u4 := schema.UserMessage("Continue from summary.")
 			raw7 := sendWithTools(t, n, ff.format, ff.cfg, []*schema.ToolInfo{readTool, grepTool},
-				[]*schema.Message{sys2, handoff, u4})
+				[]*schema.Message{sys2, snap2, handoff, u4})
 			if _, err := guard.Record(key, raw7, prefixtest.Allow{NewEpoch: true}); err != nil {
 				t.Fatalf("turn 7 (compaction new epoch): %v", err)
 			}
@@ -214,7 +218,7 @@ func TestWirePrefixStableAcrossAllFormats(t *testing.T) {
 			a4 := schema.AssistantMessage("Continuing.", nil)
 			u5 := schema.UserMessage("One more step.")
 			raw8 := sendWithTools(t, n, ff.format, ff.cfg, []*schema.ToolInfo{readTool, grepTool},
-				[]*schema.Message{sys2, handoff, u4, a4, u5})
+				[]*schema.Message{sys2, snap2, handoff, u4, a4, u5})
 			if _, err := guard.Record(key, raw8, prefixtest.Allow{}); err != nil {
 				t.Fatalf("turn 8 (new epoch steady state): %v", err)
 			}

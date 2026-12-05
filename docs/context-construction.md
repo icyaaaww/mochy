@@ -158,10 +158,10 @@ Reconciler 位于 `run/app/loop`（核心状态折叠与 diff 规则为纯 Go �
 1. **折叠日志状态（纯内存，O(epoch 内条目数)）**：
    - 从 `a.entries` 与 `a.segment` 定位当前生效的 `activeEpoch` 与其后所有 `ContextDelta`，折叠得到 `FoldedState`：
      - `EpochID` / `SegmentID`（该 Epoch 绑定于哪个 `Segment`，未压缩时为空）
+     - `Layout int`（该 Epoch 按哪一版请求布局开的，见 3.3“请求布局”）
      - `Tools []wire.ToolRef`（有序列表 `[{Name, Hash}]`，决定 `tools[]` 顺序）
      - `DisabledTools map[string]bool`
      - `Instructions string` 与 `InstructionsHash string`
-     - `MemoryFragments []string`
      - `Skills []wire.SkillSummary`（当前对模型可见的技能目录）
      - `SavedAgents []wire.PresetSummary`（当前对模型可见的已保存 Agent 目录）
      - `CloudSpace wire.CloudSpaceState`（`{Available, SpaceID, LastSpaceID}`）
@@ -213,15 +213,29 @@ Pure Compiler 拆成两层，严格遵守 `archtest` 的 `domain` 纯 Go 规则�
    - **输出 `CompiledPlan`**：
      - `EpochID kernel.NodeID`
      - `Instructions string` 与 `InstructionsHash string`
-     - `MemoryFragments []string`（来自 active Epoch）
+     - `Snapshot *Snapshot`（上下文快照：当前 Epoch 冻结的环境文本与 `MemoryFragments` 合成的一条 user 消息，见下方“请求布局”）
      - `Tools []wire.ToolSnapshot` 与 `ToolsHash [32]byte`（按 `activeEpoch.Tools + deltas.AddTools` 精确顺序还原的完整不可变快照及其顺序哈希）
      - `Segment *convdomain.SegmentView`
-     - `Body []Shown`（原 `PlanModel` 的规范化体，彻底删除 `Lead`；所有非空 `Parts` 的 `RoleInjection` 节点原地保留；**同时跳过空 `Parts` 的 `ContextEpoch` 节点与空 `Parts` 的 `ContextDelta` 节点**——例如仅改变 `SetInstructions` 的 Delta——绝不向 Anthropic/Gemini 发出空内容 `schema.User` 消息；**也跳过绑定在本路径未生效的压缩段上的 Epoch**，见 4.1 已压缩父分支上的分叉）
+     - `Body []Shown`（原 `PlanModel` 的规范化体，彻底删除 `Lead`；**不含任何 Epoch 条目**（原生与旧格式都不含，它们只经快照显示），**也不含当前 Epoch 之前的 Delta**；当前 Epoch 之后的 Delta 与事件类注入（`FileNotice`、`TodoReminder`、预召回、旧后端迁来的无载荷隐藏消息）原地保留；跳过空 `Parts` 的 `ContextDelta`——例如仅改变 `SetInstructions` 的 Delta——绝不向 Anthropic/Gemini 发出空内容 `schema.User` 消息）
      - `PrefixHashes [][32]byte`（Layer-1 规范滚动前缀哈希）
 2. **`run/app/loop` 物化层与“每轮恰好一次 Reconcile”执行流**：
    - 将 `CompiledPlan.Tools` 经 `toolrt.ToolInfoOf(snap)` 反序列化为 `[]*schema.ToolInfo`，包装为纯静态 `compiledToolStub`（实现 `einotool.BaseTool` 仅返回冻结的 `*schema.ToolInfo`，永远不接触活 `Catalog`）交给 `adk.ChatModelAgentConfig.ToolsConfig.Tools`。
-   - 将 `Instructions`、`MemoryFragments`、`Segment`（`Handoff(Summary)`）和 `Body` 拼成 `[]*schema.Message`：
-     `[System(Instructions)?, System(MemoryFragments...)..., User(Handoff)?, Body...]`。
+   - 将 `Instructions`、`Snapshot`、`Segment`（`Handoff(Summary)`）和 `Body` 拼成 `[]*schema.Message`：
+     `[System(Instructions)?, User(Snapshot)?, User(Handoff)?, Body...]`。压缩摘要请求复用同一布局，末尾追加 `CompactionPrompt`。
+   - **请求布局（负责人 12-04 定，见 `docs/decisions.md`“上下文快照是正文开头的一条 user 消息”）**：
+     - system 只放 Agent 提示词；提示词为空时请求没有 system。
+     - **当前 Epoch** 是完整时间线折叠出的那个（`FoldedState.EpochIndex`，`Cut` 时也按整条路径取），并且没有绑定在本请求未生效的压缩段上（`epochShown`）；不满足时没有快照，记忆也不发。
+     - **快照合成只有一个函数**（`run/domain/loop/context_snapshot.go`）：冻结文本取原生条目的 `Text`，或只含文本 part 的旧格式节点把各 part 直接拼接；文本是渲染器写的外壳 `<system-reminder>
+…
+
+{背景上下文禁述提示}
+</system-reminder>` 时剥出正文，接上记忆片段，补一次禁述提示，再经 `WrapSystemReminder` 包一次（转义记忆里的标签）；外壳不符时冻结文本原样保留，记忆作为同一条消息的第二个 `<system-reminder>` part；只有记忆时同样带一次禁述提示。
+     - 含图片的旧格式 Epoch 节点按存储原样作为快照，和 `Body` 在**同一次**图片投影里处理（`CompiledPlan.ProjectionBody`：共享张数与字节预算、逻辑去重，`warmImageSizes` 一并取尺寸），记忆在投影之后追加为最后一个 part。
+     - 快照放在 Handoff 之前：压缩时两者一起变；段内非压缩 rebake 只换快照，Handoff 随之失去缓存但很短。
+     - 有压缩段时，任何原因开的 Epoch 都重新规划这一段找回的技能（`openEpoch` 与 `boundary.go` 不再只看 `compaction`），每个 Epoch 自给自足；`ElideDuplicateSkill` 只看当前 Epoch（与 `FoldContext` 同一规则：最后一个未被 superseded 的 Epoch）。
+     - 自给自足也包括说明文字：之前的 Epoch 和 Delta 不再显示，新 Epoch 的说明必须对它所配的正文单独成立。所以 `openEpoch` 扫描可见范围（`entries[start:]`，与找回 `tool_use` 声明同一范围）里的 Epoch/Delta：其中记录过与当前不同的云空间 ID 时，新 Epoch 照样写“此前的 `space:/` 引用属于另一个云空间”；其中有 `compat_version` Epoch 时，新 Epoch 照样写“工具 schema 已更新”。压缩把这些轮次收进摘要后，可见范围里不再有它们，提示随之消失。
+     - 段内非压缩 rebake 读找回技能失败（`LoadSkills` 报错，即使只读到一部分）时，这一轮不开新 Epoch，也不写 Delta：当前 Epoch 已带着这一段找回的技能正文，换掉它会丢正文；Delta 会记下触发 rebake 的活状态（如新的云空间），策略下一轮就不再触发。本轮沿用当前 Epoch，下一个边界重新判断。`compat_version` 不等（声明的 schema 已和工具对不上），压缩和 `fork_uncompacted` 开的是新段的 Epoch，照旧按读到的部分找回。
+     - `ContextEpoch.Layout` 记 Epoch 按哪一版布局开的（本版写 `ContextLayout = 1`）；`needsEpoch` 遇到当前 Epoch 的 `Layout` 更旧时以 `layout_upgrade` 重开一次（排在 `compat_version` 之后），所以升级前“压缩找回技能 → 同段 rebake”留下的历史也不会丢技能。
    - **消除首轮重复 `boundary()` 并正确处理 `errToolsChanged`**：现有实现中 `drive.go:55` 先调 `a.boundary(ctx)`，进入 `runAgent` 后 `loop.go:27`（`BeforeModelRewriteState`）在 Round 1 前又立即调第二次 `a.boundary(ctx)`；且 `drive.go:75` 未处理 `errToolsChanged`。改造为严格**每轮调用一次 `boundary()`**：
      1. `a.boundary(ctx)` 返回 `(domain.Step, *domain.CompiledPlan, error)`；仅在 `StepCall` 时执行 Reconciler、`CommitBoundary` 与 Pure Compiler `CompileContext` 并产出 `plan`（同时将本次 Reconciler 从 `Catalog.Select(sel)` 得到的当前活跃工具属性写入 `a.activeTraits`）。
      2. `drive.go` 外层 `for` 循环调用 `s, plan, err := a.boundary(ctx)`；对 `StepPark` / `StepFinish` / `StepCompact` 按现有逻辑处理；对 `StepCall`，进入内层循环调用 `a.runAgent(ctx, plan)`：
@@ -354,8 +368,9 @@ type ContextEpoch struct {
     InstructionsHash string           `json:"instructions_hash"` // sha256 hex of Instructions（空串亦非空）
     MemoryFragments  []string         `json:"memory_fragments,omitempty"`
     Env              EnvState         `json:"env"`
-    Reason           string           `json:"reason,omitempty"` // initial | compaction | fork_uncompacted | compat_version | legacy_baseline
+    Reason           string           `json:"reason,omitempty"` // initial | compaction | fork_uncompacted | compat_version | layout_upgrade | legacy_baseline，或 RebakePolicy 给的原因
     RecoveredSkills  []RecoveredSkill `json:"recovered_skills,omitempty"`
+    Layout           int              `json:"layout,omitempty"` // 按哪一版请求布局开的；旧 Epoch 为 0
 }
 
 type ContextDelta struct {
@@ -377,13 +392,13 @@ type ContextDelta struct {
 
 **不变量与关键约束**：
 
-1. **闭合的控制条目**：原生条目不占消息编号 No、不进节点索引 `conv_nodes`、不移动叶节点、不发 `MessageCommitted`，写入后推进 `LastClosed`；模型可见的渲染文本冻结在 `Text` 中（旧格式冻结在 `RoleInjection` 节点的 `Parts`，`Origin.Run` 为写入它的 run，`Notices` 为空），后续代码升级模板文案绝不重写历史条目。编译时原生条目物化为 `schema.UserMessage(Text)`，与只含这一段文本的旧节点逐字节等价；`Text` 为空时跳过。
+1. **闭合的控制条目**：原生条目不占消息编号 No、不进节点索引 `conv_nodes`、不移动叶节点、不发 `MessageCommitted`，写入后推进 `LastClosed`；模型可见的渲染文本冻结在 `Text` 中（旧格式冻结在 `RoleInjection` 节点的 `Parts`，`Origin.Run` 为写入它的 run，`Notices` 为空），后续代码升级模板文案绝不重写历史条目。编译时 Delta 原生条目物化为 `schema.UserMessage(Text)`，Epoch 只经请求开头的快照显示（3.3 “请求布局”）；两者都与只含这一段文本的旧节点逐字节等价；`Text` 为空时跳过。
    - **原生写入与旧格式共存**：模型循环由 Reconciler 直接产出原生 `wire.ContextEpochEntry` / `wire.ContextDeltaEntry`，经 `Writes.CommitBoundary` 与 `Stores.AppendEntries` 统一做 `wire.SanitizedEntry` 清洗并落盘，提交返回的 `Claimed.Entries` 把清洗后的条目回填内存，保证内存与落盘持有同一个值；导入的 `RekeyImport` 原样接收原生条目。只读版上线后本版开启原生写入，回滚到只读版仍可完整读取并续跑；历史里既有的旧格式 `RoleInjection` 上下文节点永久可读、可原样导入。
 2. **永远不在 `tool_use` 与 `tool_result` 之间**：`boundary()` 仅在所有 `OpenCalls` 结清后才进入 `StepCall`；存储侧 `conversation/domain/append.go` 的 `check` / `checkPairing` 机械保证 `len(v.OpenCalls) > 0` 时写入原生上下文条目或任何非 `RoleTool` 节点（`Superseded` 节点除外）均返回 `ErrToolCallOpen`。
 3. **对 UI 与 `ReadSession` 完全隐藏**：原生条目不是节点，`/messages`、`/trees/{id}/messages`、`/v1/sessions/{id}` 本来就不返回；旧格式节点由 `conversation/domain/rows.go` 的 `visible(RoleInjection) == false` 与 `run/app/session_read.go:147` 自动隐藏所有 `RoleInjection` 节点，无需修改任何前端消息列表过滤逻辑。
 4. **分支继承语义**：因为 `ContextEpoch` 和 `ContextDelta` 是分支日志中的条目，分叉按物理坐标继承它们。委派分叉（`fork: true`）一律以父分支 `LastClosed` 为日志分叉点，所以 `LastClosed` 是上下文条目时子分支路径也包含它；`BranchForked` 事实命名其前最后一个消息节点（ref + No），activity 只看消息坐标。压缩段的 `UpTo` 可以落在上下文条目上，`cut-1` 是 Delta 时恰好把它覆盖：
    - **未压缩父分支上的子 Agent `fork: true` 与用户中间分叉**：父分支 `activeEpoch.SegmentID == ""`，子分支 `FoldPath` 后同样 `a.segment == nil`；因 `activeEpoch.SegmentID == currentSegID == ""` 且子 Agent 沿用父配置，首轮 diff 为空，与父分支共享 **100% Prompt Cache 前缀**。
-   - **已压缩父分支上的分叉（用户分叉或 `fork: true`）**：`conversation/domain/fold.go:21-23,69-72` 会在子分支丢弃祖先 `Segment`，使子分支 `a.segment == nil` 而可见路径重新包含压缩前的原始节点（含早期 `tool_use`）。此时子分支首轮检测到 `activeEpoch.SegmentID != ""`（不等于 `currentSegID == ""`），自动触发 `OpenEpoch`（`Reason: "fork_uncompacted"`）并从整条路径上的早期 Epoch/Delta 找回所有可见 `tool_use` 的原始 CAS 快照，确保**绝不触发 Anthropic/Gemini 400**（代价是已压缩父分支的子分支首轮重建一次前缀）。子分支上，父分支压缩时开的那个 Epoch 绑定的是被丢弃的段：它的“压缩前已加载的技能”说明、找回的技能正文和目录都不再渲染，重复激活技能的省略也不再拿它比对；压缩之前不绑定段的早期 Epoch（`EpochSegment == ""`）仍留在可见路径上，子分支同时保留它们与自己新开的 `fork_uncompacted` Epoch。
+   - **已压缩父分支上的分叉（用户分叉或 `fork: true`）**：`conversation/domain/fold.go:21-23,69-72` 会在子分支丢弃祖先 `Segment`，使子分支 `a.segment == nil` 而可见路径重新包含压缩前的原始节点（含早期 `tool_use`）。此时子分支首轮检测到 `activeEpoch.SegmentID != ""`（不等于 `currentSegID == ""`），自动触发 `OpenEpoch`（`Reason: "fork_uncompacted"`）并从整条路径上的早期 Epoch/Delta 找回所有可见 `tool_use` 的原始 CAS 快照，确保**绝不触发 Anthropic/Gemini 400**（代价是已压缩父分支的子分支首轮重建一次前缀）。子分支上，父分支压缩时开的那个 Epoch 绑定的是被丢弃的段：它的“压缩前已加载的技能”说明、找回的技能正文和目录都不再渲染，重复激活技能的省略也不再拿它比对；请求只显示当前 Epoch，所以子分支首轮起显示的是自己新开的 `fork_uncompacted` Epoch，压缩之前的早期 Epoch 也不再显示。
    - **编辑首条消息（`GenesisSite`，Seq=1）或在首条用户消息处 Regenerate（Seq=2，而 `E1` 在 Seq=3）**：分叉点之前无 Epoch，子分支首轮自动开干净的新 Epoch，自动吃进用户新选的预设/指令/工具。
 
 ### 4.2 回滚兼容（`scripts/rollback-check.sh` 与两阶段发布前置条件）
@@ -725,9 +740,9 @@ CREATE TABLE files_spaces (
 
 ### Layer 1：协议无关规范前缀守卫（`run/domain/loop` + `run/app/loop`）
 
-- **纯领域实现（过 `archtest` `rule2`）**：`CanonicalPrefixHash` 位于 `run/domain/loop`，只哈希纯 Go 的 `wire` / `CompiledPlan` 类型（`wire.ToolSnapshot`、`Instructions`、`MemoryFragments`、`Segment`、`wire.Node` / `Shown`），**零 eino 依赖**。
+- **纯领域实现（过 `archtest` `rule2`）**：`CanonicalPrefixHash` 位于 `run/domain/loop`，只哈希纯 Go 的 `wire` / `CompiledPlan` 类型（`wire.ToolSnapshot`、`Instructions`、`Snapshot`、`Segment`、`wire.Node` / `Shown`），**零 eino 依赖**。
 - **计算规则**：
-  - `H(-1) = sha256("v1|tools:" + canonicalJSON(CompiledPlan.Tools) + "|sys:" + canonicalJSON(Instructions, MemoryFragments))`
+  - `H(-1) = sha256("v1|tools:" + canonicalJSON(CompiledPlan.Tools) + "|sys:" + canonicalJSON(Instructions, 渲染后的 Snapshot))`；快照按投影前的 part 与旧格式节点的 `Extras` 规范化，没有 `Extras` 的纯文本旧节点与原生 `Text` 哈希相同。`SnapshotHash` 在同一 Epoch 内不许变（快照只取自冻结条目），变了判为意外漂移。
   - 对 `CompiledPlan.Body` 对应的每条纯 `wire` 规范化消息 `m[i]`（仅含稳定字段：Role、Parts、ToolCalls/ToolResult、Handoff，不含瞬态时间戳/内存指针）：
     `H(i) = sha256(H(i-1) || canonicalJSON(m[i]))`
 - **跨轮比对不变量**：
@@ -752,7 +767,7 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
   - 渠道拒收图片 URL 触发 `inline_images` 回退（`media.go:85`）时，图片从 URL 切换为 base64；
   - 同一 `(format, origin, inline_images_mode)` 内的连续轮次，线级前缀**必须逐字节稳定**。
 - **瞬态标记归一化**：
-  - **Anthropic (`claude_request.go`)**：`claudeBreakpoints` 每轮会把 `cache_control: {"type":"ephemeral"}` 从上一轮末尾移到本轮末尾。Layer 2 在做 JSON 规范化时递归剔除所有 `cache_control` 字段，再对 `tools` + `system` + `messages[0..prevWireLen-1]` 计算 sha256。
+  - **Anthropic (`claude_request.go`)**：`claudeBreakpoints` 用满四个断点：system 末块、最后一个客户端工具、第一条消息的末块（消息不止一条且该块可缓存时；文本块还须非空，即上下文快照），以及每轮从上一轮末尾移到本轮末尾的最后一条消息末块。Layer 2 在做 JSON 规范化时递归剔除所有 `cache_control` 字段，再对 `tools` + `system` + `messages[0..prevWireLen-1]` 计算 sha256。
   - **Google Gemini (`gemini_request.go`)**：对 `tools` + `systemInstruction` + `contents[0..prevWireLen-1]` 计算规范 JSON sha256（含 `thoughtSignature` 稳定回传校验）。
   - **OpenAI Chat Completions / DeepSeek / OpenRouter (`chat.go`, `chat_request.go`)**：对 `tools` + `messages[0..prevWireLen-1]` 计算规范 JSON sha256（验证 `hoistModel` 提升历史工具图片时对旧轮次完全确定性、不抖动）。
 - **落地位置**：
@@ -945,6 +960,6 @@ Layer 1 验证的是逻辑输入；真实发往厂商 HTTP 端点的 JSON 字节
      4. 未在可见历史中出现、被压缩预算省略或磁盘/云端 `SKILL.md` 正文已修改：原样返回最新完整正文。
 3. **压缩后已激活技能自动恢复**：
    - `wire.ContextEpoch` 新增精简的可选元数据字段 `RecoveredSkills []RecoveredSkill`（仅存 `Name`、未截断时的 `ContentHash`、`Truncated`，`omitempty` 并经 `wire.SanitizedEntry` 清理 NUL；完整正文与路径仅在渲染后的原生条目 `Text`（旧格式节点为 `Node.Parts`）中冻结一份，避免 Epoch JSON 体积翻倍）。
-   - 仅当开启 `EpochReasonCompaction` 且 `activate_skill` 活跃时，`boundary` 调用 `domain.CollectCompactedSkillNames` 收集在 `nodes[:segIdx+1]` 中被压掉过的真实非 `Superseded` 成功 `activate_skill` 技能，并按整条只追加路径上最近一次成功调用倒序排序（保留尾部里的重复激活/已去重调用也会刷新其恢复优先级；跨多次压缩仍准确保持真实激活序，不被前次 Epoch 位置倒置），再单次批量调用 `LiveCatalog.LoadSkills`（用户源与全局源各只列举一次）按当前 `Selection.Skills` 白名单读取最新正文——已撤销或已删除的技能绝不复活。
+   - 有压缩段生效、`activate_skill` 活跃、且本轮要开 Epoch 时（不论原因），`boundary` 调用 `domain.CollectCompactedSkillNames` 收集在 `nodes[:segIdx+1]` 中被压掉过的真实非 `Superseded` 成功 `activate_skill` 技能，并按整条只追加路径上最近一次成功调用倒序排序（保留尾部里的重复激活/已去重调用也会刷新其恢复优先级；跨多次压缩仍准确保持真实激活序，不被前次 Epoch 位置倒置），再单次批量调用 `LiveCatalog.LoadSkills`（用户源与全局源各只列举一次）按当前 `Selection.Skills` 白名单读取最新正文——已撤销或已删除的技能绝不复活。读取失败时段内非压缩 rebake 推迟到下一个边界，见 3.3“请求布局”。
    - `domain.PlanRecoveredSkills` 在 `openEpoch` 内执行三步打包：跳过已完整出现在保留尾部 `nodes[start:]` 中的技能；单技能超 `RecoveredSkillMaxTokens = 5000`（`20,000` UTF-8 字节）时按 rune 边界截断并附带调用 `activate_skill` 重载提示与闭合 `</skill_content>` 标签，标记 `Truncated = true`；总预算 `RecoveredSkillsTotalTokens = 25000`（`100,000` UTF-8 字节）内贪心 `continue`（跳过放不下的技能并收集待渲染的省略名单，让更早的较小技能仍可装入）。
    - `renderEpochText` 将本次规划的恢复技能（附“仅作参考、不构成新调用、勿重复已完成的一次性步骤但继续当前请求未完成工作”提示与可选 `Path`）及被省略技能名单渲染在同一个 `<system-reminder>` 块内，经 `WrapSystemReminder` 自动转义正文内嵌的 `<system-reminder>` 标签。

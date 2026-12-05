@@ -147,6 +147,7 @@ func checkHistory(t *testing.T, raw []byte) seen {
 	var s seen
 	s.texts, s.aborts = checkRequest(t, path)
 	checkFold(t, path, runs)
+	checkCurrentEpoch(t, path, runs)
 	if !modelFold(path, runs, "r").malformed {
 		s.wellFormed = 1
 	}
@@ -158,7 +159,7 @@ func checkHistory(t *testing.T, raw []byte) seen {
 // point and a valid history.
 func checkRequest(t *testing.T, path []PlanItem) (texts, aborts int) {
 	t.Helper()
-	m := PlanModel(path, nil)
+	m := PlanModel(path, nil, -1)
 	checkListed(t, path, m.Body)
 	checkRounds(t, path, m.Body)
 	checkReplanned(t, path, m.Body)
@@ -266,7 +267,7 @@ func replanned(path []PlanItem, req []Shown) []PlanItem {
 func checkReplanned(t *testing.T, path []PlanItem, req []Shown) {
 	t.Helper()
 	again := replanned(path, req)
-	m := PlanModel(again, nil)
+	m := PlanModel(again, nil, -1)
 	var want, got []string
 	for _, n := range again {
 		want = append(want, string(n.ID))
@@ -284,6 +285,35 @@ func checkReplanned(t *testing.T, path []PlanItem, req []Shown) {
 	v, err := Fold("r", entriesOf(again, nil))
 	if err != nil || len(v.Open) != 0 {
 		t.Fatalf("a request is not a closed history: open %+v, %v", v.Open, err)
+	}
+}
+
+// checkCurrentEpoch: the plan and FoldContext agree on the current epoch.
+// Each injection of path carries an epoch, in turn as an older node, as a
+// native entry (a live injection only: a native entry has no superseded
+// form) and not at all.
+func checkCurrentEpoch(t *testing.T, path []PlanItem, runs []kernel.RunID) {
+	t.Helper()
+	es := entriesOf(path, runs)
+	timeline := make([]wire.PathEntry, len(es))
+	items := make([]PlanItem, len(es))
+	for i, e := range es {
+		if n, ok := e.(wire.Node); ok && n.Role == wire.RoleInjection {
+			switch i % 3 {
+			case 0:
+				n.ContextEpoch = &wire.ContextEpoch{}
+				e = n
+			case 1:
+				if !n.Superseded {
+					e = wire.ContextEpochEntry{}
+				}
+			}
+		}
+		timeline[i] = wire.PathEntry{Ref: wire.NodeRef{Branch: "b", Seq: kernel.Seq(i + 2)}, Entry: e}
+		items[i] = PlanItemOf(timeline[i])
+	}
+	if got, want := CurrentEpoch(items), FoldContext(timeline).EpochIndex; got != want {
+		t.Fatalf("plan's current epoch %d, FoldContext's %d", got, want)
 	}
 }
 

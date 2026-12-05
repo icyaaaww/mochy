@@ -84,18 +84,20 @@ func note(body string) string {
 
 const skillsBlock = "<available_skills>\n  <skill>\n    <name>alpha</name>\n    <description>Reviews &amp; tests.</description>\n  </skill>\n</available_skills>\n\n" + skillsGuide
 
-// The epoch's note is taken out of a request's messages when it is the
-// sections the server composes, in its order; any other note stays.
+// The context snapshot is taken out of a request's messages when it is the
+// sections the server composes, in its order, at the head of the
+// conversation; any other note stays.
 func TestEpochNote(t *testing.T) {
 	first, reply := `{"role":"user","text":"hi"}`, `{"role":"assistant","text":"hello"}`
 	old := requests(first, reply)
 	for _, body := range []string{cloudSection, skillsBlock + "\n\n" + cloudSection + "\n\n" + monthSection, monthSection} {
-		applied(t, Registry, old, requests(first, note(body), reply), 1)
+		applied(t, Registry, old, requests(note(body), first, reply), 1)
 	}
 	badSkill := strings.Replace(skillsBlock, "    <name>alpha</name>\n", "", 1)
 	for name, n := range map[string]string{
 		"an unknown section":    note(cloudSection + "\n\nSaved agents: a1"),
 		"sections out of order": note(cloudSection + "\n\n" + skillsBlock),
+		"memory":                note(cloudSection + "\n\n- prefers tabs"),
 		"a section twice":       note(cloudSection + "\n\n" + cloudSection),
 		"no section":            note(""),
 		"a skill without name":  note(badSkill),
@@ -104,22 +106,22 @@ func TestEpochNote(t *testing.T) {
 		"another member":        strings.Replace(note(cloudSection), `{"role"`, `{"name":"x","role"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			o, nn, marked := ApplyIntended(Registry, decodeTranscript(t, old), decodeTranscript(t, requests(first, n, reply)))
+			o, nn, marked := ApplyIntended(Registry, decodeTranscript(t, old), decodeTranscript(t, requests(n, first, reply)))
 			if len(marked) != 0 || len(Transcripts(o, nn)) == 0 {
 				t.Errorf("marked %v, diffs %v", marked, Transcripts(o, nn))
 			}
 		})
 	}
-	// The note follows the user message that opened the epoch: one at the
-	// head of the history, after the reply, or a second one stays.
+	// Only the head of the conversation holds the snapshot: one after the
+	// user message, or a second one, stays.
 	cloud := note(cloudSection)
 	for name, tt := range map[string]struct {
 		messages []string
 		marked   int
 	}{
-		"at the head":     {[]string{cloud, first, reply}, 0},
-		"after the reply": {[]string{first, reply, cloud}, 0},
-		"twice":           {[]string{first, cloud, cloud, reply}, 1},
+		"after the user message": {[]string{first, cloud, reply}, 0},
+		"after the reply":        {[]string{first, reply, cloud}, 0},
+		"twice":                  {[]string{cloud, cloud, first, reply}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			o, nn, marked := ApplyIntended(Registry, decodeTranscript(t, old), decodeTranscript(t, requests(tt.messages...)))
