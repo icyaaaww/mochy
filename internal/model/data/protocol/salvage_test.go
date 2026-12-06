@@ -318,6 +318,7 @@ func TestClaudeStreamSalvageAndSafety(t *testing.T) {
 				split = sp
 			}
 		}, false, "req-3")
+		s.prefix = "sha256:lost-prefix"
 		for _, ev := range []string{
 			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t0","name":"Read","input":{}}}`,
 			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}`,
@@ -340,6 +341,9 @@ func TestClaudeStreamSalvageAndSafety(t *testing.T) {
 		if !ok || !cb.Lost {
 			t.Fatalf("want claudeBlocks{Lost:true}, got %+v", split.Keep.Extra)
 		}
+		if _, hasPrefix := split.Keep.Extra[claudePrefixKey]; hasPrefix {
+			t.Fatalf("lost Keep unexpectedly carries claude_prefix: %+v", split.Keep.Extra)
+		}
 	})
 
 	t.Run("max_tokens with thinking in Keep and only text in Remnant preserves signature", func(t *testing.T) {
@@ -349,6 +353,7 @@ func TestClaudeStreamSalvageAndSafety(t *testing.T) {
 				split = sp
 			}
 		}, false, "req-4")
+		s.prefix = "sha256:kept-prefix"
 		for _, ev := range []string{
 			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
 			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}`,
@@ -372,6 +377,9 @@ func TestClaudeStreamSalvageAndSafety(t *testing.T) {
 		}
 		if sig, _ := split.Keep.Extra[claudeSignature].(string); sig != "sig-1" {
 			t.Fatalf("Keep signature = %v, want sig-1", split.Keep.Extra)
+		}
+		if pref, _ := split.Keep.Extra[claudePrefixKey].(string); pref != "sha256:kept-prefix" {
+			t.Fatalf("Keep claude_prefix = %v, want sha256:kept-prefix", split.Keep.Extra)
 		}
 	})
 

@@ -7,12 +7,13 @@ import (
 	"github.com/mochyai/mochy/internal/msg/wire"
 )
 
-// ContextLayout is the request layout this renderer shows epochs in: the
-// current epoch's frozen prose (including the static untrusted-data and
-// ambient-context rules) and its memory as one user message at the head of
-// the request. Epochs opened here record it, and an epoch opened for an older
-// layout is replaced once so existing conversations receive the Epoch-head
-// rules before slim notices arrive.
+// ContextLayout is the structural request-layout version recorded on newly
+// opened epochs: the current epoch's frozen prose and memory rendered as one
+// user message at the head of the request. Layouts 1 and 2 share this head
+// snapshot structure; ContextLayout stays at 2 so newly opened epochs are not
+// upgraded again on rollback. Only pre-snapshot epochs (Layout < snapshotLayout)
+// trigger layout_upgrade — new system rules and prose changes must be delivered
+// via tail ContextDelta.AddNotes so deploys never rewrite existing sessions.
 const ContextLayout = 2
 
 // Snapshot is the opening user message of a request: the current epoch's
@@ -63,15 +64,13 @@ func snapshotOf(idx int, e wire.Entry, withMemory bool) *Snapshot {
 	}
 	memory := strings.Join(mem, "\n\n")
 	s := &Snapshot{Index: idx, Node: wire.Node{Role: wire.RoleInjection}}
-	frozen := wire.ContextText(e)
+	frozen, onlyText := entryFrozenText(e)
 	if n, ok := e.(wire.Node); ok {
-		texts, onlyText := partTexts(n.Parts)
 		if !onlyText {
 			s.Node, s.Own, s.Tail = n, true, textParts(memoryReminder(memory))
 			return s
 		}
 		s.Node.Extras = n.Extras
-		frozen = strings.Join(texts, "")
 	}
 	text, tail := mergeMemory(frozen, memory)
 	if text == "" {
@@ -79,6 +78,20 @@ func snapshotOf(idx int, e wire.Entry, withMemory bool) *Snapshot {
 	}
 	s.Node.Parts, s.Tail = textParts(text), textParts(tail)
 	return s
+}
+
+// entryFrozenText returns the frozen text of a native context entry or of a
+// legacy RoleInjection node holding text parts only. onlyText is false when a
+// legacy node carries non-text parts (such as images).
+func entryFrozenText(e wire.Entry) (text string, onlyText bool) {
+	if n, ok := e.(wire.Node); ok {
+		texts, pure := partTexts(n.Parts)
+		if !pure {
+			return "", false
+		}
+		return strings.Join(texts, ""), true
+	}
+	return wire.ContextText(e), true
 }
 
 // mergeMemory is the snapshot text of frozen prose with memory, and a
@@ -109,16 +122,15 @@ func memoryReminder(memory string) string {
 // never writes an empty body or one holding a live reminder tag, so such
 // text is not its shell and stays as frozen.
 func unwrapEpochShell(text string) (string, bool) {
-	const open = "<system-reminder>\n"
-	const end = "\n\n" + ambientContextNote + "\n</system-reminder>"
-	if len(text) <= len(open)+len(end) || !strings.HasPrefix(text, open) || !strings.HasSuffix(text, end) {
+	body, ok := unwrapReminderShell(text)
+	if !ok {
 		return "", false
 	}
-	body := text[len(open) : len(text)-len(end)]
-	if reSystemReminderTag.MatchString(body) {
+	const tail = "\n\n" + ambientContextNote
+	if len(body) <= len(tail) || !strings.HasSuffix(body, tail) {
 		return "", false
 	}
-	return body, true
+	return body[:len(body)-len(tail)], true
 }
 
 // partTexts is the texts of parts, and whether parts hold text only.

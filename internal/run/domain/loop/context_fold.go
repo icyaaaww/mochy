@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/mochyai/mochy/internal/msg/wire"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
@@ -13,14 +12,17 @@ import (
 // FoldedState is the structured context state folded from the latest active
 // ContextEpoch and all subsequent non-superseded ContextDelta entries on a
 // branch path. EpochID is the epoch's position, zero before it commits;
-// EpochIndex its index on the timeline folded; Layout the request layout
+// EpochIndex its index on the timeline folded; HeaderCutIndex is the latest
+// timeline index where the request header changed (EpochIndex, or a later
+// delta carrying AddTools or SetInstructions); Layout the request layout
 // it was opened for.
 type FoldedState struct {
 	HasEpoch         bool
-	HasUntrustedNote bool
+	Notes            map[string]bool
 	HasAmbientNote   bool
 	EpochID          wire.NodeRef
 	EpochIndex       int
+	HeaderCutIndex   int
 	SegmentID        string
 	Layout           int
 	Tools            []wire.ToolRef
@@ -99,6 +101,8 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 	if epochIdx < 0 {
 		return FoldedState{
 			EpochIndex:      -1,
+			HeaderCutIndex:  -1,
+			Notes:           map[string]bool{},
 			DisabledTools:   map[string]bool{},
 			HistoricalTools: hist,
 		}
@@ -108,13 +112,27 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 	for _, name := range ep.DisabledTools {
 		disabled[name] = true
 	}
-	epText := wire.ContextText(entries[epochIdx].Entry)
+	epText, _ := entryFrozenText(entries[epochIdx].Entry)
+	notes := map[string]bool{}
+	if len(ep.Notes) > 0 {
+		for _, id := range ep.Notes {
+			notes[id] = true
+		}
+	} else if hasLegacyUntrustedNote(epText) {
+		notes[wire.ContextNoteUntrustedData] = true
+	}
+	headerCut := epochIdx
+	if ep.Reason == wire.EpochReasonLegacyBaseline &&
+		epText == "" && len(ep.MemoryFragments) == 0 && len(ep.Tools) == 0 && ep.Instructions == "" {
+		headerCut = -1
+	}
 	st := FoldedState{
 		HasEpoch:         true,
-		HasUntrustedNote: strings.Contains(epText, `trust="untrusted"`) || (ep.Layout >= ContextLayout && len(ep.Tools) > 0),
+		Notes:            notes,
 		HasAmbientNote:   epText != "" || len(ep.MemoryFragments) > 0,
 		EpochID:          entries[epochIdx].Ref,
 		EpochIndex:       epochIdx,
+		HeaderCutIndex:   headerCut,
 		SegmentID:        ep.SegmentID,
 		Layout:           ep.Layout,
 		Tools:            slices.Clone(ep.Tools),
@@ -130,17 +148,21 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 		HistoricalTools:  hist,
 	}
 	st.ReadCloudHinted = epochReadCloudHinted(st)
-	for _, e := range entries[epochIdx+1:] {
+	for off, e := range entries[epochIdx+1:] {
 		if superseded(e.Entry) {
 			continue
 		}
 		if d, ok := wire.ContextDeltaOf(e.Entry); ok {
-			applyContextDelta(&st, d)
-			dText := wire.ContextText(e.Entry)
-			if strings.Contains(dText, `trust="untrusted"`) {
-				st.HasUntrustedNote = true
+			idx := epochIdx + 1 + off
+			if len(d.AddTools) > 0 || d.SetInstructions != nil {
+				st.HeaderCutIndex = idx
 			}
-			if strings.Contains(dText, ambientContextNote) {
+			applyContextDelta(&st, d)
+			dText, _ := entryFrozenText(e.Entry)
+			if len(d.AddNotes) == 0 && hasLegacyUntrustedNote(dText) {
+				st.Notes[wire.ContextNoteUntrustedData] = true
+			}
+			if _, ok := unwrapEpochShell(dText); ok {
 				st.HasAmbientNote = true
 			}
 		}
@@ -229,6 +251,12 @@ func applyContextDelta(st *FoldedState, d wire.ContextDelta) {
 	if d.WebMonth != "" {
 		st.WebMonth = d.WebMonth
 	}
+	for _, id := range d.AddNotes {
+		if st.Notes == nil {
+			st.Notes = map[string]bool{}
+		}
+		st.Notes[id] = true
+	}
 }
 
 // epochReadCloudHinted is whether an epoch told the model that Read reads
@@ -242,6 +270,10 @@ func epochReadCloudHinted(st FoldedState) bool {
 
 func cloneFolded(f FoldedState) FoldedState {
 	out := f
+	out.Notes = maps.Clone(f.Notes)
+	if out.Notes == nil {
+		out.Notes = map[string]bool{}
+	}
 	out.Tools = slices.Clone(f.Tools)
 	out.DisabledTools = maps.Clone(f.DisabledTools)
 	if out.DisabledTools == nil {
@@ -411,5 +443,6 @@ func isDeltaEmpty(d wire.ContextDelta) bool {
 		len(d.AgentsUpdated) == 0 &&
 		len(d.AgentsRemoved) == 0 &&
 		d.CloudSpace == nil &&
-		d.WebMonth == ""
+		d.WebMonth == "" &&
+		len(d.AddNotes) == 0
 }

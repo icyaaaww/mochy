@@ -305,7 +305,7 @@ func (a *attempt) materialize(p *domain.CompiledPlan, links bool) ([]*schema.Mes
 		return nil, 0, proj.Err
 	}
 	if mode == domain.ProjectPureImage {
-		return a.renderProjected(proj.Entries), 0, nil
+		return a.renderProjected(proj.Entries, -1), 0, nil
 	}
 	var out []*schema.Message
 	if p.Instructions != "" {
@@ -326,7 +326,7 @@ func (a *attempt) materialize(p *domain.CompiledPlan, links bool) ([]*schema.Mes
 	if p.Segment != nil {
 		out = append(out, schema.UserMessage(domain.Handoff(p.Segment.Summary)))
 	}
-	return append(out, a.renderProjected(body)...), proj.OversizedCount, nil
+	return append(out, a.renderProjected(body, p.HeaderCutIndex)...), proj.OversizedCount, nil
 }
 
 // snapshotMessage is the user message of s; own is the projection of the

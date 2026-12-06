@@ -152,7 +152,7 @@ func collectStream(sr *schema.StreamReader[*schema.Message]) (*schema.Message, e
 func (m *claudeModel) Stream(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (
 	_ *schema.StreamReader[*schema.Message], err error) {
 	ctx = callbacks.EnsureRunInfo(ctx, m.GetType(), components.ComponentOfChatModel)
-	req, cbIn, err := m.claudeRequest(in, opts)
+	req, cbIn, prefix, err := m.claudeRequest(in, opts)
 	ctx = callbacks.OnStart(ctx, cbIn)
 	defer func() {
 		if err != nil {
@@ -170,6 +170,7 @@ func (m *claudeModel) Stream(ctx context.Context, in []*schema.Message, opts ...
 	searching, reqID := m.cfg.Search != nil, raw.Header.Get("request-id")
 	return openStream(ctx, raw, cbIn.Config, "claude", func(emit func(*schema.Message)) eventRow {
 		s := newClaudeStream(emit, searching, reqID)
+		s.prefix = prefix
 		return eventRow{handle: s.handle, eof: s.whole, onAbort: s.onAbort}
 	})
 }

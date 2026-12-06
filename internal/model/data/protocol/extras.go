@@ -48,7 +48,7 @@ func RegisterExtras(r *wire.Registry) error {
 		codec wire.Codec
 	}{
 		{extraRequestID, wire.JSONCodec[string]()},
-		{claudeSignature, wire.JSONCodec[string]()},
+		{claudeSignature, wire.HeaderBoundTo(wire.JSONCodec[string](), nil)},
 		{geminiSignature, wire.JSONCodec[[]byte]()},
 		{geminiPartSignatures, wire.PartBoundTo(wire.JSONCodec[[][]byte](), nil)},
 		{geminiCallSignatures, wire.JSONCodec[map[string][]byte]()},
@@ -56,7 +56,8 @@ func RegisterExtras(r *wire.Registry) error {
 		{openRouterDetails, wire.JSONCodec[json.RawMessage]()},
 		{endpointKey, wire.RuntimeOnly(wire.JSONCodec[string]())},
 		{responsesItemsKey, wire.PartBoundTo(wire.RuntimeOnly(wire.JSONCodec[responsesItems]()), nil)},
-		{claudeBlocksKey, wire.PartBoundTo(wire.RuntimeOnly(wire.JSONCodec[claudeBlocks]()), claudeLost)},
+		{claudeBlocksKey, wire.HeaderBoundTo(wire.PartBoundTo(wire.RuntimeOnly(wire.JSONCodec[claudeBlocks]()), claudeLost), claudeLost)},
+		{claudePrefixKey, wire.HeaderBoundTo(wire.RuntimeOnly(wire.JSONCodec[string]()), nil)},
 		{app.ImageReplyExtra, wire.JSONCodec[app.ImageReplyMeta]()},
 	} {
 		if err := r.Register(e.key, e.codec); err != nil {

@@ -142,3 +142,44 @@ func TestDropPartBound(t *testing.T) {
 		t.Fatalf("empty = %#v", got)
 	}
 }
+
+// HeaderBoundTo is orthogonal to PartBoundTo: DropHeaderBound drops or replaces
+// only header-bound keys while leaving part-bound-only keys, origin, and
+// unregistered values untouched.
+func TestDropHeaderBound(t *testing.T) {
+	r := NewRegistry()
+	for key, c := range map[string]Codec{
+		"sig":       HeaderBoundTo(JSONCodec[string](), nil),
+		"blocks":    HeaderBoundTo(PartBoundTo(RuntimeOnly(JSONCodec[map[string]bool]()), json.RawMessage(`{"lost":true}`)), json.RawMessage(`{"lost":true}`)),
+		"prefix":    HeaderBoundTo(RuntimeOnly(JSONCodec[string]()), nil),
+		"part_only": PartBoundTo(RuntimeOnly(JSONCodec[[]string]()), nil),
+		"print":     RuntimeOnly(JSONCodec[string]()),
+	} {
+		if err := r.Register(key, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := Extras{
+		Origin:  "ch-1/m",
+		Values:  map[string]json.RawMessage{"sig": json.RawMessage(`"s1"`), "unknown": json.RawMessage(`1`)},
+		Runtime: map[string]json.RawMessage{"blocks": json.RawMessage(`{"blocks":[]}`), "prefix": json.RawMessage(`"p1"`), "part_only": json.RawMessage(`["i"]`), "print": json.RawMessage(`"ep"`)},
+	}
+	if !r.HasHeaderBound(in) {
+		t.Fatal("HasHeaderBound = false, want true")
+	}
+	if r.HasHeaderBound(Extras{Origin: "ch-1/m", Runtime: map[string]json.RawMessage{"part_only": json.RawMessage(`["i"]`), "print": json.RawMessage(`"ep"`)}}) {
+		t.Fatal("HasHeaderBound = true for non-header-bound keys, want false")
+	}
+	got := r.DropHeaderBound(in)
+	want := Extras{
+		Origin:  "ch-1/m",
+		Values:  map[string]json.RawMessage{"unknown": json.RawMessage(`1`)},
+		Runtime: map[string]json.RawMessage{"blocks": json.RawMessage(`{"lost":true}`), "part_only": json.RawMessage(`["i"]`), "print": json.RawMessage(`"ep"`)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("DropHeaderBound = %#v, want %#v", got, want)
+	}
+	if len(in.Values) != 2 || len(in.Runtime) != 4 {
+		t.Fatalf("input modified: %#v", in)
+	}
+}

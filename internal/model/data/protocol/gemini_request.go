@@ -356,6 +356,9 @@ func geminiAssistant(msg *schema.Message) (*genai.Content, error) {
 		c.Parts = append(c.Parts, &genai.Part{FunctionCall: &genai.FunctionCall{Name: tc.Function.Name, Args: args},
 			ThoughtSignature: sig})
 	}
+	if len(c.Parts) == 0 {
+		return nil, nil
+	}
 	return c, nil
 }
 

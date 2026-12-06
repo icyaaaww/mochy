@@ -380,10 +380,10 @@
 
 ## 上下文快照是正文开头的一条 user 消息
 
-- **选了什么**（负责人 12-04 定）：请求布局固定为 `[System(Agent 提示词)?, User(快照)?, User(Handoff)?, Body…]`。system 只放 Agent 提示词；快照是当前 epoch（完整时间线折叠出的那个，且没有被别的压缩段隐藏）冻结的环境文本加记忆片段，合在一个 `<system-reminder>` 里，背景上下文提示只出现一次。正文不再渲染任何 epoch 条目，也不渲染当前 epoch 之前的 delta；之后的 delta 和事件类注入（文件变更、待办提醒、预召回、旧后端迁来的隐藏消息）留在原位。冻结文本不是渲染器写的外壳时不改写它，记忆作为同一条消息的第二个 `<system-reminder>`。有压缩段时，任何原因开的 epoch 都带上这一段找回的技能，因为只有当前 epoch 会显示。`ContextEpoch.Layout` 记 epoch 按哪一版布局开的，旧版 epoch 下一轮以 `layout_upgrade` 重开一次。Anthropic 第 4 个缓存断点打在第一条消息的末块。实现见[上下文构建](context-construction.md)。
-- **没选什么**：记忆继续作为第二条 system（D-mp39-5 原选，照旧系统）；环境快照留在开启它的用户消息之后、rebake 后新旧目录一起发；把记忆和环境拆成两条相邻的 user 消息；为了一个外壳重写已冻结的历史条目。
-- **为什么**：模型只看到一串消息，system 与 user 的差别只在协议放在哪、模型给多大权重。按用户、按 epoch 变化的记忆放进 system，同一预设的不同会话就无法共享 tools + 提示词的缓存前缀；多条 system 在四种协议上是四种形态，Gemini 的第二条还依赖文档没写的 `role:"system"`。记忆是关于用户的资料，不是行为规则，和环境快照同属开局冻结的背景，放在一处、只渲染一份，rebake 后也不会重复发旧目录。
-- **代价**：部署时每个分支 rebake 一次（`layout_upgrade`），整段缓存失效一次（system 本来就变了）。之后不改记忆的非压缩 rebake（`fork_uncompacted`、`legacy_baseline`）从 `messages[0]` 起失效，而原来只从新 epoch 的位置起失效；这几种都少见。非压缩 epoch 也写入找回技能的正文，最多 25K token。记忆从 system 降为 user，权重随之变化；提示词为空时请求没有 system。回滚到上一版：同段多个 epoch 都会显示，找回技能的正文可能重复，到下次压缩为止；另有一次缓存失效。
+- **选了什么**（负责人 12-04 定，12-06 收紧升级边界）：请求布局固定为 `[System(Agent 提示词)?, User(快照)?, User(Handoff)?, Body…]`。system 只放 Agent 提示词；快照是当前 epoch（完整时间线折叠出的那个，且没有被别的压缩段隐藏）冻结的环境文本加记忆片段，合在一个 `<system-reminder>` 里，背景上下文提示只出现一次。正文不再渲染任何 epoch 条目，也不渲染当前 epoch 之前的 delta；之后的 delta 和事件类注入（文件变更、待办提醒、预召回、旧后端迁来的隐藏消息）留在原位。冻结文本不是渲染器写的外壳时不改写它，记忆作为同一条消息的第二个 `<system-reminder>`。有压缩段时，任何原因开的 epoch 都带上这一段找回的技能，因为只有当前 epoch 会显示。`ContextEpoch.Layout` 只表示请求结构版本，仅历史无头快照的 `layout == 0` 触发 `layout_upgrade`；**单纯发布新代码或新增系统静态规则绝不重开已有会话的 epoch、不改写 `tools[]`/`system`/`messages[0]`**，新增系统规则统一通过 `ContextEpoch.Notes` / `ContextDelta.AddNotes` 在存量会话尾部追加一次。Anthropic 第 4 个缓存断点打在第一条消息的末块。实现见[上下文构建](context-construction.md)。
+- **没选什么**：记忆继续作为第二条 system（D-mp39-5 原选，照旧系统）；环境快照留在开启它的用户消息之后、rebake 后新旧目录一起发；把记忆和环境拆成两条相邻的 user 消息；为了一个外壳重写已冻结的历史条目；用递增 `ContextLayout` 逼迫存量会话重开 epoch 来引入新提示规则。
+- **为什么**：模型只看到一串消息，system 与 user 的差别只在协议放在哪、模型给多大权重。按用户、按 epoch 变化的记忆放进 system，同一预设的不同会话就无法共享 tools + 提示词的缓存前缀；多条 system 在四种协议上是四种形态，Gemini 的第二条还依赖文档没写的 `role:"system"`。记忆是关于用户的资料，不是行为规则，和环境快照同属开局冻结的背景，放在一处、只渲染一份，rebake 后也不会重复发旧目录。已有分支的请求头只在三类情况下允许变化：用户/运维显式操作（换预设、改提示词、换记忆域/云空间、切模式、分叉）、压缩、或 `compat_version` 破坏性升级；单纯滚动发布改头既炸毁长会话 Prompt Cache，也会破坏 Anthropic 前缀绑定的 thinking 签名。
+- **代价**：历史无头快照（`layout == 0`）迁移到头快照时 rebake 一次；之后不改记忆的非压缩 rebake（`fork_uncompacted`、`legacy_baseline`）从 `messages[0]` 起失效，而原来只从新 epoch 的位置起失效；这几种都少见。非压缩 epoch 也写入找回技能的正文，最多 25K token。记忆从 system 降为 user，权重随之变化；提示词为空时请求没有 system。回滚到上一版：同段多个 epoch 都会显示，找回技能的正文可能重复，到下次压缩为止；另有一次缓存失效。
 - **何时重新考虑**：协议普遍支持按块指定缓存范围、system 不再参与前缀匹配时；或者记忆需要带行为约束、必须以 system 的权重发出时。
 
 ## Chat 请求不带记忆、照常学习

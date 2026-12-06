@@ -16,6 +16,13 @@ const (
 	EpochReasonLayoutUpgrade   = "layout_upgrade"
 )
 
+// ContextNote IDs name static system rules frozen into a ContextEpoch or
+// appended once via ContextDelta.AddNotes so deploys never rewrite an
+// existing conversation's frozen head snapshot or tools.
+const (
+	ContextNoteUntrustedData = "untrusted_data"
+)
+
 // ToolRef points to an immutable content-addressed ToolSnapshot by name and
 // canonical sha256 hex digest.
 type ToolRef struct {
@@ -98,9 +105,10 @@ type EnvState struct {
 // ContextEpoch is the immutable prefix baseline of one compaction epoch:
 // the payload of a ContextEpochEntry, or of a RoleInjection Node in older
 // history. SegmentID binds the epoch to the Segment in
-// effect when it opened (empty when uncompacted). Layout is the version of
-// the request layout the epoch was opened for (0 before versions existed):
-// an epoch older than the renderer's layout is replaced by a new one.
+// effect when it opened (empty when uncompacted). Layout is the structural
+// request-layout version the epoch was opened for (0 before head snapshots
+// existed): only pre-snapshot epochs (< 1) upgrade via layout_upgrade; new
+// system rules and prose changes never force an epoch replacement.
 type ContextEpoch struct {
 	SegmentID        string           `json:"segment_id,omitempty"`
 	Tools            []ToolRef        `json:"tools,omitempty"`
@@ -109,6 +117,7 @@ type ContextEpoch struct {
 	InstructionsHash string           `json:"instructions_hash"`
 	MemoryFragments  []string         `json:"memory_fragments,omitempty"`
 	Env              EnvState         `json:"env"`
+	Notes            []string         `json:"notes,omitempty"`
 	Reason           string           `json:"reason,omitempty"`
 	RecoveredSkills  []RecoveredSkill `json:"recovered_skills,omitempty"`
 	Layout           int              `json:"layout,omitempty"`
@@ -132,6 +141,7 @@ type ContextDelta struct {
 	AgentsRemoved    []string         `json:"agents_removed,omitempty"`
 	CloudSpace       *CloudSpaceState `json:"cloud_space,omitempty"`
 	WebMonth         string           `json:"web_month,omitempty"`
+	AddNotes         []string         `json:"add_notes,omitempty"`
 }
 
 // ContextEpochEntry is a ContextEpoch stored as a log entry of its own: a

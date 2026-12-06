@@ -35,6 +35,7 @@ type claudeBlock struct {
 	Signature string `json:"signature,omitempty"`
 	Data      string `json:"data,omitempty"`
 	Call      *int   `json:"call,omitempty"`
+	CallID    string `json:"call_id,omitempty"`
 }
 
 // The kinds of block a reply keeps, as the API names them; claudeKindServer
@@ -50,11 +51,11 @@ const (
 )
 
 // claudeReplay is what a reply keeps for its thinking, from its blocks by
-// index: nothing for a reply that did not think (thought); Lost for one
-// that cannot go back whole (lost); the signature alone for the plain
-// shape; else its blocks, empty text left out (the API takes no empty
-// text block).
-func claudeReplay(blocks map[int64]*claudeBlockState, lost, thought bool) (string, any) {
+// index: nil for a reply that did not think (thought); Lost for one that
+// cannot go back whole (lost); the signature alone for the plain shape; else
+// its blocks, empty text left out (the API takes no empty text block). When
+// thinking is intact and prefix is non-empty, claudePrefixKey is recorded too.
+func claudeReplay(blocks map[int64]*claudeBlockState, lost, thought bool, prefix string) map[string]any {
 	order := slices.SortedFunc(maps.Keys(blocks), cmp.Compare[int64])
 	for _, i := range order {
 		b := blocks[i]
@@ -72,31 +73,37 @@ func claudeReplay(blocks map[int64]*claudeBlockState, lost, thought bool) (strin
 	}
 	switch {
 	case !thought:
-		return "", nil
+		return nil
 	case lost:
-		return claudeBlocksKey, claudeBlocks{Lost: true}
+		return map[string]any{claudeBlocksKey: claudeBlocks{Lost: true}}
 	}
+	extra := make(map[string]any, 2)
 	if sig, ok := claudePlain(order, blocks); ok {
-		return claudeSignature, sig
-	}
-	var out claudeBlocks
-	for _, i := range order {
-		b := blocks[i]
-		switch b.kind {
-		case claudeKindThinking:
-			out.Blocks = append(out.Blocks, claudeBlock{Type: claudeKindThinking, Text: b.text.String(), Signature: b.sig.String()})
-		case claudeKindRedacted:
-			out.Blocks = append(out.Blocks, claudeBlock{Type: claudeKindRedacted, Data: b.data})
-		case claudeKindText:
-			if b.text.Len() > 0 {
-				out.Blocks = append(out.Blocks, claudeBlock{Type: claudeKindText, Text: b.text.String()})
+		extra[claudeSignature] = sig
+	} else {
+		var out claudeBlocks
+		for _, i := range order {
+			b := blocks[i]
+			switch b.kind {
+			case claudeKindThinking:
+				out.Blocks = append(out.Blocks, claudeBlock{Type: claudeKindThinking, Text: b.text.String(), Signature: b.sig.String()})
+			case claudeKindRedacted:
+				out.Blocks = append(out.Blocks, claudeBlock{Type: claudeKindRedacted, Data: b.data})
+			case claudeKindText:
+				if b.text.Len() > 0 {
+					out.Blocks = append(out.Blocks, claudeBlock{Type: claudeKindText, Text: b.text.String()})
+				}
+			case claudeKindToolUse:
+				call := b.call
+				out.Blocks = append(out.Blocks, claudeBlock{Type: claudeKindToolUse, Call: &call, CallID: b.id})
 			}
-		case claudeKindToolUse:
-			call := b.call
-			out.Blocks = append(out.Blocks, claudeBlock{Type: claudeKindToolUse, Call: &call})
 		}
+		extra[claudeBlocksKey] = out
 	}
-	return claudeBlocksKey, out
+	if prefix != "" {
+		extra[claudePrefixKey] = prefix
+	}
+	return extra
 }
 
 // claudePlain reports the plain shape and its signature: exactly one
@@ -190,6 +197,9 @@ func claudeIntact(b claudeBlocks, m *schema.Message) bool {
 			if blk.Call == nil || *blk.Call < 0 || *blk.Call >= len(used) || used[*blk.Call] {
 				return false
 			}
+			if blk.CallID != "" && m.ToolCalls[*blk.Call].ID != blk.CallID {
+				return false
+			}
 			used[*blk.Call] = true
 			calls++
 		default:
@@ -260,7 +270,7 @@ func (s *claudeStream) buildSplit(settled bool, stop string) *app.StreamSplit {
 	for idx := int64(0); idx <= prefixEnd; idx++ {
 		st := s.blocks[idx]
 		prefixLost = prefixLost || st.lost
-		cp := &claudeBlockState{kind: st.kind, data: st.data, call: -1, closed: st.closed, lost: st.lost}
+		cp := &claudeBlockState{kind: st.kind, data: st.data, id: st.id, call: -1, closed: st.closed, lost: st.lost}
 		cp.text.WriteString(st.text.String())
 		cp.sig.WriteString(st.sig.String())
 		switch st.kind {
@@ -327,8 +337,8 @@ func (s *claudeStream) buildSplit(settled bool, stop string) *app.StreamSplit {
 	if s.thought {
 		if !settled || remnantHasThought || s.lost || prefixLost {
 			keep.Extra = map[string]any{claudeBlocksKey: claudeBlocks{Lost: true}}
-		} else if key, v := claudeReplay(keepBlocks, false, true); key != "" {
-			keep.Extra = map[string]any{key: v}
+		} else if extra := claudeReplay(keepBlocks, false, true, s.prefix); extra != nil {
+			keep.Extra = extra
 		}
 	}
 	var rem *schema.Message

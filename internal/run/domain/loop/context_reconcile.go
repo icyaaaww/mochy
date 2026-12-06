@@ -2,7 +2,6 @@ package loop
 
 import (
 	"slices"
-	"strings"
 
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
@@ -11,8 +10,8 @@ import (
 )
 
 // snapshotLayout is the first ContextLayout that pins the current epoch as a
-// snapshot at the head of the request; layout 0 always upgrades, while layout
-// 1 -> ContextLayout upgrades only when tools are present.
+// snapshot at the head of the request. Only pre-snapshot epochs (Layout < 1)
+// trigger layout_upgrade; layout >= 1 receives new rules via tail ContextDelta.
 const snapshotLayout = 1
 
 // RebakeInput is the context passed to a pluggable RebakePolicy.
@@ -177,10 +176,11 @@ func needsEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, in Reconc
 		return wire.EpochReasonCompatVersion, true
 	}
 	// After the compat check, whose epoch tells the model its tools
-	// changed and records the current layout as well. Layout 0 (pre-snapshot)
-	// always upgrades; layout 1 -> 2 upgrades only when tools are present so
-	// pure 0-tool chat sessions do not churn epochs.
-	if folded.Layout < snapshotLayout || (folded.Layout < ContextLayout && (len(in.DesiredTools) > 0 || len(folded.Tools) > 0)) {
+	// changed and records the current layout as well. Only pre-snapshot
+	// epochs (layout 0) upgrade via a new epoch; layout >= 1 already
+	// pins its snapshot at the head, and new system rules arrive via tail
+	// ContextDelta.AddNotes so deploys never rewrite existing sessions.
+	if folded.Layout < snapshotLayout {
 		return wire.EpochReasonLayoutUpgrade, true
 	}
 	if in.Policy != nil {
@@ -358,6 +358,7 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		InstructionsHash: wire.InstructionsHash(in.Instructions),
 		MemoryFragments:  memFrags,
 		Env:              env,
+		Notes:            desiredNotes(len(epochTools) > 0),
 		Reason:           reason,
 		RecoveredSkills:  wireRecovered,
 		Layout:           ContextLayout,
@@ -431,18 +432,20 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 		delta.WebMonth = in.Env.WebMonth
 	}
 
-	needUntrusted := folded.Layout >= ContextLayout && !folded.HasUntrustedNote && (len(folded.Tools) > 0 || len(delta.AddTools) > 0)
-	if isDeltaEmpty(delta) && !needUntrusted {
+	hasTools := len(folded.Tools) > 0 || len(delta.AddTools) > 0
+	for _, id := range desiredNotes(hasTools) {
+		if !folded.Notes[id] {
+			delta.AddNotes = append(delta.AddNotes, id)
+		}
+	}
+	if isDeltaEmpty(delta) {
 		return ReconcileResult{Kind: ReconcileNoop, Folded: cloneFolded(folded)}
 	}
 	nextFolded := cloneFolded(folded)
 	applyContextDelta(&nextFolded, delta)
 	needReadCloudHint := !folded.ReadCloudHinted && readCloud && nextFolded.CloudSpace.Available
-	needAmbient := needUntrusted && !folded.HasAmbientNote
-	rendered := renderDeltaText(delta, folded.CloudSpace, readCloud, needReadCloudHint, needUntrusted, needAmbient)
-	if needUntrusted {
-		nextFolded.HasUntrustedNote = true
-	}
+	needAmbient := len(delta.AddNotes) > 0 && !folded.HasAmbientNote
+	rendered := renderDeltaText(delta, folded.CloudSpace, readCloud, needReadCloudHint, needAmbient)
 	if needAmbient {
 		nextFolded.HasAmbientNote = true
 	}
@@ -461,6 +464,10 @@ func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int, rendered stri
 	for _, name := range ep.DisabledTools {
 		disabled[name] = true
 	}
+	notes := map[string]bool{}
+	for _, id := range ep.Notes {
+		notes[id] = true
+	}
 	hist := make(map[string]wire.ToolRef, len(prev.HistoricalTools)+len(ep.Tools))
 	for k, v := range prev.HistoricalTools {
 		hist[k] = v
@@ -470,9 +477,10 @@ func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int, rendered stri
 	}
 	st := FoldedState{
 		HasEpoch:         true,
-		HasUntrustedNote: strings.Contains(rendered, `trust="untrusted"`),
+		Notes:            notes,
 		HasAmbientNote:   rendered != "" || len(ep.MemoryFragments) > 0,
 		EpochIndex:       idx,
+		HeaderCutIndex:   idx,
 		SegmentID:        ep.SegmentID,
 		Layout:           ep.Layout,
 		Tools:            slices.Clone(ep.Tools),

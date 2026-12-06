@@ -132,16 +132,14 @@ func TestClaudeLostThinkingLeavesNoGap(t *testing.T) {
 			own.Origin = "ch-1/claude-opus-5-5"
 			other := own
 			other.Origin = tt.bOrigin
-			var replies []*schema.Message
-			for _, cfg := range []app.ModelConfig{own, other, own} {
-				out, err := call(t, n.attempt(domain.FormatAnthropic, cfg), true, hi())
+			history := []*schema.Message{schema.UserMessage("1")}
+			for k, cfg := range []app.ModelConfig{own, other, own} {
+				out, err := call(t, n.attempt(domain.FormatAnthropic, cfg), true, history)
 				if err != nil {
 					t.Fatal(err)
 				}
-				replies = append(replies, committed(t, out))
+				history = append(history, committed(t, out), schema.UserMessage(string(rune('2'+k))))
 			}
-			history := []*schema.Message{schema.UserMessage("1"), replies[0], schema.UserMessage("2"), replies[1],
-				schema.UserMessage("3"), replies[2], schema.UserMessage("4")}
 			if _, err := call(t, n.attempt(domain.FormatAnthropic, own), true, history); err != nil {
 				t.Fatal(err)
 			}
@@ -167,17 +165,24 @@ func TestClaudeBrokenSkeletonIsNotSent(t *testing.T) {
 	n := newNative(t, claudeSigned("a", "sa", "ra"), aroundCalls, claudeSigned("c", "sc", "rc"), claudeText("ok"))
 	cfg := claudeCfg("claude-opus-5-5", "", false)
 	cfg.Origin = "ch-1/claude-opus-5-5"
-	var replies []*schema.Message
-	for range 3 {
-		out, err := call(t, n.attempt(domain.FormatAnthropic, cfg), true, hi())
-		if err != nil {
-			t.Fatal(err)
-		}
-		replies = append(replies, committed(t, out))
+	history := []*schema.Message{schema.UserMessage("1")}
+	r0, err := call(t, n.attempt(domain.FormatAnthropic, cfg), true, history)
+	if err != nil {
+		t.Fatal(err)
 	}
-	replies[1].ToolCalls = replies[1].ToolCalls[:1]
-	history := []*schema.Message{schema.UserMessage("1"), replies[0], schema.UserMessage("2"), replies[1],
-		&schema.Message{Role: schema.Tool, ToolCallID: "t1", Content: "18C"}, replies[2], schema.UserMessage("4")}
+	history = append(history, committed(t, r0), schema.UserMessage("2"))
+	r1, err := call(t, n.attempt(domain.FormatAnthropic, cfg), true, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := committed(t, r1)
+	broken.ToolCalls = broken.ToolCalls[:1]
+	history = append(history, broken, &schema.Message{Role: schema.Tool, ToolCallID: "t1", Content: "18C"})
+	r2, err := call(t, n.attempt(domain.FormatAnthropic, cfg), true, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history = append(history, committed(t, r2), schema.UserMessage("4"))
 	if _, err := call(t, n.attempt(domain.FormatAnthropic, cfg), true, history); err != nil {
 		t.Fatal(err)
 	}
@@ -240,8 +245,9 @@ func TestClaudeEmptyToolResult(t *testing.T) {
 }
 
 // Reasoning parts from another format go nowhere: their signatures are
-// bound to no origin. The rest of the message stays; nothing left is the
-// empty message it always was.
+// bound to no origin. The rest of the message stays; an assistant message left
+// with no blocks is skipped instead of emitting an empty text block (which the
+// Messages API rejects with 400), without merging adjacent user messages.
 func TestClaudeSkipsReasoningParts(t *testing.T) {
 	n := newNative(t, claudeText("ok"))
 	withText := &schema.Message{Role: schema.Assistant, AssistantGenMultiContent: []schema.MessageOutputPart{
@@ -253,10 +259,17 @@ func TestClaudeSkipsReasoningParts(t *testing.T) {
 	if _, err := call(t, n.attempt(domain.FormatAnthropic, claudeCfg("claude-opus-5-5", "", false)), false, msgs); err != nil {
 		t.Fatal(err)
 	}
+	sent, _ := n.requests()[0].Body["messages"].([]any)
+	if len(sent) != 4 {
+		t.Fatalf("messages count = %d, want 4 (onlyReasoning skipped without merging user messages): %s", len(sent), n.requests()[0].Raw)
+	}
 	if b := sentBlocks(t, n, 0, 1); len(b) != 1 || b[0]["type"] != "text" || b[0]["text"] != "visible" {
 		t.Fatalf("message 1: %v", b)
 	}
-	if b := sentBlocks(t, n, 0, 3); len(b) != 1 || b[0]["type"] != "text" || b[0]["text"] != "" {
+	if b := sentBlocks(t, n, 0, 2); len(b) != 1 || b[0]["type"] != "text" || b[0]["text"] != "2" {
+		t.Fatalf("message 2: %v", b)
+	}
+	if b := sentBlocks(t, n, 0, 3); len(b) != 1 || b[0]["type"] != "text" || b[0]["text"] != "3" {
 		t.Fatalf("message 3: %v", b)
 	}
 }

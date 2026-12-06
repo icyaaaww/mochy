@@ -10,22 +10,24 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+
+	"github.com/mochyai/mochy/internal/model/domain"
 )
 
-// claudeRequest is the request for in. The callback input comes back even
-// when the request cannot be built, so the failure is reported as the
-// call's.
-func (m *claudeModel) claudeRequest(in []*schema.Message, opts []einomodel.Option) (anthropic.MessageNewParams, *einomodel.CallbackInput, error) {
+// claudeRequest is the request for in and the canonical prefix digest to stamp
+// on any thinking reply it produces. The callback input comes back even when
+// the request cannot be built, so the failure is reported as the call's.
+func (m *claudeModel) claudeRequest(in []*schema.Message, opts []einomodel.Option) (anthropic.MessageNewParams, *einomodel.CallbackInput, string, error) {
 	o := einomodel.GetCommonOptions(&einomodel.Options{Tools: m.tools}, opts...)
 	// The model is the candidate's: its origin stamps the reply, and the
 	// thinking goes back only to it.
 	conf := &einomodel.Config{Model: m.cfg.Upstream}
 	cb := &einomodel.CallbackInput{Messages: in, Tools: o.Tools, ToolChoice: o.ToolChoice, Config: conf}
-	p, err := m.build(in, o, conf)
-	return p, cb, err
+	p, prefix, err := m.build(in, o, conf)
+	return p, cb, prefix, err
 }
 
-func (m *claudeModel) build(in []*schema.Message, o *einomodel.Options, conf *einomodel.Config) (anthropic.MessageNewParams, error) {
+func (m *claudeModel) build(in []*schema.Message, o *einomodel.Options, conf *einomodel.Config) (anthropic.MessageNewParams, string, error) {
 	p := anthropic.MessageNewParams{Model: anthropic.Model(conf.Model)}
 	// The router's budget wins: a window rejection retries with a smaller
 	// MaxOutput (claudeFit), which a call's own option must not undo.
@@ -48,18 +50,19 @@ func (m *claudeModel) build(in []*schema.Message, o *einomodel.Options, conf *ei
 		p.StopSequences, conf.Stop = o.Stop, o.Stop
 	}
 	var err error
-	if p.System, p.Messages, err = claudeMessages(in); err != nil {
-		return p, err
-	}
 	if p.Tools, err = claudeTools(o.Tools); err != nil {
-		return p, err
+		return p, "", err
 	}
 	if m.cfg.Search != nil {
 		p.Tools = append(p.Tools, anthropic.ToolUnionParam{OfWebSearchTool20250305: claudeWebSearch(m.cfg.Search)})
 	}
+	var prefix string
+	if p.System, p.Messages, prefix, err = claudeMessages(in, p.Tools, m.cfg.Params); err != nil {
+		return p, "", err
+	}
 	if len(p.Tools) > 0 && o.ToolChoice != nil {
 		if p.ToolChoice, err = claudeToolChoice(*o.ToolChoice, o.AllowedToolNames, p.Tools); err != nil {
-			return p, err
+			return p, "", err
 		}
 	}
 	claudeThinking(m.cfg, &p)
@@ -67,7 +70,7 @@ func (m *claudeModel) build(in []*schema.Message, o *einomodel.Options, conf *ei
 		p.OutputConfig.Format = anthropic.JSONOutputFormatParam{Schema: m.schema}
 	}
 	claudeBreakpoints(&p)
-	return p, nil
+	return p, prefix, nil
 }
 
 // claudeBreakpoints marks the request's cache breakpoints, the API's four,
@@ -183,42 +186,170 @@ func claudeHasTool(tools []anthropic.ToolUnionParam, name string) bool {
 	return false
 }
 
-// claudeMessages splits in into the system prompt, the leading system
-// messages' text, and the messages. Adjacent results of one round go in
-// one user message and adjacent system messages in one, as the API asks.
-func claudeMessages(in []*schema.Message) ([]anthropic.TextBlockParam, []anthropic.MessageParam, error) {
+// claudeMessages splits in into the system prompt (leading non-empty system
+// text), the messages, and the canonical prefix digest for this request.
+// Adjacent tool results of one round merge into one user message and adjacent
+// system messages into one; empty messages (zero content blocks after stripping
+// foreign/invalidated thinking or zero-length text) are skipped without merging
+// ordinary adjacent user messages.
+func claudeMessages(in []*schema.Message, tools []anthropic.ToolUnionParam, params domain.DialectParams) (
+	[]anthropic.TextBlockParam, []anthropic.MessageParam, string, error) {
 	if len(in) == 0 {
-		return nil, nil, errors.New("input is empty")
+		return nil, nil, "", errors.New("input is empty")
 	}
 	first := 0
 	for first < len(in) && in[first].Role == schema.System {
 		first++
 	}
 	if first == len(in) {
-		return nil, nil, errors.New("only system message in input, require at least 1 user message")
+		return nil, nil, "", errors.New("only system message in input, require at least 1 user message")
 	}
 	if in[first].Role != schema.User {
-		return nil, nil, errors.New("first non-system message should be user message")
+		return nil, nil, "", errors.New("first non-system message should be user message")
 	}
 	var system []anthropic.TextBlockParam
 	for _, m := range in[:first] {
-		system = append(system, anthropic.TextBlockParam{Text: m.Content})
-	}
-	from := thinkingFrom(in)
-	var out []anthropic.MessageParam
-	for i := first; i < len(in); i++ {
-		mp, err := claudeMessage(in[i], i >= from)
-		if err != nil {
-			return nil, nil, fmt.Errorf("convert schema message fail: %w", err)
+		if m.Content != "" {
+			system = append(system, anthropic.TextBlockParam{Text: m.Content})
 		}
-		if n := len(out); n > 0 && (claudeResults(mp) && claudeResults(out[n-1]) ||
-			mp.Role == anthropic.MessageParamRoleSystem && out[n-1].Role == anthropic.MessageParamRoleSystem) {
+	}
+
+	// Prepare each non-nil message once so Pass 1 (prefix verification) and
+	// Pass 2 (wire assembly) share the exact same converted blocks.
+	type preparedMsg struct {
+		msg         *schema.Message
+		plain       []anthropic.ContentBlockParamUnion
+		skeleton    []anthropic.ContentBlockParamUnion
+		hasSkeleton bool
+	}
+	prep := make([]preparedMsg, 0, len(in)-first)
+	for i := first; i < len(in); i++ {
+		m := in[i]
+		if m == nil {
+			continue
+		}
+		content, err := claudeContent(m)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("convert schema message fail: %w", err)
+		}
+		pm := preparedMsg{
+			msg:   m,
+			plain: append(content, claudeCalls(m.ToolCalls)...),
+		}
+		if m.Role == schema.Assistant {
+			pm.skeleton, pm.hasSkeleton = assistantBlocks(m)
+		}
+		prep = append(prep, pm)
+	}
+
+	// Pass 1: roll the canonical non-thinking prefix hash to verify stored
+	// claude_prefix digests and advance thinkingFrom past any lost or
+	// prefix-mismatched assistant reply.
+	hasher := newClaudePrefixHasher(system, tools, params)
+	from := 0
+	usedSkeletonBefore := false
+	var pending *anthropic.MessageParam
+	flushPending := func() {
+		if pending != nil {
+			hasher.writeMessage(*pending)
+			pending = nil
+		}
+	}
+	appendToHasher := func(role schema.RoleType, blocks []anthropic.ContentBlockParamUnion) {
+		if len(blocks) == 0 {
+			return
+		}
+		mp := claudeMessageParam(role, blocks)
+		if pending != nil && canMergeClaude(mp, *pending) {
+			pending.Content = append(pending.Content, mp.Content...)
+			return
+		}
+		flushPending()
+		cp := mp
+		pending = &cp
+	}
+	for i, pm := range prep {
+		m := pm.msg
+		if m.Role == schema.Assistant {
+			stored, _ := m.Extra[claudePrefixKey].(string)
+			lost := claudeLost(m)
+			if stored != "" || lost {
+				flushPending()
+				if lost || (stored != "" && stored != hasher.sum()) {
+					from = i + 1
+					if usedSkeletonBefore {
+						// Earlier interleaved replies now fall before from and
+						// will be emitted in plain order; re-hash prep[:i] in
+						// plain order so subsequent prefixes match the wire.
+						hasher = newClaudePrefixHasher(system, tools, params)
+						pending = nil
+						for _, prev := range prep[:i] {
+							appendToHasher(prev.msg.Role, prev.plain)
+						}
+						flushPending()
+						usedSkeletonBefore = false
+					}
+				}
+			}
+		}
+		blocks := pm.plain
+		if m.Role == schema.Assistant && i >= from && pm.hasSkeleton {
+			blocks = pm.skeleton
+			usedSkeletonBefore = true
+		}
+		appendToHasher(m.Role, blocks)
+	}
+	flushPending()
+	finalPrefix := hasher.sum()
+
+	// Pass 2: assemble wire messages from the prepared blocks, omitting
+	// zero-block messages and replaying thinking only for i >= from.
+	var out []anthropic.MessageParam
+	for i, pm := range prep {
+		m := pm.msg
+		blocks := pm.plain
+		if m.Role == schema.Assistant && i >= from {
+			if pm.hasSkeleton {
+				blocks = pm.skeleton
+			} else if sig, _ := m.Extra[claudeSignature].(string); sig != "" && m.ReasoningContent != "" {
+				blocks = append([]anthropic.ContentBlockParamUnion{anthropic.NewThinkingBlock(sig, m.ReasoningContent)}, pm.plain...)
+			}
+		}
+		if len(blocks) == 0 {
+			continue
+		}
+		mp := claudeMessageParam(m.Role, blocks)
+		if n := len(out); n > 0 && canMergeClaude(mp, out[n-1]) {
 			out[n-1].Content = append(out[n-1].Content, mp.Content...)
 			continue
 		}
 		out = append(out, mp)
 	}
-	return system, out, nil
+	if len(out) == 0 {
+		if first > 0 {
+			return nil, nil, "", errors.New("only system message in input, require at least 1 user message")
+		}
+		return nil, nil, "", errors.New("input is empty")
+	}
+	if out[0].Role != anthropic.MessageParamRoleUser {
+		return nil, nil, "", errors.New("first non-system message should be user message")
+	}
+	return system, out, finalPrefix, nil
+}
+
+func canMergeClaude(mp, prev anthropic.MessageParam) bool {
+	return (claudeResults(mp) && claudeResults(prev)) ||
+		(mp.Role == anthropic.MessageParamRoleSystem && prev.Role == anthropic.MessageParamRoleSystem)
+}
+
+func claudeMessageParam(role schema.RoleType, blocks []anthropic.ContentBlockParamUnion) anthropic.MessageParam {
+	switch role {
+	case schema.Assistant:
+		return anthropic.NewAssistantMessage(blocks...)
+	case schema.System:
+		return anthropic.MessageParam{Role: anthropic.MessageParamRoleSystem, Content: blocks}
+	}
+	return anthropic.NewUserMessage(blocks...)
 }
 
 // claudeResults reports a user message of tool results only.
@@ -232,38 +363,6 @@ func claudeResults(mp anthropic.MessageParam) bool {
 		}
 	}
 	return true
-}
-
-// claudeMessage is one message's blocks. An assistant reply sends its
-// thinking only when thinking is true (thinkingFrom).
-func claudeMessage(m *schema.Message, thinking bool) (anthropic.MessageParam, error) {
-	var blocks []anthropic.ContentBlockParamUnion
-	if m.Role == schema.Assistant && thinking {
-		if b, ok := assistantBlocks(m); ok {
-			return anthropic.NewAssistantMessage(b...), nil
-		}
-		if sig, _ := m.Extra[claudeSignature].(string); sig != "" && m.ReasoningContent != "" {
-			blocks = append(blocks, anthropic.NewThinkingBlock(sig, m.ReasoningContent))
-		}
-	}
-	content, err := claudeContent(m)
-	if err != nil {
-		return anthropic.MessageParam{}, err
-	}
-	blocks = append(blocks, content...)
-	blocks = append(blocks, claudeCalls(m.ToolCalls)...)
-	if len(blocks) == 0 {
-		// An empty message is sent as one with empty text, as the old
-		// client did.
-		blocks = append(blocks, anthropic.NewTextBlock(""))
-	}
-	switch m.Role {
-	case schema.Assistant:
-		return anthropic.NewAssistantMessage(blocks...), nil
-	case schema.System:
-		return anthropic.MessageParam{Role: anthropic.MessageParamRoleSystem, Content: blocks}, nil
-	}
-	return anthropic.NewUserMessage(blocks...), nil
 }
 
 // claudeContent is a message's content blocks: its input parts, its
@@ -304,6 +403,9 @@ func claudeInputParts(parts []schema.MessageInputPart) ([]anthropic.ContentBlock
 	for _, p := range parts {
 		switch p.Type {
 		case schema.ChatMessagePartTypeText:
+			if p.Text == "" {
+				continue
+			}
 			out = append(out, anthropic.NewTextBlock(p.Text))
 		case schema.ChatMessagePartTypeImageURL:
 			if p.Image == nil {
@@ -326,6 +428,9 @@ func claudeOutputParts(parts []schema.MessageOutputPart) ([]anthropic.ContentBlo
 	for _, p := range parts {
 		switch p.Type {
 		case schema.ChatMessagePartTypeText:
+			if p.Text == "" {
+				continue
+			}
 			out = append(out, anthropic.NewTextBlock(p.Text))
 		case schema.ChatMessagePartTypeImageURL:
 			if p.Image == nil {
@@ -346,11 +451,13 @@ func claudeOutputParts(parts []schema.MessageOutputPart) ([]anthropic.ContentBlo
 
 // claudeToolResult is one result with its text and images.
 func claudeToolResult(callID string, parts []schema.MessageInputPart) ([]anthropic.ContentBlockParamUnion, error) {
-	r := &anthropic.ToolResultBlockParam{ToolUseID: callID,
-		Content: make([]anthropic.ToolResultBlockParamContentUnion, 0, len(parts))}
+	r := &anthropic.ToolResultBlockParam{ToolUseID: callID}
 	for _, p := range parts {
 		switch p.Type {
 		case schema.ChatMessagePartTypeText:
+			if p.Text == "" {
+				continue
+			}
 			r.Content = append(r.Content, anthropic.ToolResultBlockParamContentUnion{OfText: &anthropic.TextBlockParam{Text: p.Text}})
 		case schema.ChatMessagePartTypeImageURL:
 			if p.Image == nil {
@@ -401,18 +508,4 @@ func claudeCall(c schema.ToolCall) anthropic.ContentBlockParamUnion {
 		args = "{}"
 	}
 	return anthropic.NewToolUseBlock(c.ID, json.RawMessage(args), c.Function.Name)
-}
-
-// thinkingFrom is the first message whose thinking a request may send.
-// The API takes a history whose oldest or newest thinking was left out,
-// never one with a gap: so after a reply of this endpoint that thought but
-// lost its thinking, only later replies send theirs. A reply from
-// elsewhere never sent thinking here, and leaves no gap.
-func thinkingFrom(in []*schema.Message) int {
-	for i := len(in) - 1; i >= 0; i-- {
-		if m := in[i]; m != nil && m.Role == schema.Assistant && claudeLost(m) {
-			return i + 1
-		}
-	}
-	return 0
 }

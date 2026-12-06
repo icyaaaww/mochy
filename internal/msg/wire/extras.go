@@ -46,12 +46,20 @@ type Extras struct {
 // projection rewrites those parts, the value no longer describes them
 // (Registry.DropPartBound). Unbound is the encoded value such a key takes
 // then; nil drops it.
+//
+// HeaderBound marks a value bound to the request header (system, tools, or
+// opening snapshot) in effect when the message was produced: once a later
+// epoch or header-changing delta supersedes that header, the value no longer
+// matches (Registry.DropHeaderBound). HeaderUnbound is the encoded value such
+// a key takes then; nil drops it.
 type Codec struct {
-	Encode    func(v any) (json.RawMessage, error)
-	Decode    func(b json.RawMessage) (any, error)
-	Runtime   bool
-	PartBound bool
-	Unbound   json.RawMessage
+	Encode        func(v any) (json.RawMessage, error)
+	Decode        func(b json.RawMessage) (any, error)
+	Runtime       bool
+	PartBound     bool
+	Unbound       json.RawMessage
+	HeaderBound   bool
+	HeaderUnbound json.RawMessage
 	// SyncCallIDs, when set, runs before encoding an assistant message's Extras
 	// with the message's final committed tool call IDs so companion maps stay
 	// aligned after call ID normalization.
@@ -68,6 +76,13 @@ func RuntimeOnly(c Codec) Codec {
 // the parts it was bound to are rewritten.
 func PartBoundTo(c Codec, unbound json.RawMessage) Codec {
 	c.PartBound, c.Unbound = true, unbound
+	return c
+}
+
+// HeaderBoundTo returns c marked header-bound, taking unbound (nil: none) once
+// a later epoch or header-changing delta supersedes the header it was bound to.
+func HeaderBoundTo(c Codec, unbound json.RawMessage) Codec {
+	c.HeaderBound, c.HeaderUnbound = true, unbound
 	return c
 }
 
@@ -224,17 +239,43 @@ func (r *Registry) Decode(x Extras) (map[string]any, error) {
 // value; Origin and every other value, registered or not, stay as they
 // are. e itself is not modified.
 func (r *Registry) DropPartBound(e Extras) Extras {
-	return Extras{Origin: e.Origin, Values: r.unbind(e.Values), Runtime: r.unbind(e.Runtime)}
+	return Extras{Origin: e.Origin, Values: r.unbind(e.Values, false), Runtime: r.unbind(e.Runtime, false)}
 }
 
-func (r *Registry) unbind(values map[string]json.RawMessage) map[string]json.RawMessage {
+// HasHeaderBound reports whether e holds any key registered as HeaderBound.
+func (r *Registry) HasHeaderBound(e Extras) bool {
+	for _, values := range []map[string]json.RawMessage{e.Values, e.Runtime} {
+		for k := range values {
+			if c, ok := r.codec(k); ok && c.HeaderBound {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// DropHeaderBound is e for a message produced before a header-changing epoch
+// or delta: each header-bound value (Codec.HeaderBound) is dropped, or
+// replaced by its HeaderUnbound value; Origin and every other value stay as
+// they are. e itself is not modified.
+func (r *Registry) DropHeaderBound(e Extras) Extras {
+	return Extras{Origin: e.Origin, Values: r.unbind(e.Values, true), Runtime: r.unbind(e.Runtime, true)}
+}
+
+func (r *Registry) unbind(values map[string]json.RawMessage, header bool) map[string]json.RawMessage {
 	var out map[string]json.RawMessage
 	for k, b := range values {
-		if c, ok := r.codec(k); ok && c.PartBound {
-			if c.Unbound == nil {
-				continue
+		if c, ok := r.codec(k); ok {
+			bound, replacement := c.PartBound, c.Unbound
+			if header {
+				bound, replacement = c.HeaderBound, c.HeaderUnbound
 			}
-			b = c.Unbound
+			if bound {
+				if replacement == nil {
+					continue
+				}
+				b = replacement
+			}
 		}
 		if out == nil {
 			out = make(map[string]json.RawMessage, len(values))

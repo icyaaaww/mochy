@@ -110,17 +110,35 @@ func (a *attempt) warmImageSizes(ctx context.Context, plan *domain.CompiledPlan)
 }
 
 // renderProjected materializes Stage 1 projected Body entries into eino
-// messages. Unmodified entries reuse cached decoded messages verbatim so
-// provider Extras (such as part signatures) remain intact; a rewritten one
-// keeps those not bound to the parts it changed. Caller holds mu.
-func (a *attempt) renderProjected(entries []domain.ProjectedEntry) []*schema.Message {
+// messages. Unmodified entries at or after headerCut reuse cached decoded
+// messages verbatim so provider Extras remain intact; a rewritten one drops
+// part-bound Extras, and an entry strictly before headerCut (the latest epoch
+// or header-changing delta) drops header-bound Extras so stale prefix-bound
+// signatures are never replayed. Caller holds mu.
+func (a *attempt) renderProjected(entries []domain.ProjectedEntry, headerCut int) []*schema.Message {
 	out := make([]*schema.Message, 0, len(entries))
 	for _, e := range entries {
+		dropHeader := headerCut >= 0 && e.Shown.Index < headerCut
 		if !e.Modified {
+			if dropHeader && e.Shown.Kind == domain.ShowNode {
+				if n, ok := a.entries[e.Shown.Index].Entry.(wire.Node); ok && a.d.registry.HasHeaderBound(n.Extras) {
+					n.Extras = a.d.registry.DropHeaderBound(n.Extras)
+					if converted, err := msg.FromWire(a.d.registry, n); err == nil {
+						out = append(out, converted.Msg)
+						continue
+					} else {
+						a.d.log.Warn("loop: header-unbound node conversion failed; falling back to original",
+							"run", a.spec.Run, "node", n.ID, "err", err)
+					}
+				}
+			}
 			out = append(out, a.renderOne(e.Shown))
 			continue
 		}
 		e.Node.Extras = a.d.registry.DropPartBound(e.Node.Extras)
+		if dropHeader {
+			e.Node.Extras = a.d.registry.DropHeaderBound(e.Node.Extras)
+		}
 		converted, err := msg.FromWire(a.d.registry, e.Node)
 		if err != nil {
 			a.d.log.Warn("loop: projected node conversion failed; falling back to original",

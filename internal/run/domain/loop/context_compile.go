@@ -29,6 +29,7 @@ type CompileInput struct {
 // Segment, then Body.
 type CompiledPlan struct {
 	EpochID          wire.NodeRef
+	HeaderCutIndex   int
 	Instructions     string
 	InstructionsHash string
 	Snapshot         *Snapshot
@@ -71,6 +72,7 @@ func CompileContext(in CompileInput) (CompiledPlan, error) {
 	mc := PlanModel(items, in.Segment, folded.EpochIndex)
 	plan := CompiledPlan{
 		EpochID:          folded.EpochID,
+		HeaderCutIndex:   folded.HeaderCutIndex,
 		Instructions:     folded.Instructions,
 		InstructionsHash: folded.InstructionsHash,
 		Tools:            tools,

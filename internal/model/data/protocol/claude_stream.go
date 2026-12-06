@@ -26,6 +26,7 @@ type claudeStream struct {
 	// expected output; elsewhere they are output nobody asked for.
 	searching bool
 	reqID     string
+	prefix    string
 	blocks    map[int64]*claudeBlockState
 	calls     int
 	// shown: ReasoningContent has text, so the next block's starts with a
@@ -236,8 +237,8 @@ func (s *claudeStream) settle(out *schema.Message, stop string) {
 		out.ResponseMeta = &schema.ResponseMeta{}
 	}
 	out.ResponseMeta.FinishReason = stop
-	if key, v := claudeReplay(s.blocks, s.lost, s.thought); key != "" {
-		out.Extra = map[string]any{key: v}
+	if extra := claudeReplay(s.blocks, s.lost, s.thought, s.prefix); extra != nil {
+		out.Extra = extra
 	}
 	if s.searching {
 		if out.Extra == nil {
