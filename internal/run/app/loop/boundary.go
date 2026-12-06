@@ -268,7 +268,7 @@ func (a *attempt) prepareCall(ctx context.Context, desiredSnaps []wire.ToolSnaps
 		a.mu.Lock()
 		w := a.write()
 		a.mu.Unlock()
-		got, err := a.d.w.CommitBoundary(ctx, w, domain.ClaimPlan{}, extra, res.NewSnapshots)
+		got, err := a.d.w.CommitBoundary(ctx, w, domain.ClaimPlan{}, extra, res.NewSnapshots, nil)
 		if err != nil {
 			return domain.CompiledPlan{}, fmt.Errorf("commit boundary: %w", err)
 		}
@@ -334,7 +334,8 @@ func (a *attempt) claim(ctx context.Context, p domain.ClaimPlan) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	got, err := a.d.w.ClaimInputs(ctx, a.write(), p, nil)
+	ages := domain.MonitorTaskAge(a.timeline(), a.segment)
+	got, err := a.d.w.ClaimInputs(ctx, a.write(), p, nil, ages)
 	if err != nil {
 		return fmt.Errorf("claim inputs: %w", err)
 	}
@@ -389,8 +390,14 @@ func countUserTurns(timeline []wire.PathEntry) int {
 // contribute asks every injector for in-place boundary nodes. A contributor
 // that fails is logged and skipped.
 func (a *attempt) contribute(ctx context.Context, firstOfRun bool, toolNames []string, timeline []wire.PathEntry) []wire.Node {
+	var segUpTo wire.NodeRef
+	a.mu.Lock()
+	if a.segment != nil {
+		segUpTo = a.segment.UpTo
+	}
+	a.mu.Unlock()
 	req := inject.Req{Owner: a.spec.Owner, Tree: a.spec.Tree, Branch: a.spec.Branch, Run: a.spec.Run, RunExec: a.spec.Exec,
-		FirstOfRun: firstOfRun, Mode: a.spec.Config.Mode, Tools: toolNames, Entries: timeline}
+		FirstOfRun: firstOfRun, Mode: a.spec.Config.Mode, Tools: toolNames, Entries: timeline, SegmentUpTo: segUpTo}
 	var contrib []wire.Node
 	for _, c := range a.d.contrib {
 		ns, err := c.Contribute(ctx, req)

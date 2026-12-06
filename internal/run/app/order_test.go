@@ -121,7 +121,7 @@ func TestDeliveredFrameLiveOnlyAfterClaimCommits(t *testing.T) {
 	one(t, func(t *testing.T, d fx) {
 		w := write(t, d, "1")
 		open(t, d, w)
-		first, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil)
+		first, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,7 @@ func TestDeliveredFrameLiveOnlyAfterClaimCommits(t *testing.T) {
 		f := &follower{DB: d.DB, d: d, exec: rootExec(t, d, w), name: runevent.InboxDeliveredName,
 			query: `SELECT COUNT(*) FROM inbox_items WHERE id = ? AND state = 'claimed'`, arg: string(q.Item), armed: true}
 		d.Tx = f
-		if _, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil); err != nil {
+		if _, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		f.check(t)

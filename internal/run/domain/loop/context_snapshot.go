@@ -8,12 +8,12 @@ import (
 )
 
 // ContextLayout is the request layout this renderer shows epochs in: the
-// current epoch's frozen prose and its memory as one user message at the
-// head of the request. Epochs opened here record it, and an epoch opened
-// for an older layout is replaced, since its prose relied on the epochs
-// before it still showing (recovered skills lived only in a compaction
-// epoch).
-const ContextLayout = 1
+// current epoch's frozen prose (including the static untrusted-data and
+// ambient-context rules) and its memory as one user message at the head of
+// the request. Epochs opened here record it, and an epoch opened for an older
+// layout is replaced once so existing conversations receive the Epoch-head
+// rules before slim notices arrive.
+const ContextLayout = 2
 
 // Snapshot is the opening user message of a request: the current epoch's
 // frozen prose and its memory fragments in one <system-reminder>. Index is

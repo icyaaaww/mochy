@@ -31,7 +31,7 @@ func TestWakeConfigIsPerBranch(t *testing.T) {
 		lease := r.lease(t, sib.Run)
 		sw := runWrite(t, r.fx, sib.Run, lease)
 		open(t, r.fx, sw)
-		if _, err := writes(r.fx).ClaimInputs(t.Context(), sw, ldomain.ClaimPlan{}, nil); err != nil {
+		if _, err := writes(r.fx).ClaimInputs(t.Context(), sw, ldomain.ClaimPlan{}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if claimed, err := r.Stores.Inbox.Claimed(t.Context(), sib.Run); err != nil || len(claimed) != 0 {

@@ -324,7 +324,7 @@ func TestGeminiCutCallIsKeptNotReplayed(t *testing.T) {
 	if err := json.Unmarshal(second, &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Contents) != 1 || string(body.Contents[0]) != `{"parts":[{"text":"hello"}],"role":"user"}` {
+	if len(body.Contents) != 2 || string(body.Contents[1]) != `{"parts":[{"text":"hello"}],"role":"user"}` {
 		t.Fatalf("continued request %s", second)
 	}
 }

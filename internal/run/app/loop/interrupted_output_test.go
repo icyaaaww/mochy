@@ -48,7 +48,7 @@ func TestReplacedAttemptKeepsReasoningImageAndRawCalls(t *testing.T) {
 		if len(n.Msg.ToolCalls) != 2 || n.Msg.ToolCalls[0].Function.Arguments != `{"path":` || n.Msg.ToolCalls[1].Function.Arguments != "" {
 			t.Fatalf("raw calls changed: %+v", n.Msg.ToolCalls)
 		}
-		if got := render(h.model.input(1)); !slices.Equal(got, []string{"user:hello"}) {
+		if got := render(h.model.input(1)); !slices.Equal(got, []string{baseEpochUser(), "user:hello"}) {
 			t.Fatal(got)
 		}
 		for _, c := range h.mem.Chunks() {

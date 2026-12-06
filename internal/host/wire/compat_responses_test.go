@@ -203,9 +203,12 @@ func TestCompatResponsesCompaction(t *testing.T) {
 		// The summary replaces the path before the latest reply, which stays
 		// as it was, replayed from its stored items.
 		in, _ := turns[3]["input"].([]any)
-		head, _ := in[0].(map[string]any)
+		snap, _ := in[0].(map[string]any)
+		handoff, _ := in[1].(map[string]any)
 		retry, _ := json.Marshal(in)
-		if !strings.Contains(fmt.Sprint(head["content"]), "Summary of turn one.") || strings.Contains(string(retry), `"content":"hello"`) {
+		if !strings.Contains(fmt.Sprint(snap["content"]), "<system-reminder>") ||
+			!strings.Contains(fmt.Sprint(handoff["content"]), "Summary of turn one.") ||
+			strings.Contains(string(retry), `"content":"hello"`) {
 			t.Fatalf("retry is not on the compacted context: %s", retry)
 		}
 	})

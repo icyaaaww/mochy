@@ -28,8 +28,10 @@ type Req struct {
 	// Entries is the attempt's committed timeline, oldest first, as the
 	// loop read and folded it: nodes and context entries with their refs.
 	// A contributor that folds history reads this instead of the store
-	// again.
-	Entries []wire.PathEntry
+	// again. SegmentUpTo is the active compaction segment's UpTo ref, zero
+	// when uncompacted.
+	Entries     []wire.PathEntry
+	SegmentUpTo wire.NodeRef
 }
 
 // Contributor returns the nodes to append at the boundary before a model call,

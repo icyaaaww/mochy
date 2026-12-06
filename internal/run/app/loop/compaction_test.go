@@ -74,11 +74,11 @@ func TestOverflowCompactsAndRetries(t *testing.T) {
 		}
 		retry, last := all[3], all[4]
 		for _, in := range [][]*schema.Message{retry, last} {
-			if in[0].Content != "SYS" || in[1].Content != domain.Handoff("goal: big task") || hasContent(in, big) {
+			if len(in) < 3 || in[0].Content != "SYS" || in[1].Content != baseEpochText() || in[2].Content != domain.Handoff("goal: big task") || hasContent(in, big) {
 				t.Fatalf("a later request resent the compacted context: %v", short(in))
 			}
 		}
-		if len(retry) != 4 || retry[2].ToolCalls[0].ID != "c1" || retry[3].Content != strings.Repeat("r", 35000) {
+		if len(retry) != 5 || retry[3].ToolCalls[0].ID != "c1" || retry[4].Content != strings.Repeat("r", 35000) {
 			t.Fatalf("retry %v", short(retry))
 		}
 		nodes := h.mem.Nodes()

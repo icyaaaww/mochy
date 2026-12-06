@@ -18,7 +18,7 @@ func TestRegenerateSkipsTrailingNotice(t *testing.T) {
 		notice := wire.Node{ID: "n1", Role: wire.RoleUser, Origin: wire.Origin{Run: w.Ref.Run},
 			Display: json.RawMessage(`{"system_reminder":true,"source":"background_task:x1","status":"completed"}`),
 			Parts:   wire.Parts{wire.Text{Text: "task done"}}}
-		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{}, []wire.Node{notice})
+		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{}, []wire.Node{notice}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

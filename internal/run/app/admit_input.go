@@ -9,6 +9,7 @@ import (
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	agentapp "github.com/mochyai/mochy/internal/agent/app"
+	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -140,7 +141,20 @@ func (s Stores) inputNodes(ctx context.Context, l *actapp.Listing, p AdmissionPl
 	if err != nil {
 		return nil, err
 	}
-	delivered, err := loop.DeliveredNodes(r.ID, string(cfg.Model), items)
+	var ages map[string]int
+	if loop.HasMonitorTask(items) {
+		tail, err := convapp.RecentSegmentNodes(ctx, s.Conversation.Bind(l.Tx(), nil).Branches(), p.Branch, ldomain.MonitorFullRefreshNodes)
+		if err != nil {
+			return nil, err
+		}
+		ages = ldomain.MonitorTaskAgeFromNodes(tail)
+		if len(nodes) > 0 {
+			for id := range ages {
+				ages[id] += len(nodes)
+			}
+		}
+	}
+	delivered, err := loop.DeliveredNodes(r.ID, string(cfg.Model), items, ages)
 	for i := range delivered {
 		at := r.AdmittedAt.UnixMilli()
 		delivered[i].Timing.Body = wire.ContentSpan{Start: at, End: at}

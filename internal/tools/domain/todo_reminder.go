@@ -6,33 +6,48 @@ import (
 )
 
 const (
-	todoReminderOpen  = "<todo_reminder>\n"
-	todoReminderClose = "</todo_reminder>"
+	todoReminderPrefix = "<todo_reminder>"
+	todoReminderOpen   = "<todo_reminder>\n"
+	todoReminderClose  = "</todo_reminder>"
 )
 
-const todoReminderNotice = "The TodoWrite tool hasn't been used recently. If you're working on tasks that would " +
-	"benefit from tracking progress, consider using TodoWrite to track progress. Also consider cleaning up the todo " +
-	"list if it has become stale and no longer matches what you are working on. Only use it if it's relevant to " +
-	"the current work. This is just a gentle reminder - ignore if not applicable. Do not mention this reminder to the user."
+const (
+	todoReminderNotice = "TodoWrite hasn't been used recently. Update or clear open items if relevant (ignore if not; do not mention this reminder to the user)."
+	todoReminderShort  = "<todo_reminder>TodoWrite hasn't been used recently (list unchanged above). Update or clear open items if relevant; do not mention this reminder to the user.</todo_reminder>"
+)
 
-// FormatTodoReminder is the reminder text for items.
+// FormatTodoReminder is the reminder text for open items (dropping completed
+// items and UI-only activeForm).
 func FormatTodoReminder(items []TodoItem) string {
 	var b strings.Builder
 	b.WriteString(todoReminderOpen)
 	b.WriteString(todoReminderNotice + "\n")
-	for i, it := range items {
-		fmt.Fprintf(&b, "%d. [%s] %s", i+1, it.Status, it.Content)
-		if it.ActiveForm != "" {
-			fmt.Fprintf(&b, " (activeForm: %s)", it.ActiveForm)
+	idx := 0
+	for _, it := range items {
+		if it.Status == TodoCompleted {
+			continue
 		}
-		b.WriteByte('\n')
+		idx++
+		fmt.Fprintf(&b, "%d. [%s] %s\n", idx, it.Status, it.Content)
 	}
 	b.WriteString(todoReminderClose)
 	return b.String()
 }
 
-// IsTodoReminderText reports whether an injected node's text is a todo
-// reminder, which is how the fold tells reminders from other injections.
+// FormatTodoReminderShort is the single-line reminder emitted when the todo
+// list has not changed since a full reminder already visible in the segment.
+func FormatTodoReminderShort() string {
+	return todoReminderShort
+}
+
+// IsTodoReminderText reports whether an injected node's text is any todo
+// reminder (full or single-line), which is how the fold tracks cadence.
 func IsTodoReminderText(text string) bool {
+	return strings.HasPrefix(text, todoReminderPrefix)
+}
+
+// IsFullTodoReminderText reports whether text is a full todo reminder listing
+// open items (as opposed to the single-line unchanged reminder).
+func IsFullTodoReminderText(text string) bool {
 	return strings.HasPrefix(text, todoReminderOpen)
 }

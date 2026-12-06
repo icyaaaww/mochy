@@ -125,8 +125,8 @@ func pathEntriesOf(committed []wire.Committed) []wire.PathEntry {
 // into history. Any difference
 // between the claimable batch and p, an item withdrawn or already claimed,
 // is ErrInputsChanged.
-func (c *Writes) ClaimInputs(ctx context.Context, w Write, p domain.ClaimPlan, contrib []wire.Node) (Claimed, error) {
-	return c.CommitBoundary(ctx, w, p, NodeEntries(contrib), nil)
+func (c *Writes) ClaimInputs(ctx context.Context, w Write, p domain.ClaimPlan, contrib []wire.Node, monitorAge map[string]int) (Claimed, error) {
+	return c.CommitBoundary(ctx, w, p, NodeEntries(contrib), nil, monitorAge)
 }
 
 // CommitBoundary claims the items p planned at a round boundary (or asserts
@@ -135,7 +135,7 @@ func (c *Writes) ClaimInputs(ctx context.Context, w Write, p domain.ClaimPlan, c
 // (ContextEpoch/ContextDelta, FileNotice, TodoReminder), and flushes the stream
 // in one fenced CutTx. Any change to the claimable inbox batch returns
 // ErrInputsChanged.
-func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan, extra []wire.Entry, snaps []wire.ToolSnapshot) (Claimed, error) {
+func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan, extra []wire.Entry, snaps []wire.ToolSnapshot, monitorAge map[string]int) (Claimed, error) {
 	var out Claimed
 	err := c.commit(ctx, w, false, func(ctx context.Context, r *roundTx) error {
 		items, err := inboxapp.ClaimIn(ctx, c.s.inbox(r.l), w.Branch, w.Ref.Run, inboxdomain.RoundBoundary)
@@ -148,7 +148,7 @@ func (c *Writes) CommitBoundary(ctx context.Context, w Write, p domain.ClaimPlan
 		if !sameItems(items, p.Items) {
 			return fmt.Errorf("%w: branch %s", ErrInputsChanged, w.Branch)
 		}
-		nodes, err := DeliveredNodes(w.Ref.Run, w.Model, items)
+		nodes, err := DeliveredNodes(w.Ref.Run, w.Model, items, monitorAge)
 		if err != nil {
 			return err
 		}

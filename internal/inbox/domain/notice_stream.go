@@ -8,13 +8,15 @@ import (
 
 // MonitorStream is what a stream monitor's notice adds: the lines it
 // delivers (Lines of them, spanning bytes From to To of the command's
-// output), the earlier lines it skipped because they did not fit (Held),
-// and before them the output rotated away before it was read (Lost). A
-// notice that delivers no lines has none.
+// output), whether any delivered line was cut short (Cut), the earlier lines
+// it skipped because they did not fit (Held), and before them the output
+// rotated away before it was read (Lost). A notice that delivers no lines
+// has none.
 type MonitorStream struct {
 	Lines int          `json:"lines,omitempty"`
 	From  int64        `json:"from,omitempty"`
 	To    int64        `json:"to,omitempty"`
+	Cut   bool         `json:"cut,omitempty"`
 	Held  *MonitorHeld `json:"held,omitempty"`
 	Lost  *MonitorLost `json:"lost,omitempty"`
 }
@@ -41,8 +43,13 @@ func (s *MonitorStream) delivers() bool {
 }
 
 // writeLines writes s's lost run, its skipped run, then the lines it
-// delivers, each as element content: the oldest output first.
-func (s *MonitorStream) writeLines(b *strings.Builder, lines string) {
+// delivers, each as element content: the oldest output first. Byte offsets
+// on <monitor-output> are included whenever Lost, Held, or Cut is present so
+// MonitorOutput can read skipped or truncated bytes; when bare is true and
+// none of those is present, the escaped lines are emitted directly without a
+// <monitor-output> wrapper.
+func (s *MonitorStream) writeLines(b *strings.Builder, lines string, bare bool) {
+	hasGap := s.Lost != nil || s.Held != nil || s.Cut
 	if l := s.Lost; l != nil {
 		b.WriteString(`<monitor-lost from="` + i64(l.From) + `" to="` + i64(l.To) + `">`)
 		b.WriteString(l.sentence())
@@ -54,7 +61,15 @@ func (s *MonitorStream) writeLines(b *strings.Builder, lines string) {
 		b.WriteString("</monitor-held>\n")
 	}
 	if s.Lines > 0 {
-		b.WriteString(`<monitor-output lines="` + strconv.Itoa(s.Lines) + `" from="` + i64(s.From) + `" to="` + i64(s.To) + `">`)
+		if bare && !hasGap {
+			writeEscapedLine(b, lines)
+			return
+		}
+		if hasGap {
+			b.WriteString(`<monitor-output from="` + i64(s.From) + `" to="` + i64(s.To) + `">`)
+		} else {
+			b.WriteString("<monitor-output>")
+		}
 		b.WriteString(xmlText.Replace(lines))
 		b.WriteString("</monitor-output>\n")
 	}

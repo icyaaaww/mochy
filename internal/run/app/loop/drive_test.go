@@ -43,10 +43,10 @@ func TestCommittedBeforeVisible(t *testing.T) {
 		}
 		committed := h.mem.Nodes()
 		second := h.model.input(1)
-		if len(second) != 3 {
-			t.Fatalf("second request has %d messages, want the 3 committed", len(second))
+		if len(second) != 4 || second[0].Content != baseEpochText() {
+			t.Fatalf("second request has %d messages, want the Epoch head plus 3 committed", len(second))
 		}
-		for i, m := range second {
+		for i, m := range second[1:] {
 			if m != committed[i].Msg && m.Content != committed[i].Msg.Content {
 				t.Fatalf("request message %d is not the committed node", i)
 			}

@@ -85,7 +85,7 @@ func TestQueuedQuotesKeepFilesAndQuotes(t *testing.T) {
 				t.Fatalf("the previous server reads files %v (%v) from %s, want %v", previous.Files, err, stored, wantFiles)
 			}
 		}
-		nodes, err := loop.DeliveredNodes("r1", "m1", items[:1])
+		nodes, err := loop.DeliveredNodes("r1", "m1", items[:1], nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func pictured(t *testing.T, r *rig, id string) (kernel.BranchID, kernel.NodeID) 
 	w := write(t, r.fx, id)
 	open(t, r.fx, w)
 	c := writes(r.fx)
-	got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, r.fx, w.Branch, inboxdomain.RoundBoundary)}, nil)
+	got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, r.fx, w.Branch, inboxdomain.RoundBoundary)}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

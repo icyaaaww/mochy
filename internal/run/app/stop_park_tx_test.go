@@ -119,7 +119,7 @@ func claimedAnswered(t *testing.T, d fx, id string) (loop.Write, workapp.Attempt
 	w, in := claimed(t, d, id, time.Minute)
 	open(t, d, w)
 	c := writes(d)
-	if _, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil); err != nil {
+	if _, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	res, err := c.CommitRound(ctx, w, assistant(w, "a"+id))

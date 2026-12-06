@@ -61,3 +61,21 @@ func IsNotice(display json.RawMessage) bool {
 	r := bytes.TrimSpace(d.SystemReminder)
 	return bytes.Equal(r, []byte("true")) || len(r) > 0 && r[0] == '{'
 }
+
+// MonitorNoticeID returns the monitor_id recorded in display when it marks a
+// delivered monitor notice, or "" otherwise.
+func MonitorNoticeID(display json.RawMessage) string {
+	if len(display) == 0 || !bytes.Contains(display, []byte(`"monitor"`)) {
+		return ""
+	}
+	var d struct {
+		SystemReminder struct {
+			Type      string `json:"type"`
+			MonitorID string `json:"monitor_id"`
+		} `json:"system_reminder"`
+	}
+	if json.Unmarshal(display, &d) != nil || d.SystemReminder.Type != "monitor" {
+		return ""
+	}
+	return d.SystemReminder.MonitorID
+}

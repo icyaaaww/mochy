@@ -70,20 +70,21 @@ func TestTodoReminder(t *testing.T) {
 		h       fakeHistory
 		req     inject.Req
 		want    bool
+		short   bool
 		wantErr bool
 	}{
-		{"due after ten turns", branch(runTestsArgs, n, n), first, true, false},
-		{"reminder 10 turns ago, write 12", branch(runTestsArgs, n+2, n), first, true, false},
-		{"write 9 turns ago", branch(runTestsArgs, n-1, n), first, false, false},
-		{"reminder 9 turns ago", branch(runTestsArgs, n, n-1), first, false, false},
-		{"empty list", branch(`{"todos":[]}`, n, n), first, false, false},
-		{"completed list", branch(`{"todos":[{"content":"a","activeForm":"A","status":"completed"}]}`, n, n), first, false, false},
-		{"failed write", append(append(fakeHistory{}, todoWriteNodes("c1", runTestsArgs, true)...), turns(50)...), first, false, false},
+		{"due after ten turns", branch(runTestsArgs, n, n), first, true, false, false},
+		{"reminder 10 turns ago, write 12", branch(runTestsArgs, n+2, n), first, true, true, false},
+		{"write 9 turns ago", branch(runTestsArgs, n-1, n), first, false, false, false},
+		{"reminder 9 turns ago", branch(runTestsArgs, n, n-1), first, false, false, false},
+		{"empty list", branch(`{"todos":[]}`, n, n), first, false, false, false},
+		{"completed list", branch(`{"todos":[{"content":"a","activeForm":"A","status":"completed"}]}`, n, n), first, false, false, false},
+		{"failed write", append(append(fakeHistory{}, todoWriteNodes("c1", runTestsArgs, true)...), turns(50)...), first, false, false, false},
 		{"error text result", append(fakeHistory{writeCall("c1", runTestsArgs),
-			resultNode("c1", "[error] tool call failed", false)}, turns(50)...), first, false, false},
-		{"other injection is not a reminder", append(branch(runTestsArgs, n, n), reminderNode("<memory>x</memory>")), first, true, false},
-		{"not the run's first request", branch(runTestsArgs, n, n), later, false, false},
-		{"run lacks TodoWrite", branch(runTestsArgs, n, n), without, false, false},
+			resultNode("c1", "[error] tool call failed", false)}, turns(50)...), first, false, false, false},
+		{"other injection is not a reminder", append(branch(runTestsArgs, n, n), reminderNode("<memory>x</memory>")), first, true, false, false},
+		{"not the run's first request", branch(runTestsArgs, n, n), later, false, false, false},
+		{"run lacks TodoWrite", branch(runTestsArgs, n, n), without, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := tc.req
@@ -96,7 +97,11 @@ func TestTodoReminder(t *testing.T) {
 				t.Fatalf("reminded = %v (%d nodes), want %v", got, len(nodes), tc.want)
 			}
 			if tc.want {
-				checkReminder(t, nodes[0])
+				if tc.short {
+					checkShortReminder(t, nodes[0])
+				} else {
+					checkReminder(t, nodes[0])
+				}
 			}
 		})
 	}
@@ -108,10 +113,72 @@ func checkReminder(t *testing.T, n wire.Node) {
 		t.Fatalf("reminder node = %+v", n)
 	}
 	got := n.Parts[0].(wire.Text).Text
-	for _, want := range []string{"<todo_reminder>", "hasn't been used recently", "[in_progress] Run tests", "activeForm: Running tests"} {
+	for _, want := range []string{"<todo_reminder>\n", "hasn't been used recently", "[in_progress] Run tests"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("reminder lacks %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "activeForm") {
+		t.Fatalf("reminder leaked UI-only activeForm:\n%s", got)
+	}
+}
+
+func checkShortReminder(t *testing.T, n wire.Node) {
+	t.Helper()
+	if n.Role != wire.RoleInjection || len(n.Parts) != 1 {
+		t.Fatalf("short reminder node = %+v", n)
+	}
+	got := n.Parts[0].(wire.Text).Text
+	if got != domain.FormatTodoReminderShort() || strings.Contains(got, "\n") || strings.Contains(got, "Run tests") {
+		t.Fatalf("short reminder = %q, want single-line without item list", got)
+	}
+}
+
+// First reminder lists open items; 10 turns unchanged emits single-line;
+// compaction or a new TodoWrite lists open items again.
+func TestTodoReminderSingleLineWhenUnchangedAndResetsOnWriteOrCompaction(t *testing.T) {
+	n := domain.TodoReminderTurnTrigger
+	rem := app.NewTodoReminder()
+	req := inject.Req{Owner: owner, Branch: "b", Run: "r", FirstOfRun: true, Tools: []string{domain.ToolTodoWrite}}
+
+	// 1. First reminder lists open items.
+	h := branch(runTestsArgs, n, n)
+	req.Entries = timelineOf(h)
+	nodes, err := rem.Contribute(testCtx(t), req)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("first reminder: %v, %d", err, len(nodes))
+	}
+	checkReminder(t, nodes[0])
+
+	// 2. 10 more turns unchanged -> single-line reminder.
+	h = append(h, nodes[0])
+	h = append(h, turns(n)...)
+	req.Entries = timelineOf(h)
+	nodes, err = rem.Contribute(testCtx(t), req)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("second reminder: %v, %d", err, len(nodes))
+	}
+	checkShortReminder(t, nodes[0])
+
+	// 3. Compaction boundary covering the first reminder -> lists open items again!
+	compactReq := req
+	compactReq.SegmentUpTo = req.Entries[len(req.Entries)-1].Ref
+	nodes, err = rem.Contribute(testCtx(t), compactReq)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("post-compaction reminder: %v, %d", err, len(nodes))
+	}
+	checkReminder(t, nodes[0])
+
+	// 4. New TodoWrite with changed open items followed by 10 turns -> lists open items again!
+	h = append(h, todoWriteNodes("c2", `{"todos":[{"content":"Ship release","activeForm":"Shipping release","status":"pending"}]}`, false)...)
+	h = append(h, turns(n)...)
+	req.Entries = timelineOf(h)
+	nodes, err = rem.Contribute(testCtx(t), req)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("post-write reminder: %v, %d", err, len(nodes))
+	}
+	if got := nodes[0].Parts[0].(wire.Text).Text; !strings.Contains(got, "[pending] Ship release") || strings.Contains(got, "activeForm") {
+		t.Fatalf("post-write reminder = %q, want open item without activeForm", got)
 	}
 }
 

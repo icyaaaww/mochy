@@ -90,5 +90,4 @@ func IsToolErrorResult(text string) bool {
 }
 
 // TodoResultText is what a successful TodoWrite returns to the model.
-const TodoResultText = "Todos have been modified successfully. Ensure that you continue to use the todo list " +
-	"to track your progress. Please proceed with the current tasks if applicable"
+const TodoResultText = "ok"

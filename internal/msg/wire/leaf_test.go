@@ -62,6 +62,23 @@ func TestIsNotice(t *testing.T) {
 	}
 }
 
+func TestMonitorNoticeID(t *testing.T) {
+	for _, c := range []struct {
+		display string
+		want    string
+	}{
+		{``, ""},
+		{`{"system_reminder":{"type":"monitor","monitor_id":"m0123","status":"fired"}}`, "m0123"},
+		{`{"system_reminder":{"type":"background_task","task_id":"t1"}}`, ""},
+		{`{"system_reminder":true,"source":"monitor:m1"}`, ""},
+		{`not json "monitor"`, ""},
+	} {
+		if got := MonitorNoticeID(json.RawMessage(c.display)); got != c.want {
+			t.Errorf("MonitorNoticeID(%s) = %q, want %q", c.display, got, c.want)
+		}
+	}
+}
+
 // Payloads stored before No, Responder, Turn, AtNo and the Origin responder
 // fields existed decode with those fields zero.
 func TestOldPayloadsDecodeZero(t *testing.T) {

@@ -46,7 +46,7 @@ func TestBuiltNodesStoreAsTheirMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delivered, err := DeliveredNodes("r1", "m1", []inboxdomain.Item{it})
+	delivered, err := DeliveredNodes("r1", "m1", []inboxdomain.Item{it}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestQuotedTurnIsTheSameOwnOrDelivered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delivered, err := DeliveredNodes("r1", "m1", []inboxdomain.Item{it})
+	delivered, err := DeliveredNodes("r1", "m1", []inboxdomain.Item{it}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

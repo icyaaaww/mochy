@@ -64,8 +64,14 @@ func (r *TodoReminder) Contribute(ctx context.Context, req inject.Req) ([]wire.N
 	if !domain.TodoReminderDue(s) {
 		return nil, nil
 	}
+	var text string
+	if s.RemindedSinceWrite {
+		text = domain.FormatTodoReminderShort()
+	} else {
+		text = domain.FormatTodoReminder(s.Items)
+	}
 	return []wire.Node{{Role: wire.RoleInjection,
-		Parts: wire.Parts{wire.Text{Text: domain.FormatTodoReminder(s.Items)}}}}, nil
+		Parts: wire.Parts{wire.Text{Text: text}}}}, nil
 }
 
 // state folds the run's history, the path the attempt already read.
@@ -73,26 +79,34 @@ func (r *TodoReminder) state(req inject.Req) domain.TodoState {
 	var f domain.TodoFold
 	for _, e := range req.Entries {
 		n, ok := e.Entry.(wire.Node)
-		if !ok || n.Superseded {
-			continue
-		}
-		switch n.Role {
-		case wire.RoleInjection:
-			if !wire.IsContextEntry(n) && domain.IsTodoReminderText(soleText(n.Parts)) {
-				f.Reminder()
-			}
-		case wire.RoleAssistant:
-			var calls []domain.TodoCall
-			for _, p := range n.Parts {
-				if c, ok := p.(wire.ToolCall); ok {
-					calls = append(calls, domain.TodoCall{ID: c.CallID, Name: c.Name, Args: c.Args})
+		if ok && !n.Superseded {
+			switch n.Role {
+			case wire.RoleInjection:
+				if !wire.IsContextEntry(n) {
+					txt := soleText(n.Parts)
+					switch {
+					case domain.IsFullTodoReminderText(txt):
+						f.Reminder()
+					case domain.IsTodoReminderText(txt):
+						f.ShortReminder()
+					}
+				}
+			case wire.RoleAssistant:
+				var calls []domain.TodoCall
+				for _, p := range n.Parts {
+					if c, ok := p.(wire.ToolCall); ok {
+						calls = append(calls, domain.TodoCall{ID: c.CallID, Name: c.Name, Args: c.Args})
+					}
+				}
+				f.Assistant(calls)
+			case wire.RoleTool:
+				if r, ok := n.Result(); ok {
+					f.Result(r.CallID, r.Status != wire.ToolOK || domain.IsToolErrorResult(r.Content))
 				}
 			}
-			f.Assistant(calls)
-		case wire.RoleTool:
-			if r, ok := n.Result(); ok {
-				f.Result(r.CallID, r.Status != wire.ToolOK || domain.IsToolErrorResult(r.Content))
-			}
+		}
+		if req.SegmentUpTo != (wire.NodeRef{}) && e.Ref == req.SegmentUpTo {
+			f.Compact()
 		}
 	}
 	return f.State()

@@ -89,7 +89,7 @@ func TestStaleHolderWritesNothing(t *testing.T) {
 			w := write(t, d, "1")
 			open(t, d, w)
 			p := loopdomain.ClaimPlan{Items: []loopdomain.InputItem{queued(t, d, w, "k-q", "later")}}
-			return w, func() error { _, err := writes(d).ClaimInputs(ctx, w, p, nil); return err }
+			return w, func() error { _, err := writes(d).ClaimInputs(ctx, w, p, nil, nil); return err }
 		}},
 		{"record results", func(t *testing.T, d fx) (loopapp.Write, staleCall) {
 			w := write(t, d, "1")

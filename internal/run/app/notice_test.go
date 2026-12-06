@@ -22,7 +22,7 @@ func wrapped(t *testing.T, got, output, source, status string) {
 		t.Fatalf("notice text %q is not wrapped", got)
 	}
 	for _, want := range []string{output, `source="` + source + `"`, `status="` + status + `"`,
-		"not a new user instruction", "Task output follows", "[SYSTEM NOTIFICATION - NOT USER INPUT]"} {
+		`content="data"`, `trust="untrusted"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("notice text %q lacks %q", got, want)
 		}
@@ -105,7 +105,7 @@ func TestRunEndBackgroundChildNotice(t *testing.T) {
 				}
 				w.Expected = head(t, d, w.Branch)
 				items := pending(t, d, w.Branch, inboxdomain.RoundBoundary)
-				got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil)
+				got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

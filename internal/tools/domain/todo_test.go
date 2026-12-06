@@ -81,6 +81,7 @@ func TestTodoReminderDue(t *testing.T) {
 		{"write too recent", TodoState{Items: open, TurnsSinceWrite: n - 1, TurnsSinceReminder: n}, false},
 		{"reminder too recent", TodoState{Items: open, TurnsSinceWrite: n, TurnsSinceReminder: n - 1}, false},
 		{"empty list", TodoState{TurnsSinceWrite: n, TurnsSinceReminder: n}, false},
+		{"all completed items", TodoState{Items: []TodoItem{todo("Done", "Done", TodoCompleted)}, TurnsSinceWrite: n, TurnsSinceReminder: n}, false},
 	} {
 		if got := TodoReminderDue(tc.s); got != tc.want {
 			t.Errorf("%s: TodoReminderDue = %v, want %v", tc.name, got, tc.want)
@@ -89,14 +90,25 @@ func TestTodoReminderDue(t *testing.T) {
 }
 
 func TestFormatTodoReminder(t *testing.T) {
-	got := FormatTodoReminder([]TodoItem{todo("Run tests", "Running tests", TodoInProgress), {Content: "Ship", Status: TodoPending}})
+	got := FormatTodoReminder([]TodoItem{
+		todo("Done task", "Finishing", TodoCompleted),
+		todo("Run tests", "Running tests", TodoInProgress),
+		{Content: "Ship", Status: TodoPending},
+	})
 	want := "<todo_reminder>\n" + todoReminderNotice + "\n" +
-		"1. [in_progress] Run tests (activeForm: Running tests)\n2. [pending] Ship\n</todo_reminder>"
+		"1. [in_progress] Run tests\n2. [pending] Ship\n</todo_reminder>"
 	if got != want {
 		t.Fatalf("FormatTodoReminder =\n%s\nwant\n%s", got, want)
 	}
-	if !strings.Contains(got, "hasn't been used recently") || !IsTodoReminderText(got) {
+	if strings.Contains(got, "activeForm") || strings.Contains(got, "Done task") {
+		t.Fatalf("reminder kept completed item or activeForm:\n%s", got)
+	}
+	if !strings.Contains(got, "hasn't been used recently") || !IsTodoReminderText(got) || !IsFullTodoReminderText(got) {
 		t.Fatalf("reminder text not recognised: %q", got)
+	}
+	short := FormatTodoReminderShort()
+	if !IsTodoReminderText(short) || IsFullTodoReminderText(short) || strings.Contains(short, "\n") {
+		t.Fatalf("short reminder text = %q", short)
 	}
 	if IsTodoReminderText("<memory>x</memory>") {
 		t.Fatal("other injections are not reminders")

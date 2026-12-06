@@ -91,8 +91,9 @@ func TestOpenEpochInitialAndEmptyTextSkipped(t *testing.T) {
 	if res.Kind != ReconcileEpoch || res.Reason != wire.EpochReasonInitial || res.Entry == nil {
 		t.Fatalf("Reconcile = %+v", res)
 	}
-	if wire.ContextText(res.Entry) != "" {
-		t.Fatalf("empty initial epoch Text = %q, want empty", wire.ContextText(res.Entry))
+	wantBaseEpoch := WrapSystemReminder(untrustedDataNote + "\n\n" + ambientContextNote)
+	if wire.ContextText(res.Entry) != wantBaseEpoch {
+		t.Fatalf("tool-bearing initial epoch Text = %q, want %q", wire.ContextText(res.Entry), wantBaseEpoch)
 	}
 	if epochOf(t, res).InstructionsHash != wire.InstructionsHash("") {
 		t.Fatalf("empty instructions hash = %q, want sha256('')", epochOf(t, res).InstructionsHash)
@@ -1267,7 +1268,8 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 		t.Fatalf("want Epoch, got %+v", r1)
 	}
 	epText := wire.ContextText(r1.Entry)
-	if !strings.HasPrefix(epText, "<system-reminder>\n") || !strings.HasSuffix(epText, "\n\n"+ambientContextNote+"\n</system-reminder>") {
+	wantFooter := "\n\n" + untrustedDataNote + "\n\n" + ambientContextNote + "\n</system-reminder>"
+	if !strings.HasPrefix(epText, "<system-reminder>\n") || !strings.HasSuffix(epText, wantFooter) {
 		t.Fatalf("epoch wrapper/footer mismatch:\n%s", epText)
 	}
 	if strings.Count(epText, "<system-reminder>") != 1 || strings.Count(epText, "</system-reminder>") != 1 {
@@ -1278,8 +1280,8 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 	}
 	nodes = commitReconcile(t, nodes, snaps, r1)
 
-	// Non-empty Delta wraps with <system-reminder>, includes ambient-context footer,
-	// and escapes embedded system-reminder tags in skill/agent deltas.
+	// Non-empty Delta wraps with <system-reminder>, omits ambientContextNote
+	// (already stated once in the Epoch head), and escapes embedded tags.
 	r2 := reconcile(ReconcileInput{
 		Entries:      nodes,
 		Snapshots:    snaps,
@@ -1296,7 +1298,7 @@ func TestWrapSystemReminderAndContextProseEscaping(t *testing.T) {
 		t.Fatalf("want Delta, got %+v", r2)
 	}
 	dText := wire.ContextText(r2.Entry)
-	if !strings.HasPrefix(dText, "<system-reminder>\n") || !strings.HasSuffix(dText, "\n\n"+ambientContextNote+"\n</system-reminder>") {
+	if !strings.HasPrefix(dText, "<system-reminder>\n") || !strings.HasSuffix(dText, "\n</system-reminder>") || strings.Contains(dText, ambientContextNote) {
 		t.Fatalf("delta wrapper/footer mismatch:\n%s", dText)
 	}
 	if strings.Count(dText, "<system-reminder>") != 1 || strings.Count(dText, "</system-reminder>") != 1 {

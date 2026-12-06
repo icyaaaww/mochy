@@ -29,7 +29,7 @@ func (m *mem) admitInputs(own *wire.Node) {
 		if err != nil {
 			return err
 		}
-		nodes, err := app.DeliveredNodes("r1", "", items)
+		nodes, err := app.DeliveredNodes("r1", "", items, nil)
 		if own != nil {
 			nodes = append([]wire.Node{*own}, nodes...)
 		}
@@ -135,7 +135,7 @@ func TestAdmittedReannouncePreservesContinuesRun(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			nodes, err := app.DeliveredNodes("r1", "", items)
+			nodes, err := app.DeliveredNodes("r1", "", items, nil)
 			if err != nil {
 				return err
 			}

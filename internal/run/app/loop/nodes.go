@@ -2,12 +2,14 @@ package loop
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
+	domain "github.com/mochyai/mochy/internal/run/domain/loop"
 )
 
 // InputNodeID is the id of the user node an inbox item becomes, so the
@@ -38,14 +40,62 @@ func ContextNode(id kernel.NodeID, text string) wire.Node {
 	return wire.Node{ID: id, Role: wire.RoleInjection, Parts: textParts(text)}
 }
 
+func monitorTaskID(it inboxdomain.Item) (string, bool) {
+	if it.Kind() != inboxdomain.TaskNotice {
+		return "", false
+	}
+	if m := it.Content().Notice.Monitor; m != nil && m.CarriesTask() {
+		return m.ID, true
+	}
+	return "", false
+}
+
+// HasMonitorTask reports whether items includes any monitor notice carrying a
+// task, so callers skip reading branch history when delivering ordinary items.
+func HasMonitorTask(items []inboxdomain.Item) bool {
+	for _, it := range items {
+		if _, ok := monitorTaskID(it); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // DeliveredNodes are the claimed items as the user nodes the model reads,
 // in order: a node's ClientID is the id the client knows its item by, a
 // task notification carries its task_notification display, and model is
-// the run's model, as the old delivery recorded.
-func DeliveredNodes(run kernel.RunID, model string, items []inboxdomain.Item) ([]wire.Node, error) {
+// the run's model, as the old delivery recorded. monitorAge maps each monitor
+// ID with a fresh <monitor-task> in the current Compaction Segment to the
+// number of non-superseded nodes elapsed since that full notice (strictly
+// less than domain.MonitorFullRefreshNodes). Each emitted item advances the
+// distance by 1 so multi-item batches respect the exact refresh threshold
+// without mutating earlier committed nodes.
+func DeliveredNodes(run kernel.RunID, model string, items []inboxdomain.Item, monitorAge map[string]int) ([]wire.Node, error) {
+	var ages map[string]int
+	if len(monitorAge) > 0 {
+		ages = maps.Clone(monitorAge)
+	}
 	out := make([]wire.Node, 0, len(items))
-	for _, it := range items {
-		n, err := OwnNode(InputNodeID(it.ID()), run, it.ModelText(), it.Content())
+	for i, it := range items {
+		slim := false
+		if id, ok := monitorTaskID(it); ok {
+			if age, fresh := ages[id]; fresh && age+i < domain.MonitorFullRefreshNodes {
+				slim = true
+			} else {
+				if ages == nil {
+					ages = map[string]int{}
+				}
+				// Next item at index i+1 sees (-i-1)+(i+1) == 0 nodes elapsed.
+				ages[id] = -i - 1
+			}
+		}
+		var text string
+		if slim {
+			text = it.ModelTextSlim()
+		} else {
+			text = it.ModelText()
+		}
+		n, err := OwnNode(InputNodeID(it.ID()), run, text, it.Content())
 		if err != nil {
 			return nil, err
 		}

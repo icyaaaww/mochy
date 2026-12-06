@@ -2,12 +2,18 @@ package loop
 
 import (
 	"slices"
+	"strings"
 
 	convdomain "github.com/mochyai/mochy/internal/conversation/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/msg/wire"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
 )
+
+// snapshotLayout is the first ContextLayout that pins the current epoch as a
+// snapshot at the head of the request; layout 0 always upgrades, while layout
+// 1 -> ContextLayout upgrades only when tools are present.
+const snapshotLayout = 1
 
 // RebakeInput is the context passed to a pluggable RebakePolicy.
 type RebakeInput struct {
@@ -171,8 +177,10 @@ func needsEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, in Reconc
 		return wire.EpochReasonCompatVersion, true
 	}
 	// After the compat check, whose epoch tells the model its tools
-	// changed and records the current layout as well.
-	if folded.Layout < ContextLayout {
+	// changed and records the current layout as well. Layout 0 (pre-snapshot)
+	// always upgrades; layout 1 -> 2 upgrades only when tools are present so
+	// pure 0-tool chat sessions do not churn epochs.
+	if folded.Layout < snapshotLayout || (folded.Layout < ContextLayout && (len(in.DesiredTools) > 0 || len(folded.Tools) > 0)) {
 		return wire.EpochReasonLayoutUpgrade, true
 	}
 	if in.Policy != nil {
@@ -362,7 +370,7 @@ func openEpoch(folded FoldedState, activeSeg *convdomain.SegmentView, segIdx int
 		Reason:       reason,
 		Entry:        wire.ContextEpochEntry{ContextEpoch: ep, Text: rendered},
 		NewSnapshots: newSnaps,
-		Folded:       foldWithNext(folded, ep, len(in.Entries)),
+		Folded:       foldWithNext(folded, ep, len(in.Entries), rendered),
 	}
 }
 
@@ -423,13 +431,21 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 		delta.WebMonth = in.Env.WebMonth
 	}
 
-	if isDeltaEmpty(delta) {
+	needUntrusted := folded.Layout >= ContextLayout && !folded.HasUntrustedNote && (len(folded.Tools) > 0 || len(delta.AddTools) > 0)
+	if isDeltaEmpty(delta) && !needUntrusted {
 		return ReconcileResult{Kind: ReconcileNoop, Folded: cloneFolded(folded)}
 	}
 	nextFolded := cloneFolded(folded)
 	applyContextDelta(&nextFolded, delta)
 	needReadCloudHint := !folded.ReadCloudHinted && readCloud && nextFolded.CloudSpace.Available
-	rendered := renderDeltaText(delta, folded.CloudSpace, readCloud, needReadCloudHint)
+	needAmbient := needUntrusted && !folded.HasAmbientNote
+	rendered := renderDeltaText(delta, folded.CloudSpace, readCloud, needReadCloudHint, needUntrusted, needAmbient)
+	if needUntrusted {
+		nextFolded.HasUntrustedNote = true
+	}
+	if needAmbient {
+		nextFolded.HasAmbientNote = true
+	}
 	return ReconcileResult{
 		Kind:         ReconcileDelta,
 		Entry:        wire.ContextDeltaEntry{ContextDelta: delta, Text: rendered},
@@ -440,7 +456,7 @@ func reconcileDelta(folded FoldedState, in ReconcileInput) ReconcileResult {
 
 // foldWithNext is the state after the epoch ep, not yet committed, joins
 // the timeline at index idx.
-func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int) FoldedState {
+func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int, rendered string) FoldedState {
 	disabled := map[string]bool{}
 	for _, name := range ep.DisabledTools {
 		disabled[name] = true
@@ -454,6 +470,8 @@ func foldWithNext(prev FoldedState, ep wire.ContextEpoch, idx int) FoldedState {
 	}
 	st := FoldedState{
 		HasEpoch:         true,
+		HasUntrustedNote: strings.Contains(rendered, `trust="untrusted"`),
+		HasAmbientNote:   rendered != "" || len(ep.MemoryFragments) > 0,
 		EpochIndex:       idx,
 		SegmentID:        ep.SegmentID,
 		Layout:           ep.Layout,

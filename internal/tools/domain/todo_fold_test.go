@@ -66,20 +66,38 @@ func TestTodoFold(t *testing.T) {
 		// biz CountsSinceReminder: write, ok, a1, reminder, a2, a3.
 		{"counts since reminder", []step{
 			write("call_1", "Task", TodoInProgress), result("call_1", false), turn(), reminder(), turn(), turn(),
-		}, TodoState{Items: working("Task", TodoInProgress), TurnsSinceWrite: 3, TurnsSinceReminder: 2}},
+		}, TodoState{Items: working("Task", TodoInProgress), TurnsSinceWrite: 3, TurnsSinceReminder: 2, RemindedSinceWrite: true}},
 		// data TodoStateCountsHiddenReminderMarker: write, ok, 3 turns, reminder, 2 turns.
 		{"hidden reminder marker", []step{
 			write("call_1", "Task", TodoInProgress), result("call_1", false), turn(), turn(), turn(),
 			reminder(), turn(), turn(),
-		}, TodoState{Items: working("Task", TodoInProgress), TurnsSinceWrite: 5, TurnsSinceReminder: 2}},
+		}, TodoState{Items: working("Task", TodoInProgress), TurnsSinceWrite: 5, TurnsSinceReminder: 2, RemindedSinceWrite: true}},
 		{"only the latest reminder counts", []step{
 			write("w", "Task", TodoPending), result("w", false), reminder(), turn(), reminder(), turn(),
-		}, TodoState{Items: working("Task", TodoPending), TurnsSinceWrite: 2, TurnsSinceReminder: 1}},
+		}, TodoState{Items: working("Task", TodoPending), TurnsSinceWrite: 2, TurnsSinceReminder: 1, RemindedSinceWrite: true}},
 		{"tail reminder resets TurnsSinceReminder to zero", []step{
 			write("w", "Task", TodoPending), result("w", false),
 			turn(), turn(), turn(), turn(), turn(), turn(), turn(), turn(), turn(), turn(),
 			reminder(),
-		}, TodoState{Items: working("Task", TodoPending), TurnsSinceWrite: 10, TurnsSinceReminder: 0}},
+		}, TodoState{Items: working("Task", TodoPending), TurnsSinceWrite: 10, TurnsSinceReminder: 0, RemindedSinceWrite: true}},
+		{"compaction resets RemindedSinceWrite while keeping items and cadence", []step{
+			write("w", "Task", TodoPending), result("w", false), turn(), reminder(),
+			func(f *TodoFold) { f.Compact() }, turn(),
+		}, TodoState{Items: working("Task", TodoPending), TurnsSinceWrite: 2, TurnsSinceReminder: 1, RemindedSinceWrite: false}},
+		{"short reminder resets cadence without marking list visible", []step{
+			write("w", "Task", TodoPending), result("w", false), turn(),
+			func(f *TodoFold) { f.ShortReminder() }, turn(),
+		}, TodoState{Items: working("Task", TodoPending), TurnsSinceWrite: 2, TurnsSinceReminder: 1, RemindedSinceWrite: false}},
+		{"write with identical open items keeps RemindedSinceWrite true", []step{
+			write("w1", "Task", TodoInProgress), result("w1", false), turn(), reminder(),
+			call("w2", ToolTodoWrite, `{"todos":[{"content":"Done","activeForm":"Done","status":"completed"},{"content":"Task","activeForm":"Different activeForm","status":"in_progress"}]}`),
+			result("w2", false), turn(),
+		}, TodoState{Items: []TodoItem{todo("Done", "Done", TodoCompleted), todo("Task", "Different activeForm", TodoInProgress)},
+			TurnsSinceWrite: 1, TurnsSinceReminder: 2, RemindedSinceWrite: true}},
+		{"write changing open item status resets RemindedSinceWrite", []step{
+			write("w1", "Task", TodoPending), result("w1", false), turn(), reminder(),
+			write("w2", "Task", TodoInProgress), result("w2", false), turn(),
+		}, TodoState{Items: working("Task", TodoInProgress), TurnsSinceWrite: 1, TurnsSinceReminder: 2, RemindedSinceWrite: false}},
 		{"no history", nil, TodoState{Items: []TodoItem{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { eq(t, fold(tc.steps...), tc.want) })

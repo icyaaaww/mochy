@@ -464,3 +464,35 @@ func TestEndStream(t *testing.T) {
 		}
 	}
 }
+
+// A line cut short sets Stream.Cut so the notice keeps from/to byte offsets
+// (even in slim mode) for MonitorOutput to read the full line.
+func TestCutLongLineSetsStreamCutAndKeepsOffsets(t *testing.T) {
+	short := domain.NewPending(100)
+	short.Add([]byte("short line\n"), 100)
+	sb := short.Batch(10, false)
+	if sb.Stream.Cut {
+		t.Fatalf("short line set Cut=true: %+v", sb.Stream)
+	}
+
+	long := domain.NewPending(200)
+	raw := strings.Repeat("x", domain.MaxLineRunes+50) + "\n"
+	long.Add([]byte(raw), 200)
+	lb := long.Batch(10, false)
+	if !lb.Stream.Cut || lb.Stream.From != 200 || lb.Stream.To != 200+int64(len(raw)) {
+		t.Fatalf("long line batch = %+v, want Cut=true From=200 To=%d", lb.Stream, 200+len(raw))
+	}
+	m := streamMonitor(t, true)
+	step := m.Deliver(lb, nil, t0)
+	it, _, err := inboxdomain.NewItem("i1", "b1", "o1", inboxdomain.TaskNotice, inboxdomain.Queued,
+		inboxdomain.MonitorContent(*step.Notice), "k-cut", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAttr := `<monitor-output from="200" to="1251">`
+	for name, rendered := range map[string]string{"full": it.ModelText(), "slim": it.ModelTextSlim()} {
+		if !strings.Contains(rendered, wantAttr) {
+			t.Errorf("%s cut-line notice missing %q:\n%s", name, wantAttr, rendered)
+		}
+	}
+}

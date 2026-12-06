@@ -155,7 +155,7 @@ func (s *subject) ClaimInputs(ctx context.Context, w loopapp.Write, p loopdomain
 		items[i].ID = string(s.items[it.ID])
 	}
 	p.Items = items
-	return s.Writes.ClaimInputs(ctx, w, p, contrib)
+	return s.Writes.ClaimInputs(ctx, w, p, contrib, nil)
 }
 
 // HoldExec gives e's exec key to another live process.

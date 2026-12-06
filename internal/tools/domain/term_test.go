@@ -179,11 +179,11 @@ func TestPromptOncePerSilence(t *testing.T) {
 // part; the system-reminder display belongs to the notice format).
 func TestAwaitingInputText(t *testing.T) {
 	got := AwaitingInputText("task", "Continue? [y/N] ")
-	want := "Background session task produced no output for 5s and may be waiting for input, or may still be working. Last output:\nContinue? [y/N] \nUse write_stdin to check or respond. You will be notified when it completes."
+	want := "Background session task quiet for 5s (may be waiting for input). Last output:\nContinue? [y/N] \nYou will be notified when it completes."
 	if got != want {
-		t.Fatalf("text = %q", got)
+		t.Fatalf("text = %q, want %q", got, want)
 	}
-	if got := AwaitingInputText("task", ""); !strings.Contains(got, "It printed nothing new since it was last checked.\nUse write_stdin") {
+	if got := AwaitingInputText("task", ""); got != "Background session task quiet for 5s (may be waiting for input; no new output since last check). You will be notified when it completes." {
 		t.Fatalf("empty tail = %q", got)
 	}
 }

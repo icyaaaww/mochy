@@ -52,7 +52,7 @@ func TestRegenerateDropsTruncatedRound(t *testing.T) {
 		w := write(t, d, "1")
 		open(t, d, w)
 		c := writes(d)
-		got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, domain.RoundBoundary)}, nil)
+		got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, domain.RoundBoundary)}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

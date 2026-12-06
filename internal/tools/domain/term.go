@@ -169,10 +169,10 @@ func (p *Prompt) Due(t *Tail, quiet time.Duration) bool {
 // quiet and may wait for input. It is only a hint, so it leaves the
 // judgement to the model.
 func AwaitingInputText(id, tail string) string {
-	quoted := " It printed nothing new since it was last checked."
 	if tail != "" {
-		quoted = " Last output:\n" + tail
+		return fmt.Sprintf("Background session %s quiet for %gs (may be waiting for input). Last output:\n%s\nYou will be notified when it completes.",
+			id, AwaitInputSilence.Seconds(), tail)
 	}
-	return fmt.Sprintf("Background session %s produced no output for %gs and may be waiting for input, or may still be working.%s\n"+
-		"Use write_stdin to check or respond. You will be notified when it completes.", id, AwaitInputSilence.Seconds(), quoted)
+	return fmt.Sprintf("Background session %s quiet for %gs (may be waiting for input; no new output since last check). You will be notified when it completes.",
+		id, AwaitInputSilence.Seconds())
 }

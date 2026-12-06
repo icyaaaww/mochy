@@ -84,3 +84,63 @@ func TestTailOfReadsBackAcrossPagesAndForks(t *testing.T) {
 		t.Fatalf("forked tail = %+v, %v", got, err)
 	}
 }
+
+func TestRecentSegmentNodes(t *testing.T) {
+	f := newFake()
+	openRoot(t, f, "t1", "a")
+	l := acquire(t, f, "a")
+	var es []wire.Entry
+	for i := range 25 {
+		es = append(es, user(fmt.Sprintf("u%d", i), fmt.Sprintf("msg %d", i)))
+	}
+	sup := answer("a-sup", "ignored", false)
+	sup.Superseded = true
+	es = append(es, sup, wire.ContextDeltaEntry{Text: "delta"})
+	head, err := appendAs(f, "a", 1, &l, es...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reads at most maxNodes non-superseded wire.Node entries, oldest first.
+	got, err := RecentSegmentNodes(context.Background(), f.read().Branches(), "a", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("len(got) = %d, want 5", len(got))
+	}
+	for i, wantID := range []kernel.NodeID{"u20", "u21", "u22", "u23", "u24"} {
+		if got[i].ID != wantID {
+			t.Fatalf("got[%d].ID = %q, want %q", i, got[i].ID, wantID)
+		}
+	}
+
+	// Compaction segment stops the reverse scan at Segment.UpTo.
+	upTo := wire.NodeRef{Branch: "a", Seq: 24} // u22 (seq 2 + 22)
+	if _, err := appendAs(f, "a", head, &l, wire.Segment{UpTo: upTo, Summary: "sum"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = RecentSegmentNodes(context.Background(), f.read().Branches(), "a", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "u23" || got[1].ID != "u24" {
+		t.Fatalf("post-segment tail = %+v, want [u23 u24]", got)
+	}
+
+	// Forked child without a segment crosses the fork point into parent history.
+	if _, _, err := fork(f, ForkInput{Owner: "o", Parent: "a", At: "u22", Kind: wire.BranchUser, Child: "b", Time: t0}); err != nil {
+		t.Fatal(err)
+	}
+	lb := acquire(t, f, "b")
+	if _, err := appendAs(f, "b", 1, &lb, user("b0", "child")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = RecentSegmentNodes(context.Background(), f.read().Branches(), "b", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].ID != "u21" || got[1].ID != "u22" || got[2].ID != "b0" {
+		t.Fatalf("forked tail = %+v, want [u21 u22 b0]", got)
+	}
+}

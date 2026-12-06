@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/mochyai/mochy/internal/msg/wire"
 	toolsdomain "github.com/mochyai/mochy/internal/tools/domain"
@@ -16,6 +17,8 @@ import (
 // it was opened for.
 type FoldedState struct {
 	HasEpoch         bool
+	HasUntrustedNote bool
+	HasAmbientNote   bool
 	EpochID          wire.NodeRef
 	EpochIndex       int
 	SegmentID        string
@@ -105,8 +108,11 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 	for _, name := range ep.DisabledTools {
 		disabled[name] = true
 	}
+	epText := wire.ContextText(entries[epochIdx].Entry)
 	st := FoldedState{
 		HasEpoch:         true,
+		HasUntrustedNote: strings.Contains(epText, `trust="untrusted"`) || (ep.Layout >= ContextLayout && len(ep.Tools) > 0),
+		HasAmbientNote:   epText != "" || len(ep.MemoryFragments) > 0,
 		EpochID:          entries[epochIdx].Ref,
 		EpochIndex:       epochIdx,
 		SegmentID:        ep.SegmentID,
@@ -130,6 +136,13 @@ func FoldContext(entries []wire.PathEntry) FoldedState {
 		}
 		if d, ok := wire.ContextDeltaOf(e.Entry); ok {
 			applyContextDelta(&st, d)
+			dText := wire.ContextText(e.Entry)
+			if strings.Contains(dText, `trust="untrusted"`) {
+				st.HasUntrustedNote = true
+			}
+			if strings.Contains(dText, ambientContextNote) {
+				st.HasAmbientNote = true
+			}
 		}
 	}
 	return st

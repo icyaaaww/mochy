@@ -6,7 +6,7 @@ package tool
 // limits.
 const monitorDescription = `Creates a monitor: a persistent watch that wakes this conversation later, without anyone writing. Returns its task_id; stop it with TaskStop(task_id).
 
-When it fires you get a notice with the prompt and what triggered it, and you continue that task within what the user has already asked for. A run a monitor wakes uses the settings of this conversation's last run.
+When it fires you get a notice with the prompt and what triggered it, and you continue that task within what the user has already asked for. Keep prompt brief: reference active skills by name instead of copying full instructions. A run a monitor wakes uses the settings of this conversation's last run.
 
 What triggers it:
  - interval_ms (repeating), at (once) or cron (a wall-clock rule): a clock. Give at most one of them. A command, if given, is a check run on each tick (below).

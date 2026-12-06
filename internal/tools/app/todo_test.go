@@ -47,11 +47,10 @@ func TestTodoWrite(t *testing.T) {
 	}
 }
 
-// TestTodoResultMessage: the result carries no verification nudge.
+// TestTodoResultMessage: the result is concise and carries no verification nudge.
 func TestTodoResultMessage(t *testing.T) {
-	if !strings.HasPrefix(domain.TodoResultText, "Todos have been modified successfully") ||
-		strings.Contains(domain.TodoResultText, "verif") {
-		t.Fatalf("result text = %q", domain.TodoResultText)
+	if domain.TodoResultText != "ok" {
+		t.Fatalf("result text = %q, want %q", domain.TodoResultText, "ok")
 	}
 }
 

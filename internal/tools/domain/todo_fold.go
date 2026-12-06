@@ -10,6 +10,9 @@ type TodoState struct {
 	Items              []TodoItem
 	TurnsSinceWrite    int
 	TurnsSinceReminder int
+	// RemindedSinceWrite is true when a full todo reminder has already been
+	// shown in the current Compaction Segment since the latest TodoWrite.
+	RemindedSinceWrite bool
 }
 
 // TodoReminderTurnTrigger is how many assistant turns must pass both since
@@ -19,7 +22,7 @@ const TodoReminderTurnTrigger = 10
 // TodoReminderDue reports whether s calls for a reminder. Whether the agent
 // has TodoWrite at all is the caller's to check.
 func TodoReminderDue(s TodoState) bool {
-	return len(s.Items) > 0 &&
+	return !AllTodosCompleted(s.Items) &&
 		s.TurnsSinceWrite >= TodoReminderTurnTrigger &&
 		s.TurnsSinceReminder >= TodoReminderTurnTrigger
 }
@@ -32,11 +35,12 @@ type TodoCall struct {
 // TodoFold folds a branch's history, oldest node first, into a TodoState.
 // The zero value is an empty history.
 type TodoFold struct {
-	turns    int
-	pending  map[string]pendingCall // call id -> the latest call awaiting its result
-	items    []TodoItem
-	wrote    callPos // position of the latest successful write; zero for none
-	reminded int     // turns at the latest reminder; zero is the same as none
+	turns              int
+	pending            map[string]pendingCall // call id -> the latest call awaiting its result
+	items              []TodoItem
+	wrote              callPos // position of the latest successful write; zero for none
+	reminded           int     // turns at the latest reminder; zero is the same as none
+	remindedSinceWrite bool    // a full reminder appeared in the current segment after wrote
 }
 
 // callPos orders calls: by turn (from 1), then by index within the turn.
@@ -82,12 +86,50 @@ func (f *TodoFold) Result(id string, failed bool) {
 	if json.Unmarshal([]byte(c.Args), &a) != nil || ValidateTodos(a.Todos) != nil {
 		return
 	}
-	f.items, f.wrote = normalize(a.Todos), c.pos
+	next := normalize(a.Todos)
+	if !sameOpenTodos(f.items, next) {
+		f.remindedSinceWrite = false
+	}
+	f.items, f.wrote = next, c.pos
 }
 
-// Reminder records a todo reminder node.
+// sameOpenTodos reports whether a and b have the same non-completed items
+// (Content and Status in order), ignoring completed items and UI-only activeForm.
+func sameOpenTodos(a, b []TodoItem) bool {
+	i, j := 0, 0
+	for {
+		for i < len(a) && a[i].Status == TodoCompleted {
+			i++
+		}
+		for j < len(b) && b[j].Status == TodoCompleted {
+			j++
+		}
+		if i == len(a) || j == len(b) {
+			return i == len(a) && j == len(b)
+		}
+		if a[i].Content != b[j].Content || a[i].Status != b[j].Status {
+			return false
+		}
+		i++
+		j++
+	}
+}
+
+// Reminder records a full todo reminder node (listing open items).
 func (f *TodoFold) Reminder() {
+	f.reminded, f.remindedSinceWrite = f.turns, true
+}
+
+// ShortReminder records a single-line unchanged todo reminder node: it resets
+// TurnsSinceReminder without marking the item list as visible in this segment.
+func (f *TodoFold) ShortReminder() {
 	f.reminded = f.turns
+}
+
+// Compact records a compaction boundary: earlier reminders are no longer
+// visible verbatim, so the next due reminder lists open items again.
+func (f *TodoFold) Compact() {
+	f.remindedSinceWrite = false
 }
 
 // State returns the folded state; its items are a copy. A write's own
@@ -97,5 +139,6 @@ func (f *TodoFold) State() TodoState {
 		Items:              append([]TodoItem{}, f.items...),
 		TurnsSinceWrite:    f.turns - f.wrote.turn,
 		TurnsSinceReminder: f.turns - f.reminded,
+		RemindedSinceWrite: f.remindedSinceWrite,
 	}
 }

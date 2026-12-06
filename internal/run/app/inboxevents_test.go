@@ -71,7 +71,7 @@ func TestClaimEmitsInboxDelivered(t *testing.T) {
 			t.Fatalf("queue = %+v, %v", q, err)
 		}
 		items := pending(t, d, w.Branch, inboxdomain.RoundBoundary)
-		got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil)
+		got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil, nil)
 		var n0 wire.Node
 		if len(got.Entries) == 1 {
 			n0, _ = got.Entries[0].Entry.(wire.Node)
@@ -119,7 +119,7 @@ func TestClaimContinuesRunMatchesDeliveredNode(t *testing.T) {
 			t.Fatal(err)
 		}
 		items := pending(t, d, w.Branch, inboxdomain.RoundBoundary)
-		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil)
+		got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil, nil)
 		if err != nil || len(got.Entries) != 2 {
 			t.Fatalf("ClaimInputs = %+v, %v; want 2 entries", got.Entries, err)
 		}
@@ -230,7 +230,7 @@ func TestClaimRetryEmitsInboxDeliveredOnce(t *testing.T) {
 		items := pending(t, d, w.Branch, inboxdomain.RoundBoundary)
 		db := &lostCASOnce{DB: d.DB, armed: true}
 		d.Tx = db
-		if got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil); err != nil || len(got.Entries) != 1 {
+		if got, err := writes(d).ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: items}, nil, nil); err != nil || len(got.Entries) != 1 {
 			t.Fatalf("round claim %+v, %v", got.Entries, err)
 		}
 		if db.armed {

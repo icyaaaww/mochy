@@ -233,7 +233,7 @@ func answered(t *testing.T, d fx, id string) loopapp.Write {
 	w := write(t, d, id)
 	open(t, d, w)
 	c := writes(d)
-	got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil)
+	got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: pending(t, d, w.Branch, inboxdomain.RoundBoundary)}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

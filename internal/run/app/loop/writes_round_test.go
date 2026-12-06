@@ -95,7 +95,7 @@ func TestClaimWithdrawn(t *testing.T) {
 		if err := inboxapp.NewWithdrawItem(d.Stores.InboxDeps()).Do(ctx, kernel.Principal{Owner: owner}, id); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := writes(d).ClaimInputs(ctx, w, p, nil); !errors.Is(err, loopapp.ErrInputsChanged) {
+		if _, err := writes(d).ClaimInputs(ctx, w, p, nil, nil); !errors.Is(err, loopapp.ErrInputsChanged) {
 			t.Fatalf("ClaimInputs = %v, want ErrInputsChanged", err)
 		}
 		if h := head(t, d, w.Branch); h != w.Expected {
@@ -119,14 +119,14 @@ func TestClaimQueuedTurnNotAtRoundBoundary(t *testing.T) {
 		if n := len(pending(t, d, w.Branch, inboxdomain.RoundBoundary)); n != 0 {
 			t.Fatalf("a run_end turn is claimable at a round boundary (%d)", n)
 		}
-		if _, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: []loopdomain.InputItem{item}}, nil); !errors.Is(err, loopapp.ErrInputsChanged) {
+		if _, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: []loopdomain.InputItem{item}}, nil, nil); !errors.Is(err, loopapp.ErrInputsChanged) {
 			t.Fatalf("ClaimInputs = %v, want ErrInputsChanged", err)
 		}
 		if _, err := inboxapp.NewSetDelivery(d.Stores.InboxDeps()).Do(ctx, kernel.Principal{Owner: owner},
 			inboxdomain.ItemID(item.ID), inboxdomain.DeliverNextCall); err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: []loopdomain.InputItem{item}}, nil)
+		got, err := c.ClaimInputs(ctx, w, loopdomain.ClaimPlan{Items: []loopdomain.InputItem{item}}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,7 +256,7 @@ func TestRetryPreservesSingleHeldEvent(t *testing.T) {
 			open(t, d, w)
 			item := queued(t, d, w, "k-retry", "next input")
 			armed.Store(true)
-			got, err := writes(d).ClaimInputs(t.Context(), w, loopdomain.ClaimPlan{Items: []loopdomain.InputItem{item}}, nil)
+			got, err := writes(d).ClaimInputs(t.Context(), w, loopdomain.ClaimPlan{Items: []loopdomain.InputItem{item}}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

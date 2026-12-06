@@ -9,10 +9,12 @@ import (
 )
 
 // line is one complete line of a stream's output, as a notice carries it:
-// trimmed and cut, with the bytes it spans, its newline included.
+// trimmed and cut, with the bytes it spans, its newline included, and
+// whether it was cut short.
 type line struct {
 	text       string
 	start, end int64
+	cut        bool
 }
 
 // partialCap is how many bytes of an unfinished line are kept: enough for
@@ -115,7 +117,7 @@ func (p *Pending) resetLine(start int64) {
 // blank and letting the oldest kept lines go while they do not fit one
 // notice. A line rotation cut into ends the loss instead.
 func (p *Pending) endLine(end int64) {
-	text := cutLine(p.partial, p.cut)
+	text, wasCut := cutLine(p.partial, p.cut)
 	start := p.lineStart
 	p.resetLine(end)
 	if p.skipping {
@@ -129,7 +131,7 @@ func (p *Pending) endLine(end int64) {
 	if len(p.lines) > 0 {
 		n++ // the newline between it and the line before
 	}
-	p.lines = append(p.lines, line{text: text, start: start, end: end})
+	p.lines = append(p.lines, line{text: text, start: start, end: end, cut: wasCut})
 	p.runes += n
 	for len(p.lines) > BucketLines || p.runes > MaxNoticeRunes {
 		p.dropOldest()
@@ -147,11 +149,12 @@ func (p *Pending) dropOldest() {
 
 // cutLine is a raw line as a notice carries it: trimmed, invalid UTF-8
 // replaced, and at most MaxLineRunes runes, the last an ellipsis when
-// anything was cut, here or, with cut, before raw was kept.
-func cutLine(raw []byte, cut bool) string {
+// anything was cut, here or, with cut, before raw was kept. The bool
+// reports whether the returned line was cut short.
+func cutLine(raw []byte, cut bool) (string, bool) {
 	s := strings.TrimSpace(strings.ToValidUTF8(string(raw), "\uFFFD"))
 	if s == "" || !cut && utf8.RuneCountInString(s) <= MaxLineRunes {
-		return s
+		return s, false
 	}
 	n := 0
 	for i := range s {
@@ -161,7 +164,7 @@ func cutLine(raw []byte, cut bool) string {
 		}
 		n++
 	}
-	return strings.TrimSpace(s) + "…"
+	return strings.TrimSpace(s) + "…", true
 }
 
 // Batch is one delivery's share of a stream's output.
@@ -188,8 +191,8 @@ func (p *Pending) Batch(n int, final bool) Batch {
 	if final {
 		if p.skipping {
 			lostTo = p.next
-		} else if text := cutLine(p.partial, p.cut); text != "" {
-			lines = append(lines[:len(lines):len(lines)], line{text: text, start: p.lineStart, end: p.next})
+		} else if text, wasCut := cutLine(p.partial, p.cut); text != "" {
+			lines = append(lines[:len(lines):len(lines)], line{text: text, start: p.lineStart, end: p.next, cut: wasCut})
 			// The tail joins only this batch's copy; the kept lines may
 			// have to fit it within the notice's characters.
 			for runesOf(lines) > MaxNoticeRunes {
@@ -204,11 +207,13 @@ func (p *Pending) Batch(n int, final bool) Batch {
 	b := Batch{Cursor: cursor}
 	if len(lines) > 0 {
 		texts := make([]string, len(lines))
+		anyCut := false
 		for i, l := range lines {
 			texts[i] = l.text
+			anyCut = anyCut || l.cut
 		}
 		b.Output = strings.Join(texts, "\n")
-		b.Stream = inboxdomain.MonitorStream{Lines: len(lines), From: lines[0].start, To: lines[len(lines)-1].end}
+		b.Stream = inboxdomain.MonitorStream{Lines: len(lines), From: lines[0].start, To: lines[len(lines)-1].end, Cut: anyCut}
 	}
 	from := p.cursor
 	if lostTo > p.cursor {

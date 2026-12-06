@@ -58,7 +58,7 @@ func TestMonitorWakesOnlyOnOutput(t *testing.T) {
 
 	reqs := up.ChatRequests()
 	woken := string(reqs[2].Body)
-	for _, want := range []string{`kind=\"monitor\"`, `status=\"fired\"`, ids["call_loud"], `exit=\"0\"`, "failed", "look at loud"} {
+	for _, want := range []string{`kind=\"monitor\"`, `id=\"` + ids["call_loud"] + `\"`, `fire=\"1\"`, `content=\"data\"`, `trust=\"untrusted\"`, `exit=\"0\"`, "failed", "look at loud"} {
 		if !strings.Contains(woken, want) {
 			t.Errorf("the woken run's request lacks %q", want)
 		}
@@ -127,12 +127,12 @@ func TestMonitorMissedWhileClosedFiresAfterRestart(t *testing.T) {
 		return d.monitorStatuses(adm.Tree)[id] == "done" && len(up.ChatRequests()) == 3 && !d.activity()[adm.Branch].Running
 	})
 	woken := string(up.ChatRequests()[2].Body)
-	for _, want := range []string{`kind=\"monitor\"`, `status=\"fired\"`, id, "look at reminder"} {
+	for _, want := range []string{`kind=\"monitor\"`, `id=\"` + id + `\"`, `fire=\"1\"`, `content=\"data\"`, `trust=\"untrusted\"`, "look at reminder"} {
 		if !strings.Contains(woken, want) {
 			t.Errorf("the woken run's request lacks %q", want)
 		}
 	}
-	if n := strings.Count(woken, `<monitor-task id=\"`+id+`\"`); n != 1 {
+	if n := strings.Count(woken, `<monitor-task>`); n != 1 {
 		t.Errorf("the woken run's request carries the monitor's notice %d times, want once", n)
 	}
 	if n := len(up.ChatRequests()); n != 3 {

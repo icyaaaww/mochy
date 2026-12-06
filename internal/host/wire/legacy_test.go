@@ -198,7 +198,7 @@ func TestImportServesOldHistory(t *testing.T) {
 		if len(after) != 4 || after[2].ID <= 40 || after[2].ParentID != 9 || after[3].Content != "after import" {
 			t.Fatalf("history after a send %+v", after)
 		}
-		if roles := lastCall(t, up).roles(); strings.Join(roles, " ") != "user assistant user" {
+		if roles := lastCall(t, up).roles(); strings.Join(roles, " ") != "user user assistant user" {
 			t.Fatalf("upstream messages %v", roles)
 		}
 	})

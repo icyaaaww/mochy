@@ -133,7 +133,7 @@ func TestCompatChatRequestConfig(t *testing.T) {
 			if c.system != "" {
 				roles = []string{"system", "user"}
 			}
-			if c.name == "prompt with skill" {
+			if len(c.tools) > 0 {
 				roles = append(roles, "user")
 			}
 			if !slices.Equal(got.roles(), roles) || !slices.Equal(got.toolNames(), c.tools) {
