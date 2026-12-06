@@ -26,6 +26,8 @@ type Request struct {
 	Prompt      string  `json:"prompt"`
 	IntervalMS  *int64  `json:"interval_ms"`
 	At          *string `json:"at"`
+	Cron        *string `json:"cron"`
+	Timezone    *string `json:"timezone"`
 	Command     *string `json:"command"`
 	Recurring   *bool   `json:"recurring"`
 	ExpiresInMS *int64  `json:"expires_in_ms"`
@@ -41,11 +43,17 @@ type Origin struct {
 	RootBranch kernel.BranchID
 	RootTree   kernel.TreeID
 	Exec       kernel.ExecID
+	// Zone is the time zone a cron rule runs in, which the caller chooses:
+	// the request's timezone, else the user's, else UTC with ZoneDefaulted.
+	// It is nil when the request's timezone names no zone a monitor takes.
+	Zone          *time.Location
+	ZoneDefaulted bool
 }
 
 // Admit checks r against the limits and returns the new monitor created at
-// now, with its first tick due. The target of its command is the caller's
-// to resolve; nothing is truncated.
+// now: a clock monitor with its first tick due, or, for a command given
+// without interval_ms, at or cron, a stream. The target of its command is the
+// caller's to resolve; nothing is truncated.
 func Admit(r Request, o Origin, now time.Time) (Monitor, error) {
 	now = ms(now)
 	m := Monitor{ID: NewID(o.Exec), Owner: o.Owner, Branch: o.Branch, Tree: o.Tree,
@@ -58,12 +66,26 @@ func Admit(r Request, o Origin, now time.Time) (Monitor, error) {
 	if err != nil {
 		return Monitor{}, err
 	}
+	if r.Timezone != nil && r.Cron == nil {
+		return Monitor{}, reject("timezone is only for cron; at carries its own UTC offset")
+	}
+	if r.IntervalMS == nil && r.At == nil && r.Cron == nil && r.Command != nil {
+		// A stream lives as long as its command unless it was given an
+		// expiry.
+		m.Recurring = r.Recurring == nil || *r.Recurring
+		if r.ExpiresInMS != nil {
+			m.ExpiresAt = now.Add(time.Duration(expiresIn) * time.Millisecond)
+		}
+		return m, nil
+	}
 	m.ExpiresAt = now.Add(time.Duration(expiresIn) * time.Millisecond)
 	switch {
-	case (r.IntervalMS == nil) == (r.At == nil):
-		return Monitor{}, reject("give exactly one of interval_ms (a repeating check) and at (one time)")
+	case count(r.IntervalMS != nil, r.At != nil, r.Cron != nil) != 1:
+		return Monitor{}, reject("give exactly one of interval_ms (a repeating check), at (one time) and cron (a wall-clock rule)")
 	case r.At != nil:
 		err = admitAt(&m, r, now, expiresIn)
+	case r.Cron != nil:
+		err = admitCron(&m, r, o, now, expiresIn)
 	default:
 		err = admitInterval(&m, r, now, expiresIn)
 	}
@@ -116,7 +138,7 @@ func admitExpiry(given *int64) (int64, error) {
 
 func admitAt(m *Monitor, r Request, now time.Time, expiresIn int64) error {
 	if r.Recurring != nil && *r.Recurring {
-		return reject("recurring is true, but at fires once; use interval_ms to repeat")
+		return reject("recurring is true, but at fires once; use interval_ms or cron to repeat")
 	}
 	parsed, err := time.Parse(time.RFC3339, *r.At)
 	if err != nil {
@@ -158,6 +180,16 @@ func admitInterval(m *Monitor, r Request, now time.Time, expiresIn int64) error 
 	m.Anchor = now
 	m.NextAt = NextBeat(now, m.Interval, now, m.ExpiresAt)
 	return nil
+}
+
+func count(given ...bool) int {
+	n := 0
+	for _, g := range given {
+		if g {
+			n++
+		}
+	}
+	return n
 }
 
 func leastWhy(m *Monitor) string {

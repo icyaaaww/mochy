@@ -140,6 +140,7 @@ type (
 		TTY    bool     `json:"tty,omitempty"`
 		Rows   uint16   `json:"rows,omitempty"`
 		Cols   uint16   `json:"cols,omitempty"`
+		Keep   int64    `json:"keep,omitempty"`
 	}
 	keyReq struct {
 		World worldRef `json:"world"`

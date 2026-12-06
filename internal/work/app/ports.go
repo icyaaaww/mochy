@@ -34,6 +34,9 @@ type Items interface {
 	// EndTx ends the attempt Running under lease with out, as End does,
 	// and lets lease go; no item Running under lease is a no-op.
 	EndTx(ctx context.Context, tx store.Tx, lease kernel.LeaseRef, out domain.Outcome, now time.Time) error
+	// ProgressTx resets the failures of the item Running under lease, as
+	// domain.Item.Progress does; no item Running under lease is a no-op.
+	ProgressTx(ctx context.Context, tx store.Tx, lease kernel.LeaseRef) error
 	// Candidates is one claim round's read of items of kinds.
 	// Takeovers are exact: the Running items whose holder is not among
 	// Process.Live's live holders (D-r2-7), read from the source of truth

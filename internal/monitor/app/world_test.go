@@ -12,6 +12,7 @@ import (
 	"github.com/mochyai/mochy/internal/execenv"
 	"github.com/mochyai/mochy/internal/kernel"
 	runapp "github.com/mochyai/mochy/internal/run/app"
+	"github.com/mochyai/mochy/internal/store"
 )
 
 // run is how a scripted command behaves: what it prints, then its exit
@@ -25,6 +26,9 @@ type run struct {
 type rec struct {
 	data []byte
 	exit *execenv.Exit
+	// gone is how many bytes of data were rotated away: a read from before
+	// it starts there.
+	gone int64
 }
 
 // memWorld is a world whose processes live in memory and behave as their
@@ -42,7 +46,10 @@ type memWorld struct {
 	runs    map[execenv.StartKey]int
 	log     []string
 	changed chan struct{}
-	blocked chan execenv.StartKey
+	blocked chan readWait
+	// seg, when set, ends a read at each multiple of it, as a read stops
+	// at the end of a rotated segment.
+	seg int64
 
 	startHook   func(key execenv.StartKey, start func() error) error
 	readHook    func(key execenv.StartKey, off int64) error
@@ -53,7 +60,7 @@ type memWorld struct {
 func newWorld(handle string) *memWorld {
 	return &memWorld{ref: execenv.Ref{Provider: "mem", Handle: handle}, cmds: map[string]run{},
 		recs: map[execenv.StartKey]*rec{}, runs: map[execenv.StartKey]int{},
-		changed: make(chan struct{}), blocked: make(chan execenv.StartKey, 256)}
+		changed: make(chan struct{}), blocked: make(chan readWait, 256)}
 }
 
 func (w *memWorld) Capabilities() execenv.Capabilities { return execenv.Capabilities{Process: true} }
@@ -110,8 +117,14 @@ func (w *memWorld) Read(ctx context.Context, key execenv.StartKey, off int64, ma
 			w.mu.Unlock()
 			return execenv.Chunk{}, fmt.Errorf("%w: key %s", execenv.ErrNotFound, key)
 		}
+		if off < p.gone {
+			off = p.gone
+		}
 		if n := int64(len(p.data)); off < n {
 			end := min(n, off+int64(max))
+			if w.seg > 0 {
+				end = min(end, (off/w.seg+1)*w.seg)
+			}
 			c := execenv.Chunk{Data: append([]byte(nil), p.data[off:end]...), Next: end}
 			if end == n {
 				c.Exit = p.exit
@@ -126,7 +139,7 @@ func (w *memWorld) Read(ctx context.Context, key execenv.StartKey, off int64, ma
 		changed := w.changed
 		w.mu.Unlock()
 		select {
-		case w.blocked <- key:
+		case w.blocked <- readWait{key, off}:
 		default:
 		}
 		select {
@@ -210,6 +223,48 @@ func (w *memWorld) finish(t *testing.T, key execenv.StartKey, out string, code i
 	w.notify()
 }
 
+// lose ends key's running process as lost: no exit status was kept.
+func (w *memWorld) lose(t *testing.T, key execenv.StartKey) {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	p, ok := w.recs[key]
+	if !ok || p.exit != nil {
+		t.Fatalf("lose %s: no running process", key)
+	}
+	p.exit = &execenv.Exit{Lost: true}
+	w.notify()
+}
+
+// emit prints out on key's running process; end is where its output
+// ends now.
+func (w *memWorld) emit(t *testing.T, key execenv.StartKey, out string) (end int64) {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	p, ok := w.recs[key]
+	if !ok || p.exit != nil {
+		t.Fatalf("emit %s: no running process", key)
+	}
+	p.data = append(p.data, out...)
+	w.notify()
+	return int64(len(p.data))
+}
+
+// emitRead prints out on key's process and waits until a read has taken
+// it and waits for more.
+func (w *memWorld) emitRead(t *testing.T, key execenv.StartKey, out string) {
+	t.Helper()
+	w.waitReadAt(t, key, w.emit(t, key, out))
+}
+
+// rotate drops the first n bytes of key's output.
+func (w *memWorld) rotate(key execenv.StartKey, n int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.recs[key].gone = n
+}
+
 // alive reports a process under key that has not exited.
 func (w *memWorld) alive(key execenv.StartKey) bool {
 	w.mu.Lock()
@@ -247,14 +302,28 @@ func (w *memWorld) calls() []string {
 	return append([]string(nil), w.log...)
 }
 
+// readWait is a read of key waiting for output past off.
+type readWait struct {
+	key execenv.StartKey
+	off int64
+}
+
 // waitRead waits until a read of key waits for output.
 func (w *memWorld) waitRead(t *testing.T, key execenv.StartKey) {
+	t.Helper()
+	w.waitReadAt(t, key, 0)
+}
+
+// waitReadAt waits until a read of key waits for output at off or past
+// it. A read that began waiting before the output reached off has not
+// taken it, however late its wait is reported.
+func (w *memWorld) waitReadAt(t *testing.T, key execenv.StartKey, off int64) {
 	t.Helper()
 	deadline := time.After(20 * time.Second)
 	for {
 		select {
-		case k := <-w.blocked:
-			if k == key {
+		case r := <-w.blocked:
+			if r.key == key && r.off >= off {
 				return
 			}
 		case <-deadline:
@@ -265,21 +334,29 @@ func (w *memWorld) waitRead(t *testing.T, key execenv.StartKey) {
 
 // targets opens the stored targets by Ref among its worlds; err, when
 // set, is every opening's answer. A Ref it does not hold is gone. opened,
-// when set, runs at each opening before it answers.
+// when set, runs at each opening before it answers. With db set an
+// opening first reads the store on its ctx, as the real one reads the
+// branch, so a ctx inside a Tx fails it.
 type targets struct {
 	mu     sync.Mutex
 	worlds map[execenv.Ref]*memWorld
 	err    error
 	opens  int
 	opened func()
+	db     store.DB
 }
 
-func (t *targets) OpenTarget(_ context.Context, _ kernel.BranchID, ct envapp.CallTarget) (execenv.World, error) {
+func (t *targets) OpenTarget(ctx context.Context, _ kernel.BranchID, ct envapp.CallTarget) (execenv.World, error) {
 	t.mu.Lock()
-	opened := t.opened
+	opened, db := t.opened, t.db
 	t.mu.Unlock()
 	if opened != nil {
 		opened()
+	}
+	if db != nil {
+		if err := db.Read(ctx, func(context.Context, store.Snapshot) error { return nil }); err != nil {
+			return nil, err
+		}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()

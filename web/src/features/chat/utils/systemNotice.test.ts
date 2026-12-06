@@ -31,6 +31,7 @@ describe('systemNoticeLabel', () => {
     ['fired', 'Monitor 已触发：CI 状态'],
     ['check_failing', 'Monitor 已停止（检查连续失败）：CI 状态'],
     ['environment_gone', 'Monitor 已停止（环境已不可用）：CI 状态'],
+    ['exited', 'Monitor 已停止（命令已退出）：CI 状态'],
   ] as const)('labels a monitor %s notice with its reason and description', (status, label) => {
     const systemReminder = {
       type: 'monitor',
@@ -38,8 +39,22 @@ describe('systemNoticeLabel', () => {
       description: 'CI 状态',
       status,
       output: '',
+      exit: 0,
     } as const
     expect(systemNoticeLabel(notice('anything', { systemReminder }))).toBe(label)
+  })
+
+  it('says an exited stream without an exit code lost its process, not that its command exited', () => {
+    const systemReminder = {
+      type: 'monitor',
+      monitor_id: 'm1',
+      description: 'QQ',
+      status: 'exited',
+      output: '',
+    } as const
+    expect(systemNoticeLabel(notice('anything', { systemReminder }))).toBe(
+      'Monitor 已停止（进程已丢失）：QQ'
+    )
   })
 
   it('names a monitor notice without a description by its id', () => {

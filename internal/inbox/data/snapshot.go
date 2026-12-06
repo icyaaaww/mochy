@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/mochyai/mochy/internal/inbox/app"
@@ -39,6 +40,22 @@ func (s *Store) PendingAt(sn store.Snapshot, b kernel.BranchID) ([]domain.Item, 
 		out = append(out, v.Item)
 	}
 	return out, nil
+}
+
+// KeyPending reports whether o's item under key is Pending; the unique
+// (owner, idem_key) index finds the one row.
+func (s *Store) KeyPending(ctx context.Context, o kernel.OwnerID, key domain.IdempotencyKey) (bool, error) {
+	var pending bool
+	err := s.db.Read(ctx, func(_ context.Context, rh store.Snapshot) error {
+		var state string
+		err := query.Of(rh).QueryRow(`SELECT state FROM inbox_items WHERE owner = ? AND idem_key = ?`, string(o), string(key)).Scan(&state)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		pending = domain.ItemState(state) == domain.StatePending
+		return err
+	})
+	return pending, err
 }
 
 // Claimed returns the items run claimed, in Seq order.

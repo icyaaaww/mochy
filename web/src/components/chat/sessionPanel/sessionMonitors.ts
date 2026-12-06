@@ -27,7 +27,9 @@ export function monitorRows(
   const active: MonitorRow[] = []
   const ended: MonitorRow[] = []
   for (const m of monitors) {
-    const facts = [m.has_command ? '带检查命令' : '无检查命令', `已触发 ${m.fires} 次`].join(' · ')
+    // A stream's command is what it follows, not a check; its cadence says it is a stream.
+    const command = m.stream ? '' : m.has_command ? '带检查命令' : '无检查命令'
+    const facts = [command, `已触发 ${m.fires} 次`].filter(Boolean).join(' · ')
     const row = {
       id: m.id,
       // The server requires a description; an id still names a row without one.
@@ -48,7 +50,10 @@ export function monitorRows(
     } else {
       ended.push({
         ...row,
-        schedule: [monitorEndLabels[m.status], monitorCadence(m)].filter(Boolean).join(' · '),
+        // An ended stream runs no more, so it names no cadence.
+        schedule: [monitorEndLabels[m.status], m.stream ? '' : monitorCadence(m)]
+          .filter(Boolean)
+          .join(' · '),
         detail: facts,
         cancelFailed: false,
         active: false,

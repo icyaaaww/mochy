@@ -1,6 +1,7 @@
 // Package worker registers the monitor's work: monitor.fire, one tick of a
-// monitor, and its Terminal hook; monitor.purge, which deletes the ended
-// monitors nothing reads any more, and JoinPurge, which queues it.
+// clock monitor, and monitor.stream, one attempt following a stream
+// monitor, with their Terminal hook; monitor.purge, which deletes the
+// ended monitors nothing reads any more, and JoinPurge, which queues it.
 package worker
 
 import (
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/monitor/app"
 	"github.com/mochyai/mochy/internal/monitor/domain"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
@@ -28,6 +28,13 @@ var fireSpec = workdomain.KindSpec{MaxAttempts: 20, Retention: time.Hour,
 
 // fireConcurrency is how many ticks one process runs at once.
 const fireConcurrency = 8
+
+// streamSpec is monitor.stream's: fireSpec's retry budget and backoff,
+// with no timeout, since an attempt follows its stream for up to
+// domain.StreamAttempt and ends then, which also resets the failure count.
+// Every stream runs at once: each waits on its command's output.
+var streamSpec = workdomain.KindSpec{MaxAttempts: fireSpec.MaxAttempts, Retention: fireSpec.Retention,
+	Backoff: fireSpec.Backoff}
 
 // PurgeKind deletes the monitors that ended over a day ago, then schedules
 // itself again.
@@ -49,16 +56,18 @@ var purgeSpec = workdomain.KindSpec{MaxAttempts: 3, Timeout: 10 * time.Minute, R
 // Monitors is what the monitor's kinds run; monitor/app's Service is one.
 type Monitors interface {
 	Fire(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome
+	Stream(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome
 	Terminated(ctx context.Context, tx store.Tx, id domain.ID, dead bool) error
 	Purge(ctx context.Context) error
 }
 
-// Kinds is the monitor's work registration: monitor.fire and
-// monitor.purge on m. A failed purge is retried at the next one, an hour
+// Kinds is the monitor's work registration: monitor.fire, monitor.stream
+// and monitor.purge on m. A failed purge is retried at the next one, an hour
 // on: the item never ends, so the purges never stop.
 func Kinds(m Monitors, clock kernel.Clock) []workapp.KindReg {
 	return []workapp.KindReg{
-		{Name: app.KindFire, Spec: fireSpec, MaxConcurrent: fireConcurrency, Handler: workapp.HandlerFunc(m.Fire)},
+		{Name: domain.KindFire, Spec: fireSpec, MaxConcurrent: fireConcurrency, Handler: workapp.HandlerFunc(m.Fire)},
+		{Name: domain.KindStream, Spec: streamSpec, MaxConcurrent: workapp.Unbounded, Handler: workapp.HandlerFunc(m.Stream)},
 		{Name: PurgeKind, Spec: purgeSpec, MaxConcurrent: 1,
 			Handler: workapp.HandlerFunc(func(ctx context.Context, _ workapp.AttemptInput) workdomain.Outcome {
 				if err := m.Purge(ctx); err != nil && ctx.Err() == nil {
@@ -83,18 +92,17 @@ func JoinPurge(ctx context.Context, tx store.Tx, w Enqueuer) error {
 	return err
 }
 
-// Terminal is the monitor's Terminal hooks: a monitor.fire item that went
-// Dead ends its monitor as failed, and closes it; a stop's void, which
-// reaches the hook as Cancelled after the stop ended the monitor itself,
-// only closes it.
+// Terminal is the monitor's Terminal hooks, one for each source's kind: an
+// item that went Dead ends its monitor as failed, and closes it; a stop's
+// void, which reaches the hook as Cancelled after the stop ended the
+// monitor itself, only closes it.
 func Terminal(f Monitors) map[workdomain.KindName]workapp.TerminalHook {
-	return map[workdomain.KindName]workapp.TerminalHook{
-		app.KindFire: func(ctx context.Context, tx store.Tx, it workdomain.Item, ev workdomain.ItemTerminated, _ kernel.LeaseRef) error {
-			switch ev.State {
-			case workdomain.Dead, workdomain.Cancelled:
-				return f.Terminated(ctx, tx, domain.ID(it.Payload()), ev.State == workdomain.Dead)
-			}
-			return nil
-		},
+	hook := func(ctx context.Context, tx store.Tx, it workdomain.Item, ev workdomain.ItemTerminated, _ kernel.LeaseRef) error {
+		switch ev.State {
+		case workdomain.Dead, workdomain.Cancelled:
+			return f.Terminated(ctx, tx, domain.ID(it.Payload()), ev.State == workdomain.Dead)
+		}
+		return nil
 	}
+	return map[workdomain.KindName]workapp.TerminalHook{domain.KindFire: hook, domain.KindStream: hook}
 }

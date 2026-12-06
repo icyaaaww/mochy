@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
-	"github.com/mochyai/mochy/internal/monitor/app"
 	"github.com/mochyai/mochy/internal/monitor/domain"
 	"github.com/mochyai/mochy/internal/store"
 	storeapp "github.com/mochyai/mochy/internal/store/app"
@@ -59,7 +58,8 @@ func (c cost) add(o cost) cost {
 // monitorBudget is the most each step may cost, per engine: a column
 // that grows fails the test. Columns are in costCols order: write Txs,
 // their statements, read snapshots, their statements, rows read, then the
-// world's OpenTarget, Start, Read, Kill and Release calls. The tick rows
+// world's OpenTarget, Start, Read, Kill and Release calls (a Read that
+// waits counts once per wake). The tick rows
 // are steady state: the monitor's previous tick committed, so its Fire
 // releases that tick's record again before it starts its own. The engines
 // differ in create only: PG locks the user's conversation with a
@@ -88,16 +88,20 @@ func stepBudget(create cost) map[string]cost {
 		"close after the stop: Fire":  {1, 8, 1, 1, 5, 1, 0, 0, 0, 2},
 		"close after the stop: end":   superseded,
 		"close after the stop: total": {3, 15, 2, 5, 12, 1, 0, 0, 0, 2},
+		"stream delivery":             {1, 12, 1, 1, 9, 0, 0, 3, 0, 0},
+		"stream idle check":           {0, 0, 2, 2, 2, 1},
 	}
 }
 
 // TestMonitorCost measures a create, a quiet and a delivering tick of a
 // monitor with a fast command, and a stop before and after its first tick,
-// with the close that follows the latter; a tick is the claim loop's
-// Candidates and Acquire, the Fire, and the runner's End after it. Each
-// step runs on an instance of its own of each engine. The world is the
-// fake one, so its columns count calls, and OpenTarget and Roots, faked
-// here, add nothing to the store columns.
+// with the close that follows the latter, then a stream's first delivery
+// of a line (the poll for its last notice, and the commit that clears the
+// item's failures) and the check of its row and world a quiet minute
+// makes; a tick is the claim loop's Candidates and Acquire, the Fire, and
+// the runner's End after it. Each step runs on an instance of its own of
+// each engine. The world is the fake one, so its columns count calls, and
+// OpenTarget and Roots, faked here, add nothing to the store columns.
 func TestMonitorCost(t *testing.T) {
 	var m costMeter
 	rows := map[store.Engine][]string{}
@@ -167,6 +171,34 @@ func TestMonitorCost(t *testing.T) {
 		check("stop, item woken", p.measure(func(ctx context.Context) { p.stop(ctx, mon.ID) }))
 		tick(p, check, "close after the stop")
 		p.f.noLiveItem(mon.ID)
+	})
+
+	step("stream", func(p *probe, check func(string, cost)) {
+		f := p.f
+		f.world.script("follow", run{hang: true})
+		mon := f.create(f.in("c1", streamOf("follow")))
+		key := domain.StreamKey(mon.ID)
+		in, _ := f.claim()
+		ctx, cancel := context.WithCancel(p.m.watch(f.ctx()))
+		out := make(chan workdomain.Outcome, 1)
+		reg, _ := f.reg.Lookup(domain.KindStream)
+		go func() { out <- reg.Handler.Handle(ctx, in) }()
+		f.waitTimer(start.Add(domain.StreamRecheck))
+		before := p.snap()
+		f.world.emitRead(f.t, key, "news\n")
+		f.waitTimer(start.Add(domain.StreamPoll))
+		f.to(start.Add(domain.StreamPoll))
+		f.waitTimer(start.Add(domain.StreamRecheck))
+		check("stream delivery", p.snap().sub(before))
+		if n := len(f.notices(branch)); n != 1 {
+			f.t.Fatalf("the delivery left %d notices, want 1", n)
+		}
+		before = p.snap()
+		f.to(start.Add(domain.StreamRecheck))
+		f.waitTimer(start.Add(2 * domain.StreamRecheck))
+		check("stream idle check", p.snap().sub(before))
+		cancel()
+		<-out
 	})
 
 	for _, e := range []store.Engine{store.EngineSQLite, store.EnginePG} {
@@ -247,13 +279,13 @@ func (p *probe) stop(ctx context.Context, id domain.ID) {
 func (p *probe) tick() (claim, fire, end cost) {
 	f := p.f
 	f.t.Helper()
-	spec, _ := f.reg.Spec(app.KindFire)
+	spec, _ := f.reg.Spec(domain.KindFire)
 	var (
 		held context.Context
 		in   workapp.AttemptInput
 	)
 	claim = p.measure(func(ctx context.Context) {
-		r, err := f.work.Candidates(ctx, []workdomain.KindName{app.KindFire}, f.clock.Now(), 100)
+		r, err := f.work.Candidates(ctx, []workdomain.KindName{domain.KindFire}, f.clock.Now(), 100)
 		if err != nil {
 			f.t.Fatal(err)
 		}
@@ -269,7 +301,7 @@ func (p *probe) tick() (claim, fire, end cost) {
 		}
 		in.Yield = make(chan struct{})
 	})
-	reg, _ := f.reg.Lookup(app.KindFire)
+	reg, _ := f.reg.Lookup(domain.KindFire)
 	var out workdomain.Outcome
 	fire = p.measure(func(context.Context) { out = reg.Handler.Handle(held, in) })
 	if out.Kind != workdomain.OutcomeSucceeded {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { browserTimeZone } from '@/shared/utils/timeZone'
 import {
+  cronCadence,
   formatMonitorDateTime,
   formatMonitorInterval,
   formatMonitorTime,
@@ -25,6 +27,15 @@ const once = (time: number, next = time) => ({
   at: iso(time),
   expires_at: iso(at(12, 0, 0)),
 })
+
+const cron = (next: number, rule = '0 9 * * *', time_zone = browserTimeZone()) => ({
+  next_at: iso(next),
+  cron: rule,
+  time_zone,
+  expires_at: iso(at(12, 0, 0)),
+})
+// A zone that is not the browser's, whichever the browser's is.
+const OTHER_ZONE = browserTimeZone() === 'Asia/Shanghai' ? 'America/New_York' : 'Asia/Shanghai'
 
 describe('monitorNextFire', () => {
   it('shows a next check still ahead as stored', () => {
@@ -116,6 +127,14 @@ describe('monitorCadence and monitorSchedule', () => {
     )
   })
 
+  it('reads a stream as running on, with no next check and no expiry to show', () => {
+    expect(monitorCadence({ stream: true })).toBe('持续运行')
+    expect(monitorSchedule({ stream: true, next_at: '', expires_at: '' }, NOW)).toBe('持续运行')
+    expect(monitorSchedule({ stream: true, next_at: '', expires_at: iso(at(6, 0, 0)) }, NOW)).toBe(
+      '持续运行'
+    )
+  })
+
   it('has no cadence without either source', () => {
     expect(monitorCadence({})).toBe('')
   })
@@ -141,5 +160,54 @@ describe('monitorCadence and monitorSchedule', () => {
     ['a lower-case t and z', '2026-12-05t09:00:00z', Date.UTC(2026, 11, 5, 9, 0)],
   ])('names a complete time with %s in local time', (_n, text, ms) => {
     expect(monitorCadence({ at: text })).toBe(`定时 ${formatMonitorDateTime(ms)}`)
+  })
+})
+
+describe('cron monitors', () => {
+  it.each([
+    ['0 9 * * *', '每天 09:00'],
+    ['30 18 * * *', '每天 18:30'],
+    ['5 7 * * 1-5', '工作日 07:05'],
+    ['0  9 * * 1-5', '工作日 09:00'],
+    ['0 9 * * MON-FRI', '0 9 * * MON-FRI'],
+    ['*/15 9-17 * * 1-5', '*/15 9-17 * * 1-5'],
+    ['0 9,18 * * *', '0 9,18 * * *'],
+    ['0 9 1 * *', '0 9 1 * *'],
+    ['0 9 * * 1-6', '0 9 * * 1-6'],
+    ['  0 9 * * *  ', '每天 09:00'],
+    ['75 9 * * *', '75 9 * * *'],
+    ['0 24 * * *', '0 24 * * *'],
+    ['0 99 * * 1-5', '0 99 * * 1-5'],
+    ['  */5 * * * *  ', '*/5 * * * *'],
+  ])('reads %s as %s', (rule, text) => {
+    expect(cronCadence(rule, browserTimeZone())).toBe(text)
+  })
+
+  it("notes the rule's zone when it is not the browser's", () => {
+    expect(cronCadence('0 9 * * *', OTHER_ZONE)).toBe(`每天 09:00（${OTHER_ZONE}）`)
+    expect(cronCadence('*/5 * * * *', OTHER_ZONE)).toBe(`*/5 * * * *（${OTHER_ZONE}）`)
+    expect(cronCadence('0 9 * * *', '')).toBe('每天 09:00')
+  })
+
+  it('reads the zone as the browser does: its own zone in another case is no other zone', () => {
+    expect(cronCadence('0 9 * * *', browserTimeZone().toLowerCase())).toBe('每天 09:00')
+  })
+
+  it('notes no zone the browser does not know', () => {
+    expect(cronCadence('0 9 * * *', 'Mars/Olympus')).toBe('每天 09:00')
+  })
+
+  it("shows the server's next check, never one worked out here", () => {
+    expect(monitorNextFire(cron(at(6, 9, 0)), NOW)).toBe(at(6, 9, 0))
+    expect(monitorSchedule(cron(at(6, 9, 0)), NOW)).toBe('每天 09:00 · 下次 12月6日 09:00')
+    expect(monitorSchedule(cron(at(5, 18, 0), '0 18 * * 1-5'), NOW)).toBe(
+      '工作日 18:00 · 下次 18:00'
+    )
+  })
+
+  it('says a cron monitor past its next check is being checked', () => {
+    expect(monitorNextFire(cron(at(5, 9, 0)), NOW)).toBe('checking')
+    expect(monitorNextFire(cron(NOW), NOW)).toBe('checking')
+    expect(monitorSchedule(cron(at(5, 9, 0)), NOW)).toBe('每天 09:00 · 检查中')
   })
 })

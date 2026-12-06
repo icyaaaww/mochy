@@ -16,6 +16,7 @@ import (
 var miscCases = []testCase{
 	{"TypeRoundTrip", withDB(typeRoundTrip)},
 	{"TypeOrderByTime", withDB(typeOrderByTime)},
+	{"TypeZeroTime", withDB(typeZeroTime)},
 	{"TypeNUL", withDB(typeNUL)},
 	{"Isolation", withDB(isolation)},
 	{"IsolateReattach", isolateReattach},
@@ -72,6 +73,26 @@ func typeRoundTrip(t *testing.T, db store.DB) {
 		}
 		if nt != nil || nb != nil || ni != nil || ns != nil || nbs != nil || nj != nil {
 			t.Errorf("NULLs scanned as values: %v %v %v %v %v %v", nt, nb, ni, ns, nbs, nj)
+		}
+		return nil
+	})
+}
+
+// typeZeroTime: the zero time.Time is a value, not NULL: it reads back as
+// the zero time, so a NOT NULL column can hold "unset" as it, and equality
+// on it matches.
+func typeZeroTime(t *testing.T, db store.DB) {
+	mustTx(t, db, func(_ context.Context, tx store.Tx) error {
+		_, err := query.Of(tx).Exec(insertTypes, int64(1), time.Time{}, nil, nil, nil, nil, nil)
+		return err
+	})
+	mustRead(t, db, func(q store.Snapshot) error {
+		var got time.Time
+		if err := query.Of(q).QueryRow("SELECT t FROM st_types WHERE t = ?", time.Time{}).Scan(&got); err != nil {
+			return err
+		}
+		if !got.IsZero() {
+			t.Errorf("zero time read back as %v", got)
 		}
 		return nil
 	})

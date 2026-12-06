@@ -14,6 +14,8 @@ import (
 // lock hold, so no key is ever claimed without its process.
 type proc struct {
 	out  []byte
+	base int64         // the offset of out[0]: the bytes before it were rotated away
+	keep int64         // Cmd.Keep
 	exit *execenv.Exit // set at the seal
 	pgid int           // 0 when nothing runs (fenced, or exec failed)
 	lost bool          // the world restarted under it
@@ -38,6 +40,9 @@ func (x process) Start(ctx context.Context, key execenv.StartKey, c execenv.Cmd)
 	}
 	if len(c.Stdin) > execenv.MaxStdin {
 		return fmt.Errorf("fake: stdin is %d bytes, over %d", len(c.Stdin), execenv.MaxStdin)
+	}
+	if c.Keep < 0 || c.TTY && c.Keep > 0 {
+		return fmt.Errorf("fake: keep %d is negative or on a terminal", c.Keep)
 	}
 	b := x.v.p.b
 	b.mu.Lock()
@@ -80,13 +85,19 @@ func (x process) Read(ctx context.Context, key execenv.StartKey, off int64, max 
 			b.mu.Unlock()
 			return execenv.Chunk{}, execenv.ErrNotFound
 		}
-		if off > int64(len(pr.out)) {
+		size := pr.base + int64(len(pr.out))
+		if off > size {
 			b.mu.Unlock()
-			return execenv.Chunk{}, fmt.Errorf("fake: read off %d past %d", off, len(pr.out))
+			return execenv.Chunk{}, fmt.Errorf("fake: read off %d past %d", off, size)
 		}
-		if n := min(int64(len(pr.out))-off, int64(max)); n > 0 || pr.exit != nil {
-			c := execenv.Chunk{Data: append([]byte(nil), pr.out[off:off+n]...), Next: off + n}
-			if pr.exit != nil && c.Next == int64(len(pr.out)) {
+		from := off
+		if from < pr.base {
+			from = pr.base
+		}
+		if n := min(size-from, int64(max)); n > 0 || pr.exit != nil {
+			i := from - pr.base
+			c := execenv.Chunk{Data: append([]byte(nil), pr.out[i:i+n]...), Next: from + n}
+			if pr.exit != nil && c.Next == size {
 				e := *pr.exit
 				c.Exit = &e
 			}
@@ -133,5 +144,19 @@ func (x process) Wait(ctx context.Context, key execenv.StartKey) (execenv.Exit, 
 		case <-ctx.Done():
 			return execenv.Exit{}, ctx.Err()
 		}
+	}
+}
+
+// rotate drops the whole segments older than the newest keep bytes, as a
+// writer does when a segment fills and the next one starts.
+func (pr *proc) rotate() {
+	if pr.keep == 0 {
+		return
+	}
+	seg := execenv.SegmentSize(pr.keep)
+	newest := (pr.base + int64(len(pr.out))) / seg * seg
+	if low := (newest - pr.keep) / seg * seg; low > pr.base {
+		pr.out = append([]byte(nil), pr.out[low-pr.base:]...)
+		pr.base = low
 	}
 }

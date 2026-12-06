@@ -1,10 +1,30 @@
 import { watch } from 'vue'
 import { isAuthEnabled, onRuntimeApiOriginChange } from '@/shared/api/base'
+import { getTimeZone, setTimeZone } from '@/shared/api/timeZoneApi'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
+import { browserTimeZone, canonicalTimeZone } from '@/shared/utils/timeZone'
 import { useAuth } from '@/features/auth/composables/useAuth'
 
 export const PREFERENCES_RETRY_MS = 2000
 export const PREFERENCES_RETRY_MAX_MS = 30_000
+
+/**
+ * Stores the browser's time zone as the user's when the two differ as the browser reads
+ * them (canonicalTimeZone): the server reads a cron monitor's rule
+ * on the user's clock. A sync that is no longer `isCurrent` once the read answers writes
+ * nothing, so a switched server or account is not written the old one's answer. Best
+ * effort; the next reconnect tries again.
+ */
+export async function syncTimeZone(isCurrent: () => boolean = () => true) {
+  const zone = browserTimeZone()
+  if (!zone) return
+  try {
+    const stored = await getTimeZone()
+    if (isCurrent() && canonicalTimeZone(stored) !== zone) await setTimeZone(zone)
+  } catch (e) {
+    console.warn('time zone: sync failed', e)
+  }
+}
 
 /**
  * Server preferences lifecycle: loads initial values over HTTP on login, origin
@@ -16,7 +36,7 @@ export const PREFERENCES_RETRY_MAX_MS = 30_000
  * tabs without opening a second SSE stream.
  *
  * Reconnects keep the last confirmed values until fresh values replace them;
- * only a real account switch resets them.
+ * only a real account switch resets them. Each one also syncs the time zone.
  */
 export function startPreferencesSync() {
   const prefs = usePreferenceStore()
@@ -50,7 +70,11 @@ export function startPreferencesSync() {
     inFlight = false
     delay = PREFERENCES_RETRY_MS
     clearTimeout(timer)
-    if (!isAuthEnabled || user.value) void load(generation)
+    if (!isAuthEnabled || user.value) {
+      const token = generation
+      void load(token)
+      void syncTimeZone(() => token === generation)
+    }
   }
 
   const refreshIfIdle = () => {

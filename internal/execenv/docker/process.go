@@ -98,6 +98,9 @@ func (pr procs) Start(ctx context.Context, key execenv.StartKey, c execenv.Cmd) 
 	if len(c.Stdin) > execenv.MaxStdin || c.TTY && len(c.Stdin) > 0 {
 		return fmt.Errorf("docker: stdin is %d bytes, over %d or on a terminal", len(c.Stdin), execenv.MaxStdin)
 	}
+	if c.Keep < 0 || c.TTY && c.Keep > 0 {
+		return fmt.Errorf("docker: keep %d is negative or on a terminal", c.Keep)
+	}
 	argv, workDir, err := pr.argv(ctx, c)
 	if err != nil {
 		return err
@@ -113,7 +116,8 @@ func (pr procs) Start(ctx context.Context, key execenv.StartKey, c execenv.Cmd) 
 	if c.Stdin != nil {
 		in = c.Stdin
 	}
-	claim, err := p.sh(ctx, pr.w.id, claimScript, in, r, flag(c.TTY), flag(c.Stdin != nil))
+	claim, err := p.sh(ctx, pr.w.id, claimScript, in, r, flag(c.TTY), flag(c.Stdin != nil),
+		strconv.FormatInt(c.Keep, 10), strconv.FormatInt(execenv.SegmentSize(c.Keep), 10))
 	if err != nil {
 		return err
 	}
@@ -169,62 +173,6 @@ func flag(b bool) string {
 	return "0"
 }
 
-// polled is one poll of a record.
-type polled struct {
-	kind byte // x, l, a sealed; r more output; w nothing new
-	code int
-	size int64
-	exec string
-	data []byte
-}
-
-func (x polled) sealed() bool { return x.kind == 'x' || x.kind == 'l' || x.kind == 'a' }
-
-func (x polled) exit() execenv.Exit {
-	switch x.kind {
-	case 'l':
-		return execenv.Exit{Lost: true}
-	case 'a':
-		return execenv.Exit{Aborted: true}
-	}
-	return exitOf(x.code)
-}
-
-// exitOf reads a shell's exit status: above 128 it is a signal's 128+N,
-// as the old runner's exit codes were.
-func exitOf(code int) execenv.Exit {
-	if code > 128 && code <= 128+64 {
-		return execenv.Exit{Code: -1, Signal: signalName(code - 128)}
-	}
-	return execenv.Exit{Code: code}
-}
-
-// poll reads key's record from off, waiting up to wait for something new.
-func (pr procs) poll(ctx context.Context, key execenv.StartKey, off int64, max int, wait time.Duration) (polled, error) {
-	r, err := pr.w.p.sh(ctx, pr.w.id, pollScript, nil, rec(key), strconv.FormatInt(off, 10), strconv.Itoa(max),
-		strconv.FormatInt(wait.Milliseconds(), 10), strconv.Itoa(int(pendingLimit/time.Second)))
-	if err != nil {
-		return polled{}, err
-	}
-	head, data, _ := bytes.Cut(r.stdout, []byte("\n"))
-	f := strings.Fields(string(head))
-	switch {
-	case len(f) == 1 && f[0] == "gone":
-		return polled{}, fmt.Errorf("%w: key %s", execenv.ErrNotFound, key)
-	case len(f) == 2 && f[0] == "bad":
-		return polled{}, fmt.Errorf("docker: read %s at %d past %s bytes", key, off, f[1])
-	case len(f) != 5 || len(f[0]) != 1:
-		return polled{}, fmt.Errorf("docker: poll %s: %q %s", key, head, bytes.TrimSpace(r.stderr))
-	}
-	x := polled{kind: f[0][0], exec: f[3], data: data}
-	x.code, _ = strconv.Atoi(f[1])
-	x.size, _ = strconv.ParseInt(f[2], 10, 64)
-	if n, _ := strconv.Atoi(f[4]); n != len(data) {
-		return polled{}, fmt.Errorf("docker: poll %s: %d bytes, header says %d", key, len(data), n)
-	}
-	return x, nil
-}
-
 // pollWait is the wait of one poll under ctx: up to 5s, ending a little
 // before ctx's deadline so the reply comes back in time.
 func pollWait(ctx context.Context) (time.Duration, bool) {
@@ -257,7 +205,7 @@ func (pr procs) Read(ctx context.Context, key execenv.StartKey, off int64, max i
 		if err != nil {
 			return execenv.Chunk{}, err
 		}
-		c := execenv.Chunk{Data: x.data, Next: off + int64(len(x.data))}
+		c := execenv.Chunk{Data: x.data, Next: x.from + int64(len(x.data))}
 		if x.sealed() && c.Next == x.size {
 			e := x.exit()
 			c.Exit = &e

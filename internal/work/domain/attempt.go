@@ -47,23 +47,45 @@ func (it *Item) TakeOver(lease kernel.LeaseRef, holder HolderID, now time.Time) 
 	return append(evs, it.start(lease, holder, now)), nil
 }
 
+// Progress records that the attempt under lease committed progress of its
+// own: the item's failures count from zero again, as after a success, so
+// an owner whose one attempt runs long and commits on the way does not
+// add an interruption between commits to one before them. It reports
+// whether the count changed; lease must equal the attempt's lease.
+func (it *Item) Progress(lease kernel.LeaseRef) (bool, error) {
+	if err := it.current(lease); err != nil {
+		return false, err
+	}
+	changed := it.s.Failures > 0
+	it.s.Failures = 0
+	return changed, nil
+}
+
 // End closes the current attempt. lease must equal the attempt's lease.
 func (it *Item) End(lease kernel.LeaseRef, out Outcome, now time.Time) ([]Event, error) {
-	s := &it.s
-	switch {
-	case s.State.Terminal():
-		return nil, ErrTerminal
-	case s.State != Running:
-		return nil, fmt.Errorf("%w: item is %v", ErrStaleAttempt, s.State)
-	case lease.Key != s.FenceKey:
-		return nil, ErrFenceMismatch
-	case lease.Gen != s.Attempt.Lease.Gen:
-		return nil, fmt.Errorf("%w: gen %d, current %d", ErrStaleAttempt, lease.Gen, s.Attempt.Lease.Gen)
+	if err := it.current(lease); err != nil {
+		return nil, err
 	}
 	if err := ValidateOutcome(out); err != nil {
 		return nil, err
 	}
 	return it.finish(out, now), nil
+}
+
+// current checks that lease is the lease of the item's running attempt.
+func (it *Item) current(lease kernel.LeaseRef) error {
+	s := &it.s
+	switch {
+	case s.State.Terminal():
+		return ErrTerminal
+	case s.State != Running:
+		return fmt.Errorf("%w: item is %v", ErrStaleAttempt, s.State)
+	case lease.Key != s.FenceKey:
+		return ErrFenceMismatch
+	case lease.Gen != s.Attempt.Lease.Gen:
+		return fmt.Errorf("%w: gen %d, current %d", ErrStaleAttempt, lease.Gen, s.Attempt.Lease.Gen)
+	}
+	return nil
 }
 
 func (it *Item) checkNewLease(lease kernel.LeaseRef, lastGen int64) error {

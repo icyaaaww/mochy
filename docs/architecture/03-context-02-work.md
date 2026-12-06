@@ -53,7 +53,7 @@ Item 是一个持久的工作单元，到了时间就可以被认领。它是本
 6. **进了终态就出不来。** Succeeded、Dead、Cancelled 三种终态进入后不再离开，之后只能 Purge（清除）。对终态项调 Wake、Reschedule、Claim 或 End，都返回 `ErrTerminal`。
 7. **work 不存业务取消。** 条目上没有取消标记，停止请求写在 execution 的执行行上（stopping，D-r4-2）。只有 `AttemptNo==0`（从没启动过）的 Scheduled 条目，能由 Void 直接进入 Cancelled；其余条目 Void 返回 `ErrNotVoidable`、状态不变，调用方改为 Wake 叫醒持有者。启动过的条目只能由某次 attempt 在自己的 fence 下以 Cancelled 或 Succeeded 结束；预算耗尽时进入 Dead。
 8. **停靠只认 Parked 加 WaitGen。** attempt 以 Parked（停靠，等外部唤醒）结束时，只有 WaitGen 没变、也没有 Next 才真的停靠，否则回到 Scheduled（见第 10 条）；停靠可以带 Next，到点重跑（前台截止，D-r4-4、D-r4-19）。持有者读到执行行是 stopping，就以 stopped 结束，不返回停靠（D-r4-16）。
-9. **重试预算。** ConsecutiveFailures（连续失败数）只在 Failed、TimedOut、Abandoned 时累加；Succeeded、Yielded、Parked、Cancelled 把它清零。达到 `KindSpec.MaxAttempts` 时进入 Dead。
+9. **重试预算。** ConsecutiveFailures（连续失败数）只在 Failed、TimedOut、Abandoned 时累加；Succeeded、Yielded、Parked、Cancelled 把它清零；还在跑的 attempt 也可以经 `ProgressTx` 把它清零。达到 `KindSpec.MaxAttempts` 时进入 Dead。
 10. **防止唤醒丢失。** WaitGen（唤醒代数）只增不减，只有 Wake 和 Reschedule 会让它加一，其中 Reschedule 只在 Running 时加一。attempt 结束时，如果 WaitGen 已经不等于认领时记下的值，说明执行期间有人调过 Wake 或 Reschedule。这时下一个状态不能是 Parked，也不能是没有后续的 Succeeded，必须回到 Scheduled@RerunAt（D-int-69）。
 11. **Wake 和 Reschedule 的区别。**
     - Wake 只会把 Due（到期时间）和 RerunAt（重跑时间）往前提（取 min）。
@@ -219,6 +219,7 @@ ClaimableView 只用来挑候选，是 Item 表里内嵌的一份投影（专门
 | Queue.RescheduleTx | command（调用方的事务里） | `tx, ItemRef, at`，零 at 是现在 | error（ErrInvalidRef、ErrTerminal、ErrNotFound） | Items, kernel.Clock |
 | Queue.VoidTx | command（调用方的事务里） | `tx, ItemRef` | error（ErrInvalidRef、ErrNotVoidable、ErrTerminal、ErrNotFound） | Items, kernel.Clock |
 | Queue.EndTx | command（调用方的事务里） | `tx, lease, Outcome` | error；lease 下没有在跑的条目时什么都不做 | Items, kernel.Clock |
+| Queue.ProgressTx | command（调用方的事务里） | `tx, lease` | error；把 lease 正在跑的条目的连续失败数清零，已是零或 lease 下没有在跑的条目时什么都不写。长期运行的持有者有了进展时调，接管之间的成功才不会被累计到 Dead | Items |
 | Drain | command | `grace`，来自 SIGTERM 入口 | grace 内没能自己让出的 attempt 数 | Items |
 | ClaimLoop | job | 本地 kinds、每个 kind 的空闲槽位 | 无 | Items, Process, Hints, kernel.Clock |
 | ClaimLocal.In | command（准入方、loop 的后台写在自己的事务里调，D-r4b-1、D-ci-2） | Tx、`LocalClaim{Kind, ItemID, FenceKey}` | `ErrNoLocalSlot`（没认领，什么也没写）或 Acquire 的错误 | Items, Process, kernel.Clock |
@@ -285,6 +286,7 @@ type Items interface {
 	VoidTx(ctx context.Context, tx store.Tx, ref ItemRef, now time.Time) error // 只对没启动过的 Scheduled 条目，其余 ErrNotVoidable
 	LiveTx(ctx context.Context, tx store.Tx, kind domain.KindName, prefix string) ([]LiveItem, error) // 读某个 kind 里去重键以 prefix 开头的活跃条目，不加锁
 	EndTx(ctx context.Context, tx store.Tx, lease kernel.LeaseRef, out domain.Outcome, now time.Time) error
+	ProgressTx(ctx context.Context, tx store.Tx, lease kernel.LeaseRef) error // 清零在跑条目的连续失败数，不结束 attempt
 	Candidates(ctx context.Context, kinds []domain.KindName, now time.Time, limit int) (Round, error) // 一轮认领的一次读，D-h2-1
 	Orphans(ctx context.Context, kinds []domain.KindName) ([]domain.ClaimableView, error) // holder 是本进程的 Running 条目，收到 Resync 时用
 	Acquire(ctx context.Context, id domain.ItemID, now time.Time, spec domain.KindSpec) (AttemptInput, error)

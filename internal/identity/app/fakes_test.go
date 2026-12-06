@@ -30,6 +30,9 @@ type fakeAccounts struct {
 	raceCreate *domain.Account
 	saveErr    error
 	saves      []domain.ProfileChanged
+	// racing saves lose to a concurrent write: each moves the stored
+	// version on before it compares.
+	racing int
 }
 
 func newFakeAccounts() *fakeAccounts {
@@ -87,6 +90,11 @@ func (f *fakeAccounts) Save(_ context.Context, acc domain.Account, ver uint64, e
 		return f.saveErr
 	}
 	r, ok := f.rows[acc.Ref()]
+	if ok && f.racing > 0 {
+		f.racing--
+		r.ver++
+		f.rows[acc.Ref()] = r
+	}
 	if !ok || r.ver != ver {
 		return ErrVersionConflict
 	}

@@ -135,6 +135,9 @@ const (
 	// BranchDeleted: the target branch, or the user's conversation it
 	// belongs to, was deleted.
 	BranchDeleted
+	// Unreadable: a cron monitor's stored rule or zone does not read on
+	// this server (Monitor.Unreadable); it ends failed without a check.
+	Unreadable
 )
 
 // Outcome is one tick's conclusion with what its commit records.
@@ -146,7 +149,7 @@ type Outcome struct {
 	Hash   string
 	Exit   *int
 	Output string
-	// Error is the server-written reason of Failed, or of Gone.
+	// Error is the server-written reason of Failed, Gone or Unreadable.
 	Error string
 }
 
@@ -178,7 +181,7 @@ func Classify(c Check, lastEventHash string) Outcome {
 	case c.TimedOut || c.Exit != nil && c.Exit.Signal != "":
 		// One text for both: an attempt that takes over after the kill only
 		// sees the signal, and concludes as the one that killed.
-		return failed("the check was killed before it exited; a check is killed after %ds and must exit on its own each tick: no loop, sleep or --watch", int(CheckTimeout/time.Second))
+		return failed("the check was killed before it exited; a check is killed after %ds and must exit on its own each tick: no loop, sleep or --watch. To follow a command that keeps running, create a stream: the command alone, without interval_ms, at or cron", int(CheckTimeout/time.Second))
 	case c.Exit == nil || c.Exit.Lost:
 		return failed("the check's process was lost before it exited")
 	case c.Exit.Aborted:

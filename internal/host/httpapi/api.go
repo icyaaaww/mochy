@@ -8,6 +8,7 @@ import (
 
 	"github.com/mochyai/mochy/internal/host/app"
 	"github.com/mochyai/mochy/internal/identity"
+	identityhttp "github.com/mochyai/mochy/internal/identity/httpapi"
 )
 
 // apiStreamPatterns are the long-lived SSE and WebSocket routes under /api/v1/
@@ -64,6 +65,9 @@ func apiMux(c Config) http.Handler {
 		for _, p := range patterns {
 			mux.Handle(prefixAPI(p), c.Rest(http.StripPrefix("/api", h)))
 		}
+	}
+	if c.TimeZone != nil {
+		mux.Handle(prefixAPI(identityhttp.TimeZonePath), c.Rest(http.StripPrefix("/api", c.TimeZone)))
 	}
 	if c.Daemon != nil {
 		mux.Handle("/api/machine/", http.StripPrefix("/api", c.Daemon))

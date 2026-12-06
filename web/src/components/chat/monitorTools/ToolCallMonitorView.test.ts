@@ -38,6 +38,15 @@ const calls = [
     outcome: '1 个',
     detail: '已过期 · 已触发 3 次',
   },
+  {
+    name: 'MonitorOutput',
+    title: '查看 Monitor 输出',
+    args: { task_id: 'm1', from: 1460 },
+    result: { task_id: 'm1', from: 1460, to: 1470, text: 'ERROR one\n' },
+    header: '',
+    outcome: '字节 1460–1470',
+    detail: 'ERROR one',
+  },
 ]
 
 describe('Monitor tool bubbles', () => {

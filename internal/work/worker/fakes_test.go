@@ -100,6 +100,7 @@ func (f *items) LiveTx(context.Context, store.Tx, domain.KindName, string) ([]ap
 func (f *items) EndTx(context.Context, store.Tx, kernel.LeaseRef, domain.Outcome, time.Time) error {
 	return errUnused
 }
+func (f *items) ProgressTx(context.Context, store.Tx, kernel.LeaseRef) error { return errUnused }
 func (f *items) Get(context.Context, app.ItemRef) (domain.Item, []domain.AttemptRecord, error) {
 	return domain.Item{}, nil, errUnused
 }

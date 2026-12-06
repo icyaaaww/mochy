@@ -3,8 +3,8 @@ package wire
 import (
 	"fmt"
 	"log/slog"
+	"net/http"
 
-	filesapp "github.com/mochyai/mochy/internal/files/app"
 	"github.com/mochyai/mochy/internal/host/app"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/identity"
@@ -22,23 +22,24 @@ type identityStack struct {
 	// Account serves the old frontend's account routes; nil when the
 	// provider has no interactive login (local).
 	Account identity.AccountRoutes
+	// TimeZone serves the user's time zone in every form.
+	TimeZone http.Handler
 }
 
 // identity constructs the plan's identity provider over db's sessions and
-// login states, with the profiles kept in the owner's files.
-func (a *Assembler) identity(plan hostdomain.DeploymentPlan, db store.DB, space *filesapp.Space, clk kernel.Clock) (identityStack, error) {
+// login states, with the user's profiles.
+func (a *Assembler) identity(plan hostdomain.DeploymentPlan, db store.DB, profiles *identityapp.Profiles, clk kernel.Clock) (identityStack, error) {
 	mk, ok := a.cat.Identity[plan.Identity]
 	if !ok {
 		return identityStack{}, fmt.Errorf("%w: identity %s", app.ErrProviderNotLinked, plan.Identity)
 	}
 	accounts := identitydata.NewAccounts(db)
-	profiles := identityapp.NewProfiles(accounts, identitydata.Avatars{Space: space}, slog.Default())
 	sessions := identityapp.NewSessions(accounts, identitydata.NewSessions(db), profiles, clk, slog.Default())
 	idp, err := mk(plan.Cfg, identity.BuiltinDeps{Sessions: sessions, LoginStates: identitydata.NewLoginStates(db)})
 	if err != nil {
 		return identityStack{}, err
 	}
-	st := identityStack{IdentityProvider: idp}
+	st := identityStack{IdentityProvider: idp, TimeZone: identityhttp.TimeZone(profiles)}
 	if idp.Provider.Routes() != nil {
 		st.Account = identityhttp.New(profiles)
 	}

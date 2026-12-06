@@ -7,12 +7,12 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 )
 
 // A process record is <world>/procs/<hash(StartKey)>/: the directory is the
-// claim (mkdir), out holds the merged output, meta.json the command's
+// claim (mkdir), out holds the merged output (with Keep, out and out.N are
+// its segments; see segPath), meta.json the command's
 // group and the shim that runs it, exit.json the sealed exit with the
 // output size at the seal, which the shim writes. A terminal's record has
 // the input fifo in as well (on Windows a named pipe instead). On Windows
@@ -98,17 +98,6 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	return writeAtomic(path, b)
-}
-
-func outSize(rec string) (int64, error) {
-	fi, err := os.Stat(filepath.Join(rec, "out"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	return fi.Size(), nil
 }
 
 // state returns the sealed exit of rec, or ok=false while it runs. A

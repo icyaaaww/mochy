@@ -238,3 +238,34 @@ func testCallQuestionsSnapshot(t *testing.T, h *harness) {
 		}
 	}
 }
+
+// testUnclaimedByKey: an item queued under a key waits until a run claims
+// it or it is withdrawn; another owner's key, or none, never waits.
+func testUnclaimedByKey(t *testing.T, h *harness) {
+	ctx := context.Background()
+	unclaimed := func(owner, key string) bool {
+		t.Helper()
+		ok, err := h.svc.Unclaimed(ctx, kernel.OwnerID(owner), domain.IdempotencyKey(key))
+		must(t, "unclaimed", err)
+		return ok
+	}
+	h.enqueue(taskNotice("o1", "b1", "n1"))
+	gone, _ := h.enqueue(taskNotice("o1", "b1", "n2"))
+	if !unclaimed("o1", "n1") || !unclaimed("o1", "n2") {
+		t.Fatal("a queued notice does not wait")
+	}
+	if unclaimed("o2", "n1") || unclaimed("o1", "none") {
+		t.Fatal("another owner's key, or a key never queued, waits")
+	}
+	must(t, "withdraw", app.NewWithdrawItem(h.atomic()).Do(ctx, principal("o1"), gone.ID()))
+	if unclaimed("o1", "n2") {
+		t.Fatal("a withdrawn notice still waits")
+	}
+	must(t, "claim", h.tx(func(r app.Repos) error {
+		_, err := app.ClaimIn(ctx, r, "b1", "run-1", domain.RoundBoundary)
+		return err
+	}))
+	if unclaimed("o1", "n1") {
+		t.Fatal("a claimed notice still waits")
+	}
+}

@@ -160,7 +160,7 @@ function parseOutputRef(value: unknown): ToolOutputMeta | undefined {
   }
 }
 
-const MONITOR_NOTICE_STATUSES = new Set(['fired', 'check_failing', 'environment_gone'])
+const MONITOR_NOTICE_STATUSES = new Set(['fired', 'check_failing', 'environment_gone', 'exited'])
 
 function parseMonitorReminder(meta: Record<string, unknown>): SystemReminder | undefined {
   const { monitor_id: id, description, output, status, exit } = meta
@@ -177,7 +177,7 @@ function parseMonitorReminder(meta: Record<string, unknown>): SystemReminder | u
     type: 'monitor',
     monitor_id: id,
     description,
-    status: status as 'fired' | 'check_failing' | 'environment_gone',
+    status: status as 'fired' | 'check_failing' | 'environment_gone' | 'exited',
     output,
     ...(typeof exit === 'number' ? { exit } : {}),
   }

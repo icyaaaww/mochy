@@ -34,10 +34,17 @@ type machineRig struct {
 
 func newMachineRig(t *testing.T, flags ...string) *machineRig {
 	t.Helper()
+	return newMachineRigOn(t, pgEngine, flags...)
+}
+
+// newMachineRigOn is newMachineRig on eng's database. On SQLite only one
+// server runs at a time: its restart is restartInPlace.
+func newMachineRigOn(t *testing.T, eng engine, flags ...string) *machineRig {
+	t.Helper()
 	if !supported() {
 		t.Skip("the mochy client runs commands on darwin and linux only")
 	}
-	dsn, dir := pgEngine.dsn(t), t.TempDir()
+	dsn, dir := eng.dsn(t), t.TempDir()
 	r := &machineRig{t: t, dir: dir, flags: flags, up: fakeoai.New(t)}
 	r.a = startServer(t, "A", dsn, filepath.Join(dir, "a"), r.serverFlags()...)
 	r.preset = r.a.configure(r.up, "shell")
@@ -115,6 +122,16 @@ func (r *machineRig) handOver() {
 	}
 	r.pc.proxy.online(r.b.addr())
 	r.a.terminate()
+	eventually(r.t, "the computer online on B", func() bool { return r.b.online(r.pc.id) })
+}
+
+// restartInPlace is the restart of a single server: A stops, then B
+// starts on its database and the computer connects to B.
+func (r *machineRig) restartInPlace() {
+	r.t.Helper()
+	r.a.terminate()
+	r.b = startServer(r.t, "B", r.a.dsn, filepath.Join(r.dir, "b"), r.serverFlags()...)
+	r.pc.proxy.online(r.b.addr())
 	eventually(r.t, "the computer online on B", func() bool { return r.b.online(r.pc.id) })
 }
 

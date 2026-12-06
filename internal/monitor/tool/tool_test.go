@@ -26,8 +26,9 @@ func TestMonitorToolParameters(t *testing.T) {
 		fields   string
 		required string
 	}{
-		{toolsdomain.ToolMonitor, "at command description expires_in_ms interval_ms prompt recurring", "description prompt"},
+		{toolsdomain.ToolMonitor, "at command cron description expires_in_ms interval_ms prompt recurring timezone", "description prompt"},
 		{toolsdomain.ToolMonitorList, "", ""},
+		{toolsdomain.ToolMonitorOutput, "from max_bytes task_id", "from task_id"},
 	} {
 		info := infoOf(t, tc.name)
 		sc, err := info.ParamsOneOf.ToJSONSchema()
@@ -54,13 +55,18 @@ func TestMonitorToolParameters(t *testing.T) {
 }
 
 // Monitor is a shell tool that does not need a world by its traits: one
-// without a command runs on a branch with no environment. MonitorList is in
-// every run. Both are safe to dispatch again.
+// without a command runs on a branch with no environment; its
+// CompatVersion moved to 2 when a command alone became a stream and to 3
+// when cron came, so open epochs bake it again. MonitorList and
+// MonitorOutput, which only read, are in every run. All are safe to
+// dispatch again.
 func TestMonitorToolTraits(t *testing.T) {
 	want := map[string]tool.Traits{
 		toolsdomain.ToolMonitor: {Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
-			Group: toolsapp.GroupShell, NoSpill: true},
+			Group: toolsapp.GroupShell, NoSpill: true, CompatVersion: 3},
 		toolsdomain.ToolMonitorList: {Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
+			Group: toolsapp.GroupShell, NoSpill: true, EveryRun: true},
+		toolsdomain.ToolMonitorOutput: {Idempotent: tool.Yes, Yieldable: tool.No, ConcurrentSafe: tool.Yes,
 			Group: toolsapp.GroupShell, NoSpill: true, EveryRun: true},
 	}
 	tools := monitortool.Tools(nil)
@@ -76,7 +82,7 @@ func TestMonitorToolTraits(t *testing.T) {
 		w, ok := want[info.Name]
 		if !ok || got.Idempotent != w.Idempotent || got.Yieldable != w.Yieldable || got.ConcurrentSafe != w.ConcurrentSafe ||
 			got.Group != w.Group || got.NoSpill != w.NoSpill || got.EveryRun != w.EveryRun || got.Needs != (tool.Needs{}) ||
-			got.Defers != w.Defers || len(got.Modes) != 0 {
+			got.Defers != w.Defers || len(got.Modes) != 0 || got.CompatVersion != w.CompatVersion {
 			t.Errorf("%s traits = %+v, want %+v", info.Name, got, w)
 		}
 	}
@@ -98,7 +104,20 @@ func TestMonitorDescriptionCarriesItsRules(t *testing.T) {
 		"At most 1 MiB",
 		"identical to the last event is skipped until a tick with empty output comes between",
 		"not timestamps",
-		"exactly one of interval_ms (repeating) and at",
+		"interval_ms (repeating), at (once) or cron (a wall-clock rule): a clock",
+		"command alone, with none of interval_ms, at and cron: a stream",
+		"grep --line-buffered",
+		"fflush()",
+		"do not end the pipe with head",
+		"2>/dev/null",
+		"silence does not mean all is well",
+		"Do not use a stream to wait for one thing",
+		"MonitorOutput reads them",
+		"uses the settings of this conversation's last run",
+		"is a cron rule in the user's time zone",
+		"For one time, add recurring false",
+		"names the zone used, with time_zone_defaulted when the user has none set and UTC was taken, and the next fire time with its offset",
+		"at is for an absolute or relative instant",
 		"needs a larger expires_in_ms",
 		"run `date` before you use at",
 		"call MonitorList before creating one",
@@ -140,6 +159,28 @@ func TestMonitorReturnsItsIDAndAbsoluteTimes(t *testing.T) {
 		}
 		if n := len(f.list("o1", "t1")); n != 3 {
 			t.Fatalf("%d monitors, want 3", n)
+		}
+	})
+}
+
+// A cron monitor's result names the zone it runs in and gives its first
+// firing on that zone's clock with the offset.
+func TestMonitorCronNamesItsZone(t *testing.T) {
+	both(t, func(t *testing.T, f *fx) {
+		f.open("o1", "t1", "b1")
+		for _, c := range []struct{ args, want string }{
+			{`{"description":"report","prompt":"write it","cron":"0 9 * * *"}`,
+				`"next_fire_at":"2026-12-05T09:00:00+08:00","expires_at":"2026-12-11T09:00:00Z","time_zone":"Asia/Shanghai"}`},
+			{`{"description":"report","prompt":"write it","cron":"0 9 * * *","timezone":"Europe/London"}`,
+				`"next_fire_at":"2026-12-05T09:00:00Z","expires_at":"2026-12-11T09:00:00Z","time_zone":"Europe/London"}`},
+			{`{"description":"report","prompt":"write it","cron":"0 9 * * *","timezone":"America/New_York"}`,
+				`"next_fire_at":"2026-12-04T09:00:00-05:00","expires_at":"2026-12-11T09:00:00Z","time_zone":"America/New_York"}`},
+		} {
+			sc := f.scope("o1", "t1", "b1")
+			got := ok(t, f.exec(sc, toolsdomain.ToolMonitor, c.args))
+			if want := `{"task_id":"` + string(domain.NewID(sc.Exec)) + `",` + c.want; got != want {
+				t.Errorf("%s: result %s, want %s", c.args, got, want)
+			}
 		}
 	})
 }
@@ -213,7 +254,7 @@ func TestMonitorRefusalsWriteNothing(t *testing.T) {
 			{`{"description":"d","prompt":"","interval_ms":600000}`, "prompt must not be empty"},
 			{`{"description":"d","prompt":"p","interval_ms":60000,"command":"  "}`, "command must not be blank"},
 			{`{"description":"d","prompt":"p","interval_ms":60000}`, "the least for this monitor is 600000"},
-			{`{"description":"d","prompt":"p","at":"2026-12-04T10:00:00Z","recurring":true}`, "at fires once"},
+			{`{"description":"d","prompt":"p","at":"2026-12-04T10:00:00Z","recurring":true}`, "at fires once; use interval_ms or cron to repeat"},
 			{`{"description":"d","prompt":"p","at":"2026-12-04 10:00"}`, "not an RFC 3339 time"},
 			{`{"description":"d","prompt":"p","at":"2026-12-20T10:00:00Z"}`, "pass expires_in_ms of at least"},
 			{`{"description":"d","prompt":"p","interval_ms":600000,"expires_in_ms":0}`, "it must be positive"},

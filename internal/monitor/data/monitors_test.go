@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +38,8 @@ func TestMonitors(t *testing.T) {
 			{"MissingIsNotFound", testMissing},
 			{"TimesKeepMicroseconds", testTimesKeepMicroseconds},
 			{"AdvanceOnlyTheDueTickOfAnActiveRow", testAdvance},
+			{"StreamRoundTripsItsZeroTimes", testStreamRoundTrip},
+			{"AdvanceAStreamOnlyFromItsCursor", testAdvanceStream},
 			{"StopWithinReach", testStop},
 			{"EndOnlyAnActiveRow", testEnd},
 			{"CountActiveByConversation", testCountActive},
@@ -137,9 +141,16 @@ type changed struct {
 	ok bool
 }
 
+// advance commits m from the clock monitor's tick at tick.
 func advance(t *testing.T, db store.DB, m domain.Monitor, tick time.Time) bool {
 	t.Helper()
-	ok, err := in(t, db, func(r app.Repo) (bool, error) { return r.Advance(m, tick) })
+	return advanceFrom(t, db, m, domain.Monitor{NextAt: tick})
+}
+
+// advanceFrom commits m from the row's progress in from.
+func advanceFrom(t *testing.T, db store.DB, m, from domain.Monitor) bool {
+	t.Helper()
+	ok, err := in(t, db, func(r app.Repo) (bool, error) { return r.Advance(m, from) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +194,40 @@ func testRoundTrip(t *testing.T, db store.DB) {
 		got.HasCommand() || !got.EndedAt.IsZero() || !got.Active() {
 		t.Fatalf("at monitor read back\n%+v\nwant\n%+v", got, bare)
 	}
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, o := "0 9 * * 1-5", c.origin(false)
+	o.Zone, o.ZoneDefaulted = shanghai, true
+	wall, err := domain.Admit(domain.Request{Description: "report", Prompt: "write it", Cron: &rule}, o, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The zone is stored by its name and loaded again; that it was a
+	// default is the creating call's only.
+	got = insert(t, db, wall)
+	want := wall
+	want.Zone, want.ZoneDefaulted = got.Zone, false
+	if got != want || got.Cron != rule || got.ZoneName() != "Asia/Shanghai" || got.Interval != 0 || !got.At.IsZero() {
+		t.Fatalf("cron monitor read back\n%+v\nwant\n%+v", got, want)
+	}
+	// A stored zone this server does not load reads back by name, so its
+	// tick can end it failed and say which.
+	// "" and "Local" load as UTC and the host's zone, so they count as
+	// not loading too.
+	for _, name := range []string{"Gone/Zone", "", "Local"} {
+		o = c.origin(false)
+		o.Zone = time.FixedZone(name, 0)
+		gone, err := domain.Admit(domain.Request{Description: "report", Prompt: "write it", Cron: &rule}, o, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = insert(t, db, gone)
+		if got.Zone != nil || got.ZoneUnloaded != name || !strings.Contains(got.Unreadable(), fmt.Sprintf("%q", name)) {
+			t.Fatalf("a zone that does not load: %+v", got)
+		}
+	}
 }
 
 // The create use case looks a call up before it inserts; the unique
@@ -219,7 +264,9 @@ func testMissing(t *testing.T, db store.DB) {
 			t.Errorf("%s: %v, want not found", name, err)
 		}
 	}
-	ok, err := in(t, db, func(r app.Repo) (bool, error) { return r.Advance(domain.Monitor{ID: "mnone", NextAt: t0}, t0) })
+	ok, err := in(t, db, func(r app.Repo) (bool, error) {
+		return r.Advance(domain.Monitor{ID: "mnone", NextAt: t0}, domain.Monitor{NextAt: t0})
+	})
 	if err != nil || ok {
 		t.Fatalf("advance of a missing row: %v %v", ok, err)
 	}
@@ -489,5 +536,66 @@ func testPurgeEnded(t *testing.T, db store.DB) {
 		if gone(t, db, m.ID) {
 			t.Fatalf("%s was purged", m.ID)
 		}
+	}
+}
+
+// stream is a stream monitor of c created at created, with no expiry
+// unless expires is set.
+func (c conv) stream(t *testing.T, created time.Time, expires *int64) domain.Monitor {
+	t.Helper()
+	cmd := "tail -f log | grep --line-buffered ERROR"
+	m, err := domain.Admit(domain.Request{Description: "watch log", Prompt: "report", Command: &cmd, ExpiresInMS: expires},
+		c.origin(false), created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func testStreamRoundTrip(t *testing.T, db store.DB) {
+	c := newConv()
+	m := c.stream(t, t0, nil)
+	if !m.NextAt.IsZero() || !m.ExpiresAt.IsZero() {
+		t.Fatalf("a stream without an expiry admits next %v, expires %v", m.NextAt, m.ExpiresAt)
+	}
+	if got := insert(t, db, m); got != m || !got.NextAt.IsZero() || !got.ExpiresAt.IsZero() {
+		t.Fatalf("read back\n%+v\nwant\n%+v", got, m)
+	}
+	if got := get(t, db, m.ID); got.Source() != domain.SourceStream {
+		t.Fatalf("source %v, want a stream", got.Source())
+	}
+	ms := domain.MaxExpiry.Milliseconds()
+	timed := insert(t, db, c.stream(t, t0, &ms))
+	if !timed.ExpiresAt.Equal(t0.Add(domain.MaxExpiry)) || !timed.NextAt.IsZero() {
+		t.Fatalf("a stream with an expiry reads back expires %v, next %v", timed.ExpiresAt, timed.NextAt)
+	}
+}
+
+func testAdvanceStream(t *testing.T, db store.DB) {
+	m := insert(t, db, newConv().stream(t, t0, nil))
+	next := m
+	next.StreamOffset, next.Fires, next.LastFiredAt = 4096, 1, t0.Add(time.Second)
+	if !advanceFrom(t, db, next, m) {
+		t.Fatal("the delivery from the cursor did not commit")
+	}
+	if got := get(t, db, m.ID); got != next {
+		t.Fatalf("after the delivery\n%+v\nwant\n%+v", got, next)
+	}
+	// A redo from the old cursor, or a holder that read from elsewhere.
+	stale := next
+	stale.StreamOffset, stale.Fires = 8192, 9
+	if advanceFrom(t, db, stale, m) {
+		t.Fatal("a delivery from a cursor already moved committed")
+	}
+	ended := next
+	ended.StreamOffset, ended.EndReason, ended.EndedAt = 5000, domain.EndExited, t0.Add(time.Minute)
+	if !advanceFrom(t, db, ended, next) {
+		t.Fatal("the last delivery did not commit")
+	}
+	if advanceFrom(t, db, ended, ended) {
+		t.Fatal("an ended stream advanced")
+	}
+	if got := get(t, db, m.ID); got != ended {
+		t.Fatalf("after the end\n%+v\nwant\n%+v", got, ended)
 	}
 }

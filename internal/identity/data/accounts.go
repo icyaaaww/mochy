@@ -25,7 +25,7 @@ var _ app.Accounts = (*Accounts)(nil)
 
 func NewAccounts(db store.DB) *Accounts { return &Accounts{db: db} }
 
-const accountCols = `issuer, subject, owner, display_name, avatar_kind, avatar_key, version`
+const accountCols = `issuer, subject, owner, display_name, avatar_kind, avatar_key, time_zone, version`
 
 // legacyAuthority fills the columns the previous release still reads:
 // authority "local" keeps it from overwriting the profile with IdP claims
@@ -49,7 +49,7 @@ func (a *Accounts) get(ctx context.Context, stmt string, args ...any) (domain.Ac
 		q := query.Of(rh)
 
 		return q.QueryRow(stmt, args...).Scan(&s.Ref.Issuer, &s.Ref.Subject, &s.Owner,
-			&s.DisplayName, &s.Avatar.Kind, &s.Avatar.Key, &ver)
+			&s.DisplayName, &s.Avatar.Kind, &s.Avatar.Key, &s.TimeZone, &ver)
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		return domain.Account{}, 0, fmt.Errorf("identity/data: account: %w", app.ErrNotFound)
@@ -106,8 +106,8 @@ func (a *Accounts) Create(ctx context.Context, acc domain.Account, _ domain.Acco
 	s := acc.Snapshot()
 	err := a.db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 		res, err := query.Of(tx).Exec(`INSERT INTO identity_accounts (`+accountCols+`, authority, avatar_url)
-			VALUES (?, ?, ?, ?, ?, ?, 1, ?, '') ON CONFLICT DO NOTHING`,
-			s.Ref.Issuer, s.Ref.Subject, s.Owner, s.DisplayName, s.Avatar.Kind, s.Avatar.Key, legacyAuthority)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, '') ON CONFLICT DO NOTHING`,
+			s.Ref.Issuer, s.Ref.Subject, s.Owner, s.DisplayName, s.Avatar.Kind, s.Avatar.Key, s.TimeZone, legacyAuthority)
 		if err != nil {
 			return err
 		}
@@ -131,9 +131,9 @@ func (a *Accounts) Save(ctx context.Context, acc domain.Account, expectedVersion
 	s := acc.Snapshot()
 	err := a.db.InTx(ctx, func(_ context.Context, tx store.Tx) error {
 		res, err := query.Of(tx).Exec(`UPDATE identity_accounts
-			SET display_name = ?, avatar_kind = ?, avatar_url = '', avatar_key = ?, authority = ?, version = version + 1
+			SET display_name = ?, avatar_kind = ?, avatar_url = '', avatar_key = ?, time_zone = ?, authority = ?, version = version + 1
 			WHERE issuer = ? AND subject = ? AND version = ?`,
-			s.DisplayName, s.Avatar.Kind, s.Avatar.Key, legacyAuthority, s.Ref.Issuer, s.Ref.Subject, expectedVersion)
+			s.DisplayName, s.Avatar.Kind, s.Avatar.Key, s.TimeZone, legacyAuthority, s.Ref.Issuer, s.Ref.Subject, expectedVersion)
 		if err != nil {
 			return err
 		}

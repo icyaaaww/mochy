@@ -15,6 +15,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	// A cron monitor's zone resolves the same whether or not the host has
+	// a time zone database.
+	_ "time/tzdata"
 
 	"github.com/mochyai/mochy/internal/host/app"
 	hostdata "github.com/mochyai/mochy/internal/host/data"

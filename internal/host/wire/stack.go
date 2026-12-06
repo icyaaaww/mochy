@@ -23,6 +23,8 @@ import (
 	"github.com/mochyai/mochy/internal/host/app"
 	hostdomain "github.com/mochyai/mochy/internal/host/domain"
 	"github.com/mochyai/mochy/internal/hostui"
+	identityapp "github.com/mochyai/mochy/internal/identity/app"
+	identitydata "github.com/mochyai/mochy/internal/identity/data"
 	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	inboxdata "github.com/mochyai/mochy/internal/inbox/data"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
@@ -92,6 +94,9 @@ type stack struct {
 	Activity *activitydata.Store
 	Feed     *actapp.FollowFeed
 	Files    *filesStack
+	// Profiles are the user's own profile: its avatar in the files, its
+	// time zone, which monitor reads too.
+	Profiles *identityapp.Profiles
 	Capture  *captureStack
 	// Memory is nil where the deployment has memory off.
 	Memory           *memoryapp.Service
@@ -178,6 +183,7 @@ func buildStack(ctx context.Context, db store.DB, keys Keys, plan hostdomain.Dep
 		return nil, err
 	}
 	s.Files = fs
+	s.Profiles = identityapp.NewProfiles(identitydata.NewAccounts(db), identitydata.Avatars{Space: fs.Space}, slog.Default())
 	s.Capture = buildCapture(db, plan, cat, s.Clock, s.Conv)
 	defer func() {
 		if err != nil {

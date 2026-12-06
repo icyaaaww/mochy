@@ -11,8 +11,10 @@ import (
 )
 
 // A monitor's notice is shown as one: its id, label, status, what it
-// reports (the output's tail when it fired, the last error when it ended)
-// and the exit code only when it ran a check. It is a notice to every
+// reports (the output's tail or a stream's lines when it fired, a stream's
+// last lines when its command exited, the last error when it ended
+// otherwise), and the exit code only when a command ran and exited, so an
+// exited stream without one was lost. It is a notice to every
 // reader, and streams as a task notification carrying its plain text.
 func TestMonitorNoticeDisplay(t *testing.T) {
 	zero, one := 0, 1
@@ -37,6 +39,17 @@ func TestMonitorNoticeDisplay(t *testing.T) {
 		{"environment gone",
 			domain.MonitorNotice{ID: id, Description: "CI", Prompt: "fix", Status: domain.MonitorEnvironmentGone, Error: "sandbox removed"},
 			`{"system_reminder":{"description":"CI","monitor_id":"` + id + `","output":"sandbox removed","status":"environment_gone","type":"monitor"}}`},
+		{"stream fired",
+			domain.MonitorNotice{ID: id, Description: "QQ", Prompt: "reply", Status: domain.MonitorFired, Fire: 1, Output: "hi",
+				Stream: &domain.MonitorStream{Lines: 1, From: 0, To: 3}},
+			`{"system_reminder":{"description":"QQ","monitor_id":"` + id + `","output":"hi","status":"fired","type":"monitor"}}`},
+		{"stream exited with its last lines",
+			domain.MonitorNotice{ID: id, Description: "QQ", Prompt: "reply", Status: domain.MonitorExited, Fire: 2, Exit: &one,
+				Output: "bye", Stream: &domain.MonitorStream{Lines: 1, From: 3, To: 7}},
+			`{"system_reminder":{"description":"QQ","exit":1,"monitor_id":"` + id + `","output":"bye","status":"exited","type":"monitor"}}`},
+		{"stream exited lost",
+			domain.MonitorNotice{ID: id, Description: "QQ", Prompt: "reply", Status: domain.MonitorExited, Fire: 2},
+			`{"system_reminder":{"description":"QQ","monitor_id":"` + id + `","output":"","status":"exited","type":"monitor"}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

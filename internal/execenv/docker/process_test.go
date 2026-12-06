@@ -16,6 +16,7 @@ import (
 	"github.com/mochyai/mochy/internal/execenv/docker"
 	"github.com/mochyai/mochy/internal/execenv/docker/dockertest"
 	"github.com/mochyai/mochy/internal/kernel"
+	"github.com/mochyai/mochy/internal/testkit"
 )
 
 type box struct {
@@ -212,6 +213,33 @@ func TestRecoveryCleansOnlyLostProcessTree(t *testing.T) {
 	// A repeat is harmless, the command and its record's tree gone.
 	if err := w.Process().Kill(ctxT(t, 30*time.Second), lost, killGrace); err != nil {
 		t.Fatalf("Kill again: %v", err)
+	}
+}
+
+// A runner killed on its own is sealed lost at the output's size then, and
+// the rotate writer it leaves keeps writing and deleting segments past that
+// size. A read from the start still ends at the seal, with Exit Lost.
+func TestProcessLostSealOutlivedByRotation(t *testing.T) {
+	b := newBox(t)
+	key := execenv.StartKey("k-" + randHex(6))
+	c := execenv.Cmd{Script: `while :; do echo 0123456789abcdef; done`, Keep: 16 << 10}
+	if err := b.w.Process().Start(ctxT(t, 30*time.Second), key, c); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	b.waitFor(t, key, "0123")
+	r := docker.RecordOf(key)
+	b.sh(t, `read -r p _ < `+r+`/shim && kill -KILL "$p"`)
+	if e, err := b.w.Process().Wait(ctxT(t, 30*time.Second), key); err != nil || !e.Lost {
+		t.Fatalf("Wait after the runner died: %+v, %v; want Lost", e, err)
+	}
+	testkit.Eventually(t, "segments deleted past the seal", testkit.Patience, func() bool {
+		return strings.TrimSpace(b.sh(t, `r=`+r+`; read -r k c sz < $r/exit; lo=
+for f in $r/out.*; do s=${f##*/out.}; case $s in ''|*[!0-9]*) continue;; esac
+  if [ -z "$lo" ] || [ "$s" -lt "$lo" ]; then lo=$s; fi; done
+[ ! -e $r/out ] && [ -n "$lo" ] && [ "$lo" -gt "$sz" ] && echo past`)) == "past"
+	})
+	if _, e := b.output(t, key); !e.Lost {
+		t.Fatalf("read from the start ended %+v, want Lost", e)
 	}
 }
 

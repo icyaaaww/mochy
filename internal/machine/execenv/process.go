@@ -23,7 +23,7 @@ func (x process) Start(ctx context.Context, key execenv.StartKey, c execenv.Cmd)
 		return fmt.Errorf("machine: stdin is %d bytes, over %d", len(c.Stdin), execenv.MaxStdin)
 	}
 	req := startReq{World: x.w.h.world(), Key: string(key), Argv: c.Argv, Script: c.Script, Shell: c.Shell,
-		Dir: c.Dir, Env: c.Env, Stdin: c.Stdin, TTY: c.TTY}
+		Dir: c.Dir, Env: c.Env, Stdin: c.Stdin, TTY: c.TTY, Keep: c.Keep}
 	return x.w.call(ctx, opProcessStart, req, nil, 0)
 }
 

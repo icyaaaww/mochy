@@ -25,6 +25,7 @@ var claimCases = []testCase{
 	{"OwnAttemptEnd", testOwnEnd},
 	{"EndRedoneAfterUnknownCommit", testEndRedo},
 	{"EndTxInOwnersTx", testEndTx},
+	{"ProgressTxResetsFailures", testProgressTx},
 	{"CandidatesOneRead", testCandidatesOneRead},
 	{"CandidatesPastKeyHeldItems", testCandidatesPastKeyHeldItems},
 	{"ReleaseHintsReadyAtOnce", testReleaseHintsReadyAtOnce},

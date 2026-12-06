@@ -15,6 +15,7 @@ var (
 	ErrInvalidDisplayName = errors.New("identity/domain: invalid display name")
 	ErrAvatarNotOwned     = errors.New("identity/domain: avatar key outside owner profile prefix")
 	ErrAvatarRejected     = errors.New("identity/domain: avatar type or size rejected")
+	ErrInvalidTimeZone    = errors.New("identity/domain: invalid time zone")
 	// ErrSubjectConflict reports a concurrent registration of the same
 	// SubjectRef; re-reading once converges.
 	ErrSubjectConflict = errors.New("identity/domain: subject already registered")

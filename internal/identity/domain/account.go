@@ -14,6 +14,7 @@ type Account struct {
 	owner  kernel.OwnerID
 	name   DisplayName
 	avatar AvatarRef
+	zone   TimeZone
 }
 
 // AccountRegistered is emitted when an account is first created.
@@ -23,11 +24,13 @@ type AccountRegistered struct {
 	Kind  IssuerKind
 }
 
-// ProfileChanged is emitted when the display name or avatar actually changes.
+// ProfileChanged is emitted when the display name, avatar or time zone
+// actually changes.
 type ProfileChanged struct {
 	Owner       kernel.OwnerID
 	DisplayName DisplayName
 	Avatar      AvatarRef
+	TimeZone    TimeZone
 }
 
 // Register creates the account of ref under owner. Only ref is validated;
@@ -49,26 +52,30 @@ type AccountSnapshot struct {
 	Owner       kernel.OwnerID
 	DisplayName DisplayName
 	Avatar      AvatarRef
+	TimeZone    TimeZone
 }
 
 // RestoreAccount rebuilds an account from storage.
 func RestoreAccount(s AccountSnapshot) Account {
-	return Account{ref: s.Ref, owner: s.Owner, name: s.DisplayName, avatar: s.Avatar}
+	return Account{ref: s.Ref, owner: s.Owner, name: s.DisplayName, avatar: s.Avatar, zone: s.TimeZone}
 }
 
 // Snapshot returns the stored form.
 func (a Account) Snapshot() AccountSnapshot {
-	return AccountSnapshot{Ref: a.ref, Owner: a.owner, DisplayName: a.name, Avatar: a.avatar}
+	return AccountSnapshot{Ref: a.ref, Owner: a.owner, DisplayName: a.name, Avatar: a.avatar, TimeZone: a.zone}
 }
 
 func (a Account) Ref() SubjectRef          { return a.ref }
 func (a Account) Owner() kernel.OwnerID    { return a.owner }
 func (a Account) DisplayName() DisplayName { return a.name }
 func (a Account) Avatar() AvatarRef        { return a.avatar }
+func (a Account) TimeZone() TimeZone       { return a.zone }
 func (a Account) changed() ProfileChanged {
-	return ProfileChanged{Owner: a.owner, DisplayName: a.name, Avatar: a.avatar}
+	return ProfileChanged{Owner: a.owner, DisplayName: a.name, Avatar: a.avatar, TimeZone: a.zone}
 }
-func (a Account) profileEqual(b Account) bool { return a.name == b.name && a.avatar == b.avatar }
+func (a Account) profileEqual(b Account) bool {
+	return a.name == b.name && a.avatar == b.avatar && a.zone == b.zone
+}
 
 func (a *Account) apply(next Account) (ProfileChanged, bool) {
 	if a.profileEqual(next) {
@@ -118,5 +125,12 @@ func (a *Account) SetAvatar(key FileKey) (ProfileChanged, bool, error) {
 func (a *Account) ClearAvatar() (ProfileChanged, bool) {
 	next := *a
 	next.avatar = AvatarRef{}
+	return a.apply(next)
+}
+
+// SetTimeZone sets the user's time zone; bool is false when it is unchanged.
+func (a *Account) SetTimeZone(z TimeZone) (ProfileChanged, bool) {
+	next := *a
+	next.zone = z
 	return a.apply(next)
 }

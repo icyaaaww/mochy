@@ -12,7 +12,6 @@ import (
 	envapp "github.com/mochyai/mochy/internal/environment/app"
 	inboxdomain "github.com/mochyai/mochy/internal/inbox/domain"
 	"github.com/mochyai/mochy/internal/kernel"
-	"github.com/mochyai/mochy/internal/monitor/app"
 	"github.com/mochyai/mochy/internal/monitor/domain"
 	runapp "github.com/mochyai/mochy/internal/run/app"
 	"github.com/mochyai/mochy/internal/store"
@@ -78,7 +77,7 @@ func TestFireBeforeItsTickWaitsForIt(t *testing.T) {
 		m := f.create(f.in("c1", every(everyMinute, "check")))
 		f.to(start.Add(10 * time.Second))
 		err := f.db.InTx(f.ctx(), func(ctx context.Context, tx store.Tx) error {
-			return f.queue.WakeTx(ctx, tx, workapp.RefKey(app.KindFire, workdomain.DedupeKey(domain.WorkKey(m.ID))), f.clock.Now())
+			return f.queue.WakeTx(ctx, tx, workapp.RefKey(domain.KindFire, workdomain.DedupeKey(domain.WorkKey(m.ID))), f.clock.Now())
 		})
 		if err != nil {
 			t.Fatal(err)

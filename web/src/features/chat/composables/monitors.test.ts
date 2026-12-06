@@ -4,7 +4,7 @@ import { defineComponent, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chatApiClient } from '@/shared/api/base'
 import { useChatStore } from '../stores/chatStore'
-import { useMonitors, type Monitor } from './monitors'
+import { cronRefreshDelay, useMonitors, type Monitor } from './monitors'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -232,5 +232,101 @@ describe('useMonitors', () => {
     await state().cancel('m1')
     expect(post).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+})
+
+describe('cron monitors', () => {
+  const NOW = Date.parse('2026-12-05T06:30:00Z')
+  const daily = (id: string, next: string, overrides: Partial<Monitor> = {}) =>
+    monitor(id, {
+      interval_ms: undefined,
+      cron: '0 9 * * *',
+      time_zone: 'Asia/Shanghai',
+      next_at: next,
+      ...overrides,
+    })
+
+  it('reads the list again just after the earliest active cron monitor comes due', () => {
+    expect(
+      cronRefreshDelay(
+        [
+          daily('late', '2026-12-05T08:00:00Z'),
+          daily('soon', '2026-12-05T06:40:00Z'),
+          daily('ended', '2026-12-05T06:31:00Z', { status: 'done' }),
+          monitor('interval', { next_at: '2026-12-05T06:31:00Z' }),
+        ],
+        NOW
+      )
+    ).toBe(10 * 60_000 + 2_000)
+  })
+
+  it('reads again every 30 s while a cron monitor still shows as checking', () => {
+    expect(cronRefreshDelay([daily('due', '2026-12-05T06:29:00Z')], NOW)).toBe(30_000)
+    expect(cronRefreshDelay([daily('now', '2026-12-05T06:30:00Z')], NOW)).toBe(30_000)
+  })
+
+  it('waits at most a day before setting the timer again', () => {
+    expect(cronRefreshDelay([daily('far', '2026-12-30T06:30:00Z')], NOW)).toBe(86_400_000)
+  })
+
+  it('has nothing to wait for without an active cron monitor', () => {
+    expect(cronRefreshDelay([], NOW)).toBeUndefined()
+    expect(cronRefreshDelay([monitor('interval')], NOW)).toBeUndefined()
+    expect(
+      cronRefreshDelay([daily('ended', '2026-12-05T06:40:00Z', { status: 'expired' })], NOW)
+    ).toBeUndefined()
+  })
+
+  it('reads the list when a cron monitor comes due, only while the panel is open', async () => {
+    vi.useFakeTimers({ now: NOW })
+    const get = vi
+      .spyOn(chatApiClient, 'get')
+      .mockImplementation(async () => list(daily('m1', '2026-12-05T06:31:00Z')))
+    const { open, wrapper } = render()
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(get).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(get).toHaveBeenCalledTimes(2)
+    open.value = false
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(get).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('reads again every 30 s while a cron monitor is overdue, and waits for the new next check once it moves', async () => {
+    vi.useFakeTimers({ now: NOW })
+    let next = '2026-12-05T06:29:00Z'
+    const get = vi
+      .spyOn(chatApiClient, 'get')
+      .mockImplementation(async () => list(daily('m1', next)))
+    const { wrapper } = render()
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(get).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(get).toHaveBeenCalledTimes(3)
+    // The check concluded: the next one is a day away.
+    next = '2026-12-06T06:29:00Z'
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(get).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(get).toHaveBeenCalledTimes(4)
+    wrapper.unmount()
+  })
+
+  it('stops its due timer when unmounted', async () => {
+    vi.useFakeTimers({ now: NOW })
+    const get = vi
+      .spyOn(chatApiClient, 'get')
+      .mockImplementation(async () => list(daily('m1', '2026-12-05T06:31:00Z')))
+    const { wrapper } = render()
+    await flushPromises()
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(get).toHaveBeenCalledTimes(1)
   })
 })

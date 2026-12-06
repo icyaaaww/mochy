@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"time"
 
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	actdomain "github.com/mochyai/mochy/internal/activity/domain"
@@ -34,12 +33,7 @@ import (
 // succeed releases the tick's process record. A check left running by a
 // Yield or the attempt's end is read again by the attempt that takes over.
 func (s *Service) Fire(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
-	id := domain.ID(in.Payload)
-	var m domain.Monitor
-	err := s.read(ctx, func(r Reads) (err error) {
-		m, err = r.Get(id)
-		return err
-	})
+	m, err := s.get(ctx, domain.ID(in.Payload))
 	if err != nil {
 		return workapp.Fail(err, nil)
 	}
@@ -61,7 +55,10 @@ func (s *Service) Fire(ctx context.Context, in workapp.AttemptInput) workdomain.
 	case err != nil:
 		return workapp.Fail(err, nil)
 	}
-	out, err := s.commit(ctx, in.Lease, m, o)
+	now := s.now()
+	_, out, err := s.commit(ctx, in.Lease, m, change{step: m.Advance(o, now),
+		gone: m.Advance(domain.Outcome{Verdict: domain.BranchDeleted, Started: o.Started}, now),
+		key:  string(tick), ends: true})
 	if err != nil {
 		// No release: after ErrLeaseLost the attempt that took the item
 		// over may be reading this same key. A commit that landed before
@@ -70,14 +67,20 @@ func (s *Service) Fire(ctx context.Context, in workapp.AttemptInput) workdomain.
 		return workapp.Fail(err, nil)
 	}
 	if o.Started {
-		s.release(ctx, w, tick)
+		if err := s.release(ctx, w, tick); err != nil {
+			s.d.Log.WarnContext(ctx, "monitor: release a check's process", "key", tick, "err", err)
+		}
 	}
-	return out
+	return *out
 }
 
 // conclude is the tick's verdict, and the world its check ran in when it
 // started one. Its error is the attempt ending before a verdict.
 func (s *Service) conclude(ctx context.Context, m domain.Monitor, tick execenv.StartKey, yield <-chan struct{}) (domain.Outcome, execenv.World, error) {
+	if why := m.Unreadable(); why != "" {
+		s.d.Log.WarnContext(ctx, "monitor: ends failed: "+why, "monitor", m.ID)
+		return domain.Outcome{Verdict: domain.Unreadable, Error: why}, nil, nil
+	}
 	gone, err := s.branchGone(ctx, m)
 	switch {
 	case err != nil:
@@ -95,7 +98,10 @@ func (s *Service) conclude(ctx context.Context, m domain.Monitor, tick execenv.S
 			// The last committed tick left this record when its release
 			// failed or never ran: a crash, or a commit whose answer was
 			// lost.
-			s.release(ctx, w, execenv.StartKey(domain.TickKey(m.ID, m.LastTickAt)))
+			last := execenv.StartKey(domain.TickKey(m.ID, m.LastTickAt))
+			if err := s.release(ctx, w, last); err != nil {
+				s.d.Log.WarnContext(ctx, "monitor: release a check's process", "key", last, "err", err)
+			}
 		}
 		if c, err = s.runCheck(ctx, w, tick, m.Command, yield); err != nil {
 			return domain.Outcome{}, nil, err
@@ -142,59 +148,83 @@ func branches(m domain.Monitor) []kernel.BranchID {
 	return []kernel.BranchID{m.Branch, m.RootBranch}
 }
 
-// commit writes the tick concluding o in one Tx fenced by lease: the row,
-// its one notice, a TaskChanged when the panel sees a change, and the end
-// of the attempt with the item's next due. Its first write is the update
-// conditional on the row still being active at this tick, which takes the
-// row lock a stop takes: when a stop, or an earlier commit of this same
-// tick, came first, it writes nothing else and only ends the attempt.
-func (s *Service) commit(ctx context.Context, lease kernel.LeaseRef, m domain.Monitor, o domain.Outcome) (workdomain.Outcome, error) {
+// change is one commit of a monitor's progress: step, or gone in its
+// place when step carries a notice and the branch was deleted, with key
+// naming step's notice. ends: the commit ends the attempt whatever the
+// row, as a tick's does; a stream's attempt goes on while the row stays
+// active. progress: the commit also clears the item's failures.
+type change struct {
+	step, gone domain.Step
+	key        string
+	ends       bool
+	progress   bool
+}
+
+// commit writes c in one Tx fenced by lease, and returns the row as
+// committed and, when not nil, the end of the attempt. First, when c's
+// step carries a notice, the branch and a sub-agent's user conversation
+// are read under lock, so a delete either came first and c.gone commits
+// instead, or waits for this commit and finds the notice like any other.
+// Then the lease is checked: a holder that let it go writes nothing,
+// whether or not another took the item yet. Then the row moves by a CAS
+// from m, which takes the row lock a stop takes; when a stop, or the
+// commit being redone, came first, nothing else is written and the
+// attempt ends due now, so the next claim reads the row again. Then the
+// notice under c.key, and a TaskChanged when the panel sees a change. A
+// row that ended ends the attempt due now, for the claim that closes it.
+func (s *Service) commit(ctx context.Context, lease kernel.LeaseRef, m domain.Monitor, c change) (domain.Monitor, *workdomain.Outcome, error) {
 	now := s.now()
-	var out workdomain.Outcome
+	var row domain.Monitor
+	var out *workdomain.Outcome
 	err := s.inTx(ctx, func(ctx context.Context, tx store.Tx, l *actapp.Listing) error {
-		out = workdomain.Outcome{}
-		step, err := s.deliverable(ctx, l, m, o, now)
+		row, out = domain.Monitor{}, nil
+		step, err := s.deliverable(ctx, l, m, c)
 		if err != nil {
 			return err
 		}
-		ok, err := s.d.Bind(tx).Advance(step.Row, m.NextAt)
+		if err := s.d.DB.Leases().Check(tx, lease); err != nil {
+			return err
+		}
+		moved, err := s.d.Bind(tx).Advance(step.Row, m)
 		if err != nil {
 			return err
 		}
-		if !ok {
-			next := now
-			out = workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Next: &next}
-			return s.d.Work.EndTx(ctx, tx, lease, out)
+		if !moved {
+			out = &workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Next: &now}
+			return s.d.Work.EndTx(ctx, tx, lease, *out)
 		}
 		if n := step.Notice; n != nil {
 			if err := s.d.Notify.NotifyIn(ctx, l, runapp.BranchNotice{Owner: m.Owner, Branch: m.Branch,
-				Key: inboxdomain.IdempotencyKey(domain.TickKey(m.ID, m.NextAt)), Content: inboxdomain.MonitorContent(*n)}); err != nil {
+				Key: inboxdomain.IdempotencyKey(c.key), Content: inboxdomain.MonitorContent(*n)}); err != nil {
 				return err
 			}
 		}
 		if step.Visible {
 			l.Add(actdomain.TaskChanged{Branch: m.RootBranch})
 		}
+		row = step.Row
+		if row.Active() && !c.ends {
+			if c.progress {
+				return s.d.Work.ProgressTx(ctx, tx, lease)
+			}
+			return nil
+		}
 		due := step.Due(now)
-		out = workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Next: &due}
-		return s.d.Work.EndTx(ctx, tx, lease, out)
+		out = &workdomain.Outcome{Kind: workdomain.OutcomeSucceeded, Next: &due}
+		return s.d.Work.EndTx(ctx, tx, lease, *out)
 	}, store.Fenced(lease))
 	if err != nil {
-		return workdomain.Outcome{}, err
+		return domain.Monitor{}, nil, err
 	}
-	return out, nil
+	return row, out, nil
 }
 
-// deliverable is the step o commits at now. A tick with a notice, one that
-// fires or one that ends the monitor with a status, reads its branch, and
-// a sub-agent's user conversation, again in the commit Tx, where they stay
-// locked until it commits: a delete either came first and the monitor ends
-// branch_deleted without a notice, or waits for this commit and finds the
-// notice like any other.
-func (s *Service) deliverable(ctx context.Context, l *actapp.Listing, m domain.Monitor, o domain.Outcome, now time.Time) (domain.Step, error) {
-	step := m.Advance(o, now)
-	if step.Notice == nil {
-		return step, nil
+// deliverable is c's step, or c.gone when the step carries a notice and
+// the branch, or a sub-agent's user conversation, was deleted; read in
+// the commit Tx, where they stay locked until it commits.
+func (s *Service) deliverable(ctx context.Context, l *actapp.Listing, m domain.Monitor, c change) (domain.Step, error) {
+	if c.step.Notice == nil {
+		return c.step, nil
 	}
 	conv := s.d.Conv.Bind(l.Tx(), convapp.Listed{List: l, Clock: s.d.Clock})
 	for _, b := range branches(m) {
@@ -203,10 +233,10 @@ func (s *Service) deliverable(ctx context.Context, l *actapp.Listing, m domain.M
 			return domain.Step{}, err
 		}
 		if gone {
-			return m.Advance(domain.Outcome{Verdict: domain.BranchDeleted, Started: o.Started}, now), nil
+			return c.gone, nil
 		}
 	}
-	return step, nil
+	return c.step, nil
 }
 
 // markClosed marks the monitor id closed and ends its item, in one Tx
@@ -230,11 +260,8 @@ func (s *Service) markClosed(ctx context.Context, lease kernel.LeaseRef, id doma
 
 // close lets go of an ended monitor's process records: the tick it last
 // committed and its next_at tick, which a stop may have cut off while its
-// check ran. Both releases are idempotent. A sandbox that is gone holds
-// nothing. A machine that is offline, or that the user unmounted from the
-// branch, may still run a tick's process (one a drain or a crash left
-// running), so its releases are kept by the stored Ref for the machine's
-// connection; a revoked machine has nothing left to release.
+// check ran. Both releases are idempotent; a failure is only logged, as
+// nothing reads the row after.
 func (s *Service) close(ctx context.Context, m domain.Monitor) {
 	if !m.HasCommand() {
 		return
@@ -243,31 +270,52 @@ func (s *Service) close(ctx context.Context, m domain.Monitor) {
 	if !m.LastTickAt.IsZero() && !m.LastTickAt.Equal(m.NextAt) {
 		keys = append(keys, execenv.StartKey(domain.TickKey(m.ID, m.LastTickAt)))
 	}
-	w, err := s.d.Targets.OpenTarget(ctx, m.Branch, target(m))
-	switch {
-	case err == nil:
+	err := s.letGo(ctx, m, keys, func(w execenv.World) error {
+		var errs []error
 		for _, k := range keys {
-			s.release(ctx, w, k)
+			errs = append(errs, s.release(ctx, w, k))
 		}
-	case errors.Is(err, envapp.ErrTargetGone) && m.Machine == "":
-	case errors.Is(err, envapp.ErrTargetGone), errors.Is(err, execenv.ErrOffline):
-		for _, k := range keys {
-			switch err := s.d.Deferrer.DeferRelease(ctx, m.World, k); {
-			case err == nil, errors.Is(err, execenv.ErrNotFound):
-			default:
-				s.d.Log.WarnContext(ctx, "monitor: keep a release for the machine's connection", "key", k, "err", err)
-			}
-		}
-	default:
-		s.d.Log.WarnContext(ctx, "monitor: open an ended monitor's world to release it", "monitor", m.ID, "err", err)
+		return errors.Join(errs...)
+	})
+	if err != nil {
+		s.d.Log.WarnContext(ctx, "monitor: release an ended monitor's processes", "monitor", m.ID, "err", err)
 	}
 }
 
-// Terminated is the Terminal hook of the monitor id's monitor.fire item,
-// in the Tx that ends the item without a close: Dead, after its retry
-// budget, or Cancelled, by a stop's void of an item that never started.
-// A Dead item ends its monitor as failed if it is still active. Either
-// way the row is closed: nothing claims the item again.
+// letGo lets go of m's process records under keys: act runs on m's world
+// when it opens. A machine that is offline, or that the user unmounted
+// from the branch, keeps a release of each key for its connection: the
+// output goes with it, as nobody can read it meanwhile. A sandbox that is
+// gone holds nothing, nor does a revoked machine. The error is what kept
+// it from either.
+func (s *Service) letGo(ctx context.Context, m domain.Monitor, keys []execenv.StartKey, act func(w execenv.World) error) error {
+	w, err := s.d.Targets.OpenTarget(ctx, m.Branch, target(m))
+	switch {
+	case err == nil:
+		if err = act(w); !errors.Is(err, execenv.ErrOffline) {
+			return err
+		}
+	case errors.Is(err, envapp.ErrTargetGone) && m.Machine == "":
+		return nil
+	case !errors.Is(err, envapp.ErrTargetGone) && !errors.Is(err, execenv.ErrOffline):
+		return err
+	}
+	var errs []error
+	for _, k := range keys {
+		if err := s.d.Deferrer.DeferRelease(ctx, m.World, k); err != nil && !errors.Is(err, execenv.ErrNotFound) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Terminated is the Terminal hook of the monitor id's work item, in the
+// Tx that ends the item without a close: Dead, after its retry budget, or
+// Cancelled, by a stop's void of an item that never started. A Dead item
+// ends its monitor as failed if it is still active, and a stream's
+// process, which nothing would stop any more, is let go once the commit
+// is in. Either way the row is closed: nothing claims the item again. A
+// voided stream never started its command.
 func (s *Service) Terminated(ctx context.Context, tx store.Tx, id domain.ID, dead bool) error {
 	repo := s.d.Bind(tx)
 	if dead {
@@ -281,6 +329,9 @@ func (s *Service) Terminated(ctx context.Context, tx store.Tx, id domain.ID, dea
 			if err := l.Flush(ctx); err != nil {
 				return err
 			}
+		}
+		if m.Source() == domain.SourceStream {
+			tx.OnCommit(func() { s.stopDead(m) })
 		}
 	}
 	return repo.MarkClosed(id)

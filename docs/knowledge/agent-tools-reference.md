@@ -51,7 +51,7 @@
 
 - 事实：Monitor 跑一个常驻脚本，stdout 每一行是一个事件，`timeout_ms` 必填、最长 30 分钟，到期通知后要重挂；用 `TaskStop` 停。`CronCreate` 带 `prompt`、`recurring`，`CronList` 列出。Monitor 本身没有 `prompt`，因为它的意图还在当前上下文里。
 - 后果：照搬 `timeout_ms` 会让模型按习惯传 300000，Monitor 5 分钟就结束，还会诱导它反复重挂。
-- 我们的处理：定时、检查命令统一成一个 `Monitor`（`internal/monitor/`，方案见 [Monitor](../monitor.md)）：服务端按 `interval_ms` 或 `at` 每拍跑一次命令，命令必须自己退出，这一拍的全部输出就是事件，空输出就是没事；照搬 `description`、`command`、`TaskStop`，从 `CronCreate` 取 `prompt`、`recurring`；生命周期用可选的 `expires_in_ms`（默认 7 天，最长 30 天，到期不通知）代替 `timeout_ms`；`MonitorList` 对应 `CronList`。不做 `cron` 表达式（要用时区）和 `ws`。
+- 我们的处理：定时、检查命令统一成一个 `Monitor`（`internal/monitor/`，方案见 [Monitor](../monitor.md)）：服务端按 `interval_ms` 或 `at` 每拍跑一次命令，命令必须自己退出，这一拍的全部输出就是事件，空输出就是没事；照搬 `description`、`command`、`TaskStop`，从 `CronCreate` 取 `prompt`、`recurring`；生命周期用可选的 `expires_in_ms`（默认 7 天，最长 30 天，到期不通知）代替 `timeout_ms`；`MonitorList` 对应 `CronList`。只带 `command`、不带时间时是进程流，对应 Claude Code 的常驻脚本：每个非空行是事件，按模型的消化速度合批投递（一条没认领时攒着），令牌桶只截断不停止、保留最新的行，stdout 和 stderr 合并；不过期，除非给了 `expires_in_ms`；被跳过的行和长行全文用 `MonitorOutput` 按字节偏移读，不给输出文件路径（[Monitor](../monitor.md) 4.10）。不做 `cron` 表达式（要用时区）和 `ws`。
 - 适用：Claude Code 2026-12 版。
 
 ## Codex

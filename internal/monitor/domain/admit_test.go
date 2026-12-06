@@ -13,7 +13,9 @@ import (
 
 var t0 = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 
-var origin = domain.Origin{Owner: "o1", Branch: "b2", Tree: "t2", RootBranch: "b1", RootTree: "t1", Exec: "x0123"}
+// origin's Zone is the zone its caller chose for a cron rule; other
+// monitors leave it unread.
+var origin = domain.Origin{Owner: "o1", Branch: "b2", Tree: "t2", RootBranch: "b1", RootTree: "t1", Exec: "x0123", Zone: time.UTC}
 
 func i64(v int64) *int64          { return &v }
 func str(v string) *string        { return &v }

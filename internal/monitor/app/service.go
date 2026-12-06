@@ -8,6 +8,7 @@ import (
 	actapp "github.com/mochyai/mochy/internal/activity/app"
 	convapp "github.com/mochyai/mochy/internal/conversation/app"
 	"github.com/mochyai/mochy/internal/execenv"
+	inboxapp "github.com/mochyai/mochy/internal/inbox/app"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/monitor/domain"
 	"github.com/mochyai/mochy/internal/store"
@@ -15,27 +16,27 @@ import (
 	workdomain "github.com/mochyai/mochy/internal/work/domain"
 )
 
-// KindFire is the work kind of a monitor's ticks: one live item per active
-// monitor, keyed domain.WorkKey, its payload the monitor's id, due at the
-// monitor's next_at.
-const KindFire workdomain.KindName = "monitor.fire"
-
 // Deps are what the monitor use cases run on.
 type Deps struct {
 	DB       store.DB
 	Bind     Binder
 	ReadBind ReadBinder
-	// Work holds each monitor's monitor.fire item, written in the monitor's
-	// own Txs.
+	// Work holds each monitor's item, monitor.fire or monitor.stream by
+	// its source, written in the monitor's own Txs.
 	Work *workapp.Queue
 	// Conv locks the user's conversation for the count and reads whether a
 	// branch was deleted.
 	Conv *convapp.Service
+	// Inbox tells a stream whether its last notice still waits unclaimed.
+	Inbox *inboxapp.Service
 	// Activity is the list every monitor Tx folds its TaskChanged into.
 	Activity actapp.Binder
 	Notify   Notifier
 	Roots    Roots
 	Targets  Targets
+	// Zones is the user's time zone a cron rule runs in when the call names
+	// none.
+	Zones Zones
 	// Deferrer keeps the release of a check's process for when its offline
 	// machine is back; the execenv Registry is one.
 	Deferrer execenv.Deferrer
@@ -44,8 +45,9 @@ type Deps struct {
 }
 
 // Service is the monitor use cases: Create, List and Stop for the tools
-// and the panel, Fire for one tick of monitor.fire and Terminated for its
-// Terminal hook.
+// and the panel, Output for MonitorOutput, Fire for one tick of
+// monitor.fire, Stream for one attempt of monitor.stream, and Terminated
+// for their Terminal hook.
 type Service struct{ d Deps }
 
 // New returns the monitor service on d.
@@ -78,7 +80,7 @@ func (s *Service) read(ctx context.Context, fn func(r Reads) error) error {
 	return s.d.DB.Read(ctx, func(_ context.Context, h store.Snapshot) error { return fn(s.d.ReadBind(h)) })
 }
 
-// workRef is the monitor's monitor.fire item.
-func workRef(id domain.ID) workapp.ItemRef {
-	return workapp.RefKey(KindFire, workdomain.DedupeKey(domain.WorkKey(id)))
+// workRef is the monitor's work item, of its source's kind.
+func workRef(m domain.Monitor) workapp.ItemRef {
+	return workapp.RefKey(m.Source().WorkKind(), workdomain.DedupeKey(domain.WorkKey(m.ID)))
 }

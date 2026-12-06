@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { browserTimeZone } from '@/shared/utils/timeZone'
 import { buildFriendlyToolView } from '../toolCallFriendly'
 import { buildMonitorToolView } from './monitorToolView'
 
@@ -60,6 +61,43 @@ describe('Monitor friendly view', () => {
     ).toMatchObject({ outcome: '每 10 分钟 · 一次' })
   })
 
+  it('reads a cron monitor as its rule and its first check', () => {
+    const args = { description: '日报', prompt: '写日报', cron: '0 9 * * 1-5' }
+    const receipt = { ...created, time_zone: browserTimeZone() }
+    expect(buildFriendlyToolView('Monitor', args, receipt, done)).toMatchObject({
+      outcome: '工作日 09:00',
+      rows: [{ label: '任务' }, { label: '首次', value: '12月5日 14:32' }, { label: '到期' }],
+    })
+  })
+
+  it("notes the zone the receipt names when it is not the browser's", () => {
+    const zone = browserTimeZone() === 'Asia/Shanghai' ? 'Europe/London' : 'Asia/Shanghai'
+    const args = { description: '日报', prompt: '写日报', cron: '0 9 * * *' }
+    expect(
+      buildFriendlyToolView('Monitor', args, { ...created, time_zone: zone }, done)
+    ).toMatchObject({ outcome: `每天 09:00（${zone}）` })
+    expect(
+      buildFriendlyToolView('Monitor', { ...args, timezone: zone }, undefined, running)
+    ).toMatchObject({ outcome: `每天 09:00（${zone}）` })
+  })
+
+  it.each([
+    ['a rule still streaming in', { cron: '0 9 *' }],
+    ['a zone still streaming in', { cron: '0 9 * * *', timezone: 'Asia/Sha' }],
+  ])('names no cron cadence for %s', (_n, extra) => {
+    const args = { description: '日报', prompt: '写日报', ...extra }
+    expect(buildFriendlyToolView('Monitor', args, undefined, running)).toMatchObject({
+      outcome: '',
+    })
+  })
+
+  it('says a cron monitor stops after its first notice', () => {
+    const args = { description: '提醒', prompt: '交周报', cron: '0 17 * * 5', recurring: false }
+    expect(buildFriendlyToolView('Monitor', args, undefined, running)).toMatchObject({
+      outcome: '0 17 * * 5 · 一次',
+    })
+  })
+
   it.each(['2026-12-05', '2026-12-05T0', '2026-12-05T09:0'])(
     'names no time while the one-time time still streams in (%s)',
     (partial) => {
@@ -111,6 +149,85 @@ describe('Monitor friendly view', () => {
       true
     )
     expect(view?.rows.map((row) => row.label)).toEqual(['任务', '检查命令'])
+  })
+})
+
+describe('Monitor friendly view of a stream', () => {
+  const stream = { description: '错误日志', prompt: '看看报错', command: 'tail -f app.log' }
+  const receipt = { task_id: 'm1', next_fire_at: '', expires_at: '' }
+
+  it('reads a created stream as running on, its command no check', () => {
+    expect(buildFriendlyToolView('Monitor', stream, receipt, done)).toMatchObject({
+      context: '错误日志',
+      outcome: '持续运行',
+      rows: [
+        { label: '任务', value: '看看报错', field: 'prompt' },
+        { label: '命令', value: 'tail -f app.log', field: 'command' },
+      ],
+    })
+  })
+
+  it('names no cadence while its arguments may still bring a time', () => {
+    expect(buildFriendlyToolView('Monitor', stream, undefined, running)).toMatchObject({
+      outcome: '',
+      rows: [{ label: '任务' }, { label: '检查命令' }],
+    })
+  })
+
+  it('says a stream stops after its first lines, and shows an expiry it was given', () => {
+    const view = buildFriendlyToolView(
+      'Monitor',
+      { ...stream, recurring: false },
+      { ...receipt, expires_at: local(6, 9, 0) },
+      done
+    )
+    expect(view).toMatchObject({
+      outcome: '持续运行 · 一次',
+      rows: [{ label: '任务' }, { label: '命令' }, { label: '到期', value: '12月6日 09:00' }],
+    })
+  })
+})
+
+describe('MonitorOutput friendly view', () => {
+  const read = { task_id: 'm1', from: 1460 }
+
+  it('shows the bytes read and folds the output below', () => {
+    const result = { task_id: 'm1', from: 1460, to: 1480, text: 'ERROR one\nERROR two\n' }
+    expect(buildFriendlyToolView('MonitorOutput', read, result, done)).toEqual({
+      kind: 'monitor',
+      tool: 'MonitorOutput',
+      displayName: '查看 Monitor 输出',
+      context: '',
+      outcome: '字节 1460–1480',
+      rows: [{ label: '输出', value: 'ERROR one\nERROR two\n', field: 'output' }],
+    })
+  })
+
+  it('says how much was rotated away before the read', () => {
+    const result = { task_id: 'm1', from: 4096, to: 4100, text: 'late', rotated_bytes: 2636 }
+    expect(buildFriendlyToolView('MonitorOutput', read, result, done)).toMatchObject({
+      outcome: '字节 4096–4100',
+      rows: [{ label: '已轮转', value: '更早的 2636 字节已丢弃' }, { label: '输出' }],
+    })
+  })
+
+  it('has no rows at the end of the output, and none before the result', () => {
+    const end = { task_id: 'm1', from: 13, to: 13, text: '' }
+    expect(buildFriendlyToolView('MonitorOutput', read, end, done)).toMatchObject({
+      outcome: '字节 13–13',
+      rows: [],
+    })
+    expect(buildFriendlyToolView('MonitorOutput', read, undefined, running)).toMatchObject({
+      outcome: '',
+      rows: [],
+    })
+  })
+
+  it('keeps a refused read for the failure bar, and falls back for a result without text', () => {
+    expect(buildFriendlyToolView('MonitorOutput', read, { error: 'released' }, done)).toMatchObject(
+      { tool: 'MonitorOutput', outcome: '', rows: [] }
+    )
+    expect(buildFriendlyToolView('MonitorOutput', read, { ok: true }, done)).toBeNull()
   })
 })
 

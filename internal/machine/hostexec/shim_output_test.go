@@ -48,7 +48,7 @@ func TestOutputCursorSurvivesSeal(t *testing.T) {
 				}
 				r, w := io.Pipe()
 				defer w.Close()
-				out := copyOutput(dst, r)
+				out := copyOutput(newSegWriter(rec, 0, dst), r)
 				send := func(data string) {
 					t.Helper()
 					if _, err := io.WriteString(w, data); err != nil {

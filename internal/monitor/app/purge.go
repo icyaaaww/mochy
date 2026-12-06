@@ -13,7 +13,7 @@ const purgeBatch = 500
 // Purge deletes the closed monitors that ended over
 // domain.ListEndedWithin ago, one bounded Tx at a time, until a Tx finds
 // less than a batch or ctx ends. Nothing reads such a row: no list shows
-// it, its monitor.fire item has ended (closed), and a replay of the call
+// it, its work item has ended (closed), and a replay of the call
 // that created it is long past; a stop of it finds no monitor. So a
 // conversation's monitors, their prompts and commands, go about a day
 // after they end, well before the conversation's own permanent delete. A

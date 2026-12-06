@@ -89,6 +89,18 @@ func testAccountSaveCAS(t *testing.T, db store.DB) {
 	if got.DisplayName() != "new" || ver != 2 {
 		t.Fatalf("after save: name %q v%d; want \"new\" v2", got.DisplayName(), ver)
 	}
+	zone, err := domain.ParseTimeZone("Australia/Lord_Howe")
+	must(t, "zone", err)
+	ev, _ = got.SetTimeZone(zone)
+	must(t, "save the zone", repo.Save(ctx, got, 2, ev))
+	if err := repo.Save(ctx, got, 2, ev); !errors.Is(err, app.ErrVersionConflict) {
+		t.Fatalf("stale zone Save: err = %v; want ErrVersionConflict", err)
+	}
+	got, ver, err = repo.GetByOwner(ctx, acc.Owner())
+	must(t, "get", err)
+	if got.TimeZone() != zone || got.DisplayName() != "new" || ver != 3 {
+		t.Fatalf("after the zone: %+v v%d", got.Snapshot(), ver)
+	}
 }
 
 // testAccountSaveHint: a profile Save reaches activity's subscriber as a

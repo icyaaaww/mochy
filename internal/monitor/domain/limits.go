@@ -48,3 +48,34 @@ const (
 	ListEndedWithin = 24 * time.Hour
 	ListEndedMax    = 20
 )
+
+// The limits of stream monitors.
+const (
+	// StreamKeep is how much of a stream's output its world keeps: older
+	// output is rotated away.
+	StreamKeep = 64 << 20
+	// StreamPoll is how often the stream's last notice is asked about while
+	// lines wait behind it: the first line holds the ones after it that
+	// long at least.
+	StreamPoll = 200 * time.Millisecond
+	// BucketLines and BucketRefill are the line budget: a burst of 200
+	// lines, about 100 a minute after it.
+	BucketLines  = 200
+	BucketRefill = 100
+	// MaxLineRunes and MaxNoticeRunes bound a line and a notice's lines;
+	// 200 lines of 160 characters fit one notice.
+	MaxLineRunes   = 1000
+	MaxNoticeRunes = 32000
+	// StreamRecheck is how often a following attempt reads its row and
+	// whether its branch was deleted.
+	StreamRecheck = time.Minute
+	// StreamAttempt is how long one attempt follows the stream before it
+	// ends and the item is claimed again, so its failures count from zero.
+	StreamAttempt = time.Hour
+	// MaxOutputRead and DefaultOutputRead bound one MonitorOutput read.
+	MaxOutputRead     = 64 << 10
+	DefaultOutputRead = 16 << 10
+	// OutputWait is how long a MonitorOutput read waits at the end of the
+	// output before it answers with what there is.
+	OutputWait = time.Second
+)

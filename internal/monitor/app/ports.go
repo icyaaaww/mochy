@@ -36,12 +36,14 @@ type Repo interface {
 	// conversation's lock. m's times are UTC whole milliseconds, as
 	// domain.Admit makes them, so a read returns the row as given.
 	Insert(m domain.Monitor) error
-	// Advance commits one tick: m's progress columns (next_at, last_tick_at,
-	// the end, the counters and last_* columns), only while the row is
-	// active and its next_at is still tick. false: nothing was written,
-	// because a stop or an earlier commit of the same tick came first. On
-	// PG the update takes the row lock a stop also takes.
-	Advance(m domain.Monitor, tick time.Time) (bool, error)
+	// Advance commits one tick or one stream delivery: m's progress
+	// columns (next_at, last_tick_at, the end, the counters, last_*
+	// columns and stream_offset), only while the row is active and its
+	// next_at and stream_offset are still from's. false: nothing was
+	// written, because a stop, or an earlier commit of the same tick or
+	// from the same cursor, came first. On PG the update takes the row
+	// lock a stop also takes.
+	Advance(m, from domain.Monitor) (bool, error)
 	// Stop ends the monitor id within r as cancelled at now if it is
 	// active. It returns the row as it is after, and whether this call
 	// ended it.
@@ -49,8 +51,9 @@ type Repo interface {
 	// End ends the monitor id with reason at now if it is active. It
 	// returns the row as it is after, and whether this call ended it.
 	End(id domain.ID, reason domain.EndReason, now time.Time) (domain.Monitor, bool, error)
-	// MarkClosed records that the monitor id's monitor.fire item has
-	// ended: nothing reads the row or releases from it any more.
+	// MarkClosed records that the monitor id's work item has ended and
+	// its processes were let go: nothing reads the row or releases from
+	// it any more.
 	MarkClosed(id domain.ID) error
 	// PurgeEnded deletes up to limit closed monitors that ended before
 	// before, and returns how many it deleted.
@@ -82,4 +85,10 @@ type Roots interface {
 // Tx of l, by the rules every queued notice follows; run's Stores is one.
 type Notifier interface {
 	NotifyIn(ctx context.Context, l *actapp.Listing, n runapp.BranchNotice) error
+}
+
+// Zones reads the user's time zone, an IANA name, "" when the user has
+// none; identity's Profiles is one.
+type Zones interface {
+	TimeZone(ctx context.Context, owner kernel.OwnerID) (string, error)
 }

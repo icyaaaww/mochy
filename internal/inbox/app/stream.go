@@ -87,11 +87,13 @@ func NoticeDisplay(it domain.Item) json.RawMessage {
 }
 
 // monitorDisplay identifies a monitor's notice: output is the check
-// output's tail when it fired and the last error when it ended; exit is
-// absent when the monitor has no check command.
+// output's tail (a stream's lines) when it fired, a stream's last lines
+// when its command exited, and the last error when it ended otherwise; exit
+// is absent when the monitor has no check command, and on an exited stream
+// whose process was lost.
 func monitorDisplay(m domain.MonitorNotice) json.RawMessage {
 	output := m.Output
-	if m.Status != domain.MonitorFired {
+	if m.Status != domain.MonitorFired && m.Status != domain.MonitorExited {
 		output = m.Error
 	}
 	display := map[string]any{"type": "monitor", "monitor_id": m.ID,

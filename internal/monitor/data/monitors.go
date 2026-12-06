@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mochyai/mochy/internal/execenv"
+	identitydomain "github.com/mochyai/mochy/internal/identity/domain"
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/monitor/app"
 	"github.com/mochyai/mochy/internal/monitor/domain"
@@ -28,10 +29,10 @@ func wrap(what string, err error) error {
 }
 
 const cols = `id, owner, branch, tree, root_branch, root_tree, create_exec, description, prompt,
-	at, COALESCE(interval_ms, 0), anchor, recurring, expires_at,
+	at, COALESCE(interval_ms, 0), anchor, recurring, expires_at, cron, time_zone,
 	command, world_provider, world_handle, machine, world_key,
-	end_reason, ended_at, next_at, last_tick_at, fires, check_errors, last_event_hash,
-	last_checked_at, last_fired_at, last_error, created_at`
+	end_reason, ended_at, closed, next_at, last_tick_at, fires, check_errors, last_event_hash,
+	last_checked_at, last_fired_at, last_error, created_at, stream_offset`
 
 // nullTime is the column value of t: NULL for the zero time.
 func nullTime(t time.Time) any {
@@ -52,15 +53,15 @@ func scan(row interface{ Scan(...any) error }) (domain.Monitor, error) {
 	var (
 		m                                                   domain.Monitor
 		id, owner, branch, tree, rootBranch, rootTree, exec string
-		machine, worldKey, endReason                        string
+		machine, worldKey, endReason, zone                  string
 		intervalMS, fires, checkErrors                      int64
 		at, anchor, endedAt, lastTick, checked, fired       *time.Time
 	)
 	err := row.Scan(&id, &owner, &branch, &tree, &rootBranch, &rootTree, &exec, &m.Description, &m.Prompt,
-		&at, &intervalMS, &anchor, &m.Recurring, &m.ExpiresAt,
+		&at, &intervalMS, &anchor, &m.Recurring, &m.ExpiresAt, &m.Cron, &zone,
 		&m.Command, &m.World.Provider, &m.World.Handle, &machine, &worldKey,
-		&endReason, &endedAt, &m.NextAt, &lastTick, &fires, &checkErrors, &m.LastEventHash,
-		&checked, &fired, &m.LastError, &m.CreatedAt)
+		&endReason, &endedAt, &m.Closed, &m.NextAt, &lastTick, &fires, &checkErrors, &m.LastEventHash,
+		&checked, &fired, &m.LastError, &m.CreatedAt, &m.StreamOffset)
 	if err != nil {
 		return domain.Monitor{}, err
 	}
@@ -70,6 +71,14 @@ func scan(row interface{ Scan(...any) error }) (domain.Monitor, error) {
 	m.Machine, m.WorldKey, m.EndReason = kernel.MachineID(machine), execenv.WorldKey(worldKey), domain.EndReason(endReason)
 	m.EndedAt, m.LastTickAt, m.LastCheckedAt, m.LastFiredAt = timeOf(endedAt), timeOf(lastTick), timeOf(checked), timeOf(fired)
 	m.Fires, m.CheckErrors = int(fires), int(checkErrors)
+	if m.Cron != "" {
+		// Admission stored a name the binaries' tzdata carries; one that
+		// does not load here is kept by name, and its tick ends the monitor
+		// failed and logs why (domain.Monitor.Unreadable).
+		if m.Zone, err = identitydomain.LoadTimeZone(zone); err != nil {
+			m.ZoneUnloaded = zone
+		}
+	}
 	return m, nil
 }
 
@@ -84,16 +93,16 @@ func (r monitors) Insert(m domain.Monitor) error {
 		interval = m.Interval.Milliseconds()
 	}
 	_, err := r.q().Exec(`INSERT INTO monitors (id, owner, branch, tree, root_branch, root_tree, create_exec, description, prompt,
-	at, interval_ms, anchor, recurring, expires_at, command, world_provider, world_handle, machine, world_key,
+	at, interval_ms, anchor, recurring, expires_at, cron, time_zone, command, world_provider, world_handle, machine, world_key,
 	end_reason, ended_at, closed, next_at, last_tick_at, fires, check_errors, last_event_hash,
-	last_checked_at, last_fired_at, last_error, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	last_checked_at, last_fired_at, last_error, created_at, stream_offset)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(m.ID), string(m.Owner), string(m.Branch), string(m.Tree), string(m.RootBranch), string(m.RootTree),
 		string(m.CreateExec), m.Description, m.Prompt,
-		nullTime(m.At), interval, nullTime(m.Anchor), m.Recurring, m.ExpiresAt,
+		nullTime(m.At), interval, nullTime(m.Anchor), m.Recurring, m.ExpiresAt, m.Cron, m.ZoneName(),
 		m.Command, m.World.Provider, m.World.Handle, string(m.Machine), string(m.WorldKey),
 		string(m.EndReason), nullTime(m.EndedAt), false, m.NextAt, nullTime(m.LastTickAt), int64(m.Fires), int64(m.CheckErrors),
-		m.LastEventHash, nullTime(m.LastCheckedAt), nullTime(m.LastFiredAt), m.LastError, m.CreatedAt)
+		m.LastEventHash, nullTime(m.LastCheckedAt), nullTime(m.LastFiredAt), m.LastError, m.CreatedAt, m.StreamOffset)
 	return wrap("insert", err)
 }
 
@@ -151,13 +160,13 @@ func (r monitors) CountActive(owner kernel.OwnerID, rootTree kernel.TreeID) (int
 	return int(n), wrap("count active", err)
 }
 
-func (r monitors) Advance(m domain.Monitor, tick time.Time) (bool, error) {
+func (r monitors) Advance(m, from domain.Monitor) (bool, error) {
 	res, err := r.q().Exec(`UPDATE monitors SET next_at = ?, last_tick_at = ?, end_reason = ?, ended_at = ?,
-	fires = ?, check_errors = ?, last_event_hash = ?, last_checked_at = ?, last_fired_at = ?, last_error = ?
-WHERE id = ? AND ended_at IS NULL AND next_at = ?`,
+	fires = ?, check_errors = ?, last_event_hash = ?, last_checked_at = ?, last_fired_at = ?, last_error = ?, stream_offset = ?
+WHERE id = ? AND ended_at IS NULL AND next_at = ? AND stream_offset = ?`,
 		m.NextAt, nullTime(m.LastTickAt), string(m.EndReason), nullTime(m.EndedAt),
 		int64(m.Fires), int64(m.CheckErrors), m.LastEventHash, nullTime(m.LastCheckedAt), nullTime(m.LastFiredAt), m.LastError,
-		string(m.ID), tick)
+		m.StreamOffset, string(m.ID), from.NextAt, from.StreamOffset)
 	return affected("advance", res, err)
 }
 

@@ -37,6 +37,9 @@ func (s *fakeSnapshot) PendingAt(sn store.Snapshot, b kernel.BranchID) ([]domain
 }
 
 func (*fakeSnapshot) Claimed(context.Context, kernel.RunID) ([]domain.Item, error) { return nil, nil }
+func (*fakeSnapshot) KeyPending(context.Context, kernel.OwnerID, domain.IdempotencyKey) (bool, error) {
+	return false, nil
+}
 func (*fakeSnapshot) ClaimedMax(context.Context, kernel.RunID) (domain.Seq, error) { return 0, nil }
 func (*fakeSnapshot) CallQuestions(context.Context, kernel.RunID, []string) ([]domain.Question, error) {
 	return nil, nil

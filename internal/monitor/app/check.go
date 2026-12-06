@@ -32,14 +32,10 @@ var errYielded = errors.New("monitor: check yielded")
 // takes over, which reads it again from the start under the same key.
 func (s *Service) runCheck(ctx context.Context, w execenv.World, key execenv.StartKey, script string, yield <-chan struct{}) (domain.Check, error) {
 	p := w.Process()
-	cmd := execenv.Cmd{Script: script}
-	err := p.Start(ctx, key, cmd)
-	// An offline host was never sent the Start; anything else may have
-	// started the process, which the next tick's release of this one reaps.
-	c := domain.Check{Started: !errors.Is(err, execenv.ErrOffline)}
-	if err != nil && ctx.Err() == nil && errors.Is(err, execenv.ErrUnavailable) && !errors.Is(err, execenv.ErrOffline) {
-		err = p.Start(ctx, key, cmd) // the same key starts at most one process
-	}
+	// A Start that may have reached the host may have started the
+	// process, which the next tick's release of this one reaps.
+	sent, err := s.start(ctx, p, key, execenv.Cmd{Script: script})
+	c := domain.Check{Started: sent}
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
@@ -58,6 +54,19 @@ func (s *Service) runCheck(ctx context.Context, w execenv.World, key execenv.Sta
 		return c, nil
 	}
 	return s.readCheck(ctx, p, key, c, yield)
+}
+
+// start starts cmd under key in p, and once more under the same key when
+// the world was out of reach: the same key starts at most one process.
+// sent reports whether a Start may have reached the world, which only an
+// offline host's first answer rules out.
+func (s *Service) start(ctx context.Context, p execenv.Process, key execenv.StartKey, cmd execenv.Cmd) (sent bool, err error) {
+	err = p.Start(ctx, key, cmd)
+	sent = !errors.Is(err, execenv.ErrOffline)
+	if err != nil && sent && ctx.Err() == nil && errors.Is(err, execenv.ErrUnavailable) {
+		err = p.Start(ctx, key, cmd)
+	}
+	return sent, err
 }
 
 // readCheck reads key's output from the start into c until the seal. Time
@@ -154,18 +163,17 @@ func (s *Service) kill(ctx context.Context, p execenv.Process, key execenv.Start
 	return p.Kill(kctx, key, domain.KillGrace)
 }
 
-// release lets go of key's process record in w after its tick committed:
-// what still runs under it is killed and its output deleted. A failure is
-// only logged; the next tick or the monitor's close releases it again.
-func (s *Service) release(ctx context.Context, w execenv.World, key execenv.StartKey) {
+// release lets go of key's process record in w: what still runs under it
+// is killed and its output deleted. A record already gone, or a release a
+// machine keeps until it is back, is done.
+func (s *Service) release(ctx context.Context, w execenv.World, key execenv.StartKey) error {
 	rctx, cancel := kernel.ClockTimeout(context.WithoutCancel(ctx), s.d.Clock, toolsdomain.ReleaseTimeout)
 	defer cancel()
 	switch err := w.Process().Release(rctx, key); {
-	case err == nil, errors.Is(err, execenv.ErrNotFound):
-	case errors.Is(err, execenv.ErrDeferred):
-		s.d.Log.InfoContext(ctx, "monitor: release kept until the machine is back", "key", key, "err", err)
+	case err == nil, errors.Is(err, execenv.ErrNotFound), errors.Is(err, execenv.ErrDeferred):
+		return nil
 	default:
-		s.d.Log.WarnContext(ctx, "monitor: release a check's process", "key", key, "err", err)
+		return err
 	}
 }
 

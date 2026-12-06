@@ -79,6 +79,14 @@ func (q *Queue) EndTx(ctx context.Context, tx store.Tx, lease kernel.LeaseRef, o
 	return q.items.EndTx(ctx, tx, lease, out, q.clock.Now())
 }
 
+// ProgressTx records, in the caller's Tx, that the attempt Running under
+// lease committed progress of its own: the item's failures count from
+// zero, so the interruptions of a long attempt that keeps committing do
+// not add up to Dead. The item's own End still classifies the attempt.
+func (q *Queue) ProgressTx(ctx context.Context, tx store.Tx, lease kernel.LeaseRef) error {
+	return q.items.ProgressTx(ctx, tx, lease)
+}
+
 // orNow is at, or now when at is zero: a zero wake on a Running item would
 // otherwise clear its RerunAt and drop the wake.
 func orNow(at, now time.Time) time.Time {

@@ -75,6 +75,7 @@ type fx struct {
 	roots   *roots
 	targets *targets
 	defers  *deferrer
+	zones   *zones
 	svc     *app.Service
 	world   *memWorld
 	lease   kernel.LeaseRef
@@ -98,18 +99,19 @@ func newFxWith(t *testing.T, db store.DB, with func(app.Deps) app.Deps) *fx {
 		roots: &roots{top: map[kernel.BranchID]struct {
 			b    kernel.BranchID
 			tree kernel.TreeID
-		}{}}, defers: &deferrer{}, world: newWorld("w1")}
+		}{}}, defers: &deferrer{}, zones: &zones{}, world: newWorld("w1")}
 	f.targets = &targets{worlds: map[execenv.Ref]*memWorld{f.world.ref: f.world}}
 	terminal := map[workdomain.KindName]workapp.TerminalHook{}
 	f.work = workdata.New(db, workdata.Options{Kinds: f.reg.Spec, Terminal: terminal})
 	f.queue = workapp.NewQueue(f.work, f.clock)
 	conv, inbox := conversationdata.New(db, wire.NewRegistry()), inboxdata.New(db)
 	f.conv, f.inbox = convapp.NewService(conv.Bind, conv), inbox
+	inboxSvc := inboxapp.NewService(inbox.Bind, inbox)
 	stores := runapp.Stores{Tx: db, Leases: db.Leases(), Process: db.Process(), Hints: db.Hints(), Clock: f.clock,
-		Conversation: f.conv, Inbox: inboxapp.NewService(inbox.Bind, inbox), Work: f.queue, Activity: f.act}
+		Conversation: f.conv, Inbox: inboxSvc, Work: f.queue, Activity: f.act}
 	f.notify = &notifier{real: stores}
-	f.svc = app.New(with(app.Deps{DB: db, Bind: monitordata.Bind, ReadBind: monitordata.ReadBind, Work: f.queue, Conv: f.conv, Activity: f.act,
-		Notify: f.notify, Roots: f.roots, Targets: f.targets, Deferrer: f.defers, Clock: f.clock}))
+	f.svc = app.New(with(app.Deps{DB: db, Bind: monitordata.Bind, ReadBind: monitordata.ReadBind, Work: f.queue, Conv: f.conv,
+		Inbox: inboxSvc, Activity: f.act, Notify: f.notify, Roots: f.roots, Targets: f.targets, Zones: f.zones, Deferrer: f.defers, Clock: f.clock}))
 	for _, k := range monitorworker.Kinds(f.svc, f.clock) {
 		if err := f.reg.Register(k); err != nil {
 			t.Fatal(err)
@@ -245,22 +247,33 @@ func (f *fx) row(id domain.ID) domain.Monitor {
 	return m
 }
 
-// item is the monitor's monitor.fire item, live or ended.
+// kinds are the monitor's item kinds the fixture claims.
+var kinds = []workdomain.KindName{domain.KindFire, domain.KindStream}
+
+// item is the monitor's live item, of either kind.
 func (f *fx) item(id domain.ID) *workdomain.Item {
 	f.t.Helper()
-	live, _, err := f.work.Get(f.ctx(), workapp.RefKey(app.KindFire, workdomain.DedupeKey(domain.WorkKey(id))))
-	if err != nil {
-		f.t.Fatalf("monitor %s item: %v", id, err)
+	for _, k := range kinds {
+		live, _, err := f.work.Get(f.ctx(), workapp.RefKey(k, workdomain.DedupeKey(domain.WorkKey(id))))
+		if err == nil {
+			return &live
+		}
+		if !errors.Is(err, workapp.ErrNotFound) {
+			f.t.Fatalf("monitor %s item: %v", id, err)
+		}
 	}
-	return &live
+	f.t.Fatalf("monitor %s has no live item", id)
+	return nil
 }
 
 // noLiveItem asserts the monitor's item has ended.
 func (f *fx) noLiveItem(id domain.ID) {
 	f.t.Helper()
-	_, _, err := f.work.Get(f.ctx(), workapp.RefKey(app.KindFire, workdomain.DedupeKey(domain.WorkKey(id))))
-	if !errors.Is(err, workapp.ErrNotFound) {
-		f.t.Fatalf("monitor %s still has a live item: %v", id, err)
+	for _, k := range kinds {
+		_, _, err := f.work.Get(f.ctx(), workapp.RefKey(k, workdomain.DedupeKey(domain.WorkKey(id))))
+		if !errors.Is(err, workapp.ErrNotFound) {
+			f.t.Fatalf("monitor %s still has a live %s item: %v", id, k, err)
+		}
 	}
 }
 
@@ -282,10 +295,10 @@ func (f *fx) version(tr kernel.TreeID) kernel.Seq {
 // to moves the clock to t.
 func (f *fx) to(t time.Time) { f.clock.AdvanceTo(t) }
 
-// claim acquires the due monitor.fire item; ok is false when none is due.
+// claim acquires a due monitor item; ok is false when none is due.
 func (f *fx) claim() (workapp.AttemptInput, bool) {
 	f.t.Helper()
-	r, err := f.work.Candidates(f.ctx(), []workdomain.KindName{app.KindFire}, f.clock.Now(), 100)
+	r, err := f.work.Candidates(f.ctx(), kinds, f.clock.Now(), 100)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -295,11 +308,11 @@ func (f *fx) claim() (workapp.AttemptInput, bool) {
 	return workapp.AttemptInput{}, false
 }
 
-// takeOver acquires the one monitor.fire item this process holds Running
-// with no attempt left on it, as a Resync takes its orphans over.
+// takeOver acquires the one monitor item this process holds Running with
+// no attempt left on it, as a Resync takes its orphans over.
 func (f *fx) takeOver() workapp.AttemptInput {
 	f.t.Helper()
-	views, err := f.work.Orphans(f.ctx(), []workdomain.KindName{app.KindFire})
+	views, err := f.work.Orphans(f.ctx(), kinds)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -316,7 +329,7 @@ func (f *fx) acquire(id workdomain.ItemID) workapp.AttemptInput {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	spec, _ := f.reg.Spec(app.KindFire)
+	spec, _ := f.reg.Spec(it.Kind())
 	held, done := f.db.Process().Hold(f.ctx(), it.FenceKey())
 	in, err := f.work.Acquire(held, id, f.clock.Now(), spec)
 	if err != nil {
@@ -332,7 +345,7 @@ func (f *fx) acquire(id workdomain.ItemID) workapp.AttemptInput {
 // attempt its handler already ended is superseded.
 func (f *fx) end(in workapp.AttemptInput, out workdomain.Outcome) {
 	f.t.Helper()
-	spec, _ := f.reg.Spec(app.KindFire)
+	spec, _ := f.reg.Spec(in.Kind)
 	_, err := f.work.End(f.ctx(), in.No, in.Lease, out, f.clock.Now(), spec)
 	if err != nil && !errors.Is(err, workdomain.ErrStaleAttempt) && !errors.Is(err, store.ErrLeaseLost) {
 		f.t.Fatalf("end: %v", err)
@@ -344,7 +357,7 @@ func (f *fx) fireOn(ctx context.Context) workdomain.Outcome {
 	f.t.Helper()
 	in, ok := f.claim()
 	if !ok {
-		f.t.Fatal("no monitor.fire item is due")
+		f.t.Fatal("no monitor item is due")
 	}
 	return f.attempt(ctx, in)
 }
@@ -354,7 +367,7 @@ func (f *fx) fire() workdomain.Outcome { f.t.Helper(); return f.fireOn(f.ctx()) 
 // attempt runs in to its end.
 func (f *fx) attempt(ctx context.Context, in workapp.AttemptInput) workdomain.Outcome {
 	f.t.Helper()
-	reg, _ := f.reg.Lookup(app.KindFire)
+	reg, _ := f.reg.Lookup(in.Kind)
 	out := reg.Handler.Handle(ctx, in)
 	f.end(in, out)
 	return out

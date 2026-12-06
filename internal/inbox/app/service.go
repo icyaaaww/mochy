@@ -13,8 +13,10 @@ import (
 // PendingAt are the branch's Pending Items in Seq order, Claimed the items
 // run claimed in Seq order, ClaimedMax the highest Seq run claimed (0 when
 // none), and CallQuestions the questions run asked from toolCalls, calls
-// that asked nothing omitted.
+// that asked nothing omitted. KeyPending reports whether o's item under
+// key is Pending, false when there is none.
 type Snapshot interface {
+	KeyPending(ctx context.Context, o kernel.OwnerID, key domain.IdempotencyKey) (bool, error)
 	SessionNotices(store.Snapshot, kernel.OwnerID, []kernel.BranchID, []kernel.RunID) ([]NoticeState, error)
 	Pending(ctx context.Context, b kernel.BranchID) ([]domain.Item, error)
 	PendingAt(sn store.Snapshot, b kernel.BranchID) ([]domain.Item, error)
@@ -65,6 +67,14 @@ func selectClaimable(items []domain.Item, at domain.Boundary) []domain.Item {
 // Pending returns b's pending inbox items in Seq order.
 func (s *Service) Pending(ctx context.Context, b kernel.BranchID) ([]domain.Item, error) {
 	return s.snap.Pending(ctx, b)
+}
+
+// Unclaimed reports whether o's item queued under key still waits in its
+// inbox: false once a run claimed it or it was withdrawn, and when there
+// is none, never queued or purged. A sender that keeps one item waiting at
+// a time asks it before the next.
+func (s *Service) Unclaimed(ctx context.Context, o kernel.OwnerID, key domain.IdempotencyKey) (bool, error) {
+	return s.snap.KeyPending(ctx, o, key)
 }
 
 // Claimed returns the items run claimed, in Seq order.

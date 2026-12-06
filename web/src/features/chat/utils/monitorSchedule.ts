@@ -1,6 +1,8 @@
+import { browserTimeZone, canonicalTimeZone } from '@/shared/utils/timeZone'
 import type { Monitor } from '../composables/monitors'
 
-type Schedule = Pick<Monitor, 'next_at' | 'interval_ms' | 'at' | 'expires_at'>
+type Cadence = Pick<Monitor, 'interval_ms' | 'at' | 'cron' | 'time_zone' | 'stream'>
+type Schedule = Cadence & Pick<Monitor, 'next_at' | 'expires_at'>
 
 /**
  * When the monitor checks next, as shown: epoch ms, or 'checking' when the check that is
@@ -8,7 +10,8 @@ type Schedule = Pick<Monitor, 'next_at' | 'interval_ms' | 'at' | 'expires_at'>
  *
  * Quiet checks are not reported, so the stored `next_at` may lie in the past. An interval
  * monitor then steps on by whole intervals to the first beat after `now`, capped at
- * `expires_at` as the server caps it: the last check runs at the expiry.
+ * `expires_at` as the server caps it: the last check runs at the expiry. A cron monitor's
+ * next check is only the server's: past, it is 'checking'.
  */
 export function monitorNextFire(m: Schedule, now: number): number | 'checking' {
   const next = Date.parse(m.next_at)
@@ -52,18 +55,42 @@ export function formatMonitorInterval(ms: number): string {
 // prefixes ("2026", "2026-12-05T09:00") parse too, as other times, so they must not pass.
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i
 
-/** The cadence alone: 每 10 分钟, or 定时 12月5日 09:00 (a one-time time always carries its day). */
-export function monitorCadence(m: Pick<Monitor, 'interval_ms' | 'at'>): string {
+// The day fields a rule is read out for: every day, and Monday to Friday.
+const CRON_DAYS: Record<string, string> = { '* * *': '每天', '* * 1-5': '工作日' }
+// One number within its field: a minute up to 59, an hour up to 23.
+const within = (field: string, max: number) => /^\d{1,2}$/.test(field) && Number(field) <= max
+
+/** A cron rule as read: 每天 09:00 for `M H * * *`, 工作日 09:00 for `M H * * 1-5`, any other
+ * rule as written; its zone follows when it is not the browser's. */
+export function cronCadence(rule: string, timeZone = ''): string {
+  const [minute = '', hour = '', ...days] = rule.trim().split(/\s+/)
+  const named = CRON_DAYS[days.join(' ')]
+  const text =
+    named && within(minute, 59) && within(hour, 23)
+      ? `${named} ${pad(Number(hour))}:${pad(Number(minute))}`
+      : rule.trim()
+  const zone = canonicalTimeZone(timeZone)
+  return zone && zone !== browserTimeZone() ? `${text}（${timeZone}）` : text
+}
+
+/** The cadence alone: 每 10 分钟, 每天 09:00, 定时 12月5日 09:00 (a one-time time always
+ * carries its day), or 持续运行 for a stream, which follows its command's output on no
+ * schedule. */
+export function monitorCadence(m: Cadence): string {
+  if (m.stream) return '持续运行'
   if (m.interval_ms) return `每 ${formatMonitorInterval(m.interval_ms)}`
+  if (m.cron) return cronCadence(m.cron, m.time_zone)
   // A time still streaming in, or one that does not parse, names no time.
   const text = m.at ?? ''
   const at = RFC3339.test(text) ? Date.parse(text) : NaN
   return Number.isNaN(at) ? '' : `定时 ${formatMonitorDateTime(at)}`
 }
 
-/** The cadence with the next check: 每 10 分钟 · 下次 14:32, 定时 12月5日 09:00 · 检查中. A
- * one-time monitor names its next check only when a retry moved it off its time. */
+/** The cadence with the next check: 每 10 分钟 · 下次 14:32, 每天 09:00 · 下次 12月6日 09:00,
+ * 定时 12月5日 09:00 · 检查中. A one-time monitor names its next check only when a retry moved
+ * it off its time; a stream has none. */
 export function monitorSchedule(m: Schedule, now: number): string {
+  if (m.stream) return monitorCadence(m)
   const next = monitorNextFire(m, now)
   let tail = ''
   if (next === 'checking') tail = '检查中'

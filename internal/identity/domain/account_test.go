@@ -103,3 +103,26 @@ func TestSetDisplayName(t *testing.T) {
 		})
 	}
 }
+
+// A time zone is a name: "" and "Local" are not; setting the same zone
+// changes nothing, and the zone survives the stored snapshot.
+func TestSetTimeZone(t *testing.T) {
+	z, err := ParseTimeZone("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, _, err := Register(singleRef, "o1", "Ann")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, changed := acc.SetTimeZone(z)
+	if !changed || ev.TimeZone != z || acc.TimeZone() != z {
+		t.Fatalf("set: %+v %v %q", ev, changed, acc.TimeZone())
+	}
+	if _, changed := acc.SetTimeZone(z); changed {
+		t.Fatal("the same zone changed the account")
+	}
+	if got := RestoreAccount(acc.Snapshot()); got.TimeZone() != z {
+		t.Fatalf("restored zone %q", got.TimeZone())
+	}
+}

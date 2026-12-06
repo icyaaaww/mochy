@@ -41,6 +41,9 @@ func (m Monitor) Advance(o Outcome, now time.Time) Step {
 	switch o.Verdict {
 	case BranchDeleted:
 		return Step{Row: r.end(EndBranchDeleted, now), Visible: true}
+	case Unreadable:
+		r.LastError = o.Error
+		return Step{Row: r.end(EndFailed, now), Visible: true}
 	case Gone:
 		r = r.end(EndEnvironmentGone, now)
 		return Step{Row: r, Notice: r.endNotice(inboxdomain.MonitorEnvironmentGone, o.Error), Visible: true}
@@ -96,6 +99,9 @@ func (r Monitor) schedule(v Verdict, delivered bool, tick, now time.Time) Monito
 		// The tick at the expiry, or a late one that ran past it, was the
 		// last.
 		return r.end(EndExpired, now)
+	}
+	if r.Cron != "" {
+		return r.nextMatch(from, now)
 	}
 	r.NextAt = NextBeat(r.Anchor, r.Interval, from, r.ExpiresAt)
 	return r

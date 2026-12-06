@@ -1,7 +1,8 @@
 // Package httpapi serves signed-in account routes on the deployment's own
 // profile: /auth/userinfo, and avatar upload, delete and read under /user/
 // (with /v1/user/ aliases kept for compatibility). host mounts them, behind
-// the identity middleware, for a deployment with an interactive login.
+// the identity middleware, for a deployment with an interactive login. The
+// user's time zone (TimeZone) is mounted in every form.
 package httpapi
 
 import (

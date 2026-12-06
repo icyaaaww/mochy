@@ -115,6 +115,19 @@ func (f *fakeItems) EndTx(_ context.Context, _ store.Tx, lease kernel.LeaseRef, 
 	return nil
 }
 
+// ProgressTx is the store's: no item Running under lease is a no-op.
+func (f *fakeItems) ProgressTx(_ context.Context, _ store.Tx, lease kernel.LeaseRef) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, it := range f.items {
+		if a, running := it.Attempt(); running && a.Lease == lease {
+			_, err := it.Progress(lease)
+			return err
+		}
+	}
+	return nil
+}
+
 // end follows the store's order: a key whose gen moved on is
 // ErrLeaseLost (End's Tx is Fenced); then the item Running under lease
 // must be at attempt no, else ErrStaleAttempt.

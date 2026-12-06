@@ -8,6 +8,7 @@ export type MonitorStatus =
   | 'cancelled'
   | 'check_failing'
   | 'environment_gone'
+  | 'exited'
   | 'branch_deleted'
   | 'failed'
 
@@ -16,11 +17,17 @@ export interface Monitor {
   id: string
   description: string
   prompt: string
-  /** Set for an interval monitor; `at` for a one-time one. */
+  /** Set for an interval monitor; `at` for a one-time one; `cron` for a wall-clock rule,
+   * with the IANA `time_zone` it runs in. */
   interval_ms?: number
   at?: string
+  cron?: string
+  time_zone?: string
   has_command: boolean
   command?: string
+  /** A stream: its command runs on and each line it prints fires; it has no schedule, so
+   * `next_at` is empty, and `expires_at` too unless it was given an expiry. */
+  stream?: boolean
   recurring: boolean
   status: MonitorStatus
   fires: number
@@ -42,15 +49,35 @@ export const monitorEndLabels: Record<Exclude<MonitorStatus, 'active'>, string> 
   cancelled: '已取消',
   check_failing: '检查连续失败',
   environment_gone: '环境已不可用',
+  exited: '命令已退出',
   branch_deleted: '对话已删除',
   failed: '失败',
 }
 
 // The displayed next check moves with the clock while the list is read.
 const CLOCK_MS = 30_000
+// A due check has a moment to commit before the list is read again.
+const DUE_LAG_MS = 2_000
+// The longest a timer waits (setTimeout's limit is about 24.8 days); it is set again then.
+const MAX_WAIT_MS = 86_400_000
+
+/** When the list is read again for its cron monitors, in ms from `now`, or undefined when
+ * none is active. Only the server knows a cron monitor's next check and a quiet check is
+ * not pushed: the list is read just after the earliest one comes due, and every CLOCK_MS
+ * while one already due still shows as checking. */
+export function cronRefreshDelay(monitors: readonly Monitor[], now: number): number | undefined {
+  const due = monitors
+    .filter((m) => m.status === 'active' && m.cron)
+    .map((m) => Date.parse(m.next_at))
+    .filter((t) => !Number.isNaN(t))
+  if (!due.length) return undefined
+  const earliest = Math.min(...due)
+  return earliest > now ? Math.min(earliest - now + DUE_LAG_MS, MAX_WAIT_MS) : CLOCK_MS
+}
 
 /** The conversation's monitors (its root tree's), read only while `active`: the session
- * panel is their one reader, so a closed panel costs no request. */
+ * panel is their one reader, so a closed panel costs no request. A cron monitor's list is
+ * read again when it comes due (cronRefreshDelay). */
 export function useMonitors(
   conversationId: Ref<string | null | undefined>,
   treeId: Ref<string | null | undefined>,
@@ -63,8 +90,18 @@ export function useMonitors(
   } = useTreeList<Monitor, 'monitors'>(conversationId, 'monitors', { treeId, active })
   const now = ref(Date.now())
   let clock: ReturnType<typeof setInterval> | undefined
+  let due: ReturnType<typeof setTimeout> | undefined
   // A fresh list is shown against a fresh clock.
   watch(monitors, () => (now.value = Date.now()))
+  watch(
+    [monitors, active],
+    () => {
+      clearTimeout(due)
+      const wait = active.value ? cronRefreshDelay(monitors.value, Date.now()) : undefined
+      due = wait === undefined ? undefined : setTimeout(() => void refresh(), wait)
+    },
+    { immediate: true }
+  )
   watch(
     active,
     (on) => {
@@ -75,6 +112,7 @@ export function useMonitors(
   )
   onScopeDispose(() => {
     if (clock) clearInterval(clock)
+    clearTimeout(due)
   })
   return { monitors, now, refresh, cancel }
 }

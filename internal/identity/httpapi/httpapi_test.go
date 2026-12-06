@@ -46,6 +46,9 @@ type accounts struct {
 	mu   sync.Mutex
 	rows map[domain.SubjectRef]domain.Account
 	ver  map[domain.SubjectRef]uint64
+	// racing saves lose to a concurrent write: each moves the stored
+	// version on before it compares.
+	racing int
 }
 
 func (a *accounts) GetBySubject(_ context.Context, ref domain.SubjectRef) (domain.Account, uint64, error) {
@@ -82,6 +85,10 @@ func (a *accounts) Create(_ context.Context, acc domain.Account, _ domain.Accoun
 func (a *accounts) Save(_ context.Context, acc domain.Account, ver uint64, _ domain.ProfileChanged) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.racing > 0 {
+		a.racing--
+		a.ver[acc.Ref()]++
+	}
 	if a.ver[acc.Ref()] != ver {
 		return app.ErrVersionConflict
 	}
@@ -134,6 +141,15 @@ func (noFeed) Subscribe(context.Context, ...string) <-chan store.Hint { return m
 // (prefix already stripped). "boss" is the admin.
 func env(t *testing.T) (http.Handler, *accounts) {
 	t.Helper()
+	mw, profiles, accts := services(t)
+	_, h := httpapi.New(profiles).AccountRoutes()
+	return mw(h), accts
+}
+
+// services are the identity use cases on fake accounts with "boss" and
+// "u2", and the real middleware in front of a handler.
+func services(t *testing.T) (func(http.Handler) http.Handler, *app.Profiles, *accounts) {
+	t.Helper()
 	accts := &accounts{rows: map[domain.SubjectRef]domain.Account{}, ver: map[domain.SubjectRef]uint64{}}
 	for _, sub := range []string{"boss", "u2"} {
 		ref := domain.SubjectRef{Issuer: issuer, Subject: sub}
@@ -146,8 +162,7 @@ func env(t *testing.T) (http.Handler, *accounts) {
 	svc := app.NewService(app.Config{Accounts: accts, Feed: noFeed{}, Clock: logicalclock.New(time.Unix(0, 0)),
 		Admins: []domain.SubjectRef{{Issuer: issuer, Subject: "boss"}}})
 	profiles := app.NewProfiles(accts, &files{objs: map[domain.FileKey]file{}}, slog.Default())
-	_, h := httpapi.New(profiles).AccountRoutes()
-	return httpmw.Middleware(provider{}, svc)(h), accts
+	return httpmw.Middleware(provider{}, svc), profiles, accts
 }
 
 func do(h http.Handler, method, path, sub string, body io.Reader, ct string) *httptest.ResponseRecorder {

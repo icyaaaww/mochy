@@ -61,6 +61,13 @@ func (f *jobsFake) Sweep(context.Context) error { return f.rec("sweep") }
 
 func (f *jobsFake) Pass(context.Context) error { return f.rec("purge deleted") }
 
+func (f *jobsFake) Stream(_ context.Context, in workapp.AttemptInput) workdomain.Outcome {
+	if err := f.rec("stream %s", in.Key); err != nil {
+		return workdomain.Outcome{Kind: workdomain.OutcomeFailed, Retryable: true}
+	}
+	return workdomain.Outcome{Kind: workdomain.OutcomeSucceeded}
+}
+
 func (f *jobsFake) Fire(_ context.Context, in workapp.AttemptInput) workdomain.Outcome {
 	if err := f.rec("fire %s", in.Key); err != nil {
 		return workdomain.Outcome{Kind: workdomain.OutcomeFailed, Retryable: true}

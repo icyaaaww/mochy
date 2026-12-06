@@ -57,8 +57,8 @@ type gated struct {
 	g *gate
 }
 
-func (r gated) Advance(m domain.Monitor, tick time.Time) (bool, error) {
-	ok, err := r.Repo.Advance(m, tick)
+func (r gated) Advance(m, from domain.Monitor) (bool, error) {
+	ok, err := r.Repo.Advance(m, from)
 	r.g.hold("advance")
 	return ok, err
 }
@@ -245,7 +245,7 @@ func TestStopRacingDeadConvergesPG(t *testing.T) {
 		}
 		f.to(f.item(m.ID).Due())
 		in, _ := f.claim()
-		reg, _ := f.reg.Lookup(app.KindFire)
+		reg, _ := f.reg.Lookup(domain.KindFire)
 		out := reg.Handler.Handle(f.ctx(), in)
 		g.arm()
 		stopped := make(chan error, 1)
@@ -254,7 +254,7 @@ func TestStopRacingDeadConvergesPG(t *testing.T) {
 			stopped <- err
 		}()
 		<-g.at
-		spec, _ := f.reg.Spec(app.KindFire)
+		spec, _ := f.reg.Spec(domain.KindFire)
 		ended := make(chan error, 1)
 		go func() {
 			_, err := f.work.End(lw.Watch(f.ctx()), in.No, in.Lease, out, f.clock.Now(), spec)

@@ -34,6 +34,7 @@ type shimSpec struct {
 	TTY   bool     `json:"tty,omitempty"`
 	Rows  uint16   `json:"rows,omitempty"`
 	Cols  uint16   `json:"cols,omitempty"`
+	Keep  int64    `json:"keep,omitempty"`
 }
 
 // Input frames on a terminal's input channel: a kind byte, a big-endian
@@ -79,7 +80,7 @@ func runShim(rec string, specIn io.Reader, ready io.WriteCloser) int {
 		return 1
 	}
 	ready.Close()
-	output := copyOutput(dst, out)
+	output := copyOutput(newSegWriter(rec, spec.Keep, dst), out)
 	if t != nil {
 		go feed(in, t)
 	}
@@ -109,11 +110,11 @@ const shimBootEnv = "MOCHY_HOSTEXEC_BOOT"
 
 type shimOutput struct {
 	mu   sync.Mutex
-	dst  *os.File
+	dst  *segWriter
 	done chan struct{}
 }
 
-func copyOutput(dst *os.File, src io.Reader) *shimOutput {
+func copyOutput(dst *segWriter, src io.Reader) *shimOutput {
 	o := &shimOutput{dst: dst, done: make(chan struct{})}
 	go func() {
 		defer close(o.done)

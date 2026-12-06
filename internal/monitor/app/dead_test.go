@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/mochyai/mochy/internal/monitor/app"
 	"github.com/mochyai/mochy/internal/monitor/domain"
 	"github.com/mochyai/mochy/internal/store"
 	workapp "github.com/mochyai/mochy/internal/work/app"
@@ -56,7 +55,7 @@ func TestVoidedItemLeavesItsMonitor(t *testing.T) {
 	both(t, func(t *testing.T, f *fx) {
 		m := f.create(f.in("c1", every(everyTenMin, "")))
 		err := f.db.InTx(f.ctx(), func(ctx context.Context, tx store.Tx) error {
-			return f.queue.VoidTx(ctx, tx, workapp.RefKey(app.KindFire, workdomain.DedupeKey(domain.WorkKey(m.ID))))
+			return f.queue.VoidTx(ctx, tx, workapp.RefKey(domain.KindFire, workdomain.DedupeKey(domain.WorkKey(m.ID))))
 		})
 		if err != nil {
 			t.Fatal(err)

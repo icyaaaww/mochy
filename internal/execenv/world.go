@@ -165,8 +165,13 @@ type Process interface {
 	// starts nothing.
 	Start(ctx context.Context, key StartKey, c Cmd) error
 	// Read long-polls: it returns on new bytes, on the seal, or when ctx is
-	// done. Chunk.Exit is set when a read reaches the end of sealed output.
-	// A key never seen returns ErrNotFound, so Read doubles as a lookup.
+	// done, never with neither. Offsets count from the process's first byte.
+	// The data starts at off unless Cmd.Keep rotated off away: it then starts
+	// at the oldest byte still kept, so Next-len(Data) >= off and the gap is
+	// the bytes rotated away. A read may stop short of max at the end of a
+	// segment. Chunk.Exit is set when a read reaches the end of sealed
+	// output. A key never seen returns ErrNotFound, so Read doubles as a
+	// lookup.
 	Read(ctx context.Context, key StartKey, off int64, max int) (Chunk, error)
 	// Wait blocks until the seal or until ctx is done; ctx does not affect
 	// the process.
@@ -212,12 +217,28 @@ type Cmd struct {
 	// Process.Write reaches it. Without one stdin is closed (or Stdin) and
 	// stdout and stderr are merged.
 	TTY bool
+	// Keep rotates the output: it is written in segments of SegmentSize
+	// bytes (a provider may let one run up to an eighth longer), and the
+	// whole segments older than the newest Keep bytes are deleted when the
+	// next one starts. At least Keep bytes stay readable, and the output
+	// takes less than Keep plus three segments. Zero keeps everything; none
+	// with TTY. A machine whose daemon predates Keep keeps everything.
+	Keep int64
 }
 
 // MaxStdin bounds Cmd.Stdin.
 const MaxStdin = 1 << 20
 
-// Chunk is one read of the merged output stream.
+// minSegment lets a small Keep still rotate in whole segments of a sensible
+// size.
+const minSegment = 4 << 10
+
+// SegmentSize is the size of the output segments of a process started with
+// keep.
+func SegmentSize(keep int64) int64 { return max(keep/8, minSegment) }
+
+// Chunk is one read of the merged output stream: Data starts at
+// Next-len(Data), and the next read starts at Next.
 type Chunk struct {
 	Data []byte
 	Next int64

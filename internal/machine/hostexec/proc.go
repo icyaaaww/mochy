@@ -37,6 +37,9 @@ func (e *Executor) start(r StartReq) error {
 	if len(r.Stdin) > maxStdin || r.TTY && len(r.Stdin) > 0 {
 		return refuse(CodeInvalid, "stdin is %d bytes, over %d or on a terminal", len(r.Stdin), maxStdin)
 	}
+	if r.Keep < 0 || r.TTY && r.Keep > 0 {
+		return refuse(CodeInvalid, "keep %d is negative or on a terminal", r.Keep)
+	}
 	e.wmu.RLock()
 	defer e.wmu.RUnlock()
 	w, err := e.lookup(r.World)
@@ -131,24 +134,27 @@ func (e *Executor) read(ctx context.Context, r ProcReadReq) (ProcReadRes, error)
 		if err != nil {
 			return false, err
 		}
-		size := x.Size
-		if !sealed {
-			if size, err = outSize(rec); err != nil {
-				return false, err
-			}
+		starts, size, err := outState(rec)
+		if err != nil {
+			return false, err
+		}
+		if sealed {
+			size = x.Size
 		}
 		if r.Off > size {
 			return false, refuse(CodeInvalid, "read off %d past %d", r.Off, size)
 		}
-		n := min(size-r.Off, int64(min(r.Max, maxRead)))
-		if n == 0 && !sealed {
+		if r.Off == size && !sealed {
 			return false, nil
 		}
-		data, err := readAt(filepath.Join(rec, "out"), r.Off, n)
+		data, from, err := readOut(rec, starts, r.Off, int64(min(r.Max, maxRead)), size)
 		if err != nil {
 			return false, err
 		}
-		res = ProcReadRes{Data: data, Next: r.Off + int64(len(data))}
+		if len(data) == 0 && !sealed {
+			return false, nil
+		}
+		res = ProcReadRes{Data: data, Next: from + int64(len(data))}
 		if sealed && res.Next == size {
 			ex := x.Exit
 			res.Exit = &ex
@@ -176,9 +182,6 @@ func readAt(path string, off, n int64) ([]byte, error) {
 		return nil, nil
 	}
 	f, err := openShared(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}

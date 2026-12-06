@@ -2,8 +2,8 @@
 // directories keyed by WorldKey with an incarnation id, runs processes under
 // StartKey records in its own state directory, enforces each call's timeout
 // and dedupes calls on their ID. cmd/mochy and the desktop's in-process
-// transport share it; it imports only stdlib, machine/proto and its own
-// fsearch.
+// transport share it; it imports only stdlib, machine/proto, execenv (for
+// the output segment size) and its own fsearch.
 package hostexec
 
 import "encoding/json"
@@ -153,7 +153,8 @@ type ReadDirRes struct {
 // StartReq claims Key and starts Argv (not through a shell) or Script (in
 // Shell, or else the executor's login shell), with the user's environment.
 // With TTY set the process runs as a session leader on a fresh PTY of Rows
-// x Cols, and process.input and process.resize reach it.
+// x Cols, and process.input and process.resize reach it. Keep rotates the
+// output as execenv.Cmd.Keep does; a daemon that predates it keeps all.
 type StartReq struct {
 	World  World    `json:"world"`
 	Key    string   `json:"key"`
@@ -166,6 +167,7 @@ type StartReq struct {
 	TTY    bool     `json:"tty,omitempty"`
 	Rows   uint16   `json:"rows,omitempty"`
 	Cols   uint16   `json:"cols,omitempty"`
+	Keep   int64    `json:"keep,omitempty"`
 }
 
 // KeyReq addresses one process record.
@@ -190,7 +192,8 @@ type Exit struct {
 	Aborted bool   `json:"aborted,omitempty"`
 }
 
-// ProcReadRes has Exit only when Next is the end of sealed output.
+// ProcReadRes has Exit only when Next is the end of sealed output. Data
+// starts at Next-len(Data), past Off when Off was rotated away.
 type ProcReadRes struct {
 	Data []byte `json:"data,omitempty"`
 	Next int64  `json:"next"`

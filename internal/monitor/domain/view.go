@@ -14,8 +14,14 @@ type View struct {
 	Prompt      string `json:"prompt"`
 	IntervalMS  int64  `json:"interval_ms,omitempty"`
 	At          string `json:"at,omitempty"`
+	Cron        string `json:"cron,omitempty"`
+	TimeZone    string `json:"time_zone,omitempty"`
 	HasCommand  bool   `json:"has_command"`
 	Command     string `json:"command,omitempty"`
+	// Stream marks a stream monitor: it runs on, with no schedule, until
+	// its command exits; next_at is empty, and expires_at too unless it
+	// was given an expiry.
+	Stream      bool   `json:"stream,omitempty"`
 	Recurring   bool   `json:"recurring"`
 	Status      string `json:"status"`
 	Fires       int    `json:"fires"`
@@ -32,7 +38,9 @@ type View struct {
 // View is m as the panel lists it.
 func (m Monitor) View() View {
 	return View{ID: string(m.ID), Description: m.Description, Prompt: m.Prompt, IntervalMS: m.Interval.Milliseconds(),
-		At: stamp(m.At), HasCommand: m.HasCommand(), Command: m.Command, Recurring: m.Recurring, Status: m.Status(),
+		At: stamp(m.At), Cron: m.Cron, TimeZone: m.ZoneName(), HasCommand: m.HasCommand(), Command: m.Command,
+		Stream:    m.Source() == SourceStream,
+		Recurring: m.Recurring, Status: m.Status(),
 		Fires: m.Fires, CheckErrors: m.CheckErrors, NextAt: stamp(m.NextAt), ExpiresAt: stamp(m.ExpiresAt),
 		LastError: m.LastError, LastFiredAt: stamp(m.LastFiredAt), CreatedAt: stamp(m.CreatedAt), EndedAt: stamp(m.EndedAt),
 		Branch: string(m.Branch)}
@@ -58,23 +66,47 @@ func (m Monitor) Entry() Entry {
 }
 
 // Receipt is the Monitor tool's result: absolute times, since the model
-// has no clock of its own to check them against.
+// has no clock of its own to check them against. A cron monitor's names
+// its time zone, gives its next firing on that zone's clock with the
+// offset, and, in the creating call's, says when the zone is UTC for want
+// of any other.
 type Receipt struct {
-	TaskID     string `json:"task_id"`
-	NextFireAt string `json:"next_fire_at"`
-	ExpiresAt  string `json:"expires_at"`
+	TaskID            string `json:"task_id"`
+	NextFireAt        string `json:"next_fire_at"`
+	ExpiresAt         string `json:"expires_at"`
+	TimeZone          string `json:"time_zone,omitempty"`
+	TimeZoneDefaulted bool   `json:"time_zone_defaulted,omitempty"`
 }
 
 // Receipt is the result of creating m, or of replaying its creation.
 func (m Monitor) Receipt() Receipt {
-	return Receipt{TaskID: string(m.ID), NextFireAt: stamp(m.NextAt), ExpiresAt: stamp(m.ExpiresAt)}
+	r := Receipt{TaskID: string(m.ID), NextFireAt: stamp(m.NextAt), ExpiresAt: stamp(m.ExpiresAt),
+		TimeZone: m.ZoneName(), TimeZoneDefaulted: m.ZoneDefaulted}
+	if m.Zone != nil {
+		r.NextFireAt = m.NextAt.In(m.Zone).Format(time.RFC3339Nano)
+	}
+	return r
+}
+
+// ZoneName is the IANA name of a cron monitor's zone, "" for another.
+func (m Monitor) ZoneName() string {
+	if m.Zone == nil {
+		return ""
+	}
+	return m.Zone.String()
 }
 
 // Schedule is "every 10m" for an interval monitor, "at <RFC 3339>" for a
-// one-time one.
+// one-time one, "cron 0 9 * * 1-5 in Asia/Shanghai" for a wall-clock one
+// and "stream" for a stream.
 func (m Monitor) Schedule() string {
-	if m.Once() {
+	switch {
+	case m.Source() == SourceStream:
+		return "stream"
+	case m.Once():
 		return "at " + stamp(m.At)
+	case m.Cron != "":
+		return "cron " + m.Cron + " in " + m.ZoneName()
 	}
 	var b strings.Builder
 	d := m.Interval

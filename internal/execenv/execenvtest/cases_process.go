@@ -22,6 +22,7 @@ var processCases = []testCase{
 	{"ReadUnknownKeyNotFound", testReadUnknownKeyNotFound},
 	{"KillBeforeStartFences", testKillBeforeStartFences},
 	{"OutputOffsets", testOutputOffsets},
+	{"OutputRotation", testRotation},
 	{"LargeOutputReadsInPieces", testLargeOutputReadsInPieces},
 	{"ReadBlocksUntilData", testReadBlocksUntilData},
 	{"BackgroundDescendantDoesNotHangExit", testBackgroundDescendant},

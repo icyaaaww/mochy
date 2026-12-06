@@ -28,6 +28,10 @@ type Config struct {
 	// Account is the old frontend's signed-in account routes, served under
 	// /api/ behind Rest; nil when the provider has no interactive login.
 	Account identity.AccountRoutes
+	// TimeZone is identity's route of the user's time zone, served at
+	// /api/user/time-zone behind Rest in every form: it takes the path from
+	// Account's /user/ prefix. nil serves none.
+	TimeZone http.Handler
 	// Blob is localfs.Handler mounted at /api/blob/, which checks its own
 	// HMAC; nil otherwise.
 	Blob http.Handler

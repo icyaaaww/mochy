@@ -25,9 +25,11 @@ export function systemNoticeLabel(message: Message): string | undefined {
   if (reminder?.type === 'background_task_input') return '后台命令可能在等待输入'
   if (reminder?.type === 'monitor') {
     const name = reminder.description || reminder.monitor_id
-    return reminder.status === 'fired'
-      ? `Monitor 已触发：${name}`
-      : `Monitor 已停止（${monitorEndLabels[reminder.status]}）：${name}`
+    if (reminder.status === 'fired') return `Monitor 已触发：${name}`
+    // An exited stream without an exit code lost its process.
+    const lost = reminder.status === 'exited' && reminder.exit === undefined
+    const why = lost ? '进程已丢失' : monitorEndLabels[reminder.status]
+    return `Monitor 已停止（${why}）：${name}`
   }
   if (reminder?.type === 'background_task' || reminder?.type === 'task_notification')
     return taskLabel(reminder.status)

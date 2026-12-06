@@ -55,7 +55,7 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 	if err != nil {
 		return nil, err
 	}
-	idp, err := a.identity(plan, db, s.Files.Space, s.Clock)
+	idp, err := a.identity(plan, db, s.Profiles, s.Clock)
 	if err == nil && desktop && idp.Local == nil {
 		err = fmt.Errorf("%w: desktop identity has no local subject", app.ErrProviderNotLinked)
 	}
@@ -97,6 +97,7 @@ func (a *Assembler) Assemble(ctx context.Context, plan hostdomain.DeploymentPlan
 		Rest:         httpmw.Middleware(idp.Provider, ids),
 		Stream:       httpmw.StreamMiddleware(idp.Provider, ids),
 		Account:      idp.Account,
+		TimeZone:     idp.TimeZone,
 		NativeRest:   rest,
 		NativeStream: stream,
 		API:          s.compatAPI(drainingOf(ready)),

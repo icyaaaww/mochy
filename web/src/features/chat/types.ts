@@ -109,13 +109,16 @@ export type SystemReminder =
       source?: string
     }
   | {
-      // A monitor fired, or ended on its own (its checks kept failing, its environment went).
+      // A monitor fired, or ended on its own (its checks kept failing, its environment went,
+      // its stream's command exited).
       type: 'monitor'
       monitor_id: string
       description: string
-      status: 'fired' | 'check_failing' | 'environment_gone'
-      // The check's output tail when it fired; the last error when it ended.
+      status: 'fired' | 'check_failing' | 'environment_gone' | 'exited'
+      // The check's output tail (a stream's lines) when it fired; a stream's last lines when
+      // its command exited; the last error when it ended otherwise.
       output: string
+      // Absent without a check command, and on an exited stream whose process was lost.
       exit?: number
     }
 

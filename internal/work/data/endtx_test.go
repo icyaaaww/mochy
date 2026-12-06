@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/store"
+	"github.com/mochyai/mochy/internal/work/app"
 	"github.com/mochyai/mochy/internal/work/domain"
 )
 
@@ -49,6 +51,44 @@ func testEndTx(t *testing.T, f *fx) {
 	}
 	if got := f.ownFor(id); len(got) != 1 {
 		t.Fatalf("own ends %d after the repeats, want 1", len(got))
+	}
+}
+
+// testProgressTx: an attempt that commits progress of its own clears the
+// failures before it, here a takeover's, so its item stays as far from
+// Dead as after a success; a lease no item runs under changes nothing.
+func testProgressTx(t *testing.T, f *fx) {
+	id := f.enqueue(t, "job", "p")
+	a := f.acquire(t, id, "A")
+	f.kill(t, "A")
+	b := f.acquire(t, id, "")
+	failures := func() int {
+		t.Helper()
+		it, _, err := f.st.Get(t.Context(), app.RefID(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it.Snapshot().Failures
+	}
+	if n := failures(); n != 1 {
+		t.Fatalf("failures after the takeover %d, want 1", n)
+	}
+	progress := func(lease kernel.LeaseRef) error {
+		return f.db.InTx(t.Context(), func(ctx context.Context, tx store.Tx) error {
+			return f.st.ProgressTx(ctx, tx, lease)
+		})
+	}
+	if err := progress(a.Lease); err != nil || failures() != 1 {
+		t.Fatalf("progress under the old lease: %v, failures %d", err, failures())
+	}
+	if err := progress(b.Lease); err != nil || failures() != 0 {
+		t.Fatalf("progress: %v, failures %d", err, failures())
+	}
+	if err := progress(b.Lease); err != nil || failures() != 0 {
+		t.Fatalf("progress again: %v", err)
+	}
+	if st := f.state(t, id); st != domain.Running {
+		t.Fatalf("state %v, want the attempt still Running", st)
 	}
 }
 

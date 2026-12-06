@@ -4,8 +4,12 @@ import { useInnerFold } from '../useToolAutoDisclosure'
 import type { MonitorToolView } from './monitorToolView'
 
 defineProps<{ view: MonitorToolView }>()
-// The task and the check command can run long; each folds on its own.
-const open = { prompt: useInnerFold('monitor-prompt'), command: useInnerFold('monitor-command') }
+// The task, the command and the output read can run long; each folds on its own.
+const open = {
+  prompt: useInnerFold('monitor-prompt'),
+  command: useInnerFold('monitor-command'),
+  output: useInnerFold('monitor-output'),
+}
 const isLong = (text: string) => text.split(/\r?\n/).length > 3 || text.length > 300
 </script>
 
@@ -22,7 +26,7 @@ const isLong = (text: string) => text.split(/\r?\n/).length > 3 || text.length >
       >
         <span
           class="block min-w-0 whitespace-pre-wrap break-words pr-[var(--fold-reserve,0px)] text-ink-soft"
-          :class="row.field === 'command' && 'font-mono'"
+          :class="row.field !== 'prompt' && 'font-mono'"
           >{{ row.value }}</span
         >
       </ToolInnerFold>

@@ -9,7 +9,6 @@ import (
 
 	"github.com/mochyai/mochy/internal/kernel"
 	"github.com/mochyai/mochy/internal/kernel/logicalclock"
-	"github.com/mochyai/mochy/internal/monitor/app"
 	"github.com/mochyai/mochy/internal/monitor/domain"
 	"github.com/mochyai/mochy/internal/monitor/worker"
 	"github.com/mochyai/mochy/internal/store"
@@ -28,6 +27,11 @@ var at = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func (f *fires) Fire(_ context.Context, in workapp.AttemptInput) workdomain.Outcome {
 	f.got = append(f.got, "fire "+string(in.Payload))
+	return f.out
+}
+
+func (f *fires) Stream(_ context.Context, in workapp.AttemptInput) workdomain.Outcome {
+	f.got = append(f.got, "stream "+string(in.Payload))
 	return f.out
 }
 
@@ -59,10 +63,10 @@ func registry(t *testing.T, f *fires) *workapp.Registry {
 func TestKindsRegisterMonitorFire(t *testing.T) {
 	f := &fires{out: workdomain.Outcome{Kind: workdomain.OutcomeYielded}}
 	reg := registry(t, f)
-	if names := reg.Names(); !slices.Equal(names, []workdomain.KindName{app.KindFire, worker.PurgeKind}) {
+	if names := reg.Names(); !slices.Equal(names, []workdomain.KindName{domain.KindFire, worker.PurgeKind, domain.KindStream}) {
 		t.Fatalf("kinds %v", names)
 	}
-	k, err := reg.Lookup(app.KindFire)
+	k, err := reg.Lookup(domain.KindFire)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,20 +84,49 @@ func TestKindsRegisterMonitorFire(t *testing.T) {
 	}
 }
 
-// The hook hands a Dead item and a voided one to the monitor, with its
-// error; a Succeeded item, which its close ended, does not reach it.
+// monitor.stream follows a stream for as long as an attempt lasts, with
+// monitor.fire's retry budget and every stream at once.
+func TestKindsRegisterMonitorStream(t *testing.T) {
+	f := &fires{out: workdomain.Outcome{Kind: workdomain.OutcomeYielded}}
+	k, err := registry(t, f).Lookup(domain.KindStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := k.Spec
+	switch {
+	case s.Timeout != 0:
+		t.Fatalf("timeout %v: an attempt follows its stream for an hour", s.Timeout)
+	case s.MaxAttempts != 20 || s.Retention != time.Hour || k.MaxConcurrent != workapp.Unbounded:
+		t.Fatalf("spec %+v, concurrency %d", s, k.MaxConcurrent)
+	case s.Backoff.Base != 5*time.Second || s.Backoff.Cap != 5*time.Minute:
+		t.Fatalf("backoff %+v", s.Backoff)
+	}
+	if out := k.Handler.Handle(t.Context(), workapp.AttemptInput{Payload: []byte("m1")}); out != f.out || !slices.Equal(f.got, []string{"stream m1"}) {
+		t.Fatalf("handler %+v, calls %v", out, f.got)
+	}
+}
+
+// The hook of either kind hands a Dead item and a voided one to the
+// monitor, with its error; a Succeeded item, which its close ended, does
+// not reach it.
 func TestTerminalHandsDeadAndVoidedItemsToTheMonitor(t *testing.T) {
+	for _, kind := range []workdomain.KindName{domain.KindFire, domain.KindStream} {
+		t.Run(string(kind), func(t *testing.T) { testTerminal(t, kind) })
+	}
+}
+
+func testTerminal(t *testing.T, kind workdomain.KindName) {
 	boom := errors.New("end failed")
 	f := &fires{err: boom}
-	spec, err := registry(t, f).Spec(app.KindFire)
+	spec, err := registry(t, f).Spec(kind)
 	if err != nil {
 		t.Fatal(err)
 	}
-	it, _, err := workdomain.NewItem("i1", app.KindFire, "monitor:m1", []byte("m1"), time.Time{}, spec)
+	it, _, err := workdomain.NewItem("i1", kind, "monitor:m1", []byte("m1"), time.Time{}, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hook := worker.Terminal(f)[app.KindFire]
+	hook := worker.Terminal(f)[kind]
 	if err := hook(t.Context(), nil, *it, workdomain.ItemTerminated{State: workdomain.Succeeded}, kernel.LeaseRef{}); err != nil || len(f.got) != 0 {
 		t.Fatalf("succeeded: %v, calls %v", err, f.got)
 	}

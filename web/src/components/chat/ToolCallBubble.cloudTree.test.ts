@@ -91,6 +91,7 @@ describe('ToolCallBubble TaskStop', () => {
     ['environment_gone', '已结束（环境已不可用）'],
     ['branch_deleted', '已结束（对话已删除）'],
     ['failed', '已结束（失败）'],
+    ['exited', '已结束（命令已退出）'],
   ])('names how a stopped monitor stands, an earlier end as such (%s)', (status, label) => {
     const id = 'm0123456789abcdef0123456789abcdef'
     const wrapper = mountBubble({

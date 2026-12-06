@@ -48,6 +48,8 @@ type fx struct {
 	act   actapp.Binder
 	svc   *app.Service
 	cat   *toolsapp.Catalog
+	// world is what every monitor's target opens to.
+	world *outputWorld
 }
 
 // calls numbers the tool calls of the package, so each has an exec and a
@@ -65,10 +67,11 @@ func newFx(t *testing.T, db store.DB) *fx {
 	reg := workapp.NewRegistry()
 	clock := logicalclock.New(start)
 	conv := conversationdata.New(db, wire.NewRegistry())
-	f := &fx{t: t, db: db, clock: clock, conv: convapp.NewService(conv.Bind, conv), act: activitydata.New(db).Bind}
+	f := &fx{t: t, db: db, clock: clock, conv: convapp.NewService(conv.Bind, conv), act: activitydata.New(db).Bind,
+		world: &outputWorld{}}
 	queue := workapp.NewQueue(workdata.New(db, workdata.Options{Kinds: reg.Spec}), clock)
 	f.svc = app.New(app.Deps{DB: db, Bind: monitordata.Bind, ReadBind: monitordata.ReadBind, Work: queue, Conv: f.conv, Activity: f.act,
-		Roots: selfRoots{}, Clock: clock})
+		Roots: selfRoots{}, Targets: f.world, Zones: userZone("Asia/Shanghai"), Clock: clock})
 	for _, k := range monitorworker.Kinds(f.svc, f.clock) {
 		if err := reg.Register(k); err != nil {
 			t.Fatal(err)
@@ -84,6 +87,11 @@ func newFx(t *testing.T, db store.DB) *fx {
 }
 
 // selfRoots finds every branch to be its own user's conversation.
+// userZone is every user's time zone.
+type userZone string
+
+func (z userZone) TimeZone(context.Context, kernel.OwnerID) (string, error) { return string(z), nil }
+
 type selfRoots struct{}
 
 func (selfRoots) Root(_ context.Context, b kernel.BranchID, tree kernel.TreeID) (kernel.BranchID, kernel.TreeID, error) {

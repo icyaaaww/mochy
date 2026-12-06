@@ -57,6 +57,7 @@ describe('monitorRows', () => {
     ['environment_gone', '环境已不可用'],
     ['branch_deleted', '对话已删除'],
     ['failed', '失败'],
+    ['exited', '命令已退出'],
   ] as const)('folds a %s monitor into the ended with its reason', (status, label) => {
     const rows = monitorRows([monitor({ id: 'm1', status, fires: 1 })], NOW, new Set(['m1']), none)
     expect(rows.active).toEqual([])
@@ -66,6 +67,21 @@ describe('monitorRows', () => {
       active: false,
       stopping: false,
     })
+  })
+
+  it('reads a stream as running on, without a check command or a next check', () => {
+    const stream = { interval_ms: undefined, stream: true, has_command: true, next_at: '' }
+    const rows = monitorRows(
+      [
+        monitor({ id: 'm1', ...stream, fires: 4 }),
+        monitor({ id: 'm2', ...stream, status: 'exited', fires: 9 }),
+      ],
+      NOW,
+      none,
+      none
+    )
+    expect(rows.active[0]).toMatchObject({ schedule: '持续运行', detail: '已触发 4 次' })
+    expect(rows.ended[0]).toMatchObject({ schedule: '命令已退出', detail: '已触发 9 次' })
   })
 
   it('reads an ended one-time monitor with its time', () => {

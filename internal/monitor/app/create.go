@@ -52,8 +52,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (domain.Monitor, e
 	if err != nil {
 		return domain.Monitor{}, err
 	}
-	m, err := domain.Admit(in.Request, domain.Origin{Owner: in.Owner, Branch: in.Branch, Tree: in.Tree,
-		RootBranch: root, RootTree: rootTree, Exec: in.Exec}, s.d.Clock.Now())
+	o := domain.Origin{Owner: in.Owner, Branch: in.Branch, Tree: in.Tree, RootBranch: root, RootTree: rootTree, Exec: in.Exec}
+	if o.Zone, o.ZoneDefaulted, err = s.zone(ctx, in.Owner, in.Request); err != nil {
+		return domain.Monitor{}, err
+	}
+	m, err := domain.Admit(in.Request, o, s.d.Clock.Now())
 	if err != nil {
 		return domain.Monitor{}, err
 	}
@@ -104,7 +107,7 @@ func (s *Service) insertIn(ctx context.Context, tx store.Tx, l *actapp.Listing, 
 	if err := repo.Insert(m); err != nil {
 		return domain.Monitor{}, err
 	}
-	if _, _, err := s.d.Work.EnqueueTx(ctx, tx, workapp.EnqueueReq{Kind: KindFire,
+	if _, _, err := s.d.Work.EnqueueTx(ctx, tx, workapp.EnqueueReq{Kind: m.Source().WorkKind(),
 		Key: workdomain.DedupeKey(domain.WorkKey(m.ID)), Payload: []byte(m.ID), Due: m.NextAt}); err != nil {
 		return domain.Monitor{}, err
 	}
@@ -143,7 +146,7 @@ func (s *Service) Stop(ctx context.Context, r domain.Reach, id domain.ID) (domai
 			out = m
 			return err
 		}
-		ref := workRef(id)
+		ref := workRef(m)
 		err = s.d.Work.VoidTx(ctx, tx, ref)
 		if errors.Is(err, workdomain.ErrNotVoidable) {
 			err = s.d.Work.WakeTx(ctx, tx, ref, now)

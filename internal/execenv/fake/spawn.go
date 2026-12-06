@@ -167,7 +167,7 @@ func (b *Backend) spawn(w *world, c execenv.Cmd) (*proc, error) {
 		return nil, err
 	}
 	cmd := &exec.Cmd{Path: path, Args: args, Dir: dir.Path, Env: env}
-	pr := &proc{done: make(chan struct{})}
+	pr := &proc{keep: c.Keep, done: make(chan struct{})}
 	var r *os.File
 	if c.TTY {
 		master, slavePath, err := openPTY()
@@ -225,6 +225,7 @@ func (b *Backend) collect(pr *proc, r *os.File, drained chan<- struct{}) {
 		if n > 0 {
 			b.mu.Lock()
 			pr.out = append(pr.out, buf[:n]...)
+			pr.rotate()
 			b.broadcast()
 			b.mu.Unlock()
 		}

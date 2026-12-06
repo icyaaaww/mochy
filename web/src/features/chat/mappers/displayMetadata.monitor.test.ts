@@ -19,6 +19,17 @@ describe('parseSystemReminder for a monitor', () => {
     expect(parseSystemReminder(fired)).toEqual(fired)
   })
 
+  it('keeps an exited stream with its last lines and exit code', () => {
+    const exited = { ...fired, status: 'exited', output: 'bye', exit: 0 }
+    expect(parseSystemReminder(exited)).toEqual(exited)
+  })
+
+  it('keeps an exited stream whose process was lost, which has no exit code', () => {
+    const lost = { ...fired, status: 'exited', output: '', exit: undefined }
+    const { exit: _, ...want } = lost
+    expect(parseSystemReminder(lost)).toEqual(want)
+  })
+
   it.each(['check_failing', 'environment_gone'])(
     'keeps an end notice (%s), which has no exit code',
     (status) => {

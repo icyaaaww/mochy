@@ -175,6 +175,24 @@ func (s *Store) EndTx(ctx context.Context, tx store.Tx, lease kernel.LeaseRef, o
 	return err
 }
 
+// ProgressTx resets, in the caller's Tx, the failures of the item Running
+// under lease; it writes only when there were any. No item Running under
+// lease is a no-op.
+func (s *Store) ProgressTx(_ context.Context, tx store.Tx, lease kernel.LeaseRef) error {
+	r, err := s.running(tx, lease)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	changed, err := r.it.Progress(lease)
+	if err != nil || !changed {
+		return err
+	}
+	return s.saveItem(tx, r)
+}
+
 // endRow ends r's current attempt under lease and releases lease in tx.
 func (s *Store) endRow(ctx context.Context, tx store.Tx, r row, lease kernel.LeaseRef, out domain.Outcome, now time.Time) (domain.ItemState, error) {
 	if err := s.db.Leases().Check(tx, lease); err != nil {

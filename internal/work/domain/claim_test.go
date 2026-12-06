@@ -126,3 +126,30 @@ func TestTakeOverSpendsBudget(t *testing.T) {
 		t.Fatalf("second event %T", evs[1])
 	}
 }
+
+// Progress committed by the attempt that took the item over clears the
+// failure the takeover spent: with MaxAttempts 3, takeovers with progress
+// between them never make the item Dead. Only the running attempt's lease
+// records it.
+func TestProgressClearsFailures(t *testing.T) {
+	it := newRunning(t)
+	for gen := int64(2); gen <= 6; gen++ {
+		if _, err := it.TakeOver(lease(gen), "h", t0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := it.Progress(lease(gen - 1)); !errors.Is(err, ErrStaleAttempt) {
+			t.Fatalf("progress under the old lease: %v", err)
+		}
+		changed, err := it.Progress(lease(gen))
+		if err != nil || !changed || it.s.Failures != 0 || it.State() != Running {
+			t.Fatalf("takeover %d: changed %v, %v, failures %d, %v", gen, changed, err, it.s.Failures, it.State())
+		}
+	}
+	if changed, err := it.Progress(lease(6)); err != nil || changed {
+		t.Fatalf("progress with no failure: changed %v, %v", changed, err)
+	}
+	ended := endWith(t, newRunning(t), Outcome{Kind: OutcomeSucceeded})
+	if _, err := ended.Progress(lease(1)); !errors.Is(err, ErrTerminal) {
+		t.Fatalf("progress on an ended item: %v", err)
+	}
+}

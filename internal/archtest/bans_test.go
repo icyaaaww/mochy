@@ -89,6 +89,7 @@ var backgroundRoots = map[string]string{
 	"capture/app/recorder.go":     "the recorder's writer lives as long as the recorder; Close cancels it",
 	"execution/app/holds.go":      "a Hold outlives the call that takes it and ends with the hold's own done",
 	"host/app/boot.go":            "a failed boot releases what it took after the boot context is gone, bounded by the drain deadline",
+	"monitor/app/stream.go":       "a dead stream's process is let go after the Tx that ended its item commits, and that Tx's context refuses the Tx the world's opening takes; bounded by the release timeout",
 }
 
 // TestHardBans holds three rules of principles section 5 that no code breaks

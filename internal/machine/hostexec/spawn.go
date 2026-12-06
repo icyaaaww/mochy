@@ -30,7 +30,7 @@ func (e *Executor) spawn(w worldRec, rec string, r StartReq) (*live, error) {
 	if err != nil {
 		return nil, err
 	}
-	spec, err := json.Marshal(shimSpec{Path: path, Argv: argv, Dir: dir, Env: env, Stdin: r.Stdin, TTY: r.TTY, Rows: r.Rows, Cols: r.Cols})
+	spec, err := json.Marshal(shimSpec{Path: path, Argv: argv, Dir: dir, Env: env, Stdin: r.Stdin, TTY: r.TTY, Rows: r.Rows, Cols: r.Cols, Keep: r.Keep})
 	if err != nil {
 		return nil, err
 	}

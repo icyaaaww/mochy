@@ -1,16 +1,23 @@
 import { nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getRuntimeApiOrigin, setBaseUrl } from '@/shared/api/base'
 import type { UserPreferences } from '@/shared/api/preferencesApi'
 
 const mocks = vi.hoisted(() => ({
   getPreferences: vi.fn(),
   updatePreferences: vi.fn(),
   setRecordingConsent: vi.fn(),
+  getTimeZone: vi.fn(),
+  setTimeZone: vi.fn(),
   user: undefined as unknown as import('vue').Ref<{ sub: string } | null>,
 }))
 vi.mock('@/shared/api/preferencesApi', () => ({
   getPreferences: mocks.getPreferences,
   updatePreferences: mocks.updatePreferences,
+}))
+vi.mock('@/shared/api/timeZoneApi', () => ({
+  getTimeZone: mocks.getTimeZone,
+  setTimeZone: mocks.setTimeZone,
 }))
 vi.mock('@/shared/experience/recorder', () => ({ setRecordingConsent: mocks.setRecordingConsent }))
 vi.mock('@/features/auth/composables/useAuth', () => ({ useAuth: () => ({ user: mocks.user }) }))
@@ -19,6 +26,7 @@ import {
   PREFERENCES_RETRY_MAX_MS,
   PREFERENCES_RETRY_MS,
   startPreferencesSync,
+  syncTimeZone,
 } from '@/features/experience/preferencesSync'
 import { usePreferenceStore } from '@/shared/stores/preferenceStore'
 
@@ -38,6 +46,9 @@ const off: UserPreferences = {
   experience_improvement_enabled: false,
   manual_channel_switch: false,
 }
+const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+// A zone that is not the browser's, whichever the browser's is.
+const otherZone = browserZone === 'Asia/Shanghai' ? 'Europe/London' : 'Asia/Shanghai'
 let stop: (() => void) | undefined
 const flushAsync = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve()
@@ -49,6 +60,8 @@ beforeEach(() => {
   mocks.getPreferences.mockReset().mockRejectedValue(new Error('offline'))
   mocks.updatePreferences.mockReset()
   mocks.setRecordingConsent.mockReset()
+  mocks.getTimeZone.mockReset().mockResolvedValue(browserZone)
+  mocks.setTimeZone.mockReset().mockResolvedValue(undefined)
 })
 afterEach(() => {
   stop?.()
@@ -259,5 +272,85 @@ describe('server-backed preference toggles', () => {
     mocks.getPreferences.mockResolvedValue(on)
     await expect(prefs.setMemoryEnabled(false)).rejects.toThrow('500')
     expect(prefs.memoryEnabled).toBe(true)
+  })
+})
+
+describe('time zone sync', () => {
+  it("stores the browser's zone when the user's differs", async () => {
+    mocks.getTimeZone.mockResolvedValue(otherZone)
+    await syncTimeZone()
+    expect(mocks.setTimeZone.mock.calls).toEqual([[browserZone]])
+  })
+
+  it('stores the zone when the user has none yet', async () => {
+    mocks.getTimeZone.mockResolvedValue('')
+    await syncTimeZone()
+    expect(mocks.setTimeZone.mock.calls).toEqual([[browserZone]])
+  })
+
+  it('writes nothing when the zones agree', async () => {
+    await syncTimeZone()
+    expect(mocks.getTimeZone).toHaveBeenCalledOnce()
+    expect(mocks.setTimeZone).not.toHaveBeenCalled()
+  })
+
+  it('reads the stored zone as the browser does, so its case alone is no change', async () => {
+    mocks.getTimeZone.mockResolvedValue(browserZone.toLowerCase())
+    await syncTimeZone()
+    expect(mocks.setTimeZone).not.toHaveBeenCalled()
+  })
+
+  it('writes nothing once the sync is no longer current when the read answers', async () => {
+    mocks.getTimeZone.mockResolvedValue(otherZone)
+    await syncTimeZone(() => false)
+    expect(mocks.setTimeZone).not.toHaveBeenCalled()
+  })
+
+  it('does not write the old server’s answer to a server switched while the read was pending', async () => {
+    let answer!: (zone: string) => void
+    mocks.getTimeZone
+      .mockImplementationOnce(() => new Promise<string>((resolve) => (answer = resolve)))
+      .mockResolvedValue(browserZone)
+    stop = startPreferencesSync()
+    await flushAsync()
+    const before = getRuntimeApiOrigin()
+    setBaseUrl('https://other-server.example')
+    try {
+      await flushAsync()
+      answer(otherZone)
+      await flushAsync()
+      expect(mocks.getTimeZone).toHaveBeenCalledTimes(2)
+      expect(mocks.setTimeZone).not.toHaveBeenCalled()
+    } finally {
+      setBaseUrl(before)
+    }
+  })
+
+  it('writes nothing when the read fails, and does not throw', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mocks.getTimeZone.mockRejectedValue(new Error('offline'))
+    await expect(syncTimeZone()).resolves.toBeUndefined()
+    expect(mocks.setTimeZone).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
+  })
+
+  it('does not throw when the write is refused', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mocks.getTimeZone.mockResolvedValue('')
+    mocks.setTimeZone.mockRejectedValue(new Error('400'))
+    await expect(syncTimeZone()).resolves.toBeUndefined()
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
+  })
+
+  it('syncs on boot and on every reconnect', async () => {
+    mocks.getTimeZone.mockResolvedValue('')
+    stop = startPreferencesSync()
+    await flushAsync()
+    expect(mocks.setTimeZone).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new Event('online'))
+    await flushAsync()
+    expect(mocks.setTimeZone).toHaveBeenCalledTimes(2)
   })
 })

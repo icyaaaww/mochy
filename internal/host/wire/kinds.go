@@ -43,7 +43,9 @@ type Jobs struct {
 	Clock kernel.Clock
 	// Memory runs the memory kinds; nil registers none.
 	Memory *memoryapp.Service
-	// Monitor runs monitor.fire, one tick of a monitor, and monitor.purge.
+	// Monitor runs monitor.fire, one tick of a clock monitor,
+	// monitor.stream, one attempt following a stream monitor, and
+	// monitor.purge.
 	Monitor monitorworker.Monitors
 	// Machine is machine.sweep, when user machines are on.
 	Machine []workapp.KindReg
