@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -112,6 +113,11 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := newConn(ws)
+	// The goroutines a connection starts end with its handler: Disconnect
+	// lets KeepHolding return and Close fails what Reconcile and
+	// DispatchQueued still send, so the wait is short.
+	var workers sync.WaitGroup
+	defer workers.Wait()
 	defer c.Close(app.CloseReconnect)
 	ctx := r.Context()
 	hello, epoch, err := h.handshake(ctx, c)
@@ -132,12 +138,12 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.c.Log.InfoContext(ctx, "machine: connected", "machine_id", id, "epoch", epoch)
-	go func() {
+	workers.Go(func() {
 		// The holder key is gone (superseded, or this process stopped
 		// itself): KeepHolding closed the connection, which ends the loop.
 		_ = svc.KeepHolding(context.WithoutCancel(ctx), id, epoch) // only ErrLeaseLost ends it here; hint failures are logged inside
-	}()
-	go func() {
+	})
+	workers.Go(func() {
 		bg := context.WithoutCancel(ctx)
 		if err := svc.Reconcile(bg, id, epoch, hello.Open); err != nil {
 			h.c.Log.WarnContext(ctx, "machine: reconcile", "machine_id", id, "err", err)
@@ -145,7 +151,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		if err := svc.DispatchQueued(bg, id); err != nil {
 			h.c.Log.WarnContext(ctx, "machine: dispatch queued", "machine_id", id, "err", err)
 		}
-	}()
+	})
 	stopPing := c.ping(h.c.PingInterval)
 	defer stopPing()
 	h.read(ctx, c, id, epoch)

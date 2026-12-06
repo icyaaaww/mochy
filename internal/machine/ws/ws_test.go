@@ -56,18 +56,27 @@ type server struct {
 	svc  *app.Service
 	url  string
 	down atomic.Bool
+	// firstDone closes when the first handler to return returns.
+	firstDone chan struct{}
 }
 
 var alice = kernel.Principal{Owner: "alice", Subject: "alice-sub"}
 
-func newServer(t *testing.T) *server {
+func newServer(t *testing.T) *server { return startServer(t, nil) }
+
+// startServer serves the daemon WebSocket; wrapFirst, when set, wraps the
+// first connection accepted. Teardown runs in reverse order: the clients
+// dial opened close, the server stops and waits for every handler (Close
+// does not wait for hijacked connections), then the database closes, so
+// no handler outlives it.
+func startServer(t *testing.T, wrapFirst func(net.Conn) net.Conn) *server {
 	t.Helper()
 	db, err := sqlite.Open(t.Context(), "sqlite:"+t.TempDir(), []store.Migrations{machinesql.Migrations()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	s := &server{t: t}
+	s := &server{t: t, firstDone: make(chan struct{})}
 	st := machinesql.New(db)
 	v := domain.ProtocolVersion{Major: proto.Current.Major, Minor: proto.Current.Minor}
 	s.svc, err = app.New(app.Config{Tx: failing{db, &s.down}, Bind: st.Bind, Reader: st, Wakeups: st, Sealer: plainSealer{},
@@ -76,8 +85,23 @@ func newServer(t *testing.T) *server {
 		t.Fatal(err)
 	}
 	h := ws.Handler(ws.Config{Service: s.svc, Clock: wallclock.Clock{}, MaxMessageBytes: proto.MinMessageBytes, Log: slog.Default()})
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
+	var (
+		handlers sync.WaitGroup
+		first    sync.Once
+	)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
+		defer first.Do(func() { close(s.firstDone) })
+		h.ServeHTTP(w, r)
+	}))
+	if wrapFirst != nil {
+		srv.Listener = &welcomeFaultListener{Listener: srv.Listener, wrap: wrapFirst}
+	}
+	srv.Start()
+	// Close returns once every connection is closed or hijacked, so every
+	// Add has happened before the Wait.
+	t.Cleanup(func() { srv.Close(); handlers.Wait() })
 	s.url = "ws" + strings.TrimPrefix(srv.URL, "http")
 	return s
 }
@@ -403,27 +427,13 @@ func sendSignedHello(t *testing.T, c *websocket.Conn, id kernel.MachineID, key e
 // disconnects that epoch, releasing its holding and leaving the machine free
 // to reconnect.
 func TestWelcomeFailureReleasesHolding(t *testing.T) {
-	s := newServer(t)
+	s := startServer(t, func(c net.Conn) net.Conn { return &welcomeFailConn{Conn: c} })
 	id, key := s.pair()
-	firstDone := make(chan struct{})
-	var firstOnce sync.Once
-	h := ws.Handler(ws.Config{Service: s.svc, Clock: wallclock.Clock{}, MaxMessageBytes: proto.MinMessageBytes, Log: slog.Default()})
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer firstOnce.Do(func() { close(firstDone) })
-		h.ServeHTTP(w, r)
-	}))
-	srv.Listener = &welcomeFaultListener{
-		Listener: srv.Listener,
-		wrap:     func(c net.Conn) net.Conn { return &welcomeFailConn{Conn: c} },
-	}
-	srv.Start()
-	defer srv.Close()
-	s.url = "ws" + strings.TrimPrefix(srv.URL, "http")
 
 	c1 := s.dial(proto.PathConnect, nil)
 	sendSignedHello(t, c1, id, key)
 	_ = c1.Close()
-	<-firstDone
+	<-s.firstDone
 
 	if online(t, s, id) {
 		t.Fatalf("machine stayed Online after Welcome write failed; held=%v", s.svc.Connections().Held())
@@ -445,25 +455,11 @@ func TestWelcomeFailureReleasesHolding(t *testing.T) {
 // When a newer connection supersedes an epoch stalled in Welcome, the stalled
 // handler's deferred Disconnect leaves the newer epoch intact.
 func TestWelcomeFailureDoesNotDropNewerEpoch(t *testing.T) {
-	s := newServer(t)
-	id, key := s.pair()
-	firstDone := make(chan struct{})
-	var firstOnce sync.Once
 	atWelcome := make(chan struct{})
-	h := ws.Handler(ws.Config{Service: s.svc, Clock: wallclock.Clock{}, MaxMessageBytes: proto.MinMessageBytes, Log: slog.Default()})
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer firstOnce.Do(func() { close(firstDone) })
-		h.ServeHTTP(w, r)
-	}))
-	srv.Listener = &welcomeFaultListener{
-		Listener: srv.Listener,
-		wrap: func(c net.Conn) net.Conn {
-			return &welcomeFailConn{Conn: c, block: true, at: atWelcome, cut: make(chan struct{})}
-		},
-	}
-	srv.Start()
-	defer srv.Close()
-	s.url = "ws" + strings.TrimPrefix(srv.URL, "http")
+	s := startServer(t, func(c net.Conn) net.Conn {
+		return &welcomeFailConn{Conn: c, block: true, at: atWelcome, cut: make(chan struct{})}
+	})
+	id, key := s.pair()
 
 	c1 := s.dial(proto.PathConnect, nil)
 	sendSignedHello(t, c1, id, key)
@@ -475,7 +471,7 @@ func TestWelcomeFailureDoesNotDropNewerEpoch(t *testing.T) {
 		t.Fatalf("second connection reply %+v", m2)
 	}
 	_ = c1.Close()
-	<-firstDone
+	<-s.firstDone
 
 	if !online(t, s, id) {
 		t.Fatal("newer epoch went offline after stale Welcome disconnect")
